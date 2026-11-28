@@ -1,0 +1,1437 @@
+// @vitest-environment happy-dom
+// shell/movement — the own character in its zone: the drawn map, the predictor and the intents it
+// sends, the reconcile, the zone switch, the prediction reset, the frame loop's world step and the
+// five owner functions, reached through the module. Each test imports it afresh (vi.resetModules +
+// dynamic imports) with every shell module it reads in the same registry, so the store, the
+// identity, the connection, the held stack, the frame stack and the rings are the instances the
+// module reads. Fakes enter only through the owner functions (a renderer, a telemetry handle) and
+// `adoptConnection` (a link whose `enqueueMove` records each call and settles on demand). The built
+// client-wasm package answers every map and movement call; `performance.now` reads a stubbed clock.
+import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
+import {
+  moveInputToSdk,
+  type SdkMoveInput,
+  type WasmDirection,
+  type WasmMoveInput,
+} from '../convert/convert';
+import { formatFateLine } from '../net/devLog';
+import type { StoreCharacter, StorePlayer } from '../net/store';
+import { maxRemoteGapMs } from '../observability/interpGap';
+import type { ClientTelemetry } from '../observability/telemetry';
+import type { OwedInputs } from '../prediction/owedInputs';
+import type { Predictor } from '../prediction/predictor';
+import { adaptiveInterpDelayMs } from '../render/interpolation';
+import type { RawTileMap, RawWarpDef } from '../render/map';
+import type { RenderEntity, WorldRenderer } from '../render/world';
+import type { FrameOpen } from './frames';
+
+type MovementModule = typeof import('./movement');
+type SessionModule = typeof import('./session');
+type ConnLink = Parameters<SessionModule['adoptConnection']>[0];
+
+interface Loaded {
+  readonly mv: MovementModule;
+  readonly session: SessionModule;
+  readonly feedback: typeof import('./feedback');
+  readonly inputState: typeof import('./inputState');
+  readonly screenContext: typeof import('./screenContext');
+  readonly frames: typeof import('./frames');
+  readonly config: typeof import('./config');
+  readonly map: typeof import('../render/map');
+  readonly i18n: typeof import('../ui/i18n/resolver');
+  readonly telemetryModule: typeof import('../observability/telemetry');
+  readonly wasm: typeof import('../../../client-wasm/pkg/client_wasm.js');
+}
+
+/** The registry of the running test, so the cleanup resets the wasm active zone the module set. */
+let loaded: Loaded | undefined;
+
+async function fresh(): Promise<Loaded> {
+  vi.resetModules();
+  const wasm = await import('../../../client-wasm/pkg/client_wasm.js');
+  const session = await import('./session');
+  const feedback = await import('./feedback');
+  const inputState = await import('./inputState');
+  const screenContext = await import('./screenContext');
+  const frames = await import('./frames');
+  const config = await import('./config');
+  const map = await import('../render/map');
+  const i18n = await import('../ui/i18n/resolver');
+  const telemetryModule = await import('../observability/telemetry');
+  const mv = await import('./movement');
+  feedback.installHintHost({
+    menuOnTop: () => frames.menuPlace() === 'top',
+    repaintMenu: () => {},
+  });
+  loaded = {
+    mv,
+    session,
+    feedback,
+    inputState,
+    screenContext,
+    frames,
+    config,
+    map,
+    i18n,
+    telemetryModule,
+    wasm,
+  };
+  expect(mv.rawMap.zone_id, 'fixture: a fresh module draws zone 0').toBe(0);
+  return loaded;
+}
+
+const EXPORTS = [
+  'adoptRenderer',
+  'adoptTelemetry',
+  'jump',
+  'lastRendered',
+  'moveRejectCount',
+  'moveSendCount',
+  'owed',
+  'predictor',
+  'rawMap',
+  'reconcileFromStore',
+  'renderer',
+  'resetPredictionState',
+  'revealWorldAfterScopeEdge',
+  'sawFractionalOwnMotion',
+  'sendIntent',
+  'setRawMapZoneForTest',
+  'step',
+  'stepWorldFrame',
+  'switchZone',
+  'telemetry',
+  'zoneWarps',
+];
+
+/** The clock reading every test starts at (the frame window is seeded from it at import). */
+const T0 = 10_000;
+const clock = { t: T0 };
+
+const ME = 'a1'.repeat(32);
+const OWN = 1n;
+const REMOTE = 2n;
+
+/** A character row; by default the own one, on the walkable tile (1,1) of zone 0, acked at 0. */
+function character(over: Partial<StoreCharacter> = {}): StoreCharacter {
+  return {
+    entityId: OWN,
+    zoneId: 0,
+    tileX: 1,
+    tileY: 1,
+    facing: 'South',
+    action: 'Idle',
+    moveStartedAtMs: 0n,
+    moveQueue: [],
+    ackedSeq: 0n,
+    ...over,
+  };
+}
+
+/** A remote character row at (5,5) of zone 0. */
+function remote(over: Partial<StoreCharacter> = {}): StoreCharacter {
+  return character({ entityId: REMOTE, tileX: 5, tileY: 5, facing: 'West', ...over });
+}
+
+const PLAYER: StorePlayer = {
+  identity: ME,
+  entityId: OWN,
+  name: 'me',
+  online: true,
+  discriminator: 1,
+  leadLevel: 0,
+};
+
+interface MoveCall {
+  readonly input: SdkMoveInput;
+  readonly seq: bigint;
+}
+
+interface Settle {
+  readonly resolve: () => void;
+  readonly reject: (err: unknown) => void;
+}
+
+interface FakeLink {
+  readonly link: ConnLink;
+  /** Every `enqueueMove` call, oldest first. */
+  readonly calls: MoveCall[];
+  /** Each call's settle handles, in call order. */
+  readonly settles: Settle[];
+  readonly state: { frozen: boolean; onSend: () => void };
+}
+
+function fakeLink(): FakeLink {
+  const calls: MoveCall[] = [];
+  const settles: Settle[] = [];
+  const state = { frozen: false, onSend: (): void => undefined };
+  const reducers = {
+    enqueueMove: (args: MoveCall): Promise<void> => {
+      state.onSend();
+      calls.push(args);
+      return new Promise<void>((resolve, reject) => {
+        settles.push({ resolve: () => resolve(), reject });
+      });
+    },
+  };
+  const link = {
+    linkFrozen: (): boolean => state.frozen,
+    sessionState: (): string => 'hidden',
+    live: () => ({ reducers }),
+  };
+  return { link: link as unknown as ConnLink, calls, settles, state };
+}
+
+interface RenderCall {
+  readonly entities: readonly RenderEntity[];
+  readonly camX: number | undefined;
+  readonly camY: number | undefined;
+  readonly frame: unknown;
+}
+
+interface FakeRenderer {
+  readonly renderer: WorldRenderer;
+  readonly setMaps: RawTileMap[];
+  readonly renders: RenderCall[];
+  readonly state: { throwOnSetMap: boolean; onSetMap: () => void };
+}
+
+function fakeRenderer(throwOnSetMap = false): FakeRenderer {
+  const setMaps: RawTileMap[] = [];
+  const renders: RenderCall[] = [];
+  const state = { throwOnSetMap, onSetMap: (): void => undefined };
+  const r = {
+    setMap: (raw: RawTileMap): void => {
+      setMaps.push(raw);
+      state.onSetMap();
+      if (state.throwOnSetMap) throw new Error('setMap refused the map');
+    },
+    render: (
+      entities: readonly RenderEntity[],
+      camX?: number,
+      camY?: number,
+      frame?: unknown,
+    ): void => {
+      renders.push({ entities, camX, camY, frame });
+    },
+    screenFor: (world: { x: number; y: number }) => world,
+  };
+  return { renderer: r as unknown as WorldRenderer, setMaps, renders, state };
+}
+
+interface FakeTelemetry {
+  readonly telemetry: ClientTelemetry;
+  /** The argument of every call of `name`, oldest first. */
+  readonly args: (name: keyof ClientTelemetry) => unknown[];
+}
+
+function fakeTelemetry(over: Partial<ClientTelemetry> = {}): FakeTelemetry {
+  const calls: { readonly name: keyof ClientTelemetry; readonly arg: unknown }[] = [];
+  const rec =
+    (name: keyof ClientTelemetry) =>
+    (arg?: unknown): void => {
+      calls.push({ name, arg });
+    };
+  const telemetry: ClientTelemetry = {
+    recordFrameSample: rec('recordFrameSample'),
+    recordInterpGap: rec('recordInterpGap'),
+    recordReconcile: rec('recordReconcile'),
+    recordCorrection: rec('recordCorrection'),
+    recordIntentReject: rec('recordIntentReject'),
+    recordRtt: rec('recordRtt'),
+    recordWasmReady: rec('recordWasmReady'),
+    setZone: rec('setZone'),
+    ...over,
+  };
+  return {
+    telemetry,
+    args: (name) => calls.filter((c) => c.name === name).map((c) => c.arg),
+  };
+}
+
+/** ME on a live link: the identity and the connection adopted, no rows yet. */
+function connect(m: Loaded): FakeLink {
+  const link = fakeLink();
+  m.session.adoptIdentity(ME);
+  m.session.adoptConnection(link.link);
+  return link;
+}
+
+/** ME connected, with its player row and its character row (`over` on the default own row),
+ *  reconciled at the clock's reading. */
+function join(m: Loaded, over: Partial<StoreCharacter> = {}): FakeLink {
+  const link = connect(m);
+  m.session.store.upsertPlayer(PLAYER);
+  m.session.store.upsertCharacter(character(over), clock.t);
+  m.mv.reconcileFromStore();
+  return link;
+}
+
+/** Drain the pending microtasks (the `.then` / `.catch` legs of a settled send). */
+async function flush(): Promise<void> {
+  let p: Promise<void> = Promise.resolve();
+  for (let i = 0; i < 10; i += 1) p = p.then(() => undefined);
+  await p;
+}
+
+/** Run `run(0)` … `run(n - 1)` one after the other. */
+async function inSequence(n: number, run: (i: number) => Promise<void>): Promise<void> {
+  await Array.from({ length: n }, (_, i) => i).reduce<Promise<void>>(
+    (prev, i) => prev.then(() => run(i)),
+    Promise.resolve(),
+  );
+}
+
+/** Send one Step East and reject its reducer call with the clock at `at`. */
+async function sendAndReject(m: Loaded, link: FakeLink, at: number): Promise<void> {
+  const before = link.settles.length;
+  m.mv.step('East');
+  expect(link.settles.length, 'fixture: the step is sent').toBe(before + 1);
+  clock.t = at;
+  link.settles.at(-1)?.reject(new Error('rejected'));
+  await flush();
+}
+
+/** How many `content-stale` reports the error ring holds. */
+function contentStaleReports(m: Loaded): number {
+  const text = m.i18n.t('chrome.status.contentStale');
+  return m.feedback.errorRing.snapshot().filter((r) => r.message === text).length;
+}
+
+/** The movement-rejection breadcrumbs in the error ring, oldest first. */
+function breadcrumbs(m: Loaded): string[] {
+  return m.feedback.errorRing
+    .snapshot()
+    .filter((r) => r.source === 'reducer' && r.message.startsWith(m.feedback.MOVE_REJECT_PREFIX))
+    .map((r) => r.message);
+}
+
+function zoneChanges(m: Loaded) {
+  return m.feedback.eventRing.snapshot().filter((e) => e.kind === 'zoneChange');
+}
+
+const ids = (entities: readonly RenderEntity[]): bigint[] => entities.map((e) => e.entityId);
+const entity = (entities: readonly RenderEntity[], id: bigint): RenderEntity | undefined =>
+  entities.find((e) => e.entityId === id);
+const cam = (call: RenderCall | undefined): (number | undefined)[] => [call?.camX, call?.camY];
+
+/** Open the help frame the way a player open does (its probe reads its own shown flag). */
+function openHelp(m: Loaded): void {
+  let shown = false;
+  const open: FrameOpen = {
+    probe: () => shown,
+    hide: () => {
+      shown = false;
+    },
+    view: () => undefined,
+  };
+  m.frames.openFrame('helpView', open, () => {
+    shown = true;
+  });
+}
+
+/** The own character, seeded at (1,1), steps East and is drawn half way: frames at T0, T0 + 16
+ *  (the drain) and T0 + 116. */
+function slideHalfTile(m: Loaded): void {
+  m.mv.stepWorldFrame(T0);
+  m.mv.step('East');
+  m.mv.stepWorldFrame(T0 + 16);
+  m.mv.stepWorldFrame(T0 + 116);
+}
+
+type Tile = { readonly x: number; readonly y: number };
+
+interface Contrast {
+  readonly from: Tile;
+  readonly dir: WasmDirection;
+  readonly to: Tile;
+}
+
+const STEPS: readonly { readonly dir: WasmDirection; readonly dx: number; readonly dy: number }[] =
+  [
+    { dir: 'North', dx: 0, dy: -1 },
+    { dir: 'South', dx: 0, dy: 1 },
+    { dir: 'East', dx: 1, dy: 0 },
+    { dir: 'West', dx: -1, dy: 0 },
+  ];
+
+function openTile(map: RawTileMap, x: number, y: number): boolean {
+  return (
+    x >= 0 && y >= 0 && x < map.width && y < map.height && map.walkable[y * map.width + x] === true
+  );
+}
+
+function isWarp(map: RawTileMap, x: number, y: number): boolean {
+  return (map.warps ?? []).some((w) => w.from.x === x && w.from.y === y);
+}
+
+/** A tile open in both maps with a neighbour, inside both grids, open in exactly one of them; no
+ *  warp tile on either map. */
+function contrastStep(a: RawTileMap, b: RawTileMap): Contrast {
+  const width = Math.min(a.width, b.width);
+  const height = Math.min(a.height, b.height);
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      if (!openTile(a, x, y) || !openTile(b, x, y) || isWarp(a, x, y) || isWarp(b, x, y)) continue;
+      for (const { dir, dx, dy } of STEPS) {
+        const to = { x: x + dx, y: y + dy };
+        if (to.x < 0 || to.y < 0 || to.x >= width || to.y >= height) continue;
+        if (isWarp(a, to.x, to.y) || isWarp(b, to.x, to.y)) continue;
+        if (openTile(a, to.x, to.y) !== openTile(b, to.x, to.y)) return { from: { x, y }, dir, to };
+      }
+    }
+  }
+  throw new Error('fixture: zones 0 and 1 share no open tile whose neighbour differs');
+}
+
+/** Where the contrast's Step lands on `map`. */
+function landing(map: RawTileMap, c: Contrast): Tile {
+  return openTile(map, c.to.x, c.to.y) ? c.to : c.from;
+}
+
+describe('shell/movement', () => {
+  beforeEach(() => {
+    clock.t = T0;
+    vi.spyOn(performance, 'now').mockImplementation(() => clock.t);
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    loaded?.wasm.set_active_zone(0);
+    loaded = undefined;
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    document.body.replaceChildren();
+    vi.resetModules();
+  });
+
+  it('exports exactly the twenty-one runtime names, with the owner functions typed as contracted', async () => {
+    // expectTypeOf is checked by tsc over the test files and does nothing at run time.
+    expectTypeOf<keyof MovementModule>().toEqualTypeOf<
+      | 'adoptRenderer'
+      | 'adoptTelemetry'
+      | 'jump'
+      | 'lastRendered'
+      | 'moveRejectCount'
+      | 'moveSendCount'
+      | 'owed'
+      | 'predictor'
+      | 'rawMap'
+      | 'reconcileFromStore'
+      | 'renderer'
+      | 'resetPredictionState'
+      | 'revealWorldAfterScopeEdge'
+      | 'sawFractionalOwnMotion'
+      | 'sendIntent'
+      | 'setRawMapZoneForTest'
+      | 'step'
+      | 'stepWorldFrame'
+      | 'switchZone'
+      | 'telemetry'
+      | 'zoneWarps'
+    >();
+    expectTypeOf<MovementModule['adoptRenderer']>().toEqualTypeOf<(r: WorldRenderer) => void>();
+    expectTypeOf<MovementModule['adoptTelemetry']>().toEqualTypeOf<(t: ClientTelemetry) => void>();
+    expectTypeOf<MovementModule['stepWorldFrame']>().toEqualTypeOf<(now: number) => void>();
+    expectTypeOf<MovementModule['setRawMapZoneForTest']>().toEqualTypeOf<
+      (zoneId: number) => void
+    >();
+    expectTypeOf<MovementModule['revealWorldAfterScopeEdge']>().toEqualTypeOf<
+      (settled: boolean) => void
+    >();
+    expectTypeOf<MovementModule['renderer']>().toEqualTypeOf<WorldRenderer | undefined>();
+    expectTypeOf<MovementModule['telemetry']>().toEqualTypeOf<ClientTelemetry>();
+    expectTypeOf<MovementModule['lastRendered']>().toEqualTypeOf<readonly RenderEntity[]>();
+    expectTypeOf<MovementModule['predictor']>().toEqualTypeOf<Predictor>();
+    expectTypeOf<MovementModule['owed']>().toEqualTypeOf<OwedInputs>();
+    expectTypeOf<MovementModule['sawFractionalOwnMotion']>().toEqualTypeOf<boolean>();
+    expectTypeOf<MovementModule['moveSendCount']>().toEqualTypeOf<number>();
+    expectTypeOf<MovementModule['moveRejectCount']>().toEqualTypeOf<number>();
+    expectTypeOf<MovementModule['step']>().toEqualTypeOf<(dir: WasmDirection) => void>();
+    expectTypeOf<MovementModule['jump']>().toEqualTypeOf<() => void>();
+    expectTypeOf<MovementModule['sendIntent']>().toEqualTypeOf<(input: WasmMoveInput) => void>();
+    expectTypeOf<MovementModule['zoneWarps']>().toEqualTypeOf<
+      (zoneId: number) => readonly RawWarpDef[]
+    >();
+    expectTypeOf<MovementModule['switchZone']>().toEqualTypeOf<(newZoneId: number) => void>();
+    expectTypeOf<MovementModule['reconcileFromStore']>().toEqualTypeOf<() => void>();
+    expectTypeOf<MovementModule['resetPredictionState']>().toEqualTypeOf<() => void>();
+    const m = await fresh();
+    expect(Object.keys(m.mv).sort()).toEqual(EXPORTS);
+  });
+
+  it('importing the module registers no store, window or document listener and writes nothing to the document', async () => {
+    vi.resetModules();
+    // Every module it imports loads first, so the import below evaluates the module's own scope.
+    await import('../../../client-wasm/pkg/client_wasm.js');
+    const session = await import('./session');
+    await import('./config');
+    await import('./feedback');
+    await import('./inputState');
+    await import('./screenContext');
+    await import('./battleFrame');
+    await import('./frames');
+    await import('../convert/convert');
+    await import('../net/devLog');
+    await import('../net/worldScope');
+    await import('../net/zoneSyncGuard');
+    await import('../observability/frameWindow');
+    await import('../observability/interpGap');
+    await import('../observability/telemetry');
+    await import('../prediction/heldKeys');
+    await import('../prediction/owedInputs');
+    await import('../prediction/predictor');
+    await import('../render/map');
+    await import('../render/renderResolver');
+    await import('../ui/eventRing');
+    await import('../ui/i18n/resolver');
+    const onBatch = vi.spyOn(session.store, 'onBatchApplied');
+    document.body.innerHTML = '<p id="sentinel">x</p>';
+    const head = document.head.innerHTML;
+
+    // Undone by assigning the saved function back: on the global `window`, addEventListener is an
+    // own accessor, so restoring a property descriptor would leave this wrapper in place.
+    const seen: string[] = [];
+    type Adder = { addEventListener: EventTarget['addEventListener'] };
+    const undo: Array<() => void> = [];
+    const targets: readonly EventTarget[] = [window, document];
+    for (const target of targets) {
+      const hadOwn = Object.getOwnPropertyDescriptor(target, 'addEventListener') !== undefined;
+      const previous = target.addEventListener;
+      (target as Adder).addEventListener = (
+        type: string,
+        handler: EventListenerOrEventListenerObject | null,
+        options?: boolean | AddEventListenerOptions,
+      ): void => {
+        seen.push(type);
+        previous.call(target, type, handler, options);
+      };
+      undo.push(() => {
+        if (hadOwn) (target as Adder).addEventListener = previous;
+        else delete (target as unknown as { addEventListener?: unknown }).addEventListener;
+      });
+    }
+    try {
+      const probe = (): void => undefined;
+      window.addEventListener('mr-probe', probe);
+      window.removeEventListener('mr-probe', probe);
+      expect(seen, 'precondition: the listener observer sees a probe').toEqual(['mr-probe']);
+      seen.length = 0;
+
+      await import('./movement');
+      expect(seen).toEqual([]);
+      expect(onBatch).not.toHaveBeenCalled();
+      expect(document.body.innerHTML).toBe('<p id="sentinel">x</p>');
+      expect(document.head.innerHTML).toBe(head);
+    } finally {
+      for (const u of undo) u();
+    }
+  });
+
+  it('a fresh module draws zone 0 and holds no renderer, the no-op telemetry, zero counters, nothing drawn and nothing owed', async () => {
+    const m = await fresh();
+    expect(m.mv.rawMap.zone_id).toBe(0);
+    expect(m.mv.renderer).toBeUndefined();
+    expect(m.mv.telemetry).toBe(m.telemetryModule.NOOP_TELEMETRY);
+    expect(m.mv.moveSendCount).toBe(0);
+    expect(m.mv.moveRejectCount).toBe(0);
+    expect(m.mv.sawFractionalOwnMotion).toBe(false);
+    expect(m.mv.lastRendered).toEqual([]);
+    expect(m.mv.owed.count).toBe(0);
+    expect(m.mv.predictor.predicted).toBeUndefined();
+  });
+
+  describe('the owner functions', () => {
+    // kills: a renderer mount that leaves the binding unset, or a world step that draws elsewhere
+    it('adoptRenderer mounts the renderer the world step draws through', async () => {
+      const m = await fresh();
+      expect(m.mv.renderer).toBeUndefined();
+      const r = fakeRenderer();
+      m.mv.adoptRenderer(r.renderer);
+      expect(m.mv.renderer).toBe(r.renderer);
+      m.mv.stepWorldFrame(T0);
+      expect(r.renders).toHaveLength(1);
+    });
+
+    // kills: a telemetry mount that leaves the no-op in place
+    it('adoptTelemetry mounts the telemetry handle the reconcile records through', async () => {
+      const m = await fresh();
+      expect(m.mv.telemetry).toBe(m.telemetryModule.NOOP_TELEMETRY);
+      const t = fakeTelemetry();
+      m.mv.adoptTelemetry(t.telemetry);
+      expect(m.mv.telemetry).toBe(t.telemetry);
+      join(m);
+      expect(t.args('recordReconcile')).toHaveLength(1);
+    });
+
+    // kills: a test-only zone setter that runs the switch protocol (D1)
+    it('setRawMapZoneForTest draws the asked zone without the switch: no draw call, the same predictor, no zone report', async () => {
+      const m = await fresh();
+      const r = fakeRenderer();
+      const t = fakeTelemetry();
+      m.mv.adoptRenderer(r.renderer);
+      m.mv.adoptTelemetry(t.telemetry);
+      const predictor = m.mv.predictor;
+      m.mv.setRawMapZoneForTest(1);
+      expect(m.mv.rawMap.zone_id).toBe(1);
+      expect(r.setMaps).toEqual([]);
+      expect(m.mv.predictor).toBe(predictor);
+      expect(t.args('setZone')).toEqual([]);
+    });
+
+    // kills: a test-only zone setter that swallows an unknown zone or replaces the map before it throws
+    it('setRawMapZoneForTest refuses a zone the content lacks with a named error and its cause, and keeps the map', async () => {
+      const m = await fresh();
+      const map = m.mv.rawMap;
+      let caught: unknown;
+      try {
+        m.mv.setRawMapZoneForTest(999);
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(Error);
+      expect((caught as Error).message).toBe('[test] zone_map(999) not found in content');
+      expect((caught as Error).cause).toBeDefined();
+      expect(m.mv.rawMap).toBe(map);
+    });
+
+    // kills: a reveal that ignores the edge, or reads the own character as always held
+    it('an unsettled scope edge with no own character hides the world, and a settled edge reveals it', async () => {
+      const m = await fresh();
+      m.session.store.upsertCharacter(remote(), T0);
+      m.mv.stepWorldFrame(T0);
+      expect(ids(m.mv.lastRendered), 'fixture: a revealed world draws the remote').toEqual([
+        REMOTE,
+      ]);
+      m.mv.revealWorldAfterScopeEdge(false);
+      m.mv.stepWorldFrame(T0 + 16);
+      expect(m.mv.lastRendered).toEqual([]);
+      m.mv.revealWorldAfterScopeEdge(true);
+      m.mv.stepWorldFrame(T0 + 32);
+      expect(ids(m.mv.lastRendered)).toEqual([REMOTE]);
+    });
+
+    // kills: a reveal that reads the own character as never held
+    it('an unsettled scope edge while the own character is held keeps a revealed world drawn', async () => {
+      const m = await fresh();
+      join(m);
+      m.mv.revealWorldAfterScopeEdge(false);
+      m.mv.stepWorldFrame(T0);
+      expect(ids(m.mv.lastRendered)).toEqual([OWN]);
+    });
+
+    // kills: a reveal that drops the current state, so an unsettled edge reveals a hidden world
+    it('an unsettled scope edge keeps a hidden world hidden, own character held or not', async () => {
+      const m = await fresh();
+      m.mv.revealWorldAfterScopeEdge(false);
+      join(m);
+      m.mv.revealWorldAfterScopeEdge(false);
+      m.mv.stepWorldFrame(T0);
+      expect(m.mv.lastRendered).toEqual([]);
+    });
+  });
+
+  describe('stepWorldFrame', () => {
+    // kills: a world step that drains after the held re-issue, advancing the Step it just issued
+    it('drains before the held re-issue: the Step it issues stays undrained until the next frame', async () => {
+      const m = await fresh();
+      const link = join(m);
+      m.inputState.held.press('East', T0 - 200);
+      expect(m.frames.movementGate(), 'fixture: the bare world takes movement').toBe(true);
+      m.mv.stepWorldFrame(T0);
+      expect(link.calls.map((c) => c.input)).toEqual([moveInputToSdk({ Step: 'East' })]);
+      expect(m.mv.predictor.outstandingSteps).toBe(1);
+      expect(m.mv.predictor.predicted?.pos).toEqual({ x: 1, y: 1 });
+      m.mv.stepWorldFrame(T0 + 16);
+      expect(m.mv.predictor.predicted?.pos, 'the next frame drains it').toEqual({ x: 2, y: 1 });
+      expect(link.calls, 'nothing more is issued while the step is outstanding').toHaveLength(1);
+    });
+
+    // kills: a held re-issue that skips the movement gate
+    it('re-issues nothing for a held direction while a frame is on the stack', async () => {
+      const m = await fresh();
+      const link = join(m);
+      openHelp(m);
+      m.inputState.held.press('East', T0 - 200);
+      expect(m.frames.movementGate(), 'fixture: the frame shuts the movement gate').toBe(false);
+      m.mv.stepWorldFrame(T0);
+      expect(link.calls).toEqual([]);
+      expect(m.mv.predictor.queueDepth).toBe(0);
+    });
+
+    // kills: a held re-issue that ignores the inputs still owed across a predictor rebuild
+    it('re-issues nothing for a held direction while a sent input is still owed', async () => {
+      const m = await fresh();
+      const link = join(m);
+      m.mv.step('East');
+      m.mv.resetPredictionState();
+      m.inputState.held.press('East', T0 - 200);
+      expect(m.mv.predictor.outstandingSteps, 'fixture: the rebuilt predictor owes nothing').toBe(
+        0,
+      );
+      m.mv.stepWorldFrame(T0);
+      expect(link.calls).toHaveLength(1);
+    });
+
+    // kills: a world step that hands the renderer other entities, camera or clock than it resolved, or draws another zone
+    it('draws what it resolved for the drawn zone, at the own tile, with the frame clock', async () => {
+      const m = await fresh();
+      const r = fakeRenderer();
+      m.mv.adoptRenderer(r.renderer);
+      join(m);
+      m.session.store.upsertCharacter(remote(), T0);
+      m.session.store.upsertCharacter(
+        character({ entityId: 3n, zoneId: 1, tileX: 4, tileY: 4 }),
+        T0,
+      );
+      m.mv.stepWorldFrame(T0);
+      expect(m.mv.lastRendered).toEqual([
+        { entityId: OWN, x: 1, y: 1, action: 'Idle', facing: 'South' },
+        { entityId: REMOTE, x: 5, y: 5, action: 'Idle', facing: 'West' },
+      ]);
+      expect(r.renders).toHaveLength(1);
+      const call = r.renders[0]!;
+      expect(call.entities).toBe(m.mv.lastRendered);
+      expect(cam(call)).toEqual([1, 1]);
+      expect(call.frame).toEqual({
+        nowMs: T0,
+        reduceMotion: m.screenContext.motionPreference.reduceMotion,
+      });
+    });
+
+    // kills: a fractional-motion latch that never sets on the own entity's slide
+    it('latches fractional own motion once the own entity is drawn between tiles', async () => {
+      const m = await fresh();
+      join(m);
+      expect(m.screenContext.motionPreference.reduceMotion, 'fixture: motion is not reduced').toBe(
+        false,
+      );
+      m.mv.stepWorldFrame(T0);
+      m.mv.step('East');
+      m.mv.stepWorldFrame(T0 + 16);
+      expect(m.mv.sawFractionalOwnMotion, 'an own entity drawn on a tile does not latch').toBe(
+        false,
+      );
+      m.mv.stepWorldFrame(T0 + 116);
+      expect(entity(m.mv.lastRendered, OWN)?.x, 'fixture: drawn half way').toBe(1.5);
+      expect(m.mv.sawFractionalOwnMotion).toBe(true);
+    });
+
+    // kills: a fractional-motion latch that reads any entity, not only the own one
+    it('does not latch for a remote drawn between tiles', async () => {
+      const m = await fresh();
+      join(m);
+      const stepMs = m.config.STEP_MS;
+      m.session.store.upsertCharacter(remote(), T0);
+      m.session.store.upsertCharacter(remote({ tileX: 6 }), T0 + stepMs);
+      m.mv.stepWorldFrame(T0 + stepMs / 2 + adaptiveInterpDelayMs(0, stepMs));
+      expect(entity(m.mv.lastRendered, REMOTE)?.x, 'fixture: the remote is between tiles').toBe(
+        5.5,
+      );
+      expect(m.mv.sawFractionalOwnMotion).toBe(false);
+    });
+
+    // kills: a fractional-motion latch that counts the own entity drawn without a predicted state
+    it('does not latch for the own entity drawn between tiles before the predictor holds a state', async () => {
+      const m = await fresh();
+      connect(m);
+      const stepMs = m.config.STEP_MS;
+      m.session.store.upsertPlayer(PLAYER);
+      m.session.store.upsertCharacter(character(), T0);
+      m.session.store.upsertCharacter(character({ tileX: 2 }), T0 + stepMs);
+      m.mv.stepWorldFrame(T0 + stepMs / 2 + adaptiveInterpDelayMs(0, stepMs));
+      expect(
+        m.mv.predictor.predicted,
+        'fixture: no reconcile seeded the predictor',
+      ).toBeUndefined();
+      expect(entity(m.mv.lastRendered, OWN)?.x, 'fixture: the own entity is between tiles').toBe(
+        1.5,
+      );
+      expect(m.mv.sawFractionalOwnMotion).toBe(false);
+    });
+
+    // kills: a camera that stays at the origin, or follows another entity than the own one
+    it('the camera follows the own entity as it slides', async () => {
+      const m = await fresh();
+      const r = fakeRenderer();
+      m.mv.adoptRenderer(r.renderer);
+      m.session.store.upsertCharacter(remote(), T0);
+      join(m);
+      slideHalfTile(m);
+      expect(r.renders.map(cam)).toEqual([
+        [1, 1],
+        [1, 1],
+        [1.5, 1],
+      ]);
+    });
+
+    // kills: a camera that snaps to the origin, on either axis, while the own entity is unresolved
+    it('the camera holds the last own position while the own entity is unresolved', async () => {
+      const m = await fresh();
+      const r = fakeRenderer();
+      m.mv.adoptRenderer(r.renderer);
+      join(m);
+      m.mv.stepWorldFrame(T0);
+      m.session.store.removeCharacter(OWN);
+      m.mv.stepWorldFrame(T0 + 16);
+      expect(entity(m.mv.lastRendered, OWN), 'fixture: the own entity is unresolved').toBe(
+        undefined,
+      );
+      expect(cam(r.renders.at(-1))).toEqual([1, 1]);
+    });
+
+    // kills: a frame window rebuilt every frame or seeded at 0, or a sample on every frame
+    it('records one frame sample per completed one-second window, carried across frames', async () => {
+      const m = await fresh();
+      const t = fakeTelemetry();
+      m.mv.adoptTelemetry(t.telemetry);
+      for (const now of [T0 + 100, T0 + 500, T0 + 999]) m.mv.stepWorldFrame(now);
+      expect(t.args('recordFrameSample')).toStrictEqual([]);
+      m.mv.stepWorldFrame(T0 + 1000);
+      expect(t.args('recordFrameSample')).toStrictEqual([{ fps: 4, maxFrameMs: 499 }]);
+      m.mv.stepWorldFrame(T0 + 1500);
+      m.mv.stepWorldFrame(T0 + 2000);
+      expect(t.args('recordFrameSample')).toStrictEqual([
+        { fps: 4, maxFrameMs: 499 },
+        { fps: 2, maxFrameMs: 500 },
+      ]);
+    });
+
+    // kills: an interpolation gap recorded without an own entity, or not recorded with one
+    it("on a completed window records no interpolation gap without an own entity, and the remotes' gap with one", async () => {
+      const m = await fresh();
+      const t = fakeTelemetry();
+      m.mv.adoptTelemetry(t.telemetry);
+      m.session.store.upsertCharacter(remote(), T0);
+      m.mv.stepWorldFrame(T0 + 1000);
+      expect(t.args('recordInterpGap')).toStrictEqual([undefined]);
+      join(m);
+      m.mv.stepWorldFrame(T0 + 2000);
+      const stored = m.session.store.character(REMOTE);
+      expect(stored, 'fixture: the remote is stored').toBeDefined();
+      const gap = maxRemoteGapMs(stored === undefined ? [] : [stored], 0, m.config.STEP_MS);
+      expect(gap, 'fixture: the remote has a gap').toBeTypeOf('number');
+      expect(t.args('recordInterpGap')).toStrictEqual([undefined, gap]);
+    });
+  });
+
+  describe('switchZone', () => {
+    // kills: a switch that redraws, rebuilds or reports the zone already drawn
+    it('a switch to the zone already drawn does nothing', async () => {
+      const m = await fresh();
+      const r = fakeRenderer();
+      const t = fakeTelemetry();
+      m.mv.adoptRenderer(r.renderer);
+      m.mv.adoptTelemetry(t.telemetry);
+      const map = m.mv.rawMap;
+      const predictor = m.mv.predictor;
+      m.mv.switchZone(0);
+      expect(r.setMaps).toEqual([]);
+      expect(m.mv.rawMap).toBe(map);
+      expect(m.mv.predictor).toBe(predictor);
+      expect(t.args('setZone')).toEqual([]);
+      expect(zoneChanges(m)).toEqual([]);
+    });
+
+    // kills: a switch that commits before it draws, reports the zone before the commit, or names the wrong origin
+    it('a committed switch draws the new map, then commits it, reports the zone and records one change from the origin', async () => {
+      const m = await fresh();
+      const r = fakeRenderer();
+      m.mv.adoptRenderer(r.renderer);
+      const drawnAtSetMap: number[] = [];
+      r.state.onSetMap = () => {
+        drawnAtSetMap.push(m.mv.rawMap.zone_id);
+      };
+      const setZone: number[][] = [];
+      m.mv.adoptTelemetry(
+        fakeTelemetry({
+          setZone: (zoneId) => {
+            setZone.push([zoneId, m.mv.rawMap.zone_id]);
+          },
+        }).telemetry,
+      );
+      m.mv.switchZone(1);
+      expect(r.setMaps.map((raw) => raw.zone_id)).toEqual([1]);
+      expect(drawnAtSetMap, 'the map is drawn while zone 0 is still committed').toEqual([0]);
+      expect(m.mv.rawMap).toBe(r.setMaps[0]);
+      expect(m.mv.rawMap.zone_id).toBe(1);
+      expect(setZone, 'zone 1 is reported once, after the commit').toEqual([[1, 1]]);
+      expect(zoneChanges(m)).toEqual([
+        expect.objectContaining({ kind: 'zoneChange', fromZone: 0, toZone: 1 }),
+      ]);
+    });
+
+    // kills: a switch that keeps the previous predictor, or loses or re-stamps the held stack in the rebuild
+    it('a committed switch rebuilds the predictor and keeps the held direction with its press time', async () => {
+      const m = await fresh();
+      const predictor = m.mv.predictor;
+      m.inputState.held.press('East', T0 - 200);
+      m.mv.switchZone(1);
+      expect(m.mv.predictor).not.toBe(predictor);
+      expect(m.inputState.held.committedActive(T0)).toBe('East');
+    });
+
+    // kills: a rebuilt predictor that is not floored to the highest seq sent (Z7)
+    it('a committed switch floors the rebuilt predictor to the highest seq sent: the next intent is seq 3', async () => {
+      const m = await fresh();
+      const link = join(m);
+      m.mv.step('East');
+      m.mv.jump();
+      m.mv.switchZone(1);
+      m.mv.step('South');
+      expect(link.calls.map((c) => c.seq)).toEqual([1n, 2n, 3n]);
+      expect(m.mv.owed.count, 'the inputs sent before the switch are still owed').toBe(3);
+    });
+
+    // kills: a switch that commits any state before its draw succeeds
+    it('a switch whose draw throws keeps the map, the predictor, the held stack and the telemetry zone, and records no change', async () => {
+      const m = await fresh();
+      const r = fakeRenderer(true);
+      const t = fakeTelemetry();
+      m.mv.adoptRenderer(r.renderer);
+      m.mv.adoptTelemetry(t.telemetry);
+      const map = m.mv.rawMap;
+      const predictor = m.mv.predictor;
+      m.inputState.held.press('East', T0 - 200);
+      m.mv.switchZone(1);
+      expect(
+        r.setMaps.map((raw) => raw.zone_id),
+        'fixture: the draw is tried',
+      ).toEqual([1]);
+      expect(m.mv.rawMap).toBe(map);
+      expect(m.mv.rawMap.zone_id).toBe(0);
+      expect(m.mv.predictor).toBe(predictor);
+      expect(m.inputState.held.committedActive(T0)).toBe('East');
+      expect(t.args('setZone')).toEqual([]);
+      expect(zoneChanges(m)).toEqual([]);
+    });
+
+    // kills: a switch that draws or commits a zone the content lacks, or does not count it as a failure
+    it('a switch to a zone the content lacks never draws, keeps every state and counts as a failure', async () => {
+      const m = await fresh();
+      const r = fakeRenderer();
+      const t = fakeTelemetry();
+      m.mv.adoptRenderer(r.renderer);
+      m.mv.adoptTelemetry(t.telemetry);
+      const map = m.mv.rawMap;
+      const predictor = m.mv.predictor;
+      m.mv.switchZone(999);
+      expect(r.setMaps).toEqual([]);
+      expect(m.mv.rawMap).toBe(map);
+      expect(m.mv.predictor).toBe(predictor);
+      expect(t.args('setZone')).toEqual([]);
+      expect(zoneChanges(m)).toEqual([]);
+      m.mv.switchZone(999);
+      m.mv.switchZone(999);
+      expect(contentStaleReports(m), 'the third failure in a row reports').toBe(1);
+    });
+
+    // kills: a switch that draws or commits before it validates the new map (Z2)
+    it('a switch whose map fails validation never draws, keeps every state and counts as a failure', async () => {
+      const m = await fresh();
+      const r = fakeRenderer();
+      const t = fakeTelemetry();
+      m.mv.adoptRenderer(r.renderer);
+      m.mv.adoptTelemetry(t.telemetry);
+      const fromRaw = vi.spyOn(m.map.TileMap, 'fromRaw').mockImplementation(() => {
+        throw new Error('ragged grid');
+      });
+      const map = m.mv.rawMap;
+      const predictor = m.mv.predictor;
+      m.mv.switchZone(1);
+      expect(fromRaw, 'fixture: the validation runs').toHaveBeenCalledTimes(1);
+      expect(r.setMaps).toEqual([]);
+      expect(m.mv.rawMap).toBe(map);
+      expect(m.mv.predictor).toBe(predictor);
+      expect(t.args('setZone')).toEqual([]);
+      m.mv.switchZone(1);
+      expect(contentStaleReports(m), 'two failures report nothing').toBe(0);
+      m.mv.switchZone(1);
+      expect(contentStaleReports(m), 'the third failure in a row reports').toBe(1);
+    });
+
+    // kills: a failure streak that is not counted, or reports before three failures in a row
+    it('three failed switches in a row report the stale content once, on the third', async () => {
+      const m = await fresh();
+      m.mv.adoptRenderer(fakeRenderer(true).renderer);
+      m.mv.switchZone(1);
+      m.mv.switchZone(1);
+      expect(contentStaleReports(m)).toBe(0);
+      m.mv.switchZone(1);
+      expect(contentStaleReports(m)).toBe(1);
+    });
+
+    // kills: a committed switch that leaves the failure streak standing
+    it('a committed switch resets the failure streak: fail, fail, commit, fail reports nothing', async () => {
+      const m = await fresh();
+      const r = fakeRenderer(true);
+      m.mv.adoptRenderer(r.renderer);
+      m.mv.switchZone(1);
+      m.mv.switchZone(1);
+      r.state.throwOnSetMap = false;
+      m.mv.switchZone(1);
+      expect(m.mv.rawMap.zone_id, 'fixture: the third switch commits').toBe(1);
+      r.state.throwOnSetMap = true;
+      m.mv.switchZone(0);
+      expect(contentStaleReports(m)).toBe(0);
+      m.mv.switchZone(0);
+      m.mv.switchZone(0);
+      expect(contentStaleReports(m), 'the streak counts from the commit').toBe(1);
+    });
+
+    // kills: a zone cue whose failure counts toward the zone-sync failure streak
+    it('a zone cue that throws never counts toward the failure streak', async () => {
+      const m = await fresh();
+      const r = fakeRenderer();
+      m.mv.adoptRenderer(r.renderer);
+      const zoneName = vi.spyOn(m.session.store, 'zoneName').mockImplementation(() => {
+        throw new Error('zone names unreadable');
+      });
+      m.mv.switchZone(1);
+      m.mv.switchZone(0);
+      m.mv.switchZone(1);
+      expect(m.mv.rawMap.zone_id, 'fixture: each switch commits').toBe(1);
+      expect(zoneName, 'fixture: each commit reads the zone name').toHaveBeenCalledTimes(3);
+      r.state.throwOnSetMap = true;
+      m.mv.switchZone(0);
+      m.mv.switchZone(0);
+      expect(contentStaleReports(m)).toBe(0);
+      m.mv.switchZone(0);
+      expect(contentStaleReports(m), 'the third failure in a row reports').toBe(1);
+    });
+
+    // kills: a zone cue missing after a committed switch, or shown after a failed one
+    it('a committed switch names the zone entered on the toast; a failed one names nothing', async () => {
+      const m = await fresh();
+      const r = fakeRenderer(true);
+      m.mv.adoptRenderer(r.renderer);
+      m.session.store.upsertZoneName(1, 'Meadow');
+      m.mv.switchZone(1);
+      expect(m.feedback.toastState).toEqual({ kind: 'none' });
+      r.state.throwOnSetMap = false;
+      m.mv.switchZone(1);
+      expect(m.feedback.toastState).toEqual({
+        kind: 'shown',
+        text: m.i18n.tf('chrome.status.zoneEntered', { name: 'Meadow' }),
+        untilMs: expect.any(Number),
+      });
+    });
+
+    // kills: a committed switch that leaves the movement rule on the previous zone (Z4)
+    it('after a committed switch a predicted step obeys the new zone', async () => {
+      const m = await fresh();
+      const zone0 = m.wasm.zone_map(0) as RawTileMap;
+      const zone1 = m.wasm.zone_map(1) as RawTileMap;
+      const c = contrastStep(zone0, zone1);
+      expect(landing(zone1, c), 'fixture: the zones disagree').not.toEqual(landing(zone0, c));
+      m.mv.switchZone(1);
+      join(m, { zoneId: 1, tileX: c.from.x, tileY: c.from.y });
+      expect(m.mv.predictor.predicted?.pos, 'fixture: seeded in zone 1').toEqual(c.from);
+      m.mv.step(c.dir);
+      m.mv.stepWorldFrame(T0 + 16);
+      expect(m.mv.predictor.predicted?.pos).toEqual(landing(zone1, c));
+    });
+
+    // kills: a switch that moves the movement rule to the new zone before its draw succeeds (X12)
+    it('after a switch whose draw throws a predicted step still obeys the drawn zone', async () => {
+      const m = await fresh();
+      const zone0 = m.wasm.zone_map(0) as RawTileMap;
+      const zone1 = m.wasm.zone_map(1) as RawTileMap;
+      const c = contrastStep(zone0, zone1);
+      expect(landing(zone1, c), 'fixture: the zones disagree').not.toEqual(landing(zone0, c));
+      m.mv.adoptRenderer(fakeRenderer(true).renderer);
+      join(m, { zoneId: 0, tileX: c.from.x, tileY: c.from.y });
+      m.mv.switchZone(1);
+      expect(m.mv.rawMap.zone_id, 'fixture: the switch fails').toBe(0);
+      m.mv.step(c.dir);
+      m.mv.stepWorldFrame(T0 + 16);
+      expect(m.mv.predictor.predicted?.pos).toEqual(landing(zone0, c));
+    });
+  });
+
+  describe('reconcileFromStore', () => {
+    // kills: a reconcile that does not floor the seq to the row's ack or settle the inputs it covers
+    it('after a reconcile against an ack of 7 the next intent is seq 8, and the inputs it covers are settled', async () => {
+      const m = await fresh();
+      const link = join(m);
+      m.mv.step('East');
+      m.session.store.upsertCharacter(character({ ackedSeq: 7n }), clock.t);
+      m.mv.reconcileFromStore();
+      expect(m.mv.owed.count).toBe(0);
+      m.mv.step('South');
+      expect(link.calls.map((c) => c.seq)).toEqual([1n, 8n]);
+    });
+
+    // kills: a reconcile that seeds the predictor from a row in a zone it could not switch to
+    it('a reconcile whose zone switch fails returns before it seeds the predictor', async () => {
+      const m = await fresh();
+      const t = fakeTelemetry();
+      m.mv.adoptRenderer(fakeRenderer(true).renderer);
+      m.mv.adoptTelemetry(t.telemetry);
+      join(m, { zoneId: 1 });
+      expect(m.mv.rawMap.zone_id, 'fixture: the switch fails').toBe(0);
+      expect(m.mv.predictor.predicted).toBeUndefined();
+      expect(t.args('recordReconcile')).toEqual([]);
+    });
+
+    // kills: a reconcile that does not follow the own row into another zone
+    it('a reconcile against an own row in another zone switches to it and seeds the predictor there', async () => {
+      const m = await fresh();
+      const r = fakeRenderer();
+      m.mv.adoptRenderer(r.renderer);
+      join(m, { zoneId: 1 });
+      expect(m.mv.rawMap.zone_id).toBe(1);
+      expect(r.setMaps.map((raw) => raw.zone_id)).toEqual([1]);
+      expect(m.mv.predictor.predicted?.pos).toEqual({ x: 1, y: 1 });
+    });
+
+    // kills: a reconcile that narrows an ack past the safe-integer bound instead of skipping the batch
+    it('skips a batch whose ack is past the safe-integer bound: nothing seeded, nothing settled', async () => {
+      const m = await fresh();
+      const t = fakeTelemetry();
+      m.mv.adoptTelemetry(t.telemetry);
+      connect(m);
+      m.mv.step('East');
+      m.session.store.upsertPlayer(PLAYER);
+      m.session.store.upsertCharacter(
+        character({ ackedSeq: BigInt(Number.MAX_SAFE_INTEGER) + 1n }),
+        clock.t,
+      );
+      expect(() => m.mv.reconcileFromStore()).not.toThrow();
+      expect(m.mv.predictor.predicted).toBeUndefined();
+      expect(m.mv.owed.count).toBe(1);
+      expect(t.args('recordReconcile')).toEqual([]);
+      m.session.store.upsertCharacter(character({ ackedSeq: 1n }), clock.t);
+      m.mv.reconcileFromStore();
+      expect(m.mv.owed.count, 'positive control: an ack in bound settles it').toBe(0);
+      expect(m.mv.predictor.predicted?.pos).toEqual({ x: 1, y: 1 });
+    });
+
+    // kills: a reconcile that reads an own character without the own player row
+    it('does nothing for an own character row with no player row', async () => {
+      const m = await fresh();
+      connect(m);
+      m.mv.step('East');
+      m.session.store.upsertCharacter(character({ ackedSeq: 5n }), clock.t);
+      m.mv.reconcileFromStore();
+      expect(m.mv.predictor.predicted).toBeUndefined();
+      expect(m.mv.owed.count).toBe(1);
+      m.session.store.upsertPlayer(PLAYER);
+      m.mv.reconcileFromStore();
+      expect(m.mv.owed.count, 'positive control: with the player row it settles').toBe(0);
+      expect(m.mv.predictor.predicted?.pos).toEqual({ x: 1, y: 1 });
+    });
+
+    // kills: a reconcile recorded other than once, or a correction recorded without a divergence
+    it('records one reconcile per reconcile, and a correction only when it diverged', async () => {
+      const m = await fresh();
+      const t = fakeTelemetry();
+      m.mv.adoptTelemetry(t.telemetry);
+      const counts = (): number[] => [
+        t.args('recordReconcile').length,
+        t.args('recordCorrection').length,
+      ];
+      join(m);
+      expect(counts(), 'the seeding reconcile').toEqual([1, 0]);
+      m.session.store.upsertCharacter(character({ tileY: 2 }), clock.t);
+      m.mv.reconcileFromStore();
+      expect(counts(), 'a pullback to (1,2)').toEqual([2, 1]);
+      m.mv.reconcileFromStore();
+      expect(counts(), 'the same row again').toEqual([3, 1]);
+    });
+  });
+
+  describe('sendIntent', () => {
+    // kills: intents sent with other seqs than 1, 2, 3 as bigints, or in another shape than the SDK's
+    it('sends consecutive intents with seq 1, 2, 3 as bigints, in the SDK input shape', async () => {
+      const m = await fresh();
+      const link = join(m);
+      m.mv.step('East');
+      m.mv.jump();
+      m.session.store.upsertCharacter(character({ ackedSeq: 2n }), clock.t);
+      m.mv.reconcileFromStore();
+      m.mv.sendIntent({ Face: 'North' });
+      expect(link.calls).toEqual([
+        { input: moveInputToSdk({ Step: 'East' }), seq: 1n },
+        { input: moveInputToSdk('Jump'), seq: 2n },
+        { input: moveInputToSdk({ Face: 'North' }), seq: 3n },
+      ]);
+    });
+
+    // kills: a send counter that misses an issued intent
+    it('counts each issued intent in moveSendCount', async () => {
+      const m = await fresh();
+      join(m);
+      m.mv.step('East');
+      m.mv.jump();
+      expect(m.mv.moveSendCount).toBe(2);
+    });
+
+    // kills: a frozen link that still predicts, sends, counts or owes the intent
+    it('a frozen link sends nothing and predicts nothing; once live, the next intent is seq 1', async () => {
+      const m = await fresh();
+      const link = join(m);
+      link.state.frozen = true;
+      m.mv.step('East');
+      expect(link.calls).toEqual([]);
+      expect(m.mv.predictor.queueDepth).toBe(0);
+      expect(m.mv.moveSendCount).toBe(0);
+      expect(m.mv.owed.count).toBe(0);
+      link.state.frozen = false;
+      m.mv.step('East');
+      expect(link.calls.map((c) => c.seq)).toEqual([1n]);
+    });
+
+    // kills: a send with no connection mounted that still predicts the intent
+    it('with no connection mounted sends nothing and predicts nothing', async () => {
+      const m = await fresh();
+      m.session.adoptIdentity(ME);
+      m.mv.step('East');
+      expect(m.mv.predictor.queueDepth).toBe(0);
+      expect(m.mv.moveSendCount).toBe(0);
+      const link = connect(m);
+      m.mv.step('East');
+      expect(link.calls.map((c) => c.seq)).toEqual([1n]);
+    });
+
+    // kills: an input marked owed only after its reducer call is made
+    it('the seq is owed before the reducer call is made', async () => {
+      const m = await fresh();
+      const link = join(m);
+      const owedAtCall: number[] = [];
+      link.state.onSend = () => {
+        owedAtCall.push(m.mv.owed.count);
+      };
+      m.mv.step('East');
+      expect(owedAtCall).toEqual([1]);
+    });
+
+    // kills: a round trip timed from another reading than the send, or recorded more than once
+    it('a resolved send records one round trip: the clock at settle minus the clock at send', async () => {
+      const m = await fresh();
+      const t = fakeTelemetry();
+      m.mv.adoptTelemetry(t.telemetry);
+      const link = join(m);
+      m.mv.step('East');
+      clock.t = T0 + 42;
+      link.settles[0]?.resolve();
+      await flush();
+      expect(t.args('recordRtt')).toEqual([42]);
+    });
+
+    // kills: a round-trip sink failure that takes the send down the rejection path
+    it('a resolved send whose round-trip sink throws is still a success: nothing rejected, nothing re-reconciled', async () => {
+      const m = await fresh();
+      const t = fakeTelemetry({
+        recordRtt: () => {
+          throw new Error('rtt sink down');
+        },
+      });
+      m.mv.adoptTelemetry(t.telemetry);
+      const link = join(m);
+      m.mv.step('East');
+      link.settles[0]?.resolve();
+      await flush();
+      expect(m.mv.moveRejectCount).toBe(0);
+      expect(m.mv.owed.count).toBe(1);
+      expect(m.mv.predictor.pendingCount).toBe(1);
+      expect(t.args('recordReconcile')).toHaveLength(1);
+    });
+
+    // kills: an intent declined at the queue cap that is still sent, counted, or moves the seq floor
+    it('an intent the predictor declines at the queue cap sends nothing, counts nothing and moves no seq floor', async () => {
+      const m = await fresh();
+      const link = join(m);
+      const cap = m.config.QUEUE_CAP;
+      for (let i = 0; i < cap; i += 1) m.mv.step('East');
+      expect(link.calls, 'fixture: the queue is full').toHaveLength(cap);
+      m.mv.step('East');
+      expect(link.calls).toHaveLength(cap);
+      expect(m.mv.moveSendCount).toBe(cap);
+      m.mv.resetPredictionState();
+      m.mv.step('East');
+      expect(link.calls.at(-1)?.seq).toBe(BigInt(cap + 1));
+    });
+  });
+
+  describe('a rejected send', () => {
+    // kills: a rejection that keeps the seq owed, records a round trip, or does not re-reconcile after the drop
+    it('releases the owed seq, drops the op and re-reconciles from the store', async () => {
+      const m = await fresh();
+      const t = fakeTelemetry();
+      m.mv.adoptTelemetry(t.telemetry);
+      const link = join(m);
+      m.mv.step('East');
+      link.settles[0]?.reject(new Error('rejected'));
+      await flush();
+      expect(m.mv.owed.count).toBe(0);
+      expect(m.mv.predictor.pendingCount).toBe(0);
+      expect(m.mv.predictor.queueDepth, 'the reconcile rebuilt the queue').toBe(0);
+      expect(t.args('recordReconcile'), 'the seed and the forced reconcile').toHaveLength(2);
+      expect(t.args('recordIntentReject')).toHaveLength(1);
+      expect(m.mv.moveRejectCount).toBe(1);
+      expect(t.args('recordRtt')).toEqual([]);
+    });
+
+    // kills: a rejection that re-reconciles (or counts an intent reject) when the live predictor never held the op (S10)
+    it('of an op the live predictor does not hold releases the seq, triggers no reconcile and is a dropped=0 breadcrumb', async () => {
+      const m = await fresh();
+      const t = fakeTelemetry();
+      m.mv.adoptTelemetry(t.telemetry);
+      const link = join(m);
+      m.mv.step('East');
+      m.mv.resetPredictionState();
+      link.settles[0]?.reject(new Error('rejected'));
+      await flush();
+      expect(m.mv.owed.count).toBe(0);
+      expect(t.args('recordReconcile'), 'the seed only').toHaveLength(1);
+      expect(m.mv.predictor.predicted).toBeUndefined();
+      expect(t.args('recordIntentReject')).toEqual([]);
+      expect(m.mv.moveRejectCount).toBe(1);
+      expect(breadcrumbs(m)).toEqual([
+        `${m.feedback.MOVE_REJECT_PREFIX}seq=1 dropped=0 count=1 breadcrumb=1/16`,
+      ]);
+    });
+
+    // kills: a first rejection with no breadcrumb, or one in another format (S11)
+    it('the first rejection leaves one breadcrumb naming the seq, the drop, the count and the budget', async () => {
+      const m = await fresh();
+      const link = join(m);
+      await sendAndReject(m, link, 20_000);
+      expect(breadcrumbs(m)).toEqual([
+        `${m.feedback.MOVE_REJECT_PREFIX}seq=1 dropped=1 count=1 breadcrumb=1/16`,
+      ]);
+    });
+
+    // kills: a breadcrumb gap other than 3000 ms, or a count that forgets the suppressed rejections
+    it('a rejection 2999 ms after a breadcrumb leaves none; one 3000 ms after leaves one counting both', async () => {
+      const m = await fresh();
+      const link = join(m);
+      await sendAndReject(m, link, 20_000);
+      await sendAndReject(m, link, 22_999);
+      expect(breadcrumbs(m)).toHaveLength(1);
+      await sendAndReject(m, link, 23_000);
+      expect(breadcrumbs(m)).toEqual([
+        `${m.feedback.MOVE_REJECT_PREFIX}seq=1 dropped=1 count=1 breadcrumb=1/16`,
+        `${m.feedback.MOVE_REJECT_PREFIX}seq=3 dropped=1 count=2 breadcrumb=2/16`,
+      ]);
+      expect(m.mv.moveRejectCount, 'every rejection is counted').toBe(3);
+    });
+
+    // kills: a breadcrumb cap other than 16, or one that elapsed time reopens
+    it('leaves at most 16 breadcrumbs in a session, however far apart the rejections', async () => {
+      const m = await fresh();
+      const link = join(m);
+      await inSequence(16, (i) => sendAndReject(m, link, 20_000 + i * 3000));
+      expect(breadcrumbs(m)).toHaveLength(16);
+      expect(breadcrumbs(m).at(-1)).toBe(
+        `${m.feedback.MOVE_REJECT_PREFIX}seq=16 dropped=1 count=1 breadcrumb=16/16`,
+      );
+      await sendAndReject(m, link, 20_000 + 1_000_000);
+      expect(breadcrumbs(m)).toHaveLength(16);
+      expect(m.mv.moveRejectCount).toBe(17);
+    });
+
+    // kills: a rejection that re-reconciles before it releases the owed seq, so the pullback cannot re-issue (X2)
+    it('a dropped rejection whose forced reconcile diverges re-issues the held direction', async () => {
+      const m = await fresh();
+      const link = join(m);
+      m.inputState.held.press('East', T0 - 200);
+      m.mv.step('East');
+      m.mv.stepWorldFrame(T0 + 16);
+      expect(m.mv.predictor.predicted?.pos, 'fixture: the step is predicted').toEqual({
+        x: 2,
+        y: 1,
+      });
+      expect(link.calls, 'fixture: the frame re-issues nothing while it is owed').toHaveLength(1);
+      clock.t = T0 + 32;
+      link.settles[0]?.reject(new Error('rejected'));
+      await flush();
+      expect(link.calls).toEqual([
+        { input: moveInputToSdk({ Step: 'East' }), seq: 1n },
+        { input: moveInputToSdk({ Step: 'East' }), seq: 2n },
+      ]);
+    });
+
+    // kills: a rejection with no fate line on the dev log, or one naming another seq or drop (R7)
+    it('with the dev log on, each rejection writes one fate line naming its seq and whether it dropped', async () => {
+      vi.stubEnv('VITE_MR_DEVLOG', 'send');
+      const m = await fresh();
+      expect(m.config.fateLogger, 'fixture: the dev log is on').toBeDefined();
+      const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+      const link = join(m);
+      await sendAndReject(m, link, 20_000);
+      m.mv.step('East');
+      m.mv.resetPredictionState();
+      link.settles.at(-1)?.reject(new Error('rejected'));
+      await flush();
+      const lines = log.mock.calls
+        .map((call) => String(call[0]))
+        .filter((line) => line.startsWith('<- '));
+      expect(lines).toEqual([
+        formatFateLine('enqueueMove', 'rejected', [{ seq: 1, dropped: true }]),
+        formatFateLine('enqueueMove', 'rejected', [{ seq: 2, dropped: false }]),
+      ]);
+    });
+  });
+
+  describe('resetPredictionState', () => {
+    // kills: a reset that keeps the previous predictor, does not floor it to the last seq sent, or keeps the held stack
+    it('rebuilds the predictor floored to the last seq sent and clears the held stack', async () => {
+      const m = await fresh();
+      const link = join(m);
+      m.mv.step('East');
+      m.mv.jump();
+      m.inputState.held.press('East', T0 - 200);
+      const predictor = m.mv.predictor;
+      m.mv.resetPredictionState();
+      expect(m.mv.predictor).not.toBe(predictor);
+      expect(m.mv.predictor.predicted).toBeUndefined();
+      expect(m.inputState.held.active()).toBeUndefined();
+      m.mv.step('South');
+      expect(link.calls.map((c) => c.seq)).toEqual([1n, 2n, 3n]);
+    });
+
+    // kills: a reset that keeps the fractional-motion latch
+    it('clears the fractional-motion latch', async () => {
+      const m = await fresh();
+      join(m);
+      slideHalfTile(m);
+      expect(m.mv.sawFractionalOwnMotion, 'fixture: the slide latched').toBe(true);
+      m.mv.resetPredictionState();
+      expect(m.mv.sawFractionalOwnMotion).toBe(false);
+    });
+
+    // kills: a reset that keeps the camera hold, on either axis
+    it('puts the camera hold back at the origin: the next frame with the own entity unresolved draws at 0,0', async () => {
+      const m = await fresh();
+      const r = fakeRenderer();
+      m.mv.adoptRenderer(r.renderer);
+      join(m);
+      m.mv.stepWorldFrame(T0);
+      expect(cam(r.renders[0]), 'fixture: the camera is on the own tile').toEqual([1, 1]);
+      m.session.store.removeCharacter(OWN);
+      m.mv.resetPredictionState();
+      m.mv.stepWorldFrame(T0 + 16);
+      expect(cam(r.renders.at(-1))).toEqual([0, 0]);
+    });
+  });
+
+  describe('zoneWarps', () => {
+    // kills: warps read from the drawn map instead of the zone asked for, or read again on every call
+    it('returns the warps of the zone asked for, read once per zone', async () => {
+      const m = await fresh();
+      m.mv.setRawMapZoneForTest(1);
+      const warps = m.mv.zoneWarps(0);
+      expect(warps).toEqual((m.wasm.zone_map(0) as RawTileMap).warps);
+      expect(warps.length, 'fixture: zone 0 has a warp').toBeGreaterThan(0);
+      expect(m.mv.zoneWarps(0)).toBe(warps);
+    });
+
+    // kills: a warp lookup that throws for a zone the content lacks
+    it('is empty for a zone the content lacks', async () => {
+      const m = await fresh();
+      expect(m.mv.zoneWarps(999)).toEqual([]);
+    });
+  });
+});
