@@ -1,0 +1,486 @@
+// shell/movement — the own character in its zone: the drawn map (`rawMap`), the predictor and the
+// intents it sends (`sendIntent`, with their sequence numbers and the reject path), the reconcile
+// against each authoritative batch (`reconcileFromStore`), the zone switch (`switchZone`) and the
+// prediction reset, the inputs still owed (`owed`), the frame loop's world step, and the renderer
+// and telemetry handles the step draws and samples through.
+//
+// Only this module assigns its bindings. `main.ts` reads them through their imports and changes
+// them only by calling it: `sendIntent` and `jump` from the router, `switchZone` and
+// `resetPredictionState` from the `connect` callbacks, `owed`'s own `clear` on a reconnect,
+// `reconcileFromStore` from the batch listener `main.ts` registers, and five owner functions —
+// the renderer and telemetry mounts (`adoptRenderer`, `adoptTelemetry`), the world step
+// (`stepWorldFrame`), the scope callback's reveal (`revealWorldAfterScopeEdge`) and the DEV
+// snapshot's test-only zone setter (`setRawMapZoneForTest`). The module scope builds the boot map,
+// the predictor, the owed-input set, the render resolver and the frame window; it registers
+// nothing, writes nothing to the document and resolves no string.
+
+// client-wasm (built `wasm-pack build client-wasm --target bundler`; resolved by
+// vite-plugin-wasm, awaited at module top level — see vite.config.ts / server.fs.allow).
+import { apply_move, set_active_zone, zone_map } from '../../../client-wasm/pkg/client_wasm.js';
+import {
+  characterToPredictedBaseline,
+  moveInputToSdk,
+  type SdkCharacterFields,
+  type WasmDirection,
+  type WasmMoveInput,
+} from '../convert/convert';
+import { RATE_LIMIT_INITIAL, rateLimitTick } from '../net/devLog';
+import { revealAfterScopeEdge } from '../net/worldScope';
+import { shouldReportZoneSyncFailure } from '../net/zoneSyncGuard';
+import { createFrameWindow, frameTick } from '../observability/frameWindow';
+import { maxRemoteGapMs } from '../observability/interpGap';
+import { type ClientTelemetry, NOOP_TELEMETRY } from '../observability/telemetry';
+import { reissueDir } from '../prediction/heldKeys';
+import { OwedInputs } from '../prediction/owedInputs';
+import { type ApplyMove, boundSeq, Predictor } from '../prediction/predictor';
+import { type RawWarpDef, TileMap } from '../render/map';
+import { RenderResolver, walkableIn } from '../render/renderResolver';
+import type { RenderEntity, WorldRenderer } from '../render/world';
+import { makeZoneChange } from '../ui/eventRing';
+import { t as i18nT, tf } from '../ui/i18n/resolver';
+import { resetBattleFrame } from './battleFrame';
+import { fateLogger, QUEUE_CAP, STEP_MS, ZONE_ID } from './config';
+import { errorRing, eventRing, MOVE_REJECT_PREFIX, reportError, route } from './feedback';
+import { movementGate } from './frames';
+import { held } from './inputState';
+import { motionPreference } from './screenContext';
+import { conn, identity, resetEmitLatches, store } from './session';
+
+// rawMap is `let` — replaced on zone warp (zone_map() re-called for the new zone id).
+export let rawMap = zone_map(ZONE_ID);
+
+// Seeded with the shared no-op; main() mounts what `startClientTelemetry` resolves to, once
+// (adoptTelemetry): the live handle, or this same no-op when telemetry is off or its bootstrap
+// failed.
+export let telemetry: ClientTelemetry = NOOP_TELEMETRY;
+// Frame accumulator — created ONCE, carried across rAF frames by the frame hunk.
+let frameWindow = createFrameWindow(performance.now());
+
+// The injected rule IS the client-wasm export (same compiled code as the server).
+const applyMove = apply_move as unknown as ApplyMove;
+export let predictor = new Predictor(applyMove, STEP_MS, QUEUE_CAP);
+// Sent inputs the server has neither rejected nor acked on the own row. Deliberately NOT
+// part of `resetPredictionState`: an input on the wire when a warp rebuilds the predictor is
+// still owed, and this is the only place that still counts it. Cleared on reconnect.
+export const owed = new OwedInputs();
+// Routes own (slide clock) vs remote (interpolation buffer) renders (M8.6b).
+const resolver = new RenderResolver(STEP_MS);
+// renderer is module-scope so switchZone (below) can call setMap without
+// being inside main(). Defined here; main() mounts it once (adoptRenderer) before its async init.
+export let renderer: WorldRenderer | undefined;
+// Camera hold — persists the last resolved tile position so the camera
+// doesn't snap to origin when the own entity is temporarily unresolved (warp / reconnect).
+let lastCamX = 0;
+let lastCamY = 0;
+
+// Sticky DEV latch: set once the own entity renders a fractional sub-tile position
+// (proves the slide clock is wired, not raw integer tiles). Never reset to false
+// except on reconnect. The e2e reads it via window.__game().
+export let sawFractionalOwnMotion = false;
+// DEV observation: the positions the frame loop last handed the renderer, so the e2e can
+// watch a REMOTE sprite move between its authoritative tiles. Read via window.__game().
+export let lastRendered: readonly RenderEntity[] = [];
+
+// Whether the frame loop draws characters. A new connection's scope opens unsettled with no own
+// character in the store, and the world stays undrawn until the own zone's characters have
+// arrived, so a login or reconnect never shows the player alone in an empty zone.
+let worldRevealed = true;
+
+// --- M12.5c: prediction-state reset (moved to module scope for switchZone access) ----
+// Resets the predictor, slide clock, held keys, and sticky latches without touching
+// the store or rawMap. Called from switchZone AND from onReconnect.
+export function resetPredictionState(): void {
+  predictor = new Predictor(applyMove, STEP_MS, QUEUE_CAP);
+  // the rebuilt predictor must never re-issue a seq already
+  // sent on this socket — otherwise the server rejects the player's first post-warp
+  // move as "stale seq" and it is (correctly, same-epoch) evicted. Floor the fresh
+  // instance to the highest seq ever sent; the gap this leaves is legal because the
+  // server's stale-seq guard is monotonic, not consecutive.
+  predictor.seedSeq(lastSentSeq);
+  resolver.reset();
+  held.clear();
+  sawFractionalOwnMotion = false;
+  resetBattleFrame();
+  // Reset camera hold so a fresh zone/reconnect starts at origin rather than
+  // holding a position from a prior zone.
+  lastCamX = 0;
+  lastCamY = 0;
+  // re-baseline the event-emit latches (NOT the rings — those are the
+  // session buffer). After a reconnect/zone-switch the old battle is GC'd and the rating
+  // baseline must be re-seeded from the first fresh batch, not carried across.
+  resetEmitLatches();
+}
+
+// --- M12.5c: idempotent zone-switch --------------------------------
+// Validates the new zone's map BEFORE mutating any state (12.5c-3: parse-first).
+// Touches no character row: the store holds each subscribed zone's characters (worldScope.ts
+// decides which zones) and the render filter (currentZoneId) draws only the current zone's.
+// Idempotent: a no-op if newZoneId already matches rawMap (prevents double-switch when
+// both onOwnWarp and the reconcile listener fire on the same live warp).
+
+// e-2 (M13.5e): track consecutive zone-switch failures so stale content is surfaced.
+let zoneSyncFailureCount = 0;
+
+// The warps of a zone, from the same content switchZone draws (zone_map), kept per zone id: the
+// world scope asks on every run. The caller names the zone the authoritative own row is in,
+// never rawMap's. A zone the content does not hold has no warps to prefetch through.
+const zoneWarpsById = new Map<number, readonly RawWarpDef[]>();
+export function zoneWarps(zoneId: number): readonly RawWarpDef[] {
+  const held = zoneWarpsById.get(zoneId);
+  if (held !== undefined) return held;
+  let warps: readonly RawWarpDef[] = [];
+  try {
+    warps = zone_map(zoneId).warps ?? [];
+  } catch {
+    // No such zone in the content: nothing to prefetch.
+  }
+  zoneWarpsById.set(zoneId, warps);
+  return warps;
+}
+
+export function switchZone(newZoneId: number): void {
+  if (newZoneId === rawMap.zone_id) return;
+  let switched = false;
+  try {
+    // capture the origin zone BEFORE the commit overwrites rawMap.
+    const fromZone = rawMap.zone_id;
+    const newRawMap = zone_map(newZoneId);
+    TileMap.fromRaw(newRawMap); // validate BEFORE any mutation — throws on bad data
+    renderer?.setMap(newRawMap); // draw BEFORE committing zone state (RT-SZ-01: atomicity)
+    set_active_zone(newZoneId);
+    rawMap = newRawMap;
+    telemetry.setZone(newZoneId);
+    // Preserve the held stack across the WARP rebuild only — the
+    // reconnect arm's clear is load-bearing (per-path invariant).
+    const heldSnapshot = held.snapshot();
+    resetPredictionState();
+    held.restore(heldSnapshot);
+    zoneSyncFailureCount = 0; // success: reset streak
+    // emit the zone-change event ONLY on the success path, after set_active_zone.
+    eventRing.push(makeZoneChange(fromZone, newZoneId));
+    switched = true;
+  } catch (err) {
+    console.error('[zone-sync] zone switch to %s failed — keeping current zone', newZoneId, err);
+    zoneSyncFailureCount++;
+    if (shouldReportZoneSyncFailure(zoneSyncFailureCount)) {
+      reportError('content-stale', i18nT('chrome.status.contentStale'));
+    }
+  }
+  // qf-15 (QF15.1): name the zone the SERVER put the character in — toast + live region
+  // (route) — only after a committed switch. Its own try keeps switchZone total (onOwnWarp calls
+  // it unguarded, before the warped row is ingested) and keeps a cue failure out of the zone-sync
+  // failure streak. Both warp paths (onOwnWarp, the reconcile listener) converge here and the guard
+  // above makes one real zone change exactly one cue. The name is content (zone_def rows in the
+  // store); an unknown zone announces nothing. A rejoin whose character is in a zone other than the
+  // map the client shows announces too.
+  if (!switched) return;
+  try {
+    const name = store.zoneName(newZoneId);
+    if (name !== undefined) route('zone-cue', tf('chrome.status.zoneEntered', { name }));
+  } catch (err) {
+    console.error('[zone-cue] announcing zone %s failed', newZoneId, err);
+  }
+}
+
+// --- reconcile own character on every coherent (batched) authoritative snapshot --
+// extracted to a module-scope TOTAL function so BOTH callers share
+// one body — the batch listener main.ts registers AND the movement-rejection .catch in sendIntent.
+// The rejection path MUST actively re-reconcile: when the rejected send is a burst
+// tail, NO further authoritative batch arrives (server state unchanged), so waiting
+// for the next batch would leave the phantom op replaying forever.
+export function reconcileFromStore(): void {
+  // Internal try/catch is the single totality source (12.5c-4 no-throw contract):
+  // neither caller can be blown up by a wasm/predictor throw in here.
+  try {
+    if (identity === '') return;
+    const own = store.ownCharacter(identity);
+    const player = store.player(identity);
+    // Early-exit when own/player are absent (store reset mid-gap): SAFE, but
+    // transient after a mid-gap dropRejected — #pending already dropped, #queue
+    // still reflects the phantom — self-heals on the next batch reconcile.
+    if (own === undefined || player === undefined) return;
+
+    // State-based zone sync — catches a character INSERTED in a zone other than
+    // the one drawn (a join that resumes where the last session left, or a rejoin
+    // whose saved zone is gone and starts on the zone 0 spawn): an insert fires no
+    // onUpdate, so the edge-triggered onOwnWarp never fires; but the zone mismatch
+    // IS visible here on every batch. Also subsumes live-warp: switchZone is idempotent so if
+    // onOwnWarp already updated rawMap this is a no-op.
+    // After switchZone, fall through to reconcile: this seeds the fresh predictor
+    // from the authoritative baseline so ownPredictedTile is non-null on the same
+    // batch (seeding reconcile returns false → no spurious re-issue).
+    if (own.row.zoneId !== rawMap.zone_id) {
+      switchZone(own.row.zoneId);
+      // e-2 (M13.5e): if the switch failed, rawMap is still the old zone. Reconciling
+      // against the wrong map would seed the predictor with positions from a different
+      // zone and produce ghost movement. Return early — the error is already surfaced
+      // by switchZone via shouldReportZoneSyncFailure / reportError.
+      if (own.row.zoneId !== rawMap.zone_id) return;
+    }
+
+    const now = performance.now();
+    // The store holds wasm-shaped rows; rebuild the SDK movement subset so the
+    // single-sourced rebasing baseline (convert.ts) stays the one rule.
+    const sdkFields: SdkCharacterFields = {
+      tileX: own.row.tileX,
+      tileY: own.row.tileY,
+      facing: { tag: own.row.facing },
+      action: { tag: own.row.action },
+      moveStartedAtMs: own.row.moveStartedAtMs,
+    };
+    const baseline = characterToPredictedBaseline(sdkFields, now, STEP_MS);
+    // The ack is the own character row's `ackedSeq`, so it is from the same row, and the
+    // same transaction, as the position and queue this reconcile reads.
+    // Fail-loud u64→number bound (M8.8e §B) replacing the unbounded downcast.
+    // An acked seq past the safe-integer bound is a corrupt/hostile server
+    // field — log loudly and skip THIS batch's reconcile, never wedge the UI.
+    let ackedSeq: number;
+    try {
+      ackedSeq = boundSeq(own.row.ackedSeq);
+    } catch (err) {
+      console.error(`[reconcile] ${(err as Error).message}; skipping batch`);
+      return;
+    }
+    owed.acked(ackedSeq);
+    // Reconnect re-seed (M8.8e §A): keep #nextSeq ≥ the server ack at all times.
+    predictor.seedSeq(ackedSeq);
+    // predictor.reconcile is inside the outer try-catch: a wasm throw
+    // here is contained and never starves sibling batch listeners.
+    const diverged = predictor.reconcile(baseline, own.row.moveQueue, ackedSeq, now);
+    telemetry.recordReconcile();
+    if (diverged) telemetry.recordCorrection();
+    // Honor reconcile's documented divergence return: on a genuine server
+    // pullback, re-commit the held direction so a held key keeps walking from the
+    // corrected baseline (same held-state-guarded dedup + hold-commit tap/hold
+    // discrimination as the rAF frame loop).
+    // gate this second continuation emitter on the same outstanding-work
+    // predicate as the rAF loop: nothing the server still owes this predictor, and no
+    // sent input still unaccounted for (`owed`, which outlives a predictor rebuild). Cost
+    // is bounded by the next authoritative batch (<= ~STEP_MS + RTT), never stuck: every
+    // server-side queue mutation writes the character row with its ack, and the reject
+    // path settles `owed` and force-reconciles here.
+    if (diverged && predictor.outstandingSteps === 0 && owed.count === 0 && movementGate()) {
+      const heldDir = reissueDir(held.committedActive(now), predictor.lastQueuedDir);
+      if (heldDir !== undefined) sendIntent({ Step: heldDir });
+    }
+  } catch (err) {
+    console.error('[reconcile] uncaught error', err);
+  }
+}
+
+// --- input: predict locally + send the intent to the M2 reducer (seq-tracked) ----
+// highest seq ever handed to enqueueMove — the seedSeq floor for rebuilds.
+let lastSentSeq = 0;
+
+// --- movement-rejection diagnostics -----------------------------
+// Rejections stay SILENT to the player (M2 §3), so without a diagnostic an F9 bundle from a
+// rubber-banding session shows nothing. Two sinks close that: the flag-gated console fate line
+// and a rate-limited errorRing breadcrumb (bundle-only, overlay-filtered). ONE prefix const
+// (`MOVE_REJECT_PREFIX`, shell/feedback.ts) feeds both the formatter and that filter, so they
+// cannot drift apart.
+// 16 breadcrumbs leave >= 48 of the 64 ring slots for real crash records.
+// `minGapMs`, not `windowMs` — the substring `window` reds the dev-observability eval.
+const MOVE_REJECT_POLICY = { minGapMs: 3_000, cap: 16 };
+// MODULE scope: inside the helper this would re-initialise per rejection and the gap and
+// the cap would both silently do nothing.
+let moveRejectLimit = RATE_LIMIT_INITIAL;
+// DEV e2e observability — intents actually issued / rejection callbacks seen.
+export let moveSendCount = 0;
+export let moveRejectCount = 0;
+/** Record one rejected movement intent. TOTAL — see the catch. */
+function noteMoveRejection(seq: number, dropped: boolean): void {
+  try {
+    moveRejectCount += 1; // Every rejection callback, dropped or not
+    fateLogger?.('enqueueMove', 'rejected', [{ seq, dropped }]);
+    // Monotonic clock, as elsewhere on this path. rateLimitTick is PURE — write it back.
+    const tick = rateLimitTick(moveRejectLimit, performance.now(), MOVE_REJECT_POLICY);
+    moveRejectLimit = tick.state;
+    if (tick.emit) {
+      errorRing.push(
+        'reducer',
+        `${MOVE_REJECT_PREFIX}seq=${seq} dropped=${dropped ? 1 : 0} count=${tick.emit.pending} breadcrumb=${tick.state.emitted}/${MOVE_REJECT_POLICY.cap}`,
+      );
+    }
+    if (dropped) telemetry.recordIntentReject();
+  } catch {
+    // Diagnostics must never escalate a movement rejection into a user-visible error:
+    // a throw here rejects the .catch handler's promise, which reaches the
+    // unhandledrejection listener, which calls pushError, which SHOWS the overlay.
+  }
+}
+export function sendIntent(input: WasmMoveInput): void {
+  // Single choke point for the movement freeze: a D-pad press (a Face),
+  // the frame-loop held re-issue, AND the reconcile-listener divergence
+  // re-issue all route through here, so this one gate covers every movement path.
+  // No prediction against a dead link either — enqueue is skipped, not just the send.
+  if (conn === undefined || conn.linkFrozen()) return;
+  const intent = predictor.enqueue(input);
+  if (intent === undefined) return; // Declined (queue at cap) — predict & send nothing
+  const seq = intent.seq;
+  const epoch = intent.epoch;
+  lastSentSeq = seq; // nh3 Case-M2 floor: reached only when the reducer call below is issued
+  moveSendCount += 1; // Every intent issued to the reducer (DEV e2e send budget)
+  const t0 = performance.now();
+  // Conn.conn widened to `DbConnection | undefined`; live() is the guarded read.
+  // Unreachable-undefined given the frozen gate above (G26 invariant), but tsc requires the check.
+  const live = conn.live();
+  if (live === undefined) return;
+  owed.sent(seq);
+  const sent = live.reducers.enqueueMove({ input: moveInputToSdk(input), seq: BigInt(seq) });
+  sent
+    .then(() => {
+      // RTT sample — self-guarded (AM8) so no fault here can reach the rejection handler.
+      try {
+        telemetry.recordRtt(performance.now() - t0);
+      } catch {
+        // swallowed (AM8)
+      }
+    })
+    .catch(() => {
+      // Movement rejections stay SILENT to the user (M2 §3) — prediction repair only.
+      // This closure captures ONLY PRIMITIVES —
+      // `seq` and `epoch`, both consts read from the intent BEFORE the closure exists —
+      // and reads the module-scope `predictor` at fire time. Never capture the intent
+      // object or the predictor instance here: a rejection promise may never settle
+      // after a socket drop (SDK no-settle-on-drop), so anything non-primitive it
+      // closes over is retained indefinitely. Cross-instance staleness is now guarded
+      // MECHANICALLY: dropRejected no-ops when the captured epoch is not the live
+      // instance's own generation (Case M1), and the send-seq floor above + the
+      // seedSeq call in the prediction reset remove the post-rebuild seq collision
+      // itself (Case M2), so a genuine "stale seq" rejection of the first post-warp
+      // move never comes into existence. The ordering invariant that previously
+      // carried this seam alone — rejections settle only on message receipt from the
+      // live socket, so a stale `.catch` drains as a microtask against the OLD
+      // predictor before any rebuild — is hereby DEMOTED to defense-in-depth, not
+      // retracted: it still holds, but it rests on observed SDK 2.6.0 behavior, not
+      // on a contract, and the epoch guard is the mechanical backstop if it drifts.
+      // Burst rejections (N rejects → N drop+reconcile microtasks in one
+      // turn) are harmless — the microtask checkpoint drains before the next rAF, the
+      // renderer reads predictor state only in rAF, and each reconcile is a total
+      // re-derivation from store truth (idempotent, converging). No coalescing needed.
+      // `owed` settles whatever the predictor generation: a rejected input is no longer
+      // owed even when the instance that issued it has been replaced.
+      owed.rejected(seq);
+      const dropped = predictor.dropRejected(seq, epoch);
+      if (dropped) reconcileFromStore();
+      noteMoveRejection(seq, dropped);
+    });
+}
+// A direct Step (turn and move in one input): what the DEV hook's `step` sends.
+export const step = (dir: WasmDirection): void => sendIntent({ Step: dir });
+export const jump = (): void => sendIntent('Jump');
+
+// --- the owner functions main.ts calls ---------------------------------------------------------
+
+/** Mount the world renderer `main()` builds at boot: the zone switch and the world step draw
+ *  through it. */
+export function adoptRenderer(r: WorldRenderer): void {
+  renderer = r;
+}
+
+/** Mount the telemetry handle the bootstrap resolved; until then every record is the shared
+ *  no-op. */
+export function adoptTelemetry(t: ClientTelemetry): void {
+  telemetry = t;
+}
+
+/** The connection's scope edge (`onScopeSettled`): whether the world step draws characters. */
+export function revealWorldAfterScopeEdge(settled: boolean): void {
+  worldRevealed = revealAfterScopeEdge(
+    worldRevealed,
+    settled,
+    store.ownCharacter(identity) !== undefined,
+  );
+}
+
+/** The DEV snapshot's test-only zone setter: makes the map of `zoneId` this module's `rawMap`
+ *  without the zone switch — no validation, no `setMap`, no `set_active_zone`, no prediction
+ *  reset, no zone report. */
+export function setRawMapZoneForTest(zoneId: number): void {
+  try {
+    rawMap = zone_map(zoneId);
+  } catch (err) {
+    throw new Error(`[test] zone_map(${zoneId}) not found in content`, { cause: err });
+  }
+}
+
+/** The frame loop's world step at the frame's clock reading `now`: drain the predictor, re-issue
+ *  the held direction, resolve the characters to draw, latch fractional own motion, hold the
+ *  camera, draw, and sample the frame window. */
+export function stepWorldFrame(now: number): void {
+  // drain BEFORE the continuation re-issue, so a step emitted below is
+  // never drained by the frame that issued it. This is a RESIDUAL fix, not the primary one:
+  // measured, the outstanding-work gate takes press-phase render teleports from 88% to ~2%
+  // (6% at 30Hz), and this reordering takes that remainder to 0 — R1 WITHOUT the gate
+  // removes essentially none of them, so the two must not be separated. The teleport is
+  // RenderResolver's chebyshev>1 snap firing when `predicted` advances two tiles
+  // between rendered frames. Do NOT move this back below the block.
+  const { snapped } = predictor.drain(now);
+  // Re-issue the held dir so a held key keeps walking — but only through the movement
+  // gate, so it never walks under a frame or a battle + hold-commit tap/hold
+  // discrimination. A frame's push clears the held set, so a hold does NOT resume when
+  // the frame closes (ctl-2, deliberately reversing the old resume-after-overlay rule).
+  // Only while the server owes nothing and no sent input is unaccounted for. sendIntent
+  // routes through the backpressured predictor.enqueue + reducer send, and no-ops if
+  // declined. Pure NOT-EMIT: it never cancels or writes predictor state, so
+  // reconcileFromStore stays the one repair path.
+  if (predictor.outstandingSteps === 0 && owed.count === 0 && movementGate()) {
+    const heldDir = reissueDir(held.committedActive(now), predictor.lastQueuedDir);
+    if (heldDir !== undefined) sendIntent({ Step: heldDir });
+  }
+  const ownEntityId = store.ownEntityId(identity);
+  const predicted = predictor.predicted;
+  const entities = resolver.resolve({
+    characters: worldRevealed ? store.characters() : [],
+    ownEntityId,
+    predicted,
+    snapped,
+    now,
+    currentZoneId: rawMap.zone_id,
+    reduceMotion: motionPreference.reduceMotion,
+    walkable: walkableIn(rawMap),
+  });
+  lastRendered = entities;
+  // Sticky latch: count ONLY fractional motion from the slide-clock path — the own
+  // entity WITH a predicted state (same predicate as RenderResolver's `isOwn`), never
+  // the interpolation fallback. This keeps the e2e proving the slide clock specifically,
+  // not remote-interp leaking onto the own entity during the login/reconnect gap. The
+  // sole non-integer source on this path is the slide clock (predicted tiles are integers).
+  // Find own entity for fractional-motion latch and follow-camera.
+  const ownEntity =
+    ownEntityId !== undefined ? entities.find((e) => e.entityId === ownEntityId) : undefined;
+  if (ownEntityId !== undefined && predicted !== undefined) {
+    if (
+      ownEntity !== undefined &&
+      (!Number.isInteger(ownEntity.x) || !Number.isInteger(ownEntity.y))
+    ) {
+      sawFractionalOwnMotion = true;
+    }
+  }
+  // Hold last camera position when own entity is unresolved (e.g. warp
+  // gap) so the camera doesn't snap to origin. lastCamX/Y reset on zone switch.
+  if (ownEntity !== undefined) {
+    lastCamX = ownEntity.x;
+    lastCamY = ownEntity.y;
+  }
+  // wap-4: the terrain layer's water frame is a pure function of this frame's clock,
+  // held at frame 0 WHILE reduced motion is set (the one MotionPreference, A11Y-28).
+  renderer?.render(entities, lastCamX, lastCamY, {
+    nowMs: now,
+    reduceMotion: motionPreference.reduceMotion,
+  });
+  const obsTick = frameTick(frameWindow, now);
+  frameWindow = obsTick.state;
+  if (obsTick.sample !== undefined) {
+    telemetry.recordFrameSample(obsTick.sample);
+    telemetry.recordInterpGap(
+      ownEntityId === undefined
+        ? undefined
+        : maxRemoteGapMs(
+            Array.from(store.characters()).filter((c) => c.row.entityId !== ownEntityId),
+            rawMap.zone_id,
+            STEP_MS,
+          ),
+    );
+  }
+}

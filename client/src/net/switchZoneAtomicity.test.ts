@@ -21,7 +21,7 @@ import type { WasmCharacterState, WasmDirection, WasmMoveInput } from '../conver
 import { type ApplyMove, Predictor } from '../prediction/predictor';
 
 // ---------------------------------------------------------------------------
-// Minimal stub types — mirror the shapes main.ts depends on from wasm and
+// Minimal stub types — mirror the shapes shell/movement.ts depends on from wasm and
 // WorldRenderer without pulling in the real implementations.
 // ---------------------------------------------------------------------------
 

@@ -71,7 +71,7 @@ All paths are under `client/src/shell/`. The table is in import order.
 | 8 | `notices.ts` | The trade and challenge requests waiting on this client | `views`, `session` |
 | 9 | `battleFrame.ts` | The battle frame: its three views, which one shows, the outcome latch, the tactics memos | `inputState`, `feedback`, `session`, `screenContext`, `commandPort` |
 | 10 | `frames.ts` | The context stack and what sits on it: opens, syncs, the mirrored tables, the gates | `views`, `inputState`, `feedback`, `session`, `screenContext`, `battleFrame` |
-| 11 | `movement.ts` | The own character in its zone: the map, the predictor, intents, reconcile, the zone switch, the renderer handle | `config`, `inputState`, `feedback`, `session`, `screenContext`, `battleFrame`, `frames` |
+| 11 | `movement.ts` | The own character in its zone: the map, the predictor, intents, reconcile, the zone switch, the renderer and telemetry handles | `config`, `inputState`, `feedback`, `session`, `screenContext`, `battleFrame`, `frames` |
 | 12 | `account.ts` | The session terminal, the claim prompt and Profile's three sections | `config`, `views`, `feedback`, `session`, `frames` |
 | 13 | `screens.ts` | The other player screens: how each opens and how each follows the store | `config`, `views`, `inputState`, `feedback`, `session`, `screenContext`, `commandPort`, `notices`, `frames` |
 | 14 | `menu.ts` | The main menu: its state, its paint, the frame each entry opens, the sign-in gate | `config`, `views`, `feedback`, `session`, `screenContext`, `commandPort`, `notices`, `frames`, `account`, `screens` |
@@ -121,13 +121,13 @@ needs only the frame's clock reading, as that number; what the frame loop must a
 | the results auto-advance (`takeResultsAutoContinue`) | `frames.ts` | the frame's clock reading, as a number | whether to continue; `main()` then calls `dispatch` |
 | the care-readiness tick (`pumpCareReadiness`) | `frames.ts` | the frame's clock reading, as a number | nothing |
 | the privacy step | `account.ts` | the paint of the countdown banner, a local of `main()` | nothing |
-| the world step: drain, re-issue, resolve, latch, camera, render, frame sample | `movement.ts` | nothing | nothing |
+| the world step: drain, re-issue, resolve, latch, camera, render, frame sample (`stepWorldFrame`) | `movement.ts` | the frame's clock reading, as a number | nothing |
 
 ## Owners
 
 One row per module-level `let`. "Readers" are the modules outside the owner that read the
-binding. "Outside writers" are the places outside the owner that assign it in `main.ts` as it
-stands, and the kind of owner function that takes each over: a **mount** (a value `main()`
+binding. "Outside writers" are the places outside the owner that assign it, in `main.ts` or in the
+shell module that holds the caller, and the kind of owner function that takes each over: a **mount** (a value `main()`
 builds at boot), a **pump** (a part of the frame loop that moves into the owner), a **reset**
 (the reconnect or zone-switch fan-out) or an **event** (a named change of state). Readers are
 counted by where the reading code lives in the map: a pump's own reads move with it and are not
@@ -293,10 +293,6 @@ function takes over.
 
 | Owner | Proposed function | Takes over |
 |---|---|---|
-| `movement.ts` | `adoptRenderer`, `adoptTelemetry` | the `renderer` and `telemetry` assignments |
-| `movement.ts` | `stepWorldFrame` | the frame loop's world step |
-| `movement.ts` | `setRawMapZoneForTest` | the body of the test-only zone setter of that name, which `snapshot` goes on exposing |
-| `movement.ts` | `revealWorldAfterScopeEdge` | the `worldRevealed` assignment in the scope callback |
 | `screens.ts` | `notePendingTradeOpen`, `dropPendingTradeOpen` | the two `pendingTradeOpen` assignments in `dispatch`: set when the open is sent, cleared when it is refused |
 | `account.ts` | `cancelArmedDecline` | the claim view's dismissed handler |
 | `account.ts` | `pumpPrivacyCountdown`, `forgetPrivacyCountdown`, `dropExportAssembly` | the frame loop's privacy step and the two resets in `onReconnect` |
@@ -380,8 +376,8 @@ Prose that names `main.ts` as the home of a symbol follows the symbol, in the sl
 - `docs/DECISIONS.md`, "Four message channels, chosen by one policy table", which names
   `main.ts` for the senders it still holds (the battle refusal, the care, shop and rename
   outcomes): the `commands.ts` extraction.
-- `ARCHITECTURE.md`, which names `main.ts` for `switchZone`, the frame loop, `dispatch`,
-  `applyStack` and `downloadBugBundle`.
+- `ARCHITECTURE.md`, which names `main.ts` for the frame loop, `dispatch`, `applyStack` and
+  `downloadBugBundle`.
 - Comments under `client/src` that name `main.ts` as the caller or home of a symbol. An
   extraction lists the files whose comments name what it moves.
 
