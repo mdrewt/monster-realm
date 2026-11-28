@@ -935,7 +935,9 @@ function stripComments(src: string): string {
 
 describe('E1-MAIN main.ts routes the claim-flow join through conn.join()', () => {
   const mainPath = resolve(dirname(fileURLToPath(import.meta.url)), '../main.ts');
-  const code = stripComments(readFileSync(mainPath, 'utf8'));
+  const accountPath = resolve(dirname(fileURLToPath(import.meta.url)), '../shell/account.ts');
+  const mainCode = stripComments(readFileSync(mainPath, 'utf8'));
+  const code = `${mainCode}\n${stripComments(readFileSync(accountPath, 'utf8'))}`;
 
   it('E1-MAIN-01 main.ts contains no direct joinGame call (the unhandled-rejection defect)', () => {
     const direct = code.match(/\bjoinGame\s*\(/g) ?? [];
@@ -943,6 +945,7 @@ describe('E1-MAIN main.ts routes the claim-flow join through conn.join()', () =>
   });
 
   it("E1-MAIN-02 applyClaim's join effect calls conn?.join() exactly once, inside the 'join' branch", () => {
+    const code = stripComments(readFileSync(accountPath, 'utf8'));
     const start = code.indexOf('function applyClaim(');
     expect(start, 'applyClaim must exist').toBeGreaterThanOrEqual(0);
     const rest = code.slice(start);
@@ -957,12 +960,12 @@ describe('E1-MAIN main.ts routes the claim-flow join through conn.join()', () =>
   // RAW source, no comment stripping: the token is gone from main.ts entirely, so a bracket
   // (`reducers['join' + 'Game']`), destructured or string-hidden call has nowhere to live.
   it('E1-MAIN-03 the raw main.ts source never contains the token joinGame', () => {
-    const raw = readFileSync(mainPath, 'utf8');
+    const raw = `${readFileSync(mainPath, 'utf8')}\n${readFileSync(accountPath, 'utf8')}`;
     expect(raw.split('joinGame').length - 1).toBe(0);
   });
 
   it('E1-MAIN-04 the raw main.ts source never indexes reducers by bracket', () => {
-    const raw = readFileSync(mainPath, 'utf8');
+    const raw = `${readFileSync(mainPath, 'utf8')}\n${readFileSync(accountPath, 'utf8')}`;
     expect(raw.split('reducers[').length - 1).toBe(0);
   });
 });

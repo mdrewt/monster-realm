@@ -120,7 +120,7 @@ needs only the frame's clock reading, as that number; what the frame loop must a
 | the announcement edge and the notice step (`pumpAnnouncements`) | `feedback.ts` | the frame's clock reading, the top overlay (`topOverlay`), the line `pumpStillThere` returned, and the focus return on a world edge (`closeLeftFocusAdrift`, `focusAdrift`, `worldCanvasEl`) | nothing |
 | the results auto-advance (`takeResultsAutoContinue`) | `frames.ts` | the frame's clock reading, as a number | whether to continue; `main()` then calls `dispatch` |
 | the care-readiness tick (`pumpCareReadiness`) | `frames.ts` | the frame's clock reading, as a number | nothing |
-| the privacy step | `account.ts` | the paint of the countdown banner, a local of `main()` | nothing |
+| the privacy step: the deletion countdown, the banner, the open Privacy section's status line, the change-detected model pump, the grace announcement (`pumpPrivacyCountdown`) | `account.ts` | the paint of the countdown banner, a local of `main()` (`renderPrivacyCountdown`) | nothing |
 | the world step: drain, re-issue, resolve, latch, camera, render, frame sample (`stepWorldFrame`) | `movement.ts` | the frame's clock reading, as a number | nothing |
 
 ## Owners
@@ -167,8 +167,8 @@ listed, and a read a pump receives through its parameter object is a read by `ma
 | `resolveReady` | `session.ts` | none | none; `onReady` resolves `ready` through `markReady`: event |
 | `battleEmit` | `session.ts` | none | `resetPredictionState`: reset; `onReconnect` arming the reseed: event |
 | `lastOwnRating` | `session.ts` | none | `resetPredictionState`: reset |
-| `claimModelState` | `account.ts` | `main` | the claim view's dismissed handler in `main()` boot: event |
-| `sessionModelState` | `account.ts` | none | none |
+| `claimModelState` | `account.ts` | none | the claim view's dismissed handler in `main()` boot: event |
+| `sessionModelState` | `account.ts` | `input` | none |
 | `privacyModelState` | `account.ts` | none | none |
 | `lastPrivacyCountdown` | `account.ts` | none | `onReconnect`: reset; the frame loop's privacy step: pump |
 | `livePrivacyCountdown` | `account.ts` | none | the frame loop's privacy step: pump |
@@ -216,15 +216,15 @@ listed, and a read a pump receives through its parameter object is a read by `ma
 | `pvpView` | `views.ts` | `frames`, `screens`, `main` | `main()` boot: mount |
 | `leaderboardView` | `views.ts` | `frames`, `screens`, `main` | `main()` boot: mount |
 | `profileView` | `views.ts` | `account`, `input`, `main` | `main()` boot: mount |
-| `renameView` | `views.ts` | `account`, `main` | `main()` boot: mount |
+| `renameView` | `views.ts` | `account` | `main()` boot: mount |
 | `tradeSessionView` | `views.ts` | `screens`, `main` | `main()` boot: mount |
 | `helpView` | `views.ts` | `screens`, `commands` | `main()` boot: mount |
 | `menuView` | `views.ts` | `frames`, `menu`, `devHooks` | `main()` boot: mount |
-| `claimView` | `views.ts` | `account`, `main` | `main()` boot: mount |
-| `privacyView` | `views.ts` | `account`, `main` | `main()` boot: mount |
+| `claimView` | `views.ts` | `account` | `main()` boot: mount |
+| `privacyView` | `views.ts` | `account` | `main()` boot: mount |
 | `controlsView` | `views.ts` | `screens`, `input` | `main()` boot: mount |
 | `controlsSavedLine` | `views.ts` | `screens` | `main()` boot: mount |
-| `sessionView` | `views.ts` | `account` | `main()` boot: mount |
+| `sessionView` | `views.ts` | `account`, `input` | `main()` boot: mount |
 | `evolutionNoticeBanner` | `views.ts` | `notices`, `screens`, `main` | `main()` boot: mount |
 | `errorOverlayView` | `views.ts` | `feedback`, `notices`, `input` | `main()` boot: mount |
 | `hintBarView` | `views.ts` | `main` | `main()` boot: mount |
@@ -294,8 +294,6 @@ function takes over.
 | Owner | Proposed function | Takes over |
 |---|---|---|
 | `screens.ts` | `notePendingTradeOpen`, `dropPendingTradeOpen` | the two `pendingTradeOpen` assignments in `dispatch`: set when the open is sent, cleared when it is refused |
-| `account.ts` | `cancelArmedDecline` | the claim view's dismissed handler |
-| `account.ts` | `pumpPrivacyCountdown`, `forgetPrivacyCountdown`, `dropExportAssembly` | the frame loop's privacy step and the two resets in `onReconnect` |
 | `screens.ts` | `resetQuestAck` | the baseline reset in `onReconnect` |
 | `commands.ts` | `clearCareInFlight` | the clear in `onReconnect` |
 | `input.ts` | `mountInput` | the `pointerSource`, `paintWorldPrompt` and `worldCanvasEl` assignments |
@@ -322,8 +320,10 @@ the `error` pair, the two key-phase filters, `blur` and `visibilitychange`. The 
 listener: the frame loop polls it.
 
 1. batch: `interact` counts the batch for the candidate memo.
-2. batch: `account` recomputes the export assembly and repaints an open Privacy section.
-3. batch: `account` repaints the Name section's current name while Profile is open.
+2. batch: `account` recomputes the export assembly and repaints an open Privacy section
+   (`recomputeExportAssembly`).
+3. batch: `account` repaints the Name section's current name while Profile is open
+   (`repaintOwnName`).
 4. batch: `menu` lowers the sign-in gate once the own player row is in the store.
 5. `window` `error`, then `window` `unhandledrejection`: `pushError`.
 6. batch: `frames` runs `reconcileStack`. It is the first of the listeners that show or hide a view.
@@ -358,7 +358,7 @@ is the tester's.
 
 | What reads `main.ts` | Follows | The edit |
 |---|---|---|
-| `client/src/net/connection.test.ts`: `applyClaim` joins through `conn?.join()`, and the source never calls or names `joinGame` and never indexes `reducers` by bracket | `account.ts` | the path for `applyClaim`; the three absence checks read `main.ts` and every `shell/` module together |
+| `client/src/net/connection.test.ts`: `applyClaim` joins through `conn?.join()`, and the source never calls or names `joinGame` and never indexes `reducers` by bracket | `account.ts` | none: the `applyClaim` check reads `shell/account.ts`, and the three absence checks read `main.ts` and `shell/account.ts` together |
 | `client/src/ui/screens/mainMenuScreen.test.ts`: the source holds `menuState` and reads no level off it | `menu.ts` | the scan reads `main.ts` and every `shell/` module together, so the absence checks widen and the length floor holds |
 | `client/src/ui/i18n/catalogParity.test.ts`: the roster of files that import the resolver, and the literal keys `main.ts` resolves | every module that imports the resolver | the roster gains the module; the key set splits between `main.ts` and the module, with the union unchanged |
 | `client/vite.config.ts`: `src/main.ts` is excluded from coverage by path | nothing | shell modules are measured; coverage is a report with no threshold |

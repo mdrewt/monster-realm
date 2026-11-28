@@ -48,14 +48,15 @@ owns it.
 | `client/src/shell/config.ts` | `DEV_LOG_LEVEL` | `import.meta.env` (`VITE_MR_DEVLOG`, `DEV`) | build configuration |
 | `client/src/shell/config.ts` | `OIDC_ISSUER` | `import.meta.env` (`VITE_MR_OIDC_ISSUER`) | build configuration |
 | `client/src/net/buildInfo.ts` | `BUILD_INFO` | `import.meta.env` (`DEV`); the bare globals `__MR_BUILD_SHA__` and `__MR_BUILD_TIME__` the build defines | build configuration |
-| `client/src/main.ts` | `TELEMETRY_CONFIG`, `SIGN_IN_OFFER`, `main` | `import.meta.env` (`VITE_MR_OTLP_ENDPOINT`, `VITE_MR_OTLP_INTERVAL_MS`, `VITE_MR_OIDC_PROVIDER_NAME`, `VITE_MR_OIDC_CLIENT_ID`, `VITE_MR_OIDC_REDIRECT_URI`, `DEV`) | build configuration |
+| `client/src/main.ts` | `TELEMETRY_CONFIG`, `WORLD_TICKET_ISSUER`, `WORLD_ACCESS`, `main` | `import.meta.env` (`VITE_MR_OTLP_ENDPOINT`, `VITE_MR_OTLP_INTERVAL_MS`, `VITE_MR_WORLD_TICKET_ISSUER`, `VITE_MR_OIDC_CLIENT_ID`, `VITE_MR_OIDC_REDIRECT_URI`, `DEV`) | build configuration |
+| `client/src/shell/account.ts` | `SIGN_IN_OFFER` | `import.meta.env` (`VITE_MR_OIDC_PROVIDER_NAME`) | build configuration |
 | `client/src/input/bindingStore.ts` | `browserStorage` | `window.` (`window.localStorage`); its three callers in `client/src/shell/inputState.ts` (`bindings`, `padBindings`, `applyTables`) and three in `client/src/main.ts` (`textStep`, `main` twice) take the handle it returns | device storage |
 | `client/src/net/authToken.ts` | `TokenStorageHost`, `storageMethod`, `createAuthTokenGate`, `readAuthKind`, `writeAuthKind` | `localStorage`, `sessionStorage` of the injected host | credential storage |
 | `client/src/net/claimCode.ts` | `ClaimCodeHost`, `storageMethod`, `drawRandomBytes` | `sessionStorage`, `readonly crypto?` of the injected host | credential storage |
 | `client/src/net/oidc.ts` | `OidcHost`, `storageMethod`, `drawRandomBytes`, `computeChallenge`, `createOidcClient` | `sessionStorage`, `readonly crypto?`, `readonly fetch?`, `readonly location?`, `readonly history?` of the injected host | sign-in navigation |
 | `client/src/net/connection.ts` | `connect` | `globalThis` handed as the host at ten call sites (`createAuthTokenGate`, `createOidcClient`, `writeAuthKind`, `wasEverAuthenticated` twice, `claimCode.hasUnconsumed` twice, `.read`, `.mint`, `.clear`) | credential storage |
 | `client/src/net/connection.ts` | `connect` (`beginOidcRedirect`) | `globalThis` read for `location.assign` | sign-in navigation |
-| `client/src/main.ts` | `applyClaim`, `openProfile` | `globalThis` handed to `claimCode.clear`, `.hasSeenFirstRunNudge`, `.markFirstRunNudgeSeen` | credential storage |
+| `client/src/shell/account.ts` | `applyClaim`, `openProfile` | `globalThis` handed to `claimCode.clear`, `.hasSeenFirstRunNudge`, `.markFirstRunNudgeSeen` | credential storage |
 | `client/src/platform/handoff.ts` | `openExternal`, `saveFile` | `window.` (`window.open`, for the Steam store entry `applyMenuStep` passes); `createObjectURL`, `Blob`, a hidden `<a download>`, `revokeObjectURL` (for the personal-data export `downloadExportBundle` passes) | hand-off |
 | `client/src/main.ts` | `downloadBugBundle` | `createObjectURL`, `Blob`, a hidden `<a download>`, `revokeObjectURL` | hand-off |
 | `client/src/render/resizeWiring.ts` | `installResizeHandler` | `innerWidth`, `innerHeight`, `devicePixelRatio`, the `resize` event and the root style of the injected `ResizeWindow` | window size |
@@ -238,20 +239,20 @@ lines name 213 symbols, and 208 of them are declared in `main.ts`.
 - **Five named symbols are not declared in `main.ts`:** `openPropose` (extraction 12) and
   `TRADE_ANSWER`, `TRADE_SETTLE`, `TRADE_CANCEL`, `TRADE_PROPOSE` (extraction 16). Section 4
   leaves them out.
-- **42 declarations are named by no line and are not in "What `main.ts` keeps".** 41 of them
-  have an owner: `shell/config.ts` holds four sign-in constants (`OPERATED_BY_US`, `OIDC_ISSUER`,
+- **42 declarations are named by no line and are not in "What `main.ts` keeps".** 41 of them have
+  an owner: `shell/config.ts` holds four sign-in constants (`OPERATED_BY_US`, `OIDC_ISSUER`,
   `SIGN_IN_MODE`, `ACCOUNT_REQUIRED`), `shell/notices.ts` holds `openedTradeSessions`,
   `shell/battleFrame.ts` holds the battle playback (`resultsAwaitDrain`, `serverClock`,
   `feedTacticsShell`, `holdResultsForPlayback`), `shell/frames.ts` holds `worldIsBare`,
   `shell/movement.ts` holds `owed`, `lastRendered`, `worldRevealed`, `zoneWarpsById` and
-  `zoneWarps`, and section 4 gives the rest one: `SIGN_IN_OFFER`; the trade editor
-  (`pendingTradeOpen`, `TRADE_OPEN_WAIT_MS`, `knownSessionIds`, `resetTradeSessionState`,
-  `openTradeEditor`, `closeTradeEditor`, `tradeOpenExpired`); the sign-in gate (`signInGate`,
-  `saidGateLine`, `signInGateView`, `showSignInGate`, `lowerSignInGate`, `applySignInGate`,
-  `holdSignInGate`); the pad poll (`TerminalPhase`, `terminalPhase`, `padPhase`,
-  `pollTerminalPad`, `pollPad`, `pressEdges`, `settleControlsCapture`); and `ownNameModel`,
-  `evolutionNoticeOk`, `MrSessionOffer`, `mrSessionOffer`. `protocolMismatchLine` stays in
-  `main.ts` beside the `connect` callback that calls it.
+  `zoneWarps`, `shell/account.ts` holds `SIGN_IN_OFFER` and `ownNameModel`, and section 4 gives
+  the rest one: the trade editor (`pendingTradeOpen`, `TRADE_OPEN_WAIT_MS`, `knownSessionIds`,
+  `resetTradeSessionState`, `openTradeEditor`, `closeTradeEditor`, `tradeOpenExpired`); the
+  sign-in gate (`signInGate`, `saidGateLine`, `signInGateView`, `showSignInGate`,
+  `lowerSignInGate`, `applySignInGate`, `holdSignInGate`); the pad poll (`TerminalPhase`,
+  `terminalPhase`, `padPhase`, `pollTerminalPad`, `pollPad`, `pressEdges`,
+  `settleControlsCapture`); and `evolutionNoticeOk`, `MrSessionOffer`, `mrSessionOffer`.
+  `protocolMismatchLine` stays in `main.ts` beside the `connect` callback that calls it.
 - **`main.ts` registers 23 batch listeners.** Three have no place in that list's registration
   order: the Name section's repaint, the sign-in gate's lowering and the server-clock feed after
   `refreshBattle`; and the listener it names for the trade panel follows the trade sessions.
@@ -295,7 +296,7 @@ built, the symbols it holds. None is superseded and none is dropped.
 | 8 | `shell/battleFrame.ts` | kept; takes the battle playback symbols; its port carries the stack reads and the outcome edge, and the command port the rest | none: built |
 | 9 | `shell/frames.ts` | kept; takes `worldIsBare` | none: built |
 | 10 | `shell/movement.ts` | kept; takes `owed`, `lastRendered`, `worldRevealed`, `zoneWarpsById`, `zoneWarps` | none: built |
-| 11 | `shell/account.ts` | kept; takes `SIGN_IN_OFFER`, `ownNameModel` and the Name repaint; its export download calls `saveFile` | 8 |
+| 11 | `shell/account.ts` | kept; takes `SIGN_IN_OFFER`, `ownNameModel` and the Name repaint; its export download calls `saveFile` | none: built |
 | 12 | `shell/screens.ts` | kept; takes the trade editor symbols | 9 |
 | 13 | `shell/menu.ts` | kept; takes the sign-in gate; a plain move once the command port exists | 10 |
 | 14 | `shell/interact.ts` | kept; `evolutionNoticeOk` goes to `shell/views.ts` as a mount in the same slice | 11 |
@@ -306,8 +307,8 @@ built, the symbols it holds. None is superseded and none is dropped.
 
 All twelve keep their relative order. The callers in 2.1's three cycles reach `dispatch` and
 `applyStack` through the command port (2.2), and the issuer `account.ts` builds the sign-in offer
-from is in `shell/config.ts`. The code that moves into
-`account.ts` and `menu.ts` calls the hand-off port, `platform/handoff.ts`.
+from is in `shell/config.ts`. `account.ts`'s export download (`saveFile`) and the code that moves
+into `menu.ts` (`openExternal`) call the hand-off port, `platform/handoff.ts`.
 
 ## 3. Duplication and structure across `client/src/`
 
@@ -367,7 +368,6 @@ fixed in the slice. The slice for a row deletes that row. The symbol lists are m
 
 | # | Module | Kind | Tier | Creates | Covering tests | Feature change |
 |---|---|---|---|---|---|---|
-| 8 | account | interface | hard | `client/src/shell/account.ts` | `client/src/main.claimCode.test.ts`, `client/src/main.signInGate.test.ts`, `client/src/main.privacyWiring.test.ts`, `client/src/main.privacyCountdown.test.ts`, `client/src/main.exportTransport.test.ts` | none added, none removed |
 | 9 | screens | interface | hard | `client/src/shell/screens.ts` | `client/src/main.social.test.ts`, `client/src/main.shopBalance.test.ts`, `client/src/main.dialogueDismiss.test.ts`, `client/src/main.controls.test.ts`, `client/src/main.help.test.ts` | none added, none removed |
 | 10 | menu | move | routine | `client/src/shell/menu.ts` | `client/src/main.menu.test.ts`, `client/src/main.signInGate.test.ts` | none added, none removed |
 | 11 | interact | interface | hard | `client/src/shell/interact.ts` | `client/src/main.chips.test.ts`, `client/src/main.dispatch.test.ts`, `client/src/main.input.test.ts`, `client/src/main.hintBar.test.ts` | none added, none removed |
@@ -393,17 +393,6 @@ resolver gains the module when it resolves a string; this file;
 set. A row that moves boot wiring or a DEV hook (14, 15) runs the full end-to-end suite as
 well.
 
-8. `client/src/shell/account.ts` takes `claimModelState`, `sessionModelState`,
-   `privacyModelState`, `lastPrivacyCountdown`, `livePrivacyCountdown`, `lastPrivacyStatusLabel`,
-   `exportAssembly`, `renderSession`, `applySession`, `renderClaim`, `applyClaim`,
-   `renderPrivacy`, `downloadExportBundle`, `applyPrivacy`, `sendPrivacy`, `profileOpen`,
-   `showProfile`, `openProfile` and `ownNameModel` and `SIGN_IN_OFFER`. It also takes the body of
-   the listener that recomputes the export assembly and of the one that repaints the Name section.
-   `SIGN_IN_OFFER` is built by `signInOffer` of `client/src/ui/claimModel.ts`, a module that
-   imports the catalog resolver, so it belongs here and not in `shell/config.ts`; `menu.ts` and
-   `commands.ts` read it from this module. Interface: `main` writes `claimModelState`,
-   `lastPrivacyCountdown`, `livePrivacyCountdown` and `exportAssembly`. Touches beside the shell
-   set: `client/src/net/connection.test.ts`, whose needle for `applyClaim` follows it.
 9. `client/src/shell/screens.ts` takes `shopOpen`, `questAckBaseline`, `openQuestLog`,
    `socialChrome`, `showSocialPanel`, `hidePanel`, `socialOpen`, `socialFrameView`, `openSocial`,
    `openHelp`, `openControls`, `refreshBox`, `refreshRaising`, `stepShopOpen`, `sendDismiss`,
