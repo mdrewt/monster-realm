@@ -1290,23 +1290,25 @@ render resolver and the frame window; it registers nothing and writes nothing to
 
 `shell/account.ts` owns the account screens: the session terminal's model (`applySession`), the
 claim prompt (`applyClaim`, `renderClaim`) and the Account section's Sign In offer
-(`SIGN_IN_OFFER`, which `signInOffer` builds at import from `OIDC_ISSUER`), Profile's open
-(`openProfile`) with its Name, Account and Privacy sections, the privacy model and the three
-requests it sends (`applyPrivacy`), and the export transport's client end: the assembly of the
-moment and its download (`downloadExportBundle`, through `saveFile`). Only that module assigns
-their state. `main.ts` reads the session terminal's model (`sessionModelState`, for the pad's
-terminal phase) and the offer through their imports, and calls the drivers from the menu, the
-commands, the view handlers and the `connect` callbacks. It registers two of the module's
-functions as batch listeners, in this order: `recomputeExportAssembly` (the assembly on each batch,
-the export-complete line announced once per newly complete request, and the repaint of an open
-Privacy section), then `repaintOwnName` (the Name section's current name and tag while Profile is
-open). It writes the rest through the module's owner functions:
+(`SIGN_IN_OFFER`, which `signInOffer` builds at import from `OIDC_ISSUER` and the build's
+`VITE_MR_OIDC_PROVIDER_NAME`), Profile's open (`openProfile`) with its Name, Account and Privacy
+sections, the privacy model and the three requests it sends (`applyPrivacy`), and the export
+transport's client end: the assembly of the moment and its download (`downloadExportBundle`,
+through `saveFile`). Only that module assigns their state. `main.ts` reads the session terminal's
+model (`sessionModelState`, for the pad's terminal phase) and the offer through their imports, and
+calls the drivers from the menu, the commands, the view handlers and the `connect` callbacks. It
+registers two of the module's functions as batch listeners, in this order:
+`recomputeExportAssembly` (the assembly on each batch, the export-complete line announced once per
+newly complete request, and the repaint of an open Privacy section), then `repaintOwnName` (the
+Name section's current name and tag while Profile is open). It writes the rest through the module's
+owner functions:
 - the claim view's dismissed handler cancels an armed decline (`cancelArmedDecline`);
 - `onReconnect` drops the export assembly (`dropExportAssembly`) and the countdown memo
   (`forgetPrivacyCountdown`);
 - the frame loop runs the privacy step (`pumpPrivacyCountdown`), handing it the countdown banner's
   paint: one derivation of the deletion countdown per frame, the banner, the open Privacy section's
-  status line, and the model pumped only when the phase or a permission changes.
+  status line, the model pumped only when the phase or a permission changes, and the account's
+  entry into deletion grace announced once.
 
 Its module scope builds the sign-in offer and the Profile frame's open registration; it registers
 nothing and writes nothing to the document.

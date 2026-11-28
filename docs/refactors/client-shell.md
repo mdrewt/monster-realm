@@ -120,7 +120,7 @@ needs only the frame's clock reading, as that number; what the frame loop must a
 | the announcement edge and the notice step (`pumpAnnouncements`) | `feedback.ts` | the frame's clock reading, the top overlay (`topOverlay`), the line `pumpStillThere` returned, and the focus return on a world edge (`closeLeftFocusAdrift`, `focusAdrift`, `worldCanvasEl`) | nothing |
 | the results auto-advance (`takeResultsAutoContinue`) | `frames.ts` | the frame's clock reading, as a number | whether to continue; `main()` then calls `dispatch` |
 | the care-readiness tick (`pumpCareReadiness`) | `frames.ts` | the frame's clock reading, as a number | nothing |
-| the privacy step: the deletion countdown, the banner, the open Privacy section's status line, the change-detected model pump (`pumpPrivacyCountdown`) | `account.ts` | the paint of the countdown banner, a local of `main()` (`renderPrivacyCountdown`) | nothing |
+| the privacy step: the deletion countdown, the banner, the open Privacy section's status line, the change-detected model pump, the grace announcement (`pumpPrivacyCountdown`) | `account.ts` | the paint of the countdown banner, a local of `main()` (`renderPrivacyCountdown`) | nothing |
 | the world step: drain, re-issue, resolve, latch, camera, render, frame sample (`stepWorldFrame`) | `movement.ts` | the frame's clock reading, as a number | nothing |
 
 ## Owners
@@ -224,7 +224,7 @@ listed, and a read a pump receives through its parameter object is a read by `ma
 | `privacyView` | `views.ts` | `account` | `main()` boot: mount |
 | `controlsView` | `views.ts` | `screens`, `input` | `main()` boot: mount |
 | `controlsSavedLine` | `views.ts` | `screens` | `main()` boot: mount |
-| `sessionView` | `views.ts` | `account` | `main()` boot: mount |
+| `sessionView` | `views.ts` | `account`, `input` | `main()` boot: mount |
 | `evolutionNoticeBanner` | `views.ts` | `notices`, `screens`, `main` | `main()` boot: mount |
 | `errorOverlayView` | `views.ts` | `feedback`, `notices`, `input` | `main()` boot: mount |
 | `hintBarView` | `views.ts` | `main` | `main()` boot: mount |

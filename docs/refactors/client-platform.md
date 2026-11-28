@@ -48,7 +48,7 @@ owns it.
 | `client/src/shell/config.ts` | `DEV_LOG_LEVEL` | `import.meta.env` (`VITE_MR_DEVLOG`, `DEV`) | build configuration |
 | `client/src/shell/config.ts` | `OIDC_ISSUER` | `import.meta.env` (`VITE_MR_OIDC_ISSUER`) | build configuration |
 | `client/src/net/buildInfo.ts` | `BUILD_INFO` | `import.meta.env` (`DEV`); the bare globals `__MR_BUILD_SHA__` and `__MR_BUILD_TIME__` the build defines | build configuration |
-| `client/src/main.ts` | `TELEMETRY_CONFIG`, `main` | `import.meta.env` (`VITE_MR_OTLP_ENDPOINT`, `VITE_MR_OTLP_INTERVAL_MS`, `VITE_MR_OIDC_CLIENT_ID`, `VITE_MR_OIDC_REDIRECT_URI`, `DEV`) | build configuration |
+| `client/src/main.ts` | `TELEMETRY_CONFIG`, `WORLD_TICKET_ISSUER`, `WORLD_ACCESS`, `main` | `import.meta.env` (`VITE_MR_OTLP_ENDPOINT`, `VITE_MR_OTLP_INTERVAL_MS`, `VITE_MR_WORLD_TICKET_ISSUER`, `VITE_MR_OIDC_CLIENT_ID`, `VITE_MR_OIDC_REDIRECT_URI`, `DEV`) | build configuration |
 | `client/src/shell/account.ts` | `SIGN_IN_OFFER` | `import.meta.env` (`VITE_MR_OIDC_PROVIDER_NAME`) | build configuration |
 | `client/src/input/bindingStore.ts` | `browserStorage` | `window.` (`window.localStorage`); its three callers in `client/src/shell/inputState.ts` (`bindings`, `padBindings`, `applyTables`) and three in `client/src/main.ts` (`textStep`, `main` twice) take the handle it returns | device storage |
 | `client/src/net/authToken.ts` | `TokenStorageHost`, `storageMethod`, `createAuthTokenGate`, `readAuthKind`, `writeAuthKind` | `localStorage`, `sessionStorage` of the injected host | credential storage |
@@ -239,21 +239,20 @@ lines name 213 symbols, and 208 of them are declared in `main.ts`.
 - **Five named symbols are not declared in `main.ts`:** `openPropose` (extraction 12) and
   `TRADE_ANSWER`, `TRADE_SETTLE`, `TRADE_CANCEL`, `TRADE_PROPOSE` (extraction 16). Section 4
   leaves them out.
-- **42 declarations are named by no line and are not in "What `main.ts` keeps".** 41 of them
-  have an owner: `shell/config.ts` holds four sign-in constants (`OPERATED_BY_US`, `OIDC_ISSUER`,
+- **42 declarations are named by no line and are not in "What `main.ts` keeps".** 41 of them have
+  an owner: `shell/config.ts` holds four sign-in constants (`OPERATED_BY_US`, `OIDC_ISSUER`,
   `SIGN_IN_MODE`, `ACCOUNT_REQUIRED`), `shell/notices.ts` holds `openedTradeSessions`,
   `shell/battleFrame.ts` holds the battle playback (`resultsAwaitDrain`, `serverClock`,
   `feedTacticsShell`, `holdResultsForPlayback`), `shell/frames.ts` holds `worldIsBare`,
   `shell/movement.ts` holds `owed`, `lastRendered`, `worldRevealed`, `zoneWarpsById` and
   `zoneWarps`, `shell/account.ts` holds `SIGN_IN_OFFER` and `ownNameModel`, and section 4 gives
   the rest one: the trade editor (`pendingTradeOpen`, `TRADE_OPEN_WAIT_MS`, `knownSessionIds`,
-  `resetTradeSessionState`,
-  `openTradeEditor`, `closeTradeEditor`, `tradeOpenExpired`); the sign-in gate (`signInGate`,
-  `saidGateLine`, `signInGateView`, `showSignInGate`, `lowerSignInGate`, `applySignInGate`,
-  `holdSignInGate`); the pad poll (`TerminalPhase`, `terminalPhase`, `padPhase`,
-  `pollTerminalPad`, `pollPad`, `pressEdges`, `settleControlsCapture`); and
-  `evolutionNoticeOk`, `MrSessionOffer`, `mrSessionOffer`. `protocolMismatchLine` stays in
-  `main.ts` beside the `connect` callback that calls it.
+  `resetTradeSessionState`, `openTradeEditor`, `closeTradeEditor`, `tradeOpenExpired`); the
+  sign-in gate (`signInGate`, `saidGateLine`, `signInGateView`, `showSignInGate`,
+  `lowerSignInGate`, `applySignInGate`, `holdSignInGate`); the pad poll (`TerminalPhase`,
+  `terminalPhase`, `padPhase`, `pollTerminalPad`, `pollPad`, `pressEdges`,
+  `settleControlsCapture`); and `evolutionNoticeOk`, `MrSessionOffer`, `mrSessionOffer`.
+  `protocolMismatchLine` stays in `main.ts` beside the `connect` callback that calls it.
 - **`main.ts` registers 23 batch listeners.** Three have no place in that list's registration
   order: the Name section's repaint, the sign-in gate's lowering and the server-clock feed after
   `refreshBattle`; and the listener it names for the trade panel follows the trade sessions.
@@ -308,8 +307,8 @@ built, the symbols it holds. None is superseded and none is dropped.
 
 All twelve keep their relative order. The callers in 2.1's three cycles reach `dispatch` and
 `applyStack` through the command port (2.2), and the issuer `account.ts` builds the sign-in offer
-from is in `shell/config.ts`. The code that moves into
-`account.ts` and `menu.ts` calls the hand-off port, `platform/handoff.ts`.
+from is in `shell/config.ts`. `account.ts`'s export download (`saveFile`) and the code that moves
+into `menu.ts` (`openExternal`) call the hand-off port, `platform/handoff.ts`.
 
 ## 3. Duplication and structure across `client/src/`
 

@@ -221,14 +221,14 @@ function sendPrivacy(
   );
 }
 
-// --- the Profile screen (uif-16b) ---------------------------
+// --- the Profile screen ---------------------------
 // ONE frame over the Name, Account and Privacy sections. `showProfile` is its single
 // build-and-show body; `openProfile` is the player's open (the menu leaf, N, C).
 
 /** The Profile frame's open registration. */
 const profileOpen = frameOpenOf(() => profileView);
 
-/** Show Profile on `section`, its frame pushed first (so-2). Each section is painted from its
+/** Show Profile on `section`, its frame pushed first. Each section is painted from its
  *  model before the frame shows; the claim section is painted directly, never through
  *  `renderClaim`, whose auto-open would re-enter this. On a frame already open only the claim and
  *  privacy sections repaint: the name field keeps the draft being typed. */
@@ -255,9 +255,9 @@ export function repaintOwnName(): void {
 }
 
 /** The player's open. An open on Account, or the first open of the session, puts the claim model
- *  on its prompt (as the Account entry always did) so the section offers its actions; an open on
- *  another section leaves a claim in progress as it is. The model is stepped WITHOUT a paint: a
- *  paint here would auto-open on Account before the section asked for.
+ *  on its prompt so the section offers its actions; an open on another section leaves a claim in
+ *  progress as it is. The model is stepped WITHOUT a paint: a paint here would auto-open on
+ *  Account before the section asked for.
  *  AUTH-51: "signed in" is store.ownAccount(identity) !== undefined — the row the SERVER wrote —
  *  never a storage marker or the credential kind. */
 export function openProfile(section: ProfileSection): void {
@@ -300,11 +300,11 @@ interface PrivacyStepPaint {
 
 /** The frame loop's privacy step: one derivation of the deletion countdown, the banner, the open
  *  Privacy section's status line, and the model pumped only when the phase or a permission
- *  changes. */
+ *  changes, with the account's entry into deletion grace announced once. */
 export function pumpPrivacyCountdown({ renderPrivacyCountdown }: PrivacyStepPaint): void {
   const privacyAccount = store.ownAccount(identity);
   // ONE derivation per frame, reused by the banner AND the privacy surface — a second call site
-  // would be a second seam for the same fact (and is pinned at exactly one).
+  // would be a second seam for the same fact.
   const privacyCountdown = deriveDeletionCountdown({
     status: privacyAccount?.status,
     deletionRequestedAtMs: privacyAccount?.deletionRequestedAtMs,

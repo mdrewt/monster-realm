@@ -3261,8 +3261,7 @@ async function main(): Promise<void> {
       onDeclineRequested: () => applyClaim({ kind: 'decline-requested' }),
       onDeclineConfirmed: () => void dispatch({ kind: 'claimDecline' }),
       onDeclineCancelled: () => applyClaim({ kind: 'decline-cancelled' }),
-      // Every close cancels an armed decline (the privacy rule). Stepped and painted directly:
-      // `applyClaim`'s paint would re-open the screen that is closing.
+      // Every close cancels an armed decline (the privacy rule), in `shell/account.ts`.
       onDismissed: () => cancelArmedDecline(),
     };
     const accountSection = new ClaimViewClass(claimHandlers);
