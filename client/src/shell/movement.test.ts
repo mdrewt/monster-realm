@@ -4,9 +4,12 @@
 // five owner functions, reached through the module. Each test imports it afresh (vi.resetModules +
 // dynamic imports) with every shell module it reads in the same registry, so the store, the
 // identity, the connection, the held stack, the frame stack and the rings are the instances the
-// module reads. Fakes enter only through the owner functions (a renderer, a telemetry handle) and
-// `adoptConnection` (a link whose `enqueueMove` records each call and settles on demand). The built
-// client-wasm package answers every map and movement call; `performance.now` reads a stubbed clock.
+// module reads. Fakes enter only through the owner functions (a renderer, a telemetry handle),
+// `adoptConnection` (a link whose `enqueueMove` records each call and settles on demand), spies on
+// globals and on dependency instances (`performance.now` reads a stubbed clock; `TileMap.fromRaw`
+// and `store.zoneName` throw where a test says so; `console.log` is the fate line's sink) and
+// `vi.stubEnv` (the dev-log level, before the imports). The built client-wasm package answers every
+// map and movement call.
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import {
   moveInputToSdk,
@@ -578,19 +581,29 @@ describe('shell/movement', () => {
       expect(t.args('recordReconcile')).toHaveLength(1);
     });
 
-    // kills: a test-only zone setter that runs the switch protocol (D1)
-    it('setRawMapZoneForTest draws the asked zone without the switch: no draw call, the same predictor, no zone report', async () => {
+    // kills: a test-only zone setter that runs any part of the switch protocol, the movement rule's zone included
+    it("setRawMapZoneForTest sets the module's map to the asked zone without the switch: no draw call, the same predictor, no zone report, the movement rule's zone unchanged", async () => {
       const m = await fresh();
       const r = fakeRenderer();
       const t = fakeTelemetry();
       m.mv.adoptRenderer(r.renderer);
       m.mv.adoptTelemetry(t.telemetry);
+      const zone0 = m.wasm.zone_map(0) as RawTileMap;
+      const zone1 = m.wasm.zone_map(1) as RawTileMap;
+      const c = contrastStep(zone0, zone1);
+      expect(landing(zone1, c), 'fixture: the zones disagree').not.toEqual(landing(zone0, c));
+      join(m, { zoneId: 0, tileX: c.from.x, tileY: c.from.y });
       const predictor = m.mv.predictor;
       m.mv.setRawMapZoneForTest(1);
       expect(m.mv.rawMap.zone_id).toBe(1);
       expect(r.setMaps).toEqual([]);
       expect(m.mv.predictor).toBe(predictor);
       expect(t.args('setZone')).toEqual([]);
+      m.mv.step(c.dir);
+      m.mv.stepWorldFrame(T0 + 16);
+      expect(m.mv.predictor.predicted?.pos, 'a predicted step still obeys zone 0').toEqual(
+        landing(zone0, c),
+      );
     });
 
     // kills: a test-only zone setter that swallows an unknown zone or replaces the map before it throws
@@ -916,7 +929,7 @@ describe('shell/movement', () => {
       expect(m.inputState.held.committedActive(T0)).toBe('East');
     });
 
-    // kills: a rebuilt predictor that is not floored to the highest seq sent (Z7)
+    // kills: a rebuilt predictor that is not floored to the highest seq sent
     it('a committed switch floors the rebuilt predictor to the highest seq sent: the next intent is seq 3', async () => {
       const m = await fresh();
       const link = join(m);
@@ -971,7 +984,7 @@ describe('shell/movement', () => {
       expect(contentStaleReports(m), 'the third failure in a row reports').toBe(1);
     });
 
-    // kills: a switch that draws or commits before it validates the new map (Z2)
+    // kills: a switch that draws or commits before it validates the new map
     it('a switch whose map fails validation never draws, keeps every state and counts as a failure', async () => {
       const m = await fresh();
       const r = fakeRenderer();
@@ -1062,7 +1075,7 @@ describe('shell/movement', () => {
       });
     });
 
-    // kills: a committed switch that leaves the movement rule on the previous zone (Z4)
+    // kills: a committed switch that leaves the movement rule on the previous zone
     it('after a committed switch a predicted step obeys the new zone', async () => {
       const m = await fresh();
       const zone0 = m.wasm.zone_map(0) as RawTileMap;
@@ -1077,7 +1090,7 @@ describe('shell/movement', () => {
       expect(m.mv.predictor.predicted?.pos).toEqual(landing(zone1, c));
     });
 
-    // kills: a switch that moves the movement rule to the new zone before its draw succeeds (X12)
+    // kills: a switch that moves the movement rule to the new zone before its draw succeeds
     it('after a switch whose draw throws a predicted step still obeys the drawn zone', async () => {
       const m = await fresh();
       const zone0 = m.wasm.zone_map(0) as RawTileMap;
@@ -1318,7 +1331,7 @@ describe('shell/movement', () => {
       expect(t.args('recordRtt')).toEqual([]);
     });
 
-    // kills: a rejection that re-reconciles (or counts an intent reject) when the live predictor never held the op (S10)
+    // kills: a rejection that re-reconciles (or counts an intent reject) when the live predictor never held the op
     it('of an op the live predictor does not hold releases the seq, triggers no reconcile and is a dropped=0 breadcrumb', async () => {
       const m = await fresh();
       const t = fakeTelemetry();
@@ -1338,7 +1351,7 @@ describe('shell/movement', () => {
       ]);
     });
 
-    // kills: a first rejection with no breadcrumb, or one in another format (S11)
+    // kills: a first rejection with no breadcrumb, or one in another format
     it('the first rejection leaves one breadcrumb naming the seq, the drop, the count and the budget', async () => {
       const m = await fresh();
       const link = join(m);
@@ -1377,7 +1390,7 @@ describe('shell/movement', () => {
       expect(m.mv.moveRejectCount).toBe(17);
     });
 
-    // kills: a rejection that re-reconciles before it releases the owed seq, so the pullback cannot re-issue (X2)
+    // kills: a rejection that re-reconciles before it releases the owed seq, so the pullback cannot re-issue
     it('a dropped rejection whose forced reconcile diverges re-issues the held direction', async () => {
       const m = await fresh();
       const link = join(m);
@@ -1398,7 +1411,7 @@ describe('shell/movement', () => {
       ]);
     });
 
-    // kills: a rejection with no fate line on the dev log, or one naming another seq or drop (R7)
+    // kills: a rejection with no fate line on the dev log, or one naming another seq or drop
     it('with the dev log on, each rejection writes one fate line naming its seq and whether it dropped', async () => {
       vi.stubEnv('VITE_MR_DEVLOG', 'send');
       const m = await fresh();
@@ -1437,6 +1450,18 @@ describe('shell/movement', () => {
       expect(link.calls.map((c) => c.seq)).toEqual([1n, 2n, 3n]);
     });
 
+    // kills: a reset that loses the last seq sent once it has floored a rebuild, so a second reset sends seq 1
+    it('keeps the seq floor across a second reset in a row: the next intent is seq 3', async () => {
+      const m = await fresh();
+      const link = join(m);
+      m.mv.step('East');
+      m.mv.jump();
+      m.mv.resetPredictionState();
+      m.mv.resetPredictionState();
+      m.mv.step('South');
+      expect(link.calls.map((c) => c.seq)).toEqual([1n, 2n, 3n]);
+    });
+
     // kills: a reset that keeps the fractional-motion latch
     it('clears the fractional-motion latch', async () => {
       const m = await fresh();
@@ -1467,6 +1492,10 @@ describe('shell/movement', () => {
     it('returns the warps of the zone asked for, read once per zone', async () => {
       const m = await fresh();
       m.mv.setRawMapZoneForTest(1);
+      expect(
+        (m.wasm.zone_map(1) as RawTileMap).warps,
+        "fixture: the drawn zone's warps differ from zone 0's",
+      ).not.toEqual((m.wasm.zone_map(0) as RawTileMap).warps);
       const warps = m.mv.zoneWarps(0);
       expect(warps).toEqual((m.wasm.zone_map(0) as RawTileMap).warps);
       expect(warps.length, 'fixture: zone 0 has a warp').toBeGreaterThan(0);
