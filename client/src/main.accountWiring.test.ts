@@ -207,6 +207,7 @@ describe('main.ts account screens wiring', () => {
     H.cancelAccountDeletion.mockClear();
     H.requestDataExport.mockClear();
     localStorage.clear();
+    sessionStorage.clear();
     buildAppShellFromRealIndexHtml();
     stubControllableRaf();
     restoreWindowAdd = recordListeners(window, recorded);
@@ -236,6 +237,7 @@ describe('main.ts account screens wiring', () => {
     vi.unstubAllGlobals();
     rafCallback = null;
     localStorage.clear();
+    sessionStorage.clear();
     document.body.replaceChildren();
   });
 

@@ -6,9 +6,12 @@
 // identity, the connection, the views, the frame stack, the rings and the live region are the
 // instances the module reads. Fakes enter only through `mountViews` (recording views) and
 // `adoptConnection` (a link whose reducers record each call and settle on demand); spies sit on
-// globals (`Date.now`, `URL.*`, the anchor's `click`, `console.error`) and on the fresh live
-// region's `announce`; the sign-in offer is set by the shell document and `vi.stubEnv` before the
-// imports. The built client-wasm package answers the grace window.
+// globals (`Date.now`, `URL.*`, the anchor's `click`, `console.error`), on the fresh live
+// region's `announce` and, in the inertness test, on the fresh store's `onBatchApplied`; that test
+// also wraps `addEventListener` on `window` and `document` and undoes the wrappers afterwards. The
+// sign-in offer is set by the shell document and `vi.stubEnv` before the imports; the locale
+// tests switch the fresh registry's resolver. The built client-wasm package answers the grace
+// window.
 import {
   afterEach,
   beforeEach,
@@ -407,8 +410,9 @@ describe('shell/account: the account screens, reached through the module', () =>
     // The whole page, so an attribute on <html> or <body> counts as a write too.
     const page = document.documentElement.outerHTML;
 
-    // Undone by assigning the saved function back: on the global `window`, addEventListener is an
-    // own accessor, so restoring a property descriptor would leave this wrapper in place.
+    // Each wrapper is undone in the finally: a target that held its own addEventListener gets the
+    // saved function assigned back, and one that inherited it has the wrapper deleted, so the
+    // inherited method shows through again and no later test records through the wrapper.
     const seen: string[] = [];
     type Adder = { addEventListener: EventTarget['addEventListener'] };
     const undo: Array<() => void> = [];
@@ -629,6 +633,19 @@ describe('shell/account: the account screens, reached through the module', () =>
     expect(m.fakes.profile.show.mock.calls.at(-1)).toEqual(['privacy']);
   });
 
+  // kills: an open that marks the first-run nudge seen on every open, stepped or not (X14)
+  it('an open on Name with a claim in progress leaves the first-run nudge unseen', async () => {
+    const m = await fresh();
+    const seen = (): boolean =>
+      m.claimCodeModule.claimCode.hasSeenFirstRunNudge(globalThis, m.config.URI, m.config.DB);
+    m.acc.applyClaim({ kind: 'claim-pending', code: CODE });
+    expect(seen(), 'precondition: the auto-open marks nothing').toBe(false);
+    m.acc.openProfile('name');
+    expect(seen()).toBe(false);
+    m.acc.openProfile('account');
+    expect(seen(), 'an open on Account marks it').toBe(true);
+  });
+
   // --- the Name section --------------------------------------------------------------------------
 
   // kills: a repaint that skips the current name, renders the whole form, or drops the tag (N4, N2, N3)
@@ -770,6 +787,19 @@ describe('shell/account: the account screens, reached through the module', () =>
       expect(vm?.noticeLabel).toBe(`${send.where}: refused-sentinel`);
     });
   }
+
+  // kills: a rejected send reported under the download-blocked kind, landing as a world hint (X11)
+  it('a rejected privacy send shows its line on the toast, not as a world hint', async () => {
+    const m = await fresh();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    m.acc.applyPrivacy({ kind: 'export-requested', hasLiveConnection: true });
+    const [call] = callsOf(m, 'requestDataExport');
+    call.reject({ name: 'SenderError', message: 'refused-sentinel' });
+    await settle();
+    const line = 'request-data-export: refused-sentinel';
+    expect(m.feedback.toastState).toEqual(expect.objectContaining({ kind: 'shown', text: line }));
+    expect(m.feedback.worldHints.filter((h) => h.text === line)).toEqual([]);
+  });
 
   // kills: a rejection the model never hears of, on the already-deleted cancel (P6)
   it('a cancel rejected as already deleted shows the permanently-deleted notice', async () => {
@@ -1025,5 +1055,63 @@ describe('shell/account: the account screens, reached through the module', () =>
     m.session.store.reconcileExportChunksFromView(chunks(42n, 2, 2));
     m.acc.recomputeExportAssembly();
     expect(m.announce.mock.calls.filter((c) => c[0] === complete)).toHaveLength(1);
+  });
+
+  // kills: a blocked download reported under the send-rejected kind, landing on the toast (X10)
+  it('a blocked save shows its line as a download-blocked world hint, not on the toast', async () => {
+    const m = await fresh();
+    m.session.adoptIdentity(ME);
+    vi.spyOn(URL, 'createObjectURL').mockImplementation(() => {
+      throw new Error('object URLs are blocked by policy');
+    });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    m.session.store.reconcileExportChunksFromView(chunks(42n, 2, 2));
+    m.acc.recomputeExportAssembly();
+    m.acc.downloadExportBundle();
+    const line = m.i18n.t('chrome.status.exportBlocked');
+    expect(m.feedback.worldHints).toEqual([{ kind: 'download-blocked', text: line }]);
+    expect(m.feedback.toastState.kind, 'the toast stays down').toBe('none');
+  });
+
+  // kills: a blocked line resolved once at import, frozen in that locale (Z5b)
+  it('a blocked save reports its line in the locale current at the report', async () => {
+    const m = await fresh();
+    m.session.adoptIdentity(ME);
+    vi.spyOn(URL, 'createObjectURL').mockImplementation(() => {
+      throw new Error('object URLs are blocked by policy');
+    });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    m.session.store.reconcileExportChunksFromView(chunks(42n, 2, 2));
+    m.acc.recomputeExportAssembly();
+    const english = m.i18n.t('chrome.status.exportBlocked');
+    const before = m.i18n.currentLocale();
+    m.i18n.setLocale('fr');
+    try {
+      const french = m.i18n.t('chrome.status.exportBlocked');
+      expect(french, 'fixture: the two locales differ').not.toBe(english);
+      m.acc.downloadExportBundle();
+      expect(reducerErrors(m)).toEqual([{ source: 'reducer', message: french }]);
+    } finally {
+      m.i18n.setLocale(before);
+    }
+  });
+
+  // kills: an export-complete line resolved before the report, in another locale
+  it('the export-complete announcement speaks the locale current at the announcement', async () => {
+    const m = await fresh();
+    m.session.adoptIdentity(ME);
+    const english = m.i18n.tf('privacy.export.complete', { received: 2 });
+    m.acc.recomputeExportAssembly();
+    const before = m.i18n.currentLocale();
+    m.i18n.setLocale('fr');
+    try {
+      const french = m.i18n.tf('privacy.export.complete', { received: 2 });
+      expect(french, 'fixture: the two locales differ').not.toBe(english);
+      m.session.store.reconcileExportChunksFromView(chunks(42n, 2, 2));
+      m.acc.recomputeExportAssembly();
+      expect(m.announce.mock.calls.map((c) => c[0])).toEqual([french]);
+    } finally {
+      m.i18n.setLocale(before);
+    }
   });
 });
