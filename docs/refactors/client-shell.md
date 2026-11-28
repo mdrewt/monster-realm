@@ -121,7 +121,7 @@ needs only the frame's clock reading, as that number; what the frame loop must a
 | the results auto-advance (`takeResultsAutoContinue`) | `frames.ts` | the frame's clock reading, as a number | whether to continue; `main()` then calls `dispatch` |
 | the care-readiness tick (`pumpCareReadiness`) | `frames.ts` | the frame's clock reading, as a number | nothing |
 | the privacy step | `account.ts` | the paint of the countdown banner, a local of `main()` | nothing |
-| the world step: drain, re-issue, resolve, latch, camera, render, frame sample | `movement.ts` | nothing | nothing |
+| the world step: drain, re-issue, resolve, latch, camera, render, frame sample (`stepWorldFrame`) | `movement.ts` | the frame's clock reading, as a number | nothing |
 
 ## Owners
 
@@ -293,10 +293,6 @@ function takes over.
 
 | Owner | Proposed function | Takes over |
 |---|---|---|
-| `movement.ts` | `adoptRenderer`, `adoptTelemetry` | the `renderer` and `telemetry` assignments |
-| `movement.ts` | `stepWorldFrame` | the frame loop's world step |
-| `movement.ts` | `setRawMapZoneForTest` | the body of the test-only zone setter of that name, which `snapshot` goes on exposing |
-| `movement.ts` | `revealWorldAfterScopeEdge` | the `worldRevealed` assignment in the scope callback |
 | `screens.ts` | `notePendingTradeOpen`, `dropPendingTradeOpen` | the two `pendingTradeOpen` assignments in `dispatch`: set when the open is sent, cleared when it is refused |
 | `account.ts` | `cancelArmedDecline` | the claim view's dismissed handler |
 | `account.ts` | `pumpPrivacyCountdown`, `forgetPrivacyCountdown`, `dropExportAssembly` | the frame loop's privacy step and the two resets in `onReconnect` |
@@ -380,8 +376,8 @@ Prose that names `main.ts` as the home of a symbol follows the symbol, in the sl
 - `docs/DECISIONS.md`, "Four message channels, chosen by one policy table", which names
   `main.ts` for the senders it still holds (the battle refusal, the care, shop and rename
   outcomes): the `commands.ts` extraction.
-- `ARCHITECTURE.md`, which names `main.ts` for `switchZone`, the frame loop, `dispatch`,
-  `applyStack` and `downloadBugBundle`.
+- `ARCHITECTURE.md`, which names `main.ts` for the frame loop, `dispatch`, `applyStack` and
+  `downloadBugBundle`.
 - Comments under `client/src` that name `main.ts` as the caller or home of a symbol. An
   extraction lists the files whose comments name what it moves.
 

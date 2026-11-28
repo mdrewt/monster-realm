@@ -242,14 +242,14 @@ lines name 213 symbols, and 208 of them are declared in `main.ts`.
   have an owner: `shell/config.ts` holds four sign-in constants (`OPERATED_BY_US`, `OIDC_ISSUER`,
   `SIGN_IN_MODE`, `ACCOUNT_REQUIRED`), `shell/notices.ts` holds `openedTradeSessions`,
   `shell/battleFrame.ts` holds the battle playback (`resultsAwaitDrain`, `serverClock`,
-  `feedTacticsShell`, `holdResultsForPlayback`), `shell/frames.ts` holds `worldIsBare`, and
-  section 4 gives the rest one: `SIGN_IN_OFFER`; the trade editor (`pendingTradeOpen`,
-  `TRADE_OPEN_WAIT_MS`, `knownSessionIds`, `resetTradeSessionState`, `openTradeEditor`,
-  `closeTradeEditor`, `tradeOpenExpired`); the sign-in gate (`signInGate`,
+  `feedTacticsShell`, `holdResultsForPlayback`), `shell/frames.ts` holds `worldIsBare`,
+  `shell/movement.ts` holds `owed`, `lastRendered`, `worldRevealed`, `zoneWarpsById` and
+  `zoneWarps`, and section 4 gives the rest one: `SIGN_IN_OFFER`; the trade editor
+  (`pendingTradeOpen`, `TRADE_OPEN_WAIT_MS`, `knownSessionIds`, `resetTradeSessionState`,
+  `openTradeEditor`, `closeTradeEditor`, `tradeOpenExpired`); the sign-in gate (`signInGate`,
   `saidGateLine`, `signInGateView`, `showSignInGate`, `lowerSignInGate`, `applySignInGate`,
   `holdSignInGate`); the pad poll (`TerminalPhase`, `terminalPhase`, `padPhase`,
-  `pollTerminalPad`, `pollPad`, `pressEdges`, `settleControlsCapture`); and `owed`,
-  `lastRendered`, `worldRevealed`, `zoneWarpsById`, `zoneWarps`, `ownNameModel`,
+  `pollTerminalPad`, `pollPad`, `pressEdges`, `settleControlsCapture`); and `ownNameModel`,
   `evolutionNoticeOk`, `MrSessionOffer`, `mrSessionOffer`. `protocolMismatchLine` stays in
   `main.ts` beside the `connect` callback that calls it.
 - **`main.ts` registers 23 batch listeners.** Three have no place in that list's registration
@@ -294,7 +294,7 @@ built, the symbols it holds. None is superseded and none is dropped.
 | 7 | `shell/notices.ts` | kept; takes `openedTradeSessions` as well | none: built |
 | 8 | `shell/battleFrame.ts` | kept; takes the battle playback symbols; its port carries the stack reads and the outcome edge, and the command port the rest | none: built |
 | 9 | `shell/frames.ts` | kept; takes `worldIsBare` | none: built |
-| 10 | `shell/movement.ts` | kept; takes `owed`, `lastRendered`, `worldRevealed`, `zoneWarpsById`, `zoneWarps` | 7 |
+| 10 | `shell/movement.ts` | kept; takes `owed`, `lastRendered`, `worldRevealed`, `zoneWarpsById`, `zoneWarps` | none: built |
 | 11 | `shell/account.ts` | kept; takes `SIGN_IN_OFFER`, `ownNameModel` and the Name repaint; its export download calls `saveFile` | 8 |
 | 12 | `shell/screens.ts` | kept; takes the trade editor symbols | 9 |
 | 13 | `shell/menu.ts` | kept; takes the sign-in gate; a plain move once the command port exists | 10 |
@@ -336,7 +336,7 @@ finding below was checked against the code again before it was written down.
 | D9 | `globalThis` handed as the host at ten call sites | `net/connection.ts` (`connect`) | not worth moving: one local alias saves ten identical words and changes no dependency; `connect` takes a host option when a shell supplies a credential |
 | D10 | "if the view is open, refresh it" batch listeners with the same inner `try` | `main.ts` (quest log, heal, shop, leaderboard, challenges) | not worth moving: extraction 9 moves them whole; their guards and log tags differ, and a helper saves under thirty lines |
 | D11 | SDK row and store row types mirror each other | `net/rowConvert.ts`, `net/store.ts`, `ui/exportAssembly.ts` | not worth moving: they are the two sides of the conversion boundary and differ at identity, enums and essence |
-| D12 | a store row rebuilt into an SDK shape so `convert` can unwrap it | `main.ts` (`reconcileFromStore`), `convert/convert.ts` | not worth moving until `shell/movement.ts` exists: eight lines, and the fix is a store-shaped overload in `convert/` |
+| D12 | a store row rebuilt into an SDK shape so `convert` can unwrap it | `shell/movement.ts` (`reconcileFromStore`), `convert/convert.ts` | not moved by an extraction: eight lines, and the fix is a store-shaped overload in `convert/`, which `shell/movement.ts` now holds the caller of |
 | D13 | frame section helpers (`sectionHeader`, the claim and privacy row sections) | `ui/claimView.ts`, `ui/privacyView.ts`, `ui/renameView.ts`, `ui/sessionView.ts` | not worth moving: two or three copies of four to thirty lines whose differences (a fallback row, a refused branch) would become parameters |
 | D14 | hand-built title bars beside `createFrame` | `ui/boxView.ts`, `ui/raisingView.ts` and five smaller variants | not worth moving: five of the seven locate their bar in static markup, which `createFrame` does not do |
 | D15 | the `ResizeObserver` that re-places a context sheet | `ui/boxView.ts`, `ui/raisingView.ts`, `ui/controlsView.ts`, `ui/shopView.ts` | not worth moving: four to six lines each, and the four placement bodies differ in slot and host |
@@ -367,7 +367,6 @@ fixed in the slice. The slice for a row deletes that row. The symbol lists are m
 
 | # | Module | Kind | Tier | Creates | Covering tests | Feature change |
 |---|---|---|---|---|---|---|
-| 7 | movement | interface | hard | `client/src/shell/movement.ts` | `client/src/main.input.test.ts`, `client/src/main.zoneCue.test.ts`, `client/src/main.worldReveal.test.ts`, `client/src/net/switchZoneAtomicity.test.ts` | none added, none removed |
 | 8 | account | interface | hard | `client/src/shell/account.ts` | `client/src/main.claimCode.test.ts`, `client/src/main.signInGate.test.ts`, `client/src/main.privacyWiring.test.ts`, `client/src/main.privacyCountdown.test.ts`, `client/src/main.exportTransport.test.ts` | none added, none removed |
 | 9 | screens | interface | hard | `client/src/shell/screens.ts` | `client/src/main.social.test.ts`, `client/src/main.shopBalance.test.ts`, `client/src/main.dialogueDismiss.test.ts`, `client/src/main.controls.test.ts`, `client/src/main.help.test.ts` | none added, none removed |
 | 10 | menu | move | routine | `client/src/shell/menu.ts` | `client/src/main.menu.test.ts`, `client/src/main.signInGate.test.ts` | none added, none removed |
@@ -394,15 +393,6 @@ resolver gains the module when it resolves a string; this file;
 set. A row that moves boot wiring or a DEV hook (14, 15) runs the full end-to-end suite as
 well.
 
-7. `client/src/shell/movement.ts` takes `rawMap`, `applyMove`, `predictor`, `resolver`,
-   `renderer`, `telemetry`, `frameWindow`, `lastCamX`, `lastCamY`, `sawFractionalOwnMotion`,
-   `resetPredictionState`, `zoneSyncFailureCount`, `switchZone`, `reconcileFromStore`,
-   `lastSentSeq`, `MOVE_REJECT_POLICY`, `moveRejectLimit`, `moveSendCount`, `moveRejectCount`,
-   `noteMoveRejection`, `sendIntent`, `step`, `jump`, `owed`, `lastRendered`, `worldRevealed`,
-   `zoneWarpsById` and `zoneWarps`. Interface: `main` mounts `renderer` and `telemetry`, writes
-   the camera hold, the motion latch, `frameWindow` and `lastRendered` in the frame loop and sets
-   `worldRevealed` from the scope callback; `snapshot` sets `rawMap`. `owed` is an object used
-   through its own methods, so `main` goes on calling its `clear` on reconnect.
 8. `client/src/shell/account.ts` takes `claimModelState`, `sessionModelState`,
    `privacyModelState`, `lastPrivacyCountdown`, `livePrivacyCountdown`, `lastPrivacyStatusLabel`,
    `exportAssembly`, `renderSession`, `applySession`, `renderClaim`, `applyClaim`,
@@ -438,7 +428,7 @@ well.
     a handle of `client/src/shell/views.ts` mounted through `mountViews`. Touches beside the shell
     set: `client/src/shell/views.ts` and `client/src/shell/views.test.ts`.
 12. `client/src/shell/bugReport.ts` takes `projectKeyStore` and `downloadBugBundle`. Move: neither
-    writes a binding; it follows row 7, which owns the `rawMap` it reads.
+    writes a binding; the `rawMap` it reads is `shell/movement.ts`'s.
 13. `client/src/shell/commands.ts` takes `DONE`, `careInFlight`, `ActionKinds`, `actionFeedback`,
     `SHOP_BUY`, `SHOP_SELL`, `RENAME`, `dispatch`, `refusedShopQty`, `refusedInBattle`,
     `applyStack`, `closeFrame` and `endedLine`. Interface: `main` clears `careInFlight`. Touches
@@ -454,7 +444,8 @@ well.
     and `worldCanvasEl`.
 15. `client/src/shell/devHooks.ts` takes `snapshot`, `mrTradeHook`, `mrPvpHook`, `mrTacticsHook`,
     `rowProbeState`, `MrSessionOffer` and `mrSessionOffer`. Move; the gated `window` assignments
-    stay in `main.ts`, and it follows row 7, which gives `snapshot` its zone setter.
+    stay in `main.ts`, and `snapshot` sets the zone through `shell/movement.ts`'s
+    `setRawMapZoneForTest`.
 16. `client/src/ui/domParts.ts` is created and takes `ensureElement` and `frameAnchor` from
     `client/src/ui/claimView.ts`, `client/src/ui/controlsView.ts`, `client/src/ui/privacyView.ts`
     and `client/src/ui/sessionView.ts`, whose four copies are identical. The `ensureElement` of

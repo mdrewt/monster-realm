@@ -1203,8 +1203,9 @@ bound values, and `screenCtx` reads each of them, the identity and the binding t
 moment of the read. `main.ts` binds at each open (`bindShop`, `bindHealLocation`,
 `bindSocialTab`, `bindMonstersTab`, `bindTradeSession`), clears the first four on a reconnect
 (`unbindForReconnect`), and unbinds the trade session (`unbindTradeSession`) when that session
-closes, on a join and on a reconnect. `main.ts` reads the motion preference in the frame loop,
-and `shell/battleFrame.ts` hands the tactical shell a getter of it. `shell/notices.ts` owns the
+closes, on a join and on a reconnect. `shell/movement.ts` reads the motion preference in the
+frame loop's world step, and `shell/battleFrame.ts` hands the tactical shell a getter of it.
+`shell/notices.ts` owns the
 trade and challenge requests waiting on this client: the request keys the player dismissed, those
 already announced and those answered, and the trade sessions whose editor this client opened. It
 builds the notice input from the dismissed and answered keys, the opened sessions, the store, the
@@ -1233,8 +1234,8 @@ the frame on each batch, and the frame loop pumps the countdown and the PvP cloc
 that module assigns its state; `main.ts` reads the three views, the results wait, the latch and
 the estimate through their imports, and calls its owner functions:
 - `main()` mounts the views' element at boot (`mountBattleFrame`);
-- `resetPredictionState` resets the battle and tactics state, on a reconnect and on a zone switch
-  (`resetBattleFrame`);
+- `shell/movement.ts`'s `resetPredictionState` resets the battle and tactics state, on a reconnect
+  and on a zone switch (`resetBattleFrame`);
 - `closeFrame` continues a terminal outcome: it latches the battle and hides every battle view
   (`continueOutcome`);
 - a batch listener registered after `refreshBattle`'s feeds the shown battle's clock rows to the
@@ -1262,6 +1263,28 @@ opens and syncs, and calls its owner functions:
 
 Its module scope builds the three tables, the open registry and the screen host; it registers
 nothing and writes nothing to the document.
+
+`shell/movement.ts` owns the own character in its zone: the drawn map (`rawMap`), the predictor
+and the intents it sends (`sendIntent`, `step`, `jump`), the inputs still owed (`owed`), the
+reconcile against each batch (`reconcileFromStore`), the zone switch (`switchZone`) and the
+prediction reset (`resetPredictionState`), the warps the world scope prefetches through
+(`zoneWarps`), and the renderer and telemetry handles. Only that module assigns its state.
+`main.ts` reads the map, the predictor, the two handles and the DEV latch and counters through their
+imports, calls the moved functions from the router, the `connect` callbacks and the batch listener
+it registers for the reconcile, and calls its owner functions:
+- `main()` mounts the world renderer it builds (`adoptRenderer`) and the telemetry handle the
+  bootstrap resolves (`adoptTelemetry`);
+- the frame loop runs the world step (`stepWorldFrame`): it drains the predictor, re-issues a held
+  direction, resolves every character, latches fractional own motion, holds the camera, draws and
+  samples the frame window;
+- the connection's scope callback decides whether the world step draws characters
+  (`revealWorldAfterScopeEdge`);
+- the DEV snapshot's test-only zone setter draws another zone's map without the zone switch
+  (`setRawMapZoneForTest`).
+
+`resetPredictionState` also re-baselines the session-event latches (`resetEmitLatches`) and resets
+the battle frame. Its module scope builds the boot map, the predictor, the owed-input set, the
+render resolver and the frame window; it registers nothing and writes nothing to the document.
 
 A lower shell module reaches upward through a port `main.ts` installs, or through the parameter
 object of a frame-loop pump. Four ports are installed. The world hint's host (`installHintHost`,
@@ -1328,11 +1351,11 @@ effects: it re-evaluates the scope after every change to the own `player` or
 `character` row, after each set's applied or error callback and on a 500 ms timer, and
 discards the scope with the connection. The wanted zones are the one the own row is in
 and the destination of each warp within `PREFETCH_TILES` (4) of that row's tile;
-`main.ts` gives the connection each zone's warps (`zoneWarps`, from the content's zone
-map). A destination is thus held before the warp and drawn on the arrival's first
+`main.ts` gives the connection each zone's warps (`zoneWarps` of `shell/movement.ts`, from the
+content's zone map). A destination is thus held before the warp and drawn on the arrival's first
 frame. On a warp the own row's update callback calls `onOwnWarp`, stores the row and
 subscribes the new zone if it is not held yet, in that order. The scope is settled when the own-row set and
-the own zone's set are both applied; `main.ts` draws no character on a new connection
+the own zone's set are both applied; the world step draws no character on a new connection
 until then, so a login or reconnect never shows the player alone in an empty zone. The
 store therefore holds the own character, the characters of the own zone, and those of
 a zone behind a nearby warp or still lingering, which the render filter leaves out. The SDK fires per-row
@@ -1482,8 +1505,8 @@ drops OS key-repeat (`e.repeat`), and the router (`input/router.ts`) counts each
 holders across physical keys and synthesizes menu auto-repeat on an injected clock
 (`REPEAT_DELAY_MS` 350, then every `REPEAT_PERIOD_MS` 100); a repeated step clamps at an end
 where a fresh one wraps (`stepAxis` in `ui/nav.ts`). A zone
-warp (`switchZone` in `main.ts`) rebuilds prediction state but keeps the held stack; a reconnect
-(`resetPredictionState`) clears it. The rebuilt predictor has forgotten an
+warp (`switchZone` in `shell/movement.ts`) rebuilds prediction state but keeps the held stack;
+a reconnect (`resetPredictionState`) clears it. The rebuilt predictor has forgotten an
 input that was on the wire at the warp, so `prediction/owedInputs.ts` counts sent
 inputs outside the predictor: each stays owed until the own row's `acked_seq` covers
 it or its reducer call rejects, and a reconnect clears the set.
@@ -1509,8 +1532,8 @@ it or its reducer call rejects, and a reconnect clears the set.
   remotes it keeps each one's last drawn position and moves it toward the frame's
   target at no more than one tile per step, or draws it at the target once that is two
   tiles or more away. It continues a walk only for three steps after the remote's
-  newest step and only toward a tile the zone map allows; `main.ts` passes that map's
-  walkability in every frame.
+  newest step and only toward a tile the zone map allows; the world step in `shell/movement.ts`
+  passes that map's walkability in every frame.
 - `map.ts` parses the tile map once from the wasm `zone_map()` value; `camera.ts`
   follows the player and centres maps smaller than the viewport; `viewport.ts` picks
   an integer device scale aimed at `TARGET_VISIBLE_TILES` (11) on the shorter axis, never more
@@ -1617,8 +1640,8 @@ per-class tile histogram, the landmark and warp-marker sprites with their screen
 `window.__game().art` field reads it, and `client/e2e/world-art.spec.ts` asserts the
 whole flow through it.
 
-The frame loop in `main.ts` (`requestAnimationFrame`) drains the predictor, resolves
-positions, and draws.
+The frame loop in `main.ts` (`requestAnimationFrame`) runs the world step of
+`shell/movement.ts` (`stepWorldFrame`), which drains the predictor, resolves positions, and draws.
 
 ### UI
 
