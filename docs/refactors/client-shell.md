@@ -71,7 +71,7 @@ All paths are under `client/src/shell/`. The table is in import order.
 | 8 | `notices.ts` | The trade and challenge requests waiting on this client | `views`, `session` |
 | 9 | `battleFrame.ts` | The battle frame: its three views, which one shows, the outcome latch, the tactics memos | `inputState`, `feedback`, `session`, `screenContext`, `commandPort` |
 | 10 | `frames.ts` | The context stack and what sits on it: opens, syncs, the mirrored tables, the gates | `views`, `inputState`, `feedback`, `session`, `screenContext`, `battleFrame` |
-| 11 | `movement.ts` | The own character in its zone: the map, the predictor, intents, reconcile, the zone switch, the renderer handle | `config`, `inputState`, `feedback`, `session`, `screenContext`, `battleFrame`, `frames` |
+| 11 | `movement.ts` | The own character in its zone: the map, the predictor, intents, reconcile, the zone switch, the renderer and telemetry handles | `config`, `inputState`, `feedback`, `session`, `screenContext`, `battleFrame`, `frames` |
 | 12 | `account.ts` | The session terminal, the claim prompt and Profile's three sections | `config`, `views`, `feedback`, `session`, `frames` |
 | 13 | `screens.ts` | The other player screens: how each opens and how each follows the store | `config`, `views`, `inputState`, `feedback`, `session`, `screenContext`, `commandPort`, `notices`, `frames` |
 | 14 | `menu.ts` | The main menu: its state, its paint, the frame each entry opens, the sign-in gate | `config`, `views`, `feedback`, `session`, `screenContext`, `commandPort`, `notices`, `frames`, `account`, `screens` |
@@ -126,8 +126,8 @@ needs only the frame's clock reading, as that number; what the frame loop must a
 ## Owners
 
 One row per module-level `let`. "Readers" are the modules outside the owner that read the
-binding. "Outside writers" are the places outside the owner that assign it in `main.ts` as it
-stands, and the kind of owner function that takes each over: a **mount** (a value `main()`
+binding. "Outside writers" are the places outside the owner that assign it, in `main.ts` or in the
+shell module that holds the caller, and the kind of owner function that takes each over: a **mount** (a value `main()`
 builds at boot), a **pump** (a part of the frame loop that moves into the owner), a **reset**
 (the reconnect or zone-switch fan-out) or an **event** (a named change of state). Readers are
 counted by where the reading code lives in the map: a pump's own reads move with it and are not

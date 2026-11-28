@@ -5,12 +5,14 @@
 // and telemetry handles the step draws and samples through.
 //
 // Only this module assigns its bindings. `main.ts` reads them through their imports and changes
-// them only by calling it: the moved functions, and five owner functions — the renderer and
-// telemetry mounts (`adoptRenderer`, `adoptTelemetry`), the world step (`stepWorldFrame`), the
-// scope callback's reveal (`revealWorldAfterScopeEdge`) and the DEV snapshot's test-only zone
-// setter (`setRawMapZoneForTest`). `main.ts` registers the reconcile's batch listener. The module
-// scope builds the boot map, the predictor, the owed-input set, the render resolver and the frame
-// window; it registers nothing, writes nothing to the document and resolves no string.
+// them only by calling it: `sendIntent` and `jump` from the router, `switchZone` and
+// `resetPredictionState` from the `connect` callbacks, `owed`'s own `clear` on a reconnect,
+// `reconcileFromStore` from the batch listener `main.ts` registers, and five owner functions —
+// the renderer and telemetry mounts (`adoptRenderer`, `adoptTelemetry`), the world step
+// (`stepWorldFrame`), the scope callback's reveal (`revealWorldAfterScopeEdge`) and the DEV
+// snapshot's test-only zone setter (`setRawMapZoneForTest`). The module scope builds the boot map,
+// the predictor, the owed-input set, the render resolver and the frame window; it registers
+// nothing, writes nothing to the document and resolves no string.
 
 // client-wasm (built `wasm-pack build client-wasm --target bundler`; resolved by
 // vite-plugin-wasm, awaited at module top level — see vite.config.ts / server.fs.allow).
@@ -47,8 +49,9 @@ import { conn, identity, resetEmitLatches, store } from './session';
 // rawMap is `let` — replaced on zone warp (zone_map() re-called for the new zone id).
 export let rawMap = zone_map(ZONE_ID);
 
-// Seeded with the shared no-op; main()'s init hunk mounts the real one once (adoptTelemetry)
-// iff the bootstrap resolves.
+// Seeded with the shared no-op; main() mounts what `startClientTelemetry` resolves to, once
+// (adoptTelemetry): the live handle, or this same no-op when telemetry is off or its bootstrap
+// failed.
 export let telemetry: ClientTelemetry = NOOP_TELEMETRY;
 // Frame accumulator — created ONCE, carried across rAF frames by the frame hunk.
 let frameWindow = createFrameWindow(performance.now());
@@ -390,8 +393,9 @@ export function revealWorldAfterScopeEdge(settled: boolean): void {
   );
 }
 
-/** The DEV snapshot's test-only zone setter: draws the map of `zoneId` without the zone-switch
- *  protocol (no validation, no renderer, no prediction reset). */
+/** The DEV snapshot's test-only zone setter: makes the map of `zoneId` this module's `rawMap`
+ *  without the zone switch — no validation, no `setMap`, no `set_active_zone`, no prediction
+ *  reset, no zone report. */
 export function setRawMapZoneForTest(zoneId: number): void {
   try {
     rawMap = zone_map(zoneId);
@@ -401,8 +405,8 @@ export function setRawMapZoneForTest(zoneId: number): void {
 }
 
 /** The frame loop's world step at the frame's clock reading `now`: drain the predictor, re-issue
- *  the held direction, resolve every character, latch fractional own motion, hold the camera, draw,
- *  and sample the frame window. */
+ *  the held direction, resolve the characters to draw, latch fractional own motion, hold the
+ *  camera, draw, and sample the frame window. */
 export function stepWorldFrame(now: number): void {
   // drain BEFORE the continuation re-issue, so a step emitted below is
   // never drained by the frame that issued it. This is a RESIDUAL fix, not the primary one:

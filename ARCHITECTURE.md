@@ -1205,14 +1205,13 @@ moment of the read. `main.ts` binds at each open (`bindShop`, `bindHealLocation`
 (`unbindForReconnect`), and unbinds the trade session (`unbindTradeSession`) when that session
 closes, on a join and on a reconnect. `shell/movement.ts` reads the motion preference in the
 frame loop's world step, and `shell/battleFrame.ts` hands the tactical shell a getter of it.
-`shell/notices.ts` owns the
-trade and challenge requests waiting on this client: the request keys the player dismissed, those
-already announced and those answered, and the trade sessions whose editor this client opened. It
-builds the notice input from the dismissed and answered keys, the opened sessions, the store, the
-identity and the error and evolution views (`noticeInput`), and it gives the requests still waiting
-on an answer (`livePending`) and the line a request reads in the banner, the sheet and the
-announcement (`requestLine`). Only that module changes the four sets, and it exports the announced
-and answered keys as read-only views.
+`shell/notices.ts` owns the trade and challenge requests waiting on this client: the request keys
+the player dismissed, those already announced and those answered, and the trade sessions whose
+editor this client opened. It builds the notice input from the dismissed and answered keys, the
+opened sessions, the store, the identity and the error and evolution views (`noticeInput`), and it
+gives the requests still waiting on an answer (`livePending`) and the line a request reads in the
+banner, the sheet and the announcement (`requestLine`). Only that module changes the four sets, and
+it exports the announced and answered keys as read-only views.
 `main.ts` calls its owner functions:
 - `dispatch` marks a request answered when it runs the answer (`markAnswered`), and a rejected
   answer releases it (`releaseAnswered`);
@@ -1234,16 +1233,15 @@ the frame on each batch, and the frame loop pumps the countdown and the PvP cloc
 that module assigns its state; `main.ts` reads the three views, the results wait, the latch and
 the estimate through their imports, and calls its owner functions:
 - `main()` mounts the views' element at boot (`mountBattleFrame`);
-- `shell/movement.ts`'s `resetPredictionState` resets the battle and tactics state, on a reconnect
-  and on a zone switch (`resetBattleFrame`);
 - `closeFrame` continues a terminal outcome: it latches the battle and hides every battle view
   (`continueOutcome`);
 - a batch listener registered after `refreshBattle`'s feeds the shown battle's clock rows to the
   estimate (`feedServerClock`).
 
-What the module needs from above it, the context stack and the outcome edge `shell/frames.ts`
-owns, comes through its port, which `main.ts` installs. Its module scope registers nothing and
-writes nothing to the document.
+`resetBattleFrame` resets the battle and tactics state; `shell/movement.ts`'s `resetPredictionState`
+calls it, on a reconnect and on a zone switch. What `shell/battleFrame.ts` needs from above it, the
+context stack and the outcome edge `shell/frames.ts` owns, comes through its port, which `main.ts`
+installs. Its module scope registers nothing and writes nothing to the document.
 
 `shell/frames.ts` owns the context stack and what sits on it: the one player open (`openFrame`),
 the syncs (`syncStack`, and `reconcileStack` on each batch), the three mirrored-frame tables, the
@@ -1269,17 +1267,21 @@ and the intents it sends (`sendIntent`, `step`, `jump`), the inputs still owed (
 reconcile against each batch (`reconcileFromStore`), the zone switch (`switchZone`) and the
 prediction reset (`resetPredictionState`), the warps the world scope prefetches through
 (`zoneWarps`), and the renderer and telemetry handles. Only that module assigns its state.
-`main.ts` reads the map, the predictor, the two handles and the DEV latch and counters through their
-imports, calls the moved functions from the router, the `connect` callbacks and the batch listener
-it registers for the reconcile, and calls its owner functions:
-- `main()` mounts the world renderer it builds (`adoptRenderer`) and the telemetry handle the
-  bootstrap resolves (`adoptTelemetry`);
+`main.ts` reads the map, the predictor, the two handles, the DEV latch and counters and the last
+drawn positions (`lastRendered`) through their imports. It calls `sendIntent` and `jump` from the
+router, `switchZone` and `resetPredictionState` from the `connect` callbacks (and clears `owed` on
+a reconnect through its own method), `reconcileFromStore` from the batch listener it registers,
+hands `zoneWarps` to `connect` and `step` and `jump` to the DEV snapshot, and calls the module's
+owner functions:
+- `main()` mounts the world renderer it builds (`adoptRenderer`) and what the telemetry bootstrap
+  resolves to (`adoptTelemetry`);
 - the frame loop runs the world step (`stepWorldFrame`): it drains the predictor, re-issues a held
-  direction, resolves every character, latches fractional own motion, holds the camera, draws and
-  samples the frame window;
+  direction, resolves the characters to draw, latches fractional own motion, holds the camera,
+  draws and samples the frame window;
 - the connection's scope callback decides whether the world step draws characters
   (`revealWorldAfterScopeEdge`);
-- the DEV snapshot's test-only zone setter draws another zone's map without the zone switch
+- the DEV snapshot's test-only zone setter replaces the module's map with another zone's, without
+  the zone switch: nothing is validated or drawn, and the active zone and the prediction stay
   (`setRawMapZoneForTest`).
 
 `resetPredictionState` also re-baselines the session-event latches (`resetEmitLatches`) and resets
