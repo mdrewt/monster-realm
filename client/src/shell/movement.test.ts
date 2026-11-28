@@ -487,7 +487,19 @@ describe('shell/movement', () => {
     await import('../ui/i18n/resolver');
     const onBatch = vi.spyOn(session.store, 'onBatchApplied');
     document.body.innerHTML = '<p id="sentinel">x</p>';
+    // One document serves the whole file and earlier tests already imported the module, so a write
+    // its scope made then would already stand: strip <html>'s and <body>'s attributes (restored in
+    // the finally) so this import's own write shows.
+    const stripped: Array<readonly [Element, string, string]> = [];
+    for (const el of [document.documentElement, document.body]) {
+      for (const name of el.getAttributeNames()) {
+        stripped.push([el, name, el.getAttribute(name) ?? '']);
+        el.removeAttribute(name);
+      }
+    }
     const head = document.head.innerHTML;
+    // The whole page, so an attribute on <html> or <body> counts as a write too.
+    const page = document.documentElement.outerHTML;
 
     // Undone by assigning the saved function back: on the global `window`, addEventListener is an
     // own accessor, so restoring a property descriptor would leave this wrapper in place.
@@ -523,8 +535,10 @@ describe('shell/movement', () => {
       expect(onBatch).not.toHaveBeenCalled();
       expect(document.body.innerHTML).toBe('<p id="sentinel">x</p>');
       expect(document.head.innerHTML).toBe(head);
+      expect(document.documentElement.outerHTML).toBe(page);
     } finally {
       for (const u of undo) u();
+      for (const [el, name, value] of stripped) el.setAttribute(name, value);
     }
   });
 
@@ -695,6 +709,37 @@ describe('shell/movement', () => {
       expect(cam(call)).toEqual([1, 1]);
       expect(call.frame).toEqual({
         nowMs: T0,
+        reduceMotion: m.screenContext.motionPreference.reduceMotion,
+      });
+    });
+
+    // kills: a world step that drains the predictor on performance.now() instead of the frame clock it is given
+    it('drains on the frame clock passed in, not on the performance clock', async () => {
+      const m = await fresh();
+      join(m);
+      m.mv.step('East');
+      // The seeded baseline puts the queued step due at T0 - 200 on the frame clock.
+      clock.t = T0 + 1000;
+      m.mv.stepWorldFrame(T0 - 300);
+      expect(m.mv.predictor.predicted?.pos, 'not yet due at the frame clock').toEqual({
+        x: 1,
+        y: 1,
+      });
+      clock.t = T0 - 300;
+      m.mv.stepWorldFrame(T0 + 16);
+      expect(m.mv.predictor.predicted?.pos, 'due at the frame clock').toEqual({ x: 2, y: 1 });
+    });
+
+    // kills: a render call whose terrain clock reads performance.now() instead of the frame clock
+    it('hands the renderer the frame clock passed in, not the performance clock', async () => {
+      const m = await fresh();
+      const r = fakeRenderer();
+      m.mv.adoptRenderer(r.renderer);
+      clock.t = T0 + 5000;
+      m.mv.stepWorldFrame(T0 + 16);
+      expect(r.renders).toHaveLength(1);
+      expect(r.renders[0]?.frame).toEqual({
+        nowMs: T0 + 16,
         reduceMotion: m.screenContext.motionPreference.reduceMotion,
       });
     });
