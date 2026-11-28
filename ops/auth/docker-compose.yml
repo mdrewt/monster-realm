@@ -66,8 +66,8 @@ services:
       MR_AUTH_SITE: http://localhost:4455, http://ipv4.localhost:4455, http://ipv6.localhost:4455
       MR_AUTH_UPSTREAM: account-local-dev:4455
     # Loopback only. The issuer is http://localhost:4455, so a request must name that host;
-    # MR_AUTH_LOCAL_PORT moves only the host side (0 lets docker choose, for tests that send
-    # the issuer's Host themselves).
+    # MR_AUTH_LOCAL_PORT moves only the host side (the deployment tests name a free port and
+    # send the issuer's Host themselves).
     ports:
       - "127.0.0.1:${MR_AUTH_LOCAL_PORT:-4455}:4455"
     volumes:
