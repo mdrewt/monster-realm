@@ -9,7 +9,16 @@
 // globals (`Date.now`, `URL.*`, the anchor's `click`, `console.error`) and on the fresh live
 // region's `announce`; the sign-in offer is set by the shell document and `vi.stubEnv` before the
 // imports. The built client-wasm package answers the grace window.
-import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  expectTypeOf,
+  it,
+  type MockInstance,
+  vi,
+} from 'vitest';
 import { SHELL_CONFIG_GLOBAL, type ShellDocument } from '../net/shellDocument';
 import type { StoreAccount, StoreExportChunk, StorePlayer } from '../net/store';
 import {
@@ -179,7 +188,7 @@ interface Loaded {
   readonly sessionModel: typeof import('../ui/sessionModel');
   readonly fakes: Fakes;
   readonly calls: ReducerCall[];
-  readonly announce: ReturnType<typeof vi.spyOn>;
+  readonly announce: MockInstance<(message: string, nowMs: number) => void>;
 }
 
 async function fresh(opts: { readonly mountProfile?: boolean } = {}): Promise<Loaded> {
