@@ -2046,7 +2046,7 @@ const pollPad = (): void => {
   }
 };
 
-// --- the Monsters and Bag refreshes (shell/screens.ts): on batch, each while its view shows ---
+// --- the Monsters and Inventory refreshes (shell/screens.ts): on batch, each while it shows ---
 store.onBatchApplied(() => refreshBox());
 store.onBatchApplied(() => refreshRaising());
 

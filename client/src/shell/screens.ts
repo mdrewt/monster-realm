@@ -1,11 +1,13 @@
 // The other player screens: how each opens (the quest log, the Social frame and its panels, the
 // trade session editor, How to Play, Controls, the greet-then-shop open) and how each follows the
-// store (the Monsters and Bag refreshes and the batch listeners below), with the trade-session and
-// quest-acknowledgement state they keep. Only this module assigns that state. main.ts registers the
-// listeners in its batch order, calls the opens from the menu, the commands and the world port, and
-// writes the rest through the owner functions at the end of the file. Its module scope creates the
-// Social frame's chrome element, which it does not attach; it registers nothing, writes nothing to
-// the document and resolves no string.
+// store (the Monsters and Inventory refreshes and the batch listeners below), with the state those
+// screens keep. Only this module assigns that state. main.ts registers the refreshes and the
+// listeners in its batch order, calls the opens from the menu, the commands, the world port and the
+// view handlers, resets the trade-session state on a join and on a reconnect
+// (`resetTradeSessionState`) and the shop-open step on a reconnect (`stepShopOpen`), and writes the
+// rest through the owner functions at the end of the file. Its module scope creates the Social
+// frame's chrome element, which it does not attach; it registers nothing, writes nothing to the
+// document and resolves no string.
 
 import { buildBoxViewModel, buildMonsterStats, buildPartyViewModel } from '../ui/boxModel';
 import { blocksPlayerOpen, SOCIAL_FRAME, SOCIAL_PANELS, socialPanel } from '../ui/contextStack';
@@ -569,8 +571,8 @@ export function paintEvolutionNotice(): void {
 
 // --- owner functions: the writes main.ts makes ------------------------------------------------
 
-/** `dispatch` sent `open_trade_session` to `partner`: the editor opens when that session's row
- *  arrives. */
+/** `dispatch` sent `open_trade_session` to `partner`: the trade-session listener waits for that
+ *  session's row, for at most `TRADE_OPEN_WAIT_MS`. */
 export function notePendingTradeOpen(partner: string): void {
   pendingTradeOpen = { partner, atMs: performance.now() };
 }
@@ -581,8 +583,8 @@ export function dropPendingTradeOpen(partner: string): void {
   if (pendingTradeOpen?.partner === partner) pendingTradeOpen = null;
 }
 
-/** A reconnect drops the quest-acknowledgement baseline: the next is the first hydrated batch of the
- *  new connection. */
+/** A reconnect drops the quest-acknowledgement baseline: the next is the first hydrated batch of
+ *  the new connection. */
 export function resetQuestAck(): void {
   questAckBaseline = undefined;
 }

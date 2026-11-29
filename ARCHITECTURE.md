@@ -1322,15 +1322,16 @@ Its opens are the quest log (`openQuestLog`), the Social frame with its three pa
 shared chrome (`openSocial`), the trade session editor and its Close (`openTradeEditor`,
 `closeTradeEditor`), How to Play (`openHelp`), Controls (`openControls`) and the greet-then-shop
 open, which the deferred shop-open step makes on the first batch with no conversation
-(`stepShopOpen`, with the dismiss it sends). It also holds the Monsters and Bag refreshes
-(`refreshBox`, `refreshRaising`), the Controls outcome toast (`toastControls`) and the
-trade-session and quest-acknowledgement state those screens keep: the shop-open step's state, the
-face-to-face Trade whose session row is awaited (`pendingTradeOpen`, dropped after
-`TRADE_OPEN_WAIT_MS`), the session ids a closed session is found against, and the quest
-acknowledgement's baseline. Only that module assigns that state. `main.ts` reads the shop-open state
-and the awaited Trade through their imports, calls the opens from the menu, the commands, the world
-port and the view handlers, and resets the trade-session state on a join and on a reconnect
-(`resetTradeSessionState`). It registers the module's listeners in its batch order:
+(`stepShopOpen`, with the dismiss it sends). It also holds the Monsters and Inventory refreshes
+(`refreshBox`, `refreshRaising`), the Controls outcome toast (`toastControls`) and the state those
+screens keep: the shop-open step's state, the face-to-face Trade whose session row is awaited
+(`pendingTradeOpen`, dropped after `TRADE_OPEN_WAIT_MS`), the session ids a closed session is
+found against, and the quest acknowledgement's baseline. Only that module assigns that state.
+`main.ts` reads the shop-open state and the awaited Trade through their imports, calls the opens
+from the menu, the commands, the world port and the view handlers, resets the trade-session state
+on a join and on a reconnect (`resetTradeSessionState`) and the shop-open step on a reconnect
+(`stepShopOpen`). It registers the module's refreshes and listeners in its batch order:
+- before the battle refresh, through inline forwarders: `refreshBox`, then `refreshRaising`;
 - after the battle frame's clock feed: `paintDialogue` (the dialogue, then the deferred shop-open
   step), `refreshQuestLog`, `acknowledgeQuest` (the quest-completion line), `refreshHeal`,
   `refreshShop`, `followTradeSessions` (an awaited editor opens when its row arrives, and a closed

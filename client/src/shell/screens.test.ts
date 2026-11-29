@@ -11,9 +11,10 @@
 // store's `onBatchApplied`; that test also wraps `addEventListener` on `window` and `document` and
 // undoes the wrappers afterwards. The locale tests switch the fresh registry's resolver.
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it, type Mock, vi } from 'vitest';
-import type { StorePlayerQuest, StoreTradeSession } from '../net/store';
+import type { StoreItemRow, StorePlayerQuest, StoreTradeSession } from '../net/store';
 import type { SinkKind } from '../ui/feedbackPolicy';
 import type { SocialTab } from '../ui/screens/types';
+import { buildShopViewModel, buildShopViewModelForShop } from '../ui/shopModel';
 import type { ShopOpenEvent, ShopOpenState } from '../ui/shopOpenModel';
 import type { ViewHandles } from './views';
 
@@ -88,6 +89,7 @@ interface Fakes {
   readonly trade: FakePanel;
   readonly pvp: FakePanel;
   readonly board: FakePanel;
+  readonly shop: { visible: boolean; readonly render: Mock<(vm: unknown) => void> };
 }
 
 /** The trade session editor; with `shows` false its `show` leaves it hidden. */
@@ -155,6 +157,8 @@ interface Loaded {
   readonly i18n: typeof import('../ui/i18n/resolver');
   readonly shopOpenModel: typeof import('../ui/shopOpenModel');
   readonly fakes: Fakes;
+  /** Every command the installed command port was asked to run, oldest first. */
+  readonly dispatched: unknown[];
   /** Every text the toast root was painted with, oldest first ('' is the toast hiding). */
   readonly toasts: string[];
   /** The adopted link's frozen flag. */
@@ -179,8 +183,12 @@ async function fresh(opts: { readonly editorShows?: boolean } = {}): Promise<Loa
     menuOnTop: () => frames.menuPlace() === 'top',
     repaintMenu: () => {},
   });
+  const dispatched: unknown[] = [];
   commandPort.installCommandPort({
-    dispatch: () => Promise.resolve(),
+    dispatch: (command) => {
+      dispatched.push(command);
+      return Promise.resolve();
+    },
     applyStack: () => {},
   });
   const fakes: Fakes = {
@@ -189,8 +197,10 @@ async function fresh(opts: { readonly editorShows?: boolean } = {}): Promise<Loa
     trade: makePanel(),
     pvp: makePanel(),
     board: makePanel(),
+    shop: { visible: false, render: vi.fn() },
   };
   views.mountViews({
+    shopView: fakes.shop as unknown as ViewHandles['shopView'],
     tradeSessionView: fakes.editor as unknown as ViewHandles['tradeSessionView'],
     helpView: fakes.help as unknown as ViewHandles['helpView'],
     tradeView: fakes.trade as unknown as ViewHandles['tradeView'],
@@ -226,6 +236,7 @@ async function fresh(opts: { readonly editorShows?: boolean } = {}): Promise<Loa
     i18n,
     shopOpenModel,
     fakes,
+    dispatched,
     toasts,
     link,
   };
@@ -249,6 +260,19 @@ function tradeSession(sessionId: bigint, opener: string, partner: string): Store
   };
 }
 
+function itemDef(id: number, name: string): StoreItemRow {
+  return {
+    id,
+    name,
+    description: '',
+    recruitBonus: 0,
+    trainStat: null,
+    trainAmount: 0,
+    sellPrice: 1n,
+    cureStatus: null,
+  };
+}
+
 function quest(pqId: bigint, ownerIdentity: string, questId: string): StorePlayerQuest {
   return { pqId, ownerIdentity, questId, stepIndex: 0 };
 }
@@ -265,16 +289,30 @@ function sessionsBatch(m: Loaded, rows: readonly StoreTradeSession[]): void {
   m.s.followTradeSessions();
 }
 
+/** Set by a test that expects a console.error; every other test must log none. */
+let consoleErrorExpected = false;
+
+/** Let every zero-delay timer queued so far run. */
+const macrotask = (): Promise<void> =>
+  new Promise<void>((resolve) => {
+    setTimeout(resolve, 0);
+  });
+
 beforeEach(() => {
   clock.now = 1_000;
+  consoleErrorExpected = false;
   vi.spyOn(performance, 'now').mockImplementation(() => clock.now);
-  // A seated frame's adapter paints into the recording views; what it reports stays off the log.
   vi.spyOn(console, 'error').mockImplementation(() => {});
 });
 
 afterEach(() => {
-  vi.restoreAllMocks();
-  document.body.replaceChildren();
+  try {
+    if (!consoleErrorExpected)
+      expect(console.error, 'no test logs an error').not.toHaveBeenCalled();
+  } finally {
+    vi.restoreAllMocks();
+    document.body.replaceChildren();
+  }
 });
 
 describe('shell/screens: the screens, reached through the module', () => {
@@ -354,8 +392,16 @@ describe('shell/screens: the screens, reached through the module', () => {
     await import('../ui/shopOpenModel');
     await import('../ui/statusModel');
     await import('../ui/tradeSessionModel');
-    await import('../ui/i18n/resolver');
+    const resolver = await import('../ui/i18n/resolver');
+    // What the preloaded modules queued has run before the page is snapshot.
+    await macrotask();
     const onBatch = vi.spyOn(session.store, 'onBatchApplied');
+    // The spies sit on the fresh resolver's exports, which the module calls through its import.
+    const resolveT = vi.spyOn(resolver, 't');
+    const resolveTf = vi.spyOn(resolver, 'tf');
+    const savedHead = document.head.innerHTML;
+    // A title an earlier import wrote would already stand: the head starts from a sentinel alone.
+    document.head.innerHTML = '<meta name="sentinel">';
     document.body.innerHTML = '<p id="sentinel">x</p>';
     // One document serves the whole file and earlier tests already imported the module, so a write
     // its scope made then would already stand: strip <html>'s and <body>'s attributes (restored in
@@ -401,15 +447,33 @@ describe('shell/screens: the screens, reached through the module', () => {
       expect(seen, 'precondition: the listener observer sees a probe').toEqual(['mr-probe']);
       seen.length = 0;
 
-      await import('./screens');
+      const s = await import('./screens');
+      // A write or a registration the module's scope deferred to a timer counts too.
+      await macrotask();
       expect(seen).toEqual([]);
       expect(onBatch).not.toHaveBeenCalled();
+      expect(resolveT, 'no catalog string is resolved at import').not.toHaveBeenCalled();
+      expect(resolveTf, 'no catalog string is resolved at import').not.toHaveBeenCalled();
       expect(document.body.innerHTML).toBe('<p id="sentinel">x</p>');
       expect(document.head.innerHTML).toBe(head);
       expect(document.documentElement.outerHTML).toBe(page);
+
+      // Control: the resolver spies see a resolution the module makes through its import.
+      session.adoptIdentity(ME);
+      session.adoptConnection({
+        linkFrozen: () => false,
+        live: () => ({ reducers: {} }),
+        sessionState: () => 'hidden',
+      } as unknown as ConnLink);
+      session.store.reconcileTradeSessionsFromView([tradeSession(5n, ME, PEER)]);
+      s.followTradeSessions();
+      session.store.reconcileTradeSessionsFromView([]);
+      s.followTradeSessions();
+      expect(resolveT).toHaveBeenCalledWith('tradeSession.notice.closed');
     } finally {
       for (const u of undo) u();
       for (const [el, name, value] of stripped) el.setAttribute(name, value);
+      document.head.innerHTML = savedHead;
     }
   });
 
@@ -457,7 +521,7 @@ describe('shell/screens: the screens, reached through the module', () => {
 
   it('a fresh module holds the initial shop-open state and no pending trade open', async () => {
     const m = await fresh();
-    expect(m.s.shopOpen).toEqual(m.shopOpenModel.SHOP_OPEN_INITIAL);
+    expect(m.s.shopOpen).toBe(m.shopOpenModel.SHOP_OPEN_INITIAL);
     expect(m.s.pendingTradeOpen).toBeNull();
   });
 
@@ -486,12 +550,6 @@ describe('shell/screens: the screens, reached through the module', () => {
     expect(m.s.pendingTradeOpen).toBeNull();
   });
 
-  it('dropPendingTradeOpen with nothing pending leaves nothing pending', async () => {
-    const m = await fresh();
-    m.s.dropPendingTradeOpen(PEER);
-    expect(m.s.pendingTradeOpen).toBeNull();
-  });
-
   // kills: a wait of 9 s or 11 s, or an expiry at exactly the wait (T6, T7, T8)
   it('tradeOpenExpired: a pending open 10_000 ms old still waits and one 10_001 ms old has expired', async () => {
     const m = await fresh();
@@ -515,6 +573,22 @@ describe('shell/screens: the screens, reached through the module', () => {
     expect(m.s.pendingTradeOpen).toBeNull();
     expect(m.ctx.boundTradeSessionId).toBeNull();
     expect(openedIds(m)).toEqual([]);
+  });
+
+  it('resetTradeSessionState leaves the quest-acknowledgement baseline: a completion across it is acknowledged', async () => {
+    const m = await fresh();
+    m.session.noteHydrated();
+    m.session.store.upsertQuest(quest(1n, ME, 'q-herbs'));
+    m.s.acknowledgeQuest();
+    m.s.resetTradeSessionState();
+    m.session.store.removeQuest(1n);
+    m.session.store.upsertConversation({
+      ownerIdentity: ME,
+      npcEntityId: 9n,
+      currentNodeId: 'end',
+    });
+    m.s.acknowledgeQuest();
+    expect(shownToasts(m)).toEqual([m.i18n.tf('quest.complete.done', { name: 'q-herbs' })]);
   });
 
   it('resetTradeSessionState drops the closed-session baseline: a session gone across it is not announced', async () => {
@@ -624,6 +698,7 @@ describe('shell/screens: the screens, reached through the module', () => {
   });
 
   it('the trade-session listener logs a throwing view call with its tag and does not rethrow', async () => {
+    consoleErrorExpected = true;
     const m = await fresh();
     sessionsBatch(m, [tradeSession(5n, ME, PEER)]);
     m.s.openTradeEditor(5n);
@@ -696,6 +771,100 @@ describe('shell/screens: the screens, reached through the module', () => {
     expect(shownToasts(m), 'control: the baseline after the reset counts').toEqual([
       m.i18n.tf('quest.complete.done', { name: 'q-ore' }),
     ]);
+  });
+
+  it('resetQuestAck leaves the pending trade open', async () => {
+    const m = await fresh();
+    m.s.notePendingTradeOpen(PEER);
+    m.s.resetQuestAck();
+    expect(m.s.pendingTradeOpen).toEqual({ partner: PEER, atMs: 1_000 });
+  });
+
+  // --- the shop refresh ------------------------------------------------------------------------
+
+  // kills: a refresh that swaps the bound shop for the first shop's default (B20)
+  it('refreshShop while bound to the second of two shops renders that shop`s view model', async () => {
+    const m = await fresh();
+    const store = m.session.store;
+    store.upsertShop({ shopId: 1, name: 'First Stall' });
+    store.upsertShop({ shopId: 2, name: 'Second Stall' });
+    store.upsertItemDef(itemDef(10, 'Herb'));
+    store.upsertItemDef(itemDef(20, 'Ore'));
+    store.upsertShopItem({ shopItemId: 100n, shopId: 1, itemId: 10, buyPrice: 5n });
+    store.upsertShopItem({ shopItemId: 200n, shopId: 2, itemId: 20, buyPrice: 7n });
+    m.ctx.bindShop(2);
+    m.fakes.shop.visible = true;
+    m.s.refreshShop();
+    const args = [
+      store.allShops(),
+      store.allShopItems(),
+      store.itemDefs(),
+      store.ownInventory(ME),
+      store.ownWallet(ME),
+    ] as const;
+    expect(m.fakes.shop.render.mock.calls).toEqual([[buildShopViewModelForShop(2, ...args)]]);
+    expect(
+      buildShopViewModelForShop(2, ...args),
+      'fixture: the bound shop is not the first-shop default',
+    ).not.toEqual(buildShopViewModel(...args));
+  });
+
+  // --- Help and the trade editor's close -------------------------------------------------------
+
+  // The push of a new frame closes the world sheet on its own, so the open's own close shows when
+  // Help is already on the stack and a sheet was opened at the world base.
+  it('openHelp closes an open world sheet', async () => {
+    const m = await fresh();
+    m.s.openHelp();
+    const worldOnly = [m.frames.contextStack[0]] as unknown as typeof m.frames.contextStack;
+    m.frames.screenHost.button(worldOnly, { button: 'A', repeat: false }, m.ctx.screenCtx, {
+      candidates: () => [
+        {
+          key: 'player:31',
+          kind: 'player',
+          name: 'Zed',
+          actions: [
+            { kind: 'trade', playerIdentity: PEER },
+            { kind: 'challenge', playerIdentity: PEER },
+          ],
+          anchorWorldX: 0,
+          anchorWorldY: 0,
+        },
+      ],
+      run: () => {},
+    });
+    expect(m.frames.screenHost.sheetOpen, 'precondition: a world sheet is open').toBe(true);
+    m.s.openHelp();
+    expect(m.frames.screenHost.sheetOpen).toBe(false);
+  });
+
+  const editorOnStack = (m: Loaded): boolean =>
+    m.frames.contextStack.some((f) => f.kind === 'screen' && f.id === 'tradeSessionView');
+
+  // kills: a close under another frame that does nothing, or leaves the frame for a later sync (B12)
+  it('closeTradeEditor with the editor under another frame hides it and takes its frame off the stack at once', async () => {
+    const m = await fresh();
+    m.session.store.reconcileTradeSessionsFromView([tradeSession(5n, ME, PEER)]);
+    m.s.openTradeEditor(5n);
+    m.s.openHelp();
+    expect(topFrame(m), 'precondition: Help is over the editor').toEqual({
+      kind: 'screen',
+      id: 'helpView',
+    });
+    expect(editorOnStack(m), 'precondition: the editor frame is beneath').toBe(true);
+    m.s.closeTradeEditor();
+    expect(m.fakes.editor.visible).toBe(false);
+    expect(editorOnStack(m)).toBe(false);
+    expect(m.dispatched, 'no pop: the top frame is not the editor').toEqual([]);
+  });
+
+  it('closeTradeEditor with the editor on top asks the command port to pop', async () => {
+    const m = await fresh();
+    m.session.store.reconcileTradeSessionsFromView([tradeSession(5n, ME, PEER)]);
+    m.s.openTradeEditor(5n);
+    m.s.closeTradeEditor();
+    expect(m.dispatched).toEqual([{ kind: 'pop' }]);
+    expect(m.fakes.editor.hide, 'the pop closes it, not the close itself').not.toHaveBeenCalled();
   });
 
   // --- the trade editor's open -----------------------------------------------------------------

@@ -1130,10 +1130,11 @@ describe('catalogParity (M24 S7, ADR-0263 §5.3)', () => {
       screens.calls.filter((c) => c.module === 'a11y'),
       'shell/screens.ts makes no a11y-bound call',
     ).toEqual([]);
-    // The union of the literal keys the six files resolve, per binding, is a fixed list written
+    // The union of the literal keys the seven files resolve, per binding, is a fixed list written
     // out here (never computed from one of the files): main.ts's i18n list above plus
-    // shell/session.ts's, shell/notices.ts's, shell/movement.ts's and shell/account.ts's keys, and
-    // `a11y.world.region`, whichever of the six files resolves a key. A key that leaves main.ts
+    // shell/session.ts's, shell/notices.ts's, shell/movement.ts's, shell/account.ts's and
+    // shell/screens.ts's keys, and `a11y.world.region`, whichever of the seven files resolves a
+    // key. A key that leaves main.ts
     // for one of the shell modules keeps the union; a key that is dropped on the way shrinks it.
     const unionOfLiteralKeys = (module: 'i18n' | 'a11y'): string[] =>
       Array.from(

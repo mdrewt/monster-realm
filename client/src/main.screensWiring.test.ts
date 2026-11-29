@@ -79,9 +79,6 @@ vi.mock('./observability/telemetry', async (importOriginal) =>
 
 vi.mock('./render/world', () => worldRendererMock());
 
-/** The screens module, loaded through a glob: a missing file reds only the case that reads it. */
-const SCREENS_MODULE = import.meta.glob('./shell/screens.ts');
-
 // --- harness ------------------------------------------------------------------------------------
 interface Recorded {
   readonly target: EventTarget;
@@ -303,7 +300,7 @@ describe('main.ts screens wiring: the batch refreshes and the Trade call site', 
 
   // kills: a boot that never registers the quest log's batch refresh (L4)
   it('a batch while the quest log is open re-renders it with the quests the batch brought', async () => {
-    await bootReady();
+    await boot();
     server(1000);
     opts.store.upsertQuest(quest(1n, 'q-first'));
     opts.store.flushBatch();
@@ -327,7 +324,7 @@ describe('main.ts screens wiring: the batch refreshes and the Trade call site', 
 
   // kills: a boot that never registers the heal frame's batch refresh (L6)
   it('a batch while the heal frame is open re-renders it from the bound location`s row', async () => {
-    await bootReady();
+    await boot();
     server(1000);
     faceHealer(1010);
     press('Enter', 1100);
@@ -357,7 +354,7 @@ describe('main.ts screens wiring: the batch refreshes and the Trade call site', 
 
   // kills: a pending open noted with no call made (T2)
   it('a Trade press with no live handle sends nothing and notes no pending open: the next press sends', async () => {
-    await bootReady();
+    await boot();
     server(1000);
     facePartner(1100);
     H.calls = [];
@@ -375,7 +372,7 @@ describe('main.ts screens wiring: the batch refreshes and the Trade call site', 
   });
 
   it('control: with the live handle a Trade press sends, and a second press while that open is pending sends nothing', async () => {
-    await bootReady();
+    await boot();
     server(1000);
     facePartner(1100);
     H.calls = [];
@@ -400,8 +397,6 @@ describe('main.ts screens wiring: the batch listener registration order', {
       const session = await import('./shell/session');
       onBatch = vi.spyOn(session.store, 'onBatchApplied');
     });
-    const loadScreens = SCREENS_MODULE['./shell/screens.ts'];
-    if (loadScreens === undefined) throw new Error('client/src/shell/screens.ts does not exist');
     const owners: ReadonlyArray<readonly [string, unknown]> = [
       ['account', await import('./shell/account')],
       ['battleFrame', await import('./shell/battleFrame')],
@@ -409,7 +404,7 @@ describe('main.ts screens wiring: the batch listener registration order', {
       ['frames', await import('./shell/frames')],
       ['movement', await import('./shell/movement')],
       ['notices', await import('./shell/notices')],
-      ['screens', await loadScreens()],
+      ['screens', await import('./shell/screens')],
       ['session', await import('./shell/session')],
     ];
     const nameOf = new Map<unknown, string>();
@@ -452,7 +447,3 @@ describe('main.ts screens wiring: the batch listener registration order', {
     ]);
   });
 });
-
-async function bootReady(): Promise<void> {
-  await boot();
-}

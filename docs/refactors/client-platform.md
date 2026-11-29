@@ -248,9 +248,9 @@ lines name 213 symbols, and 208 of them are declared in `main.ts`.
   `zoneWarps`, `shell/account.ts` holds `SIGN_IN_OFFER` and `ownNameModel`, `shell/screens.ts`
   holds the trade editor (`pendingTradeOpen`, `TRADE_OPEN_WAIT_MS`, `knownSessionIds`,
   `resetTradeSessionState`, `openTradeEditor`, `closeTradeEditor`, `tradeOpenExpired`), and
-  section 4 gives the rest one: the sign-in gate (`signInGate`, `saidGateLine`, `signInGateView`, `showSignInGate`,
-  `lowerSignInGate`, `applySignInGate`, `holdSignInGate`); the pad poll (`TerminalPhase`,
-  `terminalPhase`, `padPhase`, `pollTerminalPad`, `pollPad`, `pressEdges`,
+  section 4 gives the rest one: the sign-in gate (`signInGate`, `saidGateLine`, `signInGateView`,
+  `showSignInGate`, `lowerSignInGate`, `applySignInGate`, `holdSignInGate`); the pad poll
+  (`TerminalPhase`, `terminalPhase`, `padPhase`, `pollTerminalPad`, `pollPad`, `pressEdges`,
   `settleControlsCapture`); and `evolutionNoticeOk`, `MrSessionOffer`, `mrSessionOffer`.
   `protocolMismatchLine` stays in `main.ts` beside the `connect` callback that calls it.
 - **`main.ts` registers 23 batch listeners.** Three have no place in that list's registration
