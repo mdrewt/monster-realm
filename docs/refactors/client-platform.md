@@ -249,10 +249,10 @@ lines name 213 symbols, and 208 of them are declared in `main.ts`.
   holds the trade editor (`pendingTradeOpen`, `TRADE_OPEN_WAIT_MS`, `knownSessionIds`,
   `resetTradeSessionState`, `openTradeEditor`, `closeTradeEditor`, `tradeOpenExpired`),
   `shell/menu.ts` holds the sign-in gate (`signInGate`, `saidGateLine`, `signInGateView`,
-  `showSignInGate`, `lowerSignInGate`, `applySignInGate`, `holdSignInGate`), and section 4 gives
-  the rest one: the pad poll
+  `showSignInGate`, `lowerSignInGate`, `applySignInGate`, `holdSignInGate`), `shell/views.ts`
+  holds `evolutionNoticeOk`, and section 4 gives the rest one: the pad poll
   (`TerminalPhase`, `terminalPhase`, `padPhase`, `pollTerminalPad`, `pollPad`, `pressEdges`,
-  `settleControlsCapture`); and `evolutionNoticeOk`, `MrSessionOffer`, `mrSessionOffer`.
+  `settleControlsCapture`); and `MrSessionOffer`, `mrSessionOffer`.
   `protocolMismatchLine` stays in `main.ts` beside the `connect` callback that calls it. A world's
   own gate (`worldGate`, `formatGateTime`, `gatesDown`, `syncGateFrame`, `applyWorldGate`) came
   after this measurement and is in `shell/menu.ts` with the sign-in gate it shares the frame with.
@@ -282,7 +282,7 @@ only the battle frame needs from the stack: the read of `contextStack` in
 for `holdResultsForPlayback`. Of the command port's eight callers, `buildDeployPanel`,
 `buildResultsPanel`, `tacticsShellDeps` and `popOverBattleBeforeSwitch` call it from
 `shell/battleFrame.ts`, `closeTradeEditor` from `shell/screens.ts`, `applyMenuStep` and
-`showSignInGate` from `shell/menu.ts`, and `runInteract` from `main.ts`, so moving it into its
+`showSignInGate` from `shell/menu.ts`, and `runInteract` from `shell/interact.ts`, so moving it into its
 module changes no call to `dispatch` or `applyStack`.
 
 ### 2.3 Disposition of extractions 7 to 18
@@ -302,7 +302,7 @@ built, the symbols it holds. None is superseded and none is dropped.
 | 11 | `shell/account.ts` | kept; takes `SIGN_IN_OFFER`, `ownNameModel` and the Name repaint; its export download calls `saveFile` | none: built |
 | 12 | `shell/screens.ts` | kept; takes the trade editor symbols | none: built |
 | 13 | `shell/menu.ts` | kept; takes the sign-in gate and a world's gate; its host carries the boot locale and whether the client has a world access | none: built |
-| 14 | `shell/interact.ts` | kept; `evolutionNoticeOk` goes to `shell/views.ts` as a mount in the same slice | 11 |
+| 14 | `shell/interact.ts` | kept; `evolutionNoticeOk` is a mount of `shell/views.ts` | none: built |
 | 15 | `shell/bugReport.ts` | kept | 12 |
 | 16 | `shell/commands.ts` | kept | 13 |
 | 17 | `shell/input.ts` | kept; takes the pad poll | 14 |
@@ -371,7 +371,6 @@ fixed in the slice. The slice for a row deletes that row. The symbol lists are m
 
 | # | Module | Kind | Tier | Creates | Covering tests | Feature change |
 |---|---|---|---|---|---|---|
-| 11 | interact | interface | hard | `client/src/shell/interact.ts` | `client/src/main.chips.test.ts`, `client/src/main.dispatch.test.ts`, `client/src/main.input.test.ts`, `client/src/main.hintBar.test.ts` | none added, none removed |
 | 12 | bug report | move | routine | `client/src/shell/bugReport.ts` | `client/src/main.help.test.ts`, `client/src/main.input.test.ts`, `client/src/ui/bugBundle.test.ts` | none added, none removed |
 | 13 | commands | interface | hard | `client/src/shell/commands.ts` | `client/src/main.dispatch.test.ts`, `client/src/main.partyFull.test.ts`, `client/src/main.shopBalance.test.ts`, `client/src/main.feedbackCore.test.ts` | none added, none removed |
 | 14 | input | interface | hard | `client/src/shell/input.ts` | `client/src/main.input.test.ts`, `client/src/main.remap.test.ts`, `client/src/main.accel.test.ts`, `client/src/main.controls.test.ts`, `client/src/main.hintBar.test.ts` | none added, none removed |
@@ -394,14 +393,6 @@ resolver gains the module when it resolves a string; this file;
 set. A row that moves boot wiring or a DEV hook (14, 15) runs the full end-to-end suite as
 well.
 
-11. `client/src/shell/interact.ts` takes `interactCandidatesFn`, `lastInteractErrorMessage`,
-    `reportInteractError`, `interactBatch`, `interactMemo`, `worldCandidates`, `facedChip`,
-    `hintChips`, `runInteract`, `worldPort`, `interactVerb`, `sizeRowLabel`, `closeRowLabel`,
-    `requestRowLabel`, `interactName`, `interactKeycap`, `interactChipText`, `ownPartyIds` and
-    `eligibleChallengeIds`. It also takes the body of the listener that counts the batch.
-    Interface: `evolutionNoticeOk`, which `worldPort` reads and `main()` assigns at boot, becomes
-    a handle of `client/src/shell/views.ts` mounted through `mountViews`. Touches beside the shell
-    set: `client/src/shell/views.ts` and `client/src/shell/views.test.ts`.
 12. `client/src/shell/bugReport.ts` takes `projectKeyStore` and `downloadBugBundle`. Move: neither
     writes a binding; the `rawMap` it reads is `shell/movement.ts`'s.
 13. `client/src/shell/commands.ts` takes `DONE`, `careInFlight`, `ActionKinds`, `actionFeedback`,

@@ -1162,8 +1162,9 @@ loggers, the sign-in constants (`OPERATED_BY_US`, `OIDC_ISSUER`, `SIGN_IN_MODE`,
 zone id, the game-core constants read from the wasm exports, and the wasm-ready mark. It writes
 nothing to the document and registers nothing. `shell/views.ts` owns the handles
 of the views built at boot (the screens, the Profile sections, the session overlay, the
-evolution notice banner, the error overlay and the hint bar) and the Controls saved-line
-function mounted with Controls. `main()` constructs each view with its handlers and mounts it
+evolution notice banner, the error overlay and the hint bar), the Controls saved-line
+function mounted with Controls, and the evolution notice banner's OK button, mounted right after
+the banner. `main()` constructs each view with its handlers and mounts it
 through `mountViews`; every reader takes the handle from its import, which is `undefined` until
 the view is mounted. The module imports types only. `shell/inputState.ts` owns the live input
 devices: the keyboard and pad binding tables (read from storage at import), the source built over
@@ -1364,6 +1365,23 @@ Social badge repaints an open menu). The module's host (`installMenuHost`) gives
 with the boot: the locale the gates' times are written in, and whether the client built a world
 access. Its module scope builds the menu's and the gates' initial states; it registers nothing,
 writes nothing to the document and resolves no string.
+
+`shell/interact.ts` owns what A does at the world base. It holds the candidates the character
+faces: the wasm rule over the predicted tile and facing in the authoritative zone, memoised on the
+batch, the identity, the zone, the tile and the facing, with a failure of the rule reported once
+per message. It holds the run of what A or a sheet row chose: talk and shop send the talk reducer,
+heal binds and opens the heal frame, and trade opens the editor of a session the two players
+share or asks the server for one through the command port. It also holds the world port the
+screen host reads at the world base (`worldPort`: the candidates, the run, the challenge sizes and
+the notices, where B on the evolution notice presses the banner's OK button from
+`shell/views.ts`), the chip the character faces (`facedChip`), the hint bar's chips
+(`hintChips`), the chip's and the sheets' words, and the party ids a challenge commits
+(`ownPartyIds`, `eligibleChallengeIds`). Only that module assigns the memo, the batch count and
+the last reported failure. `main.ts` registers its batch listener first (`countInteractBatch`),
+hands `worldPort` to the screen host, paints the prompt and the hint bar with the module's words
+and chips, and reads the party ids from the dispatcher. Its module scope declares the memo, the
+batch count and the port; it registers nothing, writes nothing to the document and resolves no
+string.
 
 A lower shell module reaches upward through a port `main.ts` installs, or through the parameter
 object of a frame-loop pump. Five ports are installed. The world hint's host (`installHintHost`,

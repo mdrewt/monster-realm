@@ -62,7 +62,7 @@ All paths are under `client/src/shell/`. The table is in import order.
 | # | Module | One responsibility | Shell modules it imports |
 |---|---|---|---|
 | 1 | `config.ts` | The values fixed for the session: the connection target, the dev-log sinks, the sign-in constants, the game-core constants, the wasm-ready mark | none |
-| 2 | `views.ts` | The handles of the view instances built at boot | none |
+| 2 | `views.ts` | The handles of the view instances built at boot, and of the evolution notice banner's OK button | none |
 | 3 | `inputState.ts` | The live input devices: the binding table, the keyboard source, the router, the held directions, the key codes whose repeats are cancelled | none |
 | 4 | `feedback.ts` | Where a message goes: the toast, the world hint, the announcer, the error ring and overlay | `views` |
 | 5 | `session.ts` | The link to the server: the store, the identity, the connection, hydration, the guarded send, the session-event latches | `config`, `feedback` |
@@ -99,7 +99,7 @@ registers its first listener. A port member called before the install throws.
 | Lower module | Reaches up for | Today's upward references |
 |---|---|---|
 | `feedback.ts` | whether the main menu is the top frame, and a repaint of the menu | none: `hintOnMenu` asks the host `installHintHost` took (`menuOnTop`), and `paintWorldHint` calls its `repaintMenu` |
-| `commandPort.ts`, for `battleFrame.ts`, `screens.ts`, `menu.ts` and `interact.ts` | `dispatch` and `applyStack` | none: `installCommandPort` took both. From `battleFrame.ts`, `buildDeployPanel`, `buildResultsPanel` and `tacticsShellDeps` call the port's `dispatch` and `popOverBattleBeforeSwitch` its `applyStack`; from `screens.ts`, `closeTradeEditor` calls its `dispatch`; from `menu.ts`, `applyMenuStep` calls its `dispatch` and `showSignInGate` its `applyStack`; from `main.ts`, `runInteract` calls its `dispatch` |
+| `commandPort.ts`, for `battleFrame.ts`, `screens.ts`, `menu.ts` and `interact.ts` | `dispatch` and `applyStack` | none: `installCommandPort` took both. From `battleFrame.ts`, `buildDeployPanel`, `buildResultsPanel` and `tacticsShellDeps` call the port's `dispatch` and `popOverBattleBeforeSwitch` its `applyStack`; from `screens.ts`, `closeTradeEditor` calls its `dispatch`; from `menu.ts`, `applyMenuStep` calls its `dispatch` and `showSignInGate` its `applyStack`; from `interact.ts`, `runInteract` calls its `dispatch` |
 | `menu.ts` | the boot's locale, in which a gate's times are written, and whether the boot built a world access | none: `installMenuHost` took both. `formatGateTime` reads its `locale`; `applyMenuStep` and `signInGateView` read its `worldAccess` |
 | `battleFrame.ts` | the stack as the battle frame reads it, and the outcome edge | none: `installBattlePort` took both. `popOverBattleBeforeSwitch` and `buildResultsPanel` read the stack through the port's `stack`, and `holdResultsForPlayback` clears `outcomeShownAtMs` and `autoContinuedAtMs` through its `clearOutcomeEdge`, which is `frames.ts`'s owner function of that name |
 
@@ -319,7 +319,7 @@ The listeners that only forward stay inline: the ones that run `reconcileStack`,
 the `error` pair, the two key-phase filters, `blur` and `visibilitychange`. The pad has no
 listener: the frame loop polls it.
 
-1. batch: `interact` counts the batch for the candidate memo.
+1. batch: `interact` counts the batch for the candidate memo (`countInteractBatch`).
 2. batch: `account` recomputes the export assembly and repaints an open Privacy section
    (`recomputeExportAssembly`).
 3. batch: `account` repaints the Name section's current name while Profile is open
