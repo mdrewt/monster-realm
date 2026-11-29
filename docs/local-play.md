@@ -24,8 +24,8 @@ bundled server), LP3 (worlds), LP4 (sign in once, then offline), LP5 (open to fr
 
 ## 1. Licence state
 
-This section quotes the licence files and lists what is open. It adopts no reading of what the
-licence permits; that is the operator's negotiation with the licensor.
+This section quotes the licence files, records the licensor's clarification the operator received
+(the last bullet), and lists what is still open.
 
 |                | Default-branch text                                                                                | Host this repository pins                       |
 | -------------- | -------------------------------------------------------------------------------------------------- | ----------------------------------------------- |
@@ -51,8 +51,8 @@ licence permits; that is the operator's negotiation with the licensor.
   Modding is planned after early access, and tables a mod adds would be tables whose schema a third
   party wrote. Whether that meets the clause is a question for the licensor, not answered here.
 - **"Instance" and "production" are not defined** in the text. A single-player world started on
-  each player's machine, and a server each host runs for friends, are many running copies; how the
-  grant counts them is a question for the licensor too.
+  each player's machine, and a server each host runs for friends, are many running copies; the
+  licensor's clarification (the last bullet) says how the grant counts them.
 - **The conversion** reads: "Effective on the Change Date, or the fourth anniversary of the first
   publicly available distribution of a specific version of the Licensed Work under this License,
   whichever comes first, the Licensor hereby grants you rights under the terms of the Change
@@ -76,13 +76,14 @@ licence permits; that is the operator's negotiation with the licensor.
   `spacetimedb`) and the libraries under it (`crates/lib`, `crates/sats`) point theirs at
   `licenses/apache2.txt`, while crates.io lists the published crate's licence as "non-standard".
   The TypeScript SDK's `package.json` says `ISC`.
-- **Negotiation.** The operator has been negotiating terms with the licensor since 2026-11-12. No
-  terms are recorded yet.
-- **What waits on it.** LP2 (a desktop build that ships the host inside the game) and LP7 (a
-  standalone server package) wait on the negotiated terms.
-  Nothing else in the local-play plan distributes the host. If the terms do not cover bundling,
-  the desktop shell connects to a server the player installs separately; that changes LP2's scope
-  and nothing below.
+- **Clarification (operator, 2026-11-29).** The operator received the licensor's clarification:
+  private servers players run do not count as "production" instances, and redistributing the server
+  for them is allowed. That covers a single-player world on the player's machine, a world the shell
+  opens to friends, and a server a host runs from the standalone package. The one production
+  instance the grant allows is the official server the operator hosts. Still open: whether tables a
+  mod adds would make a world a "Database Service" (modding comes after early access). LP2 (the
+  desktop shell with the bundled host) and LP7 (the standalone server package) no longer wait on
+  the licence.
 
 ## 2. Desktop shell
 

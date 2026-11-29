@@ -1963,6 +1963,26 @@ substituting a default for a present but invalid document; echoing a document va
 The document's fields and their rules, the resolver, the Vite plugin that serves and writes the
 document, and the build check: `ARCHITECTURE.md` "Client", Connection and store, and Diagnostics.
 
+## The official server is SpacetimeDB's one production instance; player-run servers are not production
+
+**Decision.** Exactly one SpacetimeDB instance runs in production: the official server the
+operator hosts. A single-player world on the player's machine, a world the desktop shell opens to
+friends and a server a host runs from the standalone package are not production instances. The
+game may bundle and redistribute the SpacetimeDB server for all three.
+
+**Why.** SpacetimeDB is under the Business Source License 1.1, whose Additional Use Grant allows "no
+more than one SpacetimeDB instance in production" and does not define "instance" or "production".
+The operator asked the licensor, who said (operator, 2026-11-29) that private servers players run
+do not count as production and may be redistributed. The licence text and that clarification are
+recorded in `docs/local-play.md` §1.
+
+**Rules out.** A second officially hosted instance that serves players, such as a regional server,
+a separate beta world or a shard, unless new terms are recorded first. Shipping the shell or the
+standalone package without the bundled host because of the licence: the fallback where the player
+installs the host themselves is no longer needed for licensing. Not settled here: whether tables a
+mod adds would make a world a "Database Service" under the same licence (modding comes after early
+access).
+
 ## The desktop shell is Electron; a preload script hands the client its connection
 
 **Decision.** The desktop (Steam) build hosts the unchanged web bundle in Electron. The shell gives the
