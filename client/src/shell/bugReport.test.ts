@@ -131,7 +131,8 @@ function stack(invId: bigint, ownerIdentity: string): StoreInventory {
 
 /** The own identity `owner` with a bystander beside it in every table the projection reads:
  *  3 players, `owner`'s ongoing battle (side B) beside a later finished one and a bystanders'
- *  ongoing one, 2 own monsters of 3, 3 own stacks of 4, and both profiles. */
+ *  ongoing one, 2 own monsters of 3, 3 own stacks of 4, and both profiles. A non-empty `owner`
+ *  also gets 2 monsters and 2 stacks keyed on the empty identity beside it. */
 function seedStore(m: Loaded, owner: string): void {
   const s = m.session.store;
   s.upsertPlayer(player(owner, OWN_EID, OWN_NAME));
@@ -143,11 +144,18 @@ function seedStore(m: Loaded, owner: string): void {
   s.upsertMonster(monster(1n, owner));
   s.upsertMonster(monster(2n, owner));
   s.upsertMonster(monster(3n, PEER));
+  // Rows keyed on the empty identity too, beside an adopted one: they are nobody's own.
+  const unowned = owner === '' ? [] : [stack(5n, ''), stack(6n, '')];
+  if (owner !== '') {
+    s.upsertMonster(monster(4n, ''));
+    s.upsertMonster(monster(5n, ''));
+  }
   s.reconcileInventoryFromView([
     stack(1n, owner),
     stack(2n, owner),
     stack(3n, owner),
     stack(4n, PEER),
+    ...unowned,
   ]);
   s.upsertProfile(profile(owner, OWN_NAME, 1234, 17, 4));
   s.upsertProfile(profile(PEER, PEER_NAME, 999, 2, 30));
@@ -169,6 +177,8 @@ interface Click {
   readonly download: string;
   readonly href: string | null;
   readonly inBody: boolean;
+  /** The anchor's attribute names, sorted. */
+  readonly attrs: string[];
 }
 interface Watch {
   /** Every Blob handed to URL.createObjectURL, oldest first. */
@@ -210,6 +220,8 @@ function watchDownloads(createThrows = false): Watch {
     },
   });
   const proto = HTMLAnchorElement.prototype as unknown as Record<string, unknown>;
+  const clickOwn = Object.getOwnPropertyDescriptor(proto, 'click');
+  const dispatchOwn = Object.getOwnPropertyDescriptor(proto, 'dispatchEvent');
   const protoDispatch = HTMLAnchorElement.prototype.dispatchEvent;
   const record = (a: HTMLAnchorElement): void => {
     watch.order.push('click');
@@ -217,6 +229,7 @@ function watchDownloads(createThrows = false): Watch {
       download: a.getAttribute('download') ?? '',
       href: a.getAttribute('href'),
       inBody: a.parentNode === document.body,
+      attrs: a.getAttributeNames().sort(),
     });
   };
   proto.click = function (this: HTMLAnchorElement): void {
@@ -234,8 +247,10 @@ function watchDownloads(createThrows = false): Watch {
     else delete (URL as unknown as { createObjectURL?: unknown }).createObjectURL;
     if (revokeOwn !== undefined) Object.defineProperty(URL, 'revokeObjectURL', revokeOwn);
     else delete (URL as unknown as { revokeObjectURL?: unknown }).revokeObjectURL;
-    delete proto.click;
-    delete proto.dispatchEvent;
+    if (clickOwn !== undefined) Object.defineProperty(proto, 'click', clickOwn);
+    else delete proto.click;
+    if (dispatchOwn !== undefined) Object.defineProperty(proto, 'dispatchEvent', dispatchOwn);
+    else delete proto.dispatchEvent;
   });
   return watch;
 }
@@ -403,20 +418,70 @@ describe('shell/bugReport: the F9 bug bundle, reached through the module', () =>
     const bundle = await bundleOf(blob);
     expect(bundle.capturedAtMs).toBe(1_700_000_000_123);
     expect(bundleLogs(), 'a saved bundle is not logged').toEqual([]);
-    expect(console.error).not.toHaveBeenCalled();
+    expect(console.log).toHaveBeenCalledTimes(0);
+    expect(console.error).toHaveBeenCalledTimes(0);
+  });
+
+  it('the saved text is exactly the serialized bundle, with nothing appended', async () => {
+    // WRONG IMPL KILLED: a newline or other padding appended to the JSON; a pretty-printed body;
+    // a Blob of some other text than the one the fallback would log.
+    const m = await fresh();
+    m.session.adoptIdentity(ME);
+    m.movement.setRawMapZoneForTest(1);
+    seedStore(m, ME);
+    m.feedback.eventRing.push(m.rings.makeZoneChange(0, 1));
+    const events = m.feedback.eventRing.snapshot();
+    const errors = m.feedback.errorRing.snapshot();
+    const watch = watchDownloads();
+    stubClock();
+    m.br.downloadBugBundle();
+    const text = await textOf(watch.blobs[0] as Blob);
+    const expected = m.bugBundle.serializeBugBundle(
+      m.bugBundle.buildBugBundle({
+        build: m.buildInfo.BUILD_INFO,
+        identity: ME,
+        zoneId: 1,
+        capturedAtMs: 1_700_000_000_123,
+        events,
+        errors,
+        store: SEEDED_STORE,
+      }),
+    );
+    expect(text).toBe(expected);
+    expect(text.trimEnd(), 'no trailing whitespace or newline').toBe(text);
+  });
+
+  it('the bundle carries every event the ring holds, not a recent slice', async () => {
+    // WRONG IMPL KILLED: a truncated ring (the newest N events only).
+    const m = await fresh();
+    for (let i = 0; i < 60; i += 1) m.feedback.eventRing.push(m.rings.makeZoneChange(i, i + 1));
+    const events = m.feedback.eventRing.snapshot();
+    expect(events, 'precondition: 60 events stand, below the ring cap of 256').toHaveLength(60);
+    expect(m.rings.EVENT_RING_CAP).toBe(256);
+    const watch = watchDownloads();
+    stubClock();
+    m.br.downloadBugBundle();
+    const bundle = await bundleOf(watch.blobs[0] as Blob);
+    expect(bundle.events).toHaveLength(60);
+    expect(bundle.events).toEqual(events);
   });
 
   it('the anchor carries the object URL, sits in the body while clicked, leaves it afterwards, and that URL is revoked once after the click', async () => {
     // WRONG IMPL KILLED: an anchor never appended (Firefox ignores a detached click); an anchor left
     // in the body; a href other than the object URL; no revoke (a leaked Blob URL), a revoke of
-    // another URL, a revoke before the click, or two revokes.
+    // another URL, a revoke before the click, or two revokes; an extra attribute (a target).
     const m = await fresh();
     const watch = watchDownloads();
     stubClock();
     m.br.downloadBugBundle();
     expect(watch.urls).toEqual(['blob:mr-test-1']);
     expect(watch.clicks).toEqual([
-      { download: expect.any(String), href: 'blob:mr-test-1', inBody: true },
+      {
+        download: expect.any(String),
+        href: 'blob:mr-test-1',
+        inBody: true,
+        attrs: ['download', 'href'],
+      },
     ]);
     expect(document.body.querySelectorAll('a')).toHaveLength(0);
     expect(document.body.childNodes).toHaveLength(0);
@@ -460,7 +525,8 @@ describe('shell/bugReport: the F9 bug bundle, reached through the module', () =>
   it('the store projection reads the own player, battle, profile, monsters and inventory as ids and counts', async () => {
     // WRONG IMPL KILLED: a bystander's profile or monsters (wrong owner); the latest battle of any
     // outcome instead of the ongoing one; a Number()-rounded entity or battle id; characterCount or
-    // monsterCount (all rows) instead of the own counts; the config zone instead of the drawn one.
+    // monsterCount (all rows) instead of the own counts; the config zone instead of the drawn one;
+    // counts that add the rows keyed on the empty identity to the own ones.
     const m = await fresh();
     m.session.adoptIdentity(ME);
     m.movement.setRawMapZoneForTest(1);
@@ -543,7 +609,7 @@ describe('shell/bugReport: the F9 bug bundle, reached through the module', () =>
         store: SEEDED_STORE,
       }),
     );
-    expect(JSON.parse(logged as string)).toEqual(JSON.parse(expected));
+    expect(logged).toBe(expected);
   });
 
   it('when the object URL is refused the blocked line is reported: the error ring and the console get the resolved text', async () => {
@@ -560,6 +626,8 @@ describe('shell/bugReport: the F9 bug bundle, reached through the module', () =>
       expect.objectContaining({ source: 'reducer', message: BLOCKED_EN }),
     ]);
     expect(console.error).toHaveBeenCalledWith('[status]', BLOCKED_EN);
+    expect(console.error, 'one error line, the report').toHaveBeenCalledTimes(1);
+    expect(console.log, 'one log line, the bundle').toHaveBeenCalledTimes(1);
   });
 
   it('the blocked line is resolved in the current locale, not fixed at the en text', async () => {

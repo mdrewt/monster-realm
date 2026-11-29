@@ -683,11 +683,11 @@ describe('main.ts export transport (rb-53, PRV1-11/12/13)', () => {
   });
 
   it('★★ RB53T-DOWNLOAD-ANCHOR: the anchor carries a SAFE filename, is clicked, and is removed with its object URL revoked', async () => {
-    // ★ A3-D8, and it is not hygiene: in the F9 bug-bundle precedent (`main.ts:2402-2405`) the
-    // `a.remove()` and `URL.revokeObjectURL(url)` sit inside the `try`, AFTER `a.click()`. A
-    // throw there pins the object URL — and therefore the whole Blob — for the page's lifetime,
-    // and leaves a stray `<a href>` in the document. At bug-bundle scale that is kilobytes; at
-    // export scale it is the player's entire personal-data dump, retained in memory.
+    // ★ A3-D8, and it is not hygiene: in the F9 bug-bundle precedent (`shell/bugReport.ts`,
+    // `downloadBugBundle`) the `a.remove()` and `URL.revokeObjectURL(url)` sit inside the `try`,
+    // AFTER `a.click()`. A throw there pins the object URL — and therefore the whole Blob — for the
+    // page's lifetime, and leaves a stray `<a href>` in the document. At bug-bundle scale that is
+    // kilobytes; at export scale it is the player's entire personal-data dump, retained in memory.
     // WRONG IMPL KILLED (1): no revoke at all (the Blob is pinned forever).
     // WRONG IMPL KILLED (2): revoking a DIFFERENT url than the one created — the equality below.
     // WRONG IMPL KILLED (3): the anchor left in the document.

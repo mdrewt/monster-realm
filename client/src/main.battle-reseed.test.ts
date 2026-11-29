@@ -476,7 +476,7 @@ describe('main.ts pt-b1 battle emit listener — post-reconnect reseed latch (16
     opts.onHydrated();
   }
 
-  /** Press F9 and read the event ring out of the bundle main.ts assembled. */
+  /** Press F9 and read the event ring out of the bundle shell/bugReport.ts assembled. */
   function pressF9AndReadRing(): readonly PlaytestEvent[] {
     window.dispatchEvent(new KeyboardEvent('keydown', { code: 'F9' }));
     // Harness self-check: exactly ONE live main.ts keydown listener. A stale listener from a

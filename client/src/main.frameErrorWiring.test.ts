@@ -351,10 +351,10 @@ function overlayRows(): readonly OverlayRow[] {
   }));
 }
 
-/** Press F9 and return THE bundle main.ts assembled. `toBe(1)` — never `>= 1` — is the tripwire
- *  for a stale keydown listener from a previous module generation (see header note 3); with two
- *  live listeners, index 0 would be the OLDER boot's bundle and every assertion below would be
- *  measuring the wrong ring. */
+/** Press F9 and return THE bundle shell/bugReport.ts assembled. `toBe(1)` — never `>= 1` — is the
+ *  tripwire for a stale keydown listener from a previous module generation (see header note 3);
+ *  with two live listeners, index 0 would be the OLDER boot's bundle and every assertion below
+ *  would be measuring the wrong ring. */
 function singleBundle(): BugBundleInput {
   window.dispatchEvent(new KeyboardEvent('keydown', { code: 'F9' }));
   expect(
