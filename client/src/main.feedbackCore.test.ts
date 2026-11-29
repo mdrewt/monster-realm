@@ -1,8 +1,8 @@
 // @vitest-environment happy-dom
 /**
- * main.feedbackCore.test.ts — booted-app gate for slice pgcc-a: the four main.ts feedback sites
+ * main.feedbackCore.test.ts — booted-app gate for slice pgcc-a: the four shell/commands.ts feedback sites
  * (care, shop buy/sell, rename) all route through ONE core (`performCare`, ui/careAction.ts). The core is unit-tested over injected fakes
- * (careAction.test.ts); what that suite cannot see is each main.ts ADAPTER: the `where` tag it
+ * (careAction.test.ts); what that suite cannot see is each shell/commands.ts ADAPTER: the `where` tag it
  * passes, the success key it resolves, the visibility guard its `showFeedback` closure owns, the
  * frozen-link path, and whether it RETURNS the core's promise so the view's in-flight lock holds.
  * This file proves those, per site, against the REAL main.ts.

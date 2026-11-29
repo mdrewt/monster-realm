@@ -561,7 +561,7 @@ describe('buildDialogueViewModel criterion 10: idx is array index (0-based)', ()
   });
 
   it('BITES: canDismiss is true when conversation is present', () => {
-    // The dismissPending guard lives in main.ts, not in the pure model.
+    // The dismissPending guard lives in shell/commands.ts, not in the pure model.
     // buildDialogueViewModel is a pure function of its inputs; when a conversation
     // is present (conv !== undefined, NPC found), canDismiss must always be true.
     // Kills: an impl that hard-codes canDismiss: false, omits the field, or
