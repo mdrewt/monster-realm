@@ -826,6 +826,8 @@ describe('catalogParity (M24 S7, ADR-0263 §5.3)', () => {
       // The account screens' owner: the export download's blocked line and the export-complete
       // announcement.
       'shell/account.ts',
+      // The world interaction's owner: the world chip, its picker and sheet rows, and their words.
+      'shell/interact.ts',
       // The own character's owner: the zone switch resolves its failure report and its zone cue.
       'shell/movement.ts',
       // The world notices' owner: the request line resolves its challenge and trade lines.
@@ -893,6 +895,8 @@ describe('catalogParity (M24 S7, ADR-0263 §5.3)', () => {
     if (account === undefined) throw new Error('shell/account.ts missing from the census walk');
     const screens = census.find((f) => f.file === 'shell/screens.ts');
     if (screens === undefined) throw new Error('shell/screens.ts missing from the census walk');
+    const interact = census.find((f) => f.file === 'shell/interact.ts');
+    if (interact === undefined) throw new Error('shell/interact.ts missing from the census walk');
     // Each `t` binding is pinned on its own file: main.ts imports the resolver's `t` ALIASED to
     // `i18nT` (with `tf`), and shell/feedback.ts imports a11yCopy's `t` BARE. A scanner keyed on
     // the literal name `t` alone would miss the aliased binding, or read main.ts's `i18nT` calls as
@@ -961,8 +965,13 @@ describe('catalogParity (M24 S7, ADR-0263 §5.3)', () => {
     // `quest.complete.{done,reward}` and `tradeSession.notice.closed` are not in this list: the
     // quest-completion acknowledgement and the trade-session listener that resolve them are
     // shell/screens.ts's, pinned on that file below.
+    // `chrome.chip.ok`, `interact.challenge.size`, `interact.chip`, `interact.healer`, the five
+    // `interact.verb.*`, `kit.sheet.close`, `notice.sheet.{accept,decline,view}` and `prompt.no`
+    // are not in this list: the world chip, its rows and their words that resolve them are
+    // shell/interact.ts's, pinned on that file below. `interact.choose` is in both lists: the
+    // world chip's text resolves it there, and `main()`'s prompt paint resolves it here for the
+    // picker's accessible name.
     expect(Array.from(i18nLiteralKeys).sort(), 'main.ts i18n-bound literal keys').toEqual([
-      'chrome.chip.ok', // ctl-13: the A chip's verb when A would open a picker
       'chrome.rename.updated',
       'chrome.status.bugBundleBlocked',
       'chrome.status.partyFull',
@@ -974,23 +983,10 @@ describe('catalogParity (M24 S7, ADR-0263 §5.3)', () => {
       'dialogue.ended.leftZone', // qf-6: a refused advance ends the conversation, and says why
       'dialogue.ended.npcGone',
       'dialogue.ended.walkedAway',
-      'interact.challenge.size', // bt-15: a party-size row of the Challenge pick ("2 vs 2")
-      'interact.chip', // ctl-10a: the world chip, one actionable entry
       'interact.choose', // ctl-10a: the world chip, a choice
       'interact.confirm.challenge', // ctl-10b: the Challenge confirm question
       'interact.entry', // ctl-10a: a picker / sheet row
-      'interact.healer', // ctl-10a: a heal location's display name
-      'interact.verb.challenge', // ctl-10b: the faced player's Challenge row
-      'interact.verb.heal', // ctl-10a: the verbs, through a literal switch
-      'interact.verb.shop',
-      'interact.verb.talk',
-      'interact.verb.trade', // ctl-10b: the faced player's Trade row
-      'kit.sheet.close', // uif-12: the world sheets' Close row (UIF12.2)
       'menu.disabled.inBattle', // ctl-6c: the dispatch refusal line (CTL6C.3)
-      'notice.sheet.accept', // ctl-13: the request sheet's rows
-      'notice.sheet.decline',
-      'notice.sheet.view',
-      'prompt.no', // ctl-10b: the Challenge confirm's No row (bt-15: the size pick's No row)
       'raising.feedback.cared',
       'shop.feedback.buy.count', // ctl-7d: a buy whose item or shop row is not loaded
       'shop.feedback.buy.item', // ctl-7d: a buy, naming the quantity, the item and the gold
@@ -1130,12 +1126,46 @@ describe('catalogParity (M24 S7, ADR-0263 §5.3)', () => {
       screens.calls.filter((c) => c.module === 'a11y'),
       'shell/screens.ts makes no a11y-bound call',
     ).toEqual([]);
+    // shell/interact.ts resolves the world chip, its picker and sheet rows and their words through
+    // the i18n resolver's `t` (bound as `i18nT`) and its `tf`, and nothing through a11yCopy.
+    // Compared as a sorted set of (kind, binding, key).
+    expect(
+      Array.from(
+        new Set(
+          interact.calls
+            .filter((c) => c.module === 'i18n')
+            .map((c) => `${c.kind} ${c.orig} ${String(c.literal)}`),
+        ),
+      ).sort(),
+      'shell/interact.ts resolves exactly the world interaction keys, as literal keys',
+    ).toEqual([
+      'literal t chrome.chip.ok',
+      'literal t interact.healer',
+      'literal t interact.verb.challenge',
+      'literal t interact.verb.heal',
+      'literal t interact.verb.shop',
+      'literal t interact.verb.talk',
+      'literal t interact.verb.trade',
+      'literal t kit.sheet.close',
+      'literal t notice.sheet.accept',
+      'literal t notice.sheet.decline',
+      'literal t notice.sheet.view',
+      'literal t prompt.no',
+      'literal tf interact.challenge.size',
+      'literal tf interact.chip',
+      'literal tf interact.choose',
+    ]);
+    expect(
+      interact.calls.filter((c) => c.module === 'a11y'),
+      'shell/interact.ts makes no a11y-bound call',
+    ).toEqual([]);
     // The union of the literal keys the seven files resolve, per binding, is a fixed list written
     // out here (never computed from one of the files): main.ts's i18n list above plus
     // shell/session.ts's, shell/notices.ts's, shell/movement.ts's, shell/account.ts's and
     // shell/screens.ts's keys, and `a11y.world.region`, whichever of the seven files resolves a
     // key. A key that leaves main.ts
     // for one of the shell modules keeps the union; a key that is dropped on the way shrinks it.
+    // The spread also takes shell/interact.ts, the eighth file; its keys are not main.ts's.
     const unionOfLiteralKeys = (module: 'i18n' | 'a11y'): string[] =>
       Array.from(
         new Set(
@@ -1147,6 +1177,7 @@ describe('catalogParity (M24 S7, ADR-0263 §5.3)', () => {
             ...movement.calls,
             ...account.calls,
             ...screens.calls,
+            ...interact.calls,
           ]
             .filter((c) => c.module === module && c.kind === 'literal' && c.literal !== undefined)
             .map((c) => c.literal as string),

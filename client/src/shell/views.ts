@@ -1,8 +1,9 @@
-// shell/views — the handles of the view instances built at boot. `main()` constructs each view
-// with its handler closures and mounts the instance here; every other module reads a handle
-// through its import, which is live. A handle is `undefined` until its view is mounted, and stays
-// `undefined` when the element its view is built under is missing from the page. Module scope
-// only declares the handles: every import is a type, so no view module loads from here.
+// shell/views — the handles of the view instances built at boot, and of the evolution notice
+// banner's OK button. `main()` constructs each view with its handler closures and mounts the
+// instance here; every other module reads a handle through its import, which is live. A handle is
+// `undefined` until it is mounted, and stays `undefined` when the element its view is built under
+// is missing from the page. Module scope only declares the handles: every import is a type, so no
+// view module loads from here.
 
 import type { BoxView } from '../ui/boxView';
 import type { ClaimView } from '../ui/claimView';
@@ -91,13 +92,20 @@ export let controlsSavedLine: ViewHandles['controlsSavedLine'] | undefined;
 export let sessionView: ViewHandles['sessionView'] | undefined;
 // The post-evolve reveal banner: not a registry overlay.
 export let evolutionNoticeBanner: ViewHandles['evolutionNoticeBanner'] | undefined;
+/** The evolution notice banner's OK button, which B at the world presses for the player with no
+ *  pointer. */
+export let evolutionNoticeOk: HTMLButtonElement | undefined;
 // The F9 error overlay.
 export let errorOverlayView: ViewHandles['errorOverlayView'] | undefined;
 export let hintBarView: ViewHandles['hintBarView'] | undefined;
 
-/** Mount each handle present in `handles`. A handle the argument omits keeps its value, and
- *  nothing unmounts one. `main()` calls this right after it constructs each view. */
-export function mountViews(handles: Partial<ViewHandles>): void {
+/** Mount each handle present in `handles`: the views, and the evolution notice banner's OK
+ *  button, an element the banner builds in its mount. A handle the argument omits keeps its value,
+ *  and nothing unmounts one. `main()` calls this right after it constructs each view, and mounts
+ *  the OK button right after the banner. */
+export function mountViews(
+  handles: Partial<ViewHandles> & { readonly evolutionNoticeOk?: HTMLButtonElement },
+): void {
   if (handles.boxView !== undefined) boxView = handles.boxView;
   if (handles.raisingView !== undefined) raisingView = handles.raisingView;
   if (handles.evolutionView !== undefined) evolutionView = handles.evolutionView;
@@ -121,6 +129,7 @@ export function mountViews(handles: Partial<ViewHandles>): void {
   if (handles.evolutionNoticeBanner !== undefined) {
     evolutionNoticeBanner = handles.evolutionNoticeBanner;
   }
+  if (handles.evolutionNoticeOk !== undefined) evolutionNoticeOk = handles.evolutionNoticeOk;
   if (handles.errorOverlayView !== undefined) errorOverlayView = handles.errorOverlayView;
   if (handles.hintBarView !== undefined) hintBarView = handles.hintBarView;
 }

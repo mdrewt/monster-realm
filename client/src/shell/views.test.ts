@@ -428,6 +428,24 @@ describe('boot-built view handles are read from shell/views', { sequential: true
     const others = ALL.filter((name) => name !== 'hintBarView');
     expect(await expectMounted(views, others), 'every other handle was checked').toBe(22);
   }, 60_000);
+
+  // KILLS: a boot that never mounts the banner's OK button, or mounts another button
+  it('a boot on the real shell mounts evolutionNoticeOk as the evolution banner`s OK button', async () => {
+    const views = await boot();
+    const ok = document.getElementById('evolution-notice-ok');
+    expect(ok, 'the banner built its OK button').toBeInstanceOf(HTMLButtonElement);
+    expect(ok?.parentElement?.id, 'the OK button sits in the banner').toBe('evolution-notice');
+    expect(views.evolutionNoticeOk).toBe(ok);
+  }, 60_000);
+
+  // KILLS: the OK button's mount placed under the #app gate
+  it('a boot with no #app still mounts evolutionNoticeOk as the banner`s OK button', async () => {
+    const views = await boot('app');
+    const ok = document.getElementById('evolution-notice-ok');
+    expect(ok, 'the banner built its OK button').toBeInstanceOf(HTMLButtonElement);
+    expect(ok?.parentElement?.id, 'the OK button sits in the banner').toBe('evolution-notice');
+    expect(views.evolutionNoticeOk).toBe(ok);
+  }, 60_000);
 });
 
 describe('mountViews', () => {
@@ -452,5 +470,23 @@ describe('mountViews', () => {
     expect(views.boxView, 'boxView keeps the instance the first call mounted').toBe(box);
     const rest2 = ALL.filter((name) => name !== 'boxView' && name !== 'helpView');
     expect(expectUnmounted(views, rest2), 'the second call mounted nothing else').toBe(21);
+  });
+
+  // KILLS: mountViews dropping evolutionNoticeOk, mounting a view handle with it, or clearing it
+  it('mounts evolutionNoticeOk alone and keeps it when a later call omits it', async () => {
+    vi.resetModules();
+    const views = await import('./views');
+    expect(views.evolutionNoticeOk, 'evolutionNoticeOk starts undefined').toBeUndefined();
+
+    const ok = document.createElement('button');
+    views.mountViews({ evolutionNoticeOk: ok });
+    expect(views.evolutionNoticeOk, 'the call mounted evolutionNoticeOk').toBe(ok);
+    expect(expectUnmounted(views, ALL), 'the call mounted no view handle').toBe(23);
+
+    const box = { sentinel: 'boxView' } as unknown as ViewHandles['boxView'];
+    views.mountViews({ boxView: box });
+    expect(views.evolutionNoticeOk, 'a call that omits it keeps it').toBe(ok);
+    views.mountViews({ evolutionNoticeOk: undefined });
+    expect(views.evolutionNoticeOk, 'an undefined value keeps it').toBe(ok);
   });
 });

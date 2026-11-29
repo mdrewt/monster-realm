@@ -14,8 +14,10 @@
 
 import { Identity } from 'spacetimedb';
 // client-wasm (built `wasm-pack build client-wasm --target bundler`; resolved by
-// vite-plugin-wasm, awaited at module top level — see vite.config.ts / server.fs.allow).
-import { interact_candidates_coded } from '../../client-wasm/pkg/client_wasm.js';
+// vite-plugin-wasm, awaited at module top level — see vite.config.ts / server.fs.allow). Imported
+// here, second, for that await: the instantiation starts before the rest of the graph evaluates,
+// and the wasm-ready mark (`shell/config.ts`) is taken once it settles.
+import '../../client-wasm/pkg/client_wasm.js';
 import { browserStorage } from './input/bindingStore';
 import { accelForCode, isBindableCode } from './input/bindings';
 import type { ButtonEdge, VButton } from './input/buttons';
@@ -63,7 +65,6 @@ import {
   sessionModelState,
 } from './shell/account';
 import {
-  battleHint,
   continueOutcome,
   deployPanel,
   feedServerClock,
@@ -77,9 +78,8 @@ import {
   serverClock,
   tacticalOwnsStart,
   tacticsBattle,
-  tradedIds,
 } from './shell/battleFrame';
-import { commandPort, installCommandPort } from './shell/commandPort';
+import { installCommandPort } from './shell/commandPort';
 import {
   ACCOUNT_REQUIRED,
   DB,
@@ -121,12 +121,10 @@ import {
   contextStack,
   focusAdrift,
   focusInsideHiddenSubtree,
-  frameOpenOf,
   hideFrame,
   inHiddenSubtree,
   menuPlace,
   movementGate,
-  openFrame,
   outcomeShownAtMs,
   overlayVerdict,
   pumpCareReadiness,
@@ -160,6 +158,21 @@ import {
   releaseNavHeld,
   resetAllBindings,
 } from './shell/inputState';
+import {
+  closeRowLabel,
+  countInteractBatch,
+  eligibleChallengeIds,
+  facedChip,
+  hintChips,
+  interactChipText,
+  interactKeycap,
+  interactName,
+  interactVerb,
+  ownPartyIds,
+  requestRowLabel,
+  sizeRowLabel,
+  worldPort,
+} from './shell/interact';
 import {
   applyMenuStep,
   applySignInGate,
@@ -202,7 +215,6 @@ import {
 import {
   announcedRequests,
   answeredRequests,
-  dismissRequest,
   forgetRequests,
   livePending,
   markAnnounced,
@@ -211,7 +223,7 @@ import {
   releaseAnswered,
   requestLine,
 } from './shell/notices';
-import { bindHealLocation, screenCtx, unbindForReconnect } from './shell/screenContext';
+import { screenCtx, unbindForReconnect } from './shell/screenContext';
 import {
   acknowledgeQuest,
   closeTradeEditor,
@@ -219,11 +231,9 @@ import {
   followTradeSessions,
   notePendingTradeOpen,
   openHelp,
-  openSocial,
   openTradeEditor,
   paintDialogue,
   paintEvolutionNotice,
-  pendingTradeOpen,
   refreshBox,
   refreshChallenges,
   refreshHeal,
@@ -236,7 +246,6 @@ import {
   shopOpen,
   stepShopOpen,
   toastControls,
-  tradeOpenExpired,
 } from './shell/screens';
 import {
   adoptConnection,
@@ -262,7 +271,6 @@ import {
   errorOverlayView,
   evolutionNoticeBanner,
   evolutionView,
-  healView,
   helpView,
   hintBarView,
   leaderboardView,
@@ -279,7 +287,7 @@ import {
 import { isAlreadyActing } from './tactics/draft';
 import { queueTooLate } from './tactics/strings';
 import { activeUnitOf } from './tactics/wasm';
-import { CLOSE_KEY, challengeLayout, sheetLayout, sizeOfRow } from './ui/actionSheetModel';
+import { challengeLayout, sheetLayout } from './ui/actionSheetModel';
 import { battleButton, battleRefused, isBareBattle, outcomeOnTop } from './ui/battlePolicy';
 import { resolvePartySlot } from './ui/boxModel';
 import type { OutcomeLine } from './ui/boxView';
@@ -316,34 +324,21 @@ import { normalizeError } from './ui/errorRing';
 import { makeConnect, makeDisconnect } from './ui/eventRing';
 import { EvolutionNoticeBanner, isBenignAckRejection } from './ui/evolutionNotice';
 import type { SinkKind } from './ui/feedbackPolicy';
-import { buildHealViewModelForLocation } from './ui/healModel';
 import { HintBarView } from './ui/hintBar';
-import { type HintChip, hintBar } from './ui/hintBarModel';
+import { hintBar } from './ui/hintBarModel';
 import { hostNoticeDue, markHostNoticeSeen } from './ui/hostNoticeModel';
 import { isRtl, negotiateLocale } from './ui/i18n/locale';
 import { CATALOGS, t as i18nT, setLocale, tf } from './ui/i18n/resolver';
-import {
-  type CandidatesFn,
-  type InteractAction,
-  type InteractCandidate,
-  type InteractChip,
-  interactChip,
-  marshalInteract,
-  pendingChallengeIdentities,
-  resolveCandidates,
-} from './ui/interactModel';
+import type { InteractChip } from './ui/interactModel';
 import {
   buildNotices,
   dismissKeys,
-  type Notice,
   pendingRequests,
   type RequestNotice,
   requestSheetLayout,
 } from './ui/noticeModel';
 import type { PrivacyViewHandlers } from './ui/privacyView';
-import { challengeSizes, consciousPartyIds } from './ui/pvpModel';
 import { battleHoldButtons } from './ui/screens/battleScreen';
-import type { WorldPort } from './ui/screens/index';
 import { mainMenuPick, mainMenuStep } from './ui/screens/mainMenuScreen';
 import { type CaptureResult, captureStep, padCaptureStep } from './ui/screens/optionsScreen';
 import type { Command } from './ui/screens/types';
@@ -436,9 +431,6 @@ installPadFaultSink((err) => {
   pushError('uncaught', `gamepad: ${normalizeError('uncaught', err).message}`);
 });
 
-/** The evolution notice banner's OK button, which B at the world presses for the player with no
- *  pointer. */
-let evolutionNoticeOk: HTMLButtonElement | null = null;
 // The resets of the views whose hide() is also their only reset of what a dropped link leaves
 // behind (a lock an in-flight reducer promise never releases, a stale draft, challenge or board):
 // `onReconnect` runs each one UNCONDITIONALLY, shown or not, on the stack or not (so-1). It overlaps
@@ -459,68 +451,8 @@ const RECONNECT_RESETS: readonly (() => void)[] = [
   () => leaderboardView?.hide(),
 ];
 
-/** The export, read lazily: a test's wasm mock that lacks it gives no candidates, not a throw. */
-function interactCandidatesFn(): CandidatesFn | undefined {
-  try {
-    return interact_candidates_coded;
-  } catch {
-    return undefined;
-  }
-}
-
-// A real Err from the export (a malformed entity) is logged and surfaced once per message, never
-// silent; the world then offers nothing.
-let lastInteractErrorMessage: string | null = null;
-function reportInteractError(err: unknown): void {
-  let message: string;
-  try {
-    message = `interact: ${normalizeError('uncaught', err).message}`;
-  } catch {
-    message = 'interact: [unstringifiable error]';
-  }
-  if (message === lastInteractErrorMessage) return;
-  lastInteractErrorMessage = message;
-  console.error('[interact] candidates error', err);
-  pushError('uncaught', message);
-}
-
-// What the character faces (ctl-10a): the wasm rule's candidates from the PREDICTED tile and
-// facing (what is drawn; the authoritative row until there is one), in the authoritative zone.
-// Memoised on (batch, identity, zone, tile, facing), so the chip asks once per change, never per
-// frame, and A and Y reuse the chip's answer.
-let interactBatch = 0;
-store.onBatchApplied(() => {
-  interactBatch++;
-});
-let interactMemo: { readonly key: string; readonly cands: readonly InteractCandidate[] } | null =
-  null;
-function worldCandidates(): readonly InteractCandidate[] {
-  const own = store.ownCharacter(identity);
-  if (own === undefined) return [];
-  const pred = predictor.predicted;
-  const origin = {
-    x: pred?.pos.x ?? own.row.tileX,
-    y: pred?.pos.y ?? own.row.tileY,
-    facing: pred?.facing ?? own.row.facing,
-    zone: own.row.zoneId,
-  };
-  const key = `${interactBatch}|${identity}|${origin.zone}|${origin.x}|${origin.y}|${origin.facing}`;
-  if (interactMemo?.key !== key) {
-    const input = marshalInteract(
-      store.allNpcs(),
-      Array.from(store.characters(), (c) => c.row),
-      store.allPlayers(),
-      store.healLocations(),
-      store.ownEntityId(identity),
-      pendingChallengeIdentities(store.allChallenges()),
-    );
-    interactMemo = {
-      key,
-      cands: resolveCandidates(interactCandidatesFn(), origin, input, reportInteractError),
-    };
-  }
-  return interactMemo.cands;
-}
+// The candidate memo counts each batch (shell/interact.ts): the first batch listener.
+store.onBatchApplied(countInteractBatch);
 
 /** Set by the connection's own claim callbacks (`onClaimPending`, `onClaimAwaitingAccount`), which
  *  it calls just BEFORE `onReady` / `onReconnect`. Their paint opens Profile on Account at once;
@@ -534,178 +466,6 @@ let claimRaised = false;
 // Profile is open.
 store.onBatchApplied(recomputeExportAssembly);
 store.onBatchApplied(repaintOwnName);
-
-/** What the character faces at the live world base with no world sheet open, else null. */
-function facedChip(live: boolean): InteractChip | null {
-  return live && !screenHost.sheetOpen ? interactChip(worldCandidates()) : null;
-}
-
-/** The hint bar's chips for `stack` with the world's live state, which the frame loop paints
- *  (ctl-13). `chip` is what the character faces, else null. */
-function hintChips(
-  stack: Stack,
-  chip: InteractChip | null,
-  notices: readonly Notice[],
-  pending: readonly RequestNotice[],
-): readonly HintChip[] {
-  return hintBar(
-    stack,
-    keycap,
-    notices,
-    {
-      target:
-        chip === null
-          ? null
-          : chip.kind === 'single'
-            ? interactVerb(chip.action)
-            : i18nT('chrome.chip.ok'),
-      sheetOpen: screenHost.sheetOpen,
-      // uif-12 (UIF12.3): A chooses a row of a multi-row picker (not its Challenge confirm).
-      picker:
-        screenHost.sheet !== null &&
-        screenHost.sheet.confirm === null &&
-        screenHost.sheet.entries.length > 1,
-      requestWaiting: pending.length > 0,
-    },
-    // bt-12: the shown tactical view's verbs — the shell's, else the deploy panel's (both screens).
-    battleHint(),
-    { quickMove: screenHost.monstersQuickMove },
-  );
-}
-
-/** Run what A or a sheet row chose at the world (ctl-10a). Exhaustive, no default arm. Only the
- *  world base asks (`ScreenHost.button`), which keeps it out of a battle and from under a frame
- *  (CTL6C.3). Talk and shop share the talk reducer (greet-then-shop); heal binds the heal frame to
- *  that location and transacts nothing. Trade opens the editor on the session the two players
- *  already share, else asks the server for one (the editor opens when its row arrives); a challenge
- *  arrives here only after its Yes-default confirm (ctl-10b). The server re-validates on every send. */
-function runInteract(action: InteractAction): void {
-  switch (action.kind) {
-    case 'talk':
-    case 'shop':
-      sendGuarded('talk', () => conn?.live()?.reducers.talk({ npcEntityId: action.npcEntityId }));
-      break;
-    case 'heal':
-      bindHealLocation(action.locationId);
-      openFrame(
-        'healView',
-        frameOpenOf(() => healView),
-        () =>
-          healView?.render(
-            buildHealViewModelForLocation(
-              action.locationId,
-              store.healLocations(),
-              store.itemDefs(),
-            ),
-          ),
-      );
-      break;
-    case 'trade': {
-      const partner = action.playerIdentity;
-      const existing = sessionWith(store.allTradeSessions(), identity, partner);
-      if (existing !== undefined) {
-        openTradeEditor(existing.sessionId);
-        break;
-      }
-      // One open per partner at a time: a second press while the first is in flight sends nothing.
-      if (pendingTradeOpen?.partner === partner && !tradeOpenExpired(pendingTradeOpen)) break;
-      held.clear();
-      void commandPort.dispatch({ kind: 'openTradeSession', partnerIdentity: partner });
-      break;
-    }
-    case 'challenge':
-      // bt-15 (BT15.1): a challenge reaches `dispatch` only as a SIZED Command from the confirm's
-      // size row (worldScreen.ts); the bare action runs nothing, so no path sends an unsized one.
-      break;
-  }
-}
-
-const worldPort: WorldPort = {
-  candidates: worldCandidates,
-  run: runInteract,
-  // bt-15 (BT15.1): the party sizes a Challenge confirm offers, largest first — over the eligible
-  // party (conscious, untraded, slot order), read live at every press.
-  challengeSizes: () => challengeSizes(eligibleChallengeIds().length),
-  notices: {
-    notices: () => buildNotices(noticeInput()),
-    pending: livePending,
-    dismiss: (key) => {
-      if (key === 'error') {
-        dismissErrorToast();
-        return;
-      }
-      // The banner's own OK: its in-flight lock sends one ack until that ack settles.
-      if (key === 'evolution') {
-        evolutionNoticeOk?.click();
-        return;
-      }
-      // B on a line standing for several trade requests dismisses all of them.
-      const notice = buildNotices(noticeInput()).find((n) => n.key === key);
-      for (const k of notice === undefined ? [key] : dismissKeys(notice)) dismissRequest(k);
-    },
-    // View opens Social on the request's tab, through the same verdict as its own hotkey.
-    view: (n) => {
-      if (overlayVerdict(n.request === 'trade' ? 'tradeView' : 'pvpView').kind !== 'allow') return;
-      held.clear();
-      openSocial(n.request === 'trade' ? 'trades' : 'challenges');
-    },
-  },
-};
-
-/** The chip's and the sheet's words, each a literal catalog key (the catalog parity scan). */
-function interactVerb(action: InteractAction): string {
-  switch (action.kind) {
-    case 'talk':
-      return i18nT('interact.verb.talk');
-    case 'shop':
-      return i18nT('interact.verb.shop');
-    case 'heal':
-      return i18nT('interact.verb.heal');
-    case 'trade':
-      return i18nT('interact.verb.trade');
-    case 'challenge':
-      return i18nT('interact.verb.challenge');
-  }
-}
-
-/** A Challenge confirm row's word (bt-15, BT15.1): a size row is `N vs N`, the last row is No —
- *  each a literal catalog key (the catalog parity scan). */
-function sizeRowLabel(key: string): string {
-  const n = sizeOfRow(key);
-  return n === null ? i18nT('prompt.no') : tf('interact.challenge.size', { n });
-}
-
-/** The Close row's word (uif-12, UIF12.2): the kit's, for the layout key that names no entry. */
-function closeRowLabel(): string {
-  return i18nT('kit.sheet.close');
-}
-
-/** A request sheet row's word (ctl-13), each a literal catalog key (the catalog parity scan). */
-function requestRowLabel(key: string): string {
-  if (key === CLOSE_KEY) return closeRowLabel();
-  if (key === 'accept') return i18nT('notice.sheet.accept');
-  return key === 'decline' ? i18nT('notice.sheet.decline') : i18nT('notice.sheet.view');
-}
-
-function interactName(c: InteractCandidate): string {
-  return c.kind === 'heal' ? i18nT('interact.healer') : c.name;
-}
-
-/** The A button's live keycap, from the last-used device's table. */
-function interactKeycap(): string {
-  return keycap('A');
-}
-
-function interactChipText(chip: InteractChip): string {
-  const key = interactKeycap();
-  return chip.kind === 'single'
-    ? tf('interact.chip', {
-        key,
-        verb: interactVerb(chip.action),
-        name: interactName(chip.candidate),
-      })
-    : tf('interact.choose', { key });
-}
 
 // Both gates go down once the player has joined: the own player row is in the store
 // (shell/menu.ts).
@@ -742,16 +502,6 @@ const actionFeedback =
 const SHOP_BUY = actionFeedback({ ok: 'shop-buy-ok', rejected: 'shop-rejected' });
 const SHOP_SELL = actionFeedback({ ok: 'shop-sell-ok', rejected: 'shop-rejected' });
 const RENAME = actionFeedback({ ok: 'rename-saved', rejected: 'rename-rejected' });
-const ownPartyIds = (): bigint[] =>
-  store
-    .ownMonsters(identity)
-    .filter((m) => m.partySlot !== PARTY_SLOT_NONE)
-    .map((m) => m.monsterId);
-
-/** bt-15 (BT15.1): the monsters a challenge may commit — party-slotted, conscious and untraded, in
- *  slot order (`consciousPartyIds`); the pick sends the first N of them. */
-const eligibleChallengeIds = (): bigint[] =>
-  consciousPartyIds(store.ownMonsters(identity), tradedIds(), PARTY_SLOT_NONE);
 
 /** Run one command. Not async: each arm hands back its own reducer promise (a view's lock holds
  *  until it settles), and a synchronous throw stays synchronous. No default arm, so a new
@@ -2689,7 +2439,7 @@ async function main(): Promise<void> {
       },
     ),
   });
-  evolutionNoticeOk = noticeMount.querySelector('button');
+  mountViews({ evolutionNoticeOk: noticeMount.querySelector('button') ?? undefined });
 
   // mount the F9 error overlay (self-mounting, starts hidden,
   // non-blocking pointer-events:none). pushError renders into it on the first error.
