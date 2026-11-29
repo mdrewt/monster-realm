@@ -12,7 +12,7 @@
 // the gate this replaces is not uniform. Three tiers behave differently, and collapsing
 // them regresses the modal gate — force-hiding `dialogueView` would strand the server
 // `player_conversation` row (its visibility is store-derived and its close routes through
-// the `dismissDialogue` reducer, `main.ts`). `canOpen` makes that distinction explicit and
+// the `dismissDialogue` reducer, `shell/screens.ts`). `canOpen` makes that distinction explicit and
 // testable instead of implicit in fourteen hand-maintained guard lists.
 //
 // SCOPE: this module holds the DECISIONS (`canOpen`), plus read helpers over a

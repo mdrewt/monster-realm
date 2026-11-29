@@ -3,7 +3,7 @@
 //
 // Every player-facing string this view renders is resolved through the i18n resolver (`t()`/`tf()`,
 // ui/i18n/resolver.ts) with a key from ui/i18n/catalog.en.ts. Every `t(`/`tf(` first argument is a
-// string LITERAL. The view owns no message line: a trade's outcome is a toast, routed by main.ts on
+// string LITERAL. The view owns no message line: a trade's outcome is a toast, routed by shell/commands.ts on
 // its policy channel (uif-4b). No constructor-time strings: this view renders into the static
 // index.html shell.
 //

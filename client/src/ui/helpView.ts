@@ -3,7 +3,7 @@
 // Encyclopedia's list and one ContextSheet for an entry's detail.
 //
 // Display-only: no text <input>, no submit, no reducer (A on the Introduction's Report a problem row
-// is `helpScreen`'s `reportProblem` command, which `main.ts` dispatches). `render()` binds
+// is `helpScreen`'s `reportProblem` command, which `shell/commands.ts` dispatches). `render()` binds
 // `helpModel`'s view model when the frame opens; `paint()` (from `helpScreen`) draws the tabs, the
 // active panel, the lists' cursors and the detail. The panels are the shell's `#help-intro` and
 // `#help-encyclopedia` (static, ids kept); the inactive one carries `hidden`. The Introduction's row

@@ -583,10 +583,10 @@ export const CATALOG_FR: Catalog = Object.freeze({
   // @desc: Feedback line inside an overlay (shop, trade, trade offer, rename, care, session) when
   // the player acted while the connection was down, so nothing was sent. Same wording as
   // chrome.status.disconnected without its {where} prefix.
-  // careAction.ts:72 (performCare, for care + main.ts's 8 overlay-feedback sites), sessionModel.ts:31
+  // careAction.ts:72 (performCare, for the care, shop and rename arms of shell/commands.ts), sessionModel.ts:31
   'chrome.feedback.disconnected': 'déconnecté — réessayez',
   // @desc: Feedback line in the profile-rename dialog after the new display name was saved.
-  // main.ts:2801
+  // shell/commands.ts (dispatch, the `setProfileName` arm)
   'chrome.rename.updated': 'Nom mis à jour !',
   // @desc: Heading of the session overlay shown when the player's sign-in has expired.
   // sessionModel.ts:124
@@ -723,7 +723,7 @@ export const CATALOG_FR: Catalog = Object.freeze({
   'raising.inventory.item': (p) => `${p.name} (x${p.count})`,
   // @desc: Feedback line on the Monsters sheet after the server accepted a Care action on a
   // monster. One short line.
-  // main.ts (dispatch, the `care` arm; pre-migration careAction.ts CARED_MESSAGE)
+  // shell/commands.ts (dispatch, the `care` arm)
   'raising.feedback.cared': 'Choyé !',
   // @desc: Heading of the Monsters overlay, where the player arranges which monsters are in
   // the active party and which stay in storage (the 1v1 swap hint that quoted it left in bt-17). One short line.
@@ -976,22 +976,22 @@ export const CATALOG_FR: Catalog = Object.freeze({
   // @desc: Feedback line in the shop overlay after a purchase succeeded; {qty} is how many were
   // bought, {name} the item name and {gold} the total gold spent, after a minus sign (U+2212).
   // Starts with a check mark. One line.
-  // main.ts (dispatch, buy)
+  // shell/commands.ts (dispatch, buy)
   'shop.feedback.buy.item': (p) => `✓ Acheté ${p.qty} ${p.name} (−${p.gold} or)`,
   // @desc: Feedback line in the shop overlay after a purchase succeeded while the item or its
   // price is not loaded; {qty} is how many were bought, after a multiplication sign. Starts with
   // a check mark. One short line.
-  // main.ts (dispatch, buy)
+  // shell/commands.ts (dispatch, buy)
   'shop.feedback.buy.count': (p) => `✓ Acheté ×${p.qty}`,
   // @desc: Feedback line in the shop overlay after a sale succeeded; {qty} is how many were
   // sold, {name} the item name and {gold} the total gold received, after a plus sign. Starts
   // with a check mark. One line.
-  // main.ts (dispatch, sell)
+  // shell/commands.ts (dispatch, sell)
   'shop.feedback.sell.item': (p) => `✓ Vendu ${p.qty} ${p.name} (+${p.gold} or)`,
   // @desc: Feedback line in the shop overlay after a sale succeeded while the item is not
   // loaded; {qty} is how many were sold, after a multiplication sign. Starts with a check mark.
   // One short line.
-  // main.ts (dispatch, sell)
+  // shell/commands.ts (dispatch, sell)
   'shop.feedback.sell.count': (p) => `✓ Vendu ×${p.qty}`,
   // @desc: Label of the shop's Buy tab (the tab strip under the title; the frame opens on it).
   // One short word.
@@ -1505,7 +1505,7 @@ export const CATALOG_FR: Catalog = Object.freeze({
   'menu.controls.desc': 'Choisir la touche de chaque bouton.',
   // @desc: Reason a main-menu entry is disabled while the menu is open over a battle (feedback
   // line); also the status-line and announced reason when an action is refused during a battle.
-  // ui/screens/mainMenuScreen.ts (battleReason); main.ts (refusedInBattle)
+  // ui/screens/mainMenuScreen.ts (battleReason); shell/commands.ts (refusedInBattle)
   'menu.disabled.inBattle': 'Impossible pendant un combat',
   // @desc: Feedback-line reason the Inventory main-menu entry is disabled over a battle: use the
   // battle's own Items command (tactics.menu.item).
@@ -1554,15 +1554,15 @@ export const CATALOG_FR: Catalog = Object.freeze({
   'journal.empty': 'Aucune quête en cours. Parlez aux villageois pour savoir qui a besoin d’aide.',
   // @desc: Status line when a conversation ended because the player chose a reply after moving
   // too far from the NPC: says the conversation ended and why. One short sentence.
-  // main.ts endedLine (the refused advance_dialogue, "walked too far away")
+  // shell/commands.ts endedLine (the refused advance_dialogue, "walked too far away")
   'dialogue.ended.walkedAway': 'Conversation terminée : vous êtes trop loin.',
   // @desc: Status line when a conversation ended because the player and the NPC are no longer
   // in the same zone: says the conversation ended and why. One short sentence.
-  // main.ts endedLine (the refused advance_dialogue, "no longer in same zone")
+  // shell/commands.ts endedLine (the refused advance_dialogue, "no longer in same zone")
   'dialogue.ended.leftZone': 'Conversation terminée : vous avez quitté la zone.',
   // @desc: Status line when a conversation ended because the NPC is gone: says the conversation
   // ended and why. One short sentence.
-  // main.ts endedLine (the refused advance_dialogue, "npc not found" / "npc character not found")
+  // shell/commands.ts endedLine (the refused advance_dialogue, "npc not found" / "npc character not found")
   'dialogue.ended.npcGone': 'Conversation terminée : il n’y a plus personne ici.',
   // @desc: Status line acknowledging a completed quest and the gold it paid; {name} is the quest
   // content id shown verbatim (as in the Journal), {amount} the gold gained. One short line.

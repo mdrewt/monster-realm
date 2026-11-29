@@ -3,7 +3,8 @@
 // chip's and the sheets' words, and the party ids a challenge commits. Only this module assigns the
 // bindings it declares: `main.ts` calls the functions it exports, hands `worldPort` to the screen
 // host and registers the batch listener that counts the batch for the candidate memo
-// (`countInteractBatch`) as its first. Module scope declares the memo, the batch count, the last
+// (`countInteractBatch`) as its first, and `shell/commands.ts` reads the party ids. Module scope
+// declares the memo, the batch count, the last
 // reported failure, the port and the two party-id reads: it registers no listener, writes nothing
 // to the document and resolves no catalog string.
 

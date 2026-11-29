@@ -2,8 +2,9 @@
 // Account and Privacy), with the export transport's client end and the frame loop's privacy step.
 // Only this module assigns their state. main.ts registers the two batch listeners
 // (`recomputeExportAssembly`, then `repaintOwnName`), mounts the views, calls the drivers from the
-// menu, the commands, the view handlers and the `connect` callbacks, and writes the rest through
-// the owner functions at the end of the file. Its module scope builds the sign-in offer and the
+// menu, the view handlers and the `connect` callbacks, and writes the rest through the owner
+// functions at the end of the file; `shell/commands.ts` calls the drivers from the commands. Its
+// module scope builds the sign-in offer and the
 // Profile frame's open registration; it registers nothing and writes nothing to the document.
 
 import { claimCode } from '../net/claimCode';

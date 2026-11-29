@@ -14,7 +14,7 @@ export interface DialogueViewModel {
   npcName: string;
   nodeText: string;
   choices: ReadonlyArray<DialogueChoiceViewModel>;
-  canDismiss: boolean; // always true from model; dismissPending guard lives in main.ts
+  canDismiss: boolean; // always true from model; dismissPending guard lives in shell/commands.ts
   /** The greet-then-shop affordance, derived from the
    *  SERVER enum (npc.interaction) — never from choice text, never from a
    *  second content source. null for every non-Shop NPC. */

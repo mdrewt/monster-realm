@@ -10,8 +10,9 @@
 // quote-swapped dead-decoy revert). The whole decision therefore lives HERE:
 // exported, coverage-measured, and tested directly over injected fakes
 // (careAction.test.ts). Care was the first caller; pgcc-a generalised it in place so
-// main.ts's eight inline copies route through it too, and main.ts keeps only the
-// adapters that bind the real connection and the real overlays to these deps.
+// the shop and rename sites route through it too. Its callers are the care, shop and
+// rename arms of `shell/commands.ts`'s `dispatch`, which bind the real connection and the
+// real overlays to these deps.
 //
 // No DOM, no SDK, no clock — the function touches nothing but its injected deps
 // and the i18n locale cell (set once at boot) behind `t()`, so the ordering

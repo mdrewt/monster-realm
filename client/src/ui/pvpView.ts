@@ -7,7 +7,7 @@
 // resolver (`t()`/`tf()`, ui/i18n/resolver.ts) with a `pvp.*` key from ui/i18n/catalog.en.ts;
 // the English bytes are unchanged. Every `t(`/`tf(` first argument is a string LITERAL. The view
 // owns no message line: its dead `showFeedback` and `#pvp-challenge-feedback` retired in uif-4b
-// (WF1-A5), and a challenge's outcome is main.ts's, on its policy channel.
+// (WF1-A5), and a challenge's outcome is `shell/commands.ts`'s, on its policy channel.
 //
 // The panel only RESPONDS (ctl-10b, CTL10B.2): a challenge is started face to face from the world
 // (A on the player you face), never from a list here, so `#pvp-player-list` stays empty.

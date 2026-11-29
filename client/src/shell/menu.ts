@@ -2,7 +2,8 @@
 // entry opens, and the two gates that hold the menu frame while the server has not admitted the
 // player (the sign-in gate and a world's own gate). Only this module assigns the bindings it
 // declares: `main.ts` reads `menuState`, calls the functions it exports, and registers two batch
-// listeners that call into it (`lowerGateOnJoin`, and the notices listener's `followRequestBadge`).
+// listeners that call into it (`lowerGateOnJoin`, and the notices listener's `followRequestBadge`);
+// `shell/commands.ts` calls `openMenu`, `signInGateView` and `holdSignInGate` from the dispatcher.
 // What it needs from the boot, `main.ts` installs once (`installMenuHost`). Module scope builds the
 // menu's and the gates' initial states: it registers no listener, writes nothing to the document
 // and resolves no catalog string.
