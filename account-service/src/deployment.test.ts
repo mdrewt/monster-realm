@@ -1,8 +1,8 @@
 import { spawnSync } from 'node:child_process';
-import { createHash, createPublicKey, randomBytes, verify } from 'node:crypto';
+import { createHash, createPublicKey, randomBytes, randomInt, verify } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { type IncomingHttpHeaders, request } from 'node:http';
-import { isIP } from 'node:net';
+import { createServer, isIP } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterAll, beforeAll, describe, expect, test, vi } from 'vitest';
@@ -376,7 +376,7 @@ async function discovery(port: number): Promise<Reply> {
   return send(port, 'GET', '/.well-known/openid-configuration', { host: HOST });
 }
 
-async function waitForDiscovery(port: number): Promise<Reply> {
+async function waitForDiscovery(port: number, project: string): Promise<Reply> {
   const deadline = Date.now() + 60_000;
   let last = 'no answer';
   while (Date.now() < deadline) {
@@ -389,7 +389,13 @@ async function waitForDiscovery(port: number): Promise<Reply> {
     }
     await sleep(1000);
   }
-  throw new Error(`discovery did not answer 200 within 60 s: ${last}`);
+  // Name what docker says it published, so a refusal that is not the port collision below says
+  // what it is instead of reading as one more flake.
+  const published = compose(project, LOCAL, ['port', 'caddy-local-dev', '4455']);
+  throw new Error(
+    `discovery did not answer 200 within 60 s on 127.0.0.1:${port}: ${last}; ` +
+      `docker publishes: ${published.out.trim() || published.err.trim() || 'nothing'}`,
+  );
 }
 
 function publishedPort(project: string): number {
@@ -400,12 +406,46 @@ function publishedPort(project: string): number {
   return Number(match?.[1]);
 }
 
+// The host port is named here, never left to docker (`0`). Docker Desktop picks a `0` port from
+// the same ephemeral range (`ip_local_port_range`, 32768-60999 on the dev machine) that the
+// suite's parallel test files listen and connect from, and when its pick is already in use inside
+// WSL it publishes nothing and says nothing: the container runs, `docker run` exits 0, and every
+// connection is refused (measured 2026-11-28; this was the 60 s discovery timeout that failed most
+// full `just ci` runs). A named port that is taken fails loudly ("ports are not available"), so a
+// port below that range is chosen and the next one tried on that refusal.
+const HOST_PORT_FIRST = 20_000;
+const HOST_PORT_COUNT = 10_000;
+const PORT_TAKEN = /ports are not available|port is already allocated|address already in use/i;
+
+function canListen(port: number): Promise<boolean> {
+  return new Promise((done) => {
+    const server = createServer();
+    server.once('error', () => done(false));
+    server.listen(port, '127.0.0.1', () => server.close(() => done(true)));
+  });
+}
+
+async function freeHostPort(): Promise<number> {
+  for (let tries = 0; tries < 50; tries++) {
+    const port = HOST_PORT_FIRST + randomInt(HOST_PORT_COUNT);
+    if (await canListen(port)) return port;
+  }
+  throw new Error(
+    `no free 127.0.0.1 port in ${HOST_PORT_FIRST}-${HOST_PORT_FIRST + HOST_PORT_COUNT - 1}`,
+  );
+}
+
 async function bringUp(project: string, build: boolean): Promise<number> {
   const args = build ? ['up', '-d', '--build'] : ['up', '-d'];
-  expectOk(compose(project, LOCAL, args, { env: { MR_AUTH_LOCAL_PORT: '0' } }), 'up');
-  const port = publishedPort(project);
-  await waitForDiscovery(port);
-  return port;
+  for (let attempt = 1; ; attempt++) {
+    const port = await freeHostPort();
+    const run = compose(project, LOCAL, args, { env: { MR_AUTH_LOCAL_PORT: String(port) } });
+    if (run.status !== 0 && PORT_TAKEN.test(run.err) && attempt < 5) continue;
+    expectOk(run, 'up');
+    expect(publishedPort(project), 'the published host port').toBe(port);
+    await waitForDiscovery(port, project);
+    return port;
+  }
 }
 
 function admin(project: string, args: readonly string[]): Run {
