@@ -55,12 +55,6 @@ export interface ViewHandles {
   hintBarView: HintBarView;
 }
 
-/** What `mountViews` takes: every view handle, and the evolution notice banner's OK button, an
- *  element the banner builds in its mount. */
-export interface MountHandles extends ViewHandles {
-  evolutionNoticeOk: HTMLButtonElement;
-}
-
 export let boxView: ViewHandles['boxView'] | undefined;
 export let raisingView: ViewHandles['raisingView'] | undefined;
 export let evolutionView: ViewHandles['evolutionView'] | undefined;
@@ -100,15 +94,18 @@ export let sessionView: ViewHandles['sessionView'] | undefined;
 export let evolutionNoticeBanner: ViewHandles['evolutionNoticeBanner'] | undefined;
 /** The evolution notice banner's OK button, which B at the world presses for the player with no
  *  pointer. */
-export let evolutionNoticeOk: MountHandles['evolutionNoticeOk'] | undefined;
+export let evolutionNoticeOk: HTMLButtonElement | undefined;
 // The F9 error overlay.
 export let errorOverlayView: ViewHandles['errorOverlayView'] | undefined;
 export let hintBarView: ViewHandles['hintBarView'] | undefined;
 
-/** Mount each handle present in `handles`. A handle the argument omits keeps its value, and
- *  nothing unmounts one. `main()` calls this right after it constructs each view, and mounts the
- *  banner's OK button right after the banner. */
-export function mountViews(handles: Partial<MountHandles>): void {
+/** Mount each handle present in `handles`: the views, and the evolution notice banner's OK
+ *  button, an element the banner builds in its mount. A handle the argument omits keeps its value,
+ *  and nothing unmounts one. `main()` calls this right after it constructs each view, and mounts
+ *  the OK button right after the banner. */
+export function mountViews(
+  handles: Partial<ViewHandles> & { readonly evolutionNoticeOk?: HTMLButtonElement },
+): void {
   if (handles.boxView !== undefined) boxView = handles.boxView;
   if (handles.raisingView !== undefined) raisingView = handles.raisingView;
   if (handles.evolutionView !== undefined) evolutionView = handles.evolutionView;
