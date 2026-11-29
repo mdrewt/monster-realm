@@ -58,7 +58,7 @@ owns it.
 | `client/src/net/connection.ts` | `connect` (`beginOidcRedirect`) | `globalThis` read for `location.assign` | sign-in navigation |
 | `client/src/shell/account.ts` | `applyClaim`, `openProfile` | `globalThis` handed to `claimCode.clear`, `.hasSeenFirstRunNudge`, `.markFirstRunNudgeSeen` | credential storage |
 | `client/src/platform/handoff.ts` | `openExternal`, `saveFile` | `window.` (`window.open`, for the Steam store entry `applyMenuStep` passes); `createObjectURL`, `Blob`, a hidden `<a download>`, `revokeObjectURL` (for the personal-data export `downloadExportBundle` passes) | hand-off |
-| `client/src/main.ts` | `downloadBugBundle` | `createObjectURL`, `Blob`, a hidden `<a download>`, `revokeObjectURL` | hand-off |
+| `client/src/shell/bugReport.ts` | `downloadBugBundle` | `createObjectURL`, `Blob`, a hidden `<a download>`, `revokeObjectURL` | hand-off |
 | `client/src/render/resizeWiring.ts` | `installResizeHandler` | `innerWidth`, `innerHeight`, `devicePixelRatio`, the `resize` event and the root style of the injected `ResizeWindow` | window size |
 | `client/src/render/world.ts` | `WorldRenderer` (`init`) | `window.` (`innerWidth`, `innerHeight`, `devicePixelRatio`) | window size |
 | `client/src/main.ts` | `main` | `window.` handed to `installResizeHandler`; `innerWidth`, `innerHeight` for the request prompt | window size |
@@ -303,7 +303,7 @@ built, the symbols it holds. None is superseded and none is dropped.
 | 12 | `shell/screens.ts` | kept; takes the trade editor symbols | none: built |
 | 13 | `shell/menu.ts` | kept; takes the sign-in gate and a world's gate; its host carries the boot locale and whether the client has a world access | none: built |
 | 14 | `shell/interact.ts` | kept; `evolutionNoticeOk` is a mount of `shell/views.ts` | none: built |
-| 15 | `shell/bugReport.ts` | kept | 12 |
+| 15 | `shell/bugReport.ts` | kept | none: built |
 | 16 | `shell/commands.ts` | kept | 13 |
 | 17 | `shell/input.ts` | kept; takes the pad poll | 14 |
 | 18 | `shell/devHooks.ts` | kept; takes `MrSessionOffer`, `mrSessionOffer` | 15 |
@@ -336,7 +336,7 @@ finding below was checked against the code again before it was written down.
 | D5 | twelve identical insert, update and delete registrations | `net/connection.ts` (`wireTables`) | extraction 20: one local helper, the registration order unchanged |
 | D6 | the battle panels' element helper (four copies), root and title (three), countdown line (two) | `tactics/clock.ts`, `tactics/hud.ts`, `tactics/deployPanel.ts`, `tactics/results.ts`, `tactics/tacticsBattle.ts` | extraction 21: `tactics/panelParts.ts` |
 | D7 | store-to-view-model mappers in the wasm port's file | `tactics/wasm.ts` (`shellKind`, `activeUnitOf`, `statusTagOf`, `intentKind`, `overlaySets`, `unitRowOf`) | extraction 22: `tactics/storeMap.ts` |
-| D8 | the Blob, object URL and hidden anchor of a download, twice | `platform/handoff.ts` (`saveFile`, which the export calls), `main.ts` (`downloadBugBundle`) | `saveFile` in `platform/handoff.ts` holds the export's steps; the bug bundle differs in its cleanup on a failure and joins through finding F3 |
+| D8 | the Blob, object URL and hidden anchor of a download, twice | `platform/handoff.ts` (`saveFile`, which the export calls), `shell/bugReport.ts` (`downloadBugBundle`) | `saveFile` in `platform/handoff.ts` holds the export's steps; the bug bundle differs in its cleanup on a failure and joins through finding F3 |
 | D9 | `globalThis` handed as the host at ten call sites | `net/connection.ts` (`connect`) | not worth moving: one local alias saves ten identical words and changes no dependency; `connect` takes a host option when a shell supplies a credential |
 | D10 | "if the view is open, refresh it" batch listeners with the same inner `try` | `shell/screens.ts` (quest log, heal, shop, leaderboard, challenges) | not worth moving: their guards and log tags differ, and a helper saves under thirty lines |
 | D11 | SDK row and store row types mirror each other | `net/rowConvert.ts`, `net/store.ts`, `ui/exportAssembly.ts` | not worth moving: they are the two sides of the conversion boundary and differ at identity, enums and essence |
@@ -371,7 +371,6 @@ fixed in the slice. The slice for a row deletes that row. The symbol lists are m
 
 | # | Module | Kind | Tier | Creates | Covering tests | Feature change |
 |---|---|---|---|---|---|---|
-| 12 | bug report | move | routine | `client/src/shell/bugReport.ts` | `client/src/main.help.test.ts`, `client/src/main.input.test.ts`, `client/src/ui/bugBundle.test.ts` | none added, none removed |
 | 13 | commands | interface | hard | `client/src/shell/commands.ts` | `client/src/main.dispatch.test.ts`, `client/src/main.partyFull.test.ts`, `client/src/main.shopBalance.test.ts`, `client/src/main.feedbackCore.test.ts` | none added, none removed |
 | 14 | input | interface | hard | `client/src/shell/input.ts` | `client/src/main.input.test.ts`, `client/src/main.remap.test.ts`, `client/src/main.accel.test.ts`, `client/src/main.controls.test.ts`, `client/src/main.hintBar.test.ts` | none added, none removed |
 | 15 | dev hooks | move | routine | `client/src/shell/devHooks.ts` | `client/src/main.dispatch.test.ts`, `client/src/main.worldReveal.test.ts` | none added, none removed |
@@ -393,8 +392,6 @@ resolver gains the module when it resolves a string; this file;
 set. A row that moves boot wiring or a DEV hook (14, 15) runs the full end-to-end suite as
 well.
 
-12. `client/src/shell/bugReport.ts` takes `projectKeyStore` and `downloadBugBundle`. Move: neither
-    writes a binding; the `rawMap` it reads is `shell/movement.ts`'s.
 13. `client/src/shell/commands.ts` takes `DONE`, `careInFlight`, `ActionKinds`, `actionFeedback`,
     `SHOP_BUY`, `SHOP_SELL`, `RENAME`, `dispatch`, `refusedShopQty`, `refusedInBattle`,
     `applyStack`, `closeFrame` and `endedLine`. Interface: `main` clears `careInFlight`. Touches
@@ -465,5 +462,5 @@ tracked row.
 |---|---|---|---|
 | F1 | Comments name a check, a file or a line that is not there: a "G30 source scan" of files no test reads as text; `authToken.ts:104-120` and `:70-77` for functions at other lines; `main.ts` as the owner of the OIDC navigation and of reducer-rejection routing, which `net/connection.ts` and `shell/session.ts` hold; a source-scan gate on `WorldRenderer.init`; `battleModel.ts` as an importer of `hpPercent`; `ui/frame.ts` as unwired | `client/src/net/claimCode.ts`, `client/src/net/oidc.ts`, `client/src/net/connection.ts`, `client/src/render/world.ts`, `client/src/ui/boxModel.ts`, `client/src/ui/frame.ts` | `R-st-21-NOTEA408CD` |
 | F2 | Three exports have no production caller, only tests: `SIGN_IN_REASONS`, `characterFieldsFromWasm`, `EMPTY_OVERLAYS` | `client/src/net/oidc.ts`, `client/src/convert/convert.ts`, `client/src/tactics/boardModel.ts` | `R-st-21-NOTECB143D` |
-| F3 | The bug bundle's download removes its anchor and revokes its object URL inside the `try`, so a throw after the URL is made leaves both behind; the export does this in a `finally`. The fix is for it to call `saveFile` | `client/src/main.ts` (`downloadBugBundle`) | `R-st-21-NOTED582FF` |
+| F3 | The bug bundle's download removes its anchor and revokes its object URL inside the `try`, so a throw after the URL is made leaves both behind; the export does this in a `finally`. The fix is for it to call `saveFile` | `client/src/shell/bugReport.ts` (`downloadBugBundle`) | `R-st-21-NOTED582FF` |
 | F4 | The challenges listener builds its view model on every batch before it checks whether the panel shows | `client/src/main.ts` (the PvP batch listener) | `R-st-21-NOTEAD375C` |

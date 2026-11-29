@@ -4,7 +4,7 @@
 //
 // H-2 (structurally pure): this module imports ONLY the event/error record TYPES — nothing from
 // net/*. It cannot reach the live connection, so the bundle can never be transmitted from here;
-// main.ts feeds it a pre-projected KeyStoreSnapshot and the ring snapshots.
+// shell/bugReport.ts feeds it a pre-projected KeyStoreSnapshot and the ring snapshots.
 //
 // The KeyStoreSnapshot has NO name-ish field by construction (U-3/H-2/H-3): the snapshot is the
 // PII firewall. serializeBugBundle is bigint-total (a smuggled bigint — e.g. the SDK's

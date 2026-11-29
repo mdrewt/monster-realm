@@ -380,8 +380,7 @@ Prose that names `main.ts` as the home of a symbol follows the symbol, in the sl
 - `docs/DECISIONS.md`, "Four message channels, chosen by one policy table", which names
   `main.ts` for the senders it still holds (the battle refusal, the care, shop and rename
   outcomes): the `commands.ts` extraction.
-- `ARCHITECTURE.md`, which names `main.ts` for the frame loop, `dispatch`, `applyStack` and
-  `downloadBugBundle`.
+- `ARCHITECTURE.md`, which names `main.ts` for the frame loop, `dispatch` and `applyStack`.
 - Comments under `client/src` that name `main.ts` as the caller or home of a symbol. An
   extraction lists the files whose comments name what it moves.
 

@@ -1153,7 +1153,7 @@ back to the page (the sign-in gate's store row), and `saveFile(file, onBlocked)`
 client made, through a blob URL on a hidden download anchor (the personal-data export), runs
 `onBlocked` when the host blocks a step, and releases the anchor and the URL whatever happened. It
 imports no client module and registers nothing. The bug bundle saves through its own blob
-download in `main.ts`. `shell/config.ts` holds the values fixed for the session,
+download in `shell/bugReport.ts`. `shell/config.ts` holds the values fixed for the session,
 set at import: the connection target (`URI`, `DB`, `TARGET_KIND`, resolved from the shell
 document on the page global; a production build throws at import when the document is missing
 or refused), the dev-log level and its send and fate
@@ -1384,6 +1384,14 @@ and chips, and its dispatcher reads the party ids (`eligibleChallengeIds` for a 
 sends, `ownPartyIds` for one it accepts). Its module scope declares the memo, the batch count, the
 last reported failure, the port and the two party-id reads; it registers nothing, writes nothing
 to the document and resolves no string.
+
+`shell/bugReport.ts` owns the bug bundle download (`downloadBugBundle`). It assembles the bundle
+from the build stamp, the identity, the zone, the event and error rings and a projection of the
+store that carries ids and counts and no name, and saves it through a blob download on a hidden
+anchor, with no network. When a step throws it logs the bundle to the console and reports the
+blocked download. `main.ts` calls it from `dispatch`'s `reportProblem` arm and from the F9
+accelerator. Its module scope declares the download and the store projection; it registers
+nothing and writes nothing to the document.
 
 A lower shell module reaches upward through a port `main.ts` installs, or through the parameter
 object of a frame-loop pump. Five ports are installed. The world hint's host (`installHintHost`,
@@ -1888,8 +1896,8 @@ root, so opening one never closes a sibling.
 ### Diagnostics
 
 - `F9`, or How to Play's Report a problem row (the battle-safe `reportProblem` command, which
-  calls the same `downloadBugBundle` in `main.ts`), downloads a bug bundle (`ui/bugBundle.ts`)
-  assembled locally from the recent event ring (`eventRing.ts`), captured errors
+  calls the same `downloadBugBundle` in `shell/bugReport.ts`), downloads a bug bundle
+  (`ui/bugBundle.ts`) assembled locally from the recent event ring (`eventRing.ts`), captured errors
   (`errorRing.ts`), a projected store snapshot without names, and the build stamp (git
   short SHA and build time injected by `vite.config.ts`, `net/buildInfo.ts`). Nothing is
   sent over the network.
