@@ -99,7 +99,7 @@ registers its first listener. A port member called before the install throws.
 | Lower module | Reaches up for | Today's upward references |
 |---|---|---|
 | `feedback.ts` | whether the main menu is the top frame, and a repaint of the menu | none: `hintOnMenu` asks the host `installHintHost` took (`menuOnTop`), and `paintWorldHint` calls its `repaintMenu` |
-| `commandPort.ts`, for `battleFrame.ts`, `screens.ts`, `menu.ts` and `interact.ts` | `dispatch` and `applyStack` | none: `installCommandPort` took both. From `battleFrame.ts`, `buildDeployPanel`, `buildResultsPanel` and `tacticsShellDeps` call the port's `dispatch` and `popOverBattleBeforeSwitch` its `applyStack`; from `main.ts`, `runInteract`, `applyMenuStep` and `closeTradeEditor` call its `dispatch` and `showSignInGate` its `applyStack` |
+| `commandPort.ts`, for `battleFrame.ts`, `screens.ts`, `menu.ts` and `interact.ts` | `dispatch` and `applyStack` | none: `installCommandPort` took both. From `battleFrame.ts`, `buildDeployPanel`, `buildResultsPanel` and `tacticsShellDeps` call the port's `dispatch` and `popOverBattleBeforeSwitch` its `applyStack`; from `screens.ts`, `closeTradeEditor` calls its `dispatch`; from `main.ts`, `runInteract` and `applyMenuStep` call its `dispatch` and `showSignInGate` its `applyStack` |
 | `battleFrame.ts` | the stack as the battle frame reads it, and the outcome edge | none: `installBattlePort` took both. `popOverBattleBeforeSwitch` and `buildResultsPanel` read the stack through the port's `stack`, and `holdResultsForPlayback` clears `outcomeShownAtMs` and `autoContinuedAtMs` through its `clearOutcomeEdge`, which is `frames.ts`'s owner function of that name |
 
 The command port is one typed object with two members, declared in a module that imports no
@@ -250,7 +250,7 @@ listed, and a read a pump receives through its parameter object is a read by `ma
 | `boundMonstersTab` | `screenContext.ts` | none | `openMenuTarget`: event; `onReconnect`: reset |
 | `boundTradeSessionId` | `screenContext.ts` | `screens` | `openTradeEditor`: event; `resetTradeSessionState`, on a join and on a reconnect: reset; the batch listener that drops a closed session: event |
 | `shopOpen` | `screens.ts` | `commands` | none |
-| `pendingTradeOpen` | `screens.ts` | `interact`, `commands` | `dispatch` sending the open, and the open refused: event |
+| `pendingTradeOpen` | `screens.ts` | `interact` | `dispatch` sending the open, and the open refused: event |
 | `knownSessionIds` | `screens.ts` | none | none |
 | `questAckBaseline` | `screens.ts` | none | `onReconnect`: reset |
 | `menuState` | `menu.ts` | `input`, `devHooks` | none |
@@ -293,8 +293,6 @@ function takes over.
 
 | Owner | Proposed function | Takes over |
 |---|---|---|
-| `screens.ts` | `notePendingTradeOpen`, `dropPendingTradeOpen` | the two `pendingTradeOpen` assignments in `dispatch`: set when the open is sent, cleared when it is refused |
-| `screens.ts` | `resetQuestAck` | the baseline reset in `onReconnect` |
 | `commands.ts` | `clearCareInFlight` | the clear in `onReconnect` |
 | `input.ts` | `mountInput` | the `pointerSource`, `paintWorldPrompt` and `worldCanvasEl` assignments |
 
@@ -333,14 +331,16 @@ listener: the frame loop polls it.
 9. batch: `screens` runs `refreshBox`, then `refreshRaising`.
 10. batch: `battleFrame` runs `refreshBattle`, then feeds the shown battle's clock rows to the
     server-time estimate.
-11. batch: `screens` paints the dialogue and steps the deferred shop open; refreshes the quest
-    log; acknowledges a completed quest; refreshes the heal frame; refreshes the shop; follows the
-    trade sessions (a face-to-face editor opens when its row arrives, a closed session closes its
-    editor); refreshes the challenge panel.
+11. batch: `screens` paints the dialogue and steps the deferred shop open (`paintDialogue`);
+    refreshes the quest log (`refreshQuestLog`); acknowledges a completed quest
+    (`acknowledgeQuest`); refreshes the heal frame (`refreshHeal`); refreshes the shop
+    (`refreshShop`); follows the trade sessions, so a face-to-face editor opens when its row arrives
+    and a closed session closes its editor (`followTradeSessions`); refreshes the challenge panel
+    (`refreshChallenges`).
 12. batch: `menu` announces a new request and follows the request badge.
-13. batch: `screens` refreshes the leaderboard.
+13. batch: `screens` refreshes the leaderboard (`refreshLeaderboard`).
 14. batch: `session` steps the battle emit latch, then the ranked emit latch.
-15. batch: `screens` paints the evolution notice banner.
+15. batch: `screens` paints the evolution notice banner (`paintEvolutionNotice`).
 16. batch: `frames` syncs the stack and lets every open frame's adapter observe the batch. It
     is the last batch listener.
 17. The DEV hook assignments, the build stamp, then `void main()`.

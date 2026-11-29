@@ -1200,11 +1200,13 @@ and the reduced-motion bit); the shop, the heal location, the Social tab, the Mo
 trade session the last open of each bound; and the one motion preference, built at import through
 `render/motionPreference.ts`, the client's one `matchMedia` read. Only that module assigns the
 bound values, and `screenCtx` reads each of them, the identity and the binding table at the
-moment of the read. `main.ts` binds at each open (`bindShop`, `bindHealLocation`,
-`bindSocialTab`, `bindMonstersTab`, `bindTradeSession`), clears the first four on a reconnect
-(`unbindForReconnect`), and unbinds the trade session (`unbindTradeSession`) when that session
-closes, on a join and on a reconnect. `shell/movement.ts` reads the motion preference in the
-frame loop's world step, and `shell/battleFrame.ts` hands the tactical shell a getter of it.
+moment of the read. Each open binds what it shows: `shell/screens.ts`'s greet-then-shop open, Social
+open and trade session editor (`bindShop`, `bindSocialTab`, `bindTradeSession`), and `main.ts`'s
+heal open and Monsters open (`bindHealLocation`, `bindMonstersTab`). `main.ts` clears all but the
+trade session on a reconnect (`unbindForReconnect`), and `shell/screens.ts` unbinds the trade
+session (`unbindTradeSession`) when that session closes, on a join and on a reconnect.
+`shell/movement.ts` reads the motion preference in the frame loop's world step, and
+`shell/battleFrame.ts` hands the tactical shell a getter of it.
 `shell/notices.ts` owns the trade and challenge requests waiting on this client: the request keys
 the player dismissed, those already announced and those answered, and the trade sessions whose
 editor this client opened. It builds the notice input from the dismissed and answered keys, the
@@ -1212,14 +1214,16 @@ opened sessions, the store, the identity and the error and evolution views (`not
 gives the requests still waiting on an answer (`livePending`) and the line a request reads in the
 banner, the sheet and the announcement (`requestLine`). Only that module changes the four sets, and
 it exports the announced and answered keys as read-only views.
-`main.ts` calls its owner functions:
+`main.ts` and `shell/screens.ts` call its owner functions:
 - `dispatch` marks a request answered when it runs the answer (`markAnswered`), and a rejected
   answer releases it (`releaseAnswered`);
 - the world port's B dismisses a request (`dismissRequest`);
 - the listener that announces a new request marks it announced (`markAnnounced`);
-- `openTradeEditor` marks the session opened (`markSessionOpened`);
-- the trade-session listener forgets a closed session's facts (`forgetClosedSession`);
-- `resetTradeSessionState` forgets the opened sessions (`forgetOpenedSessions`);
+- `openTradeEditor` (`shell/screens.ts`) marks the session opened (`markSessionOpened`);
+- the trade-session listener (`followTradeSessions`, `shell/screens.ts`) forgets a closed session's
+  facts (`forgetClosedSession`);
+- `resetTradeSessionState` (`shell/screens.ts`) forgets the opened sessions
+  (`forgetOpenedSessions`);
 - a join and a reconnect forget the request keys (`forgetRequests`).
 
 The module registers nothing.
@@ -1311,6 +1315,35 @@ owner functions:
   entry into deletion grace announced once.
 
 Its module scope builds the sign-in offer and the Profile frame's open registration; it registers
+nothing and writes nothing to the document.
+
+`shell/screens.ts` owns the other player screens: how each opens and how each follows the store.
+Its opens are the quest log (`openQuestLog`), the Social frame with its three panels and their
+shared chrome (`openSocial`), the trade session editor and its Close (`openTradeEditor`,
+`closeTradeEditor`), How to Play (`openHelp`), Controls (`openControls`) and the greet-then-shop
+open, which the deferred shop-open step makes on the first batch with no conversation
+(`stepShopOpen`, with the dismiss it sends). It also holds the Monsters and Bag refreshes
+(`refreshBox`, `refreshRaising`), the Controls outcome toast (`toastControls`) and the
+trade-session and quest-acknowledgement state those screens keep: the shop-open step's state, the
+face-to-face Trade whose session row is awaited (`pendingTradeOpen`, dropped after
+`TRADE_OPEN_WAIT_MS`), the session ids a closed session is found against, and the quest
+acknowledgement's baseline. Only that module assigns that state. `main.ts` reads the shop-open state
+and the awaited Trade through their imports, calls the opens from the menu, the commands, the world
+port and the view handlers, and resets the trade-session state on a join and on a reconnect
+(`resetTradeSessionState`). It registers the module's listeners in its batch order:
+- after the battle frame's clock feed: `paintDialogue` (the dialogue, then the deferred shop-open
+  step), `refreshQuestLog`, `acknowledgeQuest` (the quest-completion line), `refreshHeal`,
+  `refreshShop`, `followTradeSessions` (an awaited editor opens when its row arrives, and a closed
+  session closes its editor and is announced once) and `refreshChallenges`;
+- after the request notices: `refreshLeaderboard`;
+- after the two session-event latches: `paintEvolutionNotice`.
+
+It writes the rest through the module's owner functions:
+- `dispatch` notes the awaited Trade when it sends the open (`notePendingTradeOpen`) and drops it
+  when that open is refused (`dropPendingTradeOpen`);
+- `onReconnect` drops the quest acknowledgement's baseline (`resetQuestAck`).
+
+Its module scope creates the Social frame's chrome element, which it does not attach; it registers
 nothing and writes nothing to the document.
 
 A lower shell module reaches upward through a port `main.ts` installs, or through the parameter

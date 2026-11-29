@@ -128,7 +128,6 @@ import {
   clearOutcomeEdge,
   closeLeftFocusAdrift,
   contextStack,
-  type FrameOpen,
   focusAdrift,
   focusInsideHiddenSubtree,
   frameOpenOf,
@@ -140,17 +139,13 @@ import {
   openSeated,
   outcomeShownAtMs,
   overlayVerdict,
-  panelShown,
   pumpCareReadiness,
   reconcileStack,
   screenHost,
-  shownOverlays,
-  socialPanelView,
   sweepForReconnect,
   syncStack,
   takeResultsAutoContinue,
   topOverlay,
-  topSocialFrame,
   upperIds,
   worldBaseLive,
   worldIsBare,
@@ -202,13 +197,10 @@ import {
   announcedRequests,
   answeredRequests,
   dismissRequest,
-  forgetClosedSession,
-  forgetOpenedSessions,
   forgetRequests,
   livePending,
   markAnnounced,
   markAnswered,
-  markSessionOpened,
   noticeInput,
   releaseAnswered,
   requestLine,
@@ -216,16 +208,37 @@ import {
 import {
   bindHealLocation,
   bindMonstersTab,
-  bindShop,
-  bindSocialTab,
-  bindTradeSession,
-  boundHealLocationId,
-  boundShopId,
-  boundTradeSessionId,
   screenCtx,
   unbindForReconnect,
-  unbindTradeSession,
 } from './shell/screenContext';
+import {
+  acknowledgeQuest,
+  closeTradeEditor,
+  dropPendingTradeOpen,
+  followTradeSessions,
+  notePendingTradeOpen,
+  openControls,
+  openHelp,
+  openQuestLog,
+  openSocial,
+  openTradeEditor,
+  paintDialogue,
+  paintEvolutionNotice,
+  pendingTradeOpen,
+  refreshBox,
+  refreshChallenges,
+  refreshHeal,
+  refreshLeaderboard,
+  refreshQuestLog,
+  refreshRaising,
+  refreshShop,
+  resetQuestAck,
+  resetTradeSessionState,
+  shopOpen,
+  stepShopOpen,
+  toastControls,
+  tradeOpenExpired,
+} from './shell/screens';
 import {
   adoptConnection,
   adoptIdentity,
@@ -233,7 +246,6 @@ import {
   buildWorldGateView,
   clearHydration,
   conn,
-  hydratedSinceReconnect,
   identity,
   liveReducers,
   markReady,
@@ -249,9 +261,7 @@ import {
 } from './shell/session';
 import {
   boxView,
-  controlsSavedLine,
   controlsView,
-  dialogueView,
   errorOverlayView,
   evolutionNoticeBanner,
   evolutionView,
@@ -263,7 +273,6 @@ import {
   mountViews,
   profileView,
   pvpView,
-  questLogView,
   raisingView,
   sessionView,
   shopView,
@@ -275,12 +284,7 @@ import { queueTooLate } from './tactics/strings';
 import { activeUnitOf } from './tactics/wasm';
 import { CLOSE_KEY, challengeLayout, sheetLayout, sizeOfRow } from './ui/actionSheetModel';
 import { battleButton, battleRefused, isBareBattle, outcomeOnTop } from './ui/battlePolicy';
-import {
-  buildBoxViewModel,
-  buildMonsterStats,
-  buildPartyViewModel,
-  resolvePartySlot,
-} from './ui/boxModel';
+import { resolvePartySlot } from './ui/boxModel';
 import type { OutcomeLine } from './ui/boxView';
 // F9 bug-bundle observability — session event ring + error ring +
 // pure bundle assembler + error overlay.
@@ -303,14 +307,10 @@ import {
 import type { ClaimViewHandlers } from './ui/claimView';
 import { closeContextSheet, createContextSheet, renderContextSheet } from './ui/contextSheet';
 import {
-  blocksPlayerOpen,
   contextStep,
   popToBase,
   popTop,
-  SOCIAL_FRAME,
-  SOCIAL_PANELS,
   type Stack,
-  socialPanel,
   stackDiff,
   type UpperFrame,
 } from './ui/contextStack';
@@ -322,23 +322,14 @@ import {
   type SlotTarget,
 } from './ui/controlsModel';
 import type { ControlsViewHandlers } from './ui/controlsView';
-import { DIALOGUE_TREES } from './ui/dialogueContent';
-import { buildDialogueViewModel } from './ui/dialogueModel';
 import { applyTextStep, loadTextStep, saveTextStep } from './ui/displayPrefs';
 import { ErrorOverlayView } from './ui/errorOverlayView';
 import { normalizeError } from './ui/errorRing';
 import { makeConnect, makeDisconnect } from './ui/eventRing';
-import {
-  EvolutionNoticeBanner,
-  evolutionNoticeKey,
-  evolutionNoticeLabel,
-  isBenignAckRejection,
-  resolveEvolutionNoticeNames,
-} from './ui/evolutionNotice';
+import { EvolutionNoticeBanner, isBenignAckRejection } from './ui/evolutionNotice';
 import type { SinkKind } from './ui/feedbackPolicy';
 import { feedbackAnnouncement } from './ui/frame';
-import { buildHealViewModel, buildHealViewModelForLocation } from './ui/healModel';
-import { buildHelpViewModel } from './ui/helpModel';
+import { buildHealViewModelForLocation } from './ui/healModel';
 import { HintBarView } from './ui/hintBar';
 import { type HintChip, hintBar } from './ui/hintBarModel';
 import { hostNoticeDue, markHostNoticeSeen } from './ui/hostNoticeModel';
@@ -354,7 +345,6 @@ import {
   pendingChallengeIdentities,
   resolveCandidates,
 } from './ui/interactModel';
-import { buildLeaderboardViewModel } from './ui/leaderboardModel';
 import { type MenuTarget, withRequestBadge } from './ui/menuModel';
 import type { MenuPointerInput } from './ui/menuView';
 import { EMPTY_NAV_MEMORY } from './ui/nav';
@@ -366,11 +356,8 @@ import {
   type RequestNotice,
   requestSheetLayout,
 } from './ui/noticeModel';
-import { canOpen, type OverlayId } from './ui/overlayRegistry';
 import type { PrivacyViewHandlers } from './ui/privacyView';
-import { buildPvpChallengeViewModel, challengeSizes, consciousPartyIds } from './ui/pvpModel';
-import { buildQuestLogViewModel } from './ui/questLogModel';
-import { buildRaisingViewModel } from './ui/raisingModel';
+import { challengeSizes, consciousPartyIds } from './ui/pvpModel';
 import { battleHoldButtons } from './ui/screens/battleScreen';
 import type { WorldPort } from './ui/screens/index';
 import {
@@ -383,37 +370,17 @@ import {
 } from './ui/screens/mainMenuScreen';
 import { type CaptureResult, captureStep, padCaptureStep } from './ui/screens/optionsScreen';
 import type { ProfileSection } from './ui/screens/profileScreen';
-import type { Command, SocialFrameView, SocialPanelId, SocialTab } from './ui/screens/types';
+import type { Command, SocialTab } from './ui/screens/types';
 import { sessionPadOp } from './ui/sessionModel';
 import type { SessionViewHandlers } from './ui/sessionView';
-import {
-  buildShopViewModel,
-  buildShopViewModelForShop,
-  buyFeedback,
-  sellFeedback,
-  validShopQty,
-} from './ui/shopModel';
-import {
-  type DismissPath,
-  SHOP_OPEN_INITIAL,
-  type ShopOpenEvent,
-  shopOpenStep,
-} from './ui/shopOpenModel';
+import { buyFeedback, sellFeedback, validShopQty } from './ui/shopModel';
 import {
   type ConversationEndReason,
   conversationEndReason,
-  type QuestAckSnapshot,
-  questAckSnapshot,
-  questCompletionAck,
   reduceErrorMessage,
 } from './ui/statusModel';
 import { createToast } from './ui/toast';
-import {
-  closedSessionIds,
-  openedSessionWith,
-  ownSessions,
-  sessionWith,
-} from './ui/tradeSessionModel';
+import { ownSessions, sessionWith } from './ui/tradeSessionModel';
 
 // negotiate the boot locale once, before any consumer.
 const LOCALE = negotiateLocale(
@@ -493,26 +460,6 @@ installPadFaultSink((err) => {
 /** The evolution notice banner's OK button, which B at the world presses for the player with no
  *  pointer. */
 let evolutionNoticeOk: HTMLButtonElement | null = null;
-// The dialogue-dismiss / deferred shop-open state (ui/shopOpenModel.ts): whether a
-// dismiss_dialogue is in flight, and the shop the greet-then-shop button will open on the
-// first no-conversation batch — never inline. Stepped only through `stepShopOpen`.
-let shopOpen = SHOP_OPEN_INITIAL;
-/** A face-to-face Trade whose `open_trade_session` was sent and whose row has not arrived yet: the
- *  editor opens when it does. Dropped on a rejection, on a reconnect and after `TRADE_OPEN_WAIT_MS`. */
-let pendingTradeOpen: { readonly partner: string; readonly atMs: number } | null = null;
-const TRADE_OPEN_WAIT_MS = 10_000;
-/** The player's session ids at the last batch of a live link, the baseline a closed session is
- *  found against; null until this connection's first batch. */
-let knownSessionIds: ReadonlySet<bigint> | null = null;
-
-/** Forget every trade-session fact of the previous connection or identity. */
-function resetTradeSessionState(): void {
-  unbindTradeSession();
-  forgetOpenedSessions();
-  pendingTradeOpen = null;
-  knownSessionIds = null;
-}
-
 // The resets of the views whose hide() is also their only reset of what a dropped link leaves
 // behind (a lock an in-flight reducer promise never releases, a stale draft, challenge or board):
 // `onReconnect` runs each one UNCONDITIONALLY, shown or not, on the stack or not (so-1). It overlaps
@@ -610,159 +557,9 @@ store.onBatchApplied(recomputeExportAssembly);
 store.onBatchApplied(repaintOwnName);
 
 // --- the main menu ------------------------------------------------
-//
-// ONE OPEN PATH PER OVERLAY: each openX() below is the single build-VM-and-show body for
-// its overlay, called by the menu (an accelerator opens through the menu), and each shows through
-// `openFrame`, which pushes the frame first (so-2). Trade, pvp and leaderboard share
-// `openSocial` (and the world request sheet's View row, ctl-13), whose build-and-show bodies are
-// `showSocialPanel`'s. The view contract is non-uniform (dialogue/questLog/heal expose render()
-// with no show(); pvp takes refresh(vm, forceVisible)), so these are per-id thunks, never a
-// generic view.show().
-
 /** The main menu's screen state. Its nav memory outlives every close, so a reopened menu lands
  *  on the last entry used this session (CTL5.3). */
 let menuState = openMainMenu(EMPTY_NAV_MEMORY);
-
-function openQuestLog(): void {
-  openFrame(
-    'questLogView',
-    frameOpenOf(() => questLogView),
-    () => questLogView?.render(buildQuestLogViewModel(store.ownQuests(identity))),
-  );
-}
-
-// The Social frame (CTL8S.3): ONE frame over the trade, pvp and leaderboard overlays, which are
-// its panels, one shown at a time. `openSocial` is its single open path; the frame's adapter
-// switches the shown panel through the view it is lent (`socialFrameView.show`).
-
-/** The Social frame's shared chrome: empty until ctl-8d paints its tab strip. */
-const socialChrome = document.createElement('div');
-
-/** Show one Social panel alone, with the chrome in it; nothing for a panel already shown (its
- *  batch listener, or for the Trades root the Social screen's `observe`, keeps it live). The panel
- *  is rendered and shown BEFORE the others hide, so the a11y layer closes the old one as a covered
- *  dialog and focus never bounces through the frame beneath. A render that throws before its panel
- *  shows leaves the old panel up; one that throws after (pvp shows first) still leaves that panel
- *  alone on screen. */
-function showSocialPanel(panel: SocialPanelId): void {
-  if (panelShown(panel)) return;
-  try {
-    switch (panel) {
-      case 'tradeView':
-        tradeView?.show();
-        break;
-      case 'pvpView':
-        // forceVisible=true: the player asked for it — stay up even with no live challenge.
-        pvpView?.refresh(
-          buildPvpChallengeViewModel(store.allChallenges(), identity, store.allPlayers()),
-          true,
-        );
-        break;
-      case 'leaderboardView':
-        leaderboardView?.render(
-          buildLeaderboardViewModel(store.allProfiles(), identity, store.profilesVersion()),
-        );
-        leaderboardView?.show();
-        break;
-      default:
-        panel satisfies never;
-    }
-  } finally {
-    if (panelShown(panel)) {
-      socialPanelView(panel)?.hostChrome(socialChrome);
-      for (const other of SOCIAL_PANELS) if (other !== panel) hidePanel(other);
-    }
-  }
-}
-
-/** Hide a shown Social panel through its own hide path. */
-function hidePanel(panel: SocialPanelId): void {
-  if (panelShown(panel)) socialPanelView(panel)?.hide();
-}
-
-/** The Social frame's open registration: shown while any panel shows, closed by hiding the shown
- *  panels, lent the composite view. */
-const socialOpen: FrameOpen = {
-  probe: () => SOCIAL_PANELS.some(panelShown),
-  hide: () => {
-    for (const panel of SOCIAL_PANELS) hidePanel(panel);
-  },
-  view: () => socialFrameView,
-};
-
-/** What the Social frame's adapter paints: its three panel views and the panel switch. */
-const socialFrameView: SocialFrameView = {
-  get trades() {
-    return tradeView;
-  },
-  get challenges() {
-    return pvpView;
-  },
-  get rankings() {
-    return leaderboardView;
-  },
-  chrome: socialChrome,
-  show(panel) {
-    // Only the top frame switches its panel: under a covering frame the switch would open a
-    // dialog beneath it. The stack is fresh here: every paint follows a sync.
-    if (topSocialFrame() !== undefined) showSocialPanel(panel);
-  },
-};
-
-/** The ONE open path of the Social frame: bind the requested tab, push the frame, show its panel
- *  and seat its adapter, so a screen that picks its own tab paints it at the open. */
-function openSocial(tab: SocialTab | null): void {
-  bindSocialTab(tab);
-  openSeated(SOCIAL_FRAME, socialOpen, () => showSocialPanel(socialPanel(tab)));
-}
-
-/** Open the trade session editor on `sessionId`: bind the session, push the frame and seat its
- *  adapter, so the editor paints at the open. Nothing opens for a session the player is not in.
- *  The editor opens above the main menu and above the Social frame (a Trades row opens it; B goes
- *  back to the row), so neither blocks it; every other overlay does. */
-function openTradeEditor(sessionId: bigint): void {
-  const sessions = ownSessions(store.allTradeSessions(), identity);
-  if (!sessions.some((session) => session.sessionId === sessionId)) return;
-  const beneath: readonly OverlayId[] = ['menuView', ...SOCIAL_PANELS];
-  const blocking = shownOverlays().filter((id) => !beneath.includes(id));
-  if (canOpen('tradeSessionView', blocking).kind !== 'allow') return;
-  held.clear(); // the opening keypress must not leave a held movement key latched
-  bindTradeSession(sessionId);
-  openSeated(
-    'tradeSessionView',
-    frameOpenOf(() => tradeSessionView),
-    () => tradeSessionView?.show(),
-  );
-  // Opened: on this client the session stops being a waiting request.
-  if (tradeSessionView?.visible === true) markSessionOpened(sessionId);
-}
-
-/** The editor's Close button: its frame closes through the stack; the session stays open. */
-function closeTradeEditor(): void {
-  syncStack();
-  const top = contextStack[contextStack.length - 1];
-  if (top.kind === 'screen' && top.id === 'tradeSessionView') {
-    void commandPort.dispatch({ kind: 'pop' });
-  } else if (tradeSessionView?.visible === true) {
-    // Under another frame: the view hides and the sync takes its frame off the stack.
-    tradeSessionView.hide();
-    syncStack();
-  }
-}
-
-/** How to Play (uif-14): catalog copy bound in the active locale at each open; seated at the open,
- *  so its tab bar paints then. Its push closes a world sheet, so the sheet is closed first. */
-function openHelp(): void {
-  screenHost.closeSheet();
-  openSeated(
-    'helpView',
-    frameOpenOf(() => helpView),
-    () => {
-      helpView?.render(buildHelpViewModel());
-      helpView?.show();
-    },
-  );
-}
 
 /** What the character faces at the live world base with no world sheet open, else null. */
 function facedChip(live: boolean): InteractChip | null {
@@ -799,15 +596,6 @@ function hintChips(
     // bt-12: the shown tactical view's verbs — the shell's, else the deploy panel's (both screens).
     battleHint(),
     { quickMove: screenHost.monstersQuickMove },
-  );
-}
-
-/** Controls: seated at the open, so its rows paint then and not at the first button. */
-function openControls(): void {
-  openSeated(
-    'controlsView',
-    frameOpenOf(() => controlsView),
-    () => controlsView?.show(),
   );
 }
 
@@ -857,9 +645,6 @@ function runInteract(action: InteractAction): void {
       break;
   }
 }
-
-const tradeOpenExpired = (pending: { readonly atMs: number }): boolean =>
-  performance.now() - pending.atMs > TRADE_OPEN_WAIT_MS;
 
 const worldPort: WorldPort = {
   candidates: worldCandidates,
@@ -1383,11 +1168,11 @@ function dispatch(command: Command, line?: OutcomeLine): Promise<void> {
         () => {
           const sent = conn?.live()?.reducers.openTradeSession({ partner: new Identity(partner) });
           // Only a call that was really made waits for a row.
-          if (sent !== undefined) pendingTradeOpen = { partner, atMs: performance.now() };
+          if (sent !== undefined) notePendingTradeOpen(partner);
           return sent;
         },
         () => {
-          if (pendingTradeOpen?.partner === partner) pendingTradeOpen = null;
+          dropPendingTradeOpen(partner);
           // The two players pressed Trade at once and the other's session won: that is the trade
           // this player asked for, so its editor opens.
           const theirs = sessionWith(store.allTradeSessions(), identity, partner);
@@ -1898,12 +1683,6 @@ const cancelControlsCapture = (): void => {
   endControlsCapture();
 };
 
-// A Controls outcome on its policy channel (the toast); an unsaved change says so, through the
-// view module's `savedLine` (taken with the lazily loaded view at boot).
-const toastControls = (kind: SinkKind, text: string, saved = true): void => {
-  route(kind, controlsSavedLine?.(text, saved) ?? text);
-};
-
 // The pointer source (ctl-15): built at boot on #game-screen, it only presses virtual buttons.
 let pointerSource: PointerSource | null = null;
 // The world prompt's paint (uif-12), set at boot: a pointer press repaints the world sheet at once,
@@ -2267,32 +2046,8 @@ const pollPad = (): void => {
   }
 };
 
-// --- box/party view: refresh on batch when visible ---------------
-function refreshBox(): void {
-  if (!boxView?.visible || identity === '') return;
-  const monsters = store.ownMonsters(identity);
-  const speciesMap = store.speciesMap();
-  // The same authored-edge set feeds both lists, so a boxed monster and a party
-  // monster badge identically (the badge is computed in boxModel's shared toCard).
-  const paths = [...store.evolutionPaths()];
-  boxView.refresh(
-    buildPartyViewModel(monsters, speciesMap, PARTY_SIZE, paths),
-    buildBoxViewModel(monsters, speciesMap, PARTY_SLOT_NONE, paths),
-    buildMonsterStats(monsters),
-  );
-}
+// --- the Monsters and Bag refreshes (shell/screens.ts): on batch, each while its view shows ---
 store.onBatchApplied(() => refreshBox());
-
-// --- raising/inventory view: refresh on batch when visible -------
-// MUST be total (never throw): defense-in-depth — store.flushBatch has per-listener
-// try/catch since M10.5d, but a throwing function here signals a logic bug.
-function refreshRaising(): void {
-  if (!raisingView?.visible || identity === '') return;
-  const monsters = store.ownMonsters(identity);
-  const inventory = store.ownInventory(identity);
-  const itemDefs = store.itemDefs();
-  raisingView.refresh(buildRaisingViewModel(monsters, inventory, itemDefs));
-}
 store.onBatchApplied(() => refreshRaising());
 
 // --- battle view: refresh on batch, auto-show/hide --------
@@ -2301,236 +2056,16 @@ store.onBatchApplied(() => refreshBattle());
 // sets the shown battle, so a battle's first batch is already remembered.
 store.onBatchApplied(feedServerClock);
 
-// --- dialogue dismiss + deferred shop open (ui/shopOpenModel.ts) ----------------------
-function stepShopOpen(event: ShopOpenEvent): void {
-  const next = shopOpenStep(shopOpen, event);
-  shopOpen = next.state;
-  switch (next.effect?.kind) {
-    case undefined:
-      break;
-    case 'sendDismiss':
-      sendDismiss(next.effect.path);
-      break;
-    case 'openShop':
-      openPendingShop(next.effect.shopId);
-      break;
-    default:
-      next.effect satisfies never;
-  }
-}
-
-/** Send dismiss_dialogue. `delivered` turns true only once a reducer promise exists, so a
- *  frozen link or a missing live handle reports `dismissNotSent` and leaves no in-flight flag
- *  behind (B8). The rejection rethrows, keeping sendGuarded the single status reporter. */
-function sendDismiss(path: DismissPath): void {
-  let delivered = false;
-  void sendGuarded('dismiss', () => {
-    const p = conn?.live()?.reducers.dismissDialogue({});
-    if (p === undefined) return undefined;
-    delivered = true;
-    return p.catch((err: unknown) => {
-      stepShopOpen({ kind: 'dismissRejected', path });
-      throw err;
-    });
-  });
-  if (!delivered) stepShopOpen({ kind: 'dismissNotSent', path });
-}
-
-/** The greet-then-shop open, on the first no-conversation batch. Dropped, never retained, when
- *  a battle, its outcome or another frame holds the screen (a battle that began during the
- *  dismiss round-trip must not get a shop stacked over it). */
-function openPendingShop(shopId: number): void {
-  // Re-sync first: a battle or outcome this batch's earlier listeners showed must block.
-  syncStack();
-  if (blocksPlayerOpen(contextStack)) return;
-  bindShop(shopId);
-  openFrame(
-    'shopView',
-    frameOpenOf(() => shopView),
-    () => {
-      shopView?.render(
-        buildShopViewModelForShop(
-          shopId,
-          store.allShops(),
-          store.allShopItems(),
-          store.itemDefs(),
-          store.ownInventory(identity),
-          store.ownWallet(identity),
-        ),
-      );
-      shopView?.show();
-    },
-  );
-}
-
-// --- M12d: dialogue / quest log / heal views --------------------------
-// All 3 MUST be total (never throw): defense-in-depth (store.flushBatch has per-listener try/catch since M10.5d).
-store.onBatchApplied(() => {
-  try {
-    const conv = store.ownConversation(identity);
-    // A server-pushed conversation has already closed every player screen (reconcileStack).
-    // e-4 guard (M13.5e): build npcsMap only when a conversation is open.
-    // allNpcs() is O(n) — doing it on every batch is wasteful during normal play.
-    // Reconnect-ordering assumption: NPC content rows arrive in the same batch as (or
-    // before) the conversation row, so an active conv always finds its NPC in the map.
-    // If ordering regresses, buildDialogueViewModel returns null → view hides safely.
-    const allNpcs = conv !== undefined ? store.allNpcs() : [];
-    const npcsMap = new Map(allNpcs.map((n) => [n.entityId, n]));
-    const dialogueVm = buildDialogueViewModel(conv, npcsMap, DIALOGUE_TREES);
-    dialogueView?.render(dialogueVm);
-    // A no-conversation batch ends the in-flight dismiss and consumes the pending shop open.
-    // Not the reconnect self-heal: on_disconnect keeps the player_conversation row while
-    // another connection of the identity is live, so onReconnect resets the step itself.
-    stepShopOpen({ kind: 'batch', conversationPresent: conv !== undefined });
-  } catch (err) {
-    console.error('[M12d] dialogue batch listener error', err);
-  }
-});
-
-store.onBatchApplied(() => {
-  // The quest log opens only when the player opens it; only refresh when already open.
-  if (!questLogView?.visible) return;
-  try {
-    const quests = store.ownQuests(identity);
-    questLogView.render(buildQuestLogViewModel(quests));
-  } catch (err) {
-    console.error('[M12d] questLog batch listener error', err);
-  }
-});
-
-// qf-6 (QF6.4): the quest-completion acknowledgement — two consecutive batch snapshots compared
-// by statusModel questCompletionAck (what counts as a completion, and why, is documented there).
-// The baseline is taken only once hydrated and is dropped on reconnect.
-let questAckBaseline: QuestAckSnapshot | undefined;
-store.onBatchApplied(() => {
-  try {
-    const now = questAckSnapshot({
-      ready: hydratedSinceReconnect && identity !== '',
-      identity,
-      quests: store.ownQuests(identity),
-      wallet: store.ownWallet(identity),
-      conversationOpen: store.ownConversation(identity) !== undefined,
-    });
-    const ack = questCompletionAck(questAckBaseline, now);
-    questAckBaseline = now;
-    if (ack === undefined) return;
-    route(
-      'quest-complete',
-      ack.reward === null
-        ? tf('quest.complete.done', { name: ack.name })
-        : tf('quest.complete.reward', { name: ack.name, amount: ack.reward }),
-    );
-  } catch (err) {
-    console.error('[qf-6] quest acknowledgement listener error', err);
-  }
-});
-
-store.onBatchApplied(() => {
-  // Heal overlay is user-opened (A at a healer); only refresh when
-  // already open. While bound, refresh
-  // through the SAME bound-location selector the open used — never let a
-  // batch silently widen a bound view to the all-locations default.
-  if (!healView?.visible) return;
-  try {
-    const itemDefs = store.itemDefs();
-    healView.render(
-      boundHealLocationId !== null
-        ? buildHealViewModelForLocation(boundHealLocationId, store.healLocations(), itemDefs)
-        : buildHealViewModel(store.healLocations(), itemDefs),
-    );
-  } catch (err) {
-    console.error('[M12d] heal batch listener error', err);
-  }
-});
-
-// --- M13d: shop view batch listener -----------------------------------
-// MUST be total (never throw): defense-in-depth (store.flushBatch has per-listener try/catch since M10.5d).
-store.onBatchApplied(() => {
-  if (!shopView?.visible || identity === '') return;
-  try {
-    // While bound to a shopkeeper's shop, refresh through
-    // the bound-shop selector — a batch must never silently swap the visible
-    // catalogue to the first-shop default. Unbound (defensive: the overlay now
-    // only opens bound) keeps the first-shop default path unchanged.
-    shopView.render(
-      boundShopId !== null
-        ? buildShopViewModelForShop(
-            boundShopId,
-            store.allShops(),
-            store.allShopItems(),
-            store.itemDefs(),
-            store.ownInventory(identity),
-            store.ownWallet(identity),
-          )
-        : buildShopViewModel(
-            store.allShops(),
-            store.allShopItems(),
-            store.itemDefs(),
-            store.ownInventory(identity),
-            store.ownWallet(identity),
-          ),
-    );
-  } catch (err) {
-    console.error('[M13d] shop batch listener error', err);
-  }
-});
-
-// --- trade sessions ---------------------------------------------
-// A face-to-face Trade's editor opens when its row arrives; a session that left `my_trade_session`
-// (executed, cancelled by either side, auto-cancelled, reaped) closes its editor and is announced
-// once. Nothing here opens a frame for an INCOMING session. MUST be total (never throw).
-store.onBatchApplied(() => {
-  if (identity === '') return;
-  try {
-    // A dropped link empties the store before the reconnect resets this state: nothing is read as
-    // closed across it, and the next baseline is the first batch of the new connection.
-    if (conn === undefined || conn.linkFrozen()) {
-      knownSessionIds = null;
-      return;
-    }
-    const sessions = ownSessions(store.allTradeSessions(), identity);
-    if (pendingTradeOpen !== null) {
-      const opened = openedSessionWith(sessions, identity, pendingTradeOpen.partner);
-      if (opened !== undefined || tradeOpenExpired(pendingTradeOpen)) {
-        pendingTradeOpen = null;
-        if (opened !== undefined && worldIsBare()) openTradeEditor(opened.sessionId);
-      }
-    }
-    const closed =
-      knownSessionIds === null ? [] : closedSessionIds(knownSessionIds, sessions, identity);
-    knownSessionIds = new Set(sessions.map((session) => session.sessionId));
-    if (closed.length === 0) return;
-    for (const id of closed) forgetClosedSession(id);
-    if (boundTradeSessionId !== null && closed.includes(boundTradeSessionId)) {
-      unbindTradeSession();
-      // The frame goes through the stack: the view hides and the sync pops it.
-      if (tradeSessionView?.visible === true) {
-        tradeSessionView.hide();
-        syncStack();
-      }
-    }
-    route('trade-cancelled', i18nT('tradeSession.notice.closed'));
-  } catch (err) {
-    console.error('[trade-session] batch listener error', err);
-  }
-});
-
-// --- PvP challenge panel batch listener -----------------------
-// Refreshes the Challenges panel while it shows (status/list changes). An incoming challenge opens
-// nothing (ctl-13): it is a notice — the banner, the badges and Y. MUST be total (never throw).
-store.onBatchApplied(() => {
-  if (identity === '') return;
-  try {
-    const vm = buildPvpChallengeViewModel(store.allChallenges(), identity, store.allPlayers());
-    if (pvpView?.visible) {
-      // A shown panel only re-renders. What closes it is the stack's (a battle, a conversation),
-      // never "another overlay is showing": the menu it was opened from is one.
-      pvpView.refresh(vm, true);
-    }
-  } catch (err) {
-    console.error('[pvpView] batch listener error', err);
-  }
-});
+// --- the screens that follow the store (shell/screens.ts), in this order: the dialogue paint
+// and the deferred shop open's step, the quest log, the quest-completion acknowledgement, the
+// heal frame, the shop, the trade sessions and the challenge panel -------------------------
+store.onBatchApplied(paintDialogue);
+store.onBatchApplied(refreshQuestLog);
+store.onBatchApplied(acknowledgeQuest);
+store.onBatchApplied(refreshHeal);
+store.onBatchApplied(refreshShop);
+store.onBatchApplied(followTradeSessions);
+store.onBatchApplied(refreshChallenges);
 
 // --- incoming requests (ctl-13) --------------------------------------
 // A request that newly waits is announced once, with its banner line, and the open menu's Social
@@ -2563,21 +2098,8 @@ store.onBatchApplied(() => {
   }
 });
 
-// --- leaderboard batch listener -----------------------------------
-// Refresh-only-when-visible: ratings/W/L stay live while the
-// board is open as profile rows update; a batch that writes no profile hands the view the
-// object it already shows, so nothing is rebuilt. MUST be total (never throw): defense-in-depth
-// (store.flushBatch has per-listener try/catch since M10.5d).
-store.onBatchApplied(() => {
-  if (!leaderboardView?.visible || identity === '') return;
-  try {
-    leaderboardView.render(
-      buildLeaderboardViewModel(store.allProfiles(), identity, store.profilesVersion()),
-    );
-  } catch (err) {
-    console.error('[leaderboard] batch listener error', err);
-  }
-});
+// --- the leaderboard (shell/screens.ts): refreshed while it shows -------------------------
+store.onBatchApplied(refreshLeaderboard);
 
 // --- the session-event emit latches (shell/session.ts; rules: ui/battleEmitModel.ts) ------
 // Two dedicated batch listeners, the battleStart / battleEnd latch and then the rankedMatch
@@ -2586,31 +2108,8 @@ store.onBatchApplied(() => {
 store.onBatchApplied(stepBattleEmit);
 store.onBatchApplied(stepRankedEmit);
 
-// --- post-evolve reveal banner --------------
-// The HEAD entry only: Vec order IS display order and the ack drains a PREFIX, so the head is
-// the one reveal a `count: 1` ack may acknowledge. The `null` arm hides the banner once the
-// queue drains — without it the last sentence would stay on screen and every further OK reject.
-// The render argument now carries the entry's `key` alongside its `label`, so the
-// banner's announce sink can edge-trigger on identity rather than on copy that a late species
-// name would still be changing under it.
-store.onBatchApplied(() => {
-  const head = store.ownEvolutionNotices(identity)[0];
-  evolutionNoticeBanner?.render(
-    head === undefined
-      ? null
-      : {
-          key: evolutionNoticeKey(head),
-          label: evolutionNoticeLabel(
-            head,
-            resolveEvolutionNoticeNames(
-              head,
-              store.ownMonsters(identity),
-              (id) => store.species(id)?.name,
-            ),
-          ),
-        },
-  );
-});
+// --- the post-evolve reveal banner (shell/screens.ts) ---------------------------------------
+store.onBatchApplied(paintEvolutionNotice);
 
 // The LAST batch listener: mirror every server overlay this batch's listeners showed or hid (a
 // server-opened dialogue, a battle auto-show) so its push clears held before the next frame.
@@ -3537,7 +3036,7 @@ async function main(): Promise<void> {
       // A notice queued on the dropped link and the quest-acknowledgement baseline are stale;
       // the next baseline is the first hydrated batch of this connection.
       resetStatusNotice();
-      questAckBaseline = undefined;
+      resetQuestAck();
       // Clean re-init: the store already dropped stale rows; rebuild prediction and
       // drop the own slide clock so the post-reconnect re-seed starts fresh.
       // Zone state is corrected by the reconcile listener's state-based check on
