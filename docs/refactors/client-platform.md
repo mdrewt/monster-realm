@@ -245,12 +245,12 @@ lines name 213 symbols, and 208 of them are declared in `main.ts`.
   `shell/battleFrame.ts` holds the battle playback (`resultsAwaitDrain`, `serverClock`,
   `feedTacticsShell`, `holdResultsForPlayback`), `shell/frames.ts` holds `worldIsBare`,
   `shell/movement.ts` holds `owed`, `lastRendered`, `worldRevealed`, `zoneWarpsById` and
-  `zoneWarps`, `shell/account.ts` holds `SIGN_IN_OFFER` and `ownNameModel`, and section 4 gives
-  the rest one: the trade editor (`pendingTradeOpen`, `TRADE_OPEN_WAIT_MS`, `knownSessionIds`,
-  `resetTradeSessionState`, `openTradeEditor`, `closeTradeEditor`, `tradeOpenExpired`); the
-  sign-in gate (`signInGate`, `saidGateLine`, `signInGateView`, `showSignInGate`,
-  `lowerSignInGate`, `applySignInGate`, `holdSignInGate`); the pad poll (`TerminalPhase`,
-  `terminalPhase`, `padPhase`, `pollTerminalPad`, `pollPad`, `pressEdges`,
+  `zoneWarps`, `shell/account.ts` holds `SIGN_IN_OFFER` and `ownNameModel`, `shell/screens.ts`
+  holds the trade editor (`pendingTradeOpen`, `TRADE_OPEN_WAIT_MS`, `knownSessionIds`,
+  `resetTradeSessionState`, `openTradeEditor`, `closeTradeEditor`, `tradeOpenExpired`), and
+  section 4 gives the rest one: the sign-in gate (`signInGate`, `saidGateLine`, `signInGateView`,
+  `showSignInGate`, `lowerSignInGate`, `applySignInGate`, `holdSignInGate`); the pad poll
+  (`TerminalPhase`, `terminalPhase`, `padPhase`, `pollTerminalPad`, `pollPad`, `pressEdges`,
   `settleControlsCapture`); and `evolutionNoticeOk`, `MrSessionOffer`, `mrSessionOffer`.
   `protocolMismatchLine` stays in `main.ts` beside the `connect` callback that calls it.
 - **`main.ts` registers 23 batch listeners.** Three have no place in that list's registration
@@ -278,9 +278,9 @@ only the battle frame needs from the stack: the read of `contextStack` in
 `popOverBattleBeforeSwitch` and `buildResultsPanel`, and a function that clears the outcome edge
 for `holdResultsForPlayback`. Of the command port's eight callers, `buildDeployPanel`,
 `buildResultsPanel`, `tacticsShellDeps` and `popOverBattleBeforeSwitch` call it from
-`shell/battleFrame.ts`, and `runInteract`, `applyMenuStep`, `closeTradeEditor` and
-`showSignInGate` from `main.ts`, so moving those four into their modules changes no call to
-`dispatch` or `applyStack`.
+`shell/battleFrame.ts`, `closeTradeEditor` from `shell/screens.ts`, and `runInteract`,
+`applyMenuStep` and `showSignInGate` from `main.ts`, so moving those three into their modules
+changes no call to `dispatch` or `applyStack`.
 
 ### 2.3 Disposition of extractions 7 to 18
 
@@ -297,7 +297,7 @@ built, the symbols it holds. None is superseded and none is dropped.
 | 9 | `shell/frames.ts` | kept; takes `worldIsBare` | none: built |
 | 10 | `shell/movement.ts` | kept; takes `owed`, `lastRendered`, `worldRevealed`, `zoneWarpsById`, `zoneWarps` | none: built |
 | 11 | `shell/account.ts` | kept; takes `SIGN_IN_OFFER`, `ownNameModel` and the Name repaint; its export download calls `saveFile` | none: built |
-| 12 | `shell/screens.ts` | kept; takes the trade editor symbols | 9 |
+| 12 | `shell/screens.ts` | kept; takes the trade editor symbols | none: built |
 | 13 | `shell/menu.ts` | kept; takes the sign-in gate; a plain move once the command port exists | 10 |
 | 14 | `shell/interact.ts` | kept; `evolutionNoticeOk` goes to `shell/views.ts` as a mount in the same slice | 11 |
 | 15 | `shell/bugReport.ts` | kept | 12 |
@@ -335,7 +335,7 @@ finding below was checked against the code again before it was written down.
 | D7 | store-to-view-model mappers in the wasm port's file | `tactics/wasm.ts` (`shellKind`, `activeUnitOf`, `statusTagOf`, `intentKind`, `overlaySets`, `unitRowOf`) | extraction 22: `tactics/storeMap.ts` |
 | D8 | the Blob, object URL and hidden anchor of a download, twice | `platform/handoff.ts` (`saveFile`, which the export calls), `main.ts` (`downloadBugBundle`) | `saveFile` in `platform/handoff.ts` holds the export's steps; the bug bundle differs in its cleanup on a failure and joins through finding F3 |
 | D9 | `globalThis` handed as the host at ten call sites | `net/connection.ts` (`connect`) | not worth moving: one local alias saves ten identical words and changes no dependency; `connect` takes a host option when a shell supplies a credential |
-| D10 | "if the view is open, refresh it" batch listeners with the same inner `try` | `main.ts` (quest log, heal, shop, leaderboard, challenges) | not worth moving: extraction 9 moves them whole; their guards and log tags differ, and a helper saves under thirty lines |
+| D10 | "if the view is open, refresh it" batch listeners with the same inner `try` | `shell/screens.ts` (quest log, heal, shop, leaderboard, challenges) | not worth moving: their guards and log tags differ, and a helper saves under thirty lines |
 | D11 | SDK row and store row types mirror each other | `net/rowConvert.ts`, `net/store.ts`, `ui/exportAssembly.ts` | not worth moving: they are the two sides of the conversion boundary and differ at identity, enums and essence |
 | D12 | a store row rebuilt into an SDK shape so `convert` can unwrap it | `shell/movement.ts` (`reconcileFromStore`), `convert/convert.ts` | not worth moving: eight lines, and the fix is a store-shaped overload in `convert/`, which no row of section 4 takes |
 | D13 | frame section helpers (`sectionHeader`, the claim and privacy row sections) | `ui/claimView.ts`, `ui/privacyView.ts`, `ui/renameView.ts`, `ui/sessionView.ts` | not worth moving: two or three copies of four to thirty lines whose differences (a fallback row, a refused branch) would become parameters |
@@ -368,7 +368,6 @@ fixed in the slice. The slice for a row deletes that row. The symbol lists are m
 
 | # | Module | Kind | Tier | Creates | Covering tests | Feature change |
 |---|---|---|---|---|---|---|
-| 9 | screens | interface | hard | `client/src/shell/screens.ts` | `client/src/main.social.test.ts`, `client/src/main.shopBalance.test.ts`, `client/src/main.dialogueDismiss.test.ts`, `client/src/main.controls.test.ts`, `client/src/main.help.test.ts` | none added, none removed |
 | 10 | menu | move | routine | `client/src/shell/menu.ts` | `client/src/main.menu.test.ts`, `client/src/main.signInGate.test.ts` | none added, none removed |
 | 11 | interact | interface | hard | `client/src/shell/interact.ts` | `client/src/main.chips.test.ts`, `client/src/main.dispatch.test.ts`, `client/src/main.input.test.ts`, `client/src/main.hintBar.test.ts` | none added, none removed |
 | 12 | bug report | move | routine | `client/src/shell/bugReport.ts` | `client/src/main.help.test.ts`, `client/src/main.input.test.ts`, `client/src/ui/bugBundle.test.ts` | none added, none removed |
@@ -393,14 +392,6 @@ resolver gains the module when it resolves a string; this file;
 set. A row that moves boot wiring or a DEV hook (14, 15) runs the full end-to-end suite as
 well.
 
-9. `client/src/shell/screens.ts` takes `shopOpen`, `questAckBaseline`, `openQuestLog`,
-   `socialChrome`, `showSocialPanel`, `hidePanel`, `socialOpen`, `socialFrameView`, `openSocial`,
-   `openHelp`, `openControls`, `refreshBox`, `refreshRaising`, `stepShopOpen`, `sendDismiss`,
-   `openPendingShop`, `toastControls`, `pendingTradeOpen`, `TRADE_OPEN_WAIT_MS`,
-   `knownSessionIds`, `resetTradeSessionState`, `openTradeEditor`, `closeTradeEditor` and
-   `tradeOpenExpired`. It also takes the bodies of the listeners that refresh a screen and of the
-   trade-session listener. Interface: `main` resets `questAckBaseline`; `dispatch` sets
-   `pendingTradeOpen` when it sends the open and clears it when the open is refused.
 10. `client/src/shell/menu.ts` takes `menuState`, `menuBadged`, `renderMenu`, `openMenu`,
     `profileSectionOf`, `socialTabOf`, `openMenuTarget`, `applyMenuStep`, `handleMenuPointer`,
     `signInGate`, `saidGateLine`, `signInGateView`, `showSignInGate`, `lowerSignInGate`,

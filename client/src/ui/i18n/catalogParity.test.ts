@@ -830,6 +830,8 @@ describe('catalogParity (M24 S7, ADR-0263 §5.3)', () => {
       'shell/movement.ts',
       // The world notices' owner: the request line resolves its challenge and trade lines.
       'shell/notices.ts',
+      // The screens' owner: the closed-trade toast and the two quest-completion lines.
+      'shell/screens.ts',
       // The server link's owner: the guarded send resolves its disconnected line.
       'shell/session.ts',
       // bt-10 (named intentional change, BT10.6): the tactical client's ONE resolver importer; every
@@ -889,6 +891,8 @@ describe('catalogParity (M24 S7, ADR-0263 §5.3)', () => {
     if (movement === undefined) throw new Error('shell/movement.ts missing from the census walk');
     const account = census.find((f) => f.file === 'shell/account.ts');
     if (account === undefined) throw new Error('shell/account.ts missing from the census walk');
+    const screens = census.find((f) => f.file === 'shell/screens.ts');
+    if (screens === undefined) throw new Error('shell/screens.ts missing from the census walk');
     // Each `t` binding is pinned on its own file: main.ts imports the resolver's `t` ALIASED to
     // `i18nT` (with `tf`), and shell/feedback.ts imports a11yCopy's `t` BARE. A scanner keyed on
     // the literal name `t` alone would miss the aliased binding, or read main.ts's `i18nT` calls as
@@ -954,6 +958,9 @@ describe('catalogParity (M24 S7, ADR-0263 §5.3)', () => {
     // `chrome.status.exportBlocked` and `privacy.export.complete` are not in this list: the export
     // download and the export-complete announcement that resolve them are shell/account.ts's,
     // pinned on that file below.
+    // `quest.complete.{done,reward}` and `tradeSession.notice.closed` are not in this list: the
+    // quest-completion acknowledgement and the trade-session listener that resolve them are
+    // shell/screens.ts's, pinned on that file below.
     expect(Array.from(i18nLiteralKeys).sort(), 'main.ts i18n-bound literal keys').toEqual([
       'chrome.chip.ok', // ctl-13: the A chip's verb when A would open a picker
       'chrome.rename.updated',
@@ -984,15 +991,12 @@ describe('catalogParity (M24 S7, ADR-0263 §5.3)', () => {
       'notice.sheet.decline',
       'notice.sheet.view',
       'prompt.no', // ctl-10b: the Challenge confirm's No row (bt-15: the size pick's No row)
-      'quest.complete.done', // qf-6: a completed quest with no gold moved
-      'quest.complete.reward', // qf-6: a completed quest and the gold it paid
       'raising.feedback.cared',
       'shop.feedback.buy.count', // ctl-7d: a buy whose item or shop row is not loaded
       'shop.feedback.buy.item', // ctl-7d: a buy, naming the quantity, the item and the gold
       'shop.feedback.sell.count', // ctl-7d: a sell whose item definition is not loaded
       'shop.feedback.sell.item', // ctl-7d: a sell, naming the quantity, the item and the gold
       // ts-4.6: no `trade.feedback.*` line (no offer-based trade command settles in main.ts).
-      'tradeSession.notice.closed', // ts-3: a session left my_trade_session (once per batch)
     ]);
     // main.ts resolves nothing through a11yCopy: the world region's name is the announcement
     // pump's, in shell/feedback.ts.
@@ -1105,10 +1109,32 @@ describe('catalogParity (M24 S7, ADR-0263 §5.3)', () => {
       account.calls.filter((c) => c.module === 'a11y'),
       'shell/account.ts makes no a11y-bound call',
     ).toEqual([]);
-    // The union of the literal keys the six files resolve, per binding, is a fixed list written
+    // shell/screens.ts resolves the closed-trade toast through the i18n resolver's `t` (bound as
+    // `i18nT`) and the two quest-completion lines through its `tf`, and nothing through a11yCopy.
+    // Compared as a sorted set of (kind, binding, key).
+    expect(
+      Array.from(
+        new Set(
+          screens.calls
+            .filter((c) => c.module === 'i18n')
+            .map((c) => `${c.kind} ${c.orig} ${String(c.literal)}`),
+        ),
+      ).sort(),
+      'shell/screens.ts resolves exactly the closed-trade and quest-completion keys, as literal keys',
+    ).toEqual([
+      'literal t tradeSession.notice.closed',
+      'literal tf quest.complete.done',
+      'literal tf quest.complete.reward',
+    ]);
+    expect(
+      screens.calls.filter((c) => c.module === 'a11y'),
+      'shell/screens.ts makes no a11y-bound call',
+    ).toEqual([]);
+    // The union of the literal keys the seven files resolve, per binding, is a fixed list written
     // out here (never computed from one of the files): main.ts's i18n list above plus
-    // shell/session.ts's, shell/notices.ts's, shell/movement.ts's and shell/account.ts's keys, and
-    // `a11y.world.region`, whichever of the six files resolves a key. A key that leaves main.ts
+    // shell/session.ts's, shell/notices.ts's, shell/movement.ts's, shell/account.ts's and
+    // shell/screens.ts's keys, and `a11y.world.region`, whichever of the seven files resolves a
+    // key. A key that leaves main.ts
     // for one of the shell modules keeps the union; a key that is dropped on the way shrinks it.
     const unionOfLiteralKeys = (module: 'i18n' | 'a11y'): string[] =>
       Array.from(
@@ -1120,6 +1146,7 @@ describe('catalogParity (M24 S7, ADR-0263 §5.3)', () => {
             ...notices.calls,
             ...movement.calls,
             ...account.calls,
+            ...screens.calls,
           ]
             .filter((c) => c.module === module && c.kind === 'literal' && c.literal !== undefined)
             .map((c) => c.literal as string),
@@ -1127,7 +1154,7 @@ describe('catalogParity (M24 S7, ADR-0263 §5.3)', () => {
       ).sort();
     expect(
       unionOfLiteralKeys('i18n'),
-      'the i18n keys main.ts, shell/feedback.ts, shell/session.ts, shell/notices.ts, shell/movement.ts and shell/account.ts resolve together',
+      'the i18n keys main.ts, shell/feedback.ts, shell/session.ts, shell/notices.ts, shell/movement.ts, shell/account.ts and shell/screens.ts resolve together',
     ).toEqual([
       // Named intentional change:+ the 19 keys shell/session.ts's world gate resolves
       // (7 `claim.gate.*`, 12 `world.gate.*`).
@@ -1196,7 +1223,7 @@ describe('catalogParity (M24 S7, ADR-0263 §5.3)', () => {
     ]);
     expect(
       unionOfLiteralKeys('a11y'),
-      'the a11y keys main.ts, shell/feedback.ts, shell/session.ts, shell/notices.ts, shell/movement.ts and shell/account.ts resolve together',
+      'the a11y keys main.ts, shell/feedback.ts, shell/session.ts, shell/notices.ts, shell/movement.ts, shell/account.ts and shell/screens.ts resolve together',
     ).toEqual(['a11y.world.region']);
 
     // I18N-27 over the LIVE tree: every resolver-bound call's first argument is a literal.
