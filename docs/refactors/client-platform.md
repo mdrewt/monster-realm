@@ -249,12 +249,13 @@ lines name 213 symbols, and 208 of them are declared in `main.ts`.
   holds the trade editor (`pendingTradeOpen`, `TRADE_OPEN_WAIT_MS`, `knownSessionIds`,
   `resetTradeSessionState`, `openTradeEditor`, `closeTradeEditor`, `tradeOpenExpired`),
   `shell/menu.ts` holds the sign-in gate (`signInGate`, `saidGateLine`, `signInGateView`,
-  `showSignInGate`, `lowerSignInGate`, `applySignInGate`, `holdSignInGate`) and a world's gate
-  (`worldGate`, `formatGateTime`, `gatesDown`, `syncGateFrame`, `applyWorldGate`), and section 4
-  gives the rest one: the pad poll
+  `showSignInGate`, `lowerSignInGate`, `applySignInGate`, `holdSignInGate`), and section 4 gives
+  the rest one: the pad poll
   (`TerminalPhase`, `terminalPhase`, `padPhase`, `pollTerminalPad`, `pollPad`, `pressEdges`,
   `settleControlsCapture`); and `evolutionNoticeOk`, `MrSessionOffer`, `mrSessionOffer`.
-  `protocolMismatchLine` stays in `main.ts` beside the `connect` callback that calls it.
+  `protocolMismatchLine` stays in `main.ts` beside the `connect` callback that calls it. A world's
+  own gate (`worldGate`, `formatGateTime`, `gatesDown`, `syncGateFrame`, `applyWorldGate`) came
+  after this measurement and is in `shell/menu.ts` with the sign-in gate it shares the frame with.
 - **`main.ts` registers 23 batch listeners.** Three have no place in that list's registration
   order: the Name section's repaint, the sign-in gate's lowering and the server-clock feed after
   `refreshBattle`; and the listener it names for the trade panel follows the trade sessions.

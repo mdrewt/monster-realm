@@ -1058,4 +1058,85 @@ describe('shell/menu: the menu and the account gates, reached through the module
     expect(m.fakes.menu.visible).toBe(false);
     expect(m.menu.menuState.gate).toBeUndefined();
   });
+
+  // --- round 2: review gaps --------------------------------------------------------------------
+
+  // KILLS: showgate-noview-swap (the not-owned line tried before the world's status line)
+  it('with no view and both gates up, the world`s status line is what gets reported', async () => {
+    consoleErrorExpected = true;
+    const m = await fresh({ host: EN_HOST });
+    m.menu.applyWorldGate({ kind: 'unreachable' });
+    m.menu.applySignInGate({ kind: 'account-required' });
+    expect(m.menu.signInGateView(), 'fixture: no gate has a view').toBeUndefined();
+    const line = m.i18n.t('world.gate.unreachable.body');
+    expect(m.feedback.worldHints).toEqual([{ kind: 'connect-failure', text: line }]);
+    expect(console.error).toHaveBeenLastCalledWith('[status]', line);
+  });
+
+  // KILLS: lower-battle (the lowered menu state stamped read-only from the battle base)
+  it('a gate lowered while the base is a battle leaves the ordinary menu state not read-only', async () => {
+    const m = await fresh({ offer: true });
+    m.session.store.upsertBattle(ongoingBattle(91n));
+    m.frames.syncStack();
+    m.menu.applySignInGate({ kind: 'account-required' });
+    expect(m.menu.menuState.gate, 'precondition: the gate is up').toBeDefined();
+    expect(m.frames.contextStack[0].kind, 'fixture: the base is the battle').toBe('battle');
+    m.menu.applySignInGate({ kind: 'joined' });
+    expect(m.menu.menuState.gate).toBeUndefined();
+    expect(m.menu.menuState.battle).toBe(false);
+  });
+
+  // KILLS: hold-always-B (a closed gate frame answered with B instead of shown again)
+  it('holdSignInGate with the gate up and its frame closed shows the gate again', async () => {
+    const m = await fresh({ offer: true });
+    m.menu.applySignInGate({ kind: 'account-required' });
+    m.fakes.menu.hide();
+    m.frames.syncStack();
+    expect(m.frames.menuPlace(), 'precondition: the frame is closed').toBe('absent');
+    m.menu.holdSignInGate();
+    expect(m.fakes.menu.visible).toBe(true);
+    expect(m.frames.menuPlace()).toBe('top');
+    expect(m.menu.menuState.feedback, 'no B: the stays line is not up').toEqual({ kind: 'none' });
+  });
+
+  // KILLS: join-world-first (the world gate lowered first, so the sign-in screen shows again)
+  it('one join with both gates up lowers them without saying the sign-in line again', async () => {
+    const m = await fresh({ offer: true, host: EN_WORLD });
+    const body = m.i18n.t('claim.gate.signIn.body');
+    expect(body, 'fixture: the two gates` lines differ').not.toBe(
+      m.i18n.t('world.gate.signIn.body'),
+    );
+    m.menu.applySignInGate({ kind: 'account-required' });
+    m.menu.applyWorldGate({ kind: 'sign-in-needed' });
+    expect(saidCount(m, body), 'precondition: said once as the gate came up').toBe(1);
+    m.session.store.upsertPlayer(player(ME, 7n));
+    m.menu.lowerGateOnJoin();
+    expect(saidCount(m, body)).toBe(1);
+    expect(m.fakes.menu.visible).toBe(false);
+  });
+
+  // KILLS: openMenu-render-order (the view shown before it is painted)
+  it('openMenu paints the menu view before it shows it', async () => {
+    const m = await fresh();
+    m.menu.openMenu();
+    const [rendered] = m.fakes.menu.render.mock.invocationCallOrder;
+    const [shown] = m.fakes.menu.show.mock.invocationCallOrder;
+    expect(rendered).toBeDefined();
+    expect(shown).toBeDefined();
+    expect(rendered).toBeLessThan(shown!);
+  });
+
+  // KILLS: the hidden-sign-in-gate guard dropped (a world sign-in gate reports the not-owned line)
+  it('with only a world gate asking for a sign-in and no world access nothing is reported', async () => {
+    consoleErrorExpected = true;
+    const m = await fresh({ host: EN_HOST });
+    m.menu.applyWorldGate({ kind: 'sign-in-needed' });
+    expect(m.feedback.worldHints).toEqual([]);
+    expect(console.error).not.toHaveBeenCalled();
+    expect(m.fakes.menu.show).not.toHaveBeenCalled();
+    m.menu.applySignInGate({ kind: 'account-required' });
+    expect(m.feedback.worldHints, 'control: an up sign-in gate reports its line').toEqual([
+      { kind: 'connect-failure', text: m.i18n.t('claim.gate.notOwned.title') },
+    ]);
+  });
 });

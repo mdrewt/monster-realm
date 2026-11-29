@@ -306,7 +306,8 @@ export function holdSignInGate(): void {
   else showSignInGate();
 }
 
-// The gate goes down once the player has joined: the own player row is in the store.
+/** Both gates go down once the player has joined: the own player row is in the store. `main.ts`
+ *  registers this as a batch listener. */
 export function lowerGateOnJoin(): void {
   if (identity === '' || store.player(identity) === undefined) return;
   if (signInGate.phase !== 'hidden') applySignInGate({ kind: 'joined' });

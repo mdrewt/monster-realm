@@ -707,7 +707,7 @@ function interactChipText(chip: InteractChip): string {
     : tf('interact.choose', { key });
 }
 
-// The gate goes down once the player has joined: the own player row is in the store
+// Both gates go down once the player has joined: the own player row is in the store
 // (shell/menu.ts).
 store.onBatchApplied(lowerGateOnJoin);
 
