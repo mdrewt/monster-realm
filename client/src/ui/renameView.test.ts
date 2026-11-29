@@ -850,7 +850,7 @@ describe('★ RT-RN-07: renameView.ts source scan — no .innerHTML assignment',
 
 describe('RT-RN-08: set_profile_name_reducer.ts declares exactly one field "name: __t.string()"', () => {
   it('BITES: binding file contains "name: __t.string()" as the sole field — kills wrong-key impl', () => {
-    // RT-RN-08: the reducer call site in main.ts will use `conn.reducers.setProfileName({ name })`.
+    // RT-RN-08: the call site (`dispatch`'s `setProfileName` arm, shell/commands.ts) sends `{ name }`.
     // If the binding exports a different key (e.g. `playerName`, `username`), the call is
     // silently type-wrong and the server rejects it. This scan pins the exact field shape.
     // WRONG IMPL KILLED: a regen'd binding with `playerName: __t.string()` or multiple fields.

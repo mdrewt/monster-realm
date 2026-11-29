@@ -1,7 +1,8 @@
 // ui/screens/types.ts — the shapes a screen adapter shares with the shell (design §4, §12). The
 // router hands each virtual-button edge to the TOP frame's adapter, which answers with its next
 // state and a `Command` (or `consumed` / `unhandled`); the shell keeps that state per frame
-// (`ScreenHost`, screens/index.ts) and main.ts runs every command through ONE exhaustive `dispatch`.
+// (`ScreenHost`, screens/index.ts) and `shell/commands.ts` runs every command through ONE
+// exhaustive `dispatch`.
 import type { Bindings } from '../../input/bindings';
 import type { DeployPick, QueuedAction } from '../../module_bindings/types';
 import type { AuthoritativeStore } from '../../net/store';

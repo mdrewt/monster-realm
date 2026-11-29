@@ -508,8 +508,8 @@ describe("★ performCare(): stays agnostic to view visibility — the hidden-ov
 // ---------------------------------------------------------------------------
 // slice pgcc-a — the generalised core (A1) + the care success line through the catalog (A3).
 // The core now takes the already-resolved success string and the reduceErrorMessage `where` tag
-// as INPUTS, so the eight inline main.ts feedback sites (shop buy/sell, trade x4, rename,
-// trade-propose) share it with care. Every test passes a NON-care message/tag so a core that
+// as INPUTS, so the shop buy/sell and rename arms of shell/commands.ts's dispatch
+// share it with care. Every test passes a NON-care message/tag so a core that
 // still hardcodes 'Cared!' / 'care' is told apart from one that honours its inputs.
 // ---------------------------------------------------------------------------
 
@@ -629,7 +629,7 @@ describe('performCare(): the generalised feedback core takes successMessage + wh
 
     const call = vi.fn().mockResolvedValue(undefined);
     const showFeedback = vi.fn();
-    // main.ts's care adapter resolves the literal key at its call site and hands the string in.
+    // shell/commands.ts's care adapter resolves the literal key at its call site and hands the string in.
     await performCare({
       call,
       successMessage: t('raising.feedback.cared'),

@@ -2,12 +2,15 @@
 // trade session editor, How to Play, Controls, the greet-then-shop open) and how each follows the
 // store (the Monsters and Inventory refreshes and the batch listeners below), with the state those
 // screens keep. Only this module assigns that state. main.ts registers the refreshes and the
-// listeners in its batch order, calls the opens from the menu, the commands, the world port and the
-// view handlers, resets the trade-session state on a join and on a reconnect
-// (`resetTradeSessionState`) and the shop-open step on a reconnect (`stepShopOpen`), and writes the
-// rest through the owner functions at the end of the file. Its module scope creates the Social
-// frame's chrome element, which it does not attach; it registers nothing, writes nothing to the
-// document and resolves no string.
+// listeners in its batch order and resets the trade-session state on a join and on a reconnect
+// (`resetTradeSessionState`), the shop-open step on a reconnect (`stepShopOpen`) and the quest
+// acknowledgement's baseline (`resetQuestAck`). `shell/commands.ts` reads the shop-open state,
+// calls the opens from the commands, and notes and drops the awaited Trade
+// (`notePendingTradeOpen`, `dropPendingTradeOpen`); `shell/interact.ts` and `shell/menu.ts` call
+// the opens from the world port and the menu. main.ts and `shell/commands.ts` write through the
+// owner functions at the end of the file. Its module scope creates the Social frame's chrome
+// element, which it does not attach; it registers nothing, writes nothing to the document and
+// resolves no string.
 
 import { buildBoxViewModel, buildMonsterStats, buildPartyViewModel } from '../ui/boxModel';
 import { blocksPlayerOpen, SOCIAL_FRAME, SOCIAL_PANELS, socialPanel } from '../ui/contextStack';
@@ -569,7 +572,7 @@ export function paintEvolutionNotice(): void {
   );
 }
 
-// --- owner functions: the writes main.ts makes ------------------------------------------------
+// --- owner functions: the writes main.ts and shell/commands.ts make ---------------------------
 
 /** `dispatch` sent `open_trade_session` to `partner`: the trade-session listener waits for that
  *  session's row, for at most `TRADE_OPEN_WAIT_MS`. */

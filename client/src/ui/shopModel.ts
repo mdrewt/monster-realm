@@ -6,7 +6,7 @@
 // (store.ts one-way flow). It is not hardened against a hostile argument (a
 // null `shops`, a throwing getter): unreachable from the store, and the view-model
 // call sites are try/catch-wrapped with per-listener isolation (M10.5d). The quantity
-// rule and the feedback facts run inside main.ts's `dispatch` with no try around them,
+// rule and the feedback facts run inside `shell/commands.ts`'s `dispatch` with no try around them,
 // where a throw would hold the shop's in-flight lock: they never throw for any quantity
 // or any row field.
 //

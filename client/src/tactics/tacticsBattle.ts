@@ -531,7 +531,8 @@ export class TacticsBattle implements BattleOpsView {
   }
 
   /** A submit the server REFUSED (bt-12 B): the unit's in-flight key is released so the player's next
-   *  commit for the same turn goes out; repaints. main.ts wires it to the dispatch arm's rejection. */
+   *  commit for the same turn goes out; repaints. shell/commands.ts wires it to the dispatch arm's
+   *  rejection. */
   release(unitId: number): void {
     this.#inflight.delete(unitId);
     if (this.#vm !== null) this.#atomic(() => this.#paint());

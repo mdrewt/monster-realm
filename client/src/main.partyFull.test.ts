@@ -18,7 +18,7 @@
  * on Storage (`ACCEL_PATHS.B = { tab: 'storage' }`; no RB, which from a fresh Storage would wrap to
  * Party), the cursor on the boxed monster; Enter (A) opens its sheet on Summary; ArrowDown ×5 walks
  * Summary, Care, Feed…, Evolve…, Nickname to Move; Enter (A) on Move sends `setPartySlot` with -1,
- * which main.ts resolves. Both oracles are unchanged.
+ * which shell/commands.ts resolves. Both oracles are unchanged.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {

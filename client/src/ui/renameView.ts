@@ -12,7 +12,7 @@
 //      is load-bearing: it lets the opening key event (KeyN) fully complete so the `n` does not
 //      land in the field it just opened.
 //   3. hide() resets the input value so a stale draft never survives a re-open. The view owns
-//      no message line: a rename's outcome is a toast, routed by main.ts (uif-4b).
+//      no message line: a rename's outcome is a toast, routed by shell/commands.ts.
 //
 // Fully unit-covered via happy-dom (leaderboardView/errorOverlayView precedent) — this
 // file is therefore NOT in vite.config.ts coverage.exclude.

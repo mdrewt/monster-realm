@@ -9024,7 +9024,7 @@ describe('main.ts trade sessions through the booted shell (runtime, ts-3)', {
 //
 // Same harness. The challenge is the real `challenge` Command, issued by a stand-in main-menu
 // adapter on LB (the world action sheet's Yes issues the same Command), and read at the stubbed
-// `challengePvp` reducer: the ids main.ts commits are `eligibleChallengeIds()`, which reads
+// `challengePvp` reducer: the ids `dispatch` commits are `eligibleChallengeIds()`, which reads
 // `tradedIds()`.
 
 describe('main.ts session locks and __mrTrade (runtime, ts-4)', { sequential: true }, () => {

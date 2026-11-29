@@ -94,7 +94,7 @@ export type ConversationEndReason = 'walkedAway' | 'leftZone' | 'npcGone';
  * other kind. A SenderError (name EQUALITY, like `classifyReducerError`) whose message EXACTLY
  * equals one of the four npc.rs `advance_dialogue` refusal strings maps; everything else — another
  * error class carrying the same words, a near-miss spelling, the formatted `advance: …` line, a
- * non-object — does not, so main.ts never ends a conversation the server kept. TOTAL (RT-05: a
+ * non-object — does not, so shell/commands.ts never ends a conversation the server kept. TOTAL (RT-05: a
  * hostile accessor yields `undefined`, never a throw inside the rejection handler).
  */
 export function conversationEndReason(err: unknown): ConversationEndReason | undefined {

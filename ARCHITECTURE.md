@@ -1216,9 +1216,10 @@ opened sessions, the store, the identity and the error and evolution views (`not
 gives the requests still waiting on an answer (`livePending`) and the line a request reads in the
 banner, the sheet and the announcement (`requestLine`). Only that module changes the four sets, and
 it exports the announced and answered keys as read-only views.
-`main.ts`, `shell/screens.ts` and `shell/interact.ts` call its owner functions:
-- `dispatch` marks a request answered when it runs the answer (`markAnswered`), and a rejected
-  answer releases it (`releaseAnswered`);
+`main.ts`, `shell/commands.ts`, `shell/screens.ts` and `shell/interact.ts` call its owner
+functions:
+- `dispatch` (`shell/commands.ts`) marks a request answered when it runs the answer
+  (`markAnswered`), and a rejected answer releases it (`releaseAnswered`);
 - the world port's B dismisses a request (`dismissRequest`, `shell/interact.ts`);
 - the listener that announces a new request marks it announced (`markAnnounced`);
 - `openTradeEditor` (`shell/screens.ts`) marks the session opened (`markSessionOpened`);
@@ -1237,10 +1238,10 @@ tactics memos and the server-time estimate the battle countdowns read. `refreshB
 the frame on each batch, and the frame loop pumps the countdown and the PvP clock on the estimate
 (`pumpStillThere`, `pumpClock`). The views' handlers run commands through the command port. Only
 that module assigns its state; `main.ts` reads the three views, the results wait, the latch and
-the estimate through their imports, and calls its owner functions:
+the estimate through their imports, and `main.ts` and `shell/commands.ts` call its owner functions:
 - `main()` mounts the views' element at boot (`mountBattleFrame`);
-- `closeFrame` continues a terminal outcome: it latches the battle and hides every battle view
-  (`continueOutcome`);
+- `closeFrame` (`shell/commands.ts`) continues a terminal outcome: it latches the battle and hides
+  every battle view (`continueOutcome`);
 - a batch listener registered after `refreshBattle`'s feeds the shown battle's clock rows to the
   estimate (`feedServerClock`).
 
@@ -1301,9 +1302,10 @@ claim prompt (`applyClaim`, `renderClaim`) and the Account section's Sign In off
 sections, the privacy model and the three requests it sends (`applyPrivacy`), and the export
 transport's client end: the assembly of the moment and its download (`downloadExportBundle`,
 through `saveFile`). Only that module assigns their state. `main.ts` reads the session terminal's
-model (`sessionModelState`, for the pad's terminal phase) and the offer through their imports, and
-calls the drivers from the menu, the commands, the view handlers and the `connect` callbacks. It
-registers two of the module's functions as batch listeners, in this order:
+model (`sessionModelState`, for the pad's terminal phase) through its import, and calls the drivers
+from the menu, the view handlers and the `connect` callbacks; `shell/commands.ts` reads the offer
+and calls them from the commands. `main.ts` registers two of the module's functions as batch
+listeners, in this order:
 `recomputeExportAssembly` (the assembly on each batch, the export-complete line announced once per
 newly complete request, and the repaint of an open Privacy section), then `repaintOwnName` (the
 Name section's current name and tag while Profile is open). It writes the rest through the module's
@@ -1329,10 +1331,11 @@ open, which the deferred shop-open step makes on the first batch with no convers
 screens keep: the shop-open step's state, the face-to-face Trade whose session row is awaited
 (`pendingTradeOpen`, dropped after `TRADE_OPEN_WAIT_MS`), the session ids a closed session is
 found against, and the quest acknowledgement's baseline. Only that module assigns that state.
-`main.ts` reads the shop-open state through its import, calls the opens from the commands,
-resets the trade-session state on a join and on a reconnect (`resetTradeSessionState`) and the
-shop-open step on a reconnect (`stepShopOpen`); `shell/interact.ts` reads the awaited Trade and
-calls the opens from the world port, and `shell/menu.ts` calls them from the menu. It registers the module's refreshes and listeners in its batch order:
+`main.ts` resets the trade-session state on a join and on a reconnect (`resetTradeSessionState`)
+and the shop-open step on a reconnect (`stepShopOpen`); `shell/commands.ts` reads the shop-open
+state and calls the opens from the commands, `shell/interact.ts` reads the awaited Trade and calls
+the opens from the world port, and `shell/menu.ts` calls them from the menu. `main.ts` registers
+the module's refreshes and listeners in its batch order:
 - before the battle refresh, through inline forwarders: `refreshBox`, then `refreshRaising`;
 - after the battle frame's clock feed: `paintDialogue` (the dialogue, then the deferred shop-open
   step), `refreshQuestLog`, `acknowledgeQuest` (the quest-completion line), `refreshHeal`,
@@ -1341,9 +1344,9 @@ calls the opens from the world port, and `shell/menu.ts` calls them from the men
 - after the request notices: `refreshLeaderboard`;
 - after the two session-event latches: `paintEvolutionNotice`.
 
-It writes the rest through the module's owner functions:
-- `dispatch` notes the awaited Trade when it sends the open (`notePendingTradeOpen`) and drops it
-  when that open is refused (`dropPendingTradeOpen`);
+The rest is written through the module's owner functions:
+- `dispatch` (`shell/commands.ts`) notes the awaited Trade when it sends the open
+  (`notePendingTradeOpen`) and drops it when that open is refused (`dropPendingTradeOpen`);
 - `onReconnect` drops the quest acknowledgement's baseline (`resetQuestAck`).
 
 Its module scope creates the Social frame's chrome element, which it does not attach; it registers
@@ -1356,9 +1359,10 @@ also holds the sign-in gate and a world's own gate, both shown in the menu frame
 their view (`signInGateView`), the show and the lowering, one event of each (`applySignInGate`,
 `applyWorldGate`) and Start's hold on the gate (`holdSignInGate`). Only that module assigns that
 state. `main.ts` reads `menuState` and `signInGateView()`, calls the opens and steps from the
-router, the accelerators and the dispatcher, shows the gate again from `onReady` and `onReconnect`
+router and the accelerators, shows the gate again from `onReady` and `onReconnect`
 (`showSignInGate`), and passes `applySignInGate` and `applyWorldGate` the `connect` callbacks'
-reports.
+reports. `shell/commands.ts`'s dispatcher reads `signInGateView()` and calls the open and Start's
+hold on the gate (`openMenu`, `holdSignInGate`).
 It registers two batch listeners that call into the module: `lowerGateOnJoin` (the gates go down
 once the own player row is in the store), right after the account listeners, and the request
 notices listener, which announces a new request and then calls `followRequestBadge` (a flip of the
@@ -1380,18 +1384,35 @@ the notices, where B on the evolution notice presses the banner's OK button from
 (`ownPartyIds`, `eligibleChallengeIds`). Only that module assigns the memo, the batch count and
 the last reported failure. `main.ts` registers its batch listener first (`countInteractBatch`),
 hands `worldPort` to the screen host, paints the prompt and the hint bar with the module's words
-and chips, and its dispatcher reads the party ids (`eligibleChallengeIds` for a challenge it
-sends, `ownPartyIds` for one it accepts). Its module scope declares the memo, the batch count, the
-last reported failure, the port and the two party-id reads; it registers nothing, writes nothing
-to the document and resolves no string.
+and chips; `shell/commands.ts`'s dispatcher reads the party ids (`eligibleChallengeIds` for a
+challenge it sends, `ownPartyIds` for one it accepts). Its module scope declares the memo, the batch
+count, the last reported failure, the port and the two party-id reads; it registers nothing, writes
+nothing to the document and resolves no string.
 
 `shell/bugReport.ts` owns the bug bundle download (`downloadBugBundle`). It assembles the bundle
 from the build stamp, the identity, the zone, the event and error rings and a projection of the
 store that carries ids and counts and no name, and saves it through a blob download on a hidden
 anchor, with no network. When a step throws it logs the bundle to the console and reports the
-blocked download. `main.ts` calls it from `dispatch`'s `reportProblem` arm and from the F9
-accelerator. Its module scope declares the download and the store projection; it registers
-nothing and writes nothing to the document.
+blocked download. `shell/commands.ts` calls it from `dispatch`'s `reportProblem` arm, and
+`main.ts` from the F9 accelerator. Its module scope declares the download and the store
+projection; it registers nothing and writes nothing to the document.
+
+`shell/commands.ts` runs one command. `dispatch` is the one exhaustive switch over `Command` that
+the router's commands and every view callback reach; an arm that calls a reducer itself goes through
+the guarded send or the feedback core (`performCare`) and hands back the promise a view's lock waits
+on. It holds the command's two refusals: a command the battle refuses paints its reason on the toast
+and says it at once, and a buy or sell whose quantity the reducer cannot carry sends nothing and
+logs. It holds the outcome lines its care, shop and rename arms route, the line a conversation the
+server ended shows, and `applyStack`, which closes every frame a stack move drops, top first, each
+through its own path (a text entry closes nothing, the dialogue is ended, the battle outcome
+continues, any other frame is hidden), then syncs the stack. Only that module touches the care in
+flight per monster: `dispatch` takes a monster's slot for one care and releases it when that care
+settles, and `onReconnect` clears every slot (`clearCareInFlight`), since the SDK never settles a
+reducer promise after a drop. `main.ts` installs `dispatch` and `applyStack` as the command port,
+runs the router's commands, the accelerators' stack moves, the views' callbacks and the results
+auto-advance through them, and calls `clearCareInFlight` from `onReconnect`. Its module scope
+declares the settled promise, the in-flight map and the three outcome sinks; it registers nothing,
+writes nothing to the document and resolves no string.
 
 A lower shell module reaches upward through a port `main.ts` installs, or through the parameter
 object of a frame-loop pump. Five ports are installed. The world hint's host (`installHintHost`,
@@ -1786,8 +1807,8 @@ menu on that row; a menu left on Close reopens on Monsters. Tabs render through 
 The context stack (`ui/contextStack.ts`) is the base (world or battle) plus the frames above it.
 `SCREEN_POLICY` says what a battle or a server conversation closes, and `reconcile` mirrors server
 truth into the stack. Each frame's screen adapter (`ui/screens/`, keyed by frame in
-`SCREEN_ADAPTERS`) turns a button into a nav step or a command. `main.ts` runs commands through
-`dispatch` and applies stack changes through `applyStack`. `ui/overlayRegistry.ts` still decides
+`SCREEN_ADAPTERS`) turns a button into a nav step or a command. `dispatch` (`shell/commands.ts`)
+runs commands and `applyStack` applies stack changes. `ui/overlayRegistry.ts` still decides
 which overlay may open over which (`canOpen`), its accessibility metadata (`OVERLAY_A11Y`) and
 which are visible. Frames are built from `ui/frame.ts` and `ui/navRender.ts` inside
 `#game-screen`'s frame layer. The hint bar (`ui/hintBarModel.ts`, `ui/hintBar.ts`) is generated
@@ -1836,7 +1857,7 @@ trap; the e2e suites find the battle by `[data-testid="battle-title"]` and the s
 that `satisfies Record<MessageKind, PolicyRow>`. The world line is `#status`; the toast is one
 `.mr-toast` region (`ui/toast.ts`), announced once through `#a11y-live` (the notice pump) and hidden
 after `TOAST_MS` of the frame clock. `sendGuarded` names a kind per send site (`SEND_REJECT_KIND`);
-`main.ts`'s care, shop and rename outcomes name a kind. The menu strip's hint order is the
+`shell/commands.ts`'s care, shop and rename outcomes name a kind. The menu strip's hint order is the
 wireframes' WF1-A9. The policy test pins the list of action-required toast kinds, and each of them
 names an on-screen state that also carries it. The strip has zero layout height: its height and
 negative bottom margin cancel, it sits in a 2rem bottom reserve on `.mr-frame` and `.mr-shell`, and

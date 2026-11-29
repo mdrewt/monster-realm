@@ -158,7 +158,7 @@ export function channelOf(kind: MessageKind): Channel {
   return FEEDBACK_POLICY[kind].channel;
 }
 
-/** The kinds a sink in main.ts may route (the hint line or the toast); a decision or a dialogue
+/** The kinds a shell sink may route (the hint line or the toast); a decision or a dialogue
  *  is never routed as a message. */
 export type SinkKind = {
   [K in MessageKind]: (typeof FEEDBACK_POLICY)[K]['channel'] extends 'hint' | 'toast' ? K : never;

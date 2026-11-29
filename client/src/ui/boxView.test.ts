@@ -781,7 +781,7 @@ describe('BoxView ux4 X3: box-party hint is present, visible, and quotes the rea
     expect(text, 'qf-8: the hint names no retired card button').not.toContain('To Box');
     // pins COPY B's load-bearing HEDGE. The copy `'…that always moves it into the party.'`
     // survived every other clause here, yet the plan names "an OPEN party slot" as the hedge
-    // against deferral D3: Move on a Storage monster sends the -1 sentinel, main.ts resolves it
+    // against deferral D3: Move on a Storage monster sends the -1 sentinel, shell/commands.ts resolves it
     // to the next free slot, and with a FULL party it refuses the move and says the party is
     // full. An unhedged "always moves it into the party" is therefore a promise the client
     // cannot keep.

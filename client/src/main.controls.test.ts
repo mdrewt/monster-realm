@@ -4779,7 +4779,7 @@ describe('main.ts care readiness reads the wall clock (runtime, qf-3)', {
 // store batch that changes the monster.
 //
 // QF9.3: the raising card's in-flight lock was the only thing that stopped a double care; the
-// Monsters sheet path has none, so main.ts holds one care guard PER MONSTER: while a care for M is
+// Monsters sheet path has none, so shell/commands.ts holds one care guard PER MONSTER: while a care for M is
 // pending another care command for M sends no reducer call, a different monster's care still sends,
 // the guard releases when the care settles (resolved or rejected) and is cleared by a reconnect (the
 // SDK never settles a reducer promise after a link drop).

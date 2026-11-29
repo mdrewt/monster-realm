@@ -483,7 +483,7 @@ export type MessageId =
   | 'journal.detail.step'
   | 'journal.empty'
   // qf-6 (QF6.2): the status line when a refused advance_dialogue ends the conversation —
-  // the parties too far apart, in different zones, or the NPC gone (main.ts endedLine).
+  // the parties too far apart, in different zones, or the NPC gone (shell/commands.ts endedLine).
   | 'dialogue.ended.walkedAway'
   | 'dialogue.ended.leftZone'
   | 'dialogue.ended.npcGone'
