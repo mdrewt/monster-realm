@@ -575,7 +575,7 @@ export function notePendingTradeOpen(partner: string): void {
   pendingTradeOpen = { partner, atMs: performance.now() };
 }
 
-/** The open sent to `partner` was refused: its row is no longer awaited. Another partner's pending
+/** The open sent to `partner` was refused: nothing waits for its row. Another partner's pending
  *  open stays. */
 export function dropPendingTradeOpen(partner: string): void {
   if (pendingTradeOpen?.partner === partner) pendingTradeOpen = null;
