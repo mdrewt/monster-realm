@@ -1165,6 +1165,7 @@ describe('catalogParity (M24 S7, ADR-0263 §5.3)', () => {
     // shell/screens.ts's keys, and `a11y.world.region`, whichever of the seven files resolves a
     // key. A key that leaves main.ts
     // for one of the shell modules keeps the union; a key that is dropped on the way shrinks it.
+    // The spread also takes shell/interact.ts, the eighth file; its keys are not main.ts's.
     const unionOfLiteralKeys = (module: 'i18n' | 'a11y'): string[] =>
       Array.from(
         new Set(

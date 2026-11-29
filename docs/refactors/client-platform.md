@@ -282,8 +282,8 @@ only the battle frame needs from the stack: the read of `contextStack` in
 for `holdResultsForPlayback`. Of the command port's eight callers, `buildDeployPanel`,
 `buildResultsPanel`, `tacticsShellDeps` and `popOverBattleBeforeSwitch` call it from
 `shell/battleFrame.ts`, `closeTradeEditor` from `shell/screens.ts`, `applyMenuStep` and
-`showSignInGate` from `shell/menu.ts`, and `runInteract` from `shell/interact.ts`, so moving it into its
-module changes no call to `dispatch` or `applyStack`.
+`showSignInGate` from `shell/menu.ts`, and `runInteract` from `shell/interact.ts`, so moving it
+into its module changes no call to `dispatch` or `applyStack`.
 
 ### 2.3 Disposition of extractions 7 to 18
 

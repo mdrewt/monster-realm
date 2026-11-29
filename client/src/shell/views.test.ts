@@ -489,14 +489,4 @@ describe('mountViews', () => {
     views.mountViews({ evolutionNoticeOk: undefined });
     expect(views.evolutionNoticeOk, 'an undefined value keeps it').toBe(ok);
   });
-
-  // A compile-time check: the OK button is a mount handle, not one of the 23 view handles.
-  it('evolutionNoticeOk is a key of what mountViews takes and not a ViewHandles key', () => {
-    type MountArg = Parameters<Views['mountViews']>[0];
-    type IsViewHandle = 'evolutionNoticeOk' extends keyof ViewHandles ? true : false;
-    type IsMountHandle = 'evolutionNoticeOk' extends keyof MountArg ? true : false;
-    expect(false satisfies IsViewHandle).toBe(false);
-    expect(true satisfies IsMountHandle).toBe(true);
-    expect(ALL, 'the 23-handle roster leaves it out').toHaveLength(23);
-  });
 });

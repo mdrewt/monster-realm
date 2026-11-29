@@ -1202,8 +1202,9 @@ trade session the last open of each bound; and the one motion preference, built 
 `render/motionPreference.ts`, the client's one `matchMedia` read. Only that module assigns the
 bound values, and `screenCtx` reads each of them, the identity and the binding table at the
 moment of the read. Each open binds what it shows: `shell/screens.ts`'s greet-then-shop open, Social
-open and trade session editor (`bindShop`, `bindSocialTab`, `bindTradeSession`), and `main.ts`'s
-heal open and Monsters open (`bindHealLocation`, `bindMonstersTab`). `main.ts` clears all but the
+open and trade session editor (`bindShop`, `bindSocialTab`, `bindTradeSession`),
+`shell/interact.ts`'s heal open (`bindHealLocation`) and `shell/menu.ts`'s Monsters open
+(`bindMonstersTab`). `main.ts` clears all but the
 trade session on a reconnect (`unbindForReconnect`), and `shell/screens.ts` unbinds the trade
 session (`unbindTradeSession`) when that session closes, on a join and on a reconnect.
 `shell/movement.ts` reads the motion preference in the frame loop's world step, and
@@ -1215,10 +1216,10 @@ opened sessions, the store, the identity and the error and evolution views (`not
 gives the requests still waiting on an answer (`livePending`) and the line a request reads in the
 banner, the sheet and the announcement (`requestLine`). Only that module changes the four sets, and
 it exports the announced and answered keys as read-only views.
-`main.ts` and `shell/screens.ts` call its owner functions:
+`main.ts`, `shell/screens.ts` and `shell/interact.ts` call its owner functions:
 - `dispatch` marks a request answered when it runs the answer (`markAnswered`), and a rejected
   answer releases it (`releaseAnswered`);
-- the world port's B dismisses a request (`dismissRequest`);
+- the world port's B dismisses a request (`dismissRequest`, `shell/interact.ts`);
 - the listener that announces a new request marks it announced (`markAnnounced`);
 - `openTradeEditor` (`shell/screens.ts`) marks the session opened (`markSessionOpened`);
 - the trade-session listener (`followTradeSessions`, `shell/screens.ts`) forgets a closed session's
@@ -1328,10 +1329,10 @@ open, which the deferred shop-open step makes on the first batch with no convers
 screens keep: the shop-open step's state, the face-to-face Trade whose session row is awaited
 (`pendingTradeOpen`, dropped after `TRADE_OPEN_WAIT_MS`), the session ids a closed session is
 found against, and the quest acknowledgement's baseline. Only that module assigns that state.
-`main.ts` reads the shop-open state and the awaited Trade through their imports, calls the opens
-from the menu, the commands, the world port and the view handlers, resets the trade-session state
-on a join and on a reconnect (`resetTradeSessionState`) and the shop-open step on a reconnect
-(`stepShopOpen`). It registers the module's refreshes and listeners in its batch order:
+`main.ts` reads the shop-open state through its import, calls the opens from the commands,
+resets the trade-session state on a join and on a reconnect (`resetTradeSessionState`) and the
+shop-open step on a reconnect (`stepShopOpen`); `shell/interact.ts` reads the awaited Trade and
+calls the opens from the world port, and `shell/menu.ts` calls them from the menu. It registers the module's refreshes and listeners in its batch order:
 - before the battle refresh, through inline forwarders: `refreshBox`, then `refreshRaising`;
 - after the battle frame's clock feed: `paintDialogue` (the dialogue, then the deferred shop-open
   step), `refreshQuestLog`, `acknowledgeQuest` (the quest-completion line), `refreshHeal`,
@@ -1368,8 +1369,8 @@ writes nothing to the document and resolves no string.
 
 `shell/interact.ts` owns what A does at the world base. It holds the candidates the character
 faces: the wasm rule over the predicted tile and facing in the authoritative zone, memoised on the
-batch, the identity, the zone, the tile and the facing, with a failure of the rule reported once
-per message. It holds the run of what A or a sheet row chose: talk and shop send the talk reducer,
+batch, the identity, the zone, the tile and the facing; a failure of the rule is reported, and
+not again while its message stays the same. It holds the run of what A or a sheet row chose: talk and shop send the talk reducer,
 heal binds and opens the heal frame, and trade opens the editor of a session the two players
 share or asks the server for one through the command port. It also holds the world port the
 screen host reads at the world base (`worldPort`: the candidates, the run, the challenge sizes and
@@ -1379,9 +1380,10 @@ the notices, where B on the evolution notice presses the banner's OK button from
 (`ownPartyIds`, `eligibleChallengeIds`). Only that module assigns the memo, the batch count and
 the last reported failure. `main.ts` registers its batch listener first (`countInteractBatch`),
 hands `worldPort` to the screen host, paints the prompt and the hint bar with the module's words
-and chips, and reads the party ids from the dispatcher. Its module scope declares the memo, the
-batch count and the port; it registers nothing, writes nothing to the document and resolves no
-string.
+and chips, and its dispatcher reads the party ids (`eligibleChallengeIds` for a challenge it
+sends, `ownPartyIds` for one it accepts). Its module scope declares the memo, the batch count, the
+last reported failure, the port and the two party-id reads; it registers nothing, writes nothing
+to the document and resolves no string.
 
 A lower shell module reaches upward through a port `main.ts` installs, or through the parameter
 object of a frame-loop pump. Five ports are installed. The world hint's host (`installHintHost`,

@@ -14,11 +14,14 @@
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it, type Mock, vi } from 'vitest';
 import type { WasmDirection } from '../convert/convert';
 import type {
+  StoreBattle,
+  StoreBattleMonster,
   StoreCharacter,
   StoreHealLocationRow,
   StoreMonsterPub,
   StoreNpcRow,
   StorePlayer,
+  StoreTacticalBattle,
   StoreTradeSession,
 } from '../net/store';
 import type { Stack } from '../ui/contextStack';
@@ -196,6 +199,7 @@ interface Loaded {
   readonly input: typeof import('./inputState');
   readonly movement: typeof import('./movement');
   readonly screens: typeof import('./screens');
+  readonly bf: typeof import('./battleFrame');
   readonly i18n: typeof import('../ui/i18n/resolver');
   readonly fakes: Fakes;
   /** Every command the installed command port was asked to run, oldest first. */
@@ -220,6 +224,7 @@ async function fresh(): Promise<Loaded> {
   const input = await import('./inputState');
   const movement = await import('./movement');
   const screens = await import('./screens');
+  const bf = await import('./battleFrame');
   const i18n = await import('../ui/i18n/resolver');
   const ia = await import('./interact');
   feedback.installHintHost({
@@ -265,6 +270,7 @@ async function fresh(): Promise<Loaded> {
     input,
     movement,
     screens,
+    bf,
     i18n,
     fakes,
     dispatched,
@@ -299,11 +305,11 @@ function character(
   };
 }
 
-function npc(entityId: bigint, npcId: string): StoreNpcRow {
+function npc(entityId: bigint, npcId: string, zoneId = 0): StoreNpcRow {
   return {
     entityId,
     npcId,
-    zoneId: 0,
+    zoneId,
     homeX: 0,
     homeY: 0,
     wanderRadius: 0,
@@ -370,6 +376,59 @@ function tradeSession(sessionId: bigint, opener: string, partner: string): Store
   };
 }
 
+const BATTLE_MONSTER: StoreBattleMonster = {
+  speciesId: 1,
+  affinity: 'Plant',
+  level: 5,
+  currentHp: 20,
+  maxHp: 20,
+  statHp: 20,
+  statAttack: 5,
+  statDefense: 5,
+  statSpeed: 5,
+  statSpAttack: 5,
+  statSpDefense: 5,
+  knownSkillIds: [1],
+  status: null,
+};
+
+/** An ongoing PvP anchor with ME as side A, staging monster 1. */
+function ongoingBattle(battleId: bigint): StoreBattle {
+  return {
+    battleId,
+    playerIdentity: ME,
+    opponentIdentity: PEER,
+    outcome: 'Ongoing',
+    turnNumber: 1,
+    sideA: { active: 0, team: [BATTLE_MONSTER] },
+    sideB: { active: 0, team: [BATTLE_MONSTER] },
+    partyMonsterIds: [1n],
+    opponentMonsterIds: [],
+    createdAtMs: 0n,
+    weather: null,
+  };
+}
+
+/** The PvP tactical row of `battleId` in its deploy phase, on content map 1. */
+function deployingRow(battleId: bigint): StoreTacticalBattle {
+  return {
+    battleId,
+    kind: 'Pvp',
+    format: 1,
+    mapId: 1,
+    contentVersion: 1,
+    phase: 'Deploying',
+    round: 0,
+    initiative: [],
+    turnIdx: 0,
+    turnState: { kind: 'NotActive' },
+    tiePrioritySide: 'A',
+    pendingPadMs: 0,
+    attackDamageDealtA: 0,
+    attackDamageDealtB: 0,
+  };
+}
+
 function requestNotice(request: 'trade' | 'challenge', id: bigint): RequestNotice {
   return {
     kind: 'request',
@@ -390,7 +449,7 @@ function ownAt(m: Loaded, x: number, y: number, facing: WasmDirection = 'East', 
 
 /** An npc standing at (x, y) in `zone`. */
 function npcAt(m: Loaded, entityId: bigint, x: number, y: number, zone = 0, name = 'elder'): void {
-  m.session.store.upsertNpc(npc(entityId, name));
+  m.session.store.upsertNpc(npc(entityId, name, zone));
   m.session.store.upsertCharacter(character(entityId, x, y, 'South', zone), clock.now);
   m.session.store.flushBatch();
 }
@@ -602,7 +661,7 @@ describe('shell/interact: the world interaction, reached through the module', ()
   // --- 3. the candidates and the world chip ----------------------------------------------------
 
   // KILLS: candidates that ignore the faced tile, or read another identity's character
-  it('candidates name the npc on the faced tile, ahead of one on the own tile', async () => {
+  it('candidates name the npc on the faced tile and leave out one on the own tile', async () => {
     const m = await fresh();
     ownAt(m, 2, 6, 'East');
     npcAt(m, NPC_EID, 3, 6);
@@ -617,6 +676,28 @@ describe('shell/interact: the world interaction, reached through the module', ()
     const m = await fresh();
     npcAt(m, NPC_EID, 3, 6);
     expect(m.ia.worldPort.candidates()).toEqual([]);
+  });
+
+  // KILLS: the missing-own-character guard answering the remembered candidates instead of none
+  it('candidates are empty once the own character leaves the store', async () => {
+    const m = await fresh();
+    ownAt(m, 2, 6, 'East');
+    npcAt(m, NPC_EID, 3, 6);
+    expect(candidateKeys(m), 'precondition: the npc is faced').toEqual([`npc:${NPC_EID}`]);
+    m.session.store.removeCharacter(OWN_EID);
+    m.session.store.flushBatch();
+    m.ia.countInteractBatch();
+    expect(m.ia.worldPort.candidates()).toEqual([]);
+  });
+
+  // KILLS: the memo key built without its separators ((1, 23) and (12, 3) give the same key)
+  it('a move whose x and y digits run together the same way asks the rule again', async () => {
+    const m = await fresh();
+    ownAt(m, 1, 23, 'East');
+    npcAt(m, NPC_EID, 13, 3);
+    expect(candidateKeys(m), 'precondition: nothing is faced at (1, 23)').toEqual([]);
+    ownAt(m, 12, 3, 'East');
+    expect(candidateKeys(m)).toEqual([`npc:${NPC_EID}`]);
   });
 
   // KILLS: the memo dropped (a fresh array per call)
@@ -808,6 +889,58 @@ describe('shell/interact: the world interaction, reached through the module', ()
     const m = await fresh();
     const chips = m.ia.hintChips(m.frames.contextStack, null, [], []);
     expect(chipOf(chips, 'A')).toBeUndefined();
+  });
+
+  // KILLS: the Monsters frame's quick-Move flag not read from the screen host (always false)
+  it('hintChips over the Monsters frame in its list shows Move on X', async () => {
+    const m = await fresh();
+    const box = {
+      visible: false,
+      show: vi.fn((): void => {
+        box.visible = true;
+      }),
+      hide: vi.fn((): void => {
+        box.visible = false;
+      }),
+      paint: vi.fn(),
+    };
+    m.frames.openSeated(
+      'boxView',
+      m.frames.frameOpenOf(() => box),
+      () => box.show(),
+    );
+    expect(topFrame(m), 'precondition: the Monsters frame is on top').toEqual({
+      kind: 'screen',
+      id: 'boxView',
+    });
+    expect(m.frames.screenHost.monstersQuickMove, 'precondition: its list is up').toBe(true);
+    const chips = m.ia.hintChips(m.frames.contextStack, null, [], []);
+    expect(chipOf(chips, 'X')?.verb).toBe('Move');
+  });
+
+  // KILLS: the shown battle view's hint not handed to the hint bar (the battle's bare chips instead)
+  it('hintChips over a battle with its deploy panel shown shows the deploy panel`s verbs', async () => {
+    const m = await fresh();
+    m.bf.installBattlePort({
+      stack: () => m.frames.contextStack,
+      clearOutcomeEdge: m.frames.clearOutcomeEdge,
+    });
+    const mount = document.createElement('div');
+    document.body.append(mount);
+    m.bf.mountBattleFrame(mount);
+    m.session.store.upsertMonster(monster(1n, ME, 0, 10));
+    m.session.store.upsertBattle(ongoingBattle(51n));
+    m.session.store.reconcileTacticalBattlesFromView([deployingRow(51n)]);
+    m.bf.refreshBattle();
+    m.frames.syncStack();
+    expect(m.bf.deployPanel?.visible, 'precondition: the deploy panel shows').toBe(true);
+    expect(m.frames.contextStack[0].kind, 'precondition: the base is the battle').toBe('battle');
+    const hint = m.bf.battleHint();
+    const mode = hint !== undefined && 'deploy' in hint ? hint.deploy : undefined;
+    expect(mode, 'precondition: the deploy panel answers the hint').toBeDefined();
+    const chips = m.ia.hintChips(m.frames.contextStack, null, [], []);
+    expect(chipOf(chips, 'A')?.verb).toBe(mode === 'confirm' ? 'Deploy' : 'Assign');
+    expect(chipOf(chips, 'A')?.verb).not.toBe('OK');
   });
 
   // KILLS: requestWaiting always false, or true with nothing pending
@@ -1139,6 +1272,20 @@ describe('shell/interact: the world interaction, reached through the module', ()
     expect(m.fakes.pvp.visible).toBe(false);
   });
 
+  // KILLS: view not clearing the held directions (the Social frame already up pushes nothing)
+  it('view of a trade request while Social shows Trades clears the held directions', async () => {
+    const m = await fresh();
+    m.screens.openSocial('trades');
+    m.input.held.press('North', clock.now);
+    m.screens.openSocial('trades');
+    expect(m.input.held.isHeld('North'), 'control: a reopen of the shown frame keeps it').toBe(
+      true,
+    );
+    noticePort(m).view(requestNotice('trade', 5n));
+    expect(m.input.held.isHeld('North')).toBe(false);
+    expect(m.ctx.boundSocialTab).toBe('trades');
+  });
+
   // KILLS: a trade request's verdict asked for the challenge panel
   it('view of a trade request while Social shows Challenges opens nothing', async () => {
     const m = await fresh();
@@ -1291,15 +1438,16 @@ describe('shell/interact: the world interaction, reached through the module', ()
 
   // --- 7. the party ids ------------------------------------------------------------------------
 
-  /** Own: 1 slot 2, 2 slot 0, 3 slot 1 fainted, 4 boxed, 5 slot 3 traded; 6 another player's. */
+  /** Own: 1 slot 2, 2 slot 0, 3 slot 1 fainted, 4 boxed, 5 slot 3 traded; 6 another player's.
+   *  Written in the order 5, 3, 6, 1, 4, 2: the store order differs from id and slot order. */
   function seedParty(m: Loaded): void {
     const none = m.config.PARTY_SLOT_NONE;
-    m.session.store.upsertMonster(monster(1n, ME, 2, 10));
-    m.session.store.upsertMonster(monster(2n, ME, 0, 10));
-    m.session.store.upsertMonster(monster(3n, ME, 1, 0));
-    m.session.store.upsertMonster(monster(4n, ME, none, 10));
     m.session.store.upsertMonster(monster(5n, ME, 3, 10));
+    m.session.store.upsertMonster(monster(3n, ME, 1, 0));
     m.session.store.upsertMonster(monster(6n, PEER, 0, 10));
+    m.session.store.upsertMonster(monster(1n, ME, 2, 10));
+    m.session.store.upsertMonster(monster(4n, ME, none, 10));
+    m.session.store.upsertMonster(monster(2n, ME, 0, 10));
     m.session.store.reconcileTradeSessionsFromView([
       {
         ...tradeSession(9n, ME, PEER),
@@ -1310,13 +1458,11 @@ describe('shell/interact: the world interaction, reached through the module', ()
     m.session.store.flushBatch();
   }
 
-  const byBigint = (a: bigint, b: bigint): number => (a < b ? -1 : a > b ? 1 : 0);
-
-  // KILLS: ownPartyIds dropping a fainted or traded party monster, or including a boxed one
-  it('ownPartyIds lists every own party-slotted monster, fainted and traded included, and no boxed one', async () => {
+  // KILLS: ownPartyIds dropping a fainted or traded party monster, including a boxed one, or reordered
+  it('ownPartyIds lists every own party-slotted monster in store order, fainted and traded included, and no boxed one', async () => {
     const m = await fresh();
     seedParty(m);
-    expect(m.ia.ownPartyIds().sort(byBigint)).toEqual([1n, 2n, 3n, 5n]);
+    expect(m.ia.ownPartyIds()).toEqual([5n, 3n, 1n, 2n]);
   });
 
   // KILLS: eligibleChallengeIds including a fainted, traded or boxed monster, or out of slot order
