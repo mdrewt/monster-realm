@@ -79,6 +79,7 @@ import {
   tacticalOwnsStart,
   tacticsBattle,
 } from './shell/battleFrame';
+import { downloadBugBundle } from './shell/bugReport';
 import { installCommandPort } from './shell/commandPort';
 import {
   ACCOUNT_REQUIRED,
@@ -101,7 +102,6 @@ import {
 import {
   announceNow,
   dismissErrorToast,
-  errorRing,
   eventRing,
   installHintHost,
   mountFeedback,
@@ -291,14 +291,6 @@ import { challengeLayout, sheetLayout } from './ui/actionSheetModel';
 import { battleButton, battleRefused, isBareBattle, outcomeOnTop } from './ui/battlePolicy';
 import { resolvePartySlot } from './ui/boxModel';
 import type { OutcomeLine } from './ui/boxView';
-// F9 bug-bundle observability — session event ring + error ring +
-// pure bundle assembler + error overlay.
-import {
-  bugBundleFilename,
-  buildBugBundle,
-  type KeyStoreSnapshot,
-  serializeBugBundle,
-} from './ui/bugBundle';
 import { type CareOutcome, performCare } from './ui/careAction';
 import type { ClaimViewHandlers } from './ui/claimView';
 import { closeContextSheet, createContextSheet, renderContextSheet } from './ui/contextSheet';
@@ -2085,58 +2077,6 @@ if (import.meta.env.DEV) {
 // bug-report bundle reads window.__mrBuild to pin which build a finding came from; it carries
 // only non-secret build metadata (short sha + timestamp), so there is no leak/authz concern.
 (window as unknown as { __mrBuild: typeof BUILD_INFO }).__mrBuild = BUILD_INFO;
-
-// Client-only bug bundle — NO network (works when the connection is the bug).
-/** Project the store into the no-PII KeyStoreSnapshot — reads only ids/counts, never a name. */
-function projectKeyStore(): KeyStoreSnapshot {
-  const prof = identity !== '' ? store.profile(identity) : undefined;
-  return {
-    playerCount: store.playerCount,
-    ownEntityId: identity !== '' ? (store.ownEntityId(identity)?.toString() ?? null) : null,
-    currentZoneId: rawMap.zone_id,
-    ongoingBattleId: (() => {
-      const b = identity !== '' ? store.ongoingBattle(identity) : undefined;
-      return b ? b.battleId.toString() : null;
-    })(),
-    ownRating: prof?.rating ?? null,
-    ownWins: prof?.wins ?? null,
-    ownLosses: prof?.losses ?? null,
-    ownMonsterCount: identity !== '' ? store.ownMonsters(identity).length : 0,
-    inventoryCount: identity !== '' ? store.ownInventory(identity).length : 0,
-  };
-}
-function downloadBugBundle(): void {
-  // one timestamp for both the bundle body and the filename (they must match).
-  const capturedAtMs = Date.now();
-  const bundle = buildBugBundle({
-    build: BUILD_INFO,
-    identity,
-    zoneId: rawMap.zone_id,
-    capturedAtMs,
-    events: eventRing.snapshot(),
-    errors: errorRing.snapshot(),
-    store: projectKeyStore(),
-  });
-  // serialize INSIDE the try so a (bigint-total, but defense-in-depth) serialize
-  // fault also routes to the console fallback rather than escaping the keydown handler.
-  let json = '';
-  try {
-    json = serializeBugBundle(bundle);
-    const blob = new Blob([json], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = bugBundleFilename(BUILD_INFO.sha, capturedAtMs);
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
-  } catch {
-    // CSP/sandbox/serialize fallback: never silently no-op. Log whatever we have.
-    console.log('[bug-bundle]', json || bundle);
-    reportError('download-blocked', i18nT('chrome.status.bugBundleBlocked'));
-  }
-}
 
 async function main(): Promise<void> {
   // surface the build stamp in the non-intrusive corner element (#build-stamp

@@ -235,7 +235,7 @@ const NEWER_EN = 'This server runs a newer Monster Realm. Update the game to joi
 const OLDER_EN = 'This server runs an older Monster Realm. Its host must update it.';
 const NEWER_FR = `Ce serveur utilise une version plus r${E_ACUTE}cente de Monster Realm. Mettez le jeu ${A_GRAVE} jour pour le rejoindre.`;
 const OLDER_FR = `Ce serveur utilise une version plus ancienne de Monster Realm. Son h${O_CIRCUMFLEX}te doit le mettre ${A_GRAVE} jour.`;
-/** The bug-bundle blocked hint (download-blocked), as main.ts reports it. */
+/** The bug-bundle blocked hint (download-blocked), as shell/bugReport.ts reports it. */
 const BUG_BUNDLE_BLOCKED_EN = 'bug bundle: download blocked — copy from console';
 const GATE_QUERY = 'SELECT * FROM module_info';
 /** The two world views a `local` or `private` connection's base set holds. */

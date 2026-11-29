@@ -826,6 +826,8 @@ describe('catalogParity (M24 S7, ADR-0263 §5.3)', () => {
       // The account screens' owner: the export download's blocked line and the export-complete
       // announcement.
       'shell/account.ts',
+      // The bug report's owner: the bundle download's blocked line.
+      'shell/bugReport.ts',
       // The world interaction's owner: the world chip, its picker and sheet rows, and their words.
       'shell/interact.ts',
       // The own character's owner: the zone switch resolves its failure report and its zone cue.
@@ -897,6 +899,8 @@ describe('catalogParity (M24 S7, ADR-0263 §5.3)', () => {
     if (screens === undefined) throw new Error('shell/screens.ts missing from the census walk');
     const interact = census.find((f) => f.file === 'shell/interact.ts');
     if (interact === undefined) throw new Error('shell/interact.ts missing from the census walk');
+    const bugReport = census.find((f) => f.file === 'shell/bugReport.ts');
+    if (bugReport === undefined) throw new Error('shell/bugReport.ts missing from the census walk');
     // Each `t` binding is pinned on its own file: main.ts imports the resolver's `t` ALIASED to
     // `i18nT` (with `tf`), and shell/feedback.ts imports a11yCopy's `t` BARE. A scanner keyed on
     // the literal name `t` alone would miss the aliased binding, or read main.ts's `i18nT` calls as
@@ -965,6 +969,8 @@ describe('catalogParity (M24 S7, ADR-0263 §5.3)', () => {
     // `quest.complete.{done,reward}` and `tradeSession.notice.closed` are not in this list: the
     // quest-completion acknowledgement and the trade-session listener that resolve them are
     // shell/screens.ts's, pinned on that file below.
+    // `chrome.status.bugBundleBlocked` is not in this list: the bundle download that resolves it is
+    // shell/bugReport.ts's, pinned on that file below.
     // `chrome.chip.ok`, `interact.challenge.size`, `interact.chip`, `interact.healer`, the five
     // `interact.verb.*`, `kit.sheet.close`, `notice.sheet.{accept,decline,view}` and `prompt.no`
     // are not in this list: the world chip, its rows and their words that resolve them are
@@ -973,7 +979,6 @@ describe('catalogParity (M24 S7, ADR-0263 §5.3)', () => {
     // picker's accessible name.
     expect(Array.from(i18nLiteralKeys).sort(), 'main.ts i18n-bound literal keys').toEqual([
       'chrome.rename.updated',
-      'chrome.status.bugBundleBlocked',
       'chrome.status.partyFull',
       // uif-16b (named intentional change, WF1-A10): 'chrome.status.privacyOverlayBusy' leaves
       // main.ts with `reportError('privacy-busy', …)` (Profile is one dialog).
@@ -1159,6 +1164,23 @@ describe('catalogParity (M24 S7, ADR-0263 §5.3)', () => {
       interact.calls.filter((c) => c.module === 'a11y'),
       'shell/interact.ts makes no a11y-bound call',
     ).toEqual([]);
+    // shell/bugReport.ts resolves the bundle download's blocked line through the i18n resolver's
+    // `t` (bound as `i18nT`), and nothing through a11yCopy. Compared as a sorted set of (kind,
+    // binding, key).
+    expect(
+      Array.from(
+        new Set(
+          bugReport.calls
+            .filter((c) => c.module === 'i18n')
+            .map((c) => `${c.kind} ${c.orig} ${String(c.literal)}`),
+        ),
+      ).sort(),
+      'shell/bugReport.ts resolves exactly the bundle download key, as a literal key',
+    ).toEqual(['literal t chrome.status.bugBundleBlocked']);
+    expect(
+      bugReport.calls.filter((c) => c.module === 'a11y'),
+      'shell/bugReport.ts makes no a11y-bound call',
+    ).toEqual([]);
     // The union of the literal keys the seven files resolve, per binding, is a fixed list written
     // out here (never computed from one of the files): main.ts's i18n list above plus
     // shell/session.ts's, shell/notices.ts's, shell/movement.ts's, shell/account.ts's and
@@ -1166,6 +1188,7 @@ describe('catalogParity (M24 S7, ADR-0263 §5.3)', () => {
     // key. A key that leaves main.ts
     // for one of the shell modules keeps the union; a key that is dropped on the way shrinks it.
     // The spread also takes shell/interact.ts, the eighth file; its keys are not main.ts's.
+    // And shell/bugReport.ts, the ninth: its one key left main.ts's list, so the union keeps it.
     const unionOfLiteralKeys = (module: 'i18n' | 'a11y'): string[] =>
       Array.from(
         new Set(
@@ -1178,6 +1201,7 @@ describe('catalogParity (M24 S7, ADR-0263 §5.3)', () => {
             ...account.calls,
             ...screens.calls,
             ...interact.calls,
+            ...bugReport.calls,
           ]
             .filter((c) => c.module === module && c.kind === 'literal' && c.literal !== undefined)
             .map((c) => c.literal as string),
