@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 /**
- * main.feedbackI18n.test.ts — RUNTIME gate over main.ts's shop-feedback lines routing through
+ * main.feedbackI18n.test.ts — RUNTIME gate over shell/commands.ts's shop-feedback lines routing through
  * the i18n catalog (slice 21r-b, gate B1).
  *
  * SOURCE OF TRUTH — EARS criterion B1: ALL 15 messages the 21r-b plan names move into

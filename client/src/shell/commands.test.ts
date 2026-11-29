@@ -12,11 +12,13 @@
 // clock) and on the fresh live region; the inertness test also spies the fresh store's
 // `onBatchApplied` and the fresh resolver, and wraps `addEventListener` on `window` and `document`,
 // undoing the wrappers afterwards.
-import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, expectTypeOf, it, type Mock, vi } from 'vitest';
 import type {
   StoreBattle,
   StoreBattleChallenge,
+  StoreBattleEvent,
   StoreBattleMonster,
+  StoreBattleUnit,
   StoreItemRow,
   StoreMonsterPub,
   StorePlayerConversation,
@@ -38,6 +40,8 @@ const EXPORTS = ['applyStack', 'clearCareInFlight', 'dispatch'];
 
 const ME = 'a1'.repeat(32);
 const PEER = 'b2'.repeat(32);
+const OTHER = 'c3'.repeat(32);
+const WILD = '0'.repeat(64);
 
 const CHECK = String.fromCharCode(0x2713);
 const MINUS = String.fromCharCode(0x2212);
@@ -53,6 +57,7 @@ const WALKED_AWAY = 'Conversation ended: you moved too far away.';
 const LEFT_ZONE = 'Conversation ended: you left the area.';
 const NPC_GONE = 'Conversation ended: they are no longer here.';
 const DISCONNECTED = `disconnected ${EM_DASH} try again`;
+const TOO_LATE = `Too late ${EM_DASH} already acting`;
 const buyItemLine = (qty: number, name: string, gold: string): string =>
   `${CHECK} Bought ${qty} ${name} (${MINUS}${gold}g)`;
 const buyCountLine = (qty: number): string => `${CHECK} Bought ${TIMES}${qty}`;
@@ -209,12 +214,12 @@ const BATTLE_MONSTER: StoreBattleMonster = {
   status: null,
 };
 
-/** The battle anchor with ME as side A against PEER, staging monster 7. */
-function anchor(battleId: bigint, outcome: string): StoreBattle {
+/** The battle anchor with ME as side A against `opponent`, staging monster 7. */
+function anchor(battleId: bigint, outcome: string, opponent: string = PEER): StoreBattle {
   return {
     battleId,
     playerIdentity: ME,
-    opponentIdentity: PEER,
+    opponentIdentity: opponent,
     outcome,
     turnNumber: 1,
     sideA: { active: 0, team: [BATTLE_MONSTER] },
@@ -244,6 +249,72 @@ function tactical(battleId: bigint, phase: StoreTacticalBattle['phase']): StoreT
     attackDamageDealtA: 0,
     attackDamageDealtB: 0,
   };
+}
+
+const UNIT_STATS = { hp: 31, attack: 7, defense: 7, speed: 7, sp_attack: 7, sp_defense: 7 };
+
+/** An Active species-1 unit: the own monster 7 on side A, or a wild on side B. */
+function unit(
+  battleId: bigint,
+  unitId: number,
+  own: boolean,
+  x: number,
+  y: number,
+): StoreBattleUnit {
+  return {
+    unitId,
+    battleId,
+    owner: own ? ME : null,
+    monsterId: own ? 7n : null,
+    affinity: 'Plant',
+    row: {
+      id: unitId,
+      side: own ? 'A' : 'B',
+      slot: 0,
+      species_id: 1,
+      level: 5,
+      stats: UNIT_STATS,
+      pos: { x, y },
+      cur_hp: 31,
+      status: null,
+      budget: { ap: 6, strides_used: 0, attacks: 0, last: null },
+      guard: false,
+      first_stand: false,
+      state: 'Active',
+      stance: own ? null : 'Aggressive',
+      wild_index: own ? null : 0,
+    },
+  };
+}
+
+/** A wild battle 71 in its Active phase, waiting on the own unit 61, with the tactical shell shown. */
+function showTacticalShell(m: Loaded): void {
+  const mount = document.createElement('div');
+  document.body.append(mount);
+  m.bf.mountBattleFrame(mount);
+  const store = m.session.store;
+  store.upsertMonster(monster(7n, ME, 0));
+  store.upsertBattle(anchor(71n, 'Ongoing', WILD));
+  store.reconcileBattleUnitsFromView([unit(71n, 61, true, 1, 1), unit(71n, 62, false, 1, 5)]);
+  store.reconcileTacticalBattlesFromView([
+    {
+      ...tactical(71n, 'Active'),
+      kind: 'Wild',
+      initiative: [62, 61],
+      turnIdx: 1,
+      turnState: { kind: 'Waiting', unitId: 61 },
+    },
+  ]);
+  const event: StoreBattleEvent = {
+    eventId: 7100n,
+    battleId: 71n,
+    seq: 0,
+    round: 1,
+    payload: { tag: 'RoundEnded', value: { round: 1 } },
+  };
+  store.reconcileBattleEventsFromView([event]);
+  m.bf.refreshBattle();
+  expect(m.bf.tacticsBattle?.visible, 'precondition: the tactical shell shows').toBe(true);
 }
 
 /** An Ongoing battle row, reconciled into the stack: the battle is the base. */
@@ -322,6 +393,57 @@ function openPlayer(m: Loaded, id: FrameId, hides: FrameId[]): { shown: boolean 
     },
   );
   return state;
+}
+
+/** A recording view: `show` and `hide` set its `visible`; every paint is recorded. */
+interface FakeView {
+  visible: boolean;
+  readonly show: Mock<() => void>;
+  readonly hide: Mock<() => void>;
+  readonly render: Mock<(vm: unknown) => void>;
+  readonly paint: Mock<(...args: unknown[]) => void>;
+  readonly setCovered: Mock<(covered: boolean) => void>;
+}
+
+function fakeView(): FakeView {
+  const view: FakeView = {
+    visible: false,
+    show: vi.fn((): void => {
+      view.visible = true;
+    }),
+    hide: vi.fn((): void => {
+      view.visible = false;
+    }),
+    render: vi.fn(),
+    paint: vi.fn(),
+    setCovered: vi.fn(),
+  };
+  return view;
+}
+
+/** The main menu, How to Play and the trade session editor, mounted as recording views. */
+function mountFakes(m: Loaded): {
+  readonly menu: FakeView;
+  readonly help: FakeView;
+  readonly editor: FakeView;
+} {
+  const menu = fakeView();
+  const help = fakeView();
+  const editor = fakeView();
+  m.views.mountViews({
+    menuView: menu as unknown as ViewHandles['menuView'],
+    helpView: help as unknown as ViewHandles['helpView'],
+    tradeSessionView: editor as unknown as ViewHandles['tradeSessionView'],
+  });
+  return { menu, help, editor };
+}
+
+/** A real world line, mounted: what a hint kind paints. */
+function mountStatus(m: Loaded): HTMLElement {
+  const status = document.createElement('div');
+  document.body.append(status);
+  m.feedback.mountFeedback({ statusEl: status });
+  return status;
 }
 
 /** The text the toast shows, or null while it is hidden. */
@@ -1044,7 +1166,7 @@ describe('shell/commands: the dispatcher, the stack move and the care guard, rea
   });
 
   // KILLS: a text-entry frame's close hiding its owner
-  it('a dropped text-entry frame closes nothing', async () => {
+  it('a dropped text-entry frame leaves its owner frame shown and on the stack', async () => {
     const m = await fresh();
     const hides: FrameId[] = [];
     openPlayer(m, 'helpView', hides);
@@ -1099,5 +1221,254 @@ describe('shell/commands: the dispatcher, the stack move and the care guard, rea
     expect(m.bf.dismissedBattleId).toBe(31n);
     expect(m.bf.resultsPanel?.visible).toBe(false);
     expect(m.frames.contextStack).toEqual([{ kind: 'world' }]);
+  });
+
+  // --- 6. dispatch: the remaining arms ---------------------------------------------------------
+
+  // KILLS: the care slot released only on a fulfilled care (`.then` for `.finally`)
+  it('a care whose outcome line throws still releases its slot', async () => {
+    const m = await fresh();
+    const line = vi.fn<OutcomeLine>(() => {
+      throw new Error('line broke');
+    });
+    await expect(m.cmd.dispatch({ kind: 'care', monsterId: 1n }, line)).rejects.toThrow(
+      'line broke',
+    );
+    await m.cmd.dispatch({ kind: 'care', monsterId: 1n });
+    expect(callsTo(m, 'care')).toEqual([{ monsterId: 1n }, { monsterId: 1n }]);
+  });
+
+  // KILLS: the frozen-link care routed on a hint kind (the world hint line, not the toast)
+  it('a care on a frozen link with no outcome line shows the disconnected line on the toast, not the world hint', async () => {
+    const m = await fresh();
+    const status = mountStatus(m);
+    m.link.frozen = true;
+    await m.cmd.dispatch({ kind: 'care', monsterId: 1n });
+    expect(m.link.calls).toEqual([]);
+    expect(toastText(m)).toBe(DISCONNECTED);
+    expect(status.textContent).toBe('');
+    expect(m.feedback.worldHints).toEqual([]);
+  });
+
+  // KILLS: the already-acting route dropped, or routed on a hint kind
+  it('a cancelQueue the server answers AlreadyActing shows the too-late line on the toast and reports nothing', async () => {
+    const m = await fresh();
+    const status = mountStatus(m);
+    m.link.replies.set('cancelQueue', () =>
+      Promise.reject(senderError('cancel_queue: AlreadyActing')),
+    );
+    await m.cmd.dispatch({ kind: 'cancelQueue', battleId: 71n, unitId: 61 });
+    expect(callsTo(m, 'cancelQueue')).toEqual([{ battleId: 71n, unitId: 61 }]);
+    expect(toastText(m)).toBe(TOO_LATE);
+    expect(status.textContent).toBe('');
+    expect(m.feedback.errorRing.snapshot()).toEqual([]);
+  });
+
+  // KILLS: every cancelQueue refusal read as the cancel race
+  it('any other cancelQueue refusal keeps the guarded send`s report', async () => {
+    consoleErrorExpected = true;
+    const m = await fresh();
+    m.link.replies.set('cancelQueue', () => Promise.reject(senderError('not your turn')));
+    await m.cmd.dispatch({ kind: 'cancelQueue', battleId: 71n, unitId: 61 });
+    expect(toastText(m)).toBe('cancel-queue: not your turn');
+    expect(vi.mocked(console.error).mock.calls).toEqual([
+      ['[status]', 'cancel-queue: not your turn'],
+    ]);
+  });
+
+  // KILLS: openMenu asking How to Play's verdict (How to Play never blocks itself)
+  it('openMenu opens nothing while How to Play shows', async () => {
+    const m = await fresh();
+    const v = mountFakes(m);
+    m.screens.openHelp();
+    expect(v.help.visible, 'precondition: How to Play shows').toBe(true);
+    await m.cmd.dispatch({ kind: 'openMenu' });
+    expect(v.menu.show).not.toHaveBeenCalled();
+    expect(m.frames.upperIds()).toEqual(['helpView']);
+  });
+
+  it('openMenu at the bare world opens the menu', async () => {
+    const m = await fresh();
+    const v = mountFakes(m);
+    await m.cmd.dispatch({ kind: 'openMenu' });
+    expect(v.menu.show).toHaveBeenCalledTimes(1);
+    expect(m.frames.upperIds()).toEqual(['menuView']);
+  });
+
+  // KILLS: toggleHelp refusing over the menu (the menu left in the visible set it is judged on)
+  it('toggleHelp opens How to Play over the menu', async () => {
+    const m = await fresh();
+    const v = mountFakes(m);
+    await m.cmd.dispatch({ kind: 'openMenu' });
+    expect(v.menu.visible, 'precondition: the menu shows').toBe(true);
+    await m.cmd.dispatch({ kind: 'toggleHelp' });
+    expect(v.help.visible).toBe(true);
+    expect(m.frames.upperIds()).toEqual(['menuView', 'helpView']);
+  });
+
+  // KILLS: toggleHelp ignoring its verdict
+  it('toggleHelp opens nothing over a frame that guards the screen', async () => {
+    const m = await fresh();
+    const v = mountFakes(m);
+    openPlayer(m, 'questLogView', []);
+    await m.cmd.dispatch({ kind: 'toggleHelp' });
+    expect(v.help.show).not.toHaveBeenCalled();
+    expect(m.frames.upperIds()).toEqual(['questLogView']);
+  });
+
+  // KILLS: How to Play closed through its view's hide with no stack sync
+  it('toggleHelp with How to Play shown closes it through the stack move, and the stack is synced', async () => {
+    const m = await fresh();
+    const v = mountFakes(m);
+    m.screens.openHelp();
+    expect(m.frames.upperIds(), 'precondition: How to Play is on the stack').toEqual(['helpView']);
+    await m.cmd.dispatch({ kind: 'toggleHelp' });
+    expect(v.help.hide).toHaveBeenCalledTimes(1);
+    expect(m.frames.contextStack).toEqual([{ kind: 'world' }]);
+  });
+
+  // KILLS: empty deploy picks sent
+  it('deployUnits with no picks settles at once and sends nothing', async () => {
+    const m = await fresh();
+    const done = m.cmd.dispatch({ kind: 'deployUnits', battleId: 51n, picks: [] });
+    expect(await settlesAtOnce(done)).toBe(true);
+    expect(m.link.calls).toEqual([]);
+  });
+
+  it('deployUnits with picks sends the battle and its picks', async () => {
+    const m = await fresh();
+    const picks = [
+      { monsterId: 7n, slot: 0 },
+      { monsterId: 8n, slot: 1 },
+    ];
+    await m.cmd.dispatch({ kind: 'deployUnits', battleId: 51n, picks });
+    expect(m.link.calls).toEqual([['deployUnits', { battleId: 51n, picks }]]);
+  });
+
+  // KILLS: the unit released on an accepted submit
+  it('an accepted submitQueue sends the plan and keeps the unit`s in-flight key', async () => {
+    const m = await fresh();
+    showTacticalShell(m);
+    const shell = m.bf.tacticsBattle;
+    if (shell === undefined) throw new Error('fixture: the tactical shell is built');
+    const release = vi.spyOn(shell, 'release').mockImplementation(() => undefined);
+    await m.cmd.dispatch({ kind: 'submitQueue', battleId: 71n, unitId: 61, entries: [] });
+    expect(callsTo(m, 'submitQueue')).toEqual([{ battleId: 71n, unitId: 61, entries: [] }]);
+    expect(release).not.toHaveBeenCalled();
+  });
+
+  // KILLS: a refused submit not releasing the unit
+  it('a refused submitQueue releases the unit and reports the refusal', async () => {
+    consoleErrorExpected = true;
+    const m = await fresh();
+    showTacticalShell(m);
+    const shell = m.bf.tacticsBattle;
+    if (shell === undefined) throw new Error('fixture: the tactical shell is built');
+    const release = vi.spyOn(shell, 'release').mockImplementation(() => undefined);
+    m.link.replies.set('submitQueue', () => Promise.reject(senderError('stale turn')));
+    await m.cmd.dispatch({ kind: 'submitQueue', battleId: 71n, unitId: 61, entries: [] });
+    expect(release.mock.calls).toEqual([[61]]);
+    expect(toastText(m)).toBe('submit-queue: stale turn');
+  });
+
+  // KILLS: the release's throw left to reject the send (no try), or swallowed unreported
+  it('a release that throws is reported as a paint error, and the refused send still resolves', async () => {
+    consoleErrorExpected = true;
+    const m = await fresh();
+    showTacticalShell(m);
+    const shell = m.bf.tacticsBattle;
+    if (shell === undefined) throw new Error('fixture: the tactical shell is built');
+    const thrown = new Error('repaint broke');
+    vi.spyOn(shell, 'release').mockImplementation(() => {
+      throw thrown;
+    });
+    m.link.replies.set('submitQueue', () => Promise.reject(senderError('stale turn')));
+    await expect(
+      m.cmd.dispatch({ kind: 'submitQueue', battleId: 71n, unitId: 61, entries: [] }),
+    ).resolves.toBeUndefined();
+    expect(vi.mocked(console.error).mock.calls).toContainEqual(['[screen] paint error', thrown]);
+    expect(m.feedback.errorRing.snapshot().map((r) => r.message)).toContain(
+      'screen paint: repaint broke',
+    );
+  });
+
+  // KILLS: the send not noted as a pending open; the pending open kept after the refusal; the
+  // session looked up for another partner
+  it('a refused openTradeSession drops its pending open and opens the session the other player won', async () => {
+    consoleErrorExpected = true;
+    const m = await fresh();
+    const v = mountFakes(m);
+    const ctx = await import('./screenContext');
+    const answer = deferred();
+    m.link.replies.set('openTradeSession', () => answer.promise);
+    const done = m.cmd.dispatch({ kind: 'openTradeSession', partnerIdentity: PEER });
+    expect(m.screens.pendingTradeOpen?.partner).toBe(PEER);
+    const sent = callsTo(m, 'openTradeSession') as { partner: { toHexString(): string } }[];
+    expect(sent.map((a) => a.partner.toHexString())).toEqual([PEER]);
+    m.session.store.reconcileTradeSessionsFromView([
+      { ...incomingSession(3n), opener: OTHER },
+      { ...incomingSession(4n), partner: OTHER },
+      incomingSession(5n),
+    ]);
+    answer.reject(senderError('session exists'));
+    await done;
+    expect(m.screens.pendingTradeOpen).toBeNull();
+    expect(ctx.boundTradeSessionId).toBe(5n);
+    expect(v.editor.visible).toBe(true);
+    expect(m.frames.upperIds()).toEqual(['tradeSessionView']);
+  });
+
+  // KILLS: the worldIsBare check dropped (the editor opened over the menu, which never blocks it)
+  it('a refused openTradeSession opens no editor while the menu is up', async () => {
+    consoleErrorExpected = true;
+    const m = await fresh();
+    const v = mountFakes(m);
+    await m.cmd.dispatch({ kind: 'openMenu' });
+    expect(m.frames.upperIds(), 'precondition: the menu is up').toEqual(['menuView']);
+    m.session.store.reconcileTradeSessionsFromView([incomingSession(5n)]);
+    m.link.replies.set('openTradeSession', () => Promise.reject(senderError('session exists')));
+    await m.cmd.dispatch({ kind: 'openTradeSession', partnerIdentity: PEER });
+    expect(v.editor.show).not.toHaveBeenCalled();
+    expect(m.frames.upperIds()).toEqual(['menuView']);
+  });
+
+  // KILLS: an item line's qty replaced; the monster ids or the currency dropped
+  it('setTradeOffer sends the whole side: monster ids, each item line with its qty, and the currency', async () => {
+    const m = await fresh();
+    await m.cmd.dispatch({
+      kind: 'setTradeOffer',
+      sessionId: 5n,
+      monsterIds: [1n, 2n],
+      items: [
+        { itemId: 3, qty: 4 },
+        { itemId: 6, qty: 7 },
+      ],
+      currency: 50n,
+    });
+    expect(m.link.calls).toEqual([
+      [
+        'setTradeOffer',
+        {
+          sessionId: 5n,
+          monsterIds: [1n, 2n],
+          items: [
+            { itemId: 3, qty: 4 },
+            { itemId: 6, qty: 7 },
+          ],
+          currency: 50n,
+        },
+      ],
+    ]);
+  });
+
+  // KILLS: cancelChallenge marking the request answered
+  it('cancelChallenge sends the cancel and leaves the request waiting', async () => {
+    const m = await fresh();
+    m.session.store.upsertChallenge(incomingChallenge(9n));
+    m.link.replies.set('cancelChallenge', () => new Promise<void>(() => {}));
+    void m.cmd.dispatch({ kind: 'cancelChallenge', challengeId: 9n });
+    expect(m.link.calls).toEqual([['cancelChallenge', { challengeId: 9n }]]);
+    expect(pendingKeys(m)).toEqual(['challenge-9']);
+    expect(m.notices.answeredRequests.has('challenge-9')).toBe(false);
   });
 });

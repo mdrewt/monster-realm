@@ -583,7 +583,8 @@ export const CATALOG_FR: Catalog = Object.freeze({
   // @desc: Feedback line inside an overlay (shop, trade, trade offer, rename, care, session) when
   // the player acted while the connection was down, so nothing was sent. Same wording as
   // chrome.status.disconnected without its {where} prefix.
-  // careAction.ts:72 (performCare, for the care, shop and rename arms of shell/commands.ts), sessionModel.ts:31
+  // careAction.ts:72 (performCare, for the care, shop and rename arms of shell/commands.ts),
+  // sessionModel.ts:31
   'chrome.feedback.disconnected': 'déconnecté — réessayez',
   // @desc: Feedback line in the profile-rename dialog after the new display name was saved.
   // shell/commands.ts (dispatch, the `setProfileName` arm)

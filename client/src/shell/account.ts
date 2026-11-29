@@ -4,8 +4,8 @@
 // (`recomputeExportAssembly`, then `repaintOwnName`), mounts the views, calls the drivers from the
 // menu, the view handlers and the `connect` callbacks, and writes the rest through the owner
 // functions at the end of the file; `shell/commands.ts` calls the drivers from the commands. Its
-// module scope builds the sign-in offer and the
-// Profile frame's open registration; it registers nothing and writes nothing to the document.
+// module scope builds the sign-in offer and the Profile frame's open registration; it registers
+// nothing and writes nothing to the document.
 
 import { claimCode } from '../net/claimCode';
 import { saveFile } from '../platform/handoff';

@@ -1238,7 +1238,7 @@ tactics memos and the server-time estimate the battle countdowns read. `refreshB
 the frame on each batch, and the frame loop pumps the countdown and the PvP clock on the estimate
 (`pumpStillThere`, `pumpClock`). The views' handlers run commands through the command port. Only
 that module assigns its state; `main.ts` reads the three views, the results wait, the latch and
-the estimate through their imports, and calls its owner functions:
+the estimate through their imports, and `main.ts` and `shell/commands.ts` call its owner functions:
 - `main()` mounts the views' element at boot (`mountBattleFrame`);
 - `closeFrame` (`shell/commands.ts`) continues a terminal outcome: it latches the battle and hides
   every battle view (`continueOutcome`);
@@ -1398,21 +1398,21 @@ blocked download. `shell/commands.ts` calls it from `dispatch`'s `reportProblem`
 projection; it registers nothing and writes nothing to the document.
 
 `shell/commands.ts` runs one command. `dispatch` is the one exhaustive switch over `Command` that
-the router's commands and every view callback reach; an arm that calls a reducer goes through the
-guarded send or the feedback core (`performCare`) and hands back the promise a view's lock waits on.
-It holds the command's two refusals: a command the battle refuses paints its reason on the toast and
-says it at once, and a buy or sell whose quantity the reducer cannot carry sends nothing and logs.
-It holds the outcome lines its care, shop and rename arms route, the line a conversation the server
-ended shows, and `applyStack`, which closes every frame a stack move drops, top first, each through
-its own path (the dialogue is ended, the battle outcome continues, any other frame is hidden), then
-syncs the stack. Only that module touches the care in flight per monster: `dispatch` takes a
-monster's slot for one care and releases it when that care settles, and `onReconnect` clears every
-slot (`clearCareInFlight`), since the SDK never settles a reducer promise after a drop. `main.ts`
-installs `dispatch` and `applyStack` as the command port, runs the router's commands, the
-accelerators' stack moves, the views' callbacks and the results auto-advance through them, and calls
-`clearCareInFlight` from `onReconnect`. Its module scope declares the settled promise, the in-flight
-map and the three outcome sinks; it registers nothing, writes nothing to the document and resolves
-no string.
+the router's commands and every view callback reach; an arm that calls a reducer itself goes through
+the guarded send or the feedback core (`performCare`) and hands back the promise a view's lock waits
+on. It holds the command's two refusals: a command the battle refuses paints its reason on the toast
+and says it at once, and a buy or sell whose quantity the reducer cannot carry sends nothing and
+logs. It holds the outcome lines its care, shop and rename arms route, the line a conversation the
+server ended shows, and `applyStack`, which closes every frame a stack move drops, top first, each
+through its own path (a text entry closes nothing, the dialogue is ended, the battle outcome
+continues, any other frame is hidden), then syncs the stack. Only that module touches the care in
+flight per monster: `dispatch` takes a monster's slot for one care and releases it when that care
+settles, and `onReconnect` clears every slot (`clearCareInFlight`), since the SDK never settles a
+reducer promise after a drop. `main.ts` installs `dispatch` and `applyStack` as the command port,
+runs the router's commands, the accelerators' stack moves, the views' callbacks and the results
+auto-advance through them, and calls `clearCareInFlight` from `onReconnect`. Its module scope
+declares the settled promise, the in-flight map and the three outcome sinks; it registers nothing,
+writes nothing to the document and resolves no string.
 
 A lower shell module reaches upward through a port `main.ts` installs, or through the parameter
 object of a frame-loop pump. Five ports are installed. The world hint's host (`installHintHost`,
