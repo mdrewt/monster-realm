@@ -204,7 +204,7 @@ async function readHookCallCount(page: Page): Promise<number> {
 /**
  * Renames `page`'s own player through the REAL production UI (closeAll -> N ->
  * rename-input -> rename-submit), copied from rename.spec.ts:228-245. Leaves NO overlay open on
- * exit (the rename overlay does NOT auto-close on success, main.ts:2182-2186, so this runs
+ * exit (the rename overlay does NOT auto-close on success, shell/commands.ts `setProfileName`, so this runs
  * closeAll again after the feedback confirms) — required because the incoming-challenge banner
  * path and A's own face-to-face A press both need a bare world. ctl-11a: N opens the Name screen
  * through the main menu (Profile > Name), so that closeAll takes the menu too.
