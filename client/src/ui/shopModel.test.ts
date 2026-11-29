@@ -1038,7 +1038,7 @@ describe('buildShopViewModelForShop [uxd2-3]: delegation is REAL (sell side + wa
 //   A needed row missing, a malformed field, or a qty that is not validShopQty: the count arm,
 //   never a throw, never a partial line, never an `Unknown (#N)` name.
 //
-// main.ts's dispatch call site is not try/catch-wrapped, so a throw here would escape dispatch:
+// shell/commands.ts's dispatch call site is not try/catch-wrapped, so a throw here would escape dispatch:
 // totality is load-bearing. Every expectation below is a literal, never derived from the model.
 // ===========================================================================
 

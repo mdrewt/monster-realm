@@ -304,7 +304,7 @@ built, the symbols it holds. None is superseded and none is dropped.
 | 13 | `shell/menu.ts` | kept; takes the sign-in gate and a world's gate; its host carries the boot locale and whether the client has a world access | none: built |
 | 14 | `shell/interact.ts` | kept; `evolutionNoticeOk` is a mount of `shell/views.ts` | none: built |
 | 15 | `shell/bugReport.ts` | kept | none: built |
-| 16 | `shell/commands.ts` | kept | 13 |
+| 16 | `shell/commands.ts` | kept | none: built |
 | 17 | `shell/input.ts` | kept; takes the pad poll | 14 |
 | 18 | `shell/devHooks.ts` | kept; takes `MrSessionOffer`, `mrSessionOffer` | 15 |
 
@@ -371,7 +371,6 @@ fixed in the slice. The slice for a row deletes that row. The symbol lists are m
 
 | # | Module | Kind | Tier | Creates | Covering tests | Feature change |
 |---|---|---|---|---|---|---|
-| 13 | commands | interface | hard | `client/src/shell/commands.ts` | `client/src/main.dispatch.test.ts`, `client/src/main.partyFull.test.ts`, `client/src/main.shopBalance.test.ts`, `client/src/main.feedbackCore.test.ts` | none added, none removed |
 | 14 | input | interface | hard | `client/src/shell/input.ts` | `client/src/main.input.test.ts`, `client/src/main.remap.test.ts`, `client/src/main.accel.test.ts`, `client/src/main.controls.test.ts`, `client/src/main.hintBar.test.ts` | none added, none removed |
 | 15 | dev hooks | move | routine | `client/src/shell/devHooks.ts` | `client/src/main.dispatch.test.ts`, `client/src/main.worldReveal.test.ts` | none added, none removed |
 | 16 | DOM parts | move | routine | `client/src/ui/domParts.ts` | `client/src/ui/claimView.test.ts`, `client/src/ui/controlsView.test.ts`, `client/src/ui/privacyView.test.ts`, `client/src/ui/sessionView.test.ts` | none added, none removed |
@@ -392,11 +391,6 @@ resolver gains the module when it resolves a string; this file;
 set. A row that moves boot wiring or a DEV hook (14, 15) runs the full end-to-end suite as
 well.
 
-13. `client/src/shell/commands.ts` takes `DONE`, `careInFlight`, `ActionKinds`, `actionFeedback`,
-    `SHOP_BUY`, `SHOP_SELL`, `RENAME`, `dispatch`, `refusedShopQty`, `refusedInBattle`,
-    `applyStack`, `closeFrame` and `endedLine`. Interface: `main` clears `careInFlight`. Touches
-    beside the shell set: `docs/DECISIONS.md`, whose "Four message channels" entry names `main.ts`
-    for the senders this row moves.
 14. `client/src/shell/input.ts` takes `routeCtx`, `applyRouterEffect`, `routeEdge`, `runAccel`,
     `openAccelPath`, `controlsCapture`, `endControlsCapture`, `captureControlsKey`,
     `cancelControlsCapture`, `pointerSource`, `paintWorldPrompt`, `pointerPress`, `pointerTop`,

@@ -629,7 +629,7 @@ describe('performCare(): the generalised feedback core takes successMessage + wh
 
     const call = vi.fn().mockResolvedValue(undefined);
     const showFeedback = vi.fn();
-    // main.ts's care adapter resolves the literal key at its call site and hands the string in.
+    // shell/commands.ts's care adapter resolves the literal key at its call site and hands the string in.
     await performCare({
       call,
       successMessage: t('raising.feedback.cared'),

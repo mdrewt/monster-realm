@@ -828,6 +828,9 @@ describe('catalogParity (M24 S7, ADR-0263 §5.3)', () => {
       'shell/account.ts',
       // The bug report's owner: the bundle download's blocked line.
       'shell/bugReport.ts',
+      // The commands' owner: the care, shop and rename outcome lines, the party-full and
+      // battle-refusal lines, and the conversation-ended lines.
+      'shell/commands.ts',
       // The world interaction's owner: the world chip, its picker and sheet rows, and their words.
       'shell/interact.ts',
       // The own character's owner: the zone switch resolves its failure report and its zone cue.
@@ -901,6 +904,8 @@ describe('catalogParity (M24 S7, ADR-0263 §5.3)', () => {
     if (interact === undefined) throw new Error('shell/interact.ts missing from the census walk');
     const bugReport = census.find((f) => f.file === 'shell/bugReport.ts');
     if (bugReport === undefined) throw new Error('shell/bugReport.ts missing from the census walk');
+    const commands = census.find((f) => f.file === 'shell/commands.ts');
+    if (commands === undefined) throw new Error('shell/commands.ts missing from the census walk');
     // Each `t` binding is pinned on its own file: main.ts imports the resolver's `t` ALIASED to
     // `i18nT` (with `tf`), and shell/feedback.ts imports a11yCopy's `t` BARE. A scanner keyed on
     // the literal name `t` alone would miss the aliased binding, or read main.ts's `i18nT` calls as
@@ -977,26 +982,19 @@ describe('catalogParity (M24 S7, ADR-0263 §5.3)', () => {
     // shell/interact.ts's, pinned on that file below. `interact.choose` is in both lists: the
     // world chip's text resolves it there, and `main()`'s prompt paint resolves it here for the
     // picker's accessible name.
+    // `chrome.rename.updated`, `chrome.status.partyFull`, the three `dialogue.ended.*`,
+    // `menu.disabled.inBattle`, `raising.feedback.cared` and the four
+    // `shop.feedback.{buy,sell}.{item,count}` are not in this list: the commands that resolve them
+    // are shell/commands.ts's, pinned on that file below.
     expect(Array.from(i18nLiteralKeys).sort(), 'main.ts i18n-bound literal keys').toEqual([
-      'chrome.rename.updated',
-      'chrome.status.partyFull',
       // uif-16b (named intentional change, WF1-A10): 'chrome.status.privacyOverlayBusy' leaves
       // main.ts with `reportError('privacy-busy', …)` (Profile is one dialog).
       'chrome.status.privateHostNotice', // lpw-9: a friends server's once-per-server host notice
       'chrome.status.serverNewer', // the protocol mismatch line, the game must update
       'chrome.status.serverOlder', // the protocol mismatch line, the server must update
-      'dialogue.ended.leftZone', // qf-6: a refused advance ends the conversation, and says why
-      'dialogue.ended.npcGone',
-      'dialogue.ended.walkedAway',
       'interact.choose', // ctl-10a: the world chip, a choice
       'interact.confirm.challenge', // ctl-10b: the Challenge confirm question
       'interact.entry', // ctl-10a: a picker / sheet row
-      'menu.disabled.inBattle', // ctl-6c: the dispatch refusal line (CTL6C.3)
-      'raising.feedback.cared',
-      'shop.feedback.buy.count', // ctl-7d: a buy whose item or shop row is not loaded
-      'shop.feedback.buy.item', // ctl-7d: a buy, naming the quantity, the item and the gold
-      'shop.feedback.sell.count', // ctl-7d: a sell whose item definition is not loaded
-      'shop.feedback.sell.item', // ctl-7d: a sell, naming the quantity, the item and the gold
       // ts-4.6: no `trade.feedback.*` line (no offer-based trade command settles in main.ts).
     ]);
     // main.ts resolves nothing through a11yCopy: the world region's name is the announcement
@@ -1181,6 +1179,35 @@ describe('catalogParity (M24 S7, ADR-0263 §5.3)', () => {
       bugReport.calls.filter((c) => c.module === 'a11y'),
       'shell/bugReport.ts makes no a11y-bound call',
     ).toEqual([]);
+    // shell/commands.ts resolves the command outcome lines through the i18n resolver's `t` (bound
+    // as `i18nT`) and its `tf`, and nothing through a11yCopy. Compared as a sorted set of (kind,
+    // binding, key).
+    expect(
+      Array.from(
+        new Set(
+          commands.calls
+            .filter((c) => c.module === 'i18n')
+            .map((c) => `${c.kind} ${c.orig} ${String(c.literal)}`),
+        ),
+      ).sort(),
+      'shell/commands.ts resolves exactly the command outcome keys, as literal keys',
+    ).toEqual([
+      'literal t chrome.rename.updated',
+      'literal t chrome.status.partyFull',
+      'literal t dialogue.ended.leftZone',
+      'literal t dialogue.ended.npcGone',
+      'literal t dialogue.ended.walkedAway',
+      'literal t menu.disabled.inBattle',
+      'literal t raising.feedback.cared',
+      'literal tf shop.feedback.buy.count',
+      'literal tf shop.feedback.buy.item',
+      'literal tf shop.feedback.sell.count',
+      'literal tf shop.feedback.sell.item',
+    ]);
+    expect(
+      commands.calls.filter((c) => c.module === 'a11y'),
+      'shell/commands.ts makes no a11y-bound call',
+    ).toEqual([]);
     // The union of the literal keys the seven files resolve, per binding, is a fixed list written
     // out here (never computed from one of the files): main.ts's i18n list above plus
     // shell/session.ts's, shell/notices.ts's, shell/movement.ts's, shell/account.ts's and
@@ -1189,6 +1216,7 @@ describe('catalogParity (M24 S7, ADR-0263 §5.3)', () => {
     // for one of the shell modules keeps the union; a key that is dropped on the way shrinks it.
     // The spread also takes shell/interact.ts, the eighth file; its keys are not main.ts's.
     // And shell/bugReport.ts, the ninth: its one key left main.ts's list, so the union keeps it.
+    // And shell/commands.ts, the tenth: its eleven keys are not main.ts's; the union has them.
     const unionOfLiteralKeys = (module: 'i18n' | 'a11y'): string[] =>
       Array.from(
         new Set(
@@ -1202,6 +1230,7 @@ describe('catalogParity (M24 S7, ADR-0263 §5.3)', () => {
             ...screens.calls,
             ...interact.calls,
             ...bugReport.calls,
+            ...commands.calls,
           ]
             .filter((c) => c.module === module && c.kind === 'literal' && c.literal !== undefined)
             .map((c) => c.literal as string),

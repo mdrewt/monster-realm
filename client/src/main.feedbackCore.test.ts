@@ -22,7 +22,7 @@
  * The care site is the Monsters sheet with qf-2's invoking-surface sink: the answer lands on the
  * Monsters frame's own `.mr-frame-feedback` line. Every site carries a `feedback()` reader. On the
  * sheet path nothing in the view holds an in-flight lock, so PGCCA-A1-LOCK-HELD's care row needs
- * main.ts's per-monster care guard (QF9.3).
+ * shell/commands.ts's per-monster care guard (QF9.3).
  *
  * HIDING: each view's `visible` getter reads its overlay's own `style.display !== 'none'`, so the
  * hidden tests flip exactly that flag (care has no hidden test: the Monsters frame`s own sink
@@ -721,7 +721,7 @@ describe('main.ts feedback sites keep their behaviour per site (slice pgcc-a, A1
     // or a pre-resolved stand-in) — the view's in-flight lock would release at once and a second
     // click would double-spend. Every view here locks on the handler's returned promise. On the
     // Monsters sheet path nothing in the view holds a lock (A on Care is a keyed screen command), so
-    // the care row needs main.ts's per-monster care guard that releases when the care settles: a
+    // the care row needs shell/commands.ts's per-monster care guard that releases when the care settles: a
     // second A while pending sends no reducer call.
     const lockSites = SITES;
     expect(
@@ -755,7 +755,7 @@ describe('main.ts feedback sites keep their behaviour per site (slice pgcc-a, A1
 
 describe('main.ts care success line resolves through the catalog under fr (slice pgcc-a, A3 via the real overlay)', () => {
   it('PGCCA-A4-CARE-BOOT-FR: under ?locale=fr, pressing Care on the real Monsters sheet shows CATALOG_FR["raising.feedback.cared"] on the Monsters frame`s own line, not "Cared!" [QF9-3-CARE-BOOT-FR]', async () => {
-    // WRONG IMPL KILLED: main.ts's care adapter handing the core the hardcoded English "Cared!"
+    // WRONG IMPL KILLED: shell/commands.ts's care adapter handing the core the hardcoded English "Cared!"
     // (the pre-pgcc-a defect), or the key present in en only. qf-9 (named intentional change): the
     // press is A on the Monsters sheet's Care row (V, A on the monster, ArrowDown, A) and the line
     // is the Monsters frame's `.mr-frame-feedback`; the real raising overlay (and its

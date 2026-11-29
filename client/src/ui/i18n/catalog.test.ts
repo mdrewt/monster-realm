@@ -955,7 +955,7 @@ const EXPECTED_PLAIN: Record<string, string> = {
   'menu.help.title': 'How to Play',
   'menu.help.desc': 'Controls and goals of the game.',
   // ctl-6c: 2 new plain keys — the reasons a main-menu entry is disabled over a battle
-  // (ui/screens/mainMenuScreen.ts), the first also the dispatch refusal line (main.ts).
+  // (ui/screens/mainMenuScreen.ts), the first also the dispatch refusal line (shell/commands.ts).
   'menu.disabled.inBattle': 'Not during a battle',
   // NAMED INTENTIONAL CHANGE (uif-15a, UIF15A.3): values only; was '…battle Bag command'.
   'menu.disabled.battleBag': 'Use items from the battle Items command',

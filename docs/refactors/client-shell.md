@@ -281,7 +281,7 @@ The movement latches are written where the event happens and read only by `snaps
 | `dismissedRequests` | `notices.ts` | nothing: `dismissRequest`, `forgetClosedSession` and `forgetRequests` are its writers |
 | `announcedRequests` | `notices.ts` | nothing: `markAnnounced`, `forgetClosedSession` and `forgetRequests` are its writers |
 | `answeredRequests` | `notices.ts` | nothing: `markAnswered`, `releaseAnswered`, `forgetClosedSession` and `forgetRequests` are its writers |
-| `careInFlight` | `commands.ts` | `onReconnect` |
+| `careInFlight` | `commands.ts` | nothing: `dispatch` takes and releases a monster's slot, and `clearCareInFlight`, which `onReconnect` calls, clears them |
 | `openedTradeSessions` | `notices.ts` | nothing: `markSessionOpened`, `forgetOpenedSessions` and `forgetClosedSession` are its writers |
 | `zoneWarpsById` | `movement.ts` | nothing: `zoneWarps` is its one writer |
 | `frameOpens` | `frames.ts` | nothing: `openFrame` is its one writer |
@@ -295,7 +295,6 @@ function takes over.
 
 | Owner | Proposed function | Takes over |
 |---|---|---|
-| `commands.ts` | `clearCareInFlight` | the clear in `onReconnect` |
 | `input.ts` | `mountInput` | the `pointerSource`, `paintWorldPrompt` and `worldCanvasEl` assignments |
 
 ## What `main.ts` keeps
@@ -377,10 +376,7 @@ holds the hooks.
 
 Prose that names `main.ts` as the home of a symbol follows the symbol, in the slice that moves it:
 
-- `docs/DECISIONS.md`, "Four message channels, chosen by one policy table", which names
-  `main.ts` for the senders it still holds (the battle refusal, the care, shop and rename
-  outcomes): the `commands.ts` extraction.
-- `ARCHITECTURE.md`, which names `main.ts` for the frame loop, `dispatch` and `applyStack`.
+- `ARCHITECTURE.md`, which names `main.ts` for the frame loop.
 - Comments under `client/src` that name `main.ts` as the caller or home of a symbol. An
   extraction lists the files whose comments name what it moves.
 
