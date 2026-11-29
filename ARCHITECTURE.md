@@ -1347,10 +1347,29 @@ It writes the rest through the module's owner functions:
 Its module scope creates the Social frame's chrome element, which it does not attach; it registers
 nothing and writes nothing to the document.
 
+`shell/menu.ts` owns the main menu and the gates that hold its frame. It holds the menu's state
+(`menuState`) and paint (`renderMenu`), its single open (`openMenu`), a step's effect
+(`applyMenuStep`), the frame each entry opens, and a click on an entry (`handleMenuPointer`). It
+also holds the sign-in gate and a world's own gate, both shown in the menu frame: their states,
+their view (`signInGateView`), the show and the lowering, one event of each (`applySignInGate`,
+`applyWorldGate`) and Start's hold on the gate (`holdSignInGate`). Only that module assigns that
+state. `main.ts` reads `menuState` and `signInGateView()`, calls the opens and steps from the
+router, the accelerators and the dispatcher, shows the gate again from `onReady` and `onReconnect`
+(`showSignInGate`), and passes `applySignInGate` and `applyWorldGate` the `connect` callbacks'
+reports.
+It registers two batch listeners that call into the module: `lowerGateOnJoin` (the gates go down
+once the own player row is in the store), right after the account listeners, and the request
+notices listener, which announces a new request and then calls `followRequestBadge` (a flip of the
+Social badge repaints an open menu). The module's host (`installMenuHost`) gives it what stays
+with the boot: the locale the gates' times are written in, and whether the client built a world
+access. Its module scope builds the menu's and the gates' initial states; it registers nothing,
+writes nothing to the document and resolves no string.
+
 A lower shell module reaches upward through a port `main.ts` installs, or through the parameter
-object of a frame-loop pump. Four ports are installed. The world hint's host (`installHintHost`,
-`shell/feedback.ts`) and the Gamepad API's fault sink (`installPadFaultSink`,
-`shell/inputState.ts`), which logs to the console until installed, are two. The command port
+object of a frame-loop pump. Five ports are installed. The world hint's host (`installHintHost`,
+`shell/feedback.ts`), the menu's host (`installMenuHost`, `shell/menu.ts`), each of which throws
+until installed, and the Gamepad API's fault sink (`installPadFaultSink`, `shell/inputState.ts`),
+which logs to the console until installed, are three. The command port
 (`installCommandPort`, `shell/commandPort.ts`) holds `dispatch` and `applyStack` for the callers
 the module map puts below the dispatcher: the battle views' handlers,
 `popOverBattleBeforeSwitch`, `closeTradeEditor`, `runInteract`, `applyMenuStep` and
@@ -1503,13 +1522,15 @@ target whose build names an issuer (`accountRequired`), and toward any other tar
 first such refusal teaches it for the rest of the page. It reports a withheld join
 (`onAccountRequired`) and a refused one (`onOwnershipRefused`, never the error line),
 and its sign-in then starts the OIDC redirect with no claim code. `main.ts` feeds both
-to the sign-in gate (`signInGateStep` and `buildSignInGateView` in `ui/claimModel.ts`),
+to the sign-in gate (`applySignInGate`, `shell/menu.ts`; the rules are `signInGateStep` and
+`buildSignInGateView` in `ui/claimModel.ts`),
 which the main menu frame shows in place of its entries (`openSignInGate`,
 `ui/screens/mainMenuScreen.ts`): a sign-in row, and after a refusal the not-owned title
 with a row that opens the store. Nothing closes it, Escape included; it goes down when
 the own `player` row arrives. A target with no sign-in to offer (`local`, `private`, a
 build with no issuer) gets one status line instead of the screen, unless it is a `local` or
-`private` world's account check. `main.ts` answers Start's "close every frame" as B on the gate.
+`private` world's account check. `shell/menu.ts` answers Start's "close every frame" as B on the
+gate (`holdSignInGate`).
 `client/src/main.signInGate.test.ts` boots `main.ts` under each kind;
 `client/e2e/signin-gate.spec.ts` runs the flow against the `local-dev` account service and a
 dev-enforcing module, and `client/e2e/local-identity.spec.ts` holds the `official` pages it opens at

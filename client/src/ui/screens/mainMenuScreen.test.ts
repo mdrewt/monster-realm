@@ -624,10 +624,9 @@ describe('mainMenu — source (UIF15C.1)', () => {
     // the repeat on a level change (a dead read of a field the state no longer has: it compiles to
     // `undefined !== undefined` and silently never fires); a leftover 'menuOptions' frame id or
     // MenuLevel import in the shell. The scan ignores comments so a narrating comment is fine.
-    const src = readFileSync(
-      path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'main.ts'),
-      'utf8',
-    );
+    const dir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+    const main = readFileSync(path.join(dir, 'main.ts'), 'utf8');
+    const src = [main, readFileSync(path.join(dir, 'shell', 'menu.ts'), 'utf8')].join('\n');
     const code = stripComments(src);
     expect(code.length, 'ANTI-VACUITY: the stripped shell source is real').toBeGreaterThan(5000);
     expect(code, 'ANTI-VACUITY: the shell holds the menu state').toContain('menuState');

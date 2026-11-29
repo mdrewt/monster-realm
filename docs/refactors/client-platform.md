@@ -247,12 +247,15 @@ lines name 213 symbols, and 208 of them are declared in `main.ts`.
   `shell/movement.ts` holds `owed`, `lastRendered`, `worldRevealed`, `zoneWarpsById` and
   `zoneWarps`, `shell/account.ts` holds `SIGN_IN_OFFER` and `ownNameModel`, `shell/screens.ts`
   holds the trade editor (`pendingTradeOpen`, `TRADE_OPEN_WAIT_MS`, `knownSessionIds`,
-  `resetTradeSessionState`, `openTradeEditor`, `closeTradeEditor`, `tradeOpenExpired`), and
-  section 4 gives the rest one: the sign-in gate (`signInGate`, `saidGateLine`, `signInGateView`,
-  `showSignInGate`, `lowerSignInGate`, `applySignInGate`, `holdSignInGate`); the pad poll
+  `resetTradeSessionState`, `openTradeEditor`, `closeTradeEditor`, `tradeOpenExpired`),
+  `shell/menu.ts` holds the sign-in gate (`signInGate`, `saidGateLine`, `signInGateView`,
+  `showSignInGate`, `lowerSignInGate`, `applySignInGate`, `holdSignInGate`), and section 4 gives
+  the rest one: the pad poll
   (`TerminalPhase`, `terminalPhase`, `padPhase`, `pollTerminalPad`, `pollPad`, `pressEdges`,
   `settleControlsCapture`); and `evolutionNoticeOk`, `MrSessionOffer`, `mrSessionOffer`.
-  `protocolMismatchLine` stays in `main.ts` beside the `connect` callback that calls it.
+  `protocolMismatchLine` stays in `main.ts` beside the `connect` callback that calls it. A world's
+  own gate (`worldGate`, `formatGateTime`, `gatesDown`, `syncGateFrame`, `applyWorldGate`) came
+  after this measurement and is in `shell/menu.ts` with the sign-in gate it shares the frame with.
 - **`main.ts` registers 23 batch listeners.** Three have no place in that list's registration
   order: the Name section's repaint, the sign-in gate's lowering and the server-clock feed after
   `refreshBattle`; and the listener it names for the trade panel follows the trade sessions.
@@ -278,9 +281,9 @@ only the battle frame needs from the stack: the read of `contextStack` in
 `popOverBattleBeforeSwitch` and `buildResultsPanel`, and a function that clears the outcome edge
 for `holdResultsForPlayback`. Of the command port's eight callers, `buildDeployPanel`,
 `buildResultsPanel`, `tacticsShellDeps` and `popOverBattleBeforeSwitch` call it from
-`shell/battleFrame.ts`, `closeTradeEditor` from `shell/screens.ts`, and `runInteract`,
-`applyMenuStep` and `showSignInGate` from `main.ts`, so moving those three into their modules
-changes no call to `dispatch` or `applyStack`.
+`shell/battleFrame.ts`, `closeTradeEditor` from `shell/screens.ts`, `applyMenuStep` and
+`showSignInGate` from `shell/menu.ts`, and `runInteract` from `main.ts`, so moving it into its
+module changes no call to `dispatch` or `applyStack`.
 
 ### 2.3 Disposition of extractions 7 to 18
 
@@ -298,7 +301,7 @@ built, the symbols it holds. None is superseded and none is dropped.
 | 10 | `shell/movement.ts` | kept; takes `owed`, `lastRendered`, `worldRevealed`, `zoneWarpsById`, `zoneWarps` | none: built |
 | 11 | `shell/account.ts` | kept; takes `SIGN_IN_OFFER`, `ownNameModel` and the Name repaint; its export download calls `saveFile` | none: built |
 | 12 | `shell/screens.ts` | kept; takes the trade editor symbols | none: built |
-| 13 | `shell/menu.ts` | kept; takes the sign-in gate; a plain move once the command port exists | 10 |
+| 13 | `shell/menu.ts` | kept; takes the sign-in gate and a world's gate; its host carries the boot locale and whether the client has a world access | none: built |
 | 14 | `shell/interact.ts` | kept; `evolutionNoticeOk` goes to `shell/views.ts` as a mount in the same slice | 11 |
 | 15 | `shell/bugReport.ts` | kept | 12 |
 | 16 | `shell/commands.ts` | kept | 13 |
@@ -307,8 +310,8 @@ built, the symbols it holds. None is superseded and none is dropped.
 
 All twelve keep their relative order. The callers in 2.1's three cycles reach `dispatch` and
 `applyStack` through the command port (2.2), and the issuer `account.ts` builds the sign-in offer
-from is in `shell/config.ts`. `account.ts`'s export download (`saveFile`) and the code that moves
-into `menu.ts` (`openExternal`) call the hand-off port, `platform/handoff.ts`.
+from is in `shell/config.ts`. `account.ts`'s export download (`saveFile`) and `menu.ts`'s store
+row (`openExternal`) call the hand-off port, `platform/handoff.ts`.
 
 ## 3. Duplication and structure across `client/src/`
 
@@ -368,7 +371,6 @@ fixed in the slice. The slice for a row deletes that row. The symbol lists are m
 
 | # | Module | Kind | Tier | Creates | Covering tests | Feature change |
 |---|---|---|---|---|---|---|
-| 10 | menu | move | routine | `client/src/shell/menu.ts` | `client/src/main.menu.test.ts`, `client/src/main.signInGate.test.ts` | none added, none removed |
 | 11 | interact | interface | hard | `client/src/shell/interact.ts` | `client/src/main.chips.test.ts`, `client/src/main.dispatch.test.ts`, `client/src/main.input.test.ts`, `client/src/main.hintBar.test.ts` | none added, none removed |
 | 12 | bug report | move | routine | `client/src/shell/bugReport.ts` | `client/src/main.help.test.ts`, `client/src/main.input.test.ts`, `client/src/ui/bugBundle.test.ts` | none added, none removed |
 | 13 | commands | interface | hard | `client/src/shell/commands.ts` | `client/src/main.dispatch.test.ts`, `client/src/main.partyFull.test.ts`, `client/src/main.shopBalance.test.ts`, `client/src/main.feedbackCore.test.ts` | none added, none removed |
@@ -392,13 +394,6 @@ resolver gains the module when it resolves a string; this file;
 set. A row that moves boot wiring or a DEV hook (14, 15) runs the full end-to-end suite as
 well.
 
-10. `client/src/shell/menu.ts` takes `menuState`, `menuBadged`, `renderMenu`, `openMenu`,
-    `profileSectionOf`, `socialTabOf`, `openMenuTarget`, `applyMenuStep`, `handleMenuPointer`,
-    `signInGate`, `saidGateLine`, `signInGateView`, `showSignInGate`, `lowerSignInGate`,
-    `applySignInGate` and `holdSignInGate`. It also takes the bodies of the listeners that follow
-    the request badge and lower the gate. Move: every writer of `menuState`, `menuBadged`,
-    `signInGate` and `saidGateLine` is among them. Touches beside the shell set:
-    `client/src/ui/screens/mainMenuScreen.test.ts`, whose source scan follows `menuState`.
 11. `client/src/shell/interact.ts` takes `interactCandidatesFn`, `lastInteractErrorMessage`,
     `reportInteractError`, `interactBatch`, `interactMemo`, `worldCandidates`, `facedChip`,
     `hintChips`, `runInteract`, `worldPort`, `interactVerb`, `sizeRowLabel`, `closeRowLabel`,

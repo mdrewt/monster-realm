@@ -40,17 +40,9 @@ import { createOidcClient } from './net/oidc';
 import type { ProtocolMismatch } from './net/protocolCheck';
 import type { StoreTradeSessionOffer } from './net/store';
 import { describeScope, INITIAL_SCOPE } from './net/worldScope';
-import {
-  createIdTokenTicketSource,
-  WORLD_GATE_INITIAL,
-  type WorldGateEvent,
-  type WorldGateState,
-  worldGateStep,
-  worldNameFor,
-} from './net/worldTicket';
+import { createIdTokenTicketSource, worldNameFor } from './net/worldTicket';
 import { resolveTelemetryConfig } from './observability/config';
 import { loadOtelSdk, startClientTelemetry } from './observability/telemetry';
-import { openExternal } from './platform/handoff';
 import type { PostStackToggles } from './render/postStack';
 import { installResizeHandler } from './render/resizeWiring';
 import { WorldRenderer } from './render/world';
@@ -111,7 +103,6 @@ import {
   dismissErrorToast,
   errorRing,
   eventRing,
-  hintOnMenu,
   installHintHost,
   mountFeedback,
   paintToast,
@@ -136,7 +127,6 @@ import {
   menuPlace,
   movementGate,
   openFrame,
-  openSeated,
   outcomeShownAtMs,
   overlayVerdict,
   pumpCareReadiness,
@@ -170,6 +160,22 @@ import {
   releaseNavHeld,
   resetAllBindings,
 } from './shell/inputState';
+import {
+  applyMenuStep,
+  applySignInGate,
+  applyWorldGate,
+  followRequestBadge,
+  handleMenuPointer,
+  holdSignInGate,
+  installMenuHost,
+  lowerGateOnJoin,
+  menuState,
+  openMenu,
+  profileSectionOf,
+  renderMenu,
+  showSignInGate,
+  signInGateView,
+} from './shell/menu';
 import {
   adoptRenderer,
   adoptTelemetry,
@@ -205,21 +211,14 @@ import {
   releaseAnswered,
   requestLine,
 } from './shell/notices';
-import {
-  bindHealLocation,
-  bindMonstersTab,
-  screenCtx,
-  unbindForReconnect,
-} from './shell/screenContext';
+import { bindHealLocation, screenCtx, unbindForReconnect } from './shell/screenContext';
 import {
   acknowledgeQuest,
   closeTradeEditor,
   dropPendingTradeOpen,
   followTradeSessions,
   notePendingTradeOpen,
-  openControls,
   openHelp,
-  openQuestLog,
   openSocial,
   openTradeEditor,
   paintDialogue,
@@ -243,7 +242,6 @@ import {
   adoptConnection,
   adoptIdentity,
   armEmitReseed,
-  buildWorldGateView,
   clearHydration,
   conn,
   identity,
@@ -257,7 +255,6 @@ import {
   stepBattleEmit,
   stepRankedEmit,
   store,
-  worldStatusLine,
 } from './shell/session';
 import {
   boxView,
@@ -295,15 +292,6 @@ import {
   serializeBugBundle,
 } from './ui/bugBundle';
 import { type CareOutcome, performCare } from './ui/careAction';
-import {
-  buildSignInGateView,
-  notOwnedLine,
-  OWNERSHIP_STORE_URL,
-  SIGN_IN_GATE_INITIAL,
-  type SignInGateEvent,
-  type SignInGateState,
-  signInGateStep,
-} from './ui/claimModel';
 import type { ClaimViewHandlers } from './ui/claimView';
 import { closeContextSheet, createContextSheet, renderContextSheet } from './ui/contextSheet';
 import {
@@ -328,7 +316,6 @@ import { normalizeError } from './ui/errorRing';
 import { makeConnect, makeDisconnect } from './ui/eventRing';
 import { EvolutionNoticeBanner, isBenignAckRejection } from './ui/evolutionNotice';
 import type { SinkKind } from './ui/feedbackPolicy';
-import { feedbackAnnouncement } from './ui/frame';
 import { buildHealViewModelForLocation } from './ui/healModel';
 import { HintBarView } from './ui/hintBar';
 import { type HintChip, hintBar } from './ui/hintBarModel';
@@ -345,9 +332,6 @@ import {
   pendingChallengeIdentities,
   resolveCandidates,
 } from './ui/interactModel';
-import { type MenuTarget, withRequestBadge } from './ui/menuModel';
-import type { MenuPointerInput } from './ui/menuView';
-import { EMPTY_NAV_MEMORY } from './ui/nav';
 import {
   buildNotices,
   dismissKeys,
@@ -360,17 +344,9 @@ import type { PrivacyViewHandlers } from './ui/privacyView';
 import { challengeSizes, consciousPartyIds } from './ui/pvpModel';
 import { battleHoldButtons } from './ui/screens/battleScreen';
 import type { WorldPort } from './ui/screens/index';
-import {
-  type MainMenuStep,
-  mainMenuPick,
-  mainMenuStep,
-  menuViewModel,
-  openMainMenu,
-  openSignInGate,
-} from './ui/screens/mainMenuScreen';
+import { mainMenuPick, mainMenuStep } from './ui/screens/mainMenuScreen';
 import { type CaptureResult, captureStep, padCaptureStep } from './ui/screens/optionsScreen';
-import type { ProfileSection } from './ui/screens/profileScreen';
-import type { Command, SocialTab } from './ui/screens/types';
+import type { Command } from './ui/screens/types';
 import { sessionPadOp } from './ui/sessionModel';
 import type { SessionViewHandlers } from './ui/sessionView';
 import { buyFeedback, sellFeedback, validShopQty } from './ui/shopModel';
@@ -444,6 +420,9 @@ applyTextStep(document.documentElement, textStep);
 // The hint host `shell/feedback.ts` reaches up through, installed before the first listener
 // registers: whether the main menu is the top frame, and a repaint of it.
 installHintHost({ menuOnTop: () => menuPlace() === 'top', repaintMenu: renderMenu });
+// The menu host (`shell/menu.ts`), installed beside the hint host: the boot locale a gate's
+// times are written in, and whether this client can ask a world for its account check.
+installMenuHost({ locale: LOCALE, worldAccess: WORLD_ACCESS !== undefined });
 // The command port (`shell/commandPort.ts`), installed beside the hint host: `dispatch` and
 // `applyStack`, for the callers the shell's module map puts below the dispatcher.
 installCommandPort({ dispatch, applyStack });
@@ -555,11 +534,6 @@ let claimRaised = false;
 // Profile is open.
 store.onBatchApplied(recomputeExportAssembly);
 store.onBatchApplied(repaintOwnName);
-
-// --- the main menu ------------------------------------------------
-/** The main menu's screen state. Its nav memory outlives every close, so a reopened menu lands
- *  on the last entry used this session (CTL5.3). */
-let menuState = openMainMenu(EMPTY_NAV_MEMORY);
 
 /** What the character faces at the live world base with no world sheet open, else null. */
 function facedChip(live: boolean): InteractChip | null {
@@ -733,240 +707,9 @@ function interactChipText(chip: InteractChip): string {
     : tf('interact.choose', { key });
 }
 
-function renderMenu(): void {
-  const vm = menuViewModel(menuState);
-  // A standing world hint outranks the menu's own line (a persistent state over a disabled reason
-  // or a Y-description, WF1-A9). Painted here only, never into `menuState`, so applyMenuStep's
-  // once-per-change announcement never says it again (setWorldHint already did).
-  const hint = hintOnMenu();
-  menuView?.render({
-    ...vm,
-    feedback: hint === null ? vm.feedback : { kind: 'error', text: hint },
-    labels: withRequestBadge(vm.labels, livePending().length > 0),
-  });
-}
-
-/** Whether a request waited at the last batch: a batch that flips it repaints an open menu. */
-let menuBadged = false;
-
-/** The SINGLE entry point: the root list, on the last entry used; while the sign-in gate is up,
- *  the gate instead. */
-function openMenu(): void {
-  const gate = signInGateView();
-  // Over a battle the menu is read-only: what is not battle-safe is disabled (CTL6C.3).
-  menuState =
-    gate === undefined
-      ? openMainMenu(menuState.memory, contextStack[0].kind === 'battle')
-      : openSignInGate(menuState.memory, gate);
-  openFrame(
-    'menuView',
-    frameOpenOf(() => menuView),
-    () => {
-      renderMenu();
-      menuView?.show();
-    },
-  );
-}
-
-/** The Profile section a path's tab names, if it names one. */
-function profileSectionOf(tab: AccelPath['tab']): ProfileSection | undefined {
-  return tab === 'name' || tab === 'account' || tab === 'privacy' ? tab : undefined;
-}
-
-/** The Social tab a path's tab names, else null (a plain open: the screen picks). */
-function socialTabOf(tab: AccelPath['tab']): SocialTab | null {
-  switch (tab) {
-    case 'trades':
-    case 'challenges':
-    case 'rankings':
-    case 'players':
-      return tab;
-    default:
-      return null;
-  }
-}
-
-/** Open a menu entry's frame ABOVE the menu, through that frame's single open path. The menu
- *  stays open beneath it, so whichever way the child closes, the menu is back with its cursor on
- *  the entry. `tab` is the tab an accelerator's path names, read by the frame it belongs to:
- *  Monsters opens on Party without one, Social on the tab its screen picks (uif-15b), Profile on
- *  Name (uif-16b). */
-function openMenuTarget(target: MenuTarget, tab?: AccelPath['tab']): void {
-  // A second route to store reads keyed by identity, which is '' until the first onReady.
-  if (identity === '') return;
-  // Exhaustive switch, no default arm: a new target compiler-flags this site.
-  switch (target) {
-    case 'boxView':
-      // uif-6 (UIF6.2): the tab is bound before the open and the open is seated, so the screen's
-      // `init` opens on it and paints it at once: no synthesized button.
-      bindMonstersTab(tab === 'storage' ? 'storage' : 'party');
-      openSeated(
-        'boxView',
-        frameOpenOf(() => boxView),
-        () => {
-          boxView?.show();
-          refreshBox();
-        },
-      );
-      break;
-    case 'raisingView':
-      // Seated at the open, so the Bag paints then and not at the next batch or button.
-      openSeated(
-        'raisingView',
-        frameOpenOf(() => raisingView),
-        () => {
-          raisingView?.show();
-          refreshRaising();
-        },
-      );
-      break;
-    case 'questLogView':
-      openQuestLog();
-      break;
-    case 'social':
-      openSocial(socialTabOf(tab));
-      break;
-    case 'profileView':
-      openProfile(profileSectionOf(tab) ?? 'name');
-      break;
-    case 'helpView':
-      openHelp();
-      break;
-    case 'controlsView':
-      openControls();
-      break;
-  }
-}
-
-/** Apply one menu step: the effect, then a repaint.
- *  `tab` is the tab an accelerator's path names (none from the menu: Monsters opens on Party,
- *  design §5, and Social on the tab its screen picks). */
-function applyMenuStep(step: MainMenuStep, tab?: AccelPath['tab']): void {
-  // The feedback line is not a live region: a Y description or a disabled entry's reason is said
-  // here, once per change of the line.
-  const said = feedbackAnnouncement(menuState.feedback, step.state.feedback);
-  if (said !== null) announceNow(said);
-  menuState = step.state;
-  switch (step.effect.kind) {
-    case 'none':
-      break;
-    case 'open':
-      openMenuTarget(step.effect.target, tab);
-      break;
-    case 'close':
-      menuView?.hide();
-      break;
-    case 'signIn':
-      // A world's gate has one action whatever its row says: the connection's account check.
-      if (worldGate.phase !== 'hidden' && WORLD_ACCESS !== undefined) conn?.checkIn();
-      else void commandPort.dispatch({ kind: 'claimSignIn' });
-      break;
-    case 'store':
-      openExternal(OWNERSHIP_STORE_URL);
-      break;
-  }
-  renderMenu();
-}
-
-// --- the sign-in gate ---------------------------------------------
-// On a server that admits only players who own the game, the menu frame is the sign-in screen:
-// the rules are ui/claimModel.ts's (`signInGateStep`, `buildSignInGateView`) and the frame's gate
-// mode is ui/screens/mainMenuScreen.ts's. This block feeds the connection's two reports to the
-// model and holds the frame open while the gate has a view. A target with no sign-in to offer (a
-// single-player world, a friends server, a build with no issuer) has no view: there the gate is
-// one status line saying why the player is not in the world.
-let signInGate: SignInGateState = SIGN_IN_GATE_INITIAL;
-// A single-player world's or a friends server's own gate (net/worldTicket.ts `worldGateStep`,
-// shell/session.ts `buildWorldGateView`): up until that world has accepted the player's account.
-// It shows in the same frame, and its one action is the connection's account check.
-let worldGate: WorldGateState = WORLD_GATE_INITIAL;
-/** The standing line last announced, so a repaint that changes nothing says nothing. */
-let saidGateLine: string | null = null;
-
-/** When a character moved to another client, written for the page's locale. */
-const formatGateTime = (ms: number): string =>
-  new Intl.DateTimeFormat(LOCALE, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(ms));
-
-/** Whether neither gate is up. */
-const gatesDown = (): boolean => signInGate.phase === 'hidden' && worldGate.phase === 'hidden';
-
-/** The gate's view: a world's gate when this client can ask for its account check, else the
- *  sign-in gate's. Undefined while both are down, and for a build that has nothing to offer. */
-const signInGateView = () =>
-  (WORLD_ACCESS === undefined ? undefined : buildWorldGateView(worldGate, formatGateTime)) ??
-  buildSignInGateView(signInGate, SIGN_IN_OFFER);
-
-/** Show the gate, or repaint it with its current view. It is the only screen a player the server
- *  has not admitted has, so every other player frame closes first. Nothing shows before the first
- *  applied snapshot: `onReady` shows a gate raised ahead of it. `onReconnect` shows it again at
- *  its tail, after the sweep closed the frame and the feedback reset cleared the status line. */
-function showSignInGate(): void {
-  if (gatesDown() || identity === '') return;
-  const view = signInGateView();
-  if (view === undefined) {
-    const line =
-      worldStatusLine(worldGate, formatGateTime) ??
-      (signInGate.phase === 'hidden' ? undefined : notOwnedLine());
-    if (line !== undefined) reportError('connect-failure', line);
-    return;
-  }
-  if (menuPlace() !== 'top') commandPort.applyStack(contextStack, popToBase(contextStack));
-  openMenu();
-  if (view.line.text !== saidGateLine) {
-    saidGateLine = view.line.text;
-    announceNow(view.line.text);
-  }
-}
-
-/** Take the gate down: a menu frame open as the gate closes, and the menu is the ordinary one. */
-function lowerSignInGate(): void {
-  if (menuState.gate === undefined) return;
-  menuView?.hide();
-  menuState = openMainMenu(menuState.memory);
-  saidGateLine = null;
-  syncStack();
-}
-
-/** Show what the two gates say after a step: the frame comes down once neither is up. */
-function syncGateFrame(): void {
-  if (gatesDown()) lowerSignInGate();
-  else showSignInGate();
-}
-
-/** One gate event: step the model, then show what it says. */
-function applySignInGate(event: SignInGateEvent): void {
-  signInGate = signInGateStep(signInGate, event);
-  syncGateFrame();
-}
-
-/** One event of a world's gate. A step that changes nothing (the own player row while the
- *  character plays elsewhere) repaints nothing. */
-function applyWorldGate(event: WorldGateEvent): void {
-  const next = worldGateStep(worldGate, event);
-  if (next === worldGate) return;
-  worldGate = next;
-  syncGateFrame();
-}
-
-/** Start's "close every frame" while the gate is up. On the gate it is B: the gate's stays line,
- *  and nothing closes. Under another frame (Help) everything closes back to the gate. */
-function holdSignInGate(): void {
-  if (menuPlace() === 'top') applyMenuStep(mainMenuStep(menuState, { button: 'B', repeat: false }));
-  else showSignInGate();
-}
-
-// The gate goes down once the player has joined: the own player row is in the store.
-store.onBatchApplied(() => {
-  if (identity === '' || store.player(identity) === undefined) return;
-  if (signInGate.phase !== 'hidden') applySignInGate({ kind: 'joined' });
-  if (worldGate.phase !== 'hidden') applyWorldGate({ kind: 'joined' });
-});
-
-/** A click on an entry; ignored while a child covers the menu. */
-function handleMenuPointer(input: MenuPointerInput): void {
-  if (menuPlace() === 'covered') return;
-  applyMenuStep(mainMenuPick(menuState, input.key));
-}
+// Both gates go down once the player has joined: the own player row is in the store
+// (shell/menu.ts).
+store.onBatchApplied(lowerGateOnJoin);
 
 // --- the screen-adapter seam (design §4, §12) ------------------------------------------
 //
@@ -2089,10 +1832,7 @@ store.onBatchApplied(() => {
       announceNow(requestLine(covers && banner !== undefined ? banner : first));
     }
     const badged = pending.some((n) => !answeredRequests.has(n.key));
-    if (badged !== menuBadged) {
-      menuBadged = badged;
-      if (menuView?.visible) renderMenu();
-    }
+    followRequestBadge(badged);
   } catch (err) {
     console.error('[notices] batch listener error', err);
   }

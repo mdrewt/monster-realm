@@ -74,7 +74,7 @@ All paths are under `client/src/shell/`. The table is in import order.
 | 11 | `movement.ts` | The own character in its zone: the map, the predictor, intents, reconcile, the zone switch, the renderer and telemetry handles | `config`, `inputState`, `feedback`, `session`, `screenContext`, `battleFrame`, `frames` |
 | 12 | `account.ts` | The session terminal, the claim prompt and Profile's three sections | `config`, `views`, `feedback`, `session`, `frames` |
 | 13 | `screens.ts` | The other player screens: how each opens and how each follows the store | `config`, `views`, `inputState`, `feedback`, `session`, `screenContext`, `commandPort`, `notices`, `frames` |
-| 14 | `menu.ts` | The main menu: its state, its paint, the frame each entry opens, the sign-in gate | `config`, `views`, `feedback`, `session`, `screenContext`, `commandPort`, `notices`, `frames`, `account`, `screens` |
+| 14 | `menu.ts` | The main menu: its state, its paint, the frame each entry opens, the sign-in gate and a world's gate | `views`, `feedback`, `session`, `screenContext`, `commandPort`, `notices`, `frames`, `account`, `screens` |
 | 15 | `interact.ts` | What A does at the world base: candidates, the run, the world port, chips and row words | `config`, `views`, `inputState`, `feedback`, `session`, `screenContext`, `commandPort`, `notices`, `battleFrame`, `frames`, `movement`, `screens` |
 | 16 | `bugReport.ts` | The bug bundle download | `feedback`, `session`, `movement` |
 | 17 | `commands.ts` | Running one command: `dispatch`, its refusals, the stack moves it applies | `config`, `views`, `feedback`, `session`, `notices`, `battleFrame`, `frames`, `account`, `screens`, `menu`, `interact`, `bugReport` |
@@ -99,7 +99,8 @@ registers its first listener. A port member called before the install throws.
 | Lower module | Reaches up for | Today's upward references |
 |---|---|---|
 | `feedback.ts` | whether the main menu is the top frame, and a repaint of the menu | none: `hintOnMenu` asks the host `installHintHost` took (`menuOnTop`), and `paintWorldHint` calls its `repaintMenu` |
-| `commandPort.ts`, for `battleFrame.ts`, `screens.ts`, `menu.ts` and `interact.ts` | `dispatch` and `applyStack` | none: `installCommandPort` took both. From `battleFrame.ts`, `buildDeployPanel`, `buildResultsPanel` and `tacticsShellDeps` call the port's `dispatch` and `popOverBattleBeforeSwitch` its `applyStack`; from `screens.ts`, `closeTradeEditor` calls its `dispatch`; from `main.ts`, `runInteract` and `applyMenuStep` call its `dispatch` and `showSignInGate` its `applyStack` |
+| `commandPort.ts`, for `battleFrame.ts`, `screens.ts`, `menu.ts` and `interact.ts` | `dispatch` and `applyStack` | none: `installCommandPort` took both. From `battleFrame.ts`, `buildDeployPanel`, `buildResultsPanel` and `tacticsShellDeps` call the port's `dispatch` and `popOverBattleBeforeSwitch` its `applyStack`; from `screens.ts`, `closeTradeEditor` calls its `dispatch`; from `menu.ts`, `applyMenuStep` calls its `dispatch` and `showSignInGate` its `applyStack`; from `main.ts`, `runInteract` calls its `dispatch` |
+| `menu.ts` | the boot's locale, in which a gate's times are written, and whether the boot built a world access | none: `installMenuHost` took both. `formatGateTime` reads its `locale`; `applyMenuStep` and `signInGateView` read its `worldAccess` |
 | `battleFrame.ts` | the stack as the battle frame reads it, and the outcome edge | none: `installBattlePort` took both. `popOverBattleBeforeSwitch` and `buildResultsPanel` read the stack through the port's `stack`, and `holdResultsForPlayback` clears `outcomeShownAtMs` and `autoContinuedAtMs` through its `clearOutcomeEdge`, which is `frames.ts`'s owner function of that name |
 
 The command port is one typed object with two members, declared in a module that imports no
@@ -177,6 +178,7 @@ listed, and a read a pump receives through its parameter object is a read by `ma
 | `claimRaised` | `main.ts` | none | none: every writer is a `connect` callback |
 | `signInGate` | `menu.ts` | none | none: `applySignInGate` is its one writer, and `main` calls it from the `connect` callbacks |
 | `saidGateLine` | `menu.ts` | none | none |
+| `worldGate` | `menu.ts` | none | none: `applyWorldGate` is its one writer, and `main` passes it to `connect` as `onWorldGate` |
 
 ### Prediction and input
 
@@ -322,7 +324,8 @@ listener: the frame loop polls it.
    (`recomputeExportAssembly`).
 3. batch: `account` repaints the Name section's current name while Profile is open
    (`repaintOwnName`).
-4. batch: `menu` lowers the sign-in gate once the own player row is in the store.
+4. batch: `menu` lowers the sign-in gate and a world's gate once the own player row is in the
+   store (`lowerGateOnJoin`).
 5. `window` `error`, then `window` `unhandledrejection`: `pushError`.
 6. batch: `frames` runs `reconcileStack`. It is the first of the listeners that show or hide a view.
 7. batch: `movement` runs `reconcileFromStore`.
@@ -337,7 +340,8 @@ listener: the frame loop polls it.
     (`refreshShop`); follows the trade sessions, so a face-to-face editor opens when its row arrives
     and a closed session closes its editor (`followTradeSessions`); refreshes the challenge panel
     (`refreshChallenges`).
-12. batch: `menu` announces a new request and follows the request badge.
+12. batch: the request notices: `main.ts` announces a new request, then `menu` follows the
+    request badge (`followRequestBadge`).
 13. batch: `screens` refreshes the leaderboard (`refreshLeaderboard`).
 14. batch: `session` steps the battle emit latch, then the ranked emit latch.
 15. batch: `screens` paints the evolution notice banner (`paintEvolutionNotice`).
@@ -359,7 +363,7 @@ is the tester's.
 | What reads `main.ts` | Follows | The edit |
 |---|---|---|
 | `client/src/net/connection.test.ts`: `applyClaim` joins through `conn?.join()`, and the source never calls or names `joinGame` and never indexes `reducers` by bracket | `account.ts` | none: the `applyClaim` check reads `shell/account.ts`, and the three absence checks read `main.ts` and `shell/account.ts` together |
-| `client/src/ui/screens/mainMenuScreen.test.ts`: the source holds `menuState` and reads no level off it | `menu.ts` | the scan reads `main.ts` and every `shell/` module together, so the absence checks widen and the length floor holds |
+| `client/src/ui/screens/mainMenuScreen.test.ts`: the source holds `menuState` and reads no level off it | `menu.ts` | the scan reads `main.ts` and `shell/menu.ts` together, so neither a dead level read nor the state can leave it with the code, and the length floor holds |
 | `client/src/ui/i18n/catalogParity.test.ts`: the roster of files that import the resolver, and the literal keys `main.ts` resolves | every module that imports the resolver | the roster gains the module; the key set splits between `main.ts` and the module, with the union unchanged |
 | `client/vite.config.ts`: `src/main.ts` is excluded from coverage by path | nothing | shell modules are measured; coverage is a report with no threshold |
 | the `client/e2e` specs that re-declare the shape of a hook they read | `devHooks.ts` | none while the shapes hold |
