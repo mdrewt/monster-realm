@@ -1,0 +1,1408 @@
+// @vitest-environment happy-dom
+// shell/input — the keyboard, pad and pointer input paths, reached through the module. Each test
+// imports it afresh (vi.resetModules + dynamic imports) with every shell module it drives in the
+// same registry, so the stack, the binding tables, the held directions, the pad source, the views
+// and the connection are the instances the module reads. Fakes enter only through `mountViews`
+// (recording views), `mountFeedback` (a real toast element), `adoptConnection` (a link whose
+// reducers record every call and whose session state and frozen flag the test sets),
+// `adoptIdentity`, the port installs and the module's own three mounts; the pad enters through a
+// stubbed `navigator.getGamepads`. Keys are real events dispatched from elements of a mounted
+// `#game-screen` (or from outside it) to the listeners the test registers, Escape in the capture
+// phase and every other key in the bubble phase.
+import { afterEach, beforeEach, describe, expect, expectTypeOf, it, type Mock, vi } from 'vitest';
+import { moveInputToSdk, type WasmDirection } from '../convert/convert';
+import { DEFAULT_BINDINGS } from '../input/bindings';
+import { dpadDir, type VButton } from '../input/buttons';
+import { PAD_DEFAULT_BINDINGS } from '../input/padBindings';
+import type { PointerSource, PointerTop } from '../input/pointerSource';
+import type { RouteContext, RouterEffect } from '../input/router';
+import type { StoreBattle, StoreBattleMonster } from '../net/store';
+import type { CaptureTarget } from '../ui/controlsModel';
+import { sessionPadOp } from '../ui/sessionModel';
+import { createToast, type ToastChrome } from '../ui/toast';
+import type { ViewHandles } from './views';
+
+type InputModule = typeof import('./input');
+type SessionModule = typeof import('./session');
+type ConnLink = Parameters<SessionModule['adoptConnection']>[0];
+
+const EXPORTS = [
+  'applyRouterEffect',
+  'cancelControlsCapture',
+  'controlsCapture',
+  'handleKeyDown',
+  'handleKeyUp',
+  'mountPointerSource',
+  'mountWorldCanvas',
+  'mountWorldPrompt',
+  'pointerPress',
+  'pointerTop',
+  'pollPad',
+  'routeCtx',
+  'worldCanvasEl',
+];
+
+const ME = 'a1'.repeat(32);
+const PEER = 'b2'.repeat(32);
+
+/** The frame clock the stubbed performance clock answers. */
+const clock = { now: 1_000 };
+
+// --- the page ----------------------------------------------------------------------------------
+
+function el(id: string): HTMLElement {
+  const found = document.getElementById(id);
+  if (found === null) throw new Error(`fixture: #${id} is missing`);
+  return found;
+}
+
+/** The game screen with two world canvases, a hidden frame holding a button, and a text field
+ *  outside the game screen. */
+function mountPage(): void {
+  document.body.innerHTML =
+    '<div id="game-screen">' +
+    '<canvas id="world" tabindex="0"></canvas>' +
+    '<canvas id="world2" tabindex="0"></canvas>' +
+    '<div id="stale-frame"><button id="stale">x</button></div>' +
+    '</div>' +
+    '<input id="outside" type="text">';
+  el('stale-frame').style.display = 'none';
+}
+
+/** Focus stranded on a control inside the hidden frame. */
+function strandFocus(): void {
+  el('stale').focus();
+  expect(document.activeElement, 'precondition: focus is stranded in the hidden frame').toBe(
+    el('stale'),
+  );
+}
+
+// --- the recording link ------------------------------------------------------------------------
+
+interface RecordingLink {
+  /** What `sessionState()` answers: 'hidden', or a session terminal state. */
+  state: string;
+  /** What `linkFrozen()` answers. */
+  frozen: boolean;
+  /** Every reducer call, oldest first: its name and its argument. */
+  readonly calls: (readonly [string, unknown])[];
+}
+
+function adoptRecordingLink(session: SessionModule): RecordingLink {
+  const link: RecordingLink = { state: 'hidden', frozen: false, calls: [] };
+  const reducers = new Proxy(
+    {},
+    {
+      get:
+        (_target, name) =>
+        (args: unknown): Promise<void> => {
+          link.calls.push([String(name), args]);
+          return Promise.resolve();
+        },
+    },
+  );
+  session.adoptConnection({
+    linkFrozen: () => link.frozen,
+    live: () => ({ reducers }),
+    sessionState: () => link.state,
+  } as unknown as ConnLink);
+  return link;
+}
+
+/** The move inputs sent, oldest first. */
+const moves = (m: Loaded): unknown[] =>
+  m.link.calls
+    .filter(([name]) => name === 'enqueueMove')
+    .map(([, args]) => (args as { readonly input: unknown }).input);
+
+function dirOf(button: VButton): WasmDirection {
+  const dir = dpadDir(button);
+  if (dir === undefined) throw new Error(`fixture: ${button} is not a D-pad button`);
+  return dir;
+}
+const NORTH = dirOf('Up');
+const SOUTH = dirOf('Down');
+const FACE_NORTH = moveInputToSdk({ Face: NORTH });
+
+// --- the pad -----------------------------------------------------------------------------------
+
+const padButtons: { pressed: boolean }[] = Array.from({ length: 17 }, () => ({ pressed: false }));
+
+function installPad(): void {
+  for (const b of padButtons) b.pressed = false;
+  Object.defineProperty(navigator, 'getGamepads', {
+    configurable: true,
+    value: () => [
+      {
+        index: 0,
+        id: 'fake-pad',
+        connected: true,
+        mapping: 'standard',
+        buttons: padButtons,
+        axes: [0, 0],
+      },
+    ],
+  });
+}
+
+function setPad(index: number, pressed: boolean): void {
+  const button = padButtons[index];
+  if (button === undefined) throw new Error(`fixture: no pad button ${index}`);
+  button.pressed = pressed;
+}
+
+/** The first index the default pad table binds to `button`. */
+function padIndex(button: VButton): number {
+  const index = PAD_DEFAULT_BINDINGS.buttons[button][0];
+  if (index === undefined) throw new Error(`fixture: ${button} has no pad index`);
+  return index;
+}
+
+// --- recording views ---------------------------------------------------------------------------
+
+/** A recording view: `show` and `hide` set its `visible`; every paint is recorded. */
+interface FakeView {
+  visible: boolean;
+  readonly show: Mock<() => void>;
+  readonly hide: Mock<() => void>;
+  readonly render: Mock<(vm: unknown) => void>;
+  readonly setCovered: Mock<(covered: boolean) => void>;
+}
+
+function fakeView(): FakeView {
+  const view: FakeView = {
+    visible: false,
+    show: vi.fn((): void => {
+      view.visible = true;
+    }),
+    hide: vi.fn((): void => {
+      view.visible = false;
+    }),
+    render: vi.fn(),
+    setCovered: vi.fn(),
+  };
+  return view;
+}
+
+/** Controls as the shell reads it: what waits for a press (the test sets it; each paint copies the
+ *  screen state's), the Cancel chip test, the prompt refresh and the strip's hint. */
+interface FakeControls extends FakeView {
+  capturing: CaptureTarget | null;
+  chip: Element | null;
+  readonly paint: Mock<(p: { readonly capturing: CaptureTarget | null }) => void>;
+  readonly isCancelChip: Mock<(target: EventTarget | null) => boolean>;
+  readonly refreshPrompt: Mock<() => void>;
+  readonly showHint: Mock<(text: string) => void>;
+}
+
+function fakeControls(): FakeControls {
+  const view: FakeControls = {
+    visible: false,
+    show: vi.fn((): void => {
+      view.visible = true;
+    }),
+    hide: vi.fn((): void => {
+      view.visible = false;
+    }),
+    render: vi.fn(),
+    setCovered: vi.fn(),
+    capturing: null,
+    chip: null,
+    paint: vi.fn((p: { readonly capturing: CaptureTarget | null }): void => {
+      view.capturing = p.capturing;
+    }),
+    isCancelChip: vi.fn((target: EventTarget | null): boolean => target === view.chip),
+    refreshPrompt: vi.fn(),
+    showHint: vi.fn(),
+  };
+  return view;
+}
+
+/** The Monsters frame's view as the shell reads it: its outcome line and the line's clear. */
+interface FakeBox extends FakeView {
+  readonly feedbackLine: () => Mock<(message: string, kind: 'ok' | 'error') => boolean>;
+  readonly clearOutcome: Mock<() => void>;
+}
+
+function fakeBox(line: Mock<(message: string, kind: 'ok' | 'error') => boolean>): FakeBox {
+  const view: FakeBox = {
+    visible: false,
+    show: vi.fn((): void => {
+      view.visible = true;
+    }),
+    hide: vi.fn((): void => {
+      view.visible = false;
+    }),
+    render: vi.fn(),
+    setCovered: vi.fn(),
+    feedbackLine: () => line,
+    clearOutcome: vi.fn(),
+  };
+  return view;
+}
+
+// --- the fresh registry ------------------------------------------------------------------------
+
+interface Loaded {
+  readonly input: InputModule;
+  readonly session: SessionModule;
+  readonly views: typeof import('./views');
+  readonly frames: typeof import('./frames');
+  readonly inputState: typeof import('./inputState');
+  readonly screens: typeof import('./screens');
+  readonly menu: typeof import('./menu');
+  readonly controlsModel: typeof import('../ui/controlsModel');
+  readonly PointerSource: typeof import('../input/pointerSource').PointerSource;
+  readonly link: RecordingLink;
+  readonly toast: ToastChrome;
+}
+
+/** What a key listener threw: each test that expects a throw takes its own out. */
+const thrown: unknown[] = [];
+const cleanups: Array<() => void> = [];
+
+/** The keydown and keyup listeners, as the page registers them: Escape in the capture phase, every
+ *  other key in the bubble phase. A throw is recorded, not lost. */
+function listen(input: InputModule): void {
+  const guard =
+    (fn: (e: KeyboardEvent) => void) =>
+    (e: KeyboardEvent): void => {
+      try {
+        fn(e);
+      } catch (err) {
+        thrown.push(err);
+      }
+    };
+  const onEscapeCapture = guard((e) => {
+    if (e.code === 'Escape') input.handleKeyDown(e);
+  });
+  const other = guard((e) => {
+    if (e.code !== 'Escape') input.handleKeyDown(e);
+  });
+  const release = guard((e) => input.handleKeyUp(e));
+  window.addEventListener('keydown', onEscapeCapture, true);
+  window.addEventListener('keydown', other);
+  window.addEventListener('keyup', release);
+  cleanups.push(() => {
+    window.removeEventListener('keydown', onEscapeCapture, true);
+    window.removeEventListener('keydown', other);
+    window.removeEventListener('keyup', release);
+  });
+}
+
+async function fresh(opts: { readonly worldAccess?: boolean } = {}): Promise<Loaded> {
+  vi.resetModules();
+  await import('../../../client-wasm/pkg/client_wasm.js');
+  const session = await import('./session');
+  const views = await import('./views');
+  const feedback = await import('./feedback');
+  const commandPort = await import('./commandPort');
+  const bf = await import('./battleFrame');
+  const frames = await import('./frames');
+  const inputState = await import('./inputState');
+  const screens = await import('./screens');
+  const menu = await import('./menu');
+  const cmd = await import('./commands');
+  const controlsModel = await import('../ui/controlsModel');
+  const { PointerSource } = await import('../input/pointerSource');
+  const input = await import('./input');
+  feedback.installHintHost({
+    menuOnTop: () => frames.menuPlace() === 'top',
+    repaintMenu: menu.renderMenu,
+  });
+  menu.installMenuHost({ locale: 'en', worldAccess: opts.worldAccess ?? false });
+  commandPort.installCommandPort({ dispatch: cmd.dispatch, applyStack: cmd.applyStack });
+  bf.installBattlePort({
+    stack: () => frames.contextStack,
+    clearOutcomeEdge: frames.clearOutcomeEdge,
+  });
+  const toast = createToast(document, document.body);
+  feedback.mountFeedback({ toastChrome: toast });
+  const link = adoptRecordingLink(session);
+  listen(input);
+  return {
+    input,
+    session,
+    views,
+    frames,
+    inputState,
+    screens,
+    menu,
+    controlsModel,
+    PointerSource,
+    link,
+    toast,
+  };
+}
+
+/** The text the toast shows, or null while it is hidden. */
+const toastText = (m: Loaded): string | null =>
+  m.toast.root.hidden ? null : (m.toast.root.textContent ?? '');
+
+function keyEvent(
+  type: 'keydown' | 'keyup',
+  code: string,
+  init: KeyboardEventInit = {},
+): KeyboardEvent {
+  return new KeyboardEvent(type, { bubbles: true, cancelable: true, code, key: code, ...init });
+}
+
+/** A key press dispatched from `from` (the world canvas by default). */
+function press(code: string, from: Element = el('world'), init: KeyboardEventInit = {}) {
+  const e = keyEvent('keydown', code, init);
+  from.dispatchEvent(e);
+  return e;
+}
+
+/** A key release dispatched from `from` (the world canvas by default). */
+function release(code: string, from: Element = el('world')): KeyboardEvent {
+  const e = keyEvent('keyup', code);
+  from.dispatchEvent(e);
+  return e;
+}
+
+/** Controls opened through the shell's own open, with a recording view. */
+function openControls(m: Loaded): FakeControls {
+  const controls = fakeControls();
+  m.views.mountViews({ controlsView: controls as unknown as ViewHandles['controlsView'] });
+  m.screens.openControls();
+  expect(m.frames.upperIds(), 'precondition: Controls is the top frame').toEqual(['controlsView']);
+  return controls;
+}
+
+/** The main menu's recording view, mounted. */
+function mountMenu(m: Loaded): FakeView {
+  const menu = fakeView();
+  m.views.mountViews({ menuView: menu as unknown as ViewHandles['menuView'] });
+  return menu;
+}
+
+/** A real pointer source over the real game screen, its mouse hover mark on. */
+function pointer(m: Loaded) {
+  const screen = el('game-screen');
+  const source = new m.PointerSource(screen, () => el('world'), {
+    top: () => 'world',
+    press: () => undefined,
+    capturing: () => false,
+    cancelCapture: () => undefined,
+  });
+  const hover = (): boolean => screen.classList.contains('mr-pointer-hover');
+  screen.dispatchEvent(
+    new PointerEvent('pointermove', {
+      pointerType: 'mouse',
+      clientX: 5,
+      clientY: 1,
+      bubbles: true,
+    }),
+  );
+  expect(hover(), 'precondition: the mouse move marks hover').toBe(true);
+  return { source, hover };
+}
+
+const KEY_SLOT: CaptureTarget = { row: { kind: 'button', id: 'Y' }, slot: 1 };
+const PAD_CELL: CaptureTarget = { row: { kind: 'button', id: 'Up' }, slot: 'pad' };
+
+const BATTLE_MONSTER: StoreBattleMonster = {
+  speciesId: 1,
+  affinity: 'Plant',
+  level: 5,
+  currentHp: 20,
+  maxHp: 20,
+  statHp: 20,
+  statAttack: 5,
+  statDefense: 5,
+  statSpeed: 5,
+  statSpAttack: 5,
+  statSpDefense: 5,
+  knownSkillIds: [1],
+  status: null,
+};
+
+function ongoingBattle(battleId: bigint): StoreBattle {
+  return {
+    battleId,
+    playerIdentity: ME,
+    opponentIdentity: PEER,
+    outcome: 'Ongoing',
+    turnNumber: 1,
+    sideA: { active: 0, team: [BATTLE_MONSTER] },
+    sideB: { active: 0, team: [BATTLE_MONSTER] },
+    partyMonsterIds: [7n],
+    opponentMonsterIds: [],
+    createdAtMs: 0n,
+    weather: null,
+  };
+}
+
+/** Every bug-bundle download, seen through `URL.createObjectURL`; the anchor click is swallowed.
+ *  `restore` puts the two URL functions back. */
+function watchDownloads(): {
+  readonly created: Mock<(blob: Blob) => string>;
+  readonly restore: () => void;
+} {
+  const createOwn = Object.getOwnPropertyDescriptor(URL, 'createObjectURL');
+  const revokeOwn = Object.getOwnPropertyDescriptor(URL, 'revokeObjectURL');
+  const created = vi.fn((_blob: Blob): string => 'blob:mr-test-1');
+  Object.defineProperty(URL, 'createObjectURL', {
+    configurable: true,
+    writable: true,
+    value: created,
+  });
+  Object.defineProperty(URL, 'revokeObjectURL', {
+    configurable: true,
+    writable: true,
+    value: (): void => undefined,
+  });
+  vi.spyOn(HTMLElement.prototype, 'click').mockImplementation(() => undefined);
+  const restore = (): void => {
+    for (const [name, own] of [
+      ['createObjectURL', createOwn],
+      ['revokeObjectURL', revokeOwn],
+    ] as const) {
+      if (own === undefined) delete (URL as unknown as Record<string, unknown>)[name];
+      else Object.defineProperty(URL, name, own);
+    }
+  };
+  return { created, restore };
+}
+
+/** Let every zero-delay timer queued so far run. */
+const macrotask = (): Promise<void> =>
+  new Promise<void>((resolve) => {
+    setTimeout(resolve, 0);
+  });
+
+beforeEach(() => {
+  clock.now = 1_000;
+  thrown.length = 0;
+  mountPage();
+  installPad();
+  vi.spyOn(performance, 'now').mockImplementation(() => clock.now);
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+});
+
+afterEach(() => {
+  try {
+    expect(thrown, 'no key listener threw unless the test took the throw').toEqual([]);
+  } finally {
+    for (const undo of cleanups.splice(0)) undo();
+    vi.restoreAllMocks();
+    localStorage.clear();
+    document.body.replaceChildren();
+    delete (navigator as unknown as { getGamepads?: unknown }).getGamepads;
+  }
+});
+
+describe('shell/input: the key, pad and pointer paths, reached through the module', () => {
+  // --- 1. the surface --------------------------------------------------------------------------
+
+  it('exports exactly the contracted names, with the contracted types', async () => {
+    expectTypeOf<InputModule['routeCtx']>().toEqualTypeOf<() => RouteContext>();
+    expectTypeOf<InputModule['applyRouterEffect']>().toEqualTypeOf<
+      (effect: RouterEffect) => void
+    >();
+    expectTypeOf<InputModule['controlsCapture']>().toEqualTypeOf<() => CaptureTarget | null>();
+    expectTypeOf<InputModule['cancelControlsCapture']>().toEqualTypeOf<() => void>();
+    expectTypeOf<InputModule['pointerPress']>().toEqualTypeOf<(button: VButton) => void>();
+    expectTypeOf<InputModule['pointerTop']>().toEqualTypeOf<() => PointerTop>();
+    expectTypeOf<InputModule['worldCanvasEl']>().toEqualTypeOf<HTMLElement | null>();
+    expectTypeOf<InputModule['handleKeyDown']>().toEqualTypeOf<(e: KeyboardEvent) => void>();
+    expectTypeOf<InputModule['handleKeyUp']>().toEqualTypeOf<(e: KeyboardEvent) => void>();
+    expectTypeOf<InputModule['pollPad']>().toEqualTypeOf<() => void>();
+    expectTypeOf<InputModule['mountWorldCanvas']>().toEqualTypeOf<
+      (el: HTMLElement | null) => void
+    >();
+    expectTypeOf<InputModule['mountPointerSource']>().toEqualTypeOf<
+      (source: PointerSource) => void
+    >();
+    expectTypeOf<InputModule['mountWorldPrompt']>().toEqualTypeOf<(paint: () => void) => void>();
+    const m = await fresh();
+    expect(Object.keys(m.input).sort()).toEqual(EXPORTS);
+    for (const name of EXPORTS.filter((n) => n !== 'worldCanvasEl')) {
+      expect(typeof (m.input as unknown as Record<string, unknown>)[name], name).toBe('function');
+    }
+  });
+
+  it('importing the module registers no store, window or document listener and writes nothing to the document', async () => {
+    vi.resetModules();
+    // Every module it may import loads first, so the import below evaluates the module's own scope.
+    await import('../../../client-wasm/pkg/client_wasm.js');
+    await import('spacetimedb');
+    const session = await import('./session');
+    await import('./config');
+    await import('./views');
+    await import('./feedback');
+    await import('./commandPort');
+    await import('./notices');
+    await import('./battleFrame');
+    await import('./frames');
+    await import('./inputState');
+    await import('./interact');
+    await import('./movement');
+    await import('./screenContext');
+    await import('./menu');
+    await import('./screens');
+    await import('./account');
+    await import('./bugReport');
+    await import('./commands');
+    await import('../input/bindings');
+    await import('../input/buttons');
+    await import('../input/glyphs');
+    await import('../input/keyboardSource');
+    await import('../input/pointerSource');
+    await import('../input/router');
+    await import('../ui/battlePolicy');
+    await import('../ui/contextStack');
+    await import('../ui/controlsModel');
+    await import('../ui/screens/battleScreen');
+    await import('../ui/screens/mainMenuScreen');
+    await import('../ui/screens/optionsScreen');
+    await import('../ui/sessionModel');
+    // What the preloaded modules queued has run before the page is snapshot.
+    await macrotask();
+    const onBatch = vi.spyOn(session.store, 'onBatchApplied');
+    const savedHead = document.head.innerHTML;
+    document.head.innerHTML = '<meta name="sentinel">';
+    document.body.innerHTML = '<p id="sentinel">x</p>';
+    // One document serves the whole file and earlier tests already imported the module, so a write
+    // its scope made then would already stand: strip <html>'s and <body>'s attributes (restored in
+    // the finally) so this import's own write shows.
+    const stripped: Array<readonly [Element, string, string]> = [];
+    for (const node of [document.documentElement, document.body]) {
+      for (const name of node.getAttributeNames()) {
+        stripped.push([node, name, node.getAttribute(name) ?? '']);
+        node.removeAttribute(name);
+      }
+    }
+    const head = document.head.innerHTML;
+    // The whole page, so an attribute on <html> or <body> counts as a write too.
+    const page = document.documentElement.outerHTML;
+
+    // Each wrapper is undone in the finally: a target that held its own addEventListener gets the
+    // saved function assigned back, and one that inherited it has the wrapper deleted.
+    const seen: string[] = [];
+    type Adder = { addEventListener: EventTarget['addEventListener'] };
+    const undo: Array<() => void> = [];
+    const targets: readonly EventTarget[] = [window, document];
+    for (const target of targets) {
+      const hadOwn = Object.getOwnPropertyDescriptor(target, 'addEventListener') !== undefined;
+      const previous = target.addEventListener;
+      (target as Adder).addEventListener = (
+        type: string,
+        handler: EventListenerOrEventListenerObject | null,
+        options?: boolean | AddEventListenerOptions,
+      ): void => {
+        seen.push(type);
+        previous.call(target, type, handler, options);
+      };
+      undo.push(() => {
+        if (hadOwn) (target as Adder).addEventListener = previous;
+        else delete (target as unknown as { addEventListener?: unknown }).addEventListener;
+      });
+    }
+    try {
+      const probe = (): void => undefined;
+      window.addEventListener('mr-probe', probe);
+      window.removeEventListener('mr-probe', probe);
+      expect(seen, 'precondition: the listener observer sees a probe').toEqual(['mr-probe']);
+      seen.length = 0;
+
+      await import('./input');
+      // A write or a registration the module's scope deferred to a timer counts too.
+      await macrotask();
+      expect(seen).toEqual([]);
+      expect(onBatch).not.toHaveBeenCalled();
+      expect(document.body.innerHTML).toBe('<p id="sentinel">x</p>');
+      expect(document.head.innerHTML).toBe(head);
+      expect(document.documentElement.outerHTML).toBe(page);
+    } finally {
+      for (const u of undo) u();
+      for (const [node, name, value] of stripped) node.setAttribute(name, value);
+      document.head.innerHTML = savedHead;
+    }
+  });
+
+  // --- 2. the three owner functions ------------------------------------------------------------
+
+  it('worldCanvasEl reads null before any mount, the mounted element after, and null after a null mount', async () => {
+    const m = await fresh();
+    expect(m.input.worldCanvasEl).toBeNull();
+    m.input.mountWorldCanvas(el('world'));
+    expect(m.input.worldCanvasEl).toBe(el('world'));
+    m.input.mountWorldCanvas(null);
+    expect(m.input.worldCanvasEl).toBeNull();
+  });
+
+  it('a key pressed with focus stranded in a hidden frame moves focus to the mounted canvas', async () => {
+    const m = await fresh();
+    m.input.mountWorldCanvas(el('world'));
+    strandFocus();
+    press('KeyK', el('stale'));
+    expect(document.activeElement).toBe(el('world'));
+  });
+
+  it('with no canvas mounted, a key pressed with focus stranded leaves focus where it was', async () => {
+    await fresh();
+    strandFocus();
+    press('KeyK', el('stale'));
+    expect(document.activeElement).toBe(el('stale'));
+  });
+
+  it('a second canvas mount takes the heal: the stranded focus goes to the newer canvas', async () => {
+    const m = await fresh();
+    m.input.mountWorldCanvas(el('world'));
+    strandFocus();
+    press('KeyK', el('stale'));
+    expect(document.activeElement, 'control: the first mount takes it').toBe(el('world'));
+    m.input.mountWorldCanvas(el('world2'));
+    strandFocus();
+    press('KeyK', el('stale'));
+    expect(document.activeElement).toBe(el('world2'));
+  });
+
+  it('a pad press at the world with focus stranded moves focus to the mounted canvas, and to nothing with none mounted', async () => {
+    const m = await fresh();
+    strandFocus();
+    setPad(padIndex('A'), true);
+    m.input.pollPad();
+    expect(document.activeElement, 'control: no canvas mounted, no heal').toBe(el('stale'));
+    setPad(padIndex('A'), false);
+    m.input.pollPad();
+    m.input.mountWorldCanvas(el('world'));
+    setPad(padIndex('A'), true);
+    m.input.pollPad();
+    expect(document.activeElement).toBe(el('world'));
+  });
+
+  it('a key press clears the mounted pointer source`s hover mark', async () => {
+    const m = await fresh();
+    const { source, hover } = pointer(m);
+    m.input.mountPointerSource(source);
+    press('KeyK');
+    expect(hover()).toBe(false);
+  });
+
+  it('with no pointer source mounted, a key press leaves the hover mark', async () => {
+    const m = await fresh();
+    const { hover } = pointer(m);
+    press('KeyK');
+    expect(hover()).toBe(true);
+  });
+
+  it('a pad press under the session terminal clears the mounted source`s mark, and leaves it with none mounted', async () => {
+    const m = await fresh();
+    const { source, hover } = pointer(m);
+    m.link.state = 'expired';
+    m.input.pollPad(); // the phase change: lets everything go and returns
+    setPad(padIndex('A'), true);
+    m.input.pollPad();
+    expect(hover(), 'control: no source mounted').toBe(true);
+    setPad(padIndex('A'), false);
+    m.input.pollPad();
+    m.input.mountPointerSource(source);
+    setPad(padIndex('A'), true);
+    m.input.pollPad();
+    expect(hover()).toBe(false);
+  });
+
+  it('a pad press read for a waiting Pad cell clears the mounted source`s mark', async () => {
+    const m = await fresh();
+    const controls = openControls(m);
+    const { source, hover } = pointer(m);
+    m.input.mountPointerSource(source);
+    controls.capturing = PAD_CELL;
+    setPad(padIndex('A'), true);
+    m.input.pollPad();
+    expect(m.inputState.padBindings.buttons.Up, 'the press went to the capture').toEqual(
+      PAD_DEFAULT_BINDINGS.buttons.A,
+    );
+    expect(hover()).toBe(false);
+  });
+
+  it('with no pointer source mounted, a pad press read for a waiting Pad cell leaves the mark', async () => {
+    const m = await fresh();
+    const controls = openControls(m);
+    const { hover } = pointer(m);
+    controls.capturing = PAD_CELL;
+    setPad(padIndex('A'), true);
+    m.input.pollPad();
+    expect(m.inputState.padBindings.buttons.Up, 'the press went to the capture').toEqual(
+      PAD_DEFAULT_BINDINGS.buttons.A,
+    );
+    expect(hover()).toBe(true);
+  });
+
+  it('the pad`s B while a key slot waits cancels the capture and clears the mounted source`s mark', async () => {
+    const m = await fresh();
+    const controls = openControls(m);
+    const { source, hover } = pointer(m);
+    m.input.mountPointerSource(source);
+    controls.capturing = KEY_SLOT;
+    setPad(padIndex('B'), true);
+    m.input.pollPad();
+    expect(m.input.controlsCapture()).toBeNull();
+    expect(toastText(m)).toBe(m.controlsModel.outcomeText({ kind: 'cancelled' }));
+    expect(hover()).toBe(false);
+  });
+
+  it('with no pointer source mounted, the pad`s B while a key slot waits cancels the capture and leaves the mark', async () => {
+    const m = await fresh();
+    const controls = openControls(m);
+    const { hover } = pointer(m);
+    controls.capturing = KEY_SLOT;
+    setPad(padIndex('B'), true);
+    m.input.pollPad();
+    expect(m.input.controlsCapture()).toBeNull();
+    expect(hover()).toBe(true);
+  });
+
+  it('another pad button while a key slot waits is ignored: the slot keeps waiting', async () => {
+    const m = await fresh();
+    const controls = openControls(m);
+    controls.capturing = KEY_SLOT;
+    setPad(padIndex('A'), true);
+    m.input.pollPad();
+    expect(m.input.controlsCapture()).toEqual(KEY_SLOT);
+    expect(toastText(m)).toBeNull();
+  });
+
+  it('a pad press at the world clears the mounted source`s mark, and leaves it with none mounted', async () => {
+    const m = await fresh();
+    const { source, hover } = pointer(m);
+    setPad(padIndex('Up'), true);
+    m.input.pollPad();
+    expect(hover(), 'control: no source mounted').toBe(true);
+    setPad(padIndex('Up'), false);
+    m.input.pollPad();
+    m.input.mountPointerSource(source);
+    setPad(padIndex('Up'), true);
+    m.input.pollPad();
+    expect(hover()).toBe(false);
+  });
+
+  it('a pointer press runs the mounted world prompt painter once, after the press routed', async () => {
+    const m = await fresh();
+    const sentAtPaint: number[] = [];
+    const paint = vi.fn((): void => {
+      sentAtPaint.push(moves(m).length);
+    });
+    m.input.mountWorldPrompt(paint);
+    m.input.pointerPress('Up');
+    expect(paint).toHaveBeenCalledTimes(1);
+    expect(sentAtPaint).toEqual([1]);
+    expect(moves(m)).toEqual([FACE_NORTH]);
+  });
+
+  it('under the session terminal a pointer press routes nothing and runs no painter', async () => {
+    const m = await fresh();
+    const paint = vi.fn();
+    m.input.mountWorldPrompt(paint);
+    m.link.state = 'expired';
+    m.input.pointerPress('Up');
+    expect(moves(m)).toEqual([]);
+    expect(paint).not.toHaveBeenCalled();
+  });
+
+  it('with no painter mounted a pointer press still routes and does not throw', async () => {
+    const m = await fresh();
+    expect(() => m.input.pointerPress('Up')).not.toThrow();
+    expect(moves(m)).toEqual([FACE_NORTH]);
+  });
+
+  it('a painter that throws surfaces its own error', async () => {
+    const m = await fresh();
+    m.input.mountWorldPrompt(() => {
+      throw new Error('paint failed');
+    });
+    expect(() => m.input.pointerPress('Up')).toThrow('paint failed');
+    expect(moves(m), 'the press routed first').toEqual([FACE_NORTH]);
+  });
+
+  it('a router error is thrown as is and the painter does not run', async () => {
+    const m = await fresh();
+    const box = {
+      clearOutcome: vi.fn((): void => {
+        throw new Error('route failed');
+      }),
+    };
+    m.views.mountViews({ boxView: box as unknown as ViewHandles['boxView'] });
+    const paint = vi.fn((): void => {
+      throw new Error('paint failed');
+    });
+    m.input.mountWorldPrompt(paint);
+    expect(() => m.input.pointerPress('A')).toThrow('route failed');
+    expect(paint).not.toHaveBeenCalled();
+  });
+
+  // --- 3. the keyup ----------------------------------------------------------------------------
+
+  it('a consumed key press is nav-held until its keyup', async () => {
+    const m = await fresh();
+    press('ArrowUp');
+    expect(m.inputState.navHeldCodes.has('ArrowUp'), 'precondition: the press was consumed').toBe(
+      true,
+    );
+    release('ArrowUp');
+    expect(m.inputState.navHeldCodes.has('ArrowUp')).toBe(false);
+  });
+
+  it('a keyup lets go the direction its key held at the world', async () => {
+    const m = await fresh();
+    press('ArrowUp');
+    expect(m.inputState.held.isHeld(NORTH), 'precondition: the press holds North').toBe(true);
+    release('ArrowUp');
+    expect(m.inputState.held.isHeld(NORTH)).toBe(false);
+  });
+
+  it('a keyup syncs the stack: a frame whose view closed itself is off it after the release', async () => {
+    const m = await fresh();
+    const controls = openControls(m);
+    controls.hide();
+    expect(m.frames.upperIds(), 'precondition: nothing has synced since the close').toEqual([
+      'controlsView',
+    ]);
+    release('KeyK');
+    expect(m.frames.upperIds()).toEqual([]);
+  });
+
+  // --- 4. the keydown --------------------------------------------------------------------------
+
+  it('a key pressed with focus outside the game screen is neither routed nor prevented; inside it is', async () => {
+    const m = await fresh();
+    el('outside').focus();
+    const outside = press('ArrowUp', el('outside'));
+    expect(outside.defaultPrevented).toBe(false);
+    expect(moves(m)).toEqual([]);
+    expect(m.inputState.held.isHeld(NORTH)).toBe(false);
+    const inside = press('ArrowUp');
+    expect(inside.defaultPrevented, 'control: inside the game screen').toBe(true);
+    expect(moves(m)).toEqual([FACE_NORTH]);
+  });
+
+  it('Escape in a focused text field outside the game screen is the browser`s: not prevented, focus stays; inside it stops typing', async () => {
+    await fresh();
+    const outsideField = el('outside');
+    outsideField.focus();
+    const outside = press('Escape', outsideField);
+    expect(outside.defaultPrevented).toBe(false);
+    expect(document.activeElement).toBe(outsideField);
+    const insideField = document.createElement('input');
+    insideField.type = 'text';
+    el('game-screen').append(insideField);
+    insideField.focus();
+    const inside = press('Escape', insideField);
+    expect(inside.defaultPrevented, 'control: inside, Escape stops typing').toBe(true);
+    expect(document.activeElement).not.toBe(insideField);
+  });
+
+  it('a keydown syncs the stack before it routes: a frame whose view closed itself no longer takes the key, which walks at the world', async () => {
+    const m = await fresh();
+    const controls = openControls(m);
+    controls.hide();
+    expect(m.frames.upperIds(), 'precondition: the closed frame is still on the stack').toEqual([
+      'controlsView',
+    ]);
+    press('ArrowUp');
+    expect(moves(m)).toEqual([FACE_NORTH]);
+    expect(m.inputState.held.isHeld(NORTH)).toBe(true);
+  });
+
+  it('under the session terminal a movement key is prevented and not routed; with it hidden the key routes', async () => {
+    const m = await fresh();
+    m.link.state = 'expired';
+    const blocked = press('ArrowUp');
+    expect(blocked.defaultPrevented).toBe(true);
+    expect(moves(m)).toEqual([]);
+    expect(m.inputState.held.isHeld(NORTH)).toBe(false);
+    release('ArrowUp');
+    m.link.state = 'hidden';
+    press('ArrowUp');
+    expect(moves(m), 'control: the hidden terminal blocks nothing').toEqual([FACE_NORTH]);
+  });
+
+  it('under the session terminal F9 downloads nothing and is not prevented; with it hidden F9 downloads', async () => {
+    const m = await fresh();
+    const downloads = watchDownloads();
+    try {
+      m.link.state = 'expired';
+      const blocked = press('F9');
+      expect(blocked.defaultPrevented).toBe(false);
+      expect(downloads.created).not.toHaveBeenCalled();
+      m.link.state = 'hidden';
+      const open = press('F9');
+      expect(open.defaultPrevented, 'control: the hidden terminal blocks nothing').toBe(true);
+      expect(downloads.created).toHaveBeenCalledTimes(1);
+    } finally {
+      downloads.restore();
+    }
+  });
+
+  it('a Ctrl chord is neither prevented nor routed', async () => {
+    const m = await fresh();
+    const chord = press('ArrowUp', el('world'), { ctrlKey: true });
+    expect(chord.defaultPrevented).toBe(false);
+    expect(moves(m)).toEqual([]);
+    const plain = press('ArrowUp');
+    expect(plain.defaultPrevented, 'control: the same key alone').toBe(true);
+    expect(moves(m)).toEqual([FACE_NORTH]);
+  });
+
+  it('a Ctrl, Alt or Meta chord on an accelerator key opens nothing and is not prevented; the bare key opens its path', async () => {
+    const m = await fresh();
+    m.session.adoptIdentity(ME);
+    mountMenu(m);
+    const controls = fakeControls();
+    m.views.mountViews({ controlsView: controls as unknown as ViewHandles['controlsView'] });
+    for (const modifier of [{ ctrlKey: true }, { altKey: true }, { metaKey: true }]) {
+      const chord = press('KeyY', el('world'), modifier);
+      expect(chord.defaultPrevented, JSON.stringify(modifier)).toBe(false);
+      expect(m.frames.upperIds(), JSON.stringify(modifier)).toEqual([]);
+    }
+    const bare = press('KeyY');
+    expect(bare.defaultPrevented, 'control: the bare key').toBe(true);
+    expect(m.frames.upperIds()).toEqual(['menuView', 'controlsView']);
+  });
+
+  it('an OS repeat of a movement key is prevented and sends no second Face', async () => {
+    const m = await fresh();
+    press('ArrowUp');
+    const repeat = press('ArrowUp', el('world'), { repeat: true });
+    expect(repeat.defaultPrevented).toBe(true);
+    expect(moves(m)).toEqual([FACE_NORTH]);
+  });
+
+  it('a movement key at the world sends one Face and holds its direction; a second key for it sends nothing', async () => {
+    const m = await fresh();
+    press('ArrowUp');
+    expect(moves(m)).toEqual([FACE_NORTH]);
+    expect(m.inputState.held.isHeld(NORTH)).toBe(true);
+    press('KeyW');
+    expect(moves(m)).toEqual([FACE_NORTH]);
+    expect(m.inputState.held.isHeld(NORTH)).toBe(true);
+  });
+
+  it('a keydown whose routing throws still syncs the stack after it', async () => {
+    const m = await fresh();
+    const controls = openControls(m);
+    // The screen ask ends the Monsters line first: this one closes Controls, then throws.
+    const box = {
+      clearOutcome: vi.fn((): void => {
+        controls.hide();
+        throw new Error('route failed');
+      }),
+    };
+    m.views.mountViews({ boxView: box as unknown as ViewHandles['boxView'] });
+    press('KeyF');
+    expect(box.clearOutcome, 'precondition: the press reached the screen ask').toHaveBeenCalled();
+    expect(thrown.splice(0).map((err) => (err as Error).message)).toEqual(['route failed']);
+    expect(m.frames.upperIds()).toEqual([]);
+  });
+
+  it('Escape in a focused text field of a modal frame stops typing: focus goes to the next usable control, prevented and kept from the field', async () => {
+    await fresh();
+    const modal = document.createElement('div');
+    modal.setAttribute('aria-modal', 'true');
+    modal.innerHTML =
+      '<input id="field" type="text"><button id="hidden-btn">h</button>' +
+      '<button id="disabled-btn" disabled>d</button><button id="next-btn">n</button>';
+    el('game-screen').append(modal);
+    el('hidden-btn').style.display = 'none';
+    const field = el('field') as HTMLInputElement;
+    field.value = 'draft';
+    const fieldKeys = vi.fn();
+    field.addEventListener('keydown', fieldKeys);
+    field.focus();
+    const e = press('Escape', field);
+    expect(document.activeElement).toBe(el('next-btn'));
+    expect(e.defaultPrevented).toBe(true);
+    expect(fieldKeys).not.toHaveBeenCalled();
+    expect(field.value).toBe('draft');
+  });
+
+  it('Escape on a text field that does not hold focus is not a stop: the field still sees it', async () => {
+    await fresh();
+    const modal = document.createElement('div');
+    modal.setAttribute('aria-modal', 'true');
+    modal.innerHTML = '<input id="field" type="text"><button id="next-btn">n</button>';
+    el('game-screen').append(modal);
+    const field = el('field');
+    const fieldKeys = vi.fn();
+    field.addEventListener('keydown', fieldKeys);
+    press('Escape', field);
+    expect(fieldKeys).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).not.toBe(el('next-btn'));
+  });
+
+  it('Enter in a focused field presses A even when the table binds Enter to nothing', async () => {
+    const m = await fresh();
+    m.inputState.applyBindings({
+      buttons: { ...DEFAULT_BINDINGS.buttons, A: ['NumpadEnter'] },
+      accels: DEFAULT_BINDINGS.accels,
+    });
+    openControls(m);
+    const field = document.createElement('input');
+    field.type = 'text';
+    el('game-screen').append(field);
+    field.focus();
+    expect(m.input.controlsCapture(), 'precondition: no slot waits').toBeNull();
+    const e = press('Enter', field);
+    // A on Controls' focused cell starts its capture.
+    expect(m.input.controlsCapture()).not.toBeNull();
+    expect(e.defaultPrevented).toBe(true);
+    expect(m.inputState.navHeldCodes.has('Enter')).toBe(true);
+  });
+
+  it('F9 downloads the bug bundle and is prevented', async () => {
+    await fresh();
+    const downloads = watchDownloads();
+    try {
+      const e = press('F9');
+      expect(downloads.created).toHaveBeenCalledTimes(1);
+      expect(e.defaultPrevented).toBe(true);
+    } finally {
+      downloads.restore();
+    }
+  });
+
+  it('F8 dismisses and is prevented only while the error overlay is visible', async () => {
+    const m = await fresh();
+    const overlay = { visible: false, dismiss: vi.fn() };
+    m.views.mountViews({ errorOverlayView: overlay as unknown as ViewHandles['errorOverlayView'] });
+    const hidden = press('F8');
+    expect(hidden.defaultPrevented).toBe(false);
+    expect(overlay.dismiss).not.toHaveBeenCalled();
+    overlay.visible = true;
+    const shown = press('F8');
+    expect(shown.defaultPrevented).toBe(true);
+    expect(overlay.dismiss).toHaveBeenCalledTimes(1);
+  });
+
+  it('an accelerator key is prevented and opens its path from the base, the menu beneath the leaf', async () => {
+    const m = await fresh();
+    m.session.adoptIdentity(ME);
+    const menu = mountMenu(m);
+    const controls = fakeControls();
+    m.views.mountViews({ controlsView: controls as unknown as ViewHandles['controlsView'] });
+    m.menu.openMenu();
+    expect(m.frames.upperIds(), 'precondition: the menu is open').toEqual(['menuView']);
+    menu.hide.mockClear();
+    const e = press('KeyY');
+    expect(e.defaultPrevented).toBe(true);
+    expect(
+      menu.hide,
+      'the path starts from the base: the open menu closes first',
+    ).toHaveBeenCalled();
+    expect(m.frames.upperIds()).toEqual(['menuView', 'controlsView']);
+  });
+
+  it('behind the sign-in gate an accelerator key opens nothing', async () => {
+    const m = await fresh({ worldAccess: true });
+    m.session.adoptIdentity(ME);
+    const menu = mountMenu(m);
+    const controls = fakeControls();
+    m.views.mountViews({ controlsView: controls as unknown as ViewHandles['controlsView'] });
+    m.menu.applyWorldGate({ kind: 'sign-in-needed' });
+    expect(m.menu.signInGateView(), 'precondition: the gate is up').toBeDefined();
+    expect(m.frames.upperIds(), 'precondition: the gate holds the menu frame').toEqual([
+      'menuView',
+    ]);
+    menu.hide.mockClear();
+    menu.show.mockClear();
+    const e = press('KeyY');
+    expect(e.defaultPrevented).toBe(true);
+    // The gate's frame is neither popped to the base nor opened again.
+    expect(menu.hide).not.toHaveBeenCalled();
+    expect(menu.show).not.toHaveBeenCalled();
+    expect(m.frames.upperIds()).toEqual(['menuView']);
+    expect(controls.show).not.toHaveBeenCalled();
+  });
+
+  // --- 5. the pad ------------------------------------------------------------------------------
+
+  it('the first poll after the terminal opens lets a held button go: it acts only once pressed again', async () => {
+    const m = await fresh();
+    const rows = { applyRowOp: vi.fn() };
+    m.views.mountViews({ sessionView: rows as unknown as ViewHandles['sessionView'] });
+    setPad(padIndex('A'), true);
+    m.link.state = 'expired';
+    m.input.pollPad();
+    m.input.pollPad();
+    expect(rows.applyRowOp, 'a press held through the change does not act').not.toHaveBeenCalled();
+    setPad(padIndex('A'), false);
+    m.input.pollPad();
+    setPad(padIndex('A'), true);
+    m.input.pollPad();
+    expect(rows.applyRowOp.mock.calls).toEqual([[sessionPadOp('A')]]);
+  });
+
+  it('the first poll after the terminal closes lets the pad go: a D-pad held through it walks only once pressed again', async () => {
+    const m = await fresh();
+    m.link.state = 'expired';
+    m.input.pollPad();
+    setPad(padIndex('Up'), true);
+    m.link.state = 'hidden';
+    m.input.pollPad();
+    m.input.pollPad();
+    expect(moves(m), 'a press held through the close does not act').toEqual([]);
+    setPad(padIndex('Up'), false);
+    m.input.pollPad();
+    setPad(padIndex('Up'), true);
+    m.input.pollPad();
+    expect(moves(m)).toEqual([FACE_NORTH]);
+  });
+
+  it('a pad D-pad press at the world sends one Face and holds; its release alone lets go', async () => {
+    const m = await fresh();
+    setPad(padIndex('Up'), true);
+    m.input.pollPad();
+    expect(moves(m)).toEqual([FACE_NORTH]);
+    expect(m.inputState.held.isHeld(NORTH)).toBe(true);
+    setPad(padIndex('Up'), false);
+    m.input.pollPad();
+    expect(m.inputState.held.isHeld(NORTH)).toBe(false);
+  });
+
+  it('a pad press with focus outside the game screen routes nothing and lets everything held go', async () => {
+    const m = await fresh();
+    press('ArrowUp');
+    expect(m.inputState.held.isHeld(NORTH), 'precondition: a key holds North').toBe(true);
+    el('outside').focus();
+    setPad(padIndex('Down'), true);
+    m.input.pollPad();
+    expect(moves(m)).toEqual([FACE_NORTH]);
+    expect(m.inputState.held.isHeld(SOUTH)).toBe(false);
+    expect(m.inputState.held.isHeld(NORTH)).toBe(false);
+  });
+
+  it('under the terminal the pad`s D-pad and A work the session rows and B does nothing', async () => {
+    const m = await fresh();
+    const rows = { applyRowOp: vi.fn() };
+    m.views.mountViews({ sessionView: rows as unknown as ViewHandles['sessionView'] });
+    m.link.state = 'expired';
+    m.input.pollPad();
+    setPad(padIndex('Down'), true);
+    m.input.pollPad();
+    setPad(padIndex('Down'), false);
+    setPad(padIndex('B'), true);
+    m.input.pollPad();
+    setPad(padIndex('B'), false);
+    setPad(padIndex('A'), true);
+    m.input.pollPad();
+    expect(rows.applyRowOp.mock.calls).toEqual([[sessionPadOp('Down')], [sessionPadOp('A')]]);
+    expect(moves(m)).toEqual([]);
+  });
+
+  it('under the terminal a pad press with focus outside the game screen is dropped', async () => {
+    const m = await fresh();
+    const rows = { applyRowOp: vi.fn() };
+    m.views.mountViews({ sessionView: rows as unknown as ViewHandles['sessionView'] });
+    m.link.state = 'expired';
+    m.input.pollPad();
+    el('outside').focus();
+    setPad(padIndex('A'), true);
+    m.input.pollPad();
+    expect(rows.applyRowOp).not.toHaveBeenCalled();
+    setPad(padIndex('A'), false);
+    m.input.pollPad();
+    el('world').focus();
+    setPad(padIndex('A'), true);
+    m.input.pollPad();
+    expect(rows.applyRowOp.mock.calls, 'control: inside, the same press acts').toEqual([
+      [sessionPadOp('A')],
+    ]);
+  });
+
+  it('a pad accelerator runs after the poll`s edges: the D-pad walks, then the path opens', async () => {
+    const m = await fresh();
+    m.session.adoptIdentity(ME);
+    mountMenu(m);
+    const controls = fakeControls();
+    m.views.mountViews({ controlsView: controls as unknown as ViewHandles['controlsView'] });
+    const freeIndex = 10;
+    expect(
+      [
+        ...Object.values(PAD_DEFAULT_BINDINGS.buttons),
+        ...Object.values(PAD_DEFAULT_BINDINGS.accels),
+      ].some((list) => list.includes(freeIndex)),
+      'fixture: the index is unbound',
+    ).toBe(false);
+    m.inputState.applyPadBindings({
+      buttons: PAD_DEFAULT_BINDINGS.buttons,
+      accels: { ...PAD_DEFAULT_BINDINGS.accels, Y: [freeIndex] },
+    });
+    setPad(padIndex('Up'), true);
+    setPad(freeIndex, true);
+    m.input.pollPad();
+    expect(moves(m)).toEqual([FACE_NORTH]);
+    expect(m.frames.upperIds()).toEqual(['menuView', 'controlsView']);
+  });
+
+  // --- 6. the capture seam and the pointer -----------------------------------------------------
+
+  it('controlsCapture is null unless Controls is the top frame and its view waits', async () => {
+    const m = await fresh();
+    const controls = fakeControls();
+    m.views.mountViews({ controlsView: controls as unknown as ViewHandles['controlsView'] });
+    controls.capturing = KEY_SLOT;
+    expect(m.input.controlsCapture(), 'Controls is not on the stack').toBeNull();
+    m.screens.openControls();
+    controls.capturing = null;
+    expect(m.input.controlsCapture(), 'nothing waits').toBeNull();
+    controls.capturing = KEY_SLOT;
+    expect(m.input.controlsCapture()).toEqual(KEY_SLOT);
+  });
+
+  it('cancelControlsCapture does nothing while no slot waits', async () => {
+    const m = await fresh();
+    const controls = openControls(m);
+    const paints = controls.paint.mock.calls.length;
+    m.input.cancelControlsCapture();
+    expect(toastText(m)).toBeNull();
+    expect(controls.paint.mock.calls.length, 'the screen was not stepped').toBe(paints);
+    expect(m.frames.upperIds()).toEqual(['controlsView']);
+  });
+
+  it('cancelControlsCapture toasts the cancelled line and ends a waiting capture through the screen', async () => {
+    const m = await fresh();
+    const controls = openControls(m);
+    controls.capturing = KEY_SLOT;
+    m.input.cancelControlsCapture();
+    expect(toastText(m)).toBe(m.controlsModel.outcomeText({ kind: 'cancelled' }));
+    expect(m.input.controlsCapture()).toBeNull();
+    expect(m.frames.upperIds()).toEqual(['controlsView']);
+  });
+
+  it('Escape pressed while a key slot waits is the capture`s: bound, prevented, never Start', async () => {
+    const m = await fresh();
+    const controls = openControls(m);
+    controls.capturing = KEY_SLOT;
+    const e = press('Escape');
+    expect(e.defaultPrevented).toBe(true);
+    expect(m.inputState.bindings.buttons.Y).toEqual([...DEFAULT_BINDINGS.buttons.Y, 'Escape']);
+    expect(m.input.controlsCapture()).toBeNull();
+    expect(m.frames.upperIds(), 'Escape did not route as Start').toEqual(['controlsView']);
+  });
+
+  it('a refused key keeps the slot waiting and shows its reason as the frame`s hint; Backspace is the capture`s too', async () => {
+    const m = await fresh();
+    const controls = openControls(m);
+    controls.capturing = KEY_SLOT;
+    // Binding B's only key to Y would leave B with none.
+    const e = press('Backspace');
+    expect(e.defaultPrevented).toBe(true);
+    expect(m.input.controlsCapture()).toEqual(KEY_SLOT);
+    expect(controls.showHint.mock.calls).toEqual([
+      [m.controlsModel.outcomeText({ kind: 'refused', reason: 'protected' })],
+    ]);
+    expect(m.inputState.bindings.buttons.B).toEqual(DEFAULT_BINDINGS.buttons.B);
+    expect(m.frames.upperIds(), 'Backspace did not route as B').toEqual(['controlsView']);
+  });
+
+  it('the Cancel chip`s own activation key is left to the chip; the same key elsewhere is captured', async () => {
+    const m = await fresh();
+    const controls = openControls(m);
+    const chip = document.createElement('button');
+    el('game-screen').append(chip);
+    controls.chip = chip;
+    controls.capturing = KEY_SLOT;
+    const onChip = press('Enter', chip);
+    expect(onChip.defaultPrevented).toBe(false);
+    expect(m.input.controlsCapture()).toEqual(KEY_SLOT);
+    expect(m.inputState.bindings.buttons.Y).toEqual(DEFAULT_BINDINGS.buttons.Y);
+    const elsewhere = press('Enter');
+    expect(elsewhere.defaultPrevented, 'control: off the chip').toBe(true);
+    expect(m.inputState.bindings.buttons.Y).toEqual([...DEFAULT_BINDINGS.buttons.Y, 'Enter']);
+  });
+
+  it('pointerTop is world at the bare world base and frame over a screen frame', async () => {
+    const m = await fresh();
+    expect(m.input.pointerTop()).toBe('world');
+    openControls(m);
+    expect(m.input.pointerTop()).toBe('frame');
+  });
+
+  it('pointerTop is other on a battle base', async () => {
+    const m = await fresh();
+    m.session.adoptIdentity(ME);
+    m.session.store.upsertBattle(ongoingBattle(91n));
+    m.frames.syncStack();
+    expect(m.frames.contextStack[0].kind, 'fixture: the base is the battle').toBe('battle');
+    expect(m.input.pointerTop()).toBe('other');
+  });
+
+  it('applyRouterEffect dirDown sends one Face and holds; a second for the held direction sends nothing; dirUp lets go', async () => {
+    const m = await fresh();
+    m.input.applyRouterEffect({ kind: 'dirDown', dir: NORTH });
+    expect(moves(m)).toEqual([FACE_NORTH]);
+    expect(m.inputState.held.isHeld(NORTH)).toBe(true);
+    m.input.applyRouterEffect({ kind: 'dirDown', dir: NORTH });
+    expect(moves(m)).toEqual([FACE_NORTH]);
+    m.input.applyRouterEffect({ kind: 'dirUp', dir: NORTH });
+    expect(m.inputState.held.isHeld(NORTH)).toBe(false);
+  });
+
+  it('applyRouterEffect jump sends a Jump', async () => {
+    const m = await fresh();
+    m.input.applyRouterEffect({ kind: 'jump' });
+    expect(moves(m)).toEqual([moveInputToSdk('Jump')]);
+  });
+
+  it('applyRouterEffect command hands the Monsters frame`s line when it is the top upper frame', async () => {
+    const m = await fresh();
+    const line = vi.fn((_message: string, _kind: 'ok' | 'error'): boolean => true);
+    const box = fakeBox(line);
+    m.views.mountViews({ boxView: box as unknown as ViewHandles['boxView'] });
+    m.frames.openFrame(
+      'boxView',
+      m.frames.frameOpenOf(() => box),
+      () => box.show(),
+    );
+    expect(m.frames.upperIds(), 'precondition: Monsters is on top').toEqual(['boxView']);
+    m.link.frozen = true;
+    m.input.applyRouterEffect({ kind: 'command', command: { kind: 'care', monsterId: 7n } });
+    expect(line).toHaveBeenCalledTimes(1);
+  });
+
+  it('applyRouterEffect command hands no line with Monsters off the stack', async () => {
+    const m = await fresh();
+    const line = vi.fn((_message: string, _kind: 'ok' | 'error'): boolean => true);
+    const box = fakeBox(line);
+    m.views.mountViews({ boxView: box as unknown as ViewHandles['boxView'] });
+    m.link.frozen = true;
+    m.input.applyRouterEffect({ kind: 'command', command: { kind: 'care', monsterId: 7n } });
+    expect(line).not.toHaveBeenCalled();
+    expect(toastText(m), 'the answer went to the toast').not.toBeNull();
+  });
+
+  it('routeCtx at the bare world: world input on and no nav frame; under the terminal world input off', async () => {
+    const m = await fresh();
+    const bare = m.input.routeCtx();
+    expect(bare.worldActive).toBe(true);
+    expect(bare.nav).toBeUndefined();
+    m.link.state = 'expired';
+    expect(m.input.routeCtx().worldActive).toBe(false);
+  });
+
+  it('routeCtx names the menu as the nav frame on top, then covered', async () => {
+    const m = await fresh();
+    mountMenu(m);
+    m.menu.openMenu();
+    expect(m.input.routeCtx().nav).toEqual({ covered: false, now: clock.now });
+    const evolution = fakeView();
+    m.frames.openFrame(
+      'evolutionView',
+      m.frames.frameOpenOf(() => evolution),
+      () => evolution.show(),
+    );
+    expect(m.frames.menuPlace(), 'precondition: a frame covers the menu').toBe('covered');
+    expect(m.input.routeCtx().nav).toEqual({ covered: true, now: clock.now });
+  });
+
+  it('routeCtx names a nav-capable screen on top as a screen nav frame', async () => {
+    const m = await fresh();
+    openControls(m);
+    const ctx = m.input.routeCtx();
+    expect(ctx.worldActive).toBe(false);
+    expect(ctx.nav).toEqual({ covered: false, now: clock.now, screen: true });
+  });
+});

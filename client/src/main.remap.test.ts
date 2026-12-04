@@ -517,7 +517,7 @@ describe('main.ts booted binding table over the real shell (runtime, ctl-12)', {
   });
 
   it('CTL12-5-BOOT-LEARNS-KEYCAP: a keydown teaches the glyph the character it typed on that code, so the keycap of A bound to KeyK reads that character; a Shift-held character is not learned', async () => {
-    // WRONG IMPL KILLED: a main.ts that never calls learnKey (the keycap stays the derived K for a
+    // WRONG IMPL KILLED: a keydown that never calls learnKey (the keycap stays the derived K for a
     // layout that types T there), one that learns the Shifted character, one that learns on keyup
     // only after the table is built (a stale module graph), and a keycap read from the code instead
     // of through glyph. The typed character 't' differs from the derived name 'K', so a learned

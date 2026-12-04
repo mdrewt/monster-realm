@@ -22,7 +22,7 @@
 // `decide(target='sessionView', blocker='battleView')` -> false -> 'deny' — i.e. a session
 // that has EXPIRED could not tell the player so while a battle was on screen, which is
 // precisely backwards. sessionView is therefore driven directly by `conn?.sessionState()`,
-// checked FIRST and unconditionally in main.ts (pinned there by W-M21B2-SESSION-GATE-FIRST).
+// checked FIRST and unconditionally in shell/input.ts.
 //
 // AMENDED by ctl-3 (reconcile server truth into the context stack): a battle is server truth,
 // never a player open request, so `canOpen('battleView', visible)` now DENIES over ANY visible

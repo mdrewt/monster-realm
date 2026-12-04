@@ -4,8 +4,8 @@
 // adapter at a bare battle base (`battleScreen`, ctl-8i), the typing rule over a text-entry frame,
 // or that screen's adapter fed its own view model and the state the host keeps for it. A store
 // batch goes to `ScreenHost.observe`, which asks every open frame whose adapter observes. No DOM,
-// SDK or module state: main.ts holds the one host, binds the stack and the context and runs the
-// returned command.
+// SDK or module state: shell/frames.ts holds the one host; the shell passes it the stack and the
+// context, and shell/input.ts runs the command a button returns.
 import type { SheetState } from '../actionSheetModel';
 import type { BaseFrame, FrameId, Stack, UpperFrame } from '../contextStack';
 import type { InteractAction, InteractCandidate } from '../interactModel';
@@ -61,10 +61,11 @@ export const SCREEN_ADAPTERS: ScreenAdapters = {
 };
 
 /** A button with nothing above the base. Start opens the menu at the world and is swallowed on a
- *  battle (B17: an ongoing battle is never hidden; main.ts's `battleButton` opens the menu over a
- *  bare battle before any screen is asked, ctl-6c). B is swallowed: with a notice showing, the world
- *  rule (`worldButton`, ctl-13) has already dismissed it. The host asks it only at the world: a bare battle base
- *  is `battleScreen`'s (ctl-8i), which gives B, Start and Select these same answers. */
+ *  battle (B17: an ongoing battle is never hidden; shell/input.ts's `battleButton` call opens the
+ *  menu over a bare battle before any screen is asked, ctl-6c). B is swallowed: with a notice
+ *  showing, the world rule (`worldButton`, ctl-13) has already dismissed it. The host asks it only
+ *  at the world: a bare battle base is `battleScreen`'s (ctl-8i), which gives B, Start and Select
+ *  these same answers. */
 export function baseButton(base: BaseFrame, btn: NavInput): ScreenResult {
   switch (btn.button) {
     case 'Start':

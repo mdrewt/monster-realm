@@ -1,10 +1,9 @@
 // shell/bugReport — the F9 bug bundle: `downloadBugBundle` assembles the bundle from the build
 // stamp, the identity, the zone, the two rings and a projection of the store, and saves it as a
 // file through a blob download, with no network. `shell/commands.ts` calls it from
-// `dispatch`'s `reportProblem` arm, and `main.ts` from the F9 accelerator. Module scope declares
-// the download and the
-// store projection only: at import it registers no listener, writes nothing to the document and
-// resolves no catalog string.
+// `dispatch`'s `reportProblem` arm, and `shell/input.ts` from the F9 accelerator. Module scope
+// declares the download and the store projection only: at import it registers no listener, writes
+// nothing to the document and resolves no catalog string.
 
 import { BUILD_INFO } from '../net/buildInfo';
 import {

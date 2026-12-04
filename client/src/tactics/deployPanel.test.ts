@@ -312,7 +312,7 @@ describe('deploy panel: the view model and the confirm screen (bt-12, BT12.2)', 
     // WRONG IMPL KILLED: picks numbered by FILLED index (the sparse [null, Cindertail, Mossback]
     // would send slots 0 and 1 for spawn cells 1 and 2); A that sends nothing, sends twice, or sends
     // the candidates instead of the formation; a confirm-mode Start that sends (A6: Start at the
-    // confirm screen opens the main menu through main.ts); a cursor that does not wrap or that
+    // confirm screen opens the main menu through shell/input.ts); a cursor that does not wrap or that
     // Left / Right move; a panel visible (or not display:none) before show().
     expect(picksOf([M3, M1, M2]), 'every slot filled').toEqual([
       pick(M3, 0),

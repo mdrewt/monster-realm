@@ -4,10 +4,10 @@
 // prediction reset, the inputs still owed (`owed`), the frame loop's world step, and the renderer
 // and telemetry handles the step draws and samples through.
 //
-// Only this module assigns its bindings. `main.ts` reads them through their imports and changes
-// them only by calling it: `sendIntent` and `jump` from the router, `switchZone` and
-// `resetPredictionState` from the `connect` callbacks, `owed`'s own `clear` on a reconnect,
-// `reconcileFromStore` from the batch listener `main.ts` registers, and five owner functions —
+// Only this module assigns its bindings. `shell/input.ts` calls `sendIntent` and `jump` from the
+// router. `main.ts` reads the bindings through their imports and changes them only by calling it:
+// `switchZone` and `resetPredictionState` from the `connect` callbacks, `owed`'s own `clear` on a
+// reconnect, `reconcileFromStore` from the batch listener it registers, and five owner functions —
 // the renderer and telemetry mounts (`adoptRenderer`, `adoptTelemetry`), the world step
 // (`stepWorldFrame`), the scope callback's reveal (`revealWorldAfterScopeEdge`) and the DEV
 // snapshot's test-only zone setter (`setRawMapZoneForTest`). The module scope builds the boot map,

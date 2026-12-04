@@ -129,7 +129,7 @@ vi.mock('./net/connection', () => {
     linkFrozen: () => H.linkFrozen,
     worldScope: () => ({ own: null, zones: [], settled: false }),
     continueAnonymously: () => undefined,
-    // MUST be 'hidden' or every keypress in this file is swallowed by main.ts's session gate
+    // MUST be 'hidden' or every keypress in this file is swallowed by the keydown's session gate
     // before it reaches the branch under test.
     sessionState: () => 'hidden',
     startSignIn: () => undefined,

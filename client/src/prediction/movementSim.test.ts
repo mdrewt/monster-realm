@@ -13,7 +13,7 @@
 // HeldDirections + committedActive + reissueDir (held-key policy), characterToPredictedBaseline
 // (ADR-0012 rebase).
 //
-// MODELED line-by-line — citations are the POST-FIX main.ts wiring this slice lands:
+// MODELED line-by-line — citations are the POST-FIX shell wiring this slice lands:
 //   keydown movement branch:
 //       step(dir);                          // immediate first step — UNGATED
 //       held.press(dir, performance.now()); // the press carries its own timestamp
@@ -273,7 +273,7 @@ class ClientModel {
   #send: Send;
   #source: Emission['source'] = 'keydown';
   /** Mirrors the shipped keydown `if (!held.isHeld(dir)) step(dir);`.
-   *  DEFAULTS TRUE — the model tracks main.ts, and the flag exists ONLY so S10-twin can
+   *  DEFAULTS TRUE — the model tracks the shell, and the flag exists ONLY so S10-twin can
    *  run the dedup off and prove the S10 scenario is capable of seeing the double-move. */
   readonly #dedupFirstStep: boolean;
   constructor(
@@ -307,7 +307,7 @@ class ClientModel {
     this.owed.sent(intent.seq);
     this.#send(input, intent.seq, intent.epoch, at);
   }
-  /** main.ts keydown movement branch (:1093-1099) — POST-FIX: the first step is UNGATED by
+  /** shell/input.ts's keydown movement branch (`applyRouterEffect`) — POST-FIX: the first step is UNGATED by
    *  hold DURATION and the press carries its own timestamp
    *  (`held.press(dir, performance.now())`), but it is DEDUPED by held STATE:
    *      if (!held.isHeld(dir)) step(dir);
@@ -323,7 +323,7 @@ class ClientModel {
     }
     this.held.press(dir, at);
   }
-  /** main.ts keyup (:1107-1110). */
+  /** shell/input.ts's keyup (`handleKeyUp`). */
   keyup(dir: WasmDirection): void {
     this.held.release(dir);
   }

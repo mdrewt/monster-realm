@@ -95,7 +95,7 @@
 // `h2#rename-title.mr-section-header` instead of a frame title bar, and is walked by the frame
 // (its `applyRowOp` retires: the walk, the clamp, the token-once memo and "A on the field presses
 // nothing" are gated at frame level in ui/profileView.test.ts UIF16B.2). Its own Escape no longer
-// hides it (a section never hides alone; main.ts's typing rule owns Escape). The m23-s3 a11y
+// hides it (a section never hides alone; shell/input.ts's typing rule owns Escape). The m23-s3 a11y
 // block above is therefore REPLACED by UIF16B.3's section-level "opens nothing" test below; the
 // index above stays as the record of what the frame-level suite now kills.
 
@@ -573,7 +573,7 @@ describe('RenameView keyboard: Enter submits; Escape neither submits nor hides (
     // INTENTIONAL CHANGE (uif-16b): was "Escape on input hides the overlay AND does NOT call
     // onSubmit (PTC1B-6)". A section never hides alone (the Name section hidden inside an open
     // Profile frame would leave Account and Privacy floating under a title with no field);
-    // main.ts's typing rule owns Escape and closes the whole frame (main.* boot suites).
+    // shell/input.ts's typing rule owns Escape and closes the whole frame (main.* boot suites).
     // WRONG IMPL KILLED: the old local Escape -> this.hide() kept; an Escape that submits; an
     // Escape that clears the draft; an Escape that bubbles to the window listener (the router
     // would then act on it twice).

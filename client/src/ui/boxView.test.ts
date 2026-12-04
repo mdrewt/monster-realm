@@ -2759,7 +2759,7 @@ describe('BoxView ctl-8b: the nickname row (CTL8B.3)', () => {
   it('CTL8B-3-VIEW-ROW: a nickname paint shows a labelled text field prefilled with the card`s nickname (empty for a card with none) and focuses it; closing it moves focus to the title anchor and sends nothing; the field keeps keys out of the page`s hotkeys but lets Enter through', async () => {
     // WRONG IMPL KILLED: no row; a field with no label (a screen reader names it nothing); a
     // prefill of the species name for a nickname-less card (the commit would then rename the
-    // monster to its species); a field never focused (the player types into the page: main.ts's
+    // monster to its species); a field never focused (the player types into the page: shell/input.ts's
     // ladder takes B, I, E, Q and the rest); a key shield that also eats Enter (A would never
     // commit) or none at all ("b" in the field would close the box); a row left showing after it
     // closed; focus left on the hidden field (it falls to <body> and the frame loses the keyboard).

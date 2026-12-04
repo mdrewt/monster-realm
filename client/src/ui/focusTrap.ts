@@ -19,9 +19,9 @@
 // within one frame and would keep trying to focus them forever. The re-query is O(children) once
 // per Tab press — a keystroke, not a frame — so it is free.
 //
-// WHY WE NEVER `stopPropagation()`, EVEN ON THE TAB WE HANDLE. `client/src/main.ts:1052` installs
-// the app's window keydown ladder (the session gate, the Escape ladder, F8/F9). Swallowing the
-// event at the overlay root would silently kill all of it while any overlay is open. We
+// WHY WE NEVER `stopPropagation()`, EVEN ON THE TAB WE HANDLE. `client/src/main.ts` registers
+// `shell/input.ts`'s window keydown ladder (the session gate, the Escape ladder, F8/F9). Swallowing
+// the event at the overlay root would silently kill all of it while any overlay is open. We
 // `preventDefault()` on Tab / Shift+Tab and ONLY when focus actually moved; the event still reaches
 // `window`.
 //
@@ -35,9 +35,9 @@
 // a behaviour with no consumer is the A7/A15 rule's dead surface in event-handler form.
 //
 // TAB IS DETECTED VIA `e.key`, NOT `e.code`, AND THAT DIVERGES FROM THE HOUSE CONVENTION ON PURPOSE.
-// `client/src/main.ts`'s hotkey ladder reads `e.code` almost everywhere, correctly: a movement or
-// letter binding means a POSITIONAL key ("wherever QWERTY puts W"), which must survive a layout
-// change. Tab is the opposite case — it is not a printable character, so `e.key === 'Tab'` is
+// `client/src/shell/input.ts`'s hotkey ladder reads `e.code` almost everywhere, correctly: a
+// movement or letter binding means a POSITIONAL key ("wherever QWERTY puts W"), which must survive
+// a layout change. Tab is the opposite case — it is not a printable character, so `e.key === 'Tab'` is
 // layout- and remap-stable, and it is the standard idiom for a focus trap. Do not "fix" this to
 // `e.code`.
 //
@@ -142,7 +142,7 @@ export function installTrap(root: HTMLElement): () => void {
     const target = nextFocusTarget(focusablesIn(root), document.activeElement, e.shiftKey);
     if (target === null) return;
     // Only once focus really moves — a preventDefault on an empty ring would swallow the native
-    // Tab for nothing. NEVER stopPropagation: main.ts:1052's ladder must keep seeing this key.
+    // Tab for nothing. NEVER stopPropagation: shell/input.ts's ladder must keep seeing this key.
     e.preventDefault();
     target.focus();
   };

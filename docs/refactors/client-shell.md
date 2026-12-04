@@ -123,6 +123,7 @@ needs only the frame's clock reading, as that number; what the frame loop must a
 | the care-readiness tick (`pumpCareReadiness`) | `frames.ts` | the frame's clock reading, as a number | nothing |
 | the privacy step: the deletion countdown, the banner, the open Privacy section's status line, the change-detected model pump, the grace announcement (`pumpPrivacyCountdown`) | `account.ts` | the paint of the countdown banner, a local of `main()` (`renderPrivacyCountdown`) | nothing |
 | the world step: drain, re-issue, resolve, latch, camera, render, frame sample (`stepWorldFrame`) | `movement.ts` | the frame's clock reading, as a number | nothing |
+| the pad poll: the terminal's phase at the last poll, then the pad's presses (`pollPad`) | `input.ts` | nothing | nothing |
 
 ## Owners
 
@@ -163,7 +164,7 @@ listed, and a read a pump receives through its parameter object is a read by `ma
 | Binding | Owner | Readers | Outside writers |
 |---|---|---|---|
 | `identity` | `session.ts` | every module from `screenContext` to `devHooks` in the map; `main` | `onReady`, `onReconnect`: event |
-| `conn` | `session.ts` | `movement`, `account`, `screens`, `interact`, `commands`, `devHooks`, `main` | `main()` boot: mount |
+| `conn` | `session.ts` | `movement`, `account`, `screens`, `menu`, `interact`, `commands`, `devHooks`, `main` | `main()` boot: mount |
 | `hydratedSinceReconnect` | `session.ts` | `screens` | `onHydrated`, `onReconnect`: event |
 | `resolveReady` | `session.ts` | none | none; `onReady` resolves `ready` through `markReady`: event |
 | `battleEmit` | `session.ts` | none | `resetPredictionState`: reset; `onReconnect` arming the reseed: event |
@@ -194,7 +195,7 @@ listed, and a read a pump receives through its parameter object is a read by `ma
 | `zoneSyncFailureCount` | `movement.ts` | none | none |
 | `lastSentSeq` | `movement.ts` | none | none |
 | `moveRejectLimit` | `movement.ts` | none | none |
-| `bindings` | `inputState.ts` | `screenContext`, `interact`, `input`, `main` | none |
+| `bindings` | `inputState.ts` | `screenContext`, `input`, `main` | none |
 | `keyboard` | `inputState.ts` | `input` | none |
 | `pointerSource` | `input.ts` | none | `main()` boot: mount |
 | `paintWorldPrompt` | `input.ts` | none | `main()` boot: mount |
@@ -224,7 +225,7 @@ listed, and a read a pump receives through its parameter object is a read by `ma
 | `menuView` | `views.ts` | `frames`, `menu`, `devHooks` | `main()` boot: mount |
 | `claimView` | `views.ts` | `account` | `main()` boot: mount |
 | `privacyView` | `views.ts` | `account` | `main()` boot: mount |
-| `controlsView` | `views.ts` | `screens`, `input` | `main()` boot: mount |
+| `controlsView` | `views.ts` | `screens`, `input`, `main` | `main()` boot: mount |
 | `controlsSavedLine` | `views.ts` | `screens` | `main()` boot: mount |
 | `sessionView` | `views.ts` | `account`, `input` | `main()` boot: mount |
 | `evolutionNoticeBanner` | `views.ts` | `notices`, `screens`, `main` | `main()` boot: mount |
@@ -287,16 +288,6 @@ The movement latches are written where the event happens and read only by `snaps
 | `frameOpens` | `frames.ts` | nothing: `openFrame` is its one writer |
 | `tacticsMapFacts` | `battleFrame.ts` | nothing: `mapFactsOf` is its one writer |
 
-### Owner functions the extractions add
-
-These names are proposals. No top-level function of these names exists until its extraction
-lands, and that extraction may choose another name; what is fixed is the owner and what the
-function takes over.
-
-| Owner | Proposed function | Takes over |
-|---|---|---|
-| `input.ts` | `mountInput` | the `pointerSource`, `paintWorldPrompt` and `worldCanvasEl` assignments |
-
 ## What `main.ts` keeps
 
 - The boot prelude that writes shared state: the locale block and the text-step apply; and the
@@ -329,7 +320,8 @@ listener: the frame loop polls it.
 6. batch: `frames` runs `reconcileStack`. It is the first of the listeners that show or hide a view.
 7. batch: `movement` runs `reconcileFromStore`.
 8. `window` `keydown` in the capture phase for Escape, `window` `keydown` in the bubble phase
-   for every other key, `window` `keyup`, `window` `blur`, `document` `visibilitychange`.
+   for every other key (both forward to `input`'s `handleKeyDown`), `window` `keyup` (`input`'s
+   `handleKeyUp`), `window` `blur`, `document` `visibilitychange`.
 9. batch: `screens` runs `refreshBox`, then `refreshRaising`.
 10. batch: `battleFrame` runs `refreshBattle`, then feeds the shown battle's clock rows to the
     server-time estimate.
@@ -362,7 +354,7 @@ is the tester's.
 | What reads `main.ts` | Follows | The edit |
 |---|---|---|
 | `client/src/net/connection.test.ts`: `applyClaim` joins through `conn?.join()`, and the source never calls or names `joinGame` and never indexes `reducers` by bracket | `account.ts` | none: the `applyClaim` check reads `shell/account.ts`, and the three absence checks read `main.ts` and `shell/account.ts` together |
-| `client/src/ui/screens/mainMenuScreen.test.ts`: the source holds `menuState` and reads no level off it | `menu.ts` | the scan reads `main.ts` and `shell/menu.ts` together, so neither a dead level read nor the state can leave it with the code, and the length floor holds |
+| `client/src/ui/screens/mainMenuScreen.test.ts`: the source holds `menuState` and reads no level off it | `menu.ts` | the scan reads `main.ts` and `shell/menu.ts` together, so the state cannot leave it and the length floor holds; `shell/input.ts`'s two reads of `menuState` (the router's menu step and an accelerator's pick) are outside it, and the type checker refuses a level read there, because the state's type has no such field |
 | `client/src/ui/i18n/catalogParity.test.ts`: the roster of files that import the resolver, and the literal keys `main.ts` resolves | every module that imports the resolver | the roster gains the module; the key set splits between `main.ts` and the module, with the union unchanged |
 | `client/vite.config.ts`: `src/main.ts` is excluded from coverage by path | nothing | shell modules are measured; coverage is a report with no threshold |
 | the `client/e2e` specs that re-declare the shape of a hook they read | `devHooks.ts` | none while the shapes hold |

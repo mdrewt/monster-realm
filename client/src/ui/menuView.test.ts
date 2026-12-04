@@ -843,7 +843,7 @@ describe('MenuView — input', () => {
   it('MV-NO-KEYDOWN: the view owns no keys — a keydown on the list emits nothing, is not prevented, and still reaches window', () => {
     // WRONG IMPL KILLED: a second key path in the view (the router is the only driver; a view
     // listener would double-step every press), and one that swallows Escape, Enter or Backspace
-    // before main.ts's ladder sees them.
+    // before shell/input.ts's ladder sees them.
     const { view, onInput } = newView();
     view.show();
     view.render(rootVm());

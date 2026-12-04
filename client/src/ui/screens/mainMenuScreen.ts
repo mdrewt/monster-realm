@@ -1,6 +1,6 @@
 // ui/screens/mainMenuScreen.ts — the main menu as a pure screen over the nav kit (design §5,
-// CTL5.1-CTL5.5). No DOM, SDK, module state or clock: main.ts feeds it the router's nav inputs and
-// applies the returned effect; `menuView.ts` paints `menuViewModel(state)`.
+// CTL5.1-CTL5.5). No DOM, SDK, module state or clock: shell/input.ts feeds it the router's nav
+// inputs and applies the returned effect; `menuView.ts` paints `menuViewModel(state)`.
 //
 // The menu is one flat list (#586 D3, uif-15c: no sub-list is left). A on a leaf opens that entry's
 // overlay ABOVE the menu and leaves the state where it is, so when the child closes by any path the

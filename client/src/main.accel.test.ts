@@ -695,7 +695,7 @@ describe('main.ts accelerators over the real shell (runtime, ctl-11a)', {
 
   it('UIF15B.3 U, P and L each push world, menuView, social and show the Social frame on the Trades, Challenges and Rankings tab respectively, with the menu cursor beneath on Social; Y still lands on the Controls frame', async () => {
     // WRONG IMPL KILLED: an accelerator that picks the root Social row but forgets the tab (all
-    // three open on Players: the fresh-memory landing); a tab table in main.ts that swaps two of
+    // three open on Players: the fresh-memory landing); a tab table in the shell that swaps two of
     // them; a menu opened with the cursor left on Monsters (the pick never moved it); a path that
     // still walks a Social sub-list (no `trades` row: the pick is a no-op and nothing opens); a Y
     // that moved with this slice (it is deferred with Options).
@@ -737,7 +737,7 @@ describe('main.ts accelerators over the real shell (runtime, ctl-11a)', {
     expectBareWorld('after Y');
 
     // C3 (red-team): B and V still open the Monsters frame, on Storage and Party respectively. A
-    // tab table in main.ts that bound Social's tabs for every accelerator, or lost the Monsters
+    // tab table in the shell that bound Social's tabs for every accelerator, or lost the Monsters
     // tab, would open both on the same tab.
     for (const [code, tab] of [
       ['KeyB', 'storage'],

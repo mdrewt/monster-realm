@@ -66,8 +66,8 @@
 // called while hidden, or once a later open has started, paints nothing and says so (an answer that
 // settles after the frame was left never reaches the next session). The screen's own Move / Fed
 // line wins while it shows; a batch repaint keeps the outcome (a care rewrites monster_pub, so its
-// own batch repaints the sheet); the next button ends it (`clearOutcome`, main.ts) and so does
-// hide().
+// own batch repaints the sheet); the next button ends it (`clearOutcome`, shell/input.ts) and so
+// does hide().
 import type { MonsterCardViewModel, MonsterStatsViewModel } from './boxModel';
 import {
   type ContextSheet,
@@ -443,7 +443,7 @@ export class BoxView {
     };
   }
 
-  /** End the outcome line: the next button acts on the frame (main.ts routes it). */
+  /** End the outcome line: the next button acts on the frame (shell/input.ts routes it). */
   clearOutcome(): void {
     if (this.#outcome === null) return;
     this.#outcome = null;

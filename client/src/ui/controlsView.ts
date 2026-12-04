@@ -29,10 +29,11 @@
 // capture the screen has left; `hide()` ends it on every close path.
 //
 // The strip (`#controls-feedback`, the shared `.mr-frame-feedback` overlay, hidden while empty) is
-// this frame's hint line: main.ts's seam paints a refused key or pad button there (`showHint`) for
-// as long as the capture waits. Every outcome (a bind, a swap, a cancel, Clear, Reset, a failed save) is a toast,
-// routed by main.ts on its policy channel (uif-4b): the view hands Clear and Reset over through
-// `handlers.onOutcome` and never picks a channel. The strip is not a live region
+// this frame's hint line: shell/input.ts's seam paints a refused key or pad button there
+// (`showHint`) for as long as the capture waits. Every outcome (a bind, a swap, a cancel, Clear,
+// Reset, a failed save) is a toast, routed by the shell on its policy channel (uif-4b): the view
+// hands Clear and Reset over through `handlers.onOutcome` and never picks a channel. The strip is
+// not a live region
 // (ui/liveRegion.ts owns the only one): a hint, the capture prompt and the confirm's question go to
 // `handlers.announce`.
 import type { Bindings } from '../input/bindings';

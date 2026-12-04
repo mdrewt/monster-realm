@@ -1195,10 +1195,11 @@ first join, `noteHydrated` once the store holds the applied snapshot, and `armEm
 state, on a reconnect and on a zone switch. `main.ts` registers the two latch steps as batch
 listeners, `stepBattleEmit` and then `stepRankedEmit`; each pushes the event its step returns
 onto the session event ring. `shell/screenContext.ts` owns what a screen adapter reads: the one
-`screenCtx` that `main.ts` and `shell/frames.ts` pass the screen host for every adapter (the
-store, the identity, the binding table, the frame clock and the wall clock, what each open bound,
-and the reduced-motion bit); the shop, the heal location, the Social tab, the Monsters tab and the
-trade session the last open of each bound; and the one motion preference, built at import through
+`screenCtx` that `main.ts`, `shell/input.ts` and `shell/frames.ts` pass the screen host for every
+adapter (the store, the identity, the binding table, the frame clock and the wall clock, what each
+open bound, and the reduced-motion bit); the shop, the heal location, the Social tab, the Monsters
+tab and the trade session the last open of each bound; and the one motion preference, built at
+import through
 `render/motionPreference.ts`, the client's one `matchMedia` read. Only that module assigns the
 bound values, and `screenCtx` reads each of them, the identity and the binding table at the
 moment of the read. Each open binds what it shows: `shell/screens.ts`'s greet-then-shop open, Social
@@ -1254,9 +1255,9 @@ installs. Its module scope registers nothing and writes nothing to the document.
 the syncs (`syncStack`, and `reconcileStack` on each batch), the three mirrored-frame tables, the
 screen host that paints each open frame, the overlay and movement gates (`overlayVerdict`,
 `movementGate`), the outcome edge that A's grace and the results auto-advance read, and the focus
-a close leaves. Only that module assigns the stack and its latches. `main.ts` reads the stack, the
-outcome edge and the focus latch through their imports, changes them only through the module's
-opens and syncs, and calls its owner functions:
+a close leaves. Only that module assigns the stack and its latches. `main.ts` reads the stack and
+the focus latch through their imports, and `shell/input.ts` the stack and the outcome edge; both
+change them only through the module's opens and syncs, and `main.ts` calls its owner functions:
 - `onReconnect` sweeps the stack (`sweepForReconnect`);
 - the frame loop takes the results auto-advance once per shown edge (`takeResultsAutoContinue`;
   `main()` then pops the outcome), and while the box frame is on the stack it lets the open
@@ -1275,11 +1276,11 @@ reconcile against each batch (`reconcileFromStore`), the zone switch (`switchZon
 prediction reset (`resetPredictionState`), the warps the world scope prefetches through
 (`zoneWarps`), and the renderer and telemetry handles. Only that module assigns its state.
 `main.ts` reads the map, the predictor, the two handles, the DEV latch and counters and the last
-drawn positions (`lastRendered`) through their imports. It calls `sendIntent` and `jump` from the
-router, `switchZone` and `resetPredictionState` from the `connect` callbacks (and clears `owed` on
-a reconnect through its own method), `reconcileFromStore` from the batch listener it registers,
-hands `zoneWarps` to `connect` and `step` and `jump` to the DEV snapshot, and calls the module's
-owner functions:
+drawn positions (`lastRendered`) through their imports. `shell/input.ts` calls `sendIntent` and
+`jump` from the router. `main.ts` calls `switchZone` and `resetPredictionState` from the `connect`
+callbacks (and clears `owed` on a reconnect through its own method), `reconcileFromStore` from the
+batch listener it registers, hands `zoneWarps` to `connect` and `step` and `jump` to the DEV
+snapshot, and calls the module's owner functions:
 - `main()` mounts the world renderer it builds (`adoptRenderer`) and what the telemetry bootstrap
   resolves to (`adoptTelemetry`);
 - the frame loop runs the world step (`stepWorldFrame`): it drains the predictor, re-issues a held
@@ -1301,11 +1302,11 @@ claim prompt (`applyClaim`, `renderClaim`) and the Account section's Sign In off
 `VITE_MR_OIDC_PROVIDER_NAME`), Profile's open (`openProfile`) with its Name, Account and Privacy
 sections, the privacy model and the three requests it sends (`applyPrivacy`), and the export
 transport's client end: the assembly of the moment and its download (`downloadExportBundle`,
-through `saveFile`). Only that module assigns their state. `main.ts` reads the session terminal's
-model (`sessionModelState`, for the pad's terminal phase) through its import, and calls the drivers
-from the menu, the view handlers and the `connect` callbacks; `shell/commands.ts` reads the offer
-and calls them from the commands. `main.ts` registers two of the module's functions as batch
-listeners, in this order:
+through `saveFile`). Only that module assigns their state. `shell/input.ts` reads the session
+terminal's model (`sessionModelState`, for the pad's terminal phase) through its import and opens
+Profile from its accelerator (`openProfile`); `main.ts` calls the drivers from the view handlers
+and the `connect` callbacks; `shell/commands.ts` reads the offer and calls them from the commands.
+`main.ts` registers two of the module's functions as batch listeners, in this order:
 `recomputeExportAssembly` (the assembly on each batch, the export-complete line announced once per
 newly complete request, and the repaint of an open Privacy section), then `repaintOwnName` (the
 Name section's current name and tag while Profile is open). It writes the rest through the module's
@@ -1358,11 +1359,12 @@ nothing and writes nothing to the document.
 also holds the sign-in gate and a world's own gate, both shown in the menu frame: their states,
 their view (`signInGateView`), the show and the lowering, one event of each (`applySignInGate`,
 `applyWorldGate`) and Start's hold on the gate (`holdSignInGate`). Only that module assigns that
-state. `main.ts` reads `menuState` and `signInGateView()`, calls the opens and steps from the
-router and the accelerators, shows the gate again from `onReady` and `onReconnect`
-(`showSignInGate`), and passes `applySignInGate` and `applyWorldGate` the `connect` callbacks'
-reports. `shell/commands.ts`'s dispatcher reads `signInGateView()` and calls the open and Start's
-hold on the gate (`openMenu`, `holdSignInGate`).
+state. `shell/input.ts` reads `menuState` and `signInGateView()` and calls the open and the steps
+from the router and the accelerators (`openMenu`, `applyMenuStep`). `main.ts` reads `menuState`
+for the DEV snapshot and `signInGateView()` in a `connect` callback, shows the gate again from
+`onReady` and `onReconnect` (`showSignInGate`), and passes `applySignInGate` and `applyWorldGate`
+the `connect` callbacks' reports. `shell/commands.ts`'s dispatcher reads `signInGateView()` and
+calls the open and Start's hold on the gate (`openMenu`, `holdSignInGate`).
 It registers two batch listeners that call into the module: `lowerGateOnJoin` (the gates go down
 once the own player row is in the store), right after the account listeners, and the request
 notices listener, which announces a new request and then calls `followRequestBadge` (a flip of the
@@ -1382,9 +1384,10 @@ the notices, where B on the evolution notice presses the banner's OK button from
 `shell/views.ts`), the chip the character faces (`facedChip`), the hint bar's chips
 (`hintChips`), the chip's and the sheets' words, and the party ids a challenge commits
 (`ownPartyIds`, `eligibleChallengeIds`). Only that module assigns the memo, the batch count and
-the last reported failure. `main.ts` registers its batch listener first (`countInteractBatch`),
-hands `worldPort` to the screen host, paints the prompt and the hint bar with the module's words
-and chips; `shell/commands.ts`'s dispatcher reads the party ids (`eligibleChallengeIds` for a
+the last reported failure. `main.ts` registers its batch listener first (`countInteractBatch`)
+and paints the prompt and the hint bar with the module's words and chips; `shell/input.ts` hands
+`worldPort` to the screen host with each button it hands it once the player has joined;
+`shell/commands.ts`'s dispatcher reads the party ids (`eligibleChallengeIds` for a
 challenge it sends, `ownPartyIds` for one it accepts). Its module scope declares the memo, the batch
 count, the last reported failure, the port and the two party-id reads; it registers nothing, writes
 nothing to the document and resolves no string.
@@ -1394,7 +1397,7 @@ from the build stamp, the identity, the zone, the event and error rings and a pr
 store that carries ids and counts and no name, and saves it through a blob download on a hidden
 anchor, with no network. When a step throws it logs the bundle to the console and reports the
 blocked download. `shell/commands.ts` calls it from `dispatch`'s `reportProblem` arm, and
-`main.ts` from the F9 accelerator. Its module scope declares the download and the store
+`shell/input.ts` from the F9 accelerator. Its module scope declares the download and the store
 projection; it registers nothing and writes nothing to the document.
 
 `shell/commands.ts` runs one command. `dispatch` is the one exhaustive switch over `Command` that
@@ -1409,10 +1412,36 @@ continues, any other frame is hidden), then syncs the stack. Only that module to
 flight per monster: `dispatch` takes a monster's slot for one care and releases it when that care
 settles, and `onReconnect` clears every slot (`clearCareInFlight`), since the SDK never settles a
 reducer promise after a drop. `main.ts` installs `dispatch` and `applyStack` as the command port,
-runs the router's commands, the accelerators' stack moves, the views' callbacks and the results
-auto-advance through them, and calls `clearCareInFlight` from `onReconnect`. Its module scope
-declares the settled promise, the in-flight map and the three outcome sinks; it registers nothing,
-writes nothing to the document and resolves no string.
+runs the views' callbacks and the results auto-advance through `dispatch`, and calls
+`clearCareInFlight` from `onReconnect`; `shell/input.ts` runs the router's commands through
+`dispatch` and an accelerator's stack move through `applyStack`. Its module scope declares the
+settled promise, the in-flight map and the three outcome sinks; it registers nothing, writes
+nothing to the document and resolves no string.
+
+`shell/input.ts` turns presses into the game's input. `handleKeyDown` is the keydown handler. It
+syncs the stack on both sides of the press. In order, it teaches the keycap what the key types,
+leaves a key whose target is outside the game screen to the browser, lets the session terminal
+outrank every other path, leaves a chord to the browser, cancels the default of an OS repeat,
+gives a waiting Controls slot its key, heals focus stranded in a hidden frame, leaves an IME's
+Escape to the IME, runs the F9 and F8 accelerators, keeps a field's own Escape (stop typing) and
+Enter (commit), lets the router drive the menu or a nav-capable screen on top, runs a menu
+accelerator, and hands what is left to the router at the world. `handleKeyUp` releases
+the key's hold and routes its release. `pollPad` reads the pad once per frame: it works the session
+terminal while that is up, feeds a waiting Pad cell of Controls, and otherwise routes the pad's
+edges and then its accelerators. `pointerPress` and `pointerTop` are the pointer source's press
+path and what a click can reach. `routeCtx` builds what the router needs to know from the stack,
+and `applyRouterEffect` applies one of its effects: a direction's press or release (the held set
+and the `Face` intent), a jump, a menu step, or a screen's command through `dispatch`.
+`controlsCapture` and `cancelControlsCapture` are the Controls capture's seam: the slot that waits,
+and the way out that binds nothing. Only that module assigns the world canvas, the pointer source,
+the world prompt's painter and the pad's terminal phase: `main()` mounts the first three at boot
+(`mountWorldCanvas`, `mountPointerSource`, `mountWorldPrompt`) and the pad poll alone writes the
+phase. `main.ts` registers the `window` key listeners over the two handlers, calls `pollPad` and
+ticks the router through `routeCtx` and `applyRouterEffect` in the frame loop, builds the pointer
+source over `pointerTop`, `pointerPress` and the capture seam, hands `cancelControlsCapture` to the
+Controls view, and reads `worldCanvasEl` to style the canvas, to give the pointer source its
+canvas and for its focus returns. Its module scope declares its functions, a selector constant and
+four `let` bindings; it registers nothing, writes nothing to the document and resolves no string.
 
 A lower shell module reaches upward through a port `main.ts` installs, or through the parameter
 object of a frame-loop pump. Five ports are installed. The world hint's host (`installHintHost`,

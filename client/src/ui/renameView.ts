@@ -5,7 +5,7 @@
 // The one section with a text <input>. Three input-hygiene mechanisms:
 //   1. The input's OWN keydown listener calls e.stopPropagation() so field keystrokes
 //      never reach the bubble-phase window keydown (movement + letter hotkeys). It also
-//      handles Enter=submit locally. Escape is main.ts's typing rule (it stops typing); the
+//      handles Enter=submit locally. Escape is shell/input.ts's typing rule (it stops typing); the
 //      section never hides itself, since a section is never shown or hidden alone.
 //   2. The deferred initial focus is `ui/overlayA11y.ts`'s: the Profile frame's
 //      `initialFocusSelector` is this field (#rename-input, OVERLAY_A11Y.profileView). The defer
