@@ -1,5 +1,32 @@
 import { execSync } from 'node:child_process';
 
+// A dev_reducers build may only reach a loopback server and never the playtest database: the
+// publish runs with --delete-data, and the dev reducers grant bait and expire tactical windows
+// for any caller. An unset playtestDb names the playtest recipes' default.
+// `local` is the CLI's alias; any other server must be 127.0.0.1 or localhost, bare or as an
+// http(s) URL. Literal regexes only (Semgrep detect-non-literal-regexp).
+export function assertDevPublishTarget(
+  server: string,
+  db: string,
+  devWasm: string | undefined,
+  playtestDb = 'monster-realm-playtest',
+): void {
+  if (devWasm === undefined) return;
+  const loopback =
+    server === 'local' ||
+    /^(?:https?:\/\/)?(?:127\.0\.0\.1|localhost)(?::\d+)?(?:\/.*)?$/i.test(server);
+  if (!loopback) {
+    throw new Error(
+      `refusing to publish the dev_reducers build to server ${server} (database ${db}): the server is not local, 127.0.0.1 or localhost`,
+    );
+  }
+  if (db.toLowerCase() === playtestDb.toLowerCase()) {
+    throw new Error(
+      `refusing to publish the dev_reducers build to database ${db} on server ${server}: it is the playtest database`,
+    );
+  }
+}
+
 // M5 e2e preconditions: republish the module with --delete-data so each
 // suite run starts from a KNOWN world (zero players). Server is `local` by default;
 // CI points STDB_SERVER at the containerized spacetime (M5b). Runs from client/.
@@ -38,6 +65,7 @@ export default function globalSetup(): void {
       `MR_DEV_MODULE_WASM contains characters outside [A-Za-z0-9/._ -]: ${JSON.stringify(devWasm)}`,
     );
   }
+  assertDevPublishTarget(server, db, devWasm, process.env.MR_PLAYTEST_DB);
   const moduleArg = devWasm
     ? `--bin-path "${devWasm}"`
     : '--module-path ../server-module --build-options="--features open_join"';

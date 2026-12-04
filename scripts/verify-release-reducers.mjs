@@ -142,7 +142,6 @@ export const ALLOWED_SCHEDULES = {
   battle_gc_sched: 'battle_gc',
   movement_tick_schedule: 'movement_tick',
   mr_heartbeat_schedule: 'mr_heartbeat',
-  pvp_deadline_schedule: 'pvp_deadline_reaper',
   battle_challenge_reaper_schedule: 'battle_challenge_reaper',
   trade_offer_reaper_schedule: 'trade_offer_reaper',
   recheck_schedule: 'recheck_account',
