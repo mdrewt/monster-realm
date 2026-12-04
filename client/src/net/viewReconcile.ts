@@ -1,6 +1,6 @@
 // net/viewReconcile.ts — the owner-view reconciles the connection's batcher runs once per
-// coalesced row burst, before the hydration edge and store.flushBatch(), and the dirty set that
-// limits each burst to the views whose rows changed.
+// coalesced row burst while the link is connected, before the hydration edge and
+// store.flushBatch(), and the dirty set that limits each burst to the views whose rows changed.
 //
 // The owner views declare no primary key, so the SDK never fires onUpdate for them: every row
 // change arrives as an unordered insert+delete pair. Each reconcile therefore rebuilds its store

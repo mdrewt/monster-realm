@@ -1516,8 +1516,8 @@ export class AuthoritativeStore {
    *  rebuilt fresh by every `pendingEvolutionNoticeRowToStore` call, and the one-level
    *  compare reports every one of them as changed — the render storm already seen in
    *  the sibling battle reconcile. This reconcile runs on a batch where its view is dirty,
-   *  and a snapshot, rebuild or reset re-delivers an unchanged row, so an unchanged
-   *  re-delivery must cost no listener wake. */
+   *  and a snapshot or rebuild without a reset, or a row-handler throw, re-delivers an
+   *  unchanged row, so an unchanged re-delivery must cost no listener wake. */
   reconcileEvolutionNoticesFromView(rows: readonly StorePendingEvolutionNotice[]): void {
     const next = rows[0];
     const prev = this.#ownEvolutionNotices;
@@ -1547,7 +1547,7 @@ export class AuthoritativeStore {
 
   // --- bt-12 (BT12.1): the seven tactical views ----------------------------------------------
   // Plan §3.2 + REV 2 A13. Each reconcile is AUTHORITATIVE (keep-set; an absent key is deleted) and
-  // sets #dirty only on a real `deepRowEq` change (every row nests fresh objects per flush); the
+  // sets #dirty only on a real `deepRowEq` change (every row nests fresh objects per rebuild); the
   // formation is an Option-view slot (`rows[0]` wins, an empty list clears). Rows are replaced,
   // never mutated: consumers hold references to published rows.
   #reconcileKeyed<K, V>(map: Map<K, V>, rows: readonly V[], keyOf: (row: V) => K): void {

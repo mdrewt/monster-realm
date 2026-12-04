@@ -263,9 +263,10 @@ export function connect(opts: ConnectionOptions): Connection {
   // single instance, so a scheduled flush always reflects the current store.
   const batcher = new MicrotaskBatcher(() => {
     // Rebuild the dirty owner-view collections from the SDK's post-burst cache BEFORE
-    // notifying listeners (viewReconcile.ts), only while the link is connected. From a drop until
-    // the next build's snapshot applies, `current` may still name the dropped connection, so no
-    // view is rebuilt: the views stay empty, and their marks wait for that snapshot's batch.
+    // notifying listeners (viewReconcile.ts), only while the link is connected: never before the
+    // first snapshot applies, nor on a refused page. From a drop until the next build's snapshot
+    // applies, `current` may still name the dropped connection, so no view is rebuilt: the views
+    // stay empty, and their marks wait for that snapshot's batch.
     const live = current;
     if (live !== undefined && !linkFrozen(state)) {
       ownerViews.reconcileOwnerViews(store, live.db);
@@ -378,8 +379,13 @@ export function connect(opts: ConnectionOptions): Connection {
    * so nothing says so, and the rebuild it schedules builds nothing (attemptBuild).
    */
   function handleDrop(): void {
+    const dead = current === undefined ? undefined : rawConnectionOf.get(current);
+    if (dead !== undefined) dropped.add(dead);
     stopScope?.();
     store.reset();
+    // The reset store holds no owner-view rows. No batch reads this mark (the next build's
+    // build() and onApplied mark every view before the link connects again); it keeps the
+    // reconciler's state true to the store while no build is live.
     ownerViews.markAllDirty();
     const wasConnected = state.link === 'connected';
     state = onDisconnected(state);
@@ -850,9 +856,9 @@ export function connect(opts: ConnectionOptions): Connection {
     // The owner views (viewReconcile.ts) are PK-less, so the SDK never fires onUpdate for them
     // (none is wired) and every change is an unordered insert+delete pair: a handler writes
     // nothing to the store, it marks its view and schedules the flush, which rebuilds that view
-    // from the cache. onDelete is wired for every view: a row leaving one (the export TTL reaper,
-    // the deletion cascade, the guest-claim rekey, a finished battle's GC, a completed quest) must
-    // rebuild it too.
+    // from the cache while the link is connected. onDelete is wired for every view: a row leaving
+    // one (the export TTL reaper, the deletion cascade, the guest-claim rekey, a finished battle's
+    // GC, a completed quest) must rebuild it too.
     for (const view of OWNER_VIEWS) {
       const viewChanged = (): void => {
         ownerViews.markDirty(view);
@@ -1164,7 +1170,9 @@ export function connect(opts: ConnectionOptions): Connection {
         const openBaseSet = (): void => {
           c.subscriptionBuilder()
             .onApplied(() => {
-              if (stale()) return; // superseded build: never unfreeze/join on a dead link
+              // A superseded or dropped build: never unfreeze/join on a dead link, and never let
+              // the batcher rebuild the owner views from its cache.
+              if (stale() || dropped.has(conn)) return;
               // The snapshot is in the cache: every owner view is rebuilt on the next batch. First,
               // so a throwing callback below cannot skip it.
               ownerViews.markAllDirty();
@@ -1421,6 +1429,9 @@ export function connect(opts: ConnectionOptions): Connection {
   // code, a bearer secret, and must bypass the dev reducer-arg logger exactly as the
   // completeGuestClaim reissue does.
   const rawConnectionOf = new WeakMap<DbConnection, DbConnection>();
+  // The RAW connections a drop has ended. A late base-subscription apply from one of them is
+  // ignored like a superseded build's: it would otherwise reconnect the link on a dead cache.
+  const dropped = new WeakSet<DbConnection>();
 
   // The current live connection, undefined until an attempt builds one (and reset
   // to undefined by the parked session terminals). Declared immediately after build().

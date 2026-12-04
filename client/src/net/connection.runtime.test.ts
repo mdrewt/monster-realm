@@ -2594,9 +2594,10 @@ function sr6bThrown(call: () => void): unknown {
   return 'returned without a throw';
 }
 
-/** Connect, open build 0, apply its snapshot unless `applied` is false, and land one burst (it
- *  reconciles every view of the new connection from `H.viewRows`); then spy on the store's
- *  reconcile methods. */
+/** Connect, open build 0, apply its snapshot unless `applied` is false, and land one burst; then
+ *  spy on the store's reconcile methods. With `applied` the burst reconciles every view of the new
+ *  connection from `H.viewRows`; without it the burst reconciles nothing, since the link is not
+ *  connected until a snapshot applies. */
 async function sr6bConnected(opts: ConnectionOptions = makeOpts(), applied = true) {
   const handle = connect(opts);
   await settle();
@@ -2842,6 +2843,7 @@ describe('connect(): owner views reconcile only when dirty (sr-6b)', { sequentia
     const opts = makeOpts();
     H.viewRows.my_inventory = [sr6bInventory(1n, 3)];
     const { b0, spies } = await sr6bConnected(opts, false);
+    // Before the snapshot no batch rebuilds a view.
     await sr6bExpectDrained(spies);
     expect(
       opts.onHydrated,
@@ -2977,6 +2979,35 @@ describe('connect(): owner views reconcile only when dirty (sr-6b)', { sequentia
       'the rebuilt connection`s batch before its snapshot',
     );
 
+    b1.onApplied?.();
+    await rb143ExpectLiveBatch(opts, spies, 'the first batch after the rebuilt snapshot');
+  });
+
+  it('a late snapshot apply from a connection that already dropped revives nothing: the link stays down, the next batch rebuilds no view from the dropped cache and every view stays empty, until the rebuilt connection`s first batch after its snapshot reconciles every view from its own cache [RB143.4]', async () => {
+    // WRONG IMPL KILLED: onApplied of a dropped build re-connecting the link (its stale check is
+    // only the build generation, which a drop does not bump), so the next batch refills every view
+    // from the dropped cache; a late apply that sends ready/reconnect again; a guard that skips
+    // flushBatch too (no batch listener runs); a fix that never reconciles again after a drop.
+    const opts = makeOpts();
+    const { handle, b0, spies } = await rb143Connected(opts);
+    b0.onDisconnect?.();
+    expect(rb143Views(opts.store), 'the drop reset every view').toEqual(RB143_EMPTY);
+    expect(H.builds, 'no rebuild yet: its timer has not run').toHaveLength(1);
+    const ready = vi.mocked(opts.onReady).mock.calls.length;
+    const reconnected = vi.mocked(opts.onReconnect).mock.calls.length;
+
+    // The dropped build's late (buffered) snapshot apply.
+    b0.onApplied?.();
+    expect(handle.linkFrozen(), 'the late apply leaves the link down').toBe(true);
+    expect(opts.onReady, 'the late apply announces no ready').toHaveBeenCalledTimes(ready);
+    expect(opts.onReconnect, 'nor a reconnect').toHaveBeenCalledTimes(reconnected);
+    const flushed = vi.fn();
+    opts.store.onBatchApplied(flushed);
+    await rb143FrozenBurst(opts, spies, flushed, 908n, 0, 'the batch after the late apply');
+    expect(handle.linkFrozen(), 'the link is still down after that batch').toBe(true);
+
+    const b1 = await rb143Rebuild();
+    b1.onConnect?.(conn0(b1), ID, 'anon-tok');
     b1.onApplied?.();
     await rb143ExpectLiveBatch(opts, spies, 'the first batch after the rebuilt snapshot');
   });
