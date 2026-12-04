@@ -337,7 +337,7 @@ export function createInteractionRouter(options: {
         steam: steam?.loginUrl(expectedOf(interaction.uid).returnTo),
         notice,
       });
-    // A GET: the form.
+    // No source address was read, so this is a GET: the form.
     if (postedFrom === undefined) {
       page(res, 200, form());
       return;

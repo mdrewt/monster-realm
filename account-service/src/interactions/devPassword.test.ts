@@ -1267,6 +1267,29 @@ describe('the password lock is per email and source address', () => {
       sub: account.sub,
     });
   });
+
+  test('an email and an address never run together into the lock of another pair [wr261204-c.X1]', async () => {
+    // Two pairs that read alike written end to end; these digits lie outside the documentation ranges.
+    const store = memoryStore();
+    const { verify, calls } = counting();
+    const failures = limiter();
+    const step = devPasswordStep(store.adapter, { failures, verifyPassword: verify });
+    expect(await failFive(step, 'x@y.1', '12.3.4.5')).toEqual(FIVE_REFUSED);
+    expect(await step.attempt('x@y.1', 'wrong-5', '12.3.4.5')).toEqual({ kind: 'locked' });
+    expect(calls).toHaveLength(5);
+    expect(failures.size).toBe(1);
+
+    expect(await step.attempt('x@y.11', 'wrong-0', '2.3.4.5')).toEqual({ kind: 'refused' });
+    expect(calls).toHaveLength(6);
+    expect(failures.size).toBe(2);
+    const kinds: string[] = [];
+    for (let i = 1; i < PASSWORD_FAILURE_LIMIT + 1; i += 1) {
+      kinds.push((await step.attempt('x@y.11', `wrong-${i}`, '2.3.4.5')).kind);
+    }
+    expect(kinds).toEqual(['refused', 'refused', 'refused', 'refused', 'locked']);
+    expect(calls).toHaveLength(10);
+    expect(failures.size).toBe(2);
+  });
 });
 
 /** The attempt's outcome once queued work has run, or 'pending' while it waits inside the hash. */
@@ -1449,5 +1472,35 @@ describe('one address holds at most its share of the concurrent hashes', () => {
       kinds.push(outcome.kind);
     }
     expect(kinds).toEqual([...FIVE_REFUSED, 'locked']);
+  });
+
+  test('the total of four hashes counts IPv6 address keys as it counts IPv4 ones [wr261204-c.X2]', async () => {
+    const store = memoryStore();
+    const { verify, pending } = blocking();
+    const failures = limiter();
+    const step = devPasswordStep(store.adapter, { failures, verifyPassword: verify });
+    const held = [
+      step.attempt('a-0@example.com', 'pw', '2001:db8:1:1::1'),
+      step.attempt('a-1@example.com', 'pw', '2001:db8:1:1::2'),
+      step.attempt('b-0@example.com', 'pw', '2001:db8:1:2::1'),
+      step.attempt('b-1@example.com', 'pw', '2001:db8:1:2::2'),
+    ];
+    await settle();
+    expect(pending).toHaveLength(4);
+    expect(failures.size).toBe(4);
+
+    expect(
+      await outcomeAfterSettle(step.attempt('c@example.com', 'pw', '2001:db8:1:3::1')),
+    ).toEqual({ kind: 'busy' });
+    expect(pending).toHaveLength(4);
+    expect(failures.size).toBe(4);
+
+    for (const entry of pending) entry.resolve(false);
+    expect((await Promise.all(held)).map((o) => o.kind)).toEqual([
+      'refused',
+      'refused',
+      'refused',
+      'refused',
+    ]);
   });
 });

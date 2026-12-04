@@ -229,6 +229,7 @@ async function freshStore(): Promise<AccountStore> {
 
 interface ServeOptions {
   readonly sourceAddress?: (req: IncomingMessage) => string | undefined;
+  readonly maxPendingSignInsPerAddress?: number;
 }
 
 async function serve(store: AccountStore, options: ServeOptions = {}): Promise<World> {
@@ -240,6 +241,7 @@ async function serve(store: AccountStore, options: ServeOptions = {}): Promise<W
     adapter: watched(store.adapter, writes),
     signIn: step,
     sourceAddress: options.sourceAddress,
+    maxPendingSignInsPerAddress: options.maxPendingSignInsPerAddress,
   });
   const server = createServer(handler);
   await new Promise<void>((resolve, reject) => {
@@ -1125,7 +1127,7 @@ async function listenOn(
  * and every other to the password stub). `step` is the password stub either way: with a Steam-only
  * step it is wired to nothing, so its attempts stay empty.
  */
-async function steamWorld(kind: SteamKind): Promise<SteamWorld> {
+async function steamWorld(kind: SteamKind, options: ServeOptions = {}): Promise<SteamWorld> {
   const store = await freshStore();
   const writes: Writes = { count: 0, upserts: [] };
   const finds: Finds = { interactions: 0, waiters: [] };
@@ -1142,6 +1144,8 @@ async function steamWorld(kind: SteamKind): Promise<SteamWorld> {
     keys: { keys: [generateSigningKey()] },
     adapter: watched(counting(store.adapter, finds), writes),
     signIn: kind === 'steam' ? steam : both,
+    sourceAddress: options.sourceAddress,
+    maxPendingSignInsPerAddress: options.maxPendingSignInsPerAddress,
   });
   return { port: await listenOn(handler), step: password, writes, kind, steam, store, finds };
 }
@@ -2138,5 +2142,76 @@ describe('the source address the password step is given', () => {
     expect(reply.status, reply.body).toBe(303);
     expectRouterHeaders(reply);
     expect(reply.headers.location).toBe(`${ISSUER}/auth/${started.uid}`);
+  });
+});
+
+/** The reply to an authorization request built as `begin` builds it, whatever its status. */
+async function authorizationReply(
+  w: World,
+  jar: Jar,
+  headers: Record<string, string> = {},
+): Promise<Reply> {
+  const verifier = randomBytes(32).toString('base64url');
+  const query = new URLSearchParams({
+    response_type: 'code',
+    client_id: CLIENT_ID,
+    redirect_uri: REDIRECT_URI,
+    scope: 'openid',
+    state: randomBytes(9).toString('base64url'),
+    code_challenge: createHash('sha256').update(verifier).digest('base64url'),
+    code_challenge_method: 'S256',
+  });
+  return call(w, jar, 'GET', `/auth?${query}`, { headers });
+}
+
+/** A start refused in plain text with `status`, its body led by `error`, setting nothing. */
+function expectStartRefused(reply: Reply, status: number, error: string): void {
+  expect(reply.status, reply.body).toBe(status);
+  expect(String(reply.headers['content-type'])).toMatch(/^text\/plain/);
+  expect(reply.body.startsWith(error), reply.body).toBe(true);
+  expect(reply.headers['set-cookie'] ?? []).toEqual([]);
+  expect(reply.headers.location).toBeUndefined();
+}
+
+/** A Steam-only step behind a trusted loopback proxy, each address holding two live starts. */
+async function steamBehindProxy(): Promise<SteamWorld> {
+  freezeAt(T0);
+  return steamWorld('steam', {
+    sourceAddress: loopbackProxyReader(),
+    maxPendingSignInsPerAddress: 2,
+  });
+}
+
+describe('the share of sign-ins started with a Steam-only step', () => {
+  test('one address starts its two sign-ins, its third is 429 with a retry-after, and another address still starts [wr261204-c.X3]', async () => {
+    const w = await steamBehindProxy();
+    for (let i = 0; i < 2; i += 1) await begin(w, newJar(), forwardedFor('203.0.113.7'));
+    resetWrites(w);
+
+    const refused = await authorizationReply(w, newJar(), forwardedFor('203.0.113.7'));
+    expectStartRefused(refused, 429, 'rate_limited');
+    const wait = Number(refused.headers['retry-after']);
+    expect(Number.isInteger(wait), String(refused.headers['retry-after'])).toBe(true);
+    expect(wait).toBeGreaterThanOrEqual(1);
+    expect(wait).toBeLessThanOrEqual(600);
+    expect(w.writes.upserts).toEqual([]);
+
+    await begin(w, newJar(), forwardedFor('198.51.100.9'));
+  });
+
+  test('a start from the trusted proxy with no forwarded address is 400 and leaves the address share whole [wr261204-c.X4]', async () => {
+    const w = await steamBehindProxy();
+    resetWrites(w);
+    const refused = await authorizationReply(w, newJar());
+    expectStartRefused(refused, 400, 'invalid_request');
+    expect(w.writes.upserts).toEqual([]);
+    expect(w.steam.loginUrls).toEqual([]);
+
+    for (let i = 0; i < 2; i += 1) await begin(w, newJar(), forwardedFor('203.0.113.7'));
+    expectStartRefused(
+      await authorizationReply(w, newJar(), forwardedFor('203.0.113.7')),
+      429,
+      'rate_limited',
+    );
   });
 });

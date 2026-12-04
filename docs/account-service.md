@@ -294,8 +294,10 @@ address. No client asks for a ticket yet.
   failure turns ten minutes old. The same email from another address is still checked, so
   failures elsewhere do not lock an account's owner out; failures behind the address the owner
   shares do. An email with no account locks the same way, and an attempt that ends in an internal
-  error counts as a failure. A failure is counted only for an attempt that then runs a hash, so
-  the hash ceiling bounds how many emails and addresses the lock holds. At most four password
+  error counts as a failure. Across addresses, guesses at one account are bounded by the hash
+  ceiling alone; a password is 144 random bits (Accounts), so guessing is no way in. A failure is
+  counted only for an attempt let through to the hash, so the rate of hashing bounds how many
+  emails and addresses the lock holds. At most four password
   hashes run at once, at most two of them for one source address (more attempts are told the
   service is busy), because hashing shares its threads with token signing; two addresses together
   can hold all four. At most 20,000 sign-ins can be started per ten minutes, at most 600 of them
@@ -307,7 +309,8 @@ address. No client asks for a ticket yet.
   page, a post refused before its password is checked, and Steam's reply to a browser sign-in are
   not counted per address. The lock, the hash ceilings and the caps live in the process, so a
   restart clears them. They bound one address: a flood from many addresses (the holder of an IPv6
-  /48 has 65,536 of them) can still hold the busy answer or the 503 for as long as it lasts. A Steam ticket exchange has both of its own
+  /48 has 65,536 /64s, each one address to a limit) can still hold the busy answer or the 503 for
+  as long as it lasts. A Steam ticket exchange has both of its own
   limits (Steam ticket sign-in): 60 in any minute per source address and 30 in any hour per
   SteamID, each holding at most 1,000,000 keys and refusing a new one past that. An account gets
   at most 20 attestations in any hour. The count is of requests that reached it with a valid token and body: one refused because

@@ -86,6 +86,8 @@ export function createAccountProvider(options: {
     limit: options.maxPendingSignIns ?? MAX_PENDING_SIGN_INS,
     windowSeconds: SIGN_IN_TTL_SECONDS,
   });
+  // A start is counted here only once the cap on every address has room for it, so this holds
+  // no more live starts than that cap and needs no bound on its keys.
   const signInsStartedFrom = createRateLimiter({
     limit: options.maxPendingSignInsPerAddress ?? MAX_PENDING_SIGN_INS_PER_ADDRESS,
     windowSeconds: SIGN_IN_TTL_SECONDS,
