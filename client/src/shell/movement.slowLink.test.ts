@@ -358,6 +358,7 @@ function expectWorldFacts(m: Loaded): void {
   ).toEqual([]);
   expect(open(1, 6), 'fixture: (1,6) is a wall').toBe(false);
   expect(m.config.STEP_MS, 'fixture: a server tick is 200 ms').toBe(200);
+  expect(m.config.QUEUE_CAP, 'fixture: the server queues at most 2 inputs').toBe(2);
   expect(HOLD_COMMIT_MS, 'fixture: a hold commits after 150 ms').toBe(150);
 }
 
@@ -961,6 +962,19 @@ function twoHeldBeforeNorth(run: Run): string[] {
     .map((p) => `seq ${p.seq} queued ${sinceStart(run, p.t)}`);
 }
 
+/** The North press goes out as the first input at or after the press, and the server accepts it. */
+function expectNorthPressAccepted(run: Run, where: string): void {
+  const north = run.marks.get('north');
+  expect(north, `fixture: North is pressed ${where}`).toBeDefined();
+  const at = north ?? Number.POSITIVE_INFINITY;
+  const first = run.sends.find((s) => s.t >= at);
+  expect(
+    first === undefined ? 'nothing' : inputName(first.input),
+    `the first input sent at or after the North press ${where}`,
+  ).toBe('Face North');
+  expect(first?.verdict, `the verdict on the North press ${where}`).toBe(OK);
+}
+
 async function turnSweep(link: number): Promise<number> {
   let cases = 0;
   for (const tickPhase of COARSE_PHASES) {
@@ -968,6 +982,7 @@ async function turnSweep(link: number): Promise<number> {
       const run = await turnMidWalk(link, 0, tickPhase, offset);
       const where = `${run.label} North ${offset} ms after the first Step's ack`;
       expect(refused(run), `refused inputs ${where}`).toEqual([]);
+      expectNorthPressAccepted(run, where);
       expect(
         twoHeldBeforeNorth(run),
         `the server held two walk inputs before the North press arrived ${where}`,
@@ -987,6 +1002,7 @@ async function turnJitterSweep(link: number): Promise<number> {
       const run = await turnMidWalk(link, 6, tickPhase, offset);
       const where = `${run.label} North ${offset} ms after the first Step's ack`;
       expect(refused(run), `refused inputs ${where}`).toEqual([]);
+      expectNorthPressAccepted(run, where);
       expect(
         twoHeldBeforeNorth(run),
         `the server held two walk inputs before the North press arrived ${where}`,
