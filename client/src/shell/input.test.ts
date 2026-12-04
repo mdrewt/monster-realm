@@ -273,18 +273,18 @@ function listen(input: InputModule): void {
         thrown.push(err);
       }
     };
-  const escape = guard((e) => {
+  const onEscapeCapture = guard((e) => {
     if (e.code === 'Escape') input.handleKeyDown(e);
   });
   const other = guard((e) => {
     if (e.code !== 'Escape') input.handleKeyDown(e);
   });
   const release = guard((e) => input.handleKeyUp(e));
-  window.addEventListener('keydown', escape, true);
+  window.addEventListener('keydown', onEscapeCapture, true);
   window.addEventListener('keydown', other);
   window.addEventListener('keyup', release);
   cleanups.push(() => {
-    window.removeEventListener('keydown', escape, true);
+    window.removeEventListener('keydown', onEscapeCapture, true);
     window.removeEventListener('keydown', other);
     window.removeEventListener('keyup', release);
   });
@@ -432,6 +432,38 @@ function ongoingBattle(battleId: bigint): StoreBattle {
     createdAtMs: 0n,
     weather: null,
   };
+}
+
+/** Every bug-bundle download, seen through `URL.createObjectURL`; the anchor click is swallowed.
+ *  `restore` puts the two URL functions back. */
+function watchDownloads(): {
+  readonly created: Mock<(blob: Blob) => string>;
+  readonly restore: () => void;
+} {
+  const createOwn = Object.getOwnPropertyDescriptor(URL, 'createObjectURL');
+  const revokeOwn = Object.getOwnPropertyDescriptor(URL, 'revokeObjectURL');
+  const created = vi.fn((_blob: Blob): string => 'blob:mr-test-1');
+  Object.defineProperty(URL, 'createObjectURL', {
+    configurable: true,
+    writable: true,
+    value: created,
+  });
+  Object.defineProperty(URL, 'revokeObjectURL', {
+    configurable: true,
+    writable: true,
+    value: (): void => undefined,
+  });
+  vi.spyOn(HTMLElement.prototype, 'click').mockImplementation(() => undefined);
+  const restore = (): void => {
+    for (const [name, own] of [
+      ['createObjectURL', createOwn],
+      ['revokeObjectURL', revokeOwn],
+    ] as const) {
+      if (own === undefined) delete (URL as unknown as Record<string, unknown>)[name];
+      else Object.defineProperty(URL, name, own);
+    }
+  };
+  return { created, restore };
 }
 
 /** Let every zero-delay timer queued so far run. */
@@ -844,6 +876,34 @@ describe('shell/input: the key, pad and pointer paths, reached through the modul
     expect(moves(m)).toEqual([FACE_NORTH]);
   });
 
+  it('Escape in a focused text field outside the game screen is the browser`s: not prevented, focus stays; inside it stops typing', async () => {
+    await fresh();
+    const outsideField = el('outside');
+    outsideField.focus();
+    const outside = press('Escape', outsideField);
+    expect(outside.defaultPrevented).toBe(false);
+    expect(document.activeElement).toBe(outsideField);
+    const insideField = document.createElement('input');
+    insideField.type = 'text';
+    el('game-screen').append(insideField);
+    insideField.focus();
+    const inside = press('Escape', insideField);
+    expect(inside.defaultPrevented, 'control: inside, Escape stops typing').toBe(true);
+    expect(document.activeElement).not.toBe(insideField);
+  });
+
+  it('a keydown syncs the stack before it routes: a frame whose view closed itself no longer takes the key, which walks at the world', async () => {
+    const m = await fresh();
+    const controls = openControls(m);
+    controls.hide();
+    expect(m.frames.upperIds(), 'precondition: the closed frame is still on the stack').toEqual([
+      'controlsView',
+    ]);
+    press('ArrowUp');
+    expect(moves(m)).toEqual([FACE_NORTH]);
+    expect(m.inputState.held.isHeld(NORTH)).toBe(true);
+  });
+
   it('under the session terminal a movement key is prevented and not routed; with it hidden the key routes', async () => {
     const m = await fresh();
     m.link.state = 'expired';
@@ -857,6 +917,23 @@ describe('shell/input: the key, pad and pointer paths, reached through the modul
     expect(moves(m), 'control: the hidden terminal blocks nothing').toEqual([FACE_NORTH]);
   });
 
+  it('under the session terminal F9 downloads nothing and is not prevented; with it hidden F9 downloads', async () => {
+    const m = await fresh();
+    const downloads = watchDownloads();
+    try {
+      m.link.state = 'expired';
+      const blocked = press('F9');
+      expect(blocked.defaultPrevented).toBe(false);
+      expect(downloads.created).not.toHaveBeenCalled();
+      m.link.state = 'hidden';
+      const open = press('F9');
+      expect(open.defaultPrevented, 'control: the hidden terminal blocks nothing').toBe(true);
+      expect(downloads.created).toHaveBeenCalledTimes(1);
+    } finally {
+      downloads.restore();
+    }
+  });
+
   it('a Ctrl chord is neither prevented nor routed', async () => {
     const m = await fresh();
     const chord = press('ArrowUp', el('world'), { ctrlKey: true });
@@ -865,6 +942,22 @@ describe('shell/input: the key, pad and pointer paths, reached through the modul
     const plain = press('ArrowUp');
     expect(plain.defaultPrevented, 'control: the same key alone').toBe(true);
     expect(moves(m)).toEqual([FACE_NORTH]);
+  });
+
+  it('a Ctrl, Alt or Meta chord on an accelerator key opens nothing and is not prevented; the bare key opens its path', async () => {
+    const m = await fresh();
+    m.session.adoptIdentity(ME);
+    mountMenu(m);
+    const controls = fakeControls();
+    m.views.mountViews({ controlsView: controls as unknown as ViewHandles['controlsView'] });
+    for (const modifier of [{ ctrlKey: true }, { altKey: true }, { metaKey: true }]) {
+      const chord = press('KeyY', el('world'), modifier);
+      expect(chord.defaultPrevented, JSON.stringify(modifier)).toBe(false);
+      expect(m.frames.upperIds(), JSON.stringify(modifier)).toEqual([]);
+    }
+    const bare = press('KeyY');
+    expect(bare.defaultPrevented, 'control: the bare key').toBe(true);
+    expect(m.frames.upperIds()).toEqual(['menuView', 'controlsView']);
   });
 
   it('an OS repeat of a movement key is prevented and sends no second Face', async () => {
@@ -958,32 +1051,13 @@ describe('shell/input: the key, pad and pointer paths, reached through the modul
 
   it('F9 downloads the bug bundle and is prevented', async () => {
     await fresh();
-    const createOwn = Object.getOwnPropertyDescriptor(URL, 'createObjectURL');
-    const revokeOwn = Object.getOwnPropertyDescriptor(URL, 'revokeObjectURL');
-    const created = vi.fn((_blob: Blob): string => 'blob:mr-test-1');
-    Object.defineProperty(URL, 'createObjectURL', {
-      configurable: true,
-      writable: true,
-      value: created,
-    });
-    Object.defineProperty(URL, 'revokeObjectURL', {
-      configurable: true,
-      writable: true,
-      value: (): void => undefined,
-    });
-    vi.spyOn(HTMLElement.prototype, 'click').mockImplementation(() => undefined);
+    const downloads = watchDownloads();
     try {
       const e = press('F9');
-      expect(created).toHaveBeenCalledTimes(1);
+      expect(downloads.created).toHaveBeenCalledTimes(1);
       expect(e.defaultPrevented).toBe(true);
     } finally {
-      for (const [name, own] of [
-        ['createObjectURL', createOwn],
-        ['revokeObjectURL', revokeOwn],
-      ] as const) {
-        if (own === undefined) delete (URL as unknown as Record<string, unknown>)[name];
-        else Object.defineProperty(URL, name, own);
-      }
+      downloads.restore();
     }
   });
 
@@ -1003,20 +1077,25 @@ describe('shell/input: the key, pad and pointer paths, reached through the modul
   it('an accelerator key is prevented and opens its path from the base, the menu beneath the leaf', async () => {
     const m = await fresh();
     m.session.adoptIdentity(ME);
-    mountMenu(m);
+    const menu = mountMenu(m);
     const controls = fakeControls();
     m.views.mountViews({ controlsView: controls as unknown as ViewHandles['controlsView'] });
     m.menu.openMenu();
     expect(m.frames.upperIds(), 'precondition: the menu is open').toEqual(['menuView']);
+    menu.hide.mockClear();
     const e = press('KeyY');
     expect(e.defaultPrevented).toBe(true);
+    expect(
+      menu.hide,
+      'the path starts from the base: the open menu closes first',
+    ).toHaveBeenCalled();
     expect(m.frames.upperIds()).toEqual(['menuView', 'controlsView']);
   });
 
   it('behind the sign-in gate an accelerator key opens nothing', async () => {
     const m = await fresh({ worldAccess: true });
     m.session.adoptIdentity(ME);
-    mountMenu(m);
+    const menu = mountMenu(m);
     const controls = fakeControls();
     m.views.mountViews({ controlsView: controls as unknown as ViewHandles['controlsView'] });
     m.menu.applyWorldGate({ kind: 'sign-in-needed' });
@@ -1024,8 +1103,13 @@ describe('shell/input: the key, pad and pointer paths, reached through the modul
     expect(m.frames.upperIds(), 'precondition: the gate holds the menu frame').toEqual([
       'menuView',
     ]);
+    menu.hide.mockClear();
+    menu.show.mockClear();
     const e = press('KeyY');
     expect(e.defaultPrevented).toBe(true);
+    // The gate's frame is neither popped to the base nor opened again.
+    expect(menu.hide).not.toHaveBeenCalled();
+    expect(menu.show).not.toHaveBeenCalled();
     expect(m.frames.upperIds()).toEqual(['menuView']);
     expect(controls.show).not.toHaveBeenCalled();
   });
