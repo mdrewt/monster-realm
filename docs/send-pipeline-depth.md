@@ -378,11 +378,10 @@ frame that first draws the own avatar on its second tile to the key's release.
 No input of any walk was refused. On the local link the frame loop sent no early step in any
 walk; at every steady delay from 75 ms each way up it sent 20 in each 20-tile walk, and on the
 uneven link 6 to 18. Between the own avatar's first movement and its second tile the longest
-stop on a steady delay was 67 ms or less, except in one walk at 92 ms and 30 Hz and one at
+stop on a steady delay was 67 ms or less, except in one walk at 92 ms and 30 Hz and two at
 150 ms and 60 Hz, where it was 100 ms; on the uneven link it reached 200 ms. The median round
-trip the client
-measured was 14 ms on the local link, 160 ms at 75 ms each way, 181 ms at 85 ms, 193 ms at
-92 ms, 213 ms at 100 ms and 313 ms at 150 ms.
+trip the client measured was 14 ms on the local link, 160 ms at 75 ms each way, 181 ms at
+85 ms, 193 ms at 92 ms, 213 ms at 100 ms and 313 ms at 150 ms.
 
 A press from rest, held 650 ms, 50 presses per cell, with the second step. "Stops" counts the
 presses in which the own avatar stood still for 100 ms or more between its first movement and
