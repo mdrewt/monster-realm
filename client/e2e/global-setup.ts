@@ -65,7 +65,8 @@ export default function globalSetup(): void {
       `MR_DEV_MODULE_WASM contains characters outside [A-Za-z0-9/._ -]: ${JSON.stringify(devWasm)}`,
     );
   }
-  assertDevPublishTarget(server, db, devWasm, process.env.MR_PLAYTEST_DB);
+  // Set-but-empty names no database: the guard's default applies, as in the playtest scripts.
+  assertDevPublishTarget(server, db, devWasm, process.env.MR_PLAYTEST_DB || undefined);
   const moduleArg = devWasm
     ? `--bin-path "${devWasm}"`
     : '--module-path ../server-module --build-options="--features open_join"';

@@ -120,6 +120,15 @@ describe('globalSetup', () => {
     expect(execSync).not.toHaveBeenCalled();
   });
 
+  it('rb-142 C1.1 globalSetup treats an empty MR_PLAYTEST_DB as the default playtest db', () => {
+    process.env.MR_DEV_MODULE_WASM = DEV_WASM;
+    process.env.STDB_SERVER = 'local';
+    process.env.MR_PLAYTEST_DB = '';
+    process.env.VITE_STDB_DB = 'monster-realm-playtest';
+    expect(refusal(() => globalSetup())).toContain('monster-realm-playtest');
+    expect(execSync).not.toHaveBeenCalled();
+  });
+
   it('rb-142 C1.1 globalSetup publishes the dev wasm to a loopback server once', () => {
     process.env.MR_DEV_MODULE_WASM = DEV_WASM;
     process.env.STDB_SERVER = 'http://127.0.0.1:3000';
