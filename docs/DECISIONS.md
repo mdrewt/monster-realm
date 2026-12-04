@@ -546,18 +546,31 @@ neither movement nor menus; a menu repeats on an injected clock instead. A press
 the reconcile after a server correction, sends only after the key has been held for the commit
 threshold (150 ms), only when the predictor has no outstanding steps and no sent input is still
 owed, and only while the world base takes input (no frame or sheet above it, the session gate
-open); a tap only turns. Every push of a frame, and every change of base kind, clears the held
-set. A zone warp keeps the held set across the prediction reset; a reconnect does not.
+open); a tap only turns. On a slow link the frame loop also sends a `Step` while one input is
+unanswered, and the reconcile never does. A link is slow when the smaller of the last two
+`enqueue_move` round trips is within 50 ms of the step interval, or longer. That step waits until
+it would reach the server 15 ms after the next movement tick, and it is not sent while the
+character is predicted on a warp tile. Every push of a frame, and every change of base kind,
+clears the held set. A zone warp keeps the held set across the prediction reset; a reconnect does
+not.
 
 **Why.** Key-repeat rates vary by OS and flood the server. The threshold separates a tap
 (one input) from a hold (a walk), and waiting for outstanding steps stops the client queueing
-moves faster than the server drains them. One step in flight is also the measured choice over
-two (`docs/send-pipeline-depth.md`). Against a local server a second gives a watcher nothing,
-since a step already lands on every tick. It multiplies teleports of the own avatar unless only
-the frame loop sends it, and either way it fills the server's queue, which then refuses a press
-made mid-walk, and adds a tile to every committed hold. The cost of one step falls on a player
-whose delay each way nears half the step interval: steps miss ticks and the walk drops toward half
-speed. The continuation sends `Step`, which turns and moves in one input, so a walk that falls back
+moves faster than the server drains them. One step in flight is the measured choice on a fast
+link (`docs/send-pipeline-depth.md`). A step already lands on every tick there, so a second gives
+a watcher nothing. It multiplies teleports of the own avatar unless only the frame loop sends it,
+and either way it fills the server's queue, which then refuses a press made mid-walk, and adds a
+tile to every committed hold. The cost of one step falls on a player whose delay each way nears
+half the step interval: every step misses its tick and the walk halves in speed. The slow link's
+second step removes that cost and keeps what one step protects. Only the frame loop sends it, so
+the own avatar teleports no more often. It reaches the server after the tick that drains the
+input before it, so the server's queue holds one input of the walk and has room for a press. It
+is not sent on a fast link, so a hold there travels what one step in flight gives it. What it
+leaves: at 150 ms each way a walk can pause once between its first tiles; for under 50 ms at a
+walk's start the server can hold two inputs of it and refuse a second direction pressed then;
+and a wild battle that starts under the second step refuses it, which slides the avatar back one
+tile. The continuation
+sends `Step`, which turns and moves in one input, so a walk that falls back
 to a second held key or resumes after a server correction does not stop for a turn slot. Keeping
 the set across a warp lets a player walk through a door without re-pressing. A walk that resumes
 behind a closing menu is a step the player did not ask for, and stale hold stamps would skip the
@@ -565,7 +578,9 @@ commit threshold. A step sent and then cancelled on keyup would take back steps 
 already drawn, pulling the own avatar backward.
 
 **Rules out.** Repeat-driven movement or menus; continuation steps while earlier ones are in
-flight; a step cancelled on keyup (`clear_queue` or `set_move` on release); resuming a held walk
+flight, other than the frame loop's one on a slow link; a second step from the reconcile, on a
+fast link, or behind a step onto a warp tile; three inputs in flight; a step cancelled on keyup
+(`clear_queue` or `set_move` on release); resuming a held walk
 after a frame closes; `Step` on a fresh press (a tap would move instead of turning); `Face` from
 the continuation.
 

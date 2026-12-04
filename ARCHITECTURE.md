@@ -1668,12 +1668,19 @@ Held keys (`prediction/heldKeys.ts`) keep a most-recent-first stack of held
 directions. A press sends `Face` at once: a turn in place for a character that faces
 another way, a step for one that already faces the direction. The frame loop continues
 a hold with `Step` in the active direction only after it has been held 150 ms
-(`HOLD_COMMIT_MS`), only when the predictor has no outstanding steps and no sent input is still
-owed, and only while `movementGate()` in `shell/frames.ts` passes: `movementEnabled`
+(`HOLD_COMMIT_MS`), only when `frameLoopMaySend` in `shell/movement.ts` allows it, and only while
+`movementGate()` in `shell/frames.ts` passes: `movementEnabled`
 (`ui/contextStack.ts`: the world base with no frame above it and the session gate open) and no
-world sheet open. A hold from another facing therefore turns, waits for the row that drains the
-`Face`, then walks. The
-reconcile listener re-sends the held direction behind the same checks after a server correction.
+world sheet open. `frameLoopMaySend` allows a step when the predictor has no outstanding steps
+and no sent input is still owed. On a slow link (the smaller of the last two `enqueueMove` round
+trips is `STEP_MS` less 50 ms, or more) it also allows one while a single input is unanswered,
+once the step would reach the server 15 ms after the next movement tick, which it times from the
+arrival of the last own row and the round trip, and unless the character is predicted on a warp
+tile (`docs/send-pipeline-depth.md`). A hold from another facing therefore turns, waits for the
+row that drains the `Face`, then walks; on a slow link its first `Step` leaves at the commit
+threshold, behind the `Face`. The
+reconcile listener re-sends the held direction after a server correction, behind the commit
+threshold and `movementGate()`, and only with no outstanding steps and nothing owed.
 Every push of a frame, and every change of base kind, clears the held set. The keyboard source
 drops OS key-repeat (`e.repeat`), and the router (`input/router.ts`) counts each D-pad button's
 holders across physical keys and synthesizes menu auto-repeat on an injected clock

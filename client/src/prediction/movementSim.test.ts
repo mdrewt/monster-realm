@@ -22,7 +22,8 @@
 //   reconcile batch listener + divergence re-issue, whose emitter is
 //       if (diverged && predictor.outstandingSteps === 0 && owed.count === 0 && !(…overlays…)) {
 //         const heldDir = reissueDir(held.committedActive(now), predictor.lastQueuedDir);
-//   rAF frame body: drain FIRST (nh2 R1), then the SAME emitter
+//   rAF frame body: drain FIRST (nh2 R1), then the emitter as it sends on a fast link (the
+//   slow link's second step is not modelled here: shell/movement.slowLink.test.ts drives it)
 //       if (predictor.outstandingSteps === 0 && owed.count === 0 && !(…overlays…)) { … }
 // Server reducers: guards.rs authorize_move, movement.rs enqueue_move and the movement_tick
 // drain arm.

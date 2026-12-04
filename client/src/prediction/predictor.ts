@@ -357,8 +357,10 @@ export class Predictor {
   /**
    * How far prediction is allowed to run AHEAD of authority — the steps the
    * SERVER still owes: its undrained `move_queue` as of the last reconcile, plus every op
-   * sent but not yet seen acked. M4 gates the HELD-KEY continuation re-issue on this being
-   * 0, which bounds the pipeline to one in-flight step instead of one per animation frame.
+   * sent but not yet seen acked. The HELD-KEY continuation re-issue is gated on it: both
+   * emitters send when it is 0, and on a slow link the frame loop also sends when it is 1
+   * (`frameLoopMaySend` in shell/movement.ts). That bounds the pipeline to one in-flight
+   * step, two on a slow link, instead of one per animation frame.
    *
    * NOT "tiles I will still travel": reconcile step 4 has already drained the authoritative
    * entries into `#predicted`.
@@ -377,9 +379,9 @@ export class Predictor {
    * ACROSS a rebuild it can: a fresh `Predictor` (zone warp / reconnect, main.ts
    * `resetPredictionState`) has an empty `#pending`, so an input that was on the wire when
    * the instance was replaced is counted by nobody here until the row that acks it arrives.
-   * That input is what `OwedInputs` (owedInputs.ts) counts: main.ts keeps it outside the
-   * predictor, and both continuation emitters require `owed.count === 0` as well as this
-   * getter reading 0. On a zone warp the rebuild is followed in the SAME microtask flush by
+   * That input is what `OwedInputs` (owedInputs.ts) counts: shell/movement.ts keeps it outside
+   * the predictor, and both continuation emitters put the same bound on `owed.count` as on
+   * this getter. On a zone warp the rebuild is followed in the SAME microtask flush by
    * a reconcile from the warp's own row, which rewrites `#lastAuthQueueLen`. On a RECONNECT
    * `owed` is cleared (nothing sent on the dropped socket is answered) and the reconcile may
    * be deferred until joinGame round-trips, so there the guarantee rests on `held.clear()`:
