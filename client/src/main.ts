@@ -1041,8 +1041,7 @@ async function main(): Promise<void> {
     mountBattleFrame(mount); // bt-12: the lazily built deploy / results panels mount here
     await worldRenderer.init(mount, rawMap);
     // render/world.ts appends app.canvas to this same mount and puts
-    // role="application"/tabindex="0" on it. It is out of this slice's touches:, so a
-    // querySelector on the mount main.ts already holds is the only in-touches route.
+    // role="application"/tabindex="0" on it: the canvas is found through the mount.
     mountWorldCanvas(mount.querySelector('canvas'));
     // Touch on the canvas is the game's (styles.css: touch-action none), never a browser pan.
     worldCanvasEl?.classList.add('mr-world-canvas');

@@ -3,10 +3,10 @@
 // DOM shell — coverage-excluded (all copy and every state decision live in sessionModel.ts; this
 // file only places, shows and focuses). REGISTRY-EXTERNAL by design: it is NOT an OverlayId member
 // (a second EXCLUSIVE_TOP would break overlayRegistry's decide(), D17), so it gets no overlayA11y
-// focus trap. main.ts drives it directly from `conn.sessionState()`, checked first on every input
-// path of shell/input.ts via `sessionGateBlocks()`, which leaves a focused native <button> its
-// Enter and Space. The pad's D-pad and A come in through `applyRowOp`: the cursor is DOM focus, as
-// Tab's is.
+// focus trap. `main.ts` mounts it and `shell/account.ts` paints it from the session model;
+// `sessionGateBlocks()` (`shell/session.ts`, over `conn.sessionState()`) gates shell/input.ts's
+// key, pad and pointer presses, and the key gate leaves a focused native <button> its Enter and
+// Space. The pad's D-pad and A come in through `applyRowOp`: the cursor is DOM focus, as Tab's is.
 //
 // ★ ensureElement CREATES EVERY NODE display:none (the trap that hid this gate's title, body and
 // buttons until ctl-8k, B1), so render() writes `display` on every node it owns.

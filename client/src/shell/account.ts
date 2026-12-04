@@ -5,9 +5,8 @@
 // view handlers and the `connect` callbacks, and writes the rest through the owner functions at
 // the end of the file; `shell/input.ts` reads the session terminal's model for the pad's terminal
 // phase and opens Profile from its accelerator; `shell/commands.ts` calls the drivers from the
-// commands. Its
-// module scope builds the sign-in offer and the Profile frame's open registration; it registers
-// nothing and writes nothing to the document.
+// commands. Its module scope builds the sign-in offer and the Profile frame's open registration;
+// it registers nothing and writes nothing to the document.
 
 import { claimCode } from '../net/claimCode';
 import { saveFile } from '../platform/handoff';

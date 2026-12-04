@@ -14,7 +14,7 @@ import { moveInputToSdk, type WasmDirection } from '../convert/convert';
 import { DEFAULT_BINDINGS } from '../input/bindings';
 import { dpadDir, type VButton } from '../input/buttons';
 import { PAD_DEFAULT_BINDINGS } from '../input/padBindings';
-import type { PointerTop } from '../input/pointerSource';
+import type { PointerSource, PointerTop } from '../input/pointerSource';
 import type { RouteContext, RouterEffect } from '../input/router';
 import type { StoreBattle, StoreBattleMonster } from '../net/store';
 import type { CaptureTarget } from '../ui/controlsModel';
@@ -511,6 +511,9 @@ describe('shell/input: the key, pad and pointer paths, reached through the modul
     expectTypeOf<InputModule['pollPad']>().toEqualTypeOf<() => void>();
     expectTypeOf<InputModule['mountWorldCanvas']>().toEqualTypeOf<
       (el: HTMLElement | null) => void
+    >();
+    expectTypeOf<InputModule['mountPointerSource']>().toEqualTypeOf<
+      (source: PointerSource) => void
     >();
     expectTypeOf<InputModule['mountWorldPrompt']>().toEqualTypeOf<(paint: () => void) => void>();
     const m = await fresh();

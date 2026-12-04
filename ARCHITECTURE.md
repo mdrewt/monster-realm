@@ -1195,10 +1195,11 @@ first join, `noteHydrated` once the store holds the applied snapshot, and `armEm
 state, on a reconnect and on a zone switch. `main.ts` registers the two latch steps as batch
 listeners, `stepBattleEmit` and then `stepRankedEmit`; each pushes the event its step returns
 onto the session event ring. `shell/screenContext.ts` owns what a screen adapter reads: the one
-`screenCtx` that `main.ts`, `shell/input.ts` and `shell/frames.ts` pass the screen host for every adapter (the
-store, the identity, the binding table, the frame clock and the wall clock, what each open bound,
-and the reduced-motion bit); the shop, the heal location, the Social tab, the Monsters tab and the
-trade session the last open of each bound; and the one motion preference, built at import through
+`screenCtx` that `main.ts`, `shell/input.ts` and `shell/frames.ts` pass the screen host for every
+adapter (the store, the identity, the binding table, the frame clock and the wall clock, what each
+open bound, and the reduced-motion bit); the shop, the heal location, the Social tab, the Monsters
+tab and the trade session the last open of each bound; and the one motion preference, built at
+import through
 `render/motionPreference.ts`, the client's one `matchMedia` read. Only that module assigns the
 bound values, and `screenCtx` reads each of them, the identity and the binding table at the
 moment of the read. Each open binds what it shows: `shell/screens.ts`'s greet-then-shop open, Social
@@ -1385,7 +1386,7 @@ the notices, where B on the evolution notice presses the banner's OK button from
 (`ownPartyIds`, `eligibleChallengeIds`). Only that module assigns the memo, the batch count and
 the last reported failure. `main.ts` registers its batch listener first (`countInteractBatch`)
 and paints the prompt and the hint bar with the module's words and chips; `shell/input.ts` hands
-`worldPort` to the screen host with each button it routes at the world;
+`worldPort` to the screen host with each button it hands it once the player has joined;
 `shell/commands.ts`'s dispatcher reads the party ids (`eligibleChallengeIds` for a
 challenge it sends, `ownPartyIds` for one it accepts). Its module scope declares the memo, the batch
 count, the last reported failure, the port and the two party-id reads; it registers nothing, writes
@@ -1418,12 +1419,13 @@ settled promise, the in-flight map and the three outcome sinks; it registers not
 nothing to the document and resolves no string.
 
 `shell/input.ts` turns presses into the game's input. `handleKeyDown` is the keydown handler. It
-syncs the stack on both sides of the press. In order, it leaves a key whose target is outside the
-game screen to the browser, lets the session terminal outrank every other path, leaves a chord to
-the browser, cancels the default of an OS repeat, gives a waiting Controls slot its key, heals
-focus stranded in a hidden frame, keeps a field's own Escape (stop typing) and Enter (commit),
-runs the F9 and F8 accelerators, lets the router drive the menu or a nav-capable screen on top,
-runs a menu accelerator, and hands what is left to the router at the world. `handleKeyUp` releases
+syncs the stack on both sides of the press. In order, it teaches the keycap what the key types,
+leaves a key whose target is outside the game screen to the browser, lets the session terminal
+outrank every other path, leaves a chord to the browser, cancels the default of an OS repeat,
+gives a waiting Controls slot its key, heals focus stranded in a hidden frame, leaves an IME's
+Escape to the IME, runs the F9 and F8 accelerators, keeps a field's own Escape (stop typing) and
+Enter (commit), lets the router drive the menu or a nav-capable screen on top, runs a menu
+accelerator, and hands what is left to the router at the world. `handleKeyUp` releases
 the key's hold and routes its release. `pollPad` reads the pad once per frame: it works the session
 terminal while that is up, feeds a waiting Pad cell of Controls, and otherwise routes the pad's
 edges and then its accelerators. `pointerPress` and `pointerTop` are the pointer source's press
@@ -1437,9 +1439,9 @@ the world prompt's painter and the pad's terminal phase: `main()` mounts the fir
 phase. `main.ts` registers the `window` key listeners over the two handlers, calls `pollPad` and
 ticks the router through `routeCtx` and `applyRouterEffect` in the frame loop, builds the pointer
 source over `pointerTop`, `pointerPress` and the capture seam, hands `cancelControlsCapture` to the
-Controls view, and reads `worldCanvasEl` for its focus returns. Its module scope declares the
-handlers and four bindings; it registers nothing, writes nothing to the document and resolves no
-string.
+Controls view, and reads `worldCanvasEl` to style the canvas, to give the pointer source its
+canvas and for its focus returns. Its module scope declares its functions, a selector constant and
+four `let` bindings; it registers nothing, writes nothing to the document and resolves no string.
 
 A lower shell module reaches upward through a port `main.ts` installs, or through the parameter
 object of a frame-loop pump. Five ports are installed. The world hint's host (`installHintHost`,

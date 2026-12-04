@@ -123,6 +123,7 @@ needs only the frame's clock reading, as that number; what the frame loop must a
 | the care-readiness tick (`pumpCareReadiness`) | `frames.ts` | the frame's clock reading, as a number | nothing |
 | the privacy step: the deletion countdown, the banner, the open Privacy section's status line, the change-detected model pump, the grace announcement (`pumpPrivacyCountdown`) | `account.ts` | the paint of the countdown banner, a local of `main()` (`renderPrivacyCountdown`) | nothing |
 | the world step: drain, re-issue, resolve, latch, camera, render, frame sample (`stepWorldFrame`) | `movement.ts` | the frame's clock reading, as a number | nothing |
+| the pad poll: the terminal's phase at the last poll, then the pad's presses (`pollPad`) | `input.ts` | nothing | nothing |
 
 ## Owners
 
