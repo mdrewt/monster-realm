@@ -2005,7 +2005,8 @@ root, so opening one never closes a sibling.
   reaper. After sign-in, the account calls `complete_guest_claim(code)`. Guards run in
   order: signed in, holds an account, not deleting, not already claimed, well-formed code,
   live claim, not expired, not its own session, guest no longer connected, neither side in a
-  battle, and the account owns no game data yet. Then `rekey_all` moves the guest's
+  battle, the account owns no game data yet, and the guest does not hold its starter flag
+  with no monster (see The starter). Then `rekey_all` moves the guest's
   persistent game data (monsters and their public projection, evolution notices, inventory,
   quests and dialogue state, heal cooldown, saved position, wallet, profile, formation and
   handle) onto the account; the retired guest keeps a tombstone dialogue row (see The
@@ -2022,6 +2023,9 @@ root, so opening one never closes a sibling.
   code stored, `net/connection.ts` skips `join_game` and calls `complete_guest_claim` first.
   It joins only once no unconsumed code remains, or the player declines the claim. An
   account that already played before claiming fails the claim with "already has game data".
+  A guest that holds its starter flag and owns no monster fails it with "guest has no monster
+  to claim": the client deletes the code and joins (`ui/claimModel.ts`), and that join grants
+  the account its starter.
 - **Deletion.** `delete_account` sets `PendingDeletion` and arms a one-shot reaper
   `DELETION_GRACE_MS_DEFAULT` (7 days, `game-core/src/accounts/deletion.rs`) out;
   `cancel_account_deletion` reverses it and declines trade offers made to the account,
@@ -2052,7 +2056,21 @@ root, so opening one never closes a sibling.
   unset. `validate_npc_content` refuses any dialogue condition or effect, quest start condition
   or quest step condition that names a `sys:` flag. The guest claim's `npc::rekey_npc_state`
   moves the dialogue row to the account and leaves the retired guest a tombstone row: its `sys:`
-  flags, the starter flag and a copy of its done quests.
+  flags except the kept profile name (see Profile name), the starter flag and a copy of its
+  done quests. `complete_guest_claim` refuses a guest that holds the starter flag and owns no
+  monster (`onboarding::claim_strands_starter`): the account would receive the flag and no
+  monster, and no join would grant it a starter.
+- **Profile name.** `set_profile_name` (`ranking.rs`) validates the name
+  (`guards::validate_name`), writes it to the caller's public `player.name`, and keeps it
+  (`npc::keep_name`) as the flag `sys:name:<name>` in the caller's private
+  `player_dialogue_state.flags`, replacing any name kept before. The `player` row is deleted
+  when the identity's last connection closes; the next `join_game` names the row it inserts
+  with the kept name (`npc::kept_name`, validated again on read), else with the name the join
+  offers, else `Player` (`movement::DEFAULT_PLAYER_NAME`). An empty `name` argument offers no
+  name, and that is what the client sends (`attemptJoin` in `net/connection.ts`); any other
+  argument is validated, and an invalid one refuses the join even when a kept name would have
+  been used. The flag travels with the dialogue row: the guest claim and `move_character`
+  move it, the deletion cascade erases it, and the owner's export carries it.
 - **Tags and lead level.** The private `player_handle` table (`owner_identity` primary key,
   `discriminator: u32` `#[unique] #[auto_inc]`) is owned by `onboarding.rs`
   (`ensure_handle`, `rekey_handle`, `erase_handle`, `has_handle`). `join_game` finds the
@@ -2078,9 +2096,9 @@ root, so opening one never closes a sibling.
   the tactical battle clock, the trade editor heading, the rename view and the Rankings tab
   show the name alone. `playerName` (`client/src/ui/tradeSessionModel.ts`) shows `#` and the
   first eight hex digits of the identity when the store holds no row for it or the row's
-  name is empty; that is not a tag (`validate_name` refuses an empty name at join and
-  rename, so only an identity the store does not hold reaches it, and that identity has no
-  tag to show).
+  name is empty; that is not a tag (the server stores no empty name: `validate_name` refuses
+  one at rename, and a join that offers none is named by the kept name or `Player`, so only
+  an identity the store does not hold reaches it, and that identity has no tag to show).
 - **Ranked PvP** will require accounts on both sides once a real issuer is set (`pvp.rs`
   `ranked_account_gate`). The gate reads `PRODUCTION_LOGIN_ISSUERS`, not the build's own
   `ALLOWED_ISSUERS`; until a real issuer is set it is inactive.
