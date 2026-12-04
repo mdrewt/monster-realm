@@ -224,7 +224,6 @@ function makeOpts(): ConnectionOptions & Record<string, ReturnType<typeof vi.fn>
   return {
     uri: URI,
     db: DB,
-    name: 'Tester',
     store: new AuthoritativeStore(200),
     // The OIDC mode: the account builds the bootAccount cases drive are reachable only in it.
     signIn: 'oidc',
@@ -433,7 +432,8 @@ describe('E1-REJOIN connect() re-issues joinGame when my_account returns to Acti
     vi.useRealTimers();
   });
 
-  it('E1-REJOIN-01 PendingDeletion then Active re-issues joinGame exactly once more, with the player name', async () => {
+  // Kills a re-join that sends a client-chosen name (the server's set name would lose to it).
+  it('E1-REJOIN-01 PendingDeletion then Active re-issues joinGame exactly once more, offering no name', async () => {
     const opts = makeOpts();
     const { b } = await bootAnon(opts);
     expect(b.joinGame, 'onApplied owns join #1').toHaveBeenCalledTimes(1);
@@ -443,7 +443,7 @@ describe('E1-REJOIN connect() re-issues joinGame when my_account returns to Acti
 
     await insertAccount('Active');
     expect(b.joinGame).toHaveBeenCalledTimes(2);
-    expect(b.joinGame).toHaveBeenLastCalledWith({ name: 'Tester' });
+    expect(b.joinGame).toHaveBeenLastCalledWith({ name: '' });
     expect(joinErrors(opts)).toEqual([]);
   });
 
@@ -498,7 +498,7 @@ describe('E1-REJOIN connect() re-issues joinGame when my_account returns to Acti
     await insertAccount('PendingDeletion');
     await insertAccount('Active');
     expect(b.joinGame).toHaveBeenCalledTimes(2);
-    expect(b.joinGame).toHaveBeenLastCalledWith({ name: 'Tester' });
+    expect(b.joinGame).toHaveBeenLastCalledWith({ name: '' });
   });
 
   it('E1-REJOIN-08 a rejected re-join surfaces through the same catch as onApplied: onError("join", message)', async () => {
@@ -537,7 +537,7 @@ describe('E1-REJOIN connect() re-issues joinGame when my_account returns to Acti
     await insertAccount('PendingDeletion', 1);
     await insertAccount('Active', 1);
     expect(b1.joinGame).toHaveBeenCalledTimes(2);
-    expect(b1.joinGame).toHaveBeenLastCalledWith({ name: 'Tester' });
+    expect(b1.joinGame).toHaveBeenLastCalledWith({ name: '' });
     expect(b0.joinGame, 'the dropped connection must never be reused').toHaveBeenCalledTimes(1);
   });
 
@@ -548,7 +548,7 @@ describe('E1-REJOIN connect() re-issues joinGame when my_account returns to Acti
 
     await updateAccount('Active', 'PendingDeletion');
     expect(b.joinGame).toHaveBeenCalledTimes(2);
-    expect(b.joinGame).toHaveBeenLastCalledWith({ name: 'Tester' });
+    expect(b.joinGame).toHaveBeenLastCalledWith({ name: '' });
   });
 
   it("E1-REJOIN-12 a row for a FOREIGN identity never re-joins, even when it is the Active edge over this player's PendingDeletion", async () => {
@@ -599,7 +599,7 @@ describe('E1-REJOIN connect() re-issues joinGame when my_account returns to Acti
     await insertAccount('PendingDeletion');
     await insertAccount('Active');
     expect(b.joinGame).toHaveBeenCalledTimes(2);
-    expect(onSend.mock.calls).toEqual([['joinGame', [{ name: 'Tester' }]]]);
+    expect(onSend.mock.calls).toEqual([['joinGame', [{ name: '' }]]]);
   });
 
   it('E1-REJOIN-16 a claim code minted mid-session vetoes the re-join, and clearing it lifts the veto', async () => {
@@ -641,7 +641,7 @@ describe('E1-REJOIN connect() re-issues joinGame when my_account returns to Acti
 
     await insertAccount('Active', 1);
     expect(b1.joinGame).toHaveBeenCalledTimes(2);
-    expect(b1.joinGame).toHaveBeenLastCalledWith({ name: 'Tester' });
+    expect(b1.joinGame).toHaveBeenLastCalledWith({ name: '' });
     expect(b0.joinGame).toHaveBeenCalledTimes(1);
     expect(handle.linkFrozen()).toBe(false);
   });
@@ -673,7 +673,8 @@ describe('E1-JOIN Connection.join() surfaces failures', () => {
     vi.useRealTimers();
   });
 
-  it('E1-JOIN-01 on a live link join() calls joinGame with the player name and reports nothing on success', async () => {
+  // Kills a Connection.join() that sends a client-chosen name instead of the empty one.
+  it('E1-JOIN-01 on a live link join() calls joinGame offering no name and reports nothing on success', async () => {
     const opts = makeOpts();
     const { handle, b } = await bootAnon(opts);
     expect(b.joinGame).toHaveBeenCalledTimes(1);
@@ -681,7 +682,7 @@ describe('E1-JOIN Connection.join() surfaces failures', () => {
     handle.join();
     await settle();
     expect(b.joinGame).toHaveBeenCalledTimes(2);
-    expect(b.joinGame).toHaveBeenLastCalledWith({ name: 'Tester' });
+    expect(b.joinGame).toHaveBeenLastCalledWith({ name: '' });
     expect(joinErrors(opts)).toEqual([]);
   });
 
@@ -803,7 +804,7 @@ describe('E1-JOIN Connection.join() surfaces failures', () => {
     handle.join();
     await settle();
     expect(b.joinGame).toHaveBeenCalledTimes(2);
-    expect(onSend.mock.calls).toEqual([['joinGame', [{ name: 'Tester' }]]]);
+    expect(onSend.mock.calls).toEqual([['joinGame', [{ name: '' }]]]);
   });
 });
 
@@ -1127,7 +1128,7 @@ describe('connect() withholds the join of a connection that needs an account', (
     const { b } = await bootGate(opts, undefined, 'acct-jwt');
     expect(b.token, 'precondition: an account build').toBe('acct-jwt');
     expect(b.joinGame).toHaveBeenCalledTimes(1);
-    expect(b.joinGame).toHaveBeenCalledWith({ name: 'Tester' });
+    expect(b.joinGame).toHaveBeenCalledWith({ name: '' });
     expect(opts.onAccountRequired).not.toHaveBeenCalled();
     expect(order).toEqual(['ready']);
   });
@@ -1184,7 +1185,7 @@ describe('connect() withholds the join of a connection that needs an account', (
     handle.join();
     await settle();
     expect(b.joinGame).toHaveBeenCalledTimes(2);
-    expect(b.joinGame).toHaveBeenLastCalledWith({ name: 'Tester' });
+    expect(b.joinGame).toHaveBeenLastCalledWith({ name: '' });
     expect(opts.onAccountRequired).not.toHaveBeenCalled();
     expect(joinErrors(opts)).toEqual([]);
   });

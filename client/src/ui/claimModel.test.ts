@@ -114,13 +114,17 @@ const NO_OFFER: SignInOffer = { kind: 'none' };
 
 // ---------------------------------------------------------------------------
 // The ELEVEN exact reject strings `complete_guest_claim` can return, transcribed
-// from server-module/src/accounts.rs by reading it, with the line each sits on.
+// from server-module/src/accounts.rs by reading it, with the line or guard each sits on.
 // The guard NUMBERS are ADR-0182 D16's table; the STRINGS are the Rust source.
 // ---------------------------------------------------------------------------
 
 /** accounts.rs:61 — shared by guards 5 and 6 so malformed / never-existed / already-consumed
  *  are deliberately indistinguishable to a caller (AUTH-35's no-oracle requirement). */
 const ERR_INVALID_CODE = 'invalid or already-used code';
+
+/** The refusal of a guest whose progress another account already claimed: nothing is left to
+ *  move, so the code can never complete a claim. */
+const GUEST_HAS_NO_MONSTER = 'guest has no monster to claim';
 
 const SERVER_REJECTS: readonly (readonly [string, ClaimRejectOutcome, string])[] = [
   // reason string                      expected outcome                 provenance
@@ -138,6 +142,11 @@ const SERVER_REJECTS: readonly (readonly [string, ClaimRejectOutcome, string])[]
   ['sign in required', 'retain-not-claim-specific', 'accounts.rs:375 (guard 1)'],
   ['no account', 'retain-not-claim-specific', 'accounts.rs:379 (guard 2)'],
   ['account pending deletion', 'retain-not-claim-specific', 'accounts.rs:383 (guard 3)'],
+  [
+    GUEST_HAS_NO_MONSTER,
+    'delete-code-and-permit-join',
+    'accounts.rs complete_guest_claim (the guest-has-no-monster guard)',
+  ],
 ];
 
 const GUEST_IDENTITY = 'guest-identity-hex';
@@ -191,7 +200,7 @@ const SWEEP_STATES: readonly ClaimModelState[] = [
 // ===========================================================================
 
 describe('classifyClaimReject (AUTH-54): the four-way taxonomy over the exact accounts.rs strings', () => {
-  it('★★ BITES: all ten server reject strings classify into their AUTH-54 bucket', () => {
+  it('★★ BITES: all eleven server reject strings classify into their AUTH-54 bucket', () => {
     // Each bucket has a distinct consequence, and getting one wrong is destructive in a
     // different way:
     //   delete-code-and-permit-join   — the code is DEAD (consumed / never existed /
@@ -213,7 +222,22 @@ describe('classifyClaimReject (AUTH-54): the four-way taxonomy over the exact ac
       );
       checked += 1;
     }
-    expect(checked, 'the ten accounts.rs reject strings must all be exercised').toBe(10);
+    expect(checked, 'the eleven accounts.rs reject strings must all be exercised').toBe(11);
+  });
+
+  it('★★ BITES: a guest with no monster left to claim deletes the code and lets the player join', () => {
+    // WRONG IMPL KILLED: the refusal left to the unknown-message bucket, which keeps a code
+    // that can never complete a claim and so vetoes join_game on this tab for good.
+    const step = claimStep(pending(), {
+      kind: 'claim-rejected',
+      message: GUEST_HAS_NO_MONSTER,
+      claimedFrom: undefined,
+    });
+    expect(step.next.phase).toBe('rejected');
+    expect(step.next.outcome).toBe('delete-code-and-permit-join');
+    expect(step.next.codeRetained).toBe(false);
+    expect(step.next.joinPermitted).toBe(true);
+    expect(step.effect).toBe('delete-code-and-permit-join');
   });
 
   it('★★ BITES: matching is EXACT — a near-miss is never classified as the string it resembles', () => {

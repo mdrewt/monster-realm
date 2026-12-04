@@ -7603,6 +7603,717 @@ mod acct_nh {
         );
     }
 
+    // --- a guest left with nothing to claim ------------------------------------------
+
+    /// The refusal `complete_guest_claim` answers for a guest that holds the starter marker
+    /// and owns no monster.
+    const WR_NO_MONSTER: &str = "guest has no monster to claim";
+
+    fn wr_complete(fx: &Fixture, c: Identity, k: &str, ms: i64) -> Result<(), String> {
+        signed_in(fx, c, ms, |ctx| {
+            crate::accounts::complete_guest_claim(ctx, k.to_string())
+        })
+    }
+
+    fn wr_start(fx: &Fixture, g: Identity, k: &str, ms: i64) -> Result<(), String> {
+        fx.run_as_at(g, at(ms), |ctx| {
+            crate::accounts::start_guest_claim(ctx, k.to_string())
+        })
+    }
+
+    fn wr_claimed_from(w: &W<'_>, who: Identity) -> Option<Identity> {
+        w.account
+            .rows()
+            .into_iter()
+            .find(|a| a.identity == who)
+            .and_then(|a| a.claimed_from)
+    }
+
+    /// `who`'s monster ids, sorted.
+    fn wr_monster_ids(w: &W<'_>, who: Identity) -> Vec<u64> {
+        let mut ids: Vec<u64> = w
+            .monster
+            .rows()
+            .into_iter()
+            .filter(|m| m.owner_identity == who)
+            .map(|m| m.monster_id)
+            .collect();
+        ids.sort_unstable();
+        ids
+    }
+
+    /// Remove every monster `who` owns, with its public projection.
+    fn wr_strip_monsters(w: &W<'_>, who: Identity) {
+        let ids = wr_monster_ids(w, who);
+        assert!(!ids.is_empty(), "fixture: `{who}` owns a monster to strip");
+        for mid in &ids {
+            assert_eq!(
+                w.monster_pub.remove(*mid),
+                1,
+                "fixture: the projection goes"
+            );
+        }
+        assert_eq!(w.monster.remove(who), ids.len(), "fixture: the monsters go");
+    }
+
+    /// Rewrite `who`'s one dialogue row through `edit`.
+    fn wr_restage(w: &W<'_>, who: Identity, edit: impl FnOnce(&mut PlayerDialogueStateRow)) {
+        let mut row = w
+            .dialogue
+            .rows()
+            .into_iter()
+            .find(|r| r.owner_identity == who)
+            .expect("fixture: a dialogue row");
+        edit(&mut row);
+        assert_eq!(w.dialogue.remove(who), 1);
+        w.dialogue.seed(&row);
+    }
+
+    /// Guest `g` is claimed once into `c1` ([`eo1_claimed_guest`]), joins again (the join
+    /// grants it nothing, so it holds only the tombstone) and starts a second claim under
+    /// `second`. Its `player` row stays.
+    fn wr_retired_guest_restarts(fx: &Fixture, w: &W<'_>, g: Identity, c1: Identity, second: &str) {
+        eo1_claimed_guest(fx, w, g, c1);
+        assert_eq!(sr11_join(fx, g, T0 + 3), Ok(()), "the retired guest joins");
+        assert_eq!(
+            eo1_monster_count(w, g),
+            0,
+            "fixture: the retired guest owns no monster"
+        );
+        assert!(
+            eo1_marked(w, g),
+            "fixture: the retired guest holds the marker"
+        );
+        assert_eq!(
+            wr_start(fx, g, second, T0 + 4),
+            Ok(()),
+            "the retired guest starts a second claim"
+        );
+    }
+
+    /// A retired guest that holds only the tombstone (the marker and its done quests, no
+    /// monster) starts a second claim and leaves; a fresh account's `complete_guest_claim`
+    /// is refused with the no-monster reason and writes nothing: the account still holds
+    /// only its own row, unchanged and unclaimed, every guest row and the claim with its
+    /// reaper stay as they were. The account's own join then grants it the starter monster
+    /// and the kit and sets its marker.
+    ///
+    /// kills: a claim that completes with nothing to move (the account's one claim is spent
+    /// and the marker it receives bars it from any starter); a guard placed after the
+    /// re-key; a refusal that consumes the claim or stamps provenance.
+    #[test]
+    fn a_claim_of_a_guest_holding_only_the_tombstone_is_refused_and_writes_nothing_wr261204b_x1() {
+        let fx = fixture();
+        let w = eo1_world(&fx);
+        let (g, c1, c2) = (id(0x91), id(0x92), id(0x93));
+        let second = code('6');
+        wr_retired_guest_restarts(&fx, &w, g, c1, &second);
+        assert_eq!(w.player.remove(g), 1, "the retired guest leaves");
+        w.account
+            .seed(&crate::accounts::new_account_row(c2, "i".to_string(), 1));
+        let account_before = owned_by(&w, c2);
+        assert_eq!(owned_tables(&account_before), vec!["account"]);
+        let guest_before = owned_by(&w, g);
+        let claims_before = encs(&w.claim.rows());
+        let reapers_before = encs(&w.claim_reaper.rows());
+
+        assert_eq!(
+            wr_complete(&fx, c2, &second, T0 + 5),
+            Err(WR_NO_MONSTER.to_string())
+        );
+
+        assert_eq!(
+            owned_by(&w, c2),
+            account_before,
+            "the account gains no row and its account row is byte-equal"
+        );
+        assert_eq!(
+            wr_claimed_from(&w, c2),
+            None,
+            "the account's claim is unspent"
+        );
+        assert_eq!(owned_by(&w, g), guest_before, "no guest row moves");
+        assert_eq!(encs(&w.claim.rows()), claims_before, "the claim row stays");
+        assert_eq!(
+            encs(&w.claim_reaper.rows()),
+            reapers_before,
+            "the claim's reaper stays armed"
+        );
+
+        assert_eq!(sr11_join(&fx, c2, T0 + 6), Ok(()), "the account joins");
+        assert_eq!(
+            (
+                eo1_balances(&w, c2),
+                eo1_stacks(&w, c2),
+                eo1_monster_count(&w, c2)
+            ),
+            (vec![200], vec![(1, 2), (3, 1)], 1),
+            "the account gets the starter monster and the kit"
+        );
+        assert!(eo1_marked(&w, c2), "the account's join sets its marker");
+    }
+
+    /// The same retired guest, once it owns a monster again, is claimed: the account owns
+    /// that monster, its provenance names the guest, and its join grants nothing more.
+    ///
+    /// kills: a refusal keyed on the marker alone (a guest with a monster to hand over is
+    /// refused); a refusal that counts monsters on the wrong identity.
+    #[test]
+    fn a_retired_guest_that_owns_a_monster_is_claimed_wr261204b_x1() {
+        let fx = fixture();
+        let w = eo1_world(&fx);
+        let (g, c1, c2) = (id(0x94), id(0x95), id(0x96));
+        let second = code('6');
+        wr_retired_guest_restarts(&fx, &w, g, c1, &second);
+        assert_eq!(w.player.remove(g), 1, "the retired guest leaves");
+        let m = monster_row(501, g);
+        w.monster_pub.seed(&crate::marshal::pub_from_monster(&m, 0));
+        w.monster.seed(&m);
+        w.account
+            .seed(&crate::accounts::new_account_row(c2, "i".to_string(), 1));
+
+        assert_eq!(wr_complete(&fx, c2, &second, T0 + 5), Ok(()));
+
+        assert_eq!(
+            wr_monster_ids(&w, c2),
+            vec![501],
+            "the account owns the monster"
+        );
+        assert_eq!(wr_claimed_from(&w, c2), Some(g));
+        let holdings = |w: &W<'_>| {
+            (
+                eo1_balances(w, c2),
+                eo1_stacks(w, c2),
+                eo1_monster_count(w, c2),
+            )
+        };
+        let before = holdings(&w);
+        assert_eq!(sr11_join(&fx, c2, T0 + 6), Ok(()), "the account joins");
+        assert_eq!(
+            holdings(&w),
+            before,
+            "the account's join grants nothing more"
+        );
+        assert_eq!(eo1_monster_count(&w, c2), 1);
+    }
+
+    /// A guest never claimed before, holding the marker and its kit gold but no monster
+    /// (it parted with its starter), is refused with the no-monster reason, and nothing is
+    /// written.
+    ///
+    /// kills: a refusal only for a retired guest (one that holds done quests or a zeroed
+    /// wallet); a refusal keyed on an empty wallet instead of no monster.
+    #[test]
+    fn a_marked_guest_with_no_monster_is_refused_and_nothing_is_written_wr261204b_x1() {
+        let fx = fixture();
+        let w = eo1_world(&fx);
+        let (g, c) = (id(0x97), id(0x98));
+        let k = code('5');
+        assert_eq!(sr11_join(&fx, g, T0), Ok(()), "the guest joins");
+        wr_strip_monsters(&w, g);
+        assert!(eo1_marked(&w, g), "fixture: the guest holds the marker");
+        assert_eq!(
+            eo1_balances(&w, g),
+            vec![200],
+            "fixture: it keeps its kit gold"
+        );
+        assert_eq!(wr_start(&fx, g, &k, T0 + 1), Ok(()));
+        assert_eq!(w.player.remove(g), 1, "the guest leaves");
+        w.account
+            .seed(&crate::accounts::new_account_row(c, "i".to_string(), 1));
+        let account_before = owned_by(&w, c);
+        let guest_before = owned_by(&w, g);
+        let claims_before = encs(&w.claim.rows());
+
+        assert_eq!(
+            wr_complete(&fx, c, &k, T0 + 2),
+            Err(WR_NO_MONSTER.to_string())
+        );
+
+        assert_eq!(owned_by(&w, c), account_before, "the account gains nothing");
+        assert_eq!(wr_claimed_from(&w, c), None);
+        assert_eq!(owned_by(&w, g), guest_before, "no guest row moves");
+        assert_eq!(encs(&w.claim.rows()), claims_before, "the claim row stays");
+    }
+
+    /// A guest with no marker and no monster is claimed, and the account's join then grants
+    /// the starter monster and the kit and sets the marker.
+    ///
+    /// kills: a refusal for every guest with no monster (the marker-less guest holds a
+    /// starter it has not been granted yet, so the claim refuses it for nothing).
+    #[test]
+    fn a_guest_with_no_marker_and_no_monster_is_claimed_and_the_account_gets_its_starter_wr261204b_x1(
+    ) {
+        let fx = fixture();
+        let w = eo1_world(&fx);
+        let (g, c) = (id(0x99), id(0x9A));
+        let k = code('5');
+        assert_eq!(sr11_join(&fx, g, T0), Ok(()), "the guest joins");
+        wr_restage(&w, g, |row| row.flags.retain(|f| f != EO1_MARKER));
+        wr_strip_monsters(&w, g);
+        assert_eq!(w.inventory.remove(g), 2, "fixture: the kit's stacks go");
+        assert_eq!(w.wallet.remove(g), 1, "fixture: the kit's gold goes");
+        assert!(!eo1_marked(&w, g), "fixture: the guest holds no marker");
+        assert_eq!(wr_start(&fx, g, &k, T0 + 1), Ok(()));
+        assert_eq!(w.player.remove(g), 1, "the guest leaves");
+        w.account
+            .seed(&crate::accounts::new_account_row(c, "i".to_string(), 1));
+
+        assert_eq!(wr_complete(&fx, c, &k, T0 + 2), Ok(()));
+        assert_eq!(wr_claimed_from(&w, c), Some(g));
+
+        assert_eq!(sr11_join(&fx, c, T0 + 3), Ok(()), "the account joins");
+        assert_eq!(
+            (
+                eo1_balances(&w, c),
+                eo1_stacks(&w, c),
+                eo1_monster_count(&w, c)
+            ),
+            (vec![200], vec![(1, 2), (3, 1)], 1),
+            "the account gets the starter monster and the kit"
+        );
+        assert!(eo1_marked(&w, c));
+    }
+
+    /// A tombstone-only guest whose `player` row is present answers the liveness refusal;
+    /// once it leaves, the same claim answers the no-monster refusal.
+    ///
+    /// kills: the no-monster guard placed ahead of the liveness guard.
+    #[test]
+    fn a_tombstone_only_guest_still_online_answers_the_liveness_refusal_first_wr261204b_x1() {
+        let fx = fixture();
+        let w = eo1_world(&fx);
+        let (g, c1, c2) = (id(0x9B), id(0x9C), id(0x9D));
+        let second = code('6');
+        wr_retired_guest_restarts(&fx, &w, g, c1, &second);
+        w.account
+            .seed(&crate::accounts::new_account_row(c2, "i".to_string(), 1));
+
+        assert_eq!(
+            wr_complete(&fx, c2, &second, T0 + 5),
+            Err("close your other tab, then retry".to_string())
+        );
+        assert_eq!(w.player.remove(g), 1, "the retired guest leaves");
+        assert_eq!(
+            wr_complete(&fx, c2, &second, T0 + 6),
+            Err(WR_NO_MONSTER.to_string())
+        );
+        assert_eq!(wr_claimed_from(&w, c2), None);
+    }
+
+    /// A tombstone-only guest claimed by an account that already has game data answers the
+    /// game-data refusal; once the account's row goes, the same claim answers the no-monster
+    /// refusal.
+    ///
+    /// kills: the no-monster guard placed ahead of the destination's game-data guard.
+    #[test]
+    fn a_tombstone_only_guest_claimed_by_an_account_with_game_data_answers_that_refusal_first_wr261204b_x1(
+    ) {
+        let fx = fixture();
+        let w = eo1_world(&fx);
+        let (g, c1, c2) = (id(0x9E), id(0x9F), id(0xA0));
+        let second = code('6');
+        wr_retired_guest_restarts(&fx, &w, g, c1, &second);
+        assert_eq!(w.player.remove(g), 1, "the retired guest leaves");
+        w.account
+            .seed(&crate::accounts::new_account_row(c2, "i".to_string(), 1));
+        w.inventory.seed(&Inventory {
+            inv_id: 9_001,
+            owner_identity: c2,
+            item_id: 1,
+            count: 1,
+        });
+
+        assert_eq!(
+            wr_complete(&fx, c2, &second, T0 + 5),
+            Err("already has game data".to_string())
+        );
+        assert_eq!(w.inventory.remove(c2), 1);
+        assert_eq!(
+            wr_complete(&fx, c2, &second, T0 + 6),
+            Err(WR_NO_MONSTER.to_string())
+        );
+        assert_eq!(wr_claimed_from(&w, c2), None);
+    }
+
+    // --- the profile name across a leave and a join ------------------------------------
+
+    /// The prefix of the dialogue flag that keeps a profile name.
+    const WR_KEPT: &str = "sys:name:";
+
+    fn wr_join(fx: &Fixture, who: Identity, name: &str, ms: i64) -> Result<(), String> {
+        as_conn(fx, who, None, ms, |ctx| {
+            crate::movement::join_game(ctx, name.to_string())
+        })
+    }
+
+    fn wr_rename(fx: &Fixture, who: Identity, name: &str, ms: i64) -> Result<(), String> {
+        as_conn(fx, who, None, ms, |ctx| {
+            crate::ranking::set_profile_name(ctx, name.to_string())
+        })
+    }
+
+    /// `who` closes its last connection through the shipped `on_disconnect`.
+    fn wr_leave(fx: &Fixture, w: &W<'_>, who: Identity, ms: i64) {
+        as_conn(fx, who, None, ms, crate::on_disconnect);
+        assert!(wr_names(w, who).is_empty(), "the player row is gone");
+    }
+
+    /// The names on `who`'s `player` rows.
+    fn wr_names(w: &W<'_>, who: Identity) -> Vec<String> {
+        w.player
+            .rows()
+            .into_iter()
+            .filter(|p| p.identity == who)
+            .map(|p| p.name)
+            .collect()
+    }
+
+    /// Every kept-name flag on `who`'s dialogue rows.
+    fn wr_kept(w: &W<'_>, who: Identity) -> Vec<String> {
+        w.dialogue
+            .rows()
+            .into_iter()
+            .filter(|r| r.owner_identity == who)
+            .flat_map(|r| r.flags)
+            .filter(|f| f.starts_with(WR_KEPT))
+            .collect()
+    }
+
+    /// The loop through the shipped reducers: a player joins as "Player", renames itself
+    /// "Drew", disconnects (its `player` row goes) and joins again offering "Player": the
+    /// row is named "Drew". It leaves again and joins offering "": "Drew".
+    ///
+    /// kills: a rename that lasts one session; a join that prefers the offered name over
+    /// the kept one; an empty offer refused.
+    #[test]
+    fn a_renamed_player_rejoins_under_the_name_it_set_wr261204b_x2() {
+        let fx = fixture();
+        let w = eo1_world(&fx);
+        let d = id(0xA1);
+        assert_eq!(wr_join(&fx, d, "Player", T0), Ok(()));
+        assert_eq!(wr_names(&w, d), vec!["Player"]);
+        assert_eq!(wr_rename(&fx, d, "Drew", T0 + 1), Ok(()));
+        assert_eq!(wr_names(&w, d), vec!["Drew"], "the rename lands");
+
+        wr_leave(&fx, &w, d, T0 + 2);
+        assert_eq!(wr_join(&fx, d, "Player", T0 + 3), Ok(()));
+        assert_eq!(
+            wr_names(&w, d),
+            vec!["Drew"],
+            "the rejoin shows the name set"
+        );
+
+        wr_leave(&fx, &w, d, T0 + 4);
+        assert_eq!(wr_join(&fx, d, "", T0 + 5), Ok(()));
+        assert_eq!(wr_names(&w, d), vec!["Drew"], "an empty offer shows it too");
+    }
+
+    /// An identity that never set a name joins under what each join offers ("Ada", then
+    /// "Bea" after leaving), and under "Player" when it offers "".
+    ///
+    /// kills: the first offered name kept as if it were set; an empty offer refused or
+    /// named anything but "Player".
+    #[test]
+    fn a_player_that_never_renamed_joins_under_the_offered_name_or_player_wr261204b_x2() {
+        let fx = fixture();
+        let w = eo1_world(&fx);
+        let d = id(0xA2);
+        assert_eq!(wr_join(&fx, d, "Ada", T0), Ok(()));
+        assert_eq!(wr_names(&w, d), vec!["Ada"]);
+        wr_leave(&fx, &w, d, T0 + 1);
+        assert_eq!(wr_join(&fx, d, "Bea", T0 + 2), Ok(()));
+        assert_eq!(wr_names(&w, d), vec!["Bea"]);
+        wr_leave(&fx, &w, d, T0 + 3);
+        assert_eq!(wr_join(&fx, d, "", T0 + 4), Ok(()));
+        assert_eq!(wr_names(&w, d), vec!["Player"]);
+    }
+
+    /// Two renames ("Drew", then "Dru") leave exactly one kept-name flag, `sys:name:Dru`,
+    /// on a dialogue row whose marker, ordinary flag and done quests are untouched; the
+    /// rejoin shows "Dru".
+    ///
+    /// kills: a second rename that appends a flag; a rename that rewrites the row and
+    /// drops the marker, a flag or the quest history; a kept name stored unvalidated.
+    #[test]
+    fn a_second_rename_replaces_the_kept_name_and_keeps_the_rest_of_the_row_wr261204b_x2() {
+        let fx = fixture();
+        let w = eo1_world(&fx);
+        let d = id(0xA3);
+        assert_eq!(wr_join(&fx, d, "Player", T0), Ok(()));
+        wr_restage(&w, d, |row| {
+            row.flags.push("met_elder_oak".to_string());
+            row.done_quests.push("quest_001".to_string());
+        });
+
+        assert_eq!(wr_rename(&fx, d, "Drew", T0 + 1), Ok(()));
+        assert_eq!(wr_rename(&fx, d, " Dru ", T0 + 2), Ok(()));
+
+        assert_eq!(
+            eo1_dialogue(&w, d),
+            vec![(
+                eo1_strings(&["met_elder_oak", "sys:name:Dru", EO1_MARKER]),
+                eo1_strings(&["quest_001"])
+            )],
+            "one row: the validated kept name beside every flag and done quest it held"
+        );
+        wr_leave(&fx, &w, d, T0 + 3);
+        assert_eq!(wr_join(&fx, d, "", T0 + 4), Ok(()));
+        assert_eq!(wr_names(&w, d), vec!["Dru"]);
+    }
+
+    /// Refused renames keep nothing: an invalid name, a caller with no `player` row and a
+    /// caller whose account is in its deletion grace each answer their refusal and leave
+    /// no kept-name flag and no new dialogue row. A valid rename by the first caller then
+    /// keeps its name.
+    ///
+    /// kills: the kept name written ahead of the validation, the joined check or the
+    /// deletion gate; a dialogue row inserted for a caller that is refused.
+    #[test]
+    fn a_refused_rename_keeps_no_name_wr261204b_x2() {
+        let fx = fixture();
+        let w = eo1_world(&fx);
+        let (d, ghost, leaving) = (id(0xA4), id(0xA5), id(0xA6));
+
+        assert_eq!(wr_join(&fx, d, "Player", T0), Ok(()));
+        let row_before = eo1_dialogue(&w, d);
+        assert_eq!(
+            wr_rename(&fx, d, "bad!name", T0 + 1),
+            Err(crate::guards::validate_name("bad!name").expect_err("fixture: an invalid name"))
+        );
+        assert_eq!(
+            eo1_dialogue(&w, d),
+            row_before,
+            "an invalid name keeps nothing"
+        );
+
+        assert_eq!(
+            wr_rename(&fx, ghost, "Ghost", T0 + 2),
+            Err("not joined".to_string())
+        );
+        assert!(
+            eo1_dialogue(&w, ghost).is_empty(),
+            "no row for an unjoined caller"
+        );
+
+        assert_eq!(wr_join(&fx, leaving, "Player", T0 + 3), Ok(()));
+        w.account.seed(&crate::accounts::requested_deletion(
+            crate::accounts::new_account_row(leaving, "i".to_string(), 1),
+            T0 + 4,
+        ));
+        let leaving_before = eo1_dialogue(&w, leaving);
+        assert_eq!(
+            wr_rename(&fx, leaving, "Evil", T0 + 5),
+            Err(crate::guards::REJECT_DELETION_GATED.to_string())
+        );
+        assert_eq!(
+            eo1_dialogue(&w, leaving),
+            leaving_before,
+            "a deletion-gated caller keeps nothing"
+        );
+
+        assert_eq!(wr_rename(&fx, d, "Drew", T0 + 6), Ok(()));
+        assert_eq!(
+            wr_kept(&w, d),
+            vec!["sys:name:Drew"],
+            "a valid rename keeps its name"
+        );
+    }
+
+    /// An invalid join argument refuses a renamed identity's join and writes no `player`
+    /// row, though the kept name would have been used; "   " is refused for an identity
+    /// that never renamed too. The renamed identity then joins offering "" under its name.
+    ///
+    /// kills: the offered name validated only when it is used; a whitespace offer treated
+    /// as no offer.
+    #[test]
+    fn an_invalid_offered_name_refuses_the_join_even_with_a_kept_name_wr261204b_x2() {
+        let fx = fixture();
+        let w = eo1_world(&fx);
+        let (d, fresh) = (id(0xA7), id(0xA8));
+        assert_eq!(wr_join(&fx, d, "Player", T0), Ok(()));
+        assert_eq!(wr_rename(&fx, d, "Drew", T0 + 1), Ok(()));
+        wr_leave(&fx, &w, d, T0 + 2);
+
+        for bad in ["bad!name", "   "] {
+            assert_eq!(
+                wr_join(&fx, d, bad, T0 + 3),
+                Err(crate::guards::validate_name(bad).expect_err("fixture: an invalid name")),
+                "{bad:?} refuses the renamed identity's join"
+            );
+            assert!(wr_names(&w, d).is_empty(), "{bad:?}: no player row");
+        }
+        assert_eq!(
+            wr_join(&fx, fresh, "   ", T0 + 4),
+            Err(crate::guards::validate_name("   ").expect_err("fixture: an invalid name"))
+        );
+        assert!(wr_names(&w, fresh).is_empty());
+
+        assert_eq!(wr_join(&fx, d, "", T0 + 5), Ok(()));
+        assert_eq!(wr_names(&w, d), vec!["Drew"]);
+    }
+
+    /// A kept name that `validate_name` refuses (`sys:name:(claimed guest)` staged on the
+    /// row) is not used: a join offering "Ada" is named "Ada", one offering "" "Player".
+    ///
+    /// kills: a kept name used without validation (a player shown under a tombstone
+    /// name).
+    #[test]
+    fn an_invalid_kept_name_is_not_used_wr261204b_x2() {
+        let fx = fixture();
+        let w = eo1_world(&fx);
+        let d = id(0xA9);
+        assert_eq!(wr_join(&fx, d, "Player", T0), Ok(()));
+        wr_restage(&w, d, |row| {
+            row.flags.push("sys:name:(claimed guest)".to_string());
+        });
+        wr_leave(&fx, &w, d, T0 + 1);
+
+        assert_eq!(wr_join(&fx, d, "Ada", T0 + 2), Ok(()));
+        assert_eq!(wr_names(&w, d), vec!["Ada"]);
+        wr_leave(&fx, &w, d, T0 + 3);
+        assert_eq!(wr_join(&fx, d, "", T0 + 4), Ok(()));
+        assert_eq!(wr_names(&w, d), vec!["Player"]);
+    }
+
+    /// A guest that set "Drew" is claimed: the account holds the kept name and its first
+    /// join offering "" is named "Drew"; the retired guest keeps its marker and no kept
+    /// name, and its next join offering "" is named "Player".
+    ///
+    /// kills: a claim that leaves the kept name on the retired guest (two identities
+    /// shown under one name) or drops it on the way to the account.
+    #[test]
+    fn a_claim_carries_the_kept_name_to_the_account_and_leaves_the_guest_none_wr261204b_x2() {
+        let fx = fixture();
+        let w = eo1_world(&fx);
+        let (g, c) = (id(0xAA), id(0xAB));
+        let k = code('4');
+        assert_eq!(wr_join(&fx, g, "Player", T0), Ok(()));
+        assert_eq!(wr_rename(&fx, g, "Drew", T0 + 1), Ok(()));
+        assert_eq!(wr_start(&fx, g, &k, T0 + 2), Ok(()));
+        wr_leave(&fx, &w, g, T0 + 3);
+        w.account
+            .seed(&crate::accounts::new_account_row(c, "i".to_string(), 1));
+        assert_eq!(wr_complete(&fx, c, &k, T0 + 4), Ok(()));
+
+        assert_eq!(wr_kept(&w, c), vec!["sys:name:Drew"]);
+        assert!(wr_kept(&w, g).is_empty(), "the retired guest keeps no name");
+        assert!(eo1_marked(&w, g), "the retired guest keeps its marker");
+
+        assert_eq!(wr_join(&fx, c, "", T0 + 5), Ok(()));
+        assert_eq!(wr_names(&w, c), vec!["Drew"]);
+        assert_eq!(wr_join(&fx, g, "", T0 + 6), Ok(()));
+        assert_eq!(wr_names(&w, g), vec!["Player"]);
+    }
+
+    /// `move_character(from, to)` carries the kept name: `to`'s row holds it, `from` keeps
+    /// no dialogue row, and `to`'s join offering "" is named "Drew".
+    ///
+    /// kills: a kept name stored outside the dialogue row (it stays behind on a move).
+    #[test]
+    fn a_moved_character_keeps_its_name_wr261204b_x2() {
+        let fx = fixture();
+        let w = eo1_world(&fx);
+        let (from, to) = (id(0xAC), id(0xAD));
+        assert_eq!(wr_join(&fx, from, "Player", T0), Ok(()));
+        assert_eq!(wr_rename(&fx, from, "Drew", T0 + 1), Ok(()));
+        wr_leave(&fx, &w, from, T0 + 2);
+
+        assert_eq!(
+            fx.run_as_at(to, at(T0 + 3), |ctx| {
+                crate::accounts::move_character(ctx, from, to)
+            }),
+            Ok(())
+        );
+        assert_eq!(wr_kept(&w, to), vec!["sys:name:Drew"]);
+        assert!(
+            eo1_dialogue(&w, from).is_empty(),
+            "the source keeps no dialogue row"
+        );
+
+        assert_eq!(wr_join(&fx, to, "", T0 + 4), Ok(()));
+        assert_eq!(wr_names(&w, to), vec!["Drew"]);
+    }
+
+    /// `erase_npc_state` erases the kept name with the dialogue row: the next join offering
+    /// "" is named "Player".
+    ///
+    /// kills: a kept name stored outside the dialogue row (it outlives the erasure).
+    #[test]
+    fn an_erased_dialogue_row_takes_the_kept_name_with_it_wr261204b_x2() {
+        let fx = fixture();
+        let w = eo1_world(&fx);
+        let d = id(0xAE);
+        assert_eq!(wr_join(&fx, d, "Player", T0), Ok(()));
+        assert_eq!(wr_rename(&fx, d, "Drew", T0 + 1), Ok(()));
+        assert_eq!(
+            wr_kept(&w, d),
+            vec!["sys:name:Drew"],
+            "fixture: the name is kept"
+        );
+        wr_leave(&fx, &w, d, T0 + 2);
+
+        fx.run_as_at(scheduler(), at(T0 + 3), |ctx| {
+            crate::npc::erase_npc_state(ctx, d);
+        });
+        assert!(eo1_dialogue(&w, d).is_empty());
+
+        assert_eq!(wr_join(&fx, d, "", T0 + 4), Ok(()));
+        assert_eq!(wr_names(&w, d), vec!["Player"]);
+    }
+
+    /// A dialogue step after a rename (the elder's greeting sets `met_elder_oak` through
+    /// `talk`) keeps the kept name on the row, and the rejoin shows it.
+    ///
+    /// kills: a dialogue write that drops the kept-name flag.
+    #[test]
+    fn a_dialogue_step_keeps_the_kept_name_wr261204b_x2() {
+        let fx = fixture();
+        let w = eo1_world(&fx);
+        let d = id(0xAF);
+        assert_eq!(wr_join(&fx, d, "Player", T0), Ok(()));
+        assert_eq!(wr_rename(&fx, d, "Drew", T0 + 1), Ok(()));
+
+        // The elder stands beside the player's character, in its zone.
+        let me = sr11_character(&w, d);
+        fx.table_keyed::<crate::schema::Npc, u64>("npc", "entity_id", |r| r.entity_id)
+            .seed(&crate::schema::Npc {
+                entity_id: EO1_ELDER,
+                npc_id: "elder_oak".to_string(),
+                zone_id: me.zone_id,
+                home_x: me.tile_x + 1,
+                home_y: me.tile_y,
+                wander_radius: 0,
+                dialogue_tree_id: "elder_oak_talk".to_string(),
+                interaction: game_core::NpcInteraction::Dialogue,
+            });
+        w.character.seed(&Character {
+            zone_id: me.zone_id,
+            tile_x: me.tile_x + 1,
+            tile_y: me.tile_y,
+            ..character_row(EO1_ELDER)
+        });
+        assert_eq!(
+            as_conn(&fx, d, None, T0 + 2, |ctx| crate::npc::talk(ctx, EO1_ELDER)),
+            Ok(()),
+            "talk"
+        );
+
+        let flags: Vec<String> = eo1_dialogue(&w, d)
+            .into_iter()
+            .flat_map(|(flags, _)| flags)
+            .collect();
+        assert!(
+            flags.iter().any(|f| f == "met_elder_oak"),
+            "fixture: the greeting set its flag: {flags:?}"
+        );
+        assert_eq!(wr_kept(&w, d), vec!["sys:name:Drew"]);
+
+        wr_leave(&fx, &w, d, T0 + 3);
+        assert_eq!(wr_join(&fx, d, "", T0 + 4), Ok(()));
+        assert_eq!(wr_names(&w, d), vec!["Drew"]);
+    }
+
     // --- guest claim ----------------------------------------------------------
 
     /// Seed a LIVE claim for `guest` (as `start_guest_claim` would write it at
