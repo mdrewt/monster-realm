@@ -1071,12 +1071,12 @@ describe('the password step: attempt', () => {
         });
       });
     const { verify, calls } = counting(later);
-    const failures = createRateLimiter({ limit: 2, windowSeconds: 600, now });
+    const failures = createRateLimiter({ limit: 1, windowSeconds: 600, now });
     const step = devPasswordStep(store.adapter, { failures, verifyPassword: verify });
     const outcomes = await Promise.all(
       Array.from({ length: 20 }, () => step.attempt('player@example.com', 'guess', ADDRESS)),
     );
-    expect(calls.length).toBeLessThanOrEqual(2);
+    expect(calls.length).toBeLessThanOrEqual(1);
     expect(outcomes.filter((o) => o.kind === 'refused')).toHaveLength(calls.length);
     expect(outcomes.some((o) => o.kind === 'locked')).toBe(true);
   });
