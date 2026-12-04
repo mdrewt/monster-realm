@@ -1,50 +1,74 @@
-# Send-pipeline depth: one step in flight, or two?
+# Send-pipeline depth: one step in flight, and a second on a slow link
 
-**No-go.** A held key keeps sending one `Step` at a time, on both continuation emitters.
+**What ships.** A held key keeps one `Step` in flight. On a link whose round trip is within
+50 ms of the step interval, or longer, the frame loop sends the next `Step` while one input is
+still unanswered, timed to reach the server just after the tick that drains the input before
+it. The divergence emitter sends only with nothing unanswered, on every link.
 
-- Against a local server a second step in flight gives a watcher nothing. A step already
-  lands on every server tick at either depth: the median interval between a walker's position
-  changes is 200 ms, none is late, and the watcher draws no stand-still interval.
-- Allowed on both emitters, it teleports the own avatar in 7.8 % of presses from rest at 60 Hz
-  and 27.1 % at 30 Hz, against 0.0 % and 1.3 % with one step.
-- Allowed on the frame loop alone, it keeps today's teleport share, but the server then refuses
-  a turn pressed during a walk (30 of 30 presses), a committed hold travels a tile further,
-  and every walk starts faster than walking speed.
-- What one step in flight costs is paid on a slow link. From about 92 ms each way at 60 Hz
-  steps start to miss a tick, and from about 100 ms every step does and the walk halves in
-  speed; a second step removes that. No change measured here keeps that gain without the
-  costs above ("What a later change must hold").
+- On a local link one step in flight already lands a step on every server tick, and no run of
+  the build as it ships sent a second step there: a hold travels what one step gives it.
+- With one step in flight alone, steps start to miss a tick from about 92 ms each way at 60 Hz,
+  and from about 100 ms every step does: the walk halves in speed and the own avatar stops on
+  every tile. With the slow link's second step the walk moves 5.00 tiles a second at 75, 85, 92,
+  100 and 150 ms each way, at 60 Hz and at 30 Hz, with no stand-still of 100 ms or more once it
+  is under way.
+- The own avatar teleported in 0 of 400 presses at 100 and 150 ms each way. On a local link it
+  teleported in 0 of 450 presses at 60 Hz and 3 of 450 at 30 Hz, and so did one step in flight
+  with the same seeds: no second step was sent in any of them. A turn pressed mid-walk was
+  accepted in 30 of 30 presses at every delay.
+- Plain depth 2 is a no-go. `<= 1` on both emitters teleports the own avatar in 7.8 % of presses
+  from rest at 60 Hz and 27.1 % at 30 Hz, against 0.0 % and 1.3 % with one step. `<= 1` on the
+  frame loop alone keeps depth 1's teleport share, but the server then refuses a turn pressed
+  during a walk (30 of 30 presses), a committed hold travels a tile further, and every walk
+  starts faster than walking speed.
+- What the second step leaves is under "What the second step leaves": a pause between a walk's
+  first tiles at 150 ms each way, a press refused in a short window at a walk's start, a tile
+  taken back when a wild battle starts under it, and an uneven link improved but not mended.
 
-Measured on commit `c9674f5b`, with the continued-walk render for remote players and the
-turn-first press in place, against SpacetimeDB 2.11.0 on the same machine, in headless Chromium
-under Playwright 1.61.1, on the vite dev client. `STEP_MS` is 200 ms, `MOVE_QUEUE_CAP` is 2 and
-`HOLD_COMMIT_MS` is 150 ms. The depth changes were made in a scratch worktree; none is in the
-repository.
+Two sets of measurements, both in headless Chromium under Playwright 1.61.1, on the vite dev
+client, with the server on the same machine. `STEP_MS` is 200 ms, `MOVE_QUEUE_CAP` is 2 and
+`HOLD_COMMIT_MS` is 150 ms in both.
+
+- **The depth study** ("Results", "Why", "Alternatives scored"): commit `c9674f5b`, with the
+  continued-walk render for remote players and the turn-first press in place, against
+  SpacetimeDB 2.11.0. The depth changes were made in a scratch worktree; none is in the
+  repository.
+- **The slow link's second step**: SpacetimeDB 2.16.1. The comparison with one step in flight
+  ran in a scratch worktree of commit `371fa265` that carried the rule behind a switch; the
+  rule's own numbers were then taken again from `client/src/shell/movement.ts` as it ships, with
+  send counters added, and the local-link teleport sample from that file at `371fa265` with the
+  same counters and seeds.
 
 ## The question
 
 A held direction key walks a character by sending one `Step` at a time. Both continuation
-emitters in `client/src/main.ts` (the frame loop, and the divergence branch of
-`reconcileFromStore`) send only when `predictor.outstandingSteps === 0` and `owed.count === 0`:
-nothing sent is still unanswered, and the queue the server last published is empty. The server
-drains one input per character per tick, and its queue holds two.
+emitters are in `client/src/shell/movement.ts`: the frame loop (`stepWorldFrame`) and the
+divergence branch of `reconcileFromStore`. With one step in flight both send only when
+`predictor.outstandingSteps === 0` and `owed.count === 0`: nothing sent is still unanswered, and
+the queue the server last published is empty. The server drains one input per character per
+tick, and its queue holds two.
 
 Would letting one more step be in flight (`<= 1` in place of `=== 0`, on both counts) give
 every player who watches a walker a steadier stream of position changes? The hard constraint
 is the press-phase teleport: the share of presses from rest in which the own avatar jumps
 instead of sliding.
 
+Where one step in flight costs the walker, on a slow link, the second question is what restores
+walking speed without the costs of a second step: "The slow link's second step".
+
 ## Variants
 
 | Name in this file | Frame-loop emitter | Divergence emitter |
 |---|---|---|
-| Depth 1 | `=== 0` (what ships) | `=== 0` (what ships) |
+| Depth 1 | `=== 0` | `=== 0` |
 | Depth 2 | `<= 1` | `<= 1` |
 | Depth 2, frame loop only | `<= 1` | `=== 0` |
+| Depth 1, with the slow link's second step (what ships) | `=== 0`, or `<= 1` on a slow link once the step would land after the next tick (`frameLoopMaySend`) | `=== 0` |
 
 Each cell is the condition on both counts: `<= 1` stands for
 `predictor.outstandingSteps <= 1 && owed.count <= 1`. "`<= 1`" names no emitter, so the third
-variant is measured beside the literal one.
+variant is measured beside the literal one. The depth study measures the first three; the
+fourth has its own section.
 
 ## The rule the verdict follows
 
@@ -60,8 +84,8 @@ Written before the press runs finished. A variant gets a go only if all three ho
    one input.
 
 A variant that fails 2 is a no-go whatever else it gains. A variant that passes 2 and 3 but
-gains a watcher nothing at the delays the game is played at today is a no-go for now, and what
-it would buy on a slower link is recorded for whoever reopens the question.
+gains a watcher nothing on a local link is a no-go under this rule, and what it would buy on a
+slower link is recorded beside it.
 
 ## Results
 
@@ -189,8 +213,8 @@ at depth 2. The pipeline is one step deeper, the first continuation step leaves 
 threshold without waiting for the row that answers the press, and whatever is in the pipeline
 when the key comes up is still walked. A 650 ms hold travels 4.23 tiles on average at depth 1
 and 5.22 with a second step on the frame loop (runs A and B, 60 Hz). Prediction then runs two
-tiles ahead of the authoritative tile where it runs one today, and after the key comes up the
-server moves the character two more tiles where it moves one.
+tiles ahead of the authoritative tile where it runs one at depth 1, and after the key comes up
+the server moves the character two more tiles where it moves one.
 
 **Every walk starts fast.** The avatar slides toward the predicted tile, and at depth 2 the
 second and third tiles are predicted within a frame or two of each other. The largest distance
@@ -267,11 +291,223 @@ gate. The scores are advisory: the verdict follows the rule alone.
 A 5 for the watcher's gain is parity: no alternative changes the stream at local delay. The
 last row scores on what it is expected to do; none of what it adds was run.
 
-The strongest case against keeping one step is the slow link. A private server hosted for
+The strongest case against one step alone is the slow link. A private server hosted for
 friends, or the official one, can sit 100 ms or more away from a player, and that player then
-walks at half speed. How much that weighs today is not something these measurements settle.
-They do settle that the two changes measured are not the remedy: one teleports, and the other
+walks at half speed. The two plain changes are not the remedy: one teleports, and the other
 gives up the press rules for every player to help the distant one.
+
+The slow link's second step is the last row without the queue change: only on a slow link, only
+from the frame loop, and timed to land after the tick, so that a queue of 2 is enough. It was
+not scored in that review; its measurements are in the next section.
+
+## The slow link's second step
+
+### The rule
+
+`frameLoopMaySend` in `client/src/shell/movement.ts` decides, on every frame, whether the frame
+loop may send the held direction's next `Step`. The commit threshold, `movementGate()` and
+`reissueDir` apply as they do with one step in flight.
+
+1. With nothing unanswered (`predictor.outstandingSteps === 0` and `owed.count === 0`) it may.
+   That is one step in flight.
+2. With one input unanswered it may when all three hold:
+   - **The link is slow.** The smaller of the last two answered `enqueueMove` round trips is
+     `STEP_MS` less 50 ms (150 ms) or more. A call's promise settles on the server's reply, so a
+     sample is the link there and back. Until two calls have been answered, the rule is one step
+     in flight.
+   - **The step would land after the next tick.** `now - ownRowAt + roundTrip >= STEP_MS + 15`,
+     where `ownRowAt` is when the last own character row reached the client. That row left the
+     server at its tick and took the link down, and the step takes the link up, so the sum is how
+     long after that tick the step arrives, however the delay splits between the two directions.
+   - **The character is not predicted on a warp tile.**
+3. With two inputs unanswered it may not.
+
+The divergence emitter in `reconcileFromStore` keeps `=== 0` on both counts.
+
+### Why each part
+
+**Only the frame loop.** By the code the divergence emitter makes every teleport ("Why"): the
+frame loop sends after the frame's drain and adds one predicted tile per frame at most, and a
+reconcile runs between frames. A reconcile that replays a step the frame loop has just sent
+reports a divergence. An emitter that answered it with another step would put two tiles between
+two drawn frames. With the second step that order of events is ordinary between 75 and about
+100 ms each way: a walk's first acknowledgement can land in the one frame between the second
+step leaving and its prediction.
+
+**Only on a slow link.** One step in flight starts to miss ticks once the round trip plus the
+wait for a frame passes `STEP_MS`; 50 ms is a 30 Hz frame's wait with room to spare. Under the
+threshold the rule is one step in flight, so a local link sends what one step sends. The smaller
+of two samples keeps one late reply on a fast link from opening the second step.
+
+**After the tick.** A second step that reaches the server before the tick leaves it holding two
+inputs of the walk until that tick, and `enqueue_move` refuses a third: the press of a turn.
+Aimed after the tick, the step finds the input before it drained: the server's queue holds one
+input of the walk at a time and a press has room. With a round trip of `STEP_MS` + 15 ms or more
+there is no wait, and the step leaves on the first frame after the row. The 15 ms is for an
+estimate that is out of date: two samples taken while each direction ran 6 ms slower than it
+does when the step travels put the step 12 ms early. It stays under a 60 Hz frame because a
+walk's first early step waits that long after the row it needs while the avatar stands; at
+100 ms each way and 30 Hz a guard of 20 ms makes that stand 100 ms.
+
+**Not behind a step onto a warp.** The tick that drains a step onto a warp tile moves the
+character to another zone. A step behind it would be predicted a tile past the door.
+
+### Results
+
+A held 20-tile walk, six walks per cell, the walker's socket delayed (the probe of "How to
+repeat"). Speed is over the walk's third to seventeenth tile. A stand-still is counted from the
+frame that first draws the own avatar on its second tile to the key's release.
+
+| Added delay each way | Frame rate | One step: speed | One step: own stand-still 100 ms or more, per walk | With the second step: speed | With the second step: own stand-still 100 ms or more, per walk | With the second step: longest own stand-still |
+|---|---|---|---|---|---|---|
+| none | 60 Hz | 5.00 tiles/s | 0.00 | 5.00 tiles/s | 0.00 | none |
+| none | 30 Hz | 5.00 tiles/s | 0.00 | 5.00 tiles/s | 0.00 | none |
+| 75 ms | 60 Hz | 5.00 tiles/s | 1.00 | 5.00 tiles/s | 0.00 | 17 ms |
+| 75 ms | 30 Hz | 5.00 tiles/s | 0.00 | 5.00 tiles/s | 0.00 | 33 ms |
+| 85 ms | 60 Hz | 5.00 tiles/s | 1.67 | 5.00 tiles/s | 0.00 | 17 ms |
+| 85 ms | 30 Hz | 4.94 tiles/s | 4.83 | 5.00 tiles/s | 0.00 | 33 ms |
+| 92 ms | 60 Hz | 2.59 tiles/s | 15.67 | 5.00 tiles/s | 0.00 | 17 ms |
+| 92 ms | 30 Hz | 2.50 tiles/s | 18.00 | 5.00 tiles/s | 0.00 | 33 ms |
+| 100 ms | 60 Hz | 2.50 tiles/s | 18.00 | 5.00 tiles/s | 0.00 | 17 ms |
+| 100 ms | 30 Hz | 2.50 tiles/s | 18.00 | 5.00 tiles/s | 0.00 | 33 ms |
+| 150 ms | 60 Hz | 2.50 tiles/s | 18.00 | 5.00 tiles/s | 0.00 | 17 ms |
+| 150 ms | 30 Hz | 2.50 tiles/s | 18.00 | 5.00 tiles/s | 0.00 | 33 ms |
+| 40 to 120 ms | 60 Hz | 3.87 tiles/s | 6.17 | 4.94 tiles/s | 3.00 | 217 ms |
+| 40 to 120 ms | 30 Hz | 3.53 tiles/s | 7.33 | 4.62 tiles/s | 3.17 | 233 ms |
+
+No input of any walk was refused. On the local link the frame loop sent no early step in any
+walk; at every steady delay from 75 ms each way up it sent 20 in each 20-tile walk, and on the
+uneven link 6 to 18. Between the own avatar's first movement and its second tile the longest
+stop on a steady delay was 67 ms or less, except in one walk at 92 ms and 30 Hz and one at
+150 ms and 60 Hz, where it was 100 ms; on the uneven link it reached 200 ms. The median round
+trip the client
+measured was 14 ms on the local link, 160 ms at 75 ms each way, 181 ms at 85 ms, 193 ms at
+92 ms, 213 ms at 100 ms and 313 ms at 150 ms.
+
+A press from rest, held 650 ms, 50 presses per cell, with the second step. "Stops" counts the
+presses in which the own avatar stood still for 100 ms or more between its first movement and
+the release.
+
+| Added delay each way | Frame rate | Start | Presses with a teleport | Tiles travelled | Stops | One step: tiles travelled | One step: stops |
+|---|---|---|---|---|---|---|---|
+| 100 ms | 60 Hz | facing | 0 of 50 | 4 in 45, 5 in 5 | 0 of 50 | 2 in 40, 3 in 10 | 50 of 50 |
+| 100 ms | 60 Hz | turn | 0 of 50 | 3 in 43, 4 in 7 | 0 of 50 | 1 in 43, 2 in 7 | 28 of 50 |
+| 100 ms | 30 Hz | facing | 0 of 50 | 4 in 43, 5 in 7 | 0 of 50 | 2 in 43, 3 in 7 | 50 of 50 |
+| 100 ms | 30 Hz | turn | 0 of 50 | 3 in 44, 4 in 6 | 0 of 50 | 1 in 47, 2 in 3 | 14 of 50 |
+| 150 ms | 60 Hz | facing | 0 of 50 | 3 in 17, 4 in 33 | 18 of 50 | 2 in 50 | 50 of 50 |
+| 150 ms | 60 Hz | turn | 0 of 50 | 2 in 20, 3 in 30 | 19 of 50 | 1 in 50 | 4 of 50 |
+| 150 ms | 30 Hz | facing | 0 of 50 | 3 in 18, 4 in 32 | 16 of 50 | 2 in 50 | 50 of 50 |
+| 150 ms | 30 Hz | turn | 0 of 50 | 2 in 17, 3 in 33 | 15 of 50 | 1 in 50 | 0 of 50 |
+
+At 100 ms each way a 650 ms hold travels what it travels on a local link (4 or 5 tiles from a
+`facing` start, 3 or 4 from a `turn` start) and the longest stop in the 200 presses was 67 ms.
+One step in flight teleported in none of its 400 presses at these delays either. In the
+comparison build one of 200 presses at 100 ms each way stopped once for 117 ms, in a cell with
+six presses that had a long frame.
+
+On a local link, with the second step in the build:
+
+| Run | Frame rate | Start | Presses with a teleport | Early steps sent |
+|---|---|---|---|---|
+| A | 60 Hz | facing | 0 of 200 | 0 |
+| A | 30 Hz | facing | 1 of 200 | 0 |
+| B | 60 Hz | facing | 0 of 150 | 0 |
+| B | 30 Hz | facing | 1 of 150 | 0 |
+| C | 60 Hz | turn | 0 of 100 | 0 |
+| C | 30 Hz | turn | 1 of 100 | 0 |
+
+That is 0 of 450 presses at 60 Hz and 3 of 450 at 30 Hz, with no early step in any of the 900.
+Each of the three is the one press of its run in which the divergence emitter sent a step, with
+nothing unanswered: the avatar is drawn two tiles on, 300 ms after the press, and then stands
+for 233 ms. That is one step in flight's own teleport ("Why"). The file at `371fa265`, with the
+same seeds on the same machine, gave the same counts the same way: 0 of 450 at 60 Hz, and at
+30 Hz one press in each run, on the divergence emitter's one send of that run. One step in
+flight in the comparison build teleported in 0 of 450 at both rates, and in 6 of 450 at 30 Hz
+in the depth study: at 30 Hz the count moves between samples, and the second step, which was
+not sent, does not move it.
+
+Tiles travelled by one press on a local link, 40 presses per cell at 60 Hz:
+
+| Hold | Start | One step | With the second step in the build |
+|---|---|---|---|
+| 120 ms | facing | 1 tile in 40 | 1 tile in 40 |
+| 180 ms | facing | 2 tiles in 32, 1 tile in 8 | 2 tiles in 33, 1 tile in 7 |
+| 250 ms | facing | 2 tiles in 31, 3 tiles in 9 | 2 tiles in 33, 3 tiles in 7 |
+| 120 ms | turn | 0 tiles in 40 | 0 tiles in 40 |
+| 180 ms | turn | 1 tile in 34, 0 tiles in 6 | 1 tile in 33, 0 tiles in 7 |
+| 250 ms | turn | 1 tile in 35, 2 tiles in 4, 0 tiles in 1 | 1 tile in 34, 2 tiles in 6 |
+
+No early step was sent in any of the 240 presses.
+
+East is held and north goes down as well, mid-walk, 30 presses per cell:
+
+| Added delay each way | One step: presses refused | One step: tiles east after the press | With the second step: presses refused | With the second step: tiles east after the press |
+|---|---|---|---|---|
+| none | 0 of 30 | 1 in 29, 0 in 1 | 0 of 30 | 1 in 29, 2 in 1 |
+| 85 ms | 0 of 30 | 1 in 30 | 0 of 30 | 2 in 27, 1 in 3 |
+| 100 ms | 0 of 30 | 1 in 30 | 0 of 30 | 2 in 28, 1 in 2 |
+| 150 ms | 0 of 30 | 1 in 28, 2 in 2 | 0 of 30 | 2 in 30 |
+
+On a slow link the walk turns one tile later than with one step in flight: the step in flight
+behind the press is walked first. With one step at 150 ms each way 16 of the 30 walks had not
+taken a step north when both keys came up, 500 ms after the press; with the second step all
+30 had.
+
+### What the second step leaves
+
+- **A pause at a walk's start, at 150 ms each way.** At a walk's start the press's own input and
+  the first early step are the two inputs in flight, and the third has to wait for the first
+  row, which is 300 to 500 ms after the press. In about one start in three the own avatar stops
+  once, for 100 to 170 ms, between its first tiles (68 of the 200 presses above). At 100 ms each
+  way the simulation tests hold that stop under 100 ms, and it was 67 ms at most in the 200
+  presses above. Removing it takes a third input in flight, and the predictor's bound on
+  unanswered inputs is the server's queue cap, 2.
+- **A press refused in a short window at a walk's start, on any slow link.** The first early
+  step leaves at the commit threshold with no row to time it by. When the next tick falls after
+  both it and the press's input have arrived, the server holds two inputs of the walk until
+  that tick: under 50 ms, in up to one start in four. A second direction pressed in that window
+  is refused by `enqueue_move`. The refusal draws nothing, and the held key walks the new
+  direction from its commit threshold. Once a row has acknowledged the walk's first step, a
+  press is accepted.
+- **A wild battle that starts under the second step.** The server refuses that step ("cannot
+  move during an ongoing battle"), the predictor drops it, and the own avatar slides back one
+  tile as the battle opens. It does not snap. Sending the second step through grass is the
+  default: holding it back there would give up the walking speed on grass to keep that tile.
+- **An uneven link is improved, not mended.** At 40 to 120 ms each way, drawn per message, the
+  walk is faster and stops about half as often (table above), and still stops three times in 20
+  tiles: one estimate cannot time a step on a link whose delay changes by 80 ms between
+  messages.
+- **A sample is not only the link.** A reply held up by the server, or by this page's main
+  thread, reads as a slow link. Two such samples in a row open the second step on a fast link
+  until one fast reply closes it: at most one extra step in flight. That step reaches the server
+  before the tick, so the walk goes one tile further on release, and a press that arrives while
+  the server holds both is refused. A comparison build with a guard of 8 ms sent three early
+  steps in the 200 presses of one local cell, with other copies of the probe on the machine, and
+  none in any other local cell.
+- **The estimate outlives what it measured.** A page's first walk runs one step in flight until
+  two replies have arrived. After a reconnect the samples of the connection before stay until
+  two replies replace them. The first early step after a zone crossing is timed by the row of
+  the zone left.
+- **A hold on a slow link travels further than one step in flight takes it there**, and no
+  further than a hold on a local link.
+- **The warp check reads the predicted tile.** A step the frame loop sent on the frame before
+  can still be queued in the predictor, not yet predicted. With two keys held, a step in the
+  other direction can then leave behind a step onto a warp tile. The server applies it in the
+  zone entered, in the direction the player holds.
+
+Not measured: what a watcher draws of a walker on a slow link with the second step; a jump
+pressed mid-walk; a link that loses or reorders messages; the battle refusal and a link slower
+in one direction against a real server (both are held by the simulation tests only).
+
+### What holds it
+
+`client/src/shell/movement.slowLink.test.ts` drives the real module against a modelled server
+and link on a stubbed clock: a tile on every tick and no stop at 100 and 150 ms each way; no
+teleport at 75, 85, 100 and 150 ms and on a local link; a turn pressed mid-walk accepted, with
+one walk input on the server at a time, also when the estimate is 12 ms out of date; one step
+in flight on a local link and at 60 ms each way; the warp and the battle. One Playwright spec,
+`client/e2e/slow-link-walk.spec.ts`, walks the real client, SDK and server over a socket that
+adds 150 ms each way.
 
 ## How to repeat
 
@@ -298,6 +534,21 @@ times its nominal period turned up in 47 of run A's 1200 presses, 4 of run C's 6
 run D's 300, and in none of run B's 900. One press of run A had a frame of 100 ms, too long to
 judge for a jump; it showed none.
 
+The runs of "The slow link's second step" use the same probe with the walker alone (no second
+browser watches), each for one step in flight and for the second step:
+
+| Run | What | Cells | Per cell |
+|---|---|---|---|
+| Walk | held 20-tile walk, the walker's socket delayed | no delay, 75, 85, 92, 100, 150 and 40 to 120 ms × 60 and 30 Hz | 6 walks |
+| Press, slow link | press from rest, 650 ms | 100 and 150 ms × 60 and 30 Hz × `facing` and `turn` | 50 presses |
+| A, B, C | as above, on a direct socket | 60 and 30 Hz | 200, 150 and 100 presses |
+| Hold | presses of 120, 180 and 250 ms, direct socket | 3 holds × 2 starts at 60 Hz | 40 presses |
+| Second direction | north pressed during a held walk east | no delay, 85, 100 and 150 ms | 30 presses |
+
+No walk or press failed or was left out. Up to six copies of the probe shared the machine
+(three for runs A to C of the build as it ships). The frame loop's early sends were counted in
+the page, and the client's own round-trip samples were read with them.
+
 ### Server and database
 
 ```sh
@@ -314,20 +565,20 @@ timing.
 
 ### The gate change
 
-Both emitters read their slack from a global the probe sets, so one page serves every variant
-and a variant is switched between two presses. Slack 0 is the shipped gate: both counts are
-non-negative integers.
+For the depth study both emitters read their slack from a global the probe sets, so one page
+serves every variant and a variant is switched between two presses. Slack 0 is one step in
+flight: both counts are non-negative integers.
 
 ```ts
-// beside `const owed = new OwedInputs();`
+// beside `export const owed = new OwedInputs();`
 const sendSlack = (which: 'frame' | 'div'): number =>
   (globalThis as { __sendSlack?: { frame: number; div: number } }).__sendSlack?.[which] ?? 0;
 
 // reconcileFromStore, the divergence emitter
 if (diverged && predictor.outstandingSteps <= sendSlack('div') && owed.count <= sendSlack('div') && movementGate()) {
 
-// the frame loop, below predictor.drain(now)
-if (predictor.outstandingSteps <= sendSlack('frame') && owed.count <= sendSlack('frame') && movementGate()) {
+// frameLoopMaySend, in place of its body
+return predictor.outstandingSteps <= sendSlack('frame') && owed.count <= sendSlack('frame');
 ```
 
 Depth 1 is `{ frame: 0, div: 0 }`, depth 2 is `{ frame: 1, div: 1 }`, and depth 2 on the frame
@@ -340,6 +591,12 @@ await page.evaluate(() => {
   window.__halfRate = true; // 30 Hz, see below
 });
 ```
+
+For the slow link's second step the comparison needs one switch: with it off,
+`frameLoopMaySend` returns `false` after its first line, which is one step in flight. The build
+as it ships needs no change to be measured; a counter beside each emitter's `sendIntent` call
+and a copy of each round-trip sample, both on a global the probe reads, are what the early-send
+and round-trip columns come from.
 
 ### The probe
 
@@ -472,35 +729,45 @@ wait 250 ms after the release before they test for rest.
 **A second direction mid-walk.** From (12, 7), east goes down; 700 ms plus the swept offset
 later north goes down as well; 500 ms later both come up.
 
-## What a later change must hold
+## What a change to the send gate must hold
 
-A change that puts a second step in flight to keep walking speed on a slow link has to show,
-with the probe above, on a direct socket and at 100 ms, 150 ms and 40 to 120 ms each way:
+A change to either emitter's condition, to the two constants or to the timing of the second
+step has to keep, with the probe above, on a direct socket and at 100 ms, 150 ms and 40 to
+120 ms each way:
 
-- **The teleport bound.** No more presses with a teleport than depth 1, from `facing` and `turn`
-  starts: 0 of 450 at 60 Hz and 6 of 450 at 30 Hz here. The divergence emitter keeps `=== 0`.
-- **A press during a held walk is accepted** (0 of 30 refused here), for which a second
-  continuation step and `MOVE_QUEUE_CAP` 2 leave no room.
-- **At local delay a hold travels what it does today** (the depth 1 column of the hold table),
-  so the second step is in flight only while the round trip needs it.
+- **The teleport bound.** No more presses with a teleport than one step in flight, from `facing`
+  and `turn` starts: 0 of 450 at 60 Hz and 6 of 450 at 30 Hz in the depth study; 0 of 450 and
+  3 of 450 with the second step in the file, and the same two counts from the file without it
+  on the same seeds. The divergence emitter keeps `=== 0`.
+- **A press during a held walk is accepted** (0 of 30 refused at every delay): the second step
+  reaches the server after the tick, so `MOVE_QUEUE_CAP` 2 has room for the press.
+- **At local delay a hold travels what one step in flight gives it** (the hold table of "The
+  slow link's second step"), so the second step is in flight only while the round trip needs it.
+- **Five tiles a second at 100 and 150 ms each way**, with no stand-still of the own avatar of
+  100 ms or more once the walk's first acknowledgement has arrived.
 
-Two more findings are left for later work. Depth 1 itself teleports in 6 of 450 presses at
-30 Hz, through the divergence emitter firing on a reconcile that moved prediction forward; the
-comment on the drain order in the frame loop says that order takes the share to zero, and at
-30 Hz it does not. And the half-speed walk on a slow link stands until a change meets the three
-conditions above.
+The simulation tests hold the same four on a modelled link ("What holds it").
+
+Open: the pause between a walk's first tiles at 150 ms each way and the press refused at a
+walk's start ("What the second step leaves") both need a third input in flight. In the depth
+study depth 1 itself teleported in 6 of 450 presses at 30 Hz, through the divergence emitter
+firing on a reconcile that moved prediction forward.
 
 ## Verdict
 
-**No-go.** One step in flight stays on both emitters, and `docs/DECISIONS.md` ("Held keys")
-records why.
+**One step in flight, and a second from the frame loop on a slow link.** `docs/DECISIONS.md`
+("Held keys") records it.
 
-- No watcher gains at the delay the game is played at today, a local server: no late step and
-  no stand-still interval in the 10 walks at each depth.
+- Plain depth 2 is a no-go. No watcher gains on a local server: no late step and no stand-still
+  interval in the 10 walks at each depth.
 - `<= 1` on both emitters fails the teleport constraint: 35 of 450 presses at 60 Hz and
   122 of 450 at 30 Hz, against 0 of 450 and 6 of 450.
 - `<= 1` on the frame loop only holds the teleport constraint and fails the press rules (30 of
   30 turns pressed mid-walk refused); it also adds a tile to every committed hold.
+- The slow link's second step holds the teleport constraint and the press rules where it was
+  measured, and restores five tiles a second to the walker from 75 to 150 ms each way. On an
+  uneven link it helps and does not mend. What a watcher draws of it was not measured.
 
-How much the slow link should weigh is a question for the game's owner and is put to them with
-this record. The no-go does not wait on the answer: neither change measured here is the remedy.
+Two choices in it are defaults the game's owner may overrule: the second step is sent through
+grass, at the cost of one tile taken back when a wild battle starts under it; and a walk's start
+at 150 ms each way keeps its pause, since removing it means a third input in flight.
