@@ -62,13 +62,13 @@ There is no per-transaction callback in the SDK, only per-row `onInsert`,
 once. Views declare no primary key, so the SDK delivers view changes as insert/delete
 pairs; the owner views are therefore rebuilt whole from the SDK cache, never row by row.
 `net/viewReconcile.ts` owns that rebuild, and it is dirty-only: a view's `onInsert` and
-`onDelete` handlers only `markDirty` it, and before each flush `reconcileOwnerViews`
+`onDelete` handlers only `markDirty` it, and before a flush `reconcileOwnerViews`
 rebuilds the dirty views and no others, so a batch of `character` or `player` rows
 rebuilds none. Every view is marked when a snapshot applies, a connection is built, the
 store is reset on a drop, or another table's row handler throws. The batcher in
-`connection.ts` runs the rebuild only while a build is live (its snapshot applied and the
-link not dropped since): after a drop the views stay empty and dirty until the next
-build's snapshot applies, and never refill from the dead connection's cache. Keep that
+`connection.ts` runs the rebuild, from the current connection's cache, only while the
+link is connected (`!linkFrozen`): after a drop the views stay empty and dirty until the
+next build's snapshot applies, and never refill from the dead connection's cache. Keep that
 logic out of the store; the store, `flushBatch` and the reconciler are unit-tested.
 
 ## The convert / serde boundary (`convert/convert.ts`, `net/rowConvert.ts`)

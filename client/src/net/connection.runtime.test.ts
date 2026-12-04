@@ -17,6 +17,7 @@ import {
   type MockInstance,
   vi,
 } from 'vitest';
+import { RECONNECT_BASE_DELAY_MS } from '../prediction/reconnectPolicy';
 import { createAuthTokenGate, wasEverAuthenticated, writeAuthKind } from './authToken';
 import { claimCode } from './claimCode';
 import { type ConnectionOptions, connect } from './connection';
@@ -660,6 +661,8 @@ describe('connect() credential wiring (runtime)', { sequential: true }, () => {
     connect(opts);
     await settle();
     H.builds[0].onConnect?.(conn0(H.builds[0]), ID, 'anon-tok');
+    // The base snapshot applies before any view row: a view rebuilds only on a live link.
+    H.builds[0].onApplied?.();
     const queries = H.builds[0].queries ?? [];
     expect(queries).toContain('SELECT * FROM my_inventory');
     expect(queries).not.toContain('SELECT * FROM inventory');
@@ -975,12 +978,18 @@ function bt12Fire(event: 'insert' | 'delete', handles: readonly string[]): void 
   }
 }
 
-/** Connect, build and land the onConnect (the subscription call) of the first build. */
+/**
+ * Connect, build, land the onConnect (the subscription call) of the first build and apply its
+ * base snapshot, as the SDK does before any view row: a view rebuilds only on a live link. The
+ * apply schedules no batch, so every view stays marked and the test's first batch rebuilds them
+ * all; the scope timer it starts is cleared by the describe's `pagehide`.
+ */
 async function bt12Connect(): Promise<ReturnType<typeof makeOpts>> {
   const opts = makeOpts();
   connect(opts);
   await settle();
   H.builds[0].onConnect?.(conn0(H.builds[0]), ID, 'anon-tok');
+  H.builds[0].onApplied?.();
   await settle();
   return opts;
 }
@@ -2598,6 +2607,133 @@ async function sr6bConnected(opts: ConnectionOptions = makeOpts(), applied = tru
   return { handle, b0, spies: sr6bSpy(opts.store) };
 }
 
+/** Rebuild a connected link with reconnectNow() (the link stays connected), open build 1 over its
+ *  own cache (one inventory row) without applying its snapshot, land the burst that rebuilds every
+ *  view from it, and drain: build()'s mark is spent, so only a later mark rebuilds a view. */
+async function sr6bRebuiltAndDrained(
+  handle: ReturnType<typeof connect>,
+  spies: Sr6bSpies,
+): Promise<BuildRec> {
+  handle.reconnectNow();
+  await settle();
+  expect(H.builds, 'the rebuild built a second connection').toHaveLength(2);
+  const b1 = npBuild(1);
+  b1.viewRows = { my_inventory: [sr6bInventory(1n, 3)] };
+  b1.onConnect?.(conn0(b1), ID, 'anon-tok');
+  sr6bClear(spies);
+  await sr6bCharacterBurst(1);
+  sr6bExpect(spies, OWNER_VIEWS, 'build 1`s first batch, before its snapshot');
+  await sr6bExpectDrained(spies, 1);
+  return b1;
+}
+
+// rb-143 (C2.1): after a drop, no batch rebuilds an owner view until a build is live again (its
+// base snapshot applied, its link not dropped since). Build 0's cache and build 1's hold different
+// rows for the three views read here, and `H.viewRows` holds none, so a read of the dropped
+// connection's cache shows in the store.
+
+/** The three owner views the rb-143 tests read, as the store shows them. */
+function rb143Views(store: AuthoritativeStore) {
+  return {
+    inventory: store.ownInventory(BT12_ME),
+    formation: store.ownFormation(BT12_ME)?.monsterIds ?? null,
+    sessions: store.allTradeSessions().map((s) => s.sessionId),
+  };
+}
+const RB143_EMPTY = { inventory: [], formation: null, sessions: [] };
+/** Build 0's cache: the connection that drops. */
+const rb143DeadRows = (): Record<string, unknown[]> => ({
+  my_inventory: [sr6bInventory(1n, 3)],
+  myFormation: [bt12Formation([37n])],
+  myTradeSession: [ts3Row(9n)],
+});
+const RB143_DEAD_SEEN = {
+  inventory: [sr6bStoredInventory(1n, 3)],
+  formation: [37n],
+  sessions: [9n],
+};
+/** Build 1's cache: the rebuilt connection. */
+const rb143LiveRows = (): Record<string, unknown[]> => ({
+  my_inventory: [sr6bInventory(2n, 5)],
+  myFormation: [bt12Formation([41n])],
+  myTradeSession: [ts3Row(4n)],
+});
+const RB143_LIVE_SEEN = {
+  inventory: [sr6bStoredInventory(2n, 5)],
+  formation: [41n],
+  sessions: [4n],
+};
+
+/** Connect, open build 0 over its own cache, apply its snapshot and land its first batch; then
+ *  spy on the store's reconciles and drain every view. */
+async function rb143Connected(opts: ReturnType<typeof makeOpts>) {
+  const handle = connect(opts);
+  await settle();
+  const b0 = npBuild(0);
+  b0.viewRows = rb143DeadRows();
+  b0.onConnect?.(conn0(b0), ID, 'anon-tok');
+  b0.onApplied?.();
+  await sr6bCharacterBurst();
+  expect(rb143Views(opts.store), 'precondition: build 0`s rows are in the store').toEqual(
+    RB143_DEAD_SEEN,
+  );
+  const spies = sr6bSpy(opts.store);
+  await sr6bExpectDrained(spies);
+  return { handle, b0, spies };
+}
+
+/** One burst of a single character row (`entityId`) on build `buildIdx` while no build is live:
+ *  the batch flushes once and carries the row, rebuilds no view, reads no view cache, and every
+ *  view stays empty. */
+async function rb143FrozenBurst(
+  opts: ReturnType<typeof makeOpts>,
+  spies: Sr6bSpies,
+  flushed: Mock,
+  entityId: bigint,
+  buildIdx: number,
+  when: string,
+): Promise<void> {
+  const before = flushed.mock.calls.length;
+  sr6bClear(spies);
+  wsFire('character', 'insert', [wsChar(entityId, 0)], buildIdx);
+  await settle();
+  expect(flushed, `${when}: the batch still flushes, once`).toHaveBeenCalledTimes(before + 1);
+  expect(opts.store.character(entityId)?.row.entityId, `${when}: its row is in the store`).toBe(
+    entityId,
+  );
+  sr6bExpect(spies, [], `${when}: no view is rebuilt`);
+  expect(rb143Views(opts.store), `${when}: every view stays empty`).toEqual(RB143_EMPTY);
+  sr6bClear(spies);
+}
+
+/** Run the rebuild timer a connected drop scheduled (the backoff's first rung) and give the build
+ *  it makes its own cache. */
+async function rb143Rebuild(): Promise<BuildRec> {
+  expect(H.builds, 'no rebuild yet: its timer has not run').toHaveLength(1);
+  await vi.advanceTimersByTimeAsync(RECONNECT_BASE_DELAY_MS);
+  await settle();
+  expect(H.builds, 'the rebuild timer built a second connection').toHaveLength(2);
+  const b1 = npBuild(1);
+  b1.viewRows = rb143LiveRows();
+  return b1;
+}
+
+/** The first batch on build 1 after its snapshot: every view rebuilt in order from build 1's
+ *  cache, each read once, and then every view is clean. */
+async function rb143ExpectLiveBatch(
+  opts: ReturnType<typeof makeOpts>,
+  spies: Sr6bSpies,
+  when: string,
+): Promise<void> {
+  sr6bClear(spies);
+  await sr6bCharacterBurst(1);
+  sr6bExpect(spies, OWNER_VIEWS, when);
+  expect(rb143Views(opts.store), `${when}: build 1's rows, never build 0's`).toEqual(
+    RB143_LIVE_SEEN,
+  );
+  await sr6bExpectDrained(spies, 1);
+}
+
 describe('connect(): owner views reconcile only when dirty (sr-6b)', { sequential: true }, () => {
   beforeEach(() => {
     // The world scope's tick is a setInterval and its apply timeout is measured on
@@ -2734,22 +2870,25 @@ describe('connect(): owner views reconcile only when dirty (sr-6b)', { sequentia
     expect(hydratedAt, 'the hydration edge fires before the listener').toBeLessThan(listenedAt);
   });
 
-  it('an applied snapshot marks every view: the next batch, of character rows only, reconciles each one, and the store takes the rows the snapshot left in the cache [SR6B.3]', async () => {
-    // WRONG IMPL KILLED: no mark in the base subscription's onApplied (a view the snapshot changed
-    // with no row callback for it keeps its old rows until it next changes).
+  it('an applied snapshot marks every view: on a connection whose batches already rebuilt every view, the next batch after its snapshot, of character rows only, reconciles each one, and the store takes the rows the snapshot left in the cache [SR6B.3]', async () => {
+    // WRONG IMPL KILLED: onApplied's markAllDirty() deleted (build 1's views are clean when its
+    // snapshot lands, so a view the snapshot changed with no row callback keeps its old rows until
+    // it next changes).
     const opts = makeOpts();
-    H.viewRows.my_inventory = [sr6bInventory(1n, 3)];
-    const { b0, spies } = await sr6bConnected(opts, false);
-    await sr6bExpectDrained(spies);
-    H.viewRows.my_inventory = [sr6bInventory(1n, 2), sr6bInventory(2n, 1)];
-    b0.onApplied?.();
-    await sr6bCharacterBurst();
+    const { handle, spies } = await sr6bConnected(opts);
+    const b1 = await sr6bRebuiltAndDrained(handle, spies);
+    expect(opts.store.ownInventory(BT12_ME), 'precondition: build 1`s first rows').toEqual([
+      sr6bStoredInventory(1n, 3),
+    ]);
+    b1.viewRows = { my_inventory: [sr6bInventory(1n, 2), sr6bInventory(2n, 1)] };
+    b1.onApplied?.();
+    await sr6bCharacterBurst(1);
     sr6bExpect(spies, OWNER_VIEWS, 'the first batch after the snapshot');
     expect(opts.store.ownInventory(BT12_ME)).toEqual([
       sr6bStoredInventory(1n, 2),
       sr6bStoredInventory(2n, 1),
     ]);
-    await sr6bExpectDrained(spies);
+    await sr6bExpectDrained(spies, 1);
   });
 
   it.each(
@@ -2792,25 +2931,67 @@ describe('connect(): owner views reconcile only when dirty (sr-6b)', { sequentia
     await sr6bExpectDrained(spies, 1);
   });
 
-  it('a dropped connection resets the store and marks every view: the next batch, of character rows only, reconciles each one [SR6B.3]', async () => {
-    // WRONG IMPL KILLED: no mark beside store.reset() on the drop path (the reset store holds no
-    // owner-view rows, and nothing rebuilds them until each view next changes). The rows that
-    // batch reads are not asserted: before the rebuild it reads the dropped connection's cache, a
-    // known residual and not behaviour to pin.
-    const { b0, spies } = await sr6bConnected();
-    await sr6bExpectDrained(spies);
+  it('a dropped connection resets the store, and no batch before the next build is live rebuilds a view from the dropped cache: each view stays empty until the rebuilt connection`s first batch after its snapshot reconciles every view from its own cache [RB143.1] [SR6B.3]', async () => {
+    // WRONG IMPL KILLED: the batcher reconciling from `current.db` while the link is down (the
+    // drop-window batch refills every view from the dropped connection's cache); a guard that
+    // lifts after one batch (the second drop-window batch refills them); a guard that returns
+    // from the whole batcher or skips flushBatch (no batch listener runs, the character row never
+    // reaches one); a fix that never reconciles again after a drop (the live batch rebuilds
+    // nothing and the views stay empty). The drop path's own mark is a backstop no batch can
+    // observe: every live batch follows build()'s mark and the snapshot's.
+    const opts = makeOpts();
+    const { b0, spies } = await rb143Connected(opts);
     b0.onDisconnect?.();
-    expect(H.builds, 'no rebuild yet: its timer has not run').toHaveLength(1);
-    await sr6bCharacterBurst();
-    sr6bExpect(spies, OWNER_VIEWS, 'the first batch after the drop');
+    expect(rb143Views(opts.store), 'the drop reset every view').toEqual(RB143_EMPTY);
+    const flushed = vi.fn();
+    opts.store.onBatchApplied(flushed);
+    await rb143FrozenBurst(opts, spies, flushed, 905n, 0, 'the first batch after the drop');
+    await rb143FrozenBurst(opts, spies, flushed, 906n, 0, 'the second batch after the drop');
+
+    const b1 = await rb143Rebuild();
+    b1.onConnect?.(conn0(b1), ID, 'anon-tok');
+    b1.onApplied?.();
+    await rb143ExpectLiveBatch(opts, spies, 'the first batch after the rebuilt snapshot');
   });
 
-  it('a world scope that takes its drop path resets the store and marks every view with no onDisconnect: the next batch, of character rows only, reconciles each one [SR6B.3]', async () => {
-    // WRONG IMPL KILLED: the reset-site mark placed in the onDisconnect callback instead of
-    // handleDrop() (the scope's drop path, like a pageshow restore, resets the store through
-    // handleDrop() with no onDisconnect, so every view would stay empty until it next changed). As
-    // on the onDisconnect path, the rows that batch reads are not asserted.
-    const { b0, spies } = await sr6bConnected();
+  it('a rebuilt connection whose snapshot has not applied rebuilds no view after a drop: its batches reconcile nothing and read neither connection`s cache, and its first batch after the snapshot reconciles every view from its own cache [RB143.3]', async () => {
+    // WRONG IMPL KILLED: a drop guard cleared when build() assigns the next connection (the
+    // rebuilt connection's pre-snapshot batch rebuilds every view from a cache the snapshot has
+    // not filled); the batcher reconciling from `current.db` whatever the link (the same); a
+    // guard that skips flushBatch too (no batch listener runs); a fix that never reconciles again
+    // after a drop (the batch after the snapshot rebuilds nothing).
+    const opts = makeOpts();
+    const { b0, spies } = await rb143Connected(opts);
+    b0.onDisconnect?.();
+    expect(rb143Views(opts.store), 'the drop reset every view').toEqual(RB143_EMPTY);
+    const b1 = await rb143Rebuild();
+    b1.onConnect?.(conn0(b1), ID, 'anon-tok');
+    const flushed = vi.fn();
+    opts.store.onBatchApplied(flushed);
+    await rb143FrozenBurst(
+      opts,
+      spies,
+      flushed,
+      907n,
+      1,
+      'the rebuilt connection`s batch before its snapshot',
+    );
+
+    b1.onApplied?.();
+    await rb143ExpectLiveBatch(opts, spies, 'the first batch after the rebuilt snapshot');
+  });
+
+  it('a world scope that takes its drop path resets the store with no onDisconnect, and no batch before the next build is live rebuilds a view from the dropped cache: each view stays empty until the rebuilt connection`s first batch after its snapshot reconciles every view from its own cache [RB143.2] [SR6B.3]', async () => {
+    // WRONG IMPL KILLED: the batcher reconciling from `current.db` while the link is down (the
+    // scope's drop path, like a pageshow restore, runs handleDrop() with no onDisconnect, and the
+    // drop-window batch refills every view from the dropped connection's cache); a guard set only
+    // in the onDisconnect callback (the same); a guard that lifts after one batch; a guard that
+    // returns from the whole batcher or skips flushBatch (no batch listener runs); a fix that
+    // never reconciles again after a drop (the live batch rebuilds nothing). The drop path's own
+    // mark is a backstop no batch can observe: every live batch follows build()'s mark and the
+    // snapshot's.
+    const opts = makeOpts();
+    const { b0, spies } = await rb143Connected(opts);
     // The login sequence: the own player row, its own-row set applied, then the own character
     // row, whose zone set is issued and never applies.
     wsFire('player', 'insert', [wsPlayer()]);
@@ -2830,9 +3011,23 @@ describe('connect(): owner views reconcile only when dirty (sr-6b)', { sequentia
       b0.disconnect,
       'the scope took its drop path and closed the socket',
     ).toHaveBeenCalledTimes(1);
-    expect(H.builds, 'no rebuild yet: its timer has not run').toHaveLength(1);
-    await sr6bCharacterBurst();
-    sr6bExpect(spies, OWNER_VIEWS, 'the first batch after the scope`s drop');
+    expect(rb143Views(opts.store), 'the drop reset every view').toEqual(RB143_EMPTY);
+    const flushed = vi.fn();
+    opts.store.onBatchApplied(flushed);
+    await rb143FrozenBurst(opts, spies, flushed, 905n, 0, 'the first batch after the scope`s drop');
+    await rb143FrozenBurst(
+      opts,
+      spies,
+      flushed,
+      906n,
+      0,
+      'the second batch after the scope`s drop',
+    );
+
+    const b1 = await rb143Rebuild();
+    b1.onConnect?.(conn0(b1), ID, 'anon-tok');
+    b1.onApplied?.();
+    await rb143ExpectLiveBatch(opts, spies, 'the first batch after the rebuilt snapshot');
   });
 
   it('each connect() has its own reconciler: a view marked on one connection is reconciled by that connection`s next batch and never by another connection`s [SR6B.3]', async () => {
@@ -2850,8 +3045,11 @@ describe('connect(): owner views reconcile only when dirty (sr-6b)', { sequentia
     expect(H.builds, 'one build per connect()').toHaveLength(2);
     const b0 = npBuild(0);
     const b1 = npBuild(1);
+    // Each base snapshot applies before any view row: a view rebuilds only on a live link.
     b0.onConnect?.(conn0(b0), ID, 'anon-tok');
+    b0.onApplied?.();
     b1.onConnect?.(conn0(b1), ID, 'anon-tok');
+    b1.onApplied?.();
     await sr6bCharacterBurst(0);
     await sr6bCharacterBurst(1);
     const firstSpies = sr6bSpy(first.store);
@@ -3041,15 +3239,21 @@ describe('connect(): owner views reconcile only when dirty (sr-6b)', { sequentia
   it.each(
     SR6B_APPLIED_THROWERS,
   )('an applied snapshot marks every owner view before anything in it can throw: a throw from %s escapes onApplied and the next batch still reconciles every view [SR6B.3]', async (thrower) => {
-    // WRONG IMPL KILLED: the snapshot's mark placed after a call onApplied makes that can throw
-    // (claimCode.hasUnconsumed is the earliest after the stale check, onScopeSettled is near the
-    // end): the throw skips the mark, and the rows the snapshot left in the cache never land.
+    // WRONG IMPL KILLED: onApplied's markAllDirty() moved after a call onApplied makes that can
+    // throw (claimCode.hasUnconsumed is the earliest after the stale check, onScopeSettled is near
+    // the end), or deleted: the throw skips the mark, and the rows the snapshot left in the cache
+    // never land.
+    // The snapshot lands on build 1, whose batches already rebuilt every view: only onApplied's own
+    // mark can rebuild them again, so a mark moved after the throwing call (or deleted) fails here.
     const onScopeSettled = vi.fn<(settled: boolean) => void>();
     const opts: ConnectionOptions = { ...makeOpts(), onScopeSettled };
-    H.viewRows.my_inventory = [sr6bInventory(1n, 3)];
-    const { b0, spies } = await sr6bConnected(opts, false);
-    await sr6bExpectDrained(spies);
-    expect(onScopeSettled, 'precondition: no scope before the snapshot').not.toHaveBeenCalled();
+    const { handle, spies } = await sr6bConnected(opts);
+    const b1 = await sr6bRebuiltAndDrained(handle, spies);
+    expect(opts.store.ownInventory(BT12_ME), 'precondition: build 1`s first rows').toEqual([
+      sr6bStoredInventory(1n, 3),
+    ]);
+    // Build 0's snapshot reached the scope listener; only build 1's calls are counted below.
+    onScopeSettled.mockClear();
     const thrown = new Error(`${thrower} threw`);
     const hasUnconsumed = vi.spyOn(claimCode, 'hasUnconsumed');
     try {
@@ -3058,9 +3262,9 @@ describe('connect(): owner views reconcile only when dirty (sr-6b)', { sequentia
       };
       if (thrower === 'claimCode.hasUnconsumed') hasUnconsumed.mockImplementationOnce(fail);
       else onScopeSettled.mockImplementation(fail);
-      H.viewRows.my_inventory = [sr6bInventory(1n, 2)];
+      b1.viewRows = { my_inventory: [sr6bInventory(1n, 2)] };
       expect(
-        sr6bThrown(() => b0.onApplied?.()),
+        sr6bThrown(() => b1.onApplied?.()),
         `the ${thrower} throw escapes onApplied`,
       ).toBe(thrown);
       expect(hasUnconsumed, 'onApplied reached the claim-code check once').toHaveBeenCalledTimes(1);
@@ -3068,7 +3272,7 @@ describe('connect(): owner views reconcile only when dirty (sr-6b)', { sequentia
         onScopeSettled.mock.calls.length,
         'the scope listener is reached only when the claim-code check returns',
       ).toBe(thrower === 'claimCode.hasUnconsumed' ? 0 : 1);
-      await sr6bCharacterBurst();
+      await sr6bCharacterBurst(1);
       sr6bExpect(spies, OWNER_VIEWS, 'the first batch after the snapshot');
       expect(opts.store.ownInventory(BT12_ME)).toEqual([sr6bStoredInventory(1n, 2)]);
     } finally {

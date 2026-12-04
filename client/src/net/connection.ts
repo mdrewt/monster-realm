@@ -262,11 +262,12 @@ export function connect(opts: ConnectionOptions): Connection {
   // re-registers row handlers per build, but every handler schedules through THIS
   // single instance, so a scheduled flush always reflects the current store.
   const batcher = new MicrotaskBatcher(() => {
-    // Rebuild the changed owner-view collections from the SDK's post-burst cache BEFORE
-    // notifying listeners (viewReconcile.ts). Stale-build guarded: `live !== undefined` is the
-    // sanctioned spelling; while no build is live the marks wait for the next one.
+    // Rebuild the dirty owner-view collections from the SDK's post-burst cache BEFORE
+    // notifying listeners (viewReconcile.ts), only while the link is connected. From a drop until
+    // the next build's snapshot applies, `current` may still name the dropped connection, so no
+    // view is rebuilt: the views stay empty, and their marks wait for that snapshot's batch.
     const live = current;
-    if (live !== undefined) {
+    if (live !== undefined && !linkFrozen(state)) {
       ownerViews.reconcileOwnerViews(store, live.db);
     }
     // hydration-complete — AFTER the reconciles (the store now holds the applied snapshot)
@@ -1397,8 +1398,9 @@ export function connect(opts: ConnectionOptions): Connection {
       })
       .build();
     wireTables(conn, runScope, sendAwaitedClaim, reportMove);
-    // A new connection is a new cache: every owner view is rebuilt from it on the next batch,
-    // whether or not this rebuild reset the store (reconnectNow and continueAnonymously do not).
+    // A new connection is a new cache: every owner view is rebuilt from it on the next batch the
+    // batcher runs while the link is connected, whether or not this rebuild reset the store
+    // (reconnectNow and continueAnonymously do not).
     ownerViews.markAllDirty();
     // dev-observability: wrap AFTER wireTables so the inbound row callbacks
     // stay wired to the RAW connection. Identity when opts.onSend is undefined.

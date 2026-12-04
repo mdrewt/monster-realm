@@ -4269,7 +4269,7 @@ describe('AuthoritativeStore 20r-d S-NOTICE-DIRTY: the batch is dirtied only on 
     expect(
       signalled(s, () => {
         // A structurally EQUAL row, rebuilt from scratch — exactly what the flush
-        // closure hands the store on the next uneventful burst.
+        // closure hands the store when it rebuilds the view with the row unchanged.
         s.reconcileEvolutionNoticesFromView([
           rdNotice('alice-hex', [rdReveal(7n, 1, 2, 500n), rdReveal(8n, 2, 3, 500n)]),
         ]);

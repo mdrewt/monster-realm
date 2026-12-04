@@ -1540,9 +1540,11 @@ declares a primary key, so the SDK never fires `onUpdate` for a view row: a chan
 arrives as an unordered delete and insert. The owner views (`my_monster_pub`, `my_battle`,
 `my_inventory`, the tactical views and the others in `net/viewReconcile.ts`'s
 `OWNER_VIEWS`) are therefore rebuilt whole from the SDK's cache rather than applied row by
-row. A view's row events only mark it dirty, and before each flush `viewReconcile.ts`
-rebuilds the dirty views and no others, so a batch of `character` or `player` rows rebuilds
-none. Every owner view is marked when the base subscription's snapshot applies, when a
+row. A view's row events only mark it dirty, and before each flush while the link is
+connected `viewReconcile.ts` rebuilds the dirty views and no others, so a batch of `character`
+or `player` rows rebuilds none. From a drop until the next build's snapshot applies no view is
+rebuilt: the views stay empty and dirty, and never refill from the dropped connection's cache.
+Every owner view is marked when the base subscription's snapshot applies, when a
 connection is built, when the store is reset, and when another table's row handler throws
 (the SDK then skips the rest of that message, whose rows are already in its cache).
 `createOwnerViewReconciler` (`markDirty`, `markAllDirty`, `reconcileOwnerViews`) holds the dirty
