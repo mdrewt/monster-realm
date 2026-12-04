@@ -2005,7 +2005,7 @@ root, so opening one never closes a sibling.
   reaper. After sign-in, the account calls `complete_guest_claim(code)`. Guards run in
   order: signed in, holds an account, not deleting, not already claimed, its character not
   playing under another identity, well-formed code, live claim, not expired, not its own
-  session, guest no longer connected, neither side in a battle, the account owns no game
+  session, the guest disconnected, neither side in a battle, the account owns no game
   data yet, and the guest does not hold its starter flag with no monster (see The starter).
   Then `rekey_all` moves the guest's
   persistent game data (monsters and their public projection, evolution notices, inventory,
