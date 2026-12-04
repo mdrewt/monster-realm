@@ -345,6 +345,30 @@ describe('main.ts clears the stored claim code on a succeeded claim (polish-1 P4
     }
   });
 
+  it('a claim refused because the guest has no monster to claim clears the stored code, so the player can join', async () => {
+    // Shows the server's exact no-monster refusal reaches the delete outcome through main.ts's
+    // onClaimResult, and that the cleared code no longer vetoes the next join.
+    await bootReady();
+    seed();
+    expect(
+      claimCode.hasUnconsumed(globalThis, URI, DB),
+      'precondition: a code is outstanding',
+    ).toBe(true);
+
+    must(
+      opts.onClaimResult,
+      'onClaimResult',
+    )({
+      ok: false,
+      message: 'guest has no monster to claim',
+    } as never);
+
+    expect(stored(), 'the code is gone').toBeUndefined();
+    expect(claimCode.hasUnconsumed(globalThis, URI, DB), 'and no longer vetoes the next join').toBe(
+      false,
+    );
+  });
+
   const claimHandler = (name: string): (() => void) => {
     const handlers = H.claimHandlers;
     if (handlers === null) throw new Error('ClaimView was never constructed by main.ts');

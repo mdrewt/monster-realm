@@ -1175,15 +1175,17 @@ export const CATALOG_FR: Catalog = Object.freeze({
     'La connexion ne s’est pas terminée. Veuillez réessayer — votre progression d’invité est en ' +
     'sécurité.',
   // @desc: Heading of the guest-claim overlay when the server refused the claim because the code
-  // is invalid, already used or expired. One short line.
+  // is invalid, already used or expired, or the guest progress has no monster. One short line.
   // claimModel.ts:335 (resolved in buildClaimViewModel)
   'claim.reject.unusable.title': 'Ce code de transfert n’est plus utilisable',
-  // @desc: Body for the unusable-code refusal: the code is spent, and the player keeps playing on
-  // this device. Two sentences.
+  // @desc: Body for the unusable-code refusal: the code cannot complete a claim (already used,
+  // expired, or the guest progress has no monster), and the player keeps playing on this device.
+  // Two sentences.
   // claimModel.ts:336
   'claim.reject.unusable.body':
-    'Ce code de transfert a déjà été utilisé ou a expiré. Vous pouvez continuer à jouer sur cet ' +
-    'appareil.',
+    'Ce code de transfert ne peut pas être utilisé : il a déjà servi, il a expiré, ou la ' +
+    'progression d’invité ne compte aucun monstre à transférer. Vous pouvez continuer à jouer ' +
+    'sur cet appareil.',
   // @desc: Heading when the signed-in account already has its own game data and cannot take the
   // guest progress. One short line.
   // claimModel.ts:339

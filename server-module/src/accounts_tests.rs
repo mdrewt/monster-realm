@@ -8314,6 +8314,110 @@ mod acct_nh {
         assert_eq!(wr_names(&w, d), vec!["Drew"]);
     }
 
+    /// A guest whose row holds no starter marker (its only `sys:` flag is `sys:name:Bob`) is
+    /// claimed: the account holds exactly that kept name, the retired guest holds the
+    /// marker and no kept name, and its next join offering "" is named "Player".
+    ///
+    /// kills: a filter that strips the kept name from the retired guest only when the
+    /// guest's row holds the starter marker.
+    #[test]
+    fn a_claim_leaves_no_kept_name_on_a_guest_without_the_marker_wr261204b_x2() {
+        let fx = fixture();
+        let w = eo1_world(&fx);
+        let (g, c) = (id(0xB0), id(0xB1));
+        let k = code('4');
+        assert_eq!(wr_join(&fx, g, "Player", T0), Ok(()));
+        assert_eq!(wr_rename(&fx, g, "Bob", T0 + 1), Ok(()));
+        wr_restage(&w, g, |row| row.flags.retain(|f| f != EO1_MARKER));
+        assert_eq!(
+            eo1_dialogue(&w, g)
+                .into_iter()
+                .flat_map(|(flags, _)| flags)
+                .filter(|f| game_core::is_system_flag(f))
+                .collect::<Vec<_>>(),
+            vec!["sys:name:Bob"],
+            "fixture: the kept name is the row's only system flag"
+        );
+        assert_eq!(wr_start(&fx, g, &k, T0 + 2), Ok(()));
+        wr_leave(&fx, &w, g, T0 + 3);
+        w.account
+            .seed(&crate::accounts::new_account_row(c, "i".to_string(), 1));
+        assert_eq!(wr_complete(&fx, c, &k, T0 + 4), Ok(()));
+
+        assert_eq!(wr_kept(&w, c), vec!["sys:name:Bob"]);
+        assert!(wr_kept(&w, g).is_empty(), "the retired guest keeps no name");
+        assert!(eo1_marked(&w, g), "the retired guest holds the marker");
+
+        assert_eq!(wr_join(&fx, g, "", T0 + 5), Ok(()));
+        assert_eq!(wr_names(&w, g), vec!["Player"]);
+    }
+
+    /// A rename to the name the player already shows ("Bob", offered at the join) answers
+    /// `Ok`, keeps exactly `sys:name:Bob` in the reserved namespace, and the rejoin
+    /// offering "Zed" is named "Bob".
+    ///
+    /// kills: a rename that skips keeping the name when it equals the current
+    /// `player.name`; a rename to the current name refused.
+    #[test]
+    fn a_rename_to_the_shown_name_is_kept_wr261204b_x2() {
+        let fx = fixture();
+        let w = eo1_world(&fx);
+        let d = id(0xB2);
+        assert_eq!(wr_join(&fx, d, "Bob", T0), Ok(()));
+        assert_eq!(wr_names(&w, d), vec!["Bob"], "fixture: the join shows Bob");
+
+        assert_eq!(wr_rename(&fx, d, "Bob", T0 + 1), Ok(()));
+        let kept = wr_kept(&w, d);
+        assert_eq!(kept, vec!["sys:name:Bob"]);
+        assert!(
+            kept.iter().all(|f| game_core::is_system_flag(f)),
+            "the kept name is a system flag: {kept:?}"
+        );
+
+        wr_leave(&fx, &w, d, T0 + 2);
+        assert_eq!(wr_join(&fx, d, "Zed", T0 + 3), Ok(()));
+        assert_eq!(wr_names(&w, d), vec!["Bob"]);
+    }
+
+    /// A kept name equal to the default ("Player") is used: the rejoin offering "Zed" is
+    /// named "Player".
+    ///
+    /// kills: a kept name ignored when it equals the default name.
+    #[test]
+    fn a_kept_name_equal_to_the_default_is_used_wr261204b_x2() {
+        let fx = fixture();
+        let w = eo1_world(&fx);
+        let d = id(0xB3);
+        assert_eq!(wr_join(&fx, d, "Ada", T0), Ok(()));
+        assert_eq!(wr_rename(&fx, d, "Player", T0 + 1), Ok(()));
+        wr_leave(&fx, &w, d, T0 + 2);
+
+        assert_eq!(wr_join(&fx, d, "Zed", T0 + 3), Ok(()));
+        assert_eq!(wr_names(&w, d), vec!["Player"]);
+    }
+
+    /// A rename spelled decomposed and padded (Z, o, e, U+0308, a space each side) keeps
+    /// and shows the trimmed NFC form (Z, o, U+00EB), and the rejoin offering "" shows it.
+    ///
+    /// kills: the trimmed raw argument kept instead of the validated name (the decomposed
+    /// spelling stored).
+    #[test]
+    fn the_kept_name_is_the_normalised_form_wr261204b_x2() {
+        let fx = fixture();
+        let w = eo1_world(&fx);
+        let d = id(0xB4);
+        let composed = "Zo\u{eb}";
+        assert_eq!(wr_join(&fx, d, "Player", T0), Ok(()));
+
+        assert_eq!(wr_rename(&fx, d, " Zoe\u{308} ", T0 + 1), Ok(()));
+        assert_eq!(wr_names(&w, d), vec![composed]);
+        assert_eq!(wr_kept(&w, d), vec!["sys:name:Zo\u{eb}"]);
+
+        wr_leave(&fx, &w, d, T0 + 2);
+        assert_eq!(wr_join(&fx, d, "", T0 + 3), Ok(()));
+        assert_eq!(wr_names(&w, d), vec![composed]);
+    }
+
     // --- guest claim ----------------------------------------------------------
 
     /// Seed a LIVE claim for `guest` (as `start_guest_claim` would write it at

@@ -14,7 +14,7 @@ import { t, tf } from './i18n/resolver';
 /** The four-way reject taxonomy (AUTH-54), keyed on the EXACT strings complete_guest_claim
  *  returns (server-module/src/accounts.rs). The name of each bucket IS its consequence. */
 export const CLAIM_REJECT_OUTCOMES = [
-  'delete-code-and-permit-join', // dead code (invalid / expired / nothing to claim) — retaining it vetoes join forever
+  'delete-code-and-permit-join', // dead code (invalid / expired / no monster) — retaining it vetoes join forever
   'retain-destination-terminal', // the code is fine, this account cannot take it (F2's namesake)
   'retain-transient-no-autoretry', // both fine, a precondition is momentarily false
   'retain-not-claim-specific', // nothing about the CLAIM failed (and any unrecognised message)
@@ -30,8 +30,8 @@ const ERR_INVALID_CODE = 'invalid or already-used code';
 const REJECT_TABLE: ReadonlyMap<string, ClaimRejectOutcome> = new Map([
   [ERR_INVALID_CODE, 'delete-code-and-permit-join'],
   ['code expired', 'delete-code-and-permit-join'],
-  // The guest holds its starter marker and no monster. The code can never complete a claim, and
-  // the account's own join grants it the starter.
+  // The guest holds its starter marker and owns no monster. The code completes no claim while
+  // that holds; with it deleted the account joins, and that join grants the starter.
   ['guest has no monster to claim', 'delete-code-and-permit-join'],
   ['already has game data', 'retain-destination-terminal'],
   ['account already claimed', 'retain-destination-terminal'],

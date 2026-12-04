@@ -122,8 +122,8 @@ const NO_OFFER: SignInOffer = { kind: 'none' };
  *  are deliberately indistinguishable to a caller (AUTH-35's no-oracle requirement). */
 const ERR_INVALID_CODE = 'invalid or already-used code';
 
-/** The refusal of a guest whose progress another account already claimed: nothing is left to
- *  move, so the code can never complete a claim. */
+/** The refusal of a claim whose guest holds its starter marker and owns no monster, whether
+ *  another account claimed it or it gave every monster away: the claim would move nothing. */
 const GUEST_HAS_NO_MONSTER = 'guest has no monster to claim';
 
 const SERVER_REJECTS: readonly (readonly [string, ClaimRejectOutcome, string])[] = [
@@ -226,8 +226,9 @@ describe('classifyClaimReject (AUTH-54): the four-way taxonomy over the exact ac
   });
 
   it('★★ BITES: a guest with no monster left to claim deletes the code and lets the player join', () => {
-    // WRONG IMPL KILLED: the refusal left to the unknown-message bucket, which keeps a code
-    // that can never complete a claim and so vetoes join_game on this tab for good.
+    // WRONG IMPL KILLED: the refusal left to the unknown-message bucket, which retains a code
+    // that completes no claim while the guest owns no monster, and vetoes join_game on this
+    // tab until the player declines it.
     const step = claimStep(pending(), {
       kind: 'claim-rejected',
       message: GUEST_HAS_NO_MONSTER,

@@ -1562,7 +1562,8 @@ pub fn validate_npc_content(
     }
 
     // 14. Reserved flags. The server keeps its own records in a player's flag set (the
-    // once-only starter grant); content that could test, set or clear one could reopen it.
+    // once-only starter grant, the profile name the player set); content that could test, set
+    // or clear one could reopen the grant or rewrite the name.
     for tree in dialogue_trees {
         for node in &tree.nodes {
             let conditions = node

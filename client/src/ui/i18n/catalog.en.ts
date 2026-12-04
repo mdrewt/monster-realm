@@ -1152,15 +1152,16 @@ export const CATALOG_EN: Catalog = Object.freeze({
   'claim.signInFailed.fallback':
     'Sign-in did not complete. Please try again — your guest progress is safe.',
   // @desc: Heading of the guest-claim overlay when the server refused the claim because the code
-  // is invalid, already used or expired. One short line.
+  // is invalid, already used or expired, or the guest progress has no monster. One short line.
   // claimModel.ts:335 (resolved in buildClaimViewModel)
   'claim.reject.unusable.title': 'That claim code is no longer usable',
-  // @desc: Body for the unusable-code refusal: the code is spent, and the player keeps playing on
-  // this device. Two sentences.
+  // @desc: Body for the unusable-code refusal: the code cannot complete a claim (already used,
+  // expired, or the guest progress has no monster), and the player keeps playing on this device.
+  // Two sentences.
   // claimModel.ts:336
   'claim.reject.unusable.body':
-    'This claim code has already been used or has expired. You can keep playing on this ' +
-    'device.',
+    'This claim code cannot be used: it was already used, it has expired, or the guest progress ' +
+    'has no monster to bring over. You can keep playing on this device.',
   // @desc: Heading when the signed-in account already has its own game data and cannot take the
   // guest progress. One short line.
   // claimModel.ts:339
