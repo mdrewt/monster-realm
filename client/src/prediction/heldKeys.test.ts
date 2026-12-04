@@ -318,7 +318,7 @@ describe('[mvi] HeldDirections.committedActive: the hold-commit threshold', () =
     // Kills: `press` implemented as an unconditional `set` (map) or as
     // remove-then-push (stack) — an OS key-repeat or a re-entrant keydown would then
     // restart the commit window on every repeat tick and a held key would NEVER commit,
-    // silently killing continuous movement. main.ts filters `e.repeat`, but the unit
+    // silently killing continuous movement. shell/input.ts filters `e.repeat`, but the unit
     // must be idempotent on its own (the existing no-dup tooth above is the `active()`
     // half of the same invariant).
     const held = new HeldDirections(150);
@@ -361,9 +361,9 @@ describe('[mvi] HeldDirections.committedActive: the hold-commit threshold', () =
   });
 
   it('U-H6 BITES: clear() then press starts a FRESH window', () => {
-    // Kills: a parallel stamp map that `clear()` forgets to empty. main.ts calls
+    // Kills: a parallel stamp map that `clear()` forgets to empty. The shell calls
     // held.clear() on blur and on every overlay open/close and on reconnect
-    // (main.ts:308/851/884/965/1114); a surviving stamp means the first key pressed
+    // (shell/inputState.ts, shell/frames.ts, shell/movement.ts); a surviving stamp means the first key pressed
     // after an overlay closes would be INSTANTLY committed and could double-move.
     const held = new HeldDirections(150);
     held.press('East', 0);

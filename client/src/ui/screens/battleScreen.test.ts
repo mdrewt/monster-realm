@@ -9,7 +9,7 @@
  *
  * bt-11 (named intentional change, BT11.6 / plan REV 4 §R4.9): the tactical controller map adds
  * three tokens — X is the danger toggle (`{kind:'danger'}`), LB / RB cycle own units
- * (`{kind:'cycle', dir:-1|1}`) and Start is End Turn / Guard / Submit (`{kind:'start'}`; main.ts's
+ * (`{kind:'cycle', dir:-1|1}`) and Start is End Turn / Guard / Submit (`{kind:'start'}`; shell/input.ts's
  * `battleButton(..., tactical)` leaves Start to the adapter when the tactical shell owns the frame).
  * A held X / LB / RB / Start is swallowed with no token. Were: X, LB, RB
  * unhandled and Start swallowed with no token.

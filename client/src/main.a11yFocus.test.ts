@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 /**
- * main.a11yFocus.test.ts — RUNTIME gate over main.ts's world-focus hotkey guard, the
+ * main.a11yFocus.test.ts — RUNTIME gate over the shell's world-focus hotkey guard, the
  * frame-loop announcer, focus return, and the Space/targetOwnsKey fix (slice m23-s5;
  * ADR-0206; spec §2.3/§2.4/§6, A11Y-19/20/21/35/22/23).
  *
@@ -46,7 +46,7 @@
  * production code, not test artefacts.
  *
  * THE FOCUS RULE: a key whose target is an element outside `#game-screen` (and not <body> or
- * <html>) is the browser's, every key: main.ts's keydown handler returns early on
+ * <html>) is the browser's, every key: shell/input.ts's keydown handler returns early on
  * `outsideGameScreen`. Every other key goes through `ownership(target, event, screen)`: a text
  * field keeps its typing keys, a focused button or link keeps Enter/Space, an IME composition
  * stays with its target, and the rest is the router's. Nothing reads whether the world has
@@ -1505,7 +1505,7 @@ describe('main.ts world-focus hotkey gate, frame-loop announcer, focus return, S
   // ---------------------------------------------------------------------------------------
   // One focus rule, and nothing reads whether the world has focus. A key that is
   // not bound does nothing at the world and is left unprevented; a key event whose target is an
-  // element OUTSIDE #game-screen (and not <body>) is the browser's, every key. main.ts looks
+  // element OUTSIDE #game-screen (and not <body>) is the browser's, every key. shell/input.ts looks
   // `#game-screen` up on each keydown (`document.getElementById`), so these cases add or move
   // elements at will. The world base is the stack `[{ kind: 'world' }]`.
   // ---------------------------------------------------------------------------------------

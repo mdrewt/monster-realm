@@ -411,12 +411,12 @@ describe('base frames (ctl-6b, CTL6B.2)', () => {
   // ctl-8i (named intentional change): `baseButton(battle)` is unchanged (BATTLE_TABLE), but the
   // HOST at a bare battle base now steps the battle adapter first: the D-pad and A (cursor moves
   // and presses, painted into the battle view) are consumed instead of left to the page. Start
-  // (still swallowed: main.ts's battleButton opens the menu before the host is asked), Select
+  // (still swallowed: shell/input.ts's battleButton call opens the menu before the host is asked), Select
   // (help) and B (swallowed) answer as before; X, Y, LB and RB stay unhandled. Was: the host's
   // answers were exactly BATTLE_TABLE's.
   // bt-11 (named intentional change, BT11.6, plan REV 4 §R4.9 / REV 5 A22): the battle adapter now
   // answers X (a `danger` op), LB / RB (`cycle` ops) and Start (a `start` op, painted into the lent
-  // view; main.ts's battleButton still opens the menu first at a legacy battle) as consumed; only Y
+  // view; shell/input.ts's battleButton call still opens the menu first at a legacy battle) as consumed; only Y
   // stays the page's. `baseButton(battle)` itself (BATTLE_TABLE) is unchanged. Was: X, LB and RB
   // unhandled, Start swallowed with no op.
   // Named intentional change (the Hold Y gesture): the battle adapter answers Y too (a fresh Y is
