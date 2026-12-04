@@ -24,6 +24,7 @@ import { type SteamStub, startSteamStub } from '../test-util/steamStub.ts';
 import { ID_TOKEN_CLAIMS } from './claims.ts';
 import { ConfigError, HOSTED_DEV_ISSUER } from './config.ts';
 import { denyList, steamAccounts } from './denyList.ts';
+import { PASSWORD_FAILURE_LIMIT } from './interactions/devPassword.ts';
 import { notOwnedPage, signInPage } from './interactions/pages.ts';
 import {
   ATTESTATION_KEY_FILE_NAME,
@@ -33,6 +34,7 @@ import {
   HANDLE_KEY_FILE_NAME,
   publishedAttestationKeys,
 } from './keys.ts';
+import { MAX_PENDING_SIGN_INS_PER_ADDRESS } from './provider.ts';
 import { type RunningServer, startServer, steamEntitlement } from './server.ts';
 import { parseSteamId, type SteamId } from './steam/ownership.ts';
 import { createSteamWebApi } from './steam/webApi.ts';
@@ -2769,5 +2771,136 @@ describe('the browser Steam sign-in served by startServer', () => {
     await setSteamEntitlement(local.adminEnv, steamId, 'not-entitled');
     const refused = await postAttest(local.port, idToken, body);
     expect(refused.status).toBe(403);
+  });
+});
+
+const PROXIED: Env = { MR_ACCOUNT_TRUSTED_PROXY: '127.0.0.1' };
+const FORM_POST_HEADERS = {
+  origin: LOCAL_ORIGIN,
+  'content-type': 'application/x-www-form-urlencoded',
+};
+
+/** A local-dev server without Steam, a client and one account per email made by the admin command. */
+async function localAccounts(
+  settings: Env,
+  emails: readonly string[],
+): Promise<{ port: number; passwords: string[] }> {
+  const dataDir = join(root, 'data');
+  const adminEnv: Env = { MR_ACCOUNT_PROFILE: 'local-dev', MR_ACCOUNT_DATA_DIR: dataDir };
+  await admin(adminEnv, ['set-client', CLIENT_ID, REDIRECT_URI]);
+  const passwords: string[] = [];
+  for (const email of emails) {
+    const made = await admin(adminEnv, ['create-account', email]);
+    passwords.push(made.get('password')!);
+  }
+  const server = await start({ ...localEnv(dataDir), ...settings });
+  return { port: portOf(server.url), passwords };
+}
+
+function sourceAuthQuery(): string {
+  const verifier = randomBytes(32).toString('base64url');
+  return new URLSearchParams({
+    response_type: 'code',
+    client_id: CLIENT_ID,
+    redirect_uri: REDIRECT_URI,
+    scope: 'openid',
+    state: 'source-test',
+    code_challenge: createHash('sha256').update(verifier).digest('base64url'),
+    code_challenge_method: 'S256',
+  }).toString();
+}
+
+/**
+ * A fresh browser that starts a sign-in and loads its form, each request carrying `headers`. It
+ * answers a function that posts the form, with `headers` unless the post names its own.
+ */
+async function formSignIn(
+  port: number,
+  headers: Record<string, string>,
+): Promise<
+  (email: string, password: string, postHeaders?: Record<string, string>) => Promise<FlowReply>
+> {
+  const browse = hostBrowser(port, LOCAL_HOST_HEADER);
+  const started = await browse('GET', `/auth?${sourceAuthQuery()}`, headers);
+  expect(started.status, started.body).toBe(303);
+  const path = new URL(String(started.headers.location), LOCAL_ORIGIN).pathname;
+  const form = await browse('GET', path, headers);
+  expect(form.status, form.body).toBe(200);
+  return (email, password, postHeaders = headers) =>
+    browse(
+      'POST',
+      path,
+      { ...FORM_POST_HEADERS, ...postHeaders },
+      new URLSearchParams({ email, password }).toString(),
+    );
+}
+
+function authorizationFrom(port: number, headers: Record<string, string>): Promise<FlowReply> {
+  return flowSend(port, 'GET', `/auth?${sourceAuthQuery()}`, {
+    host: LOCAL_HOST_HEADER,
+    ...headers,
+  });
+}
+
+describe('the source address startServer gives the sign-in on a local-dev server without Steam', () => {
+  test('behind the trusted proxy the failure lock counts the address the proxy wrote [wr261204-c.X4]', async () => {
+    const email = 'source.lock@example.com';
+    const { port, passwords } = await localAccounts(PROXIED, [email]);
+    const right = passwords[0]!;
+    const first = await formSignIn(port, forwardedFor('203.0.113.7'));
+    for (let i = 0; i < PASSWORD_FAILURE_LIMIT; i += 1) {
+      const wrong = await first(email, `wrong-${i}`);
+      expect(wrong.status, wrong.body).toBe(400);
+    }
+    const locked = await first(email, right);
+    expect(locked.status, locked.body).toBe(429);
+
+    const second = await formSignIn(port, forwardedFor('198.51.100.4'));
+    const signedIn = await second(email, right);
+    expect(signedIn.status, signedIn.body).toBe(303);
+  });
+
+  test('behind the trusted proxy the share of sign-ins started counts the address the proxy wrote [wr261204-c.X4]', async () => {
+    expect(MAX_PENDING_SIGN_INS_PER_ADDRESS).toBe(600);
+    const { port } = await localAccounts(PROXIED, []);
+    for (let i = 0; i < MAX_PENDING_SIGN_INS_PER_ADDRESS; i += 1) {
+      const started = await authorizationFrom(port, forwardedFor('203.0.113.7'));
+      expect(started.status, `start ${i} ${started.body}`).toBe(303);
+    }
+    const over = await authorizationFrom(port, forwardedFor('203.0.113.7'));
+    expect(over.status, over.body).toBe(429);
+    expect(String(over.headers['content-type'])).toMatch(/^text\/plain/);
+    expect(over.body).toMatch(/^rate_limited/);
+    expect(String(over.headers['retry-after'])).toMatch(/^[1-9][0-9]*$/);
+    expect(over.headers.location).toBeUndefined();
+
+    const other = await authorizationFrom(port, forwardedFor('198.51.100.4'));
+    expect(other.status, other.body).toBe(303);
+  }, 120_000);
+
+  test('behind the trusted proxy an authorization request the proxy wrote no address for is 400 invalid_request [wr261204-c.X4]', async () => {
+    const { port } = await localAccounts(PROXIED, []);
+    const reply = await authorizationFrom(port, {});
+    expect(reply.status, reply.body).toBe(400);
+    expect(reply.body).toMatch(/^invalid_request/);
+    expect(reply.headers.location).toBeUndefined();
+    expect(reply.headers['set-cookie']).toBeUndefined();
+  });
+
+  test('with no trusted proxy set a forged x-forwarded-for is not read: the lock counts the one peer [wr261204-c.X4]', async () => {
+    const email = 'source.peer@example.com';
+    const otherEmail = 'source.other@example.com';
+    const { port, passwords } = await localAccounts({}, [email, otherEmail]);
+    const browser = await formSignIn(port, forwardedFor('203.0.113.7'));
+    for (let i = 0; i < PASSWORD_FAILURE_LIMIT; i += 1) {
+      const wrong = await browser(email, `wrong-${i}`);
+      expect(wrong.status, wrong.body).toBe(400);
+    }
+    const locked = await browser(email, passwords[0]!, forwardedFor('198.51.100.4'));
+    expect(locked.status, locked.body).toBe(429);
+
+    const control = await formSignIn(port, forwardedFor('198.51.100.4'));
+    const signedIn = await control(otherEmail, passwords[1]!);
+    expect(signedIn.status, signedIn.body).toBe(303);
   });
 });

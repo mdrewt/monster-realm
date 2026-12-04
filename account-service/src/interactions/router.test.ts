@@ -1,10 +1,11 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { createServer, type IncomingHttpHeaders, request } from 'node:http';
+import { createServer, type IncomingHttpHeaders, type IncomingMessage, request } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { Adapter, AdapterPayload } from 'oidc-provider';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { generateSigningKey } from '../keys.ts';
 import { createAccountProvider, registerClient, SIGN_IN_TTL_SECONDS } from '../provider.ts';
+import { createSourceAddress } from '../rateLimit.ts';
 import { type AccountStore, openAccountStore } from '../store/sqliteAdapter.ts';
 import { endedPage, notOwnedPage, PAGE_HEADERS, signInPage, unavailablePage } from './pages.ts';
 import type {
@@ -129,21 +130,26 @@ function otherLastChar(value: string): string {
 // The stub sign-in step.
 interface Stub extends PasswordStep {
   readonly attempts: Array<readonly [string, string]>;
+  /** The source address handed to each attempt, in the order of `attempts`. */
+  readonly addresses: string[];
   readonly script: Array<SignInOutcome | Error>;
   readonly accounts: Map<string, Account>;
 }
 
 function stubStep(): Stub {
   const attempts: Array<readonly [string, string]> = [];
+  const addresses: string[] = [];
   const script: Array<SignInOutcome | Error> = [];
   const accounts = new Map<string, Account>();
   return {
     kind: 'password',
     attempts,
+    addresses,
     script,
     accounts,
-    attempt(email, password) {
+    attempt(email, password, address) {
       attempts.push([email, password]);
+      addresses.push(address);
       const next = script.shift() ?? { kind: 'refused' };
       return next instanceof Error ? Promise.reject(next) : Promise.resolve(next);
     },
@@ -221,7 +227,11 @@ async function freshStore(): Promise<AccountStore> {
   return store;
 }
 
-async function serve(store: AccountStore): Promise<World> {
+interface ServeOptions {
+  readonly sourceAddress?: (req: IncomingMessage) => string | undefined;
+}
+
+async function serve(store: AccountStore, options: ServeOptions = {}): Promise<World> {
   const writes: Writes = { count: 0, upserts: [] };
   const step = stubStep();
   const { handler } = createAccountProvider({
@@ -229,6 +239,7 @@ async function serve(store: AccountStore): Promise<World> {
     keys: { keys: [generateSigningKey()] },
     adapter: watched(store.adapter, writes),
     signIn: step,
+    sourceAddress: options.sourceAddress,
   });
   const server = createServer(handler);
   await new Promise<void>((resolve, reject) => {
@@ -249,8 +260,8 @@ async function serve(store: AccountStore): Promise<World> {
   return { port: (server.address() as AddressInfo).port, step, writes };
 }
 
-async function world(): Promise<World> {
-  return serve(await freshStore());
+async function world(options: ServeOptions = {}): Promise<World> {
+  return serve(await freshStore(), options);
 }
 
 function resetWrites(w: World): void {
@@ -307,7 +318,7 @@ interface Started {
   readonly setCookie: readonly string[];
 }
 
-async function begin(w: World, jar: Jar): Promise<Started> {
+async function begin(w: World, jar: Jar, headers: Record<string, string> = {}): Promise<Started> {
   const verifier = randomBytes(32).toString('base64url');
   const state = randomBytes(9).toString('base64url');
   const query = new URLSearchParams({
@@ -319,7 +330,7 @@ async function begin(w: World, jar: Jar): Promise<Started> {
     code_challenge: createHash('sha256').update(verifier).digest('base64url'),
     code_challenge_method: 'S256',
   });
-  const reply = await call(w, jar, 'GET', `/auth?${query}`);
+  const reply = await call(w, jar, 'GET', `/auth?${query}`, { headers });
   expect(reply.status, reply.body).toBe(303);
   const target = new URL(String(reply.headers.location), ISSUER);
   expect(target.origin).toBe(ISSUER);
@@ -1992,5 +2003,140 @@ describe('a second load that read the sign-in before the first decision finished
     expect(grantIds(w)).toHaveLength(1);
     const tokens = await redeemed(w, started, await resumedCode(w, jar, started));
     expect(payloadOf(tokens.id_token).sub).toBe(STEAM_SUB);
+  });
+});
+
+const UNKNOWN_SOURCE = 'the source address of the request is unknown\n';
+
+/** A reader that takes loopback, where every request of this file comes from, for a proxy. */
+function loopbackProxyReader(): (req: IncomingMessage) => string | undefined {
+  return createSourceAddress([{ address: '127.0.0.1', prefix: 32, family: 'ipv4' }]);
+}
+
+function forwardedFor(address: string): Record<string, string> {
+  return { 'x-forwarded-for': address };
+}
+
+/** As `opened`, behind a trusted loopback proxy, the sign-in started forwarded for `address`. */
+async function openedBehindProxy(
+  address = '203.0.113.9',
+): Promise<{ w: World; jar: Jar; started: Started }> {
+  const w = await world({ sourceAddress: loopbackProxyReader() });
+  const jar = newJar();
+  const started = await begin(w, jar, forwardedFor(address));
+  resetWrites(w);
+  return { w, jar, started };
+}
+
+function expectUnknownSource(reply: Reply, w: World): void {
+  expectText(reply, 400);
+  expect(reply.body).toBe(UNKNOWN_SOURCE);
+  expect(w.step.attempts).toEqual([]);
+  expect(w.writes.count).toBe(0);
+}
+
+describe('the source address the password step is given', () => {
+  test('with the default reader the step is given the peer address [wr261204-c.X4]', async () => {
+    const { w, jar, started } = await opened();
+    const reply = await call(w, jar, 'POST', started.path, {
+      headers: GOOD_POST,
+      body: VALID_BODY,
+    });
+    expect(reply.status).toBe(400);
+    expect(w.step.addresses).toEqual(['127.0.0.1']);
+  });
+
+  test('with the default reader a forged x-forwarded-for does not change the address the step is given [wr261204-c.X4]', async () => {
+    const { w, jar, started } = await opened();
+    const reply = await call(w, jar, 'POST', started.path, {
+      headers: { ...GOOD_POST, ...forwardedFor('203.0.113.9') },
+      body: VALID_BODY,
+    });
+    expect(reply.status).toBe(400);
+    expect(w.step.addresses).toEqual(['127.0.0.1']);
+  });
+
+  test.each([
+    ['one entry', '203.0.113.9', '203.0.113.9'],
+    ['two entries, the last of them', '198.51.100.4, 203.0.113.9', '203.0.113.9'],
+    ['an IPv4-mapped entry, as IPv4', '::ffff:203.0.113.9', '203.0.113.9'],
+    [
+      'an upper-case IPv6 entry with zeros, in its canonical spelling',
+      '2001:DB8:0:0:0:0:0:1',
+      '2001:db8::1',
+    ],
+  ])('behind a trusted proxy the step is given the address the proxy wrote: %s [wr261204-c.X4]', async (_name, header, expected) => {
+    const { w, jar, started } = await openedBehindProxy(header);
+    const reply = await call(w, jar, 'POST', started.path, {
+      headers: { ...GOOD_POST, ...forwardedFor(header) },
+      body: VALID_BODY,
+    });
+    expect(reply.status).toBe(400);
+    expect(w.step.attempts).toEqual([['one@example.com', 'pw']]);
+    expect(w.step.addresses).toEqual([expected]);
+  });
+
+  test.each<[string, Record<string, string>]>([
+    ['no x-forwarded-for', {}],
+    ['an x-forwarded-for whose last entry is not an address', forwardedFor('203.0.113.9, unknown')],
+  ])('behind a trusted proxy a POST with %s is 400 text, asks no step and writes nothing [wr261204-c.X4]', async (_name, headers) => {
+    const { w, jar, started } = await openedBehindProxy();
+    const reply = await call(w, jar, 'POST', started.path, {
+      headers: { ...GOOD_POST, ...headers },
+      body: VALID_BODY,
+    });
+    expectUnknownSource(reply, w);
+  });
+
+  test('an unknown source with a foreign origin is still the 403 of the origin [wr261204-c.X4]', async () => {
+    const { w, jar, started } = await openedBehindProxy();
+    const reply = await call(w, jar, 'POST', started.path, {
+      headers: { ...GOOD_POST, origin: 'http://evil.example' },
+      body: VALID_BODY,
+    });
+    expectText(reply, 403);
+    expect(reply.body).not.toBe(UNKNOWN_SOURCE);
+    expect(w.step.attempts).toEqual([]);
+  });
+
+  test('an unknown source with a wrong media type is still the 415 of the media type [wr261204-c.X4]', async () => {
+    const { w, jar, started } = await openedBehindProxy();
+    const reply = await call(w, jar, 'POST', started.path, {
+      headers: { origin: ISSUER, 'content-type': 'text/plain' },
+      body: VALID_BODY,
+    });
+    expectText(reply, 415);
+    expect(reply.body).not.toBe(UNKNOWN_SOURCE);
+    expect(w.step.attempts).toEqual([]);
+  });
+
+  test('an unknown source with no sign-in cookies is the unknown-source 400, decided before the sign-in is read [wr261204-c.X4]', async () => {
+    const { w, jar, started } = await openedBehindProxy();
+    const reply = await call(w, jar, 'POST', started.path, {
+      headers: GOOD_POST,
+      body: VALID_BODY,
+      cookie: null,
+    });
+    expectUnknownSource(reply, w);
+  });
+
+  test('behind a trusted proxy a GET of the form with an unknown source is still the form [wr261204-c.X4]', async () => {
+    const { w, jar, started } = await openedBehindProxy();
+    const reply = await call(w, jar, 'GET', started.path);
+    expect(reply.status).toBe(200);
+    expectPage(reply, signInPage({ action: started.path }));
+  });
+
+  test('behind a trusted proxy a signed-in from a forwarded address is the 303 to the resume [wr261204-c.X4]', async () => {
+    const { w, jar, started } = await openedBehindProxy('203.0.113.9');
+    w.step.accounts.set('dev:one', { sub: 'dev:one', entitled: true });
+    w.step.script.push({ kind: 'signed-in', sub: 'dev:one' });
+    const reply = await call(w, jar, 'POST', started.path, {
+      headers: { ...GOOD_POST, ...forwardedFor('203.0.113.9') },
+      body: credentials('one@example.com', 'right horse'),
+    });
+    expect(reply.status, reply.body).toBe(303);
+    expectRouterHeaders(reply);
+    expect(reply.headers.location).toBe(`${ISSUER}/auth/${started.uid}`);
   });
 });
