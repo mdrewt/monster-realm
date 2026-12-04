@@ -119,7 +119,9 @@ function frameLoopMaySend(now: number): boolean {
   if (now - ownRowAt + roundTrip < STEP_MS + SEND_AHEAD_GUARD_MS) return false;
   // No step behind one that lands on a warp: the tick that drains that one moves the character
   // to another zone. `reissueDir` holds a step back while one of its direction is still queued
-  // here, so `predicted` is where the input in flight lands.
+  // here, so for a walk in one direction `predicted` is where the input in flight lands. A
+  // step in another direction can leave while that input is still queued; the server applies
+  // it in the zone entered.
   const at = predictor.predicted?.pos;
   if (at === undefined) return false;
   return !zoneWarps(rawMap.zone_id).some((w) => w.from.x === at.x && w.from.y === at.y);

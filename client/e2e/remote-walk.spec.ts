@@ -495,13 +495,17 @@ test.describe
 
     test('with a step every other tick and an Idle row between steps, the remote keeps walking, never pausing 100 ms, and settles on the last tile [np-a.9]', async () => {
       // The walker's sends are held for the whole walk. Once per walker frame the observer
-      // notices a new send, and releases the held step once the walker's own row is Idle. The
-      // client sends its next step only after the row acknowledging the previous one arrives,
-      // and the tick that drained that step wrote it with action Walking; a held step cannot
-      // reach the server, so only the next tick, finding the queue empty, writes Idle. A row
-      // that is already Idle when the send goes out releases it at once: the press at the
-      // standing start (the row is Idle at rest) and the step after a turn in place (the turn's
-      // row is Idle).
+      // notices a new send, and releases the held step once the walker's own row is Idle. With
+      // one step in flight the client sends its next step only after the row acknowledging the
+      // previous one arrives, and the tick that drained that step wrote it with action Walking;
+      // a held step cannot reach the server, so only the next tick, finding the queue empty,
+      // writes Idle. A row that is already Idle when the send goes out releases it at once: the
+      // press at the standing start (the row is Idle at rest), the step after a turn in place
+      // (the turn's row is Idle), and the one step the client sends behind a held one once two
+      // held replies have made the link measure slow (`frameLoopMaySend` in shell/movement.ts).
+      // That step reaches the server with the step before it, and the two are drained on
+      // consecutive ticks with no Idle row between them: one pair of changes in this six-tile
+      // walk, which the "most position changes" precondition allows.
       holdWalkerSends = true;
       let w: Walk;
       try {
