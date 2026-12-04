@@ -60,8 +60,16 @@ There is no per-transaction callback in the SDK, only per-row `onInsert`,
 `net/batch.ts` coalesces a burst of row callbacks into one microtask;
 `AuthoritativeStore.flushBatch()` then emits one batch signal, and the loop reconciles
 once. Views declare no primary key, so the SDK delivers view changes as insert/delete
-pairs; `connection.ts` rebuilds view-backed collections from the SDK cache before
-flushing. Keep that logic in the adapter; the store and `flushBatch` are unit-tested.
+pairs; the owner views are therefore rebuilt whole from the SDK cache, never row by row.
+`net/viewReconcile.ts` owns that rebuild, and it is dirty-only: a view's `onInsert` and
+`onDelete` handlers only `markDirty` it, and before each flush `reconcileOwnerViews`
+rebuilds the dirty views and no others, so a batch of `character` or `player` rows
+rebuilds none. Every view is marked when a snapshot applies, a connection is built, the
+store is reset on a drop, or another table's row handler throws. The batcher in
+`connection.ts` runs the rebuild only while a build is live (its snapshot applied and the
+link not dropped since): after a drop the views stay empty and dirty until the next
+build's snapshot applies, and never refill from the dead connection's cache. Keep that
+logic out of the store; the store, `flushBatch` and the reconciler are unit-tested.
 
 ## The convert / serde boundary (`convert/convert.ts`, `net/rowConvert.ts`)
 
@@ -95,7 +103,9 @@ never both for one entity (your own row is in the subscription too).
 Publish → `just gen` (never hand-edit `client/src/module_bindings/`) → `just wasm` if
 shared `game-core` types changed → `just eval` (`bindings-drift`,
 `client-surface-privacy`). A new subscription or view also needs its converter and
-store wiring.
+store wiring. A new owner view also needs its handle in `OwnerViewCache`, a `RECONCILE`
+entry (the converter into its store reconcile) and a `TRY_GROUPS` slot in
+`net/viewReconcile.ts`; `connection.ts` wires its `markDirty` handlers from `OWNER_VIEWS`.
 
 ## Gotchas
 
