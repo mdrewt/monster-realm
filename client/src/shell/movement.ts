@@ -25,6 +25,7 @@ import {
   type WasmMoveInput,
 } from '../convert/convert';
 import { RATE_LIMIT_INITIAL, rateLimitTick } from '../net/devLog';
+import type { StoreCharacter } from '../net/store';
 import { revealAfterScopeEdge } from '../net/worldScope';
 import { shouldReportZoneSyncFailure } from '../net/zoneSyncGuard';
 import { createFrameWindow, frameTick } from '../observability/frameWindow';
@@ -72,6 +73,57 @@ export let renderer: WorldRenderer | undefined;
 // doesn't snap to origin when the own entity is temporarily unresolved (warp / reconnect).
 let lastCamX = 0;
 let lastCamY = 0;
+
+// --- a second step in flight on a slow link ----------------------------------------------------
+// With one step in flight, a step leaves on the first frame after the row that acknowledges the
+// one before. Once the round trip plus that frame's wait passes STEP_MS the step misses the next
+// tick, and every tile costs two. On such a link the frame loop sends the next step while one
+// input is still unanswered (`frameLoopMaySend`).
+
+/** A round trip within this of STEP_MS, or longer, is a slow link: 50 ms is a 30 Hz frame's wait
+ *  with room to spare. Under it the frame loop sends what one step in flight sends. */
+const SEND_AHEAD_MARGIN_MS = 50;
+/** How far past a tick the early step is aimed. A step that lands before the tick leaves the
+ *  server holding two inputs of the walk until it, and `enqueue_move` refuses a press in that
+ *  moment. The round trip is two samples and a tick is not exactly on time: 15 ms covers about
+ *  6 ms of jitter on each message. It stays under a 60 Hz frame because a walk's first early
+ *  step waits this long after the row it needs, while the avatar stands: at 30 Hz a longer
+ *  guard makes that stand 100 ms. */
+const SEND_AHEAD_GUARD_MS = 15;
+// The round trips of the two `enqueueMove` calls the server answered last. A call's promise
+// settles on the server's reply, so the sample is the link there and back (and whatever else
+// delayed the reply or this thread).
+let roundTripNewest: number | undefined;
+let roundTripBefore: number | undefined;
+// The own character row the last reconcile read, and the clock reading when it first read it.
+// The server's movement tick writes that row, so a new one dates a tick (plus the link down).
+let ownRowSeen: StoreCharacter | undefined;
+let ownRowAt = Number.NEGATIVE_INFINITY;
+
+/** Whether the frame loop may send the held direction's next step at `now`: with nothing
+ *  unanswered always, and on a slow link with one input unanswered, once the step would reach
+ *  the server after the next tick, unless the character is predicted on a warp tile. */
+function frameLoopMaySend(now: number): boolean {
+  const unanswered = predictor.outstandingSteps;
+  if (unanswered === 0 && owed.count === 0) return true;
+  if (unanswered > 1 || owed.count > 1) return false;
+  // The smaller of two samples: one late reply on a fast link opens nothing.
+  if (roundTripNewest === undefined || roundTripBefore === undefined) return false;
+  const roundTrip = Math.min(roundTripNewest, roundTripBefore);
+  if (roundTrip < STEP_MS - SEND_AHEAD_MARGIN_MS) return false;
+  // The last own row left the server at its tick and took the link down; this step takes the
+  // link up. `now - ownRowAt + roundTrip` is therefore how long after that tick it arrives,
+  // however the delay splits between the two directions. Past the next tick, the input before
+  // it has been drained: the server's queue holds one input of the walk and has room for a
+  // press. With no recent row there is no wait.
+  if (now - ownRowAt + roundTrip < STEP_MS + SEND_AHEAD_GUARD_MS) return false;
+  // No step behind one that lands on a warp: the tick that drains that one moves the character
+  // to another zone. `reissueDir` holds a step back while one of its direction is still queued
+  // here, so `predicted` is where the input in flight lands.
+  const at = predictor.predicted?.pos;
+  if (at === undefined) return false;
+  return !zoneWarps(rawMap.zone_id).some((w) => w.from.x === at.x && w.from.y === at.y);
+}
 
 // Sticky DEV latch: set once the own entity renders a fractional sub-tile position
 // (proves the slide clock is wired, not raw integer tiles). Never reset to false
@@ -219,6 +271,11 @@ export function reconcileFromStore(): void {
     }
 
     const now = performance.now();
+    // The store replaces the row object on every update of it and on nothing else.
+    if (own.row !== ownRowSeen) {
+      ownRowSeen = own.row;
+      ownRowAt = now;
+    }
     // The store holds wasm-shaped rows; rebuild the SDK movement subset so the
     // single-sourced rebasing baseline (convert.ts) stays the one rule.
     const sdkFields: SdkCharacterFields = {
@@ -253,12 +310,14 @@ export function reconcileFromStore(): void {
     // pullback, re-commit the held direction so a held key keeps walking from the
     // corrected baseline (same held-state-guarded dedup + hold-commit tap/hold
     // discrimination as the rAF frame loop).
-    // gate this second continuation emitter on the same outstanding-work
-    // predicate as the rAF loop: nothing the server still owes this predictor, and no
-    // sent input still unaccounted for (`owed`, which outlives a predictor rebuild). Cost
-    // is bounded by the next authoritative batch (<= ~STEP_MS + RTT), never stuck: every
-    // server-side queue mutation writes the character row with its ack, and the reject
-    // path settles `owed` and force-reconciles here.
+    // This emitter sends only with nothing unanswered: nothing the server still owes this
+    // predictor, and no sent input still unaccounted for (`owed`, which outlives a predictor
+    // rebuild). It never sends the slow link's second step (`frameLoopMaySend`): a reconcile
+    // runs between frames, and a step sent here is predicted on top of one the frame loop
+    // just sent, two tiles between two drawn frames, which the renderer snaps. Cost is
+    // bounded by the next authoritative batch (<= ~STEP_MS + RTT), never stuck: the movement
+    // tick publishes every change of the private queue and seq on the character row, and the
+    // reject path settles `owed` and force-reconciles here.
     if (diverged && predictor.outstandingSteps === 0 && owed.count === 0 && movementGate()) {
       const heldDir = reissueDir(held.committedActive(now), predictor.lastQueuedDir);
       if (heldDir !== undefined) sendIntent({ Step: heldDir });
@@ -329,9 +388,12 @@ export function sendIntent(input: WasmMoveInput): void {
   const sent = live.reducers.enqueueMove({ input: moveInputToSdk(input), seq: BigInt(seq) });
   sent
     .then(() => {
+      const roundTrip = performance.now() - t0;
+      roundTripBefore = roundTripNewest;
+      roundTripNewest = roundTrip;
       // RTT sample — self-guarded (AM8) so no fault here can reach the rejection handler.
       try {
-        telemetry.recordRtt(performance.now() - t0);
+        telemetry.recordRtt(roundTrip);
       } catch {
         // swallowed (AM8)
       }
@@ -409,22 +471,23 @@ export function setRawMapZoneForTest(zoneId: number): void {
  *  camera, draw, and sample the frame window. */
 export function stepWorldFrame(now: number): void {
   // drain BEFORE the continuation re-issue, so a step emitted below is
-  // never drained by the frame that issued it. This is a RESIDUAL fix, not the primary one:
-  // measured, the outstanding-work gate takes press-phase render teleports from 88% to ~2%
-  // (6% at 30Hz), and this reordering takes that remainder to 0 — R1 WITHOUT the gate
-  // removes essentially none of them, so the two must not be separated. The teleport is
-  // RenderResolver's chebyshev>1 snap firing when `predicted` advances two tiles
-  // between rendered frames. Do NOT move this back below the block.
+  // never drained by the frame that issued it: the frame loop adds one predicted tile per
+  // frame at most. The outstanding-work gate removes most press-phase render teleports and
+  // this order removes more of what is left; without the gate it removes essentially none,
+  // so the two must not be separated. At 30 Hz a small share remains
+  // (`docs/send-pipeline-depth.md`). The teleport is RenderResolver's chebyshev>1 snap
+  // firing when `predicted` advances two tiles between rendered frames. Do NOT move this
+  // back below the block.
   const { snapped } = predictor.drain(now);
   // Re-issue the held dir so a held key keeps walking — but only through the movement
   // gate, so it never walks under a frame or a battle + hold-commit tap/hold
   // discrimination. A frame's push clears the held set, so a hold does NOT resume when
   // the frame closes (ctl-2, deliberately reversing the old resume-after-overlay rule).
-  // Only while the server owes nothing and no sent input is unaccounted for. sendIntent
-  // routes through the backpressured predictor.enqueue + reducer send, and no-ops if
-  // declined. Pure NOT-EMIT: it never cancels or writes predictor state, so
-  // reconcileFromStore stays the one repair path.
-  if (predictor.outstandingSteps === 0 && owed.count === 0 && movementGate()) {
+  // Only while the server owes nothing and no sent input is unaccounted for, or, on a slow
+  // link, while it owes one (`frameLoopMaySend`). sendIntent routes through the backpressured
+  // predictor.enqueue + reducer send, and no-ops if declined. Pure NOT-EMIT: it never cancels
+  // or writes predictor state, so reconcileFromStore stays the one repair path.
+  if (frameLoopMaySend(now) && movementGate()) {
     const heldDir = reissueDir(held.committedActive(now), predictor.lastQueuedDir);
     if (heldDir !== undefined) sendIntent({ Step: heldDir });
   }
