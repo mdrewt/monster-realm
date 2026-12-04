@@ -835,7 +835,6 @@ async function main(): Promise<void> {
   const link = connect({
     uri: URI,
     db: DB,
-    name: 'Player',
     store,
     signIn: SIGN_IN_MODE,
     targetKind: TARGET_KIND,
