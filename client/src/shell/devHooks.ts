@@ -1,8 +1,8 @@
 // The DEV hooks the end-to-end specs read through `window`: `snapshot` (`window.__game`), the
 // trade-session hook (`__mrTrade`), the PvP hook (`__mrPvp`) and the tactical battle hook
-// (`__mrTactics`). Each reads the shell modules' live bindings at call time. main.ts assigns them to
-// `window` inside its `import.meta.env.DEV` branch; this module registers nothing on the store, the
-// window or the document.
+// (`__mrTactics`). Each reads the shell modules' live bindings at call time. main.ts assigns them
+// to `window` inside its `import.meta.env.DEV` branch. Its module scope registers nothing on the
+// store, the window or the document; the tactical hook's two probes register only when called.
 
 import { Identity } from 'spacetimedb';
 import type { StoreTradeSessionOffer } from '../net/store';
@@ -84,7 +84,7 @@ export function snapshot() {
     stack: [...contextStack],
     // The main menu's active entry key while it is open (under a child too), else null.
     navActive: menuView?.visible ? menuState.nav.item : null,
-    // The source-to-CSS scale the renderer holds, measured through its own transform (uif-2).
+    // The source-to-CSS scale the renderer holds, measured through its own transform.
     stageScale:
       renderer === undefined
         ? null
@@ -123,12 +123,12 @@ export function snapshot() {
 // boundary that the type system cannot check across. See that file if you change any
 // method signature or return shape here.
 //
-// NOTE: __game, __mrTrade, and __mrPvp are
-// DEV-gated — the window assignments live inside `if (import.meta.env.DEV)` in main.ts, so
-// production builds drop them. The guarantee is the minifier's dead-branch elimination
-// after Vite's define-replacement of import.meta.env.DEV (NOT Rollup tree-shaking): a
-// `vite build --minify false` bundle would retain the dead branch. Server-side identity
-// authz still prevents privilege escalation (callers can only act as themselves).
+// NOTE: __game, __mrTrade, __mrPvp and __mrTactics are DEV-gated — the window assignments live
+// inside `if (import.meta.env.DEV)` in main.ts, so production builds drop them. The guarantee is
+// the minifier's dead-branch elimination after Vite's define-replacement of import.meta.env.DEV
+// (NOT Rollup tree-shaking): a `vite build --minify false` bundle would retain the dead branch.
+// With the branch gone this module's exports are unused, and the build drops the hook bodies too.
+// Server-side identity authz still prevents privilege escalation (callers act only as themselves).
 /** One side of a session as the hook hands it across the evaluate boundary. */
 interface MrSessionOffer {
   monsterIds: string[];
@@ -224,8 +224,8 @@ export const mrPvpHook = {
   cancelChallenge(challengeId: string): Promise<void> | undefined {
     return conn?.live()?.reducers.cancelChallenge({ challengeId: BigInt(challengeId) });
   },
-  // bt-16: `submitPvpAction` left the hook with the cutover — every live battle is tactical and
-  // `submit_pvp_action` is no longer a reducer (bt-17); the e2e drives turns by virtual buttons.
+  // No battle-action method: every live battle is tactical, and the e2e drives turns by virtual
+  // buttons.
   allChallenges(): Array<{
     challengeId: string;
     challenger: string;
@@ -242,7 +242,7 @@ export const mrPvpHook = {
   allPlayers(): Array<{ identity: string; name: string }> {
     return store.allPlayers().map((p) => ({ identity: p.identity, name: p.name }));
   },
-  // bt-15 (BT15.4): every `battle_challenge` row as the SDK cache holds it, with the format the
+  // Every `battle_challenge` row as the SDK cache holds it, with the format the
   // server derived from the committed party's length — the e2e's oracle for the party-size pick.
   challengeFormats(): Array<{
     challengeId: string;
@@ -268,7 +268,7 @@ export const mrPvpHook = {
   // An EMPTY activeSkillIds array means the side has no monster at its active index: the
   // opponent's side of a PvP battle while it is Deploying (schema.rs `my_battle` delivers it
   // empty), else an abnormal server state; callers must not submit an action built from it.
-  // bt-16: `hp` is the active monster's HP as the ANCHOR mirrors it (tactics.rs `mirror_hp`),
+  // `hp` is the active monster's HP as the ANCHOR mirrors it (tactics.rs `mirror_hp`),
   // -1 without an active monster — the e2e's oracle that a mid-battle anchor update (a
   // delete + insert pair on the view) reached this client and kept the row. `teamSize` is the
   // side's team length as the store holds it (0 for that hidden Deploying side).
@@ -301,14 +301,14 @@ export const mrPvpHook = {
   },
 };
 
-// bt-12 (BT12.5): the tactical e2e's READ-ONLY hook — the local player's tactical battle as the store
+// The tactical e2e's READ-ONLY hook — the local player's tactical battle as the store
 // holds it (the rows the player's own views carry: never a seed, never the opponent's plan) and the
 // own monsters' HP. No reducer reaches through it; every battle action in the e2e is a virtual
-// button. bt-15 (BT15.4) adds the secrecy oracles: the raw SDK-cache rows of the two owner-only
+// button. It also carries the secrecy oracles: the raw SDK-cache rows of the two owner-only
 // views, a row-callback probe over them, the transcript's tags and an ad-hoc subscription probe
 // (the server's refusal of a private table) — reads and observers only. Fingerprinted by
 // scripts/verify-build-hooks.mjs beside the other three.
-/** bt-15 (BT15.4): the e2e's row probe — every myBattleDeploy / myBattleQueue callback since arming. */
+/** The e2e's row probe — every myBattleDeploy / myBattleQueue callback since arming. */
 let rowProbeState: {
   readonly counts: { deploy: number; queue: number };
   readonly off: () => void;

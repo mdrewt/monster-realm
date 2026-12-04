@@ -1280,18 +1280,18 @@ map, the predictor, the renderer handle, the DEV latch and counters and the last
 (`lastRendered`). `shell/input.ts` calls `sendIntent` and `jump` from the router. `main.ts` calls
 `switchZone` and `resetPredictionState` from the `connect` callbacks (and clears `owed` on a
 reconnect through its own method), `reconcileFromStore` from the batch listener it registers, and
-hands `zoneWarps` to `connect`; the DEV snapshot hands out `step` and `jump`. `main.ts` calls the
-module's owner functions:
+hands `zoneWarps` to `connect`. `main.ts` calls the module's owner functions:
 - `main()` mounts the world renderer it builds (`adoptRenderer`) and what the telemetry bootstrap
   resolves to (`adoptTelemetry`);
 - the frame loop runs the world step (`stepWorldFrame`): it drains the predictor, re-issues a held
   direction, resolves the characters to draw, latches fractional own motion, holds the camera,
   draws and samples the frame window;
 - the connection's scope callback decides whether the world step draws characters
-  (`revealWorldAfterScopeEdge`);
-- the DEV snapshot's test-only zone setter replaces the module's map with another zone's, without
-  the zone switch: nothing is validated or drawn, and the active zone and the prediction stay
-  (`setRawMapZoneForTest`).
+  (`revealWorldAfterScopeEdge`).
+
+The DEV snapshot (`shell/devHooks.ts`) hands out `step`, `jump` and the module's test-only zone
+setter (`setRawMapZoneForTest`), which replaces the module's map with another zone's without the
+zone switch: nothing is validated or drawn, and the active zone and the prediction stay.
 
 `resetPredictionState` also re-baselines the session-event latches (`resetEmitLatches`) and resets
 the battle frame. Its module scope builds the boot map, the predictor, the owed-input set, the
@@ -1364,8 +1364,9 @@ state. `shell/input.ts` reads `menuState` and `signInGateView()` and calls the o
 from the router and the accelerators (`openMenu`, `applyMenuStep`). `shell/devHooks.ts` reads
 `menuState` for the DEV snapshot. `main.ts` reads `signInGateView()` in a `connect` callback,
 shows the gate again from `onReady` and `onReconnect` (`showSignInGate`), and passes
-`applySignInGate` and `applyWorldGate` the `connect` callbacks' reports. `shell/commands.ts`'s dispatcher reads `signInGateView()` and
-calls the open and Start's hold on the gate (`openMenu`, `holdSignInGate`).
+`applySignInGate` and `applyWorldGate` the `connect` callbacks' reports. `shell/commands.ts`'s
+dispatcher reads `signInGateView()` and calls the open and Start's hold on the gate (`openMenu`,
+`holdSignInGate`).
 It registers two batch listeners that call into the module: `lowerGateOnJoin` (the gates go down
 once the own player row is in the store), right after the account listeners, and the request
 notices listener, which announces a new request and then calls `followRequestBadge` (a flip of the
@@ -1450,8 +1451,9 @@ battle hook (`mrTacticsHook`), whose row probe is the module's one `let` binding
 session, movement, frames, menu, views and battle-frame bindings through their imports when it is
 called, and the reducer methods send through the live connection, with ids crossing as decimal
 strings. `main.ts` assigns the four to `window` (`__game`, `__mrTrade`, `__mrPvp`, `__mrTactics`)
-inside its `import.meta.env.DEV` branch, so a production build carries none of them. The module
-registers nothing, writes nothing to the document and resolves no string.
+inside its `import.meta.env.DEV` branch, so a production build carries none of them. Its module
+scope registers nothing, writes nothing to the document and resolves no string; the row probe
+registers its table callbacks, and the subscription probe its subscription, only when called.
 
 A lower shell module reaches upward through a port `main.ts` installs, or through the parameter
 object of a frame-loop pump. Five ports are installed. The world hint's host (`installHintHost`,

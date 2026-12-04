@@ -7,12 +7,12 @@
 // Only this module assigns its bindings. `shell/input.ts` calls `sendIntent` and `jump` from the
 // router. `main.ts` reads the bindings through their imports and changes them only by calling it:
 // `switchZone` and `resetPredictionState` from the `connect` callbacks, `owed`'s own `clear` on a
-// reconnect, `reconcileFromStore` from the batch listener it registers, and five owner functions —
+// reconnect, `reconcileFromStore` from the batch listener it registers, and four owner functions:
 // the renderer and telemetry mounts (`adoptRenderer`, `adoptTelemetry`), the world step
-// (`stepWorldFrame`), the scope callback's reveal (`revealWorldAfterScopeEdge`) and the DEV
-// snapshot's test-only zone setter (`setRawMapZoneForTest`). The module scope builds the boot map,
-// the predictor, the owed-input set, the render resolver and the frame window; it registers
-// nothing, writes nothing to the document and resolves no string.
+// (`stepWorldFrame`) and the scope callback's reveal (`revealWorldAfterScopeEdge`).
+// `shell/devHooks.ts` reads them; its snapshot hands out the zone setter (`setRawMapZoneForTest`).
+// The module scope builds the boot map, the predictor, the owed-input set, the render resolver and
+// the frame window; it registers nothing, writes nothing to the document and resolves no string.
 
 // client-wasm (built `wasm-pack build client-wasm --target bundler`; resolved by
 // vite-plugin-wasm, awaited at module top level — see vite.config.ts / server.fs.allow).

@@ -495,7 +495,7 @@ store.onBatchApplied(() => {
 });
 
 // D-17.5-E: DEV-only test hooks. Only the window ASSIGNMENTS are gated —
-// the hooks themselves are imported from shell/devHooks.ts, which registers nothing.
+// the hooks themselves are imported from shell/devHooks.ts, which registers nothing at import.
 if (import.meta.env.DEV) {
   (window as unknown as { __game: typeof snapshot }).__game = snapshot;
   (window as unknown as { __mrTrade: typeof mrTradeHook }).__mrTrade = mrTradeHook;
