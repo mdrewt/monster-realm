@@ -14,6 +14,7 @@ import {
   devPasswordStep,
   hashPassword,
   MAX_CONCURRENT_HASHES,
+  MAX_CONCURRENT_HASHES_PER_ADDRESS,
   MAX_EMAIL_LENGTH,
   MAX_PASSWORD_LENGTH,
   PASSWORD_FAILURE_LIMIT,
@@ -41,6 +42,19 @@ const NBSP = String.fromCharCode(0x00a0);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const PHC = /^\$argon2id\$v=19\$m=(\d+),t=(\d+),p=(\d+)\$([A-Za-z0-9+/]+)\$([A-Za-z0-9+/]+)$/;
 const PASSWORD_SHAPE = /^[A-Za-z0-9_-]{24}$/;
+
+// Source addresses from the documentation ranges.
+const ADDRESS = '203.0.113.7';
+const OTHER_ADDRESS = '203.0.113.8';
+const THIRD_ADDRESS = '203.0.113.9';
+const V6_A = '2001:db8:1:2::1';
+const V6_SAME_64 = '2001:db8:1:2:ffff::2';
+const V6_OTHER_64 = '2001:db8:1:3::1';
+
+/** A distinct IPv4 address per index, outside the range of the named addresses above. */
+function spread(i: number): string {
+  return `198.51.100.${i + 1}`;
+}
 
 const T0 = 1_800_000_000;
 let t = T0;
@@ -500,7 +514,7 @@ describe('devAccounts', () => {
     expect(await reasonOf(() => accounts.setEntitled(email, true))).toBe('invalid-email');
     await expect(accounts.find(email)).resolves.toBeUndefined();
     const step = devPasswordStep(store.adapter, { failures: limiter() });
-    expect((await step.attempt(email, 'anything')).kind).toBe('refused');
+    expect((await step.attempt(email, 'anything', ADDRESS)).kind).toBe('refused');
   });
 
   test('a DevAccountError is an Error carrying its reason', async () => {
@@ -546,8 +560,10 @@ describe('devAccounts', () => {
 
     await accounts.setEntitled('player@example.com', true);
     const step = devPasswordStep(store.adapter, { failures: limiter() });
-    expect(await step.attempt('player@example.com', created.password)).toEqual({ kind: 'refused' });
-    expect(await step.attempt('player@example.com', reset.password)).toEqual({
+    expect(await step.attempt('player@example.com', created.password, ADDRESS)).toEqual({
+      kind: 'refused',
+    });
+    expect(await step.attempt('player@example.com', reset.password, ADDRESS)).toEqual({
       kind: 'signed-in',
       sub: created.account.sub,
     });
@@ -684,7 +700,9 @@ describe('the second a password last changed', () => {
       );
     expect(await step.account(account.sub)).toBeUndefined();
     expect(await accounts.find('player@example.com')).toBeUndefined();
-    expect(await step.attempt('player@example.com', password)).toEqual({ kind: 'refused' });
+    expect(await step.attempt('player@example.com', password, ADDRESS)).toEqual({
+      kind: 'refused',
+    });
   });
 });
 
@@ -698,7 +716,7 @@ describe('the password step: attempt', () => {
     const { verify, calls } = counting();
     const failures = limiter();
     const step = devPasswordStep(store.adapter, { failures, verifyPassword: verify });
-    expect(await step.attempt('Player@Example.com', password)).toEqual({
+    expect(await step.attempt('Player@Example.com', password, ADDRESS)).toEqual({
       kind: 'signed-in',
       sub: account.sub,
     });
@@ -714,7 +732,9 @@ describe('the password step: attempt', () => {
     const { verify, calls } = counting();
     const failures = limiter();
     const step = devPasswordStep(store.adapter, { failures, verifyPassword: verify });
-    expect(await step.attempt('player@example.com', password)).toEqual({ kind: 'not-owned' });
+    expect(await step.attempt('player@example.com', password, ADDRESS)).toEqual({
+      kind: 'not-owned',
+    });
     expect(calls).toHaveLength(1);
     expect(failures.size).toBe(0);
   });
@@ -725,7 +745,9 @@ describe('the password step: attempt', () => {
     const { verify, calls } = counting();
     const failures = limiter();
     const step = devPasswordStep(store.adapter, { failures, verifyPassword: verify });
-    expect(await step.attempt('player@example.com', 'wrong-password')).toEqual({ kind: 'refused' });
+    expect(await step.attempt('player@example.com', 'wrong-password', ADDRESS)).toEqual({
+      kind: 'refused',
+    });
     expect(calls).toHaveLength(1);
     expect(failures.size).toBe(1);
   });
@@ -737,8 +759,12 @@ describe('the password step: attempt', () => {
     const { verify, calls } = counting();
     const failures = limiter();
     const step = devPasswordStep(store.adapter, { failures, verifyPassword: verify });
-    expect(await step.attempt('nobody@example.com', 'anything')).toEqual({ kind: 'refused' });
-    expect(await step.attempt('else@example.com', 'something')).toEqual({ kind: 'refused' });
+    expect(await step.attempt('nobody@example.com', 'anything', ADDRESS)).toEqual({
+      kind: 'refused',
+    });
+    expect(await step.attempt('else@example.com', 'something', ADDRESS)).toEqual({
+      kind: 'refused',
+    });
     expect(calls).toHaveLength(2);
     expectServiceHashShape(calls[0]![0]);
     expect(calls[1]![0]).toBe(calls[0]![0]);
@@ -761,11 +787,13 @@ describe('the password step: attempt', () => {
     const failures = limiter();
     const step = devPasswordStep(store.adapter, { failures, verifyPassword: verify });
     for (let i = 0; i < 10; i += 1) {
-      expect(await step.attempt(email, password)).toEqual({ kind: 'refused' });
+      expect(await step.attempt(email, password, ADDRESS)).toEqual({ kind: 'refused' });
     }
     expect(calls).toEqual([]);
     expect(failures.size).toBe(0);
-    expect((await step.attempt('player@example.com', created.password)).kind).toBe('signed-in');
+    expect((await step.attempt('player@example.com', created.password, ADDRESS)).kind).toBe(
+      'signed-in',
+    );
   });
 
   test('a password of exactly 128 code units is evaluated', async () => {
@@ -773,8 +801,10 @@ describe('the password step: attempt', () => {
     await devAccounts(store.adapter).create('player@example.com', { entitled: true });
     const { verify, calls } = counting();
     const step = devPasswordStep(store.adapter, { failures: limiter(), verifyPassword: verify });
-    expect(await step.attempt('player@example.com', 'x'.repeat(128))).toEqual({ kind: 'refused' });
-    expect(await step.attempt('player@example.com', DRAGON.repeat(64))).toEqual({
+    expect(await step.attempt('player@example.com', 'x'.repeat(128), ADDRESS)).toEqual({
+      kind: 'refused',
+    });
+    expect(await step.attempt('player@example.com', DRAGON.repeat(64), ADDRESS)).toEqual({
       kind: 'refused',
     });
     expect(calls).toHaveLength(2);
@@ -790,14 +820,14 @@ describe('the password step: attempt', () => {
     const answers: Outcome[] = [];
     for (let i = 0; i < 5; i += 1) {
       t = T0 + i * 10;
-      answers.push(await step.attempt('player@example.com', `wrong-${i}`));
+      answers.push(await step.attempt('player@example.com', `wrong-${i}`, ADDRESS));
     }
     t = T0 + 50;
-    answers.push(await step.attempt('player@example.com', 'wrong-5'));
+    answers.push(await step.attempt('player@example.com', 'wrong-5', ADDRESS));
     t = T0 + 60;
-    answers.push(await step.attempt('player@example.com', password));
+    answers.push(await step.attempt('player@example.com', password, ADDRESS));
     t = T0 + 599;
-    answers.push(await step.attempt('player@example.com', password));
+    answers.push(await step.attempt('player@example.com', password, ADDRESS));
     expect(answers.map((a) => a.kind)).toEqual([
       'refused',
       'refused',
@@ -811,7 +841,7 @@ describe('the password step: attempt', () => {
     expect(calls).toHaveLength(5); // nothing is hashed while locked
 
     t = T0 + 600; // ten minutes after the first failure
-    expect(await step.attempt('player@example.com', password)).toEqual({
+    expect(await step.attempt('player@example.com', password, ADDRESS)).toEqual({
       kind: 'signed-in',
       sub: account.sub,
     });
@@ -832,11 +862,15 @@ describe('the password step: attempt', () => {
       `player${FULLWIDTH_AT}example.com`,
     ];
     for (const spelling of spellings) {
-      expect((await step.attempt(spelling, 'wrong')).kind, spelling).toBe('refused');
+      expect((await step.attempt(spelling, 'wrong', ADDRESS)).kind, spelling).toBe('refused');
     }
-    expect((await step.attempt('player@example.com', player.password)).kind).toBe('locked');
-    expect((await step.attempt('PLAYER@EXAMPLE.COM', player.password)).kind).toBe('locked');
-    expect(await step.attempt('other@example.com', other.password)).toEqual({
+    expect((await step.attempt('player@example.com', player.password, ADDRESS)).kind).toBe(
+      'locked',
+    );
+    expect((await step.attempt('PLAYER@EXAMPLE.COM', player.password, ADDRESS)).kind).toBe(
+      'locked',
+    );
+    expect(await step.attempt('other@example.com', other.password, ADDRESS)).toEqual({
       kind: 'signed-in',
       sub: other.account.sub,
     });
@@ -856,15 +890,15 @@ describe('the password step: attempt', () => {
       const kinds: string[] = [];
       for (let i = 0; i < 6; i += 1) {
         t = T0 + i;
-        kinds.push((await step.attempt(email, `wrong-${i}`)).kind);
+        kinds.push((await step.attempt(email, `wrong-${i}`, ADDRESS)).kind);
       }
       t = T0 + 10;
-      kinds.push((await step.attempt(email, right)).kind);
+      kinds.push((await step.attempt(email, right, ADDRESS)).kind);
       t = T0 + 599;
-      kinds.push((await step.attempt(email, 'wrong-again')).kind);
+      kinds.push((await step.attempt(email, 'wrong-again', ADDRESS)).kind);
       t = T0 + 600;
-      kinds.push((await step.attempt(email, 'wrong-later')).kind);
-      kinds.push((await step.attempt(email, 'wrong-last')).kind);
+      kinds.push((await step.attempt(email, 'wrong-later', ADDRESS)).kind);
+      kinds.push((await step.attempt(email, 'wrong-last', ADDRESS)).kind);
       return { kinds, hashes: calls.length };
     }
     const known = await script('player@example.com');
@@ -894,10 +928,10 @@ describe('the password step: attempt', () => {
       const step = devPasswordStep(store.adapter, { failures: limiter() });
       const kinds: string[] = [];
       for (let i = 0; i < 4; i += 1)
-        kinds.push((await step.attempt('player@example.com', 'bad')).kind);
-      kinds.push((await step.attempt('player@example.com', password)).kind);
-      kinds.push((await step.attempt('player@example.com', 'bad')).kind);
-      kinds.push((await step.attempt('player@example.com', 'bad')).kind);
+        kinds.push((await step.attempt('player@example.com', 'bad', ADDRESS)).kind);
+      kinds.push((await step.attempt('player@example.com', password, ADDRESS)).kind);
+      kinds.push((await step.attempt('player@example.com', 'bad', ADDRESS)).kind);
+      kinds.push((await step.attempt('player@example.com', 'bad', ADDRESS)).kind);
       expect(kinds, `entitled=${entitled}`).toEqual([
         'refused',
         'refused',
@@ -921,11 +955,13 @@ describe('the password step: attempt', () => {
     const failures = limiter();
     const step = devPasswordStep(store.adapter, { failures, verifyPassword: failing });
     for (let i = 0; i < 5; i += 1) {
-      await expect(step.attempt('player@example.com', 'whatever')).rejects.toThrow();
+      await expect(step.attempt('player@example.com', 'whatever', ADDRESS)).rejects.toThrow();
     }
     expect(calls).toBe(5);
     expect(failures.size).toBe(1);
-    expect(await step.attempt('player@example.com', 'whatever')).toEqual({ kind: 'locked' });
+    expect(await step.attempt('player@example.com', 'whatever', ADDRESS)).toEqual({
+      kind: 'locked',
+    });
     expect(calls).toBe(5);
   });
 
@@ -938,20 +974,20 @@ describe('the password step: attempt', () => {
     const failures = limiter();
     const step = devPasswordStep(store.adapter, { failures, verifyPassword: verify });
     const inFlight = Array.from({ length: MAX_CONCURRENT_HASHES }, (_, i) =>
-      step.attempt(`waiting-${i}@example.com`, 'pw'),
+      step.attempt(`waiting-${i}@example.com`, 'pw', spread(i)),
     );
     await settle();
     expect(pending).toHaveLength(MAX_CONCURRENT_HASHES);
     expect(failures.size).toBe(MAX_CONCURRENT_HASHES);
 
-    expect(await step.attempt('player@example.com', password)).toEqual({ kind: 'busy' });
-    expect(await step.attempt('busy@example.com', 'pw')).toEqual({ kind: 'busy' });
+    expect(await step.attempt('player@example.com', password, ADDRESS)).toEqual({ kind: 'busy' });
+    expect(await step.attempt('busy@example.com', 'pw', ADDRESS)).toEqual({ kind: 'busy' });
     expect(pending).toHaveLength(MAX_CONCURRENT_HASHES);
     expect(failures.size).toBe(MAX_CONCURRENT_HASHES); // neither busy email was counted
 
     pending[0]!.resolve(false);
     expect(await inFlight[0]).toEqual({ kind: 'refused' });
-    const next = step.attempt('player@example.com', password);
+    const next = step.attempt('player@example.com', password, ADDRESS);
     await settle();
     expect(pending).toHaveLength(MAX_CONCURRENT_HASHES + 1);
     pending[MAX_CONCURRENT_HASHES]!.resolve(true);
@@ -970,7 +1006,7 @@ describe('the password step: attempt', () => {
     const step = devPasswordStep(store.adapter, { failures, verifyPassword: verify });
     const kinds: string[] = [];
     const all = Array.from({ length: 10 }, (_, i) =>
-      step.attempt(`burst-${i}@example.com`, 'pw').then((outcome) => {
+      step.attempt(`burst-${i}@example.com`, 'pw', spread(i)).then((outcome) => {
         kinds.push(outcome.kind);
         return outcome;
       }),
@@ -990,7 +1026,7 @@ describe('the password step: attempt', () => {
     const { verify, pending } = blocking();
     const step = devPasswordStep(store.adapter, { failures: limiter(), verifyPassword: verify });
     const inFlight = Array.from({ length: MAX_CONCURRENT_HASHES }, (_, i) =>
-      step.attempt(`w-${i}@example.com`, 'pw'),
+      step.attempt(`w-${i}@example.com`, 'pw', spread(i)),
     );
     const settled = Promise.allSettled(inFlight); // handles every rejection from the start
     await settle();
@@ -999,7 +1035,7 @@ describe('the password step: attempt', () => {
     expect((await settled).map((result) => result.status)).toEqual(
       Array.from({ length: MAX_CONCURRENT_HASHES }, () => 'rejected'),
     );
-    const after = step.attempt('later@example.com', 'pw');
+    const after = step.attempt('later@example.com', 'pw', spread(MAX_CONCURRENT_HASHES));
     await settle();
     expect(pending).toHaveLength(MAX_CONCURRENT_HASHES + 1);
     pending[MAX_CONCURRENT_HASHES]!.resolve(false);
@@ -1018,7 +1054,7 @@ describe('the password step: attempt', () => {
     const { verify, calls } = counting(later);
     const step = devPasswordStep(store.adapter, { failures: limiter(), verifyPassword: verify });
     const outcomes = await Promise.all(
-      Array.from({ length: 20 }, () => step.attempt('player@example.com', 'guess')),
+      Array.from({ length: 20 }, () => step.attempt('player@example.com', 'guess', ADDRESS)),
     );
     expect(calls.length).toBeLessThanOrEqual(5);
     expect(outcomes.filter((o) => o.kind === 'refused')).toHaveLength(calls.length);
@@ -1035,12 +1071,12 @@ describe('the password step: attempt', () => {
         });
       });
     const { verify, calls } = counting(later);
-    const failures = createRateLimiter({ limit: 2, windowSeconds: 600, now });
+    const failures = createRateLimiter({ limit: 1, windowSeconds: 600, now });
     const step = devPasswordStep(store.adapter, { failures, verifyPassword: verify });
     const outcomes = await Promise.all(
-      Array.from({ length: 20 }, () => step.attempt('player@example.com', 'guess')),
+      Array.from({ length: 20 }, () => step.attempt('player@example.com', 'guess', ADDRESS)),
     );
-    expect(calls.length).toBeLessThanOrEqual(2);
+    expect(calls.length).toBeLessThanOrEqual(1);
     expect(outcomes.filter((o) => o.kind === 'refused')).toHaveLength(calls.length);
     expect(outcomes.some((o) => o.kind === 'locked')).toBe(true);
   });
@@ -1055,10 +1091,10 @@ describe('the password step: attempt', () => {
     const step = devPasswordStep(store.adapter);
     const kinds: string[] = [];
     for (let i = 0; i < 5; i += 1)
-      kinds.push((await step.attempt('player@example.com', 'bad')).kind);
-    kinds.push((await step.attempt('player@example.com', password)).kind);
+      kinds.push((await step.attempt('player@example.com', 'bad', ADDRESS)).kind);
+    kinds.push((await step.attempt('player@example.com', password, ADDRESS)).kind);
     vi.setSystemTime((T0 + 599) * 1000);
-    kinds.push((await step.attempt('player@example.com', password)).kind);
+    kinds.push((await step.attempt('player@example.com', password, ADDRESS)).kind);
     expect(kinds).toEqual([
       'refused',
       'refused',
@@ -1069,9 +1105,402 @@ describe('the password step: attempt', () => {
       'locked',
     ]);
     vi.setSystemTime((T0 + 600) * 1000);
-    expect(await step.attempt('player@example.com', password)).toEqual({
+    expect(await step.attempt('player@example.com', password, ADDRESS)).toEqual({
       kind: 'signed-in',
       sub: account.sub,
     });
+  });
+});
+
+/** Five wrong passwords for `email` from `address`, one after another; their kinds. */
+async function failFive(step: Step, email: string, address: string): Promise<string[]> {
+  const kinds: string[] = [];
+  for (let i = 0; i < PASSWORD_FAILURE_LIMIT; i += 1) {
+    kinds.push((await step.attempt(email, `wrong-${i}`, address)).kind);
+  }
+  return kinds;
+}
+
+const FIVE_REFUSED = ['refused', 'refused', 'refused', 'refused', 'refused'];
+
+describe('the password lock is per email and source address', () => {
+  test('five wrong passwords from one address lock the email for that address only, the right password included [wr261204-c.X1]', async () => {
+    const store = memoryStore();
+    const { account, password } = await devAccounts(store.adapter).create('player@example.com', {
+      entitled: true,
+    });
+    const { verify, calls } = counting();
+    const step = devPasswordStep(store.adapter, { failures: limiter(), verifyPassword: verify });
+    expect(await failFive(step, 'player@example.com', ADDRESS)).toEqual(FIVE_REFUSED);
+    expect(calls).toHaveLength(5);
+
+    expect(await step.attempt('player@example.com', password, ADDRESS)).toEqual({ kind: 'locked' });
+    expect(calls).toHaveLength(5); // nothing is hashed for the locked address
+
+    expect(await step.attempt('player@example.com', password, OTHER_ADDRESS)).toEqual({
+      kind: 'signed-in',
+      sub: account.sub,
+    });
+    expect(calls).toHaveLength(6);
+  });
+
+  test('a lock does not follow the address to another account [wr261204-c.X1]', async () => {
+    const store = memoryStore();
+    const accounts = devAccounts(store.adapter);
+    const player = await accounts.create('player@example.com', { entitled: true });
+    const other = await accounts.create('other@example.com', { entitled: true });
+    const step = devPasswordStep(store.adapter, { failures: limiter() });
+    expect(await failFive(step, 'player@example.com', ADDRESS)).toEqual(FIVE_REFUSED);
+    expect((await step.attempt('player@example.com', player.password, ADDRESS)).kind).toBe(
+      'locked',
+    );
+    expect(await step.attempt('other@example.com', other.password, ADDRESS)).toEqual({
+      kind: 'signed-in',
+      sub: other.account.sub,
+    });
+  });
+
+  test('each address lock lifts ten minutes after that address first failed, whatever another address did [wr261204-c.X1]', async () => {
+    const store = memoryStore();
+    const { account, password } = await devAccounts(store.adapter).create('player@example.com', {
+      entitled: true,
+    });
+    const step = devPasswordStep(store.adapter, { failures: limiter() });
+    const kinds: string[] = [];
+    for (let i = 0; i < PASSWORD_FAILURE_LIMIT; i += 1) {
+      t = T0 + i * 10;
+      kinds.push((await step.attempt('player@example.com', `wrong-${i}`, ADDRESS)).kind);
+    }
+    for (let i = 0; i < PASSWORD_FAILURE_LIMIT; i += 1) {
+      t = T0 + 300 + i * 10;
+      kinds.push((await step.attempt('player@example.com', `other-${i}`, OTHER_ADDRESS)).kind);
+    }
+    expect(kinds).toEqual([...FIVE_REFUSED, ...FIVE_REFUSED]);
+
+    t = T0 + 599;
+    expect((await step.attempt('player@example.com', password, ADDRESS)).kind).toBe('locked');
+    t = T0 + 600;
+    expect(await step.attempt('player@example.com', password, ADDRESS)).toEqual({
+      kind: 'signed-in',
+      sub: account.sub,
+    });
+    expect((await step.attempt('player@example.com', password, OTHER_ADDRESS)).kind).toBe('locked');
+    t = T0 + 899;
+    expect((await step.attempt('player@example.com', password, OTHER_ADDRESS)).kind).toBe('locked');
+    t = T0 + 900;
+    expect(await step.attempt('player@example.com', password, OTHER_ADDRESS)).toEqual({
+      kind: 'signed-in',
+      sub: account.sub,
+    });
+  });
+
+  test('two IPv6 addresses in one /64 share a lock and an address in another /64 does not [wr261204-c.X1]', async () => {
+    const store = memoryStore();
+    const { account, password } = await devAccounts(store.adapter).create('player@example.com', {
+      entitled: true,
+    });
+    const { verify, calls } = counting();
+    const step = devPasswordStep(store.adapter, { failures: limiter(), verifyPassword: verify });
+    expect(await failFive(step, 'player@example.com', V6_A)).toEqual(FIVE_REFUSED);
+    expect(await step.attempt('player@example.com', password, V6_SAME_64)).toEqual({
+      kind: 'locked',
+    });
+    expect(calls).toHaveLength(5);
+    expect(await step.attempt('player@example.com', password, V6_OTHER_64)).toEqual({
+      kind: 'signed-in',
+      sub: account.sub,
+    });
+  });
+
+  test('a right password gives back only its own address slot, and the other address keeps all five [wr261204-c.X1]', async () => {
+    const store = memoryStore();
+    const { password } = await devAccounts(store.adapter).create('player@example.com', {
+      entitled: true,
+    });
+    const step = devPasswordStep(store.adapter, { failures: limiter() });
+    const kinds: string[] = [];
+    for (let i = 0; i < PASSWORD_FAILURE_LIMIT - 1; i += 1) {
+      kinds.push((await step.attempt('player@example.com', 'bad', ADDRESS)).kind);
+    }
+    kinds.push((await step.attempt('player@example.com', password, OTHER_ADDRESS)).kind);
+    kinds.push((await step.attempt('player@example.com', 'bad', ADDRESS)).kind);
+    kinds.push((await step.attempt('player@example.com', 'bad', ADDRESS)).kind);
+    expect(kinds).toEqual([
+      'refused',
+      'refused',
+      'refused',
+      'refused',
+      'signed-in',
+      'refused',
+      'locked',
+    ]);
+    expect(await failFive(step, 'player@example.com', OTHER_ADDRESS)).toEqual(FIVE_REFUSED);
+    expect((await step.attempt('player@example.com', 'bad', OTHER_ADDRESS)).kind).toBe('locked');
+  });
+
+  test('the email spelling is normalised inside the address lock [wr261204-c.X1]', async () => {
+    const store = memoryStore();
+    const { account, password } = await devAccounts(store.adapter).create('player@example.com', {
+      entitled: true,
+    });
+    const step = devPasswordStep(store.adapter, { failures: limiter() });
+    expect(await failFive(step, 'player@example.com', ADDRESS)).toEqual(FIVE_REFUSED);
+    expect((await step.attempt('PLAYER@Example.COM', password, ADDRESS)).kind).toBe('locked');
+    expect(await step.attempt('PLAYER@Example.COM', password, OTHER_ADDRESS)).toEqual({
+      kind: 'signed-in',
+      sub: account.sub,
+    });
+  });
+
+  test('without injected deps a lock from one address leaves the right password from another address signing in [wr261204-c.X1]', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(T0 * 1000);
+    const store = memoryStore();
+    const { account, password } = await devAccounts(store.adapter).create('player@example.com', {
+      entitled: true,
+    });
+    const step = devPasswordStep(store.adapter);
+    expect(await failFive(step, 'player@example.com', ADDRESS)).toEqual(FIVE_REFUSED);
+    expect((await step.attempt('player@example.com', password, ADDRESS)).kind).toBe('locked');
+    expect(await step.attempt('player@example.com', password, OTHER_ADDRESS)).toEqual({
+      kind: 'signed-in',
+      sub: account.sub,
+    });
+  });
+
+  test('an email and an address never run together into the lock of another pair [wr261204-c.X1]', async () => {
+    // Two pairs that read alike written end to end; these digits lie outside the documentation ranges.
+    const store = memoryStore();
+    const { verify, calls } = counting();
+    const failures = limiter();
+    const step = devPasswordStep(store.adapter, { failures, verifyPassword: verify });
+    expect(await failFive(step, 'x@y.1', '12.3.4.5')).toEqual(FIVE_REFUSED);
+    expect(await step.attempt('x@y.1', 'wrong-5', '12.3.4.5')).toEqual({ kind: 'locked' });
+    expect(calls).toHaveLength(5);
+    expect(failures.size).toBe(1);
+
+    expect(await step.attempt('x@y.11', 'wrong-0', '2.3.4.5')).toEqual({ kind: 'refused' });
+    expect(calls).toHaveLength(6);
+    expect(failures.size).toBe(2);
+    const kinds: string[] = [];
+    for (let i = 1; i < PASSWORD_FAILURE_LIMIT + 1; i += 1) {
+      kinds.push((await step.attempt('x@y.11', `wrong-${i}`, '2.3.4.5')).kind);
+    }
+    expect(kinds).toEqual(['refused', 'refused', 'refused', 'refused', 'locked']);
+    expect(calls).toHaveLength(10);
+    expect(failures.size).toBe(2);
+  });
+});
+
+/** The attempt's outcome once queued work has run, or 'pending' while it waits inside the hash. */
+async function outcomeAfterSettle(attempt: Promise<Outcome>): Promise<Outcome | 'pending'> {
+  let result: Outcome | 'pending' = 'pending';
+  void attempt.then((outcome) => {
+    result = outcome;
+  });
+  await settle();
+  return result;
+}
+
+/** Runs one attempt through a blocking verify, answering its hash (if it reaches one) with `right`. */
+async function answered(
+  pending: Pending[],
+  attempt: () => Promise<Outcome>,
+  right: boolean,
+): Promise<Outcome> {
+  const before = pending.length;
+  const result = attempt();
+  await settle();
+  if (pending.length > before) pending[pending.length - 1]!.resolve(right);
+  return result;
+}
+
+describe('one address holds at most its share of the concurrent hashes', () => {
+  test('one address may hold 2 of the 4 concurrent hashes [wr261204-c.X2]', () => {
+    expect(MAX_CONCURRENT_HASHES_PER_ADDRESS).toBe(2);
+    expect(MAX_CONCURRENT_HASHES).toBe(4);
+  });
+
+  test('with two attempts of one address inside the hash, its next is busy, unhashed and uncounted for any email [wr261204-c.X2]', async () => {
+    const store = memoryStore();
+    const { password } = await devAccounts(store.adapter).create('player@example.com', {
+      entitled: true,
+    });
+    const { verify, pending } = blocking();
+    const failures = limiter();
+    const step = devPasswordStep(store.adapter, { failures, verifyPassword: verify });
+    void step.attempt('w-0@example.com', 'pw', ADDRESS);
+    void step.attempt('w-1@example.com', 'pw', ADDRESS);
+    await settle();
+    expect(pending).toHaveLength(2);
+    expect(failures.size).toBe(2);
+
+    for (const [email, guess] of [
+      ['player@example.com', password],
+      ['fresh@example.com', 'pw'],
+      ['w-0@example.com', 'pw'],
+    ] as const) {
+      expect(await outcomeAfterSettle(step.attempt(email, guess, ADDRESS)), email).toEqual({
+        kind: 'busy',
+      });
+    }
+    expect(pending).toHaveLength(2);
+    expect(failures.size).toBe(2);
+  });
+
+  test('while one address holds two hashes other addresses are hashed up to the total of four [wr261204-c.X2]', async () => {
+    const store = memoryStore();
+    const { verify, pending } = blocking();
+    const step = devPasswordStep(store.adapter, { failures: limiter(), verifyPassword: verify });
+    void step.attempt('a-0@example.com', 'pw', ADDRESS);
+    void step.attempt('a-1@example.com', 'pw', ADDRESS);
+    void step.attempt('a-2@example.com', 'pw', ADDRESS);
+    await settle();
+    expect(pending).toHaveLength(2);
+
+    void step.attempt('b@example.com', 'pw', OTHER_ADDRESS);
+    await settle();
+    expect(pending).toHaveLength(3);
+    void step.attempt('c@example.com', 'pw', THIRD_ADDRESS);
+    await settle();
+    expect(pending).toHaveLength(4);
+
+    expect(await outcomeAfterSettle(step.attempt('d@example.com', 'pw', spread(0)))).toEqual({
+      kind: 'busy',
+    });
+    expect(pending).toHaveLength(4);
+  });
+
+  test('two IPv6 addresses in one /64 share the two hash slots and another /64 does not [wr261204-c.X2]', async () => {
+    const store = memoryStore();
+    const { verify, pending } = blocking();
+    const step = devPasswordStep(store.adapter, { failures: limiter(), verifyPassword: verify });
+    void step.attempt('a-0@example.com', 'pw', V6_A);
+    void step.attempt('a-1@example.com', 'pw', V6_A);
+    await settle();
+    expect(pending).toHaveLength(2);
+
+    expect(await outcomeAfterSettle(step.attempt('a-2@example.com', 'pw', V6_SAME_64))).toEqual({
+      kind: 'busy',
+    });
+    expect(pending).toHaveLength(2);
+    void step.attempt('a-3@example.com', 'pw', V6_OTHER_64);
+    await settle();
+    expect(pending).toHaveLength(3);
+  });
+
+  test('when one of the two hashes of an address finishes, its next attempt is hashed [wr261204-c.X2]', async () => {
+    const store = memoryStore();
+    const { verify, pending } = blocking();
+    const step = devPasswordStep(store.adapter, { failures: limiter(), verifyPassword: verify });
+    const first = step.attempt('a-0@example.com', 'pw', ADDRESS);
+    void step.attempt('a-1@example.com', 'pw', ADDRESS);
+    await settle();
+    expect(await outcomeAfterSettle(step.attempt('a-2@example.com', 'pw', ADDRESS))).toEqual({
+      kind: 'busy',
+    });
+    expect(pending).toHaveLength(2);
+
+    pending[0]!.resolve(false);
+    expect(await first).toEqual({ kind: 'refused' });
+    void step.attempt('a-3@example.com', 'pw', ADDRESS);
+    await settle();
+    expect(pending).toHaveLength(3);
+  });
+
+  test('a hash that rejects frees the address slot once, never more [wr261204-c.X2]', async () => {
+    const store = memoryStore();
+    const { verify, pending } = blocking();
+    const step = devPasswordStep(store.adapter, { failures: limiter(), verifyPassword: verify });
+    const first = step.attempt('a-0@example.com', 'pw', ADDRESS).then(
+      () => 'resolved',
+      () => 'rejected',
+    );
+    const second = step.attempt('a-1@example.com', 'pw', ADDRESS);
+    await settle();
+    expect(await outcomeAfterSettle(step.attempt('a-2@example.com', 'pw', ADDRESS))).toEqual({
+      kind: 'busy',
+    });
+    expect(pending).toHaveLength(2);
+
+    pending[0]!.reject(new Error('boom'));
+    expect(await first).toBe('rejected');
+    const third = step.attempt('a-3@example.com', 'pw', ADDRESS);
+    await settle();
+    expect(pending).toHaveLength(3);
+
+    pending[1]!.resolve(false);
+    pending[2]!.resolve(false);
+    expect((await Promise.all([second, third])).map((o) => o.kind)).toEqual(['refused', 'refused']);
+
+    void step.attempt('a-4@example.com', 'pw', ADDRESS);
+    void step.attempt('a-5@example.com', 'pw', ADDRESS);
+    await settle();
+    expect(pending).toHaveLength(5);
+    expect(await outcomeAfterSettle(step.attempt('a-6@example.com', 'pw', ADDRESS))).toEqual({
+      kind: 'busy',
+    });
+    expect(pending).toHaveLength(5);
+  });
+
+  test('a busy answer for the address share takes no failure slot: the address keeps all five for that email [wr261204-c.X2]', async () => {
+    const store = memoryStore();
+    await devAccounts(store.adapter).create('player@example.com', { entitled: true });
+    const { verify, pending } = blocking();
+    const step = devPasswordStep(store.adapter, { failures: limiter(), verifyPassword: verify });
+    const held = [
+      step.attempt('w-0@example.com', 'pw', ADDRESS),
+      step.attempt('w-1@example.com', 'pw', ADDRESS),
+    ];
+    await settle();
+    for (let i = 0; i < PASSWORD_FAILURE_LIMIT; i += 1) {
+      expect(
+        await outcomeAfterSettle(step.attempt('player@example.com', `busy-${i}`, ADDRESS)),
+      ).toEqual({ kind: 'busy' });
+    }
+    pending[0]!.resolve(false);
+    pending[1]!.resolve(false);
+    expect((await Promise.all(held)).map((o) => o.kind)).toEqual(['refused', 'refused']);
+
+    const kinds: string[] = [];
+    for (let i = 0; i < PASSWORD_FAILURE_LIMIT + 1; i += 1) {
+      const outcome = await answered(
+        pending,
+        () => step.attempt('player@example.com', `wrong-${i}`, ADDRESS),
+        false,
+      );
+      kinds.push(outcome.kind);
+    }
+    expect(kinds).toEqual([...FIVE_REFUSED, 'locked']);
+  });
+
+  test('the total of four hashes counts IPv6 address keys as it counts IPv4 ones [wr261204-c.X2]', async () => {
+    const store = memoryStore();
+    const { verify, pending } = blocking();
+    const failures = limiter();
+    const step = devPasswordStep(store.adapter, { failures, verifyPassword: verify });
+    const held = [
+      step.attempt('a-0@example.com', 'pw', '2001:db8:1:1::1'),
+      step.attempt('a-1@example.com', 'pw', '2001:db8:1:1::2'),
+      step.attempt('b-0@example.com', 'pw', '2001:db8:1:2::1'),
+      step.attempt('b-1@example.com', 'pw', '2001:db8:1:2::2'),
+    ];
+    await settle();
+    expect(pending).toHaveLength(4);
+    expect(failures.size).toBe(4);
+
+    expect(
+      await outcomeAfterSettle(step.attempt('c@example.com', 'pw', '2001:db8:1:3::1')),
+    ).toEqual({ kind: 'busy' });
+    expect(pending).toHaveLength(4);
+    expect(failures.size).toBe(4);
+
+    for (const entry of pending) entry.resolve(false);
+    expect((await Promise.all(held)).map((o) => o.kind)).toEqual([
+      'refused',
+      'refused',
+      'refused',
+      'refused',
+    ]);
   });
 });

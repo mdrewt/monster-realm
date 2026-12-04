@@ -646,6 +646,55 @@ pub(crate) fn mark_starter_claimed(ctx: &ReducerContext, owner: Identity) {
     }
 }
 
+// --- Kept profile name ------------------------------------------
+
+/// The prefix of the flag that keeps the profile name an identity set with
+/// `ranking::set_profile_name`; the name follows it. A `player` row is deleted when its
+/// last connection closes, so the name is kept beside the starter marker, in the same
+/// reserved namespace of the owner's private `player_dialogue_state.flags`: no dialogue or
+/// quest can test, set or clear it, and it is moved, exported and erased with the row.
+/// `guards::validate_name` admits letters, numbers and spaces only, so a name needs no
+/// escaping.
+const KEPT_NAME_PREFIX: &str = "sys:name:";
+
+/// The profile name `owner` set, in the form `guards::validate_name` stores. `None` when
+/// the row keeps no name or keeps one `validate_name` refuses. Read-only.
+pub(crate) fn kept_name(ctx: &ReducerContext, owner: Identity) -> Option<String> {
+    let row = ctx
+        .db
+        .player_dialogue_state()
+        .owner_identity()
+        .find(owner)?;
+    let name = row
+        .flags
+        .iter()
+        .find_map(|f| f.strip_prefix(KEPT_NAME_PREFIX))?;
+    crate::guards::validate_name(name).ok()
+}
+
+/// Keep `name` as the profile name `owner` set, replacing any name kept before. Every
+/// other flag and the done-quest history are kept. The caller passes a name
+/// `guards::validate_name` returned.
+pub(crate) fn keep_name(ctx: &ReducerContext, owner: Identity, name: &str) {
+    let flag = format!("{KEPT_NAME_PREFIX}{name}");
+    match ctx.db.player_dialogue_state().owner_identity().find(owner) {
+        Some(mut row) => {
+            row.flags.retain(|f| !f.starts_with(KEPT_NAME_PREFIX));
+            row.flags.push(flag);
+            ctx.db.player_dialogue_state().owner_identity().update(row);
+        }
+        None => {
+            ctx.db
+                .player_dialogue_state()
+                .insert(PlayerDialogueStateRow {
+                    owner_identity: owner,
+                    flags: vec![flag],
+                    done_quests: Vec::new(),
+                });
+        }
+    }
+}
+
 // --- M21 guest→account re-key ----------------------------------
 
 /// Re-key both NPC-state tables owned by `from` onto `to`: `player_quest`
@@ -662,10 +711,12 @@ pub(crate) fn mark_starter_claimed(ctx: &ReducerContext, owner: Identity) {
 ///
 /// The dialogue row is the one thing the claim does not move whole. `to` receives every
 /// flag and the done-quest history of `from`'s row. `from` is always left a row: the flags
-/// of the reserved `sys:` namespace it held, the starter marker whether or not it held it,
-/// and a copy of the done quests. The retired guest token can still call `join_game`;
-/// without the marker it would be granted a second starter and kit, and without the
-/// history it could redo a quest.
+/// of the reserved `sys:` namespace it held except the kept profile name, the starter
+/// marker whether or not it held it, and a copy of the done quests. The retired guest
+/// token can still call `join_game`; without the marker it would be granted a second
+/// starter and kit, and without the history it could redo a quest. The kept name goes to
+/// `to` alone: the row left to `from` is not erased by the claiming account's deletion
+/// cascade, so the claim leaves no player-written text in it.
 pub(crate) fn rekey_npc_state(ctx: &ReducerContext, from: Identity, to: Identity) {
     let pq_ids: Vec<u64> = ctx
         .db
@@ -688,7 +739,7 @@ pub(crate) fn rekey_npc_state(ctx: &ReducerContext, from: Identity, to: Identity
         kept.extend(
             row.flags
                 .iter()
-                .filter(|f| game_core::is_system_flag(f))
+                .filter(|f| game_core::is_system_flag(f) && !f.starts_with(KEPT_NAME_PREFIX))
                 .cloned(),
         );
         done_quests.clone_from(&row.done_quests);

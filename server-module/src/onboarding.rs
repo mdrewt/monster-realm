@@ -31,6 +31,15 @@ pub(crate) fn starter_grant(claimed: bool, owns_monster: bool) -> StarterGrant {
     }
 }
 
+/// True if the account that claims `guest` would own no monster and be granted none. The
+/// claim moves the guest's monsters and its starter marker, so the account's next join is
+/// granted what [`starter_grant`] answers for the guest's own state. Read-only.
+pub(crate) fn claim_strands_starter(ctx: &ReducerContext, guest: Identity) -> bool {
+    let owns_monster = crate::monster_mgmt::has_monsters(ctx, guest);
+    let claimed = crate::npc::starter_claimed(ctx, guest);
+    !owns_monster && !starter_grant(claimed, owns_monster).monster
+}
+
 /// Grant `owner` the whole kit and set its marker, or grant nothing: the kit is checked
 /// against the stack and balance caps before any write, and one that does not fit is
 /// skipped with a `starter_kit_skipped` line naming the cap. A skipped kit leaves the

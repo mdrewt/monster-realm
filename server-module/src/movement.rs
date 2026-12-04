@@ -210,12 +210,20 @@ pub(crate) fn erase_last_position(ctx: &ReducerContext, owner: Identity) {
     ctx.db.last_position().owner_identity().delete(owner);
 }
 
+/// The name of a player who has set no profile name and joins offering none.
+const DEFAULT_PLAYER_NAME: &str = "Player";
+
 /// Join: one `player` + one `character` + its `move_intent` row, and the starter grant
 /// `onboarding` decides (the starter kit and the starter `monster`, once per identity: an
 /// identity whose starter marker is set gets the three presence rows and nothing else).
 /// The `player` row carries the identity's discriminator, minted by its first join and
 /// read back by every later one (`onboarding::ensure_handle`), and the level of its lead
 /// party monster (`battle::refresh_lead_level`, 0 with no party).
+/// Its name is the profile name the identity set (`npc::kept_name`), whatever `name`
+/// offers. An identity that set none is named `name`, or [`DEFAULT_PLAYER_NAME`] when
+/// `name` is empty, which offers no name. Any other `name` is validated
+/// (`guards::validate_name`), and an invalid one refuses the join even when a kept name
+/// would have been used.
 /// The character stands where the account's last one stood when it disconnected
 /// (`take_start`), or on the spawn. Rejects a double-join within the same session, and a
 /// caller whose character plays under another identity, until it checks its account in
@@ -238,7 +246,11 @@ pub(crate) fn join_with_kit(
     kit: Result<&game_core::StarterKit, String>,
 ) -> Result<(), String> {
     let me = ctx.sender();
-    let name = validate_name(&name).inspect_err(|e| log_reject("join_game", me, e))?;
+    let offered = if name.is_empty() {
+        None
+    } else {
+        Some(validate_name(&name).inspect_err(|e| log_reject("join_game", me, e))?)
+    };
     if ctx.db.player().identity().find(me).is_some() {
         let e = "already joined".to_string();
         log_reject("join_game", me, &e);
@@ -268,6 +280,9 @@ pub(crate) fn join_with_kit(
         queue: Vec::new(),
         last_input_seq: 0,
     });
+    let name = crate::npc::kept_name(ctx, me)
+        .or(offered)
+        .unwrap_or_else(|| DEFAULT_PLAYER_NAME.to_string());
     ctx.db.player().insert(Player {
         identity: me,
         entity_id: ch.entity_id,

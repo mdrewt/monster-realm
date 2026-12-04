@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
-import { createServer, type IncomingHttpHeaders, request } from 'node:http';
+import { createServer, type IncomingHttpHeaders, type IncomingMessage, request } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -18,12 +18,22 @@ import { ID_TOKEN_CLAIMS } from '../claims.ts';
 import { type DenyList, denyList, type SteamAccounts, steamAccounts } from '../denyList.ts';
 import type { SteamTicketGrantOptions } from '../grants/steamTicket.ts';
 import { generateSigningKey, type SigningJwk } from '../keys.ts';
-import { createAccountProvider, registerClient, SIGN_IN_TTL_SECONDS } from '../provider.ts';
+import {
+  createAccountProvider,
+  MAX_PENDING_SIGN_INS_PER_ADDRESS,
+  registerClient,
+  SIGN_IN_TTL_SECONDS,
+} from '../provider.ts';
 import { createSourceAddress } from '../rateLimit.ts';
 import { parseSteamId, type SteamId, steamEntitlementSource } from '../steam/ownership.ts';
 import { createSteamWebApi } from '../steam/webApi.ts';
 import { type AccountStore, openAccountStore } from '../store/sqliteAdapter.ts';
-import { type DevAccounts, devAccounts, devPasswordStep } from './devPassword.ts';
+import {
+  type DevAccounts,
+  devAccounts,
+  devPasswordStep,
+  PASSWORD_FAILURE_LIMIT,
+} from './devPassword.ts';
 import { endedPage, notOwnedPage, signInPage, unavailablePage } from './pages.ts';
 import { type PasswordStep, signInStepFor } from './router.ts';
 
@@ -146,6 +156,8 @@ interface World {
 interface WorldOptions {
   readonly keyCount?: number;
   readonly maxPendingSignIns?: number;
+  readonly maxPendingSignInsPerAddress?: number;
+  readonly sourceAddress?: (req: IncomingMessage) => string | undefined;
   /** Wraps the real password step (to make its `account` fail, say). */
   readonly step?: (real: PasswordStep) => PasswordStep;
 }
@@ -181,6 +193,8 @@ async function world(options: WorldOptions = {}): Promise<World> {
     adapter: store.adapter,
     signIn: options.step === undefined ? real : options.step(real),
     maxPendingSignIns: options.maxPendingSignIns,
+    maxPendingSignInsPerAddress: options.maxPendingSignInsPerAddress,
+    sourceAddress: options.sourceAddress,
   });
   const server = createServer(handler);
   await new Promise<void>((resolve, reject) => {
@@ -864,7 +878,7 @@ describe('the entitlement is read again at every issuance', () => {
     const w = await world({
       step: (real) => ({
         kind: 'password',
-        attempt: (email, password) => real.attempt(email, password),
+        attempt: (email, password, address) => real.attempt(email, password, address),
         account: (sub) =>
           down ? Promise.reject(new Error('the account store is down')) : real.account(sub),
       }),
@@ -1144,6 +1158,422 @@ describe('the cap on sign-ins started', () => {
     // The control: the cap is still in force, now full.
     const full = await send(w.port, 'GET', `/auth?${authQuery().query}`, { host: HOST });
     expect(full.status).toBe(503);
+  });
+});
+
+// Source addresses from the documentation ranges, as a proxy the service trusts writes them.
+const ADDRESS_A = '203.0.113.7';
+const ADDRESS_B = '198.51.100.9';
+const ADDRESS_C = '203.0.113.20';
+
+/** The reader of a world whose loopback peer is a trusted proxy: the last X-Forwarded-For entry. */
+function trustLoopback(): (req: IncomingMessage) => string | undefined {
+  return createSourceAddress([{ address: '127.0.0.1', prefix: 32, family: 'ipv4' }]);
+}
+
+/** The header a trusted proxy adds to a request it forwards for `address`. */
+function from(address: string): Record<string, string> {
+  return { 'x-forwarded-for': address };
+}
+
+/** One authorization request without cookies, forwarded for `address` (undefined: no header). */
+function authorize(
+  w: World,
+  address: string | undefined,
+  method = 'GET',
+  path = '/auth',
+): Promise<Reply> {
+  const headers: Record<string, string> = {
+    host: HOST,
+    ...(address === undefined ? {} : from(address)),
+  };
+  return send(w.port, method, `${path}?${authQuery().query}`, headers);
+}
+
+/** Starts a sign-in in `jar` forwarded for `address`; the request must be 303. */
+async function beginFrom(w: World, jar: Jar, address: string): Promise<Started> {
+  const { verifier, state, query } = authQuery();
+  const reply = await call(w, jar, 'GET', `/auth?${query}`, { headers: from(address) });
+  expect(reply.status, `${address}: ${reply.body}`).toBe(303);
+  const uid = interactionUid(reply.headers.location);
+  return { uid, path: `/interaction/${uid}`, state, verifier };
+}
+
+/** Posts the sign-in form of `started`, forwarded for `address` (undefined: no header). */
+function postFrom(
+  w: World,
+  jar: Jar,
+  started: Started,
+  address: string | undefined,
+  email: string,
+  password: string,
+): Promise<Reply> {
+  return call(w, jar, 'POST', started.path, {
+    headers: address === undefined ? GOOD_POST : { ...GOOD_POST, ...from(address) },
+    body: credentials(email, password),
+  });
+}
+
+/** Resumes a signed-in sign-in, forwarded for `address`, and checks it hands back a code. */
+async function resumeToCode(w: World, jar: Jar, started: Started, address: string): Promise<void> {
+  const resumed = await call(w, jar, 'GET', `/auth/${started.uid}`, { headers: from(address) });
+  expect(resumed.status, resumed.body).toBe(303);
+  const back = new URL(String(resumed.headers.location));
+  expect(`${back.origin}${back.pathname}`).toBe(REDIRECT_URI);
+  expect(back.searchParams.get('state')).toBe(started.state);
+  expect(back.searchParams.get('code')).toEqual(expect.any(String));
+}
+
+/** Posts wrong passwords for `email` from `address` up to the lock, checking each answer. */
+async function lockFrom(
+  w: World,
+  email: string,
+  address: string,
+): Promise<{ readonly jar: Jar; readonly started: Started }> {
+  const jar = newJar();
+  const started = await beginFrom(w, jar, address);
+  const statuses: number[] = [];
+  for (let i = 0; i < PASSWORD_FAILURE_LIMIT; i += 1) {
+    const wrong = await postFrom(w, jar, started, address, email, `wrong-${i}`);
+    expect(wrong.body).toBe(signInPage({ action: started.path, notice: 'refused' }));
+    statuses.push(wrong.status);
+  }
+  expect(statuses).toEqual([400, 400, 400, 400, 400]);
+  return { jar, started };
+}
+
+function expectRateLimited(reply: Reply, label: string, head = false): void {
+  expect(reply.status, label).toBe(429);
+  expect(String(reply.headers['content-type']), label).toMatch(/^text\/plain/);
+  expect(reply.headers['set-cookie'] ?? [], label).toEqual([]);
+  expect(reply.headers.location, label).toBeUndefined();
+  expect(reply.headers['retry-after'], label).toEqual(expect.any(String));
+  if (head) expect(reply.body, label).toBe('');
+  else expect(reply.body, label).toMatch(/^rate_limited/);
+}
+
+function expectUnknownSource(reply: Reply, label: string, head = false): void {
+  expect(reply.status, label).toBe(400);
+  expect(String(reply.headers['content-type']), label).toMatch(/^text\/plain/);
+  expect(reply.headers['set-cookie'] ?? [], label).toEqual([]);
+  expect(reply.headers.location, label).toBeUndefined();
+  if (head) expect(reply.body, label).toBe('');
+  else expect(reply.body, label).toMatch(/^invalid_request/);
+}
+
+describe('the failure lock of the password step', () => {
+  test('wrong passwords for an email from one address lock it there, while a browser at another address signs in with the right password [wr261204-c.X1]', async () => {
+    freezeAt(T0);
+    const w = await world({ sourceAddress: trustLoopback() });
+    const who = await person(w);
+    const atA = await lockFrom(w, who.email, ADDRESS_A);
+    const locked = await postFrom(w, atA.jar, atA.started, ADDRESS_A, who.email, who.password);
+    expect(locked.status).toBe(429);
+    expect(locked.body).toBe(signInPage({ action: atA.started.path, notice: 'locked' }));
+
+    const jarB = newJar();
+    const startedB = await beginFrom(w, jarB, ADDRESS_B);
+    const signedIn = await postFrom(w, jarB, startedB, ADDRESS_B, who.email, who.password);
+    expect(signedIn.status, signedIn.body).toBe(303);
+    expect(signedIn.headers.location).toBe(`${ISSUER}/auth/${startedB.uid}`);
+    await resumeToCode(w, jarB, startedB, ADDRESS_B);
+  });
+
+  test('from an address where one email is locked, another account signs in with its right password [wr261204-c.X1]', async () => {
+    freezeAt(T0);
+    const w = await world({ sourceAddress: trustLoopback() });
+    const who = await person(w);
+    const other = await person(w);
+    const { jar, started } = await lockFrom(w, who.email, ADDRESS_A);
+    // The control: the lock holds at that address.
+    const locked = await postFrom(w, jar, started, ADDRESS_A, who.email, who.password);
+    expect(locked.status).toBe(429);
+    const signedIn = await postFrom(w, jar, started, ADDRESS_A, other.email, other.password);
+    expect(signedIn.status, signedIn.body).toBe(303);
+    expect(signedIn.headers.location).toBe(`${ISSUER}/auth/${started.uid}`);
+    await resumeToCode(w, jar, started, ADDRESS_A);
+  });
+});
+
+describe("an address's share of the sign-ins started", () => {
+  test('past its share an address gets 429 at every spelling of the authorization endpoint and nothing is written, while another address starts [wr261204-c.X3]', async () => {
+    freezeAt(T0);
+    const share = 3;
+    const w = await world({ sourceAddress: trustLoopback(), maxPendingSignInsPerAddress: share });
+    for (let i = 0; i < share; i += 1) await beginFrom(w, newJar(), ADDRESS_A);
+
+    const before = rows(w).length;
+    for (const [method, path] of AUTH_SPELLINGS) {
+      const label = `${method} ${path}`;
+      const refused = await authorize(w, ADDRESS_A, method, path);
+      expectRateLimited(refused, label, method === 'HEAD');
+      expect(refused.headers['retry-after'], label).toBe('600');
+      expect(rows(w).length, label).toBe(before);
+    }
+    await beginFrom(w, newJar(), ADDRESS_B);
+  });
+
+  test('retry-after counts the whole seconds until the oldest live start of the address is ten minutes old [wr261204-c.X3]', async () => {
+    freezeAt(T0);
+    const share = 3;
+    const w = await world({ sourceAddress: trustLoopback(), maxPendingSignInsPerAddress: share });
+    for (let i = 0; i < share; i += 1) {
+      vi.setSystemTime(T0 + i * 10_000);
+      await beginFrom(w, newJar(), ADDRESS_A);
+    }
+
+    vi.setSystemTime(T0 + 30_000);
+    const at30 = await authorize(w, ADDRESS_A);
+    expectRateLimited(at30, 'at +30 s');
+    expect(at30.headers['retry-after']).toBe('570');
+    expect(Number(at30.headers['retry-after'])).toBe(SIGN_IN_TTL_SECONDS - 30);
+
+    vi.setSystemTime(T0 + 599_000);
+    const at599 = await authorize(w, ADDRESS_A);
+    expectRateLimited(at599, 'at +599 s');
+    expect(at599.headers['retry-after']).toBe('1');
+
+    vi.setSystemTime(T0 + 600_000);
+    await beginFrom(w, newJar(), ADDRESS_A);
+    // The start at +10 s holds the share until +610 s.
+    const at600 = await authorize(w, ADDRESS_A);
+    expectRateLimited(at600, 'at +600 s, full again');
+    expect(at600.headers['retry-after']).toBe('10');
+  });
+
+  test('a request refused for its address takes nothing from the cap on all addresses [wr261204-c.X3]', async () => {
+    freezeAt(T0);
+    const share = 3;
+    const cap = share + 2;
+    const w = await world({
+      sourceAddress: trustLoopback(),
+      maxPendingSignInsPerAddress: share,
+      maxPendingSignIns: cap,
+    });
+    for (let i = 0; i < share; i += 1) await beginFrom(w, newJar(), ADDRESS_A);
+    for (let i = 0; i < share + 1; i += 1) {
+      expectRateLimited(await authorize(w, ADDRESS_A), `refused ${i}`);
+    }
+    // Other addresses start exactly the room the cap has left, then the cap answers.
+    for (let i = 0; i < cap - share; i += 1) {
+      await beginFrom(w, newJar(), `198.51.100.${10 + i}`);
+    }
+    expect((await authorize(w, ADDRESS_C)).status).toBe(503);
+  });
+
+  test('a request refused by the cap on all addresses takes nothing from its address share [wr261204-c.X3]', async () => {
+    freezeAt(T0);
+    const share = 3;
+    const w = await world({
+      sourceAddress: trustLoopback(),
+      maxPendingSignInsPerAddress: share,
+      maxPendingSignIns: share,
+    });
+    for (let i = 0; i < share; i += 1) await beginFrom(w, newJar(), ADDRESS_B);
+    vi.setSystemTime(T0 + 300_000);
+    for (let i = 0; i < share + 1; i += 1) {
+      expect((await authorize(w, ADDRESS_A)).status, `cap full ${i}`).toBe(503);
+    }
+    // The starts of the other address leave the window; the 503s at +300 s would still be live.
+    vi.setSystemTime(T0 + SIGN_IN_TTL_SECONDS * 1000);
+    for (let i = 0; i < share; i += 1) await beginFrom(w, newJar(), ADDRESS_A);
+    expectRateLimited(await authorize(w, ADDRESS_A), 'past its share');
+  });
+
+  test('with both its share and the cap on all addresses full, an address gets 429 [wr261204-c.X3]', async () => {
+    freezeAt(T0);
+    const share = 2;
+    const w = await world({
+      sourceAddress: trustLoopback(),
+      maxPendingSignInsPerAddress: share,
+      maxPendingSignIns: share,
+    });
+    for (let i = 0; i < share; i += 1) await beginFrom(w, newJar(), ADDRESS_A);
+    expectRateLimited(await authorize(w, ADDRESS_A), 'both full');
+    // The control: the cap is full for an address with room in its share.
+    expect((await authorize(w, ADDRESS_B)).status).toBe(503);
+  });
+
+  test('requests the provider refuses for its own reasons take nothing from the share of their address [wr261204-c.X3]', async () => {
+    freezeAt(T0);
+    const share = 2;
+    const w = await world({ sourceAddress: trustLoopback(), maxPendingSignInsPerAddress: share });
+    const headers = { host: HOST, ...from(ADDRESS_A) };
+    for (let i = 0; i < share + 2; i += 1) {
+      const unknown = await send(
+        w.port,
+        'GET',
+        `/auth?${authQuery({ client_id: 'nobody' }).query}`,
+        headers,
+      );
+      expect(unknown.status).toBe(400);
+
+      const elsewhere = authQuery({ redirect_uri: 'http://localhost:5291/' }).query;
+      const misdirected = await send(w.port, 'GET', `/auth?${elsewhere}`, headers);
+      expect(misdirected.status).toBe(400);
+      expect(misdirected.headers.location).toBeUndefined();
+
+      const params = new URLSearchParams(authQuery().query);
+      params.delete('code_challenge');
+      params.delete('code_challenge_method');
+      const unchallenged = await send(w.port, 'GET', `/auth?${params}`, headers);
+      expect([302, 303]).toContain(unchallenged.status);
+      const back = new URL(String(unchallenged.headers.location));
+      expect(back.searchParams.get('error')).toBe('invalid_request');
+    }
+    expect(interactionRows(w)).toEqual([]);
+    for (let i = 0; i < share; i += 1) await beginFrom(w, newJar(), ADDRESS_A);
+    // The control: the share is in force, and full.
+    expectRateLimited(await authorize(w, ADDRESS_A), 'past its share');
+  });
+
+  test('a sign-in started by an address past its share still completes: its form, its post and its resume [wr261204-c.X3]', async () => {
+    freezeAt(T0);
+    const share = 2;
+    const w = await world({ sourceAddress: trustLoopback(), maxPendingSignInsPerAddress: share });
+    const who = await person(w);
+    const jar = newJar();
+    const first = await beginFrom(w, jar, ADDRESS_A);
+    for (let i = 1; i < share; i += 1) await beginFrom(w, newJar(), ADDRESS_A);
+    expectRateLimited(await authorize(w, ADDRESS_A), 'full');
+
+    const form = await call(w, jar, 'GET', first.path, { headers: from(ADDRESS_A) });
+    expect(form.status).toBe(200);
+    expect(form.body).toBe(signInPage({ action: first.path }));
+    const signedIn = await postFrom(w, jar, first, ADDRESS_A, who.email, who.password);
+    expect(signedIn.status, signedIn.body).toBe(303);
+    expect(signedIn.headers.location).toBe(`${ISSUER}/auth/${first.uid}`);
+    await resumeToCode(w, jar, first, ADDRESS_A);
+    expectRateLimited(await authorize(w, ADDRESS_A), 'after the resume');
+  });
+
+  test('two IPv6 addresses in one /64 share one share, and another /64 has its own [wr261204-c.X3]', async () => {
+    freezeAt(T0);
+    const share = 2;
+    const w = await world({ sourceAddress: trustLoopback(), maxPendingSignInsPerAddress: share });
+    await beginFrom(w, newJar(), '2001:db8:1:2::1');
+    await beginFrom(w, newJar(), '2001:db8:1:2::ffff');
+    expectRateLimited(await authorize(w, '2001:db8:1:2:abcd::5'), 'the same /64');
+    await beginFrom(w, newJar(), '2001:db8:1:3::1');
+  });
+
+  test('the default share of sign-ins started per address is 600 [wr261204-c.X3]', () => {
+    expect(MAX_PENDING_SIGN_INS_PER_ADDRESS).toBe(600);
+  });
+
+  test('with no share given, the 601st authorization request of one address within the window is 429 while another address starts [wr261204-c.X3]', async () => {
+    freezeAt(T0);
+    const w = await world({ sourceAddress: trustLoopback() });
+    const statuses = new Set<number>();
+    for (let i = 0; i < MAX_PENDING_SIGN_INS_PER_ADDRESS; i += 1) {
+      statuses.add((await authorize(w, ADDRESS_A)).status);
+    }
+    expect([...statuses]).toEqual([303]);
+    expect(interactionRows(w)).toHaveLength(600);
+    expectRateLimited(await authorize(w, ADDRESS_A), 'the 601st');
+    await beginFrom(w, newJar(), ADDRESS_B);
+  }, 120_000);
+
+  test('with the default reader every caller from loopback is one address, whatever X-Forwarded-For it sends [wr261204-c.X3]', async () => {
+    freezeAt(T0);
+    const share = 2;
+    const w = await world({ maxPendingSignInsPerAddress: share });
+    await beginFrom(w, newJar(), ADDRESS_A);
+    await beginFrom(w, newJar(), ADDRESS_B);
+    expectRateLimited(await authorize(w, ADDRESS_C), 'a third forged header');
+  });
+});
+
+describe('a request whose source address is unknown', () => {
+  test('an authorization request with no X-Forwarded-For from a trusted proxy is 400 at every spelling and writes nothing [wr261204-c.X4]', async () => {
+    freezeAt(T0);
+    const w = await world({ sourceAddress: trustLoopback() });
+    const before = rows(w).length;
+    for (const [method, path] of AUTH_SPELLINGS) {
+      const label = `${method} ${path}`;
+      expectUnknownSource(await authorize(w, undefined, method, path), label, method === 'HEAD');
+      expect(rows(w).length, label).toBe(before);
+    }
+  });
+
+  test('an authorization request whose last X-Forwarded-For entry is not an address is 400 at every spelling and writes nothing [wr261204-c.X4]', async () => {
+    freezeAt(T0);
+    const w = await world({ sourceAddress: trustLoopback() });
+    const before = rows(w).length;
+    for (const [method, path] of AUTH_SPELLINGS) {
+      const label = `${method} ${path}`;
+      const reply = await authorize(w, `${ADDRESS_A}, unknown`, method, path);
+      expectUnknownSource(reply, label, method === 'HEAD');
+      expect(rows(w).length, label).toBe(before);
+    }
+  });
+
+  test('an authorization request of unknown source counts for no address and not for the cap [wr261204-c.X4]', async () => {
+    freezeAt(T0);
+    const share = 2;
+    const w = await world({
+      sourceAddress: trustLoopback(),
+      maxPendingSignInsPerAddress: share,
+      maxPendingSignIns: 2 * share,
+    });
+    for (let i = 0; i < share + 1; i += 1) {
+      expectUnknownSource(await authorize(w, undefined), `unknown ${i}`);
+    }
+    for (let i = 0; i < share; i += 1) await beginFrom(w, newJar(), ADDRESS_A);
+    // The proxy's own address, which a request of unknown source must not be counted under.
+    for (let i = 0; i < share; i += 1) await beginFrom(w, newJar(), '127.0.0.1');
+    // The control: the cap is full.
+    expect((await authorize(w, ADDRESS_C)).status).toBe(503);
+  });
+
+  test('a post of the sign-in form with no X-Forwarded-For is 400 text, writes nothing and takes no failure slot [wr261204-c.X4]', async () => {
+    freezeAt(T0);
+    const w = await world({ sourceAddress: trustLoopback() });
+    const who = await person(w);
+    const jar = newJar();
+    const started = await beginFrom(w, jar, ADDRESS_A);
+    const before = rows(w);
+    const tries = ['wrong-0', 'wrong-1', who.password];
+    for (const given of tries) {
+      const reply = await postFrom(w, jar, started, undefined, who.email, given);
+      expect(reply.status).toBe(400);
+      expect(String(reply.headers['content-type'])).toMatch(/^text\/plain/);
+      expect(reply.headers['cache-control']).toBe('no-store');
+      expect(reply.headers['x-content-type-options']).toBe('nosniff');
+      expect(reply.body).toBe('the source address of the request is unknown\n');
+      expect(reply.headers.location).toBeUndefined();
+    }
+    expect(rows(w)).toEqual(before);
+    expect(grantIds(w)).toEqual([]);
+
+    const statuses: number[] = [];
+    for (let i = 0; i < PASSWORD_FAILURE_LIMIT; i += 1) {
+      const wrong = await postFrom(w, jar, started, ADDRESS_A, who.email, `wrong-${i}`);
+      expect(wrong.body).toBe(signInPage({ action: started.path, notice: 'refused' }));
+      statuses.push(wrong.status);
+    }
+    statuses.push((await postFrom(w, jar, started, ADDRESS_A, who.email, who.password)).status);
+    expect(statuses).toEqual([400, 400, 400, 400, 400, 429]);
+  });
+
+  test('a GET of the sign-in form with no X-Forwarded-For is still the form [wr261204-c.X4]', async () => {
+    freezeAt(T0);
+    const w = await world({ sourceAddress: trustLoopback() });
+    const jar = newJar();
+    const started = await beginFrom(w, jar, ADDRESS_A);
+    const form = await call(w, jar, 'GET', started.path);
+    expect(form.status).toBe(200);
+    expect(form.body).toBe(signInPage({ action: started.path }));
+  });
+
+  test('the source is the last X-Forwarded-For entry, the one the trusted proxy wrote [wr261204-c.X4]', async () => {
+    freezeAt(T0);
+    const share = 2;
+    const w = await world({ sourceAddress: trustLoopback(), maxPendingSignInsPerAddress: share });
+    await beginFrom(w, newJar(), `${ADDRESS_B}, ${ADDRESS_A}`);
+    await beginFrom(w, newJar(), ADDRESS_A);
+    expectRateLimited(await authorize(w, ADDRESS_A), `the share of ${ADDRESS_A}`);
+    await beginFrom(w, newJar(), ADDRESS_B);
   });
 });
 

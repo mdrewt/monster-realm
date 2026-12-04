@@ -106,7 +106,6 @@ function start(): AuthoritativeStore {
   connect({
     uri: 'ws://test.invalid',
     db: 'mr-test',
-    name: 'Tester',
     store,
     signIn: 'off',
     onReady: noop,

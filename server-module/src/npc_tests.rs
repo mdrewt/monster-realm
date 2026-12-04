@@ -728,6 +728,61 @@ fn rekey_npc_state_of_a_source_with_no_row_leaves_it_a_marker_only_tombstone() {
     );
 }
 
+/// The claim re-key over a dialogue row holding a kept profile name: the destination
+/// receives every flag, the kept name included; the source's tombstone keeps its other
+/// `sys:` flags, the marker and its done quests, and no kept name.
+///
+/// kills: a kept name left on the retired guest (its next join shows the account's name);
+/// the kept name dropped on the way to the account; a tombstone that drops every `sys:`
+/// flag along with the kept name.
+#[test]
+fn rekey_npc_state_moves_the_kept_name_and_leaves_the_source_none_wr261204b_x2() {
+    let fx = crate::native_host_tests::fixture();
+    let t = fx
+        .table::<PlayerDialogueStateRow>("player_dialogue_state", "owner_identity", |r| {
+            r.owner_identity
+        })
+        .writable()
+        .unique();
+    let ctx = fx.ctx();
+    let guest = Identity::from_byte_array([38u8; 32]);
+    let account = Identity::from_byte_array([39u8; 32]);
+    t.seed(&PlayerDialogueStateRow {
+        owner_identity: guest,
+        flags: strings(&[
+            "met_elder_oak",
+            "sys:name:Drew",
+            MARKER,
+            "sys:tutorial_done",
+        ]),
+        done_quests: strings(&["quest_001"]),
+    });
+
+    crate::npc::rekey_npc_state(&ctx, guest, account);
+
+    assert_eq!(
+        dialogue_rows_of(&t, account),
+        vec![(
+            strings(&[
+                "met_elder_oak",
+                "sys:name:Drew",
+                MARKER,
+                "sys:tutorial_done"
+            ]),
+            strings(&["quest_001"])
+        )],
+        "the account receives every flag, the kept name included"
+    );
+    assert_eq!(
+        dialogue_rows_of(&t, guest),
+        vec![(
+            strings(&[MARKER, "sys:tutorial_done"]),
+            strings(&["quest_001"])
+        )],
+        "the guest keeps its other sys: flags and its done quests, and no kept name"
+    );
+}
+
 /// `mark_starter_claimed` inserts the owner's row when absent, adds the marker to
 /// an existing row keeping every other flag and the done quests, and is
 /// idempotent; `starter_claimed` reads the marker per owner.

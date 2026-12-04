@@ -326,7 +326,6 @@ function makeOpts(): ConnectionOptions & Record<string, ReturnType<typeof vi.fn>
   return {
     uri: URI,
     db: DB,
-    name: 'Tester',
     store: new AuthoritativeStore(200),
     // The OIDC mode: the account builds these cases drive are reachable only in it.
     signIn: 'oidc',
@@ -385,7 +384,7 @@ describe('connect() credential wiring (runtime)', { sequential: true }, () => {
     expect(H.builds[0].token).toBeUndefined();
     H.builds[0].onConnect?.(conn0(H.builds[0]), ID, 'anon-tok');
     H.builds[0].onApplied?.();
-    expect(H.builds[0].joinGame).toHaveBeenCalledWith({ name: 'Tester' });
+    expect(H.builds[0].joinGame).toHaveBeenCalledWith({ name: '' });
     expect(stored(sessionStorage)).toContain('anon-tok');
     expect(stored(localStorage)).toEqual([]);
   });
@@ -398,7 +397,7 @@ describe('connect() credential wiring (runtime)', { sequential: true }, () => {
     b0.onConnect?.(conn0(b0), ID, 'anon-tok');
     b0.onApplied?.();
     expect(opts.onReady).toHaveBeenCalledWith(ID.toHexString());
-    expect(b0.joinGame).toHaveBeenCalledWith({ name: 'Tester' });
+    expect(b0.joinGame).toHaveBeenCalledWith({ name: '' });
     b0.onDisconnect?.();
     await nextAttempt();
     expect(H.builds).toHaveLength(2);
@@ -3867,7 +3866,7 @@ describe('connect(): the reconnect token storage area follows the target kind', 
       const b0 = H.builds[0];
       b0.onConnect?.(conn0(b0), ID, 'anon-tok');
       b0.onApplied?.();
-      expect(b0.joinGame).toHaveBeenCalledWith({ name: 'Tester' });
+      expect(b0.joinGame).toHaveBeenCalledWith({ name: '' });
       expect(entriesOf(localStorage), 'localStorage holds exactly the token entry').toEqual({
         [TOKEN_KEY]: 'anon-tok',
       });
@@ -3916,7 +3915,7 @@ describe('connect(): the reconnect token storage area follows the target kind', 
       const b0 = H.builds[0];
       b0.onConnect?.(conn0(b0), ID, 'anon-tok');
       b0.onApplied?.();
-      expect(b0.joinGame).toHaveBeenCalledWith({ name: 'Tester' });
+      expect(b0.joinGame).toHaveBeenCalledWith({ name: '' });
       expect(sessionStorage.getItem(TOKEN_KEY), 'the per-tab token').toBe('anon-tok');
       expect(entriesOf(localStorage), 'localStorage stays empty').toEqual({});
       b0.onDisconnect?.();
@@ -3986,7 +3985,7 @@ describe('connect(): the reconnect token storage area follows the target kind', 
       const b0 = H.builds[0];
       expect(() => b0.onConnect?.(conn0(b0), ID, 'anon-tok')).not.toThrow();
       b0.onApplied?.();
-      expect(b0.joinGame).toHaveBeenCalledWith({ name: 'Tester' });
+      expect(b0.joinGame).toHaveBeenCalledWith({ name: '' });
       expect(opts.onReady).toHaveBeenCalledWith(ID.toHexString());
       expect(blocked.attempts.n, 'liveness: the client tried localStorage').toBeGreaterThan(0);
     } finally {
@@ -4012,7 +4011,7 @@ describe('connect(): the reconnect token storage area follows the target kind', 
       const b0 = H.builds[0];
       expect(() => b0.onConnect?.(conn0(b0), ID, 'anon-tok')).not.toThrow();
       b0.onApplied?.();
-      expect(b0.joinGame).toHaveBeenCalledWith({ name: 'Tester' });
+      expect(b0.joinGame).toHaveBeenCalledWith({ name: '' });
       expect(opts.onReady).toHaveBeenCalledWith(ID.toHexString());
       expect(setItem, 'liveness: the client tried to write localStorage').toHaveBeenCalled();
       b0.onDisconnect?.();
@@ -4614,7 +4613,7 @@ describe('connect(): the protocol gate before the subscription set (lpw-4)', {
       expect(handle.linkFrozen(), 'frozen until the base set applies').toBe(true);
       expect(lpw4Reducers(b), 'no reducer before the base set applies').toBe(0);
       b.onApplied?.();
-      expect(b.joinGame.mock.calls, 'joined once, with the name').toEqual([[{ name: 'Tester' }]]);
+      expect(b.joinGame.mock.calls, 'joined once, offering no name').toEqual([[{ name: '' }]]);
       expect(opts.onReady).toHaveBeenCalledTimes(1);
       expect(opts.onReady).toHaveBeenCalledWith(ID.toHexString());
       expect(handle.linkFrozen(), 'unfrozen').toBe(false);
@@ -5297,7 +5296,7 @@ describe('connect(): the world account gate', { sequential: true }, () => {
     answer.resolve({ ok: true });
     await wgFlush();
     expect(events).toEqual([{ kind: 'entitled' }]);
-    expect(b.joinGame.mock.calls).toEqual([[{ name: 'Tester' }]]);
+    expect(b.joinGame.mock.calls).toEqual([[{ name: '' }]]);
     expect(order).toEqual(['ticket', 'check', 'gate:entitled', 'join']);
     expect(tickets.signIn, 'the automatic path never signs in').not.toHaveBeenCalled();
   });
@@ -5333,7 +5332,7 @@ describe('connect(): the world account gate', { sequential: true }, () => {
   it('a known identity (an own my_world_account row) joins at the applied snapshot and asks the source nothing [lpw-24.2]', async () => {
     const { opts, tickets } = wgOpts('local');
     const { b } = await wgBoot(opts, { account: [wgAccount()] });
-    expect(b.joinGame.mock.calls).toEqual([[{ name: 'Tester' }]]);
+    expect(b.joinGame.mock.calls).toEqual([[{ name: '' }]]);
     expect(tickets.ticket).not.toHaveBeenCalled();
     expect(tickets.signIn).not.toHaveBeenCalled();
     expect(b.checkAccount).not.toHaveBeenCalled();
@@ -5407,7 +5406,7 @@ describe('connect(): the world account gate', { sequential: true }, () => {
       b0.checkAccount.mockResolvedValue({ err: 'this server checks no account' });
     });
     expect(b.checkAccount).toHaveBeenCalledTimes(1);
-    expect(b.joinGame.mock.calls).toEqual([[{ name: 'Tester' }]]);
+    expect(b.joinGame.mock.calls).toEqual([[{ name: '' }]]);
     expect(opts.onWorldGate).not.toHaveBeenCalled();
   });
 
@@ -5454,7 +5453,7 @@ describe('connect(): the world account gate', { sequential: true }, () => {
     await wgBoot(opts, { account: [wgAccount()] }, wgRejectOwnership);
     expect(opts.onOwnershipRefused, 'precondition: the refusal').toHaveBeenCalledTimes(1);
     const b1 = await wgReconnect(0, { account: [wgAccount()] });
-    expect(b1.joinGame.mock.calls).toEqual([[{ name: 'Tester' }]]);
+    expect(b1.joinGame.mock.calls).toEqual([[{ name: '' }]]);
     expect(opts.onAccountRequired).not.toHaveBeenCalled();
     expect(opts.onOwnershipRefused).toHaveBeenCalledTimes(1);
   });
@@ -5464,7 +5463,7 @@ describe('connect(): the world account gate', { sequential: true }, () => {
     await wgBoot(opts, {}, wgRejectOwnership);
     expect(events, 'precondition: the refusal').toEqual([{ kind: 'unreachable' }]);
     const b1 = await wgReconnect(0);
-    expect(b1.joinGame.mock.calls).toEqual([[{ name: 'Tester' }]]);
+    expect(b1.joinGame.mock.calls).toEqual([[{ name: '' }]]);
     expect(opts.onAccountRequired).not.toHaveBeenCalled();
     expect(events).toEqual([{ kind: 'unreachable' }]);
   });
@@ -5506,7 +5505,7 @@ describe('connect(): the world account gate', { sequential: true }, () => {
     expect(tickets.ticket.mock.calls).toEqual([[WG_WORLD]]);
     expect(b.checkAccount.mock.calls).toEqual([[{ ticket: WG_TICKET }]]);
     expect(events).toEqual([{ kind: 'moved', movedAtMs: 1_700_000_000_000 }, { kind: 'entitled' }]);
-    expect(b.joinGame.mock.calls).toEqual([[{ name: 'Tester' }]]);
+    expect(b.joinGame.mock.calls).toEqual([[{ name: '' }]]);
     expect(order).toEqual(['gate:moved', 'ticket', 'gate:entitled', 'join']);
   });
 

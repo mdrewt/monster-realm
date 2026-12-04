@@ -104,6 +104,7 @@ export async function startServer(
       keys,
       adapter: store.adapter,
       signIn,
+      sourceAddress,
       steamTicket: steamChecks === undefined ? undefined : { ...steamChecks, sourceAddress, log },
     });
     // Without a sign-in step nothing is issued, an attestation included.

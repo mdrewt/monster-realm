@@ -406,9 +406,9 @@ vi.mock('./net/connection', () => {
     worldScope: () => ({ own: null, zones: [], settled: false }),
     continueAnonymously: () => undefined,
     // R-rb-128-E1: the claim-flow join is `conn.join()`, which the real connection gates on the
-    // frozen link and sends as joinGame({ name }) through the same recording reducers proxy.
+    // frozen link and sends joinGame offering no name through the same recording reducers proxy.
     join: () => {
-      if (!H.frozen) void live.reducers.joinGame({ name: 'Player' });
+      if (!H.frozen) void live.reducers.joinGame({ name: '' });
     },
     sessionState: () => 'hidden',
     startSignIn: () => {
@@ -1223,9 +1223,7 @@ describe('main.ts view callbacks reach dispatch (ctl-6b)', { sequential: true },
     call('onDeclineConfirmed');
     expect(H.calls, 'decline-confirmed with nothing armed sends nothing').toEqual([]);
     call('onJoin');
-    expect(H.calls, 'onJoin sends joinGame').toEqual([
-      { name: 'joinGame', args: { name: 'Player' } },
-    ]);
+    expect(H.calls, 'onJoin sends joinGame').toEqual([{ name: 'joinGame', args: { name: '' } }]);
     call('onSignIn');
     expect(H.signIns, 'onSignIn starts the sign-in once').toBe(1);
 
@@ -1255,7 +1253,7 @@ describe('main.ts view callbacks reach dispatch (ctl-6b)', { sequential: true },
     H.frozen = false;
     call('onJoin');
     expect(H.calls, 'the same click on a live link joins').toEqual([
-      { name: 'joinGame', args: { name: 'Player' } },
+      { name: 'joinGame', args: { name: '' } },
     ]);
 
     must(opts.onClaimPending, 'onClaimPending')('CODE-2');
@@ -1490,7 +1488,7 @@ describe('main.ts view callbacks reach dispatch (ctl-6b)', { sequential: true },
     expect(H.signIns, 'control: at the world sign-in starts once').toBe(1);
     await act('ClaimView', 'onJoin');
     expect(H.calls, 'control: at the world the join is sent').toEqual([
-      { name: 'joinGame', args: { name: 'Player' } },
+      { name: 'joinGame', args: { name: '' } },
     ]);
     await act('PrivacyView', 'onDeleteConfirmed');
     expect(H.calls, 'control: the delete armed before the battle is still armed').toEqual([

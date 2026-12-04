@@ -969,7 +969,8 @@ moves the guest's persistent game data onto the account (the retired guest keeps
 dialogue state), and erases instead of moving the guest's export bundles and its world rows; its
 finished battles' tactical rows are erased, and its side of each kept battle record becomes the
 tombstone identity. The destination must own no game data, which holds because the client claims
-before it joins. A claim expires after 15 minutes.
+before it joins. A guest that holds its starter marker and owns no monster cannot be claimed (the
+starter entry below gives the reason). A claim expires after 15 minutes.
 
 **Why.** The server never generates the secret, so its strength does not depend on the server's RNG.
 Checking caller state before resolving the code means the reducer cannot be used to test whether a
@@ -1001,7 +1002,10 @@ or not at all: a kit that would exceed a stack or balance cap is skipped with a 
 the marker unset so the next join tries again, and a kit that fails to load refuses the join before
 anything is written. The marker's flag namespace is reserved for the server, and content may not
 name a flag in it. The guest claim moves the guest's dialogue state to the account and leaves the
-retired guest a tombstone: its reserved flags, the marker, and a copy of its done quests.
+retired guest a tombstone: its reserved flags except the kept profile name, the marker, and a copy
+of its done quests. The claim refuses a guest that holds the marker and owns no monster, whatever
+else that guest holds: the account keeps its one claim, and its own first join grants it the
+starter.
 
 **Why.** The player row is deleted when an identity's last session ends, so the next join re-runs
 the grant check; a rule that reads ownership re-grants a starter (with fresh hidden IVs) to any
@@ -1010,21 +1014,68 @@ account while the retired guest token can still join. The marker lives in the di
 than a new table because that row is already private, re-keyed by the claim, erased by the deletion
 cascade, counted as game data and part of the owner's export; a new table would need all of that
 wiring again. The tombstone is the one place the claim copies instead of moving: without it the
-retired guest would be granted a second starter and kit, and could redo a finished quest. Making the
-kit untradeable would need a new item field and a trade rule, and would not stop one player farming
-throwaway identities on its own: each fresh identity already gets a tradeable starter monster. How
-the official server keeps those payouts from reaching a main identity is an open launch condition
-(`docs/economy-tuning.md`, "Shared-economy caveat").
+retired guest would be granted a second starter and kit, and could redo a finished quest. A retired
+guest that joins again holds the marker and no monster, and so would any guest a later loss mechanic
+leaves without one. Claiming it would move the marker and no monster: the account's one claim would
+be spent and no join would ever grant it a starter. Making the kit untradeable would need a new item
+field and a trade rule, and would not stop one player farming throwaway identities on its own: each
+fresh identity already gets a tradeable starter monster. How the official server keeps those payouts
+from reaching a main identity is an open launch condition (`docs/economy-tuning.md`,
+"Shared-economy caveat").
 
 **Rules out.** Inferring "new player" from owned monsters, items or a wallet row. A re-grant for an
 identity that holds the marker and owns no monster: a release or loss mechanic added later must
 bring its own floor rule. Content (dialogue or quest) that tests, sets or clears a reserved flag.
-Granting part of a kit, or clamping it at a cap. Accepted consequence: the retired guest's tombstone
-(the reserved flags and quest ids, keyed by the retired guest identity) is not erased by the
-claiming account's deletion cascade, which erases rows under the account's own identity.
+Granting part of a kit, or clamping it at a cap. Completing a claim of a marked guest with no monster
+and passing starter eligibility through it (clearing the marker on the account, or granting a
+monster at the claim): the account's one claim would be spent on a guest with no monster to move,
+the account would inherit that guest's done quests, and the claim would become a second grant path
+beside the join. Narrowing the refusal to a guest that holds nothing but the tombstone: a guest that
+starts a claim has joined, so it always holds a handle besides, and what strands the account is the
+marker without a monster, whatever else comes with it. Accepted consequence: the retired guest's
+tombstone (the reserved flags and quest ids, keyed by the retired guest identity) is not erased by
+the claiming account's deletion cascade, which erases rows under the account's own identity. Also
+accepted: whatever a refused guest holds stays under the guest identity, and reaches an account only
+once that guest owns a monster again.
 
 The kit file, the marker, the grant rule and the content lint: `ARCHITECTURE.md` "Accounts
 lifecycle", The starter.
+
+## A set profile name is kept in the owner's private dialogue state, and a join prefers it to the name it is offered
+
+**Decision.** A rename writes the validated name to the public player row and keeps it as a reserved
+flag, `sys:name:<name>`, in the owner's private dialogue state, replacing any name kept before. A
+join names the player with the kept name; an identity that has set none is named what the join
+offers, or `Player` when it offers nothing, which is what the shipped client does. The guest claim
+moves the kept name to the account and leaves none on the retired guest's tombstone.
+
+**Why.** The player row is deleted when an identity's last session ends, so a name stored only there
+lasts one session: a player sets a name, reloads the page and is `Player` again. The kept name lives
+beside the starter marker for the marker's reasons: that row is already private, moved by the claim
+and by a character move, erased by the deletion cascade, counted as game data and part of its
+owner's export, and content cannot name a reserved flag, so no dialogue or quest can read or rewrite
+a name. A table of its own would repeat that wiring; a column on the handle row has it already, but
+needs a schema migration for one short string per identity. The profile row is public and exists
+only after a rated game; creating one at a rename would list every renamed player, offline ones
+included, and put unranked players on the ladder. The join takes a name argument, and an empty one
+offers none: the reducer's published signature is the same for every client built against it, and
+the default name is the server's alone. The kept name is validated again when a join reads it, so a
+row written outside a rename (owner SQL, or a name stored before the name rules tightened) cannot
+put a refused name on the public row. The name leaves the tombstone because that row outlives the
+claiming account's deletion.
+
+**Rules out.** Keeping the name only on the player row. A public table or view that serves an
+offline identity's name. A client-side default name, or a client that remembers the name and offers
+it at join: two sources for one name. Treating a whitespace-only argument as no offer: it is an
+invalid name and is refused, not trimmed into a default. Accepted consequence: an offered name is
+ignored once a name is kept, so a tool that joins a renamed identity under another name must rename
+it. Also accepted: a guest's kept name stays in its private row until a claim or a character move
+takes it, because a guest has no deletion path; that includes a name a retired guest sets after its
+claim. And the kept name is a string in a flag list, not a typed column: the name rules admit only
+letters, numbers and spaces, which is what keeps it unambiguous there.
+
+The flag, the join's precedence and the client's join call: `ARCHITECTURE.md` "Accounts lifecycle",
+Profile name.
 
 ## A player's tag is a minted sequence value: private at rest, mirrored on the public player row while online
 
