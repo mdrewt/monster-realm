@@ -1,9 +1,10 @@
-//! `taming` domain-submodule tests (M8.9c — test relocation).
+//! `taming` domain-submodule tests.
 //!
-//! Extracted verbatim from the former inline `#[cfg(test)] mod tests` in
-//! `taming.rs`; every assertion, fixture, and helper is unchanged. Declared
-//! from `taming.rs` as `#[path = "taming_tests.rs"] mod taming_tests;`, so
-//! `super` still resolves to `taming` exactly as the inline module did.
+//! The tests of `grant_bait`: its deletion gate, the 1 to 99 quantity bound
+//! (the pure predicate, compiled in every test build) and the native-host
+//! behaviour of the reducer (`mod nh`, compiled only with `dev_reducers`).
+//! Declared from `taming.rs` as `#[path = "taming_tests.rs"] mod taming_tests;`,
+//! so `super` resolves to `taming`.
 
 // =========================================================================
 // the para-4.7 deletion gate on `grant_bait`.
@@ -186,15 +187,51 @@ fn rb80_grant_bait_is_refused_only_while_the_caller_is_deletion_gated() {
     );
 }
 
+/// Every quantity from 1 through 99 is one `grant_bait` call accepts.
+#[test]
+fn bait_qty_from_1_to_99_is_in_range_wr261204a_x2() {
+    assert!(
+        !super::bait_qty_out_of_range(1),
+        "a qty of 1 is the smallest grant one call accepts; refusing it leaves no grant of one"
+    );
+    assert!(
+        !super::bait_qty_out_of_range(99),
+        "a qty of 99 is the largest grant one call accepts; refusing it narrows the bound"
+    );
+    for qty in 1..=99u32 {
+        assert!(
+            !super::bait_qty_out_of_range(qty),
+            "a qty of {qty} lies inside 1 to 99 and must be accepted"
+        );
+    }
+}
+
+/// A quantity of 0, and every quantity from 100 up, is outside what one call accepts.
+#[test]
+fn bait_qty_of_0_or_from_100_up_is_out_of_range_wr261204a_x2() {
+    assert!(
+        super::bait_qty_out_of_range(0),
+        "a qty of 0 grants nothing and must be refused, not answered with Ok"
+    );
+    assert!(
+        super::bait_qty_out_of_range(100),
+        "a qty of 100 is the first value past 99 and must be refused, not cut to 99"
+    );
+    for qty in [101u32, 150, 1000, 9999, 10_000, u32::MAX] {
+        assert!(
+            super::bait_qty_out_of_range(qty),
+            "a qty of {qty} lies above 99 and must be refused, not cut to 99"
+        );
+    }
+}
+
 // ===========================================================================
-// Native-host behavioural suite for the DEV-only `grant_bait` (debloat Phase 2:
-// ST-taming_tests).
+// Native-host behavioural suite for the DEV-only `grant_bait`.
 //
-// Until bt-17 this module also drove the 1v1 `attempt_recruit`; that reducer is
-// deleted, so the module now holds only the `dev_reducers` test and is compiled
-// only under that feature (the default build would otherwise carry its fixture as
-// dead code). The world below is the recruit world it was written for, unchanged:
-// a battle row, A's party monster and a bait stack of 2.
+// This module holds the `dev_reducers` tests of `grant_bait` and is compiled
+// only under that feature (the default build would otherwise carry its fixture
+// as dead code). The world below holds a battle row, A's party monster and A's
+// bait stack of 2.
 // ===========================================================================
 #[cfg(feature = "dev_reducers")]
 mod nh {
@@ -417,24 +454,338 @@ mod nh {
         }
     }
 
-    /// grant_bait (DEV) credits ONLY the caller, capped at 99 per call, and
-    /// refuses a non-bait item.
-    #[cfg(feature = "dev_reducers")]
+    // -----------------------------------------------------------------------
+    // The reject-log sink
+    // -----------------------------------------------------------------------
+
+    /// Every `log` record of this test process as `(target, line)`.
+    struct RejectSink(std::sync::Mutex<Vec<(String, String)>>);
+
+    impl log::Log for RejectSink {
+        fn enabled(&self, _: &log::Metadata<'_>) -> bool {
+            true
+        }
+        fn log(&self, record: &log::Record<'_>) {
+            self.0
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push((record.target().to_string(), record.args().to_string()));
+        }
+        fn flush(&self) {}
+    }
+
+    static REJECTS: RejectSink = RejectSink(std::sync::Mutex::new(Vec::new()));
+    static INSTALL: std::sync::Once = std::sync::Once::new();
+
+    fn install_reject_sink() {
+        INSTALL.call_once(|| {
+            log::set_logger(&REJECTS).expect("no other logger in this test process (nextest)");
+            log::set_max_level(log::LevelFilter::Info);
+        });
+    }
+
+    /// Drain the sink; return the structured reject lines it held.
+    fn take_rejects() -> Vec<(String, String)> {
+        let mut logs = REJECTS.0.lock().unwrap_or_else(|e| e.into_inner());
+        logs.drain(..)
+            .filter(|(_, line)| line.contains("\"evt\":\"reject\""))
+            .collect()
+    }
+
+    /// The one reject record `guards::log_reject` writes for `grant_bait`, sender `who`.
+    fn reject_line(who: Identity, reason: &str) -> (String, String) {
+        (
+            "monster_realm_module::guards".to_string(),
+            format!(
+                "{{\"evt\":\"reject\",\"reducer\":\"grant_bait\",\"sender\":\"{who}\",\"reason\":\"{reason}\"}}"
+            ),
+        )
+    }
+
+    /// One `grant_bait` call: the caller, the item and the quantity.
+    #[derive(Clone, Copy)]
+    struct Grant {
+        who: Identity,
+        item_id: u32,
+        qty: u32,
+    }
+
+    fn grant(fx: &Fixture, g: Grant) -> Result<(), String> {
+        fx.run_as(g.who, |ctx| {
+            crate::taming::grant_bait(ctx, g.item_id, g.qty)
+        })
+    }
+
+    /// `g` is refused with exactly `reason`, writes no row (the whole-world snapshot is
+    /// unchanged) and logs exactly one reject line naming `grant_bait`, the caller and `reason`.
+    fn assert_refused(fx: &Fixture, w: &World<'_>, g: Grant, reason: &str, label: &str) {
+        install_reject_sink();
+        take_rejects();
+        let before = w.snapshot();
+        let got = grant(fx, g);
+        assert_eq!(
+            got,
+            Err(reason.to_string()),
+            "{label}: the call must be refused with exactly this reason; any other answer lets \
+             the grant through or tells the caller the wrong thing"
+        );
+        assert_eq!(
+            w.snapshot(),
+            before,
+            "{label}: a refused grant must write no row; a changed world means items were \
+             credited despite the refusal"
+        );
+        assert_eq!(
+            take_rejects(),
+            vec![reject_line(g.who, reason)],
+            "{label}: exactly one structured reject line naming grant_bait, the caller and the \
+             reason; without it the refusal is invisible to the operator"
+        );
+    }
+
+    /// `g` answers `Ok(())` and logs no reject line.
+    fn assert_granted(fx: &Fixture, g: Grant, label: &str) {
+        install_reject_sink();
+        take_rejects();
+        assert_eq!(
+            grant(fx, g),
+            Ok(()),
+            "{label}: an in-range grant the stack can hold must be accepted"
+        );
+        assert_eq!(
+            take_rejects(),
+            Vec::<(String, String)>::new(),
+            "{label}: an accepted grant logs no reject line"
+        );
+    }
+
+    /// The reason `grant_bait` gives for a quantity outside 1 to 99.
+    const QTY_REASON: &str = "qty must be 1 to 99";
+
+    /// The reason `grant_bait` gives for a grant the caller's stack cannot hold whole.
+    fn cap_reason(item_id: u32) -> String {
+        game_core::TradeError::ItemStackCapExceeded { item_id }.to_string()
+    }
+
+    // -----------------------------------------------------------------------
+    // The 1 to 99 bound, and the self-scoped grant
+    // -----------------------------------------------------------------------
+
+    /// A zero qty is refused with the qty reason, writes nothing and logs one reject line.
     #[test]
-    fn nh_grant_bait_is_self_scoped_and_capped() {
+    fn grant_bait_refuses_a_zero_qty_and_writes_nothing_wr261204a_x1() {
+        let fx = fixture();
+        let w = world(&fx);
+        let g = Grant {
+            who: a(),
+            item_id: BAIT,
+            qty: 0,
+        };
+        assert_refused(&fx, &w, g, QTY_REASON, "qty 0");
+        assert_eq!(
+            w.count(a(), BAIT),
+            2,
+            "a refused zero grant leaves the caller's stack of 2 as it is"
+        );
+    }
+
+    /// A qty above 99 is refused whole (never cut to 99), at 100, 150 and `u32::MAX`.
+    #[test]
+    fn grant_bait_refuses_a_qty_above_99_and_writes_nothing_wr261204a_x1() {
+        let fx = fixture();
+        let w = world(&fx);
+        for qty in [100u32, 150, u32::MAX] {
+            let g = Grant {
+                who: a(),
+                item_id: BAIT,
+                qty,
+            };
+            assert_refused(&fx, &w, g, QTY_REASON, &format!("qty {qty}"));
+            assert_eq!(
+                w.count(a(), BAIT),
+                2,
+                "qty {qty}: a refused grant leaves the caller's stack of 2 as it is, not 2 + 99"
+            );
+        }
+    }
+
+    /// A qty of 1 grows the caller's existing stack by exactly 1; another player's stack of
+    /// the same item is untouched.
+    #[test]
+    fn grant_bait_grants_exactly_1_onto_the_callers_stack_alone_wr261204a_x1() {
         let fx = fixture();
         let w = world(&fx);
         w.stack(b(), BAIT, 1);
+        let g = Grant {
+            who: a(),
+            item_id: BAIT,
+            qty: 1,
+        };
+        assert_granted(&fx, g, "qty 1");
         assert_eq!(
-            fx.run_as(a(), |ctx| crate::taming::grant_bait(ctx, BAIT, 150)),
-            Ok(())
+            (w.count(a(), BAIT), w.count(b(), BAIT)),
+            (2 + 1, 1),
+            "the caller's stack of 2 grows by exactly 1 and B's stack of 1 is untouched: the \
+             grant is self-scoped"
         );
-        assert_eq!((w.count(a(), BAIT), w.count(b(), BAIT)), (2 + 99, 1));
-        let before = w.snapshot();
+    }
+
+    /// A qty of 99 grows the caller's existing stack by exactly 99; another player's stack of
+    /// the same item is untouched.
+    #[test]
+    fn grant_bait_grants_exactly_99_onto_the_callers_stack_alone_wr261204a_x1() {
+        let fx = fixture();
+        let w = world(&fx);
+        w.stack(b(), BAIT, 1);
+        let g = Grant {
+            who: a(),
+            item_id: BAIT,
+            qty: 99,
+        };
+        assert_granted(&fx, g, "qty 99");
         assert_eq!(
-            fx.run_as(a(), |ctx| crate::taming::grant_bait(ctx, NOT_BAIT, 1)),
-            Err("not a bait item".to_string())
+            (w.count(a(), BAIT), w.count(b(), BAIT)),
+            (2 + 99, 1),
+            "the caller's stack of 2 grows by exactly 99 and B's stack of 1 is untouched: the \
+             grant is self-scoped"
         );
-        assert_eq!(w.snapshot(), before);
+    }
+
+    /// A caller holding no stack of the item gets one new stack of exactly the qty, at 1 and at
+    /// 99; A's stack of 2 is untouched.
+    #[test]
+    fn grant_bait_gives_a_caller_without_a_stack_one_stack_of_exactly_the_qty_wr261204a_x1() {
+        for qty in [1u32, 99] {
+            let fx = fixture();
+            let w = world(&fx);
+            let g = Grant {
+                who: b(),
+                item_id: BAIT,
+                qty,
+            };
+            assert_granted(&fx, g, &format!("qty {qty}, no stack"));
+            let counts: Vec<u32> = w
+                .stacks
+                .rows()
+                .iter()
+                .filter(|r| r.owner_identity == b() && r.item_id == BAIT)
+                .map(|r| r.count)
+                .collect();
+            assert_eq!(
+                counts,
+                vec![qty],
+                "qty {qty}: B held no bait, so B must hold exactly one new stack of {qty}"
+            );
+            assert_eq!(
+                w.count(a(), BAIT),
+                2,
+                "qty {qty}: A's stack of 2 is untouched by B's grant: the grant is self-scoped"
+            );
+        }
+    }
+
+    /// A non-bait item is refused with its reason, writes nothing and logs one reject line.
+    #[test]
+    fn grant_bait_refuses_a_non_bait_item_and_writes_nothing_wr261204a_x1() {
+        let fx = fixture();
+        let w = world(&fx);
+        let g = Grant {
+            who: a(),
+            item_id: NOT_BAIT,
+            qty: 1,
+        };
+        assert_refused(&fx, &w, g, "not a bait item", "non-bait item, qty 1");
+    }
+
+    /// The bait check answers before the qty bound: a non-bait item at qty 0 is refused as
+    /// not a bait item.
+    #[test]
+    fn grant_bait_answers_not_a_bait_item_before_a_zero_qty_wr261204a_x1() {
+        let fx = fixture();
+        let w = world(&fx);
+        let g = Grant {
+            who: a(),
+            item_id: NOT_BAIT,
+            qty: 0,
+        };
+        assert_refused(&fx, &w, g, "not a bait item", "non-bait item, qty 0");
+    }
+
+    // -----------------------------------------------------------------------
+    // The stack cap (9999), on B's stack while A holds a stack of 2
+    // -----------------------------------------------------------------------
+
+    /// A grant B's stack cannot hold whole (9901 + 99) is refused with the cap reason, writes
+    /// nothing and logs one reject line naming B.
+    #[test]
+    fn grant_bait_refuses_a_grant_past_the_stack_cap_and_writes_nothing_wr261204a_x3() {
+        let fx = fixture();
+        let w = world(&fx);
+        w.stack(b(), BAIT, 9901);
+        let g = Grant {
+            who: b(),
+            item_id: BAIT,
+            qty: 99,
+        };
+        assert_refused(&fx, &w, g, &cap_reason(BAIT), "9901 + 99 past 9999");
+        assert_eq!(
+            w.count(b(), BAIT),
+            9901,
+            "B's stack of 9901 is left as it is, not cut to 9999"
+        );
+    }
+
+    /// A grant that lands exactly on 9999 (9900 + 99) is accepted and B's stack reads 9999.
+    #[test]
+    fn grant_bait_accepts_a_grant_that_fills_the_stack_exactly_to_9999_wr261204a_x3() {
+        let fx = fixture();
+        let w = world(&fx);
+        w.stack(b(), BAIT, 9900);
+        let g = Grant {
+            who: b(),
+            item_id: BAIT,
+            qty: 99,
+        };
+        assert_granted(&fx, g, "9900 + 99 onto 9999");
+        assert_eq!(
+            (w.count(b(), BAIT), w.count(a(), BAIT)),
+            (9999, 2),
+            "an exact fill to 9999 is within the cap, counted on B's stack alone; A's 2 is \
+             untouched"
+        );
+    }
+
+    /// A small grant on a large stack (9950 + 1) is accepted: the headroom asked about is the
+    /// requested qty.
+    #[test]
+    fn grant_bait_accepts_a_small_grant_on_a_large_stack_wr261204a_x3() {
+        let fx = fixture();
+        let w = world(&fx);
+        w.stack(b(), BAIT, 9950);
+        let g = Grant {
+            who: b(),
+            item_id: BAIT,
+            qty: 1,
+        };
+        assert_granted(&fx, g, "9950 + 1");
+        assert_eq!(
+            (w.count(b(), BAIT), w.count(a(), BAIT)),
+            (9951, 2),
+            "9950 + 1 fits under 9999, so B's stack reads 9951; A's 2 is untouched"
+        );
+    }
+
+    /// The qty bound answers before the stack cap: B at 9999 asking for 150 gets the qty reason.
+    #[test]
+    fn grant_bait_answers_the_qty_reason_before_the_stack_cap_wr261204a_x3() {
+        let fx = fixture();
+        let w = world(&fx);
+        w.stack(b(), BAIT, 9999);
+        let g = Grant {
+            who: b(),
+            item_id: BAIT,
+            qty: 150,
+        };
+        assert_refused(&fx, &w, g, QTY_REASON, "9999 + 150");
     }
 }
