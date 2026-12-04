@@ -1,10 +1,8 @@
 // Unit tests for the release-module checker (just playtest-verify-release): a broken parser or
 // matcher would let the dev_reducers-only reducers ship in a published module.
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { fileURLToPath } from 'node:url';
 import {
   ALLOWED_PROCEDURES,
   ALLOWED_SCHEDULES,
@@ -547,34 +545,18 @@ test('rb-142 C1.2 refuses a module definition that still schedules pvp_deadline_
   ]);
 });
 
-// The `accessor -> scheduled function` pairs the server module's non-test source declares.
-function moduleSourceSchedules() {
-  const dir = fileURLToPath(new URL('../server-module/src/', import.meta.url));
-  const found = [];
-  for (const name of readdirSync(dir).sort()) {
-    if (!name.endsWith('.rs') || name.endsWith('_tests.rs') || name.endsWith('tests.rs')) continue;
-    const code = readFileSync(join(dir, name), 'utf8')
-      .split('\n')
-      .filter((line) => !line.trimStart().startsWith('//'))
-      .join('\n');
-    for (const attr of code.matchAll(/#\[spacetimedb::table\(([^\]]*)\)\]/g)) {
-      const body = attr[1];
-      if (!body.includes('scheduled(')) continue;
-      const accessor = /accessor\s*=\s*([A-Za-z_][A-Za-z0-9_]*)/.exec(body);
-      const fn = /scheduled\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)/.exec(body);
-      assert.ok(accessor && fn, `${name}: unparsed scheduled table attribute ${attr[0]}`);
-      found.push([accessor[1], fn[1]]);
-    }
-  }
-  return found;
-}
-
-test('rb-142 C1.2 ALLOWED_SCHEDULES is exactly the scheduled tables the server module source defines', () => {
-  const found = moduleSourceSchedules();
-  assert.equal(found.length, 15, JSON.stringify(found));
-  const sortedObject = (entries) =>
-    Object.fromEntries([...entries].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
-  assert.deepEqual(sortedObject(found), sortedObject(Object.entries(ALLOWED_SCHEDULES)));
+// The gated schema baseline (kept equal to the module source by the battle-schema-snapshot eval).
+test('rb-142 C1.2 ALLOWED_SCHEDULES is exactly the scheduled tables of the module schema baseline', () => {
+  const baseline = JSON.parse(
+    readFileSync(new URL('../evals/baselines/table-schemas.json', import.meta.url), 'utf8'),
+  );
+  const found = Object.fromEntries(
+    Object.entries(baseline)
+      .filter(([, table]) => typeof table?.scheduled === 'string')
+      .map(([accessor, table]) => [accessor, table.scheduled]),
+  );
+  assert.equal(Object.keys(found).length, 15, JSON.stringify(found));
+  assert.deepEqual(found, ALLOWED_SCHEDULES);
 });
 
 test('findDefinitionViolations passes the procedure host_account_check, alone and in a submodule (lpw-43.2)', () => {

@@ -2,14 +2,16 @@ import { execSync } from 'node:child_process';
 
 // A dev_reducers build may only reach a loopback server and never the playtest database: the
 // publish runs with --delete-data, and the dev reducers grant bait and expire tactical windows
-// for any caller. An unset playtestDb names the playtest recipes' default.
-// `local` is the CLI's alias; any other server must be 127.0.0.1 or localhost, bare or as an
-// http(s) URL. Literal regexes only (Semgrep detect-non-literal-regexp).
+// for any caller. The playtest recipes' default database is always refused, and so is
+// `playtestDb` (MR_PLAYTEST_DB) when it names another. `local` is the CLI's alias; any other
+// server must be 127.0.0.1 or localhost, bare or as an http(s) URL. The CLI resolves `local`
+// through its own config, so a `local` remapped to a remote server is not caught here.
+// Literal regexes only (Semgrep detect-non-literal-regexp).
 export function assertDevPublishTarget(
   server: string,
   db: string,
   devWasm: string | undefined,
-  playtestDb = 'monster-realm-playtest',
+  playtestDb?: string,
 ): void {
   if (devWasm === undefined) return;
   const loopback =
@@ -20,7 +22,8 @@ export function assertDevPublishTarget(
       `refusing to publish the dev_reducers build to server ${server} (database ${db}): the server is not local, 127.0.0.1 or localhost`,
     );
   }
-  if (db.toLowerCase() === playtestDb.toLowerCase()) {
+  const playtestDbs = ['monster-realm-playtest', playtestDb?.trim().toLowerCase()];
+  if (playtestDbs.includes(db.toLowerCase())) {
     throw new Error(
       `refusing to publish the dev_reducers build to database ${db} on server ${server}: it is the playtest database`,
     );
@@ -65,8 +68,7 @@ export default function globalSetup(): void {
       `MR_DEV_MODULE_WASM contains characters outside [A-Za-z0-9/._ -]: ${JSON.stringify(devWasm)}`,
     );
   }
-  // Set-but-empty names no database: the guard's default applies, as in the playtest scripts.
-  assertDevPublishTarget(server, db, devWasm, process.env.MR_PLAYTEST_DB || undefined);
+  assertDevPublishTarget(server, db, devWasm, process.env.MR_PLAYTEST_DB);
   const moduleArg = devWasm
     ? `--bin-path "${devWasm}"`
     : '--module-path ../server-module --build-options="--features open_join"';

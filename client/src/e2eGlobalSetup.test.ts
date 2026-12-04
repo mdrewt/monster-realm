@@ -50,6 +50,8 @@ describe('assertDevPublishTarget', () => {
     'http://user@127.0.0.1:3000',
     'locals',
     'ftp://127.0.0.1',
+    'localhost:',
+    '127x0x0x1',
   ])('rb-142 C1.1 refuses a dev publish to the non-loopback server %s, naming the target', (server) => {
     const message = refusal(() => assertDevPublishTarget(server, DB, DEV_WASM));
     expect(message).toContain(server);
@@ -76,11 +78,27 @@ describe('assertDevPublishTarget', () => {
   });
 
   it.each([
+    ['monster-realm-playtest', 'my-playtest'],
+    ['my-playtest', 'My-Playtest'],
+    ['My-Playtest', 'my-playtest'],
+    ['x-playtest', '  x-playtest  '],
+  ])('rb-142 C1.1 refuses the default playtest db and a case-variant or padded override (db %s, playtestDb %j)', (db, playtestDb) => {
+    expect(refusal(() => assertDevPublishTarget('local', db, DEV_WASM, playtestDb))).toContain(db);
+  });
+
+  it('rb-142 C1.1 allows the dev db when the playtest override is empty', () => {
+    expect(typeof assertDevPublishTarget).toBe('function');
+    expect(() => assertDevPublishTarget('local', DB, DEV_WASM, '')).not.toThrow();
+  });
+
+  it.each([
     'local',
     '127.0.0.1',
     'localhost:3000',
     'http://127.0.0.1:3000',
     'https://localhost:3000/',
+    'HTTP://LOCALHOST:3000',
+    'LOCALHOST',
   ])('rb-142 C1.1 allows a dev publish to the loopback server %s', (server) => {
     // A function exists to call: a missing export must not read as "allowed".
     expect(typeof assertDevPublishTarget).toBe('function');
@@ -117,6 +135,15 @@ describe('globalSetup', () => {
     process.env.MR_PLAYTEST_DB = 'custom-playtest';
     process.env.VITE_STDB_DB = 'custom-playtest';
     expect(refusal(() => globalSetup())).toContain('custom-playtest');
+    expect(execSync).not.toHaveBeenCalled();
+  });
+
+  it('rb-142 C1.1 globalSetup refuses the default playtest db even when MR_PLAYTEST_DB names another', () => {
+    process.env.MR_DEV_MODULE_WASM = DEV_WASM;
+    process.env.STDB_SERVER = 'local';
+    process.env.MR_PLAYTEST_DB = 'other-playtest';
+    process.env.VITE_STDB_DB = 'monster-realm-playtest';
+    expect(refusal(() => globalSetup())).toContain('monster-realm-playtest');
     expect(execSync).not.toHaveBeenCalled();
   });
 
