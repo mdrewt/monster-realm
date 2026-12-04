@@ -1057,10 +1057,11 @@ describe('AuthoritativeStore 13r-e: reconcileMonstersFromView post-condition', (
 
   it('BITES: an UNCHANGED row set marks NOTHING dirty, while a changed field marks exactly one batch (render-storm guard)', () => {
     // WHAT THIS PINS. The connection adapter
-    // calls reconcileMonstersFromView in EVERY batcher flush — i.e. on every
-    // table's burst, including the ~5/s movement ticks — so the reconcile must be
-    // a NO-OP for an unchanged row set. Without change detection, every movement
-    // tick marks the batch dirty and re-notifies every UI listener: a render storm
+    // calls reconcileMonstersFromView on a batch where its view is dirty — its rows
+    // changed, or a snapshot, rebuild, store reset or row-handler throw marked every
+    // view — and hands it the view's whole row set, so the reconcile must be
+    // a NO-OP for an unchanged row set. Without change detection, every such
+    // batch marks the store dirty and re-notifies every UI listener: a render storm
     // that no other test in this file can see (all of them assert a REAL change).
     //
     // MUTANTS THIS KILLS: `shallowRowEq -> false` and deletion of the
@@ -1086,13 +1087,14 @@ describe('AuthoritativeStore 13r-e: reconcileMonstersFromView post-condition', (
     const cb = vi.fn();
     s.onBatchApplied(cb);
 
-    // Half 1 — the SAME row set, delivered as fresh objects (a movement-tick flush).
+    // Half 1 — the SAME row set, delivered as fresh objects (a rebuild of an unchanged view).
     s.reconcileMonstersFromView([monsterPub(1n, 'alice'), monsterPub(2n, 'alice')]);
     s.flushBatch();
     expect(
       cb,
-      'an unchanged row set must not mark the batch dirty — the reconcile runs on EVERY ' +
-        'batcher flush, so a dirty mark here re-renders the whole UI on every movement tick',
+      'an unchanged row set must not mark the batch dirty — the reconcile runs on a batch where ' +
+        'its view is dirty and rebuilds the whole set, so a dirty mark here re-renders the whole ' +
+        'UI for rows that did not change',
     ).toHaveBeenCalledTimes(0);
 
     // Half 2 — one field changed on one row: a REAL update must still get through.
@@ -1143,7 +1145,7 @@ describe('AuthoritativeStore 13r-e: reconcileMonstersFromView post-condition', (
     expect(cb, 'a changed care anchor alone must mark the batch dirty').toHaveBeenCalledTimes(1);
     expect(s.ownMonsters('alice')[0]?.lastCareAtMs).toBe(1_750_000_000_123n);
 
-    // The same row again, as a fresh object (what the converter emits on every flush).
+    // The same row again, as a fresh object (what the converter emits on every rebuild).
     cb.mockClear();
     s.reconcileMonstersFromView([{ ...monsterPub(1n, 'alice'), lastCareAtMs: 1_750_000_000_123n }]);
     s.flushBatch();
@@ -4250,12 +4252,13 @@ describe('AuthoritativeStore 20r-d S-NOTICE-DIRTY: the batch is dirtied only on 
 
   it('20r-d S-NOTICE-DIRTY BITES: an UNCHANGED re-delivery does NOT signal (deep compare, not reference)', () => {
     // ★ THE RENDER-STORM TOOTH, and the reason this pin is not optional: the
-    // reconcile runs on EVERY flush — every movement tick, every NPC wander step —
-    // with FRESHLY CONSTRUCTED row objects from `pendingEvolutionNoticeRowToStore`.
+    // reconcile runs on a batch where its view is dirty — after every snapshot,
+    // rebuild, store reset and row-handler throw, unchanged row or not — with
+    // FRESHLY CONSTRUCTED row objects from `pendingEvolutionNoticeRowToStore`.
     // A reference compare (or `shallowRowEq`, whose one-level recursion does not
     // descend into an ARRAY of objects — store.ts:1317-1328, :1368-1379) reports
     // every one of them as changed, so the store dirties and every batch listener
-    // in the client wakes ~5x/second for a row that did not move. The sibling
+    // in the client wakes for a row that did not change. The sibling
     // battle reconcile hit exactly this and was moved to `deepRowEq`.
     const s = new AuthoritativeStore();
     s.reconcileEvolutionNoticesFromView([
@@ -4266,7 +4269,7 @@ describe('AuthoritativeStore 20r-d S-NOTICE-DIRTY: the batch is dirtied only on 
     expect(
       signalled(s, () => {
         // A structurally EQUAL row, rebuilt from scratch — exactly what the flush
-        // closure hands the store on the next uneventful burst.
+        // closure hands the store when it rebuilds the view with the row unchanged.
         s.reconcileEvolutionNoticesFromView([
           rdNotice('alice-hex', [rdReveal(7n, 1, 2, 500n), rdReveal(8n, 2, 3, 500n)]),
         ]);
@@ -4278,8 +4281,8 @@ describe('AuthoritativeStore 20r-d S-NOTICE-DIRTY: the batch is dirtied only on 
   it('20r-d S-NOTICE-DIRTY BITES: clearing an ALREADY-EMPTY slot does NOT signal', () => {
     // Kills: `this.#slot = rows[0]; this.#dirty = true;` written unconditionally.
     // The overwhelmingly common case is "this player has no pending reveal", and on
-    // that path the reconcile runs on every single flush — an unconditional dirty
-    // turns the store's change-detection off for the whole client.
+    // that path each snapshot, rebuild, store reset or row-handler throw reconciles the
+    // empty view — an unconditional dirty wakes every batch listener for nothing.
     const s = new AuthoritativeStore();
     expect(
       signalled(s, () => {
@@ -5020,7 +5023,7 @@ describe('AuthoritativeStore M21b-2 A3: reset() clears the account slot; no remo
 // boundary converter `battleRowToStore` builds all of them
 // fresh on every call — so `prev.sideA !== next.sideA` for two conversions of the
 // SAME server row, every time. Reusing it makes the reconcile mark the batch dirty
-// on EVERY flush (i.e. on every ~5/s movement tick), which is a render storm. The
+// on every reconcile of the view, changed or not, which is a render storm. The
 // sanctioned answer is a deep comparator that recurses plain objects AND arrays
 // and compares primitives with `===` (bigint-safe: `JSON.stringify` THROWS on a
 // BigInt, and StoreBattle carries four of them).
@@ -5136,11 +5139,12 @@ describe('AuthoritativeStore 15r-sec-a: reconcileBattlesFromView post-condition'
   });
 
   it('★ BITES (4): an UNCHANGED row set marks NOTHING dirty (render-storm guard)', () => {
-    // WHAT THIS PINS. The connection adapter calls reconcileBattlesFromView in EVERY
-    // batcher flush — i.e. on every table's burst, including the ~5/s movement ticks —
-    // so the reconcile must be a NO-OP for an unchanged row set. Without change
-    // detection every movement tick marks the batch dirty and re-notifies every UI
-    // listener: a render storm no e2e in this slice can see.
+    // WHAT THIS PINS. The connection adapter calls reconcileBattlesFromView on a batch
+    // where its view is dirty — its rows changed, or a snapshot, rebuild, store reset or
+    // row-handler throw marked every view — with the view's whole row set, so the
+    // reconcile must be a NO-OP for an unchanged row set. Without change detection every
+    // such batch marks the store dirty and re-notifies every UI listener: a render storm
+    // no e2e in this slice can see.
     //
     // THE FIXTURE IS PRODUCTION-SHAPED ON PURPOSE, and that is the whole test: the
     // rows are rebuilt by calling the factory again, so they are structurally equal
@@ -5150,7 +5154,7 @@ describe('AuthoritativeStore 15r-sec-a: reconcileBattlesFromView post-condition'
     //
     // MUTANTS THIS KILLS: reusing store.ts's `shallowRowEq` (a generic own-key ===
     // compare) — `prev.sideA !== next.sideA` for two conversions of the SAME server
-    // row, so it reports "changed" every flush and suppresses nothing; and deleting
+    // row, so it reports "changed" on every reconcile and suppresses nothing; and deleting
     // the change guard altogether.
     //
     // THE FORBIDDEN "FIX" is editing this test to share one `sideA` reference between
@@ -5167,8 +5171,9 @@ describe('AuthoritativeStore 15r-sec-a: reconcileBattlesFromView post-condition'
 
     expect(
       cb,
-      'an unchanged row set must not mark the batch dirty — the reconcile runs on EVERY batcher ' +
-        'flush, so a dirty mark here re-renders the whole UI on every movement tick. Change ' +
+      'an unchanged row set must not mark the batch dirty — the reconcile runs on a batch where ' +
+        'its view is dirty and rebuilds the whole set, so a dirty mark here re-renders the whole ' +
+        'UI for rows that did not change. Change ' +
         'detection must be a DEEP compare: StoreBattle nests sideA/sideB objects holding arrays ' +
         'of monster objects, all rebuilt fresh by battleRowToStore on every conversion',
     ).toHaveBeenCalledTimes(0);
@@ -5329,8 +5334,8 @@ describe('AuthoritativeStore: an opponent team that arrives empty and is then fi
 // fires onUpdate, every change arrives as an unordered onInsert(new) + onDelete(old) pair, and
 // the adapter rebuilds membership from the post-burst cache. So the store method is the same
 // whole-set reconcile — keyed by `chunkId`, pruning, and marking `#dirty` ONLY on a real
-// change, because the connection adapter calls it in EVERY batcher flush (every table's burst,
-// including the ~5/s movement ticks).
+// change, because the connection adapter calls it on a batch where its view is dirty and hands
+// it the view's whole row set.
 //
 // CONTRACT UNDER TEST (do not invent variants):
 //   reconcileExportChunksFromView(rows: readonly StoreExportChunk[]): void
@@ -5565,12 +5570,13 @@ describe('AuthoritativeStore rb-53: the reconcile PRUNES, and an empty row set i
 
 describe('AuthoritativeStore rb-53: #dirty discipline (the render-storm guard)', () => {
   it('★★ RB53S-DIRTY-DISCIPLINE BITES: an UNCHANGED row set marks NOTHING dirty; a changed one and a prune each mark it ONCE', () => {
-    // WHAT THIS PINS. The connection adapter calls this reconcile in EVERY batcher flush — i.e.
-    // on every table's burst, including the ~5/s movement ticks — so an unchanged row set must
-    // be a NO-OP. Without change detection every movement tick marks the batch dirty, and in
+    // WHAT THIS PINS. The connection adapter calls this reconcile on a batch where its view is
+    // dirty — its rows changed, or a snapshot, rebuild, store reset or row-handler throw marked
+    // every view — with the view's whole row set, so an unchanged row set must be a NO-OP.
+    // Without change detection every such batch marks the store dirty, and in
     // THIS slice that is not merely a render storm: `main.ts`'s batch listener is the sole
     // `assembleExportBundle(` call site, so a spurious dirty re-concatenates the whole export
-    // artifact on every tick.
+    // artifact on each such batch.
     //
     // THE FIXTURE IS PRODUCTION-SHAPED ON PURPOSE: the rows are rebuilt by calling the factory
     // again, so they are structurally equal but NON-IDENTICAL objects — exactly what
@@ -5602,9 +5608,9 @@ describe('AuthoritativeStore rb-53: #dirty discipline (the render-storm guard)',
     s.flushBatch();
     expect(
       cb,
-      'an unchanged row set must not mark the batch dirty — this reconcile runs on EVERY batcher ' +
-        'flush, and a dirty mark here re-assembles the whole export artifact on every movement ' +
-        'tick',
+      'an unchanged row set must not mark the batch dirty — this reconcile runs on a batch where ' +
+        'its view is dirty and rebuilds the whole set, and a dirty mark here re-assembles the ' +
+        'whole export artifact for chunks that did not change',
     ).toHaveBeenCalledTimes(0);
 
     s.reconcileExportChunksFromView([
@@ -5976,8 +5982,8 @@ describe('AuthoritativeStore bt-12: the tactical views (BT12.1, BT12.3)', () => 
     // WRONG IMPL KILLED: an upsert-only reconcile (a row the server deleted lingers: the 2-then-1
     // delivery wakes nobody and the accessor still shows it); an `if (rows.length === 0) return`
     // guard (an emptied view keeps its rows); a reference or `shallowRowEq` compare (the nested
-    // turn state, unit position, queue entry, deploy pick and event payload are fresh objects every
-    // flush, so an unchanged burst would wake every listener: the render storm); an over-suppressing
+    // turn state, unit position, queue entry, deploy pick and event payload are fresh objects on
+    // every rebuild, so an unchanged rebuild would wake every listener: the render storm); an over-suppressing
     // compare that keys on the id alone (the nested change never wakes); a reconcile with no dirty
     // mark at all.
     bt12sAuthoritative<StoreTacticalBattle>({
@@ -6212,8 +6218,8 @@ describe('AuthoritativeStore bt-12: the tactical views (BT12.1, BT12.3)', () => 
   it('the remembered formation is a slot: a delivery sets it, an update replaces it whole, an equal one wakes nobody, an empty view clears it, the first row wins, and another owner`s row is never mine [BT12-3-FORMATION-SLOT]', () => {
     // WRONG IMPL KILLED: an insert-only slot (a confirmed deploy's new formation never replaces the
     // old one: BT12.3's "SHALL update"); a merge or append (the old ids linger); an `if
-    // (rows.length === 0) return` guard (a withdrawn row stays); a reference compare (every flush
-    // wakes); a slot returned whatever the owner (a reconnect as another identity reads the previous
+    // (rows.length === 0) return` guard (a withdrawn row stays); a reference compare (every
+    // reconcile wakes); a slot returned whatever the owner (a reconnect as another identity reads the previous
     // player's formation), or matched on '' or a case-folded id; the LAST row winning; and an empty
     // id list read as "no row".
     const s = new AuthoritativeStore();
@@ -6416,8 +6422,9 @@ describe('AuthoritativeStore ts-3: the trade session map (my_trade_session)', ()
   });
 
   it('an identical rebuild (fresh, structurally equal rows with nested arrays) marks nothing dirty and wakes no listener; an insert, a nested change and a delete each wake one; reset() clears the map', () => {
-    // WRONG IMPL KILLED: no change detection or a shallow one (the reconcile runs on EVERY flush:
-    // fresh nested offer arrays would wake every listener per movement tick, a render storm); a
+    // WRONG IMPL KILLED: no change detection or a shallow one (the reconcile runs on a batch where
+    // its view is dirty and rebuilds the whole set: fresh nested offer arrays would wake every
+    // listener on each such batch, a render storm); a
     // comparator tightened until nothing is ever dirty (a partner's confirm would never repaint); a
     // delete that does not mark dirty; a reset() that forgets the map (a previous identity's
     // sessions would surface to the next one).

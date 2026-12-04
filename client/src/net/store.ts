@@ -783,9 +783,12 @@ export class AuthoritativeStore {
    *  insert+delete pairs; rebuilding membership from the cache is
    *  ordering-immune and immune to multi-transaction coalescing. Every given
    *  row is upserted (payloads are authoritative), every absent id removed.
-   *  The connection adapter calls this in EVERY batcher flush (any table's
-   *  burst), so an unchanged row must NOT mark the batch dirty — a per-tick
-   *  movement burst re-notifying every UI listener would be a render storm.
+   *  The connection adapter calls this on a batch where its view is dirty
+   *  (viewReconcile.ts): its rows changed, or a snapshot, rebuild, store reset
+   *  or row-handler throw marked every view. A dirty view is rebuilt whole, so
+   *  most rows it hands over are unchanged, and an unchanged row must NOT mark
+   *  the batch dirty — re-notifying every UI listener for rows that did not
+   *  change would be a render storm.
    *  Change detection is a generic own-key shallow compare so a future
    *  appended MonsterPub column can never silently drop out of it. */
   reconcileMonstersFromView(rows: readonly StoreMonsterPub[]): void {
@@ -836,7 +839,7 @@ export class AuthoritativeStore {
    *  emits it. Change detection must be `deepRowEq`, not `shallowRowEq`:
    *  `StoreBattle` nests sideA/sideB team ARRAYS of monster objects rebuilt
    *  fresh by every `battleRowToStore` call, and the one-level compare reports
-   *  those as changed on every flush — the render storm the monster reconcile's
+   *  those as changed on every reconcile — the render storm the monster reconcile's
    *  docstring warns about. Rows are REPLACED, never mutated in
    *  place: `StoreBattle` is readonly field-by-field and consumers hold
    *  references to published rows. */
@@ -1512,8 +1515,9 @@ export class AuthoritativeStore {
    *  Change detection is `deepRowEq`, NOT `shallowRowEq`: `entries` is an ARRAY of objects
    *  rebuilt fresh by every `pendingEvolutionNoticeRowToStore` call, and the one-level
    *  compare reports every one of them as changed — the render storm already seen in
-   *  the sibling battle reconcile. This reconcile runs on EVERY flush, so an unchanged
-   *  re-delivery must cost no listener wake. */
+   *  the sibling battle reconcile. This reconcile runs on a batch where its view is dirty,
+   *  and a snapshot or rebuild without a reset, or a row-handler throw, re-delivers an
+   *  unchanged row, so an unchanged re-delivery must cost no listener wake. */
   reconcileEvolutionNoticesFromView(rows: readonly StorePendingEvolutionNotice[]): void {
     const next = rows[0];
     const prev = this.#ownEvolutionNotices;
@@ -1543,7 +1547,7 @@ export class AuthoritativeStore {
 
   // --- bt-12 (BT12.1): the seven tactical views ----------------------------------------------
   // Plan §3.2 + REV 2 A13. Each reconcile is AUTHORITATIVE (keep-set; an absent key is deleted) and
-  // sets #dirty only on a real `deepRowEq` change (every row nests fresh objects per flush); the
+  // sets #dirty only on a real `deepRowEq` change (every row nests fresh objects per rebuild); the
   // formation is an Option-view slot (`rows[0]` wins, an empty list clears). Rows are replaced,
   // never mutated: consumers hold references to published rows.
   #reconcileKeyed<K, V>(map: Map<K, V>, rows: readonly V[], keyOf: (row: V) => K): void {
