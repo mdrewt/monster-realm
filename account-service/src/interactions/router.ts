@@ -24,15 +24,16 @@ export type SignInOutcome =
   | { readonly kind: 'not-owned' }
   /** Wrong email or password; it never says which. */
   | { readonly kind: 'refused' }
-  /** This email has had too many failures. */
+  /** This email has had too many failures from the attempt's source address. */
   | { readonly kind: 'locked' }
-  /** Too many attempts are being checked at once; nothing was counted. */
+  /** Too many attempts are being checked at once, in all or from one address; nothing was counted. */
   | { readonly kind: 'busy' };
 
 /** A sign-in step that asks for an email and a password. */
 export interface PasswordStep {
   readonly kind: 'password';
-  attempt(email: string, password: string): Promise<SignInOutcome>;
+  /** `address` is the source address of the request, in the spelling `createSourceAddress` gives. */
+  attempt(email: string, password: string, address: string): Promise<SignInOutcome>;
   /** The account behind a subject, read afresh at every issuance; undefined when there is none. */
   account(sub: string): Promise<Account | undefined>;
 }
@@ -166,8 +167,10 @@ export function createInteractionRouter(options: {
   readonly provider: Provider;
   readonly issuer: string;
   readonly signIn: SignInStep;
+  /** A request's source address, which the password step counts under; undefined when unknown. */
+  readonly sourceAddress: (req: IncomingMessage) => string | undefined;
 }): (req: IncomingMessage, res: ServerResponse, uid: string) => Promise<void> {
-  const { provider, signIn } = options;
+  const { provider, signIn, sourceAddress } = options;
   const origin = new URL(options.issuer).origin;
   const steam =
     signIn.kind === 'steam' ? signIn : signIn.kind === 'password' ? undefined : signIn.steam;
@@ -304,6 +307,8 @@ export function createInteractionRouter(options: {
       text(res, 405, 'this address takes GET and POST', { allow: 'GET, POST' });
       return;
     }
+    // The source address of a post; a GET is not counted, so it has none.
+    let postedFrom: string | undefined;
     if (req.method === 'POST') {
       if (req.headers.origin !== origin) {
         text(res, 403, 'the sign-in form is posted only from its own page');
@@ -311,6 +316,12 @@ export function createInteractionRouter(options: {
       }
       if (mediaType(req) !== FORM_TYPE) {
         text(res, 415, `the sign-in form is posted as ${FORM_TYPE}`);
+        return;
+      }
+      // The step counts an attempt against its source: one it cannot count is not checked.
+      postedFrom = sourceAddress(req);
+      if (postedFrom === undefined) {
+        text(res, 400, 'the source address of the request is unknown');
         return;
       }
     }
@@ -326,7 +337,8 @@ export function createInteractionRouter(options: {
         steam: steam?.loginUrl(expectedOf(interaction.uid).returnTo),
         notice,
       });
-    if (req.method === 'GET') {
+    // No source address was read, so this is a GET: the form.
+    if (postedFrom === undefined) {
       page(res, 200, form());
       return;
     }
@@ -361,7 +373,7 @@ export function createInteractionRouter(options: {
     // however late the resume that mints the code. Read before the check, so a reset that lands
     // while the hash is computed still ends them.
     const checkedAt = Math.floor(Date.now() / 1000);
-    const outcome = await password.attempt(email, given);
+    const outcome = await password.attempt(email, given, postedFrom);
     switch (outcome.kind) {
       case 'signed-in':
         redirect(

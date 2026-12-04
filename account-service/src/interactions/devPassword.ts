@@ -1,7 +1,7 @@
 import { argon2, argon2Sync, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { Adapter } from 'oidc-provider';
 import { devSubject } from '../claims.ts';
-import { createRateLimiter, type RateLimiter } from '../rateLimit.ts';
+import { addressLimitKey, createRateLimiter, type RateLimiter } from '../rateLimit.ts';
 import type { Account, PasswordStep, SignInOutcome } from './router.ts';
 
 export const PASSWORD_FAILURE_LIMIT = 5;
@@ -10,6 +10,8 @@ export const MAX_EMAIL_LENGTH = 254;
 export const MAX_PASSWORD_LENGTH = 128;
 /** libuv runs hashes on four threads that token signing shares; more attempts than this are told to come back. */
 export const MAX_CONCURRENT_HASHES = 4;
+/** One source address holds at most this many of them, so its attempts leave threads for another's. */
+export const MAX_CONCURRENT_HASHES_PER_ADDRESS = 2;
 
 export interface DevAccount {
   readonly sub: string;
@@ -175,6 +177,10 @@ export function devAccounts(adapter: (model: string) => Adapter): DevAccounts {
  * same answers as a wrong password, and a slot of the failure limit is taken before the hash is
  * computed, so neither an answer nor a burst of parallel guesses tells whether an account exists
  * or gets past the limit.
+ *
+ * Failures are counted per email and source address (`addressLimitKey`): what one address fails
+ * locks an email for that address alone. One address holds at most
+ * `MAX_CONCURRENT_HASHES_PER_ADDRESS` of the hashes in flight.
  */
 export function devPasswordStep(
   adapter: (model: string) => Adapter,
@@ -193,17 +199,26 @@ export function devPasswordStep(
   const verify = deps.verifyPassword ?? verifyPassword;
   const hashOfNobody = unknownAccountHash();
   let hashing = 0;
+  /** The attempts inside the hash per address key; a key with none has no entry. */
+  const hashingFrom = new Map<string, number>();
 
   return {
     kind: 'password',
-    async attempt(email, password): Promise<SignInOutcome> {
+    async attempt(email, password, address): Promise<SignInOutcome> {
       const id = normaliseEmail(email);
       if (id === undefined || password.length === 0 || password.length > MAX_PASSWORD_LENGTH) {
         return { kind: 'refused' };
       }
-      if (hashing >= MAX_CONCURRENT_HASHES) return { kind: 'busy' };
-      if (!failures.take(id)) return { kind: 'locked' };
+      const source = addressLimitKey(address);
+      const held = hashingFrom.get(source) ?? 0;
+      if (hashing >= MAX_CONCURRENT_HASHES || held >= MAX_CONCURRENT_HASHES_PER_ADDRESS) {
+        return { kind: 'busy' };
+      }
+      // An email holds no white space, so the first space ends it whatever follows.
+      const pair = `${id} ${source}`;
+      if (!failures.take(pair)) return { kind: 'locked' };
       hashing += 1;
+      hashingFrom.set(source, held + 1);
       let account: StoredAccount | undefined;
       let right: boolean;
       try {
@@ -211,9 +226,12 @@ export function devPasswordStep(
         right = await verify(account?.passwordHash ?? hashOfNobody, password);
       } finally {
         hashing -= 1;
+        const left = (hashingFrom.get(source) ?? 1) - 1;
+        if (left > 0) hashingFrom.set(source, left);
+        else hashingFrom.delete(source);
       }
       if (account === undefined || !right) return { kind: 'refused' };
-      failures.giveBack(id);
+      failures.giveBack(pair);
       return account.entitled ? { kind: 'signed-in', sub: account.sub } : { kind: 'not-owned' };
     },
     async account(sub): Promise<Account | undefined> {

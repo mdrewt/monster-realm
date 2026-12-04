@@ -123,7 +123,7 @@ function filesHolding(dir: string, secret: string): string[] {
 async function attempt(email: string, password: string): Promise<{ kind: string; sub?: string }> {
   const store = openAccountStore(databasePath());
   try {
-    return await devPasswordStep(store.adapter).attempt(email, password);
+    return await devPasswordStep(store.adapter).attempt(email, password, '127.0.0.1');
   } finally {
     store.close();
   }

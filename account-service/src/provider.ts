@@ -20,7 +20,7 @@ import {
   type SignInStep,
 } from './interactions/router.ts';
 import type { SigningKeys } from './keys.ts';
-import { createRateLimiter } from './rateLimit.ts';
+import { addressLimitKey, createRateLimiter, createSourceAddress } from './rateLimit.ts';
 
 const AUTHORIZATION_CODE_TTL_SECONDS = 60;
 /** How long after its sign-in a chain of refresh tokens ends. */
@@ -29,6 +29,11 @@ const REFRESH_TOKEN_TTL_SECONDS = 30 * 24 * 60 * 60;
 export const SIGN_IN_TTL_SECONDS = 600;
 /** Each sign-in started stores one record for that long; this bounds how many there are. */
 const MAX_PENDING_SIGN_INS = 20_000;
+/**
+ * How many of them one source address may start: the sixty a minute a ticket exchange allows an
+ * address, and a share of the cap small enough that the rest is other addresses'.
+ */
+export const MAX_PENDING_SIGN_INS_PER_ADDRESS = 600;
 /** A sign-in's record holds its authorization request, so this bounds a record at about 5 KB. */
 const MAX_TARGET_LENGTH = 2048;
 
@@ -60,14 +65,31 @@ export function createAccountProvider(options: {
   readonly signIn?: SignInStep;
   /** Sign-ins that may be started within `SIGN_IN_TTL_SECONDS`; default `MAX_PENDING_SIGN_INS`. */
   readonly maxPendingSignIns?: number;
+  /** How many of those one source address may start; default `MAX_PENDING_SIGN_INS_PER_ADDRESS`. */
+  readonly maxPendingSignInsPerAddress?: number;
+  /**
+   * Reads a request's source address (`createSourceAddress`), which the sign-ins an address
+   * starts and its password attempts are counted under. Default: the socket's peer, with no
+   * forwarding header read.
+   */
+  readonly sourceAddress?: (req: IncomingMessage) => string | undefined;
   readonly steamTicket?: SteamTicketGrantOptions;
 }): AccountProvider {
   const { signIn } = options;
+  const sourceAddress = options.sourceAddress ?? createSourceAddress([]);
+  // The handler notes each request's source address here; a request with no entry has none known.
+  const sources = new WeakMap<IncomingMessage, string>();
   const steamTicket =
     options.steamTicket === undefined ? undefined : createSteamTicketGrant(options.steamTicket);
 
   const signInsStarted = createRateLimiter({
     limit: options.maxPendingSignIns ?? MAX_PENDING_SIGN_INS,
+    windowSeconds: SIGN_IN_TTL_SECONDS,
+  });
+  // A start is counted here only once the cap on every address has room for it, so this holds
+  // no more live starts than that cap and needs no bound on its keys.
+  const signInsStartedFrom = createRateLimiter({
+    limit: options.maxPendingSignInsPerAddress ?? MAX_PENDING_SIGN_INS_PER_ADDRESS,
     windowSeconds: SIGN_IN_TTL_SECONDS,
   });
   const policy = interactionPolicy.base();
@@ -81,12 +103,37 @@ export function createAccountProvider(options: {
       (ctx) => ctx.oidc.session?.accountId !== undefined && ctx.oidc.account === undefined,
     ),
   );
-  // The cap on sign-ins started. It asks for no prompt of its own; it is here because the
-  // provider runs these checks for every authorization request about to store a sign-in, however
-  // the request spelled its path or method, and before anything is stored.
+  // The caps on sign-ins started: one source address's share, then every address's together. The
+  // check asks for no prompt of its own; it is here because the provider runs these checks for
+  // every authorization request about to store a sign-in, however the request spelled its path or
+  // method, and before anything is stored. It awaits nothing, so no other request's start falls
+  // between the read of an address's share and the two takes; and a refused request takes
+  // nothing, so a flood one cap refuses does not fill the other.
   login?.checks.add(
     new interactionPolicy.Check('sign_in_started', 'a sign-in is started', (ctx) => {
-      if (ctx.oidc.route !== 'resume' && !signInsStarted.take('sign-in')) throw tooManySignIns();
+      if (ctx.oidc.route === 'resume') return false;
+      const address = sources.get(ctx.req);
+      if (address === undefined) {
+        throw refusal(400, 'invalid_request', 'the source address of the request is unknown');
+      }
+      const source = addressLimitKey(address);
+      const wait = signInsStartedFrom.retryAfter(source);
+      if (wait > 0) {
+        ctx.set('Retry-After', String(wait));
+        throw refusal(
+          429,
+          'rate_limited',
+          'too many sign-ins were started from this address; try again in a few minutes',
+        );
+      }
+      if (!signInsStarted.take('sign-in')) {
+        throw refusal(
+          503,
+          'temporarily_unavailable',
+          'too many sign-ins are in progress; try again in a few minutes',
+        );
+      }
+      signInsStartedFrom.take(source);
       return false;
     }),
   );
@@ -188,7 +235,12 @@ export function createAccountProvider(options: {
   const router =
     signIn === undefined
       ? undefined
-      : createInteractionRouter({ provider, issuer: options.issuer, signIn });
+      : createInteractionRouter({
+          provider,
+          issuer: options.issuer,
+          signIn,
+          sourceAddress: (req) => sources.get(req),
+        });
 
   const handler = (req: IncomingMessage, res: ServerResponse): void => {
     // An absolute-form target would name its own origin.
@@ -204,8 +256,10 @@ export function createAccountProvider(options: {
       refuse(res, 414, `a request target is at most ${MAX_TARGET_LENGTH} characters`);
       return;
     }
-    // The ticket grant counts exchanges per source address, which a proxy of ours names in a
-    // forwarding header: it is read here, since nothing past this point sees those headers.
+    // The sign-in and the ticket grant count per source address, which a proxy of ours names in
+    // a forwarding header: it is read here, since nothing past this point sees those headers.
+    const source = sourceAddress(req);
+    if (source !== undefined) sources.set(req, source);
     steamTicket?.noteSource(req);
     for (const name of Object.keys(req.headers)) {
       if (name === 'forwarded' || name.startsWith('x-forwarded-')) delete req.headers[name];
@@ -242,10 +296,10 @@ function postdatesReset(token: unknown, changedAt: number): boolean {
   return typeof authTime === 'number' && authTime >= changedAt;
 }
 
-/** Answered by this service with 503, never sent on to the client's redirect address. */
-function tooManySignIns(): errors.OIDCProviderError {
-  const error = new errors.OIDCProviderError(503, 'temporarily_unavailable');
-  error.error_description = 'too many sign-ins are in progress; try again in a few minutes';
+/** An error this service answers itself, never sent on to the client's redirect address. */
+function refusal(status: number, code: string, description: string): errors.OIDCProviderError {
+  const error = new errors.OIDCProviderError(status, code);
+  error.error_description = description;
   error.expose = true;
   error.allow_redirect = false;
   return error;
