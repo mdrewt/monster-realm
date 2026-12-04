@@ -250,9 +250,9 @@ lines name 213 symbols, and 208 of them are declared in `main.ts`.
   `resetTradeSessionState`, `openTradeEditor`, `closeTradeEditor`, `tradeOpenExpired`),
   `shell/menu.ts` holds the sign-in gate (`signInGate`, `saidGateLine`, `signInGateView`,
   `showSignInGate`, `lowerSignInGate`, `applySignInGate`, `holdSignInGate`), `shell/views.ts`
-  holds `evolutionNoticeOk`, and section 4 gives the rest one: the pad poll
-  (`TerminalPhase`, `terminalPhase`, `padPhase`, `pollTerminalPad`, `pollPad`, `pressEdges`,
-  `settleControlsCapture`); and `MrSessionOffer`, `mrSessionOffer`.
+  holds `evolutionNoticeOk`, `shell/input.ts` holds the pad poll (`TerminalPhase`,
+  `terminalPhase`, `padPhase`, `pollTerminalPad`, `pollPad`, `pressEdges`,
+  `settleControlsCapture`), and section 4 gives the rest one: `MrSessionOffer`, `mrSessionOffer`.
   `protocolMismatchLine` stays in `main.ts` beside the `connect` callback that calls it. A world's
   own gate (`worldGate`, `formatGateTime`, `gatesDown`, `syncGateFrame`, `applyWorldGate`) came
   after this measurement and is in `shell/menu.ts` with the sign-in gate it shares the frame with.
@@ -305,7 +305,7 @@ built, the symbols it holds. None is superseded and none is dropped.
 | 14 | `shell/interact.ts` | kept; `evolutionNoticeOk` is a mount of `shell/views.ts` | none: built |
 | 15 | `shell/bugReport.ts` | kept | none: built |
 | 16 | `shell/commands.ts` | kept | none: built |
-| 17 | `shell/input.ts` | kept; takes the pad poll | 14 |
+| 17 | `shell/input.ts` | kept; takes the pad poll | none: built |
 | 18 | `shell/devHooks.ts` | kept; takes `MrSessionOffer`, `mrSessionOffer` | 15 |
 
 All twelve keep their relative order. The callers in 2.1's three cycles reach `dispatch` and
@@ -371,7 +371,6 @@ fixed in the slice. The slice for a row deletes that row. The symbol lists are m
 
 | # | Module | Kind | Tier | Creates | Covering tests | Feature change |
 |---|---|---|---|---|---|---|
-| 14 | input | interface | hard | `client/src/shell/input.ts` | `client/src/main.input.test.ts`, `client/src/main.remap.test.ts`, `client/src/main.accel.test.ts`, `client/src/main.controls.test.ts`, `client/src/main.hintBar.test.ts` | none added, none removed |
 | 15 | dev hooks | move | routine | `client/src/shell/devHooks.ts` | `client/src/main.dispatch.test.ts`, `client/src/main.worldReveal.test.ts` | none added, none removed |
 | 16 | DOM parts | move | routine | `client/src/ui/domParts.ts` | `client/src/ui/claimView.test.ts`, `client/src/ui/controlsView.test.ts`, `client/src/ui/privacyView.test.ts`, `client/src/ui/sessionView.test.ts` | none added, none removed |
 | 17 | SDK row types | move | routine | nothing | `client/src/net/rowConvert.test.ts`, `client/src/net/connection.runtime.test.ts` | none added, none removed |
@@ -388,17 +387,9 @@ What each row takes. **The shell set** is the `touches:` every row that moves co
 `client/src/ui/i18n/catalogParity.test.ts`, whose roster of files that import the catalog
 resolver gains the module when it resolves a string; this file;
 `docs/refactors/client-shell.md`; and `ARCHITECTURE.md`. A row names what it touches beside that
-set. A row that moves boot wiring or a DEV hook (14, 15) runs the full end-to-end suite as
+set. A row that moves boot wiring or a DEV hook (15) runs the full end-to-end suite as
 well.
 
-14. `client/src/shell/input.ts` takes `routeCtx`, `applyRouterEffect`, `routeEdge`, `runAccel`,
-    `openAccelPath`, `controlsCapture`, `endControlsCapture`, `captureControlsKey`,
-    `cancelControlsCapture`, `pointerSource`, `paintWorldPrompt`, `pointerPress`, `pointerTop`,
-    `suppressNativeMovementDefault`, `worldCanvasEl`, `gameScreenEl`, `onKeyDown`,
-    `handleKeyDown`, `STOP_TYPING_TARGETS`, `stopTyping`, `settleControlsCapture`, `pressEdges`,
-    `TerminalPhase`, `terminalPhase`, `padPhase`, `pollTerminalPad` and `pollPad`. It also takes
-    the body of the keyup listener. Interface: `main` mounts `pointerSource`, `paintWorldPrompt`
-    and `worldCanvasEl`.
 15. `client/src/shell/devHooks.ts` takes `snapshot`, `mrTradeHook`, `mrPvpHook`, `mrTacticsHook`,
     `rowProbeState`, `MrSessionOffer` and `mrSessionOffer`. Move; the gated `window` assignments
     stay in `main.ts`, and `snapshot` sets the zone through `shell/movement.ts`'s

@@ -4,8 +4,9 @@
 // (`applyStack`, which closes each frame a move drops through that frame's own path). Only this
 // module touches the care in flight per monster: `dispatch` takes and releases a monster's slot,
 // and `main()`'s reconnect path clears every slot through `clearCareInFlight`. `main.ts` installs
-// `dispatch` and `applyStack` as the command port, runs the router's commands and the views'
-// callbacks through `dispatch`, and applies its own stack moves through `applyStack`. Module scope
+// `dispatch` and `applyStack` as the command port and runs the views' callbacks through `dispatch`;
+// `shell/input.ts` runs the router's commands through `dispatch` and an accelerator's stack move
+// through `applyStack`. Module scope
 // declares the settled promise, the in-flight map and the three outcome sinks: at import it
 // registers no listener, writes nothing to the document and resolves no catalog string.
 

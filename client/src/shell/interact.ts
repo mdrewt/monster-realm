@@ -1,9 +1,9 @@
 // shell/interact — what A does at the world base: the candidates the character faces, the run of
 // what A or a sheet row chose, the world port the screen host reads, the hint bar's chips, the
 // chip's and the sheets' words, and the party ids a challenge commits. Only this module assigns the
-// bindings it declares: `main.ts` calls the functions it exports but the two party-id reads, hands
-// `worldPort` to the screen host and registers the batch listener that counts the batch for the
-// candidate memo (`countInteractBatch`) as its first; `shell/commands.ts` reads the party ids.
+// bindings it declares: `main.ts` calls the chip and word functions it exports and registers the
+// batch listener that counts the batch for the candidate memo (`countInteractBatch`) as its first;
+// `shell/input.ts` hands `worldPort` to the screen host; `shell/commands.ts` reads the party ids.
 // Module scope declares the memo, the batch count, the last reported failure, the port and the two
 // party-id reads: it registers no listener, writes nothing to the document and resolves no catalog
 // string.

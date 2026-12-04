@@ -48,7 +48,8 @@ export function installPadFaultSink(sink: (err: unknown) => void): void {
 export let padBindings: PadBindings = loadPadBindings(browserStorage());
 
 // The pad source: every connected pad through the pad table into the same
-// `{button, down}` edges, polled once per animation frame by `main.ts`. `navigator.getGamepads` is
+// `{button, down}` edges, polled once per animation frame by `shell/input.ts`'s `pollPad`, which
+// `main.ts`'s frame loop calls. `navigator.getGamepads` is
 // looked up at each poll: a browser without it reads as no pads, and one that throws reads as no
 // pads and reaches the fault sink once.
 export const pad = new GamepadSource(() => navigator.getGamepads?.() ?? [], padBindings, {

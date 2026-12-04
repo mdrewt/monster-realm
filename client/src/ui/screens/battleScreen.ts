@@ -8,10 +8,10 @@
 // re-rendered on every batch and the mouse and Tab move it too, so a press is a one-shot op TOKEN (a
 // new object each press, the profileScreen precedent) and every step's state holds the new token or
 // null, so a later paint never re-applies an old one. At a deploy CONFIRM screen Start never gets
-// here in play: main.ts's `battleButton` opens the main menu first; the tactical shell (bt-11) and
-// the deploy EDITOR leave Start to this adapter (End Turn / Guard / Submit). Y is the Clear plan
-// gesture: a tap hints, a hold clears. `battleHoldButtons` is the stack-level rule that lists Y as
-// hold-capable for the router, so its tap reaches this adapter at the release.
+// here in play: shell/input.ts's `battleButton` call opens the main menu first; the tactical shell
+// (bt-11) and the deploy EDITOR leave Start to this adapter (End Turn / Guard / Submit). Y is the
+// Clear plan gesture: a tap hints, a hold clears. `battleHoldButtons` is the stack-level rule that
+// lists Y as hold-capable for the router, so its tap reaches this adapter at the release.
 import type { VButton } from '../../input/buttons';
 import type { CursorDir } from '../battleModel';
 import { isBareBattle } from '../battlePolicy';
@@ -81,9 +81,10 @@ export const battleScreen: ScreenAdapter<null, BattleScreenState, BattleOpsView>
         return done('consumed', btn.repeat ? null : { kind: 'cycle', dir: -1 });
       case 'RB':
         return done('consumed', btn.repeat ? null : { kind: 'cycle', dir: 1 });
-      // Start: End Turn / Guard on a live turn, Submit for a pre-queue. main.ts's `battleButton`
-      // answers Start first when no tactical view owns it (the main menu), so this op reaches only
-      // the tactical shell and the deploy editor. Select toggles help, as at the bare base.
+      // Start: End Turn / Guard on a live turn, Submit for a pre-queue. shell/input.ts's
+      // `battleButton` call answers Start first when no tactical view owns it (the main menu), so
+      // this op reaches only the tactical shell and the deploy editor. Select toggles help, as at
+      // the bare base.
       case 'Start':
         return done('consumed', btn.repeat ? null : { kind: 'start' });
       case 'Select':
