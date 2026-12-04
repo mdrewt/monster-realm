@@ -1,6 +1,7 @@
 // Unit tests for the release-module checker (just playtest-verify-release): a broken parser or
 // matcher would let the dev_reducers-only reducers ship in a published module.
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import {
   ALLOWED_PROCEDURES,
@@ -380,7 +381,6 @@ const MODULE_SCHEDULES = [
   ['battle_gc_sched', 'battle_gc'],
   ['movement_tick_schedule', 'movement_tick'],
   ['mr_heartbeat_schedule', 'mr_heartbeat'],
-  ['pvp_deadline_schedule', 'pvp_deadline_reaper'],
   ['battle_challenge_reaper_schedule', 'battle_challenge_reaper'],
   ['trade_offer_reaper_schedule', 'trade_offer_reaper'],
   ['recheck_schedule', 'recheck_account'],
@@ -398,8 +398,8 @@ const MODULE_PROCEDURES = [
 test('findDefinitionViolations passes the four procedures and every schedule of the module (lpw-23.9)', () => {
   assert.equal(
     MODULE_SCHEDULES.length,
-    16,
-    "fixture: the 14 schedules, the re-check and the host's check",
+    15,
+    "fixture: the 13 reapers and ticks, the re-check and the host's check",
   );
   assert.deepEqual(
     findDefinitionViolations(
@@ -510,7 +510,7 @@ test('the definition check allows exactly the four procedures (lpw-43.2)', () =>
   ]);
 });
 
-test('the definition check allows exactly the module schedules, the host check among them (lpw-43.2)', () => {
+test('the definition check allows exactly the module schedules, the host check among them (lpw-43.2) (rb-142)', () => {
   assert.deepEqual(ALLOWED_SCHEDULES, {
     guest_claim_reaper_schedule: 'guest_claim_reaper',
     account_deletion_reaper_schedule: 'account_deletion_reaper',
@@ -523,12 +523,40 @@ test('the definition check allows exactly the module schedules, the host check a
     battle_gc_sched: 'battle_gc',
     movement_tick_schedule: 'movement_tick',
     mr_heartbeat_schedule: 'mr_heartbeat',
-    pvp_deadline_schedule: 'pvp_deadline_reaper',
     battle_challenge_reaper_schedule: 'battle_challenge_reaper',
     trade_offer_reaper_schedule: 'trade_offer_reaper',
     recheck_schedule: 'recheck_account',
     host_check_schedule: 'host_account_check',
   });
+});
+
+test('rb-142 C1.2 refuses a module definition that still schedules pvp_deadline_schedule', () => {
+  const pair = ['pvp_deadline_schedule', 'pvp_deadline_reaper'];
+  assert.deepEqual(findDefinitionViolations(withClean(schedules(pair))), [
+    'schedule `pvp_deadline_schedule` to `pvp_deadline_reaper`',
+  ]);
+  assert.deepEqual(
+    findDefinitionViolations(withClean(submodules(submodule('inner', [schedules(pair)])))),
+    ['submodule `inner`: schedule `pvp_deadline_schedule` to `pvp_deadline_reaper`'],
+  );
+  // Positive control: the module's own schedules beside it pass, only the pvp pair is named.
+  assert.deepEqual(findDefinitionViolations(withClean(schedules(...MODULE_SCHEDULES, pair))), [
+    'schedule `pvp_deadline_schedule` to `pvp_deadline_reaper`',
+  ]);
+});
+
+// The gated schema baseline (kept equal to the module source by the battle-schema-snapshot eval).
+test('rb-142 C1.2 ALLOWED_SCHEDULES is exactly the scheduled tables of the module schema baseline', () => {
+  const baseline = JSON.parse(
+    readFileSync(new URL('../evals/baselines/table-schemas.json', import.meta.url), 'utf8'),
+  );
+  const found = Object.fromEntries(
+    Object.entries(baseline)
+      .filter(([, table]) => typeof table?.scheduled === 'string')
+      .map(([accessor, table]) => [accessor, table.scheduled]),
+  );
+  assert.equal(Object.keys(found).length, 15, JSON.stringify(found));
+  assert.deepEqual(found, ALLOWED_SCHEDULES);
 });
 
 test('findDefinitionViolations passes the procedure host_account_check, alone and in a submodule (lpw-43.2)', () => {
