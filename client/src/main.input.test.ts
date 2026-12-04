@@ -456,7 +456,7 @@ const step = (s: Sent): string | undefined => {
 };
 const dirs = (): Array<string | undefined> => H.sends.map(step);
 
-/** The DEV hook's read-only predicted own tile (main.ts `snapshot().ownPredictedTile`). */
+/** The DEV hook's read-only predicted own tile (shell/devHooks `snapshot().ownPredictedTile`). */
 const predictedTile = (): { x: number; y: number } | null =>
   (
     window as unknown as { __game: () => { ownPredictedTile: { x: number; y: number } | null } }

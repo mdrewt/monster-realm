@@ -252,7 +252,8 @@ lines name 213 symbols, and 208 of them are declared in `main.ts`.
   `showSignInGate`, `lowerSignInGate`, `applySignInGate`, `holdSignInGate`), `shell/views.ts`
   holds `evolutionNoticeOk`, `shell/input.ts` holds the pad poll (`TerminalPhase`,
   `terminalPhase`, `padPhase`, `pollTerminalPad`, `pollPad`, `pressEdges`,
-  `settleControlsCapture`), and section 4 gives the rest one: `MrSessionOffer`, `mrSessionOffer`.
+  `settleControlsCapture`), and `shell/devHooks.ts` holds the rest: `MrSessionOffer`,
+  `mrSessionOffer`.
   `protocolMismatchLine` stays in `main.ts` beside the `connect` callback that calls it. A world's
   own gate (`worldGate`, `formatGateTime`, `gatesDown`, `syncGateFrame`, `applyWorldGate`) came
   after this measurement and is in `shell/menu.ts` with the sign-in gate it shares the frame with.
@@ -306,7 +307,7 @@ built, the symbols it holds. None is superseded and none is dropped.
 | 15 | `shell/bugReport.ts` | kept | none: built |
 | 16 | `shell/commands.ts` | kept | none: built |
 | 17 | `shell/input.ts` | kept; takes the pad poll | none: built |
-| 18 | `shell/devHooks.ts` | kept; takes `MrSessionOffer`, `mrSessionOffer` | 15 |
+| 18 | `shell/devHooks.ts` | kept; takes `MrSessionOffer`, `mrSessionOffer` | none: built |
 
 All twelve keep their relative order. The callers in 2.1's three cycles reach `dispatch` and
 `applyStack` through the command port (2.2), and the issuer `account.ts` builds the sign-in offer
@@ -371,7 +372,6 @@ fixed in the slice. The slice for a row deletes that row. The symbol lists are m
 
 | # | Module | Kind | Tier | Creates | Covering tests | Feature change |
 |---|---|---|---|---|---|---|
-| 15 | dev hooks | move | routine | `client/src/shell/devHooks.ts` | `client/src/main.dispatch.test.ts`, `client/src/main.worldReveal.test.ts` | none added, none removed |
 | 16 | DOM parts | move | routine | `client/src/ui/domParts.ts` | `client/src/ui/claimView.test.ts`, `client/src/ui/controlsView.test.ts`, `client/src/ui/privacyView.test.ts`, `client/src/ui/sessionView.test.ts` | none added, none removed |
 | 17 | SDK row types | move | routine | nothing | `client/src/net/rowConvert.test.ts`, `client/src/net/connection.runtime.test.ts` | none added, none removed |
 | 18 | host access | interface | hard | `client/src/net/hostAccess.ts` | `client/src/net/authToken.test.ts`, `client/src/net/claimCode.test.ts`, `client/src/net/oidc.test.ts` | none added, none removed |
@@ -380,20 +380,8 @@ fixed in the slice. The slice for a row deletes that row. The symbol lists are m
 | 21 | battle panel parts | interface | hard | `client/src/tactics/panelParts.ts` | `client/src/tactics/deployPanel.test.ts`, `client/src/tactics/results.test.ts`, `client/src/tactics/tacticsBattle.test.ts`, `client/src/tactics/hud.test.ts`, `client/src/tactics/clock.test.ts`, `client/src/tactics/strings.test.ts` | none added, none removed |
 | 22 | tactics store map | move | routine | `client/src/tactics/storeMap.ts` | `client/src/tactics/wasm.test.ts`, `client/src/net/rowConvert.test.ts` | none added, none removed |
 
-What each row takes. **The shell set** is the `touches:` every row that moves code out of
-`main.ts` has: `client/src/main.ts`; the destination module and its sibling test
-(`client/src/shell/<module>.ts`, `client/src/shell/<module>.test.ts`); the
-`client/src/main.*.test.ts` family; `client/test-util/mainBootHarness.ts`;
-`client/src/ui/i18n/catalogParity.test.ts`, whose roster of files that import the catalog
-resolver gains the module when it resolves a string; this file;
-`docs/refactors/client-shell.md`; and `ARCHITECTURE.md`. A row names what it touches beside that
-set. A row that moves boot wiring or a DEV hook (15) runs the full end-to-end suite as
-well.
+What each row takes, and the files it touches.
 
-15. `client/src/shell/devHooks.ts` takes `snapshot`, `mrTradeHook`, `mrPvpHook`, `mrTacticsHook`,
-    `rowProbeState`, `MrSessionOffer` and `mrSessionOffer`. Move; the gated `window` assignments
-    stay in `main.ts`, and `snapshot` sets the zone through `shell/movement.ts`'s
-    `setRawMapZoneForTest`.
 16. `client/src/ui/domParts.ts` is created and takes `ensureElement` and `frameAnchor` from
     `client/src/ui/claimView.ts`, `client/src/ui/controlsView.ts`, `client/src/ui/privacyView.ts`
     and `client/src/ui/sessionView.ts`, whose four copies are identical. The `ensureElement` of
@@ -432,8 +420,7 @@ well.
     `statusTagOf`, `intentKind`, `overlaySets` and `unitRowOf` from `client/src/tactics/wasm.ts`,
     with `copyTiles`, the private helper only `overlaySets` calls. Their importers are re-pointed:
     `client/src/shell/battleFrame.ts` (`shellKind`, `activeUnitOf`, `statusTagOf`),
-    `client/src/main.ts` (`activeUnitOf`, for the DEV tactics hook; after row 15 that import sits in
-    `client/src/shell/devHooks.ts`),
+    `client/src/shell/devHooks.ts` (`activeUnitOf`, for the DEV tactics hook),
     `client/src/net/rowConvert.ts` (`unitRowOf`), `client/src/tactics/tacticsBattle.ts`
     (`overlaySets`), `client/src/tactics/wasm.test.ts` and `client/src/net/rowConvert.test.ts`.
     Touches: those files and the two it moves between.

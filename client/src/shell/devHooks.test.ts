@@ -1,0 +1,1393 @@
+// @vitest-environment happy-dom
+// shell/devHooks — the DEV introspection hooks (the snapshot, the trade, PvP and tactics hooks),
+// reached through the module. Each test imports it afresh (vi.resetModules + dynamic imports) with
+// every shell module it reads in the same registry, so the store, the identity, the connection,
+// the movement state, the stack and the view handles are the instances the hooks read. Fakes enter
+// only through `adoptConnection` (a link whose reducers record every call, whose two owner-only
+// tables record their callbacks and whose subscription builder answers as the test sets it),
+// `adoptIdentity`, `adoptRenderer`, `mountViews`, the movement module's own sends and test zone
+// setter, and the store's own upserts and reconciles. The probe's 10 s timeout runs on fake timers.
+import { Identity } from 'spacetimedb';
+import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
+import type {
+  StoreBattle,
+  StoreBattleChallenge,
+  StoreBattleClock,
+  StoreBattleEvent,
+  StoreBattleMonster,
+  StoreBattleUnit,
+  StoreCharacter,
+  StoreInventory,
+  StoreMonsterPub,
+  StorePlayer,
+  StoreTacticalBattle,
+  StoreTradeSession,
+  StoreTradeSessionOffer,
+} from '../net/store';
+import type { UnitRow } from '../tactics/wasm';
+import type { ViewHandles } from './views';
+
+type Hooks = typeof import('./devHooks');
+type SessionModule = typeof import('./session');
+type MovementModule = typeof import('./movement');
+type ConnLink = Parameters<SessionModule['adoptConnection']>[0];
+type RendererArg = Parameters<MovementModule['adoptRenderer']>[0];
+
+const ME = 'a1'.repeat(32);
+const PEER = 'b2'.repeat(32);
+const OTHER = 'c3'.repeat(32);
+
+// Ids past 2^53, so a Number() round-trip shows as a wrong decimal string.
+const OWN_EID = 9_007_199_254_740_993n;
+const BIG_A = 9_007_199_254_740_995n;
+const BIG_B = 9_007_199_254_740_997n;
+const BIG_C = 9_007_199_254_740_999n;
+const BATTLE_ID = 9_007_199_254_741_001n;
+const BYSTANDER_BATTLE_ID = 9_007_199_254_741_003n;
+
+// --- the fresh registry ------------------------------------------------------------------------
+
+interface Loaded {
+  readonly hooks: Hooks;
+  readonly session: SessionModule;
+  readonly movement: MovementModule;
+  readonly frames: typeof import('./frames');
+  readonly views: typeof import('./views');
+  readonly menu: typeof import('./menu');
+  readonly config: typeof import('./config');
+  readonly worldScope: typeof import('../net/worldScope');
+}
+
+async function fresh(): Promise<Loaded> {
+  vi.resetModules();
+  await import('../../../client-wasm/pkg/client_wasm.js');
+  const session = await import('./session');
+  const movement = await import('./movement');
+  const frames = await import('./frames');
+  const views = await import('./views');
+  const menu = await import('./menu');
+  const config = await import('./config');
+  const worldScope = await import('../net/worldScope');
+  const hooks = await import('./devHooks');
+  return { hooks, session, movement, frames, views, menu, config, worldScope };
+}
+
+// --- the recording link ------------------------------------------------------------------------
+
+type Cb = () => void;
+
+/** One owner-only view as the SDK cache exposes it: its rows and its row-callback registry. */
+interface FakeTable {
+  readonly rows: unknown[];
+  readonly iter: () => IterableIterator<unknown>;
+  readonly onInsert: Mock<(cb: Cb) => void>;
+  readonly onDelete: Mock<(cb: Cb) => void>;
+  readonly removeOnInsert: Mock<(cb: Cb) => void>;
+  readonly removeOnDelete: Mock<(cb: Cb) => void>;
+  /** Run every insert (delete) callback registered and not removed. */
+  readonly fireInsert: () => void;
+  readonly fireDelete: () => void;
+}
+
+function fakeTable(): FakeTable {
+  const rows: unknown[] = [];
+  const inserts = new Set<Cb>();
+  const deletes = new Set<Cb>();
+  return {
+    rows,
+    iter: () => rows.values(),
+    onInsert: vi.fn((cb: Cb): void => {
+      inserts.add(cb);
+    }),
+    onDelete: vi.fn((cb: Cb): void => {
+      deletes.add(cb);
+    }),
+    removeOnInsert: vi.fn((cb: Cb): void => {
+      inserts.delete(cb);
+    }),
+    removeOnDelete: vi.fn((cb: Cb): void => {
+      deletes.delete(cb);
+    }),
+    fireInsert: (): void => {
+      for (const cb of [...inserts]) cb();
+    },
+    fireDelete: (): void => {
+      for (const cb of [...deletes]) cb();
+    },
+  };
+}
+
+type SubMode = 'applied' | 'error' | 'throw' | 'silent';
+
+interface FakeLink {
+  /** Whether `live()` answers the live handle (false: it answers undefined). */
+  liveUp: boolean;
+  /** Whether `enqueueMove` rejects. */
+  rejectMoves: boolean;
+  /** What `worldScope()` answers. */
+  scope: unknown;
+  /** How the next subscription answers. */
+  subMode: SubMode;
+  /** Every reducer call, oldest first: its name and its argument. */
+  readonly calls: (readonly [string, unknown])[];
+  /** Every promise a reducer call returned, oldest first. */
+  readonly returned: Promise<void>[];
+  readonly challenges: unknown[];
+  readonly deploy: FakeTable;
+  readonly queue: FakeTable;
+  /** The query lists handed to `subscribe`, oldest first. */
+  readonly subscribed: string[][];
+  unsubscribed: number;
+}
+
+function adoptFakeLink(session: SessionModule): FakeLink {
+  const link: FakeLink = {
+    liveUp: true,
+    rejectMoves: false,
+    scope: undefined,
+    subMode: 'applied',
+    calls: [],
+    returned: [],
+    challenges: [],
+    deploy: fakeTable(),
+    queue: fakeTable(),
+    subscribed: [],
+    unsubscribed: 0,
+  };
+  const reducers = new Proxy(
+    {},
+    {
+      get:
+        (_target, name) =>
+        (args: unknown): Promise<void> => {
+          link.calls.push([String(name), args]);
+          const p =
+            name === 'enqueueMove' && link.rejectMoves
+              ? Promise.reject(new Error('stale seq'))
+              : Promise.resolve();
+          link.returned.push(p);
+          return p;
+        },
+    },
+  );
+  interface Builder {
+    onApplied(cb: Cb): Builder;
+    onError(cb: Cb): Builder;
+    subscribe(queries: string[]): { unsubscribe(): void };
+  }
+  const subscriptionBuilder = (): Builder => {
+    let applied: Cb | undefined;
+    let errored: Cb | undefined;
+    const builder: Builder = {
+      onApplied(cb: Cb): Builder {
+        applied = cb;
+        return builder;
+      },
+      onError(cb: Cb): Builder {
+        errored = cb;
+        return builder;
+      },
+      subscribe(queries: string[]) {
+        if (link.subMode === 'throw') throw new Error('bad query');
+        link.subscribed.push([...queries]);
+        const mode = link.subMode;
+        void Promise.resolve().then(() => {
+          if (mode === 'applied') applied?.();
+          if (mode === 'error') errored?.();
+        });
+        return {
+          unsubscribe: (): void => {
+            link.unsubscribed += 1;
+          },
+        };
+      },
+    };
+    return builder;
+  };
+  const live = {
+    reducers,
+    db: {
+      battleChallenge: { iter: () => link.challenges.values() },
+      myBattleDeploy: link.deploy,
+      myBattleQueue: link.queue,
+    },
+    subscriptionBuilder,
+  };
+  session.adoptConnection({
+    linkFrozen: () => false,
+    live: () => (link.liveUp ? live : undefined),
+    sessionState: () => 'hidden',
+    worldScope: () => link.scope,
+  } as unknown as ConnLink);
+  return link;
+}
+
+// --- fixtures ----------------------------------------------------------------------------------
+
+function player(identity: string, entityId: bigint, name: string): StorePlayer {
+  return { identity, entityId, name, online: true, discriminator: 0, leadLevel: 0 };
+}
+
+function character(entityId: bigint, tileX: number, tileY: number): StoreCharacter {
+  return {
+    entityId,
+    zoneId: 0,
+    tileX,
+    tileY,
+    facing: 'South',
+    action: 'Idle',
+    moveStartedAtMs: 0n,
+    moveQueue: [{ Step: 'East' }],
+    ackedSeq: BIG_A,
+  };
+}
+
+function monster(
+  monsterId: bigint,
+  ownerIdentity: string,
+  over: Partial<StoreMonsterPub> = {},
+): StoreMonsterPub {
+  return {
+    monsterId,
+    ownerIdentity,
+    speciesId: 1,
+    nickname: 'Pip',
+    level: 5,
+    xp: 0,
+    currentHp: 20,
+    statHp: 20,
+    statAttack: 5,
+    statDefense: 5,
+    statSpeed: 5,
+    statSpAttack: 5,
+    statSpDefense: 5,
+    partySlot: 0,
+    tier: 1,
+    essence: {} as StoreMonsterPub['essence'],
+    trustTier: 'Neutral',
+    qualityTimeTier: 0,
+    nutritionPct: 0,
+    lastCareAtMs: 0n,
+    ...over,
+  };
+}
+
+function battleMonster(currentHp: number, knownSkillIds: number[]): StoreBattleMonster {
+  return {
+    speciesId: 1,
+    affinity: 'Fire',
+    level: 5,
+    currentHp,
+    maxHp: 30,
+    statHp: 30,
+    statAttack: 5,
+    statDefense: 5,
+    statSpeed: 5,
+    statSpAttack: 5,
+    statSpDefense: 5,
+    knownSkillIds,
+    status: null,
+  };
+}
+
+function battle(
+  battleId: bigint,
+  a: string,
+  b: string,
+  outcome: string,
+  over: Partial<StoreBattle> = {},
+): StoreBattle {
+  return {
+    battleId,
+    playerIdentity: a,
+    opponentIdentity: b,
+    outcome,
+    turnNumber: 1,
+    sideA: { active: 0, team: [] },
+    sideB: { active: 0, team: [] },
+    partyMonsterIds: [],
+    opponentMonsterIds: [],
+    createdAtMs: 0n,
+    weather: null,
+    ...over,
+  };
+}
+
+function offer(monsterIds: bigint[], currency: bigint): StoreTradeSessionOffer {
+  return { monsterIds, items: [{ itemId: 3, qty: 2 }], currency, cards: [] };
+}
+
+function session(
+  sessionId: bigint,
+  opener: string,
+  partner: string,
+  over: Partial<StoreTradeSession> = {},
+): StoreTradeSession {
+  return {
+    sessionId,
+    opener,
+    partner,
+    openerOffer: offer([], 0n),
+    partnerOffer: offer([], 0n),
+    openerConfirmed: false,
+    partnerConfirmed: false,
+    revision: 1n,
+    createdAtMs: 0n,
+    ...over,
+  };
+}
+
+function tactical(battleId: bigint, over: Partial<StoreTacticalBattle> = {}): StoreTacticalBattle {
+  return {
+    battleId,
+    kind: 'Pvp',
+    format: 2,
+    mapId: 1,
+    contentVersion: 1,
+    phase: 'Active',
+    round: 3,
+    initiative: [7, 3],
+    turnIdx: 1,
+    turnState: { kind: 'Advancing' },
+    tiePrioritySide: 'A',
+    pendingPadMs: 0,
+    attackDamageDealtA: 0,
+    attackDamageDealtB: 0,
+    ...over,
+  };
+}
+
+function clock(
+  clockId: bigint,
+  battleId: bigint,
+  side: 'A' | 'B',
+  owner: string,
+  autopassCount: number,
+  deadlineMs: bigint | null,
+): StoreBattleClock {
+  return {
+    clockId,
+    battleId,
+    side,
+    player: owner,
+    windowSeq: 1,
+    windowOpenMs: null,
+    deadlineMs,
+    windowsThisUnitTurn: 0,
+    idleMsTotal: 0n,
+    autopassCount,
+  };
+}
+
+function unit(
+  unitId: number,
+  battleId: bigint,
+  owner: string,
+  side: 'A' | 'B',
+  hp: { cur: number; max: number },
+): StoreBattleUnit {
+  const row = {
+    id: unitId,
+    side,
+    pos: { x: unitId, y: unitId + 1 },
+    cur_hp: hp.cur,
+    stats: { hp: hp.max },
+    state: 'Alive',
+  } as unknown as UnitRow;
+  return {
+    unitId,
+    battleId,
+    owner,
+    monsterId: null,
+    affinity: 'Fire' as StoreBattleUnit['affinity'],
+    row,
+  };
+}
+
+function event(eventId: bigint, battleId: bigint, seq: number, payload: unknown): StoreBattleEvent {
+  return { eventId, battleId, seq, round: 1, payload: payload as StoreBattleEvent['payload'] };
+}
+
+/** ME's Active Pvp battle (side B) with two units, two clocks and three events, beside a later
+ *  bystanders' battle with its own tactical row, unit and event. */
+function seedTactical(m: Loaded, ownDeadline: bigint | null): void {
+  const s = m.session.store;
+  s.upsertBattle(battle(BATTLE_ID, PEER, ME, 'Ongoing'));
+  s.upsertBattle(battle(BYSTANDER_BATTLE_ID, PEER, OTHER, 'Ongoing'));
+  s.reconcileTacticalBattlesFromView([
+    tactical(BATTLE_ID),
+    tactical(BYSTANDER_BATTLE_ID, { round: 9, kind: 'Practice' }),
+  ]);
+  s.reconcileBattleClocksFromView([
+    clock(1n, BATTLE_ID, 'A', PEER, 2, BIG_C),
+    clock(2n, BATTLE_ID, 'B', ME, 1, ownDeadline),
+    clock(3n, BYSTANDER_BATTLE_ID, 'A', OTHER, 5, 77n),
+  ]);
+  s.reconcileBattleUnitsFromView([
+    unit(3, BATTLE_ID, ME, 'B', { cur: 9, max: 20 }),
+    unit(7, BATTLE_ID, PEER, 'A', { cur: 14, max: 25 }),
+    unit(11, BYSTANDER_BATTLE_ID, OTHER, 'A', { cur: 1, max: 1 }),
+  ]);
+  s.reconcileBattleEventsFromView([
+    event(1n, BATTLE_ID, 0, { tag: 'Moved', value: { unit: 3 } }),
+    event(2n, BATTLE_ID, 1, { tag: 'RoundStart', value: 2 }),
+    event(3n, BATTLE_ID, 2, { tag: 'BattleEnd', value: { how: { tag: 'Knockout' } } }),
+    event(4n, BYSTANDER_BATTLE_ID, 0, { tag: 'Moved', value: { unit: 11 } }),
+  ]);
+  s.flushBatch();
+}
+
+/** Mount a renderer whose source-to-CSS scale is 3, with or without its art account. */
+function adoptFakeRenderer(
+  movement: MovementModule,
+  art: unknown,
+): { readonly setPostStack: Mock<(arg: unknown) => void> } {
+  const setPostStack = vi.fn<(arg: unknown) => void>();
+  const r: Record<string, unknown> = {
+    screenFor: (p: { x: number; y: number }) => ({ x: p.x * 3 + 10, y: p.y * 3 + 10 }),
+    setPostStack,
+  };
+  if (art !== undefined) r.describeArt = () => art;
+  movement.adoptRenderer(r as unknown as RendererArg);
+  return { setPostStack };
+}
+
+/** Let every zero-delay timer queued so far run. */
+const macrotask = (): Promise<void> =>
+  new Promise<void>((resolve) => {
+    setTimeout(resolve, 0);
+  });
+
+beforeEach(() => {
+  vi.spyOn(console, 'log').mockImplementation(() => {});
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+// --- the roster and inertness ------------------------------------------------------------------
+
+describe('shell/devHooks: the roster and inertness', () => {
+  it('exports exactly the four hooks', async () => {
+    const m = await fresh();
+    expect(Object.keys(m.hooks).sort()).toEqual([
+      'mrPvpHook',
+      'mrTacticsHook',
+      'mrTradeHook',
+      'snapshot',
+    ]);
+  });
+
+  it('importing the module registers no store, window or document listener and sets no window hook', async () => {
+    vi.resetModules();
+    // Every module it imports loads first, so the import below evaluates the module's own scope.
+    await import('../../../client-wasm/pkg/client_wasm.js');
+    const session = await import('./session');
+    await import('./movement');
+    await import('./frames');
+    await import('./views');
+    await import('./menu');
+    await import('./battleFrame');
+    await import('./config');
+    await import('../net/worldScope');
+    await import('../ui/tradeSessionModel');
+    await import('../tactics/wasm');
+    await macrotask();
+    const onBatch = vi.spyOn(session.store, 'onBatchApplied');
+
+    const seen: string[] = [];
+    type Adder = { addEventListener: EventTarget['addEventListener'] };
+    const undo: Array<() => void> = [];
+    const targets: readonly EventTarget[] = [window, document];
+    for (const target of targets) {
+      const hadOwn = Object.getOwnPropertyDescriptor(target, 'addEventListener') !== undefined;
+      const previous = target.addEventListener;
+      (target as Adder).addEventListener = (
+        type: string,
+        handler: EventListenerOrEventListenerObject | null,
+        options?: boolean | AddEventListenerOptions,
+      ): void => {
+        seen.push(type);
+        previous.call(target, type, handler, options);
+      };
+      undo.push(() => {
+        if (hadOwn) (target as Adder).addEventListener = previous;
+        else delete (target as unknown as { addEventListener?: unknown }).addEventListener;
+      });
+    }
+    try {
+      const probe = (): void => undefined;
+      document.addEventListener('mr-probe', probe);
+      document.removeEventListener('mr-probe', probe);
+      expect(seen, 'precondition: the listener observer sees a probe').toEqual(['mr-probe']);
+      seen.length = 0;
+
+      const hooks = await import('./devHooks');
+      await macrotask();
+      expect(seen).toEqual([]);
+      expect(onBatch).not.toHaveBeenCalled();
+      for (const key of ['__game', '__mrTrade', '__mrPvp', '__mrTactics']) {
+        expect(key in window, key).toBe(false);
+      }
+      // Control: the module loaded and its hooks are callable.
+      expect(typeof hooks.snapshot).toBe('function');
+    } finally {
+      for (const u of undo) u();
+    }
+  });
+});
+
+// --- snapshot ----------------------------------------------------------------------------------
+
+describe('shell/devHooks: snapshot()', () => {
+  it('reports the step interval and the queue cap of the config', async () => {
+    const m = await fresh();
+    const snap = m.hooks.snapshot();
+    expect(snap.stepMs).toBe(m.config.STEP_MS);
+    expect(snap.queueCap).toBe(m.config.QUEUE_CAP);
+  });
+
+  it('reads the identity live: a later adoptIdentity shows in the next snapshot', async () => {
+    const m = await fresh();
+    expect(m.hooks.snapshot().identity).toBe('');
+    m.session.adoptIdentity(ME);
+    expect(m.hooks.snapshot().identity).toBe(ME);
+  });
+
+  it('hands out the session ready promise', async () => {
+    const m = await fresh();
+    expect(m.hooks.snapshot().ready).toBe(m.session.ready);
+  });
+
+  it('reads the drawn map live: the test zone setter shows in the next snapshot', async () => {
+    const m = await fresh();
+    const before = m.hooks.snapshot().map;
+    expect(before).toBe(m.movement.rawMap);
+    m.movement.setRawMapZoneForTest(1);
+    expect(m.movement.rawMap, 'precondition: the setter replaced the map').not.toBe(before);
+    expect(m.hooks.snapshot().map).toBe(m.movement.rawMap);
+  });
+
+  it('own entity id, auth tile and sync are null without an own player row', async () => {
+    const m = await fresh();
+    m.session.adoptIdentity(ME);
+    m.session.store.upsertCharacter(character(OWN_EID, 3, 4), 1_000);
+    const snap = m.hooks.snapshot();
+    expect(snap.ownEntityId).toBeNull();
+    expect(snap.ownAuthTile).toBeNull();
+    expect(snap.ownSync).toBeNull();
+  });
+
+  it('own entity id is the decimal string of the own player row', async () => {
+    const m = await fresh();
+    m.session.adoptIdentity(ME);
+    m.session.store.upsertPlayer(player(ME, OWN_EID, 'Me'));
+    expect(m.hooks.snapshot().ownEntityId).toBe('9007199254740993');
+  });
+
+  it('own auth tile and sync come from the own character row, the ack as a decimal string', async () => {
+    const m = await fresh();
+    m.session.adoptIdentity(ME);
+    m.session.store.upsertPlayer(player(ME, OWN_EID, 'Me'));
+    m.session.store.upsertPlayer(player(PEER, 8n, 'Peer'));
+    m.session.store.upsertCharacter(character(8n, 9, 9), 1_000);
+    m.session.store.upsertCharacter(character(OWN_EID, 3, 4), 1_000);
+    const snap = m.hooks.snapshot();
+    expect(snap.ownAuthTile).toEqual({ x: 3, y: 4 });
+    expect(snap.ownSync).toEqual({
+      zoneId: 0,
+      moveQueue: [{ Step: 'East' }],
+      ackedSeq: '9007199254740995',
+    });
+  });
+
+  it('own predicted tile is null before the predictor holds a prediction', async () => {
+    const m = await fresh();
+    expect(m.movement.predictor.predicted, 'precondition: no prediction yet').toBeUndefined();
+    expect(m.hooks.snapshot().ownPredictedTile).toBeNull();
+  });
+
+  it('maps every character with its interpolation history, oldest first', async () => {
+    const m = await fresh();
+    m.session.store.upsertCharacter(character(OWN_EID, 3, 4), 1_000);
+    m.session.store.upsertCharacter(character(OWN_EID, 4, 4), 2_000);
+    m.session.store.upsertCharacter(character(8n, 1, 1), 1_000);
+    expect(m.hooks.snapshot().characters).toEqual([
+      {
+        entityId: '9007199254740993',
+        zoneId: 0,
+        tileX: 4,
+        tileY: 4,
+        facing: 'South',
+        action: 'Idle',
+        history: [
+          { x: 3, y: 4 },
+          { x: 4, y: 4 },
+        ],
+      },
+      {
+        entityId: '8',
+        zoneId: 0,
+        tileX: 1,
+        tileY: 1,
+        facing: 'South',
+        action: 'Idle',
+        history: [{ x: 1, y: 1 }],
+      },
+    ]);
+  });
+
+  it('reports the presence, monster, battle and inventory counts of the store', async () => {
+    const m = await fresh();
+    const s = m.session.store;
+    s.upsertPlayer(player(ME, OWN_EID, 'Me'));
+    s.upsertPlayer(player(PEER, 8n, 'Peer'));
+    s.upsertMonster(monster(1n, ME));
+    s.upsertMonster(monster(2n, ME));
+    s.upsertMonster(monster(3n, PEER));
+    s.upsertBattle(battle(BATTLE_ID, ME, PEER, 'Ongoing'));
+    const stacks: StoreInventory[] = [
+      { invId: 1n, ownerIdentity: ME, itemId: 1, count: 1 },
+      { invId: 2n, ownerIdentity: ME, itemId: 2, count: 1 },
+      { invId: 3n, ownerIdentity: ME, itemId: 3, count: 1 },
+      { invId: 4n, ownerIdentity: PEER, itemId: 3, count: 1 },
+    ];
+    s.reconcileInventoryFromView(stacks);
+    const snap = m.hooks.snapshot();
+    expect(snap.presenceCount).toBe(2);
+    expect(snap.monsterCount).toBe(3);
+    expect(snap.battleCount).toBe(1);
+    expect(snap.inventoryRowCount).toBe(4);
+  });
+
+  it('maps the own monsters only, their ids as decimal strings', async () => {
+    const m = await fresh();
+    m.session.adoptIdentity(ME);
+    m.session.store.upsertMonster(
+      monster(BIG_A, ME, { speciesId: 4, nickname: 'Ash', level: 9, partySlot: 2 }),
+    );
+    m.session.store.upsertMonster(monster(BIG_B, PEER));
+    expect(m.hooks.snapshot().ownMonsters).toEqual([
+      { monsterId: '9007199254740995', speciesId: 4, nickname: 'Ash', level: 9, partySlot: 2 },
+    ]);
+  });
+
+  it('maps the own inventory only, its ids as decimal strings', async () => {
+    const m = await fresh();
+    m.session.adoptIdentity(ME);
+    m.session.store.reconcileInventoryFromView([
+      { invId: BIG_A, ownerIdentity: ME, itemId: 6, count: 11 },
+      { invId: BIG_B, ownerIdentity: PEER, itemId: 7, count: 1 },
+    ]);
+    expect(m.hooks.snapshot().ownInventory).toEqual([
+      { invId: '9007199254740995', itemId: 6, count: 11 },
+    ]);
+  });
+
+  it('the stack is a copy of the context stack: changing it leaves the module stack whole', async () => {
+    const m = await fresh();
+    const before = [...m.frames.contextStack];
+    const snap = m.hooks.snapshot();
+    expect(snap.stack).toEqual(before);
+    expect(snap.stack).not.toBe(m.frames.contextStack);
+    snap.stack.push(snap.stack[0] as (typeof snap.stack)[number]);
+    expect([...m.frames.contextStack]).toEqual(before);
+  });
+
+  it('nav entry is null while no main menu is mounted', async () => {
+    const m = await fresh();
+    expect(m.hooks.snapshot().navActive).toBeNull();
+  });
+
+  it('nav entry is null while the mounted main menu is hidden', async () => {
+    const m = await fresh();
+    m.views.mountViews({ menuView: { visible: false } as unknown as ViewHandles['menuView'] });
+    expect(m.hooks.snapshot().navActive).toBeNull();
+  });
+
+  it('nav entry is the menu state cursor while the main menu shows', async () => {
+    const m = await fresh();
+    m.views.mountViews({ menuView: { visible: true } as unknown as ViewHandles['menuView'] });
+    const item = m.menu.menuState.nav.item;
+    expect(typeof item, 'precondition: the menu cursor names an entry').toBe('string');
+    expect(m.hooks.snapshot().navActive).toBe(item);
+  });
+
+  it('stage scale and art are null without a renderer', async () => {
+    const m = await fresh();
+    const snap = m.hooks.snapshot();
+    expect(snap.stageScale).toBeNull();
+    expect(snap.art).toBeNull();
+  });
+
+  it('stage scale is the renderer source-to-CSS scale, measured through its transform', async () => {
+    const m = await fresh();
+    adoptFakeRenderer(m.movement, undefined);
+    expect(m.hooks.snapshot().stageScale).toBe(3);
+  });
+
+  it('art is the renderer account, and null from a renderer without one', async () => {
+    const m = await fresh();
+    adoptFakeRenderer(m.movement, undefined);
+    expect(m.hooks.snapshot().art).toBeNull();
+    const account = { terrain: 2 };
+    adoptFakeRenderer(m.movement, account);
+    expect(m.hooks.snapshot().art).toBe(account);
+  });
+
+  it('setPostStack hands the toggles to the renderer', async () => {
+    const m = await fresh();
+    const r = adoptFakeRenderer(m.movement, undefined);
+    const toggles = { bloom: true } as unknown as Parameters<
+      ReturnType<Hooks['snapshot']>['setPostStack']
+    >[0];
+    m.hooks.snapshot().setPostStack(toggles);
+    expect(r.setPostStack).toHaveBeenCalledTimes(1);
+    expect(r.setPostStack).toHaveBeenCalledWith({ toggles });
+  });
+
+  it('ongoing battle is null without one, else its id as a string, outcome and turn', async () => {
+    const m = await fresh();
+    m.session.adoptIdentity(ME);
+    expect(m.hooks.snapshot().ongoingBattle).toBeNull();
+    m.session.store.upsertBattle(battle(BATTLE_ID, PEER, ME, 'Ongoing', { turnNumber: 6 }));
+    expect(m.hooks.snapshot().ongoingBattle).toEqual({
+      battleId: '9007199254741001',
+      outcome: 'Ongoing',
+      turnNumber: 6,
+    });
+  });
+
+  it('world scope is the initial scope summary without a connection', async () => {
+    const m = await fresh();
+    expect(m.hooks.snapshot().worldScope).toEqual(
+      m.worldScope.describeScope(m.worldScope.INITIAL_SCOPE),
+    );
+  });
+
+  it('world scope is the connection own summary with one', async () => {
+    const m = await fresh();
+    const link = adoptFakeLink(m.session);
+    const summary = { own: 'active', zones: [{ zoneId: 4, state: 'active' }], settled: true };
+    link.scope = summary;
+    expect(m.hooks.snapshot().worldScope).toBe(summary);
+  });
+
+  it('step, jump and the test zone setter are the movement module functions', async () => {
+    const m = await fresh();
+    const snap = m.hooks.snapshot();
+    expect(snap.step).toBe(m.movement.step);
+    expect(snap.jump).toBe(m.movement.jump);
+    expect(snap.setRawMapZoneForTest).toBe(m.movement.setRawMapZoneForTest);
+  });
+
+  it('reads the move send count live: a step sent shows in the next snapshot', async () => {
+    const m = await fresh();
+    adoptFakeLink(m.session);
+    expect(m.hooks.snapshot().moveSendCount).toBe(0);
+    m.hooks.snapshot().step('North');
+    expect(m.movement.moveSendCount, 'precondition: the step was sent').toBe(1);
+    expect(m.hooks.snapshot().moveSendCount).toBe(1);
+  });
+
+  it('reads the move reject count live: a rejected step shows in the next snapshot', async () => {
+    const m = await fresh();
+    const link = adoptFakeLink(m.session);
+    link.rejectMoves = true;
+    m.hooks.snapshot().step('North');
+    await macrotask();
+    expect(m.movement.moveRejectCount, 'precondition: the rejection was seen').toBe(1);
+    expect(m.hooks.snapshot().moveRejectCount).toBe(1);
+  });
+});
+
+// --- mrTradeHook -------------------------------------------------------------------------------
+
+describe('shell/devHooks: mrTradeHook', () => {
+  it('allPlayers maps every player to its identity and name', async () => {
+    const m = await fresh();
+    m.session.store.upsertPlayer(player(ME, OWN_EID, 'Me'));
+    m.session.store.upsertPlayer(player(PEER, 8n, 'Peer'));
+    expect(m.hooks.mrTradeHook.allPlayers()).toEqual([
+      { identity: ME, name: 'Me' },
+      { identity: PEER, name: 'Peer' },
+    ]);
+  });
+
+  it('openTradeSession sends the partner as an Identity of the hex and returns the call', async () => {
+    const m = await fresh();
+    const link = adoptFakeLink(m.session);
+    const r = m.hooks.mrTradeHook.openTradeSession(PEER);
+    expect(link.calls.map(([name]) => name)).toEqual(['openTradeSession']);
+    const args = link.calls[0]?.[1] as { partner: Identity };
+    expect(args.partner.toHexString()).toBe(new Identity(PEER).toHexString());
+    expect(r).toBe(link.returned[0]);
+  });
+
+  it.each([
+    [
+      'setTradeOffer',
+      (h: Hooks) =>
+        h.mrTradeHook.setTradeOffer('9007199254740993', {
+          monsterIds: ['9007199254740995', '5'],
+          items: [{ itemId: 3, qty: 2 }],
+          currency: '9007199254740997',
+        }),
+      {
+        sessionId: OWN_EID,
+        monsterIds: [BIG_A, 5n],
+        items: [{ itemId: 3, qty: 2 }],
+        currency: BIG_B,
+      },
+    ],
+    [
+      'confirmTradeSession',
+      (h: Hooks) => h.mrTradeHook.confirmTradeSession('9007199254740993', '9007199254740995'),
+      { sessionId: OWN_EID, revision: BIG_A },
+    ],
+    [
+      'cancelTradeSession',
+      (h: Hooks) => h.mrTradeHook.cancelTradeSession('9007199254740993'),
+      { sessionId: OWN_EID },
+    ],
+  ] as const)('%s sends its decimal-string arguments as BigInts', async (name, call, expected) => {
+    const m = await fresh();
+    const link = adoptFakeLink(m.session);
+    const r = call(m.hooks);
+    expect(link.calls).toEqual([[name, expected]]);
+    expect(r).toBe(link.returned[0]);
+  });
+
+  it.each([
+    ['openTradeSession', (h: Hooks) => h.mrTradeHook.openTradeSession(PEER)],
+    [
+      'setTradeOffer',
+      (h: Hooks) => h.mrTradeHook.setTradeOffer('1', { monsterIds: [], items: [], currency: '0' }),
+    ],
+    ['confirmTradeSession', (h: Hooks) => h.mrTradeHook.confirmTradeSession('1', '1')],
+    ['cancelTradeSession', (h: Hooks) => h.mrTradeHook.cancelTradeSession('1')],
+  ] as const)('%s returns undefined and sends nothing without a live handle', async (_name, call) => {
+    const m = await fresh();
+    expect(call(m.hooks)).toBeUndefined();
+    const link = adoptFakeLink(m.session);
+    link.liveUp = false;
+    expect(call(m.hooks)).toBeUndefined();
+    expect(link.calls).toEqual([]);
+  });
+
+  it('mySessions maps only the own sessions, every id, revision and coin as a string', async () => {
+    const m = await fresh();
+    m.session.adoptIdentity(ME);
+    m.session.store.reconcileTradeSessionsFromView([
+      session(BIG_C, PEER, ME, {
+        revision: BIG_B,
+        openerConfirmed: true,
+        openerOffer: offer([BIG_A], 0n),
+        partnerOffer: offer([], BIG_B),
+      }),
+      session(OWN_EID, PEER, OTHER),
+    ]);
+    expect(m.hooks.mrTradeHook.mySessions()).toEqual([
+      {
+        sessionId: '9007199254740999',
+        opener: PEER,
+        partner: ME,
+        revision: '9007199254740997',
+        openerConfirmed: true,
+        partnerConfirmed: false,
+        openerOffer: {
+          monsterIds: ['9007199254740995'],
+          items: [{ itemId: 3, qty: 2 }],
+          currency: '0',
+        },
+        partnerOffer: {
+          monsterIds: [],
+          items: [{ itemId: 3, qty: 2 }],
+          currency: '9007199254740997',
+        },
+      },
+    ]);
+  });
+
+  it('mySessions offers carry exactly the session-offer shape (no cards)', async () => {
+    const m = await fresh();
+    m.session.adoptIdentity(ME);
+    m.session.store.reconcileTradeSessionsFromView([session(1n, ME, PEER)]);
+    const [own] = m.hooks.mrTradeHook.mySessions();
+    expect(Object.keys(own?.openerOffer ?? {}).sort()).toEqual(['currency', 'items', 'monsterIds']);
+    expect(Object.keys(own?.partnerOffer ?? {}).sort()).toEqual([
+      'currency',
+      'items',
+      'monsterIds',
+    ]);
+  });
+});
+
+// --- mrPvpHook ---------------------------------------------------------------------------------
+
+describe('shell/devHooks: mrPvpHook', () => {
+  it('challengePvp sends the target as an Identity of the hex and the party ids as BigInts', async () => {
+    const m = await fresh();
+    const link = adoptFakeLink(m.session);
+    const r = m.hooks.mrPvpHook.challengePvp(PEER, ['9007199254740995', '2']);
+    expect(link.calls.map(([name]) => name)).toEqual(['challengePvp']);
+    const args = link.calls[0]?.[1] as { target: Identity; partyIds: bigint[] };
+    expect(args.target.toHexString()).toBe(new Identity(PEER).toHexString());
+    expect(args.partyIds).toEqual([BIG_A, 2n]);
+    expect(r).toBe(link.returned[0]);
+  });
+
+  it.each([
+    [
+      'acceptChallenge',
+      (h: Hooks) => h.mrPvpHook.acceptChallenge('9007199254740993', ['9007199254740995']),
+      { challengeId: OWN_EID, partyIds: [BIG_A] },
+    ],
+    [
+      'declineChallenge',
+      (h: Hooks) => h.mrPvpHook.declineChallenge('9007199254740993'),
+      { challengeId: OWN_EID },
+    ],
+    [
+      'cancelChallenge',
+      (h: Hooks) => h.mrPvpHook.cancelChallenge('9007199254740993'),
+      { challengeId: OWN_EID },
+    ],
+  ] as const)('%s sends its decimal-string arguments as BigInts', async (name, call, expected) => {
+    const m = await fresh();
+    const link = adoptFakeLink(m.session);
+    const r = call(m.hooks);
+    expect(link.calls).toEqual([[name, expected]]);
+    expect(r).toBe(link.returned[0]);
+  });
+
+  it.each([
+    ['challengePvp', (h: Hooks) => h.mrPvpHook.challengePvp(PEER, ['1'])],
+    ['acceptChallenge', (h: Hooks) => h.mrPvpHook.acceptChallenge('1', ['1'])],
+    ['declineChallenge', (h: Hooks) => h.mrPvpHook.declineChallenge('1')],
+    ['cancelChallenge', (h: Hooks) => h.mrPvpHook.cancelChallenge('1')],
+  ] as const)('%s returns undefined and sends nothing without a live handle', async (_name, call) => {
+    const m = await fresh();
+    expect(call(m.hooks)).toBeUndefined();
+    const link = adoptFakeLink(m.session);
+    link.liveUp = false;
+    expect(call(m.hooks)).toBeUndefined();
+    expect(link.calls).toEqual([]);
+  });
+
+  it('allChallenges maps every challenge row, its id as a decimal string', async () => {
+    const m = await fresh();
+    const row: StoreBattleChallenge = {
+      challengeId: BIG_A,
+      challenger: ME,
+      target: PEER,
+      challengerPartyIds: [1n],
+      status: 'Pending',
+      createdAtMs: 0n,
+    };
+    m.session.store.upsertChallenge(row);
+    expect(m.hooks.mrPvpHook.allChallenges()).toEqual([
+      { challengeId: '9007199254740995', challenger: ME, target: PEER, status: 'Pending' },
+    ]);
+  });
+
+  it('allPlayers maps every player to its identity and name', async () => {
+    const m = await fresh();
+    m.session.store.upsertPlayer(player(PEER, 8n, 'Peer'));
+    expect(m.hooks.mrPvpHook.allPlayers()).toEqual([{ identity: PEER, name: 'Peer' }]);
+  });
+
+  it('challengeFormats is empty without a connection and without a live handle', async () => {
+    const m = await fresh();
+    expect(m.hooks.mrPvpHook.challengeFormats()).toEqual([]);
+    const link = adoptFakeLink(m.session);
+    link.challenges.push({
+      challengeId: 1n,
+      challenger: new Identity(ME),
+      target: new Identity(PEER),
+      format: 2,
+    });
+    link.liveUp = false;
+    expect(m.hooks.mrPvpHook.challengeFormats()).toEqual([]);
+  });
+
+  it('challengeFormats maps every cached challenge row, identities as hex strings', async () => {
+    const m = await fresh();
+    const link = adoptFakeLink(m.session);
+    link.challenges.push(
+      { challengeId: BIG_A, challenger: new Identity(ME), target: new Identity(PEER), format: 2 },
+      { challengeId: 4n, challenger: new Identity(PEER), target: new Identity(OTHER), format: 3 },
+    );
+    expect(m.hooks.mrPvpHook.challengeFormats()).toEqual([
+      {
+        challengeId: '9007199254740995',
+        challenger: new Identity(ME).toHexString(),
+        target: new Identity(PEER).toHexString(),
+        format: 2,
+      },
+      {
+        challengeId: '4',
+        challenger: new Identity(PEER).toHexString(),
+        target: new Identity(OTHER).toHexString(),
+        format: 3,
+      },
+    ]);
+  });
+
+  it('battleById is null for a battle the store does not hold', async () => {
+    const m = await fresh();
+    m.session.store.upsertBattle(battle(BATTLE_ID, ME, PEER, 'Ongoing'));
+    expect(m.hooks.mrPvpHook.battleById('9007199254741003')).toBeNull();
+  });
+
+  it('battleById reads both sides: active index, its skills and HP, and the team size', async () => {
+    const m = await fresh();
+    m.session.store.upsertBattle(
+      battle(BATTLE_ID, ME, PEER, 'Ongoing', {
+        turnNumber: 4,
+        sideA: { active: 1, team: [battleMonster(30, [1]), battleMonster(17, [4, 5])] },
+        sideB: { active: 0, team: [battleMonster(0, [9])] },
+      }),
+    );
+    expect(m.hooks.mrPvpHook.battleById('9007199254741001')).toEqual({
+      battleId: '9007199254741001',
+      outcome: 'Ongoing',
+      turnNumber: 4,
+      sideA: { active: 1, activeSkillIds: [4, 5], hp: 17, teamSize: 2 },
+      sideB: { active: 0, activeSkillIds: [9], hp: 0, teamSize: 1 },
+    });
+  });
+
+  it('battleById: a side with no monster at its active index reads no skills, hp -1', async () => {
+    const m = await fresh();
+    m.session.store.upsertBattle(
+      battle(BATTLE_ID, ME, PEER, 'Ongoing', {
+        sideA: { active: 0, team: [] },
+        sideB: { active: 2, team: [battleMonster(5, [1])] },
+      }),
+    );
+    const b = m.hooks.mrPvpHook.battleById('9007199254741001');
+    expect(b?.sideA).toEqual({ active: 0, activeSkillIds: [], hp: -1, teamSize: 0 });
+    expect(b?.sideB).toEqual({ active: 2, activeSkillIds: [], hp: -1, teamSize: 1 });
+  });
+
+  it('battleById hands out a copy of the active skill ids', async () => {
+    const m = await fresh();
+    const skills = [4, 5];
+    m.session.store.upsertBattle(
+      battle(BATTLE_ID, ME, PEER, 'Ongoing', {
+        sideA: { active: 0, team: [battleMonster(10, skills)] },
+      }),
+    );
+    const b = m.hooks.mrPvpHook.battleById('9007199254741001');
+    expect(b?.sideA.activeSkillIds).toEqual(skills);
+    expect(b?.sideA.activeSkillIds).not.toBe(skills);
+  });
+});
+
+// --- mrTacticsHook -----------------------------------------------------------------------------
+
+describe('shell/devHooks: mrTacticsHook.battle and the reads', () => {
+  it('battle() is null while the player has no battle', async () => {
+    const m = await fresh();
+    m.session.adoptIdentity(ME);
+    expect(m.hooks.mrTacticsHook.battle()).toBeNull();
+  });
+
+  it('battle() is null while the latest battle has no tactical row', async () => {
+    const m = await fresh();
+    m.session.adoptIdentity(ME);
+    m.session.store.upsertBattle(battle(BATTLE_ID, ME, PEER, 'Ongoing'));
+    m.session.store.reconcileTacticalBattlesFromView([tactical(BYSTANDER_BATTLE_ID)]);
+    expect(m.hooks.mrTacticsHook.battle()).toBeNull();
+  });
+
+  it('battle() reads the own tactical battle: phase, strikes, turn, own deadline and units', async () => {
+    const m = await fresh();
+    m.session.adoptIdentity(ME);
+    seedTactical(m, BIG_A);
+    expect(m.hooks.mrTacticsHook.battle()).toEqual({
+      battleId: '9007199254741001',
+      phase: 'Active',
+      kind: 'Pvp',
+      format: 2,
+      strikes: { A: 2, B: 1 },
+      round: 3,
+      turnIdx: 1,
+      initiative: [7, 3],
+      activeUnitId: 3,
+      turnState: 'Advancing',
+      owner: null,
+      events: 3,
+      deadlineMs: '9007199254740995',
+      units: [
+        { unitId: 3, side: 'B', mine: true, x: 3, y: 4, curHp: 9, maxHp: 20, state: 'Alive' },
+        { unitId: 7, side: 'A', mine: false, x: 7, y: 8, curHp: 14, maxHp: 25, state: 'Alive' },
+      ],
+    });
+  });
+
+  it('battle() reads the waiting unit as the active one', async () => {
+    const m = await fresh();
+    m.session.adoptIdentity(ME);
+    seedTactical(m, BIG_A);
+    m.session.store.reconcileTacticalBattlesFromView([
+      tactical(BATTLE_ID, { turnState: { kind: 'Waiting', unitId: 7 } }),
+    ]);
+    const b = m.hooks.mrTacticsHook.battle();
+    expect(b?.activeUnitId).toBe(7);
+    expect(b?.turnState).toBe('Waiting');
+  });
+
+  it('battle() deadline is null while the own clock has none', async () => {
+    const m = await fresh();
+    m.session.adoptIdentity(ME);
+    seedTactical(m, null);
+    expect(m.hooks.mrTacticsHook.battle()?.deadlineMs).toBeNull();
+  });
+
+  it('battle() strikes are 0 for a side without a clock row', async () => {
+    const m = await fresh();
+    m.session.adoptIdentity(ME);
+    seedTactical(m, BIG_A);
+    m.session.store.reconcileBattleClocksFromView([clock(2n, BATTLE_ID, 'B', ME, 1, null)]);
+    expect(m.hooks.mrTacticsHook.battle()?.strikes).toEqual({ A: 0, B: 1 });
+  });
+
+  it('battle() hands out a copy of the initiative', async () => {
+    const m = await fresh();
+    m.session.adoptIdentity(ME);
+    seedTactical(m, BIG_A);
+    const row = m.session.store.tacticalBattle(BATTLE_ID);
+    const b = m.hooks.mrTacticsHook.battle();
+    expect(b?.initiative).toEqual(row?.initiative);
+    expect(b?.initiative).not.toBe(row?.initiative);
+  });
+
+  it('eventTags is empty while the player has no battle', async () => {
+    const m = await fresh();
+    m.session.adoptIdentity(ME);
+    expect(m.hooks.mrTacticsHook.eventTags()).toEqual([]);
+  });
+
+  it('eventTags lists each event tag in order, its unit when it names one and how a BattleEnd ended', async () => {
+    const m = await fresh();
+    m.session.adoptIdentity(ME);
+    seedTactical(m, BIG_A);
+    expect(m.hooks.mrTacticsHook.eventTags()).toEqual([
+      { tag: 'Moved', unit: 3, how: null },
+      { tag: 'RoundStart', unit: null, how: null },
+      { tag: 'BattleEnd', unit: null, how: 'Knockout' },
+    ]);
+  });
+
+  it('eventTags reads how only on a BattleEnd and a unit only when it is a number', async () => {
+    const m = await fresh();
+    m.session.adoptIdentity(ME);
+    m.session.store.upsertBattle(battle(BATTLE_ID, ME, PEER, 'Ongoing'));
+    m.session.store.reconcileBattleEventsFromView([
+      event(1n, BATTLE_ID, 0, {
+        tag: 'Surrendered',
+        value: { unit: '3', how: { tag: 'Forfeit' } },
+      }),
+      event(2n, BATTLE_ID, 1, { tag: 'BattleEnd', value: { how: { tag: 4 } } }),
+      event(3n, BATTLE_ID, 2, { tag: 'BattleEnd', value: null }),
+    ]);
+    expect(m.hooks.mrTacticsHook.eventTags()).toEqual([
+      { tag: 'Surrendered', unit: null, how: null },
+      { tag: 'BattleEnd', unit: null, how: null },
+      { tag: 'BattleEnd', unit: null, how: null },
+    ]);
+  });
+
+  it('ownMonsters maps the own monsters only: id as a string, HP, max HP and party slot', async () => {
+    const m = await fresh();
+    m.session.adoptIdentity(ME);
+    m.session.store.upsertMonster(monster(BIG_A, ME, { currentHp: 12, statHp: 31, partySlot: 1 }));
+    m.session.store.upsertMonster(monster(BIG_B, PEER));
+    expect(m.hooks.mrTacticsHook.ownMonsters()).toEqual([
+      { monsterId: '9007199254740995', currentHp: 12, maxHp: 31, partySlot: 1 },
+    ]);
+  });
+});
+
+describe('shell/devHooks: mrTacticsHook.secrecy', () => {
+  it('throws without a connection and without a live handle', async () => {
+    const m = await fresh();
+    expect(() => m.hooks.mrTacticsHook.secrecy()).toThrow(/^secrecy: no live connection$/);
+    const link = adoptFakeLink(m.session);
+    link.liveUp = false;
+    expect(() => m.hooks.mrTacticsHook.secrecy()).toThrow(/^secrecy: no live connection$/);
+  });
+
+  it('maps the raw rows of both owner-only views, owners as hex strings', async () => {
+    const m = await fresh();
+    m.session.adoptIdentity(ME);
+    const link = adoptFakeLink(m.session);
+    link.deploy.rows.push(
+      { owner: new Identity(ME), locked: true, picks: [{}, {}] },
+      { owner: new Identity(PEER), locked: false, picks: [] },
+    );
+    link.queue.rows.push({ owner: new Identity(ME), unitId: 4 });
+    expect(m.hooks.mrTacticsHook.secrecy()).toEqual({
+      me: ME,
+      deploys: [
+        { owner: new Identity(ME).toHexString(), locked: true, picks: 2 },
+        { owner: new Identity(PEER).toHexString(), locked: false, picks: 0 },
+      ],
+      queues: [{ owner: new Identity(ME).toHexString(), unitId: 4 }],
+    });
+  });
+});
+
+describe('shell/devHooks: mrTacticsHook row probe', () => {
+  it('armRowProbe throws without a connection and without a live handle', async () => {
+    const m = await fresh();
+    expect(() => m.hooks.mrTacticsHook.armRowProbe()).toThrow(/^armRowProbe: no live connection$/);
+    const link = adoptFakeLink(m.session);
+    link.liveUp = false;
+    expect(() => m.hooks.mrTacticsHook.armRowProbe()).toThrow(/^armRowProbe: no live connection$/);
+    expect(link.deploy.onInsert).not.toHaveBeenCalled();
+  });
+
+  it('rowProbe throws before the probe is armed', async () => {
+    const m = await fresh();
+    adoptFakeLink(m.session);
+    expect(() => m.hooks.mrTacticsHook.rowProbe()).toThrow(/^rowProbe: not armed$/);
+  });
+
+  it('an armed probe starts at zero for both views', async () => {
+    const m = await fresh();
+    adoptFakeLink(m.session);
+    m.hooks.mrTacticsHook.armRowProbe();
+    expect(m.hooks.mrTacticsHook.rowProbe()).toEqual({ deploy: 0, queue: 0 });
+  });
+
+  it('counts every insert and delete callback, per view', async () => {
+    const m = await fresh();
+    const link = adoptFakeLink(m.session);
+    m.hooks.mrTacticsHook.armRowProbe();
+    link.deploy.fireInsert();
+    link.deploy.fireDelete();
+    link.queue.fireInsert();
+    link.queue.fireDelete();
+    link.queue.fireDelete();
+    expect(m.hooks.mrTacticsHook.rowProbe()).toEqual({ deploy: 2, queue: 3 });
+  });
+
+  it('rowProbe hands out a copy of the counts', async () => {
+    const m = await fresh();
+    const link = adoptFakeLink(m.session);
+    m.hooks.mrTacticsHook.armRowProbe();
+    const read = m.hooks.mrTacticsHook.rowProbe();
+    read.deploy = 40;
+    link.queue.fireInsert();
+    expect(m.hooks.mrTacticsHook.rowProbe()).toEqual({ deploy: 0, queue: 1 });
+  });
+
+  it('the first arming removes no callback', async () => {
+    const m = await fresh();
+    const link = adoptFakeLink(m.session);
+    m.hooks.mrTacticsHook.armRowProbe();
+    for (const t of [link.deploy, link.queue]) {
+      expect(t.removeOnInsert).not.toHaveBeenCalled();
+      expect(t.removeOnDelete).not.toHaveBeenCalled();
+    }
+  });
+
+  it('re-arming detaches the previous callbacks and restarts the counts at zero', async () => {
+    const m = await fresh();
+    const link = adoptFakeLink(m.session);
+    m.hooks.mrTacticsHook.armRowProbe();
+    const firstDeploy = link.deploy.onInsert.mock.calls[0]?.[0];
+    const firstQueue = link.queue.onInsert.mock.calls[0]?.[0];
+    expect(typeof firstDeploy, 'precondition: a deploy callback registered').toBe('function');
+    expect(typeof firstQueue, 'precondition: a queue callback registered').toBe('function');
+    link.deploy.fireInsert();
+    link.queue.fireInsert();
+
+    m.hooks.mrTacticsHook.armRowProbe();
+    expect(link.deploy.removeOnInsert).toHaveBeenCalledWith(firstDeploy);
+    expect(link.deploy.removeOnDelete).toHaveBeenCalledWith(firstDeploy);
+    expect(link.queue.removeOnInsert).toHaveBeenCalledWith(firstQueue);
+    expect(link.queue.removeOnDelete).toHaveBeenCalledWith(firstQueue);
+    expect(m.hooks.mrTacticsHook.rowProbe()).toEqual({ deploy: 0, queue: 0 });
+
+    // Only the new arming's callbacks still count.
+    link.deploy.fireInsert();
+    link.deploy.fireDelete();
+    link.queue.fireDelete();
+    expect(m.hooks.mrTacticsHook.rowProbe()).toEqual({ deploy: 2, queue: 1 });
+  });
+});
+
+describe('shell/devHooks: mrTacticsHook.probeSubscribe', () => {
+  it('rejects without a connection and without a live handle, queueing no timer', async () => {
+    const m = await fresh();
+    vi.useFakeTimers();
+    await expect(m.hooks.mrTacticsHook.probeSubscribe('SELECT * FROM a')).rejects.toThrow(
+      /^probeSubscribe: no live connection$/,
+    );
+    const link = adoptFakeLink(m.session);
+    link.liveUp = false;
+    await expect(m.hooks.mrTacticsHook.probeSubscribe('SELECT * FROM a')).rejects.toThrow(
+      /^probeSubscribe: no live connection$/,
+    );
+    expect(vi.getTimerCount()).toBe(0);
+    expect(link.subscribed).toEqual([]);
+  });
+
+  it("resolves 'applied' when the server accepts the query, then drops the subscription", async () => {
+    const m = await fresh();
+    vi.useFakeTimers();
+    const link = adoptFakeLink(m.session);
+    link.subMode = 'applied';
+    await expect(m.hooks.mrTacticsHook.probeSubscribe('SELECT * FROM a')).resolves.toBe('applied');
+    expect(link.subscribed).toEqual([['SELECT * FROM a']]);
+    expect(link.unsubscribed).toBe(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("resolves 'error' when the server refuses the query, keeping nothing to drop", async () => {
+    const m = await fresh();
+    vi.useFakeTimers();
+    const link = adoptFakeLink(m.session);
+    link.subMode = 'error';
+    await expect(m.hooks.mrTacticsHook.probeSubscribe('SELECT * FROM b')).resolves.toBe('error');
+    expect(link.subscribed).toEqual([['SELECT * FROM b']]);
+    expect(link.unsubscribed).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("resolves 'error' when subscribe itself throws", async () => {
+    const m = await fresh();
+    vi.useFakeTimers();
+    const link = adoptFakeLink(m.session);
+    link.subMode = 'throw';
+    await expect(m.hooks.mrTacticsHook.probeSubscribe('SELECT * FROM c')).resolves.toBe('error');
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('rejects once 10 s pass with no answer, and not before', async () => {
+    const m = await fresh();
+    vi.useFakeTimers();
+    const link = adoptFakeLink(m.session);
+    link.subMode = 'silent';
+    const seen = { outcome: 'pending' };
+    void m.hooks.mrTacticsHook.probeSubscribe('SELECT * FROM d').then(
+      (v) => {
+        seen.outcome = `resolved:${v}`;
+      },
+      (err: unknown) => {
+        seen.outcome = `rejected:${err instanceof Error ? err.message : String(err)}`;
+      },
+    );
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(seen.outcome).toBe('pending');
+    await vi.advanceTimersByTimeAsync(1);
+    expect(seen.outcome).toBe('rejected:probeSubscribe: no answer in 10 s');
+  });
+});
