@@ -2628,12 +2628,12 @@ async function sr6bRebuiltAndDrained(
   return b1;
 }
 
-// rb-143 (C2.1): after a drop, no batch rebuilds an owner view until a build is live again (its
+// After a drop, no batch rebuilds an owner view until a build is live again (its
 // base snapshot applied, its link not dropped since). Build 0's cache and build 1's hold different
 // rows for the three views read here, and `H.viewRows` holds none, so a read of the dropped
 // connection's cache shows in the store.
 
-/** The three owner views the rb-143 tests read, as the store shows them. */
+/** The three owner views the drop-window tests below read, as the store shows them. */
 function rb143Views(store: AuthoritativeStore) {
   return {
     inventory: store.ownInventory(BT12_ME),
