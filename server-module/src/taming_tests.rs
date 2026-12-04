@@ -187,7 +187,7 @@ fn rb80_grant_bait_is_refused_only_while_the_caller_is_deletion_gated() {
     );
 }
 
-/// Every quantity from 1 through 99 is one `grant_bait` call accepts.
+/// Every quantity from 1 through 99 is one that a `grant_bait` call accepts.
 #[test]
 fn bait_qty_from_1_to_99_is_in_range_wr261204a_x2() {
     assert!(
@@ -231,7 +231,8 @@ fn bait_qty_of_0_or_from_100_up_is_out_of_range_wr261204a_x2() {
 // This module holds the `dev_reducers` tests of `grant_bait` and is compiled
 // only under that feature (the default build would otherwise carry its fixture
 // as dead code). The world below holds a battle row, A's party monster and A's
-// bait stack of 2.
+// bait stack of 2; the snapshots cover the battle, monster, monster_pub and
+// event tables too, so a refusal or a grant that wrote to any of them fails.
 // ===========================================================================
 #[cfg(feature = "dev_reducers")]
 mod nh {
@@ -452,10 +453,47 @@ mod nh {
                 to_vec(&self.events.rows()).unwrap(),
             ]
         }
+        /// The bytes of every table but `inventory`: battles, monsters, pubs and events.
+        fn non_inventory_tables(&self) -> Vec<Vec<u8>> {
+            vec![
+                to_vec(&self.battles.rows()).unwrap(),
+                to_vec(&self.monsters.rows()).unwrap(),
+                to_vec(&self.pubs.rows()).unwrap(),
+                to_vec(&self.events.rows()).unwrap(),
+            ]
+        }
+        /// Every `inventory` row except `owner`'s rows of `item_id`, sorted by `inv_id` so a
+        /// write that reorders the host's rows still compares equal.
+        fn stacks_except(&self, owner: Identity, item_id: u32) -> Vec<StackRow> {
+            let mut rows: Vec<StackRow> = self
+                .stacks
+                .rows()
+                .iter()
+                .filter(|r| r.owner_identity != owner || r.item_id != item_id)
+                .map(|r| (r.inv_id, r.owner_identity, r.item_id, r.count))
+                .collect();
+            rows.sort_by_key(|r| r.0);
+            rows
+        }
+        /// The count of each of `owner`'s rows of `item_id`, one entry per row.
+        fn stack_counts(&self, owner: Identity, item_id: u32) -> Vec<u32> {
+            self.stacks
+                .rows()
+                .iter()
+                .filter(|r| r.owner_identity == owner && r.item_id == item_id)
+                .map(|r| r.count)
+                .collect()
+        }
     }
+
+    /// One `inventory` row as `(inv_id, owner_identity, item_id, count)`.
+    type StackRow = (u64, Identity, u32, u32);
 
     // -----------------------------------------------------------------------
     // The reject-log sink
+    //
+    // The sink is process-wide (one `log::set_logger` per process), so it relies on
+    // nextest running each test in its own process: this suite is nextest-only.
     // -----------------------------------------------------------------------
 
     /// Every `log` record of this test process as `(target, line)`.
@@ -543,10 +581,14 @@ mod nh {
         );
     }
 
-    /// `g` answers `Ok(())` and logs no reject line.
-    fn assert_granted(fx: &Fixture, g: Grant, label: &str) {
+    /// `g` answers `Ok(())`, logs no reject line and writes the caller's stack of the granted
+    /// item alone: afterwards the caller holds exactly one row of it, reading `held`, and every
+    /// other `inventory` row and every other table is unchanged.
+    fn assert_granted(fx: &Fixture, w: &World<'_>, g: Grant, held: u32, label: &str) {
         install_reject_sink();
         take_rejects();
+        let tables_before = w.non_inventory_tables();
+        let stacks_before = w.stacks_except(g.who, g.item_id);
         assert_eq!(
             grant(fx, g),
             Ok(()),
@@ -556,6 +598,25 @@ mod nh {
             take_rejects(),
             Vec::<(String, String)>::new(),
             "{label}: an accepted grant logs no reject line"
+        );
+        assert_eq!(
+            w.stacks_except(g.who, g.item_id),
+            stacks_before,
+            "{label}: every inventory row other than the caller's stack of the granted item must \
+             be unchanged; an added, removed or altered row means the grant credited something \
+             it was not asked for"
+        );
+        assert_eq!(
+            w.stack_counts(g.who, g.item_id),
+            vec![held],
+            "{label}: the caller must hold exactly one stack of the granted item, reading {held}; \
+             a second row splits the stack and another count is a wrong grant"
+        );
+        assert_eq!(
+            w.non_inventory_tables(),
+            tables_before,
+            "{label}: an accepted grant writes inventory only; a changed battle, monster, \
+             monster_pub or event table means it wrote where it must not"
         );
     }
 
@@ -621,7 +682,7 @@ mod nh {
             item_id: BAIT,
             qty: 1,
         };
-        assert_granted(&fx, g, "qty 1");
+        assert_granted(&fx, &w, g, 2 + 1, "qty 1");
         assert_eq!(
             (w.count(a(), BAIT), w.count(b(), BAIT)),
             (2 + 1, 1),
@@ -642,7 +703,7 @@ mod nh {
             item_id: BAIT,
             qty: 99,
         };
-        assert_granted(&fx, g, "qty 99");
+        assert_granted(&fx, &w, g, 2 + 99, "qty 99");
         assert_eq!(
             (w.count(a(), BAIT), w.count(b(), BAIT)),
             (2 + 99, 1),
@@ -663,7 +724,7 @@ mod nh {
                 item_id: BAIT,
                 qty,
             };
-            assert_granted(&fx, g, &format!("qty {qty}, no stack"));
+            assert_granted(&fx, &w, g, qty, &format!("qty {qty}, no stack"));
             let counts: Vec<u32> = w
                 .stacks
                 .rows()
@@ -746,7 +807,7 @@ mod nh {
             item_id: BAIT,
             qty: 99,
         };
-        assert_granted(&fx, g, "9900 + 99 onto 9999");
+        assert_granted(&fx, &w, g, 9999, "9900 + 99 onto 9999");
         assert_eq!(
             (w.count(b(), BAIT), w.count(a(), BAIT)),
             (9999, 2),
@@ -767,7 +828,7 @@ mod nh {
             item_id: BAIT,
             qty: 1,
         };
-        assert_granted(&fx, g, "9950 + 1");
+        assert_granted(&fx, &w, g, 9951, "9950 + 1");
         assert_eq!(
             (w.count(b(), BAIT), w.count(a(), BAIT)),
             (9951, 2),
