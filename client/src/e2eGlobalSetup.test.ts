@@ -1,4 +1,4 @@
-// rb-142 C1.1: the e2e global setup refuses a dev_reducers publish to a non-loopback server or
+// The e2e global setup refuses a dev_reducers publish to a non-loopback server or
 // to the playtest database, before any `spacetime publish` runs.
 import { execSync } from 'node:child_process';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
