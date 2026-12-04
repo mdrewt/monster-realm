@@ -31,7 +31,7 @@ const REJECT_TABLE: ReadonlyMap<string, ClaimRejectOutcome> = new Map([
   [ERR_INVALID_CODE, 'delete-code-and-permit-join'],
   ['code expired', 'delete-code-and-permit-join'],
   // The guest holds its starter marker and owns no monster. The code completes no claim while
-  // that holds; with it deleted the account joins, and that join grants the starter.
+  // that holds; with it deleted the join is permitted, and the account's join grants the starter.
   ['guest has no monster to claim', 'delete-code-and-permit-join'],
   ['already has game data', 'retain-destination-terminal'],
   ['account already claimed', 'retain-destination-terminal'],

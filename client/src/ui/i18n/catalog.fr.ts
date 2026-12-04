@@ -1183,7 +1183,7 @@ export const CATALOG_FR: Catalog = Object.freeze({
   // Two sentences.
   // claimModel.ts:336
   'claim.reject.unusable.body':
-    'Ce code de transfert ne peut pas être utilisé : il a déjà servi, il a expiré, ou la ' +
+    'Ce code de transfert ne peut pas être utilisé : il a déjà servi, il a expiré ou la ' +
     'progression d’invité ne compte aucun monstre à transférer. Vous pouvez continuer à jouer ' +
     'sur cet appareil.',
   // @desc: Heading when the signed-in account already has its own game data and cannot take the

@@ -347,7 +347,7 @@ describe('main.ts clears the stored claim code on a succeeded claim (polish-1 P4
 
   it('a claim refused because the guest has no monster to claim clears the stored code, so the player can join', async () => {
     // Shows the server's exact no-monster refusal reaches the delete outcome through main.ts's
-    // onClaimResult, and that the cleared code no longer vetoes the next join.
+    // onClaimResult, and that, with the code cleared, nothing vetoes the next join.
     await bootReady();
     seed();
     expect(

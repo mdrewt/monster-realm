@@ -7797,9 +7797,8 @@ mod acct_nh {
         assert_eq!(eo1_monster_count(&w, c2), 1);
     }
 
-    /// A guest never claimed before, holding the marker and its kit gold but no monster
-    /// (it parted with its starter), is refused with the no-monster reason, and nothing is
-    /// written.
+    /// A guest never claimed before, staged with the marker and its kit gold and no
+    /// monster, is refused with the no-monster reason, and nothing is written.
     ///
     /// kills: a refusal only for a retired guest (one that holds done quests or a zeroed
     /// wallet); a refusal keyed on an empty wallet instead of no monster.
@@ -8369,9 +8368,17 @@ mod acct_nh {
         assert_eq!(wr_rename(&fx, d, "Bob", T0 + 1), Ok(()));
         let kept = wr_kept(&w, d);
         assert_eq!(kept, vec!["sys:name:Bob"]);
+        let row = eo1_dialogue(&w, d);
+        assert_eq!(
+            row,
+            vec![(eo1_strings(&["sys:name:Bob", EO1_MARKER]), eo1_strings(&[]))],
+            "the row holds the kept name and the marker, and no done quest"
+        );
         assert!(
-            kept.iter().all(|f| game_core::is_system_flag(f)),
-            "the kept name is a system flag: {kept:?}"
+            row.iter()
+                .flat_map(|(flags, _)| flags)
+                .all(|f| game_core::is_system_flag(f)),
+            "every flag of the row is a system flag: {row:?}"
         );
 
         wr_leave(&fx, &w, d, T0 + 2);

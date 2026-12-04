@@ -653,7 +653,7 @@ pub(crate) fn mark_starter_claimed(ctx: &ReducerContext, owner: Identity) {
 /// last connection closes, so the name is kept beside the starter marker, in the same
 /// reserved namespace of the owner's private `player_dialogue_state.flags`: no dialogue or
 /// quest can test, set or clear it, and it is moved, exported and erased with the row.
-/// `guards::validate_name` admits letters, digits and spaces only, so a name needs no
+/// `guards::validate_name` admits letters, numbers and spaces only, so a name needs no
 /// escaping.
 const KEPT_NAME_PREFIX: &str = "sys:name:";
 

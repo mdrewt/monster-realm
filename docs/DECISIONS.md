@@ -1000,27 +1000,28 @@ than a new table because that row is already private, re-keyed by the claim, era
 cascade, counted as game data and part of the owner's export; a new table would need all of that
 wiring again. The tombstone is the one place the claim copies instead of moving: without it the
 retired guest would be granted a second starter and kit, and could redo a finished quest. A retired
-guest that joins again holds exactly that tombstone, and any guest can trade away every monster it
-owns. Claiming either would move the marker and no monster: the account's one claim would be spent
-and no join would ever grant it a starter. Refused, the account loses nothing: the client drops the
-code and joins. Making the kit untradeable would need a new item field and a trade rule, and would
-not stop one player farming throwaway identities on its own: each fresh identity already gets a
-tradeable starter monster. How the official server keeps those payouts from reaching a main identity
-is an open launch condition (`docs/economy-tuning.md`, "Shared-economy caveat").
+guest that joins again holds the marker and no monster, and so would any guest a later loss mechanic
+leaves without one. Claiming it would move the marker and no monster: the account's one claim would
+be spent and no join would ever grant it a starter. Making the kit untradeable would need a new item
+field and a trade rule, and would not stop one player farming throwaway identities on its own: each
+fresh identity already gets a tradeable starter monster. How the official server keeps those payouts
+from reaching a main identity is an open launch condition (`docs/economy-tuning.md`,
+"Shared-economy caveat").
 
 **Rules out.** Inferring "new player" from owned monsters, items or a wallet row. A re-grant for an
 identity that holds the marker and owns no monster: a release or loss mechanic added later must
 bring its own floor rule. Content (dialogue or quest) that tests, sets or clears a reserved flag.
-Granting part of a kit, or clamping it at a cap. Passing starter eligibility through the claim
-(clearing the marker on the account, or granting a monster at the claim): either re-grants to a
-marker holder, and every claimed guest that joins again would be worth one more starter. Narrowing
-the refusal to a guest that holds nothing but the tombstone: a marked guest with gold or items and
-no monster would still spend the claim and leave the account without a starter. Accepted
-consequence: the retired guest's tombstone (the reserved flags and quest ids, keyed by the retired
-guest identity) is not erased by the claiming account's deletion cascade, which erases rows under
-the account's own identity. Also accepted: a refused guest's gold, items, quest history, handle and
-rating stay under the guest identity, which can still join; they reach an account only once that
-guest owns a monster again.
+Granting part of a kit, or clamping it at a cap. Completing a claim of a marked guest with no monster
+and passing starter eligibility through it (clearing the marker on the account, or granting a
+monster at the claim): the account's one claim would be spent on a guest with no monster to move,
+the account would inherit that guest's done quests, and the claim would become a second grant path
+beside the join. Narrowing the refusal to a guest that holds nothing but the tombstone: a guest that
+starts a claim has joined, so it always holds a handle besides, and what strands the account is the
+marker without a monster, whatever else comes with it. Accepted consequence: the retired guest's
+tombstone (the reserved flags and quest ids, keyed by the retired guest identity) is not erased by
+the claiming account's deletion cascade, which erases rows under the account's own identity. Also
+accepted: whatever a refused guest holds stays under the guest identity, and reaches an account only
+once that guest owns a monster again.
 
 The kit file, the marker, the grant rule and the content lint: `ARCHITECTURE.md` "Accounts
 lifecycle", The starter.
@@ -1029,36 +1030,34 @@ lifecycle", The starter.
 
 **Decision.** A rename writes the validated name to the public player row and keeps it as a reserved
 flag, `sys:name:<name>`, in the owner's private dialogue state, replacing any name kept before. A
-join names the player with the kept name, validated again on read; an identity that has set none is
-named what the join offers, or `Player` when it offers nothing. An empty name argument offers
-nothing, and the shipped client always sends that; any other argument is validated, and an invalid
-one refuses the join whether or not it would have been used. The guest claim moves the kept name to
-the account and leaves none on the retired guest's tombstone.
+join names the player with the kept name; an identity that has set none is named what the join
+offers, or `Player` when it offers nothing, which is what the shipped client does. The guest claim
+moves the kept name to the account and leaves none on the retired guest's tombstone.
 
 **Why.** The player row is deleted when an identity's last session ends, so a name stored only there
 lasts one session: a player sets a name, reloads the page and is `Player` again. The kept name lives
 beside the starter marker for the marker's reasons: that row is already private, moved by the claim
 and by a character move, erased by the deletion cascade, counted as game data and part of its
 owner's export, and content cannot name a reserved flag, so no dialogue or quest can read or rewrite
-a name. A column on the handle row or a table of its own would repeat that wiring and add a
-migration for one short string per identity. The profile row is public and exists only after a rated
-game; creating one at a rename would list every renamed player, offline ones included, and put
-unranked players on the ladder. The join keeps its name argument and gives the empty string a
-meaning, so the default name is the server's alone, and a tool that passes a name (a smoke script, a
-load driver) still gets it for an identity that never renamed. Validating on read means a row
-written outside a rename (owner SQL, or a name stored before the name rules tightened) cannot put a
-refused name on the public row. The name leaves the tombstone because that row outlives the claiming
-account's deletion.
+a name. A table of its own would repeat that wiring; a column on the handle row has it already, but
+needs a schema migration for one short string per identity. The profile row is public and exists
+only after a rated game; creating one at a rename would list every renamed player, offline ones
+included, and put unranked players on the ladder. The join takes a name argument, and an empty one
+offers none: the reducer's published signature is the same for every client built against it, and
+the default name is the server's alone. The kept name is validated again when a join reads it, so a
+row written outside a rename (owner SQL, or a name stored before the name rules tightened) cannot
+put a refused name on the public row. The name leaves the tombstone because that row outlives the
+claiming account's deletion.
 
 **Rules out.** Keeping the name only on the player row. A public table or view that serves an
 offline identity's name. A client-side default name, or a client that remembers the name and offers
 it at join: two sources for one name. Treating a whitespace-only argument as no offer: it is an
 invalid name and is refused, not trimmed into a default. Accepted consequence: an offered name is
 ignored once a name is kept, so a tool that joins a renamed identity under another name must rename
-it. Also accepted: a guest's kept name stays in its private row for as long as the guest identity
-exists, because a guest has no deletion path; that includes a name a retired guest sets after its
+it. Also accepted: a guest's kept name stays in its private row until a claim or a character move
+takes it, because a guest has no deletion path; that includes a name a retired guest sets after its
 claim. And the kept name is a string in a flag list, not a typed column: the name rules admit only
-letters, digits and spaces, which is what keeps it unambiguous there.
+letters, numbers and spaces, which is what keeps it unambiguous there.
 
 The flag, the join's precedence and the client's join call: `ARCHITECTURE.md` "Accounts lifecycle",
 Profile name.

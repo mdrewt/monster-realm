@@ -2145,7 +2145,7 @@ describe('catalogParity (M24 S7, ADR-0263 §5.3)', () => {
         ['claim.reject.unusable.title', `Ce code de transfert n${RSQUO}est plus utilisable`],
         [
           'claim.reject.unusable.body',
-          `Ce code de transfert ne peut pas être utilisé${NBSP}: il a déjà servi, il a expiré, ` +
+          `Ce code de transfert ne peut pas être utilisé${NBSP}: il a déjà servi, il a expiré ` +
             `ou la progression d${RSQUO}invité ne compte aucun monstre à transférer. Vous ` +
             'pouvez continuer à jouer sur cet appareil.',
         ],

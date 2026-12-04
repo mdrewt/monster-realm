@@ -122,8 +122,8 @@ const NO_OFFER: SignInOffer = { kind: 'none' };
  *  are deliberately indistinguishable to a caller (AUTH-35's no-oracle requirement). */
 const ERR_INVALID_CODE = 'invalid or already-used code';
 
-/** The refusal of a claim whose guest holds its starter marker and owns no monster, whether
- *  another account claimed it or it gave every monster away: the claim would move nothing. */
+/** The refusal of a claim whose guest holds its starter marker and owns no monster (a guest
+ *  another account already claimed): the claim would move no monster. */
 const GUEST_HAS_NO_MONSTER = 'guest has no monster to claim';
 
 const SERVER_REJECTS: readonly (readonly [string, ClaimRejectOutcome, string])[] = [

@@ -2003,10 +2003,11 @@ root, so opening one never closes a sibling.
   `start_guest_claim(code)` as the guest before redirecting to sign-in. The server stores it
   in the private `guest_claim` table with a 15-minute TTL (`CLAIM_TTL_MS`) and a one-shot
   reaper. After sign-in, the account calls `complete_guest_claim(code)`. Guards run in
-  order: signed in, holds an account, not deleting, not already claimed, well-formed code,
-  live claim, not expired, not its own session, guest no longer connected, neither side in a
-  battle, the account owns no game data yet, and the guest does not hold its starter flag
-  with no monster (see The starter). Then `rekey_all` moves the guest's
+  order: signed in, holds an account, not deleting, not already claimed, its character not
+  playing under another identity, well-formed code, live claim, not expired, not its own
+  session, guest no longer connected, neither side in a battle, the account owns no game
+  data yet, and the guest does not hold its starter flag with no monster (see The starter).
+  Then `rekey_all` moves the guest's
   persistent game data (monsters and their public projection, evolution notices, inventory,
   quests and dialogue state, heal cooldown, saved position, wallet, profile, formation and
   handle) onto the account; the retired guest keeps a tombstone dialogue row (see The
@@ -2024,8 +2025,9 @@ root, so opening one never closes a sibling.
   It joins only once no unconsumed code remains, or the player declines the claim. An
   account that already played before claiming fails the claim with "already has game data".
   A guest that holds its starter flag and owns no monster fails it with "guest has no monster
-  to claim": the client deletes the code and joins (`ui/claimModel.ts`), and that join grants
-  the account its starter.
+  to claim": the client deletes the code and lifts its veto on the join (`ui/claimModel.ts`,
+  `shell/account.ts`), and the account's join, sent when the player chooses Join or on the
+  next connection, grants it its starter.
 - **Deletion.** `delete_account` sets `PendingDeletion` and arms a one-shot reaper
   `DELETION_GRACE_MS_DEFAULT` (7 days, `game-core/src/accounts/deletion.rs`) out;
   `cancel_account_deletion` reverses it and declines trade offers made to the account,
@@ -2060,9 +2062,9 @@ root, so opening one never closes a sibling.
   done quests. `complete_guest_claim` refuses a guest that holds the starter flag and owns no
   monster (`onboarding::claim_strands_starter`): the account would receive the flag and no
   monster, and no join would grant it a starter.
-- **Profile name.** `set_profile_name` (`ranking.rs`) validates the name
-  (`guards::validate_name`), writes it to the caller's public `player.name`, and keeps it
-  (`npc::keep_name`) as the flag `sys:name:<name>` in the caller's private
+- **Profile name.** `set_profile_name` (`ranking.rs`) validates and normalises the name
+  (`guards::validate_name`: trimmed, NFC), writes it to the caller's public `player.name`,
+  and keeps it (`npc::keep_name`) as the flag `sys:name:<name>` in the caller's private
   `player_dialogue_state.flags`, replacing any name kept before. The `player` row is deleted
   when the identity's last connection closes; the next `join_game` names the row it inserts
   with the kept name (`npc::kept_name`, validated again on read), else with the name the join
