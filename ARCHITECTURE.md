@@ -1275,12 +1275,13 @@ and the intents it sends (`sendIntent`, `step`, `jump`), the inputs still owed (
 reconcile against each batch (`reconcileFromStore`), the zone switch (`switchZone`) and the
 prediction reset (`resetPredictionState`), the warps the world scope prefetches through
 (`zoneWarps`), and the renderer and telemetry handles. Only that module assigns its state.
-`main.ts` reads the map, the predictor, the two handles, the DEV latch and counters and the last
-drawn positions (`lastRendered`) through their imports. `shell/input.ts` calls `sendIntent` and
-`jump` from the router. `main.ts` calls `switchZone` and `resetPredictionState` from the `connect`
-callbacks (and clears `owed` on a reconnect through its own method), `reconcileFromStore` from the
-batch listener it registers, hands `zoneWarps` to `connect` and `step` and `jump` to the DEV
-snapshot, and calls the module's owner functions:
+`main.ts` reads the map and the two handles through their imports, and `shell/devHooks.ts` the
+map, the predictor, the renderer handle, the DEV latch and counters and the last drawn positions
+(`lastRendered`). `shell/input.ts` calls `sendIntent` and `jump` from the router. `main.ts` calls
+`switchZone` and `resetPredictionState` from the `connect` callbacks (and clears `owed` on a
+reconnect through its own method), `reconcileFromStore` from the batch listener it registers, and
+hands `zoneWarps` to `connect`; the DEV snapshot hands out `step` and `jump`. `main.ts` calls the
+module's owner functions:
 - `main()` mounts the world renderer it builds (`adoptRenderer`) and what the telemetry bootstrap
   resolves to (`adoptTelemetry`);
 - the frame loop runs the world step (`stepWorldFrame`): it drains the predictor, re-issues a held
@@ -1360,10 +1361,10 @@ also holds the sign-in gate and a world's own gate, both shown in the menu frame
 their view (`signInGateView`), the show and the lowering, one event of each (`applySignInGate`,
 `applyWorldGate`) and Start's hold on the gate (`holdSignInGate`). Only that module assigns that
 state. `shell/input.ts` reads `menuState` and `signInGateView()` and calls the open and the steps
-from the router and the accelerators (`openMenu`, `applyMenuStep`). `main.ts` reads `menuState`
-for the DEV snapshot and `signInGateView()` in a `connect` callback, shows the gate again from
-`onReady` and `onReconnect` (`showSignInGate`), and passes `applySignInGate` and `applyWorldGate`
-the `connect` callbacks' reports. `shell/commands.ts`'s dispatcher reads `signInGateView()` and
+from the router and the accelerators (`openMenu`, `applyMenuStep`). `shell/devHooks.ts` reads
+`menuState` for the DEV snapshot. `main.ts` reads `signInGateView()` in a `connect` callback,
+shows the gate again from `onReady` and `onReconnect` (`showSignInGate`), and passes
+`applySignInGate` and `applyWorldGate` the `connect` callbacks' reports. `shell/commands.ts`'s dispatcher reads `signInGateView()` and
 calls the open and Start's hold on the gate (`openMenu`, `holdSignInGate`).
 It registers two batch listeners that call into the module: `lowerGateOnJoin` (the gates go down
 once the own player row is in the store), right after the account listeners, and the request
@@ -1442,6 +1443,15 @@ source over `pointerTop`, `pointerPress` and the capture seam, hands `cancelCont
 Controls view, and reads `worldCanvasEl` to style the canvas, to give the pointer source its
 canvas and for its focus returns. Its module scope declares its functions, a selector constant and
 four `let` bindings; it registers nothing, writes nothing to the document and resolves no string.
+
+`shell/devHooks.ts` holds the DEV hooks the end-to-end specs read: the state snapshot
+(`snapshot`), the trade-session hook (`mrTradeHook`), the PvP hook (`mrPvpHook`) and the tactical
+battle hook (`mrTacticsHook`), whose row probe is the module's one `let` binding. Each reads the
+session, movement, frames, menu, views and battle-frame bindings through their imports when it is
+called, and the reducer methods send through the live connection, with ids crossing as decimal
+strings. `main.ts` assigns the four to `window` (`__game`, `__mrTrade`, `__mrPvp`, `__mrTactics`)
+inside its `import.meta.env.DEV` branch, so a production build carries none of them. The module
+registers nothing, writes nothing to the document and resolves no string.
 
 A lower shell module reaches upward through a port `main.ts` installs, or through the parameter
 object of a frame-loop pump. Five ports are installed. The world hint's host (`installHintHost`,
