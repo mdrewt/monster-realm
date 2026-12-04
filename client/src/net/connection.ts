@@ -105,7 +105,6 @@ const SCOPE_TICK_MS = 500;
 export interface ConnectionOptions {
   readonly uri: string;
   readonly db: string;
-  readonly name: string;
   readonly store: AuthoritativeStore;
   /** Initial subscription applied — the caller starts the loop (gated on wasm + own row). */
   readonly onReady: (identity: string) => void;
@@ -249,7 +248,7 @@ export function shouldRejoinAfterAccountChange(
 }
 
 export function connect(opts: ConnectionOptions): Connection {
-  const { store, name } = opts;
+  const { store } = opts;
   // Armed by each applied snapshot (stale-guarded), consumed by the FIRST flush after it.
   let snapshotApplied = false;
   // Which owner views changed since their last rebuild. ONE for ALL rebuilds, like the batcher:
@@ -836,7 +835,7 @@ export function connect(opts: ConnectionOptions): Connection {
       if (next.identity !== identity) return;
       const codeUnconsumed = claimCode.hasUnconsumed(globalThis, opts.uri, opts.db);
       if (shouldRejoinAfterAccountChange(prev, next.status, codeUnconsumed)) {
-        attemptJoin(live, name, opts.onError);
+        attemptJoin(live, opts.onError);
       }
       onOwnAccount();
     };
@@ -921,7 +920,7 @@ export function connect(opts: ConnectionOptions): Connection {
             lastRaised = { kind: 'sign-in-needed' };
             opts.onWorldGate?.(outcome);
           }
-          if (current !== undefined) attemptJoin(current, name, opts.onError);
+          if (current !== undefined) attemptJoin(current, opts.onError);
           return;
         }
         const raise = (event: WorldGateEvent): void => {
@@ -945,14 +944,12 @@ export function connect(opts: ConnectionOptions): Connection {
    *  The server's ownership refusal turns `accountRequired` on and goes to onOwnershipRefused,
    *  whichever of them asked. A `local` or `private` world's refusal turns nothing on and goes to
    *  the world's gate, or to onOwnershipRefused when the world knows the identity and this client
-   *  has no ticket source. */
-  function attemptJoin(
-    conn: DbConnection,
-    name: string,
-    onError: ConnectionOptions['onError'],
-  ): void {
+   *  has no ticket source.
+   *  The join offers no name (an empty `name`): the server names the player with the profile
+   *  name the identity set, or with its own default. */
+  function attemptJoin(conn: DbConnection, onError: ConnectionOptions['onError']): void {
     const gen = buildGen;
-    conn.reducers.joinGame({ name }).catch((err) => {
+    conn.reducers.joinGame({ name: '' }).catch((err) => {
       const msg = (err as Error)?.message ?? '';
       if (msg === ERR_OWNERSHIP_REQUIRED) {
         // The server admits only a player who owns the game. A refusal that settles after a newer
@@ -1016,7 +1013,7 @@ export function connect(opts: ConnectionOptions): Connection {
         // Call on the RAW connection, NOT wrapReducerLogging(c): the dev-observability
         // Proxy JSON-stringifies reducer args to the onSend sink, and `code` is a bearer
         // secret (whoever holds it can steal this guest's progress). joinGame's `{name}` is
-        // sanctioned free text; a claim code categorically is not (AUTH-57 spirit; the G21
+        // an empty string; a claim code is a secret (AUTH-57 spirit; the G21
         // scanner can't see this indirect sink — its own residual R4). Assigned first so the
         // `.reducers.completeGuestClaim({ code })` call stays contiguous (biome breaks a short
         // receiver's method chain otherwise) — G18 pins that exact needle.
@@ -1205,7 +1202,7 @@ export function connect(opts: ConnectionOptions): Connection {
               } else if (accountRequired && !isAccount) {
                 opts.onAccountRequired?.();
               } else if (!isAccount || !codeUnconsumed) {
-                attemptJoin(wrapReducerLogging(c, opts.onSend), name, opts.onError);
+                attemptJoin(wrapReducerLogging(c, opts.onSend), opts.onError);
               } else {
                 // AUTH-53: re-issue complete_guest_claim on THIS connection's first applied snapshot
                 // once the own account row is there — a pre-drop promise never settles. onClaimPending
@@ -1618,7 +1615,7 @@ export function connect(opts: ConnectionOptions): Connection {
     join: () => {
       if (current === undefined || linkFrozen(state)) return;
       if (accountRequired && !currentIsAccount) return;
-      attemptJoin(current, name, opts.onError);
+      attemptJoin(current, opts.onError);
     },
     worldScope: () => scopeSummary(),
     checkIn: () => {

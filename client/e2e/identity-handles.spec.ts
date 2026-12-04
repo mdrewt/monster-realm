@@ -94,6 +94,12 @@ function playerFacts(ids: readonly string[], label: string): Map<string, PlayerF
   return out;
 }
 
+/** How many `player` rows `id` has in owner SQL (zero once its session has ended). */
+function playerRowCount(id: string, label: string): number {
+  const rows = sqlRows(ownerSql('SELECT identity FROM player', label), label);
+  return rows.filter((row) => normalizeIdentity(row.identity ?? '') === id).length;
+}
+
 /** The level of the monster in the lowest party slot (< 255) of each identity in `ids`. */
 function leadMonsterLevels(ids: readonly string[], label: string): Map<string, number> {
   const rows = sqlRows(
@@ -381,6 +387,65 @@ test.describe
         padTag(factB.discriminator),
       );
       await closeAll(pageB);
+      await closeAll(pageA);
+    });
+
+    test('a renamed player who leaves and comes back is shown under the name they set, with the same tag', async () => {
+      // WRONG IMPL KILLED: a join that names the returning player by a client-sent default; a
+      // server that keeps the set name only on the live row, so the session's end loses it; a
+      // rejoin that re-mints the tag.
+      test.setTimeout(180_000);
+      const pageA = pages[0] as Page;
+      const idA = normalizeIdentity((await snapOf(pageA)).identity);
+      const before = playerFacts([idA], 'return before').get(idA) as PlayerFacts;
+      expect(before.discriminator, 'a minted tag').toBeGreaterThan(0);
+
+      await closeAll(pageA);
+      await pressAccel(pageA, 'N');
+      await expect(pageA.locator('#rename-input')).toBeFocused({ timeout: 10_000 });
+      const setName = `Back${Date.now() % 100000}`;
+      expect(setName, 'a fresh name').not.toBe(before.name);
+      await pageA.locator('#rename-input').fill(setName);
+      await pageA.locator('#rename-input').press('Enter');
+      await expect(pageA.locator('#rename-current bdi'), 'the set name').toHaveText(setName, {
+        timeout: 15_000,
+      });
+      await expect
+        .poll(() => playerFacts([idA], 'return renamed').get(idA)?.name, {
+          message: 'owner SQL: the set name',
+          timeout: 15_000,
+        })
+        .toBe(setName);
+      await closeAll(pageA);
+
+      // The player leaves: the session ends and the server drops the live row.
+      await pageA.goto('about:blank');
+      await expect
+        .poll(() => playerRowCount(idA, 'return left'), {
+          message: 'the server ended the session (no player row for A)',
+          timeout: 30_000,
+        })
+        .toBe(0);
+
+      // The same tab comes back: the same identity, joined again.
+      await pageA.goto('/');
+      await gameReady(pageA);
+      const idBack = normalizeIdentity((await snapOf(pageA)).identity);
+      expect(idBack, 'the same identity comes back').toBe(idA);
+
+      await closeAll(pageA);
+      await pressAccel(pageA, 'N');
+      await expect(pageA.locator('#profile-overlay')).toBeVisible({ timeout: 10_000 });
+      await expect(pageA.locator('#rename-current bdi'), 'the name they set').toHaveText(setName, {
+        timeout: 15_000,
+      });
+      await expect(pageA.locator('#rename-tag'), 'the same tag').toHaveText(
+        padTag(before.discriminator),
+        { timeout: 10_000 },
+      );
+      const after = playerFacts([idA], 'return after').get(idA) as PlayerFacts;
+      expect(after.name, 'owner SQL: the name they set').toBe(setName);
+      expect(after.discriminator, 'owner SQL: the same tag').toBe(before.discriminator);
       await closeAll(pageA);
     });
   });

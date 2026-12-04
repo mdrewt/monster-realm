@@ -734,6 +734,15 @@ struct RkWorld<'a> {
 }
 
 fn rk_world(fx: &RkFixture) -> RkWorld<'_> {
+    // A successful rename keeps the validated name in the caller's dialogue row.
+    let _ = fx
+        .table::<crate::schema::PlayerDialogueStateRow>(
+            "player_dialogue_state",
+            "owner_identity",
+            |r| r.owner_identity,
+        )
+        .writable()
+        .unique();
     let w = RkWorld {
         players: fx
             .table::<RkPlayer>("player", "identity", |r| r.identity)
@@ -793,9 +802,10 @@ impl RkWorld<'_> {
 }
 
 /// `set_profile_name` refuses an unjoined or a deletion-gated caller and an invalid name
-/// without writing; on success it writes ONLY the caller's `player.name`
-/// (validated/normalised) — the caller's profile row (rating, W/L, leaderboard name) and
-/// every other row stay byte-identical.
+/// without writing; on success it writes the caller's `player.name` (validated/normalised)
+/// and its kept-name dialogue flag, never a `profile` row — the caller's profile row
+/// (rating, W/L, leaderboard name) and every other player and profile row stay
+/// byte-identical.
 /// kills: set_profile_name -> Ok(()), validation skipped, deletion gate removed, a
 /// profile write added, the wrong player row updated.
 #[test]
@@ -1120,6 +1130,49 @@ fn a_rename_leaves_the_handle_and_the_player_discriminator_unchanged_ih1_4() {
         fx.writes_to("player_handle"),
         0,
         "a rename writes nothing to player_handle"
+    );
+}
+
+/// A joined player with no dialogue row renames itself: one row is inserted for it holding
+/// exactly the validated kept name and no done quest; no row is written for another player.
+///
+/// kills: a kept name written only into an existing row; the raw argument kept instead of
+/// the validated name; a row keyed on the wrong owner.
+#[test]
+fn a_rename_with_no_dialogue_row_inserts_one_holding_only_the_kept_name_wr261204b_x2() {
+    let fx = rk_fixture();
+    let w = rk_world(&fx);
+    let dialogue = fx
+        .table::<crate::schema::PlayerDialogueStateRow>(
+            "player_dialogue_state",
+            "owner_identity",
+            |r| r.owner_identity,
+        )
+        .writable()
+        .unique();
+
+    assert_eq!(
+        fx.run_as(rk_a(), |ctx| super::set_profile_name(
+            ctx,
+            "  Alicia ".to_string()
+        )),
+        Ok(())
+    );
+
+    assert_eq!(w.name(rk_a()), Some("Alicia".to_string()));
+    let rows: Vec<(Identity, Vec<String>, Vec<String>)> = dialogue
+        .rows()
+        .into_iter()
+        .map(|r| (r.owner_identity, r.flags, r.done_quests))
+        .collect();
+    assert_eq!(
+        rows,
+        vec![(
+            rk_a(),
+            vec!["sys:name:Alicia".to_string()],
+            Vec::<String>::new()
+        )],
+        "one row, the caller's, holding only the validated kept name"
     );
 }
 

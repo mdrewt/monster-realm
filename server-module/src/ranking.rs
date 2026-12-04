@@ -5,7 +5,8 @@
 //! (`apply_pvp_rating`, called ONLY from the `settle_pvp_battle` funnel in
 //! pvp.rs). The `profile` table is module-write-only:
 //! this module declares exactly one reducer, `set_profile_name`,
-//! which writes only `player.name`; `profile` rating/wins/losses stay
+//! which writes `player.name` and keeps the name for the caller's later joins
+//! (`npc::keep_name`); `profile` rating/wins/losses stay
 //! module-write-only via `apply_pvp_rating` (no client-callable path writes
 //! them). The rename surfaces on the leaderboard on the caller's next rated
 //! game. Rating arithmetic lives in `game_core::ranking` (the functional
@@ -132,7 +133,10 @@ pub(crate) fn apply_pvp_rating(ctx: &ReducerContext, battle: &Battle) {
 /// Rename the caller's display name. The single client-callable
 /// reducer in this module — it is **profile-untouching**: it validates the name
 /// with `guards::validate_name` (the exact SSOT rules as `join_game`,
-/// reject-not-clamp) and writes ONLY `player.name`, the display-name SSOT. The
+/// reject-not-clamp), writes `player.name`, the display-name SSOT, and keeps the
+/// name in the caller's private dialogue state (`npc::keep_name`): the `player`
+/// row is deleted when the caller's last connection closes, and its next
+/// `join_game` reads the kept name back. The
 /// rename surfaces on the public leaderboard on the caller's next rated game via
 /// (`live_player_name` → `apply_pvp_rating`'s update
 /// spreads) — no direct `profile` write here, so the `profile`-write-only
@@ -158,6 +162,7 @@ pub fn set_profile_name(ctx: &ReducerContext, name: String) -> Result<(), String
     // name one call after the cascade.
     crate::guards::require_not_deleting(ctx, "set_profile_name")?;
     let validated = validate_name(&name).inspect_err(|e| log_reject("set_profile_name", me, e))?;
+    crate::npc::keep_name(ctx, me, &validated);
     player.name = validated;
     ctx.db.player().identity().update(player);
     Ok(())

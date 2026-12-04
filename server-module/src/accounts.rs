@@ -1209,6 +1209,9 @@ pub fn start_guest_claim(ctx: &ReducerContext, code: String) -> Result<(), Strin
 /// (5+), so an unauthorized caller can never use this reducer as a claim-code
 /// oracle. Every reject modifies nothing (AUTH-26) — including the expiry path
 /// (a reducer `Err` cannot persist a delete; the reaper owns expired cleanup).
+/// The last guard refuses a guest that holds its starter marker and owns no monster,
+/// whatever else it holds: the account keeps its one claim, and its own join grants it the
+/// starter.
 #[spacetimedb::reducer]
 pub fn complete_guest_claim(ctx: &ReducerContext, code: String) -> Result<(), String> {
     crate::access::require_rule_admits(ctx, "complete_guest_claim")?;
@@ -1276,6 +1279,13 @@ pub fn complete_guest_claim(ctx: &ReducerContext, code: String) -> Result<(), St
     // Guard 11 (AUTH-20) — destination owns no game data (fail closed, D5.3).
     if account_has_game_data(ctx, me) {
         return reject("complete_guest_claim", me, "already has game data");
+    }
+    // Guard 12 — the claim would not strand the account. A guest that holds the starter
+    // marker and owns no monster would move the marker and no monster: the account's one
+    // claim would be spent, and its own join would grant it nothing. Refused, the account
+    // keeps its claim and its join grants the starter; the guest keeps everything it holds.
+    if crate::onboarding::claim_strands_starter(ctx, guest) {
+        return reject("complete_guest_claim", me, "guest has no monster to claim");
     }
     // Re-key → consume (single-use, AUTH-34) → stamp provenance (AUTH-21). No
     // TOCTOU: reducers are fully serialized, atomicity is free.

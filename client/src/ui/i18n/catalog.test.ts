@@ -863,8 +863,8 @@ const EXPECTED_PLAIN: Record<string, string> = {
     'Sign-in did not complete. Please try again — your guest progress is safe.', // claimModel.ts:363
   'claim.reject.unusable.title': 'That claim code is no longer usable', // claimModel.ts:335
   'claim.reject.unusable.body':
-    'This claim code has already been used or has expired. You can keep playing on this ' +
-    'device.', // claimModel.ts:336
+    'This claim code cannot be used: it was already used, it has expired, or the guest ' +
+    'progress has no monster to bring over. You can keep playing on this device.', // claimModel.ts:336
   'claim.reject.destination.title': 'This account cannot take that progress', // claimModel.ts:339
   'claim.reject.destination.body':
     'This account already has game data, so the guest progress cannot be moved onto it. The ' +

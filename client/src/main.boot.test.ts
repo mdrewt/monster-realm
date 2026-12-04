@@ -319,9 +319,10 @@ describe('main.ts boot + movement wiring (runtime)', { sequential: true }, () =>
     expect(H.resizes.at(-1)).toEqual({ w: 960, h: 540, dpr: 1 });
   });
 
-  it('BOOT-CONNECT: connect() gets the real store, and onError reaches the #status line', async () => {
+  // Kills a boot that hands connect() a hard-coded name (it would overwrite the set profile name).
+  it('BOOT-CONNECT: connect() gets the real store and no name, and onError reaches the #status line', async () => {
     await boot();
-    expect(opts.name).toBe('Player');
+    expect('name' in opts, 'connect() is given no name').toBe(false);
     expect(typeof opts.uri === 'string' && opts.uri.length > 0).toBe(true);
     expect(typeof opts.db === 'string' && opts.db.length > 0).toBe(true);
     expect(typeof opts.store.onBatchApplied).toBe('function');

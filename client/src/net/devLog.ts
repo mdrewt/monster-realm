@@ -2,8 +2,8 @@
 //
 // ZERO runtime imports by design:
 // a module that imports nothing at run time cannot reach the eventRing / errorRing /
-// bugBundle, so a reducer argument — joinGame({name}), setNickname({nickname}),
-// setProfileName({name}) all carry player free text — can never land in the shared,
+// bugBundle, so a reducer argument — setNickname({nickname}) and setProfileName({name})
+// carry player free text — can never land in the shared,
 // downloadable F9 bug bundle. It also cannot drag a dependency into the production
 // bundle (spec criterion 2).
 //
