@@ -6953,9 +6953,9 @@ const callsOf = (rec: BuildRec, method: string): BuilderCall[] =>
 
 /**
  * The build asked for confirmed reads off exactly once, with the single argument `false`, before
- * its one `build()`, and handed the builder the configured URI unchanged.
+ * its one `build()`, and handed the builder the configured URI (`uri`, default `URI`) unchanged.
  */
-function expectConfirmedReadsOff(rec: BuildRec, label: string): void {
+function expectConfirmedReadsOff(rec: BuildRec, label: string, uri: string = URI): void {
   const confirmed = callsOf(rec, 'withConfirmedReads');
   expect(confirmed, `${label}: withConfirmedReads called exactly once`).toHaveLength(1);
   expect(confirmed[0].args, `${label}: one argument`).toHaveLength(1);
@@ -6970,7 +6970,7 @@ function expectConfirmedReadsOff(rec: BuildRec, label: string): void {
   const uris = callsOf(rec, 'withUri');
   expect(uris.length, `${label}: withUri was called`).toBeGreaterThan(0);
   for (const call of uris) {
-    expect(call.args, `${label}: withUri got the configured URI unchanged`).toEqual([URI]);
+    expect(call.args, `${label}: withUri got the configured URI unchanged`).toEqual([uri]);
   }
 }
 
@@ -7047,5 +7047,19 @@ describe('connect(): confirmed reads off on every build', { sequential: true }, 
     expect(H.builds).toHaveLength(1);
     expect(opts.onError, 'the build threw').toHaveBeenCalledWith('connect', 'builder threw');
     expectConfirmedReadsOff(H.builds[0], 'throwing build');
+  });
+
+  // The setting must not depend on the target address: secure, LAN and loopback all get false.
+  it('every target address gets confirmed reads off, not only the test URI [wr261204-o.1]', async () => {
+    const uris = ['wss://world.example:443', 'ws://192.168.1.20:3000', 'ws://127.0.0.1:3000'];
+    for (const [i, uri] of uris.entries()) {
+      connect({ ...makeOpts(), uri });
+      await settle();
+      expect(H.builds, `${uri}: one build per address`).toHaveLength(i + 1);
+      const rec = H.builds[i];
+      expectConfirmedReadsOff(rec, uri, uri);
+      expect(callsOf(rec, 'withUri').map((call) => call.args)).toEqual([[uri]]);
+      window.dispatchEvent(new Event('pagehide'));
+    }
   });
 });

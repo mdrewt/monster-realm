@@ -98,7 +98,8 @@ keeps a reducer's arguments on the host's disk, which is what the access design 
 
 The client opens its one connection with `withConfirmedReads(false)` (`client/src/net/connection.ts`,
 the connection builder; every rebuild after a drop goes through it). The SDK then sends
-`confirmed=false` when it connects (SDK 2.16.1, `dist/sdk/db_connection_builder.d.ts:85`). The
+`confirmed=false` when it connects (SDK 2.16.1: the method, `dist/sdk/db_connection_builder.d.ts:85`;
+the URL parameter, `dist/sdk/index.mjs:5195-5196`). The
 setting must be explicit: a connection that states no preference gets confirmed reads from a 2.16.1
 host, a median of 0.00 ms apart from one that asks for them (`docs/remote-timeline.md`, "Confirmed
 reads").
