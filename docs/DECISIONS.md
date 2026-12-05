@@ -2820,6 +2820,38 @@ The design for an address under a public certificate, and how a browser binds su
 `docs/local-play.md` §3, "A browser binds a friends server it reached by address", forks (f) and
 (g).
 
+## A second tester's SSH forward ends in an account that can do nothing else; the game does not encrypt its own messages
+
+**Decision.** Until the `wss:` transport of the entry above is built, a second tester on another
+computer reaches a loopback server through an SSH forward, and only in this form: the key opens a
+dedicated system account whose shell is `/usr/sbin/nologin`, under a `Match User` block that
+permits local forwarding to `127.0.0.1:3000` and `localhost:4173` and nothing else; no account on
+the host accepts a password over SSH; the key carries an end date; and the tester is one person
+the host knows, on the host's own network (`docs/PLAYTEST.md` §1). In that form the route is safe
+with restrictions; with the key in the host's own account it is not
+(`docs/local-play-transport-security.md`). The game does not encrypt messages itself before a
+plaintext `ws:` connection. Keeping the route in this form is a default taken while the operator's
+decision is open (ISSUE-PENDING); the alternative not taken is to withdraw the route until `wss:`
+exists. It is reversible: one section of the guide.
+
+**Why.** An SSH login is an account on the host's computer, not a port. Measured against OpenSSH
+9.6: with the tester's key in the host's own account every probe succeeded, among them reading the
+SpacetimeDB login that owns the playtest database; with the key options `restrict`,
+`port-forwarding` and `permitopen` the key still ran commands, copied files and rewrote its own
+line; a no-shell account alone still forwarded to any port. Only the account and the server's
+block together left the two forwards and nothing more. Nothing shows a host which of these they
+have: the tunnel works the same in all of them, so the route is kept to a tester the host knows. A
+websocket does carry ciphertext unchanged, but the SDK sends the stored token in an HTTP request
+before the socket opens, the page arrives over the same unprotected path, a page from a LAN
+address has no `crypto.subtle`, and neither the SDK nor the server has a place to transform a
+payload. What would be left to build is a process on the host and a key in the invite: the `wss:`
+design with a cipher of our own in place of TLS.
+
+**Rules out.** A tester's key in the host's own `authorized_keys`, with or without key options; an
+SSH login for a player the host does not know, or one reached from the internet; offering the SSH
+forward as the way to host for friends; encrypting messages in the client and decrypting them in a
+process of ours in place of TLS.
+
 ## A world that is not open refuses an unadmitted identity at connect and in every reducer; the owner relays the door
 
 **Decision.** While a world's access rule is `Password` or `Allowlist`, the connect reducer refuses,
