@@ -253,7 +253,7 @@ pub fn encounter_step_cost(
     lead_level: u8,
     cost_state: CostState,
 ) -> u32 {
-    // No status changes a cost yet. A field added to `CostState` stops this line
+    // No status changes a cost. A field added to `CostState` stops this line
     // compiling, which is where its effect on the cost belongs.
     let CostState {} = cost_state;
     let Some(table) = table else {

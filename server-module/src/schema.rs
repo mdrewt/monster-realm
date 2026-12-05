@@ -276,9 +276,9 @@ pub struct EncounterRow {
     #[primary_key]
     pub zone_id: u32,
     /// The zone's per-mille rate for the `Grass` encounter kind, the one kind
-    /// with a rate. Each kind has a column of its own (`marshal.rs` maps them): a
-    /// later kind appends one with `#[default(0)]`, because a column default
-    /// cannot hold a list and a column is never renamed or retyped.
+    /// with a rate. Each kind has a column of its own (`marshal.rs` maps them),
+    /// because a column default cannot hold a list and a column is never renamed
+    /// or retyped.
     pub encounter_rate: u16,
     pub entries: Vec<EncounterEntryRow>,
 }

@@ -66,7 +66,7 @@ pub enum Mover {
     Npc,
 }
 
-/// The player statuses that change a step's encounter cost. None exists yet; the
+/// The player statuses that change a step's encounter cost. None exists; the
 /// cost rule and the fold take the value so that adding one changes neither
 /// signature.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
