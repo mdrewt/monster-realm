@@ -662,8 +662,8 @@ the watcher is drawn as lag. On a disk-backed 2.16.1 host rows arrived 3.1 to 5.
 connection that states no preference gets confirmed reads from that host, so the setting must be
 explicit. The cost: a host crash in the milliseconds before its disk sync rolls back a write the
 screen already showed (a trade, a purchase, a hint). The server stays authoritative and a
-reconnect resyncs to what the host kept. This is the remote-timeline design's default, which the
-operator may overrule (decision issue <https://github.com/mdrewt/monster-realm/issues/950>).
+reconnect resyncs to what the host kept. This is the remote-timeline design's default, and the
+operator confirmed it on 2026-12-05 (decision issue <https://github.com/mdrewt/monster-realm/issues/950>).
 
 **Rules out.** Leaving the preference unstated, and a connection path that does not go through the
 one builder. Turning confirmed reads back on is a measured trade, not a cleanup: weigh it against
