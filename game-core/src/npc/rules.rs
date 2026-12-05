@@ -3,8 +3,8 @@
 //! `npc_decide` (asked only on `npc_step_due` ticks) mixes explicit `npc_id` and
 //! `tick` with a non-commutative hash (RT-NPC-01 fix) so that two NPCs with the
 //! same `npc_id + tick` sum produce different outputs. In addition,
-//! the WANDER branch chooses only LEGAL steps (walkable, off shallow water, inside the
-//! radius), so it never picks a wall; HOMING answers its heading unless it leads into water.
+//! the WANDER branch chooses only LEGAL steps (walkable, off shallow water, inside the radius),
+//! so it never picks a wall; HOMING answers its heading unless it leads into shallow water.
 
 use crate::types::{Direction, TileKind, TilePos};
 
@@ -76,8 +76,8 @@ fn toward_home(current: TilePos, home: TilePos) -> Direction {
 ///    every call, no hash, no stay roll. A wall in that direction is answered all
 ///    the same, and `apply_move` turns the NPC to face it and no-ops the step. The
 ///    one exception is shallow water, which `apply_move` would walk onto: when the
-///    toward-home tile is shallow water the answer is `None`, and the NPC waits
-///    where it stands without turning.
+///    toward-home tile is shallow water the answer is `None`, and the NPC stays
+///    where it stands, without turning, for as long as that tile is in the way.
 /// 3. Else if `wander_radius == 0` → `None` (pinned to home).
 /// 4. **Wander** — `h = npc_hash(npc_id, tick)` (raw `tick`, unchanged salt and
 ///    splitmix64 avalanche); `h % 5 == 0` → stay (`None`), the 1-in-5 rate.

@@ -349,7 +349,8 @@ not.
 A tick drains at most one move per character through `game_core::apply_move`, moves NPCs
 with `npc_decide`, and rolls wild encounters. `npc_decide` (`game-core/src/npc/rules.rs:105`)
 never answers a step onto shallow water: its wander set leaves such a tile out, and an NPC
-outside its radius whose way home leads into shallow water waits where it stands. `apply_move` gives `MoveInput::Face` two arms: a
+outside its radius whose way home leads into shallow water stays where it stands for as long
+as that tile is in the way. `apply_move` gives `MoveInput::Face` two arms: a
 character that does not face the direction turns to it on the same tile, `Idle`, with
 `move_started_at` stamped, and one that already faces it gets exactly the `Step` result, from the
 match arm the two share. `Face` is the last `MoveInput` variant, after `Jump`; game-core's flat-code

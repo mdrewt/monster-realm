@@ -642,8 +642,9 @@ surface`) the operator may overrule.
 
 An NPC does not wade, which is also a default the operator may overrule
 (`decision-defaulted:955-npc-wade=no`). `npc_decide` leaves a shallow-water tile out of its wander
-set, and an NPC outside its radius whose way home leads into shallow water waits where it stands.
-Wander paths and talk positions are the ones the content was authored with.
+set, and an NPC outside its radius whose way home leads into shallow water stays where it stands
+for as long as that tile is in the way. Wander paths and talk positions are the ones the content
+was authored with.
 
 **Why.** The operator chose to make shallow water enterable (decision issue
 <https://github.com/mdrewt/monster-realm/issues/955>): the `Water` kind had its own rate and no

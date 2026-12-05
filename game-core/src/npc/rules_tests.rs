@@ -1560,6 +1560,116 @@ fn a_homing_npc_does_not_step_onto_shallow_water_wr261204u_3() {
     );
 }
 
+/// Tall grass, path and sand are floor to the rule: homing toward one answers the
+/// toward-home direction, every wander answer over the disc equals the all-floor
+/// map's, and the walk stands on each such tile; the water map's answers differ.
+/// kills: homing answering `None` unless the tile is floor or a wall, or on tall
+/// grass, sand or path; a wander legal set that refuses an encounter-kind or
+/// non-floor tile.
+#[test]
+fn shallow_water_is_the_only_walkable_class_an_npc_keeps_off_wr261204u_3() {
+    let classes: [(&str, TileKind); 3] = [
+        ("~", TileKind::TallGrass),
+        ("=", TileKind::Path),
+        (":", TileKind::Sand),
+    ];
+    let dry = npc_map(&DRY_ROWS);
+    let mut disc: Vec<TilePos> = Vec::new();
+    for x in 1..=7 {
+        for y in 1..=7 {
+            let p = pos(x, y);
+            if (x - 4i32).abs() + (y - 4i32).abs() <= 3 {
+                disc.push(p);
+            }
+        }
+    }
+    assert_eq!(disc.len(), 25, "fixture: the radius-3 disc has 25 tiles");
+    for (glyph, kind) in classes {
+        // Homing: (4,1) toward home (1,1) over the class tile (3,1).
+        let mid = format!("#..{glyph}..#");
+        let homing_map = npc_map(&["#######", mid.as_str(), "#######"]);
+        assert!(
+            homing_map.terrain_at(pos(3, 1)) == Some(kind),
+            "fixture: (3,1) is {glyph}"
+        );
+        for npc_id in 1u64..=10 {
+            for tick in 0u64..50 {
+                for facing in WADE_DIRS {
+                    assert_eq!(
+                        npc_decide(pos(4, 1), pos(1, 1), 1, facing, npc_id, tick, &homing_map),
+                        Some(Direction::West),
+                        "homing over {glyph}: npc {npc_id} tick {tick} facing {facing:?}"
+                    );
+                }
+            }
+        }
+        // Wander: the class pond answers exactly as the all-floor map.
+        let rows: Vec<String> = POND_ROWS.iter().map(|r| r.replace('w', glyph)).collect();
+        let row_refs: Vec<&str> = rows.iter().map(String::as_str).collect();
+        let class_map = npc_map(&row_refs);
+        for (x, y) in POND_WATER {
+            assert!(
+                class_map.terrain_at(pos(x, y)) == Some(kind) && class_map.is_walkable(pos(x, y)),
+                "fixture: ({x},{y}) is walkable {glyph}"
+            );
+        }
+        for &p in &disc {
+            for facing in WADE_DIRS {
+                for npc_id in 1u64..=20 {
+                    for tick in 0u64..20 {
+                        assert_eq!(
+                            npc_decide(p, POND_HOME, POND_RADIUS, facing, npc_id, tick, &class_map),
+                            npc_decide(p, POND_HOME, POND_RADIUS, facing, npc_id, tick, &dry),
+                            "{glyph} at {p:?} facing {facing:?} npc {npc_id} tick {tick}"
+                        );
+                    }
+                }
+            }
+        }
+        let mut seen: HashSet<TilePos> = HashSet::new();
+        for npc_id in 1u64..=20 {
+            drive_npc(
+                &class_map,
+                POND_HOME,
+                POND_HOME,
+                POND_RADIUS,
+                npc_id,
+                2_000,
+                |s, _| {
+                    seen.insert(s.pos);
+                },
+            );
+        }
+        for (x, y) in POND_WATER {
+            assert!(
+                seen.contains(&pos(x, y)),
+                "the walk stands on the {glyph} tile ({x},{y})"
+            );
+        }
+    }
+    // Control: the same comparison on the water map differs somewhere.
+    let wet = npc_map(&POND_ROWS);
+    assert_the_walk_rule_wades(&wet, &POND_WATER);
+    let mut differing = 0u32;
+    for &p in &disc {
+        for facing in WADE_DIRS {
+            for npc_id in 1u64..=20 {
+                for tick in 0u64..20 {
+                    if npc_decide(p, POND_HOME, POND_RADIUS, facing, npc_id, tick, &wet)
+                        != npc_decide(p, POND_HOME, POND_RADIUS, facing, npc_id, tick, &dry)
+                    {
+                        differing += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        differing > 0,
+        "control: the water map's answers differ from the floor map's"
+    );
+}
+
 /// Every shipped NPC's spawn and home tile is walkable and not shallow water, and
 /// 2,000 driven ticks from its spawn never put it on shallow water.
 /// kills: content seeding an NPC in water, where the wander rule cannot keep it out.

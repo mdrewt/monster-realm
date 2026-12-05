@@ -246,6 +246,45 @@ describe('drawCharacters', () => {
     expect(rect(whole.frame)).toEqual([40, 70, 20, 24]);
     expect(rect(whole.trim)).toEqual([6, 8, 20, 24]);
 
+    // kills: rows taken off the bottom of the trimmed content instead of the frame, and a negative kept height.
+    const atWaterline = new Texture({
+      source,
+      frame: new Rectangle(40, 70, 20, 20),
+      orig: new Rectangle(0, 0, 32, 32),
+      trim: new Rectangle(6, 2, 20, 20),
+    });
+    const dry = sunkTexture(atWaterline, 10);
+    expect(rect(dry.frame)).toEqual([40, 70, 20, 20]);
+    expect(rect(dry.trim)).toEqual([6, 2, 20, 20]);
+    expect(rect(dry.orig)).toEqual([0, 0, 32, 32]);
+    const belowWaterline = new Texture({
+      source,
+      frame: new Rectangle(40, 70, 20, 24),
+      orig: new Rectangle(0, 0, 32, 32),
+      trim: new Rectangle(6, 4, 20, 24),
+    });
+    const wet = sunkTexture(belowWaterline, 10);
+    expect(rect(wet.frame)).toEqual([40, 70, 20, 18]);
+    expect(rect(wet.trim)).toEqual([6, 4, 20, 18]);
+    expect(rect(wet.orig)).toEqual([0, 0, 32, 32]);
+    const sliver = new Texture({
+      source,
+      frame: new Rectangle(40, 70, 20, 8),
+      orig: new Rectangle(0, 0, 32, 32),
+      trim: new Rectangle(6, 24, 20, 8),
+    });
+    const drowned = sunkTexture(sliver, 10);
+    expect(rect(drowned.frame)).toEqual([40, 70, 20, 0]);
+    expect(rect(drowned.trim)).toEqual([6, 24, 20, 0]);
+    expect(rect(drowned.orig)).toEqual([0, 0, 32, 32]);
+    // kills: a kept height not capped at the trimmed content's own height, which samples the next atlas frame.
+    const untouched = sunkTexture(atWaterline, 0);
+    expect(rect(untouched.frame)).toEqual([40, 70, 20, 20]);
+    expect(rect(untouched.trim)).toEqual([6, 2, 20, 20]);
+    const shallow = sunkTexture(belowWaterline, 2);
+    expect(rect(shallow.frame)).toEqual([40, 70, 20, 24]);
+    expect(rect(shallow.trim)).toEqual([6, 4, 20, 24]);
+
     const wade = createWadeClips();
     const plain = new Sprite(base);
     const packed = new Sprite(trimmed);

@@ -4856,12 +4856,14 @@ mod nh {
 
     /// A player's step from the sand (30, 6) South onto the shallow water (30, 7) of zone 1 rolls
     /// at the row's Water slot: with only Water at 1000 the tick opens exactly one tactical wild
-    /// battle; with Grass and Sand at 1000 and Water 0 it opens nothing. A step from (3, 12) East
-    /// onto zone 0's pond (4, 12) under zone 0's shipped row (Grass 200 only) opens nothing. The
-    /// step is applied in every arm.
+    /// battle; with Grass and Sand at 1000 and Water 0 it opens nothing. Under zone 0's shipped
+    /// row (Grass 200 only), a step from (3, 12) East onto the pond (4, 12) opens nothing at any
+    /// of 40 tick times, while a step onto zone 0's tall grass at the same times opens a tactical
+    /// wild battle at one or more of them. The step is applied in every arm.
     ///
     /// kills: the roll reading the Grass or Sand slot for a water step; a water step treated as
-    /// a kind with no encounter; zone 0's pond rolling at its Grass rate.
+    /// a kind with no encounter; zone 0's pond rolling at its Grass rate (the grass control
+    /// shows that rate opens a battle at those times).
     #[test]
     fn nh_a_step_onto_shallow_water_rolls_at_the_rows_water_slot_wr261204u_2() {
         use game_core::{EncounterKind, TilePos};
@@ -4924,8 +4926,10 @@ mod nh {
                 "{label}: exactly one battle anchor, battle_tactical, battle_secret and battle_clock"
             );
         }
-        {
-            // Zone 0's shipped row: Grass 200, no Water or Sand rate; the level-5 lead is in band.
+        // One zone-0 tick at `now` over a fresh fixture under zone 0's shipped row (Grass 200,
+        // no Water or Sand rate; the level-5 lead is in band): the walker's tile, the battle
+        // row counts, and whether the one battle anchor is a tactical wild battle.
+        let zone_0_tick = |from: TilePos, dir: Direction, now: i64| {
             let fx = fixture();
             let w = bt16_world(
                 &fx,
@@ -4954,15 +4958,46 @@ mod nh {
                     ],
                 },
             );
-            bt16_walker(&w, pond_from, Direction::East, vec![bt16_lead()]);
-            bt16_tick(&fx, T0);
+            bt16_walker(&w, from, dir, vec![bt16_lead()]);
+            bt16_tick(&fx, now);
+            let anchors = w.battles.rows();
+            let wild = anchors.len() == 1
+                && anchors[0].player_identity == a()
+                && anchors[0].opponent_identity == crate::WILD_IDENTITY
+                && w.tactical(anchors[0].battle_id).kind == game_core::tactics::BattleKind::Wild;
+            (bt16_walker_at(&w), bt16_counts(&w), wild)
+        };
+        let (grass_from, grass_dir) = bt16_approach(true);
+        let grass = grass_from.step(grass_dir);
+        let mut grass_battles = 0u32;
+        for k in 0i64..40 {
+            let now = T0 + k * 1_000;
+            let (at_tile, counts, _) = zone_0_tick(pond_from, Direction::East, now);
             assert_eq!(
-                bt16_walker_at(&w),
+                at_tile,
                 (pond.x, pond.y),
-                "zone 0: the step onto the pond was applied"
+                "zone 0 at {now}: the step onto the pond was applied"
             );
-            assert_eq!(bt16_counts(&w), [0; 6], "zone 0: the pond starts no battle");
+            assert_eq!(counts, [0; 6], "zone 0 at {now}: the pond starts no battle");
+            // Control: the same row, lead and time on a grass step.
+            let (at_tile, counts, wild) = zone_0_tick(grass_from, grass_dir, now);
+            assert_eq!(
+                at_tile,
+                (grass.x, grass.y),
+                "zone 0 at {now}: the step onto the grass was applied"
+            );
+            if counts != [0; 6] {
+                assert!(
+                    wild,
+                    "zone 0 at {now}: a grass battle is one tactical wild battle"
+                );
+                grass_battles += 1;
+            }
         }
+        assert!(
+            grass_battles >= 1,
+            "control: a zone-0 grass step at Grass 200 opens a battle at one of the 40 times"
+        );
     }
 
     /// A step onto tall grass of a zone whose encounter row holds one slot more than
