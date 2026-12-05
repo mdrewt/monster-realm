@@ -6,8 +6,12 @@
 //! nothing here touches a clock or RNG source.
 
 use crate::monster::types::Level;
+use crate::types::{CharacterState, MoveInput, TilePos};
+use crate::world::{EncounterKind, TileMap};
 
-use super::types::{EncounterTable, WildSpawn};
+use super::types::{
+    CostState, EncounterContent, EncounterHint, EncounterTable, Mover, PredictedStop, WildSpawn,
+};
 
 /// Splitmix32-style mixing function (same algorithm as `monster::rolls::splitmix32`
 /// and `lib::tick_seed`). Used to split ONE encounter seed into independent
@@ -76,35 +80,49 @@ pub fn roll_encounter(table: &EncounterTable, roll: u32, player_level: Level) ->
     eligible.last().map(|e| e.species_id)
 }
 
-/// Resolve a grass step into a wild spawn — the SINGLE place an encounter seed is
-/// split. Pure, total, deterministic. Composes the existing `encounter_triggers`
-/// (cheap-roll-first gate) + `roll_encounter` (weighted, level-ranged species
-/// pick), then picks a level within the chosen entry's band.
+/// Resolve a step onto an encounter tile of `kind` into a wild spawn. Pure, total,
+/// deterministic. Composes the `encounter_triggers` gate on the zone's rate for
+/// `kind` with `resolve_spawn`.
+///
+/// The trigger roll is the first splitmix sub-roll of the ONE `seed`;
+/// `resolve_spawn` derives the same sub-rolls from it, so a hit or a miss never
+/// shifts the spawn's draws.
+/// - `!encounter_triggers(trigger_roll, table.rate_of(kind))` → `None` (a rate of 0,
+///   and a kind the table does not list, is always `None`).
+/// - otherwise exactly `resolve_spawn(table, seed, player_level)`.
+#[must_use]
+pub fn resolve_encounter(
+    table: &EncounterTable,
+    kind: EncounterKind,
+    seed: u32,
+    player_level: Level,
+) -> Option<WildSpawn> {
+    let mut state = seed;
+    let trigger_roll = splitmix32(&mut state);
+    if !encounter_triggers(trigger_roll, table.rate_of(kind)) {
+        return None;
+    }
+    resolve_spawn(table, seed, player_level)
+}
+
+/// The wild a triggered encounter spawns — the SINGLE place an encounter seed is
+/// split. Pure, total, deterministic.
 ///
 /// The ONE `seed` is splitmix-derived into `(trigger_roll, species_roll,
-/// level_roll, individuality_seed)`:
-/// - `!encounter_triggers(trigger_roll, table.encounter_rate)` → `None` (rate-0 is
-///   always `None`).
+/// level_roll, individuality_seed)`; the trigger roll is `resolve_encounter`'s and
+/// is not read here.
 /// - `roll_encounter(table, species_roll, player_level)` → `None` if no eligible
 ///   species (e.g. player out of every band) propagates as `None`.
 /// - The spawned `level` lies within the chosen entry's `[min_level, max_level]`.
 /// - `individuality_seed` is a fixed sub-roll of the INPUT seed, independent of the
 ///   species/level outcome.
 #[must_use]
-pub fn resolve_encounter(
-    table: &EncounterTable,
-    seed: u32,
-    player_level: Level,
-) -> Option<WildSpawn> {
+pub fn resolve_spawn(table: &EncounterTable, seed: u32, player_level: Level) -> Option<WildSpawn> {
     let mut state = seed;
-    let trigger_roll = splitmix32(&mut state);
+    let _trigger_roll = splitmix32(&mut state);
     let species_roll = splitmix32(&mut state);
     let level_roll = splitmix32(&mut state);
     let individuality_seed = splitmix32(&mut state);
-
-    if !encounter_triggers(trigger_roll, table.encounter_rate) {
-        return None;
-    }
 
     let species_id = roll_encounter(table, species_roll, player_level)?;
 
@@ -123,6 +141,63 @@ pub fn resolve_encounter(
         level,
         individuality_seed,
     })
+}
+
+/// SKELETON
+#[must_use]
+pub fn encounter_cost(rate: u16) -> u32 {
+    let _ = rate;
+    0
+}
+
+/// SKELETON
+#[must_use]
+pub fn draw_budget(u: u32) -> u32 {
+    let _ = u;
+    0
+}
+
+/// SKELETON
+#[allow(clippy::too_many_arguments)]
+#[must_use]
+pub fn encounter_step_cost(
+    map: &TileMap,
+    table: Option<&EncounterTable>,
+    from: TilePos,
+    to: TilePos,
+    warped: bool,
+    mover: Mover,
+    lead_level: u8,
+    cost_state: CostState,
+) -> u32 {
+    let _ = (map, table, from, to, warped, mover, lead_level, cost_state);
+    0
+}
+
+/// SKELETON
+#[allow(clippy::too_many_arguments)]
+#[must_use]
+pub fn predicted_stop(
+    row: &CharacterState,
+    row_zone: u32,
+    hint: Option<EncounterHint>,
+    pending: &[MoveInput],
+    content: &EncounterContent<'_>,
+    lead_level: u8,
+    cost_state: CostState,
+    max_in_flight: u8,
+) -> Option<PredictedStop> {
+    let _ = (
+        row,
+        row_zone,
+        hint,
+        pending,
+        content,
+        lead_level,
+        cost_state,
+        max_in_flight,
+    );
+    None
 }
 
 /// The per-mille bonus applied per unit of missing-HP fraction.

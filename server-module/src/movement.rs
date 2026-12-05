@@ -35,8 +35,8 @@ use crate::tactics::{start_wild_tactical, WildStartRefusal};
 use crate::{SPRITE_PLAYER, STARTER_SPECIES_ID, ZONE_0};
 use game_core::npc::rules::{in_talk_range, npc_step_due};
 use game_core::{
-    apply_move, can_resume_at, npc_decide, resolve_encounter, roll_starter, spawn,
-    stepped_onto_grass, ActionState, Direction, Millis, MoveInput, StatBlock, TileMap, TilePos,
+    apply_move, can_resume_at, encounter_step_kind, npc_decide, resolve_encounter, roll_starter,
+    spawn, ActionState, Direction, EncounterKind, Millis, MoveInput, StatBlock, TileMap, TilePos,
     MOVE_QUEUE_CAP, STEP_MS,
 };
 use spacetimedb::{Identity, ReducerContext, ScheduleAt, Table};
@@ -711,7 +711,7 @@ pub fn movement_tick(ctx: &ReducerContext, sched: MovementTickSchedule) -> Resul
                     ctx.db.character().entity_id().update(row);
                     ctx.db.move_intent().entity_id().update(intent);
                     arm_zone_tick(ctx, to_zone);
-                    // skip grass-encounter trigger — a warp step is not a grass step
+                    // skip the encounter trigger — a warp step is not an encounter step
                     continue;
                 }
             }
@@ -720,7 +720,7 @@ pub fn movement_tick(ctx: &ReducerContext, sched: MovementTickSchedule) -> Resul
         // Normal (non-warp) path. The encounter is decided first, so the ONE
         // character write below carries position, the queue and the accepted seq
         // as the step and any battle it started leave them.
-        if grass_step_starts_wild_battle(ctx, zone, map, prev, next.pos, entity_id, now) {
+        if encounter_step_starts_wild_battle(ctx, zone, map, prev, next.pos, entity_id, now) {
             // The start emptied the stored queue (`drop_queued_moves`). The
             // `move_intent` write below replaces the stored row with this copy,
             // so whatever a start changes on that row is made on the copy too.
@@ -800,21 +800,22 @@ pub fn movement_tick(ctx: &ReducerContext, sched: MovementTickSchedule) -> Resul
     Ok(())
 }
 
-/// The grass-encounter trigger for one drained step from `prev` to `pos`: whether
-/// it started a wild battle for the player of character `entity_id`. Every
+/// The encounter trigger for one drained step from `prev` to `pos`: whether it
+/// started a wild battle for the player of character `entity_id`. The roll uses
+/// the zone's rate for the encounter kind of the tile stepped onto. Every
 /// failure mode is `false`, never a panic, so one character cannot abort the zone
 /// tick. `ctx.random()` is drawn only once every guard above the roll has passed
-/// (a player's step onto grass, no battle running, a party, a well-formed
-/// encounter row): once for the trigger roll and, on a hit, twice more for the
-/// writer's seeds, whether or not the start is then refused. A character that
-/// fails a guard draws nothing, so it cannot shift the draws of the characters
-/// after it in the same tick.
+/// (a player's step onto a tile of an encounter kind, no battle running, a party,
+/// a well-formed encounter row): once for the trigger roll and, on a hit, twice
+/// more for the writer's seeds, whether or not the start is then refused. A
+/// character that fails a guard draws nothing, so it cannot shift the draws of
+/// the characters after it in the same tick.
 ///
 /// Of the stored `character` row the start reads the zone alone, which a
 /// non-warp step leaves as it is, so the tick calls this before it writes the
 /// row. A start empties the stored `move_intent` queue (`drop_queued_moves`); the
 /// tick's own copy of that row is the caller's to empty.
-fn grass_step_starts_wild_battle(
+fn encounter_step_starts_wild_battle(
     ctx: &ReducerContext,
     zone: u32,
     map: &TileMap,
@@ -823,7 +824,8 @@ fn grass_step_starts_wild_battle(
     entity_id: u64,
     now: Millis,
 ) -> bool {
-    if !stepped_onto_grass(prev, pos, map) {
+    let kind = encounter_step_kind(prev, pos, map);
+    if kind == EncounterKind::None {
         return false;
     }
     // Player-only: an NPC character has no `player` row.
@@ -864,7 +866,7 @@ fn grass_step_starts_wild_battle(
         }
     };
     let seed: u32 = ctx.random();
-    if resolve_encounter(&table, seed, player_level).is_none() {
+    if resolve_encounter(&table, kind, seed, player_level).is_none() {
         return false;
     }
     // The trigger fired: the tactical writer rolls the pack, the map and every wild

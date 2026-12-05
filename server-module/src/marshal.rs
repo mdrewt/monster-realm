@@ -9,8 +9,8 @@ use crate::schema::{
     Character, EncounterEntryRow, EncounterRow, EvolutionPathRow, Monster, MonsterPub, SpeciesRow,
 };
 use game_core::{
-    Affinity, BattleMonster, CharacterState, EncounterEntry, EncounterTable, Level, Millis,
-    MonsterInstance, StatKind, TilePos,
+    Affinity, BattleMonster, CharacterState, EncounterEntry, EncounterKind, EncounterTable,
+    KindRate, Level, Millis, MonsterInstance, StatKind, TilePos,
 };
 use spacetimedb::{Identity, ReducerContext};
 
@@ -103,10 +103,12 @@ pub(crate) fn monster_from_instance(
 
 // `convert` seam: flatten `game-core::EncounterTable` -> private `EncounterRow`.
 // No `ctx` — pure marshaling. `Level` flattens to `u8` (like `Millis` -> `i64`).
+// Each encounter kind's rate has its own column; `Grass` is the one kind with a
+// rate, in `encounter_rate`.
 pub(crate) fn encounter_rows_from_table(table: &game_core::EncounterTable) -> EncounterRow {
     EncounterRow {
         zone_id: table.zone_id,
-        encounter_rate: table.encounter_rate,
+        encounter_rate: table.rate_of(EncounterKind::Grass),
         entries: table
             .entries
             .iter()
@@ -121,8 +123,9 @@ pub(crate) fn encounter_rows_from_table(table: &game_core::EncounterTable) -> En
 }
 
 // `convert` seam: inverse of `encounter_rows_from_table` — rebuild the pure
-// `game_core::EncounterTable` from the private `EncounterRow` so the grass/manual
-// paths can call `resolve_encounter` (the SSOT trigger decision). Pure, no `ctx`.
+// `game_core::EncounterTable` from the private `EncounterRow` so the tick's
+// encounter trigger can call `resolve_encounter` (the SSOT trigger decision).
+// Pure, no `ctx`.
 pub(crate) fn table_from_encounter_row(row: &EncounterRow) -> Result<EncounterTable, String> {
     let mut entries = Vec::with_capacity(row.entries.len());
     for e in &row.entries {
@@ -135,7 +138,10 @@ pub(crate) fn table_from_encounter_row(row: &EncounterRow) -> Result<EncounterTa
     }
     Ok(EncounterTable {
         zone_id: row.zone_id,
-        encounter_rate: row.encounter_rate,
+        rates: vec![KindRate {
+            kind: EncounterKind::Grass,
+            rate: row.encounter_rate,
+        }],
         entries,
     })
 }

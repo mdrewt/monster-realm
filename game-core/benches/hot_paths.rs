@@ -23,8 +23,8 @@ use game_core::{
     apply_move, build_monster, derive_stats, eligible_evolution_paths, evolve, load_encounters,
     load_evolution_paths, load_skills, load_species, load_type_chart, load_zone_maps, map_for,
     resolve_encounter, resolve_turn, spawn, ActionState, BattleMonster, BattleOutcome, BattleSide,
-    BattleState, CharacterState, Direction, Level, Millis, MoveInput, Species, TurnChoice,
-    TurnVariance, TypeChart,
+    BattleState, CharacterState, Direction, EncounterKind, Level, Millis, MoveInput, Species,
+    TurnChoice, TurnVariance, TypeChart,
 };
 use std::hint::black_box;
 use std::path::PathBuf;
@@ -123,7 +123,7 @@ fn main() {
     // pick + level band), so the bench does not measure the cheap-roll early
     // return. Deterministic: the first triggering seed is always the same.
     let enc_seed = (0..100_000u32)
-        .find(|&s| resolve_encounter(table, s, enc_level).is_some())
+        .find(|&s| resolve_encounter(table, EncounterKind::Grass, s, enc_level).is_some())
         .expect("a triggering encounter seed exists in the first 100k");
 
     let edge = paths
@@ -269,7 +269,14 @@ fn main() {
     });
 
     c.bench_function("resolve_encounter", |b| {
-        b.iter(|| resolve_encounter(black_box(table), black_box(enc_seed), black_box(enc_level)))
+        b.iter(|| {
+            resolve_encounter(
+                black_box(table),
+                EncounterKind::Grass,
+                black_box(enc_seed),
+                black_box(enc_level),
+            )
+        })
     });
 
     c.bench_function("evolution_eligible_paths", |b| {

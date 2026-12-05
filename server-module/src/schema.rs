@@ -265,13 +265,19 @@ pub struct EncounterEntryRow {
     pub max_level: u8,
 }
 
-/// PRIVATE encounter table (no `public`). Spawn weights/level bands are
-/// server-only truth that must NEVER reach any client — there is no public
-/// projection and no RLS filter.
+/// The zone encounter tables, as `sync_content` seeds them from the game-core
+/// registry. Their content (rates, species, weights, level bands) is public: the
+/// same registry is compiled into the client wasm. The table is private (no
+/// `public`) only because no client subscribes it. What a wild encounter turns
+/// out to be is rolled from `ctx.random()` when it starts.
 #[spacetimedb::table(accessor = encounter)]
 pub struct EncounterRow {
     #[primary_key]
     pub zone_id: u32,
+    /// The zone's per-mille rate for the `Grass` encounter kind, the one kind
+    /// with a rate. Each kind has a column of its own (`marshal.rs` maps them): a
+    /// later kind appends one with `#[default(0)]`, because a column default
+    /// cannot hold a list and a column is never renamed or retyped.
     pub encounter_rate: u16,
     pub entries: Vec<EncounterEntryRow>,
 }

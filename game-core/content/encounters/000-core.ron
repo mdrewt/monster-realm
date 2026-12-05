@@ -1,5 +1,9 @@
 // Encounter registry — DATA, not code. Per-zone weighted spawn tables.
 //
+// RATES: `rates` lists one per-mille rate per encounter kind of map tile (tall
+// grass is `Grass`), each 0 to 999. A kind the list does not name has rate 0.
+// Every kind of a zone draws from the zone's one `entries` pool.
+//
 // COMMENT HYGIENE:
 // a TRAILING comment here must never contain the sequences id-followed-by-colon,
 // species-id-followed-by-colon, or to-species-followed-by-colon. The append-only-ids
@@ -8,7 +12,7 @@
 // comments (like this block) are stripped and are therefore unrestricted.
 //
 // LEVEL BANDS DO DOUBLE DUTY: roll_encounter filters entries by the PLAYER's
-// lead-party level, and resolve_encounter then picks the SPAWN level uniformly
+// lead-party level, and resolve_spawn then picks the SPAWN level uniformly
 // inside the same band. A high min_level is therefore invisible to a low-level
 // player — that is the difficulty-curve mechanism.
 //
@@ -21,7 +25,7 @@
     //
     // client/e2e/recruit.spec.ts (a remote-CI gate) derives TWO probability
     // budgets from these exact numbers, in comments no future author will
-    // remember to update: MAX_WALK_STEPS from encounter_rate 200, and
+    // remember to update: MAX_WALK_STEPS from the Grass rate 200, and
     // MAX_ENCOUNTERS from the weights 10/7/5 (sum 22). Changing a weight or
     // the rate reds a 25-minute e2e whose failure message points nowhere near
     // the cause.
@@ -37,7 +41,7 @@
     // ---------------------------------------------------------------------
     (
         zone_id: 0,
-        encounter_rate: 200,
+        rates: [(kind: Grass, rate: 200)],
         entries: [
             (species_id: 1, weight: 10, min_level: 3, max_level: 7),
             (species_id: 2, weight: 7, min_level: 3, max_level: 7),
@@ -49,7 +53,7 @@
     // roster. This is the first table in which the wave-1 Earth/Dark lines
     // (7, 8) and the wave-2 Dark/Wind lines (20, 21) are reachable at all.
     //
-    // encounter_rate 150 (vs zone 0's 200): zone 1 is 40x28 vs 32x24 and its
+    // Grass rate 150 (vs zone 0's 200): zone 1 is 40x28 vs 32x24 and its
     // bands run to level 20, where battles take more turns (higher HP, status,
     // weather). 150 holds encounters-per-MINUTE near parity rather than
     // encounters-per-step, and gives the playtest a rate A/B to report on.
@@ -61,7 +65,7 @@
     // ---------------------------------------------------------------------
     (
         zone_id: 1,
-        encounter_rate: 150,
+        rates: [(kind: Grass, rate: 150)],
         entries: [
             // Common. Namesake water common, live the instant a fresh level-5
             // player steps through the warp — the zone is never empty on arrival.

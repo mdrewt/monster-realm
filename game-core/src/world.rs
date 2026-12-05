@@ -15,6 +15,16 @@ pub const STEP_MS: i64 = 200;
 /// Bounded move-buffer cap (M2 anti-flood; the tick cadence is the real limit).
 pub const MOVE_QUEUE_CAP: usize = 2;
 
+/// The most movement inputs a client keeps undrained past the last authoritative
+/// row it has seen. The encounter fold relatches its grace to one more than this
+/// (`taming::predicted_stop`), so an input sent before a change was seen can never
+/// be the one a wild battle starts on.
+pub const MAX_INPUTS_IN_FLIGHT: u8 = 2;
+
+// Every input in flight must fit the server's queue: above the cap the intake
+// refuses a press with "queue full", and the client has already drawn it.
+const _: () = assert!(MOVE_QUEUE_CAP >= MAX_INPUTS_IN_FLIGHT as usize);
+
 /// Party size (slots 0..PARTY_SIZE) — single-sourced; the client + server consume it.
 pub const PARTY_SIZE: u8 = 6;
 
@@ -67,6 +77,15 @@ pub fn check_party_slot(slot: u8, occupied_slots: &[u8]) -> Result<(), SlotError
         return Err(SlotError::Occupied);
     }
     Ok(())
+}
+
+/// What kind of wild encounter a map tile can start. A zone's encounter table
+/// holds one rate per kind (`taming::EncounterTable::rates`); `None` tiles never
+/// start one. The `~` glyph (tall grass) is `Grass`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum EncounterKind {
+    None,
+    Grass,
 }
 
 /// The single M1 zone's hand-authored art (`zone_id = 0`). A `const`-style source
@@ -178,6 +197,18 @@ impl TileMap {
         self.terrain.get(idx).copied()
     }
 
+    /// The tile's encounter kind: `Grass` on a tall-grass tile, `None` on every
+    /// other tile and off the map (never a panic, like `is_grass`, whose layer it
+    /// reads).
+    #[must_use]
+    pub fn encounter_kind_at(&self, p: TilePos) -> EncounterKind {
+        if self.is_grass(p) {
+            EncounterKind::Grass
+        } else {
+            EncounterKind::None
+        }
+    }
+
     /// Returns the warp whose `from` tile equals `p`, or `None`.
     /// Bounds-safe: out-of-range coordinates simply find no match.
     #[must_use]
@@ -186,13 +217,17 @@ impl TileMap {
     }
 }
 
-/// Pure trigger geometry: a character "stepped onto grass" iff its position
-/// actually CHANGED and the new tile is grass. Fires on floor→grass, grass→grass
-/// (entering a NEW grass tile), and a jump that MOVES onto grass; never on a bump,
-/// standstill, or blocked move (all of which leave `prev == next`).
+/// Pure trigger geometry: the encounter kind a move from `prev` to `next` enters.
+/// It is the kind of the new tile when the position actually CHANGED (floor→grass,
+/// grass→grass onto a NEW tile, a jump that MOVES), and `None` for a bump, a turn,
+/// a standstill or a blocked move (all of which leave `prev == next`).
 #[must_use]
-pub fn stepped_onto_grass(prev: TilePos, next: TilePos, map: &TileMap) -> bool {
-    prev != next && map.is_grass(next)
+pub fn encounter_step_kind(prev: TilePos, next: TilePos, map: &TileMap) -> EncounterKind {
+    if prev == next {
+        EncounterKind::None
+    } else {
+        map.encounter_kind_at(next)
+    }
 }
 
 /// The single M1 zone (`zone_id = 0`). Its art is a compile-time invariant.

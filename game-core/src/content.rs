@@ -702,11 +702,13 @@ pub fn validate_encounters(
                 table.zone_id
             ));
         }
-        if table.encounter_rate > 1000 {
-            return Err(format!(
-                "encounter_rate {} for zone {} exceeds per-mille max 1000",
-                table.encounter_rate, table.zone_id
-            ));
+        for kind_rate in &table.rates {
+            if kind_rate.rate > 1000 {
+                return Err(format!(
+                    "encounter_rate {} for zone {} exceeds per-mille max 1000",
+                    kind_rate.rate, table.zone_id
+                ));
+            }
         }
         // `encounter_rate == 0` is intentionally valid (a defined-but-never-
         // triggering "safe" zone): non-empty entries with rate 0 are allowed.
