@@ -638,6 +638,12 @@ async function heldWalkAccepted(delayMs: number): Promise<void> {
     );
     expect(own.length, 'precondition: B recorded frames').toBeGreaterThan(10);
     expect(watch.length, 'precondition: A recorded frames').toBeGreaterThan(10);
+    const lowestDrawnX = watch.reduce((m, f) => Math.min(m, f.drawnX), Number.POSITIVE_INFINITY);
+    expect(
+      lowestDrawnX,
+      `precondition: A's screen drew B at least one tile short of B's final tile ` +
+        `(${restTile.x}) on some frame; the smallest drawn x was ${lowestDrawnX}`,
+    ).toBeLessThanOrEqual(restTile.x - 1);
     const firstBattle = own.find((f) => f.battle);
     if (firstBattle === undefined) throw new Error('precondition: B recorded no battle frame');
     expect(
