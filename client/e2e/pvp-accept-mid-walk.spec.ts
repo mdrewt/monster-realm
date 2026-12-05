@@ -764,7 +764,7 @@ async function heldWalkAccepted(delayMs: number): Promise<void> {
 test.describe.configure({ mode: 'serial' });
 
 for (const delayMs of LINK_DELAYS_MS) {
-  test(`a challenged player holding a walk over a link adding ${delayMs} ms each way ends on the tile its inputs aimed at, on its own screen and the challenger's, with no backward move and no input refused, when the challenge is accepted [wr261204-j.2]`, async () => {
+  test(`a challenged player holding a walk over a link adding ${delayMs} ms each way ends on the tile its inputs aimed at on both screens, is never drawn backward on its own, and has no input refused, when the challenge is accepted [wr261204-j.2]`, async () => {
     test.setTimeout(180_000);
     await heldWalkAccepted(delayMs);
   });
