@@ -2363,7 +2363,7 @@ fn trade_held_start(fx: &Fixture, seed: u64, pack: Option<u8>) -> Result<u64, Wi
 
 /// The trade-session tables `reject_if_monster_locked` reads, registered on top of the tactics
 /// world; returns the primary handle.
-fn trade_session_table(fx: &Fixture) -> Handle<'_, crate::schema::TradeSession, u64> {
+pub(crate) fn trade_session_table(fx: &Fixture) -> Handle<'_, crate::schema::TradeSession, u64> {
     use crate::schema::TradeSession;
     let sessions = fx
         .table_keyed::<TradeSession, u64>("trade_session", "session_id", |r| r.session_id)
@@ -8418,7 +8418,7 @@ fn npd_plain_walks(n: usize) -> Vec<(game_core::TilePos, Direction)> {
 /// pack 2 (Deploying): the player's `move_intent` row is afterwards exactly `{ entity_id, queue: [],
 /// last_input_seq: 41 }`; a bystander's non-empty queued intent is unchanged; every `character`
 /// row is unchanged — including the battler's, which still publishes its two queued inputs and
-/// seq 41 (the next tick publishes the empty queue, not the start).
+/// seq 41 (the start writes no `character` row; a tick publishes the empty queue).
 ///
 /// kills: the queue left intact; every player's queue cleared; the seq zeroed or
 /// bumped; the intent row deleted; `character.move_queue` / `acked_seq` written by the start; the
