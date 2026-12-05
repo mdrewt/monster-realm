@@ -1789,8 +1789,8 @@ impl From<String> for WildStartRefusal {
 ///
 /// Atomic under a swallowing caller: `movement_tick` carries on with the tick after a refusal
 /// (it logs a `Fault` and nothing for a `Routine` one), so a refusal AFTER the first insert (the
-/// pack-1 auto-deploy's dry run) undoes every row this call wrote before returning the `Err` —
-/// nothing half-written ever locks a player.
+/// dry run of a one-wild pack's auto-deploy) undoes every row this call wrote before returning
+/// the `Err` — nothing half-written ever locks a player.
 /// A started battle empties the player's queued moves (`movement::drop_queued_moves`) as its
 /// last step, after every refusal, so a refused start leaves the queue as it was.
 pub(crate) fn start_wild_tactical(
