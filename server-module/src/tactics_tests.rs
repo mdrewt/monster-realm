@@ -10034,3 +10034,648 @@ fn a_battle_that_starts_before_the_tick_does_not_stop_the_relocation_wr261204k_1
         "the tick leaves the PvP battle's tactical row as it was"
     );
 }
+
+/// Asserts the finish neither requested a relocation for A (entity 1) nor moved it: A's intent row
+/// is byte-equal to `intent` with no request, its character row byte-equal to `character`, no
+/// `last_position` or `heal_cooldown` row exists, and none of the presence tables changed since
+/// `before`.
+fn wo_assert_left_alone(
+    w: &World<'_>,
+    tables: &WoTables<'_>,
+    label: &str,
+    before: &Snap,
+    intent: &[u8],
+    character: &[u8],
+) {
+    let row = npd_intent_of(w, 1);
+    assert_eq!(
+        row.pending_relocation, None,
+        "{label}: A's intent row carries no relocation request"
+    );
+    assert_eq!(
+        enc(&row),
+        intent,
+        "{label}: A's intent row is as it was before the finish"
+    );
+    assert_eq!(
+        enc(&npd_character_of(w, 1)),
+        character,
+        "{label}: A's character row is as it was before the finish"
+    );
+    assert!(
+        w.last_positions.rows().is_empty(),
+        "{label}: no last_position row is written"
+    );
+    assert!(
+        tables.heals.rows().is_empty(),
+        "{label}: no heal_cooldown row is written"
+    );
+    let moved = changed(before, &w.snapshot());
+    for table in ["player", "character", "move_intent", "last_position"] {
+        assert!(
+            !moved.contains(&table),
+            "{label}: the finish writes no {table} row: {moved:?}"
+        );
+    }
+}
+
+/// Asserts one zone-0 tick at `at_ms` writes nothing and leaves A's character on its tile.
+fn wo_assert_tick_leaves_a_standing(fx: &Fixture, w: &World<'_>, label: &str, at_ms: i64) {
+    let character = enc(&npd_character_of(w, 1));
+    let before = w.snapshot();
+    npd_tick(fx, at_ms);
+    assert_eq!(
+        changed(&before, &w.snapshot()),
+        none(),
+        "{label}: the next tick writes nothing"
+    );
+    assert_eq!(
+        enc(&npd_character_of(w, 1)),
+        character,
+        "{label}: A's character stays on its tile"
+    );
+}
+
+/// A won wild battle (the wild knocked out by monster 11's Light, monster 11 at 140 of 300 and
+/// monster 12 knocked out before the step) leaves A's party conscious: monster 11 keeps 140 and
+/// monster 12 stays at 0 on `monster` and `monster_pub`, A's intent and character rows are as they
+/// were, and no `last_position` or `heal_cooldown` row is written; the next tick writes nothing.
+///
+/// kills: a heal on every finish; a relocation requested for every finisher; a party with one
+/// fainted member treated as wiped.
+#[test]
+fn a_won_wild_battle_neither_heals_nor_moves_the_player_wr261204k_2() {
+    let fx = fixture();
+    let (w, tables) = wo_world(&fx);
+    let live = live_pair(&fx, &w);
+    seat_in_light_range(&w, live.u1, live.wild);
+    w.edit_unit(live.wild, |u| {
+        u.cur_hp = 1;
+        u.first_stand = false;
+    });
+    w.edit_unit(live.u1, |u| u.cur_hp = 140);
+    w.edit_unit(live.u2, |u| {
+        u.cur_hp = 0;
+        u.state = UnitState::Fainted;
+    });
+    let intent = enc(&npd_intent_of(&w, 1));
+    let character = enc(&npd_character_of(&w, 1));
+    let before = w.snapshot();
+    let t1 = T0 + 25_000;
+    let u1 = w.unit(live.u1);
+
+    submit(&fx, a(), t1, live.id, live.u1, vec![light(&u1, live.wild)])
+        .expect("the KO submit is accepted");
+    assert_eq!(
+        w.anchor(live.id).expect("anchor").state.outcome,
+        BattleOutcome::SideAWins,
+        "PRECONDITION: the KO won the battle"
+    );
+
+    assert_eq!(
+        wo_hp(&w, 11),
+        (140, 140),
+        "monster 11 keeps the 140 HP the battle wrote back"
+    );
+    assert_eq!(
+        wo_hp(&w, 12),
+        (0, 0),
+        "monster 12 stays knocked out at 0 HP"
+    );
+    wo_assert_left_alone(&w, &tables, "won", &before, &intent, &character);
+    wo_assert_tick_leaves_a_standing(&fx, &w, "won", t1 + 1_000);
+}
+
+/// A wild battle fled by monster 11 (at 120 of 300) while monster 12 lies knocked out leaves A's
+/// party conscious: monster 11 keeps 120, monster 12 stays at 0, A's intent and character rows are
+/// as they were, and no `last_position` or `heal_cooldown` row is written; the next tick writes
+/// nothing.
+///
+/// kills: "any fainted party monster" as the trigger in place of "no conscious party monster"; a
+/// heal or a relocation on every flee.
+#[test]
+fn a_fled_wild_battle_with_a_conscious_monster_neither_heals_nor_moves_the_player_wr261204k_2() {
+    let fx = fixture();
+    let (w, tables) = wo_world(&fx);
+    let live = live_pair(&fx, &w);
+    w.edit_unit(live.u1, |u| u.cur_hp = 120);
+    w.edit_unit(live.u2, |u| {
+        u.cur_hp = 0;
+        u.state = UnitState::Fainted;
+    });
+    let intent = enc(&npd_intent_of(&w, 1));
+    let character = enc(&npd_character_of(&w, 1));
+    let before = w.snapshot();
+    let t1 = T0 + 25_000;
+
+    submit(&fx, a(), t1, live.id, live.u1, vec![QueuedAction::Flee])
+        .expect("a full-AP unit may flee");
+    assert_eq!(
+        w.anchor(live.id).expect("anchor").state.outcome,
+        BattleOutcome::Fled,
+        "PRECONDITION: the flee ended the battle"
+    );
+
+    assert_eq!(
+        wo_hp(&w, 11),
+        (120, 120),
+        "monster 11 keeps the 120 HP the battle wrote back"
+    );
+    assert_eq!(
+        wo_hp(&w, 12),
+        (0, 0),
+        "monster 12 stays knocked out at 0 HP"
+    );
+    wo_assert_left_alone(&w, &tables, "fled", &before, &intent, &character);
+    wo_assert_tick_leaves_a_standing(&fx, &w, "fled", t1 + 1_000);
+}
+
+/// A wild battle LOST with every fielded unit knocked out (monsters 11, 12 and 13) while monster
+/// 14 waits on the bench at 90 of 300 leaves A's party conscious: 11, 12 and 13 stay at 0, 14 keeps
+/// 90, A's intent and character rows are as they were, and no `last_position` or `heal_cooldown`
+/// row is written; the next tick writes nothing.
+///
+/// kills: a trigger that reads only the fielded units or the anchor's team in place of the stored
+/// party; a heal of the fielded monsters on a loss.
+#[test]
+fn a_lost_wild_battle_with_a_conscious_monster_on_the_bench_neither_heals_nor_moves_the_player_wr261204k_2(
+) {
+    let fx = fixture();
+    let (w, tables) = wo_world(&fx);
+    w.join(a(), 1);
+    w.seed_party(a(), &QUAD);
+    w.edit_monster(14, |m| m.current_hp = 90);
+    let id = start(&fx, a(), seed_for(1, Some(1)), None, T0);
+    let players = w.side_units(id, SideRow::A);
+    let fielded: Vec<Option<u64>> = players.iter().map(|u| u.monster_id).collect();
+    assert_eq!(
+        fielded,
+        vec![Some(11), Some(12), Some(13)],
+        "PRECONDITION: monsters 11, 12 and 13 are fielded and 14 stays on the bench"
+    );
+    let (u1, u2, u3) = (players[0].unit_id, players[1].unit_id, players[2].unit_id);
+    let wilds = w.side_units(id, SideRow::B);
+    assert_eq!(wilds.len(), 1, "PRECONDITION: a pack of one");
+    let wild = wilds[0].unit_id;
+    assert_eq!(
+        w.tactical(id).turn_state,
+        TurnState::Waiting(u1),
+        "PRECONDITION: monster 11's unit holds the first window"
+    );
+    seat_in_light_range(&w, u1, wild);
+    w.edit_unit(u1, |u| {
+        u.cur_hp = 1;
+        u.first_stand = false;
+    });
+    for unit in [u2, u3] {
+        w.edit_unit(unit, |u| {
+            u.cur_hp = 0;
+            u.state = UnitState::Fainted;
+        });
+    }
+    let action_seq = w.secret(id).action_seq;
+    let lands = |s: u64, i: u64| splitmix64(s ^ action_seq.wrapping_add(i)) % 100 == 0;
+    let seed = (1..1_000_000u64)
+        .find(|&s| lands(s, 0) && lands(s, 1))
+        .expect("a seed steers the next two rolls");
+    assert_eq!(
+        w.secrets.remove(id),
+        1,
+        "battle {id}'s secret row edited in place"
+    );
+    w.secrets.seed(&BattleSecret {
+        battle_id: id,
+        seed,
+        action_seq,
+    });
+    let intent = enc(&npd_intent_of(&w, 1));
+    let character = enc(&npd_character_of(&w, 1));
+    let before = w.snapshot();
+
+    submit(&fx, a(), T0 + 2_000, id, u1, vec![QueuedAction::EndTurn]).expect("u1 ends live");
+    assert_eq!(
+        w.anchor(id).expect("anchor").state.outcome,
+        BattleOutcome::SideBWins,
+        "PRECONDITION: the wild's knockout of the last fielded unit lost the battle"
+    );
+    assert_eq!(
+        w.unit(u1).state,
+        UnitState::Fainted,
+        "PRECONDITION: the wild knocked u1 out"
+    );
+
+    for mid in [11u64, 12, 13] {
+        assert_eq!(
+            wo_hp(&w, mid),
+            (0, 0),
+            "fielded monster {mid} stays knocked out at 0 HP"
+        );
+    }
+    assert_eq!(
+        wo_hp(&w, 14),
+        (90, 90),
+        "the bench monster 14 keeps its 90 HP"
+    );
+    wo_assert_left_alone(&w, &tables, "lost", &before, &intent, &character);
+    wo_assert_tick_leaves_a_standing(&fx, &w, "lost", T0 + 3_000);
+}
+
+/// A Practice battle (one identity on both sides) ended by the round-9 Surge with only side B's
+/// list knocked out (side A's units at 300, side B's at 1) leaves the player's party conscious:
+/// the standing list (monsters 11 and 12) keeps the Surge's 285, the fallen list (13 and 14) stays
+/// at 0, the intent and character rows are as they were, and no `last_position` or
+/// `heal_cooldown` row is written; the next tick writes nothing.
+///
+/// kills: a per-side trigger that whites out the fallen list's side although the same player's
+/// party still holds conscious monsters; a heal of the fallen list alone.
+#[test]
+fn a_practice_battle_with_one_side_still_standing_neither_heals_nor_moves_the_player_wr261204k_2() {
+    let fx = fixture();
+    let (w, tables) = wo_world(&fx);
+    w.join(a(), 1);
+    w.seed_party(a(), &QUAD);
+    let id = start_pvp(&fx, a(), &[11, 12], a(), &[13, 14], 2, pvp_seed(7), T0);
+    assert_eq!(
+        w.tactical(id).kind,
+        BattleKind::Practice,
+        "PRECONDITION: a Practice battle started"
+    );
+    deploy(&fx, a(), T0 + 2_000, id, vec![pick(11, 0), pick(12, 1)]).expect("side A staged");
+    deploy(&fx, a(), T0 + 3_000, id, vec![pick(13, 0), pick(14, 1)])
+        .expect("side B staged: the reveal");
+    let side = |s: SideRow| -> Vec<u32> { w.side_units(id, s).iter().map(|u| u.unit_id).collect() };
+    let (ua, ub) = (side(SideRow::A), side(SideRow::B));
+    assert_eq!(
+        (ua.len(), ub.len()),
+        (2, 2),
+        "PRECONDITION: both sides deployed"
+    );
+    let t = T0 + 50_000;
+    let row = wo_arm_surge(
+        &fx,
+        &w,
+        id,
+        &[(a(), ua.as_slice(), 300), (a(), ub.as_slice(), 1)],
+        t,
+    );
+    let intent = enc(&npd_intent_of(&w, 1));
+    let character = enc(&npd_character_of(&w, 1));
+    let before = w.snapshot();
+
+    fire_advance(&fx, t, row).expect("the round-9 advance fires");
+    for &unit in &ub {
+        assert_eq!(
+            w.unit(unit).state,
+            UnitState::Fainted,
+            "PRECONDITION: side B's unit {unit} fell to the Surge"
+        );
+    }
+    assert_eq!(
+        w.anchor(id).expect("anchor").state.outcome,
+        BattleOutcome::SideAWins,
+        "PRECONDITION: the Surge emptied side B only"
+    );
+
+    for mid in [11u64, 12] {
+        assert_eq!(
+            wo_hp(&w, mid),
+            (285, 285),
+            "standing monster {mid} keeps the Surge's 285 HP"
+        );
+    }
+    for mid in [13u64, 14] {
+        assert_eq!(
+            wo_hp(&w, mid),
+            (0, 0),
+            "fallen monster {mid} stays knocked out at 0 HP"
+        );
+    }
+    wo_assert_left_alone(&w, &tables, "practice", &before, &intent, &character);
+    wo_assert_tick_leaves_a_standing(&fx, &w, "practice", t + 1_000);
+}
+
+/// A battle whose finish whited A out and whose relocation the tick applied is closed again with
+/// A's party back at 0 HP, by every second-close route (the tactical disconnect resolver, the
+/// whole disconnect bundle, and a finish through a stale Active copy of the tactical row): each
+/// writes nothing, so the party stays at 0 and no request is set.
+///
+/// kills: a whiteout placed ahead of the finish's "already finished" guard; a whiteout run by the
+/// disconnect resolver for a battle it skips.
+#[test]
+fn a_finished_battle_closed_again_whites_nobody_out_a_second_time_wr261204k_1() {
+    wo_assert_shipped_destination();
+    let fx = fixture();
+    let (w, tables) = wo_world(&fx);
+    let live = wo_unloadable_wiped_pair(&fx, &w);
+    let stale = w.tactical(live.id);
+    assert_eq!(
+        stale.phase,
+        Phase::Active,
+        "PRECONDITION: the copy is Active"
+    );
+    let seq = npd_intent_of(&w, 1).last_input_seq;
+    let character_before = npd_character_of(&w, 1);
+
+    wo_close_on_disconnect(&fx, &w, live.id, T0 + 7_000);
+    for mid in [11u64, 12] {
+        assert_eq!(
+            wo_hp(&w, mid),
+            (300, 300),
+            "monster {mid}: the first close whites A out and heals it to 300"
+        );
+    }
+    npd_tick(&fx, T0 + 8_000);
+    wo_assert_relocated(&w, "first tick", character_before, seq);
+
+    for mid in [11u64, 12] {
+        w.edit_monster(mid, |m| m.current_hp = 0);
+    }
+    let anchor = w.anchor(live.id).expect("the anchor stays");
+    let intent = enc(&npd_intent_of(&w, 1));
+    let character = enc(&npd_character_of(&w, 1));
+
+    let before = w.snapshot();
+    super::resolve_tactical_on_disconnect(&fx.ctx_at(at(T0 + 9_000)), a());
+    assert_eq!(
+        changed(&before, &w.snapshot()),
+        none(),
+        "a second tactical disconnect resolve writes nothing"
+    );
+    crate::resolve_all_live_interactions(&fx.ctx_at(at(T0 + 10_000)), a());
+    assert_eq!(
+        changed(&before, &w.snapshot()),
+        none(),
+        "a second disconnect bundle writes nothing"
+    );
+    fx.run_as_at(module(), at(T0 + 11_000), |ctx| {
+        super::finish(
+            ctx,
+            Some(anchor),
+            stale,
+            crate::tactics_settle::Close::Fallback,
+            T0 + 11_000,
+            super::Except::None,
+        );
+    });
+    assert_eq!(
+        changed(&before, &w.snapshot()),
+        none(),
+        "a finish through the stale Active copy writes nothing"
+    );
+
+    for mid in [11u64, 12] {
+        assert_eq!(
+            wo_hp(&w, mid),
+            (0, 0),
+            "monster {mid} stays at 0 HP: no second heal"
+        );
+    }
+    assert_eq!(
+        enc(&npd_intent_of(&w, 1)),
+        intent,
+        "A's intent row carries no second request"
+    );
+    assert_eq!(
+        enc(&npd_character_of(&w, 1)),
+        character,
+        "A's character row is not written"
+    );
+    assert!(
+        tables.heals.rows().is_empty(),
+        "no heal_cooldown row is written"
+    );
+}
+
+/// A participant whose party is wiped at the finish but who has no character in the game (no
+/// `player`, `character` or `move_intent` row) is not whited out: its monsters stay at the 0 HP the
+/// fallback close wrote, no `move_intent`, `character`, `player` or `last_position` row is written
+/// for it, and no `heal_cooldown` row exists.
+///
+/// kills: a heal without a relocation (a party healed where nobody stands); an intent row inserted
+/// for a character that does not exist; a `last_position` row written for an absent player.
+#[test]
+fn a_whiteout_needs_a_character_in_the_game() {
+    let fx = fixture();
+    let (w, tables) = wo_world(&fx);
+    let live = wo_unloadable_wiped_pair(&fx, &w);
+    assert_eq!(
+        w.players.remove(a()),
+        1,
+        "PRECONDITION: A's player row is removed"
+    );
+    assert_eq!(
+        w.characters.remove(1),
+        1,
+        "PRECONDITION: A's character row is removed"
+    );
+    assert_eq!(
+        w.intents.remove(1),
+        1,
+        "PRECONDITION: A's move_intent row is removed"
+    );
+    let before = w.snapshot();
+
+    wo_close_on_disconnect(&fx, &w, live.id, T0 + 7_000);
+    for mid in [11u64, 12] {
+        assert_eq!(
+            wo_hp(&w, mid),
+            (0, 0),
+            "monster {mid} stays at the fallback's 0 HP: no character, no whiteout"
+        );
+    }
+    assert!(
+        w.intents.rows().iter().all(|r| r.entity_id != 1),
+        "no move_intent row is inserted for entity 1"
+    );
+    assert!(
+        w.characters.rows().iter().all(|c| c.entity_id != 1),
+        "no character row is written for entity 1"
+    );
+    assert!(
+        w.players.rows().iter().all(|p| p.identity != a()),
+        "no player row is written for A"
+    );
+    assert!(
+        w.last_positions.rows().is_empty(),
+        "no last_position row is written"
+    );
+    assert!(
+        tables.heals.rows().is_empty(),
+        "no heal_cooldown row is written"
+    );
+    let moved = changed(&before, &w.snapshot());
+    for table in ["player", "character", "move_intent", "last_position"] {
+        assert!(
+            !moved.contains(&table),
+            "the finish writes no {table} row: {moved:?}"
+        );
+    }
+}
+
+/// Re-seed A's character (entity 1) on zone 1 tile (3, 4) facing West, every other column kept.
+fn wo_stand_a_on_zone_one(w: &World<'_>) {
+    let stands = npd_character_of(w, 1);
+    assert_eq!(
+        w.characters.remove(1),
+        1,
+        "PRECONDITION: A's character row is re-seeded"
+    );
+    w.characters.seed(&Character {
+        zone_id: 1,
+        tile_x: 3,
+        tile_y: 4,
+        facing: Direction::West,
+        ..stands
+    });
+}
+
+/// A's one live session (connection `CONN_A`), then its disconnect at `at_ms`.
+fn wo_disconnect_a(fx: &Fixture, w: &World<'_>, at_ms: i64) {
+    w.sessions.seed(&PlayerSession {
+        connection_id: ConnectionId::from_u128(CONN_A),
+        identity: a(),
+    });
+    fx.run_as_conn_at(a(), CONN_A, None, at(at_ms), crate::on_disconnect);
+}
+
+/// Every `last_position` row as `(owner, zone, x, y, facing)`.
+fn wo_saved(w: &World<'_>) -> Vec<(Identity, u32, i32, i32, Direction)> {
+    w.last_positions
+        .rows()
+        .iter()
+        .map(|p| (p.owner_identity, p.zone_id, p.tile_x, p.tile_y, p.facing))
+        .collect()
+}
+
+/// Asserts A's disconnect deleted its presence rows: no `player` row for A, no `character` or
+/// `move_intent` row for entity 1.
+fn wo_assert_presence_gone(w: &World<'_>, label: &str) {
+    assert!(
+        w.players.rows().iter().all(|p| p.identity != a()),
+        "{label}: A's player row is deleted"
+    );
+    assert!(
+        w.characters.rows().iter().all(|c| c.entity_id != 1),
+        "{label}: A's character row is deleted"
+    );
+    assert!(
+        w.intents.rows().iter().all(|r| r.entity_id != 1),
+        "{label}: A's move_intent row is deleted"
+    );
+}
+
+/// A player whited out by a finish (no tick yet), whose character stands on zone 1 tile (3, 4)
+/// facing West, disconnects: the saved position is the destination, zone 0 tile (8, 3), with the
+/// character's West facing, the presence rows are deleted and the party stays healed at 300.
+///
+/// kills: the character's own tile saved (the player rejoins far from the healer); the facing
+/// reset; the save skipped for a pending relocation.
+#[test]
+fn a_whited_out_player_who_disconnects_before_the_tick_is_saved_on_the_destination_tile_wr261204k_3(
+) {
+    wo_assert_shipped_destination();
+    let fx = fixture();
+    let (w, _tables) = wo_world(&fx);
+    wo_whited_out_by_fallback(&fx, &w);
+    wo_stand_a_on_zone_one(&w);
+
+    wo_disconnect_a(&fx, &w, T0 + 8_000);
+    assert_eq!(
+        wo_saved(&w),
+        vec![(a(), 0, 8, 3, Direction::West)],
+        "the saved position is zone 0 tile (8, 3) with the character's West facing"
+    );
+    wo_assert_presence_gone(&w, "disconnect");
+    for mid in [11u64, 12] {
+        assert_eq!(
+            wo_hp(&w, mid),
+            (300, 300),
+            "monster {mid} stays healed at 300"
+        );
+    }
+}
+
+/// A disconnect that itself closes the battle with both of A's units knocked out (the fallback
+/// close of an unloadable battle) whites A out and saves the destination: monsters 11 and 12 at
+/// 300, the saved position zone 0 tile (8, 3) facing West (the character stood on zone 1 tile
+/// (3, 4)), the presence rows deleted.
+///
+/// kills: the position saved before the battle is resolved; a request written after the save and
+/// lost with the intent row.
+#[test]
+fn a_disconnect_that_closes_a_lost_battle_saves_the_destination_tile_wr261204k_3() {
+    wo_assert_shipped_destination();
+    let fx = fixture();
+    let (w, _tables) = wo_world(&fx);
+    let live = wo_unloadable_wiped_pair(&fx, &w);
+    wo_stand_a_on_zone_one(&w);
+
+    wo_disconnect_a(&fx, &w, T0 + 7_000);
+    assert_eq!(
+        w.tactical(live.id).phase,
+        Phase::Finished,
+        "PRECONDITION: the disconnect closed the battle"
+    );
+    for mid in [11u64, 12] {
+        assert_eq!(
+            wo_hp(&w, mid),
+            (300, 300),
+            "monster {mid}: the wiped party is healed to 300"
+        );
+    }
+    assert_eq!(
+        wo_saved(&w),
+        vec![(a(), 0, 8, 3, Direction::West)],
+        "the saved position is zone 0 tile (8, 3) with the character's West facing"
+    );
+    wo_assert_presence_gone(&w, "disconnect");
+}
+
+/// A disconnect that closes the battle (the fallback close of an unloadable battle) with monster
+/// 11's unit at 140 and monster 12's knocked out leaves A's party conscious: 11 keeps 140, 12
+/// stays at 0, and the saved position is the tile the character stands on, zone 1 tile (3, 4)
+/// facing West; the presence rows are deleted.
+///
+/// kills: every disconnect from a battle saving the heal tile; a party with one fainted member
+/// treated as wiped.
+#[test]
+fn a_disconnect_from_a_battle_with_a_conscious_monster_saves_the_tile_the_character_stands_on_wr261204k_2(
+) {
+    let fx = fixture();
+    let (w, tables) = wo_world(&fx);
+    let live = live_pair(&fx, &w);
+    w.edit_unit(live.u1, |u| u.cur_hp = 140);
+    w.edit_unit(live.u2, |u| {
+        u.cur_hp = 0;
+        u.state = UnitState::Fainted;
+    });
+    w.edit_tactical(live.id, |t| t.map_id = 999);
+    wo_stand_a_on_zone_one(&w);
+
+    wo_disconnect_a(&fx, &w, T0 + 7_000);
+    assert_eq!(
+        w.tactical(live.id).phase,
+        Phase::Finished,
+        "PRECONDITION: the disconnect closed the battle"
+    );
+    assert_eq!(
+        wo_hp(&w, 11),
+        (140, 140),
+        "monster 11 keeps the 140 HP the close wrote back"
+    );
+    assert_eq!(
+        wo_hp(&w, 12),
+        (0, 0),
+        "monster 12 stays knocked out at 0 HP"
+    );
+    assert_eq!(
+        wo_saved(&w),
+        vec![(a(), 1, 3, 4, Direction::West)],
+        "the saved position is the character's own tile, zone 1 (3, 4) facing West"
+    );
+    assert!(
+        tables.heals.rows().is_empty(),
+        "no heal_cooldown row is written"
+    );
+    wo_assert_presence_gone(&w, "disconnect");
+}

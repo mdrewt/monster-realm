@@ -4997,11 +4997,49 @@ fn a_mutual_surge_wipe_is_adjudicated_rated_and_recorded_in_the_summary_bt14_5()
     let (win, lose) = first_game_ratings();
     assert_eq!(w.profile(a()), Some((win, 1, 0)));
     assert_eq!(w.profile(b()), Some((lose, 0, 1)));
+    let anchor = w.anchor(live.id).expect("the anchor stays");
+    let team_hp =
+        |team: &[BattleMonster]| -> Vec<u16> { team.iter().map(|m| m.current_hp).collect() };
+    assert_eq!(
+        (
+            team_hp(anchor.state.side_a.team.as_slice()),
+            team_hp(anchor.state.side_b.team.as_slice())
+        ),
+        (vec![0, 0], vec![0, 0]),
+        "the anchor's stored teams carry the four knockouts the battle wrote back"
+    );
+    assert!(
+        anchor
+            .state
+            .side_a
+            .team
+            .iter()
+            .chain(&anchor.state.side_b.team)
+            .all(BattleMonster::is_fainted),
+        "every member of both stored teams is fainted"
+    );
     for mid in [11u64, 12, 21, 22] {
         assert_eq!(
-            w.monster(mid).current_hp,
-            0,
-            "monster {mid}: HP written back"
+            (w.monster(mid).current_hp, w.monster_pub(mid).current_hp),
+            (300, 300),
+            "monster {mid}: both parties fell, so both players white out and it is healed to 300"
+        );
+    }
+    for entity_id in [1u64, 2] {
+        let intent = w
+            .intents
+            .rows()
+            .into_iter()
+            .find(|r| r.entity_id == entity_id)
+            .unwrap_or_else(|| panic!("entity {entity_id} has a move_intent row"));
+        assert_eq!(
+            intent.pending_relocation,
+            Some(crate::schema::Relocation {
+                zone_id: 0,
+                tile_x: 8,
+                tile_y: 3,
+            }),
+            "entity {entity_id}: the whiteout asks for zone 0 tile (8, 3)"
         );
     }
 }
