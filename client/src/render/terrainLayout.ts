@@ -5,10 +5,12 @@
 // stable variant hash, and the shore band where shallow water meets land), the
 // flat fallback when the kit or the terrain layer is missing, which water frame
 // shows at an injected `nowMs` (frame 0 under reduced motion), how the static
-// tiles split into cached chunks (animated water excluded), and the lifetime of
-// the chunk textures, created and destroyed through injected functions. `world.ts`
-// (the coverage-excluded imperative shell) only turns these decisions into Pixi
-// calls. No `Math.random`, no wall-clock read: time arrives as `nowMs`.
+// tiles split into cached chunks (animated water excluded), the lifetime of the
+// chunk textures, created and destroyed through injected functions, and wading: how
+// deep a character stands in shallow water, how many rows of its frame the water
+// hides, and the lifetime of the clipped textures. `world.ts` (the coverage-excluded
+// imperative shell) only turns these decisions into Pixi calls. No `Math.random`, no
+// wall-clock read: time arrives as `nowMs`.
 import { type ShoreSlot, TERRAIN_KIT_CLASSES, TERRAIN_KIT_SHORE } from './art/packs/terrain';
 import { TERRAIN_CHUNK_TILES, WATER_FRAME_MS } from './config';
 import type { TerrainKind } from './map';
@@ -326,5 +328,102 @@ export class ChunkCache<T> {
 
   get size(): number {
     return this.#live.length;
+  }
+}
+
+/** The share of a character frame's height that shallow water hides at full depth:
+ *  10 rows of a 32-row frame. */
+export const WADE_SUNK_SHARE = 5 / 16;
+
+/** How deep a character at a fractional tile position stands in shallow water, in
+ *  [0, 1]: the bilinear share of `ShallowWater` among the (up to four) tiles the
+ *  position lies between, so the depth ramps across a step between land and water
+ *  and holds at 1 between two water tiles. Each tile is weighed on its own, and a
+ *  tile off the map weighs as land. No map or a non-finite coordinate → 0. */
+export function wadeDepth(map: TerrainSource | undefined, tileX: number, tileY: number): number {
+  if (map === undefined || !Number.isFinite(tileX) || !Number.isFinite(tileY)) return 0;
+  const x0 = Math.floor(tileX);
+  const y0 = Math.floor(tileY);
+  const fx = tileX - x0;
+  const fy = tileY - y0;
+  const wet = (x: number, y: number): number => (map.terrainAt(x, y) === 'ShallowWater' ? 1 : 0);
+  return (
+    (1 - fx) * (1 - fy) * wet(x0, y0) +
+    fx * (1 - fy) * wet(x0 + 1, y0) +
+    (1 - fx) * fy * wet(x0, y0 + 1) +
+    fx * fy * wet(x0 + 1, y0 + 1)
+  );
+}
+
+/** The whole frame rows the water hides at `depth` (clamped to [0, 1]; anything
+ *  that is not above 0 hides none). */
+export function sunkRows(depth: number, frameHeight: number): number {
+  if (!(depth > 0)) return 0;
+  return Math.round(Math.min(1, depth) * WADE_SUNK_SHARE * frameHeight);
+}
+
+/** Owns every clipped character texture it creates, one per (base frame, hidden
+ *  rows), shared by every sprite that shows that frame at that depth. It keeps no
+ *  per-sprite state: `apply` reads the sprite's own texture, which is either a base
+ *  frame the view put there or a clip this cache made from one. */
+export class WadeClips<T extends object> {
+  readonly #frameHeight: (base: T) => number;
+  readonly #clip: (base: T, rows: number) => T;
+  readonly #destroy: (clipped: T) => void;
+  // base → hidden rows → clip. Bounded by the frames the asset provider serves
+  // times the row counts a depth can give, so it is kept across zone switches.
+  readonly #clips = new Map<T, Map<number, T>>();
+  // clip → the base it was cut from. Outlives `clear()`, so a sprite still showing
+  // a destroyed clip resolves to its base and is never clipped from the clip.
+  readonly #baseOf = new WeakMap<T, T>();
+
+  constructor(
+    frameHeight: (base: T) => number,
+    clip: (base: T, rows: number) => T,
+    destroy: (clipped: T) => void,
+  ) {
+    this.#frameHeight = frameHeight;
+    this.#clip = clip;
+    this.#destroy = destroy;
+  }
+
+  /** Show `sprite` sunk to `depth`: its base frame itself when no row is hidden,
+   *  else the clip of that base. Assigns `sprite.texture` only when it changes. */
+  apply(sprite: { texture: T }, depth: number): void {
+    const shown = sprite.texture;
+    const base = this.#baseOf.get(shown) ?? shown;
+    const rows = sunkRows(depth, this.#frameHeight(base));
+    const next = rows === 0 ? base : this.#clipOf(base, rows);
+    if (next !== shown) sprite.texture = next;
+  }
+
+  #clipOf(base: T, rows: number): T {
+    let byRows = this.#clips.get(base);
+    if (byRows === undefined) {
+      byRows = new Map();
+      this.#clips.set(base, byRows);
+    }
+    let clipped = byRows.get(rows);
+    if (clipped === undefined) {
+      clipped = this.#clip(base, rows);
+      byRows.set(rows, clipped);
+      this.#baseOf.set(clipped, base);
+    }
+    return clipped;
+  }
+
+  /** Destroy every clip, each exactly once. A sprite still showing one gets a fresh
+   *  clip of its base from its next `apply`. */
+  clear(): void {
+    const live = [...this.#clips.values()].flatMap((byRows) => [...byRows.values()]);
+    this.#clips.clear();
+    for (const clipped of live) this.#destroy(clipped);
+  }
+
+  /** Clips alive. */
+  get size(): number {
+    let count = 0;
+    for (const byRows of this.#clips.values()) count += byRows.size;
+    return count;
   }
 }

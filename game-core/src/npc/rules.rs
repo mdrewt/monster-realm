@@ -3,10 +3,10 @@
 //! `npc_decide` (asked only on `npc_step_due` ticks) mixes explicit `npc_id` and
 //! `tick` with a non-commutative hash (RT-NPC-01 fix) so that two NPCs with the
 //! same `npc_id + tick` sum produce different outputs. In addition,
-//! the WANDER branch now chooses only LEGAL steps (walkable + inside the radius)
-//! so it never picks a wall; HOMING is unfiltered, `apply_move` still no-ops bumps.
+//! the WANDER branch chooses only LEGAL steps (walkable, off shallow water, inside the radius),
+//! so it never picks a wall; HOMING answers its heading unless it leads into shallow water.
 
-use crate::types::{Direction, TilePos};
+use crate::types::{Direction, TileKind, TilePos};
 
 /// Non-commutative salt for NPC wander decisions.
 const NPC_DECIDE_SALT: u64 = 0xDEAD_BEEF_CAFE_1234;
@@ -72,16 +72,19 @@ fn toward_home(current: TilePos, home: TilePos) -> Direction {
 ///
 /// # Logic
 /// 1. `dist = manhattan_distance(current, home)`.
-/// 2. **Homing** — if `dist > wander_radius` → `Some(toward_home(current, home))`.
-///    Unfiltered on purpose: every call, no hash, no legality check, no stay
-///    roll, so an NPC outside its radius can never stall. `apply_move` is still
-///    the authority that no-ops the step if that direction is a wall.
+/// 2. **Homing** — if `dist > wander_radius` → `Some(toward_home(current, home))`:
+///    every call, no hash, no stay roll. A wall in that direction is answered all
+///    the same, and `apply_move` turns the NPC to face it and no-ops the step. The
+///    one exception is shallow water, which `apply_move` would walk onto: when the
+///    toward-home tile is shallow water the answer is `None`, and the NPC stays
+///    where it stands, without turning, for as long as that tile is in the way.
 /// 3. Else if `wander_radius == 0` → `None` (pinned to home).
 /// 4. **Wander** — `h = npc_hash(npc_id, tick)` (raw `tick`, unchanged salt and
 ///    splitmix64 avalanche); `h % 5 == 0` → stay (`None`), the 1-in-5 rate.
 /// 5. Build `L`, the LEGAL directions, iterating [`DIRECTION_ORDER`] (the
 ///    `Direction` declaration order): `d` is legal iff `current.step(d)` is
-///    walkable on `map` AND stays within `wander_radius` of `home`.
+///    walkable on `map`, is not shallow water (an NPC does not wade) AND stays
+///    within `wander_radius` of `home`.
 ///    `L` empty (boxed in) → `None`.
 /// 6. **Continue** — if `facing` is in `L` AND the voluntary re-roll does not
 ///    fire (`(h >> 33) % NPC_CONTINUE_REROLL != 0`) → `Some(facing)`, continuing
@@ -111,8 +114,10 @@ pub fn npc_decide(
     let dist = manhattan_distance(current, home);
 
     if dist > i64::from(wander_radius) {
-        // Outside radius → deterministic toward-home (no hash, no stay, no filter)
-        return Some(toward_home(current, home));
+        // Outside radius → deterministic toward-home (no hash, no stay roll); only
+        // shallow water in that direction holds the NPC where it stands.
+        let dir = toward_home(current, home);
+        return (!is_shallow_water(map, current.step(dir))).then_some(dir);
     }
     // Special case: radius=0 means "pinned to home" — always stay when AT home.
     if wander_radius == 0 {
@@ -123,21 +128,24 @@ pub fn npc_decide(
         // 1-in-5 stay probability
         return None;
     }
-    // Legal set L: walkable AND still inside the wander radius. Fixed-size
+    // Legal set L: walkable, not shallow water AND still inside the wander radius. Fixed-size
     // buffer sized off DIRECTION_ORDER (the set it is filled from, so the two
     // cannot drift) — no allocation in a pure rule.
     let mut legal = [Direction::North; DIRECTION_ORDER.len()];
     let mut n = 0usize;
     for d in DIRECTION_ORDER {
         let next = current.step(d);
-        if map.is_walkable(next) && manhattan_distance(next, home) <= i64::from(wander_radius) {
+        if map.is_walkable(next)
+            && !is_shallow_water(map, next)
+            && manhattan_distance(next, home) <= i64::from(wander_radius)
+        {
             legal[n] = d;
             n += 1;
         }
     }
     let legal = &legal[..n];
     if legal.is_empty() {
-        // Boxed in: every neighbour is a wall or outside the radius.
+        // Boxed in: every neighbour is a wall, shallow water or outside the radius.
         return None;
     }
     // Continue the current heading while it stays legal — but voluntarily
@@ -148,6 +156,11 @@ pub fn npc_decide(
         return Some(facing);
     }
     Some(legal[((h >> 1) as usize) % legal.len()])
+}
+
+/// Whether `p` is shallow water: the one walkable class an NPC keeps off.
+fn is_shallow_water(map: &crate::world::TileMap, p: TilePos) -> bool {
+    map.terrain_at(p) == Some(TileKind::ShallowWater)
 }
 
 /// Compass directions in `Direction` declaration order — the stable iteration

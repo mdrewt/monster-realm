@@ -2430,7 +2430,7 @@ mod tests {
 
     // WAP1.4: the zone_map payload DTO. Expected values are hand-typed from the
     // spec class table (Floor '.' walk · Wall '#' · TallGrass '~' walk+grass ·
-    // Path '=' walk · Sand ':' walk · ShallowWater 'w' · DeepWater 'W' · Rock '^' ·
+    // Path '=' walk · Sand ':' walk · ShallowWater 'w' walk · DeepWater 'W' · Rock '^' ·
     // Tree 'T' · Bush '*'), never derived from the implementation.
 
     fn heal(
@@ -2491,7 +2491,7 @@ mod tests {
         );
         assert_eq!(
             p.walkable,
-            vec![true, false, true, true, true, false, false, false, false, false]
+            vec![true, false, true, true, true, true, false, false, false, false]
         );
         assert_eq!(
             p.grass,
@@ -2580,5 +2580,64 @@ mod tests {
             super::zone_map_payload(999).is_err(),
             "an unknown zone is an error, never a fallback map"
         );
+    }
+
+    /// The predictor wades onto zone 0's pond: a step or a jump East from (3,12)
+    /// lands on (4,12), a step on along the water moves, and it agrees with
+    /// game-core; a step into the wall north of (1,1) still bumps.
+    /// kills: a client predictor that blocks shallow water while the server walks it;
+    /// a predictor that walks through walls.
+    #[test]
+    fn predict_move_wades_onto_zone_0_shallow_water_wr261204u_1() {
+        assert_eq!(
+            super::predict_move(3, 12, 2, 0, 0, 0, 2, 1000).unwrap(),
+            vec![4, 12, 2, 1]
+        );
+        assert_eq!(
+            super::predict_move(3, 12, 2, 0, 0, 0, 2, 1000).unwrap(),
+            game_core::apply_move_coded(3, 12, 2, 0, 0, 0, 2, 1000)
+                .unwrap()
+                .to_vec()
+        );
+        assert_eq!(
+            super::predict_move(3, 12, 2, 0, 0, 1, 0, 1000).unwrap(),
+            vec![4, 12, 2, 2],
+            "a jump East from (3,12) lands on the water"
+        );
+        assert_eq!(
+            super::predict_move(4, 12, 2, 0, 0, 0, 2, 1000).unwrap(),
+            vec![5, 12, 2, 1],
+            "a step East along the water moves"
+        );
+        assert_eq!(
+            super::predict_move(1, 1, 0, 0, 0, 0, 0, 1000).unwrap(),
+            vec![1, 1, 0, 0],
+            "control: a step North into the wall bumps"
+        );
+    }
+
+    /// In zone 1's shipped payload every tile's `walkable` flag is the hand-typed
+    /// class table's (shallow water walks, deep water does not), and the zone holds
+    /// both waters.
+    /// kills: a payload walkable layer that blocks shallow water or opens deep water.
+    #[test]
+    fn zone_map_payload_marks_shallow_water_walkable_and_deep_water_not_wr261204u_1() {
+        use game_core::TileKind as K;
+        fn walks(k: K) -> bool {
+            match k {
+                K::Floor | K::TallGrass | K::Path | K::Sand | K::ShallowWater => true,
+                K::Wall | K::DeepWater | K::Rock | K::Tree | K::Bush => false,
+            }
+        }
+        let p = super::zone_map_payload(1).expect("zone 1 payload builds");
+        assert_eq!(p.terrain.len(), p.walkable.len());
+        assert!(
+            p.terrain.contains(&K::ShallowWater),
+            "zone 1 holds shallow water"
+        );
+        assert!(p.terrain.contains(&K::DeepWater), "zone 1 holds deep water");
+        for (i, (k, w)) in p.terrain.iter().zip(&p.walkable).enumerate() {
+            assert_eq!(*w, walks(*k), "tile {i} ({k:?})");
+        }
     }
 }

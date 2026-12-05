@@ -347,7 +347,10 @@ still hold a row from before keep ticking if occupied and disarm on their next t
 not.
 
 A tick drains at most one move per character through `game_core::apply_move`, moves NPCs
-with `npc_decide`, and rolls wild encounters. `apply_move` gives `MoveInput::Face` two arms: a
+with `npc_decide`, and rolls wild encounters. `npc_decide` (`game-core/src/npc/rules.rs:105`)
+never answers a step onto shallow water: its wander set leaves such a tile out, and an NPC
+outside its radius whose way home leads into shallow water stays where it stands for as long
+as that tile is in the way. `apply_move` gives `MoveInput::Face` two arms: a
 character that does not face the direction turns to it on the same tile, `Idle`, with
 `move_started_at` stamped, and one that already faces it gets exactly the `Step` result, from the
 match arm the two share. `Face` is the last `MoveInput` variant, after `Jump`; game-core's flat-code
@@ -1805,15 +1808,18 @@ frame.
 **Terrain grammar.** Each zone-map glyph is a terrain class. The class table is
 `TileKind` (`game-core/src/types.rs:131`), and it is the one source of glyph,
 walkability and encounter kind (`TileKind::from_char`, `types.rs:176`;
-`is_walkable`, `types.rs:229`; `encounter_kind`, `types.rs:245`). The wasm
+`is_walkable`, `types.rs:229`; `encounter_kind`, `types.rs:248`). Shallow water is
+walkable: a character wades it, and a step onto it is a step onto a tile of the `Water`
+encounter kind, on the server's tick and in the client's prediction alike, since both
+read this one table. Deep water is not walkable and borders only water. The wasm
 `zone_map()` payload carries a row-major `terrain` layer of wire names. `map.ts`
 parses it against `TERRAIN_KINDS`
 (`client/src/render/map.ts:28`), whose list a test pins to the wasm export, and serves
 it through `TileMap.terrainAt` (`map.ts:214`). The client never derives terrain from
 `walkable`/`grass`. `terrainLayout.ts` turns each tile's class into one kit frame key
-(`layoutTerrain`, `client/src/render/terrainLayout.ts:186`). It picks a per-tile
+(`layoutTerrain`, `client/src/render/terrainLayout.ts:191`). It picks a per-tile
 variant, uses a shore frame where shallow water meets land (`shoreMask`,
-`terrainLayout.ts:128`), and gives water its animation frames. A missing kit, missing
+`terrainLayout.ts:133`), and gives water its animation frames. A missing kit, missing
 terrain layer or missing frame gives the flat-rect fallback with one warning.
 
 **Art registry.** `client/src/render/art/registry.ts` holds one provenance row for every
@@ -1833,41 +1839,52 @@ class to its frame keys, and `LIVE_KEYFRAME` (`render/art/packs/grade.ts:13`) is
 grade the game uses, `day`.
 
 **Render layers.** `WorldRenderer.init` builds one world container holding three layers in
-draw order (`client/src/render/world.ts:296-299`): terrain (`#bg`), ground decor
+draw order (`client/src/render/world.ts:307-310`): terrain (`#bg`), ground decor
 (`#decor`, the warp markers) and actors (`#actors`, z-sorted by row,
-`world.ts:302`). The world container is the stage's only child; the UI is DOM, outside
+`world.ts:313`). The world container is the stage's only child; the UI is DOM, outside
 the canvas.
-- Terrain (`#drawMap`, `world.ts:461`): `planChunks` bakes static tiles into
-  nearest-sampled chunk textures at resolution 1 (`world.ts:489`; the chunk cache in
+- Terrain (`#drawMap`, `world.ts:474`): `planChunks` bakes static tiles into
+  nearest-sampled chunk textures at resolution 1 (`world.ts:502`; the chunk cache in
   `render/terrainLayout.ts` bakes with its `CHUNK_TEXTURE_OPTIONS`), which the integer device scale
   upsamples, so a device-scale change re-bakes nothing; a WebGL context restore re-bakes them.
   Animated water stays as per-tile sprites whose texture changes only when the frame index
   changes. The bake runs before the drawn terrain is torn down, so a failed bake leaves the previous
   terrain on screen.
-- Decor (`#drawDecor`, `world.ts:521`): `layoutDecor` (`render/decorLayout.ts:56`)
+- Decor (`#drawDecor`, `world.ts:534`): `layoutDecor` (`render/decorLayout.ts:56`)
   places a landmark per heal-location row and a warp marker per warp source tile, from the
   map's content rows. Landmarks are two tiles tall and join the actors' row z-order. Warp
   markers are ground decals under every actor.
+- Characters (`drawCharacters`, `world.ts:834`): the per-entity pass of a frame moves and
+  poses each pooled `CharacterView`, sets its row z-order, and applies the wading clip. A
+  character over shallow water is drawn without the bottom rows of its frame, its top edge
+  and position unmoved. `wadeDepth` (`render/terrainLayout.ts:343`) is the bilinear share of
+  shallow water under the fractional tile position, so the clip ramps across a step between
+  land and water, and `sunkRows` (`terrainLayout.ts:360`) turns it into whole rows: 5/16 of
+  the frame at full depth, 10 rows of a 32-row frame. `WadeClips` (`terrainLayout.ts:369`)
+  owns one clipped texture per base frame and row count (`sunkTexture`, `world.ts:808`),
+  shared by every sprite, and keeps no per-sprite state. A clip shares its base frame's
+  source, so destroying one never frees an atlas. The flat-rect fallback paints shallow
+  water its own colour.
 
 **Post stack.** `planPostStack` (`client/src/render/postStack.ts:151`) is a pure plan.
 From the toggles, an injected `nowMs`, the reduced-motion bit, the keyframe and the
 renderer's resolution, it returns the enabled passes in `POST_PASS_ORDER`
 (`postStack.ts:21`): ambient lightmap with a vignette, AdvancedBloom, Godray and a
-ColorMap LUT. `#applyPostStack` (`world.ts:353`) builds exactly those `pixi-filters`
+ColorMap LUT. `#applyPostStack` (`world.ts:364`) builds exactly those `pixi-filters`
 filters and attaches them to the world container only, so the DOM UI is never filtered.
 An unsupported renderer, a pass that throws while it is built, or a throw from the probe
 frame drawn after the build disables the whole stack with one warning. The
-renderer starts with every pass off (`world.ts:255`), and the live game keeps it off
+renderer starts with every pass off (`world.ts:266`), and the live game keeps it off
 (DECISIONS.md "The world post stack is `pixi-filters`…"). The filters are `pixi-filters` `6.1.5`,
 pinned exactly in `client/package.json` and imported by subpath (`simple-lightmap`,
 `advanced-bloom`, `godray`, `color-map`). The plan also takes what the renderer supports; each
 filter runs at the renderer's resolution, and the LUT samples `nearest`. The godray time is
 `godrayTime(nowMs, reduceMotion)`. The software-rasteriser check a build that turns the stack on
 needs would read `UNMASKED_RENDERER_WEBGL`. `setPostStack`
-(`world.ts:343`) turns passes on: the look-dev scene uses it, and the world-art e2e uses
+(`world.ts:354`) turns passes on: the look-dev scene uses it, and the world-art e2e uses
 it through the DEV `__game().setPostStack` hook.
 
-`WorldRenderer.describeArt()` (`world.ts:717`) is a read-only account of what was last
+`WorldRenderer.describeArt()` (`world.ts:728`) is a read-only account of what was last
 drawn. It reports the terrain kind (kit or fallback), the kit frame key per tile, the
 per-class tile histogram, the landmark and warp-marker sprites with their screen rects
 (via `screenFor`), and the attached passes with their keyframe. The DEV

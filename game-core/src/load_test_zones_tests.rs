@@ -280,7 +280,7 @@ mod load_build {
     /// which the server's map cache uses), every band zone builds a 16×16 map with no warps in
     /// which every tile is walkable and none is tall grass.
     ///
-    /// WRONG IMPL KILLED: a wall, water or tree glyph anywhere (an unwalkable tile); a `~` tile
+    /// WRONG IMPL KILLED: a wall, deep water or tree glyph anywhere (an unwalkable tile); a `~` tile
     /// (a grass step would start a wild battle under load); a border of walls; rows that do not
     /// build; a band zone the server's map cache cannot find.
     #[test]

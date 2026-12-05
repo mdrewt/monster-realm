@@ -4,13 +4,15 @@
 //!   Determinism — same (current, home, radius, facing, npc_id, tick, map) → same Option<Direction>
 //!   Outside-radius — deterministic toward-home direction (L1 Manhattan, dominant axis),
 //!                    answered EVERY tick per npc_decide call (the server gates call
-//!                    frequency with npc_step_due), never None
+//!                    frequency with npc_step_due), never None except when the
+//!                    toward-home tile is shallow water
 //!   Within-radius / at-boundary — seeded wander (varies over ticks, stays sometimes)
 //!   Known-answer — exact splitmix64 output pinned for several (npc_id, tick, facing) vectors
 //!     G1 — no legal-direction result is ever a wall or outside the radius (headline tooth)
 //!     G2 — continue-facing: a still-legal facing is returned unchanged
 //!     G3 — homing (outside-radius) answers every tick per npc_decide call (the
-//!          server gates call frequency with npc_step_due), never None
+//!          server gates call frequency with npc_step_due), never None except
+//!          when the toward-home tile is shallow water
 //!     G4 — known-answer vectors pin the hash/salt/legality interaction
 //!     G4b — known-answer vectors pin the 1-in-K "continue" re-roll (fixes the
 //!           absorbing-state metronome bug: unconditional continue-when-legal
@@ -547,7 +549,8 @@ fn npc_decide_continues_current_facing_when_legal() {
 //
 // Outside the wander radius, npc_decide must return Some(toward_home) on
 // EVERY tick and never None — the homing branch has no hash, no legality
-// filter, no stay roll (unchanged).
+// filter, no stay roll (unchanged). The one exception, a toward-home tile of
+// shallow water, is covered by the wading tests at the end of this file.
 //
 // kills: any impl that mistakenly applies the legality filter (L-empty check)
 // or the 1-in-5 stay roll to the `dist > wander_radius` branch, which could
@@ -1211,4 +1214,503 @@ fn qf5_1_in_talk_range_is_inclusive_manhattan_two() {
     // Adjacent at the extreme edge is still in range (no spurious wrap).
     assert!(in_talk_range(pos(i32::MAX, 0), pos(i32::MAX - 1, 0)));
     assert!(in_talk_range(pos(i32::MIN, 0), pos(i32::MIN + 2, 0)));
+}
+
+// ===========================================================================
+// NPCs do not wade: `npc_decide` never answers a step onto shallow water,
+// though a player may walk there.
+// ===========================================================================
+
+use crate::types::TileKind;
+use crate::world::TileMap;
+
+const WADE_DIRS: [Direction; 4] = [
+    Direction::North,
+    Direction::South,
+    Direction::East,
+    Direction::West,
+];
+
+/// 9x9, walls around, home (4,4); shallow water at (3,3) (4,3) (5,5), all inside
+/// the radius-3 disc, (4,3) next to home.
+const POND_ROWS: [&str; 9] = [
+    "#########",
+    "#.......#",
+    "#.......#",
+    "#..ww...#",
+    "#.......#",
+    "#....w..#",
+    "#.......#",
+    "#.......#",
+    "#########",
+];
+/// `POND_ROWS` with floor where the water stands.
+const DRY_ROWS: [&str; 9] = [
+    "#########",
+    "#.......#",
+    "#.......#",
+    "#.......#",
+    "#.......#",
+    "#.......#",
+    "#.......#",
+    "#.......#",
+    "#########",
+];
+const POND_HOME: TilePos = TilePos { x: 4, y: 4 };
+const POND_RADIUS: u8 = 3;
+const POND_WATER: [(i32, i32); 3] = [(3, 3), (4, 3), (5, 5)];
+
+fn npc_map(rows: &[&str]) -> TileMap {
+    TileMap::from_rows(0, rows).expect("npc fixture art is valid")
+}
+
+fn is_shallow(map: &TileMap, p: TilePos) -> bool {
+    map.terrain_at(p) == Some(TileKind::ShallowWater)
+}
+
+/// An idle character on `p`, facing South.
+fn idle_at(p: TilePos) -> CharacterState {
+    CharacterState {
+        pos: p,
+        facing: Direction::South,
+        action: ActionState::Idle,
+        move_started_at: Millis(0),
+    }
+}
+
+/// The walk rule lands a step onto every shallow tile from its floor neighbour,
+/// so whatever keeps an NPC off one is `npc_decide`.
+fn assert_the_walk_rule_wades(map: &TileMap, water: &[(i32, i32)]) {
+    for &(x, y) in water {
+        let w = pos(x, y);
+        assert!(is_shallow(map, w), "fixture: ({x},{y}) is shallow water");
+        let landed = WADE_DIRS.iter().any(|&d| {
+            let from = w.step(d);
+            let back = match d {
+                Direction::North => Direction::South,
+                Direction::South => Direction::North,
+                Direction::East => Direction::West,
+                Direction::West => Direction::East,
+            };
+            map.is_walkable(from)
+                && !is_shallow(map, from)
+                && apply_move(&idle_at(from), MoveInput::Step(back), map, Millis(0)).pos == w
+        });
+        assert!(
+            landed,
+            "a step from land lands on the shallow tile ({x},{y})"
+        );
+    }
+}
+
+/// Drive NPC `npc_id` from `start` for `ticks` ticks the way the server does
+/// (decide, then `apply_move` on `Some`), calling `visit` with the state before
+/// each tick's decision and after the last one.
+fn drive_npc(
+    map: &TileMap,
+    start: TilePos,
+    home: TilePos,
+    radius: u8,
+    npc_id: u64,
+    ticks: u64,
+    mut visit: impl FnMut(&CharacterState, u64),
+) {
+    let mut state = idle_at(start);
+    for tick in 0..ticks {
+        visit(&state, tick);
+        if let Some(d) = npc_decide(state.pos, home, radius, state.facing, npc_id, tick, map) {
+            state = apply_move(&state, MoveInput::Step(d), map, Millis(0));
+        }
+    }
+    visit(&state, ticks);
+}
+
+/// The disc tiles of `home` within `radius` that are walkable and not shallow.
+fn dry_disc(map: &TileMap, home: TilePos, radius: u8) -> HashSet<TilePos> {
+    let r = i32::from(radius);
+    let mut tiles = HashSet::new();
+    for dx in -r..=r {
+        for dy in -r..=r {
+            let p = pos(home.x + dx, home.y + dy);
+            if dx.abs() + dy.abs() <= r && map.is_walkable(p) && !is_shallow(map, p) {
+                tiles.insert(p);
+            }
+        }
+    }
+    tiles
+}
+
+/// Over 20 ids x 2,000 ticks the wandering NPC never stands on shallow water, and
+/// at every visited tile no facing gets an answer that targets one.
+/// kills: the wander legal set built from walkability alone; a filter that asks
+/// the tile the NPC stands on instead of the target.
+#[test]
+fn an_npc_never_wanders_onto_shallow_water_wr261204u_3() {
+    let map = npc_map(&POND_ROWS);
+    assert_the_walk_rule_wades(&map, &POND_WATER);
+    for npc_id in 1u64..=20 {
+        drive_npc(
+            &map,
+            POND_HOME,
+            POND_HOME,
+            POND_RADIUS,
+            npc_id,
+            2_000,
+            |s, tick| {
+                assert!(
+                    !is_shallow(&map, s.pos),
+                    "npc {npc_id} on water {:?} at tick {tick}",
+                    s.pos
+                );
+                for facing in WADE_DIRS {
+                    if let Some(d) =
+                        npc_decide(s.pos, POND_HOME, POND_RADIUS, facing, npc_id, tick, &map)
+                    {
+                        assert!(
+                        !is_shallow(&map, s.pos.step(d)),
+                        "npc {npc_id} at {:?} facing {facing:?} tick {tick} answers {d:?} onto water",
+                        s.pos
+                    );
+                    }
+                }
+            },
+        );
+    }
+}
+
+/// With floor where the water stood, the same ids and ticks stand on every one of
+/// those tiles; on the water map the NPC still reaches every dry tile of its disc.
+/// kills: an NPC that never moves (the water walk would pass vacuously); a filter
+/// that freezes the NPC or bars more than the water.
+#[test]
+fn the_same_walk_over_floor_reaches_the_tiles_water_held_wr261204u_3() {
+    let dry = npc_map(&DRY_ROWS);
+    let wet = npc_map(&POND_ROWS);
+    assert_the_walk_rule_wades(&wet, &POND_WATER);
+    let mut dry_seen: HashSet<TilePos> = HashSet::new();
+    let mut wet_seen: HashSet<TilePos> = HashSet::new();
+    for npc_id in 1u64..=20 {
+        drive_npc(
+            &dry,
+            POND_HOME,
+            POND_HOME,
+            POND_RADIUS,
+            npc_id,
+            2_000,
+            |s, _| {
+                dry_seen.insert(s.pos);
+            },
+        );
+        drive_npc(
+            &wet,
+            POND_HOME,
+            POND_HOME,
+            POND_RADIUS,
+            npc_id,
+            2_000,
+            |s, _| {
+                wet_seen.insert(s.pos);
+            },
+        );
+    }
+    for (x, y) in POND_WATER {
+        assert!(
+            dry_seen.contains(&pos(x, y)),
+            "the floor walk stands on ({x},{y})"
+        );
+        assert!(
+            !wet_seen.contains(&pos(x, y)),
+            "the water walk never stands on ({x},{y})"
+        );
+    }
+    let dry_disc_tiles = dry_disc(&wet, POND_HOME, POND_RADIUS);
+    assert_eq!(
+        dry_disc_tiles.len(),
+        22,
+        "fixture: 25 disc tiles less 3 of water"
+    );
+    assert_eq!(
+        wet_seen, dry_disc_tiles,
+        "the water walk reaches every dry disc tile"
+    );
+}
+
+/// Facing a shallow neighbour inside the radius, the NPC never continues into it
+/// over 5,000 (id, tick) pairs; with floor there it continues on most pairs.
+/// kills: the continue branch asking walkability alone; a filter on the re-pick only.
+#[test]
+fn an_npc_facing_shallow_water_does_not_continue_into_it_wr261204u_3() {
+    let wet = npc_map(&POND_ROWS);
+    let dry = npc_map(&DRY_ROWS);
+    assert_the_walk_rule_wades(&wet, &[(4, 3)]);
+    let mut continued_on_floor = 0u32;
+    for npc_id in 1u64..=50 {
+        for tick in 0u64..100 {
+            let wet_answer = npc_decide(
+                POND_HOME,
+                POND_HOME,
+                POND_RADIUS,
+                Direction::North,
+                npc_id,
+                tick,
+                &wet,
+            );
+            assert_ne!(
+                wet_answer,
+                Some(Direction::North),
+                "npc {npc_id} tick {tick} continues into the water (4,3)"
+            );
+            if npc_decide(
+                POND_HOME,
+                POND_HOME,
+                POND_RADIUS,
+                Direction::North,
+                npc_id,
+                tick,
+                &dry,
+            ) == Some(Direction::North)
+            {
+                continued_on_floor += 1;
+            }
+        }
+    }
+    assert!(
+        continued_on_floor > 2_500,
+        "control: with floor at (4,3) most pairs continue North, got {continued_on_floor}"
+    );
+}
+
+/// Every neighbour shallow water or wall: `None` for every id, tick and facing;
+/// with one neighbour turned to floor some tick answers toward it, and only it.
+/// kills: a boxed-in NPC stepping into water; a legal set that drops the floor too.
+#[test]
+fn an_npc_boxed_in_by_shallow_water_and_walls_stays_wr261204u_3() {
+    let boxed = npc_map(&["#####", "#.w.#", "#w.##", "#.w.#", "#####"]);
+    let open = npc_map(&["#####", "#.w.#", "#w.##", "#...#", "#####"]);
+    let home = pos(2, 2);
+    assert_the_walk_rule_wades(&boxed, &[(2, 1), (1, 2), (2, 3)]);
+    let mut south = 0u32;
+    for npc_id in 1u64..=20 {
+        for tick in 0u64..100 {
+            for facing in WADE_DIRS {
+                let answer = npc_decide(home, home, 3, facing, npc_id, tick, &boxed);
+                assert_eq!(
+                    answer, None,
+                    "boxed npc {npc_id} tick {tick} facing {facing:?}"
+                );
+                match npc_decide(home, home, 3, facing, npc_id, tick, &open) {
+                    Some(Direction::South) => south += 1,
+                    None => {}
+                    other => panic!("control: only South is open, got {other:?}"),
+                }
+            }
+        }
+    }
+    assert!(
+        south > 0,
+        "control: the floor neighbour (2,3) is answered on some tick"
+    );
+}
+
+/// Outside the radius with the toward-home tile shallow water: `None` every tick
+/// and the NPC never wades over 500 driven ticks; floor there or a wall there
+/// answers the toward-home direction every tick.
+/// kills: homing stepping into water; homing filtered against walls too (stalls).
+#[test]
+fn a_homing_npc_does_not_step_onto_shallow_water_wr261204u_3() {
+    let wet = npc_map(&["#######", "#..w..#", "#######"]);
+    let dry = npc_map(&["#######", "#.....#", "#######"]);
+    let walled = npc_map(&["#######", "#..#..#", "#######"]);
+    let (home, current, radius) = (pos(1, 1), pos(4, 1), 1u8);
+    assert_the_walk_rule_wades(&wet, &[(3, 1)]);
+    for npc_id in 1u64..=10 {
+        for tick in 0u64..50 {
+            for facing in WADE_DIRS {
+                assert_eq!(
+                    npc_decide(current, home, radius, facing, npc_id, tick, &wet),
+                    None,
+                    "homing onto water (3,1): npc {npc_id} tick {tick} facing {facing:?}"
+                );
+                assert_eq!(
+                    npc_decide(current, home, radius, facing, npc_id, tick, &dry),
+                    Some(Direction::West),
+                    "control: homing over floor"
+                );
+                assert_eq!(
+                    npc_decide(current, home, radius, facing, npc_id, tick, &walled),
+                    Some(Direction::West),
+                    "control: homing toward a wall still answers"
+                );
+            }
+        }
+    }
+    drive_npc(&wet, current, home, radius, 3, 500, |s, tick| {
+        assert!(
+            !is_shallow(&wet, s.pos),
+            "homing npc on water at tick {tick}"
+        );
+    });
+    let mut reached_home = false;
+    drive_npc(&dry, current, home, radius, 3, 500, |s, _| {
+        reached_home |= s.pos == pos(2, 1);
+    });
+    assert!(
+        reached_home,
+        "control: over floor the homing NPC walks back into its disc"
+    );
+}
+
+/// Tall grass, path and sand are floor to the rule: homing toward one answers the
+/// toward-home direction, every wander answer over the disc equals the all-floor
+/// map's, and the walk stands on each such tile; the water map's answers differ.
+/// kills: homing answering `None` unless the tile is floor or a wall, or on tall
+/// grass, sand or path; a wander legal set that refuses an encounter-kind or
+/// non-floor tile.
+#[test]
+fn shallow_water_is_the_only_walkable_class_an_npc_keeps_off_wr261204u_3() {
+    let classes: [(&str, TileKind); 3] = [
+        ("~", TileKind::TallGrass),
+        ("=", TileKind::Path),
+        (":", TileKind::Sand),
+    ];
+    let dry = npc_map(&DRY_ROWS);
+    let mut disc: Vec<TilePos> = Vec::new();
+    for x in 1..=7 {
+        for y in 1..=7 {
+            let p = pos(x, y);
+            if (x - 4i32).abs() + (y - 4i32).abs() <= 3 {
+                disc.push(p);
+            }
+        }
+    }
+    assert_eq!(disc.len(), 25, "fixture: the radius-3 disc has 25 tiles");
+    for (glyph, kind) in classes {
+        // Homing: (4,1) toward home (1,1) over the class tile (3,1).
+        let mid = format!("#..{glyph}..#");
+        let homing_map = npc_map(&["#######", mid.as_str(), "#######"]);
+        assert!(
+            homing_map.terrain_at(pos(3, 1)) == Some(kind),
+            "fixture: (3,1) is {glyph}"
+        );
+        for npc_id in 1u64..=10 {
+            for tick in 0u64..50 {
+                for facing in WADE_DIRS {
+                    assert_eq!(
+                        npc_decide(pos(4, 1), pos(1, 1), 1, facing, npc_id, tick, &homing_map),
+                        Some(Direction::West),
+                        "homing over {glyph}: npc {npc_id} tick {tick} facing {facing:?}"
+                    );
+                }
+            }
+        }
+        // Wander: the class pond answers exactly as the all-floor map.
+        let rows: Vec<String> = POND_ROWS.iter().map(|r| r.replace('w', glyph)).collect();
+        let row_refs: Vec<&str> = rows.iter().map(String::as_str).collect();
+        let class_map = npc_map(&row_refs);
+        for (x, y) in POND_WATER {
+            assert!(
+                class_map.terrain_at(pos(x, y)) == Some(kind) && class_map.is_walkable(pos(x, y)),
+                "fixture: ({x},{y}) is walkable {glyph}"
+            );
+        }
+        for &p in &disc {
+            for facing in WADE_DIRS {
+                for npc_id in 1u64..=20 {
+                    for tick in 0u64..20 {
+                        assert_eq!(
+                            npc_decide(p, POND_HOME, POND_RADIUS, facing, npc_id, tick, &class_map),
+                            npc_decide(p, POND_HOME, POND_RADIUS, facing, npc_id, tick, &dry),
+                            "{glyph} at {p:?} facing {facing:?} npc {npc_id} tick {tick}"
+                        );
+                    }
+                }
+            }
+        }
+        let mut seen: HashSet<TilePos> = HashSet::new();
+        for npc_id in 1u64..=20 {
+            drive_npc(
+                &class_map,
+                POND_HOME,
+                POND_HOME,
+                POND_RADIUS,
+                npc_id,
+                2_000,
+                |s, _| {
+                    seen.insert(s.pos);
+                },
+            );
+        }
+        for (x, y) in POND_WATER {
+            assert!(
+                seen.contains(&pos(x, y)),
+                "the walk stands on the {glyph} tile ({x},{y})"
+            );
+        }
+    }
+    // Control: the same comparison on the water map differs somewhere.
+    let wet = npc_map(&POND_ROWS);
+    assert_the_walk_rule_wades(&wet, &POND_WATER);
+    let mut differing = 0u32;
+    for &p in &disc {
+        for facing in WADE_DIRS {
+            for npc_id in 1u64..=20 {
+                for tick in 0u64..20 {
+                    if npc_decide(p, POND_HOME, POND_RADIUS, facing, npc_id, tick, &wet)
+                        != npc_decide(p, POND_HOME, POND_RADIUS, facing, npc_id, tick, &dry)
+                    {
+                        differing += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        differing > 0,
+        "control: the water map's answers differ from the floor map's"
+    );
+}
+
+/// Every shipped NPC's spawn and home tile is walkable and not shallow water, and
+/// 2,000 driven ticks from its spawn never put it on shallow water.
+/// kills: content seeding an NPC in water, where the wander rule cannot keep it out.
+#[test]
+fn no_shipped_npc_starts_or_homes_on_shallow_water_wr261204u_3() {
+    let maps = crate::content::load_zone_maps().expect("zone maps load");
+    let zone_0_map = crate::world::map_for(0, &maps).expect("zone 0 map");
+    assert_the_walk_rule_wades(&zone_0_map, &[(4, 12)]);
+    let npcs = crate::content::load_npc_defs().expect("npc defs load");
+    assert!(npcs.len() >= 2, "shipped NPC rows: {}", npcs.len());
+    for npc in &npcs {
+        let map = crate::world::map_for(npc.zone_id, &maps).expect("the NPC's zone has a map");
+        let spawn = pos(npc.spawn_x, npc.spawn_y);
+        let home = pos(npc.home_x, npc.home_y);
+        for (what, p) in [("spawn", spawn), ("home", home)] {
+            assert!(
+                map.is_walkable(p),
+                "{} {what} {p:?} is walkable",
+                npc.npc_id
+            );
+            assert!(
+                !is_shallow(&map, p),
+                "{} {what} {p:?} is not shallow water",
+                npc.npc_id
+            );
+        }
+        drive_npc(
+            &map,
+            spawn,
+            home,
+            npc.wander_radius,
+            u64::from(npc.id),
+            2_000,
+            |s, tick| {
+                assert!(
+                    !is_shallow(&map, s.pos),
+                    "{} on shallow water {:?} at tick {tick}",
+                    npc.npc_id,
+                    s.pos
+                );
+            },
+        );
+    }
 }

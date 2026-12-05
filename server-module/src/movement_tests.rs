@@ -4746,6 +4746,260 @@ mod nh {
         }
     }
 
+    /// One zone-1 `movement_tick` over a fresh fixture: zone 1's encounter row rated
+    /// `kind_rates`, player A (level-5 lead) on `start` with one queued `Step(dir)`. Returns
+    /// the walker's character row and `bt16_counts` after the tick.
+    fn wade_zone_1_tick(
+        kind_rates: Vec<u16>,
+        start: game_core::TilePos,
+        dir: Direction,
+    ) -> (Character, [usize; 6]) {
+        let fx = fixture();
+        let w = bt16_world(&fx, bt16_always());
+        assert_eq!(
+            w.encounters.remove(1),
+            1,
+            "PRECONDITION: the tactical world seeds zone 1's shipped encounter row"
+        );
+        w.encounters.seed(&crate::schema::EncounterRow {
+            zone_id: 1,
+            kind_rates,
+            ..bt16_always()
+        });
+        w.players.seed(&Player {
+            identity: a(),
+            entity_id: 1,
+            name: String::new(),
+            online: true,
+            discriminator: 0,
+            lead_level: 0,
+        });
+        w.seed_monster(&bt16_lead());
+        w.characters.seed(&Character {
+            zone_id: 1,
+            tile_x: start.x,
+            tile_y: start.y,
+            ..character(1, vec![MoveInput::Step(dir)], ActionState::Idle)
+        });
+        w.intents.seed(&intent(1, vec![MoveInput::Step(dir)], 0));
+        let sched = MovementTickSchedule {
+            id: 2,
+            zone_id: 1,
+            scheduled_at: ScheduleAt::Time(at(T0)),
+        };
+        assert_eq!(
+            fx.run_as_at(tt::module(), at(T0), |ctx| movement_tick(ctx, sched)),
+            Ok(())
+        );
+        let row = w
+            .characters
+            .rows()
+            .into_iter()
+            .find(|c| c.entity_id == 1)
+            .expect("the walker's character row");
+        (row, bt16_counts(&w))
+    }
+
+    /// The real `movement_tick` over zone 1's shipped map moves a player from the sand (30, 6)
+    /// South onto the shallow water (30, 7), walking, and turns a player on the shallow (20, 10)
+    /// East toward the deep (21, 10) without moving it. Every rate is 0, and no battle opens.
+    ///
+    /// kills: a server step check that is not the game-core rule (a stale walkable table); deep
+    /// water opened with shallow.
+    #[test]
+    fn nh_the_tick_moves_a_player_onto_shallow_water_and_stops_it_at_deep_water_wr261204u_1() {
+        use game_core::{TileKind, TilePos};
+        let sand = TilePos { x: 30, y: 6 };
+        let shallow = TilePos { x: 30, y: 7 };
+        let shore = TilePos { x: 20, y: 10 };
+        let deep = TilePos { x: 21, y: 10 };
+        {
+            let zone_maps = crate::content_cache::cached_zone_maps().expect("shipped zone maps");
+            let map = game_core::map_for(1, zone_maps).expect("zone 1's shipped map");
+            for (p, kind) in [
+                (sand, TileKind::Sand),
+                (shallow, TileKind::ShallowWater),
+                (shore, TileKind::ShallowWater),
+                (deep, TileKind::DeepWater),
+            ] {
+                assert_eq!(
+                    (map.terrain_at(p), map.warp_at(p).is_none()),
+                    (Some(kind), true),
+                    "PRECONDITION: {p:?} of zone 1 is {kind:?}, warp-free"
+                );
+            }
+            assert_eq!(sand.step(Direction::South), shallow, "PRECONDITION");
+            assert_eq!(shore.step(Direction::East), deep, "PRECONDITION");
+        }
+        {
+            let (row, counts) = wade_zone_1_tick(vec![0, 0, 0], sand, Direction::South);
+            assert_eq!(
+                (row.tile_x, row.tile_y),
+                (shallow.x, shallow.y),
+                "the step onto shallow water is applied"
+            );
+            assert_eq!(row.action, ActionState::Walking, "a wade walks");
+            assert_eq!(counts, [0; 6], "no battle at rate 0");
+        }
+        {
+            let (row, counts) = wade_zone_1_tick(vec![0, 0, 0], shore, Direction::East);
+            assert_eq!(
+                (row.tile_x, row.tile_y),
+                (shore.x, shore.y),
+                "deep water stops the step"
+            );
+            assert_eq!(row.facing, Direction::East, "the bump turns the player");
+            assert_eq!(row.action, ActionState::Idle, "a bump is idle");
+            assert_eq!(counts, [0; 6], "no battle at rate 0");
+        }
+    }
+
+    /// A player's step from the sand (30, 6) South onto the shallow water (30, 7) of zone 1 rolls
+    /// at the row's Water slot: with only Water at 1000 the tick opens exactly one tactical wild
+    /// battle; with Grass and Sand at 1000 and Water 0 it opens nothing. Under zone 0's shipped
+    /// row (Grass 200 only), a step from (3, 12) East onto the pond (4, 12) opens nothing at any
+    /// of 40 tick times, while a step onto zone 0's tall grass at the same times opens a tactical
+    /// wild battle at one or more of them. The step is applied in every arm.
+    ///
+    /// kills: the roll reading the Grass or Sand slot for a water step; a water step treated as
+    /// a kind with no encounter; zone 0's pond rolling at its Grass rate (the grass control
+    /// shows that rate opens a battle at those times).
+    #[test]
+    fn nh_a_step_onto_shallow_water_rolls_at_the_rows_water_slot_wr261204u_2() {
+        use game_core::{EncounterKind, TilePos};
+        let start = TilePos { x: 30, y: 6 };
+        let to = TilePos { x: 30, y: 7 };
+        let pond_from = TilePos { x: 3, y: 12 };
+        let pond = TilePos { x: 4, y: 12 };
+        {
+            let zone_maps = crate::content_cache::cached_zone_maps().expect("shipped zone maps");
+            let map = game_core::map_for(1, zone_maps).expect("zone 1's shipped map");
+            assert_eq!(
+                (map.encounter_kind_at(start), map.warp_at(start).is_none()),
+                (EncounterKind::Sand, true),
+                "PRECONDITION: (30, 6) of zone 1 is sand, warp-free"
+            );
+            assert_eq!(
+                (map.encounter_kind_at(to), map.warp_at(to).is_none()),
+                (EncounterKind::Water, true),
+                "PRECONDITION: (30, 7) of zone 1 is water, warp-free"
+            );
+            assert_eq!(start.step(Direction::South), to, "PRECONDITION");
+            let map0 = game_core::map_for(0, zone_maps).expect("zone 0's shipped map");
+            assert_eq!(
+                (
+                    map0.encounter_kind_at(pond_from),
+                    map0.warp_at(pond_from).is_none()
+                ),
+                (EncounterKind::None, true),
+                "PRECONDITION: (3, 12) of zone 0 is of no encounter kind, warp-free"
+            );
+            assert_eq!(
+                (map0.encounter_kind_at(pond), map0.warp_at(pond).is_none()),
+                (EncounterKind::Water, true),
+                "PRECONDITION: (4, 12) of zone 0 is water, warp-free"
+            );
+            assert_eq!(pond_from.step(Direction::East), pond, "PRECONDITION");
+        }
+        let arms: [(&str, Vec<u16>, bool); 2] = [
+            ("only Water rated 1000", vec![0, 1000, 0], true),
+            (
+                "Grass and Sand rated 1000, Water 0",
+                vec![1000, 0, 1000],
+                false,
+            ),
+        ];
+        for (label, kind_rates, opens) in arms {
+            let (row, counts) = wade_zone_1_tick(kind_rates, start, Direction::South);
+            assert_eq!(
+                (row.tile_x, row.tile_y),
+                (to.x, to.y),
+                "{label}: the step onto the water was applied"
+            );
+            if !opens {
+                assert_eq!(counts, [0; 6], "{label}: no battle of either engine");
+                continue;
+            }
+            assert_eq!(
+                (counts[0], counts[1], counts[2], counts[4]),
+                (1, 1, 1, 1),
+                "{label}: exactly one battle anchor, battle_tactical, battle_secret and battle_clock"
+            );
+        }
+        // One zone-0 tick at `now` over a fresh fixture under zone 0's shipped row (Grass 200,
+        // no Water or Sand rate; the level-5 lead is in band): the walker's tile, the battle
+        // row counts, and whether the one battle anchor is a tactical wild battle.
+        let zone_0_tick = |from: TilePos, dir: Direction, now: i64| {
+            let fx = fixture();
+            let w = bt16_world(
+                &fx,
+                crate::schema::EncounterRow {
+                    zone_id: 0,
+                    kind_rates: vec![200, 0, 0],
+                    entries: vec![
+                        crate::schema::EncounterEntryRow {
+                            species_id: 1,
+                            weight: 10,
+                            min_level: 3,
+                            max_level: 7,
+                        },
+                        crate::schema::EncounterEntryRow {
+                            species_id: 2,
+                            weight: 7,
+                            min_level: 3,
+                            max_level: 7,
+                        },
+                        crate::schema::EncounterEntryRow {
+                            species_id: 3,
+                            weight: 5,
+                            min_level: 4,
+                            max_level: 8,
+                        },
+                    ],
+                },
+            );
+            bt16_walker(&w, from, dir, vec![bt16_lead()]);
+            bt16_tick(&fx, now);
+            let anchors = w.battles.rows();
+            let wild = anchors.len() == 1
+                && anchors[0].player_identity == a()
+                && anchors[0].opponent_identity == crate::WILD_IDENTITY
+                && w.tactical(anchors[0].battle_id).kind == game_core::tactics::BattleKind::Wild;
+            (bt16_walker_at(&w), bt16_counts(&w), wild)
+        };
+        let (grass_from, grass_dir) = bt16_approach(true);
+        let grass = grass_from.step(grass_dir);
+        let mut grass_battles = 0u32;
+        for k in 0i64..40 {
+            let now = T0 + k * 1_000;
+            let (at_tile, counts, _) = zone_0_tick(pond_from, Direction::East, now);
+            assert_eq!(
+                at_tile,
+                (pond.x, pond.y),
+                "zone 0 at {now}: the step onto the pond was applied"
+            );
+            assert_eq!(counts, [0; 6], "zone 0 at {now}: the pond starts no battle");
+            // Control: the same row, lead and time on a grass step.
+            let (at_tile, counts, wild) = zone_0_tick(grass_from, grass_dir, now);
+            assert_eq!(
+                at_tile,
+                (grass.x, grass.y),
+                "zone 0 at {now}: the step onto the grass was applied"
+            );
+            if counts != [0; 6] {
+                assert!(
+                    wild,
+                    "zone 0 at {now}: a grass battle is one tactical wild battle"
+                );
+                grass_battles += 1;
+            }
+        }
+        assert!(
+            grass_battles >= 1,
+            "control: a zone-0 grass step at Grass 200 opens a battle at one of the 40 times"
+        );
+    }
+
     /// A step onto tall grass of a zone whose encounter row holds one slot more than
     /// `EncounterKind::RATED` starts no battle, the tick still returns Ok and applies the step,
     /// and the refusal is logged through the `encounter_table_error` limiter: one line naming
