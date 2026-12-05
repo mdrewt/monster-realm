@@ -12,6 +12,7 @@
 //! pure `evaluate_train` seam → SSOT `focus_train`; decision-before-
 //! `consume_one` so a rejected train never burns the food item.
 
+use crate::battle::lead_party_ids;
 use crate::economy::{check_currency_spend, check_item_spend, spend_currency, wallet_balance};
 use crate::evolution::check_and_evolve;
 use crate::guards::{
@@ -23,12 +24,12 @@ use crate::marshal::{char_state, now_ms, pub_from_monster};
 use crate::monster_mgmt::update_monster_synced;
 use crate::schema::{
     heal_cooldown, heal_location_row, item_row, monster, monster_pub, player, species_row,
-    HealCooldown, Monster,
+    HealCooldown, Monster, Relocation,
 };
 use game_core::interact::within_interact_range;
 use game_core::{
-    focus_train, is_cooldown_ready, Affinity, EVs, FocusTrainError, FocusTrainResult, IVs, Level,
-    Nature, StatBlock, StatKind, TilePos,
+    focus_train, is_cooldown_ready, Affinity, EVs, FocusTrainError, FocusTrainResult,
+    HealLocationDef, IVs, Level, Nature, StatBlock, StatKind, TilePos,
 };
 // SSOT: the CARE cooldown magnitude lives in game-core. Re-exported
 // `pub(crate)` — and ONLY this name, not the whole `game_core` import above —
@@ -358,22 +359,8 @@ pub fn heal_party(ctx: &ReducerContext, location_id: u32) -> Result<(), String> 
         spend_currency(ctx, me, currency_cost)?;
     }
 
-    // Step 7: heal all party monsters (party_slot != PARTY_SLOT_NONE)
-    use crate::PARTY_SLOT_NONE;
-    let monster_ids: Vec<u64> = ctx
-        .db
-        .monster()
-        .owner_identity()
-        .filter(me)
-        .filter(|m| m.party_slot != PARTY_SLOT_NONE)
-        .map(|m| m.monster_id)
-        .collect();
-    for mid in monster_ids {
-        if let Some(mut m) = ctx.db.monster().monster_id().find(mid) {
-            m.current_hp = m.stat_hp;
-            update_monster_synced(ctx, m)?;
-        }
-    }
+    // Step 7: heal all party monsters
+    restore_party(ctx, me)?;
 
     // Step 8: upsert heal_cooldown
     match ctx.db.heal_cooldown().owner_identity().find(me) {
@@ -396,6 +383,104 @@ pub fn heal_party(ctx: &ReducerContext, location_id: u32) -> Result<(), String> 
 
     log::info!("{{\"evt\":\"heal_party\",\"sender\":\"{me}\",\"location\":{location_id}}}");
     Ok(())
+}
+
+/// Every party monster of `owner` back to full HP, on `monster` and on its `monster_pub`
+/// twin. A monster in Storage is not touched.
+pub(crate) fn restore_party(ctx: &ReducerContext, owner: Identity) -> Result<(), String> {
+    for monster_id in lead_party_ids(ctx, owner).unwrap_or_default() {
+        if let Some(mut m) = ctx.db.monster().monster_id().find(monster_id) {
+            m.current_hp = m.stat_hp;
+            update_monster_synced(ctx, m)?;
+        }
+    }
+    Ok(())
+}
+
+/// Where a whited-out character standing in `zone` is put: the tile of the heal location
+/// with the lowest `location_id` in that zone; when the zone has none, of the lowest
+/// `location_id` in any zone; when content has no heal location at all, the world spawn.
+/// What a location costs and its cooldown play no part.
+pub(crate) fn whiteout_destination(defs: &[HealLocationDef], zone: u32) -> Relocation {
+    let in_zone = defs
+        .iter()
+        .filter(|d| d.zone_id == zone)
+        .min_by_key(|d| d.location_id);
+    match in_zone.or_else(|| defs.iter().min_by_key(|d| d.location_id)) {
+        Some(d) => Relocation {
+            zone_id: d.zone_id,
+            tile_x: d.tile_x,
+            tile_y: d.tile_y,
+        },
+        None => {
+            let at = game_core::spawn();
+            Relocation {
+                zone_id: crate::ZONE_0,
+                tile_x: at.x,
+                tile_y: at.y,
+            }
+        }
+    }
+}
+
+/// The whiteout, asked for the identity of each side of a battle that has just finished
+/// (`tactics::finish`, after the HP write-back): `white_out_if_fainted_onto` over the shipped
+/// heal locations. Content that fails to load is logged and read as no heal location.
+pub(crate) fn white_out_if_fainted(ctx: &ReducerContext, player: Identity) {
+    let heal_locations = match crate::content_cache::cached_heal_locations() {
+        Ok(defs) => defs.as_slice(),
+        Err(e) => {
+            log::error!(
+                "{{\"evt\":\"whiteout_content_error\",\"reason\":\"{}\"}}",
+                crate::guards::json_escape(&e)
+            );
+            &[]
+        }
+    };
+    white_out_if_fainted_onto(ctx, player, heal_locations);
+}
+
+/// A player whose party holds no conscious monster is healed in full, at no cost and with
+/// no cooldown read or written, and the zone tick is asked to put its character on
+/// `whiteout_destination(heal_locations, zone)` for the zone the character stands in
+/// (`movement::request_relocation`).
+///
+/// Nothing happens for an identity with a conscious party monster, with no party (the wild
+/// side's identity owns no monster) or with no character in the game. The party is the
+/// stored one, whether a monster fought in the battle or not; Storage is neither counted nor
+/// healed. Never fails: a heal that errors is logged and the relocation is still asked for.
+pub(crate) fn white_out_if_fainted_onto(
+    ctx: &ReducerContext,
+    player: Identity,
+    heal_locations: &[HealLocationDef],
+) {
+    let Some(party) = lead_party_ids(ctx, player) else {
+        return;
+    };
+    let conscious = party.iter().any(|&monster_id| {
+        let m = ctx.db.monster().monster_id().find(monster_id);
+        m.is_some_and(|m| m.current_hp > 0)
+    });
+    if conscious {
+        return;
+    }
+    let Some(ch) = character_of(ctx, player) else {
+        return;
+    };
+    if let Err(e) = restore_party(ctx, player) {
+        log::error!(
+            "{{\"evt\":\"whiteout_heal_error\",\"player\":\"{player}\",\"reason\":\"{}\"}}",
+            crate::guards::json_escape(&e)
+        );
+    }
+    let to = whiteout_destination(heal_locations, ch.zone_id);
+    crate::movement::request_relocation(ctx, &ch, to);
+    log::info!(
+        "{{\"evt\":\"whiteout\",\"player\":\"{player}\",\"zone\":{},\"x\":{},\"y\":{}}}",
+        to.zone_id,
+        to.tile_x,
+        to.tile_y
+    );
 }
 
 // ===========================================================================

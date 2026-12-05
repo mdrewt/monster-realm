@@ -557,6 +557,7 @@ mod nh {
             queue,
             last_input_seq,
             lock_allowance: 0,
+            pending_relocation: None,
         }
     }
 
@@ -7512,6 +7513,599 @@ mod nh {
             check(b()),
             Err(REJECT_CHARACTER_MOVED.to_string()),
             "control: the row's own identity is refused"
+        );
+    }
+
+    // --- A pending relocation, applied by the zone's next tick ---------------
+
+    /// The request a whiteout stores: zone 0 tile (8, 3).
+    fn wo_request() -> Option<crate::schema::Relocation> {
+        Some(crate::schema::Relocation {
+            zone_id: 0,
+            tile_x: 8,
+            tile_y: 3,
+        })
+    }
+
+    /// The stored `move_intent` row of `entity_id`.
+    fn wo_intent_row(w: &World<'_>, entity_id: u64) -> MoveIntent {
+        w.intents
+            .rows()
+            .into_iter()
+            .find(|i| i.entity_id == entity_id)
+            .expect("move_intent row")
+    }
+
+    /// `entity_id`'s character as `(zone, x, y, facing, action)`.
+    fn wo_stands(w: &World<'_>, entity_id: u64) -> (u32, i32, i32, Direction, ActionState) {
+        let c = w.character(entity_id);
+        (c.zone_id, c.tile_x, c.tile_y, c.facing, c.action)
+    }
+
+    /// `entity_id`'s `character` and `move_intent` rows, encoded.
+    fn wo_rows_of(w: &World<'_>, entity_id: u64) -> (Vec<u8>, Vec<u8>) {
+        (
+            to_vec(&w.character(entity_id)).unwrap(),
+            to_vec(&wo_intent_row(w, entity_id)).unwrap(),
+        )
+    }
+
+    /// Every table of the world but `character` and `move_intent`, encoded.
+    fn wo_rest(w: &World<'_>) -> Vec<Vec<u8>> {
+        vec![
+            to_vec(&w.players.rows()).unwrap(),
+            to_vec(&w.battles.rows()).unwrap(),
+            to_vec(&w.monsters.rows()).unwrap(),
+            to_vec(&w.pubs.rows()).unwrap(),
+            to_vec(&w.offers.rows()).unwrap(),
+            to_vec(&w.ticks.rows()).unwrap(),
+        ]
+    }
+
+    /// A standing character whose intent row holds a pending relocation is put on the
+    /// request's tile by its zone's next tick: Idle, facing kept, both queues empty, the
+    /// accepted seq published, the allowance 0 and the request cleared, in one `character`
+    /// write and one `move_intent` write. A bystander of the zone is left byte-equal, and a
+    /// later tick writes nothing.
+    ///
+    /// kills: the request read only after the empty-queue branch (a standing character is
+    /// never relocated); the request left set (relocated again every tick); the action left as
+    /// it was; every character of the zone relocated; the facing reset.
+    #[test]
+    fn nh_a_pending_relocation_puts_a_standing_character_on_its_tile_idle_wr261204k_1() {
+        let fx = fixture();
+        let w = world(&fx);
+        w.ticks.seed(&sr10_row(1, 0));
+        w.bystander(0);
+        w.join(
+            a(),
+            1,
+            Character {
+                tile_x: 2,
+                tile_y: 1,
+                facing: Direction::East,
+                acked_seq: 9,
+                ..character(1, vec![], ActionState::Walking)
+            },
+        );
+        w.set_intent(MoveIntent {
+            pending_relocation: wo_request(),
+            ..intent(1, vec![], 9)
+        });
+        let bystander_before = wo_rows_of(&w, BYSTANDER);
+        let rest_before = wo_rest(&w);
+
+        Walk::tick(&fx, T0 + 100);
+        assert_eq!(
+            tick_writes(&fx),
+            (1, 1),
+            "one character write and one move_intent write"
+        );
+        assert_eq!(
+            wo_stands(&w, 1),
+            (0, 8, 3, Direction::East, ActionState::Idle),
+            "the character stands Idle on zone 0 (8, 3), still facing East"
+        );
+        assert_eq!(w.published(1), (vec![], 9), "the published pair is ([], 9)");
+        assert_eq!(
+            w.intent_full(1),
+            (vec![], 9, 0),
+            "the intent row is ([], 9) with allowance 0"
+        );
+        assert_eq!(
+            wo_intent_row(&w, 1).pending_relocation,
+            None,
+            "the request is cleared"
+        );
+        assert_eq!(
+            wo_rows_of(&w, BYSTANDER),
+            bystander_before,
+            "the bystander's character and intent rows are byte-equal"
+        );
+        assert!(
+            wo_rest(&w) == rest_before,
+            "every other table is byte-equal (zone 0 keeps its one schedule row)"
+        );
+
+        Walk::tick(&fx, T0 + 200);
+        assert_eq!(tick_writes(&fx), (0, 0), "a later tick writes nothing");
+        assert_eq!(
+            wo_stands(&w, 1),
+            (0, 8, 3, Direction::East, ActionState::Idle),
+            "the character stays on the heal tile"
+        );
+    }
+
+    /// A pending relocation is applied ahead of a battler's kept queue: the tick puts the
+    /// character on the request's tile with no step taken from either tile, empties both
+    /// queues, sets the allowance to 0, clears the request and publishes the seq unchanged,
+    /// in one `character` write and one `move_intent` write. The battle row is untouched and
+    /// the next tick writes nothing.
+    ///
+    /// kills: the kept step drained first (the relocation overtaken); a step drained from the
+    /// destination in the same tick; the queue or the allowance kept; the ack rewound or bumped.
+    #[test]
+    fn nh_a_pending_relocation_is_applied_ahead_of_a_kept_queue_and_clears_it_wr261204k_1() {
+        for x in 1..=3 {
+            assert!(
+                zone0_plain(game_core::TilePos { x, y: 1 }),
+                "PRECONDITION: ({x}, 1) is plain floor"
+            );
+        }
+        for (x, y) in [(7, 3), (8, 3)] {
+            assert!(
+                zone0_plain(game_core::TilePos { x, y }),
+                "PRECONDITION: ({x}, {y}) is plain floor, so a step west of the heal tile moves"
+            );
+        }
+        let west = MoveInput::Step(Direction::West);
+        let fx = fixture();
+        let w = world(&fx);
+        w.ticks.seed(&sr10_row(1, 0));
+        w.join(
+            a(),
+            1,
+            Character {
+                tile_x: 3,
+                tile_y: 1,
+                acked_seq: 5,
+                ..character(1, vec![west, west], ActionState::Idle)
+            },
+        );
+        w.set_intent(MoveIntent {
+            pending_relocation: wo_request(),
+            ..intent_allowing(1, vec![west, west], 5, 1)
+        });
+        w.battles.seed(&battle(
+            1,
+            a(),
+            crate::WILD_IDENTITY,
+            BattleOutcome::Ongoing,
+        ));
+        let rest_before = wo_rest(&w);
+
+        Walk::tick(&fx, T0 + 100);
+        assert_eq!(
+            tick_writes(&fx),
+            (1, 1),
+            "one character write and one move_intent write"
+        );
+        assert_eq!(
+            wo_stands(&w, 1),
+            (0, 8, 3, Direction::South, ActionState::Idle),
+            "the character stands Idle exactly on zone 0 (8, 3), facing kept"
+        );
+        assert_eq!(w.published(1), (vec![], 5), "the published pair is ([], 5)");
+        assert_eq!(
+            w.intent_full(1),
+            (vec![], 5, 0),
+            "the intent row is ([], 5) with allowance 0"
+        );
+        assert_eq!(
+            wo_intent_row(&w, 1).pending_relocation,
+            None,
+            "the request is cleared"
+        );
+        assert!(
+            wo_rest(&w) == rest_before,
+            "the battle row and every other table are byte-equal"
+        );
+
+        Walk::tick(&fx, T0 + 200);
+        assert_eq!(tick_writes(&fx), (0, 0), "a later tick writes nothing");
+        assert_eq!(
+            wo_stands(&w, 1),
+            (0, 8, 3, Direction::South, ActionState::Idle),
+            "the character stays on the heal tile"
+        );
+    }
+
+    /// A pending relocation into another zone moves the character row there and arms that
+    /// zone's tick: zone 0 holds exactly one schedule row afterwards, whether it held none or
+    /// one before (the one it held is kept).
+    ///
+    /// kills: the tile written without the zone; the destination zone left unarmed (the
+    /// character never ticks again); a second schedule row for an armed zone.
+    #[test]
+    fn nh_a_pending_relocation_into_another_zone_moves_the_row_and_arms_that_zones_tick_wr261204k_1(
+    ) {
+        let zone1 = crate::content_cache::cached_zone_tile_map(1).expect("zone 1 map");
+        let start = game_core::TilePos { x: 2, y: 1 };
+        assert!(
+            zone1.is_walkable(start) && zone1.warp_at(start).is_none(),
+            "PRECONDITION: zone 1 (2, 1) is walkable and no warp"
+        );
+        for armed_before in [false, true] {
+            let fx = fixture();
+            let w = world(&fx);
+            w.ticks.seed(&sr10_row(7, 1));
+            if armed_before {
+                w.ticks.seed(&sr10_row(8, 0));
+            }
+            w.join(
+                a(),
+                1,
+                Character {
+                    zone_id: 1,
+                    tile_x: start.x,
+                    tile_y: start.y,
+                    acked_seq: 4,
+                    ..character(1, vec![], ActionState::Idle)
+                },
+            );
+            w.set_intent(MoveIntent {
+                pending_relocation: wo_request(),
+                ..intent(1, vec![], 4)
+            });
+
+            sr10_tick(&fx, 1, 7, T0 + 100);
+            assert_eq!(
+                tick_writes(&fx),
+                (1, 1),
+                "zone 0 armed before: {armed_before}: one write each"
+            );
+            assert_eq!(
+                wo_stands(&w, 1),
+                (0, 8, 3, Direction::South, ActionState::Idle),
+                "zone 0 armed before: {armed_before}: the character is in zone 0 on (8, 3)"
+            );
+            assert_eq!(w.published(1), (vec![], 4), "armed before: {armed_before}");
+            assert_eq!(
+                w.intent_full(1),
+                (vec![], 4, 0),
+                "armed before: {armed_before}"
+            );
+            assert_eq!(
+                wo_intent_row(&w, 1).pending_relocation,
+                None,
+                "armed before: {armed_before}: the request is cleared"
+            );
+            let zone0: Vec<u64> = w
+                .ticks
+                .rows()
+                .iter()
+                .filter(|t| t.zone_id == 0)
+                .map(|t| t.id)
+                .collect();
+            assert_eq!(
+                zone0.len(),
+                1,
+                "zone 0 armed before: {armed_before}: zone 0 holds exactly one schedule row"
+            );
+            if armed_before {
+                assert_eq!(zone0, vec![8], "the row zone 0 held is the one it keeps");
+            }
+        }
+    }
+
+    /// Each intake reducer accepted between the request and the tick keeps the request on
+    /// the intent row; the tick then relocates, empties both queues and publishes the
+    /// accepted seq.
+    ///
+    /// kills: an intake reducer that rebuilds the row without the request; a tick that keeps
+    /// the accepted input queued (or drains it) after the relocation.
+    #[test]
+    fn nh_an_input_accepted_before_the_tick_keeps_the_pending_relocation_wr261204k_1() {
+        let west = MoveInput::Step(Direction::West);
+        for label in ["enqueue_move", "set_move", "clear_queue"] {
+            let fx = fixture();
+            let w = world(&fx);
+            w.ticks.seed(&sr10_row(1, 0));
+            w.join(
+                a(),
+                1,
+                Character {
+                    tile_x: 2,
+                    tile_y: 1,
+                    acked_seq: 3,
+                    ..character(1, vec![], ActionState::Idle)
+                },
+            );
+            w.set_intent(MoveIntent {
+                pending_relocation: wo_request(),
+                ..intent(1, vec![], 3)
+            });
+            let (got, queued) = match label {
+                "enqueue_move" => (
+                    fx.run_as_at(a(), at(T0), |ctx| enqueue_move(ctx, west, 4)),
+                    vec![west],
+                ),
+                "set_move" => (
+                    fx.run_as_at(a(), at(T0), |ctx| set_move(ctx, west, 4)),
+                    vec![west],
+                ),
+                _ => (fx.run_as_at(a(), at(T0), |ctx| clear_queue(ctx, 4)), vec![]),
+            };
+            assert_eq!(got, Ok(()), "{label} is accepted");
+            let row = wo_intent_row(&w, 1);
+            assert_eq!(
+                (row.queue, row.last_input_seq, row.pending_relocation),
+                (
+                    queued,
+                    4,
+                    Some(crate::schema::Relocation {
+                        zone_id: 0,
+                        tile_x: 8,
+                        tile_y: 3,
+                    })
+                ),
+                "{label}: the intent row holds the input, seq 4 and the request"
+            );
+
+            Walk::tick(&fx, T0 + 100);
+            assert_eq!(
+                wo_stands(&w, 1),
+                (0, 8, 3, Direction::South, ActionState::Idle),
+                "{label}: the character stands Idle on zone 0 (8, 3)"
+            );
+            assert_eq!(
+                w.published(1),
+                (vec![], 4),
+                "{label}: the accepted seq is published with an empty queue"
+            );
+            assert_eq!(
+                w.intent_full(1),
+                (vec![], 4, 0),
+                "{label}: the intent queue is empty"
+            );
+            assert_eq!(
+                wo_intent_row(&w, 1).pending_relocation,
+                None,
+                "{label}: the request is cleared"
+            );
+        }
+    }
+
+    /// A relocated character's next step is taken from the request's tile: a `Step(West)`
+    /// accepted after the relocating tick puts it on (7, 3) of zone 0.
+    ///
+    /// kills: a relocation that leaves the row in a state the next step is computed from the
+    /// tile the character stood on before.
+    #[test]
+    fn nh_a_relocated_character_walks_on_from_its_tile_wr261204k_1() {
+        assert!(
+            zone0_plain(game_core::TilePos { x: 7, y: 3 }),
+            "PRECONDITION: zone 0 (7, 3), west of the heal tile, is plain floor and no warp"
+        );
+        let fx = fixture();
+        let w = world(&fx);
+        w.ticks.seed(&sr10_row(1, 0));
+        w.join(
+            a(),
+            1,
+            Character {
+                tile_x: 2,
+                tile_y: 1,
+                acked_seq: 3,
+                ..character(1, vec![], ActionState::Idle)
+            },
+        );
+        w.set_intent(MoveIntent {
+            pending_relocation: wo_request(),
+            ..intent(1, vec![], 3)
+        });
+        Walk::tick(&fx, T0 + 100);
+        let c = w.character(1);
+        assert_eq!(
+            (c.zone_id, c.tile_x, c.tile_y),
+            (0, 8, 3),
+            "the relocating tick puts the character on zone 0 (8, 3)"
+        );
+
+        assert_eq!(
+            fx.run_as_at(a(), at(T0 + 150), |ctx| enqueue_move(
+                ctx,
+                MoveInput::Step(Direction::West),
+                4
+            )),
+            Ok(())
+        );
+        Walk::tick(&fx, T0 + 200);
+        assert_eq!(
+            wo_stands(&w, 1),
+            (0, 7, 3, Direction::West, ActionState::Walking),
+            "the step west is taken from (8, 3)"
+        );
+        assert_eq!(w.published(1), (vec![], 4), "the step's seq is published");
+    }
+
+    /// `save_last_position` saves a pending relocation's zone and tile with the character's
+    /// own facing; a character whose intent row holds no request, and one with no intent row,
+    /// are saved on their own zone, tile and facing.
+    ///
+    /// kills: the request ignored (the character's tile saved); the request's tile saved with
+    /// a reset facing; a character without a request or without an intent row saved
+    /// somewhere else.
+    #[test]
+    fn nh_save_last_position_saves_a_pending_relocations_tile_with_the_characters_facing_wr261204k_3(
+    ) {
+        let fx = fixture();
+        let (w, saved) = sr11_world(&fx);
+        let c = Identity::from_byte_array([0xC3; 32]);
+        w.join(
+            a(),
+            1,
+            Character {
+                zone_id: 1,
+                tile_x: 3,
+                tile_y: 4,
+                facing: Direction::West,
+                ..character(1, vec![], ActionState::Idle)
+            },
+        );
+        w.set_intent(MoveIntent {
+            pending_relocation: wo_request(),
+            ..intent(1, vec![], 0)
+        });
+        w.join(
+            b(),
+            2,
+            Character {
+                tile_x: 2,
+                tile_y: 1,
+                facing: Direction::North,
+                ..character(2, vec![], ActionState::Idle)
+            },
+        );
+        w.chars.seed(&Character {
+            zone_id: 1,
+            tile_x: 6,
+            tile_y: 2,
+            facing: Direction::East,
+            ..character(3, vec![], ActionState::Idle)
+        });
+        for (who, entity_id) in [(a(), 1u64), (b(), 2), (c, 3)] {
+            fx.run_as_at(who, at(T0), |ctx| {
+                crate::movement::save_last_position(ctx, who, entity_id);
+            });
+        }
+        let row_of = |who: Identity| {
+            to_vec(
+                &saved
+                    .rows()
+                    .into_iter()
+                    .find(|r| r.owner_identity == who)
+                    .expect("a saved row"),
+            )
+            .unwrap()
+        };
+        assert_eq!(saved.rows().len(), 3, "one saved row per owner");
+        assert_eq!(
+            row_of(a()),
+            to_vec(&sr11_saved(a(), 0, 8, 3, Direction::West)).unwrap(),
+            "A is saved on the request's zone 0 (8, 3), facing West"
+        );
+        assert_eq!(
+            row_of(b()),
+            to_vec(&sr11_saved(b(), 0, 2, 1, Direction::North)).unwrap(),
+            "B, with no request, is saved where it stands"
+        );
+        assert_eq!(
+            row_of(c),
+            to_vec(&sr11_saved(c, 1, 6, 2, Direction::East)).unwrap(),
+            "a character with no intent row is saved where it stands"
+        );
+    }
+
+    /// A player who leaves with a pending relocation joins again on the request's tile: the
+    /// disconnect's save, then the deletion of its `character`, `move_intent` and `player`
+    /// rows, then `join_game` puts the character on zone 0 (8, 3) with its facing, Idle, and
+    /// consumes the saved row.
+    ///
+    /// kills: the request lost with the intent row (the player back where it stood, far from
+    /// the healer); the destination not resumable by `join_game`.
+    #[test]
+    fn nh_a_player_who_left_with_a_pending_relocation_joins_on_its_tile_wr261204k_3() {
+        let fx = fixture();
+        let (w, saved) = sr11_world(&fx);
+        w.join(
+            a(),
+            1,
+            Character {
+                tile_x: 2,
+                tile_y: 1,
+                facing: Direction::North,
+                ..character(1, vec![], ActionState::Idle)
+            },
+        );
+        w.set_intent(MoveIntent {
+            pending_relocation: wo_request(),
+            ..intent(1, vec![], 0)
+        });
+        fx.run_as_at(a(), at(T0), |ctx| {
+            crate::movement::save_last_position(ctx, a(), 1);
+        });
+        assert_eq!(w.chars.remove(1), 1, "the character row is removed");
+        assert_eq!(w.intents.remove(1), 1, "the move_intent row is removed");
+        assert_eq!(w.players.remove(a()), 1, "the player row is removed");
+
+        assert_eq!(sr11_join(&fx, a()), Ok(()));
+        assert_eq!(
+            sr11_stands(&w, a()),
+            (0, 8, 3, Direction::North, ActionState::Idle),
+            "the character joins Idle on zone 0 (8, 3), facing North"
+        );
+        assert!(saved.rows().is_empty(), "the saved row is consumed");
+    }
+
+    /// An account move of a source in the game whose intent row holds a pending relocation
+    /// saves, under the destination, the request's zone and tile with the character's facing,
+    /// and leaves the source no `player`, `character` or `move_intent` row.
+    ///
+    /// kills: the account move saves the character's own tile and drops the pending
+    /// relocation; the request's tile saved with a reset facing; the request's tile saved
+    /// under the source identity.
+    #[test]
+    fn nh_an_account_move_carries_a_pending_relocations_tile_to_the_destination_wr261204k_3() {
+        let fx = fixture();
+        let (w, saved) = lpw42_world(&fx);
+        lpw42_live(&w, a());
+        let requested = MoveIntent {
+            pending_relocation: wo_request(),
+            ..intent(LPW42_ENTITY, vec![MoveInput::Step(Direction::North)], 6)
+        };
+        let requested_bytes = to_vec(&requested).unwrap();
+        w.set_intent(requested);
+        let live = w.character(LPW42_ENTITY);
+        assert_eq!(
+            (live.zone_id, live.tile_x, live.tile_y, live.facing),
+            (1, 5, 7, Direction::West),
+            "PRECONDITION: A stands in zone 1 on (5, 7) facing West"
+        );
+        assert_ne!(
+            (live.zone_id, live.tile_x, live.tile_y),
+            (0, 8, 3),
+            "PRECONDITION: the live zone and tile are not the request's"
+        );
+        assert_eq!(
+            to_vec(&wo_intent_row(&w, LPW42_ENTITY)).unwrap(),
+            requested_bytes,
+            "PRECONDITION: A's intent row holds the request to zone 0 (8, 3)"
+        );
+
+        fx.run_as_at(b(), at(T0), |ctx| {
+            crate::movement::move_position(ctx, a(), b())
+        });
+
+        assert_eq!(
+            lpw42_enc(saved.rows()),
+            lpw42_enc(vec![sr11_saved(b(), 0, 8, 3, Direction::West)]),
+            "one row, at the destination, holding the request's zone 0 (8, 3) facing West"
+        );
+        assert!(
+            w.players
+                .rows()
+                .iter()
+                .all(|p| p.identity != a() && p.identity != b()),
+            "no player row at the source, none re-keyed to the destination"
+        );
+        assert!(
+            w.chars.rows().iter().all(|c| c.entity_id != LPW42_ENTITY),
+            "the source's character is deleted"
+        );
+        assert!(
+            w.intents.rows().iter().all(|i| i.entity_id != LPW42_ENTITY),
+            "the source's move_intent is deleted"
         );
     }
 }

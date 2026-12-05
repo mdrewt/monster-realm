@@ -2386,6 +2386,7 @@ fn enqueue_move_without_a_party_reads_no_trade_offer_index_ts0b() {
         queue: vec![],
         last_input_seq: 0,
         lock_allowance: 0,
+        pending_relocation: None,
     });
     players.seed(&crate::schema::Player {
         identity: me,
