@@ -12,6 +12,9 @@
 //! (`grant_lock_allowance`): the intake reducers admit that many more inputs
 //! during the battle and refuse the rest, and the tick drains a battler's queue
 //! like any other, so its avatar comes to rest on the tile its inputs aimed at.
+//! A player whose party a battle leaves with no conscious monster is the
+//! exception: the tick puts its character on a heal location's tile
+//! (`request_relocation`), ahead of whatever its queue still holds.
 //! A zone ticks only while a player's character is in it (`arm_zone_tick` on
 //! entry; the tick that finds the zone empty sends its NPCs home and removes the
 //! schedule). The `movement_tick_schedule` scheduled `#[table]`
@@ -576,7 +579,8 @@ fn battle_allowance_after_input(ctx: &ReducerContext, reducer: &str) -> Result<O
 /// intake reducers admit that many more inputs during the battle, so the
 /// battler's avatar ends on the tile its inputs aimed at and moves at most
 /// `MAX_INPUTS_IN_FLIGHT` tiles after the start (docs/DECISIONS.md "Battle
-/// lifecycle and PvP").
+/// lifecycle and PvP"). A relocation the tick applies (`request_relocation`)
+/// ends both: it clears the queue and sets the allowance to 0.
 ///
 /// Writes only the private `move_intent` row, and nothing when `player` has no
 /// `player` row or no intent row. A start made inside `movement_tick` (a wild

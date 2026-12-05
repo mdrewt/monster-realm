@@ -322,9 +322,10 @@ Views, deploy, settlement and the erase step: `ARCHITECTURE.md` "Schema and priv
 ## Movement intent is private; the tick publishes it
 
 **Decision.** A player's movement intent (the undrained queue and the monotonic seq guard) is
-stored in the private `move_intent` table, one row per player character. The intent reducers, and a
-battle start setting the lock allowance, write that row and touch no public row; `lock_allowance`
-is part of the private row and is never published. The zone's `movement_tick`
+stored in the private `move_intent` table, one row per player character. The intent reducers, a
+battle start setting the lock allowance and a battle's finish asking for a relocation write that
+row and touch no public row; `lock_allowance` and `pending_relocation` are part of the private
+row and are never published. The zone's `movement_tick`
 is the only writer of the published queue and ack on the `character` row: it copies the private
 pair there in the update that carries the position, writes the row only when something changed, and
 publishes whenever the private pair differs from the published one, so the owner learns of every
@@ -432,7 +433,8 @@ Delay, batch bound and arming: `ARCHITECTURE.md` "Schema and privacy model".
 ## A session resumes where it left off
 
 **Decision.** A returning account's character appears on the zone, tile and facing its last
-character had when the account's last connection closed. The position is saved at that last
+character had when the account's last connection closed (the zone and tile of a pending whiteout
+relocation, when one is pending, and the character's facing). The position is saved at that last
 disconnect only, in a private table owned by movement with one row per identity, and consumed at
 the next join, so a row exists only while the account has no character. A first join starts on the
 authored spawn. One fallback rule: the saved position is used when its zone still has a map and the
@@ -844,7 +846,8 @@ sequence guard and sets a lock allowance of `MAX_INPUTS_IN_FLIGHT` minus the que
 below 0. During the battle the intake reducers admit that many more inputs, each taking one, and
 refuse the rest. The movement tick drains a battler's queue like anyone else's, warps included, and
 a battler's step starts no wild battle. So a battler moves at most `MAX_INPUTS_IN_FLIGHT` tiles
-after the start. Accepting a challenge opens a tactical battle: secret queue rows under
+after the start; the whiteout's relocation at a battle's end is not one of those tiles (see the
+next entry). Accepting a challenge opens a tactical battle: secret queue rows under
 a 30 s window each time the battle waits on a unit, forfeit on the fourth auto-pass or the last
 connection closing. Challenges expire after 120 s. Only battles between two distinct real players
 change the public rating (Elo from 1000, no floor). When an identity's last connection closes,
@@ -860,11 +863,40 @@ a stale or hostile client can add; the server does not rely on a client-sent `cl
 
 **Rules out.** Per-call-site battle checks; forfeiting on any single socket close; rating practice
 or wild battles; dropping the queue at a battle start; an unbounded or client-stated allowance; an
-allowance recomputed from the live queue during the battle (it is set once at the start and only
-counts down); relying on a client-sent `clear_queue` to end pre-battle movement.
+allowance recomputed from the live queue during the battle (it is set once at the start, counts
+down, and is cleared when a whiteout relocates the character); relying on a client-sent
+`clear_queue` to end pre-battle movement.
 
 The guards, the disconnect sweep and the 1v1 tables no live path writes: `ARCHITECTURE.md`
 "server-module: the authority" ("Lifecycle"; "Battles, trades and the rest", PvE and PvP).
+
+## A fainted party whites out: a free heal, and a relocation only the tick applies
+
+**Decision.** When a battle finishes, each player whose stored party holds no conscious monster is
+healed in full and sent to a heal location: the one with the lowest id in the character's zone,
+else the lowest id in any zone, else the world spawn. The trigger is the party's state, whatever
+the battle's kind, its outcome or the way it closed. The finish heals and stores the destination
+in the private `move_intent` row; it moves no character. The zone's next tick applies the
+relocation ahead of any queued step, clearing the queue and the lock allowance, and a character
+deleted before that tick has the destination saved as its `last_position`. The whiteout charges
+nothing, neither reads nor starts the heal cooldown, and carries no penalty; no penalty is a
+default (`decision-defaulted:whiteout-penalty=none`) the operator may overrule.
+
+**Why.** The operator asked for a whiteout, a return to the healer, after a lost battle. The party
+is the trigger because it is the state that needs one: a party with nothing standing is refused
+every wild battle and can only walk to a healer. The tick stays the only writer of position,
+published queue and ack, so a client never receives the jump without the emptied queue and the
+ack that go with it, and a step kept from before the battle cannot land after the jump. The
+destination is computed from content at the finish, so no home healer is stored, migrated,
+exported or erased per player. Healing is free at every shipped heal location, so the whiteout
+saves a walk and the heal's cooldown and nothing else; a player can lose on purpose to travel to
+the healer, which the no-penalty default accepts.
+
+**Rules out.** Moving a character from the finish; a relocation applied anywhere but in the tick;
+a trigger keyed on the battle's kind or outcome; a stored home healer per player; a penalty
+without an operator ruling.
+
+The request, the tick's arm and the saved position: `ARCHITECTURE.md` "Movement".
 
 ## Queued actions halt-and-return; the idle clock resets on every accepted submit
 

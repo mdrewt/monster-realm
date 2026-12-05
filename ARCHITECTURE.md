@@ -300,8 +300,8 @@ past `MAX_ITEM_STACK` or `MAX_BALANCE` is refused before anything moves (`check_
   stays terminal so the legacy wild resolver skips it), then its trade offers and trade sessions, PvP battles,
   legacy wild battles and challenges (`resolve_all_live_interactions`), then deletes
   the conversation, character and player rows. As it deletes the character it saves
-  the character's zone, tile and facing in the private `last_position` table
-  (`movement::save_last_position`).
+  the character's facing and its zone and tile (those of a pending relocation, when one is
+  pending) in the private `last_position` table (`movement::save_last_position`).
 - Schedules. In a world with nobody connected the schedules that keep running are the 60 s
   `mr_heartbeat`, which writes no row, and, once the owner has named the host's identity,
   the hourly `host_account_check` tick. Every reaper is a one-shot armed when something is
@@ -325,7 +325,8 @@ Movement is paced by the server, per zone. A client sends intent (`enqueue_move`
 `set_move`, `clear_queue`) tagged with a strictly increasing `seq`. The intent lives
 in the private `move_intent` table, one row per player character keyed by
 `character.entity_id`: the undrained queue
-(capped at `MOVE_QUEUE_CAP`) and `last_input_seq`. `guards::authorize_move` rejects a
+(capped at `MOVE_QUEUE_CAP`), `last_input_seq`, `lock_allowance` and `pending_relocation`
+(both below). `guards::authorize_move` rejects a
 seq at or below that value, and the reducer then writes the queue and the new seq in
 one `move_intent` update. An accepted input reads the caller's `player` row for its
 entity id, reads no `character` row, and writes neither, so it changes nothing any
@@ -333,7 +334,7 @@ client subscribes to.
 
 A zone has an interval schedule row that runs `movement_tick` every `STEP_MS` only
 while a player's character is in it. `movement::arm_zone_tick` inserts the row when a
-player enters (`join_game` for the zone it starts in, the tick's warp arm, and in the
+player enters (`join_game` for the zone it starts in, the tick's warp and relocation arms, and in the
 load-test build `dev_place_in_load_zone`) and never adds a second row for a zone. The tick that finds no player's character in its zone puts each of the zone's
 NPCs back on its home tile, Idle, writing only the rows that differ, and deletes the
 zone's row, so leaving, warping out, disconnecting, timing out and account deletion all disarm the zone
@@ -367,18 +368,34 @@ up to one tick after the input was accepted, and every other client receives one
 and sets `move_intent.lock_allowance` to `MAX_INPUTS_IN_FLIGHT` minus the queue's length, never
 below 0 (`movement::grant_lock_allowance`, rule `game_core::lock_allowance`, from
 `tactics::start_wild_tactical` and `tactics::start_pvp_tactical`), writing no public row;
-the allowance is never published. The tick decides a drained step's grass
-encounter before it writes that step's `character` row, so a wild battle it starts is published
-with the queue that remains in the same update, and the tick sets the allowance from that
-remaining queue. During a battle `enqueue_move` and
+the allowance is never published. The tick writes a drained step's
+`move_intent` row, then decides its grass encounter, then writes that step's `character` row, so
+a wild battle it starts sets the allowance on the stored row from the queue that remains (the
+start reads that row) and is published with that queue in the same update. During a battle `enqueue_move` and
 `set_move` admit an input only while the caller's allowance is above 0; an admitted input takes one
 in the same `move_intent` write and writes nothing else. With none left they refuse, before the seq
 guard and before any write; `clear_queue` stays allowed and does not change the allowance. The
 tick drains a battler's queue like anyone else's, one input a tick, but a battler's step starts no
 wild battle and draws nothing from the random stream. So after a start a battler moves at most
-`MAX_INPUTS_IN_FLIGHT` tiles in all, and its avatar comes to rest on the tile its inputs aimed at;
+`MAX_INPUTS_IN_FLIGHT` tiles in all, and its avatar comes to rest on the tile its inputs aimed at,
+unless its battle ends in a whiteout (below);
 the server queue cap equals that bound (a compile-time assert in game-core). Quality-Time accrues in
 `enqueue_move` outside a battle only.
+
+A battle's finish (`tactics::finish`, whatever the kind or outcome of the battle and the way it
+closed) calls `raising::white_out_if_fainted` for each of the anchor's two identities. One whose
+stored party holds no monster with `current_hp > 0` and which has a character gets every party
+monster set to full HP (`raising::restore_party`; no cost, no cooldown, Storage untouched) and a
+`Relocation` stored in `move_intent.pending_relocation` (`movement::request_relocation`, which
+seeds a missing row). The destination (`raising::whiteout_destination`) is the heal location with
+the lowest `location_id` in the character's zone, else the lowest of any zone, else the world spawn
+(`game_core::spawn`, zone 0). The finish writes no `character` row. In `movement_tick`, as soon as
+a character's intent row is in hand and before anything else the tick does for it, a pending
+relocation is taken, `lock_allowance` is set to 0 and `movement::arrive` writes the zone and tile,
+`Idle`, the cleared queue and the ack (`publish_intent`) in one `character` update, updates the
+intent row and arms the destination zone's tick. It takes the place of that tick's drain, so a
+kept queue's step cannot land after it; the warp arm is the same `arrive` call. The tick does not
+validate the tile.
 
 `join_game` puts the character where the account's last one stood: it consumes the
 identity's `last_position` row (`movement::take_start`) and uses it when the saved zone
@@ -389,7 +406,8 @@ Nothing writes `last_position` while a character exists, so a step costs no extr
 disconnect while another connection of the identity is live saves nothing, and what a
 battle, a trade or a conversation does on a disconnect moves no character: the position
 saved after a wild battle's auto-flee or a PvP forfeit is the character's tile at that moment,
-which is up to `MAX_INPUTS_IN_FLIGHT` tiles, or one warp, from where the battle found it.
+which is up to `MAX_INPUTS_IN_FLIGHT` tiles, or one warp, from where the battle found it, unless
+that close leaves the party with no conscious monster: then it is the whiteout destination.
 `last_position` is `Erase` in `DATA_LIFECYCLE_MANIFEST`: the
 deletion cascade deletes the row (`movement::erase_last_position`), and during the grace
 period `join_game` is refused before it reads the row, so a cancelled deletion resumes like
@@ -404,7 +422,7 @@ from inside the game carries in its `character` row.
 the account-deletion cascade delete it with the character. A character with no intent
 row is an NPC. Should a player character ever lack one, the row is created from its
 published queue and `character.acked_seq` (`movement::seed_intent`) by its first move
-call or by the tick.
+call, by the tick or by `request_relocation`.
 
 ### Battles, trades and the rest
 
@@ -757,9 +775,9 @@ identity's next successful check deletes the row, and until then `join_game` and
 `complete_guest_claim` refuse it (`this character is playing on another client; sign in again to
 play here`), so checking in again with the same account moves the character back.
 
-- **Position.** A source that is in the game has its character's zone, tile and facing saved as the
-  destination's `last_position`, and its `character`, `move_intent` and `player` rows are deleted,
-  the `player` row last. The destination's own `join_game` makes its character there. The source's
+- **Position.** A source that is in the game has its character's facing and zone and tile (a pending
+  relocation's, if any) saved as the destination's `last_position`, and its `character`,
+  `move_intent` and `player` rows are deleted, the `player` row last. The destination's own `join_game` makes its character there. The source's
   later disconnect finds no `player` row and writes nothing of the character.
 - **Refusals, each with no write.** A ticket whose answered name is neither a `spki:` name, a `dns:`
   name nor an `ip:` name the world has confirmed (`this account already plays here under another
