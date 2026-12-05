@@ -3471,7 +3471,10 @@ mod tests {
     const WADE_ROWS: [&str; 3] = ["www.WWW", "w.w.W.W", "www.WWW"];
 
     /// `(direction, the shallow tile beside (1,1), the deep tile beside (5,1))`.
-    const WADE_TARGETS: [(Direction, (i32, i32), (i32, i32)); 4] = [
+    type WadeTarget = (Direction, (i32, i32), (i32, i32));
+
+    /// One [`WadeTarget`] per direction.
+    const WADE_TARGETS: [WadeTarget; 4] = [
         (Direction::North, (1, 0), (5, 0)),
         (Direction::South, (1, 2), (5, 2)),
         (Direction::East, (2, 1), (6, 1)),
