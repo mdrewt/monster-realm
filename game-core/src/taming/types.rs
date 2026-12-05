@@ -1,9 +1,12 @@
-//! Taming value types — encounter tables and entries.
-//! All types are pure data; no I/O, no clock, no RNG.
+//! Taming value types — encounter tables and entries, and the values the
+//! encounter countdown's rules pass around. All types are pure data; no I/O, no
+//! clock, no RNG.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::monster::types::Level;
+use crate::types::TilePos;
+use crate::world::{EncounterKind, ZoneTileMaps};
 
 /// A single entry in an encounter table — one spawnable species with weight
 /// and level range.
@@ -15,14 +18,85 @@ pub struct EncounterEntry {
     pub max_level: Level,
 }
 
-/// A per-zone encounter table. `encounter_rate` is per-mille [0, 1000];
-/// `entries` are the weighted species pool for that zone.
+impl EncounterEntry {
+    /// Whether `level` is in this entry's band, both ends included.
+    #[must_use]
+    pub fn holds(&self, level: u8) -> bool {
+        (self.min_level.as_u8()..=self.max_level.as_u8()).contains(&level)
+    }
+}
+
+/// One encounter kind's rate in a zone's table, per mille. Content validation
+/// (`validate_encounters`) holds it to `0..=999`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KindRate {
+    pub kind: EncounterKind,
+    pub rate: u16,
+}
+
+/// A per-zone encounter table: one per-mille rate per encounter kind, and the
+/// weighted species pool every kind of the zone draws from. A key the struct
+/// does not have is a load error.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct EncounterTable {
     pub zone_id: u32,
-    /// Per-mille encounter rate [0, 1000].
-    pub encounter_rate: u16,
+    /// A kind the list does not name has rate 0.
+    pub rates: Vec<KindRate>,
     pub entries: Vec<EncounterEntry>,
+}
+
+impl EncounterTable {
+    /// The per-mille rate of `kind` in this zone: the rate listed for it
+    /// (validated content lists a kind at most once), 0 when none is.
+    #[must_use]
+    pub fn rate_of(&self, kind: EncounterKind) -> u16 {
+        self.rates
+            .iter()
+            .find(|r| r.kind == kind)
+            .map_or(0, |r| r.rate)
+    }
+}
+
+/// Who took a step. Only a player's step can cost encounter budget.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mover {
+    Player,
+    Npc,
+}
+
+/// The player statuses that change a step's encounter cost. None exists; the
+/// cost rule and the fold take the value so that adding one changes neither
+/// signature.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct CostState {}
+
+/// What a character's row says of its encounter countdown: the budget `left`, in
+/// cost units, and the `grace`. Each drained input takes 1 from `grace`, and a
+/// wild battle may start on the input that leaves it at 0: the `grace`-th one,
+/// or the first when `grace` is 0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EncounterHint {
+    pub left: u32,
+    pub grace: u8,
+}
+
+/// Where `predicted_stop` says a wild battle starts: on the tile the pending input
+/// at `input_index` ends on, in `zone_id`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PredictedStop {
+    pub input_index: usize,
+    pub zone_id: u32,
+    pub tile: TilePos,
+}
+
+/// The content `predicted_stop` replays through: every zone's tile map and every
+/// zone's encounter table (a replay can cross a warp into another zone).
+#[derive(Debug, Clone, Copy)]
+pub struct EncounterContent<'a> {
+    pub maps: &'a ZoneTileMaps,
+    pub tables: &'a [EncounterTable],
 }
 
 /// The deterministic result of resolving a grass step into a wild spawn. The

@@ -7,7 +7,7 @@
 //! EARS criteria covered:
 //!   - "WHEN a player character enters a NEW grass tile (position actually changed
 //!      onto grass — not standing still in grass, not bumping a wall while facing
-//!      grass) THE SYSTEM SHALL [trigger]" → section B (`stepped_onto_grass`).
+//!      grass) THE SYSTEM SHALL [trigger]" → section B (`encounter_step_kind`).
 //!   - "WHEN a grass step is rolled THE SYSTEM SHALL decide an encounter via
 //!      encounter_triggers(roll) and, if triggered, pick a species by the weighted,
 //!      level-ranged EncounterTable for that zone — deterministic for a given seed."
@@ -18,9 +18,9 @@
 //! Each test names the wrong implementation it kills.
 
 use crate::monster::types::Level;
-use crate::taming::types::{EncounterEntry, EncounterTable};
+use crate::taming::types::{EncounterEntry, EncounterTable, KindRate};
 use crate::types::{TileKind, TilePos};
-use crate::world::{spawn, stepped_onto_grass, zone_0, TileMap};
+use crate::world::{encounter_step_kind, spawn, zone_0, EncounterKind, TileMap};
 
 use proptest::prelude::*;
 
@@ -41,10 +41,13 @@ fn make_entry(species_id: u32, weight: u16, min: u8, max: u8) -> EncounterEntry 
     }
 }
 
-fn make_table(zone_id: u32, encounter_rate: u16, entries: Vec<EncounterEntry>) -> EncounterTable {
+fn make_table(zone_id: u32, grass_rate: u16, entries: Vec<EncounterEntry>) -> EncounterTable {
     EncounterTable {
         zone_id,
-        encounter_rate,
+        rates: vec![KindRate {
+            kind: EncounterKind::Grass,
+            rate: grass_rate,
+        }],
         entries,
     }
 }
@@ -273,7 +276,7 @@ fn zone_0_grass_survives_serialize() {
 }
 
 // ===========================================================================
-// SECTION B — stepped_onto_grass (trigger geometry; each case bites a distinct
+// SECTION B — encounter_step_kind (trigger geometry; each case bites a distinct
 // over/under-fire). fires on a MOVE onto grass, never on a
 // non-move (bump / standstill / blocked).
 // ===========================================================================
@@ -282,13 +285,14 @@ fn zone_0_grass_survives_serialize() {
 /// grass).
 /// Kills: an impl that ignores the destination being grass (never fires).
 #[test]
-fn stepped_onto_grass_floor_to_grass_is_true() {
+fn encounter_step_kind_floor_to_grass_is_grass() {
     let m = grass_fixture();
     // (0,1) floor → (1,1) grass : a real move onto grass.
     let prev = TilePos { x: 0, y: 1 };
     let next = TilePos { x: 1, y: 1 };
-    assert!(
-        stepped_onto_grass(prev, next, &m),
+    assert_eq!(
+        encounter_step_kind(prev, next, &m),
+        EncounterKind::Grass,
         "non-grass → grass step must fire"
     );
 }
@@ -298,14 +302,15 @@ fn stepped_onto_grass_floor_to_grass_is_true() {
 /// Kills: an impl that only fires when leaving NON-grass (suppresses grass→grass),
 /// which would under-fire when the player walks through a grass patch.
 #[test]
-fn stepped_onto_grass_grass_to_grass_is_true() {
+fn encounter_step_kind_grass_to_grass_is_grass() {
     // A map with two adjacent grass tiles: "~~"
     let m = TileMap::from_rows(0, &["~~"]).expect("valid");
     let prev = TilePos { x: 0, y: 0 };
     let next = TilePos { x: 1, y: 0 };
     assert!(m.is_grass(prev) && m.is_grass(next), "both tiles are grass");
-    assert!(
-        stepped_onto_grass(prev, next, &m),
+    assert_eq!(
+        encounter_step_kind(prev, next, &m),
+        EncounterKind::Grass,
         "grass → NEW grass step must fire (position changed onto grass)"
     );
 }
@@ -314,13 +319,14 @@ fn stepped_onto_grass_grass_to_grass_is_true() {
 /// Kills: an impl that fires on `is_grass(next)` alone, ignoring `prev != next`
 /// (would over-fire on every bump).
 #[test]
-fn stepped_onto_grass_bump_does_not_fire() {
+fn encounter_step_kind_bump_does_not_fire() {
     let m = grass_fixture();
     // A bump leaves pos unchanged: prev == next, even though the tile is grass.
     let same = TilePos { x: 1, y: 1 }; // a grass tile
     assert!(m.is_grass(same), "the tile under the bumper is grass");
-    assert!(
-        !stepped_onto_grass(same, same, &m),
+    assert_ne!(
+        encounter_step_kind(same, same, &m),
+        EncounterKind::Grass,
         "bump (prev == next) must NOT fire even on a grass tile"
     );
 }
@@ -329,11 +335,12 @@ fn stepped_onto_grass_bump_does_not_fire() {
 /// Kills: an impl that fires whenever the current tile is grass (would re-trigger
 /// every tick while idle in grass).
 #[test]
-fn stepped_onto_grass_standstill_on_grass_does_not_fire() {
+fn encounter_step_kind_standstill_on_grass_does_not_fire() {
     let m = grass_fixture();
     let g = TilePos { x: 0, y: 2 }; // grass
-    assert!(
-        !stepped_onto_grass(g, g, &m),
+    assert_ne!(
+        encounter_step_kind(g, g, &m),
+        EncounterKind::Grass,
         "standstill on grass (prev == next) must NOT fire"
     );
 }
@@ -341,14 +348,15 @@ fn stepped_onto_grass_standstill_on_grass_does_not_fire() {
 /// EARS: a step onto a non-grass tile does NOT trigger (moved, but not onto grass).
 /// Kills: an impl that fires on ANY position change regardless of destination tile.
 #[test]
-fn stepped_onto_grass_step_onto_floor_does_not_fire() {
+fn encounter_step_kind_step_onto_floor_does_not_fire() {
     let m = grass_fixture();
     // (1,2) floor → (0,2) grass would fire; here we move (1,1) grass → (0,1) floor.
     let prev = TilePos { x: 1, y: 1 }; // grass
     let next = TilePos { x: 0, y: 1 }; // floor
     assert!(!m.is_grass(next), "destination is floor, not grass");
-    assert!(
-        !stepped_onto_grass(prev, next, &m),
+    assert_ne!(
+        encounter_step_kind(prev, next, &m),
+        EncounterKind::Grass,
         "moving onto a NON-grass tile must NOT fire"
     );
 }
@@ -358,12 +366,13 @@ fn stepped_onto_grass_step_onto_floor_does_not_fire() {
 /// Kills: an impl that fires on the INTENDED target instead of the RESOLVED
 /// position (a blocked move never reaches the tile).
 #[test]
-fn stepped_onto_grass_wall_blocked_does_not_fire() {
+fn encounter_step_kind_wall_blocked_does_not_fire() {
     let m = grass_fixture();
     // (1,2) floor, blocked move resolves back to itself (prev == next).
     let blocked = TilePos { x: 1, y: 2 };
-    assert!(
-        !stepped_onto_grass(blocked, blocked, &m),
+    assert_ne!(
+        encounter_step_kind(blocked, blocked, &m),
+        EncounterKind::Grass,
         "a wall-blocked move (prev == next) must NOT fire"
     );
 }
@@ -383,7 +392,7 @@ fn resolve_encounter_rate_zero_is_always_none() {
     let table = make_table(0, 0, vec![make_entry(1, 10, 1, 100)]);
     for seed in [0u32, 1, 7, 42, 999, 123_456, u32::MAX] {
         assert_eq!(
-            resolve_encounter(&table, seed, level(5)),
+            resolve_encounter(&table, EncounterKind::Grass, seed, level(5)),
             None,
             "rate-0 zone must never trigger; seed={seed}"
         );
@@ -396,7 +405,7 @@ proptest! {
     #[test]
     fn resolve_encounter_rate_zero_none_for_all_seeds(seed in any::<u32>()) {
         let table = make_table(0, 0, vec![make_entry(1, 10, 1, 100)]);
-        prop_assert_eq!(resolve_encounter(&table, seed, level(5)), None);
+        prop_assert_eq!(resolve_encounter(&table, EncounterKind::Grass, seed, level(5)), None);
     }
 }
 
@@ -416,7 +425,7 @@ fn resolve_encounter_rate_max_always_some_within_bands() {
     let pl = level(5);
 
     for seed in 0u32..256 {
-        let w = resolve_encounter(&table, seed, pl)
+        let w = resolve_encounter(&table, EncounterKind::Grass, seed, pl)
             .unwrap_or_else(|| panic!("rate-1000 must always trigger; seed={seed}"));
         assert!(
             w.species_id == 11 || w.species_id == 22,
@@ -453,15 +462,18 @@ fn resolve_encounter_is_deterministic_and_seed_sensitive() {
 
     // Determinism: same inputs → identical result.
     for seed in [0u32, 3, 17, 99, 5000, u32::MAX] {
-        let a = resolve_encounter(&table, seed, pl);
-        let b = resolve_encounter(&table, seed, pl);
+        let a = resolve_encounter(&table, EncounterKind::Grass, seed, pl);
+        let b = resolve_encounter(&table, EncounterKind::Grass, seed, pl);
         assert_eq!(a, b, "resolve_encounter must be deterministic; seed={seed}");
     }
 
     // Seed-sensitivity: across a span of seeds, at least two distinct results must
     // appear (species choice and/or level differ) — proves the seed is consumed.
     let results: std::collections::BTreeSet<(u32, u8)> = (0u32..512)
-        .filter_map(|s| resolve_encounter(&table, s, pl).map(|w| (w.species_id, w.level.as_u8())))
+        .filter_map(|s| {
+            resolve_encounter(&table, EncounterKind::Grass, s, pl)
+                .map(|w| (w.species_id, w.level.as_u8()))
+        })
         .collect();
     assert!(
         results.len() >= 2,
@@ -484,7 +496,7 @@ fn resolve_encounter_no_eligible_species_is_none() {
     );
     for seed in [0u32, 1, 42, 9999, u32::MAX] {
         assert_eq!(
-            resolve_encounter(&table, seed, level(50)),
+            resolve_encounter(&table, EncounterKind::Grass, seed, level(50)),
             None,
             "no level-eligible species → None even at rate 1000; seed={seed}"
         );
@@ -509,7 +521,7 @@ fn resolve_encounter_weighting_favors_heavier_species() {
     let mut light_count = 0u32;
     const N: u32 = 4000;
     for seed in 0..N {
-        match resolve_encounter(&table, seed, pl) {
+        match resolve_encounter(&table, EncounterKind::Grass, seed, pl) {
             Some(w) if w.species_id == 1 => heavy_count += 1,
             Some(w) if w.species_id == 2 => light_count += 1,
             other => panic!("unexpected resolve result {other:?} for seed={seed}"),
@@ -544,7 +556,7 @@ fn resolve_encounter_level_varies_across_band() {
     let mut levels = std::collections::BTreeSet::new();
     const N: u32 = 2000;
     for seed in 0..N {
-        let w = resolve_encounter(&table, seed, pl)
+        let w = resolve_encounter(&table, EncounterKind::Grass, seed, pl)
             .unwrap_or_else(|| panic!("rate 1000 must always spawn; seed={seed}"));
         assert_eq!(
             w.species_id, 1,
@@ -573,7 +585,7 @@ fn resolve_encounter_level_varies_across_band() {
 /// (non-deterministic) — either breaks M8d's "rebuild THAT exact wild" contract.
 #[test]
 fn resolve_encounter_individuality_seed_is_deterministic_in_input_seed() {
-    // Table A and Table B share encounter_rate but differ in their species pool /
+    // Table A and Table B share a Grass rate but differ in their species pool /
     // bands, so the species & level OUTCOMES differ — yet for the same input seed
     // the derived individuality_seed (a fixed sub-roll of the input) must match.
     let table_a = make_table(0, 1000, vec![make_entry(1, 1, 5, 5)]);
@@ -581,8 +593,10 @@ fn resolve_encounter_individuality_seed_is_deterministic_in_input_seed() {
     let pl = level(5);
 
     for seed in [0u32, 1, 7, 12345, u32::MAX] {
-        let a = resolve_encounter(&table_a, seed, pl).expect("rate 1000 triggers");
-        let b = resolve_encounter(&table_b, seed, pl).expect("rate 1000 triggers");
+        let a = resolve_encounter(&table_a, EncounterKind::Grass, seed, pl)
+            .expect("rate 1000 triggers");
+        let b = resolve_encounter(&table_b, EncounterKind::Grass, seed, pl)
+            .expect("rate 1000 triggers");
         // Different species outcomes…
         assert_ne!(a.species_id, b.species_id, "fixture sanity: species differ");
         // …but the individuality_seed is the same sub-roll of the input seed.
@@ -592,7 +606,116 @@ fn resolve_encounter_individuality_seed_is_deterministic_in_input_seed() {
              independent of the species/level outcome; seed={seed}"
         );
         // And it is stable on repeat (pure).
-        let a2 = resolve_encounter(&table_a, seed, pl).expect("rate 1000 triggers");
+        let a2 = resolve_encounter(&table_a, EncounterKind::Grass, seed, pl)
+            .expect("rate 1000 triggers");
         assert_eq!(a.individuality_seed, a2.individuality_seed);
+    }
+}
+
+// ===========================================================================
+// SECTION D — encounter kinds: the per-kind rate, the tile's kind, and the
+// spawn with no trigger gate
+// ===========================================================================
+
+use crate::taming::resolve_spawn;
+
+/// A wide two-species table every level 1..=100 is eligible for.
+fn wide_entries() -> Vec<EncounterEntry> {
+    vec![make_entry(1, 3, 1, 100), make_entry(2, 1, 1, 100)]
+}
+
+proptest! {
+    /// At a Grass rate of 1000 the Grass trigger always hits, so the encounter is
+    /// exactly the ungated spawn for every seed and level.
+    #[test]
+    fn resolve_encounter_at_rate_1000_is_resolve_spawn(seed in any::<u32>(), lv in 1u8..=100) {
+        let table = make_table(0, 1000, wide_entries());
+        let ungated = resolve_spawn(&table, seed, level(lv));
+        prop_assert!(ungated.is_some());
+        prop_assert_eq!(
+            resolve_encounter(&table, EncounterKind::Grass, seed, level(lv)),
+            ungated
+        );
+    }
+
+    /// A kind the table does not list, and the `None` kind, never start an encounter.
+    #[test]
+    fn resolve_encounter_unlisted_or_none_kind_is_none(seed in any::<u32>()) {
+        let unlisted = EncounterTable {
+            zone_id: 0,
+            rates: vec![],
+            entries: wide_entries(),
+        };
+        prop_assert_eq!(resolve_encounter(&unlisted, EncounterKind::Grass, seed, level(5)), None);
+        let grass_full = make_table(0, 1000, wide_entries());
+        prop_assert_eq!(resolve_encounter(&grass_full, EncounterKind::None, seed, level(5)), None);
+        // Control: the same table hits for Grass.
+        prop_assert!(resolve_encounter(&grass_full, EncounterKind::Grass, seed, level(5)).is_some());
+    }
+}
+
+/// `rate_of` returns the listed rate of a kind and 0 for a kind not listed.
+#[test]
+fn rate_of_reads_the_listed_kind_and_zero_otherwise() {
+    let t = make_table(0, 200, wide_entries());
+    assert_eq!(t.rate_of(EncounterKind::Grass), 200);
+    assert_eq!(t.rate_of(EncounterKind::None), 0);
+    let empty = EncounterTable {
+        zone_id: 0,
+        rates: vec![],
+        entries: wide_entries(),
+    };
+    assert_eq!(empty.rate_of(EncounterKind::Grass), 0);
+    let both = EncounterTable {
+        zone_id: 0,
+        rates: vec![
+            KindRate {
+                kind: EncounterKind::None,
+                rate: 7,
+            },
+            KindRate {
+                kind: EncounterKind::Grass,
+                rate: 150,
+            },
+        ],
+        entries: wide_entries(),
+    };
+    assert_eq!(both.rate_of(EncounterKind::Grass), 150);
+    assert_eq!(both.rate_of(EncounterKind::None), 7);
+}
+
+/// `encounter_kind_at` is `Grass` on the `~` class and `None` on every other
+/// terrain class and off the map.
+#[test]
+fn encounter_kind_at_is_grass_only_on_tall_grass() {
+    let row: String = TileKind::ALL.iter().map(|k| k.glyph()).collect();
+    let m = TileMap::from_rows(0, &[row.as_str()]).expect("one tile of every class is valid art");
+    for (x, kind) in TileKind::ALL.iter().enumerate() {
+        let p = TilePos {
+            x: i32::try_from(x).expect("ten columns"),
+            y: 0,
+        };
+        let expected = if *kind == TileKind::TallGrass {
+            EncounterKind::Grass
+        } else {
+            EncounterKind::None
+        };
+        assert_eq!(m.encounter_kind_at(p), expected, "class {kind:?}");
+    }
+    for p in [
+        TilePos { x: -1, y: 0 },
+        TilePos { x: 0, y: -1 },
+        TilePos { x: 10, y: 0 },
+        TilePos { x: 2, y: 1 },
+        TilePos {
+            x: i32::MAX,
+            y: i32::MAX,
+        },
+    ] {
+        assert_eq!(
+            m.encounter_kind_at(p),
+            EncounterKind::None,
+            "off the map {p:?}"
+        );
     }
 }

@@ -15,7 +15,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use game_core::{
     load_dialogue_trees, load_encounters, load_evolution_paths, load_items, load_npc_defs,
     load_quest_defs, load_shops, load_species, load_starter_kit, load_zone_maps, zone_0, Condition,
-    DialogueEffect, DialogueTree, EvolutionPath, NpcInteraction, StepTrigger, MAX_ITEM_STACK,
+    DialogueEffect, DialogueTree, EncounterKind, EvolutionPath, NpcInteraction, StepTrigger,
+    MAX_ITEM_STACK,
 };
 
 /// Species ids that only group content can provide, each with the group content that owns it.
@@ -51,7 +52,7 @@ fn wild_species() -> BTreeSet<u32> {
     let tables = load_encounters().expect("encounter tables load");
     tables
         .iter()
-        .filter(|table| table.encounter_rate > 0)
+        .filter(|table| table.rate_of(EncounterKind::Grass) > 0)
         .filter(|table| zones.contains(&table.zone_id))
         .flat_map(|table| table.entries.iter())
         .filter(|entry| entry.weight > 0)

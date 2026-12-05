@@ -15,6 +15,17 @@ pub const STEP_MS: i64 = 200;
 /// Bounded move-buffer cap (M2 anti-flood; the tick cadence is the real limit).
 pub const MOVE_QUEUE_CAP: usize = 2;
 
+/// The bound the encounter fold assumes on the movement inputs a client has sent
+/// and no authoritative row has yet answered. A caller passes it to
+/// `taming::predicted_stop`, which sets its grace to one more than this at a warp,
+/// so that no input sent before the warp was seen can be the one a wild battle
+/// starts on.
+pub const MAX_INPUTS_IN_FLIGHT: u8 = 2;
+
+// That many inputs must fit the server's queue: the intake refuses a press above
+// the cap with "queue full".
+const _: () = assert!(MOVE_QUEUE_CAP >= MAX_INPUTS_IN_FLIGHT as usize);
+
 /// Party size (slots 0..PARTY_SIZE) — single-sourced; the client + server consume it.
 pub const PARTY_SIZE: u8 = 6;
 
@@ -67,6 +78,15 @@ pub fn check_party_slot(slot: u8, occupied_slots: &[u8]) -> Result<(), SlotError
         return Err(SlotError::Occupied);
     }
     Ok(())
+}
+
+/// What kind of wild encounter a map tile can start. A zone's encounter table
+/// holds one rate per kind (`taming::EncounterTable::rates`); `None` tiles never
+/// start one. The `~` glyph (tall grass) is `Grass`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Deserialize)]
+pub enum EncounterKind {
+    None,
+    Grass,
 }
 
 /// The single M1 zone's hand-authored art (`zone_id = 0`). A `const`-style source
@@ -178,6 +198,18 @@ impl TileMap {
         self.terrain.get(idx).copied()
     }
 
+    /// The tile's encounter kind: `Grass` on a tall-grass tile, `None` on every
+    /// other tile and off the map (never a panic, like `is_grass`, whose layer it
+    /// reads).
+    #[must_use]
+    pub fn encounter_kind_at(&self, p: TilePos) -> EncounterKind {
+        if self.is_grass(p) {
+            EncounterKind::Grass
+        } else {
+            EncounterKind::None
+        }
+    }
+
     /// Returns the warp whose `from` tile equals `p`, or `None`.
     /// Bounds-safe: out-of-range coordinates simply find no match.
     #[must_use]
@@ -186,13 +218,17 @@ impl TileMap {
     }
 }
 
-/// Pure trigger geometry: a character "stepped onto grass" iff its position
-/// actually CHANGED and the new tile is grass. Fires on floor→grass, grass→grass
-/// (entering a NEW grass tile), and a jump that MOVES onto grass; never on a bump,
-/// standstill, or blocked move (all of which leave `prev == next`).
+/// Pure trigger geometry: the encounter kind a move from `prev` to `next` enters.
+/// It is the kind of the new tile when the position actually CHANGED (floor→grass,
+/// grass→grass onto a NEW tile, a jump that MOVES), and `None` for a bump, a turn,
+/// a standstill or a blocked move (all of which leave `prev == next`).
 #[must_use]
-pub fn stepped_onto_grass(prev: TilePos, next: TilePos, map: &TileMap) -> bool {
-    prev != next && map.is_grass(next)
+pub fn encounter_step_kind(prev: TilePos, next: TilePos, map: &TileMap) -> EncounterKind {
+    if prev == next {
+        EncounterKind::None
+    } else {
+        map.encounter_kind_at(next)
+    }
 }
 
 /// The single M1 zone (`zone_id = 0`). Its art is a compile-time invariant.
@@ -1244,6 +1280,12 @@ mod tests {
         assert_eq!(MOVE_QUEUE_CAP, 2);
     }
 
+    /// The client keeps at most two inputs in flight.
+    #[test]
+    fn max_inputs_in_flight_is_2() {
+        assert_eq!(super::MAX_INPUTS_IN_FLIGHT, 2);
+    }
+
     proptest! {
         // Totality + determinism over arbitrary states (incl. extreme coords).
         #[test]
@@ -2271,8 +2313,9 @@ mod tests {
         )
         .pos;
         assert_eq!(next, tp(8, 3), "WAP8.2: East from (7,3) must land on (8,3)");
-        assert!(
-            !super::stepped_onto_grass(tp(7, 3), tp(8, 3), &map),
+        assert_ne!(
+            super::encounter_step_kind(tp(7, 3), tp(8, 3), &map),
+            super::EncounterKind::Grass,
             "WAP8.2: stepping onto the heal tile must not trigger an encounter"
         );
         assert!(!map.is_grass(tp(8, 3)), "WAP8.2: (8,3) must not be grass");
@@ -2874,7 +2917,7 @@ mod tests {
                 Millis(1),
             );
             assert_eq!(
-                super::stepped_onto_grass(from, r.pos, &m),
+                super::encounter_step_kind(from, r.pos, &m) == super::EncounterKind::Grass,
                 y == 2,
                 "{name}: the trigger fires only on a move onto TallGrass"
             );
@@ -2883,12 +2926,14 @@ mod tests {
         let grass = TilePos { x: 0, y: 0 };
         let path = TilePos { x: 1, y: 0 };
         assert!(!strip.is_grass(path), "Path is not grass");
-        assert!(
-            !super::stepped_onto_grass(grass, path, &strip),
+        assert_ne!(
+            super::encounter_step_kind(grass, path, &strip),
+            super::EncounterKind::Grass,
             "TallGrass -> Path must not trigger"
         );
-        assert!(
-            super::stepped_onto_grass(path, grass, &strip),
+        assert_eq!(
+            super::encounter_step_kind(path, grass, &strip),
+            super::EncounterKind::Grass,
             "Path -> TallGrass must trigger"
         );
     }

@@ -95,8 +95,10 @@ pub use tactics::{
     TacticsTuning, TacticsZoneDef,
 };
 pub use taming::{
-    attempt_recruit, encounter_triggers, recruit_chance, resolve_encounter, roll_encounter,
-    EncounterEntry, EncounterTable, WildSpawn, MISSING_HP_FACTOR, RECRUIT_BASE_RATE,
+    attempt_recruit, draw_budget, encounter_cost, encounter_step_cost, encounter_triggers,
+    predicted_stop, recruit_chance, resolve_encounter, resolve_spawn, roll_encounter, CostState,
+    EncounterContent, EncounterEntry, EncounterHint, EncounterTable, KindRate, Mover,
+    PredictedStop, WildSpawn, MISSING_HP_FACTOR, RECRUIT_BASE_RATE,
 };
 pub use trading::{
     authorize_confirm, authorize_respond, build_swap_plan, check_currency_headroom, check_headroom,
@@ -109,9 +111,9 @@ pub use types::{
     ActionState, CharacterState, Direction, Millis, MoveInput, NpcInteraction, TileKind, TilePos,
 };
 pub use world::{
-    apply_move, apply_move_coded, can_resume_at, check_party_slot, map_for, spawn,
-    stepped_onto_grass, validate_zone_maps, zone_0, SlotError, TileMap, ZoneTileMaps,
-    MOVE_QUEUE_CAP, PARTY_SIZE, PARTY_SLOT_NONE, STEP_MS,
+    apply_move, apply_move_coded, can_resume_at, check_party_slot, encounter_step_kind, map_for,
+    spawn, validate_zone_maps, zone_0, EncounterKind, SlotError, TileMap, ZoneTileMaps,
+    MAX_INPUTS_IN_FLIGHT, MOVE_QUEUE_CAP, PARTY_SIZE, PARTY_SLOT_NONE, STEP_MS,
 };
 
 /// The protocol number of this build. It rises by one with every change to the entry
@@ -130,7 +132,7 @@ pub const MIN_CLIENT_PROTOCOL: u32 = 7;
 /// module reseeds its content tables when the stored `config.content_version` differs from it and
 /// then stores it; `client-wasm` exports it as `content_version()`, and a client leaves a server
 /// whose stored number is not its own.
-pub const CONTENT_VERSION: u32 = 29;
+pub const CONTENT_VERSION: u32 = 30;
 
 /// a pure, deterministic state transition over an
 /// explicit seed (splitmix64-style mix). Identical `(state, input, seed)`

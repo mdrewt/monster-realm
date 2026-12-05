@@ -70,9 +70,8 @@ use game_core::tactics::{
 };
 use game_core::{
     build_monster, load_encounters, load_items, load_skills, load_species, load_tactics_tuning,
-    load_type_chart, load_zones, pvp_forfeit_outcome, resolve_encounter, BattleMonster,
-    BattleOutcome, BattleSide, BattleState, EncounterTable, ItemDef, Level, SideId, Species,
-    StatBlock, TypeChart,
+    load_type_chart, load_zones, pvp_forfeit_outcome, resolve_spawn, BattleMonster, BattleOutcome,
+    BattleSide, BattleState, EncounterTable, ItemDef, Level, SideId, Species, StatBlock, TypeChart,
 };
 use spacetimedb::{Identity, ReducerContext, ScheduleAt, Table, Timestamp};
 
@@ -1882,21 +1881,17 @@ pub(crate) fn start_wild_tactical(
             map.spawn_b.len()
         )));
     }
-    // One wild per slot: the grass trigger already happened upstream, so the spawn roll
-    // runs with the trigger made total; species and level come from the zone's bands.
-    let always = EncounterTable {
-        encounter_rate: 1000,
-        ..table.clone()
-    };
+    // One wild per slot: the encounter trigger already happened upstream, so each wild is
+    // the spawn roll alone; species and level come from the zone's bands.
     let mut wilds: Vec<(u8, u32, u8, u32)> = Vec::with_capacity(usize::from(pack));
     for i in 0..pack {
         let seed = wild_seed(encounter_seed, i);
-        // The spawn roll runs on a DERIVED seed: `resolve_encounter` and `roll_individuality`
+        // The spawn roll runs on a DERIVED seed: `resolve_spawn` and `roll_individuality`
         // share one splitmix32 mixer, so rolling species/level from the individuality seed
         // itself would tie the level band to the wild's IVs (verifier F6).
         let spawn_seed =
             u32::try_from(splitmix64(u64::from(seed) ^ SPAWN_ROLL_SALT) >> 32).unwrap_or(u32::MAX);
-        let spawn = resolve_encounter(&always, spawn_seed, lead_level)
+        let spawn = resolve_spawn(table, spawn_seed, lead_level)
             .ok_or_else(|| "no encounter triggered".to_string())?;
         content.species(spawn.species_id)?;
         content.kit(spawn.species_id)?;

@@ -371,6 +371,7 @@ fn m7b_loser_base_stat_total_max_stats_no_overflow() {
 //
 //   encounter_rows_from_table(&game_core::EncounterTable) -> EncounterRow
 //   struct EncounterRow { zone_id: u32, encounter_rate: u16, entries: Vec<EncounterEntryRow> }
+//   (`encounter_rate` holds the table's Grass rate, `rate_of(EncounterKind::Grass)`)
 //   struct EncounterEntryRow { species_id: u32, weight: u16, min_level: u8, max_level: u8 }
 // =========================================================================
 
@@ -381,7 +382,10 @@ fn m7b_loser_base_stat_total_max_stats_no_overflow() {
 fn m8b_test_encounter_table() -> game_core::EncounterTable {
     game_core::EncounterTable {
         zone_id: 42,
-        encounter_rate: 350,
+        rates: vec![KindRate {
+            kind: EncounterKind::Grass,
+            rate: 350,
+        }],
         entries: vec![
             game_core::EncounterEntry {
                 species_id: 1,
@@ -409,11 +413,11 @@ fn m8b_test_encounter_table() -> game_core::EncounterTable {
 // TEST M8b-SM-1: encounter_rows_from_table flattens correctly
 //
 // Kills: min/max swap; Level-not-flattened (storing a newtypes struct instead
-// of u8); wrong zone_id or encounter_rate copied; entry count wrong.
+// of u8); wrong zone_id or Grass rate copied; entry count wrong.
 // -------------------------------------------------------------------------
 
 /// encounter_rows_from_table must flatten a game_core::EncounterTable into
-/// an EncounterRow with the correct zone_id, encounter_rate, entry count,
+/// an EncounterRow with the correct zone_id, Grass rate, entry count,
 /// and correct per-entry species_id/weight/min_level/max_level (as u8).
 ///
 /// Kills: an impl that swaps min_level/max_level columns,
@@ -429,7 +433,7 @@ fn encounter_rows_from_table_flattens_correctly() {
     assert_eq!(row.zone_id, 42, "zone_id must be copied from table.zone_id");
     assert_eq!(
         row.encounter_rate, 350,
-        "encounter_rate must be copied from table.encounter_rate"
+        "encounter_rate must be copied from the table's Grass rate"
     );
     assert_eq!(
         row.entries.len(),
@@ -563,7 +567,10 @@ fn encounter_rows_from_table_preserves_distinct_levels() {
 fn encounter_rows_from_table_empty_entries() {
     let table = game_core::EncounterTable {
         zone_id: 99,
-        encounter_rate: 100,
+        rates: vec![KindRate {
+            kind: EncounterKind::Grass,
+            rate: 100,
+        }],
         entries: vec![],
     };
 
@@ -580,6 +587,69 @@ fn encounter_rows_from_table_empty_entries() {
         row.entries.is_empty(),
         "empty source entries → empty row entries (no panic)"
     );
+}
+
+/// A table that lists no Grass rate writes a Grass column of 0.
+#[test]
+fn encounter_rows_from_table_without_a_grass_rate_writes_0() {
+    let mut table = m8b_test_encounter_table();
+    table.rates = vec![];
+    assert_eq!(encounter_rows_from_table(&table).encounter_rate, 0);
+    table.rates = vec![KindRate {
+        kind: EncounterKind::None,
+        rate: 350,
+    }];
+    assert_eq!(encounter_rows_from_table(&table).encounter_rate, 0);
+}
+
+/// A row reads back as a table listing exactly one rate: Grass at the row's column.
+#[test]
+fn table_from_encounter_row_lists_grass_at_the_row_rate() {
+    let mut row = encounter_rows_from_table(&m8b_test_encounter_table());
+    for rate in [0u16, 1, 150, 999] {
+        row.encounter_rate = rate;
+        let table = table_from_encounter_row(&row).expect("valid levels rebuild");
+        assert_eq!(
+            table.rates,
+            vec![KindRate {
+                kind: EncounterKind::Grass,
+                rate,
+            }]
+        );
+    }
+}
+
+/// Every shipped encounter table means the same after table -> row -> table: the
+/// zone, the entries, the rate of every kind it lists, and its Grass rate.
+#[test]
+fn every_shipped_encounter_table_round_trips_through_its_row() {
+    let tables = game_core::load_encounters().expect("shipped encounters parse");
+    assert!(!tables.is_empty());
+    assert!(
+        tables.iter().flat_map(|t| &t.rates).any(|r| r.rate > 0),
+        "the shipped registry lists a rate above 0"
+    );
+    for table in &tables {
+        let back = table_from_encounter_row(&encounter_rows_from_table(table))
+            .expect("shipped levels rebuild");
+        assert_eq!(back.zone_id, table.zone_id);
+        assert_eq!(back.entries, table.entries, "zone {}", table.zone_id);
+        for listed in &table.rates {
+            assert_eq!(
+                back.rate_of(listed.kind),
+                listed.rate,
+                "zone {} kind {:?}",
+                table.zone_id,
+                listed.kind
+            );
+        }
+        assert_eq!(
+            back.rate_of(EncounterKind::Grass),
+            table.rate_of(EncounterKind::Grass),
+            "zone {}",
+            table.zone_id
+        );
+    }
 }
 
 // =========================================================================

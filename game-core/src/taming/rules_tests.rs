@@ -17,7 +17,8 @@ use crate::monster::types::{Affinity, Level, StatBlock};
 use crate::taming::rules::{
     attempt_recruit, encounter_triggers, recruit_chance, roll_encounter, MISSING_HP_FACTOR,
 };
-use crate::taming::types::{EncounterEntry, EncounterTable};
+use crate::taming::types::{EncounterEntry, EncounterTable, KindRate};
+use crate::world::EncounterKind;
 
 use proptest::prelude::*;
 
@@ -38,10 +39,13 @@ fn make_entry(species_id: u32, weight: u16, min: u8, max: u8) -> EncounterEntry 
     }
 }
 
-fn make_table(zone_id: u32, encounter_rate: u16, entries: Vec<EncounterEntry>) -> EncounterTable {
+fn make_table(zone_id: u32, grass_rate: u16, entries: Vec<EncounterEntry>) -> EncounterTable {
     EncounterTable {
         zone_id,
-        encounter_rate,
+        rates: vec![KindRate {
+            kind: EncounterKind::Grass,
+            rate: grass_rate,
+        }],
         entries,
     }
 }
@@ -651,16 +655,17 @@ fn rejects_inverted_level_range() {
     );
 }
 
-/// Kills: a validate_encounters that allows encounter_rate > 1000.
-/// EARS C1: encounter_rate=1001 → Err (per-mille means max valid is 1000).
-///
-/// Note: EncounterTable.encounter_rate is u16, so 1001 is constructible.
+/// Kills: a validate_encounters that allows a kind's rate above 1000.
+/// A Grass rate of 1001 → Err (a rate is a u16, so 1001 is constructible).
 #[test]
 fn rejects_encounter_rate_above_1000() {
     let entry = make_entry(1, 10, 1, 10);
     let bad_table = EncounterTable {
         zone_id: 0,
-        encounter_rate: 1001, // invalid — per-mille max is 1000
+        rates: vec![KindRate {
+            kind: EncounterKind::Grass,
+            rate: 1001,
+        }],
         entries: vec![entry],
     };
     let species = vec![fixture_species(1)];
@@ -668,8 +673,142 @@ fn rejects_encounter_rate_above_1000() {
     let result = validate_encounters(&[bad_table], &species, &zones);
     assert!(
         result.is_err(),
-        "encounter_rate=1001 must be rejected; got Ok(())"
+        "a Grass rate of 1001 must be rejected; got Ok(())"
     );
+}
+
+// ---------------------------------------------------------------------------
+// validate_encounters: the per-kind rate bounds
+// ---------------------------------------------------------------------------
+
+/// Validates one table against a registry holding its species and zone 0.
+fn validate_one(table: EncounterTable) -> Result<(), String> {
+    validate_encounters(&[table], &[fixture_species(1)], &[fixture_zone(0)])
+}
+
+/// A zone-0 table with one valid entry and the given rates.
+fn table_with_rates(rates: Vec<KindRate>) -> EncounterTable {
+    EncounterTable {
+        zone_id: 0,
+        rates,
+        entries: vec![make_entry(1, 10, 1, 10)],
+    }
+}
+
+fn grass(rate: u16) -> KindRate {
+    KindRate {
+        kind: EncounterKind::Grass,
+        rate,
+    }
+}
+
+/// A rate of exactly 1000 and the u16 maximum are refused; 999 beside them is accepted.
+#[test]
+fn a_rate_of_1000_is_refused_wr261204i_3() {
+    assert!(validate_one(table_with_rates(vec![grass(1000)])).is_err());
+    assert!(validate_one(table_with_rates(vec![grass(u16::MAX)])).is_err());
+    assert_eq!(validate_one(table_with_rates(vec![grass(999)])), Ok(()));
+}
+
+/// A rate of 0 is valid content (a zone that never starts a battle).
+#[test]
+fn a_rate_of_0_is_valid_wr261204i_3() {
+    assert_eq!(validate_one(table_with_rates(vec![grass(0)])), Ok(()));
+}
+
+/// A table with entries and no rates listed is valid.
+#[test]
+fn no_rates_listed_with_entries_is_valid_wr261204i_3() {
+    assert_eq!(validate_one(table_with_rates(vec![])), Ok(()));
+}
+
+/// A rate listed for the `None` kind is refused; the same rate on Grass is valid.
+#[test]
+fn a_rate_for_the_none_kind_is_refused_wr261204i_3() {
+    let none_kind = KindRate {
+        kind: EncounterKind::None,
+        rate: 100,
+    };
+    assert!(validate_one(table_with_rates(vec![none_kind])).is_err());
+    let zero_on_none = KindRate {
+        kind: EncounterKind::None,
+        rate: 0,
+    };
+    assert!(validate_one(table_with_rates(vec![grass(100), zero_on_none])).is_err());
+    assert_eq!(validate_one(table_with_rates(vec![grass(100)])), Ok(()));
+}
+
+/// A kind listed twice in one table is refused, even with equal rates; listed once it is valid.
+#[test]
+fn a_kind_listed_twice_is_refused_wr261204i_3() {
+    assert!(validate_one(table_with_rates(vec![grass(100), grass(150)])).is_err());
+    assert!(validate_one(table_with_rates(vec![grass(100), grass(100)])).is_err());
+    assert_eq!(validate_one(table_with_rates(vec![grass(150)])), Ok(()));
+}
+
+/// A kind with a rate above 0 and no entries is refused; the same table with an entry is valid.
+#[test]
+fn a_positive_rate_with_no_entries_is_refused_wr261204i_3() {
+    let empty = EncounterTable {
+        zone_id: 0,
+        rates: vec![grass(200)],
+        entries: vec![],
+    };
+    assert!(validate_one(empty).is_err());
+    assert_eq!(validate_one(table_with_rates(vec![grass(200)])), Ok(()));
+}
+
+/// One RON table with a Grass rate of 200: `table_keys` goes beside `zone_id`, and
+/// `rate_keys` beside the rate's `kind` and `rate`.
+fn encounters_ron(table_keys: &str, rate_keys: &str) -> String {
+    format!(
+        "[(zone_id: 0, {table_keys}rates: [(kind: Grass, rate: 200{rate_keys})], entries: [(species_id: 1, weight: 10, min_level: 1, max_level: 10)])]"
+    )
+}
+
+/// A key the encounter table does not have is a load error; the same text without it parses.
+#[test]
+fn an_unknown_table_key_is_a_load_error() {
+    let stale = encounters_ron("encounter_rate: 200, ", "");
+    assert!(parse_encounters_parts(&[("inline", stale.as_str())]).is_err());
+    let clean = encounters_ron("", "");
+    let tables =
+        parse_encounters_parts(&[("inline", clean.as_str())]).expect("the clean text parses");
+    assert_eq!(tables[0].rate_of(EncounterKind::Grass), 200);
+}
+
+/// A key a kind's rate does not have is a load error; the same text without it parses.
+#[test]
+fn an_unknown_rate_key_is_a_load_error() {
+    let extra = encounters_ron("", ", extra: 1");
+    assert!(parse_encounters_parts(&[("inline", extra.as_str())]).is_err());
+    let clean = encounters_ron("", "");
+    let tables =
+        parse_encounters_parts(&[("inline", clean.as_str())]).expect("the clean text parses");
+    assert_eq!(tables[0].rate_of(EncounterKind::Grass), 200);
+}
+
+/// `holds` is true for both ends of a band and a level inside it, false just outside it
+/// and at 0 and `u8::MAX`.
+#[test]
+fn encounter_entry_holds_its_band_inclusive() {
+    let band = make_entry(1, 10, 3, 8);
+    for lv in [3u8, 5, 8] {
+        assert!(band.holds(lv), "3..=8 holds {lv}");
+    }
+    for lv in [0u8, 2, 9, u8::MAX] {
+        assert!(!band.holds(lv), "3..=8 does not hold {lv}");
+    }
+}
+
+/// A one-level band holds that level only.
+#[test]
+fn a_one_level_band_holds_its_level_only() {
+    let band = make_entry(1, 10, 4, 4);
+    assert!(band.holds(4));
+    for lv in [0u8, 3, 5, u8::MAX] {
+        assert!(!band.holds(lv), "4..=4 does not hold {lv}");
+    }
 }
 
 // ---------------------------------------------------------------------------
