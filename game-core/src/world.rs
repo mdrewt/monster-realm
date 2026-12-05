@@ -1310,6 +1310,104 @@ mod tests {
         assert_eq!(super::MAX_INPUTS_IN_FLIGHT, 2);
     }
 
+    // -----------------------------------------------------------------------
+    // warp_step, lock_allowance
+    // -----------------------------------------------------------------------
+
+    /// A 3x3 open map with two warps: (2,1) to zone 7 tile (1,1), (0,1) to zone 8 tile (2,2).
+    fn two_warp_map() -> TileMap {
+        let zone_maps = vec![zone_map_def(
+            0,
+            vec!["...", "...", "..."],
+            vec![
+                WarpDef {
+                    from: TilePos { x: 2, y: 1 },
+                    to_zone: 7,
+                    to_tile: TilePos { x: 1, y: 1 },
+                },
+                WarpDef {
+                    from: TilePos { x: 0, y: 1 },
+                    to_zone: 8,
+                    to_tile: TilePos { x: 2, y: 2 },
+                },
+            ],
+        )];
+        map_for(0, &zone_maps).expect("map_for must succeed")
+    }
+
+    /// A move onto a warp tile takes that tile's warp, for each of two warps.
+    /// Kills: a rule that never warps; one that returns the first warp of the map; one that
+    /// asks about the tile moved from.
+    #[test]
+    fn warp_step_onto_a_warp_tile_returns_that_warp_wr261204j() {
+        let map = two_warp_map();
+        let east = super::warp_step(TilePos { x: 1, y: 1 }, TilePos { x: 2, y: 1 }, &map)
+            .expect("a move onto (2,1) takes its warp");
+        assert_eq!(
+            (east.to_zone, east.to_tile),
+            (7, TilePos { x: 1, y: 1 }),
+            "the warp on (2,1)"
+        );
+        let west = super::warp_step(TilePos { x: 1, y: 1 }, TilePos { x: 0, y: 1 }, &map)
+            .expect("a move onto (0,1) takes its warp");
+        assert_eq!(
+            (west.to_zone, west.to_tile),
+            (8, TilePos { x: 2, y: 2 }),
+            "the warp on (0,1)"
+        );
+    }
+
+    /// A bump or turn while standing on a warp tile (`prev == next == warp.from`) takes no warp.
+    /// Kills: a rule that asks `warp_at(next)` alone.
+    #[test]
+    fn warp_step_standing_on_a_warp_tile_returns_none_wr261204j() {
+        let map = two_warp_map();
+        let on = TilePos { x: 2, y: 1 };
+        assert!(
+            map.warp_at(on).is_some(),
+            "PRECONDITION: (2,1) holds a warp"
+        );
+        assert!(super::warp_step(on, on, &map).is_none(), "no move, no warp");
+    }
+
+    /// A move onto a plain tile takes no warp, on a map with warps and on one without.
+    /// Kills: a rule that returns some warp of the map whenever the position changed.
+    #[test]
+    fn warp_step_onto_a_plain_tile_returns_none_wr261204j() {
+        let map = two_warp_map();
+        assert!(
+            super::warp_step(TilePos { x: 1, y: 1 }, TilePos { x: 1, y: 2 }, &map).is_none(),
+            "(1,2) holds no warp"
+        );
+        let bare = TileMap::from_rows(0, &["...", "...", "..."]).expect("a 3x3 open map");
+        assert!(
+            super::warp_step(TilePos { x: 0, y: 0 }, TilePos { x: 1, y: 0 }, &bare).is_none(),
+            "a map with no warps never warps"
+        );
+    }
+
+    /// What is left of two in-flight inputs, saturating at 0.
+    /// Kills: an allowance equal to the queue length; a wrapping subtraction; a truncating cast of
+    /// a huge queue length.
+    #[test]
+    fn lock_allowance_is_what_is_left_of_two_saturating_at_zero_wr261204j() {
+        for (queued, want) in [
+            (0usize, 2u8),
+            (1, 1),
+            (2, 0),
+            (3, 0),
+            (256, 0),
+            (usize::MAX, 0),
+        ] {
+            assert_eq!(super::lock_allowance(queued), want, "queued {queued}");
+        }
+        assert_eq!(
+            super::lock_allowance(0),
+            super::MAX_INPUTS_IN_FLIGHT,
+            "an empty queue admits every in-flight input"
+        );
+    }
+
     proptest! {
         // Totality + determinism over arbitrary states (incl. extreme coords).
         #[test]
