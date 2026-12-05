@@ -631,14 +631,14 @@ The rule's two arms and how `Face` crosses the wasm boundary: `ARCHITECTURE.md` 
 the one rule, so the server's tick and the client's prediction accept the same step. A step onto
 shallow water is a step onto a tile of the `Water` encounter kind: it can start a wild battle, at
 the rate the zone's encounter table gives `Water`. Zone 0's table is frozen and rates no `Water`,
-so its ponds are waded and start nothing; zone 1 rates it.
+so a step onto its pond water starts nothing; zone 1 rates it.
 
 A character over shallow water is drawn with its lower body clipped by the water surface. The
 client hides the bottom 5/16 of its frame (10 rows of the 32-row hero frame, about its legs),
 leaves its top edge and its position where they are, and ramps the hidden rows across a step
 between land and water. There is no wading art: the clip is a texture over the same atlas frame.
-This draw is a default (`decision-defaulted:955-wading-draw=lower body clipped by the water
-surface`) the operator may overrule.
+This draw is a default the operator may overrule
+(`decision-defaulted:955-wading-draw=lower body clipped by the water surface`).
 
 An NPC does not wade, which is also a default the operator may overrule
 (`decision-defaulted:955-npc-wade=no`). `npc_decide` leaves a shallow-water tile out of its wander

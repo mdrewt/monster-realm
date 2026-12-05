@@ -228,9 +228,10 @@ const tileName = (t: Tile | null): string => (t === null ? '(none)' : `(${t.x},$
 
 /** A tile a scripted walk may enter: in bounds, walkable, NOT tall grass, NOT shallow water and
  *  NOT a warp source (stepping on one changes zone). Shallow water is walkable, but a scripted
- *  walk keeps off it: zone 1 rates its encounters, and zone 0's north-east pond cannot be reached
- *  from the spawn. Of the other encounter kinds it reads the grass layer alone: in a zone whose
- *  table rates another kind (zone 1 rates sand), the caller keeps the walk off those tiles. */
+ *  walk keeps off all of it: zone 1 rates its encounters, and zone 0's north-east pond cannot be
+ *  reached from the spawn (its south-west pond can, and starts nothing). Of the other encounter
+ *  kinds it reads the grass layer alone: in a zone whose table rates another kind (zone 1 rates
+ *  sand), the caller keeps the walk off those tiles. */
 export function safeTile(map: RawTileMap, t: Tile): boolean {
   if (t.x < 0 || t.y < 0 || t.x >= map.width || t.y >= map.height) return false;
   const i = t.y * map.width + t.x;
