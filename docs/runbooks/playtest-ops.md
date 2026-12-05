@@ -118,8 +118,9 @@ close the tab.
 ## A schema consolidation
 
 A consolidation is a module change the automatic migration refuses: it drops tables or
-columns (`docs/DECISIONS.md`, "Schema changes are additive"). Every database published
-from an earlier module has to be wiped, in one step, when the consolidation merges:
+columns, or changes a column's type (`docs/DECISIONS.md`, "Schema changes are additive").
+Every database published from an earlier module has to be wiped, in one step, when the
+consolidation merges:
 
 1. The playtest database: `just playtest-wipe`, from a checkout of the merged commit, as
    the identity that owns the database.
@@ -129,10 +130,11 @@ from an earlier module has to be wiped, in one step, when the consolidation merg
    `spacetime call <name> sync_content`. `just publish` keeps data, so on such a database
    it stops with "publishing would require manual migration or deletion of data".
 
-Serve the client build of the same commit: the consolidation raises the oldest protocol
-the module accepts, so an older client is shown "This server runs a newer Monster Realm.
-Update the game to join." and joins nothing. The nightly republish check needs no step:
-it starts from an empty host.
+Serve the client build of the same commit. A consolidation that breaks a wire-contract
+entry raises the oldest protocol the module accepts, so an older client is shown "This
+server runs a newer Monster Realm. Update the game to join." and joins nothing; one that
+changes no wire-contract entry moves neither protocol number. The nightly republish check
+needs no step: it starts from an empty host.
 
 ## `just playtest-report`
 
