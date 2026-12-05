@@ -332,6 +332,7 @@ fn rb73_exec_on_disconnect_skips_while_another_session_is_live() {
         entity_id: ENTITY_ID,
         queue: vec![game_core::MoveInput::Jump],
         last_input_seq: 3,
+        lock_allowance: 0,
     });
 
     // --- S1 PRE: every row this test reasons about is visible ----------------
@@ -1211,6 +1212,7 @@ mod moved_source_disconnect {
             entity_id,
             queue: Vec::new(),
             last_input_seq: 5,
+            lock_allowance: 0,
         });
     }
 

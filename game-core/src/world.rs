@@ -231,6 +231,30 @@ pub fn encounter_step_kind(prev: TilePos, next: TilePos, map: &TileMap) -> Encou
     }
 }
 
+/// The warp a move from `prev` to `next` takes: the warp on the new tile when
+/// the position actually changed, and `None` for a bump, a turn in place or a
+/// standstill (all of which leave `prev == next`), so a character standing on a
+/// warp tile is not sent through it again. The warp's own arrival tile is not
+/// asked about.
+#[must_use]
+pub fn warp_step(prev: TilePos, next: TilePos, map: &TileMap) -> Option<&crate::content::WarpDef> {
+    // SKELETON (wr261204-j red phase): no shared rule yet.
+    let _ = (prev, next, map);
+    None
+}
+
+/// How many more movement inputs a battle start admits from a player who has
+/// `queued` inputs accepted and not yet drained: what is left of
+/// `MAX_INPUTS_IN_FLIGHT`, and 0 once the queue holds that many. A client keeps
+/// at most `MAX_INPUTS_IN_FLIGHT` inputs undrained, so the ones it sent before
+/// it saw the battle fit, and nothing past them is admitted.
+#[must_use]
+pub fn lock_allowance(queued: usize) -> u8 {
+    // SKELETON (wr261204-j red phase): no allowance yet.
+    let _ = queued;
+    0
+}
+
 /// The single M1 zone (`zone_id = 0`). Its art is a compile-time invariant.
 #[must_use]
 pub fn zone_0() -> TileMap {

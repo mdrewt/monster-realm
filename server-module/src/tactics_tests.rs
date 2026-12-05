@@ -677,6 +677,7 @@ impl World<'_> {
             entity_id,
             queue: Vec::new(),
             last_input_seq: 0,
+            lock_allowance: 0,
         });
     }
 
@@ -8251,6 +8252,7 @@ fn npd_intent(entity_id: u64, queue: Vec<MoveInput>, seq: u64) -> crate::schema:
         entity_id,
         queue,
         last_input_seq: seq,
+        lock_allowance: 0,
     }
 }
 

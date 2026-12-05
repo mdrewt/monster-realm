@@ -100,6 +100,8 @@ pub struct MoveIntent {
     pub entity_id: u64,
     pub queue: Vec<MoveInput>,
     pub last_input_seq: u64,
+    #[default(0u8)]
+    pub lock_allowance: u8,
 }
 
 /// Where an account's character stood when its last connection closed: the
