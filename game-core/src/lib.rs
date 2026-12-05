@@ -108,13 +108,13 @@ pub use trading::{
     MAX_TRADE_MONSTERS_PER_SIDE, TRADE_OFFER_TTL_MS,
 };
 pub use types::{
-    ActionState, CharacterState, Direction, Millis, MoveInput, NpcInteraction, TileKind, TilePos,
+    ActionState, CharacterState, Direction, EncounterKind, Millis, MoveInput, NpcInteraction,
+    TileKind, TilePos,
 };
 pub use world::{
     apply_move, apply_move_coded, can_resume_at, check_party_slot, encounter_step_kind,
-    lock_allowance, map_for, spawn, validate_zone_maps, warp_step, zone_0, EncounterKind,
-    SlotError, TileMap, ZoneTileMaps, MAX_INPUTS_IN_FLIGHT, MOVE_QUEUE_CAP, PARTY_SIZE,
-    PARTY_SLOT_NONE, STEP_MS,
+    lock_allowance, map_for, spawn, validate_zone_maps, warp_step, zone_0, SlotError, TileMap,
+    ZoneTileMaps, MAX_INPUTS_IN_FLIGHT, MOVE_QUEUE_CAP, PARTY_SIZE, PARTY_SLOT_NONE, STEP_MS,
 };
 
 /// The protocol number of this build. It rises by one with every change to the entry
@@ -133,7 +133,7 @@ pub const MIN_CLIENT_PROTOCOL: u32 = 7;
 /// module reseeds its content tables when the stored `config.content_version` differs from it and
 /// then stores it; `client-wasm` exports it as `content_version()`, and a client leaves a server
 /// whose stored number is not its own.
-pub const CONTENT_VERSION: u32 = 30;
+pub const CONTENT_VERSION: u32 = 31;
 
 /// a pure, deterministic state transition over an
 /// explicit seed (splitmix64-style mix). Identical `(state, input, seed)`

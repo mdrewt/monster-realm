@@ -2584,7 +2584,7 @@ mod nh {
     //
     // EARS: WHEN a wild encounter triggers on the live movement path, `movement_tick`
     // SHALL start a tactical battle (`tactics::start_wild_tactical`) and no 1v1 battle;
-    // the trigger (zone `encounter_rate` + level bands, game-core's `resolve_encounter`
+    // the trigger (the zone's Grass rate + level bands, game-core's `resolve_encounter`
     // on the DB `encounter` row) is unchanged; a refused start is a no-op that charges
     // the error limiter only for a genuine fault, and never leaves a half-written battle.
     //
@@ -2637,7 +2637,7 @@ mod nh {
     fn bt16_always() -> crate::schema::EncounterRow {
         crate::schema::EncounterRow {
             zone_id: 0,
-            encounter_rate: 1000,
+            kind_rates: vec![1000],
             entries: vec![crate::schema::EncounterEntryRow {
                 species_id: 1,
                 weight: 1,
@@ -2736,7 +2736,7 @@ mod nh {
     /// auto-deploys), one `battle_secret`, one `battle_wild_unit`, one side-A `battle_clock` for
     /// the walker, the walker's monster on the board as a `battle_unit` — and ZERO `battle_wild`
     /// rows (the retired 1v1 table is never written). The trigger survives the flip: a floor step,
-    /// a grass step under `encounter_rate: 0`, and a grass step whose only band starts above the
+    /// a grass step under a Grass rate of 0, and a grass step whose only band starts above the
     /// lead's level 5 open nothing. The step itself is applied in every arm.
     ///
     /// kills: the grass predicate negated; the 1v1 `begin_encounter` path kept (a `battle_wild`
@@ -2759,10 +2759,10 @@ mod nh {
             ("a triggered grass step", true, bt16_always(), true),
             ("a floor step", false, bt16_always(), false),
             (
-                "a grass step at encounter_rate 0",
+                "a grass step at a Grass rate of 0",
                 true,
                 EncounterRow {
-                    encounter_rate: 0,
+                    kind_rates: vec![0],
                     ..bt16_always()
                 },
                 false,
@@ -3909,7 +3909,7 @@ mod nh {
             let w = bt16_world(
                 &fx,
                 crate::schema::EncounterRow {
-                    encounter_rate: 0,
+                    kind_rates: vec![0],
                     ..bt16_always()
                 },
             );
@@ -4565,6 +4565,296 @@ mod nh {
             mv_lines("wild_start_error"),
             vec![first, second],
             "the fault at the window's end logs the two swallowed faults"
+        );
+    }
+
+    /// The generated module definition's private `encounter` table holds exactly the columns
+    /// `zone_id`, `kind_rates`, `entries`, in that order, with `zone_id` a u32 and `kind_rates`
+    /// an array of u16.
+    ///
+    /// kills: a per-kind rate column kept beside `kind_rates`; the rate list under another name;
+    /// a column dropped or reordered; the rate list or the zone id stored as another type.
+    #[test]
+    fn nh_the_generated_encounter_table_holds_one_per_kind_rate_column_wr261204r_1() {
+        use spacetimedb::sats::AlgebraicType;
+        use spacetimedb::spacetimedb_lib::db::raw_def::v10::RawModuleDefV10;
+        let fx = fixture();
+        let def: RawModuleDefV10 = fx.module_def();
+        let ts = def
+            .typespace()
+            .unwrap_or_else(|| panic!("the generated module def carries no typespace"));
+        let tables = def
+            .tables()
+            .unwrap_or_else(|| panic!("the generated module def carries no Tables section"));
+        let Some(t) = tables.iter().find(|t| &*t.source_name == "encounter") else {
+            panic!("`encounter` is not in the generated module def")
+        };
+        let AlgebraicType::Product(row) = &ts[t.product_type_ref] else {
+            panic!("`encounter`'s row type is not a product")
+        };
+        let columns: Vec<String> = row
+            .elements
+            .iter()
+            .map(|e| e.name.as_deref().unwrap_or("").to_string())
+            .collect();
+        assert_eq!(
+            columns,
+            vec![
+                "zone_id".to_string(),
+                "kind_rates".to_string(),
+                "entries".to_string()
+            ],
+            "the encounter row's generated columns"
+        );
+        let ty_of = |name: &str| {
+            &row.elements
+                .iter()
+                .find(|e| e.name.as_deref() == Some(name))
+                .unwrap_or_else(|| panic!("`encounter` has no `{name}` column"))
+                .algebraic_type
+        };
+        assert!(
+            matches!(ty_of("zone_id"), AlgebraicType::U32),
+            "`zone_id` is a u32 column: {:?}",
+            ty_of("zone_id")
+        );
+        match ty_of("kind_rates") {
+            AlgebraicType::Array(array) => assert!(
+                matches!(*array.elem_ty, AlgebraicType::U16),
+                "`kind_rates` is an array of u16: {:?}",
+                array.elem_ty
+            ),
+            other => panic!("`kind_rates` is not an array column: {other:?}"),
+        }
+    }
+
+    /// A player's step from floor (27, 6) onto the sand tile (28, 6) of zone 1 rolls at the
+    /// row's Sand slot: with only Sand at 1000 the tick opens exactly one tactical wild battle;
+    /// with Grass and Water at 1000 and Sand at 0 it opens nothing. The step is applied in both.
+    ///
+    /// kills: the roll reading the Grass slot (or any one fixed slot) for every kind; the Water
+    /// and Sand slots swapped; a sand step treated as a kind with no encounter.
+    #[test]
+    fn nh_a_step_onto_sand_rolls_at_the_rows_sand_slot_wr261204r_2() {
+        use game_core::{EncounterKind, TilePos};
+        let start = TilePos { x: 27, y: 6 };
+        let to = TilePos { x: 28, y: 6 };
+        {
+            let zone_maps = crate::content_cache::cached_zone_maps().expect("shipped zone maps");
+            let map = game_core::map_for(1, zone_maps).expect("zone 1's shipped map");
+            assert_eq!(
+                (
+                    map.is_walkable(start),
+                    map.encounter_kind_at(start),
+                    map.warp_at(start).is_none()
+                ),
+                (true, EncounterKind::None, true),
+                "PRECONDITION: (27, 6) of zone 1 is walkable, of no encounter kind, warp-free"
+            );
+            assert_eq!(
+                (
+                    map.is_walkable(to),
+                    map.encounter_kind_at(to),
+                    map.warp_at(to).is_none()
+                ),
+                (true, EncounterKind::Sand, true),
+                "PRECONDITION: (28, 6) of zone 1 is walkable sand, warp-free"
+            );
+            assert_eq!(
+                start.step(Direction::East),
+                to,
+                "PRECONDITION: East leads onto it"
+            );
+        }
+        let arms: [(&str, Vec<u16>, bool); 2] = [
+            ("only Sand rated 1000", vec![0, 0, 1000], true),
+            (
+                "Grass and Water rated 1000, Sand 0",
+                vec![1000, 1000, 0],
+                false,
+            ),
+        ];
+        for (label, kind_rates, opens) in arms {
+            let fx = fixture();
+            let w = bt16_world(&fx, bt16_always());
+            assert_eq!(
+                w.encounters.remove(1),
+                1,
+                "PRECONDITION: the tactical world seeds zone 1's shipped encounter row"
+            );
+            w.encounters.seed(&crate::schema::EncounterRow {
+                zone_id: 1,
+                kind_rates,
+                ..bt16_always()
+            });
+            w.players.seed(&Player {
+                identity: a(),
+                entity_id: 1,
+                name: String::new(),
+                online: true,
+                discriminator: 0,
+                lead_level: 0,
+            });
+            w.seed_monster(&bt16_lead());
+            w.characters.seed(&Character {
+                zone_id: 1,
+                tile_x: start.x,
+                tile_y: start.y,
+                ..character(1, vec![MoveInput::Step(Direction::East)], ActionState::Idle)
+            });
+            w.intents
+                .seed(&intent(1, vec![MoveInput::Step(Direction::East)], 0));
+            let sched = MovementTickSchedule {
+                id: 2,
+                zone_id: 1,
+                scheduled_at: ScheduleAt::Time(at(T0)),
+            };
+            assert_eq!(
+                fx.run_as_at(tt::module(), at(T0), |ctx| movement_tick(ctx, sched)),
+                Ok(())
+            );
+            assert_eq!(
+                bt16_walker_at(&w),
+                (to.x, to.y),
+                "{label}: the step onto the sand was applied"
+            );
+            if !opens {
+                assert_eq!(
+                    bt16_counts(&w),
+                    [0; 6],
+                    "{label}: no battle of either engine"
+                );
+                continue;
+            }
+            let counts = bt16_counts(&w);
+            assert_eq!(
+                (counts[0], counts[1], counts[2], counts[4]),
+                (1, 1, 1, 1),
+                "{label}: exactly one battle anchor, battle_tactical, battle_secret and battle_clock"
+            );
+            let anchor = &w.battles.rows()[0];
+            assert_eq!(
+                (anchor.player_identity, anchor.opponent_identity),
+                (a(), crate::WILD_IDENTITY),
+                "{label}: the walker fights a wild"
+            );
+            assert_eq!(
+                w.tactical(anchor.battle_id).kind,
+                game_core::tactics::BattleKind::Wild,
+                "{label}: a tactical wild battle"
+            );
+        }
+    }
+
+    /// A step onto tall grass of a zone whose encounter row holds one slot more than
+    /// `EncounterKind::RATED` starts no battle, the tick still returns Ok and applies the step,
+    /// and the refusal is logged through the `encounter_table_error` limiter: one line naming
+    /// zone 0 with `suppressed` 0, no line for a second refused step inside the 5000 ms window,
+    /// and a line with `suppressed` 1 for a third refused step past it. The firing case of the
+    /// same walker setup under a legal always-firing row is pinned by the sand-slot test above
+    /// and the bt16 trigger tests.
+    ///
+    /// kills: a panic or `?`/abort on the refused row; the trigger falling through with some
+    /// default table (a battle opens); logging on every refused step; never logging.
+    #[test]
+    fn nh_a_row_with_more_slots_than_kinds_starts_no_battle_and_logs_once_wr261204r_3() {
+        log::set_logger(&MV_LOGS).expect("no logger installed in this test process (nextest)");
+        log::set_max_level(log::LevelFilter::Info);
+        let (start, dir) = bt16_approach(true);
+        let to = start.step(dir);
+        let t = T0;
+        let fx = fixture();
+        let w = bt16_world(
+            &fx,
+            crate::schema::EncounterRow {
+                kind_rates: vec![1000, 1000, 1000, 1000],
+                ..bt16_always()
+            },
+        );
+        bt16_walker(&w, start, dir, vec![bt16_lead()]);
+        // Put the walker back on `start` with one queued step onto the grass.
+        let reseat = || {
+            assert_eq!(w.characters.remove(1), 1, "the walker's row is re-seeded");
+            w.characters.seed(&Character {
+                zone_id: 0,
+                tile_x: start.x,
+                tile_y: start.y,
+                ..character(1, vec![MoveInput::Step(dir)], ActionState::Idle)
+            });
+            assert_eq!(w.intents.remove(1), 1, "and so is its intent row");
+            w.intents.seed(&intent(1, vec![MoveInput::Step(dir)], 0));
+        };
+
+        // (a) + (b): the first refused step.
+        bt16_tick(&fx, t);
+        assert_eq!(
+            bt16_walker_at(&w),
+            (to.x, to.y),
+            "the step onto grass was applied"
+        );
+        assert_eq!(bt16_counts(&w), [0; 6], "the refused row opened no battle");
+        let lines = mv_lines("encounter_table_error");
+        assert_eq!(
+            lines.len(),
+            1,
+            "the refused row is logged exactly once: {lines:?}"
+        );
+        let (target, line) = &lines[0];
+        assert_eq!(
+            target, "monster_realm_module::movement",
+            "logged by movement"
+        );
+        assert!(
+            line.contains("\"zone\":0,"),
+            "the line names zone 0: {line}"
+        );
+        assert!(
+            line.contains("\"suppressed\":0}"),
+            "the first line suppressed nothing: {line}"
+        );
+
+        // (c): a second refused step inside the window adds no line.
+        reseat();
+        bt16_tick(&fx, t + 1);
+        assert_eq!(
+            bt16_walker_at(&w),
+            (to.x, to.y),
+            "the second step onto grass was applied"
+        );
+        assert_eq!(
+            bt16_counts(&w),
+            [0; 6],
+            "the second refused step opened no battle"
+        );
+        assert_eq!(
+            mv_lines("encounter_table_error").len(),
+            1,
+            "inside the window the second refusal is suppressed, not logged"
+        );
+
+        // (d): a third refused step past the window logs the one suppressed refusal.
+        reseat();
+        bt16_tick(&fx, t + 5_001);
+        assert_eq!(
+            bt16_walker_at(&w),
+            (to.x, to.y),
+            "the third step onto grass was applied"
+        );
+        assert_eq!(
+            bt16_counts(&w),
+            [0; 6],
+            "the third refused step opened no battle"
+        );
+        let lines = mv_lines("encounter_table_error");
+        assert_eq!(
+            lines.len(),
+            2,
+            "past the window the refusal logs a second line: {lines:?}"
+        );
+        assert!(
+            lines[1].1.contains("\"zone\":0,") && lines[1].1.contains("\"suppressed\":1}"),
+            "the second line names zone 0 and the one suppressed refusal: {}",
+            lines[1].1
         );
     }
 

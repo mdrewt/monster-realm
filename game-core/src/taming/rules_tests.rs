@@ -788,6 +788,98 @@ fn an_unknown_rate_key_is_a_load_error() {
     assert_eq!(tables[0].rate_of(EncounterKind::Grass), 200);
 }
 
+/// A RON table whose rates name Water and Sand parses to those kinds at those
+/// rates; Grass, unlisted, reads 0.
+/// kills: a `Water` or `Sand` RON name that does not parse, or parses to another kind.
+#[test]
+fn a_ron_table_naming_water_and_sand_parses_to_those_kinds_wr261204r_2() {
+    let text = "[(zone_id: 0, rates: [(kind: Water, rate: 120), (kind: Sand, rate: 45)], entries: [(species_id: 1, weight: 10, min_level: 1, max_level: 10)])]";
+    let tables = parse_encounters_parts(&[("inline", text)]).expect("water and sand parse");
+    assert_eq!(tables.len(), 1);
+    assert_eq!(tables[0].rate_of(EncounterKind::Water), 120);
+    assert_eq!(tables[0].rate_of(EncounterKind::Sand), 45);
+    assert_eq!(tables[0].rate_of(EncounterKind::Grass), 0);
+    assert_eq!(
+        tables[0].rates,
+        vec![
+            KindRate {
+                kind: EncounterKind::Water,
+                rate: 120,
+            },
+            KindRate {
+                kind: EncounterKind::Sand,
+                rate: 45,
+            },
+        ]
+    );
+}
+
+/// The rate of one kind, as a `KindRate`.
+fn rated(kind: EncounterKind, rate: u16) -> KindRate {
+    KindRate { kind, rate }
+}
+
+/// Water and Sand rates of 0 and 999 are valid content.
+/// kills: a validator that admits Grass only.
+#[test]
+fn water_and_sand_rates_of_0_and_999_are_valid_wr261204r_2() {
+    for kind in [EncounterKind::Water, EncounterKind::Sand] {
+        for rate in [0u16, 999] {
+            assert_eq!(
+                validate_one(table_with_rates(vec![rated(kind, rate)])),
+                Ok(()),
+                "{kind:?} at {rate}"
+            );
+        }
+    }
+    assert_eq!(
+        validate_one(table_with_rates(vec![
+            grass(200),
+            rated(EncounterKind::Water, 999),
+            rated(EncounterKind::Sand, 999),
+        ])),
+        Ok(())
+    );
+}
+
+/// A Water or Sand rate of 1000 is refused; 999 beside it is valid.
+/// kills: the rate bound applied to Grass only.
+#[test]
+fn a_water_or_sand_rate_of_1000_is_refused_wr261204r_2() {
+    for kind in [EncounterKind::Water, EncounterKind::Sand] {
+        assert!(
+            validate_one(table_with_rates(vec![rated(kind, 1000)])).is_err(),
+            "{kind:?} at 1000"
+        );
+        assert_eq!(
+            validate_one(table_with_rates(vec![rated(kind, 999)])),
+            Ok(()),
+            "{kind:?} at 999 control"
+        );
+    }
+}
+
+/// Water or Sand listed twice in one table is refused; listed once it is valid.
+/// kills: the duplicate check applied to Grass only.
+#[test]
+fn water_or_sand_listed_twice_is_refused_wr261204r_2() {
+    for kind in [EncounterKind::Water, EncounterKind::Sand] {
+        assert!(
+            validate_one(table_with_rates(vec![rated(kind, 100), rated(kind, 150)])).is_err(),
+            "{kind:?} twice"
+        );
+        assert!(
+            validate_one(table_with_rates(vec![rated(kind, 100), rated(kind, 100)])).is_err(),
+            "{kind:?} twice at one rate"
+        );
+        assert_eq!(
+            validate_one(table_with_rates(vec![rated(kind, 100)])),
+            Ok(()),
+            "{kind:?} once control"
+        );
+    }
+}
+
 /// `holds` is true for both ends of a band and a level inside it, false just outside it
 /// and at 0 and `u8::MAX`.
 #[test]

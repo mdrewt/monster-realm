@@ -4,7 +4,7 @@
 //! `move_intent` table (an accepted input writes that one row and no public
 //! row); the scheduled `movement_tick` drains at most one move/character/tick,
 //! runs the encounter trigger for that step (a step onto a tile of an encounter
-//! kind; tall grass is the one kind), which opens a TACTICAL wild battle
+//! kind, at the rate the zone's row holds for it), which opens a TACTICAL wild battle
 //! through `tactics::start_wild_tactical` (the one live wild path), and then
 //! publishes the remaining queue and the accepted seq on the `character` row it
 //! writes.
@@ -650,7 +650,7 @@ impl RateLimiter {
     }
 }
 
-/// Shared emit window for both grass-block failure limiters: at most one
+/// Shared emit window for both encounter failure limiters: at most one
 /// `log::error!` per limiter per 5000 ms of the tick's injected clock.
 /// A NAMED constant so both arms provably share one window value instead
 /// of drifting apart.
@@ -661,7 +661,7 @@ static ENCOUNTER_TABLE_ERR_LIMITER: RateLimiter = RateLimiter::new();
 
 /// Gates `wild_start_error` logging. Asked only for a
 /// `WildStartRefusal::Fault`: a routine refusal never reaches it, so a player
-/// walking grass in an ordinary state cannot use up the window a fault needs.
+/// walking encounter tiles in an ordinary state cannot use up the window a fault needs.
 /// A SECOND, independent limiter on purpose: a zone whose encounter row is
 /// malformed must not mask a failing start, nor a failing start that row.
 static WILD_START_ERR_LIMITER: RateLimiter = RateLimiter::new();

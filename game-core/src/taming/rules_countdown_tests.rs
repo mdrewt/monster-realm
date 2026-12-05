@@ -368,6 +368,214 @@ fn zone_0_goes_quiet_at_lead_9_and_above_wr261204i_1() {
     }
 }
 
+// ---------------------------------------------------------------------------
+// The cost of a step onto sand and shallow water
+// ---------------------------------------------------------------------------
+
+/// 9x3: floor (1,1), grass (2,1), floor (3,1), sand (4,1), floor (5,1),
+/// shallow water (6,1), floor (7,1); walls around.
+fn kinds_map() -> TileMap {
+    TileMap::from_rows(0, &["#########", "#.~.:.w.#", "#########"])
+        .expect("kinds fixture art is valid")
+}
+
+/// A moved step from a floor tile onto the tile of `kind` in `kinds_map`:
+/// `(from, to)`.
+fn kinds_step(kind: EncounterKind) -> (TilePos, TilePos) {
+    match kind {
+        EncounterKind::Grass => (tp(1, 1), tp(2, 1)),
+        EncounterKind::Sand => (tp(3, 1), tp(4, 1)),
+        EncounterKind::Water => (tp(5, 1), tp(6, 1)),
+        EncounterKind::None => (tp(5, 1), tp(7, 1)),
+    }
+}
+
+fn kind_rate(kind: EncounterKind, rate: u16) -> KindRate {
+    KindRate { kind, rate }
+}
+
+/// Grass 200, Water 100, Sand 60: three different rates.
+fn three_rates() -> Vec<KindRate> {
+    vec![
+        kind_rate(EncounterKind::Grass, 200),
+        kind_rate(EncounterKind::Water, 100),
+        kind_rate(EncounterKind::Sand, 60),
+    ]
+}
+
+/// Each new kind beside its cost under `three_rates`: C(60) for Sand, C(100) for Water.
+const NEW_KINDS: [(EncounterKind, u32); 2] =
+    [(EncounterKind::Sand, 4_055), (EncounterKind::Water, 6_905)];
+
+fn kinds_cost(
+    table: Option<&EncounterTable>,
+    from: TilePos,
+    to: TilePos,
+    warped: bool,
+    mover: Mover,
+    lead: u8,
+) -> u32 {
+    encounter_step_cost(
+        &kinds_map(),
+        table,
+        from,
+        to,
+        warped,
+        mover,
+        lead,
+        CostState::default(),
+    )
+}
+
+/// A player's moved, unwarped step onto the tile of `kind`, over bands 3..=7 and
+/// 12..=15 with the given rates.
+fn player_onto(kind: EncounterKind, rates: Vec<KindRate>, lead: u8) -> u32 {
+    let t = cost_table(rates);
+    let (from, to) = kinds_step(kind);
+    kinds_cost(Some(&t), from, to, false, Mover::Player, lead)
+}
+
+/// Each kind's step costs C of its own rate.
+/// kills: a step charged the Grass rate (or any one slot) whatever the tile's kind;
+/// Sand and Water reading each other's rate.
+#[test]
+fn a_step_onto_sand_water_or_grass_costs_c_of_its_own_rate_wr261204r_2() {
+    assert_eq!(player_onto(EncounterKind::Sand, three_rates(), 5), 4_055);
+    assert_eq!(player_onto(EncounterKind::Water, three_rates(), 5), 6_905);
+    assert_eq!(player_onto(EncounterKind::Grass, three_rates(), 5), 14_624);
+}
+
+/// An NPC's step onto sand or water costs nothing.
+/// kills: the mover check applied to Grass only.
+#[test]
+fn an_npc_step_onto_sand_or_water_costs_nothing_wr261204r_2() {
+    let t = cost_table(three_rates());
+    for (kind, c) in NEW_KINDS {
+        let (from, to) = kinds_step(kind);
+        assert_eq!(
+            kinds_cost(Some(&t), from, to, false, Mover::Npc, 5),
+            0,
+            "{kind:?}"
+        );
+        assert_eq!(player_onto(kind, three_rates(), 5), c, "{kind:?} control");
+    }
+}
+
+/// A warped step onto sand or water costs nothing.
+/// kills: the warp check applied to Grass only.
+#[test]
+fn a_warped_step_onto_sand_or_water_costs_nothing_wr261204r_2() {
+    let t = cost_table(three_rates());
+    for (kind, c) in NEW_KINDS {
+        let (from, to) = kinds_step(kind);
+        assert_eq!(
+            kinds_cost(Some(&t), from, to, true, Mover::Player, 5),
+            0,
+            "{kind:?}"
+        );
+        assert_eq!(player_onto(kind, three_rates(), 5), c, "{kind:?} control");
+    }
+}
+
+/// A step that did not move, on a sand or water tile, costs nothing.
+/// kills: a cost keyed on the tile under the character rather than a move onto it.
+#[test]
+fn a_step_that_did_not_move_on_sand_or_water_costs_nothing_wr261204r_2() {
+    let t = cost_table(three_rates());
+    for (kind, c) in NEW_KINDS {
+        let (_, on) = kinds_step(kind);
+        assert_eq!(
+            kinds_cost(Some(&t), on, on, false, Mover::Player, 5),
+            0,
+            "{kind:?}"
+        );
+        assert_eq!(player_onto(kind, three_rates(), 5), c, "{kind:?} control");
+    }
+}
+
+/// A lead of level 0, in the gap between bands, or above every band costs nothing
+/// on sand or water; both band edges cost.
+/// kills: the band check applied to Grass only.
+#[test]
+fn a_lead_in_no_band_costs_nothing_on_sand_or_water_wr261204r_2() {
+    for (kind, c) in NEW_KINDS {
+        for lead in [0u8, 1, 9, 16] {
+            assert_eq!(
+                player_onto(kind, three_rates(), lead),
+                0,
+                "{kind:?} lead {lead}"
+            );
+        }
+        for lead in [3u8, 7, 12, 15] {
+            assert_eq!(
+                player_onto(kind, three_rates(), lead),
+                c,
+                "{kind:?} lead {lead} control"
+            );
+        }
+    }
+}
+
+/// Sand and Water listed at rate 0 cost nothing while Grass in the same table costs.
+/// kills: a listed rate of 0 replaced by another kind's rate.
+#[test]
+fn sand_or_water_listed_at_rate_0_costs_nothing_wr261204r_2() {
+    let zero_new = || {
+        vec![
+            kind_rate(EncounterKind::Grass, 200),
+            kind_rate(EncounterKind::Water, 0),
+            kind_rate(EncounterKind::Sand, 0),
+        ]
+    };
+    for (kind, c) in NEW_KINDS {
+        assert_eq!(player_onto(kind, zero_new(), 5), 0, "{kind:?}");
+        assert_eq!(player_onto(kind, three_rates(), 5), c, "{kind:?} control");
+    }
+    assert_eq!(player_onto(EncounterKind::Grass, zero_new(), 5), 14_624);
+}
+
+/// A table that lists only Grass charges nothing for sand or water.
+/// kills: an unlisted kind charged the Grass rate.
+#[test]
+fn sand_or_water_unlisted_beside_grass_costs_nothing_wr261204r_2() {
+    for (kind, c) in NEW_KINDS {
+        assert_eq!(player_onto(kind, grass_rate(200), 5), 0, "{kind:?}");
+        assert_eq!(player_onto(kind, three_rates(), 5), c, "{kind:?} control");
+    }
+    assert_eq!(
+        player_onto(EncounterKind::Grass, grass_rate(200), 5),
+        14_624
+    );
+}
+
+/// A table that lists only Water charges nothing for sand, and one that lists only
+/// Sand charges nothing for water; the listed kind costs its rate.
+/// kills: the two new kinds sharing one rate slot.
+#[test]
+fn sand_unlisted_beside_water_and_water_unlisted_beside_sand_cost_nothing_wr261204r_2() {
+    let only_water = || vec![kind_rate(EncounterKind::Water, 100)];
+    let only_sand = || vec![kind_rate(EncounterKind::Sand, 60)];
+    assert_eq!(player_onto(EncounterKind::Sand, only_water(), 5), 0);
+    assert_eq!(player_onto(EncounterKind::Water, only_water(), 5), 6_905);
+    assert_eq!(player_onto(EncounterKind::Water, only_sand(), 5), 0);
+    assert_eq!(player_onto(EncounterKind::Sand, only_sand(), 5), 4_055);
+}
+
+/// With no table a step onto sand or water costs nothing.
+/// kills: a default rate used when the zone has no table.
+#[test]
+fn no_table_costs_nothing_on_sand_or_water_wr261204r_2() {
+    for (kind, c) in NEW_KINDS {
+        let (from, to) = kinds_step(kind);
+        assert_eq!(
+            kinds_cost(None, from, to, false, Mover::Player, 5),
+            0,
+            "{kind:?}"
+        );
+        assert_eq!(player_onto(kind, three_rates(), 5), c, "{kind:?} control");
+    }
+}
+
 fn cost_tile() -> impl Strategy<Value = TilePos> {
     prop::sample::select(vec![
         tp(1, 1),

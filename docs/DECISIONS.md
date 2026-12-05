@@ -1241,7 +1241,7 @@ Deletion and Export.
 
 ## Battles run on one engine at a time; the tactical cutover was a flip, not a toggle
 
-**Decision.** Both live battle starts, a grass encounter and an accepted challenge, open a tactical
+**Decision.** Both live battle starts, a wild encounter and an accepted challenge, open a tactical
 battle and nothing else. The module declares no 1v1 table, reducer or pick type, and tests over the
 generated module definition hold that none is declared. What stays of the 1v1 engine is what a
 production path calls: the server keeps the write-back, terminal-sweep, faint-penalty and disconnect
@@ -1422,15 +1422,22 @@ declaration lasts one schema change.
 else needs `--delete-data`, which wipes every player. While no database holds data the game has
 promised to keep, a wipe costs nothing, and carrying dead tables into early access would cost every
 later reader of the schema, the deletion cascade and the export. So the unused parts go in declared
-breaks before early access, and the additive rule holds between them and after the last one.
+breaks before early access, and the additive rule holds between them and after the last one. One
+consolidation retypes a column instead of removing an unused one: the private `encounter` table
+holds a zone's per-kind rates in one list column, so a new encounter kind costs no column. The
+operator overrode this entry for that change (monster-realm#946): no server runs in production, and
+the engineers wipe their local databases. Its spec declared it a consolidation and left both
+protocol numbers as they are, because the table is private and the change touches no wire-contract
+entry. That exception to the protocol raise covers this one change, and the operator may overrule
+it.
 
 **Rules out.** Mid-struct column inserts, column removals, and type changes on a live table outside
 a consolidation. An appended list column: a column default is a constant, and SpacetimeDB 2.16.1
-refuses a `Vec` there at compile time (`#[default(Vec::new())]`, E0493), so per-member data is
-appended as one defaulted scalar column per member (`encounter` holds one rate column per encounter
-kind). A consolidation once a database holds player data the game keeps. A slice skipping
-the merge-base comparison on its own authority: a consolidation is declared by its spec; the slice
-that runs it cannot declare one on its own authority.
+refuses a `Vec` there at compile time (`#[default(Vec::new())]`, E0493), so between consolidations
+per-member data is appended as one defaulted scalar column per member, and a list column arrives
+with its table or in a consolidation. A consolidation once a database holds player data the game
+keeps. A slice skipping the merge-base comparison on its own authority: a consolidation is declared
+by its spec; the slice that runs it cannot declare one on its own authority.
 
 The default encoding, the export fixtures, the wipe runbook and the snapshot checks' declared list:
 `ARCHITECTURE.md` "Schema and privacy model".

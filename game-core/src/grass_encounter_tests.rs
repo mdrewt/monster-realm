@@ -684,10 +684,29 @@ fn rate_of_reads_the_listed_kind_and_zero_otherwise() {
     assert_eq!(both.rate_of(EncounterKind::None), 7);
 }
 
-/// `encounter_kind_at` is `Grass` on the `~` class and `None` on every other
-/// terrain class and off the map.
+/// Each terrain class's encounter kind, hand-typed. An exhaustive `match` with no
+/// `_` arm, so a new class stops this compiling until its kind is written here.
+fn class_kind(k: TileKind) -> EncounterKind {
+    match k {
+        TileKind::TallGrass => EncounterKind::Grass,
+        TileKind::ShallowWater => EncounterKind::Water,
+        TileKind::Sand => EncounterKind::Sand,
+        TileKind::Floor
+        | TileKind::Wall
+        | TileKind::Path
+        | TileKind::DeepWater
+        | TileKind::Rock
+        | TileKind::Tree
+        | TileKind::Bush => EncounterKind::None,
+    }
+}
+
+/// `encounter_kind_at` is the tile's class's kind on a map holding one tile of
+/// every class, and `None` off the map.
+/// kills: Sand and ShallowWater swapped; deep water read as Water; a kind read
+/// from the grass layer only; a panic or a kind off the map.
 #[test]
-fn encounter_kind_at_is_grass_only_on_tall_grass() {
+fn encounter_kind_at_is_each_class_kind_and_none_off_the_map_wr261204r_2() {
     let row: String = TileKind::ALL.iter().map(|k| k.glyph()).collect();
     let m = TileMap::from_rows(0, &[row.as_str()]).expect("one tile of every class is valid art");
     for (x, kind) in TileKind::ALL.iter().enumerate() {
@@ -695,13 +714,16 @@ fn encounter_kind_at_is_grass_only_on_tall_grass() {
             x: i32::try_from(x).expect("ten columns"),
             y: 0,
         };
-        let expected = if *kind == TileKind::TallGrass {
-            EncounterKind::Grass
-        } else {
-            EncounterKind::None
-        };
-        assert_eq!(m.encounter_kind_at(p), expected, "class {kind:?}");
+        assert_eq!(m.encounter_kind_at(p), class_kind(*kind), "class {kind:?}");
     }
+    assert_eq!(
+        m.encounter_kind_at(TilePos { x: 4, y: 0 }),
+        EncounterKind::Sand
+    );
+    assert_eq!(
+        m.encounter_kind_at(TilePos { x: 5, y: 0 }),
+        EncounterKind::Water
+    );
     for p in [
         TilePos { x: -1, y: 0 },
         TilePos { x: 0, y: -1 },
@@ -717,5 +739,92 @@ fn encounter_kind_at_is_grass_only_on_tall_grass() {
             EncounterKind::None,
             "off the map {p:?}"
         );
+    }
+}
+
+/// One row: floor (0,0), sand (1,0), floor (2,0), shallow water (3,0), floor (4,0).
+fn sand_water_row() -> TileMap {
+    TileMap::from_rows(0, &[".:.w."]).expect("sand and water row is valid art")
+}
+
+/// A moved step onto sand enters `Sand`; a standstill on sand enters `None`.
+/// kills: sand read as `None` or `Grass`; a standstill on sand that fires.
+#[test]
+fn encounter_step_kind_onto_sand_is_sand_and_standstill_is_none_wr261204r_2() {
+    let m = sand_water_row();
+    let sand = TilePos { x: 1, y: 0 };
+    assert_eq!(
+        encounter_step_kind(TilePos { x: 0, y: 0 }, sand, &m),
+        EncounterKind::Sand
+    );
+    assert_eq!(
+        encounter_step_kind(TilePos { x: 2, y: 0 }, sand, &m),
+        EncounterKind::Sand
+    );
+    assert_eq!(encounter_step_kind(sand, sand, &m), EncounterKind::None);
+}
+
+/// A moved step onto shallow water enters `Water` (the rule does not ask
+/// walkability); a standstill on water enters `None`.
+/// kills: water read as `None` or `Sand`; a kind gated on walkability; a
+/// standstill on water that fires.
+#[test]
+fn encounter_step_kind_onto_shallow_water_is_water_and_standstill_is_none_wr261204r_2() {
+    let m = sand_water_row();
+    let water = TilePos { x: 3, y: 0 };
+    assert!(!m.is_walkable(water), "fixture: shallow water blocks");
+    assert_eq!(
+        encounter_step_kind(TilePos { x: 2, y: 0 }, water, &m),
+        EncounterKind::Water
+    );
+    assert_eq!(
+        encounter_step_kind(TilePos { x: 4, y: 0 }, water, &m),
+        EncounterKind::Water
+    );
+    assert_eq!(encounter_step_kind(water, water, &m), EncounterKind::None);
+}
+
+/// A table listing only the given kinds, each at rate 1000, over `wide_entries`.
+fn always_table(kinds: &[EncounterKind]) -> EncounterTable {
+    EncounterTable {
+        zone_id: 0,
+        rates: kinds
+            .iter()
+            .map(|kind| KindRate {
+                kind: *kind,
+                rate: 1000,
+            })
+            .collect(),
+        entries: wide_entries(),
+    }
+}
+
+proptest! {
+    /// With only Sand rated, Sand's encounter is the ungated spawn and Grass and
+    /// Water start none.
+    /// kills: `resolve_encounter` reading the Grass rate (or any one fixed slot)
+    /// whatever the kind; Water read through Sand's rate.
+    #[test]
+    fn resolve_encounter_reads_the_sand_rate_only_for_sand_wr261204r_2(seed in any::<u32>(), lv in 1u8..=100) {
+        let t = always_table(&[EncounterKind::Sand]);
+        let ungated = resolve_spawn(&t, seed, level(lv));
+        prop_assert!(ungated.is_some());
+        prop_assert_eq!(resolve_encounter(&t, EncounterKind::Sand, seed, level(lv)), ungated);
+        prop_assert_eq!(resolve_encounter(&t, EncounterKind::Grass, seed, level(lv)), None);
+        prop_assert_eq!(resolve_encounter(&t, EncounterKind::Water, seed, level(lv)), None);
+    }
+
+    /// With Grass and Water rated and Sand not, Sand starts none while Water and
+    /// Grass hit.
+    /// kills: an unlisted kind given another kind's rate; Sand read through the
+    /// Water slot.
+    #[test]
+    fn resolve_encounter_unlisted_sand_is_none_beside_rated_kinds_wr261204r_2(seed in any::<u32>(), lv in 1u8..=100) {
+        let t = always_table(&[EncounterKind::Grass, EncounterKind::Water]);
+        let ungated = resolve_spawn(&t, seed, level(lv));
+        prop_assert!(ungated.is_some());
+        prop_assert_eq!(resolve_encounter(&t, EncounterKind::Sand, seed, level(lv)), None);
+        prop_assert_eq!(resolve_encounter(&t, EncounterKind::Water, seed, level(lv)), ungated);
+        prop_assert_eq!(resolve_encounter(&t, EncounterKind::Grass, seed, level(lv)), ungated);
     }
 }

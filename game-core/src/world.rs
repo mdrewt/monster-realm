@@ -83,14 +83,10 @@ pub fn check_party_slot(slot: u8, occupied_slots: &[u8]) -> Result<(), SlotError
     Ok(())
 }
 
-/// What kind of wild encounter a map tile can start. A zone's encounter table
-/// holds one rate per kind (`taming::EncounterTable::rates`); `None` tiles never
-/// start one. The `~` glyph (tall grass) is `Grass`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Deserialize)]
-pub enum EncounterKind {
-    None,
-    Grass,
-}
+/// The kind of wild encounter a tile can start (`TileMap::encounter_kind_at`,
+/// `encounter_step_kind`). It is defined beside the terrain class table, which
+/// maps each class to its kind.
+pub use crate::types::EncounterKind;
 
 /// The single M1 zone's hand-authored art (`zone_id = 0`). A `const`-style source
 /// until M11 swaps in the Tiled→RON pipeline; the swap is localized to
@@ -138,13 +134,15 @@ pub struct TileMap {
     pub width: i32,
     pub height: i32,
     walkable: Vec<bool>,
-    /// Parallel, row-major, SAME length as `walkable` — `true` where the tile is
-    /// `TallGrass` (M8). Rides the one-way `Serialize` so the TS renderer's grass
-    /// overlay reads the SAME layer the rule evaluates (visual-SSOT).
+    /// Parallel, row-major, SAME length as `walkable` — `true` where the tile's
+    /// encounter kind is `Grass` (tall grass). Rides the one-way `Serialize` so
+    /// the TS renderer's grass overlay marks the tiles the rule reads as `Grass`
+    /// (visual-SSOT). The other encounter kinds have no layer of their own.
     grass: Vec<bool>,
     /// Parallel, row-major, SAME length as `walkable` — each tile's `TileKind`.
     /// `walkable` and `grass` are derived from the same glyph in the same loop;
-    /// the renderer draws terrain from this layer (`terrain_at`).
+    /// the renderer draws terrain from this layer (`terrain_at`), and the
+    /// encounter rule reads a tile's kind from it (`encounter_kind_at`).
     terrain: Vec<TileKind>,
     /// M11c: warp overlay list — serializes through zone_map() wasm export
     /// (intentional ABI so the TS client always sees the warps field).
@@ -201,16 +199,13 @@ impl TileMap {
         self.terrain.get(idx).copied()
     }
 
-    /// The tile's encounter kind: `Grass` on a tall-grass tile, `None` on every
-    /// other tile and off the map (never a panic, like `is_grass`, whose layer it
-    /// reads).
+    /// The tile's encounter kind: the kind of its terrain class
+    /// (`TileKind::encounter_kind`), and `None` off the map (never a panic, like
+    /// `terrain_at`, whose layer it reads).
     #[must_use]
     pub fn encounter_kind_at(&self, p: TilePos) -> EncounterKind {
-        if self.is_grass(p) {
-            EncounterKind::Grass
-        } else {
-            EncounterKind::None
-        }
+        self.terrain_at(p)
+            .map_or(EncounterKind::None, TileKind::encounter_kind)
     }
 
     /// Returns the warp whose `from` tile equals `p`, or `None`.
@@ -306,7 +301,7 @@ fn build_grid(zone_id: u32, rows: &[&str]) -> Result<TileMap, String> {
         for (x, c) in row.chars().enumerate() {
             let kind = TileKind::from_char(c).map_err(|e| format!("{e} at ({x},{y})"))?;
             walkable.push(kind.is_walkable());
-            grass.push(kind.is_encounter());
+            grass.push(kind.encounter_kind() == EncounterKind::Grass);
             terrain.push(kind);
         }
     }
@@ -2194,6 +2189,13 @@ mod tests {
                 p.x,
                 p.y
             );
+            assert_eq!(
+                map.encounter_kind_at(p),
+                super::EncounterKind::None,
+                "WAP7.3: anchor/route tile ({},{}) must start no encounter",
+                p.x,
+                p.y
+            );
         }
     }
 
@@ -2550,6 +2552,13 @@ mod tests {
                 p.x,
                 p.y
             );
+            assert_eq!(
+                map.encounter_kind_at(p),
+                super::EncounterKind::None,
+                "WAP8.5: anchor ({},{}) must start no encounter",
+                p.x,
+                p.y
+            );
         }
         assert!(
             map.is_grass(tp(2, 2)),
@@ -2601,6 +2610,140 @@ mod tests {
             dist > i32::from(elder.wander_radius),
             "WAP8.5: the opening (3,6) must lie outside elder_oak's wander disc"
         );
+    }
+
+    // -----------------------------------------------------------------------
+    // Shipped encounter content for the Water and Sand kinds.
+    // -----------------------------------------------------------------------
+
+    /// Zone 0's shipped encounter table equals its frozen value, and gives Water
+    /// and Sand no rate.
+    /// kills: a Water or Sand rate (or any other edit) added to zone 0's table.
+    #[test]
+    fn zone_0_shipped_encounter_table_is_frozen_wr261204r_4() {
+        use crate::monster::types::Level;
+        use crate::taming::{EncounterEntry, EncounterTable, KindRate};
+        let lv = |v: u8| Level::new(v).expect("valid level");
+        let frozen = EncounterTable {
+            zone_id: 0,
+            rates: vec![KindRate {
+                kind: super::EncounterKind::Grass,
+                rate: 200,
+            }],
+            entries: vec![
+                EncounterEntry {
+                    species_id: 1,
+                    weight: 10,
+                    min_level: lv(3),
+                    max_level: lv(7),
+                },
+                EncounterEntry {
+                    species_id: 2,
+                    weight: 7,
+                    min_level: lv(3),
+                    max_level: lv(7),
+                },
+                EncounterEntry {
+                    species_id: 3,
+                    weight: 5,
+                    min_level: lv(4),
+                    max_level: lv(8),
+                },
+            ],
+        };
+        let tables = crate::content::load_encounters().expect("shipped encounters parse");
+        let zone_0_table = tables
+            .iter()
+            .find(|t| t.zone_id == 0)
+            .expect("zone 0 has an encounter table");
+        assert_eq!(*zone_0_table, frozen);
+        assert_eq!(zone_0_table.rate_of(super::EncounterKind::Water), 0);
+        assert_eq!(zone_0_table.rate_of(super::EncounterKind::Sand), 0);
+    }
+
+    /// Some shipped table rates `kind` above 0 and below 1000, has an entry, and
+    /// its zone's shipped map holds a tile of that kind.
+    fn assert_kind_is_shipped(kind: super::EncounterKind) {
+        let tables = crate::content::load_encounters().expect("shipped encounters parse");
+        let maps = crate::content::load_zone_maps().expect("zone maps must load");
+        let rated: Vec<_> = tables.iter().filter(|t| t.rate_of(kind) > 0).collect();
+        assert!(
+            !rated.is_empty(),
+            "some shipped table rates {kind:?} above 0"
+        );
+        let shipped = rated.iter().any(|t| {
+            let map = map_for(t.zone_id, &maps)
+                .unwrap_or_else(|e| panic!("zone {} has a shipped map: {e}", t.zone_id));
+            let has_tile = grid_tiles(&map)
+                .into_iter()
+                .any(|p| map.encounter_kind_at(p) == kind);
+            t.rate_of(kind) < 1000 && !t.entries.is_empty() && has_tile
+        });
+        assert!(
+            shipped,
+            "a table rating {kind:?} has an entry, a rate below 1000, and a {kind:?} tile on its map"
+        );
+    }
+
+    /// Shipped content rates Water in a zone whose map holds a Water tile.
+    /// kills: content that leaves Water unrated, rated with no entries, or rated
+    /// only in zones with no shallow water.
+    #[test]
+    fn shipped_content_rates_water_in_a_zone_with_water_tiles_wr261204r_4() {
+        assert_kind_is_shipped(super::EncounterKind::Water);
+    }
+
+    /// Shipped content rates Sand in a zone whose map holds a Sand tile.
+    /// kills: content that leaves Sand unrated, rated with no entries, or rated
+    /// only in zones with no sand.
+    #[test]
+    fn shipped_content_rates_sand_in_a_zone_with_sand_tiles_wr261204r_4() {
+        assert_kind_is_shipped(super::EncounterKind::Sand);
+    }
+
+    /// In zone 1 a Sand tile is reachable from the landing, and zone 1 rates Sand.
+    /// kills: zone 1's sand walled off or turned to another class; zone 1 left
+    /// without a Sand rate.
+    #[test]
+    fn a_zone_1_sand_tile_is_reachable_from_the_landing_wr261204r_4() {
+        let map = tideglass_map();
+        let reached = reachable_from_landing(&map);
+        assert!(
+            reached
+                .iter()
+                .any(|p| map.encounter_kind_at(*p) == super::EncounterKind::Sand),
+            "a reachable zone-1 tile is Sand"
+        );
+        let tables = crate::content::load_encounters().expect("shipped encounters parse");
+        let zone_1 = tables
+            .iter()
+            .find(|t| t.zone_id == 1)
+            .expect("zone 1 has an encounter table");
+        assert!(zone_1.rate_of(super::EncounterKind::Sand) > 0);
+    }
+
+    /// Zone 0's shipped map holds no Sand tile, and none of its Water tiles is
+    /// walkable.
+    /// kills: sand drawn into zone 0, whose frozen table rates Grass only;
+    /// shallow water made walkable.
+    #[test]
+    fn zone_0_has_no_sand_and_no_walkable_water_wr261204r_4() {
+        let map = verdant_map();
+        let tiles = grid_tiles(&map);
+        assert!(
+            !tiles
+                .iter()
+                .any(|p| map.encounter_kind_at(*p) == super::EncounterKind::Sand),
+            "zone 0 holds no Sand tile"
+        );
+        let water: Vec<TilePos> = tiles
+            .into_iter()
+            .filter(|p| map.encounter_kind_at(*p) == super::EncounterKind::Water)
+            .collect();
+        assert!(!water.is_empty(), "fixture: zone 0 holds shallow water");
+        for p in water {
+            assert!(!map.is_walkable(p), "water ({},{}) blocks", p.x, p.y);
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -3019,7 +3162,7 @@ mod tests {
 
     /// WAP1.2: only tall grass reports `is_grass`, and only a move onto it fires the
     /// encounter trigger; TallGrass→Path does not, Path→TallGrass does.
-    /// Kills: water or bush flagged as grass (`is_encounter` true on another class),
+    /// Kills: water or bush flagged as grass (`encounter_kind` Grass on another class),
     /// a grass layer built from walkability, or a trigger keyed on the tile left.
     #[test]
     fn only_tall_grass_reports_is_grass_and_triggers_on_entry_wap1_2() {

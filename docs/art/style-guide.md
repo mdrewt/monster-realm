@@ -317,19 +317,21 @@ provenance row; image-model output never ships".
 ## Terrain classes
 
 **Code owns this table.** `TileKind` in `game-core/src/types.rs` is the single
-definition of glyph, Tiled GID, walkability and encounter flag. Today it holds
-`Floor`, `Wall` and `TallGrass`. `wap-1` appends the seven new variants at the
-tail, in table order. This copy is for review only.
+definition of glyph, Tiled GID, walkability and encounter kind. It holds the ten
+classes below. This copy is for review only.
 
-| Class | `TileKind` | Glyph | Tiled GID | Walkable | Encounter | Notes |
+A step onto a class with an encounter kind can start a wild battle, at the rate the
+zone's encounter table gives that kind.
+
+| Class | `TileKind` | Glyph | Tiled GID | Walkable | Encounter kind | Notes |
 |---|---|---|---|---|---|---|
-| ground (short grass) | `Floor` | `.` | 1 | yes | no | the existing floor glyph, drawn as outdoor ground |
-| tall grass | `TallGrass` | `~` | 2 | yes | yes | the only encounter class |
-| path | `Path` | `=` | 3 | yes | no | |
-| sand | `Sand` | `:` | 4 | yes | no | |
-| shallow water | `ShallowWater` | `w` | 5 | no | no | animated; shore band where it meets land |
-| deep water | `DeepWater` | `W` | 6 | no | no | darker than shallow; animated; borders only water |
-| rock | `Rock` | `^` | 7 | no | no | |
-| tree | `Tree` | `T` | 8 | no | no | |
-| bush | `Bush` | `*` | 9 | no | no | |
-| wall | `Wall` | `#` | 0 | no | no | the existing wall glyph |
+| ground (short grass) | `Floor` | `.` | 1 | yes | none | the existing floor glyph, drawn as outdoor ground |
+| tall grass | `TallGrass` | `~` | 2 | yes | `Grass` | |
+| path | `Path` | `=` | 3 | yes | none | |
+| sand | `Sand` | `:` | 4 | yes | `Sand` | |
+| shallow water | `ShallowWater` | `w` | 5 | no | `Water` | animated; shore band where it meets land; it blocks, so no step lands on it |
+| deep water | `DeepWater` | `W` | 6 | no | none | darker than shallow; animated; borders only water |
+| rock | `Rock` | `^` | 7 | no | none | |
+| tree | `Tree` | `T` | 8 | no | none | |
+| bush | `Bush` | `*` | 9 | no | none | |
+| wall | `Wall` | `#` | 0 | no | none | the existing wall glyph |

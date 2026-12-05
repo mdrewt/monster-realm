@@ -131,8 +131,10 @@ from an earlier module has to be wiped, in one step, when the consolidation merg
 
 Serve the client build of the same commit: the consolidation raises the oldest protocol
 the module accepts, so an older client is shown "This server runs a newer Monster Realm.
-Update the game to join." and joins nothing. The nightly republish check needs no step:
-it starts from an empty host.
+Update the game to join." and joins nothing. The one exception is the consolidation that
+gave the private `encounter` table its per-kind rate list: it touches no wire-contract
+entry and moves neither protocol number. The nightly republish check needs no step: it
+starts from an empty host.
 
 ## `just playtest-report`
 

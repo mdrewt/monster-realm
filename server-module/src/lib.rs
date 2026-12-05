@@ -82,7 +82,7 @@ pub(crate) const MAX_PARTY_SIZE: u8 = game_core::PARTY_SIZE; // SSOT
 pub(crate) const STARTER_SPECIES_ID: u32 = 1;
 /// 255 sentinel = monster is in the box (not in any party slot).
 pub(crate) const PARTY_SLOT_NONE: u8 = game_core::PARTY_SLOT_NONE; // SSOT
-/// Zero-byte sentinel identity for the unowned wild opponent of a grass encounter.
+/// Zero-byte sentinel identity for the unowned wild opponent of a wild encounter.
 /// No real connection holds this identity, so a wild battle's
 /// `opponent_identity` can never collide with a player's.
 pub(crate) const WILD_IDENTITY: Identity = Identity::from_byte_array([0u8; 32]);
