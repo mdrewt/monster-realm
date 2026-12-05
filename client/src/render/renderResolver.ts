@@ -203,7 +203,7 @@ export class RenderResolver {
     let walk: Walk | undefined;
     // The server holds another input for this remote: its newest row publishes a queue that is
     // not empty. A walk is continued only then. An empty queue is a stop or an input still on
-    // its way, and the remote is not drawn past its tile for either.
+    // its way, and a walk is not continued for either.
     const queued = c.row.moveQueue.length > 0;
     // Per-character adaptive render time derived from EWMA jitter.
     // WHY per-character: NPCs and remote players have different jitter profiles;

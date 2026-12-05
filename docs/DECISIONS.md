@@ -660,8 +660,8 @@ newest snapshot a remote holds position, with one exception: a remote whose newe
 a queued input, whose last two position changes were the same one-tile step, at most three steps
 apart, the newer at most three steps ago, and which has not turned in place since, is drawn on
 past its newest tile at the walk's cadence, at most half a tile and only toward a walkable tile.
-A row that publishes an empty queue ends that: the remote is walked back onto that row's tile and
-holds there.
+A row that publishes an empty queue ends that: the remote is drawn onto that row's tile, walked
+back to it if the continued walk drew it past, and holds there.
 
 **Why.** Snapshots arrive in bursts: a fixed delay either pops under jitter or lags all the time,
 and treating a pause as jitter would inflate the delay after every stop. A queued input on a

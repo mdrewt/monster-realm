@@ -1763,8 +1763,8 @@ it or its reducer call rejects, and a reconnect clears the set.
   queued input (`moveQueue`, which the store keeps current on same-tile rows), only for three
   steps after the remote's newest step and only toward a tile the zone map allows; the world
   step in `shell/movement.ts` passes that map's walkability in every frame. A row with an
-  empty queue ends a continued walk: the remote is walked back onto that row's tile and holds
-  there.
+  empty queue ends a continued walk: the remote is drawn onto that row's tile, walked back to
+  it if the continued walk drew it past, and holds there.
 - `map.ts` parses the tile map once from the wasm `zone_map()` value; `camera.ts`
   follows the player and centres maps smaller than the viewport; `viewport.ts` picks
   an integer device scale aimed at `TARGET_VISIBLE_TILES` (11) on the shorter axis, never more
