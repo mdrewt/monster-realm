@@ -12,7 +12,9 @@ import { ownerSql, sqlRows } from './stdb';
 // content-version.spec.ts: an admitted page compares the server's `config.content_version` with
 // its own content version. A stored number above or below the client's ends the connection with
 // the matching status line until reload; an equal number lets the page join. A change to the row
-// on an admitted page is judged again, only toward refusal.
+// on an admitted page is judged again, only toward refusal. A shown line is read from the status
+// line `#status` and the screen-reader live region `#a11y-live`, which both carry the same text;
+// an absent line is counted over the whole page.
 //
 // SHARED-WORLD HYGIENE (playwright.config.ts `workers: 1`, one published db). Every spec file in
 // the Playwright process shares this database, and a stored number left changed would refuse
@@ -147,9 +149,12 @@ test.describe
         setStored(changed, `${tag}: changed number`);
 
         await expect(
-          page.getByText(line, { exact: true }),
+          page.locator('#status'),
           'the changed row refuses the admitted page without a reload',
-        ).toBeVisible({ timeout: 15_000 });
+        ).toHaveText(line, { timeout: 15_000 });
+        await expect(page.locator('#a11y-live'), 'the line is announced').toHaveText(line, {
+          timeout: 15_000,
+        });
         await expect(
           page.getByText(other, { exact: true }),
           'the other direction`s line is not shown',
@@ -179,10 +184,13 @@ test.describe
         // Another spec's row may leave meanwhile, so the claim is "no identity that was not there".
         const before = playerIdentities(`${tag}: players before`);
         await page.goto('/');
-        await expect(
-          page.getByText(line, { exact: true }),
-          'the stored number refuses the page',
-        ).toBeVisible({ timeout: 15_000 });
+        await expect(page.locator('#status'), 'the stored number refuses the page').toHaveText(
+          line,
+          { timeout: 15_000 },
+        );
+        await expect(page.locator('#a11y-live'), 'the line is announced').toHaveText(line, {
+          timeout: 15_000,
+        });
         await expect(
           page.getByText(other, { exact: true }),
           'the other direction`s line is not shown',
@@ -241,10 +249,10 @@ test.describe
         ctx = await openContext();
         const page = await ctx.newPage();
         await page.goto('/');
-        await expect(
-          page.getByText(newerLine, { exact: true }),
-          'the higher number refuses the page',
-        ).toBeVisible({ timeout: 15_000 });
+        await expect(page.locator('#status'), 'the higher number refuses the page').toHaveText(
+          newerLine,
+          { timeout: 15_000 },
+        );
 
         setStored(stored, `${tag}: matching number`);
         await expect
@@ -267,10 +275,9 @@ test.describe
         expect(tiles, 'the matching row does not admit the refused page').toEqual(
           tiles.map(() => null),
         );
-        await expect(
-          page.getByText(newerLine, { exact: true }),
-          'the refusal lasts until reload',
-        ).toBeVisible();
+        await expect(page.locator('#status'), 'the refusal lasts until reload').toHaveText(
+          newerLine,
+        );
         expect(await ownAuthTile(page), 'the refused page has not joined').toBeNull();
 
         await page.reload();
