@@ -56,7 +56,7 @@ import {
 // next_node: None → a successful advance ENDS the dialogue (npc.rs advance Step 8
 // None-branch deletes the row). The insert+delete-pair trap is therefore gated by
 // the viewDelete.test.ts sequence tests; when content gains a multi-node tree
-// (CONTENT_VERSION bump — server-side), extend this spec with: click a
+// (a CONTENT_VERSION bump), extend this spec with: click a
 // non-terminal choice → #dialogue-node-text CHANGES && overlay stays visible.
 //
 // WORLD FACTS used below (empirical, this session):

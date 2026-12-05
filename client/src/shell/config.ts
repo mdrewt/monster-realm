@@ -6,6 +6,7 @@
 // client-wasm (built `wasm-pack build client-wasm --target bundler`; resolved by
 // vite-plugin-wasm, awaited at module top level — see vite.config.ts / server.fs.allow).
 import {
+  content_version,
   deletion_grace_ms_default,
   move_queue_cap,
   party_size,
@@ -78,6 +79,8 @@ export const PARTY_SLOT_NONE = party_slot_none();
 export const DELETION_GRACE_MS_DEFAULT = deletion_grace_ms_default();
 // The protocol this build speaks. `connect` checks it against the server's `module_info` row.
 export const PROTOCOL_VERSION = protocol_version();
+// The content this build carries. `connect` checks it against the server's `config` row.
+export const CONTENT_VERSION = content_version();
 
 // wasm-ready mark — the wasm import above is top-level-awaited, so the exports are
 // callable here (the metric's definition: ms from timeOrigin), captured once per session.

@@ -144,17 +144,24 @@ shops, abilities, heal locations, evolution paths, the type chart) is RON under 
 one directory per registry, embedded into `game-core` at build time and validated there. The server
 seeds its content tables from it only when its stored content version differs from
 `CONTENT_VERSION`, so every content edit bumps that number; an eval enforces it.
+`CONTENT_VERSION` is defined once, in `game-core`: the server module stores it in the public
+`config` row when it seeds, and the client carries the same constant through `client-wasm` and
+leaves a server that stores another number (the protocol-check entry below).
 Content is locale-agnostic: no content table has a locale column, and the client localizes.
 
 **Why.** Content has to reach the client (prediction, maps) and the server (truth) from one source
 with no runtime loading. Directory-per-registry files let content be added without editing shared
-files. Without the version pin, edited content would silently never reach a live database. Localized
+files. Without the version pin, edited content would silently never reach a live database. The
+number lives in `game-core` because both sides have to hold the same one: a client predicts
+movement with the zone maps compiled into its own wasm, so a client whose content is not the
+server's mispredicts silently, and only a number both builds carry can tell it so. Localized
 strings in content would turn every translation fix into a `CONTENT_VERSION` bump and a server
 reseed, for text only the client renders.
 
 **Rules out.** Hard-coding content in Rust or TypeScript; loading content at runtime; editing
-`game-core/content/` without bumping `CONTENT_VERSION`; a locale column on content rows; localized
-strings in RON content.
+`game-core/content/` without bumping `CONTENT_VERSION`; a second definition of that number, in the
+server module or in TypeScript; a separate counter for the content that rules read, kept by hand
+(it drifts); a locale column on content rows; localized strings in RON content.
 
 The embed, validate, seed and version steps: `ARCHITECTURE.md` "Content pipeline".
 
@@ -618,7 +625,7 @@ The rule's two arms and how `Face` crosses the wasm boundary: `ARCHITECTURE.md` 
 adapter drives. After `n` failed attempts in a row, the next attempt waits `min(1000 ms · 2^n,
 30 s)`. The ladder has no give-up rung. Two things stop retrying: a session terminal (an expired
 account session, an unreachable auth service) until the player retries or continues anonymously,
-and the protocol check's refusal, which lasts until reload. Every build path starts an attempt,
+and a refusal by the protocol or content check, which lasts until reload. Every build path starts an attempt,
 and every attempt that fails climbs exactly one rung, whether it ends in a connect error, a drop
 after the socket opened, or both in either order. A failed attempt is marked, so a second event
 for the same failure changes nothing. Only an applied subscription resets the ladder. A drop from
@@ -1412,7 +1419,12 @@ means the host must update the server; an oldest served protocol above the clien
 must update the game. A refusal ends the connection and the page builds no other one, and the line
 naming the side stays on the world hint until reload. An admitted connection is judged again
 whenever the row changes, and only toward refusal. The module-info table's three columns never
-change.
+change. A connection that check admits then subscribes the public `config` table alone and judges
+the content version it stores against the client's own: a lower one, no row or a refused query
+means the host must update the server, a higher one means the player must update the game, and
+only the same number admits. That refusal is the protocol refusal, with the same two lines, and an
+admitted connection is judged again whenever the `config` row changes, only toward refusal. Every
+other subscription waits for both verdicts.
 
 **Why.** The numbers help only if a client that cannot speak to the server can still read them, so
 they are read before any other table and from a row whose shape is fixed for good (an SDK cannot
@@ -1420,13 +1432,22 @@ decode a row that lost a column). The refusal is terminal so that the line and t
 disagree: a page that reconnected, was admitted and played under "Update the game to join" would be
 saying something false, and a line that cleared itself would be missed. A reload is the retry. An
 admitted connection is judged again because a client that reconnects between a publish and the
-owner's `sync_content` still reads the previous numbers.
+owner's `sync_content` still reads the previous numbers. The content verdict comes second because
+`config` is an ordinary table whose columns may change with the protocol, so it is read only by a
+client the protocol check has found able to decode it. Content has to be the same number, not a
+floor: the client predicts with the content compiled into it, so a server ahead of it and a server
+behind it are equally wrong, and which one is ahead names the side to update. Between a publish
+and the owner's `sync_content` the stored number is still the previous build's, so a client of the
+previous build is admitted until that call and then refused by the row change.
 
 **Rules out.** Adding, removing or re-typing a column of the module-info table (a new fact goes in a
-new table). Subscribing anything else, or calling a reducer, before the verdict. Admitting a refused
-page later, or re-running the check on a timer. Serving a client bundle before the module it needs
-is published and synced: a client newer than the server it reaches is refused, correctly, and stays
-refused until reload. Reading the check as access control: the server turns nobody away by protocol.
+new table). Subscribing anything but the module-info table before the protocol verdict, or anything
+but `config` between the two verdicts, or calling a reducer before both. Admitting a refused
+page later, or re-running either check on a timer. Serving a client bundle before the module it needs
+is published and synced: a client newer than the server it reaches, in protocol or in content, is
+refused, correctly, and stays refused until reload. Admitting a client whose content number is
+merely close. Reading either check as access control: the server turns nobody away by protocol or
+by content.
 
 The check's module and its place in the connection: `ARCHITECTURE.md` "Connection and store".
 

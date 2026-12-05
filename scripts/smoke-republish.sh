@@ -22,10 +22,23 @@ DB="${2:-monster-realm-smoke}"
 log() { echo "[smoke-republish] $*"; }
 fail() { echo "[smoke-republish] FAIL: $*" >&2; exit 1; }
 
-# Restore lib.rs on exit so local runs are left clean (CI runner is ephemeral).
-# Emit a warning rather than silently swallowing restore failure (|| true would
-# leave lib.rs patched locally without any diagnostic).
-trap 'git checkout -- server-module/src/lib.rs 2>/dev/null || echo "[smoke-republish] WARNING: could not restore server-module/src/lib.rs — restore manually" >&2' EXIT
+# CONTENT_VERSION is defined once, in game-core; the module and the client's wasm both read it.
+VERSION_FILE="game-core/src/lib.rs"
+
+# Restore the file on exit, from a copy taken before the patch, so a local run leaves it byte
+# for byte as it found it, uncommitted edits included (the CI runner is ephemeral). A file that
+# still equals the copy is left alone, so a run that ends before the patch rebuilds nothing. A
+# failed restore is reported: the file would otherwise stay patched with no diagnostic.
+VERSION_FILE_COPY="$(mktemp)"
+cp "$VERSION_FILE" "$VERSION_FILE_COPY"
+restore_version_file() {
+  if cmp -s "$VERSION_FILE_COPY" "$VERSION_FILE" || cp "$VERSION_FILE_COPY" "$VERSION_FILE"; then
+    rm -f "$VERSION_FILE_COPY"
+  else
+    echo "[smoke-republish] WARNING: could not restore $VERSION_FILE — its bytes before this run are in $VERSION_FILE_COPY" >&2
+  fi
+}
+trap restore_version_file EXIT
 
 # Every build and publish below names `open_join`: Phase 2 joins as the CLI's identity, which holds
 # no account, and a build that names no feature admits nobody.
@@ -64,15 +77,17 @@ log "monster rows after join_game: $MONSTER_ROWS"
 
 # Phase 3: bump CONTENT_VERSION to simulate a live content update.
 # sync_content_inner skips re-seeding when cfg.content_version == CONTENT_VERSION;
-# bumping by 1 forces it to re-run the full seed. The trap restores lib.rs on EXIT.
-ORIG_VERSION=$(sed -n 's/^pub(crate) const CONTENT_VERSION: u32 = \([0-9]*\);.*/\1/p' server-module/src/lib.rs)
-[ -n "$ORIG_VERSION" ] || fail "could not extract CONTENT_VERSION from server-module/src/lib.rs"
+# bumping by 1 forces it to re-run the full seed. The trap restores the file on EXIT.
+ORIG_VERSION=$(sed -n 's/^pub const CONTENT_VERSION: u32 = \([0-9]*\);.*/\1/p' "$VERSION_FILE")
+[[ "$ORIG_VERSION" =~ ^[0-9]+$ ]] \
+  || fail "expected exactly one CONTENT_VERSION declaration in $VERSION_FILE; read: '$ORIG_VERSION'"
 BUMP_VERSION=$((ORIG_VERSION + 1))
 # Anchored to the declaration line start so comments/strings elsewhere are not matched.
-sed -i "s/^pub(crate) const CONTENT_VERSION: u32 = ${ORIG_VERSION};/pub(crate) const CONTENT_VERSION: u32 = ${BUMP_VERSION};/" \
-  server-module/src/lib.rs
-grep -q "CONTENT_VERSION: u32 = ${BUMP_VERSION}" server-module/src/lib.rs \
-  || fail "CONTENT_VERSION patch failed — expected ${BUMP_VERSION} in lib.rs after sed"
+sed -i "s/^pub const CONTENT_VERSION: u32 = ${ORIG_VERSION};/pub const CONTENT_VERSION: u32 = ${BUMP_VERSION};/" \
+  "$VERSION_FILE"
+# The declaration at a line start, exactly once (what the content-version eval reads).
+[ "$(grep -c "^pub const CONTENT_VERSION: u32 = ${BUMP_VERSION};" "$VERSION_FILE")" -eq 1 ] \
+  || fail "CONTENT_VERSION patch failed — expected the declaration to read ${BUMP_VERSION} in $VERSION_FILE"
 log "Phase 3: CONTENT_VERSION patched: $ORIG_VERSION → $BUMP_VERSION"
 
 # Phase 4: rebuild + republish WITHOUT --delete-data (live-content-update path).
@@ -119,7 +134,7 @@ if ! echo "$CFG_ROWS" | grep -qE "(^|[^0-9])${BUMP_VERSION}([^0-9]|$)"; then
 fi
 
 # Phase 7: the protocol numbers come back after a republish with CONTENT_VERSION UNCHANGED.
-# lib.rs is still patched to BUMP_VERSION, the live module was built from it and
+# game-core is still patched to BUMP_VERSION, the live module was built from it and
 # config.content_version equals it, so a republish now is a republish with CONTENT_VERSION
 # unchanged and the owner's sync_content takes the skip path: only a protocol-number restore that
 # sits outside sync_content_inner's version gate brings the numbers back.

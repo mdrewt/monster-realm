@@ -255,6 +255,14 @@ pub fn min_client_protocol() -> u32 {
     game_core::MIN_CLIENT_PROTOCOL
 }
 
+/// The content version this client build carries, single-sourced from `game-core`. A server
+/// stores the same constant of its own build in `config.content_version` when it seeds.
+#[wasm_bindgen]
+#[must_use]
+pub fn content_version() -> u32 {
+    game_core::CONTENT_VERSION
+}
+
 /// The NPC talk range (Manhattan tiles, inclusive), single-sourced from
 /// `game-core` so the client's interact prompt never hard-codes it.
 #[wasm_bindgen]
@@ -1850,6 +1858,11 @@ mod tests {
     #[test]
     fn min_client_protocol_matches_game_core_const() {
         assert_eq!(super::min_client_protocol(), game_core::MIN_CLIENT_PROTOCOL);
+    }
+
+    #[test]
+    fn content_version_matches_game_core_const() {
+        assert_eq!(super::content_version(), game_core::CONTENT_VERSION);
     }
 
     #[test]

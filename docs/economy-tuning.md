@@ -142,7 +142,7 @@ account on both sides or these payouts become untradeable.
 ## Retuning
 
 1. Edit the content file. Any edit under `game-core/content/` needs `CONTENT_VERSION`
-   (`server-module/src/lib.rs`) bumped and `evals/baselines/content-hash.json` re-recorded with
+   (`game-core/src/lib.rs`) bumped and `evals/baselines/content-hash.json` re-recorded with
    the command the `content-version` eval prints.
 2. Run `cargo nextest run -p game-core --test pt_d3_tuning`. The kit, heal, recruit-loop and
    battle-item tests name the field to move and this file when they fail.

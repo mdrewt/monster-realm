@@ -58,6 +58,7 @@ import { installCommandPort } from './shell/commandPort';
 import { applyStack, clearCareInFlight, dispatch } from './shell/commands';
 import {
   ACCOUNT_REQUIRED,
+  CONTENT_VERSION,
   DB,
   DESKTOP_SHELL,
   OIDC_ISSUER,
@@ -367,7 +368,8 @@ store.onBatchApplied(repaintOwnName);
 // (shell/menu.ts).
 store.onBatchApplied(lowerGateOnJoin);
 
-/** The catalogued line for a server this client cannot speak to: it says which side must update.
+/** The catalogued line for a server this client cannot speak to, or whose content is not this
+ *  client's: it says which side must update.
  *  A literal switch — catalog keys are never built dynamically. */
 function protocolMismatchLine(side: ProtocolMismatch): string {
   switch (side) {
@@ -842,6 +844,7 @@ async function main(): Promise<void> {
     world: WORLD_ACCESS,
     onWorldGate: applyWorldGate,
     clientProtocol: PROTOCOL_VERSION,
+    clientContentVersion: CONTENT_VERSION,
     authIssuer: OIDC_ISSUER,
     authClientId: OPERATED_BY_US ? (import.meta.env.VITE_MR_OIDC_CLIENT_ID ?? '') : '',
     authRedirectUri: import.meta.env.VITE_MR_OIDC_REDIRECT_URI ?? '',
@@ -984,9 +987,10 @@ async function main(): Promise<void> {
       // values (which fire for non-link failures too).
       if (where === 'link') eventRing.push(makeDisconnect());
     },
-    // The connection left a server it cannot speak to and builds no other one: the world hint
-    // says which side must update, until reload. A session terminal is hidden too: on a refused
-    // page its actions cannot do anything (`connected` is the one event that hides it).
+    // The connection left a server it cannot speak to, or one that runs other content, and builds
+    // no other one: the world hint says which side must update, until reload. A session terminal
+    // is hidden too: on a refused page its actions cannot do anything (`connected` is the one
+    // event that hides it).
     onProtocolMismatch: (side) => {
       reportError('protocol-mismatch', protocolMismatchLine(side));
       applySession({ kind: 'connected' });
