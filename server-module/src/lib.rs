@@ -74,8 +74,8 @@ mod lifecycle_tests;
 
 // --- Crate-wide constants ---------------------------------------------------
 pub(crate) const ZONE_0: u32 = 0;
-/// SSOT for the seeded-content version; bump when game-core RON content changes.
-pub(crate) const CONTENT_VERSION: u32 = 29;
+/// The seeded-content version. It is defined once, in `game-core`, and bumped there.
+pub(crate) use game_core::CONTENT_VERSION;
 pub(crate) const SPRITE_PLAYER: u32 = 0;
 pub(crate) const MAX_NAME_LEN: usize = 24;
 pub(crate) const MAX_PARTY_SIZE: u8 = game_core::PARTY_SIZE; // SSOT

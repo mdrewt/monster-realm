@@ -12,6 +12,11 @@
  * its gate (applied over chosen rows, or refused), drives frames on the harness clock so the live
  * region's pump runs, and reads `#status`, every write to `#a11y-live`, and what the SDK saw.
  *
+ * A gate that admits opens the content check: a `config` subscribe the fake records apart from the
+ * others (`configSubs`) and applies over the build's `db.config` cache, whose row carries the
+ * booted client's content version unless the test writes another (or holds the answer). The
+ * client's content version is the wasm pkg's `content_version` export (`H.contentVersion`).
+ *
  * The session-overlay case runs on the recording connection: a session terminal cannot be reached
  * over the real connection from this page (its continue and retry actions need a live link), so it
  * raises the two terminals through the options main.ts handed `connect()`.
@@ -43,6 +48,8 @@ const H = vi.hoisted(() => ({
   calls: [] as Array<{ name: string; args: unknown }>,
   /** What the wasm pkg's `protocol_version()` answers for the next boot. */
   protocolVersion: 1,
+  /** What the wasm pkg's `content_version()` answers for the next boot. */
+  contentVersion: 1,
   /** The REAL `connect`, put here before a whole-page boot; null: the recording connection. */
   realConnect: null as ((opts: ConnectionOptions) => Connection) | null,
   realConn: null as Connection | null,
@@ -51,7 +58,11 @@ const H = vi.hoisted(() => ({
 }));
 
 vi.mock('../../client-wasm/pkg/client_wasm.js', () =>
-  wasmPkgWalkingMock({ interact: () => [], protocolVersion: () => H.protocolVersion }),
+  wasmPkgWalkingMock({
+    interact: () => [],
+    protocolVersion: () => H.protocolVersion,
+    contentVersion: () => H.contentVersion,
+  }),
 );
 
 // The connection: the REAL connect() while H.realConnect is set, else the recording connection.
@@ -92,28 +103,47 @@ vi.mock('./module_bindings', () => {
         const rec: SdkBuild = {
           token: 'UNSET',
           subs: [],
+          configSubs: [],
+          holdConfig: false,
           reducerCalls: [],
           disconnects: 0,
           moduleInfo: { rows: [], insert: [], update: [], delete: [] },
+          // The server runs the content the booted client carries.
+          config: {
+            rows: [
+              {
+                id: 0,
+                contentVersion: H.contentVersion,
+                ownerIdentity: { toHexString: (): string => 'ef'.repeat(32) },
+              },
+            ],
+            insert: [],
+            update: [],
+            delete: [],
+          },
         };
         H.sdkBuilds.push(rec);
-        const mi = rec.moduleInfo;
-        const moduleInfoTable = {
-          iter: () => [...mi.rows][Symbol.iterator](),
-          count: () => mi.rows.length,
-          onInsert: (cb: SdkCallback) => {
-            mi.insert.push(cb);
-          },
-          onUpdate: (cb: SdkCallback) => {
-            mi.update.push(cb);
-          },
-          onDelete: (cb: SdkCallback) => {
-            mi.delete.push(cb);
-          },
-          removeOnInsert: () => undefined,
-          removeOnUpdate: () => undefined,
-          removeOnDelete: () => undefined,
-        };
+        /** A cached table over `cache`: its rows and the row callbacks registered on it. */
+        function cacheTable<R>(cache: RowCache<R>) {
+          return {
+            iter: () => [...cache.rows][Symbol.iterator](),
+            count: () => cache.rows.length,
+            onInsert: (cb: SdkCallback) => {
+              cache.insert.push(cb);
+            },
+            onUpdate: (cb: SdkCallback) => {
+              cache.update.push(cb);
+            },
+            onDelete: (cb: SdkCallback) => {
+              cache.delete.push(cb);
+            },
+            removeOnInsert: () => undefined,
+            removeOnUpdate: () => undefined,
+            removeOnDelete: () => undefined,
+          };
+        }
+        const moduleInfoTable = cacheTable(rec.moduleInfo);
+        const configTable = cacheTable(rec.config);
         const subscriptionBuilder = () => {
           const sub: SdkSub = { query: undefined };
           const builder = {
@@ -127,7 +157,8 @@ vi.mock('./module_bindings', () => {
             },
             subscribe: (query: unknown) => {
               sub.query = query;
-              rec.subs.push(sub);
+              // The content check's subscribe is recorded apart from the gate and the base set.
+              (query === 'SELECT * FROM config' ? rec.configSubs : rec.subs).push(sub);
               return { isActive: () => true, unsubscribe: () => undefined };
             },
           };
@@ -139,7 +170,8 @@ vi.mock('./module_bindings', () => {
             {
               get: (_t, k) => {
                 if (noThen(k)) return undefined;
-                return k === 'moduleInfo' || k === 'module_info' ? moduleInfoTable : emptyTable();
+                if (k === 'moduleInfo' || k === 'module_info') return moduleInfoTable;
+                return k === 'config' ? configTable : emptyTable();
               },
             },
           ),
@@ -206,6 +238,18 @@ interface ModuleInfoRow {
   protocol: number;
   minClientProtocol: number;
 }
+interface ConfigRow {
+  id: number;
+  contentVersion: number;
+  ownerIdentity: unknown;
+}
+/** A table's client cache: its rows and the row callbacks registered on it. */
+interface RowCache<R> {
+  rows: R[];
+  readonly insert: SdkCallback[];
+  readonly update: SdkCallback[];
+  readonly delete: SdkCallback[];
+}
 /** One DbConnection the real `connect()` built through the faked SDK builder. */
 interface SdkBuild {
   token: unknown;
@@ -213,17 +257,17 @@ interface SdkBuild {
   onConnect?: SdkCallback;
   onConnectError?: SdkCallback;
   onDisconnect?: SdkCallback;
-  /** Every subscribe, in order, the `module_info` gate included. */
+  /** Every subscribe but the `config` check's, in order, the `module_info` gate included. */
   readonly subs: SdkSub[];
+  /** Every `config` subscribe (the content check), in order. */
+  readonly configSubs: SdkSub[];
+  /** True: `answer` leaves the content check unanswered, for the test to answer or not. */
+  holdConfig: boolean;
   /** Every reducer call, in order. */
   readonly reducerCalls: Array<{ name: string; args: unknown }>;
   disconnects: number;
-  readonly moduleInfo: {
-    rows: ModuleInfoRow[];
-    readonly insert: SdkCallback[];
-    readonly update: SdkCallback[];
-    readonly delete: SdkCallback[];
-  };
+  readonly moduleInfo: RowCache<ModuleInfoRow>;
+  readonly config: RowCache<ConfigRow>;
 }
 
 // --- the lines under test, typed (never read off the catalogs) -------------------------------
@@ -238,6 +282,13 @@ const OLDER_FR = `Ce serveur utilise une version plus ancienne de Monster Realm.
 /** The bug-bundle blocked hint (download-blocked), as shell/bugReport.ts reports it. */
 const BUG_BUNDLE_BLOCKED_EN = 'bug bundle: download blocked — copy from console';
 const GATE_QUERY = 'SELECT * FROM module_info';
+const CONFIG_QUERY = 'SELECT * FROM config';
+/** The `config` row of a server running content `contentVersion`. */
+const configRow = (contentVersion: number): ConfigRow => ({
+  id: 0,
+  contentVersion,
+  ownerIdentity: { toHexString: (): string => 'ef'.repeat(32) },
+});
 /** The two world views a `local` or `private` connection's base set holds. */
 const WORLD_VIEW_QUERIES = ['SELECT * FROM my_world_account', 'SELECT * FROM my_world_move'];
 
@@ -414,24 +465,81 @@ function gateOf(b: SdkBuild): SdkSub {
   expect(gates, 'onConnect subscribed module_info once').toHaveLength(1);
   return gates[0];
 }
-/** The server answers the gate: applied, with `rows` in the cache. */
+/** The server answers the gate: applied, with `rows` in the cache. A content check the verdict
+ *  opened is applied too, over the build's `config` cache, unless `b.holdConfig` holds it. */
 function answer(b: SdkBuild, rows: ModuleInfoRow[]): void {
   const gate = gateOf(b);
   b.moduleInfo.rows = rows;
   gate.onApplied?.({});
+  if (!b.holdConfig) for (const sub of [...b.configSubs]) sub.onApplied?.({});
+}
+/** Build `b`'s one content-check subscribe (failing readably when there is not exactly one). */
+function configOf(b: SdkBuild): SdkSub {
+  expect(
+    b.configSubs.map((sub) => sub.query),
+    'the admitted gate subscribed config once',
+  ).toEqual([CONFIG_QUERY]);
+  return b.configSubs[0];
+}
+/** The server answers the content check: applied over the build's `config` cache. */
+function answerConfig(b: SdkBuild): void {
+  configOf(b).onApplied?.({});
+}
+/** Every `config` update callback registered on build `b`, fired as the SDK fires an update. */
+function configChanged(b: SdkBuild, before: ConfigRow, after: ConfigRow): void {
+  for (const cb of [...b.config.update]) cb({}, before, after);
 }
 /** The server refuses the gate, as a module that has no module_info table does. */
 function refuse(b: SdkBuild): void {
   gateOf(b).onError?.({ event: new Error('no such table: module_info') });
 }
 
-/** What the SDK saw on build `b`: nothing subscribed but the gate, no reducer call at all. */
-function expectSilent(b: SdkBuild, label: string): void {
+/** What the SDK saw on build `b`: nothing subscribed but the gate (and the content check when
+ *  `configQueries` names it), no reducer call at all. */
+function expectSilent(b: SdkBuild, label: string, configQueries: readonly string[] = []): void {
   expect(
     b.subs.map((sub) => sub.query),
     `${label}: no subscribe but the gate`,
   ).toEqual([GATE_QUERY]);
+  expect(
+    b.configSubs.map((sub) => sub.query),
+    `${label}: the content check`,
+  ).toEqual(configQueries);
   expect(b.reducerCalls, `${label}: no reducer call`).toEqual([]);
+}
+
+/** Open build `b` and admit it through both checks (a server of protocol `protocol`, its cached
+ *  `config` row as it stands), apply the base set and run frames: a joined page. */
+function admitAndJoin(b: SdkBuild, protocol: number): void {
+  open(b);
+  answer(b, [{ id: 0, protocol, minClientProtocol: protocol }]);
+  configOf(b);
+  const base = otherSubs(b)[0];
+  expect(Array.isArray(base?.query), 'precondition: the base set opened').toBe(true);
+  base?.onApplied?.({});
+  frames(1_000);
+  expect(
+    b.reducerCalls.filter((call) => call.name === 'joinGame'),
+    'precondition: joined once',
+  ).toHaveLength(1);
+}
+
+/** The refusal on build `b` keeps `line` up and the page silent through key presses, a minute of
+ *  frames, the SDK disconnect that follows and two minutes of timers. Needs fake timers. */
+async function expectRefusalStands(b: SdkBuild, line: string): Promise<void> {
+  for (const code of ['ArrowRight', 'ArrowRight', 'ArrowDown', 'KeyD', 'Enter']) {
+    press(code);
+    frames(300);
+  }
+  frames(60_000, 250);
+  expect(statusText(), 'after key presses and a minute of frames').toBe(line);
+  b.onDisconnect?.();
+  await vi.advanceTimersByTimeAsync(120_000);
+  frames(2_000);
+  expect(statusText(), 'after the SDK disconnect').toBe(line);
+  expect(H.sdkBuilds, 'no connection built again').toHaveLength(1);
+  expect(b.disconnects, 'the connection closed once').toBe(1);
+  expectSilent(b, 'after keys, frames and the disconnect', [CONFIG_QUERY]);
 }
 
 /** End the real connection while its listeners are still attached: no timer outlives the case. */
@@ -442,18 +550,21 @@ function endRealConnection(): void {
   H.realConn = null;
 }
 
-beforeEach(() => {
+/** The hoisted state as a case starts with it. */
+function resetHarness(): void {
   H.connectOpts = null;
   H.sends = [];
   H.calls = [];
   H.protocolVersion = 1;
+  H.contentVersion = 1;
   H.realConnect = null;
   H.realConn = null;
   H.sdkBuilds = [];
   consoleError = undefined;
-});
+}
 
-afterEach(() => {
+/** End the booted page: its connection, listeners, stubs and document. */
+function teardown(): void {
   endRealConnection();
   delete (globalThis as Record<string, unknown>)[SHELL_CONFIG_GLOBAL];
   for (const r of recorded) r.target.removeEventListener(r.type, r.handler, r.options);
@@ -466,7 +577,10 @@ afterEach(() => {
   document.body.replaceChildren();
   sessionStorage.clear();
   localStorage.clear();
-});
+}
+
+beforeEach(resetHarness);
+afterEach(teardown);
 
 describe('the booted client refuses a server it cannot speak to (lpw-4)', () => {
   // --------------------------------------------------------------------------- a newer server
@@ -698,6 +812,163 @@ describe('the booted client refuses a server it cannot speak to (lpw-4)', () => 
     frames(1_000);
     expect(statusText()).toBe(OLDER_FR);
     expect(statusText()).not.toBe(OLDER_EN);
+  }, 30_000);
+});
+
+describe('the booted client refuses a server that runs other content', () => {
+  // --------------------------------------------------------------------- a first verdict
+  it('shows the host-must-update line, closes the connection once and sends nothing when the server content version is below the client, also after keys, frames and the SDK disconnect [wr261204-h.1]', async () => {
+    // WRONG IMPL KILLED: the config row never read (any content admitted); the comparison
+    // reversed (a lower server named as newer); the base set opened beside the content check; a
+    // refused connection left open, or rebuilt by the backoff after the SDK disconnect.
+    H.contentVersion = 5;
+    await boot(1);
+    const b = await sdkBuild(0);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    open(b);
+    b.config.rows = [configRow(4)];
+    answer(b, [{ id: 0, protocol: 1, minClientProtocol: 1 }]);
+    frames(1_000);
+    expect(statusText()).toBe(OLDER_EN);
+    expect(b.disconnects, 'the connection closed once').toBe(1);
+    expectSilent(b, 'after the refusal', [CONFIG_QUERY]);
+    await expectRefusalStands(b, OLDER_EN);
+  }, 60_000);
+
+  it('shows the update-the-game line, closes the connection once and sends nothing when the server content version is above the client, also after keys, frames and the SDK disconnect [wr261204-h.1]', async () => {
+    // WRONG IMPL KILLED: every content mismatch named as an older server; the two sides swapped;
+    // a higher server admitted (only a lower one refused).
+    H.contentVersion = 5;
+    await boot(1);
+    const b = await sdkBuild(0);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    open(b);
+    b.config.rows = [configRow(6)];
+    answer(b, [{ id: 0, protocol: 1, minClientProtocol: 1 }]);
+    frames(1_000);
+    expect(statusText()).toBe(NEWER_EN);
+    expect(b.disconnects, 'the connection closed once').toBe(1);
+    expectSilent(b, 'after the refusal', [CONFIG_QUERY]);
+    await expectRefusalStands(b, NEWER_EN);
+  }, 60_000);
+
+  it('checks the content version after the protocol and before the base set, then opens the base set and joins when the two versions are equal [wr261204-h.1]', async () => {
+    // WRONG IMPL KILLED: a client content version hard-coded to 1 (29 is then a newer server);
+    // the base set opened before the content verdict; the config query folded into the gate or
+    // the base set.
+    H.contentVersion = 29;
+    await boot(1);
+    const b = await sdkBuild(0);
+    open(b);
+    b.config.rows = [configRow(29)];
+    b.holdConfig = true;
+    expect(b.configSubs, 'before the protocol verdict: no content check').toEqual([]);
+    answer(b, [{ id: 0, protocol: 1, minClientProtocol: 1 }]);
+    configOf(b);
+    expect(otherSubs(b), 'before the content verdict: nothing else subscribed').toEqual([]);
+    expect(b.reducerCalls, 'before the content verdict: no reducer call').toEqual([]);
+    answerConfig(b);
+    const base = otherSubs(b)[0];
+    expect(Array.isArray(base?.query), 'the base set opened after the content check').toBe(true);
+    const queries = base?.query as readonly string[];
+    expect(queries, 'its 32 queries').toHaveLength(32);
+    expectWorldViewsOnce(queries);
+    base?.onApplied?.({});
+    frames(1_000);
+    expect(
+      b.reducerCalls.filter((call) => call.name === 'joinGame'),
+      'joined once',
+    ).toHaveLength(1);
+    expect(statusText()).not.toBe(NEWER_EN);
+    expect(statusText()).not.toBe(OLDER_EN);
+    expect(b.disconnects, 'the connection stays open').toBe(0);
+  }, 30_000);
+
+  it('judges the content version the wasm export reports: client 7 is admitted by content 7, client 8 is refused by it with the host-must-update line [wr261204-h.1]', async () => {
+    // WRONG IMPL KILLED: main.ts handing connect() a literal content version or the protocol
+    // number instead of the content_version export (one of the two boots then goes wrong).
+    H.contentVersion = 7;
+    await boot(1);
+    const admitted = await sdkBuild(0);
+    open(admitted);
+    admitted.config.rows = [configRow(7)];
+    answer(admitted, [{ id: 0, protocol: 1, minClientProtocol: 1 }]);
+    configOf(admitted);
+    expect(Array.isArray(otherSubs(admitted)[0]?.query), 'client 7: the base set opened').toBe(
+      true,
+    );
+    frames(1_000);
+    expect(statusText(), 'client 7: no mismatch line').not.toBe(OLDER_EN);
+    expect(statusText(), 'client 7: no mismatch line').not.toBe(NEWER_EN);
+    expect(admitted.disconnects, 'client 7: the connection stays open').toBe(0);
+
+    teardown();
+    resetHarness();
+    H.contentVersion = 8;
+    await boot(1);
+    const refused = await sdkBuild(0);
+    open(refused);
+    refused.config.rows = [configRow(7)];
+    answer(refused, [{ id: 0, protocol: 1, minClientProtocol: 1 }]);
+    frames(1_000);
+    expect(statusText(), 'client 8 against content 7').toBe(OLDER_EN);
+    expect(refused.disconnects, 'client 8: the connection closed once').toBe(1);
+    expectSilent(refused, 'client 8 against content 7', [CONFIG_QUERY]);
+  }, 60_000);
+
+  // --------------------------------------------------------------------- a changed row
+  it('shows the update-the-game line and closes the connection when the config row of a joined page moves above the client, and a later matching row does not bring the page back [wr261204-h.2]', async () => {
+    // WRONG IMPL KILLED: the config row judged once and never watched; a change judged toward
+    // admission too (the matching row reopens or rebuilds the page); a changed row refused
+    // without closing the connection.
+    H.contentVersion = 3;
+    await boot(1);
+    const b = await sdkBuild(0);
+    admitAndJoin(b, 1);
+    expect(b.config.update.length, 'precondition: the joined page watches config').toBeGreaterThan(
+      0,
+    );
+    const same = configRow(3);
+    const higher = configRow(4);
+    b.config.rows = [higher];
+    configChanged(b, same, higher);
+    frames(1_000);
+    expect(statusText()).toBe(NEWER_EN);
+    expect(b.disconnects, 'the connection closed once').toBe(1);
+    const sentAtRefusal = b.reducerCalls.length;
+    const subscribedAtRefusal = b.subs.length;
+
+    b.config.rows = [same];
+    configChanged(b, higher, same);
+    for (const cb of [...b.config.insert]) cb({}, same);
+    press('ArrowRight');
+    frames(2_000);
+    expect(statusText(), 'the line stands').toBe(NEWER_EN);
+    expect(b.disconnects, 'closed once').toBe(1);
+    expect(b.reducerCalls.slice(sentAtRefusal), 'nothing sent after the refusal').toEqual([]);
+    expect(b.subs.length, 'nothing subscribed after the refusal').toBe(subscribedAtRefusal);
+    expect(H.sdkBuilds, 'no connection built again').toHaveLength(1);
+  }, 30_000);
+
+  it('keeps a joined page as it is when config row callbacks arrive over an unchanged content version [wr261204-h.2]', async () => {
+    // WRONG IMPL KILLED: any config row callback taken as a change of content, so a server that
+    // rewrites its row without changing the number drops every player.
+    H.contentVersion = 3;
+    await boot(1);
+    const b = await sdkBuild(0);
+    admitAndJoin(b, 1);
+    expect(b.config.update.length, 'precondition: the joined page watches config').toBeGreaterThan(
+      0,
+    );
+    const same = configRow(3);
+    b.config.rows = [same];
+    configChanged(b, same, same);
+    for (const cb of [...b.config.insert]) cb({}, same);
+    frames(2_000);
+    expect(statusText()).not.toBe(NEWER_EN);
+    expect(statusText()).not.toBe(OLDER_EN);
+    expect(b.disconnects, 'the connection stays open').toBe(0);
+    expect(H.sdkBuilds, 'one connection').toHaveLength(1);
   }, 30_000);
 });
 

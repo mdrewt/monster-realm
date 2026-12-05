@@ -11,11 +11,26 @@
  *
  * `serverProtocolFrom(rows)`: the numbers of the row whose id is 0, wherever it sits; no such row
  * is `'missing'`.
+ *
+ * `checkContent(server, client)`: the client's verdict on the server's `config.content_version`.
+ * Only equal versions admit (`'ok'`); a server below the client, one that sent no row or one that
+ * refused the `config` query is the host's to update (`'update-server'`); a server above the client
+ * needs a newer game (`'update-game'`). Any NaN refuses as `'update-server'`.
+ *
+ * `serverContentFrom(rows)`: the content version of the `config` row whose id is 0, wherever it
+ * sits; no such row is `'missing'`.
  */
 import * as fc from 'fast-check';
 import { beforeAll, describe, expect, it } from 'vitest';
 import * as clientWasm from '../../../client-wasm/pkg/client_wasm.js';
-import { checkProtocol, type ServerProtocol, serverProtocolFrom } from './protocolCheck';
+import {
+  checkContent,
+  checkProtocol,
+  type ServerContent,
+  type ServerProtocol,
+  serverContentFrom,
+  serverProtocolFrom,
+} from './protocolCheck';
 
 const VERDICTS = ['ok', 'update-game', 'update-server'] as const;
 const U32_MAX = 0xffff_ffff;
@@ -244,5 +259,201 @@ describe('checkProtocol against the numbers this build publishes', () => {
   it('publishes a floor at most its protocol, a row a client can be admitted by [lpw-32.4]', () => {
     expect(published.minClientProtocol, 'the wasm pkg was read').toBeGreaterThan(0);
     expect(published.minClientProtocol).toBeLessThanOrEqual(published.protocol);
+  });
+});
+
+/** The config rows as an iterable that is not an array, so nothing can index into it. */
+function* contentRowsOf(
+  ...rows: Array<{ id: number; contentVersion: number }>
+): Generator<{ id: number; contentVersion: number }> {
+  yield* rows;
+}
+
+describe('checkContent: a server whose content is older, silent or refusing', () => {
+  it('says the host must update when the server content version is below the client one [wr261204-h.1]', () => {
+    // WRONG IMPL KILLED: the two sides swapped; the comparison never made (every number admits).
+    expect(checkContent(11, 12)).toBe('update-server');
+    expect(checkContent(3, 1_000_000)).toBe('update-server');
+    expect(checkContent(0, 1)).toBe('update-server');
+    expect(checkContent(U32_MAX - 1, U32_MAX)).toBe('update-server');
+    // A fraction is a number like any other: below the client is older.
+    expect(checkContent(11.5, 12)).toBe('update-server');
+  });
+
+  it("says the host must update when the server delivered no config row ('missing') [wr261204-h.1]", () => {
+    // WRONG IMPL KILLED: 'missing' treated as admit (a server with no config row let through).
+    expect(checkContent('missing', 0)).toBe('update-server');
+    expect(checkContent('missing', 1)).toBe('update-server');
+    expect(checkContent('missing', U32_MAX)).toBe('update-server');
+  });
+
+  it("says the host must update when the server refused the config subscription ('refused') [wr261204-h.1]", () => {
+    // WRONG IMPL KILLED: 'refused' treated as admit (a refused query read as a match).
+    expect(checkContent('refused', 0)).toBe('update-server');
+    expect(checkContent('refused', 1)).toBe('update-server');
+    expect(checkContent('refused', U32_MAX)).toBe('update-server');
+  });
+});
+
+describe('checkContent: a server whose content is newer', () => {
+  it('asks the player to update the game when the server content version is above the client one [wr261204-h.1]', () => {
+    // WRONG IMPL KILLED: a range check copied from checkProtocol (a server above the client
+    // admits it); the two sides swapped.
+    expect(checkContent(13, 12)).toBe('update-game');
+    expect(checkContent(1_000_000, 3)).toBe('update-game');
+    expect(checkContent(1, 0)).toBe('update-game');
+    expect(checkContent(U32_MAX, U32_MAX - 1)).toBe('update-game');
+    // A fraction is a number like any other: above the client is newer.
+    expect(checkContent(12.5, 12)).toBe('update-game');
+  });
+});
+
+describe('checkContent: only equal content versions admit', () => {
+  it('admits a client whose content version equals the server one, and refuses it neither way [wr261204-h.1]', () => {
+    // WRONG IMPL KILLED: `>` where `>=` is meant (or `<` where `<=` is), which refuses the
+    // one pair that should admit.
+    for (const v of [0, 1, 12, U32_MAX]) {
+      expect(checkContent(v, v)).not.toBe('update-server');
+      expect(checkContent(v, v)).not.toBe('update-game');
+      expect(checkContent(v, v)).toBe('ok');
+    }
+  });
+
+  it('never admits when either content version is NaN, and answers that the host must update [wr261204-h.1]', () => {
+    // WRONG IMPL KILLED: a fail-open written as `server < client ? … : server > client ? … : 'ok'`
+    // (every comparison with NaN is false, so it answers 'ok').
+    expect(checkContent(Number.NaN, 1)).toBe('update-server');
+    expect(checkContent(1, Number.NaN)).toBe('update-server');
+    expect(checkContent(Number.NaN, Number.NaN)).toBe('update-server');
+    expect(checkContent(Number.NaN, 0)).not.toBe('ok');
+  });
+
+  it('gives, for every u32 pair, update-server iff server < client, update-game iff server > client, else ok [wr261204-h.1]', () => {
+    const u32 = fc.integer({ min: 0, max: U32_MAX });
+    // A client drawn both freely and right beside the server, so equality and both neighbours
+    // are hit on every run.
+    const pair = u32.chain((s) =>
+      fc.record({
+        server: fc.constant(s),
+        client: fc.oneof(
+          u32,
+          fc.constantFrom(s - 1, s, s + 1).map((c) => Math.min(U32_MAX, Math.max(0, c))),
+        ),
+      }),
+    );
+    fc.assert(
+      fc.property(pair, ({ server: s, client }) => {
+        const want = s < client ? 'update-server' : s > client ? 'update-game' : 'ok';
+        expect(checkContent(s, client)).toBe(want);
+      }),
+      FC_OPTS,
+    );
+  });
+
+  it('is total: it never throws, always answers one of the three verdicts, and admits only equal numbers, for any doubles and both tags [wr261204-h.1]', () => {
+    const num = fc.oneof(
+      fc.double(),
+      fc.constantFrom(Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, -1, -0),
+    );
+    const serverArb: fc.Arbitrary<ServerContent> = fc.oneof(
+      fc.constantFrom<ServerContent>('missing', 'refused'),
+      num,
+    );
+    fc.assert(
+      fc.property(serverArb, num, (s, client) => {
+        let verdict: unknown;
+        expect(() => {
+          verdict = checkContent(s, client);
+        }).not.toThrow();
+        expect(VERDICTS).toContain(verdict);
+        if (typeof s === 'string') {
+          expect(verdict).toBe('update-server');
+          return;
+        }
+        // NaN anywhere never admits.
+        if (Number.isNaN(s) || Number.isNaN(client)) expect(verdict).not.toBe('ok');
+        expect(verdict === 'ok').toBe(s >= client && s <= client);
+      }),
+      FC_OPTS,
+    );
+  });
+});
+
+describe('serverContentFrom: the config row with id 0', () => {
+  it("is 'missing' when the cache holds no row, so the client refuses an empty config [wr261204-h.1]", () => {
+    expect(serverContentFrom([])).toBe('missing');
+    expect(serverContentFrom(contentRowsOf())).toBe('missing');
+    expect(checkContent(serverContentFrom([]), 1)).toBe('update-server');
+  });
+
+  it("is 'missing' when the cache holds only rows of other ids [wr261204-h.1]", () => {
+    // WRONG IMPL KILLED: the first row taken whatever its id.
+    const rows = [
+      { id: 1, contentVersion: 12 },
+      { id: 2, contentVersion: 12 },
+    ];
+    expect(serverContentFrom(rows)).toBe('missing');
+    expect(serverContentFrom(contentRowsOf(...rows))).toBe('missing');
+    expect(checkContent(serverContentFrom(rows), 12)).toBe('update-server');
+  });
+
+  it('takes exactly the content version of the row whose id is 0, first, middle or last among rows of other ids [wr261204-h.1]', () => {
+    // WRONG IMPL KILLED: the first (or last) row taken whatever its id; the row returned whole
+    // instead of its number.
+    const zero = { id: 0, contentVersion: 5 };
+    const a = { id: 7, contentVersion: 1 };
+    const b = { id: 9, contentVersion: 40 };
+    for (const rows of [
+      [zero, a, b],
+      [a, zero, b],
+      [a, b, zero],
+    ]) {
+      expect(serverContentFrom(rows)).toBe(5);
+      expect(serverContentFrom(contentRowsOf(...rows))).toBe(5);
+    }
+  });
+
+  it('judges the id-0 row, not a row of another id that would admit the client [wr261204-h.1]', () => {
+    // WRONG IMPL KILLED: the first row taken whatever its id (id 7 matches client 12 and admits).
+    const rows = [
+      { id: 7, contentVersion: 12 },
+      { id: 0, contentVersion: 11 },
+    ];
+    expect(checkContent(serverContentFrom(rows), 12)).toBe('update-server');
+    expect(checkContent(serverContentFrom(contentRowsOf(...rows)), 12)).toBe('update-server');
+    expect(checkContent(serverContentFrom(rows), 11)).toBe('ok');
+  });
+});
+
+describe('checkContent against the content version this build publishes', () => {
+  // The content version as this build publishes it, read through the wasm pkg.
+  const published = { contentVersion: 0 };
+
+  beforeAll(() => {
+    published.contentVersion = clientWasm.content_version();
+  });
+
+  it('publishes a positive integer content version [wr261204-h.1]', () => {
+    expect(Number.isInteger(published.contentVersion)).toBe(true);
+    expect(published.contentVersion, 'the wasm pkg was read').toBeGreaterThan(0);
+  });
+
+  it('admits a client built at the content version a server is stamped with [wr261204-h.1]', () => {
+    expect(published.contentVersion, 'the wasm pkg was read').toBeGreaterThan(0);
+    expect(checkContent(published.contentVersion, published.contentVersion)).toBe('ok');
+  });
+
+  it('says the host must update a server stamped one below the published content version [wr261204-h.1]', () => {
+    expect(published.contentVersion, 'the wasm pkg was read').toBeGreaterThan(0);
+    expect(checkContent(published.contentVersion - 1, published.contentVersion)).toBe(
+      'update-server',
+    );
+  });
+
+  it('asks the player to update the game for a server stamped one above the published content version [wr261204-h.1]', () => {
+    expect(published.contentVersion, 'the wasm pkg was read').toBeGreaterThan(0);
+    expect(checkContent(published.contentVersion + 1, published.contentVersion)).toBe(
+      'update-game',
+    );
   });
 });

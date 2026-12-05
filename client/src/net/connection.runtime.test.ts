@@ -54,7 +54,8 @@ interface BuildRec {
   /** Every `onInsert` handler registered on this build's `my_world_move` view, from either
    *  connection object and under either accessor spelling. */
   readonly moveInserts: Cb[];
-  /** Every subscribe call, in order: the base set first. The protocol gate is not among them. */
+  /** Every subscribe call, in order: the base set first. The protocol gate and the content check
+   *  are not among them. */
   readonly subs: SubRec[];
   readonly disconnect: ReturnType<typeof vi.fn>;
   /** The query strings handed to the applied-snapshot subscription (conn0's builder). */
@@ -75,6 +76,33 @@ interface BuildRec {
   holdGate: boolean;
   /** This build's `module_info` cache (default: one row that admits protocol 1). */
   readonly moduleInfo: ModuleInfoFake;
+  /**
+   * The `config` subscribes (the content check) on the connection handed to onConnect, recorded
+   * apart from `gate` and `subs`. Unless `holdContentGate`, the harness applies each, over this
+   * build's `config` cache, as soon as the `module_info` applied callback that opened it returns.
+   */
+  readonly contentGate: SubRec[];
+  /** Leave this build's content gate unanswered, for the test to apply or fail by hand. */
+  holdContentGate: boolean;
+  /** This build's `config` cache (default: one row of content version 1). */
+  readonly config: ConfigFake;
+}
+interface ConfigRow {
+  id: number;
+  contentVersion: number;
+  ownerIdentity: unknown;
+}
+/** The SDK's `db.config` of one build: its cached rows, whether reading it throws, and the row
+ *  handlers registered on it. The same table on the built connection and on conn0. */
+interface ConfigFake {
+  rows: ConfigRow[];
+  iterThrows: boolean;
+  /** How many times the cache was read. */
+  reads: number;
+  readonly insert: Cb[];
+  readonly update: Cb[];
+  readonly delete: Cb[];
+  readonly table: Record<string, (...args: unknown[]) => unknown>;
 }
 interface ModuleInfoRow {
   id: number;
@@ -96,6 +124,8 @@ interface ModuleInfoFake {
 
 /** The one query the protocol gate subscribes. */
 const MODULE_INFO_QUERY = 'SELECT * FROM module_info';
+/** The one query the content check subscribes. */
+const CONFIG_QUERY = 'SELECT * FROM config';
 
 const H = vi.hoisted(() => ({
   builds: [] as BuildRec[],
@@ -214,6 +244,40 @@ vi.mock('../module_bindings', () => {
           removeOnUpdate: () => undefined,
           removeOnDelete: () => undefined,
         });
+        // The build's `config` cache, one row of content version 1 by default (what makeOpts'
+        // client is built with); the same table on both connection objects, and never counted in
+        // H.iterCalls / H.rowEvents.
+        const cfg: ConfigFake = {
+          rows: [
+            { id: 0, contentVersion: 1, ownerIdentity: { toHexString: () => 'ee'.repeat(32) } },
+          ],
+          iterThrows: false,
+          reads: 0,
+          insert: [],
+          update: [],
+          delete: [],
+          table: {},
+        };
+        Object.assign(cfg.table, {
+          iter: () => {
+            cfg.reads += 1;
+            if (cfg.iterThrows) throw new Error('config cache read failed');
+            return [...cfg.rows][Symbol.iterator]();
+          },
+          count: () => cfg.rows.length,
+          onInsert: (cb: Cb) => {
+            cfg.insert.push(cb);
+          },
+          onUpdate: (cb: Cb) => {
+            cfg.update.push(cb);
+          },
+          onDelete: (cb: Cb) => {
+            cfg.delete.push(cb);
+          },
+          removeOnInsert: () => undefined,
+          removeOnUpdate: () => undefined,
+          removeOnDelete: () => undefined,
+        });
         const rec: BuildRec = {
           token: 'UNSET',
           joinGame: vi.fn(() => Promise.resolve()),
@@ -226,6 +290,9 @@ vi.mock('../module_bindings', () => {
           gate: [],
           holdGate: false,
           moduleInfo: mi,
+          contentGate: [],
+          holdContentGate: false,
+          config: cfg,
         };
         H.builds.push(rec);
         const sub = {
@@ -243,7 +310,11 @@ vi.mock('../module_bindings', () => {
             {},
             {
               get: (_t, name) =>
-                isModuleInfo(String(name)) ? mi.table : tableFor(String(name), rec),
+                String(name) === 'config'
+                  ? cfg.table
+                  : isModuleInfo(String(name))
+                    ? mi.table
+                    : tableFor(String(name), rec),
             },
           ),
           reducers: {
@@ -342,6 +413,8 @@ function makeOpts(): ConnectionOptions & Record<string, ReturnType<typeof vi.fn>
     onClaimResult: vi.fn(),
     // The protocol this client speaks; every build's default module_info row admits it.
     clientProtocol: 1,
+    // The content version this client was built with; every build's default config row carries it.
+    clientContentVersion: 1,
     onProtocolMismatch: vi.fn(),
   } as unknown as ConnectionOptions & Record<string, ReturnType<typeof vi.fn>>;
 }
@@ -3478,14 +3551,16 @@ describe('connect(): owner views reconcile only when dirty (sr-6b)', { sequentia
   });
 });
 
-/** The connection object handed to onConnect: its subscriptionBuilder, reducers, disconnect, and
- *  the `module_info` table the protocol gate reads. */
+/** The connection object handed to onConnect: its subscriptionBuilder, reducers, disconnect, the
+ *  `module_info` table the protocol gate reads and the `config` table the content check reads. */
 function conn0(rec: BuildRec) {
   // A fresh builder per call, as the SDK gives: every subscribe is its own handle with its own
-  // callbacks. The protocol gate's `module_info` subscribe goes to `rec.gate`; of the others, the
-  // first is the base set (`rec.onApplied`, `rec.queries`) and the rest are the world scope's.
-  // Which list a subscribe joins is decided when it is issued. `unsubscribe` throws on a second
-  // call, as the SDK's does.
+  // callbacks. The protocol gate's `module_info` subscribe goes to `rec.gate`, the content check's
+  // `config` subscribe to `rec.contentGate`; of the others, the first is the base set
+  // (`rec.onApplied`, `rec.queries`) and the rest are the world scope's. Which list a subscribe
+  // joins is decided when it is issued. `unsubscribe` throws on a second call, as the SDK's does.
+  // Every `config` set a `module_info` applied callback opens is applied as soon as that callback
+  // returns, over the cache as it then stands, unless the build holds its content gate.
   const subscriptionBuilder = () => {
     const sub: SubRec = { query: undefined, active: false, unsubscribes: 0 };
     const builder = {
@@ -3501,6 +3576,18 @@ function conn0(rec: BuildRec) {
         sub.query = queries;
         if (queries === MODULE_INFO_QUERY) {
           rec.gate.push(sub);
+          const applied = sub.onApplied;
+          sub.onApplied = (...args: unknown[]) => {
+            const before = rec.contentGate.length;
+            applied?.(...args);
+            if (rec.holdContentGate) return;
+            for (const gate of rec.contentGate.slice(before)) {
+              gate.active = true;
+              gate.onApplied?.({});
+            }
+          };
+        } else if (queries === CONFIG_QUERY) {
+          rec.contentGate.push(sub);
         } else {
           const first = rec.subs.length === 0;
           rec.subs.push(sub);
@@ -3541,6 +3628,7 @@ function conn0(rec: BuildRec) {
     db: {
       moduleInfo: rec.moduleInfo.table,
       module_info: rec.moduleInfo.table,
+      config: rec.config.table,
       // The build's own `my_account` cache, as the SDK's connection object answers it.
       my_account: {
         iter: () => (rec.viewRows?.my_account ?? H.viewRows.my_account ?? [])[Symbol.iterator](),
@@ -4983,6 +5071,567 @@ describe('connect(): the protocol gate before the subscription set (lpw-4)', {
     } finally {
       errors.mockRestore();
     }
+  });
+});
+
+// =============================================================================================
+// The content check. A build the protocol gate admits subscribes `SELECT * FROM config` alone and
+// judges the cached row with id 0 against the content version the client was built with. Equal,
+// it opens the base set and keeps judging the row as it changes, only toward refusal. Otherwise it
+// refuses exactly as the protocol gate does: the side to update said once, the connection closed,
+// no reducer, and no other connection on the page. A build that holds its content gate is
+// answered by hand: applied over chosen rows, failed, or with a cache read that throws.
+// =============================================================================================
+
+/** A `config` row of `contentVersion` (id 0 unless given). */
+const ccRow = (contentVersion: number, id = 0): ConfigRow => ({
+  id,
+  contentVersion,
+  ownerIdentity: { toHexString: () => 'ee'.repeat(32) },
+});
+
+/** connect() options for a client of protocol 1 built with `clientContentVersion`. */
+function ccOpts(clientContentVersion: number): Lpw4Opts {
+  return { ...lpw4Opts(1), clientContentVersion } as unknown as Lpw4Opts;
+}
+
+/** Open `b`: its protocol gate answered at once over the admitting row, its content gate held
+ *  over `rows` (default: the build's row of content version 1). */
+function ccOpen(b: BuildRec, rows?: ConfigRow[]): void {
+  b.holdContentGate = true;
+  if (rows !== undefined) b.config.rows = rows;
+  b.onConnect?.(conn0(b), ID, 'anon-tok');
+}
+/** The build's one content-gate subscribe. */
+function ccGate(b: BuildRec): SubRec {
+  expect(
+    b.contentGate.map((sub) => sub.query),
+    'the content gate: one subscribe of the bare string',
+  ).toEqual([CONFIG_QUERY]);
+  return b.contentGate[0];
+}
+/** The server answers the content gate: the set applied, over `rows` if given, else the cache as
+ *  it stands. */
+function ccApply(b: BuildRec, rows?: ConfigRow[]): void {
+  if (rows !== undefined) b.config.rows = rows;
+  const gate = ccGate(b);
+  gate.active = true;
+  gate.onApplied?.({});
+}
+/** The server refuses the content gate, as a module that has no config table does. */
+function ccFail(b: BuildRec): void {
+  const gate = ccGate(b);
+  gate.active = false;
+  gate.onError?.({ event: new Error('no such table: config') });
+}
+/** Run every `config` row handler of `event` the build registered, as the SDK would. */
+function ccFireRow(b: BuildRec, event: 'insert' | 'update' | 'delete', args: unknown[]): void {
+  const cbs = b.config[event];
+  if (cbs.length === 0) throw new Error(`no config ${event} handler was registered`);
+  for (const cb of [...cbs]) cb({}, ...args);
+}
+
+/** A content refusal is the protocol refusal, with the content gate the one config subscribe. */
+function ccExpectRefused(
+  handle: Lpw4Handle,
+  opts: ConnectionOptions,
+  b: BuildRec,
+  side: 'update-game' | 'update-server',
+  label: string,
+  before: Lpw4Snapshot,
+): void {
+  lpw4ExpectRefused(handle, opts, b, side, label, before);
+  expect(
+    b.contentGate.map((sub) => sub.query),
+    `${label}: the content gate is the one config subscribe`,
+  ).toEqual([CONFIG_QUERY]);
+}
+
+/** Cold boot a client built with `clientContentVersion`, open build 0 with its content gate held
+ *  over `rows`, check that only the two gates are subscribed, then let `answer` answer the content
+ *  gate and time pass. */
+async function ccColdAnswer(
+  clientContentVersion: number,
+  rows: ConfigRow[],
+  answer: (b: BuildRec) => void,
+) {
+  const opts = ccOpts(clientContentVersion);
+  const handle = connect(opts);
+  await settle();
+  const b = npBuild(0);
+  ccOpen(b, rows);
+  expect(
+    b.gate.map((sub) => sub.query),
+    'the protocol gate first',
+  ).toEqual([MODULE_INFO_QUERY]);
+  ccGate(b);
+  expect(b.subs, 'nothing else before the content verdict').toEqual([]);
+  expect(lpw4Reducers(b), 'no reducer before the content verdict').toBe(0);
+  const before = lpw4Snapshot(opts, b);
+  answer(b);
+  await vi.advanceTimersByTimeAsync(5_000);
+  return { opts, handle, b, before };
+}
+
+/** The refusal of a build the content check admitted: the refusal itself, the scope stopped and
+ *  the store reset. */
+async function ccExpectAdmittedRefusal(
+  ctx: Awaited<ReturnType<typeof lpw4Admitted>>,
+  side: 'update-game' | 'update-server',
+  label: string,
+  before: Lpw4Snapshot,
+): Promise<void> {
+  const { handle, w, b, initialScope } = ctx;
+  await settle();
+  ccExpectRefused(handle, w.opts, b, side, label, before);
+  expect(w.onScopeSettled.mock.calls, `${label}: the scope reports unsettled`).toEqual([[false]]);
+  expect(handle.worldScope(), `${label}: the scope is the initial one`).toEqual(initialScope);
+  expect(w.opts.store.ownCharacter(ID.toHexString()), `${label}: the store was reset`).toBe(
+    undefined,
+  );
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(b.subs.length, `${label}: the scope drives no set`).toBe(before.subs);
+}
+
+describe('connect(): the content check after the protocol gate', { sequential: true }, () => {
+  beforeEach(() => {
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance'],
+    });
+    H.builds = [];
+    H.renew = null;
+    H.renewCalls = 0;
+    H.startGuestClaimImpl = null;
+    H.viewRows = {};
+    H.rowCbs = {};
+    H.rowEvents = {};
+    H.builderThrows = false;
+    H.beginSignIn = vi.fn(() => Promise.resolve({ kind: 'transient-error' }));
+    H.oidcClients = 0;
+    H.realOidc = false;
+    sessionStorage.clear();
+    localStorage.clear();
+    // Call-through: every listener is still registered; the spy only remembers which.
+    lpw4WindowListeners = vi.spyOn(window, 'addEventListener') as unknown as MockInstance;
+  });
+  afterEach(() => {
+    window.dispatchEvent(new Event('pagehide'));
+    lpw4WindowListeners?.mockRestore();
+    lpw4WindowListeners = undefined;
+    vi.useRealTimers();
+  });
+
+  // --------------------------------------------------------------------------- before the verdict
+  it('subscribes the bare config query once the protocol gate admits, and nothing else, no reducer, no onReady and a frozen link until its verdict [wr261204-h.1]', async () => {
+    // WRONG IMPL KILLED: the base set opened as the protocol gate admits (no content check); the
+    // config query opened with the protocol gate, as an array, or inside the base set; a base set
+    // opened on a timer while the content gate is unanswered.
+    const opts = ccOpts(1);
+    const handle = connect(opts);
+    await settle();
+    const b = npBuild(0);
+    b.holdGate = true;
+    b.holdContentGate = true;
+    b.onConnect?.(conn0(b), ID, 'anon-tok');
+    expect(
+      b.gate.map((sub) => sub.query),
+      'the protocol gate',
+    ).toEqual([MODULE_INFO_QUERY]);
+    expect(b.contentGate, 'no content gate before the protocol verdict').toEqual([]);
+    expect(b.subs, 'nothing else before the protocol verdict').toEqual([]);
+    lpw4Apply(b);
+    ccGate(b);
+    expect(
+      b.gate.map((sub) => sub.query),
+      'still the one protocol gate',
+    ).toEqual([MODULE_INFO_QUERY]);
+    expect(b.subs, 'no base set before the content verdict').toEqual([]);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(b.subs, 'an unanswered content gate opens nothing on a timer').toEqual([]);
+    expect(lpw4Reducers(b), 'no reducer before the content verdict').toBe(0);
+    expect(opts.onReady).not.toHaveBeenCalled();
+    expect(handle.linkFrozen(), 'the link is frozen').toBe(true);
+    expect(lpw4Mismatches(opts)).toEqual([]);
+  });
+
+  // --------------------------------------------------------------------------- content below
+  for (const { client, server } of [
+    { client: 5, server: 4 },
+    { client: 1, server: 0 },
+    { client: 0xffff_ffff, server: 0xffff_fffe },
+  ]) {
+    it(`says update-server once, closes the connection and builds no other one when the server content ${server} is below the client's ${client} [wr261204-h.1]`, async () => {
+      // WRONG IMPL KILLED: the comparison swapped (update-game); lower server content admitted;
+      // only equality tested for (every mismatch one side); refusing without closing the socket
+      // or while still joining; the close of the refused socket taken as a drop that reconnects.
+      const { opts, handle, b, before } = await ccColdAnswer(client, [ccRow(server)], ccApply);
+      ccExpectRefused(handle, opts, b, 'update-server', `server ${server}`, before);
+      await lpw4ExpectTerminal(handle, opts, b, `server ${server}`);
+      expect(H.builds, 'the one build').toHaveLength(1);
+    });
+  }
+
+  // --------------------------------------------------------------------------- content above
+  for (const { client, server } of [
+    { client: 5, server: 6 },
+    { client: 0, server: 1 },
+    { client: 1, server: 1_000_000 },
+  ]) {
+    it(`says update-game once, closes the connection and builds no other one when the server content ${server} is above the client's ${client} [wr261204-h.1]`, async () => {
+      // WRONG IMPL KILLED: the comparison swapped (update-server); higher server content
+      // admitted; the refusal without the terminal state (a reconnect loop against a server it
+      // cannot play).
+      const { opts, handle, b, before } = await ccColdAnswer(client, [ccRow(server)], ccApply);
+      ccExpectRefused(handle, opts, b, 'update-game', `server ${server}`, before);
+      await lpw4ExpectTerminal(handle, opts, b, `server ${server}`);
+      expect(H.builds, 'the one build').toHaveLength(1);
+    });
+  }
+
+  // --------------------------------------------------------------------------- no verdict to read
+  for (const { label, rows } of [
+    { label: 'the config cache is empty', rows: [] as ConfigRow[] },
+    { label: 'the cache holds only a matching config row of id 1', rows: [ccRow(1, 1)] },
+  ]) {
+    it(`says update-server when ${label} [wr261204-h.1]`, async () => {
+      // WRONG IMPL KILLED: an empty config admitted; the first cached row judged whatever its id.
+      const { opts, handle, b, before } = await ccColdAnswer(1, rows, ccApply);
+      ccExpectRefused(handle, opts, b, 'update-server', label, before);
+      await lpw4ExpectTerminal(handle, opts, b, label);
+    });
+  }
+
+  it('says update-server when the server refuses the config subscription before its verdict [wr261204-h.1]', async () => {
+    // WRONG IMPL KILLED: the content gate's error ignored (the client stuck connecting), taken as
+    // admission, or reported as a subscribe error only.
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const { opts, handle, b, before } = await ccColdAnswer(1, [ccRow(1)], ccFail);
+      ccExpectRefused(handle, opts, b, 'update-server', 'the content gate refused', before);
+      await lpw4ExpectTerminal(handle, opts, b, 'the content gate refused');
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
+  it('says update-server when reading the config cache throws [wr261204-h.1]', async () => {
+    // WRONG IMPL KILLED: the throw escaping the applied callback (no verdict, the client stuck
+    // connecting with nothing on screen); a throwing read taken as admission.
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const { opts, handle, b, before } = await ccColdAnswer(1, [ccRow(1)], (build) => {
+        build.config.iterThrows = true;
+        ccApply(build);
+      });
+      ccExpectRefused(handle, opts, b, 'update-server', 'a throwing cache read', before);
+      await lpw4ExpectTerminal(handle, opts, b, 'a throwing cache read');
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
+  // --------------------------------------------------------------------------- admitted
+  for (const client of [1, 29]) {
+    it(`opens the 30-query base set once after equal content ${client}, then joins, fires onReady and unfreezes the link [wr261204-h.1]`, async () => {
+      // WRONG IMPL KILLED: equality refused; the client's number ignored (a fixed expected
+      // value); the base set opened twice; the config query put inside the base set.
+      const opts = ccOpts(client);
+      const handle = connect(opts);
+      await settle();
+      const b = npBuild(0);
+      ccOpen(b, [ccRow(client)]);
+      ccApply(b);
+      expect(b.subs, 'admitted: the base set, one subscribe').toHaveLength(1);
+      const base = b.subs[0]?.query;
+      expect(Array.isArray(base), 'the base set is a list').toBe(true);
+      expect(base as readonly string[], 'of 30 queries').toHaveLength(30);
+      expect(
+        (base as readonly string[]).filter((q) => /\bconfig\b/.test(q)),
+        'none naming config',
+      ).toEqual([]);
+      expect(handle.linkFrozen(), 'frozen until the base set applies').toBe(true);
+      b.onApplied?.();
+      expect(b.joinGame.mock.calls, 'joined once, offering no name').toEqual([[{ name: '' }]]);
+      expect(opts.onReady).toHaveBeenCalledTimes(1);
+      expect(opts.onReady).toHaveBeenCalledWith(ID.toHexString());
+      expect(handle.linkFrozen(), 'unfrozen').toBe(false);
+      expect(handle.live(), 'live').toBeDefined();
+      expect(lpw4Mismatches(opts)).toEqual([]);
+      expect(b.disconnect).not.toHaveBeenCalled();
+      expect(
+        b.subs.filter((sub) => Array.isArray(sub.query)),
+        'one base set',
+      ).toHaveLength(1);
+    });
+  }
+
+  // --------------------------------------------------------------------------- stage order
+  for (const { label, answer } of [
+    {
+      label: 'a refusing module_info row',
+      answer: (b: BuildRec) => {
+        b.moduleInfo.rows = [{ id: 0, protocol: 5, minClientProtocol: 3 }];
+        lpw4Apply(b);
+      },
+    },
+    { label: 'a refused module_info subscription', answer: lpw4Fail },
+  ]) {
+    it(`never opens the content check on ${label}: no config subscribe and no config read [wr261204-h.1]`, async () => {
+      // WRONG IMPL KILLED: the content gate opened with or regardless of the protocol gate; the
+      // config cache read on a refused page.
+      const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      try {
+        const { opts, b } = await lpw4ColdAnswer(1, [LPW4_ADMITS_1], answer);
+        expect(lpw4Mismatches(opts), 'precondition: the protocol gate refused').toHaveLength(1);
+        expect(b.contentGate, 'no config subscribe').toEqual([]);
+        expect(b.config.reads, 'the config cache never read').toBe(0);
+      } finally {
+        errors.mockRestore();
+      }
+    });
+  }
+
+  it('runs both checks again on a rebuild, and refuses the page when the rebuild meets other content [wr261204-h.1]', async () => {
+    // WRONG IMPL KILLED: the content check run once per page (a reconnect after a content
+    // upgrade plays on); the rebuild's base set opened before its content verdict.
+    const opts = ccOpts(3);
+    const handle = connect(opts);
+    await settle();
+    const b0 = npBuild(0);
+    b0.config.rows = [ccRow(3)];
+    b0.onConnect?.(conn0(b0), ID, 'anon-tok');
+    ccGate(b0);
+    b0.onApplied?.();
+    expect(b0.joinGame, 'precondition: build 0 admitted and joined').toHaveBeenCalledTimes(1);
+    b0.onDisconnect?.();
+    await nextAttempt();
+    const b1 = npBuild(1);
+    b1.holdGate = true;
+    b1.holdContentGate = true;
+    b1.config.rows = [ccRow(4)];
+    b1.onConnect?.(conn0(b1), ID, 'anon-tok');
+    expect(
+      b1.gate.map((sub) => sub.query),
+      'the rebuild`s protocol gate',
+    ).toEqual([MODULE_INFO_QUERY]);
+    expect(b1.contentGate, 'no content gate before its protocol verdict').toEqual([]);
+    lpw4Apply(b1);
+    ccGate(b1);
+    expect(b1.subs, 'no base set before its content verdict').toEqual([]);
+    const before = lpw4Snapshot(opts, b1);
+    ccApply(b1);
+    await vi.advanceTimersByTimeAsync(5_000);
+    ccExpectRefused(handle, opts, b1, 'update-game', 'the rebuild', before);
+    expect(opts.onReconnect, 'the refused rebuild never reconnects').not.toHaveBeenCalled();
+    await lpw4ExpectTerminal(handle, opts, b1, 'the refused rebuild');
+  });
+
+  // --------------------------------------------------------------------------- superseded builds
+  it('ignores a mismatching content verdict on a superseded build: no side is said and the rebuild stays live [wr261204-h.1]', async () => {
+    // WRONG IMPL KILLED: the content gate's callbacks not stale-guarded (a dead socket's verdict
+    // refuses the page and closes the live connection).
+    const opts = ccOpts(1);
+    const handle = connect(opts);
+    await settle();
+    const b0 = npBuild(0);
+    ccOpen(b0);
+    ccGate(b0);
+    b0.onDisconnect?.();
+    await nextAttempt();
+    const b1 = npBuild(1);
+    b1.onConnect?.(conn0(b1), ID, 'anon-tok');
+    b1.onApplied?.();
+    expect(b1.joinGame, 'precondition: the rebuild joined').toHaveBeenCalledTimes(1);
+    const subs = b1.subs.length;
+    ccApply(b0, [ccRow(2)]);
+    await settle();
+    expect(lpw4Mismatches(opts), 'the superseded build says nothing').toEqual([]);
+    expect(b0.subs, 'the superseded build opens nothing').toEqual([]);
+    expect(b1.disconnect).not.toHaveBeenCalled();
+    expect(b1.subs.length, 'the rebuild subscribes nothing more').toBe(subs);
+    expect(handle.live(), 'the rebuild is live').toBeDefined();
+    expect(handle.linkFrozen()).toBe(false);
+  });
+
+  it('ignores a matching content verdict on a superseded build: it opens no base set and calls no reducer there [wr261204-h.1]', async () => {
+    // WRONG IMPL KILLED: a dead socket's admission opening a base set, joining and firing a
+    // second onReady / onReconnect.
+    const opts = ccOpts(1);
+    const handle = connect(opts);
+    await settle();
+    const b0 = npBuild(0);
+    ccOpen(b0);
+    ccGate(b0);
+    b0.onDisconnect?.();
+    await nextAttempt();
+    const b1 = npBuild(1);
+    b1.onConnect?.(conn0(b1), ID, 'anon-tok');
+    b1.onApplied?.();
+    const ready = lpw4Calls(opts.onReady);
+    const reconnects = lpw4Calls(opts.onReconnect);
+    ccApply(b0, [ccRow(1)]);
+    await settle();
+    expect(b0.subs, 'the superseded build opens no base set').toEqual([]);
+    expect(lpw4Reducers(b0), 'and calls no reducer').toBe(0);
+    expect(lpw4Calls(opts.onReady)).toBe(ready);
+    expect(lpw4Calls(opts.onReconnect)).toBe(reconnects);
+    expect(b1.joinGame).toHaveBeenCalledTimes(1);
+    expect(lpw4Mismatches(opts)).toEqual([]);
+    expect(handle.linkFrozen()).toBe(false);
+  });
+
+  it('refuses once with the protocol side when the module_info row moves while the content check is pending, and the content verdict after it does nothing [wr261204-h.1]', async () => {
+    // WRONG IMPL KILLED: the content verdict not checking the page's refusal (a base set opened,
+    // or a second side said, on a refused page).
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const opts = ccOpts(1);
+      const handle = connect(opts);
+      await settle();
+      const b = npBuild(0);
+      ccOpen(b);
+      ccGate(b);
+      const before = lpw4Snapshot(opts, b);
+      const refusing = { id: 0, protocol: 9, minClientProtocol: 9 };
+      b.moduleInfo.rows = [refusing];
+      lpw4FireRow(b, 'update', [LPW4_ADMITS_1, refusing]);
+      await settle();
+      ccExpectRefused(handle, opts, b, 'update-game', 'the protocol row moved', before);
+      ccApply(b);
+      await settle();
+      ccExpectRefused(handle, opts, b, 'update-game', 'then a matching content verdict', before);
+      ccFail(b);
+      await settle();
+      ccExpectRefused(handle, opts, b, 'update-game', 'then a content gate error', before);
+      await lpw4ExpectTerminal(handle, opts, b, 'the refused page');
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
+  // --------------------------------------------------------------------------- re-judged
+  it('refuses an admitted connection whose config row is updated above the client, saying update-game, with the scope stopped and the store reset [wr261204-h.2]', async () => {
+    // WRONG IMPL KILLED: no config row handler (an admitted client keeps playing other content);
+    // the callback's old row judged instead of the cache; the drop path's report and rebuild.
+    const ctx = await lpw4Admitted();
+    ctx.w.onScopeSettled.mockClear();
+    const before = lpw4Snapshot(ctx.w.opts, ctx.b);
+    ctx.b.config.rows = [ccRow(2)];
+    ccFireRow(ctx.b, 'update', [ccRow(1), ccRow(2)]);
+    await ccExpectAdmittedRefusal(ctx, 'update-game', 'the row updated to 2', before);
+    await lpw4ExpectTerminal(ctx.handle, ctx.w.opts, ctx.b, 'the row updated to 2');
+  });
+
+  it('refuses an admitted connection whose config row is updated below the client, saying update-server [wr261204-h.2]', async () => {
+    // WRONG IMPL KILLED: the re-judge comparing the wrong way; a re-judge that refuses only
+    // toward one side.
+    const ctx = await lpw4Admitted();
+    ctx.w.onScopeSettled.mockClear();
+    const before = lpw4Snapshot(ctx.w.opts, ctx.b);
+    ctx.b.config.rows = [ccRow(0)];
+    ccFireRow(ctx.b, 'update', [ccRow(1), ccRow(0)]);
+    await ccExpectAdmittedRefusal(ctx, 'update-server', 'the row updated to 0', before);
+  });
+
+  it('refuses an admitted connection whose config row is deleted from the cache, saying update-server [wr261204-h.2]', async () => {
+    // WRONG IMPL KILLED: no delete handler; the deleted row (the callback's argument, which
+    // matches) judged instead of the empty cache.
+    const ctx = await lpw4Admitted();
+    ctx.w.onScopeSettled.mockClear();
+    const before = lpw4Snapshot(ctx.w.opts, ctx.b);
+    ctx.b.config.rows = [];
+    ccFireRow(ctx.b, 'delete', [ccRow(1)]);
+    await ccExpectAdmittedRefusal(ctx, 'update-server', 'the row deleted', before);
+  });
+
+  it('carries on when config row callbacks leave a cache that still matches the client [wr261204-h.2]', async () => {
+    // WRONG IMPL KILLED: a re-judge that admits again (a second base set, a second onReady); any
+    // row callback taken as a refusal; a delete callback taken as the row's absence though the
+    // cache holds it.
+    const ctx = await lpw4Admitted();
+    const { handle, w, b } = ctx;
+    const before = lpw4Snapshot(w.opts, b);
+    ccFireRow(b, 'insert', [ccRow(1)]);
+    ccFireRow(b, 'update', [ccRow(1), ccRow(1)]);
+    // A delete and a re-insert of one transaction, observed once the cache is final.
+    ccFireRow(b, 'delete', [ccRow(1)]);
+    ccFireRow(b, 'insert', [ccRow(1)]);
+    await settle();
+    expect(lpw4Mismatches(w.opts)).toEqual([]);
+    expect(b.disconnect).not.toHaveBeenCalled();
+    expect(b.subs.length, 'no second base set, nothing else subscribed').toBe(before.subs);
+    expect(
+      b.subs.filter((sub) => Array.isArray(sub.query)),
+      'one base set',
+    ).toHaveLength(1);
+    expect(lpw4Calls(w.opts.onReady), 'onReady once').toBe(1);
+    expect(w.opts.onReconnect).not.toHaveBeenCalled();
+    expect(b.joinGame).toHaveBeenCalledTimes(1);
+    expect(handle.live(), 'still live').toBeDefined();
+    expect(handle.linkFrozen(), 'not frozen').toBe(false);
+  });
+
+  it('does not repeat a content refusal on later callbacks, and never admits the page again when the row returns to the client`s number [wr261204-h.2]', async () => {
+    // WRONG IMPL KILLED: a re-judge that ignores the page's refusal (the side said again, the
+    // socket closed again); a matching row re-admitting a refused page.
+    const ctx = await lpw4Admitted();
+    const { handle, w, b } = ctx;
+    const before = lpw4Snapshot(w.opts, b);
+    b.config.rows = [ccRow(2)];
+    ccFireRow(b, 'update', [ccRow(1), ccRow(2)]);
+    await settle();
+    ccExpectRefused(handle, w.opts, b, 'update-game', 'the row updated to 2', before);
+    b.config.rows = [ccRow(3)];
+    ccFireRow(b, 'update', [ccRow(2), ccRow(3)]);
+    b.config.rows = [];
+    ccFireRow(b, 'delete', [ccRow(3)]);
+    b.config.rows = [ccRow(0)];
+    ccFireRow(b, 'insert', [ccRow(0)]);
+    await settle();
+    ccExpectRefused(handle, w.opts, b, 'update-game', 'then more mismatching rows', before);
+    b.config.rows = [ccRow(1)];
+    ccFireRow(b, 'insert', [ccRow(1)]);
+    ccFireRow(b, 'update', [ccRow(0), ccRow(1)]);
+    await settle();
+    ccExpectRefused(handle, w.opts, b, 'update-game', 'then a matching row', before);
+    await lpw4ExpectTerminal(handle, w.opts, b, 'the refused page');
+  });
+
+  it('ignores an error of the config set after admission: the connection stays live and no side is said [wr261204-h.2]', async () => {
+    // WRONG IMPL KILLED: a late error of the content gate taken as a refusal of an admitted
+    // client.
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const { handle, w, b } = await lpw4Admitted();
+      const subs = b.subs.length;
+      ccFail(b);
+      await settle();
+      expect(lpw4Mismatches(w.opts)).toEqual([]);
+      expect(b.disconnect).not.toHaveBeenCalled();
+      expect(handle.live(), 'still live').toBeDefined();
+      expect(handle.linkFrozen(), 'not frozen').toBe(false);
+      expect(b.subs.length).toBe(subs);
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
+  it('registers one config insert, update and delete handler, only once the content check admits [wr261204-h.2]', async () => {
+    // WRONG IMPL KILLED: the row handlers registered before the verdict (a row change judged
+    // ahead of the content gate); registered again on every re-judge.
+    const opts = ccOpts(1);
+    connect(opts);
+    await settle();
+    const b = npBuild(0);
+    ccOpen(b);
+    ccGate(b);
+    const counts = () => [b.config.insert.length, b.config.update.length, b.config.delete.length];
+    expect(counts(), 'no config row handler before the content verdict').toEqual([0, 0, 0]);
+    ccApply(b);
+    expect(counts(), 'one of each once admitted').toEqual([1, 1, 1]);
+    ccFireRow(b, 'insert', [ccRow(1)]);
+    await settle();
+    expect(counts(), 'still one of each after a matching re-judge').toEqual([1, 1, 1]);
   });
 });
 
