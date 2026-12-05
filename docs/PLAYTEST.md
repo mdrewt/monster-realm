@@ -40,7 +40,8 @@ loopback (`--listen-addr 127.0.0.1:3000`, as above): plaintext `ws:` is allowed 
 address ([`DECISIONS.md`](DECISIONS.md), "Private servers carry their own encryption"), and the
 encrypted transport that entry calls for is not built. Until it is, both testers play at the
 host's computer, each in a browser tab or window of their own: every tab is a separate player
-(section 4).
+(section 4). The keyboard goes to the window that has the focus, so the two take turns, or keep
+the two windows side by side and switch between them.
 
 Do not bridge the gap with an SSH tunnel from the second computer, and do not move the server to a
 LAN address. An SSH login is an account on the host's computer, not a port: with the tester's key
@@ -50,12 +51,14 @@ two ports and nothing else exists, but it takes a dedicated account, a change to
 settings and checks on both computers, and the game plays the same when one of them is skipped.
 On a LAN address the player's token crosses the network in the clear. Both are set out in
 [`local-play-transport-security.md`](local-play-transport-security.md). Each on their own
-computer, two testers can share only a server reached over `wss:` under a certificate a browser
-trusts; this guide does not set one up, and a distant one adds the latency above.
+computer, two testers have one supported route: a server reached over `wss:` under a certificate
+a browser trusts. This guide does not set one up, and away from your LAN it adds the latency
+above.
 
 **A host under WSL2.** The server runs inside WSL2's virtual machine, and a browser on the Windows
-host reaches it at `localhost`. The data directory sits on ext4 inside WSL2's virtual disk, a file
-on the Windows drive: a crash of Windows or of WSL2 loses the writes that had not reached it.
+host reaches it at `localhost` (<https://learn.microsoft.com/en-us/windows/wsl/networking>). The
+data directory sits on ext4 inside WSL2's virtual disk, a file on the Windows drive: a crash of
+Windows or of WSL2 loses the writes that had not reached it.
 
 ## 2. Controls
 

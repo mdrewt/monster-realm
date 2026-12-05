@@ -29,14 +29,14 @@ Two players side by side play by default on a disk-backed server on the computer
 round trip to how late each screen shows the other walker (`docs/remote-timeline.md`). "Private
 servers carry their own encryption" (`docs/DECISIONS.md`) allows plaintext `ws:` only to loopback
 and its encrypted transport is not built, so a second computer has no route to that server yet:
-both players play at the host's computer, each in a tab of their own. An SSH tunnel is not offered
-in its place. An SSH login is an account on the host's computer; the form of the tunnel that
-grants only the two ports depends on steps on the host that the game cannot check, and scored
-below offering no route (`docs/local-play-transport-security.md`, which also sets out why the game
-does not encrypt its own messages). A host under WSL2 keeps its data directory on ext4 inside
-WSL2's virtual disk; a crash before that disk's sync loses the last writes, and with confirmed
-reads off (`docs/spacetimedb-2.16.md`) the screens may already have shown them. How often such a
-loss happens was not measured.
+both players play at the host's computer, each in a tab of their own, taking turns at the keyboard.
+An SSH tunnel is not offered in its place. An SSH login is an account on the host's computer; the
+form of the tunnel that grants only the two ports depends on steps on the host that the game cannot
+check, and scored below offering no route (`docs/local-play-transport-security.md`, which also sets
+out why the game does not encrypt its own messages). A host under WSL2 keeps its data directory on
+ext4 inside WSL2's virtual disk; a crash before that disk's sync loses the last writes, and with
+confirmed reads off (`docs/spacetimedb-2.16.md`) the screens may already have shown them. How often
+such a loss happens was not measured.
 
 ## 1. Licence state
 
