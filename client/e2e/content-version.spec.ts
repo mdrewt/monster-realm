@@ -13,8 +13,8 @@ import { ownerSql, sqlRows } from './stdb';
 // its own content version. A stored number above or below the client's ends the connection with
 // the matching status line until reload; an equal number lets the page join. A change to the row
 // on an admitted page is judged again, only toward refusal. A shown line is read from the status
-// line `#status` and the screen-reader live region `#a11y-live`, which both carry the same text;
-// an absent line is counted over the whole page.
+// line `#status`, which is on screen, and from the screen-reader live region `#a11y-live`; both
+// carry the same text. An absent line is counted over the whole page.
 //
 // SHARED-WORLD HYGIENE (playwright.config.ts `workers: 1`, one published db). Every spec file in
 // the Playwright process shares this database, and a stored number left changed would refuse
@@ -152,6 +152,7 @@ test.describe
           page.locator('#status'),
           'the changed row refuses the admitted page without a reload',
         ).toHaveText(line, { timeout: 15_000 });
+        await expect(page.locator('#status'), 'the line is on screen').toBeVisible();
         await expect(page.locator('#a11y-live'), 'the line is announced').toHaveText(line, {
           timeout: 15_000,
         });
@@ -188,6 +189,7 @@ test.describe
           line,
           { timeout: 15_000 },
         );
+        await expect(page.locator('#status'), 'the line is on screen').toBeVisible();
         await expect(page.locator('#a11y-live'), 'the line is announced').toHaveText(line, {
           timeout: 15_000,
         });
@@ -253,6 +255,7 @@ test.describe
           newerLine,
           { timeout: 15_000 },
         );
+        await expect(page.locator('#status'), 'the line is on screen').toBeVisible();
 
         setStored(stored, `${tag}: matching number`);
         await expect
@@ -278,6 +281,7 @@ test.describe
         await expect(page.locator('#status'), 'the refusal lasts until reload').toHaveText(
           newerLine,
         );
+        await expect(page.locator('#status'), 'the line is on screen').toBeVisible();
         expect(await ownAuthTile(page), 'the refused page has not joined').toBeNull();
 
         await page.reload();
