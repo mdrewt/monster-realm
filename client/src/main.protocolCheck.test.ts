@@ -196,6 +196,7 @@ vi.mock('./module_bindings', () => {
         const b = {
           withUri: () => b,
           withDatabaseName: () => b,
+          withConfirmedReads: () => b,
           withToken: (t: unknown) => {
             rec.token = t;
             return b;
