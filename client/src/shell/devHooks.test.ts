@@ -1391,3 +1391,288 @@ describe('shell/devHooks: mrTacticsHook.probeSubscribe', () => {
     expect(seen.outcome).toBe('rejected:probeSubscribe: no answer in 10 s');
   });
 });
+
+// --- snapshot().why: the resolver's account of a drawn remote ---------------------------------
+
+type Why = NonNullable<ReturnType<ReturnType<Hooks['snapshot']>['why']>>;
+
+/** A row of `entityId` in the boot zone (zone 0, the map `fresh()` draws). */
+function whyRow(
+  entityId: bigint,
+  tileX: number,
+  tileY: number,
+  over: Partial<StoreCharacter> = {},
+): StoreCharacter {
+  return { ...character(entityId, tileX, tileY), ...over };
+}
+
+/** The hook's answer for `entityId`, failing the test when it is null. */
+function whyOf(m: Loaded, entityId: bigint): Why {
+  const w = m.hooks.snapshot().why(String(entityId));
+  if (w === null) throw new Error(`why(${entityId}) answered null`);
+  return w;
+}
+
+/** The resolver's own account of the entity the last frame drew for `entityId`, in the hook's
+ *  shape. Imported after `fresh()`: the frame loop wrote its accounts into the resolver module
+ *  of that registry, and a static import would be another instance with no account at all. */
+async function frameAccount(
+  m: Loaded,
+  entityId: bigint,
+): Promise<Pick<Why, 'delayMs' | 'branch' | 'lastCause'>> {
+  const { whyRemote } = await import('../render/renderResolver');
+  const entity = m.movement.lastRendered.find((e) => e.entityId === entityId);
+  if (entity === undefined) throw new Error(`fixture: the last frame did not draw ${entityId}`);
+  const acc = whyRemote(entity);
+  if (acc === undefined) throw new Error(`fixture: the resolver has no account of ${entityId}`);
+  return {
+    delayMs: acc.delayMs,
+    branch: acc.branch,
+    lastCause: {
+      at: acc.lastCause.at,
+      from: acc.lastCause.from ?? null,
+      to: acc.lastCause.to,
+      cause: acc.lastCause.cause,
+    },
+  };
+}
+
+const frameOf = (w: Why): Pick<Why, 'delayMs' | 'branch' | 'lastCause'> => ({
+  delayMs: w.delayMs,
+  branch: w.branch,
+  lastCause: w.lastCause,
+});
+
+/** How many bigints `v` holds anywhere inside it. */
+function bigintsIn(v: unknown): number {
+  if (typeof v === 'bigint') return 1;
+  if (v !== null && typeof v === 'object') {
+    return Object.values(v).reduce<number>((n, x) => n + bigintsIn(x), 0);
+  }
+  return 0;
+}
+
+describe('shell/devHooks: snapshot().why', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('[wr261204-v.4] why is a function whose answer for a drawn remote has exactly the contract keys', async () => {
+    const m = await fresh();
+    expect(typeof m.hooks.snapshot().why).toBe('function');
+    m.session.store.upsertCharacter(whyRow(BIG_A, 3, 4), 1_000);
+    m.movement.stepWorldFrame(1_000);
+    const w = whyOf(m, BIG_A);
+    expect(Object.keys(w).sort()).toEqual(['branch', 'delayMs', 'lastCause', 'row', 'rows']);
+    expect(Object.keys(w.row).sort()).toEqual([
+      'action',
+      'facing',
+      'moveStartedAtMs',
+      'receivedAt',
+      'tileX',
+      'tileY',
+    ]);
+    expect(Object.keys(w.lastCause).sort()).toEqual(['at', 'cause', 'from', 'to']);
+  });
+
+  it('[wr261204-v.4] rows are the interpolation ring oldest first, each with its arrival stamp', async () => {
+    const m = await fresh();
+    m.session.store.upsertCharacter(whyRow(BIG_A, 3, 4), 1_000);
+    m.session.store.upsertCharacter(whyRow(BIG_A, 4, 4), 1_200);
+    m.session.store.upsertCharacter(whyRow(BIG_A, 5, 4), 1_400);
+    m.movement.stepWorldFrame(1_400);
+    expect(whyOf(m, BIG_A).rows).toEqual([
+      { tileX: 3, tileY: 4, receivedAt: 1_000 },
+      { tileX: 4, tileY: 4, receivedAt: 1_200 },
+      { tileX: 5, tileY: 4, receivedAt: 1_400 },
+    ]);
+  });
+
+  it('[wr261204-v.4] row is the newest row with its move start as an exact decimal string', async () => {
+    const m = await fresh();
+    m.session.store.upsertCharacter(whyRow(BIG_A, 3, 4), 1_000);
+    m.session.store.upsertCharacter(
+      whyRow(BIG_A, 4, 4, { facing: 'East', action: 'Walking', moveStartedAtMs: BIG_C }),
+      1_200,
+    );
+    m.movement.stepWorldFrame(1_200);
+    expect(whyOf(m, BIG_A).row).toEqual({
+      tileX: 4,
+      tileY: 4,
+      facing: 'East',
+      action: 'Walking',
+      moveStartedAtMs: '9007199254740999',
+      receivedAt: 1_200,
+    });
+  });
+
+  it('[wr261204-v.4] a same-tile row adds no ring entry but stamps the newest row with its arrival', async () => {
+    const m = await fresh();
+    m.session.store.upsertCharacter(whyRow(BIG_A, 3, 4), 1_000);
+    m.session.store.upsertCharacter(whyRow(BIG_A, 4, 4, { facing: 'East' }), 1_200);
+    m.session.store.upsertCharacter(whyRow(BIG_A, 4, 4, { facing: 'North' }), 1_300);
+    m.movement.stepWorldFrame(1_300);
+    const w = whyOf(m, BIG_A);
+    expect(w.rows).toEqual([
+      { tileX: 3, tileY: 4, receivedAt: 1_000 },
+      { tileX: 4, tileY: 4, receivedAt: 1_200 },
+    ]);
+    expect(w.row.receivedAt).toBe(1_300);
+    expect(w.row.facing).toBe('North');
+  });
+
+  it('[wr261204-v.4] the first frame of a remote reports place at a 200 ms delay, from null', async () => {
+    const m = await fresh();
+    m.session.store.upsertCharacter(whyRow(BIG_A, 3, 4), 1_000);
+    m.movement.stepWorldFrame(1_000);
+    const w = whyOf(m, BIG_A);
+    expect(frameOf(w)).toEqual(await frameAccount(m, BIG_A));
+    expect(w.branch).toBe('place');
+    expect(w.delayMs).toBe(200);
+    expect(w.lastCause).toStrictEqual({ at: 1_000, from: null, to: 'place', cause: 'first-frame' });
+  });
+
+  it('[wr261204-v.4] a later frame of a standing remote reports hold, changed from place on that frame', async () => {
+    const m = await fresh();
+    m.session.store.upsertCharacter(whyRow(BIG_A, 3, 4), 1_000);
+    m.movement.stepWorldFrame(1_000);
+    m.movement.stepWorldFrame(1_100);
+    const w = whyOf(m, BIG_A);
+    expect(frameOf(w)).toEqual(await frameAccount(m, BIG_A));
+    expect(w.branch).toBe('hold');
+    expect(w.lastCause).toEqual({ at: 1_100, from: 'place', to: 'hold', cause: 'clock' });
+  });
+
+  it('[wr261204-v.4] a frame between two steps reports interpolate, changed by the row', async () => {
+    const m = await fresh();
+    m.session.store.upsertCharacter(whyRow(BIG_A, 3, 4), 1_000);
+    m.movement.stepWorldFrame(1_000);
+    m.session.store.upsertCharacter(whyRow(BIG_A, 4, 4), 1_200);
+    // The render clock 1_300 - 200 lies half way between the two arrivals.
+    m.movement.stepWorldFrame(1_300);
+    const w = whyOf(m, BIG_A);
+    expect(frameOf(w)).toEqual(await frameAccount(m, BIG_A));
+    expect(w.branch).toBe('interpolate');
+    expect(w.delayMs).toBe(200);
+    expect(w.lastCause).toEqual({ at: 1_300, from: 'place', to: 'interpolate', cause: 'row' });
+  });
+
+  it('[wr261204-v.4] a frame under the same branch keeps the change of the frame that took it', async () => {
+    const m = await fresh();
+    m.session.store.upsertCharacter(whyRow(BIG_A, 3, 4), 1_000);
+    m.movement.stepWorldFrame(1_000);
+    m.movement.stepWorldFrame(1_100);
+    m.movement.stepWorldFrame(1_250);
+    const w = whyOf(m, BIG_A);
+    expect(frameOf(w)).toEqual(await frameAccount(m, BIG_A));
+    expect(w.lastCause).toEqual({ at: 1_100, from: 'place', to: 'hold', cause: 'clock' });
+  });
+
+  it('[wr261204-v.4] under reduced motion a frame reports reduced-motion at no delay', async () => {
+    // The one motion preference reads matchMedia when its module is imported, so the stub goes
+    // in before the fresh registry loads it.
+    const mql = { matches: true, addEventListener: (): void => {} };
+    vi.stubGlobal('matchMedia', () => mql);
+    const m = await fresh();
+    const { motionPreference } = await import('./screenContext');
+    expect(motionPreference.reduceMotion, 'fixture: motion is reduced').toBe(true);
+    m.session.store.upsertCharacter(whyRow(BIG_A, 3, 4), 1_000);
+    m.movement.stepWorldFrame(1_000);
+    const w = whyOf(m, BIG_A);
+    expect(frameOf(w)).toEqual(await frameAccount(m, BIG_A));
+    expect(w.branch).toBe('reduced-motion');
+    expect(w.delayMs).toBe(0);
+  });
+
+  it('[wr261204-v.4] a row arriving after the last frame shows only after the next frame', async () => {
+    const m = await fresh();
+    m.session.store.upsertCharacter(whyRow(BIG_A, 3, 4), 1_000);
+    m.movement.stepWorldFrame(1_000);
+    m.session.store.upsertCharacter(whyRow(BIG_A, 4, 4, { facing: 'East' }), 1_200);
+    const before = whyOf(m, BIG_A);
+    expect(before.rows).toEqual([{ tileX: 3, tileY: 4, receivedAt: 1_000 }]);
+    expect(before.row.tileX).toBe(3);
+    expect(before.row.receivedAt).toBe(1_000);
+    expect(before.branch).toBe('place');
+    m.movement.stepWorldFrame(1_300);
+    const after = whyOf(m, BIG_A);
+    expect(after.rows).toEqual([
+      { tileX: 3, tileY: 4, receivedAt: 1_000 },
+      { tileX: 4, tileY: 4, receivedAt: 1_200 },
+    ]);
+    expect(after.row.tileX).toBe(4);
+    expect(after.row.facing).toBe('East');
+    expect(after.branch).toBe('interpolate');
+  });
+
+  it('[wr261204-v.4] why from an earlier snapshot answers for the newest frame', async () => {
+    const m = await fresh();
+    m.session.store.upsertCharacter(whyRow(BIG_A, 3, 4), 1_000);
+    m.movement.stepWorldFrame(1_000);
+    const snap = m.hooks.snapshot();
+    m.movement.stepWorldFrame(1_100);
+    const w = snap.why(String(BIG_A));
+    expect(w?.branch).toBe('hold');
+    expect(w?.lastCause.at).toBe(1_100);
+  });
+
+  it('[wr261204-v.4] why is null before any frame was drawn, and answers once one is', async () => {
+    const m = await fresh();
+    m.session.store.upsertCharacter(whyRow(BIG_A, 3, 4), 1_000);
+    expect(m.hooks.snapshot().why(String(BIG_A))).toBeNull();
+    m.movement.stepWorldFrame(1_000);
+    expect(m.hooks.snapshot().why(String(BIG_A))).not.toBeNull();
+  });
+
+  it('[wr261204-v.4] why is null for an id no character has, beside a drawn remote that answers', async () => {
+    const m = await fresh();
+    m.session.store.upsertCharacter(whyRow(BIG_A, 3, 4), 1_000);
+    m.movement.stepWorldFrame(1_000);
+    expect(m.hooks.snapshot().why(String(BIG_A))).not.toBeNull();
+    expect(m.hooks.snapshot().why(String(BIG_C))).toBeNull();
+  });
+
+  it('[wr261204-v.4] why is null for a character the store holds in a zone that is not drawn', async () => {
+    const m = await fresh();
+    expect(m.movement.rawMap.zone_id, 'fixture: the boot map is zone 0').toBe(0);
+    m.session.store.upsertCharacter(whyRow(BIG_A, 3, 4), 1_000);
+    m.session.store.upsertCharacter(whyRow(BIG_B, 3, 4, { zoneId: 1 }), 1_000);
+    m.movement.stepWorldFrame(1_000);
+    expect(
+      m.hooks.snapshot().characters.map((c) => c.entityId),
+      'fixture: the store holds both',
+    ).toEqual([String(BIG_A), String(BIG_B)]);
+    expect(m.hooks.snapshot().why(String(BIG_A))).not.toBeNull();
+    expect(m.hooks.snapshot().why(String(BIG_B))).toBeNull();
+  });
+
+  it('[wr261204-v.4] the answer is plain data that survives a JSON round trip and holds no bigint', async () => {
+    const m = await fresh();
+    m.session.store.upsertCharacter(whyRow(BIG_A, 3, 4), 1_000);
+    m.session.store.upsertCharacter(whyRow(BIG_A, 4, 4, { moveStartedAtMs: BIG_C }), 1_200);
+    m.movement.stepWorldFrame(1_200);
+    const w = whyOf(m, BIG_A);
+    expect(JSON.parse(JSON.stringify(w))).toStrictEqual(w);
+    expect(bigintsIn(w)).toBe(0);
+  });
+
+  it('[wr261204-v.4] two remotes drawn in one frame each answer with their own rows and account', async () => {
+    const m = await fresh();
+    m.session.store.upsertCharacter(whyRow(BIG_A, 3, 4), 1_000);
+    m.session.store.upsertCharacter(whyRow(BIG_B, 7, 7, { facing: 'West' }), 1_000);
+    m.movement.stepWorldFrame(1_000);
+    m.session.store.upsertCharacter(whyRow(BIG_A, 4, 4), 1_200);
+    m.movement.stepWorldFrame(1_300);
+    const a = whyOf(m, BIG_A);
+    const b = whyOf(m, BIG_B);
+    expect(frameOf(a)).toEqual(await frameAccount(m, BIG_A));
+    expect(frameOf(b)).toEqual(await frameAccount(m, BIG_B));
+    expect(a.branch, 'fixture: the two remotes took different branches').not.toBe(b.branch);
+    expect(a.rows).toEqual([
+      { tileX: 3, tileY: 4, receivedAt: 1_000 },
+      { tileX: 4, tileY: 4, receivedAt: 1_200 },
+    ]);
+    expect(b.rows).toEqual([{ tileX: 7, tileY: 7, receivedAt: 1_000 }]);
+    expect(b.row.facing).toBe('West');
+  });
+});
