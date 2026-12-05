@@ -1,9 +1,11 @@
 # The remote timeline: how late a watcher's screen shows a walker
 
 **What this records.** How far a second player's screen runs behind a walker's own screen in the
-build as it ships, measured with a two-browser rig that later changes are compared against, and
+build as it ships, measured with a two-browser rig that later changes are compared against; what
+that screen draws through a turn, a stop, a stalled uplink and a zone of fifteen walkers; and
 two gates for changing it: a public intent event, and confirmed reads. Nothing here changes the
-game. The module with the event table and the bot are scratch builds ("How to repeat").
+game. The module with the event table, the probes and the bot are scratch builds ("How to
+repeat").
 
 - From rest on a local link, B's screen first moves the walker 132 to 141 ms after A's keydown
   on average (60 and 30 Hz) and 272 ms at worst. With 100 ms added each way it is 333 to 336 ms
@@ -29,6 +31,31 @@ game. The module with the event table and the bot are scratch builds ("How to re
 - Rows reach a subscriber 3.1 to 3.2 ms sooner at the 95th percentile with confirmed reads off,
   and 3.6 to 5.1 ms sooner with nine browsers busy on the machine. A connection that states no
   preference, which is what the client opens, gets confirmed reads.
+- Run again at commit `270d9722`, the press from rest and the held walk give every cell's mean
+  first pixel within 14 ms of the table here, an overshoot in 160 of 160 walks that end on open
+  ground, and no stand-still on the even links ("The baseline, repeated").
+- In a walk of 20 steps with one turn, B first moves the walker 160 to 167 ms after the keydown
+  on a local link, 361 to 369 ms with 100 ms each way, 467 to 473 ms with 150 ms and 821 to
+  834 ms with 250 ms. On the links up to 150 ms that is 29 to 37 ms later than a press from
+  rest: B's delay stands at 228 to 230 ms when the key goes down, because its jitter estimate
+  keeps what the walk before left in it.
+- B first draws a turn 567 to 581 ms after the turn's keydown on a local link, and A's own
+  screen 415 to 432 ms after it: the server turns the walker in place on the corner for one
+  tick. B draws the walker at rest 772 to 790 ms after the release on a local link, and A's own
+  screen 122 to 135 ms after it.
+- Every stop on open ground recoils on B, by half a tile, on every link: 2,393 of 2,393 walks.
+  Two of the 2,393 turns recoil. One walk has a stand-still on B that A's own screen does not
+  have.
+- With 250 ms each way the walker itself moves at about half speed: its own screen draws a
+  straight step in 383 to 400 ms at the median.
+- When the walker's uplink freezes for 1 s or 2.5 s with the key held, B draws the walker moving
+  for 765 to 794 ms more, half a tile past the tile of its last row and back, in every walk, and
+  moving again 139 to 150 ms after the uplink thaws. A release sends nothing, so a freeze that
+  starts at the release changes what B draws in 6 of 200 walks, those whose last step was still
+  on its way.
+- With fifteen walkers in the zone the watcher's delay is the same for all of them, a median of
+  206 to 207 ms. One walker with an uplink of 40 to 120 ms raises it for all fifteen, to 218 to
+  222 ms. The zone commits 5.0 times a second, one message of fifteen rows each.
 
 `intent-event: go`
 
@@ -39,12 +66,19 @@ Ryzen 9 9950X (32 logical CPUs) running Linux 6.18 under WSL2, with SpacetimeDB 
 as `spacetime start --data-dir <scratch>` so the commit log is on disk (ext4 inside the WSL2
 volume), listening on loopback. `STEP_MS` is 200 ms.
 
+"The baseline, repeated" was measured on the same day and machine at commit `270d9722`. "A walk
+with a turn", "A stalled uplink" and "Fifteen walkers and one watcher" were measured at that
+commit with `__game().why(id)` added (`client/src/shell/devHooks.ts`,
+`client/src/render/renderResolver.ts`), which reports how the resolver drew a remote and changes
+no drawn position.
+
 ## The rig
 
 Two browser contexts in one headless Chromium (Playwright, the vite dev client, the prediction
 wasm from `just wasm`, a 480 × 270 viewport). A is the walker. B is the watcher and stands at
-(2, 5) of zone 1; A walks row 7 of that zone, open ground from x = 1 to x = 29 with no grass and
-no warp. Both pages read the same machine clock: every time below is
+(2, 5) of zone 1; A walks row 7 of that zone, which has no grass and no warp: plain ground from
+x = 1 to x = 21 and sand, an encounter tile, from x = 22 to x = 29. Both pages read the same
+machine clock: every time below is
 `performance.timeOrigin + performance.now()` of the page it was taken on.
 
 - **Links.** Both players' sockets go through `page.routeWebSocket` with one delay line per
@@ -255,6 +289,481 @@ One of the 84 overshoots was 0.35 tile; the others were 0.50.
 
 On the uneven link B stands still for 50 ms or more about once a walk, and for 100 ms or more
 0.5 times a walk at 60 Hz and 0.1 times at 30 Hz.
+
+## The baseline, repeated
+
+The two protocols above, run again at commit `270d9722` through the extended probe ("The extended
+probe" under "How to repeat"): 50 presses and 40 walks a cell, each measure taken as "What is
+measured" defines it. The recorded mean is the one in "From rest" above.
+
+| Added delay each way | Rate | Presses | Recorded mean | This run: mean | Difference | p95 | Worst | Best |
+|---|---|---|---|---|---|---|---|---|
+| none | 60 Hz | 50 of 50 | 132 ms | 131 ms | −1.4 ms | 212 ms | 236 ms | 27 ms |
+| none | 30 Hz | 50 of 50 | 141 ms | 135 ms | −6.2 ms | 227 ms | 272 ms | 36 ms |
+| 100 ms | 60 Hz | 50 of 50 | 333 ms | 328 ms | −4.8 ms | 413 ms | 433 ms | 226 ms |
+| 100 ms | 30 Hz | 50 of 50 | 336 ms | 335 ms | −0.8 ms | 435 ms | 469 ms | 227 ms |
+| 150 ms | 60 Hz | 50 of 50 | 431 ms | 430 ms | −0.8 ms | 518 ms | 619 ms | 317 ms |
+| 150 ms | 30 Hz | 50 of 50 | 448 ms | 441 ms | −7.3 ms | 534 ms | 544 ms | 340 ms |
+| 40 to 120 ms | 60 Hz | 50 of 50 | 384 ms | 378 ms | −5.7 ms | 528 ms | 529 ms | 217 ms |
+| 40 to 120 ms | 30 Hz | 50 of 50 | 384 ms | 370 ms | −13.8 ms | 467 ms | 529 ms | 227 ms |
+
+Every cell's mean is within 14 ms of the recorded one, and all eight are below it, by 0.8 to
+13.8 ms. Every press moved the walker on B, and B had no frame longer than one and a half times
+its nominal length in any press or walk.
+
+| Added delay each way | Rate | Walks | Stand-stills of 50 ms or more: count | Per walk | Of 100 ms or more: count | Per walk | Longest | Overshoot: open ground | At a wall | Furthest overshoot | Tiles a second, A / B |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| none | 60 Hz | 40 | 0 | 0.00 | 0 | 0.00 | 0 ms | 20 of 20 | 0 of 20 | 0.50 tile | 5.00 / 5.00 |
+| none | 30 Hz | 40 | 0 | 0.00 | 0 | 0.00 | 0 ms | 20 of 20 | 0 of 20 | 0.50 tile | 5.00 / 5.00 |
+| 100 ms | 60 Hz | 40 | 0 | 0.00 | 0 | 0.00 | 0 ms | 20 of 20 | 0 of 20 | 0.50 tile | 5.00 / 5.00 |
+| 100 ms | 30 Hz | 40 | 0 | 0.00 | 0 | 0.00 | 0 ms | 20 of 20 | 0 of 20 | 0.50 tile | 5.00 / 5.00 |
+| 150 ms | 60 Hz | 40 | 0 | 0.00 | 0 | 0.00 | 0 ms | 20 of 20 | 0 of 20 | 0.50 tile | 5.00 / 5.00 |
+| 150 ms | 30 Hz | 40 | 0 | 0.00 | 0 | 0.00 | 0 ms | 20 of 20 | 0 of 20 | 0.50 tile | 5.00 / 5.00 |
+| 40 to 120 ms | 60 Hz | 40 | 42 | 1.05 | 17 | 0.42 | 150 ms | 20 of 20 | 0 of 20 | 0.50 tile | 4.35 / 4.40 |
+| 40 to 120 ms | 30 Hz | 40 | 33 | 0.82 | 12 | 0.30 | 133 ms | 20 of 20 | 0 of 20 | 0.50 tile | 4.29 / 4.33 |
+
+The even links have no stand-still of 50 ms in their 240 walks. The uneven link has 1.05 a walk
+at 60 Hz and 0.82 at 30 Hz, against 1.0 and 0.9 above. Every walk that ended on open ground was
+drawn past its last tile, 160 of 160, and none of the 160 that ended against the wall was. One
+overshoot was 0.49 tile, in a walk on the uneven link that ran one tile on, onto the sand; the
+other 159 were 0.50.
+
+## A walk with a turn
+
+A second protocol: a walk of 20 steps with one turn, on the four links above and two more, with
+200 walks to a cell. The numbers of this section, of "A stalled uplink" and of "Fifteen walkers
+and one watcher" are what a change to movement is compared against.
+
+- **The path.** An L through the corner (18, 7) of zone 1. An "out" walk starts at (2, 7), goes
+  16 steps east and 4 north, and ends at (18, 3). A "back" walk starts at (18, 2), goes 5 steps
+  south and 15 west, and ends at (3, 7). A cell alternates the two, 100 of each. Both ends are
+  open ground with open ground beyond them. Between walks A goes to the next start a step at a
+  time through `__game().step(dir)`, on a route that keeps off grass, sand, the warp and the
+  tiles in front of the shopkeeper.
+- **The start.** A turns in place to face its first direction, with two taps or more, so its
+  round-trip estimate is fresh. B then draws it at rest on the start tile for four steps plus an
+  offset that sweeps one tick over the cell, and the first key goes down.
+- **The turn.** The page itself changes keys: in the frame of A that first reads its predicted
+  tile on the corner, it dispatches the keydown of the second direction and the keyup of the
+  first. The change has no round trip through the test runner.
+- **The release.** Once A's predicted tile is the 20th, the rig waits a time drawn uniformly
+  from 0 to 200 ms and releases the key, so the release falls at a random phase of a step. A
+  walk has 20 or 21 steps.
+- **Links.** The four of "The rig", "250 ms" each way, and "20 to 140 ms", drawn per message as
+  "40 to 120 ms" is.
+- **Cells.** One link at one frame rate. Each cell is its own Playwright process with its own
+  vite server and its own database on the one SpacetimeDB host, and the twelve cells run side by
+  side.
+- **Per frame** A also records its predicted tile, its authoritative tile and its count of
+  inputs sent. B also records what `__game().why(id)` reports for the walker: the delay in use
+  and the branch that set the drawn position (`whyRemote`, `client/src/render/renderResolver.ts`).
+- **Refusals.** The scratch client logs each input the server refuses with the reducer's error
+  text, which is the named cause in the tables.
+
+### What is measured in a walk with a turn
+
+A tile is 32 px.
+
+- **First pixel.** As in "What is measured", from the keydown of the walk's first key.
+- **The turn.** From the keydown of the second direction to the first frame that draws the
+  walker one pixel or more along the second leg, on B and on A's own screen.
+- **Release to rest.** From the key release to the first frame of the run of frames that lasts
+  to the end of the recording and has one unchanged drawn position, on B and on A's own screen.
+  The recorders stop three steps after B has drawn the walker at rest on its last tile.
+- **Stand-still.** As in "What is measured": a run of frames on one drawn position, between the
+  first frame more than one tile into the walk and the first frame on the last tile, counted
+  from 50 ms and from 100 ms. The raw count is B's. "A's own screen" is the same count over A's
+  frames of its own avatar. The **excess** is B's count less A's own in the same walk, and 0
+  where A's own is the greater; a cell's excess is the sum over its walks.
+- **Recoil.** A run of consecutive frames of B in which the walker is drawn moving backward
+  along a leg of the path, counted when the run covers 3 px or more and counted again when it
+  covers a quarter tile (8 px) or more. A recoil at the stop is a backward run along the second
+  leg after the key release, per 100 stops. A recoil at the turn is a backward run along the
+  first leg after the turn's keydown, per 100 turns. A backward run anywhere else is counted
+  apart, per 100 walks. "Largest" is the longest run, in tiles.
+- **The drawn duration of a move.** A step lasts from the first frame that draws the walker more
+  than n tiles along the path to the first frame that draws it more than n + 1 tiles along. The
+  straight steps are the second step to the last but one, without the two at the corner. The
+  step into the corner ends at the first frame that draws the walker off the corner along the
+  second leg, so it holds the time the walker is drawn standing on the corner. The step out of
+  the corner is the first step of the second leg. The stop lasts from the frame of the walker's
+  furthest drawn point to rest.
+- **The delay in use** and **the branch** are read at every frame of B from the first keydown to
+  rest.
+- **A long frame.** A walk has one when two consecutive frames of its recording are more than
+  one and a half nominal frames apart.
+
+### From rest, the turn and the stop
+
+| Added delay each way | Rate | Walks | Keydown to B's first pixel: mean | p95 | Worst | The delay in use at the keydown: mean | Turn press to B's first pixel in the new direction: mean | p95 | On A's own screen: mean | Release to B at rest: mean | p95 | On A's own screen: mean |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| none | 60 Hz | 200 | 160 ms | 257 ms | 411 ms | 230 ms | 581 ms | 599 ms | 415 ms | 790 ms | 876 ms | 122 ms |
+| none | 30 Hz | 200 | 167 ms | 270 ms | 386 ms | 228 ms | 567 ms | 582 ms | 432 ms | 772 ms | 869 ms | 135 ms |
+| 100 ms | 60 Hz | 200 | 361 ms | 453 ms | 572 ms | 228 ms | 780 ms | 783 ms | 416 ms | 982 ms | 1,076 ms | 118 ms |
+| 100 ms | 30 Hz | 200 | 369 ms | 471 ms | 546 ms | 228 ms | 761 ms | 782 ms | 432 ms | 976 ms | 1,076 ms | 147 ms |
+| 150 ms | 60 Hz | 200 | 467 ms | 572 ms | 656 ms | 229 ms | 783 ms | 799 ms | 416 ms | 988 ms | 1,072 ms | 120 ms |
+| 150 ms | 30 Hz | 200 | 473 ms | 576 ms | 743 ms | 230 ms | 774 ms | 799 ms | 438 ms | 978 ms | 1,090 ms | 139 ms |
+| 250 ms | 60 Hz | 200 | 821 ms | 915 ms | 977 ms | 407 ms | 1,283 ms | 1,383 ms | 617 ms | 1,163 ms | 1,260 ms | 100 ms |
+| 250 ms | 30 Hz | 200 | 834 ms | 934 ms | 1,058 ms | 408 ms | 1,250 ms | 1,383 ms | 632 ms | 1,143 ms | 1,254 ms | 115 ms |
+| 40 to 120 ms | 60 Hz | 200 | 407 ms | 539 ms | 635 ms | 316 ms | 727 ms | 899 ms | 401 ms | 915 ms | 1,054 ms | 116 ms |
+| 40 to 120 ms | 30 Hz | 198 | 421 ms | 536 ms | 676 ms | 323 ms | 724 ms | 915 ms | 442 ms | 909 ms | 1,056 ms | 127 ms |
+| 20 to 140 ms | 60 Hz | 200 | 441 ms | 587 ms | 626 ms | 352 ms | 748 ms | 933 ms | 396 ms | 907 ms | 1,078 ms | 109 ms |
+| 20 to 140 ms | 30 Hz | 195 | 460 ms | 582 ms | 663 ms | 369 ms | 740 ms | 915 ms | 432 ms | 885 ms | 1,056 ms | 126 ms |
+
+On the even links up to 150 ms B first moves the walker 29 to 37 ms later than in a press from
+rest ("The baseline, repeated"): 160 against 131 ms on a local link at 60 Hz, 361 against 328 ms
+with 100 ms each way, 467 against 430 ms with 150 ms. The rows are no later. On a local link the
+walk's first row reaches B 116 to 117 ms after the keydown, and B draws it 44 to 50 ms after it
+arrives at the mean (the press from rest has medians of 19 and 25 ms, "From rest"). B's delay
+for the walker is 228 to 230 ms when the key goes down, not one step: the delay is one step plus
+twice B's jitter estimate (`adaptiveInterpDelayMs`), and the estimate holds what the walk before
+left in it, because the store does not update it across a gap of more than three steps
+(`JITTER_IDLE_GAP_STEPS`) and no row comes while the walker stands. With 250 ms each way the
+delay is 407 to 408 ms at the keydown and the first pixel comes 821 to 834 ms after it.
+
+The turn's keydown comes as the step onto the corner starts, so about 200 ms of every figure for
+the turn is that step. The server then turns the walker in place on the corner for one tick: in
+1,199 of the 1,200 walks on the links up to 150 ms its rows for the corner are a `Walking` row
+facing the first direction and, 200 ms later, an `Idle` row facing the second. A's own screen
+first draws its avatar along the second leg 415 to 438 ms after the keydown on those links, and
+B draws it 567 to 581 ms after it on a local link and 761 to 783 ms with 100 or 150 ms each way.
+With 250 ms each way B takes 1,250 to 1,283 ms and A's own screen 617 to 632 ms.
+
+A's own avatar is at rest 100 to 147 ms after the release on every link: the step under way
+ends. B draws the walker at rest 772 to 790 ms after the release on a local link, 976 to 988 ms
+with 100 or 150 ms each way, 1,143 to 1,163 ms with 250 ms, and 885 to 915 ms on the uneven
+links.
+
+### Stand-stills
+
+| Added delay each way | Rate | Walks | B: of 50 ms or more, per walk | Of 100 ms or more, per walk | A's own screen: of 50 ms or more, per walk | Excess of 50 ms or more, per walk | Excess of 100 ms or more, per walk | Walks with an excess | Longest on B | Longest on A's own screen |
+|---|---|---|---|---|---|---|---|---|---|---|
+| none | 60 Hz | 200 | 0.99 | 0.97 | 1.02 | 0.01 | 0.00 | 1 | 183 ms | 217 ms |
+| none | 30 Hz | 200 | 0.98 | 0.91 | 1.03 | 0.00 | 0.00 | 0 | 167 ms | 233 ms |
+| 100 ms | 60 Hz | 200 | 0.99 | 0.96 | 1.16 | 0.00 | 0.00 | 0 | 283 ms | 250 ms |
+| 100 ms | 30 Hz | 200 | 1.00 | 0.97 | 1.10 | 0.00 | 0.00 | 0 | 167 ms | 233 ms |
+| 150 ms | 60 Hz | 200 | 1.04 | 0.99 | 1.70 | 0.00 | 0.00 | 0 | 217 ms | 300 ms |
+| 150 ms | 30 Hz | 200 | 1.03 | 0.96 | 1.62 | 0.00 | 0.00 | 0 | 200 ms | 533 ms |
+| 250 ms | 60 Hz | 200 | 1.30 | 1.02 | 9.52 | 0.00 | 0.00 | 0 | 400 ms | 567 ms |
+| 250 ms | 30 Hz | 200 | 1.04 | 1.02 | 9.52 | 0.00 | 0.00 | 0 | 400 ms | 500 ms |
+| 40 to 120 ms | 60 Hz | 200 | 1.44 | 0.46 | 5.36 | 0.00 | 0.00 | 0 | 417 ms | 383 ms |
+| 40 to 120 ms | 30 Hz | 198 | 0.86 | 0.31 | 5.28 | 0.00 | 0.00 | 0 | 367 ms | 433 ms |
+| 20 to 140 ms | 60 Hz | 200 | 0.92 | 0.32 | 7.07 | 0.00 | 0.00 | 0 | 417 ms | 400 ms |
+| 20 to 140 ms | 30 Hz | 195 | 0.62 | 0.35 | 7.17 | 0.00 | 0.00 | 0 | 467 ms | 467 ms |
+
+On the links up to 150 ms B has about one stand-still a walk, nearly always of 100 ms or more:
+the walker on the corner while it turns. A's own screen has it too, 1.02 to 1.70 a walk, so
+there is no excess: of the 2,393 walks, 1 has one stand-still more on B than on A's own screen,
+on the local link at 60 Hz. On the other links A's own screen stands still far more often than B
+does: 9.52 times a walk with 250 ms each way, 5.28 to 5.36 on 40 to 120 ms and 7.07 to 7.17 on
+20 to 140 ms, against 0.62 to 1.44 on B. A's own avatar waits there between steps ("The drawn
+duration of each move").
+
+### Recoils
+
+| Added delay each way | Rate | Stops | Per 100 stops: 3 px or more | A quarter tile or more | Largest | Turns | Per 100 turns: 3 px or more | A quarter tile or more | Largest | Elsewhere in the walk, per 100 walks: 3 px or more | A quarter tile or more | Largest | On A's own screen, per 100 walks: 3 px or more |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| none | 60 Hz | 200 | 100.0 | 100.0 | 0.50 tile | 200 | 0.0 | 0.0 | 0.00 tile | 0.0 | 0.0 | 0.00 tile | 0.0 |
+| none | 30 Hz | 200 | 100.0 | 100.0 | 0.50 tile | 200 | 0.0 | 0.0 | 0.00 tile | 0.0 | 0.0 | 0.00 tile | 0.0 |
+| 100 ms | 60 Hz | 200 | 100.0 | 100.0 | 0.50 tile | 200 | 0.0 | 0.0 | 0.00 tile | 0.0 | 0.0 | 0.00 tile | 0.0 |
+| 100 ms | 30 Hz | 200 | 100.0 | 100.0 | 0.50 tile | 200 | 0.0 | 0.0 | 0.00 tile | 0.0 | 0.0 | 0.00 tile | 0.0 |
+| 150 ms | 60 Hz | 200 | 100.0 | 100.0 | 0.50 tile | 200 | 0.0 | 0.0 | 0.00 tile | 0.0 | 0.0 | 0.00 tile | 0.0 |
+| 150 ms | 30 Hz | 200 | 100.0 | 100.0 | 0.50 tile | 200 | 0.0 | 0.0 | 0.00 tile | 0.0 | 0.0 | 0.00 tile | 0.0 |
+| 250 ms | 60 Hz | 200 | 100.5 | 100.5 | 0.50 tile | 200 | 1.0 | 1.0 | 0.50 tile | 0.0 | 0.0 | 0.00 tile | 0.0 |
+| 250 ms | 30 Hz | 200 | 100.0 | 99.5 | 0.50 tile | 200 | 0.0 | 0.0 | 0.00 tile | 1.0 | 1.0 | 0.50 tile | 0.0 |
+| 40 to 120 ms | 60 Hz | 200 | 100.0 | 100.0 | 0.50 tile | 200 | 0.0 | 0.0 | 0.01 tile | 0.0 | 0.0 | 0.00 tile | 0.0 |
+| 40 to 120 ms | 30 Hz | 198 | 100.0 | 100.0 | 0.50 tile | 198 | 0.0 | 0.0 | 0.00 tile | 0.0 | 0.0 | 0.00 tile | 0.0 |
+| 20 to 140 ms | 60 Hz | 200 | 100.0 | 100.0 | 0.50 tile | 200 | 0.5 | 0.0 | 0.17 tile | 0.0 | 0.0 | 0.00 tile | 0.0 |
+| 20 to 140 ms | 30 Hz | 195 | 100.0 | 99.5 | 0.50 tile | 195 | 0.0 | 0.0 | 0.00 tile | 0.0 | 0.0 | 0.00 tile | 0.0 |
+
+Every stop recoils, on every link. B draws the walker half a tile past its last tile and back in
+each of the 2,393 walks ("Overshoot" in the last table): 100 recoils of 3 px or more per 100
+stops in every cell but one, where one stop of the 200 has two backward runs, and 99.5 to 100.5
+of a quarter tile or more.
+
+Two of the 2,393 turns recoil: one with 250 ms each way, in two backward runs, the longer of
+0.50 tile, and one by 0.17 tile on 20 to 140 ms, both at 60 Hz. In those two walks, and in no
+other, B drew the walker past the corner along the first leg. Two walks with 250 ms each way at
+30 Hz have a backward run of 0.50 tile elsewhere. A's own screen draws its avatar backward by 3
+px in no walk.
+
+### The drawn duration of each move
+
+| Added delay each way | Rate | Straight steps | B draws one in: 5th / 50th / 95th percentile | In 180 ms or less | In 222 ms or more | The step into the corner: mean | The step out of the corner (the turn): mean | p95 | The turn on A's own screen: mean | The stop, furthest point to rest: mean | A's own straight step: 5th / 50th / 95th percentile |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| none | 60 Hz | 3,225 | 200 / 200 / 200 ms | 0% | 0% | 365 ms | 261 ms | 283 ms | 201 ms | 327 ms | 167 / 200 / 217 ms |
+| none | 30 Hz | 3,242 | 200 / 200 / 200 ms | 0% | 1% | 366 ms | 260 ms | 300 ms | 199 ms | 316 ms | 167 / 200 / 200 ms |
+| 100 ms | 60 Hz | 3,224 | 200 / 200 / 200 ms | 0% | 0% | 367 ms | 260 ms | 267 ms | 200 ms | 329 ms | 167 / 200 / 217 ms |
+| 100 ms | 30 Hz | 3,245 | 200 / 200 / 200 ms | 0% | 1% | 368 ms | 259 ms | 267 ms | 200 ms | 318 ms | 167 / 200 / 200 ms |
+| 150 ms | 60 Hz | 3,222 | 200 / 200 / 200 ms | 0% | 1% | 365 ms | 261 ms | 267 ms | 200 ms | 328 ms | 183 / 200 / 233 ms |
+| 150 ms | 30 Hz | 3,236 | 200 / 200 / 200 ms | 0% | 2% | 369 ms | 262 ms | 300 ms | 200 ms | 317 ms | 200 / 200 / 233 ms |
+| 250 ms | 60 Hz | 3,211 | 200 / 233 / 400 ms | 0% | 57% | 604 ms | 321 ms | 467 ms | 201 ms | 147 ms | 200 / 383 / 417 ms |
+| 250 ms | 30 Hz | 3,219 | 200 / 233 / 400 ms | 0% | 74% | 590 ms | 338 ms | 467 ms | 201 ms | 145 ms | 200 / 400 / 433 ms |
+| 40 to 120 ms | 60 Hz | 3,236 | 200 / 200 / 400 ms | 0% | 17% | 310 ms | 332 ms | 400 ms | 241 ms | 223 ms | 133 / 200 / 383 ms |
+| 40 to 120 ms | 30 Hz | 3,221 | 200 / 200 / 400 ms | 0% | 24% | 308 ms | 340 ms | 433 ms | 239 ms | 196 ms | 133 / 200 / 400 ms |
+| 20 to 140 ms | 60 Hz | 3,231 | 200 / 200 / 417 ms | 0% | 28% | 294 ms | 337 ms | 417 ms | 254 ms | 176 ms | 133 / 217 / 400 ms |
+| 20 to 140 ms | 30 Hz | 3,154 | 200 / 200 / 433 ms | 0% | 35% | 293 ms | 353 ms | 433 ms | 250 ms | 152 ms | 133 / 233 / 400 ms |
+
+On the links up to 150 ms B draws a straight step in 200 ms from the 5th to the 95th percentile,
+and on no link does it draw one step in a hundred in 180 ms or less. The step into the corner
+takes 365 to 369 ms there: the step, and the tick the walker stands on the corner. The step out
+of the corner takes 259 to 262 ms on B and 199 to 201 ms on A's own screen.
+
+With 250 ms each way A's own screen draws a straight step in 383 to 400 ms at the median, about
+half the walking speed: the client has at most two inputs in flight
+(`docs/send-pipeline-depth.md`) and an answer takes over 500 ms. B draws those steps in 233 ms
+at the median and 400 ms at the 95th percentile, 57 to 74% of them in 222 ms or more. On the
+uneven links 17 to 35% of B's straight steps take 222 ms or more.
+
+The stop, from the furthest drawn point to rest, takes 316 to 329 ms on the links up to 150 ms,
+145 to 147 ms with 250 ms each way and 152 to 223 ms on the uneven links.
+
+### Refusals, the length of the walk and the delay in use
+
+| Added delay each way | Rate | Inputs A sent | Refused, by cause | Walks by steps walked | Overshoot past the last tile | Aborted | Prediction resets | The delay in use over the walk: median / p95 / largest | Frames by branch: interpolate / hold / continue / slew / place | Walks with a long frame, B / A |
+|---|---|---|---|---|---|---|---|---|---|---|
+| none | 60 Hz | 4,225 | none | 175 of 20, 25 of 21 | 200 of 200, 0.50 tile | 0 | 0 | 223 / 265 / 356 ms | 9% / 7% / 5% / 79% / 0% | 9 / 8 |
+| none | 30 Hz | 4,242 | none | 158 of 20, 42 of 21 | 200 of 200, 0.50 tile | 0 | 0 | 223 / 264 / 354 ms | 10% / 7% / 5% / 78% / 0% | 0 / 2 |
+| 100 ms | 60 Hz | 4,224 | none | 176 of 20, 24 of 21 | 200 of 200, 0.50 tile | 0 | 0 | 222 / 263 / 357 ms | 9% / 11% / 5% / 76% / 0% | 8 / 8 |
+| 100 ms | 30 Hz | 4,245 | 1 "queue full" | 155 of 20, 45 of 21 | 200 of 200, 0.50 tile | 0 | 0 | 222 / 261 / 360 ms | 9% / 11% / 5% / 75% / 0% | 1 / 2 |
+| 150 ms | 60 Hz | 4,222 | none | 178 of 20, 22 of 21 | 200 of 200, 0.50 tile | 0 | 0 | 224 / 265 / 418 ms | 9% / 12% / 5% / 74% / 0% | 5 / 7 |
+| 150 ms | 30 Hz | 4,236 | none | 164 of 20, 36 of 21 | 200 of 200, 0.50 tile | 0 | 0 | 223 / 270 / 478 ms | 10% / 13% / 5% / 73% / 0% | 2 / 2 |
+| 250 ms | 60 Hz | 4,211 | 1 "queue full" | 189 of 20, 11 of 21 | 200 of 200, 0.50 tile | 0 | 0 | 399 / 445 / 500 ms | 60% / 16% / 3% / 22% / 0% | 8 / 5 |
+| 250 ms | 30 Hz | 4,219 | none | 181 of 20, 19 of 21 | 200 of 200, 0.50 tile | 0 | 0 | 402 / 453 / 500 ms | 66% / 16% / 3% / 16% / 0% | 2 / 2 |
+| 40 to 120 ms | 60 Hz | 4,236 | 7 "queue full" | 164 of 20, 36 of 21 | 200 of 200, 0.50 tile | 0 | 0 | 310 / 377 / 463 ms | 27% / 9% / 4% / 60% / 0% | 9 / 8 |
+| 40 to 120 ms | 30 Hz | 4,211 | 7 "queue full" | 145 of 20, 53 of 21 | 198 of 198, 0.50 tile | 2 | 0 | 321 / 384 / 463 ms | 31% / 10% / 4% / 55% / 0% | 2 / 2 |
+| 20 to 140 ms | 60 Hz | 4,231 | 16 "queue full" | 169 of 20, 31 of 21 | 200 of 200, 0.50 tile | 0 | 0 | 347 / 413 / 467 ms | 35% / 9% / 4% / 52% / 0% | 9 / 8 |
+| 20 to 140 ms | 30 Hz | 4,129 | 9 "queue full" | 161 of 20, 34 of 21 | 195 of 195, 0.50 tile | 5 | 0 | 364 / 427 / 500 ms | 42% / 9% / 3% / 46% / 0% | 2 / 1 |
+
+The server refused 41 of the 50,631 inputs A sent, each with "queue full": 39 on the two uneven
+links, 1 with 100 ms each way and 1 with 250 ms. No walk had a prediction reset.
+
+7 of the 400 walks in the two uneven cells at 30 Hz are left out of every table, 2 on 40 to 120
+ms and 5 on 20 to 140 ms. In each, the step past the corner had left A's page before the frame
+that makes the turn, so the walker turned one tile late and did not follow the L. Every other
+walk ended on the L, 20 or 21 steps from its start.
+
+B's delay in use has a median of 222 to 224 ms over a walk on the links up to 150 ms, 399 to 402
+ms with 250 ms each way and 310 to 364 ms on the uneven links, and its largest value in any walk
+is 500 ms, the cap (`INTERP_MAX_DELAY_STEPS`). On the links up to 150 ms the slew sets B's drawn
+position in 73 to 79% of a walk's frames: the drawn position is behind the interpolated one and
+walks toward it at one tile a step (`slewToward`, `client/src/render/interpolation.ts`).
+
+Other work shared the machine while the twelve cells ran side by side: its load average was 7 to
+38 on 32 CPUs. The last column counts the walks that have a long frame, 0 to 9 of a cell's 200
+on B and 1 to 8 on A.
+
+## A stalled uplink
+
+The walk with a turn on a local link, with A's uplink frozen for a time: every message A's page
+sends waits in the route and leaves, in order, when the freeze ends. The downlink to A and both
+of B's directions stay as they are, so the times below carry no link delay. 100 walks to a
+cell.
+
+- **1 s, key held.** The freeze starts 0 to 200 ms (uniform) after A's predicted tile is the
+  sixth tile of a straight run: before the corner in an out walk, after it in a back walk. The
+  key stays down.
+- **1 s, key released inside it.** The freeze starts 0 to 200 ms after A's predicted tile is two
+  tiles short of the 20th, and the key is released 300 to 700 ms into it.
+- **1 s, then the turn.** The freeze starts 0 to 200 ms after A's predicted tile is two tiles
+  short of the corner. The page makes the turn as in every walk, in the frame that reads the
+  predicted tile on the corner.
+- **2.5 s, key held.** As the first, for 2.5 s.
+- **From the release, 3 s.** A walk with no stall up to its release; the uplink freezes for 3 s
+  at the release, so nothing A's page sends at or after the release reaches the server for 3 s.
+
+Three more measures, in the last table: how long after the freeze starts B still draws the
+walker moving (the last frame inside the freeze in which its drawn position changes), how long
+after the freeze ends B first draws it moving again, and how many inputs A's page hands to the
+frozen uplink (its count of inputs sent at the end of the freeze less the count at its start).
+
+| Uplink stall | Rate | Walks | Keydown to B's first pixel: mean | p95 | Worst | The delay in use at the keydown: mean | Turn press to B's first pixel in the new direction: mean | p95 | On A's own screen: mean | Release to B at rest: mean | p95 | On A's own screen: mean |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1 s, key held | 60 Hz | 100 | 155 ms | 240 ms | 316 ms | 229 ms | 583 ms | 592 ms | 416 ms | 784 ms | 871 ms | 121 ms |
+| 1 s, key held | 30 Hz | 100 | 163 ms | 258 ms | 272 ms | 227 ms | 565 ms | 582 ms | 432 ms | 798 ms | 866 ms | 148 ms |
+| 1 s, key released inside it | 60 Hz | 100 | 199 ms | 292 ms | 307 ms | 280 ms | 583 ms | 583 ms | 416 ms | 852 ms | 1,043 ms | at rest before it |
+| 1 s, key released inside it | 30 Hz | 100 | 200 ms | 289 ms | 324 ms | 271 ms | 569 ms | 582 ms | 432 ms | 871 ms | 1,054 ms | at rest before it |
+| 1 s, then the turn | 60 Hz | 100 | 154 ms | 242 ms | 283 ms | 228 ms | 656 ms | 1,382 ms | 470 ms | 784 ms | 873 ms | 119 ms |
+| 1 s, then the turn | 30 Hz | 100 | 159 ms | 245 ms | 439 ms | 229 ms | 709 ms | 1,382 ms | 541 ms | 770 ms | 858 ms | 138 ms |
+| 2.5 s, key held | 60 Hz | 100 | 157 ms | 241 ms | 258 ms | 228 ms | 582 ms | 583 ms | 416 ms | 787 ms | 876 ms | 121 ms |
+| 2.5 s, key held | 30 Hz | 99 | 166 ms | 259 ms | 434 ms | 229 ms | 567 ms | 583 ms | 433 ms | 780 ms | 875 ms | 147 ms |
+| from the release, 3 s | 60 Hz | 100 | 153 ms | 240 ms | 271 ms | 227 ms | 581 ms | 583 ms | 415 ms | 893 ms | 885 ms | 123 ms |
+| from the release, 3 s | 30 Hz | 100 | 163 ms | 258 ms | 306 ms | 227 ms | 565 ms | 582 ms | 431 ms | 831 ms | 875 ms | 145 ms |
+
+| Uplink stall | Rate | Walks | B: of 50 ms or more, per walk | Of 100 ms or more, per walk | A's own screen: of 50 ms or more, per walk | Excess of 50 ms or more, per walk | Excess of 100 ms or more, per walk | Walks with an excess | Longest on B | Longest on A's own screen |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1 s, key held | 60 Hz | 100 | 3.00 | 3.00 | 2.02 | 0.98 | 1.00 | 98 | 550 ms | 1,000 ms |
+| 1 s, key held | 30 Hz | 100 | 3.00 | 2.97 | 2.00 | 1.00 | 0.97 | 100 | 567 ms | 1,000 ms |
+| 1 s, key released inside it | 60 Hz | 100 | 2.98 | 2.56 | 1.03 | 1.96 | 1.55 | 99 | 550 ms | 267 ms |
+| 1 s, key released inside it | 30 Hz | 100 | 2.96 | 2.56 | 1.02 | 1.94 | 1.55 | 100 | 567 ms | 233 ms |
+| 1 s, then the turn | 60 Hz | 100 | 3.01 | 3.00 | 2.03 | 0.98 | 1.00 | 98 | 550 ms | 1,017 ms |
+| 1 s, then the turn | 30 Hz | 100 | 3.00 | 2.99 | 2.04 | 0.96 | 0.98 | 96 | 533 ms | 1,000 ms |
+| 2.5 s, key held | 60 Hz | 100 | 3.00 | 2.98 | 2.02 | 0.98 | 0.98 | 98 | 1,983 ms | 2,417 ms |
+| 2.5 s, key held | 30 Hz | 99 | 2.99 | 2.98 | 2.00 | 0.99 | 0.99 | 98 | 1,967 ms | 2,433 ms |
+| from the release, 3 s | 60 Hz | 100 | 1.09 | 1.07 | 1.01 | 0.09 | 0.08 | 5 | 2,533 ms | 283 ms |
+| from the release, 3 s | 30 Hz | 100 | 1.06 | 1.02 | 1.05 | 0.03 | 0.03 | 2 | 2,567 ms | 367 ms |
+
+| Uplink stall | Rate | Stops | Per 100 stops: 3 px or more | A quarter tile or more | Largest | Turns | Per 100 turns: 3 px or more | A quarter tile or more | Largest | Elsewhere in the walk, per 100 walks: 3 px or more | A quarter tile or more | Largest | On A's own screen, per 100 walks: 3 px or more |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1 s, key held | 60 Hz | 100 | 100.0 | 100.0 | 0.50 tile | 100 | 0.0 | 0.0 | 0.00 tile | 100.0 | 100.0 | 0.50 tile | 0.0 |
+| 1 s, key held | 30 Hz | 100 | 100.0 | 100.0 | 0.50 tile | 100 | 0.0 | 0.0 | 0.00 tile | 100.0 | 100.0 | 0.50 tile | 0.0 |
+| 1 s, key released inside it | 60 Hz | 100 | 93.0 | 93.0 | 0.50 tile | 100 | 0.0 | 0.0 | 0.00 tile | 7.0 | 7.0 | 0.50 tile | 0.0 |
+| 1 s, key released inside it | 30 Hz | 100 | 94.0 | 94.0 | 0.50 tile | 100 | 0.0 | 0.0 | 0.00 tile | 6.0 | 6.0 | 0.50 tile | 0.0 |
+| 1 s, then the turn | 60 Hz | 100 | 100.0 | 100.0 | 0.50 tile | 100 | 9.0 | 9.0 | 0.50 tile | 91.0 | 91.0 | 0.50 tile | 0.0 |
+| 1 s, then the turn | 30 Hz | 100 | 100.0 | 100.0 | 0.50 tile | 100 | 18.0 | 18.0 | 0.50 tile | 82.0 | 82.0 | 0.50 tile | 0.0 |
+| 2.5 s, key held | 60 Hz | 100 | 100.0 | 100.0 | 0.50 tile | 100 | 0.0 | 0.0 | 0.00 tile | 100.0 | 100.0 | 0.50 tile | 0.0 |
+| 2.5 s, key held | 30 Hz | 99 | 100.0 | 100.0 | 0.50 tile | 99 | 0.0 | 0.0 | 0.00 tile | 100.0 | 100.0 | 0.50 tile | 0.0 |
+| from the release, 3 s | 60 Hz | 100 | 100.0 | 100.0 | 0.50 tile | 100 | 0.0 | 0.0 | 0.00 tile | 1.0 | 1.0 | 0.50 tile | 0.0 |
+| from the release, 3 s | 30 Hz | 100 | 100.0 | 100.0 | 0.50 tile | 100 | 0.0 | 0.0 | 0.00 tile | 1.0 | 1.0 | 0.50 tile | 0.0 |
+
+| Uplink stall | Rate | Straight steps | B draws one in: 5th / 50th / 95th percentile | In 180 ms or less | In 222 ms or more | The step into the corner: mean | The step out of the corner (the turn): mean | p95 | The turn on A's own screen: mean | The stop, furthest point to rest: mean | A's own straight step: 5th / 50th / 95th percentile |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1 s, key held | 60 Hz | 1,608 | 200 / 200 / 967 ms | 0% | 6% | 372 ms | 259 ms | 267 ms | 200 ms | 342 ms | 167 / 200 / 1000 ms |
+| 1 s, key held | 30 Hz | 1,623 | 200 / 200 / 967 ms | 0% | 7% | 377 ms | 258 ms | 267 ms | 200 ms | 352 ms | 167 / 200 / 1000 ms |
+| 1 s, key released inside it | 60 Hz | 1,510 | 200 / 200 / 200 ms | 0% | 0% | 318 ms | 270 ms | 300 ms | 200 ms | 0 ms | 150 / 200 / 200 ms |
+| 1 s, key released inside it | 30 Hz | 1,526 | 200 / 200 / 200 ms | 1% | 1% | 328 ms | 270 ms | 300 ms | 201 ms | 0 ms | 167 / 200 / 200 ms |
+| 1 s, then the turn | 60 Hz | 1,609 | 200 / 200 / 983 ms | 0% | 6% | 453 ms | 260 ms | 267 ms | 218 ms | 327 ms | 167 / 200 / 1000 ms |
+| 1 s, then the turn | 30 Hz | 1,614 | 200 / 200 / 967 ms | 0% | 6% | 520 ms | 262 ms | 267 ms | 236 ms | 313 ms | 167 / 200 / 967 ms |
+| 2.5 s, key held | 60 Hz | 1,614 | 200 / 200 / 2383 ms | 0% | 7% | 373 ms | 259 ms | 267 ms | 199 ms | 341 ms | 167 / 200 / 2400 ms |
+| 2.5 s, key held | 30 Hz | 1,604 | 200 / 200 / 2367 ms | 0% | 7% | 376 ms | 259 ms | 267 ms | 200 ms | 337 ms | 167 / 200 / 2400 ms |
+| from the release, 3 s | 60 Hz | 1,614 | 200 / 200 / 200 ms | 0% | 0% | 370 ms | 258 ms | 267 ms | 200 ms | 318 ms | 167 / 200 / 200 ms |
+| from the release, 3 s | 30 Hz | 1,621 | 200 / 200 / 200 ms | 0% | 1% | 371 ms | 258 ms | 267 ms | 201 ms | 314 ms | 167 / 200 / 200 ms |
+
+| Uplink stall | Rate | Inputs A sent | Refused, by cause | Walks by steps walked | Overshoot past the last tile | Aborted | Prediction resets | The delay in use over the walk: median / p95 / largest | Frames by branch: interpolate / hold / continue / slew / place | Walks with a long frame, B / A |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1 s, key held | 60 Hz | 2,108 | none | 92 of 20, 8 of 21 | 100 of 100, 0.50 tile | 0 | 0 | 223 / 261 / 356 ms | 11% / 12% / 9% / 68% / 0% | 4 / 4 |
+| 1 s, key held | 30 Hz | 2,123 | none | 77 of 20, 23 of 21 | 100 of 100, 0.50 tile | 0 | 0 | 222 / 256 / 355 ms | 11% / 13% / 9% / 67% / 0% | 1 / 1 |
+| 1 s, key released inside it | 60 Hz | 2,010 | none | 90 of 19, 10 of 20 | 0 of 100, 0.00 tile | 0 | 0 | 245 / 294 / 355 ms | 12% / 14% / 5% / 69% / 0% | 2 / 2 |
+| 1 s, key released inside it | 30 Hz | 2,026 | none | 74 of 19, 26 of 20 | 0 of 100, 0.00 tile | 0 | 0 | 240 / 287 / 351 ms | 12% / 14% / 5% / 69% / 0% | 1 / 1 |
+| 1 s, then the turn | 60 Hz | 2,109 | none | 91 of 20, 9 of 21 | 100 of 100, 0.50 tile | 0 | 0 | 222 / 262 / 358 ms | 12% / 12% / 9% / 67% / 0% | 2 / 2 |
+| 1 s, then the turn | 30 Hz | 2,114 | none | 86 of 20, 14 of 21 | 100 of 100, 0.50 tile | 0 | 0 | 224 / 262 / 384 ms | 12% / 13% / 9% / 67% / 0% | 4 / 3 |
+| 2.5 s, key held | 60 Hz | 2,114 | none | 86 of 20, 14 of 21 | 100 of 100, 0.50 tile | 0 | 0 | 222 / 257 / 356 ms | 9% / 31% / 7% / 54% / 0% | 3 / 4 |
+| 2.5 s, key held | 30 Hz | 2,099 | none | 79 of 20, 20 of 21 | 99 of 99, 0.50 tile | 1 | 0 | 222 / 257 / 463 ms | 9% / 31% / 7% / 53% / 0% | 0 / 0 |
+| from the release, 3 s | 60 Hz | 2,114 | none | 86 of 20, 14 of 21 | 96 of 100, 0.50 tile | 0 | 0 | 221 / 260 / 356 ms | 8% / 9% / 5% / 78% / 0% | 2 / 3 |
+| from the release, 3 s | 30 Hz | 2,121 | none | 79 of 20, 21 of 21 | 98 of 100, 0.50 tile | 0 | 0 | 221 / 261 / 355 ms | 9% / 8% / 5% / 78% / 0% | 1 / 1 |
+
+| Uplink stall | Rate | Walks | B draws the walker moving for, after the uplink froze: mean | Worst | B draws it moving again, after the uplink thawed: mean | Worst | Inputs A sent while frozen: mean | Largest | Inputs A sent from the freeze to the end of the walk | Messages held in the frozen uplink |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1 s, key held | 60 Hz | 100 | 790 ms | 911 ms | 146 ms | 265 ms | 1.00 | 1 | 1,190 | 106 |
+| 1 s, key held | 30 Hz | 100 | 779 ms | 891 ms | 150 ms | 283 ms | 1.00 | 1 | 1,203 | 104 |
+| 1 s, key released inside it | 60 Hz | 100 | 790 ms | 887 ms | 159 ms | 309 ms | 1.00 | 1 | 99 | 103 |
+| 1 s, key released inside it | 30 Hz | 100 | 783 ms | 910 ms | 172 ms | 288 ms | 1.00 | 1 | 99 | 105 |
+| 1 s, then the turn | 60 Hz | 100 | 794 ms | 895 ms | 139 ms | 285 ms | 1.00 | 2 | 1,249 | 112 |
+| 1 s, then the turn | 30 Hz | 100 | 765 ms | 901 ms | 149 ms | 292 ms | 1.00 | 2 | 1,245 | 120 |
+| 2.5 s, key held | 60 Hz | 100 | 783 ms | 893 ms | 144 ms | 270 ms | 1.00 | 1 | 1,209 | 111 |
+| 2.5 s, key held | 30 Hz | 99 | 778 ms | 907 ms | 148 ms | 290 ms | 1.00 | 1 | 1,185 | 109 |
+| from the release, 3 s | 60 Hz | 100 | 788 ms | 887 ms | 217 ms | 234 ms | 0.00 | 1 | 2 | 106 |
+| from the release, 3 s | 30 Hz | 100 | 779 ms | 890 ms | 223 ms | 232 ms | 0.00 | 0 | 0 | 98 |
+
+**While the uplink is frozen.** A's page hands one step to the frozen uplink and no more, two in
+a few walks of the row with the turn: on a local link a held key keeps one step in flight
+(`docs/send-pipeline-depth.md`). Its own avatar then stands for the rest of the freeze; its
+longest stand-still is 1,000 to 1,017 ms in the 1 s rows with the key down and 2,417 to 2,433 ms
+in the 2.5 s row. B goes on drawing the walker moving for 765 to 794 ms after the freeze starts
+at the mean, and 911 ms at most: the steps the server holds, B's delay, and half a tile past the
+tile of the last row and back.
+
+**The recoil inside the walk.** That half tile and back is a recoil in a walk whose key is still
+down, in every walk with a stall inside it: 100 per 100 walks in the two rows with the key held,
+100 in the row with the turn (9 to 18 after the turn's keydown, the others before it) and 100 in
+the row with the release (93 to 94 after the release, 6 to 7 before it). The stop at the walk's
+end recoils as in a walk with no stall, except in the row with the release.
+
+**Stand-stills.** B has one stand-still more than A's own screen in 96 to 100 of the 100 walks
+of each of those rows: three a walk against two where the key stays down, three against one
+where it is released. B's longest is 533 to 567 ms in the 1 s rows and 1,967 to 1,983 ms in the
+2.5 s row.
+
+**After the freeze.** In the rows with a freeze of 1 s or 2.5 s B draws the walker moving again
+139 to 172 ms after the uplink thaws at the mean (139 to 150 ms where the key stays down), and
+309 ms at most. In the row that freezes from the release it is 217 to 223 ms, in the walks whose
+last step was held.
+
+**The release inside the stall.** A's own avatar is at rest 156 to 177 ms before the key is
+released, at the mean: it stopped while its one step in flight was unanswered. The step held in
+the uplink is applied when the freeze ends, and B draws it then as a single step, with no
+overshoot (0 of 200 walks). B draws the walker at rest 852 to 871 ms after the release at the
+mean. The walks of this row are 19 or 20 steps long. The next walk starts with B's delay at 271
+to 280 ms, and its first pixel comes 199 to 200 ms after the keydown.
+
+**The turn after the stall.** At the median the turn takes what it takes with no stall (566 to
+583 ms on B). At the 95th percentile it takes 1,382 ms on B and 1,016 to 1,032 ms on A's own
+screen. The rig does not log which walks those are; a turn whose keydown falls inside the freeze
+has its step wait in the uplink.
+
+**The freeze from the release.** A release sends nothing: the client's one movement call is
+`enqueue_move` (`client/src/shell/movement.ts`), and A's page sends 2 steps in the 200 freezes.
+In 96 and 98 of the 100 walks every step had reached the server before the freeze, and B draws
+the stop as it does with no stall. In the other 4 and 2 the walk's last step reached the server
+when the uplink thawed: B draws the walker at rest one tile short, not past its last tile, and
+draws the last step 3 s later. The longest release to rest is 3,428 ms.
+
+No input was refused and no prediction was reset in the 999 walks. One walk of the 2.5 s row at
+30 Hz is left out: its turn came a tile late. Other work shared the machine: its load average
+was 10 to 38.
+
+## Fifteen walkers and one watcher
+
+Fifteen walkers and a watcher in zone 1, all on a local link, in two phases of 60 s with 10 s
+between them: every walker's uplink undelayed, then one walker's uplink on the "40 to 120 ms"
+draw.
+
+- **The walkers** are pages of the same client in one Chromium. Each walks back and forth along
+  a lane of its own, four to six tiles long, and sends one step every 200 ms through
+  `__game().step(dir)`. They draw two frames a second, so the machine's frames go to the
+  watcher.
+- **The watcher** stands at (2, 5), draws at 60 Hz, and reads `__game().why(id).delayMs` for
+  each of the fifteen at every frame.
+- **Commits.** The messages the watcher's socket receives in a phase, and the `character` rows
+  in them. A message is one transaction that changed a public row the watcher subscribes to.
+
+| Walker | Every uplink undelayed: median / p95 / largest | One uplink on 40 to 120 ms: median / p95 / largest |
+|---|---|---|
+| 1, the one with the uneven uplink | 206 / 212 / 217 ms | 218 / 237 / 259 ms |
+| 2 | 207 / 213 / 219 ms | 218 / 235 / 240 ms |
+| 3 | 207 / 213 / 221 ms | 218 / 235 / 240 ms |
+| 4 | 207 / 213 / 221 ms | 218 / 235 / 240 ms |
+| 5 | 207 / 213 / 222 ms | 218 / 235 / 240 ms |
+| 6 | 207 / 213 / 223 ms | 218 / 235 / 240 ms |
+| 7 | 207 / 213 / 220 ms | 218 / 235 / 240 ms |
+| 8 | 207 / 213 / 222 ms | 218 / 235 / 240 ms |
+| 9 | 207 / 213 / 223 ms | 218 / 235 / 240 ms |
+| 10 | 207 / 213 / 222 ms | 218 / 235 / 240 ms |
+| 11 | 207 / 213 / 223 ms | 218 / 235 / 240 ms |
+| 12 | 206 / 212 / 217 ms | 218 / 235 / 240 ms |
+| 13 | 207 / 212 / 218 ms | 218 / 235 / 240 ms |
+| 14 | 206 / 212 / 217 ms | 222 / 248 / 269 ms |
+| 15 | 207 / 213 / 219 ms | 218 / 235 / 240 ms |
+
+| Phase | Seconds | Messages a second | `character` rows a second | Rows a message | Steps the fifteen sent a second | Frames of the watcher a second |
+|---|---|---|---|---|---|---|
+| Every uplink undelayed | 60.0 | 5.00 | 75.0 | 15.0 | 75.0 | 60.0 |
+| One uplink on 40 to 120 ms | 60.0 | 5.02 | 75.0 | 15.0 | 75.1 | 60.0 |
+
+With every uplink undelayed the watcher's delay is the same for all fifteen walkers: a median of
+206 to 207 ms, 212 to 213 ms at the 95th percentile and 217 to 223 ms at most. With one walker's
+uplink uneven the delay rises for every walker, not for that one alone: a median of 218 ms for
+fourteen and 222 ms for one, 235 to 248 ms at the 95th percentile and 240 to 269 ms at most. The
+walker with the uneven uplink has the median of the others.
+
+The watcher receives one message for each tick of the zone, 5.0 a second, and each holds the
+rows of all fifteen walkers. The fifteen rows of a tick arrive together, so the fifteen jitter
+estimates move together. With every uplink undelayed, the time between two of a walker's rows at
+the watcher differs from 200 ms by 3.4 ms on average, for every walker. With the one uneven
+uplink it differs by 10.2 to 12.7 ms, again for every walker, and that walker's steps miss one
+tick in the 60 s. What makes a whole tick's rows arrive less evenly when one walker's inputs do
+is not measured. Every socket of the sixteen pages passes through the one test-runner process.
+
+In the two phases every walker sent 300 or 301 steps and the watcher drew all fifteen in every
+frame. The same recipe run once before, with lanes that ended beside grass and sand, gave
+medians of 207 ms and then 216 ms. A run with phases of 8 s gave 208 ms, then 221 ms, and 209 ms
+in a third phase with every uplink undelayed again.
+
+A third phase of 60 s, undelayed again, followed in both 60 s runs and is not in the tables:
+walkers left their lanes during it. One started a wild battle in the first run; in the second,
+three started battles and two had their predictions reset and were not drawn for a time. The
+rows of every walker then came 0.7 s apart and more. What sets that off after 145 s of fifteen
+walkers was not found.
 
 ## The intent event
 
@@ -498,6 +1007,46 @@ The send-pipeline probe (`docs/send-pipeline-depth.md`, "The probe") with these 
   calls `withConfirmedReads(true)` or `withConfirmedReads(false)` when the page's URL carries
   `?cr=on` or `?cr=off`, and makes no call otherwise.
 
+### The extended probe
+
+The two-browser probe above with these additions. It needs the commit's `__game().why(id)`
+(`client/src/shell/devHooks.ts`); at a commit without it the probe records no delay and no
+branch, which is how "The baseline, repeated" ran.
+
+- **The scratch client** keeps three more things, all in `globalThis.__probeStats`, set up
+  beside `owed` in `client/src/shell/movement.ts`: the round-trip times, a count of
+  `resetPredictionState` calls, and one entry per refused input, pushed in the `catch` of the
+  move call as `[performance.now(), seq, String(err.message)]`. The row log of `ingestChar` also
+  takes `row.moveQueue.length` and `row.facing.tag`.
+- **The lanes.** Each page's socket route has one lane per direction, as the delay route has,
+  and a lane can be frozen: `freezeFor(ms)` holds every message pushed to it until the time is
+  up and then sends them on in order. The stall rows freeze A's uplink lane.
+- **A's recorder** pushes, per frame, the time, the drawn position of the own avatar, the
+  predicted tile (`ownPredictedTile`), the authoritative tile, `moveSendCount` and
+  `moveRejectCount`. **B's recorder** pushes the time, the walker's drawn position, its tile,
+  whether it is walking, and `why(id).delayMs` and `why(id).branch`.
+- **The turn** is a `requestAnimationFrame` callback in A's page that reads
+  `__game().ownPredictedTile` each frame and, on the corner, dispatches
+  `new KeyboardEvent('keydown', { code })` for the second direction and a `keyup` for the first
+  on `window`. A frame that reads the tile past the corner releases the key, and the walk is
+  left out.
+- **Scenarios** are chosen by environment variables of the one spec: the link, the frame rate,
+  the number of walks, the seed of the random phases, and for a stall row which of the five.
+  One process runs one cell against its own database (`VITE_STDB_DB`) and its own vite port.
+- **The fifteen walkers** are fifteen more contexts in the watcher's browser. Each runs
+  `setInterval(tick, 200)`, where `tick` calls `__game().step(dir)` toward the far end of its
+  lane and turns round on it. Their frame queue runs one frame in 30. The jittery walker's
+  uplink lane is switched to the "40 to 120 ms" draw for the second phase. Every lane ends a
+  tile or more short of grass, sand, water and the warp along its own line, so a walker that
+  takes one step too many starts no battle. The lanes, by their end tiles: (2, 7) to (7, 7),
+  (9, 7) to (14, 7), (16, 7) to (20, 7), (12, 5) to (16, 5), (18, 5) to (22, 5), (24, 5) to
+  (28, 5), (10, 4) to (15, 4), (17, 4) to (21, 4), (23, 4) to (27, 4), (15, 3) to (18, 3),
+  (22, 6) to (26, 6), (1, 7) to (1, 10), (1, 11) to (1, 14), (1, 1) to (5, 1) and (6, 2) to
+  (6, 6).
+- **The analysis** reads the two recorders' frames against one clock
+  (`performance.timeOrigin + performance.now()`), and takes each measure as "What is measured in
+  a walk with a turn" states it.
+
 ### The scratch module
 
 ```rust
@@ -569,3 +1118,20 @@ left as the builder defaults it.
   are absent, so the server is idle apart from that zone.
 - **What a client has drawn when a server without confirmed reads loses a transaction.** The
   runs measure the delay confirmed reads add, not what they protect.
+- **The rig's effect rows.** A door tile or an encounter tile as a step after a stall, a walk
+  that ends on a door tile, and a burst of steps sent 20 ms apart are not in the rig. In this
+  build the tick that applies a step resolves its warp and rolls its encounter in the same
+  transaction (`server-module/src/movement.rs`).
+- **A bump, a jump and a turn in place on their own.** The walk with a turn has straight steps,
+  one turn made at a walk, and a stop. The drawn duration of no other move is taken, and a
+  walk's first and last steps are not in the step durations.
+- **A stall on a link with delay**, a stalled downlink, and a stall of the watcher's own link.
+  The stall rows freeze the walker's uplink on a local link.
+- **Which rows raise B's jitter estimate.** The delay in use is logged at every frame; the
+  estimate's inputs are not.
+- **Fifteen walkers at 60 Hz, and walkers that are not browsers.** The fifteen draw two frames
+  a second, and the Node bot of "The bot" was not run against them.
+- **The walk with a turn on a quiet machine.** The load average is in the sections; the walks
+  with a long frame are counted, not removed.
+- **Why one walker's uneven uplink makes a whole tick's rows arrive less evenly**, and what
+  takes the fifteen walkers off their lanes after 145 s ("Fifteen walkers and one watcher").

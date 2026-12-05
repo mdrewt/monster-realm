@@ -3,9 +3,11 @@
 // Glue (functional-core/imperative-shell): the pure decision logic lives in
 // `SlideClock` (own char) and `interpolation.ts` (remotes); this stateful coordinator
 // just routes each stored character to the right one and folds the predicted state
-// in for the own entity. It owns the own `SlideClock` and each remote's last drawn
-// position, and nothing else — it never reads/writes the store or the predictor, and never
-// calls `performance.now()`: `now` is injected, so it stays pure-of-IO and trivially testable.
+// in for the own entity. It owns the own `SlideClock`, each remote's last drawn position and
+// each remote's account of the last frame, and nothing else; the accounts `whyRemote` hands out
+// sit in one module-level map shared by every resolver, keyed by the entity objects returned.
+// It never reads/writes the store or the predictor, and never calls `performance.now()`: `now`
+// is injected, so it stays pure-of-IO and trivially testable.
 //
 // One-way flow: `server -> store -> resolve -> render`. The own
 // character animates on a LOCAL slide clock keyed to the predicted TARGET-TILE (never
@@ -18,7 +20,7 @@
 // only a remote two tiles or more from its target is drawn at the target.
 
 import type { WasmCharacterState } from '../convert/convert';
-import type { StoredCharacter } from '../net/store';
+import type { Snapshot, StoredCharacter } from '../net/store';
 import { JITTER_IDLE_GAP_STEPS, REMOTE_SNAP_TILES } from './config';
 import {
   adaptiveInterpDelayMs,
@@ -99,6 +101,70 @@ interface RemoteRender extends RenderPos {
   readonly at: number;
 }
 
+/** The branch that set a remote's drawn position on a frame. The buffer first asks for a target:
+ *  `continue` (a straight walk drawn on past its newest tile), `hold` (on the tile of a row it
+ *  holds: at or past the newest row, clamped at the oldest, or waiting out an idle gap) or
+ *  `interpolate` (between two held rows). The drawn position is then walked to the target, and
+ *  two outcomes replace the target's kind: `slew` (the remote is short of the target: it moves
+ *  at no more than one tile per step, or is kept from moving backward along a straight walk)
+ *  and `place` (it was put on a target it was not drawn on the frame before, without walking
+ *  there: its first frame, the first frame after reduced motion, a store snap, a clock that ran
+ *  backward, or REMOTE_SNAP_TILES or more to cover).
+ *  `reduced-motion` is the arm that draws the row's tile and nothing else. */
+export type RemoteBranch =
+  | 'interpolate'
+  | 'hold'
+  | 'continue'
+  | 'slew'
+  | 'place'
+  | 'reduced-motion';
+
+/** What moved a remote from one branch to another: its first frame with an account
+ *  (`first-frame`), the reduced-motion preference (`reduced-motion`), a row that arrived since
+ *  the frame before, whether or not that row is what changed the branch (`row`), or the frame
+ *  clock alone (`clock`). */
+export type BranchCause = 'first-frame' | 'reduced-motion' | 'row' | 'clock';
+
+export interface BranchChange {
+  /** The frame clock (`now`) of the frame that took the new branch. */
+  readonly at: number;
+  /** The branch of the frame before; undefined when the remote had no account on it. */
+  readonly from: RemoteBranch | undefined;
+  readonly to: RemoteBranch;
+  readonly cause: BranchCause;
+}
+
+/** How one remote was drawn on one frame. */
+export interface RemoteWhy {
+  /** The store entry the frame read for this remote: the very object handed to `resolve`. */
+  readonly character: StoredCharacter;
+  /** The interpolation delay in use this frame (ms): the render clock was `now - delayMs`.
+   *  0 under reduced motion, which reads no clock. */
+  readonly delayMs: number;
+  readonly branch: RemoteBranch;
+  /** The newest branch change of this remote; its first frame with an account counts as one. */
+  readonly lastCause: BranchChange;
+}
+
+/** The account of every remote entity a `resolve` call returned, by the entity object, so an
+ *  account is by construction the account of the frame that drew that entity. It keeps no
+ *  entity alive. */
+const accounts = new WeakMap<RenderEntity, RemoteWhy>();
+
+/** How `entity` was drawn: the account of the `resolve` call that returned that very object.
+ *  Undefined for an entity drawn from the slide clock (the own character once it has a predicted
+ *  state) and for an object no `resolve` call returned. */
+export function whyRemote(entity: RenderEntity): RemoteWhy | undefined {
+  return accounts.get(entity);
+}
+
+/** Whether `p` is exactly the tile of a row the character's buffer holds. */
+function onHeldRow(c: StoredCharacter, p: RenderPos): boolean {
+  const on = (s: Snapshot | undefined): boolean =>
+    s !== undefined && s.tileX === p.x && s.tileY === p.y;
+  return c.snapshots.length > 0 ? c.snapshots.some(on) : on(c.latest) || on(c.prev);
+}
+
 export class RenderResolver {
   readonly #stepMs: number;
   /** The own character's self-owned slide clock; lazily seeded on first own frame. */
@@ -107,6 +173,10 @@ export class RenderResolver {
    *  jumped. Rebuilt every frame: a remote that was not drawn (gone from the store, in another
    *  zone, or drawn by the reduced-motion arm) starts over at its target. */
   #remotes = new Map<bigint, RemoteRender>();
+  /** Each remote's account of the last frame, the reduced-motion ones too, so a branch change
+   *  can name the branch it left. Rebuilt every frame: a remote that was not drawn starts over
+   *  with a first-frame change. */
+  #whys = new Map<bigint, RemoteWhy>();
 
   constructor(stepMs: number) {
     this.#stepMs = stepMs;
@@ -125,6 +195,7 @@ export class RenderResolver {
     } = input;
     const out: RenderEntity[] = [];
     const drawn = new Map<bigint, RemoteRender>();
+    const whys = new Map<bigint, RemoteWhy>();
 
     for (const c of characters) {
       // The store holds the own zone and any zone whose set still lingers; only the current
@@ -171,34 +242,66 @@ export class RenderResolver {
         // and `now` is not even referenced, so clock-independence holds by
         // construction. It records no drawn position either.
         let pos: RenderPos;
+        let delayMs = 0;
+        let branch: RemoteBranch = 'reduced-motion';
         if (reduceMotion) {
           pos = interpolateReducedMotion(c.row);
         } else {
-          pos = this.#remotePosition(c, now, walkable);
+          ({ pos, delayMs, branch } = this.#remotePosition(c, now, walkable));
           drawn.set(c.row.entityId, { x: pos.x, y: pos.y, at: now });
         }
         // The server writes `Idle` whenever a tick finds the queue empty, between the steps of
         // a walk too. A remote that is not yet drawn on the row's tile is still walking.
         const arrived = pos.x === c.row.tileX && pos.y === c.row.tileY;
-        out.push({
+        const entity: RenderEntity = {
           entityId: c.row.entityId,
           x: pos.x,
           y: pos.y,
           action: !arrived && c.row.action === 'Idle' ? 'Walking' : c.row.action,
           facing: c.row.facing,
-        });
+        };
+        out.push(entity);
+        const why = this.#account(c, now, delayMs, branch);
+        whys.set(c.row.entityId, why);
+        accounts.set(entity, why);
       }
     }
 
     this.#remotes = drawn;
+    this.#whys = whys;
     return out;
   }
 
-  /** One remote's position this frame: its target, approached from where it was last drawn. */
-  #remotePosition(c: StoredCharacter, now: number, walkable: ResolveInput['walkable']): RenderPos {
+  /** One remote's account of this frame: the branch and delay it was drawn with, and its newest
+   *  branch change, carried from the frame before unless the branch differs. */
+  #account(c: StoredCharacter, now: number, delayMs: number, branch: RemoteBranch): RemoteWhy {
+    const before = this.#whys.get(c.row.entityId);
+    let lastCause: BranchChange;
+    if (before === undefined) {
+      lastCause = { at: now, from: undefined, to: branch, cause: 'first-frame' };
+    } else if (before.branch === branch) {
+      lastCause = before.lastCause;
+    } else {
+      const reducedMotion = before.branch === 'reduced-motion' || branch === 'reduced-motion';
+      // The store replaces a character's entry on every row, a same-tile row too.
+      const cause = reducedMotion ? 'reduced-motion' : before.character !== c ? 'row' : 'clock';
+      lastCause = { at: now, from: before.branch, to: branch, cause };
+    }
+    return { character: c, delayMs, branch, lastCause };
+  }
+
+  /** One remote's position this frame: its target, approached from where it was last drawn;
+   *  with the delay the target was read at and the branch that set the position. */
+  #remotePosition(
+    c: StoredCharacter,
+    now: number,
+    walkable: ResolveInput['walkable'],
+  ): { readonly pos: RenderPos; readonly delayMs: number; readonly branch: RemoteBranch } {
     const stepMs = this.#stepMs;
     let target: RenderPos;
     let walk: Walk | undefined;
+    let delayMs: number;
+    let continued = false;
     // Per-character adaptive render time derived from EWMA jitter.
     // WHY per-character: NPCs and remote players have different jitter profiles;
     // a single global renderTime would over-buffer smooth entities.
@@ -206,7 +309,8 @@ export class RenderResolver {
     // only supply prev+latest), fall back to the fixed delay + 2-snapshot interpolate.
     if (c.snapshots.length > 0) {
       const windowMs = JITTER_IDLE_GAP_STEPS * stepMs;
-      const renderTime = now - adaptiveInterpDelayMs(c.jitterEwma, stepMs);
+      delayMs = adaptiveInterpDelayMs(c.jitterEwma, stepMs);
+      const renderTime = now - delayMs;
       walk = walkOf(c.positionChanges ?? [], c.turnedInPlace === true, now, stepMs, windowMs);
       // The stepMs argument arms the idle-gap re-anchor — without it the
       // resume-from-idle fix is inert in production (renderResolver.test.ts pins it). A
@@ -224,21 +328,26 @@ export class RenderResolver {
         walkable?.(c.latest.tileX + walk.ahead.dx, c.latest.tileY + walk.ahead.dy) === true
       ) {
         target = continueWalk(c.latest, walk.ahead, walk.cadenceMs, renderTime);
+        continued = true;
       }
     } else {
-      target = interpolate(c.prev, c.latest, now - interpDelayMs(stepMs));
+      delayMs = interpDelayMs(stepMs);
+      target = interpolate(c.prev, c.latest, now - delayMs);
     }
 
     const ahead = walk?.ahead;
     const last = this.#remotes.get(c.row.entityId);
     let pos = target;
+    let walked = false;
     // The remote is drawn AT its target when there is nowhere to walk from: no last position,
     // a clock that moved backward, or `prev` undefined (first sight, or the store's snap on a
     // zone change or a teleport).
     if (last !== undefined && c.prev !== undefined && now - last.at >= 0) {
       // Otherwise it is walked there, unless it has fallen REMOTE_SNAP_TILES behind.
-      if (Math.abs(target.x - last.x) + Math.abs(target.y - last.y) < REMOTE_SNAP_TILES)
+      if (Math.abs(target.x - last.x) + Math.abs(target.y - last.y) < REMOTE_SNAP_TILES) {
         pos = slewToward(last, target, (now - last.at) / stepMs);
+        walked = true;
+      }
       if (ahead !== undefined) {
         // On a straight walk the target can step back (the delay grows as a step arrives, a
         // late step re-anchors its bracket, or a burst evicts the snapshot under the render
@@ -247,14 +356,21 @@ export class RenderResolver {
         if (along < 0) pos = { x: pos.x - along * ahead.dx, y: pos.y - along * ahead.dy };
       }
     }
-    return pos;
+
+    let branch: RemoteBranch;
+    if (pos.x !== target.x || pos.y !== target.y) branch = 'slew';
+    else if (!walked && (last === undefined || last.x !== target.x || last.y !== target.y))
+      branch = 'place';
+    else branch = continued ? 'continue' : onHeldRow(c, target) ? 'hold' : 'interpolate';
+    return { pos, delayMs, branch };
   }
 
-  /** Drop the own slide clock and every remote's last drawn position, so the next frame
-   *  re-seeds each from its target (no stale origin). main.ts calls it when it resets
+  /** Drop the own slide clock and every remote's last drawn position and account, so the next
+   *  frame re-seeds each from its target (no stale origin). main.ts calls it when it resets
    *  prediction state: on a zone switch and on a reconnect. */
   reset(): void {
     this.#ownClock = undefined;
     this.#remotes.clear();
+    this.#whys.clear();
   }
 }
