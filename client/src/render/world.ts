@@ -107,8 +107,8 @@ import { zIndexForEntity } from './zorder';
 
 const WALL_COLOR = 0x222838;
 const FLOOR_COLOR = 0x10131a;
-// Grass is walkable floor PLUS an additive overlay (M8c). Visual-SSOT: the overlay
-// is driven by `map.isGrass`, never a hard-coded grid.
+// Grass is walkable floor PLUS an additive overlay. Visual-SSOT: the overlay is
+// driven by `map.isGrass`, never a hard-coded grid.
 const GRASS_COLOR = 0x1f4d2b;
 // Shallow water in the flat fallback: walkable, so the wall pass leaves it to this.
 const FLAT_WATER_COLOR = 0x1d3f5e;
