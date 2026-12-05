@@ -283,6 +283,18 @@ fn pt_d3_content_sanity_bands() {
             table.zone_id,
             table.rate_of(game_core::EncounterKind::Grass)
         );
+        // Sanity guard, NOT a tuning pin: no rated kind fires on almost every
+        // step. A kind the table does not list reads 0, which passes.
+        for kind in game_core::EncounterKind::RATED {
+            assert!(
+                table.rate_of(kind) <= 400,
+                "pt-d3-content-sanity: zone {}'s {:?} rate {} is above the sane ceiling \
+                 400 — this is a SANITY guard, not a tuning pin",
+                table.zone_id,
+                kind,
+                table.rate_of(kind)
+            );
+        }
         for entry in &table.entries {
             assert!(
                 entry.min_level.as_u8() <= entry.max_level.as_u8(),

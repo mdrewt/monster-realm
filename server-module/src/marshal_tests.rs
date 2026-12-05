@@ -821,9 +821,9 @@ fn water_and_sand_each_have_their_own_slot_wr261204r_3() {
 /// name the zone.
 #[test]
 fn a_row_with_more_slots_than_kinds_is_refused_naming_its_zone_wr261204r_3() {
-    let err = table_from_encounter_row(&rated_row(7, vec![1, 2, 3, 4]))
+    let err = table_from_encounter_row(&rated_row(7141, vec![1, 2, 3, 4]))
         .expect_err("a four-slot row is refused");
-    assert!(err.contains('7'), "the refusal names zone 7: {err}");
+    assert!(err.contains("7141"), "the refusal names zone 7141: {err}");
     assert_eq!(read_back(&rated_row(7, vec![1, 2, 3])), [0, 1, 2, 3]);
 }
 

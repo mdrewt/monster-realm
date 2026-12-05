@@ -4569,10 +4569,11 @@ mod nh {
     }
 
     /// The generated module definition's private `encounter` table holds exactly the columns
-    /// `zone_id`, `kind_rates`, `entries`, in that order.
+    /// `zone_id`, `kind_rates`, `entries`, in that order, with `zone_id` a u32 and `kind_rates`
+    /// an array of u16.
     ///
     /// kills: a per-kind rate column kept beside `kind_rates`; the rate list under another name;
-    /// a column dropped or reordered.
+    /// a column dropped or reordered; the rate list or the zone id stored as another type.
     #[test]
     fn nh_the_generated_encounter_table_holds_one_per_kind_rate_column_wr261204r_1() {
         use spacetimedb::sats::AlgebraicType;
@@ -4605,6 +4606,26 @@ mod nh {
             ],
             "the encounter row's generated columns"
         );
+        let ty_of = |name: &str| {
+            &row.elements
+                .iter()
+                .find(|e| e.name.as_deref() == Some(name))
+                .unwrap_or_else(|| panic!("`encounter` has no `{name}` column"))
+                .algebraic_type
+        };
+        assert!(
+            matches!(ty_of("zone_id"), AlgebraicType::U32),
+            "`zone_id` is a u32 column: {:?}",
+            ty_of("zone_id")
+        );
+        match ty_of("kind_rates") {
+            AlgebraicType::Array(array) => assert!(
+                matches!(*array.elem_ty, AlgebraicType::U16),
+                "`kind_rates` is an array of u16: {:?}",
+                array.elem_ty
+            ),
+            other => panic!("`kind_rates` is not an array column: {other:?}"),
+        }
     }
 
     /// A player's step from floor (27, 6) onto the sand tile (28, 6) of zone 1 rolls at the
@@ -4723,6 +4744,118 @@ mod nh {
                 "{label}: a tactical wild battle"
             );
         }
+    }
+
+    /// A step onto tall grass of a zone whose encounter row holds one slot more than
+    /// `EncounterKind::RATED` starts no battle, the tick still returns Ok and applies the step,
+    /// and the refusal is logged through the `encounter_table_error` limiter: one line naming
+    /// zone 0 with `suppressed` 0, no line for a second refused step inside the 5000 ms window,
+    /// and a line with `suppressed` 1 for a third refused step past it. The firing case of the
+    /// same walker setup under a legal always-firing row is pinned by the sand-slot test above
+    /// and the bt16 trigger tests.
+    ///
+    /// kills: a panic or `?`/abort on the refused row; the trigger falling through with some
+    /// default table (a battle opens); logging on every refused step; never logging.
+    #[test]
+    fn nh_a_row_with_more_slots_than_kinds_starts_no_battle_and_logs_once_wr261204r_3() {
+        log::set_logger(&MV_LOGS).expect("no logger installed in this test process (nextest)");
+        log::set_max_level(log::LevelFilter::Info);
+        let (start, dir) = bt16_approach(true);
+        let to = start.step(dir);
+        let t = T0;
+        let fx = fixture();
+        let w = bt16_world(
+            &fx,
+            crate::schema::EncounterRow {
+                kind_rates: vec![1000, 1000, 1000, 1000],
+                ..bt16_always()
+            },
+        );
+        bt16_walker(&w, start, dir, vec![bt16_lead()]);
+        // Put the walker back on `start` with one queued step onto the grass.
+        let reseat = || {
+            assert_eq!(w.characters.remove(1), 1, "the walker's row is re-seeded");
+            w.characters.seed(&Character {
+                zone_id: 0,
+                tile_x: start.x,
+                tile_y: start.y,
+                ..character(1, vec![MoveInput::Step(dir)], ActionState::Idle)
+            });
+            assert_eq!(w.intents.remove(1), 1, "and so is its intent row");
+            w.intents.seed(&intent(1, vec![MoveInput::Step(dir)], 0));
+        };
+
+        // (a) + (b): the first refused step.
+        bt16_tick(&fx, t);
+        assert_eq!(
+            bt16_walker_at(&w),
+            (to.x, to.y),
+            "the step onto grass was applied"
+        );
+        assert_eq!(bt16_counts(&w), [0; 6], "the refused row opened no battle");
+        let lines = mv_lines("encounter_table_error");
+        assert_eq!(
+            lines.len(),
+            1,
+            "the refused row is logged exactly once: {lines:?}"
+        );
+        let (target, line) = &lines[0];
+        assert_eq!(
+            target, "monster_realm_module::movement",
+            "logged by movement"
+        );
+        assert!(
+            line.contains("\"zone\":0,"),
+            "the line names zone 0: {line}"
+        );
+        assert!(
+            line.contains("\"suppressed\":0}"),
+            "the first line suppressed nothing: {line}"
+        );
+
+        // (c): a second refused step inside the window adds no line.
+        reseat();
+        bt16_tick(&fx, t + 1);
+        assert_eq!(
+            bt16_walker_at(&w),
+            (to.x, to.y),
+            "the second step onto grass was applied"
+        );
+        assert_eq!(
+            bt16_counts(&w),
+            [0; 6],
+            "the second refused step opened no battle"
+        );
+        assert_eq!(
+            mv_lines("encounter_table_error").len(),
+            1,
+            "inside the window the second refusal is suppressed, not logged"
+        );
+
+        // (d): a third refused step past the window logs the one suppressed refusal.
+        reseat();
+        bt16_tick(&fx, t + 5_001);
+        assert_eq!(
+            bt16_walker_at(&w),
+            (to.x, to.y),
+            "the third step onto grass was applied"
+        );
+        assert_eq!(
+            bt16_counts(&w),
+            [0; 6],
+            "the third refused step opened no battle"
+        );
+        let lines = mv_lines("encounter_table_error");
+        assert_eq!(
+            lines.len(),
+            2,
+            "past the window the refusal logs a second line: {lines:?}"
+        );
+        assert!(
+            lines[1].1.contains("\"zone\":0,") && lines[1].1.contains("\"suppressed\":1}"),
+            "the second line names zone 0 and the one suppressed refusal: {}",
+            lines[1].1
+        );
     }
 
     /// NPC wander runs on the SERVER tick counter `now / STEP_MS`, gated by the
