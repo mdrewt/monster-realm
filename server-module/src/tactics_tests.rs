@@ -9329,3 +9329,708 @@ fn a_wild_battlers_kept_queue_drains_during_the_battle_and_after_the_flee_wr2612
         "third tick: the battler stands Idle on the tile its kept inputs aim at"
     );
 }
+
+// ===========================================================================
+// Whiteout: a battle that leaves a party with no conscious monster heals it and relocates
+// ===========================================================================
+//
+// When a battle finishes and a participant's party (every monster with a party slot) has no
+// conscious monster, the finish heals that party in full and sets `pending_relocation` on the
+// player's `move_intent` row; the zone's next `movement_tick` puts the character Idle on the
+// destination tile (shipped: zone 0 tile (8, 3)) with an empty queue and clears the request.
+// Oracles are whole rows (BSATN-compared through `enc`) and the snapshot's changed-table list.
+
+/// The shipped whiteout destination: zone 0 tile (8, 3).
+const WO_DESTINATION: crate::schema::Relocation = crate::schema::Relocation {
+    zone_id: 0,
+    tile_x: 8,
+    tile_y: 3,
+};
+
+/// The monster id of A's Storage monster in `wo_wild_ko_armed`.
+const WO_STORAGE: u64 = 13;
+
+/// The tables a whiteout test reads beyond the tick world: the zone tick schedule a relocation
+/// arms, and the heal cooldown a whiteout never writes.
+struct WoTables<'a> {
+    ticks: Handle<'a, crate::movement::MovementTickSchedule, u64>,
+    heals: Handle<'a, crate::schema::HealCooldown>,
+}
+
+/// `npd_tick_world` plus `movement_tick_schedule` (registered as `movement_tests.rs` does) and
+/// `heal_cooldown` (registered as `monster_mgmt_tests.rs` does).
+fn wo_world(fx: &Fixture) -> (World<'_>, WoTables<'_>) {
+    let w = npd_tick_world(fx);
+    let tables = WoTables {
+        ticks: fx
+            .table_keyed::<crate::movement::MovementTickSchedule, u64>(
+                "movement_tick_schedule",
+                "id",
+                |r| r.id,
+            )
+            .writable()
+            .scannable()
+            .unique()
+            .auto_inc(|r| r.id, |r, v| r.id = v),
+        heals: fx
+            .table::<crate::schema::HealCooldown>("heal_cooldown", "owner_identity", |r| {
+                r.owner_identity
+            })
+            .writable()
+            .unique(),
+    };
+    (w, tables)
+}
+
+/// PRECONDITION: the shipped heal-location registry holds one location, id 1 on zone 0 tile
+/// (8, 3), the destination every whiteout of these tests expects.
+fn wo_assert_shipped_destination() {
+    let shipped: Vec<(u32, u32, i32, i32)> = crate::content_cache::cached_heal_locations()
+        .expect("the shipped heal locations load")
+        .iter()
+        .map(|d| (d.location_id, d.zone_id, d.tile_x, d.tile_y))
+        .collect();
+    assert_eq!(
+        shipped,
+        vec![(1, 0, 8, 3)],
+        "PRECONDITION: one shipped heal location, id 1 on zone 0 tile (8, 3)"
+    );
+}
+
+/// `row` with the whiteout request set: `pending_relocation` = zone 0 tile (8, 3), every other
+/// column as it is.
+fn wo_requested(row: crate::schema::MoveIntent) -> crate::schema::MoveIntent {
+    crate::schema::MoveIntent {
+        pending_relocation: Some(WO_DESTINATION),
+        ..row
+    }
+}
+
+/// `(monster.current_hp, monster_pub.current_hp)` of monster `id`.
+fn wo_hp(w: &World<'_>, id: u64) -> (u16, u16) {
+    (w.monster(id).current_hp, w.monster_pub(id).current_hp)
+}
+
+/// Asserts the tick relocated `before`'s character: zone 0 tile (8, 3), Idle, an empty published
+/// queue and `acked_seq == seq`, facing and every other column as `before` had them
+/// (`move_started_at_ms` is not compared); its intent row is `{ queue: [], last_input_seq: seq,
+/// lock_allowance: 0, pending_relocation: None }`.
+fn wo_assert_relocated(w: &World<'_>, label: &str, before: Character, seq: u64) {
+    let entity_id = before.entity_id;
+    let after = npd_character_of(w, entity_id);
+    assert_eq!(
+        (
+            after.zone_id,
+            after.tile_x,
+            after.tile_y,
+            after.action,
+            after.move_queue.clone(),
+            after.acked_seq
+        ),
+        (0, 8, 3, ActionState::Idle, Vec::new(), seq),
+        "{label}: the character stands Idle on zone 0 tile (8, 3) with an empty published queue \
+         and acked_seq {seq}"
+    );
+    let want = Character {
+        zone_id: 0,
+        tile_x: 8,
+        tile_y: 3,
+        action: ActionState::Idle,
+        move_queue: Vec::new(),
+        acked_seq: seq,
+        move_started_at_ms: after.move_started_at_ms,
+        ..before
+    };
+    assert_eq!(
+        enc(&after),
+        enc(&want),
+        "{label}: facing, sprite and entity are as they were"
+    );
+    assert_eq!(
+        enc(&npd_intent_of(w, entity_id)),
+        enc(&npd_intent_allowing(entity_id, Vec::new(), seq, 0)),
+        "{label}: the intent row is cleared: empty queue, seq {seq}, no allowance, no request"
+    );
+}
+
+/// A joined (entity 1, zone 0 tile (0, 0)) with monster 11 conscious in party slot 0, monster 12
+/// in party slot 1 at 0 HP since before the battle, and Storage monster 13 at 40 of 300 HP. A
+/// pack-1 wild battle on map 1 fields monster 11 alone as `u1`, which holds the first window at
+/// 1 HP with First-Stand spent; the wild sits in Light range of it and the next two rolls of the
+/// battle's stream are steered to `% 100 == 0`, so the wild's attack lands. Returns
+/// `(battle_id, u1)`.
+fn wo_wild_ko_armed(fx: &Fixture, w: &World<'_>) -> (u64, u32) {
+    w.join(a(), 1);
+    w.seed_monster(&party_monster(a(), PAIR[0]));
+    let mut fainted = party_monster(a(), PAIR[1]);
+    fainted.current_hp = 0;
+    w.seed_monster(&fainted);
+    let mut stored = party_monster(a(), (WO_STORAGE, 2, crate::PARTY_SLOT_NONE, 160));
+    stored.current_hp = 40;
+    w.seed_monster(&stored);
+    let id = start(fx, a(), seed_for(1, Some(1)), None, T0);
+    let fielded: Vec<Option<u64>> = w
+        .side_units(id, SideRow::A)
+        .iter()
+        .map(|u| u.monster_id)
+        .collect();
+    assert_eq!(
+        fielded,
+        vec![Some(11)],
+        "PRECONDITION: the conscious party monster is fielded alone"
+    );
+    let u1 = w.side_units(id, SideRow::A)[0].unit_id;
+    let wilds = w.side_units(id, SideRow::B);
+    assert_eq!(wilds.len(), 1, "PRECONDITION: a pack of one");
+    let wild = wilds[0].unit_id;
+    assert_eq!(
+        w.tactical(id).turn_state,
+        TurnState::Waiting(u1),
+        "PRECONDITION: the party unit holds the first window"
+    );
+    seat_in_light_range(w, u1, wild);
+    w.edit_unit(u1, |u| {
+        u.cur_hp = 1;
+        u.first_stand = false;
+    });
+    let action_seq = w.secret(id).action_seq;
+    let lands = |s: u64, i: u64| splitmix64(s ^ action_seq.wrapping_add(i)) % 100 == 0;
+    let seed = (1..1_000_000u64)
+        .find(|&s| lands(s, 0) && lands(s, 1))
+        .expect("a seed steers the next two rolls");
+    assert_eq!(
+        w.secrets.remove(id),
+        1,
+        "battle {id}'s secret row edited in place"
+    );
+    w.secrets.seed(&BattleSecret {
+        battle_id: id,
+        seed,
+        action_seq,
+    });
+    (id, u1)
+}
+
+/// `live_pair` with both of A's units knocked out on the board (0 HP, `Fainted`) and the battle
+/// made unloadable (an unknown map), so a close takes the fallback path.
+fn wo_unloadable_wiped_pair(fx: &Fixture, w: &World<'_>) -> Live {
+    let live = live_pair(fx, w);
+    for unit in [live.u1, live.u2] {
+        w.edit_unit(unit, |u| {
+            u.cur_hp = 0;
+            u.state = UnitState::Fainted;
+        });
+    }
+    w.edit_tactical(live.id, |t| t.map_id = 999);
+    live
+}
+
+/// A's disconnect resolves battle `id` at `at_ms` through the fallback close (tactical row
+/// `Finished`, anchor `Fled`).
+fn wo_close_on_disconnect(fx: &Fixture, w: &World<'_>, id: u64, at_ms: i64) {
+    super::resolve_tactical_on_disconnect(&fx.ctx_at(at(at_ms)), a());
+    assert_eq!(
+        w.tactical(id).phase,
+        Phase::Finished,
+        "PRECONDITION: the fallback close finished the tactical row"
+    );
+    assert_eq!(
+        w.anchor(id).expect("the anchor stays").state.outcome,
+        BattleOutcome::Fled,
+        "PRECONDITION: the fallback close wrote Fled"
+    );
+}
+
+/// A whited out of a `wo_unloadable_wiped_pair` battle closed at `T0 + 7_000`; no tick has run.
+fn wo_whited_out_by_fallback(fx: &Fixture, w: &World<'_>) {
+    let live = wo_unloadable_wiped_pair(fx, w);
+    wo_close_on_disconnect(fx, w, live.id, T0 + 7_000);
+}
+
+/// Turn the revealed PvP-ruleset battle `id` into the round-9 boundary: every unit of `sides` at
+/// the HP given for its side, an End pre-queued for each (sent by the side's player), and the
+/// round-9 advance row seeded as the runtime holds it. Returns the row to fire at `t`.
+fn wo_arm_surge(
+    fx: &Fixture,
+    w: &World<'_>,
+    id: u64,
+    sides: &[(Identity, &[u32], u16)],
+    t: i64,
+) -> TacticalAdvanceSched {
+    let all: Vec<u32> = sides
+        .iter()
+        .flat_map(|(_, units, _)| units.iter().copied())
+        .collect();
+    pvp_boundary(w, id, 9, &all);
+    for &(_, units, hp) in sides {
+        for &unit in units {
+            w.edit_unit(unit, |u| u.cur_hp = hp);
+        }
+    }
+    for &(who, units, _) in sides {
+        for &unit in units {
+            submit(fx, who, t, id, unit, vec![QueuedAction::EndTurn])
+                .expect("a pre-queue at the boundary");
+        }
+    }
+    let row = TacticalAdvanceSched {
+        scheduled_id: 7_301,
+        scheduled_at: time(t),
+        battle_id: id,
+        round: 9,
+    };
+    w.advances.seed(&advance_args(&row));
+    row
+}
+
+/// The wild's attack knocks out A's last fielded unit: the battle is lost, and its finish heals
+/// A's whole party (the fielded monster 11 and monster 12, at 0 HP since before the battle) to
+/// 300 on `monster` and `monster_pub`, leaves the Storage monster as it was, keeps the loss's
+/// faint penalty on monster 11 and pays no XP, sets the request on A's intent row and writes no
+/// `character`, `last_position`, `heal_cooldown`, inventory or wallet row. One zone-0 tick then
+/// puts A Idle on (8, 3) with an empty queue, clears the request and the allowance, and arms the
+/// zone's tick; a second tick writes nothing.
+///
+/// kills: no heal; a heal of the fielded monsters only; a heal that reaches Storage; the heal run
+/// before the settlement so the faint penalty is lost or credit is paid; the character moved by
+/// the finish itself; a cooldown row written or a cost charged; the request never applied by the
+/// tick; the request applied but not cleared; an allowance that survives the relocation.
+#[test]
+fn a_wild_battle_lost_to_the_last_knockout_heals_the_party_and_asks_for_the_relocation_wr261204k_1()
+{
+    wo_assert_shipped_destination();
+    let fx = fixture();
+    let (w, tables) = wo_world(&fx);
+    let (id, u1) = wo_wild_ko_armed(&fx, &w);
+    let before = w.snapshot();
+    let intent_before = npd_intent_of(&w, 1);
+    let character_before = npd_character_of(&w, 1);
+    let character_bytes = enc(&character_before);
+    let storage_before = (enc(&w.monster(WO_STORAGE)), enc(&w.monster_pub(WO_STORAGE)));
+    let progress = |mid: u64| {
+        let m = w.monster(mid);
+        (m.xp, m.level)
+    };
+    let progress_before = [progress(11), progress(12)];
+    let trust_before = w.monster(11).trust_unfavorable_count;
+
+    submit(&fx, a(), T0 + 2_000, id, u1, vec![QueuedAction::EndTurn]).expect("u1 ends live");
+    assert_eq!(
+        w.anchor(id).expect("anchor").state.outcome,
+        BattleOutcome::SideBWins,
+        "PRECONDITION: the wild's knockout of the last fielded unit lost the battle"
+    );
+    assert_eq!(
+        w.unit(u1).state,
+        UnitState::Fainted,
+        "PRECONDITION: the wild knocked u1 out"
+    );
+
+    for mid in [11u64, 12] {
+        assert_eq!(
+            wo_hp(&w, mid),
+            (300, 300),
+            "monster {mid}: healed to its stat_hp 300 on monster and monster_pub"
+        );
+    }
+    assert_eq!(
+        w.monster(11).trust_unfavorable_count,
+        trust_before + 1,
+        "the fielded monster that fainted keeps the loss's one unfavorable trust"
+    );
+    assert_eq!(
+        [progress(11), progress(12)],
+        progress_before,
+        "a lost battle pays no XP and no level to a healed monster"
+    );
+    assert_eq!(
+        (enc(&w.monster(WO_STORAGE)), enc(&w.monster_pub(WO_STORAGE))),
+        storage_before,
+        "the Storage monster is neither healed nor written"
+    );
+    assert_eq!(
+        enc(&npd_intent_of(&w, 1)),
+        enc(&wo_requested(intent_before)),
+        "A's intent row carries the request to zone 0 tile (8, 3), every other column kept"
+    );
+    assert_eq!(
+        enc(&npd_character_of(&w, 1)),
+        character_bytes,
+        "the finish writes no character row"
+    );
+    assert!(
+        w.last_positions.rows().is_empty(),
+        "the finish writes no last_position row"
+    );
+    assert!(
+        tables.heals.rows().is_empty(),
+        "the whiteout writes no heal_cooldown row"
+    );
+    assert_eq!(
+        changed(&before, &w.snapshot()),
+        vec![
+            "battle",
+            "monster",
+            "monster_pub",
+            "move_intent",
+            "battle_tactical",
+            "battle_unit",
+            "battle_clock",
+            "battle_secret",
+            "battle_event",
+            "battle_summary",
+            "tactical_deadline_sched",
+            "battle_gc_sched",
+        ],
+        "the lost battle's own tables plus move_intent; no inventory, wallet or character write"
+    );
+
+    let settled = w.snapshot();
+    npd_tick(&fx, T0 + 3_000);
+    wo_assert_relocated(&w, "first tick", character_before, 0);
+    assert_eq!(
+        changed(&settled, &w.snapshot()),
+        vec!["character", "move_intent"],
+        "the relocating tick writes the character and its intent row only"
+    );
+    let zones: Vec<u32> = tables.ticks.rows().iter().map(|r| r.zone_id).collect();
+    assert_eq!(
+        zones,
+        vec![0],
+        "the relocation leaves exactly one armed tick, zone 0's"
+    );
+
+    let relocated = w.snapshot();
+    npd_tick(&fx, T0 + 4_000);
+    assert_eq!(
+        changed(&relocated, &w.snapshot()),
+        none(),
+        "a later tick with nothing queued writes nothing"
+    );
+}
+
+/// A rated PvP battle ended by the round-9 Surge (B's units at 1 HP, A's at 300) whites out B
+/// only: B's monsters are healed to 300 and B's intent row carries the request, while A's
+/// monsters keep the 285 HP the battle wrote back and A's intent row is untouched; neither
+/// character row is written by the finish. One zone-0 tick puts B Idle on (8, 3) and leaves A's
+/// character as it was.
+///
+/// kills: the winner healed or moved; only `player_identity` (side A) checked, so a fallen side B
+/// never whites out; both participants moved.
+#[test]
+fn a_pvp_battle_whites_out_the_side_whose_party_fell_and_leaves_the_winner_as_the_battle_left_it_wr261204k_1(
+) {
+    wo_assert_shipped_destination();
+    let fx = fixture();
+    let (w, _tables) = wo_world(&fx);
+    let live = live_pvp(&fx, &w, &PAIR, &B_PAIR);
+    let t = T0 + 50_000;
+    let row = wo_arm_surge(
+        &fx,
+        &w,
+        live.id,
+        &[(a(), live.a.as_slice(), 300), (b(), live.b.as_slice(), 1)],
+        t,
+    );
+    let a_intent = enc(&npd_intent_of(&w, 1));
+    let b_intent = npd_intent_of(&w, 2);
+    let b_seq = b_intent.last_input_seq;
+    let characters = row_set(&w.characters.rows());
+
+    fire_advance(&fx, t, row).expect("the round-9 advance fires");
+    assert_eq!(
+        w.anchor(live.id).expect("anchor").state.outcome,
+        BattleOutcome::SideAWins,
+        "PRECONDITION: the Surge emptied side B"
+    );
+    for &unit in &live.b {
+        assert_eq!(
+            w.unit(unit).state,
+            UnitState::Fainted,
+            "PRECONDITION: B's unit {unit} fell to the Surge"
+        );
+    }
+
+    for mid in [21u64, 22] {
+        assert_eq!(
+            wo_hp(&w, mid),
+            (300, 300),
+            "B's monster {mid}: healed to its stat_hp 300"
+        );
+    }
+    assert_eq!(
+        enc(&npd_intent_of(&w, 2)),
+        enc(&wo_requested(b_intent)),
+        "B's intent row carries the request to zone 0 tile (8, 3)"
+    );
+    for mid in [11u64, 12] {
+        assert_eq!(
+            wo_hp(&w, mid),
+            (285, 285),
+            "A's monster {mid}: the Surge's 285 HP written back, not healed"
+        );
+    }
+    assert_eq!(
+        enc(&npd_intent_of(&w, 1)),
+        a_intent,
+        "A's intent row is untouched"
+    );
+    assert_eq!(
+        row_set(&w.characters.rows()),
+        characters,
+        "the finish writes no character row"
+    );
+
+    let a_character = enc(&npd_character_of(&w, 1));
+    let b_character = npd_character_of(&w, 2);
+    npd_tick(&fx, t + 1_000);
+    wo_assert_relocated(&w, "B, first tick", b_character, b_seq);
+    assert_eq!(
+        enc(&npd_character_of(&w, 1)),
+        a_character,
+        "A's character stays where the battle left it"
+    );
+}
+
+/// A Practice battle (one identity on both sides, two disjoint halves of its whole party) that
+/// ends with every unit of both sides knocked out whites that player out once: all four monsters
+/// healed to 300, exactly one intent row carrying the request, no character, last_position,
+/// inventory, wallet or profile write. One zone-0 tick puts the player on (8, 3).
+///
+/// kills: a Practice battle skipped (only Wild and PvP kinds whited out); a duplicate intent row
+/// or a request lost by visiting the one identity once per side.
+#[test]
+fn a_practice_battle_that_fells_the_players_whole_party_whites_it_out_once_wr261204k_1() {
+    wo_assert_shipped_destination();
+    let fx = fixture();
+    let (w, _tables) = wo_world(&fx);
+    w.join(a(), 1);
+    w.seed_party(a(), &QUAD);
+    let id = start_pvp(&fx, a(), &[11, 12], a(), &[13, 14], 2, pvp_seed(7), T0);
+    assert_eq!(
+        w.tactical(id).kind,
+        BattleKind::Practice,
+        "PRECONDITION: a Practice battle started"
+    );
+    deploy(&fx, a(), T0 + 2_000, id, vec![pick(11, 0), pick(12, 1)]).expect("side A staged");
+    deploy(&fx, a(), T0 + 3_000, id, vec![pick(13, 0), pick(14, 1)])
+        .expect("side B staged: the reveal");
+    let side = |s: SideRow| -> Vec<u32> { w.side_units(id, s).iter().map(|u| u.unit_id).collect() };
+    let (ua, ub) = (side(SideRow::A), side(SideRow::B));
+    assert_eq!(
+        (ua.len(), ub.len()),
+        (2, 2),
+        "PRECONDITION: both sides deployed"
+    );
+    let t = T0 + 50_000;
+    let row = wo_arm_surge(
+        &fx,
+        &w,
+        id,
+        &[(a(), ua.as_slice(), 10), (a(), ub.as_slice(), 1)],
+        t,
+    );
+    let intent_before = npd_intent_of(&w, 1);
+    let character_before = npd_character_of(&w, 1);
+    let before = w.snapshot();
+
+    fire_advance(&fx, t, row).expect("the round-9 advance fires");
+    for &unit in ua.iter().chain(&ub) {
+        assert_eq!(
+            w.unit(unit).state,
+            UnitState::Fainted,
+            "PRECONDITION: unit {unit} fell to the Surge"
+        );
+    }
+    assert_ne!(
+        w.anchor(id).expect("anchor").state.outcome,
+        BattleOutcome::Ongoing,
+        "PRECONDITION: the battle ended"
+    );
+
+    for mid in [11u64, 12, 13, 14] {
+        assert_eq!(
+            wo_hp(&w, mid),
+            (300, 300),
+            "monster {mid}: healed to its stat_hp 300"
+        );
+    }
+    let rows: Vec<crate::schema::MoveIntent> = w
+        .intents
+        .rows()
+        .into_iter()
+        .filter(|r| r.entity_id == 1)
+        .collect();
+    assert_eq!(rows.len(), 1, "exactly one intent row for the player");
+    assert_eq!(
+        enc(&rows[0]),
+        enc(&wo_requested(intent_before)),
+        "the one intent row carries the request to zone 0 tile (8, 3)"
+    );
+    let moved = changed(&before, &w.snapshot());
+    assert!(
+        moved.contains(&"move_intent"),
+        "the request is written: {moved:?}"
+    );
+    for table in [
+        "character",
+        "last_position",
+        "inventory",
+        "player_wallet",
+        "profile",
+    ] {
+        assert!(
+            !moved.contains(&table),
+            "the whiteout writes no {table} row: {moved:?}"
+        );
+    }
+
+    npd_tick(&fx, t + 1_000);
+    wo_assert_relocated(&w, "practice, first tick", character_before, 0);
+}
+
+/// A battle that cannot be loaded, closed by A's disconnect with both of A's units knocked out,
+/// takes the fallback close (which writes each unit's 0 HP to its monster) and still whites A
+/// out: both monsters at 300, the request on A's intent row, no character write; one zone-0 tick
+/// puts A on (8, 3).
+///
+/// kills: a whiteout tied to the settled-close arm only, so a party the fallback close leaves at
+/// 0 HP is stranded.
+#[test]
+fn an_unloadable_battle_closed_with_every_party_unit_down_whites_the_player_out_wr261204k_1() {
+    wo_assert_shipped_destination();
+    let fx = fixture();
+    let (w, _tables) = wo_world(&fx);
+    let live = wo_unloadable_wiped_pair(&fx, &w);
+    let intent_before = npd_intent_of(&w, 1);
+    let seq = intent_before.last_input_seq;
+    let character_before = npd_character_of(&w, 1);
+    let character_bytes = enc(&character_before);
+
+    wo_close_on_disconnect(&fx, &w, live.id, T0 + 7_000);
+    for mid in [11u64, 12] {
+        assert_eq!(
+            wo_hp(&w, mid),
+            (300, 300),
+            "monster {mid}: the fallback's 0 HP healed to its stat_hp 300"
+        );
+    }
+    assert_eq!(
+        enc(&npd_intent_of(&w, 1)),
+        enc(&wo_requested(intent_before)),
+        "A's intent row carries the request to zone 0 tile (8, 3)"
+    );
+    assert_eq!(
+        enc(&npd_character_of(&w, 1)),
+        character_bytes,
+        "the finish writes no character row"
+    );
+
+    npd_tick(&fx, T0 + 8_000);
+    wo_assert_relocated(&w, "first tick", character_before, seq);
+}
+
+/// A whiteout of a character that has no `move_intent` row inserts one built from the character:
+/// its published queue (one step) and `acked_seq` 7, no allowance, the request set. The tick then
+/// relocates it to (8, 3) without taking the step, publishing an empty queue and seq 7.
+///
+/// kills: the request dropped when the row is missing (healed but never moved); a seeded row that
+/// forgets the published queue or rewinds the ack.
+#[test]
+fn a_whiteout_gives_a_character_without_an_intent_row_one_that_carries_the_request_wr261204k_1() {
+    wo_assert_shipped_destination();
+    let fx = fixture();
+    let (w, _tables) = wo_world(&fx);
+    let live = wo_unloadable_wiped_pair(&fx, &w);
+    assert_eq!(
+        w.intents.remove(1),
+        1,
+        "PRECONDITION: A's move_intent row is removed"
+    );
+    let mut character = npd_character_of(&w, 1);
+    assert_eq!(
+        w.characters.remove(1),
+        1,
+        "PRECONDITION: A's character row is re-seeded"
+    );
+    character.move_queue = vec![MoveInput::Step(Direction::East)];
+    character.acked_seq = 7;
+    w.characters.seed(&character);
+    let character_bytes = enc(&character);
+
+    wo_close_on_disconnect(&fx, &w, live.id, T0 + 7_000);
+    let rows: Vec<crate::schema::MoveIntent> = w
+        .intents
+        .rows()
+        .into_iter()
+        .filter(|r| r.entity_id == 1)
+        .collect();
+    assert_eq!(rows.len(), 1, "the whiteout inserts one intent row");
+    assert_eq!(
+        enc(&rows[0]),
+        enc(&crate::schema::MoveIntent {
+            entity_id: 1,
+            queue: vec![MoveInput::Step(Direction::East)],
+            last_input_seq: 7,
+            lock_allowance: 0,
+            pending_relocation: Some(WO_DESTINATION),
+        }),
+        "the inserted row: the published queue, acked_seq 7, no allowance, the request"
+    );
+    assert_eq!(
+        enc(&npd_character_of(&w, 1)),
+        character_bytes,
+        "the finish writes no character row"
+    );
+
+    npd_tick(&fx, T0 + 8_000);
+    wo_assert_relocated(&w, "first tick", character, 7);
+}
+
+/// A PvP battle that starts between the whiteout and the tick (A's allowance set to 2, the
+/// request kept) does not stop the relocation: the tick puts A Idle on (8, 3) with an empty queue,
+/// allowance 0 and the request cleared, and leaves the PvP battle Ongoing with its tactical row
+/// as it was.
+///
+/// kills: a battle start that clears the request; a tick that skips the relocation for a battler;
+/// an allowance that survives the relocation.
+#[test]
+fn a_battle_that_starts_before_the_tick_does_not_stop_the_relocation_wr261204k_1() {
+    wo_assert_shipped_destination();
+    let fx = fixture();
+    let (w, _tables) = wo_world(&fx);
+    wo_whited_out_by_fallback(&fx, &w);
+    w.join(b(), 2);
+    w.seed_party(b(), &B_PAIR);
+    let pvp = start_pvp(
+        &fx,
+        a(),
+        &ids(&PAIR),
+        b(),
+        &ids(&B_PAIR),
+        2,
+        pvp_seed(7),
+        T0 + 10_000,
+    );
+    let intent = npd_intent_of(&w, 1);
+    assert_eq!(
+        (intent.lock_allowance, intent.pending_relocation),
+        (2, Some(WO_DESTINATION)),
+        "PRECONDITION: the PvP start set A's allowance and kept the request"
+    );
+    let tactical_before = enc(&w.tactical(pvp));
+    let character_before = npd_character_of(&w, 1);
+
+    npd_tick(&fx, T0 + 11_000);
+    wo_assert_relocated(&w, "A, first tick", character_before, intent.last_input_seq);
+    assert_eq!(
+        w.anchor(pvp).expect("anchor").state.outcome,
+        BattleOutcome::Ongoing,
+        "the PvP battle goes on"
+    );
+    assert_eq!(
+        enc(&w.tactical(pvp)),
+        tactical_before,
+        "the tick leaves the PvP battle's tactical row as it was"
+    );
+}

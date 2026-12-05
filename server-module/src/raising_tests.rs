@@ -4135,3 +4135,136 @@ mod heal_currency {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// whiteout_destination: where a whited-out character is put. Oracles are literals.
+// ---------------------------------------------------------------------------
+
+/// A free heal location `location_id` of `zone_id` on `(tile_x, tile_y)`.
+fn wo_def(location_id: u32, zone_id: u32, tile_x: i32, tile_y: i32) -> game_core::HealLocationDef {
+    game_core::HealLocationDef {
+        location_id,
+        zone_id,
+        tile_x,
+        tile_y,
+        cost_item_id: None,
+        cost_qty: 0,
+        cooldown_ms: 30_000,
+        cost_currency: 0,
+    }
+}
+
+/// [`wo_def`] charging an item, currency and a long cooldown.
+fn wo_priced(
+    location_id: u32,
+    zone_id: u32,
+    tile_x: i32,
+    tile_y: i32,
+) -> game_core::HealLocationDef {
+    game_core::HealLocationDef {
+        cost_item_id: Some(5),
+        cost_qty: 3,
+        cooldown_ms: 9_000_000,
+        cost_currency: 500,
+        ..wo_def(location_id, zone_id, tile_x, tile_y)
+    }
+}
+
+/// The destination from a zone holding several heal locations is the zone's lowest
+/// `location_id`, whatever the slice order, the other zones' ids and the costs.
+///
+/// kills: the first def of the slice; the lowest id of all zones; the highest id of the zone;
+/// the last def of the zone in the slice; the cheapest location of the zone.
+#[test]
+fn whiteout_destination_is_the_lowest_id_heal_location_of_the_zone_wr261204k_1() {
+    let defs = [
+        wo_def(9, 3, 1, 2),
+        wo_def(1, 2, 5, 5),
+        wo_priced(4, 3, 12, 7),
+        wo_def(6, 3, 6, 6),
+    ];
+    assert_eq!(
+        whiteout_destination(&defs, 3),
+        crate::schema::Relocation {
+            zone_id: 3,
+            tile_x: 12,
+            tile_y: 7,
+        },
+        "zone 3's lowest id is location 4 on (12, 7)"
+    );
+}
+
+/// From a zone with no heal location the destination is the lowest `location_id` of all,
+/// in that location's own zone.
+///
+/// kills: the world spawn when the zone has none; the first def of the slice; a fallback
+/// that looks in zone 0 only; the asked zone kept with the location's tile.
+#[test]
+fn whiteout_destination_with_none_in_the_zone_is_the_lowest_id_overall_wr261204k_1() {
+    let defs = [
+        wo_def(8, 0, 2, 2),
+        wo_priced(3, 4, 10, 11),
+        wo_def(6, 0, 3, 3),
+    ];
+    assert_eq!(
+        whiteout_destination(&defs, 5),
+        crate::schema::Relocation {
+            zone_id: 4,
+            tile_x: 10,
+            tile_y: 11,
+        },
+        "no location in zone 5: location 3 of zone 4 on (10, 11)"
+    );
+}
+
+/// With no heal location at all the destination is the world spawn, zone 0 tile (1, 1),
+/// from any zone.
+///
+/// kills: a panic on empty content; the asked zone kept with the spawn tile.
+#[test]
+fn whiteout_destination_with_no_heal_location_is_the_world_spawn_wr261204k_1() {
+    let sp = game_core::spawn();
+    assert_eq!(
+        (sp.x, sp.y),
+        (1, 1),
+        "PRECONDITION: the world spawn is (1, 1)"
+    );
+    for zone in [0, 4] {
+        assert_eq!(
+            whiteout_destination(&[], zone),
+            crate::schema::Relocation {
+                zone_id: 0,
+                tile_x: 1,
+                tile_y: 1,
+            },
+            "from zone {zone} with no heal location: the spawn of zone 0"
+        );
+    }
+}
+
+/// Over the shipped heal locations every zone's destination is zone 0 tile (8, 3).
+///
+/// kills: a rule that keeps the asked zone; the spawn chosen over the shipped location.
+#[test]
+fn whiteout_destination_over_the_shipped_heal_locations_is_zone_0_tile_8_3_wr261204k_1() {
+    let shipped = crate::content_cache::cached_heal_locations().expect("shipped heal locations");
+    assert_eq!(
+        shipped
+            .iter()
+            .map(|d| (d.location_id, d.zone_id, d.tile_x, d.tile_y))
+            .collect::<Vec<_>>(),
+        vec![(1, 0, 8, 3)],
+        "PRECONDITION: one shipped heal location, id 1 in zone 0 on (8, 3)"
+    );
+    for zone in [0, 1, 77] {
+        assert_eq!(
+            whiteout_destination(shipped, zone),
+            crate::schema::Relocation {
+                zone_id: 0,
+                tile_x: 8,
+                tile_y: 3,
+            },
+            "from zone {zone}: the shipped heal tile"
+        );
+    }
+}

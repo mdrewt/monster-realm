@@ -398,6 +398,15 @@ pub fn heal_party(ctx: &ReducerContext, location_id: u32) -> Result<(), String> 
     Ok(())
 }
 
+/// Where a whited-out character standing in `zone` is put.
+#[allow(dead_code)]
+pub(crate) fn whiteout_destination(
+    _defs: &[game_core::HealLocationDef],
+    _zone: u32,
+) -> crate::schema::Relocation {
+    unimplemented!("whiteout_destination")
+}
+
 // ===========================================================================
 // The essence-graph raising layer.
 // All pacing magnitudes below are playtest-tunable placeholders; the
