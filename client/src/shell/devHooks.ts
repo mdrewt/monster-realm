@@ -8,6 +8,7 @@ import { Identity } from 'spacetimedb';
 import type { StoreTradeSessionOffer } from '../net/store';
 import { describeScope, INITIAL_SCOPE } from '../net/worldScope';
 import type { PostStackToggles } from '../render/postStack';
+import { whyRemote } from '../render/renderResolver';
 import { activeUnitOf } from '../tactics/wasm';
 import { ownSessions } from '../ui/tradeSessionModel';
 import { deployPanel, resultsPanel, tacticsBattle } from './battleFrame';
@@ -64,6 +65,42 @@ export function snapshot() {
       history: c.snapshots.map((s) => ({ x: s.tileX, y: s.tileY })),
     })),
     rendered: lastRendered.map((e) => ({ entityId: e.entityId.toString(), x: e.x, y: e.y })),
+    // Why the last frame drew a character where it did, from the resolver's own account of that
+    // frame: the rows it held with their arrival stamps (the interpolation ring, oldest first,
+    // and the newest row), the delay in use, the branch that set the position and the newest
+    // branch change. The rows are the store entry that frame read, so a row that arrives after
+    // the frame shows after the next one. Null for an id the last frame did not draw, and for a
+    // character drawn from the slide clock (the own character once it has a predicted state).
+    why: (entityId: string) => {
+      const id = BigInt(entityId);
+      const drawn = lastRendered.find((e) => e.entityId === id);
+      const account = drawn === undefined ? undefined : whyRemote(drawn);
+      if (account === undefined) return null;
+      const { character, delayMs, branch, lastCause } = account;
+      return {
+        rows: character.snapshots.map((s) => ({
+          tileX: s.tileX,
+          tileY: s.tileY,
+          receivedAt: s.receivedAt,
+        })),
+        row: {
+          tileX: character.row.tileX,
+          tileY: character.row.tileY,
+          facing: character.row.facing,
+          action: character.row.action,
+          moveStartedAtMs: character.row.moveStartedAtMs.toString(),
+          receivedAt: character.rowReceivedAt ?? null,
+        },
+        delayMs,
+        branch,
+        lastCause: {
+          at: lastCause.at,
+          from: lastCause.from ?? null,
+          to: lastCause.to,
+          cause: lastCause.cause,
+        },
+      };
+    },
     monsterCount: store.monsterCount,
     battleCount: store.battleCount,
     ownMonsters: store.ownMonsters(identity).map((m) => ({

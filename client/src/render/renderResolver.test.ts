@@ -3006,7 +3006,8 @@ describe('record and replay through a fresh store and resolver', () => {
     readonly row: StoreCharacter;
   }
 
-  /** The turn in place: a same-tile row facing South while MOVER is continued East past (5,0). */
+  /** The turn in place: a same-tile row facing South on (5,0), while MOVER, left behind by the
+   *  burst, is still walked East toward that tile (drawn at about x 4.37). */
   const TURN_AT = 2150;
   /** A position row (4,0) that tooth (b) moves 40 ms later. */
   const SHIFT_AT = 1660;
@@ -3208,15 +3209,22 @@ describe('record and replay through a fresh store and resolver', () => {
     expect(positions(shifted)).not.toEqual(positions(rec));
   });
 
-  it('the turn in place replayed after the next frame changes the drawn positions [wr261204-v.5]', () => {
-    // Until the turn arrives the remote is continued past (5,0); after it, it is held there.
+  it('the turn in place replayed 150 ms later changes the drawn positions [wr261204-v.5]', () => {
+    // The remote reaches (5,0) at the frame at 2280. With the turn already there it stops on
+    // (5,0); with the turn still to come (2300, before the (5,1) row) the walk is straight and it
+    // is drawn on past (5,0).
     const rec = record();
     const index = SCRIPT.findIndex((e) => e.at === TURN_AT);
     expect(rec.rows[index]!.row.facing).toBe('South');
     expect(rec.rows[index]!.row.tileX).toBe(5);
-    const nextFrame = FRAMES.find((t) => t > TURN_AT)!;
-    const late = replay(withArrival(rec, index, nextFrame + 1));
+    const late = replay(withArrival(rec, index, TURN_AT + 150));
     expect(positions(late)).not.toEqual(positions(rec));
+    const moverAt = (run: Run): EntityLog | undefined =>
+      run.frames.find((f) => f.now === 2280)?.entities.find((e) => e.entityId === MOVER.toString());
+    const stopped = moverAt(rec);
+    expect(stopped, 'MOVER drawn in the recording at 2280').toBeDefined();
+    expect({ x: stopped!.x, y: stopped!.y }).toEqual({ x: 5, y: 0 });
+    expect(moverAt(late)?.x).toBeGreaterThan(5);
   });
 
   it('replaying the same recording twice draws identical frames [wr261204-v.5]', () => {

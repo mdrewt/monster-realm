@@ -505,8 +505,11 @@ export interface PositionChange {
 }
 
 export interface StoredCharacter {
-  /** The newest row. A same-tile update replaces it and nothing else here. */
+  /** The newest row. A same-tile update replaces it and `rowReceivedAt`, and nothing else here. */
   readonly row: StoreCharacter;
+  /** Wall-clock arrival (ms) of the newest row, `row`. Every row sets it, a same-tile row too.
+   *  Absent on a hand-built character. */
+  readonly rowReceivedAt?: number;
   /** Wall-clock arrival of the newest snapshot: the base the next jitter sample is measured
    *  from. */
   readonly receivedAt: number;
@@ -649,6 +652,7 @@ export class AuthoritativeStore {
       this.#chars.set(row.entityId, {
         ...existing,
         row,
+        rowReceivedAt: now,
         turnedInPlace: existing.turnedInPlace === true || row.facing !== existing.row.facing,
       });
       this.#dirty = true;
@@ -740,6 +744,7 @@ export class AuthoritativeStore {
 
     this.#chars.set(row.entityId, {
       row,
+      rowReceivedAt: now,
       // Always real wall-clock time — the jitter base for the NEXT update, written
       // even when the gate skips: gating this baseline would freeze the
       // estimator forever after any idle (each next interval, measured from the stale
