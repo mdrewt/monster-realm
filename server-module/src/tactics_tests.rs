@@ -19,7 +19,7 @@
 //! - Encounter seeds are chosen by calling game-core's own `pick_map_index` / `roll_pack_size`.
 
 use super::{
-    BattleGcSched, TacticalAdvanceSched, TacticalDeadlineSched, BATTLE_SEED_SALT,
+    BattleGcSched, TacticalAdvanceSched, TacticalDeadlineSched, WildStartRefusal, BATTLE_SEED_SALT,
     DEPLOY_WINDOW_UNIT, GC_DELAY_MS,
 };
 use crate::accounts::{new_account_row, requested_deletion};
@@ -265,7 +265,7 @@ pub(crate) fn start(fx: &Fixture, player: Identity, seed: u64, pack: Option<u8>,
     })
     .unwrap_or_else(|e| {
         panic!(
-            "start_wild_tactical refused: {e}; indexes asked: {:?}",
+            "start_wild_tactical refused: {e:?}; indexes asked: {:?}",
             fx.requested_indexes()
         )
     })
@@ -2190,11 +2190,22 @@ fn deploy_deadline_ms_adds_pve_deploy_ms_not_the_window_bt12_2() {
     );
 }
 
-/// `start_wild_tactical` refused for `a()` after `setup`, with the store byte-identical.
+/// A refusal of ordinary play: the grass caller starts nothing and logs nothing.
+fn routine(reason: &str) -> WildStartRefusal {
+    WildStartRefusal::Routine(reason.to_string())
+}
+
+/// A refusal the grass caller logs.
+fn fault(reason: &str) -> WildStartRefusal {
+    WildStartRefusal::Fault(reason.to_string())
+}
+
+/// `start_wild_tactical` refused for `a()` after `setup` with exactly `want` (its class and its
+/// text), with the store byte-identical.
 fn assert_start_refused(
     label: &str,
     pack: Option<u8>,
-    want: &str,
+    want: WildStartRefusal,
     setup: impl FnOnce(&Fixture, &World<'_>),
 ) {
     let fx = fixture();
@@ -2206,7 +2217,7 @@ fn assert_start_refused(
         let seed = seed_for(1, Some(1));
         super::start_wild_tactical(ctx, a(), seed, seed, pack)
     });
-    assert_eq!(got, Err(want.to_string()), "{label}");
+    assert_eq!(got, Err(want), "{label}");
     assert_eq!(
         changed(&before, &w.snapshot()),
         none(),
@@ -2216,16 +2227,16 @@ fn assert_start_refused(
 
 #[test]
 fn start_refuses_bad_packs_busy_or_unfit_parties_and_writes_nothing_bt8_2() {
-    assert_start_refused("pack 4", Some(4), "pack must be 1..=3", |_, w| {
+    assert_start_refused("pack 4", Some(4), fault("pack must be 1..=3"), |_, w| {
         w.seed_party(a(), &TRIO);
     });
-    assert_start_refused("pack 0", Some(0), "pack must be 1..=3", |_, w| {
+    assert_start_refused("pack 0", Some(0), fault("pack must be 1..=3"), |_, w| {
         w.seed_party(a(), &TRIO);
     });
     assert_start_refused(
         "pack beyond the conscious party",
         Some(3),
-        "pack 3 exceeds the conscious party (2)",
+        fault("pack 3 exceeds the conscious party (2)"),
         |_, w| {
             w.seed_party(a(), &PAIR);
             let mut down = party_monster(a(), (13, 3, 2, 180));
@@ -2236,7 +2247,7 @@ fn start_refuses_bad_packs_busy_or_unfit_parties_and_writes_nothing_bt8_2() {
     assert_start_refused(
         "already in a battle",
         None,
-        "already in an ongoing battle",
+        routine("already in an ongoing battle"),
         |fx, w| {
             w.seed_party(a(), &PAIR);
             start(fx, a(), seed_for(1, Some(1)), None, T0 - 10);
@@ -2245,7 +2256,7 @@ fn start_refuses_bad_packs_busy_or_unfit_parties_and_writes_nothing_bt8_2() {
     assert_start_refused(
         "whole party fainted",
         None,
-        "party has no conscious monster",
+        routine("party has no conscious monster"),
         |_, w| {
             for spec in PAIR {
                 let mut m = party_monster(a(), spec);
@@ -2254,11 +2265,11 @@ fn start_refuses_bad_packs_busy_or_unfit_parties_and_writes_nothing_bt8_2() {
             }
         },
     );
-    assert_start_refused("no party", None, "no party monster", |_, _| {});
+    assert_start_refused("no party", None, fault("no party monster"), |_, _| {});
     assert_start_refused(
         "party monster in a trade",
         None,
-        "monster is in an active trade",
+        routine("monster is in an active trade"),
         |_, w| {
             w.seed_party(a(), &PAIR);
             w.offers.seed(&offer(1, a(), b(), vec![12]));
@@ -2267,7 +2278,7 @@ fn start_refuses_bad_packs_busy_or_unfit_parties_and_writes_nothing_bt8_2() {
     assert_start_refused(
         "subject mid-grace",
         None,
-        crate::guards::REJECT_DELETION_GATED,
+        routine(crate::guards::REJECT_DELETION_GATED),
         |_, w| {
             w.seed_party(a(), &PAIR);
             w.accounts.seed(&requested_deletion(
@@ -2276,10 +2287,21 @@ fn start_refuses_bad_packs_busy_or_unfit_parties_and_writes_nothing_bt8_2() {
             ));
         },
     );
-    assert_start_refused("no character", None, "no character", |_, w| {
+    assert_start_refused("no character", None, fault("no character"), |_, w| {
         w.seed_party(a(), &PAIR);
         assert_eq!(w.characters.remove(1), 1);
     });
+    // A party monster whose species the content lacks is a fault, not ordinary play.
+    assert_start_refused(
+        "party monster of a species the content lacks",
+        None,
+        fault("species 9999 not in content"),
+        |_, w| {
+            let mut m = party_monster(a(), (11, 1, 0, 200));
+            m.species_id = 9_999;
+            w.seed_monster(&m);
+        },
+    );
 }
 
 /// A forced pack of two waits in Deploying, so no auto-deploy dry run (whose own escrow guard
@@ -2302,7 +2324,7 @@ fn wild_start_refuses_an_escrowed_party_monster_for_a_deploying_pack_bt17_2() {
         assert_start_refused(
             &format!("pack 2, monster {escrowed} offered by the walker"),
             Some(2),
-            "monster is in an active trade",
+            routine("monster is in an active trade"),
             |_, w| {
                 w.seed_party(a(), &TRIO);
                 w.offers.seed(&offer(1, a(), b(), vec![escrowed]));
@@ -2312,7 +2334,7 @@ fn wild_start_refuses_an_escrowed_party_monster_for_a_deploying_pack_bt17_2() {
     assert_start_refused(
         "pack 2, monster 12 asked for by a third player",
         Some(2),
-        "monster is in an active trade",
+        routine("monster is in an active trade"),
         |_, w| {
             w.seed_party(a(), &TRIO);
             w.offers.seed(&TradeOffer {
@@ -2321,6 +2343,165 @@ fn wild_start_refuses_an_escrowed_party_monster_for_a_deploying_pack_bt17_2() {
             });
         },
     );
+}
+
+/// The two wild-start calls the trade-held arms below make: a forced pack of two (Deploying, no
+/// auto-deploy) and the natural pack of one (auto-deploys).
+fn trade_held_calls() -> [(&'static str, u64, Option<u8>); 2] {
+    [
+        ("forced pack 2", seed_for(4, None), Some(2)),
+        ("natural pack 1", seed_for(1, Some(1)), None),
+    ]
+}
+
+/// `start_wild_tactical` for `a()` as the grass path calls it (sender = the module).
+fn trade_held_start(fx: &Fixture, seed: u64, pack: Option<u8>) -> Result<u64, WildStartRefusal> {
+    fx.run_as_at(module(), at(T0), |ctx| {
+        super::start_wild_tactical(ctx, a(), seed, seed, pack)
+    })
+}
+
+/// The trade-session tables `reject_if_monster_locked` reads, registered on top of the tactics
+/// world; returns the primary handle.
+fn trade_session_table(fx: &Fixture) -> Handle<'_, crate::schema::TradeSession, u64> {
+    use crate::schema::TradeSession;
+    let sessions = fx
+        .table_keyed::<TradeSession, u64>("trade_session", "session_id", |r| r.session_id)
+        .writable()
+        .unique();
+    let _ = fx.table::<TradeSession>("trade_session", "opener", |r| r.opener);
+    let _ = fx.table::<TradeSession>("trade_session", "partner", |r| r.partner);
+    sessions
+}
+
+/// Session 700 between `a()` and `b()` whose `a()` side lists monster 12: `a()` opens it
+/// (`walker_opens`) or is its partner, and `a()`'s side is `confirmed` or not. The other side is
+/// empty and unconfirmed.
+fn walker_session(walker_opens: bool, confirmed: bool) -> crate::schema::TradeSession {
+    use game_core::trading::TradeSessionOffer;
+    let listed = TradeSessionOffer {
+        monster_ids: vec![12],
+        ..Default::default()
+    };
+    let (opener, partner) = if walker_opens { (a(), b()) } else { (b(), a()) };
+    let (opener_offer, partner_offer) = if walker_opens {
+        (listed, TradeSessionOffer::default())
+    } else {
+        (TradeSessionOffer::default(), listed)
+    };
+    crate::schema::TradeSession {
+        session_id: 700,
+        opener,
+        partner,
+        opener_offer,
+        partner_offer,
+        opener_confirmed: walker_opens && confirmed,
+        partner_confirmed: !walker_opens && confirmed,
+        revision: 0,
+        created_at_ms: T0,
+    }
+}
+
+/// A party monster held by a trade refuses the wild start as ROUTINE play with the trade text,
+/// and nothing is written: monster 12 of the walker's trio in an active offer the walker
+/// initiated, in another player's offer naming it on the walker's (counterparty) side, on the
+/// walker's confirmed side of a session it opened, and on the walker's confirmed side of a
+/// session it joined as partner. Each arm runs at a forced pack of two and at the natural pack
+/// of one. The control: the same sessions with the walker's side unconfirmed start the battle.
+///
+/// kills: the trade-held refusal classed as a fault (the grass caller would log it and charge its
+/// limiter); its text changed; the session source left out of the start's trade guard.
+#[test]
+fn a_wild_start_refused_for_a_trade_held_party_monster_is_routine_and_writes_nothing_wr261204g_1() {
+    type OfferArm = (&'static str, fn() -> TradeOffer);
+    let offer_arms: [OfferArm; 2] = [
+        ("the walker's own offer lists monster 12", || {
+            offer(1, a(), b(), vec![12])
+        }),
+        (
+            "another player's offer asks the walker for monster 12",
+            || TradeOffer {
+                counterparty_monster_ids: vec![12],
+                ..offer(1, b(), a(), Vec::new())
+            },
+        ),
+    ];
+    for (arm, trade) in offer_arms {
+        for (call, seed, pack) in trade_held_calls() {
+            let fx = fixture();
+            let w = world(&fx);
+            w.join(a(), 1);
+            w.seed_party(a(), &TRIO);
+            w.offers.seed(&trade());
+            let before = w.snapshot();
+            assert_eq!(
+                trade_held_start(&fx, seed, pack),
+                Err(WildStartRefusal::Routine(
+                    "monster is in an active trade".to_string()
+                )),
+                "{arm}, {call}: a routine refusal with the trade text"
+            );
+            assert_eq!(
+                changed(&before, &w.snapshot()),
+                none(),
+                "{arm}, {call}: the refused start writes nothing"
+            );
+        }
+    }
+    for (arm, walker_opens) in [
+        ("the walker opened the session", true),
+        ("the walker is the session's partner", false),
+    ] {
+        for (call, seed, pack) in trade_held_calls() {
+            let fx = fixture();
+            let w = world(&fx);
+            let sessions = trade_session_table(&fx);
+            w.join(a(), 1);
+            w.seed_party(a(), &TRIO);
+            sessions.seed(&walker_session(walker_opens, true));
+            let before = (w.snapshot(), row_set(&sessions.rows()));
+            assert_eq!(
+                trade_held_start(&fx, seed, pack),
+                Err(WildStartRefusal::Routine(
+                    "monster is in an active trade".to_string()
+                )),
+                "{arm}, {call}: the walker's confirmed side refuses as routine play"
+            );
+            let after = (w.snapshot(), row_set(&sessions.rows()));
+            assert_eq!(
+                changed(&before.0, &after.0),
+                none(),
+                "{arm}, {call}: the refused start writes nothing"
+            );
+            assert_eq!(
+                before.1, after.1,
+                "{arm}, {call}: the session row is unchanged"
+            );
+        }
+    }
+    // Control: with the walker's side unconfirmed the same session holds nothing.
+    for (arm, walker_opens) in [
+        ("the walker opened the session", true),
+        ("the walker is the session's partner", false),
+    ] {
+        for (call, seed, pack) in trade_held_calls() {
+            let fx = fixture();
+            let w = world(&fx);
+            let sessions = trade_session_table(&fx);
+            w.join(a(), 1);
+            w.seed_party(a(), &TRIO);
+            sessions.seed(&walker_session(walker_opens, false));
+            let id = trade_held_start(&fx, seed, pack).unwrap_or_else(|e| {
+                panic!("{arm}, {call}: an unconfirmed side must not refuse; got Err({e:?})")
+            });
+            let anchor = w.anchor(id).expect("the started battle's anchor");
+            assert_eq!(
+                (anchor.player_identity, anchor.state.outcome),
+                (a(), BattleOutcome::Ongoing),
+                "{arm}, {call}: the walker's battle started"
+            );
+        }
+    }
 }
 
 // ===========================================================================
@@ -2495,11 +2676,15 @@ fn wild_gate_setup(w: &World<'_>) {
     w.seed_party(a(), &PAIR);
 }
 
-/// The grass path's call: the module starts A's wild battle.
+/// The grass path's call: the module starts A's wild battle. The refusal is projected to its text,
+/// the shape the PvP start shares with it in the deletion-gate matrix.
 fn wild_gate_call(fx: &Fixture) -> Result<u64, String> {
     let seed = seed_for(1, Some(1));
     fx.run_as_at(module(), at(T0), |ctx| {
         super::start_wild_tactical(ctx, a(), seed, seed, None)
+    })
+    .map_err(|e| match e {
+        WildStartRefusal::Routine(r) | WildStartRefusal::Fault(r) => r,
     })
 }
 
@@ -2546,7 +2731,7 @@ fn wild_start_keeps_every_wild_seed_in_battle_wild_unit_under_the_returned_id_bt
         fx.run_as_at(module(), at(now), |ctx| {
             super::start_wild_tactical(ctx, who, encounter, battle_seed(encounter), pack)
         })
-        .unwrap_or_else(|e| panic!("start_wild_tactical refused: {e}"))
+        .unwrap_or_else(|e| panic!("start_wild_tactical refused: {e:?}"))
     };
     let id_a = start_split(a(), seed_a, Some(3), T0);
     let id_b = start_split(b(), seed_b, None, T0 + 1_000);
@@ -2623,7 +2808,9 @@ fn a_terminal_pvp_anchor_no_longer_blocks_a_wild_start_for_either_side_bt17_2() 
         });
         assert_eq!(
             got,
-            Err("already in an ongoing battle".to_string()),
+            Err(WildStartRefusal::Routine(
+                "already in an ongoing battle".to_string()
+            )),
             "PRECONDITION: {who} is held by the Ongoing PvP anchor"
         );
         assert_eq!(changed(&before, &w.snapshot()), none());
@@ -8053,7 +8240,9 @@ fn a_practice_player_queues_cancels_and_plays_a_side_b_unit_as_side_b() {
 // an empty `character.move_queue` and moves neither battler.
 //
 // The start functions write no `character` row: `movement_tick` stays the only writer of
-// `character.move_queue` / `character.acked_seq`, and the next tick publishes the empty queue.
+// `character.move_queue` / `character.acked_seq`. A start made by the tick is published by that
+// tick's one `character` write, which carries the empty queue; a start made by a reducer writes no
+// `character` row, and the next tick publishes the empty queue.
 // Oracles are whole rows (BSATN-compared through `enc`, as the snapshots are) and tiles.
 
 /// A private move intent: `queue` undrained, `seq` the last accepted input seq.
@@ -8309,14 +8498,14 @@ fn a_wild_battle_start_empties_the_players_queue_keeps_its_seq_and_writes_no_cha
 
 /// The same through the live path: a walker with a queued step onto grass plus a second queued input
 /// (seq 9), the always-firing table and a one-monster party. One tick applies the step and starts
-/// exactly one battle with the walker in it; the private queue is then empty with seq 9 kept, while
-/// the character row shows what that tick published (the second input, seq 9). A second tick
-/// (battle still ongoing) publishes the empty queue and leaves the tile.
+/// exactly one battle with the walker in it; after that tick the private queue is empty with seq 9
+/// kept AND the character row publishes that same empty queue with seq 9. A second tick (battle
+/// still ongoing) leaves the tile, the empty public queue and the seq as they were.
 ///
-/// kills: the queue left intact (the second tick still publishes the stale input); the drop done
-/// only on a direct call; the start writing the character row.
+/// kills: the queue left intact; the drop done only on a direct call; the tick publishing its
+/// post-drain queue (the second input) when its own grass step started the battle.
 #[test]
-fn a_battle_started_by_the_zone_tick_empties_the_walkers_queue_and_the_next_tick_publishes_it_np_d_1(
+fn a_battle_started_by_the_zone_tick_empties_the_walkers_queue_and_publishes_it_in_that_tick_wr261204g_2(
 ) {
     let fx = fixture();
     let w = npd_tick_world(&fx);
@@ -8356,8 +8545,8 @@ fn a_battle_started_by_the_zone_tick_empties_the_walkers_queue_and_the_next_tick
     );
     assert_eq!(
         (after_first.move_queue, after_first.acked_seq),
-        (vec![MoveInput::Step(dir)], 9),
-        "for one tick the public row shows what the triggering tick published"
+        (Vec::<MoveInput>::new(), 9),
+        "the tick that started the battle publishes the empty queue with the kept seq"
     );
 
     npd_tick(&fx, T0 + 1_000);
@@ -8370,7 +8559,7 @@ fn a_battle_started_by_the_zone_tick_empties_the_walkers_queue_and_the_next_tick
     assert_eq!(
         (after_second.move_queue, after_second.acked_seq),
         (Vec::<MoveInput>::new(), 9),
-        "the next tick publishes the empty queue with the kept seq"
+        "the next tick keeps the empty queue and the kept seq"
     );
 }
 
@@ -8381,18 +8570,24 @@ fn a_battle_started_by_the_zone_tick_empties_the_walkers_queue_and_the_next_tick
 /// kills: a drop placed before the last fallible step.
 #[test]
 fn a_refused_wild_start_leaves_the_players_queue_and_the_world_as_they_were_np_d_1() {
-    type Fault = (&'static str, &'static str, fn(&mut Monster));
+    /// (label, routine (else a fault), the refusal's text (exact for routine, contained for a
+    /// fault), the row corruption that triggers it).
+    type Fault = (&'static str, bool, &'static str, fn(&mut Monster));
     let faults: [Fault; 2] = [
         (
             "early: the whole party fainted",
+            true,
             crate::battle::NO_CONSCIOUS_MONSTER_REASON,
             |m| m.current_hp = 0,
         ),
-        ("late: the deploy dry run refuses", "ZeroDefense", |m| {
-            m.stat_defense = 0
-        }),
+        (
+            "late: the deploy dry run refuses",
+            false,
+            "ZeroDefense",
+            |m| m.stat_defense = 0,
+        ),
     ];
-    for (label, reason, corrupt) in faults {
+    for (label, is_routine, reason, corrupt) in faults {
         let fx = fixture();
         let w = world(&fx);
         npd_join_queued(
@@ -8414,10 +8609,18 @@ fn a_refused_wild_start_leaves_the_players_queue_and_the_world_as_they_were_np_d
             super::start_wild_tactical(ctx, a(), 7, 7, None)
         });
         let e = got.expect_err("the start is refused");
-        assert!(
-            e.contains(reason),
-            "{label}: refused for the intended reason, got {e:?}"
-        );
+        if is_routine {
+            assert_eq!(
+                e,
+                routine(reason),
+                "{label}: refused as routine play for the intended reason"
+            );
+        } else {
+            assert!(
+                matches!(&e, WildStartRefusal::Fault(r) if r.contains(reason)),
+                "{label}: refused as a fault for the intended reason, got {e:?}"
+            );
+        }
         assert_eq!(
             changed(&before, &w.snapshot()),
             none(),

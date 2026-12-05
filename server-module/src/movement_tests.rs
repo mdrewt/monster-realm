@@ -2016,8 +2016,11 @@ mod nh {
                 });
                 let e = got.expect_err("the deploy refuses the corrupt monster");
                 assert!(
-                    e.contains(deploy_error),
-                    "{label}: the writer returns the deploy's own refusal, got {e:?}"
+                    matches!(
+                        &e,
+                        crate::tactics::WildStartRefusal::Fault(r) if r.contains(deploy_error)
+                    ),
+                    "{label}: the writer returns the deploy's own refusal as a fault, got {e:?}"
                 );
                 assert_eq!(
                     bt16_counts(&w),
@@ -2616,10 +2619,11 @@ mod nh {
     /// one hour later — the answer is the number of checks suppressed in between. The retired
     /// `begin_encounter_error` event never fires.
     ///
-    /// kills: the `e == REJECT_DELETION_GATED` skip inverted or deleted (the gated walker is
-    /// charged / logged); the `e != NO_CONSCIOUS_MONSTER_REASON` filter inverted or deleted (the
-    /// fainted party is charged / logged, the fault skipped); the limiter check bypassed (the
-    /// in-window fault logs a second line); the log line deleted or its event renamed.
+    /// kills: the tick's match on the refusal's class inverted or widened (a routine refusal —
+    /// the gated walker, the fainted party — is charged / logged, or the fault is skipped); the
+    /// deletion gate or the no-conscious-monster refusal classed as a fault; the limiter check
+    /// bypassed (the in-window fault logs a second line); the log line deleted or its event
+    /// renamed.
     #[test]
     fn nh_movement_tick_wild_start_failures_log_and_charge_the_limiter_by_reason_only_bt16_1() {
         log::set_logger(&MV_LOGS).expect("no logger installed in this test process (nextest)");
@@ -2729,6 +2733,487 @@ mod nh {
             Vec::<(String, String)>::new(),
             "the retired 1v1 begin_encounter_error event never fires"
         );
+    }
+
+    /// `who` (entity `entity_id`) standing on `start` in zone 0 with `queue` queued privately and
+    /// published on its character row, `seq` on both.
+    fn walker_queued(
+        w: &tt::World<'_>,
+        who: Identity,
+        entity_id: u64,
+        start: game_core::TilePos,
+        queue: Vec<MoveInput>,
+        seq: u64,
+    ) {
+        w.players.seed(&Player {
+            identity: who,
+            entity_id,
+            name: String::new(),
+            online: true,
+            discriminator: 0,
+            lead_level: 0,
+        });
+        w.characters.seed(&Character {
+            zone_id: 0,
+            tile_x: start.x,
+            tile_y: start.y,
+            acked_seq: seq,
+            ..character(entity_id, queue.clone(), ActionState::Idle)
+        });
+        w.intents.seed(&intent(entity_id, queue, seq));
+    }
+
+    /// The character row of `entity_id` in the tactical world.
+    fn char_row(w: &tt::World<'_>, entity_id: u64) -> Character {
+        w.characters
+            .rows()
+            .into_iter()
+            .find(|c| c.entity_id == entity_id)
+            .unwrap_or_else(|| panic!("entity {entity_id} has a character row"))
+    }
+
+    /// The move_intent row of `entity_id` in the tactical world.
+    fn intent_row(w: &tt::World<'_>, entity_id: u64) -> MoveIntent {
+        w.intents
+            .rows()
+            .into_iter()
+            .find(|i| i.entity_id == entity_id)
+            .unwrap_or_else(|| panic!("entity {entity_id} has a move_intent row"))
+    }
+
+    /// Put the walker (entity 1) back on `start` with one step `dir` queued (seq 0).
+    fn put_walker_back(w: &tt::World<'_>, start: game_core::TilePos, dir: Direction) {
+        assert_eq!(w.characters.remove(1), 1, "the walker's row is re-seeded");
+        w.characters.seed(&Character {
+            zone_id: 0,
+            tile_x: start.x,
+            tile_y: start.y,
+            ..character(1, vec![MoveInput::Step(dir)], ActionState::Idle)
+        });
+        assert_eq!(w.intents.remove(1), 1, "and so is its intent row");
+        w.intents.seed(&intent(1, vec![MoveInput::Step(dir)], 0));
+    }
+
+    /// The battle anchors the walker `a()` plays in.
+    fn walker_anchors(w: &tt::World<'_>) -> usize {
+        w.battles
+            .rows()
+            .iter()
+            .filter(|r| r.player_identity == a())
+            .count()
+    }
+
+    /// The trade-session tables the start's trade guard reads, registered on top of the tactical
+    /// world; returns the primary handle.
+    fn trade_sessions(fx: &Fixture) -> Handle<'_, crate::schema::TradeSession, u64> {
+        use crate::schema::TradeSession;
+        let sessions = fx
+            .table_keyed::<TradeSession, u64>("trade_session", "session_id", |r| r.session_id)
+            .writable()
+            .unique();
+        let _ = fx.table::<TradeSession>("trade_session", "opener", |r| r.opener);
+        let _ = fx.table::<TradeSession>("trade_session", "partner", |r| r.partner);
+        sessions
+    }
+
+    /// With the limiter asked at `t`, a tick at `t + 1` whose grass start is refused for a
+    /// trade-held lead applies the step, opens no battle, logs no `wild_start_error` line and
+    /// charges neither the window nor the suppressed counter.
+    fn assert_primed_trade_refusal_is_uncharged(
+        label: &str,
+        fx: &Fixture,
+        w: &tt::World<'_>,
+        t: i64,
+        to: game_core::TilePos,
+    ) {
+        let limiter = &crate::movement::WILD_START_ERR_LIMITER;
+        let window = crate::movement::ENCOUNTER_ERR_WINDOW_MS;
+        assert!(limiter.check(t, window).is_some(), "{label}: primed");
+        bt16_tick(fx, t + 1);
+        assert_eq!(
+            bt16_walker_at(w),
+            (to.x, to.y),
+            "{label}: the step onto grass was applied"
+        );
+        assert_eq!(
+            limiter.check(t + 3_600_000, window),
+            Some(0),
+            "{label}: neither the window nor the suppressed counter was charged"
+        );
+        assert_eq!(bt16_counts(w), [0; 6], "{label}: no battle opened");
+        assert_eq!(
+            mv_lines("wild_start_error"),
+            Vec::<(String, String)>::new(),
+            "{label}: a trade-held party is never logged as an error"
+        );
+    }
+
+    /// With the trade row gone, the walker put back on the approach tile steps onto the grass
+    /// again and exactly one battle opens for it: the trigger fires in this fixture and the trade
+    /// row was the only thing refusing.
+    fn assert_control_starts(
+        label: &str,
+        fx: &Fixture,
+        w: &tt::World<'_>,
+        t: i64,
+        start: game_core::TilePos,
+        dir: Direction,
+    ) {
+        put_walker_back(w, start, dir);
+        bt16_tick(fx, t);
+        assert_eq!(
+            walker_anchors(w),
+            1,
+            "{label}: control: with the trade row removed the same step starts one battle"
+        );
+    }
+
+    /// A grass start refused because a party monster is held by a trade is ordinary play on the
+    /// live path: no `wild_start_error` line and no charge to `WILD_START_ERR_LIMITER`, whether the
+    /// limiter was never asked in this process (a charge would log) or primed (a charge shows as a
+    /// suppressed count an hour later); for the walker's own offer and for its confirmed session
+    /// side. Each arm's control removes the trade row and the same step opens one battle. A writer
+    /// fault (a lead of a species the content lacks) still logs one structured line and charges
+    /// the limiter.
+    ///
+    /// kills: the trade-held refusal treated as a fault by the tick (logged, or the limiter asked);
+    /// every refusal silenced (the fault arm logs nothing).
+    #[test]
+    fn nh_movement_tick_refuses_a_trade_held_partys_wild_start_without_a_log_line_or_a_limiter_charge_wr261204g_1(
+    ) {
+        log::set_logger(&MV_LOGS).expect("no logger installed in this test process (nextest)");
+        log::set_max_level(log::LevelFilter::Info);
+        let limiter = &crate::movement::WILD_START_ERR_LIMITER;
+        let window = crate::movement::ENCOUNTER_ERR_WINDOW_MS;
+        let (start, dir) = bt16_approach(true);
+        let to = start.step(dir);
+
+        // Unprimed: the limiter has never been asked in this process, so a charge would log.
+        {
+            let label = "an active offer, limiter unprimed";
+            let t = T0 + 100_000_000;
+            let fx = fixture();
+            let w = bt16_world(&fx, bt16_always());
+            bt16_walker(&w, start, dir, vec![bt16_lead()]);
+            w.offers.seed(&tt::offer(1, a(), b(), vec![11]));
+            bt16_tick(&fx, t);
+            assert_eq!(
+                bt16_walker_at(&w),
+                (to.x, to.y),
+                "{label}: the step onto grass was applied"
+            );
+            assert_eq!(bt16_counts(&w), [0; 6], "{label}: no battle opened");
+            assert_eq!(
+                mv_lines("wild_start_error"),
+                Vec::<(String, String)>::new(),
+                "{label}: a trade-held party is never logged as an error"
+            );
+            assert_eq!(w.offers.remove(1), 1, "{label}: the offer is withdrawn");
+            assert_control_starts(label, &fx, &w, t + 4_000_000, start, dir);
+        }
+
+        // Primed, the walker's own active offer.
+        {
+            let label = "an active offer, limiter primed";
+            let t = T0 + 200_000_000;
+            let fx = fixture();
+            let w = bt16_world(&fx, bt16_always());
+            bt16_walker(&w, start, dir, vec![bt16_lead()]);
+            w.offers.seed(&tt::offer(1, a(), b(), vec![11]));
+            assert_primed_trade_refusal_is_uncharged(label, &fx, &w, t, to);
+            assert_eq!(w.offers.remove(1), 1, "{label}: the offer is withdrawn");
+            assert_control_starts(label, &fx, &w, t + 4_000_000, start, dir);
+        }
+
+        // Primed, the walker's confirmed side of a trade session.
+        {
+            let label = "a confirmed session side, limiter primed";
+            let t = T0 + 300_000_000;
+            let fx = fixture();
+            let w = bt16_world(&fx, bt16_always());
+            let sessions = trade_sessions(&fx);
+            bt16_walker(&w, start, dir, vec![bt16_lead()]);
+            sessions.seed(&crate::schema::TradeSession {
+                session_id: 700,
+                opener: a(),
+                partner: b(),
+                opener_offer: game_core::trading::TradeSessionOffer {
+                    monster_ids: vec![11],
+                    ..Default::default()
+                },
+                partner_offer: game_core::trading::TradeSessionOffer::default(),
+                opener_confirmed: true,
+                partner_confirmed: false,
+                revision: 0,
+                created_at_ms: T0,
+            });
+            assert_primed_trade_refusal_is_uncharged(label, &fx, &w, t, to);
+            assert_eq!(sessions.remove(700), 1, "{label}: the session is closed");
+            assert_control_starts(label, &fx, &w, t + 4_000_000, start, dir);
+        }
+
+        // A writer fault, unprimed by this arm: every earlier emit is far outside the window.
+        {
+            let t = T0 + 400_000_000;
+            let fx = fixture();
+            let w = bt16_world(&fx, bt16_always());
+            let mut lead = bt16_lead();
+            lead.species_id = 9_999;
+            bt16_walker(&w, start, dir, vec![lead]);
+            bt16_tick(&fx, t);
+            assert_eq!(
+                bt16_walker_at(&w),
+                (to.x, to.y),
+                "the step onto grass was applied"
+            );
+            let lines = mv_lines("wild_start_error");
+            assert_eq!(lines.len(), 1, "a writer fault is logged once: {lines:?}");
+            let (target, line) = &lines[0];
+            assert_eq!(
+                target, "monster_realm_module::movement",
+                "logged by movement"
+            );
+            assert!(
+                line.starts_with("{\"evt\":\"wild_start_error\",\"zone\":0,\"reason\":\"")
+                    && line.ends_with("\",\"suppressed\":0}"),
+                "the structured wild_start_error line: {line}"
+            );
+            assert!(
+                line.contains("species 9999 not in content"),
+                "the line carries the writer's refusal: {line}"
+            );
+            assert_eq!(bt16_counts(&w), [0; 6], "the fault opened no battle");
+            put_walker_back(&w, start, dir);
+            bt16_tick(&fx, t + 1);
+            assert_eq!(
+                mv_lines("wild_start_error").len(),
+                1,
+                "inside the window the second fault is suppressed, not logged"
+            );
+            assert_eq!(
+                limiter.check(t + 3_600_000, window),
+                Some(1),
+                "and counted exactly once"
+            );
+        }
+    }
+
+    /// A tick whose grass step starts a wild battle publishes the walker's EMPTY queue (seq kept)
+    /// in its one `character` write, and the private row is `{[], 9}` after it; the next ticks keep
+    /// both. A bystander walking in the same tick, seeded before or after the walker, keeps its own
+    /// post-drain queue on both rows, and the tick writes one `character` row per character.
+    ///
+    /// kills: the tick publishing its post-drain queue when its own step started a battle; a
+    /// second `character` write for the walker; the bystander's queue emptied because another
+    /// character's step started a battle.
+    #[test]
+    fn nh_a_tick_that_starts_a_wild_battle_publishes_the_empty_queue_in_its_one_character_write_wr261204g_2(
+    ) {
+        let (start, dir) = bt16_approach(true);
+        let to = start.step(dir);
+        let walk = vec![MoveInput::Step(dir), MoveInput::Step(dir)];
+
+        // The walker alone in the zone.
+        {
+            let fx = fixture();
+            let w = bt16_world(&fx, bt16_always());
+            walker_queued(&w, a(), 1, start, walk.clone(), 9);
+            w.seed_monster(&bt16_lead());
+            fx.reset_writes();
+            bt16_tick(&fx, T0);
+            let anchors = w.battles.rows();
+            assert_eq!(anchors.len(), 1, "exactly one battle started");
+            assert_eq!(anchors[0].player_identity, a(), "the walker is the battler");
+            assert_eq!(
+                anchors[0].state.outcome,
+                BattleOutcome::Ongoing,
+                "the battle is ongoing"
+            );
+            let ch = char_row(&w, 1);
+            assert_eq!((ch.tile_x, ch.tile_y), (to.x, to.y), "the step was applied");
+            assert_eq!(
+                (ch.move_queue, ch.acked_seq),
+                (Vec::<MoveInput>::new(), 9),
+                "the starting tick publishes the empty queue with seq 9"
+            );
+            assert_eq!(
+                fx.writes_to("character"),
+                1,
+                "the walker's character row is written once"
+            );
+            assert_eq!(
+                tt::enc(&intent_row(&w, 1)),
+                tt::enc(&intent(1, vec![], 9)),
+                "the private row is empty with seq 9"
+            );
+
+            bt16_tick(&fx, T0 + 1_000);
+            let ch = char_row(&w, 1);
+            assert_eq!(
+                (ch.tile_x, ch.tile_y),
+                (to.x, to.y),
+                "second tick: the walker stays put"
+            );
+            assert_eq!(
+                (ch.move_queue, ch.acked_seq),
+                (Vec::<MoveInput>::new(), 9),
+                "second tick: the public queue stays empty with seq 9"
+            );
+            assert_eq!(
+                tt::enc(&intent_row(&w, 1)),
+                tt::enc(&intent(1, vec![], 9)),
+                "second tick: the private row stays empty with seq 9"
+            );
+
+            fx.reset_writes();
+            bt16_tick(&fx, T0 + 2_000);
+            assert_eq!(
+                fx.writes_to("character"),
+                0,
+                "third tick: nothing left to publish"
+            );
+            let ch = char_row(&w, 1);
+            assert_eq!(
+                (ch.move_queue, ch.acked_seq),
+                (Vec::<MoveInput>::new(), 9),
+                "third tick: queue and seq unchanged"
+            );
+        }
+
+        // A bystander walking in the same tick, in both seeding orders.
+        let (by_start, by_dir) = bt16_approach(false);
+        let by_to = by_start.step(by_dir);
+        for bystander_first in [true, false] {
+            let order = if bystander_first {
+                "bystander seeded first"
+            } else {
+                "walker seeded first"
+            };
+            let fx = fixture();
+            let w = bt16_world(&fx, bt16_always());
+            let by_walk = vec![MoveInput::Step(by_dir), MoveInput::Step(by_dir)];
+            if bystander_first {
+                walker_queued(&w, b(), 2, by_start, by_walk, 5);
+                walker_queued(&w, a(), 1, start, walk.clone(), 9);
+            } else {
+                walker_queued(&w, a(), 1, start, walk.clone(), 9);
+                walker_queued(&w, b(), 2, by_start, by_walk, 5);
+            }
+            w.seed_monster(&bt16_lead());
+            fx.reset_writes();
+            bt16_tick(&fx, T0);
+            let anchors = w.battles.rows();
+            assert_eq!(anchors.len(), 1, "{order}: exactly one battle started");
+            assert_eq!(
+                anchors[0].player_identity,
+                a(),
+                "{order}: the walker is the battler"
+            );
+            assert_eq!(
+                anchors[0].state.outcome,
+                BattleOutcome::Ongoing,
+                "{order}: the battle is ongoing"
+            );
+            let ch = char_row(&w, 1);
+            assert_eq!(
+                (ch.tile_x, ch.tile_y, ch.move_queue, ch.acked_seq),
+                (to.x, to.y, Vec::<MoveInput>::new(), 9),
+                "{order}: the walker stands on the grass with the empty queue and seq 9 published"
+            );
+            assert_eq!(
+                tt::enc(&intent_row(&w, 1)),
+                tt::enc(&intent(1, vec![], 9)),
+                "{order}: the walker's private row is empty with seq 9"
+            );
+            let by = char_row(&w, 2);
+            assert_eq!(
+                (by.tile_x, by.tile_y, by.move_queue, by.acked_seq),
+                (by_to.x, by_to.y, vec![MoveInput::Step(by_dir)], 5),
+                "{order}: the bystander moved one tile and publishes its post-drain queue, seq 5"
+            );
+            assert_eq!(
+                tt::enc(&intent_row(&w, 2)),
+                tt::enc(&intent(2, vec![MoveInput::Step(by_dir)], 5)),
+                "{order}: the bystander's private row keeps its post-drain queue, seq 5"
+            );
+            assert_eq!(
+                fx.writes_to("character"),
+                2,
+                "{order}: one character write per character"
+            );
+        }
+    }
+
+    /// A tick whose grass start is refused, routine or fault, publishes the post-drain queue on
+    /// the character row in its one write and keeps it in the private row: the second input stays
+    /// queued with seq 9. Routine: the lead in an active offer, a fainted lead, a deletion-gated
+    /// walker. Fault: a zero-defense lead (refused after the battle rows were inserted and undone)
+    /// and a lead of a species the content lacks (refused before any insert).
+    ///
+    /// kills: the tick's queue copy emptied on every grass step, or on a refusal of either class.
+    #[test]
+    fn nh_a_tick_whose_wild_start_is_refused_publishes_and_keeps_the_post_drain_queue() {
+        type Refusal = (
+            &'static str,
+            for<'a, 'b, 'c> fn(&'a tt::World<'b>, &'c mut Monster),
+        );
+        let arms: [Refusal; 5] = [
+            ("routine: the lead in an active offer", |w, _| {
+                w.offers.seed(&tt::offer(1, a(), b(), vec![11]));
+            }),
+            ("routine: a fainted lead", |_, m| {
+                m.current_hp = 0;
+            }),
+            ("routine: a deletion-gated walker", |w, _| {
+                w.accounts.seed(&crate::accounts::requested_deletion(
+                    crate::accounts::new_account_row(a(), String::new(), 0),
+                    1,
+                ));
+            }),
+            ("fault: a zero-defense lead", |_, m| {
+                m.stat_defense = 0;
+            }),
+            ("fault: a lead of a species the content lacks", |_, m| {
+                m.species_id = 9_999;
+            }),
+        ];
+        let (start, dir) = bt16_approach(true);
+        let to = start.step(dir);
+        for (label, refuse) in arms {
+            let fx = fixture();
+            let w = bt16_world(&fx, bt16_always());
+            let mut lead = bt16_lead();
+            refuse(&w, &mut lead);
+            walker_queued(
+                &w,
+                a(),
+                1,
+                start,
+                vec![MoveInput::Step(dir), MoveInput::Step(dir)],
+                9,
+            );
+            w.seed_monster(&lead);
+            fx.reset_writes();
+            bt16_tick(&fx, T0);
+            assert_eq!(
+                bt16_walker_at(&w),
+                (to.x, to.y),
+                "{label}: the step was applied"
+            );
+            assert_eq!(bt16_counts(&w), [0; 6], "{label}: no battle opened");
+            let ch = char_row(&w, 1);
+            assert_eq!(
+                (ch.move_queue, ch.acked_seq),
+                (vec![MoveInput::Step(dir)], 9),
+                "{label}: the post-drain queue is published with seq 9"
+            );
+            assert_eq!(
+                tt::enc(&intent_row(&w, 1)),
+                tt::enc(&intent(1, vec![MoveInput::Step(dir)], 9)),
+                "{label}: the private row keeps the post-drain queue with seq 9"
+            );
+            assert_eq!(fx.writes_to("character"), 1, "{label}: one character write");
+        }
     }
 
     /// NPC wander runs on the SERVER tick counter `now / STEP_MS`, gated by the
