@@ -9,8 +9,8 @@ use crate::combat::ability::{AbilityEffect, StatusKind};
 use crate::combat::weather::WeatherKind;
 use crate::monster::types::{Affinity, Level, StatBlock, StatKind, EV_PER_STAT_CAP};
 use crate::taming::types::EncounterTable;
+use crate::types::EncounterKind;
 use crate::types::TilePos;
-use crate::world::EncounterKind;
 
 /// A zone definition. Mirrors the server `zone_def` table (the server maps these
 /// fields onto a row).
@@ -676,8 +676,8 @@ pub fn load_encounters() -> Result<Vec<EncounterTable>, String> {
 ///
 /// Checks:
 /// - Unique zone ids
-/// - Each listed rate names an encounter kind other than `None`, names it once per
-///   table, and is below 1000 per mille
+/// - Each listed rate names a kind a table can rate (`EncounterKind::RATED`, so
+///   never `None`), names it once per table, and is below 1000 per mille
 /// - Each table has at least one entry
 /// - Unique species within a table
 /// - Each entry has `weight > 0`
@@ -708,10 +708,11 @@ pub fn validate_encounters(
         }
         let mut seen_kinds = std::collections::BTreeSet::new();
         for kind_rate in &table.rates {
-            if kind_rate.kind == EncounterKind::None {
+            // The server stores a rate for the kinds in `RATED` and for no other.
+            if !EncounterKind::RATED.contains(&kind_rate.kind) {
                 return Err(format!(
-                    "encounter table for zone {} lists a rate for the None kind",
-                    table.zone_id
+                    "encounter table for zone {} lists a rate for the {:?} kind",
+                    table.zone_id, kind_rate.kind
                 ));
             }
             if !seen_kinds.insert(kind_rate.kind) {

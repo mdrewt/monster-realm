@@ -3,6 +3,7 @@
 //! the client predictor both call THIS function, so prediction can never
 //! numerically diverge from authority.
 
+pub use crate::types::EncounterKind;
 use crate::types::{
     action_code, action_from_code, dir_code, dir_from_code, ActionState, CharacterState, Millis,
     MoveInput, TileKind, TilePos,
@@ -83,15 +84,6 @@ pub fn check_party_slot(slot: u8, occupied_slots: &[u8]) -> Result<(), SlotError
     Ok(())
 }
 
-/// What kind of wild encounter a map tile can start. A zone's encounter table
-/// holds one rate per kind (`taming::EncounterTable::rates`); `None` tiles never
-/// start one. The `~` glyph (tall grass) is `Grass`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Deserialize)]
-pub enum EncounterKind {
-    None,
-    Grass,
-}
-
 /// The single M1 zone's hand-authored art (`zone_id = 0`). A `const`-style source
 /// until M11 swaps in the Tiled→RON pipeline; the swap is localized to
 /// `zone_0`.
@@ -138,13 +130,15 @@ pub struct TileMap {
     pub width: i32,
     pub height: i32,
     walkable: Vec<bool>,
-    /// Parallel, row-major, SAME length as `walkable` — `true` where the tile is
-    /// `TallGrass` (M8). Rides the one-way `Serialize` so the TS renderer's grass
-    /// overlay reads the SAME layer the rule evaluates (visual-SSOT).
+    /// Parallel, row-major, SAME length as `walkable` — `true` where the tile's
+    /// encounter kind is `Grass` (tall grass). Rides the one-way `Serialize` so
+    /// the TS renderer's grass overlay marks the tiles the rule reads as `Grass`
+    /// (visual-SSOT). The other encounter kinds have no layer of their own.
     grass: Vec<bool>,
     /// Parallel, row-major, SAME length as `walkable` — each tile's `TileKind`.
     /// `walkable` and `grass` are derived from the same glyph in the same loop;
-    /// the renderer draws terrain from this layer (`terrain_at`).
+    /// the renderer draws terrain from this layer (`terrain_at`), and the
+    /// encounter rule reads a tile's kind from it (`encounter_kind_at`).
     terrain: Vec<TileKind>,
     /// M11c: warp overlay list — serializes through zone_map() wasm export
     /// (intentional ABI so the TS client always sees the warps field).
@@ -201,16 +195,13 @@ impl TileMap {
         self.terrain.get(idx).copied()
     }
 
-    /// The tile's encounter kind: `Grass` on a tall-grass tile, `None` on every
-    /// other tile and off the map (never a panic, like `is_grass`, whose layer it
-    /// reads).
+    /// The tile's encounter kind: the kind of its terrain class
+    /// (`TileKind::encounter_kind`), and `None` off the map (never a panic, like
+    /// `terrain_at`, whose layer it reads).
     #[must_use]
     pub fn encounter_kind_at(&self, p: TilePos) -> EncounterKind {
-        if self.is_grass(p) {
-            EncounterKind::Grass
-        } else {
-            EncounterKind::None
-        }
+        self.terrain_at(p)
+            .map_or(EncounterKind::None, TileKind::encounter_kind)
     }
 
     /// Returns the warp whose `from` tile equals `p`, or `None`.
@@ -306,7 +297,7 @@ fn build_grid(zone_id: u32, rows: &[&str]) -> Result<TileMap, String> {
         for (x, c) in row.chars().enumerate() {
             let kind = TileKind::from_char(c).map_err(|e| format!("{e} at ({x},{y})"))?;
             walkable.push(kind.is_walkable());
-            grass.push(kind.is_encounter());
+            grass.push(kind.encounter_kind() == EncounterKind::Grass);
             terrain.push(kind);
         }
     }

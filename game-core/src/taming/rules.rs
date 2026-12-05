@@ -8,8 +8,8 @@
 //! nothing here touches a clock or RNG source.
 
 use crate::monster::types::Level;
-use crate::types::{CharacterState, MoveInput, TilePos};
-use crate::world::{apply_move, encounter_step_kind, warp_step, EncounterKind, TileMap};
+use crate::types::{CharacterState, EncounterKind, MoveInput, TilePos};
+use crate::world::{apply_move, encounter_step_kind, warp_step, TileMap};
 
 use super::types::{
     CostState, EncounterContent, EncounterHint, EncounterTable, Mover, PredictedStop, WildSpawn,
