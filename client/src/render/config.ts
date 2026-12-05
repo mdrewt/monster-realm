@@ -111,9 +111,10 @@ export const INTERP_MAX_DELAY_STEPS = 2.5;
 
 /** Farthest a remote is drawn past its newest authoritative tile, in tiles.
  *  WHAT: the cap on the continued-walk offset along the walk direction.
- *  WHY 0.5: a stop is only known when the continuation window runs out, so the cap is the
- *  backward correction every stop can show. Half a tile bridges a late step without turning a
- *  stop into a full-tile rubberband. */
+ *  WHY 0.5: a walk is continued only while the remote's row publishes a queued input, and
+ *  that input can still turn out to be a turn or a blocked step, so the cap is the backward
+ *  correction such a walk can show. Half a tile bridges a late step without making that
+ *  correction a full-tile rubberband. */
 export const CONTINUE_MAX_TILES = 0.5;
 
 /** Distance (Manhattan tiles) from its target at which a remote is drawn at the target

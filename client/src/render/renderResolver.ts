@@ -11,11 +11,13 @@
 // character animates on a LOCAL slide clock keyed to the predicted TARGET-TILE (never
 // the server's `move_started_at` — that re-stamps every tick and would restart the
 // slide, the v1 stutter). A remote is drawn in the past from the interpolation buffer and
-// HOLDS at its newest snapshot, except on a straight walk: then it is continued at most half
-// a tile past its newest tile, toward a walkable tile, until the continuation window after
-// its newest step runs out. Its drawn position is walked to each frame's target at no more
-// than one tile per step, so a late step, a turn or the end of the window does not jump it;
-// only a remote two tiles or more from its target is drawn at the target.
+// HOLDS at its newest snapshot, except on a straight walk whose newest row publishes a queued
+// input: then it is continued at most half a tile past its newest tile, toward a walkable
+// tile, until the continuation window after its newest step runs out. A row with an empty
+// queue ends that, and the remote holds on the row's tile. Its drawn position is walked to
+// each frame's target at no more than one tile per step, so a late step, a turn or the end of
+// a continued walk does not jump it; only a remote two tiles or more from its target is drawn
+// at the target.
 
 import type { WasmCharacterState } from '../convert/convert';
 import type { StoredCharacter } from '../net/store';
@@ -199,6 +201,10 @@ export class RenderResolver {
     const stepMs = this.#stepMs;
     let target: RenderPos;
     let walk: Walk | undefined;
+    // The server holds another input for this remote: its newest row publishes a queue that is
+    // not empty. A walk is continued only then. An empty queue is a stop or an input still on
+    // its way, and a walk is not continued for either.
+    const queued = c.row.moveQueue.length > 0;
     // Per-character adaptive render time derived from EWMA jitter.
     // WHY per-character: NPCs and remote players have different jitter profiles;
     // a single global renderTime would over-buffer smooth entities.
@@ -220,6 +226,7 @@ export class RenderResolver {
       );
       if (
         walk?.ahead !== undefined &&
+        queued &&
         renderTime > c.latest.receivedAt &&
         walkable?.(c.latest.tileX + walk.ahead.dx, c.latest.tileY + walk.ahead.dy) === true
       ) {
@@ -242,9 +249,15 @@ export class RenderResolver {
       if (ahead !== undefined) {
         // On a straight walk the target can step back (the delay grows as a step arrives, a
         // late step re-anchors its bracket, or a burst evicts the snapshot under the render
-        // clock). The remote waits for it instead of moving backward.
+        // clock). The remote waits for it instead of moving backward. The one backward move it
+        // makes is back onto its newest tile, from where a continued walk drew it past that
+        // tile before the row's queue emptied.
         const along = (pos.x - last.x) * ahead.dx + (pos.y - last.y) * ahead.dy;
-        if (along < 0) pos = { x: pos.x - along * ahead.dx, y: pos.y - along * ahead.dy };
+        if (along < 0) {
+          const past = (last.x - c.latest.tileX) * ahead.dx + (last.y - c.latest.tileY) * ahead.dy;
+          const kept = Math.max(along, -Math.max(0, past)) - along;
+          pos = { x: pos.x + kept * ahead.dx, y: pos.y + kept * ahead.dy };
+        }
       }
     }
     return pos;

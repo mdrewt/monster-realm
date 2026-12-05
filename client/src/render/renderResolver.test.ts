@@ -1495,6 +1495,12 @@ describe('np-a remote continuation and slew (real store into the resolver)', () 
 
   type Facing = StoreCharacter['facing'];
   type Action = StoreCharacter['action'];
+  type Queue = StoreCharacter['moveQueue'];
+
+  /** A published queue holding one more step in each direction: the walk goes on. */
+  const QE: Queue = [{ Step: 'East' }];
+  const QW: Queue = [{ Step: 'West' }];
+  const QS: Queue = [{ Step: 'South' }];
 
   function row(
     entityId: bigint,
@@ -1503,6 +1509,7 @@ describe('np-a remote continuation and slew (real store into the resolver)', () 
     facing: Facing = 'East',
     action: Action = 'Walking',
     zoneId = 1,
+    moveQueue: Queue = [],
   ): StoreCharacter {
     return {
       entityId,
@@ -1512,7 +1519,7 @@ describe('np-a remote continuation and slew (real store into the resolver)', () 
       facing,
       action,
       moveStartedAtMs: 0n,
-      moveQueue: [],
+      moveQueue,
       ackedSeq: 0n,
     };
   }
@@ -1586,9 +1593,9 @@ describe('np-a remote continuation and slew (real store into the resolver)', () 
     return f!;
   }
 
-  /** One East step per arrival time: tile k at times[k], on row y. */
-  function walkEast(id: bigint, times: readonly number[], y = 0, x0 = 0): Arrival[] {
-    return times.map((at, k) => ({ at, row: row(id, x0 + k, y) }));
+  /** One East step per arrival time: tile k at times[k], on row y; every row publishes `q`. */
+  function walkEast(id: bigint, times: readonly number[], y = 0, x0 = 0, q: Queue = []): Arrival[] {
+    return times.map((at, k) => ({ at, row: row(id, x0 + k, y, 'East', 'Walking', 1, q) }));
   }
 
   /** No sampled move faster than one tile per STEP_MS (Manhattan), from frame `from` on. */
@@ -1635,9 +1642,14 @@ describe('np-a remote continuation and slew (real store into the resolver)', () 
     // The render clock passes C (1400) at now 1600. The cadence is max(200, 1400 - 1200) = 200,
     // so x = 2 + (now - 1600) / 200 up to the 0.5 cap at 1700, then 2.5 to the end of the window
     // (2000). The 10 ms frames move 0.05 tile each: exactly the slew budget, so the drawn
-    // position is the continued target.
+    // position is the continued target. Every row publishes a queued East step.
     const t = track(
-      run(walkEast(9n, [1000, 1200, 1400]), { from: 1000, to: 2000, frameMs: 10, walkable: OPEN }),
+      run(walkEast(9n, [1000, 1200, 1400], 0, 0, QE), {
+        from: 1000,
+        to: 2000,
+        frameMs: 10,
+        walkable: OPEN,
+      }),
       9n,
     );
     for (const f of t) expect(adaptiveInterpDelayMs(f.c.jitterEwma, STEP_MS)).toBe(200);
@@ -1657,9 +1669,9 @@ describe('np-a remote continuation and slew (real store into the resolver)', () 
     // (0.05 / 10 ms frame) closes it in 17 frames, so by 1770 the drawn position is the target.
     // The render clock passes C at now 1800; then x = 2 + (now - 1800) / 300 (e.g. 2.3 at 1890;
     // a one-tile-per-STEP_MS continuation would read 2.45 there), capped at 2.5 from 1950 to
-    // the end of the window (1600 + 600 = 2200).
+    // the end of the window (1600 + 600 = 2200). Every row publishes a queued East step.
     const t = track(
-      run(walkEast(9n, [1000, 1300, 1600]), {
+      run(walkEast(9n, [1000, 1300, 1600], 0, 0, QE), {
         from: 1000,
         to: 2200,
         frameMs: 10,
@@ -1681,7 +1693,7 @@ describe('np-a remote continuation and slew (real store into the resolver)', () 
   it('is drawn at most half a tile (Manhattan) past its newest tile, and does reach that half tile [np-a.2]', () => {
     // Cadence 200 (natural, delay 200) and cadence 300 (pinned delay 200), each at 10 ms and
     // 50 ms frames. The cap is reached at 1700 (cadence 200) / 1950 (cadence 300), both on
-    // either frame grid, and held to the window's end.
+    // either frame grid, and held to the window's end. Every row publishes a queued East step.
     const cases = [
       { times: [1000, 1200, 1400], pinDelay: false, to: 2000 },
       { times: [1000, 1300, 1600], pinDelay: true, to: 2200 },
@@ -1689,7 +1701,7 @@ describe('np-a remote continuation and slew (real store into the resolver)', () 
     for (const k of cases) {
       for (const frameMs of [10, 50]) {
         const t = track(
-          run(walkEast(9n, k.times), {
+          run(walkEast(9n, k.times, 0, 0, QE), {
             from: 1000,
             to: k.to,
             frameMs,
@@ -1719,10 +1731,14 @@ describe('np-a remote continuation and slew (real store into the resolver)', () 
 
   it('holds short of a tile the walkability predicate rejects, while a walk toward an accepted tile is continued [np-a.2]', () => {
     // Two remotes walk east in step: 9n on row 0 toward (3,0), which the predicate rejects; 10n on
-    // row 1 toward (3,1), which it accepts. Delay 200 (steps exactly 200 apart).
+    // row 1 toward (3,1), which it accepts. Delay 200 (steps exactly 200 apart). Both publish a
+    // queued East step, so only the predicate tells them apart.
     const walkable = (x: number, y: number): boolean => !(x === 3 && y === 0);
     const m = run(
-      [...walkEast(9n, [1000, 1200, 1400], 0), ...walkEast(10n, [1000, 1200, 1400], 1)],
+      [
+        ...walkEast(9n, [1000, 1200, 1400], 0, 0, QE),
+        ...walkEast(10n, [1000, 1200, 1400], 1, 0, QE),
+      ],
       {
         from: 1000,
         to: 2000,
@@ -1740,8 +1756,9 @@ describe('np-a remote continuation and slew (real store into the resolver)', () 
   });
 
   it('is never continued without a walkability predicate [np-a.2]', () => {
+    // Every row publishes a queued East step: only the missing predicate stops the continuation.
     const t = track(
-      run(walkEast(9n, [1000, 1200, 1400]), { from: 1000, to: 2000, frameMs: 10 }),
+      run(walkEast(9n, [1000, 1200, 1400], 0, 0, QE), { from: 1000, to: 2000, frameMs: 10 }),
       9n,
     );
     for (const f of t) expect(f.x, `x at ${f.now}`).toBeLessThanOrEqual(2 + EPS);
@@ -1789,14 +1806,14 @@ describe('np-a remote continuation and slew (real store into the resolver)', () 
   it('a walk toward the edge of the map is not continued off it; one toward the inside is [np-a.2]', () => {
     // A 4 x 2 open grid through walkableIn. 9n walks east on row 0 to (3,0): the tile ahead,
     // (4,0), is outside the map. 10n walks west on row 1 to (1,1): the tile ahead, (0,1), is
-    // inside, so it is continued to x = 0.5.
+    // inside, so it is continued to x = 0.5. Each publishes a queued step in its direction.
     const grid = { width: 4, height: 2, walkable: Array.from({ length: 8 }, () => true) };
     const m = run(
       [
-        ...walkEast(9n, [1000, 1200, 1400], 0, 1),
-        { at: 1000, row: row(10n, 3, 1, 'West') },
-        { at: 1200, row: row(10n, 2, 1, 'West') },
-        { at: 1400, row: row(10n, 1, 1, 'West') },
+        ...walkEast(9n, [1000, 1200, 1400], 0, 1, QE),
+        { at: 1000, row: row(10n, 3, 1, 'West', 'Walking', 1, QW) },
+        { at: 1200, row: row(10n, 2, 1, 'West', 'Walking', 1, QW) },
+        { at: 1400, row: row(10n, 1, 1, 'West', 'Walking', 1, QW) },
       ],
       { from: 1000, to: 2000, frameMs: 10, walkable: walkableIn(grid) },
     );
@@ -1905,13 +1922,12 @@ describe('np-a remote continuation and slew (real store into the resolver)', () 
 
   // --- np-a.4 -------------------------------------------------------------------------------
 
-  it('with no position change within the window, returns to the newest tile within one STEP_MS, no faster than one tile per STEP_MS, and then shows the row action [np-a.4]', () => {
-    // The base walk (delay 200) plus an Idle row on C's tile at 1600. Continued to 2.5 by 1700;
-    // the window ends at 2000 (C + 600); from 2010 the target is C's tile and the 0.05-per-frame
-    // slew brings 2.5 back to 2 by 2100, inside 2000 + STEP_MS. Drawn Walking while off the
-    // tile, Idle once on it.
+  it('a walk whose rows stop arriving with an input still queued (a stall) returns to the newest tile within one STEP_MS of the window end, no faster than one tile per STEP_MS [np-a.4]', () => {
+    // The base walk (delay 200), every row publishing a queued East step, and no row after C.
+    // Continued to 2.5 by 1700; the window ends at 2000 (C + 600); from 2010 the target is C's
+    // tile and the 0.05-per-frame slew brings 2.5 back to 2 by 2100, inside 2000 + STEP_MS.
     const t = track(
-      run([...walkEast(9n, [1000, 1200, 1400]), { at: 1600, row: row(9n, 2, 0, 'East', 'Idle') }], {
+      run(walkEast(9n, [1000, 1200, 1400], 0, 0, QE), {
         from: 1000,
         to: 2400,
         frameMs: 10,
@@ -1920,6 +1936,7 @@ describe('np-a remote continuation and slew (real store into the resolver)', () 
       9n,
     );
     expect(Math.max(...t.map((f) => f.x)), 'ANTI-VACUITY: it was continued').toBeCloseTo(2.5, 9);
+    expect(frameAt(t, 2000).x, 'continued to the end of the window').toBeCloseTo(2.5, 9);
     expectBoundedSpeed(t, 'settle');
     const back = t.find((f) => f.now > 2000 && Math.abs(f.x - 2) <= EPS);
     expect(back, 'back on the newest tile').toBeDefined();
@@ -1927,21 +1944,17 @@ describe('np-a remote continuation and slew (real store into the resolver)', () 
     for (const f of t.filter((d) => d.now >= 2000 + STEP_MS)) {
       expect(f.x, `x at ${f.now}`).toBeCloseTo(2, 9);
       expect(f.y).toBeCloseTo(0, 12);
-      expect(f.action, `action at ${f.now}`).toBe('Idle');
-    }
-    for (const f of t.filter((d) => d.now >= 1700 && d.now <= 2000)) {
-      expect(f.action, `action off the tile at ${f.now}`).toBe('Walking');
     }
   });
 
-  it('a walk at two STEP_MS per step that stops settles back onto its last tile the same way [np-a.4]', () => {
-    // 16 steps 400 ms apart with Idle rows (delay settled at 500 by the end); the last step is
-    // tile 15 at 7000, its Idle row at 7200. The render clock passes 7000 at now 7500 and the
-    // remote is continued at the 400 ms cadence until the window ends at 7600 (+0.25 tile);
-    // then it returns to 15 well before 7600 + STEP_MS and shows Idle.
+  it('a stalled walk at two STEP_MS per step settles back onto its last tile the same way [np-a.4]', () => {
+    // 16 steps 400 ms apart, every row publishing a queued East step, and no row after the last
+    // (delay settled at 500 by the end); the last step is tile 15 at 7000. The render clock
+    // passes 7000 at now 7500 and the remote is continued at the 400 ms cadence until the window
+    // ends at 7600 (+0.25 tile); then it returns to 15 well before 7600 + STEP_MS.
     const times = exact400.slice(0, 16);
     const t = track(
-      run(walkWithIdleRows(9n, times), { from: 1000, to: 8200, frameMs: 16, walkable: OPEN }),
+      run(walkEast(9n, times, 0, 0, QE), { from: 1000, to: 8200, frameMs: 16, walkable: OPEN }),
       9n,
     );
     expect(
@@ -1951,16 +1964,17 @@ describe('np-a remote continuation and slew (real store into the resolver)', () 
     expectBoundedSpeed(t, 'walk and settle');
     for (const f of t.filter((d) => d.now >= 7600 + STEP_MS)) {
       expect(f.x, `x at ${f.now}`).toBeCloseTo(15, 9);
-      expect(f.action, `action at ${f.now}`).toBe('Idle');
     }
   });
 
   // --- np-a.5 -------------------------------------------------------------------------------
 
   for (const [name, contradiction] of [
-    ['a reversal', row(9n, 1, 0, 'West')],
-    ['a perpendicular turn', row(9n, 2, 1, 'South')],
-    ['a same-tile turn', row(9n, 2, 0, 'North', 'Idle')],
+    // Each contradicting row publishes a queued step in its new direction: the turn alone ends
+    // the continuation.
+    ['a reversal', row(9n, 1, 0, 'West', 'Walking', 1, QW)],
+    ['a perpendicular turn', row(9n, 2, 1, 'South', 'Walking', 1, QS)],
+    ['a same-tile turn', row(9n, 2, 0, 'North', 'Idle', 1, [{ Step: 'North' }])],
   ] as const) {
     it(`after ${name} it stays within half a tile of its last segment, moves no faster than one tile per STEP_MS and reaches the authoritative path within one STEP_MS [np-a.5]`, () => {
       // The base walk, continued to 2.5 by 1700; the contradicting row arrives at 1750.
@@ -1970,8 +1984,9 @@ describe('np-a remote continuation and slew (real store into the resolver)', () 
       //   x first (its corner (2,0) is a tile centre), so it walks back along y = 0 to (2,0).
       // Same-tile turn: (2,0) facing North; no snapshot, no jitter sample; the target holds C.
       // Each way the drawn position goes from (2.5, 0) to x = 2 in 10 frames (1840), on the path.
+      // The base walk's rows publish a queued East step.
       const t = track(
-        run([...walkEast(9n, [1000, 1200, 1400]), { at: 1750, row: contradiction }], {
+        run([...walkEast(9n, [1000, 1200, 1400], 0, 0, QE), { at: 1750, row: contradiction }], {
           from: 1000,
           to: 2400,
           frameMs: 10,
@@ -2013,8 +2028,9 @@ describe('np-a remote continuation and slew (real store into the resolver)', () 
       //   the target passes 2.5 at 1812.5, then walks on, continued to 3.5 by 2162.5.
       // D at 1850: delay 262.5, cadence 450, at 3.5 by 2337.5. D at 1990: delay 297.5, cadence
       //   590, at 3.5 by 2582.5. Each is still continued at its last frame, dAt + 600.
+      // Every row publishes a queued East step.
       const t = track(
-        run(walkEast(9n, [1000, 1200, 1400, dAt]), {
+        run(walkEast(9n, [1000, 1200, 1400, dAt], 0, 0, QE), {
           from: 1000,
           to: dAt + 600,
           frameMs: 10,
@@ -2039,8 +2055,12 @@ describe('np-a remote continuation and slew (real store into the resolver)', () 
   it('a south walk with a late same-direction step is never drawn backward along y [np-a.6]', () => {
     // The base walk turned south: (0,0)@1000, (0,1)@1200, (0,2)@1400, continued to y = 2.5 by
     // 1700; D (0,3) at 1750. The C->D target is y = 2.32 at 1750 (delay 237.5), behind the drawn
-    // 2.5, so the remote waits; continued to 3.5 by 2162.5.
-    const south = [1000, 1200, 1400, 1750].map((at, k) => ({ at, row: row(9n, 0, k, 'South') }));
+    // 2.5, so the remote waits; continued to 3.5 by 2162.5. Every row publishes a queued South
+    // step.
+    const south = [1000, 1200, 1400, 1750].map((at, k) => ({
+      at,
+      row: row(9n, 0, k, 'South', 'Walking', 1, QS),
+    }));
     const t = track(run(south, { from: 1000, to: 2350, frameMs: 10, walkable: OPEN }), 9n);
     expect(frameAt(t, 1740).y, 'ANTI-VACUITY: continued when D arrives').toBeCloseTo(2.5, 9);
     const walked = t.filter((f) => f.now >= 1600);
@@ -2065,11 +2085,12 @@ describe('np-a remote continuation and slew (real store into the resolver)', () 
     // moves the estimate to 95.90 (delay 391.8): at 3906 the render clock (3514.2) is before the
     // new oldest snapshot, so the target is 4, two tiles back. The straight walk (East, 0 then
     // 382 ms apart) drops that backward move; from 3924 the target (6.04 on) is ahead again.
-    // Checked from the burst to the end of the window after the last step (3898 + 600).
+    // Checked from the burst to the end of the window after the last step (3898 + 600). Every
+    // row publishes a queued East step.
     const times = [1442, 1852, 3516, 3516, 3516, 3516, 3898];
     const arrivals = [
-      { at: 0, row: row(9n, 0, 0) },
-      ...times.map((at, k) => ({ at, row: row(9n, k + 1, 0) })),
+      { at: 0, row: row(9n, 0, 0, 'East', 'Walking', 1, QE) },
+      ...times.map((at, k) => ({ at, row: row(9n, k + 1, 0, 'East', 'Walking', 1, QE) })),
     ];
     const t = track(run(arrivals, { from: 990, to: 4498, frameMs: 18, walkable: OPEN }), 9n);
     const checked = t.filter((f) => f.now >= 3516 && f.now <= 3898 + 600);
@@ -2128,9 +2149,13 @@ describe('np-a remote continuation and slew (real store into the resolver)', () 
   it('a same-tile row with another action than Idle is drawn with that action while the remote is off its tile [np-a.4]', () => {
     // The base walk, continued to 2.5 by 1700; a same-tile row (2,0) facing East with action
     // Jumping at 1750 (not a turn: the walk stays continued, at 2.5, to the window's end, 2000).
+    // Every row, the Jumping one too, publishes a queued East step.
     const t = track(
       run(
-        [...walkEast(9n, [1000, 1200, 1400]), { at: 1750, row: row(9n, 2, 0, 'East', 'Jumping') }],
+        [
+          ...walkEast(9n, [1000, 1200, 1400], 0, 0, QE),
+          { at: 1750, row: row(9n, 2, 0, 'East', 'Jumping', 1, QE) },
+        ],
         { from: 1000, to: 2000, frameMs: 10, walkable: OPEN },
       ),
       9n,
@@ -2149,14 +2174,15 @@ describe('np-a remote continuation and slew (real store into the resolver)', () 
     // inside the window that ends at 2000). The render clock passes C at 1600, the frame the
     // South row lands: from then the walk is a turn in place (not continuable); neither facing
     // East again nor a later row with the same facing undoes it. The target holds (2,0); the
-    // drawn position is on it from 1600 on.
+    // drawn position is on it from 1600 on. Every row publishes a queued East step, so the turn
+    // in place, not an empty queue, is what keeps it on its tile.
     const t = track(
       run(
         [
-          ...walkEast(9n, [1000, 1200, 1400]),
-          { at: 1600, row: row(9n, 2, 0, 'South', 'Idle') },
-          { at: 1800, row: row(9n, 2, 0, 'East', 'Idle') },
-          { at: 1900, row: row(9n, 2, 0, 'East', 'Idle') },
+          ...walkEast(9n, [1000, 1200, 1400], 0, 0, QE),
+          { at: 1600, row: row(9n, 2, 0, 'South', 'Idle', 1, QE) },
+          { at: 1800, row: row(9n, 2, 0, 'East', 'Idle', 1, QE) },
+          { at: 1900, row: row(9n, 2, 0, 'East', 'Idle', 1, QE) },
         ],
         { from: 1000, to: 2400, frameMs: 10, walkable: OPEN },
       ),
@@ -2171,16 +2197,17 @@ describe('np-a remote continuation and slew (real store into the resolver)', () 
 
   // --- reset() and a clock that moves backward ---------------------------------------------
 
-  /** The base walk through a real store, frames every 10 ms from 1000 to `until` (continued to
-   *  2.5 by 1700; the window ends at 2000, then it settles back: 2.45 at 2010). Returns the
-   *  store, the resolver and a one-frame resolver for remote 9n. */
+  /** The base walk through a real store, every row publishing a queued East step, frames every
+   *  10 ms from 1000 to `until` (continued to 2.5 by 1700; the window ends at 2000, then it
+   *  settles back: 2.45 at 2010). Returns the store, the resolver and a one-frame resolver for
+   *  remote 9n. */
   function baseWalkUntil(until: number): {
     readonly frame: (now: number) => number;
     readonly resolver: RenderResolver;
   } {
     const store = new AuthoritativeStore(STEP_MS);
     const resolver = new RenderResolver(STEP_MS);
-    const queue = walkEast(9n, [1000, 1200, 1400]);
+    const queue = walkEast(9n, [1000, 1200, 1400], 0, 0, QE);
     const frame = (now: number): number => {
       while (queue.length > 0 && queue[0]!.at <= now) {
         const a = queue.shift()!;
@@ -2293,11 +2320,12 @@ describe('np-a remote continuation and slew (real store into the resolver)', () 
     // (5,5) since 1000, one step to (6,5) at 6000: one position change, not a walk. The idle gap
     // is gated out of the estimate, delay 200; the re-anchored slide moves 16/200 = 0.08 tile
     // per 16 ms frame, exactly the slew budget, so the drawn position is the held baseline.
+    // Both rows publish a queued East step: being a lone step is what holds it.
     const t = track(
       run(
         [
-          { at: 1000, row: row(9n, 5, 5) },
-          { at: 6000, row: row(9n, 6, 5) },
+          { at: 1000, row: row(9n, 5, 5, 'East', 'Walking', 1, QE) },
+          { at: 6000, row: row(9n, 6, 5, 'East', 'Walking', 1, QE) },
         ],
         { from: 5900, to: 6450, frameMs: 16, walkable: OPEN },
       ),
@@ -2311,13 +2339,15 @@ describe('np-a remote continuation and slew (real store into the resolver)', () 
     // 1000 ms between position changes is more than the 600 ms window: not a walk. Every interval
     // is gated (> 600), delay 200; each step is a hold-then-slide (0.08 tile / frame).
     // The Idle row at 3100 lands mid-slide: drawn Walking until the remote is on (2,0) at 3200.
+    // Every row publishes a queued East step: the 1000 ms spacing is what holds it.
     const t = track(
-      run([...walkEast(9n, [1000, 2000, 3000]), { at: 3100, row: row(9n, 2, 0, 'East', 'Idle') }], {
-        from: 1000,
-        to: 3600,
-        frameMs: 16,
-        walkable: OPEN,
-      }),
+      run(
+        [
+          ...walkEast(9n, [1000, 2000, 3000], 0, 0, QE),
+          { at: 3100, row: row(9n, 2, 0, 'East', 'Idle', 1, QE) },
+        ],
+        { from: 1000, to: 3600, frameMs: 16, walkable: OPEN },
+      ),
       9n,
     );
     expectHeldBaseline(t, 'wander');
@@ -2335,13 +2365,14 @@ describe('np-a remote continuation and slew (real store into the resolver)', () 
   it('after a zone change it renders as a held remote: drawn on the new tile at once, then interpolation and HOLD [np-a.7]', () => {
     // The base walk in zone 1, then (3,0)@1600 and (4,0)@1800 in zone 2. The zone change is a
     // snap (the record empties), so the second zone-2 step is a lone step: interpolated
-    // 3 -> 4 over 1800..2000 at delay 200, then HOLD at 4, never continued.
+    // 3 -> 4 over 1800..2000 at delay 200, then HOLD at 4, never continued. Every row publishes
+    // a queued East step: the zone change is what holds it.
     const t = track(
       run(
         [
-          ...walkEast(9n, [1000, 1200, 1400]),
-          { at: 1600, row: row(9n, 3, 0, 'East', 'Walking', 2) },
-          { at: 1800, row: row(9n, 4, 0, 'East', 'Walking', 2) },
+          ...walkEast(9n, [1000, 1200, 1400], 0, 0, QE),
+          { at: 1600, row: row(9n, 3, 0, 'East', 'Walking', 2, QE) },
+          { at: 1800, row: row(9n, 4, 0, 'East', 'Walking', 2, QE) },
         ],
         { from: 1000, to: 2400, frameMs: 16, walkable: OPEN },
       ),
@@ -2352,5 +2383,360 @@ describe('np-a remote continuation and slew (real store into the resolver)', () 
     expect(zone2[0]!.x, 'drawn on the new zone tile at once').toBeCloseTo(3, 9);
     expectHeldBaseline(zone2, 'zone change');
     expect(zone2[zone2.length - 1]!.x).toBeCloseTo(4, 9);
+  });
+
+  // --- wr261204-s.1: the published move queue gates the continued walk ----------------------
+  //
+  // A remote is continued past its newest tile only while its newest row publishes a non-empty
+  // move queue (`row.moveQueue`); with an empty queue the target past the newest snapshot is the
+  // newest tile. A same-tile row with an empty queue ends a continued walk at once: the remote
+  // is walked back onto its tile at no more than one tile per STEP_MS, on it within half a
+  // STEP_MS plus one frame of the row's arrival.
+
+  /** Every adjacent pair of frames where `axis` falls by more than EPS, described. */
+  function fallsAlong(frames: readonly Drawn[], axis: 'x' | 'y'): string[] {
+    const out: string[] = [];
+    for (let i = 1; i < frames.length; i++) {
+      const a = frames[i - 1]!;
+      const b = frames[i]!;
+      if (b[axis] < a[axis] - EPS) out.push(`${a.now}: ${a[axis]} -> ${b.now}: ${b[axis]}`);
+    }
+    return out;
+  }
+
+  /** Every adjacent pair of frames where `axis` rises by more than EPS, described. */
+  function risesAlong(frames: readonly Drawn[], axis: 'x' | 'y'): string[] {
+    const out: string[] = [];
+    for (let i = 1; i < frames.length; i++) {
+      const a = frames[i - 1]!;
+      const b = frames[i]!;
+      if (b[axis] > a[axis] + EPS) out.push(`${a.now}: ${a[axis]} -> ${b.now}: ${b[axis]}`);
+    }
+    return out;
+  }
+
+  it('a straight walk whose rows all publish an empty move queue is never drawn past its newest tile and holds on it, while the same walk publishing a queued step is continued [wr261204-s.1]', () => {
+    // The base walk (delay 200), empty queues: the render clock passes C (1400) at 1600; from
+    // then on the remote is drawn on (2,0), through the window (ends 2000) and after it.
+    const held = track(
+      run(walkEast(9n, [1000, 1200, 1400]), {
+        from: 1000,
+        to: 2400,
+        frameMs: 10,
+        walkable: OPEN,
+      }),
+      9n,
+    );
+    for (const f of held) {
+      expect(f.x, `never past its newest tile at ${f.now}`).toBeLessThanOrEqual(
+        f.c.latest.tileX + EPS,
+      );
+      expect(f.y).toBeCloseTo(0, 12);
+    }
+    for (const f of held.filter((d) => d.now >= 1600)) {
+      expect(f.x, `on its newest tile at ${f.now}`).toBeCloseTo(2, 9);
+    }
+    // The same walk, every row publishing a queued East step: continued to 2.5.
+    const queued = track(
+      run(walkEast(9n, [1000, 1200, 1400], 0, 0, QE), {
+        from: 1000,
+        to: 2400,
+        frameMs: 10,
+        walkable: OPEN,
+      }),
+      9n,
+    );
+    expect(
+      Math.max(...queued.map((f) => f.x)),
+      'ANTI-VACUITY: the queued walk is continued',
+    ).toBeCloseTo(2.5, 9);
+  });
+
+  it('a walk that stops with an Idle row and an empty queue is drawn onto its last tile with no backward move, and shows Idle on it [wr261204-s.1]', () => {
+    // The base walk plus the Idle same-tile row on (2,0) at 1600, every queue empty. The render
+    // clock passes C at 1600, the frame the Idle row lands: drawn on (2,0) from then on, Idle.
+    const t = track(
+      run([...walkEast(9n, [1000, 1200, 1400]), { at: 1600, row: row(9n, 2, 0, 'East', 'Idle') }], {
+        from: 1000,
+        to: 2400,
+        frameMs: 10,
+        walkable: OPEN,
+      }),
+      9n,
+    );
+    for (const f of t) {
+      expect(f.x, `never past its last tile at ${f.now}`).toBeLessThanOrEqual(2 + EPS);
+      expect(f.y).toBeCloseTo(0, 12);
+    }
+    expect(fallsAlong(t, 'x'), 'no backward move over the whole run').toEqual([]);
+    for (const f of t.filter((d) => d.now >= 1600)) {
+      expect(f.x, `on its last tile at ${f.now}`).toBeCloseTo(2, 9);
+      expect(f.action, `action at ${f.now}`).toBe('Idle');
+    }
+  });
+
+  it('a walk at two STEP_MS per step with Idle rows and empty queues that stops is never drawn past its newest tile, never moves backward, and ends on its last tile showing Idle [wr261204-s.1]', () => {
+    // 16 steps 400 ms apart, each followed 200 ms later by an Idle same-tile row, every queue
+    // empty; the last step is tile 15 at 7000 and the delay is settled at 500 by then, so the
+    // render clock reaches 7000 at 7500 at the latest.
+    const times = exact400.slice(0, 16);
+    const t = track(
+      run(walkWithIdleRows(9n, times), { from: 1000, to: 8200, frameMs: 16, walkable: OPEN }),
+      9n,
+    );
+    for (const f of t) {
+      expect(f.x, `never past its newest tile at ${f.now}`).toBeLessThanOrEqual(
+        f.c.latest.tileX + EPS,
+      );
+    }
+    expect(fallsAlong(t, 'x'), 'no backward move over the whole run').toEqual([]);
+    expectBoundedSpeed(t, 'walk and stop');
+    for (const f of t.filter((d) => d.now >= 7600)) {
+      expect(f.x, `on its last tile at ${f.now}`).toBeCloseTo(15, 9);
+      expect(f.action, `action at ${f.now}`).toBe('Idle');
+    }
+  });
+
+  it('a same-tile Idle row with an empty queue ends a continued walk at once: never farther, walked back no faster than one tile per STEP_MS, on the tile within half a STEP_MS plus one frame [wr261204-s.1]', () => {
+    // The base walk, every row publishing a queued East step: continued to 2.5 by 1700. At 1750
+    // a same-tile row (2,0) East Idle with an empty queue: from the 1750 frame the target is
+    // (2,0), so the drawn position walks back 0.05 per frame and is on 2 by 1840, inside
+    // 1750 + 100 + 10, long before the window ends (2000).
+    const t = track(
+      run(
+        [
+          ...walkEast(9n, [1000, 1200, 1400], 0, 0, QE),
+          { at: 1750, row: row(9n, 2, 0, 'East', 'Idle') },
+        ],
+        { from: 1000, to: 2400, frameMs: 10, walkable: OPEN },
+      ),
+      9n,
+    );
+    expect(frameAt(t, 1740).x, 'ANTI-VACUITY: continued when the row arrives').toBeCloseTo(2.5, 9);
+    const after = t.filter((f) => f.now >= 1740);
+    expect(risesAlong(after, 'x'), 'never drawn farther along the walk').toEqual([]);
+    expectBoundedSpeed(after, 'walked back');
+    const on = after.find((f) => f.now >= 1750 && Math.abs(f.x - 2) <= EPS);
+    expect(on, 'back on its tile').toBeDefined();
+    expect(on!.now, 'on its tile by 1750 + half a STEP_MS + one frame').toBeLessThanOrEqual(
+      1750 + 100 + 10,
+    );
+    for (const f of t.filter((d) => d.now >= on!.now)) {
+      expect(f.x, `on its tile at ${f.now}`).toBeCloseTo(2, 9);
+      expect(f.y).toBeCloseTo(0, 12);
+      expect(f.action, `action on the tile at ${f.now}`).toBe('Idle');
+    }
+    for (const f of t.filter((d) => d.now >= 1750 && d.now < on!.now)) {
+      expect(f.action, `action off the tile at ${f.now}`).toBe('Walking');
+    }
+  });
+
+  it('a same-tile Idle row with an empty queue ends a continued south walk the same way [wr261204-s.1]', () => {
+    // The base walk turned south: (0,0)@1000, (0,1)@1200, (0,2)@1400, each publishing a queued
+    // South step: continued to y = 2.5 by 1700. At 1750 a same-tile row (0,2) South Idle with an
+    // empty queue: on y = 2 by 1840, inside 1750 + 100 + 10.
+    const t = track(
+      run(
+        [
+          ...[1000, 1200, 1400].map((at, k) => ({
+            at,
+            row: row(9n, 0, k, 'South', 'Walking', 1, QS),
+          })),
+          { at: 1750, row: row(9n, 0, 2, 'South', 'Idle') },
+        ],
+        { from: 1000, to: 2400, frameMs: 10, walkable: OPEN },
+      ),
+      9n,
+    );
+    expect(frameAt(t, 1740).y, 'ANTI-VACUITY: continued when the row arrives').toBeCloseTo(2.5, 9);
+    const after = t.filter((f) => f.now >= 1740);
+    expect(risesAlong(after, 'y'), 'never drawn farther along the walk').toEqual([]);
+    expectBoundedSpeed(after, 'walked back');
+    const on = after.find((f) => f.now >= 1750 && Math.abs(f.y - 2) <= EPS);
+    expect(on, 'back on its tile').toBeDefined();
+    expect(on!.now, 'on its tile by 1750 + half a STEP_MS + one frame').toBeLessThanOrEqual(
+      1750 + 100 + 10,
+    );
+    for (const f of t.filter((d) => d.now >= on!.now)) {
+      expect(f.y, `on its tile at ${f.now}`).toBeCloseTo(2, 9);
+      expect(f.x).toBeCloseTo(0, 12);
+      expect(f.action, `action on the tile at ${f.now}`).toBe('Idle');
+    }
+  });
+
+  it('a west walk whose rows all publish an empty move queue is never drawn past its newest tile, while the same walk publishing a queued West step is continued [wr261204-s.1]', () => {
+    // (3,0)@1000, (2,0)@1200, (1,0)@1400 facing West, delay 200: the render clock passes (1,0)
+    // at 1600. Empty queues: drawn on x = 1 from then on. Queued West steps: continued to 0.5.
+    const west = (q: Queue): Arrival[] =>
+      [1000, 1200, 1400].map((at, k) => ({ at, row: row(9n, 3 - k, 0, 'West', 'Walking', 1, q) }));
+    const held = track(run(west([]), { from: 1000, to: 2400, frameMs: 10, walkable: OPEN }), 9n);
+    for (const f of held) {
+      expect(f.x, `never past its newest tile at ${f.now}`).toBeGreaterThanOrEqual(
+        f.c.latest.tileX - EPS,
+      );
+      expect(f.y).toBeCloseTo(0, 12);
+    }
+    for (const f of held.filter((d) => d.now >= 1600)) {
+      expect(f.x, `on its newest tile at ${f.now}`).toBeCloseTo(1, 9);
+    }
+    const queued = track(run(west(QW), { from: 1000, to: 2400, frameMs: 10, walkable: OPEN }), 9n);
+    expect(
+      Math.min(...queued.map((f) => f.x)),
+      'ANTI-VACUITY: the queued walk is continued west',
+    ).toBeCloseTo(0.5, 9);
+  });
+
+  it('a north walk whose rows all publish an empty move queue is never drawn past its newest tile, while the same walk publishing a queued North step is continued [wr261204-s.1]', () => {
+    // (0,3)@1000, (0,2)@1200, (0,1)@1400 facing North, delay 200: the render clock passes (0,1)
+    // at 1600. Empty queues: drawn on y = 1 from then on. Queued North steps: continued to 0.5.
+    const north = (q: Queue): Arrival[] =>
+      [1000, 1200, 1400].map((at, k) => ({ at, row: row(9n, 0, 3 - k, 'North', 'Walking', 1, q) }));
+    const held = track(run(north([]), { from: 1000, to: 2400, frameMs: 10, walkable: OPEN }), 9n);
+    for (const f of held) {
+      expect(f.y, `never past its newest tile at ${f.now}`).toBeGreaterThanOrEqual(
+        f.c.latest.tileY - EPS,
+      );
+      expect(f.x).toBeCloseTo(0, 12);
+    }
+    for (const f of held.filter((d) => d.now >= 1600)) {
+      expect(f.y, `on its newest tile at ${f.now}`).toBeCloseTo(1, 9);
+    }
+    const queued = track(
+      run(north([{ Step: 'North' }]), { from: 1000, to: 2400, frameMs: 10, walkable: OPEN }),
+      9n,
+    );
+    expect(
+      Math.min(...queued.map((f) => f.y)),
+      'ANTI-VACUITY: the queued walk is continued north',
+    ).toBeCloseTo(0.5, 9);
+  });
+
+  it('a same-tile Idle row with an empty queue ends a continued north walk the same way [wr261204-s.1]', () => {
+    // (0,3)@1000, (0,2)@1200, (0,1)@1400 facing North, each publishing a queued North step:
+    // continued to y = 0.5 by 1700. At 1750 a same-tile row (0,1) North Idle with an empty
+    // queue: walked back 0.05 per frame, on y = 1 by 1840, inside 1750 + 100 + 10.
+    const t = track(
+      run(
+        [
+          ...[1000, 1200, 1400].map((at, k) => ({
+            at,
+            row: row(9n, 0, 3 - k, 'North', 'Walking', 1, [{ Step: 'North' }]),
+          })),
+          { at: 1750, row: row(9n, 0, 1, 'North', 'Idle') },
+        ],
+        { from: 1000, to: 2400, frameMs: 10, walkable: OPEN },
+      ),
+      9n,
+    );
+    expect(frameAt(t, 1740).y, 'ANTI-VACUITY: continued when the row arrives').toBeCloseTo(0.5, 9);
+    const after = t.filter((f) => f.now >= 1740);
+    expect(fallsAlong(after, 'y'), 'never drawn farther along the walk').toEqual([]);
+    expectBoundedSpeed(after, 'walked back');
+    const on = after.find((f) => f.now >= 1750 && Math.abs(f.y - 1) <= EPS);
+    expect(on, 'back on its tile').toBeDefined();
+    expect(on!.now, 'on its tile by 1750 + half a STEP_MS + one frame').toBeLessThanOrEqual(
+      1750 + 100 + 10,
+    );
+    for (const f of t.filter((d) => d.now >= on!.now)) {
+      expect(f.y, `on its tile at ${f.now}`).toBeCloseTo(1, 9);
+      expect(f.x).toBeCloseTo(0, 12);
+      expect(f.action, `action on the tile at ${f.now}`).toBe('Idle');
+    }
+  });
+
+  it('a same-tile Idle row with an empty queue ends a continued west walk, drawn at 100 ms frames: back on the tile on the first frame after it, at the full slew of half a tile [wr261204-s.1]', () => {
+    // (3,0)@1000, (2,0)@1200, (1,0)@1400 facing West, each publishing a queued West step, delay
+    // 200, frames every 100 ms. The render clock passes (1,0) at 1600; at the 1700 frame the
+    // remote is continued to x = 0.5. A same-tile row (1,0) West Idle with an empty queue
+    // arrives at 1750: at the 1800 frame the target is (1,0) and the slew budget is 100 / 200 =
+    // 0.5 tile, so the remote is drawn on x = 1 and shows Idle.
+    const t = track(
+      run(
+        [
+          ...[1000, 1200, 1400].map((at, k) => ({
+            at,
+            row: row(9n, 3 - k, 0, 'West', 'Walking', 1, QW),
+          })),
+          { at: 1750, row: row(9n, 1, 0, 'West', 'Idle') },
+        ],
+        { from: 1000, to: 2400, frameMs: 100, walkable: OPEN },
+      ),
+      9n,
+    );
+    expect(frameAt(t, 1700).x, 'ANTI-VACUITY: half a tile past its tile at 1700').toBeCloseTo(
+      0.5,
+      9,
+    );
+    const f1800 = frameAt(t, 1800);
+    expect(Math.abs(f1800.x - 1), `drawn at x = ${f1800.x} at 1800`).toBeLessThanOrEqual(EPS);
+    expect(f1800.action, 'action on the tile at 1800').toBe('Idle');
+    expectBoundedSpeed(t, 'west walk at 100 ms frames');
+    for (const f of t.filter((d) => d.now >= 1800)) {
+      expect(f.x, `on its tile at ${f.now}`).toBeCloseTo(1, 9);
+      expect(f.y).toBeCloseTo(0, 12);
+      expect(f.action, `action at ${f.now}`).toBe('Idle');
+    }
+  });
+
+  it('a late step on a row with an empty queue after a continued walk is never drawn backward, walks on to that tile and never past it [wr261204-s.1]', () => {
+    // The base walk, every row publishing a queued East step: continued to 2.5 by 1700. D (3,0)
+    // East with an empty queue at 1750: interval 350, delay 237.5; the C->D target is 2.32 at
+    // 1750, behind the drawn 2.5, which waits (it is not past its newest tile, 3) until the
+    // target passes 2.5 at 1812.5, then walks on to 3 (render clock at D: 1987.5) and holds.
+    const t = track(
+      run([...walkEast(9n, [1000, 1200, 1400], 0, 0, QE), { at: 1750, row: row(9n, 3, 0) }], {
+        from: 1000,
+        to: 2400,
+        frameMs: 10,
+        walkable: OPEN,
+      }),
+      9n,
+    );
+    expect(frameAt(t, 1740).x, 'ANTI-VACUITY: continued when D arrives').toBeCloseTo(2.5, 9);
+    expect(
+      fallsAlong(
+        t.filter((f) => f.now >= 1600),
+        'x',
+      ),
+      'never backward',
+    ).toEqual([]);
+    // From the first continued frame (1600) on, never faster than one tile per STEP_MS.
+    expectBoundedSpeed(
+      t.filter((f) => f.now >= 1600),
+      'walk on to D',
+    );
+    for (const f of t.filter((d) => d.now >= 1750)) {
+      expect(f.x, `never past D at ${f.now}`).toBeLessThanOrEqual(3 + EPS);
+    }
+    expect(frameAt(t, 2400).x, 'walks on to D').toBeCloseTo(3, 9);
+  });
+
+  it('the queue is read from the newest row on every frame: a same-tile row publishing a queued step after one with an empty queue lets the walk be continued again [wr261204-s.1]', () => {
+    // A@1000 and B@1200 publish a queued East step, C (2,0)@1400 an empty queue: the render
+    // clock passes C at 1600 and the remote holds on 2. At 1650 a same-tile row (2,0) East
+    // publishes a queued East step: the target is 2.25 there and rises to the 2.5 cap at 1700;
+    // the slew (0.05 per frame) brings the drawn position from 2 to 2.5 by 1740, held to 2000.
+    const t = track(
+      run(
+        [
+          ...walkEast(9n, [1000, 1200], 0, 0, QE),
+          { at: 1400, row: row(9n, 2, 0) },
+          { at: 1650, row: row(9n, 2, 0, 'East', 'Walking', 1, QE) },
+        ],
+        { from: 1000, to: 2000, frameMs: 10, walkable: OPEN },
+      ),
+      9n,
+    );
+    for (const f of t.filter((d) => d.now >= 1600 && d.now < 1650)) {
+      expect(f.x, `holds on its tile under the empty queue at ${f.now}`).toBeCloseTo(2, 9);
+    }
+    const later = t.filter((d) => d.now >= 1650);
+    for (const f of later) {
+      expect(f.x, `at most half a tile past at ${f.now}`).toBeLessThanOrEqual(2.5 + EPS);
+    }
+    expect(frameAt(t, 1660).x, 'drawn past its tile once the queued row lands').toBeGreaterThan(
+      2 + EPS,
+    );
+    expect(Math.max(...later.map((f) => f.x)), 'continued to half a tile').toBeCloseTo(2.5, 9);
   });
 });

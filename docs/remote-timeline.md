@@ -19,9 +19,16 @@ game. The module with the event table and the bot are scratch builds ("How to re
   standard deviation under 5 ms). On the uneven one the server itself stamps one step in five
   to seven 400 ms after the last, B draws steps of 200 to 400 ms, and it stands still for 50 ms
   or more about once a walk.
-- A walker that stops on open ground is drawn up to half a tile past its last tile and slides
-  back, in every such walk on every link (84 of 84, half a tile in 83). A walker that stops
-  against a wall is not (0 of 76).
+- At the measured commit a walker that stops on open ground is drawn up to half a tile past its
+  last tile and slides back, in every such walk on every link (84 of 84, half a tile in 83). A
+  walker that stops against a wall is not (0 of 76).
+- A renderer that continues a walk only while the walker's row publishes a queued input draws no
+  walk past its last tile (0 of 150 on open ground, against 120 of 120). On the even links
+  neither build stands still in 180 walks each; two earlier runs have 4 stand-stills in 100 walks
+  on the 150 ms link against none. On the uneven link at 60 Hz it stands still for 50 ms or more
+  1.23 times a walk against 0.93, and in a stream with a step every other tick it stands still
+  117 to 150 ms on a tile, past the 100 ms bound the other build keeps ("A walk continued only on
+  a queued input").
 - A per-zone filtered subscription to a public event table delivers `on_insert` rows on
   SpacetimeDB 2.16.1, and a subscriber in a zone of 50 with 15 walking downloads 7.7 to 8.3 KB a
   second with the event against 1.6 to 2.1 KB without it. The 20 KB/s budget is crossed at
@@ -227,9 +234,10 @@ On the uneven link the server's own steps are uneven: 49 of 360 stamp-to-stamp i
 60 Hz and 69 of 361 at 30 Hz are 400 ms, in 39 of the 40 walks. That is what a tick with no
 input waiting gives; the rig does not log the server's queue. The walker
 covers 4.2 to 4.4 tiles a second on its own screen and on B's alike ("Tiles a second" below).
-B's earliest step starts are 9 and 10 ms before the stamp of the row that carries the tile: B
-draws a walker on a straight walk up to half a tile past its newest tile while no row has come
-(`continueWalk`, `client/src/render/interpolation.ts`).
+B's earliest step starts are 9 and 10 ms before the stamp of the row that carries the tile: the
+measured build draws a walker on a straight walk up to half a tile past its newest tile while no
+row has come, whatever queue its row publishes (`continueWalk`,
+`client/src/render/interpolation.ts`).
 
 ## Stand-stills, overshoots and settle-backs
 
@@ -247,14 +255,91 @@ draws a walker on a straight walk up to half a tile past its newest tile while n
 On the even links B draws a held walk at five tiles a second with no stand-still and no backward
 movement.
 
-The overshoot is the walk's end. B draws a walker on a straight walk on past its newest tile, up
-to half a tile (`CONTINUE_MAX_TILES`) and only onto ground it can walk on, until the row that
-says it has stopped arrives; then it slides the walker back. Every walk that ended on open
-ground did this, on every link, 84 of 84, and none of the 76 that ended against the wall did.
-One of the 84 overshoots was 0.35 tile; the others were 0.50.
+The overshoot is the walk's end. The measured build draws a walker on a straight walk on past its
+newest tile, up to half a tile (`CONTINUE_MAX_TILES`) and only onto ground it can walk on, and
+slides it back once the walk is known to have stopped. Every walk that ended on open ground did
+this, on every link, 84 of 84, and none of the 76 that ended against the wall did. One of the 84
+overshoots was 0.35 tile; the others were 0.50. The next section measures a renderer that
+continues a walk only while the walker's row publishes a queued input.
 
 On the uneven link B stands still for 50 ms or more about once a walk, and for 100 ms or more
 0.5 times a walk at 60 Hz and 0.1 times at 30 Hz.
+
+## A walk continued only on a queued input
+
+The renderer continues a remote's straight walk past its newest tile only while that remote's
+newest row publishes a queued input (`moveQueue`), and a row with an empty queue ends a continued
+walk (`docs/DECISIONS.md`, "Remote interpolation: adaptive delay; hold, except a bounded continued
+walk"). This section sets that renderer beside the one that continued every straight walk, on
+the held 20-tile walk of the rig above.
+
+Both builds ran at the same time on the same machine on 2026-12-05, each against its own
+database on one SpacetimeDB 2.16.1 host, two links at a time: `a67f3186`, and commit `06d04e52`
+with the queue-gated `client/src/render/` files ("queue-gated" below). The two commits differ in
+the server module and not in the client: `06d04e52` heals a lost party and returns it to the
+healer, and its movement tick has a relocation branch that no walk here takes. Each build walked
+30 times per link and frame rate, 15 east and 15 west. B's row log carries one field more than
+"How to repeat" lists: `row.moveQueue.length`.
+
+| Added delay each way | Rate | Build | Walks | Stand-stills of 50 ms or more: count | Per walk | Of 100 ms or more: count | Per walk | Longest stand-still | Overshoot: walks ending on open ground | Furthest overshoot | Settle-back: open ground | Steps whose row publishes an empty queue | Server steps 400 ms apart | Tiles a second, A / B |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| none | 60 Hz | `a67f3186` | 30 | 0 | 0.00 | 0 | 0.00 | 0 ms | 15 of 15 | 0.50 tile | 15 of 15 | 540 of 540 | 0 of 540 | 5.00 / 5.00 |
+| none | 60 Hz | queue-gated | 30 | 0 | 0.00 | 0 | 0.00 | 0 ms | 0 of 15 | 0.00 tile | 0 of 15 | 540 of 540 | 0 of 540 | 5.00 / 5.00 |
+| none | 30 Hz | `a67f3186` | 30 | 0 | 0.00 | 0 | 0.00 | 0 ms | 15 of 15 | 0.50 tile | 15 of 15 | 540 of 540 | 0 of 540 | 5.00 / 5.00 |
+| none | 30 Hz | queue-gated | 30 | 0 | 0.00 | 0 | 0.00 | 0 ms | 0 of 15 | 0.00 tile | 0 of 15 | 540 of 540 | 0 of 540 | 5.00 / 5.00 |
+| 100 ms | 60 Hz | `a67f3186` | 30 | 0 | 0.00 | 0 | 0.00 | 0 ms | 15 of 15 | 0.50 tile | 15 of 15 | 540 of 540 | 0 of 540 | 5.00 / 5.00 |
+| 100 ms | 60 Hz | queue-gated | 30 | 0 | 0.00 | 0 | 0.00 | 0 ms | 0 of 15 | 0.00 tile | 0 of 15 | 540 of 540 | 0 of 540 | 5.00 / 5.00 |
+| 100 ms | 30 Hz | `a67f3186` | 30 | 0 | 0.00 | 0 | 0.00 | 0 ms | 15 of 15 | 0.50 tile | 15 of 15 | 540 of 540 | 0 of 540 | 5.00 / 5.00 |
+| 100 ms | 30 Hz | queue-gated | 30 | 0 | 0.00 | 0 | 0.00 | 0 ms | 0 of 15 | 0.00 tile | 0 of 15 | 540 of 540 | 0 of 540 | 5.00 / 5.00 |
+| 150 ms | 60 Hz | `a67f3186` | 30 | 0 | 0.00 | 0 | 0.00 | 0 ms | 15 of 15 | 0.50 tile | 15 of 15 | 540 of 540 | 0 of 540 | 5.00 / 5.00 |
+| 150 ms | 60 Hz | queue-gated | 30 | 0 | 0.00 | 0 | 0.00 | 0 ms | 0 of 15 | 0.00 tile | 0 of 15 | 540 of 540 | 0 of 540 | 5.00 / 5.00 |
+| 150 ms | 30 Hz | `a67f3186` | 30 | 0 | 0.00 | 0 | 0.00 | 0 ms | 15 of 15 | 0.50 tile | 15 of 15 | 540 of 540 | 0 of 540 | 5.00 / 5.00 |
+| 150 ms | 30 Hz | queue-gated | 30 | 0 | 0.00 | 0 | 0.00 | 0 ms | 0 of 15 | 0.00 tile | 0 of 15 | 540 of 540 | 0 of 540 | 5.00 / 5.00 |
+| 40 to 120 ms | 60 Hz | `a67f3186` | 30 | 28 | 0.93 | 12 | 0.40 | 150 ms | 15 of 15 | 0.50 tile | 15 of 15 | 473 of 540 | 65 of 540 | 4.57 / 4.62 |
+| 40 to 120 ms | 60 Hz | queue-gated | 30 | 37 | 1.23 | 7 | 0.23 | 117 ms | 0 of 30 | 0.00 tile | 0 of 30 | 463 of 540 | 64 of 540 | 4.42 / 4.38 |
+| 40 to 120 ms | 30 Hz | `a67f3186` | 30 | 29 | 0.97 | 11 | 0.37 | 133 ms | 15 of 15 | 0.50 tile | 15 of 15 | 474 of 540 | 92 of 540 | 4.20 / 4.33 |
+| 40 to 120 ms | 30 Hz | queue-gated | 30 | 28 | 0.93 | 5 | 0.17 | 133 ms | 0 of 30 | 0.00 tile | 0 of 30 | 492 of 540 | 95 of 540 | 4.38 / 4.38 |
+
+"Steps whose row publishes an empty queue" counts, for tiles 2 to 19 of each walk, the first row
+that carries the tile. "Server steps 400 ms apart" counts stamp-to-stamp intervals of 300 ms or
+more. A west walk that ends on x = 1 ends at a wall. On the uneven link the queue-gated build's
+first walk went 21 tiles, so none of its west walks ends on x = 1 and all 60 of its walks there
+end on open ground.
+
+- **Overshoot and settle-back.** The queue-gated build draws no walk past its last tile: 0 of 150
+  walks that ended on open ground, a furthest overshoot of 0.00 tile, and no backward movement
+  before or after the furthest point in any of its 240 walks. `a67f3186` overshoots in 120 of
+  120, by half a tile each.
+- **The published queue in a held walk.** On the three even links every row of tiles 2 to 19
+  publishes an empty queue (1,080 of 1,080 rows on each link in each build; no same-tile row
+  arrived). The walker's client sends one step at a time and each tick takes the one input that is
+  waiting, so on an even link the queue-gated build never continues a held walk: it draws the
+  walk from its buffer alone. On the uneven link about one row in ten publishes one queued input
+  (125 of 1,239 and 133 of 1,237).
+- **Stand-stills on the even links.** None in either build: 0 of 180 walks each.
+- **Stand-stills on the uneven link.** At 60 Hz the queue-gated build stands still for 50 ms or
+  more 37 times in 30 walks against 28 (1.23 a walk against 0.93), and for 100 ms or more 7
+  times against 12 (0.23 against 0.40). At 30 Hz it is 28 against 29 and 5 against 11. The
+  server gave both builds the same unevenness (64 and 65 late steps of 540 at 60 Hz, 95 and 92
+  at 30 Hz). A late step follows a tick that found no input, so the row before it publishes an
+  empty queue: `a67f3186` draws the walker half a tile on through that gap and the queue-gated
+  build holds it on the tile once the render clock reaches the newest snapshot.
+- **Two earlier runs the same day**, of 20 and of 30 walks per cell, on a build with the queue
+  condition and without the walk back onto the tile. On the uneven link at 60 Hz it stood still
+  for 50 ms or more 1.35 and 1.33 times a walk against 0.90 and 0.97, and for 100 ms or more 0.30
+  and 0.30 against 0.25 and 0.10; at 30 Hz 0.50 and 0.73 against 0.70 and 0.70, and 0.05 and 0.30
+  against 0.40 and 0.20. On the 150 ms link it stood still for 50 ms or more 4 times in 100
+  walks, once for 100 ms, against 0 in 100; the run in the table has none in 60.
+- **A step every other tick.** `client/e2e/remote-walk.spec.ts` drives a walk whose steps are two
+  ticks apart with a same-tile `Idle` row between them, and bounds the longest stand-still
+  between the second step and the key's release at 100 ms. `a67f3186` passes it in 10 of 10
+  runs. The queue-gated build fails it in 10 of 10: the walker stands still for 117 to 150 ms on
+  the first checked tile (133 ms in 8 runs). With that one bound at 200 ms in a scratch copy,
+  both of the file's tests pass in 10 of 10 runs each.
+
+Against "no more stand-stills of 50 ms or of 100 ms per walk than `a67f3186`": met for 100 ms in
+all eight cells and for 50 ms in seven; not met for 50 ms on the uneven link at 60 Hz, in this
+run and in both earlier ones.
 
 ## The intent event
 
@@ -560,6 +645,8 @@ left as the builder defaults it.
 - **A watcher's view of either third-input build** of `docs/send-pipeline-depth.md`. Those runs
   measure the walker alone.
 - **What puts one walk in 20 about 115 ms further behind** at 60 Hz.
+- **A queued input that is not a step along the walk.** A row that publishes a queued turn or a
+  step into a wall continues the walk as a queued step does; the rig's walker only walks straight.
 - **A link that loses or reorders messages**, a link whose two directions differ, and two
   players on different links. The delay route does none of these.
 - **Two machines.** Both browsers and the server share one machine and one clock; no clock

@@ -675,22 +675,34 @@ the numbers in `docs/spacetimedb-2.16.md`, "Confirmed reads are off on every cli
 adapts per character from a jitter estimate that ignores intervals longer than three steps
 (idleness), bounded between 0.5 and 2.5 steps. The store keeps one snapshot per position: a row
 update on the same tile replaces the row and is neither a snapshot nor a jitter sample. At the
-newest snapshot a remote holds position, with one exception: a remote whose last two position
-changes were the same one-tile step, at most three steps apart, the newer at most three steps ago,
-and which has not turned in place since, is drawn on past its newest tile at the walk's cadence,
-at most half a tile and only toward a walkable tile.
+newest snapshot a remote holds position, with one exception: a remote whose newest row publishes
+a queued input, whose last two position changes were the same one-tile step, at most three steps
+apart, the newer at most three steps ago, and which has not turned in place since, is drawn on
+past its newest tile at the walk's cadence, at most half a tile and only toward a walkable tile.
+A row that publishes an empty queue ends that: the remote is drawn onto that row's tile, walked
+back to it if the continued walk drew it past, and holds there.
 
 **Why.** Snapshots arrive in bursts: a fixed delay either pops under jitter or lags all the time,
-and treating a pause as jitter would inflate the delay after every stop. The own client sends one
-step at a time, so a walker's row stream often has an empty tick between steps, on which the server
-writes a same-tile `Idle` row. Holding at the newest snapshot draws that as a pause on every tile,
-so the operator ruled that a remote continues its last walk for a short window and then settles
-(feedback item pt3-2026-10-159). A stop is only known when the window runs out, so the half-tile
-cap is also the backward correction a stop can show.
+and treating a pause as jitter would inflate the delay after every stop. A queued input on a
+walker's row is the server holding that walker's next input, so a late step of such a walk is
+drawn through instead of as a pause on the tile (the continued walk the operator ruled for in
+feedback item pt3-2026-10-159). An empty queue is what a stop publishes. A walk continued whatever
+its row says is drawn half a tile past its last tile and slides back at every stop on open ground,
+so the operator ruled that a walk is not continued once the published queue is empty (decision
+issue monster-realm#947). The half-tile cap bounds the backward correction of a queued input that
+turns out to be a turn or a blocked step.
 
-**Rules out.** Continuing a remote that is not on a straight walk, farther than half a tile, past
-the window, or toward a tile that is not walkable; continuing from a single step (a tap, an NPC's
-wander); appending a same-tile row to the snapshot ring; a single global interpolation delay.
+The own client sends one step at a time and each tick takes the one input that is waiting, so on
+an even link every row of a held walk publishes an empty queue: such a walk is never continued and
+is drawn from the buffer alone. On a link of 40 to 120 ms about one row in ten publishes a queued
+input. A remote that is not continued stands still on a tile whenever the render clock reaches its
+newest snapshot before the next step arrives. The measured counts, against the build that continued
+every straight walk, are in `docs/remote-timeline.md`, "A walk continued only on a queued input".
+
+**Rules out.** Continuing a remote whose newest row publishes an empty queue, or that is not on a
+straight walk, farther than half a tile, past the window, or toward a tile that is not walkable;
+continuing from a single step (a tap, an NPC's wander); appending a same-tile row to the snapshot
+ring; a single global interpolation delay.
 
 The interpolation core and the resolver's two arms: `ARCHITECTURE.md` "Rendering".
 

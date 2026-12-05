@@ -394,7 +394,8 @@ describe('main.ts draws the world once its scope has settled', { sequential: tru
     // continued: OPEN_WALKER never passes x = 5); a predicate that is not the drawn zone's map,
     // e.g. always true (WALL_WALKER is drawn into the wall at (6,2)).
     // Both remotes step east in zone 0 at 1100, 1300, 1500 (x = 3, 4, 5): steps exactly 200 ms
-    // apart keep the jitter estimate at 0, the delay at 200. The render clock passes 1500 at
+    // apart keep the jitter estimate at 0, the delay at 200; every row publishes a queued East
+    // step, so the map is the only thing that holds WALL_WALKER. The render clock passes 1500 at
     // 1700; OPEN_WALKER, heading for (6,4), is then continued at one tile per 200 ms to x = 5.5
     // (1800) until the window ends at 2100. WALL_WALKER is heading for (6,2), a wall.
     await boot();
@@ -410,7 +411,7 @@ describe('main.ts draws the world once its scope has settled', { sequential: tru
     // open at (6,2), where zone 0 has its wall, and walled at (6,4), where zone 0 is open: the
     // boot predicate holds OPEN_WALKER short of (6,2) and draws WALL_WALKER into (6,4).
     // Same timing as the zone-0 test, shifted: steps at 1300, 1500, 1700; continued from 1900 to
-    // x = 5.5 by 2000; the window ends at 2300.
+    // x = 5.5 by 2000; the window ends at 2300. Every walker row publishes a queued East step.
     await boot();
     settled(false);
     opts.onReady(H.identity);
@@ -429,7 +430,8 @@ describe('main.ts draws the world once its scope has settled', { sequential: tru
   /**
    * Two remotes in `zoneId` step east from x = 3 to 5, 200 ms apart from `firstAt` (jitter 0,
    * delay 200): OPEN_WALKER on `openRow` toward the zone's open (6, openRow), WALL_WALKER on
-   * `wallRow` toward its wall (6, wallRow). Frames every 16 ms until 700 ms after the last step.
+   * `wallRow` toward its wall (6, wallRow). Every row of both publishes a queued East step, so
+   * only the zone's map tells them apart. Frames every 16 ms until 700 ms after the last step.
    * OPEN_WALKER is continued past x = 5 (to 5.5); WALL_WALKER is never drawn past 5.
    */
   function walkPair(o: {
@@ -462,8 +464,14 @@ describe('main.ts draws the world once its scope has settled', { sequential: tru
       while (next < steps.length && steps[next]![0] <= t) {
         const [at, x] = steps[next]!;
         batch(at, (s) => {
-          s.upsertCharacter(character(OPEN_WALKER, o.zoneId, x, o.openRow), at);
-          s.upsertCharacter(character(WALL_WALKER, o.zoneId, x, o.wallRow), at);
+          s.upsertCharacter(
+            { ...character(OPEN_WALKER, o.zoneId, x, o.openRow), moveQueue: [{ Step: 'East' }] },
+            at,
+          );
+          s.upsertCharacter(
+            { ...character(WALL_WALKER, o.zoneId, x, o.wallRow), moveQueue: [{ Step: 'East' }] },
+            at,
+          );
         });
         next++;
       }
