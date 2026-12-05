@@ -477,10 +477,10 @@ taken a step north when both keys came up, 500 ms after the press; with the seco
   is refused by `enqueue_move`. The refusal draws nothing, and the held key walks the new
   direction from its commit threshold. Once a row has acknowledged the walk's first step, a
   press is accepted.
-- **A wild battle that starts under the second step.** The server refuses that step ("cannot
-  move during an ongoing battle"), the predictor drops it, and the own avatar slides back one
-  tile as the battle opens. It does not snap. Sending the second step through grass is the
-  default: holding it back there would give up the walking speed on grass to keep that tile.
+- **A wild battle that starts under the second step.** The server admits that step under the
+  battle start's lock allowance and drains it on the next tick, so the own avatar comes to rest
+  on the tile it was walking to as the battle opens. Sending the second step through grass is
+  the default: holding it back there would give up the walking speed on grass.
 - **An uneven link is improved, not mended.** At 40 to 120 ms each way, drawn per message, the
   walk is faster and stops about half as often (table above), and still stops three times in 20
   tiles: one estimate cannot time a step on a link whose delay changes by 80 ms between

@@ -8871,6 +8871,113 @@ fn a_pvp_battle_start_keeps_both_queues_and_seqs_and_sets_each_battlers_allowanc
     );
 }
 
+/// Re-seed `entity_id`'s character row publishing an empty queue and `acked_seq`, the private row
+/// as it is: the state an accepted `enqueue_move` leaves until the next tick.
+fn npd_publish_nothing_yet(w: &World<'_>, entity_id: u64, acked_seq: u64) {
+    let mut ch = npd_character_of(w, entity_id);
+    assert_eq!(
+        w.characters.remove(entity_id),
+        1,
+        "PRECONDITION: entity {entity_id} had one character row"
+    );
+    ch.move_queue = Vec::new();
+    ch.acked_seq = acked_seq;
+    w.characters.seed(&ch);
+}
+
+/// Starts for battlers whose private queue is AHEAD of the published one (inputs accepted since
+/// the last tick, `character.move_queue` still empty): the allowance counts the private queue.
+/// PvP: challenger 2 private / 0 published, leftover 1 -> 0; opponent 1 private / 0 published,
+/// leftover 0 -> 1. Direct wild start (pack 1 and forced pack 2): 2 private -> 0 and 1 private
+/// -> 1. Queues, seqs and every `character` row stay as seeded.
+///
+/// kills: the allowance counted from the published `character.move_queue` (2 for every battler
+/// here); the allowance counted from the published queue for one start kind only.
+#[test]
+fn a_battle_start_counts_the_private_queue_not_the_published_one_for_the_allowance_wr261204j_1() {
+    let two = vec![
+        MoveInput::Step(Direction::East),
+        MoveInput::Step(Direction::North),
+    ];
+    let one = vec![MoveInput::Step(Direction::West)];
+    {
+        let fx = fixture();
+        let w = world(&fx);
+        npd_join_queued(&w, a(), 1, (0, 0), two.clone(), 21);
+        npd_set_allowance(&w, 1, 1);
+        npd_publish_nothing_yet(&w, 1, 19);
+        npd_join_queued(&w, b(), 2, (1, 0), one.clone(), 34);
+        npd_publish_nothing_yet(&w, 2, 33);
+        w.seed_party(a(), &PAIR);
+        w.seed_party(b(), &B_PAIR);
+        let characters_before = row_set(&w.characters.rows());
+
+        let id = start_pvp(
+            &fx,
+            a(),
+            &ids(&PAIR),
+            b(),
+            &ids(&B_PAIR),
+            2,
+            pvp_seed(7),
+            T0,
+        );
+        assert_eq!(
+            w.tactical(id).kind,
+            BattleKind::Pvp,
+            "PRECONDITION: a PvP battle started"
+        );
+        for (who, want) in [
+            (
+                "pvp challenger A",
+                npd_intent_allowing(1, two.clone(), 21, 0),
+            ),
+            ("pvp opponent B", npd_intent_allowing(2, one.clone(), 34, 1)),
+        ] {
+            assert_eq!(
+                enc(&npd_intent_of(&w, want.entity_id)),
+                enc(&want),
+                "{who}: allowance {} from the private queue",
+                want.lock_allowance
+            );
+        }
+        assert_eq!(
+            row_set(&w.characters.rows()),
+            characters_before,
+            "pvp: the start writes no character row"
+        );
+    }
+    let paths: [(&str, u64, Option<u8>); 2] = [
+        ("wild pack 1", seed_for(1, Some(1)), None),
+        ("wild forced pack 2", seed_for(4, None), Some(2)),
+    ];
+    for (path, seed, forced) in paths {
+        // (private queue, leftover allowance, allowance after the start)
+        for (queued, leftover, want) in [(two.clone(), 1u8, 0u8), (one.clone(), 0, 1)] {
+            let label = format!("{path}, {} private", queued.len());
+            let fx = fixture();
+            let w = world(&fx);
+            npd_join_queued(&w, a(), 1, (0, 0), queued.clone(), 41);
+            npd_set_allowance(&w, 1, leftover);
+            npd_publish_nothing_yet(&w, 1, 39);
+            w.seed_party(a(), &PAIR);
+            let characters_before = row_set(&w.characters.rows());
+
+            start(&fx, a(), seed, forced, T0);
+            assert_eq!(
+                enc(&npd_intent_of(&w, 1)),
+                enc(&npd_intent_allowing(1, queued, 41, want)),
+                "{label}: allowance {want} from the private queue"
+            );
+            assert_eq!(
+                row_set(&w.characters.rows()),
+                characters_before,
+                "{label}: the start writes no character row"
+            );
+        }
+    }
+}
+
 /// A Practice start (one player on both sides, disjoint halves of one party) keeps that player's
 /// one queued input and seq and sets its allowance once: 1.
 ///
@@ -8905,59 +9012,94 @@ fn a_practice_battle_start_keeps_the_players_queue_and_sets_its_allowance_once_w
     );
 }
 
-/// A refused PvP start (the opponent's whole party fainted) leaves the whole world unchanged, both
-/// non-empty queues and both leftover allowances (2, where a grant would write 1) included. On the
-/// real host a refused `accept_challenge` is rolled back; the native host has no rollback, so this
+/// A refused PvP start leaves the whole world unchanged, both non-empty queues and both leftover
+/// allowances (2, where a grant would write 1) included, for two refusals: the opponent's whole
+/// party fainted, and the LAST guard before the `battle` insert (an opponent party monster whose
+/// species the content does not carry, refused while the anchor's sides are built). On the real
+/// host a refused `accept_challenge` is rolled back; the native host has no rollback, so this
 /// guards the ORDERING (every `move_intent` write after the last fallible step).
 ///
-/// kills: a queue or allowance write placed before the last fallible step.
+/// kills: a queue or allowance write placed before the last fallible step, including one placed
+/// after the conscious-party guards but before the anchor's sides are built.
 #[test]
 fn a_refused_pvp_start_leaves_both_queues_and_the_world_as_they_were_np_d_3() {
-    let fx = fixture();
-    let w = world(&fx);
-    npd_join_queued(
-        &w,
-        a(),
-        1,
-        (0, 0),
-        vec![MoveInput::Step(Direction::East)],
-        21,
+    const UNKNOWN_SPECIES: u32 = 60_000;
+    assert!(
+        game_core::load_species()
+            .expect("species content loads")
+            .iter()
+            .all(|s| s.id != UNKNOWN_SPECIES),
+        "PRECONDITION: the content carries no species {UNKNOWN_SPECIES}"
     );
-    npd_join_queued(
-        &w,
-        b(),
-        2,
-        (1, 0),
-        vec![MoveInput::Step(Direction::West)],
-        34,
-    );
-    npd_set_allowance(&w, 1, 2);
-    npd_set_allowance(&w, 2, 2);
-    w.seed_party(a(), &PAIR);
-    w.seed_party(b(), &B_PAIR);
-    for mid in [21, 22] {
-        w.edit_monster(mid, |m| m.current_hp = 0);
+    type Refusal = (&'static str, fn(&World<'_>), String);
+    let refusals: [Refusal; 2] = [
+        (
+            "the opponent's whole party fainted",
+            |w| {
+                for mid in [21, 22] {
+                    w.edit_monster(mid, |m| m.current_hp = 0);
+                }
+            },
+            "opponent party has no conscious monster".to_string(),
+        ),
+        (
+            "an opponent party monster's species is not in the content",
+            |w| w.edit_monster(22, |m| m.species_id = UNKNOWN_SPECIES),
+            format!("species {UNKNOWN_SPECIES} not in content"),
+        ),
+    ];
+    for (label, corrupt, reason) in refusals {
+        let fx = fixture();
+        let w = world(&fx);
+        npd_join_queued(
+            &w,
+            a(),
+            1,
+            (0, 0),
+            vec![MoveInput::Step(Direction::East)],
+            21,
+        );
+        npd_join_queued(
+            &w,
+            b(),
+            2,
+            (1, 0),
+            vec![MoveInput::Step(Direction::West)],
+            34,
+        );
+        npd_set_allowance(&w, 1, 2);
+        npd_set_allowance(&w, 2, 2);
+        w.seed_party(a(), &PAIR);
+        w.seed_party(b(), &B_PAIR);
+        corrupt(&w);
+        let before = w.snapshot();
+        let got = try_start_pvp(
+            &fx,
+            a(),
+            &ids(&PAIR),
+            b(),
+            &ids(&B_PAIR),
+            2,
+            pvp_seed(7),
+            T0,
+        );
+        assert_eq!(got, Err(reason), "{label}: refused for the intended reason");
+        for (entity_id, queue, seq) in [
+            (1u64, vec![MoveInput::Step(Direction::East)], 21u64),
+            (2, vec![MoveInput::Step(Direction::West)], 34),
+        ] {
+            assert_eq!(
+                enc(&npd_intent_of(&w, entity_id)),
+                enc(&npd_intent_allowing(entity_id, queue, seq, 2)),
+                "{label}: entity {entity_id}'s whole move_intent row, leftover allowance 2 kept"
+            );
+        }
+        assert_eq!(
+            changed(&before, &w.snapshot()),
+            none(),
+            "{label}: the refused start leaves every row, both queues included"
+        );
     }
-    let before = w.snapshot();
-    let got = try_start_pvp(
-        &fx,
-        a(),
-        &ids(&PAIR),
-        b(),
-        &ids(&B_PAIR),
-        2,
-        pvp_seed(7),
-        T0,
-    );
-    assert_eq!(
-        got,
-        Err("opponent party has no conscious monster".to_string())
-    );
-    assert_eq!(
-        changed(&before, &w.snapshot()),
-        none(),
-        "the refused start leaves every row, both queues included"
-    );
 }
 
 /// `entity_id` stands on `tile` with `queue` and `seq` in its private row, and its character row

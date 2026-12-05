@@ -1389,7 +1389,7 @@ mod nh {
     /// An `enqueue_move` admitted under the allowance is movement only: with a party whose
     /// monster mints a Quality-Time tick on this very call outside a battle, the call writes
     /// the one `move_intent` row and leaves `monster` and `monster_pub` byte-identical (no
-    /// tick, no evolution check, no notice). Control in the same fixture: the same call with
+    /// Quality-Time tick). Control in the same fixture: the same call with
     /// the battle decided mints the tick.
     ///
     /// kills: the growth tail run for an input admitted during a battle.
@@ -1445,6 +1445,125 @@ mod nh {
             w.ticks(11),
             11,
             "control: out of battle the same call ticks"
+        );
+    }
+
+    /// An `enqueue_move` admitted under the allowance runs no evolution check: party monster 11
+    /// (species 1, level 7) already meets a level-5 edge to species 2 by its stored values, and
+    /// this call is timed so that out of battle it mints a Quality-Time tick, which is what
+    /// runs the check. In battle the call leaves `monster`, `monster_pub` and
+    /// `pending_evolution_notice` byte-identical. Control in the same fixture: with the battle
+    /// decided the same call evolves monster 11 into species 2 and queues one notice for its
+    /// owner, so the edge is live.
+    ///
+    /// kills: the in-battle tail skipping the Quality-Time credit but still running the
+    /// evolution check on the party.
+    #[test]
+    fn nh_an_input_admitted_in_battle_runs_no_evolution_check_wr261204j_3() {
+        let fx = fixture();
+        let w = world(&fx);
+        fx.table_keyed::<SpeciesRow, u32>("species_row", "id", |r| r.id)
+            .seed(&SpeciesRow {
+                id: 2,
+                name: "s2".to_string(),
+                tier: 1,
+                ..species1()
+            });
+        fx.table_keyed::<crate::schema::EvolutionPathRow, u32>(
+            "evolution_path",
+            "from_species",
+            |r| r.from_species,
+        )
+        .seed(&crate::schema::EvolutionPathRow {
+            path_id: 1,
+            edge_id: 1,
+            from_species: 1,
+            to_species: 2,
+            min_level: 5,
+            essence: vec![],
+            min_trust_tier: None,
+            min_quality_time_tier: None,
+            min_nutrition_pct: None,
+        });
+        let notices = fx
+            .table::<crate::schema::PendingEvolutionNotice>(
+                "pending_evolution_notice",
+                "owner_identity",
+                |r| r.owner_identity,
+            )
+            .writable()
+            .unique();
+        w.join(a(), 1, character(1, vec![], ActionState::Idle));
+        w.seed_monster(&monster(11, a(), 0));
+        w.set_intent(intent_allowing(1, vec![], 0, 1));
+        w.battles.seed(&battle(
+            1,
+            a(),
+            crate::WILD_IDENTITY,
+            BattleOutcome::Ongoing,
+        ));
+        let rest = w.all_but_intent(1);
+        fx.reset_writes();
+        assert_eq!(
+            fx.run_as_at(a(), at(T0 + QT_TICK_MS), |ctx| enqueue_move(
+                ctx,
+                MoveInput::Jump,
+                1
+            )),
+            Ok(()),
+            "admitted under the allowance"
+        );
+        assert_eq!(w.intent_full(1), (vec![MoveInput::Jump], 1, 0));
+        assert!(
+            w.all_but_intent(1) == rest,
+            "monster, monster_pub and every other table unchanged"
+        );
+        assert!(notices.rows().is_empty(), "no evolution notice in battle");
+        assert_eq!(side_writes(&fx), [0; 5], "no other table written");
+
+        assert_eq!(w.battles.remove(a()), 1);
+        w.battles.seed(&battle(
+            1,
+            a(),
+            crate::WILD_IDENTITY,
+            BattleOutcome::SideAWins,
+        ));
+        assert_eq!(
+            fx.run_as_at(a(), at(T0 + QT_TICK_MS), |ctx| enqueue_move(
+                ctx,
+                MoveInput::Jump,
+                2
+            )),
+            Ok(())
+        );
+        let evolved = w
+            .monsters
+            .rows()
+            .into_iter()
+            .find(|m| m.monster_id == 11)
+            .expect("monster row");
+        assert_eq!(
+            evolved.species_id, 2,
+            "control: out of battle the same call evolves monster 11"
+        );
+        type Queued = (Identity, Vec<(u64, u32, u32)>);
+        let queued: Vec<Queued> = notices
+            .rows()
+            .into_iter()
+            .map(|n| {
+                (
+                    n.owner_identity,
+                    n.entries
+                        .iter()
+                        .map(|e| (e.monster_id, e.from_species, e.to_species))
+                        .collect(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            queued,
+            vec![(a(), vec![(11, 1, 2)])],
+            "control: one notice for the owner"
         );
     }
 
@@ -4036,13 +4155,23 @@ mod nh {
     }
 
     /// A battler's drained step onto an encounter tile, under an always-firing table, is applied
-    /// and starts no battle: no battle row of any kind is written, and nothing is drawn from the
-    /// tick's random stream — `tt::c()` stepping onto the same grass after the battler in the same
-    /// tick gets the very battle it gets when the battler stands still. Control: the same step
-    /// with the battle decided starts one battle.
+    /// and starts no battle, in every battle role (side A vs wild, side A vs player, side B): no
+    /// battle row of any kind is written, and nothing is drawn from the tick's random stream —
+    /// `tt::c()` stepping onto the same grass after the battler in the same tick gets the very
+    /// battle it gets when the battler stands still. The draw probe is what sees a guard that
+    /// skips a role: the writer refuses a battler's second battle by itself, so without the
+    /// tick's guard no row appears and only the stream shifts.
     ///
-    /// kills: the battler's drain skipped; the encounter roll run for a battler (a draw shifts the
-    /// next character's battle); a second battle started for a battler.
+    /// Two controls. With the battle decided, the same step starts one battle for the walker, in
+    /// every role. And the probe can see a draw at all, with the probe character handled after
+    /// the walker: a walker out of battle whose lead an offer holds draws the roll and both
+    /// seeds and is refused without a row, and the probe character's battle then differs from
+    /// the standing run (for at least one of three tick times). Were the probe character handled
+    /// first, its battle would match in every run and that control fails.
+    ///
+    /// kills: the battler's drain skipped; the encounter roll run for a battler in any one role
+    /// (a draw shifts the next character's battle); a second battle started for a battler; a
+    /// probe that cannot see a draw.
     #[test]
     fn nh_a_battlers_step_onto_an_encounter_tile_starts_no_battle_and_draws_nothing_wr261204j_4() {
         /// Far above any battle id the writer mints, so the seeded anchor never collides.
@@ -4050,51 +4179,34 @@ mod nh {
         let (start, dir) = bt16_approach(true);
         let to = start.step(dir);
 
-        // The battler alone: the step is applied and no battle row is written.
-        {
+        // One zone-0 tick at `now`: the walker a() on `start` (stepping onto the grass, or with
+        // nothing queued), lead 11 (held by an offer when `lead_held`), the anchor HELD between
+        // `player` and `opponent`; then `tt::c()` on `start` stepping onto the grass. Returns the
+        // walker's tile, the six battle tables, and the walker's battles other than HELD.
+        type Ran = ((i32, i32), Vec<Vec<Vec<u8>>>, usize);
+        let run = |player: Identity,
+                   opponent: Identity,
+                   outcome: BattleOutcome,
+                   walker_steps: bool,
+                   lead_held: bool,
+                   now: i64|
+         -> Ran {
             let fx = fixture();
             let w = bt16_world(&fx, bt16_always());
-            walker_queued(&w, a(), 1, start, vec![MoveInput::Step(dir)], 9);
-            w.seed_monster(&bt16_lead());
-            w.battles.seed(&battle(
-                HELD,
-                a(),
-                crate::WILD_IDENTITY,
-                BattleOutcome::Ongoing,
-            ));
-            let before = bt16_snapshot(&w);
-            bt16_tick(&fx, T0);
-            assert_eq!(
-                bt16_walker_at(&w),
-                (to.x, to.y),
-                "the battler's step onto the grass is applied"
-            );
-            assert!(
-                bt16_snapshot(&w) == before,
-                "no battle row of any kind is written"
-            );
-        }
-
-        // Draw probe: `tt::c()` steps onto the same grass after the battler in the same tick.
-        let probe = |battler_steps: bool| -> Vec<Vec<Vec<u8>>> {
-            let fx = fixture();
-            let w = bt16_world(&fx, bt16_always());
-            let queue = if battler_steps {
+            let queue = if walker_steps {
                 vec![MoveInput::Step(dir)]
             } else {
                 vec![]
             };
             walker_queued(&w, a(), 1, start, queue, 9);
             w.seed_monster(&bt16_lead());
-            w.battles.seed(&battle(
-                HELD,
-                a(),
-                crate::WILD_IDENTITY,
-                BattleOutcome::Ongoing,
-            ));
+            if lead_held {
+                w.offers.seed(&tt::offer(1, a(), b(), vec![11]));
+            }
+            w.battles.seed(&battle(HELD, player, opponent, outcome));
             walker_queued(&w, tt::c(), 3, start, vec![MoveInput::Step(dir)], 9);
             w.seed_monster(&tt::party_monster(tt::c(), (31, 1, 0, 200)));
-            bt16_tick(&fx, T0);
+            bt16_tick(&fx, now);
             assert_eq!(
                 w.battles
                     .rows()
@@ -4102,43 +4214,69 @@ mod nh {
                     .filter(|r| r.player_identity == tt::c())
                     .count(),
                 1,
-                "the probe opens a battle for tt::c() (battler steps: {battler_steps})"
+                "the probe character opens its battle"
             );
-            bt16_snapshot(&w)
+            let walker_battles = w
+                .battles
+                .rows()
+                .iter()
+                .filter(|r| r.battle_id != HELD && r.player_identity == a())
+                .count();
+            (bt16_walker_at(&w), bt16_snapshot(&w), walker_battles)
         };
-        let stepped = probe(true);
-        let standing = probe(false);
-        assert!(
-            stepped == standing,
-            "the battler's step draws nothing: the next character's battle is unchanged"
-        );
 
-        // Control: with the battle decided the same step starts one battle.
-        {
-            let fx = fixture();
-            let w = bt16_world(&fx, bt16_always());
-            walker_queued(&w, a(), 1, start, vec![MoveInput::Step(dir)], 9);
-            w.seed_monster(&bt16_lead());
-            w.battles.seed(&battle(
-                HELD,
+        for (label, player, opponent) in battle_roles() {
+            let (tile, stepped, started) =
+                run(player, opponent, BattleOutcome::Ongoing, true, false, T0);
+            assert_eq!(tile, (to.x, to.y), "{label}: the battler's step is applied");
+            assert_eq!(started, 0, "{label}: no battle started for the battler");
+            let (tile, standing, _) =
+                run(player, opponent, BattleOutcome::Ongoing, false, false, T0);
+            assert_eq!(tile, (start.x, start.y), "{label}: the standing run");
+            assert!(
+                stepped == standing,
+                "{label}: the battler's step writes no battle row and draws nothing"
+            );
+
+            let (tile, _, started) =
+                run(player, opponent, BattleOutcome::SideAWins, true, false, T0);
+            assert_eq!(tile, (to.x, to.y), "{label}: control: the step");
+            assert_eq!(
+                started, 1,
+                "{label}: control: with the battle decided the step starts one battle"
+            );
+        }
+
+        // Control: the probe sees a draw made by a walker handled before it.
+        let shifted = [T0, T0 + 1_000, T0 + 2_000].into_iter().any(|now| {
+            let (tile, drawn, started) = run(
                 a(),
                 crate::WILD_IDENTITY,
                 BattleOutcome::SideAWins,
-            ));
-            bt16_tick(&fx, T0);
-            assert_eq!(bt16_walker_at(&w), (to.x, to.y), "control: the step");
-            assert_eq!(
-                w.battles
-                    .rows()
-                    .iter()
-                    .filter(
-                        |r| r.player_identity == a() && r.state.outcome == BattleOutcome::Ongoing
-                    )
-                    .count(),
-                1,
-                "control: a decided battle leaves the encounter live"
+                true,
+                true,
+                now,
             );
-        }
+            assert_eq!(tile, (to.x, to.y), "control at {now}: the step");
+            assert_eq!(
+                started, 0,
+                "control at {now}: the held lead's start is refused"
+            );
+            let (_, still, _) = run(
+                a(),
+                crate::WILD_IDENTITY,
+                BattleOutcome::SideAWins,
+                false,
+                true,
+                now,
+            );
+            drawn != still
+        });
+        assert!(
+            shifted,
+            "control: a drawing walker shifts the probe character's battle, so the probe \
+             character is handled after the walker and the probe can see a draw"
+        );
     }
 
     /// The six tables a started battle writes, in `bt16_counts`' order, each as its encoded rows.

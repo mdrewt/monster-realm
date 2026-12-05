@@ -689,10 +689,10 @@ pub fn movement_tick(ctx: &ReducerContext, sched: MovementTickSchedule) -> Resul
         apply_state(&mut row, &next);
         let entity_id = row.entity_id; // capture before any move/borrow
 
-        // Server-authoritative warp resolution: `warp_step` is the rule the client
-        // predicts with. A player's character goes through the warp, in a battle
-        // or out of one; a character with no `player` row is an NPC, which stays
-        // in its home zone.
+        // Server-authoritative warp resolution, by the rule `taming::predicted_stop`
+        // shares (`warp_step`). A player's character goes through the warp, in a
+        // battle or out of one; a character with no `player` row is an NPC, which
+        // stays in its home zone.
         if let Some(warp) = warp_step(prev, next.pos, map) {
             if is_player_character(ctx, entity_id) {
                 row.zone_id = warp.to_zone;

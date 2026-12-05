@@ -2279,9 +2279,11 @@ pub const DATA_LIFECYCLE_MANIFEST: &[DataLifecycleEntry] = &[
     DataLifecycleEntry {
         table: "move_intent",
         policy: DeletionPolicy::ViaJoin("player"),
-        basis: "no Identity column; the character's undrained input queue and seq guard, \
-                erased beside the character via the owning player row's entity_id join; \
-                never exported, the character row already carries the published copy",
+        basis: "no Identity column; the character's undrained input queue, seq guard and \
+                battle lock allowance, erased beside the character via the owning player \
+                row's entity_id join; never exported: the character row already carries the \
+                published queue and seq, and the allowance is the server's own count for a \
+                running battle",
         exportable: false,
     },
     DataLifecycleEntry {

@@ -323,7 +323,8 @@ Views, deploy, settlement and the erase step: `ARCHITECTURE.md` "Schema and priv
 
 **Decision.** A player's movement intent (the undrained queue and the monotonic seq guard) is
 stored in the private `move_intent` table, one row per player character. The intent reducers, and a
-battle start emptying the queue, write that row and touch no public row. The zone's `movement_tick`
+battle start setting the lock allowance, write that row and touch no public row; `lock_allowance`
+is part of the private row and is never published. The zone's `movement_tick`
 is the only writer of the published queue and ack on the `character` row: it copies the private
 pair there in the update that carries the position, writes the row only when something changed, and
 publishes whenever the private pair differs from the published one, so the owner learns of every
@@ -838,10 +839,12 @@ changes the worksheet and this entry together.
 **Decision.** The battle table is private; participants read it through an owner-scoped
 view. Everything a battle must block checks both battle roles through the shared guards: a
 per-player predicate (movement, guest claims and the other player actions), or, for evolution
-and a trade side, a per-monster one. Movement is blocked twice: the movement tick drains nothing
-for a player in a battle, and new moves are refused mid-battle. A battle start also empties each
-battler's private move queue on the server, keeping the sequence guard, so a step queued before a
-battle never runs after it. Accepting a challenge opens a tactical battle: secret queue rows under
+and a trade side, a per-monster one. A battle start keeps each battler's private move queue and
+sequence guard and sets a lock allowance of `MAX_INPUTS_IN_FLIGHT` minus the queue's length, never
+below 0. During the battle the intake reducers admit that many more inputs, each taking one, and
+refuse the rest. The movement tick drains a battler's queue like anyone else's, warps included, and
+a battler's step starts no wild battle. So a battler moves at most `MAX_INPUTS_IN_FLIGHT` tiles
+after the start. Accepting a challenge opens a tactical battle: secret queue rows under
 a 30 s window each time the battle waits on a unit, forfeit on the fourth auto-pass or the last
 connection closing. Challenges expire after 120 s. Only battles between two distinct real players
 change the public rating (Elo from 1000, no floor). When an identity's last connection closes,
@@ -850,11 +853,15 @@ players to hold an account, but this is inactive until a real OIDC issuer is con
 
 **Why.** Every blocking rule reads the same guards, so PvE and PvP cannot drift apart. Disconnect
 handling keys on the *last* connection, so a second tab or an overlapping reconnect cannot forfeit
-the player's battle. The server drops the queue itself because a stale or hostile client would not
-send `clear_queue`; the drain lock alone only postpones the queued steps until the battle ends.
+the player's battle. A client has up to `MAX_INPUTS_IN_FLIGHT` inputs sent and unanswered
+when it learns of the battle; letting those finish keeps the walker's own screen from being pulled
+back by steps the server took away. The allowance, set by the server from its own queue, bounds what
+a stale or hostile client can add; the server does not rely on a client-sent `clear_queue`.
 
 **Rules out.** Per-call-site battle checks; forfeiting on any single socket close; rating practice
-or wild battles; relying on a client-sent `clear_queue` to end pre-battle movement.
+or wild battles; dropping the queue at a battle start; an unbounded or client-stated allowance; an
+allowance recomputed from the live queue during the battle (it is set once at the start and only
+counts down); relying on a client-sent `clear_queue` to end pre-battle movement.
 
 The guards, the disconnect sweep and the 1v1 tables no live path writes: `ARCHITECTURE.md`
 "server-module: the authority" ("Lifecycle"; "Battles, trades and the rest", PvE and PvP).

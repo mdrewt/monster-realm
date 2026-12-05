@@ -84,9 +84,10 @@ impl ServerWorld {
     /// character lands on a warp tile (`map.warp_at`), their `zone_id` and `pos`
     /// are updated to the destination and the queue is cleared. Delta
     /// from `movement_tick`: the harness has NO player/battle tables, so warps are
-    /// resolved unconditionally. The battle-guard IS now modeled: characters with
-    /// `battle_locked = true` have their move drain skipped each tick (queue remains
-    /// intact) — mirroring the server's battle-lock check in `movement_tick`.
+    /// resolved unconditionally. The harness's own `battle_locked` flag is a
+    /// stand-in: characters with `battle_locked = true` have their move drain skipped
+    /// each tick (queue remains intact). The server has no such skip; it drains a
+    /// battler's queue under the lock allowance.
     /// The harness has no schedule and no NPCs: the caller decides which zone
     /// ticks. The server ticks a zone only while a player's character is in it;
     /// a call here for a zone with no character changes nothing, as there.
@@ -113,7 +114,7 @@ impl ServerWorld {
             let prev = ch.state.pos; // capture BEFORE apply_move (mirrors movement.rs:194)
             ch.state = apply_move(&ch.state, input, map, now);
             // Warp resolution: only when the character actually moved (guard 1: no bump warp).
-            // (Battle-guard handled above via the battle_locked early-continue.)
+            // (The harness's battle_locked stand-in is handled above via the early-continue.)
             if prev != ch.state.pos {
                 if let Some(warp) = map.warp_at(ch.state.pos) {
                     ch.zone_id = warp.to_zone;

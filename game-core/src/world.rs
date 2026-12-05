@@ -19,7 +19,8 @@ pub const MOVE_QUEUE_CAP: usize = 2;
 /// and no authoritative row has yet answered. A caller passes it to
 /// `taming::predicted_stop`, which sets its grace to one more than this at a warp,
 /// so that no input sent before the warp was seen can be the one a wild battle
-/// starts on.
+/// starts on. It is also what a battle start counts a battler's queue against
+/// (`lock_allowance`): the most tiles a battler moves after the start.
 pub const MAX_INPUTS_IN_FLIGHT: u8 = 2;
 
 // The server's queue holds exactly that many. No fewer: the intake refuses a press

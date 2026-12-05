@@ -31,8 +31,8 @@ use spacetimedb::ReducerContext;
 /// zone's tick armed as a join does. Any caller may call it, for itself only (`ctx.sender()`).
 ///
 /// It refuses an id outside the load band (so no shipped zone is reachable through it), a caller
-/// with no character (or no move intent row), and a caller in an ongoing battle, which a warp also
-/// skips. Every refusal is logged and writes nothing.
+/// with no character (or no move intent row), and a caller in an ongoing battle. Every refusal is
+/// logged and writes nothing.
 #[cfg(feature = "load_test_zones")]
 #[spacetimedb::reducer]
 pub fn dev_place_in_load_zone(ctx: &ReducerContext, zone_id: u32) -> Result<(), String> {

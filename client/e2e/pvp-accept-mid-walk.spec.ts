@@ -29,10 +29,15 @@ import {
 // before its furthest drawn point, and settles back by at most CONTINUE_MAX_TILES after it,
 // never behind B's final tile. Each run records the measured overshoot and settle-back.
 //
-// The door test: B stands on the tile before a warp, sends a step onto the warp and the accept
-// in one page task (two reducer calls in order on one connection), so the step is queued when
-// the battle starts. The battle keeps it, and the zone tick carries B through the warp; B's
-// PvP battle stays on B's screen across the zone change.
+// The door tests: B stands on the tile before a warp and sends the accept and a step onto the
+// warp in one page task (two reducer calls in wire order on one connection). With the accept
+// first, the step reaches the server after the battle started and is admitted under the
+// battle's allowance; with the step first, it is queued when the battle starts and the battle
+// keeps it. Either way the zone tick carries B through the warp while the battle is on, and B's
+// PvP battle stays on B's screen across the zone change. The page reads B's zone in the accept's
+// own continuation: the SDK applies transaction updates in order, and that continuation runs
+// before a later update is handled, so a zone still 0 there means the warp landed after the
+// battle started.
 //
 // WORLD FACTS (asserted at runtime, loudly): players spawn on (1,1) in zone 0. The setup path
 // South along x=1 to (1,4), East to (2,4), South to (2,5), East to (3,5), South along x=3 to
@@ -50,6 +55,7 @@ interface GameSnap {
   ownAuthTile: Tile | null;
   ownPredictedTile: Tile | null;
   ownSync: { zoneId: number; ackedSeq: string } | null;
+  moveSendCount: number;
   moveRejectCount: number;
   characters: {
     entityId: string;
@@ -170,6 +176,7 @@ const snap = (p: Page): Promise<Omit<GameSnap, 'step'>> =>
       ownAuthTile: g.ownAuthTile,
       ownPredictedTile: g.ownPredictedTile,
       ownSync: g.ownSync,
+      moveSendCount: g.moveSendCount,
       moveRejectCount: g.moveRejectCount,
       characters: g.characters,
       rendered: g.rendered,
@@ -763,110 +770,179 @@ for (const delayMs of LINK_DELAYS_MS) {
   });
 }
 
+/** Which reducer call of the door task goes on the wire first. */
+type DoorOrder = 'accept-then-step' | 'step-then-accept';
+
+/** What B's page read in the accept's own continuation. */
+interface DoorRead {
+  /** The door step went out as one reducer call inside the task, before the accept settled. */
+  stepSent: boolean;
+  /** B's zone as the client held it when the accept's update had just been applied. */
+  zoneId: number | null;
+  /** Whether B's page held the battle at that point. */
+  battle: boolean;
+}
+
+/**
+ * The door case on two fresh players: A challenges B on the spawn tile, B walks to the tile
+ * before zone 0's warp on (1,5) and rests, then ONE page task on B sends the accept and the step
+ * onto the warp in `order` and awaits the accept. `onAccepted` judges what the page read in the
+ * accept's continuation; then the end state is asserted: both pages in the same battle, B at
+ * rest on the warp's landing tile in its destination zone, no input refused, the battle the
+ * stack's base and its deploy panel on screen after the zone change and ten frames later.
+ */
+async function doorStep(
+  pageA: Page,
+  pageB: Page,
+  order: DoorOrder,
+  onAccepted: (read: DoorRead, startZone: number) => void,
+): Promise<void> {
+  const label = `door step (${order})`;
+  const a0 = await snap(pageA);
+  const b0 = await snap(pageB);
+  expect(b0.map.zone_id, 'precondition: B spawns in zone 0').toBe(0);
+  expect(b0.ownAuthTile, 'precondition: B spawns on (1,1)').toEqual(SPAWN);
+  expect(a0.ownAuthTile, 'precondition: A spawns on (1,1)').toEqual(SPAWN);
+  const warp = (b0.map.warps ?? []).find((w) => w.from.x === DOOR.x && w.from.y === DOOR.y);
+  if (warp === undefined) throw new Error('precondition: zone 0 has a warp on (1,5)');
+  expect(
+    warp.to_zone,
+    'precondition: the warp on (1,5) leads into another zone, so the zone change is observable',
+  ).not.toBe(b0.map.zone_id);
+  // The tile B steps onto the warp from: a safe neighbour reachable from the spawn.
+  let approach: Tile | null = null;
+  let into: Dir | null = null;
+  for (const { dir, back } of INTO) {
+    const from = stepTile(DOOR, back);
+    if (safeTile(b0.map, from) && safePath(b0.map, SPAWN, from) !== null) {
+      approach = from;
+      into = dir;
+      break;
+    }
+  }
+  if (approach === null || into === null) {
+    throw new Error(
+      'precondition: the warp on (1,5) has a safe approach tile reachable from (1,1)',
+    );
+  }
+
+  // A challenges B while both stand on the spawn tile.
+  const { challengeId, partyB } = await challenge(pageA, pageB);
+
+  expect(await walkTo(pageB, approach, `${label} walk`)).toBe('arrived');
+  await atRest(pageB, 15_000, label);
+  const before = await snap(pageB);
+  expect(before.ownAuthTile, 'precondition: B stands on the approach tile').toEqual(approach);
+  expect(before.ongoingBattle, 'precondition: no battle before the accept').toBeNull();
+  expect(before.stack.length, 'precondition: B is on its bare world base').toBe(1);
+  const rejects0 = before.moveRejectCount;
+
+  // One page task: the accept and the step onto the warp, in `order` on one connection. The
+  // zone is read in the accept's continuation, before any later update is applied.
+  const read = await pageB.evaluate(
+    async (args: { order: DoorOrder; dir: Dir; id: string; party: string[] }) => {
+      const w = window as unknown as Win;
+      const sends0 = w.__game().moveSendCount;
+      let accepted: Promise<void> | undefined;
+      if (args.order === 'accept-then-step') {
+        accepted = w.__mrPvp.acceptChallenge(args.id, args.party);
+        w.__game().step(args.dir);
+      } else {
+        w.__game().step(args.dir);
+        accepted = w.__mrPvp.acceptChallenge(args.id, args.party);
+      }
+      const stepSent = w.__game().moveSendCount === sends0 + 1;
+      if (accepted === undefined) throw new Error('acceptChallenge: conn not ready');
+      await accepted;
+      const g = w.__game();
+      return { stepSent, zoneId: g.ownSync?.zoneId ?? null, battle: g.ongoingBattle !== null };
+    },
+    { order, dir: into, id: challengeId, party: partyB },
+  );
+  expect(
+    read.stepSent,
+    'precondition: the door step went out as one reducer call inside the task',
+  ).toBe(true);
+  onAccepted(read, b0.map.zone_id);
+
+  const battles = await bothInBattle(pageA, pageB);
+  expect(battles.a, 'B is in the PvP battle A reports').toBe(battles.b);
+
+  // B's own row ends in the warp's destination zone, on its landing tile.
+  await expect
+    .poll(
+      async () => {
+        const s = await snap(pageB);
+        const t = s.ownAuthTile;
+        return `zone ${s.ownSync?.zoneId ?? 'none'} tile ${t === null ? 'none' : `${t.x},${t.y}`}`;
+      },
+      {
+        message:
+          "the door step is drained in the battle: B's row ends in the warp's " +
+          'destination zone on its landing tile',
+        timeout: 15_000,
+      },
+    )
+    .toBe(`zone ${warp.to_zone} tile ${warp.to_tile.x},${warp.to_tile.y}`);
+  await atRest(pageB, 15_000, label);
+  const after = await snap(pageB);
+  expect(after.ownAuthTile, 'B rests on the landing tile').toEqual({
+    x: warp.to_tile.x,
+    y: warp.to_tile.y,
+  });
+  expect(after.moveRejectCount, 'the server refuses neither the door step nor anything else').toBe(
+    rejects0,
+  );
+
+  // B's screen shows its battle across the zone change.
+  expect(after.stack[0], "B's context stack's base is its battle").toEqual({
+    kind: 'battle',
+    battleId: battles.b,
+  });
+  const deploy = pageB.locator(TACTICS.deploy);
+  await expect(deploy, "B's screen shows its PvP battle's deploy panel after the warp").toBeVisible(
+    { timeout: 15_000 },
+  );
+  await frames(pageB, 10);
+  expect(await deploy.isVisible(), "B's deploy panel stays on screen ten frames later").toBe(true);
+  const later = await snap(pageB);
+  expect(later.ownSync?.zoneId, 'B is still in the destination zone').toBe(warp.to_zone);
+  expect(later.stack[0], "B's battle is still the stack's base").toEqual({
+    kind: 'battle',
+    battleId: battles.b,
+  });
+}
+
+test('a door step on the network when the challenge is accepted is admitted in the battle and carries the challenged player through the warp, at rest with no input refused, and its PvP battle stays on its screen [wr261204-j.1]', async () => {
+  test.setTimeout(180_000);
+  await withTwoPlayers(0, async (pageA, pageB) => {
+    await doorStep(pageA, pageB, 'accept-then-step', (read, startZone) => {
+      const description = `accept-then-step: zone at accept ${read.zoneId}, battle at accept ${read.battle}`;
+      test.info().annotations.push({ type: 'door', description });
+      console.log(`[pvp-accept-mid-walk door] ${description}`);
+      // The accept goes out first, so its update is applied before the step's zone tick: a
+      // zone other than the start here means the run is not the case under test.
+      expect(
+        read.zoneId,
+        'precondition: B is still in its start zone when the accept settles, so the warp lands ' +
+          'while the battle is on',
+      ).toBe(startZone);
+    });
+  });
+});
+
 test('a door step queued when the challenge is accepted carries the challenged player through the warp, at rest with no input refused, and its PvP battle stays on its screen [wr261204-j.1]', async () => {
   test.setTimeout(180_000);
   await withTwoPlayers(0, async (pageA, pageB) => {
-    const label = 'door step';
-    const a0 = await snap(pageA);
-    const b0 = await snap(pageB);
-    expect(b0.map.zone_id, 'precondition: B spawns in zone 0').toBe(0);
-    expect(b0.ownAuthTile, 'precondition: B spawns on (1,1)').toEqual(SPAWN);
-    expect(a0.ownAuthTile, 'precondition: A spawns on (1,1)').toEqual(SPAWN);
-    const warp = (b0.map.warps ?? []).find((w) => w.from.x === DOOR.x && w.from.y === DOOR.y);
-    if (warp === undefined) throw new Error('precondition: zone 0 has a warp on (1,5)');
-    expect(
-      warp.to_zone,
-      'precondition: the warp on (1,5) leads into another zone, so the zone change is observable',
-    ).not.toBe(b0.map.zone_id);
-    // The tile B steps onto the warp from: a safe neighbour reachable from the spawn.
-    let approach: Tile | null = null;
-    let into: Dir | null = null;
-    for (const { dir, back } of INTO) {
-      const from = stepTile(DOOR, back);
-      if (safeTile(b0.map, from) && safePath(b0.map, SPAWN, from) !== null) {
-        approach = from;
-        into = dir;
-        break;
-      }
-    }
-    if (approach === null || into === null) {
-      throw new Error(
-        'precondition: the warp on (1,5) has a safe approach tile reachable from (1,1)',
-      );
-    }
-
-    // A challenges B while both stand on the spawn tile.
-    const { challengeId, partyB } = await challenge(pageA, pageB);
-
-    expect(await walkTo(pageB, approach, `${label} walk`)).toBe('arrived');
-    await atRest(pageB, 15_000, label);
-    const before = await snap(pageB);
-    expect(before.ownAuthTile, 'precondition: B stands on the approach tile').toEqual(approach);
-    expect(before.ongoingBattle, 'precondition: no battle before the accept').toBeNull();
-    expect(before.stack.length, 'precondition: B is on its bare world base').toBe(1);
-    const rejects0 = before.moveRejectCount;
-
-    // One page task: the step onto the warp, then the accept, in order on one connection.
-    await pageB.evaluate(
-      async (args: { dir: Dir; id: string; party: string[] }) => {
-        const w = window as unknown as Win;
-        w.__game().step(args.dir);
-        const sent = w.__mrPvp.acceptChallenge(args.id, args.party);
-        if (sent === undefined) throw new Error('acceptChallenge: conn not ready');
-        await sent;
-      },
-      { dir: into, id: challengeId, party: partyB },
-    );
-
-    const battles = await bothInBattle(pageA, pageB);
-    expect(battles.a, 'B is in the PvP battle A reports').toBe(battles.b);
-
-    // B's own row ends in the warp's destination zone, on its landing tile.
-    await expect
-      .poll(
-        async () => {
-          const s = await snap(pageB);
-          const t = s.ownAuthTile;
-          return `zone ${s.ownSync?.zoneId ?? 'none'} tile ${t === null ? 'none' : `${t.x},${t.y}`}`;
-        },
-        {
-          message:
-            "the step queued at the battle start is kept and drained: B's row ends in the warp's " +
-            'destination zone on its landing tile',
-          timeout: 15_000,
-        },
-      )
-      .toBe(`zone ${warp.to_zone} tile ${warp.to_tile.x},${warp.to_tile.y}`);
-    await atRest(pageB, 15_000, label);
-    const after = await snap(pageB);
-    expect(after.ownAuthTile, 'B rests on the landing tile').toEqual({
-      x: warp.to_tile.x,
-      y: warp.to_tile.y,
-    });
-    expect(
-      after.moveRejectCount,
-      'the server refuses neither the door step nor anything else',
-    ).toBe(rejects0);
-
-    // B's screen shows its battle across the zone change.
-    expect(after.stack[0], "B's context stack's base is its battle").toEqual({
-      kind: 'battle',
-      battleId: battles.b,
-    });
-    const deploy = pageB.locator(TACTICS.deploy);
-    await expect(
-      deploy,
-      "B's screen shows its PvP battle's deploy panel after the warp",
-    ).toBeVisible({ timeout: 15_000 });
-    await frames(pageB, 10);
-    expect(await deploy.isVisible(), "B's deploy panel stays on screen ten frames later").toBe(
-      true,
-    );
-    const later = await snap(pageB);
-    expect(later.ownSync?.zoneId, 'B is still in the destination zone').toBe(warp.to_zone);
-    expect(later.stack[0], "B's battle is still the stack's base").toEqual({
-      kind: 'battle',
-      battleId: battles.b,
+    await doorStep(pageA, pageB, 'step-then-accept', (read, startZone) => {
+      // A zone tick between the two calls warps B before the battle starts; such a run keeps
+      // every end-state oracle and is counted, not failed.
+      const queuedAtStart = read.zoneId === startZone;
+      test.info().annotations.push({
+        type: 'door',
+        description: `queued-at-start=${queuedAtStart} (zone at accept ${read.zoneId}, battle at accept ${read.battle})`,
+      });
+      console.log(`[pvp-accept-mid-walk door] queued-at-start=${queuedAtStart}`);
     });
   });
 });
