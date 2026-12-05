@@ -152,8 +152,9 @@ Content is data, not code. Each registry is a directory under `game-core/content
    (`species_row`, `skill_row`, `item_row`, `zone_def`, `shop_row`, `shop_item_row`,
    `heal_location_row`, `npc`, `evolution_path`, `type_relation_row`), the private
    `encounter` table, and the NPCs' `character` rows whenever
-   `config.content_version` differs from `CONTENT_VERSION` in
-   `server-module/src/lib.rs`. It also reconciles the movement schedule: a row for a
+   `config.content_version` differs from `CONTENT_VERSION` (`game-core/src/lib.rs`,
+   the one definition; the module reads it from there), and then stores that number
+   in `config`. It also reconciles the movement schedule: a row for a
    zone that no longer exists is removed, and a zone a player stands in is armed if
    its row is missing.
    A reseed also re-derives every existing monster: stats are recomputed from the new
@@ -165,10 +166,13 @@ Content is data, not code. Each registry is a directory under `game-core/content
 4. **Version.** The `content-version` eval hashes every file under `game-core/content/`
    (raw bytes, so comment edits count) and compares the hash and `CONTENT_VERSION`
    with `evals/baselines/content-hash.json`. After a content change, bump
-   `CONTENT_VERSION` first, then regenerate the baseline with the command the eval
-   prints on failure.
+   `CONTENT_VERSION` in `game-core/src/lib.rs` first, then regenerate the baseline
+   with the command the eval prints on failure.
 5. **Client.** The client gets zone maps from the wasm `zone_map()` export and
-   the rest from the seeded public tables. The one exception is dialogue text:
+   the rest from the seeded public tables. It carries the same `CONTENT_VERSION`
+   through the wasm `content_version()` export and leaves a server whose stored
+   `config.content_version` is another number ("Connection and store"). The one
+   exception is dialogue text:
    `client/src/ui/dialogueContent.ts` mirrors `game-core/content/dialogue_trees/`,
    and a contract keeps the two identical. A server test renders the shipped trees
    into `evals/baselines/dialogue-trees.txt` (regenerate with
@@ -199,7 +203,7 @@ Rule lookups the screens read: `evolution_eligibility`, `interact_candidates_cod
 `tactics_fresh_budget`, `tactics_is_exhausted`. The golden harness entry the parity
 tests call directly: `tactics_golden`. Constant accessors: `step_ms`, `move_queue_cap`,
 `party_size`, `party_slot_none`, `talk_range`, `max_trade_monsters_per_side`,
-`protocol_version`, `min_client_protocol`, `deletion_grace_ms_default` (returned as a JS `BigInt`). Values cross the boundary as
+`protocol_version`, `min_client_protocol`, `content_version`, `deletion_grace_ms_default` (returned as a JS `BigInt`). Values cross the boundary as
 serde values (`serde-wasm-bindgen`). The
 module parses zone maps once per instance and caches the active zone's tile map
 until `set_active_zone` changes it. The parity evals (`prediction-parity`,
@@ -280,6 +284,10 @@ past `MAX_ITEM_STACK` or `MAX_BALANCE` is refused before anything moves (`check_
   `module_info` from `init` and `sync_content`. `client/src/net/wireContract.test.ts` holds the
   generated bindings against one recorded entry per protocol number in
   `client/src/net/wireContract.json`.
+- Content version. `CONTENT_VERSION` is a constant in `game-core/src/lib.rs` as well;
+  `client-wasm` exports it as `content_version()`, and `content::sync_content_inner` stores it
+  in `config.content_version` when it seeds (from `init`, and from the owner's `sync_content`
+  when the stored number differs).
 - `on_connect` first refuses an identity the world's access rule does not admit
   (`access::require_admitted_at_connect`), then records the connection in the private
   `player_session` table and, for
@@ -355,9 +363,11 @@ receives the acknowledgement and what is left of the queue together with the pos
 up to one tick after the input was accepted, and every other client receives one
 `character` update per step. A battle start empties each battler's private queue and keeps
 its seq (`movement::drop_queued_moves`, from `tactics::start_wild_tactical` and
-`tactics::start_pvp_tactical`), writing no public row; the next tick publishes the empty
-queue. A character whose player is in a battle drains nothing, and `enqueue_move`/`set_move`
-reject new moves during a battle. Quality-Time accrues in `enqueue_move`.
+`tactics::start_pvp_tactical`), writing no public row. The tick decides a drained step's grass
+encounter before it writes that step's `character` row, so a wild battle it starts is published
+with the empty queue in the same update; after a start made by a reducer, the zone's next tick
+publishes the empty queue. A character whose player is in a battle drains nothing, and
+`enqueue_move`/`set_move` reject new moves during a battle. Quality-Time accrues in `enqueue_move`.
 
 `join_game` puts the character where the account's last one stood: it consumes the
 identity's `last_position` row (`movement::take_start`) and uses it when the saved zone
@@ -1508,7 +1518,13 @@ below the client's, that holds no row or that refuses the query is its host's to
 whose `min_client_protocol` is above the client needs a newer game. Either refusal ends the
 connection for the life of the page: nothing further is subscribed or sent, no reconnect
 follows, and `main.ts` names the side to update on the world hint line until reload. An admitted connection is judged again whenever that row changes, and only toward
-refusal. Once admitted, the connection subscribes to the public tables it renders (never the
+refusal. A connection the protocol check admits then subscribes `config` alone and judges
+its row 0 against the client's own `content_version()` (`checkContent`, the same file): a
+server that stores a lower number, holds no row or refuses the query is its host's to
+update, and one that stores a higher number needs a newer game; only the same number
+admits. That refusal is the protocol refusal (the same end of the connection, the same two
+lines), and an admitted connection is judged again whenever the `config` row changes, only
+toward refusal. Once both checks admit, the connection subscribes to the public tables it renders (never the
 drain-only `trade_offer`) and the owner-scoped views in one batch, the base set of 30
 queries. `player` is in it, world-wide. `character` is not: it is the one public table
 written on every step, so the connection holds it as query sets of their own, one for
@@ -1568,7 +1584,7 @@ state machine `net/connection.ts` drives). `attemptBuild` is the one caller of t
 build path starts an attempt there: the reconnect timer, the first boot, `reconnectNow` and
 `continueAnonymously`. The shared drop path (`handleDrop`) counts the drop of an attempt that never
 applied as that attempt's failure, and shows "connection lost" only on the connected-to-disconnected
-edge and never on a page the protocol check refused.
+edge and never on a page the protocol or content check refused.
 The SpacetimeDB token for an anonymous identity is kept where the host and the target's kind
 say (`tokenPersistenceFor(kind, desktop)` in `net/authToken.ts`). The origin's `localStorage`
 holds it only when the shell document carries `host: 'desktop'` and the kind is `local` or

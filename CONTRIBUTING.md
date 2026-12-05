@@ -25,7 +25,7 @@ that needs them:
 |---|---|---|
 | `table-schemas.json` | a legal (additive) table change | `node evals/battle-schema-snapshot.eval.mjs --write` |
 | `spacetime-types.json` | a legal nested-type change | `node evals/spacetime-type-snapshot.eval.mjs --write` |
-| `content-hash.json` | any edit under `game-core/content/` | bump `CONTENT_VERSION` in `server-module/src/lib.rs` first, then run the command the `content-version` eval prints |
+| `content-hash.json` | any edit under `game-core/content/` | bump `CONTENT_VERSION` in `game-core/src/lib.rs` first, then run the command the `content-version` eval prints |
 | `*-ids.json`, `evolution-path-edge-ids.json` | a new content id or evolution edge | edit by hand: append the new id (never remove or renumber); an edge's ledger entry stays even after the edge is retired |
 | `dialogue-trees.txt` | a dialogue edit (also update `client/src/ui/dialogueContent.ts`) | `MR_BLESS_DIALOGUE_TREES=1 cargo nextest run -p monster-realm-module dialogue_trees_contract` |
 | `client-visible-tables.json`, `client-callable-reducers.json` | a new public table/view or client-callable reducer | `just gen`, then edit the allowlist by hand; `client-surface-privacy` compares the two |

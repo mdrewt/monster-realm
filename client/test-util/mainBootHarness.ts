@@ -95,6 +95,8 @@ export type CareRemainingStub = (lastCareAtMs: bigint, nowMs: bigint) => bigint;
  * observe the arguments the Monsters sheet passes it; absent, the export answers 0n (ready).
  * `protocolVersion` (when given) becomes the `protocol_version` export, so a boot test can
  * boot a client that speaks another protocol; absent, the export answers 1.
+ * `contentVersion` (when given) becomes the `content_version` export, so a boot test can boot a
+ * client that carries other content; absent, the export answers 1.
  */
 export function wasmPkgWalkingMock(
   opts: {
@@ -103,6 +105,8 @@ export function wasmPkgWalkingMock(
     careRemaining?: CareRemainingStub;
     /** The protocol this client speaks; default 1. */
     protocolVersion?: () => number;
+    /** The content version this client carries; default 1. */
+    contentVersion?: () => number;
   } = {},
 ) {
   const SIDE = 8;
@@ -144,6 +148,8 @@ export function wasmPkgWalkingMock(
     party_slot_none: () => 255,
     // The protocol this client speaks.
     protocol_version: opts.protocolVersion ?? ((): number => 1),
+    // The content version this client carries.
+    content_version: opts.contentVersion ?? ((): number => 1),
     max_trade_monsters_per_side: () => 64,
     talk_range: () => 2,
     ...(opts.interact === undefined ? {} : { interact_candidates_coded: opts.interact }),
@@ -181,6 +187,8 @@ export function wasmPkgStubMock(opts: { interact?: InteractStub; grace?: () => b
     party_slot_none: () => 255,
     // The protocol this client speaks.
     protocol_version: () => 1,
+    // The content version this client carries.
+    content_version: () => 1,
     max_trade_monsters_per_side: () => 64,
     talk_range: () => 2,
     // ctl-10a: named fixture change — the new interact export
@@ -218,6 +226,8 @@ export function wasmPkgIdentityMoveMock(opts: { interact?: InteractStub } = {}) 
     party_slot_none: () => 255,
     // The protocol this client speaks.
     protocol_version: () => 1,
+    // The content version this client carries.
+    content_version: () => 1,
     max_trade_monsters_per_side: () => 37,
     talk_range: () => 2,
     ...(opts.interact === undefined ? {} : { interact_candidates_coded: opts.interact }),

@@ -1,8 +1,8 @@
 // net/connection.ts — the live SpacetimeDB adapter (M4a; app-level reconnect M13.5b).
-// Imperative shell only: connect, check the server's protocol numbers (`module_info` alone,
-// protocolCheck.ts), subscribe (the base set, then the own character row and each
-// wanted zone's characters as worldScope.ts directs), mirror authoritative
-// rows into the AuthoritativeStore (converting at the boundary, coalescing a
+// Imperative shell only: connect, check the server's protocol numbers (`module_info` alone) and
+// then its content version (`config` alone, both protocolCheck.ts), subscribe (the base set, then
+// the own character row and each wanted zone's characters as worldScope.ts directs), mirror
+// authoritative rows into the AuthoritativeStore (converting at the boundary, coalescing a
 // transaction's row burst via MicrotaskBatcher -> ONE flushBatch), and
 // surface lifecycle. It owns NO game state and never writes anything but the store
 // (one-way flow). Behavior is validated by the M5 two-window e2e; here it
@@ -44,9 +44,11 @@ import {
 import { type SendLogger, wrapReducerLogging } from './devLog';
 import { createOidcClient, type OidcClient } from './oidc';
 import {
+  checkContent,
   checkProtocol,
   type ProtocolMismatch,
-  type ServerProtocol,
+  type ProtocolVerdict,
+  serverContentFrom,
   serverProtocolFrom,
 } from './protocolCheck';
 import {
@@ -101,6 +103,14 @@ import { firstContact, type TicketSource, type WorldGateEvent, worldEntryFor } f
 /** How often the world scope is re-evaluated with nothing else happening: it is what ends a
  *  linger, retries a rejected set and notices one that never applied. */
 const SCOPE_TICK_MS = 500;
+
+/** One SDK table handle, as a server check uses it: the cached rows and the row callbacks. */
+interface CheckedTable<R> {
+  iter(): Iterable<R>;
+  onInsert(cb: () => void): void;
+  onUpdate(cb: () => void): void;
+  onDelete(cb: () => void): void;
+}
 
 export interface ConnectionOptions {
   readonly uri: string;
@@ -180,8 +190,12 @@ export interface ConnectionOptions {
   /** The protocol this client speaks (client-wasm's `protocol_version()`). Each connection checks
    *  it against the server's `module_info` row before it subscribes anything else. */
   readonly clientProtocol: number;
-  /** The server cannot be spoken to; `side` says who must update. That connection has ended and
-   *  the page builds no other one. */
+  /** The content version this client was built with (client-wasm's `content_version()`). Each
+   *  connection the protocol check admits checks it against the server's `config` row before it
+   *  subscribes anything else. */
+  readonly clientContentVersion: number;
+  /** The server cannot be spoken to, or runs other content; `side` says who must update. That
+   *  connection has ended and the page builds no other one. */
   readonly onProtocolMismatch: (side: ProtocolMismatch) => void;
   /** The server admits no player without an account (the official server). An anonymous build
    *  then sends no joinGame. Absent or false, the connection learns the same from the first join
@@ -197,7 +211,8 @@ export interface ConnectionOptions {
 
 export interface Connection {
   /** The CURRENT live DbConnection, or undefined while no connection is built (cold start,
-   *  mid-attempt, a parked terminal state, or a server the protocol check refused). Getter-backed. */
+   *  mid-attempt, a parked terminal state, or a server one of the two checks refused).
+   *  Getter-backed. */
   readonly conn: DbConnection | undefined;
   /** The current live DbConnection, or undefined — the same slot the getter reads, exposed as
    *  a method so callers `const live = conn?.live()` and guard once (G26). */
@@ -312,7 +327,8 @@ export function connect(opts: ConnectionOptions): Connection {
   let rebuildTimer: ReturnType<typeof setTimeout> | undefined;
   // Teardown guard: once the page is going away, never rebuild.
   let teardown = false;
-  // Set when the protocol check refuses the server: that connection is the page's last.
+  // Set when the protocol or the content check refuses the server: that connection is the
+  // page's last.
   let refused = false;
   // Ends the current build's world scope: its timer stops and its state is discarded. No handle
   // is unsubscribed, because every caller is leaving that connection behind.
@@ -394,13 +410,13 @@ export function connect(opts: ConnectionOptions): Connection {
   }
 
   /**
-   * The protocol check refused the server `c` reached: this is the page's last connection. It
-   * ends the way a drop does (scope stopped, rows wiped, link frozen) and nothing is built after
-   * it; `current` is dropped so no reducer can be sent; a session terminal is cleared, since on a
-   * refused page its actions cannot do anything. The socket is closed so the server sees this
-   * connection end, and the caller is told last. Rows the SDK still delivers from the message being
-   * dispatched land in the wiped store, as after the world scope's `drop`; its close event runs
-   * the drop path once more and wipes them.
+   * The protocol or the content check refused the server `c` reached: this is the page's last
+   * connection. It ends the way a drop does (scope stopped, rows wiped, link frozen) and nothing
+   * is built after it; `current` is dropped so no reducer can be sent; a session terminal is
+   * cleared, since on a refused page its actions cannot do anything. The socket is closed so the
+   * server sees this connection end, and the caller is told last. Rows the SDK still delivers
+   * from the message being dispatched land in the wiped store, as after the world scope's `drop`;
+   * its close event runs the drop path once more and wipes them.
    */
   function refuse(c: DbConnection, side: ProtocolMismatch): void {
     refused = true;
@@ -1166,7 +1182,7 @@ export function connect(opts: ConnectionOptions): Connection {
         if (credential.kind === 'account') writeAuthKind(globalThis, opts.uri, opts.db, 'account');
         identity = id.toHexString();
         const reconnecting = hadSession;
-        // The base set, opened only once the protocol check below admits this client.
+        // The base set, opened only once both checks below admit this client.
         const openBaseSet = (): void => {
           c.subscriptionBuilder()
             .onApplied(() => {
@@ -1342,45 +1358,72 @@ export function connect(opts: ConnectionOptions): Connection {
               ...(isWorld ? ['SELECT * FROM my_world_account', 'SELECT * FROM my_world_move'] : []),
             ]);
         };
-        // The protocol check (protocolCheck.ts): `module_info` alone first. Until its verdict
-        // nothing else is subscribed and no reducer is called. An admitted build is judged again
-        // whenever the row changes, from the cache, and only toward refusal: a server whose
-        // numbers move past this client mid-session is left, and a refused page is never admitted.
-        let admitted = false;
-        // TOTAL: a read that throws would leave the client with no verdict, so it is a refusal.
-        const readServerProtocol = (): ServerProtocol => {
-          try {
-            return serverProtocolFrom(c.db.moduleInfo.iter());
-          } catch (err) {
-            console.error('[net] module_info could not be read', err);
-            return 'refused';
-          }
+        // The two checks of the server (protocolCheck.ts), in order: its protocol numbers
+        // (`module_info`), then, once those admit this client, its content version (`config`).
+        // Each subscribes its table alone, and the base set opens only after both admit: until
+        // then nothing else is subscribed and no reducer is called. An admitted check is judged
+        // again whenever its row changes, from the cache, and only toward refusal: a server whose
+        // numbers move away from this client mid-session is left, and a refused page is never
+        // admitted.
+        const openCheck = <R, S>(
+          name: 'module_info' | 'config',
+          table: CheckedTable<R>,
+          read: (rows: Iterable<R>) => S,
+          check: (server: S | 'refused') => ProtocolVerdict,
+          onAdmitted: () => void,
+        ): void => {
+          let admitted = false;
+          const judge = (server: S | 'refused'): void => {
+            if (stale() || refused) return;
+            const verdict = check(server);
+            if (verdict !== 'ok') {
+              refuse(c, verdict);
+              return;
+            }
+            if (admitted) return;
+            admitted = true;
+            table.onInsert(rejudge);
+            table.onUpdate(rejudge);
+            table.onDelete(rejudge);
+            onAdmitted();
+          };
+          // TOTAL: a read that throws would leave the client with no verdict, so it is a refusal.
+          const rejudge = (): void => {
+            let server: S | 'refused';
+            try {
+              server = read(table.iter());
+            } catch (err) {
+              console.error(`[net] ${name} could not be read`, err);
+              server = 'refused';
+            }
+            judge(server);
+          };
+          c.subscriptionBuilder()
+            .onApplied(rejudge)
+            // A refused query is what a module without the table answers. Once admitted, an error
+            // of this set decides nothing.
+            .onError((ctx) => {
+              if (stale() || admitted) return;
+              console.error(`[net] ${name} subscription refused`, subscriptionErrorMessage(ctx));
+              judge('refused');
+            })
+            .subscribe(`SELECT * FROM ${name}`);
         };
-        const judge = (server: ServerProtocol): void => {
-          if (stale() || refused) return;
-          const verdict = checkProtocol(server, opts.clientProtocol);
-          if (verdict !== 'ok') {
-            refuse(c, verdict);
-            return;
-          }
-          if (admitted) return;
-          admitted = true;
-          const rejudge = (): void => judge(readServerProtocol());
-          c.db.moduleInfo.onInsert(rejudge);
-          c.db.moduleInfo.onUpdate(rejudge);
-          c.db.moduleInfo.onDelete(rejudge);
-          openBaseSet();
-        };
-        c.subscriptionBuilder()
-          .onApplied(() => judge(readServerProtocol()))
-          // A refused query is what a module that predates `module_info` answers. Once admitted,
-          // an error of this set decides nothing.
-          .onError((ctx) => {
-            if (stale() || admitted) return;
-            console.error('[net] module_info subscription refused', subscriptionErrorMessage(ctx));
-            judge('refused');
-          })
-          .subscribe('SELECT * FROM module_info');
+        const openContentCheck = (): void =>
+          openCheck(
+            'config',
+            c.db.config,
+            serverContentFrom,
+            (server) => checkContent(server, opts.clientContentVersion),
+            openBaseSet,
+          );
+        openCheck(
+          'module_info',
+          c.db.moduleInfo,
+          serverProtocolFrom,
+          (server) => checkProtocol(server, opts.clientProtocol),
+          openContentCheck,
+        );
       })
       .onConnectError((_ctx, err: Error) => {
         if (stale()) return; // a superseded build's late failure must not dirty the status line
@@ -1474,7 +1517,7 @@ export function connect(opts: ConnectionOptions): Connection {
    * start, reconnectNow and continueAnonymously. Starts the reconnect attempt and bumps the
    * generation before the async gap, resolves the credential inside an exception boundary (C1:
    * an ordinary Better Auth hiccup must never stop the ladder), re-checks staleness after the
-   * await, and routes each terminal kind. On a page the protocol check refused it builds nothing.
+   * await, and routes each terminal kind. On a page a server check refused it builds nothing.
    */
   async function attemptBuild(): Promise<void> {
     if (refused) return;

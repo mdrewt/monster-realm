@@ -57,6 +57,32 @@ interface BuildRec {
   readonly gate: SubRec[];
   /** This build's `module_info` cache (default: one row that admits protocol 1). */
   readonly moduleInfo: ModuleInfoFake;
+  /**
+   * The `config` subscribes (the content check), recorded apart from `gate` and `subs`. Unless
+   * `holdContentGate`, the harness applies each, over this build's `config` cache, as soon as the
+   * `module_info` applied callback that opened it returns.
+   */
+  readonly contentGate: SubRec[];
+  /** Leave this build's content gate unanswered. */
+  holdContentGate: boolean;
+  /** This build's `config` cache (default: one row of content version 1). */
+  readonly config: ConfigFake;
+  /** Every subscribe on the connection handed to onConnect, in the order issued, whichever list
+   *  it joined. */
+  readonly issued: SubRec[];
+}
+interface ConfigRow {
+  id: number;
+  contentVersion: number;
+  ownerIdentity: unknown;
+}
+/** The SDK's `db.config` of one build: its cached rows and the row handlers registered on it. */
+interface ConfigFake {
+  rows: ConfigRow[];
+  readonly insert: Cb[];
+  readonly update: Cb[];
+  readonly delete: Cb[];
+  readonly table: Record<string, (...args: unknown[]) => unknown>;
 }
 interface ModuleInfoRow {
   id: number;
@@ -74,6 +100,8 @@ interface ModuleInfoFake {
 
 /** The one query the protocol gate subscribes. */
 const MODULE_INFO_QUERY = 'SELECT * FROM module_info';
+/** The one query the content check subscribes. */
+const CONFIG_QUERY = 'SELECT * FROM config';
 
 const H = vi.hoisted(() => ({
   builds: [] as BuildRec[],
@@ -132,6 +160,33 @@ vi.mock('../module_bindings', () => {
           removeOnUpdate: () => undefined,
           removeOnDelete: () => undefined,
         });
+        // The build's `config` cache, one row of content version 1 by default (what makeOpts'
+        // client is built with); the same table on both connection objects.
+        const cfg: ConfigFake = {
+          rows: [
+            { id: 0, contentVersion: 1, ownerIdentity: { toHexString: () => 'ee'.repeat(32) } },
+          ],
+          insert: [],
+          update: [],
+          delete: [],
+          table: {},
+        };
+        Object.assign(cfg.table, {
+          iter: () => [...cfg.rows][Symbol.iterator](),
+          count: () => cfg.rows.length,
+          onInsert: (cb: Cb) => {
+            cfg.insert.push(cb);
+          },
+          onUpdate: (cb: Cb) => {
+            cfg.update.push(cb);
+          },
+          onDelete: (cb: Cb) => {
+            cfg.delete.push(cb);
+          },
+          removeOnInsert: () => undefined,
+          removeOnUpdate: () => undefined,
+          removeOnDelete: () => undefined,
+        });
         const rec: BuildRec = {
           token: 'UNSET',
           joinGame: vi.fn(() => Promise.resolve()),
@@ -141,6 +196,10 @@ vi.mock('../module_bindings', () => {
           disconnect: vi.fn(),
           gate: [],
           moduleInfo: mi,
+          contentGate: [],
+          holdContentGate: false,
+          config: cfg,
+          issued: [],
         };
         H.builds.push(rec);
         const sub = {
@@ -157,7 +216,12 @@ vi.mock('../module_bindings', () => {
           db: new Proxy(
             {},
             {
-              get: (_t, name) => (isModuleInfo(String(name)) ? mi.table : tableFor(String(name))),
+              get: (_t, name) =>
+                String(name) === 'config'
+                  ? cfg.table
+                  : isModuleInfo(String(name))
+                    ? mi.table
+                    : tableFor(String(name)),
             },
           ),
           reducers: {
@@ -239,6 +303,8 @@ function makeOpts(): ConnectionOptions & Record<string, ReturnType<typeof vi.fn>
     onClaimResult: vi.fn(),
     // The protocol this client speaks; every build's default module_info row admits it.
     clientProtocol: 1,
+    // The content version this client was built with; every build's default config row carries it.
+    clientContentVersion: 1,
     onProtocolMismatch: vi.fn(),
   } as unknown as ConnectionOptions & Record<string, ReturnType<typeof vi.fn>>;
 }
@@ -247,14 +313,16 @@ const settle = () => vi.advanceTimersByTimeAsync(0);
 /** Let every scheduled reconnect fire (backoff is bounded well under a minute). */
 const nextAttempt = () => vi.advanceTimersByTimeAsync(60_000);
 
-/** The connection object handed to onConnect: its subscriptionBuilder, reducers, and the
- *  `module_info` table the protocol gate reads. */
+/** The connection object handed to onConnect: its subscriptionBuilder, reducers, the
+ *  `module_info` table the protocol gate reads and the `config` table the content check reads. */
 function conn0(rec: BuildRec) {
   // A fresh builder per call, as the SDK gives: every subscribe is its own handle with its own
-  // callbacks. The protocol gate's `module_info` subscribe goes to `rec.gate`; of the others, the
-  // first is the base set (`rec.onApplied`, `rec.queries`) and the rest are the world scope's.
-  // Which list a subscribe joins is decided when it is issued. `unsubscribe` throws on a second
-  // call, as the SDK's does.
+  // callbacks. The protocol gate's `module_info` subscribe goes to `rec.gate`, the content check's
+  // `config` subscribe to `rec.contentGate`; of the others, the first is the base set
+  // (`rec.onApplied`, `rec.queries`) and the rest are the world scope's. Which list a subscribe
+  // joins is decided when it is issued; every subscribe also joins `rec.issued`. `unsubscribe`
+  // throws on a second call, as the SDK's does. Every `config` set a `module_info` applied callback
+  // opens is applied as soon as that callback returns, unless the build holds its content gate.
   const subscriptionBuilder = () => {
     const sub: SubRec = { query: undefined, active: false, unsubscribes: 0 };
     const builder = {
@@ -268,8 +336,21 @@ function conn0(rec: BuildRec) {
       },
       subscribe: (queries: readonly string[] | string) => {
         sub.query = queries;
+        rec.issued.push(sub);
         if (queries === MODULE_INFO_QUERY) {
           rec.gate.push(sub);
+          const applied = sub.onApplied;
+          sub.onApplied = (...args: unknown[]) => {
+            const before = rec.contentGate.length;
+            applied?.(...args);
+            if (rec.holdContentGate) return;
+            for (const gate of rec.contentGate.slice(before)) {
+              gate.active = true;
+              gate.onApplied?.({});
+            }
+          };
+        } else if (queries === CONFIG_QUERY) {
+          rec.contentGate.push(sub);
         } else {
           const first = rec.subs.length === 0;
           rec.subs.push(sub);
@@ -293,7 +374,11 @@ function conn0(rec: BuildRec) {
   return {
     subscriptionBuilder,
     disconnect: rec.disconnect,
-    db: { moduleInfo: rec.moduleInfo.table, module_info: rec.moduleInfo.table },
+    db: {
+      moduleInfo: rec.moduleInfo.table,
+      module_info: rec.moduleInfo.table,
+      config: rec.config.table,
+    },
     reducers: {
       joinGame: rec.joinGame,
       completeGuestClaim: rec.completeGuestClaim,
@@ -837,6 +922,28 @@ describe('ts-4.4 connect() subscribes no trade_offer and wires no handler on it'
     expect(
       (b.queries ?? []).filter((q) => q.includes('module_info')),
       'the base batch never names module_info',
+    ).toEqual([]);
+    // The content check: one subscribe of the bare config string, issued after the protocol gate
+    // and before the base batch, which never names config.
+    expect(
+      b.contentGate.map((sub) => sub.query),
+      'the content check: one subscribe of the bare string',
+    ).toEqual(['SELECT * FROM config']);
+    const stage = (sub: SubRec): string =>
+      sub === b.gate[0]
+        ? 'protocol'
+        : sub === b.contentGate[0]
+          ? 'content'
+          : sub === b.subs[0]
+            ? 'base'
+            : 'other';
+    expect(
+      b.issued.slice(0, 3).map(stage),
+      'the protocol gate, then the content check, then the base batch',
+    ).toEqual(['protocol', 'content', 'base']);
+    expect(
+      (b.queries ?? []).filter((q) => /\bconfig\b/.test(q)),
+      'the base batch never names config',
     ).toEqual([]);
     const whole = (tables: string[]): string[] => tables.map((table) => `SELECT * FROM ${table}`);
     const want = [

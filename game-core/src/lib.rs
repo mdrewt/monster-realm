@@ -125,6 +125,12 @@ pub const PROTOCOL_VERSION: u32 = 9;
 /// rises above every entry of `client/src/net/wireContract.json` that the current bindings break
 /// (the wire-contract test names them), and only then, and it never exceeds [`PROTOCOL_VERSION`].
 pub const MIN_CLIENT_PROTOCOL: u32 = 7;
+/// The version of the content compiled into this build: the RON under `game-core/content/`. It
+/// rises with every edit there (`evals/content-version.eval.mjs` fails until it does). The server
+/// module reseeds its content tables when the stored `config.content_version` differs from it and
+/// then stores it; `client-wasm` exports it as `content_version()`, and a client leaves a server
+/// whose stored number is not its own.
+pub const CONTENT_VERSION: u32 = 29;
 
 /// a pure, deterministic state transition over an
 /// explicit seed (splitmix64-style mix). Identical `(state, input, seed)`

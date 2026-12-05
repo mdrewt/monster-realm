@@ -1,19 +1,22 @@
 // content-version eval: any change under game-core/content/** must come with a
-// CONTENT_VERSION bump in server-module/src/lib.rs. sync_content skips
-// re-seeding when the stored version equals CONTENT_VERSION, so unbumped content
-// never reaches a live DB. The pair (version, sha256 of every content file's
-// path + raw bytes — comment-only edits count) is pinned in
-// evals/baselines/content-hash.json.
+// CONTENT_VERSION bump in game-core/src/lib.rs. sync_content skips re-seeding
+// when the stored version equals CONTENT_VERSION, so unbumped content never
+// reaches a live DB, and a client compares the same number with the server's
+// stored one, so unbumped content would also pass that check. The pair
+// (version, sha256 of every content file's path + raw bytes — comment-only
+// edits count) is pinned in evals/baselines/content-hash.json.
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const BASELINE = 'evals/baselines/content-hash.json';
+// The one file that defines CONTENT_VERSION.
+const VERSION_FILE = 'game-core/src/lib.rs';
 const REGEN =
-  'bump CONTENT_VERSION in server-module/src/lib.rs FIRST, then regenerate the baseline: ' +
+  `bump CONTENT_VERSION in ${VERSION_FILE} FIRST, then regenerate the baseline: ` +
   `node -e "import('./evals/content-version.eval.mjs').then((m) => require('node:fs').writeFileSync('${BASELINE}', ` +
-  `JSON.stringify({ version: m.readContentVersion('server-module/src/lib.rs'), hash: m.hashContentDir('game-core/content') }) + '\\n'))"`;
+  `JSON.stringify({ version: m.readContentVersion('${VERSION_FILE}'), hash: m.hashContentDir('game-core/content') }) + '\\n'))"`;
 
 export function hashContentDir(dir, base = dir, h = createHash('sha256'), top = true) {
   for (const e of readdirSync(dir).sort()) {
@@ -27,22 +30,22 @@ export function hashContentDir(dir, base = dir, h = createHash('sha256'), top = 
   return top ? h.digest('hex') : undefined;
 }
 
-// The single `pub(crate) const CONTENT_VERSION: u32 = N;` declaration, or null
+// The single `pub const CONTENT_VERSION: u32 = N;` declaration, or null
 // (absent or ambiguous).
 export function readContentVersion(libRsPath) {
   const src = readFileSync(libRsPath, 'utf8');
-  const m = [...src.matchAll(/^pub\(crate\) const CONTENT_VERSION: u32 = (\d+);/gm)];
+  const m = [...src.matchAll(/^pub const CONTENT_VERSION: u32 = (\d+);/gm)];
   return m.length === 1 ? Number(m[0][1]) : null;
 }
 
 export default async function contentVersionEval() {
   const name = 'content-version (content/** hash is pinned to CONTENT_VERSION)';
-  const version = readContentVersion('server-module/src/lib.rs');
+  const version = readContentVersion(VERSION_FILE);
   if (version === null) {
     return {
       name,
       pass: false,
-      detail: 'expected exactly one CONTENT_VERSION declaration in server-module/src/lib.rs',
+      detail: `expected exactly one CONTENT_VERSION declaration in ${VERSION_FILE}`,
     };
   }
   const hash = hashContentDir('game-core/content');

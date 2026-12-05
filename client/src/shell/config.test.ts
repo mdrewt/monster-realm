@@ -5,6 +5,7 @@
 // deletes it again in afterEach, so every other test sees no document.
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  content_version,
   deletion_grace_ms_default,
   move_queue_cap,
   party_size,
@@ -49,6 +50,8 @@ describe('shell config constants', () => {
     expect(c.DELETION_GRACE_MS_DEFAULT).toBe(deletion_grace_ms_default());
     // The protocol this client speaks, read once beside the other wasm constants.
     expect(c.PROTOCOL_VERSION).toBe(protocol_version());
+    // The content version this client was built with, from the same wasm pkg.
+    expect(c.CONTENT_VERSION).toBe(content_version());
   });
 
   it('takes URI, DB and TARGET_KIND from the page`s shell document, trimmed and otherwise unchanged, whatever the build env holds', async () => {
