@@ -1786,7 +1786,7 @@ impl From<String> for WildStartRefusal {
 }
 
 /// Start a wild tactical battle for `player` (design §3.4) — the ONE live writer of a wild
-/// battle, called by `movement::movement_tick` once the encounter trigger fired (bt-16): the
+/// battle, called by `movement::movement_tick` once the encounter trigger fired: the
 /// anchor `battle` row (Ongoing, the whole party as side A), `battle_tactical`,
 /// `battle_secret`, one `battle_wild_unit` per wild and the side-A clock; a pack of 1
 /// auto-deploys the remembered formation and starts at once, a pack ≥ 2 opens the
