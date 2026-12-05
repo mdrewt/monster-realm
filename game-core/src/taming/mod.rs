@@ -5,6 +5,8 @@ pub mod rules;
 pub mod types;
 
 #[cfg(test)]
+mod rules_countdown_tests;
+#[cfg(test)]
 pub mod rules_tests;
 
 pub use rules::{
