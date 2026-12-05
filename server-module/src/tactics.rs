@@ -1787,9 +1787,10 @@ impl From<String> for WildStartRefusal {
 /// (the live caller passes `None`; `1..=MAX_PACK` and never more than the conscious party —
 /// reject, never clamp).
 ///
-/// Atomic under a swallowing caller: `movement_tick` logs a refusal and carries on with the
-/// tick, so a refusal AFTER the first insert (the pack-1 auto-deploy's dry run) undoes every
-/// row this call wrote before returning the `Err` — nothing half-written ever locks a player.
+/// Atomic under a swallowing caller: `movement_tick` carries on with the tick after a refusal
+/// (it logs a `Fault` and nothing for a `Routine` one), so a refusal AFTER the first insert (the
+/// pack-1 auto-deploy's dry run) undoes every row this call wrote before returning the `Err` —
+/// nothing half-written ever locks a player.
 /// A started battle empties the player's queued moves (`movement::drop_queued_moves`) as its
 /// last step, after every refusal, so a refused start leaves the queue as it was.
 pub(crate) fn start_wild_tactical(
@@ -1812,7 +1813,7 @@ pub(crate) fn start_wild_tactical(
         }
     }
     if is_in_ongoing_battle(ctx, player) {
-        return Err(WildStartRefusal::Fault(
+        return Err(WildStartRefusal::Routine(
             "already in an ongoing battle".to_string(),
         ));
     }
@@ -1840,7 +1841,7 @@ pub(crate) fn start_wild_tactical(
                 "monster {mid} not owned by player"
             )));
         }
-        reject_if_monster_locked(ctx, player, mid)?;
+        reject_if_monster_locked(ctx, player, mid).map_err(WildStartRefusal::Routine)?;
         party.push(m);
     }
     let conscious =

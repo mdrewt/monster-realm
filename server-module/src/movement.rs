@@ -4,10 +4,11 @@
 //! `move_intent` table (an accepted input writes that one row and no public
 //! row); the scheduled `movement_tick` drains at most one move/character/tick (a
 //! character whose player is in an ongoing battle drains none, and the battle's
-//! start has already emptied its queue through `drop_queued_moves`), publishes
-//! the remaining queue and the accepted seq on the `character` row it writes,
-//! and runs the grass-encounter trigger, which opens a TACTICAL wild battle
-//! through `tactics::start_wild_tactical` (the one live wild path).
+//! start has already emptied its queue through `drop_queued_moves`), runs the
+//! grass-encounter trigger for that step, which opens a TACTICAL wild battle
+//! through `tactics::start_wild_tactical` (the one live wild path), and then
+//! publishes the remaining queue and the accepted seq on the `character` row it
+//! writes.
 //! A zone ticks only while a player's character is in it (`arm_zone_tick` on
 //! entry; the tick that finds the zone empty sends its NPCs home and removes the
 //! schedule). The `movement_tick_schedule` scheduled `#[table]`
@@ -35,7 +36,7 @@ use crate::{SPRITE_PLAYER, STARTER_SPECIES_ID, ZONE_0};
 use game_core::npc::rules::{in_talk_range, npc_step_due};
 use game_core::{
     apply_move, can_resume_at, npc_decide, resolve_encounter, roll_starter, spawn,
-    stepped_onto_grass, ActionState, Direction, Millis, MoveInput, StatBlock, TilePos,
+    stepped_onto_grass, ActionState, Direction, Millis, MoveInput, StatBlock, TileMap, TilePos,
     MOVE_QUEUE_CAP, STEP_MS,
 };
 use spacetimedb::{Identity, ReducerContext, ScheduleAt, Table};
@@ -477,9 +478,10 @@ pub fn clear_queue(ctx: &ReducerContext, seq: u64) -> Result<(), String> {
 /// after it (docs/DECISIONS.md "Battle lifecycle and PvP"). The seq stays where
 /// it is, so `authorize_move` still refuses every input sent before the battle.
 ///
-/// Writes only the private `move_intent` row. The `character` row keeps the
-/// queue the last tick published until the next `movement_tick` publishes the
-/// empty one. Writes nothing when `player` has no `player` row, no intent row,
+/// Writes only the private `move_intent` row; `movement_tick` publishes the
+/// empty queue on the `character` row: in its own write when the start ran
+/// inside that tick (a wild battle), on the zone's next tick when a reducer made
+/// the start. Writes nothing when `player` has no `player` row, no intent row,
 /// or nothing queued.
 pub(crate) fn drop_queued_moves(ctx: &ReducerContext, player: Identity) {
     let Some(p) = ctx.db.player().identity().find(player) else {
@@ -556,11 +558,11 @@ const ENCOUNTER_ERR_WINDOW_MS: i64 = 5000;
 /// Gates `encounter_table_error` logging (a failed `table_from_encounter_row`).
 static ENCOUNTER_TABLE_ERR_LIMITER: RateLimiter = RateLimiter::new();
 
-/// Gates `wild_start_error` logging. A SECOND, independent limiter on
-/// purpose: the party-has-no-conscious-monster Err from
-/// `start_wild_tactical` is routine gameplay (a fainted party walking grass) and
-/// bursts; sharing one limiter would let that burst mask a real content
-/// defect in the encounter table.
+/// Gates `wild_start_error` logging. Asked only for a
+/// `WildStartRefusal::Fault`: a routine refusal never reaches it, so a player
+/// walking grass in an ordinary state cannot use up the window a fault needs.
+/// A SECOND, independent limiter on purpose: a zone whose encounter row is
+/// malformed must not mask a failing start, nor a failing start that row.
 static WILD_START_ERR_LIMITER: RateLimiter = RateLimiter::new();
 
 /// Per-zone, server-paced tick: drain ≤1 move per character in THIS zone, compute
@@ -715,81 +717,18 @@ pub fn movement_tick(ctx: &ReducerContext, sched: MovementTickSchedule) -> Resul
             }
         }
 
-        // Normal (non-warp) path — ONE character write carries position, the
-        // post-drain queue and the accepted seq.
+        // Normal (non-warp) path. The encounter is decided first, so the ONE
+        // character write below carries position, the queue and the accepted seq
+        // as the step and any battle it started leave them.
+        if grass_step_starts_wild_battle(ctx, zone, map, prev, next.pos, entity_id, now) {
+            // The start emptied the stored queue (`drop_queued_moves`). The
+            // `move_intent` write below replaces the stored row with this copy,
+            // so whatever a start changes on that row is made on the copy too.
+            intent.queue.clear();
+        }
         publish_intent(&mut row, &intent.queue, intent.last_input_seq);
         ctx.db.character().entity_id().update(row);
         ctx.db.move_intent().entity_id().update(intent);
-
-        // M8c grass-encounter trigger. EVERY failure mode below is a
-        // no-op, never a panic. Draw `ctx.random()` only after `stepped_onto_grass` +
-        // player + not-already-in-battle pass — once for the trigger roll and, on a hit,
-        // twice more for the writer's seeds — so A's hit cannot shift B's roll in the
-        // same tick (R-E).
-        if !stepped_onto_grass(prev, next.pos, map) {
-            continue;
-        }
-        // Player-only: an NPC character has no `player` row → no encounter.
-        let Some(player) = ctx.db.player().entity_id().filter(entity_id).next() else {
-            continue;
-        };
-        let player_identity = player.identity;
-        // ask the both-role SSOT, not a second, side-A-only implementation of the
-        // same predicate. This is DEFENSIVE hygiene, not a reachable-bug fix — the
-        // drain lock above already skipped every battle-locked character before
-        // this point, and start_wild_tactical re-guards.
-        let already = is_in_ongoing_battle(ctx, player_identity);
-        if already {
-            continue;
-        }
-        // Lead party level (no party → no-op); the writer re-reads the party itself.
-        let Some((_, player_level)) = lead_party(ctx, player_identity) else {
-            continue;
-        };
-        // The zone's PRIVATE encounter table (partial-sync: missing row → no-op). The
-        // trigger rolls on this row; the writer re-reads the same registry through
-        // `content()` — both are `sync_content` projections of one RON table.
-        let Some(enc_row) = ctx.db.encounter().zone_id().find(zone) else {
-            continue;
-        };
-        // A malformed encounter row is a rate-limited logged no-op:
-        // the content fault must never abort the zone tick, but it must
-        // no longer be silent — it stops all wild encounters in this zone.
-        let table = match table_from_encounter_row(&enc_row) {
-            Ok(t) => t,
-            Err(e) => {
-                if let Some(suppressed) =
-                    ENCOUNTER_TABLE_ERR_LIMITER.check(now.0, ENCOUNTER_ERR_WINDOW_MS)
-                {
-                    log::error!(
-                        "{{\"evt\":\"encounter_table_error\",\"zone\":{zone},\"reason\":\"{}\",\"suppressed\":{suppressed}}}",
-                        json_escape(&e)
-                    );
-                }
-                continue;
-            }
-        };
-        let seed: u32 = ctx.random();
-        if resolve_encounter(&table, seed, player_level).is_some() {
-            // The trigger fired: the tactical writer rolls the pack, the map and every wild from
-            // `encounter_seed`; `battle_seed` alone feeds the private roll stream (bt-16).
-            // A refused start is a rate-limited logged no-op: one character's failure cannot
-            // abort the tick, and its own limiter keeps genuine faults visible.
-            let encounter_seed: u64 = ctx.random();
-            let battle_seed: u64 = ctx.random();
-            if let Err(WildStartRefusal::Fault(reason)) =
-                start_wild_tactical(ctx, player_identity, encounter_seed, battle_seed, None)
-            {
-                if let Some(suppressed) =
-                    WILD_START_ERR_LIMITER.check(now.0, ENCOUNTER_ERR_WINDOW_MS)
-                {
-                    log::error!(
-                        "{{\"evt\":\"wild_start_error\",\"zone\":{zone},\"reason\":\"{}\",\"suppressed\":{suppressed}}}",
-                        json_escape(&reason)
-                    );
-                }
-            }
-        }
     }
 
     // NPC wander: deterministic, cadence-gated wander via game_core::npc_decide.
@@ -859,6 +798,94 @@ pub fn movement_tick(ctx: &ReducerContext, sched: MovementTickSchedule) -> Resul
     }
 
     Ok(())
+}
+
+/// The grass-encounter trigger for one drained step from `prev` to `pos`: whether
+/// it started a wild battle for the player of character `entity_id`. Every
+/// failure mode is `false`, never a panic, so one character cannot abort the zone
+/// tick. `ctx.random()` is drawn only for a player's step onto grass with no
+/// battle running: once for the trigger roll and, on a hit, twice more for the
+/// writer's seeds, so one character's hit cannot shift another's roll in the same
+/// tick.
+///
+/// Of the stored `character` row the start reads the zone alone, which a
+/// non-warp step leaves as it is, so the tick calls this before it writes the
+/// row. A start empties the stored `move_intent` queue (`drop_queued_moves`); the
+/// tick's own copy of that row is the caller's to empty.
+fn grass_step_starts_wild_battle(
+    ctx: &ReducerContext,
+    zone: u32,
+    map: &TileMap,
+    prev: TilePos,
+    pos: TilePos,
+    entity_id: u64,
+    now: Millis,
+) -> bool {
+    if !stepped_onto_grass(prev, pos, map) {
+        return false;
+    }
+    // Player-only: an NPC character has no `player` row.
+    let Some(player) = ctx.db.player().entity_id().filter(entity_id).next() else {
+        return false;
+    };
+    let player_identity = player.identity;
+    // Defence in depth, asked through the shared both-role predicate before any
+    // `ctx.random()` draw: the tick drains no step for a battle-locked character,
+    // and the writer refuses a battler itself.
+    if is_in_ongoing_battle(ctx, player_identity) {
+        return false;
+    }
+    // Lead party level (no party: no encounter); the writer re-reads the party itself.
+    let Some((_, player_level)) = lead_party(ctx, player_identity) else {
+        return false;
+    };
+    // The zone's PRIVATE encounter table (a missing row: no encounter). The trigger
+    // rolls on this row; the writer re-reads the same registry through `content()`:
+    // both are `sync_content` projections of one RON table.
+    let Some(enc_row) = ctx.db.encounter().zone_id().find(zone) else {
+        return false;
+    };
+    // A malformed encounter row stops every wild encounter in its zone: logged,
+    // rate-limited, and never an abort of the tick.
+    let table = match table_from_encounter_row(&enc_row) {
+        Ok(t) => t,
+        Err(e) => {
+            if let Some(suppressed) =
+                ENCOUNTER_TABLE_ERR_LIMITER.check(now.0, ENCOUNTER_ERR_WINDOW_MS)
+            {
+                log::error!(
+                    "{{\"evt\":\"encounter_table_error\",\"zone\":{zone},\"reason\":\"{}\",\"suppressed\":{suppressed}}}",
+                    json_escape(&e)
+                );
+            }
+            return false;
+        }
+    };
+    let seed: u32 = ctx.random();
+    if resolve_encounter(&table, seed, player_level).is_none() {
+        return false;
+    }
+    // The trigger fired: the tactical writer rolls the pack, the map and every wild
+    // from `encounter_seed`; `battle_seed` alone feeds the private roll stream.
+    let encounter_seed: u64 = ctx.random();
+    let battle_seed: u64 = ctx.random();
+    match start_wild_tactical(ctx, player_identity, encounter_seed, battle_seed, None) {
+        Ok(_) => true,
+        // Ordinary play (a deletion requested, a party monster held by a trade, no
+        // conscious monster): nothing starts and nothing is logged.
+        Err(WildStartRefusal::Routine(_)) => false,
+        // Content or stored data the start cannot use: a rate-limited error line,
+        // and the tick carries on.
+        Err(WildStartRefusal::Fault(reason)) => {
+            if let Some(suppressed) = WILD_START_ERR_LIMITER.check(now.0, ENCOUNTER_ERR_WINDOW_MS) {
+                log::error!(
+                    "{{\"evt\":\"wild_start_error\",\"zone\":{zone},\"reason\":\"{}\",\"suppressed\":{suppressed}}}",
+                    json_escape(&reason)
+                );
+            }
+            false
+        }
+    }
 }
 
 /// A conversation pins its NPC only while the owner's character is in `zone` and
