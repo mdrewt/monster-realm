@@ -50,7 +50,7 @@ repeat").
   straight step in 383 to 400 ms at the median.
 - When the walker's uplink freezes for 1 s or 2.5 s with the key held, B draws the walker moving
   for 765 to 794 ms more, half a tile past the tile of its last row and back, in every walk, and
-  moving again 139 to 172 ms after the uplink thaws. A release sends nothing, so a freeze that
+  moving again 139 to 150 ms after the uplink thaws. A release sends nothing, so a freeze that
   starts at the release changes what B draws in 6 of 200 walks, those whose last step was still
   on its way.
 - With fifteen walkers in the zone the watcher's delay is the same for all of them, a median of
@@ -674,8 +674,10 @@ of each of those rows: three a walk against two where the key stays down, three 
 where it is released. B's longest is 533 to 567 ms in the 1 s rows and 1,967 to 1,983 ms in the
 2.5 s row.
 
-**After the freeze.** B draws the walker moving again 139 to 172 ms after the uplink thaws at
-the mean, and 309 ms at most.
+**After the freeze.** In the rows with a freeze of 1 s or 2.5 s B draws the walker moving again
+139 to 172 ms after the uplink thaws at the mean (139 to 150 ms where the key stays down), and
+309 ms at most. In the row that freezes from the release it is 217 to 223 ms, in the walks whose
+last step was held.
 
 **The release inside the stall.** A's own avatar is at rest 156 to 177 ms before the key is
 released, at the mean: it stopped while its one step in flight was unanswered. The step held in
@@ -686,8 +688,8 @@ to 280 ms, and its first pixel comes 199 to 200 ms after the keydown.
 
 **The turn after the stall.** At the median the turn takes what it takes with no stall (566 to
 583 ms on B). At the 95th percentile it takes 1,382 ms on B and 1,016 to 1,032 ms on A's own
-screen: A's predicted tile reaches the corner inside the freeze in those walks, and the step
-that turns waits in the uplink.
+screen. The rig does not log which walks those are; a turn whose keydown falls inside the freeze
+has its step wait in the uplink.
 
 **The freeze from the release.** A release sends nothing: the client's one movement call is
 `enqueue_move` (`client/src/shell/movement.ts`), and A's page sends 2 steps in the 200 freezes.
@@ -752,15 +754,16 @@ uplink it differs by 10.2 to 12.7 ms, again for every walker, and that walker's 
 tick in the 60 s. What makes a whole tick's rows arrive less evenly when one walker's inputs do
 is not measured. Every socket of the sixteen pages passes through the one test-runner process.
 
-No input was refused in the two phases, no prediction was reset, and every walker sent 300 or
-301 steps in each. The same recipe run once before, with lanes that ended beside grass and sand,
-gave medians of 207 ms and then 216 ms. A run with phases of 8 s gave 208 ms, then 221 ms, and
-209 ms in a third phase with every uplink undelayed again.
+In the two phases every walker sent 300 or 301 steps and the watcher drew all fifteen in every
+frame. The same recipe run once before, with lanes that ended beside grass and sand, gave
+medians of 207 ms and then 216 ms. A run with phases of 8 s gave 208 ms, then 221 ms, and 209 ms
+in a third phase with every uplink undelayed again.
 
 A third phase of 60 s, undelayed again, followed in both 60 s runs and is not in the tables:
 walkers left their lanes during it. One started a wild battle in the first run; in the second,
-three started battles and two went through the warp. The rows of every walker then came 0.7 s
-apart and more. What sets that off after 145 s of fifteen walkers was not found.
+three started battles and two had their predictions reset and were not drawn for a time. The
+rows of every walker then came 0.7 s apart and more. What sets that off after 145 s of fifteen
+walkers was not found.
 
 ## The intent event
 

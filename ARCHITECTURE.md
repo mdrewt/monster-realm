@@ -1501,9 +1501,9 @@ last frame drew (`whyRemote`, `render/renderResolver.ts`): the rows the frame he
 arrival stamps, the delay in use, the branch that set the position and the newest branch change
 with its cause. `main.ts` assigns the four to `window` (`__game`, `__mrTrade`, `__mrPvp`,
 `__mrTactics`) inside its `import.meta.env.DEV` branch, so a production build carries none of
-them. Its module
-scope registers nothing, writes nothing to the document and resolves no string; the row probe
-registers its table callbacks, and the subscription probe its subscription, only when called.
+them. Its module scope registers nothing, writes nothing to the document and resolves no string;
+the row probe registers its table callbacks, and the subscription probe its subscription, only
+when called.
 
 A lower shell module reaches upward through a port `main.ts` installs, or through the parameter
 object of a frame-loop pump. Five ports are installed. The world hint's host (`installHintHost`,
