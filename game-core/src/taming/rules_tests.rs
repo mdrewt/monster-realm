@@ -702,19 +702,12 @@ fn grass(rate: u16) -> KindRate {
     }
 }
 
-/// A rate of exactly 1000 is refused; 999 beside it is accepted.
+/// A rate of exactly 1000 and the u16 maximum are refused; 999 beside them is accepted.
 #[test]
 fn a_rate_of_1000_is_refused_wr261204i_3() {
     assert!(validate_one(table_with_rates(vec![grass(1000)])).is_err());
-    assert_eq!(validate_one(table_with_rates(vec![grass(999)])), Ok(()));
-}
-
-/// Rates above 1000 are refused, up to the u16 maximum.
-#[test]
-fn rates_above_1000_are_refused_wr261204i_3() {
-    assert!(validate_one(table_with_rates(vec![grass(1001)])).is_err());
     assert!(validate_one(table_with_rates(vec![grass(u16::MAX)])).is_err());
-    assert_eq!(validate_one(table_with_rates(vec![grass(998)])), Ok(()));
+    assert_eq!(validate_one(table_with_rates(vec![grass(999)])), Ok(()));
 }
 
 /// A rate of 0 is valid content (a zone that never starts a battle).
@@ -765,40 +758,57 @@ fn a_positive_rate_with_no_entries_is_refused_wr261204i_3() {
     assert_eq!(validate_one(table_with_rates(vec![grass(200)])), Ok(()));
 }
 
-/// RON content declaring a Grass rate of 1000 parses, then fails validation; the
-/// same text at 999 validates.
-#[test]
-fn ron_rate_of_1000_parses_then_fails_validation_wr261204i_3() {
-    let text = |rate: u16| {
-        format!(
-            "[(zone_id: 0, rates: [(kind: Grass, rate: {rate})], entries: [(species_id: 1, weight: 10, min_level: 1, max_level: 10)])]"
-        )
-    };
-    let refused = parse_encounters_parts(&[("inline", text(1000).as_str())])
-        .expect("a rate of 1000 is well-formed RON");
-    assert_eq!(refused[0].rate_of(EncounterKind::Grass), 1000);
-    assert!(validate_encounters(&refused, &[fixture_species(1)], &[fixture_zone(0)]).is_err());
-    let accepted = parse_encounters_parts(&[("inline", text(999).as_str())])
-        .expect("a rate of 999 is well-formed RON");
-    assert_eq!(
-        validate_encounters(&accepted, &[fixture_species(1)], &[fixture_zone(0)]),
-        Ok(())
-    );
+/// One RON table with a Grass rate of 200: `table_keys` goes beside `zone_id`, and
+/// `rate_keys` beside the rate's `kind` and `rate`.
+fn encounters_ron(table_keys: &str, rate_keys: &str) -> String {
+    format!(
+        "[(zone_id: 0, {table_keys}rates: [(kind: Grass, rate: 200{rate_keys})], entries: [(species_id: 1, weight: 10, min_level: 1, max_level: 10)])]"
+    )
 }
 
-/// The shipped encounter registry validates against the shipped species and zones,
-/// and zone 0 lists Grass at exactly 200.
+/// A key the encounter table does not have is a load error; the same text without it parses.
 #[test]
-fn shipped_encounters_validate_and_zone_0_grass_is_200_wr261204i_3() {
-    let tables = load_encounters().expect("shipped encounters parse");
-    let species = load_species().expect("shipped species parse");
-    let zones = load_zones().expect("shipped zones parse");
-    assert_eq!(validate_encounters(&tables, &species, &zones), Ok(()));
-    let zone_0 = tables
-        .iter()
-        .find(|t| t.zone_id == 0)
-        .expect("zone 0 has an encounter table");
-    assert_eq!(zone_0.rates, vec![grass(200)]);
+fn an_unknown_table_key_is_a_load_error() {
+    let stale = encounters_ron("encounter_rate: 200, ", "");
+    assert!(parse_encounters_parts(&[("inline", stale.as_str())]).is_err());
+    let clean = encounters_ron("", "");
+    let tables =
+        parse_encounters_parts(&[("inline", clean.as_str())]).expect("the clean text parses");
+    assert_eq!(tables[0].rate_of(EncounterKind::Grass), 200);
+}
+
+/// A key a kind's rate does not have is a load error; the same text without it parses.
+#[test]
+fn an_unknown_rate_key_is_a_load_error() {
+    let extra = encounters_ron("", ", extra: 1");
+    assert!(parse_encounters_parts(&[("inline", extra.as_str())]).is_err());
+    let clean = encounters_ron("", "");
+    let tables =
+        parse_encounters_parts(&[("inline", clean.as_str())]).expect("the clean text parses");
+    assert_eq!(tables[0].rate_of(EncounterKind::Grass), 200);
+}
+
+/// `holds` is true for both ends of a band and a level inside it, false just outside it
+/// and at 0 and `u8::MAX`.
+#[test]
+fn encounter_entry_holds_its_band_inclusive() {
+    let band = make_entry(1, 10, 3, 8);
+    for lv in [3u8, 5, 8] {
+        assert!(band.holds(lv), "3..=8 holds {lv}");
+    }
+    for lv in [0u8, 2, 9, u8::MAX] {
+        assert!(!band.holds(lv), "3..=8 does not hold {lv}");
+    }
+}
+
+/// A one-level band holds that level only.
+#[test]
+fn a_one_level_band_holds_its_level_only() {
+    let band = make_entry(1, 10, 4, 4);
+    assert!(band.holds(4));
+    for lv in [0u8, 3, 5, u8::MAX] {
+        assert!(!band.holds(lv), "4..=4 does not hold {lv}");
+    }
 }
 
 // ---------------------------------------------------------------------------

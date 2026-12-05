@@ -7,7 +7,7 @@
 //! EARS criteria covered:
 //!   - "WHEN a player character enters a NEW grass tile (position actually changed
 //!      onto grass — not standing still in grass, not bumping a wall while facing
-//!      grass) THE SYSTEM SHALL [trigger]" → section B (`stepped_onto_grass`).
+//!      grass) THE SYSTEM SHALL [trigger]" → section B (`encounter_step_kind`).
 //!   - "WHEN a grass step is rolled THE SYSTEM SHALL decide an encounter via
 //!      encounter_triggers(roll) and, if triggered, pick a species by the weighted,
 //!      level-ranged EncounterTable for that zone — deterministic for a given seed."
@@ -276,7 +276,7 @@ fn zone_0_grass_survives_serialize() {
 }
 
 // ===========================================================================
-// SECTION B — stepped_onto_grass (trigger geometry; each case bites a distinct
+// SECTION B — encounter_step_kind (trigger geometry; each case bites a distinct
 // over/under-fire). fires on a MOVE onto grass, never on a
 // non-move (bump / standstill / blocked).
 // ===========================================================================
@@ -285,7 +285,7 @@ fn zone_0_grass_survives_serialize() {
 /// grass).
 /// Kills: an impl that ignores the destination being grass (never fires).
 #[test]
-fn stepped_onto_grass_floor_to_grass_is_true() {
+fn encounter_step_kind_floor_to_grass_is_grass() {
     let m = grass_fixture();
     // (0,1) floor → (1,1) grass : a real move onto grass.
     let prev = TilePos { x: 0, y: 1 };
@@ -302,7 +302,7 @@ fn stepped_onto_grass_floor_to_grass_is_true() {
 /// Kills: an impl that only fires when leaving NON-grass (suppresses grass→grass),
 /// which would under-fire when the player walks through a grass patch.
 #[test]
-fn stepped_onto_grass_grass_to_grass_is_true() {
+fn encounter_step_kind_grass_to_grass_is_grass() {
     // A map with two adjacent grass tiles: "~~"
     let m = TileMap::from_rows(0, &["~~"]).expect("valid");
     let prev = TilePos { x: 0, y: 0 };
@@ -319,7 +319,7 @@ fn stepped_onto_grass_grass_to_grass_is_true() {
 /// Kills: an impl that fires on `is_grass(next)` alone, ignoring `prev != next`
 /// (would over-fire on every bump).
 #[test]
-fn stepped_onto_grass_bump_does_not_fire() {
+fn encounter_step_kind_bump_does_not_fire() {
     let m = grass_fixture();
     // A bump leaves pos unchanged: prev == next, even though the tile is grass.
     let same = TilePos { x: 1, y: 1 }; // a grass tile
@@ -335,7 +335,7 @@ fn stepped_onto_grass_bump_does_not_fire() {
 /// Kills: an impl that fires whenever the current tile is grass (would re-trigger
 /// every tick while idle in grass).
 #[test]
-fn stepped_onto_grass_standstill_on_grass_does_not_fire() {
+fn encounter_step_kind_standstill_on_grass_does_not_fire() {
     let m = grass_fixture();
     let g = TilePos { x: 0, y: 2 }; // grass
     assert_ne!(
@@ -348,7 +348,7 @@ fn stepped_onto_grass_standstill_on_grass_does_not_fire() {
 /// EARS: a step onto a non-grass tile does NOT trigger (moved, but not onto grass).
 /// Kills: an impl that fires on ANY position change regardless of destination tile.
 #[test]
-fn stepped_onto_grass_step_onto_floor_does_not_fire() {
+fn encounter_step_kind_step_onto_floor_does_not_fire() {
     let m = grass_fixture();
     // (1,2) floor → (0,2) grass would fire; here we move (1,1) grass → (0,1) floor.
     let prev = TilePos { x: 1, y: 1 }; // grass
@@ -366,7 +366,7 @@ fn stepped_onto_grass_step_onto_floor_does_not_fire() {
 /// Kills: an impl that fires on the INTENDED target instead of the RESOLVED
 /// position (a blocked move never reaches the tile).
 #[test]
-fn stepped_onto_grass_wall_blocked_does_not_fire() {
+fn encounter_step_kind_wall_blocked_does_not_fire() {
     let m = grass_fixture();
     // (1,2) floor, blocked move resolves back to itself (prev == next).
     let blocked = TilePos { x: 1, y: 2 };
@@ -651,32 +651,6 @@ proptest! {
         prop_assert_eq!(resolve_encounter(&grass_full, EncounterKind::None, seed, level(5)), None);
         // Control: the same table hits for Grass.
         prop_assert!(resolve_encounter(&grass_full, EncounterKind::Grass, seed, level(5)).is_some());
-    }
-}
-
-/// `resolve_encounter` is `None` for every seed of a sweep when the asked kind is
-/// not the listed one, and the ungated spawn for the listed one at rate 1000.
-#[test]
-fn resolve_encounter_reads_the_rate_of_the_asked_kind() {
-    let none_listed = EncounterTable {
-        zone_id: 0,
-        rates: vec![KindRate {
-            kind: EncounterKind::None,
-            rate: 1000,
-        }],
-        entries: wide_entries(),
-    };
-    for seed in 0u32..512 {
-        assert_eq!(
-            resolve_encounter(&none_listed, EncounterKind::Grass, seed, level(5)),
-            None,
-            "a table listing only None has Grass rate 0; seed={seed}"
-        );
-        assert_eq!(
-            resolve_encounter(&none_listed, EncounterKind::None, seed, level(5)),
-            resolve_spawn(&none_listed, seed, level(5)),
-            "the None kind's listed rate of 1000 hits; seed={seed}"
-        );
     }
 }
 

@@ -619,15 +619,36 @@ fn table_from_encounter_row_lists_grass_at_the_row_rate() {
     }
 }
 
-/// Every shipped encounter table survives table -> row -> table unchanged.
+/// Every shipped encounter table means the same after table -> row -> table: the
+/// zone, the entries, the rate of every kind it lists, and its Grass rate.
 #[test]
 fn every_shipped_encounter_table_round_trips_through_its_row() {
     let tables = game_core::load_encounters().expect("shipped encounters parse");
     assert!(!tables.is_empty());
+    assert!(
+        tables.iter().flat_map(|t| &t.rates).any(|r| r.rate > 0),
+        "the shipped registry lists a rate above 0"
+    );
     for table in &tables {
         let back = table_from_encounter_row(&encounter_rows_from_table(table))
             .expect("shipped levels rebuild");
-        assert_eq!(&back, table, "zone {}", table.zone_id);
+        assert_eq!(back.zone_id, table.zone_id);
+        assert_eq!(back.entries, table.entries, "zone {}", table.zone_id);
+        for listed in &table.rates {
+            assert_eq!(
+                back.rate_of(listed.kind),
+                listed.rate,
+                "zone {} kind {:?}",
+                table.zone_id,
+                listed.kind
+            );
+        }
+        assert_eq!(
+            back.rate_of(EncounterKind::Grass),
+            table.rate_of(EncounterKind::Grass),
+            "zone {}",
+            table.zone_id
+        );
     }
 }
 

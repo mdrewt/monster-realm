@@ -204,6 +204,35 @@ fn a_step_onto_a_tile_of_kind_none_costs_nothing_wr261204i_1() {
     assert_eq!(player_onto_grass(5), C200);
 }
 
+/// Grass and the `None` kind, both listed at 200.
+fn grass_and_none_at_200() -> Vec<KindRate> {
+    vec![
+        KindRate {
+            kind: EncounterKind::Grass,
+            rate: 200,
+        },
+        KindRate {
+            kind: EncounterKind::None,
+            rate: 200,
+        },
+    ]
+}
+
+/// A rate listed for the `None` kind charges nothing: a moved step onto floor costs
+/// 0, while the same table charges C(200) for a step onto grass.
+#[test]
+fn a_rate_listed_for_the_none_kind_charges_nothing_wr261204i_1() {
+    let t = cost_table(grass_and_none_at_200());
+    assert_eq!(
+        step_cost(Some(&t), tp(1, 2), FLOOR, false, Mover::Player, 5),
+        0
+    );
+    assert_eq!(
+        step_cost(Some(&t), FLOOR, GRASS, false, Mover::Player, 5),
+        14_624
+    );
+}
+
 /// With no table for the zone a step costs nothing.
 #[test]
 fn no_table_costs_nothing_wr261204i_1() {
@@ -1063,6 +1092,136 @@ fn shipped_zone_0_fires_on_the_grass_step_at_lead_5_only_wr261204i_4() {
     };
     assert_eq!(fold(5), stop(0, 0, grass));
     assert_eq!(fold(9), None);
+}
+
+/// Replays `pending` on `map` from `start` and asserts that every input moves,
+/// lands on grass exactly when `onto_grass`, and lands on no warp source.
+fn assert_walk_moves(
+    map: &TileMap,
+    start: CharacterState,
+    pending: &[MoveInput],
+    onto_grass: bool,
+) {
+    let mut state = start;
+    for (i, input) in pending.iter().enumerate() {
+        let next = apply_move(&state, *input, map, Millis(0));
+        assert_ne!(next.pos, state.pos, "input {i} moves");
+        assert_eq!(map.is_grass(next.pos), onto_grass, "input {i} onto grass");
+        assert!(
+            map.warp_at(next.pos).is_none(),
+            "input {i} lands on no warp"
+        );
+        state = next;
+    }
+}
+
+/// The fixture's own fact: an east step from zone A (4,1) is the warp to zone B (1,1).
+fn assert_east_warp_to_zone_b(maps: &ZoneTileMaps) {
+    let warp = maps
+        .get(ZONE_A)
+        .expect("zone A has a map")
+        .warp_at(tp(5, 1))
+        .expect("(5,1) is a warp source");
+    assert_eq!((warp.to_zone, warp.to_tile), (ZONE_B, tp(1, 1)));
+}
+
+/// The inputs after arriving on zone B (1,1): east onto (2,1), then east and west
+/// between the grass tiles (3,1) and (2,1).
+fn zone_b_grass_shuttle(len: usize) -> Vec<MoveInput> {
+    (1..=len)
+        .map(|k| if k == 1 || k % 2 == 0 { E } else { W })
+        .collect()
+}
+
+/// With `max_in_flight` 255 a warp sets the grace to 255: the first fire is the
+/// 255th input after the warp, and the walk one input shorter gives no stop.
+#[test]
+fn a_warp_relatch_saturates_at_255_wr261204i_4() {
+    let maps = fixture_maps();
+    assert_east_warp_to_zone_b(&maps);
+    let shuttle = zone_b_grass_shuttle(255);
+    assert_walk_moves(
+        maps.get(ZONE_B).expect("zone B has a map"),
+        at(1, 1, Direction::East),
+        &shuttle,
+        true,
+    );
+    let mut walk = vec![E];
+    walk.extend(shuttle);
+    assert_eq!(walk.len(), 256);
+    let start = at(4, 1, Direction::East);
+    assert_eq!(
+        predict(start, ZONE_A, hint(C150, 0), &walk, 5, 255),
+        stop(255, ZONE_B, tp(2, 1))
+    );
+    assert_eq!(
+        predict(start, ZONE_A, hint(C150, 0), &walk[..255], 5, 255),
+        None
+    );
+}
+
+/// After a warp each step costs the destination zone's C(150), not the starting
+/// zone's C(200): with 4 x C(150) left the fire is on the fourth step after the warp.
+#[test]
+fn after_a_warp_a_step_costs_the_destination_zones_rate_wr261204i_4() {
+    let maps = fixture_maps();
+    assert_east_warp_to_zone_b(&maps);
+    let walk = [E, E, E, W, E, W];
+    assert_walk_moves(
+        maps.get(ZONE_B).expect("zone B has a map"),
+        at(1, 1, Direction::East),
+        &walk[1..],
+        true,
+    );
+    assert_eq!(
+        predict(
+            at(4, 1, Direction::East),
+            ZONE_A,
+            hint(42_604, 0),
+            &walk,
+            5,
+            2
+        ),
+        stop(4, ZONE_B, tp(3, 1))
+    );
+}
+
+/// With a rate listed for the `None` kind, a walk over floor gives no stop, while a
+/// first step onto grass fires on input 0.
+#[test]
+fn a_rate_listed_for_the_none_kind_never_fires_on_floor_wr261204i_4() {
+    let maps = fixture_maps();
+    let tables = vec![EncounterTable {
+        zone_id: ZONE_A,
+        rates: grass_and_none_at_200(),
+        entries: vec![entry(1, 3, 8)],
+    }];
+    let content = EncounterContent {
+        maps: &maps,
+        tables: &tables,
+    };
+    let start = at(4, 3, Direction::East);
+    let floor_walk = [E, N, S, W];
+    assert_walk_moves(
+        maps.get(ZONE_A).expect("zone A has a map"),
+        start,
+        &floor_walk,
+        false,
+    );
+    let fold = |pending: &[MoveInput]| {
+        predicted_stop(
+            &start,
+            ZONE_A,
+            hint(0, 0),
+            pending,
+            &content,
+            5,
+            CostState::default(),
+            2,
+        )
+    };
+    assert_eq!(fold(&floor_walk[..]), None);
+    assert_eq!(fold(&[N][..]), stop(0, ZONE_A, tp(4, 2)));
 }
 
 /// Every walkable tile of both fixture zones, with its zone.

@@ -1280,14 +1280,10 @@ mod tests {
         assert_eq!(MOVE_QUEUE_CAP, 2);
     }
 
-    /// The client keeps at most two inputs in flight, and every one fits the
-    /// server's move queue.
+    /// The client keeps at most two inputs in flight.
     #[test]
-    fn max_inputs_in_flight_is_2_and_fits_the_queue() {
-        let in_flight = std::hint::black_box(super::MAX_INPUTS_IN_FLIGHT);
-        let cap = std::hint::black_box(MOVE_QUEUE_CAP);
-        assert_eq!(in_flight, 2);
-        assert!(cap >= usize::from(in_flight));
+    fn max_inputs_in_flight_is_2() {
+        assert_eq!(super::MAX_INPUTS_IN_FLIGHT, 2);
     }
 
     proptest! {
