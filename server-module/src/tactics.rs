@@ -1761,7 +1761,8 @@ pub(crate) enum WildStartRefusal {
     /// party monster held by a trade, no conscious party monster. The caller starts nothing
     /// and logs nothing.
     Routine(String),
-    /// Anything else: content or stored data the start cannot use. The caller logs it.
+    /// Anything else: content, stored data or a `forced_pack` the start cannot use. The
+    /// caller logs it.
     Fault(String),
 }
 

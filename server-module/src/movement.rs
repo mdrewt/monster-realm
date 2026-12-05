@@ -803,10 +803,12 @@ pub fn movement_tick(ctx: &ReducerContext, sched: MovementTickSchedule) -> Resul
 /// The grass-encounter trigger for one drained step from `prev` to `pos`: whether
 /// it started a wild battle for the player of character `entity_id`. Every
 /// failure mode is `false`, never a panic, so one character cannot abort the zone
-/// tick. `ctx.random()` is drawn only for a player's step onto grass with no
-/// battle running: once for the trigger roll and, on a hit, twice more for the
-/// writer's seeds, so one character's hit cannot shift another's roll in the same
-/// tick.
+/// tick. `ctx.random()` is drawn only once every guard above the roll has passed
+/// (a player's step onto grass, no battle running, a party, a well-formed
+/// encounter row): once for the trigger roll and, on a hit, twice more for the
+/// writer's seeds, whether or not the start is then refused. A character that
+/// fails a guard draws nothing, so it cannot shift the draws of the characters
+/// after it in the same tick.
 ///
 /// Of the stored `character` row the start reads the zone alone, which a
 /// non-warp step leaves as it is, so the tick calls this before it writes the

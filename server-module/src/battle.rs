@@ -139,8 +139,8 @@ pub(crate) fn refresh_lead_level(ctx: &ReducerContext, owner: Identity) {
 /// The text of `tactics::start_wild_tactical`'s refusal when the party has zero
 /// conscious monsters (a fainted party walking grass — normal gameplay, not a fault).
 /// The start classes it `WildStartRefusal::Routine`, so `movement_tick` neither logs it
-/// nor asks the encounter error limiter: a hostile client cannot saturate that limiter
-/// with this reason and mask genuine faults.
+/// nor asks `movement::WILD_START_ERR_LIMITER`: a hostile client cannot saturate that
+/// limiter with this reason and mask genuine faults.
 pub(crate) const NO_CONSCIOUS_MONSTER_REASON: &str = "party has no conscious monster";
 
 /// Write post-battle HP back to every party monster (HP only — NO XP). Shared by
