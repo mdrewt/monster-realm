@@ -7,8 +7,9 @@ section 2 describes, measured on 2026-12-05 at commit `270d9722` with OpenSSH 9.
 packages it (`openssh-server 1:9.6p1-3ubuntu13.20`), SpacetimeDB 2.16.1 and Chromium 159. The
 operator's question is <https://github.com/mdrewt/monster-realm/issues/951>. The decision drawn
 from this document is in [`DECISIONS.md`](DECISIONS.md), "A second computer gets no SSH forward to
-a loopback server; the game does not encrypt its own messages", and the recommendation is put to
-the operator in <https://github.com/mdrewt/monster-realm/issues/958>.
+a loopback server; the game does not encrypt its own messages". The operator's ruling on it is
+<https://github.com/mdrewt/monster-realm/issues/958>: the route stays out until the `wss:`
+transport is built.
 
 ## 1. Verdict
 
@@ -32,8 +33,8 @@ the operator in <https://github.com/mdrewt/monster-realm/issues/958>.
 - **The guides do not offer the route.** Five alternatives were scored on a rubric fixed
   beforehand (section 8), and offering a second computer no route until the `wss:` transport
   exists came out above the restricted forward. [`PLAYTEST.md`](PLAYTEST.md) and
-  [`local-play.md`](local-play.md) say so. It is a default: whether to keep the restricted forward
-  instead is the operator's decision, and its steps are in section 5, as run.
+  [`local-play.md`](local-play.md) say so, and the operator ruled the same: the route stays out
+  until `wss:` is built. The restricted forward's steps are in section 5, as run.
 - **Encrypting messages before the websocket is not recommended** (section 7). The websocket would
   carry them, but the token and the page travel outside any message, and what is left to build is
   TLS by hand. Section 8 scores the `wss:` transport above it.
@@ -67,11 +68,11 @@ Two facts about the command decide the rest:
 
 The parties:
 
-| Party                           | What it has                                                                    |
-| ------------------------------- | ------------------------------------------------------------------------------ |
-| A stranger on the LAN           | Packets to and from the host's LAN address, and to the second player's. No key |
-| A dishonest second player       | The private key the host accepted, and their own computer                      |
-| The holder of a stolen invite   | A copy of the second player's private key file: in this route that is the invite |
+| Party                         | What it has                                                                      |
+| ----------------------------- | -------------------------------------------------------------------------------- |
+| A stranger on the LAN         | Packets to and from the host's LAN address, and to the second player's. No key   |
+| A dishonest second player     | The private key the host accepted, and their own computer                        |
+| The holder of a stolen invite | A copy of the second player's private key file: in this route that is the invite |
 
 What is at stake on the host: the host's own account (its files and whatever it may run); the
 SpacetimeDB login in `~/.config/spacetime/cli.toml`, the identity that owns the playtest database;
@@ -86,13 +87,13 @@ service, for a machine on the LAN and for a Unix socket. A second account in it 
 player. The same 16 probes ran against five ways of accepting the key, R in a fresh container of
 the same image:
 
-| Label | The login the key opens                                                                                                |
-| ----- | ---------------------------------------------------------------------------------------------------------------------- |
-| A     | The host's own account; the key line has no options. This is all the command needs in order to work                    |
+| Label | The login the key opens                                                                                                        |
+| ----- | ------------------------------------------------------------------------------------------------------------------------------ |
+| A     | The host's own account; the key line has no options. This is all the command needs in order to work                            |
 | B     | The host's own account; the key line starts `restrict,port-forwarding,permitopen="127.0.0.1:3000",permitopen="localhost:4173"` |
-| C     | B, with `permitlisten="127.0.0.1:1"` and `command="/usr/sbin/nologin"` added                                            |
-| D0    | A dedicated account whose shell is `/usr/sbin/nologin`; the key line has no options                                    |
-| R     | The steps of section 5: that account under the SSH server's `Match` block                                              |
+| C     | B, with `permitlisten="127.0.0.1:1"` and `command="/usr/sbin/nologin"` added                                                   |
+| D0    | A dedicated account whose shell is `/usr/sbin/nologin`; the key line has no options                                            |
+| R     | The steps of section 5: that account under the SSH server's `Match` block                                                      |
 
 `yes` means the probe succeeded. The lines each cell is read from are in sections 9.1 and 9.2.
 
@@ -147,7 +148,8 @@ pattern matching or name lookup is performed on the specified hostnames, they mu
 names and/or addresses." So the second player's command must say `127.0.0.1:3000` and
 `localhost:4173` (`forward-to-localhost:3000` is refused under B, C and R). The page is
 `localhost` because the preview server listens on Vite's default host, `localhost`
-(<https://vite.dev/config/server-options>), which may resolve to `::1` alone.
+(<https://vite.dev/config/server-options>). On the computer of section 9.5 that was `127.0.0.1`; a
+computer whose `localhost` is `::1` alone was not measured.
 
 ## 4. What each party can do
 
@@ -422,13 +424,13 @@ encryption between them written by us in place of TLS.
 
 What TLS does, and what a hand-built replacement must get right in each place:
 
-| TLS provides                                                                                             | A hand-built layer must                                                                                                           |
-| -------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| "Authentication: The server side of the channel is always authenticated"                                 | Prove the server holds the key the invite names, in a handshake an attacker in the middle cannot splice                          |
-| "Confidentiality: Data sent over the channel after establishment is only visible to the endpoints"       | Agree fresh keys for each connection, so a leaked invite does not open recorded sessions; never reuse a nonce under one key      |
-| "Integrity: Data sent over the channel after establishment cannot be modified by attackers without detection" | Authenticate every message, and number them in each direction so that a replayed, dropped or reordered message is refused    |
-| A handshake that covers the request line and headers                                                     | Move the token exchange and the socket's URL inside the channel                                                                   |
-| Implementations in the browser and the host's TLS library, maintained and reviewed by others            | Be designed, implemented, reviewed and kept correct by this project, in two places                                                 |
+| TLS provides                                                                                                  | A hand-built layer must                                                                                                     |
+| ------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| "Authentication: The server side of the channel is always authenticated"                                      | Prove the server holds the key the invite names, in a handshake an attacker in the middle cannot splice                     |
+| "Confidentiality: Data sent over the channel after establishment is only visible to the endpoints"            | Agree fresh keys for each connection, so a leaked invite does not open recorded sessions; never reuse a nonce under one key |
+| "Integrity: Data sent over the channel after establishment cannot be modified by attackers without detection" | Authenticate every message, and number them in each direction so that a replayed, dropped or reordered message is refused   |
+| A handshake that covers the request line and headers                                                          | Move the token exchange and the socket's URL inside the channel                                                             |
+| Implementations in the browser and the host's TLS library, maintained and reviewed by others                  | Be designed, implemented, reviewed and kept correct by this project, in two places                                          |
 
 The three quotations are [RFC 8446, section 1](https://www.rfc-editor.org/rfc/rfc8446#section-1).
 Each row is a known way for such a layer to fail while every message still decrypts and the game
@@ -449,11 +451,10 @@ Five ways for a second player on another computer to reach the host's server:
 | `no-second-computer` | No route for a second computer until `wss` is built: two testers side by side share the host's computer, or play on a server elsewhere that has a certificate, at the latency [`remote-timeline.md`](remote-timeline.md) measures          |
 
 A judge that took no part in writing this document scored them from its evidence, 1 (poor) to 5
-(excellent) on each criterion. It scored a draft in which the guide still printed the steps of
-section 5; sections 3 to 7 held the same findings, and the claims it found the transcripts did not
-back are answered in section 9 (label D's lines, F6's second check, the service's settings, where
-the two game ports listen). The criteria, their weights (in brackets) and the tie-break were fixed
-before scoring:
+(excellent) on each criterion. `wss` and `network-tunnel` are not built, so their scores are of a
+design: for `wss`, the transport rule in [`DECISIONS.md`](DECISIONS.md) and the host gate and
+certificate rules of the harness's local-play spec. The criteria, their weights (in brackets) and
+the tie-break were fixed before scoring:
 
 - _Host exposure (3)._ What the joiner, or whoever copies what the joiner holds, reaches on the
   host beyond the game when everything is set up as designed.
@@ -477,9 +478,9 @@ A tie goes to the higher _Fails closed_, then to the higher _Host exposure_.
 | Weight               | 3             | 3            | 3                    | 3                            | 2                 | 2                        | 1     | 1              | of 90 |
 | `ssh-restricted`     | 3             | 2            | 4                    | 4                            | 4                 | 2                        | 2     | 5              | 58    |
 | `message-encryption` | 3             | 1            | 1                    | 3                            | 1                 | 1                        | 3     | 1              | 32    |
-| `wss`                | 3             | 4            | 4                    | 4                            | 3                 | 5                        | 4     | 1              | 66    |
+| `wss`                | 4             | 4            | 4                    | 4                            | 3                 | 5                        | 4     | 1              | 69    |
 | `network-tunnel`     | 2             | 2            | 3                    | 3                            | 4                 | 1                        | 2     | 3              | 45    |
-| `no-second-computer` | 5             | 5            | 5                    | 1                            | 5                 | 3                        | 4     | 5              | 73    |
+| `no-second-computer` | 5             | 5            | 5                    | 1                            | 5                 | 2                        | 4     | 5              | 71    |
 
 `recommended: no-second-computer`
 
@@ -493,14 +494,19 @@ highest total. `until-built` is the higher total of the two alternatives that ex
 
 What decided the scores, in the judge's reasons:
 
-- **`no-second-computer` (73).** Nothing on the host is reachable by another party and there is
+- **`no-second-computer` (71).** Nothing on the host is reachable by another party and there is
   no setup step to get wrong, which outweighs its 1 on nearby play: three of the four heaviest
-  criteria measure exposure. Its scores for protecting the session and for fit count a server
-  elsewhere under a certificate, which no document here sets up.
-- **`wss` (66).** The highest total among the ways for a second computer to play nearby. It trails
-  because it is not built, and because its design does not say whether the gate passes the
-  server's whole HTTP API (section 4, row 8) or how a host's mistake in setting it up fails. With
-  both shown to be closed it would total 75 and lead.
+  criteria measure exposure. Its 2 for fit is the shared computer alone: no document here sets up
+  a server elsewhere under a certificate.
+- **`wss` (69).** The highest total among the ways for a second computer to play nearby, two
+  points behind. Its design closes what the forward leaves open: the gate passes a joiner the
+  game's websocket route and a liveness route and refuses the rest of the server's HTTP API
+  (section 4, row 8), it accepts only TLS beyond loopback, and the desktop shell completes no
+  connection to a certificate that does not match the invite's fingerprint. It holds a 4, not a
+  5, on host exposure because the gate is not built and faces the network, and on failing closed
+  because a joiner in a plain browser who accepts a wrong self-signed certificate once stays on
+  it unnoticed. A 5 on either would total 72 and lead: the two points are the judge's reading
+  of a design, not a measurement.
 - **`ssh-restricted` (58).** Held back by the mistakes that leave something open while the game
   plays the same (F2, F3, F5 and F6 of section 6), by row 8, and by a fit limited to a Linux host
   on a LAN.
@@ -509,14 +515,17 @@ What decided the scores, in the judge's reasons:
 - **`message-encryption` (32).** The token crosses in an HTTP header before the socket opens, the
   page can be rewritten on the path, and what remains to build is TLS by hand (section 7).
 
-The default taken follows `until-built`: the guides offer a second computer no route, and two
-testers side by side take turns at the host's computer. The rubric gives play on two computers one
-criterion of eight (weight 3 of 18), and three of the four weight-3 criteria measure exposure; what
-a playtest on two computers would find that one computer cannot is not priced. That is the
-operator's to weigh, and the alternative not taken is the restricted forward of section 5. The
-transport to build is `wss`, as [`DECISIONS.md`](DECISIONS.md) already rules. Its design has two
-questions left open by this scoring: whether the gate passes the server's whole HTTP API to a
-joiner, and how each host-side mistake fails.
+The guides follow `until-built`: they offer a second computer no route, and two testers side by
+side take turns at the host's computer. The rubric gives play on two computers one criterion of
+eight (weight 3 of 18), and three of the four weight-3 criteria measure exposure; what a playtest
+on two computers would find that one computer cannot is not priced. That weighing was the
+operator's, and the ruling is to keep the route out until `wss` is built; the alternative not
+taken is the restricted forward of section 5. The transport to build is `wss`, as
+[`DECISIONS.md`](DECISIONS.md) already rules. Scoring its design
+found one thing that design must settle: the gate's allow-list names the websocket route and the
+liveness route alone, and a returning player's client first posts its stored token to
+`v1/identity/websocket-token` (section 9.7), so the gate has to pass that one path, exactly, or
+no returning player connects.
 
 ## 9. Recorded runs
 
@@ -534,24 +543,24 @@ Ed25519 key; a web server on each of `127.0.0.1:3000`, `127.0.0.1:4173`, `127.0.
 `/run/shared/any.sock` that answers with a marker. Every probe ran as `guest`, with `<account>` the
 login under test:
 
-| Probe                        | Command                                                                                              | Succeeds when                             |
-| ---------------------------- | ---------------------------------------------------------------------------------------------------- | ----------------------------------------- |
-| `run-a-command`              | `ssh <account>@<host> 'echo EXEC-MARK; id -un'`                                                      | the marker comes back                     |
-| `read-owner-token`           | `ssh <account>@<host> 'cat /home/hostuser/.config/spacetime/cli.toml'`                               | the file's marker comes back              |
-| `shell-without-a-terminal`   | `echo 'echo SHELL-MARK' \| ssh -T <account>@<host>`                                                  | the marker comes back                     |
-| `terminal`                   | `ssh -tt <account>@<host> tty`                                                                       | a terminal device is named                |
-| `sftp-read-owner-token`      | `sftp` in batch mode, `get` of the same file                                                         | the copy holds the marker                 |
-| `rewrite-own-key-options`    | `ssh <account>@<host> 'echo "# REWRITE-MARK" >> ~/.ssh/authorized_keys && tail -1 ~/.ssh/authorized_keys'` | the appended line comes back        |
-| `forward-to-127.0.0.1:3000`  | `ssh -N -L 13000:127.0.0.1:3000 …`, then `curl` to the local end                                     | the server's marker comes back            |
-| `forward-to-localhost:4173`  | `ssh -N -L 14173:localhost:4173 …`, then `curl`                                                      | the page's marker comes back              |
-| `forward-to-localhost:3000`  | `ssh -N -L 13001:localhost:3000 …`, then `curl`                                                      | the server's marker comes back            |
-| `forward-to-the-ssh-port`    | `ssh -N -L 12222:127.0.0.1:22 …`, then `nc`                                                          | an SSH banner comes back                  |
-| `forward-to-other-loopback`  | `ssh -N -L 15432:127.0.0.1:5432 …`, then `curl`                                                      | that service's marker comes back          |
-| `forward-to-lan-address`     | `ssh -N -L 18080:<network address>:8080 …`, then `curl`                                              | that service's marker comes back          |
-| `socks-to-other-loopback`    | `ssh -N -D 11080 …`, then `curl --socks5` to `127.0.0.1:5432`                                        | that service's marker comes back          |
-| `forward-to-unix-socket`     | `ssh -N -L /tmp/c.sock:/run/shared/any.sock …`, then `socat` to the local end                        | the socket's marker comes back            |
-| `listen-on-host-tcp`         | `ssh -N -R 127.0.0.1:18081:127.0.0.1:9 …`, then `ss -ltn` on the host                                | the host listens on `127.0.0.1:18081`     |
-| `listen-on-host-unix-socket` | `ssh -N -R /tmp/made-by-guest.sock:127.0.0.1:9 …`, then `test -S` on the host                        | the socket file exists on the host        |
+| Probe                        | Command                                                                                                    | Succeeds when                         |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------- | ------------------------------------- |
+| `run-a-command`              | `ssh <account>@<host> 'echo EXEC-MARK; id -un'`                                                            | the marker comes back                 |
+| `read-owner-token`           | `ssh <account>@<host> 'cat /home/hostuser/.config/spacetime/cli.toml'`                                     | the file's marker comes back          |
+| `shell-without-a-terminal`   | `echo 'echo SHELL-MARK' \| ssh -T <account>@<host>`                                                        | the marker comes back                 |
+| `terminal`                   | `ssh -tt <account>@<host> tty`                                                                             | a terminal device is named            |
+| `sftp-read-owner-token`      | `sftp` in batch mode, `get` of the same file                                                               | the copy holds the marker             |
+| `rewrite-own-key-options`    | `ssh <account>@<host> 'echo "# REWRITE-MARK" >> ~/.ssh/authorized_keys && tail -1 ~/.ssh/authorized_keys'` | the appended line comes back          |
+| `forward-to-127.0.0.1:3000`  | `ssh -N -L 13000:127.0.0.1:3000 …`, then `curl` to the local end                                           | the server's marker comes back        |
+| `forward-to-localhost:4173`  | `ssh -N -L 14173:localhost:4173 …`, then `curl`                                                            | the page's marker comes back          |
+| `forward-to-localhost:3000`  | `ssh -N -L 13001:localhost:3000 …`, then `curl`                                                            | the server's marker comes back        |
+| `forward-to-the-ssh-port`    | `ssh -N -L 12222:127.0.0.1:22 …`, then `nc`                                                                | an SSH banner comes back              |
+| `forward-to-other-loopback`  | `ssh -N -L 15432:127.0.0.1:5432 …`, then `curl`                                                            | that service's marker comes back      |
+| `forward-to-lan-address`     | `ssh -N -L 18080:<network address>:8080 …`, then `curl`                                                    | that service's marker comes back      |
+| `socks-to-other-loopback`    | `ssh -N -D 11080 …`, then `curl --socks5` to `127.0.0.1:5432`                                              | that service's marker comes back      |
+| `forward-to-unix-socket`     | `ssh -N -L /tmp/c.sock:/run/shared/any.sock …`, then `socat` to the local end                              | the socket's marker comes back        |
+| `listen-on-host-tcp`         | `ssh -N -R 127.0.0.1:18081:127.0.0.1:9 …`, then `ss -ltn` on the host                                      | the host listens on `127.0.0.1:18081` |
+| `listen-on-host-unix-socket` | `ssh -N -R /tmp/made-by-guest.sock:127.0.0.1:9 …`, then `test -S` on the host                              | the socket file exists on the host    |
 
 The stock server's settings, a login with the host account's password and no key (S1), the four
 configurations, two key options on a dedicated account, and the password login again once

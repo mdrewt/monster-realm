@@ -2827,9 +2827,9 @@ computer no route to a server on the host's loopback: two testers side by side t
 host's computer. The game does not encrypt messages itself before a plaintext `ws:` connection.
 The SSH forward's verdict is `safe-with-restrictions`: safe only as a dedicated no-shell account
 under a `Match User` block that permits the two forwards, for one tester the host knows, on the
-host's LAN (`docs/local-play-transport-security.md`, §5). Not offering it even so is a default
-taken while the operator's decision is open
-(<https://github.com/mdrewt/monster-realm/issues/958>); the alternative not taken is that form.
+host's LAN (`docs/local-play-transport-security.md`, §5). The operator ruled to keep it out even
+so until `wss:` is built (<https://github.com/mdrewt/monster-realm/issues/958>); the alternative
+not taken is that form.
 
 **Why.** An SSH login is an account on the host's computer, not a port. Measured on OpenSSH 9.6
 (the same document): with the tester's key in the host's own account every probe succeeded, among
