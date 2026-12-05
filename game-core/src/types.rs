@@ -469,7 +469,7 @@ mod tests {
             TileKind::TallGrass => ('~', 2, true, EncounterKind::Grass, "TallGrass"),
             TileKind::Path => ('=', 3, true, EncounterKind::None, "Path"),
             TileKind::Sand => (':', 4, true, EncounterKind::Sand, "Sand"),
-            TileKind::ShallowWater => ('w', 5, false, EncounterKind::Water, "ShallowWater"),
+            TileKind::ShallowWater => ('w', 5, true, EncounterKind::Water, "ShallowWater"),
             TileKind::DeepWater => ('W', 6, false, EncounterKind::None, "DeepWater"),
             TileKind::Rock => ('^', 7, false, EncounterKind::None, "Rock"),
             TileKind::Tree => ('T', 8, false, EncounterKind::None, "Tree"),
@@ -511,8 +511,9 @@ mod tests {
     }
 
     /// WAP1.1: walkability and the encounter kind are exactly the class table's.
-    /// Kills: water/rock/tree/bush made walkable, path/sand left unwalkable, Sand
-    /// and ShallowWater swapping kinds, or a class given a kind the table does not.
+    /// Kills: deep water/rock/tree/bush made walkable, path/sand/shallow water left
+    /// unwalkable, Sand and ShallowWater swapping kinds, or a class given a kind the
+    /// table does not.
     #[test]
     fn every_class_has_its_exact_walkable_and_encounter_flags_wap1_1() {
         for k in TABLE_ORDER {

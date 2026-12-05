@@ -765,14 +765,15 @@ fn encounter_step_kind_onto_sand_is_sand_and_standstill_is_none_wr261204r_2() {
 }
 
 /// A moved step onto shallow water enters `Water` (the rule does not ask
-/// walkability); a standstill on water enters `None`.
+/// walkability, and shallow water is walkable); a standstill on water enters
+/// `None`.
 /// kills: water read as `None` or `Sand`; a kind gated on walkability; a
 /// standstill on water that fires.
 #[test]
 fn encounter_step_kind_onto_shallow_water_is_water_and_standstill_is_none_wr261204r_2() {
     let m = sand_water_row();
     let water = TilePos { x: 3, y: 0 };
-    assert!(!m.is_walkable(water), "fixture: shallow water blocks");
+    assert!(m.is_walkable(water), "fixture: shallow water is walkable");
     assert_eq!(
         encounter_step_kind(TilePos { x: 2, y: 0 }, water, &m),
         EncounterKind::Water
@@ -826,5 +827,279 @@ proptest! {
         prop_assert_eq!(resolve_encounter(&t, EncounterKind::Sand, seed, level(lv)), None);
         prop_assert_eq!(resolve_encounter(&t, EncounterKind::Water, seed, level(lv)), ungated);
         prop_assert_eq!(resolve_encounter(&t, EncounterKind::Grass, seed, level(lv)), ungated);
+    }
+}
+
+// ===========================================================================
+// SECTION E — wading: a step onto shallow water lands, and its encounter cost
+// and roll read the zone's Water rate
+// ===========================================================================
+
+use crate::content::{load_encounters, load_zone_maps};
+use crate::taming::rules::encounter_step_cost;
+use crate::taming::types::{CostState, Mover};
+use crate::types::{ActionState, CharacterState, Direction, Millis, MoveInput};
+use crate::world::{apply_move, map_for};
+
+const WADE_DIRS: [Direction; 4] = [
+    Direction::North,
+    Direction::South,
+    Direction::East,
+    Direction::West,
+];
+
+/// A zone's map built from the shipped zone-map RON.
+fn shipped_map(zone_id: u32) -> TileMap {
+    map_for(zone_id, &load_zone_maps().expect("zone maps load")).expect("shipped zone map")
+}
+
+/// A zone's shipped encounter table.
+fn shipped_table(zone_id: u32) -> EncounterTable {
+    load_encounters()
+        .expect("shipped encounters parse")
+        .into_iter()
+        .find(|t| t.zone_id == zone_id)
+        .expect("the zone has an encounter table")
+}
+
+/// Where a step `dir` from an idle character on `from` ends.
+fn step_to(map: &TileMap, from: TilePos, dir: Direction) -> TilePos {
+    let state = CharacterState {
+        pos: from,
+        facing: Direction::North,
+        action: ActionState::Idle,
+        move_started_at: Millis(0),
+    };
+    apply_move(&state, MoveInput::Step(dir), map, Millis(200)).pos
+}
+
+/// A player's unwarped step on `map` under `table` at `lead`.
+fn player_cost(map: &TileMap, table: &EncounterTable, from: TilePos, to: TilePos, lead: u8) -> u32 {
+    encounter_step_cost(
+        map,
+        Some(table),
+        from,
+        to,
+        false,
+        Mover::Player,
+        lead,
+        CostState::default(),
+    )
+}
+
+/// Every step onto a zone-1 shallow tile lands and costs C(100) = 6_905 at an
+/// in-band lead; lead 3, an NPC and a warped step cost 0.
+/// kills: water steps charged the Grass (10_651) or Sand (4_055) rate; a cost
+/// gated on a walkability flag; water still blocking (no step lands).
+#[test]
+fn a_step_onto_zone_1_shallow_water_costs_c_of_the_shipped_water_rate_wr261204u_2() {
+    let map = shipped_map(1);
+    let table = shipped_table(1);
+    assert_eq!(
+        table.rate_of(EncounterKind::Water),
+        100,
+        "zone 1 rates Water 100"
+    );
+    let mut tiles = std::collections::BTreeSet::new();
+    for y in 0..map.height {
+        for x in 0..map.width {
+            let from = TilePos { x, y };
+            if !map.is_walkable(from) || map.warp_at(from).is_some() {
+                continue;
+            }
+            for dir in WADE_DIRS {
+                let to = from.step(dir);
+                if map.terrain_at(to) != Some(TileKind::ShallowWater) {
+                    continue;
+                }
+                assert!(map.warp_at(to).is_none(), "no warp sits on shallow water");
+                assert_eq!(
+                    step_to(&map, from, dir),
+                    to,
+                    "{from:?} {dir:?} lands on {to:?}"
+                );
+                assert_eq!(encounter_step_kind(from, to, &map), EncounterKind::Water);
+                assert_eq!(
+                    player_cost(&map, &table, from, to, 5),
+                    6_905,
+                    "{from:?} -> {to:?}"
+                );
+                assert_eq!(
+                    player_cost(&map, &table, from, to, 3),
+                    0,
+                    "lead 3 is in no band"
+                );
+                assert_eq!(
+                    encounter_step_cost(
+                        &map,
+                        Some(&table),
+                        from,
+                        to,
+                        false,
+                        Mover::Npc,
+                        5,
+                        CostState::default()
+                    ),
+                    0,
+                    "an NPC's step costs nothing"
+                );
+                assert_eq!(
+                    encounter_step_cost(
+                        &map,
+                        Some(&table),
+                        from,
+                        to,
+                        true,
+                        Mover::Player,
+                        5,
+                        CostState::default()
+                    ),
+                    0,
+                    "a warped step costs nothing"
+                );
+                tiles.insert((to.x, to.y));
+            }
+        }
+    }
+    assert!(tiles.len() > 50, "shallow tiles checked: {}", tiles.len());
+}
+
+/// A step onto zone 1's shallow water enters `Water`, and with the shipped table
+/// and a level-5 lead some seeds start an encounter (the ungated spawn) and some
+/// do not.
+/// kills: a water step treated as a kind with no encounter; a Water rate of
+/// 1000 or 0; an encounter that is not the table's spawn.
+#[test]
+fn a_step_onto_zone_1_shallow_water_can_start_an_encounter_wr261204u_2() {
+    let map = shipped_map(1);
+    let table = shipped_table(1);
+    let (from, to) = (TilePos { x: 30, y: 6 }, TilePos { x: 30, y: 7 });
+    assert_eq!(
+        step_to(&map, from, Direction::South),
+        to,
+        "sand (30,6) South lands on (30,7)"
+    );
+    let kind = encounter_step_kind(from, to, &map);
+    assert_eq!(kind, EncounterKind::Water);
+    let (mut hits, mut misses) = (0u32, 0u32);
+    for seed in 0u32..2000 {
+        match resolve_encounter(&table, kind, seed, level(5)) {
+            Some(w) => {
+                assert_eq!(
+                    Some(w),
+                    resolve_spawn(&table, seed, level(5)),
+                    "seed {seed}"
+                );
+                hits += 1;
+            }
+            None => misses += 1,
+        }
+    }
+    assert!(hits >= 1, "some seed starts an encounter");
+    assert!(misses >= 1, "some seed starts none");
+}
+
+/// Zone 0's south-west pond, hand-typed: rows 12..=15.
+const ZONE_0_POND: [(i32, i32); 20] = [
+    (4, 12),
+    (5, 12),
+    (6, 12),
+    (7, 12),
+    (3, 13),
+    (4, 13),
+    (5, 13),
+    (6, 13),
+    (7, 13),
+    (8, 13),
+    (3, 14),
+    (4, 14),
+    (5, 14),
+    (6, 14),
+    (7, 14),
+    (8, 14),
+    (4, 15),
+    (5, 15),
+    (6, 15),
+    (7, 15),
+];
+
+/// Every step onto zone 0's south-west pond lands and enters `Water`, and costs 0
+/// at every lead; a step onto zone 0's tall grass at lead 5 costs C(200).
+/// kills: zone 0's pond charged its Grass rate; the pond left blocking; a cost
+/// rule that charges nothing anywhere (the grass control).
+#[test]
+fn a_step_onto_zone_0s_pond_moves_and_costs_nothing_at_any_lead_wr261204u_2() {
+    let map = shipped_map(0);
+    let table = shipped_table(0);
+    let mut stepped = 0u32;
+    for (x, y) in ZONE_0_POND {
+        let to = TilePos { x, y };
+        assert_eq!(
+            map.terrain_at(to),
+            Some(TileKind::ShallowWater),
+            "({x},{y}) is pond"
+        );
+        let mut landed_here = false;
+        for dir in WADE_DIRS {
+            let from = to.step(dir);
+            if !map.is_walkable(from) {
+                continue;
+            }
+            let back = match dir {
+                Direction::North => Direction::South,
+                Direction::South => Direction::North,
+                Direction::East => Direction::West,
+                Direction::West => Direction::East,
+            };
+            assert_eq!(
+                step_to(&map, from, back),
+                to,
+                "{from:?} {back:?} lands on ({x},{y})"
+            );
+            assert_eq!(encounter_step_kind(from, to, &map), EncounterKind::Water);
+            for lead in 0u8..=100 {
+                assert_eq!(player_cost(&map, &table, from, to, lead), 0, "lead {lead}");
+            }
+            landed_here = true;
+            stepped += 1;
+        }
+        assert!(
+            landed_here,
+            "({x},{y}) has a walkable neighbour to step from"
+        );
+    }
+    assert!(stepped >= 20, "steps checked: {stepped}");
+    let (floor, grass) = (TilePos { x: 1, y: 2 }, TilePos { x: 2, y: 2 });
+    assert_eq!(
+        map.terrain_at(grass),
+        Some(TileKind::TallGrass),
+        "fixture: (2,2) grass"
+    );
+    assert_eq!(step_to(&map, floor, Direction::East), grass);
+    assert_eq!(
+        player_cost(&map, &table, floor, grass, 5),
+        14_624,
+        "control: C(200)"
+    );
+}
+
+proptest! {
+    /// A step from (3,12) East lands on zone 0's pond (4,12) and enters `Water`, and
+    /// zone 0's shipped table starts no encounter for it at any seed or level; the
+    /// same table starts a Grass encounter at some seed in 0..200 at level 5.
+    /// kills: zone 0's pond rolling at its Grass rate; the pond left blocking.
+    #[test]
+    fn a_step_onto_zone_0s_pond_never_starts_an_encounter_wr261204u_2(seed in any::<u32>(), lv in 1u8..=100) {
+        let map = shipped_map(0);
+        let table = shipped_table(0);
+        let (from, to) = (TilePos { x: 3, y: 12 }, TilePos { x: 4, y: 12 });
+        prop_assert_eq!(step_to(&map, from, Direction::East), to);
+        let kind = encounter_step_kind(from, to, &map);
+        prop_assert_eq!(kind, EncounterKind::Water);
+        prop_assert_eq!(resolve_encounter(&table, kind, seed, level(lv)), None);
+        prop_assert!(
+            (0u32..200).any(|s| resolve_encounter(&table, EncounterKind::Grass, s, level(5)).is_some()),
+            "control: zone 0's Grass rate starts encounters"
+        );
     }
 }

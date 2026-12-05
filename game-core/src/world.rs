@@ -2448,10 +2448,13 @@ mod tests {
         assert!(!map.is_grass(tp(8, 3)), "WAP8.2: (8,3) must not be grass");
     }
 
-    /// Criterion WAP8.3: every walkable zone-0 tile is reachable from spawn.
-    /// Kills: a wall/water/rock ring sealing off a pocket in the new area.
+    /// Criterion WAP8.3: every walkable zone-0 tile is reachable from spawn except
+    /// the north-east pond's 11 shallow-water tiles, which tree and rock ring.
+    /// Kills: a second sealed pocket; the pond opened to the meadow unnoticed; a
+    /// pocket of another class.
     #[test]
     fn wap8_3_every_walkable_zone_0_tile_is_reachable_from_spawn() {
+        use crate::types::TileKind;
         let map = verdant_map();
         assert_eq!(spawn(), tp(1, 1), "WAP8.3: spawn must stay (1,1)");
         let reached = reachable_from_spawn(&map);
@@ -2460,15 +2463,37 @@ mod tests {
             "WAP8.3: a large map reaches >= 200 tiles, got {}",
             reached.len()
         );
-        let unreachable: Vec<TilePos> = grid_tiles(&map)
+        let sealed_pond: std::collections::BTreeSet<(i32, i32)> = [
+            (12, 2),
+            (13, 2),
+            (14, 2),
+            (11, 3),
+            (12, 3),
+            (13, 3),
+            (14, 3),
+            (15, 3),
+            (12, 4),
+            (13, 4),
+            (14, 4),
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(sealed_pond.len(), 11, "fixture: the pond holds 11 tiles");
+        for &(x, y) in &sealed_pond {
+            assert_eq!(
+                map.terrain_at(tp(x, y)),
+                Some(TileKind::ShallowWater),
+                "WAP8.3: pond tile ({x},{y}) is shallow water"
+            );
+        }
+        let unreachable: std::collections::BTreeSet<(i32, i32)> = grid_tiles(&map)
             .into_iter()
             .filter(|p| map.is_walkable(*p) && !reached.contains(p))
+            .map(|p| (p.x, p.y))
             .collect();
-        assert!(
-            unreachable.is_empty(),
-            "WAP8.3: {} walkable tile(s) unreachable from spawn; first few: {:?}",
-            unreachable.len(),
-            &unreachable[..unreachable.len().min(8)]
+        assert_eq!(
+            unreachable, sealed_pond,
+            "WAP8.3: the walkable tiles unreachable from spawn are exactly the north-east pond"
         );
     }
 
@@ -2722,12 +2747,12 @@ mod tests {
         assert!(zone_1.rate_of(super::EncounterKind::Sand) > 0);
     }
 
-    /// Zone 0's shipped map holds no Sand tile, and none of its Water tiles is
-    /// walkable.
-    /// kills: sand drawn into zone 0, whose frozen table rates Grass only;
-    /// shallow water made walkable.
+    /// Zone 0's shipped map holds no Sand tile and does hold Water tiles, and its
+    /// shipped table rates neither Water nor Sand, so its walkable pond is quiet.
+    /// kills: sand drawn into zone 0, whose frozen table rates Grass only; a Water
+    /// or Sand rate added to zone 0's table; zone 0's water removed (vacuous).
     #[test]
-    fn zone_0_has_no_sand_and_no_walkable_water_wr261204r_4() {
+    fn zone_0_has_no_sand_and_its_table_rates_no_water_wr261204r_4() {
         let map = verdant_map();
         let tiles = grid_tiles(&map);
         assert!(
@@ -2736,14 +2761,24 @@ mod tests {
                 .any(|p| map.encounter_kind_at(*p) == super::EncounterKind::Sand),
             "zone 0 holds no Sand tile"
         );
-        let water: Vec<TilePos> = tiles
-            .into_iter()
-            .filter(|p| map.encounter_kind_at(*p) == super::EncounterKind::Water)
-            .collect();
-        assert!(!water.is_empty(), "fixture: zone 0 holds shallow water");
-        for p in water {
-            assert!(!map.is_walkable(p), "water ({},{}) blocks", p.x, p.y);
-        }
+        assert!(
+            tiles
+                .iter()
+                .any(|p| map.encounter_kind_at(*p) == super::EncounterKind::Water),
+            "fixture: zone 0 holds Water tiles"
+        );
+        let tables = crate::content::load_encounters().expect("shipped encounters parse");
+        let zone_0_table = tables
+            .iter()
+            .find(|t| t.zone_id == 0)
+            .expect("zone 0 has an encounter table");
+        assert_eq!(zone_0_table.rate_of(super::EncounterKind::Water), 0);
+        assert_eq!(zone_0_table.rate_of(super::EncounterKind::Sand), 0);
+        assert_eq!(
+            zone_0_table.rate_of(super::EncounterKind::Grass),
+            200,
+            "control: zone 0's table rates Grass"
+        );
     }
 
     // -----------------------------------------------------------------------
@@ -3096,7 +3131,7 @@ mod tests {
     //
     // Every expected value below is hand-typed from the spec's class table:
     //   Floor '.' walk · Wall '#' block · TallGrass '~' walk+encounter ·
-    //   Path '=' walk · Sand ':' walk · ShallowWater 'w' block ·
+    //   Path '=' walk · Sand ':' walk · ShallowWater 'w' walk ·
     //   DeepWater 'W' block · Rock '^' block · Tree 'T' block · Bush '*' block.
     // -----------------------------------------------------------------------
 
@@ -3111,7 +3146,7 @@ mod tests {
         (2, "TallGrass", true),
         (3, "Path", true),
         (4, "Sand", true),
-        (5, "ShallowWater", false),
+        (5, "ShallowWater", true),
         (6, "DeepWater", false),
         (7, "Rock", false),
         (8, "Tree", false),
@@ -3140,9 +3175,10 @@ mod tests {
     }
 
     /// WAP1.2: stepping East from Floor onto each class moves onto ground, tall
-    /// grass, path and sand, and bumps on wall, both waters, rock, tree and bush.
-    /// Kills: water/rock/tree/bush made walkable (walk on the lake), path/sand made
-    /// blocking, or a map that cannot even hold the new glyphs.
+    /// grass, path, sand and shallow water, and bumps on wall, deep water, rock,
+    /// tree and bush.
+    /// Kills: deep water/rock/tree/bush made walkable (walk on the lake), path/sand/
+    /// shallow water made blocking, or a map that cannot even hold the new glyphs.
     #[test]
     fn each_class_moves_or_bumps_by_the_class_table_wap1_2() {
         let m = ten_class_map();
@@ -3423,5 +3459,210 @@ mod tests {
         ] {
             assert_eq!(m.terrain_at(TilePos { x, y }), None, "({x},{y}) is off-map");
         }
+    }
+
+    // -----------------------------------------------------------------------
+    // Wading: shallow water is walkable, deep water blocks.
+    // -----------------------------------------------------------------------
+
+    /// Floor (1,1) has shallow water on all four sides; floor (5,1) has deep water
+    /// on all four sides. `from_rows` does not run the shore rule, so deep water
+    /// may border floor here.
+    const WADE_ROWS: [&str; 3] = ["www.WWW", "w.w.W.W", "www.WWW"];
+
+    /// `(direction, the shallow tile beside (1,1), the deep tile beside (5,1))`.
+    const WADE_TARGETS: [(Direction, (i32, i32), (i32, i32)); 4] = [
+        (Direction::North, (1, 0), (5, 0)),
+        (Direction::South, (1, 2), (5, 2)),
+        (Direction::East, (2, 1), (6, 1)),
+        (Direction::West, (0, 1), (4, 1)),
+    ];
+
+    fn wade_map() -> TileMap {
+        TileMap::from_rows(0, &WADE_ROWS).expect("wading fixture builds")
+    }
+
+    /// A step onto shallow water moves and walks in every direction; a step onto
+    /// deep water turns and stays idle; `Face` of the faced direction steps alike.
+    /// kills: shallow water left blocking; deep water made walkable with it; a rule
+    /// keyed on direction.
+    #[test]
+    fn a_step_onto_shallow_water_moves_and_onto_deep_water_bumps_wr261204u_1() {
+        use crate::types::TileKind;
+        let m = wade_map();
+        for (dir, (sx, sy), (dx, dy)) in WADE_TARGETS {
+            assert_eq!(
+                m.terrain_at(tp(sx, sy)),
+                Some(TileKind::ShallowWater),
+                "fixture: ({sx},{sy}) is shallow water"
+            );
+            assert_eq!(
+                m.terrain_at(tp(dx, dy)),
+                Some(TileKind::DeepWater),
+                "fixture: ({dx},{dy}) is deep water"
+            );
+            let other = if dir == Direction::North {
+                Direction::South
+            } else {
+                Direction::North
+            };
+            let r = apply_move(&at(1, 1, other), MoveInput::Step(dir), &m, Millis(5));
+            assert_eq!(
+                r.pos,
+                tp(sx, sy),
+                "{dir:?}: a step onto shallow water moves"
+            );
+            assert_eq!(r.action, ActionState::Walking, "{dir:?}: a wade walks");
+            assert_eq!(r.facing, dir, "{dir:?}: faces the step");
+            let r = apply_move(&at(5, 1, other), MoveInput::Step(dir), &m, Millis(5));
+            assert_eq!(r.pos, tp(5, 1), "{dir:?}: a step onto deep water bumps");
+            assert_eq!(r.action, ActionState::Idle, "{dir:?}: a bump is idle");
+            assert_eq!(r.facing, dir, "{dir:?}: a bump still turns");
+            let r = apply_move(&at(1, 1, dir), MoveInput::Face(dir), &m, Millis(5));
+            assert_eq!(
+                r.pos,
+                tp(sx, sy),
+                "{dir:?}: Face of the faced shallow tile steps"
+            );
+            assert_eq!(r.action, ActionState::Walking);
+            let r = apply_move(&at(5, 1, dir), MoveInput::Face(dir), &m, Millis(5));
+            assert_eq!(
+                r.pos,
+                tp(5, 1),
+                "{dir:?}: Face of the faced deep tile bumps"
+            );
+            assert_eq!(r.action, ActionState::Idle);
+        }
+        // Shallow (1,0) -> shallow (2,0) -> floor (3,0).
+        let r = apply_move(
+            &at(1, 0, Direction::North),
+            MoveInput::Step(Direction::East),
+            &m,
+            Millis(5),
+        );
+        assert_eq!(r.pos, tp(2, 0), "shallow onto shallow moves");
+        assert_eq!(r.action, ActionState::Walking);
+        let r = apply_move(&r, MoveInput::Step(Direction::East), &m, Millis(10));
+        assert_eq!(r.pos, tp(3, 0), "shallow back onto land moves");
+        assert_eq!(r.action, ActionState::Walking);
+    }
+
+    /// A jump onto shallow water moves; a jump onto deep water hops in place; both
+    /// keep the facing and jump.
+    /// kills: the jump path left asking a table where shallow water blocks; deep
+    /// water jumpable.
+    #[test]
+    fn a_jump_onto_shallow_water_moves_and_onto_deep_water_hops_in_place_wr261204u_1() {
+        let m = wade_map();
+        for (dir, (sx, sy), _) in WADE_TARGETS {
+            let r = apply_move(&at(1, 1, dir), MoveInput::Jump, &m, Millis(9));
+            assert_eq!(
+                r.pos,
+                tp(sx, sy),
+                "{dir:?}: a jump onto shallow water moves"
+            );
+            assert_eq!(r.action, ActionState::Jumping);
+            assert_eq!(r.facing, dir);
+            let r = apply_move(&at(5, 1, dir), MoveInput::Jump, &m, Millis(9));
+            assert_eq!(
+                r.pos,
+                tp(5, 1),
+                "{dir:?}: a jump onto deep water hops in place"
+            );
+            assert_eq!(r.action, ActionState::Jumping);
+            assert_eq!(r.facing, dir);
+        }
+    }
+
+    /// On zone 1's shipped map a step from the sand (30,6) South lands on the
+    /// shallow (30,7); a step from the shallow (20,10) East toward the deep (21,10)
+    /// bumps; walking from the landing reaches every shallow tile and no deep one.
+    /// kills: shallow water still blocking on a real map; deep water opened with
+    /// shallow; a shallow pocket the walk cannot reach.
+    #[test]
+    fn a_character_wades_zone_1_shallows_and_deep_water_stops_it_wr261204u_1() {
+        use crate::types::TileKind;
+        let map = tideglass_map();
+        assert_eq!(map.terrain_at(tp(30, 6)), Some(TileKind::Sand), "fixture");
+        assert_eq!(
+            map.terrain_at(tp(30, 7)),
+            Some(TileKind::ShallowWater),
+            "fixture"
+        );
+        assert_eq!(
+            map.terrain_at(tp(20, 10)),
+            Some(TileKind::ShallowWater),
+            "fixture"
+        );
+        assert_eq!(
+            map.terrain_at(tp(21, 10)),
+            Some(TileKind::DeepWater),
+            "fixture"
+        );
+        let r = apply_move(
+            &idle_state_at(tp(30, 6)),
+            MoveInput::Step(Direction::South),
+            &map,
+            Millis(0),
+        );
+        assert_eq!(r.pos, tp(30, 7), "sand (30,6) South wades onto (30,7)");
+        assert_eq!(r.action, ActionState::Walking);
+        let r = apply_move(
+            &idle_state_at(tp(20, 10)),
+            MoveInput::Step(Direction::East),
+            &map,
+            Millis(0),
+        );
+        assert_eq!(r.pos, tp(20, 10), "deep water (21,10) stops the wader");
+        assert_eq!(r.facing, Direction::East);
+        assert_eq!(r.action, ActionState::Idle);
+        assert!(
+            count_terrain(&map, TileKind::ShallowWater) >= 1,
+            "fixture: shallow"
+        );
+        assert!(
+            count_terrain(&map, TileKind::DeepWater) >= 1,
+            "fixture: deep"
+        );
+        let reached = reachable_from_landing(&map);
+        for p in grid_tiles(&map) {
+            match map.terrain_at(p) {
+                Some(TileKind::ShallowWater) => assert!(
+                    reached.contains(&p),
+                    "shallow ({},{}) is reached from the landing",
+                    p.x,
+                    p.y
+                ),
+                Some(TileKind::DeepWater) => assert!(
+                    !reached.contains(&p),
+                    "deep ({},{}) is never reached",
+                    p.x,
+                    p.y
+                ),
+                _ => {}
+            }
+        }
+    }
+
+    /// A character saved on zone 1's shallow (30,7) resumes there; on the deep
+    /// (21,10) or off the map it does not.
+    /// kills: a resume check that is not the walk rule; deep water resumable.
+    #[test]
+    fn a_character_saved_on_shallow_water_resumes_there_and_not_on_deep_water_wr261204u_1() {
+        let map = tideglass_map();
+        assert!(
+            super::can_resume_at(&map, tp(30, 7)),
+            "shallow water resumes"
+        );
+        assert!(
+            !super::can_resume_at(&map, tp(21, 10)),
+            "deep water does not"
+        );
+        assert!(!super::can_resume_at(&map, tp(32, 7)), "east of the map");
+        assert!(!super::can_resume_at(&map, tp(30, -1)), "north of the map");
+        assert!(
+            super::can_resume_at(&map, tp(30, 6)),
+            "control: sand resumes"
+        );
     }
 }

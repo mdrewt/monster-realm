@@ -26,8 +26,11 @@ import {
   SHORE_BIT,
   shoreMask,
   shoreSlotForMask,
+  sunkRows,
   type TilePlacement,
   variantIndex,
+  WadeClips,
+  wadeDepth,
   waterFrameIndex,
 } from './terrainLayout';
 
@@ -620,5 +623,272 @@ describe('chunk texture cache (WAP4.5/WAP4.6)', () => {
       src: '/art/terrain-kit.json',
       data: { textureOptions: { scaleMode: 'nearest' } },
     });
+  });
+});
+
+// --- wading -----------------------------------------------------------------------------
+/** A plain stand-in for a texture: `WadeClips` reads it only through the injected functions. */
+interface FakeTex {
+  readonly id: string;
+  readonly height: number;
+}
+
+interface ClipCall {
+  readonly base: FakeTex;
+  readonly rows: number;
+  readonly result: FakeTex;
+}
+
+/** A `WadeClips` over recording `clip`/`destroy` fakes; each clip call returns a new object. */
+function wadeHarness() {
+  const clips: ClipCall[] = [];
+  const destroyed: FakeTex[] = [];
+  const wade = new WadeClips<FakeTex>(
+    (base) => base.height,
+    (base, rows) => {
+      const result = { id: `${base.id}/${rows}#${clips.length}`, height: base.height };
+      clips.push({ base, rows, result });
+      return result;
+    },
+    (clipped) => {
+      destroyed.push(clipped);
+    },
+  );
+  return { wade, clips, destroyed };
+}
+
+/** A sprite stand-in that counts every `texture` assignment. */
+class FakeSprite {
+  #texture: FakeTex;
+  assigns = 0;
+  constructor(texture: FakeTex) {
+    this.#texture = texture;
+  }
+  get texture(): FakeTex {
+    return this.#texture;
+  }
+  set texture(value: FakeTex) {
+    this.assigns++;
+    this.#texture = value;
+  }
+}
+
+const WADE_BY_KIND: Readonly<Record<TerrainKind, number>> = {
+  Floor: 0,
+  Wall: 0,
+  TallGrass: 0,
+  Path: 0,
+  Sand: 0,
+  ShallowWater: 1,
+  DeepWater: 0,
+  Rock: 0,
+  Tree: 0,
+  Bush: 0,
+};
+
+const STEP_FRACTIONS = [0, 0.25, 0.5, 0.75, 1] as const;
+
+describe('wading', () => {
+  // kills: a depth that counts deep water or any other class, and a centre tile blurred by its neighbours.
+  it('[wr261204-u.4] wadeDepth is 1 on a shallow-water tile and 0 on every other class', () => {
+    for (const k of TERRAIN_KINDS) {
+      const inFloor = mapOf(1, 3, 3, (x, y) => (x === 1 && y === 1 ? k : 'Floor'));
+      const inWater = mapOf(1, 3, 3, (x, y) => (x === 1 && y === 1 ? k : 'ShallowWater'));
+      expect(wadeDepth(inFloor, 1, 1), `${k} in floor`).toBe(WADE_BY_KIND[k]);
+      expect(wadeDepth(inWater, 1, 1), `${k} in water`).toBe(WADE_BY_KIND[k]);
+    }
+  });
+
+  // kills: a depth read from one axis only, swapped axes, and a step-function (no ramp) depth.
+  it('[wr261204-u.4] wadeDepth ramps across a step between land and shallow water on both axes', () => {
+    const intoEast = mapOf(1, 4, 3, (x) => (x >= 2 ? 'ShallowWater' : 'Floor'));
+    const outEast = mapOf(1, 4, 3, (x) => (x >= 2 ? 'Floor' : 'ShallowWater'));
+    const intoSouth = mapOf(1, 3, 4, (_x, y) => (y >= 2 ? 'ShallowWater' : 'Floor'));
+    const outSouth = mapOf(1, 3, 4, (_x, y) => (y >= 2 ? 'Floor' : 'ShallowWater'));
+    const rising = [0, 0.25, 0.5, 0.75, 1];
+    const falling = [1, 0.75, 0.5, 0.25, 0];
+    for (const [i, f] of STEP_FRACTIONS.entries()) {
+      expect(wadeDepth(intoEast, 1 + f, 1), `east in ${f}`).toBe(rising[i]);
+      expect(wadeDepth(outEast, 1 + f, 1), `east out ${f}`).toBe(falling[i]);
+      expect(wadeDepth(intoSouth, 1, 1 + f), `south in ${f}`).toBe(rising[i]);
+      expect(wadeDepth(outSouth, 1, 1 + f), `south out ${f}`).toBe(falling[i]);
+    }
+    const one = mapOf(1, 3, 3, (x, y) => (x === 1 && y === 1 ? 'ShallowWater' : 'Floor'));
+    expect(wadeDepth(one, 0.5, 0.5)).toBeCloseTo(0.25, 12);
+    const diagonal = mapOf(1, 3, 3, (x, y) => (x === y && x < 2 ? 'ShallowWater' : 'Floor'));
+    expect(wadeDepth(diagonal, 0.5, 0.5)).toBeCloseTo(0.5, 12);
+    const upperRight = mapOf(1, 3, 3, (x, y) => (x === 1 && y === 0 ? 'ShallowWater' : 'Floor'));
+    expect(wadeDepth(upperRight, 0.25, 0.75)).toBeCloseTo(0.0625, 12);
+  });
+
+  // kills: cell weights that do not sum to one mid-step, and a last column or row read as off the map.
+  it('[wr261204-u.4] wadeDepth stays 1 between shallow tiles, 0 between land tiles, and holds at the map edge', () => {
+    const pool = mapOf(1, 6, 3, (x) => (x === 3 || x === 4 ? 'ShallowWater' : 'Floor'));
+    for (const f of STEP_FRACTIONS) {
+      expect(wadeDepth(pool, 3 + f, 1), `water ${f}`).toBe(1);
+      expect(wadeDepth(pool, 1 + f, 1), `land ${f}`).toBe(0);
+    }
+    expect(Math.abs(wadeDepth(pool, 3.9999999, 1) - 1)).toBeLessThan(1e-6);
+    const lastColumn = mapOf(1, 5, 3, (x) => (x === 4 ? 'ShallowWater' : 'Floor'));
+    expect(wadeDepth(lastColumn, 4, 1)).toBe(1);
+    expect(wadeDepth(lastColumn, 3, 1)).toBe(0);
+    const lastRow = mapOf(1, 3, 4, (_x, y) => (y === 3 ? 'ShallowWater' : 'Floor'));
+    expect(wadeDepth(lastRow, 1, 3)).toBe(1);
+    expect(wadeDepth(lastRow, 1, 2)).toBe(0);
+  });
+
+  // kills: an index taken with Math.trunc, a whole sample zeroed when one cell is off the map, and a NaN leak.
+  it('[wr261204-u.4] wadeDepth is 0 with no map, a non-finite coordinate or far off the map, and weighs each edge cell alone', () => {
+    const water = uniform(1, 4, 4, 'ShallowWater');
+    expect(wadeDepth(water, 1, 1)).toBe(1);
+    expect(wadeDepth(undefined, 1, 1)).toBe(0);
+    const bad = [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY];
+    for (const v of bad) {
+      expect(wadeDepth(water, v, 1), `x ${v}`).toBe(0);
+      expect(wadeDepth(water, 1, v), `y ${v}`).toBe(0);
+    }
+    for (const [x, y] of [
+      [-10, 1],
+      [20, 1],
+      [1, -10],
+      [1, 20],
+    ] as const) {
+      expect(wadeDepth(water, x, y), `${x},${y}`).toBe(0);
+    }
+    const corner = mapOf(1, 3, 3, (x, y) => (x === 0 && y === 0 ? 'ShallowWater' : 'Floor'));
+    expect(wadeDepth(corner, -0.5, 0)).toBe(0.5);
+    expect(wadeDepth(corner, 0, -0.5)).toBe(0.5);
+    expect(wadeDepth(corner, -1, 0)).toBe(0);
+    expect(wadeDepth(corner, 0, -1)).toBe(0);
+    const eastEdge = mapOf(1, 3, 3, (x) => (x === 2 ? 'ShallowWater' : 'Floor'));
+    expect(wadeDepth(eastEdge, 2.5, 1)).toBe(0.5);
+    expect(wadeDepth(eastEdge, 3, 1)).toBe(0);
+    const southEdge = mapOf(1, 3, 3, (_x, y) => (y === 2 ? 'ShallowWater' : 'Floor'));
+    expect(wadeDepth(southEdge, 1, 2.5)).toBe(0.5);
+  });
+
+  // kills: a share other than 5/16, floor or ceil in place of Math.round, and an unclamped depth.
+  it('[wr261204-u.4] sunkRows hides 10 of 32 rows at full depth and rounds whole rows', () => {
+    expect(sunkRows(1, 32)).toBe(10);
+    expect(sunkRows(0.5, 32)).toBe(5);
+    expect(sunkRows(0, 32)).toBe(0);
+    expect(sunkRows(1, 48)).toBe(15);
+    expect(sunkRows(0.25, 32)).toBe(3);
+    expect(sunkRows(0.75, 32)).toBe(8);
+    expect(sunkRows(-0.5, 32)).toBe(0);
+    expect(sunkRows(-3, 48)).toBe(0);
+    expect(sunkRows(1.5, 32)).toBe(10);
+    expect(sunkRows(4, 48)).toBe(15);
+    for (const height of [1, 2, 7, 16, 32, 48, 64]) {
+      for (let i = 0; i <= 20; i++) {
+        const rows = sunkRows(i / 20, height);
+        expect(Number.isInteger(rows), `${i / 20} of ${height}`).toBe(true);
+        expect(rows >= 0 && rows <= height, `${i / 20} of ${height}`).toBe(true);
+      }
+    }
+  });
+
+  // kills: a clip at depth 0, a clip per frame (no cache), and a texture assigned when unchanged.
+  it('[wr261204-u.4] WadeClips.apply keeps the base on dry land and clips 10 rows once at full depth', () => {
+    const { wade, clips } = wadeHarness();
+    const a: FakeTex = { id: 'A', height: 32 };
+    const sprite = new FakeSprite(a);
+    wade.apply(sprite, 0);
+    expect(sprite.texture).toBe(a);
+    expect(clips).toHaveLength(0);
+    expect(sprite.assigns).toBe(0);
+    expect(wade.size).toBe(0);
+    wade.apply(sprite, 1);
+    expect(clips).toHaveLength(1);
+    expect(clips[0]?.base).toBe(a);
+    expect(clips[0]?.rows).toBe(10);
+    expect(sprite.texture).toBe(clips[0]?.result);
+    expect(sprite.assigns).toBe(1);
+    expect(wade.size).toBe(1);
+    wade.apply(sprite, 1);
+    expect(clips).toHaveLength(1);
+    expect(sprite.assigns).toBe(1);
+    expect(sprite.texture).toBe(clips[0]?.result);
+  });
+
+  // kills: a stale base kept per sprite, a clip cut from a clip, and a depth change that re-clips a cached pair.
+  it('[wr261204-u.4] WadeClips.apply follows a base swapped in by the view and tracks the depth', () => {
+    const { wade, clips } = wadeHarness();
+    const a: FakeTex = { id: 'A', height: 32 };
+    const b: FakeTex = { id: 'B', height: 32 };
+    const sprite = new FakeSprite(a);
+    wade.apply(sprite, 1);
+    sprite.texture = b;
+    wade.apply(sprite, 1);
+    expect(clips.map((c) => [c.base.id, c.rows])).toEqual([
+      ['A', 10],
+      ['B', 10],
+    ]);
+    expect(clips.every((c) => c.base === a || c.base === b)).toBe(true);
+    expect(sprite.texture).toBe(clips[1]?.result);
+    wade.apply(sprite, 0);
+    expect(sprite.texture).toBe(b);
+
+    const fresh = wadeHarness();
+    const other = new FakeSprite({ id: 'C', height: 32 });
+    fresh.wade.apply(other, 1);
+    const full = other.texture;
+    fresh.wade.apply(other, 0.5);
+    const half = other.texture;
+    fresh.wade.apply(other, 1);
+    expect(fresh.clips.map((k) => [k.base.id, k.rows])).toEqual([
+      ['C', 10],
+      ['C', 5],
+    ]);
+    expect(full).toBe(fresh.clips[0]?.result);
+    expect(half).toBe(fresh.clips[1]?.result);
+    expect(other.texture).toBe(full);
+  });
+
+  // kills: a per-sprite cache (no sharing), a clear that skips or repeats a destroy, and a destroyed base.
+  it('[wr261204-u.4] WadeClips shares one clip per base and depth and destroys each clip once on clear', () => {
+    const { wade, clips, destroyed } = wadeHarness();
+    const a: FakeTex = { id: 'A', height: 32 };
+    const b: FakeTex = { id: 'B', height: 32 };
+    const first = new FakeSprite(a);
+    const second = new FakeSprite(a);
+    const third = new FakeSprite(b);
+    wade.apply(first, 1);
+    wade.apply(second, 1);
+    wade.apply(third, 0.5);
+    expect(clips).toHaveLength(2);
+    expect(first.texture).toBe(second.texture);
+    expect(first.texture).toBe(clips[0]?.result);
+    expect(third.texture).toBe(clips[1]?.result);
+    expect(wade.size).toBe(2);
+    wade.clear();
+    expect(destroyed).toHaveLength(2);
+    for (const call of clips) expect(destroyed.filter((d) => d === call.result)).toHaveLength(1);
+    expect(destroyed.includes(a) || destroyed.includes(b)).toBe(false);
+    expect(wade.size).toBe(0);
+  });
+
+  // kills: a cache that forgets a clip's base on clear, and a sprite left on a destroyed clip.
+  it('[wr261204-u.4] after clear a sprite still on a clip is clipped afresh from its base', () => {
+    const { wade, clips, destroyed } = wadeHarness();
+    const a: FakeTex = { id: 'A', height: 32 };
+    const wading = new FakeSprite(a);
+    const leaving = new FakeSprite(a);
+    wade.apply(wading, 1);
+    wade.apply(leaving, 1);
+    const old = wading.texture;
+    expect(old).toBe(clips[0]?.result);
+    wade.clear();
+    expect(destroyed).toEqual([old]);
+    wade.apply(wading, 1);
+    expect(clips).toHaveLength(2);
+    expect(clips[1]?.base).toBe(a);
+    expect(clips[1]?.rows).toBe(10);
+    expect(clips.every((c) => c.base === a)).toBe(true);
+    expect(wading.texture).toBe(clips[1]?.result);
+    expect(wading.texture).not.toBe(old);
+    wade.apply(leaving, 0);
+    expect(leaving.texture).toBe(a);
+    expect(wade.size).toBe(1);
   });
 });
