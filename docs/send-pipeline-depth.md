@@ -24,10 +24,15 @@ it. The divergence emitter sends only with nothing unanswered, on every link.
 - What the second step leaves is under "What the second step leaves": a pause between a walk's
   first tiles at 150 ms each way, a press refused in a short window at a walk's start, a tile
   taken back when a wild battle starts under it, and an uneven link improved but not mended.
+- A third input in flight removes neither of the first two without a cost elsewhere ("A third
+  input in flight", `fork-a: no-go`). With `MOVE_QUEUE_CAP` 3 and three inputs in flight a
+  walk's start pauses in 194 of 200 presses at 150 ms each way, against 64. With the third
+  input paced the start is clean, and 3 held walks of 52 stand still once mid-walk.
 
-Two sets of measurements, both in headless Chromium under Playwright 1.61.1, on the vite dev
-client, with the server on the same machine. `STEP_MS` is 200 ms, `MOVE_QUEUE_CAP` is 2 and
-`HOLD_COMMIT_MS` is 150 ms in both.
+Three sets of measurements, all in headless Chromium under Playwright (1.61.1 for the first two,
+1.65.1 for the third), on the vite dev client, with the server on the same machine. `STEP_MS` is 200
+ms and `HOLD_COMMIT_MS` is 150 ms in all three; `MOVE_QUEUE_CAP` is 2 except in the two scratch
+builds that raise it.
 
 - **The depth study** ("Results", "Why", "Alternatives scored"): commit `c9674f5b`, with the
   continued-walk render for remote players and the turn-first press in place, against
@@ -38,6 +43,9 @@ client, with the server on the same machine. `STEP_MS` is 200 ms, `MOVE_QUEUE_CA
   rule's own numbers were then taken again from `client/src/shell/movement.ts` as it ships, with
   send counters added, and the local-link teleport sample from that file at `371fa265` with the
   same counters and seeds.
+- **A third input in flight**: SpacetimeDB 2.16.1, three scratch worktrees of commit
+  `5d4a109c` measured side by side: the file as it ships with a send log, and two builds with
+  `MOVE_QUEUE_CAP` 3.
 
 ## The question
 
@@ -460,7 +468,8 @@ taken a step north when both keys came up, 500 ms after the press; with the seco
   once, for 100 to 170 ms, between its first tiles (68 of the 200 presses above). At 100 ms each
   way the simulation tests hold that stop under 100 ms, and it was 67 ms at most in the 200
   presses above. Removing it takes a third input in flight, and the predictor's bound on
-  unanswered inputs is the server's queue cap, 2.
+  unanswered inputs is the server's queue cap, 2. "A third input in flight" measures raising
+  both.
 - **A press refused in a short window at a walk's start, on any slow link.** The first early
   step leaves at the commit threshold with no row to time it by. When the next tick falls after
   both it and the press's input have arrived, the server holds two inputs of the walk until
@@ -508,6 +517,303 @@ in flight on a local link and at 60 ms each way; the warp and the battle. One Pl
 `client/e2e/slow-link-walk.spec.ts`, walks the real client, SDK and server over a socket that
 adds 150 ms each way.
 
+## A third input in flight
+
+Both things the second step leaves at a walk's start, the pause at 150 ms each way and the press
+refused in a short window, are held in place by the same bound: two inputs in flight, because
+the server's queue holds two. This section measures what a third does: `MOVE_QUEUE_CAP` 3 and
+three inputs in flight, against the build as it ships, with 100 and 150 ms added each way and on
+a local link, at 60 and 30 Hz. The builds are scratch worktrees of commit `5d4a109c` on
+SpacetimeDB 2.16.1; none is in the repository.
+
+### The builds
+
+| Build | What differs from the commit |
+|---|---|
+| Shipped | Nothing in the logic: a send log and a refusal log on a global the probe reads. Two inputs in flight, `MOVE_QUEUE_CAP` 2. |
+| Three in flight | `MOVE_QUEUE_CAP` is 3 in `game-core/src/world.rs`, which the module and the prediction wasm are both built from, and `frameLoopMaySend` sends with up to two inputs unanswered where it sends with up to one. Nothing else: the timing of an early step is the shipped rule's. |
+| Three in flight, paced | The same, with one condition more: while two inputs are unanswered, the frame loop sends no sooner than one `STEP_MS` after this client's last send of any kind. |
+
+The plain change is the one the question names. It starts every walk on a slow link at twice
+walking speed and then stands ("Why the plain change pauses more"), so the paced build is
+measured beside it in every run. The pacing rule is this measurement's own; no decision record
+names it.
+
+### The rule the verdict follows
+
+A scratch build passes only if all four hold, each against the shipped build measured beside
+it, at the same time on the same machine:
+
+1. **The pause is gone.** At 150 ms each way, none of the 200 presses of run P (the unit of the
+   68 of 200 above) has a stand-still of 100 ms or more between the own avatar's first movement
+   and the release; in runs A to C the count is no higher than the shipped build's own on the
+   local link at the same frame rate; and a held walk keeps five tiles a second with no more
+   stand-stills than the shipped build's.
+2. **The refused second direction is gone.** With north pressed 150 to 215 ms after east, and
+   again with the gap swept from 100 to 600 ms, no press is refused by the server or declined
+   by the client at 100 or 150 ms each way. The first run counts only if the shipped build
+   shows the refusal in it: at least 5 presses of its 480.
+3. **No rise in teleports.** In every link and frame-rate cell where the scratch build sent a
+   third input, it has no more presses with a teleport, of 450, than the shipped build. The
+   cells where it sent none are controls: both builds ran the same path there, and their
+   difference is the spread of the measurement.
+4. **No rise in refused turns.** In no cell does the scratch build have more turns pressed
+   mid-walk refused or declined, of 30, than the shipped build.
+
+Where two readings of a rule disagree, the stricter one decides. The rules were fixed before
+runs P, S, T and W had been looked at; of the teleport sample, the first 120 presses per cell of
+run A had (the shipped build pausing in about a third of presses at 150 ms each way, the plain
+change in nearly all, the paced build in none). One reading was fixed later: that "five tiles a
+second" means a median walk of 4.95 or more, on 26 walks per cell, was written down after run
+W's 6 walks had been seen and before the 20 further ones were run.
+
+### Results
+
+Every press and walk of every run was recorded and counted; none failed. A frame longer than 1.5
+times its nominal period turned up in 13 of the 9,900 presses of runs A to C and P, 2 of the 540 of
+run T, 2 of the 2,160 of run S, 1 of the 1,200 of the swept run and none of the 228 walks.
+
+**The walk-start pause.** Presses in which the own avatar stood still for 100 ms or more between
+its first movement and the release, of the 200 presses of run P for each link (50 for each frame
+rate and start), with the longest stand-still in them:
+
+| Added delay each way | Shipped | Three in flight | Three in flight, paced |
+|---|---|---|---|
+| none | 1 of 200, longest 267 ms | 0 of 200, longest 33 ms | 0 of 200, longest 67 ms |
+| 100 ms | 0 of 200, longest 67 ms | 113 of 200, longest 233 ms | 0 of 200, longest 67 ms |
+| 150 ms | 64 of 200, longest 167 ms | 194 of 200, longest 267 ms | 0 of 200, longest 83 ms |
+
+The same count for each frame rate in runs A to C, of 450 presses:
+
+| Added delay each way | Rate | Shipped | Three in flight | Three in flight, paced |
+|---|---|---|---|---|
+| none | 60 Hz | 0 of 450, longest 50 ms | 0 of 450, longest 50 ms | 0 of 450, longest 67 ms |
+| none | 30 Hz | 3 of 450, longest 267 ms | 1 of 450, longest 233 ms | 3 of 450, longest 233 ms |
+| 100 ms | 60 Hz | 0 of 450, longest 83 ms | 290 of 450, longest 233 ms | 0 of 450, longest 67 ms |
+| 100 ms | 30 Hz | 0 of 450, longest 67 ms | 217 of 450, longest 233 ms | 0 of 450, longest 67 ms |
+| 150 ms | 60 Hz | 153 of 450, longest 167 ms | 449 of 450, longest 267 ms | 0 of 450, longest 83 ms |
+| 150 ms | 30 Hz | 143 of 450, longest 167 ms | 423 of 450, longest 233 ms | 1 of 450, longest 100 ms |
+
+At 150 ms each way, the 1,100 presses of runs A to C and P by their longest stand-still:
+
+| Longest stand-still in the press | Shipped | Three in flight | Three in flight, paced |
+|---|---|---|---|
+| none | 307 | 3 | 445 |
+| 1 to 49 ms | 189 | 0 | 424 |
+| 50 to 82 ms | 172 | 16 | 215 |
+| 83 to 99 ms | 72 | 15 | 15 |
+| 100 to 149 ms | 296 | 208 | 1 |
+| 150 ms or more | 64 | 858 | 0 |
+
+The shipped build pauses in 64 of 200 presses at 150 ms each way (68 of 200 in "The slow link's
+second step") and in none at 100 ms. The plain change pauses in 194 of 200 at 150 ms and in 113
+of 200 at 100 ms, where the shipped build does not pause. The paced build pauses in none of the
+200, and in 1 of the 900 presses of runs A to C at 150 ms: a stand of 100 ms, three frames at
+30 Hz. Its longest at 60 Hz is 83 ms.
+
+A stand-still is measured as in the runs above, from the first frame at a position to the last
+frame at it. Measured to the first frame off it, one frame longer, the counts of runs A to C at
+150 ms each way are 192 and 205 of 450 for the shipped build (60 and 30 Hz), 449 and 447 for the
+plain change and 9 and 9 for the paced build.
+
+**Teleports.** Presses with a teleport, of the 450 of runs A to C:
+
+| Added delay each way | Rate | Shipped | Three in flight | Three in flight, paced |
+|---|---|---|---|---|
+| none | 60 Hz | 0 of 450 | 0 of 450 | 0 of 450 |
+| none | 30 Hz | 3 of 450 | 1 of 450 | 3 of 450 |
+| 100 ms | 60 Hz | 0 of 450 | 0 of 450 | 0 of 450 |
+| 100 ms | 30 Hz | 0 of 450 | 0 of 450 | 0 of 450 |
+| 150 ms | 60 Hz | 0 of 450 | 0 of 450 | 0 of 450 |
+| 150 ms | 30 Hz | 0 of 450 | 0 of 450 | 0 of 450 |
+
+Frame-loop sends made with two inputs unanswered, in the same presses:
+
+| Added delay each way | Rate | Shipped | Three in flight | Three in flight, paced |
+|---|---|---|---|---|
+| none | 60 Hz | 0 | 0 | 0 |
+| none | 30 Hz | 0 | 0 | 0 |
+| 100 ms | 60 Hz | 0 | 1414 | 192 |
+| 100 ms | 30 Hz | 0 | 1392 | 124 |
+| 150 ms | 60 Hz | 0 | 1192 | 673 |
+| 150 ms | 30 Hz | 0 | 1188 | 557 |
+
+A scratch build sends a third input on the slow links only, and no press teleported there in
+any build. On the local link no build sent an early step, no send was declined by the predictor
+and none was refused by the server: the three builds ran one path, each teleport is one
+divergence-emitter send (3, 1 and 3), and the difference between them is the spread of the
+measurement. Run P adds two teleports to this: one for the shipped build on the local link at
+30 Hz, and one for the plain change at 150 ms each way and 30 Hz, each 1 of 100.
+
+**A turn pressed mid-walk.** East is held from (12, 7); north goes down as well 700 ms plus the
+swept offset later; both come up 500 ms after that. Presses the server refused or the client
+declined, of 30:
+
+| Added delay each way | Rate | Shipped | Three in flight | Three in flight, paced |
+|---|---|---|---|---|
+| none | 60 Hz | 0 of 30 | 0 of 30 | 0 of 30 |
+| none | 30 Hz | 0 of 30 | 0 of 30 | 0 of 30 |
+| 100 ms | 60 Hz | 0 of 30 | 0 of 30 | 0 of 30 |
+| 100 ms | 30 Hz | 0 of 30 | 0 of 30 | 0 of 30 |
+| 150 ms | 60 Hz | 0 of 30 | 0 of 30 | 0 of 30 |
+| 150 ms | 30 Hz | 0 of 30 | 0 of 30 | 0 of 30 |
+
+Tiles walked east after the press (the most common count), and the median time from the press
+to the first step north:
+
+| Added delay each way | Rate | Shipped | Three in flight | Three in flight, paced |
+|---|---|---|---|---|
+| none | 60 Hz | 1 tile, 496 ms | 1 tile, 492 ms | 1 tile, 507 ms |
+| none | 30 Hz | 1 tile, 508 ms | 1 tile, 503 ms | 1 tile, 505 ms |
+| 100 ms | 60 Hz | 2 tiles, 695 ms | 3 tiles, 894 ms | 2 tiles, 691 ms |
+| 100 ms | 30 Hz | 2 tiles, 708 ms | 3 tiles, 894 ms | 2 tiles, 692 ms |
+| 150 ms | 60 Hz | 2 tiles, 711 ms | 3 tiles, 894 ms | 2 tiles, 747 ms |
+| 150 ms | 30 Hz | 2 tiles, 705 ms | 3 tiles, 893 ms | 2 tiles, 742 ms |
+
+No turn was refused in any build. The plain change walks a tile further east before it turns
+and takes its first step north about 190 ms later than the shipped build. The paced build turns
+on the shipped build's tile, 35 to 40 ms later at 150 ms each way.
+
+**A second direction at a walk's start.** East goes down from rest at (12, 7), facing east;
+north goes down as well 150 to 215 ms later, across the commit threshold and the first early
+step; both come up 300 ms after that. Presses whose input the server refused ("queue full"), of
+120; no press was declined by the client or left unsent:
+
+| Added delay each way | Rate | Shipped | Three in flight | Three in flight, paced |
+|---|---|---|---|---|
+| none | 60 Hz | 0 of 120 | 0 of 120 | 0 of 120 |
+| none | 30 Hz | 0 of 120 | 0 of 120 | 0 of 120 |
+| 100 ms | 60 Hz | 5 of 120 | 3 of 120 | 0 of 120 |
+| 100 ms | 30 Hz | 7 of 120 | 1 of 120 | 0 of 120 |
+| 150 ms | 60 Hz | 9 of 120 | 2 of 120 | 0 of 120 |
+| 150 ms | 30 Hz | 4 of 120 | 0 of 120 | 0 of 120 |
+
+The shipped build shows the refusal the second step leaves: 25 of 480 presses on the slow
+links, all with north pressed 157 to 196 ms after east. The plain change still has it, in 6 of
+480 (171 to 195 ms). The paced build has none in 480.
+
+The same press with the gap swept from 100 to 600 ms, of 100, in case a third queued input
+moves the window:
+
+| Added delay each way | Rate | Shipped | Three in flight | Three in flight, paced |
+|---|---|---|---|---|
+| 100 ms | 60 Hz | 1 of 100 | 0 of 100 | 0 of 100 |
+| 100 ms | 30 Hz | 0 of 100 | 0 of 100 | 0 of 100 |
+| 150 ms | 60 Hz | 0 of 100 | 0 of 100 | 0 of 100 |
+| 150 ms | 30 Hz | 0 of 100 | 1 of 100 | 0 of 100 |
+
+The shipped build refused 1 of its 400 swept presses (north 172 ms after east) and the plain change
+1 of 400 (201 ms after); the paced build refused none. The sweep is thin where a window is narrow:
+30 of the shipped build's 400 swept presses fell in the 157 to 196 ms where it refuses in the run
+above. It rules out a wide window behind a third queued input, not one as narrow as the shipped
+build's.
+
+**A held 20-tile walk.** The median walk's speed from its third tile to its seventeenth, and
+stand-stills of 100 ms or more per walk after the second tile; 6 walks per cell, and 26 at 150 ms
+each way:
+
+| Added delay each way | Rate | Shipped | Three in flight | Three in flight, paced |
+|---|---|---|---|---|
+| none | 60 Hz | 5.00 tiles a second, 0.00 stand-stills a walk | 5.00 tiles a second, 0.00 stand-stills a walk | 5.00 tiles a second, 0.00 stand-stills a walk |
+| none | 30 Hz | 5.00 tiles a second, 0.00 stand-stills a walk | 5.00 tiles a second, 0.00 stand-stills a walk | 5.06 tiles a second, 0.00 stand-stills a walk |
+| 100 ms | 60 Hz | 5.00 tiles a second, 0.00 stand-stills a walk | 5.00 tiles a second, 0.83 stand-stills a walk | 5.03 tiles a second, 0.00 stand-stills a walk |
+| 100 ms | 30 Hz | 5.06 tiles a second, 0.00 stand-stills a walk | 5.00 tiles a second, 0.50 stand-stills a walk | 5.00 tiles a second, 0.00 stand-stills a walk |
+| 150 ms | 60 Hz | 5.00 tiles a second, 0.00 stand-stills a walk | 5.00 tiles a second, 1.00 stand-stills a walk | 4.97 tiles a second, 0.08 stand-stills a walk |
+| 150 ms | 30 Hz | 5.00 tiles a second, 0.00 stand-stills a walk | 5.00 tiles a second, 0.92 stand-stills a walk | 4.94 tiles a second, 0.04 stand-stills a walk |
+
+The shipped build walks five tiles a second on every link, to within a frame, with no
+stand-still of 100 ms or more once the walk is under way. The plain change keeps the speed and
+stands in half to all of its walks on a slow link, for up to 333 ms. The paced build at 150 ms
+each way is slower and not clean: its median walk takes 2,817 ms over those 14 tiles at 60 Hz
+and 2,833 ms at 30 Hz against 2,800 ms for the shipped build at both (means of 2,813 and
+2,819 ms against 2,799 and 2,811 ms), and 3 of its 52 walks stood still once after the second
+tile, for 100, 100 and 117 ms, where none of the shipped build's 52 did. Pacing the third input
+clears the walk's start and puts a rarer, shorter stand into the walk.
+
+### Why the plain change pauses more
+
+Medians over the 200 presses of run A at 60 Hz, in milliseconds after the keydown:
+
+| | Sends leave at | The own avatar is drawn on its 1st, 2nd, 3rd, 4th tile at |
+|---|---|---|
+| Shipped, 100 ms each way | 0, 160, 325, 525 | 209, 375, 544, 745 |
+| Shipped, 150 ms each way | 0, 160, 426, 590 | 210, 378, 646, 813 |
+| Three in flight, 100 ms each way | 0, 160, 177, 328, 529 | 210, 310, 396, 730, 928 |
+| Three in flight, 150 ms each way | 0, 160, 177, 425, 589 | 210, 310, 394, 829, 990 |
+| Three in flight, paced, 100 ms each way | 0, 160, 327, 525 | 210, 375, 546, 744 |
+| Three in flight, paced, 150 ms each way | 0, 160, 361, 570 | 209, 379, 580, 828 |
+
+The shipped build at 150 ms each way sends its third input when the first row arrives, 426 ms
+after the key, and the avatar waits on its second tile for it. The plain change sends the third
+input one frame after the second, with no row to time either by. The predictor then holds three
+steps and draws the second and third tile in 100 and 84 ms, while the server takes one a tick:
+the avatar is three tiles out 394 ms after the key, and its fourth tile comes 435 ms after its
+third at 150 ms each way and 334 ms after at 100 ms, where the shipped build does not pause at
+all. The paced build sends the third input 200 ms after the second. The avatar's third and
+fourth tiles come 201 ms and 248 ms after the ones before them at 150 ms each way: the walk
+slows for one tile and does not stop.
+
+### Alternatives scored
+
+The two lines this record could carry, scored from 0 to 5 on five counts in a separate review
+of the tables above, with the verdict withheld from it. The scores are advisory: the verdict
+follows the rules alone.
+
+| Line | The question's own wording | The rules as fixed | What a build is then held to | Cost if the line is wrong | Carried without hiding a number | Total of 25 |
+|---|---|---|---|---|---|---|
+| No-go: neither build passes | 4 | 5 | 4 | 4 | 5 | 22 |
+| Go, resting on the paced build | 3 | 1 | 2 | 2 | 2 | 10 |
+
+What decides it in that review is the held walk: 3 of the paced build's 52 walks stand still
+once, against none of the shipped build's, under a clause fixed before those walks were run.
+The case for the other line is the size of the trade: a stand in 3 held walks of 52 against one
+in 64 walk starts of 200. Going on the paced build would also send a build to a rule no
+decision record names, with nothing in its acceptance that looks at the held walk.
+
+### Verdict
+
+`fork-a: no-go`
+
+Neither scratch build passes the four rules.
+
+| Rule | Three in flight | Three in flight, paced |
+|---|---|---|
+| 1. The pause is gone | No. 194 of 200 presses pause at 150 ms each way (shipped: 64) and 113 of 200 at 100 ms (shipped: 0) | No. 0 of 200 presses pause at the walk's start, but 3 of 52 held walks at 150 ms each way stand still once for 100 ms or more (shipped: 0 of 52), and the median walk at 30 Hz is 4.94 tiles a second |
+| 2. The refused second direction is gone | No. 6 of 480 presses refused (shipped: 25), and 1 of 400 swept (shipped: 1) | Yes. 0 of 480, and 0 of 400 swept |
+| 3. No rise in teleports | Yes. 0 of 450 in every slow-link cell, as shipped | Yes. The same |
+| 4. No rise in refused turns | Yes. 0 of 30 in every cell, as shipped | Yes. The same |
+
+Raising `MOVE_QUEUE_CAP` to 3 and the inputs in flight to three, with nothing else, makes a
+walk's start worse on both slow links: the predictor runs three tiles out at twice walking
+speed and waits there. Pacing the third input removes the pause at the start and the refused
+press, and fails on the held walk alone, by 3 walks in 52 and by one frame in the 2.8 s of the
+median walk at 30 Hz.
+
+The line follows the rules as they were fixed before the runs that decide it, on the stricter
+reading where two were open. It is a default the game's owner may overrule: a pause in 3 walks
+of 52 against a pause in 64 walk starts of 200 is a trade this document measures and does not
+make.
+
+Not measured for either scratch build: what a watcher draws of the walker; a link of uneven
+delay; a wild battle or a warp under a third input.
+
+### What the verdict settles
+
+The open item this measurement was for, `R-wr261204-d-X3` (the pause between a walk's first
+tiles at 150 ms each way, and the press refused in a short window at a walk's start), is closed
+as wontfix by the line above. The measured reason:
+
+- At 150 ms each way a walk's start pauses once, for 100 to 170 ms, in 64 of 200 presses; at
+  100 ms each way and on a local link it does not. It stays one short pause on the slowest
+  link measured.
+- A second direction pressed 157 to 196 ms into a walk's start is refused in 25 of 480 presses
+  on the slow links, draws nothing, and the held key walks the new direction from its commit
+  threshold.
+- A third input in flight, the one way to remove either, does not hold as measured: plain, it
+  pauses in 194 of 200 walk starts; paced, it moves a pause into the walk.
+
+Three inputs in flight is not built.
+
 ## How to repeat
 
 Everything below ran from a scratch worktree of the commit under test. The probe and the gate
@@ -547,6 +853,24 @@ browser watches), each for one step in flight and for the second step:
 No walk or press failed or was left out. Up to six copies of the probe shared the machine
 (three for runs A to C of the build as it ships). The frame loop's early sends were counted in
 the page, and the client's own round-trip samples were read with them.
+
+The runs of "A third input in flight" use the same probe with the walker alone and the three
+builds side by side: one copy of the probe for each build and link, each with its own database
+and dev server, nine copies on the machine at once.
+
+| Run | What | Cells | Per cell |
+|---|---|---|---|
+| A, B, C | press from rest, 650 ms: `facing`, `facing` with the cell order shuffled, `turn` | no delay, 100 and 150 ms × 60 and 30 Hz | 200, 150 and 100 presses |
+| P | press from rest, 650 ms | the same × `facing` and `turn` | 50 presses |
+| T | north pressed during a held walk east | no delay, 100 and 150 ms × 60 and 30 Hz | 30 presses |
+| S | north pressed 150 to 215 ms after east, from rest | the same | 120 presses |
+| S, swept | the same, the gap drawn from 100 to 600 ms | 100 and 150 ms × 60 and 30 Hz | 100 presses |
+| W | held 20-tile walk | no delay, 100 and 150 ms × 60 and 30 Hz | 6 walks, and 20 more at 150 ms |
+
+The viewport is 480 × 270 in these runs. Nine copies at Playwright's default viewport overload
+the 32 CPUs, with a frame longer than 1.5 times its nominal period in about a third of the
+60 Hz presses; at 480 × 270 the long frames are the counts under "A third input in flight". A
+run with no delay goes through the route with no delay.
 
 ### Server and database
 
@@ -596,6 +920,35 @@ For the slow link's second step the comparison needs one switch: with it off,
 as it ships needs no change to be measured; a counter beside each emitter's `sendIntent` call
 and a copy of each round-trip sample, both on a global the probe reads, are what the early-send
 and round-trip columns come from.
+
+### The third-input builds
+
+```rust
+// game-core/src/world.rs, both scratch builds
+pub const MOVE_QUEUE_CAP: usize = 3;
+```
+
+```ts
+// client/src/shell/movement.ts, frameLoopMaySend, both scratch builds: the shipped bound is 1
+if (unanswered > 2 || owed.count > 2) return false;
+
+// the paced build only, on the next line
+if ((unanswered === 2 || owed.count === 2) && now - lastSendAt < STEP_MS) return false;
+```
+
+`lastSendAt` is `performance.now()` at this client's last send from any emitter, set in
+`sendIntent` beside `owed.sent(seq)`. The module is rebuilt and `just wasm` is run after the
+constant changes: the predictor reads its queue cap from the prediction wasm. The paced
+condition sits behind a global the probe sets, so the two scratch builds are one worktree, one
+module and one wasm.
+
+All three builds log their sends. `sendIntent` appends one entry for each call: the time, the
+emitter (a press, the frame loop or the divergence emitter), the predictor's outstanding steps
+and the owed count before the send, whether the predictor declined it, and its sequence
+number. The `enqueueMove` rejection handler appends the sequence number of every input the
+server refuses. A press counts as refused when the first press entry at or after its keydown
+has its sequence number in the refusal log, and as declined when that entry is marked so. A
+third input is a frame-loop entry with two inputs unanswered.
 
 ### The probe
 
@@ -728,6 +1081,11 @@ wait 250 ms after the release before they test for rest.
 **A second direction mid-walk.** From (12, 7), east goes down; 700 ms plus the swept offset
 later north goes down as well; 500 ms later both come up.
 
+**A second direction at a walk's start.** From rest at (12, 7), facing east, east goes down;
+north goes down as well after a gap drawn uniformly from 150 to 215 ms (100 to 600 ms in the
+swept run); 300 ms later both come up. The gap is the wait between the two key calls, and the
+keydown stamps give what the page saw: 153 to 245 ms in run S.
+
 ## What a change to the send gate must hold
 
 A change to either emitter's condition, to the two constants or to the timing of the second
@@ -747,10 +1105,11 @@ step has to keep, with the probe above, on a direct socket and at 100 ms, 150 ms
 
 The simulation tests hold the same four on a modelled link ("What holds it").
 
-Open: the pause between a walk's first tiles at 150 ms each way and the press refused at a
-walk's start ("What the second step leaves") both need a third input in flight. In the depth
-study depth 1 itself teleported in 6 of 450 presses at 30 Hz, through the divergence emitter
-firing on a reconcile that moved prediction forward.
+The pause between a walk's first tiles at 150 ms each way and the press refused at a walk's
+start ("What the second step leaves") stay: both need a third input in flight, and neither
+build measured with one holds ("A third input in flight"). In the depth study depth 1 itself
+teleported in 6 of 450 presses at 30 Hz, through the divergence emitter firing on a reconcile
+that moved prediction forward.
 
 ## Verdict
 
@@ -769,4 +1128,5 @@ firing on a reconcile that moved prediction forward.
 
 Two choices in it are defaults the game's owner may overrule: the second step is sent through
 grass, at the cost of one tile taken back when a wild battle starts under it; and a walk's start
-at 150 ms each way keeps its pause, since removing it means a third input in flight.
+at 150 ms each way keeps its pause, since removing it means a third input in flight, and the
+two builds measured with one do not hold ("A third input in flight").
