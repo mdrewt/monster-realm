@@ -2963,6 +2963,182 @@ describe('whyRemote: the branch, delay and last cause of each remote drawn', () 
     expect(w.character).toBe(handed);
     expect(w.character).not.toBe(store.character(MOVER));
   });
+
+  // --- causes, holds and slews that a coarser account would mislabel ------------------------
+
+  it('a row arriving on the frame reduced motion turns on is a reduced-motion change, not a row change [wr261204-v.4]', () => {
+    // The 1020 frame reads a new store entry AND turns reduced motion on: reduced motion wins.
+    const store = storeWith([{ at: 1000, row: row(MOVER, 5, 5) }]);
+    const resolver = new RenderResolver(STEP_MS);
+    frame(resolver, store, 1000, MOVER);
+    expect(frame(resolver, store, 1010, MOVER).w.branch).toBe('hold');
+    store.upsertCharacter(row(MOVER, 5, 5, 'North', 'Idle'), 1015);
+    const { e, w } = frame(resolver, store, 1020, MOVER, { reduceMotion: true });
+    expect([e.x, e.y]).toEqual([5, 5]);
+    expect(w.character).toBe(store.character(MOVER));
+    expect(w.lastCause).toEqual({
+      at: 1020,
+      from: 'hold',
+      to: 'reduced-motion',
+      cause: 'reduced-motion',
+    });
+  });
+
+  it('a row arriving on the frame reduced motion turns off is a reduced-motion change, not a row change [wr261204-v.4]', () => {
+    const store = storeWith([{ at: 1000, row: row(MOVER, 5, 5) }]);
+    const resolver = new RenderResolver(STEP_MS);
+    frame(resolver, store, 1000, MOVER, { reduceMotion: true });
+    frame(resolver, store, 1010, MOVER, { reduceMotion: true });
+    store.upsertCharacter(row(MOVER, 5, 5, 'North', 'Idle'), 1015);
+    const { e, w } = frame(resolver, store, 1020, MOVER);
+    expect([e.x, e.y]).toEqual([5, 5]);
+    expect(w.branch).toBe('place');
+    expect(w.lastCause).toEqual({
+      at: 1020,
+      from: 'reduced-motion',
+      to: 'place',
+      cause: 'reduced-motion',
+    });
+  });
+
+  it('a standing remote reports place on the frame reduced motion turns off and hold on the next [wr261204-v.4]', () => {
+    // The reduced-motion frame records no drawn position, so the frame after it has nowhere to
+    // walk from, even though the remote never moved.
+    const store = storeWith([{ at: 1000, row: row(MOVER, 5, 5) }]);
+    const resolver = new RenderResolver(STEP_MS);
+    frame(resolver, store, 1000, MOVER);
+    frame(resolver, store, 1010, MOVER, { reduceMotion: true });
+    const back = frame(resolver, store, 1020, MOVER);
+    expect([back.e.x, back.e.y]).toEqual([5, 5]);
+    expect(back.w.branch).toBe('place');
+    const next = frame(resolver, store, 1030, MOVER);
+    expect([next.e.x, next.e.y]).toEqual([5, 5]);
+    expect(next.w.branch).toBe('hold');
+  });
+
+  it("a legacy character clamped on its prev row (render clock before prev's arrival) reports hold, on prev's tile [wr261204-v.4]", () => {
+    // prev (4,5)@800, latest (5,5)@1000. At 710 the render clock is 510, before prev: drawn on
+    // (4,5), which is a held row though not the newest.
+    const c = makeChar(MOVER, 5, 5, 1000, 4, 5, 800);
+    const resolver = new RenderResolver(STEP_MS);
+    frameOf(resolver, c, 700);
+    const { e, w } = frameOf(resolver, c, 710);
+    expect(e.x).toBe(4);
+    expect(e.y).toBe(5);
+    expect(w.branch).toBe('hold');
+  });
+
+  it('a target 2 or more tiles behind a straight walk is not jumped to: the remote waits, reported slew, never place [wr261204-v.4]', () => {
+    // (1,0)..(4,0) arrive in a burst 10 ms apart after (0,0)@1000. Drawn at a pinned 100 ms delay
+    // the remote is continued to 4.5 by 1990. At 2000 a pinned 500 ms delay puts the render clock
+    // on the oldest held row, (1,0): 3.5 tiles behind, too far to walk to. The walk is still
+    // straight, so the remote stays at 4.5 rather than being drawn back on the target.
+    const store = new AuthoritativeStore(STEP_MS);
+    const resolver = new RenderResolver(STEP_MS);
+    const queue: Arrival[] = [
+      { at: 1000, row: row(MOVER, 0, 0) },
+      { at: 1500, row: row(MOVER, 1, 0) },
+      { at: 1510, row: row(MOVER, 2, 0) },
+      { at: 1520, row: row(MOVER, 3, 0) },
+      { at: 1530, row: row(MOVER, 4, 0) },
+    ];
+    const at = (now: number, jitter: number): Seen => {
+      while (queue.length > 0 && queue[0]!.at <= now) {
+        const a = queue.shift()!;
+        store.upsertCharacter(a.row, a.at);
+      }
+      const c: StoredCharacter = { ...store.character(MOVER)!, jitterEwma: jitter };
+      const e = entity(draw(resolver, [c], now, { walkable: OPEN }), MOVER);
+      return { e, w: account(e) };
+    };
+    let ahead = at(1000, -100);
+    for (let now = 1010; now <= 1990; now += 10) ahead = at(now, -100);
+    expect(ahead.e.x).toBeCloseTo(4.5, 9);
+    expect(ahead.w.branch).toBe('continue');
+    const back = at(2000, 1000);
+    expect(back.w.delayMs).toBe(500);
+    expect(back.e.x).toBeCloseTo(ahead.e.x, 12);
+    expect(back.e.y).toBe(0);
+    expect(back.w.branch).toBe('slew');
+  });
+
+  it('a branch change on the frame after a turn-in-place row is caused by the row [wr261204-v.4]', () => {
+    // The turn is a same-tile row: it moves no snapshot, only the store entry is new.
+    const w = walkEastUntil(1700, OPEN, [{ at: 1710, row: row(MOVER, 2, 0, 'South', 'Idle') }]);
+    expect(w.seen[w.seen.length - 1]!.w.branch).toBe('continue');
+    const { e, w: why } = w.step(1710);
+    expect(e.x).toBeCloseTo(2.45, 9);
+    expect(why.lastCause).toEqual({ at: 1710, from: 'continue', to: 'slew', cause: 'row' });
+  });
+
+  it('a row stamped in the same millisecond as the entry the last frame read still causes a row change [wr261204-v.4]', () => {
+    // (6,5) arrives at 1200 and the 1200 frame reads it (render clock 1000: still on (5,5)). A
+    // same-tile row lands in that same millisecond after the frame: a new entry with the same
+    // arrival stamp. The 1210 frame interpolates (5.05): the change is the row's.
+    const store = storeWith([{ at: 1000, row: row(MOVER, 5, 5) }]);
+    const resolver = new RenderResolver(STEP_MS);
+    frame(resolver, store, 1000, MOVER);
+    frame(resolver, store, 1010, MOVER);
+    store.upsertCharacter(row(MOVER, 6, 5), 1200);
+    const read = frame(resolver, store, 1200, MOVER);
+    expect(read.e.x).toBe(5);
+    expect(read.w.branch).toBe('hold');
+    store.upsertCharacter(row(MOVER, 6, 5, 'East', 'Idle'), 1200);
+    const entry = store.character(MOVER)!;
+    expect(entry).not.toBe(read.w.character);
+    expect(entry.rowReceivedAt).toBe(read.w.character.rowReceivedAt);
+    const { e, w } = frame(resolver, store, 1210, MOVER);
+    expect(e.x).toBeCloseTo(5.05, 9);
+    expect(w.lastCause).toEqual({ at: 1210, from: 'hold', to: 'interpolate', cause: 'row' });
+  });
+
+  it('after a same-tile row that leaves the branch unchanged, the account holds the new store entry [wr261204-v.4]', () => {
+    const store = storeWith([{ at: 1000, row: row(MOVER, 5, 5, 'East', 'Idle') }]);
+    const resolver = new RenderResolver(STEP_MS);
+    frame(resolver, store, 1000, MOVER);
+    const before = frame(resolver, store, 1010, MOVER);
+    store.upsertCharacter(row(MOVER, 5, 5, 'North', 'Idle'), 1015);
+    const handed = store.character(MOVER)!;
+    const out = draw(resolver, [handed], 1020);
+    const e = entity(out, MOVER);
+    const w = account(e);
+    expect([e.x, e.y]).toEqual([5, 5]);
+    expect(w.branch).toBe('hold');
+    expect(w.lastCause).toEqual(before.w.lastCause);
+    expect(w.character).toBe(handed);
+    expect(w.character.row.facing).toBe('North');
+    expect(w.character.rowReceivedAt).toBe(1015);
+  });
+
+  it('a remote short of its target only on the y axis reports slew [wr261204-v.4]', () => {
+    // South (5,0)@1000, (5,1)@1200, (5,2)@1400: continued to y 2.5 by 1700. A same-tile row
+    // facing East at 1705 ends the walk: the target is (5,2), drawn at x 5 (the target's x) and
+    // y 2.45 after a 10 ms frame.
+    const store = new AuthoritativeStore(STEP_MS);
+    const resolver = new RenderResolver(STEP_MS);
+    const queue: Arrival[] = [
+      { at: 1000, row: row(MOVER, 5, 0, 'South') },
+      { at: 1200, row: row(MOVER, 5, 1, 'South') },
+      { at: 1400, row: row(MOVER, 5, 2, 'South') },
+      { at: 1705, row: row(MOVER, 5, 2, 'East', 'Idle') },
+    ];
+    const step = (now: number): Seen => {
+      while (queue.length > 0 && queue[0]!.at <= now) {
+        const a = queue.shift()!;
+        store.upsertCharacter(a.row, a.at);
+      }
+      return frame(resolver, store, now, MOVER, { walkable: OPEN });
+    };
+    let last = step(1000);
+    for (let now = 1010; now <= 1700; now += 10) last = step(now);
+    expect(last.e.y).toBeCloseTo(2.5, 9);
+    expect(last.w.branch).toBe('continue');
+    const { e, w } = step(1710);
+    expect(e.x).toBe(5);
+    expect(e.y).toBeGreaterThan(2);
+    expect(e.y).toBeCloseTo(2.45, 9);
+    expect(w.branch).toBe('slew');
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -3233,5 +3409,60 @@ describe('record and replay through a fresh store and resolver', () => {
     const second = plain(replay(rec).frames);
     expect(second).toEqual(first);
     expect(first.length).toBe(FRAMES.length);
+  });
+
+  it('the replay draws the recorded frames while a second resolver draws another world between them [wr261204-v.5]', () => {
+    // The second resolver draws a remote with MOVER's id standing far away (25,25), at every
+    // replay frame's clock. Any drawn position or account shared between resolvers would make
+    // the replay's walked frames start from (25,25) and be drawn on their targets instead.
+    const rec = record();
+    const store = new AuthoritativeStore(STEP_MS);
+    const resolver = new RenderResolver(STEP_MS);
+    const other = new AuthoritativeStore(STEP_MS);
+    other.upsertCharacter(row(MOVER, 25, 25, 'West', 'Idle'), 900);
+    const otherResolver = new RenderResolver(STEP_MS);
+    const queue = rec.rows.map((r) => ({ at: r.arrivedAt ?? Number.NaN, row: fromPlain(r.row) }));
+    let next = 0;
+    const frames: FrameLog[] = [];
+    for (const { now } of rec.frames) {
+      while (next < queue.length && queue[next]!.at <= now) {
+        store.upsertCharacter(queue[next]!.row, queue[next]!.at);
+        next++;
+      }
+      const drawn = resolver.resolve({
+        characters: [...store.characters()],
+        ownEntityId: undefined,
+        predicted: undefined,
+        snapped: false,
+        now,
+        currentZoneId: 1,
+        walkable: WALKABLE,
+      });
+      frames.push({
+        now,
+        entities: drawn.map((e) => {
+          const w = whyRemote(e);
+          return {
+            entityId: e.entityId.toString(),
+            x: e.x,
+            y: e.y,
+            branch: w?.branch,
+            delayMs: w?.delayMs,
+          };
+        }),
+      });
+      const decoy = otherResolver.resolve({
+        characters: [...other.characters()],
+        ownEntityId: undefined,
+        predicted: undefined,
+        snapped: false,
+        now,
+        currentZoneId: 1,
+        walkable: WALKABLE,
+      });
+      expect(decoy.map((e) => [e.x, e.y])).toEqual([[25, 25]]);
+    }
+    expect(next, 'every row was applied').toBe(queue.length);
+    expect(plain(frames)).toEqual(rec.frames);
   });
 });

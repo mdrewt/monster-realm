@@ -4,9 +4,10 @@
 // `SlideClock` (own char) and `interpolation.ts` (remotes); this stateful coordinator
 // just routes each stored character to the right one and folds the predicted state
 // in for the own entity. It owns the own `SlideClock`, each remote's last drawn position and
-// each remote's last account (`whyRemote`), and nothing else — it never reads/writes the store
-// or the predictor, and never calls `performance.now()`: `now` is injected, so it stays
-// pure-of-IO and trivially testable.
+// each remote's account of the last frame, and nothing else; the accounts `whyRemote` hands out
+// sit in one module-level map shared by every resolver, keyed by the entity objects returned.
+// It never reads/writes the store or the predictor, and never calls `performance.now()`: `now`
+// is injected, so it stays pure-of-IO and trivially testable.
 //
 // One-way flow: `server -> store -> resolve -> render`. The own
 // character animates on a LOCAL slide clock keyed to the predicted TARGET-TILE (never
@@ -106,8 +107,9 @@ interface RemoteRender extends RenderPos {
  *  `interpolate` (between two held rows). The drawn position is then walked to the target, and
  *  two outcomes replace the target's kind: `slew` (the remote is short of the target: it moves
  *  at no more than one tile per step, or is kept from moving backward along a straight walk)
- *  and `place` (it was put on a target it was not drawn on before, without walking there: its
- *  first frame, a store snap, a clock that ran backward, or REMOTE_SNAP_TILES or more to cover).
+ *  and `place` (it was put on a target it was not drawn on the frame before, without walking
+ *  there: its first frame, the first frame after reduced motion, a store snap, a clock that ran
+ *  backward, or REMOTE_SNAP_TILES or more to cover).
  *  `reduced-motion` is the arm that draws the row's tile and nothing else. */
 export type RemoteBranch =
   | 'interpolate'
@@ -132,8 +134,7 @@ export interface BranchChange {
   readonly cause: BranchCause;
 }
 
-/** How one remote was drawn on one frame. Treat it as immutable: a frame that changes nothing
- *  hands out the account of the frame before. */
+/** How one remote was drawn on one frame. */
 export interface RemoteWhy {
   /** The store entry the frame read for this remote: the very object handed to `resolve`. */
   readonly character: StoredCharacter;
@@ -286,8 +287,6 @@ export class RenderResolver {
       const cause = reducedMotion ? 'reduced-motion' : before.character !== c ? 'row' : 'clock';
       lastCause = { at: now, from: before.branch, to: branch, cause };
     }
-    if (before?.character === c && before.delayMs === delayMs && before.lastCause === lastCause)
-      return before;
     return { character: c, delayMs, branch, lastCause };
   }
 

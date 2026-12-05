@@ -1675,4 +1675,78 @@ describe('shell/devHooks: snapshot().why', () => {
     expect(b.rows).toEqual([{ tileX: 7, tileY: 7, receivedAt: 1_000 }]);
     expect(b.row.facing).toBe('West');
   });
+
+  it('[wr261204-v.4] why answers only the exact decimal id: every other spelling or type is null, never a throw', async () => {
+    const m = await fresh();
+    // Id 7: the padded, signed, hex, suffixed and numeric spellings below all normalise to it.
+    m.session.store.upsertCharacter(whyRow(7n, 3, 4), 1_000);
+    m.movement.stepWorldFrame(1_000);
+    expect(m.hooks.snapshot().why('7'), 'the exact id answers').not.toBeNull();
+    const spellings: readonly unknown[] = [
+      '',
+      'abc',
+      '1.5',
+      '1e3',
+      '7n',
+      ' 7 ',
+      '007',
+      '+7',
+      '0x7',
+      '-1',
+      '9'.repeat(400),
+      undefined,
+      null,
+      7,
+      7.5,
+    ];
+    const outcome = (id: unknown): string => {
+      try {
+        return m.hooks.snapshot().why(id as unknown as string) === null ? 'null' : 'answered';
+      } catch (err) {
+        return `threw ${String(err)}`;
+      }
+    };
+    const seen = Object.fromEntries(
+      spellings.map((id) => [JSON.stringify(id) ?? 'undefined', outcome(id)]),
+    );
+    expect(seen).toEqual(
+      Object.fromEntries(spellings.map((id) => [JSON.stringify(id) ?? 'undefined', 'null'])),
+    );
+  });
+
+  it('[wr261204-v.4] why is null for the own character drawn from the slide clock, while a remote answers', async () => {
+    const m = await fresh();
+    m.session.adoptIdentity(ME);
+    m.session.store.upsertPlayer(player(ME, OWN_EID, 'Me'));
+    m.session.store.upsertCharacter(whyRow(OWN_EID, 1, 1, { moveQueue: [], ackedSeq: 0n }), 1_000);
+    m.session.store.upsertCharacter(whyRow(BIG_A, 6, 6), 1_000);
+    m.movement.reconcileFromStore();
+    m.movement.stepWorldFrame(1_000);
+    expect(m.movement.predictor.predicted, 'fixture: the own character is predicted').toBeDefined();
+    expect(
+      m.movement.lastRendered.map((e) => e.entityId),
+      'fixture: the frame drew both',
+    ).toEqual(expect.arrayContaining([OWN_EID, BIG_A]));
+    expect(m.hooks.snapshot().why(String(BIG_A))).not.toBeNull();
+    expect(m.hooks.snapshot().why(String(OWN_EID))).toBeNull();
+  });
+
+  it('[wr261204-v.4] a same-tile row under an unchanged branch shows after the next frame, its change carried', async () => {
+    const m = await fresh();
+    m.session.store.upsertCharacter(whyRow(BIG_A, 3, 4, { facing: 'East' }), 1_000);
+    m.movement.stepWorldFrame(1_000);
+    m.movement.stepWorldFrame(1_100);
+    expect(whyOf(m, BIG_A).branch, 'fixture: the standing remote holds').toBe('hold');
+    m.session.store.upsertCharacter(whyRow(BIG_A, 3, 4, { facing: 'North' }), 1_150);
+    m.movement.stepWorldFrame(1_200);
+    const w = whyOf(m, BIG_A);
+    // The frame read the replaced store entry, so the answer is that entry's, not the one the
+    // account of the frame before held.
+    expect(w.row.facing).toBe('North');
+    expect(w.row.receivedAt).toBe(1_150);
+    expect(w.rows).toEqual([{ tileX: 3, tileY: 4, receivedAt: 1_000 }]);
+    expect(w.branch).toBe('hold');
+    expect(w.lastCause).toEqual({ at: 1_100, from: 'place', to: 'hold', cause: 'clock' });
+    expect(frameOf(w)).toEqual(await frameAccount(m, BIG_A));
+  });
 });

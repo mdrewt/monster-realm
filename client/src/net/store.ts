@@ -505,7 +505,8 @@ export interface PositionChange {
 }
 
 export interface StoredCharacter {
-  /** The newest row. A same-tile update replaces it and `rowReceivedAt`, and nothing else here. */
+  /** The newest row. A same-tile update replaces it, sets `rowReceivedAt` and may set
+   *  `turnedInPlace`, and changes nothing else here. */
   readonly row: StoreCharacter;
   /** Wall-clock arrival (ms) of the newest row, `row`. Every row sets it, a same-tile row too.
    *  Absent on a hand-built character. */

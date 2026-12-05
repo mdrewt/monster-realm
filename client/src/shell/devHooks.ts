@@ -71,9 +71,10 @@ export function snapshot() {
     // branch change. The rows are the store entry that frame read, so a row that arrives after
     // the frame shows after the next one. Null for an id the last frame did not draw, and for a
     // character drawn from the slide clock (the own character once it has a predicted state).
+    // The id is matched as the exact decimal string `characters[].entityId` hands out: any other
+    // spelling or type is an id the frame did not draw.
     why: (entityId: string) => {
-      const id = BigInt(entityId);
-      const drawn = lastRendered.find((e) => e.entityId === id);
+      const drawn = lastRendered.find((e) => e.entityId.toString() === entityId);
       const account = drawn === undefined ? undefined : whyRemote(drawn);
       if (account === undefined) return null;
       const { character, delayMs, branch, lastCause } = account;
