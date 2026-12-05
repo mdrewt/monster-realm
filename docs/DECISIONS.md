@@ -878,15 +878,16 @@ else the lowest id in any zone, else the world spawn. The trigger is the party's
 the battle's kind, its outcome or the way it closed. The finish heals and stores the destination
 in the private `move_intent` row; it moves no character. The zone's next tick applies the
 relocation ahead of any queued step, clearing the queue and the lock allowance, and a character
-deleted before that tick has the destination saved as its `last_position`. The whiteout charges
-nothing, neither reads nor starts the heal cooldown, and carries no penalty; no penalty is a
-default (`decision-defaulted:whiteout-penalty=none`) the operator may overrule.
+deleted before that tick while its account lives on has the destination saved as its
+`last_position`. The whiteout charges nothing, neither reads nor starts the heal cooldown, and
+carries no penalty; no penalty is a default (`decision-defaulted:whiteout-penalty=none`) the
+operator may overrule.
 
 **Why.** The operator asked for a whiteout, a return to the healer, after a lost battle. The party
 is the trigger because it is the state that needs one: a party with nothing standing is refused
-every wild battle and can only walk to a healer. The tick stays the only writer of position,
-published queue and ack, so a client never receives the jump without the emptied queue and the
-ack that go with it, and a step kept from before the battle cannot land after the jump. The
+every wild battle until the player heals it or changes it. The tick stays the only writer of
+position, published queue and ack, so a client never receives the jump without the emptied queue
+and the ack that go with it, and a step kept from before the battle cannot land after the jump. The
 destination is computed from content at the finish, so no home healer is stored, migrated,
 exported or erased per player. Healing is free at every shipped heal location, so the whiteout
 saves a walk and the heal's cooldown and nothing else; a player can lose on purpose to travel to

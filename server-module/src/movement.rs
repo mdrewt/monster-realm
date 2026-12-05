@@ -251,9 +251,9 @@ pub(crate) fn rekey_last_position(ctx: &ReducerContext, from: Identity, to: Iden
 /// Carry `from`'s position to `to`, whose next `join_game` starts there, and leave `from` no
 /// position and no presence. Called only from `accounts::move_character`.
 ///
-/// A `from` that is in the game has its character's zone, tile and facing saved as `to`'s
-/// position, and its `character`, `move_intent` and `player` rows deleted, the `player` row
-/// last. Its later `on_disconnect` finds no `player` row and writes nothing of the character.
+/// A `from` that is in the game has its character's position saved as `to`'s
+/// (`save_last_position`: the zone and tile of a pending relocation when one is pending), and
+/// its `character`, `move_intent` and `player` rows deleted, the `player` row last. Its later `on_disconnect` finds no `player` row and writes nothing of the character.
 /// The presence rows are not re-keyed: `to` joins a new character, whose input sequence starts
 /// over. A `from` that is not in the game has its saved position re-keyed.
 pub(crate) fn move_position(ctx: &ReducerContext, from: Identity, to: Identity) {

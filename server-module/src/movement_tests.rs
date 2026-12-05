@@ -8047,4 +8047,65 @@ mod nh {
         );
         assert!(saved.rows().is_empty(), "the saved row is consumed");
     }
+
+    /// An account move of a source in the game whose intent row holds a pending relocation
+    /// saves, under the destination, the request's zone and tile with the character's facing,
+    /// and leaves the source no `player`, `character` or `move_intent` row.
+    ///
+    /// kills: the account move saves the character's own tile and drops the pending
+    /// relocation; the request's tile saved with a reset facing; the request's tile saved
+    /// under the source identity.
+    #[test]
+    fn nh_an_account_move_carries_a_pending_relocations_tile_to_the_destination_wr261204k_3() {
+        let fx = fixture();
+        let (w, saved) = lpw42_world(&fx);
+        lpw42_live(&w, a());
+        let requested = MoveIntent {
+            pending_relocation: wo_request(),
+            ..intent(LPW42_ENTITY, vec![MoveInput::Step(Direction::North)], 6)
+        };
+        let requested_bytes = to_vec(&requested).unwrap();
+        w.set_intent(requested);
+        let live = w.character(LPW42_ENTITY);
+        assert_eq!(
+            (live.zone_id, live.tile_x, live.tile_y, live.facing),
+            (1, 5, 7, Direction::West),
+            "PRECONDITION: A stands in zone 1 on (5, 7) facing West"
+        );
+        assert_ne!(
+            (live.zone_id, live.tile_x, live.tile_y),
+            (0, 8, 3),
+            "PRECONDITION: the live zone and tile are not the request's"
+        );
+        assert_eq!(
+            to_vec(&wo_intent_row(&w, LPW42_ENTITY)).unwrap(),
+            requested_bytes,
+            "PRECONDITION: A's intent row holds the request to zone 0 (8, 3)"
+        );
+
+        fx.run_as_at(b(), at(T0), |ctx| {
+            crate::movement::move_position(ctx, a(), b())
+        });
+
+        assert_eq!(
+            lpw42_enc(saved.rows()),
+            lpw42_enc(vec![sr11_saved(b(), 0, 8, 3, Direction::West)]),
+            "one row, at the destination, holding the request's zone 0 (8, 3) facing West"
+        );
+        assert!(
+            w.players
+                .rows()
+                .iter()
+                .all(|p| p.identity != a() && p.identity != b()),
+            "no player row at the source, none re-keyed to the destination"
+        );
+        assert!(
+            w.chars.rows().iter().all(|c| c.entity_id != LPW42_ENTITY),
+            "the source's character is deleted"
+        );
+        assert!(
+            w.intents.rows().iter().all(|i| i.entity_id != LPW42_ENTITY),
+            "the source's move_intent is deleted"
+        );
+    }
 }

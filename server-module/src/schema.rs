@@ -104,7 +104,8 @@ pub struct PlayerHandle {
 /// (`movement::request_relocation`; a whiteout asks for a heal location's). The
 /// next tick of the character's zone applies it before anything else it does for
 /// the character and clears it, along with the queue and the lock allowance; a
-/// character deleted first has the tile saved as its position. Never published.
+/// character deleted first while its account lives on has the tile saved as its
+/// position (`movement::save_last_position`). Never published.
 #[spacetimedb::table(accessor = move_intent)]
 pub struct MoveIntent {
     #[primary_key]

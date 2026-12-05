@@ -10798,3 +10798,97 @@ fn a_whiteout_asks_for_the_heal_location_of_the_zone_the_character_stands_in_wr2
         }
     }
 }
+
+/// The `heal_cooldown`, `player_wallet` and `inventory` row sets of `w` and `tables`.
+fn wo_cost_rows(w: &World<'_>, tables: &WoTables<'_>) -> [Vec<Vec<u8>>; 3] {
+    [
+        row_set(&tables.heals.rows()),
+        row_set(&w.wallets.rows()),
+        row_set(&w.inventory.rows()),
+    ]
+}
+
+/// A whiteout heals at no cost and outside the heal cooldown: with A's cooldown running from the
+/// moment of the knockout, a balance of 500 and a stack of 3, the wild's knockout of A's last
+/// fielded unit still heals monsters 11 and 12 to 300 and sets the request on A's intent row,
+/// and the `heal_cooldown`, `player_wallet` and `inventory` rows stay as they were, through the
+/// finish and through the zone-0 tick that relocates A.
+///
+/// kills: the whiteout skipped while a heal cooldown runs; a cooldown row refreshed or deleted by
+/// the whiteout; currency charged, up to the balance; an inventory item consumed.
+#[test]
+fn a_whiteout_charges_nothing_and_neither_reads_nor_writes_the_heal_cooldown_wr261204k_1() {
+    wo_assert_shipped_destination();
+    let fx = fixture();
+    let (w, tables) = wo_world(&fx);
+    let (id, u1) = wo_wild_ko_armed(&fx, &w);
+    let close_at = T0 + 2_000;
+    let cooldown = crate::schema::HealCooldown {
+        owner_identity: a(),
+        last_heal_at_ms: close_at,
+    };
+    let wallet = PlayerWallet {
+        owner_identity: a(),
+        balance: 500,
+    };
+    let stack = Inventory {
+        inv_id: 1,
+        owner_identity: a(),
+        item_id: 1,
+        count: 3,
+    };
+    tables.heals.seed(&cooldown);
+    w.wallets.seed(&wallet);
+    w.inventory.seed(&stack);
+    assert_eq!(
+        row_set(&tables.heals.rows()),
+        vec![enc(&cooldown)],
+        "PRECONDITION: A's heal cooldown runs from the moment of the knockout"
+    );
+    assert_eq!(
+        row_set(&w.wallets.rows()),
+        vec![enc(&wallet)],
+        "PRECONDITION: A's wallet holds 500"
+    );
+    assert_eq!(
+        row_set(&w.inventory.rows()),
+        vec![enc(&stack)],
+        "PRECONDITION: A holds one stack of 3"
+    );
+    let intent_before = npd_intent_of(&w, 1);
+    let character_before = npd_character_of(&w, 1);
+    let costs = wo_cost_rows(&w, &tables);
+
+    submit(&fx, a(), close_at, id, u1, vec![QueuedAction::EndTurn]).expect("u1 ends live");
+    assert_eq!(
+        w.anchor(id).expect("anchor").state.outcome,
+        BattleOutcome::SideBWins,
+        "PRECONDITION: the wild's knockout of the last fielded unit lost the battle"
+    );
+
+    for mid in [11u64, 12] {
+        assert_eq!(
+            wo_hp(&w, mid),
+            (300, 300),
+            "monster {mid}: healed to its stat_hp 300 although A's heal cooldown runs"
+        );
+    }
+    assert_eq!(
+        enc(&npd_intent_of(&w, 1)),
+        enc(&wo_requested(intent_before)),
+        "A's intent row carries the request to zone 0 tile (8, 3), every other column kept"
+    );
+    assert_eq!(
+        wo_cost_rows(&w, &tables),
+        costs,
+        "the finish leaves the cooldown row, the balance of 500 and the stack of 3 as they were"
+    );
+
+    npd_tick(&fx, close_at + 1_000);
+    wo_assert_relocated(&w, "first tick", character_before, 0);
+    assert_eq!(
+        wo_cost_rows(&w, &tables),
+        costs,
+        "the relocating tick leaves the cooldown row, the balance and the stack as they were"
+    );
+}
