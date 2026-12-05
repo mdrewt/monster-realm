@@ -266,10 +266,11 @@ pub struct EncounterEntryRow {
 }
 
 /// The zone encounter tables, as `sync_content` seeds them from the game-core
-/// registry. Their content (rates, species, weights, level bands) is public: it
-/// is compiled into game-core, which the client wasm is built from. The table is
-/// private (no `public`) only because no client subscribes it. What a wild
-/// encounter turns out to be is rolled from `ctx.random()` when it starts.
+/// registry. Their content (rates, species, weights, level bands) is not secret:
+/// it is game-core content, and the client wasm is built from game-core and may
+/// compile it in. The table is private (no `public`) because no client reads its
+/// rows, not to hide them. What a wild encounter turns out to be is rolled from
+/// `ctx.random()` when it starts.
 #[spacetimedb::table(accessor = encounter)]
 pub struct EncounterRow {
     #[primary_key]

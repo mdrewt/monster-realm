@@ -706,19 +706,15 @@ pub fn validate_encounters(
                 table.zone_id
             ));
         }
-        for (listed_before, kind_rate) in table.rates.iter().enumerate() {
+        let mut seen_kinds = std::collections::BTreeSet::new();
+        for kind_rate in &table.rates {
             if kind_rate.kind == EncounterKind::None {
                 return Err(format!(
                     "encounter table for zone {} lists a rate for the None kind",
                     table.zone_id
                 ));
             }
-            if table
-                .rates
-                .iter()
-                .take(listed_before)
-                .any(|earlier| earlier.kind == kind_rate.kind)
-            {
+            if !seen_kinds.insert(kind_rate.kind) {
                 return Err(format!(
                     "encounter table for zone {} lists the {:?} kind twice",
                     table.zone_id, kind_rate.kind

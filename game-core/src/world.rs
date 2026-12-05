@@ -15,14 +15,15 @@ pub const STEP_MS: i64 = 200;
 /// Bounded move-buffer cap (M2 anti-flood; the tick cadence is the real limit).
 pub const MOVE_QUEUE_CAP: usize = 2;
 
-/// The most movement inputs a client keeps undrained past the last authoritative
-/// row it has seen. The encounter fold relatches its grace to one more than this
-/// (`taming::predicted_stop`), so an input sent before a change was seen can never
-/// be the one a wild battle starts on.
+/// The bound the encounter fold assumes on the movement inputs a client has sent
+/// and no authoritative row has yet answered. A caller passes it to
+/// `taming::predicted_stop`, which sets its grace to one more than this at a warp,
+/// so that no input sent before the warp was seen can be the one a wild battle
+/// starts on.
 pub const MAX_INPUTS_IN_FLIGHT: u8 = 2;
 
-// Every input in flight must fit the server's queue: above the cap the intake
-// refuses a press with "queue full", and the client has already drawn it.
+// That many inputs must fit the server's queue: the intake refuses a press above
+// the cap with "queue full".
 const _: () = assert!(MOVE_QUEUE_CAP >= MAX_INPUTS_IN_FLIGHT as usize);
 
 /// Party size (slots 0..PARTY_SIZE) — single-sourced; the client + server consume it.
@@ -82,7 +83,7 @@ pub fn check_party_slot(slot: u8, occupied_slots: &[u8]) -> Result<(), SlotError
 /// What kind of wild encounter a map tile can start. A zone's encounter table
 /// holds one rate per kind (`taming::EncounterTable::rates`); `None` tiles never
 /// start one. The `~` glyph (tall grass) is `Grass`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Deserialize)]
 pub enum EncounterKind {
     None,
     Grass,

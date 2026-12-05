@@ -238,9 +238,9 @@ genes included), `move_intent` (each character's undrained input queue and seq g
 `movement_tick` publishes a copy on the public `character` row), `last_position` (where
 an account's character stood at its last disconnect), `heal_cooldown`,
 `guest_claim`, `player_session`. `encounter` has none either, and holds nothing hidden: the zone
-encounter tables (rates, species, weights, level bands) are public content, compiled into
-game-core, which the client wasm is built from. That table is private only because no client
-subscribes it.
+encounter tables (rates, species, weights, level bands) are game-core content, which the client
+wasm is built from and may compile in. That table is private because no client reads its rows,
+not to keep them from players.
 
 **Why.** Hidden stats, item stock, balances and a pending PvP pick are competitive
 information. Quest progress is personal, and a public table sends every player's rows to
@@ -1366,7 +1366,10 @@ later reader of the schema, the deletion cascade and the export. So the unused p
 breaks before early access, and the additive rule holds between them and after the last one.
 
 **Rules out.** Mid-struct column inserts, column removals, and type changes on a live table outside
-a consolidation. A consolidation once a database holds player data the game keeps. A slice skipping
+a consolidation. An appended list column: a column default is a constant, and SpacetimeDB 2.16.1
+refuses a `Vec` there at compile time (`#[default(Vec::new())]`, E0493), so per-member data is
+appended as one defaulted scalar column per member (`encounter` holds one rate column per encounter
+kind). A consolidation once a database holds player data the game keeps. A slice skipping
 the merge-base comparison on its own authority: a consolidation is declared by its spec; the slice
 that runs it cannot declare one on its own authority.
 

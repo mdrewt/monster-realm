@@ -8,8 +8,8 @@
 //! nothing here touches a clock or RNG source.
 
 use crate::monster::types::Level;
-use crate::types::{ActionState, CharacterState, MoveInput, TilePos};
-use crate::world::{apply_move, EncounterKind, TileMap};
+use crate::types::{CharacterState, MoveInput, TilePos};
+use crate::world::{apply_move, encounter_step_kind, EncounterKind, TileMap};
 
 use super::types::{
     CostState, EncounterContent, EncounterHint, EncounterTable, Mover, PredictedStop, WildSpawn,
@@ -52,11 +52,7 @@ pub fn roll_encounter(table: &EncounterTable, roll: u32, player_level: Level) ->
     let pl = player_level.as_u8();
 
     // Collect eligible entries (level-range filter)
-    let eligible: Vec<_> = table
-        .entries
-        .iter()
-        .filter(|e| pl >= e.min_level.as_u8() && pl <= e.max_level.as_u8())
-        .collect();
+    let eligible: Vec<_> = table.entries.iter().filter(|e| e.holds(pl)).collect();
 
     // Checked sum: a zone with enough max-weight entries could overflow u32.
     // On overflow, treat the table as unselectable (None) rather than panic
@@ -86,9 +82,9 @@ pub fn roll_encounter(table: &EncounterTable, roll: u32, player_level: Level) ->
 /// deterministic. Composes the `encounter_triggers` gate on the zone's rate for
 /// `kind` with `resolve_spawn`.
 ///
-/// The trigger roll is the first splitmix sub-roll of the ONE `seed`;
-/// `resolve_spawn` derives the same sub-rolls from it, so a hit or a miss never
-/// shifts the spawn's draws.
+/// The trigger roll is the first of the ONE `seed`'s sub-rolls
+/// (`encounter_sub_rolls`); `resolve_spawn` reads the others, so a hit or a miss
+/// never shifts the spawn's draws.
 /// - `!encounter_triggers(trigger_roll, table.rate_of(kind))` → `None` (a rate of 0,
 ///   and a kind the table does not list, is always `None`).
 /// - otherwise exactly `resolve_spawn(table, seed, player_level)`.
@@ -99,19 +95,30 @@ pub fn resolve_encounter(
     seed: u32,
     player_level: Level,
 ) -> Option<WildSpawn> {
-    let mut state = seed;
-    let trigger_roll = splitmix32(&mut state);
+    let [trigger_roll, ..] = encounter_sub_rolls(seed);
     if !encounter_triggers(trigger_roll, table.rate_of(kind)) {
         return None;
     }
     resolve_spawn(table, seed, player_level)
 }
 
-/// The wild a triggered encounter spawns — the SINGLE place an encounter seed is
-/// split. Pure, total, deterministic.
+/// The sub-rolls of ONE encounter seed, in order: the trigger roll, the species
+/// roll, the level roll and the individuality seed. The single place an
+/// encounter seed is split.
+fn encounter_sub_rolls(seed: u32) -> [u32; 4] {
+    let mut state = seed;
+    [
+        splitmix32(&mut state),
+        splitmix32(&mut state),
+        splitmix32(&mut state),
+        splitmix32(&mut state),
+    ]
+}
+
+/// The wild a triggered encounter spawns. Pure, total, deterministic.
 ///
-/// The ONE `seed` is splitmix-derived into `(trigger_roll, species_roll,
-/// level_roll, individuality_seed)`; the trigger roll is `resolve_encounter`'s and
+/// Reads the species roll, the level roll and the individuality seed of the ONE
+/// `seed` (`encounter_sub_rolls`); the trigger roll is `resolve_encounter`'s and
 /// is not read here.
 /// - `roll_encounter(table, species_roll, player_level)` → `None` if no eligible
 ///   species (e.g. player out of every band) propagates as `None`.
@@ -120,11 +127,7 @@ pub fn resolve_encounter(
 ///   species/level outcome.
 #[must_use]
 pub fn resolve_spawn(table: &EncounterTable, seed: u32, player_level: Level) -> Option<WildSpawn> {
-    let mut state = seed;
-    let _trigger_roll = splitmix32(&mut state);
-    let species_roll = splitmix32(&mut state);
-    let level_roll = splitmix32(&mut state);
-    let individuality_seed = splitmix32(&mut state);
+    let [_, species_roll, level_roll, individuality_seed] = encounter_sub_rolls(seed);
 
     let species_id = roll_encounter(table, species_roll, player_level)?;
 
@@ -152,14 +155,8 @@ const LN2_Q64: u128 = 0xB172_17F7_D1CF_79AC;
 /// inside `u128` (a difference of logs below `2^61` times a constant below `2^64`).
 const LOG2_FRAC_BITS: u32 = 56;
 
-/// What `neg_ln_q16` adds before its final shift so the shift rounds to nearest.
-const NEG_LN_HALF: u128 = 1 << (LOG2_FRAC_BITS + 47);
-
 /// The shift that takes `log2 × ln 2` (Q56 times Q64) down to Q16.
 const NEG_LN_SHIFT: u32 = LOG2_FRAC_BITS + 48;
-
-/// The denominator `draw_budget` maps a `u32` draw onto: `2^32`.
-const DRAW_DENOMINATOR: u64 = 1 << 32;
 
 /// `log2(x)` in Q56, truncated. Integer only: the mantissa is squared
 /// `LOG2_FRAC_BITS` times in Q63 and each squaring yields one bit of the fraction
@@ -170,7 +167,7 @@ const DRAW_DENOMINATOR: u64 = 1 << 32;
 /// result is below the exact value by less than `2^-55`.
 ///
 /// # Panics
-/// Panics when `x` is 0. Both callers pass at least 1.
+/// Panics when `x` is 0. `neg_ln_q16`, the one caller, passes at least 1.
 fn log2_q(x: u64) -> u128 {
     let whole = x.ilog2();
     let mut mantissa = u128::from(x) << (63 - whole);
@@ -193,7 +190,8 @@ fn log2_q(x: u64) -> u128 {
 /// is `3.4e-4` from one), so every result is the correctly rounded value.
 fn neg_ln_q16(num: u64, den: u64) -> u32 {
     let log2_ratio = log2_q(den) - log2_q(num);
-    let q16 = (log2_ratio * LN2_Q64 + NEG_LN_HALF) >> NEG_LN_SHIFT;
+    // Half of the last kept unit, added before the shift, rounds to nearest.
+    let q16 = (log2_ratio * LN2_Q64 + (1 << (NEG_LN_SHIFT - 1))) >> NEG_LN_SHIFT;
     // The largest value, at `num = 1` and `den = 2^32`, is 1,453,635.
     u32::try_from(q16).unwrap_or(u32::MAX)
 }
@@ -225,15 +223,18 @@ pub fn encounter_cost(rate: u16) -> u32 {
 /// `u32::MAX` gives 0 and 0 gives 1,453,635, the largest budget.
 #[must_use]
 pub fn draw_budget(u: u32) -> u32 {
-    neg_ln_q16(u64::from(u) + 1, DRAW_DENOMINATOR)
+    neg_ln_q16(u64::from(u) + 1, 1 << 32)
 }
 
 /// The encounter budget one drained step costs: `encounter_cost` of the rate
-/// `table` gives the kind of tile `to`, when every condition below holds, else 0.
+/// `table` gives the encounter kind the step enters, when every condition below
+/// holds, else 0.
 ///
 /// - `mover` is a player;
-/// - the step moved (`from != to`; a bump and a turn in place cost 0);
 /// - the step did not resolve as a warp;
+/// - the step enters an encounter kind (`encounter_step_kind`: a bump and a turn
+///   in place enter none, and neither does a step onto a `None` tile, whatever
+///   rate `table` lists);
 /// - some entry of `table` holds `lead_level` in its band (`lead_level` 0, a
 ///   player with no lead monster, is in no band).
 ///
@@ -258,17 +259,14 @@ pub fn encounter_step_cost(
     let Some(table) = table else {
         return 0;
     };
-    if mover != Mover::Player || from == to || warped {
+    let kind = encounter_step_kind(from, to, map);
+    if mover != Mover::Player || warped || kind == EncounterKind::None {
         return 0;
     }
-    let lead_is_in_a_band = table
-        .entries
-        .iter()
-        .any(|e| (e.min_level.as_u8()..=e.max_level.as_u8()).contains(&lead_level));
-    if !lead_is_in_a_band {
+    if !table.entries.iter().any(|e| e.holds(lead_level)) {
         return 0;
     }
-    encounter_cost(table.rate_of(map.encounter_kind_at(to)))
+    encounter_cost(table.rate_of(kind))
 }
 
 /// Where a wild battle starts if the server drains `pending` from `row`, or
@@ -281,15 +279,17 @@ pub fn encounter_step_cost(
 /// 2. is a warp when it moved onto a warp tile;
 /// 3. takes its `encounter_step_cost` from `left` and 1 from `grace` (both stop
 ///    at 0);
-/// 4. when a warp, puts the character idle on the warp's target tile in the
-///    target zone, facing kept, and sets `grace` to `max_in_flight + 1`. The
-///    arrival tile is not checked for a second warp, and a warp inside one zone
-///    sets `grace` the same way;
+/// 4. when a warp, puts the character on the warp's target tile in the target
+///    zone, facing kept, and sets `grace` to `max_in_flight + 1` (at most 255).
+///    The arrival tile is not checked for a second warp, and a warp inside one
+///    zone sets `grace` the same way;
 /// 5. starts the battle when its cost is above 0 and `left` and `grace` are
 ///    both 0.
 ///
-/// The replay carries on past a warp. A zone `content` has no map for ends it
-/// with `None`.
+/// The replay carries on past a warp, where the server drops what is queued
+/// behind one. The two agree while `pending` holds at most `max_in_flight`
+/// inputs: the `grace` a warp sets outlasts every input after it. A zone
+/// `content` has no map for ends the replay with `None`.
 #[allow(clippy::too_many_arguments)]
 #[must_use]
 pub fn predicted_stop(
@@ -332,7 +332,6 @@ pub fn predicted_stop(
         state = next;
         if let Some(warp) = warp {
             state.pos = warp.to_tile;
-            state.action = ActionState::Idle;
             zone = warp.to_zone;
             grace = max_in_flight.saturating_add(1);
         }
