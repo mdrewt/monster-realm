@@ -363,9 +363,11 @@ receives the acknowledgement and what is left of the queue together with the pos
 up to one tick after the input was accepted, and every other client receives one
 `character` update per step. A battle start empties each battler's private queue and keeps
 its seq (`movement::drop_queued_moves`, from `tactics::start_wild_tactical` and
-`tactics::start_pvp_tactical`), writing no public row; the next tick publishes the empty
-queue. A character whose player is in a battle drains nothing, and `enqueue_move`/`set_move`
-reject new moves during a battle. Quality-Time accrues in `enqueue_move`.
+`tactics::start_pvp_tactical`), writing no public row. The tick decides a drained step's grass
+encounter before it writes that step's `character` row, so a wild battle it starts is published
+with the empty queue in the same update; after a start made by a reducer, the zone's next tick
+publishes the empty queue. A character whose player is in a battle drains nothing, and
+`enqueue_move`/`set_move` reject new moves during a battle. Quality-Time accrues in `enqueue_move`.
 
 `join_game` puts the character where the account's last one stood: it consumes the
 identity's `last_position` row (`movement::take_start`) and uses it when the saved zone
