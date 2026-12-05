@@ -423,6 +423,19 @@ describe('serverContentFrom: the config row with id 0', () => {
     expect(checkContent(serverContentFrom(contentRowsOf(...rows)), 12)).toBe('update-server');
     expect(checkContent(serverContentFrom(rows), 11)).toBe('ok');
   });
+
+  it('keeps the top of the u32 range exact, from the cached row through the verdict [wr261204-h.1]', () => {
+    // WRONG IMPL KILLED: a 32-bit signed coercion in serverContentFrom (`contentVersion | 0`,
+    // `Number(...) | 0`), which turns 4294967295 into -1 and 2147483648 into -2147483648.
+    const top = [{ id: 0, contentVersion: 4294967295 }];
+    expect(serverContentFrom(top)).toBe(4294967295);
+    expect(checkContent(serverContentFrom(top), 4294967295)).toBe('ok');
+    expect(checkContent(4294967294, 4294967295)).toBe('update-server');
+    expect(checkContent(4294967295, 4294967294)).toBe('update-game');
+    const signBit = [{ id: 0, contentVersion: 2147483648 }];
+    expect(serverContentFrom(signBit)).toBe(2147483648);
+    expect(checkContent(serverContentFrom(signBit), 2147483648)).toBe('ok');
+  });
 });
 
 describe('checkContent against the content version this build publishes', () => {

@@ -104,8 +104,9 @@ import { firstContact, type TicketSource, type WorldGateEvent, worldEntryFor } f
  *  linger, retries a rejected set and notices one that never applied. */
 const SCOPE_TICK_MS = 500;
 
-/** The row callbacks of one SDK table handle, as a server check registers them. */
-interface RowEvents {
+/** One SDK table handle, as a server check uses it: the cached rows and the row callbacks. */
+interface CheckedTable<R> {
+  iter(): Iterable<R>;
   onInsert(cb: () => void): void;
   onUpdate(cb: () => void): void;
   onDelete(cb: () => void): void;
@@ -1364,10 +1365,10 @@ export function connect(opts: ConnectionOptions): Connection {
         // again whenever its row changes, from the cache, and only toward refusal: a server whose
         // numbers move away from this client mid-session is left, and a refused page is never
         // admitted.
-        const openCheck = <S>(
-          table: 'module_info' | 'config',
-          rows: RowEvents,
-          read: () => S,
+        const openCheck = <R, S>(
+          name: 'module_info' | 'config',
+          table: CheckedTable<R>,
+          read: (rows: Iterable<R>) => S,
           check: (server: S | 'refused') => ProtocolVerdict,
           onAdmitted: () => void,
         ): void => {
@@ -1381,18 +1382,18 @@ export function connect(opts: ConnectionOptions): Connection {
             }
             if (admitted) return;
             admitted = true;
-            rows.onInsert(rejudge);
-            rows.onUpdate(rejudge);
-            rows.onDelete(rejudge);
+            table.onInsert(rejudge);
+            table.onUpdate(rejudge);
+            table.onDelete(rejudge);
             onAdmitted();
           };
           // TOTAL: a read that throws would leave the client with no verdict, so it is a refusal.
           const rejudge = (): void => {
             let server: S | 'refused';
             try {
-              server = read();
+              server = read(table.iter());
             } catch (err) {
-              console.error(`[net] ${table} could not be read`, err);
+              console.error(`[net] ${name} could not be read`, err);
               server = 'refused';
             }
             judge(server);
@@ -1403,23 +1404,23 @@ export function connect(opts: ConnectionOptions): Connection {
             // of this set decides nothing.
             .onError((ctx) => {
               if (stale() || admitted) return;
-              console.error(`[net] ${table} subscription refused`, subscriptionErrorMessage(ctx));
+              console.error(`[net] ${name} subscription refused`, subscriptionErrorMessage(ctx));
               judge('refused');
             })
-            .subscribe(`SELECT * FROM ${table}`);
+            .subscribe(`SELECT * FROM ${name}`);
         };
         const openContentCheck = (): void =>
           openCheck(
             'config',
             c.db.config,
-            () => serverContentFrom(c.db.config.iter()),
+            serverContentFrom,
             (server) => checkContent(server, opts.clientContentVersion),
             openBaseSet,
           );
         openCheck(
           'module_info',
           c.db.moduleInfo,
-          () => serverProtocolFrom(c.db.moduleInfo.iter()),
+          serverProtocolFrom,
           (server) => checkProtocol(server, opts.clientProtocol),
           openContentCheck,
         );

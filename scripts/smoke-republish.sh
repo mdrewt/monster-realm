@@ -26,12 +26,13 @@ fail() { echo "[smoke-republish] FAIL: $*" >&2; exit 1; }
 VERSION_FILE="game-core/src/lib.rs"
 
 # Restore the file on exit, from a copy taken before the patch, so a local run leaves it byte
-# for byte as it found it, uncommitted edits included (the CI runner is ephemeral). A failed
-# restore is reported: the file would otherwise stay patched with no diagnostic.
+# for byte as it found it, uncommitted edits included (the CI runner is ephemeral). A file that
+# still equals the copy is left alone, so a run that ends before the patch rebuilds nothing. A
+# failed restore is reported: the file would otherwise stay patched with no diagnostic.
 VERSION_FILE_COPY="$(mktemp)"
 cp "$VERSION_FILE" "$VERSION_FILE_COPY"
 restore_version_file() {
-  if cp "$VERSION_FILE_COPY" "$VERSION_FILE"; then
+  if cmp -s "$VERSION_FILE_COPY" "$VERSION_FILE" || cp "$VERSION_FILE_COPY" "$VERSION_FILE"; then
     rm -f "$VERSION_FILE_COPY"
   else
     echo "[smoke-republish] WARNING: could not restore $VERSION_FILE — its bytes before this run are in $VERSION_FILE_COPY" >&2
@@ -84,8 +85,8 @@ BUMP_VERSION=$((ORIG_VERSION + 1))
 # Anchored to the declaration line start so comments/strings elsewhere are not matched.
 sed -i "s/^pub const CONTENT_VERSION: u32 = ${ORIG_VERSION};/pub const CONTENT_VERSION: u32 = ${BUMP_VERSION};/" \
   "$VERSION_FILE"
-# The whole declaration line, exactly once.
-[ "$(grep -cx "pub const CONTENT_VERSION: u32 = ${BUMP_VERSION};" "$VERSION_FILE")" -eq 1 ] \
+# The declaration at a line start, exactly once (what the content-version eval reads).
+[ "$(grep -c "^pub const CONTENT_VERSION: u32 = ${BUMP_VERSION};" "$VERSION_FILE")" -eq 1 ] \
   || fail "CONTENT_VERSION patch failed — expected the declaration to read ${BUMP_VERSION} in $VERSION_FILE"
 log "Phase 3: CONTENT_VERSION patched: $ORIG_VERSION → $BUMP_VERSION"
 

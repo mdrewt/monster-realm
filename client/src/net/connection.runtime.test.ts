@@ -31,7 +31,8 @@ import type { TicketOutcome, TicketSource, WorldGateEvent } from './worldTicket'
 type Cb = (...args: unknown[]) => void;
 /** One `subscriptionBuilder().subscribe(...)` call on the connection handed to onConnect. */
 interface SubRec {
-  /** The base set's string list, one world-scope query string, or the protocol gate's string. */
+  /** The base set's string list, one world-scope query string, the protocol gate's string, or the
+   *  content check's string. */
   query: readonly string[] | string | undefined;
   onApplied?: Cb;
   onError?: Cb;
@@ -4465,8 +4466,9 @@ describe('connect(): the reconnect token storage area follows the target kind', 
 
 // =============================================================================================
 // The protocol gate. Each build first subscribes `SELECT * FROM module_info` alone and
-// judges the cached row with id 0 against the client's protocol. Admitted, it opens the base set
-// as before and keeps judging the row as it changes, only toward refusal. Refused, it names the
+// judges the cached row with id 0 against the client's protocol. Admitted, it goes on to the
+// content check (the section below), which opens the base set once it admits too, and it keeps
+// judging the row as it changes, only toward refusal. Refused, it names the
 // side to update once, closes the connection, calls no reducer, and the page builds no other
 // connection. The SDK is faked (conn0 + the builder above); a build that holds its gate is
 // answered by hand: applied over chosen rows, failed, or with a cache read that throws.
@@ -5193,6 +5195,60 @@ async function ccExpectAdmittedRefusal(
   expect(b.subs.length, `${label}: the scope drives no set`).toBe(before.subs);
 }
 
+/** The page's sign-in state: its first build carries the account credential `acct-jwt`. */
+function ccPrimeAccount(): void {
+  writeAuthKind(globalThis, URI, DB, 'account');
+  H.renew = () => Promise.resolve({ kind: 'ok', token: 'acct-jwt' });
+}
+
+/** Open `b` over `rows` with both gates held: the protocol gate alone, then, once it admits, the
+ *  content gate alone, with nothing else subscribed and no reducer called before its verdict. */
+function ccOpenHeld(b: BuildRec, rows: ConfigRow[], token: string): void {
+  b.holdGate = true;
+  b.holdContentGate = true;
+  b.config.rows = rows;
+  b.onConnect?.(conn0(b), ID, token);
+  expect(
+    b.gate.map((sub) => sub.query),
+    'the protocol gate alone',
+  ).toEqual([MODULE_INFO_QUERY]);
+  expect(b.contentGate, 'no content gate before the protocol verdict').toEqual([]);
+  lpw4Apply(b);
+  ccGate(b);
+  expect(b.subs, 'no base set before the content verdict').toEqual([]);
+  expect(lpw4Reducers(b), 'no reducer before the content verdict').toBe(0);
+}
+
+/** Admit `b` over its default matching row: the content gate, then exactly one base set of 30
+ *  queries; once that applies, joined once, the link live, no side said, nothing closed. */
+function ccAdmitFully(
+  opts: ConnectionOptions,
+  handle: Lpw4Handle,
+  b: BuildRec,
+  token: string,
+): void {
+  b.onConnect?.(conn0(b), ID, token);
+  ccGate(b);
+  expect(b.subs, 'admitted: one subscribe, the base set').toHaveLength(1);
+  expect(b.subs[0]?.query as readonly string[], 'of 30 queries').toHaveLength(30);
+  b.onApplied?.();
+  expect(b.joinGame, 'joined once').toHaveBeenCalledTimes(1);
+  expect(handle.linkFrozen(), 'the link is live').toBe(false);
+  expect(lpw4Mismatches(opts), 'no side said').toEqual([]);
+  expect(b.disconnect, 'nothing closed').not.toHaveBeenCalled();
+}
+
+/** Admit build `i` fully, then drop it and let the rebuild fire. */
+async function ccAdmitAndDrop(
+  opts: ConnectionOptions,
+  handle: Lpw4Handle,
+  i: number,
+): Promise<void> {
+  ccAdmitFully(opts, handle, npBuild(i), 'anon-tok');
+  npBuild(i).onDisconnect?.();
+  await nextAttempt();
+}
+
 describe('connect(): the content check after the protocol gate', { sequential: true }, () => {
   beforeEach(() => {
     vi.useFakeTimers({
@@ -5632,6 +5688,108 @@ describe('connect(): the content check after the protocol gate', { sequential: t
     ccFireRow(b, 'insert', [ccRow(1)]);
     await settle();
     expect(counts(), 'still one of each after a matching re-judge').toEqual([1, 1, 1]);
+  });
+
+  // --------------------------------------------------------------------------- every credential
+  for (const { client, server, side } of [
+    { client: 5, server: 4, side: 'update-server' as const },
+    { client: 5, server: 6, side: 'update-game' as const },
+  ]) {
+    it(`refuses an account-credential build that meets content ${server} against the client's ${client}, saying ${side} once and building nothing after [wr261204-h.1]`, async () => {
+      // WRONG IMPL KILLED: the content check skipped for a signed-in player (an account build
+      // opens the base set as soon as the protocol gate admits).
+      ccPrimeAccount();
+      const opts = ccOpts(client);
+      const handle = connect(opts);
+      await settle();
+      const b = npBuild(0);
+      expect(b.token, 'precondition: an account build').toBe('acct-jwt');
+      ccOpenHeld(b, [ccRow(server)], 'acct-jwt');
+      const before = lpw4Snapshot(opts, b);
+      ccApply(b);
+      await vi.advanceTimersByTimeAsync(5_000);
+      ccExpectRefused(handle, opts, b, side, `account build, server ${server}`, before);
+      await lpw4ExpectTerminal(handle, opts, b, `account build, server ${server}`);
+      expect(H.builds, 'the one build').toHaveLength(1);
+    });
+  }
+
+  it('refuses a forced-anonymous build that meets other content, saying update-game once and building nothing after [wr261204-h.1]', async () => {
+    // WRONG IMPL KILLED: the content check skipped after continueAnonymously() (a forced
+    // anonymous build opens the base set as soon as the protocol gate admits).
+    writeAuthKind(globalThis, URI, DB, 'account');
+    H.renew = () => Promise.resolve({ kind: 'no-session' });
+    const opts = ccOpts(1);
+    const handle = connect(opts);
+    await settle();
+    expect(handle.sessionState(), 'precondition: session expired').toBe('expired');
+    expect(H.builds, 'precondition: parked without building').toHaveLength(0);
+    handle.continueAnonymously();
+    await settle();
+    const b = npBuild(0);
+    expect(b.token, 'precondition: no account credential').not.toBe('acct-jwt');
+    ccOpenHeld(b, [ccRow(2)], 'anon-tok');
+    const before = lpw4Snapshot(opts, b);
+    ccApply(b);
+    await vi.advanceTimersByTimeAsync(5_000);
+    ccExpectRefused(handle, opts, b, 'update-game', 'the forced-anonymous build', before);
+    await lpw4ExpectTerminal(handle, opts, b, 'the forced-anonymous build');
+    expect(H.builds, 'the one build').toHaveLength(1);
+  });
+
+  it('runs the content check on the third build of a page: config alone after its protocol verdict, and other content there refused with update-server [wr261204-h.1]', async () => {
+    // WRONG IMPL KILLED: the content check skipped once the page has had a session over a few
+    // builds (from the third build on, the base set opens as soon as the protocol gate admits).
+    const opts = ccOpts(1);
+    const handle = connect(opts);
+    await settle();
+    await ccAdmitAndDrop(opts, handle, 0);
+    await ccAdmitAndDrop(opts, handle, 1);
+    const b2 = npBuild(2);
+    ccOpenHeld(b2, [ccRow(0)], 'anon-tok');
+    const before = lpw4Snapshot(opts, b2);
+    ccApply(b2);
+    await vi.advanceTimersByTimeAsync(5_000);
+    ccExpectRefused(handle, opts, b2, 'update-server', 'the third build', before);
+    await lpw4ExpectTerminal(handle, opts, b2, 'the third build');
+    expect(H.builds, 'three builds in all').toHaveLength(3);
+  });
+
+  it('refuses an account-credential build admitted with matching content once its config row changes, saying update-game once [wr261204-h.2]', async () => {
+    // WRONG IMPL KILLED: the content check skipped for a signed-in player (no config row handler,
+    // so an account build keeps playing other content).
+    ccPrimeAccount();
+    const opts = ccOpts(1);
+    const handle = connect(opts);
+    await settle();
+    const b = npBuild(0);
+    expect(b.token, 'precondition: an account build').toBe('acct-jwt');
+    ccAdmitFully(opts, handle, b, 'acct-jwt');
+    const before = lpw4Snapshot(opts, b);
+    b.config.rows = [ccRow(2)];
+    ccFireRow(b, 'update', [ccRow(1), ccRow(2)]);
+    await settle();
+    ccExpectRefused(handle, opts, b, 'update-game', 'the account build', before);
+    await lpw4ExpectTerminal(handle, opts, b, 'the account build');
+  });
+
+  it('refuses the third build of a page, admitted with matching content, once its config row changes, saying update-server once [wr261204-h.2]', async () => {
+    // WRONG IMPL KILLED: the content check skipped from the third build on (no config row
+    // handler, so that build keeps playing other content).
+    const opts = ccOpts(1);
+    const handle = connect(opts);
+    await settle();
+    await ccAdmitAndDrop(opts, handle, 0);
+    await ccAdmitAndDrop(opts, handle, 1);
+    const b2 = npBuild(2);
+    ccAdmitFully(opts, handle, b2, 'anon-tok');
+    const before = lpw4Snapshot(opts, b2);
+    b2.config.rows = [ccRow(0)];
+    ccFireRow(b2, 'update', [ccRow(1), ccRow(0)]);
+    await settle();
+    ccExpectRefused(handle, opts, b2, 'update-server', 'the third build', before);
+    await lpw4ExpectTerminal(handle, opts, b2, 'the third build');
+    expect(H.builds, 'three builds in all').toHaveLength(3);
   });
 });
 
