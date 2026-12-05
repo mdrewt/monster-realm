@@ -14,7 +14,7 @@
 //! lives HERE (not `schema.rs`) so the `scheduled(movement_tick)` attribute
 //! reference resolves within the module.
 
-use crate::battle::{lead_party, lead_party_ids, refresh_lead_level, NO_CONSCIOUS_MONSTER_REASON};
+use crate::battle::{lead_party, lead_party_ids, refresh_lead_level};
 use crate::evolution::check_and_evolve;
 use crate::guards::{
     authorize_move, escrowed_monster_ids_of, is_in_ongoing_battle, json_escape, log_reject,
@@ -30,7 +30,7 @@ use crate::schema::{
     player_conversation, species_row, Character, LastPosition, MoveIntent, Player,
     PlayerConversation,
 };
-use crate::tactics::start_wild_tactical;
+use crate::tactics::{start_wild_tactical, WildStartRefusal};
 use crate::{SPRITE_PLAYER, STARTER_SPECIES_ID, ZONE_0};
 use game_core::npc::rules::{in_talk_range, npc_step_due};
 use game_core::{
@@ -777,34 +777,16 @@ pub fn movement_tick(ctx: &ReducerContext, sched: MovementTickSchedule) -> Resul
             // abort the tick, and its own limiter keeps genuine faults visible.
             let encounter_seed: u64 = ctx.random();
             let battle_seed: u64 = ctx.random();
-            if let Err(e) =
+            if let Err(WildStartRefusal::Fault(reason)) =
                 start_wild_tactical(ctx, player_identity, encounter_seed, battle_seed, None)
             {
-                // A deletion-gated walker is refused the encounter as ROUTINE
-                // gameplay, like a fainted party, so this reason must consume neither the error
-                // log nor the limiter window (client-reachable at tick rate: request deletion,
-                // walk grass). it skips ONLY the log/limiter arm — the encounter block is the
-                // last statement of the per-character loop, so re-examine if per-character work
-                // is ever appended after it. COUPLING: keyed by equality on the ONE reason
-                // constant, so a per-state reason split must extend this skip.
-                if e == crate::guards::REJECT_DELETION_GATED {
-                    continue;
-                }
-                // Routine fainted-party reason filtered at source (shared const):
-                // normal gameplay, a non-event like a None roll —
-                // it must consume neither the limiter window nor the suppressed
-                // counter, or a client walking grass with an all-fainted party
-                // could saturate the limiter and mask genuine faults
-                // (species-not-found, stat corruption), which still log below.
-                if e != NO_CONSCIOUS_MONSTER_REASON {
-                    if let Some(suppressed) =
-                        WILD_START_ERR_LIMITER.check(now.0, ENCOUNTER_ERR_WINDOW_MS)
-                    {
-                        log::error!(
-                            "{{\"evt\":\"wild_start_error\",\"zone\":{zone},\"reason\":\"{}\",\"suppressed\":{suppressed}}}",
-                            json_escape(&e)
-                        );
-                    }
+                if let Some(suppressed) =
+                    WILD_START_ERR_LIMITER.check(now.0, ENCOUNTER_ERR_WINDOW_MS)
+                {
+                    log::error!(
+                        "{{\"evt\":\"wild_start_error\",\"zone\":{zone},\"reason\":\"{}\",\"suppressed\":{suppressed}}}",
+                        json_escape(&reason)
+                    );
                 }
             }
         }

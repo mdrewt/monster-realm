@@ -1754,6 +1754,25 @@ fn anchor_monster(m: &Monster, species: &Species) -> BattleMonster {
     }
 }
 
+/// Why `start_wild_tactical` refused, classed where the refusal is decided.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum WildStartRefusal {
+    /// A state ordinary play leaves a walker in: deletion requested, already in a battle, a
+    /// party monster held by a trade, no conscious party monster. The caller starts nothing
+    /// and logs nothing.
+    Routine(String),
+    /// Anything else: content or stored data the start cannot use. The caller logs it.
+    Fault(String),
+}
+
+/// A bare reason raised with `?` is a fault: a routine class is stated at the site that
+/// decides it.
+impl From<String> for WildStartRefusal {
+    fn from(reason: String) -> Self {
+        Self::Fault(reason)
+    }
+}
+
 /// Start a wild tactical battle for `player` (design §3.4) — the ONE live writer of a wild
 /// battle, called by `movement::movement_tick` once the grass trigger fired (bt-16): the
 /// anchor `battle` row (Ongoing, the whole party as side A), `battle_tactical`,
@@ -1779,19 +1798,23 @@ pub(crate) fn start_wild_tactical(
     encounter_seed: u64,
     battle_seed: u64,
     forced_pack: Option<u8>,
-) -> Result<u64, String> {
-    require_subject_not_deleting(ctx, player)?;
+) -> Result<u64, WildStartRefusal> {
+    require_subject_not_deleting(ctx, player).map_err(WildStartRefusal::Routine)?;
     let Some((party_ids, lead_level)) = lead_party(ctx, player) else {
-        return Err("no party monster".to_string());
+        return Err(WildStartRefusal::Fault("no party monster".to_string()));
     };
     check_party_size(party_ids.len())?;
     for (i, mid) in party_ids.iter().enumerate() {
         if party_ids[..i].contains(mid) {
-            return Err(format!("duplicate monster_id {mid} in party"));
+            return Err(WildStartRefusal::Fault(format!(
+                "duplicate monster_id {mid} in party"
+            )));
         }
     }
     if is_in_ongoing_battle(ctx, player) {
-        return Err("already in an ongoing battle".to_string());
+        return Err(WildStartRefusal::Fault(
+            "already in an ongoing battle".to_string(),
+        ));
     }
     let zone_id = ctx
         .db
@@ -1813,7 +1836,9 @@ pub(crate) fn start_wild_tactical(
             .find(mid)
             .ok_or_else(|| format!("party monster {mid} not found"))?;
         if m.owner_identity != player {
-            return Err(format!("monster {mid} not owned by player"));
+            return Err(WildStartRefusal::Fault(format!(
+                "monster {mid} not owned by player"
+            )));
         }
         reject_if_monster_locked(ctx, player, mid)?;
         party.push(m);
@@ -1821,7 +1846,9 @@ pub(crate) fn start_wild_tactical(
     let conscious =
         u8::try_from(party.iter().filter(|m| m.current_hp > 0).count()).unwrap_or(u8::MAX);
     if conscious == 0 {
-        return Err(NO_CONSCIOUS_MONSTER_REASON.to_string());
+        return Err(WildStartRefusal::Routine(
+            NO_CONSCIOUS_MONSTER_REASON.to_string(),
+        ));
     }
     let encounter = generate_encounter(
         &zone.pack_weights,
@@ -1832,11 +1859,13 @@ pub(crate) fn start_wild_tactical(
     .map_err(|e| format!("encounter: {e:?}"))?;
     let pack = match forced_pack {
         None => u8::try_from(encounter.seeds.len()).unwrap_or(MAX_PACK),
-        Some(n) if n == 0 || n > MAX_PACK => return Err("pack must be 1..=3".to_string()),
+        Some(n) if n == 0 || n > MAX_PACK => {
+            return Err(WildStartRefusal::Fault("pack must be 1..=3".to_string()))
+        }
         Some(n) if n > conscious => {
-            return Err(format!(
+            return Err(WildStartRefusal::Fault(format!(
                 "pack {n} exceeds the conscious party ({conscious})"
-            ))
+            )))
         }
         Some(n) => n,
     };
@@ -1846,10 +1875,10 @@ pub(crate) fn start_wild_tactical(
         .ok_or_else(|| "encounter: map index out of pool".to_string())?;
     let map = content.map(map_id)?;
     if map.spawn_b.len() < usize::from(pack) {
-        return Err(format!(
+        return Err(WildStartRefusal::Fault(format!(
             "map {map_id} has {} wild spawns, pack {pack}",
             map.spawn_b.len()
-        ));
+        )));
     }
     // One wild per slot: the grass trigger already happened upstream, so the spawn roll
     // runs with the trigger made total; species and level come from the zone's bands.
@@ -1992,7 +2021,7 @@ pub(crate) fn start_wild_tactical(
             Except::None,
         ) {
             undo_wild_start(ctx, battle_id);
-            return Err(e);
+            return Err(WildStartRefusal::Fault(e));
         }
     } else if let Some(deadline) = deploy_deadline {
         arm_deadline(ctx, battle_id, DEPLOY_WINDOW_UNIT, 0, deadline);
