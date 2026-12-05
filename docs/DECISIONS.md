@@ -2820,6 +2820,32 @@ The design for an address under a public certificate, and how a browser binds su
 `docs/local-play.md` §3, "A browser binds a friends server it reached by address", forks (f) and
 (g).
 
+## A second computer gets no SSH forward to a loopback server; the game does not encrypt its own messages
+
+**Decision.** Until the `wss:` transport of the entry above is built, the guides give a second
+computer no route to a server on the host's loopback: two testers side by side take turns at the
+host's computer. The game does not encrypt messages itself before a plaintext `ws:` connection.
+The SSH forward's verdict is `safe-with-restrictions`: safe only as a dedicated no-shell account
+under a `Match User` block that permits the two forwards, for one tester the host knows, on the
+host's LAN (`docs/local-play-transport-security.md`, §5). The operator ruled to keep it out even
+so until `wss:` is built (<https://github.com/mdrewt/monster-realm/issues/958>); the alternative
+not taken is that form.
+
+**Why.** An SSH login is an account on the host's computer, not a port. Measured on OpenSSH 9.6
+(the same document): with the tester's key in the host's own account every probe succeeded, among
+them reading the SpacetimeDB login that owns the playtest database; with the key options
+`restrict`, `port-forwarding` and `permitopen` it still ran commands and rewrote its own line. The
+restricted form left the two forwards and nothing else, but the tunnel works the same in every
+one of these, four of six setup mistakes leave something open, and port 3000 is the server's
+whole HTTP API. Scored on a rubric fixed beforehand, offering no route came out above that form.
+A websocket does carry ciphertext unchanged, but the SDK sends the stored token in an HTTP request
+before the socket opens, the page arrives over the same unprotected path, and a page loaded over
+`http:` from a LAN address has no `crypto.subtle`: what is left to build is TLS by hand.
+
+**Rules out.** A tester's key in the host's own `authorized_keys`, with or without key options; an
+SSH forward as the way to host for friends or across the internet; encrypting messages in the
+client in place of TLS.
+
 ## A world that is not open refuses an unadmitted identity at connect and in every reducer; the owner relays the door
 
 **Decision.** While a world's access rule is `Password` or `Allowlist`, the connect reducer refuses,
