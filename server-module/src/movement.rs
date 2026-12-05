@@ -32,7 +32,7 @@ use crate::raising::accrue_quality_time;
 use crate::schema::{
     character, encounter, last_position, monster, monster_pub, move_intent, npc, player,
     player_conversation, species_row, Character, LastPosition, MoveIntent, Player,
-    PlayerConversation,
+    PlayerConversation, Relocation,
 };
 use crate::tactics::{start_wild_tactical, WildStartRefusal};
 use crate::{SPRITE_PLAYER, STARTER_SPECIES_ID, ZONE_0};
@@ -62,7 +62,7 @@ pub struct MovementTickSchedule {
 /// Arm `zone_id`'s tick. Idempotent: a zone that already holds a schedule row
 /// keeps that row, so there is never more than one tick per zone per `STEP_MS`.
 /// Called by every path that puts a player's character into a zone (`join_game`,
-/// the tick's warp arm, the load build's `dev_place_character`) and by
+/// the tick's `arrive`, the load build's `dev_place_character`) and by
 /// `ensure_zone_schedules` (init, content sync). The scan is over one row per armed zone.
 pub(crate) fn arm_zone_tick(ctx: &ReducerContext, zone_id: u32) {
     if ctx
@@ -120,26 +120,83 @@ fn reset_npcs_home(ctx: &ReducerContext, zone: u32) {
     }
 }
 
-/// Record where `owner`'s character `entity_id` stands, for the next
-/// `join_game`. Called by `on_disconnect` as it deletes the character, which is
-/// the one place a character is destroyed while its account lives on. Writes
-/// nothing when the character row is already gone (an erased account's socket
-/// closing after the cascade).
+/// Record where `owner`'s character `entity_id` belongs, for the next
+/// `join_game`: the tile of a relocation the zone tick has not applied yet
+/// (`request_relocation`), otherwise the tile it stands on; the facing is the
+/// character's either way. Called by `on_disconnect` as it deletes the
+/// character, which is the one place a character is destroyed while its account
+/// lives on, and before the character's `move_intent` row goes. Writes nothing
+/// when the character row is already gone (an erased account's socket closing
+/// after the cascade).
 pub(crate) fn save_last_position(ctx: &ReducerContext, owner: Identity, entity_id: u64) {
     let Some(ch) = ctx.db.character().entity_id().find(entity_id) else {
         return;
     };
+    let intent = ctx.db.move_intent().entity_id().find(entity_id);
+    let at = intent
+        .and_then(|intent| intent.pending_relocation)
+        .unwrap_or(Relocation {
+            zone_id: ch.zone_id,
+            tile_x: ch.tile_x,
+            tile_y: ch.tile_y,
+        });
     // A row already on record for this owner would make the insert a
     // primary-key conflict, aborting `on_disconnect` with the presence rows
     // still in place.
     ctx.db.last_position().owner_identity().delete(owner);
     ctx.db.last_position().insert(LastPosition {
         owner_identity: owner,
-        zone_id: ch.zone_id,
-        tile_x: ch.tile_x,
-        tile_y: ch.tile_y,
+        zone_id: at.zone_id,
+        tile_x: at.tile_x,
+        tile_y: at.tile_y,
         facing: ch.facing,
     });
+}
+
+/// Ask the zone tick to put character `ch` on `to`. The request goes on the
+/// character's private `move_intent` row, which is created from what the
+/// character publishes when it has none (`seed_intent`); the row's queue, seq
+/// and lock allowance stay as they are. Nothing else is written: position, the
+/// published queue and the ack are the tick's to write. The next tick of the
+/// character's zone applies the request ahead of everything else it does for
+/// the character, and a character deleted before that tick has the tile saved
+/// as its position (`save_last_position`).
+pub(crate) fn request_relocation(ctx: &ReducerContext, ch: &Character, to: Relocation) {
+    match ctx.db.move_intent().entity_id().find(ch.entity_id) {
+        Some(mut intent) => {
+            intent.pending_relocation = Some(to);
+            ctx.db.move_intent().entity_id().update(intent);
+        }
+        None => {
+            ctx.db.move_intent().insert(MoveIntent {
+                pending_relocation: Some(to),
+                ..seed_intent(ch)
+            });
+        }
+    }
+}
+
+/// Put a character on `tile` of `zone_id`, Idle, with nothing queued: how the
+/// tick moves a character other than by a step (a warp, a requested
+/// relocation). One `character` write carries the zone, the tile, the emptied
+/// queue and the ack; one `move_intent` write carries the emptied queue; the
+/// zone arrived in is armed.
+fn arrive(
+    ctx: &ReducerContext,
+    mut row: Character,
+    mut intent: MoveIntent,
+    zone_id: u32,
+    tile: TilePos,
+) {
+    row.zone_id = zone_id;
+    row.tile_x = tile.x;
+    row.tile_y = tile.y;
+    row.action = ActionState::Idle;
+    intent.queue.clear();
+    publish_intent(&mut row, &intent.queue, intent.last_input_seq);
+    ctx.db.character().entity_id().update(row);
+    ctx.db.move_intent().entity_id().update(intent);
+    arm_zone_tick(ctx, zone_id);
 }
 
 /// Where `owner`'s new character starts, consuming the saved position: the
@@ -524,8 +581,8 @@ fn battle_allowance_after_input(ctx: &ReducerContext, reducer: &str) -> Result<O
 ///
 /// Writes only the private `move_intent` row, and nothing when `player` has no
 /// `player` row or no intent row. A start made inside `movement_tick` (a wild
-/// battle) reads the stored row, which still holds the step that tick is
-/// draining; the tick sets the allowance again on its own copy of the row.
+/// battle) reads the row that tick has already written, with the drained step
+/// gone from its queue.
 pub(crate) fn grant_lock_allowance(ctx: &ReducerContext, player: Identity) {
     let Some(p) = ctx.db.player().identity().find(player) else {
         return;
@@ -612,6 +669,9 @@ static WILD_START_ERR_LIMITER: RateLimiter = RateLimiter::new();
 /// `character.acked_seq`: whenever a character's private `move_intent` pair
 /// differs from the published pair, this tick writes the character row, and a
 /// drained step carries position, remaining queue and seq in that one write.
+/// It is also the only writer of a player character's position: a relocation
+/// asked for through `request_relocation` is applied here, in place of that
+/// tick's drain.
 #[spacetimedb::reducer]
 pub fn movement_tick(ctx: &ReducerContext, sched: MovementTickSchedule) -> Result<(), String> {
     if ctx.sender() != ctx.database_identity() {
@@ -681,6 +741,20 @@ pub fn movement_tick(ctx: &ReducerContext, sched: MovementTickSchedule) -> Resul
             // together): the row is created from what the character published.
             None => ctx.db.move_intent().insert(seed_intent(&row)),
         };
+        // A requested relocation comes before everything else the tick does for
+        // the character: the standing branch below would never reach it, and a
+        // step of a kept queue must not be taken ahead of it. The queue and the
+        // lock allowance go with it, so no input aimed from the tile left behind
+        // is drained or admitted from the tile arrived on.
+        if let Some(to) = intent.pending_relocation.take() {
+            intent.lock_allowance = 0;
+            let tile = TilePos {
+                x: to.tile_x,
+                y: to.tile_y,
+            };
+            arrive(ctx, row, intent, to.zone_id, tile);
+            continue;
+        }
         if intent.queue.is_empty() {
             publish_standing(ctx, row, &intent);
             continue;
@@ -697,33 +771,22 @@ pub fn movement_tick(ctx: &ReducerContext, sched: MovementTickSchedule) -> Resul
         // stays in its home zone.
         if let Some(warp) = warp_step(prev, next.pos, map) {
             if is_player_character(ctx, entity_id) {
-                row.zone_id = warp.to_zone;
-                row.tile_x = warp.to_tile.x;
-                row.tile_y = warp.to_tile.y;
-                intent.queue.clear(); // clear queued moves across zone boundary
-                row.action = ActionState::Idle; // arrive idle in new zone
-                publish_intent(&mut row, &intent.queue, intent.last_input_seq);
-                ctx.db.character().entity_id().update(row);
-                ctx.db.move_intent().entity_id().update(intent);
-                arm_zone_tick(ctx, warp.to_zone);
+                arrive(ctx, row, intent, warp.to_zone, warp.to_tile);
                 // skip the encounter trigger — a warp step is not an encounter step
                 continue;
             }
         }
 
-        // Normal (non-warp) path. The encounter is decided first, so the ONE
-        // character write below carries position, the queue and the accepted seq
-        // as the step and any battle it started leave them.
-        if encounter_step_starts_wild_battle(ctx, zone, map, prev, next.pos, entity_id, now) {
-            // The start set the allowance on the stored row, whose queue still
-            // held the step drained above. The `move_intent` write below replaces
-            // that row with this copy, so the allowance is set here from the
-            // queue that remains.
-            intent.lock_allowance = lock_allowance(intent.queue.len());
-        }
+        // Normal (non-warp) path. The intent row is written BEFORE the encounter
+        // is decided and nothing below writes it again: a battle the step starts
+        // works on the stored row (its lock allowance, a relocation asked for by
+        // a battle that also ends inside the start), and what it leaves there
+        // stands. The ONE character write carries position, the queue and the
+        // accepted seq of the step.
+        let intent = ctx.db.move_intent().entity_id().update(intent);
+        roll_encounter_step(ctx, zone, map, prev, next.pos, entity_id, now);
         publish_intent(&mut row, &intent.queue, intent.last_input_seq);
         ctx.db.character().entity_id().update(row);
-        ctx.db.move_intent().entity_id().update(intent);
     }
 
     // NPC wander: deterministic, cadence-gated wander via game_core::npc_decide.
@@ -795,13 +858,14 @@ pub fn movement_tick(ctx: &ReducerContext, sched: MovementTickSchedule) -> Resul
     Ok(())
 }
 
-/// The encounter trigger for one drained step from `prev` to `pos`: whether it
-/// started a wild battle for the player of character `entity_id`. The roll uses
+/// The encounter trigger for one drained step from `prev` to `pos`: it may
+/// start a wild battle for the player of character `entity_id`. The roll uses
 /// the zone's rate for the encounter kind of the tile stepped onto. Every
-/// failure mode is `false`, never a panic, so one character cannot abort the zone
-/// tick. `ctx.random()` is drawn only once every guard above the roll has passed
-/// (a player's step onto a tile of an encounter kind, no battle running, a party,
-/// a well-formed encounter row): once for the trigger roll and, on a hit, twice
+/// failure mode starts nothing and never panics, so one character cannot abort
+/// the zone tick. `ctx.random()` is drawn only once every guard above the roll
+/// has passed (a player's step onto a tile of an encounter kind, no battle
+/// running, a party, a well-formed encounter row): once for the trigger roll and,
+/// on a hit, twice
 /// more for the writer's seeds, whether or not the start is then refused. A
 /// character that fails a guard draws nothing, so it cannot shift the draws of
 /// the characters after it in the same tick.
@@ -809,9 +873,9 @@ pub fn movement_tick(ctx: &ReducerContext, sched: MovementTickSchedule) -> Resul
 /// Of the stored `character` row the start reads the zone alone, which a
 /// non-warp step leaves as it is, so the tick calls this before it writes the
 /// row. A start sets the lock allowance on the stored `move_intent` row
-/// (`grant_lock_allowance`); the tick's own copy of that row is the caller's to
-/// set.
-fn encounter_step_starts_wild_battle(
+/// (`grant_lock_allowance`), which the tick has written by then and does not
+/// write again.
+fn roll_encounter_step(
     ctx: &ReducerContext,
     zone: u32,
     map: &TileMap,
@@ -819,14 +883,14 @@ fn encounter_step_starts_wild_battle(
     pos: TilePos,
     entity_id: u64,
     now: Millis,
-) -> bool {
+) {
     let kind = encounter_step_kind(prev, pos, map);
     if kind == EncounterKind::None {
-        return false;
+        return;
     }
     // Player-only: an NPC character has no `player` row.
     let Some(player) = ctx.db.player().entity_id().filter(entity_id).next() else {
-        return false;
+        return;
     };
     let player_identity = player.identity;
     // A battler's step starts no second battle. The tick drains the queue a
@@ -836,17 +900,17 @@ fn encounter_step_starts_wild_battle(
     // identity: `movement_tick` is scheduler-only, so `ctx.sender()` here is the
     // module's identity, which is in no battle.
     if is_in_ongoing_battle(ctx, player_identity) {
-        return false;
+        return;
     }
     // Lead party level (no party: no encounter); the writer re-reads the party itself.
     let Some((_, player_level)) = lead_party(ctx, player_identity) else {
-        return false;
+        return;
     };
     // The zone's PRIVATE encounter table (a missing row: no encounter). The trigger
     // rolls on this row; the writer re-reads the same registry through `content()`:
     // both are `sync_content` projections of one RON table.
     let Some(enc_row) = ctx.db.encounter().zone_id().find(zone) else {
-        return false;
+        return;
     };
     // A malformed encounter row stops every wild encounter in its zone: logged,
     // rate-limited, and never an abort of the tick.
@@ -861,22 +925,21 @@ fn encounter_step_starts_wild_battle(
                     json_escape(&e)
                 );
             }
-            return false;
+            return;
         }
     };
     let seed: u32 = ctx.random();
     if resolve_encounter(&table, kind, seed, player_level).is_none() {
-        return false;
+        return;
     }
     // The trigger fired: the tactical writer rolls the pack, the map and every wild
     // from `encounter_seed`; `battle_seed` alone feeds the private roll stream.
     let encounter_seed: u64 = ctx.random();
     let battle_seed: u64 = ctx.random();
     match start_wild_tactical(ctx, player_identity, encounter_seed, battle_seed, None) {
-        Ok(_) => true,
-        // Ordinary play (a deletion requested, a party monster held by a trade, no
-        // conscious monster): nothing starts and nothing is logged.
-        Err(WildStartRefusal::Routine(_)) => false,
+        // The battle started, or ordinary play refused it (a deletion requested, a
+        // party monster held by a trade, no conscious monster): nothing is logged.
+        Ok(_) | Err(WildStartRefusal::Routine(_)) => {}
         // Content or stored data the start cannot use: a rate-limited error line,
         // and the tick carries on.
         Err(WildStartRefusal::Fault(reason)) => {
@@ -886,7 +949,6 @@ fn encounter_step_starts_wild_battle(
                     json_escape(&reason)
                 );
             }
-            false
         }
     }
 }

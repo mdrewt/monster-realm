@@ -9494,7 +9494,7 @@ fn wo_wild_ko_armed(fx: &Fixture, w: &World<'_>) -> (u64, u32) {
         u.first_stand = false;
     });
     let action_seq = w.secret(id).action_seq;
-    let lands = |s: u64, i: u64| splitmix64(s ^ action_seq.wrapping_add(i)) % 100 == 0;
+    let lands = |s: u64, i: u64| splitmix64(s ^ action_seq.wrapping_add(i)).is_multiple_of(100);
     let seed = (1..1_000_000u64)
         .find(|&s| lands(s, 0) && lands(s, 1))
         .expect("a seed steers the next two rolls");
@@ -10234,7 +10234,7 @@ fn a_lost_wild_battle_with_a_conscious_monster_on_the_bench_neither_heals_nor_mo
         });
     }
     let action_seq = w.secret(id).action_seq;
-    let lands = |s: u64, i: u64| splitmix64(s ^ action_seq.wrapping_add(i)) % 100 == 0;
+    let lands = |s: u64, i: u64| splitmix64(s ^ action_seq.wrapping_add(i)).is_multiple_of(100);
     let seed = (1..1_000_000u64)
         .find(|&s| lands(s, 0) && lands(s, 1))
         .expect("a seed steers the next two rolls");

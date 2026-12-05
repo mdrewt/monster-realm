@@ -99,6 +99,12 @@ pub struct PlayerHandle {
 /// player is in an ongoing battle: a battle start sets it from the queue's length
 /// (`movement::grant_lock_allowance`) and each admitted input takes one. It is
 /// read only during a battle and never published.
+///
+/// `pending_relocation` is a tile the zone tick is asked to put the character on
+/// (`movement::request_relocation`; a whiteout asks for a heal location's). The
+/// next tick of the character's zone applies it before anything else it does for
+/// the character and clears it, along with the queue and the lock allowance; a
+/// character deleted first has the tile saved as its position. Never published.
 #[spacetimedb::table(accessor = move_intent)]
 pub struct MoveIntent {
     #[primary_key]
@@ -111,7 +117,8 @@ pub struct MoveIntent {
     pub pending_relocation: Option<Relocation>,
 }
 
-/// A tile of a zone a character is to be put on.
+/// A tile of a zone the tick is asked to put a character on
+/// (`MoveIntent::pending_relocation`).
 #[derive(spacetimedb::SpacetimeType, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Relocation {
     pub zone_id: u32,

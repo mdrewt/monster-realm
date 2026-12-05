@@ -892,6 +892,12 @@ fn store(
 /// rows, disarms every schedule row but `except`, runs the one settlement
 /// (`tactics_settle::settle`, per the `Close` kind) and arms the 24 h GC. `hp_ok` gates the
 /// settlement's rewards and penalty (no rewards on a failed write-back, either side).
+///
+/// Last, whatever the `Close` kind, each of the anchor's two identities whose stored party
+/// holds no conscious monster whites out (`raising::white_out_if_fainted`: a free full heal and
+/// a relocation to a heal location, applied by the zone tick). The trigger is the party, not
+/// the outcome: the write-back of a settled close and the unit HP a fallback close writes can
+/// both leave a party with nothing standing. A finish with no anchor names nobody.
 fn finish(
     ctx: &ReducerContext,
     anchor: Option<Battle>,
@@ -974,6 +980,13 @@ fn finish(
         }
     }
     arm_gc(ctx, battle_id, now_ms.saturating_add(GC_DELAY_MS));
+    // The whiteout, last: it reads the party as the write-back above left it, and its heal
+    // must not reach the settlement, which pays and penalises on the battle's result.
+    if let Some(anchor) = &anchor {
+        for participant in [anchor.player_identity, anchor.opponent_identity] {
+            crate::raising::white_out_if_fainted(ctx, participant);
+        }
+    }
 }
 
 /// Close a battle as `Fled` with NO HP write: a Deploying battle (design §3.3, §3.7), an
