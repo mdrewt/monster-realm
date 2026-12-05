@@ -139,8 +139,8 @@ pub enum TileKind {
     Path,
     /// `:`, GID 4, walkable; encounter kind `Sand`.
     Sand,
-    /// `w`, GID 5, blocks; the shore band is drawn where it meets land. Encounter
-    /// kind `Water`, which no step reaches while the class blocks.
+    /// `w`, GID 5, walkable: a character wades it. The shore band is drawn where it
+    /// meets land. Encounter kind `Water`.
     ShallowWater,
     /// `W`, GID 6, blocks; borders only water (`validate_zone_maps`).
     DeepWater,
@@ -228,9 +228,12 @@ impl TileKind {
     #[must_use]
     pub fn is_walkable(self) -> bool {
         match self {
-            TileKind::Floor | TileKind::TallGrass | TileKind::Path | TileKind::Sand => true,
+            TileKind::Floor
+            | TileKind::TallGrass
+            | TileKind::Path
+            | TileKind::Sand
+            | TileKind::ShallowWater => true,
             TileKind::Wall
-            | TileKind::ShallowWater
             | TileKind::DeepWater
             | TileKind::Rock
             | TileKind::Tree

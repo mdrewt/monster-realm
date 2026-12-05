@@ -7,13 +7,15 @@ use game_core::apply_move_coded;
 
 fn main() {
     // [x, y, facing, action, started, input_kind, step_dir, now]
-    let vectors: [[i64; 8]; 6] = [
-        [1, 1, 0, 0, 0, 0, 2, 1000], // Step East -> move
-        [1, 1, 0, 0, 0, 0, 0, 1000], // Step North into border wall -> bump
-        [3, 3, 2, 0, 0, 1, 0, 1000], // Jump (facing East) into inner wall -> hop in place
-        [1, 1, 2, 0, 0, 1, 0, 1000], // Jump (facing East) -> move
-        [8, 5, 1, 0, 0, 0, 1, 1000], // Step South into border wall -> bump
-        [2, 2, 3, 0, 0, 0, 3, 1000], // Step West -> move
+    let vectors: [[i64; 8]; 8] = [
+        [1, 1, 0, 0, 0, 0, 2, 1000],  // Step East -> move
+        [1, 1, 0, 0, 0, 0, 0, 1000],  // Step North into border wall -> bump
+        [3, 3, 2, 0, 0, 1, 0, 1000],  // Jump (facing East) into inner wall -> hop in place
+        [1, 1, 2, 0, 0, 1, 0, 1000],  // Jump (facing East) -> move
+        [8, 5, 1, 0, 0, 0, 1, 1000],  // Step South into border wall -> bump
+        [2, 2, 3, 0, 0, 0, 3, 1000],  // Step West -> move
+        [3, 12, 2, 0, 0, 0, 2, 1000], // Step East onto shallow water -> move
+        [4, 12, 2, 0, 0, 1, 0, 1000], // Jump (facing East) across shallow water -> move
     ];
     let items: Vec<String> = vectors
         .iter()

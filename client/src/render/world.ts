@@ -19,6 +19,10 @@
 // wap-5: characters draw from the hero atlas (`atlasAssets.ts`), loaded beside the kit;
 // without it they fall back to the procedural `PlaceholderAssets`.
 //
+// Wading: a character over shallow water is drawn without the bottom rows of its frame.
+// `terrainLayout.ts` decides the depth and the rows and owns the clipped textures;
+// `drawCharacters` applies them in the per-entity pass.
+//
 // wap-6: landmarks and warp markers are laid out from the map's content rows by
 // `decorLayout.ts`. Landmarks join the actors' row z-order (two tiles tall, bottom-
 // anchored, so the top half rises over the row above); warp markers are ground decals
@@ -92,6 +96,9 @@ import {
   layoutTerrain,
   planChunks,
   type TerrainFrameInput,
+  type TerrainSource,
+  WadeClips,
+  wadeDepth,
   waterFrameIndex,
 } from './terrainLayout';
 import { appInitOptions, type ViewportScale, viewportScale, worldToScreen } from './viewport';
@@ -100,10 +107,11 @@ import { zIndexForEntity } from './zorder';
 
 const WALL_COLOR = 0x222838;
 const FLOOR_COLOR = 0x10131a;
-// Grass is walkable floor PLUS an additive overlay (M8c) — the tile the wild
-// encounter triggers on. Visual-SSOT: the overlay is driven by `map.isGrass`,
-// never a hard-coded grid.
+// Grass is walkable floor PLUS an additive overlay (M8c). Visual-SSOT: the overlay
+// is driven by `map.isGrass`, never a hard-coded grid.
 const GRASS_COLOR = 0x1f4d2b;
+// Shallow water in the flat fallback: walkable, so the wall pass leaves it to this.
+const FLAT_WATER_COLOR = 0x1d3f5e;
 /** The kit atlas json beside its png in `client/public/assets/` (served at `assets/`). */
 const KIT_ATLAS_URL = `assets/${TERRAIN_KIT_FILE.replace(/\.png$/, '.json')}`;
 /** The hero atlas json beside its png (wap-5). */
@@ -220,6 +228,9 @@ export class WorldRenderer {
   readonly #decor = new Container();
   readonly #actors = new Container();
   readonly #views = new Map<bigint, CharacterView>();
+  // The clipped frames wading characters show. Released in destroy(), and with the
+  // placeholder textures on a context restore.
+  readonly #wade = createWadeClips();
   readonly #registry = new ViewRegistry();
   readonly #camera = new FollowCamera();
   // The resolved viewport scale, tracked by resize() so render() can compute the
@@ -445,8 +456,10 @@ export class WorldRenderer {
     if (app === undefined) return;
     capBatchTextures(app);
     if (this.#assets?.contextRestored !== undefined) {
-      // Views hold the dropped textures: recreate them on the next render().
+      // Views hold the dropped textures: recreate them on the next render(). The
+      // wading clips are cut from those textures, so they go with them.
       this.clear();
+      this.#wade.clear();
       this.#assets.contextRestored();
     }
     try {
@@ -572,19 +585,23 @@ export class WorldRenderer {
     this.#water = [];
   }
 
-  /** The pre-wap-4 flat look: wall rects + the tall-grass overlay over the floor clear. */
+  /** The pre-wap-4 flat look: wall rects, shallow-water rects and the tall-grass overlay
+   *  over the floor clear. */
   #drawFlat(map: TileMap): void {
     const g = new Graphics();
-    // Floor/wall pass.
+    // Floor/wall pass. Shallow water is walkable, so it gets its own colour here: a
+    // wading character is clipped over it.
     for (let y = 0; y < map.height; y++) {
       for (let x = 0; x < map.width; x++) {
         if (!map.isWalkable(x, y)) {
           g.rect(x * TILE_PX, y * TILE_PX, TILE_PX, TILE_PX).fill(WALL_COLOR);
+        } else if (map.terrainAt(x, y) === 'ShallowWater') {
+          g.rect(x * TILE_PX, y * TILE_PX, TILE_PX, TILE_PX).fill(FLAT_WATER_COLOR);
         }
       }
     }
     // Grass overlay pass (M8c): additive, AFTER floor/wall. Grass is still
-    // walkable floor; the overlay marks where a wild encounter can trigger.
+    // walkable floor; the overlay marks the tall grass.
     for (let y = 0; y < map.height; y++) {
       for (let x = 0; x < map.width; x++) {
         if (map.isGrass(x, y)) {
@@ -613,7 +630,7 @@ export class WorldRenderer {
   }
 
   /** Render one frame: pool create/destroy (teardown on despawn — no ghost),
-   *  mutate each view in place, apply a stable z-order, and scroll the
+   *  mutate each view in place, apply a stable z-order and the wading clip, and scroll the
    *  follow-camera to keep the own entity centred. `frame` (wap-4) carries the
    *  injected clock + reduced-motion bit for the water and warp-marker animations;
    *  omitted ⟹ both hold. */
@@ -652,13 +669,7 @@ export class WorldRenderer {
     // e-4: update position + set zIndex in the same pass so newly-spawned sprites
     // (just addChild'd above with default zIndex=0) get their depth assigned before
     // Pixi's sortableChildren sort fires at the next render tick.
-    for (const e of entities) {
-      const view = this.#views.get(e.entityId);
-      if (view !== undefined) {
-        view.update(e.x, e.y, e.action, e.facing);
-        view.sprite.zIndex = zIndexForEntity(e.y);
-      }
-    }
+    drawCharacters(this.#views, entities, this.#map, this.#wade);
     // M11c follow-camera: translate the stage so the own entity stays centred.
     const map = this.#map;
     const app = this.#app;
@@ -762,6 +773,9 @@ export class WorldRenderer {
 
   destroy(): void {
     this.clear();
+    // The wading clips share their base frames' sources: release them before the
+    // provider's textures.
+    this.#wade.clear();
     // #28c: provider textures (generated placeholders, or the hero sheet) are not in
     // the stage tree, so app.destroy(true) alone leaks them — release them explicitly first.
     this.#assets?.destroy?.();
@@ -785,6 +799,50 @@ export class WorldRenderer {
     this.#app?.canvas.removeEventListener('webglcontextrestored', this.#onContextRestored);
     this.#app?.destroy(true);
     this.#app = undefined;
+  }
+}
+
+/** A texture over `base`'s source that hides the bottom `rows` rows of `base`'s orig
+ *  rect and leaves the rest where it was: the frame and the trim both lose those rows
+ *  from their bottom, the orig size stays. `base` is not changed. Frames are unrotated. */
+export function sunkTexture(base: Texture, rows: number): Texture {
+  const { frame, orig } = base;
+  const trim = base.trim ?? new Rectangle(0, 0, orig.width, orig.height);
+  const kept = Math.max(0, Math.min(trim.height, orig.height - rows - trim.y));
+  return new Texture({
+    source: base.source,
+    frame: new Rectangle(frame.x, frame.y, frame.width, kept),
+    orig: new Rectangle(0, 0, orig.width, orig.height),
+    trim: new Rectangle(trim.x, trim.y, trim.width, kept),
+  });
+}
+
+/** The clip cache the renderer draws wading characters from: a frame's height is its
+ *  orig height, and destroying a clip leaves the source it shares with its base alive. */
+export function createWadeClips(): WadeClips<Texture> {
+  return new WadeClips<Texture>(
+    (base) => base.orig.height,
+    sunkTexture,
+    (clipped) => clipped.destroy(false),
+  );
+}
+
+/** The per-entity pass of a frame, in `entities` order: each entity that has a view is
+ *  moved and posed, given its row z-order, and clipped to the depth it stands at in
+ *  `map`'s shallow water. The water hides the bottom rows of its frame; its top edge and
+ *  its position stay. An entity with no view is skipped. */
+export function drawCharacters(
+  views: ReadonlyMap<bigint, CharacterView>,
+  entities: readonly RenderEntity[],
+  map: TerrainSource | undefined,
+  wade: WadeClips<Texture>,
+): void {
+  for (const e of entities) {
+    const view = views.get(e.entityId);
+    if (view === undefined) continue;
+    view.update(e.x, e.y, e.action, e.facing);
+    view.sprite.zIndex = zIndexForEntity(e.y);
+    wade.apply(view.sprite, wadeDepth(map, e.x, e.y));
   }
 }
 

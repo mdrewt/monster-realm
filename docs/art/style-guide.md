@@ -329,7 +329,7 @@ zone's encounter table gives that kind.
 | tall grass | `TallGrass` | `~` | 2 | yes | `Grass` | |
 | path | `Path` | `=` | 3 | yes | none | |
 | sand | `Sand` | `:` | 4 | yes | `Sand` | |
-| shallow water | `ShallowWater` | `w` | 5 | no | `Water` | animated; shore band where it meets land; it blocks, so no step lands on it |
+| shallow water | `ShallowWater` | `w` | 5 | yes | `Water` | animated; shore band where it meets land; a character wades it, drawn without the bottom 5/16 of its frame (10 of 32 rows); NPCs keep off it |
 | deep water | `DeepWater` | `W` | 6 | no | none | darker than shallow; animated; borders only water |
 | rock | `Rock` | `^` | 7 | no | none | |
 | tree | `Tree` | `T` | 8 | no | none | |

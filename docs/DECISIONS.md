@@ -625,6 +625,44 @@ public queue holds one, whoever queued it.
 
 The rule's two arms and how `Face` crosses the wasm boundary: `ARCHITECTURE.md` "Movement".
 
+## Shallow water is waded: the water clips a character's lower body, and NPCs keep off it
+
+**Decision.** `ShallowWater` is walkable and `DeepWater` is not. The class table in game-core is
+the one rule, so the server's tick and the client's prediction accept the same step. A step onto
+shallow water is a step onto a tile of the `Water` encounter kind: it can start a wild battle, at
+the rate the zone's encounter table gives `Water`. Zone 0's table is frozen and rates no `Water`,
+so its ponds are waded and start nothing; zone 1 rates it.
+
+A character over shallow water is drawn with its lower body clipped by the water surface. The
+client hides the bottom 5/16 of its frame (10 rows of the 32-row hero frame, about its legs),
+leaves its top edge and its position where they are, and ramps the hidden rows across a step
+between land and water. There is no wading art: the clip is a texture over the same atlas frame.
+This draw is a default (`decision-defaulted:955-wading-draw=lower body clipped by the water
+surface`) the operator may overrule.
+
+An NPC does not wade, which is also a default the operator may overrule
+(`decision-defaulted:955-npc-wade=no`). `npc_decide` leaves a shallow-water tile out of its wander
+set, and an NPC outside its radius whose way home leads into shallow water waits where it stands.
+Wander paths and talk positions are the ones the content was authored with.
+
+**Why.** The operator chose to make shallow water enterable (decision issue
+<https://github.com/mdrewt/monster-realm/issues/955>): the `Water` kind had its own rate and no
+step could reach it, and walkable shallows put it in play with no content or schema change.
+Clipping the frame shows a character standing in water with the art that exists. NPC content was
+placed in a world where water blocked, so an NPC that could wade would leave the tiles its
+conversation is reached from. The NPC rule lives in `npc_decide`, not in `apply_move`, so the
+movement rule stays one class table for every mover.
+
+**Rules out.** A walkability rule outside the class table: a per-zone or per-mover override, or a
+water check of the client's own. Making `DeepWater` walkable without a swim rule. Drawing a wader
+by moving or scaling its sprite (the camera and the row z-order read its position). An NPC whose
+content puts its spawn or home on shallow water: a test holds the shipped rows to this, the content
+loader does not check it, and with a wander radius above 0 such an NPC would leave its home tile
+and never return. Choosing "any walkable tile" for a bot, a spawn or a load driver without a
+reachability check: zone 0's north-east pond is walkable and sealed by trees and rock.
+
+The class table and the draw: `ARCHITECTURE.md` "Terrain grammar" and "Render layers".
+
 ## Reconnect backoff climbs one rung per failed attempt
 
 **Decision.** The client owns its reconnect policy: a pure state machine that its connection
