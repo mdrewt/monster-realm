@@ -226,8 +226,9 @@ const sameTile = (a: Tile | null, b: Tile): boolean => a !== null && a.x === b.x
 
 const tileName = (t: Tile | null): string => (t === null ? '(none)' : `(${t.x},${t.y})`);
 
-/** A tile a scripted walk may enter: in bounds, walkable, NOT tall grass (an encounter rolls
- *  only on stepping onto grass) and NOT a warp source (stepping on one changes zone). */
+/** A tile a scripted walk may enter: in bounds, walkable, NOT tall grass and NOT a warp source
+ *  (stepping on one changes zone). It reads the grass layer alone: in a zone whose encounter
+ *  table rates another kind (zone 1 rates sand), the caller keeps the walk off those tiles. */
 export function safeTile(map: RawTileMap, t: Tile): boolean {
   if (t.x < 0 || t.y < 0 || t.x >= map.width || t.y >= map.height) return false;
   const i = t.y * map.width + t.x;
