@@ -171,7 +171,7 @@ pub(crate) fn require_commitment_predates_deletion(
 /// path the CALLER owns observability — `tactics::start_wild_tactical` logs none of
 /// its `Err` returns — and a `log_reject` call here would be an unbounded,
 /// client-triggered warn stream, roughly one line per second per deleting walker
-/// on grass for the whole grace window, on a refusal the scheduler treats as a
+/// on encounter tiles for the whole grace window, on a refusal the scheduler treats as a
 /// routine non-event.
 pub(crate) fn require_subject_not_deleting(
     ctx: &ReducerContext,

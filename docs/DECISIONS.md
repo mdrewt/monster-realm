@@ -1241,7 +1241,7 @@ Deletion and Export.
 
 ## Battles run on one engine at a time; the tactical cutover was a flip, not a toggle
 
-**Decision.** Both live battle starts, a grass encounter and an accepted challenge, open a tactical
+**Decision.** Both live battle starts, a wild encounter and an accepted challenge, open a tactical
 battle and nothing else. The module declares no 1v1 table, reducer or pick type, and tests over the
 generated module definition hold that none is declared. What stays of the 1v1 engine is what a
 production path calls: the server keeps the write-back, terminal-sweep, faint-penalty and disconnect
@@ -1411,26 +1411,32 @@ out are enforced by a checked predicate instead. Whether a table is scheduled is
 publish, so a scheduled table ships together with its reducer. A new table is classified in the
 data-lifecycle manifest, and a new column on an exportable table forces an explicit export-or-omit
 decision in that table's export serializer. A table or column whose job has moved stays in place,
-unused, until a consolidation. A consolidation is a slice whose spec declares it. It removes what
-additive changes left unused in one break, ships with a wipe of every database, and raises the
+unused, until a consolidation. A consolidation is a slice whose spec declares it. In one break it
+removes what additive changes left unused, or gives a column a shape no additive change can, and it
+ships with a wipe of every database. Where it breaks an entry of the wire contract it raises the
 oldest client protocol the module serves to its new protocol number, so every client built before it
-is told to update the game. The schema snapshot checks refuse a removal, a reorder or a type change
-against the merge base, except for a consolidation the checks' own declared list names, and the
-declaration lasts one schema change.
+is told to update the game; where it changes only what no client reads, both protocol numbers stay
+as they are. The schema snapshot checks refuse a removal, a reorder or a type change against the
+merge base, except for a consolidation the checks' own declared list names, and the declaration
+lasts one schema change.
 
 **Why.** SpacetimeDB's automatic migration accepts only appended columns with defaults. Anything
 else needs `--delete-data`, which wipes every player. While no database holds data the game has
 promised to keep, a wipe costs nothing, and carrying dead tables into early access would cost every
 later reader of the schema, the deletion cascade and the export. So the unused parts go in declared
-breaks before early access, and the additive rule holds between them and after the last one.
+breaks before early access, and the additive rule holds between them and after the last one. The
+private `encounter` table holds a zone's per-kind rates in one list column by a consolidation the
+operator ordered (monster-realm#946): no server runs in production, the engineers wipe their local
+databases, and with a list a new encounter kind costs no column. Its table is private, so it breaks
+no wire-contract entry and moves neither protocol number.
 
 **Rules out.** Mid-struct column inserts, column removals, and type changes on a live table outside
 a consolidation. An appended list column: a column default is a constant, and SpacetimeDB 2.16.1
-refuses a `Vec` there at compile time (`#[default(Vec::new())]`, E0493), so per-member data is
-appended as one defaulted scalar column per member (`encounter` holds one rate column per encounter
-kind). A consolidation once a database holds player data the game keeps. A slice skipping
-the merge-base comparison on its own authority: a consolidation is declared by its spec; the slice
-that runs it cannot declare one on its own authority.
+refuses a `Vec` there at compile time (`#[default(Vec::new())]`, E0493), so between consolidations
+per-member data is appended as one defaulted scalar column per member, and a list column arrives
+with its table or in a consolidation. A consolidation once a database holds player data the game
+keeps. A slice skipping the merge-base comparison on its own authority: a consolidation is declared
+by its spec; the slice that runs it cannot declare one on its own authority.
 
 The default encoding, the export fixtures, the wipe runbook and the snapshot checks' declared list:
 `ARCHITECTURE.md` "Schema and privacy model".

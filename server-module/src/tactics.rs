@@ -1786,7 +1786,7 @@ impl From<String> for WildStartRefusal {
 }
 
 /// Start a wild tactical battle for `player` (design §3.4) — the ONE live writer of a wild
-/// battle, called by `movement::movement_tick` once the grass trigger fired (bt-16): the
+/// battle, called by `movement::movement_tick` once the encounter trigger fired (bt-16): the
 /// anchor `battle` row (Ongoing, the whole party as side A), `battle_tactical`,
 /// `battle_secret`, one `battle_wild_unit` per wild and the side-A clock; a pack of 1
 /// auto-deploys the remembered formation and starts at once, a pack ≥ 2 opens the
@@ -2042,7 +2042,7 @@ pub(crate) fn start_wild_tactical(
 
 /// Delete every row `start_wild_tactical` wrote for `battle_id` before a late refusal (the
 /// anchor, the tactical row, the secret, the wild units, the side-A clock). The native host
-/// has no rollback and the grass caller swallows the `Err`, so the writer compensates itself.
+/// has no rollback and the encounter trigger swallows the `Err`, so the writer compensates itself.
 fn undo_wild_start(ctx: &ReducerContext, battle_id: u64) {
     ctx.db.battle_clock().battle_id().delete(battle_id);
     ctx.db.battle_wild_unit().battle_id().delete(battle_id);

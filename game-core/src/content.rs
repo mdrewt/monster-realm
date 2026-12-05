@@ -708,7 +708,6 @@ pub fn validate_encounters(
         }
         let mut seen_kinds = std::collections::BTreeSet::new();
         for kind_rate in &table.rates {
-            // The server stores a rate for the kinds in `RATED` and for no other.
             if !EncounterKind::RATED.contains(&kind_rate.kind) {
                 return Err(format!(
                     "encounter table for zone {} lists a rate for the {:?} kind",

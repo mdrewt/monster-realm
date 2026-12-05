@@ -3,7 +3,6 @@
 //! the client predictor both call THIS function, so prediction can never
 //! numerically diverge from authority.
 
-pub use crate::types::EncounterKind;
 use crate::types::{
     action_code, action_from_code, dir_code, dir_from_code, ActionState, CharacterState, Millis,
     MoveInput, TileKind, TilePos,
@@ -83,6 +82,11 @@ pub fn check_party_slot(slot: u8, occupied_slots: &[u8]) -> Result<(), SlotError
     }
     Ok(())
 }
+
+/// The kind of wild encounter a tile can start (`TileMap::encounter_kind_at`,
+/// `encounter_step_kind`). It is defined beside the terrain class table, which
+/// maps each class to its kind.
+pub use crate::types::EncounterKind;
 
 /// The single M1 zone's hand-authored art (`zone_id = 0`). A `const`-style source
 /// until M11 swaps in the Tiled→RON pipeline; the swap is localized to

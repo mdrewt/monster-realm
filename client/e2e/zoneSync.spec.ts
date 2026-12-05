@@ -122,7 +122,7 @@ test.describe
       // LOUD world-fact guard (14r-e deflake, red-team finding): every hardcoded
       // East/West step in this suite relies on the zone-0 y=1 corridor being walkable
       // and GRASS-FREE — a grass tile there re-arms the wild-encounter flake this
-      // suite was cured of (encounter_rate 200/1000; an ongoing battle rejects every
+      // suite was cured of (zone 0's Grass rate is 200/1000; an ongoing battle rejects every
       // later enqueue_move, and the 12.5c-1-idempotent re-latch then times out with
       // an error that names none of this). The (3..8, 1) tiles are NOT on the
       // content-authoring protected list in game-core/src/world.rs, so a legal art
@@ -336,7 +336,7 @@ test.describe
       // direction is incidental — the step exists only to trigger a server batch — but the
       // trajectory through tests 1-2 (spawn (1,1) → East → East) parks the character at
       // (3,1), and 'South' lands on (3,2), a GRASS tile in the frozen zone-0 art. Zone 0's
-      // encounter_rate is 200/1000, so that step started a wild battle in ~20% of runs;
+      // Grass rate is 200/1000, so that step started a wild battle in ~20% of runs;
       // an ongoing battle refuses enqueue_move past its lock allowance, and the NEXT test's
       // sawFractionalOwnMotion re-latch then times out. 'East' → (4,1) stays on the
       // grass-free y=1 corridor row ("#........#") and can never roll an encounter.
