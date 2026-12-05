@@ -261,7 +261,7 @@ pub fn attempt_recruit(chance: u16, roll: u32) -> bool {
 #[cfg(test)]
 mod m8_7c_tests {
     use super::*;
-    use crate::taming::types::{EncounterEntry, EncounterTable};
+    use crate::taming::types::{EncounterEntry, EncounterTable, KindRate};
 
     /// Helper: construct a Level(1) without repeating the expect string.
     fn lvl1() -> Level {
@@ -301,7 +301,10 @@ mod m8_7c_tests {
 
         let table = EncounterTable {
             zone_id: 99,
-            encounter_rate: 1000,
+            rates: vec![KindRate {
+                kind: EncounterKind::Grass,
+                rate: 1000,
+            }],
             entries,
         };
 
@@ -345,7 +348,10 @@ mod m8_7c_tests {
 
         let table = EncounterTable {
             zone_id: 98,
-            encounter_rate: 1000,
+            rates: vec![KindRate {
+                kind: EncounterKind::Grass,
+                rate: 1000,
+            }],
             entries,
         };
 
@@ -442,7 +448,10 @@ mod m8_7c_tests {
         };
         let table = EncounterTable {
             zone_id: 0,
-            encounter_rate: 100,
+            rates: vec![KindRate {
+                kind: EncounterKind::Grass,
+                rate: 100,
+            }],
             entries: vec![entry(101), entry(202), entry(303)],
         };
         assert_eq!(roll_encounter(&table, 0, lvl1()), Some(101));

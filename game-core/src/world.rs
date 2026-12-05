@@ -1279,6 +1279,16 @@ mod tests {
         assert_eq!(MOVE_QUEUE_CAP, 2);
     }
 
+    /// The client keeps at most two inputs in flight, and every one fits the
+    /// server's move queue.
+    #[test]
+    fn max_inputs_in_flight_is_2_and_fits_the_queue() {
+        let in_flight = std::hint::black_box(super::MAX_INPUTS_IN_FLIGHT);
+        let cap = std::hint::black_box(MOVE_QUEUE_CAP);
+        assert_eq!(in_flight, 2);
+        assert!(cap >= usize::from(in_flight));
+    }
+
     proptest! {
         // Totality + determinism over arbitrary states (incl. extreme coords).
         #[test]
@@ -2306,8 +2316,9 @@ mod tests {
         )
         .pos;
         assert_eq!(next, tp(8, 3), "WAP8.2: East from (7,3) must land on (8,3)");
-        assert!(
-            !super::stepped_onto_grass(tp(7, 3), tp(8, 3), &map),
+        assert_ne!(
+            super::encounter_step_kind(tp(7, 3), tp(8, 3), &map),
+            super::EncounterKind::Grass,
             "WAP8.2: stepping onto the heal tile must not trigger an encounter"
         );
         assert!(!map.is_grass(tp(8, 3)), "WAP8.2: (8,3) must not be grass");
@@ -2909,7 +2920,7 @@ mod tests {
                 Millis(1),
             );
             assert_eq!(
-                super::stepped_onto_grass(from, r.pos, &m),
+                super::encounter_step_kind(from, r.pos, &m) == super::EncounterKind::Grass,
                 y == 2,
                 "{name}: the trigger fires only on a move onto TallGrass"
             );
@@ -2918,12 +2929,14 @@ mod tests {
         let grass = TilePos { x: 0, y: 0 };
         let path = TilePos { x: 1, y: 0 };
         assert!(!strip.is_grass(path), "Path is not grass");
-        assert!(
-            !super::stepped_onto_grass(grass, path, &strip),
+        assert_ne!(
+            super::encounter_step_kind(grass, path, &strip),
+            super::EncounterKind::Grass,
             "TallGrass -> Path must not trigger"
         );
-        assert!(
-            super::stepped_onto_grass(path, grass, &strip),
+        assert_eq!(
+            super::encounter_step_kind(path, grass, &strip),
+            super::EncounterKind::Grass,
             "Path -> TallGrass must trigger"
         );
     }

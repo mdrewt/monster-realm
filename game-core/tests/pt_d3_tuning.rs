@@ -277,11 +277,11 @@ fn pt_d3_content_sanity_bands() {
         // almost every step an encounter. The exact rate within [1,400] is
         // deliberately unconstrained here.
         assert!(
-            (1..=400).contains(&table.encounter_rate),
-            "pt-d3-content-sanity: zone {}'s encounter_rate {} is outside the sane band \
+            (1..=400).contains(&table.rate_of(game_core::EncounterKind::Grass)),
+            "pt-d3-content-sanity: zone {}'s Grass rate {} is outside the sane band \
              [1,400] — this is a SANITY guard, not a tuning pin",
             table.zone_id,
-            table.encounter_rate
+            table.rate_of(game_core::EncounterKind::Grass)
         );
         for entry in &table.entries {
             assert!(

@@ -2424,7 +2424,7 @@ mod tests {
 [
     (
         zone_id: 0,
-        encounter_rate: 200,
+        rates: [(kind: Grass, rate: 200)],
         entries: [
             (species_id: 1, weight: 10, min_level: 3, max_level: 7),
             (species_id: 2, weight: 7, min_level: 3, max_level: 7),
@@ -2960,7 +2960,7 @@ mod tests {
         let part_a = r#"[
     (
         zone_id: 90,
-        encounter_rate: 100,
+        rates: [(kind: Grass, rate: 100)],
         entries: [
             (species_id: 1, weight: 10, min_level: 3, max_level: 7),
         ],
@@ -2969,7 +2969,7 @@ mod tests {
         let part_b = r#"[
     (
         zone_id: 91,
-        encounter_rate: 200,
+        rates: [(kind: Grass, rate: 200)],
         entries: [
             (species_id: 2, weight: 5, min_level: 5, max_level: 10),
         ],
@@ -3340,7 +3340,10 @@ mod tests {
     fn eg1_encounters(zone_id: u32, species_ids: &[u32]) -> Vec<EncounterTable> {
         vec![EncounterTable {
             zone_id,
-            encounter_rate: 200,
+            rates: vec![crate::taming::types::KindRate {
+                kind: crate::world::EncounterKind::Grass,
+                rate: 200,
+            }],
             entries: species_ids
                 .iter()
                 .map(|&species_id| EncounterEntry {
@@ -5356,17 +5359,24 @@ mod tests {
     // Nightly mutation hardening: exact-boundary probes for the validators.
     // -----------------------------------------------------------------------
 
-    /// Kills: `encounter_rate > 1000` -> `>=` (436:33) and
-    /// `min_level > max_level` -> `>=` (465:40). Both boundaries are VALID.
+    /// Kills: an off-by-one on the rate bound (999 is the largest valid rate) and
+    /// `min_level > max_level` -> `>=`. Both boundaries are VALID.
     #[test]
     fn encounter_validator_accepts_exact_boundaries() {
         use crate::monster::types::Level;
-        use crate::taming::types::{EncounterEntry, EncounterTable};
+        use crate::taming::types::{EncounterEntry, EncounterTable, KindRate};
+        use crate::world::EncounterKind;
+        let grass = |rate: u16| {
+            vec![KindRate {
+                kind: EncounterKind::Grass,
+                rate,
+            }]
+        };
         let species = load_species().expect("embedded species parse");
         let zones = load_zones().expect("embedded zones parse");
         let table = EncounterTable {
             zone_id: zones[0].id,
-            encounter_rate: 1000, // exactly the per-mille max: valid
+            rates: grass(999), // the largest valid per-mille rate
             entries: vec![EncounterEntry {
                 species_id: species[0].id,
                 weight: 1,
@@ -5375,12 +5385,12 @@ mod tests {
             }],
         };
         validate_encounters(&[table], &species, &zones)
-            .expect("rate == 1000 and min_level == max_level must both be valid");
+            .expect("rate == 999 and min_level == max_level must both be valid");
 
         // And one past each boundary must still be rejected.
         let mut bad_rate = EncounterTable {
             zone_id: zones[0].id,
-            encounter_rate: 1001,
+            rates: grass(1000),
             entries: vec![EncounterEntry {
                 species_id: species[0].id,
                 weight: 1,
@@ -5389,7 +5399,7 @@ mod tests {
             }],
         };
         assert!(validate_encounters(std::slice::from_ref(&bad_rate), &species, &zones).is_err());
-        bad_rate.encounter_rate = 1000;
+        bad_rate.rates = grass(999);
         bad_rate.entries[0].min_level = Level::new(4).expect("valid");
         assert!(
             validate_encounters(&[bad_rate], &species, &zones).is_err(),
