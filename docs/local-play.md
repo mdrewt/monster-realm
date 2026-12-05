@@ -22,6 +22,21 @@ The local-play plan's milestones are named here by their plan labels: LP2 (deskt
 bundled server), LP3 (worlds), LP4 (sign in once, then offline), LP5 (open to friends), LP6
 (private-server access) and LP7 (standalone server package).
 
+## Two players side by side: where the server runs
+
+Two players side by side, each on their own computer, play by default on a disk-backed server on
+one of their two computers or on a machine on their LAN: `spacetime start` without `--in-memory`,
+bound to loopback. A distant host adds its round trip to how late each screen shows the other
+walker (`docs/remote-timeline.md`). Until the encrypted transport of "Private servers carry their
+own encryption" (`docs/DECISIONS.md`) is built, the client opens plaintext `ws:` only to loopback,
+so the other player reaches the host through an SSH tunnel ending on their own loopback; the steps
+are in `docs/PLAYTEST.md` §1. A host under WSL2 adds a hop: under WSL2's default NAT networking the
+server sits behind the virtual machine's own network adapter, so another computer reaches it only
+through Windows (an SSH server on Windows, a `netsh interface portproxy` rule, or mirrored
+networking). Its data directory is on ext4 inside WSL2's virtual disk, and with confirmed reads off
+(`docs/spacetimedb-2.16.md`) a crash before that disk's sync rolls back the writes it had not
+reached. Neither the hop's latency nor how often such a rollback happens was measured.
+
 ## 1. Licence state
 
 This section quotes the licence files, records the licensor's clarification the operator received
