@@ -41,3 +41,18 @@ export function serverProtocolFrom(
   }
   return 'missing';
 }
+
+/** What the `config` subscription gave: row 0's content version, no row, or a refused query. */
+export type ServerContent = number | 'missing' | 'refused';
+
+/** Contract scaffold: admits every server, as a client with no content check does. */
+export function checkContent(_server: ServerContent, _client: number): ProtocolVerdict {
+  return 'ok';
+}
+
+/** Contract scaffold: reads no row. */
+export function serverContentFrom(
+  _rows: Iterable<{ readonly id: number; readonly contentVersion: number }>,
+): Exclude<ServerContent, 'refused'> {
+  return 'missing';
+}

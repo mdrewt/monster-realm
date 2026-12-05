@@ -180,8 +180,12 @@ export interface ConnectionOptions {
   /** The protocol this client speaks (client-wasm's `protocol_version()`). Each connection checks
    *  it against the server's `module_info` row before it subscribes anything else. */
   readonly clientProtocol: number;
-  /** The server cannot be spoken to; `side` says who must update. That connection has ended and
-   *  the page builds no other one. */
+  /** The content version this client was built with (client-wasm's `content_version()`). Each
+   *  connection the protocol check admits checks it against the server's `config` row before it
+   *  subscribes anything else. */
+  readonly clientContentVersion: number;
+  /** The server cannot be spoken to, or runs other content; `side` says who must update. That
+   *  connection has ended and the page builds no other one. */
   readonly onProtocolMismatch: (side: ProtocolMismatch) => void;
   /** The server admits no player without an account (the official server). An anonymous build
    *  then sends no joinGame. Absent or false, the connection learns the same from the first join
