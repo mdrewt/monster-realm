@@ -47,120 +47,146 @@ but open the two forwards. Follow the steps in order and do not shorten them: a 
 host's own account works just as well and hands that tester the account. Never add a tester's key
 to your own `~/.ssh/authorized_keys`. What each step closes is measured in
 [`local-play-transport-security.md`](local-play-transport-security.md). The steps are for a Linux
-host with OpenSSH (measured on Ubuntu 24.04) and need `sudo`; `sudo apt install openssh-server`
-installs the server.
+host with OpenSSH and systemd (measured on Ubuntu 24.04) and need `sudo`;
+`sudo apt install openssh-server` installs the server.
 
-1. **The other tester** makes a key for this session and sends the host the one line in
-   `~/.ssh/mr-playtest.pub`:
+**Step 1, the other tester.** Make a key for this session and send the host the one line in
+`~/.ssh/mr-playtest.pub`:
 
-   ```sh
-   ssh-keygen -t ed25519 -f ~/.ssh/mr-playtest
-   ```
+```sh
+ssh-keygen -t ed25519 -f ~/.ssh/mr-playtest
+```
 
-2. **The host** makes an account that cannot log in and gives the SSH server one file of rules.
-   The file's first two lines turn password logins off for every account on this computer's SSH
-   server; if you log in to this computer over SSH with a password yourself, set up a key for your
-   own account first. Its name starts with `00-` because the server keeps the first value it reads
-   for those two lines.
+**Step 2, the host.** Make an account that cannot log in, and give the SSH server one file of
+rules for it. The file's first two lines turn password logins off for every account on this
+computer's SSH server: if you log in to this computer over SSH with a password yourself, set up a
+key for your own account first. Its name starts with `00-` because the server keeps the first
+value it reads for those two lines.
 
-   ```sh
-   sudo useradd --system --shell /usr/sbin/nologin mr-guest
-   sudo tee /etc/ssh/sshd_config.d/00-mr-guest.conf >/dev/null <<'EOF'
-   PasswordAuthentication no
-   KbdInteractiveAuthentication no
+```sh
+sudo useradd --system --shell /usr/sbin/nologin mr-guest
+sudo tee /etc/ssh/sshd_config.d/00-mr-guest.conf >/dev/null <<'EOF'
+PasswordAuthentication no
+KbdInteractiveAuthentication no
 
-   Match User mr-guest
-       AuthenticationMethods publickey
-       AuthorizedKeysFile /etc/ssh/mr-guest.keys
-       AllowTcpForwarding local
-       PermitOpen 127.0.0.1:3000 localhost:4173
-       AllowStreamLocalForwarding no
-       AllowAgentForwarding no
-       X11Forwarding no
-       PermitTunnel no
-       PermitTTY no
-       PermitUserRC no
-       ForceCommand /usr/sbin/nologin
-   EOF
-   ```
+Match User mr-guest
+    AuthenticationMethods publickey
+    AuthorizedKeysFile /etc/ssh/mr-guest.keys
+    AllowTcpForwarding local
+    PermitOpen 127.0.0.1:3000 localhost:4173
+    AllowStreamLocalForwarding no
+    AllowAgentForwarding no
+    X11Forwarding no
+    PermitTunnel no
+    PermitTTY no
+    PermitUserRC no
+    ForceCommand /usr/sbin/nologin
+EOF
+```
 
-3. **The host** adds the tester's key with an end date, the day after the session, and restarts
-   the SSH server:
+**Step 3, the host.** Add the tester's key with an end date, the day after the session, and have
+the SSH server read both files:
 
-   ```sh
-   echo 'expiry-time="YYYYMMDD" <the line from mr-playtest.pub>' | sudo tee /etc/ssh/mr-guest.keys
-   sudo sshd -t && sudo systemctl restart ssh
-   ```
+```sh
+echo 'expiry-time="YYYYMMDD" <the line from mr-playtest.pub>' | sudo tee /etc/ssh/mr-guest.keys
+sudo systemctl reload-or-restart ssh
+```
 
-4. **The host** checks what the server will apply to that account, and reads its key's fingerprint
-   out to the other tester:
+If the second command reports that the job failed, the rules file has a mistake, and a server that
+was running keeps the settings it had: correct the file and run the command again.
 
-   ```sh
-   sudo sshd -T -C user=mr-guest | grep -E '^(allowstreamlocalforwarding|allowtcpforwarding|forcecommand|passwordauthentication|permitopen|permittty) ' | sort
-   ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
-   ```
+**Step 4, the host.** Check what the server applies to that account and that the key is in no
+other account's file, then read the server key's fingerprint out to the other tester:
 
-   The first command must print exactly these six lines. If any differs, stop: the file was not
-   read, or another file overrides it.
+```sh
+sudo sshd -T -C user=mr-guest | grep -E '^(allowagentforwarding|allowstreamlocalforwarding|allowtcpforwarding|authenticationmethods|authorizedkeysfile|forcecommand|kbdinteractiveauthentication|passwordauthentication|permitopen|permittty|permittunnel|permituserrc|x11forwarding) ' | sort
+sudo grep -rlF "$(awk '{print $3}' /etc/ssh/mr-guest.keys)" /root/.ssh /home/*/.ssh 2>/dev/null
+ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
+```
 
-   ```text
-   allowstreamlocalforwarding no
-   allowtcpforwarding local
-   forcecommand /usr/sbin/nologin
-   passwordauthentication no
-   permitopen 127.0.0.1:3000 localhost:4173
-   permittty no
-   ```
+The first command must print exactly these thirteen lines, and the second must print nothing. If
+a line differs, the rules file was not read or another file overrides it. If the second command
+names a file, the key also opens the account that file belongs to: delete the key's line from it.
+Do not go on until both are right.
 
-5. **The other tester** opens the tunnel and leaves it running. On the first connection `ssh`
-   shows the host key's fingerprint and asks whether to continue: answer yes only if it is the one
-   the host read out.
+```text
+allowagentforwarding no
+allowstreamlocalforwarding no
+allowtcpforwarding local
+authenticationmethods publickey
+authorizedkeysfile /etc/ssh/mr-guest.keys
+forcecommand /usr/sbin/nologin
+kbdinteractiveauthentication no
+passwordauthentication no
+permitopen 127.0.0.1:3000 localhost:4173
+permittty no
+permittunnel no
+permituserrc no
+x11forwarding no
+```
 
-   ```sh
-   ssh -N -i ~/.ssh/mr-playtest -L 3000:127.0.0.1:3000 -L 4173:localhost:4173 mr-guest@<host-address>
-   ```
+**Step 5, the other tester.** Open the tunnel and leave it running. Ports 3000 and 4173 must be
+free on your computer: the command stops with an error when one is taken. On the first connection
+`ssh` shows the host key's fingerprint and asks whether to continue: answer yes only if it is the
+one the host read out.
 
-6. **The other tester** checks, in a second terminal, that the account runs nothing:
+```sh
+ssh -N -i ~/.ssh/mr-playtest -o IdentitiesOnly=yes -o ExitOnForwardFailure=yes -L 3000:127.0.0.1:3000 -L 4173:localhost:4173 mr-guest@<host-address>
+```
 
-   ```sh
-   ssh -i ~/.ssh/mr-playtest mr-guest@<host-address> true
-   ```
+**Step 6, the other tester.** Check, in a second terminal, that the account runs nothing and
+reaches no other port:
 
-   The reply must end with `This account is currently not available.` If the command returns
-   with no message, stop and tell the host: the account can run commands.
+```sh
+ssh -i ~/.ssh/mr-playtest -o IdentitiesOnly=yes mr-guest@<host-address> true
+ssh -i ~/.ssh/mr-playtest -o IdentitiesOnly=yes -W 127.0.0.1:22 mr-guest@<host-address> </dev/null
+```
 
-7. **The other tester** opens `http://localhost:4173`. The page connects to `ws://127.0.0.1:3000`,
-   which on that computer is the tunnel. Ports 3000 and 4173 must be free there, and 4173 must be
-   the port the host's `just playtest-up` printed (the preview takes the next free port when 4173
-   is busy; the host then changes 4173 in the rules file and in the tester's command to match). The
-   two destinations must be spelled as above: the server compares them as text, and refuses
-   `localhost:3000`.
+The first reply must end with `This account is currently not available.` (a line about a home
+directory comes before it). The second must say `administratively prohibited`. If the first
+command returns with no message, or the second prints a line that starts `SSH-2.0-`, stop and tell
+the host: the account runs commands, or reaches more than the two ports.
 
-8. **When the session ends** the host deletes the key file, and stops the SSH server if it was
-   started only for this:
+**Step 7, the other tester.** Open `http://localhost:4173`. The page connects to
+`ws://127.0.0.1:3000`, which on that computer is the tunnel. The two destinations in step 5 must
+be spelled as they are there: the server compares the host names as text, and refuses
+`localhost:3000`. If port 4173 is taken on the host's computer the preview does not start (`Port
+4173 is already in use`): the host frees the port and runs `just playtest-up` again.
 
-   ```sh
-   sudo rm /etc/ssh/mr-guest.keys
-   sudo systemctl disable --now ssh.socket ssh.service
-   ```
+**Step 8, the host, when the session ends.** Delete the key file and end the account's
+connections. Deleting the file, like the end date, only refuses new logins: a tunnel that is open
+stays open until its process is ended.
+
+```sh
+sudo rm /etc/ssh/mr-guest.keys
+sudo pkill -u mr-guest
+```
+
+If the SSH server was installed or started only for this, stop it as well:
+
+```sh
+sudo systemctl disable --now ssh.socket ssh.service
+```
 
 Keep the SSH server on your own network: never forward the SSH port from your router. Through the
-tunnel the other tester reaches the whole SpacetimeDB server on port 3000, not the game alone (they
-can publish a database of their own to it), which is one more reason the tunnel is for someone you
-know.
+tunnel the other tester reaches the whole SpacetimeDB server on port 3000, not the game alone:
+they can publish databases of their own to it, as many as the disk holds, and read its metrics
+and the names of its tables. While the tunnel is open, every program and every user on the other
+tester's computer can use its two ports. Both are more reasons the tunnel is for someone you know.
 
 **A host under WSL2.** The server runs inside WSL2's virtual machine. Under WSL2's default NAT
 networking that machine sits behind its own virtual network adapter: a browser on the Windows host
 reaches it at `localhost`, but another computer reaches it only through Windows. Run the SSH
-server inside WSL2, where the steps above apply as written, and forward a Windows port to it with
-`netsh interface portproxy` (plus a Windows Firewall rule). Do not use Windows' own SSH server for
-the tunnel: the steps above were not measured on it, and it reads the keys of an administrator
-account from a file all administrators share. Either way every message crosses that NAT hop; its
-cost was not measured. Mirrored networking (`networkingMode=mirrored`, Windows 11 22H2 and later,
-plus a Hyper-V firewall rule) puts WSL2 on the LAN directly instead. Microsoft documents the port
-proxy and mirrored networking: <https://learn.microsoft.com/en-us/windows/wsl/networking>. The data
-directory sits on ext4 inside WSL2's virtual disk, a file on the Windows drive: a crash of Windows
-or of WSL2 loses the writes that had not reached it.
+server inside WSL2 and follow the steps above there (they were not measured under WSL2), and
+forward a Windows port to it with `netsh interface portproxy` (plus a Windows Firewall rule). Do
+not use Windows' own SSH server for the tunnel: the steps above were not measured on it, and it
+reads the keys of an administrator account from a file all administrators share. Every message
+crosses that NAT hop; its cost was not measured. Mirrored networking (`networkingMode=mirrored`,
+Windows 11 22H2 and later, plus a Hyper-V firewall rule) puts WSL2 on the LAN directly instead.
+Microsoft documents the port proxy and mirrored networking:
+<https://learn.microsoft.com/en-us/windows/wsl/networking>. The data directory sits on ext4 inside
+WSL2's virtual disk, a file on the Windows drive: a crash of Windows or of WSL2 loses the writes
+that had not reached it.
 
 ## 2. Controls
 
