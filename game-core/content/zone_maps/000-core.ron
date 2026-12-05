@@ -51,9 +51,9 @@
         // a sand beach running south-west to north-east, and a deep bay to the south-east.
         // Anchors kept walkable and off every encounter tile (no tall grass, no sand) for the
         // e2e routes: column x=1 (y=1..5), row y=1 (x=1..8), row y=5 (x=1..6), column x=6
-        // (y=1..5). The shopkeeper's home
-        // (8,1) is reachable only from its post (7,1): (8,0) wall, (9,1) and (8,2) rock.
-        // (0,5) stays wall (sim-harness bumps West into it from the landing).
+        // (y=1..5). The shopkeeper's home (8,1) is reachable only from its post (7,1): (8,0)
+        // wall, (9,1) and (8,2) rock. (0,5) stays wall (sim-harness bumps West into it from
+        // the landing).
         rows: [
             "################################",
             "#........^~~~~~....TT..~~~~~TTT#",

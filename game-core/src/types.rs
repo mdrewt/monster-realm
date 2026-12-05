@@ -95,7 +95,8 @@ pub enum MoveInput {
 /// What kind of wild encounter a map tile can start: the encounter column of the
 /// terrain class table (`TileKind::encounter_kind`). A zone's encounter table
 /// holds one rate per kind (`taming::EncounterTable::rates`); `None` tiles never
-/// start one.
+/// start one. Content names a kind in RON; no kind is a column or travels on the
+/// wire, so it derives `Deserialize` alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
 pub enum EncounterKind {
     None,

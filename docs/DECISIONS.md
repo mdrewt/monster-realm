@@ -1415,20 +1415,20 @@ unused, until a consolidation. A consolidation is a slice whose spec declares it
 removes what additive changes left unused, or gives a column a shape no additive change can, and it
 ships with a wipe of every database. Where it breaks an entry of the wire contract it raises the
 oldest client protocol the module serves to its new protocol number, so every client built before it
-is told to update the game; where it changes only what no client reads, both protocol numbers stay
-as they are. The schema snapshot checks refuse a removal, a reorder or a type change against the
-merge base, except for a consolidation the checks' own declared list names, and the declaration
-lasts one schema change.
+is told to update the game; where it changes no wire-contract entry, both protocol numbers stay as
+they are. The schema snapshot checks refuse a removal, a reorder or a type change against the merge
+base, except for a consolidation the checks' own declared list names, and the declaration lasts one
+schema change.
 
 **Why.** SpacetimeDB's automatic migration accepts only appended columns with defaults. Anything
 else needs `--delete-data`, which wipes every player. While no database holds data the game has
 promised to keep, a wipe costs nothing, and carrying dead tables into early access would cost every
 later reader of the schema, the deletion cascade and the export. So the unused parts go in declared
 breaks before early access, and the additive rule holds between them and after the last one. The
-private `encounter` table holds a zone's per-kind rates in one list column by a consolidation the
-operator ordered (monster-realm#946): no server runs in production, the engineers wipe their local
-databases, and with a list a new encounter kind costs no column. Its table is private, so it breaks
-no wire-contract entry and moves neither protocol number.
+private `encounter` table holds a zone's per-kind rates in one list column, so a new encounter kind
+costs no column. The operator overrode this entry for that change (monster-realm#946): no server
+runs in production, and the engineers wipe their local databases. The table is private, so the
+change touches no wire-contract entry and moves neither protocol number.
 
 **Rules out.** Mid-struct column inserts, column removals, and type changes on a live table outside
 a consolidation. An appended list column: a column default is a constant, and SpacetimeDB 2.16.1

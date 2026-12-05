@@ -1170,15 +1170,16 @@ compile of the exhaustive export fixtures in `server-module/src/privacy_tests.rs
 an export-or-omit decision in that table's serializer in `privacy.rs`. A consolidation ships
 with a wipe of every database (`docs/runbooks/playtest-ops.md`, "A schema consolidation") and,
 when it breaks a wire-contract entry, raises `MIN_CLIENT_PROTOCOL` to the new `PROTOCOL_VERSION`;
-one that changes only private tables moves neither number. The private `encounter` row holds its
-zone's rates as a list read by position against `game_core::EncounterKind::RATED`
-(`marshal::table_from_encounter_row`), so a new encounter kind is appended to `RATED` and never
-inserted. The two schema evals compare each baseline
-with its copy at the merge base and refuse a removal, a reorder or a type change; they
+one that changes no wire-contract entry moves neither number. The two schema evals compare each
+baseline with its copy at the merge base and refuse a removal, a reorder or a type change; they
 skip that comparison only when the working baseline carries a top-level `consolidation` key
 whose value is in the evals' own `DECLARED_CONSOLIDATIONS` list and which the merge-base copy
 lacks. `--write` never writes the key, so the next schema change drops it, and a key kept past
 that change fails the eval.
+
+The private `encounter` row holds its zone's rates as a list read by position against
+`game_core::EncounterKind::RATED` (`marshal::table_from_encounter_row`), so a new encounter kind
+is appended to `RATED` and never inserted.
 
 ## Client
 
@@ -1801,10 +1802,11 @@ a real browser, compares the canvas before and after, and counts one canvas clea
 frame.
 
 **Terrain grammar.** Each zone-map glyph is a terrain class. The class table is
-`TileKind` (`game-core/src/types.rs:130`), and it is the one source of glyph,
-walkability and encounter kind (`TileKind::from_char`, `types.rs:175`;
-`is_walkable`, `types.rs:228`; `encounter_kind`, `types.rs:244`). The wasm
-`zone_map()` payload carries a row-major `terrain` layer of wire names. `map.ts` parses it against `TERRAIN_KINDS`
+`TileKind` (`game-core/src/types.rs:131`), and it is the one source of glyph,
+walkability and encounter kind (`TileKind::from_char`, `types.rs:176`;
+`is_walkable`, `types.rs:229`; `encounter_kind`, `types.rs:245`). The wasm
+`zone_map()` payload carries a row-major `terrain` layer of wire names. `map.ts`
+parses it against `TERRAIN_KINDS`
 (`client/src/render/map.ts:28`), whose list a test pins to the wasm export, and serves
 it through `TileMap.terrainAt` (`map.ts:214`). The client never derives terrain from
 `walkable`/`grass`. `terrainLayout.ts` turns each tile's class into one kit frame key
