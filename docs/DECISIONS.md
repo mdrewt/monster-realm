@@ -663,7 +663,7 @@ connection that states no preference gets confirmed reads from that host, so the
 explicit. The cost: a host crash in the milliseconds before its disk sync rolls back a write the
 screen already showed (a trade, a purchase, a hint). The server stays authoritative and a
 reconnect resyncs to what the host kept. This is the remote-timeline design's default, which the
-operator may overrule.
+operator may overrule (decision issue <https://github.com/mdrewt/monster-realm/issues/950>).
 
 **Rules out.** Leaving the preference unstated, and a connection path that does not go through the
 one builder. Turning confirmed reads back on is a measured trade, not a cleanup: weigh it against

@@ -114,7 +114,8 @@ reads").
   a hint the screen showed moments before is rolled back. The server stays authoritative: the
   client holds no state of its own, and a reconnect resyncs it to what the host kept. How often
   that happens, and what a player sees when it does, was not measured. Off is the remote-timeline
-  design's default, which the operator may overrule.
+  design's default, which the operator may overrule (decision issue
+  monster-realm#950).
 
 ## Facts measured again on 2.16.1
 
