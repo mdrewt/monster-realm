@@ -40,8 +40,16 @@ interface SubRec {
   active: boolean;
   unsubscribes: number;
 }
+/** One builder method call: its name and the exact arguments it received. */
+interface BuilderCall {
+  method: string;
+  args: unknown[];
+}
 interface BuildRec {
   token: unknown;
+  /** Every builder method called on this build, in call order, `build` included (recorded before
+   *  `build` throws). */
+  readonly calls: BuilderCall[];
   onConnect?: Cb;
   onConnectError?: Cb;
   onDisconnect?: Cb;
@@ -281,6 +289,7 @@ vi.mock('../module_bindings', () => {
         });
         const rec: BuildRec = {
           token: 'UNSET',
+          calls: [],
           joinGame: vi.fn(() => Promise.resolve()),
           completeGuestClaim: vi.fn(() => Promise.resolve()),
           startGuestClaim: vi.fn(() => (H.startGuestClaimImpl ?? (() => Promise.resolve()))()),
@@ -326,11 +335,25 @@ vi.mock('../module_bindings', () => {
           procedures: { checkAccount: rec.checkAccount },
           subscriptionBuilder: () => sub,
         };
+        const record = (method: string, args: unknown[]): void => {
+          rec.calls.push({ method, args });
+        };
         const b = {
-          withUri: () => b,
-          withDatabaseName: () => b,
-          withToken: (t: unknown) => {
-            rec.token = t;
+          withUri: (...args: unknown[]) => {
+            record('withUri', args);
+            return b;
+          },
+          withDatabaseName: (...args: unknown[]) => {
+            record('withDatabaseName', args);
+            return b;
+          },
+          withConfirmedReads: (...args: unknown[]) => {
+            record('withConfirmedReads', args);
+            return b;
+          },
+          withToken: (...args: unknown[]) => {
+            record('withToken', args);
+            rec.token = args[0];
             return b;
           },
           // Unless the build holds it, the harness applies every `module_info` set this
@@ -338,6 +361,7 @@ vi.mock('../module_bindings', () => {
           // arrives a round trip later), so an existing onConnect-then-applied sequence drives an
           // admitted build.
           onConnect: (cb: Cb) => {
+            record('onConnect', [cb]);
             rec.onConnect = (...args: unknown[]) => {
               const before = rec.gate.length;
               cb(...args);
@@ -350,14 +374,17 @@ vi.mock('../module_bindings', () => {
             return b;
           },
           onConnectError: (cb: Cb) => {
+            record('onConnectError', [cb]);
             rec.onConnectError = cb;
             return b;
           },
           onDisconnect: (cb: Cb) => {
+            record('onDisconnect', [cb]);
             rec.onDisconnect = cb;
             return b;
           },
-          build: () => {
+          build: (...args: unknown[]) => {
+            record('build', args);
             if (H.builderThrows) throw new Error('builder threw');
             return conn;
           },
@@ -6914,4 +6941,125 @@ describe('connect(): the world account gate', { sequential: true }, () => {
       expect(opts.onWorldGate).not.toHaveBeenCalled();
     });
   }
+});
+
+// =============================================================================================
+// wr261204-o.1: every SpacetimeDB connection is built with confirmed reads explicitly off.
+// =============================================================================================
+
+/** The build's builder calls named `method`, in call order. */
+const callsOf = (rec: BuildRec, method: string): BuilderCall[] =>
+  rec.calls.filter((call) => call.method === method);
+
+/**
+ * The build asked for confirmed reads off exactly once, with the single argument `false`, before
+ * its one `build()`, and handed the builder the configured URI (`uri`, default `URI`) unchanged.
+ */
+function expectConfirmedReadsOff(rec: BuildRec, label: string, uri: string = URI): void {
+  const confirmed = callsOf(rec, 'withConfirmedReads');
+  expect(confirmed, `${label}: withConfirmedReads called exactly once`).toHaveLength(1);
+  expect(confirmed[0].args, `${label}: one argument`).toHaveLength(1);
+  expect(confirmed[0].args[0], `${label}: the argument is false`).toBe(false);
+  expect(confirmed[0].args).toEqual([false]);
+  const methods = rec.calls.map((call) => call.method);
+  expect(callsOf(rec, 'build'), `${label}: this builder was built once`).toHaveLength(1);
+  expect(
+    methods.indexOf('withConfirmedReads'),
+    `${label}: withConfirmedReads comes before build()`,
+  ).toBeLessThan(methods.indexOf('build'));
+  const uris = callsOf(rec, 'withUri');
+  expect(uris.length, `${label}: withUri was called`).toBeGreaterThan(0);
+  for (const call of uris) {
+    expect(call.args, `${label}: withUri got the configured URI unchanged`).toEqual([uri]);
+  }
+}
+
+describe('connect(): confirmed reads off on every build', { sequential: true }, () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    H.builds = [];
+    H.renew = null;
+    H.renewCalls = 0;
+    H.startGuestClaimImpl = null;
+    H.viewRows = {};
+    H.rowCbs = {};
+    H.rowEvents = {};
+    H.builderThrows = false;
+    H.beginSignIn = vi.fn(() => Promise.resolve({ kind: 'transient-error' }));
+    H.oidcClients = 0;
+    H.realOidc = false;
+    sessionStorage.clear();
+    localStorage.clear();
+  });
+  afterEach(() => {
+    window.dispatchEvent(new Event('pagehide'));
+    vi.useRealTimers();
+  });
+
+  it('the first anonymous build sets confirmed reads to false once, before build() [wr261204-o.1]', async () => {
+    connect(makeOpts());
+    await settle();
+    expect(H.builds).toHaveLength(1);
+    expect(H.builds[0].token, 'an anonymous build').toBeUndefined();
+    expectConfirmedReadsOff(H.builds[0], 'anon build');
+  });
+
+  it('an account build sets confirmed reads to false once, before build() [wr261204-o.1]', async () => {
+    writeAuthKind(globalThis, URI, DB, 'account');
+    H.renew = () => Promise.resolve({ kind: 'ok', token: 'acct-jwt' });
+    connect(makeOpts());
+    await settle();
+    expect(H.builds).toHaveLength(1);
+    expect(H.builds[0].token, 'an account build').toBe('acct-jwt');
+    expectConfirmedReadsOff(H.builds[0], 'account build');
+  });
+
+  it('the rebuild after a connected link drops sets confirmed reads to false, as the first build did [wr261204-o.1]', async () => {
+    connect(makeOpts());
+    await settle();
+    const b0 = H.builds[0];
+    b0.onConnect?.(conn0(b0), ID, 'anon-tok');
+    b0.onApplied?.();
+    b0.onDisconnect?.();
+    await nextAttempt();
+    expect(H.builds).toHaveLength(2);
+    H.builds.forEach((rec, i) => {
+      expectConfirmedReadsOff(rec, `build #${i}`);
+    });
+  });
+
+  it('the rebuild after a connect error sets confirmed reads to false, as the first build did [wr261204-o.1]', async () => {
+    connect(makeOpts());
+    await settle();
+    H.builds[0].onConnectError?.({}, new Error('refused'));
+    await nextAttempt();
+    expect(H.builds).toHaveLength(2);
+    H.builds.forEach((rec, i) => {
+      expectConfirmedReadsOff(rec, `build #${i}`);
+    });
+  });
+
+  it('a build whose build() throws had already set confirmed reads to false [wr261204-o.1]', async () => {
+    H.builderThrows = true;
+    const opts = makeOpts();
+    connect(opts);
+    await settle();
+    expect(H.builds).toHaveLength(1);
+    expect(opts.onError, 'the build threw').toHaveBeenCalledWith('connect', 'builder threw');
+    expectConfirmedReadsOff(H.builds[0], 'throwing build');
+  });
+
+  // The setting must not depend on the target address: secure, LAN and loopback all get false.
+  it('every target address gets confirmed reads off, not only the test URI [wr261204-o.1]', async () => {
+    const uris = ['wss://world.example:443', 'ws://192.168.1.20:3000', 'ws://127.0.0.1:3000'];
+    for (const [i, uri] of uris.entries()) {
+      connect({ ...makeOpts(), uri });
+      await settle();
+      expect(H.builds, `${uri}: one build per address`).toHaveLength(i + 1);
+      const rec = H.builds[i];
+      expectConfirmedReadsOff(rec, uri, uri);
+      expect(callsOf(rec, 'withUri').map((call) => call.args)).toEqual([[uri]]);
+      window.dispatchEvent(new Event('pagehide'));
+    }
+  });
 });

@@ -94,6 +94,30 @@ filter is not enforced. The spacetimedb-reducer skill and the upgrade runbook no
 tables; views with arguments; a unit-test harness) contradict nothing written here: the commit log
 keeps a reducer's arguments on the host's disk, which is what the access design rests on.
 
+## Confirmed reads are off on every client connection
+
+The client opens its one connection with `withConfirmedReads(false)` (`client/src/net/connection.ts`,
+the connection builder; every rebuild after a drop goes through it). The SDK then sends
+`confirmed=false` when it connects (SDK 2.16.1: the method, `dist/sdk/db_connection_builder.d.ts:85`;
+the URL parameter, `dist/sdk/index.mjs:5195-5196`). The
+setting must be explicit: a connection that states no preference gets confirmed reads from a 2.16.1
+host, a median of 0.00 ms apart from one that asks for them (`docs/remote-timeline.md`, "Confirmed
+reads").
+
+- _What it buys._ With confirmed reads on, the host holds a subscription update until the
+  transaction is durable; on a single host that means synced to disk. Measured on 2026-12-05 on a
+  disk-backed 2.16.1 host under WSL2: rows reach a subscriber 3.1 to 3.2 ms sooner at the 95th
+  percentile with confirmed reads off, and 3.6 to 5.1 ms sooner with nine browsers busy on the
+  machine (`docs/remote-timeline.md`). The design's bar was at least 1 ms at the 95th percentile in
+  every repeat; it held in all six.
+- _The accepted risk._ The client can now draw a write the host has not yet synced to disk. If the
+  host crashes in those milliseconds, it restarts without that transaction: a trade, a purchase or
+  a hint the screen showed moments before is rolled back. The server stays authoritative: the
+  client holds no state of its own, and a reconnect resyncs it to what the host kept. How often
+  that happens, and what a player sees when it does, was not measured. Off is the remote-timeline
+  design's default, which the operator may overrule (decision issue
+  monster-realm#950).
+
 ## Facts measured again on 2.16.1
 
 | Fact                                                                                                     | 2.16.1                                                                                                                                                                                       | Where it is recorded                                        |

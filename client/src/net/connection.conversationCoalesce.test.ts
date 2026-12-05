@@ -63,6 +63,7 @@ vi.mock('../module_bindings', () => {
         const b = {
           withUri: () => b,
           withDatabaseName: () => b,
+          withConfirmedReads: () => b,
           withToken: () => b,
           onConnect: () => b,
           onConnectError: () => b,

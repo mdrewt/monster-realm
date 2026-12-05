@@ -650,6 +650,25 @@ give-up rung on the ladder.
 
 The policy module and the build paths: `ARCHITECTURE.md` "Connection and store".
 
+## Every client connection turns confirmed reads off, explicitly
+
+**Decision.** The client's connection builder calls `withConfirmedReads(false)` on every build, so
+the host sends a subscription update when its transaction commits, without waiting for the
+transaction to reach disk.
+
+**Why.** Two players side by side watch each other walk, and every millisecond before a row reaches
+the watcher is drawn as lag. On a disk-backed 2.16.1 host rows arrived 3.1 to 5.1 ms sooner at the
+95th percentile with confirmed reads off (`docs/remote-timeline.md`, "Confirmed reads"). A
+connection that states no preference gets confirmed reads from that host, so the setting must be
+explicit. The cost: a host crash in the milliseconds before its disk sync rolls back a write the
+screen already showed (a trade, a purchase, a hint). The server stays authoritative and a
+reconnect resyncs to what the host kept. This is the remote-timeline design's default, which the
+operator may overrule (decision issue <https://github.com/mdrewt/monster-realm/issues/950>).
+
+**Rules out.** Leaving the preference unstated, and a connection path that does not go through the
+one builder. Turning confirmed reads back on is a measured trade, not a cleanup: weigh it against
+the numbers in `docs/spacetimedb-2.16.md`, "Confirmed reads are off on every client connection".
+
 ## Remote interpolation: adaptive delay; hold, except a bounded continued walk
 
 **Decision.** Other characters render at `now − delay` between buffered snapshots. The delay

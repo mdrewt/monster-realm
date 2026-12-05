@@ -24,6 +24,46 @@ When you are done, run `just playtest-down`: the preview stops, and your data st
 the playtest database. Resets, environment overrides and troubleshooting are in
 [`runbooks/playtest-ops.md`](runbooks/playtest-ops.md).
 
+### Two testers side by side, each on their own computer
+
+Run the server on one of your two computers, or on a machine on your LAN, never on a distant
+host: every millisecond between the server and either of you is added to how late each screen
+shows the other walker (on a local link the other screen first moves 132 to 141 ms after the
+keypress on average; with 100 ms added each way, 333 to 336 ms;
+[`remote-timeline.md`](remote-timeline.md)). Keep it disk-backed: start it as above, without
+`--in-memory` (the mode CI's end-to-end tests use, which keeps nothing when the server stops). A
+crash of that machine loses the writes it had not yet synced to disk, and because confirmed reads
+are off, the screens may already have shown them ([`spacetimedb-2.16.md`](spacetimedb-2.16.md)).
+
+The host keeps the server and the page on loopback (`--listen-addr 127.0.0.1:3000`, as above) and
+runs `just playtest-up`. Plaintext `ws:` is allowed only to a loopback address
+([`DECISIONS.md`](DECISIONS.md), "Private servers carry their own encryption"), and the encrypted
+transport it calls for is not built yet, so the other tester reaches the host through an SSH tunnel
+that ends on their own loopback:
+
+```sh
+ssh -N -L 3000:127.0.0.1:3000 -L 4173:localhost:4173 <user>@<host-address>
+```
+
+and opens `http://localhost:4173`. The page connects to `ws://127.0.0.1:3000`, which on that
+computer is the tunnel. Ports 3000 and 4173 must be free there, and 4173 must be the port the
+host's `just playtest-up` printed (the preview takes the next free port when 4173 is busy). The
+host needs an SSH server the other tester can log in to; to give that login nothing but these two
+forwards, prefix the tester's key in `authorized_keys` with
+`restrict,port-forwarding,permitopen="127.0.0.1:3000",permitopen="localhost:4173"`.
+
+**A host under WSL2.** The server runs inside WSL2's virtual machine. Under WSL2's default NAT
+networking that machine sits behind its own virtual network adapter: a browser on the Windows host
+reaches it at `localhost`, but another computer reaches it only through Windows. Either run the
+SSH server on Windows (the tunnel ends there and Windows forwards `localhost` into WSL2), or run it
+inside WSL2 and forward its port with `netsh interface portproxy` (plus a Windows Firewall rule).
+Either way every message crosses that NAT hop; its cost was not measured. Mirrored networking
+(`networkingMode=mirrored`, Windows 11 22H2 and later, plus a Hyper-V firewall rule) puts WSL2 on
+the LAN directly instead. Microsoft documents all three:
+<https://learn.microsoft.com/en-us/windows/wsl/networking>. The data directory sits on ext4 inside
+WSL2's virtual disk, a file on the Windows drive: a crash of Windows or of WSL2 loses the writes
+that had not reached it.
+
 ## 2. Controls
 
 The game is played with a small set of console-style buttons. Each button is pressed by

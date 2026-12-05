@@ -1167,6 +1167,11 @@ export function connect(opts: ConnectionOptions): Connection {
     const conn = DbConnection.builder()
       .withUri(opts.uri)
       .withDatabaseName(opts.db)
+      // Off, and said explicitly: on 2.16.1 a connection that states no preference gets confirmed
+      // reads, which hold every update until the host has synced it to disk. With them off, a host
+      // crash can roll back a write already drawn; the server stays authoritative and a reconnect
+      // resyncs (docs/spacetimedb-2.16.md, "Confirmed reads are off on every client connection").
+      .withConfirmedReads(false)
       // The token is decided by THIS build's `credential` ALONE, computed in memory
       // on this same attempt — never re-derived from mutable storage. `=== 'account'` is
       // fail-closed on the permissive value, so a future variant can never leak an account token.
