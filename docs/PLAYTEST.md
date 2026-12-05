@@ -24,169 +24,38 @@ When you are done, run `just playtest-down`: the preview stops, and your data st
 the playtest database. Resets, environment overrides and troubleshooting are in
 [`runbooks/playtest-ops.md`](runbooks/playtest-ops.md).
 
-### Two testers side by side, each on their own computer
+### Two testers side by side
 
-Run the server on one of your two computers, or on a machine on your LAN, never on a distant
-host: every millisecond between the server and either of you is added to how late each screen
-shows the other walker (on a local link the other screen first moves 132 to 141 ms after the
-keypress on average; with 100 ms added each way, 333 to 336 ms;
-[`remote-timeline.md`](remote-timeline.md)). Keep it disk-backed: start it as above, without
-`--in-memory` (the mode CI's end-to-end tests use, which keeps nothing when the server stops). A
-crash of that machine loses the writes it had not yet synced to disk, and because confirmed reads
-are off, the screens may already have shown them ([`spacetimedb-2.16.md`](spacetimedb-2.16.md)).
+Two testers side by side play on a server on the computer they share, never on a distant host:
+every millisecond between the server and either of you is added to how late each screen shows the
+other walker (on a local link the other screen first moves 132 to 141 ms after the keypress on
+average; with 100 ms added each way, 333 to 336 ms; [`remote-timeline.md`](remote-timeline.md)).
+Keep it disk-backed: start it as above, without `--in-memory` (the mode CI's end-to-end tests use,
+which keeps nothing when the server stops). A crash of that machine loses the writes it had not
+yet synced to disk, and because confirmed reads are off, the screens may already have shown them
+([`spacetimedb-2.16.md`](spacetimedb-2.16.md)).
 
-The host keeps the server and the page on loopback (`--listen-addr 127.0.0.1:3000`, as above) and
-runs `just playtest-up`. Plaintext `ws:` is allowed only to a loopback address
-([`DECISIONS.md`](DECISIONS.md), "Private servers carry their own encryption"), and the encrypted
-transport it calls for is not built yet, so the other tester reaches the host through an SSH tunnel
-that ends on their own loopback.
+A second computer has no way to reach that server yet. The host keeps the server and the page on
+loopback (`--listen-addr 127.0.0.1:3000`, as above): plaintext `ws:` is allowed only to a loopback
+address ([`DECISIONS.md`](DECISIONS.md), "Private servers carry their own encryption"), and the
+encrypted transport that entry calls for is not built. Until it is, both testers play at the
+host's computer, each in a browser tab or window of their own: every tab is a separate player
+(section 4).
 
-An SSH login is an account on the host's computer, not a port. The tunnel is therefore for one
-tester the host knows, on the host's own network, and it ends in an account that can do nothing
-but open the two forwards. Follow the steps in order and do not shorten them: a tunnel into the
-host's own account works just as well and hands that tester the account. Never add a tester's key
-to your own `~/.ssh/authorized_keys`. What each step closes is measured in
-[`local-play-transport-security.md`](local-play-transport-security.md). The steps are for a Linux
-host with OpenSSH and systemd (measured on Ubuntu 24.04) and need `sudo`;
-`sudo apt install openssh-server` installs the server.
+Do not bridge the gap with an SSH tunnel from the second computer, and do not move the server to a
+LAN address. An SSH login is an account on the host's computer, not a port: with the tester's key
+in the host's own account the tunnel works, and so does everything else that account can do, the
+SpacetimeDB login that owns the playtest database included. A form of the tunnel that grants the
+two ports and nothing else exists, but it takes a dedicated account, a change to the SSH server's
+settings and checks on both computers, and the game plays the same when one of them is skipped.
+On a LAN address the player's token crosses the network in the clear. Both are set out in
+[`local-play-transport-security.md`](local-play-transport-security.md). Each on their own
+computer, two testers can share only a server reached over `wss:` under a certificate a browser
+trusts; this guide does not set one up, and a distant one adds the latency above.
 
-**Step 1, the other tester.** Make a key for this session and send the host the one line in
-`~/.ssh/mr-playtest.pub`:
-
-```sh
-ssh-keygen -t ed25519 -f ~/.ssh/mr-playtest
-```
-
-**Step 2, the host.** Make an account that cannot log in, and give the SSH server one file of
-rules for it. The file's first two lines turn password logins off for every account on this
-computer's SSH server: if you log in to this computer over SSH with a password yourself, set up a
-key for your own account first. Its name starts with `00-` because the server keeps the first
-value it reads for those two lines.
-
-```sh
-sudo useradd --system --shell /usr/sbin/nologin mr-guest
-sudo tee /etc/ssh/sshd_config.d/00-mr-guest.conf >/dev/null <<'EOF'
-PasswordAuthentication no
-KbdInteractiveAuthentication no
-
-Match User mr-guest
-    AuthenticationMethods publickey
-    AuthorizedKeysFile /etc/ssh/mr-guest.keys
-    AllowTcpForwarding local
-    PermitOpen 127.0.0.1:3000 localhost:4173
-    AllowStreamLocalForwarding no
-    AllowAgentForwarding no
-    X11Forwarding no
-    PermitTunnel no
-    PermitTTY no
-    PermitUserRC no
-    ForceCommand /usr/sbin/nologin
-EOF
-```
-
-**Step 3, the host.** Add the tester's key with an end date, the day after the session, and have
-the SSH server read both files:
-
-```sh
-echo 'expiry-time="YYYYMMDD" <the line from mr-playtest.pub>' | sudo tee /etc/ssh/mr-guest.keys
-sudo systemctl reload-or-restart ssh
-```
-
-If the second command reports that the job failed, the rules file has a mistake, and a server that
-was running keeps the settings it had: correct the file and run the command again.
-
-**Step 4, the host.** Check what the server applies to that account and that the key is in no
-other account's file, then read the server key's fingerprint out to the other tester:
-
-```sh
-sudo sshd -T -C user=mr-guest | grep -E '^(allowagentforwarding|allowstreamlocalforwarding|allowtcpforwarding|authenticationmethods|authorizedkeysfile|forcecommand|kbdinteractiveauthentication|passwordauthentication|permitopen|permittty|permittunnel|permituserrc|x11forwarding) ' | sort
-sudo grep -rlF "$(awk '{print $3}' /etc/ssh/mr-guest.keys)" /root/.ssh /home/*/.ssh 2>/dev/null
-ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
-```
-
-The first command must print exactly these thirteen lines, and the second must print nothing. If
-a line differs, the rules file was not read or another file overrides it. If the second command
-names a file, the key also opens the account that file belongs to: delete the key's line from it.
-Do not go on until both are right.
-
-```text
-allowagentforwarding no
-allowstreamlocalforwarding no
-allowtcpforwarding local
-authenticationmethods publickey
-authorizedkeysfile /etc/ssh/mr-guest.keys
-forcecommand /usr/sbin/nologin
-kbdinteractiveauthentication no
-passwordauthentication no
-permitopen 127.0.0.1:3000 localhost:4173
-permittty no
-permittunnel no
-permituserrc no
-x11forwarding no
-```
-
-**Step 5, the other tester.** Open the tunnel and leave it running. Ports 3000 and 4173 must be
-free on your computer: the command stops with an error when one is taken. On the first connection
-`ssh` shows the host key's fingerprint and asks whether to continue: answer yes only if it is the
-one the host read out.
-
-```sh
-ssh -N -i ~/.ssh/mr-playtest -o IdentitiesOnly=yes -o ExitOnForwardFailure=yes -L 3000:127.0.0.1:3000 -L 4173:localhost:4173 mr-guest@<host-address>
-```
-
-**Step 6, the other tester.** Check, in a second terminal, that the account runs nothing and
-reaches no other port:
-
-```sh
-ssh -i ~/.ssh/mr-playtest -o IdentitiesOnly=yes mr-guest@<host-address> true
-ssh -i ~/.ssh/mr-playtest -o IdentitiesOnly=yes -W 127.0.0.1:22 mr-guest@<host-address> </dev/null
-```
-
-The first reply must end with `This account is currently not available.` (a line about a home
-directory comes before it). The second must say `administratively prohibited`. If the first
-command returns with no message, or the second prints a line that starts `SSH-2.0-`, stop and tell
-the host: the account runs commands, or reaches more than the two ports.
-
-**Step 7, the other tester.** Open `http://localhost:4173`. The page connects to
-`ws://127.0.0.1:3000`, which on that computer is the tunnel. The two destinations in step 5 must
-be spelled as they are there: the server compares the host names as text, and refuses
-`localhost:3000`. If port 4173 is taken on the host's computer the preview does not start (`Port
-4173 is already in use`): the host frees the port and runs `just playtest-up` again.
-
-**Step 8, the host, when the session ends.** Delete the key file and end the account's
-connections. Deleting the file, like the end date, only refuses new logins: a tunnel that is open
-stays open until its process is ended.
-
-```sh
-sudo rm /etc/ssh/mr-guest.keys
-sudo pkill -u mr-guest
-```
-
-If the SSH server was installed or started only for this, stop it as well:
-
-```sh
-sudo systemctl disable --now ssh.socket ssh.service
-```
-
-Keep the SSH server on your own network: never forward the SSH port from your router. Through the
-tunnel the other tester reaches the whole SpacetimeDB server on port 3000, not the game alone:
-they can publish databases of their own to it, as many as the disk holds, and read its metrics
-and the names of its tables. While the tunnel is open, every program and every user on the other
-tester's computer can use its two ports. Both are more reasons the tunnel is for someone you know.
-
-**A host under WSL2.** The server runs inside WSL2's virtual machine. Under WSL2's default NAT
-networking that machine sits behind its own virtual network adapter: a browser on the Windows host
-reaches it at `localhost`, but another computer reaches it only through Windows. Run the SSH
-server inside WSL2 and follow the steps above there (they were not measured under WSL2), and
-forward a Windows port to it with `netsh interface portproxy` (plus a Windows Firewall rule). Do
-not use Windows' own SSH server for the tunnel: the steps above were not measured on it, and it
-reads the keys of an administrator account from a file all administrators share. Every message
-crosses that NAT hop; its cost was not measured. Mirrored networking (`networkingMode=mirrored`,
-Windows 11 22H2 and later, plus a Hyper-V firewall rule) puts WSL2 on the LAN directly instead.
-Microsoft documents the port proxy and mirrored networking:
-<https://learn.microsoft.com/en-us/windows/wsl/networking>. The data directory sits on ext4 inside
-WSL2's virtual disk, a file on the Windows drive: a crash of Windows or of WSL2 loses the writes
-that had not reached it.
+**A host under WSL2.** The server runs inside WSL2's virtual machine, and a browser on the Windows
+host reaches it at `localhost`. The data directory sits on ext4 inside WSL2's virtual disk, a file
+on the Windows drive: a crash of Windows or of WSL2 loses the writes that had not reached it.
 
 ## 2. Controls
 

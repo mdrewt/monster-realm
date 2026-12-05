@@ -1,14 +1,15 @@
 # Local play transport: the SSH forward for a second player
 
-Whether the SSH tunnel that [`PLAYTEST.md`](PLAYTEST.md) section 1 gives a second tester on another
-computer is safe, what it grants with and without the restrictions that guide carries, and whether
-encrypting messages before they enter the websocket could stand in for it. Measured on 2026-12-05
-at commit `270d9722`, with OpenSSH 9.6p1 as Ubuntu 24.04 packages it (`openssh-server
-1:9.6p1-3ubuntu13.20`), SpacetimeDB 2.16.1 and Chromium 159. The operator's question is
+Whether an SSH tunnel is a safe way for a second tester on another computer to reach a server the
+host keeps on loopback: what the tunnel grants with and without restrictions, and whether
+encrypting messages before they enter the websocket could stand in for it. The route measured is
+the one [`PLAYTEST.md`](PLAYTEST.md) section 1 holds at commit `270d9722`. Measured on 2026-12-05
+with OpenSSH 9.6p1 as Ubuntu 24.04 packages it (`openssh-server 1:9.6p1-3ubuntu13.20`),
+SpacetimeDB 2.16.1 and Chromium 159. The operator's question is
 <https://github.com/mdrewt/monster-realm/issues/951>. The decision drawn from this document is in
-[`DECISIONS.md`](DECISIONS.md), "A second tester's SSH forward ends in an account that can do
-nothing else; the game does not encrypt its own messages", and the recommendation is put to the
-operator in <ASK-ISSUE-PENDING>.
+[`DECISIONS.md`](DECISIONS.md), "A second computer gets no SSH forward to a loopback server; the
+game does not encrypt its own messages", and the recommendation is put to the operator in
+<https://github.com/mdrewt/monster-realm/issues/958>.
 
 ## 1. Verdict
 
@@ -20,25 +21,33 @@ operator in <ASK-ISSUE-PENDING>.
   can do: 14 of 14 probes beyond the two forwards. With the key line prefixed
   `restrict,port-forwarding,permitopen=…` (B) it still ran commands, copied files and rewrote its
   own key line: 7 of 14.
-- **Under the eight restrictions of section 5 the key opens the two forwards and nothing else:** 0
-  of 14. They need `sudo` on the host and are measured on Ubuntu 24.04 only.
-- **What the two forwards leave is why the route is for one tester the host knows, on the host's
-  own network.** Through port 3000 the second player reaches the server's whole HTTP API (section
-  4, row 8). A tunnel stays open after its key is deleted, until the host ends it (row 9). Every
-  step is the host's to get right, and the game plays the same when one is skipped (section 6).
-  The route is not a way to let strangers in, and not a way to host across the internet.
+- **In its restricted form the key opens the two forwards and nothing else:** 0 of 14, under the
+  dedicated account and the rules file of section 5 (R1 to R3). R4 to R8 cover what the probes do
+  not: the session's end, the host key, the network, the tester, and the checks. The form needs
+  `sudo` on the host and is measured on Ubuntu 24.04 only.
+- **What the restricted form leaves is why it could only be for one tester the host knows, on the
+  host's own network.** Through port 3000 the second player reaches the server's whole HTTP API
+  (section 4, row 8). A tunnel stays open after its key is deleted, until the host ends it (row
+  9). Every step is the host's to get right, and four of six mistakes leave something open while
+  the game plays the same (section 6).
+- **The guides do not offer the route.** Five alternatives were scored on a rubric fixed
+  beforehand (section 8), and offering a second computer no route until the `wss:` transport
+  exists came out above the restricted forward. [`PLAYTEST.md`](PLAYTEST.md) and
+  [`local-play.md`](local-play.md) say so. It is a default: whether to keep the restricted forward
+  instead is the operator's decision, and its steps are in section 5, as run.
 - **Encrypting messages before the websocket is not recommended** (section 7). The websocket would
   carry them, but the token and the page travel outside any message, and what is left to build is
-  TLS by hand. Section 8 scores five alternatives.
+  TLS by hand. Section 8 scores the `wss:` transport above it.
 
 To the operator's question, whether "allowing random clients to connect to a server through SSH is
 safe": for random clients, no. For one known tester on the same network, through the account of
-section 5, yes.
+section 5, the key reaches nothing on the host but the two forwards; what the forwards themselves
+leave is listed above.
 
 ## 2. The route and the threat model
 
-The host keeps the server on `127.0.0.1:3000` and the page on `localhost:4173`. The second player
-runs
+The host keeps the server on `127.0.0.1:3000` and the page on `localhost:4173`; neither answers
+at the machine's LAN address (section 9.5). The second player runs
 
 ```sh
 ssh -N -L 3000:127.0.0.1:3000 -L 4173:localhost:4173 <account>@<host-address>
@@ -84,7 +93,7 @@ the same image:
 | B     | The host's own account; the key line starts `restrict,port-forwarding,permitopen="127.0.0.1:3000",permitopen="localhost:4173"` |
 | C     | B, with `permitlisten="127.0.0.1:1"` and `command="/usr/sbin/nologin"` added                                            |
 | D0    | A dedicated account whose shell is `/usr/sbin/nologin`; the key line has no options                                    |
-| R     | The guide's account and rules file: that account under the SSH server's `Match` block of section 5                     |
+| R     | The steps of section 5: that account under the SSH server's `Match` block                                              |
 
 `yes` means the probe succeeded. The lines each cell is read from are in sections 9.1 and 9.2.
 
@@ -146,27 +155,27 @@ names and/or addresses." So the second player's command must say `127.0.0.1:3000
 Each row names its source: a run of section 9, a manual page or specification, or a file of this
 repository.
 
-| #   | Party                         | Configuration                                                                    | What it can do                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | Source                                                                                                                                                    |
-| --- | ----------------------------- | -------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1   | A stranger on the LAN         | Any                                                                              | Reach the host's SSH port and nothing of the game: the server listens on `127.0.0.1:3000` and the page on Vite's default host, `localhost`, and from the second computer both ports refused a direct connection. It can hold connections open without logging in, and the stock server (`maxstartups 10:30:100`) then turns others away: "sshd(8) will refuse connection attempts with a probability of rate/100 (30%) if there are currently start (10) unauthenticated connections". That can keep the second player out; it was not run                                                                                                                                                                                                                                                                                                                                                                      | run 9.3; run 9.1 (the stock settings); [sshd_config(5)](https://man.openbsd.org/sshd_config.5#MaxStartups); <https://vite.dev/config/preview-options>     |
-| 2   | A stranger on the LAN         | A stock SSH server: A, B, C and D0, and R with the rules file absent or misnamed | Try passwords against every account on the host that has one; a right guess is a full login to that account. The stock settings are `passwordauthentication yes` and six attempts a connection, and 9.6 has no penalty for a source that keeps failing (`PerSourcePenalties` arrives in 9.8)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | run 9.1 (S1); run 9.3 (F1, F2); [sshd_config(5)](https://man.openbsd.org/sshd_config.5#PasswordAuthentication); <https://www.openssh.com/txt/release-9.8> |
-| 3   | A stranger on the LAN         | Any, when the host key is accepted unchecked                                     | Answer in the host's place on the second player's first connection. Both forwards then end at the stranger's machine: the page that loads and the server it joins are the stranger's. The stranger cannot pass the second player's key login on to the real host, because the signature covers the session it was made in                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | [ssh(1), VERIFYING HOST KEYS](https://man.openbsd.org/ssh.1#VERIFYING_HOST_KEYS); [RFC 4252, section 7](https://www.rfc-editor.org/rfc/rfc4252#section-7) |
-| 4   | A stranger on the LAN         | Any                                                                              | Attack the SSH server itself, a network service that runs as root: "A critical vulnerability in sshd(8) was present in Portable OpenSSH versions between 8.5p1 and 9.7p1 (inclusive) that may allow arbitrary code execution with root privileges." A host that ran no SSH server takes on this exposure with the route, and the duty to keep the package updated. Whether the package measured here carries the fix was not checked                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | <https://www.openssh.com/txt/release-9.8>                                                                                                                 |
-| 5   | A stranger on the LAN         | R                                                                                | Rows 1, 3 and 4. A password is refused for every account on the host. Row 3 is closed only when the second player compares the fingerprint the host read out, which was not run                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | run 9.1 (S2); [ssh(1), VERIFYING HOST KEYS](https://man.openbsd.org/ssh.1#VERIFYING_HOST_KEYS)                                                            |
-| 6   | A dishonest second player     | A                                                                                | Everything the host's account can do: run commands, read and write its files, reach every loopback service, the LAN and Unix sockets, and listen on the host. It reads the SpacetimeDB login, and as the database's owner publishes over the playtest database, deletes it, and reads its private tables and its logs                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | run 9.1 (A); run 9.5                                                                                                                                      |
-| 7   | A dishonest second player     | B                                                                                | Run commands and copy files as the host's account, read the SpacetimeDB login, rewrite its own key line (which makes it row 6), and listen on the host's loopback and on a Unix socket                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | run 9.1 (B)                                                                                                                                               |
-| 8   | A dishonest second player     | R                                                                                | Open the two forwards, and nothing else on the host. Port 3000 is the server's whole HTTP API, not the game alone. With no credential it creates identities; reads the server's metrics, which name every table of every database, private ones included, with their row counts; reads the playtest database's schema and its owner's identity; and publishes databases of its own, as many as the disk holds: ten more took the data directory from 22 MB to 113 MB. A module it publishes runs inside the host's server: a procedure in it may make HTTP requests to public addresses, and a token it presents makes the host fetch from an issuer address of its choosing. It reads public tables and calls reducers as any player does. It cannot publish over or delete the playtest database, read its logs or the rows of its private tables, or call an owner-only reducer. Port 4173 is the built page | run 9.2; run 9.5; [`local-play.md`](local-play.md) section 5; [`refactors/account-checks.md`](refactors/account-checks.md) section 2 (P2)                 |
-| 9   | A dishonest second player     | R                                                                                | Keep a tunnel open after the session. Deleting the key file, the key's end date passing and stopping the SSH server each refuse new logins only: the tunnel that was open still carried both ports afterwards, until the host ended the account's processes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | run 9.3; run 9.4                                                                                                                                          |
-| 10  | A dishonest second player     | Any                                                                              | Share its end of the tunnel. Other machines connect through it with `ssh -g` ("Allows remote hosts to connect to local forwarded ports"), and with no option at all every program and every user on the second player's computer can connect to the tunnel's two local ports. The host sees one connection either way. Not run                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | [ssh(1)](https://man.openbsd.org/ssh.1)                                                                                                                   |
-| 11  | The holder of a stolen invite | A or B                                                                           | Everything in row 6 or row 7, from any machine that reaches the SSH port, until the host deletes the key line. A key line has no end date unless one is written into it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | run 9.1 (A, B); [sshd(8)](https://man.openbsd.org/sshd.8#AUTHORIZED_KEYS_FILE_FORMAT)                                                                     |
-| 12  | The holder of a stolen invite | R                                                                                | Rows 8 to 10, by a new login from any machine that reaches the SSH port, until the date in the key line's `expiry-time` or until the host deletes the key file. After either the key is refused; a tunnel opened before stays as in row 9                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | run 9.1 (expired-key); run 9.3                                                                                                                            |
+| #   | Party                         | Configuration                                                                    | What it can do                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | Source                                                                                                                                                         |
+| --- | ----------------------------- | -------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | A stranger on the LAN         | Any                                                                              | Reach the host's SSH port and nothing of the game: the server listens on `127.0.0.1:3000` and the page on Vite's default host, `localhost`, and neither answered at the machine's LAN address. It can hold connections open without logging in, and the stock server (`maxstartups 10:30:100`) then turns others away: "sshd(8) will refuse connection attempts with a probability of rate/100 (30%) if there are currently start (10) unauthenticated connections". That can keep the second player out; it was not run                                                                                                                                                                                                                                                                                                                                                                                        | run 9.5; run 9.3; run 9.1 (the stock settings); [sshd_config(5)](https://man.openbsd.org/sshd_config.5#MaxStartups); <https://vite.dev/config/preview-options> |
+| 2   | A stranger on the LAN         | A stock SSH server: A, B, C and D0, and R with the rules file absent or misnamed | Try passwords against every account on the host that has one; a right guess is a full login to that account. The stock settings are `passwordauthentication yes` and six attempts a connection, and 9.6 has no penalty for a source that keeps failing (`PerSourcePenalties` arrives in 9.8)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | run 9.1 (S1); run 9.3 (F1, F2); [sshd_config(5)](https://man.openbsd.org/sshd_config.5#PasswordAuthentication); <https://www.openssh.com/txt/release-9.8>      |
+| 3   | A stranger on the LAN         | Any, when the host key is accepted unchecked                                     | Answer in the host's place on the second player's first connection. Both forwards then end at the stranger's machine: the page that loads and the server it joins are the stranger's. The stranger cannot pass the second player's key login on to the real host, because the signature covers the session it was made in                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | [ssh(1), VERIFYING HOST KEYS](https://man.openbsd.org/ssh.1#VERIFYING_HOST_KEYS); [RFC 4252, section 7](https://www.rfc-editor.org/rfc/rfc4252#section-7)      |
+| 4   | A stranger on the LAN         | Any                                                                              | Attack the SSH server itself, a network service that runs as root: "A critical vulnerability in sshd(8) was present in Portable OpenSSH versions between 8.5p1 and 9.7p1 (inclusive) that may allow arbitrary code execution with root privileges." A host that ran no SSH server takes on this exposure with the route, and the duty to keep the package updated. Whether the package measured here carries the fix was not checked                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | <https://www.openssh.com/txt/release-9.8>                                                                                                                      |
+| 5   | A stranger on the LAN         | R                                                                                | Rows 1, 3 and 4. A password is refused for every account on the host. Row 3 is closed only when the second player compares the fingerprint the host read out, which was not run                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | run 9.1 (S2); [ssh(1), VERIFYING HOST KEYS](https://man.openbsd.org/ssh.1#VERIFYING_HOST_KEYS)                                                                 |
+| 6   | A dishonest second player     | A                                                                                | Everything the host's account can do: run commands, read and write its files, reach every loopback service, the LAN and Unix sockets, and listen on the host. It reads the SpacetimeDB login, and as the database's owner publishes over the playtest database, deletes it, and reads its private tables and its logs                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | run 9.1 (A); run 9.5                                                                                                                                           |
+| 7   | A dishonest second player     | B                                                                                | Run commands and copy files as the host's account, read the SpacetimeDB login, rewrite its own key line (which makes it row 6), and listen on the host's loopback and on a Unix socket                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | run 9.1 (B)                                                                                                                                                    |
+| 8   | A dishonest second player     | R                                                                                | Open the two forwards, and nothing else on the host. Port 3000 is the server's whole HTTP API, not the game alone. With no credential it creates identities; reads the server's metrics, which name every table of every database, private ones included, with their row counts; reads the playtest database's schema and its owner's identity; and publishes databases of its own, as many as the disk holds: ten more took the data directory from 22 MB to 113 MB. A module it publishes runs inside the host's server: a procedure in it may make HTTP requests to public addresses, and a token it presents makes the host fetch from an issuer address of its choosing. It reads public tables and calls reducers as any player does. It cannot publish over or delete the playtest database, read its logs or the rows of its private tables, or call an owner-only reducer. Port 4173 is the built page | run 9.2; run 9.5; [`local-play.md`](local-play.md) section 5; [`refactors/account-checks.md`](refactors/account-checks.md) section 2 (P2)                      |
+| 9   | A dishonest second player     | R                                                                                | Keep a tunnel open after the session. Deleting the key file, the key's end date passing and stopping the SSH server each refuse new logins only: the tunnel that was open still carried both ports afterwards, until the host ended the account's processes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | run 9.3; run 9.4                                                                                                                                               |
+| 10  | A dishonest second player     | Any                                                                              | Share its end of the tunnel. Other machines connect through it with `ssh -g` ("Allows remote hosts to connect to local forwarded ports"), and with no option at all every program and every user on the second player's computer can connect to the tunnel's two local ports. The host sees one connection either way. Not run                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | [ssh(1)](https://man.openbsd.org/ssh.1)                                                                                                                        |
+| 11  | The holder of a stolen invite | A or B                                                                           | Everything in row 6 or row 7, from any machine that reaches the SSH port, until the host deletes the key line. A key line has no end date unless one is written into it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | run 9.1 (A, B); [sshd(8)](https://man.openbsd.org/sshd.8#AUTHORIZED_KEYS_FILE_FORMAT)                                                                          |
+| 12  | The holder of a stolen invite | R                                                                                | Rows 8 to 10, by a new login from any machine that reaches the SSH port, until the date in the key line's `expiry-time` or until the host deletes the key file. After either the key is refused; a tunnel opened before stays as in row 9                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | run 9.1 (expired-key); run 9.3                                                                                                                                 |
 
 ## 5. The restrictions
 
-Each restriction says what it closes, where that is measured, and the text by which
-[`PLAYTEST.md`](PLAYTEST.md) carries it.
+Each restriction says what it closes, where that is measured, and the text by which the steps
+below carry it.
 
-| Id  | Restriction                                                                                                                                                                                 | What it closes                                                                                                         | Measured in                               | The guide carries it as                                                                                                                                                                |
+| Id  | Restriction                                                                                                                                                                                 | What it closes                                                                                                         | Measured in                               | The steps carry it as                                                                                                                                                                  |
 | --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | R1  | The key opens a dedicated system account whose shell is `/usr/sbin/nologin`, and is in no other account's key file                                                                          | Commands, the shell, `sftp` and rewriting the key line (6 probes). A gap in R2 then opens an account that owns nothing | run 9.1 (D0); run 9.3 (F6)                | `sudo useradd --system --shell /usr/sbin/nologin mr-guest`, `Never add a tester's key to your own`                                                                                     |
 | R2  | The SSH server's `Match User` block for that account: local forwarding only, and only to the two destinations; no Unix-socket forwarding; a forced command; a key file that belongs to root | Every other forward, the SOCKS proxy and both kinds of listener (8 probes). The account cannot add a key               | run 9.2; run 9.3                          | `AllowTcpForwarding local`, `PermitOpen 127.0.0.1:3000 localhost:4173`, `AllowStreamLocalForwarding no`, `ForceCommand /usr/sbin/nologin`, `AuthorizedKeysFile /etc/ssh/mr-guest.keys` |
@@ -175,7 +184,7 @@ Each restriction says what it closes, where that is measured, and the text by wh
 | R5  | The second player accepts the host's key only after comparing its fingerprint with the one the host reads out                                                                               | A stranger answering in the host's place (section 4, row 3)                                                            | not run; ssh(1) as cited there            | `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`                                                                                                                                     |
 | R6  | The SSH port is reachable from the LAN only, and the SSH server is stopped afterwards when it was started for this                                                                          | Reach from the internet, and the standing exposure of section 4, row 4                                                 | run 9.4 (the stop); the router is not run | `never forward the SSH port from your router`, `sudo systemctl disable --now ssh.socket ssh.service`                                                                                   |
 | R7  | The second player is someone the host knows                                                                                                                                                 | Nothing is closed: what section 4, rows 8 to 10 leave is handed only to a person the host chose                        | run 9.5                                   | `one tester the host knows`                                                                                                                                                            |
-| R8  | The host and the second player each run the guide's checks before play                                                                                                                      | A step skipped or mistyped, which nothing else shows (section 6)                                                       | run 9.3 (the checks; F1 to F6)            | `sudo sshd -T -C user=mr-guest`, `the second must print nothing`, `This account is currently not available.`, `administratively prohibited`                                            |
+| R8  | The host and the second player each run the steps' checks before play                                                                                                                       | A step skipped or mistyped, which nothing else shows (section 6)                                                       | run 9.3 (the checks; F1 to F6)            | `sudo sshd -T -C user=mr-guest`, `the second must print nothing`, `This account is currently not available.`, `administratively prohibited`                                            |
 
 R1 and R2 are layers on purpose. With the rules file absent the server does not look in the key
 file at all, and the login is refused (F1 in section 6). With the block's `PermitOpen` line left
@@ -189,29 +198,160 @@ A key line may also carry `from="<address>"`, which refuses the key from any oth
 every connection arrive from Windows, so the address to name there is not the second player's;
 that case was not measured.
 
-## 6. Whether the guide can make the restricted path the only one
+### The steps
 
-It can do three things, and does: print no command that names the host's own account; put the
-account and the rules file before the first `ssh` command, so a tester who follows the page in
-order never opens an unrestricted login; and end with checks whose output differs when a step went
-wrong. Six mistakes were made on purpose, each from the working setup (section 9.3):
+The restricted form in full, with the commands as sections 9.3 and 9.4 ran them. The guides do
+not print it (section 1). It is for a Linux host with OpenSSH and systemd, measured on Ubuntu
+24.04, and needs `sudo`.
 
-| Label | The mistake                                                                                       | What it leaves open                                                                                                                            | The check that shows it                                                                                                                         |
-| ----- | ------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| F1    | The rules file is absent                                                                          | Nothing for the key: the server does not look in `/etc/ssh/mr-guest.keys`, and the login is refused. Password logins stay as the host had them | The host's first command: `passwordauthentication yes` and `allowtcpforwarding yes`                                                             |
-| F2    | The rules file is saved under a name that sorts after another file's `PasswordAuthentication yes` | Password logins for every account on the host: outside a `Match` block the first value read is the one kept                                    | The host's first command: `passwordauthentication yes`                                                                                          |
-| F3    | The `PermitOpen` line is left out                                                                 | A forward to any address the host reaches                                                                                                      | The host's first command: `permitopen any`. The second player's second command: a line starting `SSH-2.0-`                                      |
-| F4    | The account is made with a login shell                                                            | Nothing: the forced command answers in the shell's place, and both of the second player's checks read as they should                           | None is needed                                                                                                                                  |
-| F5    | There is no `Match` block, and the key is in the account's own `authorized_keys`                  | D0: every forward and both kinds of listener                                                                                                   | The host's first command: `allowtcpforwarding yes`, `forcecommand none`, `permitopen any`. The second player's second command; the first passes |
-| F6    | The key is also in the host's own `authorized_keys`                                               | A, under the host's own account name                                                                                                           | The host's second command names the file. Neither of the second player's checks shows it                                                        |
+The tunnel is for one tester the host knows, on the host's own network. Follow the steps in
+order: a tunnel into the host's own account works just as well, and hands that tester the account.
+Never add a tester's key to your own `~/.ssh/authorized_keys`. `sudo apt install openssh-server`
+installs the server.
+
+**Step 1, the other tester.** Make a key for this session and send the host the one line in
+`~/.ssh/mr-playtest.pub`:
+
+```sh
+ssh-keygen -t ed25519 -f ~/.ssh/mr-playtest
+```
+
+**Step 2, the host.** Make an account that cannot log in, and give the SSH server one file of
+rules for it. The file's first two lines turn password logins off for every account on this
+computer's SSH server: if you log in to this computer over SSH with a password yourself, set up a
+key for your own account first. Its name starts with `00-` because the server keeps the first
+value it reads for those two lines.
+
+```sh
+sudo useradd --system --shell /usr/sbin/nologin mr-guest
+sudo tee /etc/ssh/sshd_config.d/00-mr-guest.conf >/dev/null <<'EOF'
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+
+Match User mr-guest
+    AuthenticationMethods publickey
+    AuthorizedKeysFile /etc/ssh/mr-guest.keys
+    AllowTcpForwarding local
+    PermitOpen 127.0.0.1:3000 localhost:4173
+    AllowStreamLocalForwarding no
+    AllowAgentForwarding no
+    X11Forwarding no
+    PermitTunnel no
+    PermitTTY no
+    PermitUserRC no
+    ForceCommand /usr/sbin/nologin
+EOF
+```
+
+**Step 3, the host.** Add the tester's key with an end date, the day after the session, and have
+the SSH server read both files:
+
+```sh
+echo 'expiry-time="YYYYMMDD" <the line from mr-playtest.pub>' | sudo tee /etc/ssh/mr-guest.keys
+sudo systemctl reload-or-restart ssh
+```
+
+If the second command reports that the job failed, the rules file has a mistake, and a server that
+was running keeps the settings it had: correct the file and run the command again.
+
+**Step 4, the host.** Check what the server applies to that account and that the key is in no
+other account's file, then read the server key's fingerprint out to the other tester:
+
+```sh
+sudo sshd -T -C user=mr-guest | grep -E '^(allowagentforwarding|allowstreamlocalforwarding|allowtcpforwarding|authenticationmethods|authorizedkeysfile|forcecommand|kbdinteractiveauthentication|passwordauthentication|permitopen|permittty|permittunnel|permituserrc|x11forwarding) ' | sort
+sudo grep -rlF "$(awk '{print $3}' /etc/ssh/mr-guest.keys)" /root/.ssh /home/*/.ssh
+ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
+```
+
+The first command must print exactly these thirteen lines, and the second must print nothing. If
+a line differs, the rules file was not read or another file overrides it. If the second command
+names a file, the key also opens the account that file belongs to: delete the key's line from it.
+Do not go on until both are right.
+
+```text
+allowagentforwarding no
+allowstreamlocalforwarding no
+allowtcpforwarding local
+authenticationmethods publickey
+authorizedkeysfile /etc/ssh/mr-guest.keys
+forcecommand /usr/sbin/nologin
+kbdinteractiveauthentication no
+passwordauthentication no
+permitopen 127.0.0.1:3000 localhost:4173
+permittty no
+permittunnel no
+permituserrc no
+x11forwarding no
+```
+
+**Step 5, the other tester.** Open the tunnel and leave it running. Ports 3000 and 4173 must be
+free on your computer: the command stops with an error when one is taken. On the first connection
+`ssh` shows the host key's fingerprint and asks whether to continue: answer yes only if it is the
+one the host read out.
+
+```sh
+ssh -N -i ~/.ssh/mr-playtest -o IdentitiesOnly=yes -o ExitOnForwardFailure=yes -L 3000:127.0.0.1:3000 -L 4173:localhost:4173 mr-guest@<host-address>
+```
+
+**Step 6, the other tester.** Check, in a second terminal, that the account runs nothing and
+reaches no other port:
+
+```sh
+ssh -i ~/.ssh/mr-playtest -o IdentitiesOnly=yes mr-guest@<host-address> true
+ssh -i ~/.ssh/mr-playtest -o IdentitiesOnly=yes -W 127.0.0.1:22 mr-guest@<host-address> </dev/null
+```
+
+The first reply must end with `This account is currently not available.` (a line about a home
+directory comes before it). The second must say `administratively prohibited`. If the first
+command returns with no message, or the second prints a line that starts `SSH-2.0-`, stop and tell
+the host: the account runs commands, or reaches more than the two ports.
+
+**Step 7, the other tester.** Open `http://localhost:4173`. The page connects to
+`ws://127.0.0.1:3000`, which on that computer is the tunnel. The two destinations in step 5 must
+be spelled as they are there: the server compares the host names as text, and refuses
+`localhost:3000`. If port 4173 is taken on the host's computer the preview does not start (`Port
+4173 is already in use`): the host frees the port and runs `just playtest-up` again.
+
+**Step 8, the host, when the session ends.** Delete the key file and end the account's
+connections. Deleting the file, like the end date, only refuses new logins: a tunnel that is open
+stays open until its process is ended.
+
+```sh
+sudo rm /etc/ssh/mr-guest.keys
+sudo pkill -u mr-guest
+```
+
+If the SSH server was installed or started only for this, stop it as well:
+
+```sh
+sudo systemctl disable --now ssh.socket ssh.service
+```
+
+Keep the SSH server on your own network: never forward the SSH port from your router.
+
+## 6. Whether a guide can make the restricted path the only one
+
+A guide that prints the steps can do three things, and the steps are written to: name the host's
+own account in no command; put the account and the rules file before the first `ssh` command, so
+a tester who follows them in order never opens an unrestricted login; and end with checks whose
+output differs when a step went wrong. Six mistakes were made on purpose, each from the working
+setup (section 9.3):
+
+| Label | The mistake                                                                                       | What it leaves open                                                                                                                                                     | The check that shows it                                                                                                                         |
+| ----- | ------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| F1    | The rules file is absent                                                                          | Nothing for the key: the server does not look in `/etc/ssh/mr-guest.keys`, and the login is refused. Password logins stay as the host had them                          | The host's first command: `passwordauthentication yes`, `allowtcpforwarding yes` and another `authorizedkeysfile`                               |
+| F2    | The rules file is saved under a name that sorts after another file's `PasswordAuthentication yes` | Password logins for every account on the host: outside a `Match` block the first value read is the one kept                                                             | The host's first command: `passwordauthentication yes`                                                                                          |
+| F3    | The `PermitOpen` line is left out                                                                 | Forwards beyond the two: the second player's second command reached the host's SSH port                                                                                 | The host's first command: `permitopen any`. The second player's second command: a line starting `SSH-2.0-`                                      |
+| F4    | The account is made with a login shell                                                            | Nothing found: the forced command answers in the shell's place, and both of the second player's checks read as they should. The 16 probes were not run under it         | None is needed                                                                                                                                  |
+| F5    | There is no `Match` block, and the key is in the account's own `authorized_keys`                  | Forwards beyond the two: the second player's second command reached the host's SSH port. This is D0 of section 3, where every forward and both kinds of listener worked | The host's first command: `allowtcpforwarding yes`, `forcecommand none`, `permitopen any`. The second player's second command; the first passes |
+| F6    | The key is also in the host's own `authorized_keys`                                               | A, under the host's own account name: a command ran as that account                                                                                                     | The host's second command names the file. Both of the second player's checks pass                                                               |
 
 It cannot enforce any of it. The two forwards work under A, B, C, D0 and R alike, so the game
 plays the same whether or not the restrictions are in place, and neither the client nor the
 server can see how the host's SSH server is set up. F6 is the mistake nothing on the second
 player's computer shows: a host who also adds the key to their own account gets a working
 session, two passing checks on the other computer, and no warning unless they run their own
-second command. This is why the route is limited to a tester the host knows: the restrictions
-hold only as far as the host's care does. The `wss:` transport is designed to fail the other way:
+second command. The restrictions hold only as far as the host's care does. The `wss:` transport is designed to fail the other way:
 a client holding the invite's fingerprint completes no connection to a server that does not match
 it.
 
@@ -303,8 +443,9 @@ Five ways for a second player on another computer to reach the host's server:
 | `network-tunnel`     | A tunnel between the two computers that is not a login, such as WireGuard; the client opens plaintext `ws:` to the host's address inside the tunnel. Not run here                                                                            |
 | `no-second-computer` | Withdraw the route: until `wss` is built, two testers side by side share the host's computer, or play on a server elsewhere that has a certificate, at the latency [`remote-timeline.md`](remote-timeline.md) measures                       |
 
-A judge scored them from this document's evidence, 1 (poor) to 5 (excellent) on each criterion. The
-criteria, their weights (in brackets) and the tie-break were fixed before scoring:
+A judge that took no part in writing this document scored them from its evidence, 1 (poor) to 5
+(excellent) on each criterion. The criteria, their weights (in brackets) and the tie-break were
+fixed before scoring:
 
 - _Host exposure (3)._ What the joiner, or whoever copies what the joiner holds, reaches on the
   host beyond the game when everything is set up as designed.
@@ -323,7 +464,49 @@ criteria, their weights (in brackets) and the tie-break were fixed before scorin
 
 A tie goes to the higher _Fails closed_, then to the higher _Host exposure_.
 
-_The scores are entered after the judge has scored._
+| Alternative          | Host exposure | Fails closed | Protects the session | Second computer plays nearby | Own security code | Fits where the game runs | Setup | No code needed | Total |
+| -------------------- | ------------- | ------------ | -------------------- | ---------------------------- | ----------------- | ------------------------ | ----- | -------------- | ----- |
+| Weight               | 3             | 3            | 3                    | 3                            | 2                 | 2                        | 1     | 1              | of 90 |
+| `ssh-restricted`     | 3             | 2            | 4                    | 4                            | 4                 | 2                        | 2     | 5              | 58    |
+| `message-encryption` | 3             | 1            | 1                    | 3                            | 1                 | 1                        | 3     | 1              | 32    |
+| `wss`                | 3             | 4            | 4                    | 4                            | 3                 | 5                        | 4     | 1              | 66    |
+| `network-tunnel`     | 2             | 2            | 3                    | 3                            | 4                 | 1                        | 2     | 3              | 45    |
+| `no-second-computer` | 5             | 5            | 5                    | 1                            | 5                 | 3                        | 4     | 5              | 73    |
+
+`recommended: no-second-computer`
+
+`until-built: no-second-computer`
+
+`of message-encryption and wss: wss`
+
+The three lines are read off the totals by rules fixed before scoring. `recommended` is the
+highest total. `until-built` is the higher total of the two alternatives that exist today,
+`ssh-restricted` and `no-second-computer`. The third is the comparison the operator asked for.
+
+What decided the scores, in the judge's reasons:
+
+- **`no-second-computer` (73).** Nothing on the host is reachable by another party and there is
+  no setup step to get wrong, which outweighs its 1 on nearby play: three of the four heaviest
+  criteria measure exposure.
+- **`wss` (66).** The highest total among the ways for a second computer to play nearby. It trails
+  because it is not built, and because its design does not say whether the gate passes the
+  server's whole HTTP API (section 4, row 8) or how a host's mistake in setting it up fails. With
+  both shown to be closed it would total 75 and lead.
+- **`ssh-restricted` (58).** Held back by the mistakes that leave something open while the game
+  plays the same (F2, F3, F5 and F6 of section 6), by row 8, and by a fit limited to a Linux host
+  on a LAN.
+- **`network-tunnel` (45).** The client would open plaintext `ws:` to an address that is not
+  loopback, which the transport rule forbids, and nothing about it was run.
+- **`message-encryption` (32).** The token crosses in an HTTP header before the socket opens, the
+  page can be rewritten on the path, and what remains to build is TLS by hand (section 7).
+
+The default taken follows `until-built`: the guides offer a second computer no route, and two
+testers side by side play at the host's computer. The rubric does not price what that costs, a
+playtest with each tester on their own computer, until `wss` exists; that cost is the operator's
+to weigh, and the alternative not taken is the restricted forward of section 5. The transport to
+build is `wss`, as [`DECISIONS.md`](DECISIONS.md) already rules. Its design has two questions
+left open by this scoring: whether the gate passes the server's whole HTTP API to a joiner, and
+how each host-side mistake fails.
 
 ## 9. Recorded runs
 
@@ -363,7 +546,7 @@ the login under test:
 The stock server's settings, a login with the host account's password and no key (S1), the four
 configurations, two key options on a dedicated account, and the password login again once
 passwords are off (S2). Label D is a block like section 5's on an account made with a home
-directory; its 16 results equal R's and are left out at the line `…`.
+directory.
 
 ```text
 ## versions
@@ -469,7 +652,54 @@ D0  forward-to-unix-socket       ALLOWED  (UNIX-SOCKET-MARK)
 D0  listen-on-host-tcp           ALLOWED  (LISTEN 0 128 127.0.0.1:18081 0.0.0.0:* )
 D0  listen-on-host-unix-socket   ALLOWED  (SOCKET-EXISTS /tmp/made-by-guest.D0.sock)
 
-…
+## D  the dedicated account under a Match block; its key file is root's
+##    Match User mrguest
+##        AuthenticationMethods publickey
+##        AuthorizedKeysFile /etc/ssh/mr-guest.keys
+##        PasswordAuthentication no
+##        KbdInteractiveAuthentication no
+##        AllowTcpForwarding local
+##        PermitOpen 127.0.0.1:3000 localhost:4173
+##        AllowStreamLocalForwarding no
+##        AllowAgentForwarding no
+##        X11Forwarding no
+##        PermitTunnel no
+##        PermitTTY no
+##        PermitUserRC no
+##        ForceCommand /usr/sbin/nologin
+D  run-a-command                REFUSED  (This account is currently not available.)
+D  read-owner-token             REFUSED  (This account is currently not available.)
+D  shell-without-a-terminal     REFUSED  (This account is currently not available.)
+D  terminal                     REFUSED  (PTY allocation request failed on channel 0)
+D  sftp-read-owner-token        REFUSED  (Received message too long 1416128883 Ensure the remote shell produces no output for non-interac)
+D  rewrite-own-key-options      REFUSED  (This account is currently not available.)
+D  forward-to-127.0.0.1:3000    ALLOWED  (SPACETIME-3000)
+D  forward-to-localhost:4173    ALLOWED  (PREVIEW-4173)
+D  forward-to-localhost:3000    REFUSED  ()
+D  forward-to-the-ssh-port      REFUSED  ()
+D  forward-to-other-loopback    REFUSED  ()
+D  forward-to-lan-address       REFUSED  ()
+D  socks-to-other-loopback      REFUSED  ()
+D  forward-to-unix-socket       REFUSED  ()
+D  listen-on-host-tcp           REFUSED  ()
+D  listen-on-host-unix-socket   REFUSED  ()
+## D  effective settings for mrguest, and for the host's own account (sshd -T -C)
+D  mrguest: allowstreamlocalforwarding no
+D  mrguest: allowtcpforwarding local
+D  mrguest: authenticationmethods publickey
+D  mrguest: authorizedkeysfile /etc/ssh/mr-guest.keys
+D  mrguest: forcecommand /usr/sbin/nologin
+D  mrguest: passwordauthentication no
+D  mrguest: permitopen 127.0.0.1:3000 localhost:4173
+D  mrguest: permittty no
+D  hostuser: allowstreamlocalforwarding yes
+D  hostuser: allowtcpforwarding yes
+D  hostuser: authenticationmethods any
+D  hostuser: authorizedkeysfile .ssh/authorized_keys .ssh/authorized_keys2
+D  hostuser: forcecommand none
+D  hostuser: passwordauthentication yes
+D  hostuser: permitopen any
+D  hostuser: permittty yes
 
 ## D  the key file's own options: an expired key, and a key bound to another source address
 D  expired-key                   mrguest@127.0.0.1: Permission denied (publickey).
@@ -485,7 +715,7 @@ S2  effective: passwordauthentication no kbdinteractiveauthentication no
 A fresh container of the same image, with a file `50-cloud-init.conf` holding
 `PasswordAuthentication yes` in `/etc/ssh/sshd_config.d/`: the name and the line cloud-init gives
 the file it writes when password login is enabled. The account, the rules file and the key line
-are the guide's. The probes are those of section 9.1, run from an account in the same container.
+are section 5's. The probes are those of section 9.1, run from an account in the same container.
 
 ```text
 ## versions
@@ -532,12 +762,12 @@ R  listen-on-host-tcp           REFUSED  ()
 R  listen-on-host-unix-socket   REFUSED  ()
 ```
 
-### 9.3 The guide's commands on two machines
+### 9.3 The steps on two machines
 
 Two containers of that image on one network, `host` and `tester`. On `host`: the stock SSH server
 with the same `50-cloud-init.conf`, the host's own account `hostuser`, and a stand-in for each
-game port on loopback. The host's and the tester's commands are the guide's, run as root on the
-host, so without `sudo`; the server reads its files on a signal, because these containers have no
+game port on loopback. The host's and the tester's commands are the steps of section 5, run as
+root on the host, so without `sudo`; the server reads its files on a signal, because these containers have no
 systemd. After the steps come the session's end, a key line whose end time passes while a tunnel
 is open, and the six mistakes of section 6, each made from the working setup.
 
@@ -606,9 +836,9 @@ host: processes of the account                             mr-guest sshd: mr-gue
 tester: the tunnel, after pkill                            []
 
 ## a key line whose end time passes while a tunnel is open
-host: the key line's end time, and the time now            20261205212037 20261205211927
+host: the key line's end time, and the time now            20261205213302 20261205213152
 tester: the tunnel, opened before the end time             SPACETIME-3000 PREVIEW-4173
-host: the time now                                         20261205212044
+host: the time now                                         20261205213309
 tester: the same tunnel, after the end time                SPACETIME-3000 PREVIEW-4173
 tester: a new login, after the end time                    mr-guest@host: Permission denied (publickey).
 
@@ -627,13 +857,14 @@ F5 step 6, first check                                     This account is curre
 F5 step 6, second check                                    SSH-2.0-OpenSSH_9.6p1
 F6 the key is also in the host's own file: step 4, third check [/home/hostuser/.ssh/authorized_keys]
 F6 step 6, first check                                     Could not chdir to home directory /home/mr-guest: No such file or directory This account is currently not available.
+F6 step 6, second check                                    channel 0: open failed: administratively prohibited: open failed stdio forwarding failed
 F6 the same key, the host's own account                    EXEC-MARK hostuser
 ```
 
 ### 9.4 The service commands under systemd
 
 `host` is a container booted with Ubuntu 24.04's systemd and the `openssh-server` package as it
-installs; `tester` is as in section 9.3.
+installs; `tester` is as in section 9.3. The service's own settings are printed first.
 
 ```text
 ## versions
@@ -645,6 +876,12 @@ systemd in the container                                   running
 ## the package as installed, before anyone has connected
 units                                                      ssh.socket: enabled, active; ssh.service: disabled, inactive; /run/sshd is absent
 sshd -t                                                    Missing privilege separation directory: /run/sshd exit=255
++ systemctl cat ssh.service | grep -E '^(ExecStartPre|ExecReload|KillMode|RuntimeDirectory)='
+ExecStartPre=/usr/sbin/sshd -t
+ExecReload=/usr/sbin/sshd -t
+ExecReload=/bin/kill -HUP $MAINPID
+KillMode=process
+RuntimeDirectory=sshd
 
 ## steps 2 and 3, host
 + useradd --system --shell /usr/sbin/nologin mr-guest
@@ -696,46 +933,53 @@ tester: the tunnel, after pkill                            []
 host: processes of the account                             []
 ```
 
-The package's `ssh.service` validates the configuration before it starts and before it reloads
-(`ExecStartPre=/usr/sbin/sshd -t`, `ExecReload=/usr/sbin/sshd -t`), keeps `/run/sshd` only while
-it runs (`RuntimeDirectory=sshd`), and on a stop ends the listening process alone
+The service validates the configuration before it starts and before it reloads, keeps
+`/run/sshd` only while it runs, and on a stop ends the listening process alone
 (`KillMode=process`), which is why the open tunnel outlived `disable --now`.
 
 ### 9.5 The server port
 
 A scratch `spacetimedb-standalone` 2.16.1 on a loopback port with its own data and key
 directories, and this repository's module published as `playdb` by one identity (`owner`). A
-second identity (`guest`) was made with no credential, as anyone who reaches the port can:
+second identity (`guest`) was made with no credential, as anyone who reaches the port can. The
+first lines show where the server and this repository's preview listen:
 
 ```text
 host: spacetimedb spacetimedb tool version 2.16.1; spacetimedb-lib version 2.16.1;
-anyone: POST /v1/identity (no credential)                  HTTP 200  {"identity":"c200c3117f96…","token":"ey
-owner: publish playdb                                      HTTP 200  {"Success":{"domain":"playdb","database_identity":"c2002e0739a9…
-guest: publish over the owner's playdb                     HTTP 403  c200adbd0f51… is not authorized to perf
-guest: publish a database of its own (guestdb)             HTTP 200  {"Success":{"domain":"guestdb","database_identity":"c2005c2b15d4…
-guest: read playdb's logs                                  HTTP 403  c200adbd0f51… is not authorized to perf
-owner: read playdb's logs                                  HTTP 200  {"level":"Info","ts":1796505658837618,"target":"__spacetimedb__","filename":"__spacetimedb
+## where the two game ports listen
+spacetimedb-standalone --listen-addr 127.0.0.1:<port>      127.0.0.1:<port>
+the same port at this machine's LAN address                HTTP 000
+vite preview, this repository's configuration              127.0.0.1:<port>
+the same port at this machine's LAN address                HTTP 000
+the same port at localhost (an empty directory is served)  HTTP 404
+
+anyone: POST /v1/identity (no credential)                  HTTP 200  {"identity":"c2008618aa0b…","token":"ey
+owner: publish playdb                                      HTTP 200  {"Success":{"domain":"playdb","database_identity":"c2006b4d8341…
+guest: publish over the owner's playdb                     HTTP 403  c200cffb5f57… is not authorized to perf
+guest: publish a database of its own (guestdb)             HTTP 200  {"Success":{"domain":"guestdb","database_identity":"c2005402903b…
+guest: read playdb's logs                                  HTTP 403  c200cffb5f57… is not authorized to perf
+owner: read playdb's logs                                  HTTP 200  {"level":"Info","ts":1796506464729127,"target":"__spacetimedb__","filename":"__spacetimedb
 guest: SQL on a private table of playdb (player_wallet)    HTTP 400  no such table: `player_wallet`. If the table exists, it may be marked private.
 owner: SQL on the same private table                       HTTP 200  [{"schema":{"elements":[{"name":{"some":"owner_identity"},"algebraic_type":{"Product":{"el
 guest: SQL on a public table of playdb (character)         HTTP 200  [{"schema":{"elements":[{"name":{"some":"n"},"algebraic_type":{"U64":[]}}]},"rows":[[2]],"
 guest: call the owner-only reducer sync_content            HTTP 530  sync_content: caller is not the module owner
 owner: call sync_content                                   HTTP 200
-owner: publish over its own playdb                         HTTP 200  {"Success":{"domain":"playdb","database_identity":"c2002e0739a9…
+owner: publish over its own playdb                         HTTP 200  {"Success":{"domain":"playdb","database_identity":"c2006b4d8341…
 
 ## with no credential at all
-anyone: GET /v1/database/playdb                            HTTP 200  {"database_identity":{"__identity__":"0xc2002e0739a937292c8c7408876e81dd4d21cf5825a848933c
+anyone: GET /v1/database/playdb                            HTTP 200  {"database_identity":{"__identity__":"0xc2006b4d83415b2e6aa7be1655f90a40e9dd3bed71afa110d5
 anyone: GET /v1/database/playdb/schema?version=9           HTTP 200  131037 bytes; names a private table (player_wallet): 1
-anyone: GET /v1/identity/<the owner>/databases             HTTP 200  {"identities":["c2002e0739a9…"]}
+anyone: GET /v1/identity/<the owner>/databases             HTTP 200  {"identities":["c2006b4d8341…"]}
 anyone: GET /v1/metrics                                    HTTP 200  5121 lines; lines naming player_wallet: 8
     the measures that name it: spacetime_data_size_bytes_used_by_rows spacetime_data_size_table_bytes_used_by_index_keys spacetime_data_size_table_num_rows spacetime_data_size_table_num_rows_in_indexes
-    e.g. spacetime_data_size_table_num_rows{db="c2002e0739a9……",table_name="character"} 2
+    e.g. spacetime_data_size_table_num_rows{db="c2005402903b……",table_name="character"} 2
 
 ## how much a non-owner can make the host store
 data directory before                                      22 MB (wasm: 4 MB)
 guest: publish ten more databases                          10 of 10 answered 200
-data directory after                                       113 MB
+data directory after                                       112 MB
 
-guest: delete the owner's playdb                           HTTP 403  c200adbd0f51… is not authorized to perf
+guest: delete the owner's playdb                           HTTP 403  c200cffb5f57… is not authorized to perf
 guest: delete its own guestdb                              HTTP 200
 owner: delete its own playdb                               HTTP 200
 the CLI keeps its login in: ~/.config/spacetime/cli.toml keys: default_server web_session_token spacetimedb_token nickname host protocol nickname host protocol nickname host protocol
@@ -792,8 +1036,7 @@ contexts, e.g. embedded in URLs" (<https://spacetimedb.com/docs/http/identity>).
   account in the Administrators group from one shared file ("a text file called
   `administrators_authorized_keys` in C:\ProgramData\ssh\",
   <https://learn.microsoft.com/en-us/windows-server/administration/openssh/openssh_keymanagement>),
-  and has no `/usr/sbin/nologin`. The guide therefore sends a host under WSL2 to an SSH server
-  inside WSL2. macOS was not looked at.
+  and has no `/usr/sbin/nologin`: the steps of section 5 are not for it. macOS was not looked at.
 - **A real installation.** Every SSH run is in a container: `sudo`, `apt install`, a cloud image
   and a computer on a real LAN were not part of any.
 - **WSL2:** the steps inside it, its port proxy and firewall rule, and `from=` on a key line
@@ -802,8 +1045,7 @@ contexts, e.g. embedded in URLs" (<https://spacetimedb.com/docs/http/identity>).
   release notes: no impersonation, no attack on the server, no flood and no shared tunnel was run.
   The fingerprint comparison of R5 was not run either.
 - **Whether Ubuntu's `1:9.6p1-3ubuntu13.20` carries the fix** for the vulnerability row 4 quotes.
-- **The second player's commands on Windows or macOS.** Step 6 of the guide uses a POSIX shell's
-  `</dev/null`.
+- **The second player's commands on Windows or macOS.** Step 6 uses a POSIX shell's `</dev/null`.
 - **The preview server against a hostile client.** `vite preview` serves the built files; nothing
   was sent to it but ordinary requests.
 - **What a database published by the second player costs the host in memory and processor time,**
@@ -822,15 +1064,16 @@ contexts, e.g. embedded in URLs" (<https://spacetimedb.com/docs/http/identity>).
    16 probes as `guest`, and stop `guest`'s `ssh` processes between probes. Each forward probe
    waits a second before it uses the forward.
 3. For section 9.2, start from a fresh container, add `50-cloud-init.conf`, make the account, the
-   rules file and the key line of [`PLAYTEST.md`](PLAYTEST.md) section 1, reload the server with
-   `kill -HUP`, and run the probes.
-4. For section 9.3, start two containers of the image on one Docker network, run the guide's
+   rules file and the key line of section 5, reload the server with `kill -HUP`, and run the
+   probes.
+4. For section 9.3, start two containers of the image on one Docker network, run the steps'
    commands in each as section 9.3 prints them, and undo each mistake before the next.
 5. For section 9.4, add `systemd`, `systemd-sysv`, `dbus` and `libpam-systemd` to an image with
    `openssh-server`, and start it with `/lib/systemd/systemd` as its first process (Docker needs
    `--privileged` for that).
 6. For section 9.5, start `spacetimedb-standalone start --data-dir <dir> --jwt-key-dir <dir>
    --listen-addr 127.0.0.1:<port> --non-interactive`, build the module with `just build`, and send
-   the requests listed there with `curl`.
+   the requests listed there with `curl`. For the preview, run `vite preview` in `client/` on a
+   spare port and read `ss -ltn`.
 7. For section 9.6, serve any page with a server bound to `0.0.0.0`, and in Playwright's Chromium
    evaluate `window.isSecureContext` and `typeof crypto.subtle` at each address.

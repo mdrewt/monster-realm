@@ -2820,31 +2820,30 @@ The design for an address under a public certificate, and how a browser binds su
 `docs/local-play.md` §3, "A browser binds a friends server it reached by address", forks (f) and
 (g).
 
-## A second tester's SSH forward ends in an account that can do nothing else; the game does not encrypt its own messages
+## A second computer gets no SSH forward to a loopback server; the game does not encrypt its own messages
 
-**Decision.** Until the `wss:` transport of the entry above is built, a second tester on another
-computer reaches a loopback server through an SSH forward only in this form: the key opens a
-dedicated account whose shell is `/usr/sbin/nologin`, under a `Match User` block that permits
-local forwarding to `127.0.0.1:3000` and `localhost:4173` and nothing else; no account on the host
-accepts a password over SSH; the key has an end date, and the host ends the account's processes
-with the session; the tester is one person the host knows, on the host's network
-(`docs/PLAYTEST.md` §1). The game does not encrypt messages itself before a plaintext `ws:`
-connection. Keeping the route is a default taken while the operator's decision is open
-(ISSUE-PENDING); the alternative not taken is to withdraw it until `wss:` exists.
+**Decision.** Until the `wss:` transport of the entry above is built, the guides give a second
+computer no route to a server on the host's loopback: two testers side by side play at the host's
+computer. No SSH forward is offered, and the game does not encrypt messages itself before a
+plaintext `ws:` connection. This is a default taken while the operator's decision is open
+(<https://github.com/mdrewt/monster-realm/issues/958>). The alternative not taken is the forward
+in its restricted form: a dedicated no-shell account under a `Match User` block that permits the
+two forwards only, for one tester the host knows (`docs/local-play-transport-security.md`, §5).
 
 **Why.** An SSH login is an account on the host's computer, not a port. Measured on OpenSSH 9.6
-(`docs/local-play-transport-security.md`): with the tester's key in the host's own account every
-probe succeeded, among them reading the SpacetimeDB login that owns the playtest database; with
-the key options `restrict`, `port-forwarding` and `permitopen` it still ran commands and rewrote
-its own line; a no-shell account alone still forwarded to any port. The account and the server's
-block together left the two forwards, and the tunnel works the same in every one of these. A
-websocket does carry ciphertext unchanged, but the SDK sends the stored token in an HTTP request
+(the same document): with the tester's key in the host's own account every probe succeeded, among
+them reading the SpacetimeDB login that owns the playtest database; with the key options
+`restrict`, `port-forwarding` and `permitopen` it still ran commands and rewrote its own line. The
+restricted form left the two forwards and nothing else, but the tunnel works the same in every
+one of these, four of six setup mistakes leave something open, and port 3000 is the server's
+whole HTTP API. Scored on a rubric fixed beforehand, offering no route came out above that form.
+A websocket does carry ciphertext unchanged, but the SDK sends the stored token in an HTTP request
 before the socket opens, the page arrives over the same unprotected path, and a page from a LAN
 address has no `crypto.subtle`: what is left to build is `wss:` with our own cipher for TLS.
 
 **Rules out.** A tester's key in the host's own `authorized_keys`, with or without key options; an
-SSH login for a player the host does not know, or reached from the internet; the SSH forward as
-the way to host for friends; encrypting messages in the client in place of TLS.
+SSH forward as the way to host for friends or across the internet; a server on a LAN address over
+plaintext `ws:`; encrypting messages in the client in place of TLS.
 
 ## A world that is not open refuses an unadmitted identity at connect and in every reducer; the owner relays the door
 
