@@ -9591,10 +9591,9 @@ fn wo_arm_surge(
 /// puts A Idle on (8, 3) with an empty queue, clears the request and the allowance, and arms the
 /// zone's tick; a second tick writes nothing.
 ///
-/// kills: no heal; a heal of the fielded monsters only; a heal that reaches Storage; the heal run
-/// before the settlement so the faint penalty is lost or credit is paid; the character moved by
-/// the finish itself; a cooldown row written or a cost charged; the request never applied by the
-/// tick; the request applied but not cleared; an allowance that survives the relocation.
+/// kills: no heal; a heal of the fielded monsters only; a heal that reaches Storage; the character
+/// moved by the finish itself; a cooldown row written or a cost charged; the request never applied
+/// by the tick; the request applied but not cleared; an allowance that survives the relocation.
 #[test]
 fn a_wild_battle_lost_to_the_last_knockout_heals_the_party_and_asks_for_the_relocation_wr261204k_1()
 {
@@ -10678,4 +10677,124 @@ fn a_disconnect_from_a_battle_with_a_conscious_monster_saves_the_tile_the_charac
         "no heal_cooldown row is written"
     );
     wo_assert_presence_gone(&w, "disconnect");
+}
+
+/// A free heal location `location_id` on `zone_id` tile `(tile_x, tile_y)`.
+fn wo_heal_location(
+    location_id: u32,
+    zone_id: u32,
+    tile_x: i32,
+    tile_y: i32,
+) -> game_core::HealLocationDef {
+    game_core::HealLocationDef {
+        location_id,
+        zone_id,
+        tile_x,
+        tile_y,
+        cost_item_id: None,
+        cost_qty: 0,
+        cooldown_ms: 30_000,
+        cost_currency: 0,
+    }
+}
+
+/// Over two heal locations (id 1 on zone 0 tile (8, 3), id 5 on zone 1 tile (4, 6)), a whiteout of
+/// A (party at 0 HP) asks for the location of the zone A's character stands in: zone 1 gives zone
+/// 1 tile (4, 6), zone 0 gives zone 0 tile (8, 3). Each case heals monsters 11 and 12 to 300 on
+/// `monster` and `monster_pub`, adds only the request to A's intent row and leaves the character
+/// row as it was; in the zone-1 case the zone-1 tick then puts A Idle on zone 1 tile (4, 6).
+///
+/// kills: the destination computed for a fixed zone (zone 0) in place of the character's zone;
+/// the lowest location id overall chosen regardless of where the character stands.
+#[test]
+fn a_whiteout_asks_for_the_heal_location_of_the_zone_the_character_stands_in_wr261204k_1() {
+    let defs = [wo_heal_location(1, 0, 8, 3), wo_heal_location(5, 1, 4, 6)];
+    let cases = [
+        (
+            1u32,
+            crate::schema::Relocation {
+                zone_id: 1,
+                tile_x: 4,
+                tile_y: 6,
+            },
+        ),
+        (
+            0u32,
+            crate::schema::Relocation {
+                zone_id: 0,
+                tile_x: 8,
+                tile_y: 3,
+            },
+        ),
+    ];
+    for (zone, want) in cases {
+        let fx = fixture();
+        let (w, _tables) = wo_world(&fx);
+        w.join(a(), 1);
+        for spec in PAIR {
+            let mut m = party_monster(a(), spec);
+            m.current_hp = 0;
+            w.seed_monster(&m);
+        }
+        if zone == 1 {
+            wo_stand_a_on_zone_one(&w);
+        }
+        let intent_before = npd_intent_of(&w, 1);
+        let character_before = npd_character_of(&w, 1);
+        assert_eq!(
+            character_before.zone_id, zone,
+            "PRECONDITION: A's character stands in zone {zone}"
+        );
+        let character_bytes = enc(&character_before);
+
+        crate::raising::white_out_if_fainted_onto(&fx.ctx_at(at(T0)), a(), &defs);
+
+        for mid in [11u64, 12] {
+            assert_eq!(
+                wo_hp(&w, mid),
+                (300, 300),
+                "zone {zone}: monster {mid} healed to its stat_hp 300"
+            );
+        }
+        assert_eq!(
+            enc(&npd_intent_of(&w, 1)),
+            enc(&crate::schema::MoveIntent {
+                pending_relocation: Some(want),
+                ..intent_before
+            }),
+            "zone {zone}: A's intent row carries the request to {want:?}, every other column kept"
+        );
+        assert_eq!(
+            enc(&npd_character_of(&w, 1)),
+            character_bytes,
+            "zone {zone}: the whiteout writes no character row"
+        );
+
+        if zone == 1 {
+            let zone_maps = crate::content_cache::cached_zone_maps().expect("shipped zone maps");
+            let map = game_core::map_for(1, zone_maps).expect("zone 1 map");
+            assert!(
+                4 < map.width && 6 < map.height,
+                "PRECONDITION: tile (4, 6) lies inside zone 1's shipped map"
+            );
+            let now = T0 + 1_000;
+            let sched = crate::movement::MovementTickSchedule {
+                id: 1,
+                zone_id: 1,
+                scheduled_at: ScheduleAt::Time(at(now)),
+            };
+            assert_eq!(
+                fx.run_as_at(module(), at(now), |ctx| {
+                    crate::movement::movement_tick(ctx, sched)
+                }),
+                Ok(())
+            );
+            let after = npd_character_of(&w, 1);
+            assert_eq!(
+                (after.zone_id, after.tile_x, after.tile_y, after.action),
+                (1, 4, 6, ActionState::Idle),
+                "the zone-1 tick puts A Idle on zone 1 tile (4, 6)"
+            );
+        }
+    }
 }

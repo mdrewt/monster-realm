@@ -980,8 +980,7 @@ fn finish(
         }
     }
     arm_gc(ctx, battle_id, now_ms.saturating_add(GC_DELAY_MS));
-    // The whiteout, last: it reads the party as the write-back above left it, and its heal
-    // must not reach the settlement, which pays and penalises on the battle's result.
+    // The whiteout, last: it reads the party as the write-back above left it.
     if let Some(anchor) = &anchor {
         for participant in [anchor.player_identity, anchor.opponent_identity] {
             crate::raising::white_out_if_fainted(ctx, participant);

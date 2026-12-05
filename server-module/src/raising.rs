@@ -423,17 +423,37 @@ pub(crate) fn whiteout_destination(defs: &[HealLocationDef], zone: u32) -> Reloc
     }
 }
 
-/// The whiteout, asked once for each identity of a battle that has just finished
-/// (`tactics::finish`, after the HP write-back and the settlement). A player whose party
-/// holds no conscious monster is healed in full, at no cost and with no cooldown read or
-/// written, and the zone tick is asked to put its character on `whiteout_destination` for
-/// the zone it stands in (`movement::request_relocation`).
+/// The whiteout, asked for the identity of each side of a battle that has just finished
+/// (`tactics::finish`, after the HP write-back): `white_out_if_fainted_onto` over the shipped
+/// heal locations. Content that fails to load is logged and read as no heal location.
+pub(crate) fn white_out_if_fainted(ctx: &ReducerContext, player: Identity) {
+    let heal_locations = match crate::content_cache::cached_heal_locations() {
+        Ok(defs) => defs.as_slice(),
+        Err(e) => {
+            log::error!(
+                "{{\"evt\":\"whiteout_content_error\",\"reason\":\"{}\"}}",
+                crate::guards::json_escape(&e)
+            );
+            &[]
+        }
+    };
+    white_out_if_fainted_onto(ctx, player, heal_locations);
+}
+
+/// A player whose party holds no conscious monster is healed in full, at no cost and with
+/// no cooldown read or written, and the zone tick is asked to put its character on
+/// `whiteout_destination(heal_locations, zone)` for the zone the character stands in
+/// (`movement::request_relocation`).
 ///
 /// Nothing happens for an identity with a conscious party monster, with no party (the wild
 /// side's identity owns no monster) or with no character in the game. The party is the
 /// stored one, whether a monster fought in the battle or not; Storage is neither counted nor
 /// healed. Never fails: a heal that errors is logged and the relocation is still asked for.
-pub(crate) fn white_out_if_fainted(ctx: &ReducerContext, player: Identity) {
+pub(crate) fn white_out_if_fainted_onto(
+    ctx: &ReducerContext,
+    player: Identity,
+    heal_locations: &[HealLocationDef],
+) {
     let Some(party) = lead_party_ids(ctx, player) else {
         return;
     };
@@ -453,10 +473,7 @@ pub(crate) fn white_out_if_fainted(ctx: &ReducerContext, player: Identity) {
             crate::guards::json_escape(&e)
         );
     }
-    let defs = crate::content_cache::cached_heal_locations()
-        .map(Vec::as_slice)
-        .unwrap_or(&[]);
-    let to = whiteout_destination(defs, ch.zone_id);
+    let to = whiteout_destination(heal_locations, ch.zone_id);
     crate::movement::request_relocation(ctx, &ch, to);
     log::info!(
         "{{\"evt\":\"whiteout\",\"player\":\"{player}\",\"zone\":{},\"x\":{},\"y\":{}}}",

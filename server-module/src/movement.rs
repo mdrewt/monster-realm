@@ -123,11 +123,10 @@ fn reset_npcs_home(ctx: &ReducerContext, zone: u32) {
 /// Record where `owner`'s character `entity_id` belongs, for the next
 /// `join_game`: the tile of a relocation the zone tick has not applied yet
 /// (`request_relocation`), otherwise the tile it stands on; the facing is the
-/// character's either way. Called by `on_disconnect` as it deletes the
-/// character, which is the one place a character is destroyed while its account
-/// lives on, and before the character's `move_intent` row goes. Writes nothing
-/// when the character row is already gone (an erased account's socket closing
-/// after the cascade).
+/// character's either way. Called where a character is destroyed while its
+/// account lives on (`on_disconnect`, `move_position`), before the character's
+/// `move_intent` row goes. Writes nothing when the character row is already gone
+/// (an erased account's socket closing after the cascade).
 pub(crate) fn save_last_position(ctx: &ReducerContext, owner: Identity, entity_id: u64) {
     let Some(ch) = ctx.db.character().entity_id().find(entity_id) else {
         return;
@@ -669,9 +668,8 @@ static WILD_START_ERR_LIMITER: RateLimiter = RateLimiter::new();
 /// `character.acked_seq`: whenever a character's private `move_intent` pair
 /// differs from the published pair, this tick writes the character row, and a
 /// drained step carries position, remaining queue and seq in that one write.
-/// It is also the only writer of a player character's position: a relocation
-/// asked for through `request_relocation` is applied here, in place of that
-/// tick's drain.
+/// A relocation asked for through `request_relocation` is applied here too, in
+/// place of that tick's drain.
 #[spacetimedb::reducer]
 pub fn movement_tick(ctx: &ReducerContext, sched: MovementTickSchedule) -> Result<(), String> {
     if ctx.sender() != ctx.database_identity() {
@@ -679,7 +677,11 @@ pub fn movement_tick(ctx: &ReducerContext, sched: MovementTickSchedule) -> Resul
     }
     let zone = sched.zone_id;
     // Snapshot BEFORE mutating (never mutate the table mid-iteration): each
-    // character of the zone with its private intent row, if it has one.
+    // character of the zone with its private intent row, if it has one. A copy
+    // taken here is written back below, so nothing the loop calls may write the
+    // intent row of a character the loop has not reached yet: a battle the tick
+    // starts touches only the stepping character's own row, after the tick's
+    // write of it.
     let chars: Vec<(u64, Option<MoveIntent>)> = ctx
         .db
         .character()
@@ -864,11 +866,10 @@ pub fn movement_tick(ctx: &ReducerContext, sched: MovementTickSchedule) -> Resul
 /// failure mode starts nothing and never panics, so one character cannot abort
 /// the zone tick. `ctx.random()` is drawn only once every guard above the roll
 /// has passed (a player's step onto a tile of an encounter kind, no battle
-/// running, a party, a well-formed encounter row): once for the trigger roll and,
-/// on a hit, twice
-/// more for the writer's seeds, whether or not the start is then refused. A
-/// character that fails a guard draws nothing, so it cannot shift the draws of
-/// the characters after it in the same tick.
+/// running, a party, a well-formed encounter row): once for the trigger roll
+/// and, on a hit, twice more for the writer's seeds, whether or not the start is
+/// then refused. A character that fails a guard draws nothing, so it cannot
+/// shift the draws of the characters after it in the same tick.
 ///
 /// Of the stored `character` row the start reads the zone alone, which a
 /// non-warp step leaves as it is, so the tick calls this before it writes the
