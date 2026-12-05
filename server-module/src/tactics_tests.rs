@@ -677,6 +677,7 @@ impl World<'_> {
             entity_id,
             queue: Vec::new(),
             last_input_seq: 0,
+            lock_allowance: 0,
         });
     }
 
@@ -3540,14 +3541,38 @@ fn train_refuses_while_a_deploying_tactical_battle_holds_the_player_bt8_4() {
     assert_eq!(changed(&before, &w.snapshot()), none());
 }
 
+/// A forced battle against pack 2 on map 4 for A's `PAIR`, Deploying since `T0`, started while A had two
+/// inputs queued (seq 5): the start leaves A no movement allowance.
+fn deploying_pair_with_a_full_queue(fx: &Fixture, w: &World<'_>) -> u64 {
+    npd_join_queued(
+        w,
+        a(),
+        1,
+        (0, 0),
+        vec![
+            MoveInput::Step(Direction::East),
+            MoveInput::Step(Direction::North),
+        ],
+        5,
+    );
+    w.seed_party(a(), &PAIR);
+    let id = start(fx, a(), seed_for(4, None), Some(2), T0);
+    assert_eq!(
+        w.tactical(id).phase,
+        Phase::Deploying,
+        "a forced pack of two starts Deploying"
+    );
+    id
+}
+
 #[test]
 fn enqueue_move_refuses_while_a_deploying_tactical_battle_holds_the_player_bt8_4() {
     let fx = fixture();
     let w = world(&fx);
-    deploying_pair(&fx, &w);
+    deploying_pair_with_a_full_queue(&fx, &w);
     let before = w.snapshot();
     let got = fx.run_as_at(a(), at(T0 + 1_000), |ctx| {
-        crate::movement::enqueue_move(ctx, MoveInput::Step(Direction::North), 1)
+        crate::movement::enqueue_move(ctx, MoveInput::Step(Direction::North), 6)
     });
     assert_eq!(got, Err("cannot move during an ongoing battle".to_string()));
     // A seq `authorize_move` would answer "stale seq": the interlock sits above it.
@@ -3565,10 +3590,10 @@ fn enqueue_move_refuses_while_a_deploying_tactical_battle_holds_the_player_bt8_4
 fn set_move_refuses_while_a_deploying_tactical_battle_holds_the_player_bt8_4() {
     let fx = fixture();
     let w = world(&fx);
-    deploying_pair(&fx, &w);
+    deploying_pair_with_a_full_queue(&fx, &w);
     let before = w.snapshot();
     let got = fx.run_as_at(a(), at(T0 + 1_000), |ctx| {
-        crate::movement::set_move(ctx, MoveInput::Step(Direction::North), 1)
+        crate::movement::set_move(ctx, MoveInput::Step(Direction::North), 6)
     });
     assert_eq!(got, Err("cannot move during an ongoing battle".to_string()));
     // A seq `authorize_move` would answer "stale seq": the interlock sits above it.
@@ -8231,27 +8256,55 @@ fn a_practice_player_queues_cancels_and_plays_a_side_b_unit_as_side_b() {
 // and the movement-path `nh_movement_tick_opens_a_tactical_wild_battle_only_on_a_triggered_grass_step_bt16_1`.
 
 // ===========================================================================
-// Queued moves end at battle start
+// A battle start keeps the queued moves and sets the lock allowance
 // ===========================================================================
 //
-// When a wild or PvP tactical battle starts, the server empties each battler's private
-// `move_intent` queue in the same transaction and leaves its `last_input_seq` unchanged; a refused
-// start leaves the queue as it was. When the battle ends and the zone ticks, the server publishes
-// an empty `character.move_queue` and moves neither battler.
+// When a wild, PvP or Practice tactical battle starts, each battler's private `move_intent` row
+// keeps its queue and its `last_input_seq`, and its `lock_allowance` is set to what is left of two
+// in-flight inputs after the queue (0 queued -> 2, 1 -> 1, 2 -> 0); a refused start leaves the row
+// unchanged. The zone tick drains a battler's kept queue like anyone else's, during the battle and
+// after it.
 //
 // The start functions write no `character` row: `movement_tick` stays the only writer of
 // `character.move_queue` / `character.acked_seq`. A start made by the tick is published by that
-// tick's one `character` write, which carries the empty queue; a start made by a reducer writes no
-// `character` row, and the next tick publishes the empty queue.
+// tick's one `character` write, which carries the queue left after the drained step.
 // Oracles are whole rows (BSATN-compared through `enc`, as the snapshots are) and tiles.
 
-/// A private move intent: `queue` undrained, `seq` the last accepted input seq.
+/// A private move intent: `queue` undrained, `seq` the last accepted input seq, no allowance.
 fn npd_intent(entity_id: u64, queue: Vec<MoveInput>, seq: u64) -> crate::schema::MoveIntent {
+    npd_intent_allowing(entity_id, queue, seq, 0)
+}
+
+/// A private move intent carrying `lock_allowance`.
+fn npd_intent_allowing(
+    entity_id: u64,
+    queue: Vec<MoveInput>,
+    seq: u64,
+    lock_allowance: u8,
+) -> crate::schema::MoveIntent {
     crate::schema::MoveIntent {
         entity_id,
         queue,
         last_input_seq: seq,
+        lock_allowance,
     }
+}
+
+/// Re-seed `entity_id`'s `move_intent` row with `lock_allowance` (a leftover from an earlier
+/// battle), queue and seq as they are.
+fn npd_set_allowance(w: &World<'_>, entity_id: u64, lock_allowance: u8) {
+    let row = npd_intent_of(w, entity_id);
+    assert_eq!(
+        w.intents.remove(entity_id),
+        1,
+        "PRECONDITION: entity {entity_id} had one move_intent row"
+    );
+    w.intents.seed(&npd_intent_allowing(
+        entity_id,
+        row.queue,
+        row.last_input_seq,
+        lock_allowance,
+    ));
 }
 
 /// `who` joined as `entity_id`, its character Idle on `tile` of zone 0, with `queue` queued
@@ -8415,17 +8468,19 @@ fn npd_plain_walks(n: usize) -> Vec<(game_core::TilePos, Direction)> {
 }
 
 /// A wild start called directly, pack 1 (auto-deploys through `materialize`) and a forced
-/// pack 2 (Deploying): the player's `move_intent` row is afterwards exactly `{ entity_id, queue: [],
-/// last_input_seq: 41 }`; a bystander's non-empty queued intent is unchanged; every `character`
-/// row is unchanged — including the battler's, which still publishes its two queued inputs and
-/// seq 41 (the start writes no `character` row; a tick publishes the empty queue).
+/// pack 2 (Deploying), for a battler with 0, 1 and 2 inputs queued (seq 41) and a leftover
+/// allowance from an earlier battle: the battler's `move_intent` row is afterwards exactly
+/// `{ entity_id, the same queue, 41, allowance 2 / 1 / 0 }`; a bystander's queued intent (with its
+/// own leftover) is unchanged; no `move_intent` row is added; no `character` row is written.
 ///
-/// kills: the queue left intact; every player's queue cleared; the seq zeroed or
-/// bumped; the intent row deleted; `character.move_queue` / `acked_seq` written by the start; the
-/// drop placed on one pack size only.
+/// kills: the queue emptied; the allowance left unset, left at the leftover, raised to it
+/// (max) or lowered to it (min); the allowance equal to the queue length; every player's
+/// allowance set; the seq zeroed or bumped; a `character` write by the start; the allowance set on
+/// one pack size only.
 #[test]
-fn a_wild_battle_start_empties_the_players_queue_keeps_its_seq_and_writes_no_character_np_d_1() {
-    let cases: [(&str, u64, Option<u8>, Phase); 2] = [
+fn a_wild_battle_start_keeps_the_queue_and_seq_and_sets_the_allowance_from_the_queue_length_wr261204j_1(
+) {
+    let paths: [(&str, u64, Option<u8>, Phase); 2] = [
         (
             "pack 1 (auto-deploy)",
             seed_for(1, Some(1)),
@@ -8439,135 +8494,205 @@ fn a_wild_battle_start_empties_the_players_queue_keeps_its_seq_and_writes_no_cha
             Phase::Deploying,
         ),
     ];
-    for (label, seed, forced, phase) in cases {
+    // (queued inputs, leftover allowance seeded before the start, allowance after the start)
+    let queues: [(Vec<MoveInput>, u8, u8); 3] = [
+        (Vec::new(), 0, 2),
+        (vec![MoveInput::Step(Direction::East)], 0, 1),
+        (
+            vec![
+                MoveInput::Step(Direction::East),
+                MoveInput::Step(Direction::North),
+            ],
+            2,
+            0,
+        ),
+    ];
+    for (path, seed, forced, phase) in paths {
+        for (queued, leftover, want) in queues.clone() {
+            let label = format!("{path}, {} queued", queued.len());
+            let fx = fixture();
+            let w = world(&fx);
+            npd_join_queued(&w, a(), 1, (0, 0), queued.clone(), 41);
+            npd_set_allowance(&w, 1, leftover);
+            npd_join_queued(
+                &w,
+                c(),
+                3,
+                (2, 0),
+                vec![MoveInput::Step(Direction::West)],
+                17,
+            );
+            npd_set_allowance(&w, 3, 2);
+            w.seed_party(a(), &PAIR);
+            let characters_before = row_set(&w.characters.rows());
+            let bystander_before = enc(&npd_intent_of(&w, 3));
+            fx.reset_writes();
+
+            let id = start(&fx, a(), seed, forced, T0);
+            assert_eq!(
+                w.tactical(id).phase,
+                phase,
+                "{label}: PRECONDITION: the start took the intended path"
+            );
+
+            assert_eq!(
+                enc(&npd_intent_of(&w, 1)),
+                enc(&npd_intent_allowing(1, queued, 41, want)),
+                "{label}: the battler keeps its queue and seq, with allowance {want}"
+            );
+            assert_eq!(
+                enc(&npd_intent_of(&w, 3)),
+                bystander_before,
+                "{label}: the bystander's intent is untouched"
+            );
+            assert_eq!(
+                w.intents.rows().len(),
+                2,
+                "{label}: no move_intent row is added"
+            );
+            assert_eq!(
+                (fx.writes_to("character"), row_set(&w.characters.rows())),
+                (0, characters_before),
+                "{label}: the start writes no character row"
+            );
+        }
+    }
+}
+
+/// Starts for a battler with no `move_intent` row (wild) and with no `player` row (the PvP
+/// opponent) insert no `move_intent` row; the other battler's row stays the only one.
+///
+/// kills: a missing row created by the start.
+#[test]
+fn a_battle_start_inserts_no_move_intent_row_for_a_battler_without_one() {
+    {
         let fx = fixture();
         let w = world(&fx);
-        let queued = vec![
-            MoveInput::Step(Direction::East),
-            MoveInput::Step(Direction::North),
-        ];
-        npd_join_queued(&w, a(), 1, (0, 0), queued.clone(), 41);
-        npd_join_queued(
-            &w,
-            c(),
-            3,
-            (2, 0),
-            vec![MoveInput::Step(Direction::West)],
-            17,
+        w.join(a(), 1);
+        assert_eq!(
+            w.intents.remove(1),
+            1,
+            "PRECONDITION: the joined player had a move_intent row"
         );
         w.seed_party(a(), &PAIR);
-        let battler_char = npd_character_of(&w, 1);
-        assert_eq!(
-            (battler_char.move_queue, battler_char.acked_seq),
-            (queued, 41),
-            "{label}: PRECONDITION: the battler's character publishes its queue and seq"
+        start(&fx, a(), seed_for(1, Some(1)), None, T0);
+        assert!(
+            w.intents.rows().is_empty(),
+            "wild: the start inserts no move_intent row"
         );
-        let characters_before = row_set(&w.characters.rows());
-        let bystander_before = enc(&npd_intent_of(&w, 3));
-
-        let id = start(&fx, a(), seed, forced, T0);
-        assert_eq!(
-            w.tactical(id).phase,
-            phase,
-            "{label}: PRECONDITION: the start took the intended path"
+    }
+    {
+        let fx = fixture();
+        let w = world(&fx);
+        npd_join_queued(
+            &w,
+            a(),
+            1,
+            (0, 0),
+            vec![MoveInput::Step(Direction::East)],
+            21,
         );
-
-        let got = npd_intent_of(&w, 1);
-        assert_eq!(
-            (got.queue.clone(), got.last_input_seq),
-            (Vec::<MoveInput>::new(), 41),
-            "{label}: the battler's queue is empty and its seq kept"
+        w.seed_party(a(), &PAIR);
+        w.seed_party(b(), &B_PAIR);
+        start_pvp(
+            &fx,
+            a(),
+            &ids(&PAIR),
+            b(),
+            &ids(&B_PAIR),
+            2,
+            pvp_seed(7),
+            T0,
         );
+        let rows = w.intents.rows();
         assert_eq!(
-            enc(&got),
-            enc(&npd_intent(1, Vec::new(), 41)),
-            "{label}: the battler's whole move_intent row"
-        );
-        assert_eq!(
-            enc(&npd_intent_of(&w, 3)),
-            bystander_before,
-            "{label}: the bystander's queued intent is untouched"
-        );
-        assert_eq!(
-            row_set(&w.characters.rows()),
-            characters_before,
-            "{label}: the start writes no character row"
+            rows.iter().map(|r| r.entity_id).collect::<Vec<_>>(),
+            vec![1],
+            "pvp: only the challenger's row exists; the opponent without a player row gets none"
         );
     }
 }
 
-/// The same through the live path: a walker with a queued step onto grass plus a second queued input
-/// (seq 9), the always-firing table and a one-monster party. One tick applies the step and starts
-/// exactly one battle with the walker in it; after that tick the private queue is empty with seq 9
-/// kept AND the character row publishes that same empty queue with seq 9. A second tick (battle
-/// still ongoing) leaves the tile, the empty public queue and the seq as they were.
+/// The same through the live path: a walker with a queued step onto grass (seq 9), the
+/// always-firing table and a one-monster party, once with a second input queued behind the grass
+/// step (leftover allowance 2) and once with none (leftover 0). One tick applies the step and
+/// starts exactly one battle with the walker in it, in ONE `character` write that carries the new
+/// tile, the queue left after the drained step and seq 9; the stored `move_intent` row then holds
+/// that same remaining queue, seq 9 and allowance 1 (one input left) or 2 (none left).
 ///
-/// kills: the queue left intact; the drop done only on a direct call; the tick publishing its
-/// post-drain queue (the second input) when its own grass step started the battle.
+/// kills: the queue emptied by the start or by the tick; the allowance counted with the drained
+/// step; the allowance set on the stored row and overwritten by the tick's copy (the leftover
+/// survives); a second `character` write; the published queue left behind the stored one.
 #[test]
-fn a_battle_started_by_the_zone_tick_empties_the_walkers_queue_and_publishes_it_in_that_tick_wr261204g_2(
+fn a_battle_started_by_the_zone_tick_keeps_and_publishes_the_remaining_queue_and_sets_the_allowance_wr261204j_1(
 ) {
-    let fx = fixture();
-    let w = npd_tick_world(&fx);
-    npd_always_firing(&w);
     let (from, dir) = npd_grass_approach();
-    npd_join_queued(
-        &w,
-        a(),
-        1,
-        (from.x, from.y),
-        vec![MoveInput::Step(dir), MoveInput::Step(dir)],
-        9,
-    );
-    w.seed_monster(&party_monster(a(), (11, 1, 0, 200)));
-
-    npd_tick(&fx, T0);
     let to = from.step(dir);
-    let after_first = npd_character_of(&w, 1);
-    assert_eq!(
-        (after_first.tile_x, after_first.tile_y),
-        (to.x, to.y),
-        "the step onto grass was applied"
-    );
-    let anchors = w.battles.rows();
-    assert_eq!(anchors.len(), 1, "exactly one battle started");
-    let anchor = &anchors[0];
-    assert_eq!(anchor.player_identity, a(), "the walker is the battler");
-    assert_eq!(
-        anchor.state.outcome,
-        BattleOutcome::Ongoing,
-        "the battle is ongoing"
-    );
-    assert_eq!(
-        enc(&npd_intent_of(&w, 1)),
-        enc(&npd_intent(1, Vec::new(), 9)),
-        "the battle start emptied the walker's private queue and kept seq 9"
-    );
-    assert_eq!(
-        (after_first.move_queue, after_first.acked_seq),
-        (Vec::<MoveInput>::new(), 9),
-        "the tick that started the battle publishes the empty queue with the kept seq"
-    );
+    // (label, queued before the tick, leftover allowance, queue left after the tick, allowance)
+    type Case = (&'static str, Vec<MoveInput>, u8, Vec<MoveInput>, u8);
+    let cases: [Case; 2] = [
+        (
+            "one input behind the grass step",
+            vec![MoveInput::Step(dir), MoveInput::Step(dir)],
+            2,
+            vec![MoveInput::Step(dir)],
+            1,
+        ),
+        (
+            "nothing behind the grass step",
+            vec![MoveInput::Step(dir)],
+            0,
+            Vec::new(),
+            2,
+        ),
+    ];
+    for (label, queued, leftover, remaining, want) in cases {
+        let fx = fixture();
+        let w = npd_tick_world(&fx);
+        npd_always_firing(&w);
+        npd_join_queued(&w, a(), 1, (from.x, from.y), queued, 9);
+        npd_set_allowance(&w, 1, leftover);
+        w.seed_monster(&party_monster(a(), (11, 1, 0, 200)));
+        fx.reset_writes();
 
-    npd_tick(&fx, T0 + 1_000);
-    let after_second = npd_character_of(&w, 1);
-    assert_eq!(
-        (after_second.tile_x, after_second.tile_y),
-        (to.x, to.y),
-        "the walker stays put while battling"
-    );
-    assert_eq!(
-        (after_second.move_queue, after_second.acked_seq),
-        (Vec::<MoveInput>::new(), 9),
-        "the next tick keeps the empty queue and the kept seq"
-    );
+        npd_tick(&fx, T0);
+        assert_eq!(
+            fx.writes_to("character"),
+            1,
+            "{label}: the tick writes the walker's character row once"
+        );
+        let ch = npd_character_of(&w, 1);
+        assert_eq!(
+            (ch.tile_x, ch.tile_y),
+            (to.x, to.y),
+            "{label}: the step onto grass was applied"
+        );
+        let anchors = w.battles.rows();
+        assert_eq!(anchors.len(), 1, "{label}: exactly one battle started");
+        assert_eq!(
+            (anchors[0].player_identity, anchors[0].state.outcome),
+            (a(), BattleOutcome::Ongoing),
+            "{label}: the walker is in the ongoing battle"
+        );
+        assert_eq!(
+            (ch.move_queue, ch.acked_seq),
+            (remaining.clone(), 9),
+            "{label}: the tick publishes the remaining queue with the kept seq"
+        );
+        assert_eq!(
+            enc(&npd_intent_of(&w, 1)),
+            enc(&npd_intent_allowing(1, remaining, 9, want)),
+            "{label}: the stored row keeps the remaining queue and seq 9, with allowance {want}"
+        );
+    }
 }
 
-/// A refused direct wild start leaves the whole world as it was, the non-empty queue included:
-/// an early guard (the whole party fainted) and the LATE refusal (the deploy dry run refuses a
-/// zero-defense monster after the battle rows were inserted, and the writer undoes them).
+/// A refused direct wild start leaves the whole world unchanged, the non-empty queue and a leftover
+/// allowance of 1 included: an early guard (the whole party fainted) and the LATE refusal (the
+/// deploy dry run refuses a zero-defense monster after the battle rows were inserted, and the
+/// writer undoes them).
 ///
-/// kills: a drop placed before the last fallible step.
+/// kills: a queue or allowance write placed before the last fallible step.
 #[test]
 fn a_refused_wild_start_leaves_the_players_queue_and_the_world_as_they_were_np_d_1() {
     /// (label, routine (else a fault), the refusal's text (exact for routine, contained for a
@@ -8601,6 +8726,7 @@ fn a_refused_wild_start_leaves_the_players_queue_and_the_world_as_they_were_np_d
             ],
             41,
         );
+        npd_set_allowance(&w, 1, 1);
         let mut m = party_monster(a(), (11, 1, 0, 200));
         corrupt(&mut m);
         w.seed_monster(&m);
@@ -8631,9 +8757,11 @@ fn a_refused_wild_start_leaves_the_players_queue_and_the_world_as_they_were_np_d
 
 /// A wild start refused through `movement_tick` (the late refusal: a zero-defense party): the
 /// step is applied, no battle row exists, and the walker's `move_intent` row is exactly the
-/// post-drain queue the tick wrote (the second input still queued, seq 9 kept).
+/// post-drain queue the tick wrote (the second input still queued, seq 9 kept) with the leftover
+/// allowance 2 it had.
 ///
-/// kills: a drop placed before the last fallible step.
+/// kills: a queue or allowance write placed before the last fallible step; an allowance set on
+/// the tick's copy before the start is decided.
 #[test]
 fn a_zone_tick_whose_wild_start_is_refused_keeps_the_post_drain_queue_np_d_1() {
     let fx = fixture();
@@ -8648,6 +8776,7 @@ fn a_zone_tick_whose_wild_start_is_refused_keeps_the_post_drain_queue_np_d_1() {
         vec![MoveInput::Step(dir), MoveInput::Step(dir)],
         9,
     );
+    npd_set_allowance(&w, 1, 2);
     let mut m = party_monster(a(), (11, 1, 0, 200));
     m.stat_defense = 0;
     w.seed_monster(&m);
@@ -8662,40 +8791,31 @@ fn a_zone_tick_whose_wild_start_is_refused_keeps_the_post_drain_queue_np_d_1() {
     );
     assert_eq!(
         enc(&npd_intent_of(&w, 1)),
-        enc(&npd_intent(1, vec![MoveInput::Step(dir)], 9)),
-        "the walker keeps the queue the tick left: the second input, seq 9"
+        enc(&npd_intent_allowing(1, vec![MoveInput::Step(dir)], 9, 2)),
+        "the walker keeps the queue the tick left (the second input, seq 9) and its allowance"
     );
 }
 
-/// A PvP start called directly empties BOTH battlers' queues, each keeping its own
-/// distinct seq (whole-row equality), while a third player's queued intent and every `character`
-/// row stay as they were.
+/// A PvP start called directly keeps BOTH battlers' queues and their own distinct seqs and sets
+/// each battler's allowance from its own queue (challenger 1 queued, leftover 0 -> 1; opponent 2
+/// queued, leftover 2 -> 0; whole-row equality), while a third player's queued intent (leftover 2)
+/// and every `character` row stay as they were.
 ///
-/// kills: only the challenger's queue dropped; only the opponent's; the drop only in the wild
-/// start; the seqs swapped, zeroed or bumped; every player's queue cleared; a character row written.
+/// kills: a queue emptied; the allowance set for the challenger only or the opponent only; the
+/// two allowances swapped; the allowance only in the wild start; the seqs swapped, zeroed or
+/// bumped; every player's allowance set; a character row written.
 #[test]
-fn a_pvp_battle_start_empties_both_battlers_queues_and_keeps_each_seq_np_d_3() {
+fn a_pvp_battle_start_keeps_both_queues_and_seqs_and_sets_each_battlers_allowance_wr261204j_1() {
     let fx = fixture();
     let w = world(&fx);
-    npd_join_queued(
-        &w,
-        a(),
-        1,
-        (0, 0),
-        vec![
-            MoveInput::Step(Direction::East),
-            MoveInput::Step(Direction::North),
-        ],
-        21,
-    );
-    npd_join_queued(
-        &w,
-        b(),
-        2,
-        (1, 0),
-        vec![MoveInput::Step(Direction::West)],
-        34,
-    );
+    let a_queue = vec![MoveInput::Step(Direction::East)];
+    let b_queue = vec![
+        MoveInput::Step(Direction::West),
+        MoveInput::Step(Direction::North),
+    ];
+    npd_join_queued(&w, a(), 1, (0, 0), a_queue.clone(), 21);
+    npd_join_queued(&w, b(), 2, (1, 0), b_queue.clone(), 34);
+    npd_set_allowance(&w, 2, 2);
     npd_join_queued(
         &w,
         c(),
@@ -8704,10 +8824,12 @@ fn a_pvp_battle_start_empties_both_battlers_queues_and_keeps_each_seq_np_d_3() {
         vec![MoveInput::Step(Direction::South)],
         55,
     );
+    npd_set_allowance(&w, 3, 2);
     w.seed_party(a(), &PAIR);
     w.seed_party(b(), &B_PAIR);
     let characters_before = row_set(&w.characters.rows());
     let bystander_before = enc(&npd_intent_of(&w, 3));
+    fx.reset_writes();
 
     let id = start_pvp(
         &fx,
@@ -8725,17 +8847,15 @@ fn a_pvp_battle_start_empties_both_battlers_queues_and_keeps_each_seq_np_d_3() {
         "PRECONDITION: a PvP battle started"
     );
 
-    for (who, entity_id, seq) in [("challenger A", 1u64, 21u64), ("opponent B", 2, 34)] {
-        let got = npd_intent_of(&w, entity_id);
+    for (who, want) in [
+        ("challenger A", npd_intent_allowing(1, a_queue, 21, 1)),
+        ("opponent B", npd_intent_allowing(2, b_queue, 34, 0)),
+    ] {
         assert_eq!(
-            (got.queue.clone(), got.last_input_seq),
-            (Vec::<MoveInput>::new(), seq),
-            "{who}: the queue is empty and its own seq kept"
-        );
-        assert_eq!(
-            enc(&got),
-            enc(&npd_intent(entity_id, Vec::new(), seq)),
-            "{who}: the whole move_intent row"
+            enc(&npd_intent_of(&w, want.entity_id)),
+            enc(&want),
+            "{who}: the queue and its own seq kept, allowance {}",
+            want.lock_allowance
         );
     }
     assert_eq!(
@@ -8743,34 +8863,136 @@ fn a_pvp_battle_start_empties_both_battlers_queues_and_keeps_each_seq_np_d_3() {
         bystander_before,
         "the third player's queued intent is untouched"
     );
+    assert_eq!(w.intents.rows().len(), 3, "no move_intent row is added");
     assert_eq!(
-        row_set(&w.characters.rows()),
-        characters_before,
+        (fx.writes_to("character"), row_set(&w.characters.rows())),
+        (0, characters_before),
         "the start writes no character row"
     );
 }
 
-/// A Practice start (one player on both sides, disjoint halves of one party) empties that player's
-/// queue and keeps its seq.
+/// Re-seed `entity_id`'s character row publishing an empty queue and `acked_seq`, the private row
+/// as it is: the state an accepted `enqueue_move` leaves until the next tick.
+fn npd_publish_nothing_yet(w: &World<'_>, entity_id: u64, acked_seq: u64) {
+    let mut ch = npd_character_of(w, entity_id);
+    assert_eq!(
+        w.characters.remove(entity_id),
+        1,
+        "PRECONDITION: entity {entity_id} had one character row"
+    );
+    ch.move_queue = Vec::new();
+    ch.acked_seq = acked_seq;
+    w.characters.seed(&ch);
+}
+
+/// Starts for battlers whose private queue is AHEAD of the published one (inputs accepted since
+/// the last tick, `character.move_queue` still empty): the allowance counts the private queue.
+/// PvP: challenger 2 private / 0 published, leftover 1 -> 0; opponent 1 private / 0 published,
+/// leftover 0 -> 1. Direct wild start (pack 1 and forced pack 2): 2 private -> 0 and 1 private
+/// -> 1. Queues, seqs and every `character` row stay as seeded.
 ///
-/// kills: the drop keyed on `challenger != opponent`; the drop missing from the PvP start.
+/// kills: the allowance counted from the published `character.move_queue` (2 for every battler
+/// here); the allowance counted from the published queue for one start kind only.
 #[test]
-fn a_practice_battle_start_empties_the_players_queue_and_keeps_its_seq_np_d_3() {
+fn a_battle_start_counts_the_private_queue_not_the_published_one_for_the_allowance_wr261204j_1() {
+    let two = vec![
+        MoveInput::Step(Direction::East),
+        MoveInput::Step(Direction::North),
+    ];
+    let one = vec![MoveInput::Step(Direction::West)];
+    {
+        let fx = fixture();
+        let w = world(&fx);
+        npd_join_queued(&w, a(), 1, (0, 0), two.clone(), 21);
+        npd_set_allowance(&w, 1, 1);
+        npd_publish_nothing_yet(&w, 1, 19);
+        npd_join_queued(&w, b(), 2, (1, 0), one.clone(), 34);
+        npd_publish_nothing_yet(&w, 2, 33);
+        w.seed_party(a(), &PAIR);
+        w.seed_party(b(), &B_PAIR);
+        let characters_before = row_set(&w.characters.rows());
+
+        let id = start_pvp(
+            &fx,
+            a(),
+            &ids(&PAIR),
+            b(),
+            &ids(&B_PAIR),
+            2,
+            pvp_seed(7),
+            T0,
+        );
+        assert_eq!(
+            w.tactical(id).kind,
+            BattleKind::Pvp,
+            "PRECONDITION: a PvP battle started"
+        );
+        for (who, want) in [
+            (
+                "pvp challenger A",
+                npd_intent_allowing(1, two.clone(), 21, 0),
+            ),
+            ("pvp opponent B", npd_intent_allowing(2, one.clone(), 34, 1)),
+        ] {
+            assert_eq!(
+                enc(&npd_intent_of(&w, want.entity_id)),
+                enc(&want),
+                "{who}: allowance {} from the private queue",
+                want.lock_allowance
+            );
+        }
+        assert_eq!(
+            row_set(&w.characters.rows()),
+            characters_before,
+            "pvp: the start writes no character row"
+        );
+    }
+    let paths: [(&str, u64, Option<u8>); 2] = [
+        ("wild pack 1", seed_for(1, Some(1)), None),
+        ("wild forced pack 2", seed_for(4, None), Some(2)),
+    ];
+    for (path, seed, forced) in paths {
+        // (private queue, leftover allowance, allowance after the start)
+        for (queued, leftover, want) in [(two.clone(), 1u8, 0u8), (one.clone(), 0, 1)] {
+            let label = format!("{path}, {} private", queued.len());
+            let fx = fixture();
+            let w = world(&fx);
+            npd_join_queued(&w, a(), 1, (0, 0), queued.clone(), 41);
+            npd_set_allowance(&w, 1, leftover);
+            npd_publish_nothing_yet(&w, 1, 39);
+            w.seed_party(a(), &PAIR);
+            let characters_before = row_set(&w.characters.rows());
+
+            start(&fx, a(), seed, forced, T0);
+            assert_eq!(
+                enc(&npd_intent_of(&w, 1)),
+                enc(&npd_intent_allowing(1, queued, 41, want)),
+                "{label}: allowance {want} from the private queue"
+            );
+            assert_eq!(
+                row_set(&w.characters.rows()),
+                characters_before,
+                "{label}: the start writes no character row"
+            );
+        }
+    }
+}
+
+/// A Practice start (one player on both sides, disjoint halves of one party) keeps that player's
+/// one queued input and seq and sets its allowance once: 1.
+///
+/// kills: the allowance keyed on `challenger != opponent`; a grant per side that subtracts the
+/// queue twice (0); a second grant computed from the first (or added to it); the allowance
+/// missing from the PvP start; the queue emptied.
+#[test]
+fn a_practice_battle_start_keeps_the_players_queue_and_sets_its_allowance_once_wr261204j_1() {
     let fx = fixture();
     let w = world(&fx);
-    npd_join_queued(
-        &w,
-        a(),
-        1,
-        (0, 0),
-        vec![
-            MoveInput::Step(Direction::East),
-            MoveInput::Step(Direction::North),
-        ],
-        21,
-    );
+    let queued = vec![MoveInput::Step(Direction::East)];
+    npd_join_queued(&w, a(), 1, (0, 0), queued.clone(), 21);
     w.seed_party(a(), &A_TRIO);
     let characters_before = row_set(&w.characters.rows());
+    fx.reset_writes();
 
     let id = start_pvp(&fx, a(), &[11, 12], a(), &[13], 2, pvp_seed(7), T0);
     assert_eq!(
@@ -8780,79 +9002,148 @@ fn a_practice_battle_start_empties_the_players_queue_and_keeps_its_seq_np_d_3() 
     );
     assert_eq!(
         enc(&npd_intent_of(&w, 1)),
-        enc(&npd_intent(1, Vec::new(), 21)),
-        "the player's queue is empty and its seq kept"
+        enc(&npd_intent_allowing(1, queued, 21, 1)),
+        "the player's queue and seq kept, allowance 1"
     );
     assert_eq!(
-        row_set(&w.characters.rows()),
-        characters_before,
+        (fx.writes_to("character"), row_set(&w.characters.rows())),
+        (0, characters_before),
         "the start writes no character row"
     );
 }
 
-/// A refused PvP start (the opponent's whole party fainted) leaves the whole world as it was, both
-/// non-empty queues included. On the real host a refused `accept_challenge` is rolled back; the
-/// native host has no rollback, so this guards the ORDERING (the drop after the last fallible
-/// step).
+/// A refused PvP start leaves the whole world unchanged, both non-empty queues and both leftover
+/// allowances (2, where a grant would write 1) included, for two refusals: the opponent's whole
+/// party fainted, and the LAST guard before the `battle` insert (an opponent party monster whose
+/// species the content does not carry, refused while the anchor's sides are built). On the real
+/// host a refused `accept_challenge` is rolled back; the native host has no rollback, so this
+/// guards the ORDERING (every `move_intent` write after the last fallible step).
 ///
-/// kills: a drop placed before the last fallible step.
+/// kills: a queue or allowance write placed before the last fallible step, including one placed
+/// after the conscious-party guards but before the anchor's sides are built.
 #[test]
 fn a_refused_pvp_start_leaves_both_queues_and_the_world_as_they_were_np_d_3() {
-    let fx = fixture();
-    let w = world(&fx);
-    npd_join_queued(
-        &w,
-        a(),
-        1,
-        (0, 0),
-        vec![MoveInput::Step(Direction::East)],
-        21,
+    const UNKNOWN_SPECIES: u32 = 60_000;
+    assert!(
+        game_core::load_species()
+            .expect("species content loads")
+            .iter()
+            .all(|s| s.id != UNKNOWN_SPECIES),
+        "PRECONDITION: the content carries no species {UNKNOWN_SPECIES}"
     );
-    npd_join_queued(
-        &w,
-        b(),
-        2,
-        (1, 0),
-        vec![MoveInput::Step(Direction::West)],
-        34,
-    );
-    w.seed_party(a(), &PAIR);
-    w.seed_party(b(), &B_PAIR);
-    for mid in [21, 22] {
-        w.edit_monster(mid, |m| m.current_hp = 0);
+    type Refusal = (&'static str, fn(&World<'_>), String);
+    let refusals: [Refusal; 2] = [
+        (
+            "the opponent's whole party fainted",
+            |w| {
+                for mid in [21, 22] {
+                    w.edit_monster(mid, |m| m.current_hp = 0);
+                }
+            },
+            "opponent party has no conscious monster".to_string(),
+        ),
+        (
+            "an opponent party monster's species is not in the content",
+            |w| w.edit_monster(22, |m| m.species_id = UNKNOWN_SPECIES),
+            format!("species {UNKNOWN_SPECIES} not in content"),
+        ),
+    ];
+    for (label, corrupt, reason) in refusals {
+        let fx = fixture();
+        let w = world(&fx);
+        npd_join_queued(
+            &w,
+            a(),
+            1,
+            (0, 0),
+            vec![MoveInput::Step(Direction::East)],
+            21,
+        );
+        npd_join_queued(
+            &w,
+            b(),
+            2,
+            (1, 0),
+            vec![MoveInput::Step(Direction::West)],
+            34,
+        );
+        npd_set_allowance(&w, 1, 2);
+        npd_set_allowance(&w, 2, 2);
+        w.seed_party(a(), &PAIR);
+        w.seed_party(b(), &B_PAIR);
+        corrupt(&w);
+        let before = w.snapshot();
+        let got = try_start_pvp(
+            &fx,
+            a(),
+            &ids(&PAIR),
+            b(),
+            &ids(&B_PAIR),
+            2,
+            pvp_seed(7),
+            T0,
+        );
+        assert_eq!(got, Err(reason), "{label}: refused for the intended reason");
+        for (entity_id, queue, seq) in [
+            (1u64, vec![MoveInput::Step(Direction::East)], 21u64),
+            (2, vec![MoveInput::Step(Direction::West)], 34),
+        ] {
+            assert_eq!(
+                enc(&npd_intent_of(&w, entity_id)),
+                enc(&npd_intent_allowing(entity_id, queue, seq, 2)),
+                "{label}: entity {entity_id}'s whole move_intent row, leftover allowance 2 kept"
+            );
+        }
+        assert_eq!(
+            changed(&before, &w.snapshot()),
+            none(),
+            "{label}: the refused start leaves every row, both queues included"
+        );
     }
-    let before = w.snapshot();
-    let got = try_start_pvp(
-        &fx,
-        a(),
-        &ids(&PAIR),
-        b(),
-        &ids(&B_PAIR),
-        2,
-        pvp_seed(7),
-        T0,
+}
+
+/// `entity_id` stands on `tile` with `queue` and `seq` in its private row, and its character row
+/// publishes that same pair.
+fn npd_assert_walker(
+    w: &World<'_>,
+    label: &str,
+    entity_id: u64,
+    tile: game_core::TilePos,
+    queue: &[MoveInput],
+    seq: u64,
+) {
+    let ch = npd_character_of(w, entity_id);
+    let intent = npd_intent_of(w, entity_id);
+    assert_eq!(
+        (ch.tile_x, ch.tile_y),
+        (tile.x, tile.y),
+        "{label}: the tile"
     );
     assert_eq!(
-        got,
-        Err("opponent party has no conscious monster".to_string())
+        (intent.queue.clone(), intent.last_input_seq),
+        (queue.to_vec(), seq),
+        "{label}: the private queue and seq"
     );
     assert_eq!(
-        changed(&before, &w.snapshot()),
-        none(),
-        "the refused start leaves every row, both queues included"
+        (ch.move_queue, ch.acked_seq),
+        (intent.queue, intent.last_input_seq),
+        "{label}: the published pair follows the private one"
     );
 }
 
 /// Two PvP battlers on plain tiles, each with TWO queued steps toward plain tiles (also
-/// published, seq 21 / 34 on both rows), and a bystander with one queued step. The battle starts,
-/// is revealed, A forfeits; then the zone ticks once: both battlers' `character.move_queue` are
-/// empty with their `acked_seq` kept, neither moved, both private queues are empty — and the
-/// bystander DID take its step in that same tick (the tick is live and such steps are walkable).
+/// published, seq 21 / 34 on both rows), and a bystander with one queued step. The battle starts;
+/// a tick while it is on moves each battler one tile and publishes the one input left; the battle
+/// is revealed and A forfeits; the next tick moves each battler onto the tile its kept inputs aim
+/// at and publishes the empty queue; a third tick leaves both there, Idle. Seqs are kept
+/// throughout, and the bystander takes its step in the first tick.
 ///
-/// kills: the drop missing (the battlers walk the stale queue after the battle); a drop that also
-/// resets the seq (the published `acked_seq` moves).
+/// kills: the queue emptied at the start; a battler's drain skipped while the battle is on; a
+/// drain of more than one input per tick; the published pair left behind the private one; the
+/// seq reset.
 #[test]
-fn after_a_pvp_battle_ends_the_zone_tick_publishes_empty_queues_and_moves_neither_battler_np_d_4() {
+fn a_pvp_battlers_kept_queue_drains_during_and_after_the_battle_to_the_tiles_it_aims_at_wr261204j_1(
+) {
     let fx = fixture();
     let w = npd_tick_world(&fx);
     let walks = npd_plain_walks(3);
@@ -8889,6 +9180,31 @@ fn after_a_pvp_battle_ends_the_zone_tick_publishes_empty_queues_and_moves_neithe
         pvp_seed(7),
         T0,
     );
+
+    npd_tick(&fx, T0 + 1_000);
+    assert_eq!(
+        w.anchor(id).expect("anchor").state.outcome,
+        BattleOutcome::Ongoing,
+        "PRECONDITION: the battle is on during the first tick"
+    );
+    for (who, entity_id, from, dir, seq) in [("A", 1u64, pa, da, 21u64), ("B", 2, pb, db, 34)] {
+        npd_assert_walker(
+            &w,
+            &format!("{who}, first tick (battle on)"),
+            entity_id,
+            from.step(dir),
+            &[MoveInput::Step(dir)],
+            seq,
+        );
+    }
+    let bystander = npd_character_of(&w, 3);
+    let to = pc.step(dc);
+    assert_eq!(
+        (bystander.tile_x, bystander.tile_y),
+        (to.x, to.y),
+        "the bystander took its queued step in the same tick"
+    );
+
     let t = T0 + 5_000;
     deploy(&fx, a(), t, id, picks_in_order(&PAIR)).expect("A locks its picks");
     deploy(&fx, b(), t, id, picks_in_order(&B_PAIR)).expect("B locks its picks: the reveal");
@@ -8908,43 +9224,38 @@ fn after_a_pvp_battle_ends_the_zone_tick_publishes_empty_queues_and_moves_neithe
     );
 
     npd_tick(&fx, T0 + 10_000);
-
-    for (who, entity_id, tile, seq) in [("A", 1u64, pa, 21u64), ("B", 2, pb, 34)] {
-        let ch = npd_character_of(&w, entity_id);
-        assert_eq!(
-            (ch.tile_x, ch.tile_y),
-            (tile.x, tile.y),
-            "{who}: the battler did not walk its pre-battle queue"
-        );
-        assert_eq!(
-            (ch.move_queue, ch.acked_seq),
-            (Vec::<MoveInput>::new(), seq),
-            "{who}: the tick published the empty queue with the kept seq"
-        );
-        let intent = npd_intent_of(&w, entity_id);
-        assert_eq!(
-            (intent.queue, intent.last_input_seq),
-            (Vec::<MoveInput>::new(), seq),
-            "{who}: the private queue is empty, the seq kept"
+    for (who, entity_id, from, dir, seq) in [("A", 1u64, pa, da, 21u64), ("B", 2, pb, db, 34)] {
+        npd_assert_walker(
+            &w,
+            &format!("{who}, second tick (battle over)"),
+            entity_id,
+            from.step(dir).step(dir),
+            &[],
+            seq,
         );
     }
-    let bystander = npd_character_of(&w, 3);
-    let to = pc.step(dc);
-    assert_eq!(
-        (bystander.tile_x, bystander.tile_y),
-        (to.x, to.y),
-        "the bystander took its queued step in the same tick"
-    );
+
+    npd_tick(&fx, T0 + 11_000);
+    for (who, entity_id, from, dir, seq) in [("A", 1u64, pa, da, 21u64), ("B", 2, pb, db, 34)] {
+        let label = format!("{who}, third tick");
+        npd_assert_walker(&w, &label, entity_id, from.step(dir).step(dir), &[], seq);
+        assert_eq!(
+            npd_character_of(&w, entity_id).action,
+            ActionState::Idle,
+            "{label}: the battler stands Idle on the tile its kept inputs aim at"
+        );
+    }
 }
 
-/// The same for a wild battle that ends by flee: the battler (two queued steps, seq 21)
-/// neither moves nor publishes a queue on the first tick after the flee, its seq kept; the
-/// bystander takes its one queued step in that tick.
+/// The same for a wild battle that ends by flee: the battler (two queued steps, seq 21) takes its
+/// first kept step on a tick while the battle is on, the second on the first tick after the flee,
+/// and stands Idle there on the next; seq kept, the published pair following the private one; the
+/// bystander takes its one queued step in the first tick.
 ///
-/// kills: the drop missing from the wild start (the battler walks after the flee); the seq reset.
+/// kills: the queue emptied at the wild start; the battler's drain skipped while the battle is on;
+/// the seq reset.
 #[test]
-fn after_a_wild_battle_ends_by_flee_the_zone_tick_publishes_an_empty_queue_and_the_battler_stays_np_d_4(
-) {
+fn a_wild_battlers_kept_queue_drains_during_the_battle_and_after_the_flee_wr261204j_1() {
     let fx = fixture();
     let w = npd_tick_world(&fx);
     let walks = npd_plain_walks(2);
@@ -8962,6 +9273,29 @@ fn after_a_wild_battle_ends_by_flee_the_zone_tick_publishes_an_empty_queue_and_t
     w.seed_party(a(), &PAIR);
 
     let id = start(&fx, a(), seed_for(1, Some(1)), None, T0);
+
+    npd_tick(&fx, T0 + 1_000);
+    assert_eq!(
+        w.anchor(id).expect("anchor").state.outcome,
+        BattleOutcome::Ongoing,
+        "PRECONDITION: the battle is on during the first tick"
+    );
+    npd_assert_walker(
+        &w,
+        "first tick (battle on)",
+        1,
+        pa.step(da),
+        &[MoveInput::Step(da)],
+        21,
+    );
+    let bystander = npd_character_of(&w, 3);
+    let to = pc.step(dc);
+    assert_eq!(
+        (bystander.tile_x, bystander.tile_y),
+        (to.x, to.y),
+        "the bystander took its queued step in the same tick"
+    );
+
     let u1 = w.side_units(id, SideRow::A)[0].unit_id;
     assert_eq!(
         w.tactical(id).turn_state,
@@ -8976,29 +9310,20 @@ fn after_a_wild_battle_ends_by_flee_the_zone_tick_publishes_an_empty_queue_and_t
     );
 
     npd_tick(&fx, T0 + 26_000);
+    npd_assert_walker(
+        &w,
+        "second tick (battle over)",
+        1,
+        pa.step(da).step(da),
+        &[],
+        21,
+    );
 
-    let ch = npd_character_of(&w, 1);
+    npd_tick(&fx, T0 + 27_000);
+    npd_assert_walker(&w, "third tick", 1, pa.step(da).step(da), &[], 21);
     assert_eq!(
-        (ch.tile_x, ch.tile_y),
-        (pa.x, pa.y),
-        "the battler did not walk its pre-battle queue"
-    );
-    assert_eq!(
-        (ch.move_queue, ch.acked_seq),
-        (Vec::<MoveInput>::new(), 21),
-        "the tick published the empty queue with the kept seq"
-    );
-    let intent = npd_intent_of(&w, 1);
-    assert_eq!(
-        (intent.queue, intent.last_input_seq),
-        (Vec::<MoveInput>::new(), 21),
-        "the private queue is empty, the seq kept"
-    );
-    let bystander = npd_character_of(&w, 3);
-    let to = pc.step(dc);
-    assert_eq!(
-        (bystander.tile_x, bystander.tile_y),
-        (to.x, to.y),
-        "the bystander took its queued step in the same tick"
+        npd_character_of(&w, 1).action,
+        ActionState::Idle,
+        "third tick: the battler stands Idle on the tile its kept inputs aim at"
     );
 }

@@ -19,12 +19,15 @@ pub const MOVE_QUEUE_CAP: usize = 2;
 /// and no authoritative row has yet answered. A caller passes it to
 /// `taming::predicted_stop`, which sets its grace to one more than this at a warp,
 /// so that no input sent before the warp was seen can be the one a wild battle
-/// starts on.
+/// starts on. It is also what a battle start counts a battler's queue against
+/// (`lock_allowance`): the most tiles a battler moves after the start.
 pub const MAX_INPUTS_IN_FLIGHT: u8 = 2;
 
-// That many inputs must fit the server's queue: the intake refuses a press above
-// the cap with "queue full".
-const _: () = assert!(MOVE_QUEUE_CAP >= MAX_INPUTS_IN_FLIGHT as usize);
+// The server's queue holds exactly that many. No fewer: the intake refuses a press
+// above the cap with "queue full". No more: `lock_allowance` counts a queue kept
+// at a battle start against this bound, so a longer queue would move a battler
+// further than the bound.
+const _: () = assert!(MOVE_QUEUE_CAP == MAX_INPUTS_IN_FLIGHT as usize);
 
 /// Party size (slots 0..PARTY_SIZE) — single-sourced; the client + server consume it.
 pub const PARTY_SIZE: u8 = 6;
@@ -229,6 +232,30 @@ pub fn encounter_step_kind(prev: TilePos, next: TilePos, map: &TileMap) -> Encou
     } else {
         map.encounter_kind_at(next)
     }
+}
+
+/// The warp a move from `prev` to `next` takes: the warp on the new tile when
+/// the position actually changed, and `None` for a bump, a turn in place or a
+/// standstill (all of which leave `prev == next`), so a character standing on a
+/// warp tile is not sent through it again. The warp's own arrival tile is not
+/// asked about.
+#[must_use]
+pub fn warp_step(prev: TilePos, next: TilePos, map: &TileMap) -> Option<&crate::content::WarpDef> {
+    if prev == next {
+        None
+    } else {
+        map.warp_at(next)
+    }
+}
+
+/// How many more movement inputs a battle start admits from a player who has
+/// `queued` inputs accepted and not yet drained: what is left of
+/// `MAX_INPUTS_IN_FLIGHT`, and 0 once the queue holds that many. A client keeps
+/// at most `MAX_INPUTS_IN_FLIGHT` inputs undrained, so the ones it sent before
+/// it saw the battle fit, and nothing past them is admitted.
+#[must_use]
+pub fn lock_allowance(queued: usize) -> u8 {
+    u8::try_from(queued).map_or(0, |queued| MAX_INPUTS_IN_FLIGHT.saturating_sub(queued))
 }
 
 /// The single M1 zone (`zone_id = 0`). Its art is a compile-time invariant.
@@ -1284,6 +1311,104 @@ mod tests {
     #[test]
     fn max_inputs_in_flight_is_2() {
         assert_eq!(super::MAX_INPUTS_IN_FLIGHT, 2);
+    }
+
+    // -----------------------------------------------------------------------
+    // warp_step, lock_allowance
+    // -----------------------------------------------------------------------
+
+    /// A 3x3 open map with two warps: (2,1) to zone 7 tile (1,1), (0,1) to zone 8 tile (2,2).
+    fn two_warp_map() -> TileMap {
+        let zone_maps = vec![zone_map_def(
+            0,
+            vec!["...", "...", "..."],
+            vec![
+                WarpDef {
+                    from: TilePos { x: 2, y: 1 },
+                    to_zone: 7,
+                    to_tile: TilePos { x: 1, y: 1 },
+                },
+                WarpDef {
+                    from: TilePos { x: 0, y: 1 },
+                    to_zone: 8,
+                    to_tile: TilePos { x: 2, y: 2 },
+                },
+            ],
+        )];
+        map_for(0, &zone_maps).expect("map_for must succeed")
+    }
+
+    /// A move onto a warp tile takes that tile's warp, for each of two warps.
+    /// Kills: a rule that never warps; one that returns the first warp of the map; one that
+    /// asks about the tile moved from.
+    #[test]
+    fn warp_step_onto_a_warp_tile_returns_that_warp_wr261204j() {
+        let map = two_warp_map();
+        let east = super::warp_step(TilePos { x: 1, y: 1 }, TilePos { x: 2, y: 1 }, &map)
+            .expect("a move onto (2,1) takes its warp");
+        assert_eq!(
+            (east.to_zone, east.to_tile),
+            (7, TilePos { x: 1, y: 1 }),
+            "the warp on (2,1)"
+        );
+        let west = super::warp_step(TilePos { x: 1, y: 1 }, TilePos { x: 0, y: 1 }, &map)
+            .expect("a move onto (0,1) takes its warp");
+        assert_eq!(
+            (west.to_zone, west.to_tile),
+            (8, TilePos { x: 2, y: 2 }),
+            "the warp on (0,1)"
+        );
+    }
+
+    /// A bump or turn while standing on a warp tile (`prev == next == warp.from`) takes no warp.
+    /// Kills: a rule that asks `warp_at(next)` alone.
+    #[test]
+    fn warp_step_standing_on_a_warp_tile_returns_none_wr261204j() {
+        let map = two_warp_map();
+        let on = TilePos { x: 2, y: 1 };
+        assert!(
+            map.warp_at(on).is_some(),
+            "PRECONDITION: (2,1) holds a warp"
+        );
+        assert!(super::warp_step(on, on, &map).is_none(), "no move, no warp");
+    }
+
+    /// A move onto a plain tile takes no warp, on a map with warps and on one without.
+    /// Kills: a rule that returns some warp of the map whenever the position changed.
+    #[test]
+    fn warp_step_onto_a_plain_tile_returns_none_wr261204j() {
+        let map = two_warp_map();
+        assert!(
+            super::warp_step(TilePos { x: 1, y: 1 }, TilePos { x: 1, y: 2 }, &map).is_none(),
+            "(1,2) holds no warp"
+        );
+        let bare = TileMap::from_rows(0, &["...", "...", "..."]).expect("a 3x3 open map");
+        assert!(
+            super::warp_step(TilePos { x: 0, y: 0 }, TilePos { x: 1, y: 0 }, &bare).is_none(),
+            "a map with no warps never warps"
+        );
+    }
+
+    /// What is left of two in-flight inputs, saturating at 0.
+    /// Kills: an allowance equal to the queue length; a wrapping subtraction; a truncating cast of
+    /// a huge queue length.
+    #[test]
+    fn lock_allowance_is_what_is_left_of_two_saturating_at_zero_wr261204j() {
+        for (queued, want) in [
+            (0usize, 2u8),
+            (1, 1),
+            (2, 0),
+            (3, 0),
+            (256, 0),
+            (usize::MAX, 0),
+        ] {
+            assert_eq!(super::lock_allowance(queued), want, "queued {queued}");
+        }
+        assert_eq!(
+            super::lock_allowance(0),
+            super::MAX_INPUTS_IN_FLIGHT,
+            "an empty queue admits every in-flight input"
+        );
     }
 
     proptest! {

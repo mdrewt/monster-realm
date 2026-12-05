@@ -337,7 +337,7 @@ test.describe
       // trajectory through tests 1-2 (spawn (1,1) → East → East) parks the character at
       // (3,1), and 'South' lands on (3,2), a GRASS tile in the frozen zone-0 art. Zone 0's
       // encounter_rate is 200/1000, so that step started a wild battle in ~20% of runs;
-      // an ongoing battle rejects every later enqueue_move, and the NEXT test's
+      // an ongoing battle refuses enqueue_move past its lock allowance, and the NEXT test's
       // sawFractionalOwnMotion re-latch then times out. 'East' → (4,1) stays on the
       // grass-free y=1 corridor row ("#........#") and can never roll an encounter.
       await page.evaluate(() => {

@@ -111,9 +111,10 @@ pub use types::{
     ActionState, CharacterState, Direction, Millis, MoveInput, NpcInteraction, TileKind, TilePos,
 };
 pub use world::{
-    apply_move, apply_move_coded, can_resume_at, check_party_slot, encounter_step_kind, map_for,
-    spawn, validate_zone_maps, zone_0, EncounterKind, SlotError, TileMap, ZoneTileMaps,
-    MAX_INPUTS_IN_FLIGHT, MOVE_QUEUE_CAP, PARTY_SIZE, PARTY_SLOT_NONE, STEP_MS,
+    apply_move, apply_move_coded, can_resume_at, check_party_slot, encounter_step_kind,
+    lock_allowance, map_for, spawn, validate_zone_maps, warp_step, zone_0, EncounterKind,
+    SlotError, TileMap, ZoneTileMaps, MAX_INPUTS_IN_FLIGHT, MOVE_QUEUE_CAP, PARTY_SIZE,
+    PARTY_SLOT_NONE, STEP_MS,
 };
 
 /// The protocol number of this build. It rises by one with every change to the entry

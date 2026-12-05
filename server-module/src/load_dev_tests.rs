@@ -82,6 +82,7 @@ mod nh {
                 MoveInput::Face(Direction::West),
             ],
             last_input_seq: 9,
+            lock_allowance: 0,
         }
     }
 
@@ -110,6 +111,7 @@ mod nh {
                 MoveInput::Step(Direction::South),
             ],
             last_input_seq: 4,
+            lock_allowance: 0,
         }
     }
 

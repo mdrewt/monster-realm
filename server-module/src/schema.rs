@@ -94,12 +94,19 @@ pub struct PlayerHandle {
 /// monotonic seq guard. PRIVATE, so an accepted input changes no row any client
 /// subscribes to; `movement_tick` publishes both onto the `character` row it
 /// writes once per step. Keyed by `character.entity_id`; NPCs have no row.
+///
+/// `lock_allowance` is how many more inputs the intake reducers admit while the
+/// player is in an ongoing battle: a battle start sets it from the queue's length
+/// (`movement::grant_lock_allowance`) and each admitted input takes one. It is
+/// read only during a battle and never published.
 #[spacetimedb::table(accessor = move_intent)]
 pub struct MoveIntent {
     #[primary_key]
     pub entity_id: u64,
     pub queue: Vec<MoveInput>,
     pub last_input_seq: u64,
+    #[default(0u8)]
+    pub lock_allowance: u8,
 }
 
 /// Where an account's character stood when its last connection closed: the
@@ -2272,9 +2279,11 @@ pub const DATA_LIFECYCLE_MANIFEST: &[DataLifecycleEntry] = &[
     DataLifecycleEntry {
         table: "move_intent",
         policy: DeletionPolicy::ViaJoin("player"),
-        basis: "no Identity column; the character's undrained input queue and seq guard, \
-                erased beside the character via the owning player row's entity_id join; \
-                never exported, the character row already carries the published copy",
+        basis: "no Identity column; the character's undrained input queue, seq guard and \
+                battle lock allowance, erased beside the character via the owning player \
+                row's entity_id join; never exported: the character row already carries the \
+                published queue and seq, and the allowance is the server's own count for a \
+                running battle",
         exportable: false,
     },
     DataLifecycleEntry {

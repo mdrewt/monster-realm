@@ -352,22 +352,33 @@ character that does not face the direction turns to it on the same tile, `Idle`,
 match arm the two share. `Face` is the last `MoveInput` variant, after `Jump`; game-core's flat-code
 helper `apply_move_coded` carries only `Step` and `Jump`, so `Face` crosses the wasm boundary on the
 serde path. A move that lands on a warp tile moves the character to the warp's destination in the
-same tick, `Idle` and with its queue cleared. The warp is skipped for a character whose player is in
-an ongoing battle and for a mover with no player row (`skip_warp` defaults to `true`), and the NPC
-wander step resolves no warp, so an NPC stays in its home zone. The tick is the only writer of
-`character.move_queue` and `character.acked_seq` in every build but the load-test one, where
+same tick, `Idle` and with its queue cleared. `game_core::warp_step` is the one rule for what is a
+warp (a move onto a warp tile; a bump or a turn while standing on one is not), and both the tick
+and `game_core::predicted_stop` call it. A battler's step warps like any other; the warp is skipped
+only for a mover with no player row, and the NPC wander step resolves no warp, so an NPC stays in
+its home zone. The tick is the only writer of `character.move_queue` and `character.acked_seq` in
+every build but the load-test one, where
 `dev_place_in_load_zone` also writes them as the warp arm does. The tick copies the private
 queue and seq onto the character row (`movement::publish_intent`) in the same update that
 carries the position, and writes the row only when something changed. The owner therefore
 receives the acknowledgement and what is left of the queue together with the position,
 up to one tick after the input was accepted, and every other client receives one
-`character` update per step. A battle start empties each battler's private queue and keeps
-its seq (`movement::drop_queued_moves`, from `tactics::start_wild_tactical` and
-`tactics::start_pvp_tactical`), writing no public row. The tick decides a drained step's grass
+`character` update per step. A battle start keeps each battler's private queue and its seq
+and sets `move_intent.lock_allowance` to `MAX_INPUTS_IN_FLIGHT` minus the queue's length, never
+below 0 (`movement::grant_lock_allowance`, rule `game_core::lock_allowance`, from
+`tactics::start_wild_tactical` and `tactics::start_pvp_tactical`), writing no public row;
+the allowance is never published. The tick decides a drained step's grass
 encounter before it writes that step's `character` row, so a wild battle it starts is published
-with the empty queue in the same update; after a start made by a reducer, the zone's next tick
-publishes the empty queue. A character whose player is in a battle drains nothing, and
-`enqueue_move`/`set_move` reject new moves during a battle. Quality-Time accrues in `enqueue_move`.
+with the queue that remains in the same update, and the tick sets the allowance from that
+remaining queue. During a battle `enqueue_move` and
+`set_move` admit an input only while the caller's allowance is above 0; an admitted input takes one
+in the same `move_intent` write and writes nothing else. With none left they refuse, before the seq
+guard and before any write; `clear_queue` stays allowed and does not change the allowance. The
+tick drains a battler's queue like anyone else's, one input a tick, but a battler's step starts no
+wild battle and draws nothing from the random stream. So after a start a battler moves at most
+`MAX_INPUTS_IN_FLIGHT` tiles in all, and its avatar comes to rest on the tile its inputs aimed at;
+the server queue cap equals that bound (a compile-time assert in game-core). Quality-Time accrues in
+`enqueue_move` outside a battle only.
 
 `join_game` puts the character where the account's last one stood: it consumes the
 identity's `last_position` row (`movement::take_start`) and uses it when the saved zone
@@ -377,8 +388,9 @@ facing South; the row is consumed either way. It arms the zone the character sta
 Nothing writes `last_position` while a character exists, so a step costs no extra write. A
 disconnect while another connection of the identity is live saves nothing, and what a
 battle, a trade or a conversation does on a disconnect moves no character: the position
-saved after a wild battle's auto-flee is the grass tile, and after a PvP forfeit the tile
-the character stood on. `last_position` is `Erase` in `DATA_LIFECYCLE_MANIFEST`: the
+saved after a wild battle's auto-flee or a PvP forfeit is the character's tile at that moment,
+which is up to `MAX_INPUTS_IN_FLIGHT` tiles, or one warp, from where the battle found it.
+`last_position` is `Erase` in `DATA_LIFECYCLE_MANIFEST`: the
 deletion cascade deletes the row (`movement::erase_last_position`), and during the grace
 period `join_game` is refused before it reads the row, so a cancelled deletion resumes like
 any other account. A guest claim re-keys the row onto the claiming account
