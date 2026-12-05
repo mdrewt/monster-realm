@@ -8377,7 +8377,7 @@ fn npd_always_firing(w: &World<'_>) {
     );
     w.encounters.seed(&EncounterRow {
         zone_id: 0,
-        encounter_rate: 1000,
+        kind_rates: vec![1000],
         entries: vec![crate::schema::EncounterEntryRow {
             species_id: 1,
             weight: 1,

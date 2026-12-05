@@ -50,7 +50,7 @@ only `server-module` turns on its `spacetimedb` feature.
 
 | Module | Rules |
 |---|---|
-| `world` | Tile maps, `apply_move`, spawn, grass detection; `STEP_MS` (200), `MOVE_QUEUE_CAP` (2), `PARTY_SIZE` (6), `PARTY_SLOT_NONE` (255). |
+| `world` | Tile maps, `apply_move`, spawn, the encounter kind of a tile and of a step; `STEP_MS` (200), `MOVE_QUEUE_CAP` (2), `PARTY_SIZE` (6), `PARTY_SLOT_NONE` (255). |
 | `types` | Shared data types (`CharacterState`, `Direction`, `MoveInput`, `Millis`, `TilePos`, `NpcInteraction`). |
 | `monster` | Individuality rolls (IVs, nature), stat derivation, levels and XP curve. |
 | `combat` | The types stored in `Battle.state` and the content rows, and the rules a production path calls: the damage formula and accuracy check, the type chart, lead selection, the status countdown, the XP rules, and the PvP forfeit and challenge rules. The rest (the turn driver in `combat/resolve.rs`, the enemy skill picker, the entry-ability hooks, the weather chip and countdown) has no production caller; `docs/refactors/combat-carried-rules.md` lists what is left to remove and in what order. Where a carried rule's signature takes the 1v1 `BattleState`, `tactics/` states it once. |
@@ -221,7 +221,7 @@ writes:
 
 | Module | Reducers |
 |---|---|
-| `movement` | `join_game`, `enqueue_move`, `set_move`, `clear_queue`, scheduled `movement_tick` (the grass trigger opens a tactical wild battle through `tactics::start_wild_tactical`) |
+| `movement` | `join_game`, `enqueue_move`, `set_move`, `clear_queue`, scheduled `movement_tick` (the encounter trigger opens a tactical wild battle through `tactics::start_wild_tactical`) |
 | `battle` | no reducers since bt-17 (BT17.1): the 1v1 start and per-turn action reducers are deleted; the module keeps the write-back, terminal-sweep, faint-penalty and disconnect helpers the tactical settle funnel and the account lifecycle call |
 | `taming` | dev-only `grant_bait`; the tactical recruit's insert (`insert_recruited`, called from `tactics.rs`'s recruit hook) — the 1v1 `attempt_recruit` is deleted since bt-17 |
 | `tactics` | `deploy_units`, `submit_queue`, `cancel_queue`, `forfeit`, scheduled `tactical_deadline_fire`, `tactical_advance` and `battle_gc`; its two `pub(crate)` writers `start_wild_tactical` (called by `movement_tick`) and `start_pvp_tactical` (called by `accept_challenge`) are the only places a battle is created |
@@ -347,7 +347,7 @@ still hold a row from before keep ticking if occupied and disarm on their next t
 not.
 
 A tick drains at most one move per character through `game_core::apply_move`, moves NPCs
-with `npc_decide`, and rolls grass encounters. `apply_move` gives `MoveInput::Face` two arms: a
+with `npc_decide`, and rolls wild encounters. `apply_move` gives `MoveInput::Face` two arms: a
 character that does not face the direction turns to it on the same tile, `Idle`, with
 `move_started_at` stamped, and one that already faces it gets exactly the `Step` result, from the
 match arm the two share. `Face` is the last `MoveInput` variant, after `Jump`; game-core's flat-code
@@ -369,7 +369,7 @@ and sets `move_intent.lock_allowance` to `MAX_INPUTS_IN_FLIGHT` minus the queue'
 below 0 (`movement::grant_lock_allowance`, rule `game_core::lock_allowance`, from
 `tactics::start_wild_tactical` and `tactics::start_pvp_tactical`), writing no public row;
 the allowance is never published. The tick writes a drained step's
-`move_intent` row, then decides its grass encounter, then writes that step's `character` row, so
+`move_intent` row, then decides its wild encounter, then writes that step's `character` row, so
 a wild battle it starts sets the allowance on the stored row from the queue that remains (the
 start reads that row) and is published with that queue in the same update. During a battle `enqueue_move` and
 `set_move` admit an input only while the caller's allowance is above 0; an admitted input takes one
@@ -426,7 +426,7 @@ call, by the tick or by `request_relocation`.
 
 ### Battles, trades and the rest
 
-- **PvE.** A grass encounter opens a tactical wild battle
+- **PvE.** A wild encounter opens a tactical wild battle
   (`tactics::start_wild_tactical`) and stores each wild's individuality seed
   in the private `battle_wild_unit` table; the battle's own seed lives in
   `battle_secret`. Turns resolve in `game-core`'s tactical engine from the stored
@@ -1176,6 +1176,12 @@ whose value is in the evals' own `DECLARED_CONSOLIDATIONS` list and which the me
 lacks. `--write` never writes the key, so the next schema change drops it, and a key kept past
 that change fails the eval.
 
+The private `encounter` row holds its zone's rates as a list read by position against
+`game_core::EncounterKind::RATED` (`marshal::table_from_encounter_row`), so a new encounter kind
+is appended to `RATED` and never inserted. The consolidation that gave the row this list is the
+one that moved neither protocol number: it touches no wire-contract entry (`docs/DECISIONS.md`,
+"Schema changes are additive").
+
 ## Client
 
 `client/src/main.ts` wires everything; the logic lives in small modules, mostly pure
@@ -1797,10 +1803,11 @@ a real browser, compares the canvas before and after, and counts one canvas clea
 frame.
 
 **Terrain grammar.** Each zone-map glyph is a terrain class. The class table is
-`TileKind` (`game-core/src/types.rs:96`), and it is the one source of glyph,
-walkability and encounter flag (`TileKind::from_char`, `types.rs:141`;
-`is_walkable`, `types.rs:194`). The wasm `zone_map()` payload carries a row-major
-`terrain` layer of wire names. `map.ts` parses it against `TERRAIN_KINDS`
+`TileKind` (`game-core/src/types.rs:131`), and it is the one source of glyph,
+walkability and encounter kind (`TileKind::from_char`, `types.rs:176`;
+`is_walkable`, `types.rs:229`; `encounter_kind`, `types.rs:245`). The wasm
+`zone_map()` payload carries a row-major `terrain` layer of wire names. `map.ts`
+parses it against `TERRAIN_KINDS`
 (`client/src/render/map.ts:28`), whose list a test pins to the wasm export, and serves
 it through `TileMap.terrainAt` (`map.ts:214`). The client never derives terrain from
 `walkable`/`grass`. `terrainLayout.ts` turns each tile's class into one kit frame key

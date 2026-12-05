@@ -459,7 +459,7 @@ export type EncounterEntryRow = __Infer<typeof EncounterEntryRow>;
 
 export const EncounterRow = __t.object("EncounterRow", {
   zoneId: __t.u32(),
-  encounterRate: __t.u16(),
+  kindRates: __t.array(__t.u16()),
   get entries() {
     return __t.array(EncounterEntryRow);
   },

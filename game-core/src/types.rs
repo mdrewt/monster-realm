@@ -92,8 +92,34 @@ pub enum MoveInput {
     Face(Direction),
 }
 
+/// What kind of wild encounter a map tile can start: the encounter column of the
+/// terrain class table (`TileKind::encounter_kind`). A zone's encounter table
+/// holds one rate per kind (`taming::EncounterTable::rates`); `None` tiles never
+/// start one. Content names a kind in RON; no kind is a column or travels on the
+/// wire, so it derives `Deserialize` alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+pub enum EncounterKind {
+    None,
+    Grass,
+    Water,
+    Sand,
+}
+
+impl EncounterKind {
+    /// Every kind a zone's table can give a rate, in the order a stored rate list
+    /// holds them: the server's `encounter` row keeps rate `i` for `RATED[i]`.
+    /// Content validation refuses a rate for a kind that is not here. A new kind
+    /// goes at the END: a stored list is read by position, and a row keeps the
+    /// list it was written with until a content version change rewrites it.
+    pub const RATED: [EncounterKind; 3] = [
+        EncounterKind::Grass,
+        EncounterKind::Water,
+        EncounterKind::Sand,
+    ];
+}
+
 /// A tile's terrain class — THE class table (glyph, Tiled GID, walkability,
-/// encounter flag) that the zone-map RON rows, `tiled_import` and the style guide
+/// encounter kind) that the zone-map RON rows, `tiled_import` and the style guide
 /// (`docs/art/style-guide.md`) cite; nothing else defines it. Variants are
 /// TAIL-APPENDED only: the `SpacetimeType` derive encodes them positionally (the
 /// spacetime-type-snapshot eval pins the order) and the wire name the client reads
@@ -107,14 +133,14 @@ pub enum TileKind {
     Floor,
     /// `#`, GID 0, blocks.
     Wall,
-    /// Walkable floor that can trigger a wild encounter when stepped onto (M8):
-    /// `~`, GID 2 — the only encounter class.
+    /// `~`, GID 2, walkable; encounter kind `Grass`.
     TallGrass,
     /// `=`, GID 3, walkable.
     Path,
-    /// `:`, GID 4, walkable.
+    /// `:`, GID 4, walkable; encounter kind `Sand`.
     Sand,
-    /// `w`, GID 5, blocks; the shore band is drawn where it meets land.
+    /// `w`, GID 5, blocks; the shore band is drawn where it meets land. Encounter
+    /// kind `Water`, which no step reaches while the class blocks.
     ShallowWater,
     /// `W`, GID 6, blocks; borders only water (`validate_zone_maps`).
     DeepWater,
@@ -212,21 +238,22 @@ impl TileKind {
         }
     }
 
-    /// `true` for the one class that can start a wild encounter when stepped
-    /// onto (`TileMap::is_grass` reads this layer).
+    /// The kind of wild encounter a step onto this class can start
+    /// (`TileMap::encounter_kind_at` reads it; the map's grass layer is the tiles
+    /// of kind `Grass`).
     #[must_use]
-    pub fn is_encounter(self) -> bool {
+    pub fn encounter_kind(self) -> EncounterKind {
         match self {
-            TileKind::TallGrass => true,
+            TileKind::TallGrass => EncounterKind::Grass,
+            TileKind::ShallowWater => EncounterKind::Water,
+            TileKind::Sand => EncounterKind::Sand,
             TileKind::Floor
             | TileKind::Wall
             | TileKind::Path
-            | TileKind::Sand
-            | TileKind::ShallowWater
             | TileKind::DeepWater
             | TileKind::Rock
             | TileKind::Tree
-            | TileKind::Bush => false,
+            | TileKind::Bush => EncounterKind::None,
         }
     }
 }
@@ -311,6 +338,7 @@ pub fn action_from_code(c: u8) -> Option<ActionState> {
 #[cfg(test)]
 mod tests {
     use super::{Direction, TileKind, TilePos};
+    use crate::world::EncounterKind;
     use proptest::prelude::*;
 
     #[test]
@@ -431,21 +459,21 @@ mod tests {
     }
 
     /// The terrain class table (M-world-art-pass spec, class table), HAND-TYPED:
-    /// `(glyph, Tiled GID, walkable, encounter, wire name)`. Never derived from the
-    /// implementation. An exhaustive `match` with no `_` arm, so an 11th variant
+    /// `(glyph, Tiled GID, walkable, encounter kind, wire name)`. Never derived from
+    /// the implementation. An exhaustive `match` with no `_` arm, so an 11th variant
     /// compile-fails this roster until the table here is extended too.
-    fn class_row(k: TileKind) -> (char, u32, bool, bool, &'static str) {
+    fn class_row(k: TileKind) -> (char, u32, bool, EncounterKind, &'static str) {
         match k {
-            TileKind::Floor => ('.', 1, true, false, "Floor"),
-            TileKind::Wall => ('#', 0, false, false, "Wall"),
-            TileKind::TallGrass => ('~', 2, true, true, "TallGrass"),
-            TileKind::Path => ('=', 3, true, false, "Path"),
-            TileKind::Sand => (':', 4, true, false, "Sand"),
-            TileKind::ShallowWater => ('w', 5, false, false, "ShallowWater"),
-            TileKind::DeepWater => ('W', 6, false, false, "DeepWater"),
-            TileKind::Rock => ('^', 7, false, false, "Rock"),
-            TileKind::Tree => ('T', 8, false, false, "Tree"),
-            TileKind::Bush => ('*', 9, false, false, "Bush"),
+            TileKind::Floor => ('.', 1, true, EncounterKind::None, "Floor"),
+            TileKind::Wall => ('#', 0, false, EncounterKind::None, "Wall"),
+            TileKind::TallGrass => ('~', 2, true, EncounterKind::Grass, "TallGrass"),
+            TileKind::Path => ('=', 3, true, EncounterKind::None, "Path"),
+            TileKind::Sand => (':', 4, true, EncounterKind::Sand, "Sand"),
+            TileKind::ShallowWater => ('w', 5, false, EncounterKind::Water, "ShallowWater"),
+            TileKind::DeepWater => ('W', 6, false, EncounterKind::None, "DeepWater"),
+            TileKind::Rock => ('^', 7, false, EncounterKind::None, "Rock"),
+            TileKind::Tree => ('T', 8, false, EncounterKind::None, "Tree"),
+            TileKind::Bush => ('*', 9, false, EncounterKind::None, "Bush"),
         }
     }
 
@@ -482,19 +510,64 @@ mod tests {
         }
     }
 
-    /// WAP1.1: walkability and the encounter flag are exactly the class table's.
-    /// Kills: water/rock/tree/bush made walkable, path/sand left unwalkable, or any
-    /// class other than TallGrass flagged as an encounter tile (or TallGrass not).
+    /// WAP1.1: walkability and the encounter kind are exactly the class table's.
+    /// Kills: water/rock/tree/bush made walkable, path/sand left unwalkable, Sand
+    /// and ShallowWater swapping kinds, or a class given a kind the table does not.
     #[test]
     fn every_class_has_its_exact_walkable_and_encounter_flags_wap1_1() {
         for k in TABLE_ORDER {
             let (_, _, walkable, encounter, name) = class_row(k);
             assert_eq!(
-                (k.is_walkable(), k.is_encounter()),
+                (k.is_walkable(), k.encounter_kind()),
                 (walkable, encounter),
-                "{name}: (is_walkable, is_encounter)"
+                "{name}: (is_walkable, encounter_kind)"
             );
         }
+    }
+
+    /// The rated roster, hand-typed, in stored-slot order.
+    /// kills: a reordered roster (Water and Sand swapped, Grass moved off slot 0).
+    #[test]
+    fn rated_lists_grass_water_sand_in_that_order_wr261204r_2() {
+        assert_eq!(
+            EncounterKind::RATED,
+            [
+                EncounterKind::Grass,
+                EncounterKind::Water,
+                EncounterKind::Sand
+            ]
+        );
+    }
+
+    /// Each kind's place in a walk over every kind (the next one, `None` after the
+    /// last) and how many times it should appear in `RATED`. An exhaustive `match`
+    /// with no `_` arm, so a new kind stops this compiling until it is placed.
+    fn kind_walk(k: EncounterKind) -> (Option<EncounterKind>, usize) {
+        match k {
+            EncounterKind::None => (Some(EncounterKind::Grass), 0),
+            EncounterKind::Grass => (Some(EncounterKind::Water), 1),
+            EncounterKind::Water => (Some(EncounterKind::Sand), 1),
+            EncounterKind::Sand => (None, 1),
+        }
+    }
+
+    /// Every kind but `None` is in `RATED` exactly once; `None` never is.
+    /// kills: a kind left out of the roster, listed twice, or `None` listed.
+    #[test]
+    fn rated_holds_every_kind_but_none_exactly_once_wr261204r_2() {
+        let mut every_kind = vec![EncounterKind::None];
+        let mut cursor = EncounterKind::None;
+        while let (Some(next), _) = kind_walk(cursor) {
+            every_kind.push(next);
+            cursor = next;
+        }
+        assert_eq!(every_kind.len(), 4, "the walk visits every kind once");
+        for k in every_kind {
+            let (_, rated_count) = kind_walk(k);
+            let listed = EncounterKind::RATED.iter().filter(|r| **r == k).count();
+            assert_eq!(listed, rated_count, "{k:?} in RATED");
+        }
+        assert_eq!(EncounterKind::RATED.len(), 3);
     }
 
     /// WAP1.1 / WAP1.4 wire contract: a class serializes under its bare variant

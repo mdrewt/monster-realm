@@ -103,12 +103,15 @@ pub(crate) fn monster_from_instance(
 
 // `convert` seam: flatten `game-core::EncounterTable` -> private `EncounterRow`.
 // No `ctx` — pure marshaling. `Level` flattens to `u8` (like `Millis` -> `i64`).
-// Each encounter kind's rate has its own column; `Grass` is the one kind with a
-// rate, in `encounter_rate`.
+// `kind_rates` holds one rate per kind in `EncounterKind::RATED` order, 0 for a
+// kind the table does not name.
 pub(crate) fn encounter_rows_from_table(table: &game_core::EncounterTable) -> EncounterRow {
     EncounterRow {
         zone_id: table.zone_id,
-        encounter_rate: table.rate_of(EncounterKind::Grass),
+        kind_rates: EncounterKind::RATED
+            .iter()
+            .map(|&kind| table.rate_of(kind))
+            .collect(),
         entries: table
             .entries
             .iter()
@@ -125,8 +128,18 @@ pub(crate) fn encounter_rows_from_table(table: &game_core::EncounterTable) -> En
 // `convert` seam: inverse of `encounter_rows_from_table` — rebuild the pure
 // `game_core::EncounterTable` from the private `EncounterRow` so the tick's
 // encounter trigger can call `resolve_encounter` (the SSOT trigger decision).
-// Pure, no `ctx`.
+// Pure, no `ctx`. Slot `i` of `kind_rates` is the rate of `EncounterKind::RATED[i]`;
+// a row with fewer slots leaves the later kinds unlisted (rate 0), and a row with
+// more slots than there are kinds is refused, since no kind owns the extra rate.
 pub(crate) fn table_from_encounter_row(row: &EncounterRow) -> Result<EncounterTable, String> {
+    if row.kind_rates.len() > EncounterKind::RATED.len() {
+        return Err(format!(
+            "encounter row for zone {} holds {} rates for {} encounter kinds",
+            row.zone_id,
+            row.kind_rates.len(),
+            EncounterKind::RATED.len()
+        ));
+    }
     let mut entries = Vec::with_capacity(row.entries.len());
     for e in &row.entries {
         entries.push(EncounterEntry {
@@ -138,10 +151,11 @@ pub(crate) fn table_from_encounter_row(row: &EncounterRow) -> Result<EncounterTa
     }
     Ok(EncounterTable {
         zone_id: row.zone_id,
-        rates: vec![KindRate {
-            kind: EncounterKind::Grass,
-            rate: row.encounter_rate,
-        }],
+        rates: EncounterKind::RATED
+            .iter()
+            .zip(&row.kind_rates)
+            .map(|(&kind, &rate)| KindRate { kind, rate })
+            .collect(),
         entries,
     })
 }

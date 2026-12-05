@@ -1,8 +1,10 @@
 // Encounter registry — DATA, not code. Per-zone weighted spawn tables.
 //
-// RATES: `rates` lists one per-mille rate per encounter kind of map tile (tall
-// grass is `Grass`), each 0 to 999. A kind the list does not name has rate 0.
-// Every kind of a zone draws from the zone's one `entries` pool.
+// RATES: `rates` lists one per-mille rate per encounter kind of map tile, each 0
+// to 999: tall grass is `Grass`, shallow water is `Water`, sand is `Sand`. A kind
+// the list does not name has rate 0. Every kind of a zone draws from the zone's
+// one `entries` pool. Shallow water blocks, so no step lands on a `Water` tile:
+// a `Water` rate starts no encounter while it does.
 //
 // COMMENT HYGIENE:
 // a TRAILING comment here must never contain the sequences id-followed-by-colon,
@@ -58,6 +60,11 @@
     // weather). 150 holds encounters-per-MINUTE near parity rather than
     // encounters-per-step, and gives the playtest a rate A/B to report on.
     //
+    // Sand rate 60: below the meadow's, so a walk along the beach is stopped
+    // less often than one through tall grass. Water rate 100 covers the
+    // shallows, which block (see RATES above). Both are TUNING DATA like the
+    // weights.
+    //
     // Tiering per GDD section 6 (commons / uncommons / rares), tuned so zone 0
     // goes quiet at player level 9+ — the "you have outgrown Verdant Hollow"
     // signal. Weights and bands here are TUNING DATA and deliberately NOT
@@ -65,7 +72,7 @@
     // ---------------------------------------------------------------------
     (
         zone_id: 1,
-        rates: [(kind: Grass, rate: 150)],
+        rates: [(kind: Grass, rate: 150), (kind: Water, rate: 100), (kind: Sand, rate: 60)],
         entries: [
             // Common. Namesake water common, live the instant a fresh level-5
             // player steps through the warp — the zone is never empty on arrival.

@@ -5,8 +5,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::monster::types::Level;
-use crate::types::TilePos;
-use crate::world::{EncounterKind, ZoneTileMaps};
+use crate::types::{EncounterKind, TilePos};
+use crate::world::ZoneTileMaps;
 
 /// A single entry in an encounter table — one spawnable species with weight
 /// and level range.
@@ -99,7 +99,7 @@ pub struct EncounterContent<'a> {
     pub tables: &'a [EncounterTable],
 }
 
-/// The deterministic result of resolving a grass step into a wild spawn. The
+/// The deterministic result of resolving an encounter step into a wild spawn. The
 /// `individuality_seed` is a stable sub-roll of the INPUT seed (M8d rebuilds the
 /// exact wild via `roll_individuality(individuality_seed)`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
