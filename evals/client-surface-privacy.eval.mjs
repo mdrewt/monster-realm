@@ -59,6 +59,9 @@ export const HIDDEN_FIELDS = [
   { name: 'quality_time_window_ms', source: 'monster', allowedIn: [] },
   { name: 'quality_time_window_start_ms', source: 'monster', allowedIn: [] },
   { name: 'individuality_seed', source: 'battle_wild', allowedIn: [] },
+  // Not a secret: the encounter tables are public content, compiled into game-core, which the
+  // client wasm is built from. The `encounter` table is private only because no client
+  // subscribes it, and this pin holds its rate column to that: in no client-visible binding.
   { name: 'encounter_rate', source: 'encounter', allowedIn: [] },
   { name: 'code', source: 'guest_claim', allowedIn: [] },
   { name: 'connection_id', source: 'player_session', allowedIn: [] },

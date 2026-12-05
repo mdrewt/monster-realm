@@ -5,7 +5,8 @@
 //! row); the scheduled `movement_tick` drains at most one move/character/tick (a
 //! character whose player is in an ongoing battle drains none, and the battle's
 //! start has already emptied its queue through `drop_queued_moves`), runs the
-//! grass-encounter trigger for that step, which opens a TACTICAL wild battle
+//! encounter trigger for that step (a step onto a tile of an encounter kind;
+//! tall grass is the one kind), which opens a TACTICAL wild battle
 //! through `tactics::start_wild_tactical` (the one live wild path), and then
 //! publishes the remaining queue and the accepted seq on the `character` row it
 //! writes.

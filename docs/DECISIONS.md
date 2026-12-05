@@ -230,14 +230,17 @@ through a `#[spacetimedb::view]` whose body filters on `ctx.sender()`
 participant), `my_trade_session` (either participant), `my_export_bundle` (`privacy.rs`), and the tactical set (`my_tactical_battle`,
 `my_battle_units`, `my_battle_events`, `my_battle_clock` for either participant;
 `my_battle_queue`, `my_battle_deploy`, `my_formation` for the owner). Some tables have no
-client read path at all: `monster` (IVs, EVs, nature), `encounter` (spawn weights),
+client read path at all: `monster` (IVs, EVs, nature),
 `battle_wild_unit` (wild individuality seeds), `battle_secret` (the
 tactical seed), `battle_summary` (telemetry),
 `trade_session_snapshot` (the review copy of each monster offered in a trade session,
 genes included), `move_intent` (each character's undrained input queue and seq guard;
 `movement_tick` publishes a copy on the public `character` row), `last_position` (where
 an account's character stood at its last disconnect), `heal_cooldown`,
-`guest_claim`, `player_session`.
+`guest_claim`, `player_session`. `encounter` has none either, and holds nothing hidden: the zone
+encounter tables (rates, species, weights, level bands) are public content, compiled into
+game-core, which the client wasm is built from. That table is private only because no client
+subscribes it.
 
 **Why.** Hidden stats, item stock, balances and a pending PvP pick are competitive
 information. Quest progress is personal, and a public table sends every player's rows to

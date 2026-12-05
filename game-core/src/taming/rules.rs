@@ -1,7 +1,9 @@
 //! Taming rule functions — encounter triggering, weighted species selection,
-//! and recruit-chance arithmetic. All pure and deterministic.
+//! the encounter countdown (a step's cost, the budget draw, the replay over
+//! pending inputs), and recruit-chance arithmetic. All pure and deterministic.
 //!
-//! Probabilities use **per-mille** (0–1000) integer arithmetic — no floats.
+//! Probabilities use **per-mille** (0–1000) integer arithmetic — no floats. The
+//! countdown's costs and budgets are Q16 fixed point, from an integer logarithm.
 //! Roll values are injected parameters (the server passes `ctx.random()`);
 //! nothing here touches a clock or RNG source.
 
