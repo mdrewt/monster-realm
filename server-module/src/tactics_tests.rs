@@ -3541,7 +3541,7 @@ fn train_refuses_while_a_deploying_tactical_battle_holds_the_player_bt8_4() {
     assert_eq!(changed(&before, &w.snapshot()), none());
 }
 
-/// A forced pack-2 battle on map 4 for A's `PAIR`, Deploying since `T0`, started while A had two
+/// A forced battle against pack 2 on map 4 for A's `PAIR`, Deploying since `T0`, started while A had two
 /// inputs queued (seq 5): the start leaves A no movement allowance.
 fn deploying_pair_with_a_full_queue(fx: &Fixture, w: &World<'_>) -> u64 {
     npd_join_queued(
@@ -8629,7 +8629,8 @@ fn a_battle_started_by_the_zone_tick_keeps_and_publishes_the_remaining_queue_and
     let (from, dir) = npd_grass_approach();
     let to = from.step(dir);
     // (label, queued before the tick, leftover allowance, queue left after the tick, allowance)
-    let cases: [(&str, Vec<MoveInput>, u8, Vec<MoveInput>, u8); 2] = [
+    type Case = (&'static str, Vec<MoveInput>, u8, Vec<MoveInput>, u8);
+    let cases: [Case; 2] = [
         (
             "one input behind the grass step",
             vec![MoveInput::Step(dir), MoveInput::Step(dir)],

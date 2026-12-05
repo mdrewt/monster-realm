@@ -1685,14 +1685,18 @@
     "columns": {
       "entity_id": "u64",
       "queue": "Vec<MoveInput>",
-      "last_input_seq": "u64"
+      "last_input_seq": "u64",
+      "lock_allowance": "u8"
     },
     "order": [
       "entity_id",
       "queue",
-      "last_input_seq"
+      "last_input_seq",
+      "lock_allowance"
     ],
-    "defaults": [],
+    "defaults": [
+      "lock_allowance"
+    ],
     "unique": [],
     "indexes": [],
     "scheduled": null

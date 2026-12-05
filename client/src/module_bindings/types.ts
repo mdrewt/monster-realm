@@ -866,6 +866,7 @@ export const MoveIntent = __t.object("MoveIntent", {
     return __t.array(MoveInput);
   },
   lastInputSeq: __t.u64(),
+  lockAllowance: __t.u8(),
 });
 export type MoveIntent = __Infer<typeof MoveIntent>;
 

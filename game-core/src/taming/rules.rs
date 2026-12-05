@@ -9,7 +9,7 @@
 
 use crate::monster::types::Level;
 use crate::types::{CharacterState, MoveInput, TilePos};
-use crate::world::{apply_move, encounter_step_kind, EncounterKind, TileMap};
+use crate::world::{apply_move, encounter_step_kind, warp_step, EncounterKind, TileMap};
 
 use super::types::{
     CostState, EncounterContent, EncounterHint, EncounterTable, Mover, PredictedStop, WildSpawn,
@@ -276,7 +276,7 @@ pub fn encounter_step_cost(
 /// The inputs are replayed in order from `row` in zone `row_zone`. Each one:
 ///
 /// 1. moves the character with `apply_move` on its zone's map;
-/// 2. is a warp when it moved onto a warp tile;
+/// 2. is a warp when `warp_step` says so (it moved onto a warp tile);
 /// 3. takes its `encounter_step_cost` from `left` and 1 from `grace` (both stop
 ///    at 0);
 /// 4. when a warp, puts the character on the warp's target tile in the target
@@ -312,11 +312,7 @@ pub fn predicted_stop(
         let map = content.maps.get(zone).ok()?;
         let table = content.tables.iter().find(|t| t.zone_id == zone);
         let next = apply_move(&state, input, map, state.move_started_at);
-        let warp = if next.pos == state.pos {
-            None
-        } else {
-            map.warp_at(next.pos)
-        };
+        let warp = warp_step(state.pos, next.pos, map);
         let cost = encounter_step_cost(
             map,
             table,

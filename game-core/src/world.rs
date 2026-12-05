@@ -22,9 +22,11 @@ pub const MOVE_QUEUE_CAP: usize = 2;
 /// starts on.
 pub const MAX_INPUTS_IN_FLIGHT: u8 = 2;
 
-// That many inputs must fit the server's queue: the intake refuses a press above
-// the cap with "queue full".
-const _: () = assert!(MOVE_QUEUE_CAP >= MAX_INPUTS_IN_FLIGHT as usize);
+// The server's queue holds exactly that many. No fewer: the intake refuses a press
+// above the cap with "queue full". No more: `lock_allowance` counts a queue kept
+// at a battle start against this bound, so a longer queue would move a battler
+// further than the bound.
+const _: () = assert!(MOVE_QUEUE_CAP == MAX_INPUTS_IN_FLIGHT as usize);
 
 /// Party size (slots 0..PARTY_SIZE) — single-sourced; the client + server consume it.
 pub const PARTY_SIZE: u8 = 6;
@@ -238,9 +240,11 @@ pub fn encounter_step_kind(prev: TilePos, next: TilePos, map: &TileMap) -> Encou
 /// asked about.
 #[must_use]
 pub fn warp_step(prev: TilePos, next: TilePos, map: &TileMap) -> Option<&crate::content::WarpDef> {
-    // SKELETON (wr261204-j red phase): no shared rule yet.
-    let _ = (prev, next, map);
-    None
+    if prev == next {
+        None
+    } else {
+        map.warp_at(next)
+    }
 }
 
 /// How many more movement inputs a battle start admits from a player who has
@@ -250,9 +254,7 @@ pub fn warp_step(prev: TilePos, next: TilePos, map: &TileMap) -> Option<&crate::
 /// it saw the battle fit, and nothing past them is admitted.
 #[must_use]
 pub fn lock_allowance(queued: usize) -> u8 {
-    // SKELETON (wr261204-j red phase): no allowance yet.
-    let _ = queued;
-    0
+    u8::try_from(queued).map_or(0, |queued| MAX_INPUTS_IN_FLIGHT.saturating_sub(queued))
 }
 
 /// The single M1 zone (`zone_id = 0`). Its art is a compile-time invariant.

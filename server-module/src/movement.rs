@@ -2,14 +2,16 @@
 //!
 //! Server-paced, per-zone movement: clients buffer intent in the PRIVATE
 //! `move_intent` table (an accepted input writes that one row and no public
-//! row); the scheduled `movement_tick` drains at most one move/character/tick (a
-//! character whose player is in an ongoing battle drains none, and the battle's
-//! start has already emptied its queue through `drop_queued_moves`), runs the
-//! encounter trigger for that step (a step onto a tile of an encounter kind;
-//! tall grass is the one kind), which opens a TACTICAL wild battle
+//! row); the scheduled `movement_tick` drains at most one move/character/tick,
+//! runs the encounter trigger for that step (a step onto a tile of an encounter
+//! kind; tall grass is the one kind), which opens a TACTICAL wild battle
 //! through `tactics::start_wild_tactical` (the one live wild path), and then
 //! publishes the remaining queue and the accepted seq on the `character` row it
 //! writes.
+//! A battle start keeps each battler's queue and sets its lock allowance
+//! (`grant_lock_allowance`): the intake reducers admit that many more inputs
+//! during the battle and refuse the rest, and the tick drains a battler's queue
+//! like any other, so its avatar comes to rest on the tile its inputs aimed at.
 //! A zone ticks only while a player's character is in it (`arm_zone_tick` on
 //! entry; the tick that finds the zone empty sends its NPCs home and removes the
 //! schedule). The `movement_tick_schedule` scheduled `#[table]`
@@ -36,9 +38,9 @@ use crate::tactics::{start_wild_tactical, WildStartRefusal};
 use crate::{SPRITE_PLAYER, STARTER_SPECIES_ID, ZONE_0};
 use game_core::npc::rules::{in_talk_range, npc_step_due};
 use game_core::{
-    apply_move, can_resume_at, encounter_step_kind, npc_decide, resolve_encounter, roll_starter,
-    spawn, ActionState, Direction, EncounterKind, Millis, MoveInput, StatBlock, TileMap, TilePos,
-    MOVE_QUEUE_CAP, STEP_MS,
+    apply_move, can_resume_at, encounter_step_kind, lock_allowance, npc_decide, resolve_encounter,
+    roll_starter, spawn, warp_step, ActionState, Direction, EncounterKind, Millis, MoveInput,
+    StatBlock, TileMap, TilePos, MOVE_QUEUE_CAP, STEP_MS,
 };
 use spacetimedb::{Identity, ReducerContext, ScheduleAt, Table};
 use std::sync::Mutex;
@@ -366,9 +368,8 @@ pub(crate) fn publish_intent(row: &mut Character, queue: &[MoveInput], seq: u64)
     changed
 }
 
-/// A character that does not move this tick (nothing queued, or battle-locked):
-/// publish its intent and normalise `action` to Idle, writing the row only if
-/// either changed it.
+/// A character with nothing queued this tick: publish its intent and normalise
+/// `action` to Idle, writing the row only if either changed it.
 fn publish_standing(ctx: &ReducerContext, mut row: Character, intent: &MoveIntent) {
     let mut dirty = publish_intent(&mut row, &intent.queue, intent.last_input_seq);
     if row.action != ActionState::Idle {
@@ -389,14 +390,7 @@ pub fn enqueue_move(ctx: &ReducerContext, input: MoveInput, seq: u64) -> Result<
     crate::access::require_admitted(ctx, "enqueue_move")?;
     // Deletion gate: straight after the admission check, before every other read and every write.
     crate::guards::require_not_deleting(ctx, "enqueue_move")?;
-    // Intake battle lock: reject-not-clamp movement intent while
-    // the caller is in an ongoing battle, either role. `ctx.sender()` is correct
-    // here — this is a player-called reducer (unlike scheduler-only movement_tick).
-    if is_in_ongoing_battle(ctx, ctx.sender()) {
-        let e = "cannot move during an ongoing battle".to_string();
-        log_reject("enqueue_move", ctx.sender(), &e);
-        return Err(e);
-    }
+    let allowance_left = battle_allowance_after_input(ctx, "enqueue_move")?;
     let mut intent = authorize_move(ctx, "enqueue_move", seq)?;
     if intent.queue.len() >= MOVE_QUEUE_CAP {
         let e = "queue full".to_string();
@@ -404,7 +398,17 @@ pub fn enqueue_move(ctx: &ReducerContext, input: MoveInput, seq: u64) -> Result<
         return Err(e);
     }
     intent.queue.push(input);
+    if let Some(left) = allowance_left {
+        intent.lock_allowance = left;
+    }
     ctx.db.move_intent().entity_id().update(intent);
+    if allowance_left.is_some() {
+        // An input admitted during a battle is the rest of a walk the battle
+        // interrupted: it writes its intent row and nothing else. Quality Time
+        // and the auto-evolution check below would write `monster` rows the
+        // battle is using.
+        return Ok(());
+    }
     // THE movement call site — a genuinely player-triggered reducer
     // (never movement_tick). Once per party monster over lead_party's
     // FULL id list (not just the lead); accrual first, auto-evolution
@@ -444,16 +448,14 @@ pub fn set_move(ctx: &ReducerContext, input: MoveInput, seq: u64) -> Result<(), 
     crate::access::require_admitted(ctx, "set_move")?;
     // Deletion gate: straight after the admission check, before every other read and every write.
     crate::guards::require_not_deleting(ctx, "set_move")?;
-    // Intake battle lock: same reject as enqueue_move — set_move
-    // also ADDS movement intent, and the client is hostile.
-    if is_in_ongoing_battle(ctx, ctx.sender()) {
-        let e = "cannot move during an ongoing battle".to_string();
-        log_reject("set_move", ctx.sender(), &e);
-        return Err(e);
-    }
+    // The same battle lock as `enqueue_move`: `set_move` also adds movement intent.
+    let allowance_left = battle_allowance_after_input(ctx, "set_move")?;
     let mut intent = authorize_move(ctx, "set_move", seq)?;
     intent.queue.clear();
     intent.queue.push(input);
+    if let Some(left) = allowance_left {
+        intent.lock_allowance = left;
+    }
     ctx.db.move_intent().entity_id().update(intent);
     Ok(())
 }
@@ -466,37 +468,70 @@ pub fn clear_queue(ctx: &ReducerContext, seq: u64) -> Result<(), String> {
     crate::guards::require_not_deleting(ctx, "clear_queue")?;
     // Deliberately NOT battle-guarded: pure cancellation — it cannot cause
     // movement, and guarding it would refuse an honest key-release cancel sent
-    // while the battle overlay is opening. The battle's start has already
-    // emptied the queue (`drop_queued_moves`), so mid-battle this moves only
-    // the seq.
+    // while the battle overlay is opening. During a battle it empties the queue
+    // the start kept; the lock allowance is neither spent nor given back.
     let mut intent = authorize_move(ctx, "clear_queue", seq)?;
     intent.queue.clear();
     ctx.db.move_intent().entity_id().update(intent);
     Ok(())
 }
 
-/// Empty `player`'s queued moves and keep the accepted seq: what a battle start
-/// does to each battler (`tactics::start_wild_tactical`,
-/// `tactics::start_pvp_tactical`), so a step queued before the battle never runs
-/// after it (docs/DECISIONS.md "Battle lifecycle and PvP"). The seq stays where
-/// it is, so `authorize_move` still refuses every input sent before the battle.
+/// The battle half of the intake check for `enqueue_move` and `set_move`
+/// (`reducer` names the caller in the reject log). Reject, never clamp:
 ///
-/// Writes only the private `move_intent` row; `movement_tick` publishes the
-/// empty queue on the `character` row: in its own write when the start ran
-/// inside that tick (a wild battle), on the zone's next tick when a reducer made
-/// the start. Writes nothing when `player` has no `player` row, no intent row,
-/// or nothing queued.
-pub(crate) fn drop_queued_moves(ctx: &ReducerContext, player: Identity) {
+/// - `Ok(None)`: the caller is in no ongoing battle, and its lock allowance is
+///   neither read nor changed.
+/// - `Ok(Some(left))`: the caller is in an ongoing battle (either role) with
+///   allowance to spend. `left` is what this input leaves of it, for the caller
+///   to store in the one `move_intent` write that accepts the input; a later
+///   refusal of the same call (a stale seq, a full queue) writes nothing and so
+///   spends nothing.
+/// - `Err`: in an ongoing battle with no allowance left, or with no intent row
+///   to hold one. Decided before the seq guard and before any write.
+///
+/// `ctx.sender()` is the player here: both callers are player-called reducers.
+fn battle_allowance_after_input(ctx: &ReducerContext, reducer: &str) -> Result<Option<u8>, String> {
+    let me = ctx.sender();
+    if !is_in_ongoing_battle(ctx, me) {
+        return Ok(None);
+    }
+    let left = ctx
+        .db
+        .player()
+        .identity()
+        .find(me)
+        .and_then(|p| ctx.db.move_intent().entity_id().find(p.entity_id))
+        .and_then(|intent| intent.lock_allowance.checked_sub(1));
+    if left.is_none() {
+        let e = "cannot move during an ongoing battle".to_string();
+        log_reject(reducer, me, &e);
+        return Err(e);
+    }
+    Ok(left)
+}
+
+/// What a battle start does to each battler's movement intent
+/// (`tactics::start_wild_tactical`, `tactics::start_pvp_tactical`): the queue
+/// and the accepted seq stay as they are, and `lock_allowance` becomes
+/// `game_core::lock_allowance` of the queue's length, replacing whatever an
+/// earlier battle left there. The kept queue drains on the zone's ticks and the
+/// intake reducers admit that many more inputs during the battle, so the
+/// battler's avatar ends on the tile its inputs aimed at and moves at most
+/// `MAX_INPUTS_IN_FLIGHT` tiles after the start (docs/DECISIONS.md "Battle
+/// lifecycle and PvP").
+///
+/// Writes only the private `move_intent` row, and nothing when `player` has no
+/// `player` row or no intent row. A start made inside `movement_tick` (a wild
+/// battle) reads the stored row, which still holds the step that tick is
+/// draining; the tick sets the allowance again on its own copy of the row.
+pub(crate) fn grant_lock_allowance(ctx: &ReducerContext, player: Identity) {
     let Some(p) = ctx.db.player().identity().find(player) else {
         return;
     };
     let Some(mut intent) = ctx.db.move_intent().entity_id().find(p.entity_id) else {
         return;
     };
-    if intent.queue.is_empty() {
-        return;
-    }
-    intent.queue.clear();
+    intent.lock_allowance = lock_allowance(intent.queue.len());
     ctx.db.move_intent().entity_id().update(intent);
 }
 
@@ -648,75 +683,29 @@ pub fn movement_tick(ctx: &ReducerContext, sched: MovementTickSchedule) -> Resul
             publish_standing(ctx, row, &intent);
             continue;
         }
-        // Drain-time battle lock: while this character's player is
-        // in an ongoing battle in EITHER role, SKIP the drain with the queue
-        // INTACT — the same semantics the sim-harness models — normalising
-        // `action` to Idle write-on-change; the lock self-releases the tick after
-        // the battle's outcome leaves Ongoing. Defence in depth: a battle start
-        // empties the queue (`drop_queued_moves`) and the intake reducers refuse
-        // mid-battle input, so only a queue that got past both reaches this
-        // branch. The argument is the CHARACTER's
-        // own `p.identity`: `movement_tick` is scheduler-only, so `ctx.sender()`
-        // here is the MODULE identity and would make the guard always false.
-        // `unwrap_or(false)` states a FACT — a character with no `player` row is
-        // not a player and can never appear in a `battle` row, so it is not
-        // battle-locked — deliberately OPPOSITE to the warp guard
-        // `unwrap_or(true)` POLICY below (no player row means an NPC, which must
-        // stay in its home zone). Do not unify the two defaults.
-        let battle_locked = ctx
-            .db
-            .player()
-            .entity_id()
-            .filter(id)
-            .next()
-            .map(|p| is_in_ongoing_battle(ctx, p.identity))
-            .unwrap_or(false);
-        if battle_locked {
-            // The intent queue stays intact; the owner still learns of it once.
-            publish_standing(ctx, row, &intent);
-            continue;
-        }
         let input = intent.queue.remove(0);
         let prev = char_state(&row).pos; // capture BEFORE apply_move
         let next = apply_move(&char_state(&row), input, map, now);
         apply_state(&mut row, &next);
         let entity_id = row.entity_id; // capture before any move/borrow
 
-        // Server-authoritative warp resolution.
-        // Guard 1: only fire when the character actually MOVED (bump = no warp).
-        // Guard 2: players in active battles must not be warped (C1 security finding).
-        if prev != next.pos {
-            if let Some(warp) = map.warp_at(next.pos) {
-                // Copy scalars out of the WarpDef borrow BEFORE mutating row.
-                let (to_zone, tx, ty) = (warp.to_zone, warp.to_tile.x, warp.to_tile.y);
-                // Battle guard: skip the warp for a character whose player is in an
-                // ongoing battle in EITHER role. The argument is the CHARACTER's own
-                // `p.identity`: `movement_tick` is scheduler-only, so `ctx.sender()`
-                // here is the MODULE identity and would make the guard always false.
-                // `skip_warp` is named for what it decides, NOT for "is in battle":
-                // `unwrap_or(true)` means "no player row ⇒ an NPC ⇒ SKIP the warp"
-                // (stay in home zone), so the default must stay `true`.
-                let skip_warp = ctx
-                    .db
-                    .player()
-                    .entity_id()
-                    .filter(entity_id)
-                    .next()
-                    .map(|p| is_in_ongoing_battle(ctx, p.identity))
-                    .unwrap_or(true);
-                if !skip_warp {
-                    row.zone_id = to_zone;
-                    row.tile_x = tx;
-                    row.tile_y = ty;
-                    intent.queue.clear(); // clear queued moves across zone boundary
-                    row.action = ActionState::Idle; // arrive idle in new zone
-                    publish_intent(&mut row, &intent.queue, intent.last_input_seq);
-                    ctx.db.character().entity_id().update(row);
-                    ctx.db.move_intent().entity_id().update(intent);
-                    arm_zone_tick(ctx, to_zone);
-                    // skip the encounter trigger — a warp step is not an encounter step
-                    continue;
-                }
+        // Server-authoritative warp resolution: `warp_step` is the rule the client
+        // predicts with. A player's character goes through the warp, in a battle
+        // or out of one; a character with no `player` row is an NPC, which stays
+        // in its home zone.
+        if let Some(warp) = warp_step(prev, next.pos, map) {
+            if is_player_character(ctx, entity_id) {
+                row.zone_id = warp.to_zone;
+                row.tile_x = warp.to_tile.x;
+                row.tile_y = warp.to_tile.y;
+                intent.queue.clear(); // clear queued moves across zone boundary
+                row.action = ActionState::Idle; // arrive idle in new zone
+                publish_intent(&mut row, &intent.queue, intent.last_input_seq);
+                ctx.db.character().entity_id().update(row);
+                ctx.db.move_intent().entity_id().update(intent);
+                arm_zone_tick(ctx, warp.to_zone);
+                // skip the encounter trigger — a warp step is not an encounter step
+                continue;
             }
         }
 
@@ -724,10 +713,11 @@ pub fn movement_tick(ctx: &ReducerContext, sched: MovementTickSchedule) -> Resul
         // character write below carries position, the queue and the accepted seq
         // as the step and any battle it started leave them.
         if encounter_step_starts_wild_battle(ctx, zone, map, prev, next.pos, entity_id, now) {
-            // The start emptied the stored queue (`drop_queued_moves`). The
-            // `move_intent` write below replaces the stored row with this copy,
-            // so whatever a start changes on that row is made on the copy too.
-            intent.queue.clear();
+            // The start set the allowance on the stored row, whose queue still
+            // held the step drained above. The `move_intent` write below replaces
+            // that row with this copy, so the allowance is set here from the
+            // queue that remains.
+            intent.lock_allowance = lock_allowance(intent.queue.len());
         }
         publish_intent(&mut row, &intent.queue, intent.last_input_seq);
         ctx.db.character().entity_id().update(row);
@@ -816,8 +806,9 @@ pub fn movement_tick(ctx: &ReducerContext, sched: MovementTickSchedule) -> Resul
 ///
 /// Of the stored `character` row the start reads the zone alone, which a
 /// non-warp step leaves as it is, so the tick calls this before it writes the
-/// row. A start empties the stored `move_intent` queue (`drop_queued_moves`); the
-/// tick's own copy of that row is the caller's to empty.
+/// row. A start sets the lock allowance on the stored `move_intent` row
+/// (`grant_lock_allowance`); the tick's own copy of that row is the caller's to
+/// set.
 fn encounter_step_starts_wild_battle(
     ctx: &ReducerContext,
     zone: u32,
@@ -836,9 +827,12 @@ fn encounter_step_starts_wild_battle(
         return false;
     };
     let player_identity = player.identity;
-    // Defence in depth, asked through the shared both-role predicate before any
-    // `ctx.random()` draw: the tick drains no step for a battle-locked character,
-    // and the writer refuses a battler itself.
+    // A battler's step starts no second battle. The tick drains the queue a
+    // battle start kept and the inputs its lock allowance admits, so such a step
+    // does reach this point; it is asked through the shared both-role predicate
+    // before any `ctx.random()` draw. The argument is the CHARACTER's own
+    // identity: `movement_tick` is scheduler-only, so `ctx.sender()` here is the
+    // module's identity, which is in no battle.
     if is_in_ongoing_battle(ctx, player_identity) {
         return false;
     }

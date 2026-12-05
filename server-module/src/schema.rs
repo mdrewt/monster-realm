@@ -94,6 +94,11 @@ pub struct PlayerHandle {
 /// monotonic seq guard. PRIVATE, so an accepted input changes no row any client
 /// subscribes to; `movement_tick` publishes both onto the `character` row it
 /// writes once per step. Keyed by `character.entity_id`; NPCs have no row.
+///
+/// `lock_allowance` is how many more inputs the intake reducers admit while the
+/// player is in an ongoing battle: a battle start sets it from the queue's length
+/// (`movement::grant_lock_allowance`) and each admitted input takes one. It is
+/// read only during a battle and never published.
 #[spacetimedb::table(accessor = move_intent)]
 pub struct MoveIntent {
     #[primary_key]
