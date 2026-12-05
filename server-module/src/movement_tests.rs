@@ -557,6 +557,7 @@ mod nh {
             queue,
             last_input_seq,
             lock_allowance: 0,
+            pending_relocation: None,
         }
     }
 

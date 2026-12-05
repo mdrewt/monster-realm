@@ -1,5 +1,4 @@
 {
-  "consolidation": "lpw-32",
   "EncounterEntryRow": {
     "kind": "struct",
     "fields": [
@@ -950,6 +949,23 @@
       "Open",
       "Password",
       "Allowlist"
+    ]
+  },
+  "Relocation": {
+    "kind": "struct",
+    "fields": [
+      [
+        "zone_id",
+        "u32"
+      ],
+      [
+        "tile_x",
+        "i32"
+      ],
+      [
+        "tile_y",
+        "i32"
+      ]
     ]
   }
 }

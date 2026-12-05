@@ -284,6 +284,7 @@ pub(crate) fn join_with_kit(
         queue: Vec::new(),
         last_input_seq: 0,
         lock_allowance: 0,
+        pending_relocation: None,
     });
     let name = crate::npc::kept_name(ctx, me)
         .or(offered)
@@ -353,6 +354,7 @@ pub(crate) fn seed_intent(ch: &Character) -> MoveIntent {
         queue: ch.move_queue.clone(),
         last_input_seq: ch.acked_seq,
         lock_allowance: 0,
+        pending_relocation: None,
     }
 }
 

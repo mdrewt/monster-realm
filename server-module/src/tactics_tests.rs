@@ -678,6 +678,7 @@ impl World<'_> {
             queue: Vec::new(),
             last_input_seq: 0,
             lock_allowance: 0,
+            pending_relocation: None,
         });
     }
 
@@ -8287,6 +8288,7 @@ fn npd_intent_allowing(
         queue,
         last_input_seq: seq,
         lock_allowance,
+        pending_relocation: None,
     }
 }
 

@@ -867,6 +867,9 @@ export const MoveIntent = __t.object("MoveIntent", {
   },
   lastInputSeq: __t.u64(),
   lockAllowance: __t.u8(),
+  get pendingRelocation() {
+    return __t.option(Relocation);
+  },
 });
 export type MoveIntent = __Infer<typeof MoveIntent>;
 
@@ -1098,6 +1101,13 @@ export const RecruitResultEvent = __t.object("RecruitResultEvent", {
   pct: __t.u8(),
 });
 export type RecruitResultEvent = __Infer<typeof RecruitResultEvent>;
+
+export const Relocation = __t.object("Relocation", {
+  zoneId: __t.u32(),
+  tileX: __t.i32(),
+  tileY: __t.i32(),
+});
+export type Relocation = __Infer<typeof Relocation>;
 
 export const RoundEndedEvent = __t.object("RoundEndedEvent", {
   round: __t.u16(),

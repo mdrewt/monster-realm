@@ -333,6 +333,7 @@ fn rb73_exec_on_disconnect_skips_while_another_session_is_live() {
         queue: vec![game_core::MoveInput::Jump],
         last_input_seq: 3,
         lock_allowance: 0,
+        pending_relocation: None,
     });
 
     // --- S1 PRE: every row this test reasons about is visible ----------------
@@ -1213,6 +1214,7 @@ mod moved_source_disconnect {
             queue: Vec::new(),
             last_input_seq: 5,
             lock_allowance: 0,
+            pending_relocation: None,
         });
     }
 

@@ -83,6 +83,7 @@ mod nh {
             ],
             last_input_seq: 9,
             lock_allowance: 0,
+            pending_relocation: None,
         }
     }
 
@@ -112,6 +113,7 @@ mod nh {
             ],
             last_input_seq: 4,
             lock_allowance: 0,
+            pending_relocation: None,
         }
     }
 

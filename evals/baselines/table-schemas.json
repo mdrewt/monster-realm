@@ -1686,16 +1686,19 @@
       "entity_id": "u64",
       "queue": "Vec<MoveInput>",
       "last_input_seq": "u64",
-      "lock_allowance": "u8"
+      "lock_allowance": "u8",
+      "pending_relocation": "Option<Relocation>"
     },
     "order": [
       "entity_id",
       "queue",
       "last_input_seq",
-      "lock_allowance"
+      "lock_allowance",
+      "pending_relocation"
     ],
     "defaults": [
-      "lock_allowance"
+      "lock_allowance",
+      "pending_relocation"
     ],
     "unique": [],
     "indexes": [],

@@ -2790,6 +2790,7 @@ mod character_move {
             queue: vec![game_core::MoveInput::Jump],
             last_input_seq: 4,
             lock_allowance: 0,
+            pending_relocation: None,
         }
     }
 

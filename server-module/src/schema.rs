@@ -107,6 +107,16 @@ pub struct MoveIntent {
     pub last_input_seq: u64,
     #[default(0u8)]
     pub lock_allowance: u8,
+    #[default(None)]
+    pub pending_relocation: Option<Relocation>,
+}
+
+/// A tile of a zone a character is to be put on.
+#[derive(spacetimedb::SpacetimeType, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Relocation {
+    pub zone_id: u32,
+    pub tile_x: i32,
+    pub tile_y: i32,
 }
 
 /// Where an account's character stood when its last connection closed: the
