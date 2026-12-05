@@ -1168,9 +1168,8 @@ a checked predicate instead (`accounts::account_state_is_legal` is one). A new t
 entry in `schema::DATA_LIFECYCLE_MANIFEST`, and a new column on an exportable table breaks the
 compile of the exhaustive export fixtures in `server-module/src/privacy_tests.rs`, which forces
 an export-or-omit decision in that table's serializer in `privacy.rs`. A consolidation ships
-with a wipe of every database (`docs/runbooks/playtest-ops.md`, "A schema consolidation") and,
-when it breaks a wire-contract entry, raises `MIN_CLIENT_PROTOCOL` to the new `PROTOCOL_VERSION`;
-one that changes no wire-contract entry moves neither number. The two schema evals compare each
+with a wipe of every database (`docs/runbooks/playtest-ops.md`, "A schema consolidation") and
+raises `MIN_CLIENT_PROTOCOL` to the new `PROTOCOL_VERSION`. The two schema evals compare each
 baseline with its copy at the merge base and refuse a removal, a reorder or a type change; they
 skip that comparison only when the working baseline carries a top-level `consolidation` key
 whose value is in the evals' own `DECLARED_CONSOLIDATIONS` list and which the merge-base copy
@@ -1179,7 +1178,9 @@ that change fails the eval.
 
 The private `encounter` row holds its zone's rates as a list read by position against
 `game_core::EncounterKind::RATED` (`marshal::table_from_encounter_row`), so a new encounter kind
-is appended to `RATED` and never inserted.
+is appended to `RATED` and never inserted. The consolidation that gave the row this list is the
+one that moved neither protocol number: it touches no wire-contract entry (`docs/DECISIONS.md`,
+"Schema changes are additive").
 
 ## Client
 

@@ -1411,24 +1411,25 @@ out are enforced by a checked predicate instead. Whether a table is scheduled is
 publish, so a scheduled table ships together with its reducer. A new table is classified in the
 data-lifecycle manifest, and a new column on an exportable table forces an explicit export-or-omit
 decision in that table's export serializer. A table or column whose job has moved stays in place,
-unused, until a consolidation. A consolidation is a slice whose spec declares it. In one break it
-removes what additive changes left unused, or gives a column a shape no additive change can, and it
-ships with a wipe of every database. Where it breaks an entry of the wire contract it raises the
+unused, until a consolidation. A consolidation is a slice whose spec declares it. It removes what
+additive changes left unused in one break, ships with a wipe of every database, and raises the
 oldest client protocol the module serves to its new protocol number, so every client built before it
-is told to update the game; where it changes no wire-contract entry, both protocol numbers stay as
-they are. The schema snapshot checks refuse a removal, a reorder or a type change against the merge
-base, except for a consolidation the checks' own declared list names, and the declaration lasts one
-schema change.
+is told to update the game. The schema snapshot checks refuse a removal, a reorder or a type change
+against the merge base, except for a consolidation the checks' own declared list names, and the
+declaration lasts one schema change.
 
 **Why.** SpacetimeDB's automatic migration accepts only appended columns with defaults. Anything
 else needs `--delete-data`, which wipes every player. While no database holds data the game has
 promised to keep, a wipe costs nothing, and carrying dead tables into early access would cost every
 later reader of the schema, the deletion cascade and the export. So the unused parts go in declared
-breaks before early access, and the additive rule holds between them and after the last one. The
-private `encounter` table holds a zone's per-kind rates in one list column, so a new encounter kind
-costs no column. The operator overrode this entry for that change (monster-realm#946): no server
-runs in production, and the engineers wipe their local databases. The table is private, so the
-change touches no wire-contract entry and moves neither protocol number.
+breaks before early access, and the additive rule holds between them and after the last one. One
+consolidation retypes a column instead of removing an unused one: the private `encounter` table
+holds a zone's per-kind rates in one list column, so a new encounter kind costs no column. The
+operator overrode this entry for that change (monster-realm#946): no server runs in production, and
+the engineers wipe their local databases. Its spec declared it a consolidation and left both
+protocol numbers as they are, because the table is private and the change touches no wire-contract
+entry. That exception to the protocol raise covers this one change, and the operator may overrule
+it.
 
 **Rules out.** Mid-struct column inserts, column removals, and type changes on a live table outside
 a consolidation. An appended list column: a column default is a constant, and SpacetimeDB 2.16.1
