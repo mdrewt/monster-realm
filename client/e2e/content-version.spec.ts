@@ -82,10 +82,22 @@ async function ownAuthTile(page: Page): Promise<GameSnap['ownAuthTile']> {
   );
 }
 
+/** The page's session identity as the page holds it (`''` until the connection is admitted). */
+async function sessionIdentity(page: Page): Promise<string> {
+  return page.evaluate(() => (window as unknown as { __game: () => GameSnap }).__game().identity);
+}
+
 test.describe
   .serial('the client checks the server content version after the protocol check', () => {
-    let browser: Browser;
+    let browser: Browser | undefined;
     let stored = Number.NaN;
+
+    /** A fresh context on the describe's browser. */
+    async function openContext(): Promise<BrowserContext> {
+      if (browser === undefined) throw new Error('the browser did not launch in beforeAll');
+      return browser.newContext();
+    }
+
     const newerLine = t('chrome.status.serverNewer');
     const olderLine = t('chrome.status.serverOlder');
 
@@ -102,16 +114,17 @@ test.describe
       try {
         if (Number.isInteger(stored)) setStored(stored, 'afterAll: restore content version');
       } finally {
-        await browser.close();
+        await browser?.close();
       }
     });
 
     /** Joins a page at the matching number, then the owner sets `changed`: the page shows `line`,
      *  never `other`, and its `player` row goes away. */
     async function refusedAfterJoin(changed: number, line: string, other: string, tag: string) {
-      setStored(stored, `${tag}: matching number`);
-      const ctx: BrowserContext = await browser.newContext();
+      let ctx: BrowserContext | undefined;
       try {
+        setStored(stored, `${tag}: matching number`);
+        ctx = await openContext();
         const page = await ctx.newPage();
         await page.goto('/');
         await waitJoined(page);
@@ -148,16 +161,20 @@ test.describe
           })
           .toBe(false);
       } finally {
-        setStored(stored, `${tag}: restore`);
-        await ctx.close();
+        try {
+          setStored(stored, `${tag}: restore`);
+        } finally {
+          await ctx?.close();
+        }
       }
     }
 
     /** A fresh page meeting `changed` shows `line`, never `other`, and never joins. */
     async function refusedOnArrival(changed: number, line: string, other: string, tag: string) {
-      setStored(changed, `${tag}: changed number`);
-      const ctx: BrowserContext = await browser.newContext();
+      let ctx: BrowserContext | undefined;
       try {
+        setStored(changed, `${tag}: changed number`);
+        ctx = await openContext();
         const page = await ctx.newPage();
         // Another spec's row may leave meanwhile, so the claim is "no identity that was not there".
         const before = playerIdentities(`${tag}: players before`);
@@ -171,21 +188,32 @@ test.describe
           'the other direction`s line is not shown',
         ).toHaveCount(0);
         expect(await ownAuthTile(page), 'the refused page has no own character').toBeNull();
-        expect(
-          await page.evaluate(
-            () => (window as unknown as { __game: () => GameSnap }).__game().identity,
-          ),
-          'the refused page has no session identity',
-        ).toBe('');
+        expect(await sessionIdentity(page), 'the refused page has no session identity').toBe('');
+
+        // A window of reads (7 at 500 ms spans 3 s, past the first reconnect retry), each empty.
+        const reads: string[][] = [];
         await expect
-          .poll(() => playerIdentities(`${tag}: refused`).filter((id) => !before.includes(id)), {
-            message: 'the refused page never gets a player row',
-            timeout: 5_000,
-          })
-          .toEqual([]);
+          .poll(
+            () => {
+              reads.push(playerIdentities(`${tag}: refused`).filter((id) => !before.includes(id)));
+              return reads.length;
+            },
+            {
+              message: 'the player table is read over a window',
+              intervals: [500],
+              timeout: 15_000,
+            },
+          )
+          .toBeGreaterThanOrEqual(7);
+        expect(reads, 'the refused page never gets a player row').toEqual(reads.map(() => []));
+        expect(await ownAuthTile(page), 'after the window: no own character').toBeNull();
+        expect(await sessionIdentity(page), 'after the window: no session identity').toBe('');
       } finally {
-        setStored(stored, `${tag}: restore`);
-        await ctx.close();
+        try {
+          setStored(stored, `${tag}: restore`);
+        } finally {
+          await ctx?.close();
+        }
       }
     }
 
@@ -207,9 +235,10 @@ test.describe
 
     test('[wr261204-h.1] with the number put back, a reload of a refused page joins', async () => {
       const tag = 'reload';
-      setStored(stored + 1, `${tag}: higher number`);
-      const ctx: BrowserContext = await browser.newContext();
+      let ctx: BrowserContext | undefined;
       try {
+        setStored(stored + 1, `${tag}: higher number`);
+        ctx = await openContext();
         const page = await ctx.newPage();
         await page.goto('/');
         await expect(
@@ -224,6 +253,20 @@ test.describe
             timeout: 15_000,
           })
           .toBe(stored);
+        // A window of page reads (7 at 500 ms spans 3 s), each with no own character.
+        const tiles: GameSnap['ownAuthTile'][] = [];
+        await expect
+          .poll(
+            async () => {
+              tiles.push(await ownAuthTile(page));
+              return tiles.length;
+            },
+            { message: 'the page is read over a window', intervals: [500], timeout: 15_000 },
+          )
+          .toBeGreaterThanOrEqual(7);
+        expect(tiles, 'the matching row does not admit the refused page').toEqual(
+          tiles.map(() => null),
+        );
         await expect(
           page.getByText(newerLine, { exact: true }),
           'the refusal lasts until reload',
@@ -248,8 +291,11 @@ test.describe
           })
           .toContain(own);
       } finally {
-        setStored(stored, `${tag}: restore`);
-        await ctx.close();
+        try {
+          setStored(stored, `${tag}: restore`);
+        } finally {
+          await ctx?.close();
+        }
       }
     });
   });
