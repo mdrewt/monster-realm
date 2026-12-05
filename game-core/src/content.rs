@@ -10,6 +10,7 @@ use crate::combat::weather::WeatherKind;
 use crate::monster::types::{Affinity, Level, StatBlock, StatKind, EV_PER_STAT_CAP};
 use crate::taming::types::EncounterTable;
 use crate::types::TilePos;
+use crate::world::EncounterKind;
 
 /// A zone definition. Mirrors the server `zone_def` table (the server maps these
 /// fields onto a row).
@@ -675,7 +676,10 @@ pub fn load_encounters() -> Result<Vec<EncounterTable>, String> {
 ///
 /// Checks:
 /// - Unique zone ids
-/// - `encounter_rate` in [0, 1000]
+/// - Each listed rate names an encounter kind other than `None`, names it once per
+///   table, and is below 1000 per mille
+/// - Each table has at least one entry
+/// - Unique species within a table
 /// - Each entry has `weight > 0`
 /// - Each entry has `min_level <= max_level`
 /// - Each `species_id` exists in `species`
@@ -702,17 +706,36 @@ pub fn validate_encounters(
                 table.zone_id
             ));
         }
-        for kind_rate in &table.rates {
-            if kind_rate.rate > 1000 {
+        for (listed_before, kind_rate) in table.rates.iter().enumerate() {
+            if kind_rate.kind == EncounterKind::None {
                 return Err(format!(
-                    "encounter_rate {} for zone {} exceeds per-mille max 1000",
-                    kind_rate.rate, table.zone_id
+                    "encounter table for zone {} lists a rate for the None kind",
+                    table.zone_id
+                ));
+            }
+            if table
+                .rates
+                .iter()
+                .take(listed_before)
+                .any(|earlier| earlier.kind == kind_rate.kind)
+            {
+                return Err(format!(
+                    "encounter table for zone {} lists the {:?} kind twice",
+                    table.zone_id, kind_rate.kind
+                ));
+            }
+            // 1000 per mille is a certain encounter, which `encounter_cost` has no
+            // finite cost for; the largest valid rate is 999.
+            if kind_rate.rate >= 1000 {
+                return Err(format!(
+                    "encounter rate {} for the {:?} kind in zone {} is not below 1000 per mille",
+                    kind_rate.rate, kind_rate.kind, table.zone_id
                 ));
             }
         }
-        // `encounter_rate == 0` is intentionally valid (a defined-but-never-
-        // triggering "safe" zone): non-empty entries with rate 0 are allowed.
-        // M8c's trigger rolls the rate first, so a 0-rate zone simply never fires.
+        // A rate of 0 is valid (a zone that never starts a wild battle), and so is a
+        // table that lists no rate. Every table needs an entry whatever its rates, so
+        // a kind with a rate above 0 and no entries is refused here.
         if table.entries.is_empty() {
             return Err(format!(
                 "encounter table for zone {} has no entries",
