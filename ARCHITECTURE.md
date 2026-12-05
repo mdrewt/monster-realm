@@ -1750,17 +1750,21 @@ it or its reducer call rejects, and a reconnect clears the set.
   from the store's jitter estimate, which ignores intervals longer than `JITTER_IDLE_GAP_STEPS`
   (3, `shared/interpConfig.ts`) steps, and is clamped between `INTERP_MIN_DELAY_STEPS` (0.5) and
   `INTERP_MAX_DELAY_STEPS` (2.5) steps (`render/config.ts`). A remote on a
-  straight walk is the exception: it is continued at most half a tile past its newest
-  tile, at the walk's own cadence. A gap of up to three steps between two steps of a walking
-  remote is crossed at the walk's pace, not held and then slid. The file also has the slew that
-  walks a drawn position to its target one axis at a time, and a reduced-motion path.
+  straight walk whose newest row publishes a queued input is the exception: it is continued
+  at most half a tile past its newest tile, at the walk's own cadence. A gap of up to three
+  steps between two steps of a walking remote is crossed at the walk's pace, not held and then
+  slid. The file also has the slew that walks a drawn position to its target one axis at a
+  time, and a reduced-motion path.
 - `renderResolver.ts` sends each character to the right one of those two and snaps
   the own character when the authoritative target is more than one tile away. For
   remotes it keeps each one's last drawn position and moves it toward the frame's
   target at no more than one tile per step, or draws it at the target once that is two
-  tiles or more away. It continues a walk only for three steps after the remote's
-  newest step and only toward a tile the zone map allows; the world step in `shell/movement.ts`
-  passes that map's walkability in every frame.
+  tiles or more away. It continues a walk only while the remote's newest row publishes a
+  queued input (`moveQueue`, which the store keeps current on same-tile rows), only for three
+  steps after the remote's newest step and only toward a tile the zone map allows; the world
+  step in `shell/movement.ts` passes that map's walkability in every frame. A row with an
+  empty queue ends a continued walk: the remote is walked back onto that row's tile and holds
+  there.
 - `map.ts` parses the tile map once from the wasm `zone_map()` value; `camera.ts`
   follows the player and centres maps smaller than the viewport; `viewport.ts` picks
   an integer device scale aimed at `TARGET_VISIBLE_TILES` (11) on the shorter axis, never more
