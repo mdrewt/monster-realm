@@ -1,4 +1,5 @@
 {
+  "consolidation": "wr261204-r",
   "guest_claim_reaper_schedule": {
     "pk": "scheduled_id",
     "visibility": "private",
@@ -377,12 +378,12 @@
     "visibility": "private",
     "columns": {
       "zone_id": "u32",
-      "encounter_rate": "u16",
+      "kind_rates": "Vec<u16>",
       "entries": "Vec<EncounterEntryRow>"
     },
     "order": [
       "zone_id",
-      "encounter_rate",
+      "kind_rates",
       "entries"
     ],
     "defaults": [],
