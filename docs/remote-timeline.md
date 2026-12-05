@@ -12,21 +12,23 @@ game. The module with the event table and the bot are scratch builds ("How to re
 - In a held walk B draws the walker 0.8 to 0.9 tile behind where A's own screen draws it on a
   local link (156 to 189 ms of walking), and 1.75 to 1.95 tiles behind with 100 or 150 ms added
   each way (349 to 390 ms). The 150 ms link adds under 10 ms to the 100 ms link's gap: the
-  walker's own screen starts the walk later there and keeps the lag. A walk keeps one gap from
-  its third tile to its end; in one walk of 20 at 60 Hz it is about 115 ms more than in the
-  others.
-- On an even link B draws every step of a held walk 200 ms long (a standard deviation under
-  5 ms). On the uneven one the server itself stamps one step in five to seven 400 ms after the
-  last, B draws steps of 200 to 400 ms, and it stands still for 50 ms or more about once a walk.
-- A walker that stops on open ground is drawn half a tile past its last tile and slides back, in
-  every such walk on every link (84 of 84). A walker that stops at a wall is not (0 of 76).
+  walker's own screen starts the walk later there and keeps the lag. On an even link the walks
+  of one cell have gaps within about 35 ms of each other, except one walk of 20 at 60 Hz, whose
+  gap is about 115 ms more from its third tile to its end.
+- On an even link B draws the steps of a held walk 200 ms long (5th to 95th percentile; a
+  standard deviation under 5 ms). On the uneven one the server itself stamps one step in five
+  to seven 400 ms after the last, B draws steps of 200 to 400 ms, and it stands still for 50 ms
+  or more about once a walk.
+- A walker that stops on open ground is drawn up to half a tile past its last tile and slides
+  back, in every such walk on every link (84 of 84, half a tile in 83). A walker that stops
+  against a wall is not (0 of 76).
 - A per-zone filtered subscription to a public event table delivers `on_insert` rows on
   SpacetimeDB 2.16.1, and a subscriber in a zone of 50 with 15 walking downloads 7.7 to 8.3 KB a
   second with the event against 1.6 to 2.1 KB without it. The 20 KB/s budget is crossed at
   about 39 walkers in the zone.
-- Rows reach a subscriber 3.1 to 3.2 ms sooner at the 95th percentile with confirmed reads off
-  (3.6 to 5.1 ms with the machine busy). A connection that states no preference, which is what
-  the client opens, gets confirmed reads.
+- Rows reach a subscriber 3.1 to 3.2 ms sooner at the 95th percentile with confirmed reads off,
+  and 3.6 to 5.1 ms sooner with nine browsers busy on the machine. A connection that states no
+  preference, which is what the client opens, gets confirmed reads.
 
 `intent-event: go`
 
@@ -66,9 +68,9 @@ no warp. Both pages read the same machine clock: every time below is
   The key goes down for 650 ms.
 - **Held walk**, 20 per link and rate. The key goes down until A's predicted tile is 20 tiles
   on; walks alternate east and west along the row, so the eastward ones end on open ground at
-  x = 21 and the westward ones end at the wall at x = 1. On the uneven link one eastward walk
-  ran 21 tiles, and the eight walks after it ran between x = 22 and x = 2, open ground at both
-  ends.
+  x = 21 and the westward ones end on x = 1, against the wall. On the uneven link one eastward
+  walk ran 21 tiles, and the seven walks after it ran between x = 22 and x = 2, open ground at
+  both ends.
 
 What the rig does not log: the time B's interpolation schedules a step for. The client has no
 such value today (a step is drawn from the row buffer through an adaptive delay,
@@ -174,19 +176,19 @@ B's delay is adaptive and grows with the jitter it measures (`adaptiveInterpDela
 over every frame of B in the 20 walks; "per walk" is the least and the greatest of the 20 walks'
 own means.
 
-The gap is steady inside a walk and differs between walks by a few milliseconds on an even link,
-with one exception in each of their 60 Hz rows: in one walk of the 20, B started every step about
-115 ms later after its stamp than in the other walks, from the walk's first step to its last (a walk
-mean of 294, 493 and 499 ms against medians of 182, 378 and 383 ms). No walk at 30 Hz did. What puts
-a walk on the later schedule was not measured.
+On an even link the walks of one cell have gaps within about 35 ms of each other, with one
+exception in each of their 60 Hz rows: in one walk of the 20, B started every step about 115 ms
+later after its stamp than in the other walks, from the walk's first step to its last (a walk
+mean of 294, 493 and 499 ms against medians of 182, 378 and 383 ms). No walk at 30 Hz did. What
+puts a walk on the later schedule was not measured.
 
 With 150 ms added each way the gap is 7 to 9 ms above the gap with 100 ms, not 100 ms above it.
 The walker's own screen is the reason. At 60 Hz its avatar is three tiles into the walk 713 ms
 after the key on a local link, 711 ms with 100 ms added each way and 846 ms with 150 ms (medians
 of the 20 walks): the pause at a walk's start that `docs/send-pipeline-depth.md` measures, kept
 as a lag to the walk's end. B draws the walker three tiles in at 913, 1,096 and 1,233 ms. A's
-screen runs at most its two inputs in flight ahead of the rows it has received, and in this rig
-B receives the same rows after the same delay, so the gap stays near two tiles on the slower
+screen can run at most its two inputs in flight ahead of the rows it has received, and in this
+rig B receives the same rows after the same delay, so the gap stays near two tiles on the slower
 link.
 
 ## Step starts against the tick
@@ -221,9 +223,9 @@ and what B's buffer adds: a median of 30 to 44 ms on a local link, where the row
 after its stamp at the median and 22 ms at the 95th percentile. The latest starts of each 60 Hz
 row (138, 234 and 279 ms) are the one walk in 20 of the section above.
 
-On the uneven link the server's own steps are uneven. An input that arrives after the tick it
-was sent for leaves that tick without a step, and the next stamp is 400 ms after the last: 49 of
-360 stamp-to-stamp intervals at 60 Hz and 69 of 361 at 30 Hz, in 39 of the 40 walks. The walker
+On the uneven link the server's own steps are uneven: 49 of 360 stamp-to-stamp intervals at
+60 Hz and 69 of 361 at 30 Hz are 400 ms, in 39 of the 40 walks. That is what a tick with no
+input waiting gives; the rig does not log the server's queue. The walker
 covers 4.2 to 4.4 tiles a second on its own screen and on B's alike ("Tiles a second" below).
 B's earliest step starts are 9 and 10 ms before the stamp of the row that carries the tile: B
 draws a walker on a straight walk up to half a tile past its newest tile while no row has come
@@ -247,9 +249,9 @@ movement.
 
 The overshoot is the walk's end. B draws a walker on a straight walk on past its newest tile, up
 to half a tile (`CONTINUE_MAX_TILES`) and only onto ground it can walk on, until the row that
-says it has stopped arrives; then it slides the walker back. Every walk that ended on open ground
-did this, on every link, 84 of 84, and none of the 76 that ended at the wall did. One of the 84
-overshoots was 0.35 tile; the others were 0.50.
+says it has stopped arrives; then it slides the walker back. Every walk that ended on open
+ground did this, on every link, 84 of 84, and none of the 76 that ended against the wall did.
+One of the 84 overshoots was 0.35 tile; the others were 0.50.
 
 On the uneven link B stands still for 50 ms or more about once a walk, and for 100 ms or more
 0.5 times a walk at 60 Hz and 0.1 times at 30 Hz.
@@ -291,8 +293,9 @@ whom 0 to 48 walk, one `Step` every 200 ms each, out of step with each other (a 
 and direction each). Both subscribers hold the client's subscriptions (the base set, their own
 row, and `character WHERE zone_id = 0`); one of them also holds
 `move_intent_event WHERE zone_id = 0`. Each level runs for 30 s after 5 s of walking. The count
-is what the budget's own measurement counts: the bytes of the WebSocket stream after the
-handshake, frame headers included, compressed as the client asks for it (gzip).
+is every message the socket delivers after the handshake, compressed as the client asks for it
+(gzip), plus the frame header a message of that size carries. The budget's own measurement
+reads the stream itself ("The bot").
 
 | Walkers of 50 | Without the event | With the event | Event rows a second | Added by the event | Added per accepted input | Messages a second, without / with |
 |---|---|---|---|---|---|---|
@@ -311,16 +314,16 @@ No input was refused at any level, and every walker's inputs were accepted at 5.
 - **Without the event** a zone subscriber's movement download is the tick's one message, five a
   second. Up to 10 walkers it goes out uncompressed (534 bytes a message at 5 walkers, 733 at
   10): about 500 bytes a second for each of 5 walkers and 350 for each of 10. From 15 walkers
-  on it is compressed, and each further walker costs 80 to 100 bytes a second (1,572 and
-  2,094 B/s at 15, 4,840 B/s at 48).
+  on it is compressed, and each further walker costs 80 to 100 bytes a second on average
+  (1,572 and 2,094 B/s at 15, 4,840 B/s at 48).
 - **The event adds 81 to 83 bytes for every accepted input**, at every level: 412 bytes a
   second for a walker at five steps a second. An accepted input is one transaction with one
   small row. From 15 walkers on some of them share a WebSocket message (177 messages a second
   for 240 rows at 48 walkers) and the bytes per input stay where they were.
-- With nobody walking the subscriber downloads about 0.2 KB/s.
+- With nobody walking the subscriber downloads about 0.2 KB/s; the zone's NPC still wanders.
 
-With every walker starting on the same tile and stepping in phase with the others, in two
-further runs, and with the commit's own module, which has no event table:
+With every walker starting on the same tile and walking the same way, their sends spread evenly
+over the tick, in two further runs, and with the commit's own module, which has no event table:
 
 | Walkers of 50 | Without the event | With the event | The commit's own module, no event table |
 |---|---|---|---|
@@ -335,8 +338,10 @@ further runs, and with the commit's own module, which has no event table:
 | 48 | 4,010 and 4,226 B/s | 23,773 and 23,923 B/s | 4,173 B/s |
 
 Out of step, the walkers cost up to 28 % more without the event (4,379 against 3,418 B/s at 40
-walkers) and within 6 % with it. Adding the table costs a subscriber that does not subscribe to
-it nothing.
+walkers) and within 6 % with it. A subscriber that does not subscribe to the table shows no
+cost from it above the spread between runs: 1,676 against 1,473 B/s at 15 walkers and 4,010
+and 4,226 against 4,173 B/s at 48, where two runs of one arrangement give 1,572 and
+2,094 B/s.
 
 ### Against the budget
 
@@ -359,11 +364,13 @@ The budget is taken as 20,000 bytes a second, the stricter reading of 20 KB/s.
 Not in the count: the run of record's other 950 clients, in other zones. Their `character`
 rows and their events are filtered out by zone; what reaches this subscriber from them is the
 unfiltered public tables of the base set, which change when a player joins or leaves and not
-when one walks.
+when one walks. A client within four tiles of a warp also subscribes to the zone behind it
+(`PREFETCH_TILES`, `client/src/net/worldScope.ts`) and then downloads that zone's walkers as
+well; the bot's subscribers hold one zone.
 
-The line below follows that reading of "the population the entry names". It was fixed after the
-first byte table had been seen, and it is a default the game's owner may overrule: read as a
-full zone in which everyone walks, the same numbers give the other answer.
+The line below follows that reading of "the population the entry names". The reading postdates
+the first byte table, and it is a default the game's owner may overrule: read as a full zone in
+which everyone walks, the same numbers give the other answer.
 
 `intent-event: go`
 
@@ -380,10 +387,11 @@ one with no preference. A fourth process walks one character, one `Step` every 2
 120 s. Lateness is the time a row reaches the subscriber's `onUpdate` callback less the row's
 `move_started_at_ms`. The stamp is a whole millisecond and the subscribers read one monotonic
 clock, so the differences between the arms are exact to the callback and the absolute values
-carry up to a millisecond. Three repeats, the arms connected in a different order in each.
+carry up to a millisecond. Three repeats, the arms connected in a different order in each. A
+repeat's rows are the walker's 599 steps and the 95 to 109 steps the zone's wandering NPC took
+in that time, stamped by the same tick, less the first 15 rows.
 
-With the machine near idle in repeats 2 and 3 (a load average of 1 to 2) and busy in repeat 1
-(14):
+A first run, with a load average of 14 in repeat 1 and of 2 and 1 in repeats 2 and 3:
 
 | Repeat | Connected in the order | Rows | On: p50 | On: p95 | On: p99 | Off: p50 | Off: p95 | Off: p99 | No preference: p50 | No preference: p95 | No preference: p99 |
 |---|---|---|---|---|---|---|---|---|---|---|---|
@@ -400,8 +408,8 @@ another), and the gain at the 95th percentile, taken before rounding:
 | 2 | 2.92 ms | 3.01 ms | 2.94 ms | 2.99 ms | 0.00 ms | 0.01 ms | 3.21 ms | 3.20 ms |
 | 3 | 2.83 ms | 2.90 ms | 2.83 ms | 2.90 ms | 0.00 ms | 0.00 ms | 3.06 ms | 3.08 ms |
 
-The same three repeats while the nine browsers of the send-pipeline measurement ran on the
-machine (a load average of 11 to 25):
+A second run of three repeats while the nine browsers of the send-pipeline measurement ran on
+the machine (a load average of 25, 13 and 11):
 
 | Repeat | Connected in the order | Rows | On: p50 | On: p95 | On: p99 | Off: p50 | Off: p95 | Off: p99 | No preference: p50 | No preference: p95 | No preference: p99 |
 |---|---|---|---|---|---|---|---|---|---|---|---|
@@ -419,18 +427,18 @@ Pooled over each run's three repeats:
 
 | Run | Subscriber | Rows | p50 | p95 | p99 |
 |---|---|---|---|---|---|
-| Near idle | On | 2,062 | 7.28 ms | 10.78 ms | 11.48 ms |
-| Near idle | Off | 2,062 | 4.40 ms | 7.77 ms | 8.10 ms |
-| Near idle | No preference | 2,062 | 7.27 ms | 10.78 ms | 11.42 ms |
-| Beside nine browsers | On | 2,039 | 9.33 ms | 13.96 ms | 19.58 ms |
-| Beside nine browsers | Off | 2,039 | 5.70 ms | 9.60 ms | 11.99 ms |
-| Beside nine browsers | No preference | 2,039 | 9.31 ms | 13.78 ms | 19.79 ms |
+| First | On | 2,062 | 7.28 ms | 10.78 ms | 11.48 ms |
+| First | Off | 2,062 | 4.40 ms | 7.77 ms | 8.10 ms |
+| First | No preference | 2,062 | 7.27 ms | 10.78 ms | 11.42 ms |
+| Second, beside nine browsers | On | 2,039 | 9.33 ms | 13.96 ms | 19.58 ms |
+| Second, beside nine browsers | Off | 2,039 | 5.70 ms | 9.60 ms | 11.99 ms |
+| Second, beside nine browsers | No preference | 2,039 | 9.31 ms | 13.78 ms | 19.79 ms |
 
 A connection that states no preference gets confirmed reads on this server: its rows arrive with
 the `confirmed=true` subscriber's, a median of 0.00 ms apart in all six repeats. The two
 comparisons therefore agree. Against the connection the client opens today, confirmed reads off
-is 3.1 to 3.2 ms earlier at the 95th percentile with the machine near idle and 3.6 to 5.1 ms
-earlier beside the browsers; row for row it is 2.8 to 3.3 ms earlier at the median.
+is 3.1 to 3.2 ms earlier at the 95th percentile in the first run and 3.6 to 5.1 ms earlier in
+the second, beside the browsers; row for row it is 2.8 to 3.3 ms earlier at the median.
 
 The same in the two-browser rig, the watcher's page opened with confirmed reads on, off and not
 stated (a local link, 60 Hz, 20 held walks each):
@@ -504,7 +512,7 @@ pub struct MoveIntentEvent {
     pub queue: Vec<MoveInput>,
 }
 
-// server-module/src/movement.rs: enqueue_move, set_move and clear_queue end in
+// server-module/src/movement.rs: enqueue_move, set_move and clear_queue call
 // write_intent(ctx, intent) in place of ctx.db.move_intent().entity_id().update(intent)
 fn write_intent(ctx: &ReducerContext, intent: MoveIntent) {
     if let Some(ch) = ctx.db.character().entity_id().find(intent.entity_id) {
@@ -531,10 +539,11 @@ the client runs: `DbConnection.builder().withUri(...).withDatabaseName(...)`, v3
 left as the builder defaults it.
 
 - **Bytes.** `globalThis.WebSocket` is replaced by a subclass that counts, per socket, each
-  incoming message's payload plus its frame header (2 bytes, 4 from 126 bytes of payload, 10
-  from 65,536). Server frames are unmasked. Ping and pong frames and the TCP and IP headers are
-  not counted, as the load driver does not count them
-  (`sim-harness/src/bin/mr_load_driver.rs`).
+  incoming message's payload plus the frame header a message of that size carries (2 bytes, 4
+  from 126 bytes of payload, 10 from 65,536; server frames are unmasked). It does not read the
+  wire: ping frames and the TCP and IP headers are not in the count. The load driver
+  (`sim-harness/src/bin/mr_load_driver.rs`) counts every byte it reads after the handshake, so
+  its figure also holds the server's ping frames.
 - **A player** is `join_game` with an alphanumeric name, then `enqueue_move` with a `Step` and
   the next sequence number. Walkers walk zone 0's row 1 between x = 2 and x = 7.
 - **Zone 1** is reached by walking down column 1 through the warp at (1, 5), then two tiles
