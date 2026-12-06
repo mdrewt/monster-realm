@@ -69,6 +69,7 @@ mod nh {
             sprite_id: 7,
             move_queue: vec![MoveInput::Step(Direction::North)],
             acked_seq: 5,
+            written_at_ms: 0,
         }
     }
 
@@ -100,6 +101,7 @@ mod nh {
             sprite_id: 3,
             move_queue: vec![MoveInput::Jump],
             acked_seq: 2,
+            written_at_ms: 0,
         }
     }
 
@@ -792,5 +794,33 @@ mod nh {
         assert_refused(&fx, &w, c(), 10_000, NO_CHARACTER);
         assert_eq!(w.chars.remove(A_ENTITY), 1, "fixture: A's character goes");
         assert_refused(&fx, &w, a(), 10_000, IN_BATTLE);
+    }
+
+    /// A placement stamps the caller's row with the call's time; the other player's row keeps
+    /// its stamp.
+    #[test]
+    fn a_placement_stamps_the_callers_row_with_the_call_time_wr261204p_1() {
+        const SENTINEL: i64 = 11;
+        let fx = fixture();
+        let w = world(&fx);
+        let seeded = |ch: Character| Character {
+            written_at_ms: SENTINEL,
+            ..ch
+        };
+        w.join(a(), &seeded(a_character()), &a_intent());
+        w.join(b(), &seeded(b_character()), &b_intent());
+        assert_eq!(place(&fx, b(), T1, 10_042), Ok(()));
+        assert_eq!(
+            w.character(B_ENTITY).zone_id,
+            10_042,
+            "PRECONDITION: B was placed"
+        );
+        assert_eq!(
+            (
+                w.character(B_ENTITY).written_at_ms,
+                w.character(A_ENTITY).written_at_ms
+            ),
+            (T1, SENTINEL)
+        );
     }
 }

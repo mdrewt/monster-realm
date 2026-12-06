@@ -285,15 +285,23 @@ function showResults(m: Loaded, battleId: bigint): void {
   m.bf.refreshBattle();
 }
 
-/** The clock window of `battleId` opens at `windowOpenMs`, and the module feeds at device `nowMs`. */
+/** The wall clock while a feed runs: an epoch reading far from every performance.now() below. */
+const WALL_MS = 1_750_000_000_000;
+
+/** The clock window of `battleId` opens at `windowOpenMs`, and the module feeds at performance
+ *  time `nowMs` (the wall clock reads WALL_MS meanwhile). */
 function feedAt(m: Loaded, battleId: bigint, windowOpenMs: bigint, nowMs: number): void {
   m.session.store.reconcileBattleClocksFromView([clock(battleId, windowOpenMs)]);
-  vi.spyOn(Date, 'now').mockReturnValue(nowMs);
+  vi.spyOn(performance, 'now').mockReturnValue(nowMs);
+  vi.spyOn(Date, 'now').mockReturnValue(WALL_MS);
   m.bf.feedServerClock();
 }
 
-/** A sample of 50 000 server ms at device 2 000 ms puts the estimate 48 000 ms ahead. */
+/** A sample of 50 000 server ms at performance time 2 000 ms puts the estimate 48 000 ms ahead. */
 const SAMPLED_OFFSET = 48_000;
+
+/** The estimate at performance time 0 with no sample: the page's epoch origin. */
+const unsampledAtZero = (): number => performance.timeOrigin;
 
 const WORLD_OUTCOME: Stack = [{ kind: 'world' }, { kind: 'screen', id: 'battleView' }];
 const BATTLE_UNDER_FRAMES: Stack = [
@@ -576,14 +584,20 @@ describe('shell/battleFrame', () => {
     expect(el.childElementCount).toBe(0);
   });
 
-  it('feedServerClock feeds the shown deploy panel`s battle clocks at Date.now', async () => {
+  it('feedServerClock feeds the shown deploy panel`s battle clocks at performance.now', async () => {
     const { m } = await booted();
     seedPvpDeploying(m, 31n);
     m.bf.refreshBattle();
     feedAt(m, 31n, 10_000n, 1_000);
-    expect(m.bf.serverClock.now(0), 'a first sighting is only remembered').toBe(0);
+    expect(m.bf.serverClock.now(0), 'a first sighting is only remembered').toBe(unsampledAtZero());
     feedAt(m, 31n, 50_000n, 2_000);
     expect(m.bf.serverClock.now(0)).toBe(SAMPLED_OFFSET);
+  });
+
+  it('before any sample the server clock reads the page epoch origin plus performance time', async () => {
+    const { m } = await booted();
+    expect(m.bf.serverClock.offsetMs()).toBe(performance.timeOrigin);
+    expect(m.bf.serverClock.now(1_000)).toBe(performance.timeOrigin + 1_000);
   });
 
   it('feedServerClock feeds nothing while no tactical view has shown', async () => {
@@ -591,7 +605,7 @@ describe('shell/battleFrame', () => {
     seedPvpDeploying(m, 31n);
     feedAt(m, 31n, 10_000n, 1_000);
     feedAt(m, 31n, 50_000n, 2_000);
-    expect(m.bf.serverClock.now(0)).toBe(0);
+    expect(m.bf.serverClock.now(0)).toBe(unsampledAtZero());
   });
 
   it('feedServerClock feeds nothing once the results panel takes the frame', async () => {
@@ -601,7 +615,7 @@ describe('shell/battleFrame', () => {
     expect(m.bf.resultsPanel?.visible).toBe(true);
     feedAt(m, 31n, 10_000n, 1_000);
     feedAt(m, 31n, 50_000n, 2_000);
-    expect(m.bf.serverClock.now(0)).toBe(0);
+    expect(m.bf.serverClock.now(0)).toBe(unsampledAtZero());
   });
 
   it('continueOutcome keeps the dismissed battle while the latest battle is Ongoing', async () => {
@@ -643,7 +657,7 @@ describe('shell/battleFrame', () => {
     expect(m.bf.deployPanel?.visible).toBe(false);
     expect(m.bf.battleFrameShown()).toBe(false);
     feedAt(m, 31n, 50_000n, 2_000);
-    expect(m.bf.serverClock.now(0)).toBe(0);
+    expect(m.bf.serverClock.now(0)).toBe(unsampledAtZero());
   });
 
   it('resetBattleFrame clears the dismissed battle', async () => {
@@ -689,7 +703,7 @@ describe('shell/battleFrame', () => {
     expect(m.bf.battleFrameShown()).toBe(true);
     feedAt(m, 31n, 10_000n, 1_000);
     feedAt(m, 31n, 50_000n, 2_000);
-    expect(m.bf.serverClock.now(0)).toBe(0);
+    expect(m.bf.serverClock.now(0)).toBe(unsampledAtZero());
   });
 
   it('resetBattleFrame forgets the clock windows: the next window after it is a first sighting', async () => {
@@ -701,7 +715,7 @@ describe('shell/battleFrame', () => {
     m.bf.refreshBattle();
     expect(m.bf.deployPanel?.visible, 'fixture: the battle shows again').toBe(true);
     feedAt(m, 31n, 50_000n, 2_000);
-    expect(m.bf.serverClock.now(0)).toBe(0);
+    expect(m.bf.serverClock.now(0)).toBe(unsampledAtZero());
   });
 
   it('resetBattleFrame leaves a shown results panel shown', async () => {
@@ -877,7 +891,7 @@ describe('shell/battleFrame', () => {
       expect(m.bf.battleFrameShown()).toBe(false);
       feedAt(m, 71n, 10_000n, 1_000);
       feedAt(m, 71n, 50_000n, 2_000);
-      expect(m.bf.serverClock.now(0)).toBe(0);
+      expect(m.bf.serverClock.now(0)).toBe(unsampledAtZero());
     }
 
     it('continueOutcome during a results wait ends the wait, hides the shell and stops the clock feed', async () => {

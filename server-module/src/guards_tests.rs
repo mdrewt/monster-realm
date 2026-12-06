@@ -2407,6 +2407,7 @@ fn enqueue_move_without_a_party_reads_no_trade_offer_index_ts0b() {
         sprite_id: 0,
         move_queue: vec![],
         acked_seq: 0,
+        written_at_ms: 0,
     });
     monsters.seed(&ts0b_boxed_monster(61, me));
     ts0b_offer_table(&fx).seed(&ts0b_offer(
@@ -3286,6 +3287,7 @@ fn ts6b2_character(entity_id: u64, zone_id: u32, x: i32, y: i32) -> crate::schem
         sprite_id: 0,
         move_queue: vec![],
         acked_seq: 0,
+        written_at_ms: 0,
     }
 }
 

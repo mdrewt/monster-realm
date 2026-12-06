@@ -424,6 +424,7 @@ export const Character = __t.object("Character", {
     return __t.array(MoveInput);
   },
   ackedSeq: __t.u64(),
+  writtenAtMs: __t.i64(),
 });
 export type Character = __Infer<typeof Character>;
 

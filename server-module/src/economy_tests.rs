@@ -650,6 +650,7 @@ fn ec_character(entity_id: u64, zone_id: u32, x: i32, y: i32) -> Character {
         sprite_id: 0,
         move_queue: vec![],
         acked_seq: 0,
+        written_at_ms: 0,
     }
 }
 

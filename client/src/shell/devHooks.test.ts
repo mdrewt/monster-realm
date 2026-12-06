@@ -239,6 +239,7 @@ function character(entityId: bigint, tileX: number, tileY: number): StoreCharact
     moveStartedAtMs: 0n,
     moveQueue: [{ Step: 'East' }],
     ackedSeq: BIG_A,
+    writtenAtMs: 0n,
   };
 }
 
@@ -602,6 +603,45 @@ describe('shell/devHooks: snapshot()', () => {
       moveQueue: [{ Step: 'East' }],
       ackedSeq: '9007199254740995',
     });
+  });
+
+  it('clock() answers exactly the offset, a null Delta before a write sample, the write-sample count and the default adaptive playback [wr261204-p.8]', async () => {
+    const m = await fresh();
+    expect(m.hooks.snapshot().clock()).toStrictEqual({
+      offsetMs: performance.timeOrigin,
+      deltaMs: null,
+      samples: 0,
+      playback: 'adaptive',
+    });
+  });
+
+  it('clock() reads the server clock live: a write sample shows in the next answer, Delta at the frame length', async () => {
+    const m = await fresh();
+    const { serverClock } = await import('./battleFrame');
+    const drawn = m.movement.rawMap.zone_id;
+    serverClock.offerRow(
+      { kind: 'update', fromZoneId: drawn },
+      { zoneId: drawn, writtenAtMs: 1_750_000_002_000n, moveStartedAtMs: 1_750_000_002_400n },
+      2_000,
+      drawn,
+    );
+    // One on-time sample: Delta is the floor, one frame of 1000/60 ms before any world frame.
+    expect(m.hooks.snapshot().clock()).toStrictEqual({
+      offsetMs: 1_750_000_000_000,
+      deltaMs: 1000 / 60,
+      samples: 1,
+      playback: 'adaptive',
+    });
+  });
+
+  it('clock() reports the clock playback when the flag selects it', async () => {
+    vi.stubEnv('VITE_MR_REMOTE_PLAYBACK', 'clock');
+    try {
+      const m = await fresh();
+      expect(m.hooks.snapshot().clock().playback).toBe('clock');
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('own predicted tile is null before the predictor holds a prediction', async () => {
@@ -1453,8 +1493,14 @@ function bigintsIn(v: unknown): number {
 }
 
 describe('shell/devHooks: snapshot().why', () => {
+  // The branch and delay accounts below are the adaptive playback's (arrival-time placement): the
+  // hook reports whichever account the resolver kept.
+  beforeEach(() => {
+    vi.stubEnv('VITE_MR_REMOTE_PLAYBACK', 'adaptive');
+  });
   afterEach(() => {
     vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
   });
 
   it('[wr261204-v.4] why is a function whose answer for a drawn remote has exactly the contract keys', async () => {
@@ -1471,6 +1517,13 @@ describe('shell/devHooks: snapshot().why', () => {
       'receivedAt',
       'tileX',
       'tileY',
+      'writtenAtMs',
+    ]);
+    expect(Object.keys(w.rows[0] ?? {}).sort()).toEqual([
+      'receivedAt',
+      'tileX',
+      'tileY',
+      'writtenAtMs',
     ]);
     expect(Object.keys(w.lastCause).sort()).toEqual(['at', 'cause', 'from', 'to']);
   });
@@ -1482,9 +1535,26 @@ describe('shell/devHooks: snapshot().why', () => {
     m.session.store.upsertCharacter(whyRow(BIG_A, 5, 4), 1_400);
     m.movement.stepWorldFrame(1_400);
     expect(whyOf(m, BIG_A).rows).toEqual([
-      { tileX: 3, tileY: 4, receivedAt: 1_000 },
-      { tileX: 4, tileY: 4, receivedAt: 1_200 },
-      { tileX: 5, tileY: 4, receivedAt: 1_400 },
+      { tileX: 3, tileY: 4, receivedAt: 1_000, writtenAtMs: 0 },
+      { tileX: 4, tileY: 4, receivedAt: 1_200, writtenAtMs: 0 },
+      { tileX: 5, tileY: 4, receivedAt: 1_400, writtenAtMs: 0 },
+    ]);
+  });
+
+  it('rows carry each row write stamp as a number, beside its arrival stamp', async () => {
+    const m = await fresh();
+    m.session.store.upsertCharacter(
+      whyRow(BIG_A, 3, 4, { writtenAtMs: 1_700_000_000_000n }),
+      1_000,
+    );
+    m.session.store.upsertCharacter(
+      whyRow(BIG_A, 4, 4, { writtenAtMs: 1_700_000_000_200n, moveStartedAtMs: 1_700_000_000_650n }),
+      1_230,
+    );
+    m.movement.stepWorldFrame(1_230);
+    expect(whyOf(m, BIG_A).rows).toStrictEqual([
+      { tileX: 3, tileY: 4, receivedAt: 1_000, writtenAtMs: 1_700_000_000_000 },
+      { tileX: 4, tileY: 4, receivedAt: 1_230, writtenAtMs: 1_700_000_000_200 },
     ]);
   });
 
@@ -1492,7 +1562,12 @@ describe('shell/devHooks: snapshot().why', () => {
     const m = await fresh();
     m.session.store.upsertCharacter(whyRow(BIG_A, 3, 4), 1_000);
     m.session.store.upsertCharacter(
-      whyRow(BIG_A, 4, 4, { facing: 'East', action: 'Walking', moveStartedAtMs: BIG_C }),
+      whyRow(BIG_A, 4, 4, {
+        facing: 'East',
+        action: 'Walking',
+        moveStartedAtMs: BIG_C,
+        writtenAtMs: BIG_B,
+      }),
       1_200,
     );
     m.movement.stepWorldFrame(1_200);
@@ -1502,6 +1577,7 @@ describe('shell/devHooks: snapshot().why', () => {
       facing: 'East',
       action: 'Walking',
       moveStartedAtMs: '9007199254740999',
+      writtenAtMs: '9007199254740997',
       receivedAt: 1_200,
     });
   });
@@ -1514,8 +1590,8 @@ describe('shell/devHooks: snapshot().why', () => {
     m.movement.stepWorldFrame(1_300);
     const w = whyOf(m, BIG_A);
     expect(w.rows).toEqual([
-      { tileX: 3, tileY: 4, receivedAt: 1_000 },
-      { tileX: 4, tileY: 4, receivedAt: 1_200 },
+      { tileX: 3, tileY: 4, receivedAt: 1_000, writtenAtMs: 0 },
+      { tileX: 4, tileY: 4, receivedAt: 1_200, writtenAtMs: 0 },
     ]);
     expect(w.row.receivedAt).toBe(1_300);
     expect(w.row.facing).toBe('North');
@@ -1590,15 +1666,15 @@ describe('shell/devHooks: snapshot().why', () => {
     m.movement.stepWorldFrame(1_000);
     m.session.store.upsertCharacter(whyRow(BIG_A, 4, 4, { facing: 'East' }), 1_200);
     const before = whyOf(m, BIG_A);
-    expect(before.rows).toEqual([{ tileX: 3, tileY: 4, receivedAt: 1_000 }]);
+    expect(before.rows).toEqual([{ tileX: 3, tileY: 4, receivedAt: 1_000, writtenAtMs: 0 }]);
     expect(before.row.tileX).toBe(3);
     expect(before.row.receivedAt).toBe(1_000);
     expect(before.branch).toBe('place');
     m.movement.stepWorldFrame(1_300);
     const after = whyOf(m, BIG_A);
     expect(after.rows).toEqual([
-      { tileX: 3, tileY: 4, receivedAt: 1_000 },
-      { tileX: 4, tileY: 4, receivedAt: 1_200 },
+      { tileX: 3, tileY: 4, receivedAt: 1_000, writtenAtMs: 0 },
+      { tileX: 4, tileY: 4, receivedAt: 1_200, writtenAtMs: 0 },
     ]);
     expect(after.row.tileX).toBe(4);
     expect(after.row.facing).toBe('East');
@@ -1669,10 +1745,10 @@ describe('shell/devHooks: snapshot().why', () => {
     expect(frameOf(b)).toEqual(await frameAccount(m, BIG_B));
     expect(a.branch, 'fixture: the two remotes took different branches').not.toBe(b.branch);
     expect(a.rows).toEqual([
-      { tileX: 3, tileY: 4, receivedAt: 1_000 },
-      { tileX: 4, tileY: 4, receivedAt: 1_200 },
+      { tileX: 3, tileY: 4, receivedAt: 1_000, writtenAtMs: 0 },
+      { tileX: 4, tileY: 4, receivedAt: 1_200, writtenAtMs: 0 },
     ]);
-    expect(b.rows).toEqual([{ tileX: 7, tileY: 7, receivedAt: 1_000 }]);
+    expect(b.rows).toEqual([{ tileX: 7, tileY: 7, receivedAt: 1_000, writtenAtMs: 0 }]);
     expect(b.row.facing).toBe('West');
   });
 
@@ -1744,7 +1820,7 @@ describe('shell/devHooks: snapshot().why', () => {
     // account of the frame before held.
     expect(w.row.facing).toBe('North');
     expect(w.row.receivedAt).toBe(1_150);
-    expect(w.rows).toEqual([{ tileX: 3, tileY: 4, receivedAt: 1_000 }]);
+    expect(w.rows).toEqual([{ tileX: 3, tileY: 4, receivedAt: 1_000, writtenAtMs: 0 }]);
     expect(w.branch).toBe('hold');
     expect(w.lastCause).toEqual({ at: 1_100, from: 'place', to: 'hold', cause: 'clock' });
     expect(frameOf(w)).toEqual(await frameAccount(m, BIG_A));

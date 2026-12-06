@@ -2781,6 +2781,7 @@ mod character_move {
             sprite_id: 0,
             move_queue: Vec::new(),
             acked_seq: 0,
+            written_at_ms: 0,
         }
     }
 

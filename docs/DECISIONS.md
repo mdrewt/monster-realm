@@ -719,6 +719,18 @@ changes were the same one-tile step, at most three steps apart, the newer at mos
 and which has not turned in place since, is drawn on past its newest tile at the walk's cadence,
 at most half a tile and only toward a walkable tile.
 
+One server clock per connection exists beside it (`net/serverClock.ts`), and the battle
+countdowns read it. Every write of a `character` row stamps `written_at_ms` with the writing
+transaction's time. The clock samples the stamps of row updates that stay in the zone the frame
+loop draws, one sample per stamp: a subscription insert, a zone-changing update, a row of another
+zone and a stamp older than the last one sampled are no samples, and `move_started_at_ms` is never
+read. Its offset is the largest stamp − arrival among the samples of the last 15 s. `Delta` is the
+p95 of the lateness (arrival + offset − stamp) of the last 64 samples; it rises at once, falls by
+a sixth of the gap per sample, and is read floored at one frame and capped at `STEP_MS`. The
+renderer draws on the adaptive delay by default; the client flag `VITE_MR_REMOTE_PLAYBACK=clock`
+instead places each row at its stamp and reads every remote at `serverNow − Delta − STEP_MS`.
+Drawing on the clock becomes the default in `wr261204-y2`, not before.
+
 **Why.** Snapshots arrive in bursts: a fixed delay either pops under jitter or lags all the time,
 and treating a pause as jitter would inflate the delay after every stop. The own client sends one
 step at a time, so a walker's row stream often has an empty tick between steps, on which the server
@@ -727,11 +739,29 @@ so the operator ruled that a remote continues its last walk for a short window a
 (feedback item pt3-2026-10-159). A stop is only known when the window runs out, so the half-tile
 cap is also the backward correction a stop can show.
 
+The battle countdowns need the server's time, and the write stamps give it on every connection
+that sees a walker. Write stamps, not `move_started_at_ms`: that column can lead its write (a slot
+time, up to 550 ms), so one walker could push every watcher's clock. One sample per stamp: a zone
+tick writes every character with one stamp and its rows arrive together, so counting each row
+would let one late frame of a busy zone fill the ring. Only the drawn zone's updates: an insert
+can be older than the subscription, and a prefetched or lingering zone's rows come from another
+zone's tick. The offset is a receive-only estimate that reads behind the true offset by the
+link's smallest one-way delay; that bias is the same for every row. Drawing on the clock stays
+off by default because, measured with tick-era rows, it stood still 2.80 to 3.50 times a walk on
+the uneven links against 0.62 to 1.44 for the adaptive delay (`docs/remote-timeline.md`, "One
+server clock on write stamps"); the operator ruled on decision issue
+<https://github.com/mdrewt/monster-realm/issues/963> that the clock merges with the adaptive
+default.
+
 **Rules out.** Continuing a remote that is not on a straight walk, farther than half a tile, past
 the window, or toward a tile that is not walkable; continuing from a single step (a tap, an NPC's
-wander); appending a same-tile row to the snapshot ring; a single global interpolation delay.
+wander); appending a same-tile row to the snapshot ring; a single global interpolation delay
+(the flag's `clock` value, off by default, is the one `wr261204-y2` turns on); sampling a
+subscription insert, a zone-changing update, another zone's row, an older stamp or
+`move_started_at_ms`.
 
-The interpolation core and the resolver's two arms: `ARCHITECTURE.md` "Rendering".
+The interpolation core, the clock and the resolver's arms: `ARCHITECTURE.md` "Rendering"; the
+measurements: `docs/remote-timeline.md` "One server clock on write stamps".
 
 ## Integer pixel scaling
 

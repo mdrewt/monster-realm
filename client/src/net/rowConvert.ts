@@ -165,6 +165,7 @@ export interface SdkCharacterRow {
   readonly moveStartedAtMs: bigint;
   readonly moveQueue: readonly SdkMoveInput[];
   readonly ackedSeq: bigint;
+  readonly writtenAtMs: bigint;
 }
 
 export interface SdkPlayerRow {
@@ -187,6 +188,7 @@ export function characterRowToStore(row: SdkCharacterRow): StoreCharacter {
     moveStartedAtMs: row.moveStartedAtMs,
     moveQueue: row.moveQueue.map(moveInputToWasm),
     ackedSeq: row.ackedSeq,
+    writtenAtMs: row.writtenAtMs,
   };
 }
 

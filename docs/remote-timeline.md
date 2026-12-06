@@ -765,6 +765,198 @@ three started battles and two had their predictions reset and were not drawn for
 rows of every walker then came 0.7 s apart and more. What sets that off after 145 s of fifteen
 walkers was not found.
 
+## One server clock on write stamps
+
+`wr261204-p` adds one server-time estimate per connection on the write stamps of `character` rows
+(`client/src/net/serverClock.ts`). Each write of a `character` row stamps `written_at_ms` with the
+writing transaction's time. The client samples the stamps of the row updates of the zone it draws,
+one per stamp, into an offset (the largest stamp − arrival over 15 s) and `Delta` (the p95 of the
+lateness of the last 64 samples, floored at one frame and capped at `STEP_MS`). The battle
+countdowns read the estimate. Remote playback reads it only on the client flag's `clock` value
+(`VITE_MR_REMOTE_PLAYBACK=clock`), which places a remote's rows on the server timeline at their
+stamps and reads that timeline at `serverNow − Delta − STEP_MS`. The flag's default, `adaptive`,
+is `master`'s per-character adaptive delay.
+
+**Verdict: parked on `wr261204-p.3` and `.9`.** With the delay on before the pages join, the
+estimate is within one frame of the true offset less the link's fixed one-way delay in every frame
+after 64 samples, on every cell but the 20 to 140 ms link at 60 Hz. That cell holds it in one run of
+three (least −14.9, −19.5 and −17.8 ms against ±16.7 ms; `wr261204-p.3`). With the delay switched
+on after the pages join, the estimate is back within one frame 15.5 to 16.3 s after the switch on
+every delayed cell. At 60 Hz it then leaves the bound again: on the 40 to 120 ms link (least
+−20.1 ms) and on the 20 to 140 ms link in all three runs (least −22.7, −17.7 and −19.1 ms;
+`wr261204-p.9`). The slice's kill criterion (`wr261204-p.3`, `.8` or `.9` missed) parks it with these
+numbers. What the watcher draws is `master`'s: at the flag's default this build replays a recorded
+trace exactly as `master`'s renderer drew it (`wr261204-p.8`).
+
+### The run
+
+The run is the extended probe of "A walk with a turn" on the build at `eaf30271` (the PR head
+differs from it in comments and tests only), on the five links at 60 and 30 Hz, in two arms:
+
+- **Before join.** The cell's delay and frame rate are on both pages' lanes before the pages load
+  (`PROBE_ARM=before`).
+- **After join.** Both pages join on an undelayed lane, and the delay switches on at the first walk
+  (`PROBE_ARM=after`, the protocol of the first run below).
+
+A cell walks 60 times. The exceptions are the after-join local and 40 to 120 ms cells at 60 Hz,
+which walk 200 times for `wr261204-p.8`'s rows. Each arm's ten cells ran at once, one process per
+cell (load average about 24 on 32 CPUs). Runs 2 and 3 of each arm on the 20 to 140 ms link at
+60 Hz followed, four cells at once. In every frame, B records the estimate's offset less the true
+offset (`Date.now() − performance.now()`, read in the same frame), `Delta` and the sample count
+(`__game().clock()`). The error below is that difference plus the link's fixed one-way delay (0,
+100, 150, 40 and 20 ms): the estimate against the true offset less that delay.
+
+### The clock and `Delta`
+
+"Frames after 64 samples" counts B's frames once the clock holds 64 samples. The clock's columns
+are the least, median and most error in those frames. The `Delta` columns are its median, 95th
+percentile and largest once settled: after 64 samples and at least 35 s after the delay switched
+on (`wr261204-p.4`). "Run" numbers the runs of one cell and arm.
+
+| Added delay each way | Rate | Arm | Walks | Frames after 64 samples | Clock: least | median | most | Bound | Delta: median | p95 | largest | Run |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| none | 60 Hz | before join | 60 | 24,873 | −6.8 ms | −2.6 ms | 0.1 ms | ±16.7 ms | 16.7 ms | 16.8 ms | 17.3 ms | 1 |
+| none | 60 Hz | after join | 200 | 85,148 | −9.2 ms | −3.7 ms | 1.1 ms | ±16.7 ms | 16.7 ms | 16.7 ms | 52.6 ms | 1 |
+| none | 30 Hz | before join | 60 | 12,455 | −7.2 ms | −2.5 ms | 0.2 ms | ±33.3 ms | 33.4 ms | 33.4 ms | 33.6 ms | 1 |
+| none | 30 Hz | after join | 60 | 12,407 | −7.5 ms | −3.0 ms | 0.6 ms | ±33.3 ms | 33.4 ms | 33.4 ms | 33.6 ms | 1 |
+| 100 ms | 60 Hz | before join | 60 | 27,595 | −6.5 ms | −3.0 ms | −0.4 ms | ±16.7 ms | 16.7 ms | 16.8 ms | 17.3 ms | 1 |
+| 100 ms | 60 Hz | after join | 60 | 27,598 | −7.3 ms | −3.2 ms | 94.7 ms | ±16.7 ms | 16.7 ms | 16.8 ms | 17.2 ms | 1 |
+| 100 ms | 30 Hz | before join | 60 | 13,734 | −6.2 ms | −2.8 ms | −0.5 ms | ±33.3 ms | 33.4 ms | 33.4 ms | 33.8 ms | 1 |
+| 100 ms | 30 Hz | after join | 60 | 13,776 | −7.5 ms | −3.2 ms | 99.1 ms | ±33.3 ms | 33.4 ms | 33.4 ms | 33.7 ms | 1 |
+| 150 ms | 60 Hz | before join | 60 | 28,651 | −6.8 ms | −2.8 ms | −0.3 ms | ±16.7 ms | 16.7 ms | 16.8 ms | 17.3 ms | 1 |
+| 150 ms | 60 Hz | after join | 60 | 28,673 | −7.1 ms | −3.2 ms | 148.1 ms | ±16.7 ms | 16.7 ms | 16.8 ms | 17.3 ms | 1 |
+| 150 ms | 30 Hz | before join | 60 | 14,272 | −6.2 ms | −3.0 ms | 0.0 ms | ±33.3 ms | 33.4 ms | 33.4 ms | 33.7 ms | 1 |
+| 150 ms | 30 Hz | after join | 60 | 14,328 | −6.8 ms | −2.9 ms | 148.4 ms | ±33.3 ms | 33.4 ms | 33.4 ms | 33.7 ms | 1 |
+| 40 to 120 ms | 60 Hz | before join | 60 | 28,243 | −14.1 ms | −5.9 ms | −2.4 ms | ±16.7 ms | 73.7 ms | 78.3 ms | 79.1 ms | 1 |
+| 40 to 120 ms | 60 Hz | after join | 200 | 97,863 | −20.1 ms | −6.8 ms | 38.7 ms | ±16.7 ms | 73.9 ms | 78.7 ms | 81.7 ms | 1 |
+| 40 to 120 ms | 30 Hz | before join | 60 | 15,569 | −16.9 ms | −5.1 ms | −0.4 ms | ±33.3 ms | 74.6 ms | 80.0 ms | 81.8 ms | 1 |
+| 40 to 120 ms | 30 Hz | after join | 60 | 14,540 | −11.8 ms | −4.9 ms | 38.4 ms | ±33.3 ms | 74.9 ms | 79.5 ms | 82.1 ms | 1 |
+| 20 to 140 ms | 60 Hz | before join | 60 | 31,395 | −14.9 ms | −6.2 ms | −2.0 ms | ±16.7 ms | 112.2 ms | 116.6 ms | 122.3 ms | 1 |
+| 20 to 140 ms | 60 Hz | before join | 60 | 30,120 | −19.5 ms | −5.8 ms | −1.6 ms | ±16.7 ms | 111.6 ms | 116.6 ms | 118.4 ms | 2 |
+| 20 to 140 ms | 60 Hz | before join | 60 | 29,075 | −17.8 ms | −5.9 ms | −0.9 ms | ±16.7 ms | 112.0 ms | 115.8 ms | 118.8 ms | 3 |
+| 20 to 140 ms | 60 Hz | after join | 60 | 29,027 | −22.7 ms | −6.8 ms | 18.0 ms | ±16.7 ms | 111.5 ms | 117.3 ms | 118.5 ms | 1 |
+| 20 to 140 ms | 60 Hz | after join | 60 | 30,272 | −17.7 ms | −6.1 ms | 14.2 ms | ±16.7 ms | 110.4 ms | 116.7 ms | 117.6 ms | 2 |
+| 20 to 140 ms | 60 Hz | after join | 60 | 30,252 | −19.1 ms | −6.2 ms | 18.2 ms | ±16.7 ms | 110.5 ms | 116.5 ms | 118.2 ms | 3 |
+| 20 to 140 ms | 30 Hz | before join | 60 | 14,837 | −20.8 ms | −6.8 ms | −2.0 ms | ±33.3 ms | 110.6 ms | 116.6 ms | 117.9 ms | 1 |
+| 20 to 140 ms | 30 Hz | after join | 60 | 15,335 | −17.9 ms | −6.4 ms | 18.5 ms | ±33.3 ms | 110.7 ms | 116.7 ms | 117.9 ms | 1 |
+
+- **Before join.** Every frame after 64 samples is within a frame on every link but the 20 to
+  140 ms link at 60 Hz, where runs 2 and 3 leave it (673 and 77 frames). The error is negative
+  there. The estimate is the earliest arrival among the samples of the last 15 s, so it reads
+  behind by however far that arrival is above the link's floor. With one walker, a window holds 42
+  to 66 samples (a median of 52). On a link whose delay spreads over 120 ms, delivered in
+  order, a window sometimes holds none within 17 ms of the floor.
+- **One such window.** In run 1 of the after-join 20 to 140 ms cell at 60 Hz, the estimate stays
+  more than a frame behind for 17 s from 110 s after the switch (least −22.7 ms), with 51 samples
+  in its window. The nine other cells, running at the same time, stay at their usual error, so the
+  window is not a stall of the machine.
+- **After join.** The largest errors (94.7 to 148.4 ms on the 100 and 150 ms links, 38 ms on the
+  40 to 120 ms link, 14 to 18.5 ms on the 20 to 140 ms link) fall in the first 16 s after the
+  switch, before the 15 s window drops the rows from before the delay.
+- **`Delta`.** At one frame on the even links: medians of 16.7 ms at 60 Hz and 33.4 ms at 30 Hz.
+  On the 40 to 120 ms link the median is 73.7 to 74.9 ms and the 95th percentile 78.3 to 80.0 ms;
+  on the 20 to 140 ms link they are 110.4 to 112.2 ms and 115.8 to 117.3 ms. The largest settled
+  value is under `wr261204-y2.15`'s bound in every cell but the after-join local link at 60 Hz.
+  That cell reads 52.6 ms, for 20 s starting 1,054 s into its run, the second the four cells of
+  runs 2 and 3 started on the machine.
+
+### The return after the switch
+
+"Within a frame from" is the time after the switch from which every later frame is within a
+frame. The "from 20 s" columns cover the frames from 20 s after the switch to the end of the run.
+The last column is the time after the switch from which `Delta` stays within
+`wr261204-y2.15`'s bound: one frame plus 5 ms on the even links, 90 ms on the 40 to 120 ms link and
+130 ms on the 20 to 140 ms link.
+
+| Added delay each way | Rate | Within a frame from | Frames from 20 s | Least from 20 s | Most from 20 s | Bound | Delta within y2.15's bound from | Run |
+|---|---|---|---|---|---|---|---|---|
+| 100 ms | 60 Hz | 15.5 s | 27,241 | −7.3 ms | 0.2 ms | ±16.7 ms | 18.7 s | 1 |
+| 100 ms | 30 Hz | 15.5 s | 13,598 | −7.5 ms | 0.2 ms | ±33.3 ms | 17.9 s | 1 |
+| 150 ms | 60 Hz | 16.3 s | 28,356 | −7.1 ms | 0.5 ms | ±16.7 ms | 20.1 s | 1 |
+| 150 ms | 30 Hz | 16.3 s | 14,169 | −6.8 ms | 0.9 ms | ±33.3 ms | 19.5 s | 1 |
+| 40 to 120 ms | 60 Hz | 1,609.5 s | 97,480 | −20.1 ms | −1.7 ms | ±16.7 ms | 17.6 s | 1 |
+| 40 to 120 ms | 30 Hz | 16.0 s | 14,355 | −11.8 ms | −0.1 ms | ±33.3 ms | 18.1 s | 1 |
+| 20 to 140 ms | 60 Hz | 213.2 s | 28,680 | −22.7 ms | −0.2 ms | ±16.7 ms | 15.0 s | 1 |
+| 20 to 140 ms | 60 Hz | 51.6 s | 29,874 | −17.7 ms | −0.1 ms | ±16.7 ms | 15.2 s | 2 |
+| 20 to 140 ms | 60 Hz | 437.8 s | 29,856 | −19.1 ms | −0.6 ms | ±16.7 ms | 16.5 s | 3 |
+| 20 to 140 ms | 30 Hz | 0.0 s | 15,157 | −17.9 ms | −1.2 ms | ±33.3 ms | 0.0 s | 1 |
+
+The clock is within a frame 15.5 to 16.3 s after the switch on every delayed cell: the 15 s window
+plus up to one gap between samples. At 30 Hz it stays there. At 60 Hz the 40 to 120 ms link leaves
+the bound five times in its 200 walks (to −16.8 to −20.1 ms, 26 to 575 frames each), and the 20 to
+140 ms link leaves it in each of its three runs, as in the before-join arm. `Delta` is within
+`wr261204-y2.15`'s bound 15.0 to 20.1 s after the switch in every cell (`wr261204-p.9`'s record).
+
+### What the default playback draws
+
+The flag's default plays remotes back on `master`'s renderer.
+`client/src/render/remoteReplay.fixture.json` holds 1,500 frames of watcher B from run 1 of the
+after-join 20 to 140 ms cell at 60 Hz (walks 10 to 15). It holds walker A's 86 row updates with
+their arrival times, B's frame times, and the snapshot that `master`'s store and renderer drew from
+them at `66d6e2ed`, generated before any change of this slice. `client/src/render/renderResolver.test.ts`
+replays the trace through this build at the flag's default and requires every frame to match
+exactly. On the `clock` value, 100 frames or more differ. The rig rows, beside `wr261204-v`'s same
+cells:
+
+| Added delay each way | Rate | Build | Walks | First pixel: mean | p95 | Stand-stills of 50 ms or more, per walk | Overshoots, per walk |
+|---|---|---|---|---|---|---|---|
+| none | 60 Hz | baseline | 200 | 160 ms | 257 ms | 0.99 | 1.00 |
+| none | 60 Hz | this build | 200 | 147 ms | 240 ms | 1.00 | 1.00 |
+| 40 to 120 ms | 60 Hz | baseline | 200 | 407 ms | 539 ms | 1.44 | 1.00 |
+| 40 to 120 ms | 60 Hz | this build | 199 | 408 ms | 541 ms | 1.35 | 1.00 |
+
+Read literally, two figures are worse than the baseline: stand-stills on the local link (1.00
+against 0.99 a walk) and the first pixel on the 40 to 120 ms link (a mean of 408 against 407 ms and
+a p95 of 541 against 539 ms). The renderer is `master`'s, so these are differences between runs.
+
+### The first run: remotes on the clock
+
+The first run (head `ae7c494a`) played every remote back on the clock, with the delay switched on
+after the pages joined.
+
+- **First pixel and gap.** Sooner than `wr261204-v` in every cell, at the mean and at the 95th
+  percentile.
+- **Stand-stills.** More of 50 ms or more in seven of the ten cells: 2.80 to 3.50 a walk on the
+  uneven links, against 0.62 to 1.44. On an uneven link the server stamps one step in five to seven
+  400 ms after the last (the summary at the top of this file); which of B's stand-stills fall on
+  those steps is not separated.
+- **`Delta` after the switch.** It fell slowly: its largest was still 52 to 53 ms on the 100 ms
+  link and 75 to 79 ms on the 150 ms link at the second walk, against a bound of 21.7 ms.
+- **Fifteen walkers.** With one walker's uplink on 40 to 120 ms among fifteen, a local watcher's
+  `Delta` rose from a median of 16.7 ms and a p95 of 17.5 ms to 31.4 and 43.7 ms. The rows of every
+  walker arrive less evenly (a standard deviation of 12.5 ms between arrivals, against 4.0 ms), as
+  in "Fifteen walkers and one watcher".
+
+| Added delay each way | Rate | Build | Walks | First pixel: mean | p95 | Gap: mean | p95 | Stand-stills of 50 ms or more, per walk | Overshoots, per walk |
+|---|---|---|---|---|---|---|---|---|---|
+| none | 60 Hz | baseline | 200 | 160 ms | 257 ms | 205 ms | 255 ms | 0.99 | 1.00 |
+| none | 60 Hz | clock playback | 200 | 141 ms | 236 ms | 179 ms | 197 ms | 1.00 | 1.00 |
+| none | 30 Hz | baseline | 200 | 167 ms | 270 ms | 182 ms | 236 ms | 0.98 | 1.00 |
+| none | 30 Hz | clock playback | 200 | 167 ms | 258 ms | 169 ms | 196 ms | 1.00 | 1.00 |
+| 100 ms | 60 Hz | baseline | 200 | 361 ms | 453 ms | 387 ms | 446 ms | 0.99 | 1.00 |
+| 100 ms | 60 Hz | clock playback | 200 | 342 ms | 433 ms | 363 ms | 394 ms | 1.00 | 1.00 |
+| 100 ms | 30 Hz | baseline | 200 | 369 ms | 471 ms | 362 ms | 425 ms | 1.00 | 1.00 |
+| 100 ms | 30 Hz | clock playback | 200 | 367 ms | 457 ms | 353 ms | 393 ms | 1.00 | 1.00 |
+| 150 ms | 60 Hz | baseline | 200 | 467 ms | 572 ms | 392 ms | 452 ms | 1.04 | 1.00 |
+| 150 ms | 60 Hz | clock playback | 200 | 445 ms | 534 ms | 367 ms | 397 ms | 1.00 | 1.00 |
+| 150 ms | 30 Hz | baseline | 200 | 473 ms | 576 ms | 369 ms | 434 ms | 1.03 | 1.00 |
+| 150 ms | 30 Hz | clock playback | 200 | 468 ms | 557 ms | 357 ms | 395 ms | 1.00 | 1.00 |
+| 40 to 120 ms | 60 Hz | baseline | 200 | 407 ms | 539 ms | 350 ms | 507 ms | 1.44 | 1.00 |
+| 40 to 120 ms | 60 Hz | clock playback | 196 | 321 ms | 436 ms | 255 ms | 382 ms | 2.81 | 1.00 |
+| 40 to 120 ms | 30 Hz | baseline | 198 | 421 ms | 536 ms | 333 ms | 491 ms | 0.86 | 1.00 |
+| 40 to 120 ms | 30 Hz | clock playback | 199 | 329 ms | 439 ms | 236 ms | 361 ms | 2.80 | 1.00 |
+| 20 to 140 ms | 60 Hz | baseline | 200 | 441 ms | 587 ms | 367 ms | 547 ms | 0.92 | 1.00 |
+| 20 to 140 ms | 60 Hz | clock playback | 198 | 334 ms | 440 ms | 255 ms | 401 ms | 3.50 | 1.00 |
+| 20 to 140 ms | 30 Hz | baseline | 195 | 460 ms | 582 ms | 340 ms | 522 ms | 0.62 | 1.00 |
+| 20 to 140 ms | 30 Hz | clock playback | 197 | 342 ms | 454 ms | 231 ms | 378 ms | 2.95 | 1.00 |
+
+The watcher of the fifteen walkers, 60 s a phase:
+
+| Phase | Watcher's Delta: median | p95 | largest |
+|---|---|---|---|
+| Every uplink undelayed | 16.7 ms | 17.5 ms | 17.7 ms |
+| One uplink on 40 to 120 ms | 31.4 ms | 43.7 ms | 44.3 ms |
+
 ## The intent event
 
 The design's intent event is a public SpacetimeDB event table,
@@ -1102,8 +1294,9 @@ left as the builder defaults it.
 
 ## Not measured
 
-- **The time B schedules a step for.** The client has no such value; the frame B first moves
-  stands in for it.
+- **The time B schedules a step for.** The client has no such value on its default playback; the
+  frame B first moves stands in for it. On the `clock` playback a step starts at its row's write
+  stamp, which `__game().why(id)` lists.
 - **How much sooner the intent event reaches a watcher than the `character` row.** The gate is
   that it is delivered and what it costs. No client draws from it.
 - **A watcher's view of either third-input build** of `docs/send-pipeline-depth.md`. Those runs

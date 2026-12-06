@@ -60,6 +60,7 @@ describe('rowConvert: character row -> store', () => {
       moveStartedAtMs: 1234n,
       moveQueue: [{ tag: 'Step', value: { tag: 'North' } }, { tag: 'Jump' }],
       ackedSeq: 9n,
+      writtenAtMs: 0n,
     });
     expect(store.entityId).toBe(42n);
     expect(typeof store.entityId).toBe('bigint'); // never downcast to number
@@ -69,6 +70,23 @@ describe('rowConvert: character row -> store', () => {
     expect(store.moveQueue).toEqual([{ Step: 'North' }, 'Jump']); // SDK -> wasm shape
     expect(store.ackedSeq).toBe(9n); // the reconciliation ack reaches the store
     expect(typeof store.ackedSeq).toBe('bigint');
+  });
+
+  it('copies the write stamp from its own column, as a bigint', () => {
+    const store = characterRowToStore({
+      entityId: 42n,
+      zoneId: 0,
+      tileX: 3,
+      tileY: 4,
+      facing: { tag: 'East' },
+      action: { tag: 'Walking' },
+      moveStartedAtMs: 1_700_000_000_250n,
+      moveQueue: [],
+      ackedSeq: 9n,
+      writtenAtMs: 1_700_000_000_123n,
+    });
+    expect(store.writtenAtMs).toBe(1_700_000_000_123n);
+    expect(store.moveStartedAtMs).toBe(1_700_000_000_250n);
   });
 });
 

@@ -384,6 +384,7 @@ function at(entityId: bigint, tileX: number, tileY: number, zoneId = 0): StoreCh
     moveStartedAtMs: 0n,
     moveQueue: [],
     ackedSeq: 0n,
+    writtenAtMs: 0n,
   };
 }
 

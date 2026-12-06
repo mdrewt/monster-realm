@@ -45,6 +45,9 @@ export interface StoreCharacter {
   /** The owner's reconciliation ack: the highest input seq the server has accepted for this
    *  character. Only the owner reads it. */
   readonly ackedSeq: bigint;
+  /** The time of the row's latest write (ms since the Unix epoch, the writing transaction's
+   *  timestamp): the row's place on the server timeline. */
+  readonly writtenAtMs: bigint;
 }
 
 /** A player row, normalized (identity as its hex key string). */
@@ -493,6 +496,8 @@ export interface Snapshot {
   readonly tileX: number;
   readonly tileY: number;
   readonly receivedAt: number; // performance.now()
+  /** The row's `writtenAtMs`, as a number: where the row sits on the server timeline. */
+  readonly writtenAtMs: number;
 }
 
 /** One authoritative position change of a character, as it arrived. */
@@ -700,7 +705,12 @@ export class AuthoritativeStore {
       }
     }
 
-    const latest: Snapshot = { tileX: row.tileX, tileY: row.tileY, receivedAt };
+    const latest: Snapshot = {
+      tileX: row.tileX,
+      tileY: row.tileY,
+      receivedAt,
+      writtenAtMs: Number(row.writtenAtMs),
+    };
 
     // Build the snapshot ring buffer (oldest-first, max INTERP_MAX_DEPTH).
     // WHY: keeping more than 2 snapshots preserves the genuine pre-burst snapshot

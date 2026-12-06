@@ -1,10 +1,18 @@
-// net/serverClock.test.ts — ts-6b-7.2: the server-time estimate the Still-there countdown and the PvP
-// clock ring read instead of the raw device clock. Pure and node-only: no wall clock is read, every
-// "local now" is an argument. SOURCE OF TRUTH: the ts-6b-7 contract (ServerClock: observe / now /
-// observeWindows / forgetWindows).
+// net/serverClock.test.ts — the per-connection server-time estimate: battle-window samples and the
+// write-stamp clock with its Delta. Pure and node-only: no wall clock is read, every "local now" and
+// every arrival time is an argument.
 import { describe, expect, it } from 'vitest';
 import { stillThereSeconds } from '../ui/battlePolicy';
-import { type ClockWindowRow, ServerClock } from './serverClock';
+import {
+  type ClockWindowRow,
+  DELTA_FALL_DIVISOR,
+  DELTA_SAMPLES,
+  OFFSET_WINDOW_MS,
+  RESET_BOUND_MS,
+  RESET_RUN,
+  RESET_SPAN_MS,
+  ServerClock,
+} from './serverClock';
 
 /** An arbitrary server epoch instant (ms). */
 const SERVER = 1_700_000_000_000;
@@ -170,5 +178,602 @@ describe('ts-6b-7: ServerClock', () => {
     expect(clock.now(1_000), 'two distinct first sightings: nothing observed').toBe(1_000);
     clock.observeWindows([row(a, 100n), row(b, 5_000n)], 2_000);
     expect(clock.now(2_000), 'only b changed').toBe(5_000);
+  });
+});
+
+// ---- the write-stamp clock ---------------------------------------------------------------------
+
+/** The zone the watcher draws in every offer below, and two zones it does not draw. */
+const DRAWN = 1;
+const OTHER = 2;
+const THIRD = 3;
+
+/** One `character` row of zone `zoneId` offered to the clock at local time `arrival`, while the
+ *  watcher draws `drawn`; an update's row was in `fromZoneId` before it. */
+interface Offer {
+  readonly kind: 'insert' | 'update';
+  readonly written: number;
+  readonly moveStarted: number;
+  readonly arrival: number;
+  readonly zoneId: number;
+  readonly fromZoneId: number;
+  readonly drawn: number;
+}
+/** A same-zone update of the drawn zone. */
+const upd = (written: number, arrival: number, moveStarted: number = written): Offer => ({
+  kind: 'update',
+  written,
+  moveStarted,
+  arrival,
+  zoneId: DRAWN,
+  fromZoneId: DRAWN,
+  drawn: DRAWN,
+});
+/** A subscription insert of a row of the drawn zone. */
+const ins = (written: number, arrival: number): Offer => ({
+  ...upd(written, arrival),
+  kind: 'insert',
+});
+const offer = (clock: ServerClock, o: Offer): void => {
+  clock.offerRow(
+    o.kind === 'insert' ? { kind: 'insert' } : { kind: 'update', fromZoneId: o.fromZoneId },
+    { zoneId: o.zoneId, writtenAtMs: BigInt(o.written), moveStartedAtMs: BigInt(o.moveStarted) },
+    o.arrival,
+    o.drawn,
+  );
+};
+
+/** The rows that are no sample whatever their stamps: each turns a drawn-zone update into one. */
+const NOISE: [string, (o: Offer) => Offer][] = [
+  ['an update of a zone not drawn', (o) => ({ ...o, zoneId: OTHER, fromZoneId: OTHER })],
+  ['an update of the drawn zone`s row while another is drawn', (o) => ({ ...o, drawn: OTHER })],
+  ['a zone-changing update into the drawn zone', (o) => ({ ...o, fromZoneId: OTHER })],
+  ['a zone-changing update out of the drawn zone', (o) => ({ ...o, zoneId: OTHER })],
+  [
+    'a zone-changing update between two zones not drawn',
+    (o) => ({ ...o, zoneId: OTHER, fromZoneId: THIRD }),
+  ],
+];
+const ZONE_CHANGES = NOISE.filter(([name]) => name.startsWith('a zone-changing'));
+const FOREIGN = NOISE.filter(([name]) => !name.startsWith('a zone-changing'));
+
+interface ClockState {
+  readonly offset: number;
+  readonly delta60: number | undefined;
+  readonly delta30: number | undefined;
+  readonly samples: number;
+}
+const state = (clock: ServerClock): ClockState => ({
+  offset: clock.offsetMs(),
+  delta60: clock.deltaMs(16.7),
+  delta30: clock.deltaMs(33.3),
+  samples: clock.sampleCount(),
+});
+
+/** One event of a twin run: `stamps` reaches the clock fed the write stamps alone (absent: that
+ *  clock gets nothing), `offered` reaches the clock under test. */
+interface TwinEvent {
+  readonly stamps?: Offer;
+  readonly offered: Offer;
+}
+const both = (o: Offer): TwinEvent => ({ stamps: o, offered: o });
+const only = (o: Offer): TwinEvent => ({ offered: o });
+
+/** Feeds the twins, compares them after every event, and returns the stamps-only clock. */
+const runTwin = (events: readonly TwinEvent[]): ServerClock => {
+  const stampsOnly = new ServerClock();
+  const offered = new ServerClock();
+  for (const [i, e] of events.entries()) {
+    if (e.stamps) offer(stampsOnly, e.stamps);
+    offer(offered, e.offered);
+    expect(state(offered), `after event ${i}`).toEqual(state(stampsOnly));
+  }
+  return stampsOnly;
+};
+
+/** A local link: one write per 100 ms, server ahead of the device by LINK_OFFSET, 0-3 ms transit
+ *  from a fixed table. */
+const LINK_OFFSET = 90_000;
+const JITTER: readonly number[] = [0, 2, 1, 3, 1, 0, 3, 2, 2, 0, 1, 3, 0, 3, 2, 1];
+const linkStamp = (k: number): number => 100_000 + 100 * k;
+const onTime = (k: number): number => linkStamp(k) - LINK_OFFSET + (JITTER[k % JITTER.length] ?? 0);
+/** Write k arriving with no transit at all (lateness 0), or `ms` after that. */
+const exact = (k: number): Offer => upd(linkStamp(k), linkStamp(k) - LINK_OFFSET);
+const lateBy = (k: number, ms: number): Offer => upd(linkStamp(k), linkStamp(k) - LINK_OFFSET + ms);
+const feedExact = (clock: ServerClock, from: number, to: number): void => {
+  for (let k = from; k <= to; k++) offer(clock, exact(k));
+};
+
+/** For every ring fill 3..200: the pair arrives after that many on-time writes, then 64 more
+ *  on-time writes; returns one line per fill where Delta passed 200 or did not come back within
+ *  5 ms of its value before the pair. */
+const pairRecoveryFailures = (pair: number | 'bunched'): string[] => {
+  const failures: string[] = [];
+  for (let n = 3; n <= 200; n++) {
+    const clock = new ServerClock({ stepMs: 200 });
+    const feed = (k: number, arrival: number): void => offer(clock, upd(linkStamp(k), arrival));
+    for (let k = 0; k < n; k++) feed(k, onTime(k));
+    const prior = clock.deltaMs(16.7);
+    if (prior === undefined) {
+      failures.push(`n=${n}: no Delta before the pair`);
+      continue;
+    }
+    const seen: (number | undefined)[] = [];
+    if (pair === 'bunched') {
+      feed(n, onTime(n + 1));
+      seen.push(clock.deltaMs(16.7));
+      feed(n + 1, onTime(n + 1));
+    } else {
+      feed(n, onTime(n) + pair);
+      seen.push(clock.deltaMs(16.7));
+      feed(n + 1, onTime(n + 1) + pair);
+    }
+    seen.push(clock.deltaMs(16.7));
+    const following: (number | undefined)[] = [];
+    for (let i = 1; i <= 64; i++) {
+      feed(n + 1 + i, onTime(n + 1 + i));
+      following.push(clock.deltaMs(16.7));
+    }
+    const all = [...seen, ...following];
+    const bad = all.findIndex((d) => d === undefined || d > 200);
+    if (bad >= 0) failures.push(`n=${n}: Delta ${all[bad]} at step ${bad} of the pair and after`);
+    if (!following.some((d) => d !== undefined && Math.abs(d - prior) <= 5)) {
+      failures.push(
+        `n=${n}: Delta not within 5 ms of ${prior} in 64 samples (last ${following[63]})`,
+      );
+    }
+  }
+  return failures;
+};
+
+/** Ten writes 100 ms apart arriving with no transit: offset 90_000, Delta at the frame floor. */
+const steadyClock = (): ServerClock => {
+  const clock = new ServerClock({ stepMs: 200 });
+  feedExact(clock, 0, 9);
+  return clock;
+};
+
+/** steadyClock's ten writes as twin events, reaching both clocks. */
+const steady = (): TwinEvent[] => Array.from({ length: 10 }, (_, k) => both(exact(k)));
+/** Three drawn-zone updates 100 ms apart from (stamp, arrival), the middle one 1 ms late: any
+ *  hidden state the events before left (last stamp, reset run, window) shows in the compared
+ *  state. */
+const probe = (stamp: number, arrival: number): TwinEvent[] =>
+  [0, 1, 2].map((i) => both(upd(stamp + 100 * i, arrival + 100 * i + (i % 2))));
+
+describe('wr261204-p: the write-stamp clock', () => {
+  it('pins each exported tuning constant', () => {
+    expect({
+      OFFSET_WINDOW_MS,
+      DELTA_SAMPLES,
+      DELTA_FALL_DIVISOR,
+      RESET_BOUND_MS,
+      RESET_RUN,
+      RESET_SPAN_MS,
+    }).toEqual({
+      OFFSET_WINDOW_MS: 15_000,
+      DELTA_SAMPLES: 64,
+      DELTA_FALL_DIVISOR: 6,
+      RESET_BOUND_MS: 1_000,
+      RESET_RUN: 8,
+      RESET_SPAN_MS: 1_000,
+    });
+  });
+
+  // ---- p.2: only write stamps of updates are samples ----
+
+  it('an insert as the very first row is no sample: Delta undefined, count 0, offset the fallback [wr261204-p.2]', () => {
+    const clock = new ServerClock({ fallbackOffsetMs: 7_000 });
+    offer(clock, ins(100_000, 10_000));
+    expect(clock.deltaMs(16.7)).toBeUndefined();
+    expect(clock.sampleCount()).toBe(0);
+    expect(clock.offsetMs()).toBe(7_000);
+    // Positive control: the same row as an update is a sample.
+    offer(clock, upd(100_000, 10_000));
+    expect(clock.sampleCount()).toBe(1);
+    expect(clock.offsetMs()).toBe(90_000);
+  });
+
+  it('subscription inserts, offset-raising or older, leave the clock as the updates alone set it [wr261204-p.2]', () => {
+    const fed = runTwin([
+      only(ins(100_000, 10_000)),
+      both(upd(100_100, 10_102)),
+      only(ins(100_150, 10_110)),
+      both(upd(100_200, 10_201)),
+      only(ins(100_050, 10_250)),
+      both(upd(100_300, 10_301)),
+      only(ins(100_400, 10_330)),
+      both(upd(100_400, 10_401)),
+    ]);
+    expect(state(fed)).toEqual({ offset: 89_999, delta60: 16.7, delta30: 33.3, samples: 4 });
+  });
+
+  it('an update older than the last sampled stamp changes no offset, Delta or count, even one that would raise the offset [wr261204-p.2]', () => {
+    const fed = runTwin([
+      both(upd(100_000, 10_003)),
+      both(upd(100_100, 10_102)),
+      both(upd(100_200, 10_201)),
+      // 50 ms older, and stamp - arrival = 90_010 would be a new max.
+      only(upd(100_150, 10_140)),
+      // 80 ms older and 89 ms late: would raise Delta.
+      only(upd(100_120, 10_210)),
+      both(upd(100_300, 10_302)),
+    ]);
+    expect(state(fed)).toEqual({ offset: 89_999, delta60: 16.7, delta30: 33.3, samples: 4 });
+  });
+
+  it('rows sharing the last sampled stamp are one sample, however late they arrive [wr261204-p.2]', () => {
+    const fed = runTwin([
+      both(upd(100_000, 10_002)),
+      both(upd(100_100, 10_101)),
+      only(upd(100_100, 10_180)),
+      only(upd(100_100, 10_181)),
+      both(upd(100_200, 10_201)),
+    ]);
+    expect(state(fed)).toEqual({ offset: 89_999, delta60: 16.7, delta30: 33.3, samples: 3 });
+  });
+
+  it.each([
+    1, 275, 550,
+  ])('a move_started_at_ms %i ms ahead of written_at_ms leaves the clock as the write stamps set it [wr261204-p.2]', (lead) => {
+    const rows: readonly (readonly [number, number])[] = [
+      [100_000, 10_002],
+      [100_100, 10_101],
+      [100_200, 10_201],
+      [100_300, 10_300],
+    ];
+    const fed = runTwin(
+      rows.map(([w, a]) => ({ stamps: upd(w, a), offered: upd(w, a, w + lead) })),
+    );
+    expect(state(fed)).toEqual({ offset: 90_000, delta60: 16.7, delta30: 33.3, samples: 4 });
+  });
+
+  it('a newer write is a sample even when its move_started_at_ms is below the previous one [wr261204-p.2]', () => {
+    // [written, arrival, lead]: the fourth row's move start (100_300) is below the third's (100_750).
+    const rows: readonly (readonly [number, number, number])[] = [
+      [100_000, 10_002, 1],
+      [100_100, 10_101, 275],
+      [100_200, 10_201, 550],
+      [100_300, 10_301, 0],
+      [100_400, 10_401, 550],
+      [100_500, 10_500, 0],
+    ];
+    const fed = runTwin(
+      rows.map(([w, a, lead]) => ({ stamps: upd(w, a), offered: upd(w, a, w + lead) })),
+    );
+    expect(state(fed)).toEqual({ offset: 90_000, delta60: 16.7, delta30: 33.3, samples: 6 });
+  });
+
+  // ---- p.2: only the drawn zone's same-zone updates are samples ----
+
+  it.each(
+    ZONE_CHANGES,
+  )('%s, older within the bound, offset-raising or newer, leaves the clock as the drawn zone`s updates alone set it [wr261204-p.2]', (_name, noise) => {
+    const fed = runTwin([
+      both(upd(100_000, 10_002)),
+      both(upd(100_100, 10_101)),
+      both(upd(100_200, 10_201)),
+      // 50 ms older than the last sampled stamp, and stamp - arrival = 90_010 would be a new max.
+      only(noise(upd(100_150, 10_140))),
+      // 80 ms older and 89 ms late: would raise Delta.
+      only(noise(upd(100_120, 10_210))),
+      // Newer, each raising the offset (90_045, 90_064).
+      only(noise(upd(100_260, 10_215))),
+      only(noise(upd(100_280, 10_216))),
+      // Below both newer noise stamps, above the last drawn one: a sample.
+      both(upd(100_250, 10_251)),
+      ...probe(100_350, 10_351),
+    ]);
+    expect(fed.sampleCount()).toBe(7);
+  });
+
+  it.each(
+    FOREIGN,
+  )('%s, stamped newer and interleaved with the drawn zone`s updates, leaves the clock as they alone set it, and a later drawn stamp below the foreign one is a sample [wr261204-p.2]', (_name, noise) => {
+    const fed = runTwin([
+      both(upd(100_000, 10_002)),
+      only(noise(upd(100_300, 10_050))),
+      // Below the foreign 100_300, newer than the last drawn 100_000: a sample.
+      both(upd(100_100, 10_101)),
+      only(noise(upd(100_400, 10_150))),
+      both(upd(100_200, 10_201)),
+      only(noise(upd(100_500, 10_250))),
+      both(upd(100_300, 10_301)),
+      ...probe(100_400, 10_401),
+    ]);
+    expect(fed.sampleCount()).toBe(7);
+  });
+
+  it.each(
+    NOISE,
+  )('%s stamped 5 s newer than the next drawn-zone update does not move the last sampled stamp [wr261204-p.2]', (_name, noise) => {
+    const fed = runTwin([
+      ...steady(),
+      only(noise(upd(106_000, 10_950))),
+      ...probe(linkStamp(10), linkStamp(10) - LINK_OFFSET),
+    ]);
+    expect(fed.sampleCount()).toBe(13);
+    expect(fed.offsetMs()).toBe(LINK_OFFSET);
+  });
+
+  it.each(
+    NOISE,
+  )('%s beyond the bound, interleaved with seven beyond-bound drawn-zone updates over more than 1 s, does not count toward the reset run [wr261204-p.2]', (_name, noise) => {
+    const events: TwinEvent[] = [...steady()];
+    for (let i = 0; i < 7; i++) {
+      events.push(both(upd(101_000 + 200 * i, 16_000 + 200 * i))); // 85_000: 5 s late
+      events.push(only(noise(upd(101_100 + 200 * i, 16_100 + 200 * i))));
+    }
+    const fed = runTwin([...events, ...probe(107_500, 17_500)]);
+    expect(fed.offsetMs(), 'not restarted').toBe(LINK_OFFSET);
+    expect(fed.sampleCount()).toBe(20);
+  });
+
+  it.each(
+    NOISE,
+  )('eight of %s beyond the bound over more than 1 s restart nothing [wr261204-p.2]', (_name, noise) => {
+    const events: TwinEvent[] = [...steady()];
+    for (let i = 0; i < 8; i++) events.push(only(noise(upd(101_000 + 150 * i, 16_000 + 150 * i))));
+    const fed = runTwin([...events, ...probe(107_500, 17_500)]);
+    expect(fed.offsetMs(), 'not restarted').toBe(LINK_OFFSET);
+    expect(fed.sampleCount()).toBe(13);
+  });
+
+  it.each(
+    NOISE,
+  )('%s within the bound inside a drawn-zone run of eight beyond-bound updates over 1050 ms does not end the run [wr261204-p.2]', (_name, noise) => {
+    const late = (i: number): TwinEvent => both(upd(101_000 + 150 * i, 16_000 + 150 * i)); // 85_000
+    const fed = runTwin([
+      ...steady(),
+      late(0),
+      late(1),
+      late(2),
+      late(3),
+      only(noise(upd(106_520, 16_520))), // 90_000: within the bound
+      late(4),
+      late(5),
+      late(6),
+      late(7),
+      // Probe on the restarted estimate.
+      both(upd(102_200, 17_200)),
+      both(upd(102_300, 17_301)),
+      both(upd(102_400, 17_400)),
+    ]);
+    expect(fed.offsetMs(), 'the run restarted the estimate').toBe(85_000);
+  });
+
+  // ---- p.6: Delta after a late or bunched pair ----
+
+  it.each([
+    50, 150, 400, 900,
+  ])('a pair %i ms late at every ring fill brings Delta back within 5 ms in 64 samples and never past 200 [wr261204-p.6]', (lateMs) => {
+    expect(pairRecoveryFailures(lateMs)).toEqual([]);
+  });
+
+  it('a bunched pair at every ring fill brings Delta back within 5 ms in 64 samples and never past 200 [wr261204-p.6]', () => {
+    expect(pairRecoveryFailures('bunched')).toEqual([]);
+  });
+
+  it('a 900 ms late sample on a short ring caps Delta at STEP_MS exactly [wr261204-p.6]', () => {
+    for (const stepMs of [200, 150]) {
+      const clock = new ServerClock({ stepMs });
+      offer(clock, exact(0));
+      offer(clock, lateBy(1, 900));
+      expect(clock.deltaMs(16.7), `stepMs ${stepMs}`).toBe(stepMs);
+      expect(clock.deltaMs(33.3), `stepMs ${stepMs}`).toBe(stepMs);
+    }
+  });
+
+  it('zero lateness gives the frame floor exactly at 16.7 and 33.3 [wr261204-p.6]', () => {
+    const clock = steadyClock();
+    expect(clock.deltaMs(16.7)).toBe(16.7);
+    expect(clock.deltaMs(33.3)).toBe(33.3);
+  });
+
+  it('on a full ring of 64, three high samples leave Delta and the fourth sets it at once to the 61st smallest [wr261204-p.6]', () => {
+    const clock = new ServerClock({ stepMs: 200 });
+    feedExact(clock, 0, 63);
+    offer(clock, lateBy(64, 100));
+    expect(clock.deltaMs(16.7)).toBe(16.7);
+    offer(clock, lateBy(65, 110));
+    expect(clock.deltaMs(16.7)).toBe(16.7);
+    offer(clock, lateBy(66, 120));
+    expect(clock.deltaMs(16.7)).toBe(16.7);
+    offer(clock, lateBy(67, 130));
+    expect(clock.deltaMs(16.7)).toBe(100);
+  });
+
+  it('a falling Delta moves by (p - raw) / 6 per sample [wr261204-p.6]', () => {
+    // Ring: one 0, one 120, then 12s. Nearest-rank p95 is 120 up to 19 entries, 12 from 20.
+    const clock = new ServerClock({ stepMs: 200 });
+    offer(clock, exact(0));
+    offer(clock, lateBy(1, 120));
+    for (let k = 2; k <= 18; k++) offer(clock, lateBy(k, 12));
+    expect(clock.deltaMs(16.7)).toBe(120);
+    offer(clock, lateBy(19, 12));
+    expect(clock.deltaMs(16.7)).toBe(102); // 120 + (12 - 120) / 6
+    offer(clock, lateBy(20, 12));
+    expect(clock.deltaMs(16.7)).toBe(87); // 102 + (12 - 102) / 6
+  });
+
+  it('a sample leaves the Delta ring 64 samples later', () => {
+    const clock = new ServerClock({ stepMs: 200 });
+    feedExact(clock, 0, 63);
+    offer(clock, lateBy(64, 100));
+    offer(clock, lateBy(65, 110));
+    offer(clock, lateBy(66, 120));
+    offer(clock, lateBy(67, 130));
+    feedExact(clock, 68, 127);
+    expect(clock.deltaMs(16.7), 'four high samples still in the ring').toBe(100);
+    offer(clock, exact(128));
+    expect(clock.deltaMs(16.7), 'the 100 left: falls a sixth toward 0').toBeCloseTo(250 / 3, 9);
+    offer(clock, exact(129));
+    expect(clock.deltaMs(16.7)).toBeCloseTo(625 / 9, 9);
+  });
+
+  // ---- offset ----
+
+  it('the offset is the max of stamp - arrival, kept until it is 15 s of arrival behind the newest sample', () => {
+    const clock = new ServerClock();
+    offer(clock, upd(100_000, 9_950)); // 90_050
+    offer(clock, upd(100_050, 10_050)); // 90_000
+    expect(clock.offsetMs(), 'the max, not the latest').toBe(90_050);
+    for (let k = 2; k <= 150; k++) offer(clock, upd(99_950 + 100 * k, 9_950 + 100 * k));
+    expect(clock.offsetMs(), 'newest arrival 24_950: exactly 15 s after 9_950').toBe(90_050);
+    offer(clock, upd(115_050, 25_050));
+    expect(clock.offsetMs(), 'the 90_050 sample aged out').toBe(90_000);
+  });
+
+  it('lateness is measured against the current offset, not the one at the sample', () => {
+    const clock = new ServerClock({ stepMs: 200 });
+    offer(clock, upd(100_000, 10_000)); // 90_000
+    offer(clock, upd(100_100, 10_200)); // 89_900: 100 late
+    expect(clock.deltaMs(16.7)).toBe(100);
+    offer(clock, upd(100_300, 10_250)); // 90_050: offset +50, latenesses 50, 150, 0
+    expect(clock.offsetMs()).toBe(90_050);
+    expect(clock.deltaMs(16.7)).toBe(150);
+  });
+
+  it('a sample raising the offset by more than 1000 empties the ring and raw falls from where it was', () => {
+    const clock = new ServerClock({ stepMs: 200 });
+    offer(clock, upd(100_000, 10_000));
+    offer(clock, upd(100_100, 10_200));
+    offer(clock, upd(100_300, 10_250));
+    offer(clock, upd(101_600, 10_350)); // 91_250: +1200
+    expect(clock.offsetMs()).toBe(91_250);
+    expect(clock.deltaMs(16.7)).toBe(125); // 150 + (0 - 150) / 6
+    offer(clock, upd(101_700, 10_450));
+    expect(clock.deltaMs(16.7)).toBeCloseTo(625 / 6, 9); // 125 + (0 - 125) / 6
+  });
+
+  it('a sample raising the offset by exactly 1000 keeps the ring', () => {
+    const clock = new ServerClock({ stepMs: 200 });
+    offer(clock, upd(100_000, 10_000));
+    offer(clock, upd(100_100, 10_200));
+    offer(clock, upd(100_300, 10_250));
+    offer(clock, upd(101_400, 10_350)); // 91_050: +1000, latenesses 1050, 1150, 1000, 0
+    expect(clock.offsetMs()).toBe(91_050);
+    expect(clock.deltaMs(16.7)).toBe(200);
+  });
+
+  // ---- reset ----
+
+  it('8 updates 5 s late over 1050 ms restart the estimate on the last one', () => {
+    const clock = steadyClock();
+    for (let i = 0; i < 8; i++) offer(clock, upd(101_000 + 150 * i, 16_000 + 150 * i)); // 85_000
+    expect(clock.offsetMs()).toBe(85_000);
+    expect(clock.deltaMs(16.7)).toBe(16.7);
+  });
+
+  it('7 updates 5 s late over 900 ms keep the estimate', () => {
+    const clock = steadyClock();
+    for (let i = 0; i < 7; i++) offer(clock, upd(101_000 + 150 * i, 16_000 + 150 * i));
+    expect(clock.offsetMs()).toBe(90_000);
+  });
+
+  it('8 late updates arriving within 980 ms (a backlog) keep the estimate; over exactly 1000 ms they restart it', () => {
+    const burst = [0, 140, 280, 420, 560, 700, 840, 980];
+    const kept = steadyClock();
+    for (const a of burst) offer(kept, upd(101_000 + a, 16_000 + a));
+    expect(kept.offsetMs(), 'span 980').toBe(90_000);
+    const spanned = [0, 140, 280, 420, 560, 700, 840, 1_000];
+    const reset = steadyClock();
+    for (const a of spanned) offer(reset, upd(101_000 + a, 16_000 + a));
+    expect(reset.offsetMs(), 'span 1000').toBe(85_000);
+  });
+
+  it('a sample within the bound in the middle of a late run ends the run', () => {
+    const clock = steadyClock();
+    for (let i = 0; i < 4; i++) offer(clock, upd(101_000 + 150 * i, 16_000 + 150 * i));
+    offer(clock, upd(106_500, 16_500)); // 90_000: on time
+    for (let j = 0; j < 4; j++) offer(clock, upd(106_600 + 150 * j, 21_600 + 150 * j));
+    expect(clock.offsetMs(), 'two runs of 4').toBe(90_000);
+    for (let j = 4; j < 8; j++) offer(clock, upd(106_600 + 150 * j, 21_600 + 150 * j));
+    expect(clock.offsetMs(), 'the second run reaches 8 over 1050 ms').toBe(85_000);
+  });
+
+  it('a server clock stepped back 5 s restarts the estimate at the 8th older update over 1 s', () => {
+    const clock = steadyClock();
+    for (let i = 0; i < 7; i++) {
+      offer(clock, upd(96_000 + 150 * i, 11_000 + 150 * i)); // 85_000, > 1000 older than 100_900
+      expect(clock.offsetMs(), `older update ${i + 1}`).toBe(90_000);
+      expect(clock.sampleCount(), `older update ${i + 1}`).toBe(10);
+      expect(clock.deltaMs(16.7), `older update ${i + 1}`).toBe(16.7);
+    }
+    offer(clock, upd(97_050, 12_050));
+    expect(clock.offsetMs()).toBe(85_000);
+    expect(clock.sampleCount(), 'the last update of the run is a sample; the count goes on').toBe(
+      11,
+    );
+    expect(clock.deltaMs(16.7)).toBe(16.7);
+    offer(clock, upd(97_200, 12_200));
+    expect(clock.sampleCount(), 'the last sampled stamp is the last of the run').toBe(12);
+    expect(clock.offsetMs()).toBe(85_000);
+  });
+
+  it('an older row within the bound in the middle of a step-back run is ignored and does not end it', () => {
+    const clock = steadyClock();
+    for (let i = 0; i < 4; i++) offer(clock, upd(96_000 + 150 * i, 11_000 + 150 * i));
+    offer(clock, upd(100_500, 11_520)); // 400 older than 100_900
+    for (let i = 4; i < 8; i++) offer(clock, upd(96_000 + 150 * i, 11_000 + 150 * i));
+    expect(clock.offsetMs()).toBe(85_000);
+    expect(clock.sampleCount()).toBe(11);
+  });
+
+  // ---- fallbacks and forgetWrites ----
+
+  it('offsetMs is the fallback, then the battle-window sample, then the write estimate, which a later window does not replace', () => {
+    const clock = new ServerClock({ fallbackOffsetMs: 7_000 });
+    expect(clock.offsetMs()).toBe(7_000);
+    expect(clock.now(1_000)).toBe(8_000);
+    clock.observe(50_000, 10_000);
+    expect(clock.offsetMs()).toBe(40_000);
+    offer(clock, upd(100_000, 10_000));
+    expect(clock.offsetMs()).toBe(90_000);
+    expect(clock.now(20_000)).toBe(110_000);
+    clock.observe(60_000, 30_000);
+    clock.observeWindows([row(1n, 1n)], 31_000);
+    clock.observeWindows([row(1n, 80_000n)], 32_000);
+    expect(clock.offsetMs()).toBe(90_000);
+    expect(clock.now(40_000)).toBe(130_000);
+  });
+
+  // kills: forgetWrites dropping the offset to the fallback, or keeping the forgotten window/ring
+  it('forgetWrites keeps the write estimate as the offset but drops Delta and the count, and any next update is a sample replacing it', () => {
+    const clock = new ServerClock({ fallbackOffsetMs: 7_000 });
+    offer(clock, upd(100_000, 10_000));
+    offer(clock, upd(100_100, 10_100));
+    offer(clock, upd(100_200, 10_200));
+    expect(clock.offsetMs()).toBe(90_000);
+    clock.forgetWrites();
+    expect(clock.offsetMs(), 'the write estimate is kept').toBe(90_000);
+    expect(clock.deltaMs(16.7)).toBeUndefined();
+    expect(clock.sampleCount()).toBe(0);
+    offer(clock, upd(100_050, 50_000)); // older than the forgotten 100_200
+    expect(clock.sampleCount()).toBe(1);
+    expect(clock.offsetMs(), 'the next sample alone, the window emptied').toBe(50_050);
+  });
+
+  // kills: forgetWrites restoring the older battle-window sample over the kept write estimate
+  it('forgetWrites keeps the write estimate over an older battle-window sample until a later window sample replaces it', () => {
+    const clock = new ServerClock({ fallbackOffsetMs: 7_000 });
+    clock.observe(50_000, 10_000);
+    offer(clock, upd(100_000, 10_000));
+    expect(clock.offsetMs()).toBe(90_000);
+    clock.forgetWrites();
+    expect(clock.offsetMs(), 'kept write estimate, not the window 40_000').toBe(90_000);
+    clock.observe(80_000, 20_000);
+    expect(clock.offsetMs(), 'a later battle-window sample replaces it').toBe(60_000);
+  });
+
+  // kills: forgetWrites inventing or clearing an offset when it had no write estimate
+  it('forgetWrites with no write sample leaves the offset unchanged', () => {
+    const fallbackOnly = new ServerClock({ fallbackOffsetMs: 7_000 });
+    fallbackOnly.forgetWrites();
+    expect(fallbackOnly.offsetMs(), 'fallback only').toBe(7_000);
+    const windowed = new ServerClock({ fallbackOffsetMs: 7_000 });
+    windowed.observe(50_000, 10_000);
+    windowed.forgetWrites();
+    expect(windowed.offsetMs(), 'battle-window sample').toBe(40_000);
   });
 });

@@ -11,11 +11,12 @@ import type { PostStackToggles } from '../render/postStack';
 import { whyRemote } from '../render/renderResolver';
 import { activeUnitOf } from '../tactics/wasm';
 import { ownSessions } from '../ui/tradeSessionModel';
-import { deployPanel, resultsPanel, tacticsBattle } from './battleFrame';
-import { QUEUE_CAP, STEP_MS } from './config';
+import { deployPanel, resultsPanel, serverClock, tacticsBattle } from './battleFrame';
+import { QUEUE_CAP, REMOTE_PLAYBACK, STEP_MS } from './config';
 import { contextStack } from './frames';
 import { menuState } from './menu';
 import {
+  frameMs,
   jump,
   lastRendered,
   moveRejectCount,
@@ -83,6 +84,7 @@ export function snapshot() {
           tileX: s.tileX,
           tileY: s.tileY,
           receivedAt: s.receivedAt,
+          writtenAtMs: s.writtenAtMs,
         })),
         row: {
           tileX: character.row.tileX,
@@ -90,6 +92,7 @@ export function snapshot() {
           facing: character.row.facing,
           action: character.row.action,
           moveStartedAtMs: character.row.moveStartedAtMs.toString(),
+          writtenAtMs: character.row.writtenAtMs.toString(),
           receivedAt: character.rowReceivedAt ?? null,
         },
         delayMs,
@@ -102,6 +105,15 @@ export function snapshot() {
         },
       };
     },
+    // The server clock: the offset (server time minus `performance.now()`), Delta read at the
+    // world frame's length (null before the first write sample), the write samples taken and the
+    // playback in use.
+    clock: () => ({
+      offsetMs: serverClock.offsetMs(),
+      deltaMs: serverClock.deltaMs(frameMs()) ?? null,
+      samples: serverClock.sampleCount(),
+      playback: REMOTE_PLAYBACK,
+    }),
     monsterCount: store.monsterCount,
     battleCount: store.battleCount,
     ownMonsters: store.ownMonsters(identity).map((m) => ({

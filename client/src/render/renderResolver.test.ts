@@ -6,9 +6,12 @@
 // model that kills a wrong implementation, making the assertion meaningful (not
 // vacuous). Pattern mirrors slideClock.test.ts §"the test bites".
 
-import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { describe, expect, it, vi } from 'vitest';
 import type { WasmCharacterState } from '../convert/convert';
+import { ServerClock } from '../net/serverClock';
 import type { StoredCharacter } from '../net/store';
+import type { RemotePlayback } from '../shell/config';
 import { adaptiveInterpDelayMs, interpolateHistory } from './interpolation';
 import { TileMap } from './map';
 import {
@@ -16,6 +19,7 @@ import {
   type RemoteWhy,
   RenderResolver,
   type ResolveInput,
+  remoteTimeline,
   walkableIn,
   whyRemote,
 } from './renderResolver';
@@ -53,10 +57,15 @@ function makeChar(
   prevTileY?: number,
   prevReceivedAt?: number,
 ): StoredCharacter {
-  const latestSnap = { tileX: latestTileX, tileY: latestTileY, receivedAt: latestReceivedAt };
+  const latestSnap = {
+    tileX: latestTileX,
+    tileY: latestTileY,
+    receivedAt: latestReceivedAt,
+    writtenAtMs: 0,
+  };
   const prevSnap =
     prevTileX !== undefined && prevReceivedAt !== undefined
-      ? { tileX: prevTileX, tileY: prevTileY ?? 0, receivedAt: prevReceivedAt }
+      ? { tileX: prevTileX, tileY: prevTileY ?? 0, receivedAt: prevReceivedAt, writtenAtMs: 0 }
       : undefined;
   return {
     row: {
@@ -69,6 +78,7 @@ function makeChar(
       moveStartedAtMs: 0n,
       moveQueue: [],
       ackedSeq: 0n,
+      writtenAtMs: 0n,
     },
     receivedAt: latestReceivedAt,
     latest: latestSnap,
@@ -407,9 +417,10 @@ describe('RenderResolver — action/facing passthrough', () => {
         moveStartedAtMs: 0n,
         moveQueue: [],
         ackedSeq: 0n,
+        writtenAtMs: 0n,
       },
       receivedAt: 0,
-      latest: { tileX: 0, tileY: 0, receivedAt: 0 },
+      latest: { tileX: 0, tileY: 0, receivedAt: 0, writtenAtMs: 0 },
       prev: undefined,
       snapshots: [],
       jitterEwma: 0,
@@ -769,6 +780,7 @@ describe('11r-f resolver wiring + evolving-D (ADR-0171)', () => {
       moveStartedAtMs: 0n,
       moveQueue: [],
       ackedSeq: 0n,
+      writtenAtMs: 0n,
     };
   }
 
@@ -984,13 +996,14 @@ describe('11r-f resolver wiring + evolving-D (ADR-0171)', () => {
         moveStartedAtMs: 0n,
         moveQueue: [],
         ackedSeq: 0n,
+        writtenAtMs: 0n,
       },
       receivedAt: 1150,
-      latest: { tileX: 1, tileY: 0, receivedAt: 1150 },
-      prev: { tileX: 0, tileY: 0, receivedAt: 1000 },
+      latest: { tileX: 1, tileY: 0, receivedAt: 1150, writtenAtMs: 0 },
+      prev: { tileX: 0, tileY: 0, receivedAt: 1000, writtenAtMs: 0 },
       snapshots: [
-        { tileX: 0, tileY: 0, receivedAt: 1000 },
-        { tileX: 1, tileY: 0, receivedAt: 1150 },
+        { tileX: 0, tileY: 0, receivedAt: 1000, writtenAtMs: 0 },
+        { tileX: 1, tileY: 0, receivedAt: 1150, writtenAtMs: 0 },
       ],
       jitterEwma: 0,
     };
@@ -1096,17 +1109,18 @@ describe('m23-s7 reduced motion (A11Y-27)', () => {
         moveStartedAtMs: 0n,
         moveQueue: [],
         ackedSeq: 0n,
+        writtenAtMs: 0n,
       },
       receivedAt: 0,
-      latest: { tileX, tileY, receivedAt: 0 },
+      latest: { tileX, tileY, receivedAt: 0, writtenAtMs: 0 },
       prev: undefined,
       snapshots: [],
       jitterEwma: 0,
     };
   }
 
-  const REMOTE_PREV = { tileX: 4, tileY: 5, receivedAt: 0 };
-  const REMOTE_LATEST = { tileX: 5, tileY: 5, receivedAt: 200 };
+  const REMOTE_PREV = { tileX: 4, tileY: 5, receivedAt: 0, writtenAtMs: 0 };
+  const REMOTE_LATEST = { tileX: 5, tileY: 5, receivedAt: 200, writtenAtMs: 0 };
 
   /** The DECOUPLED remote fixture. The authoritative row sits on
    *  (9,9) while every snapshot sits on (4,5)/(5,5).
@@ -1129,6 +1143,7 @@ describe('m23-s7 reduced motion (A11Y-27)', () => {
         moveStartedAtMs: 0n,
         moveQueue: [],
         ackedSeq: 0n,
+        writtenAtMs: 0n,
       },
       receivedAt: 200,
       latest: REMOTE_LATEST,
@@ -1521,6 +1536,7 @@ describe('np-a remote continuation and slew (real store into the resolver)', () 
       moveStartedAtMs: 0n,
       moveQueue: [],
       ackedSeq: 0n,
+      writtenAtMs: 0n,
     };
   }
 
@@ -2406,6 +2422,7 @@ describe('whyRemote: the branch, delay and last cause of each remote drawn', () 
       moveStartedAtMs: 0n,
       moveQueue: [],
       ackedSeq: 0n,
+      writtenAtMs: 0n,
     };
   }
 
@@ -3174,6 +3191,7 @@ describe('record and replay through a fresh store and resolver', () => {
       moveStartedAtMs: 0n,
       moveQueue: [],
       ackedSeq: 0n,
+      writtenAtMs: 0n,
     };
   }
 
@@ -3229,10 +3247,14 @@ describe('record and replay through a fresh store and resolver', () => {
     walkable: Array.from({ length: 900 }, () => true),
   });
 
-  type PlainRow = Omit<StoreCharacter, 'entityId' | 'moveStartedAtMs' | 'ackedSeq'> & {
+  type PlainRow = Omit<
+    StoreCharacter,
+    'entityId' | 'moveStartedAtMs' | 'ackedSeq' | 'writtenAtMs'
+  > & {
     readonly entityId: string;
     readonly moveStartedAtMs: string;
     readonly ackedSeq: string;
+    readonly writtenAtMs: string;
   };
   interface RowLog {
     readonly row: PlainRow;
@@ -3260,6 +3282,7 @@ describe('record and replay through a fresh store and resolver', () => {
       entityId: r.entityId.toString(),
       moveStartedAtMs: r.moveStartedAtMs.toString(),
       ackedSeq: r.ackedSeq.toString(),
+      writtenAtMs: r.writtenAtMs.toString(),
     };
   }
 
@@ -3269,6 +3292,7 @@ describe('record and replay through a fresh store and resolver', () => {
       entityId: BigInt(p.entityId),
       moveStartedAtMs: BigInt(p.moveStartedAtMs),
       ackedSeq: BigInt(p.ackedSeq),
+      writtenAtMs: BigInt(p.writtenAtMs),
     };
   }
 
@@ -3464,5 +3488,499 @@ describe('record and replay through a fresh store and resolver', () => {
     }
     expect(next, 'every row was applied').toBe(queue.length);
     expect(plain(frames)).toEqual(rec.frames);
+  });
+});
+
+describe('clock playback: a remote placed at its write stamps and read at serverNow - Delta - STEP_MS', () => {
+  const ID = 7n;
+  const ALWAYS = (): boolean => true;
+
+  type Timeline = ResolveInput['timeline'];
+  type Steps = NonNullable<StoredCharacter['positionChanges']>;
+  type Drawn = ReturnType<RenderResolver['resolve']>[number];
+
+  /** One snapshot: tile, write stamp `w` (server ms) and local arrival `at`. */
+  interface Stamped {
+    readonly x: number;
+    readonly y: number;
+    readonly w: number;
+    readonly at: number;
+  }
+
+  /** A hand-built remote whose ring is `snaps` (oldest first), with the given position changes. */
+  function stamped(snaps: readonly Stamped[], steps: Steps = []): StoredCharacter {
+    const ring = snaps.map((s) => ({ tileX: s.x, tileY: s.y, receivedAt: s.at, writtenAtMs: s.w }));
+    const latest = ring[ring.length - 1]!;
+    return {
+      row: {
+        entityId: ID,
+        zoneId: 1,
+        tileX: latest.tileX,
+        tileY: latest.tileY,
+        facing: 'East',
+        action: 'Walking',
+        moveStartedAtMs: 0n,
+        moveQueue: [],
+        ackedSeq: 0n,
+        writtenAtMs: BigInt(latest.writtenAtMs),
+      },
+      receivedAt: latest.receivedAt,
+      latest,
+      prev: ring.length > 1 ? ring[ring.length - 2] : undefined,
+      snapshots: ring,
+      jitterEwma: 0,
+      positionChanges: steps,
+      turnedInPlace: false,
+    };
+  }
+
+  /** The timeline whose render time is `t`, with Delta `deltaMs`. */
+  function at(t: number, deltaMs = 40): Timeline {
+    return { serverNowMs: t + deltaMs, deltaMs };
+  }
+
+  function drawOne(
+    resolver: RenderResolver,
+    c: StoredCharacter,
+    now: number,
+    timeline: Timeline,
+    walkable?: ResolveInput['walkable'],
+  ): Drawn {
+    const out = resolver.resolve(makeInput({ characters: [c], now, timeline, walkable }));
+    expect(out).toHaveLength(1);
+    return out[0]!;
+  }
+
+  // A(0,0) written at 1000, B(1,0) at 1200, both arriving in one burst at 5000/5001.
+  const BUNCHED = stamped([
+    { x: 0, y: 0, w: 1000, at: 5000 },
+    { x: 1, y: 0, w: 1200, at: 5001 },
+  ]);
+
+  // East walk written 1000/1200/1400, arriving 5000/5200/5400, steps 200 ms apart.
+  const WALK_EAST = stamped(
+    [
+      { x: 0, y: 0, w: 1000, at: 5000 },
+      { x: 1, y: 0, w: 1200, at: 5200 },
+      { x: 2, y: 0, w: 1400, at: 5400 },
+    ],
+    [
+      { dx: 1, dy: 0, arrivedAt: 5200 },
+      { dx: 1, dy: 0, arrivedAt: 5400 },
+    ],
+  );
+
+  // --- placement by write stamp ---------------------------------------------------------------
+
+  it('a bunched pair is read between its write stamps: t 1300 (serverNow 1340, Delta 40) draws x 0.5', () => {
+    const e = drawOne(new RenderResolver(STEP_MS), BUNCHED, 5010, at(1300, 40));
+    expect(e.x).toBe(0.5);
+    expect(e.y).toBe(0);
+  });
+
+  it.each([
+    { t: 10_000, x: 0 },
+    { t: 10_100, x: 0.5 },
+    { t: 10_200, x: 1 },
+  ])('a step from rest written at W=10000 (the row before 5000 ms earlier) draws x $x at t $t', ({
+    t,
+    x,
+  }) => {
+    const c = stamped([
+      { x: 0, y: 0, w: 5000, at: 0 },
+      { x: 1, y: 0, w: 10_000, at: 1000 },
+    ]);
+    const e = drawOne(new RenderResolver(STEP_MS), c, 1050, at(t));
+    expect(e.x).toBe(x);
+    expect(e.y).toBe(0);
+  });
+
+  it('a walking remote keeps the walk idle span: a 500 ms gap between write stamps is crossed at its own pace', () => {
+    // Stamps 1000 -> 1500 is 500 ms, under the 600 ms walk window: r 1250 is halfway, x 1.5.
+    const c = stamped(
+      [
+        { x: 0, y: 0, w: 800, at: 5000 },
+        { x: 1, y: 0, w: 1000, at: 5300 },
+        { x: 2, y: 0, w: 1500, at: 5800 },
+      ],
+      [
+        { dx: 1, dy: 0, arrivedAt: 5300 },
+        { dx: 1, dy: 0, arrivedAt: 5800 },
+      ],
+    );
+    const e = drawOne(new RenderResolver(STEP_MS), c, 5900, at(1450), ALWAYS);
+    expect(e.x).toBeCloseTo(1.5, 9);
+    expect(e.y).toBe(0);
+  });
+
+  it('only the newest run of non-decreasing write stamps is read: stamps 3000, 1000, 1200 read as 1000, 1200', () => {
+    const c = stamped([
+      { x: 3, y: 0, w: 3000, at: 4000 },
+      { x: 0, y: 0, w: 1000, at: 5000 },
+      { x: 1, y: 0, w: 1200, at: 5001 },
+    ]);
+    const e = drawOne(new RenderResolver(STEP_MS), c, 5010, at(1300));
+    expect(e.x).toBe(0.5);
+    expect(e.y).toBe(0);
+  });
+
+  // --- continuation follows the write stamps ---------------------------------------------------
+
+  it('a straight walk read 50 ms past its newest write stamp is continued a quarter tile', () => {
+    // r = 1650 - 200 = 1450, 50 ms past W 1400 at a 200 ms cadence; local now is 100 ms after arrival.
+    const e = drawOne(new RenderResolver(STEP_MS), WALK_EAST, 5500, at(1650), ALWAYS);
+    expect(e.x).toBeCloseTo(2.25, 9);
+    expect(e.y).toBe(0);
+  });
+
+  it('a straight walk read 200 ms past its newest write stamp is continued half a tile and no more', () => {
+    const e = drawOne(new RenderResolver(STEP_MS), WALK_EAST, 5500, at(1800), ALWAYS);
+    expect(e.x).toBeCloseTo(2.5, 9);
+    expect(e.y).toBe(0);
+  });
+
+  it('a straight walk read before its newest write stamp is interpolated, however long ago the row arrived', () => {
+    // Local now 5900 is 500 ms after the newest arrival; r = 1300 sits between stamps 1200 and 1400.
+    const e = drawOne(new RenderResolver(STEP_MS), WALK_EAST, 5900, at(1500), ALWAYS);
+    expect(e.x).toBeCloseTo(1.5, 9);
+    expect(e.y).toBe(0);
+  });
+
+  it('a straight walk read exactly at its newest write stamp holds on the newest tile', () => {
+    const e = drawOne(new RenderResolver(STEP_MS), WALK_EAST, 5900, at(1600), ALWAYS);
+    expect(e.x).toBe(2);
+    expect(e.y).toBe(0);
+  });
+
+  // --- a clock with no sample yet ----------------------------------------------------------------
+
+  it('with a null timeline a remote targets its newest tile', () => {
+    const c = stamped([
+      { x: 0, y: 0, w: 1000, at: 5000 },
+      { x: 1, y: 0, w: 1200, at: 5200 },
+    ]);
+    const e = drawOne(new RenderResolver(STEP_MS), c, 5300, null);
+    expect(e.x).toBe(1);
+    expect(e.y).toBe(0);
+  });
+
+  it('with a null timeline a straight walk is not continued past its newest tile', () => {
+    const e = drawOne(new RenderResolver(STEP_MS), WALK_EAST, 5900, null, ALWAYS);
+    expect(e.x).toBe(2);
+    expect(e.y).toBe(0);
+  });
+
+  it('with a null timeline the account reports a delay of 0', () => {
+    const e = drawOne(new RenderResolver(STEP_MS), BUNCHED, 5010, null);
+    expect(whyRemote(e)?.delayMs).toBe(0);
+  });
+
+  it('with a timeline the account reports Delta as the delay', () => {
+    const e = drawOne(new RenderResolver(STEP_MS), BUNCHED, 5010, at(1300, 40));
+    expect(whyRemote(e)?.delayMs).toBe(40);
+  });
+
+  // --- the render time does not step back by up to STEP_MS -------------------------------------
+
+  // Stamps 1200..1800 on x 0..3, arriving far after every local now (the arrival path reads x 0).
+  const LADDER = stamped([
+    { x: 0, y: 0, w: 1200, at: 50_000 },
+    { x: 1, y: 0, w: 1400, at: 50_200 },
+    { x: 2, y: 0, w: 1600, at: 50_400 },
+    { x: 3, y: 0, w: 1800, at: 50_600 },
+  ]);
+
+  it('a render time 100 ms behind the last clock frame keeps the last render time', () => {
+    const resolver = new RenderResolver(STEP_MS);
+    expect(drawOne(resolver, LADDER, 10_000, at(2000, 40)).x).toBe(3);
+    // Delta rose by 100: tTarget 1900 would read r 1700 (x 2.5); t stays 2000, r 1800 (x 3).
+    expect(drawOne(resolver, LADDER, 11_000, at(1900, 140)).x).toBe(3);
+  });
+
+  it('a render time exactly STEP_MS behind the last clock frame keeps the last render time', () => {
+    const resolver = new RenderResolver(STEP_MS);
+    drawOne(resolver, LADDER, 10_000, at(2000));
+    expect(drawOne(resolver, LADDER, 11_000, at(1800)).x).toBe(3);
+  });
+
+  it('a render time STEP_MS + 1 behind the last clock frame is taken', () => {
+    const resolver = new RenderResolver(STEP_MS);
+    drawOne(resolver, LADDER, 10_000, at(2000));
+    // t 1799 -> r 1599, 199 ms into the 1400 -> 1600 bracket.
+    expect(drawOne(resolver, LADDER, 11_000, at(1799)).x).toBeCloseTo(1.995, 9);
+  });
+
+  it('a render time 500 ms behind the last clock frame is taken', () => {
+    const resolver = new RenderResolver(STEP_MS);
+    drawOne(resolver, LADDER, 10_000, at(2000));
+    // t 1500 -> r 1300, halfway from stamp 1200 to 1400.
+    expect(drawOne(resolver, LADDER, 11_000, at(1500)).x).toBeCloseTo(0.5, 9);
+  });
+
+  it('reset() forgets the last render time', () => {
+    const resolver = new RenderResolver(STEP_MS);
+    drawOne(resolver, LADDER, 10_000, at(2000));
+    resolver.reset();
+    expect(drawOne(resolver, LADDER, 11_000, at(1900)).x).toBeCloseTo(2.5, 9);
+  });
+
+  it.each([
+    { between: null, label: 'null' },
+    { between: undefined, label: 'undefined' },
+  ])('a frame with a $label timeline forgets the last render time', ({ between }) => {
+    const resolver = new RenderResolver(STEP_MS);
+    drawOne(resolver, LADDER, 10_000, at(2000));
+    drawOne(resolver, LADDER, 11_000, between);
+    expect(drawOne(resolver, LADDER, 12_000, at(1900)).x).toBeCloseTo(2.5, 9);
+  });
+
+  // --- slew and the legacy fallback stay on the local frame clock --------------------------------
+
+  it('a server clock jumping 10 s between frames 16 ms apart moves the remote 16/200 of a tile', () => {
+    const c = stamped([
+      { x: 0, y: 0, w: 1000, at: 5000 },
+      { x: 1, y: 0, w: 1200, at: 5200 },
+    ]);
+    const resolver = new RenderResolver(STEP_MS);
+    // t 1000 reads r 800, clamped on the oldest tile; t 11000 reads the newest tile.
+    expect(drawOne(resolver, c, 5100, at(1000)).x).toBe(0);
+    const e = drawOne(resolver, c, 5116, at(11_000));
+    expect(e.x).toBeCloseTo(16 / STEP_MS, 9);
+    expect(e.y).toBe(0);
+  });
+
+  it('a character with no snapshot ring is drawn by the prev/latest fallback whatever the timeline', () => {
+    // prev (0,0)@0, latest (1,0)@200: local now 300 reads 100, halfway.
+    const c = makeChar(ID, 1, 0, 200, 0, 0, 0);
+    const out = new RenderResolver(STEP_MS).resolve(
+      makeInput({ characters: [c], now: 300, timeline: { serverNowMs: 99_999, deltaMs: 40 } }),
+    );
+    expect(out[0]!.x).toBeCloseTo(0.5, 9);
+    expect(out[0]!.y).toBe(0);
+  });
+
+  it('a timeline given as undefined draws every frame exactly as an input without the field', () => {
+    const nows = [5500, 5516, 5600, 5700, 5800, 5900, 6000, 6100];
+    const plainRun = new RenderResolver(STEP_MS);
+    const undefinedRun = new RenderResolver(STEP_MS);
+    for (const now of nows) {
+      const a = plainRun.resolve(makeInput({ characters: [WALK_EAST], now, walkable: ALWAYS }));
+      const b = undefinedRun.resolve(
+        makeInput({ characters: [WALK_EAST], now, walkable: ALWAYS, timeline: undefined }),
+      );
+      expect(b.map((e) => [e.x, e.y, e.action])).toEqual(a.map((e) => [e.x, e.y, e.action]));
+      expect(b.map((e) => whyRemote(e)?.delayMs)).toEqual(a.map((e) => whyRemote(e)?.delayMs));
+      expect(b.map((e) => whyRemote(e)?.branch)).toEqual(a.map((e) => whyRemote(e)?.branch));
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// wr261204-p.8: a row trace recorded on the wr261204-v rig, replayed at the flag's default
+// ---------------------------------------------------------------------------
+//
+// The snapshot is master's adaptive renderer at 66d6e2ed on the same trace. A slice that changes
+// how the adaptive renderer draws regenerates the snapshot (or retires this test).
+
+/** ['R', kind (0 insert, 1 update), entityId, zoneId, tileX, tileY, facing, action,
+ *  moveStartedAtMs, writtenAtMs, arrivalMs, fromZoneId (an update's old zone; null on an insert)] */
+type ReplayRow = [
+  'R',
+  number,
+  string,
+  number,
+  number,
+  number,
+  string,
+  string,
+  string,
+  string,
+  number,
+  number | null,
+];
+/** ['F', the `now` stepWorldFrame got] */
+type ReplayFrame = ['F', number];
+/** [x, y, action, facing, branch, delayMs] */
+type ReplayDrawn = [number, number, string, string, string, number];
+type ReplaySnapshotFrame = Record<string, ReplayDrawn>;
+interface ReplayFixture {
+  readonly source: string;
+  readonly generatedBy: string;
+  readonly stepMs: number;
+  readonly zoneId: number;
+  readonly map: { readonly width: number; readonly height: number; readonly walkable: string };
+  readonly ownEntityId: string;
+  readonly events: readonly (ReplayRow | ReplayFrame)[];
+  readonly snapshot: readonly ReplaySnapshotFrame[];
+}
+
+describe('wr261204-p.8: a recorded rig trace replays at the default flag as master drew it', () => {
+  let cached: ReplayFixture | undefined;
+  /** The committed fixture; a missing file throws (ENOENT), so the tests fail, never skip. */
+  const fixture = (): ReplayFixture => {
+    cached ??= JSON.parse(
+      readFileSync(new URL('./remoteReplay.fixture.json', import.meta.url), 'utf8'),
+    ) as ReplayFixture;
+    return cached;
+  };
+
+  /** Every frame's drawn entities, serialized as the snapshot was (JSON), and the clock's write
+   *  samples at the end. */
+  function replay(playback: RemotePlayback): {
+    readonly frames: ReplaySnapshotFrame[];
+    readonly samples: number;
+  } {
+    const fx = fixture();
+    const store = new AuthoritativeStore(fx.stepMs);
+    const clock = new ServerClock({ stepMs: fx.stepMs });
+    const resolver = new RenderResolver(fx.stepMs);
+    const walkable = walkableIn({
+      width: fx.map.width,
+      height: fx.map.height,
+      walkable: [...fx.map.walkable].map((c) => c === '1'),
+    });
+    const own = BigInt(fx.ownEntityId);
+    const frames: ReplaySnapshotFrame[] = [];
+    for (const e of fx.events) {
+      if (e[0] === 'R') {
+        const [
+          ,
+          kind,
+          id,
+          zoneId,
+          tileX,
+          tileY,
+          facing,
+          action,
+          started,
+          written,
+          arrivalMs,
+          from,
+        ] = e;
+        const row: StoreCharacter = {
+          entityId: BigInt(id),
+          zoneId,
+          tileX,
+          tileY,
+          facing: facing as StoreCharacter['facing'],
+          action: action as StoreCharacter['action'],
+          moveStartedAtMs: BigInt(started),
+          moveQueue: [],
+          ackedSeq: 0n,
+          writtenAtMs: BigInt(written),
+        };
+        // The own character is drawn by the slide clock, never by the remote path.
+        if (row.entityId !== own) store.upsertCharacter(row, arrivalMs);
+        if (kind === 1 && from === null) throw new Error(`fixture: an update of ${id} has no zone`);
+        clock.offerRow(
+          kind === 1 ? { kind: 'update', fromZoneId: from as number } : { kind: 'insert' },
+          row,
+          arrivalMs,
+          fx.zoneId,
+        );
+      } else {
+        const now = e[1];
+        const out = resolver.resolve({
+          characters: store.characters(),
+          ownEntityId: own,
+          predicted: undefined,
+          snapped: false,
+          now,
+          currentZoneId: fx.zoneId,
+          reduceMotion: false,
+          walkable,
+          timeline: remoteTimeline(playback, clock, 1000 / 60, now),
+        });
+        const frame: Record<string, unknown[]> = {};
+        for (const ent of out) {
+          const why = whyRemote(ent);
+          frame[String(ent.entityId)] = [
+            ent.x,
+            ent.y,
+            ent.action,
+            ent.facing,
+            why?.branch ?? null,
+            why?.delayMs ?? null,
+          ];
+        }
+        frames.push(frame as ReplaySnapshotFrame);
+      }
+    }
+    // The snapshot went through JSON: the same round trip here (a -0 reads as 0 on both sides).
+    return {
+      frames: JSON.parse(JSON.stringify(frames)) as ReplaySnapshotFrame[],
+      samples: clock.sampleCount(),
+    };
+  }
+
+  /** Every (frame, entity) where the two runs differ, as one line each. */
+  function differences(
+    got: readonly ReplaySnapshotFrame[],
+    want: readonly ReplaySnapshotFrame[],
+  ): { readonly frame: number; readonly line: string }[] {
+    const out: { frame: number; line: string }[] = [];
+    const n = Math.max(got.length, want.length);
+    for (let i = 0; i < n; i += 1) {
+      const g = got[i] ?? {};
+      const w = want[i] ?? {};
+      for (const id of new Set([...Object.keys(g), ...Object.keys(w)])) {
+        const a = JSON.stringify(g[id] ?? null);
+        const b = JSON.stringify(w[id] ?? null);
+        if (a !== b) out.push({ frame: i, line: `frame ${i}, entity ${id}: ${a}, snapshot ${b}` });
+      }
+    }
+    return out;
+  }
+
+  it('the flag at its default draws every remote exactly where master`s renderer drew it [wr261204-p.8]', async () => {
+    const { resolveRemotePlayback } = await import('../shell/config');
+    const warn = vi.fn<(msg: string) => void>();
+    const playback = resolveRemotePlayback(undefined, false, warn);
+    const fx = fixture();
+    const got = replay(playback).frames;
+    expect(differences(got, fx.snapshot)[0]?.line, 'the first frame that differs').toBeUndefined();
+    expect(got).toEqual(fx.snapshot);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('the clock playback differs from the snapshot in 100 frames or more, with 64 write samples or more [wr261204-p.8]', () => {
+    const fx = fixture();
+    const run = replay('clock');
+    const frames = new Set(differences(run.frames, fx.snapshot).map((d) => d.frame));
+    expect(frames.size).toBeGreaterThanOrEqual(100);
+    expect(run.samples).toBeGreaterThanOrEqual(64);
+  });
+
+  it('the fixture is a long remote walk with mid-step frames, every branch and update rows [wr261204-p.8]', () => {
+    const fx = fixture();
+    const frameEvents = fx.events.filter((e) => e[0] === 'F');
+    expect(frameEvents.length).toBeGreaterThanOrEqual(1_000);
+    expect(fx.snapshot.length).toBe(frameEvents.length);
+    const framesPerId = new Map<string, number>();
+    let pairs = 0;
+    let offInteger = 0;
+    const branches = new Set<string>();
+    for (const frame of fx.snapshot) {
+      for (const [id, [x, y, , , branch]] of Object.entries(frame)) {
+        framesPerId.set(id, (framesPerId.get(id) ?? 0) + 1);
+        pairs += 1;
+        if (!Number.isInteger(x) || !Number.isInteger(y)) offInteger += 1;
+        branches.add(branch);
+      }
+    }
+    expect(
+      Math.max(0, ...framesPerId.values()),
+      'one remote in 1,000 frames',
+    ).toBeGreaterThanOrEqual(1_000);
+    expect(offInteger / pairs, 'mid-step share of the drawn pairs').toBeGreaterThanOrEqual(0.1);
+    for (const b of ['interpolate', 'hold', 'continue']) {
+      expect(branches.has(b), `the branch ${b} occurs`).toBe(true);
+    }
+    expect(fx.map.walkable.length).toBe(fx.map.width * fx.map.height);
+    const rows = fx.events.filter((e): e is ReplayRow => e[0] === 'R');
+    expect(
+      rows.filter((r) => r[1] === 1).length,
+      'update rows in the trace',
+    ).toBeGreaterThanOrEqual(64);
   });
 });

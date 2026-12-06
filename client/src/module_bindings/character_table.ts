@@ -33,4 +33,5 @@ export default __t.row({
     return __t.array(MoveInput).name("move_queue");
   },
   ackedSeq: __t.u64().name("acked_seq"),
+  writtenAtMs: __t.i64().name("written_at_ms"),
 });

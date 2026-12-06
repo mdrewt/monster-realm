@@ -65,6 +65,7 @@ function char(entityId: bigint, tileX: number, tileY: number): StoreCharacter {
     moveStartedAtMs: 0n,
     moveQueue: [],
     ackedSeq: 0n,
+    writtenAtMs: 0n,
   };
 }
 function player(identity: string, entityId: bigint): StorePlayer {
@@ -112,6 +113,64 @@ describe('AuthoritativeStore: receivedAt + snapshot ring buffer history (interp 
     s.upsertCharacter(char(1n, 2, 0), 1400); // snap C — ring grows (≥ 3 kept up to INTERP_MAX_DEPTH=4)
     expect(s.character(1n)!.latest).toMatchObject({ tileX: 2, receivedAt: 1400 });
     expect(s.character(1n)!.prev).toMatchObject({ tileX: 1, receivedAt: 1200 }); // B (second-newest)
+  });
+});
+
+describe('AuthoritativeStore: each snapshot carries its row write stamp', () => {
+  const stamped = (
+    tileX: number,
+    tileY: number,
+    writtenAtMs: bigint,
+    zoneId = 0,
+  ): StoreCharacter => ({
+    ...char(1n, tileX, tileY),
+    zoneId,
+    moveStartedAtMs: writtenAtMs + 77n,
+    writtenAtMs,
+  });
+
+  it('a position row makes a snapshot whose writtenAtMs is the row stamp, beside its arrival time', () => {
+    const s = new AuthoritativeStore();
+    s.upsertCharacter(stamped(0, 0, 1_700_000_000_000n), 1000);
+    s.upsertCharacter(stamped(1, 0, 1_700_000_000_200n), 1230);
+    const snaps = s.character(1n)!.snapshots;
+    expect(snaps).toEqual([
+      { tileX: 0, tileY: 0, receivedAt: 1000, writtenAtMs: 1_700_000_000_000 },
+      { tileX: 1, tileY: 0, receivedAt: 1230, writtenAtMs: 1_700_000_000_200 },
+    ]);
+    expect(s.character(1n)!.latest.writtenAtMs).toBe(1_700_000_000_200);
+  });
+
+  it('a same-tile row with a newer stamp changes no snapshot writtenAtMs', () => {
+    const s = new AuthoritativeStore();
+    s.upsertCharacter(stamped(0, 0, 1_700_000_000_000n), 1000);
+    s.upsertCharacter(stamped(1, 0, 1_700_000_000_200n), 1200);
+    s.upsertCharacter(stamped(1, 0, 1_700_000_000_400n), 1400);
+    const stored = s.character(1n)!;
+    expect(stored.snapshots.map((snap) => snap.writtenAtMs)).toEqual([
+      1_700_000_000_000, 1_700_000_000_200,
+    ]);
+    expect(stored.row.writtenAtMs).toBe(1_700_000_000_400n);
+  });
+
+  it('a snap on a jump of more than one tile starts the ring with the new row stamp', () => {
+    const s = new AuthoritativeStore();
+    s.upsertCharacter(stamped(0, 0, 1_700_000_000_000n), 1000);
+    s.upsertCharacter(stamped(1, 0, 1_700_000_000_200n), 1200);
+    s.upsertCharacter(stamped(5, 0, 1_700_000_000_400n), 1400);
+    expect(s.character(1n)!.snapshots).toEqual([
+      { tileX: 5, tileY: 0, receivedAt: 1400, writtenAtMs: 1_700_000_000_400 },
+    ]);
+  });
+
+  it('a snap on a zone change starts the ring with the new row stamp', () => {
+    const s = new AuthoritativeStore();
+    s.upsertCharacter(stamped(0, 0, 1_700_000_000_000n), 1000);
+    s.upsertCharacter(stamped(1, 0, 1_700_000_000_200n), 1200);
+    s.upsertCharacter(stamped(1, 1, 1_700_000_000_600n, 3), 1400);
+    expect(s.character(1n)!.snapshots).toEqual([
+      { tileX: 1, tileY: 1, receivedAt: 1400, writtenAtMs: 1_700_000_000_600 },
+    ]);
   });
 });
 
@@ -265,13 +324,13 @@ describe('AuthoritativeStore np-a: same-tile debounce and the position-change re
     }
     const w = walk.character(1n)!;
     expect(w.snapshots).toEqual([
-      { tileX: 4, tileY: 0, receivedAt: 2600 },
-      { tileX: 5, tileY: 0, receivedAt: 3000 },
-      { tileX: 6, tileY: 0, receivedAt: 3400 },
-      { tileX: 7, tileY: 0, receivedAt: 3800 },
+      { tileX: 4, tileY: 0, receivedAt: 2600, writtenAtMs: 0 },
+      { tileX: 5, tileY: 0, receivedAt: 3000, writtenAtMs: 0 },
+      { tileX: 6, tileY: 0, receivedAt: 3400, writtenAtMs: 0 },
+      { tileX: 7, tileY: 0, receivedAt: 3800, writtenAtMs: 0 },
     ]);
-    expect(w.latest).toEqual({ tileX: 7, tileY: 0, receivedAt: 3800 });
-    expect(w.prev).toEqual({ tileX: 6, tileY: 0, receivedAt: 3400 });
+    expect(w.latest).toEqual({ tileX: 7, tileY: 0, receivedAt: 3800, writtenAtMs: 0 });
+    expect(w.prev).toEqual({ tileX: 6, tileY: 0, receivedAt: 3400, writtenAtMs: 0 });
     expect(w.receivedAt).toBe(3800);
     // Seven step intervals of 400 ms, each deviating 200 ms from STEP_MS:
     //   e_n = 0.125 * 200 + 0.875 * e_(n-1) = 25 + 0.875 * e_(n-1)
@@ -432,7 +491,9 @@ describe('AuthoritativeStore np-a: same-tile debounce and the position-change re
     // Zone change on the same tile: a snap, not a same-tile update.
     s.upsertCharacter(rowAt(1, 0, { zoneId: 2 }), 300);
     expect(s.character(1n)!.positionChanges).toEqual([]);
-    expect(s.character(1n)!.snapshots).toEqual([{ tileX: 1, tileY: 0, receivedAt: 300 }]);
+    expect(s.character(1n)!.snapshots).toEqual([
+      { tileX: 1, tileY: 0, receivedAt: 300, writtenAtMs: 0 },
+    ]);
     expect(s.character(1n)!.row.zoneId).toBe(2);
 
     s.upsertCharacter(rowAt(2, 0, { zoneId: 2 }), 400);
@@ -2424,6 +2485,7 @@ describe('AuthoritativeStore: upsertCharacter snap-on-teleport (M12.5d-2)', () =
       moveStartedAtMs: 0n,
       moveQueue: [],
       ackedSeq: 0n,
+      writtenAtMs: 0n,
     };
   }
 
@@ -3262,6 +3324,7 @@ describe('AuthoritativeStore ADR-0090 RT-BURST-CHAIN-01: burst detection synthet
       moveStartedAtMs: 0n,
       moveQueue: [],
       ackedSeq: 0n,
+      writtenAtMs: 0n,
     };
   }
 

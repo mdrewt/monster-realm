@@ -180,6 +180,7 @@ function batch(): void {
       moveStartedAtMs: 0n,
       moveQueue: [] as WasmMoveInput[],
       ackedSeq: BigInt(H.sends.length),
+      writtenAtMs: 0n,
     },
     clock.t,
   );
@@ -259,6 +260,7 @@ function seedFacedNpc(): void {
       moveStartedAtMs: 0n,
       moveQueue: [] as WasmMoveInput[],
       ackedSeq: 0n,
+      writtenAtMs: 0n,
     },
     clock.t,
   );
@@ -527,6 +529,7 @@ function seedSecondNpc(): void {
       moveStartedAtMs: 0n,
       moveQueue: [] as WasmMoveInput[],
       ackedSeq: 0n,
+      writtenAtMs: 0n,
     },
     clock.t,
   );
@@ -684,6 +687,7 @@ describe('main.ts world-sheet hint bar over the real shell (runtime, uif-12)', {
         moveStartedAtMs: 0n,
         moveQueue: [] as WasmMoveInput[],
         ackedSeq: 0n,
+        writtenAtMs: 0n,
       },
       clock.t,
     );

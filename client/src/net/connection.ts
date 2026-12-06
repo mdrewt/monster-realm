@@ -81,8 +81,9 @@ import {
   skillRowToStore,
   speciesRowToStore,
 } from './rowConvert';
+import type { RowOffer } from './serverClock';
 import type { TargetKind } from './shellDocument';
-import type { AuthoritativeStore } from './store';
+import type { AuthoritativeStore, StoreCharacter } from './store';
 import { createOwnerViewReconciler, OWNER_VIEWS } from './viewReconcile';
 import { isOwnZoneChange } from './warpDetect';
 import {
@@ -137,6 +138,10 @@ export interface ConnectionOptions {
   /** Called when the own entity crosses a zone boundary.
    *  Receives the new zone id so the caller can reload the map and reset prediction. */
   readonly onOwnWarp?: (newZoneId: number) => void;
+  /** Each `character` row the SDK delivers, after the store holds it: how it came (an insert, or
+   *  an update with the zone the row was in before), the row, and the local arrival time the
+   *  store was given. */
+  readonly onCharacterRow?: (offer: RowOffer, row: StoreCharacter, arrivalMs: number) => void;
   /** The world scope settled (true: the own character row's set and its zone's set are both
    *  applied, so the store holds the own zone's characters) or is not settled (false: a
    *  connection's scope has just opened, a warp into a zone not yet applied, a lost own row, a
@@ -484,8 +489,11 @@ export function connect(opts: ConnectionOptions): Connection {
           throw err;
         }
       };
-    const ingestChar = (row: SdkCharacterRow): void => {
-      store.upsertCharacter(characterRowToStore(row), performance.now());
+    const ingestChar = (row: SdkCharacterRow, offer: RowOffer): void => {
+      const arrivalMs = performance.now();
+      const character = characterRowToStore(row);
+      store.upsertCharacter(character, arrivalMs);
+      opts.onCharacterRow?.(offer, character, arrivalMs);
       batcher.schedule();
     };
     // The own rows decide the world scope (the entity id names the own-row set, the own
@@ -496,7 +504,7 @@ export function connect(opts: ConnectionOptions): Connection {
     };
     conn.db.character.onInsert(
       recoverViewsOnThrow((_ctx, row) => {
-        ingestChar(row as unknown as SdkCharacterRow);
+        ingestChar(row as unknown as SdkCharacterRow, { kind: 'insert' });
         scopeIfOwn(row as unknown as SdkCharacterRow);
       }),
     );
@@ -513,7 +521,10 @@ export function connect(opts: ConnectionOptions): Connection {
             opts.onOwnWarp(newSdkRow.zoneId);
           }
         }
-        ingestChar(newSdkRow);
+        ingestChar(newSdkRow, {
+          kind: 'update',
+          fromZoneId: (oldRow as unknown as SdkCharacterRow).zoneId,
+        });
         scopeIfOwn(newSdkRow);
       }),
     );

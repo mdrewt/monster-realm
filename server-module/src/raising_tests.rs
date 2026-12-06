@@ -2478,6 +2478,7 @@ mod nh {
                 sprite_id: 0,
                 move_queue: vec![],
                 acked_seq: 0,
+                written_at_ms: 0,
             });
         }
         fn snapshot(&self) -> Vec<Vec<u8>> {
@@ -3329,6 +3330,7 @@ mod nh {
                 sprite_id: 0,
                 move_queue: vec![],
                 acked_seq: 0,
+                written_at_ms: 0,
             });
         }
     }
@@ -3397,6 +3399,7 @@ mod nh {
             sprite_id: 0,
             move_queue: vec![],
             acked_seq: 0,
+            written_at_ms: 0,
         });
         let mut m = monster(11, a(), 0);
         m.quality_time_window_start_ms = T0;

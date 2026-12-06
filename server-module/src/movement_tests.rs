@@ -548,6 +548,7 @@ mod nh {
             sprite_id: 0,
             move_queue: queue,
             acked_seq: 0,
+            written_at_ms: 0,
         }
     }
 
@@ -6442,6 +6443,7 @@ mod nh {
             sprite_id: ch.sprite_id,
             move_queue: ch.move_queue.clone(),
             acked_seq: ch.acked_seq,
+            written_at_ms: now,
         };
         let row = |id: u64| to_vec(&w.character(id)).unwrap();
         assert_eq!(
@@ -8651,5 +8653,325 @@ mod nh {
             w.intents.rows().iter().all(|i| i.entity_id != LPW42_ENTITY),
             "the source's move_intent is deleted"
         );
+    }
+
+    // --- character.written_at_ms: every writer stamps its transaction's time ---
+
+    /// The time of the transaction under test: equal to no seeded field.
+    const P1_T: i64 = T0 + 123_457;
+    /// The stamp every pre-existing row is seeded with.
+    const P1_SENTINEL: i64 = 11;
+    /// The `move_started_at_ms` seeded on rows whose writer leaves it alone.
+    const P1_STARTED: i64 = 5;
+
+    /// One `movement_tick` of `zone` through schedule row 1 at `now`; the schedule row names
+    /// another instant, so only the transaction's own timestamp reads `now`.
+    fn p1_tick(fx: &Fixture, zone: u32, now: i64) {
+        let module = Identity::from_byte_array(DEFAULT_DATABASE_IDENTITY);
+        let sched = MovementTickSchedule {
+            id: 1,
+            zone_id: zone,
+            scheduled_at: ScheduleAt::Time(at(now - 7_919)),
+        };
+        fx.reset_writes();
+        assert_eq!(
+            fx.run_as_at(module, at(now), |ctx| movement_tick(ctx, sched)),
+            Ok(())
+        );
+    }
+
+    /// `ch` stamped with the sentinel and a `move_started_at_ms` of [`P1_STARTED`].
+    fn p1_seeded(ch: Character) -> Character {
+        Character {
+            move_started_at_ms: P1_STARTED,
+            written_at_ms: P1_SENTINEL,
+            ..ch
+        }
+    }
+
+    /// A joined idle player in `zone_id` whose published pair is current, stamped with the
+    /// sentinel: no tick writes its row.
+    fn p1_bystander(w: &World<'_>, zone_id: u32) {
+        w.join(
+            bystander(),
+            BYSTANDER,
+            p1_seeded(Character {
+                zone_id,
+                ..character(BYSTANDER, vec![], ActionState::Idle)
+            }),
+        );
+    }
+
+    /// A player's drained step stamps its row with the tick's time.
+    #[test]
+    fn nh_a_drained_step_stamps_the_tick_time_wr261204p_1() {
+        let fx = fixture();
+        let w = world(&fx);
+        let walk = Walk::new();
+        w.join(a(), 1, p1_seeded(walk.character(vec![], 0)));
+        w.set_intent(intent(1, vec![walk.step()], 3));
+        let before = state_of(&w.character(1)).pos;
+        p1_tick(&fx, 0, P1_T);
+        assert_eq!(tick_writes(&fx), (1, 1), "PRECONDITION: the step drained");
+        assert_ne!(
+            state_of(&w.character(1)).pos,
+            before,
+            "PRECONDITION: the step moved"
+        );
+        assert_eq!(w.character(1).written_at_ms, P1_T);
+    }
+
+    /// A standing write (Walking settled to Idle; a seq-only publish) stamps the tick's time,
+    /// which is not the row's `move_started_at_ms`.
+    #[test]
+    fn nh_a_standing_write_stamps_the_tick_time_wr261204p_1() {
+        for (label, action, intent_seq) in [
+            ("Walking settles to Idle", ActionState::Walking, 4),
+            ("a seq-only publish", ActionState::Idle, 5),
+        ] {
+            let fx = fixture();
+            let w = world(&fx);
+            w.join(
+                a(),
+                1,
+                p1_seeded(Character {
+                    acked_seq: 4,
+                    ..character(1, vec![], action)
+                }),
+            );
+            w.set_intent(intent(1, vec![], intent_seq));
+            p1_tick(&fx, 0, P1_T);
+            assert_eq!(tick_writes(&fx), (1, 0), "PRECONDITION {label}: one write");
+            let ch = w.character(1);
+            assert_eq!(
+                (ch.written_at_ms, ch.move_started_at_ms),
+                (P1_T, P1_STARTED),
+                "{label}: stamped with the tick time, move start kept"
+            );
+        }
+    }
+
+    /// A character with no intent row normalised to Idle is stamped with the tick's time.
+    #[test]
+    fn nh_an_intent_less_character_normalised_to_idle_stamps_the_tick_time_wr261204p_1() {
+        let fx = fixture();
+        let w = world(&fx);
+        p1_bystander(&w, 0);
+        w.chars
+            .seed(&p1_seeded(character(3, vec![], ActionState::Walking)));
+        p1_tick(&fx, 0, P1_T);
+        let ch = w.character(3);
+        assert_eq!(ch.action, ActionState::Idle, "PRECONDITION: normalised");
+        assert_eq!(
+            (ch.written_at_ms, ch.move_started_at_ms),
+            (P1_T, P1_STARTED)
+        );
+    }
+
+    /// An NPC's wander step stamps its row with the tick's time.
+    #[test]
+    fn nh_an_npc_wander_step_stamps_the_tick_time_wr261204p_1() {
+        let (home, _) = qf5_homes();
+        let now = sr10_stepping_now(901, home);
+        let fx = fixture();
+        let q = qf5_world(&fx);
+        q.npcs.seed(&qf5_npc_row(901, home));
+        q.w.chars.seed(&p1_seeded(Character {
+            facing: Direction::East,
+            ..qf5_char(901, home)
+        }));
+        p1_bystander(&q.w, QF5_ZONE);
+        p1_tick(&fx, QF5_ZONE, now);
+        let ch = q.w.character(901);
+        assert_eq!(
+            qf5_pos(&ch),
+            qf5_expected(home, Direction::East, 901, home, now),
+            "PRECONDITION: the NPC stepped as the cadence rule says"
+        );
+        assert_ne!((ch.tile_x, ch.tile_y), (home.x, home.y), "PRECONDITION");
+        assert_eq!(ch.written_at_ms, now);
+    }
+
+    /// The empty tick that sends an NPC home stamps the row it writes with the tick's time; an
+    /// NPC already home is not written and keeps its stamp.
+    #[test]
+    fn nh_an_npc_sent_home_by_the_empty_tick_stamps_the_tick_time_wr261204p_1() {
+        let (home, _) = qf5_homes();
+        let east = game_core::TilePos {
+            x: home.x + 1,
+            y: home.y,
+        };
+        let fx = fixture();
+        let q = qf5_world(&fx);
+        q.npcs.seed(&qf5_npc_row(901, home));
+        q.npcs.seed(&qf5_npc_row(902, home));
+        q.w.chars.seed(&p1_seeded(qf5_char(901, home)));
+        q.w.chars.seed(&p1_seeded(Character {
+            action: ActionState::Walking,
+            ..qf5_char(902, east)
+        }));
+        q.w.ticks.seed(&sr10_row(1, QF5_ZONE));
+        p1_tick(&fx, QF5_ZONE, P1_T);
+        assert_eq!(fx.writes_to("character"), 1, "PRECONDITION: one NPC reset");
+        let sent = q.w.character(902);
+        assert_eq!(
+            (sent.tile_x, sent.tile_y, sent.action),
+            (home.x, home.y, ActionState::Idle),
+            "PRECONDITION: sent home"
+        );
+        assert_eq!(
+            (sent.written_at_ms, sent.move_started_at_ms),
+            (P1_T, P1_STARTED)
+        );
+        assert_eq!(
+            q.w.character(901).written_at_ms,
+            P1_SENTINEL,
+            "the NPC already home keeps its stamp"
+        );
+    }
+
+    /// A step through a warp arrives with the tick's time stamped.
+    #[test]
+    fn nh_a_warp_arrival_stamps_the_tick_time_wr261204p_1() {
+        let (zone, warp, start, dir) = sr10_warp();
+        let fx = fixture();
+        let w = world(&fx);
+        w.join(
+            a(),
+            1,
+            p1_seeded(Character {
+                zone_id: zone,
+                tile_x: start.x,
+                tile_y: start.y,
+                ..character(1, vec![], ActionState::Idle)
+            }),
+        );
+        w.set_intent(intent(1, vec![MoveInput::Step(dir)], 2));
+        p1_tick(&fx, zone, P1_T);
+        let ch = w.character(1);
+        assert_eq!(
+            (ch.zone_id, ch.tile_x, ch.tile_y),
+            (warp.to_zone, warp.to_tile.x, warp.to_tile.y),
+            "PRECONDITION: the player warped"
+        );
+        assert_eq!(ch.written_at_ms, P1_T);
+    }
+
+    /// A requested relocation arrives with the tick's time stamped; the row's
+    /// `move_started_at_ms` is left as it was.
+    #[test]
+    fn nh_a_relocation_arrival_stamps_the_tick_time_wr261204p_1() {
+        let fx = fixture();
+        let w = world(&fx);
+        w.join(
+            a(),
+            1,
+            p1_seeded(Character {
+                tile_x: 2,
+                tile_y: 1,
+                acked_seq: 9,
+                ..character(1, vec![], ActionState::Walking)
+            }),
+        );
+        w.set_intent(MoveIntent {
+            pending_relocation: wo_request(),
+            ..intent(1, vec![], 9)
+        });
+        p1_tick(&fx, 0, P1_T);
+        let ch = w.character(1);
+        assert_eq!(
+            (ch.zone_id, ch.tile_x, ch.tile_y),
+            (0, 8, 3),
+            "PRECONDITION: relocated"
+        );
+        assert_eq!(
+            (ch.written_at_ms, ch.move_started_at_ms),
+            (P1_T, P1_STARTED)
+        );
+    }
+
+    /// `join_game` inserts the character stamped with the join's time; a later join stamps
+    /// its own row with its own time and leaves the first row's stamp alone.
+    #[test]
+    fn nh_join_game_stamps_the_inserted_character_with_the_join_time_wr261204p_1() {
+        let fx = fixture();
+        let (w, _saved) = sr11_world(&fx);
+        let later = P1_T + 1_000;
+        let stamp_of = |who: Identity| {
+            let p = w
+                .players
+                .rows()
+                .into_iter()
+                .find(|p| p.identity == who)
+                .expect("a player row");
+            w.character(p.entity_id).written_at_ms
+        };
+        assert_eq!(
+            fx.run_as_at(a(), at(P1_T), |ctx| crate::movement::join_game(
+                ctx,
+                "Ada".to_string()
+            )),
+            Ok(())
+        );
+        assert_eq!(stamp_of(a()), P1_T, "the first join");
+        assert_eq!(
+            fx.run_as_at(b(), at(later), |ctx| crate::movement::join_game(
+                ctx,
+                "Bea".to_string()
+            )),
+            Ok(())
+        );
+        assert_eq!(
+            (stamp_of(a()), stamp_of(b())),
+            (P1_T, later),
+            "each join stamps its own row"
+        );
+    }
+
+    /// A character the tick does not write keeps its stamp while a neighbour in the same tick
+    /// is stamped.
+    #[test]
+    fn nh_an_unwritten_neighbour_keeps_its_stamp_through_a_writing_tick_wr261204p_1() {
+        let fx = fixture();
+        let w = world(&fx);
+        let walk = Walk::new();
+        w.join(a(), 1, p1_seeded(walk.character(vec![], 0)));
+        w.set_intent(intent(1, vec![walk.step()], 3));
+        p1_bystander(&w, 0);
+        p1_tick(&fx, 0, P1_T);
+        assert_eq!(
+            tick_writes(&fx),
+            (1, 1),
+            "PRECONDITION: only the mover is written"
+        );
+        assert_eq!(
+            (
+                w.character(1).written_at_ms,
+                w.character(BYSTANDER).written_at_ms
+            ),
+            (P1_T, P1_SENTINEL)
+        );
+    }
+
+    /// A tick that writes no character row leaves every stamp as the last write set it.
+    #[test]
+    fn nh_a_tick_that_writes_no_row_leaves_the_stamp_wr261204p_1() {
+        let fx = fixture();
+        let w = world(&fx);
+        w.join(
+            a(),
+            1,
+            p1_seeded(Character {
+                acked_seq: 4,
+                ..character(1, vec![], ActionState::Walking)
+            }),
+        );
+        w.set_intent(intent(1, vec![], 4));
+        p1_tick(&fx, 0, P1_T);
+        assert_eq!(tick_writes(&fx), (1, 0), "PRECONDITION: the settle writes");
+        assert_eq!(w.character(1).written_at_ms, P1_T, "the settle stamps");
+        p1_tick(&fx, 0, P1_T + 200);
+        assert_eq!(tick_writes(&fx), (0, 0), "PRECONDITION: nothing to write");
+        assert_eq!(w.character(1).written_at_ms, P1_T, "the silent tick");
     }
 }
