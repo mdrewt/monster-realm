@@ -587,6 +587,8 @@ async function simulate(sc: Scenario, hooks: Hooks = {}): Promise<Run> {
           });
         });
       }),
+    // The release a let-go key sends: the server model holds no direction, so it answers at once.
+    releaseMove: (_args: Record<string, never>): Promise<void> => Promise.resolve(),
   };
   const conn = {
     linkFrozen: (): boolean => false,

@@ -106,6 +106,7 @@
       "counterparty_items: array(TradeItem)",
       "counterparty_currency: u64()"
     ],
+    "release_move": [],
     "request_bind_nonce": [],
     "request_bind_nonce_for": [
       "who: identity()"

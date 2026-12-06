@@ -1452,6 +1452,7 @@ const EXPECTED_GATED: &[&str] = &[
     "heal_party",
     "join_game",
     "open_trade_session",
+    "release_move",
     "request_bind_nonce",
     "request_bind_nonce_for",
     "request_data_export",
@@ -2759,6 +2760,7 @@ mod admission_roster {
                     0,
                 )
             }),
+            probe("release_move", Player, crate::movement::release_move),
             probe(
                 "request_bind_nonce",
                 Player,
@@ -2985,12 +2987,12 @@ mod admission_roster {
         );
         assert_eq!(
             generated.len(),
-            51,
+            52,
             "the generated roster: 41 reducers before lpw-9 plus `set_world_access`, plus the \
              eight world-binding reducers (`request_bind_nonce`, `request_bind_nonce_for`, \
              `bind_world_account`, `bind_world_account_for`, `set_world_names`, \
              `set_world_allowlist`, `unbind_world_account`, `drop_world_binding`), plus the \
-             owner's `set_host_identity`"
+             owner's `set_host_identity`, plus `release_move`"
         );
     }
 
@@ -3036,8 +3038,8 @@ mod admission_roster {
             );
         }
         assert_eq!(
-            checked, 42,
-            "forty-two player reducers are probed (`request_bind_nonce` and \
+            checked, 43,
+            "forty-three player reducers are probed (`request_bind_nonce` and \
              `bind_world_account` among them)"
         );
         assert_eq!(
@@ -3229,7 +3231,7 @@ mod admission_roster {
     const UNGATED: [&str; 1] = ["unbind_world_account"];
 
     /// The gated set, pinned by name.
-    const GATED: [&str; 37] = [
+    const GATED: [&str; 38] = [
         "accept_challenge",
         "ack_evolution_notices",
         "advance_dialogue",
@@ -3256,6 +3258,7 @@ mod admission_roster {
         "join_game",
         "open_trade_session",
         "propose_trade",
+        "release_move",
         "request_bind_nonce",
         "respond_trade",
         "sell",
@@ -3346,7 +3349,7 @@ mod admission_roster {
             names(&GATED),
             "the gated set is every generated reducer no exempt pin names"
         );
-        assert_eq!(gated.len(), 37, "thirty-seven gated reducers");
+        assert_eq!(gated.len(), 38, "thirty-eight gated reducers");
         assert_eq!(
             ACCOUNTS_OWN.len() + OWNER_ONLY.len() + UNGATED.len() + gated.len(),
             generated.len(),
@@ -3978,6 +3981,7 @@ mod reducer_arguments {
         declare_reducer!(d, CLIENT, crate::movement::join_game);
         declare_reducer!(d, CLIENT, crate::trading_session::open_trade_session);
         declare_reducer!(d, CLIENT, crate::trading::propose_trade);
+        declare_reducer!(d, CLIENT, crate::movement::release_move);
         declare_reducer!(d, CLIENT, crate::world_binding::request_bind_nonce);
         declare_reducer!(d, CLIENT, crate::world_binding::request_bind_nonce_for);
         declare_reducer!(d, CLIENT, crate::privacy::request_data_export);
