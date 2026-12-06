@@ -3409,3 +3409,22 @@ fn characters_in_interact_range_treats_a_missing_player_or_character_as_out_of_r
         "a player with no character row is out of range even of itself"
     );
 }
+
+/// `release_move` refuses a deletion-gated caller (the positive control is Ok: no player row).
+#[test]
+fn release_move_refuses_only_a_deletion_gated_caller_wr261204_w_redteam() {
+    let fx = crate::native_host_tests::fixture();
+    let acct = fx.table::<crate::schema::Account>("account", "identity", |r| r.identity);
+    let ctx = fx.ctx();
+    let me = ctx.sender();
+    let call = || crate::movement::release_move(&ctx);
+    rb128_assert_refused_only_while_gated(
+        "release_move",
+        &fx,
+        &acct,
+        me,
+        &call,
+        Ok(()),
+        &rb128_no_row_oracle,
+    );
+}

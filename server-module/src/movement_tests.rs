@@ -9803,4 +9803,192 @@ mod nh {
             assert!(!w.character(2).held, "step {seq}: an NPC is never held");
         }
     }
+
+    // Red-team tests (wr261204-w): contract edges the gating tests leave open.
+    #[test]
+    fn same_direction_press_refreshes_the_deadline_wr261204_w_redteam() {
+        let fx = fixture();
+        let w = world(&fx);
+        w.join(a(), 1, character(1, vec![], ActionState::Idle));
+        let east = MoveInput::Step(Direction::East);
+        assert_eq!(
+            fx.run_as_at(a(), at(T0), |ctx| enqueue_move(ctx, east, 1)),
+            Ok(())
+        );
+        assert_eq!(
+            fx.run_as_at(a(), at(T0 + 1_500), |ctx| enqueue_move(ctx, east, 2)),
+            Ok(())
+        );
+        assert_eq!(
+            w_held(&w, 1),
+            (Some(Direction::East), T0 + 1_500 + 2_000),
+            "enqueue refresh"
+        );
+        assert_eq!(
+            fx.run_as_at(a(), at(T0 + 3_000), |ctx| set_move(ctx, east, 3)),
+            Ok(())
+        );
+        assert_eq!(
+            w_held(&w, 1),
+            (Some(Direction::East), T0 + 3_000 + 2_000),
+            "set_move refresh"
+        );
+    }
+
+    #[test]
+    fn release_keeps_allowance_and_queue_wr261204_w_redteam() {
+        let fx = fixture();
+        let w = world(&fx);
+        w.join(a(), 1, character(1, vec![], ActionState::Idle));
+        w.intents.remove(1);
+        w.intents.seed(&MoveIntent {
+            queue: vec![MoveInput::Face(Direction::East)],
+            last_input_seq: 5,
+            lock_allowance: 2,
+            held: Some(Direction::East),
+            held_until_ms: T0 + 2_000,
+            ..intent(1, vec![], 0)
+        });
+        assert_eq!(w_release(&fx, a(), T0 + 10), Ok(()));
+        let r = wo_intent_row(&w, 1);
+        assert_eq!(
+            (r.lock_allowance, r.queue.len(), r.last_input_seq, r.held),
+            (2, 1, 5, None)
+        );
+    }
+
+    #[test]
+    fn clear_queue_leaves_the_hold_wr261204_w_redteam() {
+        let fx = fixture();
+        let w = world(&fx);
+        w.join(a(), 1, character(1, vec![], ActionState::Idle));
+        let east = MoveInput::Step(Direction::East);
+        assert_eq!(
+            fx.run_as_at(a(), at(T0), |ctx| enqueue_move(ctx, east, 1)),
+            Ok(())
+        );
+        assert_eq!(
+            fx.run_as_at(a(), at(T0 + 10), |ctx| clear_queue(ctx, 2)),
+            Ok(())
+        );
+        assert_eq!(w_held(&w, 1), (Some(Direction::East), T0 + 2_000));
+    }
+
+    #[test]
+    fn a_step_drained_after_its_hold_lapsed_publishes_held_false_wr261204_w_redteam() {
+        let fx = fixture();
+        let w = world(&fx);
+        let walk = Walk::new();
+        w.join(a(), 1, walk.character(vec![], 0));
+        assert_eq!(
+            fx.run_as_at(a(), at(T0), |ctx| enqueue_move(ctx, walk.step(), 1)),
+            Ok(())
+        );
+        // the zone tick stalled 2.5 s: the step drains after the deadline
+        Walk::tick(&fx, T0 + 2_500);
+        assert!(
+            !w.character(1).held,
+            "a step drained past T0+2000 publishes held false"
+        );
+    }
+
+    #[test]
+    fn an_intentless_character_with_a_published_queue_seeds_no_hold_wr261204_w_redteam() {
+        let fx = fixture();
+        let w = world(&fx);
+        let walk = Walk::new();
+        w.join(a(), 1, walk.character(vec![walk.step()], 3));
+        w.intents.remove(1);
+        Walk::tick(&fx, T0 + 100);
+        let r = wo_intent_row(&w, 1);
+        assert_eq!(r.held, None, "seed_intent holds nothing");
+        assert!(!w.character(1).held);
+    }
+
+    #[test]
+    fn join_game_starts_with_nothing_held_wr261204_w_redteam() {
+        let fx = fixture();
+        let w = world(&fx);
+        let _ = fx
+            .table_keyed::<Character, u64>("character", "entity_id", |r| r.entity_id)
+            .auto_inc(|r| r.entity_id, |r, id| r.entity_id = id);
+        sr10_kit_tables(&fx);
+        sr10_handle_table(&fx);
+        w.seed_monster(&monster(11, a(), 0));
+        assert_eq!(
+            fx.run_as_at(a(), at(T0), |ctx| crate::movement::join_game(
+                ctx,
+                "Ada".to_string()
+            )),
+            Ok(())
+        );
+        let c = w.chars.rows().into_iter().next().expect("character");
+        assert!(!c.held);
+        let i = w.intents.rows().into_iter().next().expect("intent");
+        assert_eq!((i.held, i.held_until_ms), (None, 0));
+    }
+
+    #[test]
+    fn face_release_flapping_costs_one_character_write_per_tick_wr261204_w_redteam() {
+        let fx = fixture();
+        let w = world(&fx);
+        let walk = Walk::new();
+        w.join(a(), 1, walk.character(vec![], 0));
+        let mut writes = 0u32;
+        let n = 100i64;
+        for i in 0..n {
+            let t = T0 + 250 * i;
+            // a press on even rounds (Face East and Face West in turn), a release on odd ones
+            if i % 2 == 0 {
+                assert_eq!(
+                    fx.run_as_at(a(), at(t), |ctx| set_move(
+                        ctx,
+                        MoveInput::Face(if i % 4 == 0 {
+                            Direction::East
+                        } else {
+                            Direction::West
+                        }),
+                        (i + 1) as u64
+                    )),
+                    Ok(())
+                );
+            } else {
+                assert_eq!(w_release(&fx, a(), t), Ok(()));
+            }
+            Walk::tick(&fx, t + 100);
+            let c = fx.writes_to("character");
+            assert!(c <= 1, "at most one character write per tick, got {c}");
+            writes += c;
+        }
+        assert!(writes <= n as u32);
+    }
+
+    #[test]
+    fn release_during_a_battle_is_ok_writes_nothing_and_spends_nothing_wr261204_w_redteam() {
+        for (label, player, opponent) in battle_roles() {
+            let fx = fixture();
+            let w = world(&fx);
+            w.join(a(), 1, character(1, vec![], ActionState::Idle));
+            w.set_intent(intent_allowing(
+                1,
+                vec![MoveInput::Face(Direction::East)],
+                4,
+                2,
+            ));
+            w.battles
+                .seed(&battle(1, player, opponent, BattleOutcome::Ongoing));
+            let before = w.whole();
+            fx.reset_writes();
+            for i in 0..50i64 {
+                assert_eq!(w_release(&fx, a(), T0 + i), Ok(()), "{label}");
+            }
+            assert_eq!(w_writes(&fx), (0, 0, 0), "{label}");
+            assert!(w.whole() == before, "{label}");
+            assert_eq!(
+                w.allowance(1),
+                2,
+                "{label}: the allowance is not spent by a release"
+            );
+        }
+    }
 }

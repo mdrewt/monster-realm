@@ -3936,6 +3936,14 @@ describe('clock playback: a remote placed at its write stamps and read at server
       expect(e.y).toBe(0);
     }
   });
+
+  it('on the clock, a not-held walk past its newest stamp reports place (never slew) [wr261204-w red-team]', () => {
+    const free: StoredCharacter = { ...WALK_EAST, row: { ...WALK_EAST.row, held: false } };
+    for (const t of [1650, 1800]) {
+      const e = drawOne(new RenderResolver(STEP_MS), free, 5500, at(t), ALWAYS);
+      expect(whyRemote(e)?.branch, `branch at t ${t}`).toBe('place');
+    }
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -4147,5 +4155,104 @@ describe('wr261204-p.8: a recorded rig trace replays at the default flag as mast
       rows.filter((r) => r[1] === 1).length,
       'update rows in the trace',
     ).toBeGreaterThanOrEqual(64);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Red-team tests (wr261204-w): the not-held correction on every axis, and a forged held flag,
+// through a real store and resolver.
+// ---------------------------------------------------------------------------
+
+describe('a not-held row through a real store [wr261204-w red-team]', () => {
+  const EPS = 1e-9;
+  type Dir = StoreCharacter['facing'];
+  const D: Record<string, { dx: number; dy: number }> = {
+    East: { dx: 1, dy: 0 },
+    West: { dx: -1, dy: 0 },
+    North: { dx: 0, dy: -1 },
+    South: { dx: 0, dy: 1 },
+  };
+  const row = (x: number, y: number, facing: Dir, held: boolean): StoreCharacter => ({
+    entityId: 9n,
+    zoneId: 1,
+    tileX: x,
+    tileY: y,
+    facing,
+    action: 'Walking',
+    moveStartedAtMs: 0n,
+    moveQueue: [],
+    ackedSeq: 0n,
+    writtenAtMs: 0n,
+    held,
+  });
+  function play(arrivals: { at: number; row: StoreCharacter }[], from: number, to: number) {
+    const store = new AuthoritativeStore(STEP_MS);
+    const rs = new RenderResolver(STEP_MS);
+    const q = [...arrivals].sort((a, b) => a.at - b.at);
+    const out: { now: number; x: number; y: number; branch: string }[] = [];
+    for (let now = from; now <= to; now += 10) {
+      while (q.length && q[0]!.at <= now) {
+        const a = q.shift()!;
+        store.upsertCharacter(a.row, a.at);
+      }
+      const e = rs
+        .resolve({
+          characters: [...store.characters()],
+          ownEntityId: undefined,
+          predicted: undefined,
+          snapped: false,
+          now,
+          walkable: () => true,
+        })
+        .find((d) => d.entityId === 9n)!;
+      out.push({ now, x: e.x, y: e.y, branch: whyRemote(e)!.branch });
+    }
+    return out;
+  }
+  const walk = (dir: string, held: boolean) => {
+    const { dx, dy } = D[dir]!;
+    return [1000, 1200, 1400].map((at, k) => ({
+      at,
+      row: row(10 + k * dx, 10 + k * dy, dir as Dir, held),
+    }));
+  };
+
+  it.each([
+    'East',
+    'West',
+    'North',
+    'South',
+  ])('a held->not-held flip on the same tile draws %s remote back onto its tile, on every axis [wr261204-w red-team]', (dir) => {
+    const { dx, dy } = D[dir]!;
+    const tx = 10 + 2 * dx;
+    const ty = 10 + 2 * dy;
+    const t = play(
+      [...walk(dir, true), { at: 1750, row: row(tx, ty, dir as Dir, false) }],
+      1000,
+      2400,
+    );
+    const at1740 = t.find((f) => f.now === 1740)!;
+    expect((at1740.x - tx) * dx + (at1740.y - ty) * dy, 'continued before the flip').toBeCloseTo(
+      CONTINUE_MAX_TILES,
+      9,
+    );
+    for (const f of t.filter((d) => d.now >= 1750)) {
+      expect(f.x, `x at ${f.now}`).toBeCloseTo(tx, 9);
+      expect(f.y, `y at ${f.now}`).toBeCloseTo(ty, 9);
+    }
+  });
+
+  it('a forged held:true on a stopped remote never draws it more than the cap past its tile, and not at all after the window [wr261204-w red-team]', () => {
+    const forged: { at: number; row: StoreCharacter }[] = [];
+    for (let at = 1450; at <= 4000; at += 100) forged.push({ at, row: row(12, 10, 'East', true) });
+    const t = play([...walk('East', true), ...forged], 1000, 4100);
+    for (const f of t) expect(f.x).toBeLessThanOrEqual(12 + CONTINUE_MAX_TILES + EPS);
+    for (const f of t.filter((d) => d.now >= 2400)) expect(f.x, `x at ${f.now}`).toBeCloseTo(12, 9);
+  });
+
+  it('a not-held walk reports hold (never continue or slew) once it reaches its tile [wr261204-w red-team]', () => {
+    const t = play(walk('East', false), 1000, 2400);
+    for (const f of t.filter((d) => d.now >= 1700))
+      expect(f.branch, `branch at ${f.now}`).toBe('hold');
   });
 });

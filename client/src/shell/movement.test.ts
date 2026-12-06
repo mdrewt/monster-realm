@@ -170,7 +170,7 @@ interface FakeLink {
   readonly releases: unknown[];
   /** Each `releaseMove` call's settle handles, in call order. */
   readonly releaseSettles: Settle[];
-  readonly state: { frozen: boolean; onSend: () => void };
+  readonly state: { frozen: boolean; noLive?: boolean; onSend: () => void };
 }
 
 function fakeLink(): FakeLink {
@@ -178,7 +178,10 @@ function fakeLink(): FakeLink {
   const settles: Settle[] = [];
   const releases: unknown[] = [];
   const releaseSettles: Settle[] = [];
-  const state = { frozen: false, onSend: (): void => undefined };
+  const state: { frozen: boolean; noLive?: boolean; onSend: () => void } = {
+    frozen: false,
+    onSend: (): void => undefined,
+  };
   const reducers = {
     enqueueMove: (args: MoveCall): Promise<void> => {
       state.onSend();
@@ -197,7 +200,7 @@ function fakeLink(): FakeLink {
   const link = {
     linkFrozen: (): boolean => state.frozen,
     sessionState: (): string => 'hidden',
-    live: () => ({ reducers }),
+    live: () => (state.noLive === true ? undefined : { reducers }),
   };
   return { link: link as unknown as ConnLink, calls, settles, releases, releaseSettles, state };
 }
@@ -1030,6 +1033,19 @@ describe('shell/movement', () => {
       expect(link.releases).toEqual([{}]);
       expect(seam(m).releaseSendCount).toBe(1);
       frames(m, 5, 7);
+      expect(link.releases).toEqual([{}]);
+    });
+
+    it('an unfrozen link with no live handle keeps the release owed [wr261204-w red-team]', async () => {
+      const m = await fresh();
+      const link = join(m);
+      pressEast(m);
+      m.inputState.held.clear();
+      link.state.noLive = true;
+      frames(m, 5);
+      expect(link.releases).toEqual([]);
+      link.state.noLive = false;
+      frames(m, 1, 6);
       expect(link.releases).toEqual([{}]);
     });
 
