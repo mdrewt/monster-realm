@@ -81,8 +81,8 @@ import {
   skillRowToStore,
   speciesRowToStore,
 } from './rowConvert';
-import type { TargetKind } from './shellDocument';
 import type { RowOffer } from './serverClock';
+import type { TargetKind } from './shellDocument';
 import type { AuthoritativeStore, StoreCharacter } from './store';
 import { createOwnerViewReconciler, OWNER_VIEWS } from './viewReconcile';
 import { isOwnZoneChange } from './warpDetect';
