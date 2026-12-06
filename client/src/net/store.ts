@@ -705,7 +705,12 @@ export class AuthoritativeStore {
       }
     }
 
-    const latest: Snapshot = { tileX: row.tileX, tileY: row.tileY, receivedAt, writtenAtMs: 0 };
+    const latest: Snapshot = {
+      tileX: row.tileX,
+      tileY: row.tileY,
+      receivedAt,
+      writtenAtMs: Number(row.writtenAtMs),
+    };
 
     // Build the snapshot ring buffer (oldest-first, max INTERP_MAX_DEPTH).
     // WHY: keeping more than 2 snapshots preserves the genuine pre-burst snapshot

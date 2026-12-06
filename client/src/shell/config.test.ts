@@ -138,6 +138,61 @@ describe('shell config constants', () => {
   });
 });
 
+describe('remote playback flag', () => {
+  it.each([
+    [undefined, 'clock'],
+    ['', 'clock'],
+    ['clock', 'clock'],
+    ['adaptive', 'adaptive'],
+  ] as const)('the value %j resolves to %j and warns nothing', async (raw, want) => {
+    const { resolveRemotePlayback } = await loadConfig();
+    const warn = vi.fn<(msg: string) => void>();
+    expect(resolveRemotePlayback(raw, true, warn)).toBe(want);
+    expect(resolveRemotePlayback(raw, false, warn)).toBe(want);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    'Clock',
+    'off',
+  ])('a dev build throws on %j, naming the variable and the value', async (raw) => {
+    const { resolveRemotePlayback } = await loadConfig();
+    const warn = vi.fn<(msg: string) => void>();
+    let thrown: unknown;
+    try {
+      resolveRemotePlayback(raw, true, warn);
+    } catch (err) {
+      thrown = err;
+    }
+    expect(thrown).toBeInstanceOf(Error);
+    const message = (thrown as Error).message;
+    expect(message).toContain('VITE_MR_REMOTE_PLAYBACK');
+    expect(message).toContain(raw);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    'Clock',
+    'off',
+  ])('a production build warns once on %j, naming both, and plays back on the clock', async (raw) => {
+    const { resolveRemotePlayback } = await loadConfig();
+    const warn = vi.fn<(msg: string) => void>();
+    expect(resolveRemotePlayback(raw, false, warn)).toBe('clock');
+    expect(warn).toHaveBeenCalledTimes(1);
+    const message = String(warn.mock.calls[0]?.[0]);
+    expect(message).toContain('VITE_MR_REMOTE_PLAYBACK');
+    expect(message).toContain(raw);
+  });
+
+  it('REMOTE_PLAYBACK is clock with the variable unset and follows it when set', async () => {
+    const unset = await loadConfig();
+    expect(unset.REMOTE_PLAYBACK).toBe('clock');
+    vi.stubEnv('VITE_MR_REMOTE_PLAYBACK', 'adaptive');
+    const adaptive = await loadConfig();
+    expect(adaptive.REMOTE_PLAYBACK).toBe('adaptive');
+  });
+});
+
 describe('shell config import', () => {
   it('registers no listeners and leaves the document untouched', async () => {
     vi.resetModules();

@@ -9441,6 +9441,7 @@ fn wo_assert_relocated(w: &World<'_>, label: &str, before: Character, seq: u64) 
         move_queue: Vec::new(),
         acked_seq: seq,
         move_started_at_ms: after.move_started_at_ms,
+        written_at_ms: after.written_at_ms,
         ..before
     };
     assert_eq!(

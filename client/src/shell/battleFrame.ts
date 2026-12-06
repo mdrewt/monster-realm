@@ -57,6 +57,7 @@ import type { Stack } from '../ui/contextStack';
 import type { HintBattle, HintDeploy } from '../ui/hintBarModel';
 import { lockedSessionMonsterIds } from '../ui/tradeSessionModel';
 import { commandPort } from './commandPort';
+import { STEP_MS } from './config';
 import { queueNotice, reportPaintError, statusNotice } from './feedback';
 import { keycap } from './inputState';
 import { motionPreference } from './screenContext';
@@ -132,7 +133,10 @@ let stillThereAnnouncedFor: bigint | null = null;
 /** ts-6b-7.3: the battle whose results wait for the shell's playback to drain (null: none waits). */
 export let resultsAwaitDrain: bigint | null = null;
 /** ts-6b-7.2: the server-time estimate the battle countdowns read (fed by live clock windows). */
-export const serverClock = new ServerClock();
+export const serverClock = new ServerClock({
+  stepMs: STEP_MS,
+  fallbackOffsetMs: performance.timeOrigin,
+});
 /** The three views that can own the battle frame, in a fixed order (undefined until built). */
 const battleViews = (): readonly (DeployPanel | ResultsPanel | TacticsBattle | undefined)[] => [
   deployPanel,
@@ -728,5 +732,6 @@ export function pumpClock(serverNowMs: number): void {
  *  remembered. */
 export function feedServerClock(): void {
   const shown = tacticsShown;
-  if (shown !== null) serverClock.observeWindows(store.battleClocks(shown.battleId), Date.now());
+  if (shown !== null)
+    serverClock.observeWindows(store.battleClocks(shown.battleId), performance.now());
 }

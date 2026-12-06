@@ -6004,6 +6004,18 @@ function bt12bEvent(battleId: bigint, seq: number): StoreBattleEvent {
   };
 }
 
+/** The page's epoch origin a countdown boot pins: with no clock sample, the server-time estimate
+ *  reads performance time `p` as `CLOCK_ORIGIN + p`. An integer, so a deadline tick is exact. */
+const CLOCK_ORIGIN = 1_750_000_000_000 - 1_000_000;
+/** A `beforeImport` that pins `performance.timeOrigin` (read when the server clock is built). */
+const pinClockOrigin = (): void => {
+  vi.spyOn(performance, 'timeOrigin', 'get').mockReturnValue(CLOCK_ORIGIN);
+};
+/** What the wall clock reads in a countdown boot: an epoch instant no countdown here is near. */
+const WALL_ELSEWHERE = 1_760_000_000_000;
+/** The performance time at which the estimate reads `epochMs`, with no clock sample. */
+const perfAt = (epochMs: number): number => epochMs - CLOCK_ORIGIN;
+
 /** The own side-A `my_battle_clock` row of `battleId`. */
 function bt12bClock(
   battleId: bigint,
@@ -6653,26 +6665,27 @@ describe('bt-12 B: the tactical shell owns the Active phase (BT12.1, BT12.2)', {
     ]);
   });
 
-  it('the "Still there?" countdown runs on the wall clock in the last minute of a WILD window, on the deploy panel and on the shell: none 70 s out, 59 s after 11 s of frames alone, ticking down, gone at the deadline; exactly one node, in the shown root; a finished battle`s clock never leaks into the next; the live region announces the first value once; a reconnect clears it and the same rows bring it back; PvP and Practice never show it [BT12-2-BOOT-STILL-THERE]', async () => {
+  it('the "Still there?" countdown runs on the server-time estimate in the last minute of a WILD window, on the deploy panel and on the shell: none 70 s out, 59 s after 11 s of frames alone, ticking down, gone at the deadline; exactly one node, in the shown root; a finished battle`s clock never leaks into the next; the live region announces the first value once; a reconnect clears it and the same rows bring it back; PvP and Practice never show it [BT12-2-BOOT-STILL-THERE]', async () => {
     // WRONG IMPL KILLED (REV B2.8, R5): no pump (BT12.2 "a Still there? countdown SHALL appear");
     // a countdown driven by store batches (it freezes between batches: here only rAF frames run);
-    // `performance.now` read instead of the wall clock (the deadline is an epoch instant; the two
-    // clocks are stubbed apart); a lead measured from the window OPEN (the Active fixture's window is
-    // 120 s long: 240 s after its open never comes); the countdown shown in PvP or Practice; the clock
-    // row of the battle last SHOWN (a finished shell battle) read for a new Deploying one; the line
-    // painted on a hidden root or twice; a countdown left after a reconnect, or a memo that keeps the
-    // same rows from painting it again; the live region announcing every second (or never).
-    await bootReady();
+    // `Date.now` read instead of the performance clock the estimate runs on (the deadline is an
+    // epoch instant; the wall clock is stubbed far from it); a lead measured from the window OPEN
+    // (the Active fixture's window is 120 s long: 240 s after its open never comes); the countdown
+    // shown in PvP or Practice; the clock row of the battle last SHOWN (a finished shell battle)
+    // read for a new Deploying one; the line painted on a hidden root or twice; a countdown left
+    // after a reconnect, or a memo that keeps the same rows from painting it again; the live region
+    // announcing every second (or never).
+    await bootReady(pinClockOrigin);
     server(1000);
-    const wall = { t: 1_750_000_000_000 };
-    vi.spyOn(Date, 'now').mockImplementation(() => wall.t);
+    vi.spyOn(Date, 'now').mockReturnValue(WALL_ELSEWHERE);
     let t = 1000;
-    const tick = (wallMs: number): void => {
-      wall.t = wallMs;
-      t += 50;
+    // Each frame runs at the performance time the estimate reads as `epochMs`.
+    const tick = (epochMs: number): void => {
+      expect(perfAt(epochMs), 'fixture: the clock runs forward').toBeGreaterThanOrEqual(t);
+      t = perfAt(epochMs);
       frame(t);
     };
-    const W0 = wall.t;
+    const W0 = 1_750_000_000_000;
     const line = (s: number): string => i18n.tf('tactics.clock.stillThere', { s });
     const shownIn = (root: Element | null): string[] =>
       bt12bCountdowns().map((n) =>
@@ -6743,16 +6756,18 @@ describe('bt-12 B: the tactical shell owns the Active phase (BT12.1, BT12.2)', {
     opts.store.reconcileTacticalBattlesFromView([]);
     t += 50;
     server(t);
-    tick(W0 + 100);
+    tick(W0 + 3_300);
     expect(bt12bCountdowns(), 'no battle, no countdown').toEqual([]);
 
     // A Deploying wild battle: its own clock carries the deploy deadline 70 s ahead (no open window).
+    // Its times run from WD, after every frame above.
+    const WD = W0 + 3_200;
     const B = 2n ** 60n + 65n;
     const PB = 2n ** 60n + 67n;
     opts.store.upsertMonster(bt12Monster(PB, 0));
     opts.store.upsertBattle(bt12bAnchor(B, 'Ongoing', [PB]));
     opts.store.reconcileTacticalBattlesFromView([bt12Tactical(B, 'Deploying')]);
-    const deadline = W0 + 70_200;
+    const deadline = WD + 70_200;
     opts.store.reconcileBattleClocksFromView([
       bt12bClock(Z, BigInt(W0 + 30_000), BigInt(W0 - 90_000)),
       bt12bClock(B, BigInt(deadline), null),
@@ -6763,15 +6778,15 @@ describe('bt-12 B: the tactical shell owns the Active phase (BT12.1, BT12.2)', {
     expect(deploy !== null && bt12Displayed(deploy), 'fixture: the deploy panel is shown').toBe(
       true,
     );
-    tick(W0 + 200);
+    tick(WD + 200);
     expect(bt12bCountdowns(), '70 s out: none (and never the finished battle`s 30)').toEqual([]);
-    tick(W0 + 5_200);
+    tick(WD + 5_200);
     expect(bt12bCountdowns(), '65 s out: none').toEqual([]);
-    tick(W0 + 11_200);
+    tick(WD + 11_200);
     expect(shownIn(deploy), 'after 11 s of frames alone: 59 s, on the deploy root').toEqual([
       line(59),
     ]);
-    tick(W0 + 12_200);
+    tick(WD + 12_200);
     expect(shownIn(deploy), 'it ticks down on frames').toEqual([line(58)]);
     tick(deadline - 1);
     expect(shownIn(deploy), '1 ms before the deadline: 1 s').toEqual([line(1)]);
@@ -6792,15 +6807,13 @@ describe('bt-12 B: the tactical shell owns the Active phase (BT12.1, BT12.2)', {
     ]);
     const W1 = deadline + 10_000;
     const activeDeadline = W1 + 45_000;
-    // ts-6b-7 (named intentional change): the window's `windowOpenMs` arrives on a KNOWN clock id
-    // (null -> value), which the server-time estimate now reads as a newly opened window at the
-    // receipt instant, so the fixture is physically consistent: the window opens at the wall clock of
-    // the batch (`deadline`, where the last tick left the spied Date.now), not 75 s before it. Every
-    // assertion below (the 45 s, the deadline-not-open rule) stands unchanged.
+    // The window's `windowOpenMs` arrives on a KNOWN clock id (null -> value), which the
+    // server-time estimate reads as a newly opened window at the receipt instant, so the fixture is
+    // physically consistent: the batch arrives at the performance time of the last tick, which the
+    // estimate reads as `deadline`, and the window opens there, not 75 s before it.
     opts.store.reconcileBattleClocksFromView([
       bt12bClock(B, BigInt(activeDeadline), BigInt(deadline)),
     ]);
-    t += 50;
     server(t);
     const shell = bt12bShell();
     expect(shell !== null && bt12Displayed(shell), 'fixture: the shell is shown').toBe(true);
@@ -6845,11 +6858,15 @@ describe('bt-12 B: the tactical shell owns the Active phase (BT12.1, BT12.2)', {
     t += 50;
     server(t);
 
-    // PvP and Practice never show it, whatever their own clock says.
-    for (const [kind, id] of [
-      ['Pvp', 2n ** 60n + 71n],
-      ['Practice', 2n ** 60n + 73n],
-    ] as const) {
+    // PvP and Practice never show it, whatever their own clock says. Each kind's times run from its
+    // own base, after every frame before it.
+    for (const [k, [kind, id]] of (
+      [
+        ['Pvp', 2n ** 60n + 71n],
+        ['Practice', 2n ** 60n + 73n],
+      ] as const
+    ).entries()) {
+      const Wk = W1 + 10_000 * k;
       const PM = id + 1n;
       opts.store.upsertMonster(bt12Monster(PM, 0));
       opts.store.upsertBattle(
@@ -6869,7 +6886,7 @@ describe('bt-12 B: the tactical shell owns the Active phase (BT12.1, BT12.2)', {
         }),
       ]);
       opts.store.reconcileBattleClocksFromView([
-        bt12bClock(id, BigInt(W1 + 20_000), BigInt(W1 - 10_000)),
+        bt12bClock(id, BigInt(Wk + 20_000), BigInt(Wk - 10_000)),
       ]);
       t += 50;
       server(t);
@@ -6877,7 +6894,7 @@ describe('bt-12 B: the tactical shell owns the Active phase (BT12.1, BT12.2)', {
       expect(pvpShell !== null && bt12Displayed(pvpShell), `${kind}: fixture: the shell`).toBe(
         true,
       );
-      tick(W1 + 5_000);
+      tick(Wk + 5_000);
       expect(bt12bCountdowns(), `${kind}: 15 s left, no countdown`).toEqual([]);
       opts.store.removeBattle(id);
       opts.store.reconcileTacticalBattlesFromView([]);
@@ -7117,17 +7134,17 @@ describe('bt-15: the sized challenge and the PvP deploy panel (BT15.1)', {
     // read from ANY locked row (the opponent locking first would freeze this panel); the bt-12
     // Wild-only countdown (no 45 s deploy countdown in PvP); a PvP countdown that is announced on the
     // live region (interim: the PvP deploy countdown announces nothing, plan §2).
-    await bootReady();
+    await bootReady(pinClockOrigin);
     server(1000);
-    const wall = { t: 1_750_000_000_000 };
-    vi.spyOn(Date, 'now').mockImplementation(() => wall.t);
+    vi.spyOn(Date, 'now').mockReturnValue(WALL_ELSEWHERE);
     let t = 1000;
-    const tick = (wallMs: number): void => {
-      wall.t = wallMs;
-      t += 50;
+    // Each frame runs at the performance time the server-time estimate reads as `epochMs`.
+    const tick = (epochMs: number): void => {
+      expect(perfAt(epochMs), 'fixture: the clock runs forward').toBeGreaterThanOrEqual(t);
+      t = perfAt(epochMs);
       frame(t);
     };
-    const W0 = wall.t;
+    const W0 = 1_750_000_000_000;
     const live = (): string => document.getElementById('a11y-live')?.textContent ?? '';
     const line = (s: number): string => i18n.tf('tactics.clock.stillThere', { s });
 
@@ -7592,27 +7609,33 @@ describe('bt-15 B: the clock pump, the forfeit and the rating line (BT15.2, BT15
     // pre-dismisses it (no frame, no results panel), so noteRatingBaseline's Finished guard is belt-and-braces.
   });
 
-  it('the clock pump paints the ring on the WAITING unit`s chip on the next frame of the wall clock — ok, then refilled to a full window by a new open, amber at 9 s, red at 4 s, moved to the next waiting unit — with exactly one ring, never on a ghost, and a players strip naming both players with their strikes [BT15-2]', async () => {
+  it('the clock pump paints the ring on the WAITING unit`s chip on the next frame of the server-time estimate — ok, then refilled to a full window by a new open, amber at 9 s, red at 4 s, moved to the next waiting unit — with exactly one ring, never on a ghost, and a players strip naming both players with their strikes [BT15-2]', async () => {
     // WRONG IMPL KILLED: no pump (the ring never appears: BT15.2); a pump fed by store batches only
-    // (the ring would freeze between batches: here only frames run); `performance.now` read instead
-    // of the wall clock (the two are stubbed apart, the fraction would be nonsense); the ring on
-    // initiative[0] (41), on the active unit's ghost, or on the side of the local player instead of
-    // the waiting unit's; a refill rule in TS (the fraction must jump back to 100 with the new row);
-    // the ring left on 52 after the turn moved; names from the profile only, the identity, or the
-    // local player twice; strikes read off one row for both players.
-    await bootReady();
+    // (the ring would freeze between batches: here only frames run); `Date.now` read instead of the
+    // performance clock the estimate runs on (the wall clock is stubbed far from it, the fraction
+    // would be nonsense); the ring on initiative[0] (41), on the active unit's ghost, or on the side
+    // of the local player instead of the waiting unit's; a refill rule in TS (the fraction must jump
+    // back to 100 with the new row); the ring left on 52 after the turn moved; names from the profile
+    // only, the identity, or the local player twice; strikes read off one row for both players.
+    await bootReady(pinClockOrigin);
     server(1000);
-    const wall = { t: 1_750_000_000_000 };
-    vi.spyOn(Date, 'now').mockImplementation(() => wall.t);
+    vi.spyOn(Date, 'now').mockReturnValue(WALL_ELSEWHERE);
     let t = 1000;
-    const tick = (wallMs: number): void => {
-      wall.t = wallMs;
-      t += 50;
+    // Each frame runs at the performance time the server-time estimate reads as `epochMs`.
+    const tick = (epochMs: number): void => {
+      expect(perfAt(epochMs), 'fixture: the clock runs forward').toBeGreaterThanOrEqual(t);
+      t = perfAt(epochMs);
       frame(t);
     };
-    const W0 = wall.t;
+    const W0 = 1_750_000_000_000;
     const batch = (): void => {
       t += 50;
+      server(t);
+    };
+    /** A batch at the performance time the estimate reads as `epochMs`. */
+    const batchAt = (epochMs: number): void => {
+      expect(perfAt(epochMs), 'fixture: the clock runs forward').toBeGreaterThanOrEqual(t);
+      t = perfAt(epochMs);
       server(t);
     };
     T12.nextInit = () => [52, 41, 54, 43];
@@ -7665,12 +7688,13 @@ describe('bt-15 B: the clock pump, the forfeit and the rating line (BT15.2, BT15
       'the strip: A is me ("P", 1 strike), B the rival (3 strikes)',
     ).toEqual(['A:P:true:1', `B:${BT15B_RIVAL_NAME}:false:3`]);
 
-    // B's submit is accepted: the server opens a NEW window (a later open, a later deadline).
+    // B's submit is accepted: the server opens a NEW window (a later open, a later deadline), in a
+    // batch at the instant it opens.
     opts.store.reconcileBattleClocksFromView([
       bt15bClock(B, 'A', null, null, 1),
       bt15bClock(B, 'B', W0 + 12_000, W0 + 42_000, 3),
     ]);
-    batch();
+    batchAt(W0 + 12_000);
     tick(W0 + 12_000);
     expect(ringsNow(), 'the refill: a full window again').toEqual(['52:ok:100']);
     tick(W0 + 33_000);
@@ -7679,17 +7703,15 @@ describe('bt-15 B: the clock pump, the forfeit and the rating line (BT15.2, BT15
     expect(ringsNow(), '4 s left: red').toEqual(['52:red:13']);
 
     // The turn moves to my unit 43 (turnIdx 2): A's window opens, B's closes.
-    // ts-6b-7 (named intentional change): A's clock row goes null -> W0 + 40_000 on a KNOWN clock id,
-    // which the server-time estimate reads as a window opened at the receipt instant; the batch now
-    // arrives at the wall clock W0 + 40_000 (was: still at the last tick, W0 + 38_000), so the
-    // fixture is physically consistent and the ring assertions below stand unchanged.
-    wall.t = W0 + 40_000;
+    // A's clock row goes null -> W0 + 40_000 on a KNOWN clock id, which the server-time estimate
+    // reads as a window opened at the receipt instant; the batch arrives at the performance time the
+    // estimate reads as W0 + 40_000, so the fixture is physically consistent.
     opts.store.reconcileTacticalBattlesFromView([bt15bRow(B, 43, 2)]);
     opts.store.reconcileBattleClocksFromView([
       bt15bClock(B, 'A', W0 + 40_000, W0 + 70_000, 1),
       bt15bClock(B, 'B', null, null, 3),
     ]);
-    batch();
+    batchAt(W0 + 40_000);
     tick(W0 + 45_000);
     expect(ringsNow(), 'the ring moved to unit 43 and left 52').toEqual(['43:ok:83']);
   });
@@ -9547,28 +9569,31 @@ describe('ts-6b-7: the server-time estimate and the results drain', { sequential
   });
 
   it('the Still-there countdown and the PvP clock ring both read the server-time estimate, not the raw device clock', async () => {
-    // WRONG IMPL KILLED: pumpStillThere / pumpClock still handed the raw Date.now() (the device is
-    // 60 s behind: the wild countdown never shows, the ring reads a window that has not opened); the
-    // estimate fed to only ONE of the two pumps; no observation at all (an estimate that stays the
-    // device clock); observing the FIRST sighting's row (a stale windowOpenMs: the countdown would
-    // start 200 s off); the observation taken at the wrong batch instant; a PvP phase that keeps the
-    // wild phase's 60 s skew instead of the latest window's (the device clock is stepped to 30 s
-    // behind between the two phases, and the next window must win).
-    await bootReady();
+    // WRONG IMPL KILLED: pumpStillThere / pumpClock handed the raw device clock (the page origin
+    // plus performance time, 60 s behind: the wild countdown never shows, the ring reads a window
+    // that has not opened) or the wall clock (Date.now, stubbed elsewhere); the estimate fed to only
+    // ONE of the two pumps; no observation at all (an estimate that stays the device clock);
+    // observing the FIRST sighting's row (a stale windowOpenMs: the countdown would start 200 s off);
+    // the observation taken at the wrong batch instant; a PvP phase that keeps the wild phase's 60 s
+    // skew instead of the latest window's (the device clock is stepped to 30 s behind between the
+    // two phases, and the next window must win).
+    await bootReady(pinClockOrigin);
     server(1000);
-    const wall = { t: 1_750_000_000_000 };
-    vi.spyOn(Date, 'now').mockImplementation(() => wall.t);
+    vi.spyOn(Date, 'now').mockReturnValue(WALL_ELSEWHERE);
     let t = 1000;
-    const tick = (wallMs: number): void => {
-      wall.t = wallMs;
-      t += 50;
+    // The device clock is the page origin plus performance time: each frame and batch runs at the
+    // performance time the device reads as `deviceMs`.
+    const tick = (deviceMs: number): void => {
+      expect(perfAt(deviceMs), 'fixture: the clock runs forward').toBeGreaterThanOrEqual(t);
+      t = perfAt(deviceMs);
       frame(t);
     };
-    const batch = (): void => {
-      t += 50;
+    const batchAt = (deviceMs: number): void => {
+      expect(perfAt(deviceMs), 'fixture: the clock runs forward').toBeGreaterThanOrEqual(t);
+      t = perfAt(deviceMs);
       server(t);
     };
-    const S0 = wall.t; // the server's "now" at the wild window's open
+    const S0 = 1_750_000_000_000; // the server's "now" at the wild window's open
     const line = (s: number): string => i18n.tf('tactics.clock.stillThere', { s });
     const shownIn = (root: Element | null): string[] =>
       bt12bCountdowns().map((n) =>
@@ -9583,8 +9608,7 @@ describe('ts-6b-7: the server-time estimate and the results drain', { sequential
     ts7SeedWild(W, P, []);
     // First sighting of the clock row: a window that opened long ago (stale value, never observed).
     opts.store.reconcileBattleClocksFromView([bt12bClock(W, deadline, BigInt(S0 - 200_000))]);
-    wall.t = behind(S0 - 5_000);
-    batch();
+    batchAt(behind(S0 - 5_000));
     const shell = bt12bShell();
     expect(shell !== null && bt12Displayed(shell), 'fixture: the shell is shown').toBe(true);
     tick(behind(S0 - 5_000));
@@ -9593,8 +9617,7 @@ describe('ts-6b-7: the server-time estimate and the results drain', { sequential
     );
     // The live transition: the same clock id, a new window opened at the server's "now".
     opts.store.reconcileBattleClocksFromView([bt12bClock(W, deadline, BigInt(S0))]);
-    wall.t = behind(S0);
-    batch();
+    batchAt(behind(S0));
     tick(behind(S0));
     expect(
       shownIn(shell),
@@ -9632,8 +9655,7 @@ describe('ts-6b-7: the server-time estimate and the results drain', { sequential
       bt15bClock(V, 'A', null, null, 1),
       bt15bClock(V, 'B', S1 - 100_000, S1 + 30_000, 3),
     ]);
-    wall.t = stepped(S1 - 1_000);
-    batch();
+    batchAt(stepped(S1 - 1_000));
     const pvpShell = bt12bShell();
     expect(pvpShell !== null && bt12Displayed(pvpShell), 'fixture: the PvP shell is shown').toBe(
       true,
@@ -9643,8 +9665,7 @@ describe('ts-6b-7: the server-time estimate and the results drain', { sequential
       bt15bClock(V, 'A', null, null, 1),
       bt15bClock(V, 'B', S1, S1 + 30_000, 3),
     ]);
-    wall.t = stepped(S1);
-    batch();
+    batchAt(stepped(S1));
     tick(stepped(S1 + 12_000));
     const rings = [...document.querySelectorAll<HTMLElement>('.tactics-clock-ring')].map((r) => {
       const id = r.parentElement?.getAttribute('data-unit-id') ?? '?';
@@ -9868,20 +9889,26 @@ describe('ts-6b-7: the server-time estimate and the results drain', { sequential
     // WRONG IMPL KILLED: M7, the reconnect without `serverClock.forgetWindows()`: the re-delivered
     // row (windowOpenMs 5 minutes in the past, unlike the last seen) reads as a NEW window and
     // observes a stale instant, so the estimate jumps 300 s back and the countdown vanishes.
-    await bootReady();
+    await bootReady(pinClockOrigin);
     server(1000);
-    const wall = { t: 1_750_000_000_000 };
-    vi.spyOn(Date, 'now').mockImplementation(() => wall.t);
+    vi.spyOn(Date, 'now').mockReturnValue(WALL_ELSEWHERE);
     let t = 1000;
     const batch = (): void => {
       t += 50;
+      server(t);
+    };
+    /** A batch at the performance time the device clock (page origin + performance time) reads as
+     *  `deviceMs`. */
+    const batchAt = (deviceMs: number): void => {
+      expect(perfAt(deviceMs), 'fixture: the clock runs forward').toBeGreaterThanOrEqual(t);
+      t = perfAt(deviceMs);
       server(t);
     };
     const tick = (): void => {
       t += 50;
       frame(t);
     };
-    const S0 = wall.t;
+    const S0 = 1_750_000_000_000;
     const behind = (serverMs: number): number => serverMs - 60_000;
     const line = (s: number): string => i18n.tf('tactics.clock.stillThere', { s });
     const texts = (): (string | null)[] => bt12bCountdowns().map((n) => n.textContent);
@@ -9890,11 +9917,9 @@ describe('ts-6b-7: the server-time estimate and the results drain', { sequential
     const deadline = BigInt(S0 + 50_000);
     ts7SeedWild(W, P, []);
     opts.store.reconcileBattleClocksFromView([bt12bClock(W, deadline, BigInt(S0 - 200_000))]);
-    wall.t = behind(S0 - 5_000);
-    batch();
+    batchAt(behind(S0 - 5_000));
     opts.store.reconcileBattleClocksFromView([bt12bClock(W, deadline, BigInt(S0))]);
-    wall.t = behind(S0);
-    batch();
+    batchAt(behind(S0));
     tick();
     expect(texts(), 'fixture: the live window gives the server-time 50').toEqual([line(50)]);
 
@@ -9906,6 +9931,66 @@ describe('ts-6b-7: the server-time estimate and the results drain', { sequential
     batch();
     tick();
     expect(texts(), 'the estimate survives the snapshot: still 50').toEqual([line(50)]);
+  });
+
+  /** A character row stamped `writtenAtMs`, its move start leading the stamp. */
+  const stampedRow = (writtenAtMs: bigint) => ({
+    entityId: 2n ** 60n + 521n,
+    zoneId: 0,
+    tileX: 1,
+    tileY: 1,
+    facing: 'East' as const,
+    action: 'Idle' as const,
+    moveStartedAtMs: writtenAtMs + 400n,
+    moveQueue: [] as WasmMoveInput[],
+    ackedSeq: 0n,
+    writtenAtMs,
+  });
+
+  // kills: the frame's countdown read on Date.now() instead of performance.now()
+  it('with no clock sample the countdown reads the page origin plus performance time, not the wall clock', async () => {
+    await bootReady(pinClockOrigin);
+    server(1000);
+    vi.spyOn(Date, 'now').mockReturnValue(WALL_ELSEWHERE);
+    const line = (s: number): string => i18n.tf('tactics.clock.stillThere', { s });
+    const P = 2n ** 60n + 511n;
+    const W = 2n ** 60n + 513n;
+    // The deadline is 30 s after the instant the estimate reads at performance time 2000.
+    const deadline = CLOCK_ORIGIN + 2_000 + 30_000;
+    ts7SeedWild(W, P, []);
+    opts.store.reconcileBattleClocksFromView([
+      bt12bClock(W, BigInt(deadline), BigInt(deadline - 120_000)),
+    ]);
+    server(1_500);
+    frame(2_000);
+    expect(bt12bCountdowns().map((n) => n.textContent)).toEqual([line(30)]);
+  });
+
+  // kills: connect options without the character row hook, or a hook that drops the kind or time
+  it('a character row update reaches the server-time estimate as a write-stamp sample; an insert does not', async () => {
+    await bootReady(pinClockOrigin);
+    server(1000);
+    const bf = await import('./shell/battleFrame');
+    const onRow = must(opts.onCharacterRow, 'onCharacterRow');
+    onRow('insert', stampedRow(1_750_000_000_000n), 1_500);
+    expect(bf.serverClock.sampleCount(), 'an insert is no sample').toBe(0);
+    expect(bf.serverClock.offsetMs(), 'an insert leaves the page origin').toBe(CLOCK_ORIGIN);
+    onRow('update', stampedRow(1_750_000_002_000n), 2_000);
+    expect(bf.serverClock.sampleCount()).toBe(1);
+    expect(bf.serverClock.offsetMs()).toBe(1_750_000_000_000);
+  });
+
+  // kills: a reconnect that keeps the dropped connection's write-stamp estimate
+  it('a reconnect starts the write-stamp estimate over', async () => {
+    await bootReady(pinClockOrigin);
+    server(1000);
+    const bf = await import('./shell/battleFrame');
+    must(opts.onCharacterRow, 'onCharacterRow')('update', stampedRow(1_750_000_002_000n), 2_000);
+    expect(bf.serverClock.sampleCount(), 'fixture: one write sample').toBe(1);
+    opts.store.reset();
+    must(opts.onReconnect, 'onReconnect')(H.identity);
+    expect(bf.serverClock.sampleCount()).toBe(0);
+    expect(bf.serverClock.offsetMs()).toBe(CLOCK_ORIGIN);
   });
 
   it('results that waited for the playback auto-advance from their own show on frames alone, exactly once', async () => {

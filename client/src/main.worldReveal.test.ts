@@ -218,6 +218,7 @@ describe('main.ts draws the world once its scope has settled', { sequential: tru
     while (restorers.length > 0) restorers.pop()?.();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
     document.body.replaceChildren();
   });
 
@@ -349,6 +350,8 @@ describe('main.ts draws the world once its scope has settled', { sequential: tru
   it('the interp-gap sample is the worst remote of the zone being drawn; a held zone that is not drawn does not count [WS-GAP-ZONE]', async () => {
     // WRONG IMPL KILLED: the sample taken over every character in the store, or over a fixed
     // zone: a jittery remote in the zone just left would be reported as stutter nobody sees.
+    // The adaptive playback samples the remotes' arrival gaps.
+    vi.stubEnv('VITE_MR_REMOTE_PLAYBACK', 'adaptive');
     await boot();
     settled(false);
     opts.onReady(H.identity);
@@ -398,6 +401,8 @@ describe('main.ts draws the world once its scope has settled', { sequential: tru
     // apart keep the jitter estimate at 0, the delay at 200. The render clock passes 1500 at
     // 1700; OPEN_WALKER, heading for (6,4), is then continued at one tile per 200 ms to x = 5.5
     // (1800) until the window ends at 2100. WALL_WALKER is heading for (6,2), a wall.
+    // The adaptive playback places these rows at their arrival times.
+    vi.stubEnv('VITE_MR_REMOTE_PLAYBACK', 'adaptive');
     await boot();
     settled(false);
     opts.onReady(H.identity);
@@ -412,6 +417,8 @@ describe('main.ts draws the world once its scope has settled', { sequential: tru
     // boot predicate holds OPEN_WALKER short of (6,2) and draws WALL_WALKER into (6,4).
     // Same timing as the zone-0 test, shifted: steps at 1300, 1500, 1700; continued from 1900 to
     // x = 5.5 by 2000; the window ends at 2300.
+    // The adaptive playback places these rows at their arrival times.
+    vi.stubEnv('VITE_MR_REMOTE_PLAYBACK', 'adaptive');
     await boot();
     settled(false);
     opts.onReady(H.identity);

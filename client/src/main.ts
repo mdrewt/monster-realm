@@ -906,6 +906,8 @@ async function main(): Promise<void> {
       // Zone state is corrected by the reconcile listener's state-based check on
       // the first post-reconnect batch (12.5c-1 — no special zone logic needed here).
       resetPredictionState();
+      // The server clock is per connection: this one's write stamps start the estimate over.
+      serverClock.forgetWrites();
       // A reducer call issued on the dropped socket may never settle, so nothing sent on it
       // can still be owed on this one.
       owed.clear();
@@ -971,6 +973,10 @@ async function main(): Promise<void> {
     // checks rawMap.zone_id before doing any work.
     onOwnWarp: (newZoneId) => {
       switchZone(newZoneId);
+    },
+    // Every character row feeds the one server clock (an update is a write-stamp sample).
+    onCharacterRow: (kind, row, arrivalMs) => {
+      serverClock.offerRow(kind, row, arrivalMs);
     },
     zoneWarps,
     onScopeSettled: (settled) => {
@@ -1194,7 +1200,7 @@ async function main(): Promise<void> {
       // ts-6b-7.3: the results that waited for the playback take the frame once it drains (the
       // switch's `syncStack` starts the outcome edge: A's grace, the auto-advance).
       if (resultsAwaitDrain !== null && tacticsBattle?.playing !== true) refreshBattle();
-      const serverNow = serverClock.now(Date.now());
+      const serverNow = serverClock.now(performance.now());
       const countdownSaid = pumpStillThere(serverNow);
       pumpClock(serverNow);
       pumpCareReadiness(now);

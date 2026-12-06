@@ -491,8 +491,11 @@ export function connect(opts: ConnectionOptions): Connection {
           throw err;
         }
       };
-    const ingestChar = (row: SdkCharacterRow): void => {
-      store.upsertCharacter(characterRowToStore(row), performance.now());
+    const ingestChar = (row: SdkCharacterRow, kind: 'insert' | 'update'): void => {
+      const arrivalMs = performance.now();
+      const character = characterRowToStore(row);
+      store.upsertCharacter(character, arrivalMs);
+      opts.onCharacterRow?.(kind, character, arrivalMs);
       batcher.schedule();
     };
     // The own rows decide the world scope (the entity id names the own-row set, the own
@@ -503,7 +506,7 @@ export function connect(opts: ConnectionOptions): Connection {
     };
     conn.db.character.onInsert(
       recoverViewsOnThrow((_ctx, row) => {
-        ingestChar(row as unknown as SdkCharacterRow);
+        ingestChar(row as unknown as SdkCharacterRow, 'insert');
         scopeIfOwn(row as unknown as SdkCharacterRow);
       }),
     );
@@ -520,7 +523,7 @@ export function connect(opts: ConnectionOptions): Connection {
             opts.onOwnWarp(newSdkRow.zoneId);
           }
         }
-        ingestChar(newSdkRow);
+        ingestChar(newSdkRow, 'update');
         scopeIfOwn(newSdkRow);
       }),
     );

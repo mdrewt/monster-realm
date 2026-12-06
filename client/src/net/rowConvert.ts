@@ -188,7 +188,7 @@ export function characterRowToStore(row: SdkCharacterRow): StoreCharacter {
     moveStartedAtMs: row.moveStartedAtMs,
     moveQueue: row.moveQueue.map(moveInputToWasm),
     ackedSeq: row.ackedSeq,
-    writtenAtMs: 0n,
+    writtenAtMs: row.writtenAtMs,
   };
 }
 

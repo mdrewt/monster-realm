@@ -606,7 +606,10 @@ fn sync_npc_entities_from(ctx: &ReducerContext, npc_defs: &[game_core::NpcDef]) 
     for action in plan {
         match action {
             NpcSyncAction::Insert { npc, character } => {
-                let ch = ctx.db.character().insert(character);
+                let ch = ctx
+                    .db
+                    .character()
+                    .insert(crate::movement::stamped(ctx, character));
                 ctx.db.npc().insert(Npc {
                     entity_id: ch.entity_id,
                     ..npc
@@ -628,7 +631,10 @@ fn sync_npc_entities_from(ctx: &ReducerContext, npc_defs: &[game_core::NpcDef]) 
                     "planner invariant: replacement character row keeps entity_id"
                 );
                 ctx.db.npc().entity_id().update(npc);
-                ctx.db.character().entity_id().update(character);
+                ctx.db
+                    .character()
+                    .entity_id()
+                    .update(crate::movement::stamped(ctx, character));
             }
             NpcSyncAction::Remove { entity_id, npc_id } => {
                 ctx.db.npc().entity_id().delete(entity_id);
@@ -657,7 +663,10 @@ fn sync_npc_entities_from(ctx: &ReducerContext, npc_defs: &[game_core::NpcDef]) 
                 );
                 ctx.db.npc().entity_id().delete(entity_id);
                 removed_entity_ids.push(entity_id);
-                let ch = ctx.db.character().insert(character);
+                let ch = ctx
+                    .db
+                    .character()
+                    .insert(crate::movement::stamped(ctx, character));
                 let escaped_npc_id = crate::guards::json_escape(&npc.npc_id);
                 log::warn!(
                     "{{\"evt\":\"npc_sync_repair\",\"npc_id\":\"{escaped_npc_id}\",\"orphan_entity_id\":{entity_id},\"new_entity_id\":{}}}",

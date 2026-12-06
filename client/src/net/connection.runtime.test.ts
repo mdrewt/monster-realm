@@ -7063,3 +7063,116 @@ describe('connect(): confirmed reads off on every build', { sequential: true }, 
     }
   });
 });
+
+const crChar = (tileX: number, writtenAtMs: bigint) => ({
+  entityId: 501n,
+  zoneId: 0,
+  tileX,
+  tileY: 2,
+  facing: { tag: 'East' },
+  action: { tag: 'Walking' },
+  moveStartedAtMs: writtenAtMs + 300n,
+  moveQueue: [],
+  ackedSeq: 0n,
+  writtenAtMs,
+});
+/** One hook call, with what the store held for the row's entity at the moment of the call. */
+interface CrCall {
+  readonly kind: string;
+  readonly row: unknown;
+  readonly arrivalMs: number;
+  readonly storeRowAtCall: unknown;
+  readonly storeArrivalAtCall: number | undefined;
+}
+
+describe('connect(): the character row hook', { sequential: true }, () => {
+  beforeEach(() => {
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance'],
+    });
+    H.builds = [];
+    H.renew = null;
+    H.renewCalls = 0;
+    H.startGuestClaimImpl = null;
+    H.viewRows = {};
+    H.rowCbs = {};
+    H.rowEvents = {};
+    H.builderThrows = false;
+    H.beginSignIn = vi.fn(() => Promise.resolve({ kind: 'transient-error' }));
+    sessionStorage.clear();
+    localStorage.clear();
+  });
+  afterEach(() => {
+    window.dispatchEvent(new Event('pagehide'));
+    vi.useRealTimers();
+  });
+
+  async function crConnected(withHook: boolean) {
+    const calls: CrCall[] = [];
+    const base = makeOpts();
+    const store = base.store;
+    const opts: ConnectionOptions = withHook
+      ? {
+          ...base,
+          onCharacterRow: (kind, row, arrivalMs) => {
+            const held = store.character(row.entityId);
+            calls.push({
+              kind,
+              row,
+              arrivalMs,
+              storeRowAtCall: held?.row,
+              storeArrivalAtCall: held?.rowReceivedAt,
+            });
+          },
+        }
+      : base;
+    connect(opts);
+    await settle();
+    const b = H.builds[0];
+    b.onConnect?.(conn0(b), ID, 'anon-tok');
+    b.onApplied?.();
+    return { calls, store };
+  }
+
+  it('an inserted row reaches the hook as insert, with the store row and its arrival time', async () => {
+    const { calls, store } = await crConnected(true);
+    await vi.advanceTimersByTimeAsync(1234);
+    wsFire('character', 'insert', [crChar(2, 1_700_000_000_000n)]);
+    const held = store.character(501n);
+    expect(held?.row.writtenAtMs).toBe(1_700_000_000_000n);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.kind).toBe('insert');
+    expect(calls[0]?.row).toBe(held?.row);
+    expect(calls[0]?.arrivalMs).toBe(held?.rowReceivedAt);
+    expect(calls[0]?.arrivalMs).toBe(performance.now());
+    expect(calls[0]?.storeRowAtCall, 'the store holds the row before the hook runs').toBe(
+      held?.row,
+    );
+    expect(calls[0]?.storeArrivalAtCall).toBe(calls[0]?.arrivalMs);
+  });
+
+  it('an updated row reaches the hook as update, with the store row and its arrival time', async () => {
+    const { calls, store } = await crConnected(true);
+    wsFire('character', 'insert', [crChar(2, 1_700_000_000_000n)]);
+    await vi.advanceTimersByTimeAsync(250);
+    wsFire('character', 'update', [crChar(2, 1_700_000_000_000n), crChar(3, 1_700_000_000_200n)]);
+    const held = store.character(501n);
+    expect(calls.map((c) => c.kind)).toEqual(['insert', 'update']);
+    const update = calls[1];
+    expect(update?.row).toBe(held?.row);
+    expect(held?.row.writtenAtMs).toBe(1_700_000_000_200n);
+    expect(held?.row.tileX).toBe(3);
+    expect(update?.arrivalMs).toBe(held?.rowReceivedAt);
+    expect(update?.arrivalMs).toBe((calls[0]?.arrivalMs ?? Number.NaN) + 250);
+    expect(update?.storeRowAtCall, 'the store holds the row before the hook runs').toBe(held?.row);
+  });
+
+  it('with no hook, insert and update rows still reach the store and nothing throws', async () => {
+    const { store } = await crConnected(false);
+    expect(() => {
+      wsFire('character', 'insert', [crChar(2, 1_700_000_000_000n)]);
+      wsFire('character', 'update', [crChar(2, 1_700_000_000_000n), crChar(3, 1_700_000_000_200n)]);
+    }).not.toThrow();
+    expect(store.character(501n)?.row.tileX).toBe(3);
+  });
+});

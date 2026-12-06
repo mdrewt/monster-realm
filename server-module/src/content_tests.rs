@@ -3055,6 +3055,147 @@ mod nh_sync {
         );
     }
 
+    /// The time of the sync under test: equal to no seeded field.
+    const P1_T: i64 = 1_700_000_123_457;
+    /// The stamp every pre-existing character row is seeded with.
+    const P1_SENTINEL: i64 = 11;
+    /// The `move_started_at_ms` seeded on pre-existing character rows.
+    const P1_STARTED: i64 = 5;
+
+    fn p1_chars(fx: &Fixture) -> Handle<'_, Character, u64> {
+        fx.table_keyed::<Character, u64>("character", "entity_id", |r| r.entity_id)
+    }
+
+    fn p1_char(fx: &Fixture, entity_id: u64) -> Character {
+        p1_chars(fx)
+            .rows()
+            .into_iter()
+            .find(|c| c.entity_id == entity_id)
+            .expect("a character row")
+    }
+
+    /// The NPC sync at [`P1_T`].
+    fn p1_sync(fx: &Fixture, defs: &[game_core::NpcDef]) {
+        let ctx = fx.ctx_at(spacetimedb::Timestamp::from_micros_since_unix_epoch(
+            P1_T * 1_000,
+        ));
+        super::super::sync_npc_entities_from(&ctx, defs);
+    }
+
+    /// `def`'s live pair under `entity_id`, its character stamped with the sentinel; `drift`
+    /// gives the character a sprite the def does not name, so the sync updates it.
+    fn p1_seed_pair(
+        fx: &Fixture,
+        w: &World<'_>,
+        def: &game_core::NpcDef,
+        entity_id: u64,
+        drift: bool,
+    ) {
+        w.npcs.seed(&super::super::npc_row_from_def(def, entity_id));
+        let spawn = super::super::spawn_character_from_def(def, entity_id);
+        let sprite_id = if drift {
+            spawn.sprite_id.wrapping_add(1)
+        } else {
+            spawn.sprite_id
+        };
+        p1_chars(fx).seed(&Character {
+            sprite_id,
+            move_started_at_ms: P1_STARTED,
+            written_at_ms: P1_SENTINEL,
+            ..spawn
+        });
+    }
+
+    /// Every NPC character the sync inserts is stamped with the sync's time.
+    #[test]
+    fn nh_sync_inserts_npc_characters_stamped_with_the_sync_time_wr261204p_1() {
+        let fx = fixture();
+        let w = world(&fx);
+        let defs = game_core::load_npc_defs().expect("npc RON");
+        assert!(
+            !defs.is_empty(),
+            "PRECONDITION: the shipped content has NPCs"
+        );
+        p1_sync(&fx, &defs);
+        let npcs = w.npcs.rows();
+        assert_eq!(npcs.len(), defs.len(), "PRECONDITION: one pair per def");
+        for n in npcs {
+            assert_eq!(
+                p1_char(&fx, n.entity_id).written_at_ms,
+                P1_T,
+                "the inserted character of `{}`",
+                n.npc_id
+            );
+        }
+    }
+
+    /// An NPC character the sync updates is stamped with the sync's time; its
+    /// `move_started_at_ms` is kept.
+    #[test]
+    fn nh_sync_updates_an_npc_character_stamped_with_the_sync_time_wr261204p_1() {
+        const E: u64 = 900_001;
+        let fx = fixture();
+        let w = world(&fx);
+        let defs = game_core::load_npc_defs().expect("npc RON");
+        let def = &defs[0];
+        p1_seed_pair(&fx, &w, def, E, true);
+        p1_sync(&fx, &defs);
+        let ch = p1_char(&fx, E);
+        assert_eq!(
+            ch.sprite_id, def.sprite_id,
+            "PRECONDITION: updated in place"
+        );
+        assert_eq!(
+            (ch.written_at_ms, ch.move_started_at_ms),
+            (P1_T, P1_STARTED)
+        );
+    }
+
+    /// A half-orphan NPC repaired by the sync gets a character stamped with the sync's time.
+    #[test]
+    fn nh_sync_repairs_a_half_orphan_with_a_character_stamped_with_the_sync_time_wr261204p_1() {
+        const ORPHAN: u64 = 9_999;
+        let fx = fixture();
+        let w = world(&fx);
+        let defs = game_core::load_npc_defs().expect("npc RON");
+        let def = &defs[0];
+        w.npcs.seed(&super::super::npc_row_from_def(def, ORPHAN));
+        p1_sync(&fx, &defs);
+        let repaired = w
+            .npcs
+            .rows()
+            .into_iter()
+            .find(|n| n.npc_id == def.npc_id)
+            .expect("the repaired npc row");
+        assert_ne!(repaired.entity_id, ORPHAN, "PRECONDITION: repaired");
+        assert_eq!(p1_char(&fx, repaired.entity_id).written_at_ms, P1_T);
+    }
+
+    /// An NPC whose pair needs no change is not written and keeps its stamp, while a drifted
+    /// one in the same sync is stamped.
+    #[test]
+    fn nh_sync_leaves_an_unchanged_npcs_stamp_and_stamps_a_drifted_one_wr261204p_1() {
+        const KEPT: u64 = 900_001;
+        const DRIFTED: u64 = 900_002;
+        let fx = fixture();
+        let w = world(&fx);
+        let defs = game_core::load_npc_defs().expect("npc RON");
+        assert!(
+            defs.len() >= 2,
+            "PRECONDITION: the shipped content has two NPCs"
+        );
+        p1_seed_pair(&fx, &w, &defs[0], KEPT, false);
+        p1_seed_pair(&fx, &w, &defs[1], DRIFTED, true);
+        p1_sync(&fx, &defs);
+        assert_eq!(
+            (
+                p1_char(&fx, KEPT).written_at_ms,
+                p1_char(&fx, DRIFTED).written_at_ms
+            ),
+            (P1_SENTINEL, P1_T)
+        );
+    }
+
     /// A heal location whose item cost has a zero quantity is a content error
     /// and is NOT seeded; a well-formed item-cost location beside it is.
     ///

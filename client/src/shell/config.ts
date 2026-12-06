@@ -58,11 +58,16 @@ export type RemotePlayback = 'clock' | 'adaptive';
  *  throws in a dev build and, in a production build, is reported through `warn` and played back
  *  as 'clock'. */
 export function resolveRemotePlayback(
-  _raw: string | undefined,
-  _isDev: boolean,
-  _warn: (msg: string) => void,
+  raw: string | undefined,
+  isDev: boolean,
+  warn: (msg: string) => void,
 ): RemotePlayback {
-  return 'adaptive';
+  if (raw === undefined || raw === '' || raw === 'clock') return 'clock';
+  if (raw === 'adaptive') return 'adaptive';
+  const msg = `VITE_MR_REMOTE_PLAYBACK=${JSON.stringify(raw)} is neither 'clock' nor 'adaptive'`;
+  if (isDev) throw new Error(msg);
+  warn(`${msg} — remotes play back on the server clock`);
+  return 'clock';
 }
 // Module scope, for the DEV_LOG_LEVEL reason above.
 export const REMOTE_PLAYBACK = resolveRemotePlayback(

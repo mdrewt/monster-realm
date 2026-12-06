@@ -119,7 +119,7 @@ fn reset_npcs_home(ctx: &ReducerContext, zone: u32) {
         ch.tile_x = home_x;
         ch.tile_y = home_y;
         ch.action = ActionState::Idle;
-        ctx.db.character().entity_id().update(ch);
+        ctx.db.character().entity_id().update(stamped(ctx, ch));
     }
 }
 
@@ -178,6 +178,15 @@ pub(crate) fn request_relocation(ctx: &ReducerContext, ch: &Character, to: Reloc
     }
 }
 
+/// `row` as this transaction writes it: `written_at_ms` is the transaction's time. Every writer
+/// of a `character` row writes through here; a client's server clock samples the stamp.
+pub(crate) fn stamped(ctx: &ReducerContext, row: Character) -> Character {
+    Character {
+        written_at_ms: now_ms(ctx),
+        ..row
+    }
+}
+
 /// Put a character on `tile` of `zone_id`, Idle, with nothing queued: how the
 /// tick moves a character other than by a step (a warp, a requested
 /// relocation). One `character` write carries the zone, the tile, the emptied
@@ -196,7 +205,7 @@ fn arrive(
     row.action = ActionState::Idle;
     intent.queue.clear();
     publish_intent(&mut row, &intent.queue, intent.last_input_seq);
-    ctx.db.character().entity_id().update(row);
+    ctx.db.character().entity_id().update(stamped(ctx, row));
     ctx.db.move_intent().entity_id().update(intent);
     arm_zone_tick(ctx, zone_id);
 }
@@ -326,19 +335,22 @@ pub(crate) fn join_with_kit(
     let discriminator = crate::onboarding::ensure_handle(ctx, me)
         .inspect_err(|e| log_reject("join_game", me, e))?;
     let (zone_id, pos, facing) = take_start(ctx, me);
-    let ch = ctx.db.character().insert(Character {
-        entity_id: 0,
-        zone_id,
-        tile_x: pos.x,
-        tile_y: pos.y,
-        facing,
-        action: ActionState::Idle,
-        move_started_at_ms: now_ms(ctx),
-        sprite_id: SPRITE_PLAYER,
-        move_queue: Vec::new(),
-        acked_seq: 0,
-        written_at_ms: 0,
-    });
+    let ch = ctx.db.character().insert(stamped(
+        ctx,
+        Character {
+            entity_id: 0,
+            zone_id,
+            tile_x: pos.x,
+            tile_y: pos.y,
+            facing,
+            action: ActionState::Idle,
+            move_started_at_ms: now_ms(ctx),
+            sprite_id: SPRITE_PLAYER,
+            move_queue: Vec::new(),
+            acked_seq: 0,
+            written_at_ms: 0,
+        },
+    ));
     // Created here so a move reducer finds the row and never takes its seeding branch.
     ctx.db.move_intent().insert(MoveIntent {
         entity_id: ch.entity_id,
@@ -440,7 +452,7 @@ fn publish_standing(ctx: &ReducerContext, mut row: Character, intent: &MoveInten
         dirty = true;
     }
     if dirty {
-        ctx.db.character().entity_id().update(row);
+        ctx.db.character().entity_id().update(stamped(ctx, row));
     }
 }
 
@@ -741,7 +753,7 @@ pub fn movement_tick(ctx: &ReducerContext, sched: MovementTickSchedule) -> Resul
             None if row.move_queue.is_empty() => {
                 if row.action != ActionState::Idle {
                     row.action = ActionState::Idle;
-                    ctx.db.character().entity_id().update(row);
+                    ctx.db.character().entity_id().update(stamped(ctx, row));
                 }
                 continue;
             }
@@ -794,7 +806,7 @@ pub fn movement_tick(ctx: &ReducerContext, sched: MovementTickSchedule) -> Resul
         let intent = ctx.db.move_intent().entity_id().update(intent);
         roll_encounter_step(ctx, zone, map, prev, next.pos, entity_id, now);
         publish_intent(&mut row, &intent.queue, intent.last_input_seq);
-        ctx.db.character().entity_id().update(row);
+        ctx.db.character().entity_id().update(stamped(ctx, row));
     }
 
     // NPC wander: deterministic, cadence-gated wander via game_core::npc_decide.
@@ -860,7 +872,7 @@ pub fn movement_tick(ctx: &ReducerContext, sched: MovementTickSchedule) -> Resul
         // apply_state writes ONLY tile_x/tile_y/facing/action/move_started_at, never
         // zone_id: an NPC stays in its home zone. The wander step resolves no warp,
         // so npc.zone_id and character.zone_id stay equal.
-        ctx.db.character().entity_id().update(ch);
+        ctx.db.character().entity_id().update(stamped(ctx, ch));
     }
 
     Ok(())
@@ -1003,7 +1015,7 @@ pub(crate) fn dev_place_character(
     row.move_started_at_ms = now_ms(ctx);
     intent.queue.clear();
     publish_intent(&mut row, &intent.queue, intent.last_input_seq);
-    ctx.db.character().entity_id().update(row);
+    ctx.db.character().entity_id().update(stamped(ctx, row));
     ctx.db.move_intent().entity_id().update(intent);
     arm_zone_tick(ctx, zone_id);
     Ok(())

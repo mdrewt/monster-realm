@@ -39,8 +39,8 @@ import { RenderResolver, walkableIn } from '../render/renderResolver';
 import type { RenderEntity, WorldRenderer } from '../render/world';
 import { makeZoneChange } from '../ui/eventRing';
 import { t as i18nT, tf } from '../ui/i18n/resolver';
-import { resetBattleFrame } from './battleFrame';
-import { fateLogger, QUEUE_CAP, STEP_MS, ZONE_ID } from './config';
+import { resetBattleFrame, serverClock } from './battleFrame';
+import { fateLogger, QUEUE_CAP, REMOTE_PLAYBACK, STEP_MS, ZONE_ID } from './config';
 import { errorRing, eventRing, MOVE_REJECT_PREFIX, reportError, route } from './feedback';
 import { movementGate } from './frames';
 import { held } from './inputState';
@@ -134,6 +134,11 @@ export let sawFractionalOwnMotion = false;
 // DEV observation: the positions the frame loop last handed the renderer, so the e2e can
 // watch a REMOTE sprite move between its authoritative tiles. Read via window.__game().
 export let lastRendered: readonly RenderEntity[] = [];
+/** The last FRAME_INTERVALS intervals between world frames (ms), oldest first, and the clock
+ *  reading of the last frame: Delta's floor is one frame, their median. */
+const FRAME_INTERVALS = 8;
+const frameIntervals: number[] = [];
+let lastFrameAt: number | undefined;
 
 // Whether the frame loop draws characters. A new connection's scope opens unsettled with no own
 // character in the store, and the world stays undrawn until the own zone's characters have
@@ -495,6 +500,20 @@ export function stepWorldFrame(now: number): void {
   }
   const ownEntityId = store.ownEntityId(identity);
   const predicted = predictor.predicted;
+  if (lastFrameAt !== undefined && now > lastFrameAt) {
+    frameIntervals.push(now - lastFrameAt);
+    if (frameIntervals.length > FRAME_INTERVALS) frameIntervals.shift();
+  }
+  lastFrameAt = now;
+  // Remotes play back on the server clock unless the flag keeps the adaptive delay; with no write
+  // sample yet they are drawn on their tiles.
+  let timeline: { serverNowMs: number; deltaMs: number } | null | undefined;
+  if (REMOTE_PLAYBACK === 'clock') {
+    const sorted = [...frameIntervals].sort((a, b) => a - b);
+    const frameMs = sorted[Math.floor(sorted.length / 2)] ?? 1000 / 60;
+    const deltaMs = serverClock.deltaMs(frameMs);
+    timeline = deltaMs === undefined ? null : { serverNowMs: serverClock.now(now), deltaMs };
+  }
   const entities = resolver.resolve({
     characters: worldRevealed ? store.characters() : [],
     ownEntityId,
@@ -504,6 +523,7 @@ export function stepWorldFrame(now: number): void {
     currentZoneId: rawMap.zone_id,
     reduceMotion: motionPreference.reduceMotion,
     walkable: walkableIn(rawMap),
+    timeline,
   });
   lastRendered = entities;
   // Sticky latch: count ONLY fractional motion from the slide-clock path — the own
@@ -538,14 +558,13 @@ export function stepWorldFrame(now: number): void {
   frameWindow = obsTick.state;
   if (obsTick.sample !== undefined) {
     telemetry.recordFrameSample(obsTick.sample);
-    telemetry.recordInterpGap(
-      ownEntityId === undefined
-        ? undefined
-        : maxRemoteGapMs(
-            Array.from(store.characters()).filter((c) => c.row.entityId !== ownEntityId),
-            rawMap.zone_id,
-            STEP_MS,
-          ),
-    );
+    const remotes = Array.from(store.characters()).filter((c) => c.row.entityId !== ownEntityId);
+    // The adaptive delay is per remote (the worst one counts); the server clock's Delta is one.
+    let gapMs: number | undefined;
+    if (ownEntityId === undefined) gapMs = undefined;
+    else if (timeline === undefined) gapMs = maxRemoteGapMs(remotes, rawMap.zone_id, STEP_MS);
+    else if (timeline !== null && remotes.some((c) => c.row.zoneId === rawMap.zone_id))
+      gapMs = timeline.deltaMs;
+    telemetry.recordInterpGap(gapMs);
   }
 }

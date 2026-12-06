@@ -778,6 +778,8 @@ describe('shell/movement', () => {
 
     // kills: a fractional-motion latch that reads any entity, not only the own one
     it('does not latch for a remote drawn between tiles', async () => {
+      // The adaptive playback draws the remote between tiles at an arrival-time frame.
+      vi.stubEnv('VITE_MR_REMOTE_PLAYBACK', 'adaptive');
       const m = await fresh();
       join(m);
       const stepMs = m.config.STEP_MS;
@@ -792,6 +794,8 @@ describe('shell/movement', () => {
 
     // kills: a fractional-motion latch that counts the own entity drawn without a predicted state
     it('does not latch for the own entity drawn between tiles before the predictor holds a state', async () => {
+      // The adaptive playback draws the unpredicted own entity between tiles at an arrival-time frame.
+      vi.stubEnv('VITE_MR_REMOTE_PLAYBACK', 'adaptive');
       const m = await fresh();
       connect(m);
       const stepMs = m.config.STEP_MS;
@@ -858,6 +862,8 @@ describe('shell/movement', () => {
 
     // kills: an interpolation gap recorded without an own entity, or not recorded with one
     it("on a completed window records no interpolation gap without an own entity, and the remotes' gap with one", async () => {
+      // The adaptive playback records the remotes' arrival gap.
+      vi.stubEnv('VITE_MR_REMOTE_PLAYBACK', 'adaptive');
       const m = await fresh();
       const t = fakeTelemetry();
       m.mv.adoptTelemetry(t.telemetry);
@@ -871,6 +877,195 @@ describe('shell/movement', () => {
       const gap = maxRemoteGapMs(stored === undefined ? [] : [stored], 0, m.config.STEP_MS);
       expect(gap, 'fixture: the remote has a gap').toBeTypeOf('number');
       expect(t.args('recordInterpGap')).toStrictEqual([undefined, gap]);
+    });
+  });
+
+  describe('stepWorldFrame remote playback', () => {
+    /** A server epoch instant no seeded field equals. */
+    const S = 1_700_000_000_000;
+
+    async function load(playback: 'clock' | 'adaptive') {
+      vi.stubEnv('VITE_MR_REMOTE_PLAYBACK', playback);
+      const m = await fresh();
+      const bf = await import('./battleFrame');
+      const rr = await import('../render/renderResolver');
+      return { m, bf, rr };
+    }
+
+    /** Write-stamp updates arriving 100 ms apart from 9000, each stamped `offset` after its
+     *  arrival (no lateness) except the ones `lateBy` names; `moveStartedAtMs` leads each stamp. */
+    function feedClock(
+      bf: typeof import('./battleFrame'),
+      offset: number,
+      lateBy: Readonly<Record<number, number>> = {},
+    ): void {
+      for (let k = 0; k < 10; k += 1) {
+        const arrival = 9_000 + 100 * k;
+        const stamp = arrival + offset - (lateBy[k] ?? 0);
+        bf.serverClock.offerRow(
+          'update',
+          { writtenAtMs: BigInt(stamp), moveStartedAtMs: BigInt(stamp + 300) },
+          arrival,
+        );
+      }
+    }
+
+    const frames = (m: Loaded, nows: readonly number[]): void => {
+      for (const now of nows) m.mv.stepWorldFrame(now);
+    };
+
+    function remoteDelay(
+      m: Loaded,
+      rr: typeof import('../render/renderResolver'),
+    ): number | undefined {
+      const drawn = entity(m.mv.lastRendered, REMOTE);
+      return drawn === undefined ? undefined : rr.whyRemote(drawn)?.delayMs;
+    }
+
+    /** Two rows of a remote stepping (5,5) -> (6,5), stamped S and S + 200, arriving at 9000 and
+     *  9200. */
+    function remoteStep(m: Loaded): void {
+      m.session.store.upsertCharacter(remote({ tileX: 5, writtenAtMs: BigInt(S) }), 9_000);
+      m.session.store.upsertCharacter(remote({ tileX: 6, writtenAtMs: BigInt(S + 200) }), 9_200);
+    }
+
+    /** Nine frames 33 ms apart from T0, then the frame at T0 + 297 (median interval 33 ms). */
+    const FRAMES_33 = Array.from({ length: 10 }, (_, i) => T0 + 33 * i);
+
+    // kills: a remote drawn on arrival time, or on the server clock without Delta or without the step lag
+    it('clock playback draws a remote at its write stamps, read at the server clock less Delta less one step', async () => {
+      const { m, bf, rr } = await load('clock');
+      // serverClock.now(T0 + 297) = S + 333, Delta = the 33 ms frame, so t = S + 300 and the
+      // bracket is read at S + 100: half way between the two rows.
+      feedClock(bf, S + 333 - (T0 + 297));
+      frames(m, FRAMES_33.slice(0, 9));
+      remoteStep(m);
+      m.mv.stepWorldFrame(T0 + 297);
+      const drawn = entity(m.mv.lastRendered, REMOTE);
+      expect(drawn?.x).toBe(5.5);
+      expect(drawn?.y).toBe(5);
+      expect(remoteDelay(m, rr)).toBe(33);
+    });
+
+    // positive control: the adaptive flag keeps the per-character delay on arrival times
+    it('adaptive playback draws the same remote on its arrival times with the adaptive delay', async () => {
+      const { m, bf, rr } = await load('adaptive');
+      feedClock(bf, S + 333 - (T0 + 297));
+      frames(m, FRAMES_33.slice(0, 9));
+      remoteStep(m);
+      m.mv.stepWorldFrame(T0 + 297);
+      const stored = m.session.store.character(REMOTE);
+      expect(stored, 'fixture: the remote is stored').toBeDefined();
+      expect(entity(m.mv.lastRendered, REMOTE)?.x).toBe(6);
+      expect(remoteDelay(m, rr)).toBe(
+        adaptiveInterpDelayMs(stored?.jitterEwma ?? Number.NaN, m.config.STEP_MS),
+      );
+    });
+
+    // kills: an adaptive fallback while the clock has no write sample
+    it('clock playback with no write sample draws a remote on its newest row with no delay', async () => {
+      const { m, rr } = await load('clock');
+      m.session.store.upsertCharacter(remote({ tileX: 5, writtenAtMs: BigInt(S) }), 9_000);
+      m.session.store.upsertCharacter(remote({ tileX: 6, writtenAtMs: BigInt(S + 200) }), T0 + 250);
+      m.mv.stepWorldFrame(T0 + 300);
+      expect(entity(m.mv.lastRendered, REMOTE)?.x).toBe(6);
+      expect(remoteDelay(m, rr)).toBe(0);
+    });
+
+    // kills: a frame floor other than one 60 Hz frame before any interval
+    it('the first frame floors Delta at 1000/60 ms', async () => {
+      const { m, bf, rr } = await load('clock');
+      feedClock(bf, S - 9_000);
+      m.session.store.upsertCharacter(remote({ writtenAtMs: BigInt(S) }), 9_000);
+      m.mv.stepWorldFrame(T0);
+      expect(remoteDelay(m, rr)).toBe(1000 / 60);
+    });
+
+    // kills: a floor from the mean, the newest or the largest interval
+    it('the frame floor is the median frame interval', async () => {
+      const { m, bf, rr } = await load('clock');
+      feedClock(bf, S - 9_000);
+      m.session.store.upsertCharacter(remote({ writtenAtMs: BigInt(S) }), 9_000);
+      // Intervals 10, 10, 10, 50, 50: median 10, mean 26, newest and largest 50.
+      frames(m, [T0, T0 + 10, T0 + 20, T0 + 30, T0 + 80, T0 + 130]);
+      expect(remoteDelay(m, rr)).toBe(10);
+    });
+
+    // kills: a floor over every interval since import instead of the last eight
+    it('the frame floor reads the last eight intervals only', async () => {
+      const { m, bf, rr } = await load('clock');
+      feedClock(bf, S - 9_000);
+      m.session.store.upsertCharacter(remote({ writtenAtMs: BigInt(S) }), 9_000);
+      // Eight intervals of 100 ms, then seven of 20 ms: the last eight are one 100 and seven 20s.
+      const nows = [T0];
+      for (let i = 0; i < 8; i += 1) nows.push((nows.at(-1) ?? T0) + 100);
+      for (let i = 0; i < 7; i += 1) nows.push((nows.at(-1) ?? T0) + 20);
+      frames(m, nows);
+      expect(remoteDelay(m, rr)).toBe(20);
+    });
+
+    // kills: a zero interval (two frames on one clock reading) counted toward the floor
+    it('the frame floor counts positive intervals only', async () => {
+      const { m, bf, rr } = await load('clock');
+      feedClock(bf, S - 9_000);
+      m.session.store.upsertCharacter(remote({ writtenAtMs: BigInt(S) }), 9_000);
+      // Intervals 40, 0, 0, 0, 40: the positive ones are 40 and 40.
+      frames(m, [T0, T0 + 40, T0 + 40, T0 + 40, T0 + 40, T0 + 80]);
+      expect(remoteDelay(m, rr)).toBe(40);
+    });
+
+    // kills: a timeline whose Delta is the frame floor alone, ignoring the clock's lateness estimate
+    it('a raw Delta above the frame floor is the delay', async () => {
+      const { m, bf, rr } = await load('clock');
+      // The last update arrives 80 ms late: the p95 lateness of ten samples is 80.
+      feedClock(bf, S - 9_000, { 9: 80 });
+      m.session.store.upsertCharacter(remote({ writtenAtMs: BigInt(S) }), 9_000);
+      m.mv.stepWorldFrame(T0);
+      expect(remoteDelay(m, rr)).toBe(80);
+    });
+
+    // kills: an interpolation gap recorded from arrival gaps under clock playback
+    it("clock playback records the frame's Delta as the interpolation gap on a completed window", async () => {
+      const { m, bf } = await load('clock');
+      const t = fakeTelemetry();
+      m.mv.adoptTelemetry(t.telemetry);
+      join(m);
+      feedClock(bf, S - 9_000);
+      m.session.store.upsertCharacter(remote({ writtenAtMs: BigInt(S) }), 9_000);
+      frames(
+        m,
+        Array.from({ length: 26 }, (_, i) => T0 + 40 * i),
+      );
+      expect(t.args('recordInterpGap')).toStrictEqual([40]);
+    });
+
+    // kills: a gap recorded from arrival gaps before the clock has a write sample
+    it('clock playback with no write sample records no interpolation gap', async () => {
+      const { m } = await load('clock');
+      const t = fakeTelemetry();
+      m.mv.adoptTelemetry(t.telemetry);
+      join(m);
+      m.session.store.upsertCharacter(remote({ writtenAtMs: BigInt(S) }), 9_000);
+      m.session.store.upsertCharacter(remote({ tileX: 6, writtenAtMs: BigInt(S + 200) }), 9_250);
+      frames(
+        m,
+        Array.from({ length: 26 }, (_, i) => T0 + 40 * i),
+      );
+      expect(t.args('recordInterpGap')).toStrictEqual([undefined]);
+    });
+
+    // kills: a Delta recorded for a zone with no remote
+    it('clock playback records no interpolation gap for a zone without a remote', async () => {
+      const { m, bf } = await load('clock');
+      const t = fakeTelemetry();
+      m.mv.adoptTelemetry(t.telemetry);
+      join(m);
+      feedClock(bf, S - 9_000);
+      frames(
+        m,
+        Array.from({ length: 26 }, (_, i) => T0 + 40 * i),
+      );
+      expect(t.args('recordInterpGap')).toStrictEqual([undefined]);
     });
   });
 

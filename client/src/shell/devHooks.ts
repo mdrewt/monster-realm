@@ -83,6 +83,7 @@ export function snapshot() {
           tileX: s.tileX,
           tileY: s.tileY,
           receivedAt: s.receivedAt,
+          writtenAtMs: s.writtenAtMs,
         })),
         row: {
           tileX: character.row.tileX,
@@ -90,6 +91,7 @@ export function snapshot() {
           facing: character.row.facing,
           action: character.row.action,
           moveStartedAtMs: character.row.moveStartedAtMs.toString(),
+          writtenAtMs: character.row.writtenAtMs.toString(),
           receivedAt: character.rowReceivedAt ?? null,
         },
         delayMs,
