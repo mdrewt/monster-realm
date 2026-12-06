@@ -91,7 +91,8 @@ export function privacyLinkLive(): boolean {
  * settles (no-settle-on-drop) — the dead-button black hole. Otherwise it attaches
  * the rejection route: reduceErrorMessage passes SenderError reasons through and
  * never leaks InternalError detail. Documented exceptions: enqueueMove
- * (movement — silent prediction repair in sendIntent, M2 §3), the join (conn.join() — its
+ * (movement — silent prediction repair in sendIntent, M2 §3), releaseMove (movement — silent,
+ * `releaseIfLetGo` in shell/movement.ts), the join (conn.join() — its
  * failures surface from connection.ts), and the overlay-feedback actions (care, shop buy/sell,
  * rename — routed through performCare).
  * ALWAYS resolves (frozen, dead handle, reported rejection) — views holding an

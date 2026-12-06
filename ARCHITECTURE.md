@@ -1751,7 +1751,11 @@ row that drains the `Face`, then walks; on a slow link its first `Step` leaves a
 threshold, behind the `Face`. The
 reconcile listener re-sends the held direction after a server correction, behind the commit
 threshold and `movementGate()`, and only with no outstanding steps and nothing owed.
-Every push of a frame, and every change of base kind, clears the held set. The keyboard source
+Every push of a frame, and every change of base kind, clears the held set. Once a `Face` or
+`Step` has been sent and no direction is held for the world any more (the held set is empty or
+`movementGate()` fails), `releaseIfLetGo` in `shell/movement.ts` sends `releaseMove` once: the
+keyup of the last held key calls it at once, and the frame loop calls it every frame, which covers
+a blur, a frame push and a battle. With the link frozen the release stays owed. The keyboard source
 drops OS key-repeat (`e.repeat`), and the router (`input/router.ts`) counts each D-pad button's
 holders across physical keys and synthesizes menu auto-repeat on an injected clock
 (`REPEAT_DELAY_MS` 350, then every `REPEAT_PERIOD_MS` 100); a repeated step clamps at an end
@@ -1806,8 +1810,8 @@ it or its reducer call rejects, and a reconnect clears the set.
   or draws it at the target once that is two tiles or more away. It continues a walk only while
   the remote's newest row is `held`, only for three steps after its newest step and only toward a
   tile the zone map allows; the world step passes that map's walkability in every frame. A walk
-  whose newest row is not held is drawn no farther than that row's tile along it, so a remote a
-  continued walk drew past the tile goes back onto it.
+  whose newest row is not held is drawn no farther than that row's tile along it: a remote a
+  continued walk drew past the tile is drawn back onto it in that frame, not walked back.
 - `map.ts` parses the tile map once from the wasm `zone_map()` value; `camera.ts`
   follows the player and centres maps smaller than the viewport; `viewport.ts` picks
   an integer device scale aimed at `TARGET_VISIBLE_TILES` (11) on the shorter axis, never more

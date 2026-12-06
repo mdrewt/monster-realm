@@ -586,8 +586,9 @@ pub fn clear_queue(ctx: &ReducerContext, seq: u64) -> Result<(), String> {
     Ok(())
 }
 
-/// Let go of the held direction: the client sends it when it no longer holds any
-/// movement key. It cancels nothing: the queue, the seq and the lock allowance
+/// Let go of the held direction: the client sends it once it holds no movement
+/// direction for the world any more (its last key up, or the movement gate closed
+/// under a held key). It cancels nothing: the queue, the seq and the lock allowance
 /// stay as they are, and the next tick publishes `held = false`. With a direction
 /// held, one `move_intent` write clears it; with none held (or no `player` or
 /// intent row) it writes nothing.
@@ -1080,7 +1081,9 @@ pub(crate) fn dev_place_character(
     row.tile_y = pos.y;
     row.action = ActionState::Idle;
     row.move_started_at_ms = now_ms(ctx);
+    row.held = false;
     intent.queue.clear();
+    intent.held = None;
     publish_intent(&mut row, &intent.queue, intent.last_input_seq);
     ctx.db.character().entity_id().update(stamped(ctx, row));
     ctx.db.move_intent().entity_id().update(intent);

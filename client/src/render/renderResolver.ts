@@ -18,10 +18,11 @@
 // their write stamps and read at serverNow − Delta — and HOLDS at its newest snapshot, except on a straight
 // walk whose newest row is `held` (its player still holds a direction): then it is continued at
 // most half a tile past its newest tile, toward a walkable tile, until the continuation window
-// after its newest step runs out. A row that is not held ends that: the remote is drawn no
-// farther than the row's tile along its walk. Its drawn position is walked to each frame's
-// target at no more than one tile per step, so a late step, a turn or the end of the window does
-// not jump it; only a remote two tiles or more from its target is drawn at the target.
+// after its newest step runs out. Its drawn position is walked to each frame's target at no more
+// than one tile per step, so a late step, a turn or the end of the window does not jump it; only a
+// remote two tiles or more from its target is drawn at the target. The one other jump: a row
+// that is not held ends a continued walk, and a remote drawn past that row's tile along its walk
+// is drawn back onto it in that frame, since its player has stopped there.
 
 import type { WasmCharacterState } from '../convert/convert';
 import type { Snapshot, StoredCharacter } from '../net/store';
@@ -465,7 +466,8 @@ export class RenderResolver {
     }
     if (ahead !== undefined && !held) {
       // A row that is not held: the walk is not continued, and a remote a continued walk drew
-      // past the row's tile is drawn back onto it, never behind it.
+      // past the row's tile is drawn back onto it in this frame (not walked back: its player
+      // stopped on that tile), never behind it.
       const past = (pos.x - c.latest.tileX) * ahead.dx + (pos.y - c.latest.tileY) * ahead.dy;
       if (past > 0) pos = { x: pos.x - past * ahead.dx, y: pos.y - past * ahead.dy };
     }

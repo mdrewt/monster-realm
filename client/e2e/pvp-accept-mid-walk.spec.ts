@@ -25,8 +25,11 @@ import {
 // tile never falls back, and the server refuses none of its inputs. A's screen draws B through
 // the remote renderer, which continues a walk past B's newest tile only while B's row is `held`;
 // the battle start clears B's held direction, so the row of every step drained after it is not
-// held, and on A's screen B walks onto its final tile and stops there: no backward move at any
-// point, never past the final tile and never behind it. Each run records the measured overshoot
+// held. A row drained before the start is held and may let A's screen draw B up to half a tile
+// past it, which stays short of B's final tile only while B has another input admitted after the
+// accept: on these links B always does (its walk ends past the tile of the accept). So on A's
+// screen B walks onto its final tile and stops there: no backward move at any point, never past
+// the final tile and never behind it. Each run records the measured overshoot
 // and settle-back (both zero).
 //
 // The door tests: B stands on the tile before a warp and sends the accept and a step onto the

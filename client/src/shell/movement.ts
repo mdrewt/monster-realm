@@ -356,7 +356,8 @@ const MOVE_REJECT_POLICY = { minGapMs: 3_000, cap: 16 };
 // MODULE scope: inside the helper this would re-initialise per rejection and the gap and
 // the cap would both silently do nothing.
 let moveRejectLimit = RATE_LIMIT_INITIAL;
-// DEV e2e observability — intents actually issued / rejection callbacks seen / releases sent.
+// DEV observability — intents actually issued / rejection callbacks seen (the e2e reads both),
+// and releases sent.
 export let moveSendCount = 0;
 export let moveRejectCount = 0;
 export let releaseSendCount = 0;

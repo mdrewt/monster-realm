@@ -734,7 +734,7 @@ which has not turned in place since, and whose newest row is `held` (its player 
 direction, "Held keys: commit threshold and warp continuity"), is drawn on past its newest tile at
 the walk's cadence, at most half a tile and only toward a walkable tile. While its newest row is
 not held, a remote on such a walk is drawn no farther than that row's tile along it: one a
-continued walk drew past the tile goes back onto it, never behind it.
+continued walk drew past the tile is drawn back onto it in that frame, never behind it.
 
 One server clock per connection exists beside it (`net/serverClock.ts`), and the battle
 countdowns read it. Every write of a `character` row stamps `written_at_ms` with the writing
@@ -757,7 +757,9 @@ so the operator ruled that a remote continues its last walk for a short window a
 window ran out, and every stop on open ground drew the half-tile cap as a backward correction.
 The published `held` makes a stop known once the release reaches the server (decision issue
 <https://github.com/mdrewt/monster-realm/issues/954>, ruling M2); the half-tile cap is the
-correction left when the row that is not held arrives after the continued walk has begun.
+correction left when the row that is not held arrives after the continued walk has begun. That
+correction is drawn in one frame rather than walked back: the player has stopped on the row's
+tile, and a walk back would keep drawing the remote past it.
 
 The battle countdowns need the server's time, and the write stamps give it on every connection
 that sees a walker. Write stamps, not `move_started_at_ms`: that column can lead its write (a slot
@@ -774,8 +776,9 @@ server clock on write stamps"); the operator ruled on decision issue
 default.
 
 **Rules out.** Continuing a remote that is not on a straight walk, whose newest row is not held,
-farther than half a tile, past the window, or toward a tile that is not walkable; continuing from a single step (a tap, an NPC's
-wander); appending a same-tile row to the snapshot ring; a single global interpolation delay
+farther than half a tile, past the window, or toward a tile that is not walkable; drawing a
+remote whose newest row is not held past that row's tile on any frame; continuing from a single
+step (a tap, an NPC's wander); appending a same-tile row to the snapshot ring; a single global interpolation delay
 (the flag's `clock` value, off by default, is the one `wr261204-y2` turns on); sampling a
 subscription insert, a zone-changing update, another zone's row, an older stamp or
 `move_started_at_ms`.
