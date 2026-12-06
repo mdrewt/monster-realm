@@ -1,5 +1,5 @@
-// net/serverClock.ts — the one per-connection server-time estimate: remote playback reads it, and
-// so do the battle countdowns (a battle clock's deadline is a SERVER epoch instant; measured
+// net/serverClock.ts — the one per-connection server-time estimate: the battle countdowns read it,
+// and so does remote playback when its flag selects the clock (a battle clock's deadline is a SERVER epoch instant; measured
 // against the raw device clock, a clock 60 s behind hides the "Still there?" warning until after the
 // auto-pass).
 //

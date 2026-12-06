@@ -14,8 +14,8 @@
 // character animates on a LOCAL slide clock keyed to the predicted TARGET-TILE (never
 // the server's `move_started_at` — that re-stamps every tick and would restart the
 // slide, the v1 stutter). A remote is drawn in the past from the interpolation buffer — on the
-// server clock, its rows placed at their write stamps and read at serverNow − Delta, or on the
-// adaptive delay the client flag keeps — and HOLDS at its newest snapshot, except on a straight
+// adaptive delay (the client flag's default) or, on the flag's `clock`, with its rows placed at
+// their write stamps and read at serverNow − Delta — and HOLDS at its newest snapshot, except on a straight
 // walk: then it is continued at most half a tile past its newest tile, toward a walkable tile,
 // until the continuation window after its newest step runs out. Its drawn position is walked to each frame's target at no more
 // than one tile per step, so a late step, a turn or the end of the window does not jump it;
@@ -80,7 +80,7 @@ export interface ResolveInput {
    *  (`walkableIn`). A remote's walk is continued only toward a tile this allows, so without
    *  it no remote is drawn past its newest authoritative tile. */
   readonly walkable?: (tileX: number, tileY: number) => boolean;
-  /** Remote playback on the server clock. Absent: the adaptive delay (the flag's fallback).
+  /** Remote playback on the server clock. Absent: the adaptive delay (the flag's default).
    *  Null: the clock has no write sample yet. */
   readonly timeline?: RemoteTimeline | null;
 }
@@ -190,7 +190,7 @@ export function whyRemote(entity: RenderEntity): RemoteWhy | undefined {
   return accounts.get(entity);
 }
 
-/** How a frame plays remotes back: the adaptive delay (the flag's fallback), on their newest tile
+/** How a frame plays remotes back: the adaptive delay (the flag's default), on their newest tile
  *  (the clock has no write sample yet), or on the server clock at render time `t`. */
 type Playback =
   | { readonly kind: 'adaptive' }
@@ -377,7 +377,7 @@ export class RenderResolver {
     let continued = false;
     // Three playbacks of the snapshot ring: the newest tile (no clock sample yet), the server
     // clock (rows at their write stamps, one render time for every remote), and the adaptive
-    // delay the flag keeps (a per-character render time from its EWMA jitter). Backward compat:
+    // delay, the flag's default (a per-character render time from its EWMA jitter). Backward compat:
     // when snapshots is empty (older fixtures / tests that only supply prev+latest), fall back to
     // the fixed delay + 2-snapshot interpolate.
     if (c.snapshots.length > 0 && playback.kind === 'tiles') {

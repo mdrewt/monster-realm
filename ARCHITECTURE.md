@@ -1284,8 +1284,9 @@ The module registers nothing.
 `shell/battleFrame.ts` owns the battle frame: the three views that can own it (the deploy panel
 of a Deploying battle, the tactical shell of an Active one and the results panel of a Finished
 one, each built lazily on the element `main()` mounts), which one shows, the outcome latch, the
-tactics memos and the one server-time estimate (`serverClock`) that the battle countdowns and
-remote playback read. `refreshBattle` decides the frame on each batch, and the frame loop pumps the countdown and the PvP clock on the estimate
+tactics memos and the one server-time estimate (`serverClock`) that the battle countdowns read,
+and remote playback when its flag selects the clock. `refreshBattle` decides the frame on each
+batch, and the frame loop pumps the countdown and the PvP clock on the estimate
 (`pumpStillThere`, `pumpClock`). The views' handlers run commands through the command port. Only
 that module assigns its state; `main.ts` reads the three views, the results wait, the latch and
 the estimate through their imports, and `main.ts` and `shell/commands.ts` call its owner functions:
@@ -1768,8 +1769,10 @@ it or its reducer call rejects, and a reconnect clears the set.
   `shared/interpConfig.ts`) steps, clamped between `INTERP_MIN_DELAY_STEPS` (0.5) and
   `INTERP_MAX_DELAY_STEPS` (2.5) steps (`render/config.ts`).
 - `net/serverClock.ts` is the one server clock of a connection. `connection.ts` offers it every
-  `character` row with how it came (insert or update) and the arrival time the store got; an update
-  whose `written_at_ms` is newer than the last sampled stamp is a sample, one per stamp. Its offset
+  `character` row with how it came (an insert, or an update with the zone the row was in before)
+  and the arrival time the store got, and `main.ts` adds the zone the frame loop draws
+  (`rawMap.zone_id`). An update that stays in that zone and whose `written_at_ms` is newer than the
+  last sampled stamp is a sample, one per stamp; any other row changes nothing. Its offset
   is the largest stamp − arrival over `OFFSET_WINDOW_MS` (15 s) and `Delta` the p95 of the lateness
   of the last `DELTA_SAMPLES` (64), rising at once, falling by `1/DELTA_FALL_DIVISOR` (6) of the gap
   per sample, floored at one frame and capped at `STEP_MS`; a run of `RESET_RUN` (8) updates
@@ -1778,15 +1781,16 @@ it or its reducer call rejects, and a reconnect clears the set.
   sample it is the battle clock windows' estimate, then the device clock, and a reconnect
   (`forgetWrites`) keeps the offset it had until the new connection's first write sample.
 - `renderResolver.ts` sends each character to the slide clock or the interpolation and snaps
-  the own character when the authoritative target is more than one tile away. For remotes the
-  world step in `shell/movement.ts` passes the frame's clock reading (`timeline`): the server time
-  now and `Delta` read at the median of the last eight frame intervals. A remote's snapshots are
-  placed at their write stamps and read at `serverNow − Delta − STEP_MS` (a row's step starts at
-  its stamp and reaches its tile a step later), at one render time for every remote that never
-  moves back by up to a step; with no sample yet a remote is drawn on its newest tile. The client
-  flag `VITE_MR_REMOTE_PLAYBACK` (`clock`, the default, or `adaptive`; `shell/config.ts`) keeps the
-  adaptive delay as the fallback: no `timeline`, and each remote is read at `now − delay` against
-  its rows' arrival times. On either path the resolver keeps each remote's last drawn position and
+  the own character when the authoritative target is more than one tile away. The client flag
+  `VITE_MR_REMOTE_PLAYBACK` (`shell/config.ts`) picks how remotes play back, and
+  `remoteTimeline` turns it into the frame's `timeline`. Its default, `adaptive`, passes none:
+  each remote is read at `now − delay` against its rows' arrival times. `clock` passes the frame's
+  clock reading, the server time now and `Delta` read at one frame (`shell/movement.ts`
+  `frameMs()`, the median of the last eight frame intervals): a remote's snapshots are placed at
+  their write stamps and read at `serverNow − Delta − STEP_MS` (a row's step starts at its stamp
+  and reaches its tile a step later), at one render time for every remote that never moves back by
+  up to a step, and with no sample yet a remote is drawn on its newest tile. `clock` becomes the
+  default in `wr261204-y2`. On either path the resolver keeps each remote's last drawn position and
   moves it toward the frame's target at no more than one tile per step on the local frame clock,
   or draws it at the target once that is two tiles or more away. It continues a walk only for
   three steps after the remote's newest step and only toward a tile the zone map allows; the world

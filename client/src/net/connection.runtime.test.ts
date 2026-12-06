@@ -7064,9 +7064,9 @@ describe('connect(): confirmed reads off on every build', { sequential: true }, 
   });
 });
 
-const crChar = (tileX: number, writtenAtMs: bigint) => ({
+const crChar = (tileX: number, writtenAtMs: bigint, zoneId = 0) => ({
   entityId: 501n,
-  zoneId: 0,
+  zoneId,
   tileX,
   tileY: 2,
   facing: { tag: 'East' },
@@ -7078,7 +7078,7 @@ const crChar = (tileX: number, writtenAtMs: bigint) => ({
 });
 /** One hook call, with what the store held for the row's entity at the moment of the call. */
 interface CrCall {
-  readonly kind: string;
+  readonly offer: unknown;
   readonly row: unknown;
   readonly arrivalMs: number;
   readonly storeRowAtCall: unknown;
@@ -7114,10 +7114,10 @@ describe('connect(): the character row hook', { sequential: true }, () => {
     const opts: ConnectionOptions = withHook
       ? {
           ...base,
-          onCharacterRow: (kind, row, arrivalMs) => {
+          onCharacterRow: (offer, row, arrivalMs) => {
             const held = store.character(row.entityId);
             calls.push({
-              kind,
+              offer,
               row,
               arrivalMs,
               storeRowAtCall: held?.row,
@@ -7134,14 +7134,14 @@ describe('connect(): the character row hook', { sequential: true }, () => {
     return { calls, store };
   }
 
-  it('an inserted row reaches the hook as insert, with the store row and its arrival time', async () => {
+  it('an inserted row reaches the hook as insert, with the store row and its arrival time [wr261204-p.2]', async () => {
     const { calls, store } = await crConnected(true);
     await vi.advanceTimersByTimeAsync(1234);
     wsFire('character', 'insert', [crChar(2, 1_700_000_000_000n)]);
     const held = store.character(501n);
     expect(held?.row.writtenAtMs).toBe(1_700_000_000_000n);
     expect(calls).toHaveLength(1);
-    expect(calls[0]?.kind).toBe('insert');
+    expect(calls[0]?.offer).toEqual({ kind: 'insert' });
     expect(calls[0]?.row).toBe(held?.row);
     expect(calls[0]?.arrivalMs).toBe(held?.rowReceivedAt);
     expect(calls[0]?.arrivalMs).toBe(performance.now());
@@ -7151,13 +7151,16 @@ describe('connect(): the character row hook', { sequential: true }, () => {
     expect(calls[0]?.storeArrivalAtCall).toBe(calls[0]?.arrivalMs);
   });
 
-  it('an updated row reaches the hook as update, with the store row and its arrival time', async () => {
+  it('an updated row reaches the hook as update from its zone, with the store row and its arrival time [wr261204-p.2]', async () => {
     const { calls, store } = await crConnected(true);
     wsFire('character', 'insert', [crChar(2, 1_700_000_000_000n)]);
     await vi.advanceTimersByTimeAsync(250);
     wsFire('character', 'update', [crChar(2, 1_700_000_000_000n), crChar(3, 1_700_000_000_200n)]);
     const held = store.character(501n);
-    expect(calls.map((c) => c.kind)).toEqual(['insert', 'update']);
+    expect(calls.map((c) => c.offer)).toEqual([
+      { kind: 'insert' },
+      { kind: 'update', fromZoneId: 0 },
+    ]);
     const update = calls[1];
     expect(update?.row).toBe(held?.row);
     expect(held?.row.writtenAtMs).toBe(1_700_000_000_200n);
@@ -7165,6 +7168,28 @@ describe('connect(): the character row hook', { sequential: true }, () => {
     expect(update?.arrivalMs).toBe(held?.rowReceivedAt);
     expect(update?.arrivalMs).toBe((calls[0]?.arrivalMs ?? Number.NaN) + 250);
     expect(update?.storeRowAtCall, 'the store holds the row before the hook runs').toBe(held?.row);
+  });
+
+  // The offer names the OLD row's zone; the row is the converted NEW one.
+  it('a zone-changing update reaches the hook as update from the old row`s zone, with the new row [wr261204-p.2]', async () => {
+    const { calls, store } = await crConnected(true);
+    wsFire('character', 'insert', [crChar(2, 1_700_000_000_000n, 3)]);
+    await vi.advanceTimersByTimeAsync(40);
+    wsFire('character', 'update', [
+      crChar(2, 1_700_000_000_000n, 3),
+      crChar(5, 1_700_000_000_100n, 4),
+    ]);
+    const held = store.character(501n);
+    expect(calls.map((c) => c.offer)).toEqual([
+      { kind: 'insert' },
+      { kind: 'update', fromZoneId: 3 },
+    ]);
+    const update = calls[1];
+    expect(update?.row).toBe(held?.row);
+    expect(held?.row.zoneId).toBe(4);
+    expect(held?.row.tileX).toBe(5);
+    expect(held?.row.writtenAtMs).toBe(1_700_000_000_100n);
+    expect(update?.arrivalMs).toBe(held?.rowReceivedAt);
   });
 
   it('with no hook, insert and update rows still reach the store and nothing throws', async () => {

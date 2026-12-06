@@ -605,35 +605,40 @@ describe('shell/devHooks: snapshot()', () => {
     });
   });
 
-  it('clock() answers exactly the offset, the write-sample count and the playback in use', async () => {
+  it('clock() answers exactly the offset, a null Delta before a write sample, the write-sample count and the default adaptive playback [wr261204-p.8]', async () => {
     const m = await fresh();
     expect(m.hooks.snapshot().clock()).toStrictEqual({
       offsetMs: performance.timeOrigin,
+      deltaMs: null,
       samples: 0,
-      playback: 'clock',
+      playback: 'adaptive',
     });
   });
 
-  it('clock() reads the server clock live: a write sample shows in the next answer', async () => {
+  it('clock() reads the server clock live: a write sample shows in the next answer, Delta at the frame length', async () => {
     const m = await fresh();
     const { serverClock } = await import('./battleFrame');
+    const drawn = m.movement.rawMap.zone_id;
     serverClock.offerRow(
-      'update',
-      { writtenAtMs: 1_750_000_002_000n, moveStartedAtMs: 1_750_000_002_400n },
+      { kind: 'update', fromZoneId: drawn },
+      { zoneId: drawn, writtenAtMs: 1_750_000_002_000n, moveStartedAtMs: 1_750_000_002_400n },
       2_000,
+      drawn,
     );
+    // One on-time sample: Delta is the floor, one frame of 1000/60 ms before any world frame.
     expect(m.hooks.snapshot().clock()).toStrictEqual({
       offsetMs: 1_750_000_000_000,
+      deltaMs: 1000 / 60,
       samples: 1,
-      playback: 'clock',
+      playback: 'adaptive',
     });
   });
 
-  it('clock() reports the adaptive playback when the flag selects it', async () => {
-    vi.stubEnv('VITE_MR_REMOTE_PLAYBACK', 'adaptive');
+  it('clock() reports the clock playback when the flag selects it', async () => {
+    vi.stubEnv('VITE_MR_REMOTE_PLAYBACK', 'clock');
     try {
       const m = await fresh();
-      expect(m.hooks.snapshot().clock().playback).toBe('adaptive');
+      expect(m.hooks.snapshot().clock().playback).toBe('clock');
     } finally {
       vi.unstubAllEnvs();
     }

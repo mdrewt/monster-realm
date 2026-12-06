@@ -86,6 +86,7 @@ async function fresh(): Promise<Loaded> {
 const EXPORTS = [
   'adoptRenderer',
   'adoptTelemetry',
+  'frameMs',
   'jump',
   'lastRendered',
   'moveRejectCount',
@@ -409,11 +410,12 @@ describe('shell/movement', () => {
     vi.resetModules();
   });
 
-  it('exports exactly the twenty-one runtime names, with the owner functions typed as contracted', async () => {
+  it('exports exactly the twenty-two runtime names, with the owner functions typed as contracted', async () => {
     // expectTypeOf is checked by tsc over the test files and does nothing at run time.
     expectTypeOf<keyof MovementModule>().toEqualTypeOf<
       | 'adoptRenderer'
       | 'adoptTelemetry'
+      | 'frameMs'
       | 'jump'
       | 'lastRendered'
       | 'moveRejectCount'
@@ -460,6 +462,7 @@ describe('shell/movement', () => {
     expectTypeOf<MovementModule['switchZone']>().toEqualTypeOf<(newZoneId: number) => void>();
     expectTypeOf<MovementModule['reconcileFromStore']>().toEqualTypeOf<() => void>();
     expectTypeOf<MovementModule['resetPredictionState']>().toEqualTypeOf<() => void>();
+    expectTypeOf<MovementModule['frameMs']>().toEqualTypeOf<() => number>();
     const m = await fresh();
     expect(Object.keys(m.mv).sort()).toEqual(EXPORTS);
   });
@@ -892,8 +895,9 @@ describe('shell/movement', () => {
       return { m, bf, rr };
     }
 
-    /** Write-stamp updates arriving 100 ms apart from 9000, each stamped `offset` after its
-     *  arrival (no lateness) except the ones `lateBy` names; `moveStartedAtMs` leads each stamp. */
+    /** Write-stamp updates of the drawn zone 0 (`fresh` pins it) arriving 100 ms apart from 9000,
+     *  each stamped `offset` after its arrival (no lateness) except the ones `lateBy` names;
+     *  `moveStartedAtMs` leads each stamp. */
     function feedClock(
       bf: typeof import('./battleFrame'),
       offset: number,
@@ -903,9 +907,10 @@ describe('shell/movement', () => {
         const arrival = 9_000 + 100 * k;
         const stamp = arrival + offset - (lateBy[k] ?? 0);
         bf.serverClock.offerRow(
-          'update',
-          { writtenAtMs: BigInt(stamp), moveStartedAtMs: BigInt(stamp + 300) },
+          { kind: 'update', fromZoneId: 0 },
+          { zoneId: 0, writtenAtMs: BigInt(stamp), moveStartedAtMs: BigInt(stamp + 300) },
           arrival,
+          0,
         );
       }
     }
@@ -962,6 +967,55 @@ describe('shell/movement', () => {
       );
     });
 
+    // The default build: no timeline reaches resolve though the clock has samples; the remote is
+    // drawn exactly as an adaptive-delay resolver fed the same store draws it.
+    it('with the variable unset the world step passes no timeline though the clock has write samples, and draws a remote as an adaptive resolver does [wr261204-p.8]', async () => {
+      expect(import.meta.env.VITE_MR_REMOTE_PLAYBACK, 'the variable is unset').toBeUndefined();
+      const m = await fresh();
+      const bf = await import('./battleFrame');
+      const rr = await import('../render/renderResolver');
+      expect(m.config.STEP_MS, 'fixture: STEP_MS').toBe(200);
+      expect(m.screenContext.motionPreference.reduceMotion, 'fixture: motion is not reduced').toBe(
+        false,
+      );
+      feedClock(bf, S + 333 - (T0 + 297));
+      expect(bf.serverClock.sampleCount(), 'fixture: the clock has write samples').toBe(10);
+      const resolve = vi.spyOn(rr.RenderResolver.prototype, 'resolve');
+      const reference = new rr.RenderResolver(200);
+      const walkable = rr.walkableIn(m.mv.rawMap);
+      let referenceOut: RenderEntity[] = [];
+      const step = (now: number): void => {
+        m.mv.stepWorldFrame(now);
+        referenceOut = reference.resolve({
+          characters: m.session.store.characters(),
+          ownEntityId: undefined,
+          predicted: undefined,
+          snapped: false,
+          now,
+          currentZoneId: 0,
+          reduceMotion: false,
+          walkable,
+        });
+      };
+      for (const now of FRAMES_33.slice(0, 9)) step(now);
+      remoteStep(m);
+      step(T0 + 297);
+
+      const worldCalls = resolve.mock.calls.filter(
+        (_, i) => resolve.mock.contexts[i] !== reference,
+      );
+      expect(worldCalls, 'one resolve per world frame').toHaveLength(10);
+      expect(worldCalls.map(([input]) => input.timeline)).toEqual(Array(10).fill(undefined));
+      expect(m.mv.lastRendered).toEqual(referenceOut);
+      const drawn = entity(m.mv.lastRendered, REMOTE);
+      expect(drawn?.x, 'on its newest tile, where the clock playback draws 5.5').toBe(6);
+      const stored = m.session.store.character(REMOTE);
+      expect(stored, 'fixture: the remote is stored').toBeDefined();
+      expect(drawn === undefined ? undefined : rr.whyRemote(drawn)?.delayMs).toBe(
+        adaptiveInterpDelayMs(stored?.jitterEwma ?? Number.NaN, 200),
+      );
+    });
+
     // kills: an adaptive fallback while the clock has no write sample
     it('clock playback with no write sample draws a remote on its newest row with no delay', async () => {
       const { m, rr } = await load('clock');
@@ -978,6 +1032,7 @@ describe('shell/movement', () => {
       feedClock(bf, S - 9_000);
       m.session.store.upsertCharacter(remote({ writtenAtMs: BigInt(S) }), 9_000);
       m.mv.stepWorldFrame(T0);
+      expect(m.mv.frameMs()).toBe(1000 / 60);
       expect(remoteDelay(m, rr)).toBe(1000 / 60);
     });
 
@@ -988,6 +1043,7 @@ describe('shell/movement', () => {
       m.session.store.upsertCharacter(remote({ writtenAtMs: BigInt(S) }), 9_000);
       // Intervals 10, 10, 10, 50, 50: median 10, mean 26, newest and largest 50.
       frames(m, [T0, T0 + 10, T0 + 20, T0 + 30, T0 + 80, T0 + 130]);
+      expect(m.mv.frameMs()).toBe(10);
       expect(remoteDelay(m, rr)).toBe(10);
     });
 
@@ -1001,6 +1057,7 @@ describe('shell/movement', () => {
       for (let i = 0; i < 8; i += 1) nows.push((nows.at(-1) ?? T0) + 100);
       for (let i = 0; i < 7; i += 1) nows.push((nows.at(-1) ?? T0) + 20);
       frames(m, nows);
+      expect(m.mv.frameMs()).toBe(20);
       expect(remoteDelay(m, rr)).toBe(20);
     });
 
@@ -1011,6 +1068,7 @@ describe('shell/movement', () => {
       m.session.store.upsertCharacter(remote({ writtenAtMs: BigInt(S) }), 9_000);
       // Intervals 40, 0, 0, 0, 40: the positive ones are 40 and 40.
       frames(m, [T0, T0 + 40, T0 + 40, T0 + 40, T0 + 40, T0 + 80]);
+      expect(m.mv.frameMs()).toBe(40);
       expect(remoteDelay(m, rr)).toBe(40);
     });
 

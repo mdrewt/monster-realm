@@ -11,7 +11,6 @@ import {
   RESET_BOUND_MS,
   RESET_RUN,
   RESET_SPAN_MS,
-  type RowKind,
   ServerClock,
 } from './serverClock';
 
@@ -184,32 +183,59 @@ describe('ts-6b-7: ServerClock', () => {
 
 // ---- the write-stamp clock ---------------------------------------------------------------------
 
-/** One `character` row offered to the clock at local time `arrival`. */
+/** The zone the watcher draws in every offer below, and two zones it does not draw. */
+const DRAWN = 1;
+const OTHER = 2;
+const THIRD = 3;
+
+/** One `character` row of zone `zoneId` offered to the clock at local time `arrival`, while the
+ *  watcher draws `drawn`; an update's row was in `fromZoneId` before it. */
 interface Offer {
-  readonly kind: RowKind;
+  readonly kind: 'insert' | 'update';
   readonly written: number;
   readonly moveStarted: number;
   readonly arrival: number;
+  readonly zoneId: number;
+  readonly fromZoneId: number;
+  readonly drawn: number;
 }
+/** A same-zone update of the drawn zone. */
 const upd = (written: number, arrival: number, moveStarted: number = written): Offer => ({
   kind: 'update',
   written,
   moveStarted,
   arrival,
+  zoneId: DRAWN,
+  fromZoneId: DRAWN,
+  drawn: DRAWN,
 });
+/** A subscription insert of a row of the drawn zone. */
 const ins = (written: number, arrival: number): Offer => ({
+  ...upd(written, arrival),
   kind: 'insert',
-  written,
-  moveStarted: written,
-  arrival,
 });
 const offer = (clock: ServerClock, o: Offer): void => {
   clock.offerRow(
-    o.kind,
-    { writtenAtMs: BigInt(o.written), moveStartedAtMs: BigInt(o.moveStarted) },
+    o.kind === 'insert' ? { kind: 'insert' } : { kind: 'update', fromZoneId: o.fromZoneId },
+    { zoneId: o.zoneId, writtenAtMs: BigInt(o.written), moveStartedAtMs: BigInt(o.moveStarted) },
     o.arrival,
+    o.drawn,
   );
 };
+
+/** The rows that are no sample whatever their stamps: each turns a drawn-zone update into one. */
+const NOISE: [string, (o: Offer) => Offer][] = [
+  ['an update of a zone not drawn', (o) => ({ ...o, zoneId: OTHER, fromZoneId: OTHER })],
+  ['an update of the drawn zone`s row while another is drawn', (o) => ({ ...o, drawn: OTHER })],
+  ['a zone-changing update into the drawn zone', (o) => ({ ...o, fromZoneId: OTHER })],
+  ['a zone-changing update out of the drawn zone', (o) => ({ ...o, zoneId: OTHER })],
+  [
+    'a zone-changing update between two zones not drawn',
+    (o) => ({ ...o, zoneId: OTHER, fromZoneId: THIRD }),
+  ],
+];
+const ZONE_CHANGES = NOISE.filter(([name]) => name.startsWith('a zone-changing'));
+const FOREIGN = NOISE.filter(([name]) => !name.startsWith('a zone-changing'));
 
 interface ClockState {
   readonly offset: number;
@@ -306,6 +332,14 @@ const steadyClock = (): ServerClock => {
   feedExact(clock, 0, 9);
   return clock;
 };
+
+/** steadyClock's ten writes as twin events, reaching both clocks. */
+const steady = (): TwinEvent[] => Array.from({ length: 10 }, (_, k) => both(exact(k)));
+/** Three drawn-zone updates 100 ms apart from (stamp, arrival), the middle one 1 ms late: any
+ *  hidden state the events before left (last stamp, reset run, window) shows in the compared
+ *  state. */
+const probe = (stamp: number, arrival: number): TwinEvent[] =>
+  [0, 1, 2].map((i) => both(upd(stamp + 100 * i, arrival + 100 * i + (i % 2))));
 
 describe('wr261204-p: the write-stamp clock', () => {
   it('pins each exported tuning constant', () => {
@@ -408,6 +442,104 @@ describe('wr261204-p: the write-stamp clock', () => {
       rows.map(([w, a, lead]) => ({ stamps: upd(w, a), offered: upd(w, a, w + lead) })),
     );
     expect(state(fed)).toEqual({ offset: 90_000, delta60: 16.7, delta30: 33.3, samples: 6 });
+  });
+
+  // ---- p.2: only the drawn zone's same-zone updates are samples ----
+
+  it.each(
+    ZONE_CHANGES,
+  )('%s, older within the bound, offset-raising or newer, leaves the clock as the drawn zone`s updates alone set it [wr261204-p.2]', (_name, noise) => {
+    const fed = runTwin([
+      both(upd(100_000, 10_002)),
+      both(upd(100_100, 10_101)),
+      both(upd(100_200, 10_201)),
+      // 50 ms older than the last sampled stamp, and stamp - arrival = 90_010 would be a new max.
+      only(noise(upd(100_150, 10_140))),
+      // 80 ms older and 89 ms late: would raise Delta.
+      only(noise(upd(100_120, 10_210))),
+      // Newer, each raising the offset (90_045, 90_064).
+      only(noise(upd(100_260, 10_215))),
+      only(noise(upd(100_280, 10_216))),
+      // Below both newer noise stamps, above the last drawn one: a sample.
+      both(upd(100_250, 10_251)),
+      ...probe(100_350, 10_351),
+    ]);
+    expect(fed.sampleCount()).toBe(7);
+  });
+
+  it.each(
+    FOREIGN,
+  )('%s, stamped newer and interleaved with the drawn zone`s updates, leaves the clock as they alone set it, and a later drawn stamp below the foreign one is a sample [wr261204-p.2]', (_name, noise) => {
+    const fed = runTwin([
+      both(upd(100_000, 10_002)),
+      only(noise(upd(100_300, 10_050))),
+      // Below the foreign 100_300, newer than the last drawn 100_000: a sample.
+      both(upd(100_100, 10_101)),
+      only(noise(upd(100_400, 10_150))),
+      both(upd(100_200, 10_201)),
+      only(noise(upd(100_500, 10_250))),
+      both(upd(100_300, 10_301)),
+      ...probe(100_400, 10_401),
+    ]);
+    expect(fed.sampleCount()).toBe(7);
+  });
+
+  it.each(
+    NOISE,
+  )('%s stamped 5 s newer than the next drawn-zone update does not move the last sampled stamp [wr261204-p.2]', (_name, noise) => {
+    const fed = runTwin([
+      ...steady(),
+      only(noise(upd(106_000, 10_950))),
+      ...probe(linkStamp(10), linkStamp(10) - LINK_OFFSET),
+    ]);
+    expect(fed.sampleCount()).toBe(13);
+    expect(fed.offsetMs()).toBe(LINK_OFFSET);
+  });
+
+  it.each(
+    NOISE,
+  )('%s beyond the bound, interleaved with seven beyond-bound drawn-zone updates over more than 1 s, does not count toward the reset run [wr261204-p.2]', (_name, noise) => {
+    const events: TwinEvent[] = [...steady()];
+    for (let i = 0; i < 7; i++) {
+      events.push(both(upd(101_000 + 200 * i, 16_000 + 200 * i))); // 85_000: 5 s late
+      events.push(only(noise(upd(101_100 + 200 * i, 16_100 + 200 * i))));
+    }
+    const fed = runTwin([...events, ...probe(107_500, 17_500)]);
+    expect(fed.offsetMs(), 'not restarted').toBe(LINK_OFFSET);
+    expect(fed.sampleCount()).toBe(20);
+  });
+
+  it.each(
+    NOISE,
+  )('eight of %s beyond the bound over more than 1 s restart nothing [wr261204-p.2]', (_name, noise) => {
+    const events: TwinEvent[] = [...steady()];
+    for (let i = 0; i < 8; i++) events.push(only(noise(upd(101_000 + 150 * i, 16_000 + 150 * i))));
+    const fed = runTwin([...events, ...probe(107_500, 17_500)]);
+    expect(fed.offsetMs(), 'not restarted').toBe(LINK_OFFSET);
+    expect(fed.sampleCount()).toBe(13);
+  });
+
+  it.each(
+    NOISE,
+  )('%s within the bound inside a drawn-zone run of eight beyond-bound updates over 1050 ms does not end the run [wr261204-p.2]', (_name, noise) => {
+    const late = (i: number): TwinEvent => both(upd(101_000 + 150 * i, 16_000 + 150 * i)); // 85_000
+    const fed = runTwin([
+      ...steady(),
+      late(0),
+      late(1),
+      late(2),
+      late(3),
+      only(noise(upd(106_520, 16_520))), // 90_000: within the bound
+      late(4),
+      late(5),
+      late(6),
+      late(7),
+      // Probe on the restarted estimate.
+      both(upd(102_200, 17_200)),
+      both(upd(102_300, 17_301)),
+      both(upd(102_400, 17_400)),
+    ]);
+    expect(fed.offsetMs(), 'the run restarted the estimate').toBe(85_000);
   });
 
   // ---- p.6: Delta after a late or bunched pair ----

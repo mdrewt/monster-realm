@@ -1,7 +1,7 @@
 // shell/battleFrame — the battle frame: the three views that can own it (the deploy panel of
 // a Deploying battle, the tactical shell of an Active one, the results panel of a Finished one),
 // which one shows, the outcome latch, the tactics memos and the one server-time estimate that the
-// countdowns and remote playback read. `refreshBattle` decides the frame on each batch; the frame
+// countdowns read (and remote playback, on the clock flag). `refreshBattle` decides the frame on each batch; the frame
 // loop pumps the countdown and the PvP clock (`pumpStillThere`, `pumpClock`) on the estimate
 // `feedServerClock` feeds.
 //
@@ -132,7 +132,8 @@ let lastTacticsVM: TacticsBattleVM | null = null;
 let stillThereAnnouncedFor: bigint | null = null;
 /** ts-6b-7.3: the battle whose results wait for the shell's playback to drain (null: none waits). */
 export let resultsAwaitDrain: bigint | null = null;
-/** The one server-time estimate: the battle countdowns and remote playback read it. It is fed
+/** The one server-time estimate: the battle countdowns read it, and remote playback when its flag
+ *  selects the clock. It is fed
  *  by `character` write stamps (`main.ts`) and, before the first of them, by live clock
  *  windows (`feedServerClock`). */
 export const serverClock = new ServerClock({

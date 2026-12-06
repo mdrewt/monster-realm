@@ -5,9 +5,7 @@ build as it ships, measured with a two-browser rig that later changes are compar
 that screen draws through a turn, a stop, a stalled uplink and a zone of fifteen walkers; and
 two gates for changing it: a public intent event, and confirmed reads. Nothing here changes the
 game. The module with the event table, the probes and the bot are scratch builds ("How to
-repeat"). The sections before "One server clock on write stamps" measure builds before
-`wr261204-p`, which drew every remote through its own adaptive delay; that delay is now the
-fallback behind the client flag `VITE_MR_REMOTE_PLAYBACK=adaptive`.
+repeat").
 
 - From rest on a local link, B's screen first moves the walker 132 to 141 ms after A's keydown
   on average (60 and 30 Hz) and 272 ms at worst. With 100 ms added each way it is 333 to 336 ms
@@ -108,9 +106,9 @@ machine clock: every time below is
   walk ran 21 tiles, and the seven walks after it ran between x = 22 and x = 2, open ground at
   both ends.
 
-What the rig does not log: the time B's interpolation schedules a step for. The client had no
-such value when these runs were made (a step was drawn from the row buffer through an adaptive
-delay, `client/src/render/interpolation.ts`); the frame B first moves is logged in its place.
+What the rig does not log: the time B's interpolation schedules a step for. The client has no
+such value today (a step is drawn from the row buffer through an adaptive delay,
+`client/src/render/interpolation.ts`); the frame B first moves is logged in its place.
 
 Other work shared the machine during these runs: its load average was 8 to 10 on 32 CPUs. B had
 a frame longer than one and a half times its nominal length in 1 of the 400 presses and in none

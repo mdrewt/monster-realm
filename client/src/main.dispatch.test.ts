@@ -9934,9 +9934,9 @@ describe('ts-6b-7: the server-time estimate and the results drain', { sequential
   });
 
   /** A character row stamped `writtenAtMs`, its move start leading the stamp. */
-  const stampedRow = (writtenAtMs: bigint) => ({
+  const stampedRow = (writtenAtMs: bigint, zoneId = 0) => ({
     entityId: 2n ** 60n + 521n,
-    zoneId: 0,
+    zoneId,
     tileX: 1,
     tileY: 1,
     facing: 'East' as const,
@@ -9967,17 +9967,50 @@ describe('ts-6b-7: the server-time estimate and the results drain', { sequential
   });
 
   // kills: connect options without the character row hook, or a hook that drops the kind or time
-  it('a character row update reaches the server-time estimate as a write-stamp sample; an insert does not', async () => {
+  it('a character row update of the drawn zone reaches the server-time estimate as a write-stamp sample; an insert does not [wr261204-p.2]', async () => {
     await bootReady(pinClockOrigin);
     server(1000);
     const bf = await import('./shell/battleFrame');
+    const mv = await import('./shell/movement');
+    expect(mv.rawMap.zone_id, 'fixture: the frame loop draws zone 0').toBe(0);
     const onRow = must(opts.onCharacterRow, 'onCharacterRow');
-    onRow('insert', stampedRow(1_750_000_000_000n), 1_500);
+    onRow({ kind: 'insert' }, stampedRow(1_750_000_000_000n), 1_500);
     expect(bf.serverClock.sampleCount(), 'an insert is no sample').toBe(0);
     expect(bf.serverClock.offsetMs(), 'an insert leaves the page origin').toBe(CLOCK_ORIGIN);
-    onRow('update', stampedRow(1_750_000_002_000n), 2_000);
+    onRow({ kind: 'update', fromZoneId: 0 }, stampedRow(1_750_000_002_000n), 2_000);
     expect(bf.serverClock.sampleCount()).toBe(1);
     expect(bf.serverClock.offsetMs()).toBe(1_750_000_000_000);
+  });
+
+  // The hook offers rows under the zone the frame loop draws (rawMap.zone_id), read at each call.
+  it('an update of another zone, a zone-changing update and an insert are no sample; after the drawn zone changes, the new zone`s update is one and the old zone`s is not [wr261204-p.2]', async () => {
+    await bootReady(pinClockOrigin);
+    server(1000);
+    const bf = await import('./shell/battleFrame');
+    const mv = await import('./shell/movement');
+    expect(mv.rawMap.zone_id, 'fixture: the frame loop draws zone 0').toBe(0);
+    const onRow = must(opts.onCharacterRow, 'onCharacterRow');
+    const S = 1_750_000_002_000n;
+    onRow({ kind: 'update', fromZoneId: 1 }, stampedRow(S, 1), 2_000);
+    expect(bf.serverClock.sampleCount(), 'an update of zone 1, not drawn').toBe(0);
+    onRow({ kind: 'update', fromZoneId: 1 }, stampedRow(S, 0), 2_000);
+    expect(bf.serverClock.sampleCount(), 'a zone change into the drawn zone').toBe(0);
+    onRow({ kind: 'update', fromZoneId: 0 }, stampedRow(S, 1), 2_000);
+    expect(bf.serverClock.sampleCount(), 'a zone change out of the drawn zone').toBe(0);
+    onRow({ kind: 'insert' }, stampedRow(S, 0), 2_000);
+    expect(bf.serverClock.sampleCount(), 'an insert of the drawn zone').toBe(0);
+    expect(bf.serverClock.offsetMs(), 'none of them moved the page origin').toBe(CLOCK_ORIGIN);
+    // Positive control: the same stamp as a same-zone update of the drawn zone.
+    onRow({ kind: 'update', fromZoneId: 0 }, stampedRow(S, 0), 2_000);
+    expect(bf.serverClock.sampleCount(), 'an update of the drawn zone').toBe(1);
+    expect(bf.serverClock.offsetMs()).toBe(1_750_000_000_000);
+
+    mv.setRawMapZoneForTest(1);
+    expect(mv.rawMap.zone_id, 'fixture: the frame loop now draws zone 1').toBe(1);
+    onRow({ kind: 'update', fromZoneId: 0 }, stampedRow(S + 1_000n, 0), 3_000);
+    expect(bf.serverClock.sampleCount(), 'an update of zone 0, no longer drawn').toBe(1);
+    onRow({ kind: 'update', fromZoneId: 1 }, stampedRow(S + 1_000n, 1), 3_000);
+    expect(bf.serverClock.sampleCount(), 'an update of zone 1, drawn now').toBe(2);
   });
 
   // kills: a reconnect that keeps the dropped connection's write window and lateness ring, or one that drops the offset to the device clock
@@ -9986,7 +10019,7 @@ describe('ts-6b-7: the server-time estimate and the results drain', { sequential
     server(1000);
     const bf = await import('./shell/battleFrame');
     const onRow = must(opts.onCharacterRow, 'onCharacterRow');
-    onRow('update', stampedRow(1_750_000_002_000n), 2_000);
+    onRow({ kind: 'update', fromZoneId: 0 }, stampedRow(1_750_000_002_000n), 2_000);
     expect(bf.serverClock.sampleCount(), 'fixture: one write sample').toBe(1);
     opts.store.reset();
     must(opts.onReconnect, 'onReconnect')(H.identity);
@@ -9996,7 +10029,7 @@ describe('ts-6b-7: the server-time estimate and the results drain', { sequential
     expect(bf.serverClock.offsetMs()).not.toBe(CLOCK_ORIGIN);
     expect(bf.serverClock.offsetMs()).toBe(1_750_000_000_000);
     // A stamp earlier than the forgotten one is a sample, and it replaces the kept offset.
-    onRow('update', stampedRow(1_750_000_001_000n), 3_000);
+    onRow({ kind: 'update', fromZoneId: 0 }, stampedRow(1_750_000_001_000n), 3_000);
     expect(bf.serverClock.sampleCount()).toBe(1);
     expect(bf.serverClock.offsetMs()).toBe(1_749_999_998_000);
   });

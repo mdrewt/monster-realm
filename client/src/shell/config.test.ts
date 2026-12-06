@@ -139,9 +139,19 @@ describe('shell config constants', () => {
 });
 
 describe('remote playback flag', () => {
+  // The default: unset or empty is the adaptive renderer, in a dev and a production build alike.
   it.each([
-    [undefined, 'clock'],
-    ['', 'clock'],
+    undefined,
+    '',
+  ] as const)('the unset or empty value %j resolves to adaptive in dev and production and warns nothing [wr261204-p.8]', async (raw) => {
+    const { resolveRemotePlayback } = await loadConfig();
+    const warn = vi.fn<(msg: string) => void>();
+    expect(resolveRemotePlayback(raw, true, warn), 'dev').toBe('adaptive');
+    expect(resolveRemotePlayback(raw, false, warn), 'production').toBe('adaptive');
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it.each([
     ['clock', 'clock'],
     ['adaptive', 'adaptive'],
   ] as const)('the value %j resolves to %j and warns nothing', async (raw, want) => {
@@ -174,19 +184,26 @@ describe('remote playback flag', () => {
   it.each([
     'Clock',
     'off',
-  ])('a production build warns once on %j, naming both, and plays back on the clock', async (raw) => {
+  ])('a production build warns once on %j, naming both, and plays back on the adaptive delay', async (raw) => {
     const { resolveRemotePlayback } = await loadConfig();
     const warn = vi.fn<(msg: string) => void>();
-    expect(resolveRemotePlayback(raw, false, warn)).toBe('clock');
+    expect(resolveRemotePlayback(raw, false, warn)).toBe('adaptive');
     expect(warn).toHaveBeenCalledTimes(1);
     const message = String(warn.mock.calls[0]?.[0]);
     expect(message).toContain('VITE_MR_REMOTE_PLAYBACK');
     expect(message).toContain(raw);
   });
 
-  it('REMOTE_PLAYBACK is clock with the variable unset and follows it when set', async () => {
+  it('REMOTE_PLAYBACK is adaptive with the variable unset [wr261204-p.8]', async () => {
+    expect(import.meta.env.VITE_MR_REMOTE_PLAYBACK, 'the variable is unset').toBeUndefined();
     const unset = await loadConfig();
-    expect(unset.REMOTE_PLAYBACK).toBe('clock');
+    expect(unset.REMOTE_PLAYBACK).toBe('adaptive');
+  });
+
+  it('REMOTE_PLAYBACK follows the variable when it is set', async () => {
+    vi.stubEnv('VITE_MR_REMOTE_PLAYBACK', 'clock');
+    const clock = await loadConfig();
+    expect(clock.REMOTE_PLAYBACK).toBe('clock');
     vi.stubEnv('VITE_MR_REMOTE_PLAYBACK', 'adaptive');
     const adaptive = await loadConfig();
     expect(adaptive.REMOTE_PLAYBACK).toBe('adaptive');

@@ -6,9 +6,12 @@
 // model that kills a wrong implementation, making the assertion meaningful (not
 // vacuous). Pattern mirrors slideClock.test.ts §"the test bites".
 
-import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { describe, expect, it, vi } from 'vitest';
 import type { WasmCharacterState } from '../convert/convert';
+import { ServerClock } from '../net/serverClock';
 import type { StoredCharacter } from '../net/store';
+import type { RemotePlayback } from '../shell/config';
 import { adaptiveInterpDelayMs, interpolateHistory } from './interpolation';
 import { TileMap } from './map';
 import {
@@ -16,6 +19,7 @@ import {
   type RemoteWhy,
   RenderResolver,
   type ResolveInput,
+  remoteTimeline,
   walkableIn,
   whyRemote,
 } from './renderResolver';
@@ -3768,5 +3772,219 @@ describe('clock playback: a remote placed at its write stamps and read at server
       expect(b.map((e) => whyRemote(e)?.delayMs)).toEqual(a.map((e) => whyRemote(e)?.delayMs));
       expect(b.map((e) => whyRemote(e)?.branch)).toEqual(a.map((e) => whyRemote(e)?.branch));
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// wr261204-p.8: a row trace recorded on the wr261204-v rig, replayed at the flag's default
+// ---------------------------------------------------------------------------
+//
+// The snapshot is master's adaptive renderer at 66d6e2ed on the same trace. A slice that changes
+// how the adaptive renderer draws regenerates the snapshot (or retires this test).
+
+/** ['R', kind (0 insert, 1 update), entityId, zoneId, tileX, tileY, facing, action,
+ *  moveStartedAtMs, writtenAtMs, arrivalMs, fromZoneId (an update's old zone; null on an insert)] */
+type ReplayRow = [
+  'R',
+  number,
+  string,
+  number,
+  number,
+  number,
+  string,
+  string,
+  string,
+  string,
+  number,
+  number | null,
+];
+/** ['F', the `now` stepWorldFrame got] */
+type ReplayFrame = ['F', number];
+/** [x, y, action, facing, branch, delayMs] */
+type ReplayDrawn = [number, number, string, string, string, number];
+type ReplaySnapshotFrame = Record<string, ReplayDrawn>;
+interface ReplayFixture {
+  readonly source: string;
+  readonly generatedBy: string;
+  readonly stepMs: number;
+  readonly zoneId: number;
+  readonly map: { readonly width: number; readonly height: number; readonly walkable: string };
+  readonly ownEntityId: string;
+  readonly events: readonly (ReplayRow | ReplayFrame)[];
+  readonly snapshot: readonly ReplaySnapshotFrame[];
+}
+
+describe('wr261204-p.8: a recorded rig trace replays at the default flag as master drew it', () => {
+  let cached: ReplayFixture | undefined;
+  /** The committed fixture; a missing file throws (ENOENT), so the tests fail, never skip. */
+  const fixture = (): ReplayFixture => {
+    cached ??= JSON.parse(
+      readFileSync(new URL('./remoteReplay.fixture.json', import.meta.url), 'utf8'),
+    ) as ReplayFixture;
+    return cached;
+  };
+
+  /** Every frame's drawn entities, serialized as the snapshot was (JSON), and the clock's write
+   *  samples at the end. */
+  function replay(playback: RemotePlayback): {
+    readonly frames: ReplaySnapshotFrame[];
+    readonly samples: number;
+  } {
+    const fx = fixture();
+    const store = new AuthoritativeStore(fx.stepMs);
+    const clock = new ServerClock({ stepMs: fx.stepMs });
+    const resolver = new RenderResolver(fx.stepMs);
+    const walkable = walkableIn({
+      width: fx.map.width,
+      height: fx.map.height,
+      walkable: [...fx.map.walkable].map((c) => c === '1'),
+    });
+    const own = BigInt(fx.ownEntityId);
+    const frames: ReplaySnapshotFrame[] = [];
+    for (const e of fx.events) {
+      if (e[0] === 'R') {
+        const [
+          ,
+          kind,
+          id,
+          zoneId,
+          tileX,
+          tileY,
+          facing,
+          action,
+          started,
+          written,
+          arrivalMs,
+          from,
+        ] = e;
+        const row: StoreCharacter = {
+          entityId: BigInt(id),
+          zoneId,
+          tileX,
+          tileY,
+          facing: facing as StoreCharacter['facing'],
+          action: action as StoreCharacter['action'],
+          moveStartedAtMs: BigInt(started),
+          moveQueue: [],
+          ackedSeq: 0n,
+          writtenAtMs: BigInt(written),
+        };
+        // The own character is drawn by the slide clock, never by the remote path.
+        if (row.entityId !== own) store.upsertCharacter(row, arrivalMs);
+        if (kind === 1 && from === null) throw new Error(`fixture: an update of ${id} has no zone`);
+        clock.offerRow(
+          kind === 1 ? { kind: 'update', fromZoneId: from as number } : { kind: 'insert' },
+          row,
+          arrivalMs,
+          fx.zoneId,
+        );
+      } else {
+        const now = e[1];
+        const out = resolver.resolve({
+          characters: store.characters(),
+          ownEntityId: own,
+          predicted: undefined,
+          snapped: false,
+          now,
+          currentZoneId: fx.zoneId,
+          reduceMotion: false,
+          walkable,
+          timeline: remoteTimeline(playback, clock, 1000 / 60, now),
+        });
+        const frame: Record<string, unknown[]> = {};
+        for (const ent of out) {
+          const why = whyRemote(ent);
+          frame[String(ent.entityId)] = [
+            ent.x,
+            ent.y,
+            ent.action,
+            ent.facing,
+            why?.branch ?? null,
+            why?.delayMs ?? null,
+          ];
+        }
+        frames.push(frame as ReplaySnapshotFrame);
+      }
+    }
+    // The snapshot went through JSON: the same round trip here (a -0 reads as 0 on both sides).
+    return {
+      frames: JSON.parse(JSON.stringify(frames)) as ReplaySnapshotFrame[],
+      samples: clock.sampleCount(),
+    };
+  }
+
+  /** Every (frame, entity) where the two runs differ, as one line each. */
+  function differences(
+    got: readonly ReplaySnapshotFrame[],
+    want: readonly ReplaySnapshotFrame[],
+  ): { readonly frame: number; readonly line: string }[] {
+    const out: { frame: number; line: string }[] = [];
+    const n = Math.max(got.length, want.length);
+    for (let i = 0; i < n; i += 1) {
+      const g = got[i] ?? {};
+      const w = want[i] ?? {};
+      for (const id of new Set([...Object.keys(g), ...Object.keys(w)])) {
+        const a = JSON.stringify(g[id] ?? null);
+        const b = JSON.stringify(w[id] ?? null);
+        if (a !== b) out.push({ frame: i, line: `frame ${i}, entity ${id}: ${a}, snapshot ${b}` });
+      }
+    }
+    return out;
+  }
+
+  it('the flag at its default draws every remote exactly where master`s renderer drew it [wr261204-p.8]', async () => {
+    const { resolveRemotePlayback } = await import('../shell/config');
+    const warn = vi.fn<(msg: string) => void>();
+    const playback = resolveRemotePlayback(undefined, false, warn);
+    const fx = fixture();
+    const got = replay(playback).frames;
+    expect(differences(got, fx.snapshot)[0]?.line, 'the first frame that differs').toBeUndefined();
+    expect(got).toEqual(fx.snapshot);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('the clock playback differs from the snapshot in 100 frames or more, with 64 write samples or more [wr261204-p.8]', () => {
+    const fx = fixture();
+    const run = replay('clock');
+    const frames = new Set(differences(run.frames, fx.snapshot).map((d) => d.frame));
+    expect(frames.size).toBeGreaterThanOrEqual(100);
+    expect(run.samples).toBeGreaterThanOrEqual(64);
+  });
+
+  it('the fixture is a long remote walk with mid-step frames, every branch and the own rows [wr261204-p.8]', () => {
+    const fx = fixture();
+    const frameEvents = fx.events.filter((e) => e[0] === 'F');
+    expect(frameEvents.length).toBeGreaterThanOrEqual(1_000);
+    expect(fx.snapshot.length).toBe(frameEvents.length);
+    const framesPerId = new Map<string, number>();
+    let pairs = 0;
+    let offInteger = 0;
+    const branches = new Set<string>();
+    for (const frame of fx.snapshot) {
+      for (const [id, [x, y, , , branch]] of Object.entries(frame)) {
+        framesPerId.set(id, (framesPerId.get(id) ?? 0) + 1);
+        pairs += 1;
+        if (!Number.isInteger(x) || !Number.isInteger(y)) offInteger += 1;
+        branches.add(branch);
+      }
+    }
+    expect(
+      Math.max(0, ...framesPerId.values()),
+      'one remote in 1,000 frames',
+    ).toBeGreaterThanOrEqual(1_000);
+    expect(offInteger / pairs, 'mid-step share of the drawn pairs').toBeGreaterThanOrEqual(0.1);
+    for (const b of ['interpolate', 'hold', 'continue']) {
+      expect(branches.has(b), `the branch ${b} occurs`).toBe(true);
+    }
+    expect(fx.map.walkable.length).toBe(fx.map.width * fx.map.height);
+    const rows = fx.events.filter((e): e is ReplayRow => e[0] === 'R');
+    expect(
+      rows.filter((r) => r[2] === fx.ownEntityId).length,
+      'own rows in the trace',
+    ).toBeGreaterThanOrEqual(1);
+    expect(
+      rows.filter((r) => r[1] === 1).length,
+      'update rows in the trace',
+    ).toBeGreaterThanOrEqual(64);
   });
 });

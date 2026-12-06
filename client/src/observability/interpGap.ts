@@ -1,7 +1,7 @@
 // observability/interpGap.ts — AM2.
 //
 // "How far in the past is the worst remote character being rendered right now." On the adaptive
-// playback (the client flag's fallback) the value IS the renderer's own adaptive delay —
+// playback (the client flag's default) the value IS the renderer's own adaptive delay —
 // imported, never re-derived, so the metric can always be reconciled with what is actually on
 // screen (a copied formula drifts the moment the clamps in render/config.ts are retuned). On the
 // server clock every remote is read one Delta + STEP_MS behind the server, which the world step
