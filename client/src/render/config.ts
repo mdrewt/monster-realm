@@ -73,8 +73,8 @@ export const UI_SCALE_MIN = 0.875;
 export const UI_SCALE_MAX = 3;
 
 /** Remote interpolation delay BASE, in STEP_MS multiples.
- *  This is the documentary base value — on smooth networks it equals the operative
- *  delay. The actual per-character delay is ADAPTIVE: derived from the
+ *  This is the documentary base value — on smooth networks the operative delay is this
+ *  plus INTERP_FLAT_BUFFER_MS. The actual per-character delay is ADAPTIVE: derived from the
  *  EWMA jitter estimate via adaptiveInterpDelayMs() and bounded by the constants below.
  *  Kept here so `interpDelayMs(stepMs)` still returns 1.0×stepMs for the
  *  legacy test suite (backward compatibility). */
@@ -86,11 +86,20 @@ export const INTERP_DELAY_STEPS = 1.0;
 // ---------------------------------------------------------------------------
 
 /** Multiplier applied to the jitter estimate to derive extra delay.
- *  WHAT: delay = base + JITTER_COEFF × jitterMs.
+ *  WHAT: delay = base + INTERP_FLAT_BUFFER_MS + JITTER_COEFF × jitterMs.
  *  WHY 2.0: a 1-tick burst (jitter ≈ STEP_MS = 200 ms) → +400 ms extra → 600 ms
  *  total, which is above MAX_DELAY_STEPS×STEP_MS so the MAX clamp applies (500 ms).
- *  At moderate jitter (50 ms) → +100 ms → 300 ms — enough to bracket pre-burst. */
+ *  At moderate jitter (50 ms) → +100 ms → 310 ms — enough to bracket pre-burst. */
 export const INTERP_JITTER_COEFF = 2.0;
+
+/** Flat buffer added to every adaptive delay, in ms (before the clamps).
+ *  WHAT: delay = base + INTERP_FLAT_BUFFER_MS + JITTER_COEFF × jitterMs. The legacy two-snapshot
+ *  path (`interpDelayMs`, a character with no snapshot ring) does not add it.
+ *  WHY 10: with the `held` gate, 3 of 788 stops on the uneven links were still drawn past their
+ *  tile, by up to 0.4 tile (docs/remote-timeline.md, "A release is sent"). More lead should let
+ *  more final rows arrive in time (inferred, not measured), and 10 ms is too small to notice. A
+ *  starting value (operator, 2026-12-06); the clock playback keeps it and tunes its percentile. */
+export const INTERP_FLAT_BUFFER_MS = 10;
 
 /** Minimum adaptive delay in STEP_MS multiples.
  *  WHAT: lower clamp on adaptiveInterpDelayMs output.
