@@ -1064,7 +1064,60 @@ against 0.63 on the base, and 0.62 in the slice's first run. Whether `wr261204-w
 stand-still bound against `wr261204-v`'s figures or against the base on the same rig is the
 operator's (decision issue monster-realm#965).
 
-<!-- w9 -->
+### The own avatar's send pipeline
+
+The probe of `docs/send-pipeline-depth.md` ("How to repeat") is not in the repository; it was
+rebuilt on this rig from that section and run on the slice's scratch tree, with the walker alone
+(no watcher) and seven processes side by side.
+
+- **Press from rest.** As in that section: a turn in place to the cell's start facing (two taps
+  or more, so the round-trip estimate is fresh), 350 ms plus an offset that sweeps one tick, the
+  key down for 650 ms. Walk east while x ≤ 14 on row 7 of zone 1, west otherwise. A teleport, a
+  stand-still and a refusal are as defined there. On the local link 350 `facing` and 100 `turn`
+  presses a rate (runs A to C); at 100 and 150 ms each way 50 of each (the run of "The slow
+  link's second step").
+- **A second direction at a walk's start.** From (13, 7), facing east, east goes down, north 150
+  to 215 ms later (seeded), both come up 300 ms after that; 120 presses a link and rate. A press
+  is refused when the server refuses an input of it.
+- **A held walk.** 16 tiles on row 7, (2, 7) to (18, 7) and back (sand from x = 22 now starts an
+  encounter, so the 20-tile run of that doc no longer fits). Speed is over the walk's third to
+  fourteenth tile, from the times the drawn position crosses them, linear between frames.
+
+| Run | Added delay each way | Rate | Presses | Presses with a teleport | Presses that stand still 100 ms or more | Longest stand-still | Presses refused |
+|---|---|---|---|---|---|---|---|
+| Press from rest, 650 ms, `facing` and `turn` | none | 60 Hz | 450 | 0 of 450 | 0 of 450 | 33 ms | — |
+| Press from rest, 650 ms, `facing` and `turn` | none | 30 Hz | 450 | 2 of 450 | 2 of 450 | 233 ms | — |
+| Press from rest, 650 ms, `facing` and `turn` | 100 ms | 60 Hz | 100 | 0 of 100 | 0 of 100 | 67 ms | — |
+| A second direction 150 to 215 ms after the first | 100 ms | 60 Hz | 120 | — | — | — | 8 of 120 |
+| Press from rest, 650 ms, `facing` and `turn` | 100 ms | 30 Hz | 100 | 0 of 100 | 0 of 100 | 67 ms | — |
+| A second direction 150 to 215 ms after the first | 100 ms | 30 Hz | 120 | — | — | — | 3 of 120 |
+| Press from rest, 650 ms, `facing` and `turn` | 150 ms | 60 Hz | 100 | 0 of 100 | 32 of 100 | 167 ms | — |
+| A second direction 150 to 215 ms after the first | 150 ms | 60 Hz | 120 | — | — | — | 5 of 120 |
+| Press from rest, 650 ms, `facing` and `turn` | 150 ms | 30 Hz | 100 | 0 of 100 | 29 of 100 | 167 ms | — |
+| A second direction 150 to 215 ms after the first | 150 ms | 30 Hz | 120 | — | — | — | 6 of 120 |
+
+| Added delay each way | Rate | Held walks | Speed, tiles 3 to 14: mean | Slowest walk | Own stand-stills of 100 ms or more, per walk | Longest own stand-still | Walks with a teleport | Walks with a refusal |
+|---|---|---|---|---|---|---|---|---|
+| none | 60 Hz | 6 | 5.01 tiles/s | 5.00 tiles/s | 0.00 | 17 ms | 0 | 0 |
+| none | 30 Hz | 6 | 5.00 tiles/s | 5.00 tiles/s | 0.00 | 0 ms | 0 | 0 |
+| 75 ms | 60 Hz | 6 | 5.00 tiles/s | 5.00 tiles/s | 0.00 | 17 ms | 0 | 0 |
+| 75 ms | 30 Hz | 6 | 5.00 tiles/s | 4.99 tiles/s | 0.00 | 67 ms | 0 | 0 |
+| 85 ms | 60 Hz | 6 | 5.00 tiles/s | 5.00 tiles/s | 0.00 | 50 ms | 0 | 0 |
+| 85 ms | 30 Hz | 6 | 5.00 tiles/s | 5.00 tiles/s | 0.00 | 33 ms | 0 | 0 |
+| 92 ms | 60 Hz | 6 | 5.00 tiles/s | 5.00 tiles/s | 0.00 | 17 ms | 0 | 0 |
+| 92 ms | 30 Hz | 6 | 5.00 tiles/s | 5.00 tiles/s | 0.00 | 0 ms | 0 | 0 |
+| 100 ms | 60 Hz | 6 | 5.00 tiles/s | 5.00 tiles/s | 0.00 | 50 ms | 0 | 0 |
+| 100 ms | 30 Hz | 6 | 5.00 tiles/s | 5.00 tiles/s | 0.00 | 33 ms | 0 | 0 |
+| 150 ms | 60 Hz | 6 | 5.00 tiles/s | 5.00 tiles/s | 0.33 | 100 ms | 0 | 0 |
+| 150 ms | 30 Hz | 6 | 5.00 tiles/s | 5.00 tiles/s | 0.00 | 67 ms | 0 | 0 |
+
+Every bound of `docs/send-pipeline-depth.md` holds. On the local link 0 of 450 presses teleport
+at 60 Hz and 2 of 450 at 30 Hz (3 of 450 there); at 100 and 150 ms none of 400 does. 22 of 480
+second directions are refused (25 there), every one "queue full", with north 156 to 197 ms after
+east on the page. 61 of 200 presses at 150 ms each way stand still 100 ms or more after their first movement
+(64 there). A held walk moves 5.00 tiles a second at 75, 85, 92, 100 and 150 ms each way at both
+rates. The one change the slice makes to the own avatar's sends is one `release_move` at the
+last key up.
 
 ## The intent event
 
