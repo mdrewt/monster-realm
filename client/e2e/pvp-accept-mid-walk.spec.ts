@@ -1,5 +1,4 @@
 import { type Browser, chromium, expect, type Page, test } from '@playwright/test';
-import { CONTINUE_MAX_TILES } from '../src/render/config';
 import type { RawTileMap } from '../src/render/map';
 import type { Stack } from '../src/ui/contextStack';
 import {
@@ -24,10 +23,11 @@ import {
 // down. The battle keeps the inputs B queued or had on the link when it started, so B ends on
 // the tile its last sent input aimed at: its own screen draws no backward move, its predicted
 // tile never falls back, and the server refuses none of its inputs. A's screen draws B through
-// the remote renderer, which draws up to CONTINUE_MAX_TILES past B's newest tile while the walk
-// looks unfinished and then settles back onto it; so on A's screen B never moves backward
-// before its furthest drawn point, and settles back by at most CONTINUE_MAX_TILES after it,
-// never behind B's final tile. Each run records the measured overshoot and settle-back.
+// the remote renderer, which continues a walk past B's newest tile only while B's row is `held`;
+// the battle start clears B's held direction, so the row of every step drained after it is not
+// held, and on A's screen B walks onto its final tile and stops there: no backward move at any
+// point, never past the final tile and never behind it. Each run records the measured overshoot
+// and settle-back (both zero).
 //
 // The door tests: B stands on the tile before a warp and sends the accept and a step onto the
 // warp in one page task (two reducer calls in wire order on one connection). With the accept
@@ -639,6 +639,12 @@ async function heldWalkAccepted(delayMs: number): Promise<void> {
     );
     expect(own.length, 'precondition: B recorded frames').toBeGreaterThan(10);
     expect(watch.length, 'precondition: A recorded frames').toBeGreaterThan(10);
+    const lowestDrawnX = watch.reduce((m, f) => Math.min(m, f.drawnX), Number.POSITIVE_INFINITY);
+    expect(
+      lowestDrawnX,
+      `precondition: A's screen drew B at least one tile short of B's final tile ` +
+        `(${restTile.x}) on some frame; the smallest drawn x was ${lowestDrawnX}`,
+    ).toBeLessThanOrEqual(restTile.x - 1);
     const firstBattle = own.find((f) => f.battle);
     if (firstBattle === undefined) throw new Error('precondition: B recorded no battle frame');
     expect(
@@ -737,21 +743,17 @@ async function heldWalkAccepted(delayMs: number): Promise<void> {
       )
       .toBe(true);
 
-    // A's screen: no backward move before the furthest drawn point.
+    // A's screen: no backward move of B at any point, never past B's final tile.
     expect
       .soft(
-        fallsIn(watch.slice(0, peak + 1).map((f) => ({ t: f.t, v: f.drawnX }))),
-        "A's screen draws no backward move of B before B's furthest drawn point",
+        fallsIn(watch.map((f) => ({ t: f.t, v: f.drawnX }))),
+        "A's screen draws no backward move of B from the walk's start to rest",
       )
       .toEqual([]);
-    // After it: a bounded settle-back, never behind the final tile.
     expect
-      .soft(
-        settleBack,
-        `A's screen settles B back by at most CONTINUE_MAX_TILES (${CONTINUE_MAX_TILES}) after ` +
-          'its furthest drawn point (the remote renderer draws no further past the newest tile)',
-      )
-      .toBeLessThanOrEqual(CONTINUE_MAX_TILES + EPS);
+      .soft(settleBack, "A's screen settles B back by nothing after its furthest drawn point")
+      .toBeLessThanOrEqual(EPS);
+    expect.soft(overshoot, "A's screen never draws B past B's final tile").toBeLessThanOrEqual(EPS);
     expect
       .soft(
         lowestAfterPeak,
@@ -764,7 +766,7 @@ async function heldWalkAccepted(delayMs: number): Promise<void> {
 test.describe.configure({ mode: 'serial' });
 
 for (const delayMs of LINK_DELAYS_MS) {
-  test(`a challenged player holding a walk over a link adding ${delayMs} ms each way ends on the tile its inputs aimed at on both screens, is never drawn backward on its own, and has no input refused, when the challenge is accepted [wr261204-j.2]`, async () => {
+  test(`a challenged player holding a walk over a link adding ${delayMs} ms each way ends on the tile its inputs aimed at on both screens, is never drawn backward on its own, and has no input refused, when the challenge is accepted [wr261204-j.2] [wr261204-w.8]`, async () => {
     test.setTimeout(180_000);
     await heldWalkAccepted(delayMs);
   });
