@@ -21,6 +21,7 @@
 import {
   CONTINUE_MAX_TILES,
   INTERP_DELAY_STEPS,
+  INTERP_FLAT_BUFFER_MS,
   INTERP_JITTER_COEFF,
   INTERP_MAX_DELAY_STEPS,
   INTERP_MIN_DELAY_STEPS,
@@ -99,16 +100,16 @@ export function interpolateReducedMotion(row: AuthoritativeTile): RenderPos {
 /**
  * Compute the adaptive interpolation delay (ms) from the current jitter estimate.
  *
- * WHAT: delay = clamp(base + JITTER_COEFF×jitter, MIN_DELAY, MAX_DELAY),
- * where base = 1.0×stepMs (the fixed value on a smooth network).
+ * WHAT: delay = clamp(base + FLAT_BUFFER_MS + JITTER_COEFF×jitter, MIN_DELAY, MAX_DELAY),
+ * where base = 1.0×stepMs (base + FLAT_BUFFER_MS is the value on a smooth network).
  *
  * WHY: The render window must span at least one step so a prior snapshot always
  * brackets it. Extra jitter headroom widens the window during bursts. The upper
  * clamp limits remote-entity lag on bad connections (lag > pops for user experience).
  */
 export function adaptiveInterpDelayMs(jitterMs: number, stepMs: number): number {
-  const base = stepMs; // 1.0× base — no added latency when jitter is zero
-  const raw = base + INTERP_JITTER_COEFF * jitterMs;
+  const base = stepMs; // 1.0× base
+  const raw = base + INTERP_FLAT_BUFFER_MS + INTERP_JITTER_COEFF * jitterMs;
   const min = INTERP_MIN_DELAY_STEPS * stepMs;
   const max = INTERP_MAX_DELAY_STEPS * stepMs;
   return Math.max(min, Math.min(max, raw));
