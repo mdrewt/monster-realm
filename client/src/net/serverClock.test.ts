@@ -1,6 +1,6 @@
-// net/serverClock.test.ts — the per-connection server-time estimate: battle-window samples (ts-6b-7.2)
-// and the write-stamp clock with its Delta (wr261204-p). Pure and node-only: no wall clock is read,
-// every "local now" and every arrival time is an argument.
+// net/serverClock.test.ts — the per-connection server-time estimate: battle-window samples and the
+// write-stamp clock with its Delta. Pure and node-only: no wall clock is read, every "local now" and
+// every arrival time is an argument.
 import { describe, expect, it } from 'vitest';
 import { stillThereSeconds } from '../ui/battlePolicy';
 import {
@@ -606,27 +606,42 @@ describe('wr261204-p: the write-stamp clock', () => {
     expect(clock.now(40_000)).toBe(130_000);
   });
 
-  it('forgetWrites drops the write estimate: fallback offset, no Delta, count 0, and any next update is a sample', () => {
+  // kills: forgetWrites dropping the offset to the fallback, or keeping the forgotten window/ring
+  it('forgetWrites keeps the write estimate as the offset but drops Delta and the count, and any next update is a sample replacing it', () => {
     const clock = new ServerClock({ fallbackOffsetMs: 7_000 });
     offer(clock, upd(100_000, 10_000));
     offer(clock, upd(100_100, 10_100));
     offer(clock, upd(100_200, 10_200));
     expect(clock.offsetMs()).toBe(90_000);
     clock.forgetWrites();
-    expect(clock.offsetMs()).toBe(7_000);
+    expect(clock.offsetMs(), 'the write estimate is kept').toBe(90_000);
     expect(clock.deltaMs(16.7)).toBeUndefined();
     expect(clock.sampleCount()).toBe(0);
     offer(clock, upd(100_050, 50_000)); // older than the forgotten 100_200
     expect(clock.sampleCount()).toBe(1);
-    expect(clock.offsetMs()).toBe(50_050);
+    expect(clock.offsetMs(), 'the next sample alone, the window emptied').toBe(50_050);
   });
 
-  it('forgetWrites falls back to the battle-window sample when there is one', () => {
+  // kills: forgetWrites restoring the older battle-window sample over the kept write estimate
+  it('forgetWrites keeps the write estimate over an older battle-window sample until a later window sample replaces it', () => {
     const clock = new ServerClock({ fallbackOffsetMs: 7_000 });
     clock.observe(50_000, 10_000);
     offer(clock, upd(100_000, 10_000));
     expect(clock.offsetMs()).toBe(90_000);
     clock.forgetWrites();
-    expect(clock.offsetMs()).toBe(40_000);
+    expect(clock.offsetMs(), 'kept write estimate, not the window 40_000').toBe(90_000);
+    clock.observe(80_000, 20_000);
+    expect(clock.offsetMs(), 'a later battle-window sample replaces it').toBe(60_000);
+  });
+
+  // kills: forgetWrites inventing or clearing an offset when it had no write estimate
+  it('forgetWrites with no write sample leaves the offset unchanged', () => {
+    const fallbackOnly = new ServerClock({ fallbackOffsetMs: 7_000 });
+    fallbackOnly.forgetWrites();
+    expect(fallbackOnly.offsetMs(), 'fallback only').toBe(7_000);
+    const windowed = new ServerClock({ fallbackOffsetMs: 7_000 });
+    windowed.observe(50_000, 10_000);
+    windowed.forgetWrites();
+    expect(windowed.offsetMs(), 'battle-window sample').toBe(40_000);
   });
 });

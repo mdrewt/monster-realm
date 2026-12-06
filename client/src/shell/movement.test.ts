@@ -1024,8 +1024,8 @@ describe('shell/movement', () => {
       expect(remoteDelay(m, rr)).toBe(80);
     });
 
-    // kills: an interpolation gap recorded from arrival gaps under clock playback
-    it("clock playback records the frame's Delta as the interpolation gap on a completed window", async () => {
+    // kills: an interpolation gap recorded from arrival gaps, or as the bare Delta without STEP_MS
+    it("clock playback records the frame's Delta + STEP_MS as the interpolation gap on a completed window", async () => {
       const { m, bf } = await load('clock');
       const t = fakeTelemetry();
       m.mv.adoptTelemetry(t.telemetry);
@@ -1036,7 +1036,7 @@ describe('shell/movement', () => {
         m,
         Array.from({ length: 26 }, (_, i) => T0 + 40 * i),
       );
-      expect(t.args('recordInterpGap')).toStrictEqual([40]);
+      expect(t.args('recordInterpGap')).toStrictEqual([40 + 200]); // Delta 40 + STEP_MS 200
     });
 
     // kills: a gap recorded from arrival gaps before the clock has a write sample

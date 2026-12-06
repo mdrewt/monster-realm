@@ -5,7 +5,9 @@ build as it ships, measured with a two-browser rig that later changes are compar
 that screen draws through a turn, a stop, a stalled uplink and a zone of fifteen walkers; and
 two gates for changing it: a public intent event, and confirmed reads. Nothing here changes the
 game. The module with the event table, the probes and the bot are scratch builds ("How to
-repeat").
+repeat"). The sections before "One server clock on write stamps" measure builds before
+`wr261204-p`, which drew every remote through its own adaptive delay; that delay is now the
+fallback behind the client flag `VITE_MR_REMOTE_PLAYBACK=adaptive`.
 
 - From rest on a local link, B's screen first moves the walker 132 to 141 ms after A's keydown
   on average (60 and 30 Hz) and 272 ms at worst. With 100 ms added each way it is 333 to 336 ms
@@ -106,9 +108,9 @@ machine clock: every time below is
   walk ran 21 tiles, and the seven walks after it ran between x = 22 and x = 2, open ground at
   both ends.
 
-What the rig does not log: the time B's interpolation schedules a step for. The client has no
-such value today (a step is drawn from the row buffer through an adaptive delay,
-`client/src/render/interpolation.ts`); the frame B first moves is logged in its place.
+What the rig does not log: the time B's interpolation schedules a step for. The client had no
+such value when these runs were made (a step was drawn from the row buffer through an adaptive
+delay, `client/src/render/interpolation.ts`); the frame B first moves is logged in its place.
 
 Other work shared the machine during these runs: its load average was 8 to 10 on 32 CPUs. B had
 a frame longer than one and a half times its nominal length in 1 of the 400 presses and in none
@@ -765,6 +767,132 @@ three started battles and two had their predictions reset and were not drawn for
 rows of every walker then came 0.7 s apart and more. What sets that off after 145 s of fifteen
 walkers was not found.
 
+## One server clock on write stamps
+
+`wr261204-p` replaces the per-character adaptive delay with one server clock per connection
+(`client/src/net/serverClock.ts`). Each write of a `character` row stamps `written_at_ms` with the
+writing transaction's time; the client samples the stamps of row updates, one per stamp, into an
+offset (the largest stamp − arrival over 15 s) and `Delta` (the p95 of the lateness of the last 64
+samples, floored at one frame and capped at `STEP_MS`). A remote's rows are placed on the server
+timeline at their stamps and read at `serverNow − Delta − STEP_MS`: a row's step starts at its
+stamp and reaches its tile a step later. The adaptive delay is kept behind the client flag
+`VITE_MR_REMOTE_PLAYBACK=adaptive`.
+
+The run below is the extended probe of "A walk with a turn" on the slice head, with the clock on,
+on the five links the slice names, at 60 and 30 Hz, 200 walks a cell, one process per cell and
+the ten cells at once (load average about 20 on 32 CPUs). The scratch client also logs each
+row's write stamp and whether it came as an insert or an update, and B's recorder reads
+`__game().clock()` every frame (the offset and the sample count). The baseline rows are the
+`wr261204-v` recordings of the same walks, analysed by the same script: their first-pixel,
+stand-still and overshoot figures repeat that section's tables, and the gap is computed the same
+way for both builds. A cell starts with both pages joined on an undelayed lane and then switches
+the link's delay on, so its first walk starts with an offset window that holds rows from before
+the delay. The fifteen-walker rows are the recipe of "Fifteen walkers and one watcher", run alone
+on the machine.
+
+**Verdict: not merged with the clock on.** It draws the first pixel and the held-walk gap sooner than the
+baseline in every cell, but B shows more stand-stills of 50 ms or more per walk in seven of the
+ten cells (`wr261204-p.7`), the largest `Delta` exceeds `wr261204-p.4`'s bound in seven cells,
+and one jittery uplink among fifteen walkers raises the watcher's `Delta` by more than a frame at
+the 95th percentile (`wr261204-p.5`). The slice's kill criterion (`wr261204-p.3`, `.4` or `.7`
+missed) parks it with these numbers.
+
+- **First pixel and gap.** This build's mean and 95th percentile are at or under the baseline's
+  in every cell. On the even links the mean first pixel is 0 to 22 ms sooner and the mean gap 9
+  to 26 ms smaller; on the uneven links the mean first pixel is 86 to 118 ms sooner and the mean
+  gap 95 to 112 ms smaller, and the gap's 95th percentile falls from 491 to 547 ms to 361 to
+  401 ms.
+- **Stand-stills.** On the even links B stands still for 50 ms or more 1.00 times a walk, against
+  0.98 to 1.04 in the baseline: more in three cells, by 0.01 or 0.02. On the uneven links it
+  stands still 2.80 to 3.50 times a walk, against 0.62 to 1.44. The clock draws each step from
+  its own write stamp, and on an uneven link the server stamps one step in five to seven 400 ms
+  after the last (the summary at the top of this file); which of B's stand-stills fall on those
+  steps is not separated here.
+- **Overshoots.** One a walk in every cell, as in the baseline.
+- **The clock.** Against the shared machine clock read in each frame (`Date.now() −
+  performance.now()`, a second run of 30 walks a cell, the ten cells at once again), the estimate
+  less the link's fixed one-way delay is within −6.5 and 0.1 ms on the even links from a cell's
+  second walk on. From the second walk it is within one frame in every cell but the 20 to 140 ms
+  link at 60 Hz, whose least is −17.5 ms. The largest errors in the table (93.6 to 147.8 ms on the
+  100 and 150 ms links, 37 to 38 ms on the 40 to 120 ms link, 17.3 to 18.3 ms on the 20 to 140 ms
+  link) are all from the first walk, before the 15 s window drops the rows from before the delay.
+  Against the page's time origin, as the first run recorded it, the error drifts from −3 ms at the
+  first walk to between −78 and −112 ms by the 200th: this machine's wall clock, which stamps the
+  rows, drifts against its monotonic clock, which `performance.now()` reads (by 2.0 ms in 18 s,
+  measured once during the run), and the time origin is fixed when the page loads.
+- **`Delta`.** At one frame on the even links (median 16.8 ms at 60 Hz, 33.4 ms at 30 Hz), a
+  median of 78.5 to 79.0 ms on the 40 to 120 ms link and 116.5 to 116.6 ms on the 20 to 140 ms
+  link: under the bound at the 95th percentile in every cell. The largest exceeds the bound in the
+  first walk of a delayed cell (106 ms on the 100 ms link, 153 to 157 ms on the 150 ms link and
+  118 to 120 ms on the 40 to 120 ms link; 52 to 53, 75 to 79 and 88 to 89 ms from the second walk,
+  as it falls back) and on the 20 to 140 ms link at 30 Hz (134.1 ms against 130 ms; 118.3 ms from
+  the second walk).
+- **Fifteen walkers.** With every uplink undelayed the watcher's `Delta` stays at one frame
+  (median 16.7 ms). With one walker's uplink on the 40 to 120 ms draw it rises to a median of
+  31.4 ms and a 95th percentile of 43.7 ms: the rows of every walker arrive less evenly (a
+  standard deviation of 12.5 ms between arrivals, against 4.0 ms), as in "Fifteen walkers and one
+  watcher".
+
+The clock and `Delta`: the clock rows are the second run's, the `Delta` rows the first run's.
+"Frames after 64 samples" counts B's frames once the clock holds 64 samples; the clock's columns
+are the least, median and most error, the `Delta` columns its median, 95th percentile and
+largest.
+
+| Added delay each way | Rate | Walks | Measure | Frames after 64 samples | Least or median | Median or p95 | Most or largest | Bound |
+|---|---|---|---|---|---|---|---|---|
+| none | 60 Hz | 30 | clock | 9,493 | −6.2 ms | −2.1 ms | 0.1 ms | ±16.7 ms |
+| none | 60 Hz | 200 | Delta | 66,256 | 16.7 ms | 16.8 ms | 17.1 ms | 21.7 ms |
+| none | 30 Hz | 30 | clock | 4,759 | −5.3 ms | −1.9 ms | 0.1 ms | ±33.3 ms |
+| none | 30 Hz | 200 | Delta | 33,198 | 33.4 ms | 33.4 ms | 33.7 ms | 38.3 ms |
+| 100 ms | 60 Hz | 30 | clock | 9,811 | −5.7 ms | −2.4 ms | 98.0 ms | ±16.7 ms |
+| 100 ms | 60 Hz | 200 | Delta | 68,551 | 16.7 ms | 16.8 ms | 106.5 ms | 21.7 ms |
+| 100 ms | 30 Hz | 30 | clock | 4,942 | −5.6 ms | −2.6 ms | 93.6 ms | ±33.3 ms |
+| 100 ms | 30 Hz | 200 | Delta | 34,387 | 33.4 ms | 33.4 ms | 106.2 ms | 38.3 ms |
+| 150 ms | 60 Hz | 30 | clock | 9,977 | −6.5 ms | −2.5 ms | 144.3 ms | ±16.7 ms |
+| 150 ms | 60 Hz | 200 | Delta | 69,805 | 16.7 ms | 16.8 ms | 156.5 ms | 21.7 ms |
+| 150 ms | 30 Hz | 30 | clock | 4,984 | −5.8 ms | −2.3 ms | 147.8 ms | ±33.3 ms |
+| 150 ms | 30 Hz | 200 | Delta | 34,911 | 33.4 ms | 33.4 ms | 153.1 ms | 38.3 ms |
+| 40 to 120 ms | 60 Hz | 29 | clock | 10,338 | −12.7 ms | −5.2 ms | 38.1 ms | ±16.7 ms |
+| 40 to 120 ms | 60 Hz | 196 | Delta | 72,531 | 73.4 ms | 78.5 ms | 119.7 ms | 90.0 ms |
+| 40 to 120 ms | 30 Hz | 30 | clock | 5,523 | −14.4 ms | −6.9 ms | 37.4 ms | ±33.3 ms |
+| 40 to 120 ms | 30 Hz | 199 | Delta | 37,445 | 73.8 ms | 79.0 ms | 117.6 ms | 90.0 ms |
+| 20 to 140 ms | 60 Hz | 30 | clock | 11,030 | −17.5 ms | −6.0 ms | 17.3 ms | ±16.7 ms |
+| 20 to 140 ms | 60 Hz | 198 | Delta | 76,229 | 111.4 ms | 116.5 ms | 124.1 ms | 130.0 ms |
+| 20 to 140 ms | 30 Hz | 30 | clock | 5,704 | −12.5 ms | −7.2 ms | 18.3 ms | ±33.3 ms |
+| 20 to 140 ms | 30 Hz | 197 | Delta | 38,270 | 111.7 ms | 116.6 ms | 134.1 ms | 130.0 ms |
+
+First pixel, gap, stand-stills and overshoots (the first run, against `wr261204-v`):
+
+| Added delay each way | Rate | Build | Walks | First pixel: mean | p95 | Gap: mean | p95 | Stand-stills of 50 ms or more, per walk | Overshoots, per walk |
+|---|---|---|---|---|---|---|---|---|---|
+| none | 60 Hz | baseline | 200 | 160 ms | 257 ms | 205 ms | 255 ms | 0.99 | 1.00 |
+| none | 60 Hz | this build | 200 | 141 ms | 236 ms | 179 ms | 197 ms | 1.00 | 1.00 |
+| none | 30 Hz | baseline | 200 | 167 ms | 270 ms | 182 ms | 236 ms | 0.98 | 1.00 |
+| none | 30 Hz | this build | 200 | 167 ms | 258 ms | 169 ms | 196 ms | 1.00 | 1.00 |
+| 100 ms | 60 Hz | baseline | 200 | 361 ms | 453 ms | 387 ms | 446 ms | 0.99 | 1.00 |
+| 100 ms | 60 Hz | this build | 200 | 342 ms | 433 ms | 363 ms | 394 ms | 1.00 | 1.00 |
+| 100 ms | 30 Hz | baseline | 200 | 369 ms | 471 ms | 362 ms | 425 ms | 1.00 | 1.00 |
+| 100 ms | 30 Hz | this build | 200 | 367 ms | 457 ms | 353 ms | 393 ms | 1.00 | 1.00 |
+| 150 ms | 60 Hz | baseline | 200 | 467 ms | 572 ms | 392 ms | 452 ms | 1.04 | 1.00 |
+| 150 ms | 60 Hz | this build | 200 | 445 ms | 534 ms | 367 ms | 397 ms | 1.00 | 1.00 |
+| 150 ms | 30 Hz | baseline | 200 | 473 ms | 576 ms | 369 ms | 434 ms | 1.03 | 1.00 |
+| 150 ms | 30 Hz | this build | 200 | 468 ms | 557 ms | 357 ms | 395 ms | 1.00 | 1.00 |
+| 40 to 120 ms | 60 Hz | baseline | 200 | 407 ms | 539 ms | 350 ms | 507 ms | 1.44 | 1.00 |
+| 40 to 120 ms | 60 Hz | this build | 196 | 321 ms | 436 ms | 255 ms | 382 ms | 2.81 | 1.00 |
+| 40 to 120 ms | 30 Hz | baseline | 198 | 421 ms | 536 ms | 333 ms | 491 ms | 0.86 | 1.00 |
+| 40 to 120 ms | 30 Hz | this build | 199 | 329 ms | 439 ms | 236 ms | 361 ms | 2.80 | 1.00 |
+| 20 to 140 ms | 60 Hz | baseline | 200 | 441 ms | 587 ms | 367 ms | 547 ms | 0.92 | 1.00 |
+| 20 to 140 ms | 60 Hz | this build | 198 | 334 ms | 440 ms | 255 ms | 401 ms | 3.50 | 1.00 |
+| 20 to 140 ms | 30 Hz | baseline | 195 | 460 ms | 582 ms | 340 ms | 522 ms | 0.62 | 1.00 |
+| 20 to 140 ms | 30 Hz | this build | 197 | 342 ms | 454 ms | 231 ms | 378 ms | 2.95 | 1.00 |
+
+The watcher of the fifteen walkers, 60 s a phase:
+
+| Phase | Watcher's Delta: median | p95 | largest |
+|---|---|---|---|
+| Every uplink undelayed | 16.7 ms | 17.5 ms | 17.7 ms |
+| One uplink on 40 to 120 ms | 31.4 ms | 43.7 ms | 44.3 ms |
+
 ## The intent event
 
 The design's intent event is a public SpacetimeDB event table,
@@ -1102,8 +1230,9 @@ left as the builder defaults it.
 
 ## Not measured
 
-- **The time B schedules a step for.** The client has no such value; the frame B first moves
-  stands in for it.
+- **The time B schedules a step for.** The builds before `wr261204-p` have no such value; the
+  frame B first moves stands in for it. On the server clock a step starts at its row's write
+  stamp, which `__game().why(id)` lists.
 - **How much sooner the intent event reaches a watcher than the `character` row.** The gate is
   that it is delivered and what it costs. No client draws from it.
 - **A watcher's view of either third-input build** of `docs/send-pipeline-depth.md`. Those runs

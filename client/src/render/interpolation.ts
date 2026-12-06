@@ -25,11 +25,13 @@ import {
   INTERP_MIN_DELAY_STEPS,
 } from './config';
 
-/** A positional sample stamped with local receive time (the store's `Snapshot`). */
+/** A positional sample stamped with its time on the timeline it is read on: the local receive
+ *  time (`performance.now()`, the store's `Snapshot`) on the adaptive path, the row's write stamp
+ *  (server time) on the server clock. */
 export interface InterpSample {
   readonly tileX: number;
   readonly tileY: number;
-  readonly receivedAt: number; // performance.now()
+  readonly receivedAt: number;
 }
 
 export interface RenderPos {

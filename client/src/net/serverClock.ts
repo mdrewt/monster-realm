@@ -6,8 +6,8 @@
 // Write stamps. Every write of a `character` row stamps `written_at_ms`, the writing transaction's
 // time. A sample is an UPDATE of a character row whose stamp is newer than the last one sampled:
 // one sample per stamp, because a zone tick writes every character of the zone with one stamp and
-// its rows arrive together. A subscription insert is never a sample (the row may have been written
-// long before this connection saw it), nor is an older stamp. `move_started_at_ms` is never read:
+// its rows arrive together. A subscription insert is never a sample (the row may be older than the
+// subscription), nor is an older stamp. `move_started_at_ms` is never read:
 // it can lead its write.
 //
 // offset = the largest (stamp − arrival) among the samples that arrived in the last
@@ -29,8 +29,10 @@
 // a sample. `windowOpenMs` is the server's write instant plus the presentation pad (game-core
 // `clock::open_window`, at most the tuning's `pad_cap_ms`), and the sample is taken when the batch
 // is applied, after its delivery delay: that estimate is off by the pad minus that delay, either
-// way. Before any sample at all, the offset is the constructor's `fallbackOffsetMs` (main.ts passes
-// `performance.timeOrigin`, so the estimate is the device clock).
+// way. Before any sample at all, the offset is the constructor's `fallbackOffsetMs`
+// (`shell/battleFrame.ts` passes `performance.timeOrigin`, so the estimate is the device clock).
+// `forgetWrites` (a reconnect) keeps the write estimate it drops as the latest battle-window-level
+// sample, so the countdowns keep a server time until the new connection's first write sample.
 //
 // Pure: no clock of its own — every local time is an argument, on `performance.now()`.
 
@@ -163,8 +165,10 @@ export class ServerClock {
     return this.#count;
   }
 
-  /** Forget the write samples (a new connection): the next update starts the estimate over. */
+  /** Forget the write samples (a new connection): the next update starts the estimate over. The
+   *  offset they gave stays the estimate until a write or battle-window sample replaces it. */
   forgetWrites(): void {
+    this.#windowOffsetMs = this.#window[0]?.v ?? this.#windowOffsetMs;
     this.#window = [];
     this.#ring = [];
     this.#raw = 0;

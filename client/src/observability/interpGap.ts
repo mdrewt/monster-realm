@@ -4,8 +4,8 @@
 // playback (the client flag's fallback) the value IS the renderer's own adaptive delay —
 // imported, never re-derived, so the metric can always be reconciled with what is actually on
 // screen (a copied formula drifts the moment the clamps in render/config.ts are retuned). On the
-// server clock every remote is drawn with one Delta, which the world step (`shell/movement.ts`)
-// records instead.
+// server clock every remote is read one Delta + STEP_MS behind the server, which the world step
+// (`shell/movement.ts`) records instead.
 //
 // MAX, not sum/mean: the question is "how stale is the worst thing on screen". A sum grows with
 // zone population (a busy zone would page as a network incident); a mean hides the one

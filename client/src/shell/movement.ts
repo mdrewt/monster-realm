@@ -559,12 +559,13 @@ export function stepWorldFrame(now: number): void {
   if (obsTick.sample !== undefined) {
     telemetry.recordFrameSample(obsTick.sample);
     const remotes = Array.from(store.characters()).filter((c) => c.row.entityId !== ownEntityId);
-    // The adaptive delay is per remote (the worst one counts); the server clock's Delta is one.
+    // The adaptive delay is per remote (the worst one counts). On the server clock every remote is
+    // read Delta + STEP_MS behind the server: how far behind it a remote reaches its tile.
     let gapMs: number | undefined;
     if (ownEntityId === undefined) gapMs = undefined;
     else if (timeline === undefined) gapMs = maxRemoteGapMs(remotes, rawMap.zone_id, STEP_MS);
     else if (timeline !== null && remotes.some((c) => c.row.zoneId === rawMap.zone_id))
-      gapMs = timeline.deltaMs;
+      gapMs = timeline.deltaMs + STEP_MS;
     telemetry.recordInterpGap(gapMs);
   }
 }
