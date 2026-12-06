@@ -16,6 +16,7 @@ import { QUEUE_CAP, REMOTE_PLAYBACK, STEP_MS } from './config';
 import { contextStack } from './frames';
 import { menuState } from './menu';
 import {
+  frameMs,
   jump,
   lastRendered,
   moveRejectCount,
@@ -104,10 +105,12 @@ export function snapshot() {
         },
       };
     },
-    // The server clock: the offset (server time minus `performance.now()`), the write samples
-    // taken and the playback in use. Delta is the delay `why()` reports for a remote.
+    // The server clock: the offset (server time minus `performance.now()`), Delta read at the
+    // world frame's length (null before the first write sample), the write samples taken and the
+    // playback in use.
     clock: () => ({
       offsetMs: serverClock.offsetMs(),
+      deltaMs: serverClock.deltaMs(frameMs()) ?? null,
       samples: serverClock.sampleCount(),
       playback: REMOTE_PLAYBACK,
     }),

@@ -91,6 +91,26 @@ export interface RemoteTimeline {
   readonly deltaMs: number;
 }
 
+/** What the clock playback reads of the server clock (`net/serverClock.ts`). */
+export interface TimelineClock {
+  now(localNowMs: number): number;
+  deltaMs(frameMs: number): number | undefined;
+}
+
+/** The `timeline` a frame passes `resolve` under `playback`: none on the adaptive delay; on the
+ *  server clock null before its first write sample, else the server time now and Delta read at a
+ *  frame of `frameMs`. */
+export function remoteTimeline(
+  playback: 'clock' | 'adaptive',
+  clock: TimelineClock,
+  frameMs: number,
+  localNowMs: number,
+): RemoteTimeline | null | undefined {
+  if (playback === 'adaptive') return undefined;
+  const deltaMs = clock.deltaMs(frameMs);
+  return deltaMs === undefined ? null : { serverNowMs: clock.now(localNowMs), deltaMs };
+}
+
 /** The walkability predicate over a zone's wasm tile grid (`zone_map()`): a tile outside the
  *  grid, like a fractional coordinate, is not walkable. */
 export function walkableIn(grid: {

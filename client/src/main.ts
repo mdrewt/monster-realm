@@ -974,9 +974,10 @@ async function main(): Promise<void> {
     onOwnWarp: (newZoneId) => {
       switchZone(newZoneId);
     },
-    // Every character row feeds the one server clock (an update is a write-stamp sample).
-    onCharacterRow: (kind, row, arrivalMs) => {
-      serverClock.offerRow(kind, row, arrivalMs);
+    // Every character row is offered to the one server clock with the zone the frame loop draws
+    // (an update of that zone is a write-stamp sample).
+    onCharacterRow: (offer, row, arrivalMs) => {
+      serverClock.offerRow(offer, row, arrivalMs, rawMap.zone_id);
     },
     zoneWarps,
     onScopeSettled: (settled) => {

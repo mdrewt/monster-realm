@@ -49,25 +49,25 @@ export const sendLogger = makeSendLogger(DEV_LOG_LEVEL, (line) => console.log(li
 // (player free text) into the shared F9 bundle.
 export const fateLogger = makeFateLogger(DEV_LOG_LEVEL, (line) => console.log(line));
 
-/** How remotes are played back: on the one server clock fed by write stamps ('clock', the
- *  default), or on the per-character adaptive delay ('adaptive', the fallback kept behind this
- *  flag). */
+/** How remotes are played back: on the per-character adaptive delay ('adaptive', the default),
+ *  or on the one server clock fed by write stamps ('clock', which `wr261204-y2` makes the
+ *  default). */
 export type RemotePlayback = 'clock' | 'adaptive';
 
-/** VITE_MR_REMOTE_PLAYBACK: unset or empty is 'clock'; any value but 'clock' or 'adaptive'
+/** VITE_MR_REMOTE_PLAYBACK: unset or empty is 'adaptive'; any value but 'clock' or 'adaptive'
  *  throws in a dev build and, in a production build, is reported through `warn` and played back
- *  as 'clock'. */
+ *  as 'adaptive'. */
 export function resolveRemotePlayback(
   raw: string | undefined,
   isDev: boolean,
   warn: (msg: string) => void,
 ): RemotePlayback {
-  if (raw === undefined || raw === '' || raw === 'clock') return 'clock';
-  if (raw === 'adaptive') return 'adaptive';
+  if (raw === undefined || raw === '' || raw === 'adaptive') return 'adaptive';
+  if (raw === 'clock') return 'clock';
   const msg = `VITE_MR_REMOTE_PLAYBACK=${JSON.stringify(raw)} is neither 'clock' nor 'adaptive'`;
   if (isDev) throw new Error(msg);
-  warn(`${msg} — remotes play back on the server clock`);
-  return 'clock';
+  warn(`${msg} — remotes play back on the adaptive delay`);
+  return 'adaptive';
 }
 // Module scope, for the DEV_LOG_LEVEL reason above.
 export const REMOTE_PLAYBACK = resolveRemotePlayback(

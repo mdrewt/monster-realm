@@ -4,11 +4,13 @@
 // auto-pass).
 //
 // Write stamps. Every write of a `character` row stamps `written_at_ms`, the writing transaction's
-// time. A sample is an UPDATE of a character row whose stamp is newer than the last one sampled:
-// one sample per stamp, because a zone tick writes every character of the zone with one stamp and
-// its rows arrive together. A subscription insert is never a sample (the row may be older than the
-// subscription), nor is an older stamp. `move_started_at_ms` is never read:
-// it can lead its write.
+// time. A sample is an UPDATE of a character row of the zone the watcher draws, in that zone before
+// and after the update, whose stamp is newer than the last one sampled: one sample per stamp,
+// because a zone tick writes every character of the zone with one stamp and its rows arrive
+// together. A subscription insert is never a sample (the row may be older than the subscription),
+// nor is a zone-changing update, a row of another zone (a prefetched or lingering one: another
+// zone's tick, delivered with its own sets) or an older stamp; such a row changes nothing here.
+// `move_started_at_ms` is never read: it can lead its write.
 //
 // offset = the largest (stamp − arrival) among the samples that arrived in the last
 // OFFSET_WINDOW_MS. It is a receive-only estimate, so it reads behind the true offset by the link's
@@ -42,14 +44,18 @@ export interface ClockWindowRow {
   readonly windowOpenMs: bigint | null;
 }
 
-/** The two columns of a `character` row the clock is offered; it reads `writtenAtMs` only. */
+/** The columns of a `character` row the clock is offered; it reads `zoneId` and `writtenAtMs`. */
 export interface WriteStampRow {
+  readonly zoneId: number;
   readonly writtenAtMs: bigint;
   readonly moveStartedAtMs: bigint;
 }
 
-/** How the SDK delivered a row: a subscription insert, or an update of a row already held. */
-export type RowKind = 'insert' | 'update';
+/** How the SDK delivered a row: a subscription insert, or an update of a row already held, with
+ *  the zone that row was in before the update. */
+export type RowOffer =
+  | { readonly kind: 'insert' }
+  | { readonly kind: 'update'; readonly fromZoneId: number };
 
 /** The offset's window, in local (arrival) time. */
 export const OFFSET_WINDOW_MS = 15_000;
@@ -95,9 +101,11 @@ export class ServerClock {
     this.#fallbackOffsetMs = opts.fallbackOffsetMs ?? 0;
   }
 
-  /** One `character` row as the SDK delivered it, at local time `arrivalMs`. */
-  offerRow(kind: RowKind, row: WriteStampRow, arrivalMs: number): void {
-    if (kind !== 'update') return;
+  /** One `character` row as the SDK delivered it, at local time `arrivalMs`, while the watcher
+   *  draws zone `drawnZoneId`. */
+  offerRow(offer: RowOffer, row: WriteStampRow, arrivalMs: number, drawnZoneId: number): void {
+    if (offer.kind !== 'update') return;
+    if (offer.fromZoneId !== row.zoneId || row.zoneId !== drawnZoneId) return;
     const stamp = Number(row.writtenAtMs);
     if (!Number.isFinite(stamp) || !Number.isFinite(arrivalMs)) return;
     const last = this.#lastStamp;

@@ -35,7 +35,7 @@ import { reissueDir } from '../prediction/heldKeys';
 import { OwedInputs } from '../prediction/owedInputs';
 import { type ApplyMove, boundSeq, Predictor } from '../prediction/predictor';
 import { type RawWarpDef, TileMap } from '../render/map';
-import { RenderResolver, walkableIn } from '../render/renderResolver';
+import { RenderResolver, remoteTimeline, walkableIn } from '../render/renderResolver';
 import type { RenderEntity, WorldRenderer } from '../render/world';
 import { makeZoneChange } from '../ui/eventRing';
 import { t as i18nT, tf } from '../ui/i18n/resolver';
@@ -135,10 +135,16 @@ export let sawFractionalOwnMotion = false;
 // watch a REMOTE sprite move between its authoritative tiles. Read via window.__game().
 export let lastRendered: readonly RenderEntity[] = [];
 /** The last FRAME_INTERVALS intervals between world frames (ms), oldest first, and the clock
- *  reading of the last frame: Delta's floor is one frame, their median. */
+ *  reading of the last frame. */
 const FRAME_INTERVALS = 8;
 const frameIntervals: number[] = [];
 let lastFrameAt: number | undefined;
+/** One frame's length (ms), Delta's floor: the median of the last FRAME_INTERVALS intervals
+ *  between world frames, 1000/60 before the second frame. */
+export function frameMs(): number {
+  const sorted = [...frameIntervals].sort((a, b) => a - b);
+  return sorted[Math.floor(sorted.length / 2)] ?? 1000 / 60;
+}
 
 // Whether the frame loop draws characters. A new connection's scope opens unsettled with no own
 // character in the store, and the world stays undrawn until the own zone's characters have
@@ -505,15 +511,9 @@ export function stepWorldFrame(now: number): void {
     if (frameIntervals.length > FRAME_INTERVALS) frameIntervals.shift();
   }
   lastFrameAt = now;
-  // Remotes play back on the server clock unless the flag keeps the adaptive delay; with no write
-  // sample yet they are drawn on their tiles.
-  let timeline: { serverNowMs: number; deltaMs: number } | null | undefined;
-  if (REMOTE_PLAYBACK === 'clock') {
-    const sorted = [...frameIntervals].sort((a, b) => a - b);
-    const frameMs = sorted[Math.floor(sorted.length / 2)] ?? 1000 / 60;
-    const deltaMs = serverClock.deltaMs(frameMs);
-    timeline = deltaMs === undefined ? null : { serverNowMs: serverClock.now(now), deltaMs };
-  }
+  // Remotes play back on the adaptive delay unless the flag selects the server clock; on the
+  // clock, with no write sample yet, they are drawn on their tiles.
+  const timeline = remoteTimeline(REMOTE_PLAYBACK, serverClock, frameMs(), now);
   const entities = resolver.resolve({
     characters: worldRevealed ? store.characters() : [],
     ownEntityId,
