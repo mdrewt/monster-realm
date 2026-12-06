@@ -8978,4 +8978,829 @@ mod nh {
         assert_eq!(tick_writes(&fx), (0, 0), "PRECONDITION: nothing to write");
         assert_eq!(w.character(1).written_at_ms, P1_T, "the silent tick");
     }
+
+    // --- wr261204-w: the held direction ----------------------------------------
+
+    /// The module's identity: the scheduler's, and the battle starts'.
+    fn w_module() -> Identity {
+        Identity::from_byte_array(DEFAULT_DATABASE_IDENTITY)
+    }
+
+    /// `entity_id`'s private `(held, held_until_ms)`.
+    fn w_held(w: &World<'_>, entity_id: u64) -> (Option<Direction>, i64) {
+        let row = wo_intent_row(w, entity_id);
+        (row.held, row.held_until_ms)
+    }
+
+    /// `(move_intent, character, player)` write calls since the last reset.
+    fn w_writes(fx: &Fixture) -> (u32, u32, u32) {
+        (
+            fx.writes_to("move_intent"),
+            fx.writes_to("character"),
+            fx.writes_to("player"),
+        )
+    }
+
+    /// `release_move` called by `who` at `now`.
+    fn w_release(fx: &Fixture, who: Identity, now: i64) -> Result<(), String> {
+        fx.run_as_at(who, at(now), crate::movement::release_move)
+    }
+
+    /// `who` (entity `entity_id`) on `start` in zone 0 with one step `dir` queued at seq 9, holding
+    /// `dir` until `until` and publishing `held = true`: a press made inside its TTL.
+    fn w_held_walker(
+        w: &tt::World<'_>,
+        who: Identity,
+        entity_id: u64,
+        start: game_core::TilePos,
+        dir: Direction,
+        until: i64,
+    ) {
+        walker_queued(w, who, entity_id, start, vec![MoveInput::Step(dir)], 9);
+        let ch = char_row(w, entity_id);
+        assert_eq!(
+            w.characters.remove(entity_id),
+            1,
+            "entity {entity_id}'s character row is re-seeded"
+        );
+        w.characters.seed(&Character { held: true, ..ch });
+        let row = intent_row(w, entity_id);
+        assert_eq!(
+            w.intents.remove(entity_id),
+            1,
+            "entity {entity_id}'s intent row is re-seeded"
+        );
+        w.intents.seed(&MoveIntent {
+            held: Some(dir),
+            held_until_ms: until,
+            ..row
+        });
+    }
+
+    /// An accepted `Face(d)` or `Step(d)` holds `d` until 2_000 ms after its accept, in the one
+    /// `move_intent` write that accepts it; a later press replaces both values.
+    #[test]
+    fn nh_an_accepted_face_or_step_holds_its_direction_for_two_seconds_wr261204_w1() {
+        let fx = fixture();
+        let w = world(&fx);
+        w.join(a(), 1, character(1, vec![], ActionState::Idle));
+        let east = MoveInput::Face(Direction::East);
+        let north = MoveInput::Step(Direction::North);
+
+        fx.reset_writes();
+        assert_eq!(
+            fx.run_as_at(a(), at(T0), |ctx| enqueue_move(ctx, east, 1)),
+            Ok(())
+        );
+        assert_eq!(
+            w_held(&w, 1),
+            (Some(Direction::East), T0 + 2_000),
+            "a Face(East) accepted at T0 holds East until T0 + 2_000"
+        );
+        assert_eq!(
+            w_writes(&fx),
+            (1, 0, 0),
+            "the hold rides the one move_intent write that accepts the Face"
+        );
+
+        fx.reset_writes();
+        assert_eq!(
+            fx.run_as_at(a(), at(T0 + 700), |ctx| enqueue_move(ctx, north, 2)),
+            Ok(())
+        );
+        assert_eq!(
+            w_held(&w, 1),
+            (Some(Direction::North), T0 + 2_700),
+            "a later Step(North) replaces the direction and the deadline"
+        );
+        assert_eq!(
+            w_writes(&fx),
+            (1, 0, 0),
+            "the replaced hold rides the one move_intent write that accepts the Step"
+        );
+        assert_eq!(
+            w.intent(1),
+            (vec![east, north], 2),
+            "the queue and the seq are accepted as before"
+        );
+    }
+
+    /// `set_move` holds the direction of the `Step(d)` or `Face(d)` it accepts, like `enqueue_move`.
+    #[test]
+    fn nh_set_move_holds_the_direction_of_its_step_or_face_wr261204_w1() {
+        let fx = fixture();
+        let w = world(&fx);
+        w.join(a(), 1, character(1, vec![], ActionState::Idle));
+        let west = MoveInput::Step(Direction::West);
+        let south = MoveInput::Face(Direction::South);
+
+        fx.reset_writes();
+        assert_eq!(
+            fx.run_as_at(a(), at(T0 + 40), |ctx| set_move(ctx, west, 1)),
+            Ok(())
+        );
+        assert_eq!(
+            w_held(&w, 1),
+            (Some(Direction::West), T0 + 40 + game_core::HELD_TTL_MS),
+            "set_move Step(West) holds West for HELD_TTL_MS"
+        );
+        assert_eq!(w_writes(&fx), (1, 0, 0), "in its one move_intent write");
+
+        assert_eq!(
+            fx.run_as_at(a(), at(T0 + 90), |ctx| set_move(ctx, south, 2)),
+            Ok(())
+        );
+        assert_eq!(
+            w_held(&w, 1),
+            (Some(Direction::South), T0 + 90 + game_core::HELD_TTL_MS),
+            "set_move Face(South) replaces the hold"
+        );
+        assert_eq!(w.intent(1), (vec![south], 2), "set_move replaced the queue");
+    }
+
+    /// A `Jump` accepted by either reducer leaves the held direction and its deadline as the last
+    /// press set them.
+    #[test]
+    fn nh_a_jump_leaves_the_held_direction_and_its_deadline_alone_wr261204_w1() {
+        let fx = fixture();
+        let w = world(&fx);
+        w.join(a(), 1, character(1, vec![], ActionState::Idle));
+        assert_eq!(
+            fx.run_as_at(a(), at(T0), |ctx| enqueue_move(
+                ctx,
+                MoveInput::Face(Direction::East),
+                1
+            )),
+            Ok(())
+        );
+        let held = (Some(Direction::East), T0 + 2_000);
+        assert_eq!(w_held(&w, 1), held, "PRECONDITION: the Face holds East");
+
+        assert_eq!(
+            fx.run_as_at(a(), at(T0 + 600), |ctx| enqueue_move(
+                ctx,
+                MoveInput::Jump,
+                2
+            )),
+            Ok(())
+        );
+        assert_eq!(
+            w_held(&w, 1),
+            held,
+            "an enqueued Jump neither clears nor refreshes the hold"
+        );
+        assert_eq!(
+            fx.run_as_at(a(), at(T0 + 900), |ctx| set_move(ctx, MoveInput::Jump, 3)),
+            Ok(())
+        );
+        assert_eq!(
+            w_held(&w, 1),
+            held,
+            "a set_move Jump neither clears nor refreshes the hold"
+        );
+        assert_eq!(
+            w.intent(1),
+            (vec![MoveInput::Jump], 3),
+            "the Jump was accepted"
+        );
+    }
+
+    /// A refused move call (a stale seq, a battle with no allowance left, a full queue) leaves the
+    /// held direction and every row as they were.
+    #[test]
+    fn nh_a_refused_move_call_leaves_the_held_direction_as_it_was_wr261204_w1() {
+        let fx = fixture();
+        let w = world(&fx);
+        w.join(a(), 1, character(1, vec![], ActionState::Idle));
+        let north = MoveInput::Step(Direction::North);
+        assert_eq!(
+            fx.run_as_at(a(), at(T0), |ctx| enqueue_move(
+                ctx,
+                MoveInput::Face(Direction::East),
+                5
+            )),
+            Ok(())
+        );
+        assert_eq!(
+            w_held(&w, 1),
+            (Some(Direction::East), T0 + 2_000),
+            "PRECONDITION: the Face holds East"
+        );
+
+        let before = w.whole();
+        assert_eq!(
+            fx.run_as_at(a(), at(T0 + 300), |ctx| enqueue_move(ctx, north, 5)),
+            Err("stale seq".to_string())
+        );
+        assert_eq!(
+            fx.run_as_at(a(), at(T0 + 300), |ctx| set_move(ctx, north, 4)),
+            Err("stale seq".to_string())
+        );
+        assert!(
+            w.whole() == before,
+            "a stale-seq refusal changes no row, the hold included"
+        );
+
+        w.battles.seed(&battle(
+            1,
+            a(),
+            crate::WILD_IDENTITY,
+            BattleOutcome::Ongoing,
+        ));
+        let before = w.whole();
+        assert_eq!(
+            fx.run_as_at(a(), at(T0 + 400), |ctx| enqueue_move(ctx, north, 6)),
+            Err(REJECT_IN_BATTLE.to_string())
+        );
+        assert_eq!(
+            fx.run_as_at(a(), at(T0 + 400), |ctx| set_move(ctx, north, 6)),
+            Err(REJECT_IN_BATTLE.to_string())
+        );
+        assert!(
+            w.whole() == before,
+            "a battle refusal with no allowance changes no row, the hold included"
+        );
+        assert_eq!(w.battles.remove(a()), 1);
+
+        let row = wo_intent_row(&w, 1);
+        w.set_intent(MoveIntent {
+            queue: vec![MoveInput::Jump; game_core::MOVE_QUEUE_CAP],
+            ..row
+        });
+        let before = w.whole();
+        assert_eq!(
+            fx.run_as_at(a(), at(T0 + 500), |ctx| enqueue_move(ctx, north, 6)),
+            Err("queue full".to_string())
+        );
+        assert!(
+            w.whole() == before,
+            "a queue-full refusal changes no row, the hold included"
+        );
+        assert_eq!(
+            w_held(&w, 1),
+            (Some(Direction::East), T0 + 2_000),
+            "East is still held until T0 + 2_000"
+        );
+    }
+
+    /// `release_move` with a direction held clears it in ONE `move_intent` write, keeps the rest
+    /// of the intent row, and writes no `character` row and no other table.
+    #[test]
+    fn nh_release_move_clears_the_held_direction_in_one_intent_write_wr261204_w1() {
+        let fx = fixture();
+        let w = world(&fx);
+        w.join(a(), 1, character(1, vec![], ActionState::Idle));
+        assert_eq!(
+            fx.run_as_at(a(), at(T0), |ctx| enqueue_move(
+                ctx,
+                MoveInput::Face(Direction::East),
+                4
+            )),
+            Ok(())
+        );
+        assert_eq!(
+            w_held(&w, 1),
+            (Some(Direction::East), T0 + 2_000),
+            "PRECONDITION: the Face holds East"
+        );
+        let before = wo_intent_row(&w, 1);
+        let rest = w.all_but_intent(1);
+
+        fx.reset_writes();
+        assert_eq!(w_release(&fx, a(), T0 + 300), Ok(()));
+        let after = wo_intent_row(&w, 1);
+        assert_eq!(after.held, None, "release_move clears the held direction");
+        assert_eq!(
+            (
+                after.queue,
+                after.last_input_seq,
+                after.lock_allowance,
+                after.pending_relocation
+            ),
+            (
+                before.queue,
+                before.last_input_seq,
+                before.lock_allowance,
+                before.pending_relocation
+            ),
+            "the queue, the seq, the allowance and the relocation are kept"
+        );
+        assert_eq!(
+            w_writes(&fx),
+            (1, 0, 0),
+            "one move_intent write, no character or player write"
+        );
+        assert!(w.all_but_intent(1) == rest, "no other table changed");
+    }
+
+    /// A release reaches the owner through the next tick: `held = false` in that tick's one
+    /// `character` write, well inside the 2_000 ms the press had left.
+    #[test]
+    fn nh_a_release_is_published_held_false_by_the_next_tick_wr261204_w1() {
+        let fx = fixture();
+        let w = world(&fx);
+        let walk = Walk::new();
+        w.join(a(), 1, walk.character(vec![], 0));
+        assert_eq!(
+            fx.run_as_at(a(), at(T0), |ctx| enqueue_move(ctx, walk.step(), 1)),
+            Ok(())
+        );
+        Walk::tick(&fx, T0 + 100);
+        assert!(
+            w.character(1).held,
+            "PRECONDITION: the step's tick publishes held true"
+        );
+
+        fx.reset_writes();
+        assert_eq!(w_release(&fx, a(), T0 + 150), Ok(()));
+        assert_eq!(
+            w_writes(&fx),
+            (1, 0, 0),
+            "the release writes its intent row and no character row"
+        );
+        assert!(w.character(1).held, "nothing is published at the release");
+
+        Walk::tick(&fx, T0 + 200);
+        assert_eq!(
+            tick_writes(&fx),
+            (1, 0),
+            "the next tick publishes the release in one character write"
+        );
+        assert!(
+            !w.character(1).held,
+            "the released hold is published as held false"
+        );
+        Walk::tick(&fx, T0 + 300);
+        assert_eq!(tick_writes(&fx), (0, 0), "and then nothing");
+    }
+
+    /// An input admitted during an ongoing battle under the lock allowance holds nothing, in every
+    /// battle role. Control: once the battle is decided the same kind of input holds its direction.
+    #[test]
+    fn nh_an_input_admitted_under_the_battle_lock_allowance_holds_nothing_wr261204_w1() {
+        for (label, player, opponent) in battle_roles() {
+            let fx = fixture();
+            let w = world(&fx);
+            w.join(a(), 1, character(1, vec![], ActionState::Idle));
+            w.set_intent(intent_allowing(1, vec![], 0, 2));
+            w.battles
+                .seed(&battle(1, player, opponent, BattleOutcome::Ongoing));
+            assert_eq!(
+                fx.run_as_at(a(), at(T0), |ctx| enqueue_move(
+                    ctx,
+                    MoveInput::Face(Direction::East),
+                    1
+                )),
+                Ok(()),
+                "{label}: the Face is admitted under the allowance"
+            );
+            assert_eq!(
+                w_held(&w, 1).0,
+                None,
+                "{label}: an enqueue_move admitted in battle holds nothing"
+            );
+            assert_eq!(
+                fx.run_as_at(a(), at(T0 + 100), |ctx| set_move(
+                    ctx,
+                    MoveInput::Step(Direction::North),
+                    2
+                )),
+                Ok(()),
+                "{label}: the Step is admitted under the allowance"
+            );
+            assert_eq!(
+                w_held(&w, 1).0,
+                None,
+                "{label}: a set_move admitted in battle holds nothing"
+            );
+            assert_eq!(w.allowance(1), 0, "{label}: PRECONDITION: both spent");
+
+            assert_eq!(w.battles.remove(player), 1);
+            w.battles
+                .seed(&battle(1, player, opponent, BattleOutcome::SideAWins));
+            assert_eq!(
+                fx.run_as_at(a(), at(T0 + 200), |ctx| enqueue_move(
+                    ctx,
+                    MoveInput::Step(Direction::West),
+                    3
+                )),
+                Ok(())
+            );
+            assert_eq!(
+                w_held(&w, 1),
+                (Some(Direction::West), T0 + 2_200),
+                "{label}: control: out of battle the same kind of input holds"
+            );
+        }
+    }
+
+    /// A battle start's lock-allowance grant (the PvP start and the wild start both end in it)
+    /// clears the battler's held direction and keeps its queue and seq; another player's hold is
+    /// not touched.
+    #[test]
+    fn nh_a_battle_starts_allowance_grant_clears_the_battlers_held_direction_wr261204_w1() {
+        let fx = fixture();
+        let w = world(&fx);
+        w.join(a(), 1, character(1, vec![], ActionState::Idle));
+        w.join(b(), 2, character(2, vec![], ActionState::Idle));
+        let east = MoveInput::Face(Direction::East);
+        assert_eq!(
+            fx.run_as_at(a(), at(T0), |ctx| enqueue_move(ctx, east, 1)),
+            Ok(())
+        );
+        assert_eq!(
+            fx.run_as_at(b(), at(T0), |ctx| enqueue_move(
+                ctx,
+                MoveInput::Step(Direction::North),
+                1
+            )),
+            Ok(())
+        );
+        assert_eq!(
+            w_held(&w, 1),
+            (Some(Direction::East), T0 + 2_000),
+            "PRECONDITION: A holds East"
+        );
+        let b_before = to_vec(&wo_intent_row(&w, 2)).unwrap();
+
+        fx.run_as_at(w_module(), at(T0 + 100), |ctx| {
+            crate::movement::grant_lock_allowance(ctx, a())
+        });
+        let row = wo_intent_row(&w, 1);
+        assert_eq!(row.held, None, "the battle start clears A's held direction");
+        assert_eq!(
+            (row.queue, row.last_input_seq, row.lock_allowance),
+            (vec![east], 1, game_core::lock_allowance(1)),
+            "A's queue and seq are kept and the allowance granted"
+        );
+        assert_eq!(
+            to_vec(&wo_intent_row(&w, 2)).unwrap(),
+            b_before,
+            "B's intent row, its hold included, is not the start's to change"
+        );
+    }
+
+    /// A wild battle the tick's encounter roll starts clears the battler's held direction; a
+    /// bystander walking in the same tick keeps its own.
+    #[test]
+    fn nh_a_wild_start_in_the_tick_clears_only_the_battlers_held_direction_wr261204_w1() {
+        let (start, dir) = bt16_approach(true);
+        let (by_start, by_dir) = bt16_approach(false);
+        let fx = fixture();
+        let w = bt16_world(&fx, bt16_always());
+        w_held_walker(&w, a(), 1, start, dir, T0 + 2_000);
+        w_held_walker(&w, b(), 2, by_start, by_dir, T0 + 2_000);
+        w.seed_monster(&bt16_lead());
+        bt16_tick(&fx, T0 + 100);
+        assert_eq!(
+            walker_anchors(&w),
+            1,
+            "PRECONDITION: the grass step started A's battle"
+        );
+        assert_eq!(
+            intent_row(&w, 1).held,
+            None,
+            "the wild start clears the battler's held direction"
+        );
+        let by = intent_row(&w, 2);
+        assert_eq!(
+            (by.held, by.held_until_ms),
+            (Some(by_dir), T0 + 2_000),
+            "the bystander's hold is not the battle's to clear"
+        );
+    }
+
+    /// A warp step clears the held direction, and the warp's one `character` write publishes
+    /// `held = false`.
+    #[test]
+    fn nh_a_warp_step_clears_the_held_direction_and_publishes_held_false_wr261204_w1() {
+        let (zone, warp, start, dir) = sr10_warp();
+        let fx = fixture();
+        let w = world(&fx);
+        w.join(
+            a(),
+            1,
+            Character {
+                zone_id: zone,
+                tile_x: start.x,
+                tile_y: start.y,
+                held: true,
+                ..character(1, vec![], ActionState::Idle)
+            },
+        );
+        assert_eq!(
+            fx.run_as_at(a(), at(T0), |ctx| enqueue_move(
+                ctx,
+                MoveInput::Step(dir),
+                1
+            )),
+            Ok(())
+        );
+        assert_eq!(
+            w_held(&w, 1),
+            (Some(dir), T0 + 2_000),
+            "PRECONDITION: the step holds its direction"
+        );
+        p1_tick(&fx, zone, T0 + 100);
+        let ch = w.character(1);
+        assert_eq!(
+            (ch.zone_id, ch.tile_x, ch.tile_y),
+            (warp.to_zone, warp.to_tile.x, warp.to_tile.y),
+            "PRECONDITION: the player warped"
+        );
+        assert_eq!(
+            wo_intent_row(&w, 1).held,
+            None,
+            "the warp clears the held direction"
+        );
+        assert!(!ch.held, "the warp's character write publishes held false");
+        assert_eq!(tick_writes(&fx), (1, 1), "in its one character write");
+    }
+
+    /// An applied pending relocation clears the held direction, and its one `character` write
+    /// publishes `held = false`.
+    #[test]
+    fn nh_a_relocation_clears_the_held_direction_and_publishes_held_false_wr261204_w1() {
+        let fx = fixture();
+        let w = world(&fx);
+        w.join(
+            a(),
+            1,
+            Character {
+                tile_x: 2,
+                tile_y: 1,
+                held: true,
+                ..character(1, vec![], ActionState::Idle)
+            },
+        );
+        assert_eq!(
+            fx.run_as_at(a(), at(T0), |ctx| enqueue_move(
+                ctx,
+                MoveInput::Face(Direction::East),
+                1
+            )),
+            Ok(())
+        );
+        assert_eq!(
+            w_held(&w, 1),
+            (Some(Direction::East), T0 + 2_000),
+            "PRECONDITION: the Face holds East"
+        );
+        let row = wo_intent_row(&w, 1);
+        w.set_intent(MoveIntent {
+            pending_relocation: wo_request(),
+            ..row
+        });
+        Walk::tick(&fx, T0 + 100);
+        assert_eq!(
+            (w.character(1).tile_x, w.character(1).tile_y),
+            (8, 3),
+            "PRECONDITION: relocated"
+        );
+        assert_eq!(
+            wo_intent_row(&w, 1).held,
+            None,
+            "the relocation clears the held direction"
+        );
+        assert!(
+            !w.character(1).held,
+            "the relocation's character write publishes held false"
+        );
+        assert_eq!(tick_writes(&fx), (1, 1), "in its one character write");
+    }
+
+    /// 1,000 `release_move` calls with nothing held are each `Ok` and write no row. Control: with
+    /// a direction held one release is one `move_intent` write, and 1,000 more after it write
+    /// nothing.
+    #[test]
+    fn nh_a_thousand_releases_with_nothing_held_write_no_row_wr261204_w2() {
+        let fx = fixture();
+        let w = world(&fx);
+        w.join(a(), 1, character(1, vec![], ActionState::Idle));
+        let before = w.whole();
+        fx.reset_writes();
+        for i in 0..1_000i64 {
+            assert_eq!(w_release(&fx, a(), T0 + i), Ok(()), "release {i}");
+        }
+        assert_eq!(
+            w_writes(&fx),
+            (0, 0, 0),
+            "1,000 releases with nothing held: 0 character writes, 0 intent writes"
+        );
+        assert!(w.whole() == before, "and no row changed");
+
+        assert_eq!(
+            fx.run_as_at(a(), at(T0 + 1_000), |ctx| enqueue_move(
+                ctx,
+                MoveInput::Face(Direction::East),
+                1
+            )),
+            Ok(())
+        );
+        fx.reset_writes();
+        assert_eq!(w_release(&fx, a(), T0 + 1_100), Ok(()));
+        assert_eq!(
+            w_writes(&fx),
+            (1, 0, 0),
+            "control: a release with a direction held is one intent write"
+        );
+
+        let before = w.whole();
+        fx.reset_writes();
+        for i in 0..1_000i64 {
+            assert_eq!(
+                w_release(&fx, a(), T0 + 1_200 + i),
+                Ok(()),
+                "released, release {i}"
+            );
+        }
+        assert_eq!(
+            w_writes(&fx),
+            (0, 0, 0),
+            "1,000 releases after the release write nothing"
+        );
+        assert!(w.whole() == before, "and no row changed");
+    }
+
+    /// `release_move` from a caller with no `player` row, or with no `move_intent` row, is `Ok`,
+    /// writes nothing and seeds no row; another player's hold is untouched.
+    #[test]
+    fn nh_release_move_without_a_player_or_intent_row_is_ok_and_writes_nothing_wr261204_w2() {
+        let fx = fixture();
+        let w = world(&fx);
+        w.join(a(), 1, character(1, vec![], ActionState::Idle));
+        assert_eq!(
+            fx.run_as_at(a(), at(T0), |ctx| enqueue_move(
+                ctx,
+                MoveInput::Face(Direction::East),
+                1
+            )),
+            Ok(())
+        );
+        assert_eq!(
+            w_held(&w, 1),
+            (Some(Direction::East), T0 + 2_000),
+            "PRECONDITION: A holds East"
+        );
+
+        let before = w.whole();
+        fx.reset_writes();
+        assert_eq!(
+            w_release(&fx, b(), T0 + 100),
+            Ok(()),
+            "a caller with no player row"
+        );
+        assert_eq!(w_writes(&fx), (0, 0, 0), "no player row: no write");
+        assert!(
+            w.whole() == before,
+            "no player row: no row changed, A's hold included"
+        );
+
+        w.join(b(), 2, character(2, vec![], ActionState::Idle));
+        assert_eq!(w.intents.remove(2), 1, "PRECONDITION: B has no intent row");
+        let before = w.whole();
+        fx.reset_writes();
+        assert_eq!(
+            w_release(&fx, b(), T0 + 200),
+            Ok(()),
+            "a player with no intent row"
+        );
+        assert_eq!(w_writes(&fx), (0, 0, 0), "no intent row: no write");
+        assert!(
+            w.whole() == before,
+            "no intent row: no row changed or seeded"
+        );
+        assert!(
+            w.intents.rows().iter().all(|i| i.entity_id != 2),
+            "no intent row is seeded for B"
+        );
+    }
+
+    /// A press held at T0 is published `held = true` while `now <= T0 + 2_000` (the step's tick,
+    /// the settle at T0 + 1_000, nothing written at exactly T0 + 2_000), then `held = false` in
+    /// exactly one `character` write at T0 + 2_001, and nothing after.
+    #[test]
+    fn nh_a_lapsed_hold_is_published_held_false_once_on_the_first_tick_past_it_wr261204_w3() {
+        let fx = fixture();
+        let w = world(&fx);
+        let walk = Walk::new();
+        w.join(a(), 1, walk.character(vec![], 0));
+        assert_eq!(
+            fx.run_as_at(a(), at(T0), |ctx| enqueue_move(ctx, walk.step(), 1)),
+            Ok(())
+        );
+        let from = state_of(&w.character(1)).pos;
+
+        Walk::tick(&fx, T0 + 100);
+        assert_eq!(tick_writes(&fx), (1, 1), "PRECONDITION: the step drained");
+        assert_ne!(state_of(&w.character(1)).pos, from, "PRECONDITION: moved");
+        assert!(w.character(1).held, "the step's tick publishes held true");
+
+        Walk::tick(&fx, T0 + 1_000);
+        assert_eq!(tick_writes(&fx), (1, 0), "PRECONDITION: the settle to Idle");
+        assert!(w.character(1).held, "held true at T0 + 1_000");
+
+        Walk::tick(&fx, T0 + 2_000);
+        assert_eq!(
+            tick_writes(&fx),
+            (0, 0),
+            "at exactly T0 + 2_000 the hold still stands: nothing to write"
+        );
+        assert!(w.character(1).held, "held true at T0 + 2_000");
+
+        Walk::tick(&fx, T0 + 2_001);
+        assert_eq!(
+            fx.writes_to("character"),
+            1,
+            "1 ms past the deadline: exactly one character write"
+        );
+        assert!(
+            !w.character(1).held,
+            "the lapsed hold is published held false"
+        );
+
+        Walk::tick(&fx, T0 + 2_201);
+        assert_eq!(tick_writes(&fx), (0, 0), "the next tick writes nothing");
+        assert!(!w.character(1).held);
+    }
+
+    /// A step whose encounter roll starts a wild battle publishes `held = false` in the same one
+    /// `character` write as the new tile; the same step under a rate that never fires publishes
+    /// `held = true` there.
+    #[test]
+    fn nh_a_step_that_starts_a_wild_battle_publishes_held_false_with_its_tile_wr261204_w3() {
+        let (start, dir) = bt16_approach(true);
+        let to = start.step(dir);
+        let quiet = crate::schema::EncounterRow {
+            kind_rates: vec![0],
+            ..bt16_always()
+        };
+        for (label, table, starts) in [
+            ("quiet control: a rate that never fires", quiet, false),
+            ("an always-firing rate", bt16_always(), true),
+        ] {
+            let fx = fixture();
+            let w = bt16_world(&fx, table);
+            w_held_walker(&w, a(), 1, start, dir, T0 + 2_000);
+            w.seed_monster(&bt16_lead());
+            fx.reset_writes();
+            bt16_tick(&fx, T0 + 100);
+            assert_eq!(
+                walker_anchors(&w),
+                usize::from(starts),
+                "{label}: PRECONDITION: battles started"
+            );
+            let ch = char_row(&w, 1);
+            assert_eq!(
+                (ch.tile_x, ch.tile_y, ch.held),
+                (to.x, to.y, !starts),
+                "{label}: the new tile and the held flag after the roll"
+            );
+            assert_eq!(
+                fx.writes_to("character"),
+                1,
+                "{label}: one character write carries the tile and the held flag"
+            );
+        }
+    }
+
+    /// A walk under a held key publishes `held = true` with each step, in that step's one
+    /// `character` write; an NPC in the same zone stays `held = false`.
+    #[test]
+    fn nh_a_held_walk_publishes_held_true_with_each_step_wr261204_w3() {
+        let fx = fixture();
+        let w = world(&fx);
+        let walk = Walk::new();
+        w.join(a(), 1, walk.character(vec![], 0));
+        w.chars.seed(&Character {
+            tile_x: 8,
+            tile_y: 3,
+            ..character(2, vec![], ActionState::Walking)
+        });
+        let back = MoveInput::Step(opposite(walk.dir));
+        for (seq, input) in [(1u64, walk.step()), (2, back)] {
+            let now = T0 + 100 * seq as i64;
+            assert_eq!(
+                fx.run_as_at(a(), at(now - 50), |ctx| enqueue_move(ctx, input, seq)),
+                Ok(())
+            );
+            let from = state_of(&w.character(1)).pos;
+            Walk::tick(&fx, now);
+            assert_ne!(
+                state_of(&w.character(1)).pos,
+                from,
+                "PRECONDITION: step {seq} moved"
+            );
+            assert_eq!(
+                fx.writes_to("character"),
+                if seq == 1 { 2 } else { 1 },
+                "step {seq}: one write for the walker (and one Idle settle of the NPC on tick 1)"
+            );
+            assert!(
+                w.character(1).held,
+                "step {seq}: the step's write publishes held true"
+            );
+            assert!(!w.character(2).held, "step {seq}: an NPC is never held");
+        }
+    }
 }

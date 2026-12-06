@@ -95,6 +95,8 @@ const EXPORTS = [
   'predictor',
   'rawMap',
   'reconcileFromStore',
+  'releaseIfLetGo',
+  'releaseSendCount',
   'renderer',
   'resetPredictionState',
   'revealWorldAfterScopeEdge',
@@ -164,12 +166,18 @@ interface FakeLink {
   readonly calls: MoveCall[];
   /** Each call's settle handles, in call order. */
   readonly settles: Settle[];
+  /** The argument of every `releaseMove` call, oldest first. */
+  readonly releases: unknown[];
+  /** Each `releaseMove` call's settle handles, in call order. */
+  readonly releaseSettles: Settle[];
   readonly state: { frozen: boolean; onSend: () => void };
 }
 
 function fakeLink(): FakeLink {
   const calls: MoveCall[] = [];
   const settles: Settle[] = [];
+  const releases: unknown[] = [];
+  const releaseSettles: Settle[] = [];
   const state = { frozen: false, onSend: (): void => undefined };
   const reducers = {
     enqueueMove: (args: MoveCall): Promise<void> => {
@@ -179,14 +187,27 @@ function fakeLink(): FakeLink {
         settles.push({ resolve: () => resolve(), reject });
       });
     },
+    releaseMove: (args: unknown): Promise<void> => {
+      releases.push(args);
+      return new Promise<void>((resolve, reject) => {
+        releaseSettles.push({ resolve: () => resolve(), reject });
+      });
+    },
   };
   const link = {
     linkFrozen: (): boolean => state.frozen,
     sessionState: (): string => 'hidden',
     live: () => ({ reducers }),
   };
-  return { link: link as unknown as ConnLink, calls, settles, state };
+  return { link: link as unknown as ConnLink, calls, settles, releases, releaseSettles, state };
 }
+
+/** The release seam movement.ts is contracted to export (wr261204-w.4), read through the module. */
+interface ReleaseSeam {
+  readonly releaseIfLetGo: () => void;
+  readonly releaseSendCount: number;
+}
+const seam = (m: Loaded): ReleaseSeam => m.mv as unknown as ReleaseSeam;
 
 interface RenderCall {
   readonly entities: readonly RenderEntity[];
@@ -411,7 +432,7 @@ describe('shell/movement', () => {
     vi.resetModules();
   });
 
-  it('exports exactly the twenty-two runtime names, with the owner functions typed as contracted', async () => {
+  it('exports exactly the twenty-four runtime names, with the owner functions typed as contracted', async () => {
     // expectTypeOf is checked by tsc over the test files and does nothing at run time.
     expectTypeOf<keyof MovementModule>().toEqualTypeOf<
       | 'adoptRenderer'
@@ -425,6 +446,8 @@ describe('shell/movement', () => {
       | 'predictor'
       | 'rawMap'
       | 'reconcileFromStore'
+      | 'releaseIfLetGo'
+      | 'releaseSendCount'
       | 'renderer'
       | 'resetPredictionState'
       | 'revealWorldAfterScopeEdge'
@@ -464,6 +487,8 @@ describe('shell/movement', () => {
     expectTypeOf<MovementModule['reconcileFromStore']>().toEqualTypeOf<() => void>();
     expectTypeOf<MovementModule['resetPredictionState']>().toEqualTypeOf<() => void>();
     expectTypeOf<MovementModule['frameMs']>().toEqualTypeOf<() => number>();
+    expectTypeOf<MovementModule['releaseIfLetGo']>().toEqualTypeOf<() => void>();
+    expectTypeOf<MovementModule['releaseSendCount']>().toEqualTypeOf<number>();
     const m = await fresh();
     expect(Object.keys(m.mv).sort()).toEqual(EXPORTS);
   });
@@ -881,6 +906,146 @@ describe('shell/movement', () => {
       const gap = maxRemoteGapMs(stored === undefined ? [] : [stored], 0, m.config.STEP_MS);
       expect(gap, 'fixture: the remote has a gap').toBeTypeOf('number');
       expect(t.args('recordInterpGap')).toStrictEqual([undefined, gap]);
+    });
+  });
+
+  describe('releasing the held walk [wr261204-w.4]', () => {
+    /** A press of East at the world as the router applies it: its Face sent, the direction held. */
+    function pressEast(m: Loaded): void {
+      m.mv.sendIntent({ Face: 'East' });
+      m.inputState.held.press('East', clock.t);
+    }
+
+    /** Frames 16 ms apart after T0, `n` of them, starting at T0 + 16 * `from`. */
+    function frames(m: Loaded, n: number, from = 1): void {
+      for (let i = 0; i < n; i += 1) m.mv.stepWorldFrame(T0 + 16 * (from + i));
+    }
+
+    it('after a blur lets go the held direction, the next frame sends one releaseMove and later frames none [wr261204-w.4]', async () => {
+      const m = await fresh();
+      const link = join(m);
+      pressEast(m);
+      frames(m, 3);
+      expect(link.releases, 'nothing released while East is held').toEqual([]);
+      m.inputState.releaseAllInput();
+      frames(m, 1, 4);
+      expect(link.releases).toEqual([{}]);
+      frames(m, 20, 5);
+      expect(link.releases).toEqual([{}]);
+      expect(seam(m).releaseSendCount).toBe(1);
+    });
+
+    it('after a frame push clears the held direction, the next frame sends one releaseMove [wr261204-w.4]', async () => {
+      const m = await fresh();
+      const link = join(m);
+      pressEast(m);
+      frames(m, 2);
+      openHelp(m);
+      expect(m.inputState.held.active(), 'fixture: the push cleared the held direction').toBe(
+        undefined,
+      );
+      frames(m, 1, 3);
+      expect(link.releases).toEqual([{}]);
+      frames(m, 10, 4);
+      expect(link.releases).toEqual([{}]);
+    });
+
+    it('a direction still held under a closed movement gate is let go: the next frame sends one releaseMove [wr261204-w.4]', async () => {
+      const m = await fresh();
+      const link = join(m);
+      pressEast(m);
+      openHelp(m);
+      m.inputState.held.press('East', clock.t);
+      expect(m.inputState.held.active(), 'fixture: East is still held').toBe('East');
+      expect(m.frames.movementGate(), 'fixture: the frame shuts the movement gate').toBe(false);
+      frames(m, 1);
+      expect(link.releases).toEqual([{}]);
+      frames(m, 10, 2);
+      expect(link.releases).toEqual([{}]);
+    });
+
+    it('a direction held at the open world sends no releaseMove over many frames [wr261204-w.4]', async () => {
+      const m = await fresh();
+      const link = join(m);
+      pressEast(m);
+      expect(m.frames.movementGate(), 'fixture: the bare world takes movement').toBe(true);
+      frames(m, 40);
+      expect(link.releases).toEqual([]);
+      expect(seam(m).releaseSendCount).toBe(0);
+    });
+
+    it('with nothing ever sent, frames with nothing held send no releaseMove [wr261204-w.4]', async () => {
+      const m = await fresh();
+      const link = join(m);
+      frames(m, 20);
+      expect(link.releases).toEqual([]);
+      expect(seam(m).releaseSendCount).toBe(0);
+    });
+
+    it('a Jump alone owes no release: frames with nothing held send no releaseMove [wr261204-w.4]', async () => {
+      const m = await fresh();
+      const link = join(m);
+      m.mv.jump();
+      expect(link.calls, 'fixture: the Jump is sent').toHaveLength(1);
+      frames(m, 20);
+      expect(link.releases).toEqual([]);
+    });
+
+    it('a Step sent with nothing held owes a release: the next frame sends one releaseMove [wr261204-w.4]', async () => {
+      const m = await fresh();
+      const link = join(m);
+      m.mv.step('East');
+      expect(link.calls, 'fixture: the Step is sent').toHaveLength(1);
+      frames(m, 1);
+      expect(link.releases).toEqual([{}]);
+      frames(m, 10, 2);
+      expect(link.releases).toEqual([{}]);
+    });
+
+    it('releaseIfLetGo sends the owed release at once, without a frame, and only once [wr261204-w.4]', async () => {
+      const m = await fresh();
+      const link = join(m);
+      pressEast(m);
+      seam(m).releaseIfLetGo();
+      expect(link.releases, 'East is still held').toEqual([]);
+      m.inputState.held.release('East');
+      seam(m).releaseIfLetGo();
+      expect(link.releases).toEqual([{}]);
+      seam(m).releaseIfLetGo();
+      expect(link.releases).toEqual([{}]);
+      expect(seam(m).releaseSendCount).toBe(1);
+    });
+
+    it('a frozen link sends no release and keeps it owed: once live, the next frame sends one [wr261204-w.4]', async () => {
+      const m = await fresh();
+      const link = join(m);
+      pressEast(m);
+      link.state.frozen = true;
+      m.inputState.held.clear();
+      frames(m, 5);
+      expect(link.releases).toEqual([]);
+      expect(seam(m).releaseSendCount).toBe(0);
+      link.state.frozen = false;
+      frames(m, 1, 6);
+      expect(link.releases).toEqual([{}]);
+      expect(seam(m).releaseSendCount).toBe(1);
+      frames(m, 5, 7);
+      expect(link.releases).toEqual([{}]);
+    });
+
+    it('a rejected releaseMove is swallowed: no error recorded and no second release [wr261204-w.4]', async () => {
+      const m = await fresh();
+      const link = join(m);
+      pressEast(m);
+      m.inputState.held.clear();
+      const errorsBefore = m.feedback.errorRing.snapshot().length;
+      frames(m, 1);
+      expect(link.releaseSettles, 'fixture: the release is sent').toHaveLength(1);
+      link.releaseSettles[0]?.reject(new Error('release refused'));
+      await flush();
+      expect(m.feedback.errorRing.snapshot()).toHaveLength(errorsBefore);
+      frames(m, 10, 2);
+      expect(link.releases).toEqual([{}]);
     });
   });
 
