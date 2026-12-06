@@ -712,7 +712,12 @@ the numbers in `docs/spacetimedb-2.16.md`, "Confirmed reads are off on every cli
 
 **Decision.** Other characters render at `now − delay` between buffered snapshots. The delay
 adapts per character from a jitter estimate that ignores intervals longer than three steps
-(idleness), bounded between 0.5 and 2.5 steps. The store keeps one snapshot per position: a row
+(idleness): one step, plus a flat 10 ms buffer, plus twice the estimate, bounded between 0.5 and
+2.5 steps. The operator added the buffer on 2026-12-06 as a starting value to tune: a stop whose
+last row arrives a few ms late was drawn up to 0.4 tile past its tile (3 of 788 stops on the
+uneven links, `docs/remote-timeline.md`, "A release is sent"), and 10 ms more lead is too small to
+notice. The follow-up is a percentile of lateness (P75), which leaves steady links where they are
+and widens only jittery ones. The store keeps one snapshot per position: a row
 update on the same tile replaces the row and is neither a snapshot nor a jitter sample. At the
 newest snapshot a remote holds position, with one exception: a remote whose last two position
 changes were the same one-tile step, at most three steps apart, the newer at most three steps ago,

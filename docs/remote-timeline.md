@@ -416,7 +416,8 @@ with 100 ms each way, 467 against 430 ms with 150 ms. The rows are no later. On 
 walk's first row reaches B 116 to 117 ms after the keydown, and B draws it 44 to 50 ms after it
 arrives at the mean (the press from rest has medians of 19 and 25 ms, "From rest"). B's delay
 for the walker is 228 to 230 ms when the key goes down, not one step: the delay is one step plus
-twice B's jitter estimate (`adaptiveInterpDelayMs`), and the estimate holds what the walk before
+twice B's jitter estimate (`adaptiveInterpDelayMs`; since these runs it also adds a flat 10 ms,
+`INTERP_FLAT_BUFFER_MS`), and the estimate holds what the walk before
 left in it, because the store does not update it across a gap of more than three steps
 (`JITTER_IDLE_GAP_STEPS`) and no row comes while the walker stands. With 250 ms each way the
 delay is 407 to 408 ms at the keydown and the first pixel comes 821 to 834 ms after it.

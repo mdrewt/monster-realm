@@ -1766,8 +1766,9 @@ it or its reducer call rejects, and a reconnect clears the set.
   then slid. The file also has the slew that walks a drawn position to its target one axis at a
   time, a reduced-motion path, and the per-character adaptive delay: from the store's jitter
   estimate, which ignores intervals longer than `JITTER_IDLE_GAP_STEPS` (3,
-  `shared/interpConfig.ts`) steps, clamped between `INTERP_MIN_DELAY_STEPS` (0.5) and
-  `INTERP_MAX_DELAY_STEPS` (2.5) steps (`render/config.ts`).
+  `shared/interpConfig.ts`) steps: one step plus `INTERP_FLAT_BUFFER_MS` (10 ms) plus twice the
+  estimate, clamped between `INTERP_MIN_DELAY_STEPS` (0.5) and `INTERP_MAX_DELAY_STEPS` (2.5)
+  steps (`render/config.ts`).
 - `net/serverClock.ts` is the one server clock of a connection. `connection.ts` offers it every
   `character` row with how it came (an insert, or an update with the zone the row was in before)
   and the arrival time the store got, and `main.ts` adds the zone the frame loop draws

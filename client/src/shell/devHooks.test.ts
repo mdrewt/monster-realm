@@ -1597,14 +1597,14 @@ describe('shell/devHooks: snapshot().why', () => {
     expect(w.row.facing).toBe('North');
   });
 
-  it('[wr261204-v.4] the first frame of a remote reports place at a 200 ms delay, from null', async () => {
+  it('[wr261204-v.4] the first frame of a remote reports place at a 210 ms delay (200 + the flat buffer), from null', async () => {
     const m = await fresh();
     m.session.store.upsertCharacter(whyRow(BIG_A, 3, 4), 1_000);
     m.movement.stepWorldFrame(1_000);
     const w = whyOf(m, BIG_A);
     expect(frameOf(w)).toEqual(await frameAccount(m, BIG_A));
     expect(w.branch).toBe('place');
-    expect(w.delayMs).toBe(200);
+    expect(w.delayMs).toBe(210);
     expect(w.lastCause).toStrictEqual({ at: 1_000, from: null, to: 'place', cause: 'first-frame' });
   });
 
@@ -1624,12 +1624,12 @@ describe('shell/devHooks: snapshot().why', () => {
     m.session.store.upsertCharacter(whyRow(BIG_A, 3, 4), 1_000);
     m.movement.stepWorldFrame(1_000);
     m.session.store.upsertCharacter(whyRow(BIG_A, 4, 4), 1_200);
-    // The render clock 1_300 - 200 lies half way between the two arrivals.
+    // The render clock 1_300 - 210 lies between the two arrivals.
     m.movement.stepWorldFrame(1_300);
     const w = whyOf(m, BIG_A);
     expect(frameOf(w)).toEqual(await frameAccount(m, BIG_A));
     expect(w.branch).toBe('interpolate');
-    expect(w.delayMs).toBe(200);
+    expect(w.delayMs).toBe(210);
     expect(w.lastCause).toEqual({ at: 1_300, from: 'place', to: 'interpolate', cause: 'row' });
   });
 

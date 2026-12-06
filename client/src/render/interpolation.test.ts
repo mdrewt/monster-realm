@@ -184,6 +184,7 @@ describe('interpolation D1: INTERP_DELAY_STEPS=1.0 produces monotone positions u
 //
 // =============================================================================
 
+import { INTERP_FLAT_BUFFER_MS } from './config';
 import { adaptiveInterpDelayMs, interpolateHistory } from './interpolation';
 
 // ---------------------------------------------------------------------------
@@ -198,11 +199,18 @@ import { adaptiveInterpDelayMs, interpolateHistory } from './interpolation';
 //   - Return value is always at least stepMs (never less than the base)
 // ---------------------------------------------------------------------------
 describe('adaptiveInterpDelayMs e-5: jitter-aware delay budget', () => {
-  it('zero jitter → delay equals base (1.0 × stepMs)', () => {
-    // With no jitter, the adaptive delay degenerates to the fixed 1.0×stepMs.
+  it('zero jitter → delay equals base (1.0 × stepMs) plus the flat buffer', () => {
+    // With no jitter, the adaptive delay degenerates to 1.0×stepMs + INTERP_FLAT_BUFFER_MS.
     // WRONG IMPL KILLED: an impl that always returns 1.5×stepMs regardless of jitter.
-    const delay = adaptiveInterpDelayMs(0, 200);
-    expect(delay).toBeCloseTo(200, 0); // within 1ms of 200
+    expect(INTERP_FLAT_BUFFER_MS).toBe(10);
+    expect(adaptiveInterpDelayMs(0, 200)).toBe(210);
+  });
+
+  it('the flat buffer adds to every delay below the upper clamp, which still bounds it', () => {
+    // WRONG IMPL KILLED: a buffer applied only at zero jitter, or added after the clamp.
+    expect(adaptiveInterpDelayMs(50, 200)).toBe(310); // 200 + 10 + 2×50
+    expect(adaptiveInterpDelayMs(140, 200)).toBe(490); // 200 + 10 + 2×140, under 500
+    expect(adaptiveInterpDelayMs(145, 200)).toBe(500); // 510 clamped to 2.5×200
   });
 
   it('high jitter → delay greater than base stepMs', () => {
@@ -628,15 +636,21 @@ describe('11r-f re-anchor (ADR-0171)', () => {
 
   it('(v) E1 HEADLINE: a 16 ms frame walk across the resume renders one <= stepMs slide, no pop', () => {
     // The criterion itself, at production cadence. FIXED delay for the walk (a clean
-    // estimator: the D1 gate keeps jitterEwma at 0 across an idle gap, so D = stepMs).
-    // Evolving-D is covered by the deterministic T-A case in renderResolver.test.ts.
+    // estimator: the D1 gate keeps jitterEwma at 0 across an idle gap, so D = stepMs plus the
+    // 10 ms flat buffer). Evolving-D is covered by the deterministic T-A case in
+    // renderResolver.test.ts. The frames start the buffer late, so the render clock samples
+    // the instants it did at the 200 ms base.
     const D = adaptiveInterpDelayMs(0, STEP_MS);
-    expect(D).toBe(200); // precondition: no jitter → base delay
+    expect(D).toBe(STEP_MS + INTERP_FLAT_BUFFER_MS); // precondition: no jitter → base delay
 
     const FRAME_MS = 16;
     const times: number[] = [];
     const xs: number[] = [];
-    for (let now = 5800; now <= 6400; now += FRAME_MS) {
+    for (
+      let now = 5800 + INTERP_FLAT_BUFFER_MS;
+      now <= 6400 + INTERP_FLAT_BUFFER_MS;
+      now += FRAME_MS
+    ) {
       times.push(now);
       xs.push(interpolateHistory(GAP_RING, now - D, STEP_MS).x);
     }
