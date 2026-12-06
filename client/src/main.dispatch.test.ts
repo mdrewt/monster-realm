@@ -9980,17 +9980,25 @@ describe('ts-6b-7: the server-time estimate and the results drain', { sequential
     expect(bf.serverClock.offsetMs()).toBe(1_750_000_000_000);
   });
 
-  // kills: a reconnect that keeps the dropped connection's write-stamp estimate
-  it('a reconnect starts the write-stamp estimate over', async () => {
+  // kills: a reconnect that keeps the dropped connection's write window and lateness ring, or one that drops the offset to the device clock
+  it('a reconnect starts the write samples over but keeps the server-time estimate', async () => {
     await bootReady(pinClockOrigin);
     server(1000);
     const bf = await import('./shell/battleFrame');
-    must(opts.onCharacterRow, 'onCharacterRow')('update', stampedRow(1_750_000_002_000n), 2_000);
+    const onRow = must(opts.onCharacterRow, 'onCharacterRow');
+    onRow('update', stampedRow(1_750_000_002_000n), 2_000);
     expect(bf.serverClock.sampleCount(), 'fixture: one write sample').toBe(1);
     opts.store.reset();
     must(opts.onReconnect, 'onReconnect')(H.identity);
     expect(bf.serverClock.sampleCount()).toBe(0);
-    expect(bf.serverClock.offsetMs()).toBe(CLOCK_ORIGIN);
+    expect(bf.serverClock.deltaMs(16.7)).toBeUndefined();
+    // The kept estimate: stamp 1_750_000_002_000 arriving at 2_000, not the page origin.
+    expect(bf.serverClock.offsetMs()).not.toBe(CLOCK_ORIGIN);
+    expect(bf.serverClock.offsetMs()).toBe(1_750_000_000_000);
+    // A stamp earlier than the forgotten one is a sample, and it replaces the kept offset.
+    onRow('update', stampedRow(1_750_000_001_000n), 3_000);
+    expect(bf.serverClock.sampleCount()).toBe(1);
+    expect(bf.serverClock.offsetMs()).toBe(1_749_999_998_000);
   });
 
   it('results that waited for the playback auto-advance from their own show on frames alone, exactly once', async () => {
