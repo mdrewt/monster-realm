@@ -555,7 +555,14 @@ reconciliation".
 **Decision.** Movement is driven by virtual D-pad edges, counted per button across physical keys,
 so releasing one key does not stop another held for the same direction. OS key-repeat drives
 neither movement nor menus; a menu repeats on an injected clock instead. A press sends one
-`Face` at once; a release sends nothing. A hold continues with `Step`, which the frame loop, or
+`Face` at once. Once the client holds no direction any more after it sent a `Face` or `Step`, it
+sends `release_move` once: at the keyup of the last held key, and on the next frame after a blur,
+a frame push or the movement gate closing (a battle). The release cancels nothing. The server
+holds the direction of each `Face` or `Step` it accepts outside a battle in the private
+`move_intent.held` until `HELD_TTL_MS` (2,000 ms) after it; another press replaces it, and
+`release_move`, a battle start and an `arrive` (a warp, a relocation) clear it. The zone tick
+publishes whether it holds as `character.held`, in the write that carries the position. A hold
+continues with `Step`, which the frame loop, or
 the reconcile after a server correction, sends only after the key has been held for the commit
 threshold (150 ms), only when the predictor has no outstanding steps and no sent input is still
 owed, and only while the world base takes input (no frame or sheet above it, the session gate
@@ -588,12 +595,19 @@ to a second held key or resumes after a server correction does not stop for a tu
 the set across a warp lets a player walk through a door without re-pressing. A walk that resumes
 behind a closing menu is a step the player did not ask for, and stale hold stamps would skip the
 commit threshold. A step sent and then cancelled on keyup would take back steps the predictor has
-already drawn, pulling the own avatar backward.
+already drawn, pulling the own avatar backward. The release tells a watcher that a walk has
+stopped (the continued walk of "Remote interpolation: adaptive delay; hold, except a bounded
+continued walk" runs only while `character.held`); it travels in order behind the inputs sent
+before it and cancels none of them (decision issue
+<https://github.com/mdrewt/monster-realm/issues/954>, ruling M2). The lapse bounds a hold whose
+release never arrives (a closed tab, a lost link). An input a battle's lock allowance admits
+holds nothing, so the start's clearing stands while the battle drains the walk.
 
 **Rules out.** Repeat-driven movement or menus; continuation steps while earlier ones are in
 flight, other than the frame loop's one on a slow link; a second step from the reconcile, on a
 fast link, or behind a step onto a warp tile; three inputs in flight; a step cancelled on keyup
-(`clear_queue` or `set_move` on release); resuming a held walk
+(`clear_queue` or `set_move` on release); a release that cancels input; a held direction
+that outlives `HELD_TTL_MS` with no input; resuming a held walk
 after a frame closes; `Step` on a fresh press (a tap would move instead of turning); `Face` from
 the continuation.
 
@@ -716,8 +730,11 @@ adapts per character from a jitter estimate that ignores intervals longer than t
 update on the same tile replaces the row and is neither a snapshot nor a jitter sample. At the
 newest snapshot a remote holds position, with one exception: a remote whose last two position
 changes were the same one-tile step, at most three steps apart, the newer at most three steps ago,
-and which has not turned in place since, is drawn on past its newest tile at the walk's cadence,
-at most half a tile and only toward a walkable tile.
+which has not turned in place since, and whose newest row is `held` (its player still holds a
+direction, "Held keys: commit threshold and warp continuity"), is drawn on past its newest tile at
+the walk's cadence, at most half a tile and only toward a walkable tile. While its newest row is
+not held, a remote on such a walk is drawn no farther than that row's tile along it: one a
+continued walk drew past the tile goes back onto it, never behind it.
 
 One server clock per connection exists beside it (`net/serverClock.ts`), and the battle
 countdowns read it. Every write of a `character` row stamps `written_at_ms` with the writing
@@ -736,8 +753,11 @@ and treating a pause as jitter would inflate the delay after every stop. The own
 step at a time, so a walker's row stream often has an empty tick between steps, on which the server
 writes a same-tile `Idle` row. Holding at the newest snapshot draws that as a pause on every tile,
 so the operator ruled that a remote continues its last walk for a short window and then settles
-(feedback item pt3-2026-10-159). A stop is only known when the window runs out, so the half-tile
-cap is also the backward correction a stop can show.
+(feedback item pt3-2026-10-159). Without a release on the wire a stop was known only when the
+window ran out, and every stop on open ground drew the half-tile cap as a backward correction.
+The published `held` makes a stop known once the release reaches the server (decision issue
+<https://github.com/mdrewt/monster-realm/issues/954>, ruling M2); the half-tile cap is the
+correction left when the row that is not held arrives after the continued walk has begun.
 
 The battle countdowns need the server's time, and the write stamps give it on every connection
 that sees a walker. Write stamps, not `move_started_at_ms`: that column can lead its write (a slot
@@ -753,8 +773,8 @@ server clock on write stamps"); the operator ruled on decision issue
 <https://github.com/mdrewt/monster-realm/issues/963> that the clock merges with the adaptive
 default.
 
-**Rules out.** Continuing a remote that is not on a straight walk, farther than half a tile, past
-the window, or toward a tile that is not walkable; continuing from a single step (a tap, an NPC's
+**Rules out.** Continuing a remote that is not on a straight walk, whose newest row is not held,
+farther than half a tile, past the window, or toward a tile that is not walkable; continuing from a single step (a tap, an NPC's
 wander); appending a same-tile row to the snapshot ring; a single global interpolation delay
 (the flag's `clock` value, off by default, is the one `wr261204-y2` turns on); sampling a
 subscription insert, a zone-changing update, another zone's row, an older stamp or

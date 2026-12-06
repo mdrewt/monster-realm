@@ -8,10 +8,11 @@
 // (unbounded extrapolation overshoots, then snaps back: the v1 rubberband). Before the
 // earliest snapshot they clamp to it.
 //
-// The one exception to HOLD is a remote on a straight walk (`walkOf`): `continueWalk` draws
-// it up to CONTINUE_MAX_TILES past its newest tile at the walk's own cadence, so a late step
-// does not stop it. RenderResolver bounds that by a time window and by walkability, and
-// `slewToward` walks the drawn position to each new target instead of jumping there.
+// The one exception to HOLD is a remote on a straight walk (`walkOf`) whose newest row is
+// `held`: `continueWalk` draws it up to CONTINUE_MAX_TILES past its newest tile at the walk's own
+// cadence, so a late step does not stop it. RenderResolver decides that and bounds it by a time
+// window and by walkability, and `slewToward` walks the drawn position to each new target
+// instead of jumping there.
 //
 // The delay is ADAPTIVE per character — derived from an EWMA
 // jitter estimate so burst-delivery (two ticks in one flush) widens the window rather
