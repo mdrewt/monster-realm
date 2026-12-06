@@ -177,6 +177,7 @@ function server(t: number, s: { x: number; y: number; ack: number }): void {
       moveQueue: [] as WasmMoveInput[],
       ackedSeq: BigInt(s.ack),
       writtenAtMs: 0n,
+      held: false,
     },
     t,
   );

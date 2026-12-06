@@ -312,6 +312,7 @@ function server(): void {
       moveQueue: [] as WasmMoveInput[],
       ackedSeq: BigInt(H.sends.length),
       writtenAtMs: 0n,
+      held: false,
     },
     T,
   );
@@ -388,6 +389,7 @@ function placeNpc(
       moveQueue: [] as WasmMoveInput[],
       ackedSeq: 0n,
       writtenAtMs: 0n,
+      held: false,
     },
     T,
   );
@@ -500,6 +502,7 @@ function openEditor(sessionId: bigint): void {
       moveQueue: [] as WasmMoveInput[],
       ackedSeq: 0n,
       writtenAtMs: 0n,
+      held: false,
     },
     T,
   );

@@ -571,6 +571,7 @@ impl PvWorld<'_> {
             move_queue,
             acked_seq: 0,
             written_at_ms: 0,
+            held: false,
         });
     }
     /// Replace `who`'s character (the one its `player` row names) with one in `pose`.

@@ -65,6 +65,7 @@ import HealPartyReducer from "./heal_party_reducer";
 import JoinGameReducer from "./join_game_reducer";
 import OpenTradeSessionReducer from "./open_trade_session_reducer";
 import ProposeTradeReducer from "./propose_trade_reducer";
+import ReleaseMoveReducer from "./release_move_reducer";
 import RequestBindNonceReducer from "./request_bind_nonce_reducer";
 import RequestBindNonceForReducer from "./request_bind_nonce_for_reducer";
 import RequestDataExportReducer from "./request_data_export_reducer";
@@ -549,6 +550,7 @@ const reducersSchema = __reducers(
   __reducerSchema("join_game", JoinGameReducer),
   __reducerSchema("open_trade_session", OpenTradeSessionReducer),
   __reducerSchema("propose_trade", ProposeTradeReducer),
+  __reducerSchema("release_move", ReleaseMoveReducer),
   __reducerSchema("request_bind_nonce", RequestBindNonceReducer),
   __reducerSchema("request_bind_nonce_for", RequestBindNonceForReducer),
   __reducerSchema("request_data_export", RequestDataExportReducer),

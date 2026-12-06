@@ -1389,6 +1389,7 @@ const at = (entityId: bigint, tileX: number, tileY: number, zoneId = 0): StoreCh
   moveQueue: [],
   ackedSeq: 0n,
   writtenAtMs: 0n,
+  held: false,
 });
 
 const profile = (identity: string, name: string, rating: number): StoreProfile => ({

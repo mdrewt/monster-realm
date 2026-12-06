@@ -49,6 +49,12 @@ pub struct Character {
     /// it from row updates.
     #[default(0i64)]
     pub written_at_ms: i64,
+    /// Whether the player holds a movement direction: the private `move_intent.held` is set and
+    /// its `held_until_ms` has not passed. `movement_tick` publishes it in the write that carries
+    /// the position; a watcher continues a remote's walk past its newest tile only while it is
+    /// true. Always false for an NPC.
+    #[default(false)]
+    pub held: bool,
 }
 
 /// Links a connection identity to its character. The move-seq guard is not here:
@@ -111,6 +117,11 @@ pub struct PlayerHandle {
 /// the character and clears it, along with the queue and the lock allowance; a
 /// character deleted first while its account lives on has the tile saved as its
 /// position (`movement::save_last_position`). Never published.
+///
+/// `held` is the direction of the player's last accepted press or step and `held_until_ms`
+/// the time it lapses (`game_core::HELD_TTL_MS` after that input); `release_move`, a battle
+/// start and a relocation or warp clear `held`. The tick publishes whether it holds as
+/// `character.held`.
 #[spacetimedb::table(accessor = move_intent)]
 pub struct MoveIntent {
     #[primary_key]
@@ -121,6 +132,10 @@ pub struct MoveIntent {
     pub lock_allowance: u8,
     #[default(None)]
     pub pending_relocation: Option<Relocation>,
+    #[default(None)]
+    pub held: Option<Direction>,
+    #[default(0i64)]
+    pub held_until_ms: i64,
 }
 
 /// A tile of a zone the tick is asked to put a character on

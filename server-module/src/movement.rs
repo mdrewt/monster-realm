@@ -349,6 +349,7 @@ pub(crate) fn join_with_kit(
             move_queue: Vec::new(),
             acked_seq: 0,
             written_at_ms: 0,
+            held: false,
         },
     ));
     // Created here so a move reducer finds the row and never takes its seeding branch.
@@ -358,6 +359,8 @@ pub(crate) fn join_with_kit(
         last_input_seq: 0,
         lock_allowance: 0,
         pending_relocation: None,
+        held: None,
+        held_until_ms: 0,
     });
     let name = crate::npc::kept_name(ctx, me)
         .or(offered)
@@ -428,6 +431,8 @@ pub(crate) fn seed_intent(ch: &Character) -> MoveIntent {
         last_input_seq: ch.acked_seq,
         lock_allowance: 0,
         pending_relocation: None,
+        held: None,
+        held_until_ms: 0,
     }
 }
 
@@ -548,6 +553,15 @@ pub fn clear_queue(ctx: &ReducerContext, seq: u64) -> Result<(), String> {
     let mut intent = authorize_move(ctx, "clear_queue", seq)?;
     intent.queue.clear();
     ctx.db.move_intent().entity_id().update(intent);
+    Ok(())
+}
+
+/// Let go of the held direction (the client let go of its last movement key). Stub: the
+/// contract is wr261204-w's.
+#[spacetimedb::reducer]
+pub fn release_move(ctx: &ReducerContext) -> Result<(), String> {
+    crate::access::require_admitted(ctx, "release_move")?;
+    crate::guards::require_not_deleting(ctx, "release_move")?;
     Ok(())
 }
 

@@ -62,6 +62,7 @@ function makeChar(
     tileY: latestTileY,
     receivedAt: latestReceivedAt,
     writtenAtMs: 0,
+    held: false,
   };
   const prevSnap =
     prevTileX !== undefined && prevReceivedAt !== undefined
@@ -79,6 +80,7 @@ function makeChar(
       moveQueue: [],
       ackedSeq: 0n,
       writtenAtMs: 0n,
+      held: false,
     },
     receivedAt: latestReceivedAt,
     latest: latestSnap,
@@ -418,6 +420,7 @@ describe('RenderResolver — action/facing passthrough', () => {
         moveQueue: [],
         ackedSeq: 0n,
         writtenAtMs: 0n,
+        held: false,
       },
       receivedAt: 0,
       latest: { tileX: 0, tileY: 0, receivedAt: 0, writtenAtMs: 0 },
@@ -781,6 +784,7 @@ describe('11r-f resolver wiring + evolving-D (ADR-0171)', () => {
       moveQueue: [],
       ackedSeq: 0n,
       writtenAtMs: 0n,
+      held: false,
     };
   }
 
@@ -997,6 +1001,7 @@ describe('11r-f resolver wiring + evolving-D (ADR-0171)', () => {
         moveQueue: [],
         ackedSeq: 0n,
         writtenAtMs: 0n,
+        held: false,
       },
       receivedAt: 1150,
       latest: { tileX: 1, tileY: 0, receivedAt: 1150, writtenAtMs: 0 },
@@ -1110,6 +1115,7 @@ describe('m23-s7 reduced motion (A11Y-27)', () => {
         moveQueue: [],
         ackedSeq: 0n,
         writtenAtMs: 0n,
+        held: false,
       },
       receivedAt: 0,
       latest: { tileX, tileY, receivedAt: 0, writtenAtMs: 0 },
@@ -1144,6 +1150,7 @@ describe('m23-s7 reduced motion (A11Y-27)', () => {
         moveQueue: [],
         ackedSeq: 0n,
         writtenAtMs: 0n,
+        held: false,
       },
       receivedAt: 200,
       latest: REMOTE_LATEST,
@@ -1537,6 +1544,7 @@ describe('np-a remote continuation and slew (real store into the resolver)', () 
       moveQueue: [],
       ackedSeq: 0n,
       writtenAtMs: 0n,
+      held: false,
     };
   }
 
@@ -2423,6 +2431,7 @@ describe('whyRemote: the branch, delay and last cause of each remote drawn', () 
       moveQueue: [],
       ackedSeq: 0n,
       writtenAtMs: 0n,
+      held: false,
     };
   }
 
@@ -3192,6 +3201,7 @@ describe('record and replay through a fresh store and resolver', () => {
       moveQueue: [],
       ackedSeq: 0n,
       writtenAtMs: 0n,
+      held: false,
     };
   }
 
@@ -3283,6 +3293,7 @@ describe('record and replay through a fresh store and resolver', () => {
       moveStartedAtMs: r.moveStartedAtMs.toString(),
       ackedSeq: r.ackedSeq.toString(),
       writtenAtMs: r.writtenAtMs.toString(),
+      held: false,
     };
   }
 
@@ -3293,6 +3304,7 @@ describe('record and replay through a fresh store and resolver', () => {
       moveStartedAtMs: BigInt(p.moveStartedAtMs),
       ackedSeq: BigInt(p.ackedSeq),
       writtenAtMs: BigInt(p.writtenAtMs),
+      held: false,
     };
   }
 
@@ -3523,6 +3535,7 @@ describe('clock playback: a remote placed at its write stamps and read at server
         moveQueue: [],
         ackedSeq: 0n,
         writtenAtMs: BigInt(latest.writtenAtMs),
+        held: false,
       },
       receivedAt: latest.receivedAt,
       latest,
@@ -3868,6 +3881,7 @@ describe('wr261204-p.8: a recorded rig trace replays at the default flag as mast
           moveQueue: [],
           ackedSeq: 0n,
           writtenAtMs: BigInt(written),
+          held: false,
         };
         // The own character is drawn by the slide clock, never by the remote path.
         if (row.entityId !== own) store.upsertCharacter(row, arrivalMs);

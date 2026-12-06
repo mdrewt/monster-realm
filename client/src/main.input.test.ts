@@ -421,6 +421,7 @@ function server(t: number, s: { x: number; y: number; ack: number; facing?: Dir 
       moveQueue: [] as WasmMoveInput[],
       ackedSeq: BigInt(s.ack),
       writtenAtMs: 0n,
+      held: false,
     },
     t,
   );
@@ -1377,6 +1378,7 @@ function seedWorld(t: number): void {
       moveQueue: [] as WasmMoveInput[],
       ackedSeq: 0n,
       writtenAtMs: 0n,
+      held: false,
     },
     t,
   );
@@ -2480,6 +2482,7 @@ describe('main.ts reconcile gaps (runtime, ctl-3 round 2)', { sequential: true }
         moveQueue: [] as WasmMoveInput[],
         ackedSeq: 0n,
         writtenAtMs: 0n,
+        held: false,
       },
       1005,
     );
@@ -3239,6 +3242,7 @@ function placeNpc(
       moveQueue: [] as WasmMoveInput[],
       ackedSeq: 0n,
       writtenAtMs: 0n,
+      held: false,
     },
     t,
   );
@@ -3286,6 +3290,7 @@ function placePlayer(
       moveQueue: [] as WasmMoveInput[],
       ackedSeq: 0n,
       writtenAtMs: 0n,
+      held: false,
     },
     t,
   );
@@ -3384,6 +3389,7 @@ describe('main.ts world A / Y act on the wasm candidates; T retired (runtime, ct
         moveQueue: [] as WasmMoveInput[],
         ackedSeq: 0n,
         writtenAtMs: 0n,
+        held: false,
       },
       1010,
     );
@@ -3454,6 +3460,7 @@ describe('main.ts world A / Y act on the wasm candidates; T retired (runtime, ct
         moveQueue: [] as WasmMoveInput[],
         ackedSeq: 0n,
         writtenAtMs: 0n,
+        held: false,
       },
       1040,
     );

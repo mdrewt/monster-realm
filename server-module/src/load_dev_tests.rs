@@ -70,6 +70,7 @@ mod nh {
             move_queue: vec![MoveInput::Step(Direction::North)],
             acked_seq: 5,
             written_at_ms: 0,
+            held: false,
         }
     }
 
@@ -85,6 +86,8 @@ mod nh {
             last_input_seq: 9,
             lock_allowance: 0,
             pending_relocation: None,
+            held: None,
+            held_until_ms: 0,
         }
     }
 
@@ -102,6 +105,7 @@ mod nh {
             move_queue: vec![MoveInput::Jump],
             acked_seq: 2,
             written_at_ms: 0,
+            held: false,
         }
     }
 
@@ -116,6 +120,8 @@ mod nh {
             last_input_seq: 4,
             lock_allowance: 0,
             pending_relocation: None,
+            held: None,
+            held_until_ms: 0,
         }
     }
 

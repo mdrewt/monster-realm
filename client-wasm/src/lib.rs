@@ -187,6 +187,14 @@ pub fn step_ms() -> u32 {
     game_core::STEP_MS as u32
 }
 
+/// How long an accepted press keeps its direction held on the server with no further input
+/// (ms), single-sourced from `game-core`.
+#[wasm_bindgen]
+#[must_use]
+pub fn held_ttl_ms() -> u32 {
+    game_core::HELD_TTL_MS as u32
+}
+
 /// The bounded move-queue cap, single-sourced from `game-core`.
 #[wasm_bindgen]
 #[must_use]

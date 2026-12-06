@@ -129,6 +129,7 @@ function character(over: Partial<StoreCharacter> = {}): StoreCharacter {
     moveQueue: [],
     ackedSeq: 0n,
     writtenAtMs: 0n,
+    held: false,
     ...over,
   };
 }

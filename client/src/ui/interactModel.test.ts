@@ -96,6 +96,7 @@ function charRow(entityId: bigint, zoneId: number, tileX: number, tileY: number)
     moveQueue: [],
     ackedSeq: 0n,
     writtenAtMs: 0n,
+    held: false,
   };
 }
 

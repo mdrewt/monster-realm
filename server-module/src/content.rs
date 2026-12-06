@@ -475,6 +475,7 @@ fn spawn_character_from_def(def: &game_core::NpcDef, entity_id: u64) -> Characte
         move_queue: vec![],
         acked_seq: 0,
         written_at_ms: 0,
+        held: false,
     }
 }
 
@@ -555,6 +556,7 @@ pub(crate) fn plan_npc_sync(
                         move_queue: ch.move_queue.clone(),
                         acked_seq: ch.acked_seq,
                         written_at_ms: 0,
+                        held: false,
                     }
                 };
                 plan.push(NpcSyncAction::Update {

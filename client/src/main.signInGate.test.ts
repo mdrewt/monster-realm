@@ -281,6 +281,7 @@ function joinWorld(opts: ConnectionOptions): void {
       moveQueue: [] as WasmMoveInput[],
       ackedSeq: 0n,
       writtenAtMs: 0n,
+      held: false,
     },
     clock.t,
   );

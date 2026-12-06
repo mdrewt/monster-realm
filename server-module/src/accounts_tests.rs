@@ -4385,6 +4385,7 @@ fn rb72_resolve_all_live_interactions_leaves_presence_rows() {
         move_queue: Vec::new(),
         acked_seq: 0,
         written_at_ms: 0,
+        held: false,
     });
     intent_t.seed(&MoveIntent {
         entity_id: ENTITY_ID,
@@ -4392,6 +4393,8 @@ fn rb72_resolve_all_live_interactions_leaves_presence_rows() {
         last_input_seq: 0,
         lock_allowance: 0,
         pending_relocation: None,
+        held: None,
+        held_until_ms: 0,
     });
 
     // --- S1 PRE: both rows visible BEFORE the call ---------------------------
@@ -5856,6 +5859,7 @@ mod acct_nh {
             move_queue: Vec::new(),
             acked_seq: 0,
             written_at_ms: 0,
+            held: false,
         }
     }
 
@@ -5866,6 +5870,8 @@ mod acct_nh {
             last_input_seq: 4,
             lock_allowance: 0,
             pending_relocation: None,
+            held: None,
+            held_until_ms: 0,
         }
     }
 

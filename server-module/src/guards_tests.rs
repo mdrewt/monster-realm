@@ -2387,6 +2387,8 @@ fn enqueue_move_without_a_party_reads_no_trade_offer_index_ts0b() {
         last_input_seq: 0,
         lock_allowance: 0,
         pending_relocation: None,
+        held: None,
+        held_until_ms: 0,
     });
     players.seed(&crate::schema::Player {
         identity: me,
@@ -2408,6 +2410,7 @@ fn enqueue_move_without_a_party_reads_no_trade_offer_index_ts0b() {
         move_queue: vec![],
         acked_seq: 0,
         written_at_ms: 0,
+        held: false,
     });
     monsters.seed(&ts0b_boxed_monster(61, me));
     ts0b_offer_table(&fx).seed(&ts0b_offer(
@@ -3288,6 +3291,7 @@ fn ts6b2_character(entity_id: u64, zone_id: u32, x: i32, y: i32) -> crate::schem
         move_queue: vec![],
         acked_seq: 0,
         written_at_ms: 0,
+        held: false,
     }
 }
 

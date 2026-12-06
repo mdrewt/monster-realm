@@ -282,6 +282,7 @@ function server(at: number): void {
       moveQueue: [] as WasmMoveInput[],
       ackedSeq: 0n,
       writtenAtMs: 0n,
+      held: false,
     },
     at,
   );
@@ -313,6 +314,7 @@ function otherPlayer(
       moveQueue: [] as WasmMoveInput[],
       ackedSeq: 0n,
       writtenAtMs: 0n,
+      held: false,
     },
     clock.t,
   );

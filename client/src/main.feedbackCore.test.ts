@@ -409,6 +409,7 @@ function placeCharacter(entityId: bigint, tileX: number, tileY: number): StoreCh
     moveQueue: [] as WasmMoveInput[],
     ackedSeq: 0n,
     writtenAtMs: 0n,
+    held: false,
   };
 }
 

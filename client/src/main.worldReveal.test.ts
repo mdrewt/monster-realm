@@ -169,6 +169,7 @@ function character(entityId: bigint, zoneId: number, tileX: number, tileY: numbe
     moveQueue: [],
     ackedSeq: 0n,
     writtenAtMs: 0n,
+    held: false,
   };
 }
 

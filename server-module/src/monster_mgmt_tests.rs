@@ -625,6 +625,7 @@ fn dw_raising_sites() {
                 move_queue: vec![],
                 acked_seq: 0,
                 written_at_ms: 0,
+                held: false,
             });
         fx.table_keyed::<HealLocationRow, u32>("heal_location_row", "location_id", |r| {
             r.location_id
@@ -764,6 +765,7 @@ fn dw_insert_sites() {
             move_queue: vec![],
             acked_seq: 0,
             written_at_ms: 0,
+            held: false,
         });
         let got = fx.run_as_at(dw_c(), dw_at(DW_T0), |ctx| {
             crate::movement::join_game(ctx, "Cee".to_string())
