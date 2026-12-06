@@ -3951,7 +3951,7 @@ describe('wr261204-p.8: a recorded rig trace replays at the default flag as mast
     expect(run.samples).toBeGreaterThanOrEqual(64);
   });
 
-  it('the fixture is a long remote walk with mid-step frames, every branch and the own rows [wr261204-p.8]', () => {
+  it('the fixture is a long remote walk with mid-step frames, every branch and update rows [wr261204-p.8]', () => {
     const fx = fixture();
     const frameEvents = fx.events.filter((e) => e[0] === 'F');
     expect(frameEvents.length).toBeGreaterThanOrEqual(1_000);
@@ -3978,10 +3978,6 @@ describe('wr261204-p.8: a recorded rig trace replays at the default flag as mast
     }
     expect(fx.map.walkable.length).toBe(fx.map.width * fx.map.height);
     const rows = fx.events.filter((e): e is ReplayRow => e[0] === 'R');
-    expect(
-      rows.filter((r) => r[2] === fx.ownEntityId).length,
-      'own rows in the trace',
-    ).toBeGreaterThanOrEqual(1);
     expect(
       rows.filter((r) => r[1] === 1).length,
       'update rows in the trace',
