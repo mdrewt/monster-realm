@@ -125,7 +125,6 @@ import {
   lastSource,
   noteInputSource,
   padBindings,
-  releaseAllInput,
   resetAllBindings,
 } from './shell/inputState';
 import {
@@ -157,6 +156,7 @@ import {
   owed,
   rawMap,
   reconcileFromStore,
+  releaseOnFocusLoss,
   renderer,
   resetPredictionState,
   revealWorldAfterScopeEdge,
@@ -419,9 +419,9 @@ window.addEventListener('keydown', (e) => {
 
 window.addEventListener('keyup', handleKeyUp);
 
-window.addEventListener('blur', releaseAllInput);
+window.addEventListener('blur', releaseOnFocusLoss);
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'hidden') releaseAllInput();
+  if (document.visibilityState === 'hidden') releaseOnFocusLoss();
 });
 
 // --- the Monsters and Inventory refreshes (shell/screens.ts): on batch, each while it shows ---

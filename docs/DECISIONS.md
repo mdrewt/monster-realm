@@ -556,12 +556,14 @@ reconciliation".
 so releasing one key does not stop another held for the same direction. OS key-repeat drives
 neither movement nor menus; a menu repeats on an injected clock instead. A press sends one
 `Face` at once. Once the client holds no direction any more after it sent a `Face` or `Step`, it
-sends `release_move` once: at the keyup of the last held key, and on the next frame after a blur,
-a frame push or the movement gate closing (a battle). The release cancels nothing. The server
+sends `release_move` once: at the keyup of the last held key, at once on a blur or a hidden tab
+(which run no frames), and on the next frame after a frame push or the movement gate closing (a
+battle). The release cancels nothing. The server
 holds the direction of each `Face` or `Step` it accepts outside a battle in the private
 `move_intent.held` until `HELD_TTL_MS` (2,000 ms) after it; another press replaces it, and
-`release_move`, a battle start and an `arrive` (a warp, a relocation) clear it. The zone tick
-publishes whether it holds as `character.held`, in the write that carries the position. A hold
+`release_move`, a battle start, an `arrive` (a warp, a relocation) and `dev_place_character` clear
+it. The zone tick publishes whether it holds as `character.held`, written only when it changes:
+with the step that moves the character, or as a same-tile row for one standing. A hold
 continues with `Step`, which the frame loop, or
 the reconcile after a server correction, sends only after the key has been held for the commit
 threshold (150 ms), only when the predictor has no outstanding steps and no sent input is still

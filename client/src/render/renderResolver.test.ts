@@ -2479,6 +2479,28 @@ describe('np-a remote continuation and slew (real store into the resolver)', () 
     );
   });
 
+  it('a row that is not held and turns in place ends a continued walk on the frame it arrives: drawn on the tile, not walked back [wr261204-w.5]', () => {
+    // Continued to 2.5 by 1710; at 1750 a same-tile row (2,0) facing North, Idle, not held: the
+    // player tapped North and let go, so the walk is no longer straight.
+    const t = track(
+      run([...baseWalk(9n, true), { at: 1750, row: row(9n, 2, 0, 'North', 'Idle', 1, false) }], {
+        from: 1000,
+        to: 2400,
+        frameMs: 10,
+        walkable: OPEN,
+      }),
+      9n,
+    );
+    expect(frameAt(t, 1740).x, 'ANTI-VACUITY: continued when the row arrives').toBeCloseTo(
+      2 + CONTINUE_MAX_TILES,
+      9,
+    );
+    for (const f of t.filter((d) => d.now >= 1750)) {
+      expect(f.x, `on its tile at ${f.now}`).toBeCloseTo(2, 9);
+      expect(f.y).toBeCloseTo(0, 12);
+    }
+  });
+
   it('a row that is not held for the same tile ends a continued walk on the frame it arrives: drawn on the tile from then on, never past it and never behind it [wr261204-w.5]', () => {
     // Continued to 2.5 by 1710; at 1750 a same-tile row (2,0) East Walking, not held.
     const t = track(

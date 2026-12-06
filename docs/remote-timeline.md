@@ -974,10 +974,10 @@ The watcher of the fifteen walkers, 60 s a phase:
 
 `wr261204-w` sends the release. An accepted `Face` or `Step` holds its direction on the server
 until `HELD_TTL_MS` (2,000 ms) after it, and another press replaces it. `release_move`, a battle
-start and a warp let it go. The tick publishes whether a direction is held as `character.held`,
+start, a warp, a relocation and the dev `dev_place_character` let it go. The tick publishes whether a direction is held as `character.held`,
 in its one `character` write and only when it changes. The client sends `release_move` on the
-key up that leaves no direction held, and on the first frame after a blur, a frame push or the
-battle gate has left none held. A watcher continues a remote's walk past its newest tile (at most
+key up that leaves no direction held, at once on a blur or when the tab is hidden (no frame runs
+then), and on the first frame after a frame push or the battle gate has left none held. A watcher continues a remote's walk past its newest tile (at most
 half a tile, as before) only while that remote's newest row is held. A row that is not held
 draws the remote no farther than its tile along its walk: a remote a continued walk had drawn
 past the tile is put back on it in that frame.

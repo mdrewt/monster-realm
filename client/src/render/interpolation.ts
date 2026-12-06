@@ -257,6 +257,9 @@ export interface Walk {
   /** The step both changes made, while the remote has not turned in place since; undefined
    *  once the walk turned. */
   readonly ahead: { readonly dx: number; readonly dy: number } | undefined;
+  /** The newer change's step, straight or not: the direction a continued walk drew the remote
+   *  past its tile, so a row that is not held can draw it back even after a turn in place. */
+  readonly last: { readonly dx: number; readonly dy: number };
 }
 
 /**
@@ -291,6 +294,7 @@ export function walkOf(
   return {
     cadenceMs: Math.max(stepMs, apart),
     ahead: straight ? { dx: newer.dx, dy: newer.dy } : undefined,
+    last: { dx: newer.dx, dy: newer.dy },
   };
 }
 

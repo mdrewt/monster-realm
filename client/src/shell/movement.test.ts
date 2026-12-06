@@ -96,6 +96,7 @@ const EXPORTS = [
   'rawMap',
   'reconcileFromStore',
   'releaseIfLetGo',
+  'releaseOnFocusLoss',
   'releaseSendCount',
   'renderer',
   'resetPredictionState',
@@ -435,7 +436,7 @@ describe('shell/movement', () => {
     vi.resetModules();
   });
 
-  it('exports exactly the twenty-four runtime names, with the owner functions typed as contracted', async () => {
+  it('exports exactly the twenty-five runtime names, with the owner functions typed as contracted', async () => {
     // expectTypeOf is checked by tsc over the test files and does nothing at run time.
     expectTypeOf<keyof MovementModule>().toEqualTypeOf<
       | 'adoptRenderer'
@@ -450,6 +451,7 @@ describe('shell/movement', () => {
       | 'rawMap'
       | 'reconcileFromStore'
       | 'releaseIfLetGo'
+      | 'releaseOnFocusLoss'
       | 'releaseSendCount'
       | 'renderer'
       | 'resetPredictionState'
@@ -491,6 +493,7 @@ describe('shell/movement', () => {
     expectTypeOf<MovementModule['resetPredictionState']>().toEqualTypeOf<() => void>();
     expectTypeOf<MovementModule['frameMs']>().toEqualTypeOf<() => number>();
     expectTypeOf<MovementModule['releaseIfLetGo']>().toEqualTypeOf<() => void>();
+    expectTypeOf<MovementModule['releaseOnFocusLoss']>().toEqualTypeOf<() => void>();
     expectTypeOf<MovementModule['releaseSendCount']>().toEqualTypeOf<number>();
     const m = await fresh();
     expect(Object.keys(m.mv).sort()).toEqual(EXPORTS);
@@ -936,6 +939,20 @@ describe('shell/movement', () => {
       frames(m, 20, 5);
       expect(link.releases).toEqual([{}]);
       expect(seam(m).releaseSendCount).toBe(1);
+    });
+
+    it('losing focus or being hidden sends the releaseMove at once, with no frame after it (a hidden tab runs none) [wr261204-w.4]', async () => {
+      const m = await fresh();
+      const link = join(m);
+      pressEast(m);
+      frames(m, 3);
+      expect(link.releases, 'nothing released while East is held').toEqual([]);
+      m.mv.releaseOnFocusLoss();
+      expect(m.inputState.held.active(), 'the held direction is dropped').toBe(undefined);
+      expect(link.releases, 'sent with no frame in between').toEqual([{}]);
+      m.mv.releaseOnFocusLoss();
+      frames(m, 10, 4);
+      expect(link.releases, 'once per press').toEqual([{}]);
     });
 
     it('after a frame push clears the held direction, the next frame sends one releaseMove [wr261204-w.4]', async () => {

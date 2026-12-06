@@ -43,7 +43,7 @@ import { resetBattleFrame, serverClock } from './battleFrame';
 import { fateLogger, QUEUE_CAP, REMOTE_PLAYBACK, STEP_MS, ZONE_ID } from './config';
 import { errorRing, eventRing, MOVE_REJECT_PREFIX, reportError, route } from './feedback';
 import { movementGate } from './frames';
-import { held } from './inputState';
+import { held, releaseAllInput } from './inputState';
 import { motionPreference } from './screenContext';
 import { conn, identity, resetEmitLatches, store } from './session';
 
@@ -463,6 +463,14 @@ export function releaseIfLetGo(): void {
   live.reducers.releaseMove({}).catch(() => {
     // Silent, as a movement rejection is: the held direction lapses on the server regardless.
   });
+}
+
+/** The page lost focus or was hidden: drop every held input and send the owed release now. A
+ *  hidden tab, or a window another fully covers, runs no animation frames, so waiting for the
+ *  frame loop's `releaseIfLetGo` would leave the server holding the direction until its TTL. */
+export function releaseOnFocusLoss(): void {
+  releaseAllInput();
+  releaseIfLetGo();
 }
 
 // A direct Step (turn and move in one input): what the DEV hook's `step` sends.

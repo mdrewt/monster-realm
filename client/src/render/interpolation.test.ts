@@ -966,10 +966,11 @@ describe('np-a continuation primitives', () => {
     expect(walkOf([EAST_1000, EAST_1200], false, 1300, STEP_MS, WINDOW_MS)).toEqual({
       cadenceMs: 200,
       ahead: { dx: 1, dy: 0 },
+      last: { dx: 1, dy: 0 },
     });
     // Another direction, another cadence: 350 ms between the steps is the cadence.
     expect(walkOf([step(0, -1, 1000), step(0, -1, 1350)], false, 1400, STEP_MS, WINDOW_MS)).toEqual(
-      { cadenceMs: 350, ahead: { dx: 0, dy: -1 } },
+      { cadenceMs: 350, ahead: { dx: 0, dy: -1 }, last: { dx: 0, dy: -1 } },
     );
   });
 
@@ -978,10 +979,12 @@ describe('np-a continuation primitives', () => {
     expect(walkOf([EAST_1000, step(1, 0, 1150)], false, 1150, STEP_MS, WINDOW_MS)).toEqual({
       cadenceMs: 200,
       ahead: { dx: 1, dy: 0 },
+      last: { dx: 1, dy: 0 },
     });
     expect(walkOf([EAST_1000, step(1, 0, 1000)], false, 1000, STEP_MS, WINDOW_MS)).toEqual({
       cadenceMs: 200,
       ahead: { dx: 1, dy: 0 },
+      last: { dx: 1, dy: 0 },
     });
   });
 
@@ -990,6 +993,7 @@ describe('np-a continuation primitives', () => {
     expect(walkOf([EAST_1000, step(1, 0, 1600)], false, 1600, STEP_MS, WINDOW_MS)).toEqual({
       cadenceMs: 600,
       ahead: { dx: 1, dy: 0 },
+      last: { dx: 1, dy: 0 },
     });
     expect(
       walkOf([EAST_1000, step(1, 0, 1600.5)], false, 1600.5, STEP_MS, WINDOW_MS),
@@ -998,6 +1002,7 @@ describe('np-a continuation primitives', () => {
     expect(walkOf([EAST_1000, EAST_1200], false, 1800, STEP_MS, WINDOW_MS)).toEqual({
       cadenceMs: 200,
       ahead: { dx: 1, dy: 0 },
+      last: { dx: 1, dy: 0 },
     });
     expect(walkOf([EAST_1000, EAST_1200], false, 1800.5, STEP_MS, WINDOW_MS)).toBeUndefined();
     // The window is the argument, not a constant: 400 ms at windowMs 300 is not a walk.
@@ -1020,6 +1025,7 @@ describe('np-a continuation primitives', () => {
     expect(turned).toBeDefined();
     expect(turned!.cadenceMs).toBe(200);
     expect(turned!.ahead).toBeUndefined();
+    expect(turned!.last, 'the newer step, South').toEqual({ dx: 0, dy: 1 });
     // Reversals: East then West, and South then North (equal dx, opposite dy).
     for (const [a, b] of [
       [step(1, 0, 1000), step(-1, 0, 1200)],
@@ -1035,6 +1041,10 @@ describe('np-a continuation primitives', () => {
     expect(faced).toBeDefined();
     expect(faced!.cadenceMs).toBe(200);
     expect(faced!.ahead).toBeUndefined();
+    expect(faced!.last, 'still the East step a not-held row is clamped along').toEqual({
+      dx: 1,
+      dy: 0,
+    });
     // A turn in place does not make a non-walk a walk.
     expect(walkOf([EAST_1000, step(1, 0, 2000)], true, 2100, STEP_MS, WINDOW_MS)).toBeUndefined();
   });
@@ -1043,7 +1053,7 @@ describe('np-a continuation primitives', () => {
     // A turn three changes back does not matter; a straight pair three back does not rescue a turn.
     expect(
       walkOf([step(0, 1, 800), EAST_1000, EAST_1200], false, 1300, STEP_MS, WINDOW_MS),
-    ).toEqual({ cadenceMs: 200, ahead: { dx: 1, dy: 0 } });
+    ).toEqual({ cadenceMs: 200, ahead: { dx: 1, dy: 0 }, last: { dx: 1, dy: 0 } });
     const turned = walkOf(
       [step(1, 0, 800), EAST_1000, step(0, 1, 1200)],
       false,

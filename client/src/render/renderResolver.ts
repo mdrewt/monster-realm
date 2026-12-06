@@ -464,12 +464,14 @@ export class RenderResolver {
         if (along < 0) pos = { x: pos.x - along * ahead.dx, y: pos.y - along * ahead.dy };
       }
     }
-    if (ahead !== undefined && !held) {
+    const stepped = walk?.last;
+    if (stepped !== undefined && !held) {
       // A row that is not held: the walk is not continued, and a remote a continued walk drew
       // past the row's tile is drawn back onto it in this frame (not walked back: its player
-      // stopped on that tile), never behind it.
-      const past = (pos.x - c.latest.tileX) * ahead.dx + (pos.y - c.latest.tileY) * ahead.dy;
-      if (past > 0) pos = { x: pos.x - past * ahead.dx, y: pos.y - past * ahead.dy };
+      // stopped on that tile), never behind it. Along the last step, not `ahead`: a row that is
+      // not held and also turns in place ends the straight walk but not the overshoot.
+      const past = (pos.x - c.latest.tileX) * stepped.dx + (pos.y - c.latest.tileY) * stepped.dy;
+      if (past > 0) pos = { x: pos.x - past * stepped.dx, y: pos.y - past * stepped.dy };
     }
 
     let branch: RemoteBranch;
