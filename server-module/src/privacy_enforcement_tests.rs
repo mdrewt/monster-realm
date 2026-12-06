@@ -3291,7 +3291,7 @@ mod admission_roster {
 
     /// Every reducer of the generated bindings is in exactly one of the four ownership kinds:
     /// the account's own five, the owner-only eight and `unbind_world_account` by name, and the
-    /// gated set the rest, thirty-seven, each pinned by name. Each reducer's ownership kind agrees
+    /// gated set the rest, thirty-eight, each pinned by name. Each reducer's ownership kind agrees
     /// with its admission probe's kind.
     ///
     /// kills: a reducer added to the bindings outside the gated set with no pin naming it; an
@@ -3518,8 +3518,8 @@ mod admission_roster {
                 );
             }
             assert_eq!(
-                checked, 37,
-                "{case}: thirty-seven gated reducers are probed"
+                checked, 38,
+                "{case}: thirty-eight gated reducers are probed"
             );
         }
 
@@ -3815,8 +3815,8 @@ mod admission_roster {
                 );
             }
             assert_eq!(
-                checked, 37,
-                "{case}: thirty-seven gated reducers are checked"
+                checked, 38,
+                "{case}: thirty-eight gated reducers are checked"
             );
         }
 
