@@ -50,9 +50,10 @@ repeat").
   straight step in 383 to 400 ms at the median.
 - When the walker's uplink freezes for 1 s or 2.5 s with the key held, B draws the walker moving
   for 765 to 794 ms more, half a tile past the tile of its last row and back, in every walk, and
-  moving again 139 to 150 ms after the uplink thaws. A release sends nothing, so a freeze that
-  starts at the release changes what B draws in 6 of 200 walks, those whose last step was still
-  on its way.
+  moving again 139 to 150 ms after the uplink thaws. In the build measured a release sent
+  nothing, so a freeze that starts at the release changes what B draws in 6 of 200 walks, those
+  whose last step was still on its way. Since `wr261204-w` a release sends `release_move`
+  ("A release is sent").
 - With fifteen walkers in the zone the watcher's delay is the same for all of them, a median of
   206 to 207 ms. One walker with an uplink of 40 to 120 ms raises it for all fifteen, to 218 to
   222 ms. The zone commits 5.0 times a second, one message of fifteen rows each.
@@ -691,8 +692,10 @@ to 280 ms, and its first pixel comes 199 to 200 ms after the keydown.
 screen. The rig does not log which walks those are; a turn whose keydown falls inside the freeze
 has its step wait in the uplink.
 
-**The freeze from the release.** A release sends nothing: the client's one movement call is
-`enqueue_move` (`client/src/shell/movement.ts`), and A's page sends 2 steps in the 200 freezes.
+**The freeze from the release.** In the build measured a release sent nothing: the client's one
+movement call was `enqueue_move` (`client/src/shell/movement.ts`), and A's page sends 2 steps in
+the 200 freezes. Since `wr261204-w` the last key up also sends `release_move` ("A release is
+sent").
 In 96 and 98 of the 100 walks every step had reached the server before the freeze, and B draws
 the stop as it does with no stall. In the other 4 and 2 the walk's last step reached the server
 when the uplink thawed: B draws the walker at rest one tile short, not past its last tile, and
