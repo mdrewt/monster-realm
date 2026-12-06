@@ -69,6 +69,7 @@ mod nh {
             sprite_id: 7,
             move_queue: vec![MoveInput::Step(Direction::North)],
             acked_seq: 5,
+            written_at_ms: 0,
         }
     }
 
@@ -100,6 +101,7 @@ mod nh {
             sprite_id: 3,
             move_queue: vec![MoveInput::Jump],
             acked_seq: 2,
+            written_at_ms: 0,
         }
     }
 

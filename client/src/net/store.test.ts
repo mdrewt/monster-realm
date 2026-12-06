@@ -65,6 +65,7 @@ function char(entityId: bigint, tileX: number, tileY: number): StoreCharacter {
     moveStartedAtMs: 0n,
     moveQueue: [],
     ackedSeq: 0n,
+    writtenAtMs: 0n,
   };
 }
 function player(identity: string, entityId: bigint): StorePlayer {
@@ -2424,6 +2425,7 @@ describe('AuthoritativeStore: upsertCharacter snap-on-teleport (M12.5d-2)', () =
       moveStartedAtMs: 0n,
       moveQueue: [],
       ackedSeq: 0n,
+      writtenAtMs: 0n,
     };
   }
 
@@ -3262,6 +3264,7 @@ describe('AuthoritativeStore ADR-0090 RT-BURST-CHAIN-01: burst detection synthet
       moveStartedAtMs: 0n,
       moveQueue: [],
       ackedSeq: 0n,
+      writtenAtMs: 0n,
     };
   }
 

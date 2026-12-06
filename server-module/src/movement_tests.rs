@@ -548,6 +548,7 @@ mod nh {
             sprite_id: 0,
             move_queue: queue,
             acked_seq: 0,
+            written_at_ms: 0,
         }
     }
 
@@ -6442,6 +6443,7 @@ mod nh {
             sprite_id: ch.sprite_id,
             move_queue: ch.move_queue.clone(),
             acked_seq: ch.acked_seq,
+            written_at_ms: 0,
         };
         let row = |id: u64| to_vec(&w.character(id)).unwrap();
         assert_eq!(

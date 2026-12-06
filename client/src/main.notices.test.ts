@@ -178,6 +178,7 @@ function batch(): void {
       moveStartedAtMs: 0n,
       moveQueue: [] as WasmMoveInput[],
       ackedSeq: BigInt(H.sends.length),
+      writtenAtMs: 0n,
     },
     clock.t,
   );
@@ -1120,6 +1121,7 @@ describe('main.ts world sheets on the kit (runtime, uif-12)', { sequential: true
           moveStartedAtMs: 0n,
           moveQueue: [] as WasmMoveInput[],
           ackedSeq: BigInt(H.sends.length),
+          writtenAtMs: 0n,
         },
         clock.t,
       );
@@ -1256,6 +1258,7 @@ describe('main.ts world sheets on the kit (runtime, uif-12)', { sequential: true
         moveStartedAtMs: 0n,
         moveQueue: [] as WasmMoveInput[],
         ackedSeq: 0n,
+        writtenAtMs: 0n,
       },
       clock.t,
     );

@@ -127,6 +127,7 @@ function character(over: Partial<StoreCharacter> = {}): StoreCharacter {
     moveStartedAtMs: 0n,
     moveQueue: [],
     ackedSeq: 0n,
+    writtenAtMs: 0n,
     ...over,
   };
 }

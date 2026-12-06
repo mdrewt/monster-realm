@@ -187,6 +187,7 @@ function seedOwnCharacter(): void {
       moveStartedAtMs: 0n,
       moveQueue: [] as WasmMoveInput[],
       ackedSeq: 0n,
+      writtenAtMs: 0n,
     },
     clock.t,
   );

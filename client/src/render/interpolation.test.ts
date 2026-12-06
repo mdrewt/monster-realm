@@ -870,6 +870,7 @@ describe('m23-s7 interpolateReducedMotion (A11Y-27)', () => {
       moveStartedAtMs: 1234n,
       moveQueue: [],
       ackedSeq: 0n,
+      writtenAtMs: 0n,
     };
 
     // NEGATIVE tiles are the value half. WRONG IMPLS KILLED:

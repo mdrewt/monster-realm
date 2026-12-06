@@ -255,6 +255,7 @@ function server(t: number): void {
       moveStartedAtMs: 0n,
       moveQueue: [] as WasmMoveInput[],
       ackedSeq: BigInt(H.sends.length),
+      writtenAtMs: 0n,
     },
     t,
   );
@@ -915,6 +916,7 @@ function seedNpc(t: number): void {
       moveStartedAtMs: 0n,
       moveQueue: [] as WasmMoveInput[],
       ackedSeq: 0n,
+      writtenAtMs: 0n,
     },
     t,
   );

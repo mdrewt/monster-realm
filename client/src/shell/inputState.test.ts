@@ -185,6 +185,7 @@ function server(t: number): void {
       moveStartedAtMs: 0n,
       moveQueue: [] as WasmMoveInput[],
       ackedSeq: BigInt(H.sends.length),
+      writtenAtMs: 0n,
     },
     t,
   );

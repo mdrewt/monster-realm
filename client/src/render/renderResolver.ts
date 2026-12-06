@@ -77,6 +77,15 @@ export interface ResolveInput {
    *  (`walkableIn`). A remote's walk is continued only toward a tile this allows, so without
    *  it no remote is drawn past its newest authoritative tile. */
   readonly walkable?: (tileX: number, tileY: number) => boolean;
+  /** Remote playback on the server clock. Absent: the adaptive delay (the flag's fallback).
+   *  Null: the clock has no write sample yet. */
+  readonly timeline?: RemoteTimeline | null;
+}
+
+/** One frame's reading of the server clock: the estimate of server time now and Delta. */
+export interface RemoteTimeline {
+  readonly serverNowMs: number;
+  readonly deltaMs: number;
 }
 
 /** The walkability predicate over a zone's wasm tile grid (`zone_map()`): a tile outside the

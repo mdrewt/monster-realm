@@ -327,6 +327,7 @@ fn rb73_exec_on_disconnect_skips_while_another_session_is_live() {
         sprite_id: 0,
         move_queue: Vec::new(),
         acked_seq: 0,
+        written_at_ms: 0,
     });
     intent_t.seed(&MoveIntent {
         entity_id: ENTITY_ID,
@@ -1208,6 +1209,7 @@ mod moved_source_disconnect {
             sprite_id: 0,
             move_queue: Vec::new(),
             acked_seq: 5,
+            written_at_ms: 0,
         });
         t.intents.seed(&MoveIntent {
             entity_id,

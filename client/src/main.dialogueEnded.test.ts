@@ -263,6 +263,7 @@ function character(entityId: bigint, tileX: number, tileY: number): StoreCharact
     moveStartedAtMs: 0n,
     moveQueue: [] as WasmMoveInput[],
     ackedSeq: 0n,
+    writtenAtMs: 0n,
   };
 }
 

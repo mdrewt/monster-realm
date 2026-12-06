@@ -4384,6 +4384,7 @@ fn rb72_resolve_all_live_interactions_leaves_presence_rows() {
         sprite_id: 0,
         move_queue: Vec::new(),
         acked_seq: 0,
+        written_at_ms: 0,
     });
     intent_t.seed(&MoveIntent {
         entity_id: ENTITY_ID,
@@ -5854,6 +5855,7 @@ mod acct_nh {
             sprite_id: 0,
             move_queue: Vec::new(),
             acked_seq: 0,
+            written_at_ms: 0,
         }
     }
 

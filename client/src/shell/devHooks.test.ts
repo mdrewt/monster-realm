@@ -239,6 +239,7 @@ function character(entityId: bigint, tileX: number, tileY: number): StoreCharact
     moveStartedAtMs: 0n,
     moveQueue: [{ Step: 'East' }],
     ackedSeq: BIG_A,
+    writtenAtMs: 0n,
   };
 }
 

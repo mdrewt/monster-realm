@@ -672,6 +672,7 @@ impl World<'_> {
             sprite_id: 0,
             move_queue: Vec::new(),
             acked_seq: 0,
+            written_at_ms: 0,
         });
         self.intents.seed(&crate::schema::MoveIntent {
             entity_id,
@@ -8338,6 +8339,7 @@ fn npd_join_queued(
         sprite_id: 0,
         move_queue: queue.clone(),
         acked_seq: seq,
+        written_at_ms: 0,
     });
     w.intents.seed(&npd_intent(entity_id, queue, seq));
 }

@@ -143,6 +143,7 @@ function server(t: number): void {
       moveStartedAtMs: 0n,
       moveQueue: [] as WasmMoveInput[],
       ackedSeq: 0n,
+      writtenAtMs: 0n,
     },
     t,
   );
@@ -175,6 +176,7 @@ function seedWorld(t: number, balance?: bigint): void {
       moveStartedAtMs: 0n,
       moveQueue: [] as WasmMoveInput[],
       ackedSeq: 0n,
+      writtenAtMs: 0n,
     },
     t,
   );

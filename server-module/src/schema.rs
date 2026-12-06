@@ -44,6 +44,11 @@ pub struct Character {
     pub move_queue: Vec<MoveInput>,
     #[default(0u64)]
     pub acked_seq: u64,
+    /// The time (ms since the Unix epoch, the writing transaction's timestamp) of the row's
+    /// latest write. Every writer of a `character` row sets it; a client's server clock samples
+    /// it from row updates.
+    #[default(0i64)]
+    pub written_at_ms: i64,
 }
 
 /// Links a connection identity to its character. The move-seq guard is not here:

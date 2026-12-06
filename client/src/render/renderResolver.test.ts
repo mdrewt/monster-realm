@@ -53,10 +53,15 @@ function makeChar(
   prevTileY?: number,
   prevReceivedAt?: number,
 ): StoredCharacter {
-  const latestSnap = { tileX: latestTileX, tileY: latestTileY, receivedAt: latestReceivedAt };
+  const latestSnap = {
+    tileX: latestTileX,
+    tileY: latestTileY,
+    receivedAt: latestReceivedAt,
+    writtenAtMs: 0,
+  };
   const prevSnap =
     prevTileX !== undefined && prevReceivedAt !== undefined
-      ? { tileX: prevTileX, tileY: prevTileY ?? 0, receivedAt: prevReceivedAt }
+      ? { tileX: prevTileX, tileY: prevTileY ?? 0, receivedAt: prevReceivedAt, writtenAtMs: 0 }
       : undefined;
   return {
     row: {
@@ -69,6 +74,7 @@ function makeChar(
       moveStartedAtMs: 0n,
       moveQueue: [],
       ackedSeq: 0n,
+      writtenAtMs: 0n,
     },
     receivedAt: latestReceivedAt,
     latest: latestSnap,
@@ -407,9 +413,10 @@ describe('RenderResolver — action/facing passthrough', () => {
         moveStartedAtMs: 0n,
         moveQueue: [],
         ackedSeq: 0n,
+        writtenAtMs: 0n,
       },
       receivedAt: 0,
-      latest: { tileX: 0, tileY: 0, receivedAt: 0 },
+      latest: { tileX: 0, tileY: 0, receivedAt: 0, writtenAtMs: 0 },
       prev: undefined,
       snapshots: [],
       jitterEwma: 0,
@@ -769,6 +776,7 @@ describe('11r-f resolver wiring + evolving-D (ADR-0171)', () => {
       moveStartedAtMs: 0n,
       moveQueue: [],
       ackedSeq: 0n,
+      writtenAtMs: 0n,
     };
   }
 
@@ -984,13 +992,14 @@ describe('11r-f resolver wiring + evolving-D (ADR-0171)', () => {
         moveStartedAtMs: 0n,
         moveQueue: [],
         ackedSeq: 0n,
+        writtenAtMs: 0n,
       },
       receivedAt: 1150,
-      latest: { tileX: 1, tileY: 0, receivedAt: 1150 },
-      prev: { tileX: 0, tileY: 0, receivedAt: 1000 },
+      latest: { tileX: 1, tileY: 0, receivedAt: 1150, writtenAtMs: 0 },
+      prev: { tileX: 0, tileY: 0, receivedAt: 1000, writtenAtMs: 0 },
       snapshots: [
-        { tileX: 0, tileY: 0, receivedAt: 1000 },
-        { tileX: 1, tileY: 0, receivedAt: 1150 },
+        { tileX: 0, tileY: 0, receivedAt: 1000, writtenAtMs: 0 },
+        { tileX: 1, tileY: 0, receivedAt: 1150, writtenAtMs: 0 },
       ],
       jitterEwma: 0,
     };
@@ -1096,17 +1105,18 @@ describe('m23-s7 reduced motion (A11Y-27)', () => {
         moveStartedAtMs: 0n,
         moveQueue: [],
         ackedSeq: 0n,
+        writtenAtMs: 0n,
       },
       receivedAt: 0,
-      latest: { tileX, tileY, receivedAt: 0 },
+      latest: { tileX, tileY, receivedAt: 0, writtenAtMs: 0 },
       prev: undefined,
       snapshots: [],
       jitterEwma: 0,
     };
   }
 
-  const REMOTE_PREV = { tileX: 4, tileY: 5, receivedAt: 0 };
-  const REMOTE_LATEST = { tileX: 5, tileY: 5, receivedAt: 200 };
+  const REMOTE_PREV = { tileX: 4, tileY: 5, receivedAt: 0, writtenAtMs: 0 };
+  const REMOTE_LATEST = { tileX: 5, tileY: 5, receivedAt: 200, writtenAtMs: 0 };
 
   /** The DECOUPLED remote fixture. The authoritative row sits on
    *  (9,9) while every snapshot sits on (4,5)/(5,5).
@@ -1129,6 +1139,7 @@ describe('m23-s7 reduced motion (A11Y-27)', () => {
         moveStartedAtMs: 0n,
         moveQueue: [],
         ackedSeq: 0n,
+        writtenAtMs: 0n,
       },
       receivedAt: 200,
       latest: REMOTE_LATEST,
@@ -1521,6 +1532,7 @@ describe('np-a remote continuation and slew (real store into the resolver)', () 
       moveStartedAtMs: 0n,
       moveQueue: [],
       ackedSeq: 0n,
+      writtenAtMs: 0n,
     };
   }
 
@@ -2406,6 +2418,7 @@ describe('whyRemote: the branch, delay and last cause of each remote drawn', () 
       moveStartedAtMs: 0n,
       moveQueue: [],
       ackedSeq: 0n,
+      writtenAtMs: 0n,
     };
   }
 
@@ -3174,6 +3187,7 @@ describe('record and replay through a fresh store and resolver', () => {
       moveStartedAtMs: 0n,
       moveQueue: [],
       ackedSeq: 0n,
+      writtenAtMs: 0n,
     };
   }
 

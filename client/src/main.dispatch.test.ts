@@ -545,6 +545,7 @@ function server(t: number): void {
       moveStartedAtMs: 0n,
       moveQueue: [] as WasmMoveInput[],
       ackedSeq: 0n,
+      writtenAtMs: 0n,
     },
     t,
   );
@@ -2221,6 +2222,7 @@ function seedNpcs(t: number): void {
         moveStartedAtMs: 0n,
         moveQueue: [] as WasmMoveInput[],
         ackedSeq: 0n,
+        writtenAtMs: 0n,
       },
       t,
     );
@@ -2894,6 +2896,7 @@ function placeNpc(
       moveStartedAtMs: 0n,
       moveQueue: [] as WasmMoveInput[],
       ackedSeq: 0n,
+      writtenAtMs: 0n,
     },
     t,
   );
@@ -8391,6 +8394,7 @@ function tsFacePartner(t: number): void {
       moveStartedAtMs: 0n,
       moveQueue: [] as WasmMoveInput[],
       ackedSeq: 0n,
+      writtenAtMs: 0n,
     },
     t,
   );
@@ -8627,6 +8631,7 @@ describe('main.ts trade sessions through the booted shell (runtime, ts-3)', {
         moveStartedAtMs: 0n,
         moveQueue: [] as WasmMoveInput[],
         ackedSeq: 0n,
+        writtenAtMs: 0n,
       },
       1050,
     );

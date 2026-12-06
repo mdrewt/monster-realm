@@ -1665,6 +1665,7 @@ fn m22s4_serializer_per_table_shape() {
         sprite_id: 0,
         move_queue: vec![MoveInput::Step(Direction::North), MoveInput::Jump],
         acked_seq: 77,
+        written_at_ms: 0,
     };
     let out_character = super::json_character(&character);
     assert_eq!(
@@ -1757,6 +1758,7 @@ fn data_export_encodes_a_queued_face_as_a_tagged_face_with_its_direction_np_c1_6
             MoveInput::Face(Direction::West),
         ],
         acked_seq: 9,
+        written_at_ms: 0,
     };
     let tagged = |kind: &str, dir: &str| {
         m22s4_obj(&[("kind", m22s4_qtxt(kind)), ("direction", m22s4_qtxt(dir))])
@@ -1909,6 +1911,7 @@ fn m22s4_serializer_empty_owner() {
         sprite_id: 0,
         move_queue: vec![],
         acked_seq: 0,
+        written_at_ms: 0,
     };
     let out_character = super::json_character(&character);
     assert_eq!(

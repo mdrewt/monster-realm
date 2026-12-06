@@ -250,6 +250,7 @@ function server(
       moveStartedAtMs: 0n,
       moveQueue: s.queue ?? [],
       ackedSeq: BigInt(s.ack),
+      writtenAtMs: 0n,
     },
     t,
   );

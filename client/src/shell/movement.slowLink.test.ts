@@ -83,6 +83,7 @@ const REMOTE_ROW: StoreCharacter = {
   moveStartedAtMs: 0n,
   moveQueue: [],
   ackedSeq: 0n,
+  writtenAtMs: 0n,
 };
 
 const OK = 'ok';
@@ -324,6 +325,7 @@ function toStore(r: ServerRow): StoreCharacter {
     moveStartedAtMs: BigInt(r.startedAt),
     moveQueue: [...r.queue],
     ackedSeq: BigInt(r.acked),
+    writtenAtMs: 0n,
   };
 }
 

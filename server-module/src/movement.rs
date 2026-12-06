@@ -337,6 +337,7 @@ pub(crate) fn join_with_kit(
         sprite_id: SPRITE_PLAYER,
         move_queue: Vec::new(),
         acked_seq: 0,
+        written_at_ms: 0,
     });
     // Created here so a move reducer finds the row and never takes its seeding branch.
     ctx.db.move_intent().insert(MoveIntent {

@@ -60,6 +60,7 @@ describe('rowConvert: character row -> store', () => {
       moveStartedAtMs: 1234n,
       moveQueue: [{ tag: 'Step', value: { tag: 'North' } }, { tag: 'Jump' }],
       ackedSeq: 9n,
+      writtenAtMs: 0n,
     });
     expect(store.entityId).toBe(42n);
     expect(typeof store.entityId).toBe('bigint'); // never downcast to number
