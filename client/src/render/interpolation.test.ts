@@ -196,7 +196,7 @@ import { adaptiveInterpDelayMs, interpolateHistory } from './interpolation';
 //   - With zero jitter → returns approximately 1.0 * stepMs (base delay)
 //   - With high jitter → returns more than 1.0 * stepMs but stays bounded
 //   - Return value is always positive
-//   - Return value is always at least stepMs (never less than the base)
+//   - Return value is always at least stepMs + the flat buffer at zero jitter (never less than the base)
 // ---------------------------------------------------------------------------
 describe('adaptiveInterpDelayMs e-5: jitter-aware delay budget', () => {
   it('zero jitter → delay equals base (1.0 × stepMs) plus the flat buffer', () => {
@@ -210,7 +210,7 @@ describe('adaptiveInterpDelayMs e-5: jitter-aware delay budget', () => {
     // WRONG IMPL KILLED: a buffer applied only at zero jitter, or added after the clamp.
     expect(adaptiveInterpDelayMs(50, 200)).toBe(310); // 200 + 10 + 2×50
     expect(adaptiveInterpDelayMs(140, 200)).toBe(490); // 200 + 10 + 2×140, under 500
-    expect(adaptiveInterpDelayMs(145, 200)).toBe(500); // 510 clamped to 2.5×200
+    expect(adaptiveInterpDelayMs(150, 200)).toBe(500); // 200 + 10 + 300 = 510, clamped to 2.5×200
   });
 
   it('high jitter → delay greater than base stepMs', () => {
@@ -230,7 +230,7 @@ describe('adaptiveInterpDelayMs e-5: jitter-aware delay budget', () => {
 
   it('delay >= INTERP_MIN_DELAY_STEPS×stepMs (lower clamp enforced)', () => {
     // The true lower bound is INTERP_MIN_DELAY_STEPS×stepMs (=0.5×stepMs=100ms, not stepMs).
-    // At zero jitter, raw = 1.0×stepMs = 200, which already exceeds the 100ms lower clamp,
+    // At zero jitter, raw = 1.0×stepMs + 10 = 210, which already exceeds the 100ms lower clamp,
     // so these assertions happen to also be ≥ stepMs. A test with raw < stepMs would
     // expose the 0.5× clamp — see the positive jitter tests above for that path.
     // WRONG IMPL KILLED: an impl that subtracts jitter from stepMs (reduces delay on jitter).
