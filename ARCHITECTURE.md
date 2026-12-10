@@ -221,7 +221,7 @@ writes:
 
 | Module | Reducers |
 |---|---|
-| `movement` | `join_game`, `enqueue_move`, `set_move`, `clear_queue`, scheduled `movement_tick` (the encounter trigger opens a tactical wild battle through `tactics::start_wild_tactical`) |
+| `movement` | `join_game`, `enqueue_move`, `set_move`, `clear_queue`, `release_move`, scheduled `movement_tick` (the encounter trigger opens a tactical wild battle through `tactics::start_wild_tactical`) |
 | `battle` | no reducers since bt-17 (BT17.1): the 1v1 start and per-turn action reducers are deleted; the module keeps the write-back, terminal-sweep, faint-penalty and disconnect helpers the tactical settle funnel and the account lifecycle call |
 | `taming` | dev-only `grant_bait`; the tactical recruit's insert (`insert_recruited`, called from `tactics.rs`'s recruit hook) — the 1v1 `attempt_recruit` is deleted since bt-17 |
 | `tactics` | `deploy_units`, `submit_queue`, `cancel_queue`, `forfeit`, scheduled `tactical_deadline_fire`, `tactical_advance` and `battle_gc`; its two `pub(crate)` writers `start_wild_tactical` (called by `movement_tick`) and `start_pvp_tactical` (called by `accept_challenge`) are the only places a battle is created |
@@ -331,6 +331,16 @@ seq at or below that value, and the reducer then writes the queue and the new se
 one `move_intent` update. An accepted input reads the caller's `player` row for its
 entity id, reads no `character` row, and writes neither, so it changes nothing any
 client subscribes to.
+
+The same write records the held direction: a `Face(d)` or `Step(d)` accepted outside a battle
+sets `move_intent.held` to `d` and `held_until_ms` to its time plus `game_core::HELD_TTL_MS`
+(2,000 ms); a `Jump` leaves both as they are. `release_move()`, which the client sends once it
+holds no direction any more, clears `held` in one `move_intent` write and cancels nothing; with
+nothing held it writes nothing. A battle start (`grant_lock_allowance`) and an `arrive` clear it
+too. Every tick publishes `character.held` (`held` is set and the tick's time is at most
+`held_until_ms`) in the character's one write, changed rows only; on a step, after the encounter
+roll, so a wild battle the step starts is published not held with its position. A watcher reads
+it to end a remote's continued walk (Rendering).
 
 A zone has an interval schedule row that runs `movement_tick` every `STEP_MS` only
 while a player's character is in it. `movement::arm_zone_tick` inserts the row when a
@@ -1741,7 +1751,11 @@ row that drains the `Face`, then walks; on a slow link its first `Step` leaves a
 threshold, behind the `Face`. The
 reconcile listener re-sends the held direction after a server correction, behind the commit
 threshold and `movementGate()`, and only with no outstanding steps and nothing owed.
-Every push of a frame, and every change of base kind, clears the held set. The keyboard source
+Every push of a frame, and every change of base kind, clears the held set. Once a `Face` or
+`Step` has been sent and no direction is held for the world any more (the held set is empty or
+`movementGate()` fails), `releaseIfLetGo` in `shell/movement.ts` sends `releaseMove` once: the
+keyup of the last held key calls it at once, and the frame loop calls it every frame, which covers
+a blur, a frame push and a battle. With the link frozen the release stays owed. The keyboard source
 drops OS key-repeat (`e.repeat`), and the router (`input/router.ts`) counts each D-pad button's
 holders across physical keys and synthesizes menu auto-repeat on an injected clock
 (`REPEAT_DELAY_MS` 350, then every `REPEAT_PERIOD_MS` 100); a repeated step clamps at an end
@@ -1760,8 +1774,9 @@ it or its reducer call rejects, and a reconnect clears the set.
   changes. It ignores the server's `move_started_at`, which is re-stamped every tick
   and would restart the slide.
 - `interpolation.ts` renders remote characters in the past between buffered
-  snapshots, holding at the newest snapshot. A remote on a straight walk is the exception: it is
-  continued at most half a tile past its newest tile, at the walk's own cadence. A gap of up to
+  snapshots, holding at the newest snapshot. A remote on a straight walk whose newest row is
+  `held` is the exception: it is continued at most half a tile past its newest tile, at the
+  walk's own cadence. A gap of up to
   three steps between two steps of a walking remote is crossed at the walk's pace, not held and
   then slid. The file also has the slew that walks a drawn position to its target one axis at a
   time, a reduced-motion path, and the per-character adaptive delay: from the store's jitter
@@ -1793,9 +1808,11 @@ it or its reducer call rejects, and a reconnect clears the set.
   up to a step, and with no sample yet a remote is drawn on its newest tile. `clock` becomes the
   default in `wr261204-y2`. On either path the resolver keeps each remote's last drawn position and
   moves it toward the frame's target at no more than one tile per step on the local frame clock,
-  or draws it at the target once that is two tiles or more away. It continues a walk only for
-  three steps after the remote's newest step and only toward a tile the zone map allows; the world
-  step passes that map's walkability in every frame.
+  or draws it at the target once that is two tiles or more away. It continues a walk only while
+  the remote's newest row is `held`, only for three steps after its newest step and only toward a
+  tile the zone map allows; the world step passes that map's walkability in every frame. A walk
+  whose newest row is not held is drawn no farther than that row's tile along it: a remote a
+  continued walk drew past the tile is drawn back onto it in that frame, not walked back.
 - `map.ts` parses the tile map once from the wasm `zone_map()` value; `camera.ts`
   follows the player and centres maps smaller than the viewport; `viewport.ts` picks
   an integer device scale aimed at `TARGET_VISIBLE_TILES` (11) on the shorter axis, never more

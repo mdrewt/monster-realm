@@ -2782,6 +2782,7 @@ mod character_move {
             move_queue: Vec::new(),
             acked_seq: 0,
             written_at_ms: 0,
+            held: false,
         }
     }
 
@@ -2792,6 +2793,8 @@ mod character_move {
             last_input_seq: 4,
             lock_allowance: 0,
             pending_relocation: None,
+            held: None,
+            held_until_ms: 0,
         }
     }
 

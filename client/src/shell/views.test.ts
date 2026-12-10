@@ -331,6 +331,7 @@ function batch(): void {
       moveQueue: [] as WasmMoveInput[],
       ackedSeq: BigInt(H.sends.length),
       writtenAtMs: 0n,
+      held: false,
     },
     clock.t,
   );

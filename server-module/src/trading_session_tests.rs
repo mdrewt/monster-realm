@@ -1082,6 +1082,7 @@ impl S2World<'_> {
             move_queue: vec![],
             acked_seq: 0,
             written_at_ms: 0,
+            held: false,
         });
     }
     fn move_to(&self, who: Identity, zone_id: u32, tile_x: i32, tile_y: i32) {

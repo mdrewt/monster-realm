@@ -421,6 +421,7 @@ function server(t: number, s: { x: number; y: number; ack: number; facing?: Dir 
       moveQueue: [] as WasmMoveInput[],
       ackedSeq: BigInt(s.ack),
       writtenAtMs: 0n,
+      held: false,
     },
     t,
   );
@@ -967,14 +968,15 @@ describe('main.ts keyboard routing (runtime)', { sequential: true }, () => {
     { dir: 'South', code: 'KeyS', facing: 'North' },
     { dir: 'East', code: 'KeyD', facing: 'West' },
     { dir: 'West', code: 'KeyA', facing: 'East' },
-  ] as const)('a $code press at the world from a character facing $facing sends exactly one Face of $dir and no Step, and its keyup adds nothing [np-c2.1]', async ({
+  ] as const)('a $code press at the world from a character facing $facing sends exactly one Face of $dir and no Step, and its keyup only the release [np-c2.1]', async ({
     dir,
     code,
     facing,
   }) => {
     // WRONG IMPL KILLED: a press that still sends Step (the character would walk where the player
     // only meant to turn), a press that sends Face of another direction (a direction table off by
-    // one), two sends for one press, and a keyup that sends anything.
+    // one), two sends for one press, and a keyup that sends any movement input or any reducer
+    // call but the one release.
     await bootReady();
     server(1000, { x: 2, y: 6, ack: 0, facing });
     expect(stack(), 'precondition: the world is the base, with nothing above it').toEqual([
@@ -992,8 +994,8 @@ describe('main.ts keyboard routing (runtime)', { sequential: true }, () => {
       'the press sends no Step',
     ).toHaveLength(0);
     fire('keyup', code, 1050);
-    expect(dirs(), 'the keyup adds nothing').toEqual([`Face:${dir}`]);
-    expect(H.calls, 'and calls no other reducer').toEqual([]);
+    expect(dirs(), 'the keyup adds no movement input').toEqual([`Face:${dir}`]);
+    expect(H.calls, 'and calls one releaseMove, no other reducer').toEqual(['releaseMove']);
   });
 
   it('a press of the direction the character already faces also sends exactly one Face and no Step: the client does not choose between turn and step [np-c2.1]', async () => {
@@ -1108,17 +1110,20 @@ describe('main.ts keyboard routing (runtime)', { sequential: true }, () => {
     expect(H.calls, 'and call no other reducer').toEqual([]);
   });
 
-  it('a keyup calls no reducer: after a press and its release only the press`s Face was sent, with no clearQueue or setMove [np-c2.7]', async () => {
+  it('a keyup cancels nothing: after a press and its release only the press`s Face and one releaseMove were sent, with no clearQueue or setMove [np-c2.7]', async () => {
     // WRONG IMPL KILLED: a keyup that cancels the walk through clear_queue or replaces it through
-    // set_move (the server would drop a queued move the player already made).
+    // set_move (the server would drop a queued move the player already made). The release it
+    // sends (`releaseMove`) cancels nothing on the server.
     await bootReady();
     server(1000, { x: 2, y: 6, ack: 0, facing: 'North' });
     fire('keydown', 'KeyD', 1010);
     fire('keyup', 'KeyD', 1050);
     frame(1100);
     frame(1300);
-    expect(H.calls, 'no reducer call of any kind (no clearQueue, no setMove)').toEqual([]);
-    expect(H.callArgs).toEqual([]);
+    expect(H.calls, 'one releaseMove and no other call (no clearQueue, no setMove)').toEqual([
+      'releaseMove',
+    ]);
+    expect(H.callArgs).toEqual([{ name: 'releaseMove', args: {} }]);
     expect(dirs(), 'only the press`s Face of East').toEqual(['Face:East']);
   });
 
@@ -1377,6 +1382,7 @@ function seedWorld(t: number): void {
       moveQueue: [] as WasmMoveInput[],
       ackedSeq: 0n,
       writtenAtMs: 0n,
+      held: false,
     },
     t,
   );
@@ -2480,6 +2486,7 @@ describe('main.ts reconcile gaps (runtime, ctl-3 round 2)', { sequential: true }
         moveQueue: [] as WasmMoveInput[],
         ackedSeq: 0n,
         writtenAtMs: 0n,
+        held: false,
       },
       1005,
     );
@@ -3239,6 +3246,7 @@ function placeNpc(
       moveQueue: [] as WasmMoveInput[],
       ackedSeq: 0n,
       writtenAtMs: 0n,
+      held: false,
     },
     t,
   );
@@ -3286,6 +3294,7 @@ function placePlayer(
       moveQueue: [] as WasmMoveInput[],
       ackedSeq: 0n,
       writtenAtMs: 0n,
+      held: false,
     },
     t,
   );
@@ -3384,6 +3393,7 @@ describe('main.ts world A / Y act on the wasm candidates; T retired (runtime, ct
         moveQueue: [] as WasmMoveInput[],
         ackedSeq: 0n,
         writtenAtMs: 0n,
+        held: false,
       },
       1010,
     );
@@ -3454,6 +3464,7 @@ describe('main.ts world A / Y act on the wasm candidates; T retired (runtime, ct
         moveQueue: [] as WasmMoveInput[],
         ackedSeq: 0n,
         writtenAtMs: 0n,
+        held: false,
       },
       1040,
     );

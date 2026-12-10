@@ -425,6 +425,7 @@ export const Character = __t.object("Character", {
   },
   ackedSeq: __t.u64(),
   writtenAtMs: __t.i64(),
+  held: __t.bool(),
 });
 export type Character = __Infer<typeof Character>;
 
@@ -871,6 +872,10 @@ export const MoveIntent = __t.object("MoveIntent", {
   get pendingRelocation() {
     return __t.option(Relocation);
   },
+  get held() {
+    return __t.option(Direction);
+  },
+  heldUntilMs: __t.i64(),
 });
 export type MoveIntent = __Infer<typeof MoveIntent>;
 

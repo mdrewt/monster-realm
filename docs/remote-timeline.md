@@ -50,12 +50,19 @@ repeat").
   straight step in 383 to 400 ms at the median.
 - When the walker's uplink freezes for 1 s or 2.5 s with the key held, B draws the walker moving
   for 765 to 794 ms more, half a tile past the tile of its last row and back, in every walk, and
-  moving again 139 to 150 ms after the uplink thaws. A release sends nothing, so a freeze that
-  starts at the release changes what B draws in 6 of 200 walks, those whose last step was still
-  on its way.
+  moving again 139 to 150 ms after the uplink thaws. In the build measured a release sent
+  nothing, so a freeze that starts at the release changes what B draws in 6 of 200 walks, those
+  whose last step was still on its way. Since `wr261204-w` a release sends `release_move`
+  ("A release is sent").
 - With fifteen walkers in the zone the watcher's delay is the same for all of them, a median of
   206 to 207 ms. One walker with an uplink of 40 to 120 ms raises it for all fifteen, to 218 to
   222 ms. The zone commits 5.0 times a second, one message of fifteen rows each.
+- With a release sent and the continued walk gated on `character.held` (`wr261204-w`), no stop on
+  open ground on the local, 100, 150 or 250 ms links is drawn past its last tile (0 of 1,600),
+  and B draws the walker at rest 351 to 559 ms after the release on the even links up to 150 ms,
+  against 772 to 988 ms. Stand-stills a walk are the base's own on the same rig at the same time
+  (1.013 against 1.016 of 50 ms or more, 0.792 against 0.794 of 100 ms or more; "A release is
+  sent").
 
 `intent-event: go`
 
@@ -71,6 +78,9 @@ with a turn", "A stalled uplink" and "Fifteen walkers and one watcher" were meas
 commit with `__game().why(id)` added (`client/src/shell/devHooks.ts`,
 `client/src/render/renderResolver.ts`), which reports how the resolver drew a remote and changes
 no drawn position.
+
+"A release is sent" was measured on 2026-12-06 (UTC) on the same machine at the slice's commit
+`9ea794a0` and its base `38d570aa`.
 
 ## The rig
 
@@ -692,8 +702,10 @@ to 280 ms, and its first pixel comes 199 to 200 ms after the keydown.
 screen. The rig does not log which walks those are; a turn whose keydown falls inside the freeze
 has its step wait in the uplink.
 
-**The freeze from the release.** A release sends nothing: the client's one movement call is
-`enqueue_move` (`client/src/shell/movement.ts`), and A's page sends 2 steps in the 200 freezes.
+**The freeze from the release.** In the build measured a release sent nothing: the client's one
+movement call was `enqueue_move` (`client/src/shell/movement.ts`), and A's page sends 2 steps in
+the 200 freezes. Since `wr261204-w` the last key up also sends `release_move` ("A release is
+sent").
 In 96 and 98 of the 100 walks every step had reached the server before the freeze, and B draws
 the stop as it does with no stall. In the other 4 and 2 the walk's last step reached the server
 when the uplink thawed: B draws the walker at rest one tile short, not past its last tile, and
@@ -957,6 +969,156 @@ The watcher of the fifteen walkers, 60 s a phase:
 |---|---|---|---|
 | Every uplink undelayed | 16.7 ms | 17.5 ms | 17.7 ms |
 | One uplink on 40 to 120 ms | 31.4 ms | 43.7 ms | 44.3 ms |
+
+## A release is sent
+
+`wr261204-w` sends the release. An accepted `Face` or `Step` holds its direction on the server
+until `HELD_TTL_MS` (2,000 ms) after it, and another press replaces it. `release_move`, a battle
+start, a warp, a relocation and the dev `dev_place_character` let it go. The tick publishes whether a direction is held as `character.held`,
+in its one `character` write and only when it changes. The client sends `release_move` on the
+key up that leaves no direction held, at once on a blur or when the tab is hidden (no frame runs
+then), and on the first frame after a frame push or the battle gate has left none held. A watcher continues a remote's walk past its newest tile (at most
+half a tile, as before) only while that remote's newest row is held. A row that is not held
+draws the remote no farther than its tile along its walk: a remote a continued walk had drawn
+past the tile is put back on it in that frame.
+
+- **The rig.** The protocol of "A walk with a turn": the L of 20 steps, 200 walks to a cell,
+  the twelve cells side by side, the walk's delay and frame rate switched on at the first walk.
+  The build is a scratch tree of the slice at `9ea794a0` with the probe's counters. The slice's
+  later commits change comments, docs, tests and the load-test-only `dev_place_character`. The
+  20 to 140 ms cell at 60 Hz is two runs (80 and 120 walks): the first ended when a walk ran one
+  tile past the corner onto sand and a wild battle started under it.
+- **The paired run.** The same rig on `38d570aa` (the slice's base) and on the slice, one
+  process for each build and cell, all running at once on shared seeds. It ran after the first
+  table, twelve processes at a time: the three even links at 60 and 30 Hz for 70 to 85 walks a
+  cell, then 250 ms, 40 to 120 ms and 20 to 140 ms, then the even links again for 125 more. A cell whose process stopped on a battle was finished by
+  a second process on another seed.
+
+### Stops, stand-stills and the release
+
+The slice, against `wr261204-v`'s rows ("A walk with a turn"; the 250 ms rows have no settle
+figure of their own there, and every stop of both recoils, 100.5 and 100.0 per 100):
+
+| Added delay each way | Rate | Walks | Stops on open ground drawn past the last tile | Recoil at the stop, per 100 stops | B: stand-stills of 50 ms or more, per walk | `wr261204-v` | Of 100 ms or more, per walk | `wr261204-v` | Release to B at rest: mean | `wr261204-v` |
+|---|---|---|---|---|---|---|---|---|---|---|
+| none | 60 Hz | 200 | 0 of 200 | 0.0 | 1.00 | 0.99 | 1.00 | 0.97 | 358 ms | 790 ms |
+| none | 30 Hz | 200 | 0 of 200 | 0.0 | 1.00 | 0.98 | 0.99 | 0.91 | 351 ms | 772 ms |
+| 100 ms | 60 Hz | 200 | 0 of 200 | 0.0 | 1.00 | 0.99 | 1.00 | 0.96 | 552 ms | 982 ms |
+| 100 ms | 30 Hz | 200 | 0 of 200 | 0.0 | 1.00 | 1.00 | 0.99 | 0.97 | 549 ms | 976 ms |
+| 150 ms | 60 Hz | 200 | 0 of 200 | 0.0 | 1.00 | 1.04 | 1.00 | 0.99 | 559 ms | 988 ms |
+| 150 ms | 30 Hz | 200 | 0 of 200 | 0.0 | 1.00 | 1.03 | 0.98 | 0.96 | 547 ms | 978 ms |
+| 250 ms | 60 Hz | 200 | 0 of 200 | 0.0 | 1.31 | 1.30 | 1.00 | 1.02 | 898 ms | 1,163 ms |
+| 250 ms | 30 Hz | 200 | 0 of 200 | 0.0 | 1.01 | 1.04 | 1.00 | 1.02 | 885 ms | 1,143 ms |
+| 40 to 120 ms | 60 Hz | 199 | 0 of 199 | 0.0 | 1.41 | 1.44 | 0.51 | 0.46 | 574 ms | 915 ms |
+| 40 to 120 ms | 30 Hz | 196 | 1 of 196 | 0.0 | 0.88 | 0.86 | 0.37 | 0.31 | 596 ms | 909 ms |
+| 20 to 140 ms | 60 Hz | 196 | 1 of 196 | 0.5 | 0.92 | 0.92 | 0.35 | 0.32 | 598 ms | 907 ms |
+| 20 to 140 ms | 30 Hz | 197 | 1 of 197 | 0.5 | 0.62 | 0.62 | 0.30 | 0.35 | 618 ms | 885 ms |
+
+No stop on open ground on the local, 100, 150 or 250 ms links is drawn past its last tile: 0 of
+1,600, against every stop in `wr261204-v`. On the uneven links 3 stops of 788 are, the furthest
+0.4 tile (two of them recoil, 1 of 196 and 1 of 197 at 20 to 140 ms). B draws the walker at rest
+351 to 559 ms after the release on the even links up to 150 ms each way, against 772 to 988 ms;
+574 to 618 ms on the uneven links, against 885 to 915 ms; and 885 to 898 ms at 250 ms, against
+1,143 to 1,163 ms.
+
+Every stand-still of 50 ms or more on the even links is at the corner, where the server turns
+the walker in place for one tick, so a walk has about one. `wr261204-v` recorded 0.98 to 1.04 of
+50 ms or more a walk there and 0.91 to 0.99 of 100 ms or more; this slice records 1.00 and 0.98
+to 1.00. Against those figures the slice has more
+stand-stills of 50 ms or of 100 ms a walk in ten of the twelve cells, by 0.01 to 0.08. The base
+measured beside it in the paired run has the same: 0.98 or 0.99 in both measures on every even
+cell.
+
+### The base and the slice on the same rig at the same time
+
+| Added delay each way | Rate | Build | Walks | Stops on open ground drawn past the last tile | B: stand-stills of 50 ms or more, per walk | Of 100 ms or more, per walk | Excess of 50 ms or more, per walk | Release to B at rest: mean |
+|---|---|---|---|---|---|---|---|---|
+| none | 60 Hz | `38d570aa` | 205 | 205 of 205 | 0.99 | 0.99 | 0.00 | 798 ms |
+| none | 60 Hz | this slice | 210 | 0 of 210 | 0.99 | 0.99 | 0.00 | 366 ms |
+| none | 30 Hz | `38d570aa` | 205 | 205 of 205 | 0.99 | 0.99 | 0.00 | 773 ms |
+| none | 30 Hz | this slice | 210 | 0 of 210 | 0.99 | 0.99 | 0.00 | 350 ms |
+| 100 ms | 60 Hz | `38d570aa` | 197 | 197 of 197 | 0.99 | 0.99 | 0.00 | 988 ms |
+| 100 ms | 60 Hz | this slice | 201 | 0 of 201 | 0.99 | 0.99 | 0.00 | 557 ms |
+| 100 ms | 30 Hz | `38d570aa` | 198 | 198 of 198 | 0.99 | 0.99 | 0.00 | 974 ms |
+| 100 ms | 30 Hz | this slice | 202 | 0 of 202 | 0.99 | 0.98 | 0.00 | 549 ms |
+| 150 ms | 60 Hz | `38d570aa` | 195 | 195 of 195 | 0.99 | 0.99 | 0.00 | 990 ms |
+| 150 ms | 60 Hz | this slice | 198 | 0 of 198 | 0.99 | 0.99 | 0.00 | 558 ms |
+| 150 ms | 30 Hz | `38d570aa` | 195 | 195 of 195 | 0.99 | 0.98 | 0.00 | 982 ms |
+| 150 ms | 30 Hz | this slice | 199 | 0 of 199 | 0.99 | 0.98 | 0.00 | 561 ms |
+| 250 ms | 60 Hz | `38d570aa` | 200 | 200 of 200 | 1.22 | 1.00 | 0.00 | 1,169 ms |
+| 250 ms | 60 Hz | this slice | 200 | 0 of 200 | 1.25 | 1.00 | 0.00 | 894 ms |
+| 250 ms | 30 Hz | `38d570aa` | 200 | 200 of 200 | 1.01 | 1.00 | 0.00 | 1,155 ms |
+| 250 ms | 30 Hz | this slice | 200 | 0 of 200 | 1.01 | 1.00 | 0.00 | 889 ms |
+| 40 to 120 ms | 60 Hz | `38d570aa` | 197 | 197 of 197 | 1.40 | 0.46 | 0.00 | 903 ms |
+| 40 to 120 ms | 60 Hz | this slice | 198 | 2 of 198 | 1.42 | 0.43 | 0.00 | 576 ms |
+| 40 to 120 ms | 30 Hz | `38d570aa` | 196 | 196 of 196 | 0.95 | 0.37 | 0.00 | 893 ms |
+| 40 to 120 ms | 30 Hz | this slice | 192 | 0 of 192 | 0.90 | 0.39 | 0.01 | 574 ms |
+| 20 to 140 ms | 60 Hz | `38d570aa` | 197 | 197 of 197 | 1.03 | 0.41 | 0.00 | 902 ms |
+| 20 to 140 ms | 60 Hz | this slice | 195 | 0 of 195 | 0.90 | 0.39 | 0.00 | 606 ms |
+| 20 to 140 ms | 30 Hz | `38d570aa` | 194 | 194 of 194 | 0.63 | 0.32 | 0.00 | 888 ms |
+| 20 to 140 ms | 30 Hz | this slice | 200 | 1 of 200 | 0.73 | 0.32 | 0.00 | 618 ms |
+
+Over the whole paired run the base has 1.016 stand-stills of 50 ms or more a walk and 0.794 of
+100 ms or more (2,379 walks), and the slice 1.013 and 0.792 (2,405 walks). A cell differs by up to
+0.13 a walk on an uneven link, in either direction: 20 to 140 ms at 30 Hz has 0.73 on the slice
+against 0.63 on the base, and 0.62 in the slice's first run. Whether `wr261204-w.6` reads its
+stand-still bound against `wr261204-v`'s figures or against the base on the same rig is the
+operator's (decision issue monster-realm#965).
+
+### The own avatar's send pipeline
+
+The probe of `docs/send-pipeline-depth.md` ("How to repeat") is not in the repository; it was
+rebuilt on this rig from that section and run on the slice's scratch tree, with the walker alone
+(no watcher) and seven processes side by side.
+
+- **Press from rest.** As in that section: a turn in place to the cell's start facing (two taps
+  or more, so the round-trip estimate is fresh), 350 ms plus an offset that sweeps one tick, the
+  key down for 650 ms. Walk east while x ≤ 14 on row 7 of zone 1, west otherwise. A teleport, a
+  stand-still and a refusal are as defined there. On the local link 350 `facing` and 100 `turn`
+  presses a rate (runs A to C); at 100 and 150 ms each way 50 of each (the run of "The slow
+  link's second step").
+- **A second direction at a walk's start.** From (13, 7), facing east, east goes down, north 150
+  to 215 ms later (seeded), both come up 300 ms after that; 120 presses a link and rate. A press
+  is refused when the server refuses an input of it.
+- **A held walk.** 16 tiles on row 7, (2, 7) to (18, 7) and back (sand from x = 22 now starts an
+  encounter, so the 20-tile run of that doc no longer fits). Speed is over the walk's third to
+  fourteenth tile, from the times the drawn position crosses them, linear between frames.
+
+| Run | Added delay each way | Rate | Presses | Presses with a teleport | Presses that stand still 100 ms or more | Longest stand-still | Presses refused |
+|---|---|---|---|---|---|---|---|
+| Press from rest, 650 ms, `facing` and `turn` | none | 60 Hz | 450 | 0 of 450 | 0 of 450 | 33 ms | — |
+| Press from rest, 650 ms, `facing` and `turn` | none | 30 Hz | 450 | 2 of 450 | 2 of 450 | 233 ms | — |
+| Press from rest, 650 ms, `facing` and `turn` | 100 ms | 60 Hz | 100 | 0 of 100 | 0 of 100 | 67 ms | — |
+| A second direction 150 to 215 ms after the first | 100 ms | 60 Hz | 120 | — | — | — | 8 of 120 |
+| Press from rest, 650 ms, `facing` and `turn` | 100 ms | 30 Hz | 100 | 0 of 100 | 0 of 100 | 67 ms | — |
+| A second direction 150 to 215 ms after the first | 100 ms | 30 Hz | 120 | — | — | — | 3 of 120 |
+| Press from rest, 650 ms, `facing` and `turn` | 150 ms | 60 Hz | 100 | 0 of 100 | 32 of 100 | 167 ms | — |
+| A second direction 150 to 215 ms after the first | 150 ms | 60 Hz | 120 | — | — | — | 5 of 120 |
+| Press from rest, 650 ms, `facing` and `turn` | 150 ms | 30 Hz | 100 | 0 of 100 | 29 of 100 | 167 ms | — |
+| A second direction 150 to 215 ms after the first | 150 ms | 30 Hz | 120 | — | — | — | 6 of 120 |
+
+| Added delay each way | Rate | Held walks | Speed, tiles 3 to 14: mean | Slowest walk | Own stand-stills of 100 ms or more, per walk | Longest own stand-still | Walks with a teleport | Walks with a refusal |
+|---|---|---|---|---|---|---|---|---|
+| none | 60 Hz | 6 | 5.01 tiles/s | 5.00 tiles/s | 0.00 | 17 ms | 0 | 0 |
+| none | 30 Hz | 6 | 5.00 tiles/s | 5.00 tiles/s | 0.00 | 0 ms | 0 | 0 |
+| 75 ms | 60 Hz | 6 | 5.00 tiles/s | 5.00 tiles/s | 0.00 | 17 ms | 0 | 0 |
+| 75 ms | 30 Hz | 6 | 5.00 tiles/s | 4.99 tiles/s | 0.00 | 67 ms | 0 | 0 |
+| 85 ms | 60 Hz | 6 | 5.00 tiles/s | 5.00 tiles/s | 0.00 | 50 ms | 0 | 0 |
+| 85 ms | 30 Hz | 6 | 5.00 tiles/s | 5.00 tiles/s | 0.00 | 33 ms | 0 | 0 |
+| 92 ms | 60 Hz | 6 | 5.00 tiles/s | 5.00 tiles/s | 0.00 | 17 ms | 0 | 0 |
+| 92 ms | 30 Hz | 6 | 5.00 tiles/s | 5.00 tiles/s | 0.00 | 0 ms | 0 | 0 |
+| 100 ms | 60 Hz | 6 | 5.00 tiles/s | 5.00 tiles/s | 0.00 | 50 ms | 0 | 0 |
+| 100 ms | 30 Hz | 6 | 5.00 tiles/s | 5.00 tiles/s | 0.00 | 33 ms | 0 | 0 |
+| 150 ms | 60 Hz | 6 | 5.00 tiles/s | 5.00 tiles/s | 0.33 | 100 ms | 0 | 0 |
+| 150 ms | 30 Hz | 6 | 5.00 tiles/s | 5.00 tiles/s | 0.00 | 67 ms | 0 | 0 |
+
+Every bound of `docs/send-pipeline-depth.md` holds. On the local link 0 of 450 presses teleport
+at 60 Hz and 2 of 450 at 30 Hz (3 of 450 there); at 100 and 150 ms none of 400 does. 22 of 480
+second directions are refused (25 there), every one "queue full", with north 156 to 197 ms after
+east on the page. 61 of 200 presses at 150 ms each way stand still 100 ms or more after their first movement
+(64 there). A held walk moves 5.00 tiles a second at 75, 85, 92, 100 and 150 ms each way at both
+rates. The one change the slice makes to the own avatar's sends is one `release_move` at the
+last key up.
 
 ## The intent event
 

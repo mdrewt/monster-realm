@@ -328,6 +328,7 @@ fn rb73_exec_on_disconnect_skips_while_another_session_is_live() {
         move_queue: Vec::new(),
         acked_seq: 0,
         written_at_ms: 0,
+        held: false,
     });
     intent_t.seed(&MoveIntent {
         entity_id: ENTITY_ID,
@@ -335,6 +336,8 @@ fn rb73_exec_on_disconnect_skips_while_another_session_is_live() {
         last_input_seq: 3,
         lock_allowance: 0,
         pending_relocation: None,
+        held: None,
+        held_until_ms: 0,
     });
 
     // --- S1 PRE: every row this test reasons about is visible ----------------
@@ -1210,6 +1213,7 @@ mod moved_source_disconnect {
             move_queue: Vec::new(),
             acked_seq: 5,
             written_at_ms: 0,
+            held: false,
         });
         t.intents.seed(&MoveIntent {
             entity_id,
@@ -1217,6 +1221,8 @@ mod moved_source_disconnect {
             last_input_seq: 5,
             lock_allowance: 0,
             pending_relocation: None,
+            held: None,
+            held_until_ms: 0,
         });
     }
 

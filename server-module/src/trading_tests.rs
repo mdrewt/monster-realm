@@ -1640,6 +1640,7 @@ fn nh_colocate(fx: &Fixture, w: &NhWorld<'_>) {
             move_queue: Vec::new(),
             acked_seq: 0,
             written_at_ms: 0,
+            held: false,
         });
     }
 }

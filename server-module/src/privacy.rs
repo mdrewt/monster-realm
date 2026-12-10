@@ -1089,6 +1089,7 @@ fn json_character(row: &Character) -> String {
         move_queue,
         acked_seq,
         written_at_ms,
+        held,
     } = row;
     let mut out = String::new();
     let mut first = true;
@@ -1115,6 +1116,8 @@ fn json_character(row: &Character) -> String {
     json_u64_into(&mut out, *acked_seq);
     json_field_into(&mut out, &mut first, stringify!(written_at_ms));
     json_i64_into(&mut out, *written_at_ms);
+    json_field_into(&mut out, &mut first, stringify!(held));
+    json_bool_into(&mut out, *held);
     out.push('}');
     out
 }

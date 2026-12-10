@@ -49,6 +49,12 @@ pub struct Character {
     /// it from row updates.
     #[default(0i64)]
     pub written_at_ms: i64,
+    /// Whether the player holds a movement direction: the private `move_intent.held` is set and
+    /// its `held_until_ms` has not passed. `movement_tick` publishes it in the write that carries
+    /// the position; a watcher continues a remote's walk past its newest tile only while it is
+    /// true. Always false for an NPC.
+    #[default(false)]
+    pub held: bool,
 }
 
 /// Links a connection identity to its character. The move-seq guard is not here:
@@ -111,6 +117,11 @@ pub struct PlayerHandle {
 /// the character and clears it, along with the queue and the lock allowance; a
 /// character deleted first while its account lives on has the tile saved as its
 /// position (`movement::save_last_position`). Never published.
+///
+/// `held` is the direction of the player's last press or step accepted outside a battle and
+/// `held_until_ms` the time it lapses (`game_core::HELD_TTL_MS` after that input); `release_move`, a battle
+/// start and a relocation or warp clear `held`. The tick publishes whether it holds as
+/// `character.held`.
 #[spacetimedb::table(accessor = move_intent)]
 pub struct MoveIntent {
     #[primary_key]
@@ -121,6 +132,10 @@ pub struct MoveIntent {
     pub lock_allowance: u8,
     #[default(None)]
     pub pending_relocation: Option<Relocation>,
+    #[default(None)]
+    pub held: Option<Direction>,
+    #[default(0i64)]
+    pub held_until_ms: i64,
 }
 
 /// A tile of a zone the tick is asked to put a character on
@@ -2303,11 +2318,12 @@ pub const DATA_LIFECYCLE_MANIFEST: &[DataLifecycleEntry] = &[
         table: "move_intent",
         policy: DeletionPolicy::ViaJoin("player"),
         basis: "no Identity column; the character's undrained input queue, seq guard, \
-                battle lock allowance and pending relocation, erased beside the character \
-                via the owning player row's entity_id join; never exported: the character \
-                row already carries the published queue and seq, the allowance is the \
-                server's own count for a running battle, and a pending relocation is a \
-                heal location's tile the next tick applies or the saved position takes",
+                battle lock allowance, pending relocation and held direction with its lapse \
+                time, erased beside the character via the owning player row's entity_id \
+                join; never exported: the character row already carries the published \
+                queue, seq and held flag, the allowance is the server's own count for a \
+                running battle, and a pending relocation is a heal location's tile the next \
+                tick applies or the saved position takes",
         exportable: false,
     },
     DataLifecycleEntry {

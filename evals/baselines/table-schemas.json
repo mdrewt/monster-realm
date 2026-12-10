@@ -133,7 +133,8 @@
       "sprite_id": "u32",
       "move_queue": "Vec<MoveInput>",
       "acked_seq": "u64",
-      "written_at_ms": "i64"
+      "written_at_ms": "i64",
+      "held": "bool"
     },
     "order": [
       "entity_id",
@@ -146,11 +147,13 @@
       "sprite_id",
       "move_queue",
       "acked_seq",
-      "written_at_ms"
+      "written_at_ms",
+      "held"
     ],
     "defaults": [
       "acked_seq",
-      "written_at_ms"
+      "written_at_ms",
+      "held"
     ],
     "unique": [],
     "indexes": [
@@ -1690,18 +1693,24 @@
       "queue": "Vec<MoveInput>",
       "last_input_seq": "u64",
       "lock_allowance": "u8",
-      "pending_relocation": "Option<Relocation>"
+      "pending_relocation": "Option<Relocation>",
+      "held": "Option<Direction>",
+      "held_until_ms": "i64"
     },
     "order": [
       "entity_id",
       "queue",
       "last_input_seq",
       "lock_allowance",
-      "pending_relocation"
+      "pending_relocation",
+      "held",
+      "held_until_ms"
     ],
     "defaults": [
       "lock_allowance",
-      "pending_relocation"
+      "pending_relocation",
+      "held",
+      "held_until_ms"
     ],
     "unique": [],
     "indexes": [],

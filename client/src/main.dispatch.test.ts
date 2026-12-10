@@ -546,6 +546,7 @@ function server(t: number): void {
       moveQueue: [] as WasmMoveInput[],
       ackedSeq: 0n,
       writtenAtMs: 0n,
+      held: false,
     },
     t,
   );
@@ -2223,6 +2224,7 @@ function seedNpcs(t: number): void {
         moveQueue: [] as WasmMoveInput[],
         ackedSeq: 0n,
         writtenAtMs: 0n,
+        held: false,
       },
       t,
     );
@@ -2897,6 +2899,7 @@ function placeNpc(
       moveQueue: [] as WasmMoveInput[],
       ackedSeq: 0n,
       writtenAtMs: 0n,
+      held: false,
     },
     t,
   );
@@ -8417,6 +8420,7 @@ function tsFacePartner(t: number): void {
       moveQueue: [] as WasmMoveInput[],
       ackedSeq: 0n,
       writtenAtMs: 0n,
+      held: false,
     },
     t,
   );
@@ -8654,6 +8658,7 @@ describe('main.ts trade sessions through the booted shell (runtime, ts-3)', {
         moveQueue: [] as WasmMoveInput[],
         ackedSeq: 0n,
         writtenAtMs: 0n,
+        held: false,
       },
       1050,
     );
@@ -9945,6 +9950,7 @@ describe('ts-6b-7: the server-time estimate and the results drain', { sequential
     moveQueue: [] as WasmMoveInput[],
     ackedSeq: 0n,
     writtenAtMs,
+    held: false,
   });
 
   // kills: the frame's countdown read on Date.now() instead of performance.now()

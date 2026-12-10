@@ -1666,6 +1666,7 @@ fn m22s4_serializer_per_table_shape() {
         move_queue: vec![MoveInput::Step(Direction::North), MoveInput::Jump],
         acked_seq: 77,
         written_at_ms: 1_700_000_123_457,
+        held: true,
     };
     let out_character = super::json_character(&character);
     assert_eq!(
@@ -1691,6 +1692,7 @@ fn m22s4_serializer_per_table_shape() {
             ),
             ("acked_seq", m22s4_quoted_num(77)),
             ("written_at_ms", m22s4_quoted_num(1_700_000_123_457)),
+            ("held", m22s4_bool(true)),
         ]),
         "m22s4 [X1/character]: tile_x and tile_y are i32 and render BARE and SIGNED; facing and \
          action are the LAST variants of their enums; the move queue is an array of tagged \
@@ -1760,6 +1762,7 @@ fn data_export_encodes_a_queued_face_as_a_tagged_face_with_its_direction_np_c1_6
         ],
         acked_seq: 9,
         written_at_ms: 4_242,
+        held: false,
     };
     let tagged = |kind: &str, dir: &str| {
         m22s4_obj(&[("kind", m22s4_qtxt(kind)), ("direction", m22s4_qtxt(dir))])
@@ -1789,6 +1792,7 @@ fn data_export_encodes_a_queued_face_as_a_tagged_face_with_its_direction_np_c1_6
             ),
             ("acked_seq", m22s4_quoted_num(9)),
             ("written_at_ms", m22s4_quoted_num(4_242)),
+            ("held", m22s4_bool(false)),
         ]),
         "each queued Face exports as kind Face with its own direction"
     );
@@ -1914,6 +1918,7 @@ fn m22s4_serializer_empty_owner() {
         move_queue: vec![],
         acked_seq: 0,
         written_at_ms: 0,
+        held: false,
     };
     let out_character = super::json_character(&character);
     assert_eq!(
@@ -1930,6 +1935,7 @@ fn m22s4_serializer_empty_owner() {
             ("move_queue", m22s4_arr(&[])),
             ("acked_seq", m22s4_quoted_num(0)),
             ("written_at_ms", m22s4_quoted_num(0)),
+            ("held", m22s4_bool(false)),
         ]),
         "m22s4 [X1/zero-state]: an empty move queue renders an empty array."
     );

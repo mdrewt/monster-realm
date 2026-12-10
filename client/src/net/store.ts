@@ -48,6 +48,9 @@ export interface StoreCharacter {
   /** The time of the row's latest write (ms since the Unix epoch, the writing transaction's
    *  timestamp): the row's place on the server timeline. */
   readonly writtenAtMs: bigint;
+  /** Whether the player holds a movement direction (the server's published hold; false for an
+   *  NPC). A watcher continues this remote's walk past its newest tile only while it is true. */
+  readonly held: boolean;
 }
 
 /** A player row, normalized (identity as its hex key string). */

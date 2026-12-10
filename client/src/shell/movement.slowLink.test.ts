@@ -84,6 +84,7 @@ const REMOTE_ROW: StoreCharacter = {
   moveQueue: [],
   ackedSeq: 0n,
   writtenAtMs: 0n,
+  held: false,
 };
 
 const OK = 'ok';
@@ -326,6 +327,7 @@ function toStore(r: ServerRow): StoreCharacter {
     moveQueue: [...r.queue],
     ackedSeq: BigInt(r.acked),
     writtenAtMs: 0n,
+    held: false,
   };
 }
 
@@ -585,6 +587,8 @@ async function simulate(sc: Scenario, hooks: Hooks = {}): Promise<Run> {
           });
         });
       }),
+    // The release a let-go key sends: the server model holds no direction, so it answers at once.
+    releaseMove: (_args: Record<string, never>): Promise<void> => Promise.resolve(),
   };
   const conn = {
     linkFrozen: (): boolean => false,

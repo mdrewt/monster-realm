@@ -122,6 +122,11 @@ function dirOf(button: VButton): WasmDirection {
 }
 const NORTH = dirOf('Up');
 const SOUTH = dirOf('Down');
+const EAST = dirOf('Right');
+
+/** The argument of every `releaseMove` call, oldest first. */
+const releases = (m: Loaded): unknown[] =>
+  m.link.calls.filter(([name]) => name === 'releaseMove').map(([, args]) => args);
 const FACE_NORTH = moveInputToSdk({ Face: NORTH });
 
 // --- the pad -----------------------------------------------------------------------------------
@@ -863,6 +868,52 @@ describe('shell/input: the key, pad and pointer paths, reached through the modul
     ]);
     release('KeyK');
     expect(m.frames.upperIds()).toEqual([]);
+  });
+
+  // wr261204-w.4: the keyup that lets go the last held direction sends one release_move at once.
+
+  it('a keyup of the only held direction sends one releaseMove, at the keyup [wr261204-w.4]', async () => {
+    const m = await fresh();
+    press('ArrowRight');
+    expect(moves(m), 'fixture: the press sent a Face').toEqual([moveInputToSdk({ Face: EAST })]);
+    expect(releases(m), 'nothing released while the key is down').toEqual([]);
+    release('ArrowRight');
+    expect(releases(m)).toEqual([{}]);
+  });
+
+  it('a second keyup of a direction already let go sends no second releaseMove [wr261204-w.4]', async () => {
+    const m = await fresh();
+    press('ArrowRight');
+    release('ArrowRight');
+    expect(releases(m), 'fixture: the first keyup released').toHaveLength(1);
+    release('ArrowRight');
+    expect(releases(m)).toHaveLength(1);
+  });
+
+  it('a keyup that leaves another direction held sends no releaseMove; the last keyup sends one [wr261204-w.4]', async () => {
+    const m = await fresh();
+    press('ArrowRight');
+    press('ArrowUp');
+    release('ArrowRight');
+    expect(m.inputState.held.active(), 'fixture: North is still held').toBe(NORTH);
+    expect(releases(m)).toEqual([]);
+    release('ArrowUp');
+    expect(releases(m)).toEqual([{}]);
+  });
+
+  it('a movement keyup with no press before it sends no releaseMove [wr261204-w.4]', async () => {
+    const m = await fresh();
+    release('ArrowRight');
+    release('ArrowUp');
+    expect(releases(m)).toEqual([]);
+  });
+
+  it('a Jump pressed and released alone sends no releaseMove [wr261204-w.4]', async () => {
+    const m = await fresh();
+    press('Space');
+    expect(moves(m), 'fixture: the press sent a Jump').toEqual([moveInputToSdk('Jump')]);
+    release('Space');
+    expect(releases(m)).toEqual([]);
   });
 
   // --- 4. the keydown --------------------------------------------------------------------------

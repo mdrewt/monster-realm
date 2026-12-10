@@ -183,6 +183,7 @@ function batch(): void {
       moveQueue: [] as WasmMoveInput[],
       ackedSeq: BigInt(H.sends.length),
       writtenAtMs: 0n,
+      held: false,
     },
     clock.t,
   );
@@ -416,9 +417,12 @@ describe('RT extra (ctl-13)', { sequential: true }, () => {
     press('ArrowDown');
     press(A);
     await flush();
-    expect(H.calls, 'one decline only').toEqual([
-      { name: 'cancelTradeSession', args: { sessionId: 11n } },
-    ]);
+    // The second ArrowDown reaches the world (no notice is up), so it sends a Face and its keyup
+    // the movement release: the movement channel, not an answer to the session.
+    expect(
+      H.calls.filter((c) => c.name !== 'releaseMove'),
+      'one decline only',
+    ).toEqual([{ name: 'cancelTradeSession', args: { sessionId: 11n } }]);
   }, 60_000);
 
   it('RT-DOUBLE-CH: same for a challenge decline then accept', async () => {

@@ -248,6 +248,7 @@ function server(t: number): void {
       moveQueue: [] as WasmMoveInput[],
       ackedSeq: BigInt(H.sends.length),
       writtenAtMs: 0n,
+      held: false,
     },
     t,
   );
@@ -278,6 +279,7 @@ function seedWorld(t: number): void {
       moveQueue: [] as WasmMoveInput[],
       ackedSeq: 0n,
       writtenAtMs: 0n,
+      held: false,
     },
     t,
   );

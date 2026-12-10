@@ -651,6 +651,7 @@ fn ec_character(entity_id: u64, zone_id: u32, x: i32, y: i32) -> Character {
         move_queue: vec![],
         acked_seq: 0,
         written_at_ms: 0,
+        held: false,
     }
 }
 

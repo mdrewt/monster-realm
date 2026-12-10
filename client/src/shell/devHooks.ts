@@ -93,6 +93,7 @@ export function snapshot() {
           action: character.row.action,
           moveStartedAtMs: character.row.moveStartedAtMs.toString(),
           writtenAtMs: character.row.writtenAtMs.toString(),
+          held: character.row.held,
           receivedAt: character.rowReceivedAt ?? null,
         },
         delayMs,

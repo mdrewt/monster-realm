@@ -8,10 +8,11 @@
 // (unbounded extrapolation overshoots, then snaps back: the v1 rubberband). Before the
 // earliest snapshot they clamp to it.
 //
-// The one exception to HOLD is a remote on a straight walk (`walkOf`): `continueWalk` draws
-// it up to CONTINUE_MAX_TILES past its newest tile at the walk's own cadence, so a late step
-// does not stop it. RenderResolver bounds that by a time window and by walkability, and
-// `slewToward` walks the drawn position to each new target instead of jumping there.
+// The one exception to HOLD is a remote on a straight walk (`walkOf`) whose newest row is
+// `held`: `continueWalk` draws it up to CONTINUE_MAX_TILES past its newest tile at the walk's own
+// cadence, so a late step does not stop it. RenderResolver decides that and bounds it by a time
+// window and by walkability, and `slewToward` walks the drawn position to each new target
+// instead of jumping there.
 //
 // The delay is ADAPTIVE per character — derived from an EWMA
 // jitter estimate so burst-delivery (two ticks in one flush) widens the window rather
@@ -256,6 +257,9 @@ export interface Walk {
   /** The step both changes made, while the remote has not turned in place since; undefined
    *  once the walk turned. */
   readonly ahead: { readonly dx: number; readonly dy: number } | undefined;
+  /** The newer change's step, straight or not: the direction a continued walk drew the remote
+   *  past its tile, so a row that is not held can draw it back even after a turn in place. */
+  readonly last: { readonly dx: number; readonly dy: number };
 }
 
 /**
@@ -290,6 +294,7 @@ export function walkOf(
   return {
     cadenceMs: Math.max(stepMs, apart),
     ahead: straight ? { dx: newer.dx, dy: newer.dy } : undefined,
+    last: { dx: newer.dx, dy: newer.dy },
   };
 }
 

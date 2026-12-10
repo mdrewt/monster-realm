@@ -177,6 +177,7 @@ function server(t: number): void {
       moveQueue: [] as WasmMoveInput[],
       ackedSeq: 0n,
       writtenAtMs: 0n,
+      held: false,
     },
     t,
   );
@@ -225,6 +226,7 @@ function facePartner(t: number): void {
       moveQueue: [] as WasmMoveInput[],
       ackedSeq: 0n,
       writtenAtMs: 0n,
+      held: false,
     },
     t,
   );
@@ -285,6 +287,7 @@ function faceHealer(t: number): void {
       moveQueue: [] as WasmMoveInput[],
       ackedSeq: 0n,
       writtenAtMs: 0n,
+      held: false,
     },
     t,
   );

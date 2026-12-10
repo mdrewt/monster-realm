@@ -179,6 +179,7 @@ function batch(): void {
       moveQueue: [] as WasmMoveInput[],
       ackedSeq: BigInt(H.sends.length),
       writtenAtMs: 0n,
+      held: false,
     },
     clock.t,
   );
@@ -1122,6 +1123,7 @@ describe('main.ts world sheets on the kit (runtime, uif-12)', { sequential: true
           moveQueue: [] as WasmMoveInput[],
           ackedSeq: BigInt(H.sends.length),
           writtenAtMs: 0n,
+          held: false,
         },
         clock.t,
       );
@@ -1259,6 +1261,7 @@ describe('main.ts world sheets on the kit (runtime, uif-12)', { sequential: true
         moveQueue: [] as WasmMoveInput[],
         ackedSeq: 0n,
         writtenAtMs: 0n,
+        held: false,
       },
       clock.t,
     );
@@ -1458,8 +1461,10 @@ describe('main.ts incoming trade sessions as notices (runtime, ts-3)', { sequent
     press(A);
     await flush();
     frame();
+    // The second ArrowDown reaches the world (no notice is up), so it sends a Face and its keyup
+    // the movement release: the movement channel, not an answer to the session.
     expect(
-      H.calls,
+      H.calls.filter((c) => c.name !== 'releaseMove'),
       'a second Y then Decline before the row leaves sends nothing more',
     ).toHaveLength(1);
     expect(stackNames(), 'and opens nothing').toEqual(['world']);

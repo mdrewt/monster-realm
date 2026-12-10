@@ -13,9 +13,11 @@ import {
 // the same tile (action Idle) whenever a tick finds its move queue empty. The watcher's store
 // keeps one snapshot per position (a same-tile row replaces the row and adds no snapshot), so
 // its interpolation ring (depth 4) holds four consecutive tiles. While the remote is on a
-// straight walk the watcher draws it past its newest tile, in the walk direction, at most half
-// a tile and for at most JITTER_IDLE_GAP_STEPS (3) x STEP_MS after the newest step arrived, so
-// a late step does not stop it; when the walk ends it settles back onto its last tile.
+// straight walk and its newest row is `held` (the walker still holds the key), the watcher draws
+// it past its newest tile, in the walk direction, at most half a tile and for at most
+// JITTER_IDLE_GAP_STEPS (3) x STEP_MS after the newest step arrived, so a late step does not stop
+// it. The key's release reaches the server as `release_move`, the next row is not held, and from
+// then on the remote is drawn no farther than its last tile: drawn past it, it goes back onto it.
 //
 // 1. HELD walk (east). The walker's outgoing WebSocket messages are held, and released by the
 //    walker's own Idle row. The client sends its next step only once the row acknowledging the
@@ -44,7 +46,7 @@ import {
 //
 // WORLD FACTS (asserted at runtime, loudly): both players spawn on (1,1) in zone 0, and the
 // y=1 row is walkable and grass-free for x=1..8. Each walk ends short of the corridor's ends,
-// so the remote is continued toward a walkable tile and the settle back is exercised.
+// so a held walk is continued toward a walkable tile.
 
 interface Tile {
   x: number;
@@ -276,8 +278,8 @@ test.describe
       );
       const releaseAt = await watcher.evaluate(() => performance.now());
       await walker.keyboard.up(key);
-      // The walker settles, then the watcher's delayed render clock catches up, the
-      // continuation window runs out and the remote settles back onto its last tile.
+      // The walker settles, then the watcher's delayed render clock catches up and the remote
+      // stands on its last tile.
       await walker.waitForFunction(
         () => {
           const g = (window as unknown as { __game: () => Snap }).__game();
@@ -418,9 +420,9 @@ test.describe
           `the sprite is drawn between tiles ${k} and ${k + 1} on at least one frame`,
         ).toBe(true);
       }
-      // After the release: one settle back onto the last tile, at most half a tile, inside one
-      // step (the remote was drawn at most 0.5 past its newest tile, and slews back at no more
-      // than a tile per step).
+      // After the release: at most one move back onto the last tile, at most half a tile, inside
+      // one step (a held row drew the remote at most 0.5 past its newest tile before the row that
+      // is not held arrived).
       const backward = frames
         .map((cur, i) => ({ cur, prev: frames[i - 1] }))
         .filter(

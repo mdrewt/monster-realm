@@ -43,7 +43,7 @@ import { resetBattleFrame, serverClock } from './battleFrame';
 import { fateLogger, QUEUE_CAP, REMOTE_PLAYBACK, STEP_MS, ZONE_ID } from './config';
 import { errorRing, eventRing, MOVE_REJECT_PREFIX, reportError, route } from './feedback';
 import { movementGate } from './frames';
-import { held } from './inputState';
+import { held, releaseAllInput } from './inputState';
 import { motionPreference } from './screenContext';
 import { conn, identity, resetEmitLatches, store } from './session';
 
@@ -356,9 +356,14 @@ const MOVE_REJECT_POLICY = { minGapMs: 3_000, cap: 16 };
 // MODULE scope: inside the helper this would re-initialise per rejection and the gap and
 // the cap would both silently do nothing.
 let moveRejectLimit = RATE_LIMIT_INITIAL;
-// DEV e2e observability — intents actually issued / rejection callbacks seen.
+// DEV observability — intents actually issued / rejection callbacks seen (the e2e reads both),
+// and releases sent.
 export let moveSendCount = 0;
 export let moveRejectCount = 0;
+export let releaseSendCount = 0;
+// A Face or a Step was sent since the last release: the server holds its direction until a
+// `releaseMove` reaches it (or the hold lapses), so one is owed once nothing is held.
+let releaseOwed = false;
 /** Record one rejected movement intent. TOTAL — see the catch. */
 function noteMoveRejection(seq: number, dropped: boolean): void {
   try {
@@ -398,6 +403,7 @@ export function sendIntent(input: WasmMoveInput): void {
   const live = conn.live();
   if (live === undefined) return;
   owed.sent(seq);
+  if (input !== 'Jump') releaseOwed = true;
   const sent = live.reducers.enqueueMove({ input: moveInputToSdk(input), seq: BigInt(seq) });
   sent
     .then(() => {
@@ -441,6 +447,32 @@ export function sendIntent(input: WasmMoveInput): void {
       noteMoveRejection(seq, dropped);
     });
 }
+/** Send the owed release once no direction is held for walking: the held set is empty, or the
+ *  movement gate is closed (a frame or a battle took the world). A keyup calls it at once; the
+ *  frame loop calls it every frame, which covers a blur, a frame push and the battle gate. With no
+ *  live link the release stays owed. The server's answer is not waited for: a refusal changes
+ *  nothing the client holds. */
+export function releaseIfLetGo(): void {
+  if (!releaseOwed) return;
+  if (held.active() !== undefined && movementGate()) return;
+  if (conn === undefined || conn.linkFrozen()) return;
+  const live = conn.live();
+  if (live === undefined) return;
+  releaseOwed = false;
+  releaseSendCount += 1;
+  live.reducers.releaseMove({}).catch(() => {
+    // Silent, as a movement rejection is: the held direction lapses on the server regardless.
+  });
+}
+
+/** The page lost focus or was hidden: drop every held input and send the owed release now. A
+ *  hidden tab, or a window another fully covers, runs no animation frames, so waiting for the
+ *  frame loop's `releaseIfLetGo` would leave the server holding the direction until its TTL. */
+export function releaseOnFocusLoss(): void {
+  releaseAllInput();
+  releaseIfLetGo();
+}
+
 // A direct Step (turn and move in one input): what the DEV hook's `step` sends.
 export const step = (dir: WasmDirection): void => sendIntent({ Step: dir });
 export const jump = (): void => sendIntent('Jump');
@@ -492,6 +524,9 @@ export function stepWorldFrame(now: number): void {
   // firing when `predicted` advances two tiles between rendered frames. Do NOT move this
   // back below the block.
   const { snapped } = predictor.drain(now);
+  // A direction let go since the last frame (a blur, a frame push, the battle gate) sends the
+  // owed release.
+  releaseIfLetGo();
   // Re-issue the held dir so a held key keeps walking — but only through the movement
   // gate, so it never walks under a frame or a battle + hold-commit tap/hold
   // discrimination. A frame's push clears the held set, so a hold does NOT resume when

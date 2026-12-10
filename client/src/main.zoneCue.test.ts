@@ -232,6 +232,7 @@ function character(zoneId: number, tileX: number, tileY: number): StoreCharacter
     moveQueue: [] as WasmMoveInput[],
     ackedSeq: 0n,
     writtenAtMs: 0n,
+    held: false,
   };
 }
 

@@ -16,10 +16,13 @@
 // slide, the v1 stutter). A remote is drawn in the past from the interpolation buffer — on the
 // adaptive delay (the client flag's default) or, on the flag's `clock`, with its rows placed at
 // their write stamps and read at serverNow − Delta — and HOLDS at its newest snapshot, except on a straight
-// walk: then it is continued at most half a tile past its newest tile, toward a walkable tile,
-// until the continuation window after its newest step runs out. Its drawn position is walked to each frame's target at no more
-// than one tile per step, so a late step, a turn or the end of the window does not jump it;
-// only a remote two tiles or more from its target is drawn at the target.
+// walk whose newest row is `held` (its player still holds a direction): then it is continued at
+// most half a tile past its newest tile, toward a walkable tile, until the continuation window
+// after its newest step runs out. Its drawn position is walked to each frame's target at no more
+// than one tile per step, so a late step, a turn or the end of the window does not jump it; only a
+// remote two tiles or more from its target is drawn at the target. The one other jump: a row
+// that is not held ends a continued walk, and a remote drawn past that row's tile along its walk
+// is drawn back onto it in that frame, since its player has stopped there.
 
 import type { WasmCharacterState } from '../convert/convert';
 import type { Snapshot, StoredCharacter } from '../net/store';
@@ -375,6 +378,8 @@ export class RenderResolver {
     let walk: Walk | undefined;
     let delayMs: number;
     let continued = false;
+    // The player still holds a direction: only then is a walk continued past the newest tile.
+    const held = c.row.held;
     // Three playbacks of the snapshot ring: the newest tile (no clock sample yet), the server
     // clock (rows at their write stamps, one render time for every remote), and the adaptive
     // delay, the flag's default (a per-character render time from its EWMA jitter). Backward compat:
@@ -402,6 +407,7 @@ export class RenderResolver {
       );
       if (
         walk?.ahead !== undefined &&
+        held &&
         readAt > newest.receivedAt &&
         walkable?.(newest.tileX + walk.ahead.dx, newest.tileY + walk.ahead.dy) === true
       ) {
@@ -425,6 +431,7 @@ export class RenderResolver {
       );
       if (
         walk?.ahead !== undefined &&
+        held &&
         renderTime > c.latest.receivedAt &&
         walkable?.(c.latest.tileX + walk.ahead.dx, c.latest.tileY + walk.ahead.dy) === true
       ) {
@@ -456,6 +463,15 @@ export class RenderResolver {
         const along = (pos.x - last.x) * ahead.dx + (pos.y - last.y) * ahead.dy;
         if (along < 0) pos = { x: pos.x - along * ahead.dx, y: pos.y - along * ahead.dy };
       }
+    }
+    const stepped = walk?.last;
+    if (stepped !== undefined && !held) {
+      // A row that is not held: the walk is not continued, and a remote a continued walk drew
+      // past the row's tile is drawn back onto it in this frame (not walked back: its player
+      // stopped on that tile), never behind it. Along the last step, not `ahead`: a row that is
+      // not held and also turns in place ends the straight walk but not the overshoot.
+      const past = (pos.x - c.latest.tileX) * stepped.dx + (pos.y - c.latest.tileY) * stepped.dy;
+      if (past > 0) pos = { x: pos.x - past * stepped.dx, y: pos.y - past * stepped.dy };
     }
 
     let branch: RemoteBranch;

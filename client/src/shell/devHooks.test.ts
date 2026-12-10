@@ -240,6 +240,7 @@ function character(entityId: bigint, tileX: number, tileY: number): StoreCharact
     moveQueue: [{ Step: 'East' }],
     ackedSeq: BIG_A,
     writtenAtMs: 0n,
+    held: false,
   };
 }
 
@@ -1513,6 +1514,7 @@ describe('shell/devHooks: snapshot().why', () => {
     expect(Object.keys(w.row).sort()).toEqual([
       'action',
       'facing',
+      'held',
       'moveStartedAtMs',
       'receivedAt',
       'tileX',
@@ -1567,6 +1569,7 @@ describe('shell/devHooks: snapshot().why', () => {
         action: 'Walking',
         moveStartedAtMs: BIG_C,
         writtenAtMs: BIG_B,
+        held: true,
       }),
       1_200,
     );
@@ -1578,6 +1581,7 @@ describe('shell/devHooks: snapshot().why', () => {
       action: 'Walking',
       moveStartedAtMs: '9007199254740999',
       writtenAtMs: '9007199254740997',
+      held: true,
       receivedAt: 1_200,
     });
   });

@@ -1431,6 +1431,7 @@ mod nh_range {
             move_queue: vec![],
             acked_seq: 0,
             written_at_ms: 0,
+            held: false,
         }
     }
 
@@ -1735,6 +1736,7 @@ mod nh_dialogue_security {
                 move_queue: vec![],
                 acked_seq: 0,
                 written_at_ms: 0,
+                held: false,
             });
         }
         chars.seed(&Character {
@@ -1749,6 +1751,7 @@ mod nh_dialogue_security {
             move_queue: vec![],
             acked_seq: 0,
             written_at_ms: 0,
+            held: false,
         });
         fx.table_keyed::<Npc, u64>("npc", "entity_id", |r| r.entity_id)
             .seed(&Npc {
@@ -2183,6 +2186,7 @@ mod ctl16_battle_guard {
                 move_queue: vec![],
                 acked_seq: 0,
                 written_at_ms: 0,
+                held: false,
             });
         }
         let npcs = fx.table_keyed::<Npc, u64>("npc", "entity_id", |r| r.entity_id);
@@ -2583,6 +2587,7 @@ fn rw_world<'a>(fx: &'a RwFixture, npc_id: &str, tree_id: &str) -> RwWorld<'a> {
             move_queue: vec![],
             acked_seq: 0,
             written_at_ms: 0,
+            held: false,
         });
     }
     fx.table_keyed::<crate::schema::Npc, u64>("npc", "entity_id", |r| r.entity_id)

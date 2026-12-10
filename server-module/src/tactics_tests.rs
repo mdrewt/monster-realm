@@ -673,6 +673,7 @@ impl World<'_> {
             move_queue: Vec::new(),
             acked_seq: 0,
             written_at_ms: 0,
+            held: false,
         });
         self.intents.seed(&crate::schema::MoveIntent {
             entity_id,
@@ -680,6 +681,8 @@ impl World<'_> {
             last_input_seq: 0,
             lock_allowance: 0,
             pending_relocation: None,
+            held: None,
+            held_until_ms: 0,
         });
     }
 
@@ -8290,6 +8293,8 @@ fn npd_intent_allowing(
         last_input_seq: seq,
         lock_allowance,
         pending_relocation: None,
+        held: None,
+        held_until_ms: 0,
     }
 }
 
@@ -8340,6 +8345,7 @@ fn npd_join_queued(
         move_queue: queue.clone(),
         acked_seq: seq,
         written_at_ms: 0,
+        held: false,
     });
     w.intents.seed(&npd_intent(entity_id, queue, seq));
 }
@@ -9976,6 +9982,8 @@ fn a_whiteout_gives_a_character_without_an_intent_row_one_that_carries_the_reque
             last_input_seq: 7,
             lock_allowance: 0,
             pending_relocation: Some(WO_DESTINATION),
+            held: None,
+            held_until_ms: 0,
         }),
         "the inserted row: the published queue, acked_seq 7, no allowance, the request"
     );

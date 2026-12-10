@@ -303,6 +303,7 @@ function character(
     moveQueue: [],
     ackedSeq: 0n,
     writtenAtMs: 0n,
+    held: false,
   };
 }
 

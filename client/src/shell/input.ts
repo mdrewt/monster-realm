@@ -71,7 +71,7 @@ import {
 } from './inputState';
 import { worldPort } from './interact';
 import { applyMenuStep, menuState, openMenu, profileSectionOf, signInGateView } from './menu';
-import { jump, sendIntent } from './movement';
+import { jump, releaseIfLetGo, sendIntent } from './movement';
 import { screenCtx } from './screenContext';
 import { toastControls } from './screens';
 import { identity, sessionGateBlocks } from './session';
@@ -164,6 +164,7 @@ export const applyRouterEffect = (effect: RouterEffect): void => {
       break;
     case 'dirUp':
       held.release(effect.dir); // a still-held key falls back to the most-recent (M8.6c)
+      releaseIfLetGo(); // the last direction let go sends the release at once
       break;
     case 'jump':
       jump(); // Jump does not hold-repeat

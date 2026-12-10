@@ -19,6 +19,7 @@ fn row() -> Character {
         move_queue: Vec::new(),
         acked_seq: 0,
         written_at_ms: 0,
+        held: false,
     }
 }
 

@@ -157,7 +157,13 @@ async function boot(): Promise<void> {
 const OWN = 7n;
 const NPC = 40n;
 
-function character(entityId: bigint, zoneId: number, tileX: number, tileY: number): StoreCharacter {
+function character(
+  entityId: bigint,
+  zoneId: number,
+  tileX: number,
+  tileY: number,
+  held = false,
+): StoreCharacter {
   return {
     entityId,
     zoneId,
@@ -169,6 +175,7 @@ function character(entityId: bigint, zoneId: number, tileX: number, tileY: numbe
     moveQueue: [],
     ackedSeq: 0n,
     writtenAtMs: 0n,
+    held,
   };
 }
 
@@ -470,8 +477,9 @@ describe('main.ts draws the world once its scope has settled', { sequential: tru
       while (next < steps.length && steps[next]![0] <= t) {
         const [at, x] = steps[next]!;
         batch(at, (s) => {
-          s.upsertCharacter(character(OPEN_WALKER, o.zoneId, x, o.openRow), at);
-          s.upsertCharacter(character(WALL_WALKER, o.zoneId, x, o.wallRow), at);
+          // Both walkers' players hold the direction: only a held walk is continued.
+          s.upsertCharacter(character(OPEN_WALKER, o.zoneId, x, o.openRow, true), at);
+          s.upsertCharacter(character(WALL_WALKER, o.zoneId, x, o.wallRow, true), at);
         });
         next++;
       }

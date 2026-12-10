@@ -15,6 +15,11 @@ pub const STEP_MS: i64 = 200;
 /// Bounded move-buffer cap (M2 anti-flood; the tick cadence is the real limit).
 pub const MOVE_QUEUE_CAP: usize = 2;
 
+/// How long, in ms, an accepted press or step keeps its direction held on the server with no
+/// further press or step. A client sends a release when it lets go of its last direction; this bounds
+/// a hold whose release never arrives (a closed tab, a lost link).
+pub const HELD_TTL_MS: i64 = 2_000;
+
 /// The bound the encounter fold assumes on the movement inputs a client has sent
 /// and no authoritative row has yet answered. A caller passes it to
 /// `taming::predicted_stop`, which sets its grace to one more than this at a warp,
