@@ -825,6 +825,7 @@ mod nh {
     /// gaining the lock.
     #[test]
     fn nh_intake_refuses_movement_during_an_ongoing_battle_in_either_role() {
+        let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Tick);
         let arms: [(&str, Identity, Identity); 3] = [
             ("side A vs wild", a(), crate::WILD_IDENTITY),
             ("side A vs player", a(), b()),
@@ -913,6 +914,94 @@ mod nh {
         }
     }
 
+    /// With inputs applied at accept, the intake battle lock refuses both reducers in every
+    /// battle role before any write, ahead of the seq guard; `clear_queue` stays open; once
+    /// the battle is decided an input is applied with the queue left empty, and the acked seq
+    /// replayed is stale.
+    #[test]
+    fn nh_intake_refuses_movement_during_an_ongoing_battle_in_either_role_wr261204_x3() {
+        let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
+        let east = MoveInput::Face(Direction::East);
+        let north = MoveInput::Face(Direction::North);
+        for (label, player, opponent) in battle_roles() {
+            let fx = fixture();
+            let w = world(&fx);
+            w.join(a(), 1, character(1, vec![], ActionState::Idle));
+            w.battles
+                .seed(&battle(1, player, opponent, BattleOutcome::Ongoing));
+            let before = w.snapshot();
+            assert_eq!(
+                fx.run_as_at(a(), at(T0), |ctx| enqueue_move(ctx, MoveInput::Jump, 1)),
+                Err(REJECT_IN_BATTLE.to_string()),
+                "{label}: enqueue_move"
+            );
+            assert_eq!(
+                fx.run_as_at(a(), at(T0), |ctx| set_move(
+                    ctx,
+                    MoveInput::Step(Direction::North),
+                    2
+                )),
+                Err(REJECT_IN_BATTLE.to_string()),
+                "{label}: set_move"
+            );
+            assert_eq!(
+                fx.run_as_at(a(), at(T0), |ctx| enqueue_move(ctx, MoveInput::Jump, 0)),
+                Err(REJECT_IN_BATTLE.to_string()),
+                "{label}: enqueue_move, stale seq: the lock answers first"
+            );
+            assert_eq!(
+                fx.run_as_at(a(), at(T0), |ctx| set_move(
+                    ctx,
+                    MoveInput::Step(Direction::North),
+                    0
+                )),
+                Err(REJECT_IN_BATTLE.to_string()),
+                "{label}: set_move, stale seq: the lock answers first"
+            );
+            assert_eq!(w.snapshot(), before, "{label}: refused before any write");
+
+            w.set_intent(intent(1, vec![MoveInput::Jump], 0));
+            assert_eq!(
+                fx.run_as_at(a(), at(T0), |ctx| clear_queue(ctx, 3)),
+                Ok(()),
+                "{label}: clear_queue stays open in battle"
+            );
+            assert_eq!(w.intent(1), (vec![], 3), "{label}: cancelled");
+
+            assert_eq!(w.battles.remove(player), 1);
+            w.battles
+                .seed(&battle(1, player, opponent, BattleOutcome::SideAWins));
+            assert_eq!(
+                fx.run_as_at(a(), at(T0), |ctx| enqueue_move(ctx, east, 4)),
+                Ok(()),
+                "{label}: a decided battle does not lock intake"
+            );
+            assert_eq!(w.intent(1), (vec![], 4), "{label}: applied, nothing queued");
+            assert_eq!(wo_intent_row(&w, 1).facing, Direction::East, "{label}");
+
+            assert_eq!(
+                fx.run_as_at(a(), at(T0), |ctx| enqueue_move(ctx, north, 4)),
+                Err("stale seq".to_string()),
+                "{label}: the acked seq replayed"
+            );
+            assert_eq!(
+                (w.intent(1), wo_intent_row(&w, 1).facing),
+                ((vec![], 4), Direction::East),
+                "{label}: nothing applied, the guard not advanced"
+            );
+            assert_eq!(
+                fx.run_as_at(a(), at(T0), |ctx| enqueue_move(ctx, north, 5)),
+                Ok(()),
+                "{label}: the next seq"
+            );
+            assert_eq!(
+                (w.intent(1), wo_intent_row(&w, 1).facing),
+                ((vec![], 5), Direction::North),
+                "{label}"
+            );
+        }
+    }
+
     /// An accepted move reducer writes the private `move_intent` row and nothing
     /// a client can subscribe to: the queue change and `last_input_seq == seq`
     /// land in ONE `move_intent` write, with zero write calls (not even a
@@ -925,6 +1014,7 @@ mod nh {
     /// refused call.
     #[test]
     fn nh_an_accepted_move_reducer_writes_only_the_intent_row() {
+        let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Tick);
         let fx = fixture();
         let w = world(&fx);
         w.join(a(), 1, character(1, vec![], ActionState::Idle));
@@ -1127,6 +1217,7 @@ mod nh {
     /// drained in battle; an input admitted at allowance 0; a refusal that writes.
     #[test]
     fn nh_a_battlers_inputs_on_the_network_at_the_start_are_admitted_then_drained_wr261204j_1() {
+        let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Tick);
         for x in 2..=3 {
             assert!(
                 zone0_plain(game_core::TilePos { x, y: 1 }),
@@ -1410,6 +1501,7 @@ mod nh {
     /// kills: the growth tail run for an input admitted during a battle.
     #[test]
     fn nh_an_input_admitted_in_battle_writes_only_its_intent_row_wr261204j_3() {
+        let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Tick);
         let fx = fixture();
         let w = world(&fx);
         w.join(a(), 1, character(1, vec![], ActionState::Idle));
@@ -1463,6 +1555,66 @@ mod nh {
         );
     }
 
+    /// With inputs applied at accept, an `enqueue_move` admitted under the allowance writes the
+    /// one `move_intent` row (the turn applied, nothing queued, the allowance spent) and mints no
+    /// Quality-Time tick; with the battle decided the same call ticks.
+    #[test]
+    fn nh_an_input_admitted_in_battle_writes_only_its_intent_row_wr261204_x3() {
+        let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
+        let fx = fixture();
+        let w = world(&fx);
+        w.join(a(), 1, character(1, vec![], ActionState::Idle));
+        w.seed_monster(&monster(11, a(), 0));
+        w.set_intent(intent_allowing(1, vec![], 0, 1));
+        w.battles.seed(&battle(
+            1,
+            a(),
+            crate::WILD_IDENTITY,
+            BattleOutcome::Ongoing,
+        ));
+        let rest = w.all_but_intent(1);
+        fx.reset_writes();
+        assert_eq!(
+            fx.run_as_at(a(), at(T0 + QT_TICK_MS), |ctx| enqueue_move(
+                ctx,
+                MoveInput::Face(Direction::East),
+                1
+            )),
+            Ok(()),
+            "admitted under the allowance"
+        );
+        assert_eq!(w.intent_full(1), (vec![], 1, 0));
+        assert_eq!(wo_intent_row(&w, 1).facing, Direction::East, "applied");
+        assert!(
+            w.all_but_intent(1) == rest,
+            "monster, monster_pub and every other table unchanged"
+        );
+        assert_eq!(w.ticks(11), 10, "no Quality-Time tick in battle");
+        assert_eq!(fx.writes_to("move_intent"), 1);
+        assert_eq!(side_writes(&fx), [0; 5], "no other table written");
+
+        assert_eq!(w.battles.remove(a()), 1);
+        w.battles.seed(&battle(
+            1,
+            a(),
+            crate::WILD_IDENTITY,
+            BattleOutcome::SideAWins,
+        ));
+        assert_eq!(
+            fx.run_as_at(a(), at(T0 + QT_TICK_MS), |ctx| enqueue_move(
+                ctx,
+                MoveInput::Face(Direction::North),
+                2
+            )),
+            Ok(())
+        );
+        assert_eq!(
+            w.ticks(11),
+            11,
+            "control: out of battle the same call ticks"
+        );
+    }
+
     /// An `enqueue_move` admitted under the allowance runs no evolution check: party monster 11
     /// (species 1, level 7) already meets a level-5 edge to species 2 by its stored values, and
     /// this call is timed so that out of battle it mints a Quality-Time tick, which is what
@@ -1475,6 +1627,7 @@ mod nh {
     /// evolution check on the party.
     #[test]
     fn nh_an_input_admitted_in_battle_runs_no_evolution_check_wr261204j_3() {
+        let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Tick);
         let fx = fixture();
         let w = world(&fx);
         fx.table_keyed::<SpeciesRow, u32>("species_row", "id", |r| r.id)
@@ -1582,6 +1735,120 @@ mod nh {
         );
     }
 
+    /// With inputs applied at accept, an `enqueue_move` admitted under the allowance runs no
+    /// evolution check: monster 11 meets a live level-5 edge, yet `monster`, `monster_pub` and
+    /// `pending_evolution_notice` stay byte-identical. With the battle decided the same call
+    /// evolves monster 11 and queues one notice.
+    #[test]
+    fn nh_an_input_admitted_in_battle_runs_no_evolution_check_wr261204_x3() {
+        let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
+        let fx = fixture();
+        let w = world(&fx);
+        fx.table_keyed::<SpeciesRow, u32>("species_row", "id", |r| r.id)
+            .seed(&SpeciesRow {
+                id: 2,
+                name: "s2".to_string(),
+                tier: 1,
+                ..species1()
+            });
+        fx.table_keyed::<crate::schema::EvolutionPathRow, u32>(
+            "evolution_path",
+            "from_species",
+            |r| r.from_species,
+        )
+        .seed(&crate::schema::EvolutionPathRow {
+            path_id: 1,
+            edge_id: 1,
+            from_species: 1,
+            to_species: 2,
+            min_level: 5,
+            essence: vec![],
+            min_trust_tier: None,
+            min_quality_time_tier: None,
+            min_nutrition_pct: None,
+        });
+        let notices = fx
+            .table::<crate::schema::PendingEvolutionNotice>(
+                "pending_evolution_notice",
+                "owner_identity",
+                |r| r.owner_identity,
+            )
+            .writable()
+            .unique();
+        w.join(a(), 1, character(1, vec![], ActionState::Idle));
+        w.seed_monster(&monster(11, a(), 0));
+        w.set_intent(intent_allowing(1, vec![], 0, 1));
+        w.battles.seed(&battle(
+            1,
+            a(),
+            crate::WILD_IDENTITY,
+            BattleOutcome::Ongoing,
+        ));
+        let rest = w.all_but_intent(1);
+        fx.reset_writes();
+        assert_eq!(
+            fx.run_as_at(a(), at(T0 + QT_TICK_MS), |ctx| enqueue_move(
+                ctx,
+                MoveInput::Face(Direction::East),
+                1
+            )),
+            Ok(()),
+            "admitted under the allowance"
+        );
+        assert_eq!(w.intent_full(1), (vec![], 1, 0));
+        assert!(
+            w.all_but_intent(1) == rest,
+            "monster, monster_pub and every other table unchanged"
+        );
+        assert!(notices.rows().is_empty(), "no evolution notice in battle");
+        assert_eq!(side_writes(&fx), [0; 5], "no other table written");
+
+        assert_eq!(w.battles.remove(a()), 1);
+        w.battles.seed(&battle(
+            1,
+            a(),
+            crate::WILD_IDENTITY,
+            BattleOutcome::SideAWins,
+        ));
+        assert_eq!(
+            fx.run_as_at(a(), at(T0 + QT_TICK_MS), |ctx| enqueue_move(
+                ctx,
+                MoveInput::Face(Direction::North),
+                2
+            )),
+            Ok(())
+        );
+        let evolved = w
+            .monsters
+            .rows()
+            .into_iter()
+            .find(|m| m.monster_id == 11)
+            .expect("monster row");
+        assert_eq!(
+            evolved.species_id, 2,
+            "control: out of battle the same call evolves monster 11"
+        );
+        type Queued = (Identity, Vec<(u64, u32, u32)>);
+        let queued: Vec<Queued> = notices
+            .rows()
+            .into_iter()
+            .map(|n| {
+                (
+                    n.owner_identity,
+                    n.entries
+                        .iter()
+                        .map(|e| (e.monster_id, e.from_species, e.to_species))
+                        .collect(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            queued,
+            vec![(a(), vec![(11, 1, 2)])],
+            "control: one notice for the owner"
+        );
+    }
+
     /// With allowance left, a stale seq in battle answers `"stale seq"` from both reducers and
     /// spends nothing: the world is byte-identical. The next fresh call is admitted and spends
     /// the one unit.
@@ -1590,6 +1857,7 @@ mod nh {
     /// allowance spent before the seq guard.
     #[test]
     fn nh_a_stale_seq_in_battle_answers_stale_seq_and_spends_nothing_wr261204j_3() {
+        let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Tick);
         let fx = fixture();
         let w = world(&fx);
         w.join(a(), 1, character(1, vec![], ActionState::Idle));
@@ -1616,6 +1884,45 @@ mod nh {
             "the next fresh seq is admitted"
         );
         assert_eq!(w.intent_full(1), (vec![MoveInput::Jump], 6, 0));
+    }
+
+    /// With inputs applied at accept and allowance left, a stale seq in battle answers
+    /// `"stale seq"` from both reducers and spends nothing; the next fresh call is applied and
+    /// spends the one unit.
+    #[test]
+    fn nh_a_stale_seq_in_battle_answers_stale_seq_and_spends_nothing_wr261204_x3() {
+        let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
+        let fx = fixture();
+        let w = world(&fx);
+        w.join(a(), 1, character(1, vec![], ActionState::Idle));
+        w.set_intent(intent_allowing(1, vec![], 5, 1));
+        w.battles.seed(&battle(1, a(), b(), BattleOutcome::Ongoing));
+        let before = w.whole();
+        fx.reset_writes();
+        assert_eq!(
+            fx.run_as_at(a(), at(T0), |ctx| enqueue_move(ctx, MoveInput::Jump, 5)),
+            Err("stale seq".to_string()),
+            "enqueue_move"
+        );
+        assert_eq!(
+            fx.run_as_at(a(), at(T0), |ctx| set_move(ctx, MoveInput::Jump, 4)),
+            Err("stale seq".to_string()),
+            "set_move"
+        );
+        assert!(w.whole() == before, "refused before any write");
+        assert_eq!(fx.writes_to("move_intent"), 0);
+
+        assert_eq!(
+            fx.run_as_at(a(), at(T0), |ctx| enqueue_move(
+                ctx,
+                MoveInput::Face(Direction::East),
+                6
+            )),
+            Ok(()),
+            "the next fresh seq is admitted"
+        );
+        assert_eq!(w.intent_full(1), (vec![], 6, 0));
+        assert_eq!(wo_intent_row(&w, 1).facing, Direction::East, "applied");
     }
 
     /// With allowance left, a full queue in battle answers `"queue full"` and spends nothing:
@@ -1662,6 +1969,7 @@ mod nh {
     /// input admitted); `clear_queue` gaining the battle refusal.
     #[test]
     fn nh_clear_queue_in_battle_neither_spends_nor_refunds_the_allowance_wr261204j_3() {
+        let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Tick);
         let fx = fixture();
         let w = world(&fx);
         w.join(a(), 1, character(1, vec![], ActionState::Idle));
@@ -1696,6 +2004,55 @@ mod nh {
         assert!(w.whole() == before, "refused before any write");
     }
 
+    /// With inputs applied at accept, `clear_queue` in battle neither spends nor refunds the
+    /// allowance: with allowance 1 it empties the queue, takes the seq and leaves 1; the next
+    /// input is applied once and the one after it is refused.
+    #[test]
+    fn nh_clear_queue_in_battle_neither_spends_nor_refunds_the_allowance_wr261204_x3() {
+        let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
+        let fx = fixture();
+        let w = world(&fx);
+        w.join(a(), 1, character(1, vec![], ActionState::Idle));
+        w.set_intent(intent_allowing(1, vec![MoveInput::Jump], 5, 1));
+        w.battles.seed(&battle(
+            1,
+            a(),
+            crate::WILD_IDENTITY,
+            BattleOutcome::Ongoing,
+        ));
+        let rest = w.all_but_intent(1);
+        assert_eq!(fx.run_as_at(a(), at(T0), |ctx| clear_queue(ctx, 7)), Ok(()));
+        assert_eq!(
+            w.intent_full(1),
+            (vec![], 7, 1),
+            "emptied, seq taken, kept 1"
+        );
+        assert!(w.all_but_intent(1) == rest, "nothing else written");
+
+        assert_eq!(
+            fx.run_as_at(a(), at(T0), |ctx| enqueue_move(
+                ctx,
+                MoveInput::Face(Direction::East),
+                8
+            )),
+            Ok(()),
+            "the allowance left is still there"
+        );
+        assert_eq!(w.intent_full(1), (vec![], 8, 0));
+        assert_eq!(wo_intent_row(&w, 1).facing, Direction::East, "applied");
+        let before = w.whole();
+        assert_eq!(
+            fx.run_as_at(a(), at(T0), |ctx| enqueue_move(
+                ctx,
+                MoveInput::Face(Direction::North),
+                9
+            )),
+            Err(REJECT_IN_BATTLE.to_string()),
+            "and it was one unit, not two"
+        );
+        assert!(w.whole() == before, "refused before any write");
+    }
+
     /// A battler with no `move_intent` row has no allowance, in every battle role: both
     /// reducers answer the battle refusal and no row is seeded (the world byte-identical).
     /// Control: with the row in place, holding allowance 1, the same call is admitted.
@@ -1703,6 +2060,7 @@ mod nh {
     /// kills: the row seeded before the battle check; a missing row read as allowance left.
     #[test]
     fn nh_a_battler_without_an_intent_row_is_refused_and_no_row_is_seeded_wr261204j_3() {
+        let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Tick);
         for (label, player, opponent) in battle_roles() {
             let fx = fixture();
             let w = world(&fx);
@@ -1744,6 +2102,58 @@ mod nh {
         }
     }
 
+    /// With inputs applied at accept, a battler with no `move_intent` row is refused by both
+    /// reducers in every battle role and no row is seeded. Control: with the row in place,
+    /// holding allowance 1, the call is applied and spends it.
+    #[test]
+    fn nh_a_battler_without_an_intent_row_is_refused_and_no_row_is_seeded_wr261204_x3() {
+        let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
+        for (label, player, opponent) in battle_roles() {
+            let fx = fixture();
+            let w = world(&fx);
+            w.join(a(), 1, character(1, vec![], ActionState::Idle));
+            assert_eq!(
+                w.intents.remove(1),
+                1,
+                "{label}: PRECONDITION: no intent row"
+            );
+            w.battles
+                .seed(&battle(1, player, opponent, BattleOutcome::Ongoing));
+            let before = w.whole();
+            fx.reset_writes();
+            assert_eq!(
+                fx.run_as_at(a(), at(T0), |ctx| enqueue_move(ctx, MoveInput::Jump, 1)),
+                Err(REJECT_IN_BATTLE.to_string()),
+                "{label}: enqueue_move"
+            );
+            assert_eq!(
+                fx.run_as_at(a(), at(T0), |ctx| set_move(ctx, MoveInput::Jump, 2)),
+                Err(REJECT_IN_BATTLE.to_string()),
+                "{label}: set_move"
+            );
+            assert!(w.whole() == before, "{label}: refused before any write");
+            assert!(w.intents.rows().is_empty(), "{label}: no row seeded");
+            assert_eq!(fx.writes_to("move_intent"), 0, "{label}");
+
+            w.intents.seed(&intent_allowing(1, vec![], 0, 1));
+            assert_eq!(
+                fx.run_as_at(a(), at(T0), |ctx| enqueue_move(
+                    ctx,
+                    MoveInput::Face(Direction::East),
+                    1
+                )),
+                Ok(()),
+                "{label}: control: the row with allowance 1 admits the call"
+            );
+            assert_eq!(w.intent_full(1), (vec![], 1, 0), "{label}: control");
+            assert_eq!(
+                wo_intent_row(&w, 1).facing,
+                Direction::East,
+                "{label}: control: applied"
+            );
+        }
+    }
+
     /// Outside an Ongoing battle intake is free and the allowance is neither read nor changed:
     /// with a decided battle and allowance 0, with a decided battle and a leftover 2, and with
     /// no battle and a leftover 2, three admitted calls in a row leave it at its seeded value. Control:
@@ -1754,6 +2164,7 @@ mod nh {
     /// decided battle read as ongoing.
     #[test]
     fn nh_intake_outside_an_ongoing_battle_leaves_the_allowance_alone_wr261204j_3() {
+        let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Tick);
         let north = MoveInput::Step(Direction::North);
         let arms: [(&str, Option<BattleOutcome>, u8); 3] = [
             (
@@ -1838,6 +2249,104 @@ mod nh {
         assert_eq!(
             w.intent_full(1),
             (vec![north, MoveInput::Jump], 3, 1),
+            "control: decided, the rest is left alone"
+        );
+    }
+
+    /// With inputs applied at accept, intake outside an ongoing battle neither reads nor changes
+    /// the allowance: three applied calls leave it at its seeded value (a decided battle with 0, a
+    /// decided battle with 2, no battle with 2). Control: an ongoing battle spends one unit, and
+    /// once it is decided the next calls leave the rest.
+    #[test]
+    fn nh_intake_outside_an_ongoing_battle_leaves_the_allowance_alone_wr261204_x3() {
+        let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
+        let east = MoveInput::Face(Direction::East);
+        let north = MoveInput::Face(Direction::North);
+        let west = MoveInput::Face(Direction::West);
+        let arms: [(&str, Option<BattleOutcome>, u8); 3] = [
+            (
+                "a decided battle, allowance 0",
+                Some(BattleOutcome::SideAWins),
+                0,
+            ),
+            (
+                "a decided battle, leftover 2",
+                Some(BattleOutcome::SideBWins),
+                2,
+            ),
+            ("no battle, leftover 2", None, 2),
+        ];
+        for (label, outcome, allowance) in arms {
+            let fx = fixture();
+            let w = world(&fx);
+            w.join(a(), 1, character(1, vec![], ActionState::Idle));
+            w.set_intent(intent_allowing(1, vec![], 0, allowance));
+            if let Some(outcome) = outcome {
+                w.battles
+                    .seed(&battle(1, a(), crate::WILD_IDENTITY, outcome));
+            }
+            assert_eq!(
+                fx.run_as_at(a(), at(T0), |ctx| enqueue_move(ctx, east, 1)),
+                Ok(()),
+                "{label}: call 1"
+            );
+            assert_eq!(w.allowance(1), allowance, "{label}: call 1");
+            assert_eq!(
+                fx.run_as_at(a(), at(T0), |ctx| set_move(ctx, north, 2)),
+                Ok(()),
+                "{label}: call 2"
+            );
+            assert_eq!(w.allowance(1), allowance, "{label}: call 2");
+            assert_eq!(
+                fx.run_as_at(a(), at(T0), |ctx| enqueue_move(ctx, west, 3)),
+                Ok(()),
+                "{label}: call 3"
+            );
+            assert_eq!(w.intent_full(1), (vec![], 3, allowance), "{label}: call 3");
+            assert_eq!(
+                wo_intent_row(&w, 1).facing,
+                Direction::West,
+                "{label}: applied"
+            );
+        }
+
+        let fx = fixture();
+        let w = world(&fx);
+        w.join(a(), 1, character(1, vec![], ActionState::Idle));
+        w.set_intent(intent_allowing(1, vec![], 0, 2));
+        w.battles.seed(&battle(
+            1,
+            a(),
+            crate::WILD_IDENTITY,
+            BattleOutcome::Ongoing,
+        ));
+        assert_eq!(
+            fx.run_as_at(a(), at(T0), |ctx| enqueue_move(ctx, east, 1)),
+            Ok(())
+        );
+        assert_eq!(
+            w.allowance(1),
+            1,
+            "control: an ongoing battle spends one unit"
+        );
+        assert_eq!(w.battles.remove(a()), 1);
+        w.battles.seed(&battle(
+            1,
+            a(),
+            crate::WILD_IDENTITY,
+            BattleOutcome::SideAWins,
+        ));
+        assert_eq!(
+            fx.run_as_at(a(), at(T0), |ctx| set_move(ctx, north, 2)),
+            Ok(())
+        );
+        assert_eq!(
+            fx.run_as_at(a(), at(T0), |ctx| enqueue_move(ctx, west, 3)),
+            Ok(())
+        );
+        assert_eq!(
+            w.intent_full(1),
+            (vec![], 3, 1),
             "control: decided, the rest is left alone"
         );
     }
@@ -2200,6 +2709,7 @@ mod nh {
     /// written back (the same step drains twice).
     #[test]
     fn nh_a_drain_publishes_position_queue_and_ack_in_one_character_write() {
+        let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Tick);
         let fx = fixture();
         let w = world(&fx);
         let walk = Walk::new();
@@ -2238,6 +2748,7 @@ mod nh {
     /// character write per step / an intent write on an idle tick.
     #[test]
     fn nh_a_held_walk_is_one_character_write_per_step_and_an_idle_tick_is_none() {
+        let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Tick);
         let fx = fixture();
         let w = world(&fx);
         let walk = Walk::new();
@@ -2997,6 +3508,7 @@ mod nh {
     /// applied / the ack not published / the queue not drained.
     #[test]
     fn nh_a_face_toward_a_direction_not_faced_turns_in_place_and_acks_np_c1_3() {
+        let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Tick);
         let fx = fixture();
         let w = world(&fx);
         assert!(
@@ -3196,6 +3708,7 @@ mod nh {
     /// moves) / the second input dropped / both drained in one tick.
     #[test]
     fn nh_two_faces_toward_a_new_direction_turn_then_step_np_c1_4() {
+        let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Tick);
         let fx = fixture();
         let w = world(&fx);
         assert!(
@@ -3232,6 +3745,61 @@ mod nh {
         assert_eq!(w.published(1), (vec![], 2), "tick 2: drained");
     }
 
+    /// With inputs applied at accept, two `Face(East)` for a player facing South on spawn (1,1)
+    /// are applied in order: the first turns in place, the second, judged against the facing the
+    /// first left, steps to (2,1), Walking; the next tick publishes the step.
+    #[test]
+    fn nh_two_faces_toward_a_new_direction_turn_then_step_wr261204_x3() {
+        let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
+        let fx = fixture();
+        let w = world(&fx);
+        assert!(
+            zone0_plain(game_core::TilePos { x: 2, y: 1 }),
+            "PRECONDITION: the east neighbour of spawn is plain floor"
+        );
+        w.join(a(), 1, character(1, vec![], ActionState::Idle));
+        let face = MoveInput::Face(Direction::East);
+        assert_eq!(
+            fx.run_as_at(a(), at(T0), |ctx| enqueue_move(ctx, face, 1)),
+            Ok(())
+        );
+        let r = wo_intent_row(&w, 1);
+        assert_eq!(
+            (r.pos, r.facing, r.action),
+            (
+                Some(game_core::TilePos { x: 1, y: 1 }),
+                Direction::East,
+                ActionState::Idle
+            ),
+            "the first: the turn"
+        );
+        assert_eq!(
+            fx.run_as_at(a(), at(T0), |ctx| enqueue_move(ctx, face, 2)),
+            Ok(())
+        );
+        let r = wo_intent_row(&w, 1);
+        assert_eq!(
+            (r.queue, r.last_input_seq, r.pos, r.facing, r.action),
+            (
+                vec![],
+                2,
+                Some(game_core::TilePos { x: 2, y: 1 }),
+                Direction::East,
+                ActionState::Walking
+            ),
+            "the second: the step"
+        );
+
+        Walk::tick(&fx, T0 + 200);
+        let ch = w.character(1);
+        assert_eq!(
+            (ch.tile_x, ch.tile_y, ch.facing, ch.action),
+            (2, 1, Direction::East, ActionState::Walking),
+            "the tick publishes the step"
+        );
+        assert_eq!(w.published(1), (vec![], 2));
+    }
+
     /// The intake battle lock applies to `Face`, in each of
     /// the three battle roles: `enqueue_move(Face)` and `set_move(Face)` are
     /// refused with the battle-lock error and write nothing. Control: once the
@@ -3242,6 +3810,7 @@ mod nh {
     /// as a different input.
     #[test]
     fn nh_intake_refuses_a_face_during_an_ongoing_battle_in_either_role_np_c1_5() {
+        let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Tick);
         let arms: [(&str, Identity, Identity); 3] = [
             ("side A vs wild", a(), crate::WILD_IDENTITY),
             ("side A vs player", a(), b()),
@@ -3279,6 +3848,54 @@ mod nh {
         }
     }
 
+    /// With inputs applied at accept, `enqueue_move(Face)` and `set_move(Face)` are refused in
+    /// every battle role and write nothing. Control: once the battle is decided the same
+    /// `enqueue_move(Face)` is applied as a turn, nothing queued.
+    #[test]
+    fn nh_intake_refuses_a_face_during_an_ongoing_battle_in_either_role_wr261204_x3() {
+        let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
+        let face = MoveInput::Face(Direction::East);
+        for (label, player, opponent) in battle_roles() {
+            let fx = fixture();
+            let w = world(&fx);
+            w.join(a(), 1, character(1, vec![], ActionState::Idle));
+            w.battles
+                .seed(&battle(1, player, opponent, BattleOutcome::Ongoing));
+            let before = w.snapshot();
+            assert_eq!(
+                fx.run_as_at(a(), at(T0), |ctx| enqueue_move(ctx, face, 1)),
+                Err(REJECT_IN_BATTLE.to_string()),
+                "{label}: enqueue_move(Face)"
+            );
+            assert_eq!(
+                fx.run_as_at(a(), at(T0), |ctx| set_move(ctx, face, 2)),
+                Err(REJECT_IN_BATTLE.to_string()),
+                "{label}: set_move(Face)"
+            );
+            assert_eq!(w.snapshot(), before, "{label}: refused before any write");
+
+            assert_eq!(w.battles.remove(player), 1);
+            w.battles
+                .seed(&battle(1, player, opponent, BattleOutcome::SideAWins));
+            assert_eq!(
+                fx.run_as_at(a(), at(T0), |ctx| enqueue_move(ctx, face, 3)),
+                Ok(()),
+                "{label}: a decided battle does not lock intake"
+            );
+            let r = wo_intent_row(&w, 1);
+            assert_eq!(
+                (r.queue, r.last_input_seq, r.pos, r.facing),
+                (
+                    vec![],
+                    3,
+                    Some(game_core::TilePos { x: 1, y: 1 }),
+                    Direction::East
+                ),
+                "{label}: turned in place at accept"
+            );
+        }
+    }
+
     /// Zone 0 around spawn: (1,1) has the border wall to its north at (1,0) and
     /// plain floor to its east at (2,1).
     fn assert_spawn_wall_north_floor_east() {
@@ -3301,6 +3918,7 @@ mod nh {
     /// `Face` that only turned.
     #[test]
     fn nh_a_turn_takes_its_own_tick_ahead_of_a_queued_step_np_c1_4() {
+        let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Tick);
         let fx = fixture();
         let w = world(&fx);
         assert_spawn_wall_north_floor_east();
@@ -3349,6 +3967,7 @@ mod nh {
     /// the row already faces `d` / a `Face` behind a `Step` not queued.
     #[test]
     fn nh_a_face_is_judged_against_the_facing_the_input_before_it_left_np_c1_4() {
+        let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Tick);
         let fx = fixture();
         let w = world(&fx);
         assert_spawn_wall_north_floor_east();
@@ -3389,6 +4008,61 @@ mod nh {
         assert_eq!(w.published(1), (vec![], 2), "tick 2: drained");
     }
 
+    /// With inputs applied at accept, a `Face` is judged against the facing the input before
+    /// it left: a player facing East on (1,1) sends `Step(North)` then `Face(East)`. The step
+    /// bumps the wall at (1,0) and leaves it facing North, so the `Face(East)` is a turn back to
+    /// East on (1,1), not a step to (2,1).
+    #[test]
+    fn nh_a_face_is_judged_against_the_facing_the_input_before_it_left_wr261204_x3() {
+        let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
+        let fx = fixture();
+        let w = world(&fx);
+        assert_spawn_wall_north_floor_east();
+        w.join(
+            a(),
+            1,
+            Character {
+                facing: Direction::East,
+                ..character(1, vec![], ActionState::Idle)
+            },
+        );
+        let spawn = Some(game_core::TilePos { x: 1, y: 1 });
+        assert_eq!(
+            fx.run_as_at(a(), at(T0), |ctx| enqueue_move(
+                ctx,
+                MoveInput::Step(Direction::North),
+                1
+            )),
+            Ok(())
+        );
+        let r = wo_intent_row(&w, 1);
+        assert_eq!(
+            (r.pos, r.facing),
+            (spawn, Direction::North),
+            "the bump turns it North"
+        );
+        assert_eq!(
+            fx.run_as_at(a(), at(T0), |ctx| enqueue_move(
+                ctx,
+                MoveInput::Face(Direction::East),
+                2
+            )),
+            Ok(())
+        );
+        let r = wo_intent_row(&w, 1);
+        assert_eq!(
+            (r.queue, r.last_input_seq, r.pos, r.facing, r.prev_kind),
+            (
+                vec![],
+                2,
+                spawn,
+                Direction::East,
+                Some(game_core::MoveKind::Turn(Direction::East))
+            ),
+            "a turn back to East, not a step"
+        );
+    }
+
     /// `set_move` carries a `Face` as sent: a player facing South on (1,1)
     /// replaces its queue with `Face(East)` as seq 4; one tick turns it in
     /// place and publishes the drained queue with the ack.
@@ -3396,6 +4070,7 @@ mod nh {
     /// kills: `set_move` converting `Face(d)` into `Step(d)`.
     #[test]
     fn nh_set_move_carries_a_face_like_enqueue_move_np_c1_3() {
+        let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Tick);
         let fx = fixture();
         let w = world(&fx);
         assert_spawn_wall_north_floor_east();
@@ -3416,6 +4091,44 @@ mod nh {
             "turned in place"
         );
         assert_eq!(w.published(1), (vec![], 4), "drained and acked");
+    }
+
+    /// With inputs applied at accept, `set_move` carries a `Face` as sent: a player facing
+    /// South on (1,1) sends `Face(East)` as seq 4, which turns it in place in the call; the
+    /// next tick publishes the turn with the ack.
+    #[test]
+    fn nh_set_move_carries_a_face_like_enqueue_move_wr261204_x3() {
+        let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
+        let fx = fixture();
+        let w = world(&fx);
+        assert_spawn_wall_north_floor_east();
+        w.join(a(), 1, character(1, vec![], ActionState::Idle));
+        let face = MoveInput::Face(Direction::East);
+        assert_eq!(
+            fx.run_as_at(a(), at(T0), |ctx| set_move(ctx, face, 4)),
+            Ok(())
+        );
+        let r = wo_intent_row(&w, 1);
+        assert_eq!(
+            (r.queue, r.last_input_seq, r.pos, r.facing, r.action),
+            (
+                vec![],
+                4,
+                Some(game_core::TilePos { x: 1, y: 1 }),
+                Direction::East,
+                ActionState::Idle
+            ),
+            "turned in place at accept"
+        );
+
+        Walk::tick(&fx, T0 + 100);
+        let ch = w.character(1);
+        assert_eq!(
+            (ch.tile_x, ch.tile_y, ch.facing, ch.action),
+            (1, 1, Direction::East, ActionState::Idle),
+            "turned in place"
+        );
+        assert_eq!(w.published(1), (vec![], 4), "acked");
     }
 
     /// A `Face` at the head of a battler's queue drains like any input, in either battle
@@ -6232,6 +6945,7 @@ mod nh {
     /// kills: a save moved into (or added to) the tick or a move reducer.
     #[test]
     fn sr11_moving_never_writes_the_saved_position() {
+        let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Tick);
         let (zone, warp, start, dir) = sr10_warp();
         let fx = fixture();
         let q = qf5_world(&fx);
@@ -6291,6 +7005,79 @@ mod nh {
         assert_eq!(w.character(1).zone_id, warp.to_zone, "the step warped");
         assert!(fx.writes_to("character") > 0, "the walk did write rows");
         // A tick with nothing queued, in the zone the walker is now in.
+        let dest = w
+            .armed()
+            .into_iter()
+            .find(|&(z, _)| z == warp.to_zone)
+            .expect("the destination is armed")
+            .1;
+        tick(warp.to_zone, dest, T0 + 400);
+        // The emptied source zone's disarming tick.
+        tick(zone, 7, T0 + 400);
+
+        assert_eq!(fx.writes_to("last_position"), 0);
+        assert_eq!(to_vec(&saved.rows()).unwrap(), to_vec(&vec![row]).unwrap());
+    }
+
+    /// With inputs applied at accept, moving never writes the saved position: the three
+    /// intent reducers (a turn, a cancel, a step that warps in the call), a tick of the
+    /// destination and the source zone's disarming tick make no write call to `last_position`,
+    /// and the walker's saved row is byte-identical after.
+    #[test]
+    fn sr11_moving_never_writes_the_saved_position_wr261204_x3() {
+        let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
+        let (zone, warp, start, dir) = sr10_warp();
+        let fx = fixture();
+        let q = qf5_world(&fx);
+        let w = &q.w;
+        let saved = fx
+            .table::<LastPosition>("last_position", "owner_identity", |r| r.owner_identity)
+            .writable()
+            .unique();
+        let row = sr11_saved(a(), 1, 2, 4, Direction::West);
+        saved.seed(&row);
+        // The walker stands on the warp's approach tile with its back to the warp: a turn to
+        // `dir`, then one step in `dir` warps.
+        w.join(
+            a(),
+            1,
+            Character {
+                zone_id: zone,
+                tile_x: start.x,
+                tile_y: start.y,
+                facing: opposite(dir),
+                ..character(1, vec![], ActionState::Idle)
+            },
+        );
+        w.ticks.seed(&sr10_row(7, zone));
+        fx.reset_writes();
+
+        assert_eq!(
+            fx.run_as_at(a(), at(T0), |ctx| set_move(ctx, MoveInput::Face(dir), 1)),
+            Ok(())
+        );
+        assert_eq!(fx.run_as_at(a(), at(T0), |ctx| clear_queue(ctx, 2)), Ok(()));
+        assert_eq!(
+            fx.run_as_at(a(), at(T0 + 200), |ctx| enqueue_move(
+                ctx,
+                MoveInput::Step(dir),
+                3
+            )),
+            Ok(())
+        );
+        assert_eq!(w.character(1).zone_id, warp.to_zone, "the step warped");
+        assert!(fx.writes_to("character") > 0, "the walk did write rows");
+        let tick = |zone: u32, id: u64, now: i64| {
+            let sched = MovementTickSchedule {
+                id,
+                zone_id: zone,
+                scheduled_at: ScheduleAt::Time(at(now)),
+            };
+            assert_eq!(
+                fx.run_as_at(w_module(), at(now), |ctx| movement_tick(ctx, sched)),
+                Ok(())
+            );
+        };
         let dest = w
             .armed()
             .into_iter()
@@ -8367,6 +9154,7 @@ mod nh {
     /// the accepted input queued (or drains it) after the relocation.
     #[test]
     fn nh_an_input_accepted_before_the_tick_keeps_the_pending_relocation_wr261204k_1() {
+        let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Tick);
         let west = MoveInput::Step(Direction::West);
         for label in ["enqueue_move", "set_move", "clear_queue"] {
             let fx = fixture();
@@ -9052,6 +9840,7 @@ mod nh {
     /// `move_intent` write that accepts it; a later press replaces both values.
     #[test]
     fn nh_an_accepted_face_or_step_holds_its_direction_for_two_seconds_wr261204_w1() {
+        let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Tick);
         let fx = fixture();
         let w = world(&fx);
         w.join(a(), 1, character(1, vec![], ActionState::Idle));
@@ -9096,9 +9885,57 @@ mod nh {
         );
     }
 
+    /// With inputs applied at accept, an accepted `Face(d)` or `Step(d)` holds `d` until 2_000 ms
+    /// after its accept, in the one `move_intent` write that applies it; a later press replaces
+    /// both values.
+    #[test]
+    fn nh_an_accepted_face_or_step_holds_its_direction_for_two_seconds_wr261204_x3() {
+        let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
+        let fx = fixture();
+        let w = world(&fx);
+        assert_spawn_wall_north_floor_east();
+        w.join(a(), 1, character(1, vec![], ActionState::Idle));
+        let east = MoveInput::Face(Direction::East);
+        let north = MoveInput::Step(Direction::North);
+
+        fx.reset_writes();
+        assert_eq!(
+            fx.run_as_at(a(), at(T0), |ctx| enqueue_move(ctx, east, 1)),
+            Ok(())
+        );
+        assert_eq!(
+            w_held(&w, 1),
+            (Some(Direction::East), T0 + 2_000),
+            "a Face(East) accepted at T0 holds East until T0 + 2_000"
+        );
+        assert_eq!(
+            w_writes(&fx),
+            (1, 0, 0),
+            "the hold rides the one move_intent write that applies the Face"
+        );
+
+        fx.reset_writes();
+        assert_eq!(
+            fx.run_as_at(a(), at(T0 + 700), |ctx| enqueue_move(ctx, north, 2)),
+            Ok(())
+        );
+        assert_eq!(
+            w_held(&w, 1),
+            (Some(Direction::North), T0 + 2_700),
+            "a later Step(North) replaces the direction and the deadline"
+        );
+        assert_eq!(
+            w_writes(&fx),
+            (1, 0, 0),
+            "the replaced hold rides the one move_intent write that applies the Step"
+        );
+        assert_eq!(w.intent(1), (vec![], 2), "applied: nothing queued");
+    }
+
     /// `set_move` holds the direction of the `Step(d)` or `Face(d)` it accepts, like `enqueue_move`.
     #[test]
     fn nh_set_move_holds_the_direction_of_its_step_or_face_wr261204_w1() {
+        let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Tick);
         let fx = fixture();
         let w = world(&fx);
         w.join(a(), 1, character(1, vec![], ActionState::Idle));
@@ -9129,10 +9966,52 @@ mod nh {
         assert_eq!(w.intent(1), (vec![south], 2), "set_move replaced the queue");
     }
 
+    /// With inputs applied at accept, `set_move` holds the direction of the `Step(d)` or
+    /// `Face(d)` it applies, like `enqueue_move`.
+    #[test]
+    fn nh_set_move_holds_the_direction_of_its_step_or_face_wr261204_x3() {
+        let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
+        let fx = fixture();
+        let w = world(&fx);
+        assert_spawn_wall_north_floor_east();
+        w.join(a(), 1, character(1, vec![], ActionState::Idle));
+        let north = MoveInput::Step(Direction::North);
+        let south = MoveInput::Face(Direction::South);
+
+        fx.reset_writes();
+        assert_eq!(
+            fx.run_as_at(a(), at(T0 + 40), |ctx| set_move(ctx, north, 1)),
+            Ok(())
+        );
+        assert_eq!(
+            w_held(&w, 1),
+            (Some(Direction::North), T0 + 40 + game_core::HELD_TTL_MS),
+            "set_move Step(North) holds North for HELD_TTL_MS"
+        );
+        assert_eq!(w_writes(&fx), (1, 0, 0), "in its one move_intent write");
+
+        assert_eq!(
+            fx.run_as_at(a(), at(T0 + 90), |ctx| set_move(ctx, south, 2)),
+            Ok(())
+        );
+        assert_eq!(
+            w_held(&w, 1),
+            (Some(Direction::South), T0 + 90 + game_core::HELD_TTL_MS),
+            "set_move Face(South) replaces the hold"
+        );
+        let r = wo_intent_row(&w, 1);
+        assert_eq!(
+            (r.queue, r.last_input_seq, r.facing),
+            (vec![], 2, Direction::South),
+            "applied: nothing queued"
+        );
+    }
+
     /// A `Jump` accepted by either reducer leaves the held direction and its deadline as the last
     /// press set them.
     #[test]
     fn nh_a_jump_leaves_the_held_direction_and_its_deadline_alone_wr261204_w1() {
+        let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Tick);
         let fx = fixture();
         let w = world(&fx);
         w.join(a(), 1, character(1, vec![], ActionState::Idle));
@@ -9173,6 +10052,61 @@ mod nh {
             w.intent(1),
             (vec![MoveInput::Jump], 3),
             "the Jump was accepted"
+        );
+    }
+
+    /// With inputs applied at accept, a `Jump` applied by either reducer leaves the held
+    /// direction and its deadline as the last press set them.
+    #[test]
+    fn nh_a_jump_leaves_the_held_direction_and_its_deadline_alone_wr261204_x3() {
+        let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
+        for x in 2..=3 {
+            assert!(
+                zone0_plain(game_core::TilePos { x, y: 1 }),
+                "PRECONDITION: ({x},1) east of spawn is plain floor"
+            );
+        }
+        let fx = fixture();
+        let w = world(&fx);
+        w.join(a(), 1, character(1, vec![], ActionState::Idle));
+        assert_eq!(
+            fx.run_as_at(a(), at(T0), |ctx| enqueue_move(
+                ctx,
+                MoveInput::Face(Direction::East),
+                1
+            )),
+            Ok(())
+        );
+        let held = (Some(Direction::East), T0 + 2_000);
+        assert_eq!(w_held(&w, 1), held, "PRECONDITION: the Face holds East");
+
+        assert_eq!(
+            fx.run_as_at(a(), at(T0 + 600), |ctx| enqueue_move(
+                ctx,
+                MoveInput::Jump,
+                2
+            )),
+            Ok(())
+        );
+        assert_eq!(
+            w_held(&w, 1),
+            held,
+            "an enqueued Jump neither clears nor refreshes the hold"
+        );
+        assert_eq!(
+            fx.run_as_at(a(), at(T0 + 900), |ctx| set_move(ctx, MoveInput::Jump, 3)),
+            Ok(())
+        );
+        assert_eq!(
+            w_held(&w, 1),
+            held,
+            "a set_move Jump neither clears nor refreshes the hold"
+        );
+        let r = wo_intent_row(&w, 1);
+        assert_eq!(
+            (r.queue, r.last_input_seq, r.prev_kind),
+            (vec![], 3, Some(game_core::MoveKind::Jump)),
+            "the Jump was applied"
         );
     }
 
@@ -9410,6 +10344,7 @@ mod nh {
     /// not touched.
     #[test]
     fn nh_a_battle_starts_allowance_grant_clears_the_battlers_held_direction_wr261204_w1() {
+        let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Tick);
         let fx = fixture();
         let w = world(&fx);
         w.join(a(), 1, character(1, vec![], ActionState::Idle));
@@ -9443,6 +10378,65 @@ mod nh {
             (row.queue, row.last_input_seq, row.lock_allowance),
             (vec![east], 1, game_core::lock_allowance(1)),
             "A's queue and seq are kept and the allowance granted"
+        );
+        assert_eq!(
+            to_vec(&wo_intent_row(&w, 2)).unwrap(),
+            b_before,
+            "B's intent row, its hold included, is not the start's to change"
+        );
+    }
+
+    /// With inputs applied at accept, a battle start's lock-allowance grant clears the
+    /// battler's held direction, keeps its seq and private walk state, and grants the allowance
+    /// of its slots (none starts after the start); another player's row is not touched.
+    #[test]
+    fn nh_a_battle_starts_allowance_grant_clears_the_battlers_held_direction_wr261204_x3() {
+        let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
+        let fx = fixture();
+        let w = world(&fx);
+        w.join(a(), 1, character(1, vec![], ActionState::Idle));
+        w.join(b(), 2, character(2, vec![], ActionState::Idle));
+        assert_eq!(
+            fx.run_as_at(a(), at(T0), |ctx| enqueue_move(
+                ctx,
+                MoveInput::Face(Direction::East),
+                1
+            )),
+            Ok(())
+        );
+        assert_eq!(
+            fx.run_as_at(b(), at(T0), |ctx| enqueue_move(
+                ctx,
+                MoveInput::Step(Direction::North),
+                1
+            )),
+            Ok(())
+        );
+        assert_eq!(
+            w_held(&w, 1),
+            (Some(Direction::East), T0 + 2_000),
+            "PRECONDITION: A holds East"
+        );
+        let a_walk = {
+            let r = wo_intent_row(&w, 1);
+            (r.pos, r.facing, r.slot_start_ms)
+        };
+        let b_before = to_vec(&wo_intent_row(&w, 2)).unwrap();
+
+        fx.run_as_at(w_module(), at(T0 + 100), |ctx| {
+            crate::movement::grant_lock_allowance(ctx, a())
+        });
+        let row = wo_intent_row(&w, 1);
+        assert_eq!(row.held, None, "the battle start clears A's held direction");
+        assert_eq!(
+            (row.queue, row.last_input_seq, row.lock_allowance),
+            (vec![], 1, game_core::lock_allowance(0)),
+            "A's seq is kept and the allowance granted"
+        );
+        assert_eq!(
+            (row.pos, row.facing, row.slot_start_ms),
+            a_walk,
+            "A's private walk state is kept"
         );
         assert_eq!(
             to_vec(&wo_intent_row(&w, 2)).unwrap(),
@@ -9485,6 +10479,7 @@ mod nh {
     /// `held = false`.
     #[test]
     fn nh_a_warp_step_clears_the_held_direction_and_publishes_held_false_wr261204_w1() {
+        let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Tick);
         let (zone, warp, start, dir) = sr10_warp();
         let fx = fixture();
         let w = world(&fx);
@@ -9692,6 +10687,7 @@ mod nh {
     /// exactly one `character` write at T0 + 2_001, and nothing after.
     #[test]
     fn nh_a_lapsed_hold_is_published_held_false_once_on_the_first_tick_past_it_wr261204_w3() {
+        let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Tick);
         let fx = fixture();
         let w = world(&fx);
         let walk = Walk::new();
@@ -9709,6 +10705,64 @@ mod nh {
 
         Walk::tick(&fx, T0 + 1_000);
         assert_eq!(tick_writes(&fx), (1, 0), "PRECONDITION: the settle to Idle");
+        assert!(w.character(1).held, "held true at T0 + 1_000");
+
+        Walk::tick(&fx, T0 + 2_000);
+        assert_eq!(
+            tick_writes(&fx),
+            (0, 0),
+            "at exactly T0 + 2_000 the hold still stands: nothing to write"
+        );
+        assert!(w.character(1).held, "held true at T0 + 2_000");
+
+        Walk::tick(&fx, T0 + 2_001);
+        assert_eq!(
+            fx.writes_to("character"),
+            1,
+            "1 ms past the deadline: exactly one character write"
+        );
+        assert!(
+            !w.character(1).held,
+            "the lapsed hold is published held false"
+        );
+
+        Walk::tick(&fx, T0 + 2_201);
+        assert_eq!(tick_writes(&fx), (0, 0), "the next tick writes nothing");
+        assert!(!w.character(1).held);
+    }
+
+    /// With inputs applied at accept, a press held at T0 is published `held = true` while
+    /// `now <= T0 + 2_000` (the step's publish, the settle at T0 + 1_000, nothing written at
+    /// exactly T0 + 2_000), then `held = false` in exactly one `character` write at T0 + 2_001,
+    /// and nothing after.
+    #[test]
+    fn nh_a_lapsed_hold_is_published_held_false_once_on_the_first_tick_past_it_wr261204_x3() {
+        let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
+        let fx = fixture();
+        let w = world(&fx);
+        let walk = Walk::new();
+        w.join(a(), 1, walk.character(vec![], 0));
+        assert_eq!(
+            fx.run_as_at(a(), at(T0), |ctx| enqueue_move(ctx, walk.step(), 1)),
+            Ok(())
+        );
+        let from = state_of(&w.character(1)).pos;
+
+        Walk::tick(&fx, T0 + 100);
+        assert_eq!(
+            fx.writes_to("character"),
+            1,
+            "PRECONDITION: the step published"
+        );
+        assert_ne!(state_of(&w.character(1)).pos, from, "PRECONDITION: moved");
+        assert!(w.character(1).held, "the step's publish carries held true");
+
+        Walk::tick(&fx, T0 + 1_000);
+        assert_eq!(
+            fx.writes_to("character"),
+            1,
+            "PRECONDITION: the settle to Idle"
+        );
         assert!(w.character(1).held, "held true at T0 + 1_000");
 
         Walk::tick(&fx, T0 + 2_000);

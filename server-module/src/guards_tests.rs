@@ -2357,6 +2357,7 @@ fn ts0b_boxed_monster(monster_id: u64, owner: spacetimedb::Identity) -> crate::s
 /// kills: the escrow read hoisted out of the has-a-party arm, anywhere in the reducer.
 #[test]
 fn enqueue_move_without_a_party_reads_no_trade_offer_index_ts0b() {
+    let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Tick);
     use crate::movement::enqueue_move;
     use game_core::MoveInput;
 
@@ -2502,6 +2503,153 @@ fn enqueue_move_without_a_party_reads_no_trade_offer_index_ts0b() {
             "positive control FAIL: a direct `escrowed_monster_ids_of` call must ask the host \
              for `{name}`, but the recorder holds {after_read:?}. Without this the negative \
              half above proves nothing (a mis-spelled name or a dead recorder passes it)."
+        );
+    }
+}
+
+/// With inputs applied at accept, `enqueue_move` for a joined caller with NO party monster
+/// and its private walk state seeded applies the move and asks the host for no `trade_offer`
+/// index and no `character` row. Positive control after the move: a direct
+/// `escrowed_monster_ids_of` call makes both role-index names appear in the recorder.
+#[test]
+fn enqueue_move_without_a_party_reads_no_trade_offer_index_wr261204_x3() {
+    let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
+    use crate::movement::enqueue_move;
+    use game_core::{Direction, MoveInput, TilePos};
+
+    let fx = crate::native_host_tests::fixture();
+    let me = ts0b_id(TS0B_OWNER);
+    let players = fx
+        .table::<crate::schema::Player>("player", "identity", |r| r.identity)
+        .writable()
+        .unique();
+    let characters = fx
+        .table_keyed::<crate::schema::Character, u64>("character", "entity_id", |r| r.entity_id)
+        .writable()
+        .unique();
+    let intents = fx
+        .table_keyed::<crate::schema::MoveIntent, u64>("move_intent", "entity_id", |r| r.entity_id)
+        .writable()
+        .unique();
+    let monsters =
+        fx.table::<crate::schema::Monster>("monster", "owner_identity", |r| r.owner_identity);
+    let _ = fx.table_composite::<crate::schema::Monster, spacetimedb::Identity, u8>(
+        "monster",
+        ["owner_identity", "party_slot"],
+        |r| (r.owner_identity, r.party_slot),
+    );
+    intents.seed(&crate::schema::MoveIntent {
+        entity_id: 7,
+        queue: vec![],
+        last_input_seq: 0,
+        lock_allowance: 0,
+        pending_relocation: None,
+        held: None,
+        held_until_ms: 0,
+        pos: Some(TilePos { x: 1, y: 1 }),
+        zone_id: 0,
+        facing: Direction::South,
+        action: game_core::ActionState::Idle,
+        slot_start_ms: 0,
+        slot_dur_ms: 0,
+        prev_kind: None,
+        stepped_since_press: false,
+        pending_effect: None,
+        prev_slot_start_ms: 0,
+    });
+    players.seed(&crate::schema::Player {
+        identity: me,
+        entity_id: 7,
+        name: String::new(),
+        online: true,
+        discriminator: 0,
+        lead_level: 0,
+    });
+    characters.seed(&crate::schema::Character {
+        entity_id: 7,
+        zone_id: 0,
+        tile_x: 1,
+        tile_y: 1,
+        facing: Direction::South,
+        action: game_core::ActionState::Idle,
+        move_started_at_ms: 0,
+        sprite_id: 0,
+        move_queue: vec![],
+        acked_seq: 0,
+        written_at_ms: 0,
+        held: false,
+    });
+    monsters.seed(&ts0b_boxed_monster(61, me));
+    ts0b_offer_table(&fx).seed(&ts0b_offer(
+        1,
+        (me, vec![61], vec![(7, 1)], 1),
+        (ts0b_id(TS0B_PARTNER_1), vec![62], vec![(7, 2)], 2),
+        game_core::TradeStatus::Pending,
+    ));
+
+    let moved = fx.run_as(me, |ctx| {
+        enqueue_move(ctx, MoveInput::Face(Direction::East), 1)
+    });
+    assert_eq!(moved, Ok(()), "fixture: the move is accepted");
+    let applied: Vec<_> = intents
+        .rows()
+        .into_iter()
+        .map(|i| (i.entity_id, i.queue, i.last_input_seq, i.facing))
+        .collect();
+    assert_eq!(
+        applied,
+        vec![(7, vec![], 1, Direction::East)],
+        "fixture: the move is applied on the caller's one move_intent row"
+    );
+    let published: Vec<_> = characters
+        .rows()
+        .into_iter()
+        .map(|c| (c.move_queue, c.acked_seq, c.facing))
+        .collect();
+    assert_eq!(
+        published,
+        vec![(vec![], 0, Direction::South)],
+        "the accepted move does not touch the caller's character row"
+    );
+
+    let after_move = fx.requested_indexes();
+    assert!(
+        after_move
+            .iter()
+            .any(|n| n.as_str() == "move_intent_entity_id_idx_btree"),
+        "recorder control: the intent row is read; the recorder holds {after_move:?}"
+    );
+    assert!(
+        !after_move
+            .iter()
+            .any(|n| n.as_str() == "character_entity_id_idx_btree"),
+        "a caller whose private walk state is seeded is not read from the character row: \
+         {after_move:?}"
+    );
+    let trade_reads: Vec<&String> = after_move
+        .iter()
+        .filter(|name| name.starts_with("trade_offer_"))
+        .collect();
+    assert!(
+        trade_reads.is_empty(),
+        "a caller with no party monster asks for no trade-offer index: {trade_reads:?}"
+    );
+
+    let escrowed = escrowed_monster_ids_of(&fx.ctx(), me);
+    assert_eq!(
+        escrowed,
+        vec![61, 62],
+        "positive control: the caller's one active offer escrows monsters 61 and 62"
+    );
+    let after_read = fx.requested_indexes();
+    for name in [
+        "trade_offer_initiator_idx_btree",
+        "trade_offer_counterparty_idx_btree",
+    ] {
+        assert!(
+            after_read.iter().any(|n| n.as_str() == name),
+            "positive control: the direct call asks for `{name}`; the recorder holds \
+             {after_read:?}"
         );
     }
 }

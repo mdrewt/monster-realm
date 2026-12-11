@@ -9628,6 +9628,7 @@ fn wo_arm_surge(
 #[test]
 fn a_wild_battle_lost_to_the_last_knockout_heals_the_party_and_asks_for_the_relocation_wr261204k_1()
 {
+    let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Tick);
     wo_assert_shipped_destination();
     let fx = fixture();
     let (w, tables) = wo_world(&fx);
@@ -9750,6 +9751,7 @@ fn a_wild_battle_lost_to_the_last_knockout_heals_the_party_and_asks_for_the_relo
 #[test]
 fn a_pvp_battle_whites_out_the_side_whose_party_fell_and_leaves_the_winner_as_the_battle_left_it_wr261204k_1(
 ) {
+    let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Tick);
     wo_assert_shipped_destination();
     let fx = fixture();
     let (w, _tables) = wo_world(&fx);
@@ -9831,6 +9833,7 @@ fn a_pvp_battle_whites_out_the_side_whose_party_fell_and_leaves_the_winner_as_th
 /// or a request lost by visiting the one identity once per side.
 #[test]
 fn a_practice_battle_that_fells_the_players_whole_party_whites_it_out_once_wr261204k_1() {
+    let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Tick);
     wo_assert_shipped_destination();
     let fx = fixture();
     let (w, _tables) = wo_world(&fx);
@@ -9928,6 +9931,7 @@ fn a_practice_battle_that_fells_the_players_whole_party_whites_it_out_once_wr261
 /// 0 HP is stranded.
 #[test]
 fn an_unloadable_battle_closed_with_every_party_unit_down_whites_the_player_out_wr261204k_1() {
+    let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Tick);
     wo_assert_shipped_destination();
     let fx = fixture();
     let (w, _tables) = wo_world(&fx);
@@ -9968,6 +9972,7 @@ fn an_unloadable_battle_closed_with_every_party_unit_down_whites_the_player_out_
 /// forgets the published queue or rewinds the ack.
 #[test]
 fn a_whiteout_gives_a_character_without_an_intent_row_one_that_carries_the_request_wr261204k_1() {
+    let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Tick);
     wo_assert_shipped_destination();
     let fx = fixture();
     let (w, _tables) = wo_world(&fx);
@@ -10038,6 +10043,7 @@ fn a_whiteout_gives_a_character_without_an_intent_row_one_that_carries_the_reque
 /// an allowance that survives the relocation.
 #[test]
 fn a_battle_that_starts_before_the_tick_does_not_stop_the_relocation_wr261204k_1() {
+    let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Tick);
     wo_assert_shipped_destination();
     let fx = fixture();
     let (w, _tables) = wo_world(&fx);
@@ -10405,6 +10411,7 @@ fn a_practice_battle_with_one_side_still_standing_neither_heals_nor_moves_the_pl
 /// disconnect resolver for a battle it skips.
 #[test]
 fn a_finished_battle_closed_again_whites_nobody_out_a_second_time_wr261204k_1() {
+    let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Tick);
     wo_assert_shipped_destination();
     let fx = fixture();
     let (w, tables) = wo_world(&fx);
@@ -10861,6 +10868,7 @@ fn wo_cost_rows(w: &World<'_>, tables: &WoTables<'_>) -> [Vec<Vec<u8>>; 3] {
 /// the whiteout; currency charged, up to the balance; an inventory item consumed.
 #[test]
 fn a_whiteout_charges_nothing_and_neither_reads_nor_writes_the_heal_cooldown_wr261204k_1() {
+    let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Tick);
     wo_assert_shipped_destination();
     let fx = fixture();
     let (w, tables) = wo_world(&fx);
