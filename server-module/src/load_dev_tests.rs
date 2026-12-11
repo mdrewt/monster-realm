@@ -88,6 +88,16 @@ mod nh {
             pending_relocation: None,
             held: None,
             held_until_ms: 0,
+            pos: None,
+            zone_id: 0,
+            facing: Direction::South,
+            action: ActionState::Idle,
+            slot_start_ms: 0,
+            slot_dur_ms: 0,
+            prev_kind: None,
+            stepped_since_press: false,
+            pending_effect: None,
+            prev_slot_start_ms: 0,
         }
     }
 
@@ -122,6 +132,16 @@ mod nh {
             pending_relocation: None,
             held: None,
             held_until_ms: 0,
+            pos: None,
+            zone_id: 0,
+            facing: Direction::South,
+            action: ActionState::Idle,
+            slot_start_ms: 0,
+            slot_dur_ms: 0,
+            prev_kind: None,
+            stepped_since_press: false,
+            pending_effect: None,
+            prev_slot_start_ms: 0,
         }
     }
 

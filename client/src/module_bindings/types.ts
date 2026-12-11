@@ -451,6 +451,12 @@ export const Direction = __t.enum("Direction", {
 });
 export type Direction = __Infer<typeof Direction>;
 
+// The tagged union or sum type for the algebraic type `EffectKind`.
+export const EffectKind = __t.enum("EffectKind", {
+  Warp: __t.unit(),
+});
+export type EffectKind = __Infer<typeof EffectKind>;
+
 export const EncounterEntryRow = __t.object("EncounterEntryRow", {
   speciesId: __t.u32(),
   weight: __t.u16(),
@@ -720,6 +726,7 @@ export const LastPosition = __t.object("LastPosition", {
   get facing() {
     return Direction;
   },
+  readyAtMs: __t.i64(),
 });
 export type LastPosition = __Infer<typeof LastPosition>;
 
@@ -876,8 +883,43 @@ export const MoveIntent = __t.object("MoveIntent", {
     return __t.option(Direction);
   },
   heldUntilMs: __t.i64(),
+  get pos() {
+    return __t.option(TilePos);
+  },
+  zoneId: __t.u32(),
+  get facing() {
+    return Direction;
+  },
+  get action() {
+    return ActionState;
+  },
+  slotStartMs: __t.i64(),
+  slotDurMs: __t.i64(),
+  get prevKind() {
+    return __t.option(MoveKind);
+  },
+  steppedSincePress: __t.bool(),
+  get pendingEffect() {
+    return __t.option(PendingEffect);
+  },
+  prevSlotStartMs: __t.i64(),
 });
 export type MoveIntent = __Infer<typeof MoveIntent>;
+
+// The tagged union or sum type for the algebraic type `MoveKind`.
+export const MoveKind = __t.enum("MoveKind", {
+  get Step() {
+    return Direction;
+  },
+  get Turn() {
+    return Direction;
+  },
+  get Bump() {
+    return Direction;
+  },
+  Jump: __t.unit(),
+});
+export type MoveKind = __Infer<typeof MoveKind>;
 
 export const MovedEvent = __t.object("MovedEvent", {
   unit: __t.u32(),
@@ -953,6 +995,15 @@ export const NpcInteraction = __t.enum("NpcInteraction", {
   Heal: __t.u32(),
 });
 export type NpcInteraction = __Infer<typeof NpcInteraction>;
+
+export const PendingEffect = __t.object("PendingEffect", {
+  get kind() {
+    return EffectKind;
+  },
+  dueMs: __t.i64(),
+  slotMs: __t.i64(),
+});
+export type PendingEffect = __Infer<typeof PendingEffect>;
 
 export const PendingEvolutionNotice = __t.object("PendingEvolutionNotice", {
   ownerIdentity: __t.identity(),
@@ -1290,6 +1341,12 @@ export const TargetHit = __t.object("TargetHit", {
   ko: __t.bool(),
 });
 export type TargetHit = __Infer<typeof TargetHit>;
+
+export const TilePos = __t.object("TilePos", {
+  x: __t.i32(),
+  y: __t.i32(),
+});
+export type TilePos = __Infer<typeof TilePos>;
 
 export const TradeItem = __t.object("TradeItem", {
   itemId: __t.u32(),

@@ -2594,6 +2594,7 @@ mod character_move {
             tile_x: 7,
             tile_y: 9,
             facing: Direction::West,
+            ready_at_ms: 0,
         }
     }
 
@@ -2795,6 +2796,16 @@ mod character_move {
             pending_relocation: None,
             held: None,
             held_until_ms: 0,
+            pos: None,
+            zone_id: 0,
+            facing: game_core::Direction::South,
+            action: game_core::ActionState::Idle,
+            slot_start_ms: 0,
+            slot_dur_ms: 0,
+            prev_kind: None,
+            stepped_since_press: false,
+            pending_effect: None,
+            prev_slot_start_ms: 0,
         }
     }
 
@@ -4185,6 +4196,7 @@ mod character_move {
                 tile_x: 14,
                 tile_y: 15,
                 facing: Direction::North,
+                ready_at_ms: 0,
             }]),
             "the live position, under the caller alone"
         );

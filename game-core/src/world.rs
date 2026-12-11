@@ -4,8 +4,8 @@
 //! numerically diverge from authority.
 
 use crate::types::{
-    action_code, action_from_code, dir_code, dir_from_code, ActionState, CharacterState, Millis,
-    MoveInput, TileKind, TilePos,
+    action_code, action_from_code, dir_code, dir_from_code, ActionState, CharacterState, Direction,
+    Millis, MoveInput, TileKind, TilePos,
 };
 
 /// Step duration / server tick cadence: one tile per `STEP_MS` ms. Defined ONCE
@@ -249,13 +249,172 @@ pub fn warp_step(prev: TilePos, next: TilePos, map: &TileMap) -> Option<&crate::
 }
 
 /// How many more movement inputs a battle start admits from a player who has
-/// `queued` inputs accepted and not yet drained: what is left of
-/// `MAX_INPUTS_IN_FLIGHT`, and 0 once the queue holds that many. A client keeps
-/// at most `MAX_INPUTS_IN_FLIGHT` inputs undrained, so the ones it sent before
-/// it saw the battle fit, and nothing past them is admitted.
+/// `queued` moves accepted and not yet begun (the slots that start after the
+/// battle does, `future_slots`; on the server's queue path, the queued inputs):
+/// what is left of `MAX_INPUTS_IN_FLIGHT`, and 0 once there are that many. A
+/// client keeps at most `MAX_INPUTS_IN_FLIGHT` inputs unanswered, so the ones it
+/// sent before it saw the battle fit, and nothing past them is admitted.
 #[must_use]
 pub fn lock_allowance(queued: usize) -> u8 {
     u8::try_from(queued).map_or(0, |queued| MAX_INPUTS_IN_FLIGHT.saturating_sub(queued))
+}
+
+/// How long a turn in place lasts, in ms: a press of a direction the character does not face.
+pub const TURN_MS: i64 = 150;
+
+/// How long after the previous step's end a step in the same direction is still dated at that
+/// end, in ms: a held walk whose next step arrives a little late keeps its cadence.
+pub const ALLOW_MS: i64 = 50;
+
+/// How far ahead of the server's present a move's slot may start, in ms: two steps sent and not
+/// yet settled, then a turn. A slot that would start later is refused `"too early"`.
+pub const TOO_EARLY_MS: i64 = 2 * STEP_MS + TURN_MS;
+
+/// How long before its slot starts a step's effect (a warp) may act, in ms. An effect further
+/// ahead waits, and a range check treats a character that far ahead as moving.
+pub const EFFECT_LEAD_MS: i64 = 150;
+
+/// The latest a slot the server dated can end, measured from the server's present: a slot that
+/// starts `TOO_EARLY_MS` ahead and lasts a step.
+pub const MAX_SLOT_LEAD_MS: i64 = TOO_EARLY_MS + STEP_MS;
+
+/// When the server applies an accepted movement input to a character.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MoveApply {
+    /// The input waits in the character's queue and the zone tick applies one per tick.
+    Tick,
+    /// The reducer that accepts the input applies it, dated into a slot; the tick publishes.
+    Accept,
+}
+
+/// The mode the server runs in. `Accept` is built and tested behind this constant and is not
+/// the mode in use: with the client's held walk sent one step per acknowledgement, a link of
+/// 100 ms each way has two steps accepted between two ticks, and a watcher is shown the pair
+/// as one two-tile row (docs/remote-timeline.md, "Applied at accept: measured, not in use").
+pub const MOVE_APPLY: MoveApply = MoveApply::Tick;
+
+/// What an accepted input does, as `apply_move` resolved it (`move_kind`).
+///
+/// Variants are TAIL-APPENDED only: the `SpacetimeType` derive encodes them positionally in
+/// `move_intent.prev_kind`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "spacetimedb", derive(spacetimedb::SpacetimeType))]
+pub enum MoveKind {
+    /// A move onto the next tile in a direction.
+    Step(Direction),
+    /// A turn in place to a direction.
+    Turn(Direction),
+    /// A step a wall stopped: the character faces the direction and keeps its tile.
+    Bump(Direction),
+    /// A hop along the facing, onto the next tile or in place.
+    Jump,
+}
+
+impl MoveKind {
+    /// How long a move of this kind occupies the character, in ms.
+    #[must_use]
+    pub const fn dur_ms(self) -> i64 {
+        match self {
+            MoveKind::Turn(_) => TURN_MS,
+            MoveKind::Step(_) | MoveKind::Bump(_) | MoveKind::Jump => STEP_MS,
+        }
+    }
+}
+
+/// The time a move occupies a character: from `start_ms` for `dur_ms`, in server ms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Slot {
+    pub start_ms: i64,
+    pub dur_ms: i64,
+    pub kind: MoveKind,
+}
+
+impl Slot {
+    /// When the slot ends, in server ms.
+    #[must_use]
+    pub const fn end_ms(&self) -> i64 {
+        self.start_ms.saturating_add(self.dur_ms)
+    }
+}
+
+/// A move whose slot would start more than `TOO_EARLY_MS` after the server's present.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TooEarly;
+
+impl std::fmt::Display for TooEarly {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("too early")
+    }
+}
+
+/// The start, in server ms, of the slot of move `this` accepted at `now_ms`, after the
+/// character's previous slot `prev` (`None`: no move came before, and the slot starts now).
+///
+/// A step in the previous step's direction that arrives no later than `ALLOW_MS` after the
+/// previous slot's end starts at that end, so a held walk keeps one step per `STEP_MS` though
+/// its inputs arrive unevenly. Every other move starts when the previous slot ends, or now if
+/// that has passed. Starts are therefore at least the previous move's duration apart.
+///
+/// A previous slot that ends later than `now_ms + MAX_SLOT_LEAD_MS` was not dated by a clock
+/// that reads `now_ms` (no slot this rule accepts ends later): it is ignored.
+///
+/// # Errors
+/// `TooEarly` when the slot would start later than `now_ms + TOO_EARLY_MS`.
+pub fn next_slot(prev: Option<Slot>, this: MoveKind, now_ms: i64) -> Result<i64, TooEarly> {
+    let prev = prev.filter(|p| p.end_ms() <= now_ms.saturating_add(MAX_SLOT_LEAD_MS));
+    let Some(prev) = prev else {
+        return Ok(now_ms);
+    };
+    let prev_end = prev.end_ms();
+    let continues = matches!((prev.kind, this), (MoveKind::Step(a), MoveKind::Step(b)) if a == b);
+    let start = if continues && now_ms <= prev_end.saturating_add(ALLOW_MS) {
+        prev_end
+    } else {
+        prev_end.max(now_ms)
+    };
+    if start > now_ms.saturating_add(TOO_EARLY_MS) {
+        return Err(TooEarly);
+    }
+    Ok(start)
+}
+
+/// What `input` did to a character, read off `apply_move`'s own result: `before` is the state
+/// the input was applied to and `after` the state `apply_move` returned for it.
+#[must_use]
+pub fn move_kind(before: &CharacterState, input: MoveInput, after: &CharacterState) -> MoveKind {
+    match input {
+        MoveInput::Jump => MoveKind::Jump,
+        MoveInput::Face(dir) if before.facing != dir => MoveKind::Turn(dir),
+        MoveInput::Step(dir) | MoveInput::Face(dir) => {
+            if after.pos == before.pos {
+                MoveKind::Bump(dir)
+            } else {
+                MoveKind::Step(dir)
+            }
+        }
+    }
+}
+
+/// Whether a slot that starts at `slot_start_ms` is still too far ahead of `now_ms` for its step
+/// to count as taken: its warp waits, and a range check treats the character as moving.
+#[must_use]
+pub fn effect_is_early(slot_start_ms: i64, now_ms: i64) -> bool {
+    slot_start_ms > now_ms.saturating_add(EFFECT_LEAD_MS)
+}
+
+/// When the effect of a step whose slot starts at `slot_start_ms` is due: `EFFECT_LEAD_MS`
+/// before the slot starts. `effect_is_early` is true before that moment and false from it on.
+#[must_use]
+pub fn effect_due_ms(slot_start_ms: i64) -> i64 {
+    slot_start_ms.saturating_sub(EFFECT_LEAD_MS)
+}
+
+/// How many of a character's latest two slots start after `now_ms`: `slot_start_ms` is the
+/// latest slot's start and `prev_slot_start_ms` the start of the one before it. A battle start
+/// passes the count to `lock_allowance`; a third slot ahead would leave the same allowance, 0.
+#[must_use]
+pub fn future_slots(slot_start_ms: i64, prev_slot_start_ms: i64, now_ms: i64) -> usize {
+    usize::from(slot_start_ms > now_ms) + usize::from(prev_slot_start_ms > now_ms)
 }
 
 /// The single M1 zone (`zone_id = 0`). Its art is a compile-time invariant.
@@ -3672,5 +3831,556 @@ mod tests {
             super::can_resume_at(&map, tp(30, 6)),
             "control: sand resumes"
         );
+    }
+
+    // -----------------------------------------------------------------------
+    // Slot dating: next_slot, MoveKind, Slot, move_kind, future_slots
+    // -----------------------------------------------------------------------
+
+    mod slot_dating {
+        use super::super::{
+            apply_move, effect_due_ms, effect_is_early, future_slots, move_kind, next_slot, zone_0,
+            MoveApply, MoveKind, Slot, TooEarly, ALLOW_MS, EFFECT_LEAD_MS, MAX_SLOT_LEAD_MS,
+            MOVE_APPLY, STEP_MS, TOO_EARLY_MS, TURN_MS,
+        };
+        use crate::types::{ActionState, CharacterState, Direction, Millis, MoveInput, TilePos};
+        use proptest::prelude::*;
+        use std::hint::black_box;
+
+        const E: Direction = Direction::East;
+        const N: Direction = Direction::North;
+
+        /// The previous slot of the dating tests: a step East from 10 000 ms, ending at 10 200 ms.
+        const PREV_START: i64 = 10_000;
+        const PREV_END: i64 = 10_200;
+
+        fn step_e() -> Slot {
+            Slot {
+                start_ms: PREV_START,
+                dur_ms: 200,
+                kind: MoveKind::Step(E),
+            }
+        }
+
+        fn at(x: i32, y: i32, facing: Direction) -> CharacterState {
+            CharacterState {
+                pos: TilePos { x, y },
+                facing,
+                action: ActionState::Idle,
+                move_started_at: Millis(0),
+            }
+        }
+
+        fn dir(code: u8) -> Direction {
+            crate::types::dir_from_code(code).expect("a code in 0..4")
+        }
+
+        fn kind_of(k: u8, d: u8) -> MoveKind {
+            match k {
+                0 => MoveKind::Step(dir(d)),
+                1 => MoveKind::Turn(dir(d)),
+                2 => MoveKind::Bump(dir(d)),
+                _ => MoveKind::Jump,
+            }
+        }
+
+        /// The duration the spec gives each kind: a turn 150 ms, everything else 200 ms.
+        fn spec_dur(kind: MoveKind) -> i64 {
+            match kind {
+                MoveKind::Turn(_) => 150,
+                MoveKind::Step(_) | MoveKind::Bump(_) | MoveKind::Jump => 200,
+            }
+        }
+
+        // --- constants -----------------------------------------------------
+
+        /// The four dating constants and the slot-lead bound carry their spec'd values.
+        #[test]
+        fn slot_constants_are_150_50_550_150_and_750_wr261204_x1() {
+            assert_eq!(black_box(TURN_MS), 150, "TURN_MS");
+            assert_eq!(black_box(ALLOW_MS), 50, "ALLOW_MS");
+            assert_eq!(black_box(TOO_EARLY_MS), 550, "TOO_EARLY_MS");
+            assert_eq!(black_box(EFFECT_LEAD_MS), 150, "EFFECT_LEAD_MS");
+            assert_eq!(black_box(MAX_SLOT_LEAD_MS), 750, "MAX_SLOT_LEAD_MS");
+        }
+
+        /// The build ships with the zone tick applying a queued move.
+        #[test]
+        fn the_shipped_move_apply_mode_is_tick_wr261204_x1() {
+            assert_eq!(black_box(MOVE_APPLY), MoveApply::Tick);
+        }
+
+        // --- durations -----------------------------------------------------
+
+        /// A turn lasts TURN_MS; a step, a bump and a jump last STEP_MS, in every direction.
+        #[test]
+        fn a_turn_lasts_150_ms_and_every_other_kind_200_ms_wr261204_x1() {
+            for d in 0u8..4 {
+                assert_eq!(MoveKind::Turn(dir(d)).dur_ms(), 150, "turn {d}");
+                assert_eq!(MoveKind::Turn(dir(d)).dur_ms(), TURN_MS, "turn {d}");
+                assert_eq!(MoveKind::Step(dir(d)).dur_ms(), 200, "step {d}");
+                assert_eq!(MoveKind::Bump(dir(d)).dur_ms(), 200, "bump {d}");
+                assert_eq!(MoveKind::Bump(dir(d)).dur_ms(), STEP_MS, "bump {d}");
+            }
+            assert_eq!(MoveKind::Jump.dur_ms(), 200, "jump");
+        }
+
+        /// A slot ends its duration after its start.
+        #[test]
+        fn a_slot_ends_its_duration_after_its_start_wr261204_x1() {
+            let turn = Slot {
+                start_ms: 1_000,
+                dur_ms: 150,
+                kind: MoveKind::Turn(N),
+            };
+            assert_eq!(turn.end_ms(), 1_150);
+            assert_eq!(step_e().end_ms(), PREV_END);
+        }
+
+        /// A slot end past i64::MAX saturates instead of panicking or wrapping.
+        #[test]
+        fn a_slot_end_saturates_at_i64_max_wr261204_x2() {
+            let late = Slot {
+                start_ms: i64::MAX - 10,
+                dur_ms: 200,
+                kind: MoveKind::Step(E),
+            };
+            assert_eq!(late.end_ms(), i64::MAX);
+        }
+
+        // --- next_slot: continuation -----------------------------------------
+
+        /// With no previous move, a move is dated at its accept time.
+        #[test]
+        fn a_first_move_is_dated_now_wr261204_x1() {
+            for this in [
+                MoveKind::Step(E),
+                MoveKind::Turn(N),
+                MoveKind::Bump(N),
+                MoveKind::Jump,
+            ] {
+                assert_eq!(next_slot(None, this, 4_321), Ok(4_321), "{this:?}");
+            }
+        }
+
+        /// A same-direction step arriving before the previous end is dated at that end.
+        #[test]
+        fn a_same_direction_step_arriving_before_the_previous_end_is_dated_at_it_wr261204_x1() {
+            assert_eq!(
+                next_slot(Some(step_e()), MoveKind::Step(E), PREV_END - 100),
+                Ok(PREV_END)
+            );
+        }
+
+        /// A same-direction step arriving exactly at the previous end is dated at it.
+        #[test]
+        fn a_same_direction_step_arriving_at_the_previous_end_is_dated_at_it_wr261204_x1() {
+            assert_eq!(
+                next_slot(Some(step_e()), MoveKind::Step(E), PREV_END),
+                Ok(PREV_END)
+            );
+        }
+
+        /// A same-direction step arriving ALLOW_MS after the previous end is back-dated to it.
+        #[test]
+        fn a_same_direction_step_arriving_allow_ms_late_is_back_dated_to_the_end_wr261204_x1() {
+            assert_eq!(
+                next_slot(Some(step_e()), MoveKind::Step(E), PREV_END + 50),
+                Ok(PREV_END)
+            );
+        }
+
+        /// One ms past the allowance, a same-direction step is dated at its accept time.
+        #[test]
+        fn a_same_direction_step_one_ms_past_the_allowance_is_dated_now_wr261204_x1() {
+            assert_eq!(
+                next_slot(Some(step_e()), MoveKind::Step(E), PREV_END + 51),
+                Ok(PREV_END + 51)
+            );
+        }
+
+        // --- next_slot: every other pair ------------------------------------
+
+        /// Every pair that is not a same-direction step after a step.
+        fn non_continuations() -> Vec<(&'static str, Slot, MoveKind)> {
+            let prev_of = |kind: MoveKind, dur_ms: i64| Slot {
+                start_ms: PREV_END - dur_ms,
+                dur_ms,
+                kind,
+            };
+            vec![
+                (
+                    "step, then a step in another direction",
+                    step_e(),
+                    MoveKind::Step(N),
+                ),
+                ("step, then a turn", step_e(), MoveKind::Turn(N)),
+                ("step, then a bump", step_e(), MoveKind::Bump(E)),
+                ("step, then a jump", step_e(), MoveKind::Jump),
+                (
+                    "turn, then a step that way",
+                    prev_of(MoveKind::Turn(E), 150),
+                    MoveKind::Step(E),
+                ),
+                (
+                    "bump, then a step that way",
+                    prev_of(MoveKind::Bump(E), 200),
+                    MoveKind::Step(E),
+                ),
+                (
+                    "jump, then a step",
+                    prev_of(MoveKind::Jump, 200),
+                    MoveKind::Step(E),
+                ),
+            ]
+        }
+
+        /// Before the previous end, any other pair is dated at that end.
+        #[test]
+        fn any_other_pair_arriving_before_the_previous_end_is_dated_at_it_wr261204_x1() {
+            for (case, prev, this) in non_continuations() {
+                assert_eq!(prev.end_ms(), PREV_END, "PRECONDITION {case}");
+                assert_eq!(
+                    next_slot(Some(prev), this, PREV_END - 100),
+                    Ok(PREV_END),
+                    "{case}"
+                );
+            }
+        }
+
+        /// Inside the allowance window, any other pair is dated now, never back-dated.
+        #[test]
+        fn any_other_pair_inside_the_allowance_window_is_dated_now_not_back_dated_wr261204_x1() {
+            for (case, prev, this) in non_continuations() {
+                for late in [1, 30, 50] {
+                    assert_eq!(
+                        next_slot(Some(prev), this, PREV_END + late),
+                        Ok(PREV_END + late),
+                        "{case}, {late} ms after the end"
+                    );
+                }
+            }
+        }
+
+        /// Past the allowance window, any other pair is dated now.
+        #[test]
+        fn any_other_pair_past_the_allowance_window_is_dated_now_wr261204_x1() {
+            for (case, prev, this) in non_continuations() {
+                assert_eq!(
+                    next_slot(Some(prev), this, PREV_END + 51),
+                    Ok(PREV_END + 51),
+                    "{case}"
+                );
+            }
+        }
+
+        // --- next_slot: clock stepped back ----------------------------------
+
+        /// A previous slot ending more than MAX_SLOT_LEAD_MS ahead is ignored: the move is dated now.
+        #[test]
+        fn a_previous_end_past_the_max_slot_lead_is_ignored_wr261204_x1() {
+            let now = 50_000;
+            for (this, case) in [
+                (MoveKind::Step(E), "continuation"),
+                (MoveKind::Turn(N), "turn"),
+            ] {
+                let prev = Slot {
+                    start_ms: now + 551,
+                    dur_ms: 200,
+                    kind: MoveKind::Step(E),
+                };
+                assert_eq!(next_slot(Some(prev), this, now), Ok(now), "{case}");
+            }
+        }
+
+        /// A previous slot ending exactly MAX_SLOT_LEAD_MS ahead is kept, so the move is too early.
+        #[test]
+        fn a_previous_end_at_the_max_slot_lead_is_kept_and_refused_too_early_wr261204_x1() {
+            let now = 50_000;
+            for (this, case) in [
+                (MoveKind::Step(E), "continuation"),
+                (MoveKind::Turn(N), "turn"),
+            ] {
+                let prev = Slot {
+                    start_ms: now + 550,
+                    dur_ms: 200,
+                    kind: MoveKind::Step(E),
+                };
+                assert_eq!(next_slot(Some(prev), this, now), Err(TooEarly), "{case}");
+            }
+        }
+
+        // --- next_slot: too early -------------------------------------------
+
+        fn prev_ending_at(end: i64) -> Slot {
+            Slot {
+                start_ms: end - 200,
+                dur_ms: 200,
+                kind: MoveKind::Step(E),
+            }
+        }
+
+        /// A continuation starting exactly TOO_EARLY_MS ahead is accepted.
+        #[test]
+        fn a_continuation_starting_550_ms_ahead_is_accepted_wr261204_x2() {
+            let now = 20_000;
+            assert_eq!(
+                next_slot(Some(prev_ending_at(now + 550)), MoveKind::Step(E), now),
+                Ok(now + 550)
+            );
+        }
+
+        /// A continuation starting one ms past TOO_EARLY_MS ahead is refused.
+        #[test]
+        fn a_continuation_starting_551_ms_ahead_is_refused_too_early_wr261204_x2() {
+            let now = 20_000;
+            assert_eq!(
+                next_slot(Some(prev_ending_at(now + 551)), MoveKind::Step(E), now),
+                Err(TooEarly)
+            );
+        }
+
+        /// Any other move starting exactly TOO_EARLY_MS ahead is accepted.
+        #[test]
+        fn a_non_continuation_starting_550_ms_ahead_is_accepted_wr261204_x2() {
+            let now = 20_000;
+            for this in [MoveKind::Turn(N), MoveKind::Step(N), MoveKind::Jump] {
+                assert_eq!(
+                    next_slot(Some(prev_ending_at(now + 550)), this, now),
+                    Ok(now + 550),
+                    "{this:?}"
+                );
+            }
+        }
+
+        /// Any other move starting one ms past TOO_EARLY_MS ahead is refused.
+        #[test]
+        fn a_non_continuation_starting_551_ms_ahead_is_refused_too_early_wr261204_x2() {
+            let now = 20_000;
+            for this in [MoveKind::Turn(N), MoveKind::Step(N), MoveKind::Jump] {
+                assert_eq!(
+                    next_slot(Some(prev_ending_at(now + 551)), this, now),
+                    Err(TooEarly),
+                    "{this:?}"
+                );
+            }
+        }
+
+        /// The refusal reads "too early".
+        #[test]
+        fn too_early_displays_too_early_wr261204_x2() {
+            assert_eq!(TooEarly.to_string(), "too early");
+        }
+
+        /// At the i64 extremes a first move is dated now and no input panics.
+        #[test]
+        fn next_slot_at_the_i64_extremes_does_not_panic_wr261204_x2() {
+            let edges = [i64::MIN, i64::MIN + 1, -1, 0, 1, i64::MAX - 1, i64::MAX];
+            let durs = [i64::MIN, -1, 0, 150, 200, i64::MAX];
+            let kinds = [MoveKind::Step(E), MoveKind::Turn(E), MoveKind::Jump];
+            for now in edges {
+                for this in kinds {
+                    assert_eq!(next_slot(None, this, now), Ok(now), "{this:?} at {now}");
+                    for start_ms in edges {
+                        for dur_ms in durs {
+                            for kind in kinds {
+                                let prev = Slot {
+                                    start_ms,
+                                    dur_ms,
+                                    kind,
+                                };
+                                let _end = prev.end_ms();
+                                let _start = next_slot(Some(prev), this, now);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        proptest! {
+            /// Across any accepted sequence, each start is at least the previous move's duration
+            /// after the previous start, and never more than TOO_EARLY_MS ahead of its accept time.
+            #[test]
+            fn accepted_slots_never_overlap_and_never_start_too_early_wr261204_x2(
+                t0 in -1_000_000_000i64..1_000_000_000,
+                moves in proptest::collection::vec((0u8..4, 0u8..4, 0i64..=300), 0..40),
+            ) {
+                let mut now = t0;
+                let mut prev: Option<Slot> = None;
+                for (k, d, dt) in moves {
+                    now += dt;
+                    let this = kind_of(k, d);
+                    if let Ok(start) = next_slot(prev, this, now) {
+                        prop_assert!(start <= now + 550, "{this:?} at {now} dated {start}");
+                        if let Some(p) = prev {
+                            prop_assert!(
+                                start >= p.start_ms + spec_dur(p.kind),
+                                "{this:?} at {now} dated {start} after {p:?}"
+                            );
+                        }
+                        prev = Some(Slot { start_ms: start, dur_ms: this.dur_ms(), kind: this });
+                    }
+                }
+            }
+
+            /// No i64 input panics, and an accepted start lies within the window the rule allows.
+            #[test]
+            fn next_slot_is_total_over_arbitrary_i64_inputs_wr261204_x2(
+                has_prev in any::<bool>(),
+                start_ms in any::<i64>(),
+                dur_ms in any::<i64>(),
+                pk in 0u8..4, pd in 0u8..4, tk in 0u8..4, td in 0u8..4,
+                now in any::<i64>(),
+            ) {
+                let prev = has_prev.then_some(Slot { start_ms, dur_ms, kind: kind_of(pk, pd) });
+                let this = kind_of(tk, td);
+                let _dur = this.dur_ms();
+                let _end = prev.map(|p| p.end_ms());
+                if let Ok(start) = next_slot(prev, this, now) {
+                    prop_assert!(start <= now.saturating_add(TOO_EARLY_MS), "dated {start} at {now}");
+                    prop_assert!(start >= now.saturating_sub(ALLOW_MS), "dated {start} at {now}");
+                }
+            }
+        }
+
+        // --- move_kind --------------------------------------------------------
+
+        fn kind_after(before: CharacterState, input: MoveInput) -> MoveKind {
+            let after = apply_move(&before, input, &zone_0(), Millis(0));
+            move_kind(&before, input, &after)
+        }
+
+        /// A step onto floor is a Step in its direction.
+        #[test]
+        fn move_kind_of_a_step_onto_floor_is_a_step_wr261204_x1() {
+            assert_eq!(
+                kind_after(at(1, 1, N), MoveInput::Step(E)),
+                MoveKind::Step(E)
+            );
+        }
+
+        /// A step into a wall is a Bump in its direction.
+        #[test]
+        fn move_kind_of_a_step_into_a_wall_is_a_bump_wr261204_x1() {
+            assert_eq!(
+                kind_after(at(1, 1, E), MoveInput::Step(N)),
+                MoveKind::Bump(N)
+            );
+        }
+
+        /// A press of the faced direction onto floor is a Step.
+        #[test]
+        fn move_kind_of_a_press_of_the_faced_direction_onto_floor_is_a_step_wr261204_x1() {
+            assert_eq!(
+                kind_after(at(1, 1, E), MoveInput::Face(E)),
+                MoveKind::Step(E)
+            );
+        }
+
+        /// A press of the faced direction into a wall is a Bump.
+        #[test]
+        fn move_kind_of_a_press_of_the_faced_direction_into_a_wall_is_a_bump_wr261204_x1() {
+            assert_eq!(
+                kind_after(at(1, 1, N), MoveInput::Face(N)),
+                MoveKind::Bump(N)
+            );
+        }
+
+        /// A press of another direction is a Turn to it, toward floor and toward a wall.
+        #[test]
+        fn move_kind_of_a_press_of_another_direction_is_a_turn_wr261204_x1() {
+            assert_eq!(
+                kind_after(at(1, 1, N), MoveInput::Face(E)),
+                MoveKind::Turn(E),
+                "toward floor"
+            );
+            assert_eq!(
+                kind_after(at(1, 1, E), MoveInput::Face(N)),
+                MoveKind::Turn(N),
+                "toward a wall"
+            );
+        }
+
+        /// A jump is a Jump onto floor and into a wall.
+        #[test]
+        fn move_kind_of_a_jump_is_a_jump_wr261204_x1() {
+            assert_eq!(
+                kind_after(at(1, 1, E), MoveInput::Jump),
+                MoveKind::Jump,
+                "onto floor"
+            );
+            assert_eq!(
+                kind_after(at(3, 3, E), MoveInput::Jump),
+                MoveKind::Jump,
+                "into a wall"
+            );
+        }
+
+        // --- future_slots -----------------------------------------------------
+
+        /// Counts the latest two slot starts strictly after now.
+        #[test]
+        fn future_slots_counts_starts_strictly_after_now_wr261204_x1() {
+            let now = 1_000;
+            for (slot, prev_slot, want, case) in [
+                (900, 800, 0usize, "both past"),
+                (1_200, 900, 1, "latest future only"),
+                (1_200, 1_100, 2, "both future"),
+                (1_000, 900, 0, "latest starts now"),
+                (1_200, 1_000, 1, "previous starts now"),
+            ] {
+                assert_eq!(future_slots(slot, prev_slot, now), want, "{case}");
+            }
+        }
+
+        // --- effect timing ----------------------------------------------------
+
+        /// An effect is early only when its slot starts more than 150 ms after now.
+        #[test]
+        fn effect_is_early_is_true_only_past_150_ms_ahead_wr261204_x6() {
+            for now in [1_000i64, 1_700_000_000_000] {
+                for (start, want, case) in [
+                    (now + 151, true, "151 ms ahead"),
+                    (now + 150, false, "150 ms ahead"),
+                    (now + 149, false, "149 ms ahead"),
+                    (now, false, "starts now"),
+                    (now - 1, false, "started 1 ms ago"),
+                ] {
+                    assert_eq!(effect_is_early(start, now), want, "{case} at {now}");
+                }
+            }
+        }
+
+        /// At the clock limits the lead saturates instead of panicking or wrapping.
+        #[test]
+        fn effect_is_early_saturates_at_the_clock_limits_wr261204_x6() {
+            assert!(!effect_is_early(i64::MAX, i64::MAX - 10), "MAX vs MAX - 10");
+            assert!(
+                effect_is_early(i64::MAX, i64::MAX - 151),
+                "MAX vs MAX - 151"
+            );
+            assert!(!effect_is_early(i64::MIN, i64::MIN), "MIN vs MIN");
+        }
+
+        /// An effect falls due 150 ms before its slot starts, saturating at i64::MIN.
+        #[test]
+        fn effect_due_ms_is_150_ms_before_the_slot_start_wr261204_x13() {
+            assert_eq!(effect_due_ms(1_000), 850);
+            assert_eq!(effect_due_ms(0), -150);
+            assert_eq!(effect_due_ms(i64::MIN), i64::MIN);
+            assert_eq!(effect_due_ms(i64::MIN + 100), i64::MIN);
+        }
+
+        proptest! {
+            /// An effect is early exactly while now is before its due time.
+            #[test]
+            fn an_effect_is_early_exactly_until_it_is_due_wr261204_x13(
+                start in -1_000_000i64..1_000_000,
+                now in -1_000_000i64..1_000_000,
+            ) {
+                prop_assert_eq!(effect_is_early(start, now), now < effect_due_ms(start));
+            }
+        }
     }
 }

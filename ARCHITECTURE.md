@@ -326,7 +326,8 @@ Movement is paced by the server, per zone. A client sends intent (`enqueue_move`
 in the private `move_intent` table, one row per player character keyed by
 `character.entity_id`: the undrained queue
 (capped at `MOVE_QUEUE_CAP`), `last_input_seq`, `lock_allowance` and `pending_relocation`
-(both below). `guards::authorize_move` rejects a
+(both below), and the walk-state columns of the `Accept` mode (below), which nothing sets in
+the mode in use. `guards::authorize_move` rejects a
 seq at or below that value, and the reducer then writes the queue and the new seq in
 one `move_intent` update. An accepted input reads the caller's `player` row for its
 entity id, reads no `character` row, and writes neither, so it changes nothing any
@@ -394,6 +395,33 @@ wild battle and draws nothing from the random stream. So after a start a battler
 unless its battle ends in a whiteout (below);
 the server queue cap equals that bound (a compile-time assert in game-core). Quality-Time accrues in
 `enqueue_move` outside a battle only.
+
+`game_core::MOVE_APPLY` chooses between that path (`Tick`, the mode in use) and a second one
+that is built and tested and not in use (`Accept`); the module's tests pin the mode they
+exercise (`movement::pin_move_apply`). Under `Accept` the reducer call that accepts an input
+applies it at once (`movement::apply_at_accept`) to private walk state on the `move_intent` row
+(`pos`, `zone_id`, `facing`, `action`): `game_core::apply_move` decides it,
+`game_core::move_kind` names the result and `game_core::next_slot` dates it into a slot of
+`STEP_MS`, or `TURN_MS` (150 ms) for a turn. A step in the previous step's direction that
+arrives up to `ALLOW_MS` (50 ms) after the previous slot's end starts at that end, and any
+other move starts at the later of that end and now. A slot that would start more than
+`TOO_EARLY_MS` (550 ms) ahead is refused `"too early"`, and an input sent while a relocation
+waits `"relocating"`. The step's encounter is rolled in that call, after the Quality Time
+accrual. A step onto a warp tile arrives in that call (`movement::arrive`) when its slot starts
+within `EFFECT_LEAD_MS` (150 ms); one that starts later is recorded as
+`move_intent.pending_effect` and arrives at the first tick or accepted input at or after
+`game_core::effect_due_ms`, an input before then being refused `"effect pending"`. The tick
+publishes the walk state (`movement::publish_walk`): the tile, the latest move's action while
+its slot runs and `Idle` from its end, and the slot's start as `move_started_at_ms`. A battle
+start counts the moves that start after it (`game_core::future_slots`) where the queue path
+counts the queue. The range and reach checks and the position a disconnect saves read the
+private tile (`guards::standing`); a range-gated action is refused `"moving"` while a party's
+latest slot starts more than `EFFECT_LEAD_MS` ahead or it owes a warp; and
+`last_position.ready_at_ms` carries the latest slot's end into the next join, whose first move
+is dated no earlier. A row that holds queued inputs stays on the queue path until they drain.
+Under `Tick` none of this runs: no row holds walk state, `guards::standing` is the `character`
+row, nothing is refused `"moving"`, and `ready_at_ms` is 0. Why `Accept` is not in use:
+`docs/remote-timeline.md`, "Applied at accept: measured, not in use".
 
 A battle's finish (`tactics::finish`, whatever the kind or outcome of the battle and the way it
 closed) calls `raising::white_out_if_fainted` for each of the anchor's two identities. One whose

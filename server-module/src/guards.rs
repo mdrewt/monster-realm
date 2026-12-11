@@ -12,6 +12,7 @@ use crate::schema::{
 use crate::{MAX_NAME_LEN, MAX_PARTY_SIZE, PARTY_SLOT_NONE};
 use game_core::interact::within_interact_range;
 use game_core::trading::TradeSessionOffer;
+use game_core::{effect_is_early, Direction, MoveApply, TilePos};
 use spacetimedb::{Identity, ReducerContext, Table};
 
 /// Escape a string for interpolation into a hand-built JSON log line.
@@ -258,13 +259,108 @@ pub(crate) fn character_of(ctx: &ReducerContext, who: Identity) -> Option<Charac
     ctx.db.character().entity_id().find(player.entity_id)
 }
 
+/// Where a character stands for the server's own checks (range, reach, the position a
+/// disconnect saves), and how far its walk runs ahead of the present.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Standing {
+    pub zone_id: u32,
+    pub pos: TilePos,
+    pub facing: Direction,
+    /// The start of the latest slot, in server ms.
+    slot_start_ms: i64,
+    /// A warp the latest step owes and has not taken yet.
+    effect_pending: bool,
+    /// When the latest slot ends, in server ms; 0 when the position is the published row's.
+    pub ready_at_ms: i64,
+}
+
+impl Standing {
+    /// Whether the character is ahead of the present at `now`: its latest slot starts more than
+    /// `EFFECT_LEAD_MS` after `now`, or its latest step owes a warp. A range-gated action is
+    /// refused `"moving"` then, so nothing acts on a tile further ahead than a door may.
+    pub(crate) fn is_moving(&self, now: i64) -> bool {
+        self.effect_pending || effect_is_early(self.slot_start_ms, now)
+    }
+}
+
+/// The standing of the character `ch` whose `move_intent` row is `intent`: the private walk
+/// state when inputs are applied at accept and the row holds one, otherwise what the `character`
+/// row publishes (a character with no intent row, an NPC among them, or one whose row the queue
+/// path last wrote).
+pub(crate) fn standing(ch: &Character, intent: Option<&MoveIntent>) -> Standing {
+    let walk = intent
+        .filter(|_| crate::movement::move_apply() == MoveApply::Accept)
+        .and_then(|intent| intent.pos.map(|pos| (intent, pos)));
+    match walk {
+        Some((intent, pos)) => Standing {
+            zone_id: intent.zone_id,
+            pos,
+            facing: intent.facing,
+            slot_start_ms: intent.slot_start_ms,
+            effect_pending: intent.pending_effect.is_some(),
+            ready_at_ms: intent.slot_start_ms.saturating_add(intent.slot_dur_ms),
+        },
+        None => Standing {
+            zone_id: ch.zone_id,
+            pos: char_state(ch).pos,
+            facing: ch.facing,
+            slot_start_ms: ch.move_started_at_ms,
+            effect_pending: false,
+            ready_at_ms: 0,
+        },
+    }
+}
+
+/// The standing of character `entity_id`; `None` when it has no `character` row.
+pub(crate) fn standing_of_entity(ctx: &ReducerContext, entity_id: u64) -> Option<Standing> {
+    let ch = ctx.db.character().entity_id().find(entity_id)?;
+    let intent = ctx.db.move_intent().entity_id().find(entity_id);
+    Some(standing(&ch, intent.as_ref()))
+}
+
+/// The standing of player `who`'s character; `None` when either row is missing.
+pub(crate) fn standing_of(ctx: &ReducerContext, who: Identity) -> Option<Standing> {
+    let player = ctx.db.player().identity().find(who)?;
+    standing_of_entity(ctx, player.entity_id)
+}
+
+/// Where player `who`'s character stands for a reach check made by `reducer` now: `None` when
+/// it has no `player` row or no character row. A character ahead of the present
+/// (`Standing::is_moving`) is refused `"moving"`.
+pub(crate) fn standing_for_reach(
+    ctx: &ReducerContext,
+    reducer: &str,
+    who: Identity,
+) -> Result<Option<Standing>, String> {
+    let stands = standing_of(ctx, who);
+    if stands.is_some_and(|stands| stands.is_moving(crate::marshal::now_ms(ctx))) {
+        log_reject(reducer, who, ERR_MOVING);
+        return Err(ERR_MOVING.to_string());
+    }
+    Ok(stands)
+}
+
+/// The reason a range-gated action is refused while a party to it is moving.
+pub(crate) const ERR_MOVING: &str = "moving";
+
+/// True when the character of player `a` or of player `b` is ahead of the present
+/// (`Standing::is_moving`). An action that needs the two together is refused `"moving"` then,
+/// ahead of its range check.
+pub(crate) fn either_is_moving(ctx: &ReducerContext, a: Identity, b: Identity) -> bool {
+    let now = crate::marshal::now_ms(ctx);
+    [a, b]
+        .into_iter()
+        .any(|who| standing_of(ctx, who).is_some_and(|stands| stands.is_moving(now)))
+}
+
 /// True when the characters of players `a` and `b` are within interact range of each
-/// other. A player with no `player` row or no character row is out of range.
+/// other, judged on where each stands for the server (`standing_of`). A player with no
+/// `player` row or no character row is out of range.
 pub(crate) fn characters_in_interact_range(ctx: &ReducerContext, a: Identity, b: Identity) -> bool {
-    let (Some(a), Some(b)) = (character_of(ctx, a), character_of(ctx, b)) else {
+    let (Some(a), Some(b)) = (standing_of(ctx, a), standing_of(ctx, b)) else {
         return false;
     };
-    within_interact_range(a.zone_id, char_state(&a).pos, b.zone_id, char_state(&b).pos)
+    within_interact_range(a.zone_id, a.pos, b.zone_id, b.pos)
 }
 
 // --- Battle-input validators -------------------------------

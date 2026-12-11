@@ -4812,3 +4812,258 @@ fn a_swap_that_moves_no_monster_writes_no_player_row_ih2_4() {
         "a swap that moves no monster writes no player row"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Opening a session over the private walk. A party whose latest slot starts more
+// than `EFFECT_LEAD_MS` after now, or whose intent row holds a pending effect, is
+// moving and the open is refused "moving"; otherwise range is judged on each
+// party's private tile (the `character` row for a party with no private walk).
+// Every open runs at `T0`; the shared tile is (zone 1, 10, 10).
+// ---------------------------------------------------------------------------
+
+/// The refusal for an open while either party is moving.
+const S2_MOVING: &str = "moving";
+/// The shared tile, and a tile 3 east of it.
+const S2_HERE: (u32, i32, i32) = (1, 10, 10);
+const S2_FAR: (u32, i32, i32) = (1, 13, 10);
+
+/// A private walk of `who`'s character on `tile` whose latest slot, a step, starts at
+/// `slot_start_ms`.
+fn s2_walk(who: Identity, tile: (u32, i32, i32), slot_start_ms: i64) -> crate::schema::MoveIntent {
+    let (zone_id, x, y) = tile;
+    crate::schema::MoveIntent {
+        entity_id: entity_of(who),
+        queue: Vec::new(),
+        last_input_seq: 4,
+        lock_allowance: 0,
+        pending_relocation: None,
+        held: None,
+        held_until_ms: 0,
+        pos: Some(game_core::TilePos { x, y }),
+        zone_id,
+        facing: Direction::South,
+        action: ActionState::Walking,
+        slot_start_ms,
+        slot_dur_ms: game_core::STEP_MS,
+        prev_kind: Some(game_core::MoveKind::Step(Direction::South)),
+        stepped_since_press: false,
+        pending_effect: None,
+        prev_slot_start_ms: slot_start_ms - game_core::STEP_MS,
+    }
+}
+
+/// A private walk of `who` on `tile` whose latest slot started a second ago.
+fn s2_rest(who: Identity, tile: (u32, i32, i32)) -> crate::schema::MoveIntent {
+    s2_walk(who, tile, T0 - 1_000)
+}
+
+/// [`s2_walk`] holding a pending warp for a slot that started 50 ms ago.
+fn s2_warping(who: Identity, tile: (u32, i32, i32)) -> crate::schema::MoveIntent {
+    let slot_start_ms = T0 - 50;
+    crate::schema::MoveIntent {
+        pending_effect: Some(crate::schema::PendingEffect {
+            kind: crate::schema::EffectKind::Warp,
+            due_ms: slot_start_ms - game_core::EFFECT_LEAD_MS,
+            slot_ms: slot_start_ms,
+        }),
+        ..s2_walk(who, tile, slot_start_ms)
+    }
+}
+
+/// One party: its `character` row's tile and its intent row (`None`: no intent row).
+type S2Party = ((u32, i32, i32), Option<crate::schema::MoveIntent>);
+
+/// Alice and bob joined, each party as given; alice opens a session with bob at `T0`. An
+/// accepted open inserts one session; a refused one writes nothing (`s2_refused`'s check on the
+/// session and asset tables, and the intent rows unchanged).
+fn s2_walk_open(alice_at: S2Party, bob_at: S2Party) -> Result<(), String> {
+    let fx = fixture();
+    let w = s2_base(&fx);
+    let intents = fx
+        .table_keyed::<crate::schema::MoveIntent, u64>("move_intent", "entity_id", |r| r.entity_id)
+        .unique();
+    for (who, ((zone_id, x, y), walk)) in [(alice(), alice_at), (bob(), bob_at)] {
+        w.join_at(who, zone_id, x, y);
+        if let Some(row) = walk {
+            intents.seed(&row);
+        }
+    }
+    let walks_before = sorted_bytes(&intents.rows());
+    let before = (w.session_tables(), w.assets());
+    fx.reset_writes();
+    let got = s2_open(&fx, alice(), bob());
+    assert!(
+        sorted_bytes(&intents.rows()) == walks_before,
+        "an open writes no intent row"
+    );
+    if got.is_ok() {
+        assert_eq!(
+            w.sessions.rows().len(),
+            1,
+            "an accepted open inserts one session"
+        );
+    } else {
+        let mut tables = SESSION_TABLES.to_vec();
+        tables.extend(ASSET_TABLES);
+        let wrote = s2_writes(&fx, &tables);
+        assert!(wrote.is_empty(), "a refused open wrote {wrote:?}");
+        assert!(
+            (w.session_tables(), w.assets()) == before,
+            "a refused open changed rows"
+        );
+    }
+    got
+}
+
+/// Alice's latest slot starting 1 ms past the effect lead refuses the open "moving".
+#[test]
+fn an_open_by_a_caller_whose_slot_starts_past_the_effect_lead_is_refused_moving_wr261204_x16() {
+    let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
+    let late = T0 + game_core::EFFECT_LEAD_MS + 1;
+    assert_eq!(
+        s2_walk_open(
+            (S2_HERE, Some(s2_walk(alice(), S2_HERE, late))),
+            (S2_HERE, Some(s2_rest(bob(), S2_HERE))),
+        ),
+        Err(S2_MOVING.to_string())
+    );
+}
+
+/// Bob's latest slot starting 1 ms past the effect lead refuses alice's open "moving".
+#[test]
+fn an_open_with_a_partner_whose_slot_starts_past_the_effect_lead_is_refused_moving_wr261204_x16() {
+    let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
+    let late = T0 + game_core::EFFECT_LEAD_MS + 1;
+    assert_eq!(
+        s2_walk_open(
+            (S2_HERE, Some(s2_rest(alice(), S2_HERE))),
+            (S2_HERE, Some(s2_walk(bob(), S2_HERE, late))),
+        ),
+        Err(S2_MOVING.to_string())
+    );
+}
+
+/// Both latest slots starting exactly at the effect lead are not moving: the open succeeds.
+#[test]
+fn an_open_with_slots_starting_exactly_at_the_effect_lead_succeeds_wr261204_x16() {
+    let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
+    let edge = T0 + game_core::EFFECT_LEAD_MS;
+    assert_eq!(
+        s2_walk_open(
+            (S2_HERE, Some(s2_walk(alice(), S2_HERE, edge))),
+            (S2_HERE, Some(s2_walk(bob(), S2_HERE, edge))),
+        ),
+        Ok(())
+    );
+}
+
+/// A pending effect on either party's intent row, its slot already started, refuses the open
+/// "moving".
+#[test]
+fn a_pending_effect_on_either_party_refuses_the_open_moving_wr261204_x16() {
+    let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
+    assert_eq!(
+        s2_walk_open(
+            (S2_HERE, Some(s2_warping(alice(), S2_HERE))),
+            (S2_HERE, Some(s2_rest(bob(), S2_HERE))),
+        ),
+        Err(S2_MOVING.to_string()),
+        "the opener's effect"
+    );
+    assert_eq!(
+        s2_walk_open(
+            (S2_HERE, Some(s2_rest(alice(), S2_HERE))),
+            (S2_HERE, Some(s2_warping(bob(), S2_HERE))),
+        ),
+        Err(S2_MOVING.to_string()),
+        "the partner's effect"
+    );
+}
+
+/// Both slots started, both `character` rows on the shared tile, and either party's private
+/// tile 3 tiles away: the open gets the out-of-range refusal.
+#[test]
+fn an_open_is_refused_out_of_range_on_a_far_private_tile_wr261204_x16() {
+    let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
+    let started = T0 - 100;
+    assert_eq!(
+        s2_walk_open(
+            (S2_HERE, Some(s2_walk(alice(), S2_FAR, started))),
+            (S2_HERE, Some(s2_walk(bob(), S2_HERE, started))),
+        ),
+        Err(super::ERR_OUT_OF_RANGE.to_string()),
+        "the opener's private tile far"
+    );
+    assert_eq!(
+        s2_walk_open(
+            (S2_HERE, Some(s2_walk(alice(), S2_HERE, started))),
+            (S2_HERE, Some(s2_walk(bob(), S2_FAR, started))),
+        ),
+        Err(super::ERR_OUT_OF_RANGE.to_string()),
+        "the partner's private tile far"
+    );
+}
+
+/// Both slots started, either party's `character` row 3 tiles away and every private tile on
+/// the shared tile: the open succeeds.
+#[test]
+fn an_open_succeeds_on_near_private_tiles_whatever_the_character_rows_wr261204_x16() {
+    let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
+    let started = T0 - 100;
+    assert_eq!(
+        s2_walk_open(
+            (S2_FAR, Some(s2_walk(alice(), S2_HERE, started))),
+            (S2_HERE, Some(s2_walk(bob(), S2_HERE, started))),
+        ),
+        Ok(()),
+        "the opener's character row far"
+    );
+    assert_eq!(
+        s2_walk_open(
+            (S2_HERE, Some(s2_walk(alice(), S2_HERE, started))),
+            (S2_FAR, Some(s2_walk(bob(), S2_HERE, started))),
+        ),
+        Ok(()),
+        "the partner's character row far"
+    );
+}
+
+/// With the tick mode pinned, a slot past the effect lead is not moving and range is the
+/// `character` rows': far private tiles succeed, a far `character` row is refused.
+#[test]
+fn under_the_tick_mode_an_open_is_judged_on_the_character_rows_wr261204_x16() {
+    let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Tick);
+    let late = T0 + game_core::EFFECT_LEAD_MS + 1;
+    assert_eq!(
+        s2_walk_open(
+            (S2_HERE, Some(s2_walk(alice(), S2_FAR, late))),
+            (S2_HERE, Some(s2_walk(bob(), S2_FAR, late))),
+        ),
+        Ok(()),
+        "late slots, private tiles far, character rows near"
+    );
+    assert_eq!(
+        s2_walk_open(
+            (S2_HERE, Some(s2_walk(alice(), S2_HERE, late))),
+            (S2_FAR, Some(s2_walk(bob(), S2_HERE, late))),
+        ),
+        Err(super::ERR_OUT_OF_RANGE.to_string()),
+        "late slots, private tiles near, the partner's character row far"
+    );
+}
+
+/// An opener with no intent row is never moving and is judged on its `character` row.
+#[test]
+fn an_opener_with_no_intent_row_is_judged_on_its_character_row_wr261204_x16() {
+    let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
+    assert_eq!(
+        s2_walk_open((S2_HERE, None), (S2_HERE, Some(s2_rest(bob(), S2_HERE)))),
+        Ok(()),
+        "the opener's character row near"
+    );
+    assert_eq!(
+        s2_walk_open((S2_FAR, None), (S2_HERE, Some(s2_rest(bob(), S2_HERE)))),
+        Err(super::ERR_OUT_OF_RANGE.to_string()),
+        "the opener's character row far"
+    );
+}

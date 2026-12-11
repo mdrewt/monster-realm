@@ -5,6 +5,7 @@
 //! application, and dialogue state marshal helpers.
 
 use crate::economy::{grant_currency, wallet_balance};
+use crate::guards::standing_for_reach;
 use crate::inventory::{grant_item, item_count};
 use crate::schema::{
     character, npc, player, player_conversation, player_dialogue_state, player_quest, Npc,
@@ -395,8 +396,11 @@ pub fn talk(ctx: &ReducerContext, npc_entity_id: u64) -> Result<(), String> {
         return Err("npc not in same zone".to_string());
     }
 
-    // Step 5: range check using NPC's CURRENT position (not home_x/home_y) — the game-core rule.
-    if !in_talk_range(char_state(&player_char).pos, char_state(&npc_char).pos) {
+    // Step 5: range check using NPC's CURRENT position (not home_x/home_y) — the game-core rule,
+    // from where the caller stands for the server. A caller ahead of the present is moving.
+    let stands = standing_for_reach(ctx, "talk", me)?
+        .map_or(char_state(&player_char).pos, |stands| stands.pos);
+    if !in_talk_range(stands, char_state(&npc_char).pos) {
         return Err("too far away".to_string());
     }
 
@@ -526,7 +530,9 @@ pub fn advance_dialogue(ctx: &ReducerContext, choice_idx: u32) -> Result<(), Str
         );
         return Err("no longer in same zone".to_string());
     }
-    if !in_talk_range(char_state(&player_char).pos, char_state(&npc_char).pos) {
+    let stands = standing_for_reach(ctx, "advance_dialogue", me)?
+        .map_or(char_state(&player_char).pos, |stands| stands.pos);
+    if !in_talk_range(stands, char_state(&npc_char).pos) {
         log::warn!(
             "{{\"evt\":\"advance_dialogue_refused\",\"sender\":\"{me}\",\"reason\":\"walked_away\"}}"
         );

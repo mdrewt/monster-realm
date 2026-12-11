@@ -967,5 +967,37 @@
         "i32"
       ]
     ]
+  },
+  "PendingEffect": {
+    "kind": "struct",
+    "fields": [
+      [
+        "kind",
+        "EffectKind"
+      ],
+      [
+        "due_ms",
+        "i64"
+      ],
+      [
+        "slot_ms",
+        "i64"
+      ]
+    ]
+  },
+  "EffectKind": {
+    "kind": "enum",
+    "variants": [
+      "Warp"
+    ]
+  },
+  "MoveKind": {
+    "kind": "enum",
+    "variants": [
+      "Step",
+      "Turn",
+      "Bump",
+      "Jump"
+    ]
   }
 }
