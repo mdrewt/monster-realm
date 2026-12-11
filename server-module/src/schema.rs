@@ -138,6 +138,7 @@ pub struct MoveIntent {
     pub held_until_ms: i64,
     #[default(None)]
     pub pos: Option<TilePos>,
+    #[index(btree)]
     #[default(0u32)]
     pub zone_id: u32,
     #[default(Direction::South)]

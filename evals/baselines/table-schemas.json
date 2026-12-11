@@ -1695,7 +1695,17 @@
       "lock_allowance": "u8",
       "pending_relocation": "Option<Relocation>",
       "held": "Option<Direction>",
-      "held_until_ms": "i64"
+      "held_until_ms": "i64",
+      "pos": "Option<TilePos>",
+      "zone_id": "u32",
+      "facing": "Direction",
+      "action": "ActionState",
+      "slot_start_ms": "i64",
+      "slot_dur_ms": "i64",
+      "prev_kind": "Option<MoveKind>",
+      "stepped_since_press": "bool",
+      "pending_effect": "Option<PendingEffect>",
+      "prev_slot_start_ms": "i64"
     },
     "order": [
       "entity_id",
@@ -1704,16 +1714,38 @@
       "lock_allowance",
       "pending_relocation",
       "held",
-      "held_until_ms"
+      "held_until_ms",
+      "pos",
+      "zone_id",
+      "facing",
+      "action",
+      "slot_start_ms",
+      "slot_dur_ms",
+      "prev_kind",
+      "stepped_since_press",
+      "pending_effect",
+      "prev_slot_start_ms"
     ],
     "defaults": [
       "lock_allowance",
       "pending_relocation",
       "held",
-      "held_until_ms"
+      "held_until_ms",
+      "pos",
+      "zone_id",
+      "facing",
+      "action",
+      "slot_start_ms",
+      "slot_dur_ms",
+      "prev_kind",
+      "stepped_since_press",
+      "pending_effect",
+      "prev_slot_start_ms"
     ],
     "unique": [],
-    "indexes": [],
+    "indexes": [
+      "zone_id"
+    ],
     "scheduled": null
   },
   "last_position": {
@@ -1724,16 +1756,20 @@
       "zone_id": "u32",
       "tile_x": "i32",
       "tile_y": "i32",
-      "facing": "Direction"
+      "facing": "Direction",
+      "ready_at_ms": "i64"
     },
     "order": [
       "owner_identity",
       "zone_id",
       "tile_x",
       "tile_y",
-      "facing"
+      "facing",
+      "ready_at_ms"
     ],
-    "defaults": [],
+    "defaults": [
+      "ready_at_ms"
+    ],
     "unique": [],
     "indexes": [
       "zone_id"
