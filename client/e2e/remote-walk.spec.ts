@@ -137,8 +137,9 @@ function releaseOneWalkerStep(): void {
     stepReleasesOwed += 1;
     return;
   }
-  do (heldWalkerSends.shift() as HeldSend).send();
-  while (heldWalkerSends.length > 0 && !(heldWalkerSends[0] as HeldSend).step);
+  do {
+    (heldWalkerSends.shift() as HeldSend).send();
+  } while (heldWalkerSends.length > 0 && !(heldWalkerSends[0] as HeldSend).step);
 }
 
 const snap = (p: Page): Promise<Snap> =>
@@ -575,6 +576,7 @@ test.describe
             __game: () => {
               moveSendCount: number;
               ownEntityId: string | null;
+              ownSync: { ackedSeq: string } | null;
               characters: {
                 entityId: string;
                 tileX: number;
@@ -593,8 +595,12 @@ test.describe
             if (!win.__holdObserving) return;
             const g = win.__game();
             const me = g.characters.find((c) => c.entityId === g.ownEntityId);
-            // Every row of the walk differs from the row before it in tile, facing or action.
-            const row = me === undefined ? '' : [me.tileX, me.tileY, me.facing, me.action].join();
+            // The row a release used stays the walker's row until the server drains an input
+            // or a tick finds the queue empty, and either changes one of these.
+            const row =
+              me === undefined
+                ? ''
+                : [me.tileX, me.tileY, me.facing, me.action, g.ownSync?.ackedSeq].join();
             if (g.moveSendCount > released && me?.action === 'Idle' && row !== usedRow) {
               released += 1;
               usedRow = row;
@@ -608,15 +614,14 @@ test.describe
         });
         w = await walk('ArrowRight', 6); // (1,1) -> (7,1); (8,1) ahead is walkable
       } finally {
-        // The observer stops before the hold ends, so no release is left owed to a later walk.
+        holdWalkerSends = false;
+        releaseHeldWalkerSends();
         // Tolerant: a closed walker page must not replace the walk's own error.
         await walker
           .evaluate(() => {
             (window as unknown as { __holdObserving: boolean }).__holdObserving = false;
           })
           .catch(() => {});
-        holdWalkerSends = false;
-        releaseHeldWalkerSends();
       }
       // FIXTURE: the route holds only what it recognises as a step. A step it did not recognise
       // reaches the server unheld, and the stream is then not the held one.
@@ -681,7 +686,8 @@ test.describe
           `${missedTwo.join(', ')}; arrivals ${log})`,
       ).toEqual([]);
       // The checked span holds a whole gap between two changes only if the third change reaches
-      // the watcher at or before the key release; otherwise the bound below checks nothing.
+      // the watcher at or before the key release; otherwise the bound below checks part of one
+      // gap, cut short by the release.
       const thirdChange = arrivals[3];
       expect(
         thirdChange ?? Number.POSITIVE_INFINITY,
@@ -710,8 +716,8 @@ test.describe
       // or more standing still. np-a.9's own "STEP_MS or longer" reads 183 ms of stand-still per
       // tile as a pass, so this bound, between the second authoritative position change and the
       // release (stalls exempt, as in checkWalk), is what proves the remote keeps walking on
-      // this stream. Measured: about 33 ms at most; 133 ms on the first checked tile for a
-      // renderer that never continues a walk; about 183 ms on every tile for a store that keeps
+      // this stream. Measured: 17 to 50 ms; 117 to 133 ms on the first checked tile for a
+      // renderer that never continues a walk; 183 to 200 ms on every tile for a store that keeps
       // a snapshot per same-tile row.
       const secondChange = arrivals[2];
       if (secondChange === undefined) throw new Error('the watcher saw fewer than two changes');
