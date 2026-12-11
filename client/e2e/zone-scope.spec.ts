@@ -43,7 +43,14 @@ interface ScopeSnap {
   own: 'pending' | 'active' | null;
   zones: { zoneId: number; state: 'pending' | 'active' }[];
   settled: boolean;
+  moveEvents: { cached: number; received: number };
 }
+/** The held sets of a scope snapshot, without its move event counts. */
+const scopeSets = (s: ScopeSnap): Omit<ScopeSnap, 'moveEvents'> => ({
+  own: s.own,
+  zones: s.zones,
+  settled: s.settled,
+});
 interface Snap {
   identity: string;
   map: RawTileMap;
@@ -233,7 +240,7 @@ test.describe
       ] as const) {
         expect((await snap(p)).ownAuthTile, `${label} spawns on (1,1)`).toEqual(SPAWN);
         await expect
-          .poll(async () => (await snap(p)).worldScope, {
+          .poll(async () => scopeSets((await snap(p)).worldScope), {
             message: `${label} on the spawn holds its own row, zone 0 and the warp's zone 1`,
             timeout: 10_000,
           })
@@ -249,7 +256,10 @@ test.describe
 
         await leaveWarpRange(p, 0, label);
         const s = await snap(p);
-        expect(s.worldScope, `${label} holds its own row and zone 0, nothing else`).toEqual({
+        expect(
+          scopeSets(s.worldScope),
+          `${label} holds its own row and zone 0, nothing else`,
+        ).toEqual({
           own: 'active',
           zones: [{ zoneId: 0, state: 'active' }],
           settled: true,
@@ -315,6 +325,51 @@ test.describe
       ).toBe(true);
       expect(settledB.presenceCount, 'B still counts two players').toBe(2);
       expect(settledB.worldScope.settled).toBe(true);
+    });
+
+    test('A in zone 0 and B in zone 1, each away from the warp, hold exactly their own zone`s set and cache no move_event row, before and after both walk [wr261204-y.4]', async () => {
+      /** Settled on `zoneId`'s set alone (a zone set is active only once both of its queries
+       *  applied), then one sample of the cached move_event rows. */
+      const ownZoneOnly = async (p: Page, zoneId: number, label: string): Promise<void> => {
+        await expect
+          .poll(async () => scopeSets((await snap(p)).worldScope), {
+            message: `${label}: settled on zone ${zoneId}'s set alone`,
+            timeout: 10_000,
+          })
+          .toEqual({ own: 'active', zones: [{ zoneId, state: 'active' }], settled: true });
+        expect(
+          (await snap(p)).worldScope.moveEvents.cached,
+          `${label}: the SDK cache holds no move_event row`,
+        ).toBe(0);
+      };
+
+      // The arrangement the test before this one leaves: each player five tiles from its warp.
+      const atA = await snap(a);
+      const atB = await snap(b);
+      expect(atA.map.zone_id, 'precondition: A is in zone 0').toBe(0);
+      expect(atA.ownAuthTile, 'precondition: A stands on (2,1)').toEqual(AWAY);
+      expect(atB.map.zone_id, 'precondition: B is in zone 1').toBe(1);
+      expect(atB.ownAuthTile, 'precondition: B stands on (2,1)').toEqual(AWAY);
+      for (let x = AWAY.x; x <= AWAY.x + 3; x += 1) {
+        if (!safeTile(atB.map, { x, y: 1 })) {
+          throw new Error(`zone-scope precondition: (${x}, 1) of zone 1 is not clean floor`);
+        }
+      }
+
+      await ownZoneOnly(a, 0, 'A before the walks');
+      await ownZoneOnly(b, 1, 'B before the walks');
+
+      // B walks three tiles east along row y=1 and back, never within four tiles of the warp.
+      const east = ['East', 'East', 'East'] as const;
+      const west = ['West', 'West', 'West'] as const;
+      expect(await walkPath(b, east, 'B east'), 'B: row y=1 is grass-free').toBe('arrived');
+      expect(await walkPath(b, west, 'B back'), 'B: row y=1 is grass-free').toBe('arrived');
+      expect((await snap(b)).ownAuthTile, 'B is back on (2,1)').toEqual(AWAY);
+      // A walks to (1,1) and back to (2,1), then waits out the linger of the warp's zone.
+      await leaveWarpRange(a, 0, 'A walks and comes back');
+
+      await ownZoneOnly(a, 0, 'A after the walks');
+      await ownZoneOnly(b, 1, 'B after the walks');
     });
 
     test('B walks back into A`s zone and appears on the arrival tile; B walks out again and vanishes', async () => {
@@ -555,7 +610,10 @@ test.describe
       expect(second.identity, 'the second tab is the same identity').toBe(first.identity);
       expect(second.ownEntityId).toBe(first.ownEntityId);
       expect(second.ownAuthTile, 'on the tile the character stands on').toEqual(first.ownAuthTile);
-      expect(second.worldScope, 'zone 1 and nothing else: zone 0 was never assumed').toEqual({
+      expect(
+        scopeSets(second.worldScope),
+        'zone 1 and nothing else: zone 0 was never assumed',
+      ).toEqual({
         own: 'active',
         zones: [{ zoneId: 1, state: 'active' }],
         settled: true,
@@ -618,7 +676,10 @@ test.describe
       expect(back.identity, 'the same identity').toBe(start.identity);
       expect(back.ownEntityId, 'a new character row').not.toBe(aId);
       expect(back.ownAuthTile, 'on the tile A left').toEqual(left);
-      expect(back.worldScope, 'zone 1 and nothing else: zone 0 was never subscribed').toEqual({
+      expect(
+        scopeSets(back.worldScope),
+        'zone 1 and nothing else: zone 0 was never subscribed',
+      ).toEqual({
         own: 'active',
         zones: [{ zoneId: 1, state: 'active' }],
         settled: true,

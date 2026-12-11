@@ -39,11 +39,45 @@ pub struct EventLedger {
     pub debt_at_ms: i64,
 }
 
+impl EventLedger {
+    /// The debt left at `now_ms`: what the bucket earned back since `debt_at_ms` is paid off. A
+    /// clock that stepped back earns nothing.
+    fn settled(self, now_ms: i64) -> u16 {
+        let elapsed = now_ms.saturating_sub(self.debt_at_ms).max(0);
+        let earned = elapsed.saturating_mul(i64::from(EVENT_REFILL_PER_MS));
+        self.debt
+            .saturating_sub(u16::try_from(earned).unwrap_or(u16::MAX))
+    }
+
+    /// Charge one event at `now_ms`. An exempt event is always published and can only fill the
+    /// debt to [`EVENT_BURST`]; any other is published only when the bucket can pay for it, and
+    /// a skipped one costs nothing. Returns whether the event is published.
+    fn charge(&mut self, exempt: bool, now_ms: i64) -> bool {
+        let settled = self.settled(now_ms);
+        let owed = settled.saturating_add(EVENT_TOKEN);
+        let published = exempt || owed <= EVENT_BURST;
+        self.debt = if published {
+            owed.min(EVENT_BURST)
+        } else {
+            settled
+        };
+        self.debt_at_ms = now_ms;
+        published
+    }
+}
+
 /// What accepting one input publishes, and the ledger after it.
 ///
 /// `held` is whether a held direction was in force before this input; `prev` is the kind of the
 /// move accepted before it (`None`: none since the walk state was seeded) and `facing` the facing
 /// that move left; `input` is what the client sent and `kind` the move it resolved as.
+///
+/// A step is steady when it repeats the move before it under a hold; a bump is steady when it
+/// does so and was sent as a `Step`, so a press into the wall is published. A steady move
+/// publishes nothing and costs nothing. Any other move is a change. The change is exempt when
+/// a run is open and its direction differs from `facing`; it then ends the run, and what
+/// follows it needs no stop, so `stepped_since_press` is cleared with it. A jump has no
+/// direction of its own and never ends a run.
 #[must_use]
 pub fn input_event(
     ledger: EventLedger,
@@ -54,16 +88,54 @@ pub fn input_event(
     kind: MoveKind,
     now_ms: i64,
 ) -> (EventLedger, Option<MoveEventKind>) {
-    let _ = (held, prev, facing, input, kind, now_ms);
-    (ledger, None)
+    let mut ledger = ledger;
+    if !held {
+        ledger.run_open = false;
+    }
+    if matches!(input, MoveInput::Face(_)) {
+        ledger.stepped_since_press = false;
+    }
+    let repeats = held && prev == Some(kind);
+    let (event, dir, steady) = match kind {
+        MoveKind::Step(dir) => (MoveEventKind::Move, Some(dir), repeats),
+        MoveKind::Bump(dir) => (
+            MoveEventKind::Bump,
+            Some(dir),
+            repeats && matches!(input, MoveInput::Step(_)),
+        ),
+        MoveKind::Turn(dir) => (MoveEventKind::Turn, Some(dir), false),
+        MoveKind::Jump => (MoveEventKind::Jump, None, false),
+    };
+    let exempt = !steady && ledger.run_open && dir.is_some_and(|dir| dir != facing);
+    if exempt {
+        ledger.run_open = false;
+        ledger.stepped_since_press = false;
+    }
+    if matches!(kind, MoveKind::Step(_)) {
+        ledger.stepped_since_press = true;
+        ledger.run_open = ledger.run_open || held;
+    }
+    if steady {
+        return (ledger, None);
+    }
+    let published = ledger.charge(exempt, now_ms);
+    (ledger, published.then_some(event))
 }
 
 /// Whether the end of a hold publishes a stop, and the ledger after it. `held` is whether a
-/// direction was held when the hold ended (a release, a battle start, a warp).
+/// direction was held when the hold ended (a release, a battle start, a warp). A stop is
+/// published only after a step onto a new tile since the last press: watchers continue a walk
+/// only past a step, so nothing else needs taking back. A published stop is exempt.
 #[must_use]
 pub fn stop_event(ledger: EventLedger, held: bool, now_ms: i64) -> (EventLedger, bool) {
-    let _ = (held, now_ms);
-    (ledger, false)
+    let mut ledger = ledger;
+    let published = held && ledger.stepped_since_press;
+    ledger.run_open = false;
+    ledger.stepped_since_press = false;
+    if published {
+        ledger.charge(true, now_ms);
+    }
+    (ledger, published)
 }
 
 #[cfg(test)]
