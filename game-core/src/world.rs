@@ -399,6 +399,13 @@ pub fn effect_is_early(slot_start_ms: i64, now_ms: i64) -> bool {
     slot_start_ms > now_ms.saturating_add(EFFECT_LEAD_MS)
 }
 
+/// When the effect of a step whose slot starts at `slot_start_ms` is due: `EFFECT_LEAD_MS`
+/// before the slot starts, which is the first moment `effect_is_early` no longer holds.
+#[must_use]
+pub fn effect_due_ms(slot_start_ms: i64) -> i64 {
+    slot_start_ms.saturating_sub(EFFECT_LEAD_MS)
+}
+
 /// How many of a character's latest two slots start after `now_ms`: `slot_start_ms` is the
 /// latest slot's start and `prev_slot_start_ms` the start of the one before it. A battle start
 /// passes the count to `lock_allowance`; a third slot ahead would leave the same allowance, 0.

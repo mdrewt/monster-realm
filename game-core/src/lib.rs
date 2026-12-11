@@ -112,7 +112,7 @@ pub use types::{
     TileKind, TilePos,
 };
 pub use world::{
-    apply_move, apply_move_coded, can_resume_at, check_party_slot, effect_is_early,
+    apply_move, apply_move_coded, can_resume_at, check_party_slot, effect_due_ms, effect_is_early,
     encounter_step_kind, future_slots, lock_allowance, map_for, move_kind, next_slot, spawn,
     validate_zone_maps, warp_step, zone_0, MoveApply, MoveKind, Slot, SlotError, TileMap, TooEarly,
     ZoneTileMaps, ALLOW_MS, EFFECT_LEAD_MS, HELD_TTL_MS, MAX_INPUTS_IN_FLIGHT, MAX_SLOT_LEAD_MS,

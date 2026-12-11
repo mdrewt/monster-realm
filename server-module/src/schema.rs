@@ -26,8 +26,8 @@ use spacetimedb::{ConnectionId, Identity, ReducerContext, Table};
 /// `acked_seq` are the owner's reconciliation pair: the undrained queue and the
 /// highest accepted input seq, both copied from the private `move_intent` row in
 /// the same update that carries the position, so the three cannot be torn. Their
-/// writers are `movement_tick` and a warp's arrival (`movement::arrive`). Remote
-/// clients ignore both.
+/// writers are `movement_tick` and an arrival (`movement::arrive`: a warp, a
+/// relocation, a dev placement). Remote clients ignore both.
 ///
 /// `move_started_at_ms` is the start of the slot of the character's latest move
 /// (`game_core::next_slot`), which may lie a little before or after the write
@@ -121,6 +121,8 @@ pub struct PlayerHandle {
 /// one the queue path last wrote. `pending_effect` is a warp the latest step
 /// owes and has not taken, because its slot starts more than
 /// `game_core::EFFECT_LEAD_MS` ahead. `stepped_since_press` is always false.
+/// `zone_id` is indexed as every table's `zone_id` column is; nothing reads the
+/// index.
 ///
 /// `lock_allowance` is how many more inputs the intake reducers admit while the
 /// player is in an ongoing battle: a battle start sets it from the slots that
@@ -131,7 +133,8 @@ pub struct PlayerHandle {
 /// `pending_relocation` is a tile the zone tick is asked to put the character on
 /// (`movement::request_relocation`; a whiteout asks for a heal location's). The
 /// next tick of the character's zone applies it before anything else it does for
-/// the character and clears it, along with the queue and the lock allowance; a
+/// the character and clears it, along with the queue, the lock allowance and a
+/// pending effect, and leaves no slot starting later than that tick; a
 /// character deleted first while its account lives on has the tile saved as its
 /// position (`movement::save_last_position`). Never published.
 ///

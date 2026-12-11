@@ -46,11 +46,11 @@ use crate::tactics::{start_wild_tactical, WildStartRefusal};
 use crate::{SPRITE_PLAYER, STARTER_SPECIES_ID, ZONE_0};
 use game_core::npc::rules::{in_talk_range, npc_step_due};
 use game_core::{
-    apply_move, can_resume_at, effect_is_early, encounter_step_kind, future_slots, lock_allowance,
-    move_kind, next_slot, npc_decide, resolve_encounter, roll_starter, spawn, warp_step,
-    ActionState, CharacterState, Direction, EncounterKind, Millis, MoveApply, MoveInput, MoveKind,
-    Slot, StatBlock, TileMap, TilePos, EFFECT_LEAD_MS, HELD_TTL_MS, MAX_SLOT_LEAD_MS,
-    MOVE_QUEUE_CAP, STEP_MS,
+    apply_move, can_resume_at, effect_due_ms, effect_is_early, encounter_step_kind, future_slots,
+    lock_allowance, move_kind, next_slot, npc_decide, resolve_encounter, roll_starter, spawn,
+    warp_step, ActionState, CharacterState, Direction, EncounterKind, Millis, MoveApply, MoveInput,
+    MoveKind, Slot, StatBlock, TileMap, TilePos, HELD_TTL_MS, MAX_SLOT_LEAD_MS, MOVE_QUEUE_CAP,
+    STEP_MS,
 };
 use spacetimedb::{Identity, ReducerContext, ScheduleAt, Table};
 use std::sync::Mutex;
@@ -264,7 +264,7 @@ fn seed_walk(intent: &mut MoveIntent, ch: &Character) {
     intent.prev_slot_start_ms = ch.move_started_at_ms;
 }
 
-/// The one writer of a `move_intent` row an accepted input or an arrival changed.
+/// Write a `move_intent` row the accept path or an arrival changed, returning the stored row.
 fn write_intent(ctx: &ReducerContext, intent: MoveIntent) -> MoveIntent {
     ctx.db.move_intent().entity_id().update(intent)
 }
@@ -688,15 +688,7 @@ pub fn enqueue_move(ctx: &ReducerContext, input: MoveInput, seq: u64) -> Result<
     // An input admitted during a battle is the rest of a walk the battle interrupted: it rolls
     // nothing (`roll_encounter_step` starts no second battle).
     if let Some(step) = step {
-        roll_encounter_step(
-            ctx,
-            step.zone,
-            step.map,
-            step.prev,
-            step.pos,
-            step.entity_id,
-            Millis(now_ms(ctx)),
-        );
+        roll_applied_step(ctx, &step);
     }
     Ok(())
 }
@@ -754,6 +746,19 @@ struct AppliedStep {
     entity_id: u64,
 }
 
+/// Roll the encounter of `step` at the reducer's time (`roll_encounter_step`).
+fn roll_applied_step(ctx: &ReducerContext, step: &AppliedStep) {
+    roll_encounter_step(
+        ctx,
+        step.zone,
+        step.map,
+        step.prev,
+        step.pos,
+        step.entity_id,
+        Millis(now_ms(ctx)),
+    );
+}
+
 /// The slot of the latest move `intent` holds. A row with no move behind it still has a time
 /// it is free from (`slot_start_ms`, of no length); it is given a kind no step continues.
 fn latest_slot(intent: &MoveIntent) -> Slot {
@@ -761,6 +766,16 @@ fn latest_slot(intent: &MoveIntent) -> Slot {
         start_ms: intent.slot_start_ms,
         dur_ms: intent.slot_dur_ms,
         kind: intent.prev_kind.unwrap_or(MoveKind::Jump),
+    }
+}
+
+/// How many moves `intent` has accepted that start after `now` (`game_core::future_slots` of
+/// its latest two slots). A row with no move since it was seeded has none: the time it is
+/// free from is not a move.
+fn moves_ahead(intent: &MoveIntent, now: i64) -> usize {
+    match intent.prev_kind {
+        Some(_) => future_slots(intent.slot_start_ms, intent.prev_slot_start_ms, now),
+        None => 0,
     }
 }
 
@@ -778,7 +793,8 @@ fn owed_warp(intent: &MoveIntent) -> Option<(u32, TilePos)> {
 ///
 /// Refused, nothing written: `"relocating"` while a relocation waits for the tick,
 /// `"effect pending"` while a warp the latest step owes is not due yet, `"too early"` when the
-/// move's slot would start more than `TOO_EARLY_MS` ahead (`game_core::next_slot`).
+/// move's slot would start more than `TOO_EARLY_MS` ahead (`game_core::next_slot`),
+/// `"no character"` when the row's character is gone, and the map error of a zone with no map.
 ///
 /// A warp that is due is taken here and this input is spent on it: it was aimed from the tile
 /// left behind, so its seq is accepted and nothing is applied on the tile arrived on.
@@ -851,7 +867,11 @@ fn apply_at_accept(
     intent.pos = Some(after.pos);
     intent.facing = after.facing;
     intent.action = after.action;
-    intent.prev_slot_start_ms = intent.slot_start_ms;
+    // The time a seeded row is free from is not a move, so it is never one still to begin.
+    intent.prev_slot_start_ms = match intent.prev_kind {
+        Some(_) => intent.slot_start_ms,
+        None => intent.slot_start_ms.min(now),
+    };
     intent.slot_start_ms = start;
     intent.slot_dur_ms = kind.dur_ms();
     intent.prev_kind = Some(kind);
@@ -860,7 +880,7 @@ fn apply_at_accept(
         if effect_is_early(start, now) {
             intent.pending_effect = Some(PendingEffect {
                 kind: EffectKind::Warp,
-                due_ms: start.saturating_sub(EFFECT_LEAD_MS),
+                due_ms: effect_due_ms(start),
                 slot_ms: start,
             });
             write_intent(ctx, intent);
@@ -883,9 +903,9 @@ fn apply_at_accept(
     Ok(Some(step))
 }
 
-/// Accept one input in place of whatever the caller has queued (a responsive turn or direction
-/// change). It is applied as `enqueue_move` applies it, without the Quality Time accrual; a row
-/// on the queue path has its ENTIRE undrained queue replaced by the input. Cap-safe (length 1).
+/// Accept one input as a responsive turn or direction change. It is applied as `enqueue_move`
+/// applies it, without the Quality Time accrual; a row on the queue path has its ENTIRE
+/// undrained queue replaced by the input. Cap-safe (length 1).
 #[spacetimedb::reducer]
 pub fn set_move(ctx: &ReducerContext, input: MoveInput, seq: u64) -> Result<(), String> {
     crate::access::require_admitted(ctx, "set_move")?;
@@ -902,15 +922,7 @@ pub fn set_move(ctx: &ReducerContext, input: MoveInput, seq: u64) -> Result<(), 
         return Ok(());
     }
     if let Some(step) = apply_at_accept(ctx, "set_move", intent, input, allowance_left)? {
-        roll_encounter_step(
-            ctx,
-            step.zone,
-            step.map,
-            step.prev,
-            step.pos,
-            step.entity_id,
-            Millis(now_ms(ctx)),
-        );
+        roll_applied_step(ctx, &step);
     }
     Ok(())
 }
@@ -998,8 +1010,10 @@ fn battle_allowance_after_input(ctx: &ReducerContext, reducer: &str) -> Result<O
 /// battle does (`game_core::future_slots`; the slot of a step that itself
 /// starts the battle counts when it starts later); on the queue path they are
 /// the queued inputs. The intake reducers admit that many more inputs during
-/// the battle, so the battler's avatar ends on the tile its inputs aimed at and
-/// moves at most `MAX_INPUTS_IN_FLIGHT` tiles after the start
+/// the battle, so the battler's avatar ends on the tile its inputs aimed at. A
+/// client that keeps at most `MAX_INPUTS_IN_FLIGHT` inputs unanswered moves at
+/// most that many tiles after the start; `TOO_EARLY_MS` lets any client have
+/// three moves still to begin, and those are admitted nothing more
 /// (docs/DECISIONS.md "Battle lifecycle and PvP"). A relocation the tick applies
 /// (`request_relocation`) ends both: it clears the queue and sets the allowance
 /// to 0.
@@ -1017,7 +1031,7 @@ pub(crate) fn grant_lock_allowance(ctx: &ReducerContext, player: Identity) {
     intent.lock_allowance = lock_allowance(if queues(&intent) {
         intent.queue.len()
     } else {
-        future_slots(intent.slot_start_ms, intent.prev_slot_start_ms, now_ms(ctx))
+        moves_ahead(&intent, now_ms(ctx))
     });
     intent.held = None;
     ctx.db.move_intent().entity_id().update(intent);
@@ -1182,12 +1196,12 @@ pub fn movement_tick(ctx: &ReducerContext, sched: MovementTickSchedule) -> Resul
         // is drained or admitted from the tile arrived on.
         if let Some(to) = intent.pending_relocation.take() {
             intent.lock_allowance = 0;
-            // A slot still ahead starts now and ends when it did: the character arrives
-            // standing, and its next move is dated no sooner than its walk allowed.
-            if intent.slot_start_ms > now.0 {
-                intent.slot_dur_ms = latest_slot(&intent).end_ms().saturating_sub(now.0);
-                intent.slot_start_ms = now.0;
-            }
+            // No slot is left ahead: one that was starts now and ends when it did, so the
+            // character arrives standing and its next move is dated no sooner than its walk
+            // allowed.
+            let end_ms = latest_slot(&intent).end_ms();
+            intent.slot_start_ms = intent.slot_start_ms.min(now.0);
+            intent.slot_dur_ms = end_ms.saturating_sub(intent.slot_start_ms);
             intent.prev_slot_start_ms = intent.prev_slot_start_ms.min(now.0);
             let tile = TilePos {
                 x: to.tile_x,
