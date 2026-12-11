@@ -1006,7 +1006,7 @@ describe('readAuthKind (AUTH-31): fails to "anon" on every absent / blocked / co
 
   it('re-reads storage on EVERY call (kills a module-level memo of the first read)', () => {
     // connection.ts calls readAuthKind once per build(), for the same reason authToken.ts's
-    // AuthTokenGate.tokenForNextAttempt() must be called fresh per build: a
+    // `AuthTokenGate.tokenForNextAttempt()` must be called fresh per build: a
     // memoized marker would pin one value for the process lifetime.
     const storage = new FakeSessionStorage();
     const host = hostWithStorage(storage);
