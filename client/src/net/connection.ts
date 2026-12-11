@@ -58,6 +58,7 @@ import {
   evolutionPathRowToStore,
   healLocationRowToStore,
   itemRowToStore,
+  moveEventRowToStore,
   npcRowToStore,
   playerConversationRowToStore,
   playerRowToStore,
@@ -68,6 +69,7 @@ import {
   type SdkCharacterRow,
   type SdkEvolutionPathRow,
   type SdkItemRowRow,
+  type SdkMoveEventRow,
   type SdkPlayerRow,
   type SdkPlayerWalletRow,
   type SdkProfileRow,
@@ -243,7 +245,8 @@ export interface Connection {
    *  code that vetoes that join). A no-op too for an anonymous build while the server needs an
    *  account. */
   join(): void;
-  /** The `character` query sets the live connection holds (worldScope.ts). */
+  /** The `character` and `move_event` query sets the live connection holds (worldScope.ts), and
+   *  its `move_event` counts: rows in the SDK cache and rows delivered. */
   worldScope(): ScopeSummary;
   /** The player asked for the world's account check: a ticket, `check_account`, then the join,
    *  on the live link, whatever rows the world holds. A source with no session starts the
@@ -339,6 +342,8 @@ export function connect(opts: ConnectionOptions): Connection {
   // is unsubscribed, because every caller is leaving that connection behind.
   let stopScope: (() => void) | undefined;
   let scopeSummary: () => ScopeSummary = () => describeScope(INITIAL_SCOPE);
+  // `move_event` rows the current build's connection has delivered.
+  let moveEventsReceived = 0;
   // Build generation: each build() bumps this;
   // lifecycle callbacks from a SUPERSEDED build (a late onDisconnect the browser
   // buffered across a bfcache freeze, a slow onConnectError racing a successful
@@ -534,6 +539,17 @@ export function connect(opts: ConnectionOptions): Connection {
         store.removeCharacter((row as unknown as SdkCharacterRow).entityId);
         batcher.schedule();
         if (own) runScope();
+      }),
+    );
+    // An event table delivers each row once, as an insert, and stores none. Nothing drawn reads
+    // the events, so one schedules no flush.
+    conn.db.moveEvent.onInsert(
+      recoverViewsOnThrow((_ctx, row) => {
+        moveEventsReceived += 1;
+        store.addMoveEvent(
+          moveEventRowToStore(row as unknown as SdkMoveEventRow),
+          performance.now(),
+        );
       }),
     );
 
@@ -1083,7 +1099,8 @@ export function connect(opts: ConnectionOptions): Connection {
       opts.onWorldGate?.({ kind: 'moved', movedAtMs });
     };
 
-    // The world scope of THIS build: which `character` query sets it holds beyond the base set.
+    // The world scope of THIS build: which `character` and `move_event` query sets it holds beyond
+    // the base set.
     // Per build, so a rebuilt connection starts with none. worldScope.ts decides; this block only
     // reads the own rows, executes the effects and reports each handle's outcome back.
     type ScopeHandle = { isActive(): boolean; unsubscribe(): void };
@@ -1100,6 +1117,7 @@ export function connect(opts: ConnectionOptions): Connection {
       scopeHandles.clear();
       const wasSettled = scope.settled;
       scope = INITIAL_SCOPE;
+      moveEventsReceived = 0;
       if (wasSettled) opts.onScopeSettled?.(false);
     };
     const scopeEvent = (kind: 'applied' | 'rejected', key: ScopeKey): void => {
@@ -1124,7 +1142,7 @@ export function connect(opts: ConnectionOptions): Connection {
               scopeHandles.delete(key);
               scopeEvent('rejected', key);
             })
-            .subscribe(effect.query);
+            .subscribe([...effect.queries]);
           return;
         }
         case 'unsubscribe': {
@@ -1268,7 +1286,11 @@ export function connect(opts: ConnectionOptions): Connection {
               // again, and the timer runs it while nothing else does.
               scopeConn = c;
               stopScope = endScope;
-              scopeSummary = () => describeScope(scope);
+              scopeSummary = () =>
+                describeScope(scope, {
+                  cached: Number(c.db.moveEvent.count()),
+                  received: moveEventsReceived,
+                });
               scopeTimer = setInterval(runScope, SCOPE_TICK_MS);
               opts.onScopeSettled?.(false);
               runScope();

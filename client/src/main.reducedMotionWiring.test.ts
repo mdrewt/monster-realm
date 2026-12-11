@@ -113,7 +113,12 @@ vi.mock('./net/connection', () => {
     reconnectNow: () => undefined,
     checkIn: () => undefined,
     join: () => undefined,
-    worldScope: () => ({ own: null, zones: [], settled: false }),
+    worldScope: () => ({
+      own: null,
+      zones: [],
+      settled: false,
+      moveEvents: { cached: 0, received: 0 },
+    }),
   };
   return {
     connect: (opts: ConnectionOptions): Connection => {

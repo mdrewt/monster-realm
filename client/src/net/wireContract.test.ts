@@ -755,11 +755,242 @@ describe('an entry read from the generated bindings', () => {
     ).toThrow();
   });
 
-  it('refuses bindings that hold an event table [lpw-25.1]', () => {
-    const withChatEvent = settingTable('chatEvent', () =>
-      table({ name: 'chat_event', event: true }, { id: t.u64(), text: t.string() }),
+  it('refuses bindings that hold an outbox table, naming it, and reads the same table stored [wr261204-y.4]', () => {
+    const holding = (isOutbox: boolean): BindingsExports => ({
+      tables: {
+        mailOut: { sourceName: 'mail_out', tableDef: { columns: { id: t.u64() }, isOutbox } },
+      },
+      reducers: {},
+    });
+    expect(() => readWireEntry(holding(true))).toThrow(
+      /wire contract: mail_out is an outbox table, which it has no rule for/,
     );
-    expect(() => entryOf(withChatEvent(baseWorld()))).toThrow();
+    expect(readWireEntry(holding(false)).serverToClient.tables).toEqual({
+      mail_out: { primaryKey: null, columns: ['id: u64'] },
+    });
+  });
+});
+
+const MOVE_EVENT = 'serverToClient.tables.move_event';
+
+const moveEventColumns = () => ({
+  entityId: t.u64().name('entity_id'),
+  facing: directionEnum(),
+});
+
+/** `move_event` with `moveEventColumns()`, declared as an event table or as a stored one. */
+const withMoveEvent = (event: boolean): Edit =>
+  settingTable('moveEvent', () =>
+    event
+      ? table({ name: 'move_event', event: true }, moveEventColumns())
+      : table({ name: 'move_event' }, moveEventColumns()),
+  );
+
+const withMoveEventAtMs = settingTable('moveEvent', () =>
+  table(
+    { name: 'move_event', event: true },
+    { ...moveEventColumns(), atMs: t.i64().name('at_ms') },
+  ),
+);
+
+const storedMoveEvent = () => entryOf(withMoveEvent(false)(baseWorld()));
+const eventMoveEvent = () => entryOf(withMoveEvent(true)(baseWorld()));
+
+describe('an event table in an entry', () => {
+  it('reads an event table like any table, columns in order under wire names, and marks it event [wr261204-y.4]', () => {
+    const entry = entryOf(
+      settingTable('moveEvent', () =>
+        table(
+          { name: 'move_event', event: true },
+          {
+            entityId: t.u64().name('entity_id'),
+            kind: t.enum('MoveEventKind', { Move: t.unit(), Turn: t.unit() }),
+            atMs: t.i64().name('at_ms'),
+          },
+        ),
+      )(baseWorld()),
+    );
+    expect(entry.serverToClient.tables.move_event).toEqual({
+      primaryKey: null,
+      columns: ['entity_id: u64', 'kind: MoveEventKind', 'at_ms: i64'],
+      event: true,
+    });
+    expect(entry.serverToClient.types.MoveEventKind).toEqual({
+      variants: ['Move: ()', 'Turn: ()'],
+    });
+  });
+
+  it("records an event table's primary key by its wire name when it has one [wr261204-y.4]", () => {
+    const entry = entryOf(
+      settingTable('chatEvent', () =>
+        table(
+          { name: 'chat_event', event: true },
+          { messageId: t.u64().primaryKey().name('message_id'), text: t.string() },
+        ),
+      )(baseWorld()),
+    );
+    expect(entry.serverToClient.tables.chat_event).toEqual({
+      primaryKey: 'message_id',
+      columns: ['message_id: u64', 'text: string'],
+      event: true,
+    });
+  });
+
+  it('a stored table beside an event table holds no event key at all [wr261204-y.4]', () => {
+    const { tables } = eventMoveEvent().serverToClient;
+    expect(tables.move_event.event).toBe(true);
+    for (const name of ['module_info', 'character', 'my_account']) {
+      expect(Object.hasOwn(tables[name], 'event'), name).toBe(false);
+    }
+    expect(Object.hasOwn(storedMoveEvent().serverToClient.tables.move_event, 'event')).toBe(false);
+  });
+
+  it('a stored table recorded for PROTOCOL_VERSION that the bindings make an event table differs [wr261204-y.4]', () => {
+    expect(check({ 13: storedMoveEvent() }, eventMoveEvent(), 13, 13)).toEqual([
+      { kind: 'current-entry-differs', protocol: 13, paths: [MOVE_EVENT] },
+    ]);
+  });
+
+  it('an event table recorded for PROTOCOL_VERSION that the bindings make a stored table differs [wr261204-y.4]', () => {
+    expect(check({ 13: eventMoveEvent() }, storedMoveEvent(), 13, 13)).toEqual([
+      { kind: 'current-entry-differs', protocol: 13, paths: [MOVE_EVENT] },
+    ]);
+  });
+
+  it('a stored table in an older entry that the bindings make an event table breaks that entry [wr261204-y.4]', () => {
+    const current = eventMoveEvent();
+    const file = { 12: storedMoveEvent(), 13: current };
+    expect(check(file, current, 13, 12)).toEqual([
+      { kind: 'entry-broken', protocol: 12, paths: [MOVE_EVENT] },
+    ]);
+    expect(check(file, current, 13, 13)).toEqual([]);
+  });
+
+  it('an event table in an older entry that the bindings make a stored table breaks that entry [wr261204-y.4]', () => {
+    const current = storedMoveEvent();
+    const file = { 12: eventMoveEvent(), 13: current };
+    expect(check(file, current, 13, 12)).toEqual([
+      { kind: 'entry-broken', protocol: 12, paths: [MOVE_EVENT] },
+    ]);
+    expect(check(file, current, 13, 13)).toEqual([]);
+  });
+
+  it('an event table the bindings add breaks no older entry [wr261204-y.4]', () => {
+    const older = entryOf(baseWorld());
+    const current = eventMoveEvent();
+    expect(Object.hasOwn(older.serverToClient.tables, 'move_event')).toBe(false);
+    expect(current.serverToClient.tables.move_event.event).toBe(true);
+    expect(check({ 12: older, 13: current }, current, 13, 12)).toEqual([]);
+  });
+
+  it('an event table the bindings remove breaks the older entry that holds it [wr261204-y.4]', () => {
+    const current = entryOf(baseWorld());
+    const file = { 12: eventMoveEvent(), 13: current };
+    expect(check(file, current, 13, 12)).toEqual([
+      { kind: 'entry-broken', protocol: 12, paths: [MOVE_EVENT] },
+    ]);
+  });
+
+  it('a column appended to an event table breaks the older entry that holds it [wr261204-y.4]', () => {
+    const current = entryOf(withMoveEventAtMs(baseWorld()));
+    const file = { 12: eventMoveEvent(), 13: current };
+    expect(check(file, current, 13, 12)).toEqual([
+      { kind: 'entry-broken', protocol: 12, paths: [MOVE_EVENT] },
+    ]);
+  });
+
+  it('an event table identical in an older entry and the bindings breaks nothing [wr261204-y.4]', () => {
+    const current = eventMoveEvent();
+    expect(check({ 12: eventMoveEvent(), 13: current }, current, 13, 12)).toEqual([]);
+  });
+
+  it('recording carries an event table through untouched [wr261204-y.4]', () => {
+    const older = entryOf(baseWorld());
+    const current = eventMoveEvent();
+    const next = withCurrentEntry({ 12: older }, current, 13);
+    expect(next.added).toBe(true);
+    expect(next.file['13']).toBe(current);
+    expect(next.file['13'].serverToClient.tables.move_event).toEqual({
+      primaryKey: null,
+      columns: ['entity_id: u64', 'facing: Direction'],
+      event: true,
+    });
+  });
+});
+
+describe('an event table in the written file', () => {
+  /** A well-formed entry holding one stored table and one event table. */
+  const entryWithEvent = (): WireEntry => ({
+    serverToClient: {
+      tables: {
+        module_info: { primaryKey: 'id', columns: ['id: u32', 'protocol: u32'] },
+        move_event: { primaryKey: null, columns: ['entity_id: u64'], event: true },
+      },
+      types: {},
+    },
+    clientToServer: { reducers: {}, types: {} },
+  });
+
+  it('writes an event table with primaryKey, columns and event in that order, event true [wr261204-y.4]', () => {
+    const written = JSON.parse(serializeWireContract({ 13: entryWithEvent() })) as Record<
+      string,
+      Json
+    >;
+    const tables = (written['13'].serverToClient as Json).tables as Record<string, Json>;
+    expect(Object.keys(tables.move_event)).toEqual(['primaryKey', 'columns', 'event']);
+    expect(tables.move_event.event).toBe(true);
+    expect(Object.keys(tables.module_info)).toEqual(['primaryKey', 'columns']);
+  });
+
+  it('writes a file of stored tables only without any event key [wr261204-y.4]', () => {
+    const text = serializeWireContract({ 4: entryOf(baseWorld()), 5: storedMoveEvent() });
+    expect(text).toContain('"move_event"');
+    expect(text).not.toContain('"event"');
+  });
+
+  it('parses a table holding event true as an event table and one without as stored [wr261204-y.4]', () => {
+    const file = parseWireContract(
+      fileWith(['serverToClient', 'tables', 'move_event'], {
+        primaryKey: null,
+        columns: ['entity_id: u64'],
+        event: true,
+      }),
+    );
+    const { tables } = file['4'].serverToClient;
+    expect(tables.move_event).toEqual({
+      primaryKey: null,
+      columns: ['entity_id: u64'],
+      event: true,
+    });
+    expect(tables.move_event.event).toBe(true);
+    expect(Object.hasOwn(tables.module_info, 'event')).toBe(false);
+  });
+
+  const MALFORMED_EVENT: readonly { readonly problem: string; readonly table: Json }[] = [
+    { problem: 'event false', table: { primaryKey: null, columns: [], event: false } },
+    { problem: 'event the string "true"', table: { primaryKey: null, columns: [], event: 'true' } },
+    { problem: 'event 1', table: { primaryKey: null, columns: [], event: 1 } },
+    { problem: 'event null', table: { primaryKey: null, columns: [], event: null } },
+    {
+      problem: 'an unknown key beside event',
+      table: { primaryKey: null, columns: [], event: true, notes: [] },
+    },
+  ];
+  for (const { problem, table: value } of MALFORMED_EVENT) {
+    it(`a file with a table holding ${problem} is refused, naming the table [wr261204-y.4]`, () => {
+      expect(() =>
+        parseWireContract(fileWith(['serverToClient', 'tables', 'move_event'], value)),
+      ).toThrow(/wireContract\.json: .*serverToClient\.tables\.move_event/);
+    });
+  }
+
+  it('a file holding an event table parses back to the same entries and rewrites to the same text [wr261204-y.4]', () => {
+    const file: WireContractFile = { 12: entryOf(baseWorld()), 13: eventMoveEvent() };
+    const text = serializeWireContract(file);
+    const parsed = parseWireContract(text);
+    expect(parsed).toEqual(file);
+    expect(parsed['13'].serverToClient.tables.move_event.event).toBe(true);
+    expect(serializeWireContract(parsed)).toBe(text);
   });
 });
 
