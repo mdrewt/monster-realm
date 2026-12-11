@@ -29,8 +29,8 @@ description: Writing or modifying SpacetimeDB reducers, table definitions, schem
 > and, for the table, view and reducer macros,
 > `~/.cargo/registry/src/*/spacetimedb-bindings-macro-2.16.1/` (the pin is `spacetimedb` in
 > the workspace `Cargo.toml`), or https://docs.rs/spacetimedb/2.16.1. `gitmcp-spacetimedb`
-> exists in interactive sessions only and serves the repository's master branch, which may
-> differ from the pin. The harness research note on platform behaviour is
+> exists in interactive sessions only, pinned to the v2.16.1 tag in the local `.mcp.json`
+> (bump that URL with the crate pin). The harness research note on platform behaviour is
 > `docs/research/spacetimedb.md` in the harness repository root (two levels above
 > `projects/monster-realm/`). `spacetime mcp` (CLI 2.16.1, unstable) talks to a running
 > database, not the docs.
