@@ -212,8 +212,8 @@ function recordListeners(target: EventTarget, sink: Recorded[]): () => void {
 }
 
 // --- fixtures ----------------------------------------------------------------------------
-/** The all-zero wild opponent: `!==` the player identity, but with NO owned opponent party,
- *  so battleModel.isPvpBattle (party-guarded rule) is deterministically FALSE. */
+/** The all-zero wild opponent: `!==` the player identity, and the identity
+ *  battleModel.isPvpBattle reads as wild, so it is deterministically FALSE. */
 const WILD_IDENTITY = '0'.repeat(64);
 /** 17r-b / residual (e): a SECOND 64-char hex identity, distinct from both H.identity
  *  ('ab'…) and WILD_IDENTITY ('0'…). This is the identity a reconnect can MINT — a
@@ -249,7 +249,7 @@ function makeBattle(battleId: bigint, outcome: string, turnNumber = 1): StoreBat
     sideA: { active: 0, team: [MONSTER] },
     sideB: { active: 0, team: [MONSTER] },
     partyMonsterIds: [1n],
-    // Empty by design: this is what makes isPvpBattle() false for a wild encounter.
+    // Empty by design: a wild encounter has no owned opponent party.
     opponentMonsterIds: [],
     createdAtMs: 0n,
     weather: null,
@@ -257,7 +257,7 @@ function makeBattle(battleId: bigint, outcome: string, turnNumber = 1): StoreBat
 }
 
 /** The same row, owned by an ARBITRARY identity. Built by spreading makeBattle() so
- *  `opponentMonsterIds: []` (the isPvpBattle=false guarantee) can never drift between the
+ *  wild opponent (the isPvpBattle=false guarantee) can never drift between the
  *  two constructors. Only `playerIdentity` moves — the opponent stays the wild sentinel, so
  *  the row is a participant row for exactly ONE identity. */
 function makeBattleFor(

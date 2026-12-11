@@ -288,8 +288,11 @@ privacy model".
 events and clocks through views joined through the `battle` anchor's two identity indexes; a
 player reads only their own queue, deploy staging and formation; the seed, the wild units' seeds
 and the summary have no view, and no participant-visible row says whether a plan is READY. Deploy
-is reveal-by-copy: no unit row exists until both sides have locked, and while a PvP battle is
-Deploying each participant gets the anchor with the other side's team empty. Of the tactical tables
+is reveal-by-copy: no unit row exists until both sides have locked, and until a round of a PvP
+battle is played (while it is Deploying, and after it finished without leaving Deploying) each
+participant gets the anchor with the other side's team and monster-id list empty. `my_battle` tells
+the two finished cases apart by the battle's summary row (`rounds` is 0 for a battle that closed
+while Deploying) and returns nothing of that row. Of the tactical tables
 only `battle_summary` and `player_formation` are exported, with the other side's identity and
 per-side columns null, as the `battle` export treats the other participant.
 
@@ -303,14 +306,15 @@ staging are secrets while a battle runs and gone after it, and transcripts are d
 it, so an export would copy nothing durable of them; the summary and the formation are game state
 an owner-keyed index query on an existing table provides, so the export scope rule includes them
 (operator, monster-realm#755). A wild unit has no owner, so no index can key unit rows and they are
-reached through their battle. Still revealed, and accepted: a PvP battle closed while Deploying is
-returned as stored, the emptied side keeps its monster-id list, `player.lead_level` is public, and
-a `QueueVoided` after a KO, a turn skip or the battle's end shows that a plan existed.
+reached through their battle. Still revealed, and accepted: `player.lead_level` is public, and a
+`QueueVoided` after a KO, a turn skip or the battle's end shows that a plan existed.
 
 **Rules out.** A ready, queued or lock flag on `battle_unit` or `battle_tactical`; writing one
 side's units at its own lock; emptying the stored anchor's teams while Deploying (the reveal would
-have to rebuild them from the monster rows); a view over the seed, the wild units or the summary,
-or one taking an identity argument; an exporter for any other tactical table; exporting the other
+have to rebuild them from the monster rows); a view that returns the seed, the wild units or the
+summary, or one taking an identity argument; changing what `battle_summary.rounds` means for a
+finished battle, or deleting or reaping a summary row whose anchor still exists (`my_battle` hides a
+finished PvP roster by it); an exporter for any other tactical table; exporting the other
 side's identity or per-side columns; a summary column that moves while a plan waits, unless the
 export redacts it; an erase step that finds unit rows by owner or tactical rows only through the
 anchor (wild units have no owner, and the reaper's first step can delete an ongoing wild anchor

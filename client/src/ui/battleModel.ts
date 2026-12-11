@@ -8,23 +8,28 @@
 // `CursorDir` (the battle adapter's D-pad token, also `tactics/boardModel.ts`'s `Dir`).
 import type { StoreBattle, StoreInventory, StoreItemRow } from '../net/store';
 
+/** The identity a wild battle's opponent column holds: every hex digit zero (the server's
+ *  `WILD_IDENTITY`). */
+const WILD_IDENTITY = /^(?:0x)?0+$/;
+
 /**
- * Canonical PvP-vs-wild classifier (SSOT — was duplicated in eventRing.ts
- * and inline here). True iff a battle is player-vs-player: the opponent must have
- * an owned party (`opponentMonsterIds.length > 0`) AND a distinct identity. The
- * party guard is REQUIRED: a wild battle carries the all-zero WILD_IDENTITY
- * (which is `!==` the player identity) but has no owned opponent monsters — so
- * identity-inequality alone mislabels every wild encounter as PvP. A practice
- * battle has `playerIdentity === opponentIdentity` (RT-M16-02). The
- * parameter is STRUCTURALLY typed (not `StoreBattle`) so eventRing.ts can
- * re-export it without coupling to net/store.
+ * Canonical PvP-vs-wild classifier (SSOT, re-exported by eventRing.ts). True iff a battle is
+ * player-vs-player: the opponent identity differs from the player's and is not the wild
+ * identity. That is the server's own rule (`guards::is_ranked_pvp`). A practice battle has
+ * `playerIdentity === opponentIdentity`; a deleted opponent's marker identity is distinct and
+ * non-zero, so the battle stays PvP. The monster-id lists are NOT read: while a PvP battle is
+ * Deploying, and after one that finished without leaving Deploying, the other side's list
+ * arrives empty (schema.rs `my_battle`). The parameter is STRUCTURALLY typed (not
+ * `StoreBattle`) so eventRing.ts can re-export it without coupling to net/store.
  */
 export function isPvpBattle(battle: {
-  readonly opponentMonsterIds: readonly unknown[];
   readonly opponentIdentity: string;
   readonly playerIdentity: string;
 }): boolean {
-  return battle.opponentMonsterIds.length > 0 && battle.opponentIdentity !== battle.playerIdentity;
+  return (
+    battle.opponentIdentity !== battle.playerIdentity &&
+    !WILD_IDENTITY.test(battle.opponentIdentity)
+  );
 }
 
 /**

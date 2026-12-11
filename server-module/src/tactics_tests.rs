@@ -6567,12 +6567,12 @@ fn the_fourth_auto_pass_forfeits_the_player_through_the_funnel_bt14_3() {
 // BT14.4 — secrecy: no ready flag, events only at execution, the opponent receives nothing
 // ---------------------------------------------------------------------------
 //
-// ACCEPTED REVEALS (REV 2 H — named here so they are not mistaken for false greens): (a) a PvP
-// battle that closes while Deploying reaches both participants through `my_battle` as stored, both
-// rosters included (while the battle is Deploying, each participant's `my_battle` copy carries the
-// other side's team empty and the stored anchor keeps both teams); (b) `QueueVoided{unit}` after a
-// KO, a turn-skip or the battle end discloses that a plan existed; (c) a submit landing after its
-// deadline but before the fire commits is accepted.
+// ACCEPTED REVEALS (REV 2 H — named here so they are not mistaken for false greens): (a)
+// `QueueVoided{unit}` after a KO, a turn-skip or the battle end discloses that a plan existed;
+// (b) a submit landing after its deadline but before the fire commits is accepted. Not a reveal:
+// a PvP battle that is Deploying, or that closes while Deploying, reaches each participant
+// through `my_battle` with the other side's team and monster-id list empty (the stored anchor
+// keeps both).
 
 /// Every battle view `who` subscribes to, as one byte set per view.
 fn views_of(fx: &Fixture, who: Identity) -> Vec<(&'static str, Vec<Vec<u8>>)> {

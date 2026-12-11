@@ -16,7 +16,6 @@ export interface BattleSummary {
   /** The SERVER-side tag ('Ongoing', 'SideAWins', …). */
   readonly outcome: string;
   readonly turnNumber: number;
-  readonly opponentMonsterIds: readonly unknown[];
   readonly opponentIdentity: string;
   readonly playerIdentity: string;
 }
@@ -63,8 +62,8 @@ export function battleEmitStep(
   }
   if (!latest) return { state: next };
   if (latest.outcome === 'Ongoing' && latest.battleId !== next.activeBattleId) {
-    // isPvpBattle, not identity inequality: a wild battle carries the all-zero WILD_IDENTITY
-    // (!== the player) but no owned opponent party.
+    // isPvpBattle, not identity inequality alone: a wild battle carries the all-zero
+    // WILD_IDENTITY, which is !== the player.
     return {
       state: { ...next, activeBattleId: latest.battleId },
       emit: makeBattleStart(latest.battleId.toString(), isPvpBattle(latest)),

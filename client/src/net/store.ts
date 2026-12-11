@@ -1705,7 +1705,7 @@ export class AuthoritativeStore {
  *
  *  Otherwise sideA/sideB, playerIdentity/opponentIdentity and
  *  partyMonsterIds/opponentMonsterIds are exchanged (all six are load-bearing — the id
- *  lists feed `isWild` and therefore `canRecruit`) and `outcome` SideAWins<->SideBWins is
+ *  lists feed the deploy panel's own party) and `outcome` SideAWins<->SideBWins is
  *  permuted. `battleId`, `turnNumber`, `weather`, `createdAtMs`, 'Ongoing', 'Fled' and any
  *  UNRECOGNIZED outcome string pass through verbatim — the last of these deliberately, so
  *  `parseOutcomeTag`'s bindings-regen drift detector (ui/battleModel.ts:203-213) still
