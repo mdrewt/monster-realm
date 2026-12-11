@@ -12,8 +12,10 @@
 //! state on the same row (`apply_at_accept`): `game_core::apply_move_dated` dates it, the
 //! encounter is rolled there, a warp is taken at once when the step's slot starts
 //! within `game_core::EFFECT_LEAD_MS` and waits on the row when it starts later,
-//! and the tick publishes each character's private state. The module's tests pin
-//! the mode they exercise (`pin_move_apply`).
+//! and the tick publishes each character's private state. A change in the
+//! character's input, and a stop, are published in that call as a `move_event` row
+//! (`game_core::input_event` and `stop_event` decide; `publish_event` inserts).
+//! The module's tests pin the mode they exercise (`pin_move_apply`).
 //! A battle start keeps what each battler has accepted and sets its lock
 //! allowance (`grant_lock_allowance`): the intake reducers admit that many more
 //! inputs during the battle and refuse the rest, so its avatar comes to rest on

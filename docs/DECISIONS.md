@@ -350,12 +350,27 @@ two draw no walk past its corner and take the walker's own stand-stills on a jit
 5.1 to 7.6 a walk to one, but the tick then samples moves that arrive on the client's clock,
 and a watcher on a jittery link is shown more stand-stills than under `Tick`
 (`docs/remote-timeline.md`, "The cadence sender: measured, not in use"; decision issue
-<https://github.com/mdrewt/monster-realm/issues/977>). The two switches turn together, in a
-change that publishes a move to watchers when it is accepted. Turning them raises no protocol
-number: under `Accept` `character.move_started_at_ms` holds the start of the move's slot where
+<https://github.com/mdrewt/monster-realm/issues/977>). The two switches turn together. Turning
+them raises no protocol number: under `Accept` `character.move_started_at_ms` holds the start of the move's slot where
 under `Tick` it holds the time of the tick that applied the move, the column keeps its type and
 position, so no wire-contract entry breaks, and no client reads it to draw or to predict (the
 own slide runs on a local clock, remote playback on arrival times and write stamps).
+
+Under `Accept` the accepting reducer also publishes each change in a character's input, as one
+row of the public event table `move_event`: the first move after rest, a move in another
+direction, a turn, the first bump of a run, a jump, and a stop (a release, a battle lock, an
+encounter, a warp). A steady step and a steady bump publish nothing; the tick's row carries
+them. It is the one public write an accepting reducer makes besides a warp's `arrive`, and an
+event table stores nothing: the row goes to the zone's subscribers with the transaction. A
+token bucket per character (three events a second, a burst of four) skips an over-budget event
+and never the input. A stop, and the one change that ends a held run, are published whatever
+the bucket holds and still spend a token, and no more of those are published than one plus the
+character's steps onto a new tile: a change that ends a held run also ends the press's claim
+to a stop, unless the change is itself a step. The rule is `game_core::input_event` and
+`stop_event`; its state is private columns of `move_intent`. `dir` and `prev_dir` are
+`Direction`, the type of `character.facing`. The client subscribes each wanted zone's events
+beside its rows and keeps the newest eight a character; nothing drawn reads them. Under `Tick`
+no event is published. The table is in protocol 13; a client built at 11 or 12 is still served.
 
 **Why.** A public row written per input is delivered to every subscriber of the table, so the
 deliveries grow with the square of the players walking. With intent private, a walking character
@@ -366,13 +381,24 @@ means the client can never see one without the others, so it cannot replay an in
 already includes. `Accept` stays off because of what a watcher saw with the client as it is: it
 keeps two steps in flight on a slow link, `Accept` applies both before one tick, and the row
 that tick publishes is two tiles on. At 100 and 150 ms each way the walker was drawn half a tile
-past its corner in 190 of 227 walks, against 0 of 500 with the tick applying inputs.
+past its corner in 190 of 227 walks, against 0 of 500 with the tick applying inputs. An event
+for every accepted input costs a subscriber in a zone of 50 7.7 to 8.3 KB/s with 15 walking and
+24.3 KB/s with 48, over the 20 KB/s budget; an event for a change costs 3.8 to 3.9 and 10.5 to
+10.7 KB/s with each walker turning back once a second, 89 bytes a row
+(`docs/remote-timeline.md`, "Move events: measured, not in use"). A stop is outside the bucket
+because a watcher that misses one has no other word that the walker let go until the tick's
+row. The price is the zone where everyone taps: 48 tap-walking bots cost a subscriber
+27.6 KB/s, and so do 48 walkers that reverse on every step. The enum columns spare the client a
+copy of the direction codes.
 
 **Rules out.** A `character` or `player` write in an intent reducer; a view or a second public
 table for the ack; any other writer of `character.move_queue` or `character.acked_seq`, except the
 load-test build's placement reducer, which clears and publishes the queue in its row write as the
 tick's warp arm does; a tick branch that holds an intent row and does not publish it; turning
-`Accept` on while the client paces a held walk by the acknowledgement.
+`Accept` on while the client paces a held walk by the acknowledgement; a `move_event` for a
+steady step or a steady bump, or under `Tick`; a stop or a run-ending change inside the bucket;
+reading `move_event.seq` as the owner's acknowledgement, which stays `character.acked_seq`; a
+stored table for input changes.
 
 The intent row's lifecycle and the publish step: `ARCHITECTURE.md` "Movement".
 
@@ -505,8 +531,11 @@ before the warp. A new set is subscribed before an old one is released, and a se
 the own zone's set has applied and it has stayed unwanted for 5 s. A failed own-row or own-zone set
 is retried in place and then ends the connection, which costs the player the character row, not
 the place; a prefetched set never gates anything. `player` stays in the base set, unfiltered, as
-the world directory. No table, reducer, view or binding is involved: the queries use `character`'s
-primary key and its indexed `zone_id`, so the client works against any published module.
+the world directory. A zone's set holds two queries, the zone's `character` rows and its
+`move_event` rows, subscribed and released together. No reducer or view is involved: the queries
+use `character`'s primary key and the indexed `zone_id` of both tables. A module without
+`move_event` would reject every zone set; the protocol check refuses such a server before
+anything is subscribed.
 
 **Why.** `character` is the only public table written on every step, so an unfiltered subscription
 delivers every step of every player to every client. Measured on a local host on 2026-11-12, every
