@@ -435,8 +435,8 @@ fn is_wild_battle_true_only_for_wild_identity() {
     assert!(
         !super::is_wild_battle(&practice_row),
         "EG2-7: a PRACTICE battle (player_identity == opponent_identity) must NOT be \
-         wild — practice is exempt from essence, Trust and Quality-Time credit, \
-         mirroring the existing practice-XP exemption."
+         wild — practice is exempt from essence, Trust and Quality-Time credit \
+         (its XP is the full battle reward, like every side-A win)."
     );
 
     // PvP = a genuine third identity.
@@ -1854,7 +1854,7 @@ fn rb129_forced_terminal_property_over_random_rows() {
 // ===========================================================================
 // Native-host behavioural suite (debloat Phase 2: EV-battle-reducer-security,
 // EV-battle-lifecycle-gc, EV-ranking-pve-exclusion, EV-wild-individuality-privacy,
-// EV-practice-xp, ST-battle_tests#reducer-guards, ST-battle_tests#writeback-economy).
+// battle XP write-back, ST-battle_tests#reducer-guards, ST-battle_tests#writeback-economy).
 //
 // Every reducer runs through `Fixture::run_as(_at)` with a real sender against its
 // tables' real indexes. HOST LIMIT: no transaction rollback, so a rejection is
@@ -2508,26 +2508,24 @@ fn bn_wild_win_grants_rewards_with_a_daily_trust_cap() {
     w.assert_mirrored("wild win, day 2");
 }
 
-/// EV-practice-xp + ST-battle_tests#writeback-economy + EV-battle-reducer-security
-/// (side_b never mutated). USER RULING 2026-09-27 (BUG-practice-xp-doc-predicate-drift):
-/// the 1/10 practice multiplier applies IFF `player_identity == opponent_identity`
-/// (a self-practice battle against the player's OWN monsters); a PvP win against a
-/// different real player earns FULL base XP, exactly like a wild win. A PvP or
-/// practice win pays currency but no wild-only reward (essence, trust, QT), and
-/// leaves every side-B row byte-identical.
+/// rb-144 C1.1 + ST-battle_tests#writeback-economy + EV-battle-reducer-security
+/// (side_b never mutated): every side-A win — wild, PvP against another player, or a
+/// self battle (`player_identity == opponent_identity`) — credits the winner the full
+/// `battle_xp_reward`. A PvP or self win pays currency but no wild-only reward
+/// (essence, trust, QT), and leaves every side-B row byte-identical.
 #[test]
-fn bn_xp_is_one_tenth_iff_player_is_the_opponent() {
+fn bn_side_a_win_credits_full_battle_xp_rb144() {
     let bst: u16 = 300;
     let lvl = game_core::Level::new(7).unwrap();
     let base = game_core::battle_xp_reward(lvl, bst, lvl);
     assert!(
         base.value() >= 10,
-        "the fixture must make 1/10 distinguishable"
+        "the fixture must make a reduced reward distinguishable from the full one"
     );
     for (label, opponent, want_xp) in [
         ("wild", crate::WILD_IDENTITY, base.value()),
         ("pvp vs another player", bn_b(), base.value()),
-        ("self practice", bn_a(), base.value() / 10),
+        ("self battle", bn_a(), base.value()),
     ] {
         let fx = fixture();
         let w = bn_world(&fx);
@@ -2579,6 +2577,69 @@ fn bn_xp_is_one_tenth_iff_player_is_the_opponent() {
         }
         w.assert_mirrored(label);
     }
+}
+
+/// rb-144 C1.1/C1.3: a PvP side-A win credits each conscious winner the full
+/// `battle_xp_reward` for its OWN snapshot level against the loser; a fainted member
+/// gains nothing and side B's monster rows stay byte-identical.
+#[test]
+fn bn_pvp_side_a_win_credits_each_conscious_winner_full_xp_rb144() {
+    let fx = fixture();
+    let w = bn_world(&fx);
+    w.monster(11, bn_a(), 0);
+    w.monster(12, bn_a(), 1);
+    w.monster(13, bn_a(), 2);
+    w.monster(21, bn_b(), 0);
+    let mut win = bn_battle(
+        bn_a(),
+        bn_b(),
+        &[11, 12, 13],
+        &[21],
+        BattleOutcome::SideAWins,
+    );
+    win.state.side_a.team[0].level = 5;
+    win.state.side_a.team[1].level = 20;
+    win.state.side_a.team[2].current_hp = 0;
+    let loser = &win.state.side_b.team[0];
+    assert_eq!(loser.species_id, 2, "the loser is species 2");
+    let loser_lvl = game_core::Level::new(loser.level).unwrap();
+    let bst: u16 = 300; // species 2: six base stats of 50
+    let reward =
+        |lvl: u8| game_core::battle_xp_reward(game_core::Level::new(lvl).unwrap(), bst, loser_lvl);
+    let (r5, r20) = (reward(5), reward(20));
+    assert_ne!(
+        r5, r20,
+        "the fixture must make the two winners' rewards differ"
+    );
+    let side_b = |w: &BnWorld<'_>| {
+        bn_bytes(&(
+            w.monsters.rows().into_iter().find(|m| m.monster_id == 21),
+            w.pubs.rows().into_iter().find(|m| m.monster_id == 21),
+        ))
+    };
+    let side_b_before = side_b(&w);
+    let fainted_before = w.mon(13);
+
+    let ctx = fx.ctx_at(bn_at(BN_T0));
+    assert_eq!(super::write_back_battle_results(&ctx, &win), Ok(()));
+
+    for (mid, gained) in [(11, r5), (12, r20)] {
+        let (xp, level, _) = game_core::apply_xp_gain(game_core::Xp::new(0), gained);
+        let m = w.mon(mid);
+        assert_eq!(
+            (m.xp, m.level),
+            (xp.value(), level.as_u8()),
+            "winner {mid}: full XP for its own level"
+        );
+    }
+    let fainted = w.mon(13);
+    assert_eq!(
+        (fainted.xp, fainted.level),
+        (fainted_before.xp, fainted_before.level),
+        "a fainted member gains no XP"
+    );
+    assert_eq!(side_b(&w), side_b_before, "side B untouched");
+    w.assert_mirrored("pvp win, three-member team");
 }
 
 /// ST-battle_tests#writeback-economy (faint penalty): wild-only and saturating — a

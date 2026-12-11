@@ -45,9 +45,11 @@ use spacetimedb::{Identity, ReducerContext, Table};
 /// cooldown gate stays DB-free unit-testable.
 ///
 /// The cooldown gate delegates to the SSOT `game_core::is_cooldown_ready`:
-/// ready ⟺ `now - last >= CARE_COOLDOWN_MS`, so elapsed ==
-/// `CARE_COOLDOWN_MS` is ALLOWED and the `saturating_sub` elapsed means a
-/// future/zero clock can only OVER-reject, never wrap into a bypass.
+/// ready ⟺ `now.saturating_sub(last) >= CARE_COOLDOWN_MS` on `i64`, so elapsed
+/// == `CARE_COOLDOWN_MS` is ALLOWED. A `last_care_at_ms` later than `now` gives
+/// a negative elapsed, below the positive cooldown, so it is refused; saturation
+/// clamps an elapsed outside the `i64` range instead of wrapping it across zero,
+/// so no clock value bypasses the gate.
 ///
 /// The `now` parameter is the server clock ms (the caller passes `now_ms(ctx)`);
 /// it is named `now` — NOT `now_ms` — to avoid shadowing the module-level
@@ -228,9 +230,12 @@ pub fn train(ctx: &ReducerContext, monster_id: u64, food_item_id: u32) -> Result
 
 /// Pure cooldown seam (testable without DB). Delegates the elapsed check to the
 /// SSOT `game_core::is_cooldown_ready` — the SAME predicate `care` uses
-/// — instead of open-coding a second `saturating_sub`/`<` copy. Ready ⟺ elapsed
-/// `>= cooldown_ms` (elapsed == cooldown_ms is allowed); saturating so a future
-/// clock can only over-reject, never bypass the cooldown.
+/// — instead of open-coding a second `saturating_sub`/`<` copy. Ready ⟺
+/// `now.saturating_sub(last) >= cooldown_ms` on `i64` (elapsed == cooldown_ms is
+/// allowed). A future `last_heal_at_ms` gives a negative elapsed, which any
+/// non-negative cooldown refuses; saturation clamps an elapsed outside the `i64`
+/// range instead of wrapping it across zero, so no clock value bypasses the
+/// cooldown.
 ///
 /// The `now` parameter is intentionally named `now` (not `now_ms`) — the same
 /// convention as `evaluate_care` — to avoid shadowing the module-level `now_ms`
@@ -549,7 +554,7 @@ pub(crate) fn grant_essence(m: &mut Monster, affinity: Affinity, amount: u32) {
 ///
 /// Branch order is load-bearing (each step is pinned by a unit test):
 ///   1. `now < anchor` (backwards clock): re-anchor only. Checked FIRST —
-///      saturating_sub would otherwise collapse it into the keep-anchor branch
+///      its negative `saturating_sub` gap would otherwise fall into the keep-anchor branch
 ///      and leave a FUTURE anchor in the row (a silent accrual lockout).
 ///   2. `gap < QT_MIN_WRITE_GAP_MS` (strict): pure no-op, anchor KEPT so the
 ///      skipped time batches against the older anchor.

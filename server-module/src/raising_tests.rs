@@ -405,9 +405,13 @@ fn cooldown_boundary_one_ms_before_is_err() {
 // Elapsed from a nonzero base
 // ---------------------------------------------------------------------------
 
-/// Elapsed from a nonzero last_care_at_ms baseline must compute correctly.
-/// kills: an impl that hardcodes `now_ms < CARE_COOLDOWN_MS` (ignoring the
-/// base) instead of `now_ms.saturating_sub(last_care_at_ms) < CARE_COOLDOWN_MS`.
+/// Elapsed from a nonzero last_care_at_ms baseline must compute correctly:
+/// elapsed is `now.saturating_sub(last_care_at_ms)`, here exactly CARE_COOLDOWN_MS.
+/// kills: an impl that subtracts in the wrong order (`last - now` = -CARE_COOLDOWN_MS
+/// → Err), or one that requires elapsed strictly greater than the cooldown (→ Err).
+/// An impl that ignores the base and compares `now` alone passes here (`1000 +
+/// CARE_COOLDOWN_MS` is not below the cooldown); game-core's
+/// `is_cooldown_ready_nonzero_base_boundary` kills it with its one-short case.
 #[test]
 fn cooldown_elapsed_from_nonzero_base_is_ok() {
     // last_care_at_ms = 1000, now_ms = 1000 + CARE_COOLDOWN_MS.
@@ -426,18 +430,19 @@ fn cooldown_elapsed_from_nonzero_base_is_ok() {
 // Safe-direction clock: future last_care_at_ms only over-rejects
 // ---------------------------------------------------------------------------
 
-/// A last_care_at_ms in the future (relative to now_ms) only over-rejects —
-/// it never bypasses the cooldown.
-/// kills: an impl where a future last_care_at_ms wraps around and produces a
-/// spuriously large elapsed (e.g. using wrapping subtraction instead of
-/// saturating_sub) — a wrap could make elapsed appear huge, bypassing the gate.
-/// With saturating_sub: saturating_sub(0, 10_000) = 0 < CARE_COOLDOWN_MS → Err.
+/// A last_care_at_ms in the future (relative to now_ms) is refused — it never
+/// bypasses the cooldown. `game_core::is_cooldown_ready` computes elapsed as
+/// `now.saturating_sub(last)` on i64: 0i64.saturating_sub(10_000) = -10_000,
+/// which is < CARE_COOLDOWN_MS → Err.
+/// kills: an impl that reads the negative elapsed as unsigned (e.g.
+/// `(now - last) as u64`), turning a future timestamp into a huge elapsed that
+/// passes the gate. Wrapping subtraction also gives -10_000 on these operands,
+/// so this test does not tell it apart from saturation: the two differ only
+/// when the true difference falls outside the i64 range.
 #[test]
 fn future_last_care_at_ms_only_over_rejects() {
     // now_ms = 0, last_care_at_ms = 10_000 (last care is "in the future").
-    // Correct: saturating_sub(0, 10_000) = 0, which is < CARE_COOLDOWN_MS → Err.
-    // Wrong:   wrapping sub on i64: 0i64.wrapping_sub(10_000) = -10_000 < CARE_COOLDOWN_MS → Err
-    //          (coincidentally also Err, but the semantics are wrong — do NOT rely on this).
+    // elapsed = 0i64.saturating_sub(10_000) = -10_000 < CARE_COOLDOWN_MS → Err.
     // The invariant: this call must be Err (never Ok — a future timestamp must not bypass gate).
     let result = evaluate_care(10_000, 0);
     assert!(
@@ -454,7 +459,8 @@ fn future_last_care_at_ms_only_over_rejects() {
 // evaluate_heal pure seam unit tests
 //
 // The function checks only the cooldown gate (no bond/hp arithmetic).
-// Pattern mirrors evaluate_care: strict `<`, saturating_sub, safe-direction clock.
+// Pattern mirrors evaluate_care: both delegate to `game_core::is_cooldown_ready`,
+// which is not ready while `now.saturating_sub(last) < cooldown` (i64).
 //
 // EARS criteria covered:
 //   - Boundary is `<` not `<=` (elapsed == cooldown is ALLOWED).
@@ -501,16 +507,17 @@ fn evaluate_heal_rejects_when_within_cooldown() {
     );
 }
 
-/// a last_heal_at_ms in the future (relative to now) only over-rejects —
-/// it never wraps around to produce a spuriously large elapsed that bypasses the gate.
-/// kills: an impl using wrapping/unchecked subtraction on i64; `0i64 - 10_000`
-/// would yield -10_000 which is less than HEAL_TEST_COOLDOWN_MS, so the gate would
-/// reject, but the safe invariant must be upheld even for signed overflow edge cases.
-/// saturating_sub(0, 10_000) = 0 < HEAL_TEST_COOLDOWN_MS → Err (safe-direction, correct).
+/// A last_heal_at_ms in the future (relative to now) is refused — it never
+/// bypasses the gate. elapsed = 0i64.saturating_sub(10_000) = -10_000, which is
+/// < HEAL_TEST_COOLDOWN_MS → Err.
+/// kills: an impl that reads the negative elapsed as unsigned, or that returns
+/// Ok whenever last > now. Wrapping or unchecked subtraction also gives -10_000
+/// here, so this test does not tell it apart from saturation: the two differ
+/// only when the true difference falls outside the i64 range.
 #[test]
 fn evaluate_heal_rejects_future_last_heal() {
     // now = 0, last_heal_at_ms = 10_000 (last heal is "in the future" relative to now).
-    // Correct with saturating_sub: saturating_sub(0, 10_000) = 0 < HEAL_TEST_COOLDOWN_MS → Err.
+    // elapsed = 0i64.saturating_sub(10_000) = -10_000 < HEAL_TEST_COOLDOWN_MS → Err.
     // Safe direction: over-reject acceptable; gate bypass by a future timestamp is never OK.
     let result = evaluate_heal(10_000, 0, HEAL_TEST_COOLDOWN_MS);
     assert!(
@@ -525,9 +532,10 @@ fn evaluate_heal_rejects_future_last_heal() {
 
 /// CARE_COOLDOWN_MS must equal exactly 6 hours in milliseconds (21_600_000).
 ///
-/// Kills all 6 mutations at line 37 (positions 44, 49, 54):
-///   - replace `*` with `+`: 6 + 60 * 60 * 1000 = 60066 (wrong)
-///   - replace `*` with `/`: 6 / 60 * 60 * 1000 = 0 (wrong, int division)
+/// Kills the `*` operator mutations in `game_core::CARE_COOLDOWN_MS`'s
+/// `6 * 60 * 60 * 1000` initializer:
+///   - replace a `*` with `+`: e.g. 6 + 60 * 60 * 1000 = 3_600_006 (wrong)
+///   - replace a `*` with `/`: e.g. 6 / 60 * 60 * 1000 = 0 (wrong, int division)
 ///
 /// Behavioral assertion: the cooldown policy is exactly 6 hours (21_600_000 ms).
 /// A wrong constant means players can care every few milliseconds or effectively never.
@@ -537,7 +545,7 @@ fn care_cooldown_ms_is_six_hours_in_milliseconds() {
         CARE_COOLDOWN_MS, 21_600_000i64,
         "CARE_COOLDOWN_MS must be exactly 6 hours (21,600,000 ms); \
          any mutation of the `*` operators in `6 * 60 * 60 * 1000` produces a wrong value. \
-         Kills: replace * with + (→ 60066 ms ≈ 1 min), replace * with / (→ 0 ms — always free). \
+         Kills: replace a * with + (→ e.g. 3,600,006 ms ≈ 1 h), replace a * with / (→ e.g. 0 ms — always free). \
          The cooldown policy is 6h = 6 * 60 * 60 * 1000 ms."
     );
 }
@@ -1022,14 +1030,16 @@ fn first_call_only_anchors() {
 /// A backwards server clock re-anchors and credits nothing.
 ///
 /// The `now < anchor` test must be evaluated FIRST — before the min-write-gap
-/// test — because `saturating_sub` collapses a backwards gap to 0, which would
-/// otherwise be read as "sub-threshold, keep the anchor".
+/// test — because `now.saturating_sub(anchor)` on i64 is negative for a
+/// backwards clock (-10_000 here), which is below `QT_MIN_WRITE_GAP_MS` and
+/// would otherwise be read as "sub-threshold, keep the anchor".
 ///
-/// kills: (a) an impl that orders the min-write-gap check first — the anchor
-///        stays in the FUTURE, so every later call keeps saturating to gap 0 and
+/// kills: an impl that orders the min-write-gap check first — the anchor stays
+///        in the FUTURE, so every later call keeps reading a negative gap and
 ///        the monster silently stops earning Quality Time until wall-clock time
-///        catches up; (b) an impl using wrapping/unchecked subtraction, where a
-///        backwards clock produces a huge positive gap and a credit windfall.
+///        catches up. Wrapping or unchecked subtraction gives the same -10_000
+///        gap, so an impl using it without the `now < anchor` branch fails the
+///        same way.
 #[test]
 fn reanchors_on_backwards_clock() {
     let now = QT_ANCHOR - 10_000; // the server clock stepped backwards.
@@ -1203,7 +1213,8 @@ fn min_write_gap_boundary_exactly_credits() {
 ///      ~500M call evaluations, never once violated). `creditable ==
 ///      gap.min(headroom)` and `gap >= QT_MIN_WRITE_GAP_MS = 5_000 > 0` at this
 ///      point, so `creditable == 0` iff `headroom == 0` iff `window_ms >= CAP`.
-///      The day-rollover branch (`raising.rs:513-515`) sets `window_ms = 0`, which
+///      The day-rollover branch of `apply_quality_time_credit` (the
+///      `day_epoch_utc(now) != day_epoch_utc(anchor)` test) sets `window_ms = 0`, which
 ///      forces `headroom == CAP` and therefore `creditable > 0`. The two branches
 ///      can NEVER both be taken on one call, so `return false` here drops exactly
 ///      ONE mutation — the re-anchor — and can never suppress a day reset.
@@ -1953,7 +1964,7 @@ fn rb41_has_heal_cooldown_tracks_real_cooldown_rows() {
 // E1: WHEN `raising::heal_party` writes an ERASE-policy table
 // for a mid-grace or terminal caller THE SYSTEM SHALL refuse BEFORE the write.
 // `heal_party` debits `player_wallet` through the shop's own `spend_currency`
-// (raising.rs:364), consumes `inventory`, writes `monster` /
+// (its Step 6 cost debit), consumes `inventory`, writes `monster` /
 // `monster_pub` and `heal_cooldown` — four ERASE-policy
 // tables the cascade is about to erase, so §4.7's trigger predicate selects it
 // exactly as it selected `buy` / `sell` ("the builder does not get to re-decide

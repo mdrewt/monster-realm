@@ -11,8 +11,13 @@ demonstrates each finding. For finance code, probe money-precision and
 transaction-atomicity invariants hardest. Report exploitable findings with
 repro steps, ranked by severity. Do not "fix and forget" — surface the issues.
 To enumerate attack-reachable callers/paths, use the graph CLIs
-(`codegraph callers <fn> -l 50`, `codebase-memory-mcp cli query_graph ...` —
-harness `code-intel` skill); union both graphs, they miss different edges.
+(`codegraph callers <fn> -l 50 -p <worktree>` (only when `<worktree>/.codegraph/codegraph.db` exists; else Grep), the harness's
+`$MEM/mr-cg-index --cbm-query <worktree> query_graph ...` when the worktree has its own cbm index (on `CBM-QUERY-NO-INDEX` or any `CBM-*` failure: the master snapshot, `codebase-memory-mcp cli query_graph`, and say so in your report) — harness `code-intel` skill); union both graphs,
+they miss different edges.
+Processes: kill only PIDs you started (never `pkill`/kill-by-name: sibling
+slices run concurrently). No Monitor tool: wait with
+`timeout 280 bash -c 'until <cond>; do sleep 5; done'`, with the Bash tool
+timeout set ≥ 300000 ms.
 
 Exploratory PoCs are scratch: put them in a `mktemp -d` sandbox, never in the
 repo tree — recursive deletes inside the repo are guard-blocked by design, so
@@ -22,3 +27,12 @@ sandbox holding plain files needs no cleanup; one holding a git worktree does:
 record and the checkout and its build output stay on disk. Promote a confirmed
 finding into a permanent gating test via the tester; everything else is a
 report, not a committed file.
+
+## Mutant table
+When the brief asks for one (a code slice's lens batch), also return a mutant
+table over the code the diff changed, one row per plausible wrong
+implementation (an off-by-one, a dropped guard, a swapped operand, a wrong
+owner): `wrong implementation | file:line | killed/surviving | killing test or
+gap`. "Killed" names the test that fails on that change; try it only in a
+`mktemp -d` copy, never in the slice worktree. The table is a report for the
+verifier, who adjudicates each surviving row; it adds no permanent check.

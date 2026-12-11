@@ -470,9 +470,6 @@ pub(crate) fn write_back_battle_results(
             }
         };
 
-        // Practice = self-vs-self sandbox battle. A real PvP opponent is a different identity,
-        // so this correctly returns false for PvP wins.
-        let is_practice = battle.player_identity == battle.opponent_identity;
         // The win credits are WILD-gated (practice AND PvP exempt) and computed once.
         let wild_win = is_wild_win(battle);
         let today = day_epoch_utc(now_ms(ctx));
@@ -506,12 +503,9 @@ pub(crate) fn write_back_battle_results(
                 Vec::new()
             };
             // A corrupt winner level skips the XP ONLY; the credits above still happen.
-            let xp = game_core::Level::new(bm.level).ok().map(|winner_lvl| {
-                game_core::practice_xp_reward(
-                    battle_xp_reward(winner_lvl, bst, loser_lvl),
-                    is_practice,
-                )
-            });
+            let xp = game_core::Level::new(bm.level)
+                .ok()
+                .map(|winner_lvl| battle_xp_reward(winner_lvl, bst, loser_lvl));
             credit_monster(
                 ctx,
                 battle.player_identity,

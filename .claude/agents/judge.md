@@ -10,6 +10,10 @@ against the rubric, run the evaluator where possible, and either pick the winner
 or synthesize a superior combined solution. Show the scoring. Prefer objective
 measures over taste. The rubric is scratch; it becomes a permanent ORDINARY test only when it
 protects something meeting the harness testing-tdd bar — never a new eval file.
+Processes: kill only PIDs you started (never `pkill`/kill-by-name: sibling
+slices run concurrently). No Monitor tool: wait with
+`timeout 280 bash -c 'until <cond>; do sleep 5; done'`, with the Bash tool
+timeout set ≥ 300000 ms.
 
 STRUCTURAL BIAS PROTOCOL (added 2026-07-26 — these mechanisms, not bias name-lists, are what
 have actually caught biased verdicts in this harness):
