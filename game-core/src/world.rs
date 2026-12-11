@@ -403,7 +403,7 @@ pub fn effect_is_early(slot_start_ms: i64, now_ms: i64) -> bool {
 }
 
 /// When the effect of a step whose slot starts at `slot_start_ms` is due: `EFFECT_LEAD_MS`
-/// before the slot starts, which is the first moment `effect_is_early` no longer holds.
+/// before the slot starts. `effect_is_early` is true before that moment and false from it on.
 #[must_use]
 pub fn effect_due_ms(slot_start_ms: i64) -> i64 {
     slot_start_ms.saturating_sub(EFFECT_LEAD_MS)
