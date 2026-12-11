@@ -1894,6 +1894,25 @@ mod tests {
         assert_eq!(super::party_size(), game_core::PARTY_SIZE as u32);
     }
 
+    /// The slot-dating accessors are game-core's constants, 150, 50 and 550 ms.
+    #[test]
+    fn slot_dating_accessors_equal_game_core_and_150_50_550_wr261204_x1() {
+        assert_eq!(super::turn_ms(), game_core::TURN_MS as u32, "turn_ms");
+        assert_eq!(super::allow_ms(), game_core::ALLOW_MS as u32, "allow_ms");
+        assert_eq!(
+            super::too_early_ms(),
+            game_core::TOO_EARLY_MS as u32,
+            "too_early_ms"
+        );
+        assert_eq!(std::hint::black_box(super::turn_ms()), 150, "turn_ms");
+        assert_eq!(std::hint::black_box(super::allow_ms()), 50, "allow_ms");
+        assert_eq!(
+            std::hint::black_box(super::too_early_ms()),
+            550,
+            "too_early_ms"
+        );
+    }
+
     #[test]
     fn protocol_version_matches_game_core_const() {
         assert_eq!(super::protocol_version(), game_core::PROTOCOL_VERSION);

@@ -2389,6 +2389,16 @@ fn enqueue_move_without_a_party_reads_no_trade_offer_index_ts0b() {
         pending_relocation: None,
         held: None,
         held_until_ms: 0,
+        pos: None,
+        zone_id: 0,
+        facing: game_core::Direction::South,
+        action: game_core::ActionState::Idle,
+        slot_start_ms: 0,
+        slot_dur_ms: 0,
+        prev_kind: None,
+        stepped_since_press: false,
+        pending_effect: None,
+        prev_slot_start_ms: 0,
     });
     players.seed(&crate::schema::Player {
         identity: me,

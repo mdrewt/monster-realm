@@ -683,6 +683,16 @@ impl World<'_> {
             pending_relocation: None,
             held: None,
             held_until_ms: 0,
+            pos: None,
+            zone_id: 0,
+            facing: game_core::Direction::South,
+            action: game_core::ActionState::Idle,
+            slot_start_ms: 0,
+            slot_dur_ms: 0,
+            prev_kind: None,
+            stepped_since_press: false,
+            pending_effect: None,
+            prev_slot_start_ms: 0,
         });
     }
 
@@ -3895,6 +3905,7 @@ fn on_disconnect_replaces_a_saved_position_already_on_record_sr11() {
         tile_x: 2,
         tile_y: 1,
         facing: Direction::North,
+        ready_at_ms: 0,
     };
     w.last_positions.seed(&other);
     w.last_positions.seed(&crate::schema::LastPosition {
@@ -3903,6 +3914,7 @@ fn on_disconnect_replaces_a_saved_position_already_on_record_sr11() {
         tile_x: 5,
         tile_y: 5,
         facing: Direction::East,
+        ready_at_ms: 0,
     });
     fx.run_as_conn_at(a(), CONN_A, None, at(T0 + 5_000), crate::on_disconnect);
     let mut saved: Vec<(Identity, u32, i32, i32, Direction)> = w
@@ -8295,6 +8307,16 @@ fn npd_intent_allowing(
         pending_relocation: None,
         held: None,
         held_until_ms: 0,
+        pos: None,
+        zone_id: 0,
+        facing: game_core::Direction::South,
+        action: game_core::ActionState::Idle,
+        slot_start_ms: 0,
+        slot_dur_ms: 0,
+        prev_kind: None,
+        stepped_since_press: false,
+        pending_effect: None,
+        prev_slot_start_ms: 0,
     }
 }
 
@@ -9984,6 +10006,16 @@ fn a_whiteout_gives_a_character_without_an_intent_row_one_that_carries_the_reque
             pending_relocation: Some(WO_DESTINATION),
             held: None,
             held_until_ms: 0,
+            pos: None,
+            zone_id: 0,
+            facing: game_core::Direction::South,
+            action: game_core::ActionState::Idle,
+            slot_start_ms: 0,
+            slot_dur_ms: 0,
+            prev_kind: None,
+            stepped_since_press: false,
+            pending_effect: None,
+            prev_slot_start_ms: 0,
         }),
         "the inserted row: the published queue, acked_seq 7, no allowance, the request"
     );

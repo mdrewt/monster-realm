@@ -3999,6 +3999,183 @@ mod nh {
             assert_eq!(w.count(a(), item), held - 1, "{name}: exactly one spent");
         }
     }
+
+    // --- heal reach over the private walk ---------------------------------------
+    // A caller whose latest slot starts more than `EFFECT_LEAD_MS` after now, or whose
+    // intent row holds a pending effect, is moving and `heal_party` is refused "moving";
+    // otherwise reach is judged on its private tile (its `character` row with no private
+    // walk). Every call runs at `T0` in `heal_world`, heal location 1 on `HEAL_TILE`.
+
+    const MOVING: &str = "moving";
+    /// The heal tile, and a tile 3 east of it (out of reach).
+    const ON_TILE: (i32, i32) = HEAL_TILE;
+    const OFF_TILE: (i32, i32) = (HEAL_TILE.0 + 3, HEAL_TILE.1);
+
+    /// A's private walk on `tile` of zone 0 whose latest slot, a step, starts at
+    /// `slot_start_ms`.
+    fn heal_walk(tile: (i32, i32), slot_start_ms: i64) -> crate::schema::MoveIntent {
+        crate::schema::MoveIntent {
+            entity_id: 1,
+            queue: vec![],
+            last_input_seq: 4,
+            lock_allowance: 0,
+            pending_relocation: None,
+            held: None,
+            held_until_ms: 0,
+            pos: Some(game_core::TilePos {
+                x: tile.0,
+                y: tile.1,
+            }),
+            zone_id: 0,
+            facing: Direction::South,
+            action: ActionState::Walking,
+            slot_start_ms,
+            slot_dur_ms: game_core::STEP_MS,
+            prev_kind: Some(game_core::MoveKind::Step(Direction::South)),
+            stepped_since_press: false,
+            pending_effect: None,
+            prev_slot_start_ms: slot_start_ms - game_core::STEP_MS,
+        }
+    }
+
+    /// [`heal_walk`] holding a pending warp for a slot that started 50 ms ago.
+    fn heal_warping(tile: (i32, i32)) -> crate::schema::MoveIntent {
+        let slot_start_ms = T0 - 50;
+        crate::schema::MoveIntent {
+            pending_effect: Some(crate::schema::PendingEffect {
+                kind: crate::schema::EffectKind::Warp,
+                due_ms: slot_start_ms - game_core::EFFECT_LEAD_MS,
+                slot_ms: slot_start_ms,
+            }),
+            ..heal_walk(tile, slot_start_ms)
+        }
+    }
+
+    /// A's `heal_party(1)` at `T0` in a fresh `heal_world` with A's character on `public` and
+    /// its intent row `walk` (`None`: no intent row). A refusal writes nothing (monsters,
+    /// projections, stacks, cooldowns, characters and intent rows byte-identical); an accepted
+    /// heal brings party monster 11 back to 40 HP and stamps A's cooldown.
+    fn heal_walk_case(
+        public: (i32, i32),
+        walk: Option<crate::schema::MoveIntent>,
+    ) -> Result<(), String> {
+        let fx = fixture();
+        let w = heal_world(&fx);
+        w.place_char(1, 0, public.0, public.1);
+        let intents = fx
+            .table_keyed::<crate::schema::MoveIntent, u64>("move_intent", "entity_id", |r| {
+                r.entity_id
+            })
+            .unique();
+        if let Some(row) = walk {
+            intents.seed(&row);
+        }
+        let rows = || {
+            let mut all = w.snapshot();
+            all.push(to_vec(&w.chars.rows()).unwrap());
+            all.push(to_vec(&intents.rows()).unwrap());
+            all
+        };
+        let before = rows();
+        let got = fx.run_as_at(a(), at(T0), |ctx| heal_party(ctx, 1));
+        if got.is_ok() {
+            assert_eq!(w.monster(11).current_hp, 40, "the party is healed");
+            let cd: Vec<(Identity, i64)> = w
+                .cooldowns
+                .rows()
+                .iter()
+                .map(|r| (r.owner_identity, r.last_heal_at_ms))
+                .collect();
+            assert_eq!(cd, vec![(a(), T0)], "the cooldown is stamped");
+        } else {
+            assert_eq!(rows(), before, "a refused heal writes nothing");
+        }
+        got
+    }
+
+    /// A's latest slot starting 1 ms past the effect lead refuses the heal "moving".
+    #[test]
+    fn a_heal_by_a_caller_whose_slot_starts_past_the_effect_lead_is_refused_moving_wr261204_x16() {
+        let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
+        let late = T0 + game_core::EFFECT_LEAD_MS + 1;
+        assert_eq!(
+            heal_walk_case(ON_TILE, Some(heal_walk(ON_TILE, late))),
+            Err(MOVING.to_string())
+        );
+    }
+
+    /// A slot starting exactly at the effect lead is not moving: the heal succeeds.
+    #[test]
+    fn a_heal_with_a_slot_exactly_at_the_effect_lead_succeeds_wr261204_x16() {
+        let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
+        let edge = T0 + game_core::EFFECT_LEAD_MS;
+        assert_eq!(
+            heal_walk_case(ON_TILE, Some(heal_walk(ON_TILE, edge))),
+            Ok(())
+        );
+    }
+
+    /// A pending effect on A's intent row, its slot already started, refuses the heal "moving".
+    #[test]
+    fn a_heal_with_a_pending_effect_is_refused_moving_wr261204_x16() {
+        let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
+        assert_eq!(
+            heal_walk_case(ON_TILE, Some(heal_warping(ON_TILE))),
+            Err(MOVING.to_string())
+        );
+    }
+
+    /// The slot started, the `character` row on the heal tile and the private tile 3 away: the
+    /// heal gets the reach refusal.
+    #[test]
+    fn a_heal_is_refused_out_of_reach_on_a_far_private_tile_wr261204_x16() {
+        let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
+        assert_eq!(
+            heal_walk_case(ON_TILE, Some(heal_walk(OFF_TILE, T0 - 100))),
+            Err(HEALER_NOT_CLOSE.to_string())
+        );
+    }
+
+    /// The slot started, the `character` row 3 away and the private tile on the heal tile: the
+    /// heal succeeds.
+    #[test]
+    fn a_heal_succeeds_on_a_near_private_tile_whatever_the_character_row_wr261204_x16() {
+        let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
+        assert_eq!(
+            heal_walk_case(OFF_TILE, Some(heal_walk(ON_TILE, T0 - 100))),
+            Ok(())
+        );
+    }
+
+    /// With the tick mode pinned, a slot past the effect lead is not moving and reach is the
+    /// `character` row's: a far private tile heals, a far `character` row is refused.
+    #[test]
+    fn under_the_tick_mode_a_heal_is_judged_on_the_character_row_wr261204_x16() {
+        let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Tick);
+        let late = T0 + game_core::EFFECT_LEAD_MS + 1;
+        assert_eq!(
+            heal_walk_case(ON_TILE, Some(heal_walk(OFF_TILE, late))),
+            Ok(()),
+            "the character row on the tile"
+        );
+        assert_eq!(
+            heal_walk_case(OFF_TILE, Some(heal_walk(ON_TILE, late))),
+            Err(HEALER_NOT_CLOSE.to_string()),
+            "the character row off the tile"
+        );
+    }
+
+    /// A caller with no intent row is never moving and is judged on its `character` row.
+    #[test]
+    fn a_heal_with_no_intent_row_is_judged_on_the_character_row_wr261204_x16() {
+        let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
+        assert_eq!(heal_walk_case(ON_TILE, None), Ok(()), "on the tile");
+        assert_eq!(
+            heal_walk_case(OFF_TILE, None),
+            Err(HEALER_NOT_CLOSE.to_string()),
+            "off the tile"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------

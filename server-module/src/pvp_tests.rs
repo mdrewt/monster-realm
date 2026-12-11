@@ -2527,3 +2527,257 @@ fn ts5_challenge_range_judges_the_stored_tile_of_a_walking_or_jumping_character(
         }
     }
 }
+
+// ===========================================================================
+// The challenge range rule over the private walk. A party whose latest slot starts more than
+// `EFFECT_LEAD_MS` after now, or whose intent row holds a pending effect, is moving and the
+// challenge is refused "moving"; otherwise range is judged on each party's private tile (the
+// `character` row for a party with no private walk). Every challenge is sent at `PV_T0`.
+// ===========================================================================
+
+/// The refusal for a challenge while either party is moving.
+const PV_MOVING: &str = "moving";
+
+/// A private walk of `who`'s character on `tile` whose latest slot, a step, starts at
+/// `slot_start_ms`.
+fn pv_walk(who: PvId, tile: PvTile, slot_start_ms: i64) -> crate::schema::MoveIntent {
+    let (zone_id, x, y) = tile;
+    crate::schema::MoveIntent {
+        entity_id: pv_entity(who),
+        queue: Vec::new(),
+        last_input_seq: 4,
+        lock_allowance: 0,
+        pending_relocation: None,
+        held: None,
+        held_until_ms: 0,
+        pos: Some(game_core::TilePos { x, y }),
+        zone_id,
+        facing: game_core::Direction::South,
+        action: game_core::ActionState::Walking,
+        slot_start_ms,
+        slot_dur_ms: game_core::STEP_MS,
+        prev_kind: Some(game_core::MoveKind::Step(game_core::Direction::South)),
+        stepped_since_press: false,
+        pending_effect: None,
+        prev_slot_start_ms: slot_start_ms - game_core::STEP_MS,
+    }
+}
+
+/// A private walk of `who` on `tile` whose latest slot started a second ago.
+fn pv_rest(who: PvId, tile: PvTile) -> crate::schema::MoveIntent {
+    pv_walk(who, tile, PV_T0 - 1_000)
+}
+
+/// [`pv_walk`] holding a pending warp for a slot that started 50 ms ago.
+fn pv_warping(who: PvId, tile: PvTile) -> crate::schema::MoveIntent {
+    let slot_start_ms = PV_T0 - 50;
+    crate::schema::MoveIntent {
+        pending_effect: Some(crate::schema::PendingEffect {
+            kind: crate::schema::EffectKind::Warp,
+            due_ms: slot_start_ms - game_core::EFFECT_LEAD_MS,
+            slot_ms: slot_start_ms,
+        }),
+        ..pv_walk(who, tile, slot_start_ms)
+    }
+}
+
+/// One party: its `character` row's tile and its intent row (`None`: no intent row).
+type PvParty = (PvTile, Option<crate::schema::MoveIntent>);
+
+/// A and B joined with A's party monster 11, each party as given; A challenges B at `PV_T0`.
+/// A refusal writes nothing (the PvP store, the characters and the intent rows unchanged) and
+/// inserts no challenge; an acceptance inserts one Pending row from A to B.
+fn pv_walk_case(caller: PvParty, target: PvParty) -> Result<(), String> {
+    use spacetimedb::sats::bsatn::to_vec;
+    let fx = pv_fixture();
+    let w = pv_world(&fx, true);
+    let intents = fx
+        .table_keyed::<crate::schema::MoveIntent, u64>("move_intent", "entity_id", |r| r.entity_id)
+        .unique();
+    w.monster(11, pv_a(), 0);
+    for (who, (tile, walk)) in [(pv_a(), caller), (pv_b(), target)] {
+        w.move_to(who, tile);
+        if let Some(row) = walk {
+            intents.seed(&row);
+        }
+    }
+    let walks_before = to_vec(&intents.rows()).unwrap();
+    let got = pv_send(&fx, &w, pv_a(), pv_b(), vec![11]);
+    assert_eq!(
+        to_vec(&intents.rows()).unwrap(),
+        walks_before,
+        "a challenge writes no intent row"
+    );
+    if got.is_ok() {
+        assert_eq!(
+            w.sent(),
+            vec![(pv_a(), pv_b(), PvStatus::Pending)],
+            "an accepted challenge inserts one Pending row from A to B"
+        );
+    } else {
+        assert!(w.sent().is_empty(), "a refused challenge inserts nothing");
+    }
+    got
+}
+
+/// The caller's latest slot starting 1 ms past the effect lead refuses the challenge "moving".
+#[test]
+fn a_challenge_by_a_caller_whose_slot_starts_past_the_effect_lead_is_refused_moving_wr261204_x16() {
+    let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
+    let late = PV_T0 + game_core::EFFECT_LEAD_MS + 1;
+    assert_eq!(
+        pv_walk_case(
+            (PV_HERE, Some(pv_walk(pv_a(), PV_HERE, late))),
+            (PV_HERE, Some(pv_rest(pv_b(), PV_HERE))),
+        ),
+        Err(PV_MOVING.to_string())
+    );
+}
+
+/// The target's latest slot starting 1 ms past the effect lead refuses the challenge "moving".
+#[test]
+fn a_challenge_to_a_target_whose_slot_starts_past_the_effect_lead_is_refused_moving_wr261204_x16() {
+    let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
+    let late = PV_T0 + game_core::EFFECT_LEAD_MS + 1;
+    assert_eq!(
+        pv_walk_case(
+            (PV_HERE, Some(pv_rest(pv_a(), PV_HERE))),
+            (PV_HERE, Some(pv_walk(pv_b(), PV_HERE, late))),
+        ),
+        Err(PV_MOVING.to_string())
+    );
+}
+
+/// Both parties' latest slots starting exactly at the effect lead are not moving: the challenge
+/// is accepted.
+#[test]
+fn a_challenge_with_slots_starting_exactly_at_the_effect_lead_is_not_refused_wr261204_x16() {
+    let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
+    let edge = PV_T0 + game_core::EFFECT_LEAD_MS;
+    assert_eq!(
+        pv_walk_case(
+            (PV_HERE, Some(pv_walk(pv_a(), PV_HERE, edge))),
+            (PV_HERE, Some(pv_walk(pv_b(), PV_HERE, edge))),
+        ),
+        pv_guest_verdict()
+    );
+}
+
+/// A pending effect on either party's intent row, its slot already started, refuses the
+/// challenge "moving".
+#[test]
+fn a_pending_effect_on_either_party_refuses_the_challenge_moving_wr261204_x16() {
+    let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
+    assert_eq!(
+        pv_walk_case(
+            (PV_HERE, Some(pv_warping(pv_a(), PV_HERE))),
+            (PV_HERE, Some(pv_rest(pv_b(), PV_HERE))),
+        ),
+        Err(PV_MOVING.to_string()),
+        "the caller's effect"
+    );
+    assert_eq!(
+        pv_walk_case(
+            (PV_HERE, Some(pv_rest(pv_a(), PV_HERE))),
+            (PV_HERE, Some(pv_warping(pv_b(), PV_HERE))),
+        ),
+        Err(PV_MOVING.to_string()),
+        "the target's effect"
+    );
+}
+
+/// Both slots started, both `character` rows on the same tile, and either party's private tile
+/// 3 tiles away: the challenge gets the out-of-range refusal.
+#[test]
+fn a_challenge_is_refused_out_of_range_on_a_far_private_tile_wr261204_x16() {
+    let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
+    let (zone, x, y) = PV_HERE;
+    let far: PvTile = (zone, x + 3, y);
+    let started = PV_T0 - 100;
+    assert_eq!(
+        pv_walk_case(
+            (PV_HERE, Some(pv_walk(pv_a(), far, started))),
+            (PV_HERE, Some(pv_walk(pv_b(), PV_HERE, started))),
+        ),
+        Err(PV_OUT_OF_RANGE.to_string()),
+        "the caller's private tile far"
+    );
+    assert_eq!(
+        pv_walk_case(
+            (PV_HERE, Some(pv_walk(pv_a(), PV_HERE, started))),
+            (PV_HERE, Some(pv_walk(pv_b(), far, started))),
+        ),
+        Err(PV_OUT_OF_RANGE.to_string()),
+        "the target's private tile far"
+    );
+}
+
+/// Both slots started, either party's `character` row 3 tiles away and every private tile on
+/// the same tile: the challenge is accepted.
+#[test]
+fn a_challenge_is_accepted_on_near_private_tiles_whatever_the_character_rows_wr261204_x16() {
+    let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
+    let (zone, x, y) = PV_HERE;
+    let far: PvTile = (zone, x + 3, y);
+    let started = PV_T0 - 100;
+    assert_eq!(
+        pv_walk_case(
+            (far, Some(pv_walk(pv_a(), PV_HERE, started))),
+            (PV_HERE, Some(pv_walk(pv_b(), PV_HERE, started))),
+        ),
+        pv_guest_verdict(),
+        "the caller's character row far"
+    );
+    assert_eq!(
+        pv_walk_case(
+            (PV_HERE, Some(pv_walk(pv_a(), PV_HERE, started))),
+            (far, Some(pv_walk(pv_b(), PV_HERE, started))),
+        ),
+        pv_guest_verdict(),
+        "the target's character row far"
+    );
+}
+
+/// With the tick mode pinned, a slot past the effect lead is not moving and range is the
+/// `character` rows': far private tiles are accepted, a far `character` row is refused.
+#[test]
+fn under_the_tick_mode_a_challenge_is_judged_on_the_character_rows_wr261204_x16() {
+    let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Tick);
+    let (zone, x, y) = PV_HERE;
+    let far: PvTile = (zone, x + 3, y);
+    let late = PV_T0 + game_core::EFFECT_LEAD_MS + 1;
+    assert_eq!(
+        pv_walk_case(
+            (PV_HERE, Some(pv_walk(pv_a(), far, late))),
+            (PV_HERE, Some(pv_walk(pv_b(), far, late))),
+        ),
+        pv_guest_verdict(),
+        "late slots, private tiles far, character rows near"
+    );
+    assert_eq!(
+        pv_walk_case(
+            (PV_HERE, Some(pv_walk(pv_a(), PV_HERE, late))),
+            (far, Some(pv_walk(pv_b(), PV_HERE, late))),
+        ),
+        Err(PV_OUT_OF_RANGE.to_string()),
+        "late slots, private tiles near, the target's character row far"
+    );
+}
+
+/// A caller with no intent row is never moving and is judged on its `character` row.
+#[test]
+fn a_caller_with_no_intent_row_is_judged_on_its_character_row_wr261204_x16() {
+    let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
+    let (zone, x, y) = PV_HERE;
+    let far: PvTile = (zone, x + 3, y);
+    assert_eq!(
+        pv_walk_case((PV_HERE, None), (PV_HERE, Some(pv_rest(pv_b(), PV_HERE)))),
+        pv_guest_verdict(),
+        "the caller's character row near"
+    );
+    assert_eq!(
+        pv_walk_case((far, None), (PV_HERE, Some(pv_rest(pv_b(), PV_HERE)))),
+        Err(PV_OUT_OF_RANGE.to_string()),
+        "the caller's character row far"
+    );
+}

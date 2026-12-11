@@ -2183,3 +2183,211 @@ fn a_spend_names_a_trade_only_when_the_raw_holding_covers_it() {
         );
     }
 }
+
+// ===========================================================================
+// Shop reach over the private walk. A caller whose latest slot starts more than
+// `EFFECT_LEAD_MS` after now, or whose intent row holds a pending effect, is moving and
+// `buy` / `sell` are refused "moving"; otherwise reach is judged on its private tile (its
+// `character` row with no private walk). A keeper has no intent row. Every call runs at
+// `EC_WALK_T0` in `ec_world`, whose keepers of shops 3 and 4 live on `EC_COUNTER` (reach 2).
+// ===========================================================================
+
+const EC_WALK_T0: i64 = 1_750_000_000_000;
+const EC_MOVING: &str = "moving";
+/// One tile south of the counter (in reach), and three south of it (out of reach).
+const EC_BESIDE: (i32, i32) = (EC_COUNTER.0, EC_COUNTER.1 + 1);
+const EC_AWAY: (i32, i32) = (EC_COUNTER.0, EC_COUNTER.1 + 3);
+
+/// The caller's private walk on `tile` of `EC_ZONE` whose latest slot, a step, starts at
+/// `slot_start_ms`.
+fn ec_walk(tile: (i32, i32), slot_start_ms: i64) -> crate::schema::MoveIntent {
+    crate::schema::MoveIntent {
+        entity_id: ec_entity(ec_me()),
+        queue: vec![],
+        last_input_seq: 4,
+        lock_allowance: 0,
+        pending_relocation: None,
+        held: None,
+        held_until_ms: 0,
+        pos: Some(game_core::TilePos {
+            x: tile.0,
+            y: tile.1,
+        }),
+        zone_id: EC_ZONE,
+        facing: game_core::Direction::South,
+        action: game_core::ActionState::Walking,
+        slot_start_ms,
+        slot_dur_ms: game_core::STEP_MS,
+        prev_kind: Some(game_core::MoveKind::Step(game_core::Direction::South)),
+        stepped_since_press: false,
+        pending_effect: None,
+        prev_slot_start_ms: slot_start_ms - game_core::STEP_MS,
+    }
+}
+
+/// [`ec_walk`] holding a pending warp for a slot that started 50 ms ago.
+fn ec_warping(tile: (i32, i32)) -> crate::schema::MoveIntent {
+    let slot_start_ms = EC_WALK_T0 - 50;
+    crate::schema::MoveIntent {
+        pending_effect: Some(crate::schema::PendingEffect {
+            kind: crate::schema::EffectKind::Warp,
+            due_ms: slot_start_ms - game_core::EFFECT_LEAD_MS,
+            slot_ms: slot_start_ms,
+        }),
+        ..ec_walk(tile, slot_start_ms)
+    }
+}
+
+/// `buy` of 1 x item 5 from shop 3, then `sell` of 1 x item 5, each by `ec_me()` at
+/// `EC_WALK_T0` in a fresh `ec_world` holding 1000 coins and 10 of item 5, with the caller's
+/// character on `public` and its intent row from `walk` (`None`: no intent row). A refusal
+/// writes nothing; an accepted buy pays 10 for one item, an accepted sell gets 4 for one.
+fn ec_walk_calls(
+    public: (i32, i32),
+    walk: impl Fn() -> Option<crate::schema::MoveIntent>,
+) -> [Result<(), String>; 2] {
+    use spacetimedb::sats::bsatn::to_vec;
+    let at = || spacetimedb::Timestamp::from_micros_since_unix_epoch(EC_WALK_T0 * 1000);
+    let run = |sell_one: bool| {
+        let fx = ec_fixture();
+        let w = ec_world(&fx);
+        w.place(ec_me(), EC_ZONE, public.0, public.1);
+        let intents = fx
+            .table_keyed::<crate::schema::MoveIntent, u64>("move_intent", "entity_id", |r| {
+                r.entity_id
+            })
+            .unique();
+        if let Some(row) = walk() {
+            intents.seed(&row);
+        }
+        w.wallet(ec_me(), 1000);
+        w.stack(ec_me(), 5, 10);
+        let mut before = w.snapshot();
+        before.push(to_vec(&intents.rows()).unwrap());
+        fx.reset_writes();
+        let got = if sell_one {
+            fx.run_as_at(ec_me(), at(), |ctx| sell(ctx, 5, 1))
+        } else {
+            fx.run_as_at(ec_me(), at(), |ctx| buy(ctx, 3, 5, 1))
+        };
+        if got.is_ok() {
+            let want = if sell_one {
+                (Some(1004), Some(9))
+            } else {
+                (Some(990), Some(11))
+            };
+            assert_eq!(
+                (w.balance(ec_me()), w.count(ec_me(), 5)),
+                want,
+                "an accepted call moves one item at the server price"
+            );
+        } else {
+            let mut after = w.snapshot();
+            after.push(to_vec(&intents.rows()).unwrap());
+            assert_eq!(after, before, "a refused call writes nothing");
+            for table in ["player_wallet", "inventory"] {
+                assert_eq!(fx.writes_to(table), 0, "a refused call wrote {table}");
+            }
+        }
+        got
+    };
+    [run(false), run(true)]
+}
+
+/// The caller's latest slot starting 1 ms past the effect lead refuses `buy` and `sell`
+/// "moving".
+#[test]
+fn buy_and_sell_by_a_caller_whose_slot_starts_past_the_effect_lead_are_refused_moving_wr261204_x16()
+{
+    let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
+    let late = EC_WALK_T0 + game_core::EFFECT_LEAD_MS + 1;
+    let moving = Err(EC_MOVING.to_string());
+    assert_eq!(
+        ec_walk_calls(EC_BESIDE, || Some(ec_walk(EC_BESIDE, late))),
+        [moving.clone(), moving]
+    );
+}
+
+/// A slot starting exactly at the effect lead is not moving: `buy` and `sell` succeed.
+#[test]
+fn buy_and_sell_with_a_slot_exactly_at_the_effect_lead_succeed_wr261204_x16() {
+    let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
+    let edge = EC_WALK_T0 + game_core::EFFECT_LEAD_MS;
+    assert_eq!(
+        ec_walk_calls(EC_BESIDE, || Some(ec_walk(EC_BESIDE, edge))),
+        [Ok(()), Ok(())]
+    );
+}
+
+/// A pending effect on the caller's intent row, its slot already started, refuses `buy` and
+/// `sell` "moving".
+#[test]
+fn buy_and_sell_with_a_pending_effect_are_refused_moving_wr261204_x16() {
+    let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
+    let moving = Err(EC_MOVING.to_string());
+    assert_eq!(
+        ec_walk_calls(EC_BESIDE, || Some(ec_warping(EC_BESIDE))),
+        [moving.clone(), moving]
+    );
+}
+
+/// The slot started, the `character` row beside the counter and the private tile out of reach:
+/// `buy` and `sell` get the shop-reach refusal.
+#[test]
+fn buy_and_sell_are_refused_out_of_reach_on_a_far_private_tile_wr261204_x16() {
+    let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
+    let started = EC_WALK_T0 - 100;
+    let out = Err(SHOP_NOT_CLOSE.to_string());
+    assert_eq!(
+        ec_walk_calls(EC_BESIDE, || Some(ec_walk(EC_AWAY, started))),
+        [out.clone(), out]
+    );
+}
+
+/// The slot started, the `character` row out of reach and the private tile beside the counter:
+/// `buy` and `sell` succeed.
+#[test]
+fn buy_and_sell_succeed_on_a_near_private_tile_whatever_the_character_row_wr261204_x16() {
+    let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
+    let started = EC_WALK_T0 - 100;
+    assert_eq!(
+        ec_walk_calls(EC_AWAY, || Some(ec_walk(EC_BESIDE, started))),
+        [Ok(()), Ok(())]
+    );
+}
+
+/// With the tick mode pinned, a slot past the effect lead is not moving and reach is the
+/// `character` row's: a far private tile succeeds, a far `character` row is refused.
+#[test]
+fn under_the_tick_mode_buy_and_sell_are_judged_on_the_character_row_wr261204_x16() {
+    let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Tick);
+    let late = EC_WALK_T0 + game_core::EFFECT_LEAD_MS + 1;
+    assert_eq!(
+        ec_walk_calls(EC_BESIDE, || Some(ec_walk(EC_AWAY, late))),
+        [Ok(()), Ok(())],
+        "the character row beside the counter"
+    );
+    let out = Err(SHOP_NOT_CLOSE.to_string());
+    assert_eq!(
+        ec_walk_calls(EC_AWAY, || Some(ec_walk(EC_BESIDE, late))),
+        [out.clone(), out],
+        "the character row out of reach"
+    );
+}
+
+/// A caller with no intent row is never moving and is judged on its `character` row.
+#[test]
+fn buy_and_sell_with_no_intent_row_are_judged_on_the_character_row_wr261204_x16() {
+    let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
+    assert_eq!(
+        ec_walk_calls(EC_BESIDE, || None),
+        [Ok(()), Ok(())],
+        "beside the counter"
+    );
+    let out = Err(SHOP_NOT_CLOSE.to_string());
+    assert_eq!(
+        ec_walk_calls(EC_AWAY, || None),
+        [out.clone(), out],
+        "out of reach"
+    );
+}

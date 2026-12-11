@@ -338,6 +338,16 @@ fn rb73_exec_on_disconnect_skips_while_another_session_is_live() {
         pending_relocation: None,
         held: None,
         held_until_ms: 0,
+        pos: None,
+        zone_id: 0,
+        facing: Direction::South,
+        action: ActionState::Idle,
+        slot_start_ms: 0,
+        slot_dur_ms: 0,
+        prev_kind: None,
+        stepped_since_press: false,
+        pending_effect: None,
+        prev_slot_start_ms: 0,
     });
 
     // --- S1 PRE: every row this test reasons about is visible ----------------
@@ -1223,6 +1233,16 @@ mod moved_source_disconnect {
             pending_relocation: None,
             held: None,
             held_until_ms: 0,
+            pos: None,
+            zone_id: 0,
+            facing: Direction::South,
+            action: ActionState::Idle,
+            slot_start_ms: 0,
+            slot_dur_ms: 0,
+            prev_kind: None,
+            stepped_since_press: false,
+            pending_effect: None,
+            prev_slot_start_ms: 0,
         });
     }
 
@@ -1280,6 +1300,7 @@ mod moved_source_disconnect {
             tile_x: x,
             tile_y: y,
             facing,
+            ready_at_ms: 0,
         }
     }
 
@@ -1407,6 +1428,544 @@ mod moved_source_disconnect {
         assert!(
             t.players.rows().iter().all(|r| r.identity != source()),
             "the disconnect deleted the source's player row"
+        );
+    }
+}
+
+// ===========================================================================
+// The last-out disconnect saves the private walk state and a rejoin resumes it.
+// The private `move_intent` row holds the latest accepted step; the `character`
+// row holds what the tick last published. Injected time; every test pins the
+// apply mode.
+// ===========================================================================
+
+mod walk_rejoin {
+    use crate::movement::MovementTickSchedule;
+    use crate::native_host_tests::{fixture, Fixture, Handle};
+    use crate::schema::{
+        Character, EffectKind, LastPosition, MoveIntent, PendingEffect, Player, PlayerConversation,
+        PlayerDialogueStateRow, PlayerHandle, PlayerSession, Relocation,
+    };
+    use game_core::{
+        ActionState, Direction, EncounterKind, MoveApply, MoveInput, MoveKind, TilePos,
+        EFFECT_LEAD_MS, HELD_TTL_MS, STEP_MS,
+    };
+    use spacetimedb::sats::bsatn::to_vec;
+    use spacetimedb::{ConnectionId, Identity, Timestamp};
+
+    const T0: i64 = 1_760_000_000_000;
+    const CONN_ME: u128 = 0x5e55_0151;
+    const CONN_SECOND: u128 = 0x5e55_0152;
+    const ENTITY: u64 = 151;
+    /// The shipped zone the walk happens in.
+    const ZONE: u32 = 1;
+
+    fn at(ms: i64) -> Timestamp {
+        Timestamp::from_micros_since_unix_epoch(ms * 1000)
+    }
+
+    fn me() -> Identity {
+        Identity::from_byte_array([0x51; 32])
+    }
+
+    struct T<'a> {
+        sessions: Handle<'a, PlayerSession>,
+        players: Handle<'a, Player>,
+        chars: Handle<'a, Character, u64>,
+        intents: Handle<'a, MoveIntent, u64>,
+        saved: Handle<'a, LastPosition>,
+    }
+
+    /// What `on_disconnect`, `join_game` and `enqueue_move` read and write. `me()` already holds
+    /// a handle and its starter marker, so a join mints nothing and grants nothing.
+    fn tables(fx: &Fixture) -> T<'_> {
+        let _ = fx
+            .table_keyed::<PlayerSession, ConnectionId>("player_session", "connection_id", |r| {
+                r.connection_id
+            })
+            .unique()
+            .writable();
+        let _ = fx.table_keyed::<Player, u64>("player", "entity_id", |r| r.entity_id);
+        let _ = fx.table_keyed::<Character, u32>("character", "zone_id", |r| r.zone_id);
+        let _ = fx
+            .table::<PlayerConversation>("player_conversation", "owner_identity", |r| {
+                r.owner_identity
+            })
+            .writable()
+            .unique();
+        let _ = fx
+            .table_keyed::<MovementTickSchedule, u64>("movement_tick_schedule", "id", |r| r.id)
+            .writable()
+            .scannable()
+            .unique()
+            .auto_inc(|r| r.id, |r, v| r.id = v);
+        fx.table::<PlayerHandle>("player_handle", "owner_identity", |r| r.owner_identity)
+            .unique()
+            .seed(&PlayerHandle {
+                owner_identity: me(),
+                discriminator: 7,
+            });
+        fx.table::<PlayerDialogueStateRow>("player_dialogue_state", "owner_identity", |r| {
+            r.owner_identity
+        })
+        .unique()
+        .seed(&PlayerDialogueStateRow {
+            owner_identity: me(),
+            flags: vec![crate::npc::STARTER_CLAIMED_FLAG.to_string()],
+            done_quests: vec![],
+        });
+        T {
+            sessions: fx
+                .table::<PlayerSession>("player_session", "identity", |r| r.identity)
+                .writable(),
+            players: fx
+                .table::<Player>("player", "identity", |r| r.identity)
+                .writable()
+                .unique(),
+            chars: fx
+                .table_keyed::<Character, u64>("character", "entity_id", |r| r.entity_id)
+                .writable()
+                .unique()
+                .auto_inc(|r| r.entity_id, |r, id| r.entity_id = id),
+            intents: fx
+                .table_keyed::<MoveIntent, u64>("move_intent", "entity_id", |r| r.entity_id)
+                .writable()
+                .unique(),
+            saved: fx
+                .table::<LastPosition>("last_position", "owner_identity", |r| r.owner_identity)
+                .writable()
+                .unique(),
+        }
+    }
+
+    /// `tile` one step from `p` in `dir`.
+    fn beside(p: TilePos, dir: Direction) -> TilePos {
+        match dir {
+            Direction::North => TilePos { x: p.x, y: p.y - 1 },
+            Direction::South => TilePos { x: p.x, y: p.y + 1 },
+            Direction::East => TilePos { x: p.x + 1, y: p.y },
+            Direction::West => TilePos { x: p.x - 1, y: p.y },
+        }
+    }
+
+    /// The walkable, warp-free tiles of `zone`, row by row.
+    fn plain_tiles(zone: u32) -> Vec<TilePos> {
+        let map = crate::content_cache::cached_zone_tile_map(zone).expect("the zone has a map");
+        let mut out = Vec::new();
+        for y in 0..map.height {
+            for x in 0..map.width {
+                let p = TilePos { x, y };
+                if map.is_walkable(p) && map.warp_at(p).is_none() {
+                    out.push(p);
+                }
+            }
+        }
+        out
+    }
+
+    /// A plain tile of `ZONE` and a direction whose one step lands on a plain tile with no
+    /// encounter.
+    fn step_start() -> (TilePos, Direction) {
+        let map = crate::content_cache::cached_zone_tile_map(ZONE).expect("zone 1 has a map");
+        let plain = |p: TilePos| map.is_walkable(p) && map.warp_at(p).is_none();
+        for p in plain_tiles(ZONE) {
+            for dir in [
+                Direction::North,
+                Direction::East,
+                Direction::South,
+                Direction::West,
+            ] {
+                let next = beside(p, dir);
+                if plain(next) && map.encounter_kind_at(next) == EncounterKind::None {
+                    return (p, dir);
+                }
+            }
+        }
+        panic!("zone 1 has a plain step onto a tile with no encounter");
+    }
+
+    /// The first plain tile of `zone` that is none of `taken`.
+    fn plain_besides(zone: u32, taken: &[TilePos]) -> TilePos {
+        plain_tiles(zone)
+            .into_iter()
+            .find(|p| !taken.contains(p))
+            .expect("the zone has another plain tile")
+    }
+
+    /// The first shipped warp whose tile is walkable: (zone, warp tile, destination zone,
+    /// destination tile).
+    fn shipped_warp() -> (u32, TilePos, u32, TilePos) {
+        (0..64u32)
+            .filter_map(|z| {
+                crate::content_cache::cached_zone_tile_map(z)
+                    .ok()
+                    .map(|m| (z, m))
+            })
+            .find_map(|(z, m)| {
+                m.warps
+                    .iter()
+                    .find(|w| m.is_walkable(w.from))
+                    .map(|w| (z, w.from, w.to_zone, w.to_tile))
+            })
+            .expect("a shipped warp on a walkable tile")
+    }
+
+    /// The `character` row the tick last published: on `tile` of `zone_id`, facing South, Idle.
+    fn published(zone_id: u32, tile: TilePos) -> Character {
+        Character {
+            entity_id: ENTITY,
+            zone_id,
+            tile_x: tile.x,
+            tile_y: tile.y,
+            facing: Direction::South,
+            action: ActionState::Idle,
+            move_started_at_ms: 0,
+            sprite_id: 0,
+            move_queue: Vec::new(),
+            acked_seq: 0,
+            written_at_ms: 0,
+            held: false,
+        }
+    }
+
+    /// Three steps East accepted at `T0`, none published: slots start at `T0`,
+    /// `T0 + STEP_MS` and `T0 + 2 * STEP_MS`, the latest ending at `T0 + 3 * STEP_MS`. The
+    /// private walk stands on `tile` of `zone_id`, facing East.
+    fn walked(zone_id: u32, tile: TilePos) -> MoveIntent {
+        MoveIntent {
+            entity_id: ENTITY,
+            queue: Vec::new(),
+            last_input_seq: 3,
+            lock_allowance: 0,
+            pending_relocation: None,
+            held: Some(Direction::East),
+            held_until_ms: T0 + HELD_TTL_MS,
+            pos: Some(tile),
+            zone_id,
+            facing: Direction::East,
+            action: ActionState::Walking,
+            slot_start_ms: T0 + 2 * STEP_MS,
+            slot_dur_ms: STEP_MS,
+            prev_kind: Some(MoveKind::Step(Direction::East)),
+            stepped_since_press: false,
+            pending_effect: None,
+            prev_slot_start_ms: T0 + STEP_MS,
+        }
+    }
+
+    /// `me()` connected over `CONN_ME` and in the game with `ch` and `walk`.
+    fn in_game(t: &T<'_>, ch: Character, walk: MoveIntent) {
+        t.sessions.seed(&PlayerSession {
+            connection_id: ConnectionId::from_u128(CONN_ME),
+            identity: me(),
+        });
+        t.players.seed(&Player {
+            identity: me(),
+            entity_id: ENTITY,
+            name: "w".to_string(),
+            online: true,
+            discriminator: 7,
+            lead_level: 0,
+        });
+        t.chars.seed(&ch);
+        t.intents.seed(&walk);
+    }
+
+    fn disconnect(fx: &Fixture, conn: u128) {
+        fx.run_as_conn_at(me(), conn, None, at(T0), crate::on_disconnect);
+    }
+
+    fn rejoin(fx: &Fixture) {
+        assert_eq!(
+            fx.run_as_at(me(), at(T0), |ctx| {
+                crate::movement::join_game(ctx, "Ada".to_string())
+            }),
+            Ok(()),
+            "the rejoin"
+        );
+    }
+
+    /// `me()`'s saved position as (zone, tile, facing, ready_at_ms).
+    fn saved(t: &T<'_>) -> Option<(u32, TilePos, Direction, i64)> {
+        t.saved
+            .rows()
+            .into_iter()
+            .find(|r| r.owner_identity == me())
+            .map(|r| {
+                (
+                    r.zone_id,
+                    TilePos {
+                        x: r.tile_x,
+                        y: r.tile_y,
+                    },
+                    r.facing,
+                    r.ready_at_ms,
+                )
+            })
+    }
+
+    /// `me()`'s character and intent rows, through its `player` row.
+    fn joined(t: &T<'_>) -> (Character, MoveIntent) {
+        let entity_id = t
+            .players
+            .rows()
+            .into_iter()
+            .find(|p| p.identity == me())
+            .expect("a player row")
+            .entity_id;
+        let ch = t
+            .chars
+            .rows()
+            .into_iter()
+            .find(|c| c.entity_id == entity_id)
+            .expect("a character row");
+        let intent = t
+            .intents
+            .rows()
+            .into_iter()
+            .find(|i| i.entity_id == entity_id)
+            .expect("an intent row");
+        (ch, intent)
+    }
+
+    /// Where a character row stands: (zone, tile, facing).
+    fn stands(ch: &Character) -> (u32, TilePos, Direction) {
+        (
+            ch.zone_id,
+            TilePos {
+                x: ch.tile_x,
+                y: ch.tile_y,
+            },
+            ch.facing,
+        )
+    }
+
+    /// The last-out disconnect of a walker with three unpublished steps saves the private zone,
+    /// tile and facing and the latest slot's end, and deletes the presence rows.
+    #[test]
+    fn a_last_out_disconnect_saves_the_private_tile_facing_and_slot_end_wr261204_x15() {
+        let _mode = crate::movement::pin_move_apply(MoveApply::Accept);
+        let (step, _) = step_start();
+        let shown = plain_besides(ZONE, &[step]);
+        let fx = fixture();
+        let t = tables(&fx);
+        in_game(&t, published(ZONE, shown), walked(ZONE, step));
+
+        disconnect(&fx, CONN_ME);
+
+        assert_eq!(
+            saved(&t),
+            Some((ZONE, step, Direction::East, T0 + 3 * STEP_MS)),
+            "the private tile and facing, ready at the latest slot's end"
+        );
+        assert!(
+            t.chars.rows().is_empty() && t.intents.rows().is_empty(),
+            "the character and intent rows are deleted"
+        );
+        assert!(t.players.rows().is_empty(), "the player row is deleted");
+    }
+
+    /// The rejoin stands the new character and its new intent row on the saved private tile,
+    /// zone and facing.
+    #[test]
+    fn a_rejoin_stands_the_character_and_its_intent_row_on_the_private_tile_wr261204_x15() {
+        let _mode = crate::movement::pin_move_apply(MoveApply::Accept);
+        let (step, _) = step_start();
+        let shown = plain_besides(ZONE, &[step]);
+        let fx = fixture();
+        let t = tables(&fx);
+        in_game(&t, published(ZONE, shown), walked(ZONE, step));
+        disconnect(&fx, CONN_ME);
+
+        rejoin(&fx);
+
+        let (ch, intent) = joined(&t);
+        assert_eq!(
+            stands(&ch),
+            (ZONE, step, Direction::East),
+            "the character row"
+        );
+        assert_eq!(
+            (intent.pos, intent.zone_id, intent.facing),
+            (Some(step), ZONE, Direction::East),
+            "the private walk state"
+        );
+    }
+
+    /// Three steps accepted at `T0`, a disconnect and a rejoin at `T0`: the first step after the
+    /// rejoin, half a step later, is dated no earlier than the saved slot end.
+    #[test]
+    fn the_first_step_after_a_rejoin_is_dated_no_earlier_than_the_saved_slot_end_wr261204_x15() {
+        let _mode = crate::movement::pin_move_apply(MoveApply::Accept);
+        let (step, dir) = step_start();
+        let shown = plain_besides(ZONE, &[step]);
+        let fx = fixture();
+        let t = tables(&fx);
+        in_game(&t, published(ZONE, shown), walked(ZONE, step));
+        disconnect(&fx, CONN_ME);
+        let ready = saved(&t).expect("a saved position").3;
+        assert_eq!(ready, T0 + 3 * STEP_MS, "the saved chain end");
+        rejoin(&fx);
+
+        let got = fx.run_as_at(me(), at(T0 + STEP_MS / 2), |ctx| {
+            crate::movement::enqueue_move(ctx, MoveInput::Step(dir), 1)
+        });
+
+        assert_eq!(got, Ok(()), "the step is accepted");
+        let (_, intent) = joined(&t);
+        assert_eq!(intent.last_input_seq, 1, "the step was applied");
+        assert!(
+            intent.slot_start_ms >= ready,
+            "the step's slot starts at {} before the saved slot end {ready}",
+            intent.slot_start_ms
+        );
+    }
+
+    /// After a whiteout (a relocation pending on the intent row) the saved and rejoined tile is
+    /// the relocation's, not the private walk's.
+    #[test]
+    fn after_a_whiteout_the_saved_and_rejoined_tile_is_the_relocations_wr261204_x15() {
+        let _mode = crate::movement::pin_move_apply(MoveApply::Accept);
+        let (step, _) = step_start();
+        let shown = plain_besides(ZONE, &[step]);
+        let heal = plain_besides(ZONE, &[step, shown]);
+        let fx = fixture();
+        let t = tables(&fx);
+        let walk = MoveIntent {
+            pending_relocation: Some(Relocation {
+                zone_id: ZONE,
+                tile_x: heal.x,
+                tile_y: heal.y,
+            }),
+            ..walked(ZONE, step)
+        };
+        in_game(&t, published(ZONE, shown), walk);
+
+        disconnect(&fx, CONN_ME);
+        let at_save = saved(&t).expect("a saved position");
+        assert_eq!((at_save.0, at_save.1), (ZONE, heal), "saved");
+
+        rejoin(&fx);
+        let (ch, intent) = joined(&t);
+        assert_eq!(
+            (stands(&ch).0, stands(&ch).1),
+            (ZONE, heal),
+            "the character row"
+        );
+        assert_eq!(
+            (intent.pos, intent.zone_id),
+            (Some(heal), ZONE),
+            "the private walk state"
+        );
+    }
+
+    /// With a warp deferred (the private row on the warp tile of the source zone, the effect
+    /// pending), the saved and rejoined tile is the step's, never the warp's destination.
+    #[test]
+    fn with_a_warp_deferred_the_saved_and_rejoined_tile_is_the_steps_wr261204_x15() {
+        let _mode = crate::movement::pin_move_apply(MoveApply::Accept);
+        let (zone, warp_tile, to_zone, to_tile) = shipped_warp();
+        assert_ne!(
+            (to_zone, to_tile),
+            (zone, warp_tile),
+            "fixture: the destination is elsewhere"
+        );
+        let shown = plain_besides(zone, &[warp_tile]);
+        let fx = fixture();
+        let t = tables(&fx);
+        let base = walked(zone, warp_tile);
+        let walk = MoveIntent {
+            pending_effect: Some(PendingEffect {
+                kind: EffectKind::Warp,
+                due_ms: base.slot_start_ms - EFFECT_LEAD_MS,
+                slot_ms: base.slot_start_ms,
+            }),
+            ..base
+        };
+        in_game(&t, published(zone, shown), walk);
+
+        disconnect(&fx, CONN_ME);
+        let at_save = saved(&t).expect("a saved position");
+        assert_eq!((at_save.0, at_save.1), (zone, warp_tile), "saved");
+
+        rejoin(&fx);
+        let (ch, intent) = joined(&t);
+        assert_eq!(
+            (stands(&ch).0, stands(&ch).1),
+            (zone, warp_tile),
+            "the character row"
+        );
+        assert_eq!(
+            (intent.pos, intent.zone_id),
+            (Some(warp_tile), zone),
+            "the private walk state"
+        );
+    }
+
+    /// A disconnect while a second connection of the identity is live deletes no presence row,
+    /// keeps the private walk (the pending warp included) byte for byte and saves nothing.
+    #[test]
+    fn a_disconnect_with_a_second_connection_live_deletes_and_saves_nothing_wr261204_x15() {
+        let _mode = crate::movement::pin_move_apply(MoveApply::Accept);
+        let (step, _) = step_start();
+        let shown = plain_besides(ZONE, &[step]);
+        let fx = fixture();
+        let t = tables(&fx);
+        let base = walked(ZONE, step);
+        let walk = MoveIntent {
+            pending_effect: Some(PendingEffect {
+                kind: EffectKind::Warp,
+                due_ms: base.slot_start_ms - EFFECT_LEAD_MS,
+                slot_ms: base.slot_start_ms,
+            }),
+            ..base
+        };
+        in_game(&t, published(ZONE, shown), walk);
+        t.sessions.seed(&PlayerSession {
+            connection_id: ConnectionId::from_u128(CONN_SECOND),
+            identity: me(),
+        });
+        let rows = || {
+            vec![
+                to_vec(&t.players.rows()).unwrap(),
+                to_vec(&t.chars.rows()).unwrap(),
+                to_vec(&t.intents.rows()).unwrap(),
+            ]
+        };
+        let before = rows();
+        fx.reset_writes();
+
+        disconnect(&fx, CONN_ME);
+
+        for table in ["character", "move_intent", "player", "last_position"] {
+            assert_eq!(fx.writes_to(table), 0, "the disconnect wrote {table}");
+        }
+        assert_eq!(rows(), before, "the presence rows are byte-identical");
+        assert!(saved(&t).is_none(), "no position is saved");
+        assert_eq!(
+            t.sessions.rows().len(),
+            1,
+            "the second connection's session stays"
+        );
+    }
+
+    /// With the tick mode pinned the saved tile and facing are the `character` row's (the
+    /// private walk is ignored) and no slot end is saved.
+    #[test]
+    fn under_the_tick_mode_the_saved_tile_is_the_character_rows_wr261204_x15() {
+        let _mode = crate::movement::pin_move_apply(MoveApply::Tick);
+        let (step, _) = step_start();
+        let shown = plain_besides(ZONE, &[step]);
+        let fx = fixture();
+        let t = tables(&fx);
+        in_game(&t, published(ZONE, shown), walked(ZONE, step));
+
+        disconnect(&fx, CONN_ME);
+
+        assert_eq!(
+            saved(&t),
+            Some((ZONE, shown, Direction::South, 0)),
+            "the published tile and facing, ready at 0"
         );
     }
 }

@@ -1660,6 +1660,266 @@ mod nh_range {
             "only the caller's conversation is removed; the stranger's is byte-for-byte kept"
         );
     }
+
+    // --- talk and the conversation step over the private walk -----------------
+    // A caller whose latest slot starts more than `EFFECT_LEAD_MS` after now, or whose
+    // intent row holds a pending effect, is moving and is refused "moving"; otherwise
+    // range is judged on its private tile (its `character` row with no private walk).
+    // The NPC has no intent row. Every call runs at `WALK_T0`; the NPC stands on (5, 5).
+
+    const WALK_T0: i64 = 1_750_000_000_000;
+    const MOVING: &str = "moving";
+    /// A tile 3 east of the NPC: out of talk range.
+    const FAR: (i32, i32) = (8, 5);
+    /// The NPC's tile.
+    const NEAR: (i32, i32) = (5, 5);
+
+    /// The caller's private walk on `tile` of zone 0 whose latest slot, a step, starts at
+    /// `slot_start_ms`.
+    fn walk_row(tile: (i32, i32), slot_start_ms: i64) -> crate::schema::MoveIntent {
+        crate::schema::MoveIntent {
+            entity_id: 1,
+            queue: vec![],
+            last_input_seq: 4,
+            lock_allowance: 0,
+            pending_relocation: None,
+            held: None,
+            held_until_ms: 0,
+            pos: Some(game_core::TilePos {
+                x: tile.0,
+                y: tile.1,
+            }),
+            zone_id: 0,
+            facing: Direction::South,
+            action: ActionState::Walking,
+            slot_start_ms,
+            slot_dur_ms: game_core::STEP_MS,
+            prev_kind: Some(game_core::MoveKind::Step(Direction::South)),
+            stepped_since_press: false,
+            pending_effect: None,
+            prev_slot_start_ms: slot_start_ms - game_core::STEP_MS,
+        }
+    }
+
+    /// [`walk_row`] holding a pending warp for a slot that started 50 ms ago.
+    fn walk_warping(tile: (i32, i32)) -> crate::schema::MoveIntent {
+        let slot_start_ms = WALK_T0 - 50;
+        crate::schema::MoveIntent {
+            pending_effect: Some(crate::schema::PendingEffect {
+                kind: crate::schema::EffectKind::Warp,
+                due_ms: slot_start_ms - game_core::EFFECT_LEAD_MS,
+                slot_ms: slot_start_ms,
+            }),
+            ..walk_row(tile, slot_start_ms)
+        }
+    }
+
+    /// The world of this module with the NPC on `NEAR`, the caller's character on `public`
+    /// and its intent row `walk` (`None`: no intent row).
+    fn walk_world(
+        fx: &Fixture,
+        public: (i32, i32),
+        walk: Option<crate::schema::MoveIntent>,
+    ) -> Handle<'_, crate::schema::MoveIntent, u64> {
+        let chars = world(fx);
+        chars.remove(1);
+        chars.seed(&character(1, 0, public.0, public.1));
+        chars.seed(&character(NPC, 0, NEAR.0, NEAR.1));
+        let intents = fx
+            .table_keyed::<crate::schema::MoveIntent, u64>("move_intent", "entity_id", |r| {
+                r.entity_id
+            })
+            .unique();
+        if let Some(row) = walk {
+            intents.seed(&row);
+        }
+        intents
+    }
+
+    fn walk_at() -> spacetimedb::Timestamp {
+        spacetimedb::Timestamp::from_micros_since_unix_epoch(WALK_T0 * 1000)
+    }
+
+    /// `talk(NPC)` by the caller in [`walk_world`]. A refusal opens no conversation and
+    /// writes no intent row.
+    fn walk_talk(
+        public: (i32, i32),
+        walk: Option<crate::schema::MoveIntent>,
+    ) -> Result<(), String> {
+        use spacetimedb::sats::bsatn::to_vec;
+        let fx = fixture();
+        let intents = walk_world(&fx, public, walk);
+        let convs = fx.table::<PlayerConversation>("player_conversation", "owner_identity", |r| {
+            r.owner_identity
+        });
+        let walks_before = to_vec(&intents.rows()).unwrap();
+        let got = fx.run_as_at(me(), walk_at(), |ctx| super::talk(ctx, NPC));
+        assert!(convs.rows().is_empty(), "talk: no conversation written");
+        assert_eq!(
+            to_vec(&intents.rows()).unwrap(),
+            walks_before,
+            "talk writes no intent row"
+        );
+        got
+    }
+
+    /// `advance_dialogue(0)` by the caller in [`walk_world`] with its conversation with the NPC
+    /// open. A refusal keeps the conversation row exactly as it was.
+    fn walk_advance(
+        public: (i32, i32),
+        walk: Option<crate::schema::MoveIntent>,
+    ) -> Result<(), String> {
+        let fx = fixture();
+        let _intents = walk_world(&fx, public, walk);
+        let convs = fx
+            .table::<PlayerConversation>("player_conversation", "owner_identity", |r| {
+                r.owner_identity
+            })
+            .writable()
+            .unique();
+        convs.seed(&conv_of(me(), NPC));
+        let got = fx.run_as_at(me(), walk_at(), |ctx| super::advance_dialogue(ctx, 0));
+        assert_eq!(
+            conv_fields(&convs.rows()),
+            conv_fields(&[conv_of(me(), NPC)]),
+            "advance_dialogue: the conversation row is kept"
+        );
+        got
+    }
+
+    /// The caller's latest slot starting 1 ms past the effect lead refuses talk and the
+    /// conversation step "moving".
+    #[test]
+    fn talk_and_the_step_by_a_caller_whose_slot_starts_past_the_effect_lead_are_refused_moving_wr261204_x16(
+    ) {
+        let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
+        let late = WALK_T0 + game_core::EFFECT_LEAD_MS + 1;
+        let moving = Err(MOVING.to_string());
+        assert_eq!(walk_talk(NEAR, Some(walk_row(NEAR, late))), moving, "talk");
+        assert_eq!(
+            walk_advance(NEAR, Some(walk_row(NEAR, late))),
+            moving,
+            "advance_dialogue"
+        );
+    }
+
+    /// A slot starting exactly at the effect lead is not moving: both calls pass the range
+    /// check (and stop at the missing dialogue tree).
+    #[test]
+    fn talk_and_the_step_with_a_slot_exactly_at_the_effect_lead_are_not_refused_wr261204_x16() {
+        let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
+        let edge = WALK_T0 + game_core::EFFECT_LEAD_MS;
+        let admitted = Err(ADMITTED.to_string());
+        assert_eq!(
+            walk_talk(NEAR, Some(walk_row(NEAR, edge))),
+            admitted,
+            "talk"
+        );
+        assert_eq!(
+            walk_advance(NEAR, Some(walk_row(NEAR, edge))),
+            admitted,
+            "advance_dialogue"
+        );
+    }
+
+    /// A pending effect on the caller's intent row, its slot already started, refuses talk and
+    /// the conversation step "moving".
+    #[test]
+    fn talk_and_the_step_with_a_pending_effect_are_refused_moving_wr261204_x16() {
+        let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
+        let moving = Err(MOVING.to_string());
+        assert_eq!(walk_talk(NEAR, Some(walk_warping(NEAR))), moving, "talk");
+        assert_eq!(
+            walk_advance(NEAR, Some(walk_warping(NEAR))),
+            moving,
+            "advance_dialogue"
+        );
+    }
+
+    /// The slot started, the `character` row beside the NPC and the private tile 3 away: talk
+    /// and the conversation step get their out-of-range refusals.
+    #[test]
+    fn talk_and_the_step_are_refused_out_of_range_on_a_far_private_tile_wr261204_x16() {
+        let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
+        let started = WALK_T0 - 100;
+        assert_eq!(
+            walk_talk(NEAR, Some(walk_row(FAR, started))),
+            Err("too far away".to_string()),
+            "talk"
+        );
+        assert_eq!(
+            walk_advance(NEAR, Some(walk_row(FAR, started))),
+            Err("walked too far away".to_string()),
+            "advance_dialogue"
+        );
+    }
+
+    /// The slot started, the `character` row 3 away and the private tile on the NPC's: talk and
+    /// the conversation step pass the range check.
+    #[test]
+    fn talk_and_the_step_pass_on_a_near_private_tile_whatever_the_character_row_wr261204_x16() {
+        let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
+        let started = WALK_T0 - 100;
+        let admitted = Err(ADMITTED.to_string());
+        assert_eq!(
+            walk_talk(FAR, Some(walk_row(NEAR, started))),
+            admitted,
+            "talk"
+        );
+        assert_eq!(
+            walk_advance(FAR, Some(walk_row(NEAR, started))),
+            admitted,
+            "advance_dialogue"
+        );
+    }
+
+    /// With the tick mode pinned, a slot past the effect lead is not moving and range is the
+    /// `character` row's: a far private tile passes, a far `character` row is refused.
+    #[test]
+    fn under_the_tick_mode_talk_and_the_step_are_judged_on_the_character_row_wr261204_x16() {
+        let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Tick);
+        let late = WALK_T0 + game_core::EFFECT_LEAD_MS + 1;
+        let admitted = Err(ADMITTED.to_string());
+        assert_eq!(
+            walk_talk(NEAR, Some(walk_row(FAR, late))),
+            admitted,
+            "talk, near row"
+        );
+        assert_eq!(
+            walk_advance(NEAR, Some(walk_row(FAR, late))),
+            admitted,
+            "advance_dialogue, near row"
+        );
+        assert_eq!(
+            walk_talk(FAR, Some(walk_row(NEAR, late))),
+            Err("too far away".to_string()),
+            "talk, far row"
+        );
+        assert_eq!(
+            walk_advance(FAR, Some(walk_row(NEAR, late))),
+            Err("walked too far away".to_string()),
+            "advance_dialogue, far row"
+        );
+    }
+
+    /// A caller with no intent row is never moving and is judged on its `character` row.
+    #[test]
+    fn talk_and_the_step_with_no_intent_row_are_judged_on_the_character_row_wr261204_x16() {
+        let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
+        let admitted = Err(ADMITTED.to_string());
+        assert_eq!(walk_talk(NEAR, None), admitted, "talk, near");
+        assert_eq!(walk_advance(NEAR, None), admitted, "advance_dialogue, near");
+        assert_eq!(
+            walk_talk(FAR, None),
+            Err("too far away".to_string()),
+            "talk, far"
+        );
+        assert_eq!(
+            walk_advance(FAR, None),
+            Err("walked too far away".to_string()),
+            "advance_dialogue, far"
+        );
+    }
 }
 
 // ===========================================================================
