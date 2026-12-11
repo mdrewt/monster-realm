@@ -33,9 +33,9 @@ Read a symbol with `codegraph_node` (`symbol`, `includeCode: true`) or
 `codegraph_explore` (a bag of symbol names, `maxFiles` 1–3), `projectPath` = the
 slice worktree your brief names. Callers: `codegraph_callers` (`limit: 50`) plus
 Grep for calls through objects and callbacks. cbm for what it alone does well:
-`query_graph` (Cypher/set questions, e.g. "every reducer that writes table T"),
+`query_graph` (Cypher/set questions, e.g. "every function under `src/net/` that calls X", complexity over N),
 `search_code` (ranked text skims), `detect_changes` (the symbols a diff touches) and
-`check_index_coverage` (`freshness: metadata_changed` = a file newer than the snapshot) (in a loop build cbm serves the slice worktree: `project` = its absolute
+`check_index_coverage` (`freshness: metadata_changed` = a file newer than the snapshot) (in a loop build cbm normally serves the slice worktree: `project` = its absolute
 path; elsewhere master — `list_projects` says which); cbm callers only when
 CodeGraph returns nothing. Where only `codegraph_explore` is served, its blast radius
 is not exhaustive. Grep before any "none"/"all"/complete-impact claim: a graph list is candidates. No worktree named, or no `<wt>/.codegraph/codegraph.db` (Glob): the

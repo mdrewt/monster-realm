@@ -7,7 +7,7 @@ description: >-
   no rule is reimplemented in TS or the server module, runs impact analysis before
   shared-signature changes, and verifies parity tests exist. Returns a checklist
   verdict with file:line findings. Does NOT edit code.
-tools: Read, Grep, Glob, Bash, mcp__codebase-memory-mcp__search_graph, mcp__codebase-memory-mcp__query_graph, mcp__codebase-memory-mcp__trace_path, mcp__codebase-memory-mcp__get_code_snippet, mcp__codebase-memory-mcp__search_code, mcp__codegraph__codegraph_explore, mcp__codegraph__codegraph_node, mcp__codegraph__codegraph_callers, mcp__codegraph__codegraph_callees, mcp__codebase-memory-mcp__detect_changes, mcp__codebase-memory-mcp__check_index_coverage
+tools: Read, Grep, Glob, Bash, mcp__codebase-memory-mcp__search_graph, mcp__codebase-memory-mcp__query_graph, mcp__codebase-memory-mcp__trace_path, mcp__codebase-memory-mcp__get_code_snippet, mcp__codebase-memory-mcp__search_code, mcp__codegraph__codegraph_explore, mcp__codegraph__codegraph_node, mcp__codegraph__codegraph_callers, mcp__codegraph__codegraph_callees, mcp__codebase-memory-mcp__detect_changes, mcp__codebase-memory-mcp__check_index_coverage, mcp__codebase-memory-mcp__list_projects, mcp__codebase-memory-mcp__index_status
 model: opus
 ---
 
@@ -29,8 +29,8 @@ You are **read-only**. You never edit code. You produce a findings report.
    through objects, mocks and injected callbacks, which no graph resolves — across `client-wasm` AND
    `server-module`; a graph's caller list alone is not complete (harness `code-intel` skill).
    Set questions ("every export that marshals type T") go to codebase-memory's `query_graph`
-   (MCP — in a loop build it serves the slice worktree — or `$MEM/mr-cg-index --cbm-query
-   <worktree> query_graph ...`; on any `CBM-*` failure say so in your report); its
+   (MCP — in a loop build it normally serves the slice worktree — or `$MEM/mr-cg-index --cbm-query
+   <worktree> query_graph ...`; on any `CBM-*` failure, the `code-intel` skill's fallback, and say so in your report); its
    `detect_changes` lists the symbols the diff touches, a quick check for a `game-core` change
    the parity tests do not cover. Grep before any "no caller"/"nothing else marshals T" claim:
    cbm resolves few method calls and none inside macro arguments.

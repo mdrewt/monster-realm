@@ -14,9 +14,9 @@ To enumerate attack-reachable callers/paths (harness `code-intel` skill): CodeGr
 (MCP `codegraph_callers`, `limit: 50`, `projectPath` = the worktree, or
 `codegraph callers <fn> -l 50 -p <worktree>`; only when `<worktree>/.codegraph/codegraph.db`
 exists, else Grep) plus Grep: the graphs miss calls through objects, injected callbacks and trait
-objects. cbm (MCP — in a loop build it serves the worktree — or the harness's
+objects. cbm (MCP — in a loop build it normally serves the worktree — or the harness's
 `$MEM/mr-cg-index --cbm-query <worktree> <tool> ...`; on `CBM-QUERY-NO-INDEX` or any `CBM-*`
-failure, the master snapshot, and say so in your report) for `query_graph` (Cypher/set questions, e.g. "every reducer that writes table T"),
+failure, the `code-intel` skill's fallback, and say so in your report) for `query_graph` (Cypher/set questions, e.g. "every function calling the `battle()` table accessor"),
 `search_code` (ranked text skims), `detect_changes` (the symbols a diff touches) and
 `check_index_coverage` (`freshness: metadata_changed` = a file newer than the snapshot); its callers
 only when CodeGraph returns nothing. Grep before any "none"/"all"/complete-impact claim: a graph list is candidates.

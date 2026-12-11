@@ -14,9 +14,9 @@ Navigate with the graph first (`~/.claude/skills/code-intel/SKILL.md`):
 shared signature/type, callers from `codegraph_callers` (`limit: 50`; where only
 explore is served, its blast radius is not exhaustive) plus Grep for `X(` (calls
 through objects, mocks and injected callbacks, which no graph resolves). cbm for
-what it alone does well: `query_graph` (Cypher/set questions, e.g. "every reducer that writes table T"),
+what it alone does well: `query_graph` (Cypher/set questions, e.g. "every function calling the `battle()` table accessor"),
 `search_code` (ranked text skims), `detect_changes` (the symbols a diff touches) and
-`check_index_coverage` (`freshness: metadata_changed` = a file newer than the snapshot) (in a loop build cbm serves the slice
+`check_index_coverage` (`freshness: metadata_changed` = a file newer than the snapshot) (in a loop build cbm normally serves the slice
 worktree; elsewhere master — `list_projects` says which); cbm callers only when
 CodeGraph returns nothing. Grep before any "none"/"all"/complete-impact claim: a graph list is candidates. No worktree named, or no
 `<wt>/.codegraph/codegraph.db` (Glob): Read/Grep the slice's code (the graph

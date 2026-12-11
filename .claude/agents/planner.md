@@ -17,9 +17,9 @@ justification.
 Derive affected-files/impact graph-first (harness `code-intel` skill):
 codegraph_explore to read a seam, CodeGraph callers (`codegraph_callers`, `limit: 50`) plus a
 grep for `X(` for shared-signature blast radius (calls through objects and callbacks), and cbm
-for what it alone does well: `query_graph` (Cypher/set questions, e.g. "every reducer that writes table T"),
+for what it alone does well: `query_graph` (Cypher/set questions, e.g. "every function calling the `battle()` table accessor"),
 `search_code` (ranked text skims), `detect_changes` (the symbols a diff touches) and
 `check_index_coverage` (`freshness: metadata_changed` = a file newer than the snapshot) (`project` = the repo or worktree's absolute
-path; in a loop build cbm serves the slice worktree, elsewhere master). Grep before any "none"/"all"/complete-impact claim: a graph list is candidates. codegraph_explore takes
+path; in a loop build cbm normally serves the slice worktree, elsewhere master). Grep before any "none"/"all"/complete-impact claim: a graph list is candidates. codegraph_explore takes
 `projectPath` = the slice worktree when one is named and has
 `.codegraph/codegraph.db` (else Read/Grep it).
