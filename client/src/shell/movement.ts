@@ -196,7 +196,7 @@ interface SentMove {
   settledAt: number | undefined;
 }
 let sentMoves: SentMove[] = [];
-// The slot the server is estimated to have given the newest input no longer in `sentMoves`.
+// The slot the server is estimated to have given the newest input that has left `sentMoves`.
 let leadBase: WasmSlot | null = null;
 // The smallest round trip of a settled movement call on this connection.
 let smallestRoundTrip: number | undefined;
@@ -270,8 +270,8 @@ function ownSlideDrawn(now: number): boolean {
 }
 
 /** Whether a battle's first show should wait for the own slide (`shell/battleFrame.ts` asks
- *  before it shows): while the slide is drawn, and for no longer than a step, a turn and two
- *  frames after the first asking. */
+ *  before it shows): while the slide is drawn, and for at most a step, a turn and two frames
+ *  after the first asking. */
 export function introHeld(now: number): boolean {
   if (!ownSlideDrawn(now)) {
     introAskedAt = undefined;
@@ -327,7 +327,7 @@ function sendDated(p: DatedPredictor, input: WasmMoveInput, now: number, replay:
     unsettledInputs >= UNSETTLED_INPUT_CAP ||
     (isStep && unsettledSteps >= UNSETTLED_STEP_CAP) ||
     (press && mustWait(now));
-  // The latest press is the one kept: a press that waits takes the place, one that goes empties it.
+  // The latest press is the one kept: a press that waits takes the place, any other empties it.
   if (press) keptPress = waits ? { input, at: now } : undefined;
   if (waits) return false;
   const headBefore = p.head;
@@ -413,7 +413,7 @@ function cadenceFrame(now: number, drained: number): void {
   if (introWaiting && !introHeld(now)) {
     introWaiting = false;
     refreshBattle();
-    // After the refresh, which asks once more: the next battle's hold counts from its own asking.
+    // After the refresh, which asks once more: a later asking counts from its own time.
     introAskedAt = undefined;
   }
   releaseIfLetGo();
@@ -422,8 +422,8 @@ function cadenceFrame(now: number, drained: number): void {
   if (keptPress !== undefined) {
     if (!movementGate() || now - keptPress.at > KEPT_PRESS_TTL_MS) keptPress = undefined;
     else if (!mustWait(now) && ownDrawnSinceReset) {
-      // Sent once the avatar has been drawn where the press will turn or move it; a send
-      // refused here (the caps on unsettled calls) leaves it kept.
+      // Sent once the avatar has been drawn where the press will turn or move it; a send that
+      // does not go leaves it kept.
       if (sendDated(p, keptPress.input, now, true)) keptPress = undefined;
     }
   } else if (movementGate()) {

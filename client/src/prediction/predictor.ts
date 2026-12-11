@@ -496,7 +496,7 @@ export class DatedPredictor {
   }
 
   /** Evict the pending op `seq` the server rejected, when `epoch` is this instance's own.
-   *  Returns whether one was removed; the caller then reconciles, which finds the head ahead
+   *  Returns whether it removed one; the caller then reconciles, which finds the head ahead
    *  of the replay and corrects it. */
   dropRejected(seq: number, epoch: PredictorEpoch): boolean {
     if (epoch !== this.#epoch) return false;
