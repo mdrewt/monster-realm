@@ -17,9 +17,10 @@
 //! reducer, and every reducer of the generated client roster that is not owner-only makes the
 //! same check before it reads or writes anything else, because the host checks a connection
 //! only when it opens. The one exception is `world_binding::unbind_world_account`, which makes
-//! no admission check, so an identity the rule refuses can still erase its own account row over
-//! a connection already open. The binding reducers of `world_binding.rs` answer their build's
-//! refusal first, which reads nothing. The reducers that exist only in a dev build
+//! no admission check, so an identity the rule refuses can still erase, over a connection
+//! already open, the row of an account it plays no character under. The binding reducers of
+//! `world_binding.rs` answer their build's refusal first, which reads nothing. The reducers
+//! that exist only in a dev build
 //! (`dev_reducers`, `load_test_zones`) are outside that roster and make no check. The procedure
 //! `account_checks::check_account` makes the check before it sends anything and again before it
 //! stores the answer.
@@ -110,9 +111,9 @@ fn holds_admission(ctx: &ReducerContext, identity: Identity) -> bool {
 /// owner and an identity with a `world_admission` row; under `Allowlist` the owner, an
 /// identity whose `world_account` row holds a listed handle, and an identity with no such row
 /// that holds a `world_admission` row. An identity whose handle is not listed is refused even
-/// with an admission row: the list alone governs it, and its unbind or the owner's drop takes
-/// the admission row with the account row (`world_binding::unbind_world_account`,
-/// `world_binding::drop_world_binding`).
+/// with an admission row: the list alone governs it, and an unbind or the owner's drop that
+/// erases the account row takes the admission row with it
+/// (`world_binding::unbind_world_account`, `world_binding::drop_world_binding`).
 pub(crate) fn is_admitted(ctx: &ReducerContext, identity: Identity) -> bool {
     match rule_in_force(ctx) {
         WorldAccessRule::Open => true,
@@ -214,8 +215,9 @@ fn admit_identity(ctx: &ReducerContext, who: Identity, now: i64) {
     }
 }
 
-/// Delete `identity`'s admission row, when it holds one, and nothing else. Called when
-/// `world_binding.rs` erases a `world_account` row, for an unbind or the owner's drop.
+/// Delete `identity`'s admission row, when it holds one, and nothing else. Called by
+/// `world_binding.rs` when an unbind or the owner's drop erases a `world_account` row, and when
+/// the owner drops an identity whose row stays.
 pub(crate) fn withdraw_admission(ctx: &ReducerContext, identity: Identity) {
     if holds_admission(ctx, identity) {
         ctx.db.world_admission().identity().delete(identity);

@@ -4346,6 +4346,209 @@ mod character_move {
         assert_eq!(seen(bob()), vec![(bob().to_byte_array(), T0 - 2)]);
         assert_eq!(seen(carol()), Vec::<([u8; 32], i64)>::new());
     }
+
+    // ---------------------------------------------------------------------------------
+    // The next check after the owner's drop of a source that owns a character.
+    // ---------------------------------------------------------------------------------
+
+    /// In [`moving_world`] the source is [`bob`]: he holds [`HANDLE_B`] and the whole
+    /// character, and the owner drops him while he owns it. The checks below run after that
+    /// drop, through the redeem.
+    mod after_the_owners_drop_of_a_character_owner {
+        use super::*;
+
+        /// The client connection the owner drops the source over.
+        const DROP_CONN: u128 = 0xA1A1_0001;
+
+        /// The owner calls `drop_world_binding(bob)` at [`T0`], and it answers `Ok`.
+        fn drop_source(fx: &Fixture) {
+            let got = fx.run_as_conn_at(owner(), DROP_CONN, None, at(T0), |ctx| {
+                crate::world_binding::drop_world_binding(ctx, bob())
+            });
+            assert_eq!(got, Ok(()), "fixture: the owner's drop answers Ok");
+        }
+
+        /// One redeem of [`HANDLE_B`] by [`alice`] after the drop.
+        #[derive(Clone, Copy, Debug)]
+        enum Redeem {
+            /// Under the world's `spki:` name, which carries a move.
+            MoveName,
+            /// Under the world's `ip:` name, which no stored address confirms: it carries no
+            /// move.
+            NoMoveName,
+            /// Under the world's `spki:` name, by a caller that holds a `player` row of its own.
+            OwningCaller,
+        }
+
+        /// After the owner drops a character owner, no sequence of one redeem from another
+        /// identity leaves two identities that each own a character under that handle: for a
+        /// name that carries a move, one that carries none, and a caller with a character of its
+        /// own, the handle's one row belongs to the identity that owns the source's character.
+        ///
+        /// kills: the drop erasing the row of an identity that owns a character, so each of the
+        /// three redeems stores a row for the caller while the source keeps the character.
+        #[test]
+        fn no_redeem_after_the_drop_leaves_two_character_owners_under_the_handle_wr261211c_e1() {
+            for (redeem, want) in [
+                (Redeem::MoveName, Ok(true)),
+                (Redeem::NoMoveName, Err(REJECT_HANDLE_HELD.to_string())),
+                (
+                    Redeem::OwningCaller,
+                    Err(REJECT_CALLER_OWNS_CHARACTER.to_string()),
+                ),
+            ] {
+                let fx = fixture();
+                let m = moving_world(&fx);
+                drop_source(&fx);
+                let answer = match redeem {
+                    Redeem::MoveName => spki_answer(),
+                    Redeem::NoMoveName => {
+                        ok_answer(ticket_answer_with(HANDLE_B, true, IP_NAME, None))
+                    }
+                    Redeem::OwningCaller => {
+                        twist(&m, "the caller has only a player row");
+                        spki_answer()
+                    }
+                };
+                let (got, _) = alice_checks(&fx, answer);
+                assert_eq!(got, want, "{redeem:?}: the redeem's answer");
+                let keeper = m
+                    .monster
+                    .rows()
+                    .iter()
+                    .find(|r| r.monster_id == SRC_MONSTERS[0])
+                    .map(|r| r.owner_identity.to_byte_array())
+                    .expect("fixture: the source's character keeps its first monster");
+                let holders: Vec<[u8; 32]> =
+                    m.c.accounts
+                        .rows()
+                        .iter()
+                        .filter(|r| r.handle == HANDLE_B)
+                        .map(|r| r.identity.to_byte_array())
+                        .collect();
+                assert_eq!(
+                    holders,
+                    vec![keeper],
+                    "{redeem:?}: the handle's one row is the character owner's"
+                );
+            }
+        }
+
+        /// After the owner's drop of the source, a ticket for its handle under a name that
+        /// carries a move moves its whole character to the caller: the handle's one row is the
+        /// caller's with the answer's entitlement, the check's time and the source's host mark,
+        /// the source holds none of the character and a `world_move` row stamped with the
+        /// check's time, its re-check goes, and its history and the bystander's rows stay.
+        ///
+        /// kills: the drop erasing the row of an identity that owns a character; the drop
+        /// judging the owner's character instead of the named identity's; the kept row's host
+        /// mark cleared, which the move carries to the caller.
+        #[test]
+        fn a_ticket_for_a_dropped_sources_handle_moves_its_character_wr261211c_e1() {
+            let fx = fixture();
+            let m = moving_world(&fx);
+            drop_source(&fx);
+            let history = history_rows(&m, bob());
+            let bystander = character_rows(&m, carol());
+            let (got, sent) = alice_checks(&fx, spki_answer());
+            assert_eq!(got, Ok(true), "the answer's entitlement");
+            assert_eq!(sent.len(), 1, "one request");
+            assert_eq!(
+                character_rows(&m, alice()),
+                character_expected(alice()),
+                "every character row is under the caller, unchanged"
+            );
+            assert_holds_nothing(&m, bob(), "the source");
+            assert_eq!(
+                accounts(&m.c),
+                vec![view(&account_row(alice(), HANDLE_B, true, NOW, true))],
+                "the handle's one row is the caller's"
+            );
+            assert_eq!(
+                moves(&m.c),
+                vec![(bob().to_byte_array(), NOW)],
+                "the source holds a world_move row"
+            );
+            assert_eq!(armed(&m), ids(&[carol()]), "the source's re-check goes");
+            assert_eq!(history_rows(&m, bob()), history, "history stays");
+            assert_eq!(
+                character_rows(&m, carol()),
+                bystander,
+                "the bystander's rows"
+            );
+        }
+
+        /// After the owner's drop, the source's own ticket for its handle updates its kept row
+        /// in place: one row under the handle with the answer's entitlement at the check's time
+        /// and the host mark kept, one write to `world_account`, no `world_move` row, and its
+        /// character where it is.
+        ///
+        /// kills: the drop erasing the row of an identity that owns a character, so the check
+        /// inserts a fresh row without the host mark.
+        #[test]
+        fn the_dropped_sources_own_check_updates_its_kept_row_wr261211c_e1() {
+            let fx = fixture();
+            let m = moving_world(&fx);
+            drop_source(&fx);
+            fx.reset_writes();
+            let mut http = HttpQueue::new();
+            http.push(spki_answer());
+            let got = check_as(&fx, bob(), NOW, &mut http, &test_profile(), &ticket());
+            assert_eq!(got, Ok(true));
+            assert_eq!(
+                accounts(&m.c),
+                vec![view(&account_row(bob(), HANDLE_B, true, NOW, true))],
+                "the source's one row, updated"
+            );
+            assert_eq!(
+                fx.writes_to("world_account"),
+                1,
+                "one write to world_account"
+            );
+            assert_eq!(
+                moves(&m.c),
+                Vec::<([u8; 32], i64)>::new(),
+                "no world_move row"
+            );
+            assert_eq!(
+                character_rows(&m, bob()),
+                character_expected(bob()),
+                "the character stays with the source"
+            );
+        }
+
+        /// Control: the same source with no character. The owner's drop erases its row, and
+        /// [`alice`]'s ticket for the handle under the world's `spki:` name stores a fresh row
+        /// for her (no host mark) with no `world_move` row: no character exists to move.
+        ///
+        /// kills: the drop keeping the row of every identity, character or not, which sends
+        /// the ticket down the move path.
+        #[test]
+        fn a_dropped_holder_without_a_character_frees_its_handle_wr261211c_e1() {
+            let fx = fixture();
+            let m = move_world(&fx);
+            hold(&m, bob(), HANDLE_B, true);
+            seed_history(&m, bob(), carol());
+            m.c.rechecks.seed(&recheck_of(bob(), 1));
+            assert!(
+                !fx.run_as(bob(), |ctx| crate::accounts::owns_character(ctx, bob())),
+                "fixture: the source owns no character"
+            );
+            drop_source(&fx);
+            let (got, _) = alice_checks(&fx, spki_answer());
+            assert_eq!(got, Ok(true));
+            assert_eq!(
+                accounts(&m.c),
+                vec![view(&account_row(alice(), HANDLE_B, true, NOW, false))],
+                "the handle's one row is the caller's fresh row"
+            );
+            assert_eq!(
+                moves(&m.c),
+                Vec::<([u8; 32], i64)>::new(),
+                "no world_move row"
+            );
+        }
+    }
 }
 
 // =====================================================================================
