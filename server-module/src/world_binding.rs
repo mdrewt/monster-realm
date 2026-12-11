@@ -27,11 +27,12 @@
 //! Erasing a `world_account` row withdraws that identity's admission row too, so it never lets
 //! in an identity whose handle the owner removed.
 //!
-//! The `world_account` row of an identity that owns a character is not erased by either
+//! The `world_account` row of an identity that owns a character is erased by neither
 //! ([`keeps_account_row`]): the handle stays tied to the character, so the account's next check
 //! from another identity moves that character (`account_checks.rs`) and starts no second one.
-//! The unbind then erases the binding and nonce alone; the drop also withdraws the identity's
-//! admission row and takes its handle off the host's list.
+//! The unbind of such an identity is refused with no write
+//! ([`REJECT_UNBIND_OWNS_CHARACTER`]). The drop keeps the row, erases the binding and nonce,
+//! withdraws the identity's admission row and takes its handle off the host's list.
 //!
 //! The attestation binding grants nothing: no rule reads it. [`bind_identity`] still checks a
 //! world attestation (a compact JWT the account service signs at `POST /attest`, naming this
@@ -94,6 +95,10 @@ pub(crate) const REJECT_TOO_MANY_ALLOWLIST_ACCOUNTS: &str = "an allowlist has at
 pub(crate) const REJECT_DUPLICATE_ENTRY: &str = "the list repeats an entry";
 /// The owner's drop of an identity that holds neither a `world_account` row nor a binding.
 pub(crate) const REJECT_NO_BINDING: &str = "that identity holds no world binding";
+/// The unbind of a caller that holds a `world_account` row and owns a character
+/// ([`keeps_account_row`]).
+pub(crate) const REJECT_UNBIND_OWNS_CHARACTER: &str =
+    "this identity plays a character here; its account stays linked to it";
 
 /// A signature check hashes the whole token, so its cost grows with the token's length and a
 /// token that fails costs what a valid one costs. An attestation at the account service's
@@ -430,33 +435,38 @@ fn holds_an_account(ctx: &ReducerContext, who: Identity) -> bool {
         || ctx.db.world_binding().identity().find(who).is_some()
 }
 
-/// Whether `who`'s `world_account` row stays through its own unbind and the owner's drop: it
-/// holds one and owns a character (`accounts::owns_character`). A handle freed while its
-/// identity keeps the character would let the same account check in from another identity under
-/// a fresh row and start a second character; a row that stays sends that check down the move
-/// path of `account_checks.rs`.
+/// Whether `who`'s `world_account` row stays with it: `who` holds one and owns a character
+/// (`accounts::owns_character`). A handle freed while its identity keeps the character would
+/// let the same account check in from another identity under a fresh row and start a second
+/// character; a row that stays sends that check down the move path of `account_checks.rs`.
 fn keeps_account_row(ctx: &ReducerContext, who: Identity) -> bool {
     crate::account_checks::account_of(ctx, who).is_some()
         && crate::accounts::owns_character(ctx, who)
 }
 
-/// Erase what the world holds about `who`'s account: the `world_account` row with its armed
-/// re-check, unless it stays ([`keeps_account_row`]), and the binding with the bind nonce `who`
-/// holds, expired or not. When a `world_account` row went, `who`'s admission row goes with it,
-/// under every rule: while the row existed `Allowlist` governed `who` by its handle alone and
-/// left the admission row unread, so keeping it would let in an identity whose handle the owner
-/// removed. A row that stays is left whole, with its armed re-check, and this writes neither
-/// `who`'s admission row nor the host's list. What an unbind and the owner's drop share.
-fn forget_account(ctx: &ReducerContext, who: Identity) {
-    if !keeps_account_row(ctx, who) && crate::account_checks::erase_world_account(ctx, who) {
-        crate::access::withdraw_admission(ctx, who);
-    }
+/// Erase the binding and the bind nonce `who` holds, expired or not, writing neither table for
+/// a row `who` does not hold.
+fn forget_binding(ctx: &ReducerContext, who: Identity) {
     if ctx.db.world_binding().identity().find(who).is_some() {
         ctx.db.world_binding().identity().delete(who);
     }
     if ctx.db.world_bind_nonce().identity().find(who).is_some() {
         ctx.db.world_bind_nonce().identity().delete(who);
     }
+}
+
+/// Erase what the world holds about `who`'s account: the `world_account` row with its armed
+/// re-check, and the binding with the bind nonce ([`forget_binding`]). When a `world_account`
+/// row went, `who`'s admission row goes with it, under every rule: while the row existed
+/// `Allowlist` governed `who` by its handle alone and left the admission row unread, so keeping
+/// it would let in an identity whose handle the owner removed. The host's list is not written.
+/// What an unbind and the owner's drop do for an identity whose row does not stay
+/// ([`keeps_account_row`]).
+fn forget_account(ctx: &ReducerContext, who: Identity) {
+    if crate::account_checks::erase_world_account(ctx, who) {
+        crate::access::withdraw_admission(ctx, who);
+    }
+    forget_binding(ctx, who);
 }
 
 /// The nonce for `who` from one call's random bytes: each byte XORed with the byte of the
@@ -612,20 +622,23 @@ pub fn bind_world_account_for(
     )
 }
 
-/// Erase what the world holds about the caller's own account ([`forget_account`]). A caller
-/// with neither a `world_account` row nor a binding gets `Ok` with no write, a nonce it holds
-/// kept. A build that neither binds nor checks an account refuses first.
+/// Erase what the world holds about the caller's own account ([`forget_account`]). In this
+/// order: a build that neither binds nor checks an account refuses; a caller with neither a
+/// `world_account` row nor a binding gets `Ok` with no write, a nonce it holds kept; a caller
+/// whose account is pending deletion is refused by the deletion gate; a caller that holds a
+/// `world_account` row and owns a character ([`keeps_account_row`]) is refused with no write
+/// ([`REJECT_UNBIND_OWNS_CHARACTER`]).
 ///
-/// A caller that owns a character keeps its `world_account` row ([`keeps_account_row`]): the
-/// call erases its binding and nonce and writes nothing else, so the caller stays admitted and
-/// entitled as its row and the rule say. That row goes when the character moves to another
-/// identity of the account or the account is deleted.
+/// That last caller's handle is what ties its character to its account, so the link is not
+/// the player's to erase while the character is its own: it goes when the character moves to
+/// another identity of the account or the account is deleted, and the owner's
+/// [`drop_world_binding`] erases the binding and nonce beside it. A caller that owns a
+/// character and holds a binding alone erases it.
 ///
 /// The one client-callable reducer the access rule does not gate, so an identity the rule
 /// refuses (one whose handle the owner took off the list included) can still erase its link,
 /// over a connection the connect reducer let in. It makes no ownership check either: a caller
-/// who is not entitled erases its link like any other. A caller whose account is pending
-/// deletion is refused by the deletion gate.
+/// who is not entitled erases its link like any other.
 ///
 /// Once its `world_account` row is gone, the identity gets back into a world that is not
 /// `Open` only by the owner: the door, the admission list of `access::set_world_access`, a
@@ -644,6 +657,9 @@ pub fn unbind_world_account(ctx: &ReducerContext) -> Result<(), String> {
         return Ok(());
     }
     crate::guards::require_not_deleting(ctx, "unbind_world_account")?;
+    if keeps_account_row(ctx, who) {
+        return reject("unbind_world_account", who, REJECT_UNBIND_OWNS_CHARACTER);
+    }
     forget_account(ctx, who);
     Ok(())
 }
@@ -658,13 +674,15 @@ pub fn unbind_world_account(ctx: &ReducerContext) -> Result<(), String> {
 /// again at once. Under the other rules an identity whose `world_account` row went is refused,
 /// its admission row gone, until the owner admits it or relays a check.
 ///
-/// An `identity` that owns a character keeps its `world_account` row ([`keeps_account_row`]).
-/// The drop then withdraws what admits it: its admission row, and its handle on the host's list
-/// ([`delist_account_of`]), which is what `Allowlist` reads for an identity that holds a row.
-/// The owner's own handle stays listed. So under `Password` and `Allowlist` the identity is
-/// refused, and under `Allowlist` every identity of that account is, until the owner lists the
-/// handle again; an admission row does not let in an identity that holds a row. Under `Open` it
-/// plays on, and a change from `Open` to `Allowlist` lists its handle like any other row's.
+/// An `identity` that owns a character keeps its `world_account` row ([`keeps_account_row`])
+/// with its armed re-check. The drop erases its binding and nonce and withdraws what admits it:
+/// its admission row, and its handle on the host's list ([`delist_account_of`]), which is what
+/// `Allowlist` reads for an identity that holds a row. The owner identity's own handle stays
+/// listed, under every rule. So under `Password` the identity is refused until it is admitted
+/// again, and under `Allowlist` every identity of that account is refused until the owner lists
+/// the handle again, since an admission row does not let in an identity that holds a row. Under
+/// `Open` it plays on, and a change from `Open` to `Allowlist` lists its handle like any other
+/// row's. A second drop of it answers `Ok` and writes nothing.
 #[spacetimedb::reducer]
 pub fn drop_world_binding(ctx: &ReducerContext, identity: Identity) -> Result<(), String> {
     if keeps_no_account(&BUILD_PROFILE) {
@@ -684,8 +702,10 @@ pub fn drop_world_binding(ctx: &ReducerContext, identity: Identity) -> Result<()
         if !crate::access::is_world_owner(ctx, identity) {
             delist_account_of(ctx, identity);
         }
+        forget_binding(ctx, identity);
+    } else {
+        forget_account(ctx, identity);
     }
-    forget_account(ctx, identity);
     Ok(())
 }
 
