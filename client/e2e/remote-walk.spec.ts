@@ -19,16 +19,20 @@ import {
 // it. The key's release reaches the server as `release_move`, the next row is not held, and from
 // then on the remote is drawn no farther than its last tile: drawn past it, it goes back onto it.
 //
-// 1. HELD walk (east). The walker's outgoing WebSocket messages are held, and released by the
-//    walker's own Idle row. The client sends its next step only once the row acknowledging the
-//    previous one arrives; that tick writes the row with action Walking, and the NEXT tick,
-//    finding the queue empty (the step is held), writes the same-tile Idle row. Released on
-//    that Idle row, the step reaches the server just after that tick and well before the next
-//    (the release costs one walker frame and a call into the test process), so every step
-//    misses exactly one tick, and the watcher receives the stream players reported: position
-//    change, a same-tile Idle row one step later, the next position change two steps after the
-//    previous one. Asserted as a precondition, so a run where the hold did not shape the
-//    stream, or where a step missed two ticks, cannot pass.
+// 1. HELD walk (east). The walker's steps (its `enqueue_move` calls) are held, and each of the
+//    walker's own Idle rows releases one. The tick that drains a step writes the row with
+//    action Walking, and the NEXT tick, finding the queue empty (the step after it is held),
+//    writes the same-tile Idle row. Released on that Idle row, the held step reaches the server
+//    just after that tick and well before the next (the release costs one walker frame and a
+//    call into the test process), so every step misses exactly one tick, and the watcher
+//    receives the stream players reported: position change, a same-tile Idle row one step
+//    later, the next position change two steps after the previous one. One step per Idle row,
+//    because the client sends a step behind an unanswered one once the held replies make its
+//    link measure slow (`frameLoopMaySend` in shell/movement.ts): two steps released together
+//    are drained on consecutive ticks, the watcher then reads a one-step cadence, and it draws
+//    the two-step gap after such a pair with a stand-still longer than half a step. Asserted as
+//    a precondition, so a run where the hold did not shape the stream, where a step missed two
+//    ticks, or where two steps came on consecutive ticks, cannot pass.
 // 2. UNHELD walk (back west). Localhost: a step on every tick, no Idle row between steps.
 //    It protects the one-step-per-tick stream: the ring, the order, the glide, no snap, the
 //    settle.
@@ -87,22 +91,54 @@ const WINDOW_STEPS = 3;
 /** The adaptive interpolation delay's cap, in steps: INTERP_MAX_DELAY_STEPS (render/config.ts). */
 const MAX_DELAY_STEPS = 2.5;
 /**
- * Read by the walker's WebSocket route on every message the page sends: when set, the message
- * is held in `heldWalkerSends` instead of reaching the server. Rows from the server reach the
- * walker as they arrive. The held walk sets it, and a walker-page observer releases the held step
- * on the walker's own same-tile Idle row, so the step lands on the server just after the tick
- * that wrote that row. A fixed delay cannot give this stream: the walker's frame time adds to
- * it, so on a slow machine a step misses two ticks and arrives a whole continuation window
- * after the one before.
+ * Read by the walker's WebSocket route on every message the page sends: when set, a step is
+ * held in `heldWalkerSends` instead of reaching the server, and any other message waits behind
+ * a held step. Rows from the server reach the walker as they arrive. The held walk sets it, and
+ * a walker-page observer releases one held step on each of the walker's own same-tile Idle
+ * rows, so the step lands on the server just after the tick that wrote that row. A fixed delay
+ * cannot give this stream: the walker's frame time adds to it, so on a slow machine a step
+ * misses two ticks and arrives a whole continuation window after the one before.
  */
 let holdWalkerSends = false;
 
-/** The walker's held sends, oldest first; each forwards one message to the server. */
-const heldWalkerSends: (() => void)[] = [];
+/** The reducer a step calls. The SDK's CallReducer frame carries the name as text. */
+const STEP_REDUCER = 'enqueue_move';
+
+/** One message the walker page sent while its sends are held. */
+interface HeldSend {
+  /** Whether the message is a step: a call of STEP_REDUCER. */
+  readonly step: boolean;
+  /** Forwards the message to the server. */
+  readonly send: () => void;
+}
+
+/** The walker's held sends, oldest first. The oldest is always a step: a message that is not
+ *  a step is held only behind one, so the server receives the page's messages in order. */
+const heldWalkerSends: HeldSend[] = [];
+
+/** Releases the page asked for while no step was held: the page's call and the routed frame
+ *  travel separately, so a release can arrive first. Each lets the next step through at once. */
+let stepReleasesOwed = 0;
+
+/** The steps the route has seen since the held walk began. */
+let walkerStepsRouted = 0;
 
 /** Forward every held send to the server, in the order the page sent them. */
 function releaseHeldWalkerSends(): void {
-  for (const send of heldWalkerSends.splice(0)) send();
+  for (const held of heldWalkerSends.splice(0)) held.send();
+  stepReleasesOwed = 0;
+}
+
+/** Forward the oldest held step, and with it every message the page sent after that step and
+ *  before its next one. Nothing unless the walker's sends are held. */
+function releaseOneWalkerStep(): void {
+  if (!holdWalkerSends) return;
+  if (heldWalkerSends.length === 0) {
+    stepReleasesOwed += 1;
+    return;
+  }
+  do (heldWalkerSends.shift() as HeldSend).send();
+  while (heldWalkerSends.length > 0 && !(heldWalkerSends[0] as HeldSend).step);
 }
 
 const snap = (p: Page): Promise<Snap> =>
@@ -160,15 +196,26 @@ test.describe
       walker = await ctxWalker.newPage();
       watcher = await ctxWatcher.newPage();
       // Installed before the walker navigates, so its SpacetimeDB connection goes through the
-      // route, and the walker page can call the release. The route holds what the page sends
-      // while `holdWalkerSends` is set and forwards it at once otherwise. It installs no
+      // route, and the walker page can call the release. While `holdWalkerSends` is set the
+      // route holds each step the page sends, unless a release is owed to it, and holds any
+      // other message only behind a held step; otherwise it forwards at once. It installs no
       // server-side handler, so Playwright forwards every server message to the page unchanged.
-      await walker.exposeFunction('__releaseWalkerSends', releaseHeldWalkerSends);
+      await walker.exposeFunction('__releaseWalkerStep', releaseOneWalkerStep);
       await walker.routeWebSocket(/.*/, (ws) => {
         const server = ws.connectToServer();
         ws.onMessage((m) => {
-          if (holdWalkerSends) heldWalkerSends.push(() => server.send(m));
-          else server.send(m);
+          if (!holdWalkerSends) {
+            server.send(m);
+            return;
+          }
+          const step = m.includes(STEP_REDUCER);
+          if (step) walkerStepsRouted += 1;
+          if (step && stepReleasesOwed > 0) {
+            stepReleasesOwed -= 1;
+            server.send(m);
+          } else if (step || heldWalkerSends.length > 0) {
+            heldWalkerSends.push({ step, send: () => server.send(m) });
+          } else server.send(m);
         });
       });
       await walker.goto('/');
@@ -496,18 +543,30 @@ test.describe
     }
 
     test('with a step every other tick and an Idle row between steps, the remote keeps walking, never pausing 100 ms, and settles on the last tile [np-a.9]', async () => {
-      // The walker's sends are held for the whole walk. Once per walker frame the observer
-      // notices a new send, and releases the held step once the walker's own row is Idle. With
-      // one step in flight the client sends its next step only after the row acknowledging the
-      // previous one arrives, and the tick that drained that step wrote it with action Walking;
-      // a held step cannot reach the server, so only the next tick, finding the queue empty,
-      // writes Idle. A row that is already Idle when the send goes out releases it at once: the
-      // press at the standing start (the row is Idle at rest), the step after a turn in place
-      // (the turn's row is Idle), and the one step the client sends behind a held one once two
-      // held replies have made the link measure slow (`frameLoopMaySend` in shell/movement.ts).
-      // That step reaches the server with the step before it, and the two are drained on
-      // consecutive ticks with no Idle row between them: one pair of changes in this six-tile
-      // walk, which the "most position changes" precondition allows.
+      // The walker's steps are held for the whole walk. Once per walker frame the observer
+      // releases one step, while the walker has sent a step it has not released and the walker's
+      // own row is an Idle row that no release has used. With one step in flight the client
+      // sends its next step only after the row acknowledging the previous one arrives, and the
+      // tick that drained that step wrote it with action Walking; a held step cannot reach the
+      // server, so only the next tick, finding the queue empty, writes Idle. A row that is
+      // Idle and unused when the step goes out releases it at once: the press at the standing
+      // start (the row is Idle at rest) and the step after a turn in place (the turn's row is
+      // Idle). Once two held replies have made the link measure slow (`frameLoopMaySend` in
+      // shell/movement.ts) the client sends a step behind the unanswered one, while the row is
+      // still the Idle row that released that one. That step waits for the next Idle row, so
+      // from there the walker has two steps in flight and each still misses exactly one tick.
+      // The key's release (`release_move`) is not a step: it goes with the step it was sent
+      // behind.
+      heldWalkerSends.length = 0;
+      stepReleasesOwed = 0;
+      walkerStepsRouted = 0;
+      const stepsSent = (): Promise<number> =>
+        walker.evaluate(
+          () =>
+            (window as unknown as { __game: () => { moveSendCount: number } }).__game()
+              .moveSendCount,
+        );
+      const sentBefore = await stepsSent();
       holdWalkerSends = true;
       let w: Walk;
       try {
@@ -516,27 +575,32 @@ test.describe
             __game: () => {
               moveSendCount: number;
               ownEntityId: string | null;
-              characters: { entityId: string; action: string }[];
+              characters: {
+                entityId: string;
+                tileX: number;
+                tileY: number;
+                facing: string;
+                action: string;
+              }[];
             };
-            __releaseWalkerSends: () => Promise<void>;
+            __releaseWalkerStep: () => Promise<void>;
             __holdObserving: boolean;
           };
           win.__holdObserving = true;
-          let sent = win.__game().moveSendCount;
-          let pending = false;
+          let released = win.__game().moveSendCount;
+          let usedRow = '';
           const observe = (): void => {
             if (!win.__holdObserving) return;
             const g = win.__game();
-            if (g.moveSendCount !== sent) {
-              sent = g.moveSendCount;
-              pending = true;
-            }
             const me = g.characters.find((c) => c.entityId === g.ownEntityId);
-            if (pending && me?.action === 'Idle') {
-              pending = false;
+            // Every row of the walk differs from the row before it in tile, facing or action.
+            const row = me === undefined ? '' : [me.tileX, me.tileY, me.facing, me.action].join();
+            if (g.moveSendCount > released && me?.action === 'Idle' && row !== usedRow) {
+              released += 1;
+              usedRow = row;
               // Handled: main.ts records an unhandled rejection as a client error and shows its
               // error overlay, and a fault in the test's release is not the client's.
-              win.__releaseWalkerSends().catch(() => {});
+              win.__releaseWalkerStep().catch(() => {});
             }
             requestAnimationFrame(observe);
           };
@@ -544,15 +608,24 @@ test.describe
         });
         w = await walk('ArrowRight', 6); // (1,1) -> (7,1); (8,1) ahead is walkable
       } finally {
-        holdWalkerSends = false;
-        releaseHeldWalkerSends();
+        // The observer stops before the hold ends, so no release is left owed to a later walk.
         // Tolerant: a closed walker page must not replace the walk's own error.
         await walker
           .evaluate(() => {
             (window as unknown as { __holdObserving: boolean }).__holdObserving = false;
           })
           .catch(() => {});
+        holdWalkerSends = false;
+        releaseHeldWalkerSends();
       }
+      // FIXTURE: the route holds only what it recognises as a step. A step it did not recognise
+      // reaches the server unheld, and the stream is then not the held one.
+      const sentDuring = (await stepsSent()) - sentBefore;
+      expect(
+        walkerStepsRouted,
+        `FIXTURE: the route recognised ${walkerStepsRouted} of the ${sentDuring} steps the ` +
+          `walker sent as ${STEP_REDUCER} calls`,
+      ).toBe(sentDuring);
       const { frames, releaseAt, stepMs } = w;
       const { tiles, arrivals, log } = arrivalsOf(w);
 
