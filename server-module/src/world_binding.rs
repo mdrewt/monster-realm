@@ -636,9 +636,10 @@ pub fn bind_world_account_for(
 /// character and holds a binding alone erases it.
 ///
 /// The one client-callable reducer the access rule does not gate, so an identity the rule
-/// refuses (one whose handle the owner took off the list included) can still erase its link,
-/// over a connection the connect reducer let in. It makes no ownership check either: a caller
-/// who is not entitled erases its link like any other.
+/// refuses (one whose handle the owner took off the list included) can still erase the link
+/// of an account it plays no character under, over a connection the connect reducer let in.
+/// It makes no ownership check either: a caller who is not entitled is answered like any
+/// other.
 ///
 /// Once its `world_account` row is gone, the identity gets back into a world that is not
 /// `Open` only by the owner: the door, the admission list of `access::set_world_access`, a
@@ -665,24 +666,24 @@ pub fn unbind_world_account(ctx: &ReducerContext) -> Result<(), String> {
 }
 
 /// Erase what the world holds about `identity`'s account, by the world's owner: what
-/// [`unbind_world_account`] erases for its caller. Refused with no write, in this order: a build
-/// that neither binds nor checks an account; a caller that is not the owner; an `identity`
-/// whose account is pending deletion (the cascade erases its rows, and reads the handle to take
-/// off the list from them); an `identity` with neither row ([`REJECT_NO_BINDING`]). When the
-/// `world_account` row goes, the host's list is not written: the handle stays listed until the
+/// [`unbind_world_account`] erases for a caller that owns no character. Refused with no write, in
+/// this order: a build that neither binds nor checks an account; a caller that is not the owner; an
+/// `identity` whose account is pending deletion (the cascade erases its rows, and reads the handle
+/// to take off the list from them); an `identity` with neither row ([`REJECT_NO_BINDING`]). When
+/// the `world_account` row goes, the host's list is not written: the handle stays listed until the
 /// owner's [`set_world_allowlist`] leaves it out. Under `Open` the dropped identity can check in
-/// again at once. Under the other rules an identity whose `world_account` row went is refused,
-/// its admission row gone, until the owner admits it or relays a check.
+/// again at once. Under the other rules an identity whose `world_account` row went is refused, its
+/// admission row gone, until the owner admits it or relays a check.
 ///
 /// An `identity` that owns a character keeps its `world_account` row ([`keeps_account_row`])
 /// with its armed re-check. The drop erases its binding and nonce and withdraws what admits it:
 /// its admission row, and its handle on the host's list ([`delist_account_of`]), which is what
 /// `Allowlist` reads for an identity that holds a row. The owner identity's own handle stays
-/// listed, under every rule. So under `Password` the identity is refused until it is admitted
-/// again, and under `Allowlist` every identity of that account is refused until the owner lists
-/// the handle again, since an admission row does not let in an identity that holds a row. Under
-/// `Open` it plays on, and a change from `Open` to `Allowlist` lists its handle like any other
-/// row's. A second drop of it answers `Ok` and writes nothing.
+/// listed, under every rule. So under `Password` an identity other than the owner is refused
+/// until it is admitted again, and under `Allowlist` whichever identity holds the account's row
+/// is refused until the owner lists the handle again, since an admission row does not let in an
+/// identity that holds a row. Under `Open` it plays on, and a change from `Open` to `Allowlist`
+/// lists its handle like any other row's. A second drop of it answers `Ok` and writes nothing.
 #[spacetimedb::reducer]
 pub fn drop_world_binding(ctx: &ReducerContext, identity: Identity) -> Result<(), String> {
     if keeps_no_account(&BUILD_PROFILE) {
