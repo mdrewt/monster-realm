@@ -293,12 +293,7 @@ export function describeScope(
     else own = entry.phase;
   }
   zones.sort((a, b) => a.zoneId - b.zoneId);
-  return {
-    own,
-    zones,
-    settled: state.settled,
-    moveEvents: { cached: moveEvents.cached, received: moveEvents.received },
-  };
+  return { own, zones, settled: state.settled, moveEvents };
 }
 
 /**
