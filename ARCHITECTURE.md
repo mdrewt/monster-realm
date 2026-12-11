@@ -2128,6 +2128,11 @@ claim prompt its own cycle raised again after the sweep. When a render refuses t
 the reseat target is the frame's Close (`fallbackRow`). The body does not take the list scroll cue
 `.mr-scroll`, and no section has a reset in `RECONNECT_RESETS`.
 
+`claimView.ts`, `privacyView.ts`, `controlsView.ts` and `sessionView.ts` build their nodes with
+`ui/domParts.ts`: `ensureElement` returns the element with an id or creates it `display:none`
+under a parent (so each view writes `display` on every part it shows), and `frameAnchor` is where
+a frame is built (`#frame-layer`, else `#game-screen`, else `<body>`).
+
 Strings come from `ui/i18n/`: a `MessageId` union, total catalogs for `en` and `fr`, a
 resolver whose `t()`/`tf()` throw on a missing key, CLDR plural rules, and boot-time
 locale negotiation from `navigator.languages` (`locale.ts`). Accessibility is

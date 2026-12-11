@@ -83,8 +83,8 @@ async function flushMacrotask(): Promise<void> {
 // exports no reset hook, so this calls the PRODUCTION closeOverlayA11y(id, null) for
 // every OverlayId and flushes one real macrotask — legal because close-without-open
 // is a documented no-op. `document.body.innerHTML = ''` guarantees a fresh DOM so
-// claimView.ts's `ensureElement` always CREATES fresh elements (display:none) rather
-// than reusing a previous test's. vi.clearAllMocks() runs LAST.
+// the `ensureElement` claimView.ts imports from ui/domParts.ts always CREATES fresh
+// elements (display:none) rather than reusing a previous test's. vi.clearAllMocks() runs LAST.
 beforeEach(async () => {
   for (const id of OVERLAY_IDS) closeOverlayA11y(id, null);
   await flushMacrotask();

@@ -60,6 +60,7 @@ import {
   slots,
 } from './controlsModel';
 import type { TextStep } from './displayPrefs';
+import { ensureElement, frameAnchor } from './domParts';
 import { t, tf } from './i18n/resolver';
 import type { NavItem, NavTab } from './nav';
 import { renderNav } from './navRender';
@@ -133,27 +134,6 @@ const confirmLabel = (key: string): string => (key === 'yes' ? t('prompt.yes') :
 
 const sameTarget = (a: CaptureTarget | null, b: CaptureTarget): boolean =>
   a !== null && a.slot === b.slot && a.row.kind === b.row.kind && a.row.id === b.row.id;
-
-/** Find an existing element or create a hidden one appended to `parent`. */
-function ensureElement(id: string, tag = 'div', parent: HTMLElement = document.body): HTMLElement {
-  const found = document.getElementById(id);
-  if (found) return found;
-  const el = document.createElement(tag);
-  el.id = id;
-  el.style.display = 'none';
-  parent.appendChild(el);
-  return el;
-}
-
-/** Where a constructed frame lives: the frame layer inside #game-screen, else the game screen,
- *  else <body> for a shell-less boot. */
-function frameAnchor(): HTMLElement {
-  return (
-    document.getElementById('frame-layer') ??
-    document.getElementById('game-screen') ??
-    document.body
-  );
-}
 
 /** The confirm sheet a previous view built, when its parts are all there. */
 function locateSheet(): ContextSheet | null {

@@ -27,6 +27,7 @@
 // `claimModel.ts`, rendered raw; `vm.title` is the phase heading `#claim-title`, below the header.
 // The shown buttons stack as a column (`.mr-button-rows`, QF13.2), the axis the Up/Down rows walk.
 import type { ClaimActions, ClaimViewModel } from './claimModel';
+import { ensureElement, frameAnchor } from './domParts';
 import { t } from './i18n/resolver';
 import { type RowSection, reseatRow } from './screens/profileScreen';
 
@@ -38,28 +39,6 @@ export interface ClaimViewHandlers {
   readonly onDeclineCancelled: () => void;
   /** Called from `hide()` — every close path, including the battle force-hide. */
   readonly onDismissed: () => void;
-}
-
-/** Find an existing element or create a hidden one appended to `parent` (<body> by default), so
- *  the shell works whether or not index.html declares it (it never does). */
-function ensureElement(id: string, tag = 'div', parent: HTMLElement = document.body): HTMLElement {
-  const found = document.getElementById(id);
-  if (found) return found;
-  const el = document.createElement(tag);
-  el.id = id;
-  el.style.display = 'none';
-  parent.appendChild(el);
-  return el;
-}
-
-/** Where the section is built before the Profile frame takes it (B3, CTL8H.1): the frame layer
- *  inside #game-screen, else the game screen, else <body> for a shell-less boot. */
-function frameAnchor(): HTMLElement {
-  return (
-    document.getElementById('frame-layer') ??
-    document.getElementById('game-screen') ??
-    document.body
-  );
 }
 
 /** The section header `#claim-frame-title` as `section`'s first child: created once, found by a

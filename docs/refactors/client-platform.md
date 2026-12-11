@@ -330,7 +330,7 @@ finding below was checked against the code again before it was written down.
 
 | # | What repeats or sits in the wrong place | Where | Outcome |
 |---|---|---|---|
-| D1 | `ensureElement` and `frameAnchor`, identical in four views (a fifth `ensureElement`, in `ui/evolutionNotice.ts`, is a different function) | `ui/claimView.ts`, `ui/controlsView.ts`, `ui/privacyView.ts`, `ui/sessionView.ts` | extraction 16: `ui/domParts.ts` |
+| D1 | `ensureElement` and `frameAnchor`, declared once and imported by four views (a fifth `ensureElement`, in `ui/evolutionNotice.ts`, is a different function) | `ui/domParts.ts`, imported by `ui/claimView.ts`, `ui/controlsView.ts`, `ui/privacyView.ts`, `ui/sessionView.ts` | built by extraction 16: `ui/domParts.ts` |
 | D2 | three SDK row shapes declared twice | `net/connection.ts` (`SdkConversationRow`, `SdkHealRow`, `SdkNpcRow` inside `wireTables`), `net/rowConvert.ts` (`SdkPlayerConversation`, `SdkHealLocationRow`, `SdkNpcRow`) | extraction 17: `rowConvert.ts` exports its three; `connection.ts` imports them |
 | D3 | narrowing an injected host to one storage method, drawing random bytes, hex encoding, the `prefix\|uri\|db` key | `net/authToken.ts`, `net/claimCode.ts`, `net/oidc.ts` (`storageMethod` three times, `drawRandomBytes` twice, `toLowerHex` and `toHex`) | extraction 18: `net/hostAccess.ts`; each caller keeps its own failure direction |
 | D4 | the keep-set reconcile loop written five times beside a generic one | `net/store.ts` (monsters, battles, trade sessions, inventory, export chunks; `#reconcileKeyed`) | extraction 19: `#reconcileKeyed` takes the equality as a parameter |
@@ -372,7 +372,6 @@ fixed in the slice. The slice for a row deletes that row. The symbol lists are m
 
 | # | Module | Kind | Tier | Creates | Covering tests | Feature change |
 |---|---|---|---|---|---|---|
-| 16 | DOM parts | move | routine | `client/src/ui/domParts.ts` | `client/src/ui/claimView.test.ts`, `client/src/ui/controlsView.test.ts`, `client/src/ui/privacyView.test.ts`, `client/src/ui/sessionView.test.ts` | none added, none removed |
 | 17 | SDK row types | move | routine | nothing | `client/src/net/rowConvert.test.ts`, `client/src/net/connection.runtime.test.ts` | none added, none removed |
 | 18 | host access | interface | hard | `client/src/net/hostAccess.ts` | `client/src/net/authToken.test.ts`, `client/src/net/claimCode.test.ts`, `client/src/net/oidc.test.ts` | none added, none removed |
 | 19 | store reconcile | interface | hard | nothing | `client/src/net/store.test.ts`, `client/src/net/viewReconcile.test.ts` | none added, none removed |
@@ -382,12 +381,6 @@ fixed in the slice. The slice for a row deletes that row. The symbol lists are m
 
 What each row takes, and the files it touches.
 
-16. `client/src/ui/domParts.ts` is created and takes `ensureElement` and `frameAnchor` from
-    `client/src/ui/claimView.ts`, `client/src/ui/controlsView.ts`, `client/src/ui/privacyView.ts`
-    and `client/src/ui/sessionView.ts`, whose four copies are identical. The `ensureElement` of
-    `client/src/ui/evolutionNotice.ts` is another function (a required parent, no hidden start)
-    and stays. Touches: those five files, `client/src/ui/domParts.test.ts` and the four views'
-    tests.
 17. `client/src/net/rowConvert.ts` exports `SdkPlayerConversation`, `SdkHealLocationRow` and
     `SdkNpcRow`; `client/src/net/connection.ts` imports them and its three declarations of the
     same fields inside `wireTables` are deleted. Types only: nothing changes at run time. Touches:
