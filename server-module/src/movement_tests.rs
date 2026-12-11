@@ -11652,6 +11652,33 @@ mod nh {
             }
         }
 
+        /// A saved ready time more than 750 ms after the join seeds the slot, and the published
+        /// move start, 750 ms after the join.
+        #[test]
+        fn a_join_seeds_the_slot_no_more_than_750_ms_ahead_wr261204_x3() {
+            let _mode = pin_move_apply(MoveApply::Accept);
+            let fx = fixture();
+            let (w, saved) = sr11_world(&fx);
+            saved.seed(&crate::schema::LastPosition {
+                ready_at_ms: T0 + 10_000,
+                ..sr11_saved(a(), 1, 2, 4, Direction::West)
+            });
+            assert_eq!(sr11_join(&fx, a()), Ok(()));
+            let entity = w
+                .players
+                .rows()
+                .into_iter()
+                .find(|p| p.identity == a())
+                .expect("joined")
+                .entity_id;
+            let r = wo_intent_row(&w, entity);
+            assert_eq!(
+                (r.slot_start_ms, r.prev_slot_start_ms),
+                (T0 + 750, T0 + 750)
+            );
+            assert_eq!(w.character(entity).move_started_at_ms, T0 + 750);
+        }
+
         /// With Accept pinned, an input to a row that still holds queued inputs is appended to
         /// the queue and not applied.
         #[test]
@@ -11922,6 +11949,73 @@ mod nh {
                 (T0 + 300, 300, T0 + 200)
             );
             assert_eq!(w.character(1).move_started_at_ms, T0 + 300);
+        }
+
+        /// A relocation's tick pulls both of the last two slots that start after it back to
+        /// the tick time, keeping the latest slot's end, so a battle start then sets allowance 2.
+        #[test]
+        fn a_relocation_leaves_no_slot_of_either_of_the_last_two_moves_ahead_wr261204_x4() {
+            let _mode = pin_move_apply(MoveApply::Accept);
+            let (p, d) = plain_run(1);
+            let fx = fixture();
+            let w = world(&fx);
+            walker(&w, 0, p, d, idle());
+            w.set_intent(MoveIntent {
+                pos: Some(p.step(d)),
+                action: ActionState::Walking,
+                slot_start_ms: T0 + 400,
+                slot_dur_ms: 200,
+                prev_kind: Some(MoveKind::Step(d)),
+                prev_slot_start_ms: T0 + 200,
+                lock_allowance: 1,
+                pending_relocation: wo_request(),
+                ..seeded(0, p, d, idle())
+            });
+            tick(&fx, 0, T0);
+            let r = row(&w);
+            assert_eq!(
+                (
+                    r.slot_start_ms,
+                    r.slot_start_ms + r.slot_dur_ms,
+                    r.prev_slot_start_ms,
+                    r.lock_allowance,
+                    r.pending_relocation
+                ),
+                (T0, T0 + 600, T0, 0, None)
+            );
+            fx.run_as_at(w_module(), at(T0), |ctx| grant_lock_allowance(ctx, a()));
+            assert_eq!(row(&w).lock_allowance, 2);
+        }
+
+        /// A relocation's tick leaves a slot that has started, and the one before it, as they
+        /// are.
+        #[test]
+        fn a_relocation_keeps_a_slot_that_has_started_wr261204_x4() {
+            let _mode = pin_move_apply(MoveApply::Accept);
+            let (p, d) = plain_run(1);
+            let fx = fixture();
+            let w = world(&fx);
+            walker(&w, 0, p, d, idle());
+            w.set_intent(MoveIntent {
+                pos: Some(p.step(d)),
+                action: ActionState::Walking,
+                slot_start_ms: T0 - 100,
+                slot_dur_ms: 200,
+                prev_kind: Some(MoveKind::Step(d)),
+                prev_slot_start_ms: T0 - 300,
+                pending_relocation: wo_request(),
+                ..seeded(0, p, d, idle())
+            });
+            tick(&fx, 0, T0);
+            let r = row(&w);
+            assert_eq!(
+                (r.slot_start_ms, r.slot_dur_ms, r.prev_slot_start_ms),
+                (T0 - 100, 200, T0 - 300)
+            );
+            assert_eq!(
+                r.pending_relocation, None,
+                "PRECONDITION: the tick applied the relocation"
+            );
         }
 
         /// The input after the relocating tick is accepted and applied from the relocation's tile.
@@ -12271,6 +12365,93 @@ mod nh {
             assert_eq!((r.slot_start_ms, r.lock_allowance), (T0 + 100, 1));
         }
 
+        /// A row seeded by a join holds no move still to begin, even when its slot is seeded
+        /// at a saved ready time after now: a battle start at the join time sets allowance 2.
+        #[test]
+        fn a_rejoined_row_with_a_ready_time_ahead_has_no_move_still_to_begin_wr261204_x7() {
+            let _mode = pin_move_apply(MoveApply::Accept);
+            let fx = fixture();
+            let (w, saved) = sr11_world(&fx);
+            saved.seed(&crate::schema::LastPosition {
+                ready_at_ms: T0 + 300,
+                ..sr11_saved(a(), 1, 2, 4, Direction::West)
+            });
+            assert_eq!(sr11_join(&fx, a()), Ok(()));
+            let entity = w
+                .players
+                .rows()
+                .into_iter()
+                .find(|p| p.identity == a())
+                .expect("joined")
+                .entity_id;
+            assert_eq!(
+                wo_intent_row(&w, entity).slot_start_ms,
+                T0 + 300,
+                "PRECONDITION: the slot is seeded at the saved ready time"
+            );
+            fx.run_as_at(w_module(), at(T0), |ctx| grant_lock_allowance(ctx, a()));
+            assert_eq!(wo_intent_row(&w, entity).lock_allowance, 2);
+        }
+
+        /// The first step after a join is one move still to begin, not two: a battle start at
+        /// its accept time sets allowance 1; a second step accepted then leaves allowance 0.
+        #[test]
+        fn the_first_step_after_a_rejoin_counts_as_one_move_still_to_begin_wr261204_x7() {
+            let _mode = pin_move_apply(MoveApply::Accept);
+            let (p, d) = plain_run(2);
+            let fx = fixture();
+            let (w, saved) = sr11_world(&fx);
+            saved.seed(&crate::schema::LastPosition {
+                ready_at_ms: T0 + 300,
+                ..sr11_saved(a(), 0, p.x, p.y, d)
+            });
+            assert_eq!(sr11_join(&fx, a()), Ok(()));
+            let entity = w
+                .players
+                .rows()
+                .into_iter()
+                .find(|pl| pl.identity == a())
+                .expect("joined")
+                .entity_id;
+            assert_eq!(
+                wo_intent_row(&w, entity).pos,
+                Some(p),
+                "PRECONDITION: the join resumed on the saved tile"
+            );
+
+            assert_eq!(step(&fx, MoveInput::Step(d), 1, T0 + 10), Ok(()));
+            let r = wo_intent_row(&w, entity);
+            assert_eq!(
+                (r.pos, r.slot_start_ms),
+                (Some(p.step(d)), T0 + 300),
+                "PRECONDITION: the step is applied, dated at the saved ready time"
+            );
+            assert_eq!(r.prev_slot_start_ms, T0 + 10);
+            fx.run_as_at(w_module(), at(T0 + 10), |ctx| {
+                grant_lock_allowance(ctx, a())
+            });
+            assert_eq!(
+                wo_intent_row(&w, entity).lock_allowance,
+                1,
+                "one step ahead"
+            );
+
+            assert_eq!(step(&fx, MoveInput::Step(d), 2, T0 + 10), Ok(()));
+            assert_eq!(
+                wo_intent_row(&w, entity).slot_start_ms,
+                T0 + 500,
+                "PRECONDITION: the second step continues the first"
+            );
+            fx.run_as_at(w_module(), at(T0 + 10), |ctx| {
+                grant_lock_allowance(ctx, a())
+            });
+            assert_eq!(
+                wo_intent_row(&w, entity).lock_allowance,
+                0,
+                "two steps ahead"
+            );
+        }
+
         // --- a deferred warp ------------------------------------------------------------
 
         /// `sr10_warp`'s walker on the approach tile, its last step (in the warp's direction)
@@ -12541,6 +12722,52 @@ mod nh {
                 ),
                 (Some(warp.to_tile), warp.to_zone, dir, T0 + 400, None, 2)
             );
+        }
+
+        /// In every battle role, an input that executes a due warp is accepted under the
+        /// allowance: its seq is taken, the character arrives on the warp's destination, the
+        /// warp is cleared and one input of the allowance is spent.
+        #[test]
+        fn an_input_spent_on_a_due_warp_in_a_battle_takes_one_from_the_allowance_wr261204_x13() {
+            let _mode = pin_move_apply(MoveApply::Accept);
+            for (label, player, opponent) in battle_roles() {
+                let fx = fixture();
+                let w = world(&fx);
+                let (_, warp, dir) = deferred_warp(&fx, &w);
+                w.battles
+                    .seed(&battle(1, player, opponent, BattleOutcome::Ongoing));
+                w.set_intent(MoveIntent {
+                    lock_allowance: 2,
+                    ..row(&w)
+                });
+                assert_eq!(
+                    row(&w).pending_effect,
+                    due_at_250(),
+                    "{label}: PRECONDITION: the warp is pending"
+                );
+                assert_eq!(
+                    step(&fx, MoveInput::Face(opposite(dir)), 2, T0 + 250),
+                    Ok(()),
+                    "{label}: the input is accepted"
+                );
+                let r = row(&w);
+                assert_eq!(
+                    (r.last_input_seq, r.lock_allowance, r.pending_effect),
+                    (2, 1, None),
+                    "{label}: the seq taken, one input spent, the warp cleared"
+                );
+                assert_eq!(
+                    (r.pos, r.zone_id),
+                    (Some(warp.to_tile), warp.to_zone),
+                    "{label}: the private row stands on the destination"
+                );
+                let c = w.character(1);
+                assert_eq!(
+                    (c.zone_id, c.tile_x, c.tile_y),
+                    (warp.to_zone, warp.to_tile.x, warp.to_tile.y),
+                    "{label}: the character arrives on the destination"
+                );
+            }
         }
 
         /// A relocation's tick clears the pending warp: the character stands on the

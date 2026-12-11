@@ -3836,9 +3836,9 @@ mod tests {
 
     mod slot_dating {
         use super::super::{
-            apply_move, future_slots, move_kind, next_slot, zone_0, MoveApply, MoveKind, Slot,
-            TooEarly, ALLOW_MS, EFFECT_LEAD_MS, MAX_SLOT_LEAD_MS, MOVE_APPLY, STEP_MS,
-            TOO_EARLY_MS, TURN_MS,
+            apply_move, effect_due_ms, effect_is_early, future_slots, move_kind, next_slot, zone_0,
+            MoveApply, MoveKind, Slot, TooEarly, ALLOW_MS, EFFECT_LEAD_MS, MAX_SLOT_LEAD_MS,
+            MOVE_APPLY, STEP_MS, TOO_EARLY_MS, TURN_MS,
         };
         use crate::types::{ActionState, CharacterState, Direction, Millis, MoveInput, TilePos};
         use proptest::prelude::*;
@@ -4328,6 +4328,55 @@ mod tests {
                 (1_200, 1_000, 1, "previous starts now"),
             ] {
                 assert_eq!(future_slots(slot, prev_slot, now), want, "{case}");
+            }
+        }
+
+        // --- effect timing ----------------------------------------------------
+
+        /// An effect is early only when its slot starts more than 150 ms after now.
+        #[test]
+        fn effect_is_early_is_true_only_past_150_ms_ahead_wr261204_x6() {
+            for now in [1_000i64, 1_700_000_000_000] {
+                for (start, want, case) in [
+                    (now + 151, true, "151 ms ahead"),
+                    (now + 150, false, "150 ms ahead"),
+                    (now + 149, false, "149 ms ahead"),
+                    (now, false, "starts now"),
+                    (now - 1, false, "started 1 ms ago"),
+                ] {
+                    assert_eq!(effect_is_early(start, now), want, "{case} at {now}");
+                }
+            }
+        }
+
+        /// At the clock limits the lead saturates instead of panicking or wrapping.
+        #[test]
+        fn effect_is_early_saturates_at_the_clock_limits_wr261204_x6() {
+            assert!(!effect_is_early(i64::MAX, i64::MAX - 10), "MAX vs MAX - 10");
+            assert!(
+                effect_is_early(i64::MAX, i64::MAX - 151),
+                "MAX vs MAX - 151"
+            );
+            assert!(!effect_is_early(i64::MIN, i64::MIN), "MIN vs MIN");
+        }
+
+        /// An effect falls due 150 ms before its slot starts, saturating at i64::MIN.
+        #[test]
+        fn effect_due_ms_is_150_ms_before_the_slot_start_wr261204_x13() {
+            assert_eq!(effect_due_ms(1_000), 850);
+            assert_eq!(effect_due_ms(0), -150);
+            assert_eq!(effect_due_ms(i64::MIN), i64::MIN);
+            assert_eq!(effect_due_ms(i64::MIN + 100), i64::MIN);
+        }
+
+        proptest! {
+            /// An effect is early exactly while now is before its due time.
+            #[test]
+            fn an_effect_is_early_exactly_until_it_is_due_wr261204_x13(
+                start in -1_000_000i64..1_000_000,
+                now in -1_000_000i64..1_000_000,
+            ) {
+                prop_assert_eq!(effect_is_early(start, now), now < effect_due_ms(start));
             }
         }
     }
