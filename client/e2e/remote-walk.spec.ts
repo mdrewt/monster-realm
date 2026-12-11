@@ -607,6 +607,30 @@ test.describe
         `PRECONDITION: a step missed two ticks inside the checked span (gaps ` +
           `${missedTwo.join(', ')}; arrivals ${log})`,
       ).toEqual([]);
+      // The checked span holds a whole gap between two changes only if the third change reaches
+      // the watcher at or before the key release; otherwise the bound below checks nothing.
+      const thirdChange = arrivals[3];
+      expect(
+        thirdChange ?? Number.POSITIVE_INFINITY,
+        `INCONCLUSIVE: the key was released before the third position change (release ` +
+          `${Math.round(releaseAt)}; arrivals ${log})`,
+      ).toBeLessThanOrEqual(releaseAt);
+      // Two changes on consecutive ticks are not this stream: the stand-still after such a pair
+      // runs to one step, not half a step. Every gap between two changes ending by the release
+      // is checked.
+      const consecutiveTicks: string[] = [];
+      for (let k = 2; k < arrivals.length; k += 1) {
+        const at = arrivals[k] as number;
+        const gap = at - (arrivals[k - 1] as number);
+        if (at <= releaseAt && gap < 1.5 * stepMs) {
+          consecutiveTicks.push(`${Math.round(gap)} ms ending at ${tiles[k]}@${Math.round(at)}`);
+        }
+      }
+      expect(
+        consecutiveTicks,
+        `PRECONDITION: two position changes on consecutive ticks at or before the release ` +
+          `(gaps ${consecutiveTicks.join(', ')}; arrivals ${log})`,
+      ).toEqual([]);
 
       // np-a.9 for this stream. np-a.3 states the bound for exactly this stream (steps two
       // STEP_MS apart with same-tile Idle rows between them): no interval of 100 ms (STEP_MS / 2)
