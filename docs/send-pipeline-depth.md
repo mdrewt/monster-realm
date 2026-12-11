@@ -896,7 +896,9 @@ that ships:
 Not run on this sender: the 40 to 120 ms link of the bounds above, the depth study's hold
 table, and a press during a held walk (30 presses a delay there). The walk with a turn of
 `docs/remote-timeline.md` presses a second direction mid-walk in each of its 1,900 walks on this
-sender, the 40 to 120 ms and 20 to 140 ms links among them; none was refused.
+sender, the 40 to 120 ms and 20 to 140 ms links among them; none was refused. The probe ran
+on the sender before three rules of it were written (`docs/remote-timeline.md`, "Not run on the
+pair") and was not run again.
 
 ## How to repeat
 

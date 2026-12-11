@@ -1418,6 +1418,12 @@ Three is the most, in 7 walks of 400, all on the uneven links, for 2 to 8 frames
   step a median of 174 to 175 ms after the keydown at 60 Hz and 197 to 200 ms at 30 Hz.
 - **The base's stall rows beside the pair's**, the fifteen walkers, and a stall on a link with
   delay.
+- **The walks, the count of inputs accepted past the newest own row and the send-pipeline probe
+  on the sender as built.** The stall rows above are of the sender as built. The other tables of
+  this section, and those of `docs/send-pipeline-depth.md`, are of that sender before three
+  rules of it were written: a press that meets the caps on unsettled calls is kept, a battle
+  intro's hold is counted from its own asking, and a correction that leaves the drawn tile
+  keeps the drawn slot's end.
 
 ## The intent event
 
