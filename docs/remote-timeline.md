@@ -1120,6 +1120,73 @@ east on the page. 61 of 200 presses at 150 ms each way stand still 100 ms or mor
 rates. The one change the slice makes to the own avatar's sends is one `release_move` at the
 last key up.
 
+## Applied at accept: measured, not in use
+
+The module holds a second way to apply a movement input: the reducer call that accepts it
+applies it and dates it into a slot (`game_core::next_slot`), and the tick publishes the result
+(`game_core::MOVE_APPLY = Accept`; `ARCHITECTURE.md`, "Movement"). The build runs
+`MOVE_APPLY = Tick`, where the tick applies one queued input per character. This section is the
+run that decided that: the extended probe's walk with a turn, with the base build (`14f936cb`)
+and a build of the same module with `Accept` side by side on one rig, same seeds, same load, 125
+walks a cell, 2026-12-10. The client is the same in both: one step in flight, and a second on a
+slow link.
+
+| Added delay each way | Rate | Build | Walks measured | B drew the walker past the corner | Largest | Steps B drew in 180 ms or less | Walks of 21 steps | Walks the probe gave up on |
+|---|---|---|---|---|---|---|---|---|
+| none | 60 Hz | `14f936cb` | 125 | 0 | 0 | 0 % | 16 | 0 |
+| none | 60 Hz | `Accept` | 125 | 0 | 0 | 0 % | 16 | 0 |
+| none | 30 Hz | `14f936cb` | 125 | 0 | 0 | 1 % | 32 | 0 |
+| none | 30 Hz | `Accept` | 125 | 0 | 0 | 0 % | 33 | 0 |
+| 100 ms | 60 Hz | `14f936cb` | 125 | 0 | 0 | 0 % | 12 | 0 |
+| 100 ms | 60 Hz | `Accept` | 38 | 30 | 0.5 tile | 28 % | 17 | 4 |
+| 100 ms | 30 Hz | `14f936cb` | 125 | 0 | 0 | 0 % | 25 | 0 |
+| 100 ms | 30 Hz | `Accept` | 57 | 49 | 0.5 tile | 29 % | 27 | 3 |
+| 150 ms | 60 Hz | `14f936cb` | 125 | 0 | 0 | 0 % | 11 | 0 |
+| 150 ms | 60 Hz | `Accept` | 26 | 20 | 0.5 tile | 28 % | 11 | 4 |
+| 150 ms | 30 Hz | `14f936cb` | 125 | 0 | 0 | 0 % | 22 | 0 |
+| 150 ms | 30 Hz | `Accept` | 106 | 91 | 0.5 tile | 26 % | 49 | 8 |
+
+On a link with no added delay the two builds draw alike: no walk past the corner, every step
+drawn in about 200 ms, and B's longest stand-still inside a walk is 0 ms on `Accept` against
+167 ms on the base. At 100 and 150 ms each way `Accept` draws the walker half a tile past the
+corner and back in 190 of 227 walks (77 to 86 % a cell) against 0 of 500 on the base; a quarter
+of the steps B draws take 180 ms or less and as many take 222 ms or more, where every step of
+the base takes 200 ms; and B's renderer places the sprite in 2 to 5 % of walk frames against
+0 %. Each of the four `Accept` cells on a delayed link ended early, at 42, 60, 30 and 114 walks:
+the walker's character was in a wild battle (the server refused its next 200 inputs
+`"cannot move during an ongoing battle"`), which the probe cannot leave; the probe's walk
+reaches encounter ground only by overrunning its corner.
+
+On a slow link the client keeps a pair of steps in flight. The tick applies one of a queued
+pair and publishes one tile; `Accept` applies both when they arrive, so the next tick can
+publish a row two tiles on, which is what a step drawn in 180 ms or less beside one of 222 ms
+or more is. The server's own log of the `Accept` cells shows how far ahead of its arrival a
+move is dated, over every move accepted in the cell's database (the walks and the walks between
+them):
+
+| Added delay each way | Rate | Moves accepted | Slot starts more than 200 ms after arrival | Largest lead | Refused `"too early"` |
+|---|---|---|---|---|---|
+| none | 60 Hz | 3,011 | 934 | 371 ms | 0 |
+| none | 30 Hz | 3,011 | 794 | 352 ms | 0 |
+| 100 ms | 60 Hz | 1,202 | 293 | 405 ms | 0 |
+| 100 ms | 30 Hz | 1,569 | 279 | 372 ms | 0 |
+| 150 ms | 60 Hz | 914 | 144 | 384 ms | 0 |
+| 150 ms | 30 Hz | 3,188 | 325 | 369 ms | 0 |
+
+A quarter to a third of the moves are dated more than a step ahead even with no added delay.
+The client sends the next step once the last one is acknowledged, and under `Accept` the
+acknowledgement comes with the first tick after the step was accepted, where the base sends it
+with the tick that applied the step; the run did not trace the lead further than that. No move
+was refused `"too early"`, none `"moving"` or `"effect pending"` (the walk makes no range-gated
+call and passes no door). One row read `Walking` 201 ms past its last slot's end; every other
+row read `Idle` within 200 ms of it.
+
+Not run on `Accept`, because the walk with a turn had already decided it: the links of 250 ms,
+40 to 120 ms and 20 to 140 ms, the stall rows, the own avatar's send-pipeline probe, the
+fifteen walkers, and the door, encounter and burst rows, which are not in the rig. `Accept`
+waits on a client that sends a held walk's steps by the slide's end and not by the
+acknowledgement.
+
 ## The intent event
 
 The design's intent event is a public SpacetimeDB event table,
@@ -1401,6 +1468,15 @@ branch, which is how "The baseline, repeated" ran.
 - **The analysis** reads the two recorders' frames against one clock
   (`performance.timeOrigin + performance.now()`), and takes each measure as "What is measured in
   a walk with a turn" states it.
+
+### The `Accept` build of "Applied at accept"
+
+The slice's module with `MOVE_APPLY` set to `Accept` in `game-core/src/world.rs`, and three log
+lines added to `server-module/src/movement.rs`, no logic: the lead of each move's slot over
+its arrival in `apply_at_accept`, the same lead where a warp is taken, and a line in
+`publish_walk` for a row still `Walking` more than 200 ms past its slot's end. The counts are
+read with `spacetime logs <database> -n 1000000`, one database per cell. The base and the
+`Accept` build run as pairs of processes with the same seed.
 
 ### The scratch module
 

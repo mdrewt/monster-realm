@@ -29,10 +29,10 @@ use spacetimedb::{ConnectionId, Identity, ReducerContext, Table};
 /// writers are `movement_tick` and an arrival (`movement::arrive`: a warp, a
 /// relocation, a dev placement). Remote clients ignore both.
 ///
-/// `move_started_at_ms` is the start of the slot of the character's latest move
-/// (`game_core::next_slot`), which may lie a little before or after the write
-/// that publishes it; for a character moved from its queue by the tick it is that
-/// tick's time.
+/// `move_started_at_ms` is the time of the tick that moved the character from its
+/// queue; for a character whose inputs are applied at accept it is the start of
+/// the slot of its latest move (`game_core::next_slot`), which may lie a little
+/// before or after the write that publishes it.
 #[spacetimedb::table(accessor = character, public)]
 pub struct Character {
     #[primary_key]
@@ -118,7 +118,8 @@ pub struct PlayerHandle {
 /// `prev_kind` (`None`: no move since the state was seeded). `prev_slot_start_ms`
 /// is the start of the slot before that one. `pos` is `None` while the row holds
 /// no walk state and the `character` row is the position: a row never seeded, or
-/// one the queue path last wrote. `pending_effect` is a warp the latest step
+/// one the queue path last wrote, which under `game_core::MOVE_APPLY = Tick` is
+/// every row. `pending_effect` is a warp the latest step
 /// owes and has not taken, because its slot starts more than
 /// `game_core::EFFECT_LEAD_MS` ahead. `stepped_since_press` is always false.
 /// `zone_id` is indexed as every table's `zone_id` column is; nothing reads the

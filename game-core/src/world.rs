@@ -287,8 +287,11 @@ pub enum MoveApply {
     Accept,
 }
 
-/// The mode the server runs in.
-pub const MOVE_APPLY: MoveApply = MoveApply::Accept;
+/// The mode the server runs in. `Accept` is built and tested behind this constant and is not
+/// the mode in use: with the client's held walk sent one step per acknowledgement, a link of
+/// 100 ms each way has two steps accepted between two ticks, and a watcher is shown the pair
+/// as one two-tile row (docs/remote-timeline.md, "Applied at accept: measured, not in use").
+pub const MOVE_APPLY: MoveApply = MoveApply::Tick;
 
 /// What an accepted input does, as `apply_move` resolved it (`move_kind`).
 ///
@@ -3901,10 +3904,10 @@ mod tests {
             assert_eq!(black_box(MAX_SLOT_LEAD_MS), 750, "MAX_SLOT_LEAD_MS");
         }
 
-        /// The build ships applying a move when the server accepts it.
+        /// The build ships with the zone tick applying a queued move.
         #[test]
-        fn the_shipped_move_apply_mode_is_accept_wr261204_x1() {
-            assert_eq!(black_box(MOVE_APPLY), MoveApply::Accept);
+        fn the_shipped_move_apply_mode_is_tick_wr261204_x1() {
+            assert_eq!(black_box(MOVE_APPLY), MoveApply::Tick);
         }
 
         // --- durations -----------------------------------------------------

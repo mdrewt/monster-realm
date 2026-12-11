@@ -332,18 +332,32 @@ publishes whenever the private pair differs from the published one, so the owner
 accepted input within one tick. There is no view and no extra subscription; the owner reads the
 queue and the ack from its own `character` row.
 
+The module also holds a second way to apply an input, behind `game_core::MOVE_APPLY`, and does
+not use it. Under `Accept` the reducer that accepts an input applies it to private walk state on
+the same row and dates it (`game_core::next_slot`), a warp is taken within `EFFECT_LEAD_MS` of
+its step's slot, the range checks and a disconnect read the private tile, and the tick only
+publishes (decision issue <https://github.com/mdrewt/monster-realm/issues/954>, rulings M3, M4
+and M7). The constant is `Tick`. It becomes `Accept` in a change that also makes the client send
+a held walk's steps by the end of its own slide, and that repeats the paired run of
+`docs/remote-timeline.md` "Applied at accept: measured, not in use" with no walk drawn past its
+corner.
+
 **Why.** A public row written per input is delivered to every subscriber of the table, so the
 deliveries grow with the square of the players walking. With intent private, a walking character
 costs one public row write per step. An owner-scoped view for the ack would be evaluated on the
 module's single reducer thread for every subscriber on every write, which costs more of that thread
 than the bytes it saves. Publishing position, queue and ack as one row in one transaction also
 means the client can never see one without the others, so it cannot replay an input the position
-already includes.
+already includes. `Accept` stays off because of what a watcher saw with the client as it is: it
+keeps two steps in flight on a slow link, `Accept` applies both before one tick, and the row
+that tick publishes is two tiles on. At 100 and 150 ms each way the walker was drawn half a tile
+past its corner in 190 of 227 walks, against 0 of 500 with the tick applying inputs.
 
 **Rules out.** A `character` or `player` write in an intent reducer; a view or a second public
 table for the ack; any other writer of `character.move_queue` or `character.acked_seq`, except the
 load-test build's placement reducer, which clears and publishes the queue in its row write as the
-tick's warp arm does; a tick branch that holds an intent row and does not publish it.
+tick's warp arm does; a tick branch that holds an intent row and does not publish it; turning
+`Accept` on while the client paces a held walk by the acknowledgement.
 
 The intent row's lifecycle and the publish step: `ARCHITECTURE.md` "Movement".
 

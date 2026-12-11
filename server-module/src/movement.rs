@@ -1,18 +1,19 @@
 //! `movement` — server-module domain submodule.
 //!
-//! Server-authoritative, per-zone movement. An accepted input is applied to the
-//! character's PRIVATE `move_intent` row in the reducer call that accepts it
-//! (`apply_at_accept`): `game_core::apply_move` decides the move and
-//! `game_core::next_slot` dates it, and no public row is written. That call also
+//! Server-authoritative, per-zone movement. `game_core::MOVE_APPLY` chooses how an
+//! accepted input is applied, and it is `Tick`: the input waits in the character's
+//! PRIVATE `move_intent` row, no public row is written, and the scheduled
+//! `movement_tick` drains at most one per character through `game_core::apply_move`,
 //! runs the encounter trigger for the step (a step onto a tile of an encounter
 //! kind, at the rate the zone's row holds for it), which opens a TACTICAL wild
-//! battle through `tactics::start_wild_tactical` (the one live wild path), and
-//! takes a warp at once when the step's slot starts within
-//! `game_core::EFFECT_LEAD_MS`; a warp further ahead waits on the row. The
-//! scheduled `movement_tick` publishes each character's private state on its
-//! `character` row. `game_core::MOVE_APPLY` keeps the queue path in the tree:
-//! under `Tick` an input waits in the row's queue and the tick drains at most
-//! one per character, rolls its encounter and publishes.
+//! battle through `tactics::start_wild_tactical` (the one live wild path), takes a
+//! warp, and publishes the result on the `character` row.
+//! Under `Accept` the reducer call that accepts an input applies it to private walk
+//! state on the same row (`apply_at_accept`): `game_core::next_slot` dates it, the
+//! encounter is rolled there, a warp is taken at once when the step's slot starts
+//! within `game_core::EFFECT_LEAD_MS` and waits on the row when it starts later,
+//! and the tick publishes each character's private state. The module's tests pin
+//! the mode they exercise (`pin_move_apply`).
 //! A battle start keeps what each battler has accepted and sets its lock
 //! allowance (`grant_lock_allowance`): the intake reducers admit that many more
 //! inputs during the battle and refuse the rest, so its avatar comes to rest on
@@ -653,12 +654,12 @@ fn publish_walk(ctx: &ReducerContext, mut row: Character, intent: &MoveIntent, n
     }
 }
 
-/// Accept one movement input. It is applied to the character's private walk state in this
-/// call (`apply_at_accept`): dated into a slot, never written to the `character` row, which the
-/// zone tick publishes, except by a warp step that arrives at once. A row on the queue path
-/// (`queues`) has the input appended to its bounded queue instead (anti-flood: reject when
-/// full) for the tick to apply. Either way one private `move_intent` write carries the seq and,
-/// for an input made outside a battle, the held direction (`hold_input`).
+/// Accept one movement input. A row on the queue path (`queues`) has the input appended to
+/// its bounded queue (anti-flood: reject when full) for the tick to apply. Otherwise the input
+/// is applied to the character's private walk state in this call (`apply_at_accept`): dated
+/// into a slot, never written to the `character` row, which the zone tick publishes, except by
+/// a warp step that arrives at once. Either way one private `move_intent` write carries the
+/// seq and, for an input made outside a battle, the held direction (`hold_input`).
 ///
 /// Outside a battle the call then accrues Quality Time, and last rolls the encounter of a step
 /// applied here, so a battle that step starts finds the party as the accrual left it.
