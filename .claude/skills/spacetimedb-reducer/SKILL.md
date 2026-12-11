@@ -24,9 +24,13 @@ description: Writing or modifying SpacetimeDB reducers, table definitions, schem
 > `accessor` names the Rust accessor and is required; `name` is an optional string
 > overriding the SQL table name, which defaults to the accessor.
 >
-> **Docs:** `gitmcp-spacetimedb` serves the repository's master branch, which is ahead
-> of 2.16.1. Confirm anything load-bearing against https://docs.rs/spacetimedb/2.16.1 or
-> the vendored crate source (`vendor/spacetimedb/`). The harness research note on platform behaviour is
+> **Docs:** the version-exact reference is the pinned source: the vendored crate
+> `vendor/spacetimedb/` (2.16.1, patched in `#[cfg]` attributes only; `vendor/README.md`)
+> and, for the table, view and reducer macros,
+> `~/.cargo/registry/src/*/spacetimedb-bindings-macro-2.16.1/` (the pin is `spacetimedb` in
+> the workspace `Cargo.toml`), or https://docs.rs/spacetimedb/2.16.1. `gitmcp-spacetimedb`
+> exists in interactive sessions only and serves the repository's master branch, which may
+> differ from the pin. The harness research note on platform behaviour is
 > `docs/research/spacetimedb.md` in the harness repository root (two levels above
 > `projects/monster-realm/`). `spacetime mcp` (CLI 2.16.1, unstable) talks to a running
 > database, not the docs.

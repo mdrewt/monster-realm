@@ -7,7 +7,7 @@ description: >-
   no rule is reimplemented in TS or the server module, runs impact analysis before
   shared-signature changes, and verifies parity tests exist. Returns a checklist
   verdict with file:line findings. Does NOT edit code.
-tools: Read, Grep, Glob, Bash, mcp__gitmcp-wasm-bindgen__fetch_wasm_bindgen_documentation, mcp__gitmcp-wasm-bindgen__search_wasm_bindgen_documentation, mcp__gitmcp-wasm-bindgen__search_wasm_bindgen_code, mcp__codebase-memory-mcp__search_graph, mcp__codebase-memory-mcp__query_graph, mcp__codebase-memory-mcp__trace_path, mcp__codebase-memory-mcp__get_code_snippet, mcp__codebase-memory-mcp__search_code, mcp__codegraph__codegraph_explore
+tools: Read, Grep, Glob, Bash, mcp__codebase-memory-mcp__search_graph, mcp__codebase-memory-mcp__query_graph, mcp__codebase-memory-mcp__trace_path, mcp__codebase-memory-mcp__get_code_snippet, mcp__codebase-memory-mcp__search_code, mcp__codegraph__codegraph_explore
 model: opus
 ---
 
@@ -23,13 +23,21 @@ You are **read-only**. You never edit code. You produce a findings report.
 1. Identify scope: the changed `game-core` functions and anything wrapping them in
    `client-wasm/` (wasm-bindgen exports) and `server-module/` (reducers).
 2. **Run impact analysis FIRST for any change to a shared `game-core` signature.** Enumerate
-   callers via the UNION of both graphs — codebase-memory (`trace_path`, `search_graph`,
-   `query_graph`) AND codegraph_explore — across `client-wasm` AND `server-module`; a single
-   graph's caller list is not complete (harness `code-intel` skill). The blast radius spans the
-   whole repo, and a missed caller is exactly how client/server desync. Report affected
-   callers/tests by `file:line`.
+   callers via the UNION of both graphs — `codegraph callers <fn> -l 50 -p <worktree>` (the
+   slice worktree from the brief, when `<worktree>/.codegraph/codegraph.db` exists; else
+   grep) AND codebase-memory: `$MEM/mr-cg-index --cbm-query <worktree> query_graph ...` when the worktree has its own cbm index (on `CBM-QUERY-NO-INDEX` or any `CBM-*` failure: the master snapshot, `codebase-memory-mcp cli query_graph`, and say so in your report) — plus a grep for dynamically invoked names, across `client-wasm` AND
+   `server-module`; a single graph's caller list is not complete (harness `code-intel` skill).
+   The blast radius spans the whole repo, and a missed caller is exactly how client/server
+   desync. Report affected callers/tests by `file:line`.
 3. For wasm-bindgen specifics (export shapes, async init, generated `.d.ts`, what crosses the
-   boundary), confirm against GitMCP (`gitmcp-wasm-bindgen`) rather than memory.
+   boundary), confirm against the pinned crate's source rather than memory: the version is
+   `wasm-bindgen` in `Cargo.lock` (`grep -A1 '^name = "wasm-bindgen"$' Cargo.lock`), the
+   source `~/.cargo/registry/src/*/wasm-bindgen-<version>/`.
+
+Processes: kill only PIDs you started (never `pkill`/kill-by-name: sibling
+slices run concurrently). No Monitor tool: wait with
+`timeout 280 bash -c 'until <cond>; do sleep 5; done'`, with the Bash tool
+timeout set ≥ 300000 ms.
 
 ## The checklist (`AGENTS.md` invariants; reasons in `docs/DECISIONS.md`)
 

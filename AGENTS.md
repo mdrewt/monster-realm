@@ -18,7 +18,9 @@ Project rules for coding agents. Inherits the workspace `AGENTS.md`. Architectur
 `just test` · `just lint` · `just eval` · `just client-test` · `just gen` · `just e2e` ·
 `just e2e-shards` (both need a running SpacetimeDB; `e2e-shards` is the fast full local run:
 `MR_E2E_SHARDS` concurrent shards, each with its own database, see `README.md`).
-Local play: `just playtest-up` (see `README.md`).
+Local play: `just playtest-up` (see `README.md`). Before a PR, after `just ci`:
+`just mutate-diff origin/master` (mutants on the committed diff of game-core and server-module;
+a crate with no diff is skipped; CI gates the server crate alone).
 
 ## Invariants
 
@@ -41,6 +43,10 @@ Local play: `just playtest-up` (see `README.md`).
 
 ## Code navigation
 
-Two code graphs index this repo: CodeGraph (`.codegraph/`) and codebase-memory-mcp.
-Before changing a shared `game-core` signature, list its callers from both graphs
+Graph tools first, Read/Grep as the fallback (harness `code-intel` skill): CodeGraph
+(`.codegraph/`; a slice worktree is seeded with the harness's `mr-cg-index <worktree>`, which
+leaves `<worktree>/.codegraph/codegraph.db`, and re-synced with `codegraph sync <worktree>`
+after edits) and codebase-memory-mcp (a master
+snapshot; a worktree with a code diff gets its own, `mr-cg-index --cbm`, queried with
+`mr-cg-index --cbm-query <worktree> <tool> ...`). Before changing a shared `game-core` signature, list its callers from both graphs
 plus a grep for dynamically invoked names.

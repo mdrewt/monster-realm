@@ -5,9 +5,12 @@ description: Working on client-wasm, wasm-bindgen exports, the WASM↔TypeScript
 
 # WASM boundary (client-wasm ↔ TypeScript), monster-realm v2
 
-> Check current wasm-bindgen docs through `gitmcp-wasm-bindgen` before touching
-> generated `.d.ts` or export signatures. See [[netcode-smoothness]] for how the
-> prediction loop uses these exports.
+> Before touching generated `.d.ts` or export signatures, confirm wasm-bindgen
+> behaviour against the pinned crate's source: the version is `wasm-bindgen` in
+> `Cargo.lock` (`grep -A1 '^name = "wasm-bindgen"$' Cargo.lock`), the source
+> `~/.cargo/registry/src/*/wasm-bindgen-<version>/`. `gitmcp-wasm-bindgen` exists in
+> interactive sessions only and serves HEAD, which may differ from the pin. See
+> [[netcode-smoothness]] for how the prediction loop uses these exports.
 
 ## client-wasm only wraps game-core
 
