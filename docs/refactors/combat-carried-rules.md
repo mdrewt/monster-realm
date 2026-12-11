@@ -82,7 +82,6 @@ tactics test executes it as its expected value, or builds it to call the functio
 | `TypeChart::classify` | carried | `calc_damage` |
 | `base_stat_total` | carried | `server-module` `loser_base_stat_total`, `pay_ledger` |
 | `battle_xp_reward` | carried | `tactics/rewards.rs` `on_unit_defeated`, `server-module` `write_back_battle_results` |
-| `practice_xp_reward` | carried | `server-module` `write_back_battle_results` |
 | `apply_xp_gain`, `level_up_healed_hp` | carried | `server-module` `credit_monster` |
 | `PvpAction` | stored | `battle_action.action` |
 | `PvpAction::into_turn_choice` | unreached | line 4 |
