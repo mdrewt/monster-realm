@@ -3388,7 +3388,7 @@ describe('DatedPredictor', () => {
     expect(calls[0]?.prev).toEqual<WasmSlot>({ start_ms: D0 + 50, dur_ms: 200, kind: 'Jump' });
   });
 
-  it('a correction that keeps the predicted tile drops the schedule and leaves no slot [wr261204-x2.1]', () => {
+  it('a correction that keeps the predicted tile drops the schedule and keeps the drawn slot end [wr261204-x2.1]', () => {
     const { p } = seededDated();
     const a = sent(p.enqueue(east(), D0), 'a');
     const b = sent(p.enqueue(east(), D0), 'b');
@@ -3399,7 +3399,8 @@ describe('DatedPredictor', () => {
     expect(p.predicted?.pos).toEqual({ x: 6, y: 5 });
     expect(p.head?.pos).toEqual({ x: 6, y: 5 });
     expect(p.head?.facing).toBe('East');
-    expect(p.chainEndMs).toBe(Number.NEGATIVE_INFINITY);
+    // a is the move drawn last; its slot runs D0..D0 + 200.
+    expect(p.chainEndMs).toBe(D0 + 200);
     expect(p.queueDepth).toBe(0);
     expect(p.pendingCount).toBe(0);
 
@@ -3439,5 +3440,121 @@ describe('DatedPredictor', () => {
     p.reconcile(baseline(6, 5, D0 + 10), [], a.seq, D0 + 20);
     expect(p.pendingCount).toBe(1);
     expect(p.outstandingSteps).toBe(1);
+  });
+
+  it('a correction onto the drawn tile drops the undrawn step and ends the chain at the drawn slot end [wr261204-x2.1]', () => {
+    const { p } = seededDated();
+    const a = sent(p.enqueue(east(), D0), 'a');
+    p.drain(D0);
+    expect(p.predicted, 'PRECONDITION: a is drawn').toEqual(a.move.state);
+    const b = sent(p.enqueue(east(), D0), 'b');
+    expect(b.move.slot.start_ms, 'PRECONDITION: b is not drawn').toBe(D0 + 200);
+
+    // The server acked both and holds the character on a's tile, one short of the head.
+    expect(p.reconcile(baseline(6, 5, D0 + 50), [], b.seq, D0 + 50)).toBe(true);
+    expect(p.queueDepth).toBe(0);
+    expect(p.head?.pos).toEqual({ x: 6, y: 5 });
+    expect(p.predicted?.pos).toEqual({ x: 6, y: 5 });
+    expect(p.chainEndMs).toBe(D0 + 200);
+  });
+
+  it('after a correction onto the drawn tile the next step starts at the drawn slot end [wr261204-x2.1]', () => {
+    const { p } = seededDated();
+    sent(p.enqueue(east(), D0), 'a');
+    p.drain(D0);
+    const b = sent(p.enqueue(east(), D0), 'b');
+    expect(p.reconcile(baseline(6, 5, D0 + 50), [], b.seq, D0 + 50), 'PRECONDITION').toBe(true);
+
+    const next = sent(p.enqueue(east(), D0 + 60), 'next');
+    expect(next.move.slot.start_ms).toBe(D0 + 200);
+  });
+
+  it('a facing-only correction on the drawn tile takes the server facing and keeps the drawn slot end [wr261204-x2.1]', () => {
+    const { p } = seededDated();
+    const a = sent(p.enqueue(east(), D0), 'a');
+    p.drain(D0);
+    expect(p.predicted, 'PRECONDITION: a is drawn').toEqual(a.move.state);
+
+    expect(p.reconcile(baseline(6, 5, D0 + 50, 'North'), [], a.seq, D0 + 50)).toBe(true);
+    expect(p.predicted?.facing).toBe('North');
+    expect(p.head?.facing).toBe('North');
+    expect(p.predicted?.pos).toEqual({ x: 6, y: 5 });
+    expect(p.chainEndMs).toBe(D0 + 200);
+  });
+
+  // North: the server turned the seed in place; East: the server refused the step.
+  it.each<WasmDirection>([
+    'North',
+    'East',
+  ])('with no move drawn since the seed a correction to the seeded tile facing %s leaves no slot [wr261204-x2.1]', (facing) => {
+    const { p } = seededDated();
+    const a = sent(p.enqueue(east(), D0), 'a');
+    expect(p.predicted?.pos, 'PRECONDITION: a is not drawn').toEqual({ x: 5, y: 5 });
+
+    expect(p.reconcile(baseline(5, 5, D0 + 50, facing), [], a.seq, D0 + 50)).toBe(true);
+    expect(p.head?.pos).toEqual({ x: 5, y: 5 });
+    expect(p.head?.facing).toBe(facing);
+    expect(p.queueDepth).toBe(0);
+    expect(p.chainEndMs).toBe(Number.NEGATIVE_INFINITY);
+  });
+
+  it('a tile-keeping correction after a moving one keeps the moving correction slot end [wr261204-x2.1]', () => {
+    const { p } = seededDated();
+    sent(p.enqueue(east(), D0), 'a');
+    const b = sent(p.enqueue(east(), D0), 'b');
+    p.drain(D0 + 10);
+    expect(p.reconcile(baseline(5, 5, D0 + 10), [], b.seq, D0 + 50.7), 'moving').toBe(true);
+    expect(p.chainEndMs, 'PRECONDITION: the moving correction slot').toBe(D0 + 250);
+
+    const c = sent(p.enqueue(east(), D0 + 60), 'c');
+    expect(c.move.slot.start_ms, 'PRECONDITION: c is not drawn').toBe(D0 + 250);
+    expect(p.reconcile(baseline(5, 5, D0 + 100), [], c.seq, D0 + 100), 'keeping').toBe(true);
+    expect(p.head?.pos).toEqual({ x: 5, y: 5 });
+    expect(p.queueDepth).toBe(0);
+    expect(p.chainEndMs).toBe(D0 + 250);
+  });
+
+  it('a replay on the head tile with another facing is a correction to that facing [wr261204-x2.1]', () => {
+    const { p } = seededDated();
+    const a = sent(p.enqueue(east(), D0), 'a');
+    expect(p.queueDepth, 'PRECONDITION: a is scheduled').toBe(1);
+
+    expect(p.reconcile(baseline(6, 5, D0 + 20, 'North'), [], a.seq, D0 + 20)).toBe(true);
+    expect(p.head?.pos).toEqual({ x: 6, y: 5 });
+    expect(p.head?.facing).toBe('North');
+    expect(p.predicted?.facing).toBe('North');
+    expect(p.queueDepth).toBe(0);
+  });
+
+  it('a replay equal to the head in tile and facing is no correction [wr261204-x2.1]', () => {
+    const { p } = seededDated();
+    const a = sent(p.enqueue(east(), D0), 'a');
+
+    expect(p.reconcile(baseline(6, 5, D0 + 20, 'East'), [], a.seq, D0 + 20)).toBe(false);
+    expect(p.head).toEqual(a.move.state);
+    expect(p.queueDepth).toBe(1);
+  });
+
+  it('lastQueuedDir is undefined before any input is sent [wr261204-x2.1]', () => {
+    const { p } = seededDated();
+    expect(p.lastQueuedDir).toBeUndefined();
+  });
+
+  it.each<[string, WasmMoveInput, WasmDirection]>([
+    ['a Step', { Step: 'North' }, 'North'],
+    ['a Face', { Face: 'South' }, 'South'],
+  ])('lastQueuedDir is the direction of %s sent last [wr261204-x2.1]', (_name, input, dir) => {
+    const { p } = seededDated();
+    sent(p.enqueue(east(), D0), 'first');
+    sent(p.enqueue(input, D0), 'last');
+    expect(p.lastQueuedDir).toBe(dir);
+  });
+
+  it('lastQueuedDir is undefined after a Jump [wr261204-x2.1]', () => {
+    const { p } = seededDated();
+    sent(p.enqueue(east(), D0), 'step');
+    expect(p.lastQueuedDir, 'PRECONDITION').toBe('East');
+    sent(p.enqueue(jump(), D0), 'jump');
+    expect(p.lastQueuedDir).toBeUndefined();
   });
 });

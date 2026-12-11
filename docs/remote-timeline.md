@@ -1356,33 +1356,33 @@ are in that section; it was not run beside these.
 
 | Uplink stall | Rate | Walks | Refused `"too early"` | Inputs handed to the frozen uplink: most | Largest lead in the cell | B: stand-stills of 50 ms or more, per walk | A's own screen, per walk | Longest on A's own screen | B draws the walker back, per 100 walks: at the stop | At the turn | Elsewhere | B drew the walker past the stop | Walks the probe gave up on |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| 1 s, key held | 60 Hz | 100 | 0 | 2 | 488 ms | 3.85 | 2.00 | 617 ms | 0 | 0 | 100 | 0 | 0 |
-| 1 s, key held | 30 Hz | 100 | 0 | 2 | 490 ms | 3.85 | 2.00 | 600 ms | 0 | 1 | 99 | 0 | 0 |
-| 1 s, key released inside it | 60 Hz | 100 | 0 | 2 | 201 ms | 2.81 | 1.00 | 150 ms | 83 | 1 | 16 | 0 | 0 |
-| 1 s, key released inside it | 30 Hz | 100 | 0 | 2 | 200 ms | 2.76 | 1.00 | 167 ms | 67 | 0 | 33 | 0 | 0 |
-| 1 s, then the turn | 60 Hz | 100 | 0 | 3 | 543 ms | 3.01 | 1.07 | 667 ms | 0 | 100 | 0 | 0 | 0 |
-| 1 s, then the turn | 30 Hz | 100 | 0 | 3 | 545 ms | 3.09 | 1.07 | 667 ms | 0 | 100 | 0 | 0 | 0 |
-| 2.5 s, key held | 60 Hz | 100 | 0 | 2 | 488 ms | 3.78 | 2.00 | 2,117 ms | 0 | 0 | 100 | 0 | 0 |
-| 2.5 s, key held | 30 Hz | 100 | 0 | 2 | 487 ms | 3.90 | 2.00 | 2,133 ms | 0 | 1 | 98 | 0 | 0 |
-| from the release, 3 s | 60 Hz | 100 | 0 | 0 | 204 ms | 0.88 | 1.00 | 150 ms | 100 | 0 | 0 | 98 | 0 |
-| from the release, 3 s | 30 Hz | 100 | 0 | 0 | 200 ms | 0.84 | 1.00 | 167 ms | 100 | 1 | 0 | 100 | 0 |
+| 1 s, key held | 60 Hz | 100 | 0 | 2 | 486 ms | 3.80 | 2.00 | 617 ms | 0 | 0 | 99 | 0 | 0 |
+| 1 s, key held | 30 Hz | 100 | 0 | 2 | 486 ms | 3.79 | 2.00 | 633 ms | 0 | 1 | 99 | 0 | 0 |
+| 1 s, key released inside it | 60 Hz | 100 | 0 | 2 | 200 ms | 2.85 | 1.00 | 150 ms | 71 | 0 | 29 | 0 | 0 |
+| 1 s, key released inside it | 30 Hz | 100 | 0 | 2 | 200 ms | 2.85 | 1.00 | 167 ms | 81 | 1 | 19 | 0 | 0 |
+| 1 s, then the turn | 60 Hz | 100 | 0 | 3 | 541 ms | 3.05 | 1.05 | 667 ms | 0 | 100 | 0 | 0 | 0 |
+| 1 s, then the turn | 30 Hz | 100 | 0 | 3 | 543 ms | 3.06 | 1.04 | 667 ms | 0 | 100 | 0 | 0 | 0 |
+| 2.5 s, key held | 60 Hz | 100 | 0 | 2 | 488 ms | 3.75 | 2.00 | 2,117 ms | 0 | 0 | 100 | 0 | 0 |
+| 2.5 s, key held | 30 Hz | 100 | 0 | 2 | 487 ms | 3.78 | 2.00 | 2,133 ms | 0 | 0 | 99 | 0 | 0 |
+| from the release, 3 s | 60 Hz | 100 | 0 | 1 | 201 ms | 0.91 | 1.00 | 150 ms | 99 | 1 | 0 | 95 | 0 |
+| from the release, 3 s | 30 Hz | 100 | 0 | 0 | 201 ms | 0.77 | 1.00 | 167 ms | 98 | 0 | 0 | 98 | 0 |
 
 Every walk of the 1,000 ends with the walker's predicted tile on the server's, B at rest on the
 walk's last tile, and no input refused. At most two steps and a turn wait in the frozen uplink,
 which is what `TOO_EARLY_MS` (550 ms) has room for when they arrive together: the largest lead
-in any cell is 545 ms. The two steps that arrive together leave the server's chain 400 ms ahead
+in any cell is 543 ms. The two steps that arrive together leave the server's chain 400 ms ahead
 of the walker's for the rest of the held walk, and the sender's lead estimate keeps that offset
 for as long as the walk lasts, so a press at the corner waits until the server would accept it
 (an estimate that replays only the newest eight inputs loses the offset: in the two held rows
 42 to 50 inputs of 100 walks were then refused `"too early"`).
 
-Beside the recorded base: the walker's own screen stands still 600 to 617 ms in a 1 s stall
+Beside the recorded base: the walker's own screen stands still 617 to 633 ms in a 1 s stall
 against 1,000 ms, and B is not drawn back at the stop after a held stall (100 per 100 stops
-there). B is drawn back half a tile once elsewhere in the walk in 98 to 100 of 100 held-stall
+there). B is drawn back half a tile once elsewhere in the walk in 99 to 100 of 100 held-stall
 walks, as there. After "1 s, then the turn" B is drawn back at the turn in every walk and nowhere
 else in it, against 9 to 18 in 100 at the turn and 82 to 91 elsewhere, and B's stand-stills are
-3.8 to 3.9 a walk in the held rows against 3.0. When the
-release is lost for 3 s B draws the walker half a tile past its stop and back in 98 and 100 of
+3.75 to 3.80 a walk in the held rows against 3.0. When the
+release is lost for 3 s B draws the walker half a tile past its stop and back in 95 and 98 of
 100 walks; the recorded base draws it back at 100 of 100 stops.
 
 ### The largest number of inputs accepted past the newest own row

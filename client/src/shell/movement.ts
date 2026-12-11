@@ -201,7 +201,7 @@ let leadBase: WasmSlot | null = null;
 // The smallest round trip of a settled movement call on this connection.
 let smallestRoundTrip: number | undefined;
 // A press that could not go when it was made (a warp awaited, a zone switch held, the lead too
-// long): the latest one, sent once when it can go.
+// long, the caps on unsettled calls): the latest one, sent once when it can go.
 let keptPress: { readonly input: WasmMoveInput; readonly at: number } | undefined;
 // Until when the zone change of a step sent onto a warp tile is waited for.
 let warpAwaitedUntil = Number.NEGATIVE_INFINITY;
@@ -287,13 +287,12 @@ function isWarpTile(at: { readonly x: number; readonly y: number }): boolean {
   return zoneWarps(rawMap.zone_id).some((w) => w.from.x === at.x && w.from.y === at.y);
 }
 
-/** Whether a press made at `now` has to wait: the server has the character in another zone
- *  or is about to, or would refuse the input as too early. */
-function pressMustWait(now: number): boolean {
+/** Whether a press or a held step made at `now`, the estimated lead being `lead`, has to wait:
+ *  the server has the character in another zone or is about to, or would refuse the input as
+ *  too early. */
+function mustWait(now: number, lead = estimatedLeadMs(now)): boolean {
   return (
-    now < warpAwaitedUntil ||
-    pendingZone !== undefined ||
-    estimatedLeadMs(now) > TOO_EARLY_MS - LEAD_MARGIN_MS
+    now < warpAwaitedUntil || pendingZone !== undefined || lead > TOO_EARLY_MS - LEAD_MARGIN_MS
   );
 }
 
@@ -303,9 +302,8 @@ function heldStepMayGo(p: DatedPredictor, dir: WasmDirection, now: number): bool
   const head = p.head;
   if (head === undefined || p.predicted === undefined || !ownDrawnSinceReset) return false;
   if (now < p.chainEndMs) return false;
-  if (now < warpAwaitedUntil || pendingZone !== undefined) return false;
   const lead = estimatedLeadMs(now);
-  if (lead > TOO_EARLY_MS - LEAD_MARGIN_MS) return false;
+  if (mustWait(now, lead)) return false;
   if (lead <= EFFECT_SEND_LEAD_MS) return true;
   // A step onto a warp tile waits for a short lead: the server takes a warp at once only when
   // the step's slot starts soon after it accepts it.
@@ -315,20 +313,23 @@ function heldStepMayGo(p: DatedPredictor, dir: WasmDirection, now: number): bool
 
 /**
  * Predict `input` on the dated chain and send it, both or neither. Returns whether it went.
- * A press that has to wait is kept in place of any kept before; `replay` marks a kept press
- * being sent, whose refusal is counted.
+ * A press (a Face) that has to wait, or that meets the caps on unsettled calls, is kept in place
+ * of any kept before; `replay` marks a kept press being sent, whose refusal is counted. A Jump
+ * waits for nothing but the caps.
  */
 function sendDated(p: DatedPredictor, input: WasmMoveInput, now: number, replay: boolean): boolean {
   if (conn === undefined || conn.linkFrozen()) return false;
   const live = conn.live();
   if (live === undefined) return false;
   const isStep = input !== 'Jump' && 'Step' in input;
-  if (!replay && input !== 'Jump' && 'Face' in input && pressMustWait(now)) {
-    keptPress = { input, at: now };
-    return false;
-  }
-  if (unsettledInputs >= UNSETTLED_INPUT_CAP) return false;
-  if (isStep && unsettledSteps >= UNSETTLED_STEP_CAP) return false;
+  const press = !replay && input !== 'Jump' && 'Face' in input;
+  const waits =
+    unsettledInputs >= UNSETTLED_INPUT_CAP ||
+    (isStep && unsettledSteps >= UNSETTLED_STEP_CAP) ||
+    (press && mustWait(now));
+  // The latest press is the one kept: a press that waits takes the place, one that goes empties it.
+  if (press) keptPress = waits ? { input, at: now } : undefined;
+  if (waits) return false;
   const headBefore = p.head;
   const intent = p.enqueue(input, now);
   if (intent === undefined) return false;
@@ -412,17 +413,18 @@ function cadenceFrame(now: number, drained: number): void {
   if (introWaiting && !introHeld(now)) {
     introWaiting = false;
     refreshBattle();
+    // After the refresh, which asks once more: the next battle's hold counts from its own asking.
+    introAskedAt = undefined;
   }
   releaseIfLetGo();
   const p = predictor;
   if (!(p instanceof DatedPredictor)) return;
   if (keptPress !== undefined) {
     if (!movementGate() || now - keptPress.at > KEPT_PRESS_TTL_MS) keptPress = undefined;
-    else if (!pressMustWait(now) && ownDrawnSinceReset) {
-      // Sent once the avatar has been drawn where the press will turn or move it.
-      const { input } = keptPress;
-      keptPress = undefined;
-      sendDated(p, input, now, true);
+    else if (!mustWait(now) && ownDrawnSinceReset) {
+      // Sent once the avatar has been drawn where the press will turn or move it; a send
+      // refused here (the caps on unsettled calls) leaves it kept.
+      if (sendDated(p, keptPress.input, now, true)) keptPress = undefined;
     }
   } else if (movementGate()) {
     const dir = held.committedActive(now);
@@ -892,11 +894,12 @@ export function setRawMapZoneForTest(zoneId: number): void {
 /** The frame loop's world step at the frame's clock reading `now`: drain the predictor, run the
  *  build's sender, then draw. */
 export function stepWorldFrame(now: number): void {
-  // drain BEFORE the continuation re-issue, so a step emitted below is
+  // drain BEFORE the continuation re-issue, so on the ack-paced sender a step emitted below is
   // never drained by the frame that issued it: the frame loop adds one predicted tile per
-  // frame at most. The outstanding-work gate removes most press-phase render teleports and
-  // this order removes more of what is left; without the gate it removes essentially none,
-  // so the two must not be separated. At 30 Hz a small share remains
+  // frame at most. (The cadence sender draws a step it sends from the same frame only when this
+  // drain began no move: `cadenceFrame`.) The outstanding-work gate removes most press-phase
+  // render teleports and this order removes more of what is left; without the gate it removes
+  // essentially none, so the two must not be separated. At 30 Hz a small share remains
   // (`docs/send-pipeline-depth.md`). The teleport is RenderResolver's chebyshev>1 snap
   // firing when `predicted` advances two tiles between rendered frames. Do NOT move this
   // back below the block.

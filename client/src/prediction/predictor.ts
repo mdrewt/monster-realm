@@ -448,6 +448,8 @@ export class DatedPredictor {
   #head: WasmCharacterState | undefined;
   /** The slot of the latest move sent; undefined before any, and after a seed. */
   #slot: WasmSlot | undefined;
+  /** The slot of the move drawn last; undefined until one is drawn after a seed. */
+  #drawnSlot: WasmSlot | undefined;
   /** Moves sent whose slot has not started at the last drain, in send order. */
   #scheduled: WasmDatedMove[] = [];
   #pending: PendingOp[] = [];
@@ -513,9 +515,10 @@ export class DatedPredictor {
    * `authQueue` its queue, `ackedSeq` its ack. The replay is the baseline with the queue and
    * then every unacknowledged input applied. The first call seeds `predicted` and the head
    * from it. After that, a replay on the head's tile and facing changes nothing; any other is
-   * a correction: the head and `predicted` become the replay, moves not yet drawn are dropped,
-   * and when the drawn tile changed the chain is held for one step so the slide to the
-   * corrected tile runs out before the next move starts. Returns whether it corrected.
+   * a correction: the head and `predicted` become the replay and moves not yet drawn are
+   * dropped. When the drawn tile changed the chain is held for one step, so the slide to the
+   * corrected tile runs out before the next move starts; when it did not, the chain ends with
+   * the slot of the move drawn last. Returns whether it corrected.
    */
   reconcile(
     authBaseline: WasmCharacterState,
@@ -545,7 +548,8 @@ export class DatedPredictor {
     this.#scheduled = [];
     this.#predicted = replay;
     this.#head = replay;
-    this.#slot = moved ? { start_ms: t, dur_ms: this.#stepMs, kind: 'Jump' } : undefined;
+    if (moved) this.#drawnSlot = { start_ms: t, dur_ms: this.#stepMs, kind: 'Jump' };
+    this.#slot = this.#drawnSlot;
     return true;
   }
 
@@ -563,6 +567,7 @@ export class DatedPredictor {
     let applied = 0;
     for (let next = this.#scheduled[0]; next !== undefined && next.slot.start_ms <= now; ) {
       this.#predicted = next.state;
+      this.#drawnSlot = next.slot;
       this.#scheduled.shift();
       applied += 1;
       next = this.#scheduled[0];

@@ -1810,15 +1810,16 @@ one `Step` on the frame the own predicted slide ends, with at most two `Step` ca
 inputs unsettled (a call is unsettled until its reducer promise settles), and a reconcile
 sends nothing. `estimatedLeadMs` replays `next_slot` over the client's own sends, taking a
 settled input as accepted half the smallest round trip before its promise settled and an
-unsettled one half of it after it was sent, and reads no row: an input waits while the
-estimate is within 60 ms of `TOO_EARLY_MS`, and a held step onto a warp tile waits while it
-exceeds `EFFECT_SEND_LEAD_MS` (100 ms). After a step onto a warp tile is sent, no input goes
-out until the zone switches, a correction arrives or 1 s has passed since that step's slot; a
-press made meanwhile is kept, the latest one, and sent once on a frame after the avatar is
-drawn again. `switchZone` waits for the own slide to be drawn to its end, at most a step, a
-turn and two frames after the row, with the own row drawn in the zone still on screen; a
-battle's first show waits the same way (`introHeld`, which `main()` installs in
-`shell/battleFrame.ts`). A reconnect zeroes the unsettled counts and the estimate's samples
+unsettled one half of it after it was sent, and reads no row: a press or a held step waits
+while the estimate is within 60 ms of `TOO_EARLY_MS`, and a held step onto a warp tile waits
+while it exceeds `EFFECT_SEND_LEAD_MS` (100 ms). After a step onto a warp tile is sent, no
+press and no held step goes out until the zone switches, a correction arrives or 1 s has passed
+since that step's slot ended. A press that has to wait, or that meets the caps on unsettled
+calls, is kept, the latest one and for at most 2 s, and sent once on a frame after the avatar
+is drawn again; a `Jump` waits for the caps alone. `switchZone` waits for the own slide to be
+drawn to its end, at most a step, a turn and two frames after the row, with the own row drawn
+in the zone still on screen; a battle's first show waits the same way (`introHeld`, which
+`main()` installs in `shell/battleFrame.ts`). A reconnect zeroes the unsettled counts and the estimate's samples
 (`resetSenderForReconnect`), and when the identity is unchanged and the new snapshot holds
 the own player row it sends one `release_move`, unless a press has gone out
 (`noteRejoinHydrated`).
