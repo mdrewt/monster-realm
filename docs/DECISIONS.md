@@ -331,7 +331,7 @@ Views, deploy, settlement and the erase step: `ARCHITECTURE.md` "Schema and priv
 **Decision.** A player's movement intent (the undrained queue and the monotonic seq guard) is
 stored in the private `move_intent` table, one row per player character. The intent reducers, a
 battle start setting the lock allowance and a battle's finish asking for a relocation write that
-row and touch no public row; `lock_allowance` and `pending_relocation` are part of the private
+row and, under `Tick`, touch no public row; `lock_allowance` and `pending_relocation` are part of the private
 row and are never published. The zone's `movement_tick`
 is the only writer of the published queue and ack on the `character` row: it copies the private
 pair there in the update that carries the position, writes the row only when something changed, and
@@ -356,11 +356,11 @@ under `Tick` it holds the time of the tick that applied the move, the column kee
 position, so no wire-contract entry breaks, and no client reads it to draw or to predict (the
 own slide runs on a local clock, remote playback on arrival times and write stamps).
 
-Under `Accept` the accepting reducer also publishes each change in a character's input, as one
+Under `Accept` the module also publishes each change in a character's input, as one
 row of the public event table `move_event`: the first move after rest, a move in another
 direction, a turn, the first bump of a run, a jump, and a stop (a release, a battle lock, an
 encounter, a warp). A steady step and a steady bump publish nothing; the tick's row carries
-them. It is the one public write an accepting reducer makes besides a warp's `arrive`, and an
+them. It is the one public write `apply_at_accept` makes besides a warp's `arrive`, and an
 event table stores nothing: the row goes to the zone's subscribers with the transaction. A
 token bucket per character (three events a second, a burst of four) skips an over-budget event
 and never the input. A stop, and the one change that ends a held run, are published whatever
@@ -389,7 +389,7 @@ for every accepted input costs a subscriber in a zone of 50 7.7 to 8.3 KB/s with
 (`docs/remote-timeline.md`, "Move events: measured, not in use"). A stop is outside the bucket
 because a watcher that misses one has no other word that the walker let go until the tick's
 row. The price is the zone where everyone taps: 48 tap-walking bots cost a subscriber
-27.6 KB/s, and so do 48 walkers that reverse on every step. The enum columns spare the client a
+27.6 KB/s, and 48 walkers that reverse on every step cost 28.1 KB/s. The enum columns spare the client a
 copy of the direction codes.
 
 **Rules out.** A `character` or `player` write in an intent reducer; a view or a second public
@@ -571,7 +571,7 @@ target passes about 5,000 concurrent players; its shape is a cold, zone-indexed 
 owner module, counterparts' names read by identity, shipped server-first with a client fallback for
 older modules.
 
-**Rules out.** A `character` query in the base set, or one with no `WHERE`; building either query's
+**Rules out.** A `character` query in the base set, or one with no `WHERE`; building any of these queries'
 text anywhere but one client module; taking the zone from the drawn map or assuming one; taking
 the prefetch position from the predicted tile, or the warps from the drawn map; a prefetched zone
 on the own zone's retry ladder or timeout, or its age or rejections as a prefetch counted once

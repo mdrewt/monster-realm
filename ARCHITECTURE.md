@@ -383,7 +383,8 @@ up to one tick after the input was accepted, and every other client receives one
 `character` update per step. A battle start keeps each battler's private queue and its seq
 and sets `move_intent.lock_allowance` to `MAX_INPUTS_IN_FLIGHT` minus the queue's length, never
 below 0 (`movement::grant_lock_allowance`, rule `game_core::lock_allowance`, from
-`tactics::start_wild_tactical` and `tactics::start_pvp_tactical`), writing no public row;
+`tactics::start_wild_tactical` and `tactics::start_pvp_tactical`), writing no public row under
+`Tick`;
 the allowance is never published. The tick writes a drained step's
 `move_intent` row, then decides its wild encounter, then writes that step's `character` row, so
 a wild battle it starts sets the allowance on the stored row from the queue that remains (the
