@@ -56,7 +56,7 @@ function nudgeStorageKey(uri: string, db: string): string {
 /** Narrow an unknown storage-ish value to the one method we are about to call. Returns
  *  undefined rather than throwing so every caller degrades silently — the property access
  *  itself can throw SecurityError when site data is blocked, which is why the host is
- *  injected. Mirrors authToken.ts:104-120. */
+ *  injected. Mirrors authToken.ts's storageMethod. */
 function storageMethod(
   host: ClaimCodeHost | undefined,
   name: 'getItem' | 'setItem' | 'removeItem',

@@ -181,9 +181,9 @@ describe('decideConnectCredential G16: the full outcome x everAuthenticated x co
 
   it('★ BITES: the `anon` result carries anonToken VERBATIM — including `undefined` (kills a `?? ""` default)', () => {
     // `.withToken('')` makes the SDK attempt a verify with an empty bearer token — a
-    // guaranteed, permanently self-repeating auth failure (authToken.ts:147-150 documents
-    // the same hazard on the storage read). `undefined` means "connect anonymously" and
-    // must survive the decision untouched.
+    // guaranteed, permanently self-repeating auth failure (createAuthTokenGate's
+    // tokenForNextAttempt in authToken.ts documents the same hazard on the storage read).
+    // `undefined` means "connect anonymously" and must survive the decision untouched.
     const withUndefined = decideConnectCredential({ kind: 'no-session' }, false, 0, undefined);
     expect(withUndefined).toEqual({ kind: 'anon', token: undefined });
     expect((withUndefined as { token?: unknown }).token).not.toBe('');
