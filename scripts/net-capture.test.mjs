@@ -4,7 +4,9 @@
 // that names no endpoint, address or wall-clock time.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
@@ -321,4 +323,144 @@ test('wr261204-y1.2: buildTrace makes a valid rtt trace with no url-like value',
   const json = JSON.stringify(trace);
   assert.ok(!json.includes('://'));
   assert.ok(!json.includes('127.0.0.1'));
+});
+
+// ---------- regressions ----------
+
+test(
+  'wr261204-y1.1: timed sends rotate over every pool connection, not only the first',
+  OPTS,
+  async (t) => {
+    const echo = await startEcho({ holdMs: 0 });
+    t.after(() => echo.close());
+    const r = await capture({ url: echo.httpUrl, rateHz: 10, durationMs: 1000, pool: 4 });
+    assert.equal(r.stopped, null);
+    const timed = new Set(
+      echo.stats.log.filter(({ atMs }) => atMs >= r.startedAtMs).map(({ conn }) => conn),
+    );
+    assert.equal(timed.size, 4, `timed requests used connections ${[...timed]}`);
+  },
+);
+
+const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
+
+/**
+ * A raw TCP server: `upgrade` true answers the WebSocket handshake with a 101 and then destroys
+ * the socket; false destroys every connection before any handshake. Counts connections.
+ */
+async function startBrokenWs(t, upgrade) {
+  const sockets = new Set();
+  const state = { connections: 0 };
+  const server = createServer((sock) => {
+    state.connections += 1;
+    sockets.add(sock);
+    sock.on('close', () => sockets.delete(sock));
+    sock.on('error', () => {});
+    if (!upgrade) {
+      sock.destroy();
+      return;
+    }
+    let buf = '';
+    sock.on('data', (d) => {
+      buf += d;
+      if (!buf.includes('\r\n\r\n')) return;
+      const key = /sec-websocket-key:\s*(\S+)/i.exec(buf)?.[1] ?? '';
+      const accept = createHash('sha1')
+        .update(key + WS_GUID)
+        .digest('base64');
+      const head =
+        'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n' +
+        `Sec-WebSocket-Accept: ${accept}\r\n\r\n`;
+      sock.write(head, () => sock.destroy());
+    });
+  });
+  await new Promise((done) => server.listen(0, '127.0.0.1', done));
+  t.after(
+    () =>
+      new Promise((done) => {
+        for (const s of sockets) s.destroy();
+        server.close(() => done());
+      }),
+  );
+  return { state, wsUrl: `ws://127.0.0.1:${server.address().port}/` };
+}
+
+test(
+  'wr261204-y1.2: a WebSocket that drops after every handshake stops on connection failures',
+  OPTS,
+  async (t) => {
+    const srv = await startBrokenWs(t, true);
+    const r = await capture({ mode: 'ws', url: srv.wsUrl, rateHz: 10, durationMs: 5000 });
+    assert.equal(r.stopped, 'connection failures');
+    const atStop = srv.state.connections;
+    assert.ok(atStop <= 4, `${atStop} connections before the stop`);
+    await sleep(1500);
+    assert.equal(srv.state.connections, atStop, 'connections kept opening after the stop');
+  },
+);
+
+test(
+  'wr261204-y1.2: a WebSocket refused before the handshake stops with no rows',
+  OPTS,
+  async (t) => {
+    const srv = await startBrokenWs(t, false);
+    const r = await capture({ mode: 'ws', url: srv.wsUrl, rateHz: 10, durationMs: 5000 });
+    assert.equal(r.stopped, 'connection failures');
+    assert.deepEqual(r.rows, []);
+    const atStop = srv.state.connections;
+    await sleep(1500);
+    assert.equal(srv.state.connections, atStop, 'connections kept opening after the stop');
+  },
+);
+
+/** The CLI flags of a valid loopback HTTP run, with `over` replacing or adding flags. */
+function cliArgs(url, over = {}) {
+  const flags = {
+    url,
+    label: 'loopback-http',
+    network: 'loopback',
+    side: 'wsl',
+    time: 'night',
+    route: 'local',
+    load: 'idle',
+    mode: 'http',
+    rate: '10',
+    'duration-s': '1',
+    ...over,
+  };
+  return Object.entries(flags).flatMap(([k, v]) => [`--${k}`, v]);
+}
+
+test('wr261204-y1.2: the CLI refuses bad flags before any connection', OPTS, async (t) => {
+  const echo = await startEcho();
+  t.after(() => echo.close());
+  const bad = [
+    ['synthetic network', { network: 'synthetic' }],
+    ['ws mode with an http URL', { mode: 'ws' }],
+    ['a host name in the label', { label: 'api.example.com' }],
+    ['an empty pool', { pool: '0' }],
+  ];
+  for (const [why, over] of bad) {
+    const res = await runCli(cliArgs(echo.httpUrl, over));
+    assert.equal(res.status, 2, `${why}: ${res.out}`);
+  }
+  assert.equal(echo.stats.connections, 0);
+  const ok = await runCli(cliArgs(echo.httpUrl));
+  assert.equal(ok.status, 0, ok.out);
+  assert.ok(echo.stats.connections > 0);
+});
+
+test('wr261204-y1.2: the CLI exits 3 on a 429 and writes no trace', OPTS, async (t) => {
+  const echo = await startEcho();
+  const dir = mkdtempSync(join(tmpdir(), 'net-capture-'));
+  t.after(async () => {
+    await echo.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  echo.setStatus(429);
+  const out = join(dir, 'trace.json');
+  const res = await runCli([...cliArgs(echo.httpUrl), '--out', out]);
+  assert.equal(res.status, 3, res.out);
+  assert.equal(existsSync(out), false);
+  assert.ok(echo.stats.requests > 0);
 });

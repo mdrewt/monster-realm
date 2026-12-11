@@ -766,3 +766,116 @@ test('wr261204-y1.6: a clean label and typed header pass', () => {
   const full = header({ network: 'wifi', side: 'wsl', route: 'overseas', speedIdleMs: 12.5 });
   assert.deepEqual(traceProblems(withHeader(full)), []);
 });
+
+// ---------- regressions ----------
+
+test('wr261204-y1.5: a deliver that throws leaves the rest queued, delivered in order', () => {
+  const clock = fakeClock();
+  const l = lane(clock, 0);
+  const got = [];
+  clock.set(150);
+  const at = l.send(() => {
+    throw new Error('deliver failed');
+  });
+  assert.equal(
+    l.send(() => got.push('b')),
+    at,
+  );
+  assert.equal(
+    l.send(() => got.push('c')),
+    at,
+  );
+  assert.throws(() => clock.advance(at), /deliver failed/);
+  assert.deepEqual(got, []);
+  assert.ok(clock.pending() > 0, 'no timer left armed after a deliver threw');
+  clock.advance(at);
+  assert.deepEqual(got, ['b', 'c']);
+});
+
+test('wr261204-y1.5: createLane refuses an invalid trace', () => {
+  const clock = fakeClock();
+  const opts = (trace) => ({
+    trace,
+    startMs: 0,
+    now: clock.now,
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+  });
+  assert.throws(() => createLane(opts({ header: { durationMs: 1000 }, rows: [[0, 0]] })));
+  assert.doesNotThrow(() => createLane(opts(LANE_TRACE())));
+});
+
+test('wr261204-y1.4: splice refuses a segment shorter than one send period', () => {
+  const a = text(grid(0, 10, 1000, 1));
+  const b = text(grid(5, 10, 1000, 2));
+  const spec = (segmentMs) => ({ transform: 'splice', params: { segmentMs }, seed: 0 });
+  assert.throws(() => transformTrace(a, spec(99.999), b));
+  assert.doesNotThrow(() => transformTrace(a, spec(100), b));
+});
+
+test('wr261204-y1.4: splice keeps the base only when both traces share it', () => {
+  const spec = { transform: 'splice', params: { segmentMs: 100 }, seed: 0 };
+  const a = text(grid(0, 10, 1000, 1), { baseMs: 1 });
+  const differ = text(grid(5, 10, 1000, 2), { baseMs: 2 });
+  const same = text(grid(5, 10, 1000, 2), { baseMs: 1 });
+  assert.equal(headOf(transformTrace(a, spec, differ)).baseMs, undefined);
+  assert.equal(headOf(transformTrace(a, spec, same)).baseMs, 1);
+});
+
+test('wr261204-y1.4: step refuses an instant outside the trace', () => {
+  const spec = (atMs) => ({ transform: 'step', params: { atMs, deltaMs: 1 }, seed: 0 });
+  assert.throws(() => transformTrace(SRC(), spec(-1)));
+  assert.throws(() => transformTrace(SRC(), spec(1000)));
+  assert.doesNotThrow(() => transformTrace(SRC(), spec(0)));
+  assert.doesNotThrow(() => transformTrace(SRC(), spec(999)));
+});
+
+/** Writes `files` (relative path to text) into a fresh directory and returns its report. */
+function checkFiles(files) {
+  const dir = mkdtempSync(join(tmpdir(), 'net-profiles-'));
+  for (const [rel, body] of Object.entries(files)) {
+    const parts = rel.split('/');
+    if (parts.length > 1) mkdirSync(join(dir, ...parts.slice(0, -1)), { recursive: true });
+    writeFileSync(join(dir, ...parts), body);
+  }
+  return new Map(checkProfilesDir(dir).map((e) => [e.file, e.problems]));
+}
+const GOOD_TEXT = () => serializeTrace(withHeader(header()));
+
+test('wr261204-y1.6: a host or address in a file or directory name is flagged', () => {
+  const names = ['api.example.com.json', '10-0-0-1.rtt.json', 'my.host.example/fixture-a.json'];
+  const report = checkFiles(Object.fromEntries(names.map((n) => [n, GOOD_TEXT()])));
+  for (const name of names) {
+    const problems = report.get(name);
+    assert.ok(problems, `no entry for ${name}`);
+    assert.ok(has(problems, 'file name'), `${name}: ${JSON.stringify(problems)}`);
+  }
+});
+
+test('wr261204-y1.6: label-like file names with direction or transform tags pass', () => {
+  const names = [
+    'd1-wifi-peak-near-wsl.rtt.json',
+    'd1-wifi-peak-near-wsl.down.stall-7.json',
+    'recorded/fixture-a.json',
+  ];
+  const report = checkFiles(Object.fromEntries(names.map((n) => [n, GOOD_TEXT()])));
+  assert.equal(report.size, names.length);
+  for (const name of names) assert.deepEqual(report.get(name), [], name);
+});
+
+test('wr261204-y1.6: a file that is not .json is not a trace', () => {
+  const report = checkFiles({ 'README.md': 'notes\n', 'fixture-a.json': GOOD_TEXT() });
+  const problems = report.get('README.md');
+  assert.ok(has(problems, 'not a trace'), JSON.stringify(problems));
+  assert.deepEqual(report.get('fixture-a.json'), []);
+});
+
+test('wr261204-y1.6: a valid trace not in the canonical form is flagged', () => {
+  const report = checkFiles({
+    'fixture-a.json': JSON.stringify(withHeader(header())),
+    'fixture-b.json': GOOD_TEXT(),
+  });
+  const problems = report.get('fixture-a.json');
+  assert.ok(has(problems, 'canonical'), JSON.stringify(problems));
+  assert.deepEqual(report.get('fixture-b.json'), []);
+});
