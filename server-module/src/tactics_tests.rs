@@ -479,6 +479,11 @@ pub(crate) fn world(fx: &Fixture) -> World<'_> {
         .scannable()
         .unique()
         .auto_inc(|r| r.id, |r, id| r.id = id);
+    // A battler's step applied at accept, and the lock a battle start grants, may publish a
+    // `move_event`.
+    let _ = fx
+        .table_keyed::<crate::schema::MoveEvent, u32>("move_event", "zone_id", |r| r.zone_id)
+        .writable();
     let w = World {
         battles: fx
             .table_keyed::<Battle, u64>("battle", "battle_id", |r| r.battle_id)

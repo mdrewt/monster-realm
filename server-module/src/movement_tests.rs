@@ -629,6 +629,10 @@ mod nh {
     /// published queue + ack), both battle-role indexes (the ADR-0122 SSOT), and
     /// the growth tail's monster / monster_pub / trade_offer / species rows.
     fn world(fx: &Fixture) -> World<'_> {
+        // An input applied at accept may publish a `move_event`.
+        let _ = fx
+            .table_keyed::<crate::schema::MoveEvent, u32>("move_event", "zone_id", |r| r.zone_id)
+            .writable();
         let _ = fx.table_keyed::<Player, u64>("player", "entity_id", |r| r.entity_id);
         let _ = fx.table_keyed::<Character, u32>("character", "zone_id", |r| r.zone_id);
         let _ = fx.table::<Battle>("battle", "opponent_identity", |r| r.opponent_identity);
@@ -11320,7 +11324,7 @@ mod nh {
                     T0,
                     game_core::STEP_MS,
                     Some(MoveKind::Step(d)),
-                    false,
+                    true,
                     None,
                     IDLE_SINCE
                 )
@@ -11446,7 +11450,7 @@ mod nh {
                     T0,
                     game_core::STEP_MS,
                     Some(MoveKind::Step(d)),
-                    false,
+                    true,
                     None,
                     IDLE_SINCE
                 )
@@ -12535,7 +12539,7 @@ mod nh {
                     T0 + 400,
                     game_core::STEP_MS,
                     Some(MoveKind::Step(dir)),
-                    false,
+                    true,
                     due_at_250(),
                     T0 + 200
                 )

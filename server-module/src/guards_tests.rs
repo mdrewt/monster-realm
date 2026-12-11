@@ -2521,6 +2521,9 @@ fn enqueue_move_without_a_party_reads_no_trade_offer_index_wr261204_x3() {
     use game_core::{Direction, MoveInput, TilePos};
 
     let fx = crate::native_host_tests::fixture();
+    let _ = fx
+        .table_keyed::<crate::schema::MoveEvent, u32>("move_event", "zone_id", |r| r.zone_id)
+        .writable();
     let me = ts0b_id(TS0B_OWNER);
     let players = fx
         .table::<crate::schema::Player>("player", "identity", |r| r.identity)

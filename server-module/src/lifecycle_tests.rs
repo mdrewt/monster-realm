@@ -1520,6 +1520,10 @@ mod walk_rejoin {
             flags: vec![crate::npc::STARTER_CLAIMED_FLAG.to_string()],
             done_quests: vec![],
         });
+        // A step applied at accept may publish a `move_event`.
+        let _ = fx
+            .table_keyed::<crate::schema::MoveEvent, u32>("move_event", "zone_id", |r| r.zone_id)
+            .writable();
         T {
             sessions: fx
                 .table::<PlayerSession>("player_session", "identity", |r| r.identity)
