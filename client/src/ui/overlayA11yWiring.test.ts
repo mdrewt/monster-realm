@@ -223,8 +223,8 @@ const asyncNoop = async (): Promise<void> => {};
  *   * thirteen with a `show()`;
  *   * `dialogueView` / `questLogView` / `healView`, which have NO `show()` and open on the
  *     `render(vm | null)` null -> non-null EDGE (criterion A11Y-34);
- *   * `claimView`, which has both and is body-appended by its own `ensureElement` — `show()` is
- *     used, which is the door `main.ts` calls.
+ *   * `claimView`, which has both and is body-appended by `ensureElement` (ui/domParts.ts) —
+ *     `show()` is used, which is the door `main.ts` calls.
  *
  * WHICH DOOR, AND WHERE THAT IS NOT THE PRODUCTION ONE. Two entries drive a door the shipped
  * caller does not, and neither is a false pass — both views derive `visible` LIVE from the DOM

@@ -17,6 +17,7 @@
 // ★ FOCUS: the open edge seats Retry (No when it opens armed); on an open gate only the arm and
 // disarm edges move it (No, then Continue — reseatRow, ui/screens/profileScreen.ts); closing
 // blurs a focused control so focus is never left in a hidden subtree.
+import { ensureElement, frameAnchor } from './domParts';
 import { type RowOp, reseatRow, rowStep } from './screens/profileScreen';
 import type { SessionViewModel } from './sessionModel';
 
@@ -25,26 +26,6 @@ export interface SessionViewHandlers {
   readonly onContinueConfirmed: () => void;
   readonly onConfirmCancelled: () => void;
   readonly onRetry: () => void;
-}
-
-function ensureElement(id: string, tag = 'div', parent: HTMLElement = document.body): HTMLElement {
-  const found = document.getElementById(id);
-  if (found) return found;
-  const el = document.createElement(tag);
-  el.id = id;
-  el.style.display = 'none';
-  parent.appendChild(el);
-  return el;
-}
-
-/** Where a constructed frame lives (B3): the frame layer inside #game-screen, else the game
- *  screen, else <body> for a shell-less boot. */
-function frameAnchor(): HTMLElement {
-  return (
-    document.getElementById('frame-layer') ??
-    document.getElementById('game-screen') ??
-    document.body
-  );
 }
 
 export class SessionView {

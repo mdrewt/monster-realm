@@ -45,9 +45,10 @@ afterEach(async () => {
   await flushMacrotask();
 });
 
-// claimView.ts's `ensureElement` creates every node fresh whenever the DOM lacks it (it is never
-// rendered by index.html), so no manual fixture is needed — a clean `document.body` per test
-// (the file-level beforeEach above) is what makes each `new ClaimView(...)` build fresh nodes.
+// The `ensureElement` claimView.ts uses (ui/domParts.ts) creates every node fresh whenever the
+// DOM lacks it (it is never rendered by index.html), so no manual fixture is needed — a clean
+// `document.body` per test (the file-level beforeEach above) is what makes each
+// `new ClaimView(...)` build fresh nodes.
 
 function makeHandlers(): ClaimViewHandlers {
   return {

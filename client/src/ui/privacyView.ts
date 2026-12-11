@@ -35,6 +35,7 @@
 // (`privacy.confirm.delete` / `privacy.confirm.keep`) in render(). Every vm label is
 // `privacyBanner.ts` copy, rendered raw.
 
+import { ensureElement, frameAnchor } from './domParts';
 import { t } from './i18n/resolver';
 import type { PrivacyViewModel } from './privacyBanner';
 import { type RowSection, reseatRow } from './screens/profileScreen';
@@ -54,28 +55,6 @@ export interface PrivacyViewHandlers {
   /** A row outside this section that is always enabled (the frame's Close): where focus goes
    *  when a render refuses the focused control (header). Absent, focus is left where it is. */
   readonly fallbackRow?: () => HTMLElement | undefined;
-}
-
-/** Find an existing element or create a hidden one appended to `parent` (<body> by default), so
- *  the shell works whether or not index.html declares it (it never does — see the header). */
-function ensureElement(id: string, tag = 'div', parent: HTMLElement = document.body): HTMLElement {
-  const found = document.getElementById(id);
-  if (found) return found;
-  const el = document.createElement(tag);
-  el.id = id;
-  el.style.display = 'none';
-  parent.appendChild(el);
-  return el;
-}
-
-/** Where the section is built before the Profile frame takes it (B3, CTL8H.1): the frame layer
- *  inside #game-screen, else the game screen, else <body> for a shell-less boot. */
-function frameAnchor(): HTMLElement {
-  return (
-    document.getElementById('frame-layer') ??
-    document.getElementById('game-screen') ??
-    document.body
-  );
 }
 
 export class PrivacyView implements RowSection {
