@@ -1118,8 +1118,10 @@ fn battle_allowance_after_input(ctx: &ReducerContext, reducer: &str) -> Result<O
 /// (`request_relocation`) ends both: it clears the queue and sets the allowance
 /// to 0.
 ///
-/// Writes only the private `move_intent` row, and nothing when `player` has no
-/// `player` row or no intent row. A start made by a step (a wild battle) reads
+/// Writes the private `move_intent` row and, when `end_hold` finds a walk to
+/// stop, publishes a `move_event` of kind `stop` with it (`StopEncounter` from
+/// `start_wild_tactical`, `StopLock` from `start_pvp_tactical`). Writes nothing
+/// when `player` has no `player` row or no intent row. A start made by a step (a wild battle) reads
 /// the row as that step's write left it.
 pub(crate) fn grant_lock_allowance(ctx: &ReducerContext, player: Identity, stop: MoveEventKind) {
     let Some(p) = ctx.db.player().identity().find(player) else {

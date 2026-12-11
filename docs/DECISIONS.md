@@ -326,12 +326,16 @@ currency grant is the asymmetry design §7 removes); a second caller of the rati
 
 Views, deploy, settlement and the erase step: `ARCHITECTURE.md` "Schema and privacy model".
 
-## Movement intent is private; the tick publishes it
+## Movement is public; only the raw input queue is private
 
-**Decision.** A player's movement intent (the undrained queue and the monotonic seq guard) is
-stored in the private `move_intent` table, one row per player character. The intent reducers, a
-battle start setting the lock allowance and a battle's finish asking for a relocation write that
-row and, under `Tick`, touch no public row; `lock_allowance` and `pending_relocation` are part of the private
+**Decision.** Movement is public: every other player in a zone must see each character in it
+walk (decision issue <https://github.com/mdrewt/monster-realm/issues/983>). The zone's
+`movement_tick` publishes every step on the character's public `character` row, and under
+`Accept` each change of input is also published as it is accepted, as a `move_event` row (below).
+What stays private is the raw input: the undrained queue and the monotonic seq guard, with the
+walk state and the event ledger, in the private `move_intent` table, one row per player
+character. The intent reducers, a battle start setting the lock allowance and a battle's finish
+asking for a relocation write that row and, under `Tick`, touch no public row; `lock_allowance` and `pending_relocation` are part of the private
 row and are never published. The zone's `movement_tick`
 is the only writer of the published queue and ack on the `character` row: it copies the private
 pair there in the update that carries the position, writes the row only when something changed, and
@@ -359,7 +363,8 @@ own slide runs on a local clock, remote playback on arrival times and write stam
 Under `Accept` the module also publishes each change in a character's input, as one
 row of the public event table `move_event`: the first move after rest, a move in another
 direction, a turn, the first bump of a run, a jump, and a stop (a release, a battle lock, an
-encounter, a warp). A steady step and a steady bump publish nothing; the tick's row carries
+encounter, a warp; a battle lock, an encounter or a warp publishes one only for a character that
+has stepped onto a new tile since its press and whose hold is in force). A steady step and a steady bump publish nothing; the tick's row carries
 them. It is the one public write `apply_at_accept` makes besides a warp's `arrive`, and an
 event table stores nothing: the row goes to the zone's subscribers with the transaction. A
 token bucket per character (three events a second, a burst of four) skips an over-budget event
@@ -374,7 +379,7 @@ beside its rows and keeps the newest eight a character; nothing drawn reads them
 no event is published. The table is in protocol 13; a client built at 11 or 12 is still served.
 
 **Why.** A public row written per input is delivered to every subscriber of the table, so the
-deliveries grow with the square of the players walking. With intent private, a walking character
+deliveries grow with the square of the players walking. With the input queue private, a walking character
 costs one public row write per step. An owner-scoped view for the ack would be evaluated on the
 module's single reducer thread for every subscriber on every write, which costs more of that thread
 than the bytes it saves. Publishing position, queue and ack as one row in one transaction also
@@ -393,8 +398,13 @@ row. The price is the zone where everyone taps: 48 tap-walking bots cost a subsc
 2026-12-11 that a full zone of 48 clients all tapping or reversing five times a second is not a
 case to hold the table back for, and that the `Direction` columns and the rule that a
 run-ending change ends the press's claim to a stop are kept (decision issue
-<https://github.com/mdrewt/monster-realm/issues/983>); the modelling the movement design asks
-for when such a zone is over the budget is owed before `wr261204-y2` depends on stops. The enum
+<https://github.com/mdrewt/monster-realm/issues/983>). On the same issue the operator answered
+that movement is not private, meaning other players must see it, and left the remaining points
+to judgment; they are kept as built: `accepted_at_ms` and the stop kinds stay public
+(`ARCHITECTURE.md` "Accepted exposures"), and a battle start or a warp publishes its stop only
+when there is a walk to stop (without it the one-plus-steps bound does not hold). The modelling
+the movement design asks for when such a zone is over the budget is filed as a follow-up
+(`R-wr261204-y-NOTEF7E1BF`), to be done before `wr261204-y2` depends on stops. The enum
 columns spare the client a copy of the direction codes.
 
 **Rules out.** A `character` or `player` write in an intent reducer; a view or a second public
@@ -641,8 +651,8 @@ clears the held set. A zone warp keeps the held set across the prediction reset;
 not.
 
 A second sender is built behind `VITE_MR_MOVE_SENDER=cadence` for a server that applies a move
-when it accepts it (`game_core::MOVE_APPLY = Accept`), and is not in use ("Movement intent is
-private; the tick publishes it"). It replaces one step in flight and the slow link's second step:
+when it accepts it (`game_core::MOVE_APPLY = Accept`), and is not in use ("Movement is public;
+only the raw input queue is private"). It replaces one step in flight and the slow link's second step:
 a held walk's `Step` leaves on the frame the own predicted slide ends, one per `STEP_MS` on any
 link, with at most two `Step` calls whose reducer promise has not settled, and the reconcile
 sends nothing. A turn in place takes `TURN_MS` (150 ms) there, so a hold from another facing

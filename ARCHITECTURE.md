@@ -332,8 +332,9 @@ in the private `move_intent` table, one row per player character keyed by
 nothing sets in the mode in use. `guards::authorize_move` rejects a
 seq at or below that value, and the reducer then writes the queue and the new seq in
 one `move_intent` update. An accepted input reads the caller's `player` row for its
-entity id, reads no `character` row, and writes neither, so it changes nothing any
-client subscribes to.
+entity id and reads no `character` row. Under `Tick` it writes neither, so no client sees it
+until the tick publishes it; under `Accept` it may also publish a `move_event` (below), and a
+warp taken at once writes the `character` row.
 
 The same write records the held direction: a `Face(d)` or `Step(d)` accepted outside a battle
 sets `move_intent.held` to `d` and `held_until_ms` to its time plus `game_core::HELD_TTL_MS`
@@ -390,7 +391,8 @@ the allowance is never published. The tick writes a drained step's
 a wild battle it starts sets the allowance on the stored row from the queue that remains (the
 start reads that row) and is published with that queue in the same update. During a battle `enqueue_move` and
 `set_move` admit an input only while the caller's allowance is above 0; an admitted input takes one
-in the same `move_intent` write and writes nothing else. With none left they refuse, before the seq
+in the same `move_intent` write and, under `Tick`, writes nothing else (under `Accept` its move
+is published as a `move_event` like any other, and no stop follows it). With none left they refuse, before the seq
 guard and before any write; `clear_queue` stays allowed and does not change the allowance. The
 tick drains a battler's queue like anyone else's, one input a tick, but a battler's step starts no
 wild battle and draws nothing from the random stream. So after a start a battler moves at most
@@ -1173,12 +1175,13 @@ body is the whole security boundary.
 - **Accepted exposures.** `trade_offer` is public, so the amounts in a row still
   draining from it reveal a lower bound on the offering player's balance; no reducer
   adds rows. The display cards in an offer carry public-projection fields only.
-  `move_event` is public, and any client may subscribe every zone's rows. The tile, the
+  `move_event` is public, as movement is meant to be (`docs/DECISIONS.md` "Movement is public;
+  only the raw input queue is private"), and any client may subscribe every zone's rows. The tile, the
   facing and the seq are what the character's row publishes a tick later. Two things are in no
   other public row: `accepted_at_ms`, the millisecond the server accepted each change of
   input, and the kind of a stop, where `StopEncounter` says a wild battle began on that tile
-  and `StopLock` a battle with another player. No row is published while `MOVE_APPLY` is
-  `Tick`.
+  and `StopLock` a battle with another player. Both were kept on monster-realm#983. No row is
+  published while `MOVE_APPLY` is `Tick`.
 - **Data lifecycle.** `schema::DATA_LIFECYCLE_MANIFEST` gives every table a deletion
   policy (Erase, Anonymize, ViaJoin, NotOwned), a written basis, and an `exportable`
   flag. A test in `accounts_tests.rs` compares it with the generated module

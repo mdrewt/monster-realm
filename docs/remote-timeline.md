@@ -3,9 +3,10 @@
 **What this records.** How far a second player's screen runs behind a walker's own screen in the
 build as it ships, measured with a two-browser rig that later changes are compared against; what
 that screen draws through a turn, a stop, a stalled uplink and a zone of fifteen walkers; and
-two gates for changing it: a public intent event, and confirmed reads. Nothing here changes the
-game. The module with the event table, the probes and the bot are scratch builds ("How to
-repeat").
+two gates for changing it: a public intent event, and confirmed reads. The probes, the bots,
+the per-input event table of "A per-zone filtered subscription delivers" and the `Accept` build
+of "Move events: measured, not in use" are scratch builds ("How to repeat"). The module's own
+`move_event` table ships, and publishes nothing while the build runs `Tick`.
 
 - From rest on a local link, B's screen first moves the walker 132 to 141 ms after A's keydown
   on average (60 and 30 Hz) and 272 ms at worst. With 100 ms added each way it is 333 to 336 ms
