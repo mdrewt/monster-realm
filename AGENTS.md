@@ -44,9 +44,10 @@ a crate with no diff is skipped; CI gates the server crate alone).
 ## Code navigation
 
 Graph tools first, Read/Grep as the fallback (harness `code-intel` skill): CodeGraph
-(`.codegraph/`; a slice worktree is seeded with the harness's `mr-cg-index <worktree>`, which
-leaves `<worktree>/.codegraph/codegraph.db`, and re-synced with `codegraph sync <worktree>`
-after edits) and codebase-memory-mcp (a master
-snapshot; a worktree with a code diff gets its own, `mr-cg-index --cbm`, queried with
-`mr-cg-index --cbm-query <worktree> <tool> ...`). Before changing a shared `game-core` signature, list its callers from both graphs
-plus a grep for dynamically invoked names.
+and codebase-memory-mcp (cbm). The harness's `mr-cg-index <worktree>` indexes a slice worktree
+for both (it leaves `<worktree>/.codegraph/codegraph.db`); re-run it after each edit batch. A loop
+builder's cbm MCP normally serves its slice worktree (`index_status` shows which index answered);
+other sessions reach a worktree's cbm index with `mr-cg-index --cbm-query <worktree> <tool> ...`.
+Before changing a shared `game-core` signature, list its callers with CodeGraph
+(`callers -l 50`) plus a grep for `<fn>(` (calls through objects and callbacks); cbm answers
+set questions and `detect_changes`.

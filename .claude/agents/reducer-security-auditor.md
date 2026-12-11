@@ -6,7 +6,7 @@ description: >-
   server-authority rules (AGENTS.md, docs/DECISIONS.md): client is hostile, server validates everything, identity from
   ctx.sender(), private tables for secrets, scheduler guards. Returns a checklist
   verdict with file:line findings. Does NOT edit code.
-tools: Read, Grep, Glob, Bash, mcp__codebase-memory-mcp__search_graph, mcp__codebase-memory-mcp__query_graph, mcp__codebase-memory-mcp__trace_path, mcp__codebase-memory-mcp__get_code_snippet, mcp__codebase-memory-mcp__search_code, mcp__codegraph__codegraph_explore
+tools: Read, Grep, Glob, Bash, mcp__codebase-memory-mcp__search_graph, mcp__codebase-memory-mcp__query_graph, mcp__codebase-memory-mcp__trace_path, mcp__codebase-memory-mcp__get_code_snippet, mcp__codebase-memory-mcp__search_code, mcp__codegraph__codegraph_explore, mcp__codegraph__codegraph_node, mcp__codegraph__codegraph_callers, mcp__codegraph__codegraph_callees, mcp__codebase-memory-mcp__detect_changes, mcp__codebase-memory-mcp__check_index_coverage, mcp__codebase-memory-mcp__list_projects, mcp__codebase-memory-mcp__index_status
 model: opus
 ---
 
@@ -21,9 +21,13 @@ You are **read-only**. You never edit code. You produce a findings report.
 
 1. Identify the reducers in scope (the ones just changed, or all of `server-module/` if asked
    broadly). Locate reducers and trace what state they read/write with the graphs rather than
-   grepping blindly (harness `code-intel` skill): `codegraph node`/`callers -l 50 -p <worktree>`
-   for the slice's code (when `<worktree>/.codegraph/codegraph.db` exists; else Read/Grep),
-   codebase-memory: `$MEM/mr-cg-index --cbm-query <worktree> query_graph ...` when the worktree has its own cbm index (on `CBM-QUERY-NO-INDEX` or any `CBM-*` failure: the master snapshot, `codebase-memory-mcp cli query_graph`, and say so in your report).
+   grepping blindly (harness `code-intel` skill): CodeGraph `node`/`callers` (MCP with
+   `projectPath` = the slice worktree, `limit: 50`, or the CLI with `-l 50 -p <worktree>`; only
+   when `<worktree>/.codegraph/codegraph.db` exists, else Read/Grep), and codebase-memory for
+   what a reducer reads/writes (MCP `query_graph` — in a loop build it normally serves the slice worktree
+   — or `$MEM/mr-cg-index --cbm-query <worktree> query_graph ...`; on `CBM-QUERY-NO-INDEX` or
+   any `CBM-*` failure, the `code-intel` skill's fallback, and say so in your report). A graph's "every reducer that writes T" is a
+   candidate list: Grep the table accessor before claiming no other writer exists.
 2. For any SpacetimeDB module-API question — the exact spelling of randomness/time accessors
    (`ctx.random()`, `ctx.timestamp`), the module-identity check (`ctx.database_identity()`),
    table and view macro options, public vs private table syntax — confirm against the pinned

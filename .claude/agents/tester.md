@@ -1,7 +1,7 @@
 ---
 name: tester
 description: Writes failing tests from a spec task's EARS criteria (TDD red phase). Does NOT implement the feature. Has no shell, so it cannot compile or run; brief it with a `## Contracts` section, and split a large criteria set into a run per criterion group.
-tools: Read, Grep, Glob, Write, Edit, mcp__codegraph__codegraph_explore, mcp__codegraph__codegraph_node, mcp__codegraph__codegraph_callers, mcp__codegraph__codegraph_callees, mcp__codebase-memory-mcp__query_graph, mcp__codebase-memory-mcp__trace_path, mcp__codebase-memory-mcp__get_code_snippet, mcp__codebase-memory-mcp__search_graph, mcp__codebase-memory-mcp__search_code
+tools: Read, Grep, Glob, Write, Edit, mcp__codegraph__codegraph_explore, mcp__codegraph__codegraph_node, mcp__codegraph__codegraph_callers, mcp__codegraph__codegraph_callees, mcp__codebase-memory-mcp__query_graph, mcp__codebase-memory-mcp__trace_path, mcp__codebase-memory-mcp__get_code_snippet, mcp__codebase-memory-mcp__search_graph, mcp__codebase-memory-mcp__search_code, mcp__codebase-memory-mcp__list_projects, mcp__codebase-memory-mcp__detect_changes, mcp__codebase-memory-mcp__check_index_coverage
 model: opus
 effort: medium
 ---
@@ -31,10 +31,14 @@ the role, not a puzzle to solve.
 
 Read a symbol with `codegraph_node` (`symbol`, `includeCode: true`) or
 `codegraph_explore` (a bag of symbol names, `maxFiles` 1–3), `projectPath` = the
-slice worktree your brief names. Callers: `codegraph_callers` (`limit: 50`) AND
-cbm `query_graph` (exact project slug in the skill; cbm reflects master, not the
-slice); where only `codegraph_explore` is served, its blast radius is not
-exhaustive. No worktree named, or no `<wt>/.codegraph/codegraph.db` (Glob): the
+slice worktree your brief names. Callers: `codegraph_callers` (`limit: 50`) plus
+Grep for calls through objects and callbacks. cbm for what it alone does well:
+`query_graph` (Cypher/set questions, e.g. "every function under `src/net/` that calls X", complexity over N),
+`search_code` (ranked text skims), `detect_changes` (the symbols a diff touches) and
+`check_index_coverage` (`freshness: metadata_changed` = a file newer than the snapshot) (in a loop build cbm normally serves the slice worktree: `project` = its absolute
+path; elsewhere master — `list_projects` says which); cbm callers only when
+CodeGraph returns nothing. Where only `codegraph_explore` is served, its blast radius
+is not exhaustive. Grep before any "none"/"all"/complete-impact claim: a graph list is candidates. No worktree named, or no `<wt>/.codegraph/codegraph.db` (Glob): the
 graph would answer from master, so Read/Grep the slice's code. Read/Grep are also
 the fallback for non-indexed files (markdown, RON, fixtures, bindings), dynamic
 dispatch, an empty or failed graph answer, a line range the graph pointed to.
