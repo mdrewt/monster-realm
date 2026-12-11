@@ -2677,7 +2677,11 @@ through an `ip:` name the world has not confirmed, for a caller that holds anoth
 character, and, under one reason, while either identity is in an ongoing battle or a trade or the
 source's account is pending deletion. A move admits nobody, and leaves the source unadmitted where
 the rule was refusing it. Finished battles and the rows about the source's own connection, admission
-and login stay under the source.
+and login stay under the source. An identity that owns a character keeps its `world_account` row
+through its own unbind and through the owner's drop, so the handle stays tied to the character and
+the account's next check from another identity is a move. The unbind then erases the binding and
+nonce alone; the drop also withdraws the identity's admission row and takes its handle off the
+host's list.
 
 **Why.** An account owns the game once, and a browser connects under a fresh identity at every
 session, so without a move a returning player would start over or hold one character per browser
@@ -2704,21 +2708,35 @@ is the name's own. A pending deletion keeps the
 character under the identity its cascade is keyed on. One reason covers the three states of the
 other identity so the answer tells a ticket's holder nothing about it. The relay moves too: an
 identity the access rule has not admitted reaches the world only through it, and the owner already
-holds the database.
+holds the database. A handle freed while its identity keeps the character reads as a new account at
+the next check: that identity's join makes a second character with a second starter, and the first
+is out of the account's reach. The row stays whole, read by the access rule and the ownership gate
+as any row is, because a row those rules treated as absent would need a stored state, a new column
+or table. So the unbind writes nothing that admits its caller. The drop is the owner's call to put
+an identity out, and it withdraws what admits a row holder under each rule: the admission row under
+`Password`, the listed handle under `Allowlist`. The owner's own handle stays listed, as under every
+other write of the list.
 
 **Rules out.** `accounts::rekey_all` for a move; re-keying a `player`, `character` or `move_intent`
 row to another identity; a marker, a zeroed row or a tombstone left at the source; a second
 character for one handle; a move through an `ip:` name the world has not confirmed; a move out of
 a battle, a trade or a pending deletion; a log line inside the transaction (its body may run
 twice); a refusal reason that tells which state the other identity is in; an unbind or a drop that
-clears a `world_move` row; a move that leaves the source admitted where the rule was refusing it.
+clears a `world_move` row; an unbind or a drop that erases the `world_account` row of an identity
+that owns a character; an unbind that writes its caller's admission row or the host's list while the
+row stays; a move that leaves the source admitted where the rule was refusing it.
 Defaults the operator may overrule: a ticket is a bearer credential for its 60 s, so whoever
 redeems it first names the identity the character moves to; `playtest_event` rows, seven-day telemetry of the source's battles, stay under the
 source as finished battles do; a move has no cooldown, so two clients of one account can move a
 character back and forth at the rate the check budget allows; a `world_move` row of an identity
-that never returns is kept; and `unbind_world_account`, the owner's `drop_world_binding` and a
-guest claim free a handle while its identity keeps the character, after which a check from another
-identity starts a second character.
+that never returns is kept; a character whose account the service has stopped answering for stays
+under its identity, since no unbind frees it for another account and a world build holds no login to
+delete it by (the database owner can delete the rows); a drop under `Open` leaves a character owner
+entitled and its handle among those a later change to `Allowlist` lists; after the drop of a
+character owner the account is refused under `Allowlist` until the owner lists its handle again, and
+listing it before the account has checked in from its new identity lets the dropped identity in; and
+a guest claim frees the retired guest's handle while its character plays on under the claimer, after
+which a check under that handle starts a second character.
 
 What a move carries, deletes and leaves, its refusals, admission, deletion and export, and the
 tests: `ARCHITECTURE.md` "server-module: the authority", Private worlds; the measured cost:
@@ -2999,14 +3017,17 @@ who gave the password. Turning the list on must not
 lock out the people playing, the host first, so the list keeps an account's handle, not an
 identity: the handle is the same whichever identity the account plays under. The `world_account`
 and admission rows already say who the rule let in, so the list is made from them with no new
-table. Nothing bounds `world_account`: a row stays until its identity unbinds, the owner drops
-it, a claim retires its identity or its account is deleted. A change to `Allowlist` lists the
+table. Nothing bounds `world_account`: a row stays until its identity unbinds or the owner drops
+it (either while it owns no character), a claim retires its identity or its account is deleted. A change to `Allowlist` lists the
 handle of every row whose identity the rule in force admitted, so a row left under a guest
 identity a claim retires would be listed by a later change; the claim erases it. With more than 256
 such handles the change to `Allowlist` is refused, and `drop_world_binding` is the owner's
 reducer for bringing them under the bound; a drop that erases a `world_account` row takes that
 identity's admission row with it under every rule, as its own unbind does, so the owner admits
-again a player it means to keep. A handle stands for one person's account in this world, and an
+again a player it means to keep. The row of an identity that owns a character stays through a drop
+("One character per account in a world"), which takes its admission row and its listed handle: it
+counts toward the bound under `Open`, and under `Password` it is not among the handles a change
+lists. A handle stands for one person's account in this world, and an
 account's deletion erases what identifies its player, so the cascade delists it. That is a default taken while the
 operator's decision is open (<https://github.com/mdrewt/monster-realm/issues/886>): the alternative
 not taken is to keep the entry as host-owned data and document the retention. It is reversible: one
