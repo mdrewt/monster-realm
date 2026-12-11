@@ -1698,6 +1698,9 @@ mod nh_range {
             stepped_since_press: false,
             pending_effect: None,
             prev_slot_start_ms: slot_start_ms - game_core::STEP_MS,
+            run_open: false,
+            event_debt: 0,
+            event_debt_at_ms: 0,
         }
     }
 

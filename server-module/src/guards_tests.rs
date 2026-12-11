@@ -2400,6 +2400,9 @@ fn enqueue_move_without_a_party_reads_no_trade_offer_index_ts0b() {
         stepped_since_press: false,
         pending_effect: None,
         prev_slot_start_ms: 0,
+        run_open: false,
+        event_debt: 0,
+        event_debt_at_ms: 0,
     });
     players.seed(&crate::schema::Player {
         identity: me,
@@ -2556,6 +2559,9 @@ fn enqueue_move_without_a_party_reads_no_trade_offer_index_wr261204_x3() {
         stepped_since_press: false,
         pending_effect: None,
         prev_slot_start_ms: 0,
+        run_open: false,
+        event_debt: 0,
+        event_debt_at_ms: 0,
     });
     players.seed(&crate::schema::Player {
         identity: me,

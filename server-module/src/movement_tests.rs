@@ -572,6 +572,9 @@ mod nh {
             stepped_since_press: false,
             pending_effect: None,
             prev_slot_start_ms: 0,
+            run_open: false,
+            event_debt: 0,
+            event_debt_at_ms: 0,
         }
     }
 
@@ -11217,6 +11220,9 @@ mod nh {
                 slot_dur_ms: dur,
                 prev_kind: kind,
                 prev_slot_start_ms: start,
+                run_open: false,
+                event_debt: 0,
+                event_debt_at_ms: 0,
                 ..intent(1, vec![], 0)
             }
         }
@@ -11883,6 +11889,9 @@ mod nh {
                 slot_dur_ms: 200,
                 prev_kind: Some(MoveKind::Step(dir)),
                 prev_slot_start_ms: T0 + 200,
+                run_open: false,
+                event_debt: 0,
+                event_debt_at_ms: 0,
                 pending_effect: Some(PendingEffect {
                     kind: EffectKind::Warp,
                     due_ms: T0 + 250,
@@ -11967,6 +11976,9 @@ mod nh {
                 slot_dur_ms: 200,
                 prev_kind: Some(MoveKind::Step(d)),
                 prev_slot_start_ms: T0 + 200,
+                run_open: false,
+                event_debt: 0,
+                event_debt_at_ms: 0,
                 lock_allowance: 1,
                 pending_relocation: wo_request(),
                 ..seeded(0, p, d, idle())
@@ -12003,6 +12015,9 @@ mod nh {
                 slot_dur_ms: 200,
                 prev_kind: Some(MoveKind::Step(d)),
                 prev_slot_start_ms: T0 - 300,
+                run_open: false,
+                event_debt: 0,
+                event_debt_at_ms: 0,
                 pending_relocation: wo_request(),
                 ..seeded(0, p, d, idle())
             });
@@ -12857,6 +12872,9 @@ mod nh {
                 slot_dur_ms: game_core::STEP_MS,
                 prev_kind: Some(MoveKind::Step(Direction::South)),
                 prev_slot_start_ms: slot_start - game_core::STEP_MS,
+                run_open: false,
+                event_debt: 0,
+                event_debt_at_ms: 0,
                 ..intent(eid, vec![], 0)
             });
             q.conv.seed(&qf5_conversation(CONV_OWNER, CONV_NPC));

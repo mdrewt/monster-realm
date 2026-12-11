@@ -92,6 +92,32 @@ pub enum MoveInput {
     Face(Direction),
 }
 
+/// What one `move_event` row reports about a character's walk: a change of input the
+/// server accepted, or a stop (`move_event::input_event`, `move_event::stop_event`).
+///
+/// Variants are TAIL-APPENDED only: the `SpacetimeType` derive encodes them
+/// positionally in `move_event.kind` (the spacetime-type-snapshot eval pins the order).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "spacetimedb", derive(spacetimedb::SpacetimeType))]
+pub enum MoveEventKind {
+    /// A step onto the next tile that is not a steady one.
+    Move,
+    /// A turn in place.
+    Turn,
+    /// The first bump of a run against a wall.
+    Bump,
+    /// A hop along the facing.
+    Jump,
+    /// The player let go of the direction it held.
+    StopReleased,
+    /// A battle start locked the walk.
+    StopLock,
+    /// The walk ended on a warp tile and the character left through it.
+    StopWarp,
+    /// A step started a wild battle.
+    StopEncounter,
+}
+
 /// What kind of wild encounter a map tile can start: the encounter column of the
 /// terrain class table (`TileKind::encounter_kind`). A zone's encounter table
 /// holds one rate per kind (`taming::EncounterTable::rates`); `None` tiles never

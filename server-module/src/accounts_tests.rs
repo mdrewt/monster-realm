@@ -4405,6 +4405,9 @@ fn rb72_resolve_all_live_interactions_leaves_presence_rows() {
         stepped_since_press: false,
         pending_effect: None,
         prev_slot_start_ms: 0,
+        run_open: false,
+        event_debt: 0,
+        event_debt_at_ms: 0,
     });
 
     // --- S1 PRE: both rows visible BEFORE the call ---------------------------
@@ -5892,6 +5895,9 @@ mod acct_nh {
             stepped_since_press: false,
             pending_effect: None,
             prev_slot_start_ms: 0,
+            run_open: false,
+            event_debt: 0,
+            event_debt_at_ms: 0,
         }
     }
 

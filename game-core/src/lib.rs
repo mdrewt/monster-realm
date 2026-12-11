@@ -19,6 +19,7 @@ pub mod dialogue;
 pub mod evolution;
 pub mod interact;
 pub mod monster;
+pub mod move_event;
 pub mod npc;
 pub mod quest;
 pub mod raising;
@@ -78,6 +79,9 @@ pub use monster::{
     xp_for_level, Affinity, EVs, IVs, Level, MonsterInstance, Nature, NatureKind, StatBlock,
     StatKind, Xp,
 };
+pub use move_event::{
+    input_event, stop_event, EventLedger, EVENT_BURST, EVENT_REFILL_PER_MS, EVENT_TOKEN,
+};
 pub use npc::{npc_decide, TALK_RANGE};
 pub use quest::{
     can_start_quest, process_trigger, trigger_matches, PlayerQuestProgress, QuestAdvance, QuestDef,
@@ -108,8 +112,8 @@ pub use trading::{
     MAX_TRADE_MONSTERS_PER_SIDE, TRADE_OFFER_TTL_MS,
 };
 pub use types::{
-    ActionState, CharacterState, Direction, EncounterKind, Millis, MoveInput, NpcInteraction,
-    TileKind, TilePos,
+    ActionState, CharacterState, Direction, EncounterKind, Millis, MoveEventKind, MoveInput,
+    NpcInteraction, TileKind, TilePos,
 };
 pub use world::{
     apply_move, apply_move_coded, apply_move_dated, can_resume_at, check_party_slot, effect_due_ms,

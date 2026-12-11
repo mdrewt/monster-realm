@@ -14,8 +14,8 @@
 
 use crate::tactics::{battle_gc_sched, tactical_advance_sched, tactical_deadline_sched};
 use game_core::{
-    ActionState, Affinity, BattleState, Direction, MoveInput, MoveKind, NatureKind, NpcInteraction,
-    StatKind, StatusKind, TilePos, TrustTier,
+    ActionState, Affinity, BattleState, Direction, MoveEventKind, MoveInput, MoveKind, NatureKind,
+    NpcInteraction, StatKind, StatusKind, TilePos, TrustTier,
 };
 use spacetimedb::{ConnectionId, Identity, ReducerContext, Table};
 
@@ -121,7 +121,7 @@ pub struct PlayerHandle {
 /// one the queue path last wrote, which under `game_core::MOVE_APPLY = Tick` is
 /// every row. `pending_effect` is a warp the latest step
 /// owes and has not taken, because its slot starts more than
-/// `game_core::EFFECT_LEAD_MS` ahead. `stepped_since_press` is always false.
+/// `game_core::EFFECT_LEAD_MS` ahead.
 /// `zone_id` is indexed as every table's `zone_id` column is; nothing reads the
 /// index.
 ///
@@ -143,6 +143,10 @@ pub struct PlayerHandle {
 /// `held_until_ms` the time it lapses (`game_core::HELD_TTL_MS` after that input); `release_move`, a battle
 /// start and a relocation or warp clear `held`. The tick publishes whether it holds as
 /// `character.held`.
+///
+/// `run_open`, `stepped_since_press`, `event_debt` and `event_debt_at_ms` are the character's
+/// `game_core::EventLedger`: what decides which of its accepted inputs are published as a
+/// `move_event` and what its event bucket still owes. Never published.
 #[spacetimedb::table(accessor = move_intent)]
 pub struct MoveIntent {
     #[primary_key]
@@ -178,6 +182,42 @@ pub struct MoveIntent {
     pub pending_effect: Option<PendingEffect>,
     #[default(0i64)]
     pub prev_slot_start_ms: i64,
+    #[default(false)]
+    pub run_open: bool,
+    #[default(0u16)]
+    pub event_debt: u16,
+    #[default(0i64)]
+    pub event_debt_at_ms: i64,
+}
+
+/// One change of a character's walk, published by the reducer call that accepted it
+/// (`movement::write_intent`): a move that is not a steady one, a turn, a jump, the first bump
+/// against a wall, or a stop (`game_core::move_event`). An EVENT table: a row is delivered to
+/// the subscribers of its zone with the transaction that inserts it and is never stored, so no
+/// client cache and no later subscriber holds one. Written only for a character whose inputs
+/// are applied at accept; under `game_core::MOVE_APPLY = Tick` nothing is inserted.
+///
+/// `zone_id` is the zone the change happens in; clients subscribe it per zone, as they do
+/// `character`. `seq` is the character's accepted input seq at the event, the value its
+/// `character.acked_seq` takes at the next tick. `dir` and `prev_dir` are
+/// `game_core::dir_code` values: `dir` the direction of the move (the facing, for a jump or a
+/// stop) and `prev_dir` the facing the walk had on reaching `from`. For a move, `from_x` and
+/// `from_y` are the tile it starts on and `from_slot_ms` the start of its slot; for a stop they
+/// are the tile the character stops on and the end of its latest slot. `accepted_at_ms` is the
+/// inserting transaction's time.
+#[spacetimedb::table(accessor = move_event, public, event)]
+pub struct MoveEvent {
+    pub entity_id: u64,
+    #[index(btree)]
+    pub zone_id: u32,
+    pub seq: u64,
+    pub kind: MoveEventKind,
+    pub dir: u8,
+    pub from_x: i32,
+    pub from_y: i32,
+    pub from_slot_ms: i64,
+    pub prev_dir: u8,
+    pub accepted_at_ms: i64,
 }
 
 /// An effect an accepted step owes and has not taken (`MoveIntent::pending_effect`): it is
@@ -2666,6 +2706,14 @@ pub const DATA_LIFECYCLE_MANIFEST: &[DataLifecycleEntry] = &[
         table: "playtest_reaper_schedule",
         policy: DeletionPolicy::NotOwned,
         basis: "global TTL reaper schedule for playtest_event, not keyed to any player",
+        exportable: false,
+    },
+    DataLifecycleEntry {
+        table: "move_event",
+        policy: DeletionPolicy::NotOwned,
+        basis: "an event table: a row is delivered with the transaction that inserts it and \
+                is never stored, so the cascade finds nothing to erase and an export nothing \
+                to include",
         exportable: false,
     },
     DataLifecycleEntry {
