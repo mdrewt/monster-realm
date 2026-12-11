@@ -30,7 +30,7 @@ export function startEcho({
     log: [],
     wsMessages: 0,
   };
-  const state = { holdMs, status };
+  const state = { status };
   const sockets = new Set();
   const timers = new Set();
   let nextConn = 0;
@@ -64,7 +64,7 @@ export function startEcho({
         sock.echoInFlight -= 1;
         if (!res.destroyed) res.end('ok');
       }, bodyDelayMs);
-    }, state.holdMs);
+    }, holdMs);
   });
   server.keepAliveTimeout = 60_000;
   server.on('connection', (sock) => {
@@ -89,9 +89,6 @@ export function startEcho({
         stats,
         setStatus: (code) => {
           state.status = code;
-        },
-        setHoldMs: (ms) => {
-          state.holdMs = ms;
         },
         close: () =>
           new Promise((done) => {

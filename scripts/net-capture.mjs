@@ -45,7 +45,7 @@ function busyPct(before, after) {
 }
 
 /** Refuses options the capture cannot honour; the CLI calls it before any connection. */
-export function checkCaptureOptions({ mode, url, rateHz, durationMs, pool, timeoutMs }) {
+function checkCaptureOptions({ mode, url, rateHz, durationMs, pool, timeoutMs }) {
   if (mode !== 'http' && mode !== 'ws') throw new Error('mode must be http or ws');
   if (!(rateHz > 0 && rateHz <= 1000)) throw new Error('rate must be in (0, 1000]');
   if (!(durationMs > 0)) throw new Error('duration must be > 0');

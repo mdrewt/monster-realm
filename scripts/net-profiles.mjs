@@ -155,12 +155,8 @@ function headerProblems(h) {
   return out;
 }
 
-function textProblems(text, detectors) {
-  return detectors.filter(([, re]) => re.test(text)).map(([kind]) => kind);
-}
-
 function labelProblems(label) {
-  const out = textProblems(label, DETECTORS).map((kind) => `${kind}: in the label`);
+  const out = DETECTORS.filter(([, re]) => re.test(label)).map(([kind]) => `${kind}: in the label`);
   if (!LABEL_RE.test(label)) out.push('label: lowercase letters, digits and single hyphens only');
   return out;
 }
