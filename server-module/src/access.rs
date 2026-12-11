@@ -17,8 +17,8 @@
 //! reducer, and every reducer of the generated client roster that is not owner-only makes the
 //! same check before it reads or writes anything else, because the host checks a connection
 //! only when it opens. The one exception is `world_binding::unbind_world_account`, which makes
-//! no admission check, so an identity the rule refuses can still erase its own account link
-//! over a connection already open. The binding reducers of `world_binding.rs` answer their build's
+//! no admission check, so an identity the rule refuses can still erase its own account row over
+//! a connection already open. The binding reducers of `world_binding.rs` answer their build's
 //! refusal first, which reads nothing. The reducers that exist only in a dev build
 //! (`dev_reducers`, `load_test_zones`) are outside that roster and make no check. The procedure
 //! `account_checks::check_account` makes the check before it sends anything and again before it
