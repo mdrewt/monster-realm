@@ -340,7 +340,7 @@ publishes (decision issue <https://github.com/mdrewt/monster-realm/issues/954>, 
 and M7). The constant is `Tick`. A client that sends a held walk's steps at the end of its own
 slide is built behind `VITE_MR_MOVE_SENDER=cadence` and is not in use either. Run together, the
 two draw no walk past its corner and take the walker's own stand-stills on a jittery link from
-five to seven a walk to one, but the tick then samples moves that arrive on the client's clock,
+5.1 to 7.6 a walk to one, but the tick then samples moves that arrive on the client's clock,
 and a watcher on a jittery link is shown more stand-stills than under `Tick`
 (`docs/remote-timeline.md`, "The cadence sender: measured, not in use"; decision issue
 <https://github.com/mdrewt/monster-realm/issues/977>). The two switches turn together, in a
