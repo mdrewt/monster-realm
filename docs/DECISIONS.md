@@ -286,10 +286,13 @@ privacy model".
 
 **Decision.** Every tactical table is private. Both participants read the battle, its units,
 events and clocks through views joined through the `battle` anchor's two identity indexes; a
-player reads only their own queue, deploy staging and formation; the seed, the wild units' seeds
-and the summary have no view, and no participant-visible row says whether a plan is READY. Deploy
-is reveal-by-copy: no unit row exists until both sides have locked, and while a PvP battle is
-Deploying each participant gets the anchor with the other side's team empty. Of the tactical tables
+player reads only their own queue, deploy staging and formation; no view returns the seed, the wild
+units' seeds or the summary, and no participant-visible row says whether a plan is READY. Deploy
+is reveal-by-copy: no unit row exists until both sides have locked, and until that reveal (while a
+PvP battle is Deploying, and after it finished without leaving Deploying) each participant gets the
+anchor with the other side's team and monster-id list empty. `my_battle` tells a battle that
+finished without leaving Deploying from one that was Active by the battle's summary row (`rounds`
+is 0 for the first) and returns nothing of that row. Of the tactical tables
 only `battle_summary` and `player_formation` are exported, with the other side's identity and
 per-side columns null, as the `battle` export treats the other participant.
 
@@ -298,19 +301,23 @@ the summary's whole-battle columns move only when a step the participants watche
 battle closes, so not even a mid-battle export shows one. The seed replays every roll; a wild's
 seed rebuilds a recruited wild. A roster seen before both locks would let a player deploy against
 it, and the anchor keeps both rosters because the settlement writes HP back from them by position,
-so the read path hides them. The opponent's clock is match state, not a secret. The queue and
+so the read path hides them. It keeps hiding them after a close that never left Deploying, since a
+disconnect during Deploying costs nothing and would otherwise show the other player's party; the
+monster-id list goes with the team because it tells the party's size and names its monsters across
+battles. The opponent's clock is match state, not a secret. The queue and
 staging are secrets while a battle runs and gone after it, and transcripts are deleted 24 h after
 it, so an export would copy nothing durable of them; the summary and the formation are game state
 an owner-keyed index query on an existing table provides, so the export scope rule includes them
 (operator, monster-realm#755). A wild unit has no owner, so no index can key unit rows and they are
-reached through their battle. Still revealed, and accepted: a PvP battle closed while Deploying is
-returned as stored, the emptied side keeps its monster-id list, `player.lead_level` is public, and
-a `QueueVoided` after a KO, a turn skip or the battle's end shows that a plan existed.
+reached through their battle. Still revealed, and accepted: `player.lead_level` is public, and a
+`QueueVoided` after a KO, a turn skip or the battle's end shows that a plan existed.
 
 **Rules out.** A ready, queued or lock flag on `battle_unit` or `battle_tactical`; writing one
 side's units at its own lock; emptying the stored anchor's teams while Deploying (the reveal would
-have to rebuild them from the monster rows); a view over the seed, the wild units or the summary,
-or one taking an identity argument; an exporter for any other tactical table; exporting the other
+have to rebuild them from the monster rows); a view that returns the seed, the wild units or the
+summary, or one taking an identity argument; changing what `battle_summary.rounds` means for a
+finished battle, or deleting or reaping a summary row whose anchor still exists (`my_battle` hides a
+finished PvP roster by it); an exporter for any other tactical table; exporting the other
 side's identity or per-side columns; a summary column that moves while a plan waits, unless the
 export redacts it; an erase step that finds unit rows by owner or tactical rows only through the
 anchor (wild units have no owner, and the reaper's first step can delete an ongoing wild anchor
