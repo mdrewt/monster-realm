@@ -505,6 +505,236 @@ describe('AuthoritativeStore np-a: same-tile debounce and the position-change re
     expect(s.character(1n)!.positionChanges).toEqual([]);
     expect(s.character(1n)!.prev).toBeUndefined();
   });
+
+  type Facing = StoreCharacter['facing'];
+  interface StepCase {
+    readonly name: string;
+    readonly from: readonly [number, number, Facing];
+    readonly to: readonly [number, number, Facing];
+    readonly turned: boolean;
+  }
+  // A one-tile step's row is a turn in place when its facing is not the step's own direction.
+  const stepCases: readonly StepCase[] = [
+    {
+      name: 'East step, row faces North',
+      from: [17, 7, 'East'],
+      to: [18, 7, 'North'],
+      turned: true,
+    },
+    { name: 'East step, row faces West', from: [17, 7, 'East'], to: [18, 7, 'West'], turned: true },
+    {
+      name: 'East step, row faces South',
+      from: [17, 7, 'East'],
+      to: [18, 7, 'South'],
+      turned: true,
+    },
+    {
+      name: 'East step, row faces East',
+      from: [17, 7, 'East'],
+      to: [18, 7, 'East'],
+      turned: false,
+    },
+    {
+      name: 'North step, row faces North',
+      from: [18, 8, 'North'],
+      to: [18, 7, 'North'],
+      turned: false,
+    },
+    {
+      name: 'North step, row faces East',
+      from: [18, 8, 'North'],
+      to: [18, 7, 'East'],
+      turned: true,
+    },
+    {
+      name: 'North step, row faces South',
+      from: [18, 8, 'North'],
+      to: [18, 7, 'South'],
+      turned: true,
+    },
+    {
+      name: 'South step, row faces North',
+      from: [18, 7, 'South'],
+      to: [18, 8, 'North'],
+      turned: true,
+    },
+    { name: 'West step, row faces East', from: [18, 7, 'West'], to: [17, 7, 'East'], turned: true },
+    {
+      name: 'East step, row faces North as the row before it did',
+      from: [17, 7, 'North'],
+      to: [18, 7, 'North'],
+      turned: true,
+    },
+    {
+      name: 'East step, row turned from North to East',
+      from: [17, 7, 'North'],
+      to: [18, 7, 'East'],
+      turned: false,
+    },
+  ];
+
+  it.each(stepCases)('a one-tile step row: $name -> turnedInPlace $turned [wr261204-x2.7]', ({
+    from,
+    to,
+    turned,
+  }) => {
+    const s = new AuthoritativeStore(STEP_MS);
+    s.upsertCharacter(rowAt(from[0], from[1], { facing: from[2] }), 1000);
+    s.upsertCharacter(rowAt(to[0], to[1], { facing: to[2], action: 'Walking' }), 1200);
+    const stored = s.character(1n)!;
+    expect(stored.positionChanges, 'the row is a recorded step').toEqual([
+      { dx: to[0] - from[0], dy: to[1] - from[1], arrivedAt: 1200 },
+    ]);
+    expect(stored.turnedInPlace, 'turnedInPlace after the step row').toBe(turned);
+  });
+
+  // A row facing along its step is a straight walk, whatever the row before it faced.
+  const alongCases: readonly StepCase[] = [
+    { name: 'East', from: [5, 5, 'North'], to: [6, 5, 'East'], turned: false },
+    { name: 'West', from: [5, 5, 'South'], to: [4, 5, 'West'], turned: false },
+    { name: 'South', from: [5, 5, 'East'], to: [5, 6, 'South'], turned: false },
+    { name: 'North', from: [5, 5, 'West'], to: [5, 4, 'North'], turned: false },
+  ];
+
+  it.each(
+    alongCases,
+  )('a step row facing along its step ($name) leaves turnedInPlace false [wr261204-x2.7]', ({
+    from,
+    to,
+  }) => {
+    const s = new AuthoritativeStore(STEP_MS);
+    s.upsertCharacter(rowAt(from[0], from[1], { facing: from[2] }), 1000);
+    s.upsertCharacter(rowAt(to[0], to[1], { facing: to[2], action: 'Walking' }), 1200);
+    expect(s.character(1n)!.turnedInPlace, 'an ordinary walking row').toBe(false);
+  });
+
+  it('a straight walk of rows facing along their steps never sets turnedInPlace, in each direction [wr261204-x2.7]', () => {
+    const s = new AuthoritativeStore(STEP_MS);
+    const turned = (): boolean | undefined => s.character(1n)!.turnedInPlace;
+    s.upsertCharacter(rowAt(10, 10, { facing: 'East' }), 1000);
+    s.upsertCharacter(rowAt(11, 10, { facing: 'East', action: 'Walking' }), 1200);
+    expect(turned(), 'East').toBe(false);
+    s.upsertCharacter(rowAt(11, 11, { facing: 'South', action: 'Walking' }), 1400);
+    expect(turned(), 'South').toBe(false);
+    s.upsertCharacter(rowAt(10, 11, { facing: 'West', action: 'Walking' }), 1600);
+    expect(turned(), 'West').toBe(false);
+    s.upsertCharacter(rowAt(10, 10, { facing: 'North', action: 'Walking' }), 1800);
+    expect(turned(), 'North').toBe(false);
+  });
+
+  it('a folded step-and-turn row stays a turn across later same-tile rows and is cleared by the next step facing along it [wr261204-x2.7]', () => {
+    const s = new AuthoritativeStore(STEP_MS);
+    const turned = (): boolean | undefined => s.character(1n)!.turnedInPlace;
+    s.upsertCharacter(rowAt(16, 7, { facing: 'East' }), 1000);
+    s.upsertCharacter(rowAt(17, 7, { facing: 'East', action: 'Walking' }), 1200);
+    expect(turned(), 'a straight step').toBe(false);
+    // A step East onto (18,7) and a turn North, published as one row.
+    s.upsertCharacter(rowAt(18, 7, { facing: 'North', action: 'Walking' }), 1400);
+    expect(turned(), 'the folded row').toBe(true);
+    // A same-tile row with the same facing keeps it.
+    s.upsertCharacter(rowAt(18, 7, { facing: 'North', action: 'Idle', ackedSeq: 4n }), 1500);
+    expect(turned(), 'a same-tile row facing the same way').toBe(true);
+    // A same-tile row facing back along the old walk keeps it too.
+    s.upsertCharacter(rowAt(18, 7, { facing: 'East', action: 'Idle' }), 1550);
+    expect(turned(), 'a same-tile row facing East again').toBe(true);
+    expect(s.character(1n)!.positionChanges).toEqual([
+      { dx: 1, dy: 0, arrivedAt: 1200 },
+      { dx: 1, dy: 0, arrivedAt: 1400 },
+    ]);
+    // The next step, North and facing North, clears it.
+    s.upsertCharacter(rowAt(18, 6, { facing: 'North', action: 'Walking' }), 1600);
+    expect(turned(), 'cleared by a step facing along it').toBe(false);
+  });
+
+  it('a folded row is followed by another folded row: the flag stays set [wr261204-x2.7]', () => {
+    const s = new AuthoritativeStore(STEP_MS);
+    s.upsertCharacter(rowAt(17, 7, { facing: 'East' }), 1000);
+    s.upsertCharacter(rowAt(18, 7, { facing: 'North', action: 'Walking' }), 1200);
+    expect(s.character(1n)!.turnedInPlace, 'the first folded row').toBe(true);
+    // A step North whose row faces West: not along the step either.
+    s.upsertCharacter(rowAt(18, 6, { facing: 'West', action: 'Walking' }), 1400);
+    expect(s.character(1n)!.turnedInPlace, 'a second step facing off its step').toBe(true);
+  });
+
+  it.each([
+    'North',
+    'South',
+    'East',
+    'West',
+  ] as const)('first sight facing %s gives turnedInPlace false [wr261204-x2.7]', (facing) => {
+    const s = new AuthoritativeStore(STEP_MS);
+    s.upsertCharacter(rowAt(17, 7, { facing }), 1000);
+    expect(s.character(1n)!.turnedInPlace, 'first sight is not a turn').toBe(false);
+  });
+
+  it('a far teleport whose row faces off its direction gives turnedInPlace false [wr261204-x2.7]', () => {
+    const s = new AuthoritativeStore(STEP_MS);
+    s.upsertCharacter(rowAt(17, 7, { facing: 'East' }), 1000);
+    s.upsertCharacter(rowAt(18, 7, { facing: 'North' }), 1200);
+    expect(s.character(1n)!.turnedInPlace, 'the folded row before the snap').toBe(true);
+    // Three tiles East, facing North: a snap, not a step.
+    s.upsertCharacter(rowAt(21, 7, { facing: 'North' }), 1400);
+    expect(s.character(1n)!.positionChanges).toEqual([]);
+    expect(s.character(1n)!.turnedInPlace, 'a snap is not a turn').toBe(false);
+  });
+
+  it('a zone change onto the next tile whose row faces off its direction gives turnedInPlace false [wr261204-x2.7]', () => {
+    const s = new AuthoritativeStore(STEP_MS);
+    s.upsertCharacter(rowAt(17, 7, { facing: 'East' }), 1000);
+    // One tile East into zone 2, facing South: a snap, not a step.
+    s.upsertCharacter(rowAt(18, 7, { facing: 'South', zoneId: 2 }), 1200);
+    expect(s.character(1n)!.positionChanges).toEqual([]);
+    expect(s.character(1n)!.turnedInPlace, 'a zone change is not a turn').toBe(false);
+  });
+
+  // A facing the client does not know, as a newer module could send.
+  const UNKNOWN_FACING = 'Down' as unknown as Facing;
+
+  it('a first-sight row with an unknown facing is stored without throwing [wr261204-x2.7]', () => {
+    const s = new AuthoritativeStore(STEP_MS);
+    expect(() => s.upsertCharacter(rowAt(17, 7, { facing: UNKNOWN_FACING }), 1000)).not.toThrow();
+    const stored = s.character(1n)!;
+    expect(stored.row.facing).toBe(UNKNOWN_FACING);
+    expect(stored.positionChanges).toEqual([]);
+    expect(stored.turnedInPlace, 'first sight is not a turn').toBe(false);
+  });
+
+  it('a same-tile row with an unknown facing is stored without throwing [wr261204-x2.7]', () => {
+    const s = new AuthoritativeStore(STEP_MS);
+    s.upsertCharacter(rowAt(17, 7, { facing: 'East' }), 1000);
+    expect(s.character(1n)!.turnedInPlace, 'fixture: not turned before the row').toBe(false);
+    expect(() =>
+      s.upsertCharacter(rowAt(17, 7, { facing: UNKNOWN_FACING, action: 'Idle' }), 1200),
+    ).not.toThrow();
+    expect(s.character(1n)!.row.facing).toBe(UNKNOWN_FACING);
+    expect(s.character(1n)!.positionChanges).toEqual([]);
+  });
+
+  it('a one-tile step row with an unknown facing does not throw, is stored as given and is a turn [wr261204-x2.7]', () => {
+    const s = new AuthoritativeStore(STEP_MS);
+    s.upsertCharacter(rowAt(16, 7, { facing: 'East' }), 1000);
+    s.upsertCharacter(rowAt(17, 7, { facing: 'East', action: 'Walking' }), 1200);
+    expect(s.character(1n)!.turnedInPlace, 'fixture: a straight step before the row').toBe(false);
+    const stepped = rowAt(18, 7, { facing: UNKNOWN_FACING, action: 'Walking' });
+    expect(() => s.upsertCharacter(stepped, 1400)).not.toThrow();
+    const stored = s.character(1n)!;
+    expect(stored.row).toEqual(stepped);
+    expect(stored.latest).toMatchObject({ tileX: 18, tileY: 7, receivedAt: 1400 });
+    expect(stored.positionChanges).toEqual([
+      { dx: 1, dy: 0, arrivedAt: 1200 },
+      { dx: 1, dy: 0, arrivedAt: 1400 },
+    ]);
+    expect(stored.turnedInPlace, 'an unknown facing is not along the step').toBe(true);
+  });
+
+  it('after a step row with an unknown facing, the next step facing along it clears the flag [wr261204-x2.7]', () => {
+    const s = new AuthoritativeStore(STEP_MS);
+    s.upsertCharacter(rowAt(17, 7, { facing: 'East' }), 1000);
+    s.upsertCharacter(rowAt(18, 7, { facing: UNKNOWN_FACING, action: 'Walking' }), 1200);
+    expect(s.character(1n)!.turnedInPlace, 'fixture: the unknown-facing step is a turn').toBe(true);
+    s.upsertCharacter(rowAt(19, 7, { facing: 'East', action: 'Walking' }), 1400);
+    expect(s.character(1n)!.turnedInPlace, 'cleared by a step facing along it').toBe(false);
+  });
 });
 
 describe('AuthoritativeStore: per-transaction batch-applied signal (ADR-0013)', () => {

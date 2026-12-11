@@ -2552,6 +2552,106 @@ describe('shell/movement', () => {
       });
     });
 
+    describe('the lead a stall leaves', () => {
+      /**
+       * The own row seeded on a floor run of 13 and drawn by a frame at T0, then 13 Steps along it,
+       * no key held: P at T0, answered at T0 + 10 (rt = 10); A at T0 + 200 and B at T0 + 400, both
+       * answered at T0 + 1200 (the stall); then C_k at T0 + 1200 + 200k, each answered 10 ms
+       * later, for k = 0 to 9. `afterStall()` runs once A and B are answered, before C_0;
+       * `afterSettle(k)` runs once C_k is answered.
+       */
+      async function stallThenWalk(
+        m: Loaded,
+        afterStall: () => void = () => undefined,
+        afterSettle: (k: number) => void = () => undefined,
+      ): Promise<{ link: FakeLink; dir: WasmDirection }> {
+        const run = floorRun(zoneOf(m, 0), 13);
+        const link = seed(m, run.from, run.dir);
+        frameOf(m, { base: T0, period: P16 }, 0);
+        clock.t = T0;
+        m.mv.step(run.dir);
+        clock.t = T0 + 10;
+        link.settles[0]?.resolve();
+        await flush();
+        clock.t = T0 + 200;
+        m.mv.step(run.dir);
+        clock.t = T0 + 400;
+        m.mv.step(run.dir);
+        expect(link.calls, 'fixture: P, A and B are sent').toHaveLength(3);
+        expect(m.mv.unsettledStepCount(), 'fixture: A and B are unsettled').toBe(2);
+        clock.t = T0 + 1200;
+        link.settles[1]?.resolve();
+        link.settles[2]?.resolve();
+        await flush();
+        afterStall();
+        await inSequence(10, async (k) => {
+          clock.t = T0 + 1200 + 200 * k;
+          m.mv.step(run.dir);
+          clock.t += 10;
+          link.settles.at(-1)?.resolve();
+          await flush();
+          afterSettle(k);
+        });
+        expect(link.calls, 'fixture: every one of the 13 Steps is sent').toHaveLength(13);
+        expect(m.mv.unsettledStepCount(), 'fixture: every Step is answered').toBe(0);
+        return { link, dir: run.dir };
+      }
+
+      it('the estimate replays every input sent: 580 ms after each Step of the walk is answered and 390 ms before the next, for all ten Steps after the stall [wr261204-x2.5]', async () => {
+        const m = await freshCadence();
+        const afterSettle: number[] = [];
+        const beforeNext: number[] = [];
+        await stallThenWalk(
+          m,
+          () => {
+            // A and B answered together: [T0+1195, T0+1395] and [T0+1395, T0+1595].
+            expect(m.mv.estimatedLeadMs(T0 + 1200), 'after the stall, before C_0').toBe(390);
+          },
+          (k) => {
+            afterSettle.push(m.mv.estimatedLeadMs(T0 + 1210 + 200 * k));
+            beforeNext.push(m.mv.estimatedLeadMs(T0 + 1400 + 200 * k));
+            // The chain ends at T0 + 1795 + 200k.
+            expect(afterSettle[k], `after C_${k} is answered`).toBe(580);
+            expect(beforeNext[k], `just before C_${k + 1} would go`).toBe(390);
+          },
+        );
+        expect(afterSettle).toEqual([580, 580, 580, 580, 580, 580, 580, 580, 580, 580]);
+        expect(beforeNext).toEqual([390, 390, 390, 390, 390, 390, 390, 390, 390, 390]);
+      });
+
+      it('a press after the walk is kept while the estimate is over 490 ms and sent once by the first frame at or after T0 + 3100 [wr261204-x2.5]', async () => {
+        const m = await freshCadence();
+        const { link, dir } = await stallThenWalk(m);
+        clock.t = T0 + 3023;
+        expect(m.mv.estimatedLeadMs(clock.t), 'fixture: the lead at the press').toBe(567);
+        m.mv.sendIntent({ Face: across(dir) });
+        expect(link.calls, 'the press is kept, not sent').toHaveLength(13);
+        // Frames every 16 ms from T0 + 3040: T0 + 3088 is the last before T0 + 3100.
+        const s = { base: T0 + 3040, period: P16 };
+        const walk = await walkFrames(m, link, s, 0, 6, true);
+        const due = firstFrameAtOrAfter(s, T0 + 3100);
+        expect(due, 'fixture: T0 + 3100 falls strictly between two frames').toBe(4);
+        expect(walk.sentAt).toEqual([due]);
+        expect(inputs(link).at(-1)).toEqual(moveInputToSdk({ Face: across(dir) }));
+        expect(link.calls).toHaveLength(14);
+      });
+
+      it('the offset the stall left runs out with the chain: 1 ms at T0 + 3589, 0 at T0 + 3590, and a Step after an idle gap is dated from its own acceptance [wr261204-x2.5]', async () => {
+        const m = await freshCadence();
+        const { link, dir } = await stallThenWalk(m);
+        expect(m.mv.estimatedLeadMs(T0 + 3589)).toBe(1);
+        expect(m.mv.estimatedLeadMs(T0 + 3590)).toBe(0);
+        clock.t = T0 + 5000;
+        m.mv.step(dir);
+        expect(link.calls, 'fixture: the Step after the gap is sent').toHaveLength(14);
+        clock.t = T0 + 5010;
+        link.settles.at(-1)?.resolve();
+        await flush();
+        // Its slot is [T0+5005, T0+5205].
+        expect(m.mv.estimatedLeadMs(T0 + 5010)).toBe(190);
+      });
+    });
+
     describe('a new connection', () => {
       /** The drop and the new link as main.ts's reconnect runs them on the module: the sender
        *  reset, the prediction reset, a fresh link adopted. */

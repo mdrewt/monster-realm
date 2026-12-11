@@ -180,7 +180,8 @@ const LEAD_MARGIN_MS = 60;
 const WARP_WAIT_MS = 1_000;
 /** A kept press older than this is dropped. */
 const KEPT_PRESS_TTL_MS = 2_000;
-/** How many own inputs the lead estimate replays. */
+/** How many own inputs the lead estimate keeps one by one; an older one is folded into the
+ *  slot the replay starts from. */
 const LEAD_LOG_LEN = 8;
 
 // The connection's sender generation: a reducer promise of an earlier one changes no count.
@@ -195,6 +196,8 @@ interface SentMove {
   settledAt: number | undefined;
 }
 let sentMoves: SentMove[] = [];
+// The slot the server is estimated to have given the newest input no longer in `sentMoves`.
+let leadBase: WasmSlot | null = null;
 // The smallest round trip of a settled movement call on this connection.
 let smallestRoundTrip: number | undefined;
 // A press that could not go when it was made (a warp awaited, a zone switch held, the lead too
@@ -232,26 +235,29 @@ export function zoneSwapHeld(): boolean {
 /**
  * How far ahead of its arrival the server would date an input sent at `now` (ms), estimated
  * from this connection's own sends alone: the server's dating rule (`next_slot`) replayed over
- * the inputs sent, each accepted half the smallest round trip before its promise settled, or
+ * every input sent, each accepted half the smallest round trip before its promise settled, or
  * half of it after it was sent while unsettled. 0 with nothing sent. It reads no row.
  */
 export function estimatedLeadMs(now: number): number {
   const half = (smallestRoundTrip ?? 0) / 2;
-  let slot: WasmSlot | null = null;
-  for (const move of sentMoves) {
-    const accepted = Math.floor(
-      move.settledAt !== undefined ? move.settledAt - half : move.sentAt + half,
-    );
-    let start: number;
-    try {
-      start = Number(next_slot(slot, move.kind, BigInt(accepted)));
-    } catch {
-      continue; // the server refused it too early: it took no slot
-    }
-    slot = { start_ms: start, dur_ms: move.durMs, kind: move.kind };
-  }
+  let slot = leadBase;
+  for (const move of sentMoves) slot = estimatedSlot(slot, move, half);
   if (slot === null) return 0;
   return Math.max(0, slot.start_ms + slot.dur_ms - (now + half));
+}
+
+/** The slot the server is estimated to have given `move` after `prev`; `prev` itself when the
+ *  server would have refused the move as too early, which takes no slot. */
+function estimatedSlot(prev: WasmSlot | null, move: SentMove, half: number): WasmSlot | null {
+  const accepted = Math.floor(
+    move.settledAt !== undefined ? move.settledAt - half : move.sentAt + half,
+  );
+  try {
+    const start = Number(next_slot(prev, move.kind, BigInt(accepted)));
+    return { start_ms: start, dur_ms: move.durMs, kind: move.kind };
+  } catch {
+    return prev;
+  }
 }
 
 /** Whether the own slide is still being drawn at `now`: a move sent has not begun, or the
@@ -345,7 +351,9 @@ function sendDated(p: DatedPredictor, input: WasmMoveInput, now: number, replay:
   const gen = senderGen;
   const move: SentMove = { kind: slot.kind, durMs: slot.dur_ms, sentAt: now, settledAt: undefined };
   sentMoves.push(move);
-  if (sentMoves.length > LEAD_LOG_LEN) sentMoves.shift();
+  const oldest = sentMoves.length > LEAD_LOG_LEN ? sentMoves.shift() : undefined;
+  if (oldest !== undefined)
+    leadBase = estimatedSlot(leadBase, oldest, (smallestRoundTrip ?? 0) / 2);
   unsettledInputs += 1;
   if (isStep) unsettledSteps += 1;
   // The call settled, either way: its counts are returned once, and only to the connection
@@ -435,6 +443,7 @@ export function resetSenderForReconnect(sameIdentity: boolean): void {
   unsettledSteps = 0;
   unsettledInputs = 0;
   sentMoves = [];
+  leadBase = null;
   smallestRoundTrip = undefined;
   keptPress = undefined;
   warpAwaitedUntil = Number.NEGATIVE_INFINITY;

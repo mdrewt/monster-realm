@@ -82,19 +82,21 @@ export const REMOTE_PLAYBACK = resolveRemotePlayback(
  *  predicted slide ('cadence', the default), or one per acknowledgement on the own row ('ack'). */
 export type MoveSender = 'cadence' | 'ack';
 
-/** VITE_MR_MOVE_SENDER: unset or empty is 'cadence'; any value but 'cadence' or 'ack' throws in a
- *  dev build and, in a production build, is reported through `warn` and read as 'cadence'. */
+/** VITE_MR_MOVE_SENDER: unset, empty or 'ack' is the ack-paced sender; 'cadence' sends a held
+ *  walk's steps at the end of the own slide and needs a server built with
+ *  `game_core::MOVE_APPLY = Accept`. Any other value throws in a dev build and, in a
+ *  production build, is reported through `warn` and read as 'ack'. */
 export function resolveMoveSender(
   raw: string | undefined,
   isDev: boolean,
   warn: (msg: string) => void,
 ): MoveSender {
-  if (raw === undefined || raw === '' || raw === 'cadence') return 'cadence';
-  if (raw === 'ack') return 'ack';
+  if (raw === undefined || raw === '' || raw === 'ack') return 'ack';
+  if (raw === 'cadence') return 'cadence';
   const msg = `VITE_MR_MOVE_SENDER=${JSON.stringify(raw)} is neither 'cadence' nor 'ack'`;
   if (isDev) throw new Error(msg);
-  warn(`${msg} — held steps are sent at the slide's end`);
-  return 'cadence';
+  warn(`${msg} — held steps are sent on the own row's acknowledgement`);
+  return 'ack';
 }
 // Module scope, for the DEV_LOG_LEVEL reason above.
 export const MOVE_SENDER = resolveMoveSender(
