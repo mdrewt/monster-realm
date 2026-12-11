@@ -1945,18 +1945,11 @@ pub mod recruit_and_ordering {
     // ===========================================================================
     // RT-W14-VALID-01: validate_content accepts EVERY WeatherKind (runtime pin).
     //
-    // WHAT CHANGED HERE, STATED PLAINLY. The previous version of
-    // this test was named `..._weather_guard_is_vacuous` and carried a 25-line block
-    // comment quoting a `let _valid = matches!(...)` in content.rs that NO LONGER EXISTS.
-    // content.rs now uses an exhaustive `match` with no wildcard arm. The test's name and
-    // its whole rationale asserted a defect the codebase had already fixed, so both were
-    // deleted and the test rewritten as a positive pin.
-    //
-    // WHY REWRITE AND NOT DELETE: `validate_content` has 56 call sites including
-    // sync_content_inner, and "content validation accepts every weather-setting skill" is a
-    // live invariant that nothing else pins — every other validate_content test pins a
-    // REJECTION. Deleting would have removed a lie at the cost of leaving real behaviour
-    // unguarded.
+    // `validate_content`'s weather cross-check is an exhaustive `match` on `WeatherKind`
+    // with no wildcard arm, every arm accepting. This test pins the runtime half of that:
+    // "content validation accepts every weather-setting skill" is a live invariant
+    // (sync_content_inner runs validate_content) that no other test pins — every other
+    // validate_content test pins a REJECTION.
     // ===========================================================================
 
     /// pin that `validate_content` ACCEPTS a skill setting
@@ -1966,15 +1959,15 @@ pub mod recruit_and_ordering {
     /// HONEST SCOPE — read this before trusting the test for more than it proves:
     /// * What it pins: RUNTIME acceptance of `sets_weather: Some(k)` for every `k`.
     /// * What it does NOT pin: the OCP property. The open/closed gate for `WeatherKind` is
-    ///   the COMPILER — an exhaustive `match` with no wildcard arm,
-    ///   so a new variant is a compile error there. No runtime test can red the replacement
-    ///   of that `match` with `_ => {}`.
+    ///   the COMPILER — `validate_content`'s weather cross-check is an exhaustive `match`
+    ///   with no wildcard arm, so a new variant is a compile error there. No runtime test
+    ///   can red the replacement of that `match` with `_ => {}`.
     ///
     /// NEGATIVE CONTROL (mandatory, see the last case in the table): a positive `is_ok()`
-    /// pin over inputs that structurally cannot be rejected is barely stronger than the
-    /// vacuity it replaced — the whole-function mutant `validate_content(..) { Ok(()) }`
+    /// pin over inputs that structurally cannot be rejected is barely stronger than no
+    /// test — the whole-function mutant `validate_content(..) { Ok(()) }`
     /// survives it untouched. The final case is a weather-setting skill that is ALSO
-    /// independently invalid (`power: 0`, rejected by the guard,
+    /// independently invalid (`power: 0`, rejected by `validate_content`'s power guard,
     /// which sits inside the same per-skill loop), asserted `is_err()`. That proves the RON
     /// fixture really reaches the skill-validation loop and kills the always-`Ok` mutant.
     #[test]
@@ -1983,8 +1976,9 @@ pub mod recruit_and_ordering {
             parse_skills, parse_species_parts, parse_type_chart, validate_content,
         };
 
-        // One species that learns exactly the one skill each case defines, so the
-        // "learnable_skill_ids must exist" cross-check (content.rs:849-867) never fires and
+        // One species that learns exactly the one skill each case defines, so
+        // `validate_content`'s species cross-check (every species has a non-empty
+        // `learnable_skill_ids`, and each id names an existing skill) never fires and
         // cannot be confused with the weather guard.
         let species_ron = r#"[
         (id: 1, name: "A", base_stats: (hp:45,attack:49,defense:49,speed:65,sp_attack:65,sp_defense:45),
@@ -2014,8 +2008,9 @@ pub mod recruit_and_ordering {
              RON name {name:?}, so the fixture would not exercise the variant it claims to"
             );
 
-            // power: 40 / accuracy: 100 keep the unrelated guards at content.rs:807-823
-            // silent, so an `is_err()` here could only come from the weather cross-check.
+            // power: 40 / accuracy: 100 keep `validate_content`'s unrelated per-skill guards
+            // (power must be > 0; accuracy must be in [1, 100]) silent, so an `is_err()` here
+            // could only come from the weather cross-check.
             let skills_ron = format!(
                 r#"[(id: 1, name: "WeatherMove", affinity: Water, power: 40, accuracy: 100, pp: 10, sets_weather: Some({name}))]"#
             );
@@ -2026,7 +2021,8 @@ pub mod recruit_and_ordering {
                 result.is_ok(),
                 "RT-W14-VALID-01: validate_content must ACCEPT a skill with \
              sets_weather: Some({name}) — every WeatherKind variant is legal content \
-             (content.rs:824-834 is an exhaustive match whose arms all accept). \
+             (validate_content's weather cross-check is an exhaustive match on WeatherKind \
+             whose arms all accept). \
              Rejected variant: {name}. Got: {result:?}"
             );
             checked += 1;
@@ -2041,8 +2037,9 @@ pub mod recruit_and_ordering {
         );
 
         // --- NEGATIVE CONTROL ---------------------------------------------------------
-        // A weather-setting skill that is INDEPENDENTLY invalid: power == 0 is rejected by,
-        // inside the same per-skill loop the weather match lives in.
+        // A weather-setting skill that is INDEPENDENTLY invalid: power == 0 is rejected by
+        // `validate_content`'s power guard, inside the same per-skill loop the weather match
+        // lives in.
         // Kills the whole-function mutant `validate_content(..) -> Result<(),String> {
         // Ok(()) }`, which every `is_ok()` assertion above survives, and proves the fixture
         // really reaches skill validation rather than short-circuiting somewhere earlier.
@@ -2054,7 +2051,8 @@ pub mod recruit_and_ordering {
         assert!(
             negative.is_err(),
             "RT-W14-VALID-01 NEGATIVE CONTROL: validate_content must REJECT a weather-setting \
-         skill with power=0 (content.rs:807-812). If this is Ok, validate_content is not \
+         skill with power=0 (validate_content's power guard: power must be > 0). If this is \
+         Ok, validate_content is not \
          validating skills at all — and every is_ok() assertion above is vacuous. Got: \
          {negative:?}"
         );
