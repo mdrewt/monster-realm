@@ -32,8 +32,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   clock,
+  datedMoveWasmFakes,
   frame,
   mountIndexHtmlShell,
+  pinAckSenderUnlessChosen,
   raf,
   stubRaf,
   telemetryMock,
@@ -126,29 +128,32 @@ vi.mock('../../client-wasm/pkg/client_wasm.js', () => {
     East: [1, 0],
     West: [-1, 0],
   };
+  pinAckSenderUnlessChosen();
+  const apply_move = (
+    state: { pos: { x: number; y: number }; facing: string },
+    input: 'Jump' | { Step: string } | { Face: string },
+    now: number,
+  ) => {
+    const stamp = Math.floor(now);
+    if (input === 'Jump') return { ...state, action: 'Jumping', move_started_at: stamp };
+    // A Face of a direction the character does not face is a turn in place.
+    if ('Face' in input && state.facing !== input.Face) {
+      return { ...state, facing: input.Face, action: 'Idle', move_started_at: stamp };
+    }
+    // Step(d), and Face(d) while already facing d: the one step path.
+    const dir = 'Face' in input ? input.Face : input.Step;
+    const [dx, dy] = DELTA[dir];
+    return {
+      ...state,
+      facing: dir,
+      action: 'Walking',
+      pos: { x: state.pos.x + dx, y: state.pos.y + dy },
+      move_started_at: stamp,
+    };
+  };
   return {
-    apply_move: (
-      state: { pos: { x: number; y: number }; facing: string },
-      input: 'Jump' | { Step: string } | { Face: string },
-      now: number,
-    ) => {
-      const stamp = Math.floor(now);
-      if (input === 'Jump') return { ...state, action: 'Jumping', move_started_at: stamp };
-      // A Face of a direction the character does not face is a turn in place.
-      if ('Face' in input && state.facing !== input.Face) {
-        return { ...state, facing: input.Face, action: 'Idle', move_started_at: stamp };
-      }
-      // Step(d), and Face(d) while already facing d: the one step path.
-      const dir = 'Face' in input ? input.Face : input.Step;
-      const [dx, dy] = DELTA[dir];
-      return {
-        ...state,
-        facing: dir,
-        action: 'Walking',
-        pos: { x: state.pos.x + dx, y: state.pos.y + dy },
-        move_started_at: stamp,
-      };
-    },
+    apply_move,
+    ...datedMoveWasmFakes(apply_move),
     deletion_grace_ms_default: () => 1n,
     move_queue_cap: () => 4,
     party_size: () => 3,

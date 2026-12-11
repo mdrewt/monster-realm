@@ -40,7 +40,11 @@
  * store (the privacy lattice is derived from it, and the controllable rAF pumps it).
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { mountIndexHtmlShell } from '../../../test-util/mainBootHarness';
+import {
+  datedMoveWasmFakes,
+  mountIndexHtmlShell,
+  pinAckSenderUnlessChosen,
+} from '../../../test-util/mainBootHarness';
 import type { WasmMoveInput } from '../../convert/convert';
 import type { Connection, ConnectionOptions } from '../../net/connection';
 import { t, tf } from '../i18n/resolver';
@@ -62,8 +66,10 @@ const H = vi.hoisted(() => ({
 vi.mock('../../../../client-wasm/pkg/client_wasm.js', () => {
   const SIDE = 8;
   const grid = (v: boolean): boolean[] => Array.from({ length: SIDE * SIDE }, () => v);
+  pinAckSenderUnlessChosen();
   return {
     apply_move: (state: unknown) => state,
+    ...datedMoveWasmFakes((state: unknown) => state),
     deletion_grace_ms_default: () => 1n,
     move_queue_cap: () => 4,
     party_size: () => 3,

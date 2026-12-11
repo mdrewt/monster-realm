@@ -18,11 +18,18 @@ import {
   type WasmMoveInput,
 } from '../convert/convert';
 import { formatFateLine } from '../net/devLog';
-import type { StoreCharacter, StorePlayer } from '../net/store';
+import type {
+  StoreBattle,
+  StoreBattleMonster,
+  StoreCharacter,
+  StoreMonsterPub,
+  StorePlayer,
+  StoreTacticalBattle,
+} from '../net/store';
 import { maxRemoteGapMs } from '../observability/interpGap';
 import type { ClientTelemetry } from '../observability/telemetry';
 import type { OwedInputs } from '../prediction/owedInputs';
-import type { Predictor } from '../prediction/predictor';
+import type { DatedPredictor, Predictor } from '../prediction/predictor';
 import { adaptiveInterpDelayMs } from '../render/interpolation';
 import type { RawTileMap, RawWarpDef } from '../render/map';
 import type { RenderEntity, WorldRenderer } from '../render/world';
@@ -513,7 +520,7 @@ describe('shell/movement', () => {
     expectTypeOf<MovementModule['renderer']>().toEqualTypeOf<WorldRenderer | undefined>();
     expectTypeOf<MovementModule['telemetry']>().toEqualTypeOf<ClientTelemetry>();
     expectTypeOf<MovementModule['lastRendered']>().toEqualTypeOf<readonly RenderEntity[]>();
-    expectTypeOf<MovementModule['predictor']>().toEqualTypeOf<Predictor>();
+    expectTypeOf<MovementModule['predictor']>().toEqualTypeOf<Predictor | DatedPredictor>();
     expectTypeOf<MovementModule['owed']>().toEqualTypeOf<OwedInputs>();
     expectTypeOf<MovementModule['sawFractionalOwnMotion']>().toEqualTypeOf<boolean>();
     expectTypeOf<MovementModule['moveSendCount']>().toEqualTypeOf<number>();
@@ -2969,6 +2976,112 @@ describe('shell/movement', () => {
         expect(m.mv.introHeld(T0 + 399)).toBe(true);
         // The cap: T0 + 20 + 200 + 150 + 2 * 16 = T0 + 402.
         expect(m.mv.introHeld(T0 + 405)).toBe(false);
+      });
+
+      it('a battle whose first show the intro hold kept back is shown by the frame on which the hold ends, with no batch after it [wr261204-x2.12]', async () => {
+        const m = await freshCadence();
+        const bf = await import('./battleFrame');
+        const cp = await import('./commandPort');
+        cp.installCommandPort({ dispatch: () => Promise.resolve(), applyStack: () => undefined });
+        const mount = document.createElement('div');
+        document.body.append(mount);
+        bf.mountBattleFrame(mount);
+        bf.installIntroHold(m.mv.introHeld);
+        const run = floorRun(zoneOf(m, 0), 2);
+        const link = seed(m, run.from, run.dir);
+        const s = { base: T0, period: P16 };
+        frameOf(m, s, 0);
+        clock.t = T0 + 3;
+        m.mv.sendIntent({ Face: run.dir });
+        await walkFrames(m, link, s, 1, 3, true);
+
+        // A Deploying PvP battle of ME arrives at T0 + 52, while the slide onto the tile drawn on
+        // frame 1 (T0 + 16) is still drawn; the batch's refresh asks the hold.
+        const monster: StoreBattleMonster = {
+          speciesId: 1,
+          affinity: 'Plant',
+          level: 5,
+          currentHp: 20,
+          maxHp: 20,
+          statHp: 20,
+          statAttack: 5,
+          statDefense: 5,
+          statSpeed: 5,
+          statSpAttack: 5,
+          statSpDefense: 5,
+          knownSkillIds: [1],
+          status: null,
+        };
+        const battle: StoreBattle = {
+          battleId: 31n,
+          playerIdentity: ME,
+          opponentIdentity: 'b2'.repeat(32),
+          outcome: 'Ongoing',
+          turnNumber: 1,
+          sideA: { active: 0, team: [monster] },
+          sideB: { active: 0, team: [monster] },
+          partyMonsterIds: [7n],
+          opponentMonsterIds: [],
+          createdAtMs: 0n,
+          weather: null,
+        };
+        const own: StoreMonsterPub = {
+          monsterId: 7n,
+          ownerIdentity: ME,
+          speciesId: 1,
+          nickname: 'm7',
+          level: 5,
+          xp: 0,
+          currentHp: 23,
+          statHp: 29,
+          statAttack: 5,
+          statDefense: 5,
+          statSpeed: 5,
+          statSpAttack: 5,
+          statSpDefense: 5,
+          partySlot: 0,
+          tier: 0,
+          essence: {} as StoreMonsterPub['essence'],
+          trustTier: 'Unknown' as StoreMonsterPub['trustTier'],
+          qualityTimeTier: 0,
+          nutritionPct: 0,
+          lastCareAtMs: 0n,
+        };
+        const tactical: StoreTacticalBattle = {
+          battleId: 31n,
+          kind: 'Pvp',
+          format: 1,
+          mapId: 1,
+          contentVersion: 1,
+          phase: 'Deploying',
+          round: 0,
+          initiative: [],
+          turnIdx: 0,
+          turnState: { kind: 'NotActive' },
+          tiePrioritySide: 'A',
+          pendingPadMs: 0,
+          attackDamageDealtA: 0,
+          attackDamageDealtB: 0,
+        };
+        clock.t = T0 + 52;
+        m.session.store.upsertMonster(own);
+        m.session.store.upsertBattle(battle);
+        m.session.store.reconcileTacticalBattlesFromView([tactical]);
+        bf.refreshBattle();
+        expect(bf.battleFrameShown(), 'the first show is held').toBe(false);
+
+        const shown = new Map<number, boolean>();
+        await inSequence(17, async (i) => {
+          const k = 4 + i;
+          frameOf(m, s, k);
+          shown.set(k, bf.battleFrameShown());
+          await settleAll(link);
+        });
+        const due = firstFrameAtOrAfter(s, T0 + 16 + 200 + 16);
+        expect(due, 'fixture: the hold ends strictly between two frames').toBe(15);
+        expect(shown.get(due - 1)).toBe(false);
+        expect(shown.get(due)).toBe(true);
+        expect(bf.deployPanel?.visible).toBe(true);
       });
     });
   });

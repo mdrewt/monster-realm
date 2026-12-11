@@ -78,6 +78,68 @@ export function frame(t: number): void {
 
 // --- vi.mock factory bodies ------------------------------------------------------------------
 
+// --- the movement sender and the dated movement rule ---------------------------------------------
+
+/**
+ * Select the ack-paced movement sender for this module graph unless the test chose one.
+ * `shell/config.ts` reads `VITE_MR_MOVE_SENDER` once, when it evaluates, and it imports the wasm
+ * pkg first: so a wasm `vi.mock` factory that calls this runs before that read, in every registry
+ * (the factory re-runs after `vi.resetModules()`, and an `afterEach` `vi.unstubAllEnvs()` only
+ * clears a value the next registry's factory sets again). A test that stubs the variable itself
+ * before importing (for example to 'cadence') keeps its choice.
+ */
+export function pinAckSenderUnlessChosen(): void {
+  if (process.env.VITE_MR_MOVE_SENDER === undefined) vi.stubEnv('VITE_MR_MOVE_SENDER', 'ack');
+}
+
+type DatedSlot = { start_ms: number; dur_ms: number };
+type FakeMoveInput = 'Jump' | { Step: string } | { Face: string };
+
+/** The start of a move accepted at `now` after `prev`: the later of the previous slot's end and
+ *  `now`, refused with the string 'too early' when it starts more than 550 ms after `now`. */
+function fakeSlotStart(prev: DatedSlot | null | undefined, now: number): number {
+  const start =
+    prev === null || prev === undefined ? now : Math.max(prev.start_ms + prev.dur_ms, now);
+  if (start > now + 550) throw 'too early';
+  return start;
+}
+
+/**
+ * The client-wasm movement timings and dated rule the cadence sender reads, over a factory's own
+ * `apply_move`: a turn (a `Face` of a direction the state does not face) lasts 150 ms, anything
+ * else 200 ms; `next_slot` answers the slot start as a BigInt (an i64 crosses as one).
+ */
+export function datedMoveWasmFakes(
+  applyMove: (state: never, input: never, now: number) => unknown,
+) {
+  return {
+    turn_ms: () => 150,
+    too_early_ms: () => 550,
+    next_slot: (prev: DatedSlot | null, _kind: unknown, now: unknown): bigint =>
+      BigInt(fakeSlotStart(prev, Math.floor(Number(now)))),
+    apply_move_dated: (
+      state: { facing?: string },
+      prev: DatedSlot | null,
+      input: FakeMoveInput,
+      now: unknown,
+    ) => {
+      const at = Math.floor(Number(now));
+      const turn = input !== 'Jump' && 'Face' in input && input.Face !== state.facing;
+      const start = fakeSlotStart(prev, at);
+      const dir = input === 'Jump' ? state.facing : 'Face' in input ? input.Face : input.Step;
+      const next = applyMove(state as never, input as never, start) as Record<string, unknown>;
+      return {
+        state: { ...next, move_started_at: start },
+        slot: {
+          start_ms: start,
+          dur_ms: turn ? 150 : 200,
+          kind: input === 'Jump' ? 'Jump' : turn ? { Turn: dir } : { Step: dir },
+        },
+      };
+    },
+  };
+}
+
 /** What a test file's stubbed wasm `interact_candidates_coded` answers. */
 export type InteractStub = (...args: unknown[]) => unknown;
 
@@ -117,29 +179,32 @@ export function wasmPkgWalkingMock(
     East: [1, 0],
     West: [-1, 0],
   };
+  pinAckSenderUnlessChosen();
+  const apply_move = (
+    state: { pos: { x: number; y: number }; facing: string },
+    input: 'Jump' | { Step: string } | { Face: string },
+    now: number,
+  ) => {
+    const stamp = Math.floor(now);
+    if (input === 'Jump') return { ...state, action: 'Jumping', move_started_at: stamp };
+    // A Face of a direction the character does not face is a turn in place.
+    if ('Face' in input && state.facing !== input.Face) {
+      return { ...state, facing: input.Face, action: 'Idle', move_started_at: stamp };
+    }
+    // Step(d), and Face(d) while already facing d: the one step path.
+    const dir = 'Face' in input ? input.Face : input.Step;
+    const [dx, dy] = DELTA[dir];
+    return {
+      ...state,
+      facing: dir,
+      action: 'Walking',
+      pos: { x: state.pos.x + dx, y: state.pos.y + dy },
+      move_started_at: stamp,
+    };
+  };
   return {
-    apply_move: (
-      state: { pos: { x: number; y: number }; facing: string },
-      input: 'Jump' | { Step: string } | { Face: string },
-      now: number,
-    ) => {
-      const stamp = Math.floor(now);
-      if (input === 'Jump') return { ...state, action: 'Jumping', move_started_at: stamp };
-      // A Face of a direction the character does not face is a turn in place.
-      if ('Face' in input && state.facing !== input.Face) {
-        return { ...state, facing: input.Face, action: 'Idle', move_started_at: stamp };
-      }
-      // Step(d), and Face(d) while already facing d: the one step path.
-      const dir = 'Face' in input ? input.Face : input.Step;
-      const [dx, dy] = DELTA[dir];
-      return {
-        ...state,
-        facing: dir,
-        action: 'Walking',
-        pos: { x: state.pos.x + dx, y: state.pos.y + dy },
-        move_started_at: stamp,
-      };
-    },
+    apply_move,
+    ...datedMoveWasmFakes(apply_move),
     // qf-3: named fixture change: the care-readiness export (`-> i64` crosses as a BigInt).
     care_remaining_ms: opts.careRemaining ?? ((): bigint => 0n),
     deletion_grace_ms_default: () => 1n,
@@ -176,8 +241,10 @@ export function wasmPkgWalkingMock(
 export function wasmPkgStubMock(opts: { interact?: InteractStub; grace?: () => bigint } = {}) {
   const SIDE = 3;
   const grid = (v: boolean): boolean[] => Array.from({ length: SIDE * SIDE }, () => v);
+  pinAckSenderUnlessChosen();
   return {
     apply_move: () => ({}),
+    ...datedMoveWasmFakes(() => ({})),
     // qf-3: named fixture change: the care-readiness export, always ready (0n).
     care_remaining_ms: (): bigint => 0n,
     // `-> i64` crosses as a BigInt, so the stub is `1n`, not `1`.
@@ -216,8 +283,10 @@ export function wasmPkgStubMock(opts: { interact?: InteractStub; grace?: () => b
 export function wasmPkgIdentityMoveMock(opts: { interact?: InteractStub } = {}) {
   const SIDE = 8;
   const grid = (v: boolean): boolean[] => Array.from({ length: SIDE * SIDE }, () => v);
+  pinAckSenderUnlessChosen();
   return {
     apply_move: (state: unknown) => state,
+    ...datedMoveWasmFakes((state: unknown) => state),
     // qf-3: named fixture change: the care-readiness export, always ready (0n).
     care_remaining_ms: (): bigint => 0n,
     deletion_grace_ms_default: () => 1n,

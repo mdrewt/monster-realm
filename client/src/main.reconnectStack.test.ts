@@ -74,54 +74,10 @@ const H = vi.hoisted(() => ({
 // `tactics_deploy_slots`, an auto-pass forfeit of 4).
 vi.mock('../../client-wasm/pkg/client_wasm.js', () => ({
   ...wasmPkgWalkingMock({ interact: (...args: unknown[]) => H.interact(...args) }),
-  // The movement timings and the dated rule the cadence sender reads: a turn of 150 ms, a step of
-  // 200 ms dated at the later of the previous slot's end and now, refused 'too early' past 550 ms.
-  turn_ms: () => 150,
+  // The walking mock carries turn_ms, too_early_ms, next_slot and apply_move_dated; these two
+  // timings complete the game-core movement constants.
   allow_ms: () => 50,
-  too_early_ms: () => 550,
   held_ttl_ms: () => 1_000,
-  next_slot: (prev: { start_ms: number; dur_ms: number } | null, _kind: unknown, now: unknown) => {
-    const at = Number(now);
-    const start =
-      prev === null || prev === undefined ? at : Math.max(prev.start_ms + prev.dur_ms, at);
-    if (start > at + 550) throw 'too early';
-    return BigInt(start);
-  },
-  apply_move_dated: (
-    state: { pos: { x: number; y: number }; facing: string },
-    prev: { start_ms: number; dur_ms: number } | null,
-    input: 'Jump' | { Step: string } | { Face: string },
-    now: unknown,
-  ) => {
-    const at = Math.floor(Number(now));
-    const turn = input !== 'Jump' && 'Face' in input && input.Face !== state.facing;
-    const dir = input === 'Jump' ? state.facing : 'Face' in input ? input.Face : input.Step;
-    const dur = turn ? 150 : 200;
-    const start =
-      prev === null || prev === undefined ? at : Math.max(prev.start_ms + prev.dur_ms, at);
-    if (start > at + 550) throw 'too early';
-    const delta: Record<string, [number, number]> = {
-      North: [0, -1],
-      South: [0, 1],
-      East: [1, 0],
-      West: [-1, 0],
-    };
-    const [dx, dy] = turn || input === 'Jump' ? [0, 0] : (delta[dir] ?? [0, 0]);
-    return {
-      state: {
-        ...state,
-        facing: dir,
-        action: turn ? 'Idle' : input === 'Jump' ? 'Jumping' : 'Walking',
-        pos: { x: state.pos.x + dx, y: state.pos.y + dy },
-        move_started_at: start,
-      },
-      slot: {
-        start_ms: start,
-        dur_ms: dur,
-        kind: input === 'Jump' ? 'Jump' : turn ? { Turn: dir } : { Step: dir },
-      },
-    };
-  },
   tactics_map: () => ({
     width: 7,
     height: 5,
@@ -1369,5 +1325,67 @@ describe('main.ts rejoin release on the cadence sender', { sequential: true }, (
       H.identity = first;
     }
     expect(callsOf('releaseMove')).toEqual([]);
+  });
+
+  it('main installs the intro hold: a battle arriving while the own slide is drawn shows on the first frame at or after the slide end plus one frame [wr261204-x2.12]', async () => {
+    await bootReady('cadence');
+    server(1000);
+    // Frames every 16 ms from 1000.
+    const frameAt = (k: number): void => frame(1000 + 16 * k);
+    frameAt(0);
+    tap('KeyD', 1003);
+    expect(H.sends, 'fixture: the press sends its Face (a step East)').toHaveLength(1);
+    for (let k = 1; k <= 3; k += 1) frameAt(k);
+    // The battle rows alone, in one batch at 1050 (no own row, so the prediction is untouched).
+    clock.t = 1050;
+    const row = battleRow(BATTLE_ID, 'Ongoing');
+    opts.store.upsertMonster({
+      monsterId: 1n,
+      ownerIdentity: H.identity,
+      speciesId: 1,
+      nickname: 'm1',
+      level: 5,
+      xp: 0,
+      currentHp: 20,
+      statHp: 20,
+      statAttack: 5,
+      statDefense: 5,
+      statSpeed: 5,
+      statSpAttack: 5,
+      statSpDefense: 5,
+      partySlot: 0,
+      tier: 0,
+      essence: {} as StoreMonsterPub['essence'],
+      trustTier: 'Unknown' as StoreMonsterPub['trustTier'],
+      qualityTimeTier: 0,
+      nutritionPct: 0,
+      lastCareAtMs: 0n,
+    });
+    opts.store.upsertBattle(row);
+    opts.store.reconcileTacticalBattlesFromView([
+      {
+        battleId: BATTLE_ID,
+        kind: 'Wild',
+        format: 1,
+        mapId: 13,
+        contentVersion: 1,
+        phase: 'Deploying',
+        round: 0,
+        initiative: [],
+        turnIdx: 0,
+        turnState: { kind: 'NotActive' },
+        tiePrioritySide: 'A',
+        pendingPadMs: 0,
+        attackDamageDealtA: 0,
+        attackDamageDealtB: 0,
+      },
+    ]);
+    opts.store.flushBatch();
+    expect(battleShown(), 'held while the slide onto the tile drawn at 1016 runs').toBe(false);
+    // The hold ends at 1016 + 200 + 16 = 1232: frame 14 is at 1224, frame 15 at 1240.
+    for (let k = 4; k <= 14; k += 1) frameAt(k);
+    expect(battleShown(), 'still held at 1224').toBe(false);
+    frameAt(15);
+    expect(battleShown(), 'shown at 1240').toBe(true);
   });
 });

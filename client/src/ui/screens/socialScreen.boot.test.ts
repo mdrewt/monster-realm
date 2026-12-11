@@ -46,7 +46,11 @@
  * No frame is run: a press reaches the adapter on its keydown.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { mountIndexHtmlShell } from '../../../test-util/mainBootHarness';
+import {
+  datedMoveWasmFakes,
+  mountIndexHtmlShell,
+  pinAckSenderUnlessChosen,
+} from '../../../test-util/mainBootHarness';
 import type { WasmMoveInput } from '../../convert/convert';
 import type { Connection, ConnectionOptions } from '../../net/connection';
 import type { StoreBattleChallenge, StoreMonsterPub } from '../../net/store';
@@ -63,8 +67,10 @@ const H = vi.hoisted(() => ({
 vi.mock('../../../../client-wasm/pkg/client_wasm.js', () => {
   const SIDE = 8;
   const grid = (v: boolean): boolean[] => Array.from({ length: SIDE * SIDE }, () => v);
+  pinAckSenderUnlessChosen();
   return {
     apply_move: (state: unknown) => state,
+    ...datedMoveWasmFakes((state: unknown) => state),
     // uif-9 (named fixture change, additive): the two exports a RUNNING frame may read (the UIF9.5
     // request case runs frames; the other cases never do): care readiness (always ready) and the
     // interact candidates (none), as test-util/mainBootHarness.ts's wasmPkgStubMock answers them.
