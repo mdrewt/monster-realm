@@ -206,7 +206,7 @@ pub(crate) fn stamped(ctx: &ReducerContext, row: Character) -> Character {
 /// `held = false`; one `move_intent` write carries the emptied queue, no held
 /// direction, no pending effect, no open run and the walk state standing on the
 /// tile (`stand_walk`); the zone arrived in is armed. `stop` is the stop a warp
-/// publishes for the zone left (`end_hold`); a relocation and a placement pass none.
+/// publishes for the zone left (`end_hold`); a relocation passes none.
 fn arrive(
     ctx: &ReducerContext,
     mut row: Character,
@@ -222,8 +222,7 @@ fn arrive(
     row.held = false;
     intent.queue.clear();
     intent.held = None;
-    intent.run_open = false;
-    intent.stepped_since_press = false;
+    close_ledger(&mut intent);
     intent.pending_effect = None;
     stand_walk(&mut row, &mut intent);
     publish_intent(&mut row, &intent.queue, intent.last_input_seq);
@@ -304,12 +303,20 @@ fn set_ledger(intent: &mut MoveIntent, ledger: EventLedger) {
     intent.event_debt_at_ms = ledger.debt_at_ms;
 }
 
+/// Close `intent`'s ledger with no stop: no open run and no step since a press, the bucket as
+/// it stands (`game_core::stop_event` with no hold in force, which charges nothing).
+fn close_ledger(intent: &mut MoveIntent) {
+    let (ledger, _) = stop_event(ledger_of(intent), false, intent.event_debt_at_ms);
+    set_ledger(intent, ledger);
+}
+
 /// End `intent`'s hold at `now`: the held direction is cleared and the ledger closed, and the
 /// stop of kind `kind` is returned when the walk needs one (`game_core::stop_event`), for the
-/// caller to publish with its write of the row. The stop is on the tile the private walk state
-/// holds, in its zone, at the end of its latest slot, facing as it faces.
+/// caller to publish with its write of the row. A hold that has lapsed (`holds_at`) publishes
+/// none: the tick has published `held = false` for it. The stop is on the tile the private walk
+/// state holds, in its zone, at the end of its latest slot, facing as it faces.
 fn end_hold(intent: &mut MoveIntent, kind: MoveEventKind, now: i64) -> Option<MoveEvent> {
-    let (ledger, published) = stop_event(ledger_of(intent), intent.held.is_some(), now);
+    let (ledger, published) = stop_event(ledger_of(intent), holds_at(intent, now), now);
     set_ledger(intent, ledger);
     intent.held = None;
     let from = intent.pos.filter(|_| published)?;
@@ -1581,8 +1588,7 @@ pub(crate) fn dev_place_character(
     row.held = false;
     intent.queue.clear();
     intent.held = None;
-    intent.run_open = false;
-    intent.stepped_since_press = false;
+    close_ledger(&mut intent);
     intent.pending_effect = None;
     // The placement is where the character stands and when it is free to move.
     intent.pos = None;

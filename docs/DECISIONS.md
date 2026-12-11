@@ -364,9 +364,10 @@ them. It is the one public write an accepting reducer makes besides a warp's `ar
 event table stores nothing: the row goes to the zone's subscribers with the transaction. A
 token bucket per character (three events a second, a burst of four) skips an over-budget event
 and never the input. A stop, and the one change that ends a held run, are published whatever
-the bucket holds and still spend a token, and no more of those are published than one plus the
-character's steps onto a new tile: a change that ends a held run also ends the press's claim
-to a stop, unless the change is itself a step. The rule is `game_core::input_event` and
+the bucket holds and still spend a token (the bucket empties and goes no lower), and no more
+of those are published than one plus the character's steps onto a new tile: a change that ends
+a held run also ends the press's claim to a stop, unless the change is itself a step. A hold
+that lapses publishes no stop; the tick's `held = false` is its end. The rule is `game_core::input_event` and
 `stop_event`; its state is private columns of `move_intent`. `dir` and `prev_dir` are
 `Direction`, the type of `character.facing`. The client subscribes each wanted zone's events
 beside its rows and keeps the newest eight a character; nothing drawn reads them. Under `Tick`

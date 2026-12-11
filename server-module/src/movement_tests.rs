@@ -13935,6 +13935,393 @@ mod nh {
                 );
             }
 
+            // --- the zone, the facing, a lapsed hold, a lock, an arrival --------------------
+
+            /// `(run_open, stepped_since_press, event_debt, event_debt_at_ms)` of a row.
+            fn ledger_cols(r: &MoveIntent) -> (bool, bool, u16, i64) {
+                (
+                    r.run_open,
+                    r.stepped_since_press,
+                    r.event_debt,
+                    r.event_debt_at_ms,
+                )
+            }
+
+            /// A walkable zone-1 tile with no warp and no encounter, and a direction whose step
+            /// lands on another such tile.
+            fn zone1_quiet_step() -> (TilePos, Direction) {
+                let map = crate::content_cache::cached_zone_tile_map(1).expect("zone 1 map");
+                let quiet = |p: TilePos| {
+                    map.is_walkable(p)
+                        && map.warp_at(p).is_none()
+                        && map.encounter_kind_at(p) == EncounterKind::None
+                };
+                (0..map.height)
+                    .flat_map(|y| (0..map.width).map(move |x| TilePos { x, y }))
+                    .filter(|&p| quiet(p))
+                    .find_map(|p| {
+                        DIRS.iter()
+                            .find_map(|&d| quiet(p.step(d)).then_some((p, d)))
+                    })
+                    .expect("zone 1 has two quiet tiles side by side")
+            }
+
+            /// A plain zone-0 tile whose step towards `d` lands on a plain tile.
+            fn plain_step_towards(d: Direction) -> TilePos {
+                let map = crate::content_cache::cached_zone_tile_map(0).expect("zone 0 map");
+                (0..map.height)
+                    .flat_map(|y| (0..map.width).map(move |x| TilePos { x, y }))
+                    .find(|&p| zone0_plain(p) && zone0_plain(p.step(d)))
+                    .expect("zone 0 has a plain step in each direction")
+            }
+
+            /// y.3 "`zone_id`": a walker in zone 1 publishes its `Move` and its `StopReleased`
+            /// with `zone_id` 1.
+            #[test]
+            fn events_carry_the_walkers_zone_other_than_zone_0_wr261204_y3() {
+                let _mode = pin_move_apply(MoveApply::Accept);
+                let (p, d) = zone1_quiet_step();
+                let fx = fixture();
+                let w = world(&fx);
+                let ev = event_table(&fx);
+                walker(&w, 1, p, d, idle());
+                assert_eq!(
+                    accept(&fx, &w, &ev, MoveInput::Step(d), 1, T0),
+                    vec![MoveEventKind::Move]
+                );
+                assert_eq!(
+                    release(&fx, &ev, T0 + 100),
+                    vec![MoveEventKind::StopReleased]
+                );
+                let to = p.step(d);
+                let want: Vec<EventCols> = vec![
+                    (1, 1, 1, MoveEventKind::Move, d, p.x, p.y, T0, d, T0),
+                    (
+                        1,
+                        1,
+                        1,
+                        MoveEventKind::StopReleased,
+                        d,
+                        to.x,
+                        to.y,
+                        T0 + 200,
+                        d,
+                        T0 + 100,
+                    ),
+                ];
+                assert_eq!(all_cols(&ev), want);
+            }
+
+            /// A walker facing away from `d` steps towards `d` and lets go: the `Move` turns from
+            /// the old facing to `d`, and the stop's `dir` and `prev_dir` are both `d`.
+            fn stop_faces_the_walk(d: Direction) {
+                let _mode = pin_move_apply(MoveApply::Accept);
+                let p = plain_step_towards(d);
+                let back = opposite(d);
+                let fx = fixture();
+                let w = world(&fx);
+                let ev = event_table(&fx);
+                walker(&w, 0, p, back, idle());
+                assert_eq!(
+                    accept(&fx, &w, &ev, MoveInput::Step(d), 1, T0),
+                    vec![MoveEventKind::Move],
+                    "{d:?}"
+                );
+                assert_eq!(
+                    release(&fx, &ev, T0 + 100),
+                    vec![MoveEventKind::StopReleased],
+                    "{d:?}"
+                );
+                let to = p.step(d);
+                let want: Vec<EventCols> = vec![
+                    (1, 0, 1, MoveEventKind::Move, d, p.x, p.y, T0, back, T0),
+                    (
+                        1,
+                        0,
+                        1,
+                        MoveEventKind::StopReleased,
+                        d,
+                        to.x,
+                        to.y,
+                        T0 + 200,
+                        d,
+                        T0 + 100,
+                    ),
+                ];
+                assert_eq!(all_cols(&ev), want, "{d:?}");
+            }
+
+            /// y.3 "`dir` ... (the facing, for a jump or a stop) and `prev_dir`": a stop after a
+            /// walk east and a stop after a walk north each face the walk.
+            #[test]
+            fn a_stop_faces_the_direction_walked_east_and_north_wr261204_y3() {
+                stop_faces_the_walk(Direction::East);
+                stop_faces_the_walk(Direction::North);
+            }
+
+            /// y.1 "a stop": a warp deferred by a step is taken by the next input that finds it
+            /// due. That input is spent on the arrival; the `StopWarp` is published in the zone
+            /// left, from the warp tile at the end of the step's slot, carrying that input's seq,
+            /// and the character stands in the destination zone.
+            #[test]
+            fn a_deferred_warp_taken_by_an_input_publishes_stop_warp_wr261204_y1() {
+                let _mode = pin_move_apply(MoveApply::Accept);
+                let fx = fixture();
+                let w = world(&fx);
+                let ev = event_table(&fx);
+                let (zone, warp, dir) = deferred_warp(&fx, &w);
+                assert_ne!(zone, warp.to_zone, "PRECONDITION: the warp leaves its zone");
+                assert_eq!(
+                    step(&fx, MoveInput::Face(opposite(dir)), 2, T0 + 250),
+                    Ok(())
+                );
+                let want: Vec<EventCols> = vec![
+                    (
+                        1,
+                        zone,
+                        1,
+                        MoveEventKind::Move,
+                        dir,
+                        warp.from.step(opposite(dir)).x,
+                        warp.from.step(opposite(dir)).y,
+                        T0 + 400,
+                        dir,
+                        T0,
+                    ),
+                    (
+                        1,
+                        zone,
+                        2,
+                        MoveEventKind::StopWarp,
+                        dir,
+                        warp.from.x,
+                        warp.from.y,
+                        T0 + 600,
+                        dir,
+                        T0 + 250,
+                    ),
+                ];
+                assert_eq!(all_cols(&ev), want);
+                let c = w.character(1);
+                assert_eq!(
+                    (c.zone_id, c.tile_x, c.tile_y),
+                    (warp.to_zone, warp.to_tile.x, warp.to_tile.y),
+                    "the character stands in the destination zone"
+                );
+                let r = row(&w);
+                assert_eq!(
+                    (r.zone_id, r.pos, r.facing, r.last_input_seq),
+                    (warp.to_zone, Some(warp.to_tile), dir, 2),
+                    "the input is spent on the arrival, its seq accepted"
+                );
+            }
+
+            /// y.1 "a stop": a release after the hold lapsed (2001 ms after the step that set it)
+            /// publishes nothing and charges nothing; it clears the hold and closes the ledger.
+            #[test]
+            fn a_release_after_the_hold_lapsed_publishes_no_stop_wr261204_y1() {
+                let _mode = pin_move_apply(MoveApply::Accept);
+                let (p, d) = plain_run(1);
+                let fx = fixture();
+                let w = world(&fx);
+                let ev = event_table(&fx);
+                walker(&w, 0, p, d, idle());
+                assert_eq!(
+                    accept(&fx, &w, &ev, MoveInput::Step(d), 1, T0),
+                    vec![MoveEventKind::Move]
+                );
+                let before = row(&w);
+                assert_eq!(
+                    (
+                        before.held,
+                        before.held_until_ms,
+                        before.stepped_since_press
+                    ),
+                    (Some(d), T0 + 2_000, true),
+                    "PRECONDITION: the step holds to T0 + 2000 with a step since the press"
+                );
+                assert_eq!(release(&fx, &ev, T0 + 2_001), none());
+                let r = row(&w);
+                assert_eq!(r.held, None, "the release clears the hold");
+                assert_eq!(
+                    ledger_cols(&r),
+                    (false, false, before.event_debt, before.event_debt_at_ms)
+                );
+                assert_eq!(kinds(&ev), vec![MoveEventKind::Move]);
+            }
+
+            /// y.1 "a stop": a release at the last millisecond of the hold (2000 ms after the step)
+            /// publishes `StopReleased`.
+            #[test]
+            fn a_release_at_the_end_of_the_hold_publishes_its_stop_wr261204_y1() {
+                let _mode = pin_move_apply(MoveApply::Accept);
+                let (p, d) = plain_run(1);
+                let fx = fixture();
+                let w = world(&fx);
+                let ev = event_table(&fx);
+                walker(&w, 0, p, d, idle());
+                assert_eq!(
+                    accept(&fx, &w, &ev, MoveInput::Step(d), 1, T0),
+                    vec![MoveEventKind::Move]
+                );
+                assert_eq!(
+                    release(&fx, &ev, T0 + 2_000),
+                    vec![MoveEventKind::StopReleased]
+                );
+                assert_eq!(row(&w).held, None);
+            }
+
+            /// `Step(d)` from rest at T0 and a steady `Step(d)` at T0 + 200 (the hold then runs
+            /// to T0 + 2200), then the bucket emptied (debt 4000) as of `at_ms` and a `Step` back
+            /// the way the walker came at `at_ms`. Returns what that step published.
+            fn turn_away_from_an_open_run_at(
+                fx: &Fixture,
+                w: &World<'_>,
+                ev: &Handle<'_, MoveEvent, u32>,
+                p: TilePos,
+                d: Direction,
+                at_ms: i64,
+            ) -> Vec<MoveEventKind> {
+                assert_eq!(
+                    accept(fx, w, ev, MoveInput::Step(d), 1, T0),
+                    vec![MoveEventKind::Move]
+                );
+                assert_eq!(accept(fx, w, ev, MoveInput::Step(d), 2, T0 + 200), none());
+                let r = row(w);
+                assert_eq!(
+                    (r.pos, r.run_open, r.held, r.held_until_ms),
+                    (Some(ahead(p, d, 2)), true, Some(d), T0 + 2_200),
+                    "PRECONDITION: two tiles on, a run is open under a hold to T0 + 2200"
+                );
+                w.set_intent(MoveIntent {
+                    event_debt: 4_000,
+                    event_debt_at_ms: at_ms,
+                    ..row(w)
+                });
+                accept(fx, w, ev, MoveInput::Step(opposite(d)), 3, at_ms)
+            }
+
+            /// y.2 "the one change that ends a held run" is exempt only while the hold is in
+            /// force: 2001 ms after the last step the run is closed, so a step away on an empty
+            /// bucket is not exempt, publishes nothing, and is applied all the same.
+            #[test]
+            fn a_lapsed_hold_closes_the_run_so_a_step_away_is_not_exempt_wr261204_y2() {
+                let _mode = pin_move_apply(MoveApply::Accept);
+                let (p, d) = plain_run(2);
+                let fx = fixture();
+                let w = world(&fx);
+                let ev = event_table(&fx);
+                walker(&w, 0, p, d, idle());
+                assert_eq!(
+                    turn_away_from_an_open_run_at(&fx, &w, &ev, p, d, T0 + 2_201),
+                    none()
+                );
+                let r = row(&w);
+                assert_eq!(r.pos, Some(ahead(p, d, 1)), "the skipped step is applied");
+                assert_eq!(ledger_cols(&r), (false, true, 4_000, T0 + 2_201));
+                assert_eq!(kinds(&ev), vec![MoveEventKind::Move]);
+            }
+
+            /// y.2: the same step away at the last millisecond of the hold (2000 ms after the
+            /// last step) ends the open run, so it is exempt and published on an empty bucket.
+            #[test]
+            fn a_step_away_while_the_hold_is_in_force_is_exempt_wr261204_y2() {
+                let _mode = pin_move_apply(MoveApply::Accept);
+                let (p, d) = plain_run(2);
+                let fx = fixture();
+                let w = world(&fx);
+                let ev = event_table(&fx);
+                walker(&w, 0, p, d, idle());
+                assert_eq!(
+                    turn_away_from_an_open_run_at(&fx, &w, &ev, p, d, T0 + 2_200),
+                    vec![MoveEventKind::Move]
+                );
+                let r = row(&w);
+                assert_eq!(r.pos, Some(ahead(p, d, 1)));
+                assert_eq!(ledger_cols(&r), (true, true, 4_000, T0 + 2_200));
+            }
+
+            /// y.1: a step made under a battle's lock allowance after the lock's stop publishes
+            /// one `Move` (nothing is held, so it is not steady), and a release after it writes
+            /// nothing and publishes nothing.
+            #[test]
+            fn a_move_under_the_battle_lock_publishes_a_move_and_no_stop_wr261204_y1() {
+                let _mode = pin_move_apply(MoveApply::Accept);
+                let (p, d) = plain_run(2);
+                let fx = fixture();
+                let w = world(&fx);
+                let ev = event_table(&fx);
+                walker(&w, 0, p, d, idle());
+                assert_eq!(
+                    accept(&fx, &w, &ev, MoveInput::Step(d), 1, T0),
+                    vec![MoveEventKind::Move]
+                );
+                w.battles.seed(&battle(
+                    1,
+                    a(),
+                    crate::WILD_IDENTITY,
+                    BattleOutcome::Ongoing,
+                ));
+                assert_eq!(
+                    lock(&fx, &ev, MoveEventKind::StopLock, T0 + 100),
+                    vec![MoveEventKind::StopLock]
+                );
+                assert!(
+                    row(&w).lock_allowance >= 1,
+                    "PRECONDITION: the lock admits a further input"
+                );
+                assert_eq!(
+                    accept(&fx, &w, &ev, MoveInput::Step(d), 2, T0 + 200),
+                    vec![MoveEventKind::Move]
+                );
+                assert_eq!(row(&w).pos, Some(ahead(p, d, 2)), "the step is applied");
+                fx.reset_writes();
+                assert_eq!(release(&fx, &ev, T0 + 300), none());
+                assert_eq!(fx.writes_to("move_intent"), 0, "the release writes nothing");
+                let got: Vec<(MoveEventKind, u64)> =
+                    ev.rows().iter().map(|e| (e.kind, e.seq)).collect();
+                assert_eq!(
+                    got,
+                    vec![
+                        (MoveEventKind::Move, 1),
+                        (MoveEventKind::StopLock, 1),
+                        (MoveEventKind::Move, 2)
+                    ]
+                );
+            }
+
+            /// y.1 "a relocation ... publishes nothing": the tick that takes a relocation from a
+            /// walker with a run open under a hold closes the ledger, leaves the bucket's debt
+            /// and its stamp as they were, and publishes no event.
+            #[test]
+            fn a_relocation_taken_by_the_tick_closes_the_ledger_and_keeps_the_bucket_wr261204_y1() {
+                let _mode = pin_move_apply(MoveApply::Accept);
+                let (p, d) = plain_run(1);
+                let fx = fixture();
+                let w = world(&fx);
+                let ev = event_table(&fx);
+                walker(&w, 0, p, d, idle());
+                w.set_intent(MoveIntent {
+                    run_open: true,
+                    stepped_since_press: true,
+                    event_debt: 2_500,
+                    event_debt_at_ms: T0 - 300,
+                    held: Some(d),
+                    held_until_ms: T0 + 2_000,
+                    pending_relocation: wo_request(),
+                    ..seeded(0, p, d, idle())
+                });
+                tick(&fx, 0, T0);
+                let r = row(&w);
+                assert_eq!(
+                    (r.pending_relocation, r.pos),
+                    (None, Some(TilePos { x: 8, y: 3 })),
+                    "PRECONDITION: the tick took the relocation"
+                );
+                assert_eq!(ledger_cols(&r), (false, false, 2_500, T0 - 300));
+                assert_eq!(kinds(&ev), none());
+            }
+
             // --- y.6: exempt events are bounded by the moves -------------------------------
 
             /// One operation of the property's walker.

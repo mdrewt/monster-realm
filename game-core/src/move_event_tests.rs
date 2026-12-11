@@ -481,7 +481,7 @@ fn refill_of_333_ms_does_not_earn_back_one_token() {
     assert_eq!(got, (led(false, false, 3_001, 333), None));
 }
 
-/// A clock that stepped back earns nothing.
+/// A clock that stepped back earns nothing, and the debt keeps its later stamp.
 #[test]
 fn a_clock_that_stepped_back_earns_nothing() {
     let got = input_event(
@@ -493,10 +493,11 @@ fn a_clock_that_stepped_back_earns_nothing() {
         MoveKind::Turn(E),
         0,
     );
-    assert_eq!(got, (led(false, false, 3_500, 0), None));
+    assert_eq!(got, (led(false, false, 3_500, 1_000), None));
 }
 
-/// A clock stepped back across the whole i64 range earns nothing and does not overflow.
+/// A clock stepped back across the whole i64 range earns nothing, does not overflow, and the
+/// debt keeps its later stamp.
 #[test]
 fn a_clock_stepped_back_across_the_i64_range_earns_nothing() {
     let got = input_event(
@@ -508,7 +509,95 @@ fn a_clock_stepped_back_across_the_i64_range_earns_nothing() {
         MoveKind::Turn(E),
         i64::MIN,
     );
-    assert_eq!(got, (led(false, false, 3_500, i64::MIN), None));
+    assert_eq!(got, (led(false, false, 3_500, i64::MAX), None));
+}
+
+/// A clock that steps back and then forward again earns nothing for the gap: only the time past
+/// the debt's stamp is earned.
+#[test]
+fn a_clock_stepped_back_then_forward_earns_only_past_the_stamp() {
+    // Empty at 100000. At 0: nothing earned, skipped, stamp kept at 100000.
+    let (back, ev) = input_event(
+        led(false, false, 4_000, 100_000),
+        false,
+        None,
+        N,
+        MoveInput::Face(E),
+        MoveKind::Turn(E),
+        0,
+    );
+    assert_eq!((back, ev), (led(false, false, 4_000, 100_000), None));
+    // At 100001: 3 * 1 = 3 earned, 3997 + 1000 > 4000, skipped.
+    let got = input_event(
+        back,
+        false,
+        None,
+        N,
+        MoveInput::Face(E),
+        MoveKind::Turn(E),
+        100_001,
+    );
+    assert_eq!(got, (led(false, false, 3_997, 100_001), None));
+}
+
+/// A stored debt above the burst: a non-exempt event is skipped while settled + 1000 > 4000.
+#[test]
+fn a_debt_above_the_burst_skips_until_it_settles_to_three_thousand() {
+    // 5000 - 3 * 666 = 3002; 3002 + 1000 > 4000: skipped, debt settled to 3002.
+    let got = input_event(
+        led(false, false, 5_000, 0),
+        false,
+        None,
+        N,
+        MoveInput::Face(E),
+        MoveKind::Turn(E),
+        666,
+    );
+    assert_eq!(got, (led(false, false, 3_002, 666), None));
+}
+
+/// A stored debt above the burst: a non-exempt event publishes once settled + 1000 <= 4000.
+#[test]
+fn a_debt_above_the_burst_publishes_once_it_settles_below_three_thousand() {
+    // 5000 - 3 * 667 = 2999; 2999 + 1000 = 3999 <= 4000: published.
+    let got = input_event(
+        led(false, false, 5_000, 0),
+        false,
+        None,
+        N,
+        MoveInput::Face(E),
+        MoveKind::Turn(E),
+        667,
+    );
+    assert_eq!(
+        got,
+        (led(false, false, 3_999, 667), Some(MoveEventKind::Turn))
+    );
+}
+
+/// An exempt event published at a debt above the burst leaves the debt at exactly 4000.
+#[test]
+fn an_exempt_event_on_a_debt_above_the_burst_leaves_exactly_four_thousand() {
+    let got = input_event(
+        led(true, true, 5_000, 0),
+        true,
+        Some(MoveKind::Step(N)),
+        N,
+        MoveInput::Face(E),
+        MoveKind::Turn(E),
+        0,
+    );
+    assert_eq!(
+        got,
+        (led(false, false, 4_000, 0), Some(MoveEventKind::Turn))
+    );
+}
+
+/// A published stop at a debt above the burst leaves the debt at exactly 4000.
+#[test]
+fn a_published_stop_on_a_debt_above_the_burst_leaves_exactly_four_thousand() {
+    let got = stop_event(led(false, true, 5_000, 0), true, 0);
+    assert_eq!(got, (led(false, false, 4_000, 0), true));
 }
 
 /// An elapsed time past i64 (i64::MAX minus a negative stamp) does not overflow: the bucket is full.
@@ -589,11 +678,12 @@ fn a_published_stop_saturates_the_debt() {
     assert_eq!(got, (led(false, false, 4_000, 100), true));
 }
 
-/// A published stop on a clock that stepped back earns nothing before its charge.
+/// A published stop on a clock that stepped back earns nothing before its charge, and the debt
+/// keeps its later stamp.
 #[test]
 fn a_published_stop_on_a_clock_stepped_back_earns_nothing() {
     let got = stop_event(led(false, true, 2_000, 1_000), true, 0);
-    assert_eq!(got, (led(false, false, 3_000, 0), true));
+    assert_eq!(got, (led(false, false, 3_000, 1_000), true));
 }
 
 // ---------------------------------------------------------------- y.6: an empty frozen bucket

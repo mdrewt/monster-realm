@@ -1117,6 +1117,7 @@ export function connect(opts: ConnectionOptions): Connection {
       scopeHandles.clear();
       const wasSettled = scope.settled;
       scope = INITIAL_SCOPE;
+      scopeSummary = () => describeScope(INITIAL_SCOPE);
       moveEventsReceived = 0;
       if (wasSettled) opts.onScopeSettled?.(false);
     };

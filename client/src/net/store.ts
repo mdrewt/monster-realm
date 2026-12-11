@@ -12,7 +12,7 @@
 // per-row callbacks, so the adapter coalesces them within a microtask and calls
 // `flushBatch` once per transaction burst.
 import type { WasmAction, WasmDirection, WasmMoveInput } from '../convert/convert';
-import type { EventPayload } from '../module_bindings/types';
+import type { EventPayload, MoveEventKind as SdkMoveEventKind } from '../module_bindings/types';
 import {
   BURST_EPSILON_MS,
   INTERP_JITTER_ALPHA,
@@ -53,16 +53,9 @@ export interface StoreCharacter {
   readonly held: boolean;
 }
 
-/** The kinds of `move_event`, by name (game-core `MoveEventKind`). */
-export type MoveEventKind =
-  | 'Move'
-  | 'Turn'
-  | 'Bump'
-  | 'Jump'
-  | 'StopReleased'
-  | 'StopLock'
-  | 'StopWarp'
-  | 'StopEncounter';
+/** The kinds of `move_event`, by name: the variants of game-core's `MoveEventKind`, read from
+ *  the generated bindings. */
+export type MoveEventKind = SdkMoveEventKind['tag'];
 
 /** A `move_event` row, normalized at the SDK boundary: one change in a character's input, as the
  *  server published it when it accepted the input. */
@@ -86,7 +79,7 @@ export interface StoreMoveEvent {
   readonly acceptedAtMs: bigint;
 }
 
-/** A kept move event and the wall-clock time (ms) it arrived at. */
+/** A kept move event and when it arrived, in ms on the clock `upsertCharacter` is given. */
 export type StoredMoveEvent = StoreMoveEvent & { readonly arrivalMs: number };
 
 /** How many move events the store keeps per character, newest last. */

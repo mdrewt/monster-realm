@@ -51,7 +51,8 @@ impl EventLedger {
 
     /// Charge one event at `now_ms`. An exempt event is always published and can only fill the
     /// debt to [`EVENT_BURST`]; any other is published only when the bucket can pay for it, and
-    /// a skipped one costs nothing. Returns whether the event is published.
+    /// a skipped one costs nothing. Returns whether the event is published. `debt_at_ms` never
+    /// moves back, so a clock that steps back and forward again earns nothing for the gap.
     fn charge(&mut self, exempt: bool, now_ms: i64) -> bool {
         let settled = self.settled(now_ms);
         let owed = settled.saturating_add(EVENT_TOKEN);
@@ -61,7 +62,7 @@ impl EventLedger {
         } else {
             settled
         };
-        self.debt_at_ms = now_ms;
+        self.debt_at_ms = self.debt_at_ms.max(now_ms);
         published
     }
 }
@@ -123,7 +124,8 @@ pub fn input_event(
 }
 
 /// Whether the end of a hold publishes a stop, and the ledger after it. `held` is whether a
-/// direction was held when the hold ended (a release, a battle start, a warp). A stop is
+/// held direction was in force when the hold ended (a release, a battle start, a warp); with
+/// none in force the ledger is closed and nothing is published or charged. A stop is
 /// published only after a step onto a new tile since the last press: watchers continue a walk
 /// only past a step, so nothing else needs taking back. A published stop is exempt.
 #[must_use]

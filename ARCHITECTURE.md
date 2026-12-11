@@ -437,7 +437,8 @@ nothing (a bump only when the input was a `Step`), and every other move is a cha
 as `Move`, `Turn`, `Bump` or `Jump`. The row's `from` is the tile the move starts on,
 `from_slot_ms` its slot's start, `dir` the facing after it, `prev_dir` the facing before it and
 `seq` the input's own. A stop is published by `movement::end_hold` when a hold ends on a
-character that has stepped since its press (`move_intent.stepped_since_press`):
+character that has stepped since its press (`move_intent.stepped_since_press`) and whose hold
+has not lapsed (a lapsed one is published by the tick's `held = false` alone):
 `StopReleased` from `release_move`, `StopLock` and `StopEncounter` from `grant_lock_allowance`
 (`tactics::start_pvp_tactical` and `start_wild_tactical` name the kind), `StopWarp` where a
 warp is taken, in the zone the character leaves. A stop's `from` is the tile the character
@@ -448,12 +449,16 @@ stops on and `from_slot_ms` the end of its latest slot. A tap that only turns pu
 the debt past the cap is not published, and its input is applied all the same. A stop, and a
 change that turns away from the facing while a held run is open (`move_intent.run_open`, set by
 a step accepted while a direction was held), are published whatever the debt and still add to
-it. Such a change closes the run and clears `stepped_since_press` unless it is itself a step,
-so the stops and run-ending changes published in any stretch number at most one more than the
-steps onto a new tile accepted in it. `arrive` and `dev_place_character` clear both flags.
-`publish_event` is the one insert, called from `write_intent` and the warp arms, so an event
-and the intent write it belongs to are one transaction. Under `Tick` no input reaches
-`input_event`, `stepped_since_press` is never set, and no row is published. What the events
+it, up to the cap; the debt's time never moves back. Such a change closes the run and clears
+`stepped_since_press` unless it is itself a step, so the stops and run-ending changes published
+in any stretch number at most one more than the steps onto a new tile accepted in it. `arrive`
+and `dev_place_character` clear both flags and leave the debt (`movement::close_ledger`). An
+input admitted under a battle lock holds nothing (`spend_or_hold`), so its move is published
+like any other and no stop follows it. The `move_intent` row is deleted when its player leaves
+and made again at `join_game`, so a player that rejoins starts with no debt. `publish_event` is
+the one insert, called by `write_intent` and, for the step of a warp taken at once, beside
+`arrive`, so an event and the intent write it belongs to are one transaction. Under `Tick` no
+input reaches `input_event`, `stepped_since_press` is never set, and no row is published. What the events
 cost a subscriber: `docs/remote-timeline.md`, "Move events: measured, not in use".
 
 A battle's finish (`tactics::finish`, whatever the kind or outcome of the battle and the way it
@@ -1167,6 +1172,12 @@ body is the whole security boundary.
 - **Accepted exposures.** `trade_offer` is public, so the amounts in a row still
   draining from it reveal a lower bound on the offering player's balance; no reducer
   adds rows. The display cards in an offer carry public-projection fields only.
+  `move_event` is public, and any client may subscribe every zone's rows. The tile, the
+  facing and the seq are what the character's row publishes a tick later. Two things are in no
+  other public row: `accepted_at_ms`, the millisecond the server accepted each change of
+  input, and the kind of a stop, where `StopEncounter` says a wild battle began on that tile
+  and `StopLock` a battle with another player. No row is published while `MOVE_APPLY` is
+  `Tick`.
 - **Data lifecycle.** `schema::DATA_LIFECYCLE_MANIFEST` gives every table a deletion
   policy (Erase, Anonymize, ViaJoin, NotOwned), a written basis, and an `exportable`
   flag. A test in `accounts_tests.rs` compares it with the generated module
@@ -1682,8 +1693,8 @@ until then, so a login or reconnect never shows the player alone in an empty zon
 store therefore holds the own character, the characters of the own zone, and those of
 a zone behind a nearby warp or still lingering, which the render filter leaves out. A
 `move_event` row arrives as an insert and is never in the SDK's cache; the store keeps the
-newest eight of each character it holds a row for, with their arrival times
-(`AuthoritativeStore.addMoveEvent`, `moveEvents`), drops them with the character's row, and
+newest eight of each character it holds a row for, each with the `performance.now()` of its
+arrival (`AuthoritativeStore.addMoveEvent`, `moveEvents`), drops them with the character's row, and
 raises no batch signal for one. Nothing drawn reads them. `__game().worldScope` reports the
 sets and, as `moveEvents`, the rows in the cache and the rows delivered. The SDK fires per-row
 callbacks.
