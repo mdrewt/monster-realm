@@ -49,7 +49,7 @@ use spacetimedb::{Identity, ReducerContext, Table};
 /// == `CARE_COOLDOWN_MS` is ALLOWED. A `last_care_at_ms` later than `now` gives
 /// a negative elapsed, below the positive cooldown, so it is refused; saturation
 /// clamps an elapsed outside the `i64` range instead of wrapping it across zero,
-/// so no pair of clock values bypasses the gate.
+/// so no clock value bypasses the gate.
 ///
 /// The `now` parameter is the server clock ms (the caller passes `now_ms(ctx)`);
 /// it is named `now` — NOT `now_ms` — to avoid shadowing the module-level
@@ -554,7 +554,7 @@ pub(crate) fn grant_essence(m: &mut Monster, affinity: Affinity, amount: u32) {
 ///
 /// Branch order is load-bearing (each step is pinned by a unit test):
 ///   1. `now < anchor` (backwards clock): re-anchor only. Checked FIRST —
-///      saturating_sub would otherwise collapse it into the keep-anchor branch
+///      its negative `saturating_sub` gap would otherwise fall into the keep-anchor branch
 ///      and leave a FUTURE anchor in the row (a silent accrual lockout).
 ///   2. `gap < QT_MIN_WRITE_GAP_MS` (strict): pure no-op, anchor KEPT so the
 ///      skipped time batches against the older anchor.

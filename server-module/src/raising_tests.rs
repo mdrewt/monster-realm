@@ -405,9 +405,13 @@ fn cooldown_boundary_one_ms_before_is_err() {
 // Elapsed from a nonzero base
 // ---------------------------------------------------------------------------
 
-/// Elapsed from a nonzero last_care_at_ms baseline must compute correctly.
-/// kills: an impl that hardcodes `now_ms < CARE_COOLDOWN_MS` (ignoring the
-/// base) instead of `now_ms.saturating_sub(last_care_at_ms) < CARE_COOLDOWN_MS`.
+/// Elapsed from a nonzero last_care_at_ms baseline must compute correctly:
+/// elapsed is `now.saturating_sub(last_care_at_ms)`, here exactly CARE_COOLDOWN_MS.
+/// kills: an impl that subtracts in the wrong order (`last - now` = -CARE_COOLDOWN_MS
+/// → Err), or one that requires elapsed strictly greater than the cooldown (→ Err).
+/// An impl that ignores the base and compares `now` alone passes here (`1000 +
+/// CARE_COOLDOWN_MS` is not below the cooldown); game-core's
+/// `is_cooldown_ready_nonzero_base_boundary` kills it with its one-short case.
 #[test]
 fn cooldown_elapsed_from_nonzero_base_is_ok() {
     // last_care_at_ms = 1000, now_ms = 1000 + CARE_COOLDOWN_MS.
@@ -456,7 +460,7 @@ fn future_last_care_at_ms_only_over_rejects() {
 //
 // The function checks only the cooldown gate (no bond/hp arithmetic).
 // Pattern mirrors evaluate_care: both delegate to `game_core::is_cooldown_ready`,
-// which rejects while `now.saturating_sub(last) < cooldown` (i64).
+// which is not ready while `now.saturating_sub(last) < cooldown` (i64).
 //
 // EARS criteria covered:
 //   - Boundary is `<` not `<=` (elapsed == cooldown is ALLOWED).
@@ -531,7 +535,7 @@ fn evaluate_heal_rejects_future_last_heal() {
 /// Kills the `*` operator mutations in `game_core::CARE_COOLDOWN_MS`'s
 /// `6 * 60 * 60 * 1000` initializer:
 ///   - replace a `*` with `+`: e.g. 6 + 60 * 60 * 1000 = 3_600_006 (wrong)
-///   - replace `*` with `/`: 6 / 60 * 60 * 1000 = 0 (wrong, int division)
+///   - replace a `*` with `/`: e.g. 6 / 60 * 60 * 1000 = 0 (wrong, int division)
 ///
 /// Behavioral assertion: the cooldown policy is exactly 6 hours (21_600_000 ms).
 /// A wrong constant means players can care every few milliseconds or effectively never.
@@ -541,7 +545,7 @@ fn care_cooldown_ms_is_six_hours_in_milliseconds() {
         CARE_COOLDOWN_MS, 21_600_000i64,
         "CARE_COOLDOWN_MS must be exactly 6 hours (21,600,000 ms); \
          any mutation of the `*` operators in `6 * 60 * 60 * 1000` produces a wrong value. \
-         Kills: replace a * with + (→ e.g. 3,600,006 ms ≈ 1 h), replace * with / (→ 0 ms — always free). \
+         Kills: replace a * with + (→ e.g. 3,600,006 ms ≈ 1 h), replace a * with / (→ e.g. 0 ms — always free). \
          The cooldown policy is 6h = 6 * 60 * 60 * 1000 ms."
     );
 }
