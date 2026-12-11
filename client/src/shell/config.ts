@@ -13,6 +13,8 @@ import {
   party_slot_none,
   protocol_version,
   step_ms,
+  too_early_ms,
+  turn_ms,
 } from '../../../client-wasm/pkg/client_wasm.js';
 import { resolveConnectionConfig } from '../net/connectionConfig';
 import type { SignInMode } from '../net/credentialDecision';
@@ -76,6 +78,31 @@ export const REMOTE_PLAYBACK = resolveRemotePlayback(
   (m) => console.error(m),
 );
 
+/** How the own character's movement inputs are sent: a held walk's steps at the end of the own
+ *  predicted slide ('cadence', the default), or one per acknowledgement on the own row ('ack'). */
+export type MoveSender = 'cadence' | 'ack';
+
+/** VITE_MR_MOVE_SENDER: unset or empty is 'cadence'; any value but 'cadence' or 'ack' throws in a
+ *  dev build and, in a production build, is reported through `warn` and read as 'cadence'. */
+export function resolveMoveSender(
+  raw: string | undefined,
+  isDev: boolean,
+  warn: (msg: string) => void,
+): MoveSender {
+  if (raw === undefined || raw === '' || raw === 'cadence') return 'cadence';
+  if (raw === 'ack') return 'ack';
+  const msg = `VITE_MR_MOVE_SENDER=${JSON.stringify(raw)} is neither 'cadence' nor 'ack'`;
+  if (isDev) throw new Error(msg);
+  warn(`${msg} — held steps are sent at the slide's end`);
+  return 'cadence';
+}
+// Module scope, for the DEV_LOG_LEVEL reason above.
+export const MOVE_SENDER = resolveMoveSender(
+  import.meta.env.VITE_MR_MOVE_SENDER as string | undefined,
+  import.meta.env.DEV,
+  (m) => console.error(m),
+);
+
 // The build's OIDC issuer and client id go only to a server we operate. A single-player world
 // (`local`) or a friends server (`private`) gets both empty, as a build that sets no issuer does.
 // OIDC_ISSUER is the one read of the issuer: `connect` and the Account section's Sign In offer
@@ -99,6 +126,13 @@ export const ZONE_ID = 0;
 // Content is single-sourced from game-core via the wasm exports (never duplicated).
 export const STEP_MS = step_ms();
 export const QUEUE_CAP = move_queue_cap();
+// A turn in place lasts TURN_MS; the server refuses a move whose slot would start more than
+// TOO_EARLY_MS after its present.
+export const TURN_MS = turn_ms();
+export const TOO_EARLY_MS = too_early_ms();
+/** The cadence sender holds a step onto a warp tile back while it estimates the step's slot
+ *  would start more than this long after the server accepts it (ms). */
+export const EFFECT_SEND_LEAD_MS = 100;
 export const PARTY_SIZE = party_size();
 export const PARTY_SLOT_NONE = party_slot_none();
 // The deletion grace window, read ONCE per session — it is a build constant, and

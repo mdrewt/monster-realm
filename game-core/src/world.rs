@@ -287,10 +287,10 @@ pub enum MoveApply {
     Accept,
 }
 
-/// The mode the server runs in. `Accept` is built and tested behind this constant and is not
-/// the mode in use: with the client's held walk sent one step per acknowledgement, a link of
-/// 100 ms each way has two steps accepted between two ticks, and a watcher is shown the pair
-/// as one two-tile row (docs/remote-timeline.md, "Applied at accept: measured, not in use").
+/// The mode the server runs in: an input is applied by the reducer call that accepts it. The
+/// client sends a held walk's steps at the end of its own slide, one per `STEP_MS`, so the
+/// slots the server dates keep that cadence. `Tick` stays in the tree as the way back
+/// (docs/remote-timeline.md, "Applied at accept").
 pub const MOVE_APPLY: MoveApply = MoveApply::Accept;
 
 /// What an accepted input does, as `apply_move` resolved it (`move_kind`).
@@ -393,6 +393,42 @@ pub fn move_kind(before: &CharacterState, input: MoveInput, after: &CharacterSta
             }
         }
     }
+}
+
+/// A move applied and dated: the state after it, stamped with its slot's start, and the slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DatedMove {
+    pub state: CharacterState,
+    pub slot: Slot,
+}
+
+/// Apply `input` to `state` and date it after the character's previous slot `prev`, as the
+/// server does when it accepts the input at `now_ms`: `apply_move` decides the move,
+/// `move_kind` names what it did, and `next_slot` dates it. The state returned carries the
+/// slot's start as `move_started_at`. The server and the client's own prediction both date a
+/// move through this one function.
+///
+/// # Errors
+/// `TooEarly` when the slot would start later than `now_ms + TOO_EARLY_MS` (`next_slot`).
+pub fn apply_move_dated(
+    state: &CharacterState,
+    prev: Option<Slot>,
+    input: MoveInput,
+    map: &TileMap,
+    now_ms: i64,
+) -> Result<DatedMove, TooEarly> {
+    let mut after = apply_move(state, input, map, Millis(now_ms));
+    let kind = move_kind(state, input, &after);
+    let start_ms = next_slot(prev, kind, now_ms)?;
+    after.move_started_at = Millis(start_ms);
+    Ok(DatedMove {
+        state: after,
+        slot: Slot {
+            start_ms,
+            dur_ms: kind.dur_ms(),
+            kind,
+        },
+    })
 }
 
 /// Whether a slot that starts at `slot_start_ms` is still too far ahead of `now_ms` for its step

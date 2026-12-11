@@ -7,25 +7,35 @@
 // Only this module assigns its bindings. `shell/input.ts` calls `sendIntent` and `jump` from the
 // router. `main.ts` reads the bindings through their imports and changes them only by calling it:
 // `switchZone` and `resetPredictionState` from the `connect` callbacks, `owed`'s own `clear` on a
-// reconnect, `reconcileFromStore` from the batch listener it registers, and four owner functions:
-// the renderer and telemetry mounts (`adoptRenderer`, `adoptTelemetry`), the world step
-// (`stepWorldFrame`) and the scope callback's reveal (`revealWorldAfterScopeEdge`).
+// reconnect, `reconcileFromStore` from the batch listener it registers, the sender's reconnect
+// pair (`resetSenderForReconnect`, `noteRejoinHydrated`), the battle intro's hold (`introHeld`,
+// which it installs in `shell/battleFrame.ts`) and four owner functions: the renderer and
+// telemetry mounts (`adoptRenderer`, `adoptTelemetry`), the world step (`stepWorldFrame`) and the
+// scope callback's reveal (`revealWorldAfterScopeEdge`).
 // `shell/devHooks.ts` reads them; its snapshot hands out the zone setter (`setRawMapZoneForTest`).
 // The module scope builds the boot map, the predictor, the owed-input set, the render resolver and
 // the frame window; it registers nothing, writes nothing to the document and resolves no string.
 
 // client-wasm (built `wasm-pack build client-wasm --target bundler`; resolved by
 // vite-plugin-wasm, awaited at module top level — see vite.config.ts / server.fs.allow).
-import { apply_move, set_active_zone, zone_map } from '../../../client-wasm/pkg/client_wasm.js';
+import {
+  apply_move,
+  apply_move_dated,
+  next_slot,
+  set_active_zone,
+  zone_map,
+} from '../../../client-wasm/pkg/client_wasm.js';
 import {
   characterToPredictedBaseline,
   moveInputToSdk,
   type SdkCharacterFields,
   type WasmDirection,
   type WasmMoveInput,
+  type WasmMoveKind,
+  type WasmSlot,
 } from '../convert/convert';
 import { RATE_LIMIT_INITIAL, rateLimitTick } from '../net/devLog';
-import type { StoreCharacter } from '../net/store';
+import type { StoreCharacter, StoredCharacter } from '../net/store';
 import { revealAfterScopeEdge } from '../net/worldScope';
 import { shouldReportZoneSyncFailure } from '../net/zoneSyncGuard';
 import { createFrameWindow, frameTick } from '../observability/frameWindow';
@@ -33,14 +43,30 @@ import { maxRemoteGapMs } from '../observability/interpGap';
 import { type ClientTelemetry, NOOP_TELEMETRY } from '../observability/telemetry';
 import { reissueDir } from '../prediction/heldKeys';
 import { OwedInputs } from '../prediction/owedInputs';
-import { type ApplyMove, boundSeq, Predictor } from '../prediction/predictor';
+import {
+  type ApplyMove,
+  type ApplyMoveDated,
+  boundSeq,
+  DatedPredictor,
+  Predictor,
+} from '../prediction/predictor';
 import { type RawWarpDef, TileMap } from '../render/map';
 import { RenderResolver, remoteTimeline, walkableIn } from '../render/renderResolver';
 import type { RenderEntity, WorldRenderer } from '../render/world';
 import { makeZoneChange } from '../ui/eventRing';
 import { t as i18nT, tf } from '../ui/i18n/resolver';
-import { resetBattleFrame, serverClock } from './battleFrame';
-import { fateLogger, QUEUE_CAP, REMOTE_PLAYBACK, STEP_MS, ZONE_ID } from './config';
+import { refreshBattle, resetBattleFrame, serverClock } from './battleFrame';
+import {
+  EFFECT_SEND_LEAD_MS,
+  fateLogger,
+  MOVE_SENDER,
+  QUEUE_CAP,
+  REMOTE_PLAYBACK,
+  STEP_MS,
+  TOO_EARLY_MS,
+  TURN_MS,
+  ZONE_ID,
+} from './config';
 import { errorRing, eventRing, MOVE_REJECT_PREFIX, reportError, route } from './feedback';
 import { movementGate } from './frames';
 import { held, releaseAllInput } from './inputState';
@@ -59,7 +85,15 @@ let frameWindow = createFrameWindow(performance.now());
 
 // The injected rule IS the client-wasm export (same compiled code as the server).
 const applyMove = apply_move as unknown as ApplyMove;
-export let predictor = new Predictor(applyMove, STEP_MS, QUEUE_CAP);
+const applyMoveDated = apply_move_dated as unknown as ApplyMoveDated;
+/** The predictor of the build's sender (`MOVE_SENDER`): the dated chain for the cadence sender,
+ *  the queue the own row's ack paces for the other. */
+function makePredictor(): Predictor | DatedPredictor {
+  return MOVE_SENDER === 'cadence'
+    ? new DatedPredictor(applyMove, applyMoveDated, STEP_MS)
+    : new Predictor(applyMove, STEP_MS, QUEUE_CAP);
+}
+export let predictor: Predictor | DatedPredictor = makePredictor();
 // Sent inputs the server has neither rejected nor acked on the own row. Deliberately NOT
 // part of `resetPredictionState`: an input on the wire when a warp rebuilds the predictor is
 // still owed, and this is the only place that still counts it. Cleared on reconnect.
@@ -127,6 +161,307 @@ function frameLoopMaySend(now: number): boolean {
   return !zoneWarps(rawMap.zone_id).some((w) => w.from.x === at.x && w.from.y === at.y);
 }
 
+// --- the cadence sender --------------------------------------------------------------------------
+// A press sends its Face at once; while a direction has been held for the commit threshold the
+// frame loop sends one Step on the frame the own predicted slide ends. The server applies each
+// input when it accepts it and dates it after the one before, so steps that leave one per
+// STEP_MS are dated one per STEP_MS. Nothing is sent from a reconcile.
+
+/** At most this many Step calls, and this many inputs of any kind, are unsettled at once (a call
+ *  is unsettled until its reducer promise settles): the two steps and one turn the server's
+ *  `TOO_EARLY_MS` leaves room for when they reach it together after a stall. */
+const UNSETTLED_STEP_CAP = 2;
+const UNSETTLED_INPUT_CAP = 3;
+/** An input waits while the estimated lead is within this of `TOO_EARLY_MS`: the estimate is
+ *  built from round-trip halves, and a link's two directions are not equal. */
+const LEAD_MARGIN_MS = 60;
+/** How long after its slot's end a step onto a warp tile is still waited on before the frame
+ *  loop walks on without the zone having changed. */
+const WARP_WAIT_MS = 1_000;
+/** A kept press older than this is dropped. */
+const KEPT_PRESS_TTL_MS = 2_000;
+/** How many own inputs the lead estimate replays. */
+const LEAD_LOG_LEN = 8;
+
+// The connection's sender generation: a reducer promise of an earlier one changes no count.
+let senderGen = 0;
+let unsettledSteps = 0;
+let unsettledInputs = 0;
+/** One own input the server has been sent on this connection. */
+interface SentMove {
+  readonly kind: WasmMoveKind;
+  readonly durMs: number;
+  readonly sentAt: number;
+  settledAt: number | undefined;
+}
+let sentMoves: SentMove[] = [];
+// The smallest round trip of a settled movement call on this connection.
+let smallestRoundTrip: number | undefined;
+// A press that could not go when it was made (a warp awaited, a zone switch held, the lead too
+// long): the latest one, sent once when it can go.
+let keptPress: { readonly input: WasmMoveInput; readonly at: number } | undefined;
+// Until when the zone change of a step sent onto a warp tile is waited for.
+let warpAwaitedUntil = Number.NEGATIVE_INFINITY;
+// The zone a switch was asked for while the own slide was still drawn, and when it was asked.
+let pendingZone: { readonly zoneId: number; readonly rowAt: number } | undefined;
+// Whether a battle's first show was held back, and when the hold was first asked for.
+let introWaiting = false;
+let introAskedAt: number | undefined;
+// Whether a frame has drawn the own avatar since the last prediction reset, the predicted tile
+// the last frame saw, and the clock reading of the frame on which that tile last changed.
+let ownDrawnSinceReset = false;
+let ownTileSeen: { readonly x: number; readonly y: number } | undefined;
+let ownTileChangedAt = Number.NEGATIVE_INFINITY;
+// A reconnect of the same identity arms one release for the rows the dropped connection left
+// held; a press sent on the new connection disarms it.
+let rejoinReleaseArmed = false;
+let pressSentSinceReconnect = false;
+/** Refusals of a kept press sent later (DEV observability). */
+export let holdReplayRejectCount = 0;
+
+/** Step calls of this connection whose reducer promise has not settled. */
+export function unsettledStepCount(): number {
+  return unsettledSteps;
+}
+
+/** Whether a zone switch is waiting for the own slide to be drawn to its end. */
+export function zoneSwapHeld(): boolean {
+  return pendingZone !== undefined;
+}
+
+/**
+ * How far ahead of its arrival the server would date an input sent at `now` (ms), estimated
+ * from this connection's own sends alone: the server's dating rule (`next_slot`) replayed over
+ * the inputs sent, each accepted half the smallest round trip before its promise settled, or
+ * half of it after it was sent while unsettled. 0 with nothing sent. It reads no row.
+ */
+export function estimatedLeadMs(now: number): number {
+  const half = (smallestRoundTrip ?? 0) / 2;
+  let slot: WasmSlot | null = null;
+  for (const move of sentMoves) {
+    const accepted = Math.floor(
+      move.settledAt !== undefined ? move.settledAt - half : move.sentAt + half,
+    );
+    let start: number;
+    try {
+      start = Number(next_slot(slot, move.kind, BigInt(accepted)));
+    } catch {
+      continue; // the server refused it too early: it took no slot
+    }
+    slot = { start_ms: start, dur_ms: move.durMs, kind: move.kind };
+  }
+  if (slot === null) return 0;
+  return Math.max(0, slot.start_ms + slot.dur_ms - (now + half));
+}
+
+/** Whether the own slide is still being drawn at `now`: a move sent has not begun, or the
+ *  slide that began when the predicted tile last changed has not run a step and a frame. */
+function ownSlideDrawn(now: number): boolean {
+  return (
+    predictor instanceof DatedPredictor &&
+    (predictor.queueDepth > 0 || now < ownTileChangedAt + STEP_MS + frameMs())
+  );
+}
+
+/** Whether a battle's first show should wait for the own slide (`shell/battleFrame.ts` asks
+ *  before it shows): while the slide is drawn, and for no longer than a step, a turn and two
+ *  frames after the first asking. */
+export function introHeld(now: number): boolean {
+  if (!ownSlideDrawn(now)) {
+    introAskedAt = undefined;
+    return false;
+  }
+  introAskedAt ??= now;
+  if (now >= introAskedAt + STEP_MS + TURN_MS + 2 * frameMs()) return false;
+  introWaiting = true;
+  return true;
+}
+
+function isWarpTile(at: { readonly x: number; readonly y: number }): boolean {
+  return zoneWarps(rawMap.zone_id).some((w) => w.from.x === at.x && w.from.y === at.y);
+}
+
+/** Whether a press made at `now` has to wait: the server has the character in another zone
+ *  or is about to, or would refuse the input as too early. */
+function pressMustWait(now: number): boolean {
+  return (
+    now < warpAwaitedUntil ||
+    pendingZone !== undefined ||
+    estimatedLeadMs(now) > TOO_EARLY_MS - LEAD_MARGIN_MS
+  );
+}
+
+/** Whether the frame at `now` may send the next step of a held `dir`. */
+function heldStepMayGo(p: DatedPredictor, dir: WasmDirection, now: number): boolean {
+  const head = p.head;
+  if (head === undefined || p.predicted === undefined || !ownDrawnSinceReset) return false;
+  if (now < p.chainEndMs) return false;
+  if (unsettledSteps >= UNSETTLED_STEP_CAP || unsettledInputs >= UNSETTLED_INPUT_CAP) return false;
+  if (now < warpAwaitedUntil || pendingZone !== undefined) return false;
+  const lead = estimatedLeadMs(now);
+  if (lead > TOO_EARLY_MS - LEAD_MARGIN_MS) return false;
+  if (lead <= EFFECT_SEND_LEAD_MS) return true;
+  // A step onto a warp tile waits for a short lead: the server takes a warp at once only when
+  // the step's slot starts soon after it accepts it.
+  const next = applyMove(head, { Step: dir }, Math.floor(now)).pos;
+  return (next.x === head.pos.x && next.y === head.pos.y) || !isWarpTile(next);
+}
+
+/**
+ * Predict `input` on the dated chain and send it, both or neither. Returns whether it went.
+ * A press that has to wait is kept in place of any kept before; `replay` marks a kept press
+ * being sent, whose refusal is counted.
+ */
+function sendDated(p: DatedPredictor, input: WasmMoveInput, now: number, replay: boolean): boolean {
+  if (conn === undefined || conn.linkFrozen()) return false;
+  const live = conn.live();
+  if (live === undefined) return false;
+  const isStep = input !== 'Jump' && 'Step' in input;
+  if (!replay && input !== 'Jump' && 'Face' in input && pressMustWait(now)) {
+    keptPress = { input, at: now };
+    return false;
+  }
+  if (unsettledInputs >= UNSETTLED_INPUT_CAP) return false;
+  if (isStep && unsettledSteps >= UNSETTLED_STEP_CAP) return false;
+  const headBefore = p.head;
+  const intent = p.enqueue(input, now);
+  if (intent === undefined) return false;
+  const seq = intent.seq;
+  const epoch = intent.epoch;
+  lastSentSeq = seq;
+  moveSendCount += 1;
+  owed.sent(seq);
+  if (input !== 'Jump') {
+    releaseOwed = true;
+    pressSentSinceReconnect = true;
+  }
+  const { state, slot } = intent.move;
+  if (
+    headBefore !== undefined &&
+    (state.pos.x !== headBefore.pos.x || state.pos.y !== headBefore.pos.y) &&
+    isWarpTile(state.pos)
+  )
+    warpAwaitedUntil = slot.start_ms + slot.dur_ms + WARP_WAIT_MS;
+  const gen = senderGen;
+  const move: SentMove = { kind: slot.kind, durMs: slot.dur_ms, sentAt: now, settledAt: undefined };
+  sentMoves.push(move);
+  if (sentMoves.length > LEAD_LOG_LEN) sentMoves.shift();
+  unsettledInputs += 1;
+  if (isStep) unsettledSteps += 1;
+  // The call settled, either way: its counts are returned once, and only to the connection
+  // that made it.
+  let counted = true;
+  const settle = (): boolean => {
+    if (!counted || gen !== senderGen) return false;
+    counted = false;
+    unsettledInputs -= 1;
+    if (isStep) unsettledSteps -= 1;
+    return true;
+  };
+  live.reducers
+    .enqueueMove({ input: moveInputToSdk(input), seq: BigInt(seq) })
+    .then(() => {
+      const settledAt = performance.now();
+      const roundTrip = settledAt - now;
+      if (settle()) {
+        move.settledAt = settledAt;
+        smallestRoundTrip = Math.min(smallestRoundTrip ?? roundTrip, roundTrip);
+      }
+      try {
+        telemetry.recordRtt(roundTrip);
+      } catch {
+        // swallowed (AM8)
+      }
+    })
+    .catch(() => {
+      // Silent to the player, as in `sendIntent`; the closure holds primitives and `move`, a
+      // record this module would otherwise drop with the log.
+      if (settle()) sentMoves = sentMoves.filter((m) => m !== move);
+      if (replay) holdReplayRejectCount += 1;
+      owed.rejected(seq);
+      const dropped = predictor.dropRejected(seq, epoch);
+      if (dropped) reconcileFromStore();
+      noteMoveRejection(seq, dropped);
+    });
+  return true;
+}
+
+/** The cadence sender's part of a frame at `now`, after the frame's first drain (`drained`
+ *  moves began in it): perform a held zone switch and release a held battle intro that are
+ *  due, send the owed release, then a kept press that can go or else the held direction's
+ *  next step, and draw a move dated at or before `now` from this frame. */
+function cadenceFrame(now: number, drained: number): void {
+  if (pendingZone !== undefined) {
+    const cap = pendingZone.rowAt + STEP_MS + TURN_MS + 2 * frameMs();
+    if (!ownSlideDrawn(now) || now >= cap) {
+      const zoneId = pendingZone.zoneId;
+      pendingZone = undefined;
+      commitZoneSwitch(zoneId);
+      // The row that asked for the switch seeds the rebuilt predictor: no later batch may come.
+      if (store.ownCharacter(identity)?.row.zoneId === rawMap.zone_id) reconcileFromStore();
+    }
+  }
+  if (introWaiting && !introHeld(now)) {
+    introWaiting = false;
+    refreshBattle();
+  }
+  releaseIfLetGo();
+  const p = predictor;
+  if (!(p instanceof DatedPredictor)) return;
+  if (keptPress !== undefined) {
+    if (!movementGate() || now - keptPress.at > KEPT_PRESS_TTL_MS) keptPress = undefined;
+    else if (!pressMustWait(now) && ownDrawnSinceReset) {
+      // Sent once the avatar has been drawn where the press will turn or move it.
+      const { input } = keptPress;
+      keptPress = undefined;
+      sendDated(p, input, now, true);
+    }
+  } else if (movementGate()) {
+    const dir = held.committedActive(now);
+    if (dir !== undefined && heldStepMayGo(p, dir, now)) sendDated(p, { Step: dir }, now, false);
+  }
+  // A step sent on the frame its slide may start is drawn from this frame. Not after a drain
+  // that already began a move: two tiles in one frame is a jump the renderer snaps.
+  if (drained === 0) p.drain(now);
+}
+
+/** A new connection replaced the one this page held (`main.ts` `onReconnect`): nothing sent
+ *  on the dropped one settles, so its counts, the lead estimate's samples and everything
+ *  waiting on its rows are dropped. With the identity unchanged, one release is armed for
+ *  rows the dropped connection may have left holding a direction (`noteRejoinHydrated`). */
+export function resetSenderForReconnect(sameIdentity: boolean): void {
+  if (MOVE_SENDER !== 'cadence') return;
+  senderGen += 1;
+  unsettledSteps = 0;
+  unsettledInputs = 0;
+  sentMoves = [];
+  smallestRoundTrip = undefined;
+  keptPress = undefined;
+  warpAwaitedUntil = Number.NEGATIVE_INFINITY;
+  pendingZone = undefined;
+  introWaiting = false;
+  introAskedAt = undefined;
+  releaseOwed = false;
+  rejoinReleaseArmed = sameIdentity;
+  pressSentSinceReconnect = false;
+}
+
+/** The new connection's snapshot is in the store (`main.ts` `onHydrated`); `rowsAlive` is
+ *  whether it held the own player row, which the join this connection sent has not yet
+ *  written. A reconnect that finds the rows alive, with no press sent yet, releases once. */
+export function noteRejoinHydrated(rowsAlive: boolean): void {
+  const armed = rejoinReleaseArmed;
+  rejoinReleaseArmed = false;
+  if (!armed || !rowsAlive || pressSentSinceReconnect) return;
+  if (conn === undefined || conn.linkFrozen()) return;
+  const live = conn.live();
+  if (live === undefined) return;
+  releaseSendCount += 1;
+  live.reducers.releaseMove({}).catch(() => {
+    // Silent: the held direction lapses on the server regardless.
+  });
+}
+
 // Sticky DEV latch: set once the own entity renders a fractional sub-tile position
 // (proves the slide clock is wired, not raw integer tiles). Never reset to false
 // except on reconnect. The e2e reads it via window.__game().
@@ -155,7 +490,11 @@ let worldRevealed = true;
 // Resets the predictor, slide clock, held keys, and sticky latches without touching
 // the store or rawMap. Called from switchZone AND from onReconnect.
 export function resetPredictionState(): void {
-  predictor = new Predictor(applyMove, STEP_MS, QUEUE_CAP);
+  predictor = makePredictor();
+  ownDrawnSinceReset = false;
+  ownTileSeen = undefined;
+  ownTileChangedAt = Number.NEGATIVE_INFINITY;
+  warpAwaitedUntil = Number.NEGATIVE_INFINITY;
   // the rebuilt predictor must never re-issue a seq already
   // sent on this socket — otherwise the server rejects the player's first post-warp
   // move as "stale seq" and it is (correctly, same-epoch) evicted. Floor the fresh
@@ -204,6 +543,26 @@ export function zoneWarps(zoneId: number): readonly RawWarpDef[] {
 }
 
 export function switchZone(newZoneId: number): void {
+  if (newZoneId === rawMap.zone_id) {
+    pendingZone = undefined;
+    return;
+  }
+  // The own slide onto the tile that changes the zone is drawn to its end first: the switch is
+  // held, and the frame loop commits it (`cadenceFrame`).
+  if (pendingZone !== undefined) {
+    pendingZone = { zoneId: newZoneId, rowAt: pendingZone.rowAt };
+    return;
+  }
+  const now = performance.now();
+  if (ownSlideDrawn(now)) {
+    pendingZone = { zoneId: newZoneId, rowAt: now };
+    return;
+  }
+  commitZoneSwitch(newZoneId);
+}
+
+/** Make `newZoneId` the drawn zone: its map, the rebuilt prediction and the zone cue. */
+function commitZoneSwitch(newZoneId: number): void {
   if (newZoneId === rawMap.zone_id) return;
   let switched = false;
   try {
@@ -281,6 +640,8 @@ export function reconcileFromStore(): void {
       // zone and produce ghost movement. Return early — the error is already surfaced
       // by switchZone via shouldReportZoneSyncFailure / reportError.
       if (own.row.zoneId !== rawMap.zone_id) return;
+    } else {
+      pendingZone = undefined; // the row is back in the drawn zone: nothing to switch to
     }
 
     const now = performance.now();
@@ -331,7 +692,11 @@ export function reconcileFromStore(): void {
     // bounded by the next authoritative batch (<= ~STEP_MS + RTT), never stuck: the movement
     // tick publishes every change of the private queue and seq on the character row, and the
     // reject path settles `owed` and force-reconciles here.
-    if (diverged && predictor.outstandingSteps === 0 && owed.count === 0 && movementGate()) {
+    if (predictor instanceof DatedPredictor) {
+      // The cadence sender sends nothing from a reconcile. A correction ends the wait for a
+      // warp: the step that would have taken it is not where the server has the character.
+      if (diverged) warpAwaitedUntil = Number.NEGATIVE_INFINITY;
+    } else if (diverged && predictor.outstandingSteps === 0 && owed.count === 0 && movementGate()) {
       const heldDir = reissueDir(held.committedActive(now), predictor.lastQueuedDir);
       if (heldDir !== undefined) sendIntent({ Step: heldDir });
     }
@@ -391,6 +756,10 @@ export function sendIntent(input: WasmMoveInput): void {
   // re-issue all route through here, so this one gate covers every movement path.
   // No prediction against a dead link either — enqueue is skipped, not just the send.
   if (conn === undefined || conn.linkFrozen()) return;
+  if (predictor instanceof DatedPredictor) {
+    sendDated(predictor, input, performance.now(), false);
+    return;
+  }
   const intent = predictor.enqueue(input);
   if (intent === undefined) return; // Declined (queue at cap) — predict & send nothing
   const seq = intent.seq;
@@ -511,9 +880,8 @@ export function setRawMapZoneForTest(zoneId: number): void {
   }
 }
 
-/** The frame loop's world step at the frame's clock reading `now`: drain the predictor, re-issue
- *  the held direction, resolve the characters to draw, latch fractional own motion, hold the
- *  camera, draw, and sample the frame window. */
+/** The frame loop's world step at the frame's clock reading `now`: drain the predictor, run the
+ *  build's sender, then draw. */
 export function stepWorldFrame(now: number): void {
   // drain BEFORE the continuation re-issue, so a step emitted below is
   // never drained by the frame that issued it: the frame loop adds one predicted tile per
@@ -523,7 +891,14 @@ export function stepWorldFrame(now: number): void {
   // (`docs/send-pipeline-depth.md`). The teleport is RenderResolver's chebyshev>1 snap
   // firing when `predicted` advances two tiles between rendered frames. Do NOT move this
   // back below the block.
-  const { snapped } = predictor.drain(now);
+  const { snapped, applied } = predictor.drain(now);
+  if (predictor instanceof DatedPredictor) cadenceFrame(now, applied);
+  else ackFrame(now);
+  drawWorldFrame(now, snapped);
+}
+
+/** The ack-paced sender's part of a frame at `now`, after the frame's drain. */
+function ackFrame(now: number): void {
   // A direction let go since the last frame (a blur, a frame push, the battle gate) sends the
   // owed release.
   releaseIfLetGo();
@@ -539,8 +914,38 @@ export function stepWorldFrame(now: number): void {
     const heldDir = reissueDir(held.committedActive(now), predictor.lastQueuedDir);
     if (heldDir !== undefined) sendIntent({ Step: heldDir });
   }
+}
+
+/** The own row drawn in `zoneId` whatever zone it is in: while a zone switch is held the row
+ *  is already in the zone entered, and the resolver draws only rows of the drawn zone. */
+function* withOwnInZone(
+  characters: Iterable<StoredCharacter>,
+  ownEntityId: bigint,
+  zoneId: number,
+): Iterable<StoredCharacter> {
+  for (const c of characters) {
+    yield c.row.entityId === ownEntityId && c.row.zoneId !== zoneId
+      ? { ...c, row: { ...c.row, zoneId } }
+      : c;
+  }
+}
+
+/** Resolve the characters to draw at `now`, latch fractional own motion, hold the camera, draw,
+ *  and sample the frame window. */
+function drawWorldFrame(now: number, snapped: boolean): void {
   const ownEntityId = store.ownEntityId(identity);
   const predicted = predictor.predicted;
+  if (
+    predicted !== undefined &&
+    (ownTileSeen === undefined ||
+      ownTileSeen.x !== predicted.pos.x ||
+      ownTileSeen.y !== predicted.pos.y)
+  ) {
+    // A tile first seen after a reset starts no slide: the avatar is placed on it.
+    if (ownTileSeen !== undefined) ownTileChangedAt = now;
+    ownTileSeen = predicted.pos;
+  }
+  const characters = worldRevealed ? store.characters() : [];
   if (lastFrameAt !== undefined && now > lastFrameAt) {
     frameIntervals.push(now - lastFrameAt);
     if (frameIntervals.length > FRAME_INTERVALS) frameIntervals.shift();
@@ -550,7 +955,10 @@ export function stepWorldFrame(now: number): void {
   // clock, with no write sample yet, they are drawn on their tiles.
   const timeline = remoteTimeline(REMOTE_PLAYBACK, serverClock, frameMs(), now);
   const entities = resolver.resolve({
-    characters: worldRevealed ? store.characters() : [],
+    characters:
+      pendingZone !== undefined && ownEntityId !== undefined
+        ? withOwnInZone(characters, ownEntityId, rawMap.zone_id)
+        : characters,
     ownEntityId,
     predicted,
     snapped,
@@ -582,6 +990,7 @@ export function stepWorldFrame(now: number): void {
   if (ownEntity !== undefined) {
     lastCamX = ownEntity.x;
     lastCamY = ownEntity.y;
+    if (predicted !== undefined) ownDrawnSinceReset = true;
   }
   // wap-4: the terrain layer's water frame is a pure function of this frame's clock,
   // held at frame 0 WHILE reduced motion is set (the one MotionPreference, A11Y-28).

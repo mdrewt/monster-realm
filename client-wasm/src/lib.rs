@@ -155,12 +155,23 @@ pub fn predict_move(
 pub fn apply_move(state: JsValue, input: JsValue, now: f64) -> Result<JsValue, JsValue> {
     let state: CharacterState = serde_wasm_bindgen::from_value(state)?;
     let input: MoveInput = serde_wasm_bindgen::from_value(input)?;
+    let zone_map = active_tile_map()?;
+    let next = game_core::apply_move(
+        &state,
+        input,
+        &zone_map,
+        Millis(now.floor().max(0.0) as i64),
+    );
+    Ok(serde_wasm_bindgen::to_value(&next)?)
+}
+
+/// The active zone's `TileMap` (`set_active_zone`), built once per zone and cloned per call.
+fn active_tile_map() -> Result<game_core::TileMap, JsValue> {
     let zone_id = ACTIVE_ZONE_ID.load(Ordering::Relaxed);
-    // Build or reuse the cached TileMap for the active zone.
     // Invariant: ACTIVE_TILE_MAP holds a TileMap for exactly the current ACTIVE_ZONE_ID.
     // set_active_zone() resets it to None on every zone transition, so a non-None
     // cache here always corresponds to the zone_id read above.
-    let zone_map = ACTIVE_TILE_MAP.with(|cell| {
+    ACTIVE_TILE_MAP.with(|cell| {
         let mut cache = cell.borrow_mut();
         if cache.is_none() {
             let maps = cached_zone_maps().map_err(zone_map_err)?;
@@ -169,14 +180,31 @@ pub fn apply_move(state: JsValue, input: JsValue, now: f64) -> Result<JsValue, J
         // Clone is cheap relative to RON parse: TileMap is a few hundred bools plus
         // one terrain byte per tile.
         Ok::<game_core::TileMap, JsValue>(cache.as_ref().expect("just set above").clone())
-    })?;
-    let next = game_core::apply_move(
-        &state,
-        input,
-        &zone_map,
-        Millis(now.floor().max(0.0) as i64),
-    );
-    Ok(serde_wasm_bindgen::to_value(&next)?)
+    })
+}
+
+/// Predict one move and date it as the server does when it accepts it
+/// (`game_core::apply_move_dated`): `prev` is the character's previous slot (`null` when no
+/// move came before) and `now` the clock the slot is dated on, floored to whole ms. Answers
+/// `{ state, slot }` over the active zone's map (`set_active_zone`).
+///
+/// # Errors
+/// Returns a JS error if an argument is not valid or the active zone's map cannot be loaded,
+/// and the string `"too early"` when the slot would start later than the server accepts.
+#[wasm_bindgen]
+pub fn apply_move_dated(
+    state: JsValue,
+    prev: JsValue,
+    input: JsValue,
+    now: f64,
+) -> Result<JsValue, JsValue> {
+    let state: CharacterState = serde_wasm_bindgen::from_value(state)?;
+    let prev: Option<game_core::Slot> = serde_wasm_bindgen::from_value(prev)?;
+    let input: MoveInput = serde_wasm_bindgen::from_value(input)?;
+    let zone_map = active_tile_map()?;
+    let dated = game_core::apply_move_dated(&state, prev, input, &zone_map, now.floor() as i64)
+        .map_err(|e| JsValue::from_str(&e.to_string()))?;
+    Ok(serde_wasm_bindgen::to_value(&dated)?)
 }
 
 /// The step cadence (ms per tile), single-sourced from `game-core` so TS never
