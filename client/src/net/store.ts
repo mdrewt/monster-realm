@@ -12,7 +12,7 @@
 // per-row callbacks, so the adapter coalesces them within a microtask and calls
 // `flushBatch` once per transaction burst.
 import type { WasmAction, WasmDirection, WasmMoveInput } from '../convert/convert';
-import type { EventPayload } from '../module_bindings/types';
+import type { EventPayload, MoveEventKind as SdkMoveEventKind } from '../module_bindings/types';
 import {
   BURST_EPSILON_MS,
   INTERP_JITTER_ALPHA,
@@ -52,6 +52,38 @@ export interface StoreCharacter {
    *  NPC). A watcher continues this remote's walk past its newest tile only while it is true. */
   readonly held: boolean;
 }
+
+/** The kinds of `move_event`, by name: the variants of game-core's `MoveEventKind`, read from
+ *  the generated bindings. */
+export type MoveEventKind = SdkMoveEventKind['tag'];
+
+/** A `move_event` row, normalized at the SDK boundary: one change in a character's input, as the
+ *  server published it when it accepted the input. */
+export interface StoreMoveEvent {
+  readonly entityId: bigint;
+  readonly zoneId: number;
+  /** The character's accepted input seq at the change: comparable with a row's `ackedSeq`. */
+  readonly seq: bigint;
+  readonly kind: MoveEventKind;
+  /** The facing after the change. */
+  readonly dir: WasmDirection;
+  /** The tile the change begins at; for a stop, the stop tile. */
+  readonly fromX: number;
+  readonly fromY: number;
+  /** When the change begins on the server timeline (ms since the Unix epoch): the changed move's
+   *  slot start; for a stop, the end of the last slot. */
+  readonly fromSlotMs: bigint;
+  /** The facing before the change. */
+  readonly prevDir: WasmDirection;
+  /** When the server accepted the input (ms since the Unix epoch). */
+  readonly acceptedAtMs: bigint;
+}
+
+/** A kept move event and when it arrived, in ms on the clock `upsertCharacter` is given. */
+export type StoredMoveEvent = StoreMoveEvent & { readonly arrivalMs: number };
+
+/** How many move events the store keeps per character, newest last. */
+export const MOVE_EVENTS_KEPT = 8;
 
 /** A player row, normalized (identity as its hex key string). */
 export interface StorePlayer {
@@ -572,6 +604,8 @@ let lastProfilesVersion = 0;
 
 export class AuthoritativeStore {
   readonly #chars = new Map<bigint, StoredCharacter>();
+  /** The newest `MOVE_EVENTS_KEPT` move events of each held character, oldest first. */
+  readonly #moveEvents = new Map<bigint, readonly StoredMoveEvent[]>();
   readonly #players = new Map<string, StorePlayer>();
   readonly #monsters = new Map<bigint, StoreMonsterPub>();
   readonly #species = new Map<number, StoreSpeciesRow>();
@@ -796,7 +830,25 @@ export class AuthoritativeStore {
   }
 
   removeCharacter(entityId: bigint): void {
+    this.#moveEvents.delete(entityId);
     if (this.#chars.delete(entityId)) this.#dirty = true;
+  }
+
+  /** Keep one move event of a held character. An event for a character with no row is dropped:
+   *  its zone's rows have not arrived, or the character has left. Nothing reads the events for
+   *  drawing, so an event changes no other state and raises no batch signal. */
+  addMoveEvent(event: StoreMoveEvent, arrivalMs: number): void {
+    if (!this.#chars.has(event.entityId)) return;
+    const kept = this.#moveEvents.get(event.entityId) ?? [];
+    this.#moveEvents.set(
+      event.entityId,
+      [...kept, { ...event, arrivalMs }].slice(-MOVE_EVENTS_KEPT),
+    );
+  }
+
+  /** The kept move events of one character, oldest first; empty for a character with none. */
+  moveEvents(entityId: bigint): readonly StoredMoveEvent[] {
+    return this.#moveEvents.get(entityId) ?? [];
   }
 
   upsertPlayer(p: StorePlayer): void {
@@ -1022,6 +1074,7 @@ export class AuthoritativeStore {
    *  the running loop survives the reconnect. The predictor is reset separately. */
   reset(): void {
     this.#chars.clear();
+    this.#moveEvents.clear();
     this.#players.clear();
     this.#monsters.clear();
     this.#species.clear();

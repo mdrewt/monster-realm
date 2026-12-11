@@ -2806,6 +2806,9 @@ mod character_move {
             stepped_since_press: false,
             pending_effect: None,
             prev_slot_start_ms: 0,
+            run_open: false,
+            event_debt: 0,
+            event_debt_at_ms: 0,
         }
     }
 

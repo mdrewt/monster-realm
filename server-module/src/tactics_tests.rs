@@ -479,6 +479,11 @@ pub(crate) fn world(fx: &Fixture) -> World<'_> {
         .scannable()
         .unique()
         .auto_inc(|r| r.id, |r, id| r.id = id);
+    // A battler's step applied at accept, and the lock a battle start grants, may publish a
+    // `move_event`.
+    let _ = fx
+        .table_keyed::<crate::schema::MoveEvent, u32>("move_event", "zone_id", |r| r.zone_id)
+        .writable();
     let w = World {
         battles: fx
             .table_keyed::<Battle, u64>("battle", "battle_id", |r| r.battle_id)
@@ -693,6 +698,9 @@ impl World<'_> {
             stepped_since_press: false,
             pending_effect: None,
             prev_slot_start_ms: 0,
+            run_open: false,
+            event_debt: 0,
+            event_debt_at_ms: 0,
         });
     }
 
@@ -9375,6 +9383,9 @@ fn npd_intent_allowing(
         stepped_since_press: false,
         pending_effect: None,
         prev_slot_start_ms: 0,
+        run_open: false,
+        event_debt: 0,
+        event_debt_at_ms: 0,
     }
 }
 
@@ -11079,6 +11090,9 @@ fn a_whiteout_gives_a_character_without_an_intent_row_one_that_carries_the_reque
             stepped_since_press: false,
             pending_effect: None,
             prev_slot_start_ms: 0,
+            run_open: false,
+            event_debt: 0,
+            event_debt_at_ms: 0,
         }),
         "the inserted row: the published queue, acked_seq 7, no allowance, the request"
     );

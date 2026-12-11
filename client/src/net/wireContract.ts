@@ -21,6 +21,8 @@ export type Member = string;
 export interface TableContract {
   readonly primaryKey: string | null;
   readonly columns: readonly Member[];
+  /** Held only by an event table: its rows are delivered once, as inserts, and never stored. */
+  readonly event?: true;
 }
 export type TypeContract =
   | { readonly fields: readonly Member[] }
@@ -203,10 +205,8 @@ export function readWireEntry(bindings: BindingsExports): WireEntry {
   const reader = new TypeReader();
   const tables = new Map<string, TableContract>();
   for (const { sourceName, tableDef } of Object.values(bindings.tables)) {
-    if (tableDef.isEvent === true || tableDef.isOutbox === true) {
-      throw new Error(
-        `wire contract: ${sourceName} is an event or outbox table, which it has no rule for`,
-      );
+    if (tableDef.isOutbox === true) {
+      throw new Error(`wire contract: ${sourceName} is an outbox table, which it has no rule for`);
     }
     if (tables.has(sourceName)) {
       continue;
@@ -226,7 +226,11 @@ export function readWireEntry(bindings: BindingsExports): WireEntry {
       }
       columns.push(reader.member(wireName, column));
     }
-    tables.set(sourceName, { primaryKey, columns });
+    tables.set(sourceName, {
+      primaryKey,
+      columns,
+      ...(tableDef.isEvent === true ? { event: true as const } : {}),
+    });
   }
   // A procedure's return travels server to client, like a column: its types are spelled before
   // the set of server-to-client types is taken, so an appended variant in one breaks an entry.
@@ -279,8 +283,9 @@ function sameType(a: TypeContract | null, b: TypeContract | null): boolean {
   return 'variants' in b && sameMembers(a.variants, b.variants);
 }
 
+/** A client reads an event table's rows another way than a stored table's, so the two differ. */
 const sameTable = (a: TableContract, b: TableContract): boolean =>
-  a.primaryKey === b.primaryKey && sameMembers(a.columns, b.columns);
+  a.primaryKey === b.primaryKey && a.event === b.event && sameMembers(a.columns, b.columns);
 
 const sameProcedure = (a: ProcedureContract, b: ProcedureContract): boolean =>
   a.returns === b.returns && sameMembers(a.args, b.args);
@@ -463,6 +468,7 @@ export function serializeWireContract(file: WireContractFile): string {
             tables: sortedRecord(serverToClient.tables, (table) => ({
               primaryKey: table.primaryKey,
               columns: table.columns,
+              ...(table.event === true ? { event: true } : {}),
             })),
             types: sortedRecord(serverToClient.types, typeText),
           },
@@ -536,11 +542,23 @@ function typeAt(value: unknown, where: string): TypeContract {
 }
 
 function tableAt(value: unknown, where: string): TableContract {
-  const table = objectAt(value, where, ['primaryKey', 'columns']);
+  const isEvent = Object.hasOwn(objectAt(value, where), 'event');
+  const table = objectAt(
+    value,
+    where,
+    isEvent ? ['primaryKey', 'columns', 'event'] : ['primaryKey', 'columns'],
+  );
   if (table.primaryKey !== null && typeof table.primaryKey !== 'string') {
     fail(`${where}.primaryKey`, 'is neither a string nor null');
   }
-  return { primaryKey: table.primaryKey, columns: membersAt(table.columns, `${where}.columns`) };
+  if (isEvent && table.event !== true) {
+    fail(`${where}.event`, 'is not true');
+  }
+  return {
+    primaryKey: table.primaryKey,
+    columns: membersAt(table.columns, `${where}.columns`),
+    ...(isEvent ? { event: true as const } : {}),
+  };
 }
 
 function procedureAt(value: unknown, where: string): ProcedureContract {

@@ -328,12 +328,14 @@ Movement is paced by the server, per zone. A client sends intent (`enqueue_move`
 in the private `move_intent` table, one row per player character keyed by
 `character.entity_id`: the undrained queue
 (capped at `MOVE_QUEUE_CAP`), `last_input_seq`, `lock_allowance` and `pending_relocation`
-(both below), and the walk-state columns of the `Accept` mode (below), which nothing sets in
-the mode in use. `guards::authorize_move` rejects a
+(both below), and the walk-state and event-ledger columns of the `Accept` mode (below), which
+nothing sets in the mode in use. `guards::authorize_move` rejects a
 seq at or below that value, and the reducer then writes the queue and the new seq in
 one `move_intent` update. An accepted input reads the caller's `player` row for its
-entity id, reads no `character` row, and writes neither, so it changes nothing any
-client subscribes to.
+entity id. Under `Tick` it reads no `character` row and writes neither, so no client sees it
+until the tick publishes it. Under `Accept` it may also publish a `move_event` (below); a warp,
+or walk state seeded from the row, reads the `character` row, and a warp taken at once also
+writes it.
 
 The same write records the held direction: a `Face(d)` or `Step(d)` accepted outside a battle
 sets `move_intent.held` to `d` and `held_until_ms` to its time plus `game_core::HELD_TTL_MS`
@@ -383,13 +385,15 @@ up to one tick after the input was accepted, and every other client receives one
 `character` update per step. A battle start keeps each battler's private queue and its seq
 and sets `move_intent.lock_allowance` to `MAX_INPUTS_IN_FLIGHT` minus the queue's length, never
 below 0 (`movement::grant_lock_allowance`, rule `game_core::lock_allowance`, from
-`tactics::start_wild_tactical` and `tactics::start_pvp_tactical`), writing no public row;
+`tactics::start_wild_tactical` and `tactics::start_pvp_tactical`), writing no public row under
+`Tick`;
 the allowance is never published. The tick writes a drained step's
 `move_intent` row, then decides its wild encounter, then writes that step's `character` row, so
 a wild battle it starts sets the allowance on the stored row from the queue that remains (the
 start reads that row) and is published with that queue in the same update. During a battle `enqueue_move` and
 `set_move` admit an input only while the caller's allowance is above 0; an admitted input takes one
-in the same `move_intent` write and writes nothing else. With none left they refuse, before the seq
+in the same `move_intent` write and, under `Tick`, writes nothing else (under `Accept` its move
+is published as a `move_event` like any other, and no stop follows it). With none left they refuse, before the seq
 guard and before any write; `clear_queue` stays allowed and does not change the allowance. The
 tick drains a battler's queue like anyone else's, one input a tick, but a battler's step starts no
 wild battle and draws nothing from the random stream. So after a start a battler moves at most
@@ -426,6 +430,40 @@ Under `Tick` none of this runs: no row holds walk state, `guards::standing` is t
 row, nothing is refused `"moving"`, and `ready_at_ms` is 0. Why `Accept` is not in use:
 `docs/remote-timeline.md`, "Applied at accept: measured, not in use" and "The cadence sender:
 measured, not in use".
+
+Under `Accept` a change in a character's input is also published when it is accepted, as one
+row of the public event table `move_event` (`entity_id`, `zone_id`, `seq`, `kind`, `dir`,
+`from_x`, `from_y`, `from_slot_ms`, `prev_dir`, `accepted_at_ms`). The table stores nothing: a
+row is delivered to the subscribers of its zone with the transaction that inserts it.
+`game_core::input_event` decides, from the move `apply_move_dated` resolved: a `Step` or a
+`Bump` that repeats the previous move's kind while the hold is in force is steady and publishes
+nothing (a bump only when the input was a `Step`), and every other move is a change, published
+as `Move`, `Turn`, `Bump` or `Jump`. The row's `from` is the tile the move starts on,
+`from_slot_ms` its slot's start, `dir` the facing after it, `prev_dir` the facing before it and
+`seq` the input's own. A stop is published by `movement::end_hold` when a hold ends on a
+character that has stepped since its press (`move_intent.stepped_since_press`) and whose hold
+has not lapsed (a lapsed one is published by the tick's `held = false` alone):
+`StopReleased` from `release_move`, `StopLock` and `StopEncounter` from `grant_lock_allowance`
+(`tactics::start_pvp_tactical` and `start_wild_tactical` name the kind), `StopWarp` where a
+warp is taken, in the zone the character leaves. A stop's `from` is the tile the character
+stops on and `from_slot_ms` the end of its latest slot. A tap that only turns publishes its
+`Turn` and no stop. Each character has a token bucket, kept on its `move_intent` row as a debt
+(`event_debt`, `event_debt_at_ms`; `EVENT_TOKEN` 1,000 an event, paid off at
+`EVENT_REFILL_PER_MS` 3 a millisecond, `EVENT_BURST` 4,000 at most): a change that would take
+the debt past the cap is not published, and its input is applied all the same. A stop, and a
+change that turns away from the facing while a held run is open (`move_intent.run_open`, set by
+a step accepted while a direction was held), are published whatever the debt and still add to
+it, up to the cap; the debt's time never moves back. Such a change closes the run and clears
+`stepped_since_press` unless it is itself a step, so the stops and run-ending changes published
+in any stretch number at most one more than the steps onto a new tile accepted in it. `arrive`
+and `dev_place_character` clear both flags and leave the debt (`movement::close_ledger`). An
+input admitted under a battle lock holds nothing (`spend_or_hold`), so its move is published
+like any other and no stop follows it. The `move_intent` row is deleted when its player leaves
+and made again at `join_game`, so a player that rejoins starts with no debt. `publish_event` is
+the one insert, called by `write_intent` and, for the step of a warp taken at once, beside
+`arrive`, so an event and the intent write it belongs to are one transaction. Under `Tick` no
+input reaches `input_event`, `stepped_since_press` is never set, and no row is published. What the events
+cost a subscriber: `docs/remote-timeline.md`, "Move events: measured, not in use".
 
 A battle's finish (`tactics::finish`, whatever the kind or outcome of the battle and the way it
 closed) calls `raising::white_out_if_fainted` for each of the anchor's two identities. One whose
@@ -1138,6 +1176,13 @@ body is the whole security boundary.
 - **Accepted exposures.** `trade_offer` is public, so the amounts in a row still
   draining from it reveal a lower bound on the offering player's balance; no reducer
   adds rows. The display cards in an offer carry public-projection fields only.
+  `move_event` is public, as movement is meant to be (`docs/DECISIONS.md` "Movement is public;
+  only the raw input queue is private"), and any client may subscribe every zone's rows. The tile, the
+  facing and the seq are what the character's row publishes a tick later. Two things are in no
+  other public row: `accepted_at_ms`, the millisecond the server accepted each change of
+  input, and the kind of a stop, where `StopEncounter` says a wild battle began on that tile
+  and `StopLock` a battle with another player. Both were kept on monster-realm#983. No row is
+  published while `MOVE_APPLY` is `Tick`.
 - **Data lifecycle.** `schema::DATA_LIFECYCLE_MANIFEST` gives every table a deletion
   policy (Erase, Anonymize, ViaJoin, NotOwned), a written basis, and an `exportable`
   flag. A test in `accounts_tests.rs` compares it with the generated module
@@ -1633,8 +1678,10 @@ toward refusal. Once both checks admit, the connection subscribes to the public 
 drain-only `trade_offer`) and the owner-scoped views in one batch, the base set of 30
 queries. `player` is in it, world-wide. `character` is not: it is the one public table
 written on every step, so the connection holds it as query sets of their own, one for
-the own row (`WHERE entity_id = …`) and one per wanted zone (`WHERE zone_id = …`).
-`net/worldScope.ts` owns those two query strings and the state of the sets, as pure
+the own row (`WHERE entity_id = …`) and one per wanted zone (`WHERE zone_id = …`). A zone's
+set also holds that zone's `move_event` query, so a zone's events are subscribed and
+released with its rows.
+`net/worldScope.ts` owns those three query strings and the state of the sets, as pure
 functions: which sets are wanted, pending or applied, when an unwanted one is released
 (after `LINGER_MS`, and never before the own zone's set is applied), and when a
 rejected or never-applied set ends the connection. `connection.ts` executes its
@@ -1649,7 +1696,12 @@ subscribes the new zone if it is not held yet, in that order. The scope is settl
 the own zone's set are both applied; the world step draws no character on a new connection
 until then, so a login or reconnect never shows the player alone in an empty zone. The
 store therefore holds the own character, the characters of the own zone, and those of
-a zone behind a nearby warp or still lingering, which the render filter leaves out. The SDK fires per-row
+a zone behind a nearby warp or still lingering, which the render filter leaves out. A
+`move_event` row arrives as an insert and is never in the SDK's cache; the store keeps the
+newest eight of each character it holds a row for, each with the `performance.now()` of its
+arrival (`AuthoritativeStore.addMoveEvent`, `moveEvents`), drops them with the character's row, and
+raises no batch signal for one. Nothing drawn reads them. `__game().worldScope` reports the
+sets and, as `moveEvents`, the rows in the cache and the rows delivered. The SDK fires per-row
 callbacks.
 `net/batch.ts` coalesces a transaction's callbacks within one microtask so the store
 flushes once per burst, and the predictor reconciles against a consistent snapshot.

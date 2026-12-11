@@ -31,8 +31,8 @@ import type { TicketOutcome, TicketSource, WorldGateEvent } from './worldTicket'
 type Cb = (...args: unknown[]) => void;
 /** One `subscriptionBuilder().subscribe(...)` call on the connection handed to onConnect. */
 interface SubRec {
-  /** The base set's string list, one world-scope query string, the protocol gate's string, or the
-   *  content check's string. */
+  /** The base set's string list, one world-scope set's string list, the protocol gate's string,
+   *  or the content check's string. */
   query: readonly string[] | string | undefined;
   onApplied?: Cb;
   onError?: Cb;
@@ -95,6 +95,9 @@ interface BuildRec {
   holdContentGate: boolean;
   /** This build's `config` cache (default: one row of content version 1). */
   readonly config: ConfigFake;
+  /** What this build's `db.moveEvent.count()` answers, on either connection object (default 0n,
+   *  a bigint as the SDK's `count()` returns). */
+  moveEventCount: bigint;
 }
 interface ConfigRow {
   id: number;
@@ -199,6 +202,7 @@ vi.mock('../module_bindings', () => {
               return (rec.viewRows?.[name] ?? H.viewRows[name] ?? [])[Symbol.iterator]();
             };
           }
+          if (name === 'moveEvent' && k === 'count') return () => rec.moveEventCount;
           return (cb: Cb) => {
             if (name === 'myWorldMove' && k === 'onInsert') rec.moveInserts.push(cb);
             if (k === 'onInsert' || k === 'onDelete') {
@@ -303,6 +307,7 @@ vi.mock('../module_bindings', () => {
           contentGate: [],
           holdContentGate: false,
           config: cfg,
+          moveEventCount: 0n,
         };
         H.builds.push(rec);
         const sub = {
@@ -1679,8 +1684,21 @@ describe('connect(): the bounded leaderboard subscription (sr-4b)', { sequential
 // =============================================================================================
 
 const WS_E = 77n;
-const WS_OWN_QUERY = 'SELECT * FROM character WHERE entity_id = 77';
-const wsZoneQuery = (zone: number) => `SELECT * FROM character WHERE zone_id = ${zone}`;
+/** The own-row set's query list. */
+const WS_OWN_QUERY: readonly string[] = ['SELECT * FROM character WHERE entity_id = 77'];
+/** A zone set's query list: its `character` rows, then its `move_event` rows. */
+const wsZoneQuery = (zone: number): readonly string[] => [
+  `SELECT * FROM character WHERE zone_id = ${zone}`,
+  `SELECT * FROM move_event WHERE zone_id = ${zone}`,
+];
+/** Whether a subscribe's queries are one world-scope set's. */
+const wsIsScopeSet = (query: SubRec['query']): boolean =>
+  Array.isArray(query) &&
+  query.every(
+    (q) =>
+      q.startsWith('SELECT * FROM character WHERE ') ||
+      q.startsWith('SELECT * FROM move_event WHERE '),
+  );
 const wsPlayer = (entityId: bigint = WS_E, identity: { toHexString(): string } = ID) => ({
   identity,
   entityId,
@@ -1702,7 +1720,7 @@ const wsChar = (entityId: bigint, zoneId: number, tileX = 2, tileY = 2) => ({
 });
 /** Run build `buildIdx`'s handler for one row event, as the SDK would. */
 function wsFire(
-  table: 'character' | 'player',
+  table: 'character' | 'player' | 'moveEvent',
   event: 'insert' | 'update' | 'delete',
   args: unknown[],
   buildIdx = 0,
@@ -1822,6 +1840,7 @@ describe('connect(): the world scope', { sequential: true }, () => {
       own: 'active',
       zones: [{ zoneId: 1, state: 'pending' }],
       settled: false,
+      moveEvents: { cached: 0, received: 0 },
     });
     expect(w.onScopeSettled.mock.calls).toEqual([[false]]);
 
@@ -1831,6 +1850,7 @@ describe('connect(): the world scope', { sequential: true }, () => {
       own: 'active',
       zones: [{ zoneId: 1, state: 'active' }],
       settled: true,
+      moveEvents: { cached: 0, received: 0 },
     });
     // Nothing else is ever issued while nothing changes.
     await vi.advanceTimersByTimeAsync(30_000);
@@ -1957,6 +1977,7 @@ describe('connect(): the world scope', { sequential: true }, () => {
         { zoneId: 1, state: 'pending' },
       ],
       settled: true,
+      moveEvents: { cached: 0, received: 0 },
     });
     wsApply(wsSubs(b)[2]);
     for (const x of [4, 3, 2]) wsStep(0, [x + 1, 5], [x, 5]);
@@ -1974,6 +1995,7 @@ describe('connect(): the world scope', { sequential: true }, () => {
         { zoneId: 1, state: 'active' },
       ],
       settled: true,
+      moveEvents: { cached: 0, received: 0 },
     });
 
     // Standing on the arrival tile is standing on zone 1's warp back: zone 0 stays wanted.
@@ -2002,7 +2024,7 @@ describe('connect(): the world scope', { sequential: true }, () => {
     /** Apply every set issued since the last look and stamp what the host was asked for. */
     const look = (): void => {
       for (const sub of b.subs.slice(seenSubs)) {
-        expect(sub.query, 'only the destination zone is ever issued').toBe(wsZoneQuery(1));
+        expect(sub.query, 'only the destination zone is ever issued').toEqual(wsZoneQuery(1));
         subscribedAt.push(performance.now());
         wsApply(sub);
       }
@@ -2081,7 +2103,12 @@ describe('connect(): the world scope', { sequential: true }, () => {
 
     b.onDisconnect?.();
     expect(w.onScopeSettled.mock.calls, 'the drop unsettles').toEqual([[false]]);
-    expect(handle.worldScope()).toEqual({ own: null, zones: [], settled: false });
+    expect(handle.worldScope()).toEqual({
+      own: null,
+      zones: [],
+      settled: false,
+      moveEvents: { cached: 0, received: 0 },
+    });
     expect(w.opts.store.characterCount).toBe(0);
     await nextAttempt();
     expect(H.builds).toHaveLength(2);
@@ -2098,7 +2125,12 @@ describe('connect(): the world scope', { sequential: true }, () => {
     expect(b.subs).toHaveLength(3);
     expect(b1.subs).toHaveLength(1);
     expect(wsUnsubscribes(b)).toBe(0);
-    expect(handle.worldScope()).toEqual({ own: null, zones: [], settled: false });
+    expect(handle.worldScope()).toEqual({
+      own: null,
+      zones: [],
+      settled: false,
+      moveEvents: { cached: 0, received: 0 },
+    });
 
     // The new build scopes from its own rows.
     wsFire('player', 'insert', [wsPlayer()], 1);
@@ -2126,7 +2158,7 @@ describe('connect(): the world scope', { sequential: true }, () => {
       expect(b.subs, `retry ${i + 1} waits its backoff`).toHaveLength(3 + i);
       await vi.advanceTimersByTimeAsync(500);
       expect(b.subs, `retry ${i + 1} is issued`).toHaveLength(4 + i);
-      expect(b.subs[3 + i].query).toBe(wsZoneQuery(0));
+      expect(b.subs[3 + i].query).toEqual(wsZoneQuery(0));
       expect(wsLinkErrors(w), 'still on this connection').toEqual([]);
       expect(b.disconnect).not.toHaveBeenCalled();
       wsReject(b.subs[3 + i]);
@@ -2250,10 +2282,11 @@ describe('connect(): the world scope', { sequential: true }, () => {
         own: 'active',
         zones: [{ zoneId: 1, state: 'active' }],
         settled: true,
+        moveEvents: { cached: 0, received: 0 },
       });
       // The scope still works: the next warp subscribes as usual.
       expect(() => wsFire('character', 'update', [wsChar(WS_E, 1), wsChar(WS_E, 2)])).not.toThrow();
-      expect(wsQueries(b)[3]).toBe(wsZoneQuery(2));
+      expect(wsQueries(b)[3]).toEqual(wsZoneQuery(2));
       expect(wsLinkErrors(w)).toEqual([]);
     } finally {
       errors.mockRestore();
@@ -2268,8 +2301,157 @@ describe('connect(): the world scope', { sequential: true }, () => {
     expect(w.onScopeSettled.mock.calls).toEqual([[false]]);
     await vi.advanceTimersByTimeAsync(5_500);
     expect(wsSubs(b).map((sub) => sub.unsubscribes)).toEqual([0, 1]);
-    expect(handle.worldScope()).toEqual({ own: 'active', zones: [], settled: false });
+    expect(handle.worldScope()).toEqual({
+      own: 'active',
+      zones: [],
+      settled: false,
+      moveEvents: { cached: 0, received: 0 },
+    });
     expect(b.disconnect).not.toHaveBeenCalled();
+  });
+});
+
+// =============================================================================================
+// The `move_event` rows a zone set delivers: each insert reaches the store converted and stamped
+// with its arrival time, and the world scope reports how many were delivered and how many the SDK
+// cache holds.
+// =============================================================================================
+
+/** A character id above 2^53: a Number conversion anywhere on the way would change it. */
+const WSE_BIG = 9_007_199_254_740_995n;
+/** A seq above 2^53. */
+const WSE_BIG_SEQ = 9_007_199_254_740_993n;
+/** An entity with no character row in the store. */
+const WSE_STRANGER = 404n;
+/** One `move_event` row as the SDK delivers it: tagged enums, bigint ids and stamps. */
+const wseRow = (entityId: bigint, seq: bigint) => ({
+  entityId,
+  zoneId: 0,
+  seq,
+  kind: { tag: 'Jump' },
+  dir: { tag: 'West' },
+  fromX: 3,
+  fromY: 4,
+  fromSlotMs: 1_765_000_000_123n,
+  prevDir: { tag: 'North' },
+  acceptedAtMs: 1_765_000_000_100n,
+});
+
+describe('connect(): the move events a zone set delivers', { sequential: true }, () => {
+  beforeEach(() => {
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance'],
+    });
+    H.builds = [];
+    H.renew = null;
+    H.renewCalls = 0;
+    H.startGuestClaimImpl = null;
+    H.viewRows = {};
+    H.rowCbs = {};
+    H.rowEvents = {};
+    H.builderThrows = false;
+    H.beginSignIn = vi.fn(() => Promise.resolve({ kind: 'transient-error' }));
+    sessionStorage.clear();
+    localStorage.clear();
+  });
+  afterEach(() => {
+    window.dispatchEvent(new Event('pagehide'));
+    vi.useRealTimers();
+  });
+
+  it('a delivered move_event insert for a held character reaches the store converted, every field, stamped with performance.now() at delivery [wr261204-y.4]', async () => {
+    const { w } = await wsSettled(0);
+    wsFire('character', 'insert', [wsChar(WSE_BIG, 0)]);
+    await vi.advanceTimersByTimeAsync(1_234);
+    const at = performance.now();
+    expect(at, 'precondition: the clock has moved since the connect').toBeGreaterThanOrEqual(1_234);
+    wsFire('moveEvent', 'insert', [wseRow(WSE_BIG, WSE_BIG_SEQ)]);
+    expect(w.opts.store.moveEvents(WSE_BIG)).toEqual([
+      {
+        entityId: 9_007_199_254_740_995n,
+        zoneId: 0,
+        seq: 9_007_199_254_740_993n,
+        kind: 'Jump',
+        dir: 'West',
+        fromX: 3,
+        fromY: 4,
+        fromSlotMs: 1_765_000_000_123n,
+        prevDir: 'North',
+        acceptedAtMs: 1_765_000_000_100n,
+        arrivalMs: at,
+      },
+    ]);
+  });
+
+  it('worldScope().moveEvents.received counts every delivered insert, one the store drops for want of a character row included [wr261204-y.4]', async () => {
+    const { handle, w } = await wsSettled(0);
+    const received = (): number => handle.worldScope().moveEvents.received;
+    expect(received(), 'none delivered').toBe(0);
+    wsFire('moveEvent', 'insert', [wseRow(WS_E, 1n)]);
+    expect(received(), 'one delivered').toBe(1);
+    wsFire('moveEvent', 'insert', [wseRow(WS_E, 2n)]);
+    wsFire('moveEvent', 'insert', [wseRow(WSE_STRANGER, 3n)]);
+    expect(received(), 'three delivered').toBe(3);
+    expect(w.opts.store.moveEvents(WSE_STRANGER), 'no character row: dropped').toEqual([]);
+    expect(
+      w.opts.store.moveEvents(WS_E).map((event) => event.seq),
+      'the held character keeps its two',
+    ).toEqual([1n, 2n]);
+  });
+
+  it('worldScope().moveEvents.cached is the connection`s move_event count() at the time of the call, apart from received [wr261204-y.4]', async () => {
+    const { handle, b } = await wsSettled(0);
+    b.moveEventCount = 2n;
+    expect(handle.worldScope().moveEvents).toEqual({ cached: 2, received: 0 });
+    wsFire('moveEvent', 'insert', [wseRow(WS_E, 1n)]);
+    expect(handle.worldScope().moveEvents).toEqual({ cached: 2, received: 1 });
+    b.moveEventCount = 0n;
+    expect(handle.worldScope().moveEvents).toEqual({ cached: 0, received: 1 });
+  });
+
+  it('a move event alone raises no batch signal; a character row delivered the same way raises one [wr261204-y.4]', async () => {
+    const { w } = await wsSettled(0);
+    await settle();
+    const flushed = vi.fn();
+    w.opts.store.onBatchApplied(flushed);
+    wsFire('moveEvent', 'insert', [wseRow(WS_E, 1n)]);
+    await settle();
+    expect(w.opts.store.moveEvents(WS_E), 'precondition: the event was kept').toHaveLength(1);
+    expect(flushed, 'no batch for an event').toHaveBeenCalledTimes(0);
+    wsFire('character', 'insert', [wsChar(WSE_BIG, 0)]);
+    await settle();
+    expect(flushed, 'the listener is live').toHaveBeenCalledTimes(1);
+  });
+
+  it('a drop ends the count: received is 0 after it and on the rebuilt connection before any event, and an insert there counts from 1 [wr261204-y.4]', async () => {
+    const { b, handle } = await wsSettled(0);
+    const received = (): number => handle.worldScope().moveEvents.received;
+    wsFire('moveEvent', 'insert', [wseRow(WS_E, 1n)]);
+    expect(received(), 'precondition: one delivered on the first build').toBe(1);
+    b.onDisconnect?.();
+    expect(received(), 'the dropped build`s scope has ended').toBe(0);
+    await nextAttempt();
+    expect(H.builds).toHaveLength(2);
+    const b1 = H.builds[1];
+    b1.onConnect?.(conn0(b1), ID, 'anon-tok');
+    b1.onApplied?.();
+    expect(received(), 'the rebuilt connection, before any event').toBe(0);
+    wsFire('moveEvent', 'insert', [wseRow(WS_E, 2n)], 1);
+    expect(received(), 'one delivered on the rebuilt connection').toBe(1);
+  });
+
+  it('after a rebuild, cached is the rebuilt connection`s count, not the dropped one`s [wr261204-y.4]', async () => {
+    const { b, handle } = await wsSettled(0);
+    b.moveEventCount = 3n;
+    expect(handle.worldScope().moveEvents.cached, 'precondition: the first build').toBe(3);
+    b.onDisconnect?.();
+    await nextAttempt();
+    expect(H.builds).toHaveLength(2);
+    const b1 = H.builds[1];
+    b1.moveEventCount = 1n;
+    b1.onConnect?.(conn0(b1), ID, 'anon-tok');
+    b1.onApplied?.();
+    expect(handle.worldScope().moveEvents.cached).toBe(1);
   });
 });
 
@@ -3665,6 +3847,11 @@ function conn0(rec: BuildRec) {
       my_world_account: worldAccount,
       myWorldMove: worldMove,
       my_world_move: worldMove,
+      // The build's `move_event` cache size, the same count the built connection answers.
+      moveEvent: {
+        iter: () => [][Symbol.iterator](),
+        count: () => rec.moveEventCount,
+      },
     },
     reducers: {
       joinGame: rec.joinGame,
@@ -4987,7 +5174,7 @@ describe('connect(): the protocol gate before the subscription set (lpw-4)', {
     await settle();
     expect(b.subs.length, 'no second base set, nothing else subscribed').toBe(before.subs);
     expect(
-      b.subs.filter((sub) => Array.isArray(sub.query)),
+      b.subs.filter((sub) => Array.isArray(sub.query) && !wsIsScopeSet(sub.query)),
       'one base set in all',
     ).toHaveLength(1);
     expect(lpw4Mismatches(w.opts)).toEqual([]);
@@ -5644,7 +5831,7 @@ describe('connect(): the content check after the protocol gate', { sequential: t
     expect(b.disconnect).not.toHaveBeenCalled();
     expect(b.subs.length, 'no second base set, nothing else subscribed').toBe(before.subs);
     expect(
-      b.subs.filter((sub) => Array.isArray(sub.query)),
+      b.subs.filter((sub) => Array.isArray(sub.query) && !wsIsScopeSet(sub.query)),
       'one base set',
     ).toHaveLength(1);
     expect(lpw4Calls(w.opts.onReady), 'onReady once').toBe(1);

@@ -28,6 +28,7 @@ import {
   inventoryRowToStore,
   itemRowToStore,
   monsterPubRowToStore,
+  moveEventRowToStore,
   playerRowToStore,
   queuedActionToRule,
   type SdkBattleClockRow,
@@ -41,6 +42,7 @@ import {
   type SdkInventoryRow,
   type SdkItemRowRow,
   type SdkMonsterPubRow,
+  type SdkMoveEventRow,
   type SdkSkillRowRow,
   type SdkTacticalBattleRow,
   skillRowToStore,
@@ -89,6 +91,67 @@ describe('rowConvert: character row -> store', () => {
     });
     expect(store.writtenAtMs).toBe(1_700_000_000_123n);
     expect(store.moveStartedAtMs).toBe(1_700_000_000_250n);
+  });
+});
+
+describe('rowConvert: move_event row -> store [wr261204-y.4]', () => {
+  const sdkMoveEvent = (kind: SdkMoveEventRow['kind']['tag']): SdkMoveEventRow => ({
+    entityId: 42n,
+    zoneId: 3,
+    seq: 17n,
+    kind: { tag: kind },
+    dir: { tag: 'West' },
+    fromX: 6,
+    fromY: 9,
+    fromSlotMs: 1_700_000_000_400n,
+    prevDir: { tag: 'South' },
+    acceptedAtMs: 1_700_000_000_350n,
+  });
+
+  it('maps every field and unwraps the three tags [wr261204-y.4]', () => {
+    expect(moveEventRowToStore(sdkMoveEvent('Turn'))).toEqual({
+      entityId: 42n,
+      zoneId: 3,
+      seq: 17n,
+      kind: 'Turn',
+      dir: 'West',
+      fromX: 6,
+      fromY: 9,
+      fromSlotMs: 1_700_000_000_400n,
+      prevDir: 'South',
+      acceptedAtMs: 1_700_000_000_350n,
+    });
+  });
+
+  it('keeps ids and stamps as bigint, exact above 2^53 [wr261204-y.4]', () => {
+    const big = 9_007_199_254_740_993n;
+    const store = moveEventRowToStore({
+      ...sdkMoveEvent('Move'),
+      entityId: big,
+      seq: big + 1n,
+      fromSlotMs: big + 2n,
+      acceptedAtMs: big + 3n,
+    });
+    expect(store.entityId).toBe(big);
+    expect(store.seq).toBe(big + 1n);
+    expect(store.fromSlotMs).toBe(big + 2n);
+    expect(store.acceptedAtMs).toBe(big + 3n);
+    for (const value of [store.entityId, store.seq, store.fromSlotMs, store.acceptedAtMs]) {
+      expect(typeof value).toBe('bigint');
+    }
+  });
+
+  it.each([
+    'Move',
+    'Turn',
+    'Bump',
+    'Jump',
+    'StopReleased',
+    'StopLock',
+    'StopWarp',
+    'StopEncounter',
+  ] as const)('carries the %s kind through [wr261204-y.4]', (kind) => {
+    expect(moveEventRowToStore(sdkMoveEvent(kind)).kind).toBe(kind);
   });
 });
 

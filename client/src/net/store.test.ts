@@ -17,6 +17,7 @@ import { healLocationRowToStore, npcRowToStore } from './rowConvert';
 import {
   AuthoritativeStore,
   type EssenceByAffinity,
+  MOVE_EVENTS_KEPT,
   ownPerspective,
   // 12r-d [E2]: the REAL heal-location row type, imported under an alias because this file
   // also declares a LOCAL `StoreHealLocationRow` that the M12d block's
@@ -42,6 +43,7 @@ import {
   type StoreInventory,
   type StoreItemRow,
   type StoreMonsterPub,
+  type StoreMoveEvent,
   type StorePendingEvolutionNotice,
   type StorePlayer,
   type StoreProfile,
@@ -6883,5 +6885,126 @@ describe('AuthoritativeStore sr-3: the quest map follows my_player_quest', () =>
     ).toBe(1);
     expect(s.zoneName(3)).toBe('Ash Hollow');
     expect(s.ownQuests(SR3_ME)).toEqual([questRow(1n, SR3_ME, 'quest_001', 1)]);
+  });
+});
+
+describe('AuthoritativeStore: move events per entity [wr261204-y.4]', () => {
+  function moveEvent(entityId: bigint, seq: bigint): StoreMoveEvent {
+    return {
+      entityId,
+      zoneId: 0,
+      seq,
+      kind: 'Move',
+      dir: 'East',
+      fromX: 1,
+      fromY: 2,
+      fromSlotMs: 1_000n + seq,
+      prevDir: 'North',
+      acceptedAtMs: 2_000n + seq,
+    };
+  }
+  const seqs = (s: AuthoritativeStore, entityId: bigint): bigint[] =>
+    s.moveEvents(entityId).map((e) => e.seq);
+
+  it('keeps events in arrival order, each with its arrival time [wr261204-y.4]', () => {
+    const s = new AuthoritativeStore();
+    s.upsertCharacter(char(1n, 0, 0), 100);
+    // Arrival order, not seq order.
+    s.addMoveEvent(moveEvent(1n, 5n), 120);
+    s.addMoveEvent(moveEvent(1n, 3n), 180);
+    expect(s.moveEvents(1n)).toEqual([
+      { ...moveEvent(1n, 5n), arrivalMs: 120 },
+      { ...moveEvent(1n, 3n), arrivalMs: 180 },
+    ]);
+  });
+
+  it('keeps the newest 8 per entity: a ninth evicts the oldest [wr261204-y.4]', () => {
+    expect(MOVE_EVENTS_KEPT).toBe(8);
+    const s = new AuthoritativeStore();
+    s.upsertCharacter(char(1n, 0, 0), 100);
+    for (let i = 1; i <= 8; i += 1) s.addMoveEvent(moveEvent(1n, BigInt(i)), 100 + i);
+    expect(seqs(s, 1n), 'eight fit').toEqual([1n, 2n, 3n, 4n, 5n, 6n, 7n, 8n]);
+    s.addMoveEvent(moveEvent(1n, 9n), 109);
+    expect(seqs(s, 1n)).toEqual([2n, 3n, 4n, 5n, 6n, 7n, 8n, 9n]);
+    expect(s.moveEvents(1n)[0]?.arrivalMs).toBe(102);
+  });
+
+  it('each entity has its own ring [wr261204-y.4]', () => {
+    const s = new AuthoritativeStore();
+    s.upsertCharacter(char(1n, 0, 0), 100);
+    s.upsertCharacter(char(2n, 5, 5), 100);
+    s.addMoveEvent(moveEvent(2n, 100n), 100);
+    for (let i = 1; i <= 9; i += 1) s.addMoveEvent(moveEvent(1n, BigInt(i)), 100 + i);
+    s.addMoveEvent(moveEvent(2n, 101n), 200);
+    expect(seqs(s, 1n)).toEqual([2n, 3n, 4n, 5n, 6n, 7n, 8n, 9n]);
+    expect(seqs(s, 2n)).toEqual([100n, 101n]);
+  });
+
+  it('an event for an entity with no character row is dropped, not parked [wr261204-y.4]', () => {
+    const s = new AuthoritativeStore();
+    s.addMoveEvent(moveEvent(5n, 1n), 100);
+    expect(s.moveEvents(5n)).toEqual([]);
+    s.upsertCharacter(char(5n, 0, 0), 110);
+    expect(s.moveEvents(5n), 'the row arriving later does not revive it').toEqual([]);
+    s.addMoveEvent(moveEvent(5n, 2n), 120);
+    expect(seqs(s, 5n), 'with the row held an event is kept').toEqual([2n]);
+  });
+
+  it('removeCharacter drops that entity`s events and no other`s [wr261204-y.4]', () => {
+    const s = new AuthoritativeStore();
+    s.upsertCharacter(char(1n, 0, 0), 100);
+    s.upsertCharacter(char(2n, 5, 5), 100);
+    s.addMoveEvent(moveEvent(1n, 1n), 110);
+    s.addMoveEvent(moveEvent(2n, 7n), 120);
+    s.removeCharacter(1n);
+    expect(s.moveEvents(1n)).toEqual([]);
+    expect(s.moveEvents(2n)).toEqual([{ ...moveEvent(2n, 7n), arrivalMs: 120 }]);
+    s.upsertCharacter(char(1n, 0, 0), 130);
+    expect(s.moveEvents(1n), 'the row coming back brings no old event').toEqual([]);
+  });
+
+  it('reset drops every entity`s events [wr261204-y.4]', () => {
+    const s = new AuthoritativeStore();
+    s.upsertCharacter(char(1n, 0, 0), 100);
+    s.upsertCharacter(char(2n, 5, 5), 100);
+    s.addMoveEvent(moveEvent(1n, 1n), 110);
+    s.addMoveEvent(moveEvent(2n, 1n), 110);
+    s.reset();
+    s.upsertCharacter(char(1n, 0, 0), 200);
+    s.upsertCharacter(char(2n, 5, 5), 200);
+    expect(s.moveEvents(1n)).toEqual([]);
+    expect(s.moveEvents(2n)).toEqual([]);
+  });
+
+  it('an entity the store has never seen has no events [wr261204-y.4]', () => {
+    const s = new AuthoritativeStore();
+    expect(s.moveEvents(99n)).toEqual([]);
+  });
+
+  it('adding an event leaves the character row and its history untouched [wr261204-y.4]', () => {
+    const s = new AuthoritativeStore(200);
+    s.upsertCharacter(char(1n, 0, 0), 1000);
+    s.upsertCharacter(char(1n, 1, 0), 1200);
+    s.upsertCharacter(char(1n, 2, 0), 1400);
+    const before = structuredClone(s.character(1n));
+    s.addMoveEvent(moveEvent(1n, 1n), 1500);
+    expect(seqs(s, 1n), 'ANTI-VACUITY: the event is kept').toEqual([1n]);
+    expect(s.character(1n)).toEqual(before);
+    expect(s.characterCount).toBe(1);
+  });
+
+  it('adding an event alone fires no batch signal [wr261204-y.4]', () => {
+    const s = new AuthoritativeStore();
+    s.upsertCharacter(char(1n, 0, 0), 100);
+    s.flushBatch();
+    const cb = vi.fn();
+    s.onBatchApplied(cb);
+    s.addMoveEvent(moveEvent(1n, 1n), 110);
+    s.flushBatch();
+    expect(cb).toHaveBeenCalledTimes(0);
+    // The listener is live: a row change does fire it.
+    s.upsertCharacter(char(1n, 1, 0), 120);
+    s.flushBatch();
+    expect(cb).toHaveBeenCalledTimes(1);
   });
 });

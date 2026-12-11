@@ -348,6 +348,9 @@ fn rb73_exec_on_disconnect_skips_while_another_session_is_live() {
         stepped_since_press: false,
         pending_effect: None,
         prev_slot_start_ms: 0,
+        run_open: false,
+        event_debt: 0,
+        event_debt_at_ms: 0,
     });
 
     // --- S1 PRE: every row this test reasons about is visible ----------------
@@ -1243,6 +1246,9 @@ mod moved_source_disconnect {
             stepped_since_press: false,
             pending_effect: None,
             prev_slot_start_ms: 0,
+            run_open: false,
+            event_debt: 0,
+            event_debt_at_ms: 0,
         });
     }
 
@@ -1514,6 +1520,10 @@ mod walk_rejoin {
             flags: vec![crate::npc::STARTER_CLAIMED_FLAG.to_string()],
             done_quests: vec![],
         });
+        // A step applied at accept may publish a `move_event`.
+        let _ = fx
+            .table_keyed::<crate::schema::MoveEvent, u32>("move_event", "zone_id", |r| r.zone_id)
+            .writable();
         T {
             sessions: fx
                 .table::<PlayerSession>("player_session", "identity", |r| r.identity)
@@ -1650,6 +1660,9 @@ mod walk_rejoin {
             stepped_since_press: false,
             pending_effect: None,
             prev_slot_start_ms: T0 + STEP_MS,
+            run_open: false,
+            event_debt: 0,
+            event_debt_at_ms: 0,
         }
     }
 

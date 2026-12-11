@@ -1,4 +1,5 @@
-// net/worldScope.ts — which `character` rows this client subscribes to, as pure state.
+// net/worldScope.ts — which `character` rows and `move_event` rows this client subscribes to, as
+// pure state.
 //
 // PURE. No SDK import, no clock, no timers: the connection shell supplies `now`, executes the
 // effects and feeds back each handle's applied / rejected event.
@@ -6,7 +7,9 @@
 // `character` is the one table written on every step, so it is never subscribed whole. A client
 // holds one query set for its own row (by `entity_id`) and one per wanted zone (by `zone_id`).
 // The own-row set is what carries a warp: the row stays subscribed while its `zone_id` changes,
-// so the change arrives as an update and names the next zone to subscribe.
+// so the change arrives as an update and names the next zone to subscribe. A zone's set also
+// carries that zone's `move_event` query, so a zone's events are subscribed and released with
+// its rows.
 
 /** A warp tile within this many tiles (Manhattan) of the own tile makes its destination wanted. */
 export const PREFETCH_TILES = 4;
@@ -24,7 +27,7 @@ export const OPTIONAL_RETRY_MS = 1000;
 const U32_MAX = 0xffff_ffff;
 const U64_MAX = (1n << 64n) - 1n;
 
-// The host shares one query among every subscriber whose SQL text is byte-identical, so these two
+// The host shares one query among every subscriber whose SQL text is byte-identical, so these
 // functions are the only place the text is built: single spaces, decimal literal, no semicolon.
 // Each literal is validated because a malformed query is a rejected set, and a rejected own-row
 // or own-zone set ends the connection.
@@ -37,12 +40,22 @@ export function ownCharacterQuery(entityId: bigint): string {
   return `SELECT * FROM character WHERE entity_id = ${entityId.toString(10)}`;
 }
 
-/** One zone's query. Throws unless `zoneId` is an integer in the u32 range. */
-export function zoneQuery(zoneId: number): string {
+function requireZoneId(zoneId: number): void {
   if (!Number.isInteger(zoneId) || zoneId < 0 || zoneId > U32_MAX) {
     throw new RangeError(`worldScope: zone id ${String(zoneId)} is not a u32`);
   }
+}
+
+/** One zone's `character` query. Throws unless `zoneId` is an integer in the u32 range. */
+export function zoneQuery(zoneId: number): string {
+  requireZoneId(zoneId);
   return `SELECT * FROM character WHERE zone_id = ${zoneId.toString(10)}`;
+}
+
+/** One zone's `move_event` query. Throws unless `zoneId` is an integer in the u32 range. */
+export function zoneEventQuery(zoneId: number): string {
+  requireZoneId(zoneId);
+  return `SELECT * FROM move_event WHERE zone_id = ${zoneId.toString(10)}`;
 }
 
 export interface ScopeOwn {
@@ -79,7 +92,8 @@ export const ownKey = (entityId: bigint): ScopeKey => `own:${entityId.toString(1
 export const zoneKey = (zoneId: number): ScopeKey => `zone:${zoneId.toString(10)}`;
 
 export interface ScopeEntry {
-  readonly query: string;
+  /** The set's queries, subscribed and released together: one for the own row, two for a zone. */
+  readonly queries: readonly string[];
   /** `pending` from the subscribe until its applied event; a pending set is never unsubscribed. */
   readonly phase: 'pending' | 'active';
   readonly issuedAt: number;
@@ -110,7 +124,7 @@ export const INITIAL_SCOPE: ScopeState = {
 };
 
 export type ScopeEffect =
-  | { readonly kind: 'subscribe'; readonly key: ScopeKey; readonly query: string }
+  | { readonly kind: 'subscribe'; readonly key: ScopeKey; readonly queries: readonly string[] }
   | { readonly kind: 'unsubscribe'; readonly key: ScopeKey }
   /** `settled` changed. */
   | { readonly kind: 'settled'; readonly settled: boolean }
@@ -157,10 +171,10 @@ export function syncScope(state: ScopeState, input: ScopeInput): ScopeStep {
   const ownZoneK = ownZone === undefined ? undefined : zoneKey(ownZone);
   const needed = (key: ScopeKey): boolean => key === ownK || key === ownZoneK;
 
-  const wanted = new Map<ScopeKey, string>();
-  if (wantEntity !== undefined) wanted.set(ownKey(wantEntity), ownCharacterQuery(wantEntity));
+  const wanted = new Map<ScopeKey, readonly string[]>();
+  if (wantEntity !== undefined) wanted.set(ownKey(wantEntity), [ownCharacterQuery(wantEntity)]);
   const zones = ownZone === undefined ? input.wantZones : [ownZone, ...input.wantZones];
-  for (const zone of zones) wanted.set(zoneKey(zone), zoneQuery(zone));
+  for (const zone of zones) wanted.set(zoneKey(zone), [zoneQuery(zone), zoneEventQuery(zone)]);
 
   const entries = new Map(state.entries);
   // A retry count belongs to a key that is still wanted; the rest are forgotten.
@@ -177,14 +191,14 @@ export function syncScope(state: ScopeState, input: ScopeInput): ScopeStep {
     retry.delete(ownZoneK);
   }
 
-  for (const [key, query] of wanted) {
+  for (const [key, queries] of wanted) {
     const entry = entries.get(key);
     if (entry !== undefined) {
       if (needed(key) && entry.phase === 'pending' && now - entry.issuedAt >= APPLY_TIMEOUT_MS) {
         return dropped(state, 'timeout', key);
       }
       if (entry.unwantedSince !== undefined) {
-        entries.set(key, { query: entry.query, phase: entry.phase, issuedAt: entry.issuedAt });
+        entries.set(key, { queries: entry.queries, phase: entry.phase, issuedAt: entry.issuedAt });
       }
       continue;
     }
@@ -198,8 +212,8 @@ export function syncScope(state: ScopeState, input: ScopeInput): ScopeStep {
         : OPTIONAL_RETRY_MS;
       if (now - failed.rejectedAt < wait) continue;
     }
-    entries.set(key, { query, phase: 'pending', issuedAt: now });
-    subscribes.push({ kind: 'subscribe', key, query });
+    entries.set(key, { queries, phase: 'pending', issuedAt: now });
+    subscribes.push({ kind: 'subscribe', key, queries });
   }
 
   const ownZoneActive = ownZoneK === undefined || entries.get(ownZoneK)?.phase === 'active';
@@ -256,10 +270,22 @@ export interface ScopeSummary {
   readonly own: 'pending' | 'active' | null;
   readonly zones: readonly { readonly zoneId: number; readonly state: 'pending' | 'active' }[];
   readonly settled: boolean;
+  readonly moveEvents: MoveEventCounts;
 }
 
-/** The held sets in a form a test or a debug hook can read, zones in ascending id order. */
-export function describeScope(state: ScopeState): ScopeSummary {
+export interface MoveEventCounts {
+  /** `move_event` rows in the SDK cache. An event table stores none, so this stays 0. */
+  readonly cached: number;
+  /** `move_event` rows this connection has delivered. */
+  readonly received: number;
+}
+
+/** The held sets in a form a test or a debug hook can read, zones in ascending id order.
+ *  `moveEvents` is the connection's to supply; the scope state holds no count. */
+export function describeScope(
+  state: ScopeState,
+  moveEvents: MoveEventCounts = { cached: 0, received: 0 },
+): ScopeSummary {
   let own: ScopeSummary['own'] = null;
   const zones: { zoneId: number; state: 'pending' | 'active' }[] = [];
   for (const [key, entry] of state.entries) {
@@ -267,7 +293,7 @@ export function describeScope(state: ScopeState): ScopeSummary {
     else own = entry.phase;
   }
   zones.sort((a, b) => a.zoneId - b.zoneId);
-  return { own, zones, settled: state.settled };
+  return { own, zones, settled: state.settled, moveEvents };
 }
 
 /**

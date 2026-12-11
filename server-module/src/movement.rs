@@ -12,8 +12,10 @@
 //! state on the same row (`apply_at_accept`): `game_core::apply_move_dated` dates it, the
 //! encounter is rolled there, a warp is taken at once when the step's slot starts
 //! within `game_core::EFFECT_LEAD_MS` and waits on the row when it starts later,
-//! and the tick publishes each character's private state. The module's tests pin
-//! the mode they exercise (`pin_move_apply`).
+//! and the tick publishes each character's private state. A change in the
+//! character's input, and a stop, are published in that call as a `move_event` row
+//! (`game_core::input_event` and `stop_event` decide; `publish_event` inserts).
+//! The module's tests pin the mode they exercise (`pin_move_apply`).
 //! A battle start keeps what each battler has accepted and sets its lock
 //! allowance (`grant_lock_allowance`): the intake reducers admit that many more
 //! inputs during the battle and refuse the rest, so its avatar comes to rest on
@@ -39,19 +41,19 @@ use crate::marshal::{
 };
 use crate::raising::accrue_quality_time;
 use crate::schema::{
-    character, encounter, last_position, monster, monster_pub, move_intent, npc, player,
-    player_conversation, species_row, Character, EffectKind, LastPosition, MoveIntent,
-    PendingEffect, Player, PlayerConversation, Relocation,
+    character, encounter, last_position, monster, monster_pub, move_event, move_intent, npc,
+    player, player_conversation, species_row, Character, EffectKind, LastPosition, MoveEvent,
+    MoveIntent, PendingEffect, Player, PlayerConversation, Relocation,
 };
 use crate::tactics::{start_wild_tactical, WildStartRefusal};
 use crate::{SPRITE_PLAYER, STARTER_SPECIES_ID, ZONE_0};
 use game_core::npc::rules::{in_talk_range, npc_step_due};
 use game_core::{
     apply_move, apply_move_dated, can_resume_at, effect_due_ms, effect_is_early,
-    encounter_step_kind, future_slots, lock_allowance, npc_decide, resolve_encounter, roll_starter,
-    spawn, warp_step, ActionState, CharacterState, DatedMove, Direction, EncounterKind, Millis,
-    MoveApply, MoveInput, MoveKind, Slot, StatBlock, TileMap, TilePos, HELD_TTL_MS,
-    MAX_SLOT_LEAD_MS, MOVE_QUEUE_CAP, STEP_MS,
+    encounter_step_kind, future_slots, input_event, lock_allowance, npc_decide, resolve_encounter,
+    roll_starter, spawn, stop_event, warp_step, ActionState, CharacterState, DatedMove, Direction,
+    EncounterKind, EventLedger, Millis, MoveApply, MoveEventKind, MoveInput, MoveKind, Slot,
+    StatBlock, TileMap, TilePos, HELD_TTL_MS, MAX_SLOT_LEAD_MS, MOVE_QUEUE_CAP, STEP_MS,
 };
 use spacetimedb::{Identity, ReducerContext, ScheduleAt, Table};
 use std::sync::Mutex;
@@ -202,14 +204,16 @@ pub(crate) fn stamped(ctx: &ReducerContext, row: Character) -> Character {
 /// reducer that accepted the step onto it; a requested relocation). One
 /// `character` write carries the zone, the tile, the emptied queue, the ack and
 /// `held = false`; one `move_intent` write carries the emptied queue, no held
-/// direction, no pending effect and the walk state standing on the tile
-/// (`stand_walk`); the zone arrived in is armed.
+/// direction, no pending effect, no open run and the walk state standing on the
+/// tile (`stand_walk`); the zone arrived in is armed. `stop` is the stop a warp
+/// publishes for the zone left (`end_hold`); a relocation passes none.
 fn arrive(
     ctx: &ReducerContext,
     mut row: Character,
     mut intent: MoveIntent,
     zone_id: u32,
     tile: TilePos,
+    stop: Option<MoveEvent>,
 ) {
     row.zone_id = zone_id;
     row.tile_x = tile.x;
@@ -218,11 +222,12 @@ fn arrive(
     row.held = false;
     intent.queue.clear();
     intent.held = None;
+    close_ledger(&mut intent);
     intent.pending_effect = None;
     stand_walk(&mut row, &mut intent);
     publish_intent(&mut row, &intent.queue, intent.last_input_seq);
     ctx.db.character().entity_id().update(stamped(ctx, row));
-    write_intent(ctx, intent);
+    write_intent(ctx, intent, stop);
     arm_zone_tick(ctx, zone_id);
 }
 
@@ -265,9 +270,68 @@ fn seed_walk(intent: &mut MoveIntent, ch: &Character) {
     intent.prev_slot_start_ms = ch.move_started_at_ms;
 }
 
-/// Write a `move_intent` row the accept path or an arrival changed, returning the stored row.
-fn write_intent(ctx: &ReducerContext, intent: MoveIntent) -> MoveIntent {
+/// Write a `move_intent` row the accept path, a stop or an arrival changed, publishing `event`
+/// with it, and return the stored row. Every `move_event` row but a warp step's own is inserted
+/// here, in the transaction that writes the row it reports on.
+fn write_intent(ctx: &ReducerContext, intent: MoveIntent, event: Option<MoveEvent>) -> MoveIntent {
+    publish_event(ctx, event);
     ctx.db.move_intent().entity_id().update(intent)
+}
+
+/// Insert `event`, if there is one, for its zone's subscribers.
+fn publish_event(ctx: &ReducerContext, event: Option<MoveEvent>) {
+    if let Some(event) = event {
+        ctx.db.move_event().insert(event);
+    }
+}
+
+/// The columns of `intent` that decide what it publishes (`game_core::move_event`).
+fn ledger_of(intent: &MoveIntent) -> EventLedger {
+    EventLedger {
+        run_open: intent.run_open,
+        stepped_since_press: intent.stepped_since_press,
+        debt: intent.event_debt,
+        debt_at_ms: intent.event_debt_at_ms,
+    }
+}
+
+/// Store `ledger` on `intent`.
+fn set_ledger(intent: &mut MoveIntent, ledger: EventLedger) {
+    intent.run_open = ledger.run_open;
+    intent.stepped_since_press = ledger.stepped_since_press;
+    intent.event_debt = ledger.debt;
+    intent.event_debt_at_ms = ledger.debt_at_ms;
+}
+
+/// Close `intent`'s ledger with no stop: no open run and no step since a press, the bucket as
+/// it stands (`game_core::stop_event` with no hold in force, which charges nothing).
+fn close_ledger(intent: &mut MoveIntent) {
+    let (ledger, _) = stop_event(ledger_of(intent), false, intent.event_debt_at_ms);
+    set_ledger(intent, ledger);
+}
+
+/// End `intent`'s hold at `now`: the held direction is cleared and the ledger closed, and the
+/// stop of kind `kind` is returned when the walk needs one (`game_core::stop_event`), for the
+/// caller to publish with its write of the row. A hold that has lapsed (`holds_at`) publishes
+/// none: the tick has published `held = false` for it. The stop is on the tile the private walk
+/// state holds, in its zone, at the end of its latest slot, facing as it faces.
+fn end_hold(intent: &mut MoveIntent, kind: MoveEventKind, now: i64) -> Option<MoveEvent> {
+    let (ledger, published) = stop_event(ledger_of(intent), holds_at(intent, now), now);
+    set_ledger(intent, ledger);
+    intent.held = None;
+    let from = intent.pos.filter(|_| published)?;
+    Some(MoveEvent {
+        entity_id: intent.entity_id,
+        zone_id: intent.zone_id,
+        seq: intent.last_input_seq,
+        kind,
+        dir: intent.facing,
+        from_x: from.x,
+        from_y: from.y,
+        from_slot_ms: latest_slot(intent).end_ms(),
+        prev_dir: intent.facing,
+        accepted_at_ms: now,
+    })
 }
 
 /// Where `owner`'s new character starts, consuming the saved position: the
@@ -509,6 +573,9 @@ pub(crate) fn seed_intent(ch: &Character) -> MoveIntent {
         stepped_since_press: false,
         pending_effect: None,
         prev_slot_start_ms: 0,
+        run_open: false,
+        event_debt: 0,
+        event_debt_at_ms: 0,
     }
 }
 
@@ -832,10 +899,13 @@ fn apply_at_accept(
             owed_warp(&intent),
             ctx.db.character().entity_id().find(intent.entity_id),
         ) {
-            (Some((zone_id, tile)), Some(row)) => arrive(ctx, row, intent, zone_id, tile),
+            (Some((zone_id, tile)), Some(row)) => {
+                let stop = end_hold(&mut intent, MoveEventKind::StopWarp, now);
+                arrive(ctx, row, intent, zone_id, tile, stop);
+            }
             _ => {
                 intent.pending_effect = None;
-                write_intent(ctx, intent);
+                write_intent(ctx, intent, None);
             }
         }
         return Ok(None);
@@ -866,6 +936,30 @@ fn apply_at_accept(
         return refuse("too early");
     };
     let (start, kind) = (slot.start_ms, slot.kind);
+    // What the move publishes is decided on the row as the input found it: the hold in force,
+    // the move before it and the facing that move left.
+    let (ledger, published) = input_event(
+        ledger_of(&intent),
+        holds_at(&intent, now),
+        intent.prev_kind,
+        intent.facing,
+        input,
+        kind,
+        now,
+    );
+    set_ledger(&mut intent, ledger);
+    let event = published.map(|published| MoveEvent {
+        entity_id: intent.entity_id,
+        zone_id: intent.zone_id,
+        seq: intent.last_input_seq,
+        kind: published,
+        dir: after.facing,
+        from_x: prev.x,
+        from_y: prev.y,
+        from_slot_ms: start,
+        prev_dir: intent.facing,
+        accepted_at_ms: now,
+    });
     intent.pos = Some(after.pos);
     intent.facing = after.facing;
     intent.action = after.action;
@@ -885,12 +979,15 @@ fn apply_at_accept(
                 due_ms: effect_due_ms(start),
                 slot_ms: start,
             });
-            write_intent(ctx, intent);
+            write_intent(ctx, intent, event);
         } else {
             let Some(row) = ctx.db.character().entity_id().find(intent.entity_id) else {
                 return refuse("no character");
             };
-            arrive(ctx, row, intent, warp.to_zone, warp.to_tile);
+            // The step's own event first, then the stop on the warp tile, both for the zone left.
+            publish_event(ctx, event);
+            let stop = end_hold(&mut intent, MoveEventKind::StopWarp, now);
+            arrive(ctx, row, intent, warp.to_zone, warp.to_tile, stop);
         }
         return Ok(None);
     }
@@ -901,7 +998,7 @@ fn apply_at_accept(
         pos: after.pos,
         entity_id: intent.entity_id,
     };
-    write_intent(ctx, intent);
+    write_intent(ctx, intent, event);
     Ok(Some(step))
 }
 
@@ -962,8 +1059,9 @@ pub fn release_move(ctx: &ReducerContext) -> Result<(), String> {
     let Some(mut intent) = ctx.db.move_intent().entity_id().find(player.entity_id) else {
         return Ok(());
     };
-    if intent.held.take().is_some() {
-        ctx.db.move_intent().entity_id().update(intent);
+    if intent.held.is_some() {
+        let stop = end_hold(&mut intent, MoveEventKind::StopReleased, now_ms(ctx));
+        write_intent(ctx, intent, stop);
     }
     Ok(())
 }
@@ -1020,23 +1118,26 @@ fn battle_allowance_after_input(ctx: &ReducerContext, reducer: &str) -> Result<O
 /// (`request_relocation`) ends both: it clears the queue and sets the allowance
 /// to 0.
 ///
-/// Writes only the private `move_intent` row, and nothing when `player` has no
-/// `player` row or no intent row. A start made by a step (a wild battle) reads
+/// Writes the private `move_intent` row and, when `end_hold` finds a walk to
+/// stop, publishes a `move_event` of kind `stop` with it (`StopEncounter` from
+/// `start_wild_tactical`, `StopLock` from `start_pvp_tactical`). Writes nothing
+/// when `player` has no `player` row or no intent row. A start made by a step (a wild battle) reads
 /// the row as that step's write left it.
-pub(crate) fn grant_lock_allowance(ctx: &ReducerContext, player: Identity) {
+pub(crate) fn grant_lock_allowance(ctx: &ReducerContext, player: Identity, stop: MoveEventKind) {
     let Some(p) = ctx.db.player().identity().find(player) else {
         return;
     };
     let Some(mut intent) = ctx.db.move_intent().entity_id().find(p.entity_id) else {
         return;
     };
+    let now = now_ms(ctx);
     intent.lock_allowance = lock_allowance(if queues(&intent) {
         intent.queue.len()
     } else {
-        moves_ahead(&intent, now_ms(ctx))
+        moves_ahead(&intent, now)
     });
-    intent.held = None;
-    ctx.db.move_intent().entity_id().update(intent);
+    let stop = end_hold(&mut intent, stop, now);
+    write_intent(ctx, intent, stop);
 }
 
 // --- Rate-limited encounter-failure logging -------------
@@ -1209,7 +1310,7 @@ pub fn movement_tick(ctx: &ReducerContext, sched: MovementTickSchedule) -> Resul
                 x: to.tile_x,
                 y: to.tile_y,
             };
-            arrive(ctx, row, intent, to.zone_id, tile);
+            arrive(ctx, row, intent, to.zone_id, tile, None);
             continue;
         }
         if !queues(&intent) {
@@ -1220,11 +1321,12 @@ pub fn movement_tick(ctx: &ReducerContext, sched: MovementTickSchedule) -> Resul
                 .is_some_and(|effect| now.0 >= effect.due_ms)
             {
                 if let Some((zone_id, tile)) = owed_warp(&intent) {
-                    arrive(ctx, row, intent, zone_id, tile);
+                    let stop = end_hold(&mut intent, MoveEventKind::StopWarp, now.0);
+                    arrive(ctx, row, intent, zone_id, tile, stop);
                     continue;
                 }
                 intent.pending_effect = None;
-                intent = write_intent(ctx, intent);
+                intent = write_intent(ctx, intent, None);
             }
             publish_walk(ctx, row, &intent, now.0);
             continue;
@@ -1247,7 +1349,7 @@ pub fn movement_tick(ctx: &ReducerContext, sched: MovementTickSchedule) -> Resul
         // stays in its home zone.
         if let Some(warp) = warp_step(prev, next.pos, map) {
             if is_player_character(ctx, entity_id) {
-                arrive(ctx, row, intent, warp.to_zone, warp.to_tile);
+                arrive(ctx, row, intent, warp.to_zone, warp.to_tile, None);
                 // skip the encounter trigger — a warp step is not an encounter step
                 continue;
             }
@@ -1488,6 +1590,7 @@ pub(crate) fn dev_place_character(
     row.held = false;
     intent.queue.clear();
     intent.held = None;
+    close_ledger(&mut intent);
     intent.pending_effect = None;
     // The placement is where the character stands and when it is free to move.
     intent.pos = None;

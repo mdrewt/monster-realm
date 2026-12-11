@@ -978,6 +978,7 @@ fn data_lifecycle_partition_matches_spec_section3() {
         "host_check_schedule",
         "item_row",
         "module_info",
+        "move_event",
         "movement_tick_schedule",
         "mr_heartbeat_schedule",
         "npc",
@@ -996,7 +997,7 @@ fn data_lifecycle_partition_matches_spec_section3() {
     ];
     assert_eq!(
         not_owned, expected_not_owned,
-        "T2 / spec §3 NOT-OWNED: exactly twenty-seven tables hold no per-player data — spec §3's \
+        "T2 / spec §3 NOT-OWNED: exactly twenty-eight tables hold no per-player data — spec §3's \
          seventeen, rb-24's `account_deletion_reaper_schedule`, rb-48's \
          `export_bundle_reaper_schedule` (ADR-0238), sr-7's `battle_summary_reaper_schedule`, \
          lpw-3's `module_info`, lpw-9's `world_access` (the one global access-rule row), \
@@ -1006,7 +1007,9 @@ fn data_lifecycle_partition_matches_spec_section3() {
          the redeems sent this minute), `world_egress` (the address the account service last \
          saw the world's requests leave from, one row per family) and `host_check_schedule` \
          (the tick of the host account's own check and when it last succeeded), neither of \
-         the last two with an Identity column. The additions are bookkeeping rather than player data, and \
+         the last two with an Identity column, and `move_event` (an event table: a row is \
+         delivered with the transaction that inserts it and never stored, so it holds no row \
+         at all). The additions are bookkeeping rather than player data, and \
          none is keyed by an identity a per-owner cascade step looks up: the rb-24 row holds the identity whose \
          own cascade it runs, and the rb-48 and sr-7 schedule rows and lpw-3's protocol-number \
          row are each ONE GLOBAL row with no Identity column at all, so there is nothing for a \
@@ -3045,6 +3048,10 @@ fn m22s6_table_row_types() -> Vec<(&'static str, AlgebraicType)> {
             <crate::schema::MonsterPub as SpacetimeType>::make_type(&mut ts),
         ),
         (
+            "move_event",
+            <crate::schema::MoveEvent as SpacetimeType>::make_type(&mut ts),
+        ),
+        (
             "move_intent",
             <crate::schema::MoveIntent as SpacetimeType>::make_type(&mut ts),
         ),
@@ -3310,9 +3317,9 @@ fn m22s6_table_row_registry_matches_manifest() {
 
     let registry_len = registry.len();
     assert_eq!(
-        registry_len, 75,
+        registry_len, 76,
         "[m22s6/registry-census] the S6 row-type registry has {registry_len} entries; the live \
-         manifest carries exactly 75 (29 ERASE + 6 ANONYMIZE + 13 JOIN-ONLY + 27 NOT-OWNED) — \
+         manifest carries exactly 76 (29 ERASE + 6 ANONYMIZE + 13 JOIN-ONLY + 28 NOT-OWNED) — \
          37 base tables, plus `export_bundle_reaper_schedule` (ADR-0238), plus rb-73's \
          `player_session` (ADR-0245), plus 20r-d's `pending_evolution_notice` (ADR-0254), plus \
          bt-7's ten tactical tables, plus bt-8's three tactical schedule tables, plus the three \
@@ -3328,7 +3335,7 @@ fn m22s6_table_row_registry_matches_manifest() {
          (each identity a character was moved away from), plus the host-check tables \
          (`world_egress`, the address the account service last saw the world's requests \
          leave from, per family; `host_check_schedule`, the tick of the host account's own \
-         check and when it last succeeded). A registry that grew \
+         check and when it last succeeded), plus the event table `move_event`. A registry that grew \
          or shrank without a matching manifest change is \
          a registry nobody reviewed against the schema it claims to cover."
     );
@@ -3628,16 +3635,17 @@ fn m22s6_not_owned_identity_exceptions_are_frozen() {
     }
 
     assert_eq!(
-        population, 27,
+        population, 28,
         "[m22s6/x3-population] {population} manifest entries are classified NotOwned; the live \
-         set is exactly 27 (spec §3's seventeen plus rb-24's account_deletion_reaper_schedule, \
+         set is exactly 28 (spec §3's seventeen plus rb-24's account_deletion_reaper_schedule, \
          rb-48's export_bundle_reaper_schedule, ADR-0238, sr-7's \
          battle_summary_reaper_schedule, lpw-3's module_info, lpw-9's world_access, \
          world_name and world_allowlist, the world's names and the host's account list, \
          world_check_budget, one row counting the current minute's ticket redeems, \
          world_egress, the address the account service last saw the world's requests leave \
          from, per family, and host_check_schedule, the tick of the host account's own check \
-         and when it last succeeded, the last three with no Identity column)."
+         and when it last succeeded, and the event table move_event, which stores no row, the \
+         last four with no Identity column)."
     );
 
     let observed_len = observed_exceptions.len();
@@ -4405,6 +4413,9 @@ fn rb72_resolve_all_live_interactions_leaves_presence_rows() {
         stepped_since_press: false,
         pending_effect: None,
         prev_slot_start_ms: 0,
+        run_open: false,
+        event_debt: 0,
+        event_debt_at_ms: 0,
     });
 
     // --- S1 PRE: both rows visible BEFORE the call ---------------------------
@@ -5187,7 +5198,7 @@ fn tactical_manifest_entries_are_classified_and_only_summary_and_formation_expor
     );
     assert_eq!(
         DATA_LIFECYCLE_MANIFEST.len(),
-        75,
+        76,
         "[bt7/manifest-census] 40 pre-bt-7 entries plus the ten tactical tables plus bt-8's three \
          schedule tables plus the three trade-session tables plus move_intent plus last_position \
          plus player_handle plus battle_summary_reaper_schedule plus leaderboard_top plus \
@@ -5197,7 +5208,7 @@ fn tactical_manifest_entries_are_classified_and_only_summary_and_formation_expor
          world_check_budget, recheck_schedule) plus world_move plus the two host-check \
          tables (world_egress, the address the account service last saw the world's requests \
          leave from, per family; host_check_schedule, the tick of the host account's own \
-         check and when it last succeeded)"
+         check and when it last succeeded) plus move_event"
     );
 }
 
@@ -5892,6 +5903,9 @@ mod acct_nh {
             stepped_since_press: false,
             pending_effect: None,
             prev_slot_start_ms: 0,
+            run_open: false,
+            event_debt: 0,
+            event_debt_at_ms: 0,
         }
     }
 
@@ -12158,7 +12172,7 @@ mod acct_nh {
         );
         assert_eq!(
             generated.len(),
-            75,
+            76,
             "[bt7/manifest-totality-census] 40 pre-bt-7 tables plus the ten tactical tables plus \
              bt-8's three schedule tables plus the three trade-session tables plus move_intent \
              plus last_position plus player_handle plus battle_summary_reaper_schedule plus \
@@ -12168,7 +12182,7 @@ mod acct_nh {
              (world_account, world_check_budget, recheck_schedule) plus world_move plus the two \
              host-check tables (world_egress, the address the account service last saw the \
              world's requests leave from, per family; host_check_schedule, the tick of the host \
-             account's own check and when it last succeeded)"
+             account's own check and when it last succeeded) plus move_event"
         );
         for table in [
             "battle_tactical",

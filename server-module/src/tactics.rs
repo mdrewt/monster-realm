@@ -2036,7 +2036,7 @@ pub(crate) fn start_wild_tactical(
     } else if let Some(deadline) = deploy_deadline {
         arm_deadline(ctx, battle_id, DEPLOY_WINDOW_UNIT, 0, deadline);
     }
-    grant_lock_allowance(ctx, player);
+    grant_lock_allowance(ctx, player, game_core::MoveEventKind::StopEncounter);
     Ok(battle_id)
 }
 
@@ -2255,7 +2255,7 @@ pub(crate) fn start_pvp_tactical(
         "{{\"evt\":\"tactical_pvp_start\",\"battle_id\":{battle_id},\"map_id\":{map_id},\"format\":{format},\"kind\":\"{kind:?}\"}}"
     );
     for battler in [challenger, opponent] {
-        grant_lock_allowance(ctx, battler);
+        grant_lock_allowance(ctx, battler, game_core::MoveEventKind::StopLock);
     }
     Ok(battle_id)
 }

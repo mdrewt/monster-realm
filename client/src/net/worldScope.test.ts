@@ -23,6 +23,7 @@ import {
   type ScopeState,
   syncScope,
   wantedZones,
+  zoneEventQuery,
   zoneKey,
   zoneQuery,
 } from './worldScope';
@@ -32,6 +33,9 @@ const OWN = ownKey(E);
 const Z0 = zoneKey(0);
 const Z1 = zoneKey(1);
 const Z2 = zoneKey(2);
+/** A zone's set: its `character` query, then its `move_event` query. */
+const zoneQueries = (zoneId: number): string[] => [zoneQuery(zoneId), zoneEventQuery(zoneId)];
+const NO_MOVE_EVENTS = { cached: 0, received: 0 };
 
 const input = (now: number, ownZone: number | undefined, extra: number[] = []): ScopeInput => ({
   wantEntity: E,
@@ -182,15 +186,20 @@ describe('syncScope: subscribing', () => {
 
   it('with the entity known and no own character row it subscribes the own row only', () => {
     const out = syncScope(INITIAL_SCOPE, input(0, undefined));
-    expect(out.effects).toEqual([{ kind: 'subscribe', key: OWN, query: ownCharacterQuery(E) }]);
-    expect(describeScope(out.state)).toEqual({ own: 'pending', zones: [], settled: false });
+    expect(out.effects).toEqual([{ kind: 'subscribe', key: OWN, queries: [ownCharacterQuery(E)] }]);
+    expect(describeScope(out.state)).toEqual({
+      own: 'pending',
+      zones: [],
+      settled: false,
+      moveEvents: NO_MOVE_EVENTS,
+    });
   });
 
   it('the own zone is wanted even when wantZones does not list it', () => {
     const out = syncScope(INITIAL_SCOPE, input(0, 1));
     expect(out.effects).toEqual([
-      { kind: 'subscribe', key: OWN, query: ownCharacterQuery(E) },
-      { kind: 'subscribe', key: Z1, query: zoneQuery(1) },
+      { kind: 'subscribe', key: OWN, queries: [ownCharacterQuery(E)] },
+      { kind: 'subscribe', key: Z1, queries: zoneQueries(1) },
     ]);
   });
 
@@ -224,6 +233,7 @@ describe('syncScope: settled', () => {
       own: 'active',
       zones: [{ zoneId: 0, state: 'active' }],
       settled: true,
+      moveEvents: NO_MOVE_EVENTS,
     });
   });
 
@@ -240,7 +250,7 @@ describe('syncScope: settled', () => {
       settledInZone0(),
     );
     expect(effects).toEqual([
-      { kind: 'subscribe', key: Z1, query: zoneQuery(1) },
+      { kind: 'subscribe', key: Z1, queries: zoneQueries(1) },
       { kind: 'settled', settled: false },
       { kind: 'settled', settled: true },
     ]);
@@ -343,9 +353,9 @@ describe('syncScope: linger and unsubscribe', () => {
       settledInZone0(),
     );
     expect(effects).toEqual([
-      { kind: 'subscribe', key: Z1, query: zoneQuery(1) },
+      { kind: 'subscribe', key: Z1, queries: zoneQueries(1) },
       { kind: 'settled', settled: false },
-      { kind: 'subscribe', key: Z1, query: zoneQuery(1) },
+      { kind: 'subscribe', key: Z1, queries: zoneQueries(1) },
     ]);
 
     const held = syncScope(state, input(100 + LINGER_MS + 500, 1));
@@ -396,7 +406,7 @@ describe('syncScope: linger and unsubscribe', () => {
 
   it('a pending unwanted set is never unsubscribed; once applied it goes after its linger', () => {
     const pending = run([{ sync: input(0, 0, [1]) }, { sync: input(10, 0) }], settledInZone0());
-    expect(pending.effects).toEqual([{ kind: 'subscribe', key: Z1, query: zoneQuery(1) }]);
+    expect(pending.effects).toEqual([{ kind: 'subscribe', key: Z1, queries: zoneQueries(1) }]);
     const muchLater = syncScope(pending.state, input(10 + LINGER_MS * 4, 0));
     expect(muchLater.effects).toEqual([]);
     const applied = run(
@@ -422,7 +432,7 @@ describe('syncScope: linger and unsubscribe', () => {
     ).state;
     const out = syncScope(base, input(LINGER_MS, 0, [2]));
     expect(out.effects).toEqual([
-      { kind: 'subscribe', key: Z2, query: zoneQuery(2) },
+      { kind: 'subscribe', key: Z2, queries: zoneQueries(2) },
       { kind: 'unsubscribe', key: Z1 },
     ]);
   });
@@ -449,6 +459,7 @@ describe('syncScope: linger and unsubscribe', () => {
       own: 'active',
       zones: [{ zoneId: 2, state: 'active' }],
       settled: true,
+      moveEvents: NO_MOVE_EVENTS,
     });
   });
 });
@@ -489,7 +500,7 @@ describe('syncScope: a rejected set the client needs', () => {
     const rejected = onScopeEvent(subscribed, { kind: 'rejected', key: Z0, now: 10 });
     expect(syncScope(rejected, input(10 + RETRY_BACKOFF_MS[0] - 1, 0)).effects).toEqual([]);
     expect(syncScope(rejected, input(10 + RETRY_BACKOFF_MS[0], 0)).effects).toEqual([
-      { kind: 'subscribe', key: Z0, query: zoneQuery(0) },
+      { kind: 'subscribe', key: Z0, queries: zoneQueries(0) },
     ]);
   });
 
@@ -502,7 +513,7 @@ describe('syncScope: a rejected set the client needs', () => {
       now += wait;
       const retried = syncScope(state, input(now, 0));
       expect(retried.effects).toEqual([
-        { kind: 'subscribe', key: OWN, query: ownCharacterQuery(E) },
+        { kind: 'subscribe', key: OWN, queries: [ownCharacterQuery(E)] },
       ]);
       state = retried.state;
     }
@@ -563,7 +574,7 @@ describe('syncScope: a rejected set the client can do without', () => {
       expect(syncScope(state, input(now + OPTIONAL_RETRY_MS - 1, 0, [1])).effects).toEqual([]);
       now += OPTIONAL_RETRY_MS;
       const out = syncScope(state, input(now, 0, [1]));
-      expect(out.effects).toEqual([{ kind: 'subscribe', key: Z1, query: zoneQuery(1) }]);
+      expect(out.effects).toEqual([{ kind: 'subscribe', key: Z1, queries: zoneQueries(1) }]);
       state = out.state;
     }
     expect(state.settled).toBe(true);
@@ -648,7 +659,7 @@ describe('syncScope: a prefetched zone the character warps into', () => {
     now += 1;
     const warp = syncScope(state, input(now, 1, [0]));
     expect(warp.effects).toEqual([
-      { kind: 'subscribe', key: Z1, query: zoneQuery(1) },
+      { kind: 'subscribe', key: Z1, queries: zoneQueries(1) },
       { kind: 'settled', settled: false },
     ]);
     state = warp.state;
@@ -657,7 +668,7 @@ describe('syncScope: a prefetched zone the character warps into', () => {
       expect(syncScope(state, input(now + wait - 1, 1, [0])).effects).toEqual([]);
       now += wait;
       const retried = syncScope(state, input(now, 1, [0]));
-      expect(retried.effects).toEqual([{ kind: 'subscribe', key: Z1, query: zoneQuery(1) }]);
+      expect(retried.effects).toEqual([{ kind: 'subscribe', key: Z1, queries: zoneQueries(1) }]);
       state = retried.state;
     }
     state = onScopeEvent(state, { kind: 'rejected', key: Z1, now });
@@ -690,11 +701,17 @@ describe('describeScope', () => {
         { zoneId: 10, state: 'active' },
       ],
       settled: false,
+      moveEvents: NO_MOVE_EVENTS,
     });
   });
 
   it('is empty for the initial state', () => {
-    expect(describeScope(INITIAL_SCOPE)).toEqual({ own: null, zones: [], settled: false });
+    expect(describeScope(INITIAL_SCOPE)).toEqual({
+      own: null,
+      zones: [],
+      settled: false,
+      moveEvents: NO_MOVE_EVENTS,
+    });
   });
 });
 
@@ -992,5 +1009,118 @@ describe('worldScope invariants (property)', () => {
       ),
       { numRuns: 500 },
     );
+  });
+});
+
+describe('worldScope: a zone set carries its move_event query [wr261204-y.4]', () => {
+  /** Every query a state's sets hold, in key order. */
+  const heldQueries = (state: ScopeState): string[] =>
+    [...state.entries.values()].flatMap((entry) => [...entry.queries]);
+
+  it('pins the zone event query text exactly [wr261204-y.4]', () => {
+    expect(zoneEventQuery(0)).toBe('SELECT * FROM move_event WHERE zone_id = 0');
+    expect(zoneEventQuery(17)).toBe('SELECT * FROM move_event WHERE zone_id = 17');
+    expect(zoneEventQuery(4294967295)).toBe('SELECT * FROM move_event WHERE zone_id = 4294967295');
+  });
+
+  it('the zone event query rejects every zone id the zone query rejects [wr261204-y.4]', () => {
+    const bad = [-1, 0.5, Number.NaN, Number.POSITIVE_INFINITY, 4294967296, 1e21];
+    const notNumbers = ['1', '0 OR 1 = 1', 1n, undefined, null];
+    for (const zoneId of [...bad, ...(notNumbers as unknown as number[])]) {
+      expect(() => zoneQuery(zoneId)).toThrow(RangeError);
+      expect(() => zoneEventQuery(zoneId)).toThrow(RangeError);
+    }
+  });
+
+  it('a zone subscribe carries its character query then its event query; the own row carries one query [wr261204-y.4]', () => {
+    const out = syncScope(INITIAL_SCOPE, input(0, 3));
+    expect(out.effects).toEqual([
+      { kind: 'subscribe', key: OWN, queries: [ownCharacterQuery(E)] },
+      {
+        kind: 'subscribe',
+        key: zoneKey(3),
+        queries: [
+          'SELECT * FROM character WHERE zone_id = 3',
+          'SELECT * FROM move_event WHERE zone_id = 3',
+        ],
+      },
+    ]);
+    expect(out.state.entries.get(OWN)?.queries).toEqual([ownCharacterQuery(E)]);
+    expect(out.state.entries.get(zoneKey(3))?.queries).toEqual([zoneQuery(3), zoneEventQuery(3)]);
+  });
+
+  it('two clients in different zones, away from the warps, each hold only their own zone`s events [wr261204-y.4]', () => {
+    const warps = [
+      { from: { x: 1, y: 5 }, to_zone: 1 },
+      { from: { x: 1, y: 5 }, to_zone: 0 },
+    ];
+    const client = (entity: bigint, zoneId: number) => {
+      const own = { zoneId, tileX: 10, tileY: 10 };
+      const want = (now: number): ScopeInput => ({
+        wantEntity: entity,
+        ownZone: zoneId,
+        wantZones: wantedZones(own, warps, PREFETCH_TILES),
+        now,
+      });
+      const first = syncScope(INITIAL_SCOPE, want(0));
+      let state = onScopeEvent(first.state, { kind: 'applied', key: ownKey(entity), now: 1 });
+      state = onScopeEvent(state, { kind: 'applied', key: zoneKey(zoneId), now: 1 });
+      state = syncScope(state, want(2)).state;
+      expect(state.settled).toBe(true);
+      const subscribed = first.effects.flatMap((e) => (e.kind === 'subscribe' ? e.queries : []));
+      return { held: heldQueries(state), subscribed };
+    };
+    const a = client(7n, 0);
+    const b = client(8n, 1);
+    const events = (queries: string[]) => queries.filter((q) => q.includes('move_event'));
+    expect(events(a.subscribed)).toEqual([zoneEventQuery(0)]);
+    expect(events(a.held)).toEqual([zoneEventQuery(0)]);
+    expect(events(b.subscribed)).toEqual([zoneEventQuery(1)]);
+    expect(events(b.held)).toEqual([zoneEventQuery(1)]);
+  });
+
+  it('a zone`s event query is released with its character query, in one unsubscribe after LINGER_MS [wr261204-y.4]', () => {
+    const { state, effects } = run(
+      [{ sync: input(100, 1) }, { applied: Z1, now: 101 }, { sync: input(101, 1) }],
+      settledInZone0(),
+    );
+    // No set of its own for events: the keys are the own row and the two zones.
+    expect(new Set(state.entries.keys())).toEqual(new Set([OWN, Z0, Z1]));
+    expect(effects.filter((e) => e.kind === 'subscribe')).toEqual([
+      { kind: 'subscribe', key: Z1, queries: [zoneQuery(1), zoneEventQuery(1)] },
+    ]);
+    expect(heldQueries(state)).toContain(zoneEventQuery(0));
+
+    expect(syncScope(state, input(100 + LINGER_MS - 1, 1)).effects).toEqual([]);
+    const due = syncScope(state, input(100 + LINGER_MS, 1));
+    expect(due.effects).toEqual([{ kind: 'unsubscribe', key: Z0 }]);
+    expect(heldQueries(due.state)).not.toContain(zoneEventQuery(0));
+    expect(heldQueries(due.state)).not.toContain(zoneQuery(0));
+    expect(heldQueries(due.state)).toEqual([ownCharacterQuery(E), zoneQuery(1), zoneEventQuery(1)]);
+  });
+
+  it('a prefetched zone`s set carries that zone`s event query [wr261204-y.4]', () => {
+    const out = syncScope(settledInZone0(), input(10, 0, [1]));
+    expect(out.effects).toEqual([
+      { kind: 'subscribe', key: Z1, queries: [zoneQuery(1), zoneEventQuery(1)] },
+    ]);
+    expect(out.state.entries.get(Z1)).toMatchObject({
+      phase: 'pending',
+      queries: [zoneQuery(1), zoneEventQuery(1)],
+    });
+  });
+
+  it('describeScope reports no move events by default [wr261204-y.4]', () => {
+    expect(describeScope(settledInZone0()).moveEvents).toEqual({ cached: 0, received: 0 });
+    expect(describeScope(INITIAL_SCOPE).moveEvents).toEqual({ cached: 0, received: 0 });
+  });
+
+  it('describeScope passes the move event counts through, each to its own field [wr261204-y.4]', () => {
+    expect(describeScope(settledInZone0(), { cached: 3, received: 11 })).toEqual({
+      own: 'active',
+      zones: [{ zoneId: 0, state: 'active' }],
+      settled: true,
+      moveEvents: { cached: 3, received: 11 },
+    });
   });
 });

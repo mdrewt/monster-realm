@@ -3,9 +3,10 @@
 **What this records.** How far a second player's screen runs behind a walker's own screen in the
 build as it ships, measured with a two-browser rig that later changes are compared against; what
 that screen draws through a turn, a stop, a stalled uplink and a zone of fifteen walkers; and
-two gates for changing it: a public intent event, and confirmed reads. Nothing here changes the
-game. The module with the event table, the probes and the bot are scratch builds ("How to
-repeat").
+two gates for changing it: a public intent event, and confirmed reads. The probes, the bots,
+the per-input event table of "A per-zone filtered subscription delivers" and the `Accept` build
+of "Move events: measured, not in use" are scratch builds ("How to repeat"). The module's own
+`move_event` table ships, and publishes nothing while the build runs `Tick`.
 
 - From rest on a local link, B's screen first moves the walker 132 to 141 ms after A's keydown
   on average (60 and 30 Hz) and 272 ms at worst. With 100 ms added each way it is 333 to 336 ms
@@ -69,6 +70,12 @@ repeat").
   their inputs; on the links of 40 to 120 ms and 20 to 140 ms B is shown 1.23 to 1.83
   stand-stills of 100 ms or more a walk against 0.35 to 0.40.
 
+- The module publishes a `move_event` row for each change in a character's input where an input
+  is applied when it is accepted, which the build does not do ("Move events: measured, not in
+  use"). On a scratch build that does, a subscriber in a zone of 50 downloads 3.8 to 3.9 KB/s
+  with 15 walking and 10.5 to 10.7 KB/s with 48, each walker turning back once a second; 48
+  tap-walking bots cost it 27.6 KB/s.
+
 `intent-event: go`
 
 `confirmed-reads-off: go`
@@ -86,6 +93,9 @@ no drawn position.
 
 "A release is sent" was measured on 2026-12-06 (UTC) on the same machine at the slice's commit
 `9ea794a0` and its base `38d570aa`.
+
+"Move events: measured, not in use" was measured on 2026-12-11 on the same machine with the
+module at commit `ae744f0b`.
 
 ## The rig
 
@@ -1543,6 +1553,120 @@ which everyone walks, the same numbers give the other answer.
 
 `intent-event: go`
 
+## Move events: measured, not in use
+
+The module holds a public event table, `move_event`, and publishes one row for each change in a
+character's input when it accepts the input: the first move after rest, a move in another
+direction, a turn, the first bump of a run, a jump and a stop. A steady step and a steady bump
+publish nothing (`ARCHITECTURE.md`, "Movement"; `game-core/src/move_event.rs`). Rows are
+published only where an input is applied when it is accepted (`MOVE_APPLY = Accept`). The build
+runs `Tick`, so it publishes none; the client subscribes each wanted zone's events beside its
+rows and keeps the newest eight a character, and draws nothing from them. This section is the
+run on a scratch build of the slice's module with `MOVE_APPLY` set to `Accept` ("How to
+repeat"), 2026-12-11, the module at commit `ae744f0b`. The rule changed after it in two cases
+none of these runs reaches (a hold that has lapsed publishes no stop; the debt's time never
+moves back), so the walk and the 48 tap-walkers were run once more at commit `ff37aea0`
+("Bytes per subscriber", "A change on more steps").
+
+### Each observer is delivered its own zone's events
+
+Two walkers and two observers, as in "A per-zone filtered subscription delivers": one walker in
+zone 0, one walked through the warp into zone 1, each then walking three steps one way and two
+back, then releasing; each observer subscribed to
+`SELECT * FROM move_event WHERE zone_id = <its zone>`.
+
+| | Zone 0 observer | Zone 1 observer |
+|---|---|---|
+| Events of the walker in its zone | `Move` (seq 1), `Move` (seq 4), `StopReleased` (seq 5) | `Move` (seq 7), `Move` (seq 10), `StopReleased` (seq 11) |
+| Events of the other zone's walker | 0 | 0 |
+| Rows in its client cache afterwards | 0 | 0 |
+| `on_delete` calls | 0 | 0 |
+
+Each walk of five steps is three events: the first move, the move that turns back, the stop. On
+its way to zone 1 the second walker gave the zone 0 observer `Move` (seq 1) and `StopWarp`
+(seq 4), and the zone 1 observer its first `Move` there (seq 5) and a `StopReleased` (seq 6): a
+warp's stop is published in the zone the character leaves. No input was refused.
+
+### Bytes per subscriber
+
+The bot of "Bytes per walker", rebuilt ("How to repeat"): zone 0 filled to 50 players, two
+subscribers that stand still and 48 others of whom 0, 15 or 48 walk row 1 between x = 2 and
+x = 7, one `Step` every 200 ms each, each starting at a random moment of its two-second lap.
+Both subscribers hold the client's subscriptions; one also holds
+`move_event WHERE zone_id = 0`, which is what the client holds. 30 s a level after 5 s of
+walking, counted as in "Bytes per walker". A walker turns back once a second, so it publishes
+one event a second.
+
+| Walkers of 50 | Run | Without the event | With the event | Event rows a second | Added by the event | Added per event row | Messages a second, without / with |
+|---|---|---|---|---|---|---|---|
+| 0 | 1 | 235 B/s | 235 B/s | 0.0 | 0 B/s |  | 1.5 / 1.5 |
+| 0 | 2 | 224 B/s | 224 B/s | 0.0 | 0 B/s |  | 1.4 / 1.4 |
+| 15 | 1 | 2,464 B/s | 3,796 B/s | 15.0 | 1,332 B/s | 88.8 B | 5.0 / 20.0 |
+| 15 | 2 | 2,592 B/s | 3,927 B/s | 15.0 | 1,335 B/s | 89.0 B | 5.0 / 20.0 |
+| 48 | 1 | 6,205 B/s | 10,472 B/s | 48.0 | 4,267 B/s | 88.9 B | 5.0 / 52.2 |
+| 48 | 2 | 6,460 B/s | 10,725 B/s | 48.0 | 4,265 B/s | 88.9 B | 5.0 / 52.1 |
+
+No input was refused in either run, and every walker's inputs were accepted at 5.0 a second.
+Every event row was a `Move`. The subscriber without the event subscription received no event
+row, and neither subscriber's cache held one afterwards.
+
+The run at commit `ff37aea0` gave 3,758 B/s at 15 of 50 walking and 10,542 B/s at 48 of 50 with
+the event (2,423 and 6,272 B/s without), 15.0 and 48.0 event rows a second, no input refused.
+
+- **A subscriber with the event downloads 3.8 to 3.9 KB/s at 15 of 50 walking and 10.5 to
+  10.7 KB/s at 48 of 50.** The slice's bounds are 6.5 and 19 KB/s.
+- **An event row adds 89 bytes**, at every level: one transaction with one small row. A walker
+  that publishes one a second adds 89 B/s to each subscriber of its zone.
+- **The zone commits publicly 20 times a second at 15 walkers and 53 at 48**: the tick's five and
+  one for each event row. At 48 walkers the 53 arrive as 52 messages.
+- **The tick's rows cost more on this build than on the build as it runs.** Without the event the
+  subscriber downloads 2.5 to 2.6 KB/s at 15 walkers and 6.2 to 6.5 KB/s at 48; the same bot
+  against the slice's module as built (`Tick`) gives 2.1 and 5.1 KB/s ("The build as it runs").
+  What in the rows differs was not looked into.
+
+### A change on more steps
+
+The same zone with walkers that change direction more often than once a second, and with
+walkers that tap: one `Step` and its `release_move` 100 ms later, every 200 ms. One run each.
+
+| Walkers of 50 | Pattern | Without the event | With the event | Event rows a second | Kind | Added per event row | Messages a second, with |
+|---|---|---|---|---|---|---|---|
+| 15 | three changes of direction a second | 2,479 B/s | 6,484 B/s | 45.0 | `Move` | 89.0 B | 49.5 |
+| 48 | three changes of direction a second | 6,411 B/s | 19,204 B/s | 144.0 | `Move` | 88.8 B | 144.1 |
+| 15 | a change of direction on every step | 2,535 B/s | 9,206 B/s | 75.0 | `Move` | 88.9 B | 79.1 |
+| 48 | a change of direction on every step | 6,789 B/s | 28,096 B/s | 239.9 | `Move` | 88.8 B | 218.2 |
+| 15 | tap-walking | 2,492 B/s | 9,156 B/s | 75.0 | `StopReleased` | 88.9 B | 72.2 |
+| 48 | tap-walking | 6,316 B/s | 27,597 B/s | 239.8 | `StopReleased` | 88.7 B | 211.1 |
+
+No input was refused. At commit `ff37aea0` the 48 tap-walkers cost a subscriber 27,214 B/s
+(5,958 B/s without the event), 239.9 `StopReleased` rows a second in 194.6 messages.
+
+- **48 tap-walking bots cost each subscriber 27.6 KB/s, and the zone commits publicly 245 times
+  a second** (the tick's five and 239.8 event rows, in 211 messages). Every row is a stop: a
+  stop is always published and spends a token, so the taps' own `Move` events find the bucket
+  empty and are skipped. The movement design's estimate for this zone is 27.7 KB/s.
+- **A walker that reverses on every step publishes every one of them**, five a second, and 48 of
+  them cost 28.1 KB/s. Each reversal ends the held run before it, so it is published whatever
+  the bucket holds, and it is itself a step that opens the next run. The bound on such events
+  is one for each step onto a new tile, and this walk meets it at five a second.
+- **At three changes a second, the bucket's rate, a zone of 48 walkers costs 19.2 KB/s** and one
+  of 15 costs 6.5 KB/s: at the slice's bounds, and under the 20 KB/s budget by 4 %.
+- Both patterns of five events a second put a full zone over the 20 KB/s budget, by 38 % and
+  40 %. At 15 of 50 they are under half of it.
+
+### The build as it runs
+
+The same bot against the slice's module as built, with `MOVE_APPLY = Tick`: one run.
+
+| Walkers of 50 | Download, with or without the event subscription | Event rows a second | Messages a second |
+|---|---|---|---|
+| 0 | 213 B/s | 0.0 | 1.3 |
+| 15 | 2,123 B/s | 0.0 | 5.0 |
+| 48 | 5,091 B/s | 0.0 | 5.0 |
+
+The two subscribers downloaded the same number of bytes at every level: a subscription to
+`move_event` that delivers no row costs nothing a second.
+
 ## Confirmed reads
 
 With confirmed reads a subscriber is sent a transaction's rows once the server has made the
@@ -1790,6 +1914,27 @@ left as the builder defaults it.
 - **Lateness** uses `process.hrtime.bigint()` in every process, the same monotonic clock, and
   one process's offset to the wall clock for the absolute values.
 
+### The move-event bot
+
+The bot of "The bot" against the slice's own module, which holds `move_event`; no scratch table.
+The scratch tree is `git archive` of the commit with `MOVE_APPLY` set to `Accept` in
+`game-core/src/world.rs`, built with
+`cargo build -p monster-realm-module --release --target wasm32-unknown-unknown --features dev_reducers`
+into its own target directory and published with `spacetime publish --bin-path`, one database a
+run. "The build as it runs" is the same tree with the constant left at `Tick`. The bot is
+bundled against the slice's `client/src/module_bindings`.
+
+- **The subscribers** hold the base set of `client/src/net/connection.ts`, their own row, and
+  `character WHERE zone_id = 0`; one adds `move_event WHERE zone_id = 0` to that last set.
+- **A walker** starts at a random moment within two seconds and then sends one `Step` every
+  200 ms: east to x = 7, west to x = 2, and so on. It keeps no row: it counts its own steps,
+  and a refused input would put the count off (none was refused).
+- **Three changes a second** is east, west, east, east, east, then the mirror, ten steps a lap.
+  **A change on every step** is east and west by turns. **A tap** is the walker's `Step` and a
+  `release_move` 100 ms after it.
+- **Public commits a second** are the tick's five and one for each event row delivered: an
+  accepted input that publishes no event writes the private row alone.
+
 ## Not measured
 
 - **The time B schedules a step for.** The client has no such value on its default playback; the
@@ -1805,6 +1950,12 @@ left as the builder defaults it.
 - **Two machines.** Both browsers and the server share one machine and one clock; no clock
   offset between players is in any number here.
 - **The event's bytes for `set_move` and `clear_queue`.** The bot sends `enqueue_move` only.
+- **A browser delivered a `move_event` row.** The build publishes none, so the two-browser test
+  of the zone scope shows each page's sets and an empty cache; delivery by zone is the bot's, on
+  the scratch build.
+- **Events from turns in place, bumps, jumps, a battle lock and an encounter** in the byte runs.
+  Their rows have the same columns as the `Move` and `StopReleased` rows counted.
+- **Why the tick's rows cost a fifth more on the `Accept` build** than on the build as it runs.
 - **The rest of the budget's population.** The bot fills one zone of 50; the other 950 clients
   are absent, so the server is idle apart from that zone.
 - **What a client has drawn when a server without confirmed reads loses a transaction.** The

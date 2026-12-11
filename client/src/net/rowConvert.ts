@@ -23,6 +23,7 @@ import type {
 import type { ActionTarget as ActionTargetRule, QueuedActionRule, RuleSide } from '../tactics/wasm';
 import { unitRowOf } from '../tactics/wasm';
 import type {
+  MoveEventKind,
   StoreAccount,
   StoreBattle,
   StoreBattleChallenge,
@@ -42,6 +43,7 @@ import type {
   StoreItemRow,
   StoreMonsterCard,
   StoreMonsterPub,
+  StoreMoveEvent,
   StoreNpcRow,
   StorePendingEvolutionNotice,
   StorePlayer,
@@ -191,6 +193,34 @@ export function characterRowToStore(row: SdkCharacterRow): StoreCharacter {
     ackedSeq: row.ackedSeq,
     writtenAtMs: row.writtenAtMs,
     held: row.held,
+  };
+}
+
+export interface SdkMoveEventRow {
+  readonly entityId: bigint;
+  readonly zoneId: number;
+  readonly seq: bigint;
+  readonly kind: { readonly tag: MoveEventKind };
+  readonly dir: { readonly tag: WasmDirection };
+  readonly fromX: number;
+  readonly fromY: number;
+  readonly fromSlotMs: bigint;
+  readonly prevDir: { readonly tag: WasmDirection };
+  readonly acceptedAtMs: bigint;
+}
+
+export function moveEventRowToStore(row: SdkMoveEventRow): StoreMoveEvent {
+  return {
+    entityId: row.entityId,
+    zoneId: row.zoneId,
+    seq: row.seq,
+    kind: row.kind.tag,
+    dir: row.dir.tag,
+    fromX: row.fromX,
+    fromY: row.fromY,
+    fromSlotMs: row.fromSlotMs,
+    prevDir: row.prevDir.tag,
+    acceptedAtMs: row.acceptedAtMs,
   };
 }
 
