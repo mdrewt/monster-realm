@@ -332,9 +332,10 @@ in the private `move_intent` table, one row per player character keyed by
 nothing sets in the mode in use. `guards::authorize_move` rejects a
 seq at or below that value, and the reducer then writes the queue and the new seq in
 one `move_intent` update. An accepted input reads the caller's `player` row for its
-entity id and reads no `character` row. Under `Tick` it writes neither, so no client sees it
-until the tick publishes it; under `Accept` it may also publish a `move_event` (below), and a
-warp taken at once writes the `character` row.
+entity id. Under `Tick` it reads no `character` row and writes neither, so no client sees it
+until the tick publishes it. Under `Accept` it may also publish a `move_event` (below); a warp,
+or walk state seeded from the row, reads the `character` row, and a warp taken at once also
+writes it.
 
 The same write records the held direction: a `Face(d)` or `Step(d)` accepted outside a battle
 sets `move_intent.held` to `d` and `held_until_ms` to its time plus `game_core::HELD_TTL_MS`

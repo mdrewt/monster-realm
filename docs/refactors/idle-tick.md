@@ -655,7 +655,7 @@ another press. It costs one more insert of 26 bytes per burst. It is not part of
 
 ### 6.4 What stays as recorded under either
 
-- Movement intent stays private, and `movement_tick` stays the only writer of
+- The raw input queue stays private, and `movement_tick` stays the only writer of
   `character.move_queue` and `character.acked_seq`. Arming writes the schedule table and no public
   row.
 - An empty zone still does no work, and no state depends on a tick having run: the wander counter

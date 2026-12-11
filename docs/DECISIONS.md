@@ -330,11 +330,12 @@ Views, deploy, settlement and the erase step: `ARCHITECTURE.md` "Schema and priv
 
 **Decision.** Movement is public: every other player in a zone must see each character in it
 walk (decision issue <https://github.com/mdrewt/monster-realm/issues/983>). The zone's
-`movement_tick` publishes every step on the character's public `character` row, and under
-`Accept` each change of input is also published as it is accepted, as a `move_event` row (below).
-What stays private is the raw input: the undrained queue and the monotonic seq guard, with the
-walk state and the event ledger, in the private `move_intent` table, one row per player
-character. The intent reducers, a battle start setting the lock allowance and a battle's finish
+`movement_tick` publishes each character's position every tick on its public `character` row,
+and under `Accept` each change of input is also published as it is accepted, as a `move_event` row
+(below). What stays private is the raw input as it is accepted: the queue and the monotonic seq
+guard, with `lock_allowance`, `pending_relocation`, the walk state and the event ledger, in the
+private `move_intent` table, one row per player character. The tick publishes only a copy of what
+is left of the queue, and the ack, on the owner's `character` row (below). The intent reducers, a battle start setting the lock allowance and a battle's finish
 asking for a relocation write that row and, under `Tick`, touch no public row; `lock_allowance` and `pending_relocation` are part of the private
 row and are never published. The zone's `movement_tick`
 is the only writer of the published queue and ack on the `character` row: it copies the private
@@ -363,8 +364,8 @@ own slide runs on a local clock, remote playback on arrival times and write stam
 Under `Accept` the module also publishes each change in a character's input, as one
 row of the public event table `move_event`: the first move after rest, a move in another
 direction, a turn, the first bump of a run, a jump, and a stop (a release, a battle lock, an
-encounter, a warp; a battle lock, an encounter or a warp publishes one only for a character that
-has stepped onto a new tile since its press and whose hold is in force). A steady step and a steady bump publish nothing; the tick's row carries
+encounter, a warp), published only for a character that has stepped onto a new tile since its
+press and whose hold is in force. A steady step and a steady bump publish nothing; the tick's row carries
 them. It is the one public write `apply_at_accept` makes besides a warp's `arrive`, and an
 event table stores nothing: the row goes to the zone's subscribers with the transaction. A
 token bucket per character (three events a second, a burst of four) skips an over-budget event
@@ -407,7 +408,7 @@ the movement design asks for when such a zone is over the budget is filed as a f
 (`R-wr261204-y-NOTEF7E1BF`), to be done before `wr261204-y2` depends on stops. The enum
 columns spare the client a copy of the direction codes.
 
-**Rules out.** A `character` or `player` write in an intent reducer; a view or a second public
+**Rules out.** A `character` or `player` write in an intent reducer, except a warp's `arrive` under `Accept`; a view or a second public
 table for the ack; any other writer of `character.move_queue` or `character.acked_seq`, except the
 load-test build's placement reducer, which clears and publishes the queue in its row write as the
 tick's warp arm does; a tick branch that holds an intent row and does not publish it; turning
