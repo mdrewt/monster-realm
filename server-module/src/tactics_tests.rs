@@ -6916,13 +6916,21 @@ fn empty_side() -> game_core::BattleSide {
     }
 }
 
-/// The stored anchor as the participant on side `own` receives it while a PvP battle is
-/// Deploying: the other side is `empty_side()`, every other field is the stored one.
+/// The stored anchor as the participant on side `own` receives it while a PvP battle between two
+/// players is Deploying, or once it finished without leaving Deploying: the other side is
+/// `empty_side()` and the other side's monster-id list is empty; every other field (the caller's
+/// own side and own id list included) is the stored one.
 fn hidden_copy(stored: &Battle, own: SideRow) -> Battle {
     let mut row = stored.clone();
     match own {
-        SideRow::A => row.state.side_b = empty_side(),
-        SideRow::B => row.state.side_a = empty_side(),
+        SideRow::A => {
+            row.state.side_b = empty_side();
+            row.opponent_monster_ids = Vec::new();
+        }
+        SideRow::B => {
+            row.state.side_a = empty_side();
+            row.party_monster_ids = Vec::new();
+        }
     }
     row
 }
@@ -6931,9 +6939,10 @@ fn my_battle_rows(fx: &Fixture, who: Identity) -> Vec<Battle> {
     fx.call_view::<Battle>(crate::native_host_tests::VIEW_MY_BATTLE, who)
 }
 
-/// Both participants' `my_battle` of the Deploying PvP battle `id`, whose stored teams have the
-/// lengths `teams` (side A, side B): each receives one row, its own side whole as stored, the other
-/// side `active 0, team []`, and every other field as stored.
+/// Both participants' `my_battle` of the PvP battle `id` (Deploying, or finished while Deploying),
+/// whose stored teams have the lengths `teams` (side A, side B): each receives one row, its own
+/// side whole as stored, the other side `active 0, team []`, and the rest as `hidden_copy` gives
+/// it (the other side's id list empty, every other field as stored).
 fn assert_each_reads_the_hidden_copy(
     fx: &Fixture,
     w: &World<'_>,
@@ -7065,14 +7074,15 @@ fn assert_stored_teams_whole(w: &World<'_>, id: u64, label: &str) {
 }
 
 /// A Deploying PvP battle between two players reaches each through `my_battle` as the stored row
-/// with the OTHER side's team empty: A's copy has `side_b` empty and `side_a` whole, B's copy the
-/// reverse; identities, outcome, turn, weather, both id lists and the creation time as stored.
+/// with the OTHER side's team and id list empty: A's copy has `side_b` and `opponent_monster_ids`
+/// empty and `side_a` whole, B's copy the reverse; identities, outcome, turn, weather, the
+/// caller's own id list and the creation time as stored.
 ///
 /// RED REASON: `my_battle` returns the stored row, both teams included.
 ///
 /// WRONG IMPL KILLED: the whole row delivered; the caller's OWN side hidden; the same side hidden
-/// for both callers; any other field of the copy altered (an id list dropped, the identities
-/// swapped into the caller's perspective).
+/// for both callers; any other field of the copy altered (the caller's own id list dropped, the
+/// identities swapped into the caller's perspective).
 #[test]
 fn a_deploying_pvp_battle_reaches_each_participant_with_the_other_sides_team_empty_lpw29_1() {
     let fx = fixture();
@@ -7408,29 +7418,6 @@ fn a_pvp_battle_finished_after_active_reaches_both_as_stored_before_and_after_th
     assert_read_as_stored(&fx, &w, id, &[a(), b()], "Finished, units swept");
 }
 
-/// A PvP battle closed while Deploying (B's disconnect: Finished, `Fled`) reaches both
-/// participants as stored, both teams included: the spec returns every Finished battle as stored.
-///
-/// WRONG IMPL KILLED: a hiding rule keyed on "no unit row" or on "never Active" (a Finished battle
-/// hidden).
-#[test]
-fn a_pvp_battle_closed_while_deploying_reaches_both_as_stored_lpw29_2() {
-    let fx = fixture();
-    let w = world(&fx);
-    let id = hide_deploying(&fx, &w);
-    crate::resolve_all_live_interactions(&fx.ctx_at(at(T0 + 10_000)), b());
-    assert_eq!(
-        (
-            w.tactical(id).phase,
-            w.anchor(id).expect("the anchor exists").state.outcome
-        ),
-        (Phase::Finished, BattleOutcome::Fled),
-        "PRECONDITION: the Deploying battle closed"
-    );
-    assert_stored_teams_whole(&w, id, "closed while Deploying");
-    assert_read_as_stored(&fx, &w, id, &[a(), b()], "Finished from Deploying");
-}
-
 /// An Ongoing PvP anchor whose `battle_tactical` row is absent reaches both participants as stored.
 ///
 /// WRONG IMPL KILLED: a missing tactical row read as "not Active yet" (hidden); a view that drops
@@ -7559,6 +7546,944 @@ fn the_deploy_window_expiry_reveals_with_both_stored_teams_whole_lpw29_3() {
     );
     assert_stored_teams_whole(&w, id, "after the expiry");
     assert_read_as_stored(&fx, &w, id, &[a(), b()], "after the expiry");
+}
+
+// ---------------------------------------------------------------------------
+// The PvP anchor that never left Deploying: each participant's `my_battle` copy carries neither
+// the other side's team nor its monster-id list, while Deploying and after a Deploying close;
+// a battle that reached Active, and every non-PvP or one-player battle, arrives as stored
+// ---------------------------------------------------------------------------
+//
+// Fixture conventions: the hiding block's A (`PAIR`) against B (`HIDE_B_PAIR`, level 7). A closed
+// battle "never left Deploying" when its `battle_summary` row records no round (`rounds == 0`).
+
+/// A's pair with monster ids no other column can carry by chance (their 8-byte runs are unique).
+const BIG_A: [Spec; 2] = [
+    (0x5EED_A11C_E000_0011, 1, 0, 200),
+    (0x5EED_A11C_E000_0012, 3, 1, 190),
+];
+/// B's pair with distinctive ids, the species of `HIDE_B_PAIR` (raised to `HIDE_B_LEVEL`).
+const BIG_B: [Spec; 2] = [
+    (0x5EED_B0B0_E000_0021, 2, 0, 160),
+    (0x5EED_B0B0_E000_0022, 10, 1, 150),
+];
+
+/// The battle's `battle_summary` row, if any.
+fn summary_of(w: &World<'_>, id: u64) -> Option<BattleSummary> {
+    w.summaries.rows().into_iter().find(|s| s.battle_id == id)
+}
+
+/// The two-player PvP battle `id` finished `Fled` without leaving Deploying: phase Finished and a
+/// summary recording no round.
+fn assert_closed_while_deploying(w: &World<'_>, id: u64, label: &str) {
+    let t = w.tactical(id);
+    let outcome = w
+        .anchor(id)
+        .unwrap_or_else(|| panic!("{label}: the anchor exists"))
+        .state
+        .outcome;
+    assert_eq!(
+        (t.kind, t.phase, outcome),
+        (BattleKind::Pvp, Phase::Finished, BattleOutcome::Fled),
+        "{label}: PRECONDITION: the PvP battle finished Fled"
+    );
+    assert_eq!(
+        summary_of(w, id).map(|s| s.rounds),
+        Some(0),
+        "{label}: PRECONDITION: its summary records no round"
+    );
+}
+
+/// Each participant's `my_battle` row of the A-vs-B battle `id` carries its OWN monster-id list as
+/// stored and the other side's list empty. PRECONDITION: the stored lists are `a_ids` / `b_ids`.
+fn assert_each_reads_only_its_own_ids(
+    fx: &Fixture,
+    w: &World<'_>,
+    id: u64,
+    a_ids: &[u64],
+    b_ids: &[u64],
+    label: &str,
+) {
+    let stored = w
+        .anchor(id)
+        .unwrap_or_else(|| panic!("{label}: the anchor exists"));
+    assert!(
+        !a_ids.is_empty() && !b_ids.is_empty(),
+        "{label}: fixture: both sides field monsters"
+    );
+    assert_eq!(
+        (
+            stored.party_monster_ids.as_slice(),
+            stored.opponent_monster_ids.as_slice()
+        ),
+        (a_ids, b_ids),
+        "{label}: PRECONDITION: the stored anchor holds both id lists"
+    );
+    for (who, own) in [(a(), SideRow::A), (b(), SideRow::B)] {
+        let rows = my_battle_rows(fx, who);
+        assert_eq!(rows.len(), 1, "{label}: side {own:?} receives one row");
+        let got = &rows[0];
+        let (mine, theirs, stored_mine) = match own {
+            SideRow::A => (
+                &got.party_monster_ids,
+                &got.opponent_monster_ids,
+                &stored.party_monster_ids,
+            ),
+            SideRow::B => (
+                &got.opponent_monster_ids,
+                &got.party_monster_ids,
+                &stored.opponent_monster_ids,
+            ),
+        };
+        assert_eq!(
+            mine, stored_mine,
+            "{label}: side {own:?}'s own id list arrives as stored"
+        );
+        assert!(
+            theirs.is_empty(),
+            "{label}: side {own:?} receives the other side's id list empty, got {theirs:?}"
+        );
+    }
+}
+
+/// The 8-byte little-endian run of each id (its BSATN encoding as a `u64` column or list member).
+fn id_runs(ids: &[u64]) -> Vec<Vec<u8>> {
+    ids.iter().map(|id| id.to_le_bytes().to_vec()).collect()
+}
+
+/// `specs` seeded for `owner` under their (large) ids: built from the small id `mid & 0xFF`.
+fn seed_big_party(w: &World<'_>, owner: Identity, specs: &[Spec]) {
+    for &(mid, species, slot, speed) in specs {
+        let mut m = party_monster(owner, (mid & 0xFF, species, slot, speed));
+        m.monster_id = mid;
+        w.seed_monster(&m);
+    }
+}
+
+/// A format-2 PvP battle, A (`BIG_A`) against B (`BIG_B`, level 7), started at `T0`: Deploying.
+fn big_deploying(fx: &Fixture, w: &World<'_>) -> u64 {
+    w.join(a(), 1);
+    seed_big_party(w, a(), &BIG_A);
+    w.join(b(), 2);
+    seed_big_party(w, b(), &BIG_B);
+    for (mid, ..) in BIG_B {
+        w.edit_monster(mid, |m| m.level = HIDE_B_LEVEL);
+    }
+    let id = start_pvp(fx, a(), &ids(&BIG_A), b(), &ids(&BIG_B), 2, pvp_seed(7), T0);
+    let t = w.tactical(id);
+    assert_eq!(
+        (t.kind, t.phase),
+        (BattleKind::Pvp, Phase::Deploying),
+        "PRECONDITION: a Deploying PvP battle"
+    );
+    id
+}
+
+/// No view either participant reads carries a byte run of the OTHER side's monsters or of its
+/// monster ids, while each finds its own ids (positive control). `stored` is the stored anchor,
+/// which holds both teams and both id lists (PRECONDITION).
+fn assert_no_view_carries_the_other_side(fx: &Fixture, stored: &Battle, stage: &str) {
+    assert_eq!(
+        (
+            stored.state.side_a.team.len(),
+            stored.state.side_b.team.len(),
+            stored.party_monster_ids.clone(),
+            stored.opponent_monster_ids.clone()
+        ),
+        (2, 2, ids(&BIG_A), ids(&BIG_B)),
+        "{stage}: PRECONDITION: the stored anchor holds both teams and both id lists"
+    );
+    for (who, own) in [(a(), SideRow::A), (b(), SideRow::B)] {
+        let (mine, theirs) = match own {
+            SideRow::A => (&stored.party_monster_ids, &stored.opponent_monster_ids),
+            SideRow::B => (&stored.opponent_monster_ids, &stored.party_monster_ids),
+        };
+        assert_eq!(
+            views_carrying(fx, who, &others_runs(stored, own)),
+            none(),
+            "{stage}: no view side {own:?} reads carries the other side's monsters"
+        );
+        assert_eq!(
+            views_carrying(fx, who, &id_runs(theirs)),
+            none(),
+            "{stage}: no view side {own:?} reads carries the other side's monster ids"
+        );
+        assert_eq!(
+            runs_found(fx, who, &id_runs(mine)),
+            vec![true; mine.len()],
+            "{stage}: positive control: side {own:?} finds its own monster ids"
+        );
+    }
+}
+
+/// Positive control for the id search: once both lock, each participant finds every run of the
+/// other side's monsters and monster ids.
+fn assert_the_reveal_shows_each_the_other_side() {
+    let fx = fixture();
+    let w = world(&fx);
+    let id = big_deploying(&fx, &w);
+    deploy(&fx, a(), T0 + 5_000, id, picks_in_order(&BIG_A)).expect("A locks");
+    deploy(&fx, b(), T0 + 5_000, id, picks_in_order(&BIG_B)).expect("B locks: the reveal");
+    assert_eq!(
+        w.tactical(id).phase,
+        Phase::Active,
+        "PRECONDITION: the second lock reveals"
+    );
+    let revealed = w.anchor(id).expect("the anchor exists");
+    for (who, own) in [(a(), SideRow::A), (b(), SideRow::B)] {
+        let theirs = match own {
+            SideRow::A => &revealed.opponent_monster_ids,
+            SideRow::B => &revealed.party_monster_ids,
+        };
+        assert_eq!(
+            runs_found(&fx, who, &id_runs(theirs)),
+            vec![true; 2],
+            "positive control: once Active side {own:?} finds the other side's monster ids"
+        );
+        assert_eq!(
+            runs_found(&fx, who, &others_runs(&revealed, own)),
+            vec![true; 4],
+            "positive control: once Active side {own:?} finds the other side's monsters"
+        );
+    }
+}
+
+/// The stored row with each column naming `leaver` swapped for the tombstone identity.
+fn tombstoned(stored: &Battle, leaver: Identity) -> Battle {
+    let mut row = stored.clone();
+    if row.player_identity == leaver {
+        row.player_identity = crate::TOMBSTONE_IDENTITY;
+    }
+    if row.opponent_identity == leaver {
+        row.opponent_identity = crate::TOMBSTONE_IDENTITY;
+    }
+    row
+}
+
+/// The erasure steps the deletion cascade and the guest claim run for `who`, in their order, as
+/// the module: the tactical rows, then the anchors' identity swap.
+fn erase_identity(fx: &Fixture, who: Identity, now: i64) {
+    // `erase_tactical_rows` scans `battle_unit` whole for the owner's units.
+    let _ = fx
+        .table_keyed::<BattleUnit, u64>("battle_unit", "battle_id", |r| r.battle_id)
+        .scannable();
+    fx.run_as_at(module(), at(now), |ctx| {
+        crate::schema::erase_tactical_rows(ctx, who);
+        crate::battle::anonymize_battles(ctx, who);
+    });
+}
+
+/// While Deploying, in every format and party size and after either side's lock, each
+/// participant's row carries its own monster-id list as stored and the other side's list empty,
+/// beside its own side whole and the other side empty.
+///
+/// WRONG IMPL KILLED: the same id list emptied for both callers; the caller's own list emptied
+/// (the deploy panel reads it); both lists emptied; only the team hidden.
+#[test]
+fn a_deploying_pvp_battle_hides_the_other_sides_id_list_in_every_format_wr261211b_e1() {
+    for (format, a_specs, b_specs) in [
+        (1u8, &PAIR[..], &HIDE_B_PAIR[..]),
+        (2, &PAIR[..], &B_TRIO[..]),
+        (3, &A_TRIO[..], &B_TRIO[..]),
+    ] {
+        for locker in [SideRow::A, SideRow::B] {
+            let fx = fixture();
+            let w = world(&fx);
+            let id = deploying_pvp(&fx, &w, a_specs, b_specs, format);
+            let label = format!(
+                "format {format}, {} against {}, side {locker:?} locked",
+                a_specs.len(),
+                b_specs.len()
+            );
+            let (who, specs) = match locker {
+                SideRow::A => (a(), a_specs),
+                SideRow::B => (b(), b_specs),
+            };
+            deploy(
+                &fx,
+                who,
+                T0 + 2_000,
+                id,
+                picks_in_order(&specs[..usize::from(format)]),
+            )
+            .unwrap_or_else(|e| panic!("{label}: the lock is accepted: {e}"));
+            let t = w.tactical(id);
+            assert_eq!(
+                (t.kind, t.phase),
+                (BattleKind::Pvp, Phase::Deploying),
+                "{label}: PRECONDITION: one lock reveals nothing"
+            );
+            assert_each_reads_only_its_own_ids(&fx, &w, id, &ids(a_specs), &ids(b_specs), &label);
+            assert_each_reads_the_hidden_copy(&fx, &w, id, (a_specs.len(), b_specs.len()), &label);
+        }
+    }
+}
+
+/// A PvP battle closed by a disconnect while Deploying — of A, and separately of B — reaches each
+/// participant as the hidden copy of the stored anchor (`Fled`, both teams whole): the other
+/// side's team and id list empty, every other field as stored.
+///
+/// WRONG IMPL KILLED: every Finished battle returned as stored; the copy hidden for one caller
+/// only; the id list left on a closed battle.
+#[test]
+fn a_pvp_battle_closed_by_a_disconnect_while_deploying_reaches_both_hidden_wr261211b_e1() {
+    for leaver in [a(), b()] {
+        let fx = fixture();
+        let w = world(&fx);
+        let id = hide_deploying(&fx, &w);
+        crate::resolve_all_live_interactions(&fx.ctx_at(at(T0 + 10_000)), leaver);
+        let label = format!("{leaver} disconnected");
+        assert_closed_while_deploying(&w, id, &label);
+        assert_stored_teams_whole(&w, id, &label);
+        assert_each_reads_only_its_own_ids(&fx, &w, id, &ids(&PAIR), &ids(&HIDE_B_PAIR), &label);
+        assert_each_reads_the_hidden_copy(&fx, &w, id, (2, 2), &label);
+    }
+}
+
+/// The deploy window expiring with a side that has nothing to field (every B monster fainted
+/// after the start, B unlocked) cancels the battle without a unit row, and both participants read
+/// the hidden copy of the stored anchor, which is the start's but for `Fled`.
+///
+/// WRONG IMPL KILLED: a rule keyed on unit rows or on the disconnect close only; a Finished battle
+/// returned as stored.
+#[test]
+fn a_pvp_deploy_window_cancelled_for_a_side_with_nothing_to_field_reaches_both_hidden_wr261211b_e1()
+{
+    let fx = fixture();
+    let w = world(&fx);
+    let id = hide_deploying(&fx, &w);
+    let mut want = w.anchor(id).expect("the anchor exists");
+    want.state.outcome = BattleOutcome::Fled;
+    for (mid, ..) in HIDE_B_PAIR {
+        w.edit_monster(mid, |m| m.current_hp = 0);
+    }
+    let window = w.only_deadline(id);
+    assert_eq!(
+        fire_deadline(&fx, T0 + PVP_DEPLOY_MS, deadline_args(&window)),
+        Ok(())
+    );
+    assert_closed_while_deploying(&w, id, "the window cancelled");
+    assert!(
+        w.units_of(id).is_empty(),
+        "PRECONDITION: the cancel wrote no battle_unit row"
+    );
+    assert_eq!(
+        enc(&w.anchor(id).expect("the anchor survives, terminal")),
+        enc(&want),
+        "PRECONDITION: the stored anchor is the start's (both teams whole) but for Fled"
+    );
+    assert_each_reads_only_its_own_ids(
+        &fx,
+        &w,
+        id,
+        &ids(&PAIR),
+        &ids(&HIDE_B_PAIR),
+        "the window cancelled",
+    );
+    assert_each_reads_the_hidden_copy(&fx, &w, id, (2, 2), "the window cancelled");
+}
+
+/// The deploy window expiring while both sides can field, with the battle's secret row gone, fails
+/// the reveal and falls back to the never-fail close (`Fled`, Finished): both participants read
+/// the hidden copy of the stored anchor.
+///
+/// WRONG IMPL KILLED: hiding only on the Deploying-cancel close (this is the fallback close); a
+/// Finished battle returned as stored.
+#[test]
+fn a_pvp_reveal_that_falls_back_while_deploying_reaches_both_hidden_wr261211b_e1() {
+    let fx = fixture();
+    let w = world(&fx);
+    let id = hide_deploying(&fx, &w);
+    for (mid, ..) in PAIR.iter().chain(HIDE_B_PAIR.iter()) {
+        assert!(
+            w.monster(*mid).current_hp > 0,
+            "PRECONDITION: monster {mid} can be fielded"
+        );
+    }
+    assert_eq!(
+        w.secrets.remove(id),
+        1,
+        "fixture: the battle's secret row is removed"
+    );
+    let window = w.only_deadline(id);
+    assert_eq!(
+        fire_deadline(&fx, T0 + PVP_DEPLOY_MS, deadline_args(&window)),
+        Ok(())
+    );
+    assert_closed_while_deploying(&w, id, "the reveal fell back");
+    assert!(
+        w.units_of(id).is_empty(),
+        "PRECONDITION: no battle_unit row survives the fallback"
+    );
+    assert_stored_teams_whole(&w, id, "the reveal fell back");
+    assert_each_reads_only_its_own_ids(
+        &fx,
+        &w,
+        id,
+        &ids(&PAIR),
+        &ids(&HIDE_B_PAIR),
+        "the reveal fell back",
+    );
+    assert_each_reads_the_hidden_copy(&fx, &w, id, (2, 2), "the reveal fell back");
+}
+
+/// A PvP battle closed while Deploying is still read as the hidden copy once its 24 h GC has run
+/// (the anchor, the tactical row and the summary stay).
+///
+/// WRONG IMPL KILLED: the hiding dropped when the GC sweeps the per-battle rows.
+#[test]
+fn a_pvp_battle_closed_while_deploying_stays_hidden_after_the_gc_wr261211b_e1() {
+    let fx = fixture();
+    let w = world(&fx);
+    let id = hide_deploying(&fx, &w);
+    let tf = T0 + 10_000;
+    crate::resolve_all_live_interactions(&fx.ctx_at(at(tf)), b());
+    assert_closed_while_deploying(&w, id, "before the GC");
+    assert_each_reads_the_hidden_copy(&fx, &w, id, (2, 2), "before the GC");
+    let mut gcs = w.gcs_of(id);
+    assert_eq!(gcs.len(), 1, "PRECONDITION: the close armed one GC row");
+    let gc = gcs.remove(0);
+    assert_eq!(fire_gc(&fx, tf + GC_DELAY_MS, gc_args(&gc)), Ok(()));
+    assert!(
+        w.deploys_of(id).is_empty() && w.clocks_of(id).is_empty(),
+        "PRECONDITION: the GC swept the per-battle rows"
+    );
+    assert_closed_while_deploying(&w, id, "after the GC");
+    assert_each_reads_only_its_own_ids(
+        &fx,
+        &w,
+        id,
+        &ids(&PAIR),
+        &ids(&HIDE_B_PAIR),
+        "after the GC",
+    );
+    assert_each_reads_the_hidden_copy(&fx, &w, id, (2, 2), "after the GC");
+}
+
+/// A PvP battle forfeited in round 1 (it reached Active) reaches both participants as stored.
+///
+/// WRONG IMPL KILLED: every Finished PvP battle hidden.
+#[test]
+fn a_pvp_battle_forfeited_in_round_one_reaches_both_as_stored_wr261211b_e1() {
+    let fx = fixture();
+    let w = world(&fx);
+    let id = hide_live(&fx, &w);
+    assert_eq!(
+        fx.run_as_at(b(), at(T0 + 9_000), |ctx| super::forfeit(ctx, id)),
+        Ok(()),
+        "B forfeits"
+    );
+    assert_eq!(
+        w.tactical(id).phase,
+        Phase::Finished,
+        "PRECONDITION: Finished"
+    );
+    assert_eq!(
+        summary_of(&w, id).map(|s| s.rounds),
+        Some(1),
+        "PRECONDITION: the summary records round 1"
+    );
+    assert_stored_teams_whole(&w, id, "forfeited in round 1");
+    assert_read_as_stored(&fx, &w, id, &[a(), b()], "forfeited in round 1");
+}
+
+/// An ACTIVE PvP battle that cannot be loaded (its secret row gone) and is closed by B's
+/// disconnect ends `Fled` through the fallback close after Active, and reaches both participants
+/// as stored.
+///
+/// WRONG IMPL KILLED: "`Fled` means hidden"; the fallback close hidden whatever phase it left.
+#[test]
+fn an_active_pvp_battle_closed_by_the_fallback_reaches_both_as_stored_wr261211b_e1() {
+    let fx = fixture();
+    let w = world(&fx);
+    let id = hide_live(&fx, &w);
+    assert_eq!(
+        w.secrets.remove(id),
+        1,
+        "fixture: the battle's secret row is removed"
+    );
+    crate::resolve_all_live_interactions(&fx.ctx_at(at(T0 + 9_000)), b());
+    assert_eq!(
+        (
+            w.tactical(id).phase,
+            w.anchor(id).expect("the anchor exists").state.outcome
+        ),
+        (Phase::Finished, BattleOutcome::Fled),
+        "PRECONDITION: the fallback closed the Active battle Fled"
+    );
+    assert!(
+        summary_of(&w, id).is_some_and(|s| s.rounds >= 1),
+        "PRECONDITION: the summary records a round"
+    );
+    assert_read_as_stored(&fx, &w, id, &[a(), b()], "fallback after Active");
+}
+
+/// An Active PvP battle whose summary row exists with no round recorded yet reaches both
+/// participants as stored: the summary decides nothing while the battle is Active.
+///
+/// WRONG IMPL KILLED: the summary consulted for an Active row (`rounds == 0` read as "never left
+/// Deploying").
+#[test]
+fn an_active_pvp_battle_with_a_zero_round_summary_reaches_both_as_stored_wr261211b_e1() {
+    let fx = fixture();
+    let w = world(&fx);
+    let id = hide_live(&fx, &w);
+    assert_eq!(
+        summary_of(&w, id).map(|s| (s.outcome, s.rounds)),
+        Some((BattleOutcome::Ongoing, 0)),
+        "PRECONDITION: the reveal wrote the summary row, no round recorded"
+    );
+    assert_read_as_stored(&fx, &w, id, &[a(), b()], "Active, zero-round summary");
+}
+
+/// ONE `my_battle` call returning two rows, each decided by its own battle: A's battle against C
+/// finished after Active (as stored), and B's battle against A closed while Deploying (the hidden
+/// copy on A's side, side B). C and B each read their own row the same way.
+///
+/// WRONG IMPL KILLED: one battle's summary or tactical row read for every row; both rows hidden or
+/// neither.
+#[test]
+fn one_my_battle_call_hides_only_the_row_that_never_left_deploying_wr261211b_e1() {
+    let fx = fixture();
+    let w = world(&fx);
+    w.join(a(), 1);
+    w.seed_party(a(), &PAIR);
+    w.join(c(), 3);
+    w.seed_party(c(), &HIDE_C_PAIR);
+    let first = start_pvp(
+        &fx,
+        a(),
+        &ids(&PAIR),
+        c(),
+        &ids(&HIDE_C_PAIR),
+        2,
+        pvp_seed(7),
+        T0,
+    );
+    deploy(&fx, a(), T0 + 2_000, first, picks_in_order(&PAIR)).expect("A locks");
+    deploy(&fx, c(), T0 + 2_000, first, picks_in_order(&HIDE_C_PAIR)).expect("C locks: reveal");
+    assert_eq!(
+        fx.run_as_at(a(), at(T0 + 9_000), |ctx| super::forfeit(ctx, first)),
+        Ok(()),
+        "A forfeits the first battle"
+    );
+    w.join(b(), 2);
+    w.seed_party(b(), &HIDE_B_PAIR);
+    let second = start_pvp(
+        &fx,
+        b(),
+        &ids(&HIDE_B_PAIR),
+        a(),
+        &ids(&PAIR),
+        2,
+        pvp_seed(7),
+        T0 + 20_000,
+    );
+    crate::resolve_all_live_interactions(&fx.ctx_at(at(T0 + 30_000)), b());
+    assert_eq!(
+        (
+            w.tactical(first).phase,
+            summary_of(&w, first).map(|s| s.rounds)
+        ),
+        (Phase::Finished, Some(1)),
+        "PRECONDITION: the first battle finished after round 1"
+    );
+    assert_closed_while_deploying(&w, second, "the second battle");
+    let s1 = w
+        .anchor(first)
+        .expect("PRECONDITION: the first anchor is still stored");
+    let s2 = w
+        .anchor(second)
+        .expect("PRECONDITION: the second anchor is stored");
+    assert_eq!(
+        (
+            s1.player_identity,
+            s1.opponent_identity,
+            s2.player_identity,
+            s2.opponent_identity
+        ),
+        (a(), c(), b(), a()),
+        "PRECONDITION: A is side A of the first battle and side B of the second"
+    );
+    assert_eq!(
+        (
+            s2.state.side_a.team.len(),
+            s2.state.side_b.team.len(),
+            s2.party_monster_ids.clone(),
+            s2.opponent_monster_ids.clone()
+        ),
+        (2, 2, ids(&HIDE_B_PAIR), ids(&PAIR)),
+        "PRECONDITION: the second stored anchor holds both teams and both id lists"
+    );
+    assert_eq!(
+        row_set(&my_battle_rows(&fx, a())),
+        row_set(&[s1.clone(), hidden_copy(&s2, SideRow::B)]),
+        "A's one call: the first row as stored, the second as side B's hidden copy"
+    );
+    assert_eq!(
+        row_set(&my_battle_rows(&fx, c())),
+        row_set(&[s1]),
+        "C reads the first row as stored"
+    );
+    assert_eq!(
+        row_set(&my_battle_rows(&fx, b())),
+        row_set(&[hidden_copy(&s2, SideRow::A)]),
+        "B reads the second row as side A's hidden copy"
+    );
+}
+
+/// A PvP battle closed while Deploying whose summary row is gone reaches both participants as
+/// the hidden copy.
+///
+/// WRONG IMPL KILLED: a missing summary read as "reached Active" (the row returned whole).
+#[test]
+fn a_pvp_battle_closed_while_deploying_without_a_summary_reaches_both_hidden_wr261211b_e1() {
+    let fx = fixture();
+    let w = world(&fx);
+    let id = hide_deploying(&fx, &w);
+    crate::resolve_all_live_interactions(&fx.ctx_at(at(T0 + 10_000)), b());
+    assert_closed_while_deploying(&w, id, "closed while Deploying");
+    assert_eq!(
+        w.summaries.remove(id),
+        1,
+        "fixture: the summary row is removed"
+    );
+    assert_each_reads_the_hidden_copy(&fx, &w, id, (2, 2), "no summary");
+}
+
+/// A PvP battle finished after Active whose summary row is gone reaches both participants as the
+/// hidden copy: a Finished PvP row arrives whole only when its summary records a round.
+///
+/// WRONG IMPL KILLED: the outcome or the unit rows read instead of the summary; a missing summary
+/// read as "reached Active".
+#[test]
+fn a_pvp_battle_finished_after_active_without_a_summary_reaches_both_hidden_wr261211b_e1() {
+    let fx = fixture();
+    let w = world(&fx);
+    let id = hide_live(&fx, &w);
+    assert_eq!(
+        fx.run_as_at(b(), at(T0 + 9_000), |ctx| super::forfeit(ctx, id)),
+        Ok(()),
+        "B forfeits"
+    );
+    assert_eq!(
+        (w.tactical(id).phase, summary_of(&w, id).map(|s| s.rounds)),
+        (Phase::Finished, Some(1)),
+        "PRECONDITION: Finished after round 1"
+    );
+    assert_eq!(
+        w.summaries.remove(id),
+        1,
+        "fixture: the summary row is removed"
+    );
+    assert_each_reads_the_hidden_copy(&fx, &w, id, (2, 2), "Finished, no summary");
+}
+
+/// A PvP battle closed while Deploying whose summary is edited to record one round reaches both
+/// participants as stored: the summary, not the outcome or the unit rows, decides.
+///
+/// WRONG IMPL KILLED: a rule keyed on `Fled`, on "no unit rows" or on the close kind.
+#[test]
+fn a_pvp_battle_closed_while_deploying_with_a_summary_of_one_round_reaches_both_as_stored_wr261211b_e1(
+) {
+    let fx = fixture();
+    let w = world(&fx);
+    let id = hide_deploying(&fx, &w);
+    crate::resolve_all_live_interactions(&fx.ctx_at(at(T0 + 10_000)), b());
+    assert_closed_while_deploying(&w, id, "closed while Deploying");
+    let mut s = summary_of(&w, id).expect("the summary exists");
+    assert_eq!(w.summaries.remove(id), 1, "fixture: the summary is edited");
+    s.rounds = 1;
+    w.summaries.seed(&s);
+    assert!(
+        w.units_of(id).is_empty(),
+        "PRECONDITION: the battle has no unit row"
+    );
+    assert_read_as_stored(&fx, &w, id, &[a(), b()], "summary of one round");
+}
+
+/// A wild battle closed while Deploying (its deploy window expired) reaches its player as stored.
+///
+/// WRONG IMPL KILLED: the kind dropped from the rule (a wild anchor names two identities and its
+/// summary records no round).
+#[test]
+fn a_wild_battle_closed_while_deploying_reaches_its_player_as_stored_wr261211b_e1() {
+    let fx = fixture();
+    let w = world(&fx);
+    let id = deploying_pair(&fx, &w);
+    let window = w.only_deadline(id);
+    assert_eq!(
+        fire_deadline(&fx, T0 + PVE_WINDOW_MS, deadline_args(&window)),
+        Ok(())
+    );
+    assert_eq!(
+        (
+            w.tactical(id).phase,
+            summary_of(&w, id).map(|s| (s.kind, s.rounds))
+        ),
+        (Phase::Finished, Some((BattleKind::Wild, 0))),
+        "PRECONDITION: the wild battle closed without a round"
+    );
+    assert_read_as_stored(&fx, &w, id, &[a()], "wild, closed while Deploying");
+}
+
+/// A Practice battle closed while Deploying (its player disconnects) reaches its player as
+/// stored, exactly once.
+///
+/// WRONG IMPL KILLED: the kind or the "two identities" conjunct dropped (a Practice side hidden);
+/// the row delivered twice.
+#[test]
+fn a_practice_battle_closed_while_deploying_reaches_its_player_as_stored_once_wr261211b_e1() {
+    let fx = fixture();
+    let w = world(&fx);
+    w.join(a(), 1);
+    w.seed_party(a(), &QUAD);
+    let id = start_pvp(&fx, a(), &[11, 12], a(), &[13, 14], 2, pvp_seed(7), T0);
+    crate::resolve_all_live_interactions(&fx.ctx_at(at(T0 + 10_000)), a());
+    assert_eq!(
+        (
+            w.tactical(id).phase,
+            summary_of(&w, id).map(|s| (s.kind, s.rounds))
+        ),
+        (Phase::Finished, Some((BattleKind::Practice, 0))),
+        "PRECONDITION: the Practice battle closed without a round"
+    );
+    assert_read_as_stored(&fx, &w, id, &[a()], "Practice, closed while Deploying");
+}
+
+/// A `Pvp`-kind tactical row on a one-identity anchor, closed while Deploying, reaches that player
+/// as stored, exactly once.
+///
+/// WRONG IMPL KILLED: the "two identities differ" conjunct dropped for a closed battle.
+#[test]
+fn a_pvp_kind_row_on_a_one_identity_anchor_closed_while_deploying_reaches_its_player_whole_wr261211b_e1(
+) {
+    let fx = fixture();
+    let w = world(&fx);
+    w.join(a(), 1);
+    w.seed_party(a(), &QUAD);
+    let id = start_pvp(&fx, a(), &[11, 12], a(), &[13, 14], 2, pvp_seed(7), T0);
+    w.edit_tactical(id, |t| t.kind = BattleKind::Pvp);
+    crate::resolve_all_live_interactions(&fx.ctx_at(at(T0 + 10_000)), a());
+    assert_eq!(
+        (
+            w.tactical(id).kind,
+            w.tactical(id).phase,
+            summary_of(&w, id).map(|s| (s.kind, s.rounds))
+        ),
+        (BattleKind::Pvp, Phase::Finished, Some((BattleKind::Pvp, 0))),
+        "fixture: a Pvp-kind row on a one-identity anchor, closed without a round"
+    );
+    assert_read_as_stored(&fx, &w, id, &[a()], "Pvp kind, one identity, closed");
+}
+
+/// No battle view a participant reads carries the other side's monsters or monster ids, while
+/// Deploying and after a disconnect closed the battle — A's disconnect, and separately B's — while
+/// each finds its own ids; once both lock, each finds the other side's.
+///
+/// WRONG IMPL KILLED: the roster or the id list returned once the battle is Finished; the id list
+/// left on the copy while Deploying; a search that finds nothing (the positive controls).
+#[test]
+fn no_view_carries_the_other_side_while_deploying_or_after_a_disconnect_close_wr261211b_e1() {
+    for leaver in [a(), b()] {
+        let fx = fixture();
+        let w = world(&fx);
+        let id = big_deploying(&fx, &w);
+        let stored = w.anchor(id).expect("the anchor exists");
+        assert_no_view_carries_the_other_side(&fx, &stored, "while Deploying");
+        crate::resolve_all_live_interactions(&fx.ctx_at(at(T0 + 10_000)), leaver);
+        let label = format!("{leaver} disconnected");
+        assert_closed_while_deploying(&w, id, &label);
+        let closed = w.anchor(id).expect("the anchor survives, terminal");
+        assert_no_view_carries_the_other_side(&fx, &closed, &label);
+    }
+    assert_the_reveal_shows_each_the_other_side();
+}
+
+/// No battle view a participant reads carries the other side's monsters or monster ids after the
+/// deploy window cancelled the battle for a side with nothing to field; once both lock (a separate
+/// battle), each finds the other side's.
+///
+/// WRONG IMPL KILLED: the roster or the id list returned once the window cancels; a search that
+/// finds nothing (the positive controls).
+#[test]
+fn no_view_carries_the_other_side_after_the_deploy_window_cancels_wr261211b_e1() {
+    {
+        let fx = fixture();
+        let w = world(&fx);
+        let id = big_deploying(&fx, &w);
+        let stored = w.anchor(id).expect("the anchor exists");
+        for (mid, ..) in BIG_B {
+            w.edit_monster(mid, |m| m.current_hp = 0);
+        }
+        let window = w.only_deadline(id);
+        assert_eq!(
+            fire_deadline(&fx, T0 + PVP_DEPLOY_MS, deadline_args(&window)),
+            Ok(())
+        );
+        assert_closed_while_deploying(&w, id, "the window cancelled");
+        let mut want = stored;
+        want.state.outcome = BattleOutcome::Fled;
+        let closed = w.anchor(id).expect("the anchor survives, terminal");
+        assert_eq!(
+            enc(&closed),
+            enc(&want),
+            "PRECONDITION: the stored anchor is the start's but for Fled"
+        );
+        assert_no_view_carries_the_other_side(&fx, &closed, "the window cancelled");
+    }
+    assert_the_reveal_shows_each_the_other_side();
+}
+
+/// After a Deploying close, the leaver's erasure (the tactical rows, then the anchors' identity
+/// swap) leaves the anchor naming the tombstone, both teams whole, no tactical row and the summary
+/// with no round: the remaining participant reads its hidden copy — side A's when B leaves, side
+/// B's when A leaves.
+///
+/// WRONG IMPL KILLED: "no tactical row means as stored"; the side taken from the wrong column once
+/// one identity is the tombstone.
+#[test]
+fn a_deploying_close_then_the_leavers_erasure_leaves_the_other_reading_the_hidden_copy_wr261211b_e1(
+) {
+    for (leaver, reader, own) in [(b(), a(), SideRow::A), (a(), b(), SideRow::B)] {
+        let fx = fixture();
+        let w = world(&fx);
+        let id = hide_deploying(&fx, &w);
+        crate::resolve_all_live_interactions(&fx.ctx_at(at(T0 + 10_000)), leaver);
+        let label = format!("{leaver} left");
+        assert_closed_while_deploying(&w, id, &label);
+        let want = tombstoned(&w.anchor(id).expect("the anchor exists"), leaver);
+        erase_identity(&fx, leaver, T0 + 20_000);
+        assert!(
+            w.try_tactical(id).is_none(),
+            "{label}: PRECONDITION: the tactical row is erased"
+        );
+        let stored = w.anchor(id).expect("the anchor survives the erasure");
+        assert_eq!(
+            enc(&stored),
+            enc(&want),
+            "{label}: PRECONDITION: the anchor names the tombstone and holds both teams"
+        );
+        assert_stored_teams_whole(&w, id, &label);
+        assert_eq!(
+            summary_of(&w, id).map(|s| (s.kind, s.rounds)),
+            Some((BattleKind::Pvp, 0)),
+            "{label}: PRECONDITION: the summary survives with no round"
+        );
+        assert_eq!(
+            row_set(&my_battle_rows(&fx, reader)),
+            row_set(&[hidden_copy(&stored, own)]),
+            "{label}: the remaining participant reads side {own:?}'s hidden copy, once"
+        );
+    }
+}
+
+/// A battle still Deploying when B's deletion begins: the cascade's resolver closes it, then the
+/// erasure steps run; A reads the hidden copy of the tombstoned anchor.
+///
+/// WRONG IMPL KILLED: "no tactical row means as stored".
+#[test]
+fn a_battle_deploying_when_the_deletion_begins_reaches_the_other_hidden_wr261211b_e1() {
+    let fx = fixture();
+    let w = world(&fx);
+    let id = hide_deploying(&fx, &w);
+    let want = {
+        let mut row = tombstoned(&w.anchor(id).expect("the anchor exists"), b());
+        row.state.outcome = BattleOutcome::Fled;
+        row
+    };
+    crate::resolve_all_live_interactions(&fx.ctx_at(at(T0 + 10_000)), b());
+    erase_identity(&fx, b(), T0 + 10_000);
+    assert!(
+        w.try_tactical(id).is_none(),
+        "PRECONDITION: the tactical row is erased"
+    );
+    let stored = w.anchor(id).expect("the anchor survives the erasure");
+    assert_eq!(
+        enc(&stored),
+        enc(&want),
+        "PRECONDITION: the anchor is the start's, Fled, naming the tombstone for B"
+    );
+    assert_eq!(
+        summary_of(&w, id).map(|s| (s.kind, s.rounds)),
+        Some((BattleKind::Pvp, 0)),
+        "PRECONDITION: the summary survives with no round"
+    );
+    assert_eq!(
+        row_set(&my_battle_rows(&fx, a())),
+        row_set(&[hidden_copy(&stored, SideRow::A)]),
+        "A reads side A's hidden copy, once"
+    );
+}
+
+/// A PvP battle finished after Active (B forfeits in round 1), then B's erasure: A reads the
+/// stored, tombstoned anchor whole.
+///
+/// WRONG IMPL KILLED: `kind == Pvp || rounds == 0`; "no tactical row means hidden".
+#[test]
+fn a_battle_finished_after_active_then_erased_reaches_the_other_as_stored_wr261211b_e1() {
+    let fx = fixture();
+    let w = world(&fx);
+    let id = hide_live(&fx, &w);
+    assert_eq!(
+        fx.run_as_at(b(), at(T0 + 9_000), |ctx| super::forfeit(ctx, id)),
+        Ok(()),
+        "B forfeits"
+    );
+    erase_identity(&fx, b(), T0 + 20_000);
+    assert!(
+        w.try_tactical(id).is_none(),
+        "PRECONDITION: the tactical row is erased"
+    );
+    assert_eq!(
+        summary_of(&w, id).map(|s| (s.kind, s.rounds)),
+        Some((BattleKind::Pvp, 1)),
+        "PRECONDITION: the summary survives, round 1 recorded"
+    );
+    let stored = w.anchor(id).expect("the anchor survives the erasure");
+    assert_eq!(
+        (stored.player_identity, stored.opponent_identity),
+        (a(), crate::TOMBSTONE_IDENTITY),
+        "PRECONDITION: the anchor names the tombstone for B"
+    );
+    assert_eq!(
+        (
+            stored.state.side_a.team.len(),
+            stored.state.side_b.team.len()
+        ),
+        (2, 2),
+        "PRECONDITION: the stored anchor holds both teams"
+    );
+    assert_read_as_stored(&fx, &w, id, &[a()], "erased after Active");
+}
+
+/// The tactical row gone and the summary recording no round but naming kind `Wild` on a
+/// two-identity anchor: the row reaches the remaining participant as stored.
+///
+/// WRONG IMPL KILLED: the summary's kind conjunct dropped (`rounds == 0` alone hides).
+#[test]
+fn a_two_identity_anchor_with_only_a_wild_zero_round_summary_reaches_its_reader_as_stored_wr261211b_e1(
+) {
+    let fx = fixture();
+    let w = world(&fx);
+    let id = hide_deploying(&fx, &w);
+    crate::resolve_all_live_interactions(&fx.ctx_at(at(T0 + 10_000)), b());
+    assert_closed_while_deploying(&w, id, "closed while Deploying");
+    erase_identity(&fx, b(), T0 + 20_000);
+    assert!(
+        w.try_tactical(id).is_none(),
+        "PRECONDITION: the tactical row is erased"
+    );
+    let mut s = summary_of(&w, id).expect("the summary survives");
+    assert_eq!(w.summaries.remove(id), 1, "fixture: the summary is edited");
+    s.kind = BattleKind::Wild;
+    w.summaries.seed(&s);
+    assert_eq!(
+        summary_of(&w, id).map(|s| (s.kind, s.rounds)),
+        Some((BattleKind::Wild, 0)),
+        "fixture: a Wild-kind summary with no round"
+    );
+    assert_read_as_stored(&fx, &w, id, &[a()], "Wild-kind summary, no tactical row");
 }
 
 // ===========================================================================

@@ -9,8 +9,9 @@
  *     drop is re-baselined silently, anything else falls through to (c)/(d) on the SAME flush;
  *     (c) battleStart fires once per newly seen Ongoing id; (d) battleEnd fires only for the id the
  *     latch saw start; (e) the outcome is the server tag verbatim (never perspective-mapped) and
- *     turnCount is `turnNumber`; (f) PvP is `isPvpBattle` (party AND identity), so wild and
- *     practice are not PvP; (g) `armReseed` keeps the FIRST drop's capture and always arms,
+ *     turnCount is `turnNumber`; (f) PvP is `isPvpBattle` (a distinct, non-wild opponent
+ *     identity; the id lists are not read), so wild and practice are not PvP and a Deploying
+ *     row with the other side's list hidden is; (g) `armReseed` keeps the FIRST drop's capture and always arms,
  *     `resetBattleEmit` clears only the latch and never arms. `hydrated` is read only while a
  *     reseed is pending.
  *   - `rankedStep({ lastRating, rating, latest })` baselines on first sight, emits rankedMatch with
@@ -38,14 +39,28 @@ const PLAYER = 'aa'.repeat(32);
 const OPPONENT = 'bb'.repeat(32);
 const WILD = '00'.repeat(32);
 
-type Shape = Pick<BattleSummary, 'opponentMonsterIds' | 'opponentIdentity' | 'playerIdentity'>;
+/** A store battle row as the fixtures carry it: the summary plus the opponent id list. */
+type Fixture = BattleSummary & { readonly opponentMonsterIds: readonly unknown[] };
+type Shape = Pick<Fixture, 'opponentMonsterIds' | 'opponentIdentity' | 'playerIdentity'>;
 
-/** Four opponent shapes so no row depends on one fixture. */
+/** Opponent shapes so no row depends on one fixture. */
 const SHAPES = {
   /** Challenger's view of a PvP battle: a two-monster owned party, a distinct identity. */
   pvp: { opponentMonsterIds: [101n, 102n], opponentIdentity: OPPONENT, playerIdentity: PLAYER },
   /** Accepter's view of the same kind of battle: one monster, identities swapped. */
   pvpAccepter: { opponentMonsterIds: [7], opponentIdentity: PLAYER, playerIdentity: OPPONENT },
+  /** Challenger's raw row while Deploying: the other side's id list arrives empty. */
+  pvpChallengerDeploying: {
+    opponentMonsterIds: [],
+    opponentIdentity: OPPONENT,
+    playerIdentity: PLAYER,
+  },
+  /** Accepter's raw row while Deploying: side A's list is hidden, the opponent list is its own. */
+  pvpAccepterDeploying: {
+    opponentMonsterIds: [8n, 9n],
+    opponentIdentity: PLAYER,
+    playerIdentity: OPPONENT,
+  },
   /** Wild encounter: all-zero WILD identity (!== player) but no owned opponent party. */
   wild: { opponentMonsterIds: [], opponentIdentity: WILD, playerIdentity: PLAYER },
   /** Practice: same identity on both sides, a non-empty party. */
@@ -57,12 +72,7 @@ const SHAPES = {
 } as const satisfies Record<string, Shape>;
 type ShapeName = keyof typeof SHAPES;
 
-function mk(
-  shape: ShapeName,
-  battleId: bigint,
-  outcome = 'Ongoing',
-  turnNumber = 1,
-): BattleSummary {
+function mk(shape: ShapeName, battleId: bigint, outcome = 'Ongoing', turnNumber = 1): Fixture {
   return { battleId, outcome, turnNumber, ...SHAPES[shape] };
 }
 
@@ -480,6 +490,18 @@ describe('C1 battleEmitStep: (f) PvP is classified by isPvpBattle', () => {
     },
     { name: "a challenger's PvP battle is PvP", shape: 'pvp', pvp: true },
     { name: "an accepter's PvP battle is PvP", shape: 'pvpAccepter', pvp: true },
+    // WRONG IMPL KILLED: isPvp requiring a non-empty opponent id list (hidden while Deploying).
+    {
+      name: "a challenger's Deploying row with the opponent list hidden is PvP wr261211b",
+      shape: 'pvpChallengerDeploying',
+      pvp: true,
+    },
+    // WRONG IMPL KILLED: isPvp answering false whenever the identities are in accepter order.
+    {
+      name: "an accepter's Deploying row is PvP wr261211b",
+      shape: 'pvpAccepterDeploying',
+      pvp: true,
+    },
   ];
   for (const c of cases) {
     it(c.name, () => {
@@ -821,6 +843,13 @@ describe('C2 rankedStep: the battle id is attached only for a PvP battle', () =>
       name: 'a PvP latest battle (accepter view) carries its id',
       latest: mk('pvpAccepter', 52n),
       battleId: '52',
+    },
+    // WRONG IMPL KILLED: the PvP test requiring a non-empty opponent id list, which drops the id
+    // of a challenger's battle whose opponent list is hidden.
+    {
+      name: "a challenger's Deploying latest battle carries its id wr261211b",
+      latest: mk('pvpChallengerDeploying', 53n, 'SideAWins', 0),
+      battleId: '53',
     },
     // WRONG IMPL KILLED: lossy Number() conversion of a u64 battle id
     {

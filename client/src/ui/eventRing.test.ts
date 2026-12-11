@@ -182,43 +182,42 @@ describe('eventRing T-NOPII-1 (U-3): payloads carry no PII / name fields', () =>
 });
 
 // ---------------------------------------------------------------------------
-// T-ISPVP: isPvpBattle requires an owned opponent party AND a distinct
-// identity. A wild battle (all-zero WILD_IDENTITY, empty opponent party) must be FALSE.
+// T-ISPVP: isPvpBattle is true iff the opponent identity differs from the player's AND
+// is not the all-zero WILD_IDENTITY. The opponent id list is not read: while a PvP battle
+// is Deploying, the other side's list arrives empty. A wild battle must be FALSE.
 // ---------------------------------------------------------------------------
 
-describe('eventRing T-ISPVP: isPvpBattle party-guarded PvP detection', () => {
-  const PLAYER = '0x' + 'a'.repeat(64);
-  const WILD = '0x' + '0'.repeat(64); // WILD_IDENTITY = all-zero
-  const RIVAL = '0x' + 'b'.repeat(64);
+describe('eventRing T-ISPVP: isPvpBattle identity-based PvP detection', () => {
+  const PLAYER = `0x${'a'.repeat(64)}`;
+  const WILD = `0x${'0'.repeat(64)}`; // WILD_IDENTITY = all-zero
+  const RIVAL = `0x${'b'.repeat(64)}`;
 
   it('T-ISPVP BITES: wild battle (empty party, WILD_IDENTITY) is NOT PvP', () => {
     // WRONG IMPL KILLED: `opponentIdentity !== playerIdentity` alone — WILD_IDENTITY (all-zero)
     // is != the player, so identity-inequality-only mislabels EVERY wild encounter as PvP.
-    expect(
-      isPvpBattle({ opponentMonsterIds: [], opponentIdentity: WILD, playerIdentity: PLAYER }),
-    ).toBe(false);
+    const battle = { opponentMonsterIds: [], opponentIdentity: WILD, playerIdentity: PLAYER };
+    expect(isPvpBattle(battle)).toBe(false);
   });
 
   it('T-ISPVP: a real PvP battle (owned opponent party + distinct identity) is PvP', () => {
-    expect(
-      isPvpBattle({
-        opponentMonsterIds: [1n, 2n],
-        opponentIdentity: RIVAL,
-        playerIdentity: PLAYER,
-      }),
-    ).toBe(true);
+    const battle = {
+      opponentMonsterIds: [1n, 2n],
+      opponentIdentity: RIVAL,
+      playerIdentity: PLAYER,
+    };
+    expect(isPvpBattle(battle)).toBe(true);
   });
 
   it('T-ISPVP: a self/practice battle (same identity) is NOT PvP even with a party', () => {
     // Practice/trainer self-battles reuse the player identity — not PvP.
-    expect(
-      isPvpBattle({ opponentMonsterIds: [3n], opponentIdentity: PLAYER, playerIdentity: PLAYER }),
-    ).toBe(false);
+    const battle = { opponentMonsterIds: [3n], opponentIdentity: PLAYER, playerIdentity: PLAYER };
+    expect(isPvpBattle(battle)).toBe(false);
   });
 
-  it('T-ISPVP: distinct identity but EMPTY opponent party is NOT PvP (party guard)', () => {
-    expect(
-      isPvpBattle({ opponentMonsterIds: [], opponentIdentity: RIVAL, playerIdentity: PLAYER }),
-    ).toBe(false);
+  it('T-ISPVP: distinct identity with an EMPTY opponent id list IS PvP wr261211b', () => {
+    // The other side's id list arrives empty while a PvP battle is Deploying.
+    // WRONG IMPL KILLED: a party guard that requires a non-empty opponent id list.
+    const battle = { opponentMonsterIds: [], opponentIdentity: RIVAL, playerIdentity: PLAYER };
+    expect(isPvpBattle(battle)).toBe(true);
   });
 });

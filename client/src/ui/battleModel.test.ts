@@ -295,38 +295,99 @@ describe('battleModel M8.7e: decideBattleOverlay', () => {
 // ---------------------------------------------------------------------------
 // isPvpBattle canonical export (ADR-0110 seam)
 //
-// Contract: isPvpBattle({ opponentMonsterIds, opponentIdentity, playerIdentity })
-//   returns true iff identities differ AND opponentMonsterIds is non-empty.
-//   This matches the PvP detection rule in ADR-0110 — this suite pins the
-//   standalone exported function that other modules (battleEmitModel, eventRing,
+// Contract: isPvpBattle({ opponentIdentity, playerIdentity }) returns true iff the
+//   identities differ AND the opponent identity is not the wild identity. The wild
+//   identity is all zeros: after an optional `0x` prefix, one or more `0` characters
+//   and nothing else. The monster-id lists are never read: while a PvP battle is
+//   Deploying, the other side's id list arrives empty. This suite pins the standalone
+//   exported function that other modules (battleEmitModel, eventRing,
 //   tactics/boardModel) call directly.
 // ---------------------------------------------------------------------------
 
+/** Classify a battle built in a const, so an id list rides along as a non-contract field. */
+function classify(
+  opponentIdentity: string,
+  playerIdentity: string,
+  opponentMonsterIds: readonly unknown[] = [],
+): boolean {
+  const battle = { opponentIdentity, playerIdentity, opponentMonsterIds };
+  return isPvpBattle(battle);
+}
+
 describe('isPvpBattle — standalone canonical export (ptc5e e-3)', () => {
+  const PLAYER = 'aa'.repeat(32);
+  const RIVAL = 'bb'.repeat(32);
+  const WILD_SPELLINGS = ['0'.repeat(64), '00', `0x${'0'.repeat(64)}`] as const;
+
   it('wild: opponentMonsterIds empty and different identities → false', () => {
-    // A wild battle sends opponentIdentity='00' (server placeholder ≠ playerIdentity)
-    // but opponentMonsterIds is empty. isPvpBattle must require BOTH conditions.
+    // A wild battle sends the all-zero opponentIdentity '00' (≠ playerIdentity).
     // Kills: an identity-inequality-alone impl that mislabels wild as PvP.
-    expect(
-      isPvpBattle({ opponentMonsterIds: [], opponentIdentity: '00', playerIdentity: 'aa' }),
-    ).toBe(false);
+    expect(classify('00', 'aa')).toBe(false);
   });
 
   it('pvp: non-empty opponentMonsterIds AND different identities → true', () => {
-    // Canonical PvP: server sets a real opponent identity and populated monsterIds.
-    // Kills: an opponentMonsterIds-only impl that would also label practice as PvP.
-    expect(
-      isPvpBattle({ opponentMonsterIds: [1n], opponentIdentity: 'bb', playerIdentity: 'aa' }),
-    ).toBe(true);
+    // Kills: an impl that answers false for every distinct-identity battle.
+    expect(classify('bb', 'aa', [1n])).toBe(true);
   });
 
   it('practice: same identity with non-empty opponentMonsterIds → false', () => {
-    // Practice battle: player fights their own party (playerIdentity===opponentIdentity).
-    // opponentMonsterIds is non-empty but identities match → not PvP.
-    // Kills: an opponentMonsterIds.length-only impl that would label practice as PvP.
-    expect(
-      isPvpBattle({ opponentMonsterIds: [1n], opponentIdentity: 'aa', playerIdentity: 'aa' }),
-    ).toBe(false);
+    // Kills: an opponentMonsterIds.length-only impl that labels practice as PvP.
+    expect(classify('aa', 'aa', [1n])).toBe(false);
+  });
+
+  it("the challenger's Deploying row (opponent id list empty) is PvP wr261211b", () => {
+    // Kills: an impl that requires a non-empty opponent id list.
+    expect(classify(RIVAL, PLAYER, [])).toBe(true);
+  });
+
+  it("the accepter's Deploying row (opponent id list its own) is PvP wr261211b", () => {
+    // Kills: an impl that answers false whenever a list is present on a distinct-identity row.
+    expect(classify(PLAYER, RIVAL, [7n, 8n])).toBe(true);
+  });
+
+  for (const wild of WILD_SPELLINGS) {
+    it(`a wild battle with opponent identity ${JSON.stringify(wild)} is not PvP wr261211b`, () => {
+      // Kills: an impl that recognises only one spelling of the all-zero identity.
+      expect(classify(wild, PLAYER, [])).toBe(false);
+    });
+  }
+
+  it('a wild battle is not PvP even when an opponent id list is present wr261211b', () => {
+    // Kills: an impl that lets a non-empty id list override the wild identity.
+    expect(classify('0'.repeat(64), PLAYER, [1n, 2n])).toBe(false);
+  });
+
+  for (const nearWild of [
+    `${'00'.repeat(31)}01`,
+    `${'0'.repeat(63)}a`,
+    `0x${'0'.repeat(63)}1`,
+    `1${'0'.repeat(63)}`,
+    `${'0'.repeat(32)}f${'0'.repeat(31)}`,
+  ]) {
+    it(`an identity with zeros and another digit (${nearWild}) is PvP wr261211b`, () => {
+      // Kills: an unanchored or prefix-only zero test that reads these as the wild identity.
+      expect(classify(nearWild, PLAYER, [])).toBe(true);
+    });
+  }
+
+  it('a practice battle without an id list is not PvP wr261211b', () => {
+    // Kills: an impl that keys on a non-wild opponent identity alone.
+    expect(classify(PLAYER, PLAYER, [])).toBe(false);
+  });
+
+  it('a practice battle with an id list is not PvP wr261211b', () => {
+    // Kills: an impl that lets a non-empty id list stand in for distinct identities.
+    expect(classify(PLAYER, PLAYER, [1n, 2n, 3n])).toBe(false);
+  });
+
+  it('a battle with the all-zero identity on both sides is not PvP wr261211b', () => {
+    // Kills: an impl that skips the equality check when the player identity is all zeros too.
+    expect(classify('0'.repeat(64), '0'.repeat(64), [1n])).toBe(false);
+  });
+
+  it('a tombstoned opponent (a distinct non-zero marker identity) is PvP wr261211b', () => {
+    // Kills: an impl that treats any non-player marker identity as non-PvP.
+    expect(classify('ff'.repeat(32), PLAYER, [])).toBe(true);
   });
 });
 
