@@ -999,5 +999,18 @@
       "Bump",
       "Jump"
     ]
+  },
+  "MoveEventKind": {
+    "kind": "enum",
+    "variants": [
+      "Move",
+      "Turn",
+      "Bump",
+      "Jump",
+      "StopReleased",
+      "StopLock",
+      "StopWarp",
+      "StopEncounter"
+    ]
   }
 }

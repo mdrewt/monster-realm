@@ -1705,7 +1705,10 @@
       "prev_kind": "Option<MoveKind>",
       "stepped_since_press": "bool",
       "pending_effect": "Option<PendingEffect>",
-      "prev_slot_start_ms": "i64"
+      "prev_slot_start_ms": "i64",
+      "run_open": "bool",
+      "event_debt": "u16",
+      "event_debt_at_ms": "i64"
     },
     "order": [
       "entity_id",
@@ -1724,7 +1727,10 @@
       "prev_kind",
       "stepped_since_press",
       "pending_effect",
-      "prev_slot_start_ms"
+      "prev_slot_start_ms",
+      "run_open",
+      "event_debt",
+      "event_debt_at_ms"
     ],
     "defaults": [
       "lock_allowance",
@@ -1740,7 +1746,10 @@
       "prev_kind",
       "stepped_since_press",
       "pending_effect",
-      "prev_slot_start_ms"
+      "prev_slot_start_ms",
+      "run_open",
+      "event_debt",
+      "event_debt_at_ms"
     ],
     "unique": [],
     "indexes": [
@@ -2077,5 +2086,39 @@
     "unique": [],
     "indexes": [],
     "scheduled": "host_account_check"
+  },
+  "move_event": {
+    "pk": null,
+    "visibility": "public",
+    "columns": {
+      "entity_id": "u64",
+      "zone_id": "u32",
+      "seq": "u64",
+      "kind": "MoveEventKind",
+      "dir": "Direction",
+      "from_x": "i32",
+      "from_y": "i32",
+      "from_slot_ms": "i64",
+      "prev_dir": "Direction",
+      "accepted_at_ms": "i64"
+    },
+    "order": [
+      "entity_id",
+      "zone_id",
+      "seq",
+      "kind",
+      "dir",
+      "from_x",
+      "from_y",
+      "from_slot_ms",
+      "prev_dir",
+      "accepted_at_ms"
+    ],
+    "defaults": [],
+    "unique": [],
+    "indexes": [
+      "zone_id"
+    ],
+    "scheduled": null
   }
 }
