@@ -56,7 +56,7 @@ pub fn battle_xp_reward(winner_level: Level, loser_base_stat_total: u16, loser_l
 ///
 /// Returns `(new_xp, new_level, did_level_up)`.
 ///
-/// - `gained = Xp::new(0)` is valid and produces no change (used when practice XP floors to 0).
+/// - `gained = Xp::new(0)` is valid and produces no change.
 /// - If the new XP exceeds what is needed for level 100, clamp to `xp_for_level(100)`.
 /// - `did_level_up` is `true` if and only if `new_level > old_level`.
 pub fn apply_xp_gain(current_xp: Xp, gained: Xp) -> (Xp, Level, bool) {
