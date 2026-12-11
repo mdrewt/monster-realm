@@ -2744,7 +2744,8 @@ character owner whichever identity holds the account's row is refused under `All
 owner lists its handle again, and listing it before the account has checked in from its new identity
 lets the dropped identity in; and
 a guest claim frees the retired guest's handle while its character plays on under the claimer, after
-which a check under that handle starts a second character.
+which a check under that handle starts a second character. The defaults about a character owner's
+unbind and drop are asked on <https://github.com/mdrewt/monster-realm/issues/976>.
 
 What a move carries, deletes and leaves, its refusals, admission, deletion and export, and the
 tests: `ARCHITECTURE.md` "server-module: the authority", Private worlds; the measured cost:
