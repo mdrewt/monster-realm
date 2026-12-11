@@ -10373,7 +10373,7 @@ mod nh {
         let b_before = to_vec(&wo_intent_row(&w, 2)).unwrap();
 
         fx.run_as_at(w_module(), at(T0 + 100), |ctx| {
-            crate::movement::grant_lock_allowance(ctx, a())
+            crate::movement::grant_lock_allowance(ctx, a(), game_core::MoveEventKind::StopLock)
         });
         let row = wo_intent_row(&w, 1);
         assert_eq!(row.held, None, "the battle start clears A's held direction");
@@ -10427,7 +10427,7 @@ mod nh {
         let b_before = to_vec(&wo_intent_row(&w, 2)).unwrap();
 
         fx.run_as_at(w_module(), at(T0 + 100), |ctx| {
-            crate::movement::grant_lock_allowance(ctx, a())
+            crate::movement::grant_lock_allowance(ctx, a(), game_core::MoveEventKind::StopLock)
         });
         let row = wo_intent_row(&w, 1);
         assert_eq!(row.held, None, "the battle start clears A's held direction");
@@ -11995,7 +11995,9 @@ mod nh {
                 ),
                 (T0, T0 + 600, T0, 0, None)
             );
-            fx.run_as_at(w_module(), at(T0), |ctx| grant_lock_allowance(ctx, a()));
+            fx.run_as_at(w_module(), at(T0), |ctx| {
+                grant_lock_allowance(ctx, a(), game_core::MoveEventKind::StopLock)
+            });
             assert_eq!(row(&w).lock_allowance, 2);
         }
 
@@ -12333,7 +12335,9 @@ mod nh {
                         "{future} future slots: the turn {seq}"
                     );
                 }
-                fx.run_as_at(w_module(), at(T0), |ctx| grant_lock_allowance(ctx, a()));
+                fx.run_as_at(w_module(), at(T0), |ctx| {
+                    grant_lock_allowance(ctx, a(), game_core::MoveEventKind::StopLock)
+                });
                 assert_eq!(
                     row(&w).lock_allowance,
                     want,
@@ -12404,7 +12408,9 @@ mod nh {
                 T0 + 300,
                 "PRECONDITION: the slot is seeded at the saved ready time"
             );
-            fx.run_as_at(w_module(), at(T0), |ctx| grant_lock_allowance(ctx, a()));
+            fx.run_as_at(w_module(), at(T0), |ctx| {
+                grant_lock_allowance(ctx, a(), game_core::MoveEventKind::StopLock)
+            });
             assert_eq!(wo_intent_row(&w, entity).lock_allowance, 2);
         }
 
@@ -12443,7 +12449,7 @@ mod nh {
             );
             assert_eq!(r.prev_slot_start_ms, T0 + 10);
             fx.run_as_at(w_module(), at(T0 + 10), |ctx| {
-                grant_lock_allowance(ctx, a())
+                grant_lock_allowance(ctx, a(), game_core::MoveEventKind::StopLock)
             });
             assert_eq!(
                 wo_intent_row(&w, entity).lock_allowance,
@@ -12458,7 +12464,7 @@ mod nh {
                 "PRECONDITION: the second step continues the first"
             );
             fx.run_as_at(w_module(), at(T0 + 10), |ctx| {
-                grant_lock_allowance(ctx, a())
+                grant_lock_allowance(ctx, a(), game_core::MoveEventKind::StopLock)
             });
             assert_eq!(
                 wo_intent_row(&w, entity).lock_allowance,

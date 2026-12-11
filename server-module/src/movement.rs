@@ -50,7 +50,7 @@ use game_core::{
     apply_move, apply_move_dated, can_resume_at, effect_due_ms, effect_is_early,
     encounter_step_kind, future_slots, lock_allowance, npc_decide, resolve_encounter, roll_starter,
     spawn, warp_step, ActionState, CharacterState, DatedMove, Direction, EncounterKind, Millis,
-    MoveApply, MoveInput, MoveKind, Slot, StatBlock, TileMap, TilePos, HELD_TTL_MS,
+    MoveApply, MoveEventKind, MoveInput, MoveKind, Slot, StatBlock, TileMap, TilePos, HELD_TTL_MS,
     MAX_SLOT_LEAD_MS, MOVE_QUEUE_CAP, STEP_MS,
 };
 use spacetimedb::{Identity, ReducerContext, ScheduleAt, Table};
@@ -1026,7 +1026,8 @@ fn battle_allowance_after_input(ctx: &ReducerContext, reducer: &str) -> Result<O
 /// Writes only the private `move_intent` row, and nothing when `player` has no
 /// `player` row or no intent row. A start made by a step (a wild battle) reads
 /// the row as that step's write left it.
-pub(crate) fn grant_lock_allowance(ctx: &ReducerContext, player: Identity) {
+pub(crate) fn grant_lock_allowance(ctx: &ReducerContext, player: Identity, stop: MoveEventKind) {
+    let _ = stop;
     let Some(p) = ctx.db.player().identity().find(player) else {
         return;
     };

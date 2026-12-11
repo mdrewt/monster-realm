@@ -100,6 +100,7 @@ import HealLocationRowRow from "./heal_location_row_table";
 import ItemRowRow from "./item_row_table";
 import LeaderboardTopRow from "./leaderboard_top_table";
 import ModuleInfoRow from "./module_info_table";
+import MoveEventRow from "./move_event_table";
 import MyAccountRow from "./my_account_table";
 import MyBattleRow from "./my_battle_table";
 import MyBattleClockRow from "./my_battle_clock_table";
@@ -239,6 +240,17 @@ const tablesSchema = __schema({
       { name: 'module_info_id_key', constraint: 'unique', columns: ['id'] },
     ],
   }, ModuleInfoRow),
+  moveEvent: __table({
+    name: 'move_event',
+    indexes: [
+      { accessor: 'zone_id', name: 'move_event_zone_id_idx_btree', algorithm: 'btree', columns: [
+        'zoneId',
+      ] },
+    ],
+    constraints: [
+    ],
+    event: true,
+  }, MoveEventRow),
   npc: __table({
     name: 'npc',
     indexes: [
@@ -593,6 +605,8 @@ type __SchemaWithTableAccessorAliases = Omit<typeof tablesSchema.schemaType, "ta
     readonly "leaderboard_top": Omit<typeof tablesSchema.schemaType.tables["leaderboardTop"], "accessorName"> & { readonly accessorName: "leaderboard_top" };
     /** @deprecated Use `moduleInfo` instead. This alias will be removed in the next major version. */
     readonly "module_info": Omit<typeof tablesSchema.schemaType.tables["moduleInfo"], "accessorName"> & { readonly accessorName: "module_info" };
+    /** @deprecated Use `moveEvent` instead. This alias will be removed in the next major version. */
+    readonly "move_event": Omit<typeof tablesSchema.schemaType.tables["moveEvent"], "accessorName"> & { readonly accessorName: "move_event" };
     /** @deprecated Use `shopItemRow` instead. This alias will be removed in the next major version. */
     readonly "shop_item_row": Omit<typeof tablesSchema.schemaType.tables["shopItemRow"], "accessorName"> & { readonly accessorName: "shop_item_row" };
     /** @deprecated Use `shopRow` instead. This alias will be removed in the next major version. */
@@ -673,6 +687,7 @@ const tableAccessorAliases = {
   "item_row": "itemRow",
   "leaderboard_top": "leaderboardTop",
   "module_info": "moduleInfo",
+  "move_event": "moveEvent",
   "shop_item_row": "shopItemRow",
   "shop_row": "shopRow",
   "skill_row": "skillRow",
@@ -735,6 +750,8 @@ export type Tables = __TablesBase & {
   readonly "leaderboard_top": __TablesBase["leaderboardTop"];
   /** @deprecated Use `moduleInfo` instead. This alias will be removed in the next major version. */
   readonly "module_info": __TablesBase["moduleInfo"];
+  /** @deprecated Use `moveEvent` instead. This alias will be removed in the next major version. */
+  readonly "move_event": __TablesBase["moveEvent"];
   /** @deprecated Use `shopItemRow` instead. This alias will be removed in the next major version. */
   readonly "shop_item_row": __TablesBase["shopItemRow"];
   /** @deprecated Use `shopRow` instead. This alias will be removed in the next major version. */

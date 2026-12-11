@@ -199,9 +199,8 @@ pub struct MoveIntent {
 ///
 /// `zone_id` is the zone the change happens in; clients subscribe it per zone, as they do
 /// `character`. `seq` is the character's accepted input seq at the event, the value its
-/// `character.acked_seq` takes at the next tick. `dir` and `prev_dir` are
-/// `game_core::dir_code` values: `dir` the direction of the move (the facing, for a jump or a
-/// stop) and `prev_dir` the facing the walk had on reaching `from`. For a move, `from_x` and
+/// `character.acked_seq` takes at the next tick. `dir` is the direction of the move (the
+/// facing, for a jump or a stop) and `prev_dir` the facing the walk had on reaching `from`. For a move, `from_x` and
 /// `from_y` are the tile it starts on and `from_slot_ms` the start of its slot; for a stop they
 /// are the tile the character stops on and the end of its latest slot. `accepted_at_ms` is the
 /// inserting transaction's time.
@@ -212,11 +211,11 @@ pub struct MoveEvent {
     pub zone_id: u32,
     pub seq: u64,
     pub kind: MoveEventKind,
-    pub dir: u8,
+    pub dir: Direction,
     pub from_x: i32,
     pub from_y: i32,
     pub from_slot_ms: i64,
-    pub prev_dir: u8,
+    pub prev_dir: Direction,
     pub accepted_at_ms: i64,
 }
 

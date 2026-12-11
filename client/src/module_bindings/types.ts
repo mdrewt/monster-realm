@@ -857,6 +857,39 @@ export const MoveClassRow = __t.enum("MoveClassRow", {
 });
 export type MoveClassRow = __Infer<typeof MoveClassRow>;
 
+export const MoveEvent = __t.object("MoveEvent", {
+  entityId: __t.u64(),
+  zoneId: __t.u32(),
+  seq: __t.u64(),
+  get kind() {
+    return MoveEventKind;
+  },
+  get dir() {
+    return Direction;
+  },
+  fromX: __t.i32(),
+  fromY: __t.i32(),
+  fromSlotMs: __t.i64(),
+  get prevDir() {
+    return Direction;
+  },
+  acceptedAtMs: __t.i64(),
+});
+export type MoveEvent = __Infer<typeof MoveEvent>;
+
+// The tagged union or sum type for the algebraic type `MoveEventKind`.
+export const MoveEventKind = __t.enum("MoveEventKind", {
+  Move: __t.unit(),
+  Turn: __t.unit(),
+  Bump: __t.unit(),
+  Jump: __t.unit(),
+  StopReleased: __t.unit(),
+  StopLock: __t.unit(),
+  StopWarp: __t.unit(),
+  StopEncounter: __t.unit(),
+});
+export type MoveEventKind = __Infer<typeof MoveEventKind>;
+
 // The tagged union or sum type for the algebraic type `MoveInput`.
 export const MoveInput = __t.enum("MoveInput", {
   get Step() {
@@ -903,6 +936,9 @@ export const MoveIntent = __t.object("MoveIntent", {
     return __t.option(PendingEffect);
   },
   prevSlotStartMs: __t.i64(),
+  runOpen: __t.bool(),
+  eventDebt: __t.u16(),
+  eventDebtAtMs: __t.i64(),
 });
 export type MoveIntent = __Infer<typeof MoveIntent>;
 
