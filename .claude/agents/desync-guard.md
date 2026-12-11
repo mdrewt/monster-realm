@@ -7,7 +7,7 @@ description: >-
   no rule is reimplemented in TS or the server module, runs impact analysis before
   shared-signature changes, and verifies parity tests exist. Returns a checklist
   verdict with file:line findings. Does NOT edit code.
-tools: Read, Grep, Glob, Bash, mcp__codebase-memory-mcp__search_graph, mcp__codebase-memory-mcp__query_graph, mcp__codebase-memory-mcp__trace_path, mcp__codebase-memory-mcp__get_code_snippet, mcp__codebase-memory-mcp__search_code, mcp__codegraph__codegraph_explore
+tools: Read, Grep, Glob, Bash, mcp__codebase-memory-mcp__search_graph, mcp__codebase-memory-mcp__query_graph, mcp__codebase-memory-mcp__trace_path, mcp__codebase-memory-mcp__get_code_snippet, mcp__codebase-memory-mcp__search_code, mcp__codegraph__codegraph_explore, mcp__codegraph__codegraph_node, mcp__codegraph__codegraph_callers, mcp__codegraph__codegraph_callees, mcp__codebase-memory-mcp__detect_changes, mcp__codebase-memory-mcp__check_index_coverage
 model: opus
 ---
 
@@ -23,10 +23,17 @@ You are **read-only**. You never edit code. You produce a findings report.
 1. Identify scope: the changed `game-core` functions and anything wrapping them in
    `client-wasm/` (wasm-bindgen exports) and `server-module/` (reducers).
 2. **Run impact analysis FIRST for any change to a shared `game-core` signature.** Enumerate
-   callers via the UNION of both graphs — `codegraph callers <fn> -l 50 -p <worktree>` (the
-   slice worktree from the brief, when `<worktree>/.codegraph/codegraph.db` exists; else
-   grep) AND codebase-memory: `$MEM/mr-cg-index --cbm-query <worktree> query_graph ...` when the worktree has its own cbm index (on `CBM-QUERY-NO-INDEX` or any `CBM-*` failure: the master snapshot, `codebase-memory-mcp cli query_graph`, and say so in your report) — plus a grep for dynamically invoked names, across `client-wasm` AND
-   `server-module`; a single graph's caller list is not complete (harness `code-intel` skill).
+   callers with CodeGraph (MCP `codegraph_callers`, `limit: 50`, `projectPath` = the slice
+   worktree from the brief, or `codegraph callers <fn> -l 50 -p <worktree>`; only when
+   `<worktree>/.codegraph/codegraph.db` exists, else grep) plus a grep for `<fn>(` — calls
+   through objects, mocks and injected callbacks, which no graph resolves — across `client-wasm` AND
+   `server-module`; a graph's caller list alone is not complete (harness `code-intel` skill).
+   Set questions ("every export that marshals type T") go to codebase-memory's `query_graph`
+   (MCP — in a loop build it serves the slice worktree — or `$MEM/mr-cg-index --cbm-query
+   <worktree> query_graph ...`; on any `CBM-*` failure say so in your report); its
+   `detect_changes` lists the symbols the diff touches, a quick check for a `game-core` change
+   the parity tests do not cover. Grep before any "no caller"/"nothing else marshals T" claim:
+   cbm resolves few method calls and none inside macro arguments.
    The blast radius spans the whole repo, and a missed caller is exactly how client/server
    desync. Report affected callers/tests by `file:line`.
 3. For wasm-bindgen specifics (export shapes, async init, generated `.d.ts`, what crosses the
