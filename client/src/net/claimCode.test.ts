@@ -387,10 +387,10 @@ describe('claimCodeStorageKey: namespaced under mr.claimCode.v1, injective per s
   });
 
   it('★ BITES: neither this prefix nor the authToken/authKind prefixes is a prefix of the other (structural key-space disjointness)', () => {
-    // The same construction authToken.ts:215-224 argues by hand: disjointness must be
-    // STRUCTURAL, not a subtle argument about which character follows a shared head. A
-    // collision here would overwrite a player's reconnect token with a 64-hex claim code —
-    // which `tokenForNextAttempt()` would then hand straight to `.withToken()`.
+    // The same construction authToken.ts's `AUTH_KIND_KEY_PREFIX` doc argues by hand:
+    // disjointness must be STRUCTURAL, not a subtle argument about which character follows a
+    // shared head. A collision here would overwrite a player's reconnect token with a 64-hex
+    // claim code — which `tokenForNextAttempt()` would then hand straight to `.withToken()`.
     for (const other of ['mr.authToken.v1', 'mr.authKind.v1', 'mr.oidcFlow.v1']) {
       expect(CLAIM_CODE_KEY_PREFIX.startsWith(other), `vs ${other}`).toBe(false);
       expect(other.startsWith(CLAIM_CODE_KEY_PREFIX), `vs ${other}`).toBe(false);
@@ -417,9 +417,9 @@ describe('claimCodeStorageKey: namespaced under mr.claimCode.v1, injective per s
   });
 
   it('★★ BITES (property): DISTINCT (uri, db) pairs always derive DISTINCT keys', () => {
-    // The `|`-collision argument authToken.ts:96-99 makes in prose, made mechanical over
-    // arbitrary inputs — including the separator character itself, which fast-check's
-    // string generator produces freely.
+    // The `|`-collision argument authToken.ts's `storageKey` doc makes in prose, made
+    // mechanical over arbitrary inputs — including the separator character itself, which
+    // fast-check's string generator produces freely.
     fc.assert(
       fc.property(fc.string(), fc.string(), fc.string(), fc.string(), (u1, d1, u2, d2) => {
         if (u1 === u2 && d1 === d2) {

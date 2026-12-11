@@ -94,9 +94,9 @@ export function oidcFlowStorageKey(uri: string, db: string): string {
 }
 
 /**
- * Map arbitrary provider error text onto the static vocabulary. TOTAL over `unknown` (the
- * classifier sits on a catch path where `err` is unknown by construction) and NEVER returns
- * the raw text — the same discipline isStoredCredentialRejected applies at authToken.ts:70-77.
+ * Map arbitrary provider error text onto the static vocabulary. TOTAL over `unknown`, as
+ * authToken.ts's `isStoredCredentialRejected` is (the classifier sits on a catch path where
+ * `err` is unknown by construction), and NEVER returns the raw text.
  */
 export function classifySignInReason(raw: unknown): SignInReason {
   const text = typeof raw === 'string' ? raw : '';
@@ -119,7 +119,7 @@ export function classifySignInReason(raw: unknown): SignInReason {
 
 /** Narrow an unknown storage-ish value to the one method we are about to call. Returns
  *  undefined rather than throwing so every caller degrades silently. Mirrors
- *  authToken.ts:104-120; the sessionStorage read is host-scoped (G30). */
+ *  authToken.ts's `storageMethod`; the sessionStorage read is host-scoped (G30). */
 function storageMethod(host: OidcHost | undefined, name: 'getItem' | 'setItem' | 'removeItem') {
   try {
     const storage = (host as { readonly sessionStorage?: unknown } | undefined)?.sessionStorage as

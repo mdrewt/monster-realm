@@ -1369,7 +1369,7 @@ describe('classifySignInReason (AUTH-57): arbitrary provider text maps onto a sm
 
   it('★ BITES: non-string inputs are total too (Error, undefined, null, object, number)', () => {
     // The classifier sits on a catch path, where `err` is `unknown` by construction — the
-    // identical totality argument `isStoredCredentialRejected` makes at authToken.ts:70-77.
+    // identical totality argument authToken.ts's `isStoredCredentialRejected` makes.
     for (const raw of [
       undefined,
       null,
@@ -1423,9 +1423,9 @@ describe('oidcFlowStorageKey: mr.oidcFlow.v1|<uri>|<db>, disjoint from the authT
   });
 
   it('★★ BITES: neither this prefix nor mr.authToken.v1 / mr.authKind.v1 is a prefix of the other', () => {
-    // The construction authToken.ts:215-224 argues in prose. A collision would let a
-    // refresh-token write land in the slot `tokenForNextAttempt()` hands to
-    // `.withToken()` — the SDK would then present a refresh token as a connection
+    // The construction authToken.ts's `AUTH_KIND_KEY_PREFIX` doc argues in prose. A
+    // collision would let a refresh-token write land in the slot `tokenForNextAttempt()`
+    // hands to `.withToken()` — the SDK would then present a refresh token as a connection
     // credential on every build, failing verification forever.
     for (const other of ['mr.authToken.v1', 'mr.authKind.v1', 'mr.claimCode.v1']) {
       expect(OIDC_FLOW_KEY_PREFIX.startsWith(other), `vs ${other}`).toBe(false);
