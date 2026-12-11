@@ -327,9 +327,10 @@ test.describe
       expect(settledB.worldScope.settled).toBe(true);
     });
 
-    test('A in zone 0 and B in zone 1, each away from the warp, hold exactly their own zone`s set and cache no move_event row, before and after both walk [wr261204-y.4]', async () => {
+    test('A in zone 0 and B in zone 1, each away from the warp, hold exactly their own zone`s set, cache no move_event row, and A receives none of B`s zone`s events [wr261204-y.4]', async () => {
       /** Settled on `zoneId`'s set alone (a zone set is active only once both of its queries
-       *  applied), then one sample of the cached move_event rows. */
+       *  applied), then one sample of the cached move_event rows. The SDK stores no event-table
+       *  row, so `cached` restates y.4's no-cache clause; it is not evidence of delivery. */
       const ownZoneOnly = async (p: Page, zoneId: number, label: string): Promise<void> => {
         await expect
           .poll(async () => scopeSets((await snap(p)).worldScope), {
@@ -358,6 +359,10 @@ test.describe
 
       await ownZoneOnly(a, 0, 'A before the walks');
       await ownZoneOnly(b, 1, 'B before the walks');
+      // Delivery: A is idle in zone 0, so every event it receives from here until it walks came
+      // from another zone. Under `Tick` nothing is published and this holds trivially; under
+      // `Accept` B's walk publishes events to zone 1, and A must receive none of them.
+      const aReceivedBefore = (await snap(a)).worldScope.moveEvents.received;
 
       // B walks three tiles east along row y=1 and back, never within four tiles of the warp.
       const east = ['East', 'East', 'East'] as const;
@@ -365,6 +370,10 @@ test.describe
       expect(await walkPath(b, east, 'B east'), 'B: row y=1 is grass-free').toBe('arrived');
       expect(await walkPath(b, west, 'B back'), 'B: row y=1 is grass-free').toBe('arrived');
       expect((await snap(b)).ownAuthTile, 'B is back on (2,1)').toEqual(AWAY);
+      expect(
+        (await snap(a)).worldScope.moveEvents.received,
+        'A, idle in zone 0, received no move_event from B`s walk in zone 1',
+      ).toBe(aReceivedBefore);
       // A walks to (1,1) and back to (2,1), then waits out the linger of the warp's zone.
       await leaveWarpRange(a, 0, 'A walks and comes back');
 
