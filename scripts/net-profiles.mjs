@@ -24,7 +24,7 @@ const MAX_PARAM = 100_000_000;
 const MAX_SEED = 4_294_967_295;
 
 /** Rounds to the format's precision (a microsecond); -0 becomes 0. */
-const round3 = (x) => Math.round(x * 1000) / 1000 + 0;
+export const round3 = (x) => Math.round(x * 1000) / 1000 + 0;
 
 const isNum = (v) => typeof v === 'number' && Number.isFinite(v) && round3(v) === v;
 const inRange = (lo, hi) => (v) => isNum(v) && v >= lo && v <= hi;
@@ -91,7 +91,8 @@ const DETECTORS = [
   ['host', /[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}|localhost/i],
 ];
 const LABEL_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-const SEGMENT_RE = /^[a-z0-9][a-z0-9._-]*$/;
+/** A file name's dotted tags after its label-like stem: a direction or a transform and seed. */
+const TAG_RE = /^(?:rtt|up|down|(?:scale|shift|stretch|splice|stall|step)(?:-\d{1,10})?)$/;
 
 const quote = (k) => JSON.stringify(String(k)).slice(0, 40);
 
@@ -298,6 +299,7 @@ function checkSpec(spec, secondText) {
 export function transformTrace(sourceText, spec, secondText) {
   checkSpec(spec, secondText);
   const src = parseTrace(sourceText);
+  const second = secondText === undefined ? undefined : parseTrace(secondText);
   const { transform, params, seed } = spec;
   const header = { ...labelsOf(src.header) };
   if (Object.hasOwn(src.header, 'baseMs')) header.baseMs = src.header.baseMs;
@@ -321,7 +323,7 @@ export function transformTrace(sourceText, spec, secondText) {
     header.durationMs = round3(header.durationMs * params.factor);
     header.rateHz = round3(header.rateHz / params.factor);
   } else if (transform === 'splice') {
-    rows = splice(src, parseTrace(secondText), params.segmentMs, seed, header);
+    rows = splice(src, second, params.segmentMs, seed, header);
   } else if (transform === 'stall') {
     const { atMs, holdMs } = params;
     if (holdMs <= 0 || atMs < 0 || atMs >= header.durationMs) {
@@ -330,30 +332,42 @@ export function transformTrace(sourceText, spec, secondText) {
     const end = atMs + holdMs;
     rows = rows.map(([t, d]) => [t, t >= atMs && t < end ? round3(d + end - t) : d]);
   } else {
+    if (params.atMs < 0 || params.atMs >= header.durationMs) {
+      throw new Error('step needs 0 ≤ atMs < durationMs');
+    }
     rows = rows.map(([t, d]) => [t, t >= params.atMs ? round3(d + params.deltaMs) : d]);
   }
   if (rows.some(([, d]) => d < 0)) throw new Error(`${transform} makes a delay negative`);
   header.sourceSha256 = sha256Hex(serializeTrace(src));
-  if (transform === 'splice')
-    header.source2Sha256 = sha256Hex(serializeTrace(parseTrace(secondText)));
+  if (second !== undefined) header.source2Sha256 = sha256Hex(serializeTrace(second));
   Object.assign(header, { transform, params: { ...params }, seed });
   return serializeTrace({ header, rows });
 }
 
-/** Segments of `segmentMs` taken whole from a or b, one seeded draw per segment in order. */
+/**
+ * Segments of `segmentMs` (at least one send period) taken whole from a or b, one seeded draw per
+ * segment in order. The base delay is kept only when both traces share it.
+ */
 function splice(a, b, segmentMs, seed, header) {
-  if (segmentMs <= 0) throw new Error('splice segmentMs must be > 0');
   if (a.header.direction !== b.header.direction || a.header.rateHz !== b.header.rateHz) {
     throw new Error('splice needs two traces of one direction and rate');
   }
+  if (!(segmentMs >= 1000 / a.header.rateHz)) {
+    throw new Error('splice segmentMs must be at least one send period');
+  }
+  if (a.header.baseMs !== b.header.baseMs) delete header.baseMs;
   const duration = Math.min(a.header.durationMs, b.header.durationMs);
   const draw = mulberry32(seed);
+  const cursor = [0, 0];
   const rows = [];
   for (let k = 0; k * segmentMs < duration; k += 1) {
-    const from = k * segmentMs;
-    const to = Math.min(from + segmentMs, duration);
-    const pick = draw() < 0.5 ? a.rows : b.rows;
-    for (const r of pick) if (r[0] >= from && r[0] < to) rows.push(r);
+    const to = Math.min((k + 1) * segmentMs, duration);
+    const which = draw() < 0.5 ? 0 : 1;
+    for (const [i, src] of [a.rows, b.rows].entries()) {
+      for (; cursor[i] < src.length && src[cursor[i]][0] < to; cursor[i] += 1) {
+        if (i === which) rows.push(src[cursor[i]]);
+      }
+    }
   }
   if (rows.length === 0) throw new Error('splice leaves no rows');
   header.durationMs = duration;
@@ -395,6 +409,8 @@ export function createLane({
   if (!Number.isFinite(startMs) || !Number.isFinite(offsetMs)) {
     throw new Error('createLane needs finite startMs and offsetMs');
   }
+  const problems = traceProblems(trace);
+  if (problems.length > 0) throw new Error(`not a valid trace:\n  ${problems.join('\n  ')}`);
   const queue = [];
   let last = Number.NEGATIVE_INFINITY;
   let timer = null;
@@ -403,16 +419,16 @@ export function createLane({
     if (closed || timer !== null || queue.length === 0) return;
     timer = setTimer(flush, Math.max(0, queue[0].at - now()));
   };
+  // Delivers due messages one at a time, so a deliver that throws leaves the rest queued and
+  // the timer re-armed.
   const flush = () => {
     timer = null;
     const t = now();
-    let n = 0;
-    while (n < queue.length && queue[n].at <= t) n += 1;
-    for (const m of queue.splice(0, n)) {
-      if (closed) return;
-      m.deliver();
+    try {
+      while (!closed && queue.length > 0 && queue[0].at <= t) queue.shift().deliver();
+    } finally {
+      arm();
     }
-    arm();
   };
   return {
     send(deliver) {
@@ -451,17 +467,24 @@ export function checkProfilesDir(dir) {
   return out;
 }
 
-function fileProblems(abs, rel, entry) {
-  const out = [];
-  for (const segment of rel.split('/')) {
-    const kinds = textProblems(
-      segment,
-      DETECTORS.filter(([kind]) => kind !== 'host'),
-    );
-    if (!SEGMENT_RE.test(segment) || kinds.length > 0) {
-      out.push(`file name: ${quote(segment)} ${kinds.join(' ')}`.trimEnd());
-    }
+/**
+ * A directory name follows the label rule; a file name is a label-like stem, then dotted tags
+ * (a direction, or a transform and seed), then `.json`.
+ */
+function nameProblems(rel) {
+  const parts = rel.split('/');
+  const file = parts.pop();
+  const [stem, ...tags] = file.split('.');
+  const bad = (name) => labelProblems(name).length > 0;
+  const out = parts.filter(bad).map((d) => `file name: directory ${quote(d)}`);
+  if (bad(stem) || tags.at(-1) !== 'json' || !tags.slice(0, -1).every((t) => TAG_RE.test(t))) {
+    out.push(`file name: ${quote(file)} is not <label>[.<direction or transform-seed>…].json`);
   }
+  return out;
+}
+
+function fileProblems(abs, rel, entry) {
+  const out = nameProblems(rel);
   if (!entry.isFile() || !rel.endsWith('.json')) return [...out, 'not a trace: only .json files'];
   const text = readFileSync(abs, 'utf8');
   let value;
@@ -478,7 +501,7 @@ function fileProblems(abs, rel, entry) {
 
 // ---- CLI ----
 
-function flags(argv, repeatable = []) {
+function flags(argv, allowed, repeatable = []) {
   const positional = [];
   const opts = {};
   for (let i = 0; i < argv.length; i += 1) {
@@ -487,10 +510,11 @@ function flags(argv, repeatable = []) {
       positional.push(a);
       continue;
     }
+    const k = a.slice(2);
+    if (!allowed.includes(k) && !repeatable.includes(k)) throw usage(`unknown flag ${a}`);
     const v = argv[i + 1];
     if (v === undefined) throw usage(`${a} needs a value`);
     i += 1;
-    const k = a.slice(2);
     if (repeatable.includes(k)) opts[k] = [...(opts[k] ?? []), v];
     else if (Object.hasOwn(opts, k)) throw usage(`${a} given twice`);
     else opts[k] = v;
@@ -514,15 +538,17 @@ function need(opts, k) {
 function main(argv) {
   const [command, ...rest] = argv;
   if (command === 'convert') {
-    const { positional, opts } = flags(rest);
+    const { positional, opts } = flags(rest, ['split', 'out-up', 'out-down']);
     if (positional.length !== 1) throw usage('convert takes one round-trip trace');
-    const { up, down } = convertTrace(readFileSync(positional[0], 'utf8'), need(opts, 'split'));
-    writeFileSync(need(opts, 'out-up'), up);
-    writeFileSync(need(opts, 'out-down'), down);
+    const [split, outUp, outDown] = ['split', 'out-up', 'out-down'].map((k) => need(opts, k));
+    if (outUp === outDown) throw usage('--out-up and --out-down must differ');
+    const { up, down } = convertTrace(readFileSync(positional[0], 'utf8'), split);
+    writeFileSync(outUp, up);
+    writeFileSync(outDown, down);
     return 0;
   }
   if (command === 'transform') {
-    const { positional, opts } = flags(rest, ['param']);
+    const { positional, opts } = flags(rest, ['transform', 'seed', 'with', 'out'], ['param']);
     if (positional.length !== 1) throw usage('transform takes one source trace');
     const params = {};
     for (const kv of opts.param ?? []) {
@@ -542,7 +568,7 @@ function main(argv) {
     return 0;
   }
   if (command === 'check') {
-    const { positional } = flags(rest);
+    const { positional } = flags(rest, []);
     if (positional.length > 1) throw usage('check takes at most one directory');
     const report = checkProfilesDir(positional[0] ?? PROFILES_DIR);
     const bad = report.filter((e) => e.problems.length > 0);

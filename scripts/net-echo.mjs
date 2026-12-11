@@ -1,7 +1,8 @@
 // A local echo endpoint for the link-trace capture client (scripts/net-capture.mjs) and its
-// tests: HTTP answers every request with `ok` after an optional hold, and WebSocket echoes small
-// unfragmented text frames. Node has no WebSocket server built in, so the upgrade and the frames
-// are hand-written to RFC 6455, for that subset only; anything else closes with 1003.
+// tests: HTTP answers every request with `ok` after an optional hold (and an optional delay
+// between the headers and the body), and WebSocket echoes small unfragmented text frames. Node
+// has no WebSocket server built in, so the upgrade and the frames are hand-written to RFC 6455,
+// for that subset only; anything else closes with 1003.
 //
 //   node scripts/net-echo.mjs [--host 127.0.0.1] [--port 8080] [--hold-ms 0]
 import { createHash } from 'node:crypto';
@@ -105,6 +106,7 @@ export function startEcho({
 }
 
 function upgrade(req, sock, head, stats) {
+  sock.on('error', () => sock.destroy());
   const key = req.headers['sec-websocket-key'];
   if (req.headers.upgrade?.toLowerCase() !== 'websocket' || typeof key !== 'string') {
     sock.end('HTTP/1.1 400 Bad Request\r\nconnection: close\r\ncontent-length: 0\r\n\r\n');
@@ -152,13 +154,10 @@ function upgrade(req, sock, head, stats) {
   sock.setTimeout(IDLE_MS, () => sock.destroy());
   sock.on('data', (chunk) => {
     buf = buf.length === 0 ? chunk : Buffer.concat([buf, chunk]);
-    if (buf.length > MAX_FRAME + 14) {
-      close(1009);
-      return;
-    }
     drain();
+    // What is left after the whole frames is one partial frame, never more than the largest.
+    if (buf.length > MAX_FRAME + 8) close(1009);
   });
-  sock.on('error', () => sock.destroy());
   drain();
 }
 

@@ -25,15 +25,17 @@ the endpoint is given on the command line and is never written. `just test` chec
 under `client/e2e/net-profiles/` against the header allow-list and fails on an unknown key, a
 missing key, a mistyped value, a file that is not in canonical form, or a label or file name
 that looks like an address, a host name, a URL or a date or time. Labels are lowercase letters,
-digits and hyphens, with no run of four or more digits.
+digits and single hyphens, with no run of four or more digits. A file name is a label-like stem,
+then dotted tags — a direction (`rtt`, `up`, `down`) or a transform and its seed (`stall-7`) —
+then `.json`; a directory name follows the label rule.
 
 ## Before the first session
 
 ### Node 24 on Windows
 
-1. Install Node 24 LTS from <https://nodejs.org/en/download> (the Windows Installer, `.msi`, x64)
-   with the defaults; or, with winget, `winget install OpenJS.NodeJS.LTS` and confirm the version
-   it installs is 24.
+1. Install the repository's pinned Node (`.tool-versions`: `nodejs 24.22.3`) with the Windows
+   installer `node-v24.22.3-x64.msi` from <https://nodejs.org/dist/v24.22.3/>, keeping the
+   defaults. Any Node 24 release works; a newer major is not tested.
 2. Open a new PowerShell window and check `node --version` prints `v24.…`.
 3. Clone or open the repository on the Windows side (for example `C:\src\monster-realm`) and run
    the commands below from its root in PowerShell. Inside WSL, the repository's pinned Node
@@ -51,7 +53,9 @@ One endpoint per route, all in the same capture mode:
 
 1. Use a cloud provider's per-region ping or health URL — the kind latency-comparison sites time
    (each region has its own host name, and the reply is a few bytes). Prefer one that answers
-   `200` or `204` to a plain `GET`; the client stops on any other status.
+   `200` or `204` to a plain `GET` and keeps the connection open between requests (keep-alive);
+   the client stops on any other status, and a round trip on a new connection is counted as a
+   reconnect and never timed, so an endpoint that closes every connection yields no rows.
 2. **Check the terms.** Read the provider's published terms or acceptable-use policy for that
    URL. About 10 requests a second for 5 minutes, one session at a time, must be within them; if
    the terms forbid automated requests or you cannot find them, pick another endpoint.
@@ -111,8 +115,9 @@ About 10 requests a second (`--rate 10`, the default) for about 5 minutes (`--du
 about 3,000 round trips, enough for a p95. A pool of 4 kept-open connections (`--pool 4`, the
 default) keeps a slow round trip (300 ms overseas) from holding back the next send; a send that
 finds no free connection is counted as skipped, never delayed. The client stops on a `403`, `429`
-or `503` (or any other non-2xx status), or on three connection failures in a row, and then writes
-no file: wait, check the terms again, and record that session later.
+or `503` (or any other non-2xx status), on three connection failures in a row, or with no timed
+round trip at all, and then writes no file (exit code 3): wait, check the terms again, and record
+that session later. A bad flag or label is refused before the first connection (exit code 2).
 
 ## Recording a session
 
