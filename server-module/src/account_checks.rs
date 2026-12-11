@@ -552,8 +552,8 @@ pub(crate) fn erase_world_move(ctx: &ReducerContext, identity: Identity) {
 
 /// Erase what this module holds about the account `identity` plays under: its row and its
 /// armed re-check. Answers whether a `world_account` row went. The step for these two tables
-/// of the deletion cascade, of a guest claim for the guest identity it retires, of an unbind
-/// and of the owner's drop.
+/// of the deletion cascade, of a guest claim for the guest identity it retires, and of an
+/// unbind and the owner's drop for an identity that owns no character.
 pub(crate) fn erase_world_account(ctx: &ReducerContext, identity: Identity) -> bool {
     disarm_recheck(ctx, identity);
     if account_of(ctx, identity).is_none() {
