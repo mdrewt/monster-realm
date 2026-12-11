@@ -13,11 +13,20 @@
 import * as fc from 'fast-check';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { loadWasmPkg } from '../../test-util/wasmPkg';
-import type { WasmCharacterState, WasmDirection, WasmMoveInput } from '../convert/convert';
+import type {
+  WasmCharacterState,
+  WasmDatedMove,
+  WasmDirection,
+  WasmMoveInput,
+  WasmMoveKind,
+  WasmSlot,
+} from '../convert/convert';
 import { HeldDirections, reissueDir } from './heldKeys';
 import {
   type ApplyMove,
+  type ApplyMoveDated,
   boundSeq,
+  DatedPredictor,
   type IntentToSend,
   Predictor,
   type PredictorEpoch,
@@ -3087,5 +3096,348 @@ describe('a Face op through the predictor', () => {
     faceThenJump.enqueue({ Face: 'East' });
     faceThenJump.enqueue('Jump');
     expect(faceThenJump.lastQueuedDir, '[Face East, Jump]').toBeUndefined();
+  });
+});
+
+// --------------------------------------------------------------------------------
+// DatedPredictor: each sent move is dated by an injected slot rule and drawn at its
+// slot start. The fakes: the file's movement rule taught `Face` (a turn when the
+// direction is not faced, else the step), and a dated rule over it (a turn lasts
+// 150 ms, anything else 200 ms; a slot starts at the later of the previous slot's
+// end and now; a start more than 550 ms after now throws 'too early').
+// --------------------------------------------------------------------------------
+const datedApplyMove: ApplyMove = (state, input, now) => {
+  if (input === 'Jump') return applyMove(state, input, now);
+  if ('Face' in input) {
+    if (input.Face !== state.facing) {
+      return { ...state, facing: input.Face, action: 'Idle', move_started_at: Math.floor(now) };
+    }
+    return applyMove(state, { Step: input.Face }, now);
+  }
+  return applyMove(state, input, now);
+};
+
+const fakeApplyMoveDated: ApplyMoveDated = (state, prev, input, now) => {
+  const after = datedApplyMove(state, input, now);
+  let kind: WasmMoveKind;
+  let dur = STEP_MS;
+  if (input === 'Jump') {
+    kind = 'Jump';
+  } else if ('Face' in input && input.Face !== state.facing) {
+    kind = { Turn: input.Face };
+    dur = 150;
+  } else {
+    const moved = after.pos.x !== state.pos.x || after.pos.y !== state.pos.y;
+    kind = moved ? { Step: after.facing } : { Bump: after.facing };
+  }
+  const start = prev === null ? now : Math.max(prev.start_ms + prev.dur_ms, now);
+  if (start > now + 550) throw 'too early';
+  return {
+    state: { ...after, move_started_at: start },
+    slot: { start_ms: start, dur_ms: dur, kind },
+  };
+};
+
+interface DatedCall {
+  readonly state: WasmCharacterState;
+  readonly prev: WasmSlot | null;
+  readonly input: WasmMoveInput;
+  readonly now: number;
+}
+
+const D0 = 10_000;
+
+function mkDated(pendingCap?: number): { p: DatedPredictor; calls: DatedCall[] } {
+  const calls: DatedCall[] = [];
+  const rule: ApplyMoveDated = (state, prev, input, now) => {
+    calls.push({ state, prev, input, now });
+    return fakeApplyMoveDated(state, prev, input, now);
+  };
+  const p =
+    pendingCap === undefined
+      ? new DatedPredictor(datedApplyMove, rule, STEP_MS)
+      : new DatedPredictor(datedApplyMove, rule, STEP_MS, pendingCap);
+  return { p, calls };
+}
+
+/** A DatedPredictor seeded at rest on (5,5) facing East at D0. */
+function seededDated(pendingCap?: number): { p: DatedPredictor; calls: DatedCall[] } {
+  const made = mkDated(pendingCap);
+  made.p.reconcile(baseline(5, 5, D0), [], 0, D0);
+  return made;
+}
+
+function sent<T>(intent: T | undefined, what: string): T {
+  if (intent === undefined) throw new Error(`${what} was declined`);
+  return intent;
+}
+
+describe('DatedPredictor', () => {
+  it('before the first reconcile nothing is predicted and enqueue declines without using a seq [wr261204-x2.1]', () => {
+    const { p } = mkDated();
+    expect(p.predicted).toBeUndefined();
+    expect(p.head).toBeUndefined();
+    expect(p.enqueue(east(), D0)).toBeUndefined();
+    expect(p.pendingCount).toBe(0);
+
+    p.reconcile(baseline(5, 5, D0), [], 0, D0);
+    const control = seededDated().p;
+    const first = sent(p.enqueue(east(), D0), 'first move');
+    expect(first.seq).toBe(sent(control.enqueue(east(), D0), 'control move').seq);
+  });
+
+  it('the seeding reconcile makes predicted and head the replay of the server queue, with no slot [wr261204-x2.1]', () => {
+    const { p } = mkDated();
+    expect(p.reconcile(baseline(5, 5, D0), [east(), { Face: 'North' }], 0, D0)).toBe(false);
+    for (const [name, got] of [
+      ['predicted', p.predicted],
+      ['head', p.head],
+    ] as const) {
+      expect(got?.pos, name).toEqual({ x: 6, y: 5 });
+      expect(got?.facing, name).toBe('North');
+    }
+    expect(p.chainEndMs).toBe(Number.NEGATIVE_INFINITY);
+  });
+
+  it('enqueue dates the move from the head and the latest slot at the floored clock [wr261204-x2.1]', () => {
+    const { p, calls } = seededDated();
+    const first = sent(p.enqueue(east(), D0 + 0.6), 'first');
+    sent(p.enqueue(north(), D0 + 20.9), 'second');
+    expect(calls).toHaveLength(2);
+    expect(calls[0]).toEqual<DatedCall>({
+      state: baseline(5, 5, D0),
+      prev: null,
+      input: east(),
+      now: D0,
+    });
+    expect(calls[1]).toEqual<DatedCall>({
+      state: first.move.state,
+      prev: first.move.slot,
+      input: north(),
+      now: D0 + 20,
+    });
+  });
+
+  it('enqueue returns the rule result as the intent and the head, leaving predicted as it was [wr261204-x2.1]', () => {
+    const { p } = seededDated();
+    const intent = sent(p.enqueue(east(), D0), 'step');
+    expect(intent.op).toEqual<QueueOp>({ kind: 'Enqueue', input: east() });
+    expect(intent.move).toEqual<WasmDatedMove>({
+      state: { pos: { x: 6, y: 5 }, facing: 'East', action: 'Walking', move_started_at: D0 },
+      slot: { start_ms: D0, dur_ms: 200, kind: { Step: 'East' } },
+    });
+    expect(p.head).toEqual(intent.move.state);
+    expect(p.chainEndMs).toBe(D0 + 200);
+    expect(p.predicted).toEqual(baseline(5, 5, D0));
+    expect(p.pendingCount).toBe(1);
+  });
+
+  it('a turn holds the chain for 150 ms, and the next move is dated at its end [wr261204-x2.1]', () => {
+    const { p } = seededDated();
+    const turn = sent(p.enqueue({ Face: 'North' }, D0), 'turn');
+    expect(turn.move.slot).toEqual<WasmSlot>({
+      start_ms: D0,
+      dur_ms: 150,
+      kind: { Turn: 'North' },
+    });
+    expect(p.head?.pos).toEqual({ x: 5, y: 5 });
+    expect(p.head?.facing).toBe('North');
+    expect(p.chainEndMs).toBe(D0 + 150);
+    const step = sent(p.enqueue(north(), D0 + 10), 'step');
+    expect(step.move.slot.start_ms).toBe(D0 + 150);
+    expect(p.chainEndMs).toBe(D0 + 350);
+  });
+
+  it('seq rises strictly across enqueues [wr261204-x2.1]', () => {
+    const { p } = seededDated();
+    const a = sent(p.enqueue(east(), D0), 'a');
+    const b = sent(p.enqueue(east(), D0 + 200), 'b');
+    const c = sent(p.enqueue(east(), D0 + 400), 'c');
+    expect(b.seq).toBeGreaterThan(a.seq);
+    expect(c.seq).toBeGreaterThan(b.seq);
+  });
+
+  it('a move the rule refuses too early is declined and changes nothing [wr261204-x2.1]', () => {
+    const { p } = seededDated();
+    sent(p.enqueue(east(), D0), '1st');
+    sent(p.enqueue(east(), D0), '2nd');
+    const third = sent(p.enqueue(east(), D0), '3rd');
+    const snapshot = () => ({
+      head: p.head,
+      predicted: p.predicted,
+      chainEndMs: p.chainEndMs,
+      pending: p.pendingCount,
+      depth: p.queueDepth,
+    });
+    const before = snapshot();
+    expect(before.chainEndMs, 'PRECONDITION: the next slot would start 600 ms ahead').toBe(
+      D0 + 600,
+    );
+    expect(p.enqueue(east(), D0)).toBeUndefined();
+    expect(snapshot()).toEqual(before);
+
+    // 50 ms later the same move starts exactly 550 ms ahead: it goes, on the next seq.
+    const control = sent(p.enqueue(east(), D0 + 50), 'control');
+    expect(control.move.slot.start_ms).toBe(D0 + 600);
+    expect(control.seq).toBe(third.seq + 1);
+  });
+
+  it('enqueue is declined at the pending cap and goes again once one is acked [wr261204-x2.1]', () => {
+    const { p } = seededDated(2);
+    const a = sent(p.enqueue(east(), D0), 'a');
+    const b = sent(p.enqueue(east(), D0 + 200), 'b');
+    expect(p.enqueue(east(), D0 + 400)).toBeUndefined();
+    expect(p.head).toEqual(b.move.state);
+    expect(p.pendingCount).toBe(2);
+    expect(p.chainEndMs).toBe(D0 + 400);
+
+    p.reconcile(baseline(6, 5, D0 + 200), [], a.seq, D0 + 400);
+    expect(p.pendingCount).toBe(1);
+    expect(p.enqueue(east(), D0 + 400)).toBeDefined();
+  });
+
+  it('the pending cap is 16 by default [wr261204-x2.1]', () => {
+    const { p } = seededDated();
+    for (let i = 0; i < 16; i += 1) sent(p.enqueue(east(), D0 + i * 1_000), `move ${i}`);
+    expect(p.pendingCount).toBe(16);
+    expect(p.enqueue(east(), D0 + 16_000)).toBeUndefined();
+    expect(p.pendingCount).toBe(16);
+  });
+
+  it('drain makes each scheduled move predicted at its slot start, in order [wr261204-x2.1]', () => {
+    const { p } = seededDated();
+    const moves = [1, 2, 3].map((k) => sent(p.enqueue(east(), D0), `move ${k}`).move);
+    p.drain(D0 + 199);
+    expect(p.predicted).toEqual(moves[0]?.state);
+    expect(p.queueDepth).toBe(2);
+    p.drain(D0 + 200);
+    expect(p.predicted).toEqual(moves[1]?.state);
+    expect(p.queueDepth).toBe(1);
+  });
+
+  it('a drain past several slot starts leaves the last of them predicted [wr261204-x2.1]', () => {
+    const { p } = seededDated();
+    const moves = [1, 2, 3].map((k) => sent(p.enqueue(east(), D0), `move ${k}`).move);
+    p.drain(D0 + 450);
+    expect(p.predicted).toEqual(moves[2]?.state);
+    expect(p.queueDepth).toBe(0);
+  });
+
+  it('at the chain end with nothing scheduled, predicted turns Idle on its tile [wr261204-x2.1]', () => {
+    const { p } = seededDated();
+    const move = sent(p.enqueue(east(), D0), 'step').move;
+    p.drain(D0 + 199);
+    expect(p.predicted).toEqual(move.state);
+    p.drain(D0 + 200);
+    expect(p.predicted).toEqual<WasmCharacterState>({ ...move.state, action: 'Idle' });
+  });
+
+  it('with no slot, a drain turns a walking seed Idle [wr261204-x2.1]', () => {
+    const { p } = mkDated();
+    p.reconcile({ ...baseline(5, 5, D0), action: 'Walking' }, [], 0, D0);
+    p.drain(D0);
+    expect(p.predicted).toEqual<WasmCharacterState>(baseline(5, 5, D0));
+  });
+
+  it('drain snaps only after more than 800 ms since the previous drain, never on the first [wr261204-x2.1]', () => {
+    const { p } = seededDated();
+    expect(p.drain(D0 + 5_000).snapped, 'first drain').toBe(false);
+    expect(p.drain(D0 + 5_800).snapped, '800 ms gap').toBe(false);
+    expect(p.drain(D0 + 6_601).snapped, '801 ms gap').toBe(true);
+  });
+
+  it('a reconcile that agrees with the head keeps the schedule, its dates and predicted [wr261204-x2.1]', () => {
+    const { p } = seededDated();
+    const a = sent(p.enqueue(east(), D0), 'a');
+    const b = sent(p.enqueue(east(), D0), 'b');
+    p.drain(D0 + 10);
+    expect(p.predicted, 'PRECONDITION').toEqual(a.move.state);
+
+    // The server applied a; b is still pending, so the replay lands where the head is.
+    expect(p.reconcile(baseline(6, 5, D0 + 10), [], a.seq, D0 + 20)).toBe(false);
+    expect(p.predicted).toEqual(a.move.state);
+    expect(p.head).toEqual(b.move.state);
+    expect(p.chainEndMs).toBe(D0 + 400);
+    expect(p.pendingCount).toBe(1);
+    p.drain(D0 + 199);
+    expect(p.predicted).toEqual(a.move.state);
+    p.drain(D0 + 200);
+    expect(p.predicted).toEqual(b.move.state);
+  });
+
+  it('a correction that moves the tile drops the schedule and dates a 200 ms Jump at the floored clock [wr261204-x2.1]', () => {
+    const { p, calls } = seededDated();
+    sent(p.enqueue(east(), D0), 'a');
+    const b = sent(p.enqueue(east(), D0), 'b');
+    p.drain(D0 + 10);
+    expect(p.predicted?.pos, 'PRECONDITION').toEqual({ x: 6, y: 5 });
+
+    // The server acked both and left the character on (5,5).
+    expect(p.reconcile(baseline(5, 5, D0 + 10), [], b.seq, D0 + 50.7)).toBe(true);
+    expect(p.predicted?.pos).toEqual({ x: 5, y: 5 });
+    expect(p.head?.pos).toEqual({ x: 5, y: 5 });
+    expect(p.chainEndMs).toBe(D0 + 250);
+    expect(p.queueDepth).toBe(0);
+
+    // b's slot started at D0 + 200: dropped, it is never drawn.
+    p.drain(D0 + 210);
+    expect(p.predicted?.pos).toEqual({ x: 5, y: 5 });
+
+    calls.length = 0;
+    sent(p.enqueue(east(), D0 + 220), 'after');
+    expect(calls[0]?.prev).toEqual<WasmSlot>({ start_ms: D0 + 50, dur_ms: 200, kind: 'Jump' });
+  });
+
+  it('a correction that keeps the predicted tile drops the schedule and leaves no slot [wr261204-x2.1]', () => {
+    const { p } = seededDated();
+    const a = sent(p.enqueue(east(), D0), 'a');
+    const b = sent(p.enqueue(east(), D0), 'b');
+    p.drain(D0 + 10);
+    expect(p.dropRejected(b.seq, b.epoch)).toBe(true);
+
+    expect(p.reconcile(baseline(6, 5, D0 + 10), [], a.seq, D0 + 20)).toBe(true);
+    expect(p.predicted?.pos).toEqual({ x: 6, y: 5 });
+    expect(p.head?.pos).toEqual({ x: 6, y: 5 });
+    expect(p.head?.facing).toBe('East');
+    expect(p.chainEndMs).toBe(Number.NEGATIVE_INFINITY);
+    expect(p.queueDepth).toBe(0);
+    expect(p.pendingCount).toBe(0);
+
+    p.drain(D0 + 300);
+    expect(p.predicted?.pos).toEqual({ x: 6, y: 5 });
+    expect(p.predicted?.action).toBe('Idle');
+  });
+
+  it('dropRejected removes only its own op of that seq [wr261204-x2.1]', () => {
+    const other = seededDated().p;
+    const foreign = sent(other.enqueue(east(), D0), 'foreign');
+    const { p } = seededDated();
+    const own = sent(p.enqueue(east(), D0), 'own');
+    expect(foreign.seq, 'PRECONDITION: the same seq').toBe(own.seq);
+
+    expect(p.dropRejected(own.seq, foreign.epoch), 'foreign epoch').toBe(false);
+    expect(p.dropRejected(own.seq + 1, own.epoch), 'unknown seq').toBe(false);
+    expect(p.pendingCount).toBe(1);
+    expect(p.dropRejected(own.seq, own.epoch), 'own op').toBe(true);
+    expect(p.pendingCount).toBe(0);
+  });
+
+  it('seedSeq raises the next seq past it and never lowers it [wr261204-x2.1]', () => {
+    const { p } = seededDated();
+    p.seedSeq(41);
+    expect(sent(p.enqueue(east(), D0), 'a').seq).toBe(42);
+    p.seedSeq(5);
+    expect(sent(p.enqueue(east(), D0 + 200), 'b').seq).toBe(43);
+  });
+
+  it('outstandingSteps counts the pending ops [wr261204-x2.1]', () => {
+    const { p } = seededDated();
+    const a = sent(p.enqueue(east(), D0), 'a');
+    sent(p.enqueue(east(), D0), 'b');
+    expect(p.pendingCount).toBe(2);
+    expect(p.outstandingSteps).toBe(2);
+    p.reconcile(baseline(6, 5, D0 + 10), [], a.seq, D0 + 20);
+    expect(p.pendingCount).toBe(1);
+    expect(p.outstandingSteps).toBe(1);
   });
 });

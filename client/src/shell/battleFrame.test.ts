@@ -47,6 +47,7 @@ const EXPORTS = [
   'feedServerClock',
   'hideAllBattleViews',
   'installBattlePort',
+  'installIntroHold',
   'mountBattleFrame',
   'pumpClock',
   'pumpStillThere',
@@ -319,7 +320,7 @@ describe('shell/battleFrame', () => {
     vi.resetModules();
   });
 
-  it('exports exactly the twenty-one runtime names, with the port and owner functions typed as contracted', async () => {
+  it('exports exactly the twenty-two runtime names, with the port and owner functions typed as contracted', async () => {
     // expectTypeOf is checked by tsc over the test files and does nothing at run time.
     expectTypeOf<keyof BattleFrameModule>().toEqualTypeOf<
       | 'activeBattleView'
@@ -332,6 +333,7 @@ describe('shell/battleFrame', () => {
       | 'feedServerClock'
       | 'hideAllBattleViews'
       | 'installBattlePort'
+      | 'installIntroHold'
       | 'mountBattleFrame'
       | 'pumpClock'
       | 'pumpStillThere'
@@ -350,6 +352,9 @@ describe('shell/battleFrame', () => {
     }>();
     expectTypeOf<BattleFrameModule['installBattlePort']>().toEqualTypeOf<
       (port: BattlePort) => void
+    >();
+    expectTypeOf<BattleFrameModule['installIntroHold']>().toEqualTypeOf<
+      (held: (now: number) => boolean) => void
     >();
     expectTypeOf<BattleFrameModule['mountBattleFrame']>().toEqualTypeOf<
       (mount: HTMLElement) => void
@@ -942,6 +947,42 @@ describe('shell/battleFrame', () => {
       expect(m.bf.resultsAwaitDrain).toBeNull();
       expect(m.bf.resultsPanel?.visible).toBe(true);
       expect(m.bf.tacticsBattle?.visible).toBe(false);
+    });
+  });
+
+  describe('the intro hold', () => {
+    it('a first show waits while the installed hold answers true, asked with the performance clock, and shows on the refresh after it answers false [wr261204-x2.12]', async () => {
+      const { m } = await booted();
+      let holding = true;
+      const asked: number[] = [];
+      m.bf.installIntroHold((now) => {
+        asked.push(now);
+        return holding;
+      });
+      vi.spyOn(performance, 'now').mockReturnValue(4_242);
+      seedPvpDeploying(m, 31n);
+      m.bf.refreshBattle();
+      expect(asked.length, 'the hold is asked').toBeGreaterThan(0);
+      expect(asked.every((now) => now === 4_242)).toBe(true);
+      expect(m.bf.battleFrameShown()).toBe(false);
+      expect(m.bf.deployPanel?.visible ?? false).toBe(false);
+      holding = false;
+      m.bf.refreshBattle();
+      expect(m.bf.deployPanel?.visible).toBe(true);
+      expect(m.bf.battleFrameShown()).toBe(true);
+    });
+
+    it('a battle view already shown stays shown while the hold answers true [wr261204-x2.12]', async () => {
+      const { m } = await booted();
+      let holding = false;
+      m.bf.installIntroHold(() => holding);
+      seedPvpDeploying(m, 31n);
+      m.bf.refreshBattle();
+      expect(m.bf.deployPanel?.visible, 'fixture: the deploy panel shows').toBe(true);
+      holding = true;
+      m.bf.refreshBattle();
+      expect(m.bf.deployPanel?.visible).toBe(true);
+      expect(m.bf.battleFrameShown()).toBe(true);
     });
   });
 });

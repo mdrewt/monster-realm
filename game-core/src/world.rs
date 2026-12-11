@@ -3839,9 +3839,9 @@ mod tests {
 
     mod slot_dating {
         use super::super::{
-            apply_move, effect_due_ms, effect_is_early, future_slots, move_kind, next_slot, zone_0,
-            MoveApply, MoveKind, Slot, TooEarly, ALLOW_MS, EFFECT_LEAD_MS, MAX_SLOT_LEAD_MS,
-            MOVE_APPLY, STEP_MS, TOO_EARLY_MS, TURN_MS,
+            apply_move, apply_move_dated, effect_due_ms, effect_is_early, future_slots, move_kind,
+            next_slot, zone_0, DatedMove, MoveApply, MoveKind, Slot, TooEarly, ALLOW_MS,
+            EFFECT_LEAD_MS, MAX_SLOT_LEAD_MS, MOVE_APPLY, STEP_MS, TOO_EARLY_MS, TURN_MS,
         };
         use crate::types::{ActionState, CharacterState, Direction, Millis, MoveInput, TilePos};
         use proptest::prelude::*;
@@ -3904,10 +3904,10 @@ mod tests {
             assert_eq!(black_box(MAX_SLOT_LEAD_MS), 750, "MAX_SLOT_LEAD_MS");
         }
 
-        /// The build ships with the zone tick applying a queued move.
+        /// The build ships with the reducer that accepts a move applying it.
         #[test]
-        fn the_shipped_move_apply_mode_is_tick_wr261204_x1() {
-            assert_eq!(black_box(MOVE_APPLY), MoveApply::Tick);
+        fn the_shipped_move_apply_mode_is_accept_wr261204_x2_1() {
+            assert_eq!(black_box(MOVE_APPLY), MoveApply::Accept);
         }
 
         // --- durations -----------------------------------------------------
@@ -4380,6 +4380,219 @@ mod tests {
                 now in -1_000_000i64..1_000_000,
             ) {
                 prop_assert_eq!(effect_is_early(start, now), now < effect_due_ms(start));
+            }
+        }
+
+        // --- apply_move_dated -------------------------------------------------
+
+        fn dated(
+            state: CharacterState,
+            prev: Option<Slot>,
+            input: MoveInput,
+            now_ms: i64,
+        ) -> Result<DatedMove, TooEarly> {
+            apply_move_dated(&state, prev, input, &zone_0(), now_ms)
+        }
+
+        fn walking_at(x: i32, y: i32, facing: Direction, since: i64) -> CharacterState {
+            CharacterState {
+                pos: TilePos { x, y },
+                facing,
+                action: ActionState::Walking,
+                move_started_at: Millis(since),
+            }
+        }
+
+        /// A step from rest is a 200 ms Step dated now; the tile moves, stamped at the slot start.
+        #[test]
+        fn a_dated_step_from_rest_is_a_200_ms_step_dated_now_wr261204_x2_1() {
+            let got = dated(at(1, 1, E), None, MoveInput::Step(E), 7_000)
+                .expect("a step from rest is accepted");
+            assert_eq!(
+                got.slot,
+                Slot {
+                    start_ms: 7_000,
+                    dur_ms: 200,
+                    kind: MoveKind::Step(E),
+                }
+            );
+            assert_eq!(got.state, walking_at(2, 1, E, 7_000));
+        }
+
+        /// A press of an unfaced direction is a 150 ms Turn dated now that keeps the tile.
+        #[test]
+        fn a_dated_press_of_an_unfaced_direction_is_a_150_ms_turn_wr261204_x2_1() {
+            let got = dated(at(1, 1, N), None, MoveInput::Face(E), 7_000)
+                .expect("a turn from rest is accepted");
+            assert_eq!(
+                got.slot,
+                Slot {
+                    start_ms: 7_000,
+                    dur_ms: 150,
+                    kind: MoveKind::Turn(E),
+                }
+            );
+            assert_eq!(
+                got.state,
+                CharacterState {
+                    pos: TilePos { x: 1, y: 1 },
+                    facing: E,
+                    action: ActionState::Idle,
+                    move_started_at: Millis(7_000),
+                }
+            );
+        }
+
+        /// A step into a wall is a 200 ms Bump that keeps the tile and faces the wall.
+        #[test]
+        fn a_dated_step_into_a_wall_is_a_200_ms_bump_wr261204_x2_1() {
+            let got = dated(at(1, 1, E), None, MoveInput::Step(N), 7_000)
+                .expect("a bump from rest is accepted");
+            assert_eq!(
+                got.slot,
+                Slot {
+                    start_ms: 7_000,
+                    dur_ms: 200,
+                    kind: MoveKind::Bump(N),
+                }
+            );
+            assert_eq!(
+                got.state,
+                CharacterState {
+                    pos: TilePos { x: 1, y: 1 },
+                    facing: N,
+                    action: ActionState::Idle,
+                    move_started_at: Millis(7_000),
+                }
+            );
+        }
+
+        /// A continuation up to 50 ms after the previous end is dated and stamped at that end.
+        #[test]
+        fn a_dated_continuation_within_50_ms_is_stamped_at_the_previous_end_wr261204_x2_1() {
+            for now in [PREV_END - 100, PREV_END, PREV_END + 50] {
+                let got = dated(
+                    walking_at(2, 1, E, PREV_START),
+                    Some(step_e()),
+                    MoveInput::Step(E),
+                    now,
+                )
+                .expect("a continuation is accepted");
+                assert_eq!(
+                    got.slot,
+                    Slot {
+                        start_ms: 10_200,
+                        dur_ms: 200,
+                        kind: MoveKind::Step(E),
+                    },
+                    "at {now}"
+                );
+                assert_eq!(got.state, walking_at(3, 1, E, 10_200), "at {now}");
+            }
+        }
+
+        /// One ms past the allowance a continuation is dated and stamped at its accept time.
+        #[test]
+        fn a_dated_continuation_51_ms_late_is_dated_and_stamped_now_wr261204_x2_1() {
+            let now = PREV_END + 51;
+            let got = dated(
+                walking_at(2, 1, E, PREV_START),
+                Some(step_e()),
+                MoveInput::Step(E),
+                now,
+            )
+            .expect("a late continuation is accepted");
+            assert_eq!(got.slot.start_ms, 10_251);
+            assert_eq!(got.state, walking_at(3, 1, E, 10_251));
+        }
+
+        /// A move whose slot would start more than 550 ms ahead is refused too early.
+        #[test]
+        fn a_dated_move_more_than_550_ms_ahead_is_too_early_wr261204_x2_1() {
+            let now = 20_000;
+            for (input, case) in [
+                (MoveInput::Step(E), "continuation"),
+                (MoveInput::Face(N), "turn"),
+            ] {
+                assert_eq!(
+                    dated(
+                        walking_at(2, 1, E, now),
+                        Some(prev_ending_at(now + 551)),
+                        input,
+                        now,
+                    ),
+                    Err(TooEarly),
+                    "{case}"
+                );
+            }
+        }
+
+        /// A move whose slot starts exactly 550 ms ahead is accepted and stamped at that start.
+        #[test]
+        fn a_dated_move_exactly_550_ms_ahead_is_accepted_wr261204_x2_1() {
+            let now = 20_000;
+            let got = dated(
+                walking_at(2, 1, E, now),
+                Some(prev_ending_at(now + 550)),
+                MoveInput::Step(E),
+                now,
+            )
+            .expect("a move 550 ms ahead is accepted");
+            assert_eq!(got.slot.start_ms, 20_550);
+            assert_eq!(got.state.move_started_at, Millis(20_550));
+        }
+
+        fn input_of(k: u8, d: u8) -> MoveInput {
+            match k {
+                0 => MoveInput::Step(dir(d)),
+                1 => MoveInput::Face(dir(d)),
+                _ => MoveInput::Jump,
+            }
+        }
+
+        proptest! {
+            /// The dated rule equals apply_move, move_kind and next_slot composed by hand.
+            #[test]
+            fn apply_move_dated_equals_the_three_rules_composed_wr261204_x2_1(
+                (x, y) in (-2i32..32, -2i32..20),
+                (facing, action) in (0u8..4, 0u8..3),
+                started in any::<i64>(),
+                has_prev in any::<bool>(),
+                prev_offset in -1_000i64..1_000,
+                prev_dur in prop_oneof![Just(150i64), Just(200i64)],
+                (pk, pd) in (0u8..4, 0u8..4),
+                (ik, id) in (0u8..3, 0u8..4),
+                now in -1_000_000_000i64..1_000_000_000,
+            ) {
+                let map = zone_0();
+                let state = CharacterState {
+                    pos: TilePos { x, y },
+                    facing: dir(facing),
+                    action: crate::types::action_from_code(action).expect("a code in 0..3"),
+                    move_started_at: Millis(started),
+                };
+                let prev = has_prev.then_some(Slot {
+                    start_ms: now + prev_offset,
+                    dur_ms: prev_dur,
+                    kind: kind_of(pk, pd),
+                });
+                let input = input_of(ik, id);
+
+                let applied = apply_move(&state, input, &map, Millis(now));
+                let kind = move_kind(&state, input, &applied);
+                let want = next_slot(prev, kind, now).map(|start_ms| DatedMove {
+                    state: CharacterState {
+                        move_started_at: Millis(start_ms),
+                        ..applied
+                    },
+                    slot: Slot {
+                        start_ms,
+                        dur_ms: kind.dur_ms(),
+                        kind,
+                    },
+                });
+
+                prop_assert_eq!(apply_move_dated(&state, prev, input, &map, now), want);
             }
         }
     }

@@ -74,6 +74,54 @@ const H = vi.hoisted(() => ({
 // `tactics_deploy_slots`, an auto-pass forfeit of 4).
 vi.mock('../../client-wasm/pkg/client_wasm.js', () => ({
   ...wasmPkgWalkingMock({ interact: (...args: unknown[]) => H.interact(...args) }),
+  // The movement timings and the dated rule the cadence sender reads: a turn of 150 ms, a step of
+  // 200 ms dated at the later of the previous slot's end and now, refused 'too early' past 550 ms.
+  turn_ms: () => 150,
+  allow_ms: () => 50,
+  too_early_ms: () => 550,
+  held_ttl_ms: () => 1_000,
+  next_slot: (prev: { start_ms: number; dur_ms: number } | null, _kind: unknown, now: unknown) => {
+    const at = Number(now);
+    const start =
+      prev === null || prev === undefined ? at : Math.max(prev.start_ms + prev.dur_ms, at);
+    if (start > at + 550) throw 'too early';
+    return BigInt(start);
+  },
+  apply_move_dated: (
+    state: { pos: { x: number; y: number }; facing: string },
+    prev: { start_ms: number; dur_ms: number } | null,
+    input: 'Jump' | { Step: string } | { Face: string },
+    now: unknown,
+  ) => {
+    const at = Math.floor(Number(now));
+    const turn = input !== 'Jump' && 'Face' in input && input.Face !== state.facing;
+    const dir = input === 'Jump' ? state.facing : 'Face' in input ? input.Face : input.Step;
+    const dur = turn ? 150 : 200;
+    const start =
+      prev === null || prev === undefined ? at : Math.max(prev.start_ms + prev.dur_ms, at);
+    if (start > at + 550) throw 'too early';
+    const delta: Record<string, [number, number]> = {
+      North: [0, -1],
+      South: [0, 1],
+      East: [1, 0],
+      West: [-1, 0],
+    };
+    const [dx, dy] = turn || input === 'Jump' ? [0, 0] : (delta[dir] ?? [0, 0]);
+    return {
+      state: {
+        ...state,
+        facing: dir,
+        action: turn ? 'Idle' : input === 'Jump' ? 'Jumping' : 'Walking',
+        pos: { x: state.pos.x + dx, y: state.pos.y + dy },
+        move_started_at: start,
+      },
+      slot: {
+        start_ms: start,
+        dur_ms: dur,
+        kind: input === 'Jump' ? 'Jump' : turn ? { Turn: dir } : { Step: dir },
+      },
+    };
+  },
   tactics_map: () => ({
     width: 7,
     height: 5,
@@ -153,7 +201,9 @@ function recordListeners(target: EventTarget): void {
 
 let opts: ConnectionOptions;
 
-async function boot(): Promise<void> {
+/** Boot main.ts on the movement sender `sender` (the ack-paced one unless a test names another). */
+async function boot(sender: 'ack' | 'cadence' = 'ack'): Promise<void> {
+  vi.stubEnv('VITE_MR_MOVE_SENDER', sender);
   H.connectOpts = null;
   H.sends = [];
   H.calls = [];
@@ -176,8 +226,8 @@ async function boot(): Promise<void> {
   );
 }
 
-async function bootReady(): Promise<void> {
-  await boot();
+async function bootReady(sender: 'ack' | 'cadence' = 'ack'): Promise<void> {
+  await boot(sender);
   opts.onReady(H.identity);
 }
 
@@ -463,6 +513,7 @@ describe('main.ts reconnect closes through the stack (runtime, so-1)', { sequent
     while (restorers.length > 0) restorers.pop()?.();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
     raf.cb = null;
     window.history.replaceState(null, '', '/');
     document.body.replaceChildren();
@@ -1250,5 +1301,73 @@ describe('main.ts reconnect closes through the stack (runtime, so-1)', { sequent
     reconnect();
 
     expect(overlay.style.display, 'the session overlay is cleared').toBe('none');
+  });
+});
+
+describe('main.ts rejoin release on the cadence sender', { sequential: true }, () => {
+  afterEach(() => {
+    for (const r of recorded) r.target.removeEventListener(r.type, r.handler, r.options);
+    recorded = [];
+    while (restorers.length > 0) restorers.pop()?.();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    raf.cb = null;
+    window.history.replaceState(null, '', '/');
+    document.body.replaceChildren();
+  });
+
+  it('the first connection sends no releaseMove when its snapshot holds the own player row [wr261204-x2.11]', async () => {
+    await bootReady('cadence');
+    server(1000);
+    opts.onHydrated();
+    await flush();
+    expect(callsOf('releaseMove')).toEqual([]);
+  });
+
+  it('a reconnect of the same identity whose snapshot holds the own player row sends exactly one releaseMove, and a later hydration none [wr261204-x2.11]', async () => {
+    await bootReady('cadence');
+    server(1000);
+    opts.onHydrated();
+    opts.store.reset();
+    reconnect();
+    server(1100);
+    opts.onHydrated();
+    await flush();
+    expect(callsOf('releaseMove')).toEqual([{ name: 'releaseMove', args: {} }]);
+    server(1200);
+    opts.onHydrated();
+    await flush();
+    expect(callsOf('releaseMove')).toHaveLength(1);
+  });
+
+  it('a reconnect whose snapshot holds no own player row sends no releaseMove [wr261204-x2.11]', async () => {
+    await bootReady('cadence');
+    server(1000);
+    opts.onHydrated();
+    opts.store.reset();
+    reconnect();
+    opts.onHydrated();
+    await flush();
+    expect(callsOf('releaseMove')).toEqual([]);
+  });
+
+  it('a reconnect under another identity sends no releaseMove although its player row is in the snapshot [wr261204-x2.11]', async () => {
+    await bootReady('cadence');
+    server(1000);
+    opts.onHydrated();
+    opts.store.reset();
+    const first = H.identity;
+    const other = 'cd'.repeat(32);
+    try {
+      opts.onReconnect(other);
+      H.identity = other;
+      server(1100);
+      opts.onHydrated();
+      await flush();
+    } finally {
+      H.identity = first;
+    }
+    expect(callsOf('releaseMove')).toEqual([]);
   });
 });
