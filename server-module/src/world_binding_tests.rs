@@ -6911,3 +6911,724 @@ mod names_reset_the_host_check {
         assert_reset(&ticks, &[SEEDED_ID], "the owner's valid call");
     }
 }
+
+// =====================================================================================
+// An identity that owns a character keeps its checked account through an unbind or a drop.
+// =====================================================================================
+
+mod character_owner {
+    use super::*;
+    use crate::access::REJECT_NOT_ADMITTED;
+    use crate::schema::{LastPosition, Player};
+
+    const RULES: [WorldAccessRule; 3] = [
+        WorldAccessRule::Open,
+        WorldAccessRule::Password,
+        WorldAccessRule::Allowlist,
+    ];
+
+    /// What an unbind writes for a character owner holding a binding and a nonce.
+    const UNBIND_KEEPS: [&str; 2] = ["world_binding", "world_bind_nonce"];
+    /// What the owner's drop writes for a character owner holding a binding, a nonce, an
+    /// admission row and a listed handle.
+    const DROP_KEEPS: [&str; 4] = [
+        "world_binding",
+        "world_bind_nonce",
+        "world_admission",
+        "world_allowlist",
+    ];
+    /// What either call writes for an identity holding an account row, a re-check, an
+    /// admission row, a binding and a nonce, and no character.
+    const ERASES: [&str; 5] = [
+        "world_account",
+        "recheck_schedule",
+        "world_admission",
+        "world_binding",
+        "world_bind_nonce",
+    ];
+
+    /// The two shapes of a character: a `player` row alone, or a saved position (a row
+    /// `account_has_game_data` counts) alone with no `player` row.
+    #[derive(Clone, Copy, Debug)]
+    enum Shape {
+        PlayerRow,
+        GameData,
+    }
+
+    const SHAPES: [Shape; 2] = [Shape::PlayerRow, Shape::GameData];
+
+    /// The two calls that erase an account: the identity's own unbind, and the owner's drop.
+    #[derive(Clone, Copy, Debug)]
+    enum Reducer {
+        Unbind,
+        Drop,
+    }
+
+    const REDUCERS: [Reducer; 2] = [Reducer::Unbind, Reducer::Drop];
+
+    /// The character tables, registered read-only on their key: a write to one aborts the test.
+    struct Chars<'a> {
+        players: Handle<'a, Player>,
+        saved: Handle<'a, LastPosition>,
+    }
+
+    fn alice_row() -> WorldAccount {
+        account_row(alice(), HANDLE, true, T0 - 9_000)
+    }
+
+    fn bob_row() -> WorldAccount {
+        account_row(bob(), OTHER_HANDLE, true, T0 - 8_000)
+    }
+
+    fn owner_row() -> WorldAccount {
+        account_row(owner(), OWNER_HANDLE, true, T0 - 7_000)
+    }
+
+    fn alice_binding() -> BindingView {
+        bview(alice(), SUB, T0 - 1_000, true, dev_kid())
+    }
+
+    fn bob_binding() -> BindingView {
+        bview(bob(), OTHER_SUB, T0 - 5_000, true, dev_kid())
+    }
+
+    fn alice_nonce() -> NonceView {
+        nview(alice(), NONCE_A, NONCE_EXPIRES)
+    }
+
+    fn bob_nonce() -> NonceView {
+        nview(bob(), NONCE_B, NONCE_EXPIRES)
+    }
+
+    /// The identities holding an admission row, sorted.
+    fn admitted(w: &W<'_>) -> Vec<[u8; 32]> {
+        sorted(
+            w.admission
+                .rows()
+                .into_iter()
+                .map(|r| r.identity.to_byte_array())
+                .collect(),
+        )
+    }
+
+    /// [`valid_world`] under `rule`, `world_admission` writable, the character tables
+    /// registered. [`alice`] holds an entitled account row under [`HANDLE`] checked at a past
+    /// instant, an armed re-check, an admission row, a binding to [`SUB`] and [`NONCE_A`]; the
+    /// bystander [`bob`] holds the same under [`OTHER_HANDLE`] (its binding and nonce are
+    /// [`valid_world`]'s). Both handles are listed under every rule. Nobody owns a character.
+    fn character_world(fx: &Fixture, rule: WorldAccessRule) -> (W<'_>, Chars<'_>) {
+        let w = valid_world(fx);
+        let _ = fx
+            .table::<WorldAdmission>("world_admission", "identity", |r| r.identity)
+            .unique()
+            .writable();
+        let chars = Chars {
+            players: fx
+                .table::<Player>("player", "identity", |r| r.identity)
+                .unique(),
+            saved: fx
+                .table::<LastPosition>("last_position", "owner_identity", |r| r.owner_identity)
+                .unique(),
+        };
+        w.access.seed(&rule_row(rule));
+        w.accounts.seed(&alice_row());
+        w.accounts.seed(&bob_row());
+        w.rechecks.seed(&recheck_row(alice(), 1));
+        w.rechecks.seed(&recheck_row(bob(), 2));
+        w.admission.seed(&admission_row(alice()));
+        w.admission.seed(&admission_row(bob()));
+        w.binding
+            .seed(&binding_row(alice(), SUB, T0 - 1_000, true, dev_kid()));
+        seed_allowed(&w, &[HANDLE, OTHER_HANDLE]);
+        assert_eq!(
+            admitted(&w),
+            sorted(vec![alice().to_byte_array(), bob().to_byte_array()]),
+            "fixture: alice and bob hold an admission row"
+        );
+        assert_eq!(
+            encs(&w.rechecks.rows()),
+            encs(&[recheck_row(alice(), 1), recheck_row(bob(), 2)]),
+            "fixture: alice's and bob's re-checks are armed"
+        );
+        assert_eq!(
+            allowed(&w),
+            sorted(strings(&[HANDLE, OTHER_HANDLE])),
+            "fixture: both handles are listed"
+        );
+        (w, chars)
+    }
+
+    /// `who` owns a character of `shape`: a `player` row, or a saved position.
+    fn give_character(fx: &Fixture, chars: &Chars<'_>, who: Identity, shape: Shape) {
+        match shape {
+            Shape::PlayerRow => chars.players.seed(&Player {
+                identity: who,
+                entity_id: u64::from(who.to_byte_array()[0]),
+                name: "Ada".to_string(),
+                online: true,
+                discriminator: 0,
+                lead_level: 0,
+            }),
+            Shape::GameData => chars.saved.seed(&LastPosition {
+                owner_identity: who,
+                zone_id: 1,
+                tile_x: 7,
+                tile_y: 9,
+                facing: game_core::Direction::West,
+                ready_at_ms: 0,
+            }),
+        }
+        assert!(owns(fx, who), "fixture: {shape:?} is a character");
+    }
+
+    /// `crate::accounts::owns_character` for `who`.
+    fn owns(fx: &Fixture, who: Identity) -> bool {
+        call(fx, who, T0, |ctx| crate::accounts::owns_character(ctx, who))
+    }
+
+    /// `reducer` erases `who`'s account: `who` unbinds itself, or the owner drops it.
+    fn erase(fx: &Fixture, reducer: Reducer, who: Identity, ms: i64) -> Result<(), String> {
+        match reducer {
+            Reducer::Unbind => unbind(fx, who, ms),
+            Reducer::Drop => drop_binding_of(fx, owner(), who, ms),
+        }
+    }
+
+    /// What `reducer` writes for a character owner holding a binding, a nonce, an admission
+    /// row and a listed handle.
+    fn kept_changes(reducer: Reducer) -> &'static [&'static str] {
+        match reducer {
+            Reducer::Unbind => &UNBIND_KEEPS,
+            Reducer::Drop => &DROP_KEEPS,
+        }
+    }
+
+    /// [`footprint`] and the character tables, with their write counts.
+    fn everything(fx: &Fixture, w: &W<'_>, chars: &Chars<'_>) -> Footprint {
+        let mut all = footprint(fx, w);
+        all.push((
+            "player",
+            encs(&chars.players.rows()),
+            fx.writes_to("player"),
+        ));
+        all.push((
+            "last_position",
+            encs(&chars.saved.rows()),
+            fx.writes_to("last_position"),
+        ));
+        all
+    }
+
+    /// `fp` without the entries of the tables in `changed`.
+    fn but(fp: &Footprint, changed: &[&str]) -> Footprint {
+        fp.iter()
+            .filter(|(table, _, _)| !changed.contains(table))
+            .cloned()
+            .collect()
+    }
+
+    /// `act` answers `Ok`; every table outside `changed` then holds what it held before, with
+    /// no write call.
+    fn assert_only(
+        fx: &Fixture,
+        w: &W<'_>,
+        chars: &Chars<'_>,
+        changed: &[&str],
+        label: &str,
+        act: impl FnOnce() -> Result<(), String>,
+    ) {
+        fx.reset_writes();
+        let before = everything(fx, w, chars);
+        assert_eq!(act(), Ok(()), "{label}");
+        assert_eq!(
+            but(&everything(fx, w, chars), changed),
+            but(&before, changed),
+            "{label}: every other table as it was, with no write call"
+        );
+    }
+
+    // --- The account row and its re-check stay --------------------------------------------
+
+    /// Under every rule, a caller that owns a character (a `player` row alone, or game data
+    /// alone) unbinds: its account row and re-check stay byte for byte, its binding and nonce
+    /// go, and nothing else is written: its admission row, the list, the bystander's rows,
+    /// the character tables.
+    ///
+    /// kills: the row erased (no change at all); the row kept only for a `player` row, or only
+    /// for game data; the row kept but restamped or its entitlement cleared; the re-check
+    /// disarmed; the admission row withdrawn or the list written by the unbind; the binding or
+    /// the nonce kept; the bystander's rows touched.
+    #[test]
+    fn an_unbind_by_a_character_owner_keeps_its_account_row_and_recheck_wr261211c_e1() {
+        for rule in RULES {
+            for shape in SHAPES {
+                let label = format!("{rule:?}, {shape:?}");
+                let fx = fixture();
+                let (w, chars) = character_world(&fx, rule);
+                give_character(&fx, &chars, alice(), shape);
+                assert_only(&fx, &w, &chars, &UNBIND_KEEPS, &label, || {
+                    unbind(&fx, alice(), BIND_AT)
+                });
+                assert_eq!(
+                    encs(&w.accounts.rows()),
+                    encs(&[alice_row(), bob_row()]),
+                    "{label}: alice's account row stays byte for byte"
+                );
+                assert_eq!(
+                    encs(&w.rechecks.rows()),
+                    encs(&[recheck_row(alice(), 1), recheck_row(bob(), 2)]),
+                    "{label}: alice's re-check stays armed"
+                );
+                assert_eq!(
+                    bindings(&w),
+                    vec![bob_binding()],
+                    "{label}: alice's binding goes"
+                );
+                assert_eq!(nonces(&w), vec![bob_nonce()], "{label}: alice's nonce goes");
+            }
+        }
+    }
+
+    /// Under every rule, the owner drops an identity that owns a character (either shape):
+    /// its account row and re-check stay byte for byte; its binding, nonce and admission row
+    /// go; its handle leaves the list while the bystander's stays; nothing else is written.
+    ///
+    /// kills: the row erased (no change at all); the row kept for one shape only; the row
+    /// kept but changed or its re-check disarmed; the admission row kept; the handle left
+    /// listed, or delisted under `Allowlist` only; the bystander's handle delisted; the
+    /// binding or the nonce kept.
+    #[test]
+    fn the_owners_drop_of_a_character_owner_keeps_its_row_and_delists_its_handle_wr261211c_e1() {
+        for rule in RULES {
+            for shape in SHAPES {
+                let label = format!("{rule:?}, {shape:?}");
+                let fx = fixture();
+                let (w, chars) = character_world(&fx, rule);
+                give_character(&fx, &chars, alice(), shape);
+                assert_only(&fx, &w, &chars, &DROP_KEEPS, &label, || {
+                    drop_binding_of(&fx, owner(), alice(), BIND_AT)
+                });
+                assert_eq!(
+                    encs(&w.accounts.rows()),
+                    encs(&[alice_row(), bob_row()]),
+                    "{label}: alice's account row stays byte for byte"
+                );
+                assert_eq!(
+                    encs(&w.rechecks.rows()),
+                    encs(&[recheck_row(alice(), 1), recheck_row(bob(), 2)]),
+                    "{label}: alice's re-check stays armed"
+                );
+                assert_eq!(
+                    bindings(&w),
+                    vec![bob_binding()],
+                    "{label}: alice's binding goes"
+                );
+                assert_eq!(nonces(&w), vec![bob_nonce()], "{label}: alice's nonce goes");
+                assert_eq!(
+                    admitted(&w),
+                    vec![bob().to_byte_array()],
+                    "{label}: alice's admission row goes; bob's stays"
+                );
+                assert_eq!(
+                    allowed(&w),
+                    strings(&[OTHER_HANDLE]),
+                    "{label}: alice's handle leaves the list; bob's stays"
+                );
+            }
+        }
+    }
+
+    // --- No character: the account is erased (controls) -----------------------------------
+
+    /// Control (passes on the base code), the pair of the unbind test above on the same
+    /// world with no character: the caller's account row and re-check go, its admission row
+    /// is withdrawn, its binding and nonce go, and the list is not written.
+    ///
+    /// kills: the row kept for every identity, character or not.
+    #[test]
+    fn control_an_unbind_with_no_character_erases_the_account_row_wr261211c_e1() {
+        for rule in RULES {
+            let label = format!("{rule:?}");
+            let fx = fixture();
+            let (w, chars) = character_world(&fx, rule);
+            assert!(!owns(&fx, alice()), "fixture: alice owns no character");
+            assert_only(&fx, &w, &chars, &ERASES, &label, || {
+                unbind(&fx, alice(), BIND_AT)
+            });
+            assert_eq!(
+                encs(&w.accounts.rows()),
+                encs(&[bob_row()]),
+                "{label}: alice's account row goes"
+            );
+            assert_eq!(
+                encs(&w.rechecks.rows()),
+                encs(&[recheck_row(bob(), 2)]),
+                "{label}: alice's re-check goes"
+            );
+            assert_eq!(
+                admitted(&w),
+                vec![bob().to_byte_array()],
+                "{label}: alice's admission row goes with the account row"
+            );
+            assert_eq!(bindings(&w), vec![bob_binding()]);
+            assert_eq!(nonces(&w), vec![bob_nonce()]);
+        }
+    }
+
+    /// Control (passes on the base code), the pair of the drop test above on the same world
+    /// with no character: the named identity's account row and re-check go, its admission row
+    /// is withdrawn, its binding and nonce go, and the list is not written.
+    ///
+    /// kills: the row kept for every identity, character or not; the list written for an
+    /// identity whose account row goes.
+    #[test]
+    fn control_the_owners_drop_with_no_character_erases_the_account_row_wr261211c_e1() {
+        for rule in RULES {
+            let label = format!("{rule:?}");
+            let fx = fixture();
+            let (w, chars) = character_world(&fx, rule);
+            assert!(!owns(&fx, alice()), "fixture: alice owns no character");
+            assert_only(&fx, &w, &chars, &ERASES, &label, || {
+                drop_binding_of(&fx, owner(), alice(), BIND_AT)
+            });
+            assert_eq!(
+                encs(&w.accounts.rows()),
+                encs(&[bob_row()]),
+                "{label}: alice's account row goes"
+            );
+            assert_eq!(
+                encs(&w.rechecks.rows()),
+                encs(&[recheck_row(bob(), 2)]),
+                "{label}: alice's re-check goes"
+            );
+            assert_eq!(
+                admitted(&w),
+                vec![bob().to_byte_array()],
+                "{label}: alice's admission row goes with the account row"
+            );
+            assert_eq!(bindings(&w), vec![bob_binding()]);
+            assert_eq!(nonces(&w), vec![bob_nonce()]);
+        }
+    }
+
+    // --- The drop reads the named identity, never the caller --------------------------------
+
+    /// Control (passes on the base code), the pair of the next test: the owner holds an
+    /// account row and owns a character, the named identity owns none. The named identity's
+    /// row and re-check go; the owner's stay byte for byte.
+    ///
+    /// kills: the decision made on the caller (the named identity's row kept because the
+    /// owner owns a character).
+    #[test]
+    fn the_drop_erases_the_named_identity_when_only_the_owner_owns_a_character_wr261211c_e1() {
+        for shape in SHAPES {
+            let label = format!("{shape:?}");
+            let fx = fixture();
+            let (w, chars) = character_world(&fx, WorldAccessRule::Password);
+            w.accounts.seed(&owner_row());
+            w.rechecks.seed(&recheck_row(owner(), 3));
+            give_character(&fx, &chars, owner(), shape);
+            assert!(!owns(&fx, alice()), "fixture: alice owns no character");
+            assert_only(&fx, &w, &chars, &ERASES, &label, || {
+                drop_binding_of(&fx, owner(), alice(), BIND_AT)
+            });
+            assert_eq!(
+                encs(&w.accounts.rows()),
+                encs(&[bob_row(), owner_row()]),
+                "{label}: alice's row goes; the owner's stays byte for byte"
+            );
+            assert_eq!(
+                encs(&w.rechecks.rows()),
+                encs(&[recheck_row(bob(), 2), recheck_row(owner(), 3)]),
+                "{label}: alice's re-check goes; the owner's stays"
+            );
+        }
+    }
+
+    /// The owner holds an account row with a listed handle and owns no character; the named
+    /// identity owns one. The named identity's row stays byte for byte, and the owner's row,
+    /// re-check and listed handle stay too.
+    ///
+    /// kills: the decision made on the caller (the named identity's row erased because the
+    /// owner owns no character); the caller's handle delisted in place of the named one's.
+    #[test]
+    fn the_drop_keeps_the_named_identity_that_owns_a_character_wr261211c_e1() {
+        for shape in SHAPES {
+            let label = format!("{shape:?}");
+            let fx = fixture();
+            let (w, chars) = character_world(&fx, WorldAccessRule::Password);
+            w.accounts.seed(&owner_row());
+            w.rechecks.seed(&recheck_row(owner(), 3));
+            seed_allowed(&w, &[OWNER_HANDLE]);
+            give_character(&fx, &chars, alice(), shape);
+            assert!(!owns(&fx, owner()), "fixture: the owner owns no character");
+            assert_only(&fx, &w, &chars, &DROP_KEEPS, &label, || {
+                drop_binding_of(&fx, owner(), alice(), BIND_AT)
+            });
+            assert_eq!(
+                encs(&w.accounts.rows()),
+                encs(&[alice_row(), bob_row(), owner_row()]),
+                "{label}: alice's row stays byte for byte, and the owner's"
+            );
+            assert_eq!(
+                encs(&w.rechecks.rows()),
+                encs(&[
+                    recheck_row(alice(), 1),
+                    recheck_row(bob(), 2),
+                    recheck_row(owner(), 3)
+                ]),
+                "{label}: every re-check stays"
+            );
+            assert_eq!(
+                allowed(&w),
+                sorted(strings(&[OTHER_HANDLE, OWNER_HANDLE])),
+                "{label}: alice's handle leaves the list; the owner's and bob's stay"
+            );
+        }
+    }
+
+    // --- The owner's own identity keeps its listed handle -----------------------------------
+
+    /// Under `Allowlist`, the owner drops its own identity, which holds an account row with a
+    /// listed handle, an armed re-check, a binding and a nonce, and owns a character: its row
+    /// and re-check stay byte for byte, its handle stays listed and `world_allowlist` sees no
+    /// write call; its binding and nonce go.
+    ///
+    /// kills: the owner's own handle delisted by its drop; the owner's row erased.
+    #[test]
+    fn the_owner_dropping_its_own_character_owner_keeps_its_listed_handle_wr261211c_e1() {
+        for shape in SHAPES {
+            let label = format!("{shape:?}");
+            let fx = fixture();
+            let (w, chars) = character_world(&fx, WorldAccessRule::Allowlist);
+            w.accounts.seed(&owner_row());
+            w.rechecks.seed(&recheck_row(owner(), 3));
+            w.binding.seed(&binding_row(
+                owner(),
+                THIRD_SUB,
+                T0 - 2_000,
+                true,
+                dev_kid(),
+            ));
+            w.nonce.seed(&nonce_row(owner(), NONCE_C, NONCE_EXPIRES));
+            seed_allowed(&w, &[OWNER_HANDLE]);
+            give_character(&fx, &chars, owner(), shape);
+            assert_only(&fx, &w, &chars, &UNBIND_KEEPS, &label, || {
+                drop_binding_of(&fx, owner(), owner(), BIND_AT)
+            });
+            assert_eq!(
+                encs(&w.accounts.rows()),
+                encs(&[alice_row(), bob_row(), owner_row()]),
+                "{label}: the owner's row stays byte for byte"
+            );
+            assert_eq!(
+                encs(&w.rechecks.rows()),
+                encs(&[
+                    recheck_row(alice(), 1),
+                    recheck_row(bob(), 2),
+                    recheck_row(owner(), 3)
+                ]),
+                "{label}: the owner's re-check stays"
+            );
+            assert_eq!(
+                allowed(&w),
+                sorted(strings(&[HANDLE, OTHER_HANDLE, OWNER_HANDLE])),
+                "{label}: the owner's handle stays listed"
+            );
+            assert_eq!(
+                fx.writes_to("world_allowlist"),
+                0,
+                "{label}: no write call on the list"
+            );
+            assert_eq!(
+                bindings(&w),
+                sorted(vec![alice_binding(), bob_binding()]),
+                "{label}: the owner's binding goes"
+            );
+            assert_eq!(
+                nonces(&w),
+                sorted(vec![alice_nonce(), bob_nonce()]),
+                "{label}: the owner's nonce goes"
+            );
+        }
+    }
+
+    // --- A kept row is kept exactly ---------------------------------------------------------
+
+    /// A character owner's row that says host and not entitled stays exactly so through
+    /// either call.
+    ///
+    /// kills: `is_host` reset on the kept row; `entitled` set or reset on the kept row.
+    #[test]
+    fn a_kept_host_row_that_is_not_entitled_stays_exactly_so_wr261211c_e1() {
+        let host_row = WorldAccount {
+            entitled: false,
+            is_host: true,
+            ..alice_row()
+        };
+        for reducer in REDUCERS {
+            let label = format!("{reducer:?}");
+            let fx = fixture();
+            let (w, chars) = character_world(&fx, WorldAccessRule::Open);
+            assert_eq!(
+                w.accounts.remove(alice()),
+                1,
+                "fixture: alice's default row goes"
+            );
+            w.accounts.seed(&host_row);
+            give_character(&fx, &chars, alice(), Shape::PlayerRow);
+            assert_only(&fx, &w, &chars, kept_changes(reducer), &label, || {
+                erase(&fx, reducer, alice(), BIND_AT)
+            });
+            assert_eq!(
+                encs(&w.accounts.rows()),
+                sorted(vec![enc(&host_row), enc(&bob_row())]),
+                "{label}: the host row stays, not entitled"
+            );
+        }
+    }
+
+    /// A second unbind, and a second drop, of a character owner whose row the first call
+    /// kept answers `Ok` and makes no write call on any registered table.
+    ///
+    /// kills: the row erased by the first call; a no-op write (an unchanged update, a delete
+    /// of an absent row) on the second call.
+    #[test]
+    fn a_second_call_on_a_kept_row_writes_nothing_wr261211c_e1() {
+        for rule in RULES {
+            for reducer in REDUCERS {
+                for shape in SHAPES {
+                    let label = format!("{rule:?}, {reducer:?}, {shape:?}");
+                    let fx = fixture();
+                    let (w, chars) = character_world(&fx, rule);
+                    give_character(&fx, &chars, alice(), shape);
+                    assert_eq!(
+                        erase(&fx, reducer, alice(), BIND_AT),
+                        Ok(()),
+                        "{label}: the first call"
+                    );
+                    assert_eq!(
+                        encs(&w.accounts.rows()),
+                        encs(&[alice_row(), bob_row()]),
+                        "{label}: the first call keeps alice's row"
+                    );
+                    assert_only(&fx, &w, &chars, &[], &label, || {
+                        erase(&fx, reducer, alice(), BIND_AT + 1)
+                    });
+                }
+            }
+        }
+    }
+
+    // --- A binding alone is erased whatever the identity owns (control) ---------------------
+
+    /// Control (passes on the base code): a character owner holding a binding and a nonce, an
+    /// admission row and no account row, under every rule, by either call: its binding and
+    /// nonce go, its admission row stays, and nothing else is written.
+    ///
+    /// kills: the binding or the nonce kept for a character owner; the admission row
+    /// withdrawn, or the list written, for an identity with no account row.
+    #[test]
+    fn control_a_character_owner_holding_only_a_binding_loses_the_binding_wr261211c_e1() {
+        for rule in RULES {
+            for reducer in REDUCERS {
+                for shape in SHAPES {
+                    let label = format!("{rule:?}, {reducer:?}, {shape:?}");
+                    let fx = fixture();
+                    let (w, chars) = character_world(&fx, rule);
+                    assert_eq!(
+                        w.accounts.remove(alice()),
+                        1,
+                        "fixture: alice holds no account row"
+                    );
+                    assert_eq!(
+                        w.rechecks.remove(alice()),
+                        1,
+                        "fixture: alice holds no re-check"
+                    );
+                    give_character(&fx, &chars, alice(), shape);
+                    assert_only(&fx, &w, &chars, &UNBIND_KEEPS, &label, || {
+                        erase(&fx, reducer, alice(), BIND_AT)
+                    });
+                    assert_eq!(
+                        bindings(&w),
+                        vec![bob_binding()],
+                        "{label}: alice's binding goes"
+                    );
+                    assert_eq!(nonces(&w), vec![bob_nonce()], "{label}: alice's nonce goes");
+                    assert_eq!(
+                        admitted(&w),
+                        sorted(vec![alice().to_byte_array(), bob().to_byte_array()]),
+                        "{label}: alice's admission row stays"
+                    );
+                }
+            }
+        }
+    }
+
+    // --- A later switch to `Allowlist` does not let the dropped identity back in -------------
+
+    /// Under `Password`, the owner drops a character owner holding an admission row and a
+    /// listed handle, then switches the rule to `Allowlist`: the dropped identity's handle is
+    /// not on the list and the rule refuses it, while the bystander that kept its admission
+    /// row is listed by the switch and admitted.
+    ///
+    /// kills: the drop leaving the handle listed under `Password` (the kept row's listed
+    /// handle lets the identity in after the switch); the admission row kept (the switch
+    /// lists the handle again).
+    #[test]
+    fn a_later_switch_to_allowlist_does_not_admit_a_dropped_character_owner_wr261211c_e1() {
+        for shape in SHAPES {
+            let label = format!("{shape:?}");
+            let fx = fixture();
+            let (w, chars) = character_world(&fx, WorldAccessRule::Password);
+            let _ = fx
+                .table_keyed::<WorldAccess, u32>("world_access", "id", |r| r.id)
+                .unique()
+                .writable();
+            let _ = fx
+                .table::<WorldBinding>("world_binding", "identity", |r| r.identity)
+                .unique()
+                .writable()
+                .scannable();
+            assert_eq!(
+                w.allow.remove(OTHER_HANDLE.to_string()),
+                1,
+                "fixture: only alice's handle is listed"
+            );
+            give_character(&fx, &chars, alice(), shape);
+            assert_eq!(
+                passes(&fx, alice(), T0),
+                Ok(()),
+                "{label}: fixture: alice's admission row admits her"
+            );
+            assert_eq!(
+                drop_binding_of(&fx, owner(), alice(), BIND_AT),
+                Ok(()),
+                "{label}: the drop"
+            );
+            assert_eq!(
+                call(&fx, owner(), BIND_AT + 1, |ctx| {
+                    crate::access::set_world_access(ctx, WorldAccessRule::Allowlist, Vec::new())
+                }),
+                Ok(()),
+                "{label}: the owner switches to Allowlist"
+            );
+            assert_eq!(
+                allowed(&w),
+                strings(&[OTHER_HANDLE]),
+                "{label}: bob's handle is listed by the switch; alice's is not"
+            );
+            assert_eq!(
+                passes(&fx, alice(), BIND_AT + 2),
+                Err(REJECT_NOT_ADMITTED.to_string()),
+                "{label}: the dropped identity is refused"
+            );
+            assert_eq!(
+                passes(&fx, bob(), BIND_AT + 2),
+                Ok(()),
+                "{label}: the bystander is admitted"
+            );
+        }
+    }
+}

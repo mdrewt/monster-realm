@@ -4346,6 +4346,330 @@ mod character_move {
         assert_eq!(seen(bob()), vec![(bob().to_byte_array(), T0 - 2)]);
         assert_eq!(seen(carol()), Vec::<([u8; 32], i64)>::new());
     }
+
+    // ---------------------------------------------------------------------------------
+    // The next check after the source's unbind or the owner's drop of the source.
+    // ---------------------------------------------------------------------------------
+
+    /// In [`moving_world`] the source is [`bob`]: he holds [`HANDLE_B`] and the whole
+    /// character, and unbinds himself or is dropped by the owner while he still owns it. The
+    /// checks below run after that, through the unchanged redeem.
+    mod after_an_unbind_or_a_drop {
+        use super::*;
+
+        /// The client connection the source unbinds over.
+        const UNBIND_CONN: u128 = 0xB0B0_0001;
+        /// The client connection the owner drops the source over.
+        const DROP_CONN: u128 = 0xA1A1_0001;
+
+        /// How the source's binding goes.
+        #[derive(Clone, Copy, Debug)]
+        enum Loss {
+            /// [`bob`] calls `unbind_world_account`.
+            Unbind,
+            /// The owner calls `drop_world_binding(bob)`.
+            Drop,
+        }
+
+        /// The [`twist`] cases that give the caller a character: a `player` row alone, or game
+        /// data alone.
+        const CALLER_CHARACTERS: [&str; 2] = [
+            "the caller has only a player row",
+            "the caller has only a handle",
+        ];
+
+        /// `loss` happens to the source at [`T0`], and answers `Ok`.
+        fn lose(fx: &Fixture, loss: Loss) {
+            let got = match loss {
+                Loss::Unbind => fx.run_as_conn_at(bob(), UNBIND_CONN, None, at(T0), |ctx| {
+                    crate::world_binding::unbind_world_account(ctx)
+                }),
+                Loss::Drop => fx.run_as_conn_at(owner(), DROP_CONN, None, at(T0), |ctx| {
+                    crate::world_binding::drop_world_binding(ctx, bob())
+                }),
+            };
+            assert_eq!(got, Ok(()), "fixture: the {loss:?} answers Ok");
+        }
+
+        /// After `loss` the source still owns its character, so the world holds a character
+        /// under the handle the whole time.
+        fn assert_source_owns_its_character(fx: &Fixture, loss: Loss) {
+            assert!(
+                fx.run_as(bob(), |ctx| crate::accounts::owns_character(ctx, bob())),
+                "fixture: after the {loss:?} the source still owns its character"
+            );
+        }
+
+        /// The character moved from the source to [`alice`] whole: the handle's one row is
+        /// hers with the answer's entitlement, the check's time and the host mark kept, the
+        /// source holds none of the character and a `world_move` row stamped with the check's
+        /// time, and the source's history and the bystander's rows stay.
+        fn assert_moved_to_alice(
+            m: &MW<'_>,
+            history: &[(&'static str, Vec<Vec<u8>>)],
+            bystander: &[(&'static str, Vec<Vec<u8>>)],
+            label: &str,
+        ) {
+            assert_eq!(
+                character_rows(m, alice()),
+                character_expected(alice()),
+                "{label}: every character row is under the caller, unchanged"
+            );
+            assert_holds_nothing(m, bob(), label);
+            assert_eq!(
+                accounts(&m.c),
+                vec![view(&account_row(alice(), HANDLE_B, true, NOW, true))],
+                "{label}: the handle's one row is the caller's"
+            );
+            assert_eq!(
+                moves(&m.c),
+                vec![(bob().to_byte_array(), NOW)],
+                "{label}: the source holds a world_move row"
+            );
+            assert_eq!(
+                armed(m),
+                ids(&[carol()]),
+                "{label}: the source's re-check goes"
+            );
+            assert_eq!(history_rows(m, bob()), history, "{label}: history stays");
+            assert_eq!(
+                character_rows(m, carol()),
+                bystander,
+                "{label}: the bystander's rows"
+            );
+        }
+
+        /// After `loss`, [`alice`]'s own ticket for the handle under the world's `spki:` name
+        /// moves the source's character to her.
+        fn assert_check_moves_after(loss: Loss) {
+            let fx = fixture();
+            let m = moving_world(&fx);
+            lose(&fx, loss);
+            assert_source_owns_its_character(&fx, loss);
+            let history = history_rows(&m, bob());
+            let bystander = character_rows(&m, carol());
+            let (got, sent) = alice_checks(&fx, spki_answer());
+            assert_eq!(got, Ok(true), "{loss:?}: the answer's entitlement");
+            assert_eq!(sent.len(), 1, "{loss:?}: one request");
+            assert_moved_to_alice(&m, &history, &bystander, &format!("{loss:?}"));
+        }
+
+        /// After the source's unbind, a ticket for its handle under a name that carries a move
+        /// moves its character to the caller: one row under the handle, the caller's.
+        ///
+        /// kills: the unbind erasing the row of an identity that owns a character, so the
+        /// redeem stores a second account for the handle and the character stays behind.
+        #[test]
+        fn a_ticket_for_an_unbound_sources_handle_moves_its_character_wr261211c_e1() {
+            assert_check_moves_after(Loss::Unbind);
+        }
+
+        /// After the owner's drop of the source, a ticket for its handle under a name that
+        /// carries a move moves its character to the caller: one row under the handle, the
+        /// caller's.
+        ///
+        /// kills: the drop erasing the row of an identity that owns a character; the drop
+        /// judging the owner's character instead of the named identity's.
+        #[test]
+        fn a_ticket_for_a_dropped_sources_handle_moves_its_character_wr261211c_e1() {
+            assert_check_moves_after(Loss::Drop);
+        }
+
+        /// After the source's unbind, the owner's relay for an identity that is not connected
+        /// moves the character to `who` the same way.
+        ///
+        /// kills: the unbind erasing the row, so the relay stores a second account for the
+        /// handle; the move run for the relay's caller.
+        #[test]
+        fn the_owners_relay_after_an_unbind_moves_the_character_to_who_wr261211c_e1() {
+            let fx = fixture();
+            let m = moving_world(&fx);
+            lose(&fx, Loss::Unbind);
+            assert_source_owns_its_character(&fx, Loss::Unbind);
+            let history = history_rows(&m, bob());
+            let bystander = character_rows(&m, carol());
+            let mut http = HttpQueue::new();
+            http.push(spki_answer());
+            let got = relay_as(
+                &fx,
+                owner(),
+                alice(),
+                NOW,
+                &mut http,
+                &test_profile(),
+                &ticket(),
+            );
+            assert_eq!(got, Ok(true));
+            assert_moved_to_alice(&m, &history, &bystander, "the relay");
+            assert_holds_nothing(&m, owner(), "the relay's caller");
+        }
+
+        /// After `loss`, [`alice`]'s ticket for the handle under the world's `ip:` name, which
+        /// no stored address confirms, is refused as a held handle: every registered table as
+        /// it stood after `loss`, no write but the budget's, no address, and no row of hers.
+        fn assert_no_move_name_refused_after(loss: Loss) {
+            let fx = fixture();
+            let m = moving_world(&fx);
+            lose(&fx, loss);
+            let before = snapshot(&m);
+            fx.reset_writes();
+            let (got, _) = alice_checks(
+                &fx,
+                ok_answer(ticket_answer_with(HANDLE_B, true, IP_NAME, None)),
+            );
+            assert_eq!(got, Err(REJECT_HANDLE_HELD.to_string()), "{loss:?}");
+            assert_eq!(snapshot(&m), before, "{loss:?}: every row stays");
+            assert_eq!(
+                written(&fx, &m),
+                Vec::<(&str, u32)>::new(),
+                "{loss:?}: no write but the budget's"
+            );
+            assert_eq!(
+                egress(&m.c),
+                Vec::<(u8, String, i64)>::new(),
+                "{loss:?}: no address"
+            );
+            assert_eq!(
+                fx.writes_to("world_egress"),
+                0,
+                "{loss:?}: no address written"
+            );
+            assert!(
+                m.c.accounts.rows().iter().all(|r| r.identity != alice()),
+                "{loss:?}: the caller holds no world_account row"
+            );
+        }
+
+        /// kills: the unbind erasing the row of an identity that owns a character, so a name
+        /// that carries no move takes the handle for a second identity.
+        #[test]
+        fn after_an_unbind_a_name_that_carries_no_move_is_refused_wr261211c_e1() {
+            assert_no_move_name_refused_after(Loss::Unbind);
+        }
+
+        /// kills: the drop erasing the row of an identity that owns a character, so a name
+        /// that carries no move takes the handle for a second identity.
+        #[test]
+        fn after_a_drop_a_name_that_carries_no_move_is_refused_wr261211c_e1() {
+            assert_no_move_name_refused_after(Loss::Drop);
+        }
+
+        /// After `loss`, for each shape of a character the caller owns, [`alice`]'s ticket for
+        /// the handle is refused as a caller that owns a character, every registered table as it
+        /// stood after `loss`, with no write but the budget's charge and the answer's address.
+        fn assert_owning_caller_refused_after(loss: Loss) {
+            for case in CALLER_CHARACTERS {
+                let fx = fixture();
+                let m = moving_world(&fx);
+                lose(&fx, loss);
+                twist(&m, case);
+                let before = snapshot(&m);
+                fx.reset_writes();
+                let (got, _) = alice_checks(&fx, spki_answer());
+                assert_eq!(
+                    got,
+                    Err(REJECT_CALLER_OWNS_CHARACTER.to_string()),
+                    "{loss:?}, {case}"
+                );
+                assert_eq!(snapshot(&m), before, "{loss:?}, {case}: every row stays");
+                assert_eq!(
+                    written(&fx, &m),
+                    Vec::<(&str, u32)>::new(),
+                    "{loss:?}, {case}: no write but the budget's and the address's"
+                );
+                assert_answer_address_stored(&m, case);
+            }
+        }
+
+        /// kills: the unbind erasing the row of an identity that owns a character, so a
+        /// caller with its own character gets a second account for the handle.
+        #[test]
+        fn after_an_unbind_a_caller_that_owns_a_character_is_refused_wr261211c_e1() {
+            assert_owning_caller_refused_after(Loss::Unbind);
+        }
+
+        /// kills: the drop erasing the row of an identity that owns a character, so a caller
+        /// with its own character gets a second account for the handle.
+        #[test]
+        fn after_a_drop_a_caller_that_owns_a_character_is_refused_wr261211c_e1() {
+            assert_owning_caller_refused_after(Loss::Drop);
+        }
+
+        /// After its unbind, the source's own ticket for its handle updates its row in place:
+        /// one row under the handle, the answer's entitlement at the check's time, the host
+        /// mark kept, the re-check still armed, no `world_move` row and its character where it
+        /// is.
+        ///
+        /// kills: the unbind erasing the row, so the check inserts a fresh one without the host
+        /// mark; the re-check disarmed by the unbind; the host mark cleared by the unbind.
+        #[test]
+        fn the_unbound_sources_own_check_updates_its_row_in_place_wr261211c_e1() {
+            let fx = fixture();
+            let m = moving_world(&fx);
+            lose(&fx, Loss::Unbind);
+            fx.reset_writes();
+            let mut http = HttpQueue::new();
+            http.push(spki_answer());
+            let got = check_as(&fx, bob(), NOW, &mut http, &test_profile(), &ticket());
+            assert_eq!(got, Ok(true));
+            assert_eq!(
+                accounts(&m.c),
+                vec![view(&account_row(bob(), HANDLE_B, true, NOW, true))],
+                "the source's one row, updated"
+            );
+            assert_eq!(
+                fx.writes_to("world_account"),
+                1,
+                "one write to world_account"
+            );
+            assert_eq!(
+                armed(&m),
+                ids(&[bob(), carol()]),
+                "the source's re-check stays armed"
+            );
+            assert_eq!(
+                moves(&m.c),
+                Vec::<([u8; 32], i64)>::new(),
+                "no world_move row"
+            );
+            assert_eq!(
+                character_rows(&m, bob()),
+                character_expected(bob()),
+                "the character stays with the source"
+            );
+        }
+
+        /// After its unbind, the source's ticket answered under another handle is refused as an
+        /// identity that holds another account: every registered table as it stood after the
+        /// unbind, no write but the budget's charge and the answer's address, and no row under
+        /// the other handle.
+        ///
+        /// kills: the unbind erasing the row, so the source stores a second account under the
+        /// other handle while it keeps its character.
+        #[test]
+        fn the_unbound_sources_check_under_another_handle_is_refused_wr261211c_e1() {
+            let fx = fixture();
+            let m = moving_world(&fx);
+            lose(&fx, Loss::Unbind);
+            let before = snapshot(&m);
+            fx.reset_writes();
+            let mut http = HttpQueue::new();
+            http.push(ok_answer(ticket_answer(HANDLE_A, true, WORLD_NAME)));
+            let got = check_as(&fx, bob(), NOW, &mut http, &test_profile(), &ticket());
+            assert_eq!(got, Err(REJECT_IDENTITY_HOLDS_ANOTHER.to_string()));
+            assert_eq!(snapshot(&m), before, "every row stays");
+            assert_eq!(
+                written(&fx, &m),
+                Vec::<(&str, u32)>::new(),
+                "no write but the budget's and the address's"
+            );
+            assert!(
+                m.c.accounts.rows().iter().all(|r| r.handle != HANDLE_A),
+                "no row under the other handle"
+            );
+            assert_answer_address_stored(&m, "a check under another handle");
+        }
+    }
 }
 
 // =====================================================================================
