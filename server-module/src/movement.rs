@@ -1,20 +1,25 @@
 //! `movement` — server-module domain submodule.
 //!
-//! Server-paced, per-zone movement: clients buffer intent in the PRIVATE
-//! `move_intent` table (an accepted input writes that one row and no public
-//! row); the scheduled `movement_tick` drains at most one move/character/tick,
-//! runs the encounter trigger for that step (a step onto a tile of an encounter
-//! kind, at the rate the zone's row holds for it), which opens a TACTICAL wild battle
-//! through `tactics::start_wild_tactical` (the one live wild path), and then
-//! publishes the remaining queue and the accepted seq on the `character` row it
-//! writes.
-//! A battle start keeps each battler's queue and sets its lock allowance
-//! (`grant_lock_allowance`): the intake reducers admit that many more inputs
-//! during the battle and refuse the rest, and the tick drains a battler's queue
-//! like any other, so its avatar comes to rest on the tile its inputs aimed at.
+//! Server-authoritative, per-zone movement. An accepted input is applied to the
+//! character's PRIVATE `move_intent` row in the reducer call that accepts it
+//! (`apply_at_accept`): `game_core::apply_move` decides the move and
+//! `game_core::next_slot` dates it, and no public row is written. That call also
+//! runs the encounter trigger for the step (a step onto a tile of an encounter
+//! kind, at the rate the zone's row holds for it), which opens a TACTICAL wild
+//! battle through `tactics::start_wild_tactical` (the one live wild path), and
+//! takes a warp at once when the step's slot starts within
+//! `game_core::EFFECT_LEAD_MS`; a warp further ahead waits on the row. The
+//! scheduled `movement_tick` publishes each character's private state on its
+//! `character` row. `game_core::MOVE_APPLY` keeps the queue path in the tree:
+//! under `Tick` an input waits in the row's queue and the tick drains at most
+//! one per character, rolls its encounter and publishes.
+//! A battle start keeps what each battler has accepted and sets its lock
+//! allowance (`grant_lock_allowance`): the intake reducers admit that many more
+//! inputs during the battle and refuse the rest, so its avatar comes to rest on
+//! the tile its inputs aimed at.
 //! A player whose party a battle leaves with no conscious monster is the
 //! exception: the tick puts its character on a heal location's tile
-//! (`request_relocation`), ahead of whatever its queue still holds.
+//! (`request_relocation`), ahead of everything else it does for the character.
 //! A zone ticks only while a player's character is in it (`arm_zone_tick` on
 //! entry; the tick that finds the zone empty sends its NPCs home and removes the
 //! schedule). The `movement_tick_schedule` scheduled `#[table]`
@@ -191,11 +196,13 @@ pub(crate) fn stamped(ctx: &ReducerContext, row: Character) -> Character {
     }
 }
 
-/// Put a character on `tile` of `zone_id`, Idle, with nothing queued: how the
-/// tick moves a character other than by a step (a warp, a requested
-/// relocation). One `character` write carries the zone, the tile, the emptied
-/// queue, the ack and `held = false`; one `move_intent` write carries the
-/// emptied queue and no held direction; the zone arrived in is armed.
+/// Put a character on `tile` of `zone_id`, Idle, with nothing queued: how a
+/// character moves other than by a step (a warp, taken by the tick or by the
+/// reducer that accepted the step onto it; a requested relocation). One
+/// `character` write carries the zone, the tile, the emptied queue, the ack and
+/// `held = false`; one `move_intent` write carries the emptied queue, no held
+/// direction, no pending effect and the walk state standing on the tile
+/// (`stand_walk`); the zone arrived in is armed.
 fn arrive(
     ctx: &ReducerContext,
     mut row: Character,
@@ -982,21 +989,24 @@ fn battle_allowance_after_input(ctx: &ReducerContext, reducer: &str) -> Result<O
 }
 
 /// What a battle start does to each battler's movement intent
-/// (`tactics::start_wild_tactical`, `tactics::start_pvp_tactical`): the queue
-/// and the accepted seq stay as they are, and `lock_allowance` becomes
-/// `game_core::lock_allowance` of the queue's length, replacing whatever an
-/// earlier battle left there, and the held direction is cleared: an input the
-/// allowance admits holds nothing (`enqueue_move`). The kept queue drains on the zone's ticks and the
-/// intake reducers admit that many more inputs during the battle, so the
-/// battler's avatar ends on the tile its inputs aimed at and moves at most
-/// `MAX_INPUTS_IN_FLIGHT` tiles after the start (docs/DECISIONS.md "Battle
-/// lifecycle and PvP"). A relocation the tick applies (`request_relocation`)
-/// ends both: it clears the queue and sets the allowance to 0.
+/// (`tactics::start_wild_tactical`, `tactics::start_pvp_tactical`): what the
+/// battler has accepted and the accepted seq stay as they are, the held
+/// direction is cleared (an input the allowance admits holds nothing), and
+/// `lock_allowance` becomes `game_core::lock_allowance` of the moves the battler
+/// has accepted and not begun, replacing whatever an earlier battle left there.
+/// With inputs applied at accept those are the slots that start after the
+/// battle does (`game_core::future_slots`; the slot of a step that itself
+/// starts the battle counts when it starts later); on the queue path they are
+/// the queued inputs. The intake reducers admit that many more inputs during
+/// the battle, so the battler's avatar ends on the tile its inputs aimed at and
+/// moves at most `MAX_INPUTS_IN_FLIGHT` tiles after the start
+/// (docs/DECISIONS.md "Battle lifecycle and PvP"). A relocation the tick applies
+/// (`request_relocation`) ends both: it clears the queue and sets the allowance
+/// to 0.
 ///
 /// Writes only the private `move_intent` row, and nothing when `player` has no
-/// `player` row or no intent row. A start made inside `movement_tick` (a wild
-/// battle) reads the row that tick has already written, with the drained step
-/// gone from its queue.
+/// `player` row or no intent row. A start made by a step (a wild battle) reads
+/// the row as that step's write left it.
 pub(crate) fn grant_lock_allowance(ctx: &ReducerContext, player: Identity) {
     let Some(p) = ctx.db.player().identity().find(player) else {
         return;
@@ -1081,15 +1091,17 @@ static ENCOUNTER_TABLE_ERR_LIMITER: RateLimiter = RateLimiter::new();
 /// malformed must not mask a failing start, nor a failing start that row.
 static WILD_START_ERR_LIMITER: RateLimiter = RateLimiter::new();
 
-/// Per-zone, server-paced tick: drain ≤1 move per character in THIS zone, compute
-/// the outcome via `game_core::apply_move`, write back. Scheduler-only.
+/// Per-zone, server-paced tick. Scheduler-only. For each player character of
+/// THIS zone, in order: a relocation asked for through `request_relocation` is
+/// applied, and nothing else that tick; a warp the latest step owes is taken
+/// once it is due; otherwise the private walk state is published
+/// (`publish_walk`). A character on the queue path (`queues`) has at most one
+/// queued input drained instead, its outcome computed by `game_core::apply_move`
+/// and its encounter rolled here. NPCs then wander.
 ///
-/// The tick is the only writer of `character.move_queue` and
-/// `character.acked_seq`: whenever a character's private `move_intent` pair
-/// differs from the published pair, this tick writes the character row, and a
-/// drained step carries position, remaining queue and seq in that one write.
-/// A relocation asked for through `request_relocation` is applied here too, in
-/// place of that tick's drain.
+/// The `character` row is written only when what it publishes changed, and the
+/// position, `move_queue` and `acked_seq` it carries are always from one
+/// `move_intent` row, in one write.
 #[spacetimedb::reducer]
 pub fn movement_tick(ctx: &ReducerContext, sched: MovementTickSchedule) -> Result<(), String> {
     if ctx.sender() != ctx.database_identity() {
@@ -1314,22 +1326,22 @@ pub fn movement_tick(ctx: &ReducerContext, sched: MovementTickSchedule) -> Resul
     Ok(())
 }
 
-/// The encounter trigger for one drained step from `prev` to `pos`: it may
-/// start a wild battle for the player of character `entity_id`. The roll uses
-/// the zone's rate for the encounter kind of the tile stepped onto. Every
-/// failure mode starts nothing and never panics, so one character cannot abort
-/// the zone tick. `ctx.random()` is drawn only once every guard above the roll
-/// has passed (a player's step onto a tile of an encounter kind, no battle
-/// running, a party, a well-formed encounter row): once for the trigger roll
-/// and, on a hit, twice more for the writer's seeds, whether or not the start is
-/// then refused. A character that fails a guard draws nothing, so it cannot
-/// shift the draws of the characters after it in the same tick.
+/// The encounter trigger for one step from `prev` to `pos`: it may start a wild
+/// battle for the player of character `entity_id`. The roll uses the zone's
+/// rate for the encounter kind of the tile stepped onto. Every failure mode
+/// starts nothing and never panics, so one character cannot abort the zone tick
+/// or the reducer that accepted the step. `ctx.random()` is drawn only once
+/// every guard above the roll has passed (a player's step onto a tile of an
+/// encounter kind, no battle running, a party, a well-formed encounter row):
+/// once for the trigger roll and, on a hit, twice more for the writer's seeds,
+/// whether or not the start is then refused. A character that fails a guard
+/// draws nothing, so it cannot shift the draws of the characters after it in the
+/// same tick.
 ///
 /// Of the stored `character` row the start reads the zone alone, which a
-/// non-warp step leaves as it is, so the tick calls this before it writes the
-/// row. A start sets the lock allowance on the stored `move_intent` row
-/// (`grant_lock_allowance`), which the tick has written by then and does not
-/// write again.
+/// non-warp step leaves as it is. A start sets the lock allowance on the stored
+/// `move_intent` row (`grant_lock_allowance`): the caller writes that row before
+/// it calls this and does not write it again.
 fn roll_encounter_step(
     ctx: &ReducerContext,
     zone: u32,
@@ -1348,11 +1360,10 @@ fn roll_encounter_step(
         return;
     };
     let player_identity = player.identity;
-    // A battler's step starts no second battle. The tick drains the queue a
-    // battle start kept and the inputs its lock allowance admits, so such a step
-    // does reach this point; it is asked through the shared both-role predicate
-    // before any `ctx.random()` draw. The argument is the CHARACTER's own
-    // identity: `movement_tick` is scheduler-only, so `ctx.sender()` here is the
+    // A battler's step starts no second battle. The inputs a battle's lock
+    // allowance admits do reach this point; it is asked through the shared
+    // both-role predicate before any `ctx.random()` draw. The argument is the
+    // CHARACTER's own identity: under `movement_tick` `ctx.sender()` is the
     // module's identity, which is in no battle.
     if is_in_ongoing_battle(ctx, player_identity) {
         return;

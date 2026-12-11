@@ -24,10 +24,15 @@ use spacetimedb::{ConnectionId, Identity, ReducerContext, Table};
 /// One renderable entity. The enum/queue columns are the EXACT M1 `game-core`
 /// types (the shared type IS the schema, never re-declared). `move_queue` and
 /// `acked_seq` are the owner's reconciliation pair: the undrained queue and the
-/// highest accepted input seq, both copied from the private `move_intent` row by
-/// `movement_tick` in the same update that carries the position, so the three
-/// cannot be torn. `movement_tick` is their only writer. Remote clients ignore
-/// both.
+/// highest accepted input seq, both copied from the private `move_intent` row in
+/// the same update that carries the position, so the three cannot be torn. Their
+/// writers are `movement_tick` and a warp's arrival (`movement::arrive`). Remote
+/// clients ignore both.
+///
+/// `move_started_at_ms` is the start of the slot of the character's latest move
+/// (`game_core::next_slot`), which may lie a little before or after the write
+/// that publishes it; for a character moved from its queue by the tick it is that
+/// tick's time.
 #[spacetimedb::table(accessor = character, public)]
 pub struct Character {
     #[primary_key]
@@ -101,14 +106,26 @@ pub struct PlayerHandle {
     pub discriminator: u32,
 }
 
-/// One player character's movement intent: the undrained input queue and the
-/// monotonic seq guard. PRIVATE, so an accepted input changes no row any client
-/// subscribes to; `movement_tick` publishes both onto the `character` row it
-/// writes once per step. Keyed by `character.entity_id`; NPCs have no row.
+/// One player character's movement: the monotonic seq guard, the authoritative
+/// walk state and, on the queue path, the undrained input queue. PRIVATE, so an
+/// accepted input changes no row any client subscribes to; `movement_tick`
+/// publishes it onto the `character` row. Keyed by `character.entity_id`; NPCs
+/// have no row.
+///
+/// The walk state is where the character is once every accepted input is
+/// applied (`movement::apply_at_accept`): `pos`, `zone_id`, `facing`, `action`,
+/// and the slot of its latest move, `slot_start_ms` for `slot_dur_ms`, of kind
+/// `prev_kind` (`None`: no move since the state was seeded). `prev_slot_start_ms`
+/// is the start of the slot before that one. `pos` is `None` while the row holds
+/// no walk state and the `character` row is the position: a row never seeded, or
+/// one the queue path last wrote. `pending_effect` is a warp the latest step
+/// owes and has not taken, because its slot starts more than
+/// `game_core::EFFECT_LEAD_MS` ahead. `stepped_since_press` is always false.
 ///
 /// `lock_allowance` is how many more inputs the intake reducers admit while the
-/// player is in an ongoing battle: a battle start sets it from the queue's length
-/// (`movement::grant_lock_allowance`) and each admitted input takes one. It is
+/// player is in an ongoing battle: a battle start sets it from the slots that
+/// start after it, or from the queue's length on the queue path
+/// (`movement::grant_lock_allowance`), and each admitted input takes one. It is
 /// read only during a battle and never published.
 ///
 /// `pending_relocation` is a tile the zone tick is asked to put the character on
@@ -159,7 +176,9 @@ pub struct MoveIntent {
     pub prev_slot_start_ms: i64,
 }
 
-/// CONTRACT STUB (wr261204-x red phase).
+/// An effect an accepted step owes and has not taken (`MoveIntent::pending_effect`): it is
+/// taken by the first tick or accepted input at or after `due_ms`, which is
+/// `game_core::EFFECT_LEAD_MS` before `slot_ms`, the start of the step's slot.
 #[derive(spacetimedb::SpacetimeType, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PendingEffect {
     pub kind: EffectKind,
@@ -167,9 +186,10 @@ pub struct PendingEffect {
     pub slot_ms: i64,
 }
 
-/// CONTRACT STUB (wr261204-x red phase).
+/// What a `PendingEffect` does. Variants are TAIL-APPENDED only.
 #[derive(spacetimedb::SpacetimeType, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EffectKind {
+    /// The step stands on a warp tile: the character arrives at the warp's destination.
     Warp,
 }
 
@@ -183,7 +203,9 @@ pub struct Relocation {
 }
 
 /// Where an account's character stood when its last connection closed: the
-/// zone, the tile and the facing `join_game` puts the next character on.
+/// zone, the tile and the facing `join_game` puts the next character on, and
+/// `ready_at_ms`, when the walk it left ended, before which the next character's
+/// first move is not dated (0 when the position came from the `character` row).
 /// PRIVATE with no view: it is the owner's own location while offline and no
 /// client reads it. A row exists only while the account has no character:
 /// `on_disconnect` writes it as it deletes the character and `join_game` deletes

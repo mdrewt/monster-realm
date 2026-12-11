@@ -249,10 +249,11 @@ pub fn warp_step(prev: TilePos, next: TilePos, map: &TileMap) -> Option<&crate::
 }
 
 /// How many more movement inputs a battle start admits from a player who has
-/// `queued` inputs accepted and not yet drained: what is left of
-/// `MAX_INPUTS_IN_FLIGHT`, and 0 once the queue holds that many. A client keeps
-/// at most `MAX_INPUTS_IN_FLIGHT` inputs undrained, so the ones it sent before
-/// it saw the battle fit, and nothing past them is admitted.
+/// `queued` moves accepted and not yet begun (the slots that start after the
+/// battle does, `future_slots`; on the server's queue path, the queued inputs):
+/// what is left of `MAX_INPUTS_IN_FLIGHT`, and 0 once there are that many. A
+/// client keeps at most `MAX_INPUTS_IN_FLIGHT` inputs unanswered, so the ones it
+/// sent before it saw the battle fit, and nothing past them is admitted.
 #[must_use]
 pub fn lock_allowance(queued: usize) -> u8 {
     u8::try_from(queued).map_or(0, |queued| MAX_INPUTS_IN_FLIGHT.saturating_sub(queued))

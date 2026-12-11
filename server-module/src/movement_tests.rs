@@ -12638,7 +12638,7 @@ mod nh {
             qf5_pos(&q.w.character(CONV_NPC))
         }
 
-        /// Ticks of the qf-5 sample, checked to hold a due tick where the NPC would step.
+        /// Forty tick times 200 ms apart, checked to hold a due tick where the NPC would step.
         fn conv_nows(home: TilePos) -> Vec<i64> {
             let nows: Vec<i64> = (0..40).map(|k| T0 + k * 200 + 37).collect();
             assert!(
