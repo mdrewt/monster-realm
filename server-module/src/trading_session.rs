@@ -15,9 +15,10 @@
 
 use crate::economy::{grant_currency, spend_currency, wallet_balance};
 use crate::guards::{
-    characters_in_interact_range, escrowed_currency_amount, escrowed_item_qty, json_escape,
-    log_reject, offers_of, reject_if_in_battle, reject_if_monster_in_trade, session_lists_monster,
-    session_locked_currency, session_locked_item_qty, sessions_of,
+    characters_in_interact_range, either_is_moving, escrowed_currency_amount, escrowed_item_qty,
+    json_escape, log_reject, offers_of, reject_if_in_battle, reject_if_monster_in_trade,
+    session_lists_monster, session_locked_currency, session_locked_item_qty, sessions_of,
+    ERR_MOVING,
 };
 use crate::inventory::{consume_n, grant_item, item_count};
 use crate::marshal::{now_ms, pub_from_monster};
@@ -972,6 +973,9 @@ pub fn open_trade_session(ctx: &ReducerContext, partner: Identity) -> Result<(),
     crate::guards::require_not_deleting(ctx, "open_trade_session")?;
     if ctx.db.player().identity().find(partner).is_none() {
         return reject("open_trade_session", me, ERR_PARTNER_NOT_JOINED);
+    }
+    if either_is_moving(ctx, me, partner) {
+        return reject("open_trade_session", me, ERR_MOVING);
     }
     if !characters_in_interact_range(ctx, me, partner) {
         return reject("open_trade_session", me, ERR_OUT_OF_RANGE);

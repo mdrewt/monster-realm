@@ -25,8 +25,8 @@
 
 use crate::battle::{write_back_battle_results, write_back_party_hp};
 use crate::guards::{
-    characters_in_interact_range, check_monster_in_party, check_party_size, is_in_ongoing_battle,
-    log_reject, reject_if_monster_locked,
+    characters_in_interact_range, check_monster_in_party, check_party_size, either_is_moving,
+    is_in_ongoing_battle, log_reject, reject_if_monster_locked, ERR_MOVING,
 };
 use crate::marshal::now_ms;
 use crate::monster_mgmt::update_monster_synced;
@@ -519,6 +519,12 @@ pub fn challenge_pvp(
     // answers from the target's account, battles or challenges, so those answer only a
     // caller within interact range of the target; a caller out of range learns guard 3 and
     // no more.
+    // A party ahead of the present is refused as moving: range is judged on where each stands
+    // for the server, never on a tile a walk has not reached.
+    if either_is_moving(ctx, me, target) {
+        log_reject("challenge_pvp", me, ERR_MOVING);
+        return Err(ERR_MOVING.to_string());
+    }
     if !characters_in_interact_range(ctx, me, target) {
         let e = ERR_OUT_OF_RANGE.to_string();
         log_reject("challenge_pvp", me, &e);

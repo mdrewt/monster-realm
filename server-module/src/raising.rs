@@ -17,10 +17,10 @@ use crate::economy::{check_currency_spend, check_item_spend, spend_currency, wal
 use crate::evolution::check_and_evolve;
 use crate::guards::{
     character_of, escrowed_currency_of, escrowed_item_qty_of, is_in_ongoing_battle, log_reject,
-    reject_if_monster_locked, require_owner,
+    reject_if_monster_locked, require_owner, standing_for_reach,
 };
 use crate::inventory::{consume_n, consume_one, item_count};
-use crate::marshal::{char_state, now_ms, pub_from_monster};
+use crate::marshal::{now_ms, pub_from_monster};
 use crate::monster_mgmt::update_monster_synced;
 use crate::schema::{
     heal_cooldown, heal_location_row, item_row, monster, monster_pub, player, species_row,
@@ -307,8 +307,8 @@ pub fn heal_party(ctx: &ReducerContext, location_id: u32) -> Result<(), String> 
         x: loc.tile_x,
         y: loc.tile_y,
     };
-    let in_reach = character_of(ctx, me).is_some_and(|ch| {
-        within_interact_range(ch.zone_id, char_state(&ch).pos, loc.zone_id, heal_tile)
+    let in_reach = standing_for_reach(ctx, "heal_party", me)?.is_some_and(|stands| {
+        within_interact_range(stands.zone_id, stands.pos, loc.zone_id, heal_tile)
     });
     if !in_reach {
         log_reject("heal_party", me, ERR_HEAL_OUT_OF_REACH);

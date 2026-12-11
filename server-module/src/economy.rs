@@ -14,11 +14,10 @@
 //! a trade has locked.
 
 use crate::guards::{
-    character_of, escrowed_currency_of, escrowed_item_qty_of, is_in_ongoing_battle, log_reject,
-    require_owner, saturating_sub_u32, saturating_sub_u64,
+    escrowed_currency_of, escrowed_item_qty_of, is_in_ongoing_battle, log_reject, require_owner,
+    saturating_sub_u32, saturating_sub_u64, standing_for_reach,
 };
 use crate::inventory::{consume_n, grant_item, item_count, ERR_NOT_ENOUGH_ITEM};
-use crate::marshal::char_state;
 use crate::schema::{item_row, npc, player, player_wallet, shop_item_row, PlayerWallet};
 use game_core::currency::{apply_grant, apply_spend};
 use game_core::interact::{npc_offers_shop, within_npc_reach};
@@ -153,15 +152,20 @@ fn require_shop_in_reach(
     shop_id: Option<u32>,
 ) -> Result<(), String> {
     let me = ctx.sender();
-    let in_reach = character_of(ctx, me).is_some_and(|ch| {
-        let pos = char_state(&ch).pos;
-        ctx.db.npc().zone_id().filter(ch.zone_id).any(|npc| {
+    let in_reach = standing_for_reach(ctx, reducer, me)?.is_some_and(|stands| {
+        ctx.db.npc().zone_id().filter(stands.zone_id).any(|npc| {
             let home = TilePos {
                 x: npc.home_x,
                 y: npc.home_y,
             };
             npc_offers_shop(npc.interaction, shop_id)
-                && within_npc_reach(ch.zone_id, pos, npc.zone_id, home, npc.wander_radius)
+                && within_npc_reach(
+                    stands.zone_id,
+                    stands.pos,
+                    npc.zone_id,
+                    home,
+                    npc.wander_radius,
+                )
         })
     });
     if !in_reach {

@@ -258,46 +258,66 @@ pub fn lock_allowance(queued: usize) -> u8 {
     u8::try_from(queued).map_or(0, |queued| MAX_INPUTS_IN_FLIGHT.saturating_sub(queued))
 }
 
-/// CONTRACT STUB (wr261204-x red phase).
+/// How long a turn in place lasts, in ms: a press of a direction the character does not face.
 pub const TURN_MS: i64 = 150;
-/// CONTRACT STUB (wr261204-x red phase).
+
+/// How long after the previous step's end a step in the same direction is still dated at that
+/// end, in ms: a held walk whose next step arrives a little late keeps its cadence.
 pub const ALLOW_MS: i64 = 50;
-/// CONTRACT STUB (wr261204-x red phase).
+
+/// How far ahead of the server's present a move's slot may start, in ms: two steps sent and not
+/// yet settled, then a turn. A slot that would start later is refused `"too early"`.
 pub const TOO_EARLY_MS: i64 = 2 * STEP_MS + TURN_MS;
-/// CONTRACT STUB (wr261204-x red phase).
+
+/// How long before its slot starts a step's effect (a warp) may act, in ms. An effect further
+/// ahead waits, and a range check treats a character that far ahead as moving.
 pub const EFFECT_LEAD_MS: i64 = 150;
-/// CONTRACT STUB (wr261204-x red phase).
+
+/// The latest a slot the server dated can end, measured from the server's present: a slot that
+/// starts `TOO_EARLY_MS` ahead and lasts a step.
 pub const MAX_SLOT_LEAD_MS: i64 = TOO_EARLY_MS + STEP_MS;
 
-/// CONTRACT STUB (wr261204-x red phase).
+/// When the server applies an accepted movement input to a character.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MoveApply {
+    /// The input waits in the character's queue and the zone tick applies one per tick.
     Tick,
+    /// The reducer that accepts the input applies it, dated into a slot; the tick publishes.
     Accept,
 }
 
-/// CONTRACT STUB (wr261204-x red phase).
-pub const MOVE_APPLY: MoveApply = MoveApply::Tick;
+/// The mode the server runs in.
+pub const MOVE_APPLY: MoveApply = MoveApply::Accept;
 
-/// CONTRACT STUB (wr261204-x red phase).
+/// What an accepted input does, as `apply_move` resolved it (`move_kind`).
+///
+/// Variants are TAIL-APPENDED only: the `SpacetimeType` derive encodes them positionally in
+/// `move_intent.prev_kind`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "spacetimedb", derive(spacetimedb::SpacetimeType))]
 pub enum MoveKind {
+    /// A move onto the next tile in a direction.
     Step(Direction),
+    /// A turn in place to a direction.
     Turn(Direction),
+    /// A step a wall stopped: the character faces the direction and keeps its tile.
     Bump(Direction),
+    /// A hop along the facing, onto the next tile or in place.
     Jump,
 }
 
 impl MoveKind {
-    /// CONTRACT STUB (wr261204-x red phase).
+    /// How long a move of this kind occupies the character, in ms.
     #[must_use]
     pub const fn dur_ms(self) -> i64 {
-        0
+        match self {
+            MoveKind::Turn(_) => TURN_MS,
+            MoveKind::Step(_) | MoveKind::Bump(_) | MoveKind::Jump => STEP_MS,
+        }
     }
 }
 
-/// CONTRACT STUB (wr261204-x red phase).
+/// The time a move occupies a character: from `start_ms` for `dur_ms`, in server ms.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Slot {
     pub start_ms: i64,
@@ -306,44 +326,84 @@ pub struct Slot {
 }
 
 impl Slot {
-    /// CONTRACT STUB (wr261204-x red phase).
+    /// When the slot ends, in server ms.
     #[must_use]
     pub const fn end_ms(&self) -> i64 {
-        self.start_ms
+        self.start_ms.saturating_add(self.dur_ms)
     }
 }
 
-/// CONTRACT STUB (wr261204-x red phase).
+/// A move whose slot would start more than `TOO_EARLY_MS` after the server's present.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TooEarly;
 
 impl std::fmt::Display for TooEarly {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("stub")
+        f.write_str("too early")
     }
 }
 
-/// CONTRACT STUB (wr261204-x red phase).
+/// The start, in server ms, of the slot of move `this` accepted at `now_ms`, after the
+/// character's previous slot `prev` (`None`: no move came before, and the slot starts now).
+///
+/// A step in the previous step's direction that arrives no later than `ALLOW_MS` after the
+/// previous slot's end starts at that end, so a held walk keeps one step per `STEP_MS` though
+/// its inputs arrive unevenly. Every other move starts when the previous slot ends, or now if
+/// that has passed. Starts are therefore at least the previous move's duration apart.
+///
+/// A previous slot that ends later than `now_ms + MAX_SLOT_LEAD_MS` was not dated by a clock
+/// that reads `now_ms` (no slot this rule accepts ends later): it is ignored.
 ///
 /// # Errors
-/// Stub: never.
+/// `TooEarly` when the slot would start later than `now_ms + TOO_EARLY_MS`.
 pub fn next_slot(prev: Option<Slot>, this: MoveKind, now_ms: i64) -> Result<i64, TooEarly> {
-    let _ = (prev, this);
-    Ok(now_ms.saturating_sub(1))
+    let prev = prev.filter(|p| p.end_ms() <= now_ms.saturating_add(MAX_SLOT_LEAD_MS));
+    let Some(prev) = prev else {
+        return Ok(now_ms);
+    };
+    let prev_end = prev.end_ms();
+    let continues = matches!((prev.kind, this), (MoveKind::Step(a), MoveKind::Step(b)) if a == b);
+    let start = if continues && now_ms <= prev_end.saturating_add(ALLOW_MS) {
+        prev_end
+    } else {
+        prev_end.max(now_ms)
+    };
+    if start > now_ms.saturating_add(TOO_EARLY_MS) {
+        return Err(TooEarly);
+    }
+    Ok(start)
 }
 
-/// CONTRACT STUB (wr261204-x red phase).
+/// What `input` did to a character, read off `apply_move`'s own result: `before` is the state
+/// the input was applied to and `after` the state `apply_move` returned for it.
 #[must_use]
 pub fn move_kind(before: &CharacterState, input: MoveInput, after: &CharacterState) -> MoveKind {
-    let _ = (before, input, after);
-    MoveKind::Jump
+    match input {
+        MoveInput::Jump => MoveKind::Jump,
+        MoveInput::Face(dir) if before.facing != dir => MoveKind::Turn(dir),
+        MoveInput::Step(dir) | MoveInput::Face(dir) => {
+            if after.pos == before.pos {
+                MoveKind::Bump(dir)
+            } else {
+                MoveKind::Step(dir)
+            }
+        }
+    }
 }
 
-/// CONTRACT STUB (wr261204-x red phase).
+/// Whether a slot that starts at `slot_start_ms` is still too far ahead of `now_ms` for its step
+/// to count as taken: its warp waits, and a range check treats the character as moving.
+#[must_use]
+pub fn effect_is_early(slot_start_ms: i64, now_ms: i64) -> bool {
+    slot_start_ms > now_ms.saturating_add(EFFECT_LEAD_MS)
+}
+
+/// How many of a character's latest two slots start after `now_ms`: `slot_start_ms` is the
+/// latest slot's start and `prev_slot_start_ms` the start of the one before it. A battle start
+/// passes the count to `lock_allowance`; a third slot ahead would leave the same allowance, 0.
 #[must_use]
 pub fn future_slots(slot_start_ms: i64, prev_slot_start_ms: i64, now_ms: i64) -> usize {
-    let _ = (slot_start_ms, prev_slot_start_ms, now_ms);
-    9
+    usize::from(slot_start_ms > now_ms) + usize::from(prev_slot_start_ms > now_ms)
 }
 
 /// The single M1 zone (`zone_id = 0`). Its art is a compile-time invariant.
