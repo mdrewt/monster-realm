@@ -291,7 +291,7 @@ pub enum MoveApply {
 /// the mode in use: with the client's held walk sent one step per acknowledgement, a link of
 /// 100 ms each way has two steps accepted between two ticks, and a watcher is shown the pair
 /// as one two-tile row (docs/remote-timeline.md, "Applied at accept: measured, not in use").
-pub const MOVE_APPLY: MoveApply = MoveApply::Tick;
+pub const MOVE_APPLY: MoveApply = MoveApply::Accept;
 
 /// What an accepted input does, as `apply_move` resolved it (`move_kind`).
 ///
