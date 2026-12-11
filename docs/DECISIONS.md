@@ -389,8 +389,13 @@ for every accepted input costs a subscriber in a zone of 50 7.7 to 8.3 KB/s with
 (`docs/remote-timeline.md`, "Move events: measured, not in use"). A stop is outside the bucket
 because a watcher that misses one has no other word that the walker let go until the tick's
 row. The price is the zone where everyone taps: 48 tap-walking bots cost a subscriber
-27.6 KB/s, and 48 walkers that reverse on every step cost 28.1 KB/s. The enum columns spare the client a
-copy of the direction codes.
+27.6 KB/s, and 48 walkers that reverse on every step cost 28.1 KB/s. The operator ruled on
+2026-12-11 that a full zone of 48 clients all tapping or reversing five times a second is not a
+case to hold the table back for, and that the `Direction` columns and the rule that a
+run-ending change ends the press's claim to a stop are kept (decision issue
+<https://github.com/mdrewt/monster-realm/issues/983>); the modelling the movement design asks
+for when such a zone is over the budget is owed before `wr261204-y2` depends on stops. The enum
+columns spare the client a copy of the direction codes.
 
 **Rules out.** A `character` or `player` write in an intent reducer; a view or a second public
 table for the ack; any other writer of `character.move_queue` or `character.acked_seq`, except the
