@@ -128,6 +128,17 @@ describe('ensureElement returns an element already in the document', () => {
   });
 });
 
+describe('the body default is read at call time', () => {
+  it('creates under and anchors to the current document.body after the body is replaced', () => {
+    const fresh = document.createElement('body');
+    document.documentElement.replaceChild(fresh, document.body);
+    expect(document.body).toBe(fresh);
+
+    expect(ensureElement('dp-fresh-body').parentElement).toBe(fresh);
+    expect(frameAnchor()).toBe(fresh);
+  });
+});
+
 describe('frameAnchor', () => {
   it('returns #frame-layer when it sits inside an existing #game-screen', () => {
     const gameScreen = document.createElement('div');
@@ -146,6 +157,14 @@ describe('frameAnchor', () => {
     document.body.appendChild(gameScreen);
 
     expect(frameAnchor()).toBe(gameScreen);
+  });
+
+  it('returns a #frame-layer that sits straight under body with no #game-screen present', () => {
+    const frameLayer = document.createElement('div');
+    frameLayer.id = 'frame-layer';
+    document.body.appendChild(frameLayer);
+
+    expect(frameAnchor()).toBe(frameLayer);
   });
 
   it('returns document.body when neither #frame-layer nor #game-screen exists', () => {

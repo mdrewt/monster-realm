@@ -330,7 +330,7 @@ finding below was checked against the code again before it was written down.
 
 | # | What repeats or sits in the wrong place | Where | Outcome |
 |---|---|---|---|
-| D1 | `ensureElement` and `frameAnchor`, declared once and imported by four views (a fifth `ensureElement`, in `ui/evolutionNotice.ts`, is a different function) | `ui/domParts.ts`, imported by `ui/claimView.ts`, `ui/controlsView.ts`, `ui/privacyView.ts`, `ui/sessionView.ts` | built by extraction 16: `ui/domParts.ts` |
+| D1 | `ensureElement` and `frameAnchor`, declared once and imported by four views (a fifth `ensureElement`, in `ui/evolutionNotice.ts`, is a different function) | `ui/domParts.ts`, imported by `ui/claimView.ts`, `ui/controlsView.ts`, `ui/privacyView.ts`, `ui/sessionView.ts` | built: `ui/domParts.ts` |
 | D2 | three SDK row shapes declared twice | `net/connection.ts` (`SdkConversationRow`, `SdkHealRow`, `SdkNpcRow` inside `wireTables`), `net/rowConvert.ts` (`SdkPlayerConversation`, `SdkHealLocationRow`, `SdkNpcRow`) | extraction 17: `rowConvert.ts` exports its three; `connection.ts` imports them |
 | D3 | narrowing an injected host to one storage method, drawing random bytes, hex encoding, the `prefix\|uri\|db` key | `net/authToken.ts`, `net/claimCode.ts`, `net/oidc.ts` (`storageMethod` three times, `drawRandomBytes` twice, `toLowerHex` and `toHex`) | extraction 18: `net/hostAccess.ts`; each caller keeps its own failure direction |
 | D4 | the keep-set reconcile loop written five times beside a generic one | `net/store.ts` (monsters, battles, trade sessions, inventory, export chunks; `#reconcileKeyed`) | extraction 19: `#reconcileKeyed` takes the equality as a parameter |

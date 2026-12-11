@@ -1,6 +1,6 @@
-// ui/domParts.ts — the DOM parts the constructed view shells share (claimView, controlsView,
-// privacyView, sessionView): find-or-create an element by id, and the anchor a frame is built under.
-// Nothing here registers a listener or writes a global; each call reads or appends to the document.
+// ui/domParts.ts — the DOM parts the constructed view shells share: find-or-create an element by
+// id, and the anchor a frame is built under. Nothing here registers a listener or writes a global;
+// each call reads or appends to the document.
 
 /** Find an existing element or create a hidden one appended to `parent` (<body> by default), so
  *  the shell works whether or not index.html declares it. A created node starts `display:none`:
@@ -19,8 +19,8 @@ export function ensureElement(
   return el;
 }
 
-/** Where a constructed frame lives: the frame layer inside #game-screen, else the game screen,
- *  else <body> for a shell-less boot. */
+/** Where a constructed frame, or a section a frame later takes, is built: the frame layer inside
+ *  #game-screen, else the game screen, else <body> for a shell-less boot. */
 export function frameAnchor(): HTMLElement {
   return (
     document.getElementById('frame-layer') ??
