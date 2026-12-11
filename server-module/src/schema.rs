@@ -14,8 +14,8 @@
 
 use crate::tactics::{battle_gc_sched, tactical_advance_sched, tactical_deadline_sched};
 use game_core::{
-    ActionState, Affinity, BattleState, Direction, MoveInput, NatureKind, NpcInteraction, StatKind,
-    StatusKind, TrustTier,
+    ActionState, Affinity, BattleState, Direction, MoveInput, MoveKind, NatureKind, NpcInteraction,
+    StatKind, StatusKind, TilePos, TrustTier,
 };
 use spacetimedb::{ConnectionId, Identity, ReducerContext, Table};
 
@@ -136,6 +136,40 @@ pub struct MoveIntent {
     pub held: Option<Direction>,
     #[default(0i64)]
     pub held_until_ms: i64,
+    #[default(None)]
+    pub pos: Option<TilePos>,
+    #[default(0u32)]
+    pub zone_id: u32,
+    #[default(Direction::South)]
+    pub facing: Direction,
+    #[default(ActionState::Idle)]
+    pub action: ActionState,
+    #[default(0i64)]
+    pub slot_start_ms: i64,
+    #[default(0i64)]
+    pub slot_dur_ms: i64,
+    #[default(None)]
+    pub prev_kind: Option<MoveKind>,
+    #[default(false)]
+    pub stepped_since_press: bool,
+    #[default(None)]
+    pub pending_effect: Option<PendingEffect>,
+    #[default(0i64)]
+    pub prev_slot_start_ms: i64,
+}
+
+/// CONTRACT STUB (wr261204-x red phase).
+#[derive(spacetimedb::SpacetimeType, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PendingEffect {
+    pub kind: EffectKind,
+    pub due_ms: i64,
+    pub slot_ms: i64,
+}
+
+/// CONTRACT STUB (wr261204-x red phase).
+#[derive(spacetimedb::SpacetimeType, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EffectKind {
+    Warp,
 }
 
 /// A tile of a zone the tick is asked to put a character on
@@ -164,6 +198,8 @@ pub struct LastPosition {
     pub tile_x: i32,
     pub tile_y: i32,
     pub facing: Direction,
+    #[default(0i64)]
+    pub ready_at_ms: i64,
 }
 
 /// Singleton world config.

@@ -113,9 +113,10 @@ pub use types::{
 };
 pub use world::{
     apply_move, apply_move_coded, can_resume_at, check_party_slot, encounter_step_kind,
-    lock_allowance, map_for, spawn, validate_zone_maps, warp_step, zone_0, SlotError, TileMap,
-    ZoneTileMaps, HELD_TTL_MS, MAX_INPUTS_IN_FLIGHT, MOVE_QUEUE_CAP, PARTY_SIZE, PARTY_SLOT_NONE,
-    STEP_MS,
+    future_slots, lock_allowance, map_for, move_kind, next_slot, spawn, validate_zone_maps,
+    warp_step, zone_0, MoveApply, MoveKind, Slot, SlotError, TileMap, TooEarly, ZoneTileMaps,
+    ALLOW_MS, EFFECT_LEAD_MS, HELD_TTL_MS, MAX_INPUTS_IN_FLIGHT, MAX_SLOT_LEAD_MS, MOVE_APPLY,
+    MOVE_QUEUE_CAP, PARTY_SIZE, PARTY_SLOT_NONE, STEP_MS, TOO_EARLY_MS, TURN_MS,
 };
 
 /// The protocol number of this build. It rises by one with every change to the entry

@@ -195,6 +195,42 @@ pub fn held_ttl_ms() -> u32 {
     game_core::HELD_TTL_MS as u32
 }
 
+/// How long a turn in place lasts (ms), single-sourced from `game-core`.
+#[wasm_bindgen]
+#[must_use]
+pub fn turn_ms() -> u32 {
+    game_core::TURN_MS as u32
+}
+
+/// How long after the previous step's end a step in the same direction is still dated at that
+/// end (ms), single-sourced from `game-core`.
+#[wasm_bindgen]
+#[must_use]
+pub fn allow_ms() -> u32 {
+    game_core::ALLOW_MS as u32
+}
+
+/// How far ahead of the server's present a move's slot may start before the server refuses it
+/// `"too early"` (ms), single-sourced from `game-core`.
+#[wasm_bindgen]
+#[must_use]
+pub fn too_early_ms() -> u32 {
+    game_core::TOO_EARLY_MS as u32
+}
+
+/// The server's dating rule (`game_core::next_slot`): the start, in server ms, of the slot of
+/// move `this` accepted at `now_ms` after the slot `prev` (`null` when no move came before).
+///
+/// # Errors
+/// Returns a JS error if `prev` or `this` is not valid, and the string `"too early"` when the
+/// slot would start later than the server accepts.
+#[wasm_bindgen]
+pub fn next_slot(prev: JsValue, this: JsValue, now_ms: i64) -> Result<i64, JsValue> {
+    let prev: Option<game_core::Slot> = serde_wasm_bindgen::from_value(prev)?;
+    let this: game_core::MoveKind = serde_wasm_bindgen::from_value(this)?;
+    game_core::next_slot(prev, this, now_ms).map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
 /// The bounded move-queue cap, single-sourced from `game-core`.
 #[wasm_bindgen]
 #[must_use]

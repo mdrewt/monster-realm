@@ -4,8 +4,8 @@
 //! numerically diverge from authority.
 
 use crate::types::{
-    action_code, action_from_code, dir_code, dir_from_code, ActionState, CharacterState, Millis,
-    MoveInput, TileKind, TilePos,
+    action_code, action_from_code, dir_code, dir_from_code, ActionState, CharacterState, Direction,
+    Millis, MoveInput, TileKind, TilePos,
 };
 
 /// Step duration / server tick cadence: one tile per `STEP_MS` ms. Defined ONCE
@@ -256,6 +256,94 @@ pub fn warp_step(prev: TilePos, next: TilePos, map: &TileMap) -> Option<&crate::
 #[must_use]
 pub fn lock_allowance(queued: usize) -> u8 {
     u8::try_from(queued).map_or(0, |queued| MAX_INPUTS_IN_FLIGHT.saturating_sub(queued))
+}
+
+/// CONTRACT STUB (wr261204-x red phase).
+pub const TURN_MS: i64 = 150;
+/// CONTRACT STUB (wr261204-x red phase).
+pub const ALLOW_MS: i64 = 50;
+/// CONTRACT STUB (wr261204-x red phase).
+pub const TOO_EARLY_MS: i64 = 2 * STEP_MS + TURN_MS;
+/// CONTRACT STUB (wr261204-x red phase).
+pub const EFFECT_LEAD_MS: i64 = 150;
+/// CONTRACT STUB (wr261204-x red phase).
+pub const MAX_SLOT_LEAD_MS: i64 = TOO_EARLY_MS + STEP_MS;
+
+/// CONTRACT STUB (wr261204-x red phase).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MoveApply {
+    Tick,
+    Accept,
+}
+
+/// CONTRACT STUB (wr261204-x red phase).
+pub const MOVE_APPLY: MoveApply = MoveApply::Tick;
+
+/// CONTRACT STUB (wr261204-x red phase).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "spacetimedb", derive(spacetimedb::SpacetimeType))]
+pub enum MoveKind {
+    Step(Direction),
+    Turn(Direction),
+    Bump(Direction),
+    Jump,
+}
+
+impl MoveKind {
+    /// CONTRACT STUB (wr261204-x red phase).
+    #[must_use]
+    pub const fn dur_ms(self) -> i64 {
+        0
+    }
+}
+
+/// CONTRACT STUB (wr261204-x red phase).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Slot {
+    pub start_ms: i64,
+    pub dur_ms: i64,
+    pub kind: MoveKind,
+}
+
+impl Slot {
+    /// CONTRACT STUB (wr261204-x red phase).
+    #[must_use]
+    pub const fn end_ms(&self) -> i64 {
+        self.start_ms
+    }
+}
+
+/// CONTRACT STUB (wr261204-x red phase).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TooEarly;
+
+impl std::fmt::Display for TooEarly {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("stub")
+    }
+}
+
+/// CONTRACT STUB (wr261204-x red phase).
+///
+/// # Errors
+/// Stub: never.
+pub fn next_slot(prev: Option<Slot>, this: MoveKind, now_ms: i64) -> Result<i64, TooEarly> {
+    let _ = (prev, this);
+    Ok(now_ms.saturating_sub(1))
+}
+
+/// CONTRACT STUB (wr261204-x red phase).
+#[must_use]
+pub fn move_kind(before: &CharacterState, input: MoveInput, after: &CharacterState) -> MoveKind {
+    let _ = (before, input, after);
+    MoveKind::Jump
+}
+
+/// CONTRACT STUB (wr261204-x red phase).
+#[must_use]
+pub fn future_slots(slot_start_ms: i64, prev_slot_start_ms: i64, now_ms: i64) -> usize {
+    let _ = (slot_start_ms, prev_slot_start_ms, now_ms);
+    9
 }
 
 /// The single M1 zone (`zone_id = 0`). Its art is a compile-time invariant.

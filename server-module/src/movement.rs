@@ -152,6 +152,7 @@ pub(crate) fn save_last_position(ctx: &ReducerContext, owner: Identity, entity_i
         tile_x: at.tile_x,
         tile_y: at.tile_y,
         facing: ch.facing,
+        ready_at_ms: 0,
     });
 }
 
@@ -363,6 +364,16 @@ pub(crate) fn join_with_kit(
         pending_relocation: None,
         held: None,
         held_until_ms: 0,
+        pos: None,
+        zone_id: 0,
+        facing: Direction::South,
+        action: ActionState::Idle,
+        slot_start_ms: 0,
+        slot_dur_ms: 0,
+        prev_kind: None,
+        stepped_since_press: false,
+        pending_effect: None,
+        prev_slot_start_ms: 0,
     });
     let name = crate::npc::kept_name(ctx, me)
         .or(offered)
@@ -435,6 +446,49 @@ pub(crate) fn seed_intent(ch: &Character) -> MoveIntent {
         pending_relocation: None,
         held: None,
         held_until_ms: 0,
+        pos: None,
+        zone_id: 0,
+        facing: Direction::South,
+        action: ActionState::Idle,
+        slot_start_ms: 0,
+        slot_dur_ms: 0,
+        prev_kind: None,
+        stepped_since_press: false,
+        pending_effect: None,
+        prev_slot_start_ms: 0,
+    }
+}
+
+/// CONTRACT STUB (wr261204-x red phase).
+pub(crate) fn move_apply() -> game_core::MoveApply {
+    #[cfg(test)]
+    if let Some(mode) = MOVE_APPLY_PIN.with(std::cell::Cell::get) {
+        return mode;
+    }
+    game_core::MOVE_APPLY
+}
+
+#[cfg(test)]
+thread_local! {
+    static MOVE_APPLY_PIN: std::cell::Cell<Option<game_core::MoveApply>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// A test's pin of the apply mode: `move_apply()` answers `mode` on this thread until the
+/// returned guard is dropped, which restores what it answered before.
+#[cfg(test)]
+pub(crate) fn pin_move_apply(mode: game_core::MoveApply) -> MoveApplyPin {
+    MoveApplyPin(MOVE_APPLY_PIN.with(|pin| pin.replace(Some(mode))))
+}
+
+/// The guard of [`pin_move_apply`].
+#[cfg(test)]
+pub(crate) struct MoveApplyPin(Option<game_core::MoveApply>);
+
+#[cfg(test)]
+impl Drop for MoveApplyPin {
+    fn drop(&mut self) {
+        MOVE_APPLY_PIN.with(|pin| pin.set(self.0));
     }
 }
 
