@@ -1771,11 +1771,9 @@ pub mod recruit_and_ordering {
     //!     during resolve_recruit_failure must set state.weather when skills carry
     //!     sets_weather=Some(Rain) (as load_skills() returns).
     //!
-    //! RT-W14-VALID-01: validate_content's weather guard was dead code.
-    //!     The original `let _valid = matches!(kind, ...)` discarded the result without
-    //!     asserting it. replaced with an exhaustive `match` with
-    //!     no wildcard arm, which IS a compile-time OCP gate. Valid WeatherKind values
-    //!     still pass validation. This test gates that valid weather skills remain accepted.
+    //! RT-W14-VALID-01: validate_content's weather cross-check is an exhaustive `match`
+    //!     on WeatherKind with no wildcard arm (the compile-time OCP gate). This test pins
+    //!     that a skill setting any WeatherKind is accepted at runtime.
 
     use crate::combat::ability::AbilityStore;
     use crate::combat::resolve::resolve_recruit_failure;
@@ -1946,10 +1944,11 @@ pub mod recruit_and_ordering {
     // RT-W14-VALID-01: validate_content accepts EVERY WeatherKind (runtime pin).
     //
     // `validate_content`'s weather cross-check is an exhaustive `match` on `WeatherKind`
-    // with no wildcard arm, every arm accepting. This test pins the runtime half of that:
+    // with no wildcard arm, every variant accepted. This test pins the runtime half of that:
     // "content validation accepts every weather-setting skill" is a live invariant
-    // (sync_content_inner runs validate_content) that no other test pins — every other
-    // validate_content test pins a REJECTION.
+    // (sync_content_inner runs validate_content) that no other test pins — other
+    // validate_content tests pin rejections or accept only the shipped content, never
+    // every WeatherKind.
     // ===========================================================================
 
     /// pin that `validate_content` ACCEPTS a skill setting
@@ -2022,7 +2021,7 @@ pub mod recruit_and_ordering {
                 "RT-W14-VALID-01: validate_content must ACCEPT a skill with \
              sets_weather: Some({name}) — every WeatherKind variant is legal content \
              (validate_content's weather cross-check is an exhaustive match on WeatherKind \
-             whose arms all accept). \
+             that accepts every variant). \
              Rejected variant: {name}. Got: {result:?}"
             );
             checked += 1;
@@ -2051,16 +2050,17 @@ pub mod recruit_and_ordering {
         assert!(
             negative.is_err(),
             "RT-W14-VALID-01 NEGATIVE CONTROL: validate_content must REJECT a weather-setting \
-         skill with power=0 (validate_content's power guard: power must be > 0). If this is \
-         Ok, validate_content is not \
-         validating skills at all — and every is_ok() assertion above is vacuous. Got: \
+         skill with power=0 (validate_content's power guard: power must be > 0). \
+         If this is Ok, validate_content is not validating skills at all — and every \
+         is_ok() assertion above is vacuous. Got: \
          {negative:?}"
         );
         let message = negative.unwrap_err();
         assert!(
             message.contains("power=0"),
-            "RT-W14-VALID-01 NEGATIVE CONTROL: the rejection must come from the power guard \
-         inside the per-skill loop (its message names power=0), not from some earlier \
+            "RT-W14-VALID-01 NEGATIVE CONTROL: the rejection must come from validate_content's \
+         power guard (power must be > 0) inside the per-skill loop (its message names \
+         power=0), not from some earlier \
          cross-check that would not prove the loop was reached. Got: {message}"
         );
     }
