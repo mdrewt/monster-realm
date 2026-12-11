@@ -15,7 +15,7 @@
 //! - `status`     — per-monster status conditions, DoT, action-block rules (exhaustive-match OCP gate)
 //! - `ability`    — passive per-species ability rules
 //! - `ai`         — enemy AI skill picker (`pick_best_skill`)
-//! - `xp`         — XP reward, practice penalty, and level-up (`battle_xp_reward`, `practice_xp_reward`, `apply_xp_gain`)
+//! - `xp`         — XP reward and level-up (`battle_xp_reward`, `apply_xp_gain`)
 //! - `pvp`        — pure PvP orchestration rules: the forfeit outcome and the challenge TTL
 
 pub mod ability;
@@ -55,4 +55,4 @@ pub use types::{
     StatusEffect, TurnChoice, TurnVariance,
 };
 pub use weather::{WeatherEffect, WeatherKind};
-pub use xp::{apply_xp_gain, base_stat_total, battle_xp_reward, practice_xp_reward};
+pub use xp::{apply_xp_gain, base_stat_total, battle_xp_reward};
