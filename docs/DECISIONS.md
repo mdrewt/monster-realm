@@ -2682,7 +2682,8 @@ the rule was refusing it. Finished battles and the rows about the source's own c
 and login stay under the source. An identity that owns a character keeps its `world_account` row, so
 the handle stays tied to the character and the account's next check from another identity is a move:
 its own unbind is refused with no write, and the owner's drop keeps the row, erases the binding and
-nonce, withdraws the identity's admission row and takes its handle off the host's list.
+nonce, withdraws the identity's admission row and takes its handle off the host's list, the owner
+identity's own handle excepted.
 
 **Why.** An account owns the game once, and a browser connects under a fresh identity at every
 session, so without a move a returning player would start over or hold one character per browser
@@ -2728,8 +2729,8 @@ a battle, a trade or a pending deletion; a log line inside the transaction (its 
 twice); a refusal reason that tells which state the other identity is in; an unbind or a drop that
 clears a `world_move` row; an unbind or a drop that erases the `world_account` row of an identity
 that owns a character; an unbind that answers `Ok` and leaves the row standing; a drop that leaves a
-character owner its admission row or its listed handle; a move that leaves the source admitted where
-the rule was refusing it.
+character owner its admission row, or one other than the owner its listed handle; a move that leaves
+the source admitted where the rule was refusing it.
 Defaults the operator may overrule: a ticket is a bearer credential for its 60 s, so whoever
 redeems it first names the identity the character moves to; `playtest_event` rows, seven-day telemetry of the source's battles, stay under the
 source as finished battles do; a move has no cooldown, so two clients of one account can move a

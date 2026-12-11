@@ -18,7 +18,8 @@
 //! that is answered under a newer handle replaces the listed one ([`replace_on_allowlist`]).
 //! The list never holds more than [`MAX_ALLOWLIST_ACCOUNTS`]; a write that would exceed that
 //! is refused whole. An account's deletion takes the deleted identity's handle off the list
-//! ([`delist_account_of`]), and so does the owner's drop of an identity that owns a character.
+//! ([`delist_account_of`]), and so does the owner's drop of an identity, other than the owner's
+//! own, that owns a character.
 //!
 //! A player erases what the world holds about its account with [`unbind_world_account`], the
 //! one client-callable reducer the access rule does not gate (it makes no ownership check
@@ -32,7 +33,8 @@
 //! from another identity moves that character (`account_checks.rs`) and starts no second one.
 //! The unbind of such an identity is refused with no write
 //! ([`REJECT_UNBIND_OWNS_CHARACTER`]). The drop keeps the row, erases the binding and nonce,
-//! withdraws the identity's admission row and takes its handle off the host's list.
+//! withdraws the identity's admission row and takes its handle off the host's list, the owner
+//! identity's own handle excepted.
 //!
 //! The attestation binding grants nothing: no rule reads it. [`bind_identity`] still checks a
 //! world attestation (a compact JWT the account service signs at `POST /attest`, naming this
