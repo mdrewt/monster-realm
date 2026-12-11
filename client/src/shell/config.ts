@@ -78,8 +78,9 @@ export const REMOTE_PLAYBACK = resolveRemotePlayback(
   (m) => console.error(m),
 );
 
-/** How the own character's movement inputs are sent: a held walk's steps at the end of the own
- *  predicted slide ('cadence', the default), or one per acknowledgement on the own row ('ack'). */
+/** How the own character's movement inputs are sent: one step per acknowledgement on the own
+ *  row ('ack', the default), or a held walk's steps at the end of the own predicted slide
+ *  ('cadence'). */
 export type MoveSender = 'cadence' | 'ack';
 
 /** VITE_MR_MOVE_SENDER: unset, empty or 'ack' is the ack-paced sender; 'cadence' sends a held

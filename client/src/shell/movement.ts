@@ -297,12 +297,12 @@ function pressMustWait(now: number): boolean {
   );
 }
 
-/** Whether the frame at `now` may send the next step of a held `dir`. */
+/** Whether the frame at `now` may send the next step of a held `dir`; `sendDated` holds the
+ *  caps on unsettled calls. */
 function heldStepMayGo(p: DatedPredictor, dir: WasmDirection, now: number): boolean {
   const head = p.head;
   if (head === undefined || p.predicted === undefined || !ownDrawnSinceReset) return false;
   if (now < p.chainEndMs) return false;
-  if (unsettledSteps >= UNSETTLED_STEP_CAP || unsettledInputs >= UNSETTLED_INPUT_CAP) return false;
   if (now < warpAwaitedUntil || pendingZone !== undefined) return false;
   const lead = estimatedLeadMs(now);
   if (lead > TOO_EARLY_MS - LEAD_MARGIN_MS) return false;
