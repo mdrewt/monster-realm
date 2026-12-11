@@ -859,9 +859,22 @@ reducer promise has not settled. It needs a server that applies a step when it a
 | Press from rest, 650 ms, `facing` and `turn` | 150 ms | 30 Hz | 100 | 0 of 100 | 0 of 100 | 0 ms | — |
 | A second direction 150 to 215 ms after the first | 150 ms | 30 Hz | 120 | 0 of 120 | 113 of 120 | 167 ms | 0 of 120 |
 
-A held walk of 16 tiles, six walks at each of none, 75, 85, 92, 100 and 150 ms each way at 60 Hz
-and at 30 Hz (72 walks): 5.00 tiles a second over tiles 3 to 14 in every cell, mean and slowest
-walk; no own stand-still of 100 ms or more, the longest 0 ms; no teleport and no refusal.
+A held walk of 16 tiles:
+
+| Added delay each way | Rate | Held walks | Speed, tiles 3 to 14: mean | Slowest walk | Own stand-stills of 100 ms or more, per walk | Longest own stand-still | Walks with a teleport | Walks with a refusal |
+|---|---|---|---|---|---|---|---|---|
+| none | 60 Hz | 6 | 5.00 tiles/s | 5.00 tiles/s | 0.00 | 0 ms | 0 | 0 |
+| none | 30 Hz | 6 | 5.00 tiles/s | 5.00 tiles/s | 0.00 | 0 ms | 0 | 0 |
+| 75 ms | 60 Hz | 6 | 5.00 tiles/s | 5.00 tiles/s | 0.00 | 0 ms | 0 | 0 |
+| 75 ms | 30 Hz | 6 | 5.00 tiles/s | 5.00 tiles/s | 0.00 | 0 ms | 0 | 0 |
+| 85 ms | 60 Hz | 6 | 5.00 tiles/s | 5.00 tiles/s | 0.00 | 0 ms | 0 | 0 |
+| 85 ms | 30 Hz | 6 | 5.00 tiles/s | 5.00 tiles/s | 0.00 | 0 ms | 0 | 0 |
+| 92 ms | 60 Hz | 6 | 5.00 tiles/s | 5.00 tiles/s | 0.00 | 0 ms | 0 | 0 |
+| 92 ms | 30 Hz | 6 | 5.00 tiles/s | 5.00 tiles/s | 0.00 | 0 ms | 0 | 0 |
+| 100 ms | 60 Hz | 6 | 5.00 tiles/s | 5.00 tiles/s | 0.00 | 0 ms | 0 | 0 |
+| 100 ms | 30 Hz | 6 | 5.00 tiles/s | 5.00 tiles/s | 0.00 | 0 ms | 0 | 0 |
+| 150 ms | 60 Hz | 6 | 5.00 tiles/s | 5.00 tiles/s | 0.00 | 0 ms | 0 | 0 |
+| 150 ms | 30 Hz | 6 | 5.00 tiles/s | 5.00 tiles/s | 0.00 | 0 ms | 0 | 0 |
 
 Against the bounds of "What a change to the send gate must hold" and the figures of the sender
 that ships:

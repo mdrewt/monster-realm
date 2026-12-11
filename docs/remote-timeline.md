@@ -1354,18 +1354,18 @@ sender: measured, not in use"): no teleport in 1,300 presses, no second directio
 The rows of "A stalled uplink" on the pair, a local link, 100 walks a cell. The base's figures
 are in that section; it was not run beside these.
 
-| Uplink stall | Rate | Walks | Refused `"too early"` | Inputs handed to the frozen uplink: most | Largest lead in the cell | B: stand-stills of 50 ms or more, per walk | A's own screen, per walk | Longest on A's own screen | B draws the walker back, per 100 walks: at the stop | At the turn | Elsewhere | B drew the walker past the stop |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| 1 s, key held | 60 Hz | 100 | 0 | 2 | 488 ms | 3.85 | 2.00 | 617 ms | 0 | 0 | 100 | 0 |
-| 1 s, key held | 30 Hz | 100 | 0 | 2 | 490 ms | 3.85 | 2.00 | 600 ms | 0 | 1 | 99 | 0 |
-| 1 s, key released inside it | 60 Hz | 100 | 0 | 2 | 201 ms | 2.81 | 1.00 | 150 ms | 83 | 1 | 16 | 0 |
-| 1 s, key released inside it | 30 Hz | 100 | 0 | 2 | 200 ms | 2.76 | 1.00 | 167 ms | 67 | 0 | 33 | 0 |
-| 1 s, then the turn | 60 Hz | 100 | 0 | 3 | 543 ms | 3.01 | 1.07 | 667 ms | 0 | 100 | 0 | 0 |
-| 1 s, then the turn | 30 Hz | 100 | 0 | 3 | 545 ms | 3.09 | 1.07 | 667 ms | 0 | 100 | 0 | 0 |
-| 2.5 s, key held | 60 Hz | 100 | 0 | 2 | 488 ms | 3.78 | 2.00 | 2,117 ms | 0 | 0 | 100 | 0 |
-| 2.5 s, key held | 30 Hz | 100 | 0 | 2 | 487 ms | 3.90 | 2.00 | 2,133 ms | 0 | 1 | 98 | 0 |
-| from the release, 3 s | 60 Hz | 100 | 0 | 0 | 204 ms | 0.88 | 1.00 | 150 ms | 100 | 0 | 0 | 98 |
-| from the release, 3 s | 30 Hz | 100 | 0 | 0 | 200 ms | 0.84 | 1.00 | 167 ms | 100 | 1 | 0 | 100 |
+| Uplink stall | Rate | Walks | Refused `"too early"` | Inputs handed to the frozen uplink: most | Largest lead in the cell | B: stand-stills of 50 ms or more, per walk | A's own screen, per walk | Longest on A's own screen | B draws the walker back, per 100 walks: at the stop | At the turn | Elsewhere | B drew the walker past the stop | Walks the probe gave up on |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1 s, key held | 60 Hz | 100 | 0 | 2 | 488 ms | 3.85 | 2.00 | 617 ms | 0 | 0 | 100 | 0 | 0 |
+| 1 s, key held | 30 Hz | 100 | 0 | 2 | 490 ms | 3.85 | 2.00 | 600 ms | 0 | 1 | 99 | 0 | 0 |
+| 1 s, key released inside it | 60 Hz | 100 | 0 | 2 | 201 ms | 2.81 | 1.00 | 150 ms | 83 | 1 | 16 | 0 | 0 |
+| 1 s, key released inside it | 30 Hz | 100 | 0 | 2 | 200 ms | 2.76 | 1.00 | 167 ms | 67 | 0 | 33 | 0 | 0 |
+| 1 s, then the turn | 60 Hz | 100 | 0 | 3 | 543 ms | 3.01 | 1.07 | 667 ms | 0 | 100 | 0 | 0 | 0 |
+| 1 s, then the turn | 30 Hz | 100 | 0 | 3 | 545 ms | 3.09 | 1.07 | 667 ms | 0 | 100 | 0 | 0 | 0 |
+| 2.5 s, key held | 60 Hz | 100 | 0 | 2 | 488 ms | 3.78 | 2.00 | 2,117 ms | 0 | 0 | 100 | 0 | 0 |
+| 2.5 s, key held | 30 Hz | 100 | 0 | 2 | 487 ms | 3.90 | 2.00 | 2,133 ms | 0 | 1 | 98 | 0 | 0 |
+| from the release, 3 s | 60 Hz | 100 | 0 | 0 | 204 ms | 0.88 | 1.00 | 150 ms | 100 | 0 | 0 | 98 | 0 |
+| from the release, 3 s | 30 Hz | 100 | 0 | 0 | 200 ms | 0.84 | 1.00 | 167 ms | 100 | 1 | 0 | 100 | 0 |
 
 Every walk of the 1,000 ends with the walker's predicted tile on the server's, B at rest on the
 walk's last tile, and no input refused. At most two steps and a turn wait in the frozen uplink,
