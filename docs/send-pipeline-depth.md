@@ -28,6 +28,10 @@ it. The divergence emitter sends only with nothing unanswered, on every link.
   input in flight", `fork-a: no-go`). With `MOVE_QUEUE_CAP` 3 and three inputs in flight a
   walk's start pauses in 194 of 200 presses at 150 ms each way, against 64. With the third
   input paced no walk start of 200 pauses, and 3 held walks of 52 stand still once mid-walk.
+- A sender that sends a held walk's steps at the end of the own slide is built behind a flag
+  and not in use ("The cadence sender: measured, not in use"). On a server that applies a step
+  when it accepts it, it teleports in 0 of 1,300 presses, has no second direction refused in
+  480 and no pause at a walk's start in 200 at 150 ms each way.
 
 Three sets of measurements, all in headless Chromium under Playwright (1.61.1 for the first two,
 1.65.1 for the third), on the vite dev client, with the server on the same machine. `STEP_MS` is 200
@@ -829,6 +833,72 @@ as wontfix by the line above. The measured reason:
   pauses in 194 of 200 walk starts; paced, it moves a pause into the walk.
 
 Three inputs in flight is not built.
+
+## The cadence sender: measured, not in use
+
+The client holds a second sender behind a build flag (`VITE_MR_MOVE_SENDER=cadence`;
+`docs/DECISIONS.md`, "Held keys"): a press sends its `Face`, and a held key sends one `Step` on
+the frame the own predicted slide ends, with at most two `Step` calls and three inputs whose
+reducer promise has not settled. It needs a server that applies a step when it accepts it
+(`game_core::MOVE_APPLY = Accept`). The build runs the sender above and `Tick`; why is in
+`docs/remote-timeline.md` ("The cadence sender: measured, not in use"). This is the probe of
+"How to repeat" on that pair of switches, the walker alone, seven processes side by side,
+2026-12-11, SpacetimeDB 2.16.1, with the presses and the held walk of `docs/remote-timeline.md`
+("The own avatar's send pipeline").
+
+| Run | Added delay each way | Rate | Presses | Presses with a teleport | Presses that stand still 100 ms or more | Longest stand-still | Presses refused |
+|---|---|---|---|---|---|---|---|
+| Press from rest, 650 ms, `facing` and `turn` | none | 60 Hz | 450 | 0 of 450 | 0 of 450 | 0 ms | — |
+| Press from rest, 650 ms, `facing` and `turn` | none | 30 Hz | 450 | 0 of 450 | 0 of 450 | 0 ms | — |
+| Press from rest, 650 ms, `facing` and `turn` | 100 ms | 60 Hz | 100 | 0 of 100 | 0 of 100 | 0 ms | — |
+| A second direction 150 to 215 ms after the first | 100 ms | 60 Hz | 120 | 0 of 120 | 118 of 120 | 150 ms | 0 of 120 |
+| Press from rest, 650 ms, `facing` and `turn` | 100 ms | 30 Hz | 100 | 0 of 100 | 0 of 100 | 0 ms | — |
+| A second direction 150 to 215 ms after the first | 100 ms | 30 Hz | 120 | 0 of 120 | 109 of 120 | 167 ms | 0 of 120 |
+| Press from rest, 650 ms, `facing` and `turn` | 150 ms | 60 Hz | 100 | 0 of 100 | 0 of 100 | 0 ms | — |
+| A second direction 150 to 215 ms after the first | 150 ms | 60 Hz | 120 | 0 of 120 | 114 of 120 | 150 ms | 0 of 120 |
+| Press from rest, 650 ms, `facing` and `turn` | 150 ms | 30 Hz | 100 | 0 of 100 | 0 of 100 | 0 ms | — |
+| A second direction 150 to 215 ms after the first | 150 ms | 30 Hz | 120 | 0 of 120 | 113 of 120 | 167 ms | 0 of 120 |
+
+A held walk of 16 tiles:
+
+| Added delay each way | Rate | Held walks | Speed, tiles 3 to 14: mean | Slowest walk | Own stand-stills of 100 ms or more, per walk | Longest own stand-still | Walks with a teleport | Walks with a refusal |
+|---|---|---|---|---|---|---|---|---|
+| none | 60 Hz | 6 | 5.00 tiles/s | 5.00 tiles/s | 0.00 | 0 ms | 0 | 0 |
+| none | 30 Hz | 6 | 5.00 tiles/s | 5.00 tiles/s | 0.00 | 0 ms | 0 | 0 |
+| 75 ms | 60 Hz | 6 | 5.00 tiles/s | 5.00 tiles/s | 0.00 | 0 ms | 0 | 0 |
+| 75 ms | 30 Hz | 6 | 5.00 tiles/s | 5.00 tiles/s | 0.00 | 0 ms | 0 | 0 |
+| 85 ms | 60 Hz | 6 | 5.00 tiles/s | 5.00 tiles/s | 0.00 | 0 ms | 0 | 0 |
+| 85 ms | 30 Hz | 6 | 5.00 tiles/s | 5.00 tiles/s | 0.00 | 0 ms | 0 | 0 |
+| 92 ms | 60 Hz | 6 | 5.00 tiles/s | 5.00 tiles/s | 0.00 | 0 ms | 0 | 0 |
+| 92 ms | 30 Hz | 6 | 5.00 tiles/s | 5.00 tiles/s | 0.00 | 0 ms | 0 | 0 |
+| 100 ms | 60 Hz | 6 | 5.00 tiles/s | 5.00 tiles/s | 0.00 | 0 ms | 0 | 0 |
+| 100 ms | 30 Hz | 6 | 5.00 tiles/s | 5.00 tiles/s | 0.00 | 0 ms | 0 | 0 |
+| 150 ms | 60 Hz | 6 | 5.00 tiles/s | 5.00 tiles/s | 0.00 | 0 ms | 0 | 0 |
+| 150 ms | 30 Hz | 6 | 5.00 tiles/s | 5.00 tiles/s | 0.00 | 0 ms | 0 | 0 |
+
+Against the bounds of "What a change to the send gate must hold" and the figures of the sender
+that ships:
+
+- **Teleports.** 0 of 450 presses at 60 Hz and 0 of 450 at 30 Hz on a local link (0 and 3
+  there), 0 of 400 at 100 and 150 ms each way.
+- **A second direction at a walk's start** is refused in 0 of 480 presses (25 of 480 there):
+  an applied input waits in no queue. The turn it makes takes its
+  own 150 ms on the tile (`TURN_MS`), so 454 of the 480 presses stand 100 ms or more once, the
+  longest 167 ms.
+- **A walk's start at 150 ms each way** pauses in 0 of 200 presses (64 of 200 there).
+- **Speed.** 5.00 tiles a second from 75 to 150 ms each way, as there.
+- **A press from rest** is drawn in a median of 25 to 27 ms at 60 Hz and 48 to 49 ms at 30 Hz
+  when the character faces it (350 presses a rate on a local link, 50 a cell at 100 and 150 ms).
+  A press of another direction turns first: its step is drawn a median of 174 to 175 ms after
+  the keydown at 60 Hz and 197 to 200 ms at 30 Hz (100 presses a rate on a local link, 50 a
+  cell at 100 and 150 ms), the turn's 150 ms and the frames either side of it.
+
+Not run on this sender: the 40 to 120 ms link of the bounds above, the depth study's hold
+table, and a press during a held walk (30 presses a delay there). The walk with a turn of
+`docs/remote-timeline.md` presses a second direction mid-walk in each of its 1,900 walks on this
+sender, the 40 to 120 ms and 20 to 140 ms links among them; none was refused. The probe ran
+on the sender before three rules of it were written (`docs/remote-timeline.md`, "Not run on the
+pair") and was not run again.
 
 ## How to repeat
 

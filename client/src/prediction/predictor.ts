@@ -9,7 +9,13 @@
 // The rule itself lives once in game-core and is proven in Rust (M1) + at the wasm
 // boundary (the parity evals); here `applyMove` is a dependency so this layer is
 // unit/property-testable node-only against a faked authoritative stream.
-import type { WasmCharacterState, WasmDirection, WasmMoveInput } from '../convert/convert';
+import type {
+  WasmCharacterState,
+  WasmDatedMove,
+  WasmDirection,
+  WasmMoveInput,
+  WasmSlot,
+} from '../convert/convert';
 
 /** The injected movement rule — identical signature to client-wasm `apply_move`. */
 export type ApplyMove = (
@@ -397,5 +403,213 @@ export class Predictor {
     const last = this.#queue[this.#queue.length - 1];
     if (last === undefined || last === 'Jump') return undefined;
     return 'Face' in last ? last.Face : last.Step;
+  }
+}
+
+/** The injected dated rule: identical signature to client-wasm `apply_move_dated`. `prev` is the
+ *  slot of the move before (`null`: none), `now` a whole number of ms. Throws the string
+ *  `'too early'` when the move's slot would start further ahead than the server accepts. */
+export type ApplyMoveDated = (
+  state: WasmCharacterState,
+  prev: WasmSlot | null,
+  input: WasmMoveInput,
+  now: number,
+) => WasmDatedMove;
+
+/** What `DatedPredictor.enqueue` returns: the intent to send and the dated move predicted for it. */
+export type DatedIntent = IntentToSend & { readonly move: WasmDatedMove };
+
+/** The direction an input names, or undefined for a Jump. */
+function inputDir(input: WasmMoveInput): WasmDirection | undefined {
+  if (input === 'Jump') return undefined;
+  return 'Face' in input ? input.Face : input.Step;
+}
+
+/**
+ * The prediction layer of the cadence sender. Every input is applied to the HEAD (the state
+ * after every input sent) the moment it is sent and dated into a slot by the injected rule, the
+ * one the server dates the same input with; `predicted`, what is drawn, takes each move when
+ * its slot starts. A reconcile compares the authoritative row with every unacknowledged input
+ * replayed on it against the head: while they agree the chain and its dates are left alone, so
+ * a row never moves or re-times the own character; a disagreement replaces the chain.
+ */
+export class DatedPredictor {
+  // One generation counter for both predictor classes is not needed: an epoch is compared only
+  // with the instance that minted it.
+  static #nextEpoch = 0;
+
+  readonly #applyMove: ApplyMove;
+  readonly #applyMoveDated: ApplyMoveDated;
+  readonly #stepMs: number;
+  readonly #pendingCap: number;
+  readonly #epoch: PredictorEpoch;
+
+  #predicted: WasmCharacterState | undefined;
+  #head: WasmCharacterState | undefined;
+  /** The slot of the latest move sent; undefined before any, and after a seed. */
+  #slot: WasmSlot | undefined;
+  /** The slot of the move drawn last; undefined until one is drawn after a seed. */
+  #drawnSlot: WasmSlot | undefined;
+  /** Moves sent whose slot has not started at the last drain, in send order. */
+  #scheduled: WasmDatedMove[] = [];
+  #pending: PendingOp[] = [];
+  #nextSeq = 0;
+  #lastFrameDrainAt: number | undefined = undefined;
+  #lastDir: WasmDirection | undefined = undefined;
+
+  constructor(
+    applyMove: ApplyMove,
+    applyMoveDated: ApplyMoveDated,
+    stepMs: number,
+    pendingCap = 16,
+  ) {
+    this.#applyMove = applyMove;
+    this.#applyMoveDated = applyMoveDated;
+    this.#stepMs = stepMs;
+    this.#pendingCap = pendingCap;
+    this.#epoch = ++DatedPredictor.#nextEpoch as PredictorEpoch;
+  }
+
+  /**
+   * Predict `input` as sent at `now`: apply it to the head, date it after the latest slot, and
+   * schedule it to be drawn from its slot's start. Declined (`undefined`, no seq used, nothing
+   * changed) before the first reconcile, at the pending cap, and when the rule answers
+   * `'too early'`. Callers treat `undefined` as "do not send".
+   */
+  enqueue(input: WasmMoveInput, now: number): DatedIntent | undefined {
+    if (this.#head === undefined || this.#pending.length >= this.#pendingCap) return undefined;
+    let move: WasmDatedMove;
+    try {
+      move = this.#applyMoveDated(this.#head, this.#slot ?? null, input, Math.floor(now));
+    } catch (err) {
+      if (err === 'too early') return undefined;
+      throw err;
+    }
+    this.#head = move.state;
+    this.#slot = move.slot;
+    this.#scheduled.push(move);
+    this.#lastDir = inputDir(input);
+    const op: QueueOp = { kind: 'Enqueue', input };
+    const seq = ++this.#nextSeq;
+    this.#pending.push({ seq, op });
+    return { seq, op, epoch: this.#epoch, move };
+  }
+
+  /** Evict the pending op `seq` the server rejected, when `epoch` is this instance's own.
+   *  Returns whether it removed one; the caller then reconciles, which finds the head ahead
+   *  of the replay and corrects it. */
+  dropRejected(seq: number, epoch: PredictorEpoch): boolean {
+    if (epoch !== this.#epoch) return false;
+    const before = this.#pending.length;
+    this.#pending = this.#pending.filter((p) => p.seq !== seq);
+    return this.#pending.length !== before;
+  }
+
+  /** Raise the sequence counter to at least `seq`; never lowers it. */
+  seedSeq(seq: number): void {
+    if (seq > this.#nextSeq) this.#nextSeq = seq;
+  }
+
+  /**
+   * Reconcile against an authoritative own-row update: `authBaseline` is the row's state,
+   * `authQueue` its queue, `ackedSeq` its ack. The replay is the baseline with the queue and
+   * then every unacknowledged input applied. The first call seeds `predicted` and the head
+   * from it. After that, a replay on the head's tile and facing changes nothing; any other is
+   * a correction: the head and `predicted` become the replay and moves not yet drawn are
+   * dropped. When the drawn tile changed the chain is held for one step, so the slide to the
+   * corrected tile runs out before the next move starts; when it did not, the chain ends with
+   * the slot of the move drawn last. Returns whether it corrected.
+   */
+  reconcile(
+    authBaseline: WasmCharacterState,
+    authQueue: readonly WasmMoveInput[],
+    ackedSeq: number,
+    now: number,
+  ): boolean {
+    this.#pending = this.#pending.filter((p) => p.seq > ackedSeq);
+    let replay = authBaseline;
+    const t = Math.floor(now);
+    for (const input of authQueue) replay = this.#applyMove(replay, input, t);
+    for (const p of this.#pending) {
+      if (p.op.kind === 'Enqueue') replay = this.#applyMove(replay, p.op.input, t);
+    }
+    if (this.#predicted === undefined || this.#head === undefined) {
+      this.#predicted = replay;
+      this.#head = replay;
+      this.#slot = undefined;
+      this.#scheduled = [];
+      return false;
+    }
+    const head = this.#head;
+    if (replay.pos.x === head.pos.x && replay.pos.y === head.pos.y && replay.facing === head.facing)
+      return false;
+    const drawn = this.#predicted.pos;
+    const moved = replay.pos.x !== drawn.x || replay.pos.y !== drawn.y;
+    this.#scheduled = [];
+    this.#predicted = replay;
+    this.#head = replay;
+    if (moved) this.#drawnSlot = { start_ms: t, dur_ms: this.#stepMs, kind: 'Jump' };
+    this.#slot = this.#drawnSlot;
+    return true;
+  }
+
+  /**
+   * Frame-loop drain: every move whose slot has started becomes `predicted`, in order; with
+   * none left and the latest slot ended, a character still walking or jumping is drawn idle.
+   * `snapped` is true when more than `SNAP_GAP_STEPS` steps passed since the previous drain.
+   */
+  drain(now: number): DrainResult {
+    if (this.#predicted === undefined) return { applied: 0, snapped: false };
+    const snapped =
+      this.#lastFrameDrainAt !== undefined &&
+      now - this.#lastFrameDrainAt > SNAP_GAP_STEPS * this.#stepMs;
+    this.#lastFrameDrainAt = now;
+    let applied = 0;
+    for (let next = this.#scheduled[0]; next !== undefined && next.slot.start_ms <= now; ) {
+      this.#predicted = next.state;
+      this.#drawnSlot = next.slot;
+      this.#scheduled.shift();
+      applied += 1;
+      next = this.#scheduled[0];
+    }
+    if (this.#scheduled.length === 0 && now >= this.chainEndMs && this.#predicted.action !== 'Idle')
+      this.#predicted = { ...this.#predicted, action: 'Idle' };
+    return { applied, snapped };
+  }
+
+  /** The state drawn at the last drain. */
+  get predicted(): WasmCharacterState | undefined {
+    return this.#predicted;
+  }
+
+  /** The state after every move sent. */
+  get head(): WasmCharacterState | undefined {
+    return this.#head;
+  }
+
+  /** When the latest slot ends; `-Infinity` with no slot. */
+  get chainEndMs(): number {
+    return this.#slot === undefined
+      ? Number.NEGATIVE_INFINITY
+      : this.#slot.start_ms + this.#slot.dur_ms;
+  }
+
+  get pendingCount(): number {
+    return this.#pending.length;
+  }
+
+  /** Moves sent and not yet begun at the last drain. */
+  get queueDepth(): number {
+    return this.#scheduled.length;
+  }
+
+  /** Inputs sent and not yet acknowledged on the own row. */
+  get outstandingSteps(): number {
+    return this.#pending.length;
+  }
+
+  /** The direction of the last input sent, or undefined (none yet, or a Jump). */
+  get lastQueuedDir(): WasmDirection | undefined {
+    return this.#lastDir;
   }
 }

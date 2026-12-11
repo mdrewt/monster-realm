@@ -12,6 +12,8 @@ import {
   party_slot_none,
   protocol_version,
   step_ms,
+  too_early_ms,
+  turn_ms,
 } from '../../../client-wasm/pkg/client_wasm.js';
 import { resolveDevLogLevel } from '../net/devLog';
 import { SHELL_CONFIG_GLOBAL } from '../net/shellDocument';
@@ -207,6 +209,115 @@ describe('remote playback flag', () => {
     vi.stubEnv('VITE_MR_REMOTE_PLAYBACK', 'adaptive');
     const adaptive = await loadConfig();
     expect(adaptive.REMOTE_PLAYBACK).toBe('adaptive');
+  });
+});
+
+describe('move sender flag', () => {
+  it.each([
+    undefined,
+    '',
+    'ack',
+  ] as const)('the value %j resolves to ack in dev and production and warns nothing [wr261204-x2.1]', async (raw) => {
+    const { resolveMoveSender } = await loadConfig();
+    const warn = vi.fn<(msg: string) => void>();
+    expect(resolveMoveSender(raw, true, warn), 'dev').toBe('ack');
+    expect(resolveMoveSender(raw, false, warn), 'production').toBe('ack');
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('the value "cadence" resolves to cadence in dev and production and warns nothing [wr261204-x2.1]', async () => {
+    const { resolveMoveSender } = await loadConfig();
+    const warn = vi.fn<(msg: string) => void>();
+    expect(resolveMoveSender('cadence', true, warn), 'dev').toBe('cadence');
+    expect(resolveMoveSender('cadence', false, warn), 'production').toBe('cadence');
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    'Ack',
+    'tick',
+  ])('a dev build throws on %j, naming the variable and the value [wr261204-x2.1]', async (raw) => {
+    const { resolveMoveSender } = await loadConfig();
+    const warn = vi.fn<(msg: string) => void>();
+    let thrown: unknown;
+    try {
+      resolveMoveSender(raw, true, warn);
+    } catch (err) {
+      thrown = err;
+    }
+    expect(thrown).toBeInstanceOf(Error);
+    const message = thrown instanceof Error ? thrown.message : '';
+    expect(message).toContain('VITE_MR_MOVE_SENDER');
+    expect(message).toContain(raw);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    'Ack',
+    'tick',
+  ])('a production build warns once on %j, naming both, and sends on the ack [wr261204-x2.1]', async (raw) => {
+    const { resolveMoveSender } = await loadConfig();
+    const warn = vi.fn<(msg: string) => void>();
+    expect(resolveMoveSender(raw, false, warn)).toBe('ack');
+    expect(warn).toHaveBeenCalledTimes(1);
+    const message = String(warn.mock.calls[0]?.[0]);
+    expect(message).toContain('VITE_MR_MOVE_SENDER');
+    expect(message).toContain(raw);
+  });
+
+  // The value is matched exactly: another case or surrounding spaces is not a sender name.
+  it.each([
+    'Cadence',
+    'CADENCE',
+    ' cadence',
+    'cadence ',
+    'Ack',
+  ])('a dev build throws on the inexact value %j [wr261204-x2.1]', async (raw) => {
+    const { resolveMoveSender } = await loadConfig();
+    const warn = vi.fn<(msg: string) => void>();
+    expect(() => resolveMoveSender(raw, true, warn)).toThrow(Error);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    'Cadence',
+    'CADENCE',
+    ' cadence',
+    'cadence ',
+    'Ack',
+  ])('a production build warns once on the inexact value %j and sends on the ack [wr261204-x2.1]', async (raw) => {
+    const { resolveMoveSender } = await loadConfig();
+    const warn = vi.fn<(msg: string) => void>();
+    expect(resolveMoveSender(raw, false, warn)).toBe('ack');
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  it('MOVE_SENDER is ack with the variable unset [wr261204-x2.1]', async () => {
+    expect(import.meta.env.VITE_MR_MOVE_SENDER, 'the variable is unset').toBeUndefined();
+    const unset = await loadConfig();
+    expect(unset.MOVE_SENDER).toBe('ack');
+  });
+
+  it('MOVE_SENDER follows the variable when it is set [wr261204-x2.1]', async () => {
+    vi.stubEnv('VITE_MR_MOVE_SENDER', 'ack');
+    const ack = await loadConfig();
+    expect(ack.MOVE_SENDER).toBe('ack');
+    vi.stubEnv('VITE_MR_MOVE_SENDER', 'cadence');
+    const cadence = await loadConfig();
+    expect(cadence.MOVE_SENDER).toBe('cadence');
+  });
+
+  it('TURN_MS is 150 and TOO_EARLY_MS 550, both read from the wasm exports [wr261204-x2.1]', async () => {
+    const c = await loadConfig();
+    expect(c.TURN_MS).toBe(150);
+    expect(c.TURN_MS).toBe(turn_ms());
+    expect(c.TOO_EARLY_MS).toBe(550);
+    expect(c.TOO_EARLY_MS).toBe(too_early_ms());
+  });
+
+  it('EFFECT_SEND_LEAD_MS is 100 [wr261204-x2.1]', async () => {
+    const c = await loadConfig();
+    expect(c.EFFECT_SEND_LEAD_MS).toBe(100);
   });
 });
 

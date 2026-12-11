@@ -87,6 +87,17 @@ export function installBattlePort(next: BattlePort): void {
   battlePort = next;
 }
 
+// Whether a battle's first show waits at the clock reading it is asked with. Movement owns the
+// answer (the own slide onto the tile that started the battle is drawn to its end first) and
+// imports this module, so `main.ts` installs it.
+let introHold: (now: number) => boolean = () => false;
+
+/** Install the intro hold. `main()` calls this once at boot; whoever holds a show calls
+ *  `refreshBattle` again when the hold ends. */
+export function installIntroHold(held: (now: number) => boolean): void {
+  introHold = held;
+}
+
 // bt-12 (BT12.1-BT12.4): the deploy panel (a Deploying battle) and the results panel (a Finished one)
 // share the `battleView` frame and overlay id. Both are constructed LAZILY, on the first batch that
 // routes to them (the frame has ONE owner, so one `battle-title` root at a time), on the mount
@@ -242,6 +253,8 @@ export function refreshBattle(): void {
   dismissedBattleId = r.dismissedBattleId;
   battleSynced = r.synced;
   if (r.action.kind === 'show') {
+    // A battle with no view up yet may be held back; one already shown is never hidden by it.
+    if (!battleFrameShown() && introHold(performance.now())) return;
     // bt-12 (BT12.1): which view owns the frame follows the tactical row's phase. A Deploying battle
     // shows the deploy panel, an Active one the tactical shell (bt-12 B), a Finished one the results
     // panel. bt-17 (BT17.1): no tactical row builds NOTHING — the 1v1 view is deleted. A switch under

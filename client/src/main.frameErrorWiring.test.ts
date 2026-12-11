@@ -108,7 +108,11 @@
  * `document.body.innerHTML = ''` is the teardown form the sanctioned precedents use.
  */
 import { afterEach, describe, expect, it, type MockInstance, vi } from 'vitest';
-import { telemetryMock } from '../test-util/mainBootHarness';
+import {
+  datedMoveWasmFakes,
+  pinAckSenderUnlessChosen,
+  telemetryMock,
+} from '../test-util/mainBootHarness';
 import type { Connection, ConnectionOptions } from './net/connection';
 import type { AuthoritativeStore } from './net/store';
 import type { BugBundle, BugBundleInput } from './ui/bugBundle';
@@ -142,8 +146,10 @@ const H = vi.hoisted(() => ({
 vi.mock('../../client-wasm/pkg/client_wasm.js', () => {
   const SIDE = 3;
   const grid = (v: boolean): boolean[] => Array.from({ length: SIDE * SIDE }, () => v);
+  pinAckSenderUnlessChosen();
   return {
     apply_move: () => ({}),
+    ...datedMoveWasmFakes(() => ({})),
     deletion_grace_ms_default: () => 0n,
     move_queue_cap: () => 4,
     party_size: () => 3,

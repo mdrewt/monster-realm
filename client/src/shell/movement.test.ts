@@ -18,11 +18,18 @@ import {
   type WasmMoveInput,
 } from '../convert/convert';
 import { formatFateLine } from '../net/devLog';
-import type { StoreCharacter, StorePlayer } from '../net/store';
+import type {
+  StoreBattle,
+  StoreBattleMonster,
+  StoreCharacter,
+  StoreMonsterPub,
+  StorePlayer,
+  StoreTacticalBattle,
+} from '../net/store';
 import { maxRemoteGapMs } from '../observability/interpGap';
 import type { ClientTelemetry } from '../observability/telemetry';
 import type { OwedInputs } from '../prediction/owedInputs';
-import type { Predictor } from '../prediction/predictor';
+import type { DatedPredictor, Predictor } from '../prediction/predictor';
 import { adaptiveInterpDelayMs } from '../render/interpolation';
 import type { RawTileMap, RawWarpDef } from '../render/map';
 import type { RenderEntity, WorldRenderer } from '../render/world';
@@ -49,8 +56,19 @@ interface Loaded {
 /** The registry of the running test, so the cleanup resets the wasm active zone the module set. */
 let loaded: Loaded | undefined;
 
+/** A fresh registry on the ack-paced sender (every test written for it loads through this). */
 async function fresh(): Promise<Loaded> {
+  return load('ack');
+}
+
+/** A fresh registry on the cadence sender. */
+async function freshCadence(): Promise<Loaded> {
+  return load('cadence');
+}
+
+async function load(sender: 'ack' | 'cadence'): Promise<Loaded> {
   vi.resetModules();
+  vi.stubEnv('VITE_MR_MOVE_SENDER', sender);
   const wasm = await import('../../../client-wasm/pkg/client_wasm.js');
   const session = await import('./session');
   const feedback = await import('./feedback');
@@ -86,11 +104,15 @@ async function fresh(): Promise<Loaded> {
 const EXPORTS = [
   'adoptRenderer',
   'adoptTelemetry',
+  'estimatedLeadMs',
   'frameMs',
+  'holdReplayRejectCount',
+  'introHeld',
   'jump',
   'lastRendered',
   'moveRejectCount',
   'moveSendCount',
+  'noteRejoinHydrated',
   'owed',
   'predictor',
   'rawMap',
@@ -100,6 +122,7 @@ const EXPORTS = [
   'releaseSendCount',
   'renderer',
   'resetPredictionState',
+  'resetSenderForReconnect',
   'revealWorldAfterScopeEdge',
   'sawFractionalOwnMotion',
   'sendIntent',
@@ -108,6 +131,8 @@ const EXPORTS = [
   'stepWorldFrame',
   'switchZone',
   'telemetry',
+  'unsettledStepCount',
+  'zoneSwapHeld',
   'zoneWarps',
 ];
 
@@ -436,16 +461,20 @@ describe('shell/movement', () => {
     vi.resetModules();
   });
 
-  it('exports exactly the twenty-five runtime names, with the owner functions typed as contracted', async () => {
+  it('exports exactly the thirty-two runtime names, with the owner functions typed as contracted', async () => {
     // expectTypeOf is checked by tsc over the test files and does nothing at run time.
     expectTypeOf<keyof MovementModule>().toEqualTypeOf<
       | 'adoptRenderer'
       | 'adoptTelemetry'
+      | 'estimatedLeadMs'
       | 'frameMs'
+      | 'holdReplayRejectCount'
+      | 'introHeld'
       | 'jump'
       | 'lastRendered'
       | 'moveRejectCount'
       | 'moveSendCount'
+      | 'noteRejoinHydrated'
       | 'owed'
       | 'predictor'
       | 'rawMap'
@@ -455,6 +484,7 @@ describe('shell/movement', () => {
       | 'releaseSendCount'
       | 'renderer'
       | 'resetPredictionState'
+      | 'resetSenderForReconnect'
       | 'revealWorldAfterScopeEdge'
       | 'sawFractionalOwnMotion'
       | 'sendIntent'
@@ -463,7 +493,20 @@ describe('shell/movement', () => {
       | 'stepWorldFrame'
       | 'switchZone'
       | 'telemetry'
+      | 'unsettledStepCount'
+      | 'zoneSwapHeld'
       | 'zoneWarps'
+    >();
+    expectTypeOf<MovementModule['unsettledStepCount']>().toEqualTypeOf<() => number>();
+    expectTypeOf<MovementModule['estimatedLeadMs']>().toEqualTypeOf<(now: number) => number>();
+    expectTypeOf<MovementModule['zoneSwapHeld']>().toEqualTypeOf<() => boolean>();
+    expectTypeOf<MovementModule['introHeld']>().toEqualTypeOf<(now: number) => boolean>();
+    expectTypeOf<MovementModule['holdReplayRejectCount']>().toEqualTypeOf<number>();
+    expectTypeOf<MovementModule['resetSenderForReconnect']>().toEqualTypeOf<
+      (sameIdentity: boolean) => void
+    >();
+    expectTypeOf<MovementModule['noteRejoinHydrated']>().toEqualTypeOf<
+      (rowsAlive: boolean) => void
     >();
     expectTypeOf<MovementModule['adoptRenderer']>().toEqualTypeOf<(r: WorldRenderer) => void>();
     expectTypeOf<MovementModule['adoptTelemetry']>().toEqualTypeOf<(t: ClientTelemetry) => void>();
@@ -477,7 +520,7 @@ describe('shell/movement', () => {
     expectTypeOf<MovementModule['renderer']>().toEqualTypeOf<WorldRenderer | undefined>();
     expectTypeOf<MovementModule['telemetry']>().toEqualTypeOf<ClientTelemetry>();
     expectTypeOf<MovementModule['lastRendered']>().toEqualTypeOf<readonly RenderEntity[]>();
-    expectTypeOf<MovementModule['predictor']>().toEqualTypeOf<Predictor>();
+    expectTypeOf<MovementModule['predictor']>().toEqualTypeOf<Predictor | DatedPredictor>();
     expectTypeOf<MovementModule['owed']>().toEqualTypeOf<OwedInputs>();
     expectTypeOf<MovementModule['sawFractionalOwnMotion']>().toEqualTypeOf<boolean>();
     expectTypeOf<MovementModule['moveSendCount']>().toEqualTypeOf<number>();
@@ -1959,6 +2002,1668 @@ describe('shell/movement', () => {
     it('is empty for a zone the content lacks', async () => {
       const m = await fresh();
       expect(m.mv.zoneWarps(999)).toEqual([]);
+    });
+  });
+
+  describe('the cadence sender', () => {
+    /** Frame periods (ms): 60 Hz, 30 Hz, and a whole-millisecond one so frameMs() reads 16. */
+    const HZ60 = 1000 / 60;
+    const HZ30 = 1000 / 30;
+    const P16 = 16;
+
+    const OPPOSITE: Record<WasmDirection, WasmDirection> = {
+      North: 'South',
+      South: 'North',
+      East: 'West',
+      West: 'East',
+    };
+    const across = (dir: WasmDirection): WasmDirection =>
+      dir === 'North' || dir === 'South' ? 'East' : 'North';
+
+    function ahead(t: Tile, dir: WasmDirection, n = 1): Tile {
+      const s = STEPS.find((e) => e.dir === dir);
+      if (s === undefined) throw new Error(`fixture: no delta for ${dir}`);
+      return { x: t.x + s.dx * n, y: t.y + s.dy * n };
+    }
+
+    const zoneOf = (m: Loaded, id: number): RawTileMap => m.wasm.zone_map(id) as RawTileMap;
+    const isFloor = (map: RawTileMap, t: Tile): boolean =>
+      openTile(map, t.x, t.y) && !isWarp(map, t.x, t.y);
+
+    /** A floor tile with `n` floor tiles after it along `dir`. */
+    function floorRun(
+      map: RawTileMap,
+      n: number,
+    ): { readonly from: Tile; readonly dir: WasmDirection } {
+      for (let y = 0; y < map.height; y += 1) {
+        for (let x = 0; x < map.width; x += 1) {
+          for (const { dir } of STEPS) {
+            const from = { x, y };
+            const line = Array.from({ length: n + 1 }, (_, i) => ahead(from, dir, i));
+            if (line.every((t) => isFloor(map, t))) return { from, dir };
+          }
+        }
+      }
+      throw new Error(`fixture: zone ${map.zone_id} has no straight run of ${n + 1} floor tiles`);
+    }
+
+    /** Floor tiles A, B, C in a line along `dir`, then the warp tile W of a warp to another zone. */
+    function doorPath(map: RawTileMap): {
+      readonly a: Tile;
+      readonly b: Tile;
+      readonly c: Tile;
+      readonly w: Tile;
+      readonly dir: WasmDirection;
+      readonly warp: RawWarpDef;
+    } {
+      for (const warp of map.warps ?? []) {
+        if (warp.to_zone === map.zone_id) continue;
+        for (const { dir } of STEPS) {
+          const w = { x: warp.from.x, y: warp.from.y };
+          const c = ahead(w, OPPOSITE[dir], 1);
+          const b = ahead(w, OPPOSITE[dir], 2);
+          const a = ahead(w, OPPOSITE[dir], 3);
+          if ([a, b, c].every((t) => isFloor(map, t)) && openTile(map, w.x, w.y)) {
+            return { a, b, c, w, dir, warp };
+          }
+        }
+      }
+      throw new Error(`fixture: zone ${map.zone_id} has no warp after three floor tiles in a line`);
+    }
+
+    /** A floor tile, a step `d1` to a floor tile, and a perpendicular step `d2` to a third one. */
+    function corner(map: RawTileMap): {
+      readonly from: Tile;
+      readonly d1: WasmDirection;
+      readonly d2: WasmDirection;
+    } {
+      for (let y = 0; y < map.height; y += 1) {
+        for (let x = 0; x < map.width; x += 1) {
+          for (const { dir: d1 } of STEPS) {
+            for (const d2 of [across(d1), OPPOSITE[across(d1)]]) {
+              const from = { x, y };
+              const mid = ahead(from, d1);
+              if ([from, mid, ahead(mid, d2)].every((t) => isFloor(map, t))) {
+                return { from, d1, d2 };
+              }
+            }
+          }
+        }
+      }
+      throw new Error(`fixture: zone ${map.zone_id} has no floor corner`);
+    }
+
+    /** A floor tile of `map` other than `not`. */
+    function floorTileOtherThan(map: RawTileMap, not: Tile): Tile {
+      for (let y = 0; y < map.height; y += 1) {
+        for (let x = 0; x < map.width; x += 1) {
+          if ((x !== not.x || y !== not.y) && isFloor(map, { x, y })) return { x, y };
+        }
+      }
+      throw new Error(`fixture: zone ${map.zone_id} has no second floor tile`);
+    }
+
+    /** ME joined with its own row on `at` of zone `zoneId`, facing `facing`, at rest. */
+    function seed(m: Loaded, at: Tile, facing: WasmDirection, zoneId = 0): FakeLink {
+      return join(m, { zoneId, tileX: at.x, tileY: at.y, facing });
+    }
+
+    interface Schedule {
+      readonly base: number;
+      readonly period: number;
+    }
+    const frameTime = (s: Schedule, k: number): number => s.base + k * s.period;
+
+    /** The index of the first frame of `s` at or after `t`. */
+    function firstFrameAtOrAfter(s: Schedule, t: number): number {
+      let k = 0;
+      while (frameTime(s, k) < t) k += 1;
+      return k;
+    }
+
+    /** Frame `k` of `s`: the clock reads its time, then the world steps. */
+    function frameOf(m: Loaded, s: Schedule, k: number): void {
+      clock.t = frameTime(s, k);
+      m.mv.stepWorldFrame(clock.t);
+    }
+
+    /** Resolve every reducer call `link` has received, then drain the microtasks. */
+    async function settleAll(link: FakeLink): Promise<void> {
+      for (const s of link.settles) s.resolve();
+      await flush();
+    }
+
+    interface Walk {
+      /** The frame index of each `enqueueMove` call a frame made, one entry per call. */
+      readonly sentAt: number[];
+      /** The predicted tile after each frame, by frame index. */
+      readonly tiles: Map<number, Tile | undefined>;
+      /** The predicted facing after each frame, by frame index. */
+      readonly facings: Map<number, WasmDirection | undefined>;
+      /** The drawn zone after each frame, by frame index. */
+      readonly zones: Map<number, number>;
+      /** Whether the own entity was drawn on each frame, by frame index. */
+      readonly ownDrawn: Map<number, RenderEntity | undefined>;
+    }
+
+    /** Frames `from` to `to` of `s`; with `settle`, every call is resolved after each frame. */
+    async function walkFrames(
+      m: Loaded,
+      link: FakeLink,
+      s: Schedule,
+      from: number,
+      to: number,
+      settle: boolean,
+    ): Promise<Walk> {
+      const walk: Walk = {
+        sentAt: [],
+        tiles: new Map(),
+        facings: new Map(),
+        zones: new Map(),
+        ownDrawn: new Map(),
+      };
+      await inSequence(to - from + 1, async (i) => {
+        const k = from + i;
+        const before = link.calls.length;
+        frameOf(m, s, k);
+        for (let c = before; c < link.calls.length; c += 1) walk.sentAt.push(k);
+        const p = m.mv.predictor.predicted;
+        walk.tiles.set(k, p === undefined ? undefined : { x: p.pos.x, y: p.pos.y });
+        walk.facings.set(k, p?.facing);
+        walk.zones.set(k, m.mv.rawMap.zone_id);
+        walk.ownDrawn.set(k, entity(m.mv.lastRendered, OWN));
+        if (settle) await settleAll(link);
+      });
+      return walk;
+    }
+
+    /** The first frame of `walk` that drew zone `zoneId`, or undefined. */
+    function firstFrameIn(walk: Walk, zoneId: number): number | undefined {
+      return [...walk.zones.entries()].find(([, z]) => z === zoneId)?.[0];
+    }
+
+    /** A press as the router applies it at clock `t`: its Face sent, the direction held. */
+    function pressAt(m: Loaded, dir: WasmDirection, t: number): void {
+      clock.t = t;
+      m.mv.sendIntent({ Face: dir });
+      m.inputState.held.press(dir, t);
+    }
+
+    const inputs = (link: FakeLink): SdkMoveInput[] => link.calls.map((c) => c.input);
+
+    describe('held steps at the slide end', () => {
+      it('a held key at 60 Hz sends its Face at the press and one Step on the first frame at or after each 200 ms slot end, the predicted tile advancing on that frame [wr261204-x2.1]', async () => {
+        const m = await freshCadence();
+        const run = floorRun(zoneOf(m, 0), 5);
+        const link = seed(m, run.from, run.dir);
+        const s = { base: T0, period: HZ60 };
+        frameOf(m, s, 0);
+        pressAt(m, run.dir, T0 + 3);
+        expect(inputs(link)).toEqual([moveInputToSdk({ Face: run.dir })]);
+        const walk = await walkFrames(m, link, s, 1, 50, true);
+        const due = [1, 2, 3, 4].map((n) => firstFrameAtOrAfter(s, T0 + 3 + 200 * n));
+        expect(due, 'fixture: each slot end falls strictly between two frames').toEqual([
+          13, 25, 37, 49,
+        ]);
+        expect(walk.sentAt).toEqual(due);
+        expect(inputs(link)).toEqual([
+          moveInputToSdk({ Face: run.dir }),
+          ...due.map(() => moveInputToSdk({ Step: run.dir })),
+        ]);
+        for (let k = 1; k <= 50; k += 1) {
+          const sent = 1 + walk.sentAt.filter((f) => f <= k).length;
+          expect(walk.tiles.get(k), `frame ${k}`).toEqual(ahead(run.from, run.dir, sent));
+        }
+      });
+
+      it('a held key at 30 Hz sends one Step on the first frame at or after each 200 ms slot end, the predicted tile advancing on that frame [wr261204-x2.1]', async () => {
+        const m = await freshCadence();
+        const run = floorRun(zoneOf(m, 0), 5);
+        const link = seed(m, run.from, run.dir);
+        const s = { base: T0, period: HZ30 };
+        frameOf(m, s, 0);
+        pressAt(m, run.dir, T0 + 3);
+        const walk = await walkFrames(m, link, s, 1, 26, true);
+        const due = [1, 2, 3, 4].map((n) => firstFrameAtOrAfter(s, T0 + 3 + 200 * n));
+        expect(due, 'fixture: each slot end falls strictly between two frames').toEqual([
+          7, 13, 19, 25,
+        ]);
+        expect(walk.sentAt).toEqual(due);
+        expect(inputs(link)).toEqual([
+          moveInputToSdk({ Face: run.dir }),
+          ...due.map(() => moveInputToSdk({ Step: run.dir })),
+        ]);
+        for (let k = 1; k <= 26; k += 1) {
+          const sent = 1 + walk.sentAt.filter((f) => f <= k).length;
+          expect(walk.tiles.get(k), `frame ${k}`).toEqual(ahead(run.from, run.dir, sent));
+        }
+      });
+
+      it('with no call settled two Steps follow the Face and no third goes on any later frame; the Face settling sends none, a Step settling sends the next on the frame after [wr261204-x2.1]', async () => {
+        const m = await freshCadence();
+        const run = floorRun(zoneOf(m, 0), 5);
+        const link = seed(m, run.from, run.dir);
+        const s = { base: T0, period: HZ60 };
+        frameOf(m, s, 0);
+        pressAt(m, run.dir, T0 + 3);
+        const unsettled = await walkFrames(m, link, s, 1, 80, false);
+        expect(unsettled.sentAt).toEqual([13, 25]);
+        expect(m.mv.unsettledStepCount()).toBe(2);
+
+        clock.t = frameTime(s, 80) + 5;
+        link.settles[0]?.resolve();
+        await flush();
+        const faceSettled = await walkFrames(m, link, s, 81, 90, false);
+        expect(faceSettled.sentAt, 'two Steps are still unsettled').toEqual([]);
+
+        clock.t = frameTime(s, 90) + 5;
+        link.settles[1]?.resolve();
+        await flush();
+        expect(m.mv.unsettledStepCount()).toBe(1);
+        const stepSettled = await walkFrames(m, link, s, 91, 91, false);
+        expect(stepSettled.sentAt).toEqual([91]);
+        expect(inputs(link).at(-1)).toEqual(moveInputToSdk({ Step: run.dir }));
+        expect(m.mv.unsettledStepCount()).toBe(2);
+      });
+
+      it('a tap released before 150 ms sends only its Face [wr261204-x2.1]', async () => {
+        const m = await freshCadence();
+        const run = floorRun(zoneOf(m, 0), 3);
+        const link = seed(m, run.from, run.dir);
+        const s = { base: T0, period: HZ60 };
+        frameOf(m, s, 0);
+        pressAt(m, run.dir, T0 + 3);
+        await walkFrames(m, link, s, 1, 6, true);
+        clock.t = T0 + 3 + 100;
+        m.inputState.held.release(run.dir);
+        await walkFrames(m, link, s, 7, 40, true);
+        expect(inputs(link)).toEqual([moveInputToSdk({ Face: run.dir })]);
+      });
+
+      it('a held press of an unfaced direction turns for 150 ms, then its Step goes on the first frame at or after the press plus 150 [wr261204-x2.1]', async () => {
+        const m = await freshCadence();
+        const run = floorRun(zoneOf(m, 0), 2);
+        const link = seed(m, run.from, across(run.dir));
+        const s = { base: T0, period: HZ60 };
+        frameOf(m, s, 0);
+        pressAt(m, run.dir, T0 + 3);
+        const walk = await walkFrames(m, link, s, 1, 15, true);
+        const due = firstFrameAtOrAfter(s, T0 + 3 + 150);
+        expect(due, 'fixture: the turn end falls strictly between two frames').toBe(10);
+        expect(walk.sentAt).toEqual([due]);
+        expect(inputs(link)).toEqual([
+          moveInputToSdk({ Face: run.dir }),
+          moveInputToSdk({ Step: run.dir }),
+        ]);
+        expect(walk.tiles.get(1), 'the turn keeps the tile').toEqual(run.from);
+        expect(walk.facings.get(1)).toBe(run.dir);
+        expect(walk.tiles.get(due)).toEqual(ahead(run.from, run.dir));
+      });
+
+      it('a key pressed mid-slide sends its Face at once, turns on the first frame at or after the running slot end, and steps on the first frame at or after that end plus 150 [wr261204-x2.1]', async () => {
+        const m = await freshCadence();
+        const turn = corner(zoneOf(m, 0));
+        const link = seed(m, turn.from, turn.d1);
+        const s = { base: T0, period: HZ60 };
+        frameOf(m, s, 0);
+        pressAt(m, turn.d1, T0 + 3);
+        await walkFrames(m, link, s, 1, 5, true);
+        clock.t = T0 + 95;
+        m.inputState.held.release(turn.d1);
+        pressAt(m, turn.d2, T0 + 95);
+        expect(inputs(link)).toEqual([
+          moveInputToSdk({ Face: turn.d1 }),
+          moveInputToSdk({ Face: turn.d2 }),
+        ]);
+        const walk = await walkFrames(m, link, s, 6, 25, true);
+        const slotEnd = T0 + 3 + 200;
+        const turned = firstFrameAtOrAfter(s, slotEnd);
+        expect(turned, 'fixture: the slot end falls strictly between two frames').toBe(13);
+        expect(walk.facings.get(turned - 1)).toBe(turn.d1);
+        expect(walk.facings.get(turned)).toBe(turn.d2);
+        expect(walk.tiles.get(turned), 'the turn keeps the tile').toEqual(
+          ahead(turn.from, turn.d1),
+        );
+        const due = firstFrameAtOrAfter(s, slotEnd + 150);
+        expect(due, 'fixture: the turn end falls strictly between two frames').toBe(22);
+        expect(walk.sentAt).toEqual([due]);
+        expect(inputs(link)[2]).toEqual(moveInputToSdk({ Step: turn.d2 }));
+        expect(walk.tiles.get(due)).toEqual(ahead(ahead(turn.from, turn.d1), turn.d2));
+      });
+
+      it('reconcileFromStore sends nothing on rows that agree with the prediction while a committed hold is past the slide end; a frame at that reading sends the Step [wr261204-x2.1]', async () => {
+        const m = await freshCadence();
+        const run = floorRun(zoneOf(m, 0), 2);
+        const link = seed(m, run.from, run.dir);
+        m.mv.stepWorldFrame(T0);
+        pressAt(m, run.dir, T0 + 3);
+        clock.t = T0 + 260;
+        expect(m.inputState.held.committedActive(clock.t), 'fixture: the hold is committed').toBe(
+          run.dir,
+        );
+        m.session.store.upsertCharacter(
+          character({ tileX: run.from.x, tileY: run.from.y, facing: run.dir }),
+          clock.t,
+        );
+        m.mv.reconcileFromStore();
+        const b = ahead(run.from, run.dir);
+        m.session.store.upsertCharacter(
+          character({
+            tileX: b.x,
+            tileY: b.y,
+            facing: run.dir,
+            ackedSeq: 1n,
+            moveStartedAtMs: BigInt(T0 + 3),
+            writtenAtMs: BigInt(T0 + 200),
+          }),
+          clock.t,
+        );
+        m.mv.reconcileFromStore();
+        expect(inputs(link)).toEqual([moveInputToSdk({ Face: run.dir })]);
+        m.mv.stepWorldFrame(clock.t);
+        expect(inputs(link), 'positive control: the frame sends it').toEqual([
+          moveInputToSdk({ Face: run.dir }),
+          moveInputToSdk({ Step: run.dir }),
+        ]);
+      });
+
+      it('reconcileFromStore sends nothing on a row that corrects the tile while a committed hold is past the slide end [wr261204-x2.1]', async () => {
+        const m = await freshCadence();
+        const t = fakeTelemetry();
+        m.mv.adoptTelemetry(t.telemetry);
+        const run = floorRun(zoneOf(m, 0), 2);
+        const link = seed(m, run.from, run.dir);
+        m.mv.stepWorldFrame(T0);
+        pressAt(m, run.dir, T0 + 3);
+        clock.t = T0 + 260;
+        expect(m.inputState.held.committedActive(clock.t), 'fixture: the hold is committed').toBe(
+          run.dir,
+        );
+        m.session.store.upsertCharacter(
+          character({ tileX: run.from.x, tileY: run.from.y, facing: run.dir, ackedSeq: 1n }),
+          clock.t,
+        );
+        m.mv.reconcileFromStore();
+        expect(t.args('recordCorrection'), 'fixture: the row corrects the prediction').toHaveLength(
+          1,
+        );
+        expect(inputs(link)).toEqual([moveInputToSdk({ Face: run.dir })]);
+      });
+
+      it('sendIntent refuses a Step while two Steps are unsettled: nothing predicted, sent or counted; once one settles the Step goes [wr261204-x2.1]', async () => {
+        const m = await freshCadence();
+        const run = floorRun(zoneOf(m, 0), 3);
+        const link = seed(m, run.from, run.dir);
+        m.mv.step(run.dir);
+        clock.t = T0 + 200;
+        m.mv.step(run.dir);
+        expect(link.calls, 'fixture: two Steps are sent').toHaveLength(2);
+        expect(m.mv.unsettledStepCount()).toBe(2);
+        const pending = m.mv.predictor.pendingCount;
+        clock.t = T0 + 400;
+        m.mv.step(run.dir);
+        expect(link.calls).toHaveLength(2);
+        expect(m.mv.moveSendCount).toBe(2);
+        expect(m.mv.predictor.pendingCount).toBe(pending);
+        link.settles[0]?.resolve();
+        await flush();
+        m.mv.step(run.dir);
+        expect(inputs(link)).toEqual([
+          moveInputToSdk({ Step: run.dir }),
+          moveInputToSdk({ Step: run.dir }),
+          moveInputToSdk({ Step: run.dir }),
+        ]);
+      });
+
+      it('sendIntent refuses any input while three inputs are unsettled; once one settles it goes [wr261204-x2.1]', async () => {
+        const m = await freshCadence();
+        const link = join(m);
+        // Turns in place on (1,1), each dated when sent.
+        m.mv.sendIntent({ Face: 'East' });
+        clock.t = T0 + 200;
+        m.mv.sendIntent({ Face: 'South' });
+        clock.t = T0 + 400;
+        m.mv.sendIntent({ Face: 'East' });
+        expect(link.calls, 'fixture: three inputs are sent').toHaveLength(3);
+        clock.t = T0 + 600;
+        m.mv.sendIntent({ Face: 'South' });
+        expect(link.calls).toHaveLength(3);
+        expect(m.mv.moveSendCount).toBe(3);
+        link.settles[0]?.resolve();
+        await flush();
+        m.mv.sendIntent({ Face: 'South' });
+        expect(inputs(link).at(-1)).toEqual(moveInputToSdk({ Face: 'South' }));
+        expect(link.calls).toHaveLength(4);
+      });
+
+      it('a held Step goes on the frame whose time equals the slot end [wr261204-x2.1]', async () => {
+        const m = await freshCadence();
+        const run = floorRun(zoneOf(m, 0), 3);
+        const link = seed(m, run.from, run.dir);
+        const s = { base: T0, period: 10 };
+        frameOf(m, s, 0);
+        pressAt(m, run.dir, T0);
+        expect(frameTime(s, 20), 'fixture: frame 20 is at the slot end').toBe(T0 + 200);
+        const walk = await walkFrames(m, link, s, 1, 25, true);
+        expect(walk.sentAt).toEqual([20]);
+        expect(walk.tiles.get(20)).toEqual(ahead(run.from, run.dir, 2));
+      });
+    });
+
+    describe('the effect lead', () => {
+      /** Two Steps along a run: the first answered in 10 ms, the second sent 20 ms after the
+       *  first and unsettled. */
+      async function twoSteps(m: Loaded): Promise<FakeLink> {
+        const run = floorRun(zoneOf(m, 0), 2);
+        const link = seed(m, run.from, run.dir);
+        m.mv.step(run.dir);
+        clock.t = T0 + 10;
+        link.settles[0]?.resolve();
+        await flush();
+        clock.t = T0 + 20;
+        m.mv.step(run.dir);
+        expect(link.calls, 'fixture: both Steps are sent').toHaveLength(2);
+        return link;
+      }
+
+      it('estimatedLeadMs is 0 with nothing sent [wr261204-x2.8]', async () => {
+        const m = await freshCadence();
+        join(m);
+        expect(m.mv.estimatedLeadMs(T0)).toBe(0);
+        expect(m.mv.estimatedLeadMs(T0 + 5000)).toBe(0);
+      });
+
+      it('estimatedLeadMs replays next_slot over the sent inputs, a settled one accepted at its settle less half the round trip and an unsettled one at its send plus half [wr261204-x2.8]', async () => {
+        const m = await freshCadence();
+        await twoSteps(m);
+        // rt = 10: slots [T0+5, T0+205] and [T0+205, T0+405]; the lead at T0+30 is 405 - 35.
+        expect(m.mv.estimatedLeadMs(T0 + 30)).toBe(370);
+        expect(m.mv.estimatedLeadMs(T0 + 500)).toBe(0);
+      });
+
+      it('estimatedLeadMs is unchanged by own and remote rows fed to the store and reconciled [wr261204-x2.8]', async () => {
+        const m = await freshCadence();
+        await twoSteps(m);
+        const before = m.mv.estimatedLeadMs(T0 + 30);
+        expect(before, 'fixture: the lead is not 0').toBeGreaterThan(0);
+        const rows: Partial<StoreCharacter>[] = [
+          { ackedSeq: 1n, moveStartedAtMs: BigInt(T0 + 300), writtenAtMs: BigInt(T0 + 25) },
+          { ackedSeq: 2n, moveStartedAtMs: BigInt(T0 + 900), writtenAtMs: BigInt(T0 + 600) },
+          { tileX: 1, tileY: 1, ackedSeq: 0n, moveStartedAtMs: 5n, writtenAtMs: 99_999n },
+        ];
+        for (const [i, over] of rows.entries()) {
+          clock.t = T0 + 21 + i;
+          m.session.store.upsertCharacter(character(over), clock.t);
+          m.session.store.upsertCharacter(
+            remote({ tileX: 6, moveStartedAtMs: BigInt(T0 + 700 + i), writtenAtMs: BigInt(T0) }),
+            clock.t,
+          );
+          m.mv.reconcileFromStore();
+          expect(m.mv.estimatedLeadMs(T0 + 30), `after row ${i}`).toBe(before);
+        }
+      });
+
+      /** The worked door example up to the settle of both calls at S = t0 + 390, at 60 Hz: the
+       *  own row on A facing across the path, a tap-turn answered in 10 ms, the press of the path's
+       *  direction at t0 (its Face steps to B), the Step to C on the frame the slide onto B ends. */
+      async function doorApproach(
+        m: Loaded,
+        path: { readonly a: Tile; readonly dir: WasmDirection },
+      ): Promise<{ link: FakeLink; s: Schedule; t0: number; toC: Walk }> {
+        const link = seed(m, path.a, across(path.dir));
+        const s = { base: T0, period: HZ60 };
+        frameOf(m, s, 0);
+        clock.t = T0 + 3;
+        m.mv.sendIntent({ Face: path.dir });
+        clock.t = T0 + 13;
+        link.settles[0]?.resolve();
+        await flush();
+        await walkFrames(m, link, s, 1, 23, false);
+        const t0 = T0 + 395;
+        pressAt(m, path.dir, t0);
+        const toC = await walkFrames(m, link, s, 24, 47, false);
+        clock.t = t0 + 390;
+        link.settles[1]?.resolve();
+        link.settles[2]?.resolve();
+        await flush();
+        return { link, s, t0, toC };
+      }
+
+      it('a held Step onto a warp tile waits while the estimated lead is over 100 ms and goes on the first frame it is at or under [wr261204-x2.8]', async () => {
+        const m = await freshCadence();
+        const door = doorPath(zoneOf(m, 0));
+        const { link, s, t0, toC } = await doorApproach(m, door);
+        expect(toC.sentAt, 'the Step to C goes when the slide onto B ends').toEqual([
+          firstFrameAtOrAfter(s, t0 + 200),
+        ]);
+        // Estimated slots [t0+385, t0+585] and [t0+585, t0+785]; rt = 10.
+        expect(m.mv.estimatedLeadMs(t0 + 400)).toBe(380);
+        expect(m.mv.estimatedLeadMs(t0 + 679)).toBe(101);
+        expect(m.mv.estimatedLeadMs(t0 + 680)).toBe(100);
+        const toW = await walkFrames(m, link, s, 48, 70, false);
+        const due = firstFrameAtOrAfter(s, t0 + 680);
+        expect(due, 'fixture: t0 + 680 falls strictly between two frames').toBe(65);
+        expect(toW.sentAt).toEqual([due]);
+        expect(inputs(link)).toEqual([
+          moveInputToSdk({ Face: door.dir }),
+          moveInputToSdk({ Face: door.dir }),
+          moveInputToSdk({ Step: door.dir }),
+          moveInputToSdk({ Step: door.dir }),
+        ]);
+      });
+
+      it('in the same situation a held Step that lands on no warp tile goes on the first frame at or after the slide onto C ends [wr261204-x2.8]', async () => {
+        const m = await freshCadence();
+        const run = floorRun(zoneOf(m, 0), 3);
+        const { link, s, t0, toC } = await doorApproach(m, { a: run.from, dir: run.dir });
+        expect(toC.sentAt).toEqual([firstFrameAtOrAfter(s, t0 + 200)]);
+        const toD = await walkFrames(m, link, s, 48, 55, false);
+        const due = firstFrameAtOrAfter(s, t0 + 400);
+        expect(due, 'fixture: t0 + 400 falls strictly between two frames').toBe(48);
+        expect(toD.sentAt).toEqual([due]);
+        expect(toD.tiles.get(due)).toEqual(ahead(run.from, run.dir, 3));
+      });
+
+      it('a held Step onto a warp tile goes on the frame whose estimated lead is exactly 100, the chain already ended [wr261204-x2.8]', async () => {
+        const m = await freshCadence();
+        const door = doorPath(zoneOf(m, 0));
+        const link = seed(m, door.b, across(door.dir));
+        const s = { base: T0, period: 10 };
+        frameOf(m, s, 0);
+        // A turn to the path answered in 10 ms: estimated [T0+5, T0+155].
+        m.mv.sendIntent({ Face: door.dir });
+        frameOf(m, s, 1);
+        link.settles[0]?.resolve();
+        await flush();
+        await walkFrames(m, link, s, 2, 20, false);
+        // The press steps to C, [T0+200, T0+400] on the chain; its call answered at T0 + 330
+        // puts it at [T0+325, T0+525] in the estimate.
+        pressAt(m, door.dir, T0 + 200);
+        const toC = await walkFrames(m, link, s, 21, 33, false);
+        expect(toC.sentAt, 'fixture: nothing goes before the slide onto C ends').toEqual([]);
+        link.settles[1]?.resolve();
+        await flush();
+        expect(m.mv.estimatedLeadMs(T0 + 400), 'fixture: the lead at the chain end').toBe(120);
+        expect(m.mv.estimatedLeadMs(T0 + 410)).toBe(110);
+        expect(m.mv.estimatedLeadMs(T0 + 420)).toBe(100);
+        expect(frameTime(s, 42), 'fixture: frame 42 is at T0 + 420').toBe(T0 + 420);
+        const toW = await walkFrames(m, link, s, 34, 50, false);
+        expect(toW.sentAt).toEqual([42]);
+        expect(inputs(link)).toEqual([
+          moveInputToSdk({ Face: door.dir }),
+          moveInputToSdk({ Face: door.dir }),
+          moveInputToSdk({ Step: door.dir }),
+        ]);
+      });
+
+      /** The own row on a floor run drawn by a frame at T0; two Steps and a turn sent at T0, the
+       *  first answered at T0 + 40 (rt = 40, half 20): estimated [T0+20, T0+220],
+       *  [T0+220, T0+420] and [T0+420, T0+570]. Returns a direction a press turns to and the
+       *  run's direction (another one a press turns to). */
+      async function leadEndsAt570(
+        m: Loaded,
+      ): Promise<{ link: FakeLink; press: WasmDirection; dir: WasmDirection }> {
+        const run = floorRun(zoneOf(m, 0), 2);
+        const link = seed(m, run.from, run.dir);
+        frameOf(m, { base: T0, period: P16 }, 0);
+        clock.t = T0;
+        m.mv.step(run.dir);
+        m.mv.step(run.dir);
+        m.mv.sendIntent({ Face: across(run.dir) });
+        expect(link.calls, 'fixture: two Steps and a turn are sent').toHaveLength(3);
+        clock.t = T0 + 40;
+        link.settles[0]?.resolve();
+        await flush();
+        return { link, press: OPPOSITE[across(run.dir)], dir: run.dir };
+      }
+
+      it('a press at an estimated lead of exactly 490 is sent at once [wr261204-x2.8]', async () => {
+        const m = await freshCadence();
+        const { link, press } = await leadEndsAt570(m);
+        expect(m.mv.estimatedLeadMs(T0 + 60)).toBe(490);
+        clock.t = T0 + 60;
+        m.mv.sendIntent({ Face: press });
+        expect(link.calls).toHaveLength(4);
+        expect(inputs(link).at(-1)).toEqual(moveInputToSdk({ Face: press }));
+      });
+
+      it('a press at an estimated lead of 491 is kept, and the frame at a lead of 490 sends it [wr261204-x2.8]', async () => {
+        const m = await freshCadence();
+        const { link, press } = await leadEndsAt570(m);
+        expect(m.mv.estimatedLeadMs(T0 + 59)).toBe(491);
+        clock.t = T0 + 59;
+        m.mv.sendIntent({ Face: press });
+        expect(link.calls).toHaveLength(3);
+        clock.t = T0 + 60;
+        m.mv.stepWorldFrame(clock.t);
+        expect(link.calls).toHaveLength(4);
+        expect(inputs(link).at(-1)).toEqual(moveInputToSdk({ Face: press }));
+      });
+
+      it('a press that goes at once drops the press kept before it: the kept one is never sent after it [wr261204-x2.12]', async () => {
+        const m = await freshCadence();
+        const { link, press, dir } = await leadEndsAt570(m);
+        clock.t = T0 + 59;
+        m.mv.sendIntent({ Face: press });
+        expect(link.calls, 'fixture: the first press is kept').toHaveLength(3);
+        clock.t = T0 + 60;
+        m.mv.sendIntent({ Face: dir });
+        expect(link.calls, 'the second press goes at once').toHaveLength(4);
+        expect(inputs(link).at(-1)).toEqual(moveInputToSdk({ Face: dir }));
+        await settleAll(link);
+        const walk = await walkFrames(m, link, { base: T0 + 64, period: P16 }, 0, 60, true);
+        expect(walk.sentAt).toEqual([]);
+        expect(inputs(link)).toEqual([
+          moveInputToSdk({ Step: dir }),
+          moveInputToSdk({ Step: dir }),
+          moveInputToSdk({ Face: across(dir) }),
+          moveInputToSdk({ Face: dir }),
+        ]);
+      });
+    });
+
+    describe('the lead a stall leaves', () => {
+      /**
+       * The own row seeded on a floor run of 13 and drawn by a frame at T0, then 13 Steps along it,
+       * no key held: P at T0, answered at T0 + 10 (rt = 10); A at T0 + 200 and B at T0 + 400, both
+       * answered at T0 + 1200 (the stall); then C_k at T0 + 1200 + 200k, each answered 10 ms
+       * later, for k = 0 to 9. `afterStall()` runs once A and B are answered, before C_0;
+       * `afterSettle(k)` runs once C_k is answered.
+       */
+      async function stallThenWalk(
+        m: Loaded,
+        afterStall: () => void = () => undefined,
+        afterSettle: (k: number) => void = () => undefined,
+      ): Promise<{ link: FakeLink; dir: WasmDirection }> {
+        const run = floorRun(zoneOf(m, 0), 13);
+        const link = seed(m, run.from, run.dir);
+        frameOf(m, { base: T0, period: P16 }, 0);
+        clock.t = T0;
+        m.mv.step(run.dir);
+        clock.t = T0 + 10;
+        link.settles[0]?.resolve();
+        await flush();
+        clock.t = T0 + 200;
+        m.mv.step(run.dir);
+        clock.t = T0 + 400;
+        m.mv.step(run.dir);
+        expect(link.calls, 'fixture: P, A and B are sent').toHaveLength(3);
+        expect(m.mv.unsettledStepCount(), 'fixture: A and B are unsettled').toBe(2);
+        clock.t = T0 + 1200;
+        link.settles[1]?.resolve();
+        link.settles[2]?.resolve();
+        await flush();
+        afterStall();
+        await inSequence(10, async (k) => {
+          clock.t = T0 + 1200 + 200 * k;
+          m.mv.step(run.dir);
+          clock.t += 10;
+          link.settles.at(-1)?.resolve();
+          await flush();
+          afterSettle(k);
+        });
+        expect(link.calls, 'fixture: every one of the 13 Steps is sent').toHaveLength(13);
+        expect(m.mv.unsettledStepCount(), 'fixture: every Step is answered').toBe(0);
+        return { link, dir: run.dir };
+      }
+
+      it('the estimate replays every input sent: 580 ms after each Step of the walk is answered and 390 ms before the next, for all ten Steps after the stall [wr261204-x2.5]', async () => {
+        const m = await freshCadence();
+        const afterSettle: number[] = [];
+        const beforeNext: number[] = [];
+        await stallThenWalk(
+          m,
+          () => {
+            // A and B answered together: [T0+1195, T0+1395] and [T0+1395, T0+1595].
+            expect(m.mv.estimatedLeadMs(T0 + 1200), 'after the stall, before C_0').toBe(390);
+          },
+          (k) => {
+            afterSettle.push(m.mv.estimatedLeadMs(T0 + 1210 + 200 * k));
+            beforeNext.push(m.mv.estimatedLeadMs(T0 + 1400 + 200 * k));
+            // The chain ends at T0 + 1795 + 200k.
+            expect(afterSettle[k], `after C_${k} is answered`).toBe(580);
+            expect(beforeNext[k], `just before C_${k + 1} would go`).toBe(390);
+          },
+        );
+        expect(afterSettle).toEqual([580, 580, 580, 580, 580, 580, 580, 580, 580, 580]);
+        expect(beforeNext).toEqual([390, 390, 390, 390, 390, 390, 390, 390, 390, 390]);
+      });
+
+      it('a press after the walk is kept while the estimate is over 490 ms and sent once by the first frame at or after T0 + 3100 [wr261204-x2.5]', async () => {
+        const m = await freshCadence();
+        const { link, dir } = await stallThenWalk(m);
+        clock.t = T0 + 3023;
+        expect(m.mv.estimatedLeadMs(clock.t), 'fixture: the lead at the press').toBe(567);
+        m.mv.sendIntent({ Face: across(dir) });
+        expect(link.calls, 'the press is kept, not sent').toHaveLength(13);
+        // Frames every 16 ms from T0 + 3040: T0 + 3088 is the last before T0 + 3100.
+        const s = { base: T0 + 3040, period: P16 };
+        const walk = await walkFrames(m, link, s, 0, 6, true);
+        const due = firstFrameAtOrAfter(s, T0 + 3100);
+        expect(due, 'fixture: T0 + 3100 falls strictly between two frames').toBe(4);
+        expect(walk.sentAt).toEqual([due]);
+        expect(inputs(link).at(-1)).toEqual(moveInputToSdk({ Face: across(dir) }));
+        expect(link.calls).toHaveLength(14);
+      });
+
+      it('the offset the stall left runs out with the chain: 1 ms at T0 + 3589, 0 at T0 + 3590, and a Step after an idle gap is dated from its own acceptance [wr261204-x2.5]', async () => {
+        const m = await freshCadence();
+        const { link, dir } = await stallThenWalk(m);
+        expect(m.mv.estimatedLeadMs(T0 + 3589)).toBe(1);
+        expect(m.mv.estimatedLeadMs(T0 + 3590)).toBe(0);
+        clock.t = T0 + 5000;
+        m.mv.step(dir);
+        expect(link.calls, 'fixture: the Step after the gap is sent').toHaveLength(14);
+        clock.t = T0 + 5010;
+        link.settles.at(-1)?.resolve();
+        await flush();
+        // Its slot is [T0+5005, T0+5205].
+        expect(m.mv.estimatedLeadMs(T0 + 5010)).toBe(190);
+      });
+    });
+
+    describe('a new connection', () => {
+      /** The drop and the new link as main.ts's reconnect runs them on the module: the sender
+       *  reset, the prediction reset, a fresh link adopted. */
+      function rejoin(m: Loaded, sameIdentity: boolean): FakeLink {
+        m.mv.resetSenderForReconnect(sameIdentity);
+        m.mv.resetPredictionState();
+        return connect(m);
+      }
+
+      it('resetSenderForReconnect clears the unsettled count, and after a fresh seed a held press walks as on a first connection [wr261204-x2.11]', async () => {
+        const m = await freshCadence();
+        const run = floorRun(zoneOf(m, 0), 3);
+        const old = seed(m, run.from, run.dir);
+        m.mv.step(run.dir);
+        clock.t = T0 + 200;
+        m.mv.step(run.dir);
+        expect(m.mv.unsettledStepCount(), 'fixture: two Steps never settle').toBe(2);
+        const link = rejoin(m, true);
+        expect(m.mv.unsettledStepCount()).toBe(0);
+        const base = T0 + 1000;
+        clock.t = base;
+        m.session.store.reset();
+        m.session.store.upsertPlayer(PLAYER);
+        m.session.store.upsertCharacter(
+          character({ tileX: run.from.x, tileY: run.from.y, facing: run.dir, ackedSeq: 2n }),
+          clock.t,
+        );
+        m.mv.reconcileFromStore();
+        const s = { base, period: HZ60 };
+        frameOf(m, s, 0);
+        pressAt(m, run.dir, base + 3);
+        const walk = await walkFrames(m, link, s, 1, 14, false);
+        expect(walk.sentAt).toEqual([firstFrameAtOrAfter(s, base + 3 + 200)]);
+        expect(inputs(link)).toEqual([
+          moveInputToSdk({ Face: run.dir }),
+          moveInputToSdk({ Step: run.dir }),
+        ]);
+        expect(old.calls).toHaveLength(2);
+      });
+
+      it('a call made before resetSenderForReconnect that settles after it changes no unsettled count [wr261204-x2.11]', async () => {
+        const m = await freshCadence();
+        const run = floorRun(zoneOf(m, 0), 3);
+        const old = seed(m, run.from, run.dir);
+        m.mv.step(run.dir);
+        clock.t = T0 + 200;
+        m.mv.step(run.dir);
+        rejoin(m, true);
+        clock.t = T0 + 300;
+        m.session.store.upsertCharacter(
+          character({ tileX: run.from.x, tileY: run.from.y, facing: run.dir, ackedSeq: 2n }),
+          clock.t,
+        );
+        m.mv.reconcileFromStore();
+        m.mv.step(run.dir);
+        expect(m.mv.unsettledStepCount(), 'fixture: one Step on the new link').toBe(1);
+        clock.t = T0 + 350;
+        old.settles[0]?.resolve();
+        old.settles[1]?.reject(new Error('dropped'));
+        await flush();
+        expect(m.mv.unsettledStepCount()).toBe(1);
+      });
+
+      it('noteRejoinHydrated with no reset before it sends no releaseMove (a first connection, a second tab) [wr261204-x2.11]', async () => {
+        const m = await freshCadence();
+        const link = join(m);
+        m.mv.noteRejoinHydrated(true);
+        expect(link.releases).toEqual([]);
+        expect(m.mv.releaseSendCount).toBe(0);
+      });
+
+      it('noteRejoinHydrated after a same-identity reset, rows alive and nothing pressed, sends exactly one releaseMove; a second call sends none [wr261204-x2.11]', async () => {
+        const m = await freshCadence();
+        join(m);
+        const link = rejoin(m, true);
+        m.mv.noteRejoinHydrated(true);
+        expect(link.releases).toEqual([{}]);
+        expect(m.mv.releaseSendCount).toBe(1);
+        m.mv.noteRejoinHydrated(true);
+        expect(link.releases).toEqual([{}]);
+        expect(m.mv.releaseSendCount).toBe(1);
+      });
+
+      it('noteRejoinHydrated after a reset under another identity sends no releaseMove [wr261204-x2.11]', async () => {
+        const m = await freshCadence();
+        join(m);
+        const link = rejoin(m, false);
+        m.mv.noteRejoinHydrated(true);
+        expect(link.releases).toEqual([]);
+        expect(m.mv.releaseSendCount).toBe(0);
+      });
+
+      it('noteRejoinHydrated with no rows alive sends no releaseMove [wr261204-x2.11]', async () => {
+        const m = await freshCadence();
+        join(m);
+        const link = rejoin(m, true);
+        m.mv.noteRejoinHydrated(false);
+        expect(link.releases).toEqual([]);
+        expect(m.mv.releaseSendCount).toBe(0);
+      });
+
+      it('noteRejoinHydrated after a press has gone out on the new link sends no releaseMove [wr261204-x2.11]', async () => {
+        const m = await freshCadence();
+        join(m);
+        const link = rejoin(m, true);
+        m.mv.reconcileFromStore();
+        m.mv.sendIntent({ Face: 'East' });
+        expect(link.calls, 'fixture: the Face is sent on the new link').toHaveLength(1);
+        m.mv.noteRejoinHydrated(true);
+        expect(link.releases).toEqual([]);
+      });
+
+      it('a Step sent with nothing held owes a release the next frame sends [wr261204-x2.11]', async () => {
+        const m = await freshCadence();
+        const link = join(m);
+        m.mv.step('East');
+        m.mv.stepWorldFrame(T0 + 16);
+        expect(link.releases).toEqual([{}]);
+      });
+
+      it('resetSenderForReconnect forgets an owed release: no frame after it sends one [wr261204-x2.11]', async () => {
+        const m = await freshCadence();
+        const old = join(m);
+        m.mv.step('East');
+        const link = rejoin(m, false);
+        const s = { base: T0 + 16, period: P16 };
+        await walkFrames(m, link, s, 0, 10, false);
+        expect(link.releases).toEqual([]);
+        expect(old.releases).toEqual([]);
+      });
+
+      it('resetSenderForReconnect drops a held zone switch: no later frame switches [wr261204-x2.11]', async () => {
+        const m = await freshCadence();
+        const run = floorRun(zoneOf(m, 0), 2);
+        const link = seed(m, run.from, run.dir);
+        const s = { base: T0, period: P16 };
+        frameOf(m, s, 0);
+        clock.t = T0 + 3;
+        m.mv.sendIntent({ Face: run.dir });
+        await walkFrames(m, link, s, 1, 3, true);
+        clock.t = T0 + 52;
+        m.mv.switchZone(1);
+        expect(m.mv.zoneSwapHeld(), 'fixture: the switch is held').toBe(true);
+        m.mv.resetSenderForReconnect(true);
+        expect(m.mv.zoneSwapHeld()).toBe(false);
+        const walk = await walkFrames(m, link, s, 4, 30, true);
+        expect(firstFrameIn(walk, 1)).toBeUndefined();
+        expect(m.mv.rawMap.zone_id).toBe(0);
+      });
+
+      it('resetSenderForReconnect drops a kept press: no frame on the new link sends it [wr261204-x2.11]', async () => {
+        const m = await freshCadence();
+        const door = doorPath(zoneOf(m, 0));
+        const old = seed(m, door.c, door.dir);
+        const s = { base: T0, period: P16 };
+        frameOf(m, s, 0);
+        clock.t = T0 + 3;
+        m.mv.sendIntent({ Face: door.dir });
+        await walkFrames(m, old, s, 1, 1, true);
+        clock.t = T0 + 20;
+        m.mv.sendIntent({ Face: across(door.dir) });
+        expect(old.calls, 'fixture: the press is kept').toHaveLength(1);
+        const link = rejoin(m, true);
+        clock.t = T0 + 30;
+        m.mv.reconcileFromStore();
+        // Past 1,000 ms after the step's slot end, so a kept warp wait would have ended too.
+        await walkFrames(m, link, s, 2, 90, true);
+        expect(link.calls).toEqual([]);
+        expect(old.calls).toHaveLength(1);
+      });
+
+      it('noteRejoinHydrated after a same-identity reset sends no releaseMove while the link is frozen [wr261204-x2.11]', async () => {
+        const m = await freshCadence();
+        join(m);
+        const link = rejoin(m, true);
+        link.state.frozen = true;
+        m.mv.noteRejoinHydrated(true);
+        expect(link.releases).toEqual([]);
+        expect(m.mv.releaseSendCount).toBe(0);
+      });
+
+      it('a press sent on the dropped link leaves the release noteRejoinHydrated sends after a same-identity reset [wr261204-x2.11]', async () => {
+        const m = await freshCadence();
+        const old = join(m);
+        m.mv.sendIntent({ Face: 'East' });
+        expect(old.calls, 'fixture: the press went on the first link').toHaveLength(1);
+        const link = rejoin(m, true);
+        m.mv.noteRejoinHydrated(true);
+        expect(link.releases).toEqual([{}]);
+        expect(old.releases).toEqual([]);
+        expect(m.mv.releaseSendCount).toBe(1);
+      });
+
+      it('on the ack sender a same-identity reset arms no release: noteRejoinHydrated with the rows alive sends no releaseMove [wr261204-x2.11]', async () => {
+        const m = await fresh();
+        join(m);
+        const before = m.mv.releaseSendCount;
+        const link = rejoin(m, true);
+        m.mv.noteRejoinHydrated(true);
+        expect(link.releases).toEqual([]);
+        expect(m.mv.releaseSendCount - before).toBe(0);
+      });
+    });
+
+    describe('the own slide drawn before its effect', () => {
+      /** The own row on a floor run at rest, drawn at T0; a Face steps along it at T0 + 3 and is
+       *  drawn on frame 1 (T0 + 16); frames every 16 ms to frame 3. */
+      async function slideStarted(m: Loaded): Promise<{
+        link: FakeLink;
+        s: Schedule;
+        landed: Tile;
+      }> {
+        const run = floorRun(zoneOf(m, 0), 2);
+        const link = seed(m, run.from, run.dir);
+        const s = { base: T0, period: P16 };
+        frameOf(m, s, 0);
+        clock.t = T0 + 3;
+        m.mv.sendIntent({ Face: run.dir });
+        await walkFrames(m, link, s, 1, 3, true);
+        return { link, s, landed: ahead(run.from, run.dir) };
+      }
+
+      /** The own row arrives in zone 1 on a floor tile other than `not`, at clock `t`. */
+      function rowInZone1(m: Loaded, not: Tile, t: number): Tile {
+        const at = floorTileOtherThan(zoneOf(m, 1), not);
+        clock.t = t;
+        m.session.store.upsertCharacter(
+          character({ zoneId: 1, tileX: at.x, tileY: at.y, ackedSeq: 1n }),
+          clock.t,
+        );
+        m.mv.reconcileFromStore();
+        return at;
+      }
+
+      it('a zone switch while the own slide is drawn is held, and happens on the first frame at or after the tile change plus 200 plus one frame [wr261204-x2.12]', async () => {
+        const m = await freshCadence();
+        const { link, s, landed } = await slideStarted(m);
+        const at = rowInZone1(m, landed, T0 + 52);
+        expect(m.mv.zoneSwapHeld()).toBe(true);
+        expect(m.mv.rawMap.zone_id).toBe(0);
+        const walk = await walkFrames(m, link, s, 4, 20, true);
+        const due = firstFrameAtOrAfter(s, T0 + 16 + 200 + 16);
+        expect(due, 'fixture: the hold ends strictly between two frames').toBe(15);
+        expect(firstFrameIn(walk, 1)).toBe(due);
+        expect(walk.zones.get(due - 1)).toBe(0);
+        expect(m.mv.zoneSwapHeld()).toBe(false);
+        expect(m.mv.predictor.predicted?.pos, 'seeded from the row once switched').toEqual(at);
+      });
+
+      it('while a zone switch is held the own entity is drawn every frame from the prediction [wr261204-x2.12]', async () => {
+        const m = await freshCadence();
+        const { link, s, landed } = await slideStarted(m);
+        rowInZone1(m, landed, T0 + 52);
+        const walk = await walkFrames(m, link, s, 4, 14, true);
+        for (let k = 4; k <= 14; k += 1) {
+          expect(walk.zones.get(k), `fixture: frame ${k} still draws zone 0`).toBe(0);
+          expect(walk.ownDrawn.get(k), `frame ${k}`).toBeDefined();
+        }
+        const last = walk.ownDrawn.get(14);
+        expect([last?.x, last?.y], 'the slide has ended on the landed tile').toEqual([
+          landed.x,
+          landed.y,
+        ]);
+      });
+
+      it('while a zone switch is held reconcileFromStore does not reseed from the row [wr261204-x2.12]', async () => {
+        const m = await freshCadence();
+        const { landed } = await slideStarted(m);
+        rowInZone1(m, landed, T0 + 52);
+        clock.t = T0 + 60;
+        m.mv.reconcileFromStore();
+        expect(m.mv.zoneSwapHeld(), 'fixture: still held').toBe(true);
+        expect(m.mv.predictor.predicted?.pos).toEqual(landed);
+      });
+
+      it('switchZone of the drawn zone drops a held switch: no later frame switches [wr261204-x2.12]', async () => {
+        const m = await freshCadence();
+        const { link, s } = await slideStarted(m);
+        clock.t = T0 + 52;
+        m.mv.switchZone(1);
+        expect(m.mv.zoneSwapHeld(), 'fixture: the switch is held').toBe(true);
+        clock.t = T0 + 60;
+        m.mv.switchZone(0);
+        expect(m.mv.zoneSwapHeld()).toBe(false);
+        const walk = await walkFrames(m, link, s, 4, 30, true);
+        expect(firstFrameIn(walk, 1)).toBeUndefined();
+      });
+
+      it('with no slide running a zone switch is immediate [wr261204-x2.12]', async () => {
+        const m = await freshCadence();
+        const link = join(m);
+        const s = { base: T0, period: P16 };
+        await walkFrames(m, link, s, 0, 20, true);
+        clock.t = T0 + 330;
+        m.mv.switchZone(1);
+        expect(m.mv.rawMap.zone_id).toBe(1);
+        expect(m.mv.zoneSwapHeld()).toBe(false);
+      });
+
+      it('a held zone switch happens by the first frame at or after the row plus 200 plus 150 plus two frames, the slide still running [wr261204-x2.12]', async () => {
+        const m = await freshCadence();
+        const run = floorRun(zoneOf(m, 0), 3);
+        const link = seed(m, run.from, run.dir);
+        const s = { base: T0, period: P16 };
+        frameOf(m, s, 0);
+        // Slots [T0+3, T0+203], [T0+203, T0+403] and a turn [T0+403, T0+553]: a move is still to
+        // begin until the frame at T0+560, past the cap.
+        clock.t = T0 + 3;
+        m.mv.step(run.dir);
+        m.mv.step(run.dir);
+        m.mv.sendIntent({ Face: across(run.dir) });
+        expect(link.calls, 'fixture: three inputs are sent').toHaveLength(3);
+        await walkFrames(m, link, s, 1, 3, false);
+        const rowAt = T0 + 52;
+        clock.t = rowAt;
+        m.mv.switchZone(1);
+        expect(m.mv.zoneSwapHeld(), 'fixture: the switch is held').toBe(true);
+        const walk = await walkFrames(m, link, s, 4, 40, false);
+        const cap = firstFrameAtOrAfter(s, rowAt + 200 + 150 + 2 * 16);
+        expect(cap, 'fixture: the cap falls strictly between two frames').toBe(28);
+        expect(walk.zones.get(20), 'held while the slide runs').toBe(0);
+        const switched = firstFrameIn(walk, 1);
+        expect(switched).toBeDefined();
+        expect(switched ?? Number.POSITIVE_INFINITY).toBeLessThanOrEqual(cap);
+      });
+
+      it('after the own step onto a warp tile a held key sends no Step until 1,000 ms after that slot ends [wr261204-x2.12]', async () => {
+        const m = await freshCadence();
+        const door = doorPath(zoneOf(m, 0));
+        const link = seed(m, door.c, door.dir);
+        const s = { base: T0, period: P16 };
+        frameOf(m, s, 0);
+        pressAt(m, door.dir, T0 + 3);
+        const walk = await walkFrames(m, link, s, 1, 80, true);
+        const due = firstFrameAtOrAfter(s, T0 + 3 + 200 + 1000);
+        expect(due, 'fixture: the wait ends strictly between two frames').toBe(76);
+        expect(walk.sentAt).toEqual([due]);
+        expect(inputs(link)).toEqual([
+          moveInputToSdk({ Face: door.dir }),
+          moveInputToSdk({ Step: door.dir }),
+        ]);
+      });
+
+      /** The own row on C faces the warp W; a Face steps onto W at T0 + 3; a press across the
+       *  path at T0 + 20 and of the opposite direction (`second`) at T0 + 30; the row in the
+       *  warp's zone at T0 + 52; frames every 16 ms to frame 30, calls left unsettled from
+       *  frame 4. */
+      async function pressDuringWarp(m: Loaded): Promise<{
+        link: FakeLink;
+        walk: Walk;
+        dir: WasmDirection;
+        second: WasmDirection;
+        sendsBefore: number;
+      }> {
+        const door = doorPath(zoneOf(m, 0));
+        const link = seed(m, door.c, door.dir);
+        const s = { base: T0, period: P16 };
+        frameOf(m, s, 0);
+        clock.t = T0 + 3;
+        m.mv.sendIntent({ Face: door.dir });
+        await walkFrames(m, link, s, 1, 1, true);
+        const pending = m.mv.predictor.pendingCount;
+        clock.t = T0 + 20;
+        m.mv.sendIntent({ Face: across(door.dir) });
+        expect(link.calls, 'kept: not sent').toHaveLength(1);
+        expect(m.mv.moveSendCount, 'kept: not counted').toBe(1);
+        expect(m.mv.predictor.pendingCount, 'kept: not predicted').toBe(pending);
+        const second = OPPOSITE[door.dir];
+        clock.t = T0 + 30;
+        m.mv.sendIntent({ Face: second });
+        expect(link.calls, 'kept: not sent').toHaveLength(1);
+        await walkFrames(m, link, s, 2, 3, true);
+        clock.t = T0 + 52;
+        m.session.store.upsertCharacter(
+          character({
+            zoneId: door.warp.to_zone,
+            tileX: door.warp.to_tile.x,
+            tileY: door.warp.to_tile.y,
+            facing: door.dir,
+            ackedSeq: 1n,
+          }),
+          clock.t,
+        );
+        m.mv.reconcileFromStore();
+        const sendsBefore = m.mv.moveSendCount;
+        const walk = await walkFrames(m, link, s, 4, 30, false);
+        return { link, walk, dir: door.dir, second, sendsBefore };
+      }
+
+      it('a press made while the warp is awaited is kept, a later press replaces it, and it is sent once on a frame after the switch [wr261204-x2.12]', async () => {
+        const m = await freshCadence();
+        const { link, walk, dir, second, sendsBefore } = await pressDuringWarp(m);
+        expect(sendsBefore).toBe(1);
+        const switched = firstFrameIn(walk, m.mv.rawMap.zone_id);
+        expect(m.mv.rawMap.zone_id, 'fixture: the zone switched').not.toBe(0);
+        expect(switched).toBeDefined();
+        const at = switched ?? 0;
+        expect(walk.sentAt).toHaveLength(1);
+        const sentOn = walk.sentAt[0] ?? 0;
+        expect(sentOn).toBeGreaterThan(at);
+        expect(sentOn).toBeLessThanOrEqual(at + 2);
+        expect(inputs(link)).toEqual([
+          moveInputToSdk({ Face: dir }),
+          moveInputToSdk({ Face: second }),
+        ]);
+        expect(m.mv.moveSendCount).toBe(2);
+      });
+
+      it('a refusal of a kept press sent after the switch raises holdReplayRejectCount by one [wr261204-x2.12]', async () => {
+        const m = await freshCadence();
+        const { link } = await pressDuringWarp(m);
+        expect(link.calls, 'fixture: the kept press is sent').toHaveLength(2);
+        expect(m.mv.holdReplayRejectCount).toBe(0);
+        link.settles[1]?.reject(new Error('refused'));
+        await flush();
+        expect(m.mv.holdReplayRejectCount).toBe(1);
+      });
+
+      it('introHeld is false with no slide running [wr261204-x2.12]', async () => {
+        const m = await freshCadence();
+        const link = join(m);
+        await walkFrames(m, link, { base: T0, period: P16 }, 0, 20, true);
+        expect(m.mv.introHeld(T0 + 330)).toBe(false);
+      });
+
+      it('introHeld is true until the tile change plus 200 plus one frame, then false [wr261204-x2.12]', async () => {
+        const m = await freshCadence();
+        const run = floorRun(zoneOf(m, 0), 2);
+        const link = seed(m, run.from, run.dir);
+        const s = { base: T0, period: P16 };
+        frameOf(m, s, 0);
+        clock.t = T0 + 3;
+        m.mv.sendIntent({ Face: run.dir });
+        await walkFrames(m, link, s, 1, 1, true);
+        expect(m.mv.predictor.predicted?.pos, 'fixture: the tile changed on frame 1').toEqual(
+          ahead(run.from, run.dir),
+        );
+        // The hold ends at T0 + 16 + 200 + 16.
+        expect(m.mv.introHeld(T0 + 100)).toBe(true);
+        expect(m.mv.introHeld(T0 + 230)).toBe(true);
+        expect(m.mv.introHeld(T0 + 234)).toBe(false);
+      });
+
+      it('introHeld turns false at the first ask plus 200 plus 150 plus two frames although moves are still to begin [wr261204-x2.12]', async () => {
+        const m = await freshCadence();
+        const run = floorRun(zoneOf(m, 0), 2);
+        const link = seed(m, run.from, run.dir);
+        await walkFrames(m, link, { base: T0, period: P16 }, 0, 1, true);
+        clock.t = T0 + 20;
+        m.mv.step(run.dir);
+        m.mv.step(run.dir);
+        expect(link.calls, 'fixture: two Steps, the second to begin at T0 + 220').toHaveLength(2);
+        expect(m.mv.introHeld(T0 + 20)).toBe(true);
+        expect(m.mv.introHeld(T0 + 399)).toBe(true);
+        // The cap: T0 + 20 + 200 + 150 + 2 * 16 = T0 + 402.
+        expect(m.mv.introHeld(T0 + 405)).toBe(false);
+      });
+
+      it('a battle whose first show the intro hold kept back is shown by the frame on which the hold ends, with no batch after it [wr261204-x2.12]', async () => {
+        const m = await freshCadence();
+        const bf = await import('./battleFrame');
+        const cp = await import('./commandPort');
+        cp.installCommandPort({ dispatch: () => Promise.resolve(), applyStack: () => undefined });
+        const mount = document.createElement('div');
+        document.body.append(mount);
+        bf.mountBattleFrame(mount);
+        bf.installIntroHold(m.mv.introHeld);
+        const run = floorRun(zoneOf(m, 0), 2);
+        const link = seed(m, run.from, run.dir);
+        const s = { base: T0, period: P16 };
+        frameOf(m, s, 0);
+        clock.t = T0 + 3;
+        m.mv.sendIntent({ Face: run.dir });
+        await walkFrames(m, link, s, 1, 3, true);
+
+        // A Deploying PvP battle of ME arrives at T0 + 52, while the slide onto the tile drawn on
+        // frame 1 (T0 + 16) is still drawn; the batch's refresh asks the hold.
+        const monster: StoreBattleMonster = {
+          speciesId: 1,
+          affinity: 'Plant',
+          level: 5,
+          currentHp: 20,
+          maxHp: 20,
+          statHp: 20,
+          statAttack: 5,
+          statDefense: 5,
+          statSpeed: 5,
+          statSpAttack: 5,
+          statSpDefense: 5,
+          knownSkillIds: [1],
+          status: null,
+        };
+        const battle: StoreBattle = {
+          battleId: 31n,
+          playerIdentity: ME,
+          opponentIdentity: 'b2'.repeat(32),
+          outcome: 'Ongoing',
+          turnNumber: 1,
+          sideA: { active: 0, team: [monster] },
+          sideB: { active: 0, team: [monster] },
+          partyMonsterIds: [7n],
+          opponentMonsterIds: [],
+          createdAtMs: 0n,
+          weather: null,
+        };
+        const own: StoreMonsterPub = {
+          monsterId: 7n,
+          ownerIdentity: ME,
+          speciesId: 1,
+          nickname: 'm7',
+          level: 5,
+          xp: 0,
+          currentHp: 23,
+          statHp: 29,
+          statAttack: 5,
+          statDefense: 5,
+          statSpeed: 5,
+          statSpAttack: 5,
+          statSpDefense: 5,
+          partySlot: 0,
+          tier: 0,
+          essence: {} as StoreMonsterPub['essence'],
+          trustTier: 'Unknown' as StoreMonsterPub['trustTier'],
+          qualityTimeTier: 0,
+          nutritionPct: 0,
+          lastCareAtMs: 0n,
+        };
+        const tactical: StoreTacticalBattle = {
+          battleId: 31n,
+          kind: 'Pvp',
+          format: 1,
+          mapId: 1,
+          contentVersion: 1,
+          phase: 'Deploying',
+          round: 0,
+          initiative: [],
+          turnIdx: 0,
+          turnState: { kind: 'NotActive' },
+          tiePrioritySide: 'A',
+          pendingPadMs: 0,
+          attackDamageDealtA: 0,
+          attackDamageDealtB: 0,
+        };
+        clock.t = T0 + 52;
+        m.session.store.upsertMonster(own);
+        m.session.store.upsertBattle(battle);
+        m.session.store.reconcileTacticalBattlesFromView([tactical]);
+        bf.refreshBattle();
+        expect(bf.battleFrameShown(), 'the first show is held').toBe(false);
+
+        const shown = new Map<number, boolean>();
+        await inSequence(17, async (i) => {
+          const k = 4 + i;
+          frameOf(m, s, k);
+          shown.set(k, bf.battleFrameShown());
+          await settleAll(link);
+        });
+        const due = firstFrameAtOrAfter(s, T0 + 16 + 200 + 16);
+        expect(due, 'fixture: the hold ends strictly between two frames').toBe(15);
+        expect(shown.get(due - 1)).toBe(false);
+        expect(shown.get(due)).toBe(true);
+        expect(bf.deployPanel?.visible).toBe(true);
+      });
+
+      it('a reconcile of a row that agrees with the prediction keeps the warp wait: no Step goes until 1,000 ms after the slot onto the warp tile ends [wr261204-x2.12]', async () => {
+        const m = await freshCadence();
+        const t = fakeTelemetry();
+        m.mv.adoptTelemetry(t.telemetry);
+        const door = doorPath(zoneOf(m, 0));
+        const link = seed(m, door.c, door.dir);
+        const s = { base: T0, period: P16 };
+        frameOf(m, s, 0);
+        pressAt(m, door.dir, T0 + 3);
+        await walkFrames(m, link, s, 1, 10, true);
+        // The server has not applied the Face yet: the row on C, nothing acked.
+        m.session.store.upsertCharacter(
+          character({ tileX: door.c.x, tileY: door.c.y, facing: door.dir }),
+          clock.t,
+        );
+        m.mv.reconcileFromStore();
+        expect(t.args('recordCorrection'), 'fixture: the row agrees').toHaveLength(0);
+        expect(m.mv.predictor.predicted?.pos, 'fixture: drawn on the warp tile').toEqual(door.w);
+        const walk = await walkFrames(m, link, s, 11, 80, true);
+        const due = firstFrameAtOrAfter(s, T0 + 3 + 200 + 1000);
+        expect(due, 'fixture: the wait ends strictly between two frames').toBe(76);
+        expect(walk.sentAt).toEqual([due]);
+      });
+
+      it('a reconcile of a row that corrects the prediction ends the warp wait: the held key steps again on the first frame at or after the reconcile plus 200 [wr261204-x2.12]', async () => {
+        const m = await freshCadence();
+        const t = fakeTelemetry();
+        m.mv.adoptTelemetry(t.telemetry);
+        const door = doorPath(zoneOf(m, 0));
+        const link = seed(m, door.c, door.dir);
+        const s = { base: T0, period: P16 };
+        frameOf(m, s, 0);
+        pressAt(m, door.dir, T0 + 3);
+        await walkFrames(m, link, s, 1, 10, true);
+        // The server has the character still on C, the Face acked and its queue empty.
+        m.session.store.upsertCharacter(
+          character({ tileX: door.c.x, tileY: door.c.y, facing: door.dir, ackedSeq: 1n }),
+          clock.t,
+        );
+        m.mv.reconcileFromStore();
+        expect(t.args('recordCorrection'), 'fixture: the row corrects').toHaveLength(1);
+        const walk = await walkFrames(m, link, s, 11, 80, true);
+        // The correction at T0 + 160 holds the chain for one step.
+        const due = firstFrameAtOrAfter(s, T0 + 160 + 200);
+        expect(due, 'fixture: the corrected slide ends strictly between two frames').toBe(23);
+        expect(walk.sentAt).toEqual([due]);
+        expect(inputs(link)).toEqual([
+          moveInputToSdk({ Face: door.dir }),
+          moveInputToSdk({ Step: door.dir }),
+        ]);
+      });
+
+      /** The own row on a floor run, frames every 16 ms from T0 to frame 2; at T0 + 34 two Steps
+       *  and a turn (slots [T0+34, T0+234], [T0+234, T0+434], [T0+434, T0+584]: the turn is still
+       *  to begin on the frame at T0 + 432) and a switch to zone 1 asked. */
+      async function switchHeldBehindTurn(
+        m: Loaded,
+      ): Promise<{ link: FakeLink; s: Schedule; asked: number }> {
+        const run = floorRun(zoneOf(m, 0), 3);
+        const link = seed(m, run.from, run.dir);
+        const s = { base: T0, period: P16 };
+        await walkFrames(m, link, s, 0, 2, false);
+        const asked = T0 + 34;
+        clock.t = asked;
+        m.mv.step(run.dir);
+        m.mv.step(run.dir);
+        m.mv.sendIntent({ Face: across(run.dir) });
+        expect(link.calls, 'fixture: two Steps and a turn are sent').toHaveLength(3);
+        m.mv.switchZone(1);
+        expect(m.mv.zoneSwapHeld(), 'fixture: the switch is held').toBe(true);
+        return { link, s, asked };
+      }
+
+      it('a held zone switch with a move still to begin is not made on the frame at the asking plus 366 and is made on the frame at the asking plus 382 [wr261204-x2.12]', async () => {
+        const m = await freshCadence();
+        const { link, s, asked } = await switchHeldBehindTurn(m);
+        expect(frameTime(s, 25), 'fixture: frame 25 is at the asking plus 366').toBe(asked + 366);
+        expect(frameTime(s, 26), 'fixture: frame 26 is at the asking plus 382').toBe(asked + 382);
+        const held = await walkFrames(m, link, s, 3, 25, false);
+        for (let k = 3; k <= 25; k += 1) {
+          expect(held.zones.get(k), `frame ${k}`).toBe(0);
+        }
+        expect(m.mv.predictor.queueDepth, 'fixture: the turn is still to begin').toBe(1);
+        const capped = await walkFrames(m, link, s, 26, 26, false);
+        expect(capped.zones.get(26)).toBe(1);
+        expect(m.mv.zoneSwapHeld()).toBe(false);
+      });
+
+      it('a second switchZone to the pending zone later in the hold keeps the cap of the first asking [wr261204-x2.12]', async () => {
+        const m = await freshCadence();
+        const { link, s, asked } = await switchHeldBehindTurn(m);
+        await walkFrames(m, link, s, 3, 12, false);
+        clock.t = T0 + 200;
+        m.mv.switchZone(1);
+        expect(m.mv.zoneSwapHeld(), 'fixture: the switch is still held').toBe(true);
+        const walk = await walkFrames(m, link, s, 13, 30, false);
+        expect(firstFrameAtOrAfter(s, asked + 382), 'fixture: the first cap is on frame 26').toBe(
+          26,
+        );
+        expect(walk.zones.get(25)).toBe(0);
+        expect(firstFrameIn(walk, 1)).toBe(26);
+      });
+
+      it('introHeld is true at the first ask plus 381 and false at plus 382 with moves still to begin [wr261204-x2.12]', async () => {
+        const m = await freshCadence();
+        const run = floorRun(zoneOf(m, 0), 2);
+        const link = seed(m, run.from, run.dir);
+        await walkFrames(m, link, { base: T0, period: P16 }, 0, 1, true);
+        clock.t = T0 + 20;
+        m.mv.step(run.dir);
+        m.mv.step(run.dir);
+        expect(link.calls, 'fixture: two Steps, the second to begin at T0 + 220').toHaveLength(2);
+        // No frame runs after the Steps, so both are still to begin at every reading below.
+        expect(m.mv.predictor.queueDepth, 'fixture: both Steps are still to begin').toBe(2);
+        // The cap: T0 + 20 + 200 + 150 + 2 * 16 = T0 + 402.
+        expect(m.mv.introHeld(T0 + 20)).toBe(true);
+        expect(m.mv.introHeld(T0 + 401)).toBe(true);
+        expect(m.mv.introHeld(T0 + 402)).toBe(false);
+      });
+
+      /** The own row on a floor run, frames every 16 ms from T0, every call settled after its
+       *  frame. Two Steps at T0 + 20 and the intro hold asked then (its cap T0 + 402); the second
+       *  Step is drawn from T0 + 224, so its slide is drawn until T0 + 440 and the cap ends the
+       *  hold on the frame at T0 + 416. Frames run to T0 + 496; then two more Steps at T0 + 500
+       *  (slots [T0+500, T0+700] and [T0+700, T0+900]), no frame after them. Returns T0 + 500. */
+      async function introHoldEndedByCap(m: Loaded): Promise<number> {
+        const run = floorRun(zoneOf(m, 0), 4);
+        const link = seed(m, run.from, run.dir);
+        const s = { base: T0, period: P16 };
+        await walkFrames(m, link, s, 0, 1, true);
+        clock.t = T0 + 20;
+        m.mv.step(run.dir);
+        m.mv.step(run.dir);
+        expect(m.mv.introHeld(T0 + 20), 'fixture: the first asking holds').toBe(true);
+        const walk = await walkFrames(m, link, s, 2, 31, true);
+        expect(walk.tiles.get(13), 'fixture: one tile on until T0 + 208').toEqual(
+          ahead(run.from, run.dir, 1),
+        );
+        expect(walk.tiles.get(14), 'fixture: the second tile from T0 + 224').toEqual(
+          ahead(run.from, run.dir, 2),
+        );
+        const ask = T0 + 500;
+        clock.t = ask;
+        m.mv.step(run.dir);
+        m.mv.step(run.dir);
+        expect(link.calls, 'fixture: two more Steps are sent').toHaveLength(4);
+        return ask;
+      }
+
+      it('introHeld asked for a new walk after a hold its cap ended holds again [wr261204-x2.12]', async () => {
+        const m = await freshCadence();
+        const ask = await introHoldEndedByCap(m);
+        expect(m.mv.introHeld(ask)).toBe(true);
+      });
+
+      it('a second intro hold ends at its own asking plus 382 with moves still to begin [wr261204-x2.12]', async () => {
+        const m = await freshCadence();
+        const ask = await introHoldEndedByCap(m);
+        expect(m.mv.introHeld(ask)).toBe(true);
+        expect(m.mv.introHeld(ask + 381)).toBe(true);
+        expect(m.mv.introHeld(ask + 382)).toBe(false);
+      });
+    });
+
+    describe('kept presses', () => {
+      /** The own row on a floor tile drawn by a frame at T0 (frames every 16 ms), facing `dir`;
+       *  three turns in place sent at T0 + 3: slots [T0+3, T0+153], [T0+153, T0+303] and
+       *  [T0+303, T0+453], none settled. */
+      async function threeTurnsUnsettled(
+        m: Loaded,
+      ): Promise<{ link: FakeLink; s: Schedule; dir: WasmDirection; turn: WasmDirection }> {
+        const run = floorRun(zoneOf(m, 0), 1);
+        const link = seed(m, run.from, run.dir);
+        const s = { base: T0, period: P16 };
+        frameOf(m, s, 0);
+        clock.t = T0 + 3;
+        const turn = across(run.dir);
+        m.mv.sendIntent({ Face: turn });
+        m.mv.sendIntent({ Face: run.dir });
+        m.mv.sendIntent({ Face: turn });
+        expect(link.calls, 'fixture: three turns are sent').toHaveLength(3);
+        expect(m.mv.estimatedLeadMs(T0 + 4), 'fixture: the lead is under 490').toBe(449);
+        return { link, s, dir: run.dir, turn };
+      }
+
+      it('a press while three inputs are unsettled and the lead is at most 490 is neither sent nor predicted, and goes once on the first frame after a call settles [wr261204-x2.8]', async () => {
+        const m = await freshCadence();
+        const { link, s, dir, turn } = await threeTurnsUnsettled(m);
+        const pending = m.mv.predictor.pendingCount;
+        clock.t = T0 + 4;
+        m.mv.sendIntent({ Face: OPPOSITE[dir] });
+        expect(link.calls).toHaveLength(3);
+        expect(m.mv.moveSendCount).toBe(3);
+        expect(m.mv.predictor.pendingCount).toBe(pending);
+        const capped = await walkFrames(m, link, s, 1, 10, false);
+        expect(capped.sentAt, 'nothing goes while three are unsettled').toEqual([]);
+        clock.t = frameTime(s, 10) + 5;
+        await settleAll(link);
+        const settled = await walkFrames(m, link, s, 11, 30, true);
+        expect(settled.sentAt).toEqual([11]);
+        expect(inputs(link)).toEqual([
+          moveInputToSdk({ Face: turn }),
+          moveInputToSdk({ Face: dir }),
+          moveInputToSdk({ Face: turn }),
+          moveInputToSdk({ Face: OPPOSITE[dir] }),
+        ]);
+      });
+
+      it('a later press while three inputs are unsettled replaces the one kept: only the latest goes once a call settles [wr261204-x2.8]', async () => {
+        const m = await freshCadence();
+        const { link, s, dir, turn } = await threeTurnsUnsettled(m);
+        clock.t = T0 + 4;
+        m.mv.sendIntent({ Face: OPPOSITE[dir] });
+        clock.t = T0 + 5;
+        m.mv.sendIntent({ Face: OPPOSITE[turn] });
+        expect(link.calls, 'fixture: neither press is sent').toHaveLength(3);
+        await walkFrames(m, link, s, 1, 10, false);
+        clock.t = frameTime(s, 10) + 5;
+        await settleAll(link);
+        const settled = await walkFrames(m, link, s, 11, 30, true);
+        expect(settled.sentAt).toEqual([11]);
+        expect(inputs(link)).toEqual([
+          moveInputToSdk({ Face: turn }),
+          moveInputToSdk({ Face: dir }),
+          moveInputToSdk({ Face: turn }),
+          moveInputToSdk({ Face: OPPOSITE[turn] }),
+        ]);
+      });
+
+      it('a kept press whose wait ends while three inputs are unsettled stays kept and goes once on the first frame after a call settles [wr261204-x2.12]', async () => {
+        const m = await freshCadence();
+        const run = floorRun(zoneOf(m, 0), 2);
+        const link = seed(m, run.from, run.dir);
+        const s = { base: T0, period: P16 };
+        frameOf(m, s, 0);
+        // Slots [T0+3, T0+203], [T0+203, T0+403] and a turn [T0+403, T0+553].
+        clock.t = T0 + 3;
+        m.mv.step(run.dir);
+        m.mv.step(run.dir);
+        m.mv.sendIntent({ Face: OPPOSITE[run.dir] });
+        expect(link.calls, 'fixture: two Steps and a turn are sent').toHaveLength(3);
+        clock.t = T0 + 4;
+        expect(m.mv.estimatedLeadMs(clock.t), 'fixture: the lead keeps the press').toBe(549);
+        m.mv.sendIntent({ Face: across(run.dir) });
+        expect(link.calls, 'fixture: the press is kept').toHaveLength(3);
+        const capped = await walkFrames(m, link, s, 1, 20, false);
+        expect(m.mv.estimatedLeadMs(frameTime(s, 20)), 'fixture: the wait has ended').toBe(233);
+        expect(capped.sentAt, 'nothing goes while three are unsettled').toEqual([]);
+        clock.t = frameTime(s, 20) + 5;
+        await settleAll(link);
+        const settled = await walkFrames(m, link, s, 21, 40, true);
+        expect(settled.sentAt).toEqual([21]);
+        expect(inputs(link)).toEqual([
+          moveInputToSdk({ Step: run.dir }),
+          moveInputToSdk({ Step: run.dir }),
+          moveInputToSdk({ Face: OPPOSITE[run.dir] }),
+          moveInputToSdk({ Face: across(run.dir) }),
+        ]);
+        expect(m.mv.holdReplayRejectCount).toBe(0);
+      });
+
+      it('a press kept while three inputs are unsettled is dropped once older than 2,000 ms: a settle after that sends nothing [wr261204-x2.12]', async () => {
+        const m = await freshCadence();
+        const { link, s, dir } = await threeTurnsUnsettled(m);
+        clock.t = T0 + 4;
+        m.mv.sendIntent({ Face: OPPOSITE[dir] });
+        const capped = await walkFrames(m, link, s, 1, 126, false);
+        expect(frameTime(s, 126), 'fixture: the last frame is 2,012 ms after the press').toBe(
+          T0 + 4 + 2012,
+        );
+        expect(capped.sentAt).toEqual([]);
+        clock.t = frameTime(s, 126) + 4;
+        await settleAll(link);
+        const settled = await walkFrames(m, link, s, 127, 140, true);
+        expect(settled.sentAt).toEqual([]);
+        expect(link.calls).toHaveLength(3);
+      });
+
+      it('a kept press is dropped while a frame closes the movement gate: nothing is sent past its wait, nor once the frame closes [wr261204-x2.12]', async () => {
+        const m = await freshCadence();
+        const door = doorPath(zoneOf(m, 0));
+        const link = seed(m, door.c, door.dir);
+        const s = { base: T0, period: P16 };
+        frameOf(m, s, 0);
+        // The Face steps onto the warp tile: the wait lasts to T0 + 1203.
+        pressAt(m, door.dir, T0 + 3);
+        await walkFrames(m, link, s, 1, 10, true);
+        clock.t = T0 + 161;
+        m.mv.sendIntent({ Face: across(door.dir) });
+        expect(link.calls, 'fixture: the press is kept').toHaveLength(1);
+        openHelp(m);
+        expect(m.frames.movementGate(), 'fixture: the frame shuts the movement gate').toBe(false);
+        const shut = await walkFrames(m, link, s, 11, 90, true);
+        expect(shut.sentAt).toEqual([]);
+        m.frames.hideFrame('helpView');
+        m.frames.syncStack();
+        expect(m.frames.movementGate(), 'fixture: the frame is closed').toBe(true);
+        const reopened = await walkFrames(m, link, s, 91, 120, true);
+        expect(reopened.sentAt).toEqual([]);
+        expect(inputs(link)).toEqual([moveInputToSdk({ Face: door.dir })]);
+      });
+
+      /** The own row on C faces the warp W, drawn by a frame at T0; a Face steps onto W at
+       *  T0 + 3 (the wait lasts to T0 + 1203); frames to T0 + 160; a press across the path kept
+       *  at T0 + 50. No frame runs after T0 + 160 until the caller's. */
+      async function pressKeptAt50(m: Loaded): Promise<{ link: FakeLink; press: WasmDirection }> {
+        const door = doorPath(zoneOf(m, 0));
+        const link = seed(m, door.c, door.dir);
+        const s = { base: T0, period: P16 };
+        frameOf(m, s, 0);
+        clock.t = T0 + 3;
+        m.mv.sendIntent({ Face: door.dir });
+        await walkFrames(m, link, s, 1, 3, true);
+        clock.t = T0 + 50;
+        const press = across(door.dir);
+        m.mv.sendIntent({ Face: press });
+        expect(link.calls, 'fixture: the press is kept').toHaveLength(1);
+        const waiting = await walkFrames(m, link, s, 4, 10, true);
+        expect(waiting.sentAt, 'fixture: nothing goes during the wait').toEqual([]);
+        return { link, press };
+      }
+
+      it('a kept press whose first sendable frame is exactly 2,000 ms after it is sent on that frame [wr261204-x2.12]', async () => {
+        const m = await freshCadence();
+        const { link, press } = await pressKeptAt50(m);
+        const walk = await walkFrames(m, link, { base: T0 + 50 + 2000, period: P16 }, 0, 5, true);
+        expect(walk.sentAt).toEqual([0]);
+        expect(inputs(link).at(-1)).toEqual(moveInputToSdk({ Face: press }));
+        expect(link.calls).toHaveLength(2);
+      });
+
+      it('a kept press whose first sendable frame is 2,001 ms after it is never sent [wr261204-x2.12]', async () => {
+        const m = await freshCadence();
+        const { link } = await pressKeptAt50(m);
+        const walk = await walkFrames(m, link, { base: T0 + 50 + 2001, period: P16 }, 0, 5, true);
+        expect(walk.sentAt).toEqual([]);
+        expect(link.calls).toHaveLength(1);
+      });
     });
   });
 });

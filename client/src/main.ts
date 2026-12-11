@@ -45,6 +45,7 @@ import {
   deployPanel,
   feedServerClock,
   installBattlePort,
+  installIntroHold,
   mountBattleFrame,
   pumpClock,
   pumpStillThere,
@@ -153,12 +154,15 @@ import {
 import {
   adoptRenderer,
   adoptTelemetry,
+  introHeld,
+  noteRejoinHydrated,
   owed,
   rawMap,
   reconcileFromStore,
   releaseOnFocusLoss,
   renderer,
   resetPredictionState,
+  resetSenderForReconnect,
   revealWorldAfterScopeEdge,
   stepWorldFrame,
   switchZone,
@@ -563,6 +567,8 @@ async function main(): Promise<void> {
   const mount = document.getElementById('app');
   if (mount !== null) {
     mountBattleFrame(mount); // bt-12: the lazily built deploy / results panels mount here
+    // A battle's first show waits for the own slide onto the tile that started it.
+    installIntroHold(introHeld);
     await worldRenderer.init(mount, rawMap);
     // render/world.ts appends app.canvas to this same mount and puts
     // role="application"/tabindex="0" on it: the canvas is found through the mount.
@@ -882,10 +888,13 @@ async function main(): Promise<void> {
     // The store now holds the applied snapshot, so the reseed latch may resolve on this flush.
     onHydrated: () => {
       noteHydrated();
+      // A reconnect that finds the own rows alive releases a direction they may still hold.
+      noteRejoinHydrated(store.player(identity) !== undefined);
     },
     onReconnect: (id) => {
       // a rebuild can mint a NEW identity — refresh FIRST so every
       // identity-gated listener (and the connect event below) sees this connection's identity.
+      const sameIdentity = id === identity;
       adoptIdentity(id);
       // the cached artifact is shell/account.ts state, not store state, so store.reset()
       // cannot reach it — and a rebuild can mint a NEW identity. Dropped here so the previous
@@ -911,6 +920,7 @@ async function main(): Promise<void> {
       // A reducer call issued on the dropped socket may never settle, so nothing sent on it
       // can still be owed on this one.
       owed.clear();
+      resetSenderForReconnect(sameIdentity);
       // The stack closes what the reset drops (so-1): synced first, so an overlay shown since the
       // last sync is a frame too, then every frame `reconnectSweep` names is popped and closed
       // through its view's own hide path (`hideFrame`) — the menu and what it opened (a child may

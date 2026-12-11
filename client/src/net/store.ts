@@ -539,10 +539,31 @@ export interface StoredCharacter {
    *  which are not steps. RenderResolver reads a remote's walk from it. Absent on a
    *  hand-built character, which reads as no position change. */
   readonly positionChanges?: readonly PositionChange[];
-  /** True once a same-tile row has faced another way than the row before it; false again at
-   *  the next position change. A character that turned in place is not walking on, even if
-   *  it turns back. */
+  /** True once the character has turned since its last step: a same-tile row faced another
+   *  way than the row before it, or the row that stepped does not face along its step (the
+   *  server published a step and the turn after it as one row). False again at the next
+   *  position change that faces along its step. A character that turned is not walking on,
+   *  even if it turns back. */
   readonly turnedInPlace?: boolean;
+}
+
+/** The tile a step in each direction moves by. */
+const FACING_STEP: Readonly<Record<WasmDirection, readonly [number, number]>> = {
+  North: [0, -1],
+  South: [0, 1],
+  East: [1, 0],
+  West: [-1, 0],
+};
+
+/** Whether `row` faces along the move that brought it from `before`'s tile. A facing this page
+ *  does not know (rows are not checked against the four) faces along no step. */
+function facesAlongStep(row: StoreCharacter, before: StoreCharacter): boolean {
+  const step = Object.hasOwn(FACING_STEP, row.facing) ? FACING_STEP[row.facing] : undefined;
+  return (
+    step !== undefined &&
+    Math.sign(row.tileX - before.tileX) === step[0] &&
+    Math.sign(row.tileY - before.tileY) === step[1]
+  );
 }
 
 /** The last profiles version handed out, by any store: versions are unique across instances, so a
@@ -769,7 +790,7 @@ export class AuthoritativeStore {
       snapshots: newSnapshots,
       jitterEwma: newJitter,
       positionChanges,
-      turnedInPlace: false,
+      turnedInPlace: existing !== undefined && !shouldSnap && !facesAlongStep(row, existing.row),
     });
     this.#dirty = true;
   }

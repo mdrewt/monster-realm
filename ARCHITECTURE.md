@@ -203,7 +203,9 @@ Rule lookups the screens read: `evolution_eligibility`, `interact_candidates_cod
 `tactics_fresh_budget`, `tactics_is_exhausted`. The golden harness entry the parity
 tests call directly: `tactics_golden`. Constant accessors: `step_ms`, `move_queue_cap`,
 `party_size`, `party_slot_none`, `talk_range`, `max_trade_monsters_per_side`,
-`protocol_version`, `min_client_protocol`, `content_version`, `deletion_grace_ms_default` (returned as a JS `BigInt`). Values cross the boundary as
+`protocol_version`, `min_client_protocol`, `content_version`, `deletion_grace_ms_default` (returned as a JS `BigInt`). The dated move rule: `apply_move_dated` (a move applied and dated after the
+character's previous slot, `game_core::apply_move_dated`; it throws `"too early"`), with
+`next_slot` and the timings `turn_ms`, `allow_ms`, `too_early_ms`. Values cross the boundary as
 serde values (`serde-wasm-bindgen`). The
 module parses zone maps once per instance and caches the active zone's tile map
 until `set_active_zone` changes it. The parity evals (`prediction-parity`,
@@ -400,9 +402,10 @@ the server queue cap equals that bound (a compile-time assert in game-core). Qua
 that is built and tested and not in use (`Accept`); the module's tests pin the mode they
 exercise (`movement::pin_move_apply`). Under `Accept` the reducer call that accepts an input
 applies it at once (`movement::apply_at_accept`) to private walk state on the `move_intent` row
-(`pos`, `zone_id`, `facing`, `action`): `game_core::apply_move` decides it,
-`game_core::move_kind` names the result and `game_core::next_slot` dates it into a slot of
-`STEP_MS`, or `TURN_MS` (150 ms) for a turn. A step in the previous step's direction that
+(`pos`, `zone_id`, `facing`, `action`) through `game_core::apply_move_dated`, the function the
+client's dated prediction also calls: `apply_move` decides the move, `move_kind` names the
+result and `next_slot` dates it into a slot of `STEP_MS`, or `TURN_MS` (150 ms) for a turn.
+A step in the previous step's direction that
 arrives up to `ALLOW_MS` (50 ms) after the previous slot's end starts at that end, and any
 other move starts at the later of that end and now. A slot that would start more than
 `TOO_EARLY_MS` (550 ms) ahead is refused `"too early"`, and an input sent while a relocation
@@ -421,7 +424,8 @@ latest slot starts more than `EFFECT_LEAD_MS` ahead or it owes a warp; and
 is dated no earlier. A row that holds queued inputs stays on the queue path until they drain.
 Under `Tick` none of this runs: no row holds walk state, `guards::standing` is the `character`
 row, nothing is refused `"moving"`, and `ready_at_ms` is 0. Why `Accept` is not in use:
-`docs/remote-timeline.md`, "Applied at accept: measured, not in use".
+`docs/remote-timeline.md`, "Applied at accept: measured, not in use" and "The cadence sender:
+measured, not in use".
 
 A battle's finish (`tactics::finish`, whatever the kind or outcome of the battle and the way it
 closed) calls `raising::white_out_if_fainted` for each of the anchor's two identities. One whose
@@ -1674,7 +1678,8 @@ flush and rethrows. A new owner view gets a `RECONCILE` entry and a `TRY_GROUPS`
 writes to it; the predictor and renderer only read (`server → store → render`). It
 keeps up to four timestamped snapshots per character for interpolation, one per
 position (a row update on the same tile replaces the row and adds no snapshot), the
-character's last two position changes and whether it has turned in place since, and a
+character's last two position changes and whether it has turned since (a same-tile row
+facing another way, or a row that steps and does not face along its step), and a
 per-character jitter estimate taken from the intervals between position changes.
 
 Reconnect uses exponential backoff from 1 s to 30 s (`prediction/reconnectPolicy.ts`, a pure
@@ -1809,6 +1814,32 @@ a reconnect (`resetPredictionState`) clears it. The rebuilt predictor has forgot
 input that was on the wire at the warp, so `prediction/owedInputs.ts` counts sent
 inputs outside the predictor: each stays owed until the own row's `acked_seq` covers
 it or its reducer call rejects, and a reconnect clears the set.
+
+A second sender is built behind the client flag `VITE_MR_MOVE_SENDER=cadence` and is not in
+use: the flag's default, `ack`, is the sender above, and `cadence` needs a server built with
+`game_core::MOVE_APPLY = Accept` (`docs/remote-timeline.md`, "The cadence sender: measured,
+not in use"). With it the own avatar is predicted by `DatedPredictor`
+(`prediction/predictor.ts`): each input sent is applied and dated by the wasm export
+`apply_move_dated`, and the frame loop draws a move from its slot's start. A press sends its
+`Face` at once. While a direction has been held for the commit threshold the frame loop sends
+one `Step` on the frame the own predicted slide ends, with at most two `Step` calls and three
+inputs unsettled (a call is unsettled until its reducer promise settles), and a reconcile
+sends nothing. `estimatedLeadMs` replays `next_slot` over the client's own sends, taking a
+settled input as accepted half the smallest round trip before its promise settled and an
+unsettled one half of it after it was sent, and reads no row: a press or a held step waits
+while the estimate is within 60 ms of `TOO_EARLY_MS`, and a held step onto a warp tile waits
+while it exceeds `EFFECT_SEND_LEAD_MS` (100 ms). After a step onto a warp tile is sent, no
+press and no held step goes out until the zone switches, a correction arrives or 1 s has passed
+since that step's slot ended. A press that has to wait, or that meets the caps on unsettled
+calls, is kept, the latest one, and sent once on a frame after the avatar is drawn again; it
+is dropped after 2 s, when a frame or a battle takes the world, and by a later press that does
+not wait. A `Jump` waits for the caps alone. `switchZone` waits for the own slide to be drawn
+to its end, at most a step, a turn and two frames after the row, with the own row drawn in the
+zone still on screen; a battle's first show waits the same way (`introHeld`, which `main()`
+installs in `shell/battleFrame.ts`). A reconnect zeroes the unsettled counts and the
+estimate's samples (`resetSenderForReconnect`), and when the identity is unchanged and the new
+snapshot holds the own player row it sends one `release_move`, unless a press has gone out
+(`noteRejoinHydrated`).
 
 ### Rendering
 

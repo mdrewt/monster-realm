@@ -337,10 +337,18 @@ not use it. Under `Accept` the reducer that accepts an input applies it to priva
 the same row and dates it (`game_core::next_slot`), a warp is taken within `EFFECT_LEAD_MS` of
 its step's slot, the range checks and a disconnect read the private tile, and the tick only
 publishes (decision issue <https://github.com/mdrewt/monster-realm/issues/954>, rulings M3, M4
-and M7). The constant is `Tick`. It becomes `Accept` in a change that also makes the client send
-a held walk's steps by the end of its own slide, and that repeats the paired run of
-`docs/remote-timeline.md` "Applied at accept: measured, not in use" with no walk drawn past its
-corner.
+and M7). The constant is `Tick`. A client that sends a held walk's steps at the end of its own
+slide is built behind `VITE_MR_MOVE_SENDER=cadence` and is not in use either. Run together, the
+two draw no walk past its corner and take the walker's own stand-stills on a jittery link from
+5.1 to 7.6 a walk to one, but the tick then samples moves that arrive on the client's clock,
+and a watcher on a jittery link is shown more stand-stills than under `Tick`
+(`docs/remote-timeline.md`, "The cadence sender: measured, not in use"; decision issue
+<https://github.com/mdrewt/monster-realm/issues/977>). The two switches turn together, in a
+change that publishes a move to watchers when it is accepted. Turning them raises no protocol
+number: under `Accept` `character.move_started_at_ms` holds the start of the move's slot where
+under `Tick` it holds the time of the tick that applied the move, the column keeps its type and
+position, so no wire-contract entry breaks, and no client reads it to draw or to predict (the
+own slide runs on a local clock, remote playback on arrival times and write stamps).
 
 **Why.** A public row written per input is delivered to every subscriber of the table, so the
 deliveries grow with the square of the players walking. With intent private, a walking character
@@ -590,6 +598,18 @@ character is predicted on a warp tile. Every push of a frame, and every change o
 clears the held set. A zone warp keeps the held set across the prediction reset; a reconnect does
 not.
 
+A second sender is built behind `VITE_MR_MOVE_SENDER=cadence` for a server that applies a move
+when it accepts it (`game_core::MOVE_APPLY = Accept`), and is not in use ("Movement intent is
+private; the tick publishes it"). It replaces one step in flight and the slow link's second step:
+a held walk's `Step` leaves on the frame the own predicted slide ends, one per `STEP_MS` on any
+link, with at most two `Step` calls whose reducer promise has not settled, and the reconcile
+sends nothing. A turn in place takes `TURN_MS` (150 ms) there, so a hold from another facing
+steps 150 ms after its `Face`. A step onto a warp tile waits while the client estimates the
+server would date it more than `EFFECT_SEND_LEAD_MS` (100 ms) ahead, and the zone swap and a
+battle's first show wait for the own slide onto that tile to be drawn (decision issues
+<https://github.com/mdrewt/monster-realm/issues/954>, rulings M6 and M7, and
+<https://github.com/mdrewt/monster-realm/issues/963>).
+
 **Why.** Key-repeat rates vary by OS and flood the server. The threshold separates a tap
 (one input) from a hold (a walk), and waiting for outstanding steps stops the client queueing
 moves faster than the server drains them. One step in flight is the measured choice on a fast
@@ -753,7 +773,9 @@ paired experiment chooses its lateness percentile (P75, P90 or P95; harness spec
 update on the same tile replaces the row and is neither a snapshot nor a jitter sample. At the
 newest snapshot a remote holds position, with one exception: a remote whose last two position
 changes were the same one-tile step, at most three steps apart, the newer at most three steps ago,
-which has not turned in place since, and whose newest row is `held` (its player still holds a
+which has not turned since (a same-tile row that faces another way, or a row that steps and
+does not face along its step: a step and the turn after it published as one row), and whose
+newest row is `held` (its player still holds a
 direction, "Held keys: commit threshold and warp continuity"), is drawn on past its newest tile at
 the walk's cadence, at most half a tile and only toward a walkable tile. While its newest row is
 not held, a remote on such a walk is drawn no farther than that row's tile along it: one a

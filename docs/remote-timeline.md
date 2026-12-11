@@ -63,6 +63,11 @@ repeat").
   against 772 to 988 ms. Stand-stills a walk are the base's own on the same rig at the same time
   (1.013 against 1.016 of 50 ms or more, 0.792 against 0.794 of 100 ms or more; "A release is
   sent").
+- A sender that sends a held walk's steps at the end of the own slide, to a server that applies
+  each step when it accepts it, is built and not in use ("The cadence sender: measured, not in
+  use"). With both, B draws no walk of 1,900 past its corner and the server refuses none of
+  their inputs; on the links of 40 to 120 ms and 20 to 140 ms B is shown 1.23 to 1.83
+  stand-stills of 100 ms or more a walk against 0.35 to 0.40.
 
 `intent-event: go`
 
@@ -1185,7 +1190,240 @@ Not run on `Accept`, because the walk with a turn had already decided it: the li
 40 to 120 ms and 20 to 140 ms, the stall rows, the own avatar's send-pipeline probe, the
 fifteen walkers, and the door, encounter and burst rows, which are not in the rig. `Accept`
 waits on a client that sends a held walk's steps by the slide's end and not by the
-acknowledgement.
+acknowledgement; that client and its run are the next section.
+
+## The cadence sender: measured, not in use
+
+The client holds a second sender behind a build flag (`VITE_MR_MOVE_SENDER=cadence`;
+`ARCHITECTURE.md`, "Client"): a press sends its `Face`, and a held key sends one `Step` on the
+frame the own predicted slide ends, with at most two `Step` calls and three inputs whose reducer
+promise has not settled. It is made for `MOVE_APPLY = Accept`. The build runs the ack-paced
+sender and `Tick`. This section is the run that decided that: the walk with a turn, with the
+base (`d2573ed1`: `Tick`, the ack-paced sender) and a build with both switches turned
+(`Accept`, the cadence sender) as pairs of processes on one rig, same seeds, same load, 125
+walks a cell, 2026-12-11 (decision issue monster-realm#977). "Both" below is that second build.
+
+### No walk past its corner
+
+| Added delay each way | Rate | Build | Walks measured | B drew the walker past the corner | Largest | Steps B drew in 180 ms or less | Walks the probe gave up on | Inputs refused |
+|---|---|---|---|---|---|---|---|---|
+| none | 60 Hz | `d2573ed1` | 125 | 0 | 0 | 0 % | 0 | 0 |
+| none | 60 Hz | both | 125 | 0 | 0 | 0 % | 0 | 0 |
+| none | 30 Hz | `d2573ed1` | 125 | 0 | 0 | 0 % | 0 | 0 |
+| none | 30 Hz | both | 125 | 0 | 0 | 1 % | 0 | 0 |
+| 100 ms | 60 Hz | `d2573ed1` | 125 | 0 | 0 | 0 % | 0 | 0 |
+| 100 ms | 60 Hz | both | 125 | 0 | 0 | 0 % | 0 | 0 |
+| 100 ms | 30 Hz | `d2573ed1` | 125 | 0 | 0 | 1 % | 0 | 0 |
+| 100 ms | 30 Hz | both | 125 | 0 | 0 | 2 % | 0 | 0 |
+| 150 ms | 60 Hz | `d2573ed1` | 125 | 0 | 0 | 0 % | 0 | 0 |
+| 150 ms | 60 Hz | both | 125 | 0 | 0 | 0 % | 0 | 0 |
+| 150 ms | 30 Hz | `d2573ed1` | 125 | 0 | 0 | 1 % | 0 | 0 |
+| 150 ms | 30 Hz | both | 125 | 0 | 0 | 0 % | 0 | 0 |
+| 250 ms | 60 Hz | `d2573ed1` | 125 | 0 | 0 | 0 % | 0 | 0 |
+| 250 ms | 60 Hz | both | 125 | 0 | 0 | 0 % | 0 | 0 |
+| 250 ms | 30 Hz | `d2573ed1` | 125 | 0 | 0 | 0 % | 0 | 0 |
+| 250 ms | 30 Hz | both | 125 | 0 | 0 | 1 % | 0 | 0 |
+| 40 to 120 ms | 60 Hz | `d2573ed1` | 123 | 3 | 0.38 tile | 0 % | 2 | 11 |
+| 40 to 120 ms | 60 Hz | both | 125 | 0 | 0 | 9 % | 0 | 0 |
+| 40 to 120 ms | 30 Hz | `d2573ed1` | 122 | 0 | 0 | 1 % | 3 | 2 |
+| 40 to 120 ms | 30 Hz | both | 125 | 0 | 0 | 9 % | 0 | 0 |
+| 20 to 140 ms | 60 Hz | `d2573ed1` | 15 | 0 | 0 | 0 % | 1 | 1 |
+| 20 to 140 ms | 60 Hz | both | 125 | 0 | 0 | 14 % | 0 | 0 |
+| 20 to 140 ms | 30 Hz | `d2573ed1` | 123 | 1 | 0.17 tile | 1 % | 2 | 4 |
+| 20 to 140 ms | 30 Hz | both | 125 | 0 | 0 | 15 % | 0 | 0 |
+
+With both switches turned B draws no walk of 1,500 past its corner, on any link, and no walk
+past its stop; the base draws 4 of 1,383 past the corner and 4 past the stop, all on the two
+uneven links. The server refuses no input of the 1,500 walks; it refuses 18 of the base's, each
+`"queue full"`, on the uneven links. The probe gives up on no walk; it gives up on 8 of the
+base's, and the base's cell at 20 to 140 ms and 60 Hz ended at 16 walks when the walk back to
+the start did not arrive. A second wave on the same build, 40 walks a cell on the links of "The
+largest number of inputs accepted past the newest own row" below, has no walk of 400 past its
+corner either and no refusal.
+
+The cadence sender alone does not hold the corner. Under `Accept` the step onto the corner tile
+and the turn made there can be accepted between two ticks, and B then receives one row: a tile
+on, facing the new way. The store marks a row that changes tile and does not face along its
+step as a turn (`client/src/net/store.ts`, `turnedInPlace`), so the renderer does not continue
+the straight walk through it. At 100 ms each way, 40 walks a rate: without that rule B drew the
+walker half a tile past the corner in 30 of 40 walks at 60 Hz and 30 of 40 at 30 Hz; with it,
+0 of 80, as on the base.
+
+### What a watcher is shown stands still more often
+
+| Added delay each way | Rate | Build | B: stand-stills of 50 ms or more, per walk | Of 100 ms or more, per walk | Walks with an excess | Longest on B | A's own screen: of 50 ms or more, per walk | Longest on A's own screen |
+|---|---|---|---|---|---|---|---|---|
+| none | 60 Hz | `d2573ed1` | 0.99 | 0.98 | 0 | 167 ms | 1.00 | 217 ms |
+| none | 60 Hz | both | 0.87 | 0.83 | 5 | 383 ms | 1.00 | 150 ms |
+| none | 30 Hz | `d2573ed1` | 0.98 | 0.92 | 0 | 167 ms | 1.01 | 233 ms |
+| none | 30 Hz | both | 0.85 | 0.82 | 4 | 467 ms | 1.00 | 167 ms |
+| 100 ms | 60 Hz | `d2573ed1` | 0.99 | 0.98 | 0 | 167 ms | 1.16 | 217 ms |
+| 100 ms | 60 Hz | both | 0.90 | 0.86 | 5 | 500 ms | 1.00 | 150 ms |
+| 100 ms | 30 Hz | `d2573ed1` | 0.99 | 0.95 | 0 | 167 ms | 1.06 | 233 ms |
+| 100 ms | 30 Hz | both | 0.94 | 0.88 | 7 | 467 ms | 1.00 | 167 ms |
+| 150 ms | 60 Hz | `d2573ed1` | 1.01 | 1.00 | 0 | 167 ms | 1.56 | 217 ms |
+| 150 ms | 60 Hz | both | 0.86 | 0.81 | 4 | 283 ms | 1.00 | 150 ms |
+| 150 ms | 30 Hz | `d2573ed1` | 1.00 | 0.94 | 0 | 167 ms | 1.53 | 233 ms |
+| 150 ms | 30 Hz | both | 0.78 | 0.73 | 2 | 500 ms | 1.00 | 167 ms |
+| 250 ms | 60 Hz | `d2573ed1` | 1.14 | 1.00 | 0 | 400 ms | 9.50 | 433 ms |
+| 250 ms | 60 Hz | both | 4.28 | 0.57 | 0 | 383 ms | 9.03 | 167 ms |
+| 250 ms | 30 Hz | `d2573ed1` | 1.01 | 1.00 | 0 | 367 ms | 9.50 | 433 ms |
+| 250 ms | 30 Hz | both | 1.95 | 0.22 | 0 | 533 ms | 9.06 | 167 ms |
+| 40 to 120 ms | 60 Hz | `d2573ed1` | 1.07 | 0.40 | 0 | 400 ms | 5.13 | 417 ms |
+| 40 to 120 ms | 60 Hz | both | 1.82 | 1.32 | 49 | 700 ms | 1.00 | 150 ms |
+| 40 to 120 ms | 30 Hz | `d2573ed1` | 0.86 | 0.39 | 0 | 433 ms | 5.45 | 400 ms |
+| 40 to 120 ms | 30 Hz | both | 1.54 | 1.23 | 43 | 633 ms | 1.00 | 167 ms |
+| 20 to 140 ms | 60 Hz | `d2573ed1` | 0.87 | 0.40 | 0 | 400 ms | 7.60 | 450 ms |
+| 20 to 140 ms | 60 Hz | both | 2.06 | 1.83 | 69 | 667 ms | 1.00 | 150 ms |
+| 20 to 140 ms | 30 Hz | `d2573ed1` | 0.62 | 0.35 | 0 | 400 ms | 7.29 | 400 ms |
+| 20 to 140 ms | 30 Hz | both | 1.90 | 1.75 | 62 | 733 ms | 1.00 | 167 ms |
+
+On the walker's own screen the pair is the better build on every link: one stand-still a walk,
+the turn's 150 ms, where the base has 5.1 to 7.6 a walk on the uneven links and 1.53 to 1.56
+at 150 ms each way. At 250 ms each way both stand still nine times a walk (9.0 against 9.5):
+two unsettled steps cover a round trip of 400 ms, and this one is 500 ms.
+
+On B's screen it is the worse one, and that is why it is not in use.
+
+- **Uneven links.** B is shown 1.23 to 1.83 stand-stills of 100 ms or more a walk against 0.35
+  to 0.40, more than its own count in 43 to 69 of 125 walks against none, the longest 633 to
+  733 ms against 400 to 433 ms, and 9 to 15 % of steps drawn in 180 ms or less against 0 to
+  1 %.
+- **Even links** (none, 100 and 150 ms). B is shown fewer stand-stills a walk than on the base
+  (0.73 to 0.88 of 100 ms or more against 0.92 to 1.00), but more than the walker's own in 2 to
+  7 of 125 walks against none, and the longest is 283 to 500 ms against 167 ms. "Applied at
+  accept" recorded 0 ms for `Accept` with the ack-paced sender on a local link.
+- **250 ms each way.** 1.95 to 4.28 stand-stills of 50 ms or more a walk against 1.01 to 1.14
+  (0.22 to 0.57 of 100 ms or more against 1.00), and B draws the walker back 3 px or more at
+  the turn in 14 and 15 of 125 walks against none.
+
+The cause is in what the tick publishes. Under `Tick` each tick applies one queued step and
+publishes it, so B's rows are a tile apart and 200 ms apart however unevenly the inputs arrive.
+Under `Accept` an input is applied when it arrives and the tick publishes the latest applied
+state: the cadence sender's steps arrive a step apart on the walker's clock plus the uplink's
+delay, so when that delay varies one tick finds no new tile and a later one finds two. The
+server's log of the pair's cells, over every move accepted in the cell's database:
+
+| Added delay each way | Rate | Moves accepted | Slot starts more than 200 ms after arrival | Largest lead | Refused `"too early"` |
+|---|---|---|---|---|---|
+| none | 60 Hz | 3,011 | 4 | 211 ms | 0 |
+| none | 30 Hz | 3,011 | 1 | 212 ms | 0 |
+| 100 ms | 60 Hz | 3,011 | 7 | 204 ms | 0 |
+| 100 ms | 30 Hz | 3,011 | 1 | 201 ms | 0 |
+| 150 ms | 60 Hz | 3,011 | 0 | 186 ms | 0 |
+| 150 ms | 30 Hz | 3,011 | 0 | 186 ms | 0 |
+| 250 ms | 60 Hz | 3,011 | 0 | 132 ms | 0 |
+| 250 ms | 30 Hz | 3,011 | 0 | 166 ms | 0 |
+| 40 to 120 ms | 60 Hz | 3,011 | 63 | 273 ms | 0 |
+| 40 to 120 ms | 30 Hz | 3,011 | 76 | 280 ms | 0 |
+| 20 to 140 ms | 60 Hz | 3,011 | 88 | 315 ms | 0 |
+| 20 to 140 ms | 30 Hz | 3,011 | 93 | 313 ms | 0 |
+
+The log holds no `"effect pending"` and no `"queue full"` refusal either. Two rows read
+`Walking` 201 ms past their last slot's end, one in each 30 Hz cell of the uneven links. With the ack-paced sender on `Accept` 144 to 934 moves a cell were dated more than a step
+ahead ("Applied at accept").
+
+### Presses and turns
+
+Medians of each cell, base then pair.
+
+| Added delay each way | Rate | Keydown to A's own first pixel | Keydown to B's first pixel | Turn press to A's own first pixel in the new direction | To B's | Release to B at rest |
+|---|---|---|---|---|---|---|
+| none | 60 Hz | 23 / 23 ms | 158 / 166 ms | 416 / 365 ms | 582 / 482 ms | 376 / 275 ms |
+| none | 30 Hz | 50 / 47 ms | 173 / 158 ms | 432 / 397 ms | 566 / 482 ms | 373 / 286 ms |
+| 100 ms | 60 Hz | 23 / 23 ms | 372 / 370 ms | 416 / 366 ms | 782 / 682 ms | 554 / 481 ms |
+| 100 ms | 30 Hz | 50 / 52 ms | 370 / 370 ms | 432 / 366 ms | 765 / 682 ms | 567 / 476 ms |
+| 150 ms | 60 Hz | 23 / 24 ms | 458 / 462 ms | 416 / 366 ms | 782 / 782 ms | 560 / 587 ms |
+| 150 ms | 30 Hz | 43 / 46 ms | 472 / 460 ms | 432 / 398 ms | 781 / 798 ms | 558 / 612 ms |
+| 250 ms | 60 Hz | 24 / 23 ms | 824 / 772 ms | 616 / 366 ms | 1,183 / 1,015 ms | 900 / 859 ms |
+| 250 ms | 30 Hz | 49 / 50 ms | 834 / 807 ms | 632 / 399 ms | 1,182 / 1,032 ms | 906 / 890 ms |
+| 40 to 120 ms | 60 Hz | 23 / 23 ms | 407 / 376 ms | 388 / 366 ms | 732 / 666 ms | 573 / 527 ms |
+| 40 to 120 ms | 30 Hz | 49 / 52 ms | 440 / 388 ms | 432 / 366 ms | 732 / 666 ms | 576 / 537 ms |
+| 20 to 140 ms | 60 Hz | 24 / 23 ms | 414 / 409 ms | 415 / 366 ms | 798 / 698 ms | 670 / 558 ms |
+| 20 to 140 ms | 30 Hz | 53 / 50 ms | 473 / 409 ms | 432 / 366 ms | 749 / 699 ms | 627 / 566 ms |
+
+The own first pixel of a press is where it was: 23 to 24 ms at 60 Hz and 46 to 52 ms at 30 Hz.
+The probe of `docs/send-pipeline-depth.md` on the same build is in that document ("The cadence
+sender: measured, not in use"): no teleport in 1,300 presses, no second direction refused in
+480, no pause at a walk's start at 150 ms each way in 200, 5.00 tiles a second from 75 to
+150 ms each way. `client/e2e/tap-to-turn.spec.ts` passes 40 of 40 on the build
+(`--repeat-each=10`).
+
+### A stalled uplink
+
+The rows of "A stalled uplink" on the pair, a local link, 100 walks a cell. The base's figures
+are in that section; it was not run beside these.
+
+| Uplink stall | Rate | Walks | Refused `"too early"` | Inputs handed to the frozen uplink: most | Largest lead in the cell | B: stand-stills of 50 ms or more, per walk | A's own screen, per walk | Longest on A's own screen | B draws the walker back, per 100 walks: at the stop | At the turn | Elsewhere | B drew the walker past the stop | Walks the probe gave up on |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1 s, key held | 60 Hz | 100 | 0 | 2 | 486 ms | 3.80 | 2.00 | 617 ms | 0 | 0 | 99 | 0 | 0 |
+| 1 s, key held | 30 Hz | 100 | 0 | 2 | 486 ms | 3.79 | 2.00 | 633 ms | 0 | 1 | 99 | 0 | 0 |
+| 1 s, key released inside it | 60 Hz | 100 | 0 | 2 | 200 ms | 2.85 | 1.00 | 150 ms | 71 | 0 | 29 | 0 | 0 |
+| 1 s, key released inside it | 30 Hz | 100 | 0 | 2 | 200 ms | 2.85 | 1.00 | 167 ms | 81 | 1 | 19 | 0 | 0 |
+| 1 s, then the turn | 60 Hz | 100 | 0 | 3 | 541 ms | 3.05 | 1.05 | 667 ms | 0 | 100 | 0 | 0 | 0 |
+| 1 s, then the turn | 30 Hz | 100 | 0 | 3 | 543 ms | 3.06 | 1.04 | 667 ms | 0 | 100 | 0 | 0 | 0 |
+| 2.5 s, key held | 60 Hz | 100 | 0 | 2 | 488 ms | 3.75 | 2.00 | 2,117 ms | 0 | 0 | 100 | 0 | 0 |
+| 2.5 s, key held | 30 Hz | 100 | 0 | 2 | 487 ms | 3.78 | 2.00 | 2,133 ms | 0 | 0 | 99 | 0 | 0 |
+| from the release, 3 s | 60 Hz | 100 | 0 | 1 | 201 ms | 0.91 | 1.00 | 150 ms | 99 | 1 | 0 | 95 | 0 |
+| from the release, 3 s | 30 Hz | 100 | 0 | 0 | 201 ms | 0.77 | 1.00 | 167 ms | 98 | 0 | 0 | 98 | 0 |
+
+Every walk of the 1,000 ends with the walker's predicted tile on the server's, B at rest on the
+walk's last tile, and no input refused. At most two steps and a turn wait in the frozen uplink,
+which is what `TOO_EARLY_MS` (550 ms) has room for when they arrive together: the largest lead
+in any cell is 543 ms. The two steps that arrive together leave the server's chain 400 ms ahead
+of the walker's for the rest of the held walk, and the sender's lead estimate keeps that offset
+for as long as the walk lasts, so a press at the corner waits until the server would accept it
+(an estimate that replays only the newest eight inputs loses the offset: in the two held rows
+42 to 50 inputs of 100 walks were then refused `"too early"`).
+
+Beside the recorded base: the walker's own screen stands still 617 to 633 ms in a 1 s stall
+against 1,000 ms, and B is not drawn back at the stop after a held stall (100 per 100 stops
+there). B is drawn back half a tile once elsewhere in the walk in 99 to 100 of 100 held-stall
+walks, as there. After "1 s, then the turn" B is drawn back at the turn in every walk and nowhere
+else in it, against 9 to 18 in 100 at the turn and 82 to 91 elsewhere, and B's stand-stills are
+3.75 to 3.80 a walk in the held rows against 3.0. When the
+release is lost for 3 s B draws the walker half a tile past its stop and back in 95 and 98 of
+100 walks; the recorded base draws it back at 100 of 100 stops.
+
+### The largest number of inputs accepted past the newest own row
+
+For the encounter countdown's horizon (`wr261204-l`): at every frame of the walker's page, the
+largest sequence number whose reducer promise has settled less the acknowledged sequence number
+of the newest own row in the store, and the last sequence number sent less the same. The pair,
+40 walks a cell, 2026-12-11.
+
+| Added delay each way | Rate | Frames | Accepted past the newest own row: most | Walks that reach it | Share of frames at 0 / 1 / 2 / 3 | Sent past it: most |
+|---|---|---|---|---|---|---|
+| none | 60 Hz | 12,266 | 2 | 35 of 40 | 60 / 38 / 2 / 0 % | 2 |
+| none | 30 Hz | 6,131 | 2 | 36 of 40 | 64 / 34 / 2 / 0 % | 2 |
+| 100 ms | 60 Hz | 12,729 | 2 | 38 of 40 | 62 / 36 / 2 / 0 % | 3 |
+| 100 ms | 30 Hz | 6,391 | 2 | 33 of 40 | 65 / 33 / 2 / 0 % | 3 |
+| 150 ms | 60 Hz | 12,976 | 2 | 38 of 40 | 63 / 35 / 2 / 0 % | 4 |
+| 150 ms | 30 Hz | 6,505 | 2 | 35 of 40 | 64 / 34 / 2 / 0 % | 4 |
+| 40 to 120 ms | 60 Hz | 12,806 | 2 | 38 of 40 | 63 / 35 / 2 / 0 % | 3 |
+| 40 to 120 ms | 30 Hz | 6,434 | 3 | 2 of 40 | 62 / 35 / 2 / 0 % | 3 |
+| 20 to 140 ms | 60 Hz | 12,926 | 3 | 3 of 40 | 65 / 32 / 3 / 0 % | 4 |
+| 20 to 140 ms | 30 Hz | 6,463 | 3 | 2 of 40 | 64 / 33 / 3 / 0 % | 4 |
+
+Three is the most, in 7 walks of 400, all on the uneven links, for 2 to 8 frames a cell.
+
+### Not run on the pair
+
+- **A door.** The rig has no door row: the effect lead at a door, a door step after a stall, a
+  walk that ends on a door tile, and the share of the own slide drawn before the map swaps are
+  held by the unit tests of `client/src/shell/movement.test.ts` and
+  `server-module/src/movement.rs` alone.
+- **A tap that turns, followed at once by a tap.** The held form is in
+  `docs/send-pipeline-depth.md`: a press of a direction the character does not face draws its
+  step a median of 174 to 175 ms after the keydown at 60 Hz and 197 to 200 ms at 30 Hz.
+- **The base's stall rows beside the pair's**, the fifteen walkers, and a stall on a link with
+  delay.
+- **The walks, the count of inputs accepted past the newest own row and the send-pipeline probe
+  on the sender as built.** The stall rows above are of the sender as built. The other tables of
+  this section, and those of `docs/send-pipeline-depth.md`, are of that sender before three
+  rules of it were written: a press that meets the caps on unsettled calls is kept, a battle
+  intro's hold is counted from its own asking, and a correction that leaves the drawn tile
+  keeps the drawn slot's end.
 
 ## The intent event
 
@@ -1477,6 +1715,27 @@ its arrival in `apply_at_accept`, the same lead where a warp is taken, and a lin
 `publish_walk` for a row still `Walking` more than 200 ms past its slot's end. The counts are
 read with `spacetime logs <database> -n 1000000`, one database per cell. The base and the
 `Accept` build run as pairs of processes with the same seed.
+
+### The pair of "The cadence sender"
+
+The base is the commit under comparison with the recorder added. The pair is the slice's tree
+with `MOVE_APPLY` set to `Accept` in `game-core/src/world.rs`, the client built with
+`VITE_MR_MOVE_SENDER=cadence`, the three log lines of the section above in
+`server-module/src/movement.rs`, and the recorder. One process is one probe with its own
+database and vite port; a paired cell is a base process and a pair process started together
+with the same seed, twelve processes to a wave. The stall rows and the probe of
+`docs/send-pipeline-depth.md` run on the pair alone: the four held rows beside the ten cells
+of the sequence-number wave, the other six rows as six processes, the probe as seven.
+
+- **The server's counts** are read with `spacetime logs <database> -n 1000000`, one database a
+  cell: lines of the lead of each accepted move's slot over its arrival, refusal lines by their
+  text, and the line for a row still `Walking` more than 200 ms past its slot's end.
+- **Accepted past the newest own row.** The walker's recorder adds three numbers a frame: the
+  last sequence number the sender sent, the largest whose reducer promise has settled, and
+  `__game().ownSync.ackedSeq`. The sender keeps the first two in a DEV-only counter object
+  beside its send log; neither is in the repository.
+- **The store rule's before and after** is the pair with and without the test of the row's
+  facing in `upsertCharacter`, 40 walks a rate at 100 ms each way.
 
 ### The scratch module
 

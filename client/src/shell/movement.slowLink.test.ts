@@ -35,6 +35,8 @@ let loaded: Loaded | undefined;
 
 async function fresh(): Promise<Loaded> {
   vi.resetModules();
+  // Every simulation here drives the ack-paced sender.
+  vi.stubEnv('VITE_MR_MOVE_SENDER', 'ack');
   const wasm = await import('../../../client-wasm/pkg/client_wasm.js');
   const session = await import('./session');
   const feedback = await import('./feedback');

@@ -297,6 +297,8 @@ function listen(input: InputModule): void {
 
 async function fresh(opts: { readonly worldAccess?: boolean } = {}): Promise<Loaded> {
   vi.resetModules();
+  // Every test here drives the ack-paced sender.
+  vi.stubEnv('VITE_MR_MOVE_SENDER', 'ack');
   await import('../../../client-wasm/pkg/client_wasm.js');
   const session = await import('./session');
   const views = await import('./views');
@@ -492,6 +494,7 @@ afterEach(() => {
   } finally {
     for (const undo of cleanups.splice(0)) undo();
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
     localStorage.clear();
     document.body.replaceChildren();
     delete (navigator as unknown as { getGamepads?: unknown }).getGamepads;

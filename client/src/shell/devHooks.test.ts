@@ -828,6 +828,11 @@ describe('shell/devHooks: snapshot()', () => {
   it('reads the move send count live: a step sent shows in the next snapshot', async () => {
     const m = await fresh();
     adoptFakeLink(m.session);
+    // The own rows seed the predictor, which a sent step needs.
+    m.session.adoptIdentity(ME);
+    m.session.store.upsertPlayer(player(ME, OWN_EID, 'Me'));
+    m.session.store.upsertCharacter(whyRow(OWN_EID, 1, 1, { moveQueue: [], ackedSeq: 0n }), 1_000);
+    m.movement.reconcileFromStore();
     expect(m.hooks.snapshot().moveSendCount).toBe(0);
     m.hooks.snapshot().step('North');
     expect(m.movement.moveSendCount, 'precondition: the step was sent').toBe(1);
@@ -838,6 +843,11 @@ describe('shell/devHooks: snapshot()', () => {
     const m = await fresh();
     const link = adoptFakeLink(m.session);
     link.rejectMoves = true;
+    // The own rows seed the predictor, which a sent step needs.
+    m.session.adoptIdentity(ME);
+    m.session.store.upsertPlayer(player(ME, OWN_EID, 'Me'));
+    m.session.store.upsertCharacter(whyRow(OWN_EID, 1, 1, { moveQueue: [], ackedSeq: 0n }), 1_000);
+    m.movement.reconcileFromStore();
     m.hooks.snapshot().step('North');
     await macrotask();
     expect(m.movement.moveRejectCount, 'precondition: the rejection was seen').toBe(1);

@@ -21,6 +21,24 @@ export interface WasmCharacterState {
   readonly move_started_at: number;
 }
 
+/** `MoveKind`: what an accepted input did. `Step`/`Turn`/`Bump` carry their direction. */
+export type WasmMoveKind =
+  | { readonly Step: WasmDirection }
+  | { readonly Turn: WasmDirection }
+  | { readonly Bump: WasmDirection }
+  | 'Jump';
+/** `Slot`: the time a move occupies a character, in whole ms of the clock it was dated on. */
+export interface WasmSlot {
+  readonly start_ms: number;
+  readonly dur_ms: number;
+  readonly kind: WasmMoveKind;
+}
+/** `DatedMove`: the state after a move, stamped with its slot's start, and the slot. */
+export interface WasmDatedMove {
+  readonly state: WasmCharacterState;
+  readonly slot: WasmSlot;
+}
+
 // --- SDK binding shapes (tagged unions; see src/module_bindings/types.ts) --------
 export type SdkDirection = { readonly tag: WasmDirection };
 export type SdkAction = { readonly tag: WasmAction };

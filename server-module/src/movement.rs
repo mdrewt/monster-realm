@@ -9,7 +9,7 @@
 //! battle through `tactics::start_wild_tactical` (the one live wild path), takes a
 //! warp, and publishes the result on the `character` row.
 //! Under `Accept` the reducer call that accepts an input applies it to private walk
-//! state on the same row (`apply_at_accept`): `game_core::next_slot` dates it, the
+//! state on the same row (`apply_at_accept`): `game_core::apply_move_dated` dates it, the
 //! encounter is rolled there, a warp is taken at once when the step's slot starts
 //! within `game_core::EFFECT_LEAD_MS` and waits on the row when it starts later,
 //! and the tick publishes each character's private state. The module's tests pin
@@ -47,11 +47,11 @@ use crate::tactics::{start_wild_tactical, WildStartRefusal};
 use crate::{SPRITE_PLAYER, STARTER_SPECIES_ID, ZONE_0};
 use game_core::npc::rules::{in_talk_range, npc_step_due};
 use game_core::{
-    apply_move, can_resume_at, effect_due_ms, effect_is_early, encounter_step_kind, future_slots,
-    lock_allowance, move_kind, next_slot, npc_decide, resolve_encounter, roll_starter, spawn,
-    warp_step, ActionState, CharacterState, Direction, EncounterKind, Millis, MoveApply, MoveInput,
-    MoveKind, Slot, StatBlock, TileMap, TilePos, HELD_TTL_MS, MAX_SLOT_LEAD_MS, MOVE_QUEUE_CAP,
-    STEP_MS,
+    apply_move, apply_move_dated, can_resume_at, effect_due_ms, effect_is_early,
+    encounter_step_kind, future_slots, lock_allowance, npc_decide, resolve_encounter, roll_starter,
+    spawn, warp_step, ActionState, CharacterState, DatedMove, Direction, EncounterKind, Millis,
+    MoveApply, MoveInput, MoveKind, Slot, StatBlock, TileMap, TilePos, HELD_TTL_MS,
+    MAX_SLOT_LEAD_MS, MOVE_QUEUE_CAP, STEP_MS,
 };
 use spacetimedb::{Identity, ReducerContext, ScheduleAt, Table};
 use std::sync::Mutex;
@@ -800,7 +800,7 @@ fn owed_warp(intent: &MoveIntent) -> Option<(u32, TilePos)> {
 /// A warp that is due is taken here and this input is spent on it: it was aimed from the tile
 /// left behind, so its seq is accepted and nothing is applied on the tile arrived on.
 ///
-/// Otherwise `game_core::apply_move` decides the move, `next_slot` dates it, and the row takes
+/// Otherwise `game_core::apply_move_dated` decides the move and dates it, and the row takes
 /// the new tile, facing and action, the slot, and the held direction or the allowance. A move
 /// onto a warp tile arrives at once when its slot starts within `EFFECT_LEAD_MS` (the one
 /// `character` write made at accept) and is recorded as `pending_effect` when it starts later.
@@ -860,11 +860,12 @@ fn apply_at_accept(
         action: intent.action,
         move_started_at: Millis(intent.slot_start_ms),
     };
-    let after = apply_move(&before, input, map, Millis(now));
-    let kind = move_kind(&before, input, &after);
-    let Ok(start) = next_slot(Some(latest_slot(&intent)), kind, now) else {
+    let Ok(DatedMove { state: after, slot }) =
+        apply_move_dated(&before, Some(latest_slot(&intent)), input, map, now)
+    else {
         return refuse("too early");
     };
+    let (start, kind) = (slot.start_ms, slot.kind);
     intent.pos = Some(after.pos);
     intent.facing = after.facing;
     intent.action = after.action;
