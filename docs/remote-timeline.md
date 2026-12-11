@@ -1562,7 +1562,10 @@ published only where an input is applied when it is accepted (`MOVE_APPLY = Acce
 runs `Tick`, so it publishes none; the client subscribes each wanted zone's events beside its
 rows and keeps the newest eight a character, and draws nothing from them. This section is the
 run on a scratch build of the slice's module with `MOVE_APPLY` set to `Accept` ("How to
-repeat"), 2026-12-11, the module at commit `ae744f0b`.
+repeat"), 2026-12-11, the module at commit `ae744f0b`. The rule changed after it in two cases
+none of these runs reaches (a hold that has lapsed publishes no stop; the debt's time never
+moves back), so the walk and the 48 tap-walkers were run once more at commit `ff37aea0`
+("Bytes per subscriber", "A change on more steps").
 
 ### Each observer is delivered its own zone's events
 
@@ -1606,6 +1609,9 @@ No input was refused in either run, and every walker's inputs were accepted at 5
 Every event row was a `Move`. The subscriber without the event subscription received no event
 row, and neither subscriber's cache held one afterwards.
 
+The run at commit `ff37aea0` gave 3,758 B/s at 15 of 50 walking and 10,542 B/s at 48 of 50 with
+the event (2,423 and 6,272 B/s without), 15.0 and 48.0 event rows a second, no input refused.
+
 - **A subscriber with the event downloads 3.8 to 3.9 KB/s at 15 of 50 walking and 10.5 to
   10.7 KB/s at 48 of 50.** The slice's bounds are 6.5 and 19 KB/s.
 - **An event row adds 89 bytes**, at every level: one transaction with one small row. A walker
@@ -1631,7 +1637,8 @@ walkers that tap: one `Step` and its `release_move` 100 ms later, every 200 ms. 
 | 15 | tap-walking | 2,492 B/s | 9,156 B/s | 75.0 | `StopReleased` | 88.9 B | 72.2 |
 | 48 | tap-walking | 6,316 B/s | 27,597 B/s | 239.8 | `StopReleased` | 88.7 B | 211.1 |
 
-No input was refused.
+No input was refused. At commit `ff37aea0` the 48 tap-walkers cost a subscriber 27,214 B/s
+(5,958 B/s without the event), 239.9 `StopReleased` rows a second in 194.6 messages.
 
 - **48 tap-walking bots cost each subscriber 27.6 KB/s, and the zone commits publicly 245 times
   a second** (the tick's five and 239.8 event rows, in 211 messages). Every row is a stop: a
