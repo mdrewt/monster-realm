@@ -8464,26 +8464,159 @@ fn a_battle_finished_after_active_then_erased_reaches_the_other_as_stored_wr2612
 #[test]
 fn a_two_identity_anchor_with_only_a_wild_zero_round_summary_reaches_its_reader_as_stored_wr261211b_e1(
 ) {
+    assert_zero_round_summary_of_kind_reads_as_stored(BattleKind::Wild);
+}
+
+/// The tactical row gone and the summary recording no round but naming kind `Practice` on a
+/// two-identity anchor: the row reaches the remaining participant as stored.
+///
+/// WRONG IMPL KILLED: `kind != Wild` read in place of `kind == Pvp`.
+#[test]
+fn a_two_identity_anchor_with_only_a_practice_zero_round_summary_reaches_its_reader_as_stored_wr261211b_e1(
+) {
+    assert_zero_round_summary_of_kind_reads_as_stored(BattleKind::Practice);
+}
+
+/// A PvP battle closed while Deploying, then B's erasure (the tactical row gone, the anchor
+/// tombstoned for B, both teams whole), its summary edited to name `kind` with no round: A reads
+/// the stored, tombstoned anchor whole, once.
+fn assert_zero_round_summary_of_kind_reads_as_stored(kind: BattleKind) {
     let fx = fixture();
     let w = world(&fx);
     let id = hide_deploying(&fx, &w);
     crate::resolve_all_live_interactions(&fx.ctx_at(at(T0 + 10_000)), b());
-    assert_closed_while_deploying(&w, id, "closed while Deploying");
+    let label = format!("{kind:?}-kind summary, no tactical row");
+    assert_closed_while_deploying(&w, id, &label);
     erase_identity(&fx, b(), T0 + 20_000);
     assert!(
         w.try_tactical(id).is_none(),
-        "PRECONDITION: the tactical row is erased"
+        "{label}: PRECONDITION: the tactical row is erased"
+    );
+    let stored = w.anchor(id).expect("the anchor survives the erasure");
+    assert_eq!(
+        (stored.player_identity, stored.opponent_identity),
+        (a(), crate::TOMBSTONE_IDENTITY),
+        "{label}: PRECONDITION: the anchor names the tombstone for B"
+    );
+    assert_stored_teams_whole(&w, id, &label);
+    assert_eq!(
+        (
+            stored.party_monster_ids.clone(),
+            stored.opponent_monster_ids.clone()
+        ),
+        (ids(&PAIR), ids(&HIDE_B_PAIR)),
+        "{label}: PRECONDITION: the stored anchor holds both id lists"
     );
     let mut s = summary_of(&w, id).expect("the summary survives");
     assert_eq!(w.summaries.remove(id), 1, "fixture: the summary is edited");
-    s.kind = BattleKind::Wild;
+    s.kind = kind;
     w.summaries.seed(&s);
     assert_eq!(
         summary_of(&w, id).map(|s| (s.kind, s.rounds)),
-        Some((BattleKind::Wild, 0)),
-        "fixture: a Wild-kind summary with no round"
+        Some((kind, 0)),
+        "{label}: fixture: the summary names the kind with no round"
     );
-    assert_read_as_stored(&fx, &w, id, &[a()], "Wild-kind summary, no tactical row");
+    assert_read_as_stored(&fx, &w, id, &[a()], &label);
+}
+
+/// A Deploying PvP battle whose summary row records a round reaches both participants as the
+/// hidden copy: while the tactical phase is Deploying the summary decides nothing.
+///
+/// WRONG IMPL KILLED: the Deploying arm made to depend on the summary (hidden only while no round
+/// is recorded).
+#[test]
+fn a_deploying_pvp_battle_whose_summary_records_a_round_reaches_both_hidden_wr261211b_e1() {
+    let fx = fixture();
+    let w = world(&fx);
+    let id = hide_deploying(&fx, &w);
+    assert!(
+        summary_of(&w, id).is_none(),
+        "PRECONDITION: a Deploying battle has no summary row"
+    );
+    let stored = w.anchor(id).expect("the anchor exists");
+    w.summaries.seed(&BattleSummary {
+        battle_id: id,
+        player_identity: stored.player_identity,
+        opponent_identity: stored.opponent_identity,
+        kind: BattleKind::Pvp,
+        outcome: BattleOutcome::Ongoing,
+        rounds: 1,
+        wall_ms: 0,
+        idle_ms_a: 0,
+        idle_ms_b: 0,
+        windows_histogram: vec![],
+        autopasses: 0,
+        recruit_attempts: 0,
+        recruit_successes: 0,
+        weaken_first: false,
+        items_used: 0,
+        damage_dealt_a: 0,
+        damage_dealt_b: 0,
+        hits: 0,
+        misses: 0,
+        unit_turns_prequeued: 0,
+        unit_turns_live: 0,
+        halted_plans: 0,
+        se_kos_after_r1: 0,
+        kos_after_r1: 0,
+        end_how: None,
+    });
+    assert_eq!(
+        summary_of(&w, id).map(|s| (s.kind, s.rounds)),
+        Some((BattleKind::Pvp, 1)),
+        "PRECONDITION: the summary row records a round"
+    );
+    let t = w.tactical(id);
+    assert_eq!(
+        (t.kind, t.phase),
+        (BattleKind::Pvp, Phase::Deploying),
+        "PRECONDITION: the battle is Deploying"
+    );
+    let label = "Deploying, summary of one round";
+    assert_each_reads_only_its_own_ids(&fx, &w, id, &ids(&PAIR), &ids(&HIDE_B_PAIR), label);
+    assert_each_reads_the_hidden_copy(&fx, &w, id, (2, 2), label);
+}
+
+/// A two-identity anchor whose battle closed while Deploying (summary: PvP, no round), with its
+/// tactical row's kind `Practice`, and separately `Wild`, reaches each participant as stored: the
+/// tactical kind decides a finished row.
+///
+/// WRONG IMPL KILLED: a Finished Practice or Wild row hidden; "two identities and zero rounds"
+/// read without the kind.
+#[test]
+fn a_finished_non_pvp_tactical_row_on_a_two_identity_anchor_reaches_both_as_stored_wr261211b_e1() {
+    for kind in [BattleKind::Practice, BattleKind::Wild] {
+        let fx = fixture();
+        let w = world(&fx);
+        let id = hide_deploying(&fx, &w);
+        crate::resolve_all_live_interactions(&fx.ctx_at(at(T0 + 10_000)), b());
+        let label = format!("tactical kind {kind:?}, closed while Deploying");
+        assert_closed_while_deploying(&w, id, &label);
+        assert_stored_teams_whole(&w, id, &label);
+        w.edit_tactical(id, |t| t.kind = kind);
+        let t = w.tactical(id);
+        assert_eq!(
+            (
+                t.kind,
+                t.phase,
+                summary_of(&w, id).map(|s| (s.kind, s.rounds))
+            ),
+            (kind, Phase::Finished, Some((BattleKind::Pvp, 0))),
+            "{label}: fixture: a Finished row of that kind, its summary PvP with no round"
+        );
+        let stored = w.anchor(id).expect("the anchor exists");
+        assert_eq!(
+            (
+                stored.player_identity,
+                stored.opponent_identity,
+                stored.party_monster_ids.clone(),
+                stored.opponent_monster_ids.clone()
+            ),
+            (a(), b(), ids(&PAIR), ids(&HIDE_B_PAIR)),
+            "{label}: PRECONDITION: the anchor names both players and holds both id lists"
+        );
+        assert_read_as_stored(&fx, &w, id, &[a(), b()], &label);
+    }
 }
 
 // ===========================================================================

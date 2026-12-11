@@ -61,7 +61,7 @@ const SHAPES = {
     opponentIdentity: PLAYER,
     playerIdentity: OPPONENT,
   },
-  /** Wild encounter: all-zero WILD identity (!== player) but no owned opponent party. */
+  /** Wild encounter: the all-zero WILD identity, distinct from the player's yet not PvP. */
   wild: { opponentMonsterIds: [], opponentIdentity: WILD, playerIdentity: PLAYER },
   /** Practice: same identity on both sides, a non-empty party. */
   practice: {
@@ -844,11 +844,12 @@ describe('C2 rankedStep: the battle id is attached only for a PvP battle', () =>
       latest: mk('pvpAccepter', 52n),
       battleId: '52',
     },
+    // A rating change from an earlier battle arrives while the next battle is Deploying.
     // WRONG IMPL KILLED: the PvP test requiring a non-empty opponent id list, which drops the id
     // of a challenger's battle whose opponent list is hidden.
     {
       name: "a challenger's Deploying latest battle carries its id wr261211b",
-      latest: mk('pvpChallengerDeploying', 53n, 'SideAWins', 0),
+      latest: mk('pvpChallengerDeploying', 53n, 'Ongoing', 0),
       battleId: '53',
     },
     // WRONG IMPL KILLED: lossy Number() conversion of a u64 battle id

@@ -286,13 +286,13 @@ privacy model".
 
 **Decision.** Every tactical table is private. Both participants read the battle, its units,
 events and clocks through views joined through the `battle` anchor's two identity indexes; a
-player reads only their own queue, deploy staging and formation; the seed, the wild units' seeds
-and the summary have no view, and no participant-visible row says whether a plan is READY. Deploy
-is reveal-by-copy: no unit row exists until both sides have locked, and until a round of a PvP
-battle is played (while it is Deploying, and after it finished without leaving Deploying) each
-participant gets the anchor with the other side's team and monster-id list empty. `my_battle` tells
-the two finished cases apart by the battle's summary row (`rounds` is 0 for a battle that closed
-while Deploying) and returns nothing of that row. Of the tactical tables
+player reads only their own queue, deploy staging and formation; no view returns the seed, the wild
+units' seeds or the summary, and no participant-visible row says whether a plan is READY. Deploy
+is reveal-by-copy: no unit row exists until both sides have locked, and until that reveal (while a
+PvP battle is Deploying, and after it finished without leaving Deploying) each participant gets the
+anchor with the other side's team and monster-id list empty. `my_battle` tells a battle that
+finished without leaving Deploying from one that was Active by the battle's summary row (`rounds`
+is 0 for the first) and returns nothing of that row. Of the tactical tables
 only `battle_summary` and `player_formation` are exported, with the other side's identity and
 per-side columns null, as the `battle` export treats the other participant.
 
@@ -301,7 +301,10 @@ the summary's whole-battle columns move only when a step the participants watche
 battle closes, so not even a mid-battle export shows one. The seed replays every roll; a wild's
 seed rebuilds a recruited wild. A roster seen before both locks would let a player deploy against
 it, and the anchor keeps both rosters because the settlement writes HP back from them by position,
-so the read path hides them. The opponent's clock is match state, not a secret. The queue and
+so the read path hides them. It keeps hiding them after a close that never left Deploying, since a
+disconnect during Deploying costs nothing and would otherwise show the other player's party; the
+monster-id list goes with the team because it tells the party's size and names its monsters across
+battles. The opponent's clock is match state, not a secret. The queue and
 staging are secrets while a battle runs and gone after it, and transcripts are deleted 24 h after
 it, so an export would copy nothing durable of them; the summary and the formation are game state
 an owner-keyed index query on an existing table provides, so the export scope rule includes them

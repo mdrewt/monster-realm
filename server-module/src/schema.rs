@@ -603,7 +603,7 @@ fn my_monster_pub(ctx: &spacetimedb::ViewContext) -> Vec<MonsterPub> {
 /// there. The stored row holds both rosters and both monster-id lists from the
 /// PvP start (settlement and HP write-back read them), so the view, not the
 /// row, keeps a PvP opponent's roster and ids from the other participant until
-/// a round is played.
+/// the reveal.
 ///
 /// `opponent_identity` gains a btree index to support O(log n)
 /// lookup in `forfeit_on_disconnect` for the case where the disconnecting player is
@@ -660,8 +660,8 @@ fn my_battle(ctx: &spacetimedb::ViewContext) -> Vec<Battle> {
             let id = b.battle_id;
             let tactical = ctx.db.battle_tactical().battle_id().find(id);
             let summary = || {
-                let row = ctx.db.battle_summary().battle_id().find(id);
-                row.map(|s| (s.kind, s.rounds))
+                let found = ctx.db.battle_summary().battle_id().find(id);
+                found.map(|s| (s.kind, s.rounds))
             };
             as_seen_by_side(b, own, tactical.as_ref(), summary)
         })
@@ -670,12 +670,13 @@ fn my_battle(ctx: &spacetimedb::ViewContext) -> Vec<Battle> {
 
 /// The anchor `row` as the participant holding side `own` receives it. A PvP
 /// battle between two players reaches each of them with the OTHER side emptied
-/// until a round of it is played: no species, level, stats or skills (and
-/// `active` 0, since the stored lead index would tell which leading members
-/// have fainted), and none of the other side's monster ids. That covers a
-/// battle that is Deploying and one that finished without leaving Deploying (a
-/// disconnect, a deploy window nobody could field, a reveal that failed). Every
-/// other battle, and a PvP battle from the reveal on, is returned as stored. A
+/// until the reveal (both deploys locked, the battle Active): no species, level,
+/// stats or skills (and `active` 0, since the stored lead index would tell which
+/// leading members have fainted), and none of the other side's monster ids.
+/// That covers a battle that is Deploying and one that finished without leaving
+/// Deploying (a disconnect, a deploy window that expired with a side that had
+/// nothing to field, a reveal that failed). Every other battle, and a PvP
+/// battle from the reveal on, is returned as stored. A
 /// wire-only copy: the stored row keeps both sides, which `tactics::mirror_hp`
 /// and a settled close's HP write-back read by position.
 ///
@@ -698,14 +699,15 @@ fn as_seen_by_side(
         && match tactical.map(|t| (t.kind, t.phase)) {
             Some((BattleKind::Pvp, Phase::Deploying)) => true,
             // Whole only when its summary records a round; a missing summary row reads as
-            // no round played.
+            // never Active.
             Some((BattleKind::Pvp, Phase::Finished)) => {
-                !summary().is_some_and(|(_, rounds)| rounds > 0)
+                summary().is_none_or(|(_, rounds)| rounds == 0)
             }
             // The deletion cascade and the guest claim delete the tactical row and keep the
             // anchor for the other participant (`erase_tactical_rows`); the summary row they
-            // keep still says what the battle was. An anchor with neither row is returned
-            // as stored.
+            // keep still says what the battle was. An anchor with neither row is one no
+            // tactical battle made (`tactics::finish` writes a summary at every close) and is
+            // returned as stored.
             None => summary().is_some_and(|(kind, rounds)| kind == BattleKind::Pvp && rounds == 0),
             Some((BattleKind::Pvp, Phase::Active))
             | Some((BattleKind::Wild, Phase::Deploying | Phase::Active | Phase::Finished))
@@ -1619,10 +1621,10 @@ pub struct BattleEvent {
 /// PRIVATE per-battle telemetry (design §8.1 `battle_summary`): one row per
 /// battle, inserted zeroed the first time a step of it is stored (at the latest
 /// when it closes), accumulated while it runs and finalised when it ends; the H1
-/// and H2 match-length source. NO view returns it; `my_battle` reads `rounds`
-/// to tell a battle that finished without leaving Deploying (0) from one that
-/// was played, so what `rounds` means and the reaper's hold below are part of
-/// that view's privacy rule. A
+/// and H2 match-length source. NO view returns it; `my_battle` reads `kind`
+/// and `rounds` to tell a battle that finished without leaving Deploying
+/// (`rounds` 0) from one that was Active, so what `rounds` means and the
+/// reaper's hold below are part of that view's privacy rule. A
 /// participant's data export carries it with the other side redacted
 /// (`privacy::json_battle_summary`). Capped at the
 /// newest `summary_reaper::BATTLE_SUMMARY_CAP` rows by `battle_id`; a row whose

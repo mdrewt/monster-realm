@@ -300,8 +300,7 @@ describe('battleModel M8.7e: decideBattleOverlay', () => {
 //   identity is all zeros: after an optional `0x` prefix, one or more `0` characters
 //   and nothing else. The monster-id lists are never read: while a PvP battle is
 //   Deploying, the other side's id list arrives empty. This suite pins the standalone
-//   exported function that other modules (battleEmitModel, eventRing,
-//   tactics/boardModel) call directly.
+//   exported function that battleEmitModel calls directly and eventRing re-exports.
 // ---------------------------------------------------------------------------
 
 /** Classify a battle built in a const, so an id list rides along as a non-contract field. */
@@ -325,15 +324,22 @@ describe('isPvpBattle — standalone canonical export (ptc5e e-3)', () => {
     expect(classify('00', 'aa')).toBe(false);
   });
 
-  it('pvp: non-empty opponentMonsterIds AND different identities → true', () => {
+  it('pvp: distinct non-wild identities → true, an id list present', () => {
     // Kills: an impl that answers false for every distinct-identity battle.
     expect(classify('bb', 'aa', [1n])).toBe(true);
   });
 
-  it('practice: same identity with non-empty opponentMonsterIds → false', () => {
-    // Kills: an opponentMonsterIds.length-only impl that labels practice as PvP.
+  it('practice: same identity → false, even with a non-empty id list', () => {
+    // Kills: an impl that lets a non-empty id list mark a same-identity battle as PvP.
     expect(classify('aa', 'aa', [1n])).toBe(false);
   });
+
+  for (const noDigit of ['', '0x']) {
+    it(`an opponent identity ${JSON.stringify(noDigit)} with no 0 digit is PvP wr261211b`, () => {
+      // Kills: a zero test that accepts no digits (zero or more zeros) as the wild identity.
+      expect(classify(noDigit, PLAYER, [])).toBe(true);
+    });
+  }
 
   it("the challenger's Deploying row (opponent id list empty) is PvP wr261211b", () => {
     // Kills: an impl that requires a non-empty opponent id list.

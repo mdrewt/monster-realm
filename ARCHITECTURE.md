@@ -1098,8 +1098,8 @@ body is the whole security boundary.
   derived stats only, never genes. The anchor holds both rosters from the PvP start
   (`tactics::start_pvp_tactical`), because the settlement writes HP back from those teams,
   matched to the monster-id lists by position (`battle::write_back_party_hp`,
-  `pvp::write_back_party_hp_pvp_side_b`). Until a round of a PvP battle between two players
-  is played, `my_battle` returns each participant the anchor with the other side's team
+  `pvp::write_back_party_hp_pvp_side_b`). Until the reveal of a PvP battle between two
+  players, `my_battle` returns each participant the anchor with the other side's team
   empty, its active index 0 and its monster-id list empty: while the battle is Deploying,
   and after one that finished without leaving Deploying. The record of that is the
   battle's `battle_summary` row (`rounds` is 0 for a battle that closed while Deploying),

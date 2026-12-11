@@ -199,7 +199,7 @@ describe('eventRing T-ISPVP: isPvpBattle identity-based PvP detection', () => {
     expect(isPvpBattle(battle)).toBe(false);
   });
 
-  it('T-ISPVP: a real PvP battle (owned opponent party + distinct identity) is PvP', () => {
+  it('T-ISPVP: a real PvP battle (distinct non-wild identity, id list present) is PvP', () => {
     const battle = {
       opponentMonsterIds: [1n, 2n],
       opponentIdentity: RIVAL,
