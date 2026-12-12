@@ -709,6 +709,7 @@ pub fn tactics_golden(cases: JsValue) -> Result<JsValue, JsValue> {
 
 use serde::{Deserialize, Serialize};
 
+use game_core::tactics::map::{map_fields, wild_spawn, MapFields};
 use game_core::tactics::{
     build_kits, damage_pipeline, deploy_slots, disengage_taxed, find_path, guard_granted,
     is_exhausted, is_flanked, load_battle_maps, load_tactics_skills, load_tactics_species,
@@ -1018,8 +1019,9 @@ fn opponent(side: Side) -> Side {
 }
 
 /// The rules state for a client board, field by field (never `TacticalState::new`, which refuses
-/// the fainted units and wiped sides a mid-battle board holds): the content map's tiles, the
-/// joined units sorted `(side, slot)` (the server's order), seed / action_seq 0, round 1, `Ongoing`.
+/// the fainted units and wiped sides a mid-battle board holds): the content map's fields from
+/// game-core's `map_fields`, the joined units sorted `(side, slot)` (the server's order), seed /
+/// action_seq 0, round 1, `Ongoing`.
 ///
 /// # Errors
 /// Unknown map, a row that fails to join, duplicate unit ids, a duplicate `(side, slot)` (the
@@ -1048,15 +1050,21 @@ pub fn state_of(board: &BoardIn) -> Result<TacticalState, String> {
         }
     }
     units.sort_by_key(|u| (side_index(u.side), u.slot));
+    let MapFields {
+        width,
+        height,
+        terrain,
+        blocks_los,
+    } = map_fields(map);
     Ok(TacticalState {
         kind: board.kind,
         seed: 0,
         action_seq: 0,
         round: 1,
-        width: map.width,
-        height: map.height,
-        terrain: map.tiles.iter().map(|t| t.terrain).collect(),
-        blocks_los: map.tiles.iter().map(|t| t.blocks_los).collect(),
+        width,
+        height,
+        terrain,
+        blocks_los,
         units,
         initiative: Vec::new(),
         queued: Vec::new(),
@@ -1214,8 +1222,8 @@ pub fn recruit_odds_of(max_hp: u16, hp: u16, bait_bonus: u16) -> Result<RecruitO
     recruit_odds(max_hp, hp, bait_bonus)
 }
 
-/// A wild row's planner inputs: its stance and its spawn tile (`map.spawn_b[wild_index]`, the
-/// server's join).
+/// A wild row's planner inputs: its stance and its spawn tile (game-core's `wild_spawn`, the
+/// lookup the server makes too). A `wild_index` with no spawn tile is an error.
 fn wild_inputs(row: &UnitRow, map: &BattleMapDef) -> Result<(Stance, Cell), String> {
     let (Some(stance), Some(wild_index)) = (row.stance, row.wild_index) else {
         return Err(format!(
@@ -1223,13 +1231,13 @@ fn wild_inputs(row: &UnitRow, map: &BattleMapDef) -> Result<(Stance, Cell), Stri
             row.id
         ));
     };
-    let spawn = map.spawn_b.get(usize::from(wild_index)).ok_or_else(|| {
+    let spawn = wild_spawn(map, wild_index).ok_or_else(|| {
         format!(
             "unit {}: wild_index {wild_index} is off the map's spawn_b",
             row.id
         )
     })?;
-    Ok((stance, *spawn))
+    Ok((stance, spawn))
 }
 
 /// `ai::plan` for the wild `unit` (stance and spawn from its row; seed-free).
