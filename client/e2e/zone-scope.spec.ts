@@ -381,7 +381,7 @@ test.describe
       await ownZoneOnly(b, 1, 'B after the walks');
     });
 
-    test('B walks back into A`s zone and appears on the arrival tile; B walks out again and vanishes', async () => {
+    test('B walks back into A`s zone and appears on the arrival tile; A receives B`s move events in zone 0; B walks out again and vanishes [wr261204-x3.4]', async () => {
       await crossWarp(b, 1, 'B back to zone 0');
       await expect
         .poll(
@@ -393,6 +393,36 @@ test.describe
         )
         .toEqual({ zoneId: 0, x: WARP.x, y: WARP.y });
       expect((await snap(a)).presenceCount).toBe(2);
+
+      // Same-zone delivery: A stands idle on (2,1) of zone 0, holding zone 0 alone, while B takes
+      // one step in zone 0; A's received count rises by B's step, not by any step of A's own.
+      const idleA = await snap(a);
+      expect(idleA.map.zone_id, 'precondition: A is in zone 0').toBe(0);
+      expect(
+        idleA.ownAuthTile,
+        'precondition: A stands on (2,1), five tiles from the warp',
+      ).toEqual(AWAY);
+      expect(idleA.worldScope.zones, 'precondition: A holds zone 0 alone').toEqual([
+        { zoneId: 0, state: 'active' },
+      ]);
+      const bOnWarp = await snap(b);
+      expect(bOnWarp.map.zone_id, 'precondition: B is in zone 0').toBe(0);
+      expect(bOnWarp.ownAuthTile, 'precondition: B stands on the warp tile').toEqual(WARP);
+      assertColumn(bOnWarp.map);
+      const aBefore = (await snap(a)).worldScope.moveEvents.received;
+      expect(await walkPath(b, ['North'], 'B one step in zone 0'), 'B: (1,4) is clean floor').toBe(
+        'arrived',
+      );
+      await expect
+        .poll(async () => (await snap(a)).worldScope.moveEvents.received, {
+          message: 'A, idle in zone 0, receives the move_event of B`s step in zone 0',
+          timeout: 5_000,
+        })
+        .toBeGreaterThan(aBefore);
+      expect(
+        (await snap(a)).ownAuthTile,
+        'A did not walk: the events it received are not its own',
+      ).toEqual(AWAY);
 
       await crossWarp(b, 0, 'B out to zone 1');
       await expect
@@ -563,8 +593,25 @@ test.describe
           });
           requestAnimationFrame(sample);
         };
-        requestAnimationFrame(sample);
+        // The first sample is taken here, before the step can be issued.
+        sample();
       }, bId);
+      // Frames on the near side of the warp are recorded before the step goes out.
+      await a.waitForFunction(
+        () => {
+          const w = window as unknown as { __game: () => Snap; __warpFrames: WarpFrame[] };
+          const own = w.__game().ownAuthTile;
+          return (
+            w.__warpFrames.length >= 2 &&
+            w.__warpFrames.every((f) => f.mapZone === 0) &&
+            own !== null &&
+            own.x === 1 &&
+            own.y === 4
+          );
+        },
+        null,
+        { timeout: 5_000 },
+      );
       await a.evaluate(() => {
         (window as unknown as { __game: () => { step: (d: string) => void } })
           .__game()
@@ -583,9 +630,24 @@ test.describe
         return w.__warpFrames.slice();
       });
       const arrival = frames.findIndex((f) => f.mapZone === 1);
+      // Run-length map zones, e.g. "0x12,1x40": 0 is no near-side frame, -1 no zone-1 frame.
+      const zoneRuns: string[] = [];
+      let runZone: number | null = null;
+      let runLength = 0;
+      for (const f of frames) {
+        if (f.mapZone === runZone) {
+          runLength += 1;
+        } else {
+          if (runZone !== null) zoneRuns.push(`${runZone}x${runLength}`);
+          runZone = f.mapZone;
+          runLength = 1;
+        }
+      }
+      if (runZone !== null) zoneRuns.push(`${runZone}x${runLength}`);
       expect(
         arrival,
-        'ANTI-VACUITY: frames were sampled on both sides of the warp',
+        'ANTI-VACUITY: frames were sampled on both sides of the warp ' +
+          `(arrival ${arrival}, map zones ${zoneRuns.join(',') || 'none'})`,
       ).toBeGreaterThan(0);
       expect(
         frames[arrival]?.otherZone,

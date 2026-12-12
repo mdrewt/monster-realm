@@ -3942,11 +3942,10 @@ mod tests {
             assert_eq!(black_box(MAX_SLOT_LEAD_MS), 750, "MAX_SLOT_LEAD_MS");
         }
 
-        /// The build ships with the tick applying one queued input per character; the accept
-        /// path is built and not in use.
+        /// The build applies each accepted input at accept.
         #[test]
-        fn the_shipped_move_apply_mode_is_tick_wr261204_x2_1() {
-            assert_eq!(black_box(MOVE_APPLY), MoveApply::Tick);
+        fn the_shipped_move_apply_mode_is_accept_wr261204_x3_1() {
+            assert_eq!(black_box(MOVE_APPLY), MoveApply::Accept);
         }
 
         // --- durations -----------------------------------------------------
