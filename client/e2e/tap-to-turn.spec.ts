@@ -685,8 +685,8 @@ test.describe('np-c2 — a press of a direction the character does not face turn
       // The wait reads B's recorder buffer, so the recorder is stopped only once it holds the
       // frame the bound judges. A wait on B's game state can pass between frames (Playwright
       // runs a wait's predicate at once, outside any frame, then once per frame), before
-      // the recorder has sampled the moved row. B draws frames while A is in front: the
-      // turn-window check below needs them.
+      // the recorder has sampled the moved row. The recorder samples only in animation frames;
+      // B keeps drawing them while A is in front, and the turn-window count below counts them.
       const secondTapAt = await b.evaluate(() => performance.now());
       await pressButton(a, 'Right');
       await b.waitForFunction(
