@@ -293,7 +293,7 @@ no failed test.
 |---|---|---|
 | 1 | `R-th-1-RENAME-HIDDEN` | the rename test is next listed as passed on a rerun |
 | 3 | `R-th-1-ZONESCOPE-FRAMES` | the zone-scope test is next listed as passed on a rerun, or a study of the kept trace names a cause |
+| 5 | `R-ci-fix-20261212T1111-X5` | `wr261204-y2` merges |
 | 6 | `R-ci-fix-20261212T1111-X6` | a study of the kept trace names a cause, or the recruit test is next listed as passed on a rerun |
 
-Entry 4's row, `R-np-a-flake`, lifts with its own follow-up. Entry 5 has no row: it leaves when
-`wr261204-y2` merges.
+Entry 4's row, `R-np-a-flake`, lifts with its own follow-up.
