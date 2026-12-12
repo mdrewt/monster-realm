@@ -4758,8 +4758,9 @@ mod nh {
 // evaluate_heal_currency pure seam — the heal_party currency gate.
 //
 // No shipped heal location charges currency (every RON `cost_currency` is 0) and
-// the content cache is not injectable, so the priced branch of `heal_party` is
-// only reachable through this seam. Oracles are literals written here.
+// the content cache is not injectable, so `heal_party` itself never prices a heal in
+// a test. The seam's decision is tested here and the paying half that calls it
+// (`pay_and_heal`) in `nh`. Oracles are literals written here.
 // ---------------------------------------------------------------------------
 
 mod heal_currency {

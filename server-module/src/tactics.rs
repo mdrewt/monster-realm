@@ -69,6 +69,7 @@ use game_core::tactics::{
     StepResult, TacticalBattle, TacticalState, TacticalUnit, TacticsRegistries, TacticsTuning,
     TacticsZoneDef, Tier, TurnBudget, UnitKit, Validated, MAX_PACK,
 };
+use game_core::trading::session::free_amount;
 use game_core::{
     build_monster, load_encounters, load_items, load_skills, load_species, load_tactics_tuning,
     load_type_chart, load_zones, pvp_forfeit_outcome, resolve_spawn, BattleMonster, BattleOutcome,
@@ -1232,8 +1233,7 @@ impl Hooks for ShellHooks<'_> {
             .filter(|r| r.item_id == item_id)
             .map(|r| r.count)
             .fold(0u32, u32::saturating_add);
-        let escrowed = escrowed_item_qty_of(self.ctx, owner, item_id);
-        held.saturating_sub(escrowed)
+        free_amount(held, escrowed_item_qty_of(self.ctx, owner, item_id))
     }
 
     fn take_item(&mut self, unit: u32, item_id: u32) -> bool {

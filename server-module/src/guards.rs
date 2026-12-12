@@ -477,8 +477,8 @@ pub(crate) fn reject_if_monster_locked(
 /// The quantity of `item_id` that `owner`'s trades lock: their active offers
 /// in either role plus their confirmed session sides.
 ///
-/// Usage at call site: `available = inventory_count - escrowed_item_qty_of(ctx, owner, item_id)`.
-/// Reject if `requested_qty > available`.
+/// A caller hands this to the spend rule (`economy::check_item_spend`) or to game-core's
+/// `free_amount`, with the raw stack count; it never subtracts the lock itself.
 pub(crate) fn escrowed_item_qty_of(ctx: &ReducerContext, owner: Identity, item_id: u32) -> u32 {
     escrowed_item_qty(offers_of(ctx, owner), owner, item_id).saturating_add(
         session_locked_item_qty(sessions_of(ctx, owner), owner, item_id),
@@ -488,8 +488,8 @@ pub(crate) fn escrowed_item_qty_of(ctx: &ReducerContext, owner: Identity, item_i
 /// The currency `owner`'s trades lock: their active offers in either role
 /// plus their confirmed session sides.
 ///
-/// Usage at call site: `available = balance - escrowed_currency_of(ctx, owner)`.
-/// Reject if `requested_spend > available`.
+/// A caller hands this to the spend rule (`economy::check_currency_spend`), with the raw
+/// balance; it never subtracts the lock itself.
 pub(crate) fn escrowed_currency_of(ctx: &ReducerContext, owner: Identity) -> u64 {
     escrowed_currency_amount(offers_of(ctx, owner), owner)
         .saturating_add(session_locked_currency(sessions_of(ctx, owner), owner))
@@ -701,15 +701,6 @@ pub(crate) fn is_in_ongoing_battle(ctx: &ReducerContext, identity: Identity) -> 
         ctx.db.battle().player_identity().filter(identity),
         ctx.db.battle().opponent_identity().filter(identity),
     )
-}
-
-/// Saturating subtraction helpers — used by economy.rs.
-pub(crate) fn saturating_sub_u64(a: u64, b: u64) -> u64 {
-    a.saturating_sub(b)
-}
-
-pub(crate) fn saturating_sub_u32(a: u32, b: u32) -> u32 {
-    a.saturating_sub(b)
 }
 
 /// Battle-kind classifier: a battle is RANKED PvP iff its

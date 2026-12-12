@@ -9,18 +9,19 @@
 //! `require_owner` before every spend or consume, and serve only a caller standing
 //! within reach of a shop NPC.
 //!
-//! The spend rule for an asset a trade can lock (`check_currency_spend`,
-//! `check_item_spend`) lives here too: a plain shortfall is told apart from a holding
-//! a trade has locked.
+//! `check_currency_spend` and `check_item_spend` put game-core's spend rule for a
+//! holding a trade can lock into reject texts: a plain shortfall is told apart from a
+//! holding a trade has locked.
 
 use crate::guards::{
     escrowed_currency_of, escrowed_item_qty_of, is_in_ongoing_battle, log_reject, require_owner,
-    saturating_sub_u32, saturating_sub_u64, standing_for_reach,
+    standing_for_reach,
 };
 use crate::inventory::{consume_n, grant_item, item_count, ERR_NOT_ENOUGH_ITEM};
 use crate::schema::{item_row, npc, player, player_wallet, shop_item_row, PlayerWallet};
 use game_core::currency::{apply_grant, apply_spend};
 use game_core::interact::{npc_offers_shop, within_npc_reach};
+use game_core::trading::session::{check_spend, SpendRefusal};
 use game_core::{check_currency_headroom, check_item_headroom, TilePos};
 use spacetimedb::{Identity, ReducerContext, Table};
 
@@ -90,48 +91,31 @@ pub(crate) const ERR_CURRENCY_IN_TRADE: &str = "currency is in an active trade";
 /// Refusal when a stack covers a spend but the part not locked in trades does not.
 pub(crate) const ERR_ITEM_IN_TRADE: &str = "item is in an active trade";
 
-/// The spend rule for an asset a trade can lock. `held` is the raw holding and `free` the
-/// part of it no trade locks. A request beyond `held` is a plain shortfall (`short`),
-/// whatever is locked; a request `held` covers but `free` does not names the trade
-/// (`in_trade`). Spending exactly `free` is allowed.
-fn check_spend<T: PartialOrd>(
-    want: T,
-    held: T,
-    free: T,
-    short: &str,
-    in_trade: &str,
-) -> Result<(), String> {
-    if want > held {
-        return Err(short.to_string());
+/// The game-core spend rule's refusal as a reducer's reject text: `short` for a plain
+/// shortfall, `in_trade` for a holding that covers the request while the part no trade
+/// locks does not.
+fn spend_refusal_text(refusal: SpendRefusal, short: &str, in_trade: &str) -> String {
+    match refusal {
+        SpendRefusal::Short => short.to_string(),
+        SpendRefusal::Locked => in_trade.to_string(),
     }
-    if want > free {
-        return Err(in_trade.to_string());
-    }
-    Ok(())
 }
 
-/// The spend rule for currency: `balance` is the raw wallet balance and `escrowed` the
-/// amount the owner's trades lock (`guards::escrowed_currency_of`).
+/// The spend rule for currency (`game_core::trading::session::check_spend`): `balance`
+/// is the raw wallet balance and `escrowed` the amount the owner's trades lock
+/// (`guards::escrowed_currency_of`).
 pub(crate) fn check_currency_spend(want: u64, balance: u64, escrowed: u64) -> Result<(), String> {
-    check_spend(
-        want,
-        balance,
-        saturating_sub_u64(balance, escrowed),
-        ERR_NOT_ENOUGH_CURRENCY,
-        ERR_CURRENCY_IN_TRADE,
-    )
+    check_spend(want, balance, escrowed).map_err(|refusal| {
+        spend_refusal_text(refusal, ERR_NOT_ENOUGH_CURRENCY, ERR_CURRENCY_IN_TRADE)
+    })
 }
 
-/// The spend rule for one item: `count` is the raw stack count (`inventory::item_count`)
-/// and `escrowed` the quantity the owner's trades lock (`guards::escrowed_item_qty_of`).
+/// The spend rule for one item (`game_core::trading::session::check_spend`): `count` is
+/// the raw stack count (`inventory::item_count`) and `escrowed` the quantity the owner's
+/// trades lock (`guards::escrowed_item_qty_of`).
 pub(crate) fn check_item_spend(want: u32, count: u32, escrowed: u32) -> Result<(), String> {
-    check_spend(
-        want,
-        count,
-        saturating_sub_u32(count, escrowed),
-        ERR_NOT_ENOUGH_ITEM,
-        ERR_ITEM_IN_TRADE,
-    )
+    check_spend(want, count, escrowed)
+        .map_err(|refusal| spend_refusal_text(refusal, ERR_NOT_ENOUGH_ITEM, ERR_ITEM_IN_TRADE))
 }
 
 // ---------------------------------------------------------------------------
