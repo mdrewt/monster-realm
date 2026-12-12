@@ -179,7 +179,7 @@ pub fn set_profile_name(ctx: &ReducerContext, name: String) -> Result<(), String
 
 // --- M21 guest→account profile re-key (AUTH-23/25) ---------------
 
-/// Tombstone name for the `profile` row a guest claim leaves under the retired guest (the
+/// Tombstone name for the `profile` row a guest claim leaves under the guest identity (the
 /// claim deletes no row).
 /// 15 chars ≤ `MAX_NAME_LEN` (24). Deliberately UN-TYPABLE: the parentheses are
 /// not alphanumeric, so `guards::validate_name` rejects it — no player can mint a
