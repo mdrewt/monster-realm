@@ -293,6 +293,34 @@ function wasmOf(...sections) {
 
 const profileSection = (text) => customSection('mr_build_profile', text);
 
+// A non-custom section: its id byte, the LEB128 size of the payload, the payload bytes.
+function sectionOf(id, payload) {
+  const body = Buffer.from(payload);
+  return Buffer.concat([Buffer.from([id]), leb128(body.length), body]);
+}
+
+// A wasm name: its LEB128 byte length, then its UTF-8 bytes.
+function wasmName(text) {
+  const bytes = Buffer.from(text, 'utf8');
+  return Buffer.concat([leb128(bytes.length), bytes]);
+}
+
+// A type section with one `() -> ()` function type, then an import section with one function
+// import of that type per `[module, name]` pair.
+function importSections(...pairs) {
+  const entries = pairs.map(([module, name]) =>
+    Buffer.concat([wasmName(module), wasmName(name), Buffer.from([0x00, 0x00])]),
+  );
+  return [
+    sectionOf(1, [0x01, 0x60, 0x00, 0x00]),
+    sectionOf(2, Buffer.concat([leb128(pairs.length), ...entries])),
+  ];
+}
+
+// The host call a published module must not import.
+const SCHEDULE_IMMEDIATE = 'volatile_nonatomic_schedule_immediate';
+const NOT_WASM = Buffer.from('not a wasm module');
+
 const PRODUCTION_ISSUER = `https:${'//'}auth.monster-realm.invalid/`;
 const OFFICIAL_TEXT =
   'profile=official\nenforces_ownership=true\ndev_reducers=false\n' +
@@ -940,7 +968,8 @@ const leftByRun = (run) =>
 
 const DEFINITION_LINE = 'module-definition: ';
 const DEFINITION_REFUSAL = 'module-definition: refusing ';
-const DEFINITION_CLEAN = ' declares no HTTP handler, HTTP route or row filter';
+const DEFINITION_CLEAN =
+  ' declares no HTTP handler, HTTP route or row filter and imports no volatile_nonatomic_schedule_immediate';
 
 // Accepted: exit 0; one extraction, by the extractor beside the CLI's file, of exactly the built
 // artefact; the last stdout line names that artefact as clean; no file beside cargo's artefact.
@@ -1060,6 +1089,109 @@ test('module-definition refuses when the definition cannot be read or the build 
   assert.notEqual(failed.status, 0, 'a failing cargo fails the recipe');
   assert.deepEqual(failed.extractions, [], 'a failing cargo: no definition is read');
   assert.deepEqual(failed.pathExtractions, [], 'a failing cargo: no extractor on PATH runs');
+});
+
+// --- the host calls a built module imports.
+
+// True when one stderr line begins `release-module: refusing <built>: ` and names `name`.
+const refusedNaming = (run, name) =>
+  run.stderr
+    .split('\n')
+    .some(
+      (line) =>
+        line.startsWith(`release-module: refusing ${builtOf(run)}: `) && line.includes(name),
+    );
+
+for (const profile of ['official', 'world']) {
+  test(`release-module ${profile} refuses a good-profile artefact importing volatile_nonatomic_schedule_immediate rb-161`, () => {
+    const artefact = wasmOf(
+      profileSection(PROFILE_TEXT[profile]),
+      ...importSections(['spacetime_10.0', 'console_log'], ['spacetime_10.0', SCHEDULE_IMMEDIATE]),
+    );
+    const run = runJust(['release-module', profile], { wasm: artefact });
+    assert.equal(run.calls.length, 1, `the build ran: ${JSON.stringify(run.calls)}`);
+    assert.notEqual(run.status, 0, 'the import is refused');
+    assert.ok(
+      refusedNaming(run, SCHEDULE_IMMEDIATE),
+      `the refusal names the import: ${run.stderr}`,
+    );
+    assertNoOutputs(run, profile, 'the forbidden import');
+    assert.deepEqual(run.extractions, [], 'the definition is never read');
+    assert.deepEqual(run.pathExtractions, [], 'no extractor on PATH runs');
+  });
+
+  test(`release-module ${profile} over a good artefact left by an earlier build still writes nothing for a forbidden import rb-161`, () => {
+    const artefact = wasmOf(
+      profileSection(PROFILE_TEXT[profile]),
+      ...importSections(['spacetime_10.0', SCHEDULE_IMMEDIATE]),
+    );
+    const run = runJust(['release-module', profile], {
+      wasm: artefact,
+      preseed: { profile, wasm: GOOD[profile] },
+    });
+    assert.notEqual(run.status, 0, 'the import is refused');
+    assert.ok(
+      refusedNaming(run, SCHEDULE_IMMEDIATE),
+      `the refusal names the import: ${run.stderr}`,
+    );
+    assertNoOutputs(run, profile, 'the forbidden import over an earlier build');
+  });
+
+  test(`release-module ${profile} accepts a good-profile artefact importing only console_log rb-161`, () => {
+    const artefact = wasmOf(
+      profileSection(PROFILE_TEXT[profile]),
+      ...importSections(['spacetime_10.0', 'console_log']),
+    );
+    const run = runJust(['release-module', profile], { wasm: artefact });
+    assertAccepted(run, profile, artefact);
+  });
+}
+
+test('release-module refuses bytes that are not a WebAssembly module with a refusal line rb-161', () => {
+  const run = runJust(['release-module', 'official'], { wasm: NOT_WASM });
+  assert.equal(run.calls.length, 1, `the build ran: ${JSON.stringify(run.calls)}`);
+  assert.notEqual(run.status, 0, 'not a module: refused');
+  const prefix = `release-module: refusing ${builtOf(run)}: `;
+  assert.ok(
+    run.stderr.split('\n').some((line) => line.startsWith(prefix)),
+    `a stderr line begins ${JSON.stringify(prefix)}: ${run.stderr}`,
+  );
+  assertNoOutputs(run, 'official', 'not a module');
+});
+
+// The default build's profile, with the given host-call imports.
+const defaultBuildImporting = (...pairs) =>
+  wasmOf(
+    profileSection('profile=default\nenforces_ownership=true\ndev_reducers=false\n'),
+    ...importSections(...pairs),
+  );
+
+test('module-definition refuses a default build importing volatile_nonatomic_schedule_immediate, before the definition is read rb-161', () => {
+  const artefact = defaultBuildImporting(
+    ['spacetime_10.0', 'console_log'],
+    ['spacetime_10.0', SCHEDULE_IMMEDIATE],
+  );
+  const run = runJust(['module-definition'], { wasm: artefact });
+  assertDefinitionRefused(run, 'the forbidden import', [SCHEDULE_IMMEDIATE]);
+  assert.deepEqual(run.extractions, [], 'the definition is never read');
+  assert.deepEqual(run.pathExtractions, [], 'no extractor on PATH runs');
+});
+
+test('module-definition names the forbidden import even when spacetime --version fails rb-161', () => {
+  const artefact = defaultBuildImporting(['spacetime_10.0', SCHEDULE_IMMEDIATE]);
+  const run = runJust(['module-definition'], { wasm: artefact, spacetimeVersion: 'fail' });
+  assertDefinitionRefused(run, 'the forbidden import, spacetime failing', [SCHEDULE_IMMEDIATE]);
+});
+
+test('module-definition passes a default build importing only console_log rb-161', () => {
+  const artefact = defaultBuildImporting(['spacetime_10.0', 'console_log']);
+  const run = runJust(['module-definition'], { wasm: artefact });
+  assertDefinitionClean(run, 'console_log only', artefact);
+});
+
+test('module-definition refuses bytes that are not a WebAssembly module rb-161', () => {
+  const run = runJust(['module-definition'], { wasm: NOT_WASM });
+  assertDefinitionRefused(run, 'not a module');
 });
 
 test('module-profile prints the mr_build_profile section bytes exactly and runs no cargo', () => {

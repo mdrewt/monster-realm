@@ -6,9 +6,12 @@ import { test } from 'node:test';
 import {
   ALLOWED_PROCEDURES,
   ALLOWED_SCHEDULES,
+  FORBIDDEN_HOST_IMPORTS,
   FORBIDDEN_REDUCERS,
   findDefinitionViolations,
   findForbiddenReducers,
+  findImportViolations,
+  findModuleImportViolations,
   parseReducerNames,
 } from './verify-release-reducers.mjs';
 
@@ -870,4 +873,188 @@ test('findDefinitionViolations throws on output it cannot use (lpw-34.6)', () =>
   for (const [label, output] of cases) {
     assert.throws(() => findDefinitionViolations(output), Error, label);
   }
+});
+
+// ---------------------------------------------------------------------------
+// The host calls a built module imports, as `WebAssembly.Module.imports` lists them.
+// ---------------------------------------------------------------------------
+
+const SCHEDULE_IMMEDIATE = 'volatile_nonatomic_schedule_immediate';
+const importOf = (module, name, kind = 'function') => ({ module, name, kind });
+const refusalLine = (module, name) => `host call \`${name}\` from \`${module}\``;
+
+// The imports of the shipped module's default build, in its order.
+const SHIPPED_IMPORTS = [
+  importOf('spacetime_10.0', 'index_id_from_name'),
+  importOf('spacetime_10.0', 'bytes_sink_write'),
+  importOf('spacetime_10.1', 'bytes_source_remaining_length'),
+  importOf('spacetime_10.0', 'bytes_source_read'),
+  importOf('spacetime_10.2', 'get_jwt'),
+  importOf('spacetime_10.0', 'table_id_from_name'),
+  importOf('spacetime_10.0', 'identity'),
+  importOf('spacetime_10.0', 'datastore_insert_bsatn'),
+  importOf('spacetime_10.0', 'datastore_update_bsatn'),
+  importOf('spacetime_10.0', 'datastore_table_row_count'),
+  importOf('spacetime_10.0', 'console_log'),
+  importOf('spacetime_10.0', 'datastore_table_scan_bsatn'),
+  importOf('spacetime_10.4', 'datastore_index_scan_point_bsatn'),
+  importOf('spacetime_10.0', 'datastore_index_scan_range_bsatn'),
+  importOf('spacetime_10.4', 'datastore_delete_by_index_scan_point_bsatn'),
+  importOf('spacetime_10.0', 'row_iter_bsatn_advance'),
+  importOf('spacetime_10.0', 'row_iter_bsatn_close'),
+];
+
+test('the forbidden host imports are exactly volatile_nonatomic_schedule_immediate rb-161', () => {
+  assert.deepEqual(FORBIDDEN_HOST_IMPORTS, ['volatile_nonatomic_schedule_immediate']);
+});
+
+test('findImportViolations passes no imports and the shipped module imports rb-161', () => {
+  assert.equal(SHIPPED_IMPORTS.length, 17, 'fixture: the shipped build imports 17 host calls');
+  assert.deepEqual(findImportViolations([]), []);
+  assert.deepEqual(findImportViolations(SHIPPED_IMPORTS), []);
+});
+
+test('findImportViolations names the forbidden import from any module and of any kind rb-161', () => {
+  for (const module of ['spacetime_10.0', 'spacetime_10.99', 'env', '']) {
+    assert.deepEqual(
+      findImportViolations([importOf(module, SCHEDULE_IMMEDIATE)]),
+      [refusalLine(module, SCHEDULE_IMMEDIATE)],
+      `module ${JSON.stringify(module)}`,
+    );
+  }
+  for (const kind of ['function', 'memory', 'table', 'global']) {
+    assert.deepEqual(
+      findImportViolations([importOf('spacetime_10.0', SCHEDULE_IMMEDIATE, kind)]),
+      [refusalLine('spacetime_10.0', SCHEDULE_IMMEDIATE)],
+      `kind ${kind}`,
+    );
+  }
+});
+
+test('findImportViolations names the forbidden import among the shipped ones in the exact line rb-161', () => {
+  const mixed = [
+    ...SHIPPED_IMPORTS.slice(0, 9),
+    importOf('spacetime_10.0', SCHEDULE_IMMEDIATE),
+    ...SHIPPED_IMPORTS.slice(9),
+  ];
+  const lines = findImportViolations(mixed);
+  assert.deepEqual(lines, [
+    'host call `volatile_nonatomic_schedule_immediate` from `spacetime_10.0`',
+  ]);
+  assert.ok(lines[0].includes(SCHEDULE_IMMEDIATE) && lines[0].includes('spacetime_10.0'));
+});
+
+test('findImportViolations gives one line per forbidden import, in input order rb-161', () => {
+  assert.deepEqual(
+    findImportViolations([
+      importOf('spacetime_10.0', SCHEDULE_IMMEDIATE),
+      importOf('spacetime_10.0', 'console_log'),
+      importOf('spacetime_10.3', SCHEDULE_IMMEDIATE),
+    ]),
+    [
+      refusalLine('spacetime_10.0', SCHEDULE_IMMEDIATE),
+      refusalLine('spacetime_10.3', SCHEDULE_IMMEDIATE),
+    ],
+  );
+});
+
+test('findImportViolations matches the forbidden name exactly, never a near miss rb-161', () => {
+  const nul = String.fromCharCode(0);
+  const nearMisses = [
+    importOf('spacetime_10.0', `${SCHEDULE_IMMEDIATE}_v2`),
+    importOf('spacetime_10.0', `x${SCHEDULE_IMMEDIATE}`),
+    importOf('spacetime_10.0', SCHEDULE_IMMEDIATE.toUpperCase()),
+    importOf('spacetime_10.0', `${SCHEDULE_IMMEDIATE}${nul}`),
+    importOf('spacetime_10.0', 'schedule_immediate'),
+    importOf(SCHEDULE_IMMEDIATE, 'console_log'),
+    importOf('spacetime_10.0', 'toString'),
+    importOf('spacetime_10.0', '__proto__'),
+    importOf('spacetime_10.0', 'constructor'),
+  ];
+  for (const entry of nearMisses) {
+    assert.deepEqual(findImportViolations([entry]), [], JSON.stringify(entry));
+  }
+  assert.deepEqual(findImportViolations(nearMisses), [], 'all near misses together');
+});
+
+test('findImportViolations throws when the imports are not an array rb-161', () => {
+  for (const bad of [null, undefined, {}, SCHEDULE_IMMEDIATE]) {
+    assert.throws(() => findImportViolations(bad), Error, JSON.stringify(bad) ?? 'undefined');
+  }
+});
+
+// --- hand-assembled wasm: the 8-byte header, then sections (id byte, LEB128 size, payload).
+
+function uleb(n) {
+  const out = [];
+  let rest = n;
+  do {
+    let byte = rest & 0x7f;
+    rest >>>= 7;
+    if (rest !== 0) byte |= 0x80;
+    out.push(byte);
+  } while (rest !== 0);
+  return Buffer.from(out);
+}
+
+const nameField = (text) => {
+  const bytes = Buffer.from(text, 'utf8');
+  return Buffer.concat([uleb(bytes.length), bytes]);
+};
+
+const section = (id, payload) => {
+  const body = Buffer.from(payload);
+  return Buffer.concat([Buffer.from([id]), uleb(body.length), body]);
+};
+
+const HEADER = Buffer.from([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
+const moduleOf = (...sections) => new WebAssembly.Module(Buffer.concat([HEADER, ...sections]));
+// One `() -> ()` function type.
+const VOID_TYPE = section(1, [0x01, 0x60, 0x00, 0x00]);
+// One function import of that type per `[module, name]` pair.
+const importsSection = (...pairs) =>
+  section(
+    2,
+    Buffer.concat([
+      uleb(pairs.length),
+      ...pairs.map(([module, name]) =>
+        Buffer.concat([nameField(module), nameField(name), Buffer.from([0x00, 0x00])]),
+      ),
+    ]),
+  );
+
+test('findModuleImportViolations names the forbidden import a compiled module declares rb-161', () => {
+  const module = moduleOf(VOID_TYPE, importsSection(['spacetime_10.0', SCHEDULE_IMMEDIATE]));
+  assert.deepEqual(findModuleImportViolations(module), [
+    'host call `volatile_nonatomic_schedule_immediate` from `spacetime_10.0`',
+  ]);
+});
+
+test('findModuleImportViolations passes a compiled module importing only console_log rb-161', () => {
+  const module = moduleOf(VOID_TYPE, importsSection(['spacetime_10.0', 'console_log']));
+  assert.deepEqual(findModuleImportViolations(module), []);
+});
+
+test('findModuleImportViolations passes a header-only module rb-161', () => {
+  assert.deepEqual(findModuleImportViolations(moduleOf()), []);
+});
+
+test('findModuleImportViolations passes a module that exports a function of the forbidden name rb-161', () => {
+  const module = moduleOf(
+    VOID_TYPE,
+    section(3, [0x01, 0x00]),
+    section(7, Buffer.concat([uleb(1), nameField(SCHEDULE_IMMEDIATE), Buffer.from([0x00, 0x00])])),
+    section(10, [0x01, 0x02, 0x00, 0x0b]),
+  );
+  assert.deepEqual(WebAssembly.Module.exports(module), [
+    { name: SCHEDULE_IMMEDIATE, kind: 'function' },
+  ]);
+  assert.deepEqual(findModuleImportViolations(module), []);
+});
+
+test('findModuleImportViolations passes a module whose custom section holds the forbidden name rb-161', () => {
+  const module = moduleOf(
+    section(0, Buffer.concat([nameField('fixture.note'), Buffer.from(SCHEDULE_IMMEDIATE, 'utf8')])),
+  );
+  assert.deepEqual(findModuleImportViolations(module), []);
 });
