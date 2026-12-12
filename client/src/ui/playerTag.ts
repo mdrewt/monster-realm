@@ -4,6 +4,9 @@ import type { StorePlayer } from '../net/store';
 import { tf } from './i18n/resolver';
 import { playerName } from './tradeSessionModel';
 
+/** The class every surface's tag element wears (styles.css paints it muted). */
+export const PLAYER_TAG_CLASS = 'mr-player-tag';
+
 /** The fewest digits a tag shows; a larger number shows every digit it has. */
 const TAG_MIN_DIGITS = 4;
 

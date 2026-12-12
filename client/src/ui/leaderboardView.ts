@@ -40,6 +40,7 @@ import type { LeaderboardViewModel } from './leaderboardModel';
 import { list, tabs } from './nav';
 import { navItemId, navTabId, renderNav } from './navRender';
 import { closeOverlayA11y, openOverlayA11y } from './overlayA11y';
+import { PLAYER_TAG_CLASS } from './playerTag';
 import type { SocialPlayerRow } from './socialModel';
 
 /** What the Social screen paints over this root on its Players and Rankings tabs. */
@@ -67,8 +68,7 @@ const LIST_MARKS = [
 const ROW_MARKS = ['id', 'class', 'role', 'aria-selected'] as const;
 /** The kit's shared scroll-cue class (uif-3), worn by the list while Rankings shows. */
 const SCROLL_CLASS = 'mr-scroll';
-/** A Players row's tag (styles.css paints it muted) and its lead-monster level. */
-const PLAYER_TAG_CLASS = 'mr-player-tag';
+/** A Players row's lead-monster level. */
 const PLAYER_LEVEL_CLASS = 'mr-player-level';
 
 export class LeaderboardView {
