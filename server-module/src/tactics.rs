@@ -57,6 +57,7 @@ use crate::tactics_settle::{self, mark_first_recruit, Close, StepPrev};
 use crate::taming::insert_recruited;
 use crate::{CONTENT_VERSION, WILD_IDENTITY};
 use game_core::tactics::ai;
+use game_core::tactics::map::{map_fields, wild_spawn, MapFields};
 use game_core::tactics::queue::is_player_owned;
 use game_core::tactics::resolve::UnitState;
 use game_core::tactics::types::{ActionKind, Phase, QueuedAction, TurnState, MAX_STORED_ENTRIES};
@@ -531,15 +532,21 @@ fn load(ctx: &ReducerContext, battle_id: u64) -> Result<Loaded, String> {
         })
         .collect();
     plans.sort_by_key(|p| p.unit);
+    let MapFields {
+        width,
+        height,
+        terrain,
+        blocks_los,
+    } = map_fields(map);
     let state = TacticalState {
         kind: tactical.kind,
         seed: secret.seed,
         action_seq: secret.action_seq,
         round: tactical.round,
-        width: map.width,
-        height: map.height,
-        terrain: map.tiles.iter().map(|t| t.terrain).collect(),
-        blocks_los: map.tiles.iter().map(|t| t.blocks_los).collect(),
+        width,
+        height,
+        terrain,
+        blocks_los,
         units,
         initiative: tactical.initiative.clone(),
         queued: Vec::new(),
@@ -1092,7 +1099,10 @@ struct ShellHooks<'a> {
     content: &'static TacticsContent,
     /// `(unit_id, owner)` for every unit row (a wild has no owner).
     owners: Vec<(u32, Option<Identity>)>,
-    /// Every wild unit.
+    /// Every wild unit that has a spawn tile (game-core's `wild_spawn`). A wild whose
+    /// `wild_index` is off the map's `spawn_b` is left out: its turn ends at once, a recruit
+    /// aimed at it halts, and the hooks refuse nothing over it. Deploy refuses such a wild
+    /// before it writes the unit row, so only a damaged row is left out here.
     wilds: Vec<WildRef>,
     /// A recruit resolved in this transaction already (the battle's first attempt sets
     /// `weaken_first`; the row's own count advances only when the step stores).
@@ -1121,7 +1131,7 @@ fn shell_hooks<'a>(
         .filter_map(|u| {
             let stance = u.stance?;
             let wild_index = u.wild_index?;
-            let spawn = map.spawn_b.get(usize::from(wild_index)).copied()?;
+            let spawn = wild_spawn(map, wild_index)?;
             Some(WildRef {
                 unit_id: u.unit_id,
                 stance: stance_of_row(stance),
@@ -1539,16 +1549,12 @@ fn materialize(
         let inst = build_monster(w.individuality_seed, species, level);
         let kit = content.unit_kit(w.species_id, w.level, inst.derived_stats)?;
         let stance = content.kit(w.species_id)?.stance;
-        let pos = map
-            .spawn_b
-            .get(usize::from(w.wild_index))
-            .copied()
-            .ok_or_else(|| {
-                format!(
-                    "map {} has no spawn for wild {}",
-                    tactical.map_id, w.wild_index
-                )
-            })?;
+        let pos = wild_spawn(map, w.wild_index).ok_or_else(|| {
+            format!(
+                "map {} has no spawn for wild {}",
+                tactical.map_id, w.wild_index
+            )
+        })?;
         wild_staged.push((w, kit, stance, pos));
     }
     // Dry run with placeholder ids: every per-unit and set check (`deploy_unit`,

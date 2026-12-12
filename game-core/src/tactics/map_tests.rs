@@ -845,3 +845,178 @@ fn bt1_8_every_map_error_variant_is_reached_by_some_input() {
         ]
     );
 }
+
+// ===========================================================================
+// map_fields / wild_spawn — the map-derived board fields and the wild's spawn tile
+// ===========================================================================
+
+use super::map::{map_fields, wild_spawn, MapFields};
+use super::resolve::TacticalState;
+use super::resolve_tests::{unit, water, CHIP_DEF};
+use super::tuning::BattleKind;
+
+/// A 6-wide, 8-tall map: Rough (1,0) and (5,7), Water (4,2), Blocked (0,6); LoS blockers at
+/// (2,0), (5,3), (3,5), (0,7) — none on a terrain change, none mirrored.
+fn fields_fixture() -> BattleMapDef {
+    let mut d = map(6, 8, [(0, 0), (0, 1), (0, 2)], [(5, 0), (5, 1), (5, 2)]);
+    set(&mut d, 1, 0, Terrain::Rough);
+    set(&mut d, 4, 2, Terrain::Water);
+    set(&mut d, 0, 6, Terrain::Blocked);
+    set(&mut d, 5, 7, Terrain::Rough);
+    for (x, y) in [(2u8, 0u8), (5, 3), (3, 5), (0, 7)] {
+        let i = usize::from(y) * 6 + usize::from(x);
+        d.tiles[i].blocks_los = true;
+    }
+    d
+}
+
+/// The whole `MapFields` of the fixture, written out row by row. Kills: width/height swapped,
+/// a reversed or column-major grid, blockers all false or derived from terrain, a vector
+/// truncated or padded.
+#[test]
+fn map_fields_copies_the_grid_in_tile_order_rb153() {
+    let (open, rugged, pool, wall) = (
+        Terrain::Plain,
+        Terrain::Rough,
+        Terrain::Water,
+        Terrain::Blocked,
+    );
+    let (clear, block) = (false, true);
+    let want = MapFields {
+        width: 6,
+        height: 8,
+        terrain: vec![
+            open, rugged, open, open, open, open, // y 0
+            open, open, open, open, open, open, // y 1
+            open, open, open, open, pool, open, // y 2
+            open, open, open, open, open, open, // y 3
+            open, open, open, open, open, open, // y 4
+            open, open, open, open, open, open, // y 5
+            wall, open, open, open, open, open, // y 6
+            open, open, open, open, open, rugged, // y 7
+        ],
+        blocks_los: vec![
+            clear, clear, block, clear, clear, clear, // y 0
+            clear, clear, clear, clear, clear, clear, // y 1
+            clear, clear, clear, clear, clear, clear, // y 2
+            clear, clear, clear, clear, clear, block, // y 3
+            clear, clear, clear, clear, clear, clear, // y 4
+            clear, clear, clear, block, clear, clear, // y 5
+            clear, clear, clear, clear, clear, clear, // y 6
+            block, clear, clear, clear, clear, clear, // y 7
+        ],
+    };
+    assert_eq!(map_fields(&fields_fixture()), want);
+}
+
+/// No validation: a map the validator rejects still yields its grid verbatim. Kills: a
+/// validating `map_fields` (panic or emptied vectors), a grid re-sized to width * height.
+#[test]
+fn map_fields_copies_an_invalid_map_as_it_is_rb153() {
+    let mut narrow = BattleMapDef {
+        width: 5,
+        ..column_map(7, 7, 4)
+    };
+    narrow.tiles[3].terrain = Terrain::Water;
+    narrow.tiles[40].blocks_los = true;
+    assert_eq!(validate_battle_map(&narrow), Err(MapError::Width(5)));
+    let got = map_fields(&narrow);
+    assert_eq!((got.width, got.height), (5, 7));
+    assert_eq!(got.terrain.len(), narrow.tiles.len());
+    assert_eq!(got.blocks_los.len(), narrow.tiles.len());
+    assert_eq!(got.terrain[3], Terrain::Water);
+    assert!(got.blocks_los[40]);
+    // All 7 * 7 tiles are kept, past the 5 * 7 the stated width covers.
+    let mut terrain = vec![Terrain::Plain; 7 * 7];
+    terrain[3] = Terrain::Water;
+    let mut blockers = vec![false; 7 * 7];
+    blockers[40] = true;
+    assert_eq!(got.terrain, terrain);
+    assert_eq!(got.blocks_los, blockers);
+
+    let mut short = column_map(7, 7, 4);
+    short.tiles.truncate(10);
+    short.tiles[9].terrain = Terrain::Rough;
+    short.tiles[2].blocks_los = true;
+    assert!(validate_battle_map(&short).is_err());
+    let got = map_fields(&short);
+    assert_eq!((got.width, got.height), (7, 7));
+    let mut terrain = vec![Terrain::Plain; 10];
+    terrain[9] = Terrain::Rough;
+    let mut blockers = vec![false; 10];
+    blockers[2] = true;
+    assert_eq!(got.terrain, terrain);
+    assert_eq!(got.blocks_los, blockers);
+}
+
+/// A map whose `spawn_b` slots are distinct from each other and from every `spawn_a` slot.
+fn spawn_fixture() -> BattleMapDef {
+    map(7, 7, [(0, 0), (0, 1), (0, 2)], [(5, 3), (4, 6), (6, 1)])
+}
+
+/// `wild_spawn` is `spawn_b[i]` by value. Kills: reading `spawn_a`, always slot 0, an
+/// off-by-one index.
+#[test]
+fn wild_spawn_is_the_spawn_b_slot_at_the_index_rb153() {
+    let d = spawn_fixture();
+    assert_eq!(wild_spawn(&d, 0), Some(c(5, 3)));
+    assert_eq!(wild_spawn(&d, 1), Some(c(4, 6)));
+    assert_eq!(wild_spawn(&d, 2), Some(c(6, 1)));
+}
+
+/// An index off `spawn_b` is `None` (no panic, no clamp to the last slot, no wrap).
+#[test]
+fn wild_spawn_is_none_off_spawn_b_rb153() {
+    let d = spawn_fixture();
+    assert_eq!(wild_spawn(&d, 3), None);
+    assert_eq!(wild_spawn(&d, 4), None);
+    assert_eq!(wild_spawn(&d, u8::MAX), None);
+}
+
+/// No validation of the spawns: an empty `spawn_b` has no slot 0; a single slot has a slot 0
+/// and no slot 1; a slot outside the map's width x height is returned as it is.
+#[test]
+fn wild_spawn_follows_the_spawn_b_length_without_validation_rb153() {
+    let mut empty = spawn_fixture();
+    empty.spawn_b.clear();
+    assert_eq!(wild_spawn(&empty, 0), None);
+    let mut single = spawn_fixture();
+    single.spawn_b = vec![c(2, 4)];
+    assert_eq!(wild_spawn(&single, 0), Some(c(2, 4)));
+    assert_eq!(wild_spawn(&single, 1), None);
+    let mut outside = map(6, 6, [(0, 0), (0, 1), (0, 2)], [(5, 0), (5, 1), (5, 2)]);
+    outside.spawn_b[1] = c(200, 200);
+    assert_eq!(wild_spawn(&outside, 1), Some(c(200, 200)));
+}
+
+/// `TacticalState::new` takes its map fields from `map_fields`: the same width, height,
+/// terrain and blockers. Kills: a constructor that rebuilds the fields differently (swapped
+/// size, blockers dropped, column-major copy).
+#[test]
+fn tactical_state_new_takes_its_map_fields_from_map_fields_rb153() {
+    let d = fields_fixture();
+    let units = vec![
+        unit(
+            1,
+            Side::A,
+            0,
+            c(0, 0),
+            water(100, CHIP_DEF, 30, vec![]),
+            100,
+        ),
+        unit(
+            11,
+            Side::B,
+            0,
+            c(5, 5),
+            water(100, CHIP_DEF, 20, vec![]),
+            100,
+        ),
+    ];
+    let state = TacticalState::new(BattleKind::Wild, 7, &d, units).expect("a valid battle");
+    let want = map_fields(&d);
+    assert_eq!(
+        (state.width, state.height, state.terrain, state.blocks_los),
+        (want.width, want.height, want.terrain, want.blocks_los)
+    );
+}

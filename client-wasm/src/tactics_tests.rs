@@ -2427,3 +2427,170 @@ fn bt12_next_initiative_is_game_core_order_under_the_other_side() {
         "an unknown map is a malformed board"
     );
 }
+
+// ---------------------------------------------------------------------------
+// The shell's map fields and wild spawn tile are game-core's `map_fields` / `wild_spawn`
+// ---------------------------------------------------------------------------
+
+use game_core::tactics::map::{map_fields, wild_spawn};
+use game_core::tactics::BattleMapDef;
+
+/// The content map `id` (the oracle side reads the registry directly, not `map_of`).
+fn content_map(l: &Live, id: u32) -> &BattleMapDef {
+    &l.maps
+        .iter()
+        .find(|m| m.id == id)
+        .expect("a content map")
+        .map
+}
+
+/// A conscious wild row of species 3 at `(x, y)` with `stance` and `wild_index`.
+fn wild_row(id: u32, x: u8, y: u8, stance: Stance, wild_index: u8) -> UnitRow {
+    let mut r = row(id, Side::B, 0, 3, x, y);
+    r.stance = Some(stance);
+    r.wild_index = Some(wild_index);
+    r
+}
+
+/// For every content map, `state_of`'s width, height, terrain and blockers are `map_fields` of
+/// that map. Kills: a column-major or row-mirrored grid, a truncated or padded grid, a fixed
+/// map read in place of the board's. (Content maps are square, point-symmetric where they are
+/// not uniform, and carry no blockers, so a size swap, a whole-grid reversal or dropped
+/// blockers are caught by game-core's `map_fields` tests, not here.)
+#[test]
+fn state_of_takes_its_map_fields_from_map_fields_rb153() {
+    let l = live();
+    assert!(!l.maps.is_empty(), "ANTI-VACUITY: content ships maps");
+    assert!(
+        l.maps.iter().any(|e| e
+            .map
+            .tiles
+            .iter()
+            .any(|t| t.terrain != e.map.tiles[0].terrain)),
+        "ANTI-VACUITY: some content map has non-uniform terrain"
+    );
+    for entry in &l.maps {
+        let (a, b) = (entry.map.spawn_a[0], entry.map.spawn_b[0]);
+        let board_in = board(
+            entry.id,
+            vec![
+                row(1, Side::A, 0, 1, a.x, a.y),
+                row(11, Side::B, 0, 1, b.x, b.y),
+            ],
+        );
+        let st = super::state_of(&board_in)
+            .unwrap_or_else(|e| panic!("map {}: a valid board: {e}", entry.id));
+        let want = map_fields(&entry.map);
+        assert_eq!(
+            st.terrain.len(),
+            usize::from(st.width) * usize::from(st.height),
+            "map {}: one terrain entry per tile",
+            entry.id
+        );
+        assert_eq!(st.width, want.width, "map {}: width", entry.id);
+        assert_eq!(st.height, want.height, "map {}: height", entry.id);
+        assert_eq!(st.terrain, want.terrain, "map {}: terrain", entry.id);
+        assert_eq!(
+            st.blocks_los, want.blocks_los,
+            "map {}: blocks_los",
+            entry.id
+        );
+    }
+}
+
+/// `wild_inputs` returns the row's stance and `wild_spawn(map, wild_index)` for every in-range
+/// index of every content map. Kills: `spawn_a` read, slot 0 always, an off-by-one index, a
+/// fixed stance.
+#[test]
+fn wild_inputs_spawn_is_wild_spawn_in_range_rb153() {
+    let l = live();
+    let map1 = content_map(&l, 1);
+    assert_eq!(
+        super::wild_inputs(&wild_row(13, 0, 4, Stance::Skittish, 0), map1),
+        Ok((Stance::Skittish, Cell { x: 1, y: 5 })),
+        "map 1 spawn_b[0], the row's stance"
+    );
+    let mut checked = 0;
+    for entry in &l.maps {
+        for i in 0..entry.map.spawn_b.len() {
+            let i = u8::try_from(i).expect("a spawn index fits a u8");
+            for stance in [Stance::Territorial, Stance::Aggressive] {
+                let want = wild_spawn(&entry.map, i)
+                    .unwrap_or_else(|| panic!("map {} index {i} is in range", entry.id));
+                assert_eq!(
+                    super::wild_inputs(&wild_row(13, 0, 4, stance, i), &entry.map),
+                    Ok((stance, want)),
+                    "map {} wild_index {i}",
+                    entry.id
+                );
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked >= 6, "ANTI-VACUITY: {checked} in-range cases ran");
+}
+
+/// An index off `spawn_b` is `wild_inputs`' error naming the unit and the index, exactly where
+/// `wild_spawn` answers `None`. Kills: a clamp to the last slot, a wrap, a panic, an error
+/// naming a different unit or index.
+#[test]
+fn wild_inputs_off_spawn_b_is_the_error_where_wild_spawn_is_none_rb153() {
+    let l = live();
+    let map1 = content_map(&l, 1);
+    assert_eq!(
+        map1.spawn_b.len(),
+        3,
+        "fixture: map 1 has three spawn_b slots"
+    );
+    for i in [3_u8, u8::MAX] {
+        assert_eq!(
+            wild_spawn(map1, i),
+            None,
+            "game-core: index {i} is off spawn_b"
+        );
+        assert_eq!(
+            super::wild_inputs(&wild_row(13, 0, 4, Stance::Territorial, i), map1),
+            Err(format!("unit 13: wild_index {i} is off the map's spawn_b")),
+            "the shell's error for index {i}"
+        );
+    }
+}
+
+/// The off-range error is the whole answer of both `wild_inputs` callers; the same board with
+/// an in-range index answers both. Kills: a caller that skips the wild, defaults its spawn or
+/// swallows the error.
+#[test]
+fn ai_plan_and_overlays_return_the_off_spawn_b_error_rb153() {
+    let off = board(
+        1,
+        vec![
+            row(1, Side::A, 0, 1, 0, 0),
+            wild_row(13, 0, 4, Stance::Territorial, 3),
+        ],
+    );
+    let want = String::from("unit 13: wild_index 3 is off the map's spawn_b");
+    assert_eq!(super::ai_plan_of(&off, 13), Err(want.clone()), "ai_plan_of");
+    assert_eq!(
+        super::overlays_of(&off, &query(Side::A, None, fresh())).err(),
+        Some(want),
+        "overlays_of"
+    );
+
+    let on = board(
+        1,
+        vec![
+            row(1, Side::A, 0, 1, 0, 0),
+            wild_row(13, 0, 4, Stance::Territorial, 0),
+        ],
+    );
+    assert!(
+        super::ai_plan_of(&on, 13).is_ok(),
+        "ANTI-VACUITY: an in-range index plans"
+    );
+    let overlays = super::overlays_of(&on, &query(Side::A, None, fresh()));
+    assert!(
+        overlays.is_ok(),
+        "ANTI-VACUITY: an in-range index overlays: {:?}",
+        overlays.err()
+    );
+}
