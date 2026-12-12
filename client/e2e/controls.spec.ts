@@ -420,6 +420,7 @@ async function installHiddenShell(page: Page): Promise<void> {
           root.appendChild(menu);
         }
       });
+      // e2e-lint-ok: the shell's late show is the behaviour under test
       setTimeout(() => {
         w.__shownAt = performance.now();
         root.style.display = '';
