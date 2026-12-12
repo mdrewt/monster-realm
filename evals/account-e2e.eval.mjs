@@ -32,6 +32,7 @@ import {
   existsSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   unlinkSync,
   writeFileSync,
@@ -98,7 +99,6 @@ const WORKSPACE_ROOT_FILES = ['Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml']
 // Directories outside the members that the root Cargo.toml names: its [patch.crates-io]
 // paths point at the vendored SpacetimeDB crates.
 const WORKSPACE_NON_MEMBER_DIRS = ['vendor'];
-const MARKER_FILE = path.join(os.tmpdir(), 'mr-acct-e2e.pid');
 
 const HEX = '0123456789abcdef';
 
@@ -1967,18 +1967,99 @@ export function buildSeedStatements(aHex, playtestRows, baseMs, aMonsterId, batt
 
 // --- orphan marker ----------------------------------------------------------
 
+// One marker per checkout: concurrent runs from two checkouts never read or delete each other's.
+// `repoRealpath` is the repo root's realpath, so two spellings of one checkout share a marker.
+export function accountE2eMarkerPath(repoRealpath, tmpDir) {
+  const tag = createHash('sha256').update(repoRealpath).digest('hex').slice(0, 16);
+  return path.join(tmpDir, `mr-acct-e2e-${tag}.pid`);
+}
+
+// The host's data directory, inside the run's temp dir: the host locks `spacetime.pid` there
+// even with `--in-memory`, so the default data directory is never read or locked.
+export function stdbDataDir(tmp) {
+  return path.join(tmp, 'stdb-data');
+}
+
+export function stdbStartArgs(port, dataDir) {
+  return ['start', '--in-memory', '--data-dir', dataDir, '--listen-addr', '127.0.0.1:' + port];
+}
+
+// `pid` is the runner (`node evals/run.mjs`, which imports this eval in-process); `hostPid` is the
+// `spacetime start` child, null until it has been spawned.
 export function formatMarker(m) {
-  return JSON.stringify({ pid: m.pid, stdb: m.stdb, issuer: m.issuer, tmp: m.tmp });
+  return JSON.stringify({
+    pid: m.pid,
+    hostPid: m.hostPid,
+    dataDir: m.dataDir,
+    stdb: m.stdb,
+    issuer: m.issuer,
+    tmp: m.tmp,
+  });
 }
 
 export function parseMarker(text) {
   try {
     const m = JSON.parse(text);
     if (typeof m.pid !== 'number' || !Number.isFinite(m.pid)) return null;
-    return { pid: m.pid, stdb: m.stdb, issuer: m.issuer, tmp: m.tmp };
+    const hostPid = m.hostPid ?? null;
+    if (hostPid !== null && !Number.isInteger(hostPid)) return null;
+    return { pid: m.pid, hostPid, dataDir: m.dataDir, stdb: m.stdb, issuer: m.issuer, tmp: m.tmp };
   } catch {
     return null;
   }
+}
+
+const RUNNER_NEEDLES = ['evals/run.mjs', 'account-e2e.eval.mjs'];
+
+/**
+ * What the orphan sweep does with the marker a previous run left. `probes.alive(pid)` and
+ * `probes.cmdline(pid)` return null when they cannot read the process; an unreadable process is
+ * never killed. A live runner is another run of this checkout: refuse rather than kill it. A dead
+ * runner's host is killed only when its command line still names the recorded data directory, so a
+ * recycled pid survives. Returns { action: 'none' | 'kill' | 'refuse', pid, note }.
+ */
+export function decideOrphanSweep(marker, probes) {
+  if (!marker) return { action: 'none', pid: null, note: 'no marker' };
+  const runner = marker.pid;
+  const runnerAlive = probes.alive(runner);
+  if (runnerAlive !== false) {
+    const cmd = runnerAlive ? probes.cmdline(runner) : null;
+    if (cmd === null) {
+      return {
+        action: 'none',
+        pid: runner,
+        note: `runner pid ${runner} unreadable; nothing killed`,
+      };
+    }
+    if (RUNNER_NEEDLES.some((n) => cmd.includes(n))) {
+      return {
+        action: 'refuse',
+        pid: runner,
+        note: `another account-e2e run of this checkout is live (runner pid ${runner})`,
+      };
+    }
+  }
+  const host = marker.hostPid;
+  if (host === null || host === undefined) {
+    return { action: 'none', pid: null, note: 'stale marker had no host' };
+  }
+  const hostAlive = probes.alive(host);
+  if (!hostAlive) {
+    const why = hostAlive === null ? 'unreadable' : 'already gone';
+    return { action: 'none', pid: host, note: `orphan host pid ${host} ${why}` };
+  }
+  const hostCmd = probes.cmdline(host);
+  if (hostCmd === null) {
+    return { action: 'none', pid: host, note: `orphan host pid ${host} unreadable; not killed` };
+  }
+  if (typeof marker.dataDir === 'string' && ` ${hostCmd} `.includes(` ${marker.dataDir} `)) {
+    return { action: 'kill', pid: host, note: `killed orphan host pid ${host}` };
+  }
+  return {
+    action: 'none',
+    pid: host,
+    note: `pid ${host} is no longer the orphan host; not killed`,
+  };
 }
 
 // Spec §9 residual risk 1, required-exact language. Imported by
@@ -2571,26 +2652,44 @@ const DRIVER_SRC = [
   '',
 ].join('\n');
 
-// A previous run that was hard-killed (CI cancellation, SIGKILL) leaves its
-// spacetime child holding a port and its temp dir on disk. The marker is
-// removed in this eval's `finally`, so a marker found at startup means exactly
-// that. Accepted risk: PIDs are recycled, so an unrelated process could in
-// principle inherit the recorded pid between the crash and the next run.
-function killOrphan() {
-  if (!existsSync(MARKER_FILE)) return 'no marker';
-  let note = 'stale marker removed';
-  const marker = parseMarker(readFileSync(MARKER_FILE, 'utf8'));
-  if (marker && marker.pid !== process.pid) {
+// Process probes for decideOrphanSweep: null when the process cannot be read.
+function probeAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    if (e.code === 'ESRCH') return false;
+    return e.code === 'EPERM' ? true : null;
+  }
+}
+
+function probeCmdline(pid) {
+  try {
+    return readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').join(' ').trim();
+  } catch {
+    return null;
+  }
+}
+
+// A previous run of this checkout that was hard-killed (CI cancellation, SIGKILL) leaves its
+// spacetime child holding a port. The marker is removed in this eval's `finally`, so a marker found
+// at startup is either that crash or a run of this checkout still in flight; decideOrphanSweep
+// tells them apart. Throws on a live run; otherwise removes the marker.
+function sweepOrphan(markerFile) {
+  if (!existsSync(markerFile)) return 'no marker';
+  const marker = parseMarker(readFileSync(markerFile, 'utf8'));
+  const d = decideOrphanSweep(marker, { alive: probeAlive, cmdline: probeCmdline });
+  if (d.action === 'refuse') throw new Error(`${d.note}; marker ${markerFile}`);
+  let note = marker ? d.note : 'unreadable marker removed';
+  if (d.action === 'kill') {
     try {
-      process.kill(marker.pid, 0);
-      process.kill(marker.pid, 'SIGKILL');
-      note = `killed orphan pid ${marker.pid}`;
+      process.kill(d.pid, 'SIGKILL');
     } catch {
-      note = `orphan pid ${marker.pid} already gone`;
+      note = `orphan host pid ${d.pid} already gone`;
     }
   }
   try {
-    unlinkSync(MARKER_FILE);
+    unlinkSync(markerFile);
   } catch {
     /* already gone */
   }
@@ -2897,8 +2996,9 @@ async function runOwnershipPhase({ repoRoot, tmp, targetDir, wasm, dbUrl, stub }
 
 async function runLivePhase() {
   const repoRoot = process.cwd();
+  const markerFile = accountE2eMarkerPath(realpathSync(repoRoot), os.tmpdir());
   const notes = [];
-  notes.push(killOrphan());
+  notes.push(sweepOrphan(markerFile));
 
   const issuerPort = await reservePort();
   const stdbPort = await reservePort();
@@ -2913,10 +3013,16 @@ async function runLivePhase() {
 
   try {
     tmp = mkdtempSync(path.join(os.tmpdir(), 'mr-acct-e2e-'));
-    writeFileSync(
-      MARKER_FILE,
-      formatMarker({ pid: process.pid, stdb: stdbPort, issuer: issuerPort, tmp }),
-    );
+    const dataDir = stdbDataDir(tmp);
+    const marker = {
+      pid: process.pid,
+      hostPid: null,
+      dataDir,
+      stdb: stdbPort,
+      issuer: issuerPort,
+      tmp,
+    };
+    writeFileSync(markerFile, formatMarker(marker));
 
     stub = await startIssuerStub(issuerPort);
 
@@ -2987,12 +3093,14 @@ async function runLivePhase() {
       loginIssuers: [stub.iss1, HOSTED_DEV_ISSUER],
     });
 
-    // The host keeps each database's definition between runs even in memory, so every publish
-    // below deletes what an earlier run's module left: a module the automatic migration cannot
-    // reach from that one would otherwise be refused.
-    stdb = spawn('spacetime', ['start', '--in-memory', '--listen-addr', '127.0.0.1:' + stdbPort], {
+    // The host starts on this run's own data directory, so it holds no earlier run's databases.
+    // Every publish below still passes `--delete-data`, so none depends on that.
+    stdb = spawn('spacetime', stdbStartArgs(stdbPort, dataDir), {
       stdio: ['ignore', 'pipe', 'pipe'],
     });
+    if (stdb.pid !== undefined) {
+      writeFileSync(markerFile, formatMarker({ ...marker, hostPid: stdb.pid }));
+    }
     stdb.stdout.on('data', (d) => {
       stdbLog = (stdbLog + d).slice(-4000);
     });
@@ -3643,7 +3751,7 @@ async function runLivePhase() {
       /* best effort */
     }
     try {
-      if (existsSync(MARKER_FILE)) unlinkSync(MARKER_FILE);
+      if (existsSync(markerFile)) unlinkSync(markerFile);
     } catch {
       /* best effort */
     }
