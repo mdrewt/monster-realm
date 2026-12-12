@@ -76,7 +76,9 @@ pub struct Character {
 /// then. `armed` is whether the player could battle when last asked, which is while the budget
 /// is within the zone's reveal. `seen_entity_id`, `seen_zone` and `seen_lead_level` are the
 /// character, zone and lead level of the latest input counted: an input that finds another
-/// sets `grace` to `game_core::ENCOUNTER_HORIZON + 1`.
+/// sets `grace` to `game_core::ENCOUNTER_HORIZON + 1`. `seen_entity_id` is indexed: the zone
+/// tick finds a character's row by it, so a row publishes no hint for a character it has not
+/// counted an input of.
 ///
 /// A row is created by a player's first costed step. It is written only by the countdown of
 /// an accepted input (`movement::count_down`), which the zone tick runs for a step whose
@@ -88,6 +90,7 @@ pub struct EncounterBudget {
     pub budget: u32,
     pub grace: u8,
     pub armed: bool,
+    #[index(btree)]
     pub seen_entity_id: u64,
     pub seen_zone: u32,
     pub seen_lead_level: u8,

@@ -993,24 +993,24 @@ fn arrive_by_warp(
 }
 
 /// The encounter hint the character of `intent` publishes while it stands in `zone`, whose
-/// encounter table `table` gives when asked: `game_core::countdown_hint` of its player's
-/// `encounter_budget` row, `None` with no such row (and for a character with no player). While
-/// the countdown of the latest step waits (`EffectKind::Encounter`) the hint is the one that
-/// step leaves if the player's arming stands, so it describes the same inputs as the tile and
-/// the seq published with it.
+/// encounter table `table` gives when asked: `game_core::countdown_hint` of the
+/// `encounter_budget` row that last counted an input of this character, `None` with no such
+/// row (an NPC, a player with no countdown yet, a character that has not moved since it
+/// joined). While the countdown of the latest step waits (`EffectKind::Encounter`) the hint is
+/// the one that step leaves if the player's arming stands, so it describes the same inputs as
+/// the tile and the seq published with it.
 fn published_hint<'a>(
     ctx: &ReducerContext,
     intent: &MoveIntent,
     zone: u32,
     table: impl FnOnce() -> Option<&'a EncounterTable>,
 ) -> Option<EncounterHint> {
-    let player = ctx
+    let row = ctx
         .db
-        .player()
-        .entity_id()
+        .encounter_budget()
+        .seen_entity_id()
         .filter(intent.entity_id)
         .next()?;
-    let row = ctx.db.encounter_budget().identity().find(player.identity)?;
     let table = table();
     let reveal = encounter_reveal(table);
     let mut countdown = Countdown {
@@ -1022,9 +1022,15 @@ fn published_hint<'a>(
         .pending_effect
         .is_some_and(|effect| effect.kind == EffectKind::Encounter)
     {
-        let cost = latest_step_cost(intent, table, player.lead_level);
-        let relatched = (row.seen_entity_id, row.seen_zone, row.seen_lead_level)
-            != (intent.entity_id, zone, player.lead_level);
+        // The lead level the waiting countdown will read: the player's public one.
+        let lead_level = ctx
+            .db
+            .player()
+            .identity()
+            .find(row.identity)
+            .map_or(row.seen_lead_level, |p| p.lead_level);
+        let cost = latest_step_cost(intent, table, lead_level);
+        let relatched = (row.seen_zone, row.seen_lead_level) != (zone, lead_level);
         countdown = countdown_step(countdown, cost, relatched, reveal, || row.armed).next;
     }
     countdown_hint(countdown, reveal)
