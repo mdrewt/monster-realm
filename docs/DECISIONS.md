@@ -784,7 +784,7 @@ account session, an unreachable auth service) until the player retries or contin
 and a refusal by the protocol or content check, which lasts until reload. Every build path starts an attempt,
 and every attempt that fails climbs exactly one rung, whether it ends in a connect error, a drop
 after the socket opened, both in either order, or the attempt's 30 s watchdog expiring before its
-base subscription applies. An attempt replaces the previous build (socket closed, rows wiped,
+base subscription applies. An attempt replaces the build it follows (socket closed, rows wiped,
 pending rebuild cancelled; over a connected link, input frozen at once). A failed attempt is
 marked, so a second event
 for the same failure changes nothing. Only an applied subscription resets the ladder. A drop from
