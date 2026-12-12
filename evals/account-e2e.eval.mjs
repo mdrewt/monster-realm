@@ -40,6 +40,7 @@ import { createServer } from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 // CHECKER-IMPORT REUSE: the `spacetime sql --format json` envelope
 // decoder already exists, is exported, main-guarded, and adversarially
 // teeth-tested by evals/playtest-report.eval.mjs (DRIVER-1/2 + malformed-envelope
@@ -1217,6 +1218,127 @@ export function findS9Event(text, name) {
 }
 
 /**
+ * Follow a spawned driver: its stdout decoded as one UTF-8 stream, the last 2000
+ * characters of its stderr, and its end. The driver has ended once its stdio has
+ * closed (`close`), so by then everything it printed has been read; a driver
+ * whose `close` does not follow its `exit` within `graceMs` has ended with what
+ * was read so far. `ended()` is null until then and one `{ code, signal }`
+ * object after; `whenEnded` resolves with that object.
+ */
+export function trackDriver(child, graceMs = 2000) {
+  const outDecoder = new StringDecoder('utf8');
+  const errDecoder = new StringDecoder('utf8');
+  let out = '';
+  let errTail = '';
+  let end = null;
+  let grace = null;
+  let resolveEnded;
+  const whenEnded = new Promise((resolve) => {
+    resolveEnded = resolve;
+  });
+  const finish = (code, signal) => {
+    clearTimeout(grace);
+    if (end !== null) return;
+    end = { code, signal };
+    resolveEnded(end);
+  };
+  child.stdout.on('data', (d) => {
+    out += outDecoder.write(d);
+  });
+  child.stderr.on('data', (d) => {
+    errTail = (errTail + errDecoder.write(d)).slice(-2000);
+  });
+  child.on('exit', (code, signal) => {
+    grace = setTimeout(finish, graceMs, code, signal);
+  });
+  child.on('close', finish);
+  return { out: () => out, errTail: () => errTail, ended: () => end, whenEnded };
+}
+
+/**
+ * What a tracked driver said, for an error message: the milestones it reported
+ * failed (the last 5, each with its data cut to 300 characters — a driver that
+ * gives up names its step and reason this way, on stdout), its last 4 JSON
+ * lines, and the end of its stderr.
+ */
+function driverReport(driver) {
+  const jsonLines = driver
+    .out()
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l.startsWith('{'));
+  const failures = [];
+  for (const line of jsonLines) {
+    let ev;
+    try {
+      ev = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    const milestone = ev !== null && typeof ev === 'object' && typeof ev.step === 'string';
+    if (!milestone || ev.ok === true) continue;
+    failures.push(ev.step + ' ok:false ' + String(JSON.stringify(ev.data)).slice(0, 300));
+  }
+  return (
+    'driver reported: ' +
+    (failures.length > 0 ? failures.slice(-5).join(' | ') : 'no failed milestone') +
+    '; last events: ' +
+    jsonLines.slice(-4).join(' ~ ').slice(-900) +
+    '; stderr tail: ' +
+    driver.errTail().slice(-600)
+  );
+}
+
+/**
+ * Wait for milestone `name` on a tracked driver (`trackDriver`), polling every
+ * 500 ms. The first event of that name decides: ok:true is returned, anything
+ * else throws. A driver that has ended without it, and a wait longer than `ms`,
+ * throw with the driver's exit status and `driverReport`. `opts.sleep` and
+ * `opts.now` replace the timer and the clock.
+ */
+export async function waitDriverEvent(driver, name, ms, opts = {}) {
+  const pause = opts.sleep ?? sleep;
+  const now = opts.now ?? Date.now;
+  const t0 = now();
+  for (;;) {
+    const ev = findS9Event(driver.out(), name);
+    if (ev) {
+      if (ev.ok !== true) {
+        throw new Error(
+          '[s9/orchestration] milestone ' + name + ' arrived ok:false: ' + JSON.stringify(ev.data),
+        );
+      }
+      return ev;
+    }
+    const end = driver.ended();
+    if (end !== null) {
+      throw new Error(
+        `[s9/orchestration] driver exited before emitting ${name} ` +
+          `(exit ${end.code}, signal ${end.signal}; ${driverReport(driver)})`,
+      );
+    }
+    if (now() - t0 > ms) {
+      throw new Error(
+        `[s9/orchestration] ${name} not observed within ${ms}ms (${driverReport(driver)})`,
+      );
+    }
+    await pause(500);
+  }
+}
+
+/**
+ * The direction of the S9 wild-encounter walk's next step, given how many of its
+ * steps the server has accepted. The walk starts one tile south of the zone-0
+ * spawn, on floor with tall grass on the two tiles east of it: one step East
+ * reaches the grass, and East/West from there stays on it, so every step moves
+ * onto tall grass and rolls an encounter. The driver runs this function's own
+ * source, so it reads nothing outside itself.
+ */
+export function s9ShuttleDir(n) {
+  return n === 0 || n % 2 === 1 ? 'East' : 'West';
+}
+
+/**
  * STRICT S9 milestone verdict (red-team HIGH-5 shape): the S9-prefixed events
  * must be EXACTLY the roster — same set, same order, each ok:true, no
  * duplicates, no unknown S9 step — and NO event anywhere in the whole stream
@@ -2024,7 +2146,8 @@ function registerSrc(tsresolvePath) {
   ].join('\n');
 }
 
-// No backticks and no interpolation in this source: it is emitted verbatim.
+// No backticks in this source. Every element is emitted verbatim but one: the
+// source of `s9ShuttleDir`, the walk the driver shares with its test.
 const DRIVER_SRC = [
   "import { pathToFileURL } from 'node:url';",
   "import { webcrypto as wc } from 'node:crypto';",
@@ -2117,6 +2240,8 @@ const DRIVER_SRC = [
   '    return { ok: false, err: String((e && e.message) || e) };',
   '  }',
   '}',
+  '',
+  s9ShuttleDir.toString(),
   '',
   'try {',
   '  const a = await connectOnce(jwtA);',
@@ -2326,13 +2451,19 @@ const DRIVER_SRC = [
   '  await stepDir("South");',
   '  await sleep(260);',
   '  let wild = null;',
+  '  // The walk advances only on a step the server accepted: a refused step is',
+  '  // never applied, so repeating its direction keeps the walk on the grass.',
+  '  let walked = 0;',
+  '  let refused = 0;',
+  '  let lastRefusal = null;',
   '  for (let i = 0; i < 80 && wild === null; i++) {',
-  '    await stepDir(i % 2 === 0 ? "East" : "West");',
+  '    const moved = await stepDir(s9ShuttleDir(walked));',
+  '    if (moved.ok) { walked = walked + 1; } else { refused = refused + 1; lastRefusal = moved.err; }',
   '    await sleep(240);',
   '    const rows = iterRows(a.conn, "my_battle").filter(function (r) { return r.state.outcome.tag === "Ongoing" && stripHexS9(r.opponentIdentity.toHexString()) === "0".repeat(64); });',
   '    if (rows.length > 0) wild = rows[0];',
   '  }',
-  '  if (wild === null) bail("S9-wild-live", "no wild encounter within 80 shuttle steps over zone-0 grass (rate 200/1000 per grass step)");',
+  '  if (wild === null) bail("S9-wild-live", "no wild encounter within 80 shuttle steps over zone-0 grass (rate 200/1000 per grass step; " + refused + " refused, last refusal: " + lastRefusal + ")");',
   '  // bt-16 (BT16.3): the grass now opens a TACTICAL wild battle — its anchor',
   '  // above AND its my_tactical_battle row (the same battle id; the view rides',
   '  // the one subscribe list above). The kind tag is the verdict-side oracle.',
@@ -2920,24 +3051,13 @@ async function runLivePhase() {
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
-    let out = '';
-    let err = '';
-    driver.stdout.on('data', (d) => {
-      out += d;
-    });
-    driver.stderr.on('data', (d) => {
-      err = (err + d).slice(-2000);
-    });
+    const drv = trackDriver(driver);
 
     // ---- M22-S9 orchestration — runs CONCURRENTLY with the driver.
     // The driver blocks on go-files at each sync point; this side watches the
     // milestone stream, executes the owner-SQL seeding/snapshots, and releases
     // it. All failures are captured into s9.error and re-thrown after exit so
     // teardown and milestone forensics still happen.
-    let driverGone = false;
-    driver.on('exit', () => {
-      driverGone = true;
-    });
     const s9Sql = [];
     const s9T0 = Date.now();
     const s9G22Raw = [];
@@ -2996,36 +3116,6 @@ async function runLivePhase() {
     };
     const cnt = async (q) => countFromRows(await sqlJsonRows(q));
     const writeGo = (n) => writeFileSync(s9GoPrefix + n, '1');
-    const waitEvent = async (name, ms) => {
-      const t0 = Date.now();
-      for (;;) {
-        const ev = findS9Event(out, name);
-        if (ev) {
-          if (ev.ok !== true) {
-            throw new Error(
-              '[s9/orchestration] milestone ' +
-                name +
-                ' arrived ok:false: ' +
-                JSON.stringify(ev.data),
-            );
-          }
-          return ev;
-        }
-        if (driverGone) {
-          throw new Error(
-            '[s9/orchestration] driver exited before emitting ' +
-              name +
-              ' (stderr tail: ' +
-              err.slice(-300) +
-              ')',
-          );
-        }
-        if (Date.now() - t0 > ms) {
-          throw new Error('[s9/orchestration] ' + name + ' not observed within ' + ms + 'ms');
-        }
-        await sleep(500);
-      }
-    };
     const s9 = {
       pre: null,
       post: null,
@@ -3281,8 +3371,8 @@ async function runLivePhase() {
     const s9Orchestration = (async () => {
       try {
         const entries = parseManifestTranscription(M22S9_MANIFEST_TRANSCRIPTION);
-        const evPresence = await waitEvent('S9-presence-ready', 300_000);
-        const evB = findS9Event(out, 'B-connect');
+        const evPresence = await waitDriverEvent(drv, 'S9-presence-ready', 300_000);
+        const evB = findS9Event(drv.out(), 'B-connect');
         if (!evB)
           throw new Error(
             '[s9/orchestration] B-connect never observed (needed for the claim-provenance assert)',
@@ -3342,11 +3432,11 @@ async function runLivePhase() {
             identityCellHex(owner[0].owner_identity),
         );
         writeGo(1);
-        const evSeed = await waitEvent('S9-seed-ready', 240_000);
+        const evSeed = await waitDriverEvent(drv, 'S9-seed-ready', 240_000);
         s9.refs.wildId = String(evSeed.data.wildBattleId);
         s9.pre = await takeS9Snapshot(entries, 'pre');
         writeGo(2);
-        await waitEvent('S9-cancel-done', 420_000);
+        await waitDriverEvent(drv, 'S9-cancel-done', 420_000);
         // export_bundle rows are created AFTER the go2 pre-snapshot (the export
         // is S9-11), so its honest pre-cascade count is sampled HERE — after the
         // export, before the cascade (the reaper fires 15 s after the REDELETE).
@@ -3360,13 +3450,13 @@ async function runLivePhase() {
             s9.refs.aHex,
         );
         writeGo(3);
-        await waitEvent('S9-redelete-done', 120_000);
+        await waitDriverEvent(drv, 'S9-redelete-done', 120_000);
         s9.censusRedelete = await cnt(
           'SELECT COUNT(*) AS n FROM account_deletion_reaper_schedule WHERE account_identity = ' +
             s9.refs.aHex,
         );
         writeGo(4);
-        await waitEvent('S9-cascade-done', 300_000);
+        await waitDriverEvent(drv, 'S9-cascade-done', 300_000);
         s9.post = await takeS9Snapshot(entries, 'post');
         writeGo(5);
       } catch (e) {
@@ -3378,23 +3468,23 @@ async function runLivePhase() {
         }
       }
     })();
-    const exitCode = await new Promise((resolve) => {
+    const { code: exitCode, signal: exitSignal } = await new Promise((resolve) => {
       const watchdog = setTimeout(() => {
         try {
           driver.kill('SIGKILL');
         } catch {
           /* already gone */
         }
-        resolve('watchdog-timeout');
+        resolve({ code: 'watchdog-timeout', signal: 'SIGKILL' });
       }, 480_000);
-      driver.on('exit', (c) => {
+      drv.whenEnded.then((end) => {
         clearTimeout(watchdog);
-        resolve(c);
+        resolve(end);
       });
     });
 
     const events = [];
-    for (const line of out.split('\n')) {
+    for (const line of drv.out().split('\n')) {
       const t = line.trim();
       if (!t.startsWith('{')) continue;
       try {
@@ -3417,14 +3507,9 @@ async function runLivePhase() {
     }
     const milestones = checkMilestones(events, { issuer: stub.iss1 });
     if (!milestones.ok) {
-      const lastEvents = out
-        .split('\n')
-        .filter((l) => l.trim().startsWith('{'))
-        .slice(-4)
-        .join(' ~ ');
       throw new Error(
-        `driver milestones: ${milestones.reason} (exit ${exitCode}; stderr tail: ${err.slice(-400)}; ` +
-          `last events: ${lastEvents.slice(-900)})`,
+        `driver milestones: ${milestones.reason} ` +
+          `(exit ${exitCode}, signal ${exitSignal}; ${driverReport(drv)})`,
       );
     }
 
@@ -3450,7 +3535,9 @@ async function runLivePhase() {
 
     // ---- M22-S9 verdicts ----
     const s9m = checkS9Milestones(events, exitCode);
-    if (!s9m.ok) throw new Error(s9m.reason + ' (stderr tail: ' + err.slice(-400) + ')');
+    if (!s9m.ok) {
+      throw new Error(`${s9m.reason} (signal ${exitSignal}; ${driverReport(drv)})`);
+    }
     if (s9.censusCancel !== 0) {
       throw new Error(
         '[s9/disarm] ' +
