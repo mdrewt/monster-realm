@@ -21,12 +21,9 @@ pub const MOVE_QUEUE_CAP: usize = 2;
 /// a hold whose release never arrives (a closed tab, a lost link).
 pub const HELD_TTL_MS: i64 = 2_000;
 
-/// The bound the encounter fold assumes on the movement inputs a client has sent
-/// and no authoritative row has yet answered. A caller passes it to
-/// `taming::predicted_stop`, which sets its grace to one more than this at a warp,
-/// so that no input sent before the warp was seen can be the one a wild battle
-/// starts on. It is also what a battle start counts a battler's queue against
-/// (`lock_allowance`): the most tiles a battler moves after the start.
+/// The most movement inputs a battle start admits from a battler
+/// (`lock_allowance`), and so the most tiles a battler moves after the start: the
+/// inputs a client had sent and not seen answered when the battle reached it.
 pub const MAX_INPUTS_IN_FLIGHT: u8 = 2;
 
 // The server's queue holds exactly that many. No fewer: the intake refuses a press

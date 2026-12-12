@@ -36,6 +36,14 @@ static ZONE_MAPS: LazyLock<Result<Vec<game_core::ZoneMapDef>, String>> =
 static HEAL_LOCATIONS: LazyLock<Result<Vec<game_core::HealLocationDef>, String>> =
     LazyLock::new(game_core::load_heal_locations);
 
+// Every zone's tile map and every zone's encounter table, for the encounter fold
+// (`predicted_stop`), which names its zone: an own row can be in a zone other than
+// the active one while a zone switch is held, and a remote is folded in its own.
+static ZONE_TILE_MAPS: LazyLock<Result<game_core::ZoneTileMaps, String>> =
+    LazyLock::new(|| cached_zone_maps().map(|maps| game_core::ZoneTileMaps::build(maps)));
+static ENCOUNTER_TABLES: LazyLock<Result<Vec<game_core::EncounterTable>, String>> =
+    LazyLock::new(game_core::load_encounters);
+
 // Active-zone TileMap: cached to avoid re-running build_grid on every apply_move.
 // Invalidated (set to None) in set_active_zone so the first apply_move after a
 // zone transition rebuilds for the new zone. thread_local is idiomatic
@@ -257,6 +265,147 @@ pub fn next_slot(prev: JsValue, this: JsValue, now_ms: i64) -> Result<i64, JsVal
     let prev: Option<game_core::Slot> = serde_wasm_bindgen::from_value(prev)?;
     let this: game_core::MoveKind = serde_wasm_bindgen::from_value(this)?;
     game_core::next_slot(prev, this, now_ms).map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+/// The embedded content the encounter fold replays through, parsed once per instance.
+fn encounter_content() -> Result<game_core::EncounterContent<'static>, String> {
+    Ok(game_core::EncounterContent {
+        maps: (*ZONE_TILE_MAPS).as_ref().map_err(Clone::clone)?,
+        tables: (*ENCOUNTER_TABLES).as_ref().map_err(Clone::clone)?,
+    })
+}
+
+/// `game_core::predicted_stop` over the embedded content: where a wild battle starts if the
+/// server accepts `pending` after `row` in `zone_id`, for a player whose lead monster is at
+/// `lead_level`. A zone the content does not hold gives `None`.
+///
+/// # Errors
+/// Returns the parse error of the embedded zone maps or encounter tables.
+pub fn predicted_stop_of(
+    row: &CharacterState,
+    zone_id: u32,
+    hint: Option<game_core::EncounterHint>,
+    pending: &[MoveInput],
+    lead_level: u8,
+) -> Result<Option<game_core::PredictedStop>, String> {
+    Ok(game_core::predicted_stop(
+        row,
+        zone_id,
+        hint,
+        pending,
+        &encounter_content()?,
+        lead_level,
+        game_core::CostState {},
+    ))
+}
+
+/// `game_core::taming::rules::stop_owed` over the embedded content: whether the wild battle of
+/// the step that put `row` on its tile is still to start.
+///
+/// # Errors
+/// Returns the parse error of the embedded zone maps or encounter tables.
+pub fn stop_owed_of(
+    row: &CharacterState,
+    zone_id: u32,
+    hint: Option<game_core::EncounterHint>,
+    lead_level: u8,
+) -> Result<bool, String> {
+    Ok(game_core::taming::rules::stop_owed(
+        row,
+        zone_id,
+        hint,
+        &encounter_content()?,
+        lead_level,
+        game_core::CostState {},
+    ))
+}
+
+/// `game_core::taming::rules::stop_bound` over the embedded content: the tile a watcher draws
+/// no continued step from, for a remote whose newest row is `row`.
+///
+/// # Errors
+/// Returns the parse error of the embedded zone maps or encounter tables.
+pub fn stop_bound_of(
+    row: &CharacterState,
+    zone_id: u32,
+    hint: Option<game_core::EncounterHint>,
+    lead_level: u8,
+) -> Result<Option<game_core::TilePos>, String> {
+    Ok(game_core::taming::rules::stop_bound(
+        row,
+        zone_id,
+        hint,
+        &encounter_content()?,
+        lead_level,
+        game_core::CostState {},
+    ))
+}
+
+/// Where a wild battle starts if the server accepts `pending` (an array of move inputs) after
+/// the character row `row` in `zone_id`, whose encounter hint is `hint` (`{ left, grace }`, or
+/// `undefined` for none): `{ input_index, zone_id, tile }`, or `undefined` when none of those
+/// inputs starts one (`predicted_stop_of`).
+///
+/// # Errors
+/// Returns a JS error if an argument is not valid or the embedded content does not parse.
+#[wasm_bindgen]
+pub fn predicted_stop(
+    row: JsValue,
+    zone_id: u32,
+    hint: JsValue,
+    pending: JsValue,
+    lead_level: u8,
+) -> Result<JsValue, JsValue> {
+    let row: CharacterState = serde_wasm_bindgen::from_value(row)?;
+    let hint: Option<game_core::EncounterHint> = serde_wasm_bindgen::from_value(hint)?;
+    let pending: Vec<MoveInput> = serde_wasm_bindgen::from_value(pending)?;
+    let stop = predicted_stop_of(&row, zone_id, hint, &pending, lead_level)
+        .map_err(|e| JsValue::from_str(&e))?;
+    Ok(serde_wasm_bindgen::to_value(&stop)?)
+}
+
+/// Whether the wild battle of the step that put the character row `row` on its tile is still
+/// to start (`stop_owed_of`).
+///
+/// # Errors
+/// Returns a JS error if an argument is not valid or the embedded content does not parse.
+#[wasm_bindgen]
+pub fn stop_owed(
+    row: JsValue,
+    zone_id: u32,
+    hint: JsValue,
+    lead_level: u8,
+) -> Result<bool, JsValue> {
+    let row: CharacterState = serde_wasm_bindgen::from_value(row)?;
+    let hint: Option<game_core::EncounterHint> = serde_wasm_bindgen::from_value(hint)?;
+    stop_owed_of(&row, zone_id, hint, lead_level).map_err(|e| JsValue::from_str(&e))
+}
+
+/// The tile `{ x, y }` a watcher draws no continued step from, for a remote whose newest row
+/// is `row`, or `undefined` for none (`stop_bound_of`).
+///
+/// # Errors
+/// Returns a JS error if an argument is not valid or the embedded content does not parse.
+#[wasm_bindgen]
+pub fn stop_bound(
+    row: JsValue,
+    zone_id: u32,
+    hint: JsValue,
+    lead_level: u8,
+) -> Result<JsValue, JsValue> {
+    let row: CharacterState = serde_wasm_bindgen::from_value(row)?;
+    let hint: Option<game_core::EncounterHint> = serde_wasm_bindgen::from_value(hint)?;
+    let bound =
+        stop_bound_of(&row, zone_id, hint, lead_level).map_err(|e| JsValue::from_str(&e))?;
+    Ok(serde_wasm_bindgen::to_value(&bound)?)
+}
+
+/// The most inputs the server can accept past the newest own row a client has seen,
+/// single-sourced from `game-core`.
+#[wasm_bindgen]
+#[must_use]
+pub fn encounter_horizon() -> u32 {
+    u32::from(game_core::ENCOUNTER_HORIZON)
 }
 
 /// The bounded move-queue cap, single-sourced from `game-core`.
