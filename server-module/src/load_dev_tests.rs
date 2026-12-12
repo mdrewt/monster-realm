@@ -621,6 +621,8 @@ mod nh {
     /// logged no-op and A never moves); a walled load map.
     #[test]
     fn a_placed_character_walks_when_its_load_zones_tick_fires_sr9b_2() {
+        // The tick drains the queued step: the queue path's mode.
+        let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Tick);
         let fx = fixture();
         let w = world(&fx);
         w.join(a(), &a_character(), &a_intent());
