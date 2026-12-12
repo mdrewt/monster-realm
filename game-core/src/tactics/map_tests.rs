@@ -926,18 +926,13 @@ fn map_fields_copies_an_invalid_map_as_it_is_rb153() {
     assert_eq!(got.blocks_los.len(), narrow.tiles.len());
     assert_eq!(got.terrain[3], Terrain::Water);
     assert!(got.blocks_los[40]);
-    assert_eq!(
-        got.terrain,
-        narrow.tiles.iter().map(|t| t.terrain).collect::<Vec<_>>()
-    );
-    assert_eq!(
-        got.blocks_los,
-        narrow
-            .tiles
-            .iter()
-            .map(|t| t.blocks_los)
-            .collect::<Vec<_>>()
-    );
+    // All 7 * 7 tiles are kept, past the 5 * 7 the stated width covers.
+    let mut terrain = vec![Terrain::Plain; 7 * 7];
+    terrain[3] = Terrain::Water;
+    let mut blockers = vec![false; 7 * 7];
+    blockers[40] = true;
+    assert_eq!(got.terrain, terrain);
+    assert_eq!(got.blocks_los, blockers);
 
     let mut short = column_map(7, 7, 4);
     short.tiles.truncate(10);
@@ -978,8 +973,8 @@ fn wild_spawn_is_none_off_spawn_b_rb153() {
     assert_eq!(wild_spawn(&d, u8::MAX), None);
 }
 
-/// No validation on the spawn count: an empty `spawn_b` has no slot 0; a single slot has a
-/// slot 0 and no slot 1.
+/// No validation of the spawns: an empty `spawn_b` has no slot 0; a single slot has a slot 0
+/// and no slot 1; a slot outside the map's width x height is returned as it is.
 #[test]
 fn wild_spawn_follows_the_spawn_b_length_without_validation_rb153() {
     let mut empty = spawn_fixture();
@@ -989,6 +984,9 @@ fn wild_spawn_follows_the_spawn_b_length_without_validation_rb153() {
     single.spawn_b = vec![c(2, 4)];
     assert_eq!(wild_spawn(&single, 0), Some(c(2, 4)));
     assert_eq!(wild_spawn(&single, 1), None);
+    let mut outside = map(6, 6, [(0, 0), (0, 1), (0, 2)], [(5, 0), (5, 1), (5, 2)]);
+    outside.spawn_b[1] = c(200, 200);
+    assert_eq!(wild_spawn(&outside, 1), Some(c(200, 200)));
 }
 
 /// `TacticalState::new` takes its map fields from `map_fields`: the same width, height,

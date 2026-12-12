@@ -12026,21 +12026,21 @@ use game_core::tactics::map::{map_fields, wild_spawn};
 use game_core::tactics::{Cell, HaltKind, PlanHaltedEvent};
 
 /// A `wild_index` no shipped battle map has a `spawn_b` slot for.
-const OFF_SPAWN_RB153: u8 = 9;
+const NO_SPAWN_B_INDEX: u8 = 9;
 
 /// Move the wild `unit`'s index to `to` CONSISTENTLY: its `battle_unit.wild_index` and the
 /// `battle_wild_unit` row holding its current index (so the seed lookup still finds it).
-fn set_wild_index_rb153(w: &World<'_>, id: u64, unit: u32, to: u8) {
+fn move_wild_index(w: &World<'_>, id: u64, unit: u32, to: u8) {
     let from = w
         .unit(unit)
         .wild_index
         .expect("a wild unit names its wild_index");
     w.edit_unit(unit, |u| u.wild_index = Some(to));
-    edit_wild_row_index_rb153(w, id, from, to);
+    rewrite_wild_row_index(w, id, from, to);
 }
 
 /// Rewrite the `battle_wild_unit` row of battle `id` holding `from` to hold `to`, in place.
-fn edit_wild_row_index_rb153(w: &World<'_>, id: u64, from: u8, to: u8) {
+fn rewrite_wild_row_index(w: &World<'_>, id: u64, from: u8, to: u8) {
     let mut row = w
         .wild_units_of(id)
         .into_iter()
@@ -12057,7 +12057,7 @@ fn edit_wild_row_index_rb153(w: &World<'_>, id: u64, from: u8, to: u8) {
 }
 
 /// `(attacks, moves, turn ends)` the transcript records for `unit`.
-fn acts_of_rb153(w: &World<'_>, id: u64, unit: u32) -> (usize, usize, usize) {
+fn acts_in_transcript(w: &World<'_>, id: u64, unit: u32) -> (usize, usize, usize) {
     let mut acts = (0, 0, 0);
     for e in w.events_of(id) {
         let p = &e.payload;
@@ -12076,7 +12076,8 @@ fn acts_of_rb153(w: &World<'_>, id: u64, unit: u32) -> (usize, usize, usize) {
     acts
 }
 
-fn halts_rb153(w: &World<'_>, id: u64) -> Vec<PlanHaltedEvent> {
+/// Every `PlanHalted` event of battle `id`'s transcript, in `seq` order.
+fn plan_halts_of(w: &World<'_>, id: u64) -> Vec<PlanHaltedEvent> {
     w.events_of(id)
         .into_iter()
         .filter_map(|e| match e.payload {
@@ -12088,8 +12089,9 @@ fn halts_rb153(w: &World<'_>, id: u64) -> Vec<PlanHaltedEvent> {
 
 /// `load` builds width, height, terrain and line-of-sight blockers exactly as game-core's
 /// `map_fields` does for the battle's content map, on a 7x7 and an 8x8 map with non-uniform
-/// terrain. Kills: a transposed or column-major terrain copy, width and height swapped, a grid
-/// taken from another map, a constant terrain fill.
+/// terrain. Kills: a grid taken from another map, a constant terrain fill, a grid of the wrong
+/// size. Every content map is square and sets no blocker, so grid order and the blocker copy are
+/// proved in game-core's own `map_fields` test.
 #[test]
 fn load_builds_the_map_fields_game_core_builds_for_the_battle_map_rb153() {
     let mut sizes: Vec<(u8, u8)> = Vec::new();
@@ -12149,17 +12151,17 @@ fn a_wild_off_the_maps_spawn_b_ends_its_turn_and_no_reducer_refuses_rb153() {
         seat_in_light_range(&w, live.u1, live.wild);
         let map = map_def(w.tactical(live.id).map_id);
         assert!(
-            map.spawn_b.len() <= usize::from(OFF_SPAWN_RB153),
+            map.spawn_b.len() <= usize::from(NO_SPAWN_B_INDEX),
             "PRECONDITION: the map has fewer than {} spawn_b slots",
-            OFF_SPAWN_RB153 + 1
+            NO_SPAWN_B_INDEX + 1
         );
         assert_eq!(
-            wild_spawn(&map, OFF_SPAWN_RB153),
+            wild_spawn(&map, NO_SPAWN_B_INDEX),
             None,
             "PRECONDITION: game-core has no spawn tile for the index"
         );
         if skip {
-            set_wild_index_rb153(&w, live.id, live.wild, OFF_SPAWN_RB153);
+            move_wild_index(&w, live.id, live.wild, NO_SPAWN_B_INDEX);
         }
         let seated = w.unit(live.wild);
         let party_hp = |w: &World<'_>| w.unit(live.u1).cur_hp + w.unit(live.u2).cur_hp;
@@ -12188,7 +12190,7 @@ fn a_wild_off_the_maps_spawn_b_ends_its_turn_and_no_reducer_refuses_rb153() {
             Ok(()),
             "skip={skip}: u1 ends live and the chain runs the wild's turn"
         );
-        let (attacks, moves, turn_ends) = acts_of_rb153(&w, live.id, live.wild);
+        let (attacks, moves, turn_ends) = acts_in_transcript(&w, live.id, live.wild);
         if !skip {
             assert_eq!(attacks, 1, "ANTI-VACUITY: the in-range wild attacks");
             assert!(party_hp(&w) < 600, "ANTI-VACUITY: its hit landed");
@@ -12268,7 +12270,7 @@ fn a_recruit_of_a_wild_off_the_maps_spawn_b_halts_target_gone_spending_nothing_r
             "skip={skip}: a pre-queued recruit is stored"
         );
         if skip {
-            set_wild_index_rb153(&w, live.id, live.wild, OFF_SPAWN_RB153);
+            move_wild_index(&w, live.id, live.wild, NO_SPAWN_B_INDEX);
         }
         let seq = w.secret(live.id).action_seq;
         assert_eq!(
@@ -12290,14 +12292,14 @@ fn a_recruit_of_a_wild_off_the_maps_spawn_b_halts_target_gone_spending_nothing_r
             .count();
         if !skip {
             assert_eq!(
-                (halts_rb153(&w, live.id), recruit_results),
+                (plan_halts_of(&w, live.id), recruit_results),
                 (Vec::new(), 1),
                 "ANTI-VACUITY: the in-range wild's recruit resolves"
             );
             continue;
         }
         assert_eq!(
-            halts_rb153(&w, live.id),
+            plan_halts_of(&w, live.id),
             vec![PlanHaltedEvent {
                 unit: live.u2,
                 idx: 0,
@@ -12336,8 +12338,8 @@ fn a_recruit_of_a_wild_off_the_maps_spawn_b_halts_target_gone_spending_nothing_r
 /// A Territorial wild at an in-range index plans from `wild_spawn(map, wild_index)`: seated
 /// where only a move beyond the leash around that spawn reaches a party unit, game-core's plan
 /// from the spawn holds while the plan from its own tile attacks, and the real wild turn holds
-/// (no attack, no move). Kills: the spawn taken from the wild's own tile; spawn_a instead of
-/// spawn_b; a wrong slot of spawn_b.
+/// (no attack, no move). Kills: the leash taken from the wild's own tile instead of its spawn.
+/// `a_wild_is_leashed_to_its_own_spawn_b_slot_not_another_rb153` separates the spawn slots.
 #[test]
 fn a_territorial_wild_plans_its_turn_from_its_spawn_b_tile_rb153() {
     let fx = fixture();
@@ -12425,7 +12427,7 @@ fn a_territorial_wild_plans_its_turn_from_its_spawn_b_tile_rb153() {
     )
     .expect("u1 ends live and the chain runs the wild's turn");
     assert_eq!(
-        acts_of_rb153(&w, live.id, live.wild),
+        acts_in_transcript(&w, live.id, live.wild),
         (0, 0, 1),
         "the wild's real turn is the spawn-leashed EndTurn"
     );
@@ -12458,22 +12460,22 @@ fn deploy_refuses_a_wild_row_off_the_maps_spawn_b_and_writes_nothing_rb153() {
         "PRECONDITION: a pack of two wild rows"
     );
     assert!(
-        map.spawn_b.len() <= usize::from(OFF_SPAWN_RB153),
+        map.spawn_b.len() <= usize::from(NO_SPAWN_B_INDEX),
         "PRECONDITION: the map has fewer than {} spawn_b slots",
-        OFF_SPAWN_RB153 + 1
+        NO_SPAWN_B_INDEX + 1
     );
     assert_eq!(
-        wild_spawn(&map, OFF_SPAWN_RB153),
+        wild_spawn(&map, NO_SPAWN_B_INDEX),
         None,
         "PRECONDITION: game-core has no spawn tile for the index"
     );
-    edit_wild_row_index_rb153(&w, id, 1, OFF_SPAWN_RB153);
+    rewrite_wild_row_index(&w, id, 1, NO_SPAWN_B_INDEX);
 
     let before = w.snapshot();
     assert_eq!(
         deploy(&fx, a(), T0 + 10_000, id, vec![pick(12, 0), pick(11, 1)]),
         Err(format!(
-            "map {map_id} has no spawn for wild {OFF_SPAWN_RB153}"
+            "map {map_id} has no spawn for wild {NO_SPAWN_B_INDEX}"
         ))
     );
     assert_eq!(
@@ -12482,7 +12484,7 @@ fn deploy_refuses_a_wild_row_off_the_maps_spawn_b_and_writes_nothing_rb153() {
         "the refused deploy writes nothing"
     );
 
-    edit_wild_row_index_rb153(&w, id, OFF_SPAWN_RB153, 1);
+    rewrite_wild_row_index(&w, id, NO_SPAWN_B_INDEX, 1);
     deploy(&fx, a(), T0 + 10_000, id, vec![pick(12, 0), pick(11, 1)])
         .expect("with the row back on spawn_b the same deploy is admitted");
     assert_eq!(w.tactical(id).phase, Phase::Active);
@@ -12490,7 +12492,7 @@ fn deploy_refuses_a_wild_row_off_the_maps_spawn_b_and_writes_nothing_rb153() {
 
 /// What the transcript and the board show of a wild's plan: `(attacks, moves, final tile)`, the
 /// final tile being the last Move's destination, or `from` when the plan does not move.
-fn outcome_of_plan_rb153(plan: &[QueuedAction], from: Cell) -> (usize, usize, Cell) {
+fn plan_outcome(plan: &[QueuedAction], from: Cell) -> (usize, usize, Cell) {
     let attacks = plan
         .iter()
         .filter(|e| matches!(e, QueuedAction::Skill(_)))
@@ -12506,7 +12508,7 @@ fn outcome_of_plan_rb153(plan: &[QueuedAction], from: Cell) -> (usize, usize, Ce
 }
 
 /// `st` with each `(unit, tile)` of `seats` standing on its tile.
-fn seated_rb153(st: &TacticalState, seats: &[(u32, Cell)]) -> TacticalState {
+fn with_units_seated(st: &TacticalState, seats: &[(u32, Cell)]) -> TacticalState {
     let mut out = st.clone();
     for &(id, tile) in seats {
         out.units
@@ -12549,7 +12551,7 @@ fn a_wild_is_leashed_to_its_own_spawn_b_slot_not_another_rb153() {
             "PRECONDITION: the wild's row carries its Territorial stance"
         );
         if w.unit(live.wild).wild_index != Some(k) {
-            set_wild_index_rb153(&w, live.id, live.wild, k);
+            move_wild_index(&w, live.id, live.wild, k);
         }
         let spawns: Vec<Cell> = (0..slots)
             .map(|j| wild_spawn(&map, j).expect("PRECONDITION: every spawn_b slot has a tile"))
@@ -12562,7 +12564,7 @@ fn a_wild_is_leashed_to_its_own_spawn_b_slot_not_another_rb153() {
                 spawns[usize::from(slot)],
                 &tuning,
             );
-            outcome_of_plan_rb153(&plan, from)
+            plan_outcome(&plan, from)
         };
         let separates = |st: &TacticalState, from: Cell| {
             let right = seen(st, k, from);
@@ -12596,7 +12598,7 @@ fn a_wild_is_leashed_to_its_own_spawn_b_slot_not_another_rb153() {
                     .filter(move |&c| c != p && !others.contains(&c))
                     .map(move |c| (p, c))
             })
-            .find(|&(p, c)| separates(&seated_rb153(&st0, &[(live.u1, p), (live.wild, c)]), c))
+            .find(|&(p, c)| separates(&with_units_seated(&st0, &[(live.u1, p), (live.wild, c)]), c))
             .unwrap_or_else(|| {
                 panic!("PRECONDITION: some seating makes slot {k}'s leash alone decide the turn")
             });
@@ -12642,7 +12644,7 @@ fn a_wild_is_leashed_to_its_own_spawn_b_slot_not_another_rb153() {
             vec![QueuedAction::EndTurn],
         )
         .expect("u1 ends live and the chain runs the wild's turn");
-        let (attacks, moves, turn_ends) = acts_of_rb153(&w, live.id, live.wild);
+        let (attacks, moves, turn_ends) = acts_in_transcript(&w, live.id, live.wild);
         let after = w.unit(live.wild);
         assert_eq!(
             (
@@ -12658,4 +12660,150 @@ fn a_wild_is_leashed_to_its_own_spawn_b_slot_not_another_rb153() {
             "slot {k}: the wild's real turn is the one leashed to spawn_b[{k}]"
         );
     }
+}
+
+/// In a pack of two, only the wild whose `wild_index` has no `spawn_b` slot is skipped: it ends
+/// its turn without attacking or moving, while its packmate at an in-range index, seated where
+/// its spawn-leashed plan attacks or moves, plays exactly that plan, and every reducer call is
+/// `Ok`. Kills: the hooks dropping every wild of the battle as soon as one wild has no spawn tile.
+#[test]
+fn only_the_wild_off_the_maps_spawn_b_is_skipped_its_packmate_still_acts_rb153() {
+    let fx = fixture();
+    let w = world(&fx);
+    let id = deploying_pair(&fx, &w);
+    assert_eq!(
+        deploy(&fx, a(), T0 + 1_000, id, vec![pick(11, 0), pick(12, 1)]),
+        Ok(()),
+        "the pack-2 battle deploys"
+    );
+    let party = w.side_units(id, SideRow::A);
+    let wilds = w.side_units(id, SideRow::B);
+    assert_eq!(
+        (party.len(), wilds.len()),
+        (2, 2),
+        "PRECONDITION: the whole PAIR against a pack of two"
+    );
+    let (u1, u2) = (party[0].unit_id, party[1].unit_id);
+    let (skipped, packmate) = (wilds[0].unit_id, wilds[1].unit_id);
+    assert_eq!(
+        w.tactical(id).turn_state,
+        TurnState::Waiting(u1),
+        "PRECONDITION: the fastest party member holds the first window"
+    );
+    let map = map_def(w.tactical(id).map_id);
+    assert_eq!(
+        wild_spawn(&map, NO_SPAWN_B_INDEX),
+        None,
+        "PRECONDITION: game-core has no spawn tile for the index"
+    );
+    move_wild_index(&w, id, skipped, NO_SPAWN_B_INDEX);
+
+    let row = w.unit(packmate);
+    let idx = row.wild_index.expect("a wild unit names its wild_index");
+    let spawn = wild_spawn(&map, idx).expect("PRECONDITION: the packmate's index is on spawn_b");
+    let stance = [Stance::Aggressive, Stance::Territorial, Stance::Skittish]
+        .into_iter()
+        .find(|&s| row.stance == Some(stance_row(s)))
+        .expect("PRECONDITION: the packmate's row carries its stance");
+    let tuning = load_tactics_tuning().expect("tactics tuning content loads");
+    let seen = |st: &TacticalState, from: Cell| {
+        plan_outcome(
+            &game_core::tactics::plan(st, packmate, stance, spawn, &tuning),
+            from,
+        )
+    };
+
+    // The first seating (u1 at home first, then u1 on each free tile; the packmate on each free
+    // tile, row-major) where the packmate's spawn-leashed plan is more than a lone EndTurn.
+    let st0 = loaded(&fx, id, T0 + 1_000).state;
+    let board: Vec<Cell> = (0..st0.height)
+        .flat_map(|y| (0..st0.width).map(move |x| Cell { x, y }))
+        .collect();
+    let others_vec: Vec<Cell> = st0
+        .units
+        .iter()
+        .filter(|u| u.id != packmate && u.id != u1)
+        .map(|u| u.pos)
+        .collect();
+    let others = &others_vec;
+    let u1_home = st0.unit(u1).expect("u1 is on the board").pos;
+    let (u1_at, tile) = std::iter::once(u1_home)
+        .chain(board.iter().copied().filter(|&c| c != u1_home))
+        .filter(|c| !others.contains(c))
+        .flat_map(|p| {
+            board
+                .iter()
+                .copied()
+                .filter(move |&c| c != p && !others.contains(&c))
+                .map(move |c| (p, c))
+        })
+        .find(|&(p, c)| seen(&with_units_seated(&st0, &[(u1, p), (packmate, c)]), c) != (0, 0, c))
+        .expect("PRECONDITION: some seating makes the packmate attack or move");
+    w.edit_unit(u1, |u| {
+        u.x = u1_at.x;
+        u.y = u1_at.y;
+    });
+    w.edit_unit(packmate, |u| {
+        u.x = tile.x;
+        u.y = tile.y;
+    });
+
+    let want = seen(&loaded(&fx, id, T0 + 1_000).state, tile);
+    assert_ne!(
+        want,
+        (0, 0, tile),
+        "PRECONDITION: leashed to its spawn the packmate attacks or moves"
+    );
+    let skipped_at = w.unit(skipped);
+
+    assert_eq!(
+        submit(&fx, a(), T0 + 20_000, id, u2, vec![QueuedAction::EndTurn]),
+        Ok(()),
+        "pre-queue u2's End"
+    );
+    assert_eq!(
+        submit(&fx, a(), T0 + 30_000, id, u1, vec![QueuedAction::EndTurn]),
+        Ok(()),
+        "u1 ends live and the chain runs both wild turns"
+    );
+
+    assert_eq!(
+        acts_in_transcript(&w, id, skipped),
+        (0, 0, 1),
+        "the wild off spawn_b plays a lone EndTurn"
+    );
+    let skipped_after = w.unit(skipped);
+    assert_eq!(
+        (skipped_after.x, skipped_after.y),
+        (skipped_at.x, skipped_at.y),
+        "the wild off spawn_b did not move"
+    );
+    let (attacks, moves, turn_ends) = acts_in_transcript(&w, id, packmate);
+    let after = w.unit(packmate);
+    assert_eq!(
+        (
+            attacks,
+            moves,
+            turn_ends,
+            Cell {
+                x: after.x,
+                y: after.y
+            }
+        ),
+        (want.0, want.1, 1, want.2),
+        "the packmate plays the turn leashed to its own spawn_b slot"
+    );
+
+    assert_eq!(
+        w.tactical(id).turn_state,
+        TurnState::Advancing,
+        "the round ran past both wilds to the boundary"
+    );
+    let adv = w.advances_of(id);
+    assert_eq!(adv.len(), 1, "exactly one advance row");
+    assert_eq!(
+        fire_advance(&fx, T0 + 40_000, advance_args(&adv[0])),
+        Ok(()),
+        "the boundary fire over the skipped wild is Ok"
+    );
 }

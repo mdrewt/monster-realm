@@ -1100,8 +1100,9 @@ struct ShellHooks<'a> {
     /// `(unit_id, owner)` for every unit row (a wild has no owner).
     owners: Vec<(u32, Option<Identity>)>,
     /// Every wild unit that has a spawn tile (game-core's `wild_spawn`). A wild whose
-    /// `wild_index` is off the map's `spawn_b` is left out: its turn ends at once and a
-    /// recruit aimed at it halts, and no reducer refuses.
+    /// `wild_index` is off the map's `spawn_b` is left out: its turn ends at once, a recruit
+    /// aimed at it halts, and the hooks refuse nothing over it. Deploy refuses such a wild
+    /// before it writes the unit row, so only a damaged row is left out here.
     wilds: Vec<WildRef>,
     /// A recruit resolved in this transaction already (the battle's first attempt sets
     /// `weaken_first`; the row's own count advances only when the step stores).
