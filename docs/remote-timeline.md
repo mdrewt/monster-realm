@@ -1951,9 +1951,9 @@ the offsets repeat every 120 walks, so walk 120 reads what walk 0 read.
 
 One thing carries over a walk's start: a lane never delivers a message before one sent ahead of
 it, so a message still in a lane holds back a later one that drew a shorter delay. `startWalk`
-returns `carriedMs`, the time until the last message already in any lane is due. Two pages
-standing still on these profiles returned 26 to 45 ms, one downlink delay, since the server's
-rows never stop; after a walk that ended in a `bursty` bad period it returned 149 ms.
+returns `carriedMs`, the time until the last message already in any lane is due. In a two-page
+run of three short walks on `loss-stall` and on `bursty` it was 26 to 45 ms, one downlink delay,
+since the server's rows never stop, and 149 ms after a walk that ended in a `bursty` bad period.
 
 When a page's socket closes, the route closes its other side with the same code and reason and
 drops that socket's messages still in the lanes; the page's next socket uses the same lanes.
