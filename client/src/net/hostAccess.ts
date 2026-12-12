@@ -3,16 +3,16 @@
 // authToken.ts, claimCode.ts and oidc.ts each take the host as a parameter (never an ambient
 // global) and each fails in its own direction: an anonymous connect, no claim code, a transient
 // sign-in error. What they have in common is here because it carries none of that. Every
-// function below holds no state, imports nothing, reads only the host or the values it is
-// handed, and answers a bound method, bytes, a string or nothing. The `try` around a storage
-// call and the answer on failure stay with each caller.
+// function below holds no state, imports nothing, reaches no ambient host surface (the host is
+// a parameter), and answers a bound method, bytes, a string or nothing. The `try` around a
+// storage call and the answer on failure stay with each caller.
 
 /**
  * The `name` method of the host's storage `area`, bound to that area, or `undefined` when the
  * host, the area or the method is missing or the wrong shape. Reading the area can itself throw
  * (a SecurityError when cookies or site data are blocked), which is why a caller hands over the
- * HOST and not a resolved storage object: the throwing read sits inside this `try`. The method
- * is returned unwrapped, so what it returns or throws reaches the caller.
+ * HOST and not a resolved storage object: the throwing read sits inside this `try`. The bound
+ * method is not wrapped in a `try`, so what it returns or throws reaches the caller.
  */
 export function storageMethod(
   host: object | undefined,

@@ -1784,12 +1784,12 @@ tests hold both of the kind's gates: `client/src/observability/config.test.ts` (
 through the real connection, every OIDC request).
 
 `net/authToken.ts`, `net/claimCode.ts` and `net/oidc.ts` take the browser host as a parameter and
-reach it through four functions in `net/hostAccess.ts` that hold no state: one named method of one
-storage area, bound to it; random bytes from the host's `crypto`, or none (no other source is
-tried); lowercase hex; and a target's storage key, `<prefix>|<uri>|<db>` with the URI and the
-database percent-encoded. Each of the three modules keeps its own key prefix, its own `try`
-around every storage call, and its own answer when the host fails: an anonymous connect, no claim
-code, a transient sign-in error.
+reach its storage areas and its random bytes through `net/hostAccess.ts`, four functions that
+hold no state: one named method of one storage area, bound to it; random bytes from the host's
+`crypto`, or none (no other source is tried); a lowercase hex encoder; and a target's storage
+key, `<prefix>|<uri>|<db>` with the URI and the database percent-encoded. Each of the three
+modules keeps its own key prefix, its own `try` around every storage call, and its own answer
+when the host fails: an anonymous connect, no claim code, a transient sign-in error.
 
 A server that admits only players who own the game refuses `join_game` with
 `ownership required`. `connect` sends no `join_game` from an anonymous connection once
