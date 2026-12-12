@@ -598,6 +598,12 @@ left a stranger 1 of its 20 rows over `/sql` and in a subscription, while the ow
   declares none and its definition has the same sections as with it off
   (`docs/spacetimedb-2.16.md`). The deletion-gate census in
   `server-module/src/privacy_enforcement_tests.rs` refuses a `procedure` attribute.
+  The same two recipes refuse a built module that imports the host call
+  `volatile_nonatomic_schedule_immediate` (`findModuleImportViolations`), which runs a reducer as
+  the database identity and so past every scheduler-only guard. The definition does not show a
+  call, so they read the module's WebAssembly imports. The builds that `just build`,
+  `just playtest-up` and `just gen` make are not checked; `just ci` checks the build that names
+  no feature.
 - _The door._ An unadmitted identity can call nothing but its own unbind, so admission is granted
   by reducers only the owner can call, each taking the joiner's identity as an argument: the admit
   list of `set_world_access`, and under `Allowlist` the relayed bind. No reducer takes a password, a

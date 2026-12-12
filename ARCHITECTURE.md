@@ -2505,6 +2505,10 @@ HTTP handler, an HTTP route, a row filter, a procedure not in `ALLOWED_PROCEDURE
 account checks in `account_checks.rs`), a schedule not in `ALLOWED_SCHEDULES`, at any
 submodule depth, and any section kind it does not know. `just module-definition` (in `just
 ci`) applies it to the default build and `just release-module` to each artefact it makes.
+Before reading the definition, both recipes compile the built module and refuse one that imports the
+host call in `FORBIDDEN_HOST_IMPORTS`, `volatile_nonatomic_schedule_immediate`, from any import
+namespace (`findModuleImportViolations`, over `WebAssembly.Module.imports`): a call is not in the
+definition.
 The reducer census in `privacy_enforcement_tests.rs` refuses a `procedure` attribute outside
 `account_checks.rs`, and that file's `lpw34_7_unstable` module holds that the native test
 binary links with `unstable` on.
