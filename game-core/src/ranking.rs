@@ -68,6 +68,8 @@ pub fn compute_rating_update(winner_rating: i32, loser_rating: i32) -> (i32, i32
 #[cfg(test)]
 mod tests {
     use super::{apply_elo, compute_rating_update, INITIAL_RATING};
+    use super::{ladder_order, ladder_top, LadderEntry, LEADERBOARD_TOP_K};
+    use core::cmp::{Ordering, Reverse};
     use proptest::prelude::*;
 
     // -----------------------------------------------------------------------
@@ -442,6 +444,296 @@ mod tests {
                     winner, loser, delta_at, winner - 25, loser, delta_minus_25
                 );
             }
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // The ladder order and the top-K window
+    // -----------------------------------------------------------------------
+
+    /// A ladder row; the identity type is a parameter so a test can pick one whose `Ord` is not
+    /// its field's natural order.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct Row<I> {
+        rating: i32,
+        name: String,
+        id: I,
+    }
+
+    impl<I: Ord> LadderEntry for Row<I> {
+        type Identity = I;
+        fn rating(&self) -> i32 {
+            self.rating
+        }
+        fn name(&self) -> &str {
+            &self.name
+        }
+        fn identity(&self) -> &I {
+            &self.id
+        }
+    }
+
+    fn row<I>(id: I, name: &str, rating: i32) -> Row<I> {
+        Row {
+            rating,
+            name: name.to_owned(),
+            id,
+        }
+    }
+
+    fn ids<I: Clone>(rows: &[Row<I>]) -> Vec<I> {
+        rows.iter().map(|r| r.id.clone()).collect()
+    }
+
+    /// The ladder key, written apart from `ladder_order`: rating descending, then the name's
+    /// UTF-16 code units ascending, then the identity ascending.
+    fn ladder_key<I: Clone>(r: &Row<I>) -> (Reverse<i32>, Vec<u16>, I) {
+        (
+            Reverse(r.rating),
+            r.name.encode_utf16().collect(),
+            r.id.clone(),
+        )
+    }
+
+    /// A name made of the code point `lead` followed by "x".
+    fn name_led_by(lead: u32) -> String {
+        let c = char::from_u32(lead).expect("a scalar value");
+        format!("{c}x")
+    }
+
+    /// Random ladder rows over a few ratings (with both i32 extremes), names drawn from ASCII,
+    /// U+E000, U+FF21 and supplementary-plane letters, and four identities, so ties are common.
+    fn ladder_row() -> impl Strategy<Value = Row<u8>> {
+        let rating = prop_oneof![Just(i32::MIN), Just(i32::MAX), -2_i32..=2];
+        let lead = prop::sample::select(vec![0x61_u32, 0x62, 0xE000, 0xFF21, 0x1D400, 0x10FFFF]);
+        let name = prop::collection::vec(lead, 0..3).prop_map(|cs| {
+            cs.into_iter()
+                .map(|c| char::from_u32(c).expect("a scalar value"))
+                .collect::<String>()
+        });
+        (rating, name, 0_u8..4).prop_map(|(rating, name, id)| Row { rating, name, id })
+    }
+
+    /// The board's window is 100 rows.
+    ///
+    /// kills: K = 99 or 101, or any other value.
+    #[test]
+    fn leaderboard_top_k_is_100_rb156_2() {
+        assert_eq!(std::hint::black_box(LEADERBOARD_TOP_K), 100);
+    }
+
+    /// `ladder_order` ranks by rating descending, then name ascending, then identity ascending,
+    /// returns `Equal` only for rows equal in all three, and swapping the arguments reverses it.
+    ///
+    /// kills: rating ascending; the name compared after the identity or descending; the
+    /// identity ignored or descending; a case-folding or locale name compare; a comparator that
+    /// is not antisymmetric.
+    #[test]
+    fn ladder_order_ranks_rating_then_name_then_identity_rb156_2() {
+        let cases: [(Row<u8>, Row<u8>, Ordering, &str); 6] = [
+            (
+                row(1, "Zed", 1001),
+                row(0, "Ann", 1000),
+                Ordering::Less,
+                "the higher rating first, whatever the name and identity",
+            ),
+            (
+                row(9, "Ann", 1000),
+                row(0, "Bob", 1000),
+                Ordering::Less,
+                "equal rating: the name decides before the identity",
+            ),
+            (
+                row(0, "Ann", 1000),
+                row(1, "Ann", 1000),
+                Ordering::Less,
+                "equal rating and name: the identity ascending",
+            ),
+            (
+                row(5, "", 1000),
+                row(0, "A", 1000),
+                Ordering::Less,
+                "the empty name before any other",
+            ),
+            (
+                row(1, "Bob", 1000),
+                row(0, "alice", 1000),
+                Ordering::Less,
+                "code units, case-sensitive: 'B' (0x42) before 'a' (0x61)",
+            ),
+            (
+                row(3, "Ann", 1000),
+                row(3, "Ann", 1000),
+                Ordering::Equal,
+                "equal in all three",
+            ),
+        ];
+        for (a, b, want, label) in &cases {
+            assert_eq!(ladder_order(a, b), *want, "{label}");
+            assert_eq!(ladder_order(b, a), want.reverse(), "{label}, swapped");
+        }
+    }
+
+    /// The i32 extremes order correctly against each other and against small ratings.
+    ///
+    /// kills: a comparison by subtracting ratings in i32 (it overflows: a panic in a debug build,
+    /// a wrapped sign in a release build).
+    #[test]
+    fn ladder_order_orders_the_i32_extremes_rb156_2() {
+        let max = row(0_u8, "a", i32::MAX);
+        let min = row(1_u8, "a", i32::MIN);
+        let neg_one = row(2_u8, "a", -1);
+        let one = row(3_u8, "a", 1);
+        assert_eq!(ladder_order(&max, &min), Ordering::Less, "MAX above MIN");
+        assert_eq!(ladder_order(&min, &max), Ordering::Greater, "MIN below MAX");
+        assert_eq!(ladder_order(&min, &one), Ordering::Greater, "MIN below 1");
+        assert_eq!(
+            ladder_order(&neg_one, &max),
+            Ordering::Greater,
+            "-1 below MAX"
+        );
+        assert_eq!(ladder_order(&max, &neg_one), Ordering::Less, "MAX above -1");
+        assert_eq!(
+            ids(&ladder_top(vec![min, neg_one, max, one], 4)),
+            vec![0, 3, 2, 1],
+            "MAX, 1, -1, MIN"
+        );
+    }
+
+    /// `ladder_top` returns at most `k` rows in ladder order for input lengths 0, 1, k and k + 1,
+    /// for k = 0 and for k above the length, whatever order the input arrives in. An empty name
+    /// sorts before "Ann"; the two "Ann" rows at one rating are ordered by identity.
+    ///
+    /// kills: no truncation to `k`; a `len > k` guard written `>=` (len == k cut short); a panic
+    /// at k = 0 or on an empty input; the rating sorted ascending; the name sorted descending or
+    /// ignored; the identity tie-break missing (input order leaks through).
+    #[test]
+    fn ladder_top_lists_at_most_k_in_ladder_order_rb156_2() {
+        let bob = || row(2_u8, "Bob", 1300);
+        let empty = || row(5_u8, "", 1200);
+        let ann1 = || row(1_u8, "Ann", 1200);
+        let ann3 = || row(3_u8, "Ann", 1200);
+        let zoe = || row(4_u8, "Zoe", -5);
+        let all = || vec![zoe(), ann3(), bob(), empty(), ann1()];
+        // Bob; at 1200 the empty name, then "Ann" (1 before 3); Zoe.
+        let ladder = vec![2_u8, 5, 1, 3, 4];
+        let cases: [(&str, Vec<Row<u8>>, usize, Vec<u8>); 9] = [
+            ("no rows", vec![], 3, vec![]),
+            ("one row", vec![zoe()], 3, vec![4]),
+            (
+                "len == k",
+                vec![ann1(), empty(), bob()],
+                3,
+                ladder[..3].to_vec(),
+            ),
+            (
+                "len == k + 1: the last one is cut",
+                vec![ann3(), ann1(), empty(), bob()],
+                3,
+                ladder[..3].to_vec(),
+            ),
+            ("k = 0", all(), 0, vec![]),
+            ("k = 0 over no rows", vec![], 0, vec![]),
+            ("len == k, all five", all(), 5, ladder.clone()),
+            ("len == k + 1, all five", all(), 4, ladder[..4].to_vec()),
+            ("k above the length", all(), 10, ladder),
+        ];
+        for (label, input, k, want) in cases {
+            assert_eq!(ids(&ladder_top(input, k)), want, "{label}");
+        }
+    }
+
+    /// Names compare by UTF-16 code units: at one rating, a name led by U+1D400 (a surrogate
+    /// pair from 0xD835) ranks before one led by U+FF21 (0xFF21), which UTF-8 byte order and
+    /// code-point order both put first; "zz" (0x007A) ranks before both. The identities are
+    /// chosen so neither identity order matches the expected one.
+    ///
+    /// kills: names compared as Rust strings (bytes) or by chars; the identity standing in for
+    /// the name, ascending or descending.
+    #[test]
+    fn ladder_top_orders_names_by_utf16_code_units_rb156_2() {
+        let supplementary = name_led_by(0x1D400);
+        let fullwidth = name_led_by(0xFF21);
+        assert!(
+            fullwidth < supplementary,
+            "fixture: byte order puts the U+FF21 name first"
+        );
+        assert!(
+            fullwidth.chars().lt(supplementary.chars()),
+            "fixture: code-point order puts the U+FF21 name first"
+        );
+        let input = vec![
+            row(1_u8, &fullwidth, 900),
+            row(5_u8, "zz", 900),
+            row(9_u8, &supplementary, 900),
+        ];
+        assert_eq!(
+            ladder_order(&input[2], &input[0]),
+            Ordering::Less,
+            "the U+1D400 name above the U+FF21 name"
+        );
+        assert_eq!(
+            ids(&ladder_top(input, 3)),
+            vec![5, 9, 1],
+            "\"zz\", then the U+1D400 name, then the U+FF21 name"
+        );
+    }
+
+    /// A full tie on rating and name is broken by the identity type's `Ord`: with
+    /// `Reverse<u8>` identities the larger inner value ranks first, and k = 3 cuts the row
+    /// that `Ord` puts last.
+    ///
+    /// kills: the tie left in input order; the identity compared descending; k cutting the
+    /// first rather than the last.
+    #[test]
+    fn ladder_top_breaks_a_full_tie_by_the_identity_ord_rb156_2() {
+        let input = || {
+            vec![
+                row(Reverse(1_u8), "Twin", 500),
+                row(Reverse(9_u8), "Twin", 500),
+                row(Reverse(5_u8), "Twin", 500),
+                row(Reverse(7_u8), "Twin", 500),
+            ]
+        };
+        assert_eq!(
+            ids(&ladder_top(input(), 4)),
+            vec![Reverse(9), Reverse(7), Reverse(5), Reverse(1)],
+            "the four tied rows in the identity's Ord"
+        );
+        assert_eq!(
+            ids(&ladder_top(input(), 3)),
+            vec![Reverse(9), Reverse(7), Reverse(5)],
+            "k = 3 cuts the row the Ord puts last"
+        );
+    }
+
+    proptest! {
+        /// For any rows and any k, `ladder_top` is the first k of the rows sorted by the
+        /// independently written ladder key.
+        ///
+        /// kills: any order other than rating desc / UTF-16 name asc / identity asc; a wrong
+        /// cut (k - 1, k + 1, none); rows dropped or duplicated.
+        #[test]
+        fn prop_ladder_top_is_the_first_k_by_the_ladder_key_rb156_2(
+            rows in prop::collection::vec(ladder_row(), 0..24),
+            k in 0_usize..30,
+        ) {
+            let mut want = rows.clone();
+            want.sort_by_key(ladder_key);
+            want.truncate(k);
+            prop_assert_eq!(ladder_top(rows, k), want);
+        }
+
+        /// For any two rows, `ladder_order` agrees with the independently written ladder key.
+        ///
+        /// kills: any comparator that disagrees with the key on some pair, including one that
+        /// is not antisymmetric or overflows at the i32 extremes.
+        #[test]
+        fn prop_ladder_order_matches_the_ladder_key_rb156_2(
+            a in ladder_row(),
+            b in ladder_row(),
+        ) {
+            prop_assert_eq!(ladder_order(&a, &b), ladder_key(&a).cmp(&ladder_key(&b)));
         }
     }
 }
