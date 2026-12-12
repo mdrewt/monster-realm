@@ -10327,93 +10327,307 @@ mod character_owner {
         const MONTH_MS: i64 = 30 * 24 * 60 * 60 * 1_000;
 
         /// Whatever alice's account row says (entitled or not, checked a month ago or seconds
-        /// ago, its re-check armed or not), her unbind as a character owner of either shape
-        /// answers `Ok` and erases her account row, re-check, admission row, binding, nonce,
-        /// listed handle and character rows, so she owns no character afterwards; bob, owning a
-        /// character of the same shape, keeps every row byte for byte, and every other table
-        /// holds what it held.
+        /// ago, its re-check armed or not), and whether or not she also holds a binding and a
+        /// nonce, her unbind as a character owner of either shape answers `Ok` and erases her
+        /// account row, re-check, admission row, binding and nonce if any, listed handle and
+        /// character rows, so she owns no character afterwards; bob, owning a character of the
+        /// same shape, keeps every row byte for byte, and every other table holds what it held.
         ///
         /// kills: the sweep run only for an entitled row (`owns_character && row.entitled`, an
         /// unentitled owner keeps its character rows); the sweep decided on the row's age or on
-        /// an armed re-check; `forget_account` run for a character owner under any of those rows.
+        /// an armed re-check; the sweep run only for a caller that also holds a binding (a
+        /// checked-in owner with no binding keeps its character rows); `forget_account` run for
+        /// a character owner under any of those rows.
         #[test]
         fn the_unbind_sweeps_a_character_owner_whatever_its_account_row_says_wr261211d_1() {
             for shape in SHAPES {
                 for entitled in [false, true] {
                     for checked_at_ms in [BIND_AT - MONTH_MS, T0 - 9_000] {
                         for armed in [false, true] {
-                            let label = format!(
-                                "{shape:?}, entitled {entitled}, checked at {checked_at_ms}, \
-                                 re-check armed {armed}"
-                            );
-                            let fx = fixture();
-                            let (w, chars, s) = sweep_world(&fx, WorldAccessRule::Open);
-                            assert_eq!(
-                                w.accounts.remove(alice()),
-                                1,
-                                "{label}: fixture: alice's row is replaced"
-                            );
-                            let row = account_row(alice(), HANDLE, entitled, checked_at_ms);
-                            w.accounts.seed(&row);
-                            if !armed {
-                                assert_eq!(
-                                    w.rechecks.remove(alice()),
-                                    1,
-                                    "{label}: fixture: alice's re-check is disarmed"
+                            for bound in [true, false] {
+                                sweeps_whatever_the_row_says(
+                                    shape,
+                                    entitled,
+                                    checked_at_ms,
+                                    armed,
+                                    bound,
                                 );
                             }
-                            give_character(&fx, &chars, bob(), shape);
-                            let bobs = chars.tables();
-                            give_character(&fx, &chars, alice(), shape);
-                            assert_eq!(
-                                w.accounts
-                                    .rows()
-                                    .iter()
-                                    .filter(|r| r.identity == alice())
-                                    .map(enc)
-                                    .collect::<Vec<_>>(),
-                                vec![enc(&row)],
-                                "{label}: fixture: alice's account row as seeded"
-                            );
-                            assert_eq!(
-                                w.rechecks.rows().iter().any(|r| r.identity == alice()),
-                                armed,
-                                "{label}: fixture: alice's re-check armed as seeded"
-                            );
-                            let skip: Vec<&str> =
-                                SWEPT.iter().chain(HOUSEKEEPING.iter()).copied().collect();
-                            fx.reset_writes();
-                            let before = all(&fx, &w, &s);
-                            assert_eq!(
-                                unbind(&fx, alice(), BIND_AT),
-                                Ok(()),
-                                "{label}: the unbind"
-                            );
-                            assert_eq!(
-                                links(&w),
-                                links_of(&[bob()]),
-                                "{label}: alice's account row, re-check, admission row, binding, \
-                                 nonce and listed handle go; bob's stay byte for byte"
-                            );
-                            assert_eq!(
-                                chars.tables(),
-                                bobs,
-                                "{label}: alice's character rows go; bob's stay byte for byte"
-                            );
-                            assert_eq!(
-                                rows_of(&but(&all(&fx, &w, &s), &skip)),
-                                rows_of(&but(&before, &skip)),
-                                "{label}: every other table as it was"
-                            );
-                            assert!(
-                                !owns(&fx, alice()),
-                                "{label}: alice owns no character afterwards"
-                            );
-                            assert!(owns(&fx, bob()), "{label}: bob still owns his");
                         }
                     }
                 }
             }
+        }
+
+        /// One combination of the test above, on its own fixture: alice's account row replaced by one that says `entitled` and
+        /// `checked_at_ms`, her re-check kept only when `armed`, her binding and nonce kept only
+        /// when `bound`.
+        fn sweeps_whatever_the_row_says(
+            shape: Source,
+            entitled: bool,
+            checked_at_ms: i64,
+            armed: bool,
+            bound: bool,
+        ) {
+            let label = format!(
+                "{shape:?}, entitled {entitled}, checked at {checked_at_ms}, \
+                 re-check armed {armed}, bound {bound}"
+            );
+            let fx = fixture();
+            let (w, chars, s) = sweep_world(&fx, WorldAccessRule::Open);
+            assert_eq!(
+                w.accounts.remove(alice()),
+                1,
+                "{label}: fixture: alice's row is replaced"
+            );
+            let row = account_row(alice(), HANDLE, entitled, checked_at_ms);
+            w.accounts.seed(&row);
+            if !armed {
+                assert_eq!(
+                    w.rechecks.remove(alice()),
+                    1,
+                    "{label}: fixture: alice's re-check is disarmed"
+                );
+            }
+            if !bound {
+                assert_eq!(
+                    w.binding.remove(alice()),
+                    1,
+                    "{label}: fixture: alice's binding is removed"
+                );
+                assert_eq!(
+                    w.nonce.remove(alice()),
+                    1,
+                    "{label}: fixture: alice's nonce is removed"
+                );
+            }
+            give_character(&fx, &chars, bob(), shape);
+            let bobs = chars.tables();
+            give_character(&fx, &chars, alice(), shape);
+            assert_eq!(
+                w.accounts
+                    .rows()
+                    .iter()
+                    .filter(|r| r.identity == alice())
+                    .map(enc)
+                    .collect::<Vec<_>>(),
+                vec![enc(&row)],
+                "{label}: fixture: alice's account row as seeded"
+            );
+            assert_eq!(
+                w.rechecks.rows().iter().any(|r| r.identity == alice()),
+                armed,
+                "{label}: fixture: alice's re-check armed as seeded"
+            );
+            let alice_bytes = alice().to_byte_array();
+            assert_eq!(
+                bindings(&w).iter().any(|b| b.0 == alice_bytes),
+                bound,
+                "{label}: fixture: alice holds a binding exactly when bound"
+            );
+            assert_eq!(
+                nonces(&w).iter().any(|n| n.0 == alice_bytes),
+                bound,
+                "{label}: fixture: alice holds a nonce exactly when bound"
+            );
+            assert!(
+                bindings(&w).contains(&bob_binding()) && nonces(&w).contains(&bob_nonce()),
+                "{label}: fixture: bob holds his binding and nonce"
+            );
+            assert!(
+                owns(&fx, alice()),
+                "{label}: fixture: alice owns a character"
+            );
+            let skip: Vec<&str> = SWEPT.iter().chain(HOUSEKEEPING.iter()).copied().collect();
+            fx.reset_writes();
+            let before = all(&fx, &w, &s);
+            assert_eq!(unbind(&fx, alice(), BIND_AT), Ok(()), "{label}: the unbind");
+            assert_eq!(
+                links(&w),
+                links_of(&[bob()]),
+                "{label}: alice's account row, re-check, admission row, binding, nonce and \
+                 listed handle go; bob's stay byte for byte"
+            );
+            assert_eq!(
+                chars.tables(),
+                bobs,
+                "{label}: alice's character rows go; bob's stay byte for byte"
+            );
+            assert_eq!(
+                rows_of(&but(&all(&fx, &w, &s), &skip)),
+                rows_of(&but(&before, &skip)),
+                "{label}: every other table as it was"
+            );
+            assert!(
+                !owns(&fx, alice()),
+                "{label}: alice owns no character afterwards"
+            );
+            assert!(owns(&fx, bob()), "{label}: bob still owns his");
+        }
+
+        /// Alice joins (one starter) and holds an account row and no binding or nonce. She
+        /// unbinds, checks the account in again and joins (one starter), then unbinds a second
+        /// time; carol then checks the same handle in and joins. At the end carol alone owns a
+        /// character under the handle, the account holds exactly 1 monster, no `world_move` row
+        /// exists, and alice holds no row in any table the sweep deletes from.
+        ///
+        /// kills: the sweep run only for a caller that also holds a binding (a checked-in owner
+        /// keeps its character through either unbind, and carol's join starts a second one);
+        /// the second unbind of the same identity not sweeping; a check-in that moves a
+        /// character instead of storing a fresh row.
+        #[test]
+        fn a_checked_in_owner_unbinds_rejoins_and_unbinds_and_the_handle_starts_once_wr261211d_2() {
+            const REJOIN_AT: i64 = CHECK_AT + 1;
+            const SECOND_UNBIND_AT: i64 = CHECK_AT + 2;
+            const CAROL_AT: i64 = CHECK_AT + 3;
+            let fx = fixture();
+            let (w, _chars, s) = sweep_world(&fx, WorldAccessRule::Open);
+            assert!(s.moves.rows().is_empty(), "fixture: no world_move row");
+            assert_eq!(join_kit(&fx, alice(), T0), Ok(()), "fixture: alice joins");
+            assert_eq!(monsters_of(&s, alice()), 1, "fixture: alice's starter");
+            assert_eq!(
+                w.binding.remove(alice()),
+                1,
+                "fixture: alice's binding is removed"
+            );
+            assert_eq!(
+                w.nonce.remove(alice()),
+                1,
+                "fixture: alice's nonce is removed"
+            );
+            assert_eq!(
+                (bindings(&w), nonces(&w)),
+                (vec![bob_binding()], vec![bob_nonce()]),
+                "fixture: alice holds no binding or nonce"
+            );
+            assert!(
+                w.accounts.rows().iter().any(|r| r.identity == alice()),
+                "fixture: alice holds an account row"
+            );
+            let mut entities: Vec<_> = s
+                .player
+                .rows()
+                .iter()
+                .filter(|p| p.identity == alice())
+                .map(|p| p.entity_id)
+                .collect();
+            assert_eq!(entities.len(), 1, "fixture: alice holds a player row");
+
+            assert_eq!(unbind(&fx, alice(), BIND_AT), Ok(()), "the first unbind");
+            assert!(
+                !owns(&fx, alice()),
+                "the first unbind leaves alice no character"
+            );
+            assert_eq!(
+                monsters_of(&s, alice()),
+                0,
+                "the first unbind takes her starter"
+            );
+
+            assert_eq!(
+                check_in(&fx, alice(), CHECK_AT),
+                Ok(true),
+                "alice checks in again"
+            );
+            assert_eq!(
+                join_kit(&fx, alice(), REJOIN_AT),
+                Ok(()),
+                "alice joins again"
+            );
+            assert_eq!(
+                monsters_of(&s, alice()),
+                1,
+                "alice's second join grants one starter"
+            );
+            assert_eq!(
+                bindings(&w),
+                vec![bob_binding()],
+                "fixture: alice rejoined holding no binding"
+            );
+            assert!(
+                w.accounts.rows().iter().any(|r| r.identity == alice()),
+                "fixture: alice's check-in stored an account row"
+            );
+            entities.extend(
+                s.player
+                    .rows()
+                    .iter()
+                    .filter(|p| p.identity == alice())
+                    .map(|p| p.entity_id),
+            );
+            assert_eq!(entities.len(), 2, "fixture: alice holds a player row again");
+
+            assert_eq!(
+                unbind(&fx, alice(), SECOND_UNBIND_AT),
+                Ok(()),
+                "the second unbind"
+            );
+            assert!(
+                !owns(&fx, alice()),
+                "the second unbind leaves alice no character"
+            );
+            assert_eq!(
+                monsters_of(&s, alice()),
+                0,
+                "the second unbind takes her starter"
+            );
+
+            assert_eq!(
+                check_in(&fx, carol(), CAROL_AT),
+                Ok(true),
+                "carol checks in"
+            );
+            assert_eq!(join_kit(&fx, carol(), CAROL_AT + 1), Ok(()), "carol joins");
+
+            assert_eq!(
+                sorted(encs(&w.accounts.rows())),
+                sorted(encs(&[
+                    bob_row(),
+                    WorldAccount {
+                        checked_at_ms: CAROL_AT,
+                        ..fresh_row(carol())
+                    }
+                ])),
+                "the handle's one row is carol's"
+            );
+            assert_eq!(
+                (owns(&fx, alice()), owns(&fx, carol())),
+                (false, true),
+                "exactly one identity owns a character under the handle"
+            );
+            assert_eq!(
+                (monsters_of(&s, alice()), monsters_of(&s, carol())),
+                (0, 1),
+                "the account holds exactly 1 monster, carol's starter"
+            );
+            assert!(
+                s.moves.rows().is_empty(),
+                "no world_move row exists for anyone"
+            );
+            let alice_bytes = alice().to_byte_array();
+            let names_alice = |r: &Vec<u8>| r.windows(alice_bytes.len()).any(|x| x == alice_bytes);
+            for (table, rows, _) in all(&fx, &w, &s) {
+                if CALLER_TABLES.contains(&table) {
+                    assert!(
+                        !rows.iter().any(names_alice),
+                        "alice holds no `{table}` row"
+                    );
+                }
+            }
+            assert!(
+                !s.character
+                    .rows()
+                    .iter()
+                    .any(|c| entities.contains(&c.entity_id)),
+                "no character row of alice's entities"
+            );
+            assert!(
+                !s.intent
+                    .rows()
+                    .iter()
+                    .any(|i| entities.contains(&i.entity_id)),
+                "no move_intent row of alice's entities"
+            );
         }
 
         // --- The reaper's count of purged export chunks ---------------------------------------
