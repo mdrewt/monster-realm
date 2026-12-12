@@ -268,7 +268,7 @@ pub(crate) struct Standing {
     pub facing: Direction,
     /// The start of the latest slot, in server ms.
     slot_start_ms: i64,
-    /// A warp the latest step owes and has not taken yet.
+    /// An effect the latest step owes that has not run yet: a warp, or an encounter countdown.
     effect_pending: bool,
     /// When the latest slot ends, in server ms; 0 when the position is the published row's.
     pub ready_at_ms: i64,
@@ -276,7 +276,8 @@ pub(crate) struct Standing {
 
 impl Standing {
     /// Whether the character is ahead of the present at `now`: its latest slot starts more than
-    /// `EFFECT_LEAD_MS` after `now`, or its latest step owes a warp. A range-gated action is
+    /// `EFFECT_LEAD_MS` after `now`, or its latest step owes an effect (a warp or an encounter
+    /// countdown, until a tick or an input runs it). A range-gated action is
     /// refused `"moving"` then, so nothing acts on a tile further ahead than a door may.
     pub(crate) fn is_moving(&self, now: i64) -> bool {
         self.effect_pending || effect_is_early(self.slot_start_ms, now)

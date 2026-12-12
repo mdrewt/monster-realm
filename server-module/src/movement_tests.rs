@@ -15389,10 +15389,16 @@ mod nh {
             Trade,
             /// The walker's account has a deletion request.
             Gated,
+            /// The walker has no party monster; its public lead level stays where it was.
+            NoParty,
         }
 
         fn impose(cd: &Cd<'_>, blocker: Blocker) {
             match blocker {
+                Blocker::NoParty => {
+                    assert_eq!(cd.w.monsters.remove(LEAD), 1, "the lead is removed");
+                    assert_eq!(cd.w.pubs.remove(LEAD), 1, "with its public row");
+                }
                 Blocker::Fainted => change_lead(cd, |m| m.current_hp = 0),
                 Blocker::Trade => cd.w.offers.seed(&tt::offer(1, a(), b(), vec![LEAD])),
                 Blocker::Gated => cd.w.accounts.seed(&crate::accounts::requested_deletion(
@@ -15404,6 +15410,7 @@ mod nh {
 
         fn lift(cd: &Cd<'_>, blocker: Blocker) {
             match blocker {
+                Blocker::NoParty => cd.w.seed_monster(&bt16_lead()),
                 Blocker::Fainted => change_lead(cd, |m| m.current_hp = m.stat_hp),
                 Blocker::Trade => assert_eq!(cd.w.offers.remove(1), 1, "the offer is withdrawn"),
                 Blocker::Gated => assert_eq!(
@@ -15553,6 +15560,77 @@ mod nh {
                 2 * c,
                 &[(c, 0, true), (c, 0, true), (0, 0, false)],
             );
+        }
+
+        /// A walker with no party monster: each grass step is paid down to 0 and the walker is
+        /// disarmed, with no battle, no log line and no other row changed.
+        #[test]
+        fn a_walker_with_no_party_monster_pays_its_grass_steps_and_starts_and_logs_nothing_wr261204_l2(
+        ) {
+            log::set_logger(&MV_LOGS).expect("no logger installed in this test process (nextest)");
+            log::set_max_level(log::LevelFilter::Info);
+            let c = grass_cost();
+            assert_refused_walk(
+                Blocker::NoParty,
+                3 * c,
+                &[
+                    (2 * c, 0, false),
+                    (c, 0, false),
+                    (0, 0, false),
+                    (0, 0, false),
+                ],
+            );
+        }
+
+        /// A player with no budget row whose accepted inputs cost nothing (two floor steps, a
+        /// turn in place) gets no row: no write to `encounter_budget` in any of those calls.
+        #[test]
+        fn uncosted_inputs_of_a_player_with_no_budget_row_create_no_row_wr261204_l2() {
+            let (p, d) = plain_run3();
+            let fx = fixture();
+            let cd = cd_world(&fx);
+            walker_on(&cd, 0, p, d);
+            let inputs = [
+                (
+                    "the first floor step",
+                    MoveInput::Step(d),
+                    T0,
+                    Some(p.step(d)),
+                ),
+                (
+                    "the second floor step",
+                    MoveInput::Step(d),
+                    T0 + 200,
+                    Some(p.step(d).step(d)),
+                ),
+                (
+                    "a turn in place",
+                    MoveInput::Face(across(d)),
+                    T0 + 400,
+                    Some(p.step(d).step(d)),
+                ),
+            ];
+            for (seq, (label, input, now, pos)) in (1u64..).zip(inputs) {
+                fx.reset_writes();
+                assert_eq!(send(&fx, input, seq, now), Ok(()), "{label} is accepted");
+                assert_eq!(
+                    intent_row(&cd.w, WALKER).pos,
+                    pos,
+                    "{label}: PRECONDITION: the input is applied"
+                );
+                assert_eq!(
+                    fx.writes_to("encounter_budget"),
+                    0,
+                    "{label}: no budget write"
+                );
+                assert_eq!(budget_of(&cd, a()), None, "{label}: no budget row");
+                assert_eq!(
+                    budget_bytes(&cd),
+                    Vec::<Vec<u8>>::new(),
+                    "{label}: the table stays empty"
+                );
+            }
+            assert_eq!(walker_anchors(&cd.w), 0, "no battle");
         }
 
         /// The walker brought to an owed battle under `blocker`, the blocker lifted: the input that
@@ -15801,6 +15879,67 @@ mod nh {
                 walker_anchors(&cd.w),
                 1,
                 "the fourth input after it starts the battle"
+            );
+        }
+
+        /// One turn in place that finds another character, another zone or another lead level
+        /// stores the walker's own `seen_*`, while budget, grace (back to 4) and armed come out
+        /// as they were seeded.
+        #[test]
+        fn a_relatching_turn_stores_the_new_seen_triple_when_the_countdown_comes_out_equal_wr261204_l4(
+        ) {
+            let reveal = reveal_of(&grass_rate(RATE));
+            let (e, z, l) = home();
+            let (p, d) = adjacent_grass_pair();
+            let cases: [(&str, Seen); 3] = [
+                ("another character", (e + 1, z, l)),
+                ("another zone", (e, z + 1, l)),
+                ("another lead level", (e, z, l + 1)),
+            ];
+            for (label, seen) in cases {
+                let fx = fixture();
+                let cd = cd_world(&fx);
+                walker_on(&cd, 0, p, d);
+                seed_budget(&cd, reveal, 4, true, seen);
+                let mut sh = Shuttle::new(p, d);
+                sh.turn(&fx, T0);
+                assert_eq!(walker_anchors(&cd.w), 0, "{label}: the turn starts nothing");
+                assert_eq!(
+                    budget_now(&cd),
+                    (reveal, 4, true, WALKER, 0, lead_level()),
+                    "{label}: the row holds the walker's own seen_* after the turn"
+                );
+            }
+        }
+
+        /// After a turn relatches a row last counted for another character, the next tick
+        /// publishes that row's hint on the walker's character row; before the turn it publishes
+        /// none.
+        #[test]
+        fn after_a_relatching_turn_the_tick_publishes_the_rows_hint_wr261204_l4() {
+            let reveal = reveal_of(&grass_rate(RATE));
+            let (e, z, l) = home();
+            let (p, d) = adjacent_grass_pair();
+            let fx = fixture();
+            let cd = cd_world(&fx);
+            walker_on(&cd, 0, p, d);
+            seed_budget(&cd, reveal, 4, true, (e + 1, z, l));
+            bt16_tick(&fx, T0 - 100);
+            assert_eq!(
+                char_row(&cd.w, WALKER).encounter_hint,
+                None,
+                "control: before the turn the row last counted another character"
+            );
+            let mut sh = Shuttle::new(p, d);
+            sh.turn(&fx, T0);
+            bt16_tick(&fx, T0 + 100);
+            assert_eq!(
+                char_row(&cd.w, WALKER).encounter_hint,
+                Some(EncounterHint {
+                    left: reveal,
+                    grace: 4
+                }),
+                "the tick after the turn publishes the relatched row's hint"
             );
         }
 
@@ -16144,6 +16283,75 @@ mod nh {
                     left: 2 * c,
                     grace: 1
                 })
+            );
+        }
+
+        /// With the latest step's countdown deferred and the public lead level changed after the
+        /// row last counted, the tick's hint is that step's countdown with the relatch applied
+        /// (budget less its cost, grace 4), while the budget row is unchanged; at due the row
+        /// becomes that hint.
+        #[test]
+        fn with_a_countdown_pending_the_hint_applies_a_lead_level_relatch_wr261204_l3() {
+            let c = grass_cost();
+            let lvl = lead_level();
+            let up = lvl + 1;
+            let fx = fixture();
+            let cd = cd_world(&fx);
+            let (p, d) = grass_run3();
+            walker_on(&cd, 0, p, d);
+            seed_budget(&cd, 4 * c, 1, true, home());
+            assert_eq!(
+                send(&fx, MoveInput::Step(d), 1, T0),
+                Ok(()),
+                "the first step"
+            );
+            assert_eq!(
+                budget_now(&cd),
+                (3 * c, 0, true, WALKER, 0, lvl),
+                "PRECONDITION: the first step's countdown ran"
+            );
+            change_lead(&cd, move |m| m.level = up);
+            assert_eq!(
+                send(&fx, MoveInput::Step(d), 2, T0 + 10),
+                Ok(()),
+                "the second step"
+            );
+            assert_eq!(
+                intent_row(&cd.w, WALKER).pending_effect,
+                Some(PendingEffect {
+                    kind: EffectKind::Encounter,
+                    due_ms: DUE,
+                    slot_ms: SLOT,
+                }),
+                "PRECONDITION: the second step's countdown waits"
+            );
+            fx.reset_writes();
+            bt16_tick(&fx, T0 + 20);
+            assert_eq!(fx.writes_to("encounter_budget"), 0, "no budget write");
+            let ch = char_row(&cd.w, WALKER);
+            let to = p.step(d).step(d);
+            assert_eq!(
+                (ch.tile_x, ch.tile_y, ch.encounter_hint),
+                (
+                    to.x,
+                    to.y,
+                    Some(EncounterHint {
+                        left: 2 * c,
+                        grace: 4
+                    })
+                ),
+                "the hint is the second step's countdown with the lead level relatched"
+            );
+            assert_eq!(
+                budget_now(&cd),
+                (3 * c, 0, true, WALKER, 0, lvl),
+                "the budget row is unchanged before due"
+            );
+            bt16_tick(&fx, DUE);
+            assert_eq!(
+                budget_now(&cd),
+                (2 * c, 4, true, WALKER, 0, up),
+                "at due the row is the hint"
             );
         }
 

@@ -1775,9 +1775,9 @@ fn anchor_monster(m: &Monster, species: &Species) -> BattleMonster {
 /// refusal is decided.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum WildStartRefusal {
-    /// A state ordinary play leaves a walker in: deletion requested, already in a battle, a
-    /// party monster held by a trade, no conscious party monster. The caller starts nothing
-    /// and logs nothing.
+    /// A state ordinary play leaves a walker in: deletion requested, no party monster, already
+    /// in a battle, a party monster held by a trade, no conscious party monster. The caller
+    /// starts nothing and logs nothing.
     Routine(String),
     /// Anything else: content, stored data or a `forced_pack` the start cannot use. The
     /// caller logs it.
@@ -1804,17 +1804,17 @@ pub(crate) struct WildPrepared {
 }
 
 /// Whether `player` can start a wild battle now, and what the start needs if so. Every refusal
-/// that depends on the player's own state is here, classed: a deletion requested, already in a
-/// battle, a party monster held by a trade and no conscious party monster are `Routine`; a
-/// party the stored rows cannot give (none, too large, a duplicate, a missing or foreign
-/// monster, no character) is a `Fault`. Reads only.
+/// that depends on the player's own state is here, classed: a deletion requested, no party
+/// monster (a player may box them all), already in a battle, a party monster held by a trade
+/// and no conscious party monster are `Routine`; a party the stored rows cannot give (too
+/// large, a duplicate, a missing or foreign monster, no character) is a `Fault`. Reads only.
 pub(crate) fn wild_preflight(
     ctx: &ReducerContext,
     player: Identity,
 ) -> Result<WildPrepared, WildStartRefusal> {
     require_subject_not_deleting(ctx, player).map_err(WildStartRefusal::Routine)?;
     let Some((party_ids, lead_level)) = lead_party(ctx, player) else {
-        return Err(WildStartRefusal::Fault("no party monster".to_string()));
+        return Err(WildStartRefusal::Routine("no party monster".to_string()));
     };
     check_party_size(party_ids.len())?;
     for (i, mid) in party_ids.iter().enumerate() {

@@ -943,6 +943,9 @@ fn step_cost(reads: &StepReads, map: &TileMap, prev: TilePos, pos: TilePos) -> u
 /// The encounter budget the step that put `intent` on its private tile costs a player whose
 /// lead level is `lead_level` in a zone whose table is `table`: the cost of entering that tile
 /// from the one behind it. 0 for a row with no private tile or a zone with no map.
+///
+/// The tile behind the facing is not where a jump began; the cost is the same, because
+/// `encounter_step_cost` reads only that the tile changed and the kind of the tile entered.
 fn latest_step_cost(intent: &MoveIntent, table: Option<&EncounterTable>, lead_level: u8) -> u32 {
     let (Some(pos), Ok(map)) = (
         intent.pos,
@@ -1073,8 +1076,9 @@ fn owed_warp(intent: &MoveIntent) -> Option<(u32, TilePos)> {
 /// returned it, the seq already advanced) and write the row. `reducer` names the caller in the
 /// reject log; `allowance_left` is the battle half of the intake check.
 ///
-/// Refused, nothing written: `"relocating"` while a relocation waits for the tick,
-/// `"effect pending"` while a warp or a countdown the latest step owes is not due yet, `"too early"` when the
+/// Refused, and what the call wrote is rolled back with it: `"relocating"` while a relocation waits for the tick,
+/// `"effect pending"` while a warp or a countdown the latest step owes is not due yet,
+/// `"too early"` when the
 /// move's slot would start more than `TOO_EARLY_MS` ahead (`game_core::next_slot`),
 /// `"no character"` when the row's character is gone, and the map error of a zone with no map.
 ///
@@ -1137,6 +1141,7 @@ fn apply_at_accept(
                 // The row is stored first: a battle the countdown starts works on the stored
                 // row, and what it leaves there (the allowance, no held direction, a closed
                 // ledger) is read back below.
+                // As with a waited warp, a stop made here carries this input's seq.
                 intent.pending_effect = None;
                 intent = write_intent(ctx, intent, None);
                 if count_pending(ctx, &intent, now) {
@@ -1146,7 +1151,10 @@ fn apply_at_accept(
                         .entity_id()
                         .find(intent.entity_id)
                         .unwrap_or(intent);
-                    // This input arrives in the battle: the allowance just set admits it.
+                    // This input arrives in the battle: the allowance just set admits it. The
+                    // start left at least 1: no accepted move is ahead of a step whose
+                    // countdown is due. A refusal here would roll the start back with it, and
+                    // the tick would run the countdown the row still owes.
                     let Some(left) = intent.lock_allowance.checked_sub(1) else {
                         return refuse("cannot move during an ongoing battle");
                     };
@@ -1493,7 +1501,7 @@ static WILD_START_ERR_LIMITER: RateLimiter = RateLimiter::new();
 /// position, `move_queue`, `acked_seq` and `encounter_hint` it carries are always
 /// from one `move_intent` row and the `encounter_budget` row as that row's inputs
 /// left it, in one write. The tick writes `encounter_budget` only through a
-/// countdown it runs: one that waited, or a drained input's.
+/// countdown it runs: one that waited, a waited warp's, or a drained input's.
 #[spacetimedb::reducer]
 pub fn movement_tick(ctx: &ReducerContext, sched: MovementTickSchedule) -> Result<(), String> {
     if ctx.sender() != ctx.database_identity() {

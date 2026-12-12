@@ -425,7 +425,7 @@ its slot runs and `Idle` from its end, and the slot's start as `move_started_at_
 start counts the moves that start after it (`game_core::future_slots`) where the queue path
 counts the queue. The range and reach checks and the position a disconnect saves read the
 private tile (`guards::standing`); a range-gated action is refused `"moving"` while a party's
-latest slot starts more than `EFFECT_LEAD_MS` ahead or it owes a warp; and
+latest slot starts more than `EFFECT_LEAD_MS` ahead or it owes a warp or an encounter countdown; and
 `last_position.ready_at_ms` carries the latest slot's end into the next join, whose first move
 is dated no earlier. A row that holds queued inputs stays on the queue path until they drain.
 Under `Tick` none of this runs: no row holds walk state, `guards::standing` is the `character`

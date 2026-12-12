@@ -80,9 +80,10 @@ pub struct Character {
 /// tick finds a character's row by it, so a row publishes no hint for a character it has not
 /// counted an input of.
 ///
-/// A row is created by a player's first costed step. It is written only by the countdown of
-/// an accepted input (`movement::count_down`), which the zone tick runs for a step whose
-/// countdown waited (`EffectKind::Encounter`) and for a step it drains from a queue.
+/// A row is created by a player's first costed step. It is written by the countdown of an
+/// accepted input (`movement::count_down`), which the zone tick runs for a step whose
+/// countdown waited (`EffectKind::Encounter`), for a warp that waited and for a step it drains
+/// from a queue; and an account move or claim rekeys it (`movement::rekey_encounter_budget`).
 #[spacetimedb::table(accessor = encounter_budget)]
 pub struct EncounterBudget {
     #[primary_key]

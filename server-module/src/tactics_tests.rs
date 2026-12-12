@@ -2291,7 +2291,7 @@ fn start_refuses_bad_packs_busy_or_unfit_parties_and_writes_nothing_bt8_2() {
             }
         },
     );
-    assert_start_refused("no party", None, fault("no party monster"), |_, _| {});
+    assert_start_refused("no party", None, routine("no party monster"), |_, _| {});
     assert_start_refused(
         "party monster in a trade",
         None,

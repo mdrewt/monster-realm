@@ -3510,7 +3510,7 @@ The server keeps one private `encounter_budget` row a player: a budget drawn fro
 stream (`game_core::draw_budget`, an exponential variate), a grace count, whether the player can
 battle now, and the character, zone and lead level the countdown last saw. Each accepted step
 onto an encounter tile takes that tile's cost off the budget (`taming::encounter_step_cost`), and
-a wild battle starts on the costed step that finds the budget at 0, the grace at 0 and the player
+a wild battle starts on the costed step that leaves the budget at 0, the grace at 0 and the player
 able to battle; the next budget is drawn then. The rule is `game_core::countdown_step`; the shell
 is `movement::count_down`. The chance a given step starts a battle is the one the per-step roll
 gave, apart from the steps a grace holds a battle off.
@@ -3526,8 +3526,8 @@ measured accepted past the newest own row (`docs/remote-timeline.md`).
 
 A costed step whose slot starts more than `EFFECT_LEAD_MS` ahead is not counted when accepted:
 it is recorded as `move_intent.pending_effect` (`Encounter`) and counted by the first tick or
-accepted input at or after the slot starts; an input before then is refused `"effect pending"`.
-A player who disconnects before then loses the row with the step uncounted.
+accepted input no earlier than `EFFECT_LEAD_MS` before the slot starts; an input before then is refused `"effect pending"`.
+A player who disconnects or is relocated (a whiteout) before then has the step uncounted.
 
 A budget is spent while the player cannot battle and stays at 0 until they can: the encounter is
 owed, not lost. The countdown is rekeyed with the account on a claim and erased with it. The
