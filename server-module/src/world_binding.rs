@@ -102,6 +102,10 @@ pub(crate) const REJECT_NO_BINDING: &str = "that identity holds no world binding
 pub(crate) const REJECT_UNBIND_OWNS_CHARACTER: &str =
     "this identity plays a character here; its account stays linked to it";
 
+/// The unbind of a caller that is in an ongoing battle or a trade.
+pub(crate) const REJECT_UNBIND_NOT_NOW: &str =
+    "this identity is in a battle or a trade; unlink when it ends";
+
 /// A signature check hashes the whole token, so its cost grows with the token's length and a
 /// token that fails costs what a valid one costs. An attestation at the account service's
 /// bounds for a world's name, a nonce and a subject is about 1.6 KB.

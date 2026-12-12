@@ -6913,12 +6913,12 @@ mod names_reset_the_host_check {
 }
 
 // =====================================================================================
-// An identity that owns a character keeps its checked account: its own unbind is refused, and
-// the owner's drop keeps the row and withdraws what admits the identity.
+// An identity that owns a character: its own unbind erases it from the world with the
+// account-deletion sweep, and the owner's drop keeps its checked account and withdraws what
+// admits the identity.
 // =====================================================================================
 
 mod character_owner {
-    use super::super::REJECT_UNBIND_OWNS_CHARACTER;
     use super::*;
     use crate::guards::REJECT_DELETION_GATED;
     use crate::native_host_tests::{Caller, HttpAnswer, HttpQueue};
@@ -6949,8 +6949,8 @@ mod character_owner {
     /// character and holds a binding, a nonce and an admission row.
     const BINDING_NONCE_AND_ADMISSION: [&str; 3] =
         ["world_binding", "world_bind_nonce", "world_admission"];
-    /// The tables either call changes for an identity holding a binding and a nonce and no
-    /// account row.
+    /// The tables the owner's drop changes for a character owner holding a binding and a nonce
+    /// and no account row.
     const BINDING_AND_NONCE: [&str; 2] = ["world_binding", "world_bind_nonce"];
     /// The tables either call changes for an identity holding an account row, a re-check, an
     /// admission row, a binding and a nonce, and no character.
@@ -7422,145 +7422,64 @@ mod character_owner {
         );
     }
 
-    /// `reducer` on `who`, a character owner (not the world's owner) holding an account row,
-    /// an admission row and a listed handle: its own unbind is refused with nothing written;
-    /// the owner's drop answers `Ok` and writes nothing outside [`DROP_CHANGES`], so its
-    /// account row and re-check stay byte for byte, and of the rows in those tables only its
-    /// handle on the list, its admission row, and its binding and nonce when held, go.
-    fn assert_kept(
-        fx: &Fixture,
-        w: &W<'_>,
-        chars: &Chars<'_>,
-        reducer: Reducer,
-        who: Identity,
-        label: &str,
-    ) {
-        match reducer {
-            Reducer::Unbind => {
-                assert_refused_with(fx, w, chars, REJECT_UNBIND_OWNS_CHARACTER, label, || {
-                    unbind(fx, who, BIND_AT)
-                });
-            }
-            Reducer::Drop => {
-                let id = who.to_byte_array();
-                let handle = w
-                    .accounts
-                    .rows()
-                    .into_iter()
-                    .find(|r| r.identity == who)
-                    .map(|r| r.handle)
-                    .expect("fixture: the dropped identity holds an account row");
-                assert!(
-                    allowed(w).contains(&handle),
-                    "{label}: fixture: its handle is listed"
-                );
-                assert!(
-                    admitted(w).contains(&id),
-                    "{label}: fixture: it holds an admission row"
-                );
-                let listed: Vec<String> = allowed(w).into_iter().filter(|h| *h != handle).collect();
-                let holders: Vec<[u8; 32]> = admitted(w).into_iter().filter(|a| *a != id).collect();
-                let bound: Vec<BindingView> =
-                    bindings(w).into_iter().filter(|b| b.0 != id).collect();
-                let issued: Vec<NonceView> = nonces(w).into_iter().filter(|n| n.0 != id).collect();
-                assert_only(fx, w, chars, &DROP_CHANGES, label, || {
-                    drop_binding_of(fx, owner(), who, BIND_AT)
-                });
-                assert_eq!(
-                    allowed(w),
-                    listed,
-                    "{label}: its handle leaves the list; every other entry stays"
-                );
-                assert_eq!(
-                    admitted(w),
-                    holders,
-                    "{label}: its admission row goes; every other stays"
-                );
-                assert_eq!(
-                    bindings(w),
-                    bound,
-                    "{label}: its binding goes; every other stays"
-                );
-                assert_eq!(
-                    nonces(w),
-                    issued,
-                    "{label}: its nonce goes; every other stays"
-                );
-            }
-        }
+    /// The owner's drop of `who`, a character owner (not the world's owner) holding an account
+    /// row, an admission row and a listed handle: `Ok`, nothing written outside
+    /// [`DROP_CHANGES`], so its account row and re-check stay byte for byte, and of the rows in
+    /// those tables only its handle on the list, its admission row, and its binding and nonce
+    /// when held, go.
+    fn assert_kept(fx: &Fixture, w: &W<'_>, chars: &Chars<'_>, who: Identity, label: &str) {
+        let id = who.to_byte_array();
+        let handle = w
+            .accounts
+            .rows()
+            .into_iter()
+            .find(|r| r.identity == who)
+            .map(|r| r.handle)
+            .expect("fixture: the dropped identity holds an account row");
+        assert!(
+            allowed(w).contains(&handle),
+            "{label}: fixture: its handle is listed"
+        );
+        assert!(
+            admitted(w).contains(&id),
+            "{label}: fixture: it holds an admission row"
+        );
+        let listed: Vec<String> = allowed(w).into_iter().filter(|h| *h != handle).collect();
+        let holders: Vec<[u8; 32]> = admitted(w).into_iter().filter(|a| *a != id).collect();
+        let bound: Vec<BindingView> = bindings(w).into_iter().filter(|b| b.0 != id).collect();
+        let issued: Vec<NonceView> = nonces(w).into_iter().filter(|n| n.0 != id).collect();
+        assert_only(fx, w, chars, &DROP_CHANGES, label, || {
+            drop_binding_of(fx, owner(), who, BIND_AT)
+        });
+        assert_eq!(
+            allowed(w),
+            listed,
+            "{label}: its handle leaves the list; every other entry stays"
+        );
+        assert_eq!(
+            admitted(w),
+            holders,
+            "{label}: its admission row goes; every other stays"
+        );
+        assert_eq!(
+            bindings(w),
+            bound,
+            "{label}: its binding goes; every other stays"
+        );
+        assert_eq!(
+            nonces(w),
+            issued,
+            "{label}: its nonce goes; every other stays"
+        );
     }
 
-    // --- The unbind of a character owner is refused ------------------------------------------
-
-    /// Under every rule, a caller holding an account row that owns a character (a `player`
-    /// row alone, or game data alone), whichever its handle, unbinds: the call is refused with
-    /// [`REJECT_UNBIND_OWNS_CHARACTER`], and every table, its account row, re-check, binding,
-    /// nonce, admission row and listed handle included, stays as seeded with no write call.
-    /// The other identity owns no character in each case.
-    ///
-    /// kills: the unbind answering `Ok` (the row erased, or kept while the binding and nonce
-    /// go); the refusal for one shape only; the refusal for one handle only; a write made
-    /// before the refusal; another reason.
-    #[test]
-    fn a_character_owners_unbind_is_refused_and_writes_nothing_wr261211c_e1() {
-        for rule in RULES {
-            for shape in SHAPES {
-                for who in [alice(), bob()] {
-                    let label = format!("{rule:?}, {shape:?}, {who:?}");
-                    let fx = fixture();
-                    let (w, chars) = character_world(&fx, rule);
-                    give_character(&fx, &chars, who, shape);
-                    assert_refused_with(
-                        &fx,
-                        &w,
-                        &chars,
-                        REJECT_UNBIND_OWNS_CHARACTER,
-                        &label,
-                        || unbind(&fx, who, BIND_AT),
-                    );
-                }
-            }
-        }
-    }
-
-    /// Under every rule, the world's owner, holding an account row (host-marked or not), a
-    /// re-check, a binding, a nonce, an admission row and a listed handle, and owning a
-    /// character (either shape), unbinds itself: refused with
-    /// [`REJECT_UNBIND_OWNS_CHARACTER`], every table as seeded with no write call.
-    ///
-    /// kills: the refusal exempting the world's owner (its unbind answering `Ok` and erasing
-    /// its row); the refusal exempting a host-marked row.
-    #[test]
-    fn the_owners_own_unbind_as_a_character_owner_is_refused_wr261211c_e1() {
-        for rule in RULES {
-            for shape in SHAPES {
-                for is_host in [false, true] {
-                    let label = format!("{rule:?}, {shape:?}, host {is_host}");
-                    let fx = fixture();
-                    let (w, chars) = character_world(&fx, rule);
-                    let row = WorldAccount {
-                        is_host,
-                        ..owner_row()
-                    };
-                    seed_owner(&fx, &w, &chars, &row, shape);
-                    assert_refused_with(
-                        &fx,
-                        &w,
-                        &chars,
-                        REJECT_UNBIND_OWNS_CHARACTER,
-                        &label,
-                        || unbind(&fx, owner(), BIND_AT),
-                    );
-                }
-            }
-        }
-    }
+    // --- The unbind's answers ahead of the sweep ---------------------------------------------
 
     /// A character owner holding neither an account row nor a binding (only a nonce and an
     /// admission row) unbinds: `Ok`, with no write call on any table.
     ///
-    /// kills: the refusal decided on `owns_character` alone, ahead of the answer for a caller
-    /// that holds nothing.
+    /// kills: the sweep run on `owns_character` alone, ahead of the answer for a caller that
+    /// holds nothing.
     #[test]
     fn a_character_owner_with_no_account_row_and_no_binding_unbinds_with_no_write_wr261211c_e1() {
         for shape in SHAPES {
@@ -7592,8 +7511,8 @@ mod character_owner {
     /// A character owner whose account is pending deletion gets the deletion gate's reason
     /// from either call, with no write call on any table.
     ///
-    /// kills: the character refusal answered before the deletion gate; the drop passing the
-    /// deletion gate for a character owner.
+    /// kills: the sweep run before the deletion gate; the drop passing the deletion gate for a
+    /// character owner.
     #[test]
     fn a_character_owner_pending_deletion_gets_the_deletion_gates_refusal_wr261211c_e1() {
         for reducer in REDUCERS {
@@ -7660,96 +7579,89 @@ mod character_owner {
     }
 
     /// For each source of game data alone (one row of that kind, no `player` row, no other
-    /// character row), `accounts::owns_character` holds for the identity, its unbind is
-    /// refused with no write, and the owner's drop keeps its account row and re-check byte
-    /// for byte.
+    /// character row), `accounts::owns_character` holds for the identity, and the owner's drop
+    /// keeps its account row and re-check byte for byte.
     ///
     /// kills: "owns a character" narrowed to some of the sources `account_has_game_data`
     /// counts.
     #[test]
     fn each_source_of_game_data_alone_keeps_the_account_row_wr261211c_e1() {
         for source in GAME_DATA {
-            for reducer in REDUCERS {
-                let label = format!("{source:?}, {reducer:?}");
-                let fx = fixture();
-                let (w, chars) = character_world(&fx, WorldAccessRule::Password);
-                give_character(&fx, &chars, alice(), source);
-                assert!(
-                    chars.players.rows().is_empty(),
-                    "{label}: fixture: no player row"
-                );
-                assert_eq!(chars.row_count(), 1, "{label}: fixture: one character row");
-                assert_kept(&fx, &w, &chars, reducer, alice(), &label);
-            }
+            let label = format!("{source:?}");
+            let fx = fixture();
+            let (w, chars) = character_world(&fx, WorldAccessRule::Password);
+            give_character(&fx, &chars, alice(), source);
+            assert!(
+                chars.players.rows().is_empty(),
+                "{label}: fixture: no player row"
+            );
+            assert_eq!(chars.row_count(), 1, "{label}: fixture: one character row");
+            assert_kept(&fx, &w, &chars, alice(), &label);
         }
     }
 
     /// A character owner (not the world's owner) with its handle listed and an admission row,
     /// whatever its row holds: each of the four (entitled, is_host) pairs, checked at `0`, at
     /// a past instant, at the call's own instant or after it, with or without a binding and a
-    /// nonce, with or without an armed re-check. Its unbind is refused with no write; the
-    /// owner's drop keeps its row and re-check byte for byte (`recheck_schedule` sees no write
-    /// when none is armed), takes its handle off the list and withdraws its admission row.
+    /// nonce, with or without an armed re-check. The owner's drop keeps its row and re-check
+    /// byte for byte (`recheck_schedule` sees no write when none is armed), takes its handle
+    /// off the list and withdraws its admission row.
     ///
-    /// kills: the unbind refusing only a row that is entitled or host, or one of the two and
-    /// not both; the drop keeping only a row that is entitled or host; the drop delisting
-    /// the handle, or withdrawing the admission row, only for an entitled row or only for a
-    /// row that is not host-marked; the unbind refusing only a caller that holds a binding;
-    /// the row kept only when `checked_at_ms` is non-zero, or only when it is before the
-    /// call; `is_host` or `entitled` rewritten on the kept row; the row kept only when a
-    /// re-check is armed, or a re-check armed for it.
+    /// kills: the drop keeping only a row that is entitled or host; the drop delisting the
+    /// handle, or withdrawing the admission row, only for an entitled row or only for a row
+    /// that is not host-marked; the row kept only when `checked_at_ms` is non-zero, or only
+    /// when it is before the call; `is_host` or `entitled` rewritten on the kept row; the row
+    /// kept only when a re-check is armed, or a re-check armed for it.
     #[test]
     fn a_character_owners_row_stays_byte_for_byte_whatever_it_holds_wr261211c_e1() {
         for (entitled, is_host) in [(true, false), (false, true), (false, false), (true, true)] {
             for checked_at_ms in [0, T0 - 9_000, BIND_AT, BIND_AT + 60_000] {
                 for bound in [true, false] {
                     for armed in [true, false] {
-                        for reducer in REDUCERS {
-                            let label = format!(
-                                "entitled {entitled}, host {is_host}, checked at {checked_at_ms}, \
-                                 binding and nonce {bound}, re-check {armed}, {reducer:?}"
-                            );
-                            let fx = fixture();
-                            let (w, chars) = character_world(&fx, WorldAccessRule::Open);
+                        let label = format!(
+                            "entitled {entitled}, host {is_host}, checked at {checked_at_ms}, \
+                             binding and nonce {bound}, re-check {armed}"
+                        );
+                        let fx = fixture();
+                        let (w, chars) = character_world(&fx, WorldAccessRule::Open);
+                        assert_eq!(
+                            w.accounts.remove(alice()),
+                            1,
+                            "{label}: fixture: alice's default row goes"
+                        );
+                        let row = WorldAccount {
+                            entitled,
+                            is_host,
+                            checked_at_ms,
+                            ..alice_row()
+                        };
+                        w.accounts.seed(&row);
+                        assert_eq!(
+                            encs(&w.accounts.rows()),
+                            encs(&[row, bob_row()]),
+                            "{label}: fixture: alice's row as seeded"
+                        );
+                        if !bound {
                             assert_eq!(
-                                w.accounts.remove(alice()),
+                                w.binding.remove(alice()),
                                 1,
-                                "{label}: fixture: alice's default row goes"
+                                "{label}: fixture: alice holds no binding"
                             );
-                            let row = WorldAccount {
-                                entitled,
-                                is_host,
-                                checked_at_ms,
-                                ..alice_row()
-                            };
-                            w.accounts.seed(&row);
                             assert_eq!(
-                                encs(&w.accounts.rows()),
-                                encs(&[row, bob_row()]),
-                                "{label}: fixture: alice's row as seeded"
+                                w.nonce.remove(alice()),
+                                1,
+                                "{label}: fixture: alice holds no nonce"
                             );
-                            if !bound {
-                                assert_eq!(
-                                    w.binding.remove(alice()),
-                                    1,
-                                    "{label}: fixture: alice holds no binding"
-                                );
-                                assert_eq!(
-                                    w.nonce.remove(alice()),
-                                    1,
-                                    "{label}: fixture: alice holds no nonce"
-                                );
-                            }
-                            if !armed {
-                                assert_eq!(
-                                    w.rechecks.remove(alice()),
-                                    1,
-                                    "{label}: fixture: alice holds no re-check"
-                                );
-                            }
-                            give_character(&fx, &chars, alice(), Source::Player);
-                            assert_kept(&fx, &w, &chars, reducer, alice(), &label);
                         }
+                        if !armed {
+                            assert_eq!(
+                                w.rechecks.remove(alice()),
+                                1,
+                                "{label}: fixture: alice holds no re-check"
+                            );
+                        }
+                        give_character(&fx, &chars, alice(), Source::Player);
+                        assert_kept(&fx, &w, &chars, alice(), &label);
                     }
                 }
             }
@@ -8061,21 +7973,1733 @@ mod character_owner {
     // --- A binding alone is erased whatever the identity owns -------------------------------
 
     /// A character owner holding a binding, a nonce and an admission row and no account row,
-    /// under every rule, by either call: `Ok`; its binding and nonce go, its admission row
-    /// stays, and nothing else is written. The positive control beside the unbind's refusal,
-    /// which reads the account row.
+    /// under every rule, dropped by the owner: `Ok`; its binding and nonce go, its admission
+    /// row stays, and nothing else is written.
     ///
-    /// kills: the unbind refused for a character owner with no account row; the binding or
-    /// the nonce kept for a character owner; the admission row withdrawn, or the list written,
-    /// for an identity with no account row.
+    /// kills: the binding or the nonce kept for a character owner; the admission row
+    /// withdrawn, or the list written, for an identity with no account row.
     #[test]
     fn control_a_character_owner_holding_only_a_binding_loses_the_binding_wr261211c_e1() {
         for rule in RULES {
-            for reducer in REDUCERS {
+            for shape in SHAPES {
+                let label = format!("{rule:?}, {shape:?}");
+                let fx = fixture();
+                let (w, chars) = character_world(&fx, rule);
+                assert_eq!(
+                    w.accounts.remove(alice()),
+                    1,
+                    "fixture: alice holds no account row"
+                );
+                assert_eq!(
+                    w.rechecks.remove(alice()),
+                    1,
+                    "fixture: alice holds no re-check"
+                );
+                give_character(&fx, &chars, alice(), shape);
+                assert_only(&fx, &w, &chars, &BINDING_AND_NONCE, &label, || {
+                    drop_binding_of(&fx, owner(), alice(), BIND_AT)
+                });
+                assert_eq!(
+                    bindings(&w),
+                    vec![bob_binding()],
+                    "{label}: alice's binding goes"
+                );
+                assert_eq!(nonces(&w), vec![bob_nonce()], "{label}: alice's nonce goes");
+                assert_eq!(
+                    admitted(&w),
+                    sorted(vec![alice().to_byte_array(), bob().to_byte_array()]),
+                    "{label}: alice's admission row stays"
+                );
+            }
+        }
+    }
+
+    // --- The unbind of a character owner runs the account-deletion sweep -----------------
+
+    mod sweep {
+        use super::super::join_fixture::join_world;
+        use super::*;
+        use crate::account_checks::{WorldCheckBudget, WorldMove, REJECT_CALLER_OWNS_CHARACTER};
+        use crate::movement::MovementTickSchedule;
+        use crate::playtest::{PlaytestEvent, PlaytestReaperSchedule};
+        use crate::privacy::ExportBundleReaperSchedule;
+        use crate::pvp::BattleChallengeReaperSchedule;
+        use crate::schema::{
+            Battle, BattleChallenge, BattleClock, BattleDeploy, BattleEvent, BattleSecret,
+            BattleSummary, BattleTactical, BattleUnit, BattleWildUnit, ChallengeStatus, Character,
+            DeployPick, ExportBundle, LeaderboardTop, MonsterPub, MoveClassRow, MoveIntent,
+            PlayerConversation, SideRow, SpeciesRow, StanceRow, TradeOffer, TradeSession,
+            TradeSessionSnapshot, WorldAdmissionAttempt,
+        };
+        use crate::tactics::{BattleGcSched, TacticalAdvanceSched, TacticalDeadlineSched};
+        use crate::trading::TradeOfferReaperSchedule;
+        use crate::trading_session::TradeSessionReaperSchedule;
+        use crate::world_binding::REJECT_UNBIND_NOT_NOW;
+        use game_core::tactics::tuning::BattleKind;
+        use game_core::tactics::types::{MoveAction, Phase, QueuedAction};
+
+        /// The identity [`alice`] meets in her challenges.
+        fn carol() -> Identity {
+            id(0x33)
+        }
+
+        /// The identity [`bob`] meets in his challenges, his battle, his offer and his session.
+        fn peer() -> Identity {
+            id(0x44)
+        }
+
+        /// The finished battle [`alice`] fought against [`bob`].
+        const SHARED_BATTLE: u64 = 2001;
+        /// The finished battle [`bob`] fought against [`peer`].
+        const BOB_BATTLE: u64 = 2002;
+        /// A well-formed ticket: 43 base64url characters.
+        const TICKET: &str = "VWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        /// When an account checks in after the unbind.
+        const CHECK_AT: i64 = BIND_AT + 10_000;
+        /// The export reaper's schedule: the purge re-arms it from the bundles left, so its row
+        /// is the purge's bookkeeping, not a row of the caller's.
+        const HOUSEKEEPING: [&str; 1] = ["export_bundle_reaper_schedule"];
+
+        /// The link tables and the tables `accounts::owns_character` reads: what the sweep of
+        /// a caller whose rows [`character_world`] and `give_character` seeded changes.
+        const SWEPT: [&str; 18] = [
+            "world_account",
+            "recheck_schedule",
+            "world_admission",
+            "world_binding",
+            "world_bind_nonce",
+            "world_allowlist",
+            "player",
+            "monster",
+            "pending_evolution_notice",
+            "inventory",
+            "player_wallet",
+            "profile",
+            "player_quest",
+            "player_dialogue_state",
+            "heal_cooldown",
+            "player_formation",
+            "last_position",
+            "player_handle",
+        ];
+
+        /// Every table the sweep deletes a caller's rows from, each of which the population
+        /// test seeds for the caller.
+        const CALLER_TABLES: &[&str] = &[
+            "player",
+            "character",
+            "move_intent",
+            "monster",
+            "monster_pub",
+            "pending_evolution_notice",
+            "inventory",
+            "player_quest",
+            "player_dialogue_state",
+            "player_conversation",
+            "heal_cooldown",
+            "last_position",
+            "player_handle",
+            "player_wallet",
+            "playtest_event",
+            "battle_challenge",
+            "battle_challenge_reaper_schedule",
+            "export_bundle",
+            "player_session",
+            "world_admission",
+            "world_admission_attempt",
+            "world_allowlist",
+            "world_binding",
+            "world_bind_nonce",
+            "world_account",
+            "recheck_schedule",
+            "world_move",
+            "battle_tactical",
+            "battle_secret",
+            "battle_event",
+            "battle_unit",
+            "battle_queue",
+            "battle_deploy",
+            "battle_clock",
+            "player_formation",
+        ];
+
+        /// One seeded row: its table and its bytes.
+        type Seeded = (&'static str, Vec<u8>);
+        /// One seeded row the sweep rewrites: its table, its bytes, the bytes it must end as.
+        type Swapped = (&'static str, Vec<u8>, Vec<u8>);
+        /// Every table's rows, sorted.
+        type Rows = Vec<(&'static str, Vec<Vec<u8>>)>;
+        /// The link tables: account rows, re-checks, admitted identities, bindings, nonces,
+        /// listed handles.
+        type Links = (
+            Vec<Vec<u8>>,
+            Vec<Vec<u8>>,
+            Vec<[u8; 32]>,
+            Vec<BindingView>,
+            Vec<NonceView>,
+            Vec<String>,
+        );
+
+        /// Every table the sweep, the check-in and the join reach beyond [`W`], each
+        /// registered on every index those paths read or write through and writable, as the
+        /// account-deletion cascade's own suite registers them.
+        struct S<'a> {
+            player: Handle<'a, Player>,
+            character: Handle<'a, Character, u64>,
+            intent: Handle<'a, MoveIntent, u64>,
+            monster: Handle<'a, Monster>,
+            monster_pub: Handle<'a, MonsterPub, u64>,
+            notice: Handle<'a, PendingEvolutionNotice>,
+            inventory: Handle<'a, Inventory>,
+            quest: Handle<'a, PlayerQuestRow>,
+            dialogue: Handle<'a, PlayerDialogueStateRow>,
+            conversation: Handle<'a, PlayerConversation>,
+            heal: Handle<'a, HealCooldown>,
+            saved: Handle<'a, LastPosition>,
+            wallet: Handle<'a, PlayerWallet>,
+            profile: Handle<'a, Profile>,
+            ladder: Handle<'a, LeaderboardTop>,
+            trade: Handle<'a, TradeOffer>,
+            trade_reaper: Handle<'a, TradeOfferReaperSchedule, u64>,
+            challenge: Handle<'a, BattleChallenge>,
+            challenge_reaper: Handle<'a, BattleChallengeReaperSchedule, u64>,
+            playtest: Handle<'a, PlaytestEvent, u64>,
+            playtest_reaper: Handle<'a, PlaytestReaperSchedule, u64>,
+            export: Handle<'a, ExportBundle>,
+            export_reaper: Handle<'a, ExportBundleReaperSchedule, u64>,
+            battle: Handle<'a, Battle>,
+            tactical: Handle<'a, BattleTactical, u64>,
+            unit: Handle<'a, BattleUnit, u64>,
+            queue: Handle<'a, BattleQueue, u64>,
+            deploy: Handle<'a, BattleDeploy, u64>,
+            clock: Handle<'a, BattleClock, u64>,
+            secret: Handle<'a, BattleSecret, u64>,
+            wild_unit: Handle<'a, BattleWildUnit, u64>,
+            event: Handle<'a, BattleEvent, u64>,
+            summary: Handle<'a, BattleSummary, u64>,
+            deadline: Handle<'a, TacticalDeadlineSched, u64>,
+            advance: Handle<'a, TacticalAdvanceSched, u64>,
+            gc: Handle<'a, BattleGcSched, u64>,
+            formation: Handle<'a, PlayerFormation>,
+            handle: Handle<'a, PlayerHandle>,
+            trade_session: Handle<'a, TradeSession, u64>,
+            trade_snapshot: Handle<'a, TradeSessionSnapshot, u64>,
+            trade_session_reaper: Handle<'a, TradeSessionReaperSchedule, u64>,
+            attempt: Handle<'a, WorldAdmissionAttempt>,
+            moves: Handle<'a, WorldMove>,
+            ticks: Handle<'a, MovementTickSchedule, u64>,
+            species: Handle<'a, SpeciesRow, u32>,
+            budget: Handle<'a, WorldCheckBudget, u32>,
+            host_check: Handle<'a, HostCheckSchedule, u64>,
+        }
+
+        use crate::schema::BattleQueue;
+
+        impl<'a> S<'a> {
+            fn register(fx: &'a Fixture) -> Self {
+                // The join's tables, its auto-inc keys and the starter species.
+                let _ = join_world(fx);
+                let _ =
+                    fx.table::<MonsterPub>("monster_pub", "owner_identity", |r| r.owner_identity);
+                let _ = fx.table_keyed::<PlayerQuestRow, u64>("player_quest", "pq_id", |r| r.pq_id);
+                let _ =
+                    fx.table_keyed::<TradeOffer, u64>("trade_offer", "trade_id", |r| r.trade_id);
+                let _ = fx.table_keyed::<TradeOfferReaperSchedule, u64>(
+                    "trade_offer_reaper_schedule",
+                    "scheduled_id",
+                    |r| r.scheduled_id,
+                );
+                let _ = fx.table::<BattleChallenge>("battle_challenge", "target", |r| r.target);
+                let _ = fx.table_keyed::<BattleChallenge, u64>(
+                    "battle_challenge",
+                    "challenge_id",
+                    |r| r.challenge_id,
+                );
+                let _ = fx.table_keyed::<BattleChallengeReaperSchedule, u64>(
+                    "battle_challenge_reaper_schedule",
+                    "scheduled_id",
+                    |r| r.scheduled_id,
+                );
+                let _ = fx
+                    .table_keyed::<ExportBundle, u64>("export_bundle", "chunk_id", |r| r.chunk_id);
+                let _ =
+                    fx.table_keyed::<ExportBundle, i64>("export_bundle", "created_at_ms", |r| {
+                        r.created_at_ms
+                    });
+                let _ = fx.table_keyed::<Battle, u64>("battle", "battle_id", |r| r.battle_id);
+                let _ = fx
+                    .table_keyed::<BattleTactical, u32>("battle_tactical", "map_id", |r| r.map_id);
+                let _ = fx.table_keyed::<BattleUnit, u32>("battle_unit", "unit_id", |r| r.unit_id);
+                let _ =
+                    fx.table_keyed::<BattleQueue, u32>("battle_queue", "unit_id", |r| r.unit_id);
+                let _ = fx.table::<BattleQueue>("battle_queue", "owner", |r| r.owner);
+                let _ = fx.table_keyed::<BattleDeploy, u64>("battle_deploy", "deploy_id", |r| {
+                    r.deploy_id
+                });
+                let _ = fx.table::<BattleDeploy>("battle_deploy", "owner", |r| r.owner);
+                let _ =
+                    fx.table_keyed::<BattleClock, u64>("battle_clock", "clock_id", |r| r.clock_id);
+                let _ = fx.table::<BattleClock>("battle_clock", "player", |r| r.player);
+                let _ = fx.table_keyed::<BattleWildUnit, u64>(
+                    "battle_wild_unit",
+                    "wild_unit_id",
+                    |r| r.wild_unit_id,
+                );
+                let _ =
+                    fx.table_keyed::<BattleEvent, u64>("battle_event", "event_id", |r| r.event_id);
+                let _ = fx.table::<BattleSummary>("battle_summary", "player_identity", |r| {
+                    r.player_identity
+                });
+                let _ = fx.table::<BattleSummary>("battle_summary", "opponent_identity", |r| {
+                    r.opponent_identity
+                });
+                let _ = fx.table::<TradeSession>("trade_session", "opener", |r| r.opener);
+                let _ = fx.table::<TradeSession>("trade_session", "partner", |r| r.partner);
+                let _ = fx.table_keyed::<TradeSessionSnapshot, u64>(
+                    "trade_session_snapshot",
+                    "snapshot_id",
+                    |r| r.snapshot_id,
+                );
+                let _ = fx.table_keyed::<TradeSessionSnapshot, u64>(
+                    "trade_session_snapshot",
+                    "monster_id",
+                    |r| r.monster_id,
+                );
+                let _ = fx.table_keyed::<TradeSessionReaperSchedule, u64>(
+                    "trade_session_reaper_schedule",
+                    "scheduled_id",
+                    |r| r.scheduled_id,
+                );
+                S {
+                    player: fx
+                        .table::<Player>("player", "identity", |r| r.identity)
+                        .writable()
+                        .unique(),
+                    character: fx
+                        .table_keyed::<Character, u64>("character", "entity_id", |r| r.entity_id)
+                        .writable(),
+                    intent: fx
+                        .table_keyed::<MoveIntent, u64>("move_intent", "entity_id", |r| r.entity_id)
+                        .writable(),
+                    monster: fx
+                        .table::<Monster>("monster", "owner_identity", |r| r.owner_identity)
+                        .writable(),
+                    monster_pub: fx
+                        .table_keyed::<MonsterPub, u64>("monster_pub", "monster_id", |r| {
+                            r.monster_id
+                        })
+                        .writable(),
+                    notice: fx
+                        .table::<PendingEvolutionNotice>(
+                            "pending_evolution_notice",
+                            "owner_identity",
+                            |r| r.owner_identity,
+                        )
+                        .writable(),
+                    inventory: fx
+                        .table::<Inventory>("inventory", "owner_identity", |r| r.owner_identity)
+                        .writable(),
+                    quest: fx
+                        .table::<PlayerQuestRow>("player_quest", "owner_identity", |r| {
+                            r.owner_identity
+                        })
+                        .writable(),
+                    dialogue: fx
+                        .table::<PlayerDialogueStateRow>(
+                            "player_dialogue_state",
+                            "owner_identity",
+                            |r| r.owner_identity,
+                        )
+                        .writable(),
+                    conversation: fx
+                        .table::<PlayerConversation>("player_conversation", "owner_identity", |r| {
+                            r.owner_identity
+                        })
+                        .writable(),
+                    heal: fx
+                        .table::<HealCooldown>("heal_cooldown", "owner_identity", |r| {
+                            r.owner_identity
+                        })
+                        .writable(),
+                    saved: fx
+                        .table::<LastPosition>("last_position", "owner_identity", |r| {
+                            r.owner_identity
+                        })
+                        .unique()
+                        .writable(),
+                    wallet: fx
+                        .table::<PlayerWallet>("player_wallet", "owner_identity", |r| {
+                            r.owner_identity
+                        })
+                        .writable(),
+                    profile: fx
+                        .table::<Profile>("profile", "identity", |r| r.identity)
+                        .writable(),
+                    ladder: fx.ladder(),
+                    trade: fx
+                        .table::<TradeOffer>("trade_offer", "initiator", |r| r.initiator)
+                        .writable(),
+                    trade_reaper: fx
+                        .table_keyed::<TradeOfferReaperSchedule, u64>(
+                            "trade_offer_reaper_schedule",
+                            "trade_id",
+                            |r| r.trade_id,
+                        )
+                        .writable(),
+                    challenge: fx
+                        .table::<BattleChallenge>("battle_challenge", "challenger", |r| {
+                            r.challenger
+                        })
+                        .writable(),
+                    challenge_reaper: fx
+                        .table_keyed::<BattleChallengeReaperSchedule, u64>(
+                            "battle_challenge_reaper_schedule",
+                            "challenge_id",
+                            |r| r.challenge_id,
+                        )
+                        .writable(),
+                    playtest: fx
+                        .table_keyed::<PlaytestEvent, u64>("playtest_event", "event_id", |r| {
+                            r.event_id
+                        })
+                        .writable()
+                        .scannable(),
+                    playtest_reaper: fx
+                        .table_keyed::<PlaytestReaperSchedule, u64>(
+                            "playtest_reaper_schedule",
+                            "id",
+                            |r| r.id,
+                        )
+                        .writable()
+                        .scannable()
+                        .unique(),
+                    export: fx
+                        .table::<ExportBundle>("export_bundle", "owner_identity", |r| {
+                            r.owner_identity
+                        })
+                        .writable()
+                        .scannable()
+                        .auto_inc(|r| r.chunk_id, |r, v| r.chunk_id = v),
+                    export_reaper: fx
+                        .table_keyed::<ExportBundleReaperSchedule, u64>(
+                            "export_bundle_reaper_schedule",
+                            "id",
+                            |r| r.id,
+                        )
+                        .writable()
+                        .scannable()
+                        .auto_inc(|r| r.id, |r, v| r.id = v),
+                    battle: fx
+                        .table::<Battle>("battle", "player_identity", |r| r.player_identity)
+                        .writable(),
+                    tactical: fx
+                        .table_keyed::<BattleTactical, u64>("battle_tactical", "battle_id", |r| {
+                            r.battle_id
+                        })
+                        .writable(),
+                    unit: fx
+                        .table_keyed::<BattleUnit, u64>("battle_unit", "battle_id", |r| r.battle_id)
+                        .writable()
+                        .scannable(),
+                    queue: fx
+                        .table_keyed::<BattleQueue, u64>("battle_queue", "battle_id", |r| {
+                            r.battle_id
+                        })
+                        .writable(),
+                    deploy: fx
+                        .table_keyed::<BattleDeploy, u64>("battle_deploy", "battle_id", |r| {
+                            r.battle_id
+                        })
+                        .writable(),
+                    clock: fx
+                        .table_keyed::<BattleClock, u64>("battle_clock", "battle_id", |r| {
+                            r.battle_id
+                        })
+                        .writable(),
+                    secret: fx
+                        .table_keyed::<BattleSecret, u64>("battle_secret", "battle_id", |r| {
+                            r.battle_id
+                        })
+                        .writable(),
+                    wild_unit: fx
+                        .table_keyed::<BattleWildUnit, u64>("battle_wild_unit", "battle_id", |r| {
+                            r.battle_id
+                        })
+                        .writable(),
+                    event: fx
+                        .table_keyed::<BattleEvent, u64>("battle_event", "battle_id", |r| {
+                            r.battle_id
+                        })
+                        .writable(),
+                    summary: fx
+                        .table_keyed::<BattleSummary, u64>("battle_summary", "battle_id", |r| {
+                            r.battle_id
+                        })
+                        .writable(),
+                    deadline: fx
+                        .table_keyed::<TacticalDeadlineSched, u64>(
+                            "tactical_deadline_sched",
+                            "battle_id",
+                            |r| r.battle_id,
+                        )
+                        .writable(),
+                    advance: fx
+                        .table_keyed::<TacticalAdvanceSched, u64>(
+                            "tactical_advance_sched",
+                            "battle_id",
+                            |r| r.battle_id,
+                        )
+                        .writable(),
+                    gc: fx
+                        .table_keyed::<BattleGcSched, u64>("battle_gc_sched", "battle_id", |r| {
+                            r.battle_id
+                        })
+                        .writable(),
+                    formation: fx
+                        .table::<PlayerFormation>("player_formation", "owner_identity", |r| {
+                            r.owner_identity
+                        })
+                        .unique()
+                        .writable(),
+                    handle: fx
+                        .table::<PlayerHandle>("player_handle", "owner_identity", |r| {
+                            r.owner_identity
+                        })
+                        .writable(),
+                    trade_session: fx
+                        .table_keyed::<TradeSession, u64>("trade_session", "session_id", |r| {
+                            r.session_id
+                        })
+                        .unique()
+                        .writable()
+                        .auto_inc(|r| r.session_id, |r, v| r.session_id = v),
+                    trade_snapshot: fx
+                        .table_keyed::<TradeSessionSnapshot, u64>(
+                            "trade_session_snapshot",
+                            "session_id",
+                            |r| r.session_id,
+                        )
+                        .writable()
+                        .auto_inc(|r| r.snapshot_id, |r, v| r.snapshot_id = v),
+                    trade_session_reaper: fx
+                        .table_keyed::<TradeSessionReaperSchedule, u64>(
+                            "trade_session_reaper_schedule",
+                            "session_id",
+                            |r| r.session_id,
+                        )
+                        .writable()
+                        .auto_inc(|r| r.scheduled_id, |r, v| r.scheduled_id = v),
+                    attempt: fx
+                        .table::<WorldAdmissionAttempt>(
+                            "world_admission_attempt",
+                            "identity",
+                            |r| r.identity,
+                        )
+                        .unique()
+                        .writable(),
+                    moves: fx
+                        .table::<WorldMove>("world_move", "identity", |r| r.identity)
+                        .unique()
+                        .writable(),
+                    ticks: fx.table_keyed::<MovementTickSchedule, u64>(
+                        "movement_tick_schedule",
+                        "id",
+                        |r| r.id,
+                    ),
+                    species: fx.table_keyed::<SpeciesRow, u32>("species_row", "id", |r| r.id),
+                    budget: fx
+                        .table_keyed::<WorldCheckBudget, u32>("world_check_budget", "id", |r| r.id)
+                        .unique()
+                        .writable(),
+                    host_check: fx.table_keyed::<HostCheckSchedule, u64>(
+                        "host_check_schedule",
+                        "scheduled_id",
+                        |r| r.scheduled_id,
+                    ),
+                }
+            }
+
+            /// Each table's rows.
+            fn tables(&self) -> Rows {
+                vec![
+                    ("player", encs(&self.player.rows())),
+                    ("character", encs(&self.character.rows())),
+                    ("move_intent", encs(&self.intent.rows())),
+                    ("monster", encs(&self.monster.rows())),
+                    ("monster_pub", encs(&self.monster_pub.rows())),
+                    ("pending_evolution_notice", encs(&self.notice.rows())),
+                    ("inventory", encs(&self.inventory.rows())),
+                    ("player_quest", encs(&self.quest.rows())),
+                    ("player_dialogue_state", encs(&self.dialogue.rows())),
+                    ("player_conversation", encs(&self.conversation.rows())),
+                    ("heal_cooldown", encs(&self.heal.rows())),
+                    ("last_position", encs(&self.saved.rows())),
+                    ("player_wallet", encs(&self.wallet.rows())),
+                    ("profile", encs(&self.profile.rows())),
+                    ("leaderboard_top", encs(&self.ladder.rows())),
+                    ("trade_offer", encs(&self.trade.rows())),
+                    (
+                        "trade_offer_reaper_schedule",
+                        encs(&self.trade_reaper.rows()),
+                    ),
+                    ("battle_challenge", encs(&self.challenge.rows())),
+                    (
+                        "battle_challenge_reaper_schedule",
+                        encs(&self.challenge_reaper.rows()),
+                    ),
+                    ("playtest_event", encs(&self.playtest.rows())),
+                    (
+                        "playtest_reaper_schedule",
+                        encs(&self.playtest_reaper.rows()),
+                    ),
+                    ("export_bundle", encs(&self.export.rows())),
+                    (
+                        "export_bundle_reaper_schedule",
+                        encs(&self.export_reaper.rows()),
+                    ),
+                    ("battle", encs(&self.battle.rows())),
+                    ("battle_tactical", encs(&self.tactical.rows())),
+                    ("battle_unit", encs(&self.unit.rows())),
+                    ("battle_queue", encs(&self.queue.rows())),
+                    ("battle_deploy", encs(&self.deploy.rows())),
+                    ("battle_clock", encs(&self.clock.rows())),
+                    ("battle_secret", encs(&self.secret.rows())),
+                    ("battle_wild_unit", encs(&self.wild_unit.rows())),
+                    ("battle_event", encs(&self.event.rows())),
+                    ("battle_summary", encs(&self.summary.rows())),
+                    ("tactical_deadline_sched", encs(&self.deadline.rows())),
+                    ("tactical_advance_sched", encs(&self.advance.rows())),
+                    ("battle_gc_sched", encs(&self.gc.rows())),
+                    ("player_formation", encs(&self.formation.rows())),
+                    ("player_handle", encs(&self.handle.rows())),
+                    ("trade_session", encs(&self.trade_session.rows())),
+                    ("trade_session_snapshot", encs(&self.trade_snapshot.rows())),
+                    (
+                        "trade_session_reaper_schedule",
+                        encs(&self.trade_session_reaper.rows()),
+                    ),
+                    ("world_admission_attempt", encs(&self.attempt.rows())),
+                    ("world_move", encs(&self.moves.rows())),
+                    ("movement_tick_schedule", encs(&self.ticks.rows())),
+                    ("species_row", encs(&self.species.rows())),
+                    ("world_check_budget", encs(&self.budget.rows())),
+                    ("host_check_schedule", encs(&self.host_check.rows())),
+                ]
+            }
+        }
+
+        /// [`character_world`] under `rule` with `account` writable and every table of [`S`]
+        /// registered.
+        fn sweep_world(fx: &Fixture, rule: WorldAccessRule) -> (W<'_>, Chars<'_>, S<'_>) {
+            let (w, chars) = character_world(fx, rule);
+            let _ = fx
+                .table::<Account>("account", "identity", |r| r.identity)
+                .unique()
+                .writable();
+            (w, chars, S::register(fx))
+        }
+
+        /// [`footprint`] and every table of [`S`], with each table's write count.
+        fn all(fx: &Fixture, w: &W<'_>, s: &S<'_>) -> Footprint {
+            let mut fp = footprint(fx, w);
+            for (table, rows) in s.tables() {
+                fp.push((table, rows, fx.writes_to(table)));
+            }
+            fp
+        }
+
+        /// `fp` without its write counts, each table's rows sorted.
+        fn rows_of(fp: &Footprint) -> Rows {
+            fp.iter()
+                .map(|(table, rows, _)| (*table, sorted(rows.clone())))
+                .collect()
+        }
+
+        /// The rows of `before` with every `gone` row taken out and every `swapped` row
+        /// rewritten. Each named row is read back from `before` first.
+        fn expected(before: &Footprint, gone: &[Seeded], swapped: &[Swapped]) -> Rows {
+            before
+                .iter()
+                .map(|(table, rows, _)| {
+                    let mut rows = rows.clone();
+                    for (t, bytes) in gone.iter().filter(|(t, _)| t == table) {
+                        let at = rows
+                            .iter()
+                            .position(|r| r == bytes)
+                            .unwrap_or_else(|| panic!("fixture: the seeded `{t}` row is stored"));
+                        rows.remove(at);
+                    }
+                    for (t, old, new) in swapped.iter().filter(|(t, _, _)| t == table) {
+                        let at = rows
+                            .iter()
+                            .position(|r| r == old)
+                            .unwrap_or_else(|| panic!("fixture: the seeded `{t}` row is stored"));
+                        rows[at] = new.clone();
+                    }
+                    rows.sort();
+                    (*table, rows)
+                })
+                .collect()
+        }
+
+        /// Seed `row` through `h` and record it as a row of `table`.
+        fn put<R: Serialize, K: Serialize>(
+            log: &mut Vec<Seeded>,
+            table: &'static str,
+            h: &Handle<'_, R, K>,
+            row: &R,
+        ) {
+            h.seed(row);
+            log.push((table, enc(row)));
+        }
+
+        /// The link rows [`character_world`] gives [`alice`].
+        fn alice_links() -> Vec<Seeded> {
+            vec![
+                ("world_account", enc(&alice_row())),
+                ("recheck_schedule", enc(&recheck_row(alice(), 1))),
+                ("world_admission", enc(&admission_row(alice()))),
+                (
+                    "world_binding",
+                    enc(&binding_row(alice(), SUB, T0 - 1_000, true, dev_kid())),
+                ),
+                (
+                    "world_bind_nonce",
+                    enc(&nonce_row(alice(), NONCE_A, NONCE_EXPIRES)),
+                ),
+                (
+                    "world_allowlist",
+                    enc(&WorldAllowlist {
+                        account_subject: HANDLE.to_string(),
+                    }),
+                ),
+            ]
+        }
+
+        /// The link tables as they stand.
+        fn links(w: &W<'_>) -> Links {
+            (
+                sorted(encs(&w.accounts.rows())),
+                sorted(encs(&w.rechecks.rows())),
+                admitted(w),
+                bindings(w),
+                nonces(w),
+                allowed(w),
+            )
+        }
+
+        /// The link tables holding what [`character_world`] gives each of `keep` (each
+        /// [`alice`] or [`bob`]) and nothing else.
+        fn links_of(keep: &[Identity]) -> Links {
+            let rows: Vec<WorldAccount> = keep
+                .iter()
+                .map(|&k| if k == alice() { alice_row() } else { bob_row() })
+                .collect();
+            let rechecks: Vec<RecheckSchedule> = keep
+                .iter()
+                .map(|&k| recheck_row(k, if k == alice() { 1 } else { 2 }))
+                .collect();
+            (
+                sorted(encs(&rows)),
+                sorted(encs(&rechecks)),
+                sorted(keep.iter().map(|k| k.to_byte_array()).collect()),
+                sorted(keep.iter().map(|&k| seeded(k).0).collect()),
+                sorted(keep.iter().map(|&k| seeded(k).1).collect()),
+                sorted(keep.iter().map(|&k| seeded(k).2.to_string()).collect()),
+            )
+        }
+
+        fn active_account(who: Identity) -> Account {
+            Account {
+                status: AccountStatus::Active,
+                deletion_requested_at_ms: None,
+                ..deleting_account(who)
+            }
+        }
+
+        fn character_row(entity_id: u64) -> Character {
+            Character {
+                entity_id,
+                zone_id: 0,
+                tile_x: 1,
+                tile_y: 2,
+                facing: game_core::Direction::South,
+                action: game_core::ActionState::Idle,
+                move_started_at_ms: 0,
+                sprite_id: 0,
+                move_queue: Vec::new(),
+                acked_seq: 0,
+                written_at_ms: 0,
+                held: false,
+            }
+        }
+
+        fn intent_row(entity_id: u64) -> MoveIntent {
+            MoveIntent {
+                entity_id,
+                queue: vec![game_core::MoveInput::Jump],
+                last_input_seq: 4,
+                lock_allowance: 0,
+                pending_relocation: None,
+                held: None,
+                held_until_ms: 0,
+                pos: None,
+                zone_id: 0,
+                facing: game_core::Direction::South,
+                action: game_core::ActionState::Idle,
+                slot_start_ms: 0,
+                slot_dur_ms: 0,
+                prev_kind: None,
+                stepped_since_press: false,
+                pending_effect: None,
+                prev_slot_start_ms: 0,
+                run_open: false,
+                event_debt: 0,
+                event_debt_at_ms: 0,
+            }
+        }
+
+        fn challenge_row(
+            challenge_id: u64,
+            challenger: Identity,
+            target: Identity,
+            status: ChallengeStatus,
+        ) -> BattleChallenge {
+            BattleChallenge {
+                challenge_id,
+                challenger,
+                target,
+                challenger_party_ids: vec![],
+                status,
+                created_at_ms: 1,
+                format: 0,
+            }
+        }
+
+        fn trade_row(trade_id: u64, initiator: Identity, counterparty: Identity) -> TradeOffer {
+            TradeOffer {
+                trade_id,
+                initiator,
+                counterparty,
+                initiator_monster_ids: vec![],
+                initiator_items: vec![],
+                initiator_currency: 5,
+                counterparty_monster_ids: vec![],
+                counterparty_items: vec![],
+                counterparty_currency: 0,
+                initiator_cards: vec![],
+                counterparty_cards: vec![],
+                status: game_core::TradeStatus::Pending,
+                created_at_ms: 1,
+            }
+        }
+
+        fn session_row(session_id: u64, opener: Identity, partner: Identity) -> TradeSession {
+            TradeSession {
+                session_id,
+                opener,
+                partner,
+                opener_offer: game_core::trading::TradeSessionOffer::default(),
+                partner_offer: game_core::trading::TradeSessionOffer::default(),
+                opener_confirmed: false,
+                partner_confirmed: false,
+                revision: 3,
+                created_at_ms: T0 - 100,
+            }
+        }
+
+        /// A battle between `player` and `opponent` with `outcome`.
+        fn battle_row(
+            battle_id: u64,
+            player: Identity,
+            opponent: Identity,
+            outcome: game_core::BattleOutcome,
+        ) -> Battle {
+            let lead = game_core::BattleMonster {
+                species_id: 1,
+                affinity: game_core::Affinity::Fire,
+                level: 7,
+                current_hp: 30,
+                max_hp: 30,
+                stats: game_core::StatBlock {
+                    hp: 30,
+                    attack: 20,
+                    defense: 20,
+                    speed: 20,
+                    sp_attack: 20,
+                    sp_defense: 20,
+                },
+                known_skill_ids: vec![1],
+                status: None,
+            };
+            Battle {
+                battle_id,
+                player_identity: player,
+                opponent_identity: opponent,
+                state: game_core::BattleState {
+                    side_a: game_core::BattleSide {
+                        active: 0,
+                        team: vec![lead.clone()],
+                    },
+                    side_b: game_core::BattleSide {
+                        active: 0,
+                        team: vec![lead],
+                    },
+                    outcome,
+                    turn_number: 1,
+                    weather: None,
+                },
+                party_monster_ids: vec![],
+                opponent_monster_ids: vec![],
+                created_at_ms: 1,
+            }
+        }
+
+        fn unit_id_of(battle_id: u64, n: u64) -> u32 {
+            u32::try_from(battle_id * 10 + n).expect("a fixture unit id fits a u32")
+        }
+
+        fn side_key(side: SideRow) -> u64 {
+            match side {
+                SideRow::A => 1,
+                SideRow::B => 2,
+            }
+        }
+
+        fn tactical_row(battle_id: u64) -> BattleTactical {
+            BattleTactical {
+                battle_id,
+                kind: BattleKind::Pvp,
+                format: 1,
+                map_id: 3,
+                content_version: crate::CONTENT_VERSION,
+                phase: Phase::Finished,
+                round: 2,
+                initiative: vec![unit_id_of(battle_id, 1), unit_id_of(battle_id, 3)],
+                turn_idx: 0,
+                turn_state: game_core::tactics::types::TurnState::Waiting(unit_id_of(battle_id, 1)),
+                tie_priority_side: SideRow::A,
+                pending_pad_ms: 400,
+                attack_damage_dealt_a: 12,
+                attack_damage_dealt_b: 9,
+            }
+        }
+
+        fn unit_row(battle_id: u64, n: u64, side: SideRow, owner: Identity) -> BattleUnit {
+            let slot: u8 = if n % 2 == 1 { 0 } else { 1 };
+            BattleUnit {
+                unit_id: unit_id_of(battle_id, n),
+                battle_id,
+                side,
+                owner: Some(owner),
+                slot,
+                monster_id: Some(battle_id * 10 + n),
+                wild_index: None,
+                species_id: 1,
+                level: 7,
+                affinity: game_core::Affinity::Fire,
+                x: slot,
+                y: match side {
+                    SideRow::A => 0,
+                    SideRow::B => 6,
+                },
+                cur_hp: 30,
+                stats: game_core::StatBlock {
+                    hp: 30,
+                    attack: 20,
+                    defense: 20,
+                    speed: 20,
+                    sp_attack: 20,
+                    sp_defense: 20,
+                },
+                skill_ids: vec![1, 2],
+                status: None,
+                ap: 6,
+                strides_used: 0,
+                attacks: 0,
+                budget_last: None,
+                guard: false,
+                first_stand: true,
+                movement: MoveClassRow::Walk,
+                stride: 2,
+                stance: None::<StanceRow>,
+                state: game_core::tactics::resolve::UnitState::Active,
+            }
+        }
+
+        fn clock_row(battle_id: u64, side: SideRow, player: Identity) -> BattleClock {
+            BattleClock {
+                clock_id: battle_id * 10 + side_key(side),
+                battle_id,
+                side,
+                player,
+                window_seq: 3,
+                window_open_ms: Some(T0),
+                deadline_ms: Some(T0 + 30_000),
+                windows_this_unit_turn: 1,
+                idle_ms_total: 1_500,
+                autopass_count: 0,
+            }
+        }
+
+        fn queue_row(battle_id: u64, n: u64, owner: Identity) -> BattleQueue {
+            BattleQueue {
+                unit_id: unit_id_of(battle_id, n),
+                battle_id,
+                owner,
+                entries: vec![
+                    QueuedAction::Move(MoveAction {
+                        x: 2,
+                        y: 3,
+                        strides: 1,
+                    }),
+                    QueuedAction::EndTurn,
+                ],
+                submitted_at_ms: T0,
+            }
+        }
+
+        fn deploy_row(battle_id: u64, side: SideRow, owner: Identity) -> BattleDeploy {
+            BattleDeploy {
+                deploy_id: battle_id * 10 + side_key(side),
+                battle_id,
+                owner,
+                side,
+                picks: vec![DeployPick {
+                    monster_id: battle_id * 100 + side_key(side),
+                    slot: 0,
+                }],
+                locked: false,
+            }
+        }
+
+        fn summary_row(battle_id: u64, player: Identity, opponent: Identity) -> BattleSummary {
+            BattleSummary {
+                battle_id,
+                player_identity: player,
+                opponent_identity: opponent,
+                kind: BattleKind::Pvp,
+                outcome: game_core::BattleOutcome::SideAWins,
+                rounds: 5,
+                wall_ms: 90_000,
+                idle_ms_a: 1_000,
+                idle_ms_b: 2_000,
+                windows_histogram: vec![0, 3, 1],
+                autopasses: 0,
+                recruit_attempts: 0,
+                recruit_successes: 0,
+                weaken_first: false,
+                items_used: 1,
+                damage_dealt_a: 40,
+                damage_dealt_b: 30,
+                hits: 6,
+                misses: 2,
+                unit_turns_prequeued: 3,
+                unit_turns_live: 4,
+                halted_plans: 1,
+                se_kos_after_r1: 0,
+                kos_after_r1: 0,
+                end_how: None,
+            }
+        }
+
+        /// `b` with each of its sides that names `who` naming the tombstone identity.
+        fn tombstoned(b: Battle, who: Identity) -> Battle {
+            let swap = |side: Identity| {
+                if side == who {
+                    crate::TOMBSTONE_IDENTITY
+                } else {
+                    side
+                }
+            };
+            Battle {
+                player_identity: swap(b.player_identity),
+                opponent_identity: swap(b.opponent_identity),
+                ..b
+            }
+        }
+
+        /// `s` with each of its sides that names `who` naming the tombstone identity.
+        fn tombstoned_summary(s: BattleSummary, who: Identity) -> BattleSummary {
+            let swap = |side: Identity| {
+                if side == who {
+                    crate::TOMBSTONE_IDENTITY
+                } else {
+                    side
+                }
+            };
+            BattleSummary {
+                player_identity: swap(s.player_identity),
+                opponent_identity: swap(s.opponent_identity),
+                ..s
+            }
+        }
+
+        /// A finished PvP battle, `a` on side A and `b` on side B, with its tactical row,
+        /// secret, an event, three units, a clock, a plan and a deploy per side, and its
+        /// summary. Returns the anchor, the summary and every per-battle row.
+        fn seed_battle(
+            s: &S<'_>,
+            battle_id: u64,
+            a: Identity,
+            b: Identity,
+        ) -> (Battle, BattleSummary, Vec<Seeded>) {
+            let anchor = battle_row(battle_id, a, b, game_core::BattleOutcome::SideAWins);
+            s.battle.seed(&anchor);
+            let summary = summary_row(battle_id, a, b);
+            s.summary.seed(&summary);
+            let mut rows = Vec::new();
+            put(
+                &mut rows,
+                "battle_tactical",
+                &s.tactical,
+                &tactical_row(battle_id),
+            );
+            put(
+                &mut rows,
+                "battle_secret",
+                &s.secret,
+                &BattleSecret {
+                    battle_id,
+                    seed: battle_id ^ 0x5EED_5EED,
+                    action_seq: 7,
+                },
+            );
+            put(
+                &mut rows,
+                "battle_event",
+                &s.event,
+                &BattleEvent {
+                    event_id: battle_id * 10 + 1,
+                    battle_id,
+                    seq: 1,
+                    round: 1,
+                    payload: game_core::tactics::events::EventPayload::RoundEnded(
+                        game_core::tactics::events::RoundEndedEvent { round: 1 },
+                    ),
+                },
+            );
+            for (n, side, owner) in [(1, SideRow::A, a), (2, SideRow::A, a), (3, SideRow::B, b)] {
+                put(
+                    &mut rows,
+                    "battle_unit",
+                    &s.unit,
+                    &unit_row(battle_id, n, side, owner),
+                );
+            }
+            for (n, side, owner) in [(1, SideRow::A, a), (3, SideRow::B, b)] {
+                put(
+                    &mut rows,
+                    "battle_clock",
+                    &s.clock,
+                    &clock_row(battle_id, side, owner),
+                );
+                put(
+                    &mut rows,
+                    "battle_queue",
+                    &s.queue,
+                    &queue_row(battle_id, n, owner),
+                );
+                put(
+                    &mut rows,
+                    "battle_deploy",
+                    &s.deploy,
+                    &deploy_row(battle_id, side, owner),
+                );
+            }
+            (anchor, summary, rows)
+        }
+
+        /// The rows of battle `id` in each table the sweep deletes by battle id.
+        fn battle_rows(s: &S<'_>, id: u64) -> Rows {
+            fn of<R: Serialize>(rows: Vec<R>, id: u64, battle_of: fn(&R) -> u64) -> Vec<Vec<u8>> {
+                encs(
+                    &rows
+                        .into_iter()
+                        .filter(|r| battle_of(r) == id)
+                        .collect::<Vec<_>>(),
+                )
+            }
+            vec![
+                (
+                    "battle_tactical",
+                    of(s.tactical.rows(), id, |r| r.battle_id),
+                ),
+                ("battle_secret", of(s.secret.rows(), id, |r| r.battle_id)),
+                (
+                    "battle_wild_unit",
+                    of(s.wild_unit.rows(), id, |r| r.battle_id),
+                ),
+                ("battle_event", of(s.event.rows(), id, |r| r.battle_id)),
+                ("battle_unit", of(s.unit.rows(), id, |r| r.battle_id)),
+                ("battle_queue", of(s.queue.rows(), id, |r| r.battle_id)),
+                ("battle_deploy", of(s.deploy.rows(), id, |r| r.battle_id)),
+                ("battle_clock", of(s.clock.rows(), id, |r| r.battle_id)),
+            ]
+        }
+
+        /// `who`'s profile row `k`.
+        fn profile_row(who: Identity, k: u64) -> Profile {
+            Profile {
+                identity: who,
+                name: format!("p{k}"),
+                rating: 1_500 + i32::try_from(k).expect("a fixture key fits an i32"),
+                wins: 7,
+                losses: 2,
+            }
+        }
+
+        /// `who` holds profile row `k` and a seat on the ladder, as a ladder rescan leaves it.
+        fn seed_profile(s: &S<'_>, who: Identity, k: u64) -> Profile {
+            let row = profile_row(who, k);
+            s.profile.seed(&row);
+            s.ladder.seed(&LeaderboardTop { identity: who });
+            row
+        }
+
+        /// One row of `who`'s in each table the sweep deletes from, besides the link rows,
+        /// the profile and the battles; `k` keeps keys and values apart per identity and
+        /// `rival` is the other side of its two challenges. Returns the rows seeded.
+        fn populate(w: &W<'_>, s: &S<'_>, who: Identity, k: u64, rival: Identity) -> Vec<Seeded> {
+            let mut rows = Vec::new();
+            let entity = 600 + k;
+            put(
+                &mut rows,
+                "player",
+                &s.player,
+                &Player {
+                    identity: who,
+                    entity_id: entity,
+                    name: format!("name{k}"),
+                    online: true,
+                    discriminator: 0,
+                    lead_level: 0,
+                },
+            );
+            put(&mut rows, "character", &s.character, &character_row(entity));
+            put(&mut rows, "move_intent", &s.intent, &intent_row(entity));
+            let m = monster_row(100 + k, who);
+            put(
+                &mut rows,
+                "monster_pub",
+                &s.monster_pub,
+                &crate::marshal::pub_from_monster(&m, 0),
+            );
+            put(&mut rows, "monster", &s.monster, &m);
+            put(
+                &mut rows,
+                "pending_evolution_notice",
+                &s.notice,
+                &PendingEvolutionNotice {
+                    owner_identity: who,
+                    entries: vec![EvolutionRevealRow {
+                        monster_id: 100 + k,
+                        from_species: 1,
+                        to_species: 2,
+                        evolved_at_ms: 3,
+                    }],
+                },
+            );
+            put(
+                &mut rows,
+                "inventory",
+                &s.inventory,
+                &Inventory {
+                    inv_id: 200 + k,
+                    owner_identity: who,
+                    item_id: 4,
+                    count: 5,
+                },
+            );
+            put(
+                &mut rows,
+                "player_quest",
+                &s.quest,
+                &PlayerQuestRow {
+                    pq_id: 300 + k,
+                    owner_identity: who,
+                    quest_id: format!("q{k}"),
+                    step_index: 1,
+                },
+            );
+            put(
+                &mut rows,
+                "player_dialogue_state",
+                &s.dialogue,
+                &PlayerDialogueStateRow {
+                    owner_identity: who,
+                    flags: vec![format!("flag{k}")],
+                    done_quests: vec![],
+                },
+            );
+            put(
+                &mut rows,
+                "player_conversation",
+                &s.conversation,
+                &PlayerConversation {
+                    owner_identity: who,
+                    npc_entity_id: 3,
+                    current_node_id: "n".to_string(),
+                },
+            );
+            put(
+                &mut rows,
+                "heal_cooldown",
+                &s.heal,
+                &HealCooldown {
+                    owner_identity: who,
+                    last_heal_at_ms: 40,
+                },
+            );
+            put(
+                &mut rows,
+                "last_position",
+                &s.saved,
+                &LastPosition {
+                    owner_identity: who,
+                    zone_id: 1,
+                    tile_x: 2 + i32::try_from(k).expect("a fixture key fits an i32"),
+                    tile_y: 3,
+                    facing: game_core::Direction::West,
+                    ready_at_ms: 0,
+                },
+            );
+            put(
+                &mut rows,
+                "player_wallet",
+                &s.wallet,
+                &PlayerWallet {
+                    owner_identity: who,
+                    balance: 1_000 + k,
+                },
+            );
+            put(
+                &mut rows,
+                "player_handle",
+                &s.handle,
+                &PlayerHandle {
+                    owner_identity: who,
+                    discriminator: 9_100_000 + u32::try_from(k).expect("a fixture key fits a u32"),
+                },
+            );
+            put(
+                &mut rows,
+                "playtest_event",
+                &s.playtest,
+                &PlaytestEvent {
+                    event_id: 700 + k,
+                    identity: who,
+                    kind: 1,
+                    created_at_ms: 1,
+                    battle_id: 0,
+                    species_id: 1,
+                    hp_permille: 500,
+                    bait_item_id: 0,
+                    success: true,
+                },
+            );
+            put(
+                &mut rows,
+                "battle_challenge",
+                &s.challenge,
+                &challenge_row(1_000 + k, who, rival, ChallengeStatus::Pending),
+            );
+            put(
+                &mut rows,
+                "battle_challenge_reaper_schedule",
+                &s.challenge_reaper,
+                &BattleChallengeReaperSchedule {
+                    scheduled_id: 1_000 + k,
+                    scheduled_at: spacetimedb::ScheduleAt::Time(at(T0)),
+                    challenge_id: 1_000 + k,
+                },
+            );
+            put(
+                &mut rows,
+                "battle_challenge",
+                &s.challenge,
+                &challenge_row(1_100 + k, rival, who, ChallengeStatus::Accepted),
+            );
+            put(
+                &mut rows,
+                "export_bundle",
+                &s.export,
+                &ExportBundle {
+                    chunk_id: 1_200 + k,
+                    owner_identity: who,
+                    request_id: 7 + k,
+                    table_name: "monster".to_string(),
+                    chunk_index: 0,
+                    total_chunks: 1,
+                    payload_json: "{}".to_string(),
+                    created_at_ms: T0 - 7,
+                },
+            );
+            put(
+                &mut rows,
+                "player_session",
+                &w.session,
+                &PlayerSession {
+                    connection_id: ConnectionId::from_u128(1_300 + u128::from(k)),
+                    identity: who,
+                },
+            );
+            put(
+                &mut rows,
+                "world_admission_attempt",
+                &s.attempt,
+                &WorldAdmissionAttempt {
+                    identity: who,
+                    wrong_at_ms: vec![T0 - 50],
+                    last_wrong_at_ms: T0 - 50,
+                },
+            );
+            put(
+                &mut rows,
+                "world_move",
+                &s.moves,
+                &WorldMove {
+                    identity: who,
+                    moved_at_ms: T0 - 70,
+                },
+            );
+            put(
+                &mut rows,
+                "player_formation",
+                &s.formation,
+                &PlayerFormation {
+                    owner_identity: who,
+                    monster_ids: vec![100 + k],
+                },
+            );
+            rows
+        }
+
+        /// Every table the sweep reaches holding no row of `who`'s: the call answers `Ok`;
+        /// every table outside [`SWEPT`] and [`HOUSEKEEPING`] holds what it held; the link
+        /// tables hold exactly
+        /// `want`; and of the character tables only `who`'s profile row, if it held one,
+        /// stays, under the tombstone name.
+        fn assert_swept(
+            fx: &Fixture,
+            w: &W<'_>,
+            chars: &Chars<'_>,
+            s: &S<'_>,
+            who: Identity,
+            want: Links,
+            label: &str,
+        ) {
+            let kept: Vec<Vec<u8>> = chars
+                .profiles
+                .rows()
+                .into_iter()
+                .filter(|p| p.identity == who)
+                .map(|p| {
+                    enc(&Profile {
+                        name: game_core::TOMBSTONE_DISPLAY_NAME.to_string(),
+                        ..p
+                    })
+                })
+                .collect();
+            let skip: Vec<&str> = SWEPT.iter().chain(HOUSEKEEPING.iter()).copied().collect();
+            fx.reset_writes();
+            let before = all(fx, w, s);
+            assert_eq!(unbind(fx, who, BIND_AT), Ok(()), "{label}: the unbind");
+            assert_eq!(
+                rows_of(&but(&all(fx, w, s), &skip)),
+                rows_of(&but(&before, &skip)),
+                "{label}: every other table as it was"
+            );
+            assert_eq!(
+                links(w),
+                want,
+                "{label}: its account row, re-check, admission row, binding, nonce and listed \
+                 handle go; every other stays"
+            );
+            for (table, rows) in chars.tables() {
+                let left = if table == "profile" {
+                    kept.clone()
+                } else {
+                    Vec::new()
+                };
+                assert_eq!(rows, left, "{label}: `{table}` after the unbind");
+            }
+        }
+
+        /// `act` answers exactly `want`, and every registered table holds what it held, with
+        /// no write call.
+        fn assert_untouched(
+            fx: &Fixture,
+            w: &W<'_>,
+            s: &S<'_>,
+            want: Result<(), String>,
+            label: &str,
+            act: impl FnOnce() -> Result<(), String>,
+        ) {
+            fx.reset_writes();
+            let before = all(fx, w, s);
+            assert_eq!(act(), want, "{label}");
+            assert_eq!(
+                all(fx, w, s),
+                before,
+                "{label}: every table as seeded, and no write call"
+            );
+        }
+
+        /// The `test` build's profile: it names an account service.
+        fn check_profile() -> BuildProfile {
+            build_profile(BuildFeatures {
+                official: false,
+                world: false,
+                dev_issuers: false,
+                open_join: true,
+                dev_reducers: false,
+                load_test_zones: false,
+            })
+        }
+
+        /// `who` checks [`TICKET`] in at `ms`; the service answers [`HANDLE`], entitled, under
+        /// [`WORLD`].
+        fn check_in(fx: &Fixture, who: Identity, ms: i64) -> Result<bool, String> {
+            let profile = check_profile();
+            assert!(
+                profile.world_check_url.is_some(),
+                "fixture: the build names an account service"
+            );
+            let mut http = HttpQueue::new();
+            http.push(HttpAnswer::status(
+                200,
+                serde_json::json!({ "handle": HANDLE, "entitled": true, "name": WORLD })
+                    .to_string(),
+            ));
+            fx.run_procedure(Caller::Sender(who), at(ms), &mut http, |ctx| {
+                crate::account_checks::check_account_under(ctx, &profile, TICKET)
+            })
+        }
+
+        /// The fresh row a check-in at [`CHECK_AT`] stores for `who` under [`HANDLE`].
+        fn fresh_row(who: Identity) -> WorldAccount {
+            WorldAccount {
+                handle: HANDLE.to_string(),
+                identity: who,
+                entitled: true,
+                checked_at_ms: CHECK_AT,
+                is_host: false,
+            }
+        }
+
+        /// `who` joins with the starter kit the content cache holds, over its connection.
+        fn join_kit(fx: &Fixture, who: Identity, ms: i64) -> Result<(), String> {
+            call(fx, who, ms, |ctx| {
+                crate::movement::join_with_kit(
+                    ctx,
+                    "Ada".to_string(),
+                    crate::content_cache::cached_starter_kit(),
+                )
+            })
+        }
+
+        fn monsters_of(s: &S<'_>, who: Identity) -> usize {
+            s.monster
+                .rows()
+                .iter()
+                .filter(|m| m.owner_identity == who)
+                .count()
+        }
+
+        /// Every `log` record of this test process. One logger per process: nextest runs each
+        /// test in its own.
+        struct SweepLogSink(std::sync::Mutex<Vec<String>>);
+
+        impl log::Log for SweepLogSink {
+            fn enabled(&self, _: &log::Metadata<'_>) -> bool {
+                true
+            }
+            fn log(&self, record: &log::Record<'_>) {
+                self.0
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(record.args().to_string());
+            }
+            fn flush(&self) {}
+        }
+
+        static SWEEP_LOGS: SweepLogSink = SweepLogSink(std::sync::Mutex::new(Vec::new()));
+
+        /// How many captured lines carry the event `evt`.
+        fn lines_of(evt: &str) -> usize {
+            let tag = format!("\"evt\":\"{evt}\"");
+            SWEEP_LOGS
+                .0
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .filter(|line| line.contains(&tag))
+                .count()
+        }
+
+        // --- The sweep and its answer -------------------------------------------------------
+
+        /// Under `Open`, alice (her link rows, a listed handle, an account row) and bob each
+        /// hold a row in every table the sweep deletes from, a profile and a seat on the
+        /// ladder; alice fought bob in a finished battle and bob fought a third identity in
+        /// another. Alice's unbind answers `Ok`, and every table then holds exactly what it
+        /// held less alice's rows: her profile stays under the tombstone name, her side of the
+        /// shared battle and its summary names the tombstone identity, that battle's tactical
+        /// rows go, and bob's rows are byte for byte as they were.
+        ///
+        /// kills: a refusal for a character owner; any delegate of the sweep left out; a
+        /// delete keyed on the wrong identity; the player row kept; the profile deleted or its
+        /// standing rewritten; the shared battle's anchor deleted, or both its sides
+        /// tombstoned; a write to the account table's rows.
+        #[test]
+        fn the_unbind_of_a_character_owner_erases_its_rows_from_every_table_and_nothing_else_wr261211d_1(
+        ) {
+            let fx = fixture();
+            let (w, _chars, s) = sweep_world(&fx, WorldAccessRule::Open);
+            w.account.seed(&active_account(alice()));
+            w.account.seed(&active_account(bob()));
+            let mut gone = alice_links();
+            gone.extend(populate(&w, &s, alice(), 1, carol()));
+            let _ = populate(&w, &s, bob(), 2, peer());
+            let mine = seed_profile(&s, alice(), 1);
+            let _ = seed_profile(&s, bob(), 2);
+            let (anchor, summary, battle) = seed_battle(&s, SHARED_BATTLE, alice(), bob());
+            gone.extend(battle);
+            let _ = seed_battle(&s, BOB_BATTLE, bob(), peer());
+            let swapped: Vec<Swapped> = vec![
+                (
+                    "profile",
+                    enc(&mine),
+                    enc(&Profile {
+                        name: game_core::TOMBSTONE_DISPLAY_NAME.to_string(),
+                        ..profile_row(alice(), 1)
+                    }),
+                ),
+                ("battle", enc(&anchor), enc(&tombstoned(anchor, alice()))),
+                (
+                    "battle_summary",
+                    enc(&summary),
+                    enc(&tombstoned_summary(summary, alice())),
+                ),
+            ];
+            for table in CALLER_TABLES {
+                assert!(
+                    gone.iter().any(|(t, _)| t == table),
+                    "fixture: alice holds a `{table}` row"
+                );
+            }
+            fx.reset_writes();
+            let before = all(&fx, &w, &s);
+            let want = expected(&before, &gone, &swapped);
+            assert_eq!(unbind(&fx, alice(), BIND_AT), Ok(()), "the unbind");
+            for ((table, got), (_, wanted)) in rows_of(&all(&fx, &w, &s)).into_iter().zip(want) {
+                if HOUSEKEEPING.contains(&table) {
+                    continue;
+                }
+                assert_eq!(
+                    got, wanted,
+                    "`{table}`: alice's rows go, her anonymized rows are rewritten, every \
+                     other row stays"
+                );
+            }
+        }
+
+        /// Under every rule, a caller (alice or bob) holding an account row, a re-check, an
+        /// admission row, a binding, a nonce and a listed handle, owning a character of
+        /// either shape, unbinds: `Ok`; all of those go, its character rows go, every other
+        /// table holds what it held, and it owns no character afterwards.
+        ///
+        /// kills: the sweep for one shape or one handle only; the listed handle kept under a
+        /// rule; the admission row kept; a link row of the other identity erased.
+        #[test]
+        fn a_character_owners_unbind_sweeps_it_under_every_rule_whichever_its_handle_wr261211d_1() {
+            for rule in RULES {
                 for shape in SHAPES {
-                    let label = format!("{rule:?}, {reducer:?}, {shape:?}");
+                    for (who, other) in [(alice(), bob()), (bob(), alice())] {
+                        let label = format!("{rule:?}, {shape:?}, {who:?}");
+                        let fx = fixture();
+                        let (w, chars, s) = sweep_world(&fx, rule);
+                        give_character(&fx, &chars, who, shape);
+                        assert_swept(&fx, &w, &chars, &s, who, links_of(&[other]), &label);
+                        assert!(!owns(&fx, who), "{label}: it owns no character afterwards");
+                    }
+                }
+            }
+        }
+
+        /// For each source of game data alone, the caller's unbind answers `Ok` and leaves no
+        /// row of that source but a profile row, which stays under the tombstone name with its
+        /// standing; only that kept profile still counts as a character afterwards.
+        ///
+        /// kills: the sweep narrowed to some of the sources `owns_character` counts; the
+        /// profile deleted, or kept under its own name.
+        #[test]
+        fn each_source_of_game_data_alone_is_swept_by_the_unbind_wr261211d_1() {
+            for source in GAME_DATA {
+                let label = format!("{source:?}");
+                let fx = fixture();
+                let (w, chars, s) = sweep_world(&fx, WorldAccessRule::Password);
+                give_character(&fx, &chars, alice(), source);
+                if matches!(source, Source::Profile) {
+                    s.ladder.seed(&LeaderboardTop { identity: alice() });
+                }
+                assert_swept(&fx, &w, &chars, &s, alice(), links_of(&[bob()]), &label);
+                assert_eq!(
+                    owns(&fx, alice()),
+                    matches!(source, Source::Profile),
+                    "{label}: only a kept profile still counts as a character"
+                );
+            }
+        }
+
+        /// Under every rule, the world's owner, holding an account row (host-marked or not), a
+        /// re-check, a binding, a nonce, an admission row and a listed handle and owning a
+        /// character of either shape, unbinds: `Ok`; its handle leaves the list, its row goes
+        /// with the host mark, and alice's and bob's links stay.
+        ///
+        /// kills: the world's owner exempted from the sweep; its listed handle kept; a
+        /// host-marked row kept.
+        #[test]
+        fn the_owners_own_unbind_as_a_character_owner_sweeps_it_wr261211d_1() {
+            for rule in RULES {
+                for shape in SHAPES {
+                    for is_host in [false, true] {
+                        let label = format!("{rule:?}, {shape:?}, host {is_host}");
+                        let fx = fixture();
+                        let (w, chars, s) = sweep_world(&fx, rule);
+                        let row = WorldAccount {
+                            is_host,
+                            ..owner_row()
+                        };
+                        seed_owner(&fx, &w, &chars, &row, shape);
+                        assert_swept(
+                            &fx,
+                            &w,
+                            &chars,
+                            &s,
+                            owner(),
+                            links_of(&[alice(), bob()]),
+                            &label,
+                        );
+                    }
+                }
+            }
+        }
+
+        /// Under every rule, a character owner holding a binding, a nonce and an admission row
+        /// and no account row unbinds: `Ok`; its character rows, binding, nonce and admission
+        /// row go, and the list is not written.
+        ///
+        /// kills: the sweep decided on the account row; the admission row kept; the list
+        /// written for an identity with no account row.
+        #[test]
+        fn a_character_owner_holding_only_a_binding_is_swept_too_wr261211d_1() {
+            for rule in RULES {
+                for shape in SHAPES {
+                    let label = format!("{rule:?}, {shape:?}");
                     let fx = fixture();
-                    let (w, chars) = character_world(&fx, rule);
+                    let (w, chars, s) = sweep_world(&fx, rule);
                     assert_eq!(
                         w.accounts.remove(alice()),
                         1,
@@ -8087,22 +9711,611 @@ mod character_owner {
                         "fixture: alice holds no re-check"
                     );
                     give_character(&fx, &chars, alice(), shape);
-                    assert_only(&fx, &w, &chars, &BINDING_AND_NONCE, &label, || {
-                        erase(&fx, reducer, alice(), BIND_AT)
-                    });
-                    assert_eq!(
-                        bindings(&w),
-                        vec![bob_binding()],
-                        "{label}: alice's binding goes"
+                    let (accounts, rechecks, holders, bound, issued, _) = links_of(&[bob()]);
+                    let want = (
+                        accounts,
+                        rechecks,
+                        holders,
+                        bound,
+                        issued,
+                        sorted(strings(&[HANDLE, OTHER_HANDLE])),
                     );
-                    assert_eq!(nonces(&w), vec![bob_nonce()], "{label}: alice's nonce goes");
+                    assert_swept(&fx, &w, &chars, &s, alice(), want, &label);
                     assert_eq!(
-                        admitted(&w),
-                        sorted(vec![alice().to_byte_array(), bob().to_byte_array()]),
-                        "{label}: alice's admission row stays"
+                        fx.writes_to("world_allowlist"),
+                        0,
+                        "{label}: no write call on world_allowlist"
                     );
                 }
             }
+        }
+
+        /// A caller holding a profile row with a standing unbinds: the row stays under the
+        /// tombstone name with its rating, wins and losses, and the caller still answers
+        /// `owns_character`.
+        ///
+        /// kills: the profile deleted; the name kept; the standing rewritten.
+        #[test]
+        fn a_kept_profile_is_tombstoned_and_still_counts_as_a_character_wr261211d_1() {
+            let fx = fixture();
+            let (_w, chars, s) = sweep_world(&fx, WorldAccessRule::Open);
+            give_character(&fx, &chars, alice(), Source::Player);
+            give_character(&fx, &chars, alice(), Source::Profile);
+            s.ladder.seed(&LeaderboardTop { identity: alice() });
+            let standing = |p: &Profile| (p.name.clone(), p.rating, p.wins, p.losses);
+            let before = chars
+                .profiles
+                .rows()
+                .iter()
+                .find(|p| p.identity == alice())
+                .map(standing)
+                .expect("fixture: alice holds a profile row");
+            assert_eq!(unbind(&fx, alice(), BIND_AT), Ok(()), "the unbind");
+            let after = chars
+                .profiles
+                .rows()
+                .iter()
+                .find(|p| p.identity == alice())
+                .map(standing);
+            assert_eq!(
+                after,
+                Some((
+                    game_core::TOMBSTONE_DISPLAY_NAME.to_string(),
+                    before.1,
+                    before.2,
+                    before.3
+                )),
+                "the profile row stays under the tombstone name with its standing"
+            );
+            assert!(
+                owns(&fx, alice()),
+                "the kept profile still answers owns_character"
+            );
+        }
+
+        /// A finished PvP battle naming the caller (side A) and bob (side B): after the unbind
+        /// the anchor names the tombstone identity on the caller's side and bob on his, the
+        /// battle's tactical rows are gone, and bob's battle with a third identity is
+        /// untouched.
+        ///
+        /// kills: the anchor deleted; both sides tombstoned, or neither; the tactical rows
+        /// left; another battle's rows erased.
+        #[test]
+        fn the_callers_side_of_a_finished_battle_becomes_the_tombstone_and_its_tactical_rows_go_wr261211d_1(
+        ) {
+            let fx = fixture();
+            let (_w, chars, s) = sweep_world(&fx, WorldAccessRule::Open);
+            give_character(&fx, &chars, alice(), Source::Player);
+            let (anchor, _, _) = seed_battle(&s, SHARED_BATTLE, alice(), bob());
+            let _ = seed_battle(&s, BOB_BATTLE, bob(), peer());
+            for (table, rows) in battle_rows(&s, SHARED_BATTLE) {
+                if table != "battle_wild_unit" {
+                    assert!(
+                        !rows.is_empty(),
+                        "fixture: the shared battle has `{table}` rows"
+                    );
+                }
+            }
+            let want = Battle {
+                player_identity: crate::TOMBSTONE_IDENTITY,
+                ..anchor
+            };
+            let others = battle_rows(&s, BOB_BATTLE);
+            let other_anchor: Vec<Vec<u8>> = encs(
+                &s.battle
+                    .rows()
+                    .into_iter()
+                    .filter(|b| b.battle_id == BOB_BATTLE)
+                    .collect::<Vec<_>>(),
+            );
+            assert_eq!(unbind(&fx, alice(), BIND_AT), Ok(()), "the unbind");
+            let anchors = |id: u64| -> Vec<Vec<u8>> {
+                encs(
+                    &s.battle
+                        .rows()
+                        .into_iter()
+                        .filter(|b| b.battle_id == id)
+                        .collect::<Vec<_>>(),
+                )
+            };
+            assert_eq!(
+                anchors(SHARED_BATTLE),
+                vec![enc(&want)],
+                "the anchor names the tombstone on alice's side and bob on his"
+            );
+            for (table, rows) in battle_rows(&s, SHARED_BATTLE) {
+                assert!(rows.is_empty(), "the shared battle's `{table}` rows go");
+            }
+            assert_eq!(
+                battle_rows(&s, BOB_BATTLE),
+                others,
+                "bob's other battle keeps every tactical row"
+            );
+            assert_eq!(
+                anchors(BOB_BATTLE),
+                other_anchor,
+                "bob's other anchor stays"
+            );
+        }
+
+        /// The unbind of a character owner holding an account record makes no write call on
+        /// the `account` table, which holds its row unchanged, and logs no
+        /// `account_deletion_cascade` line, while the sink does capture this process's lines.
+        ///
+        /// kills: the terminal stamp written by the unbind; the cascade's log line written by
+        /// the unbind.
+        #[test]
+        fn the_unbind_writes_no_account_row_and_logs_no_cascade_line_wr261211d_1() {
+            log::set_logger(&SWEEP_LOGS)
+                .expect("no logger installed in this test process (nextest)");
+            log::set_max_level(log::LevelFilter::Info);
+            let fx = fixture();
+            let (w, chars, _s) = sweep_world(&fx, WorldAccessRule::Open);
+            w.account.seed(&active_account(alice()));
+            give_character(&fx, &chars, alice(), Source::Player);
+            crate::observability::mr_log("sweep_probe", "\"probe\":1");
+            assert_eq!(
+                lines_of("sweep_probe"),
+                1,
+                "fixture: the sink captures this process's lines"
+            );
+            let account_before = encs(&w.account.rows());
+            fx.reset_writes();
+            assert_eq!(unbind(&fx, alice(), BIND_AT), Ok(()), "the unbind");
+            assert_eq!(fx.writes_to("account"), 0, "no write call on account");
+            assert_eq!(
+                encs(&w.account.rows()),
+                account_before,
+                "the account row as it stood"
+            );
+            assert_eq!(
+                lines_of("account_deletion_cascade"),
+                0,
+                "no account_deletion_cascade line"
+            );
+        }
+
+        /// A second unbind right after the sweep answers `Ok` and makes no write call on any
+        /// table.
+        ///
+        /// kills: a no-op write on the second call (a delete of an absent row, an unchanged
+        /// update).
+        #[test]
+        fn a_second_unbind_after_the_sweep_writes_nothing_wr261211d_1() {
+            let fx = fixture();
+            let (w, chars, s) = sweep_world(&fx, WorldAccessRule::Open);
+            give_character(&fx, &chars, alice(), Source::Player);
+            assert_eq!(unbind(&fx, alice(), BIND_AT), Ok(()), "the first unbind");
+            assert_untouched(&fx, &w, &s, Ok(()), "the second unbind", || {
+                unbind(&fx, alice(), BIND_AT + 1)
+            });
+        }
+
+        /// An identity whose character moved away (it holds a `world_move` row, a binding and
+        /// a nonce, no account row, no character) unbinds: `Ok`; its binding and nonce go and
+        /// its `world_move` row stays, with no write call on `world_move`.
+        ///
+        /// kills: the sweep run for an identity that owns no character; the `world_move` row
+        /// erased by the unbind of an identity without a character.
+        #[test]
+        fn a_moved_away_identity_keeps_its_world_move_row_through_the_unbind_wr261211d_1() {
+            let fx = fixture();
+            let (w, _chars, s) = sweep_world(&fx, WorldAccessRule::Open);
+            assert_eq!(
+                w.accounts.remove(alice()),
+                1,
+                "fixture: alice holds no account row"
+            );
+            assert_eq!(
+                w.rechecks.remove(alice()),
+                1,
+                "fixture: alice holds no re-check"
+            );
+            s.moves.seed(&WorldMove {
+                identity: alice(),
+                moved_at_ms: T0 - 3_000,
+            });
+            s.moves.seed(&WorldMove {
+                identity: bob(),
+                moved_at_ms: T0 - 4_000,
+            });
+            assert!(!owns(&fx, alice()), "fixture: alice owns no character");
+            let moves_before = encs(&s.moves.rows());
+            fx.reset_writes();
+            assert_eq!(unbind(&fx, alice(), BIND_AT), Ok(()), "the unbind");
+            assert_eq!(
+                encs(&s.moves.rows()),
+                moves_before,
+                "every world_move row stays"
+            );
+            assert_eq!(fx.writes_to("world_move"), 0, "no write call on world_move");
+            assert_eq!(bindings(&w), vec![bob_binding()], "alice's binding goes");
+            assert_eq!(nonces(&w), vec![bob_nonce()], "alice's nonce goes");
+        }
+
+        // --- The account comes back as a new account ----------------------------------------
+
+        /// Alice joins (a player row, a starter monster), unbinds, and the account then checks
+        /// in from carol: a fresh row for carol, no `world_move` row written, no character
+        /// moved; carol's join grants one starter, so the account owns one character with one
+        /// monster, carol's.
+        ///
+        /// kills: a sweep that leaves the handle's row (the check-in would move a character);
+        /// a starter withheld from the fresh account, or a second character kept on alice.
+        #[test]
+        fn after_the_unbind_the_account_checks_in_from_another_identity_and_joins_once_wr261211d_2()
+        {
+            let fx = fixture();
+            let (w, _chars, s) = sweep_world(&fx, WorldAccessRule::Open);
+            assert_eq!(join_kit(&fx, alice(), T0), Ok(()), "fixture: alice joins");
+            assert_eq!(monsters_of(&s, alice()), 1, "fixture: alice's starter");
+            assert_eq!(unbind(&fx, alice(), BIND_AT), Ok(()), "the unbind");
+            fx.reset_writes();
+            let before = all(&fx, &w, &s);
+            assert_eq!(
+                check_in(&fx, carol(), CHECK_AT),
+                Ok(true),
+                "carol checks in"
+            );
+            assert_eq!(
+                sorted(encs(&w.accounts.rows())),
+                sorted(encs(&[bob_row(), fresh_row(carol())])),
+                "a fresh row for carol under the handle"
+            );
+            assert_eq!(
+                fx.writes_to("world_move"),
+                0,
+                "no world_move row is written"
+            );
+            let stored = ["world_account", "world_check_budget"];
+            assert_eq!(
+                rows_of(&but(&all(&fx, &w, &s), &stored)),
+                rows_of(&but(&before, &stored)),
+                "no character moves"
+            );
+            assert_eq!(join_kit(&fx, carol(), CHECK_AT + 1), Ok(()), "carol joins");
+            assert_eq!(
+                (monsters_of(&s, alice()), monsters_of(&s, carol())),
+                (0, 1),
+                "the account holds exactly 1 monster, carol's starter"
+            );
+            assert_eq!(
+                (owns(&fx, alice()), owns(&fx, carol())),
+                (false, true),
+                "exactly one identity owns a character under the handle"
+            );
+        }
+
+        /// Alice joins, unbinds and, over the same connection with no disconnect, checks the
+        /// account in again herself: a fresh row, no `world_move` row written, no character
+        /// moved; her join grants one starter, so she owns exactly 1 monster.
+        ///
+        /// kills: the player row kept by the unbind (the join answers `already joined`); the
+        /// starter marker kept (the join grants no starter); a check-in refused for the
+        /// identity that unbound.
+        #[test]
+        fn after_the_unbind_the_same_identity_checks_in_again_and_joins_once_wr261211d_2() {
+            let fx = fixture();
+            let (w, _chars, s) = sweep_world(&fx, WorldAccessRule::Open);
+            assert_eq!(join_kit(&fx, alice(), T0), Ok(()), "fixture: alice joins");
+            assert!(
+                s.player.rows().iter().any(|p| p.identity == alice()),
+                "fixture: alice holds a player row"
+            );
+            assert_eq!(unbind(&fx, alice(), BIND_AT), Ok(()), "the unbind");
+            fx.reset_writes();
+            let before = all(&fx, &w, &s);
+            assert_eq!(
+                check_in(&fx, alice(), CHECK_AT),
+                Ok(true),
+                "alice checks in"
+            );
+            assert_eq!(
+                sorted(encs(&w.accounts.rows())),
+                sorted(encs(&[bob_row(), fresh_row(alice())])),
+                "a fresh row for alice under the handle"
+            );
+            assert_eq!(
+                fx.writes_to("world_move"),
+                0,
+                "no world_move row is written"
+            );
+            let stored = ["world_account", "world_check_budget"];
+            assert_eq!(
+                rows_of(&but(&all(&fx, &w, &s), &stored)),
+                rows_of(&but(&before, &stored)),
+                "no character moves"
+            );
+            assert_eq!(join_kit(&fx, alice(), CHECK_AT + 1), Ok(()), "alice joins");
+            assert_eq!(monsters_of(&s, alice()), 1, "alice holds exactly 1 monster");
+            assert!(owns(&fx, alice()), "alice owns the new character");
+        }
+
+        /// Alice holds a profile row and a player row and unbinds; the kept profile still
+        /// counts as her character. The account checks in from carol, then alice checks in
+        /// under the same handle: refused with the caller-owns-a-character reason, and no
+        /// table but the redeem budget sees a write.
+        ///
+        /// kills: a sweep that deletes the profile (this refusal would not happen); the move
+        /// path taken onto an identity that owns a character.
+        #[test]
+        fn a_caller_left_with_its_profile_is_refused_the_handle_another_identity_took_wr261211d_2()
+        {
+            let fx = fixture();
+            let (w, chars, s) = sweep_world(&fx, WorldAccessRule::Open);
+            give_character(&fx, &chars, alice(), Source::Player);
+            give_character(&fx, &chars, alice(), Source::Profile);
+            assert_eq!(unbind(&fx, alice(), BIND_AT), Ok(()), "the unbind");
+            assert!(owns(&fx, alice()), "the kept profile still counts");
+            assert_eq!(
+                check_in(&fx, carol(), CHECK_AT),
+                Ok(true),
+                "carol checks in"
+            );
+            fx.reset_writes();
+            let before = all(&fx, &w, &s);
+            assert_eq!(
+                check_in(&fx, alice(), CHECK_AT + 1),
+                Err(REJECT_CALLER_OWNS_CHARACTER.to_string()),
+                "alice's check-in under the handle carol holds"
+            );
+            let budget = ["world_check_budget"];
+            assert_eq!(
+                but(&all(&fx, &w, &s), &budget),
+                but(&before, &budget),
+                "every table but the redeem budget as it was, with no write call"
+            );
+        }
+
+        // --- Refusals ahead of the sweep ----------------------------------------------------
+
+        /// Alice, holding every link row and a row in every table the sweep deletes from, is
+        /// the player of an ongoing battle: refused with no write; once the battle row goes
+        /// her unbind answers `Ok`.
+        ///
+        /// kills: the busy check missing, or placed after the sweep; the player arm of the
+        /// battle check dropped.
+        #[test]
+        fn an_ongoing_battle_as_player_refuses_the_unbind_with_no_write_wr261211d_3() {
+            let fx = fixture();
+            let (w, _chars, s) = sweep_world(&fx, WorldAccessRule::Open);
+            let _ = populate(&w, &s, alice(), 1, carol());
+            s.battle.seed(&battle_row(
+                3_001,
+                alice(),
+                bob(),
+                game_core::BattleOutcome::Ongoing,
+            ));
+            assert_untouched(
+                &fx,
+                &w,
+                &s,
+                Err(REJECT_UNBIND_NOT_NOW.to_string()),
+                "an ongoing battle as player",
+                || unbind(&fx, alice(), BIND_AT),
+            );
+            assert_eq!(s.battle.remove(alice()), 1, "the battle row goes");
+            assert_eq!(
+                unbind(&fx, alice(), BIND_AT + 1),
+                Ok(()),
+                "then the unbind runs"
+            );
+        }
+
+        /// The same as the opponent of an ongoing battle.
+        ///
+        /// kills: the opponent arm of the battle check dropped.
+        #[test]
+        fn an_ongoing_battle_as_opponent_refuses_the_unbind_with_no_write_wr261211d_3() {
+            let fx = fixture();
+            let (w, _chars, s) = sweep_world(&fx, WorldAccessRule::Open);
+            let _ = populate(&w, &s, alice(), 1, carol());
+            s.battle.seed(&battle_row(
+                3_002,
+                bob(),
+                alice(),
+                game_core::BattleOutcome::Ongoing,
+            ));
+            assert_untouched(
+                &fx,
+                &w,
+                &s,
+                Err(REJECT_UNBIND_NOT_NOW.to_string()),
+                "an ongoing battle as opponent",
+                || unbind(&fx, alice(), BIND_AT),
+            );
+            assert_eq!(s.battle.remove(bob()), 1, "the battle row goes");
+            assert_eq!(
+                unbind(&fx, alice(), BIND_AT + 1),
+                Ok(()),
+                "then the unbind runs"
+            );
+        }
+
+        /// The same with a trade offer alice sent.
+        ///
+        /// kills: the initiator arm of the offer check dropped.
+        #[test]
+        fn a_trade_offer_the_caller_sent_refuses_the_unbind_with_no_write_wr261211d_3() {
+            let fx = fixture();
+            let (w, _chars, s) = sweep_world(&fx, WorldAccessRule::Open);
+            let _ = populate(&w, &s, alice(), 1, carol());
+            s.trade.seed(&trade_row(4_001, alice(), bob()));
+            assert_untouched(
+                &fx,
+                &w,
+                &s,
+                Err(REJECT_UNBIND_NOT_NOW.to_string()),
+                "a trade offer alice sent",
+                || unbind(&fx, alice(), BIND_AT),
+            );
+            assert_eq!(s.trade.remove(alice()), 1, "the offer goes");
+            assert_eq!(
+                unbind(&fx, alice(), BIND_AT + 1),
+                Ok(()),
+                "then the unbind runs"
+            );
+        }
+
+        /// The same with a trade offer addressed to alice.
+        ///
+        /// kills: the counterparty arm of the offer check dropped.
+        #[test]
+        fn a_trade_offer_to_the_caller_refuses_the_unbind_with_no_write_wr261211d_3() {
+            let fx = fixture();
+            let (w, _chars, s) = sweep_world(&fx, WorldAccessRule::Open);
+            let _ = populate(&w, &s, alice(), 1, carol());
+            s.trade.seed(&trade_row(4_002, bob(), alice()));
+            assert_untouched(
+                &fx,
+                &w,
+                &s,
+                Err(REJECT_UNBIND_NOT_NOW.to_string()),
+                "a trade offer to alice",
+                || unbind(&fx, alice(), BIND_AT),
+            );
+            assert_eq!(s.trade.remove(bob()), 1, "the offer goes");
+            assert_eq!(
+                unbind(&fx, alice(), BIND_AT + 1),
+                Ok(()),
+                "then the unbind runs"
+            );
+        }
+
+        /// The same with a trade session naming alice, as opener and as partner.
+        ///
+        /// kills: either arm of the session check dropped.
+        #[test]
+        fn a_trade_session_naming_the_caller_refuses_the_unbind_with_no_write_wr261211d_3() {
+            for (label, opener, partner) in [
+                ("alice opened the session", alice(), bob()),
+                ("alice is the session's partner", bob(), alice()),
+            ] {
+                let fx = fixture();
+                let (w, _chars, s) = sweep_world(&fx, WorldAccessRule::Open);
+                let _ = populate(&w, &s, alice(), 1, carol());
+                s.trade_session.seed(&session_row(5_001, opener, partner));
+                assert_untouched(
+                    &fx,
+                    &w,
+                    &s,
+                    Err(REJECT_UNBIND_NOT_NOW.to_string()),
+                    label,
+                    || unbind(&fx, alice(), BIND_AT),
+                );
+                assert_eq!(
+                    s.trade_session.remove(5_001),
+                    1,
+                    "{label}: the session goes"
+                );
+                assert_eq!(
+                    unbind(&fx, alice(), BIND_AT + 1),
+                    Ok(()),
+                    "{label}: then the unbind runs"
+                );
+            }
+        }
+
+        /// A character owner both pending deletion and in an ongoing battle gets the deletion
+        /// gate's reason, with no write.
+        ///
+        /// kills: the busy check placed ahead of the deletion gate.
+        #[test]
+        fn pending_deletion_is_answered_ahead_of_the_battle_wr261211d_3() {
+            let fx = fixture();
+            let (w, _chars, s) = sweep_world(&fx, WorldAccessRule::Open);
+            w.account.seed(&deleting_account(alice()));
+            let _ = populate(&w, &s, alice(), 1, carol());
+            s.battle.seed(&battle_row(
+                3_003,
+                alice(),
+                bob(),
+                game_core::BattleOutcome::Ongoing,
+            ));
+            assert_untouched(
+                &fx,
+                &w,
+                &s,
+                Err(REJECT_DELETION_GATED.to_string()),
+                "pending deletion and in a battle",
+                || unbind(&fx, alice(), BIND_AT),
+            );
+        }
+
+        /// A character owner in an ongoing battle that holds neither an account row nor a
+        /// binding unbinds: `Ok`, with no write.
+        ///
+        /// kills: the busy check placed ahead of the answer for a caller that holds nothing.
+        #[test]
+        fn a_caller_holding_no_link_in_a_battle_unbinds_with_no_write_wr261211d_3() {
+            let fx = fixture();
+            let (w, chars, s) = sweep_world(&fx, WorldAccessRule::Open);
+            assert_eq!(
+                w.accounts.remove(alice()),
+                1,
+                "fixture: alice holds no account row"
+            );
+            assert_eq!(
+                w.rechecks.remove(alice()),
+                1,
+                "fixture: alice holds no re-check"
+            );
+            assert_eq!(
+                w.binding.remove(alice()),
+                1,
+                "fixture: alice holds no binding"
+            );
+            give_character(&fx, &chars, alice(), Source::Player);
+            s.battle.seed(&battle_row(
+                3_004,
+                alice(),
+                bob(),
+                game_core::BattleOutcome::Ongoing,
+            ));
+            assert_untouched(
+                &fx,
+                &w,
+                &s,
+                Ok(()),
+                "no account row, no binding, in a battle",
+                || unbind(&fx, alice(), BIND_AT),
+            );
+        }
+
+        /// A caller holding its links and no character, in a trade, is refused the same way;
+        /// once the offer goes its unbind answers `Ok`.
+        ///
+        /// kills: the busy check placed after the ownership test (only a character owner
+        /// refused).
+        #[test]
+        fn a_linked_caller_with_no_character_in_a_trade_is_refused_wr261211d_3() {
+            let fx = fixture();
+            let (w, _chars, s) = sweep_world(&fx, WorldAccessRule::Open);
+            s.trade.seed(&trade_row(4_003, alice(), bob()));
+            assert!(!owns(&fx, alice()), "fixture: alice owns no character");
+            assert_untouched(
+                &fx,
+                &w,
+                &s,
+                Err(REJECT_UNBIND_NOT_NOW.to_string()),
+                "a linked caller with no character, in a trade",
+                || unbind(&fx, alice(), BIND_AT),
+            );
+            assert_eq!(s.trade.remove(alice()), 1, "the offer goes");
+            assert_eq!(
+                unbind(&fx, alice(), BIND_AT + 1),
+                Ok(()),
+                "then the unbind runs"
+            );
+        }
+
+        /// The refusal's text.
+        #[test]
+        fn the_unbind_refusal_for_a_battle_or_a_trade_reads_as_specified_wr261211d_3() {
+            assert_eq!(
+                REJECT_UNBIND_NOT_NOW,
+                "this identity is in a battle or a trade; unlink when it ends"
+            );
         }
     }
 }
