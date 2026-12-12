@@ -1,0 +1,682 @@
+// render/remoteTimeline.ts — the watcher: where a remote character is drawn, from its dated moves.
+// PURE: no clock of its own, no store, no module state. Rows and move events go in, in arrival
+// order; a render time goes in with each frame; a position comes out.
+//
+// The server dates every accepted input (its slot start is the row's `move_started_at_ms`) and
+// publishes a change of input at once as a move event; the 200 ms tick's row carries the tile, the
+// newest slot and `held`. The watcher turns those into known moves on the server timeline and
+// draws them at one render time, a little behind the server's present:
+//
+// - Schedule. A known move starts at the latest of its slot, the end of the move before it and
+//   the render time of the frame that first draws after it became known, so no move begins
+//   part-way along its tile. A move that starts late is drawn over COMPRESS of its duration.
+// - Continuation. While the row is `held` and the last known move is a step in the faced
+//   direction, one implied step is drawn past it at cadence: onto a walkable tile only, never off
+//   a warp tile or a stop bound, never a second one, and not again after one was withdrawn until
+//   a new step is known.
+// - A change event makes the steps up to its `from` known, dated back from its slot, confirms an
+//   implied tile on that path or withdraws one beyond it, and then adds the change itself. A row
+//   ahead of the known tile along a straight walk does the same from the row's slot.
+// - Withdrawal walks the remote back to the known tile at walking speed.
+// - Placing. A first row, a row no straight walk reaches, a zone change, an event whose `from` is
+//   REMOTE_SNAP_TILES or more from the drawn position, and a remote that many tiles behind where
+//   its slots say it is due are drawn on the tile at once.
+//
+// `RenderClock` is the render time: the server's present less Delta and a flat buffer, never
+// decreasing, moved toward that target at 0.9 to 1/0.9 of wall time.
+
+import type { WasmDirection } from '../convert/convert';
+import { FACING_STEP, type MoveEventKind } from '../net/store';
+import { INTERP_FLAT_BUFFER_MS, REMOTE_SNAP_TILES } from './config';
+
+/** A move that starts late is drawn over this share of its duration. */
+export const COMPRESS = 0.9;
+/** Implied tiles drawn past the newest known move. */
+export const CONTINUE_TILES = 1;
+/** A row more tiles ahead of the known tile than this is a relocation: the remote is placed.
+ *  A tick's row is at most a tick and the server's slot lead ahead, under four steps. */
+export const ROW_WALK_MAX_TILES = 3;
+
+/** Finished moves kept for `why`. */
+const FINISHED_KEPT = 4;
+
+/** The render time a frame aims at: the server's present less Delta and the flat buffer. */
+export function renderTarget(
+  serverNowMs: number,
+  deltaMs: number,
+  bufferMs: number = INTERP_FLAT_BUFFER_MS,
+): number {
+  return serverNowMs - deltaMs - bufferMs;
+}
+
+/** One frame's reading of the clocks: the local clock, the server-time estimate at it, Delta. */
+export interface ClockFrame {
+  readonly wallMs: number;
+  readonly serverNowMs: number;
+  readonly deltaMs: number;
+}
+
+/** The render time every remote of a frame is read at. */
+export class RenderClock {
+  readonly #stepMs: number;
+  readonly #bufferMs: number;
+  #t: number | undefined;
+  #wallMs = 0;
+
+  constructor(opts: { readonly stepMs: number; readonly bufferMs?: number }) {
+    this.#stepMs = opts.stepMs;
+    this.#bufferMs = opts.bufferMs ?? INTERP_FLAT_BUFFER_MS;
+  }
+
+  /** Advance to a frame. The render time never decreases: it runs at 0.9 of wall time while
+   *  ahead of its target and at 1/0.9 while behind, never crossing it; `fast` false holds the
+   *  upper rate at wall speed (a compressed move is on screen, and the two speed-ups never
+   *  stack). A target more than a step ahead is taken at once. */
+  advance(
+    frame: ClockFrame,
+    fast: boolean,
+  ): { readonly renderTimeMs: number; readonly targetMs: number } {
+    const targetMs = renderTarget(frame.serverNowMs, frame.deltaMs, this.#bufferMs);
+    const before = this.#t;
+    if (before === undefined) {
+      this.#t = targetMs;
+    } else {
+      const dw = Math.max(0, frame.wallMs - this.#wallMs);
+      if (targetMs - (before + dw) > this.#stepMs) this.#t = targetMs;
+      else {
+        const upper = before + (fast ? dw / COMPRESS : dw);
+        this.#t = Math.min(Math.max(targetMs, before + COMPRESS * dw), upper);
+      }
+    }
+    this.#wallMs = frame.wallMs;
+    return { renderTimeMs: this.#t, targetMs };
+  }
+}
+
+/** The columns of a `character` row the watcher reads. */
+export interface WatcherRow {
+  readonly zoneId: number;
+  readonly tileX: number;
+  readonly tileY: number;
+  readonly facing: WasmDirection;
+  readonly held: boolean;
+  /** `move_started_at_ms`: the slot start of the character's newest move. */
+  readonly slotMs: number;
+  readonly writtenAtMs: number;
+}
+
+/** A `move_event` row: one change in a character's input. */
+export interface WatcherEvent {
+  readonly kind: MoveEventKind;
+  /** The facing after the change. */
+  readonly dir: WasmDirection;
+  /** The direction of the run that reached `from`. */
+  readonly prevDir: WasmDirection;
+  readonly fromX: number;
+  readonly fromY: number;
+  /** When the change begins; for a stop, the end of the last slot. */
+  readonly fromSlotMs: number;
+  readonly acceptedAtMs: number;
+}
+
+export interface WatcherFrame {
+  /** `RenderClock.advance`'s; never decreases across a watcher's frames. */
+  readonly renderTimeMs: number;
+  readonly walkable: (tileX: number, tileY: number) => boolean;
+  readonly isWarp?: (tileX: number, tileY: number) => boolean;
+  /** A tile on the path the implied step never leaves. */
+  readonly stopBound?: { readonly x: number; readonly y: number };
+  readonly reduceMotion?: boolean;
+}
+
+/** What set a frame's position: a known move, the implied step (or standing on its unconfirmed
+ *  tile), a withdrawal, standing on the known tile, a placing, or the reduced-motion arm. */
+export type WatcherBranch = 'known' | 'implied' | 'withdraw' | 'stand' | 'place' | 'reduced-motion';
+
+export interface WatcherMove {
+  readonly kind: 'step' | 'turn' | 'bump' | 'withdraw';
+  readonly dir: WasmDirection;
+  /** Tile units; a withdraw starts off-tile. */
+  readonly fromX: number;
+  readonly fromY: number;
+  readonly toX: number;
+  readonly toY: number;
+  /** The server's slot start; an implied step's and a withdraw's own start. */
+  readonly slotMs: number;
+  /** The scheduled start on the render timeline; null until a frame schedules the move. */
+  readonly startMs: number | null;
+  /** The drawn duration in render-time ms; null until scheduled. */
+  readonly durationMs: number | null;
+  readonly compressed: boolean;
+  readonly implied: boolean;
+}
+
+export interface WatcherWhy {
+  /** Up to four finished moves, then every unfinished one, oldest first; the implied step and a
+   *  withdraw included. */
+  readonly knownMoves: readonly WatcherMove[];
+  /** The implied step's tile while it is drawn or stood on unconfirmed. */
+  readonly impliedTile: { readonly x: number; readonly y: number } | null;
+  readonly held: boolean;
+  /** What last set `held`: a row, or the kind of the stop event. */
+  readonly heldSetBy: 'row' | 'StopReleased' | 'StopLock' | 'StopWarp' | 'StopEncounter';
+  /** The newest row's slot and write stamp; the newest event's slot and accept stamp. */
+  readonly stamps: {
+    readonly rowSlotMs: number;
+    readonly rowWrittenAtMs: number;
+    readonly eventFromSlotMs: number | null;
+    readonly eventAcceptedAtMs: number | null;
+  };
+  readonly renderTimeMs: number;
+  readonly branch: WatcherBranch;
+}
+
+export interface WatcherDraw {
+  /** Fractional tile units. */
+  readonly x: number;
+  readonly y: number;
+  readonly facing: WasmDirection;
+  /** A step or a withdraw is in progress at this frame. */
+  readonly moving: boolean;
+  readonly why: WatcherWhy;
+}
+
+/** A move as the watcher holds it: `WatcherMove`, its fields set as it is scheduled, confirmed. */
+interface Move {
+  kind: WatcherMove['kind'];
+  dir: WasmDirection;
+  fromX: number;
+  fromY: number;
+  toX: number;
+  toY: number;
+  slotMs: number;
+  /** The move's duration at walking speed. */
+  nominalMs: number;
+  startMs: number | null;
+  durationMs: number | null;
+  compressed: boolean;
+  implied: boolean;
+}
+
+type StopKind = Exclude<WatcherWhy['heldSetBy'], 'row'>;
+
+function isStop(kind: MoveEventKind): kind is StopKind {
+  return (
+    kind === 'StopReleased' ||
+    kind === 'StopLock' ||
+    kind === 'StopWarp' ||
+    kind === 'StopEncounter'
+  );
+}
+
+/** The direction of a displacement along one axis; undefined for none or a diagonal. */
+function axisDir(dx: number, dy: number): WasmDirection | undefined {
+  if (dx !== 0 && dy !== 0) return undefined;
+  if (dx > 0) return 'East';
+  if (dx < 0) return 'West';
+  if (dy > 0) return 'South';
+  if (dy < 0) return 'North';
+  return undefined;
+}
+
+function endOf(m: Move): number {
+  return (m.startMs ?? Number.POSITIVE_INFINITY) + (m.durationMs ?? 0);
+}
+
+export class RemoteWatcher {
+  readonly #stepMs: number;
+  readonly #turnMs: number;
+  /** The newest row; undefined before the first. */
+  #row: WatcherRow | undefined;
+  #eventFromSlotMs: number | null = null;
+  #eventAcceptedAtMs: number | null = null;
+  /** Where the remote stands before the first of `#moves`. */
+  #anchor: { x: number; y: number; facing: WasmDirection } = { x: 0, y: 0, facing: 'South' };
+  /** The known tile and facing: the state after every known move. */
+  #kx = 0;
+  #ky = 0;
+  #facing: WasmDirection = 'South';
+  /** The moves drawn after the anchor, oldest first: finished ones kept for `why`, then the
+   *  unfinished; an implied step or a withdraw is the last of them. */
+  #moves: Move[] = [];
+  #implied: Move | undefined;
+  /** An implied step was withdrawn since the last step became known. */
+  #impliedSpent = false;
+  #held = false;
+  #heldSetBy: WatcherWhy['heldSetBy'] = 'row';
+  /** The newest server slot seen, and when it ends. */
+  #newestSlotMs = Number.NEGATIVE_INFINITY;
+  #newestSlotEndMs = Number.NEGATIVE_INFINITY;
+  /** Where and when the last frame drew the remote; undefined before the first frame. */
+  #last: { x: number; y: number; t: number } | undefined;
+  /** A placing the next frame reports. */
+  #placed = false;
+  #walkable: WatcherFrame['walkable'] | undefined;
+
+  constructor(opts: { readonly stepMs: number; readonly turnMs: number }) {
+    this.#stepMs = opts.stepMs;
+    this.#turnMs = opts.turnMs;
+  }
+
+  /** One `character` row, in arrival order. */
+  row(row: WatcherRow): void {
+    const before = this.#row;
+    this.#row = row;
+    this.#held = row.held;
+    this.#heldSetBy = 'row';
+    const dx = row.tileX - this.#kx;
+    const dy = row.tileY - this.#ky;
+    const k = Math.abs(dx) + Math.abs(dy);
+    const along = axisDir(dx, dy);
+    if (
+      before === undefined ||
+      before.zoneId !== row.zoneId ||
+      (k > 0 && along === undefined) ||
+      k > ROW_WALK_MAX_TILES
+    ) {
+      this.#place(row.tileX, row.tileY, row.facing);
+      this.#noteSlot(row.slotMs, this.#stepMs);
+      return;
+    }
+    if (along === undefined) {
+      // The same tile: the server's newest move did not leave it.
+      const newer = row.slotMs > this.#newestSlotMs;
+      if (this.#implied !== undefined && (!row.held || row.facing !== this.#implied.dir || newer))
+        this.#withdraw();
+      if (row.facing !== this.#facing) this.#push('turn', row.facing, row.slotMs);
+      else if (newer) this.#push('bump', row.facing, row.slotMs);
+      return;
+    }
+    // k tiles along a straight walk: the row's newest move is the last step, or a turn after it.
+    const turnsAfter = row.facing !== along;
+    const lastStepSlot = turnsAfter ? row.slotMs - this.#stepMs : row.slotMs;
+    this.#walkTo(k, along, lastStepSlot);
+    if (turnsAfter) this.#push('turn', row.facing, row.slotMs);
+  }
+
+  /** One move event, in arrival order. Ignored before the first row. */
+  event(event: WatcherEvent): void {
+    if (this.#row === undefined) return;
+    this.#eventFromSlotMs = event.fromSlotMs;
+    this.#eventAcceptedAtMs = event.acceptedAtMs;
+    const dx = event.fromX - this.#kx;
+    const dy = event.fromY - this.#ky;
+    const k = Math.abs(dx) + Math.abs(dy);
+    if (k === 0) {
+      const implied = this.#implied;
+      if (implied !== undefined) {
+        if (event.kind === 'Move' && event.dir === implied.dir) {
+          // The implied step is this move.
+          this.#confirm(implied, event.fromSlotMs);
+          this.#noteSlot(event.fromSlotMs, this.#stepMs);
+          return;
+        }
+        this.#withdraw();
+      }
+    } else if (axisDir(dx, dy) === event.prevDir) {
+      this.#walkTo(k, event.prevDir, event.fromSlotMs - this.#stepMs);
+    } else {
+      this.#place(event.fromX, event.fromY, event.prevDir);
+    }
+    // The change begins on `from`: a remote drawn too far from it to walk there is put on it.
+    const drawn = this.#last ?? this.#anchor;
+    if (Math.abs(event.fromX - drawn.x) + Math.abs(event.fromY - drawn.y) >= REMOTE_SNAP_TILES)
+      this.#place(event.fromX, event.fromY, event.prevDir);
+
+    if (isStop(event.kind)) {
+      this.#held = false;
+      this.#heldSetBy = event.kind;
+      return;
+    }
+    if (event.kind === 'Turn') {
+      this.#push('turn', event.dir, event.fromSlotMs);
+      return;
+    }
+    const [sx, sy] = FACING_STEP[event.dir];
+    const steps =
+      event.kind === 'Move' ||
+      (event.kind === 'Jump' && this.#walkable?.(this.#kx + sx, this.#ky + sy) === true);
+    this.#push(steps ? 'step' : 'bump', event.dir, event.fromSlotMs);
+  }
+
+  /** Whether an unfinished compressed move is scheduled. */
+  compressing(): boolean {
+    const t = this.#last?.t ?? Number.NEGATIVE_INFINITY;
+    return this.#moves.some((m) => m.compressed && m.startMs !== null && endOf(m) > t);
+  }
+
+  /** The remote's position at a frame. Throws before the first row. */
+  draw(frame: WatcherFrame): WatcherDraw {
+    const row = this.#row;
+    if (row === undefined) throw new Error('RemoteWatcher.draw: no row yet');
+    this.#walkable = frame.walkable;
+    if (frame.reduceMotion === true) {
+      this.#place(row.tileX, row.tileY, row.facing);
+      this.#last = { x: row.tileX, y: row.tileY, t: frame.renderTimeMs };
+      return this.#account(
+        row.tileX,
+        row.tileY,
+        row.facing,
+        false,
+        'reduced-motion',
+        frame.renderTimeMs,
+      );
+    }
+    const before = this.#last;
+    const t = before === undefined ? frame.renderTimeMs : Math.max(before.t, frame.renderTimeMs);
+    this.#placeWhereDue(t);
+    this.#schedule(t);
+    this.#imply(frame, t, before?.t);
+
+    let { x, y, facing } = this.#anchor;
+    let active: Move | undefined;
+    for (const m of this.#moves) {
+      if (m.startMs === null || m.durationMs === null || t < m.startMs) break;
+      if (m.kind !== 'withdraw') facing = m.dir;
+      if (t >= m.startMs + m.durationMs) {
+        x = m.toX;
+        y = m.toY;
+        continue;
+      }
+      active = m;
+      const a = (t - m.startMs) / m.durationMs;
+      x = m.fromX + (m.toX - m.fromX) * a;
+      y = m.fromY + (m.toY - m.fromY) * a;
+      break;
+    }
+    this.#prune(t);
+    this.#last = { x, y, t };
+
+    let branch: WatcherBranch;
+    if (this.#placed) branch = 'place';
+    else if (active?.kind === 'withdraw') branch = 'withdraw';
+    else if (active?.implied === true || (active === undefined && this.#implied !== undefined))
+      branch = 'implied';
+    else branch = active === undefined ? 'stand' : 'known';
+    this.#placed = false;
+    const moving = active !== undefined && (active.kind === 'step' || active.kind === 'withdraw');
+    return this.#account(x, y, facing, moving, branch, t);
+  }
+
+  #account(
+    x: number,
+    y: number,
+    facing: WasmDirection,
+    moving: boolean,
+    branch: WatcherBranch,
+    renderTimeMs: number,
+  ): WatcherDraw {
+    const row = this.#row as WatcherRow;
+    const implied = this.#implied;
+    return {
+      x,
+      y,
+      facing,
+      moving,
+      why: {
+        knownMoves: this.#moves.map(
+          ({
+            kind,
+            dir,
+            fromX,
+            fromY,
+            toX,
+            toY,
+            slotMs,
+            startMs,
+            durationMs,
+            compressed,
+            implied,
+          }) => ({
+            kind,
+            dir,
+            fromX,
+            fromY,
+            toX,
+            toY,
+            slotMs,
+            startMs,
+            durationMs,
+            compressed,
+            implied,
+          }),
+        ),
+        impliedTile: implied === undefined ? null : { x: implied.toX, y: implied.toY },
+        held: this.#held,
+        heldSetBy: this.#heldSetBy,
+        stamps: {
+          rowSlotMs: row.slotMs,
+          rowWrittenAtMs: row.writtenAtMs,
+          eventFromSlotMs: this.#eventFromSlotMs,
+          eventAcceptedAtMs: this.#eventAcceptedAtMs,
+        },
+        renderTimeMs,
+        branch,
+      },
+    };
+  }
+
+  /** Remember a server slot when it is the newest seen. */
+  #noteSlot(slotMs: number, nominalMs: number): void {
+    if (slotMs < this.#newestSlotMs) return;
+    this.#newestSlotMs = slotMs;
+    this.#newestSlotEndMs = slotMs + nominalMs;
+  }
+
+  /** Add one known move from the known tile and make its end the known state. */
+  #push(kind: 'step' | 'turn' | 'bump', dir: WasmDirection, slotMs: number): void {
+    const [sx, sy] = kind === 'step' ? FACING_STEP[dir] : [0, 0];
+    const nominalMs = kind === 'turn' ? this.#turnMs : this.#stepMs;
+    this.#moves.push({
+      kind,
+      dir,
+      fromX: this.#kx,
+      fromY: this.#ky,
+      toX: this.#kx + sx,
+      toY: this.#ky + sy,
+      slotMs,
+      nominalMs,
+      startMs: null,
+      durationMs: null,
+      compressed: false,
+      implied: false,
+    });
+    this.#kx += sx;
+    this.#ky += sy;
+    this.#facing = dir;
+    if (kind === 'step') this.#impliedSpent = false;
+    this.#noteSlot(slotMs, nominalMs);
+  }
+
+  /** The implied step turned out to be a known step with slot `slotMs`: it keeps its drawn
+   *  schedule. */
+  #confirm(implied: Move, slotMs: number): void {
+    implied.implied = false;
+    implied.slotMs = slotMs;
+    this.#implied = undefined;
+    this.#impliedSpent = false;
+    this.#kx = implied.toX;
+    this.#ky = implied.toY;
+    this.#facing = implied.dir;
+  }
+
+  /** Make `k` steps along `dir` from the known tile known, the last with slot `lastSlotMs` and
+   *  each earlier one a step before the next. An implied step along `dir` is the first of them;
+   *  one in another direction is withdrawn. A facing change before them is a known turn only
+   *  where a turn fits the server's timeline: the newest slot seen ended a turn or more before
+   *  the first step. */
+  #walkTo(k: number, dir: WasmDirection, lastSlotMs: number): void {
+    const firstSlotMs = lastSlotMs - (k - 1) * this.#stepMs;
+    let done = 0;
+    const implied = this.#implied;
+    if (implied !== undefined) {
+      if (implied.dir === dir) {
+        this.#confirm(implied, firstSlotMs);
+        done = 1;
+      } else this.#withdraw();
+    }
+    if (done === 0 && dir !== this.#facing && this.#newestSlotEndMs <= firstSlotMs - this.#turnMs)
+      this.#push('turn', dir, firstSlotMs - this.#turnMs);
+    for (let i = done; i < k; i++) this.#push('step', dir, firstSlotMs + i * this.#stepMs);
+    this.#noteSlot(lastSlotMs, this.#stepMs);
+  }
+
+  /** Replace the implied step by a move back to the known tile from where the remote was last
+   *  drawn, at walking speed. */
+  #withdraw(): void {
+    const implied = this.#implied;
+    if (implied === undefined) return;
+    this.#implied = undefined;
+    this.#impliedSpent = true;
+    this.#moves.pop();
+    const from = this.#last ?? { x: this.#kx, y: this.#ky };
+    const tiles = Math.abs(from.x - this.#kx) + Math.abs(from.y - this.#ky);
+    if (tiles === 0) return;
+    this.#moves.push({
+      kind: 'withdraw',
+      dir: implied.dir,
+      fromX: from.x,
+      fromY: from.y,
+      toX: this.#kx,
+      toY: this.#ky,
+      slotMs: Number.NEGATIVE_INFINITY,
+      nominalMs: tiles * this.#stepMs,
+      startMs: null,
+      durationMs: null,
+      compressed: false,
+      implied: false,
+    });
+  }
+
+  /** Put the remote on a tile: no move is left to draw. */
+  #place(x: number, y: number, facing: WasmDirection): void {
+    this.#anchor = { x, y, facing };
+    this.#kx = x;
+    this.#ky = y;
+    this.#facing = facing;
+    this.#moves = [];
+    this.#implied = undefined;
+    this.#impliedSpent = false;
+    this.#placed = true;
+  }
+
+  /** A remote REMOTE_SNAP_TILES or more behind the tile its slots say it has reached by `t` is
+   *  put on that tile; the moves that reached it are dropped. */
+  #placeWhereDue(t: number): void {
+    let due = -1;
+    for (let i = 0; i < this.#moves.length; i++) {
+      const m = this.#moves[i] as Move;
+      if (m.startMs !== null && endOf(m) <= t) continue;
+      if (m.implied || m.kind === 'withdraw' || m.slotMs + m.nominalMs > t) break;
+      due = i;
+    }
+    if (due < 0) return;
+    const reached = this.#moves[due] as Move;
+    const drawn = this.#last ?? this.#anchor;
+    if (Math.abs(reached.toX - drawn.x) + Math.abs(reached.toY - drawn.y) < REMOTE_SNAP_TILES)
+      return;
+    this.#anchor = { x: reached.toX, y: reached.toY, facing: reached.dir };
+    this.#moves = this.#moves.slice(due + 1);
+    this.#placed = true;
+  }
+
+  /** Give every move that became known since the last frame its start and drawn duration. */
+  #schedule(t: number): void {
+    let prevEnd = Number.NEGATIVE_INFINITY;
+    for (const m of this.#moves) {
+      if (m.startMs === null) {
+        const startMs = Math.max(m.slotMs, prevEnd, t);
+        const late = m.kind !== 'withdraw' && startMs > m.slotMs;
+        m.startMs = startMs;
+        m.durationMs = late ? COMPRESS * m.nominalMs : m.nominalMs;
+        m.compressed = late;
+        if (m.kind === 'withdraw') m.slotMs = startMs;
+      }
+      prevEnd = endOf(m);
+    }
+  }
+
+  /** Start the implied step when this frame allows one. `lastT` is the render time of the
+   *  frame before. */
+  #imply(frame: WatcherFrame, t: number, lastT: number | undefined): void {
+    if (this.#implied !== undefined || this.#impliedSpent || !this.#held) return;
+    const last = this.#moves[this.#moves.length - 1];
+    if (last === undefined || last.kind !== 'step' || last.dir !== this.#facing) return;
+    const e = endOf(last);
+    if (e > t) return;
+    const [sx, sy] = FACING_STEP[last.dir];
+    const toX = this.#kx + sx * CONTINUE_TILES;
+    const toY = this.#ky + sy * CONTINUE_TILES;
+    if (!frame.walkable(toX, toY)) return;
+    if (frame.isWarp?.(this.#kx, this.#ky) === true) return;
+    if (
+      frame.stopBound !== undefined &&
+      frame.stopBound.x === this.#kx &&
+      frame.stopBound.y === this.#ky
+    )
+      return;
+    // At cadence: from the step's end when the remote has not been drawn at rest since.
+    const startMs = lastT === undefined || lastT < e ? e : t;
+    const implied: Move = {
+      kind: 'step',
+      dir: last.dir,
+      fromX: this.#kx,
+      fromY: this.#ky,
+      toX,
+      toY,
+      slotMs: startMs,
+      nominalMs: this.#stepMs,
+      startMs,
+      durationMs: this.#stepMs,
+      compressed: false,
+      implied: true,
+    };
+    this.#moves.push(implied);
+    this.#implied = implied;
+  }
+
+  /** Fold the finished moves beyond the newest FINISHED_KEPT into the anchor. */
+  #prune(t: number): void {
+    let finished = 0;
+    while (finished < this.#moves.length && endOf(this.#moves[finished] as Move) <= t)
+      finished += 1;
+    const drop = finished - FINISHED_KEPT;
+    if (drop <= 0) return;
+    let { facing } = this.#anchor;
+    for (let i = 0; i < drop; i++) {
+      const m = this.#moves[i] as Move;
+      if (m.kind !== 'withdraw') facing = m.dir;
+    }
+    const reached = this.#moves[drop - 1] as Move;
+    this.#anchor = { x: reached.toX, y: reached.toY, facing };
+    this.#moves = this.#moves.slice(drop);
+  }
+}
+
+/** A frame of a replayed run: the clocks' reading and what the watcher is handed with it. */
+export type ReplayFrame = ClockFrame & Omit<WatcherFrame, 'renderTimeMs'>;
+
+export type WatcherInput =
+  | { readonly type: 'row'; readonly row: WatcherRow }
+  | { readonly type: 'event'; readonly event: WatcherEvent }
+  | { readonly type: 'frame'; readonly frame: ReplayFrame };
+
+/** One fresh clock and watcher fed `inputs` in order; one draw per frame input, with the target
+ *  the clock aimed at. Recorded rows, events and frames reproduce the positions of their run. */
+export function replay(
+  opts: { readonly stepMs: number; readonly turnMs: number; readonly bufferMs?: number },
+  inputs: readonly WatcherInput[],
+): (WatcherDraw & { readonly targetMs: number })[] {
+  const clock = new RenderClock(opts);
+  const watcher = new RemoteWatcher(opts);
+  const out: (WatcherDraw & { readonly targetMs: number })[] = [];
+  for (const input of inputs) {
+    if (input.type === 'row') watcher.row(input.row);
+    else if (input.type === 'event') watcher.event(input.event);
+    else {
+      const { renderTimeMs, targetMs } = clock.advance(input.frame, !watcher.compressing());
+      out.push({ ...watcher.draw({ ...input.frame, renderTimeMs }), targetMs });
+    }
+  }
+  return out;
+}

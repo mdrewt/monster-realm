@@ -2057,6 +2057,150 @@ describe('shell/devHooks: snapshot().why under the remote watcher', () => {
     );
   });
 
+  /** Deliver `arrivals` at their times while a world frame runs every 20 ms from `from` to
+   *  `until`. */
+  function runFrames(
+    m: Loaded,
+    arrivals: { at: number; apply: () => void }[],
+    from: number,
+    until: number,
+  ): void {
+    const queue = [...arrivals];
+    for (let now = from; now <= until; now += 20) {
+      while (queue.length > 0 && (queue[0]?.at ?? Number.POSITIVE_INFINITY) <= now) {
+        queue.shift()?.apply();
+      }
+      m.movement.stepWorldFrame(now);
+    }
+  }
+
+  /** BIG_A, stopped on (4,4) facing East, turns South there: its Turn event and its row, the
+   *  turn's slot at `slotMs`, the event arriving at `eventAt` and the row at `rowAt`. */
+  function turnSouth(
+    m: Loaded,
+    slotMs: number,
+    eventAt: number,
+    rowAt: number,
+  ): { at: number; apply: () => void }[] {
+    return [
+      {
+        at: eventAt,
+        apply: () =>
+          m.session.store.addMoveEvent(
+            {
+              entityId: BIG_A,
+              zoneId: 0,
+              seq: 4n,
+              kind: 'Turn',
+              dir: 'South',
+              fromX: 4,
+              fromY: 4,
+              fromSlotMs: BigInt(slotMs),
+              prevDir: 'East',
+              acceptedAtMs: BigInt(eventAt - 10),
+            },
+            eventAt,
+          ),
+      },
+      {
+        at: rowAt,
+        apply: () =>
+          m.session.store.upsertCharacter(
+            whyRow(BIG_A, 4, 4, {
+              facing: 'South',
+              action: 'Idle',
+              moveStartedAtMs: BigInt(slotMs),
+              writtenAtMs: BigInt(slotMs),
+              held: false,
+            }),
+            rowAt,
+          ),
+      },
+    ];
+  }
+
+  /** The facing snapshot().rendered reports for `entityId`, failing the test when it is absent. */
+  function renderedFacing(m: Loaded, entityId: bigint): unknown {
+    const entry = m.hooks.snapshot().rendered.find((e) => e.entityId === String(entityId));
+    if (entry === undefined) throw new Error(`rendered has no entry for ${entityId}`);
+    return (entry as Record<string, unknown>).facing;
+  }
+
+  /** The facing of the entity the resolver returned for `entityId` on the last frame. */
+  function resolverFacing(m: Loaded, entityId: bigint): string {
+    const entity = m.movement.lastRendered.find((e) => e.entityId === entityId);
+    if (entity === undefined) throw new Error(`fixture: the last frame did not draw ${entityId}`);
+    return entity.facing;
+  }
+
+  // Every rendered entry, own and remote, carries exactly the four contract keys.
+  it('every snapshot().rendered entry has exactly the keys entityId, facing, x and y [wr261204-y2.7]', async () => {
+    const m = await fresh();
+    m.session.adoptIdentity(ME);
+    m.session.store.upsertPlayer(player(ME, OWN_EID, 'Me'));
+    m.session.store.upsertCharacter(whyRow(OWN_EID, 1, 1, { moveQueue: [], ackedSeq: 0n }), 1_000);
+    m.session.store.upsertCharacter(whyRow(BIG_A, 6, 6), 1_000);
+    m.movement.reconcileFromStore();
+    m.movement.stepWorldFrame(1_000);
+    const rendered = m.hooks.snapshot().rendered;
+    expect(
+      rendered.map((e) => e.entityId).sort(),
+      'fixture: the frame drew the own character and the remote',
+    ).toEqual([String(OWN_EID), String(BIG_A)].sort());
+    for (const entry of rendered) {
+      expect(Object.keys(entry).sort()).toEqual(['entityId', 'facing', 'x', 'y']);
+    }
+  });
+
+  // A watcher-drawn remote that turned in place is reported facing the way it turned.
+  it('with the watcher on, a remote whose newest input is a turn in place is reported with the facing it turned to [wr261204-y2.7]', async () => {
+    vi.stubEnv('VITE_MR_REMOTE_WATCHER', 'on');
+    const m = await fresh();
+    await sampleClock(m);
+    walkAndStop(m, 1_500);
+    expect(whyOf(m, BIG_A).watcher, 'fixture: drawn by the watcher').not.toBeNull();
+    const before = renderedFacing(m, BIG_A);
+    expect(before, 'the stopped walker is reported facing its walk').toBe('East');
+    runFrames(m, turnSouth(m, 1_600, 1_590, 1_610), 1_520, 2_000);
+    expect(whyOf(m, BIG_A).watcher, 'fixture: still drawn by the watcher').not.toBeNull();
+    const after = renderedFacing(m, BIG_A);
+    expect(after).toBe('South');
+    expect(after).not.toBe(before);
+    expect(after).toBe(resolverFacing(m, BIG_A));
+  });
+
+  // The reported facing is the one the watcher drew, not the row's: a turn not yet due is not shown.
+  it('with the watcher on, a remote is reported with the facing the frame drew it with, not its newer row`s [wr261204-y2.7]', async () => {
+    vi.stubEnv('VITE_MR_REMOTE_WATCHER', 'on');
+    const m = await fresh();
+    await sampleClock(m);
+    walkAndStop(m, 1_500);
+    // The turn's row arrives at its own slot's start, so the frame at 1_840 renders before it.
+    runFrames(m, turnSouth(m, 1_840, 1_830, 1_840), 1_520, 1_840);
+    const w = whyOf(m, BIG_A);
+    expect(w.watcher, 'fixture: drawn by the watcher').not.toBeNull();
+    expect(w.row.facing, 'fixture: the newest row faces South').toBe('South');
+    expect(
+      w.watcher!.renderTimeMs,
+      'fixture: the frame renders before the turn`s slot',
+    ).toBeLessThan(1_840);
+    const drawn = resolverFacing(m, BIG_A);
+    expect(drawn, 'fixture: the watcher has not drawn the turn yet').toBe('East');
+    expect(renderedFacing(m, BIG_A)).toBe(drawn);
+  });
+
+  // With the watcher off, a remote is reported with its row's facing; a bystander keeps its own.
+  it('with the watcher off, a remote is reported with its row`s facing [wr261204-y2.7]', async () => {
+    const m = await fresh();
+    expect(m.hooks.snapshot().clock().watcher, 'fixture: the watcher flag is off').toBe('off');
+    m.session.store.upsertCharacter(whyRow(BIG_A, 3, 4, { facing: 'West' }), 1_000);
+    m.session.store.upsertCharacter(whyRow(BIG_B, 6, 6, { facing: 'North' }), 1_000);
+    m.movement.stepWorldFrame(1_000);
+    m.movement.stepWorldFrame(1_100);
+    expect(renderedFacing(m, BIG_A)).toBe('West');
+    expect(renderedFacing(m, BIG_B)).toBe('North');
+  });
+
   it('clock() reports the watcher flag: off by default, on with VITE_MR_REMOTE_WATCHER=on [wr261204-y2.7]', async () => {
     const off = await fresh();
     expect(off.hooks.snapshot().clock().watcher).toBe('off');

@@ -23,9 +23,15 @@
 // remote two tiles or more from its target is drawn at the target. The one other jump: a row
 // that is not held ends a continued walk, and a remote drawn past that row's tile along its walk
 // is drawn back onto it in that frame, since its player has stopped there.
+//
+// Built with a feed (the `REMOTE_WATCHER` flag), a frame with a clock reading draws its remotes
+// from `remoteTimeline.ts` instead: each remote has a `RemoteWatcher` fed the rows and move events
+// that arrived since the frame before, and all of them are read at one `RenderClock` time. The
+// resolver owns those watchers and that clock; a frame without a clock reading and a
+// reduced-motion frame drop them and draw as above.
 
 import type { WasmCharacterState } from '../convert/convert';
-import type { Snapshot, StoredCharacter } from '../net/store';
+import type { FeedItem, Snapshot, StoredCharacter } from '../net/store';
 import { JITTER_IDLE_GAP_STEPS, REMOTE_SNAP_TILES } from './config';
 import {
   adaptiveInterpDelayMs,
@@ -40,6 +46,7 @@ import {
   type Walk,
   walkOf,
 } from './interpolation';
+import { RemoteWatcher, RenderClock, type WatcherRow, type WatcherWhy } from './remoteTimeline';
 import { SlideClock, type SlideTile } from './slideClock';
 import type { RenderEntity } from './world';
 
@@ -86,6 +93,16 @@ export interface ResolveInput {
   /** Remote playback on the server clock. Absent: the adaptive delay (the flag's default).
    *  Null: the clock has no write sample yet. */
   readonly timeline?: RemoteTimeline | null;
+  /** Whether a tile of the current zone is a warp's `from` tile (`warpIn`). A watcher draws no
+   *  implied step off one: the character leaves the zone there. */
+  readonly isWarp?: (tileX: number, tileY: number) => boolean;
+}
+
+/** What a resolver built to draw remotes by their watchers is given: the turn duration, and each
+ *  character's rows and move events in arrival order (`AuthoritativeStore.feed`). */
+export interface WatcherSource {
+  readonly turnMs: number;
+  readonly feed: (entityId: bigint) => readonly FeedItem[];
 }
 
 /** One frame's reading of the server clock: the estimate of server time now and Delta. */
@@ -131,6 +148,15 @@ export function walkableIn(grid: {
     grid.walkable[y * grid.width + x] === true;
 }
 
+/** The warp predicate over a zone's wasm tile grid (`zone_map()`): true on the `from` tile of
+ *  each of its warps. */
+export function warpIn(grid: {
+  readonly warps?: readonly { readonly from: { readonly x: number; readonly y: number } }[];
+}): (tileX: number, tileY: number) => boolean {
+  const warps = grid.warps ?? [];
+  return (x, y) => warps.some((w) => w.from.x === x && w.from.y === y);
+}
+
 /** Where a remote was last drawn, and when. */
 interface RemoteRender extends RenderPos {
   readonly at: number;
@@ -145,20 +171,27 @@ interface RemoteRender extends RenderPos {
  *  and `place` (it was put on a target it was not drawn on the frame before, without walking
  *  there: its first frame, the first frame after reduced motion, a store snap, a clock that ran
  *  backward, or REMOTE_SNAP_TILES or more to cover).
- *  `reduced-motion` is the arm that draws the row's tile and nothing else. */
+ *  `reduced-motion` is the arm that draws the row's tile and nothing else.
+ *  A remote drawn by its watcher reports the watcher's branch (`WatcherBranch`): `known`,
+ *  `implied`, `withdraw`, `stand`, `place` or `reduced-motion`. */
 export type RemoteBranch =
   | 'interpolate'
   | 'hold'
   | 'continue'
   | 'slew'
   | 'place'
-  | 'reduced-motion';
+  | 'reduced-motion'
+  | 'known'
+  | 'implied'
+  | 'withdraw'
+  | 'stand';
 
 /** What moved a remote from one branch to another: its first frame with an account
  *  (`first-frame`), the reduced-motion preference (`reduced-motion`), a row that arrived since
- *  the frame before, whether or not that row is what changed the branch (`row`), or the frame
- *  clock alone (`clock`). */
-export type BranchCause = 'first-frame' | 'reduced-motion' | 'row' | 'clock';
+ *  the frame before, whether or not that row is what changed the branch (`row`), a move event
+ *  its watcher was fed since the frame before (`event`, which outranks `row`), or the frame clock
+ *  alone (`clock`). */
+export type BranchCause = 'first-frame' | 'reduced-motion' | 'row' | 'event' | 'clock';
 
 export interface BranchChange {
   /** The frame clock (`now`) of the frame that took the new branch. */
@@ -174,12 +207,34 @@ export interface RemoteWhy {
   /** The store entry the frame read for this remote: the very object handed to `resolve`. */
   readonly character: StoredCharacter;
   /** The interpolation delay in use this frame (ms): the render clock was `now - delayMs`.
-   *  0 under reduced motion, which reads no clock. */
+   *  0 under reduced motion, which reads no clock. For a remote drawn by its watcher, the
+   *  server-time estimate less the frame's render time. */
   readonly delayMs: number;
   readonly branch: RemoteBranch;
   /** The newest branch change of this remote; its first frame with an account counts as one. */
   readonly lastCause: BranchChange;
+  /** The watcher's account, with the Delta and the render-time target of the frame; absent for a
+   *  remote not drawn by a watcher. */
+  readonly watcher?: WatcherWhy & { readonly deltaMs: number; readonly targetMs: number };
 }
+
+/** A remote's watcher, the `n` of the last feed item it was given, and what it was fed for the
+ *  current frame. */
+interface Watched {
+  readonly watcher: RemoteWatcher;
+  readonly lastN: number;
+  readonly fed: 'event' | 'row' | undefined;
+}
+
+/** A frame drawn by the watchers: the clocks' reading and each remote's watcher. */
+interface WatcherFrameState {
+  readonly renderTimeMs: number;
+  readonly targetMs: number;
+  readonly timeline: RemoteTimeline;
+  readonly watched: ReadonlyMap<bigint, Watched>;
+}
+
+const NOWHERE = (): boolean => false;
 
 /** The account of every remote entity a `resolve` call returned, by the entity object, so an
  *  account is by construction the account of the frame that drew that entity. It keeps no
@@ -236,14 +291,21 @@ export class RenderResolver {
   /** The render time the last clock-playback frame read the remotes at; undefined after a frame
    *  without a clock reading and after `reset()`. */
   #clockT: number | undefined;
+  /** Set when remotes are drawn by their watchers on a frame with a clock reading. */
+  readonly #source: WatcherSource | undefined;
+  /** The watcher of each remote the last frame drew by one. Rebuilt every such frame, and empty
+   *  after any other: a remote not drawn by its watcher on a frame starts a new one. */
+  #watched: ReadonlyMap<bigint, Watched> = new Map();
+  /** The render time of the watchers; undefined after a frame they did not draw. */
+  #renderClock: RenderClock | undefined;
 
-  constructor(stepMs: number) {
+  constructor(stepMs: number, watcher?: WatcherSource) {
     this.#stepMs = stepMs;
+    this.#source = watcher;
   }
 
   resolve(input: ResolveInput): RenderEntity[] {
     const {
-      characters,
       ownEntityId,
       predicted,
       snapped,
@@ -253,6 +315,30 @@ export class RenderResolver {
       walkable,
       timeline,
     } = input;
+    let { characters } = input;
+    const ownDrawn = (c: StoredCharacter): boolean =>
+      ownEntityId !== undefined && c.row.entityId === ownEntityId && predicted !== undefined;
+    let watching: WatcherFrameState | undefined;
+    const source = this.#source;
+    if (source !== undefined && timeline !== undefined && timeline !== null && !reduceMotion) {
+      // Every watcher is fed before the render time moves, and the render time is one for all.
+      const list = [...characters];
+      characters = list;
+      const watched = new Map<bigint, Watched>();
+      for (const c of list) {
+        if (currentZoneId !== undefined && c.row.zoneId !== currentZoneId) continue;
+        if (!ownDrawn(c)) watched.set(c.row.entityId, this.#feedWatcher(c, source));
+      }
+      let fast = true;
+      for (const w of watched.values()) if (w.watcher.compressing()) fast = false;
+      this.#renderClock ??= new RenderClock({ stepMs: this.#stepMs });
+      const frame = { wallMs: now, serverNowMs: timeline.serverNowMs, deltaMs: timeline.deltaMs };
+      watching = { ...this.#renderClock.advance(frame, fast), timeline, watched };
+      this.#watched = watched;
+    } else {
+      this.#watched = new Map();
+      this.#renderClock = undefined;
+    }
     // Clock playback reads every remote at one render time, serverNow − Delta. A Delta that rises
     // by up to a step holds the render time where it was instead of moving it back.
     let clockT: number | undefined;
@@ -276,10 +362,9 @@ export class RenderResolver {
       // The store holds the own zone and any zone whose set still lingers; only the current
       // zone is drawn.
       if (currentZoneId !== undefined && c.row.zoneId !== currentZoneId) continue;
-      const isOwn =
-        ownEntityId !== undefined && c.row.entityId === ownEntityId && predicted !== undefined;
+      const watched = watching?.watched.get(c.row.entityId);
 
-      if (isOwn) {
+      if (predicted !== undefined && ownDrawn(c)) {
         // Own path: animate from the slide clock keyed to the predicted target tile.
         const tile = { x: predicted.pos.x, y: predicted.pos.y };
         // Lazily seed the clock AT the current tile on first use so the first slide
@@ -311,6 +396,34 @@ export class RenderResolver {
           action: predicted.action,
           facing: predicted.facing,
         });
+      } else if (watching !== undefined && watched !== undefined) {
+        const d = watched.watcher.draw({
+          renderTimeMs: watching.renderTimeMs,
+          walkable: walkable ?? NOWHERE,
+          ...(input.isWarp === undefined ? {} : { isWarp: input.isWarp }),
+        });
+        drawn.set(c.row.entityId, { x: d.x, y: d.y, at: now });
+        // A row's `Walking` says a tick found a move in progress; the watcher says whether one is
+        // drawn.
+        const resting = c.row.action === 'Walking' ? 'Idle' : c.row.action;
+        const entity: RenderEntity = {
+          entityId: c.row.entityId,
+          x: d.x,
+          y: d.y,
+          action: d.moving ? 'Walking' : resting,
+          facing: d.facing,
+        };
+        out.push(entity);
+        const why = this.#account(
+          c,
+          now,
+          watching.timeline.serverNowMs - watching.renderTimeMs,
+          d.why.branch,
+          watched.fed,
+          { ...d.why, deltaMs: watching.timeline.deltaMs, targetMs: watching.targetMs },
+        );
+        whys.set(c.row.entityId, why);
+        accounts.set(entity, why);
       } else {
         // The reduced-motion arm comes FIRST and bypasses BOTH
         // interpolation paths — the remote is drawn at its authoritative row tile,
@@ -347,9 +460,52 @@ export class RenderResolver {
     return out;
   }
 
+  /** The watcher of one remote for this frame, given every feed item that arrived since the last
+   *  one it read. A remote with no watcher, or one whose feed dropped items it had not read,
+   *  starts a new watcher on its newest row. */
+  #feedWatcher(c: StoredCharacter, source: WatcherSource): Watched {
+    const items = source.feed(c.row.entityId);
+    const newestN = items[items.length - 1]?.n;
+    const before = this.#watched.get(c.row.entityId);
+    const unread = before === undefined ? [] : items.filter((item) => item.n > before.lastN);
+    if (before === undefined || (unread[0] !== undefined && unread[0].n !== before.lastN + 1)) {
+      const watcher = new RemoteWatcher({ stepMs: this.#stepMs, turnMs: source.turnMs });
+      watcher.row(watcherRow(c.row));
+      return { watcher, lastN: newestN ?? 0, fed: undefined };
+    }
+    let fed: Watched['fed'];
+    for (const item of unread) {
+      if (item.kind === 'row') {
+        before.watcher.row(watcherRow(item.row));
+        fed ??= 'row';
+      } else {
+        const { kind, dir, prevDir, fromX, fromY, fromSlotMs, acceptedAtMs } = item.event;
+        before.watcher.event({
+          kind,
+          dir,
+          prevDir,
+          fromX,
+          fromY,
+          fromSlotMs: Number(fromSlotMs),
+          acceptedAtMs: Number(acceptedAtMs),
+        });
+        fed = 'event';
+      }
+    }
+    return { watcher: before.watcher, lastN: newestN ?? before.lastN, fed };
+  }
+
   /** One remote's account of this frame: the branch and delay it was drawn with, and its newest
-   *  branch change, carried from the frame before unless the branch differs. */
-  #account(c: StoredCharacter, now: number, delayMs: number, branch: RemoteBranch): RemoteWhy {
+   *  branch change, carried from the frame before unless the branch differs. `fed` is what the
+   *  remote's watcher was given for this frame; `watcher` its account. */
+  #account(
+    c: StoredCharacter,
+    now: number,
+    delayMs: number,
+    branch: RemoteBranch,
+    fed?: Watched['fed'],
+    watcher?: RemoteWhy['watcher'],
+  ): RemoteWhy {
     const before = this.#whys.get(c.row.entityId);
     let lastCause: BranchChange;
     if (before === undefined) {
@@ -359,10 +515,16 @@ export class RenderResolver {
     } else {
       const reducedMotion = before.branch === 'reduced-motion' || branch === 'reduced-motion';
       // The store replaces a character's entry on every row, a same-tile row too.
-      const cause = reducedMotion ? 'reduced-motion' : before.character !== c ? 'row' : 'clock';
-      lastCause = { at: now, from: before.branch, to: branch, cause };
+      const arrived = fed ?? (before.character !== c ? 'row' : 'clock');
+      lastCause = {
+        at: now,
+        from: before.branch,
+        to: branch,
+        cause: reducedMotion ? 'reduced-motion' : arrived,
+      };
     }
-    return { character: c, delayMs, branch, lastCause };
+    const why = { character: c, delayMs, branch, lastCause };
+    return watcher === undefined ? why : { ...why, watcher };
   }
 
   /** One remote's position this frame: its target, approached from where it was last drawn;
@@ -482,13 +644,28 @@ export class RenderResolver {
     return { pos, delayMs, branch };
   }
 
-  /** Drop the own slide clock and every remote's last drawn position and account, so the next
-   *  frame re-seeds each from its target (no stale origin). main.ts calls it when it resets
-   *  prediction state: on a zone switch and on a reconnect. */
+  /** Drop the own slide clock, every remote's last drawn position, account and watcher, and the
+   *  watchers' render time, so the next frame re-seeds each from its target (no stale origin).
+   *  main.ts calls it when it resets prediction state: on a zone switch and on a reconnect. */
   reset(): void {
     this.#ownClock = undefined;
     this.#remotes.clear();
     this.#whys.clear();
     this.#clockT = undefined;
+    this.#watched = new Map();
+    this.#renderClock = undefined;
   }
+}
+
+/** The columns of a store row a watcher reads. */
+function watcherRow(row: StoredCharacter['row']): WatcherRow {
+  return {
+    zoneId: row.zoneId,
+    tileX: row.tileX,
+    tileY: row.tileY,
+    facing: row.facing,
+    held: row.held,
+    slotMs: Number(row.moveStartedAtMs),
+    writtenAtMs: Number(row.writtenAtMs),
+  };
 }

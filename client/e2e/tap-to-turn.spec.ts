@@ -1,6 +1,8 @@
 import { type Browser, chromium, expect, type Page, test } from '@playwright/test';
-// Both modules are pure constants (render/config.ts only re-exports from shared/interpConfig.ts,
-// which imports nothing), so they load under Playwright as controls.ts's ../src imports do.
+// Both modules load under Playwright as controls.ts's ../src imports do: shared/interpConfig.ts
+// is pure constants and imports nothing; render/config.ts re-exports from it, defines constants,
+// and resolves its one build flag from `import.meta.env`, reading it as 'off' where no Vite
+// build defines it, as in this process.
 import { INTERP_MAX_DELAY_STEPS } from '../src/render/config';
 import { JITTER_IDLE_GAP_STEPS } from '../src/shared/interpConfig';
 import {
@@ -40,9 +42,9 @@ import {
 //   [np-c2.5]  standing beside the stationary shopkeeper facing away, a tap toward her turns the
 //              character on its tile; A then opens HER conversation.
 //   [np-c2.6]  a watching context draws a remote player that tap-turns exactly on its tile at
-//              every sampled frame until that player's next input is sent, and its row for the
-//              player (and, with the watcher drawing remotes, the watcher's known facing) ends
-//              facing the way the player faces.
+//              every sampled frame until that player's next input is sent, and both its row for
+//              the player and the facing it draws the player with end facing the way the player
+//              faces.
 // A last test watches a walk that ends in a turn in place, with the watcher drawing remotes: the
 // remote ends on the tile the walker's own screen shows, facing its way, never drawn past that
 // tile or backward.
@@ -80,15 +82,11 @@ interface Hook {
   ownAuthTile: Tile | null;
   ownPredictedTile: Tile | null;
   characters: HookChar[];
-  rendered: { entityId: string; x: number; y: number }[];
+  /** What the last frame drew: each entity's position and the facing it was drawn with. */
+  rendered: { entityId: string; x: number; y: number; facing: string }[];
   moveEvents: (entityId: string) => MoveEventObs[];
   /** `watcher`: the renderer that draws remotes ('on': the watcher). */
   clock: () => { watcher: 'on' | 'off' };
-  /** Why the last frame drew a remote where it did; `watcher` is the watcher's account (null for
-   *  a remote it does not draw), its `knownMoves` oldest first. */
-  why: (entityId: string) => {
-    watcher?: { knownMoves: { kind: string; dir: string }[] } | null;
-  } | null;
   /** The query sets the connection holds (net/worldScope.ts `describeScope`): `settled` while the
    *  own-row set and the own zone's set are applied; a zone's set carries its `character` and
    *  `move_event` queries. */
@@ -250,13 +248,14 @@ async function ownRest(p: Page): Promise<Tile> {
   return (await handle.jsonValue()) as Tile;
 }
 
-/** The watcher's known facing for `entityId` on `p`: the direction of the newest move its account
- *  lists (null when it lists none or the remote is not drawn by the watcher). */
-const watcherFacing = (p: Page, entityId: string): Promise<string | null> =>
-  p.evaluate((id: string) => {
-    const moves = (window as unknown as HookWindow).__game().why(id)?.watcher?.knownMoves ?? [];
-    return moves[moves.length - 1]?.dir ?? null;
-  }, entityId);
+/** The facing `p`'s last frame drew `entityId` with (null when it did not draw it). */
+const drawnFacing = (p: Page, entityId: string): Promise<string | null> =>
+  p.evaluate(
+    (id: string) =>
+      (window as unknown as HookWindow).__game().rendered.find((d) => d.entityId === id)?.facing ??
+      null,
+    entityId,
+  );
 
 test.describe('np-c2 — a press of a direction the character does not face turns it first', () => {
   test('a tap of a direction the character does not face turns it on its tile, and a second tap moves it exactly one tile [np-c2.3]', async () => {
@@ -660,8 +659,8 @@ test.describe('np-c2 — a press of a direction the character does not face turn
       // Keep sampling through the continuation window plus the interpolation delay, and a step.
       await b.waitForTimeout((WINDOW_STEPS + MAX_DELAY_STEPS + 1) * stepMs);
 
-      // The facing B holds for A at the end of the turn window: its row's, and with the watcher
-      // drawing remotes, the watcher's known facing (the direction of its newest known move).
+      // The facing B holds for A at the end of the turn window: its row's, and the facing B's last
+      // frame drew A with (under either renderer).
       const aFacing = (await readWorld(a)).ownFacing;
       const rowFacing = await b.evaluate(
         (id: string) =>
@@ -672,7 +671,7 @@ test.describe('np-c2 — a press of a direction the character does not face turn
       const renderer = await b.evaluate(
         () => (window as unknown as HookWindow).__game().clock().watcher,
       );
-      const drawnFacing = renderer === 'on' ? await watcherFacing(b, aId) : null;
+      const drawn = await drawnFacing(b, aId);
 
       // The bound: A taps East again, now facing East, and B's row for A leaves the origin.
       const secondTapAt = await b.evaluate(() => performance.now());
@@ -722,12 +721,11 @@ test.describe('np-c2 — a press of a direction the character does not face turn
       expect(rowFacing, "np-c2.6: B's row for A ends the turn window facing as A faces").toBe(
         aFacing,
       );
-      if (renderer === 'on') {
-        expect(
-          drawnFacing,
-          "np-c2.6: B's watcher ends the turn window holding A facing as A faces",
-        ).toBe(aFacing);
-      }
+      expect(
+        drawn,
+        `np-c2.6: B ends the turn window drawing A facing as A faces (remotes drawn by the ` +
+          `${renderer === 'on' ? 'watcher' : 'resolver'})`,
+      ).toBe(aFacing);
 
       // Anti-vacuity: B sampled the turn window, and saw the turn on the origin.
       const turnWindow = before.filter((s) => s.t >= sawTurnAt && s.t < secondTapAt);
@@ -894,10 +892,12 @@ test.describe('np-c2 — a press of a direction the character does not face turn
       });
 
       expect(aFacing, 'turn in place: A faces South after the tap').toBe('South');
-      expect(
-        await watcherFacing(b, aId),
-        "turn in place: B's watcher ends holding A facing as A's own row faces",
-      ).toBe(aFacing);
+      await expect
+        .poll(() => drawnFacing(b, aId), {
+          message: "turn in place: B's watcher ends drawing A facing as A's own row faces",
+          timeout: 8_000,
+        })
+        .toBe(aFacing);
 
       const along = samples.map((s) => ({ t: s.t, v: s.rx - SPAWN.x }));
       const finalAlong = rest.x - SPAWN.x;

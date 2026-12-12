@@ -197,7 +197,7 @@ describe('renderTarget and RenderClock: the render time', () => {
     expect(byDefault).toEqual({ renderTimeMs: 4950, targetMs: 4950 });
     const noBuffer = new RenderClock({ stepMs: STEP_MS, bufferMs: 0 }).advance(frame, true);
     expect(noBuffer.targetMs).toBe(byDefault.targetMs + 10);
-    expect(noBuffer.renderTimeMs).toBe(4990);
+    expect(noBuffer.renderTimeMs).toBe(4960);
   });
 
   it('replay reports the same default and zero-buffer targets on its first frame [wr261204-y2.21]', () => {
@@ -209,8 +209,8 @@ describe('renderTarget and RenderClock: the render time', () => {
     const [noBuffer] = replay({ ...OPTS, bufferMs: 0 }, inputs);
     expect(byDefault?.targetMs).toBe(4950);
     expect(byDefault?.why.renderTimeMs).toBe(4950);
-    expect(noBuffer?.targetMs).toBe(4990);
-    expect(noBuffer?.why.renderTimeMs).toBe(4990);
+    expect(noBuffer?.targetMs).toBe(4960);
+    expect(noBuffer?.why.renderTimeMs).toBe(4960);
   });
 
   it('takes a forward target step over 200 ms at once and a step of exactly 200 ms at 1/0.9 [wr261204-y2.18]', () => {
