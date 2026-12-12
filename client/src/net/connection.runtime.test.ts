@@ -451,6 +451,49 @@ const URI = 'ws://test.invalid';
 const DB = 'mr-test';
 const ID = { toHexString: () => 'cd'.repeat(32) };
 
+/** The 30 queries of a non-world build's base batch for the player whose identity hex is `hex`,
+ *  in issue order. */
+function baseBatchQueries(hex: string): string[] {
+  const whole = (tables: string[]): string[] => tables.map((table) => `SELECT * FROM ${table}`);
+  return [
+    ...whole([
+      'player',
+      'my_monster_pub',
+      'species_row',
+      'my_battle',
+      'skill_row',
+      'my_inventory',
+      'item_row',
+      'evolution_path',
+      'my_conversation',
+      'my_player_quest',
+      'heal_location_row',
+      'npc',
+      'zone_def',
+      'shop_row',
+      'shop_item_row',
+      'my_wallet',
+      'battle_challenge',
+    ]),
+    // `profile` is read as the leaderboard_top members (a join) plus the own row.
+    'SELECT profile.* FROM profile JOIN leaderboard_top ON profile.identity = leaderboard_top.identity',
+    `SELECT * FROM profile WHERE identity = 0x${hex}`,
+    ...whole([
+      'my_account',
+      'my_export_bundle',
+      'my_pending_evolution_notices',
+      'my_tactical_battle',
+      'my_battle_units',
+      'my_battle_queue',
+      'my_battle_deploy',
+      'my_battle_clock',
+      'my_battle_events',
+      'my_formation',
+      'my_trade_session',
+    ]),
+  ];
+}
+
 function makeOpts(): ConnectionOptions & Record<string, ReturnType<typeof vi.fn>> {
   return {
     uri: URI,
@@ -860,6 +903,7 @@ describe('connect() credential wiring (runtime)', { sequential: true }, () => {
       queries,
       'the 21 base queries, zone_def, the seven tactical views and my_trade_session',
     ).toHaveLength(30);
+    expect(queries, 'the base batch, query by query').toEqual(baseBatchQueries(ID.toHexString()));
     expect(
       queries.filter((q) => /\bcharacter\b/.test(q)),
       'no base query reads `character`: the world scope subscribes it by own row and by zone',
@@ -1946,14 +1990,32 @@ describe('connect(): the world scope', { sequential: true }, () => {
     expect(planned, 'precondition: the plan names the own-row set and one zone set').toHaveLength(
       2,
     );
-    const calls = b.subs.map((sub) => sub.query);
-    expect(calls[0], 'the base batch is the first call').toEqual(b.queries);
-    const byText = (sets: readonly unknown[]): string[] =>
-      sets.map((set) => JSON.stringify(set)).sort();
+    // The base batch is found by its contents, wherever it sits among the calls.
+    const base = JSON.stringify(baseBatchQueries(ID.toHexString()));
+    const callTexts = b.subs.map((sub) => JSON.stringify(sub.query));
+    const rest = [...callTexts];
+    const baseAt = rest.indexOf(base);
+    if (baseAt >= 0) rest.splice(baseAt, 1);
+    const neither = [...rest];
+    const missing: string[] = [];
+    for (const set of planned.map((p) => JSON.stringify(p))) {
+      const at = neither.indexOf(set);
+      if (at >= 0) neither.splice(at, 1);
+      else missing.push(set);
+    }
     expect(
-      byText(calls.slice(1)),
-      `subscribe calls after the base batch: ${JSON.stringify(calls.slice(1))}`,
-    ).toEqual(byText(planned));
+      neither,
+      `calls that are neither the one base batch nor a planned set: ${neither.join(' ')}`,
+    ).toEqual([]);
+    expect(
+      callTexts.filter((text) => text === base),
+      `one base batch among the subscribe calls: ${callTexts.join(' ')}`,
+    ).toHaveLength(1);
+    expect(missing, `planned sets never subscribed: ${missing.join(' ')}`).toEqual([]);
+    expect(
+      [...rest].sort(),
+      'the calls besides the base batch are exactly the planned sets',
+    ).toEqual(planned.map((p) => JSON.stringify(p)).sort());
     expect(
       b.gate.map((sub) => sub.query),
       'one protocol gate',
