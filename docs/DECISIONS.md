@@ -2930,23 +2930,27 @@ What the unbind brings with it, as the operator ruled on
 
 - **The ladder entry is deleted.** After the sweep the unbind deletes the identity's `profile` row
   and rescans the leaderboard's membership (`ranking::erase_profile`): the board loses the entry,
-  and the next profile in ladder order takes a seat it held. The identity's side of each finished
+  and where it held a seat and more profiles stand than the board holds, the highest-ranked
+  profile outside the board takes it. The identity's side of each finished
   battle becomes the tombstone identity, as at an account deletion, and each opponent's rating,
   wins and losses stay as they are. The identity then owns no character
-  (`accounts::owns_character`), so a later check under the handle, from it or from another
-  identity, finds no character of its to keep or to move. An account deletion is unchanged: its
-  `profile` row stays under the deleted-player name with its standing.
+  (`accounts::owns_character`), and the sweep erased its `world_account` row: a later check from
+  another identity stores a fresh row and moves nothing, and a later check from it is not refused
+  as a caller that owns a character. Where another identity has since checked in under the
+  handle, that identity's character moves to it, as at any check. An account deletion is
+  unchanged: its `profile` row stays under the deleted-player name with its standing.
 - **A rejoin is a blank slate.** A rejoin here is an identity's first join of the world after its
   unlink deleted its character. It writes no `profile` row, as no join does; the identity's first
-  rated game starts one from the default rating (1000) with no wins and no losses. Logging back
+  rated game starts one from the default rating (`game_core::INITIAL_RATING`) with no wins and
+  no losses. Logging back
   on after logging off, or joining from another computer, is not a rejoin: the character, its
   ladder standing and its quest history are untouched.
 - **The starter is granted again, and quest rewards can be earned again.** The sweep erases the
   starter marker and the done quests with the dialogue state, so the kit is granted at an
   identity's first join and again at its first join after its unlink erased its character: each
   unlink and check-in buys a new starter monster and kit and opens every quest reward again, all
-  of which a player can first trade to another account. Where the link is a checked account, every round costs a check with the
-  account service, which the check budget bounds. Where it is an attestation binding, a round costs
+  of which a player can first trade to another account. Where the link is a checked account,
+  every round costs a check with the account service, which the check budget bounds. Where it is an attestation binding, a round costs
   an attestation, and on the `test` and `dev-enforcing` builds the local development key is public,
   so there a round costs nothing.
 - **A character owner linked by a binding alone is erased too**, on a build that binds and does not
@@ -2959,9 +2963,11 @@ sockets counts as its last; the sweep's linear scans (playtest events, battle un
 rescan, which the unbind of a caller holding a `profile` row runs a second time after its delete)
 run at a player's call, once per link, where the cascade runs them once per deleted account,
 and a link costs what the starter bullet above says it costs; an unlink resets a rating at that
-cost, and nothing reads a rating but the leaderboard; a `profile` row whose identity holds no
-link is not swept by that identity's unbind, which writes nothing, so a row left under the
-tombstone name stays until the identity links and unlinks again; the tactical rows of the caller's
+cost, so a player rated below the default climbs back to it by unlinking, and no rule reads a
+rating (matchmaking, admission and rewards ignore it; the leaderboard, the results screen and the
+export show it); the unbind of an identity that holds no link writes nothing, so it deletes no
+`profile` row, and the row an account deletion left under the deleted-player name stays unless
+that identity later links again and unlinks as a character owner; the tactical rows of the caller's
 finished battles go, the other side's record of those battles with them, as at a deletion and a
 guest claim; a host-marked owner that owns a character loses the mark with its row, as one that owns
 none does; and an offer or a trade session another player opened refuses the unbind until it ends.

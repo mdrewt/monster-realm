@@ -1369,8 +1369,8 @@ pub struct GuestClaim {
 /// PUBLIC = world-readable leaderboard record. `on_disconnect` does not touch
 /// it, an account deletion and a guest claim overwrite its name in place, and a
 /// character move re-keys the row to the character's new identity
-/// (`ranking::move_profile`). One call deletes it: the unbind of an identity
-/// that owns a character (`ranking::erase_profile`). Runtime table,
+/// (`ranking::move_profile`). Only the unbind of an identity that owns a
+/// character deletes the entry (`ranking::erase_profile`). Runtime table,
 /// not seeded content → NO CONTENT_VERSION bump. Clients do not subscribe the
 /// whole table: they read the `leaderboard_top` members' rows through a join,
 /// plus their own row. No `#[index(btree)]` on `rating`: when the membership

@@ -812,16 +812,17 @@ same at every check, and not a credential.
     and `player_session` rows, its admission rows, its handle on the host's list, its binding,
     nonce, `world_account` row with the armed re-check, and its `world_move` row. Its ladder
     entry goes too: after the sweep, `ranking::erase_profile` deletes its `profile` row and
-    rescans `leaderboard_top`, so the board loses the entry and the next profile in ladder order
-    takes a seat it held. The identity's side of each finished battle becomes the tombstone
+    rescans `leaderboard_top`, so the board loses the entry; where it held a seat and more
+    profiles stand than the board holds, the highest-ranked profile outside the board takes it.
+    The identity's side of each finished battle becomes the tombstone
     identity, as the cascade leaves it, and no opponent's `profile` row is written. The identity
     then owns no character (`accounts::owns_character`). The `account` row is not written and the
     cascade's log line is not emitted. The account's next check, from any identity, stores a
     fresh row, and the join after it grants a starter and the starter kit; that join writes no
     `profile` row, and the identity's first rated game starts one from the default rating with no
     wins and no losses. Only that first join after an unlink starts over: a reconnect, or a join
-    from another client of the account, finds the character, its standing and its quests as they
-    were. A character owner that holds a binding and no `world_account` row is erased the same
+    from another client of the account after that client's check moved the character to it,
+    finds the character, its standing and its quests as they were. A character owner that holds a binding and no `world_account` row is erased the same
     way.
   - The owner's drop deletes no character. The row stays whole, with its armed re-check, so the
     account's next check from another identity moves that character (A character move, below) and
@@ -2395,7 +2396,7 @@ root, so opening one never closes a sibling.
   for download from the privacy overlay, which opens from the account overlay (`C`).
 - **The starter.** A first `join_game` grants the starter monster and the kit in
   `game-core/content/starter_kit.ron` (200 gold, 2 Lure Berries, 1 Antidote), which
-  `validate_starter_kit` checks at publish. An identity is granted both at its first join, and
+  `validate_starter_kit` checks at publish. An identity is granted both at its first join and
   again at its first join after its unlink erased its character (the unbind's sweep erases the
   flag below with the dialogue state). The grant is recorded by the flag
   `sys:starter_claimed` (`npc::STARTER_CLAIMED_FLAG`) in the owner's private

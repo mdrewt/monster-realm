@@ -3922,7 +3922,7 @@ describe('11r-f EWMA idle-gap gate (ADR-0171)', () => {
 //   reset() clears profiles  (pattern: store.ts:597-604)
 //   removeProfile(identity: string): void — sr-4b: the client holds the leaderboard_top members
 //     plus its own row, so a member that falls out of the top 100 arrives as a delete and is
-//     dropped (the server still never deletes a profile row, RL-2/ADR-0119 D1)
+//     dropped (a row the server deleted or re-keyed arrives as a delete too)
 //
 // WRONG-IMPL-KILLED list:
 //   - "array store instead of Map"       → idempotency test (RT-PR-01b)
