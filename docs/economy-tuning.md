@@ -17,9 +17,9 @@ caveat").
 
 | Faucet | Paid | Number lives in |
 |---|---|---|
-| Starter kit | once per identity, at the first join | `game-core/content/starter_kit.ron` (`currency`, `items`) |
+| Starter kit | at an identity's first join, and again at its first join after its unlink erased its character | `game-core/content/starter_kit.ron` (`currency`, `items`) |
 | Wild KO | each wild the player's side knocks out in a wild battle, paid when the battle ends | `battle_currency_reward` (`game-core/src/currency.rs`): the victim species' base-stat total over `BATTLE_CURRENCY_BST_DIVISOR` |
-| Quest reward | once per identity per quest | `reward.currency` in `game-core/content/quests/` |
+| Quest reward | once per quest for an identity's character; an unlink that erased the character opens each quest again | `reward.currency` in `game-core/content/quests/` |
 | Selling an item | per item sold | `sell_price` in `game-core/content/items/` |
 
 A recruited wild pays nothing: the monster is the reward
@@ -132,8 +132,8 @@ becomes battle-usable without a shop price, or at a luxury price, fails it.
 
 ## Shared-economy caveat
 
-The kit and each quest reward are paid once per identity, and both are ordinary tradeable gold and
-items. On a server that admits anonymous identities, a throwaway identity can join, finish the
+The kit and each quest reward are paid once per identity while its character stands, and both are
+ordinary tradeable gold and items. On a server that admits anonymous identities, a throwaway identity can join, finish the
 quest, and hand its kit and reward to another identity through a trade. In a single-player world
 or among friends that is harmless. An account that unlinks from a private world
 (`unbind_world_account`) loses its character, starter marker and quest history there, so after it
