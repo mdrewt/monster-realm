@@ -3957,6 +3957,9 @@ mod nh {
     const NOT_ENOUGH_CURRENCY: &str = "not enough currency";
     /// The heal clock handed to `pay_and_heal`, apart from the T0 the fixture rows carry.
     const HEAL_AT: i64 = T0 + 4_242;
+    /// The reducer context's clock during a `pay_and_heal` call: one millisecond off
+    /// HEAL_AT, so a cooldown stamped from the context clock instead of `now` fails.
+    const CONTEXT_CLOCK: i64 = HEAL_AT + 1;
     /// B's wallet balance.
     const B_BALANCE: u64 = 777;
 
@@ -4076,7 +4079,7 @@ mod nh {
             let before = (self.rows(), self.untouched_tables());
             fx.reset_writes();
             assert_eq!(
-                fx.run_as_at(a(), at(HEAL_AT), |ctx| pay_and_heal(
+                fx.run_as_at(a(), at(CONTEXT_CLOCK), |ctx| pay_and_heal(
                     ctx,
                     a(),
                     loc,
@@ -4159,7 +4162,7 @@ mod nh {
 
             fx.reset_writes();
             assert_eq!(
-                fx.run_as_at(a(), at(HEAL_AT), |ctx| pay_and_heal(
+                fx.run_as_at(a(), at(CONTEXT_CLOCK), |ctx| pay_and_heal(
                     ctx,
                     a(),
                     loc,

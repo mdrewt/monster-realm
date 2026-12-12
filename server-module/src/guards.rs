@@ -478,7 +478,7 @@ pub(crate) fn reject_if_monster_locked(
 /// in either role plus their confirmed session sides.
 ///
 /// A caller hands this to the spend rule (`economy::check_item_spend`) or to game-core's
-/// `free_amount`, with the raw stack count; it never subtracts the lock itself.
+/// `free_amount`, with the raw stack count; the caller never subtracts the lock itself.
 pub(crate) fn escrowed_item_qty_of(ctx: &ReducerContext, owner: Identity, item_id: u32) -> u32 {
     escrowed_item_qty(offers_of(ctx, owner), owner, item_id).saturating_add(
         session_locked_item_qty(sessions_of(ctx, owner), owner, item_id),
@@ -489,7 +489,7 @@ pub(crate) fn escrowed_item_qty_of(ctx: &ReducerContext, owner: Identity, item_i
 /// plus their confirmed session sides.
 ///
 /// A caller hands this to the spend rule (`economy::check_currency_spend`), with the raw
-/// balance; it never subtracts the lock itself.
+/// balance; the caller never subtracts the lock itself.
 pub(crate) fn escrowed_currency_of(ctx: &ReducerContext, owner: Identity) -> u64 {
     escrowed_currency_amount(offers_of(ctx, owner), owner)
         .saturating_add(session_locked_currency(sessions_of(ctx, owner), owner))

@@ -21,7 +21,7 @@ use crate::inventory::{consume_n, grant_item, item_count, ERR_NOT_ENOUGH_ITEM};
 use crate::schema::{item_row, npc, player, player_wallet, shop_item_row, PlayerWallet};
 use game_core::currency::{apply_grant, apply_spend};
 use game_core::interact::{npc_offers_shop, within_npc_reach};
-use game_core::trading::session::{check_spend, SpendRefusal};
+use game_core::trading::{check_spend, SpendRefusal};
 use game_core::{check_currency_headroom, check_item_headroom, TilePos};
 use spacetimedb::{Identity, ReducerContext, Table};
 
@@ -81,7 +81,7 @@ pub(crate) fn spend_currency(
 }
 
 // ---------------------------------------------------------------------------
-// The spend rule
+// Spend refusal texts
 // ---------------------------------------------------------------------------
 
 /// Refusal when a currency spend exceeds the wallet balance.
@@ -101,8 +101,8 @@ fn spend_refusal_text(refusal: SpendRefusal, short: &str, in_trade: &str) -> Str
     }
 }
 
-/// The spend rule for currency (`game_core::trading::session::check_spend`): `balance`
-/// is the raw wallet balance and `escrowed` the amount the owner's trades lock
+/// The spend rule for currency (`game_core::trading::check_spend`): `balance` is the raw
+/// wallet balance and `escrowed` the amount the owner's trades lock
 /// (`guards::escrowed_currency_of`).
 pub(crate) fn check_currency_spend(want: u64, balance: u64, escrowed: u64) -> Result<(), String> {
     check_spend(want, balance, escrowed).map_err(|refusal| {
@@ -110,9 +110,9 @@ pub(crate) fn check_currency_spend(want: u64, balance: u64, escrowed: u64) -> Re
     })
 }
 
-/// The spend rule for one item (`game_core::trading::session::check_spend`): `count` is
-/// the raw stack count (`inventory::item_count`) and `escrowed` the quantity the owner's
-/// trades lock (`guards::escrowed_item_qty_of`).
+/// The spend rule for one item (`game_core::trading::check_spend`): `count` is the raw
+/// stack count (`inventory::item_count`) and `escrowed` the quantity the owner's trades
+/// lock (`guards::escrowed_item_qty_of`).
 pub(crate) fn check_item_spend(want: u32, count: u32, escrowed: u32) -> Result<(), String> {
     check_spend(want, count, escrowed)
         .map_err(|refusal| spend_refusal_text(refusal, ERR_NOT_ENOUGH_ITEM, ERR_ITEM_IN_TRADE))

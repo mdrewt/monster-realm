@@ -354,8 +354,8 @@ pub fn heal_party(ctx: &ReducerContext, location_id: u32) -> Result<(), String> 
 ///
 /// The currency cost is the definition's (`evaluate_heal_currency` over `heal_defs`; the
 /// row's `cost_currency` is not read) and the item cost is the row's. The currency cost is
-/// decided before the first write, and the wallet and escrow are read only for a priced
-/// location.
+/// decided before the first write, and the wallet and the currency escrow are read only for
+/// a priced location.
 fn pay_and_heal(
     ctx: &ReducerContext,
     me: Identity,

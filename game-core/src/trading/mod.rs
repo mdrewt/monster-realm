@@ -25,9 +25,10 @@ pub use rules::{
 };
 pub use session::{
     apply_edit, arrival_slots, can_confirm, check_offer_eligibility, check_offer_size,
-    check_session_open, is_session_stale, judge_execute, open_session_count, pair_has_open_session,
-    reset_confirms, side_check, snapshot_drifted, ExecuteVerdict, MonsterSnapshot, OwnedMonster,
-    ReceiptFacts, SessionSide, SideFacts, TradeSessionError, TradeSessionOffer, TradeSessionState,
-    MAX_OPEN_TRADE_SESSIONS, TRADE_SESSION_TTL_MS,
+    check_session_open, check_spend, free_amount, is_session_stale, judge_execute,
+    open_session_count, pair_has_open_session, reset_confirms, side_check, snapshot_drifted,
+    ExecuteVerdict, MonsterSnapshot, OwnedMonster, ReceiptFacts, SessionSide, SideFacts,
+    SpendRefusal, TradeSessionError, TradeSessionOffer, TradeSessionState, MAX_OPEN_TRADE_SESSIONS,
+    TRADE_SESSION_TTL_MS,
 };
 pub use types::{MonsterCard, TradeError, TradeItem, TradeStatus};

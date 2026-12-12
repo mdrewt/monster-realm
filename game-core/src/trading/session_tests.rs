@@ -12,15 +12,14 @@ use proptest::prelude::*;
 
 use crate::currency::MAX_BALANCE;
 use crate::monster::types::NatureKind;
-use crate::trading::session::{check_spend, free_amount, SpendRefusal};
 use crate::trading::{
     apply_edit, arrival_slots, can_confirm, check_offer_eligibility, check_offer_size,
-    check_session_open, is_session_stale, judge_execute, open_session_count, pair_has_open_session,
-    reset_confirms, side_check, snapshot_drifted, ExecuteVerdict, ItemStack, MonsterCard,
-    MonsterSnapshot, OwnedMonster, ReceiptFacts, SessionSide, SideFacts, TradeItem,
-    TradeSessionError, TradeSessionOffer, TradeSessionState, MAX_ITEM_STACK,
-    MAX_OPEN_TRADE_SESSIONS, MAX_TRADE_ITEMS_PER_SIDE, MAX_TRADE_MONSTERS_PER_SIDE,
-    TRADE_SESSION_TTL_MS,
+    check_session_open, check_spend, free_amount, is_session_stale, judge_execute,
+    open_session_count, pair_has_open_session, reset_confirms, side_check, snapshot_drifted,
+    ExecuteVerdict, ItemStack, MonsterCard, MonsterSnapshot, OwnedMonster, ReceiptFacts,
+    SessionSide, SideFacts, SpendRefusal, TradeItem, TradeSessionError, TradeSessionOffer,
+    TradeSessionState, MAX_ITEM_STACK, MAX_OPEN_TRADE_SESSIONS, MAX_TRADE_ITEMS_PER_SIDE,
+    MAX_TRADE_MONSTERS_PER_SIDE, TRADE_SESSION_TTL_MS,
 };
 use crate::world::{PARTY_SIZE, PARTY_SLOT_NONE};
 

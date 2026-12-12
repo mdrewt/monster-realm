@@ -69,7 +69,7 @@ use game_core::tactics::{
     StepResult, TacticalBattle, TacticalState, TacticalUnit, TacticsRegistries, TacticsTuning,
     TacticsZoneDef, Tier, TurnBudget, UnitKit, Validated, MAX_PACK,
 };
-use game_core::trading::session::free_amount;
+use game_core::trading::free_amount;
 use game_core::{
     build_monster, load_encounters, load_items, load_skills, load_species, load_tactics_tuning,
     load_type_chart, load_zones, pvp_forfeit_outcome, resolve_spawn, BattleMonster, BattleOutcome,
