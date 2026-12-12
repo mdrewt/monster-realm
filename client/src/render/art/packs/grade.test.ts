@@ -117,9 +117,11 @@ describe('WAP9.3 the committed LUT pngs follow the ColorMap layout', () => {
     }
   });
 
+  // About 384 000 assertions (every alpha and every neighbouring texel pair on three axes, for
+  // three strips): on a loaded host the case runs past vitest's 5 s default.
   it('WAP9.3 every strip is fully opaque, and rises with red along x, green along y and blue across slices', () => {
     for (const kf of GRADE_KEYFRAMES) checkLayout(kf);
-  });
+  }, 30_000);
 
   function checkLayout(kf: GradeKeyframe): void {
     const png = load(kf);

@@ -7,15 +7,17 @@ import {
   test,
 } from '@playwright/test';
 import type { RawTileMap } from '../src/render/map';
-import { safeTile, walkPath } from './controls';
+import { type Dir, safeTile, walkPath } from './controls';
 
-// Remote-walk e2e: one browser context WATCHES another walk a straight line, twice.
+// Remote-walk e2e: one browser context WATCHES another walk a straight line: two walks by a held
+// key, then a short leg by acknowledged steps.
 //
 // The server writes a walking character's public `character` row once per step, and again on
 // the same tile (action Idle) whenever a tick finds its move queue empty. The row is the tick's
 // sample, so two steps inside one tick show as one row change. The watcher's store keeps one
-// snapshot per position (a same-tile row replaces the row and adds no snapshot), so its
-// interpolation ring (depth 4) holds distinct tiles in walk order. The build draws remotes with
+// snapshot per position (a same-tile row replaces the row and adds no snapshot, and a row more
+// than one tile on restarts the ring at that row), so its interpolation ring (depth 4) holds
+// neighbouring tiles one tile apart, newest last. The build draws remotes with
 // one of two renderers (`__game().clock().watcher`): both continue a held straight walk past the
 // newest tile they hold, at most one tile, and bring the remote to rest on the walker's last
 // tile once the key's release (`release_move`) reaches them. These tests assert that flow only;
@@ -33,13 +35,19 @@ import { safeTile, walkPath } from './controls';
 //    link measure slow (`frameLoopMaySend` in shell/movement.ts): two steps released together
 //    are drained on consecutive ticks. Asserted as a precondition, so a run where the hold did
 //    not shape the stream, where a step missed two ticks, or where two steps came on
-//    consecutive ticks, cannot pass.
-// 2. UNHELD walk (back west). Localhost: a step on every tick, no Idle row between steps.
-//    It protects the one-step-per-tick stream: the ring, the order, the rest.
+//    consecutive ticks, cannot pass. Each row is one tile on, so the ring reaches four tiles
+//    advancing along the walk.
+// 2. UNHELD walk (back west). Localhost: a step on every tick, no Idle row between steps. A
+//    held key's steps can reach the server two inside one tick, published as one row two tiles
+//    on, where the store restarts the ring. So this walk asserts the order, the rest and the
+//    ring's per-frame rules, and the four-deep ring whenever its rows include four in a line, each
+//    one tile on. The leg walked back east by acknowledged steps (`walkPath`: one row per tile)
+//    asserts the four-deep ring on every run.
 // Both walks share the two contexts and the corridor, and each starts from rest; the hold is a
 // switch the route reads.
 //
-// The walker is driven by a held key (main.ts's real input path); the watcher never moves.
+// The walker is driven by a held key (main.ts's real input path), and on the leg back east by
+// `__game().step`; the watcher never moves.
 // Everything is read from the watcher's `window.__game()` once per animation frame:
 //   characters[].tileX/Y    the remote's authoritative tile in the watcher's store
 //   characters[].action     the remote's row action (Idle rows are visible here)
@@ -184,6 +192,52 @@ interface Walk {
   stepMs: number;
 }
 
+/**
+ * The frames whose interpolation ring breaks a rule that holds on every frame: it holds 1 to 4
+ * tiles (the ring's depth is 4), its newest entry is the row's tile, and neighbouring entries
+ * are one tile apart. One line per ring and rule, at the first frame that shows it.
+ */
+function ringFaults(frames: readonly Frame[]): string[] {
+  const faults = new Map<string, string>();
+  for (const f of frames) {
+    const r = f.history.map((h) => h.x);
+    const broken: string[] = [];
+    if (r.length < 1 || r.length > 4) broken.push(`holds ${r.length} tiles, not 1 to 4`);
+    if (r.length > 0 && r[r.length - 1] !== f.tile.x) {
+      broken.push(`its newest tile is not the row's tile ${f.tile.x}`);
+    }
+    if (r.some((x, i) => i > 0 && Math.abs(x - (r[i - 1] as number)) !== 1)) {
+      broken.push('neighbouring tiles are not one tile apart');
+    }
+    for (const rule of broken) {
+      const key = `ring ${r.join(',')}: ${rule}`;
+      if (!faults.has(key)) faults.set(key, `${key} (at ${Math.round(f.t)})`);
+    }
+  }
+  return [...faults.values()];
+}
+
+/** Whether some frame's ring holds one tile right after a frame whose ring held more. */
+function ringRestarted(frames: readonly Frame[]): boolean {
+  return frames.some(
+    (f, i) => i > 0 && f.history.length === 1 && (frames[i - 1] as Frame).history.length > 1,
+  );
+}
+
+/** At some frame the ring holds four tiles strictly advancing along the walk (`dir`). */
+function expectFourDeepRing(frames: readonly Frame[], dir: 1 | -1): void {
+  const rings = frames.map((f) => f.history.map((h) => h.x));
+  const ordered = rings.filter(
+    (r) => r.length === 4 && r.every((x, i) => i === 0 || (x - (r[i - 1] as number)) * dir > 0),
+  );
+  expect(
+    ordered.length,
+    'during a straight walk the interpolation ring (depth 4) must at some frame hold four ' +
+      'tiles strictly advancing along the walk. A snapshot per row update leaves it holding ' +
+      `a tile twice. Rings seen: ${[...new Set(rings.map((r) => r.join(',')))].join(' | ')}`,
+  ).toBeGreaterThanOrEqual(1);
+}
+
 test.describe
   .serial('remote walk — a watcher sees the walker keep walking between steps', () => {
     let browser: Browser;
@@ -239,6 +293,46 @@ test.describe
     });
 
     /**
+     * Records the watcher's view of `walkerId` once per animation frame into a fresh array at
+     * `window.__remoteFrames`. The array is the recording: a frame callback whose array is no
+     * longer the page's current one stops, so a new recording never runs beside an old one.
+     */
+    async function startFrames(walkerId: string): Promise<void> {
+      await watcher.evaluate((id: string) => {
+        const w = window as unknown as { __game: () => Snap; __remoteFrames: Frame[] };
+        const frames: Frame[] = [];
+        w.__remoteFrames = frames;
+        const sample = (t: number): void => {
+          if (w.__remoteFrames !== frames) return;
+          const g = w.__game();
+          const c = g.characters.find((x) => x.entityId === id);
+          const r = g.rendered.find((x) => x.entityId === id);
+          if (c !== undefined && r !== undefined) {
+            frames.push({
+              t,
+              tile: { x: c.tileX, y: c.tileY },
+              action: c.action,
+              history: c.history,
+              drawn: { x: r.x, y: r.y },
+            });
+          }
+          requestAnimationFrame(sample);
+        };
+        requestAnimationFrame(sample);
+      }, walkerId);
+    }
+
+    /** Ends the current recording and returns its frames. */
+    async function stopFrames(): Promise<Frame[]> {
+      return watcher.evaluate(() => {
+        const w = window as unknown as { __remoteFrames: Frame[] };
+        const frames = w.__remoteFrames;
+        w.__remoteFrames = [];
+        return frames;
+      });
+    }
+
+    /**
      * From rest, hold `key` until the walker's predicted tile is `steps` tiles from where it
      * stands, release, let everything settle, and return the watcher's frames. The key goes down
      * only after the walker has stood on its start tile, held by the watcher, for longer than the
@@ -288,32 +382,7 @@ test.describe
       // strictly past the store's `<=` gate at the window.
       await watcher.waitForTimeout((WINDOW_STEPS + 1) * stepMs);
 
-      await watcher.evaluate((id: string) => {
-        const w = window as unknown as {
-          __game: () => Snap;
-          __remoteFrames: Frame[];
-          __remoteRec: boolean;
-        };
-        w.__remoteFrames = [];
-        w.__remoteRec = true;
-        const sample = (t: number): void => {
-          if (!w.__remoteRec) return;
-          const g = w.__game();
-          const c = g.characters.find((x) => x.entityId === id);
-          const r = g.rendered.find((x) => x.entityId === id);
-          if (c !== undefined && r !== undefined) {
-            w.__remoteFrames.push({
-              t,
-              tile: { x: c.tileX, y: c.tileY },
-              action: c.action,
-              history: c.history,
-              drawn: { x: r.x, y: r.y },
-            });
-          }
-          requestAnimationFrame(sample);
-        };
-        requestAnimationFrame(sample);
-      }, walkerId);
+      await startFrames(walkerId);
 
       // The walker's window must hold keyboard focus for the whole hold: main.ts releases
       // every held key on a window blur. No canvas click here: a click on a player opens the
@@ -369,11 +438,7 @@ test.describe
           );
         });
 
-      const frames = await watcher.evaluate(() => {
-        const w = window as unknown as { __remoteFrames: Frame[]; __remoteRec: boolean };
-        w.__remoteRec = false;
-        return w.__remoteFrames.slice();
-      });
+      const frames = await stopFrames();
       return { frames, start, end, dir, releaseAt, stepMs };
     }
 
@@ -446,18 +511,14 @@ test.describe
         `the sprite comes to rest exactly on the walker's last tile ${end.x} (drawn ${last.drawn.x})`,
       ).toBeLessThanOrEqual(ON_TILE_EPS);
 
-      // 4. One snapshot per position: at some frame mid-walk the ring is four tiles strictly
-      //    advancing along the walk (a snapshot per row update holds a tile twice).
-      const rings = frames.map((f) => f.history.map((h) => h.x));
-      const ordered = rings.filter(
-        (r) => r.length === 4 && r.every((x, i) => i === 0 || (x - (r[i - 1] as number)) * dir > 0),
-      );
+      // 4. One snapshot per position, on every frame: the ring holds 1 to 4 tiles, its newest
+      //    is the row the watcher holds, and neighbouring entries are one tile apart (a snapshot
+      //    per row update holds a tile twice; a row two tiles on restarts the ring).
       expect(
-        ordered.length,
-        'during a straight walk the interpolation ring (depth 4) must at some frame hold four ' +
-          'tiles strictly advancing along the walk. A snapshot per row update leaves it holding ' +
-          `a tile twice. Rings seen: ${[...new Set(rings.map((r) => r.join(',')))].join(' | ')}`,
-      ).toBeGreaterThanOrEqual(1);
+        ringFaults(frames),
+        "on every frame the interpolation ring holds 1 to 4 tiles, the newest the row's tile, " +
+          `neighbours one tile apart (arrivals ${log})`,
+      ).toEqual([]);
     }
 
     test('with a step every other tick and an Idle row between steps, the remote is drawn on the walk`s tiles in order and comes to rest on the last tile [np-a.9]', async () => {
@@ -627,12 +688,65 @@ test.describe
       ).toEqual([]);
 
       checkWalk(w, 6);
+      // The route lets one step through per unused Idle row, so at most one step reaches the
+      // server every two ticks: each row is one tile on, and the ring reaches four tiles.
+      expectFourDeepRing(w.frames, w.dir);
     });
 
-    test('with a step every tick, the remote is drawn on the walk`s tiles in order, the ring holds four tiles in walk order, and it comes to rest on the last tile [np-a.9]', async () => {
+    test('with a step every tick, the remote is drawn on the walk`s tiles in order and comes to rest on the last tile, and on a leg of acknowledged steps the ring holds four tiles in walk order [np-a.9]', async () => {
       holdWalkerSends = false;
       const w = await walk('ArrowLeft', 5); // (7,1) -> (2,1); (1,1) ahead is walkable
+      // A ring of one tile after a deeper one: the store restarted it at a row two tiles on.
+      if (ringRestarted(w.frames)) {
+        test.info().annotations.push({ type: 'two-tile row', description: arrivalsOf(w).log });
+      }
       checkWalk(w, 5);
+      // If the held tiles include four in a line, each one tile on, the ring must hold four tiles.
+      // Exact: the store restarts the ring only at a row more than one tile on and a frame exists
+      // for every tile, so the frame that first holds the line's fourth tile holds those four;
+      // with no such line, no ring holds four tiles advancing along the walk.
+      const { tiles } = arrivalsOf(w);
+      const fourInLine = tiles.some(
+        (_, i) =>
+          i >= 3 &&
+          [i - 2, i - 1, i].every(
+            (k) => ((tiles[k] as number) - (tiles[k - 1] as number)) * w.dir === 1,
+          ),
+      );
+      if (fourInLine) expectFourDeepRing(w.frames, w.dir);
+
+      // The stepped leg: each step is sent once the walker's own row shows the one before, so
+      // every row is one tile on, and the ring must reach four tiles advancing east.
+      const LEG_STEPS = 4;
+      const legEnd = w.end.x + LEG_STEPS;
+      expect(legEnd, 'precondition: the stepped leg ends inside the corridor').toBeLessThan(
+        CORRIDOR_MAX_X,
+      );
+      const walkerId = (await snap(walker)).ownEntityId;
+      if (walkerId === null) throw new Error('the walker has no character row');
+      await startFrames(walkerId);
+      expect(
+        await walkPath(
+          walker,
+          Array.from({ length: LEG_STEPS }, (): Dir => 'East'),
+          'stepped leg east',
+        ),
+      ).toBe('arrived');
+      await watcher.waitForFunction(
+        (x: number) => {
+          const f = (window as unknown as { __remoteFrames: Frame[] }).__remoteFrames;
+          return f[f.length - 1]?.tile.x === x;
+        },
+        legEnd,
+        { timeout: 10_000, polling: 'raf' },
+      );
+      const leg = await stopFrames();
+      expect(
+        ringFaults(leg),
+        'on every frame of the stepped leg the interpolation ring holds 1 to 4 tiles, the newest ' +
+          "the row's tile, neighbours one tile apart",
+      ).toEqual([]);
+      expectFourDeepRing(leg, 1);
     });
   });
 
