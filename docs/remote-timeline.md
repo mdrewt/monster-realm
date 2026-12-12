@@ -1,7 +1,8 @@
 # The remote timeline: how late a watcher's screen shows a walker
 
 **What this records.** How far a second player's screen runs behind a walker's own screen in the
-build as it ships, measured with a two-browser rig that later changes are compared against; what
+build each section names (`Tick` and the ack-paced sender where a section names no other),
+measured with a two-browser rig that later changes are compared against; what
 that screen draws through a turn, a stop, a stalled uplink and a zone of fifteen walkers; and
 two gates for changing it: a public intent event, and confirmed reads. The probes, the bots,
 the per-input event table of "A per-zone filtered subscription delivers" and the `Accept` build
@@ -1143,7 +1144,8 @@ The module holds two ways to apply a movement input. The build runs `MOVE_APPLY 
 reducer call that accepts an input applies it and dates it into a slot
 (`game_core::next_slot`), and the tick publishes the result (`ARCHITECTURE.md`, "Movement").
 Under `MOVE_APPLY = Tick` the tick applies one queued input per character. This section is the
-run that kept `Tick` while the client sent one step at a time: the extended probe's walk with a turn, with the base build (`14f936cb`)
+two modes compared with a client that sends one step at a time: the extended probe's walk with a
+turn, with the base build (`14f936cb`)
 and a build of the same module with `Accept` side by side on one rig, same seeds, same load, 125
 walks a cell, 2026-12-10. The client is the same in both: one step in flight, and a second on a
 slow link.

@@ -345,7 +345,8 @@ accepted input within one tick. There is no view and no extra subscription; the 
 queue and the ack from its own `character` row.
 
 The module holds two ways to apply an input, behind `game_core::MOVE_APPLY`, and runs `Accept`
-(decision issue <https://github.com/mdrewt/monster-realm/issues/977>). Under `Accept` the reducer that accepts an input applies it to private walk state on
+(decision issue <https://github.com/mdrewt/monster-realm/issues/977>). Under `Accept` the reducer
+that accepts an input applies it to private walk state on
 the same row and dates it (`game_core::next_slot`), a warp is taken within `EFFECT_LEAD_MS` of
 its step's slot, the range checks and a disconnect read the private tile, and the tick only
 publishes (decision issue <https://github.com/mdrewt/monster-realm/issues/954>, rulings M3, M4
@@ -658,7 +659,9 @@ not.
 The client's default sender (`VITE_MR_MOVE_SENDER` unset or `cadence`) is made for a server that
 applies a move when it accepts it, and the module runs `game_core::MOVE_APPLY = Accept`
 ("Movement is public; only the raw input queue is private"); `ack` selects the ack-paced sender
-above. It replaces one step in flight and the slow link's second step:
+above, which is made for a server that applies inputs on the tick: against the `Accept` server
+the server dates many of its moves more than a step ahead (`docs/remote-timeline.md`, "The
+cadence sender: measured, in use"). It replaces one step in flight and the slow link's second step:
 a held walk's `Step` leaves on the frame the own predicted slide ends, one per `STEP_MS` on any
 link, with at most two `Step` calls whose reducer promise has not settled, and the reconcile
 sends nothing. A turn in place takes `TURN_MS` (150 ms) there, so a hold from another facing

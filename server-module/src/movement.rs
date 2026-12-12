@@ -1,8 +1,8 @@
 //! `movement` — server-module domain submodule.
 //!
 //! Server-authoritative, per-zone movement. `game_core::MOVE_APPLY` chooses how an
-//! accepted input is applied, and it is `Tick`: the input waits in the character's
-//! PRIVATE `move_intent` row, no public row is written, and the scheduled
+//! accepted input is applied, and the build runs `Accept` (below). Under `Tick` the input
+//! waits in the character's PRIVATE `move_intent` row, no public row is written, and the scheduled
 //! `movement_tick` drains at most one per character through `game_core::apply_move`,
 //! runs the encounter trigger for the step (a step onto a tile of an encounter
 //! kind, at the rate the zone's row holds for it), which opens a TACTICAL wild

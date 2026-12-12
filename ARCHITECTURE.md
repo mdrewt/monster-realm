@@ -328,8 +328,8 @@ Movement is paced by the server, per zone. A client sends intent (`enqueue_move`
 in the private `move_intent` table, one row per player character keyed by
 `character.entity_id`: the undrained queue
 (capped at `MOVE_QUEUE_CAP`), `last_input_seq`, `lock_allowance` and `pending_relocation`
-(both below), and the walk-state and event-ledger columns of the `Accept` mode (below), which
-nothing sets in the mode in use. `guards::authorize_move` rejects a
+(both below), and the walk-state and event-ledger columns of the `Accept` mode (below), the
+mode in use; under `Tick` nothing sets them. `guards::authorize_move` rejects a
 seq at or below that value, and the reducer then writes the queue and the new seq in
 one `move_intent` update. An accepted input reads the caller's `player` row for its
 entity id. Under `Tick` it reads no `character` row and writes neither, so no client sees it
@@ -1197,8 +1197,8 @@ body is the whole security boundary.
   facing and the seq are what the character's row publishes a tick later. Two things are in no
   other public row: `accepted_at_ms`, the millisecond the server accepted each change of
   input, and the kind of a stop, where `StopEncounter` says a wild battle began on that tile
-  and `StopLock` a battle with another player. Both were kept on monster-realm#983. No row is
-  published while `MOVE_APPLY` is `Tick`.
+  and `StopLock` a battle with another player. Both were kept on monster-realm#983. The build
+  runs `MOVE_APPLY = Accept`, so these rows are published; under `Tick` none is.
 - **Data lifecycle.** `schema::DATA_LIFECYCLE_MANIFEST` gives every table a deletion
   policy (Erase, Anonymize, ViaJoin, NotOwned), a written basis, and an `exportable`
   flag. A test in `accounts_tests.rs` compares it with the generated module

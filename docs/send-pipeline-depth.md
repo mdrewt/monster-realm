@@ -33,7 +33,8 @@ it. The divergence emitter sends only with nothing unanswered, on every link.
   walk's start pauses in 194 of 200 presses at 150 ms each way, against 64. With the third
   input paced no walk start of 200 pauses, and 3 held walks of 52 stand still once mid-walk.
 - The sender that ships sends a held walk's steps at the end of the own slide ("The cadence
-  sender: measured, in use"). On a server that applies a step when it accepts it, it teleports in 0 of 1,300 presses, has no second direction refused in
+  sender: measured, in use"). On a server that applies a step when it accepts it, it teleports in
+  0 of 1,300 presses, has no second direction refused in
   480 and no pause at a walk's start in 200 at 150 ms each way.
 
 Three sets of measurements, all in headless Chromium under Playwright (1.61.1 for the first two,
@@ -844,7 +845,8 @@ The client's default sender (`VITE_MR_MOVE_SENDER` unset or `cadence`; `docs/DEC
 predicted slide ends, with at most two `Step` calls and three inputs whose reducer promise has
 not settled. It needs a server that applies a step when it accepts it
 (`game_core::MOVE_APPLY = Accept`), and the build runs both; why, and the watcher's cost on a
-jittery link, is in `docs/remote-timeline.md` ("The cadence sender: measured, in use"). This is the probe of
+jittery link, is in `docs/remote-timeline.md` ("The cadence sender: measured, in use"). This is
+the probe of
 "How to repeat" on that pair of switches, the walker alone, seven processes side by side,
 2026-12-11, SpacetimeDB 2.16.1, with the presses and the held walk of `docs/remote-timeline.md`
 ("The own avatar's send pipeline").

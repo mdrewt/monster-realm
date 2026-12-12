@@ -85,8 +85,10 @@ export type MoveSender = 'cadence' | 'ack';
 
 /** VITE_MR_MOVE_SENDER: unset, empty or 'cadence' sends a held walk's steps at the end of the
  *  own slide, for a server built with `game_core::MOVE_APPLY = Accept`; 'ack' is the ack-paced
- *  sender. Any other value throws in a dev build and, in a production build, is reported
- *  through `warn` and read as 'cadence'. */
+ *  sender, made for a server built with `MOVE_APPLY = Tick`: against the `Accept` server the
+ *  module ships, the server dates many of its moves more than a step ahead. Any other value throws
+ *  in a dev build and, in a production build, is reported through `warn` and read as
+ *  'cadence'. */
 export function resolveMoveSender(
   raw: string | undefined,
   isDev: boolean,
