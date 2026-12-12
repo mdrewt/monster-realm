@@ -991,17 +991,6 @@ export class AuthoritativeStore {
     if (this.#conversations.delete(ownerIdentity)) this.#dirty = true;
   }
 
-  // The connection writes quests only through reconcileQuestsFromView; upsertQuest and
-  // removeQuest are the per-row seeds tests use.
-  upsertQuest(row: StorePlayerQuest): void {
-    this.#quests.set(row.pqId, row);
-    this.#dirty = true;
-  }
-
-  removeQuest(pqId: bigint): void {
-    if (this.#quests.delete(pqId)) this.#dirty = true;
-  }
-
   upsertHealLocation(row: StoreHealLocationRow): void {
     this.#healLocations.set(row.locationId, row);
     this.#dirty = true;
