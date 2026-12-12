@@ -682,6 +682,29 @@ battle's first show wait for the own slide onto that tile to be drawn (decision 
 <https://github.com/mdrewt/monster-realm/issues/954>, rulings M6 and M7, and
 <https://github.com/mdrewt/monster-realm/issues/963>).
 
+Both senders stop a walk on the tile where a wild battle is about to start. The own `character`
+row carries the encounter countdown as it stands after every input the row acknowledges
+(`encounter_hint`, "A wild encounter is a countdown the server spends, not a roll per step"). The
+client folds the inputs it has sent past its newest own row over that hint with
+`game_core::predicted_stop`, the server's countdown rule through client-wasm, and:
+
+- (a) sends no moving input while `ENCOUNTER_HORIZON` (3) inputs are unacknowledged past that row,
+  with or without a hint on it;
+- (b) sends no moving input while one of those inputs is predicted to start a battle;
+- (c) sends the input predicted to start the battle itself, the cadence sender only once the
+  estimated lead is at or under `EFFECT_SEND_LEAD_MS`, as for a step onto a warp tile;
+- sends no input at all, a turn included, while the row acknowledges the last step sent and that
+  step's countdown still waits for its slot (`game_core::taming::rules::stop_owed`): the server
+  refuses every input until it has counted that step.
+
+A moving input is a `Step`, a `Jump`, or a `Face` of the direction already faced. A turn in place
+is otherwise sent. An input that waits is asked again: a held `Step` by the next frame, a press by
+the cadence sender's kept press; the ack-paced sender drops the press, and either sender drops a
+`Jump`. The walk goes on with the first own row whose fold predicts no stop. With no own row or no
+player row nothing is folded. Each sender has one sending point and the countdown gates it there:
+`sendDated` for the cadence sender, `sendIntent` for the ack-paced one. The fold ends at a warp,
+as the server's walk does: the countdown past a warp belongs to another zone.
+
 **Why.** Key-repeat rates vary by OS and flood the server. The threshold separates a tap
 (one input) from a hold (a walk), and waiting for outstanding steps stops the client queueing
 moves faster than the server drains them. One step in flight is the measured choice on a fast
@@ -695,9 +718,8 @@ the own avatar teleports no more often. It reaches the server after the tick tha
 input before it, so the server's queue holds one input of the walk and has room for a press. It
 is not sent on a fast link, so a hold there travels what one step in flight gives it. What it
 leaves: at 150 ms each way a walk can pause once between its first tiles; for under 50 ms at a
-walk's start the server can hold two inputs of it and refuse a second direction pressed then;
-and a wild battle that starts under the second step refuses it, which slides the avatar back one
-tile. The continuation
+walk's start the server can hold two inputs of it and refuse a second direction pressed then.
+The continuation
 sends `Step`, which turns and moves in one input, so a walk that falls back
 to a second held key or resumes after a server correction does not stop for a turn slot. Keeping
 the set across a warp lets a player walk through a door without re-pressing. A walk that resumes
@@ -711,13 +733,27 @@ before it and cancels none of them (decision issue
 release never arrives (a closed tab, a lost link). An input a battle's lock allowance admits
 holds nothing, so the start's clearing stands while the battle drains the walk.
 
+A client that sends past the step a battle starts on has the next step on the wire when the
+battle starts. The server admits it (`lock_allowance`), so the avatar comes to rest a tile past
+the battle's tile, and an input past the allowance is refused and slides the avatar back. With
+the countdown stop the walk ends on the battle's tile and nothing is sent that the battle would
+answer (`docs/remote-timeline.md`, "The encounter stop: built, in use for the own avatar"). Rule
+(a) is what makes the fold sound: the server reveals the countdown four steps ahead and gives a
+grace to every change a client could not have seen, both sized to `ENCOUNTER_HORIZON` inputs past
+the newest row. A held walk keeps its 5 tiles a second under it up to 150 ms each way; a row
+acknowledges a step at most a round trip and one 200 ms tick after it is sent, so a link slower
+than about 200 ms each way is paced by its rows instead (by that arithmetic, not measured). The
+stop step waits for a short lead so the server counts it when it accepts it: a step dated further
+ahead waits on the server, and every input sent meanwhile is refused `"effect pending"`.
+
 **Rules out.** Repeat-driven movement or menus; continuation steps while earlier ones are in
 flight, other than the frame loop's one on a slow link; a second step from the reconcile, on a
 fast link, or behind a step onto a warp tile; three inputs in flight; a step cancelled on keyup
 (`clear_queue` or `set_move` on release); a release that cancels input; a held direction
 that outlives `HELD_TTL_MS` with no input; resuming a held walk
 after a frame closes; `Step` on a fresh press (a tap would move instead of turning); `Face` from
-the continuation.
+the continuation; a moving input sent past a predicted encounter stop, or with `ENCOUNTER_HORIZON`
+inputs unacknowledged; a countdown rule of the client's own (the fold is game-core's).
 
 The router, the held set and the owed inputs: `ARCHITECTURE.md` "Prediction and reconciliation".
 
