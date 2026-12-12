@@ -461,7 +461,7 @@ export class RenderResolver {
   }
 
   /** The watcher of one remote for this frame, given every feed item that arrived since the last
-   *  one it read. A remote with no watcher, or one whose feed no longer holds the last item its
+   *  one it read. A remote with no watcher, or one whose feed does not hold the last item its
    *  watcher read (FEED_KEPT or more arrived since, or the character left the store and came
    *  back), starts a new watcher on its newest row. */
   #feedWatcher(c: StoredCharacter, source: WatcherSource): Watched {

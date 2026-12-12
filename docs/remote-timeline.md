@@ -1801,7 +1801,7 @@ never drawn backward in these streams and passes every tile in order.
   135 ms late.
 - A jump is drawn as a step when the tile ahead is walkable on the watcher's map and as a bump
   otherwise; the next row corrects a wrong guess.
-- A watcher starts over on the newest row, placed, when the last item it read is no longer among
+- A watcher starts over on the newest row, placed, when the last item it read is not among
   the 32 the store keeps: 32 or more arrived between two frames, or the character left the
   store and came back. Events that arrived after that row are not drawn.
 - A remote that leaves the zone disappears with its row; no walk-off is drawn.

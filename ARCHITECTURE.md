@@ -1990,7 +1990,7 @@ snapshot holds the own player row it sends one `release_move`, unless a press ha
   feeds each remote's watcher the items that arrived since the frame before, advances the one
   `RenderClock` and draws every remote from its watcher, passing the zone's walkability and its
   warp tiles (`warpIn`). A frame with no clock sample, a reduced-motion frame and `reset()` drop
-  the watchers, and a remote whose feed no longer holds the last item its watcher read (32 or
+  the watchers, and a remote whose feed does not hold the last item its watcher read (32 or
   more arrived since, or the character left the store and came back) starts a new one on its
   newest row.
   The rules and what is unmeasured: `docs/remote-timeline.md`, "The watcher: built, not in use".
