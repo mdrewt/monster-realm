@@ -3,6 +3,7 @@
 //! the client predictor both call THIS function, so prediction can never
 //! numerically diverge from authority.
 
+use crate::taming::{encounter_cost, EncounterHint, EncounterTable};
 use crate::types::{
     action_code, action_from_code, dir_code, dir_from_code, ActionState, CharacterState, Direction,
     Millis, MoveInput, TileKind, TilePos,
@@ -273,6 +274,112 @@ pub const TOO_EARLY_MS: i64 = 2 * STEP_MS + TURN_MS;
 /// How long before its slot starts a step's effect (a warp) may act, in ms. An effect further
 /// ahead waits, and a range check treats a character that far ahead as moving.
 pub const EFFECT_LEAD_MS: i64 = 150;
+
+/// The most inputs the server can accept past the newest own row a client has seen
+/// (docs/remote-timeline.md, "The largest number of inputs accepted past the newest own row").
+/// The encounter countdown holds a fire for one more input than this after any change a
+/// client could not have seen, and shows its budget from one more step's cost than this away.
+pub const ENCOUNTER_HORIZON: u8 = 3;
+
+/// The grace the countdown sets when its inputs change other than by a step.
+const COUNTDOWN_GRACE: u8 = ENCOUNTER_HORIZON + 1;
+
+/// The countdown of a player's wild encounters: the `budget` left, in the units of
+/// `taming::encounter_cost`; the `grace`, how many more accepted inputs start no battle; and
+/// whether the player was `armed`, able to battle, when last asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Countdown {
+    pub budget: u32,
+    pub grace: u8,
+    pub armed: bool,
+}
+
+impl Countdown {
+    /// A countdown that starts on `budget`: not armed, with a full grace, so it starts no
+    /// battle before a hint of it could have been published.
+    #[must_use]
+    pub const fn fresh(budget: u32) -> Self {
+        Self {
+            budget,
+            grace: COUNTDOWN_GRACE,
+            armed: false,
+        }
+    }
+}
+
+/// What one accepted input does to a `Countdown`: the countdown after it, and whether a wild
+/// battle starts on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CountdownStep {
+    pub next: Countdown,
+    pub fires: bool,
+}
+
+/// One accepted input of a player whose countdown is `c`. `cost` is the input's
+/// `taming::encounter_step_cost`, `relatched` whether the character, its zone or its lead level
+/// is not the one the countdown last saw, and `reveal` the zone's `encounter_reveal`.
+///
+/// 1. `cost` comes off the budget, armed or not: an encounter a player cannot take is owed.
+/// 2. The grace falls by 1, on a costed input and an uncosted one alike.
+/// 3. A relatch sets the grace to `ENCOUNTER_HORIZON + 1`. With the budget at or under `reveal`,
+///    `can_battle` is asked, once, and its answer is the new `armed`; an answer that arms a
+///    countdown that was not armed sets the grace to `ENCOUNTER_HORIZON + 1` too. Above `reveal`
+///    it is not asked and `armed` stays as it was.
+/// 4. A battle starts when the input cost something and the budget and the grace are both 0
+///    and the countdown is armed. The budget is left at 0: the caller draws the next one.
+#[must_use]
+pub fn countdown_step(
+    c: Countdown,
+    cost: u32,
+    relatched: bool,
+    reveal: u32,
+    can_battle: impl FnOnce() -> bool,
+) -> CountdownStep {
+    let budget = c.budget.saturating_sub(cost);
+    let mut grace = c.grace.saturating_sub(1);
+    if relatched {
+        grace = COUNTDOWN_GRACE;
+    }
+    let mut armed = c.armed;
+    if budget <= reveal {
+        let can = can_battle();
+        if can && !armed {
+            grace = COUNTDOWN_GRACE;
+        }
+        armed = can;
+    }
+    CountdownStep {
+        next: Countdown {
+            budget,
+            grace,
+            armed,
+        },
+        fires: cost > 0 && budget == 0 && grace == 0 && armed,
+    }
+}
+
+/// How close to 0 a countdown's budget has to be before it is published in a zone whose
+/// encounter table is `table`: `ENCOUNTER_HORIZON + 1` steps of the zone's dearest encounter
+/// kind (`taming::encounter_cost` of its largest rate), at most `u32::MAX`. A zone with no
+/// table, or with no rate above 0, reveals nothing above a budget of 0.
+#[must_use]
+pub fn encounter_reveal(table: Option<&EncounterTable>) -> u32 {
+    let dearest = table
+        .and_then(|t| t.rates.iter().map(|r| encounter_cost(r.rate)).max())
+        .unwrap_or(0);
+    dearest.saturating_mul(u32::from(COUNTDOWN_GRACE))
+}
+
+/// What a character's row publishes of countdown `c` in a zone whose `encounter_reveal` is
+/// `reveal`: the budget and the grace of an armed countdown at or under `reveal`, and nothing
+/// of any other.
+#[must_use]
+pub fn countdown_hint(c: Countdown, reveal: u32) -> Option<EncounterHint> {
+    (c.armed && c.budget <= reveal).then_some(EncounterHint {
+        left: c.budget,
+        grace: c.grace,
+    })
+}
 
 /// The latest a slot the server dated can end, measured from the server's present: a slot that
 /// starts `TOO_EARLY_MS` ahead and lasts a step.

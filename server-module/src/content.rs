@@ -476,6 +476,7 @@ fn spawn_character_from_def(def: &game_core::NpcDef, entity_id: u64) -> Characte
         acked_seq: 0,
         written_at_ms: 0,
         held: false,
+        encounter_hint: None,
     }
 }
 
@@ -557,6 +558,7 @@ pub(crate) fn plan_npc_sync(
                         acked_seq: ch.acked_seq,
                         written_at_ms: 0,
                         held: false,
+                        encounter_hint: None,
                     }
                 };
                 plan.push(NpcSyncAction::Update {

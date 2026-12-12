@@ -2784,6 +2784,7 @@ mod character_move {
             acked_seq: 0,
             written_at_ms: 0,
             held: false,
+            encounter_hint: None,
         }
     }
 

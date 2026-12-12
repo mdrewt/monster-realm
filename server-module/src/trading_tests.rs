@@ -1641,6 +1641,7 @@ fn nh_colocate(fx: &Fixture, w: &NhWorld<'_>) {
             acked_seq: 0,
             written_at_ms: 0,
             held: false,
+            encounter_hint: None,
         });
     }
 }

@@ -1090,6 +1090,9 @@ fn json_character(row: &Character) -> String {
         acked_seq,
         written_at_ms,
         held,
+        // Not exported: the hint is a reading of the server's encounter countdown for the
+        // moment, as the private `encounter_budget` row behind it is.
+        encounter_hint: _,
     } = row;
     let mut out = String::new();
     let mut first = true;

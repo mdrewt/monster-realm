@@ -550,6 +550,7 @@ mod nh {
             acked_seq: 0,
             written_at_ms: 0,
             held: false,
+            encounter_hint: None,
         }
     }
 
@@ -7253,6 +7254,7 @@ mod nh {
             acked_seq: ch.acked_seq,
             written_at_ms: now,
             held: false,
+            encounter_hint: None,
         };
         let row = |id: u64| to_vec(&w.character(id)).unwrap();
         assert_eq!(

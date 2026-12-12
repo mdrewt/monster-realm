@@ -538,6 +538,7 @@ fn m13_5c_pair_from_def(def: &NpcDef, entity_id: u64) -> (Npc, Character) {
             acked_seq: 0,
             written_at_ms: 0,
             held: false,
+            encounter_hint: None,
         },
     )
 }
@@ -1428,6 +1429,7 @@ fn uxd2_pair_from_def(def: &NpcDef, entity_id: u64) -> (Npc, Character) {
             acked_seq: 0,
             written_at_ms: 0,
             held: false,
+            encounter_hint: None,
         },
     )
 }
@@ -2981,6 +2983,7 @@ mod nh_sync {
             acked_seq: 0,
             written_at_ms: 0,
             held: false,
+            encounter_hint: None,
         };
         fx.table_keyed::<Character, u64>("character", "entity_id", |r| r.entity_id)
             .seed(&ch(PLAYER_ENTITY, occupied));
@@ -3556,6 +3559,7 @@ mod nh_sync {
             acked_seq: 0,
             written_at_ms: 0,
             held: false,
+            encounter_hint: None,
         }
     }
 

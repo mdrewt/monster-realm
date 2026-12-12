@@ -680,6 +680,7 @@ impl World<'_> {
             acked_seq: 0,
             written_at_ms: 0,
             held: false,
+            encounter_hint: None,
         });
         self.intents.seed(&crate::schema::MoveIntent {
             entity_id,
@@ -9438,6 +9439,7 @@ fn npd_join_queued(
         acked_seq: seq,
         written_at_ms: 0,
         held: false,
+        encounter_hint: None,
     });
     w.intents.seed(&npd_intent(entity_id, queue, seq));
 }

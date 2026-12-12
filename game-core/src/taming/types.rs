@@ -77,6 +77,7 @@ pub struct CostState {}
 /// wild battle may start on the input that leaves it at 0: the `grace`-th one,
 /// or the first when `grace` is 0.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "spacetimedb", derive(spacetimedb::SpacetimeType))]
 pub struct EncounterHint {
     pub left: u32,
     pub grace: u8,

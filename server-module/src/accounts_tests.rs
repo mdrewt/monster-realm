@@ -4394,6 +4394,7 @@ fn rb72_resolve_all_live_interactions_leaves_presence_rows() {
         acked_seq: 0,
         written_at_ms: 0,
         held: false,
+        encounter_hint: None,
     });
     intent_t.seed(&MoveIntent {
         entity_id: ENTITY_ID,
@@ -5881,6 +5882,7 @@ mod acct_nh {
             acked_seq: 0,
             written_at_ms: 0,
             held: false,
+            encounter_hint: None,
         }
     }
 
