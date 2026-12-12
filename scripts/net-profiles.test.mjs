@@ -2357,3 +2357,256 @@ test('wr261204-y3.1: committed recordings are reported, and split clean when pre
   const texts = (list) => list.map((e) => e.text);
   assert.deepEqual(splitProblems({ tuning: texts(tuning), heldOut: texts(heldOut) }), []);
 });
+
+// Walk bookkeeping at its edges.
+
+test('wr261204-y3.1: walkOffsetMs refuses k x W past the safe integers and answers just below', () => {
+  const lastSafeK = Math.floor(Number.MAX_SAFE_INTEGER / 7000);
+  assert.throws(() => walkOffsetMs(2 ** 53, 7000, 120000));
+  assert.throws(() => walkOffsetMs(lastSafeK + 1, 7000, 120000));
+  assert.equal(
+    walkOffsetMs(lastSafeK, 7000, 120000),
+    Number((BigInt(lastSafeK) * 7000n) % 120000n),
+  );
+  assert.equal(
+    walkOffsetMs(1_000_000_007, 7000, 120000),
+    Number((1_000_000_007n * 7000n) % 120000n),
+  );
+});
+
+test('wr261204-y3.1: a pair handed out x ms into a walk reads trace time k x W + x', () => {
+  const clock = fakeClock();
+  const link = profileLink(clock);
+  clock.advance(2300);
+  link.startWalk(3);
+  const x = 150;
+  clock.advance(2300 + x);
+  const late = link.lanes();
+  const want = {
+    up: sampleDelay(LINK_UP(), 3 * 400 + x),
+    down: sampleDelay(LINK_DOWN(), 3 * 400 + x),
+  };
+  // The walk's offsets read from the link's creation instant give other delays here.
+  assert.notDeepEqual(want, {
+    up: sampleDelay(LINK_UP(), walkOffsetMs(3, 400, 1000) + 2300 + x),
+    down: sampleDelay(LINK_DOWN(), walkOffsetMs(3, 400, 700) + 2300 + x),
+  });
+  assert.deepEqual(laneDelays(clock, [late]), [want]);
+});
+
+test('wr261204-y3.1: startWalk refuses an instant before the link creation or the previous walk', () => {
+  const clock = fakeClock();
+  clock.advance(1000);
+  const link = profileLink(clock);
+  link.lanes();
+  clock.advance(1500);
+  assert.throws(() => link.startWalk(0, 999));
+  assert.equal(link.startWalk(0, 1000).atMs, 1000);
+  assert.equal(link.startWalk(1, 1200).atMs, 1200);
+  assert.throws(() => link.startWalk(2, 1199));
+  assert.equal(link.startWalk(2, 1200).atMs, 1200);
+});
+
+test('wr261204-y3.1: a closed link refuses a new lane pair and a walk', () => {
+  const clock = fakeClock();
+  const link = profileLink(clock);
+  link.lanes();
+  link.close();
+  assert.throws(() => link.lanes(), /closed/);
+  assert.throws(() => link.startWalk(0), /closed/);
+});
+
+test('wr261204-y3.1: createProfileLink refuses a walk window of 0, below 0 or NaN', () => {
+  const clock = fakeClock();
+  for (const windowMs of [0, -400, Number.NaN]) {
+    assert.throws(() => profileLink(clock, LINK_UP(), LINK_DOWN(), windowMs), String(windowMs));
+  }
+  assert.doesNotThrow(() => profileLink(clock, LINK_UP(), LINK_DOWN(), 400));
+});
+
+// Generator edges.
+
+test('wr261204-y3.1: heavy-tail with tailAlpha 2 spikes tailScaleMs over the root of each tail draw', () => {
+  const seed = 1204001;
+  const params = { ...HEAVY_TAIL_PARAMS, jitterMs: 0, spikeProb: 1, tailAlpha: 2 };
+  const structure = mulberryStream((seed ^ 0x9e3779b9) >>> 0);
+  const want = Array.from({ length: 40 }, (_, i) => {
+    structure();
+    const v = structure();
+    return [i * 50, toMicro(40 + Math.min(400, 20 / Math.sqrt(v)))];
+  });
+  const rows = genRows('heavy-tail', params, seed, { durationMs: 2000 });
+  assert.deepEqual(rows, want);
+  const alphaOne = genRows('heavy-tail', { ...params, tailAlpha: 1 }, seed, { durationMs: 2000 });
+  assert.notDeepEqual(rows, alphaOne);
+});
+
+test('wr261204-y3.1: a loss stall ending exactly at durationMs is kept, one ending later is not started', () => {
+  const params = VALID_GEN_PARAMS['loss-stall'];
+  const period = 50;
+  const ceiling = params.baseMs + params.jitterMs;
+  const long = genRows('loss-stall', params, 7, { durationMs: 5000 });
+  const stalls = [];
+  for (const [i, [t, d]] of long.entries()) {
+    if (d <= ceiling) continue;
+    if (stalls.at(-1)?.release !== t + d) stalls.push({ from: i, release: t + d });
+  }
+  assert.ok(stalls.length >= 2, `${stalls.length} stalls`);
+  const { from, release } = stalls[1];
+  const n = (release - params.baseMs) / period;
+  assert.ok(Number.isInteger(n) && n - from >= 2, `stall ${from}..${n}`);
+  const kept = genRows('loss-stall', params, 7, { durationMs: n * period });
+  assert.deepEqual(kept, long.slice(0, n));
+  assert.ok(kept.at(-1)[1] > ceiling, 'the last sample is not held');
+  const cutMs = (n - 1) * period;
+  const cut = genRows('loss-stall', params, 7, { durationMs: cutMs });
+  const steady = genRows('steady', { baseMs: 40, jitterMs: 8 }, 7, { durationMs: cutMs });
+  assert.equal(cut.length, n - 1);
+  assert.deepEqual(cut.slice(0, from), long.slice(0, from));
+  assert.deepEqual(cut.slice(from), steady.slice(from));
+});
+
+test('wr261204-y3.1: a ramp with no rest, rise or fall is refused for its cycle length', () => {
+  assert.throws(
+    () => generateTrace(shortSpec('ramp', { restMs: 0, riseMs: 0, fallMs: 0 })),
+    /restMs/,
+  );
+});
+
+test('wr261204-y3.1: a seed outside the integers 0..4294967295 is refused as a seed', () => {
+  for (const seed of [-1, 1.5, 4294967296]) {
+    assert.throws(
+      () => generateTrace({ ...shortSpec('steady'), seed }),
+      { message: /^seed/ },
+      String(seed),
+    );
+  }
+});
+
+test('wr261204-y3.1: a param set with a key extra, missing or replaced is refused as a key set', () => {
+  for (const [generator, params] of Object.entries(VALID_GEN_PARAMS)) {
+    const first = Object.keys(params)[0];
+    const missing = { ...params };
+    delete missing[first];
+    const sets = [
+      ['extra', { ...params, extraMs: 1 }],
+      ['missing', missing],
+      ['replaced', { ...missing, extraMs: params[first] }],
+    ];
+    for (const [why, p] of sets) {
+      assert.throws(
+        () => generateTrace({ ...shortSpec(generator), params: p }),
+        /takes exactly/,
+        `${generator} ${why}`,
+      );
+    }
+  }
+});
+
+test('wr261204-y3.1: traceProblems names each key a generator goes without', () => {
+  const base = parseTrace(generateTrace(shortSpec('steady')));
+  const sha = 'a'.repeat(64);
+  const cases = [
+    ['transform', { transform: 'shift' }],
+    ['split', { split: 'half' }],
+    ['sourceSha256', { sourceSha256: sha }],
+    ['source2Sha256', { source2Sha256: sha }],
+  ];
+  for (const [key, extra] of cases) {
+    const value = structuredClone(base);
+    Object.assign(value.header, extra);
+    const problems = traceProblems(value);
+    assert.ok(
+      problems.includes(`cross-key: generator goes without ${key}`),
+      `${key}: ${JSON.stringify(problems)}`,
+    );
+  }
+});
+
+test('wr261204-y3.1: regenerateTrace says a trace names no generator', () => {
+  assert.throws(() => regenerateTrace(GOOD_TEXT()), /names no generator/);
+});
+
+test('wr261204-y3.1: regenerateTrace reproduces a trace at 50 Hz over 3000 ms', () => {
+  for (const generator of Object.keys(VALID_GEN_PARAMS)) {
+    const out = generateTrace(shortSpec(generator, {}, { durationMs: 3000, rateHz: 50 }));
+    assert.equal(headOf(out).rateHz, 50);
+    assert.equal(rowsOf(out).length, 150);
+    assert.equal(regenerateTrace(out), out, generator);
+  }
+});
+
+test('wr261204-y3.1: loadProfile says which of the name and the split is unknown', () => {
+  assert.throws(() => loadProfile('warp', 'tuning'), /unknown profile/);
+  assert.throws(() => loadProfile('step', 'held-out'), /unknown split/);
+  assert.throws(() => loadProfile('step', 'tuning '), /unknown split/);
+});
+
+// Split edges.
+
+/** A seed whose one-segment splice takes every row from its first trace. */
+function seedTakingFirst() {
+  for (let seed = 0; ; seed += 1) if (mulberryStream(seed)() < 0.5) return seed;
+}
+const spliceOf = (first, second) =>
+  transformTrace(
+    first,
+    { transform: 'splice', params: { segmentMs: 1000 }, seed: seedTakingFirst() },
+    second,
+  );
+
+test('wr261204-y3.1: a held-out splice whose second source is a tuning trace shares its source', () => {
+  const tune = splitTrace('tune-a');
+  const held = spliceOf(splitTrace('outside-a', THIRD_ROWS), tune);
+  assert.deepEqual(splitProblems({ tuning: [tune], heldOut: [held] }), [
+    'held-out: trace 0 shares a source with tuning trace 0',
+  ]);
+});
+
+test('wr261204-y3.1: a tuning splice whose second source is the held-out trace shares its source', () => {
+  const held = splitTrace('held-a');
+  const tune = spliceOf(splitTrace('outside-a', THIRD_ROWS), held);
+  assert.deepEqual(splitProblems({ tuning: [tune], heldOut: [held] }), [
+    'held-out: trace 0 shares a source with tuning trace 0',
+  ]);
+});
+
+test('wr261204-y3.1: traces alike but for their last row do not have the same rows', () => {
+  const rows = Array.from({ length: 200 }, (_, i) => [i * 5, 10]);
+  const changed = rows.map(([t, d], i) => [t, i === 199 ? 11 : d]);
+  const tuning = [splitTrace('tune-long', rows)];
+  assert.deepEqual(splitProblems({ tuning, heldOut: [splitTrace('held-long', changed)] }), []);
+  assert.deepEqual(splitProblems({ tuning, heldOut: [splitTrace('held-long', rows)] }), [
+    'held-out: trace 0 has the rows of tuning trace 0',
+  ]);
+});
+
+// Recorded files at their edges.
+
+test('wr261204-y3.1: recordedSplit skips a directory named like a trace and a file tagged rtt', () => {
+  const files = {
+    'recorded/d1-a.up.json': splitTrace('r-a'),
+    'recorded/d1-b.rtt.up.json': splitTrace('r-b'),
+    'recorded/d1-sub.up.json/inner.txt': 'not a trace',
+  };
+  const got = recordedSplit(writeTree(files));
+  assert.deepEqual(
+    got.tuning.map((e) => [e.file.split('/').pop(), e.text]),
+    [['d1-a.up.json', files['recorded/d1-a.up.json']]],
+  );
+  assert.deepEqual(got.heldOut, []);
+});
+
+test('wr261204-y3.1: recordedSplit lists each side sorted by file name', () => {
+  const files = {
+    'recorded/d1-c.up.json': splitTrace('r-c'),
+    'recorded/d2-z.up.json': splitTrace('r-z'),
+    'recorded/d1-a.down.json': splitTrace('r-a'),
+    'recorded/d2-m.down.json': splitTrace('r-m'),
+    'recorded/d1-b.up.json': splitTrace('r-b'),
+  };
+  const got = recordedSplit(writeTree(files));
+  const names = (list) => list.map((e) => e.file.split('/').pop());
+  assert.deepEqual(names(got.tuning), ['d1-a.down.json', 'd1-b.up.json', 'd1-c.up.json']);
+  assert.deepEqual(names(got.heldOut), ['d2-m.down.json', 'd2-z.up.json']);
+});
