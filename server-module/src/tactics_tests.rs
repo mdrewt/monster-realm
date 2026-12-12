@@ -12807,3 +12807,285 @@ fn only_the_wild_off_the_maps_spawn_b_is_skipped_its_packmate_still_acts_rb153()
         "the boundary fire over the skipped wild is Ok"
     );
 }
+
+// ===========================================================================
+// The item hook's count: the owner's stack net of what their trades lock
+// ===========================================================================
+//
+// The submit reducer refuses every `Item` entry outright, so a Recruit's bait is the one plan
+// entry that reaches the hook's count, and a Recruit is always alone: a plan uses its bait once.
+// Each arm therefore sits the free amount on either side of 1: a stack one above the locks is
+// stored, a stack the locks reach is refused with `held: 0`.
+
+/// The bait every arm pre-queues (content item 1 carries a recruit bonus).
+const LOCKED_BAIT: u32 = 1;
+/// An item id the walker's locks name instead of the bait in the other-item control.
+const UNRELATED_ITEM: u32 = 2;
+/// The submit gate's refusal when the walker's free bait is 0 and the plan needs 1.
+const NO_FREE_BAIT: &str = "submit_queue: ItemNotHeld { item_id: 1, needed: 1, held: 0 }";
+
+/// A trade session between `a()` and `b()` whose `a()` side lists `qty` of `item_id`: `a()` opens
+/// it (`walker_opens`) or is its partner, and `a()`'s side is `confirmed` or not. `b()`'s side
+/// lists 3 of the bait and is always confirmed: it is never `a()`'s lock.
+fn bait_lock_session(
+    session_id: u64,
+    walker_opens: bool,
+    confirmed: bool,
+    item_id: u32,
+    qty: u32,
+) -> crate::schema::TradeSession {
+    use game_core::trading::{TradeItem, TradeSessionOffer};
+    let walker_side = TradeSessionOffer {
+        items: vec![TradeItem { item_id, qty }],
+        ..Default::default()
+    };
+    let stranger_side = TradeSessionOffer {
+        items: vec![TradeItem {
+            item_id: LOCKED_BAIT,
+            qty: 3,
+        }],
+        ..Default::default()
+    };
+    let (opener, partner) = if walker_opens { (a(), b()) } else { (b(), a()) };
+    let (opener_offer, partner_offer) = if walker_opens {
+        (walker_side, stranger_side)
+    } else {
+        (stranger_side, walker_side)
+    };
+    crate::schema::TradeSession {
+        session_id,
+        opener,
+        partner,
+        opener_offer,
+        partner_offer,
+        opener_confirmed: !walker_opens || confirmed,
+        partner_confirmed: walker_opens || confirmed,
+        revision: 0,
+        created_at_ms: T0,
+    }
+}
+
+/// An active legacy offer between `a()` and `b()` whose `a()` side lists `qty` of `item_id`:
+/// `a()` initiates it (`walker_initiates`) or is its counterparty. `b()`'s side lists 3 of the
+/// bait: it is never `a()`'s lock.
+fn bait_lock_offer(trade_id: u64, walker_initiates: bool, item_id: u32, qty: u32) -> TradeOffer {
+    use game_core::trading::TradeItem;
+    let walker_items = vec![TradeItem { item_id, qty }];
+    let stranger_items = vec![TradeItem {
+        item_id: LOCKED_BAIT,
+        qty: 3,
+    }];
+    if walker_initiates {
+        TradeOffer {
+            initiator_items: walker_items,
+            counterparty_items: stranger_items,
+            ..offer(trade_id, a(), b(), Vec::new())
+        }
+    } else {
+        TradeOffer {
+            initiator_items: stranger_items,
+            counterparty_items: walker_items,
+            ..offer(trade_id, b(), a(), Vec::new())
+        }
+    }
+}
+
+/// u2's pre-queued Recruit of the wild with the bait.
+fn baited_recruit(live: &Live) -> QueuedAction {
+    QueuedAction::Recruit(RecruitAction {
+        target: live.wild,
+        bait: Some(LOCKED_BAIT),
+    })
+}
+
+/// One arm over a fresh live battle: `a()` holds `stack` of the bait split over two inventory
+/// rows (a stranger holds 9 more), the given sessions and offers are seeded, and u2 pre-queues a
+/// Recruit with the bait. `stored`: the plan is stored and only `battle_queue` changes; otherwise
+/// it is refused with [`NO_FREE_BAIT`] and nothing is written.
+fn assert_bait_submit(
+    label: &str,
+    stack: u32,
+    sessions: &[crate::schema::TradeSession],
+    offers: &[TradeOffer],
+    stored: bool,
+) {
+    let fx = fixture();
+    let w = world(&fx);
+    let session_rows = trade_session_table(&fx);
+    let live = live_pair(&fx, &w);
+    for (inv_id, owner_identity, count) in [(501, a(), stack - 2), (502, a(), 2), (503, b(), 9)] {
+        w.inventory.seed(&Inventory {
+            inv_id,
+            owner_identity,
+            item_id: LOCKED_BAIT,
+            count,
+        });
+    }
+    for s in sessions {
+        session_rows.seed(s);
+    }
+    for o in offers {
+        w.offers.seed(o);
+    }
+    let held: u32 = w
+        .inventory
+        .rows()
+        .iter()
+        .filter(|r| r.owner_identity == a() && r.item_id == LOCKED_BAIT)
+        .map(|r| r.count)
+        .sum();
+    assert_eq!(
+        (held, session_rows.rows().len(), w.offers.rows().len()),
+        (stack, sessions.len(), offers.len()),
+        "{label}: PRECONDITION: the walker's stack and every lock row are seeded"
+    );
+    assert!(
+        w.queues_of(live.id).is_empty(),
+        "{label}: PRECONDITION: no plan is stored yet"
+    );
+    let recruit = baited_recruit(&live);
+    let before = (w.snapshot(), row_set(&session_rows.rows()));
+    fx.reset_writes();
+    let got = submit(&fx, a(), T0 + 10_000, live.id, live.u2, vec![recruit]);
+    let after = (w.snapshot(), row_set(&session_rows.rows()));
+    assert_eq!(before.1, after.1, "{label}: the session rows are unchanged");
+    if stored {
+        assert_eq!(got, Ok(()), "{label}: the plan is stored");
+        assert_eq!(
+            changed(&before.0, &after.0),
+            vec!["battle_queue"],
+            "{label}: the stored plan is the only write"
+        );
+        let plans: Vec<(u32, Vec<QueuedAction>)> = w
+            .queues_of(live.id)
+            .into_iter()
+            .map(|q| (q.unit_id, q.entries))
+            .collect();
+        assert_eq!(
+            plans,
+            vec![(live.u2, vec![recruit, QueuedAction::EndTurn])],
+            "{label}: the stored plan is the Recruit plus the appended EndTurn"
+        );
+    } else {
+        assert_eq!(got, Err(NO_FREE_BAIT.to_string()), "{label}: refused");
+        assert_eq!(
+            changed(&before.0, &after.0),
+            none(),
+            "{label}: the refusal writes nothing"
+        );
+        for table in ["battle_queue", "inventory", "trade_offer", "trade_session"] {
+            assert_eq!(fx.writes_to(table), 0, "{label}: no write to {table}");
+        }
+    }
+}
+
+/// The walker's confirmed side of a session nets out of the bait count, whether the walker
+/// opened the session or joined it: a stack of 5 under a lock of 5 has no free bait, a stack of 5
+/// under a lock of 4 has exactly the one the plan needs.
+/// kills: the hook reporting the raw stack; the opener or the partner role left out; the other
+/// participant's confirmed side counted against the walker.
+#[test]
+fn the_bait_count_nets_the_walkers_confirmed_session_side_rb155_1() {
+    for (role, walker_opens) in [("opener", true), ("partner", false)] {
+        assert_bait_submit(
+            &format!("{role}, stack 5, locked 5"),
+            5,
+            &[bait_lock_session(710, walker_opens, true, LOCKED_BAIT, 5)],
+            &[],
+            false,
+        );
+        assert_bait_submit(
+            &format!("{role}, stack 5, locked 4"),
+            5,
+            &[bait_lock_session(710, walker_opens, true, LOCKED_BAIT, 4)],
+            &[],
+            true,
+        );
+    }
+}
+
+/// An active legacy offer nets out of the bait count, whether the walker initiated it or is its
+/// counterparty: stack 5 under a lock of 5 has no free bait, under a lock of 4 it has one.
+/// kills: the hook reporting the raw stack; the initiator or the counterparty chain left out; the
+/// other party's offered items counted against the walker.
+#[test]
+fn the_bait_count_nets_the_walkers_legacy_offer_rb155_1() {
+    for (role, walker_initiates) in [("initiator", true), ("counterparty", false)] {
+        assert_bait_submit(
+            &format!("{role}, stack 5, locked 5"),
+            5,
+            &[],
+            &[bait_lock_offer(41, walker_initiates, LOCKED_BAIT, 5)],
+            false,
+        );
+        assert_bait_submit(
+            &format!("{role}, stack 5, locked 4"),
+            5,
+            &[],
+            &[bait_lock_offer(41, walker_initiates, LOCKED_BAIT, 4)],
+            true,
+        );
+    }
+}
+
+/// A confirmed session side (3) and a legacy offer (2) together lock 5: a stack of 5 has no free
+/// bait, a stack of 6 has exactly one.
+/// kills: netting only the sessions (5 − 3 = 2 free) or only the offers (5 − 2 = 3 free).
+#[test]
+fn the_bait_count_nets_a_session_and_an_offer_together_rb155_1() {
+    let session = [bait_lock_session(710, true, true, LOCKED_BAIT, 3)];
+    let legacy = [bait_lock_offer(41, true, LOCKED_BAIT, 2)];
+    assert_bait_submit("stack 5, locked 3 + 2", 5, &session, &legacy, false);
+    assert_bait_submit("stack 6, locked 3 + 2", 6, &session, &legacy, true);
+}
+
+/// An unconfirmed session side and locks on another item leave the whole stack free: a stack of
+/// 5 beside each such lock of 5 stores the plan.
+/// kills: counting an unconfirmed side; a lock counted whatever item it names.
+#[test]
+fn an_unconfirmed_side_or_another_items_lock_leaves_the_bait_free_rb155_1() {
+    for (role, walker_opens) in [("opener", true), ("partner", false)] {
+        assert_bait_submit(
+            &format!("{role}, unconfirmed side locking 5 of the bait"),
+            5,
+            &[bait_lock_session(710, walker_opens, false, LOCKED_BAIT, 5)],
+            &[],
+            true,
+        );
+    }
+    assert_bait_submit(
+        "confirmed side and legacy offer locking 5 of another item",
+        5,
+        &[bait_lock_session(710, true, true, UNRELATED_ITEM, 5)],
+        &[bait_lock_offer(41, true, UNRELATED_ITEM, 5)],
+        true,
+    );
+}
+
+/// Locks past the stack leave no free bait (never a wrapped count): stack 5 under a confirmed
+/// side of 7, under a legacy offer of 7, and under both (7 + 7).
+/// kills: a bare `held - locked` (overflows); a wrapping subtraction that reports a huge count.
+#[test]
+fn locks_past_the_stack_leave_no_free_bait_rb155_1() {
+    assert_bait_submit(
+        "stack 5, session lock 7",
+        5,
+        &[bait_lock_session(710, true, true, LOCKED_BAIT, 7)],
+        &[],
+        false,
+    );
+    assert_bait_submit(
+        "stack 5, offer lock 7",
+        5,
+        &[],
+        &[bait_lock_offer(41, false, LOCKED_BAIT, 7)],
+        false,
+    );
+    assert_bait_submit(
+        "stack 5, session lock 7 and offer lock 7",
+        5,
+        &[bait_lock_session(710, false, true, LOCKED_BAIT, 7)],
+        &[bait_lock_offer(41, true, LOCKED_BAIT, 7)],
+        false,
+    );
+}

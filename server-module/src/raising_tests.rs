@@ -2185,9 +2185,10 @@ fn rb80_heal_party_is_refused_only_while_the_caller_is_deletion_gated() {
 // touches is keyed by `ctx.sender()`, so there is no separate ownership guard); these
 // tests pin that.
 //
-// Not asserted, on purpose:
-// * heal_party's currency-cost branch — live code, but unreachable with shipped
-//   content (the only heal location costs 0 currency in the RON cache); residual.
+// heal_party's currency cost (its price, its trade lock and its order against the
+// item debit) is asserted through `pay_and_heal` with an injected heal-location
+// definition. heal_party's own read of the content cache is exercised only with the
+// shipped heal location, which charges no currency.
 // ===========================================================================
 mod nh {
     use crate::marshal::pub_from_monster;
@@ -2208,6 +2209,10 @@ mod nh {
     };
     use spacetimedb::sats::bsatn::to_vec;
     use spacetimedb::{Identity, ReducerContext, ScheduleAt, Timestamp};
+
+    use crate::raising::pay_and_heal;
+    use crate::schema::PlayerWallet;
+    use game_core::HealLocationDef;
 
     const T0: i64 = 1_750_000_000_000;
     /// Content item ids (game-core/content/items): 1 bait, 2 Attack food,
@@ -3940,6 +3945,566 @@ mod nh {
         cw.healed(&fx, 2, 2, "cost 2, exactly 2 held");
     }
 
+    // -----------------------------------------------------------------------
+    // pay_and_heal: the paying half of heal_party, over the location row and an
+    // injected slice of heal-location definitions. The currency price is the
+    // matching definition's; the item cost is the row's. Every fixture prices the
+    // row's `cost_currency` differently from the definition so the two cannot be
+    // confused, and B holds a wallet and a cost stack a heal by A never touches.
+    // -----------------------------------------------------------------------
+
+    const CURRENCY_IN_TRADE: &str = "currency is in an active trade";
+    const NOT_ENOUGH_CURRENCY: &str = "not enough currency";
+    /// The heal clock handed to `pay_and_heal`, apart from the T0 the fixture rows carry.
+    const HEAL_AT: i64 = T0 + 4_242;
+    /// The reducer context's clock during a `pay_and_heal` call: one millisecond off
+    /// HEAL_AT, so a cooldown stamped from the context clock instead of `now` fails.
+    const CONTEXT_CLOCK: i64 = HEAL_AT + 1;
+    /// B's wallet balance.
+    const B_BALANCE: u64 = 777;
+
+    /// Heal location 1's row as `pay_and_heal` receives it: on the heal tile in zone 0,
+    /// costing `cost_qty` of `cost_item_id`, naming `cost_currency`.
+    fn heal_row(cost_item_id: Option<u32>, cost_qty: u32, cost_currency: u64) -> HealLocationRow {
+        HealLocationRow {
+            location_id: 1,
+            zone_id: 0,
+            tile_x: HEAL_TILE.0,
+            tile_y: HEAL_TILE.1,
+            cost_item_id,
+            cost_qty,
+            cooldown_ms: 30_000,
+            cost_currency,
+        }
+    }
+
+    /// A resolved definition pricing `location_id` at `cost_currency`. Its own item
+    /// cost (4 FOOD, which nobody holds) differs from every row's.
+    fn heal_def(location_id: u32, cost_currency: u64) -> HealLocationDef {
+        HealLocationDef {
+            location_id,
+            zone_id: 0,
+            tile_x: HEAL_TILE.0,
+            tile_y: HEAL_TILE.1,
+            cost_item_id: Some(FOOD),
+            cost_qty: 4,
+            cooldown_ms: 30_000,
+            cost_currency,
+        }
+    }
+
+    /// Session 1 between `opener` and `partner`, no items, each side offering the
+    /// currency given and confirmed as given.
+    fn currency_session(
+        opener: Identity,
+        opener_currency: u64,
+        opener_confirmed: bool,
+        partner: Identity,
+        partner_currency: u64,
+        partner_confirmed: bool,
+    ) -> crate::schema::TradeSession {
+        let mut s = session(
+            opener,
+            &[],
+            opener_confirmed,
+            partner,
+            &[],
+            partner_confirmed,
+        );
+        s.opener_offer.currency = opener_currency;
+        s.partner_offer.currency = partner_currency;
+        s
+    }
+
+    /// `cost_world` with location 1's stored row equal to `loc`, A holding `held`
+    /// NOT_FOOD (B still 2), A's wallet at `balance`, B's at `B_BALANCE`, and the
+    /// wallet table open to writes.
+    fn priced_world<'a>(
+        fx: &'a Fixture,
+        loc: &HealLocationRow,
+        held: u32,
+        balance: u64,
+    ) -> CostWorld<'a> {
+        let cw = cost_world(fx, loc.cost_qty, held);
+        assert_eq!(cw.w.locs.remove(1), 1, "fixture: heal location 1");
+        cw.w.locs
+            .seed(&heal_row(loc.cost_item_id, loc.cost_qty, loc.cost_currency));
+        let _ = fx
+            .table::<PlayerWallet>("player_wallet", "owner_identity", |r| r.owner_identity)
+            .writable()
+            .unique();
+        assert_eq!(cw.wallets.remove(a()), 1, "fixture: A's wallet");
+        for (owner_identity, balance) in [(a(), balance), (b(), B_BALANCE)] {
+            cw.wallets.seed(&PlayerWallet {
+                owner_identity,
+                balance,
+            });
+        }
+        cw
+    }
+
+    impl CostWorld<'_> {
+        fn balance_of(&self, who: Identity) -> Option<u64> {
+            self.wallets
+                .rows()
+                .iter()
+                .find(|r| r.owner_identity == who)
+                .map(|r| r.balance)
+        }
+
+        /// Sessions, offers, players, characters, heal locations and battles: rows a
+        /// heal never writes.
+        fn untouched_tables(&self) -> Vec<Vec<u8>> {
+            vec![
+                to_vec(&self.sessions.rows()).expect("sessions encode"),
+                to_vec(&self.w.offers.rows()).expect("offers encode"),
+                to_vec(&self.w.players.rows()).expect("players encode"),
+                to_vec(&self.w.chars.rows()).expect("characters encode"),
+                to_vec(&self.w.locs.rows()).expect("locations encode"),
+                to_vec(&self.w.battles.rows()).expect("battles encode"),
+            ]
+        }
+
+        /// A's `pay_and_heal(loc, defs)` at HEAL_AT is refused with exactly `want` and
+        /// nothing is written: every row byte-identical, no write syscall on any table
+        /// a heal writes, party monster 11 still at 5 HP, no cooldown row.
+        fn pay_refused(
+            &self,
+            fx: &Fixture,
+            loc: &HealLocationRow,
+            defs: &[HealLocationDef],
+            want: &str,
+            label: &str,
+        ) {
+            let before = (self.rows(), self.untouched_tables());
+            fx.reset_writes();
+            assert_eq!(
+                fx.run_as_at(a(), at(CONTEXT_CLOCK), |ctx| pay_and_heal(
+                    ctx,
+                    a(),
+                    loc,
+                    defs,
+                    HEAL_AT
+                )),
+                Err(want.to_string()),
+                "{label}"
+            );
+            assert_eq!(
+                (self.rows(), self.untouched_tables()),
+                before,
+                "{label}: nothing changed"
+            );
+            for table in [
+                "inventory",
+                "monster",
+                "monster_pub",
+                "heal_cooldown",
+                "player_wallet",
+            ] {
+                assert_eq!(fx.writes_to(table), 0, "{label}: no write to {table}");
+            }
+            assert_eq!(self.w.monster(11).current_hp, 5, "{label}: not healed");
+            assert!(
+                self.w.cooldowns.rows().is_empty(),
+                "{label}: no cooldown row"
+            );
+        }
+
+        /// A's `pay_and_heal(loc, defs)` at HEAL_AT succeeds and writes exactly this:
+        /// `taken` off A's NOT_FOOD stack (one inventory write, none when 0), `charged`
+        /// off A's wallet (one wallet write, none when 0), monster 11 and its pub row at
+        /// full HP (40), and the cooldown table holding only `(A, HEAL_AT)`. Every
+        /// other row of those tables (B's stack and wallet, the boxed and the
+        /// stranger's monsters) and every other table is unchanged.
+        fn pay_healed(
+            &self,
+            fx: &Fixture,
+            loc: &HealLocationRow,
+            defs: &[HealLocationDef],
+            taken: u32,
+            charged: u64,
+            label: &str,
+        ) {
+            assert!(
+                taken < self.w.count(a(), NOT_FOOD),
+                "fixture: A holds more than {taken}"
+            );
+            assert_eq!(self.w.count(b(), NOT_FOOD), 2, "fixture: B's stack");
+            assert_eq!(self.balance_of(b()), Some(B_BALANCE), "fixture: B's wallet");
+            assert_eq!(self.w.monster(11).current_hp, 5, "fixture: 11 hurt");
+            assert!(self.w.cooldowns.rows().is_empty(), "fixture: no cooldown");
+
+            let mut stacks = self.w.stacks.rows();
+            for r in &mut stacks {
+                if r.owner_identity == a() && r.item_id == NOT_FOOD {
+                    r.count -= taken;
+                }
+            }
+            let mut wallets = self.wallets.rows();
+            for r in &mut wallets {
+                if r.owner_identity == a() {
+                    r.balance -= charged;
+                }
+            }
+            let mut monsters = self.w.monsters.rows();
+            for m in &mut monsters {
+                if m.monster_id == 11 {
+                    m.current_hp = 40;
+                }
+            }
+            let mut pubs = self.w.pubs.rows();
+            for p in &mut pubs {
+                if p.monster_id == 11 {
+                    p.current_hp = 40;
+                }
+            }
+            let untouched = self.untouched_tables();
+
+            fx.reset_writes();
+            assert_eq!(
+                fx.run_as_at(a(), at(CONTEXT_CLOCK), |ctx| pay_and_heal(
+                    ctx,
+                    a(),
+                    loc,
+                    defs,
+                    HEAL_AT
+                )),
+                Ok(()),
+                "{label}"
+            );
+            assert_eq!(
+                fx.writes_to("inventory"),
+                u32::from(taken > 0),
+                "{label}: inventory writes"
+            );
+            assert_eq!(
+                fx.writes_to("player_wallet"),
+                u32::from(charged > 0),
+                "{label}: wallet writes"
+            );
+            assert_eq!(
+                to_vec(&self.w.stacks.rows()).expect("stacks encode"),
+                to_vec(&stacks).expect("stacks encode"),
+                "{label}: exactly {taken} of A's NOT_FOOD taken, B's stack untouched"
+            );
+            assert_eq!(
+                to_vec(&self.wallets.rows()).expect("wallets encode"),
+                to_vec(&wallets).expect("wallets encode"),
+                "{label}: exactly {charged} off A's wallet, B's untouched"
+            );
+            assert_eq!(
+                to_vec(&self.w.monsters.rows()).expect("monsters encode"),
+                to_vec(&monsters).expect("monsters encode"),
+                "{label}: only party monster 11 healed"
+            );
+            assert_eq!(
+                to_vec(&self.w.pubs.rows()).expect("pubs encode"),
+                to_vec(&pubs).expect("pubs encode"),
+                "{label}: monster_pub 11 healed with it"
+            );
+            let cd: Vec<(Identity, i64)> = self
+                .w
+                .cooldowns
+                .rows()
+                .iter()
+                .map(|r| (r.owner_identity, r.last_heal_at_ms))
+                .collect();
+            assert_eq!(cd, vec![(a(), HEAL_AT)], "{label}: cooldown stamped");
+            assert_eq!(
+                self.untouched_tables(),
+                untouched,
+                "{label}: other tables unchanged"
+            );
+        }
+    }
+
+    /// A location the injected definition prices at 60, whose row names no item and
+    /// a price of 0, heals for exactly 60 off the caller's wallet: no inventory write,
+    /// the party and its pub rows healed, the cooldown stamped, B untouched.
+    ///
+    /// kills: the price read from the row (nothing charged); the currency never spent;
+    /// B's wallet debited; an item taken for an item-less location (the definition's
+    /// FOOD or the held NOT_FOOD); the heal or the cooldown skipped.
+    #[test]
+    fn pay_and_heal_charges_the_definitions_price_without_an_item_cost_rb155_2() {
+        let fx = fixture();
+        let loc = heal_row(None, 0, 0);
+        let cw = priced_world(&fx, &loc, 5, 100);
+        cw.pay_healed(&fx, &loc, &[heal_def(1, 60)], 0, 60, "priced 60, no item");
+        assert_eq!(cw.balance_of(a()), Some(40));
+        assert_eq!(cw.w.count(a(), NOT_FOOD), 5);
+    }
+
+    /// A location priced at 60 that also costs 3 NOT_FOOD takes both in the one call:
+    /// the stack drops 5 -> 2 in one inventory write and the wallet 100 -> 40.
+    ///
+    /// kills: the item debit skipped when a currency cost exists; the currency skipped
+    /// when an item cost exists; the item cost read from the definition (4 FOOD, none
+    /// held); a per-unit debit loop (3 inventory writes).
+    #[test]
+    fn pay_and_heal_takes_the_item_cost_and_the_currency_together_rb155_2() {
+        let fx = fixture();
+        let loc = heal_row(Some(NOT_FOOD), 3, 0);
+        let cw = priced_world(&fx, &loc, 5, 100);
+        cw.pay_healed(&fx, &loc, &[heal_def(1, 60)], 3, 60, "60 and 3 of 5");
+        assert_eq!(cw.balance_of(a()), Some(40));
+        assert_eq!(cw.w.count(a(), NOT_FOOD), 2);
+    }
+
+    /// Spending exactly the free part is admitted: 100 held with 40 locked pays 60,
+    /// 5 NOT_FOOD with 2 locked pays 3, and both at once.
+    ///
+    /// kills: `>=` for `>` against the free currency or the free item count; a lock
+    /// subtracted twice.
+    #[test]
+    fn pay_and_heal_admits_a_cost_equal_to_the_free_amount_rb155_2() {
+        type Lock = fn(&CostWorld<'_>);
+        let arms: [(&str, Lock); 3] = [
+            ("A's confirmed side locks 40 currency", |cw| {
+                cw.sessions
+                    .seed(&currency_session(a(), 40, true, b(), 0, false))
+            }),
+            ("A's confirmed side locks 2 NOT_FOOD", |cw| {
+                cw.sessions
+                    .seed(&session(a(), &[(NOT_FOOD, 2)], true, b(), &[], false))
+            }),
+            (
+                "A's confirmed side locks 40 currency and 2 NOT_FOOD",
+                |cw| {
+                    let mut s = session(a(), &[(NOT_FOOD, 2)], true, b(), &[], false);
+                    s.opener_offer.currency = 40;
+                    cw.sessions.seed(&s);
+                },
+            ),
+        ];
+        for (label, lock) in arms {
+            let fx = fixture();
+            let loc = heal_row(Some(NOT_FOOD), 3, 0);
+            let cw = priced_world(&fx, &loc, 5, 100);
+            lock(&cw);
+            cw.pay_healed(&fx, &loc, &[heal_def(1, 60)], 3, 60, label);
+        }
+    }
+
+    /// Among several definitions the one whose `location_id` is the row's sets the
+    /// price: 60, not the first (25) or the last (10).
+    ///
+    /// kills: the first or the last definition charged; the location ids compared with
+    /// `!=`; the prices summed.
+    #[test]
+    fn pay_and_heal_charges_the_definition_of_the_rows_location_rb155_2() {
+        let fx = fixture();
+        let loc = heal_row(Some(NOT_FOOD), 3, 0);
+        let cw = priced_world(&fx, &loc, 5, 100);
+        let defs = [heal_def(2, 25), heal_def(1, 60), heal_def(3, 10)];
+        cw.pay_healed(&fx, &loc, &defs, 3, 60, "location 1 among 2, 1, 3");
+        assert_eq!(cw.balance_of(a()), Some(40));
+    }
+
+    /// A definition pricing the location at 0, and a slice without the location, charge
+    /// nothing although the row names 60; the row's item cost alone is taken.
+    ///
+    /// kills: the price read from the row; a non-matching definition charged; the item
+    /// cost skipped when no currency is charged.
+    #[test]
+    fn pay_and_heal_at_a_free_or_unlisted_location_takes_only_the_item_cost_rb155_2() {
+        let arms: [(&str, [HealLocationDef; 1]); 2] = [
+            ("the definition prices location 1 at 0", [heal_def(1, 0)]),
+            ("only location 2 is defined, at 60", [heal_def(2, 60)]),
+        ];
+        for (label, defs) in arms {
+            let fx = fixture();
+            let loc = heal_row(Some(NOT_FOOD), 3, 60);
+            let cw = priced_world(&fx, &loc, 5, 100);
+            cw.pay_healed(&fx, &loc, &defs, 3, 0, label);
+            assert_eq!(cw.balance_of(a()), Some(100), "{label}");
+        }
+    }
+
+    /// A balance covering the price of 60 whose free part does not is refused with the
+    /// active-trade text before any write. 41 of 100 locked leaves 59 free, by A's
+    /// confirmed session side (as opener and as partner), by a legacy offer (as
+    /// initiator and as counterparty), or by a session side (20) and an offer (21)
+    /// that each leave enough alone. Controls heal and are charged 60: A's side
+    /// unconfirmed while B's confirmed side offers 41, and each of the 20 and 21 locks
+    /// alone.
+    ///
+    /// kills: the currency-lock read dropped (escrow taken as 0); one lock source read
+    /// (sessions or offers), or one role; an unconfirmed side counted as a lock, or
+    /// the partner's side read as the caller's.
+    #[test]
+    fn pay_and_heal_refuses_a_price_the_currency_locked_in_trades_leaves_unpaid_rb155_2() {
+        type Lock = fn(&CostWorld<'_>);
+        let locked: [(&str, Lock); 5] = [
+            ("A opened the session and confirmed 41", |cw| {
+                cw.sessions
+                    .seed(&currency_session(a(), 41, true, b(), 0, false))
+            }),
+            ("A is the partner and confirmed 41", |cw| {
+                cw.sessions
+                    .seed(&currency_session(b(), 0, false, a(), 41, true))
+            }),
+            ("a legacy offer A initiated holds 41", |cw| {
+                let mut o = offer(a(), b());
+                o.initiator_currency = 41;
+                cw.w.offers.seed(&o);
+            }),
+            ("a legacy offer to A holds 41 of A's", |cw| {
+                let mut o = offer(b(), a());
+                o.counterparty_currency = 41;
+                cw.w.offers.seed(&o);
+            }),
+            ("A's confirmed side holds 20 and A's offer 21", |cw| {
+                cw.sessions
+                    .seed(&currency_session(a(), 20, true, b(), 0, false));
+                let mut o = offer(a(), b());
+                o.initiator_currency = 21;
+                cw.w.offers.seed(&o);
+            }),
+        ];
+        for (label, lock) in locked {
+            let fx = fixture();
+            let loc = heal_row(None, 0, 0);
+            let cw = priced_world(&fx, &loc, 5, 100);
+            lock(&cw);
+            cw.pay_refused(&fx, &loc, &[heal_def(1, 60)], CURRENCY_IN_TRADE, label);
+        }
+
+        let free: [(&str, Lock); 3] = [
+            ("A's side unconfirmed, B's confirmed side offers 41", |cw| {
+                cw.sessions
+                    .seed(&currency_session(a(), 41, false, b(), 41, true))
+            }),
+            ("A's confirmed side alone holds 20", |cw| {
+                cw.sessions
+                    .seed(&currency_session(a(), 20, true, b(), 0, false))
+            }),
+            ("A's offer alone holds 21", |cw| {
+                let mut o = offer(a(), b());
+                o.initiator_currency = 21;
+                cw.w.offers.seed(&o);
+            }),
+        ];
+        for (label, lock) in free {
+            let fx = fixture();
+            let loc = heal_row(None, 0, 0);
+            let cw = priced_world(&fx, &loc, 5, 100);
+            lock(&cw);
+            cw.pay_healed(&fx, &loc, &[heal_def(1, 60)], 0, 60, label);
+        }
+    }
+
+    /// A price of 60 against a balance of 59 with nothing locked is refused with
+    /// `"not enough currency"` before any write.
+    ///
+    /// kills: a shortfall answered with the active-trade text; the currency gate
+    /// skipped (the debit's own refusal, or a heal).
+    #[test]
+    fn pay_and_heal_refuses_a_price_beyond_the_balance_rb155_2() {
+        let fx = fixture();
+        let loc = heal_row(None, 0, 0);
+        let cw = priced_world(&fx, &loc, 5, 59);
+        cw.pay_refused(
+            &fx,
+            &loc,
+            &[heal_def(1, 60)],
+            NOT_ENOUGH_CURRENCY,
+            "60 against 59",
+        );
+    }
+
+    /// With the price of 60 fully affordable (100, nothing locked), an item refusal
+    /// leaves the wallet byte-identical with no wallet write: 1 NOT_FOOD held against
+    /// a cost of 3 (`"not enough of that item"`, the 1 kept), and 5 held with 3 on
+    /// A's confirmed session side (`"item is in an active trade"`).
+    ///
+    /// kills: the currency spent before the item is debited; the item lock ignored
+    /// when a currency cost exists.
+    #[test]
+    fn pay_and_heal_item_refusal_spends_no_currency_rb155_2() {
+        let fx = fixture();
+        let loc = heal_row(Some(NOT_FOOD), 3, 0);
+        let cw = priced_world(&fx, &loc, 1, 100);
+        cw.pay_refused(
+            &fx,
+            &loc,
+            &[heal_def(1, 60)],
+            NOT_ENOUGH_ITEM,
+            "1 held of 3",
+        );
+        assert_eq!(cw.w.count(a(), NOT_FOOD), 1, "the 1 held is kept");
+        assert_eq!(cw.balance_of(a()), Some(100), "wallet kept");
+        drop(fx);
+
+        let fx = fixture();
+        let loc = heal_row(Some(NOT_FOOD), 3, 0);
+        let cw = priced_world(&fx, &loc, 5, 100);
+        cw.sessions
+            .seed(&session(a(), &[(NOT_FOOD, 3)], true, b(), &[], false));
+        cw.pay_refused(
+            &fx,
+            &loc,
+            &[heal_def(1, 60)],
+            ITEM_IN_TRADE,
+            "5 held, 3 locked, cost 3",
+        );
+        assert_eq!(cw.balance_of(a()), Some(100), "wallet kept");
+    }
+
+    /// With a plentiful cost stack (5 against 3), a currency refusal takes no item:
+    /// 59 against a price of 60 (`"not enough currency"`), and 100 with 41 on A's
+    /// confirmed session side (`"currency is in an active trade"`).
+    ///
+    /// kills: the item debited before the currency cost is judged; the currency-lock
+    /// read dropped when an item cost exists.
+    #[test]
+    fn pay_and_heal_currency_refusal_takes_no_item_rb155_2() {
+        let fx = fixture();
+        let loc = heal_row(Some(NOT_FOOD), 3, 0);
+        let cw = priced_world(&fx, &loc, 5, 59);
+        cw.pay_refused(
+            &fx,
+            &loc,
+            &[heal_def(1, 60)],
+            NOT_ENOUGH_CURRENCY,
+            "59 against 60, 5 held",
+        );
+        assert_eq!(cw.w.count(a(), NOT_FOOD), 5, "the stack is kept");
+        drop(fx);
+
+        let fx = fixture();
+        let loc = heal_row(Some(NOT_FOOD), 3, 0);
+        let cw = priced_world(&fx, &loc, 5, 100);
+        cw.sessions
+            .seed(&currency_session(a(), 41, true, b(), 0, false));
+        cw.pay_refused(
+            &fx,
+            &loc,
+            &[heal_def(1, 60)],
+            CURRENCY_IN_TRADE,
+            "41 of 100 locked, 5 held",
+        );
+        assert_eq!(cw.w.count(a(), NOT_FOOD), 5, "the stack is kept");
+    }
+
+    /// Short of both costs (59 against 60, 1 NOT_FOOD against 3), the currency
+    /// refusal is the one given.
+    ///
+    /// kills: the item cost judged ahead of the currency cost.
+    #[test]
+    fn pay_and_heal_short_of_both_costs_names_the_currency_rb155_2() {
+        let fx = fixture();
+        let loc = heal_row(Some(NOT_FOOD), 3, 0);
+        let cw = priced_world(&fx, &loc, 1, 59);
+        cw.pay_refused(
+            &fx,
+            &loc,
+            &[heal_def(1, 60)],
+            NOT_ENOUGH_CURRENCY,
+            "59 against 60, 1 of 3",
+        );
+    }
+
     /// `train` and `consume_crystalized_essence` refuse a caller who holds none of the
     /// item — while a stranger holds plenty and nothing is locked — with
     /// `"not enough of that item"`, before any write. A stack the caller's confirmed
@@ -4196,8 +4761,9 @@ mod nh {
 // evaluate_heal_currency pure seam — the heal_party currency gate.
 //
 // No shipped heal location charges currency (every RON `cost_currency` is 0) and
-// the content cache is not injectable, so the priced branch of `heal_party` is
-// only reachable through this seam. Oracles are literals written here.
+// the content cache is not injectable, so `heal_party` itself never prices a heal in
+// a test. The seam's decision is tested here and the paying half that calls it
+// (`pay_and_heal`) in `nh`. Oracles are literals written here.
 // ---------------------------------------------------------------------------
 
 mod heal_currency {
