@@ -308,7 +308,7 @@ describe('main.ts screens wiring: the batch refreshes and the Trade call site', 
   it('a batch while the quest log is open re-renders it with the quests the batch brought', async () => {
     await boot();
     server(1000);
-    opts.store.upsertQuest(quest(1n, 'q-first'));
+    opts.store.reconcileQuestsFromView([quest(1n, 'q-first')]);
     opts.store.flushBatch();
     press('KeyJ', 1100);
     const views = await import('./shell/views');
@@ -317,7 +317,7 @@ describe('main.ts screens wiring: the batch refreshes and the Trade call site', 
     expect(questLog.visible, 'precondition: J opened the quest log').toBe(true);
     const render = vi.spyOn(questLog, 'render');
 
-    opts.store.upsertQuest(quest(2n, 'q-second'));
+    opts.store.reconcileQuestsFromView([quest(1n, 'q-first'), quest(2n, 'q-second')]);
     opts.store.flushBatch();
 
     expect(render).toHaveBeenCalledTimes(1);

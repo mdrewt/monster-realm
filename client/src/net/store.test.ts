@@ -2817,7 +2817,7 @@ describe('AuthoritativeStore M12b: playerCount vs characterCount (NPC isolation)
 // Contract summary:
 //   upsertConversation/removeConversation — keyed by ownerIdentity (one per player)
 //   ownConversation(identity) — returns own row or undefined (privacy by filter)
-//   upsertQuest/removeQuest — keyed by pqId (bigint)
+//   reconcileQuestsFromView — the only quest write: a full-set rebuild keyed by pqId (bigint)
 //   ownQuests(identity) — returns only matching ownerIdentity rows
 //   upsertHealLocation/removeHealLocation — keyed by locationId (number)
 //   healLocations() — returns all heal location rows (public content)
@@ -2968,22 +2968,16 @@ describe('M12d: conversation / quest / heal / npc maps', () => {
 
   // --- ownQuests: filters by ownerIdentity ---
 
-  it('BITES: upsertQuest + ownQuests(identity) returns only own quests', () => {
+  it('BITES: reconcileQuestsFromView + ownQuests(identity) returns only own quests', () => {
     // Kills: an impl that returns ALL quests regardless of owner identity.
     // Privacy contract: another player's quests must not appear.
     const s = new AuthoritativeStore();
-    (s as unknown as Record<string, (...args: unknown[]) => unknown>).upsertQuest(
+    s.reconcileQuestsFromView([
       questRow(1n, 'alice-hex', 'q1'),
-    );
-    (s as unknown as Record<string, (...args: unknown[]) => unknown>).upsertQuest(
       questRow(2n, 'bob-hex', 'q2'),
-    );
-    (s as unknown as Record<string, (...args: unknown[]) => unknown>).upsertQuest(
       questRow(3n, 'alice-hex', 'q3'),
-    );
-    const aliceQuests = (s as unknown as Record<string, (...args: unknown[]) => unknown>).ownQuests(
-      'alice-hex',
-    ) as StorePlayerQuest[];
+    ]);
+    const aliceQuests: readonly StorePlayerQuest[] = s.ownQuests('alice-hex');
     expect(aliceQuests).toHaveLength(2);
     const questIds = aliceQuests.map((q) => q.questId);
     expect(questIds).toContain('q1');
@@ -3005,9 +2999,7 @@ describe('M12d: conversation / quest / heal / npc maps', () => {
     (s as unknown as Record<string, (...args: unknown[]) => unknown>).upsertConversation(
       convRow('player-hex', 1n),
     );
-    (s as unknown as Record<string, (...args: unknown[]) => unknown>).upsertQuest(
-      questRow(1n, 'player-hex', 'q1'),
-    );
+    s.reconcileQuestsFromView([questRow(1n, 'player-hex', 'q1')]);
     (s as unknown as Record<string, (...args: unknown[]) => unknown>).upsertHealLocation(
       healLocationRow(1, 0),
     );
@@ -3148,25 +3140,22 @@ describe('M12d: conversation / quest / heal / npc maps', () => {
     expect(cb).toHaveBeenCalledTimes(1);
   });
 
-  // --- Fix 3: removeQuest / removeHealLocation / removeNpc ---
+  // --- Fix 3: quest removal via reconcile / removeHealLocation / removeNpc ---
 
-  it('BITES: removeQuest removes the quest from ownQuests', () => {
-    // removeQuest is a direct store write with no connection.ts caller: the connection rebuilds
-    // the quest map from the my_player_quest view (reconcileQuestsFromView). A no-op impl would
-    // still leave the row in ownQuests.
-    // Kills: an impl that ignores removeQuest or removes from the wrong map.
+  it('BITES: a quest the view no longer holds leaves ownQuests', () => {
+    // Kills: a reconcile that never deletes, or deletes from the wrong map.
     const s = new AuthoritativeStore();
-    (s as unknown as Record<string, (...args: unknown[]) => unknown>).upsertQuest(
+    s.reconcileQuestsFromView([
       questRow(10n, 'alice-hex', 'quest_abc'),
-    );
-    (s as unknown as Record<string, (...args: unknown[]) => unknown>).upsertQuest(
       questRow(11n, 'alice-hex', 'quest_xyz'),
-    );
-    // Remove only quest 10n
-    (s as unknown as Record<string, (...args: unknown[]) => unknown>).removeQuest(10n);
-    const remaining = (s as unknown as Record<string, (...args: unknown[]) => unknown>).ownQuests(
-      'alice-hex',
-    ) as StorePlayerQuest[];
+    ]);
+    expect(
+      s.ownQuests('alice-hex').map((q) => q.questId),
+      'both quests before the removal',
+    ).toEqual(['quest_abc', 'quest_xyz']);
+    // The view drops only quest 10n
+    s.reconcileQuestsFromView([questRow(11n, 'alice-hex', 'quest_xyz')]);
+    const remaining: readonly StorePlayerQuest[] = s.ownQuests('alice-hex');
     expect(remaining).toHaveLength(1);
     expect(remaining[0]!.questId).toBe('quest_xyz');
   });
@@ -3219,7 +3208,7 @@ describe('M12d: conversation / quest / heal / npc maps', () => {
     ).toBeUndefined();
   });
 
-  // --- Fix 4: flushBatch tests for upsertConversation / upsertQuest / upsertHealLocation ---
+  // --- Fix 4: flushBatch tests for upsertConversation / quest reconcile / upsertHealLocation ---
 
   it('BITES: upsertConversation marks batch dirty so flushBatch fires', () => {
     // Kills: an impl that stores the conversation row but forgets to set #dirty=true,
@@ -3234,17 +3223,28 @@ describe('M12d: conversation / quest / heal / npc maps', () => {
     expect(cb).toHaveBeenCalledTimes(1);
   });
 
-  it('BITES: upsertQuest marks batch dirty so flushBatch fires', () => {
+  it('BITES: a new quest delivered into an empty store marks batch dirty so flushBatch fires', () => {
     // Kills: an impl that stores the quest row but forgets to set #dirty=true,
     // so the quest log view never refreshes when a new quest is accepted.
     const s = new AuthoritativeStore();
     const cb = vi.fn();
     s.onBatchApplied(cb);
-    (s as unknown as Record<string, (...args: unknown[]) => unknown>).upsertQuest(
-      questRow(1n, 'player-hex', 'q1'),
-    );
+    s.reconcileQuestsFromView([questRow(1n, 'player-hex', 'q1')]);
     s.flushBatch();
     expect(cb).toHaveBeenCalledTimes(1);
+  });
+
+  it('a quest reconcile that re-delivers the identical row set does not fire the batch listener', () => {
+    // Pins the sole quest write path as change-only: an unchanged view wakes nobody.
+    const s = new AuthoritativeStore();
+    s.reconcileQuestsFromView([questRow(1n, 'player-hex', 'q1')]);
+    s.flushBatch();
+    const cb = vi.fn();
+    s.onBatchApplied(cb);
+    s.reconcileQuestsFromView([questRow(1n, 'player-hex', 'q1')]);
+    s.flushBatch();
+    expect(cb).not.toHaveBeenCalled();
+    expect(s.ownQuests('player-hex')).toEqual([questRow(1n, 'player-hex', 'q1')]);
   });
 
   it('BITES: upsertHealLocation marks batch dirty so flushBatch fires', () => {
@@ -3280,19 +3280,14 @@ describe('M12d: conversation / quest / heal / npc maps', () => {
     expect(cb).toHaveBeenCalledTimes(1);
   });
 
-  it('BITES: removeQuest marks batch dirty so flushBatch fires (quest log refreshes)', () => {
-    // removeQuest is a direct store write (the connection drops a completed quest through the
-    // my_player_quest view reconcile instead); a removal must still mark dirty so a listener
-    // sees it.
-    // Kills: an impl that no-ops removeQuest or forgets #dirty=true.
+  it('BITES: a quest the view drops marks batch dirty so flushBatch fires (quest log refreshes)', () => {
+    // Kills: a reconcile that never deletes, or deletes but forgets #dirty=true.
     const s = new AuthoritativeStore();
-    (s as unknown as Record<string, (...args: unknown[]) => unknown>).upsertQuest(
-      questRow(5n, 'alice-hex', 'q'),
-    );
+    s.reconcileQuestsFromView([questRow(5n, 'alice-hex', 'q')]);
     s.flushBatch();
     const cb = vi.fn();
     s.onBatchApplied(cb);
-    (s as unknown as Record<string, (...args: unknown[]) => unknown>).removeQuest(5n);
+    s.reconcileQuestsFromView([]);
     s.flushBatch();
     expect(cb).toHaveBeenCalledTimes(1);
   });
@@ -6836,15 +6831,21 @@ describe('AuthoritativeStore sr-3: the quest map follows my_player_quest', () =>
     });
   });
 
-  it('reconcileQuestsFromView keys quests by pqId: a quest upsertQuest wrote is gone once the view omits it, a quest restarted under a new pqId replaces the old row, and two pqIds on one questId are two quests [SR3.3]', () => {
-    // WRONG IMPL KILLED: an upsert-only reconcile, or one that prunes only the rows it wrote itself
-    // (the row upsertQuest wrote lingers beside the view's); a map keyed by questId (the restart
-    // keeps the old pqId, so statusModel's pqId diff misses both the completion and the start; two
-    // rows on one questId collapse into one); a reconcile that merges a delivered row into the
-    // stored row of the same questId instead of replacing it.
+  it('reconcileQuestsFromView keys quests by pqId: a quest an earlier delivery held is gone once the view omits it, a quest restarted under a new pqId replaces the old row, and two pqIds on one questId are two quests [SR3.3]', () => {
+    // WRONG IMPL KILLED: an upsert-only reconcile (the earlier delivery's row lingers beside the
+    // view's); a map keyed by questId (the restart keeps the old pqId, so statusModel's pqId diff
+    // misses both the completion and the start; two rows on one questId collapse into one); a
+    // reconcile that merges a delivered row into the stored row of the same questId instead of
+    // replacing it.
     const s = new AuthoritativeStore();
-    s.upsertQuest(questRow(1n, SR3_ME, 'quest_001', 0));
-    s.upsertQuest(questRow(2n, SR3_ME, 'quest_002', 0));
+    s.reconcileQuestsFromView([
+      questRow(1n, SR3_ME, 'quest_001', 0),
+      questRow(2n, SR3_ME, 'quest_002', 0),
+    ]);
+    expect(s.ownQuests(SR3_ME), 'both quests the first delivery held').toEqual([
+      questRow(1n, SR3_ME, 'quest_001', 0),
+      questRow(2n, SR3_ME, 'quest_002', 0),
+    ]);
     s.reconcileQuestsFromView([questRow(1n, SR3_ME, 'quest_001', 0)]);
     expect(s.ownQuests(SR3_ME), 'only the quest the view holds').toEqual([
       questRow(1n, SR3_ME, 'quest_001', 0),
@@ -6885,6 +6886,16 @@ describe('AuthoritativeStore sr-3: the quest map follows my_player_quest', () =>
     ).toBe(1);
     expect(s.zoneName(3)).toBe('Ash Hollow');
     expect(s.ownQuests(SR3_ME)).toEqual([questRow(1n, SR3_ME, 'quest_001', 1)]);
+  });
+});
+
+describe('AuthoritativeStore rb-148: reconcileQuestsFromView is the only quest write path', () => {
+  it('rb-148 C1.1: the store defines no upsertQuest or removeQuest, and reconcileQuestsFromView writes a quest ownQuests reads back', () => {
+    const s = new AuthoritativeStore();
+    expect('upsertQuest' in s, 'no per-row quest upsert').toBe(false);
+    expect('removeQuest' in s, 'no per-row quest removal').toBe(false);
+    s.reconcileQuestsFromView([questRow(7n, SR3_ME, 'quest_001', 0)]);
+    expect(s.ownQuests(SR3_ME)).toEqual([questRow(7n, SR3_ME, 'quest_001', 0)]);
   });
 });
 
