@@ -12487,3 +12487,175 @@ fn deploy_refuses_a_wild_row_off_the_maps_spawn_b_and_writes_nothing_rb153() {
         .expect("with the row back on spawn_b the same deploy is admitted");
     assert_eq!(w.tactical(id).phase, Phase::Active);
 }
+
+/// What the transcript and the board show of a wild's plan: `(attacks, moves, final tile)`, the
+/// final tile being the last Move's destination, or `from` when the plan does not move.
+fn outcome_of_plan_rb153(plan: &[QueuedAction], from: Cell) -> (usize, usize, Cell) {
+    let attacks = plan
+        .iter()
+        .filter(|e| matches!(e, QueuedAction::Skill(_)))
+        .count();
+    let dests: Vec<Cell> = plan
+        .iter()
+        .filter_map(|e| match e {
+            QueuedAction::Move(m) => Some(m.dest()),
+            _ => None,
+        })
+        .collect();
+    (attacks, dests.len(), dests.last().copied().unwrap_or(from))
+}
+
+/// `st` with each `(unit, tile)` of `seats` standing on its tile.
+fn seated_rb153(st: &TacticalState, seats: &[(u32, Cell)]) -> TacticalState {
+    let mut out = st.clone();
+    for &(id, tile) in seats {
+        out.units
+            .iter_mut()
+            .find(|u| u.id == id)
+            .unwrap_or_else(|| panic!("unit {id} is on the board"))
+            .pos = tile;
+    }
+    out
+}
+
+/// For EVERY slot `k` of the map's `spawn_b`, a Territorial wild given `wild_index` k plays the
+/// turn game-core plans when leashed to `wild_spawn(map, k)`. Each world is seated (wild tile,
+/// and u1's tile when the wild's tile alone is not enough) so that the outcome leashed to slot k
+/// (attacks, moves, final tile) differs from the outcome leashed to every other slot AND from a
+/// lone `[EndTurn]` (the skipped wild); in practice the right slot lets the wild move in and
+/// attack. Kills: a server leash read from `wild_index + 1` (or `- 1`), from any constant slot,
+/// or from no slot at all, i.e. any server plan that disagrees with the client's
+/// `wild_spawn(map, wild_index)`.
+#[test]
+fn a_wild_is_leashed_to_its_own_spawn_b_slot_not_another_rb153() {
+    let slots = u8::try_from(map_def(1).spawn_b.len()).expect("spawn_b fits in u8");
+    assert!(
+        slots >= 2,
+        "PRECONDITION: map 1 has two or more spawn_b slots"
+    );
+    let tuning = load_tactics_tuning().expect("tactics tuning content loads");
+    for k in 0..slots {
+        let fx = fixture();
+        let w = world(&fx);
+        let live = live_pair(&fx, &w);
+        assert_eq!(
+            w.tactical(live.id).map_id,
+            1,
+            "PRECONDITION: the pack-1 battle is on map 1"
+        );
+        let map = map_def(1);
+        assert!(
+            matches!(w.unit(live.wild).stance, Some(StanceRow::Territorial)),
+            "PRECONDITION: the wild's row carries its Territorial stance"
+        );
+        if w.unit(live.wild).wild_index != Some(k) {
+            set_wild_index_rb153(&w, live.id, live.wild, k);
+        }
+        let spawns: Vec<Cell> = (0..slots)
+            .map(|j| wild_spawn(&map, j).expect("PRECONDITION: every spawn_b slot has a tile"))
+            .collect();
+        let seen = |st: &TacticalState, slot: u8, from: Cell| {
+            let plan = game_core::tactics::plan(
+                st,
+                live.wild,
+                Stance::Territorial,
+                spawns[usize::from(slot)],
+                &tuning,
+            );
+            outcome_of_plan_rb153(&plan, from)
+        };
+        let separates = |st: &TacticalState, from: Cell| {
+            let right = seen(st, k, from);
+            right != (0, 0, from)
+                && (0..slots)
+                    .filter(|&j| j != k)
+                    .all(|j| seen(st, j, from) != right)
+        };
+
+        // The first seating (u1 at home first, then u1 on each free tile; the wild on each free
+        // tile, row-major) where slot k's leash alone decides the wild's turn.
+        let st0 = loaded(&fx, live.id, T0).state;
+        let board: Vec<Cell> = (0..st0.height)
+            .flat_map(|y| (0..st0.width).map(move |x| Cell { x, y }))
+            .collect();
+        let others_vec: Vec<Cell> = st0
+            .units
+            .iter()
+            .filter(|u| u.id != live.wild && u.id != live.u1)
+            .map(|u| u.pos)
+            .collect();
+        let others = &others_vec;
+        let u1_home = st0.unit(live.u1).expect("u1 is on the board").pos;
+        let (u1_at, tile) = std::iter::once(u1_home)
+            .chain(board.iter().copied().filter(|&c| c != u1_home))
+            .filter(|c| !others.contains(c))
+            .flat_map(|p| {
+                board
+                    .iter()
+                    .copied()
+                    .filter(move |&c| c != p && !others.contains(&c))
+                    .map(move |c| (p, c))
+            })
+            .find(|&(p, c)| separates(&seated_rb153(&st0, &[(live.u1, p), (live.wild, c)]), c))
+            .unwrap_or_else(|| {
+                panic!("PRECONDITION: some seating makes slot {k}'s leash alone decide the turn")
+            });
+        w.edit_unit(live.u1, |u| {
+            u.x = u1_at.x;
+            u.y = u1_at.y;
+        });
+        w.edit_unit(live.wild, |u| {
+            u.x = tile.x;
+            u.y = tile.y;
+        });
+
+        let st = loaded(&fx, live.id, T0).state;
+        let want = seen(&st, k, tile);
+        assert_ne!(
+            want,
+            (0, 0, tile),
+            "slot {k}: leashed to its own slot the wild acts"
+        );
+        for j in (0..slots).filter(|&j| j != k) {
+            assert_ne!(
+                seen(&st, j, tile),
+                want,
+                "ANTI-VACUITY: slot {k}: leashed to slot {j} the wild's turn would differ"
+            );
+        }
+
+        submit(
+            &fx,
+            a(),
+            T0 + 1_000,
+            live.id,
+            live.u2,
+            vec![QueuedAction::EndTurn],
+        )
+        .expect("pre-queue u2's End");
+        submit(
+            &fx,
+            a(),
+            T0 + 2_000,
+            live.id,
+            live.u1,
+            vec![QueuedAction::EndTurn],
+        )
+        .expect("u1 ends live and the chain runs the wild's turn");
+        let (attacks, moves, turn_ends) = acts_of_rb153(&w, live.id, live.wild);
+        let after = w.unit(live.wild);
+        assert_eq!(
+            (
+                attacks,
+                moves,
+                turn_ends,
+                Cell {
+                    x: after.x,
+                    y: after.y
+                }
+            ),
+            (want.0, want.1, 1, want.2),
+            "slot {k}: the wild's real turn is the one leashed to spawn_b[{k}]"
+        );
+    }
+}
