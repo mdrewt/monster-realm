@@ -14,6 +14,8 @@ flake: add an entry.
 | 1 | `ui-feedback.spec.ts` UIF4B.2 rename: the name field stays hidden after N | signature forced, flake not reproduced | read the trace of its next rerun listing |
 | 3 | `zone-scope.spec.ts` "A walks to the warp": no frame sampled before the warp | not studied | read the trace run 43690080900 kept |
 | 4 | `remote-walk.spec.ts` np-a.9: the sprite stands still past its bound | not studied here | its own row, `R-np-a-flake` |
+| 5 | `remote-walk.spec.ts` np-a.9, a step every tick: a tile absent from the watcher's list | reproduced; a test assertion the `Accept` build does not meet | `wr261204-y2` replaces the assertion |
+| 6 | `recruit.spec.ts` R3: no wild battle within 80 steps | not reproduced | read the trace run 48964150739 kept |
 
 ## How the recipes were run
 
@@ -178,6 +180,94 @@ timing threshold.
 
 **Next step.** Its own row, `R-np-a-flake`.
 
+## 5. remote-walk np-a.9, a step every tick: a tile absent from the watcher's list
+
+**Test.** `client/e2e/remote-walk.spec.ts`, "with a step every tick, the remote advances one tile
+per step, gliding, the ring holds four consecutive tiles, and it settles on the last tile"
+(np-a.9).
+
+**Run.** 48965435711 attempt 1 (`master` `7b128af6`, shard 2 of 5, 2026-12-12).
+
+**Signature.**
+
+```
+Error: the watcher receives each tile of the walk exactly once, in order: no tile skipped, none revisited
+
+- Expected  - 1
++ Received  + 0
+
+  Array [
+    7,
+    6,
+-   5,
+    4,
+```
+
+**Cause.** The server runs `game_core::MOVE_APPLY = Accept`: the reducer that accepts a step
+applies it to private walk state, and the zone's tick publishes the latest applied state on the
+`character` row. A held key's steps reach the server a step apart on the walker's clock plus an
+uplink delay that varies, so one tick can find two of them and publish one row two tiles on
+(`docs/remote-timeline.md`, "The cadence sender: measured, in use"). The watcher misses no row:
+the walker's own client holds the same tiles for its own row. The assertion lists one row per
+tile, which the build does not publish for a held walk. A walk of acknowledged steps (each step
+sent once the walker's own row shows the step before it, `walkPath` in `client/e2e/controls.ts`)
+is published one row per tile; `zone-scope.spec.ts`'s walk test walks its player that way.
+
+**Attempts.** Commit `7b128af6` and the two commits named, on the machine of "How the recipes
+were run", against a SpacetimeDB 2.16.1 standalone host publishing the `dev_reducers` module. The
+probe is a scratch spec: one player walks row y=1 of zone 0, five steps a walk, and on every
+animation frame it records the tile the watcher's store holds for the walker and the tile the
+walker's own store holds for its own row.
+
+| Recipe | What it does | Runs | Signature |
+|---|---|---|---|
+| the spec | `remote-walk.spec.ts` and `zone-scope.spec.ts`, `--repeat-each=6` | 6 repeats, one process | 1 |
+| two cores | the same, the process tree pinned to two cores (`taskset -c 2,3`) | 6 repeats, one process | 1 |
+| probe, held key | 40 walks by a held arrow key | 40 walks | 5 walks lack a tile on the watcher; the walker's own row lacks the same tile in each |
+| probe, before `Accept` | the same at `464c1f01` (`MOVE_APPLY = Tick`, the ack-paced sender) | 40 walks | 0 |
+| probe, one commit earlier | the same at `31ce9e6d` | 40 walks | 2, the walker's own row the same |
+| probe, acknowledged steps | 60 walks through `__game().step`, each step sent once the walker's own row shows the step before it | 60 walks | 0 |
+
+The signature in the first two rows is this test's; `zone-scope.spec.ts` passed all 12 repeats.
+
+**Verdict.** Test. At 6 two-tile rows in 201 held steps, a five-step held walk meets one in
+about one run in seven.
+
+**Next step.** `wr261204-y2` holds `remote-walk.spec.ts` and replaces the tile list with "the
+tiles the watcher holds only advance along the walk". This entry leaves when that merges.
+
+## 6. recruit R3: no wild battle within 80 steps
+
+**Test.** `client/e2e/recruit.spec.ts`, "R3: a battle won by buttons shows the victory title and
+spacetime sql confirms SideAWins …".
+
+**Run.** 48964150739 attempt 1 (`master` `31ce9e6d`, shard 2 of 5, 2026-12-12). The next `master`
+run, 48965435711, passed it. Seen once.
+
+**Signature.**
+
+```
+Error: R3 battle 0: a wild battle within MAX_WALK_STEPS=80
+```
+
+`huntEncounter` shuttles between (1,2) and (2,2) of zone 0 for at most 80 steps and found no
+battle. Only the step onto (2,2) rolls an encounter (200 in 1,000), so 80 steps that all land
+give 40 rolls and miss with probability 0.8^40 = 1.3e-4. A step that times out counts as one of
+the 80 (the `catch` around `stepOne` in `huntEncounter`), so a run whose steps did not land rolls
+fewer times.
+
+**Attempts.**
+
+| Recipe | What it does | Runs | Signature |
+|---|---|---|---|
+| the spec | `recruit.spec.ts` at `7b128af6`, `--repeat-each=6` | 6 repeats, one process | 0 |
+
+**Verdict.** Not reproduced. How many of the 80 steps landed is not known; the kept trace has
+not been read.
+
+**Next step.** A study of the trace this run kept: artifact `e2e-failure-2-1` of run
+48964150739, until 2026-12-26. Count the steps that landed.
+
 ## Rerun census, 2026-11-15T00:00Z to 11:56Z
 
 Method: every CI run created from 2026-11-15T00:00Z, read at 2026-11-15T11:56Z
@@ -203,5 +293,7 @@ no failed test.
 |---|---|---|
 | 1 | `R-th-1-RENAME-HIDDEN` | the rename test is next listed as passed on a rerun |
 | 3 | `R-th-1-ZONESCOPE-FRAMES` | the zone-scope test is next listed as passed on a rerun, or a study of the kept trace names a cause |
+| 5 | `R-ci-fix-20261212T1111-X5` | `wr261204-y2` merges |
+| 6 | `R-ci-fix-20261212T1111-X6` | a study of the kept trace names a cause, or the recruit test is next listed as passed on a rerun |
 
 Entry 4's row, `R-np-a-flake`, lifts with its own follow-up.
