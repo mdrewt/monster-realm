@@ -24,8 +24,8 @@
 //             `{kind:'transient-error'}`, and the returned promise NEVER rejects. This is
 //             the C1 CRITICAL: connection.ts's `try { await resolveCredential() }` is the
 //             belt, and THIS is the braces.
-//   G30 (half) — oidc.ts reaches no ambient storage/globals; its only module edge is a
-//             TYPE import from './credentialDecision'.
+//   G30 (half) — oidc.ts reaches no ambient storage/globals: every surface it touches is a
+//             property of the injected host.
 //
 // ★ HOW AUTH-41's "DELETE THE VERIFIER" AND D13's "EXCHANGE WITH THE VERIFIER" ARE BOTH
 //   SATISFIED — read this before calling any assertion below wrong. Deleting the
