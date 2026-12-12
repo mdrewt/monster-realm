@@ -3288,12 +3288,12 @@ describe('connect(): every reconnect attempt ends, and a starting attempt supers
 
 // =============================================================================================
 // sr-6b: the owner views reconcile only when dirty. Each owner view's onInsert / onDelete marks
-// that view for the next batch; an applied snapshot, a connection build() builds and a reset
-// store mark every view; a non-view row handler that throws marks every view and schedules the
-// flush before its error goes on to the SDK. Observed through the store's reconcile methods
-// (spied, calling through) and the SDK cache reads (`H.iterCalls`). A new connection's views all
-// start dirty, so each test first proves every view clean (a burst of character rows reconciles
-// nothing) and only then pulls the one trigger it is about.
+// that view for the next batch; an applied snapshot and a reset store mark every view; a non-view
+// row handler that throws marks every view and schedules the flush before its error goes on to
+// the SDK. A batch rebuilds views only while the link is connected. Observed through the store's
+// reconcile methods (spied, calling through) and the SDK cache reads (`H.iterCalls`). The first
+// batch on a connected link rebuilds every view, so each test first proves every view clean (a
+// burst of character rows reconciles nothing) and only then pulls the one trigger it is about.
 // =============================================================================================
 
 type Sr6bMethod = Extract<keyof AuthoritativeStore, `reconcile${string}FromView`>;
@@ -3454,23 +3454,28 @@ async function sr6bConnected(opts: ConnectionOptions = makeOpts(), applied = tru
   return { handle, b0, spies: sr6bSpy(opts.store) };
 }
 
-/** Rebuild a connected link with reconnectNow() (the link stays connected), open build 1 over its
- *  own cache (one inventory row) without applying its snapshot, land the burst that rebuilds every
- *  view from it, and drain: build()'s mark is spent, so only a later mark rebuilds a view. */
-async function sr6bRebuiltAndDrained(
+/** Rebuild a connected link with `how` (the link freezes at once and the store is wiped), open
+ *  build 1 over `viewRows` without applying its snapshot, and land one burst of character rows on
+ *  each build: neither reconciles a view nor reads either connection's view cache. */
+async function sr6bRebuiltFrozen(
   handle: ReturnType<typeof connect>,
   spies: Sr6bSpies,
+  how: 'reconnectNow' | 'continueAnonymously',
+  viewRows: Record<string, unknown[]>,
 ): Promise<BuildRec> {
-  handle.reconnectNow();
+  handle[how]();
+  expect(handle.linkFrozen(), `${how} freezes the link at once`).toBe(true);
   await settle();
   expect(H.builds, 'the rebuild built a second connection').toHaveLength(2);
   const b1 = npBuild(1);
-  b1.viewRows = { my_inventory: [sr6bInventory(1n, 3)] };
+  b1.viewRows = viewRows;
   b1.onConnect?.(conn0(b1), ID, 'anon-tok');
+  for (const buildIdx of [0, 1]) {
+    sr6bClear(spies);
+    await sr6bCharacterBurst(buildIdx);
+    sr6bExpect(spies, [], `a burst on build ${buildIdx} before build 1's snapshot`);
+  }
   sr6bClear(spies);
-  await sr6bCharacterBurst(1);
-  sr6bExpect(spies, OWNER_VIEWS, 'build 1`s first batch, before its snapshot');
-  await sr6bExpectDrained(spies, 1);
   return b1;
 }
 
@@ -3718,65 +3723,65 @@ describe('connect(): owner views reconcile only when dirty (sr-6b)', { sequentia
     expect(hydratedAt, 'the hydration edge fires before the listener').toBeLessThan(listenedAt);
   });
 
-  it('an applied snapshot marks every view: on a connection whose batches already rebuilt every view, the next batch after its snapshot, of character rows only, reconciles each one, and the store takes the rows the snapshot left in the cache [SR6B.3]', async () => {
-    // WRONG IMPL KILLED: onApplied's markAllDirty() deleted (build 1's views are clean when its
-    // snapshot lands, so a view the snapshot changed with no row callback keeps its old rows until
-    // it next changes).
+  it('an applied snapshot on a rebuilt connection: the first batch after it, of character rows only, reconciles every view, and the store takes the rows the snapshot left in the cache and none of the previous connection`s [SR6B.3]', async () => {
+    // WRONG IMPL KILLED: no every-view mark from either the snapshot or the store reset (the
+    // snapshot's rows, which arrive with no row callback, never land); a reconcile that reads the
+    // previous connection's cache (its rows land instead); a batch that rebuilds views from build
+    // 1's cache before its snapshot applies. The snapshot's own mark alone is not isolated here:
+    // the store reset of the superseded link already marks every view and no batch spends a mark
+    // while the link is frozen.
     const opts = makeOpts();
-    const { handle, spies } = await sr6bConnected(opts);
-    const b1 = await sr6bRebuiltAndDrained(handle, spies);
-    expect(opts.store.ownInventory(BT12_ME), 'precondition: build 1`s first rows').toEqual([
-      sr6bStoredInventory(1n, 3),
-    ]);
-    b1.viewRows = { my_inventory: [sr6bInventory(1n, 2), sr6bInventory(2n, 1)] };
+    const { handle, spies } = await rb143Connected(opts);
+    const b1 = await sr6bRebuiltFrozen(handle, spies, 'reconnectNow', rb143LiveRows());
+    // The snapshot changes build 1's cache with no row callback.
+    b1.viewRows = {
+      my_inventory: [sr6bInventory(1n, 2), sr6bInventory(2n, 1)],
+      myFormation: [],
+      myTradeSession: [],
+    };
     b1.onApplied?.();
     await sr6bCharacterBurst(1);
     sr6bExpect(spies, OWNER_VIEWS, 'the first batch after the snapshot');
-    expect(opts.store.ownInventory(BT12_ME)).toEqual([
-      sr6bStoredInventory(1n, 2),
-      sr6bStoredInventory(2n, 1),
-    ]);
+    expect(rb143Views(opts.store), 'the snapshot`s rows, none of build 0`s').toEqual({
+      inventory: [sr6bStoredInventory(1n, 2), sr6bStoredInventory(2n, 1)],
+      formation: null,
+      sessions: [],
+    });
     await sr6bExpectDrained(spies, 1);
   });
 
   it.each(
     (['reconnectNow', 'continueAnonymously'] as const).map((how) => [how] as const),
-  )('a connection rebuilt by %s marks every view: the first batch on it, of character rows only, reconciles each one from the new cache [SR6B.3]', async (how) => {
-    // WRONG IMPL KILLED: no mark when build() builds a connection (this rebuild resets nothing and
-    // applies no snapshot, so every view keeps the old connection's rows until it next changes);
-    // a reconcile that keeps reading the first connection's cache (the old rows land instead).
+  )('a connection rebuilt by %s reconciles no view from either cache before its snapshot applies, and the first batch after it, of character rows only, reconciles each one from the new cache [SR6B.3]', async (how) => {
+    // WRONG IMPL KILLED: a batch that rebuilds views while the superseded link's replacement is
+    // frozen (a pre-snapshot batch refills every view from build 1's unfilled cache, or from build
+    // 0's while `current` still names it); no wipe of the superseded link (build 0's rows stay in
+    // the store); no every-view mark from either the store reset or the snapshot (the batch after
+    // the snapshot rebuilds nothing); a reconcile that keeps reading the first connection's cache
+    // (its rows land instead).
     const opts = makeOpts();
-    H.viewRows.my_inventory = [sr6bInventory(1n, 3)];
-    H.viewRows.myFormation = [bt12Formation([37n])];
-    H.viewRows.myTradeSession = [ts3Row(9n)];
-    const { handle, spies } = await sr6bConnected(opts);
-    await sr6bExpectDrained(spies);
+    const { handle, b0, spies } = await rb143Connected(opts);
     // The first connection's cache moves on too, with no row callback: only the new
     // connection's rows may land.
-    H.viewRows.my_inventory = [sr6bInventory(1n, 7)];
-    H.viewRows.myFormation = [bt12Formation([43n])];
-    H.viewRows.myTradeSession = [ts3Row(5n)];
+    b0.viewRows = {
+      my_inventory: [sr6bInventory(1n, 7)],
+      myFormation: [bt12Formation([43n])],
+      myTradeSession: [ts3Row(5n)],
+    };
     handle[how]();
+    expect(handle.linkFrozen(), `${how} freezes the link at once`).toBe(true);
+    expect(rb143Views(opts.store), `${how} wipes every view`).toEqual(RB143_EMPTY);
     await settle();
     expect(H.builds, 'the rebuild built a second connection').toHaveLength(2);
     const b1 = npBuild(1);
-    b1.viewRows = {
-      my_inventory: [sr6bInventory(1n, 2)],
-      myFormation: [bt12Formation([41n])],
-      myTradeSession: [ts3Row(4n)],
-    };
+    b1.viewRows = rb143LiveRows();
     b1.onConnect?.(conn0(b1), ID, 'anon-tok');
-    await sr6bCharacterBurst(1);
-    sr6bExpect(spies, OWNER_VIEWS, `the first batch on the connection ${how} built`);
-    expect(opts.store.ownInventory(BT12_ME), 'the new connection`s inventory').toEqual([
-      sr6bStoredInventory(1n, 2),
-    ]);
-    expect(opts.store.ownFormation(BT12_ME)?.monsterIds, 'its formation').toEqual([41n]);
-    expect(
-      opts.store.allTradeSessions().map((s) => s.sessionId),
-      'its trade session',
-    ).toEqual([4n]);
-    await sr6bExpectDrained(spies, 1);
+    const flushed = vi.fn();
+    opts.store.onBatchApplied(flushed);
+    await rb143FrozenBurst(opts, spies, flushed, 905n, 0, 'build 0, before the snapshot');
+    await rb143FrozenBurst(opts, spies, flushed, 906n, 1, 'build 1, before the snapshot');
+    b1.onApplied?.();
+    await rb143ExpectLiveBatch(opts, spies, `the first batch on the connection ${how} built`);
   });
 
   it('a dropped connection resets the store, and no batch before the next build is live rebuilds a view from the dropped cache: each view stays empty until the rebuilt connection`s first batch after its snapshot reconciles every view from its own cache [RB143.1] [SR6B.3]', async () => {
@@ -3786,7 +3791,7 @@ describe('connect(): owner views reconcile only when dirty (sr-6b)', { sequentia
     // from the whole batcher or skips flushBatch (no batch listener runs, the character row never
     // reaches one); a fix that never reconciles again after a drop (the live batch rebuilds
     // nothing and the views stay empty). The drop path's own mark is a backstop no batch can
-    // observe: every live batch follows build()'s mark and the snapshot's.
+    // observe: every live batch follows the snapshot's mark.
     const opts = makeOpts();
     const { b0, spies } = await rb143Connected(opts);
     b0.onDisconnect?.();
@@ -3865,8 +3870,7 @@ describe('connect(): owner views reconcile only when dirty (sr-6b)', { sequentia
     // in the onDisconnect callback (the same); a guard that lifts after one batch; a guard that
     // returns from the whole batcher or skips flushBatch (no batch listener runs); a fix that
     // never reconciles again after a drop (the live batch rebuilds nothing). The drop path's own
-    // mark is a backstop no batch can observe: every live batch follows build()'s mark and the
-    // snapshot's.
+    // mark is a backstop no batch can observe: every live batch follows the snapshot's mark.
     const opts = makeOpts();
     const { b0, spies } = await rb143Connected(opts);
     // The login sequence: the own player row, its own-row set applied, then the own character
@@ -4115,21 +4119,28 @@ describe('connect(): owner views reconcile only when dirty (sr-6b)', { sequentia
 
   it.each(
     SR6B_APPLIED_THROWERS,
-  )('an applied snapshot marks every owner view before anything in it can throw: a throw from %s escapes onApplied and the next batch still reconciles every view [SR6B.3]', async (thrower) => {
-    // WRONG IMPL KILLED: onApplied's markAllDirty() moved after a call onApplied makes that can
-    // throw (claimCode.hasUnconsumed is the earliest after the stale check, onScopeSettled is near
-    // the end), or deleted: the throw skips the mark, and the rows the snapshot left in the cache
-    // never land.
-    // The snapshot lands on build 1, whose batches already rebuilt every view: only onApplied's own
-    // mark can rebuild them again, so a mark moved after the throwing call (or deleted) fails here.
+  )('an applied snapshot whose onApplied throws from %s still connects the link with every owner view marked: the throw escapes onApplied and the next batch reconciles every view from the new cache [SR6B.3]', async (thrower) => {
+    // WRONG IMPL KILLED: the link connected only after a call onApplied makes that can throw
+    // (claimCode.hasUnconsumed is the earliest after the stale check, onScopeSettled is near the
+    // end): the throw leaves the link frozen, the next batch rebuilds nothing and the rows the
+    // snapshot left in the cache never land; no every-view mark from either the store reset or the
+    // snapshot. The snapshot's own mark moved after the throwing call is not isolated here: the
+    // store reset of the superseded link already marks every view and no batch spends a mark
+    // while the link is frozen.
     const onScopeSettled = vi.fn<(settled: boolean) => void>();
     const opts: ConnectionOptions = { ...makeOpts(), onScopeSettled };
+    H.viewRows.my_inventory = [sr6bInventory(9n, 1)];
     const { handle, spies } = await sr6bConnected(opts);
-    const b1 = await sr6bRebuiltAndDrained(handle, spies);
-    expect(opts.store.ownInventory(BT12_ME), 'precondition: build 1`s first rows').toEqual([
-      sr6bStoredInventory(1n, 3),
+    expect(opts.store.ownInventory(BT12_ME), 'precondition: build 0`s rows').toEqual([
+      sr6bStoredInventory(9n, 1),
     ]);
-    // Build 0's snapshot reached the scope listener; only build 1's calls are counted below.
+    await sr6bExpectDrained(spies);
+    const b1 = await sr6bRebuiltFrozen(handle, spies, 'reconnectNow', {
+      my_inventory: [sr6bInventory(1n, 3)],
+    });
+    expect(opts.store.ownInventory(BT12_ME), 'precondition: the store is wiped').toEqual([]);
+    // Build 0's snapshot and the rebuild's scope stop reached the scope listener; only build 1's
+    // snapshot's calls are counted below.
     onScopeSettled.mockClear();
     const thrown = new Error(`${thrower} threw`);
     const hasUnconsumed = vi.spyOn(claimCode, 'hasUnconsumed');
@@ -4149,6 +4160,7 @@ describe('connect(): owner views reconcile only when dirty (sr-6b)', { sequentia
         onScopeSettled.mock.calls.length,
         'the scope listener is reached only when the claim-code check returns',
       ).toBe(thrower === 'claimCode.hasUnconsumed' ? 0 : 1);
+      expect(handle.linkFrozen(), 'the link is connected though onApplied threw').toBe(false);
       await sr6bCharacterBurst(1);
       sr6bExpect(spies, OWNER_VIEWS, 'the first batch after the snapshot');
       expect(opts.store.ownInventory(BT12_ME)).toEqual([sr6bStoredInventory(1n, 2)]);
@@ -4300,11 +4312,11 @@ describe('connect(): owner views reconcile only when dirty (sr-6b)', { sequentia
       ]);
     });
 
-    it('a connection rebuilt with an empty quest view drops the quest the old connection stored, on its first batch, with no store reset [SR3.3]', async () => {
-      // WRONG IMPL KILLED: the quest view left out of the every-view mark a build makes (the old
-      // connection's quest stays in the log until a quest row next changes); an
-      // `if (rows.length === 0) return` guard in the quest reconcile; quests written row by row
-      // (the new connection's empty cache fires no delete, so nothing removes the stale quest).
+    it('a connection rebuilt with an empty quest view drops the quest the first connection stored when the rebuild starts, and its first batch after its snapshot reads its own empty quest view and leaves the quest gone [SR3.3]', async () => {
+      // WRONG IMPL KILLED: no wipe of the superseded link (the first connection's quest stays in
+      // the log); a quest reconcile that reads the first connection's cache, which still holds the
+      // quest (it comes back); a batch before the snapshot that rebuilds the quest view (the same); the
+      // quest view left out of the every-view marks (its cache is not read after the snapshot).
       const opts = makeOpts();
       H.viewRows.myPlayerQuest = [sdkQuest(Q1)];
       const { handle, spies } = await sr6bConnected(opts);
@@ -4312,14 +4324,12 @@ describe('connect(): owner views reconcile only when dirty (sr-6b)', { sequentia
         storedQuest(Q1),
       ]);
       await sr6bExpectDrained(spies);
-      handle.reconnectNow();
-      await settle();
-      expect(H.builds, 'the rebuild built a second connection').toHaveLength(2);
-      const b1 = npBuild(1);
-      b1.viewRows = { myPlayerQuest: [] };
-      b1.onConnect?.(conn0(b1), ID, 'anon-tok');
+      const b1 = await sr6bRebuiltFrozen(handle, spies, 'reconnectNow', { myPlayerQuest: [] });
+      expect(questsOf(opts.store), 'the rebuild dropped the stale quest').toEqual([]);
+      b1.onApplied?.();
       await sr6bCharacterBurst(1);
-      expect(questsOf(opts.store), 'the stale quest is gone').toEqual([]);
+      sr6bExpect(spies, OWNER_VIEWS, 'the first batch after the rebuilt snapshot');
+      expect(questsOf(opts.store), 'the stale quest stays gone').toEqual([]);
     });
   });
 });
