@@ -15279,7 +15279,7 @@ mod nh {
                     since = 0;
                     counted = true;
                     end_every_battle(&cd.w);
-                    if fires % 10 == 0 {
+                    if fires.is_multiple_of(10) {
                         level = if level == lead_level() {
                             lead_level() + 1
                         } else {
@@ -15949,7 +15949,8 @@ mod nh {
             let reveal = reveal_of(&grass_rate(RATE));
             let (_, zone, level) = home();
             let elsewhere: Seen = (WALKER + 1, zone, level);
-            let cases: [(&str, Option<(u32, u8, bool, Seen)>, Option<EncounterHint>); 6] = [
+            type Stored = Option<(u32, u8, bool, Seen)>;
+            let cases: [(&str, Stored, Option<EncounterHint>); 6] = [
                 (
                     "armed at the reveal",
                     Some((reveal, 2, true, home())),

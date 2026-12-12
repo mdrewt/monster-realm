@@ -426,6 +426,9 @@ export const Character = __t.object("Character", {
   ackedSeq: __t.u64(),
   writtenAtMs: __t.i64(),
   held: __t.bool(),
+  get encounterHint() {
+    return __t.option(EncounterHint);
+  },
 });
 export type Character = __Infer<typeof Character>;
 
@@ -454,8 +457,20 @@ export type Direction = __Infer<typeof Direction>;
 // The tagged union or sum type for the algebraic type `EffectKind`.
 export const EffectKind = __t.enum("EffectKind", {
   Warp: __t.unit(),
+  Encounter: __t.unit(),
 });
 export type EffectKind = __Infer<typeof EffectKind>;
+
+export const EncounterBudget = __t.object("EncounterBudget", {
+  identity: __t.identity(),
+  budget: __t.u32(),
+  grace: __t.u8(),
+  armed: __t.bool(),
+  seenEntityId: __t.u64(),
+  seenZone: __t.u32(),
+  seenLeadLevel: __t.u8(),
+});
+export type EncounterBudget = __Infer<typeof EncounterBudget>;
 
 export const EncounterEntryRow = __t.object("EncounterEntryRow", {
   speciesId: __t.u32(),
@@ -464,6 +479,12 @@ export const EncounterEntryRow = __t.object("EncounterEntryRow", {
   maxLevel: __t.u8(),
 });
 export type EncounterEntryRow = __Infer<typeof EncounterEntryRow>;
+
+export const EncounterHint = __t.object("EncounterHint", {
+  left: __t.u32(),
+  grace: __t.u8(),
+});
+export type EncounterHint = __Infer<typeof EncounterHint>;
 
 export const EncounterRow = __t.object("EncounterRow", {
   zoneId: __t.u32(),

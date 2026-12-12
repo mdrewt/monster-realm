@@ -71,6 +71,7 @@ mod nh {
             acked_seq: 5,
             written_at_ms: 0,
             held: false,
+            encounter_hint: None,
         }
     }
 
@@ -119,6 +120,7 @@ mod nh {
             acked_seq: 2,
             written_at_ms: 0,
             held: false,
+            encounter_hint: None,
         }
     }
 
