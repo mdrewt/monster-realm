@@ -9379,10 +9379,9 @@ mod character_owner {
         }
 
         /// Every table the sweep reaches holding no row of `who`'s: the call answers `Ok`;
-        /// every table outside [`SWEPT`] and [`HOUSEKEEPING`] holds what it held; the link
-        /// tables hold exactly
-        /// `want`; and of the character tables only `who`'s profile row, if it held one,
-        /// stays, under the tombstone name.
+        /// every table outside [`SWEPT`], [`HOUSEKEEPING`] and `leaderboard_top` holds what it
+        /// held; the link tables hold exactly `want`; no row of the character tables stays,
+        /// its profile row included; and of the ladder seats only `who`'s goes.
         fn assert_swept(
             fx: &Fixture,
             w: &W<'_>,
@@ -9392,19 +9391,19 @@ mod character_owner {
             want: Links,
             label: &str,
         ) {
-            let kept: Vec<Vec<u8>> = chars
-                .profiles
-                .rows()
-                .into_iter()
-                .filter(|p| p.identity == who)
-                .map(|p| {
-                    enc(&Profile {
-                        name: game_core::TOMBSTONE_DISPLAY_NAME.to_string(),
-                        ..p
-                    })
-                })
+            let seats_left: Vec<Vec<u8>> = encs(
+                &s.ladder
+                    .rows()
+                    .into_iter()
+                    .filter(|r| r.identity != who)
+                    .collect::<Vec<_>>(),
+            );
+            let skip: Vec<&str> = SWEPT
+                .iter()
+                .chain(HOUSEKEEPING.iter())
+                .copied()
+                .chain(["leaderboard_top"])
                 .collect();
-            let skip: Vec<&str> = SWEPT.iter().chain(HOUSEKEEPING.iter()).copied().collect();
             fx.reset_writes();
             let before = all(fx, w, s);
             assert_eq!(unbind(fx, who, BIND_AT), Ok(()), "{label}: the unbind");
@@ -9420,13 +9419,17 @@ mod character_owner {
                  handle go; every other stays"
             );
             for (table, rows) in chars.tables() {
-                let left = if table == "profile" {
-                    kept.clone()
-                } else {
-                    Vec::new()
-                };
-                assert_eq!(rows, left, "{label}: `{table}` after the unbind");
+                assert_eq!(
+                    rows,
+                    Vec::<Vec<u8>>::new(),
+                    "{label}: `{table}` after the unbind holds no row"
+                );
             }
+            assert_eq!(
+                encs(&s.ladder.rows()),
+                seats_left,
+                "{label}: its seat on the ladder goes; every other stays"
+            );
         }
 
         /// `act` answers exactly `want`, and every registered table holds what it held, with
@@ -9547,14 +9550,14 @@ mod character_owner {
         /// hold a row in every table the sweep deletes from, a profile and a seat on the
         /// ladder; alice fought bob in a finished battle and bob fought a third identity in
         /// another. Alice's unbind answers `Ok`, and every table then holds exactly what it
-        /// held less alice's rows: her profile stays under the tombstone name, her side of the
-        /// shared battle and its summary names the tombstone identity, that battle's tactical
-        /// rows go, and bob's rows are byte for byte as they were.
+        /// held less alice's rows: her profile row and her seat go, her side of the shared
+        /// battle and its summary names the tombstone identity, that battle's tactical rows
+        /// go, and bob's rows, his profile and seat among them, are byte for byte as they were.
         ///
         /// kills: a refusal for a character owner; any delegate of the sweep left out; a
-        /// delete keyed on the wrong identity; the player row kept; the profile deleted or its
-        /// standing rewritten; the shared battle's anchor deleted, or both its sides
-        /// tombstoned; a write to the account table's rows.
+        /// delete keyed on the wrong identity; the player row kept; the profile kept, under
+        /// the tombstone name or with its standing zeroed; the seat kept; the shared battle's
+        /// anchor deleted, or both its sides tombstoned; a write to the account table's rows.
         #[test]
         fn the_unbind_of_a_character_owner_erases_its_rows_from_every_table_and_nothing_else_wr261211d_1(
         ) {
@@ -9567,18 +9570,15 @@ mod character_owner {
             let _ = populate(&w, &s, bob(), 2, peer());
             let mine = seed_profile(&s, alice(), 1);
             let _ = seed_profile(&s, bob(), 2);
+            gone.push(("profile", enc(&mine)));
+            gone.push((
+                "leaderboard_top",
+                enc(&LeaderboardTop { identity: alice() }),
+            ));
             let (anchor, summary, battle) = seed_battle(&s, SHARED_BATTLE, alice(), bob());
             gone.extend(battle);
             let _ = seed_battle(&s, BOB_BATTLE, bob(), peer());
             let swapped: Vec<Swapped> = vec![
-                (
-                    "profile",
-                    enc(&mine),
-                    enc(&Profile {
-                        name: game_core::TOMBSTONE_DISPLAY_NAME.to_string(),
-                        ..profile_row(alice(), 1)
-                    }),
-                ),
                 ("battle", enc(&anchor), enc(&tombstoned(anchor, alice()))),
                 (
                     "battle_summary",
@@ -9631,12 +9631,13 @@ mod character_owner {
             }
         }
 
-        /// For each source of game data alone, the caller's unbind answers `Ok` and leaves no
-        /// row of that source but a profile row, which stays under the tombstone name with its
-        /// standing; only that kept profile still counts as a character afterwards.
+        /// For each source of game data alone (a profile row comes with its seat), the
+        /// caller's unbind answers `Ok` and leaves no row of that source and no seat, and the
+        /// caller owns no character afterwards.
         ///
         /// kills: the sweep narrowed to some of the sources `owns_character` counts; the
-        /// profile deleted, or kept under its own name.
+        /// profile kept, under the tombstone name, under its own name or with its standing
+        /// zeroed; the seat kept.
         #[test]
         fn each_source_of_game_data_alone_is_swept_by_the_unbind_wr261211d_1() {
             for source in GAME_DATA {
@@ -9648,10 +9649,9 @@ mod character_owner {
                     s.ladder.seed(&LeaderboardTop { identity: alice() });
                 }
                 assert_swept(&fx, &w, &chars, &s, alice(), links_of(&[bob()]), &label);
-                assert_eq!(
-                    owns(&fx, alice()),
-                    matches!(source, Source::Profile),
-                    "{label}: only a kept profile still counts as a character"
+                assert!(
+                    !owns(&fx, alice()),
+                    "{label}: it owns no character afterwards"
                 );
             }
         }
@@ -9733,47 +9733,46 @@ mod character_owner {
             }
         }
 
-        /// A caller holding a profile row with a standing unbinds: the row stays under the
-        /// tombstone name with its rating, wins and losses, and the caller still answers
-        /// `owns_character`.
+        /// A caller holding a player row and a profile row with a standing and a seat unbinds
+        /// while bob holds a profile and a seat: alice has no profile row (none tombstoned,
+        /// none zeroed) and no seat, and owns no character; bob's profile row and seat stay
+        /// byte for byte.
         ///
-        /// kills: the profile deleted; the name kept; the standing rewritten.
+        /// kills: the profile kept under the tombstone name; the standing zeroed instead of
+        /// the row deleted; the seat kept; bob's row or seat deleted with hers.
         #[test]
-        fn a_kept_profile_is_tombstoned_and_still_counts_as_a_character_wr261211d_1() {
+        fn a_held_profile_is_deleted_by_the_unbind_and_the_caller_owns_no_character_wr261211d_1() {
             let fx = fixture();
             let (_w, chars, s) = sweep_world(&fx, WorldAccessRule::Open);
             give_character(&fx, &chars, alice(), Source::Player);
             give_character(&fx, &chars, alice(), Source::Profile);
             s.ladder.seed(&LeaderboardTop { identity: alice() });
-            let standing = |p: &Profile| (p.name.clone(), p.rating, p.wins, p.losses);
-            let before = chars
-                .profiles
-                .rows()
-                .iter()
-                .find(|p| p.identity == alice())
-                .map(standing)
-                .expect("fixture: alice holds a profile row");
-            assert_eq!(unbind(&fx, alice(), BIND_AT), Ok(()), "the unbind");
-            let after = chars
-                .profiles
-                .rows()
-                .iter()
-                .find(|p| p.identity == alice())
-                .map(standing);
+            let bobs = seed_profile(&s, bob(), 2);
             assert_eq!(
-                after,
-                Some((
-                    game_core::TOMBSTONE_DISPLAY_NAME.to_string(),
-                    before.1,
-                    before.2,
-                    before.3
-                )),
-                "the profile row stays under the tombstone name with its standing"
+                s.profile.rows().len(),
+                2,
+                "fixture: alice and bob each hold a profile row"
             );
-            assert!(
-                owns(&fx, alice()),
-                "the kept profile still answers owns_character"
+            assert_eq!(
+                encs(&s.ladder.rows()),
+                encs(&[
+                    LeaderboardTop { identity: alice() },
+                    LeaderboardTop { identity: bob() }
+                ]),
+                "fixture: alice and bob each hold a seat"
             );
+            assert_eq!(unbind(&fx, alice(), BIND_AT), Ok(()), "the unbind");
+            assert_eq!(
+                encs(&s.profile.rows()),
+                vec![enc(&bobs)],
+                "alice holds no profile row; bob's stays byte for byte"
+            );
+            assert_eq!(
+                encs(&s.ladder.rows()),
+                vec![enc(&LeaderboardTop { identity: bob() })],
+                "alice holds no seat; bob's stays"
+            );
+            assert!(!owns(&fx, alice()), "alice owns no character");
         }
 
         /// A finished PvP battle naming the caller (side A) and bob (side B): after the unbind
@@ -10034,27 +10033,26 @@ mod character_owner {
             assert!(owns(&fx, alice()), "alice owns the new character");
         }
 
-        /// Alice holds a profile row and a player row and unbinds; the kept profile still
-        /// counts as her character. The account checks in from carol, then alice checks in
-        /// under the same handle: refused with the caller-owns-a-character reason, and no
-        /// table but the redeem budget sees a write.
+        /// Alice holds a profile row and a player row and unbinds. The account checks in from
+        /// carol, alice then holds a new character (a player row), and checks in under the
+        /// same handle: refused with the caller-owns-a-character reason, and no table but the
+        /// redeem budget sees a write.
         ///
-        /// kills: a sweep that deletes the profile (this refusal would not happen); the move
-        /// path taken onto an identity that owns a character.
+        /// kills: the move path taken onto an identity that owns a character.
         #[test]
-        fn a_caller_left_with_its_profile_is_refused_the_handle_another_identity_took_wr261211d_2()
-        {
+        fn a_caller_holding_a_new_character_is_refused_the_handle_another_identity_took_wr261211d_2(
+        ) {
             let fx = fixture();
             let (w, chars, s) = sweep_world(&fx, WorldAccessRule::Open);
             give_character(&fx, &chars, alice(), Source::Player);
             give_character(&fx, &chars, alice(), Source::Profile);
             assert_eq!(unbind(&fx, alice(), BIND_AT), Ok(()), "the unbind");
-            assert!(owns(&fx, alice()), "the kept profile still counts");
             assert_eq!(
                 check_in(&fx, carol(), CHECK_AT),
                 Ok(true),
                 "carol checks in"
             );
+            give_character(&fx, &chars, alice(), Source::Player);
             fx.reset_writes();
             let before = all(&fx, &w, &s);
             assert_eq!(
@@ -10861,6 +10859,699 @@ mod character_owner {
             assert_eq!(join_kit(&fx, alice(), CHECK_AT + 1), Ok(()), "alice joins");
             assert_eq!(monsters_of(&s, alice()), 1, "alice holds exactly 1 monster");
             assert!(owns(&fx, alice()), "alice owns the new character");
+        }
+
+        // --- The unbind deletes the caller's ladder entry ----------------------------------
+
+        /// The `n`th of the identities that fill the ladder around the caller.
+        fn ladder_entrant(n: u8) -> Identity {
+            let mut bytes = [0x77; 32];
+            bytes[31] = n;
+            Identity::from_byte_array(bytes)
+        }
+
+        /// The profile row of [`ladder_entrant`] `n`: rating `1_200 + n`, so entrant 0 ranks
+        /// lowest of them and every entrant ranks below [`profile_row`] 1 (rating 1 501).
+        fn entrant_profile(n: u8) -> Profile {
+            Profile {
+                identity: ladder_entrant(n),
+                name: format!("e{n}"),
+                rating: 1_200 + i32::from(n),
+                wins: 4,
+                losses: 3,
+            }
+        }
+
+        /// One arm of the test below, on its own fixture: alice (her link rows, or with
+        /// `with_account_row` false her binding, nonce and admission row and no account row)
+        /// and bob each hold a row in every table the sweep deletes from, a profile and a seat;
+        /// alice fought bob in a finished battle and bob fought a third identity in another.
+        /// Alice's unbind answers `Ok` and every table then holds exactly what it held less
+        /// alice's rows, her profile row and her seat among them; her side of the shared battle
+        /// and its summary name the tombstone identity.
+        fn unbind_leaves_a_ranked_owner_no_trace(with_account_row: bool) {
+            let label = format!("account row held {with_account_row}");
+            let fx = fixture();
+            let (w, _chars, s) = sweep_world(&fx, WorldAccessRule::Open);
+            w.account.seed(&active_account(alice()));
+            w.account.seed(&active_account(bob()));
+            let mut gone: Vec<Seeded> = if with_account_row {
+                alice_links()
+            } else {
+                assert_eq!(
+                    w.accounts.remove(alice()),
+                    1,
+                    "{label}: fixture: alice holds no account row"
+                );
+                assert_eq!(
+                    w.rechecks.remove(alice()),
+                    1,
+                    "{label}: fixture: alice holds no re-check"
+                );
+                alice_links()
+                    .into_iter()
+                    .filter(|(t, _)| {
+                        !["world_account", "recheck_schedule", "world_allowlist"].contains(t)
+                    })
+                    .collect()
+            };
+            gone.extend(populate(&w, &s, alice(), 1, carol()));
+            let _ = populate(&w, &s, bob(), 2, peer());
+            let mine = seed_profile(&s, alice(), 1);
+            let bobs = seed_profile(&s, bob(), 2);
+            assert_eq!(
+                (mine.rating, mine.wins, mine.losses),
+                (1_501, 7, 2),
+                "{label}: fixture: alice's standing is not the default one"
+            );
+            gone.push(("profile", enc(&mine)));
+            gone.push((
+                "leaderboard_top",
+                enc(&LeaderboardTop { identity: alice() }),
+            ));
+            let (anchor, summary, battle) = seed_battle(&s, SHARED_BATTLE, alice(), bob());
+            gone.extend(battle);
+            let _ = seed_battle(&s, BOB_BATTLE, bob(), peer());
+            let swapped: Vec<Swapped> = vec![
+                ("battle", enc(&anchor), enc(&tombstoned(anchor, alice()))),
+                (
+                    "battle_summary",
+                    enc(&summary),
+                    enc(&tombstoned_summary(summary, alice())),
+                ),
+            ];
+            assert!(
+                encs(&s.profile.rows()).contains(&enc(&bobs))
+                    && encs(&s.ladder.rows()).contains(&enc(&LeaderboardTop { identity: bob() })),
+                "{label}: fixture: bob holds a profile row and a seat"
+            );
+            fx.reset_writes();
+            let before = all(&fx, &w, &s);
+            let want = expected(&before, &gone, &swapped);
+            assert_eq!(unbind(&fx, alice(), BIND_AT), Ok(()), "{label}: the unbind");
+            for ((table, got), (_, wanted)) in rows_of(&all(&fx, &w, &s)).into_iter().zip(want) {
+                if HOUSEKEEPING.contains(&table) {
+                    continue;
+                }
+                assert_eq!(
+                    got, wanted,
+                    "{label}: `{table}`: alice's rows go, her profile row and seat among them; \
+                     every other row stays"
+                );
+            }
+            assert!(
+                !s.profile.rows().iter().any(|p| p.identity == alice()),
+                "{label}: alice holds no profile row, tombstoned or zeroed"
+            );
+            assert!(
+                !s.ladder.rows().iter().any(|r| r.identity == alice()),
+                "{label}: alice holds no seat"
+            );
+        }
+
+        /// A ranked character owner, holding an account row or linked by its binding alone,
+        /// unbinds: its profile row and its seat go in the same call, every other identity's
+        /// profile row and seat stay byte for byte, and every other table holds what it held
+        /// less the owner's rows.
+        ///
+        /// kills: the profile kept (under the tombstone name, or with its standing zeroed to
+        /// the default); the seat kept (the row deleted with no ladder rescan); the delete run
+        /// only for a caller holding an account row; `profile_exists` dropped from the game
+        /// data check instead of the row deleted; another identity's profile or seat deleted.
+        #[test]
+        fn a_ranked_owners_unbind_deletes_its_profile_and_seat_whatever_links_it_rb163_1() {
+            for with_account_row in [true, false] {
+                unbind_leaves_a_ranked_owner_no_trace(with_account_row);
+            }
+        }
+
+        /// The ladder holds 101 profiles with distinct ratings and its 100 seats as a rescan
+        /// leaves them; alice ranks first. After her unbind the board holds exactly the other
+        /// 100 identities: the 101st takes the seat she left, and every other profile row
+        /// stays byte for byte.
+        ///
+        /// kills: the profile row deleted with no ladder rescan (her seat stays, the 101st
+        /// stays out); her seat deleted with no refill.
+        #[test]
+        fn the_seat_an_unbind_frees_goes_to_the_next_ranked_identity_rb163_1() {
+            assert_eq!(
+                std::hint::black_box(game_core::LEADERBOARD_TOP_K),
+                100,
+                "the board holds 100 seats"
+            );
+            let fx = fixture();
+            let (_w, chars, s) = sweep_world(&fx, WorldAccessRule::Open);
+            give_character(&fx, &chars, alice(), Source::Player);
+            let _ = seed_profile(&s, alice(), 1);
+            let entrants =
+                u8::try_from(game_core::LEADERBOARD_TOP_K).expect("the board size fits a u8");
+            for n in 0..entrants {
+                s.profile.seed(&entrant_profile(n));
+                if n > 0 {
+                    s.ladder.seed(&LeaderboardTop {
+                        identity: ladder_entrant(n),
+                    });
+                }
+            }
+            assert_eq!(s.profile.rows().len(), 101, "fixture: 101 profile rows");
+            let seats = s.ladder.rows();
+            assert_eq!(seats.len(), 100, "fixture: 100 seats");
+            assert!(
+                seats.iter().any(|r| r.identity == alice())
+                    && !seats.iter().any(|r| r.identity == ladder_entrant(0)),
+                "fixture: alice holds a seat and the lowest entrant ranks 101st, unseated"
+            );
+            let others: Vec<Vec<u8>> =
+                encs(&(0..entrants).map(entrant_profile).collect::<Vec<_>>());
+            assert_eq!(unbind(&fx, alice(), BIND_AT), Ok(()), "the unbind");
+            assert_eq!(
+                encs(&s.profile.rows()),
+                others,
+                "alice holds no profile row; every entrant's row stays byte for byte"
+            );
+            let board: Vec<LeaderboardTop> = (0..entrants)
+                .map(|n| LeaderboardTop {
+                    identity: ladder_entrant(n),
+                })
+                .collect();
+            assert_eq!(
+                encs(&s.ladder.rows()),
+                encs(&board),
+                "the 100 other identities hold the board: the 101st takes the seat alice left"
+            );
+        }
+
+        /// The ladder holds 100 seated entrants and alice ranks 101st, holding a profile row
+        /// and no seat. Her unbind deletes her profile row, leaves the board byte for byte with
+        /// no write call on `leaderboard_top`, and every entrant's row stays.
+        ///
+        /// kills: the profile kept for an unseated owner; a seat written for a membership that
+        /// does not change.
+        #[test]
+        fn an_unseated_owners_unbind_deletes_its_profile_and_leaves_the_board_unwritten_rb163_1() {
+            let fx = fixture();
+            let (_w, chars, s) = sweep_world(&fx, WorldAccessRule::Open);
+            give_character(&fx, &chars, alice(), Source::Player);
+            s.profile.seed(&Profile {
+                identity: alice(),
+                name: "p1".to_string(),
+                rating: 1_100,
+                wins: 7,
+                losses: 2,
+            });
+            let entrants =
+                u8::try_from(game_core::LEADERBOARD_TOP_K).expect("the board size fits a u8");
+            for n in 0..entrants {
+                s.profile.seed(&entrant_profile(n));
+                s.ladder.seed(&LeaderboardTop {
+                    identity: ladder_entrant(n),
+                });
+            }
+            let board = encs(&s.ladder.rows());
+            assert_eq!(board.len(), 100, "fixture: 100 seats");
+            assert!(
+                !s.ladder.rows().iter().any(|r| r.identity == alice()),
+                "fixture: alice ranks 101st and holds no seat"
+            );
+            let others: Vec<Vec<u8>> =
+                encs(&(0..entrants).map(entrant_profile).collect::<Vec<_>>());
+            fx.reset_writes();
+            assert_eq!(unbind(&fx, alice(), BIND_AT), Ok(()), "the unbind");
+            assert_eq!(
+                encs(&s.profile.rows()),
+                others,
+                "alice holds no profile row; every entrant's row stays byte for byte"
+            );
+            assert_eq!(encs(&s.ladder.rows()), board, "the board as it was");
+            assert_eq!(
+                fx.writes_to("leaderboard_top"),
+                0,
+                "no write call on leaderboard_top"
+            );
+        }
+
+        /// A character owner holding no profile row unbinds while bob holds a profile row the
+        /// board has not seated yet (no rescan has run since its write): no write call on
+        /// `profile` or `leaderboard_top`, and both hold what they held.
+        ///
+        /// kills: a delete of the caller's profile run whether or not it holds one; a ladder
+        /// rescan run when no profile row went.
+        #[test]
+        fn an_owner_holding_no_profile_unbinds_with_no_ladder_write_rb163_1() {
+            let fx = fixture();
+            let (_w, chars, s) = sweep_world(&fx, WorldAccessRule::Open);
+            give_character(&fx, &chars, alice(), Source::Player);
+            s.profile.seed(&profile_row(bob(), 2));
+            assert!(
+                s.ladder.rows().is_empty(),
+                "fixture: bob's profile row holds no seat yet"
+            );
+            assert!(
+                !s.profile.rows().iter().any(|p| p.identity == alice()),
+                "fixture: alice holds no profile row"
+            );
+            let profiles = encs(&s.profile.rows());
+            fx.reset_writes();
+            assert_eq!(unbind(&fx, alice(), BIND_AT), Ok(()), "the unbind");
+            assert_eq!(fx.writes_to("profile"), 0, "no write call on profile");
+            assert_eq!(
+                fx.writes_to("leaderboard_top"),
+                0,
+                "no write call on leaderboard_top"
+            );
+            assert_eq!(encs(&s.profile.rows()), profiles, "bob's profile row stays");
+            assert!(s.ladder.rows().is_empty(), "the board holds no seat");
+        }
+
+        // --- Opponents keep their results ---------------------------------------------------
+
+        /// Alice and bob each hold a profile and a seat and fought a finished battle; bob
+        /// fought a third identity in another; carol holds a profile under the tombstone name
+        /// with a standing and a seat, as an account deletion leaves it. Alice unbinds: bob's
+        /// profile row and seat stay byte for byte, carol's too, alice has neither; the shared
+        /// battle's anchor and summary name the tombstone identity on alice's side and bob on
+        /// his; bob's other battle keeps its anchor, summary and every tactical row.
+        ///
+        /// kills: every profile under the tombstone name deleted; the opponent's profile or
+        /// seat deleted, or both sides'; the shared battle's anchor or summary deleted; bob's
+        /// side tombstoned; another battle's rows touched.
+        #[test]
+        fn the_opponent_and_a_deleted_players_entry_keep_their_rows_through_the_unbind_rb163_2() {
+            let fx = fixture();
+            let (_w, chars, s) = sweep_world(&fx, WorldAccessRule::Open);
+            give_character(&fx, &chars, alice(), Source::Player);
+            let _ = seed_profile(&s, alice(), 1);
+            let bobs = seed_profile(&s, bob(), 2);
+            let deleted = Profile {
+                identity: carol(),
+                name: game_core::TOMBSTONE_DISPLAY_NAME.to_string(),
+                rating: 1_580,
+                wins: 9,
+                losses: 4,
+            };
+            s.profile.seed(&deleted);
+            s.ladder.seed(&LeaderboardTop { identity: carol() });
+            let (anchor, summary, _) = seed_battle(&s, SHARED_BATTLE, alice(), bob());
+            let _ = seed_battle(&s, BOB_BATTLE, bob(), peer());
+            let anchors = |id: u64| -> Vec<Vec<u8>> {
+                encs(
+                    &s.battle
+                        .rows()
+                        .into_iter()
+                        .filter(|b| b.battle_id == id)
+                        .collect::<Vec<_>>(),
+                )
+            };
+            let summaries = |id: u64| -> Vec<Vec<u8>> {
+                encs(
+                    &s.summary
+                        .rows()
+                        .into_iter()
+                        .filter(|r| r.battle_id == id)
+                        .collect::<Vec<_>>(),
+                )
+            };
+            let bob_anchor = anchors(BOB_BATTLE);
+            let bob_summary = summaries(BOB_BATTLE);
+            let bob_rows = battle_rows(&s, BOB_BATTLE);
+            assert!(
+                !bob_anchor.is_empty() && !bob_summary.is_empty(),
+                "fixture: bob's other battle holds an anchor and a summary"
+            );
+            assert_eq!(s.profile.rows().len(), 3, "fixture: three profile rows");
+            assert_eq!(s.ladder.rows().len(), 3, "fixture: three seats");
+            assert_eq!(unbind(&fx, alice(), BIND_AT), Ok(()), "the unbind");
+            assert_eq!(
+                encs(&s.profile.rows()),
+                sorted(vec![enc(&bobs), enc(&deleted)]),
+                "bob's and carol's profile rows stay byte for byte; alice holds none"
+            );
+            assert_eq!(
+                encs(&s.ladder.rows()),
+                encs(&[
+                    LeaderboardTop { identity: bob() },
+                    LeaderboardTop { identity: carol() }
+                ]),
+                "bob and carol keep their seats; alice holds none"
+            );
+            assert_eq!(
+                anchors(SHARED_BATTLE),
+                vec![enc(&tombstoned(anchor, alice()))],
+                "the shared anchor names the tombstone on alice's side and bob on his"
+            );
+            assert_eq!(
+                summaries(SHARED_BATTLE),
+                vec![enc(&tombstoned_summary(summary, alice()))],
+                "the shared summary names the tombstone on alice's side and bob on his"
+            );
+            assert_eq!(anchors(BOB_BATTLE), bob_anchor, "bob's other anchor stays");
+            assert_eq!(
+                summaries(BOB_BATTLE),
+                bob_summary,
+                "bob's other summary stays"
+            );
+            assert_eq!(
+                battle_rows(&s, BOB_BATTLE),
+                bob_rows,
+                "bob's other battle keeps every tactical row"
+            );
+        }
+
+        // --- The rejoin starts from a blank slate -------------------------------------------
+
+        /// Alice joins, holds a profile with a standing (1 501, 7 wins, 2 losses) and a seat,
+        /// unbinds, checks in again and joins again: before any rated battle she holds no
+        /// profile row and no seat. Her first rated win against bob (1 100) then gives her the
+        /// row a never-ranked identity gets: rating 1 020, 1 win, 0 losses, her live name.
+        ///
+        /// kills: the profile kept by the unbind (the settle builds on 1 501 and 7 wins); the
+        /// standing zeroed instead of the row deleted (a row exists before the settle); the
+        /// join writing a profile row.
+        #[test]
+        fn a_rejoin_is_unranked_until_its_first_rated_win_starts_it_from_the_default_rb163_3() {
+            let fx = fixture();
+            let (_w, _chars, s) = sweep_world(&fx, WorldAccessRule::Open);
+            assert_eq!(join_kit(&fx, alice(), T0), Ok(()), "fixture: alice joins");
+            let erased = seed_profile(&s, alice(), 1);
+            assert_eq!(
+                (erased.rating, erased.wins, erased.losses),
+                (1_501, 7, 2),
+                "fixture: alice's standing"
+            );
+            s.profile.seed(&Profile {
+                identity: bob(),
+                name: "p2".to_string(),
+                rating: 1_100,
+                wins: 3,
+                losses: 4,
+            });
+            s.ladder.seed(&LeaderboardTop { identity: bob() });
+            assert_eq!(unbind(&fx, alice(), BIND_AT), Ok(()), "the unbind");
+            assert_eq!(
+                check_in(&fx, alice(), CHECK_AT),
+                Ok(true),
+                "alice checks in again"
+            );
+            assert_eq!(
+                join_kit(&fx, alice(), CHECK_AT + 1),
+                Ok(()),
+                "alice joins again"
+            );
+            assert!(
+                !s.profile.rows().iter().any(|p| p.identity == alice()),
+                "after the rejoin and before a rated battle alice holds no profile row"
+            );
+            assert!(
+                !s.ladder.rows().iter().any(|r| r.identity == alice()),
+                "after the rejoin and before a rated battle alice holds no seat"
+            );
+            assert_eq!(
+                std::hint::black_box(game_core::INITIAL_RATING),
+                1_000,
+                "the default rating"
+            );
+            let won = battle_row(3_101, alice(), bob(), game_core::BattleOutcome::SideAWins);
+            call(&fx, alice(), CHECK_AT + 2, |ctx| {
+                crate::ranking::apply_pvp_rating(ctx, &won);
+            });
+            let live = s
+                .player
+                .rows()
+                .into_iter()
+                .find(|p| p.identity == alice())
+                .map(|p| p.name)
+                .expect("fixture: alice holds a player row");
+            let fresh = s
+                .profile
+                .rows()
+                .into_iter()
+                .find(|p| p.identity == alice())
+                .map(|p| (p.name, p.rating, p.wins, p.losses));
+            assert_eq!(
+                fresh,
+                Some((live, 1_020, 1, 0)),
+                "a fresh standing: 1000 + (32 / 2 - floor((1000 - 1100) / 25)) = 1000 + 20 = \
+                 1020, 1 win, 0 losses"
+            );
+        }
+
+        // --- The deletion cascade keeps the anonymized profile ------------------------------
+
+        /// Alice and bob each hold a profile and a seat. The shared erase sweep
+        /// (`accounts::erase_all`) run on alice leaves her profile row under the tombstone
+        /// name with her rating, wins and losses, and her seat; bob's row and seat stay.
+        ///
+        /// kills: the profile delete placed in the shared sweep.
+        #[test]
+        fn the_shared_erase_sweep_keeps_the_subjects_profile_under_the_tombstone_name_rb163_4() {
+            let fx = fixture();
+            let (_w, chars, s) = sweep_world(&fx, WorldAccessRule::Open);
+            give_character(&fx, &chars, alice(), Source::Player);
+            let mine = seed_profile(&s, alice(), 1);
+            let bobs = seed_profile(&s, bob(), 2);
+            let purged = call(&fx, alice(), BIND_AT, |ctx| {
+                crate::accounts::erase_all(ctx, alice())
+            });
+            assert_eq!(purged, 0, "alice held no export chunk");
+            assert_eq!(
+                encs(&s.profile.rows()),
+                sorted(vec![
+                    enc(&Profile {
+                        name: game_core::TOMBSTONE_DISPLAY_NAME.to_string(),
+                        ..mine
+                    }),
+                    enc(&bobs)
+                ]),
+                "alice's row stays under the tombstone name with her standing; bob's stays"
+            );
+            assert_eq!(
+                encs(&s.ladder.rows()),
+                encs(&[
+                    LeaderboardTop { identity: alice() },
+                    LeaderboardTop { identity: bob() }
+                ]),
+                "alice and bob keep their seats"
+            );
+        }
+
+        /// Alice's account is pending deletion past its grace end; she and bob each hold a
+        /// profile and a seat. The real reaper runs the cascade: alice's profile row stays
+        /// under the tombstone name with her rating, wins and losses, she keeps her seat, bob's
+        /// row and seat stay, and her account row carries the terminal stamp.
+        ///
+        /// kills: the profile delete placed in the shared sweep, which the reaper runs.
+        #[test]
+        fn the_deletion_reaper_keeps_the_subjects_profile_under_the_tombstone_name_rb163_4() {
+            let fx = fixture();
+            let (w, _chars, s) = sweep_world(&fx, WorldAccessRule::Open);
+            w.account.seed(&deleting_account(alice()));
+            w.account.seed(&active_account(bob()));
+            let mine = seed_profile(&s, alice(), 1);
+            let bobs = seed_profile(&s, bob(), 2);
+            reap(&fx, alice());
+            assert_eq!(
+                encs(&s.profile.rows()),
+                sorted(vec![
+                    enc(&Profile {
+                        name: game_core::TOMBSTONE_DISPLAY_NAME.to_string(),
+                        ..mine
+                    }),
+                    enc(&bobs)
+                ]),
+                "alice's row stays under the tombstone name with her standing; bob's stays"
+            );
+            assert_eq!(
+                encs(&s.ladder.rows()),
+                encs(&[
+                    LeaderboardTop { identity: alice() },
+                    LeaderboardTop { identity: bob() }
+                ]),
+                "alice and bob keep their seats"
+            );
+            let grace_end = deleting_account(alice())
+                .deletion_requested_at_ms
+                .map(crate::accounts::deletion_fire_at_ms);
+            assert!(grace_end.is_some(), "fixture: the deletion has a grace end");
+            assert_eq!(
+                w.account
+                    .rows()
+                    .into_iter()
+                    .find(|a| a.identity == alice())
+                    .and_then(|a| a.terminal_at_ms),
+                grace_end,
+                "alice's account row is terminal, stamped at the grace end"
+            );
+        }
+
+        // --- After the unbind the identity owns nothing -------------------------------------
+
+        /// A caller whose only game data is a profile row with a seat, and a caller holding a
+        /// player row and a profile row with a seat, each unbind: afterwards neither owns a
+        /// character, while bob, holding a profile row, still owns his.
+        ///
+        /// kills: the profile kept (it counts as a character); the standing zeroed instead of
+        /// the row deleted.
+        #[test]
+        fn after_the_unbind_an_owner_whose_character_held_a_profile_owns_nothing_rb163_5() {
+            for sources in [
+                &[Source::Profile][..],
+                &[Source::Player, Source::Profile][..],
+            ] {
+                let label = format!("{sources:?}");
+                let fx = fixture();
+                let (_w, chars, s) = sweep_world(&fx, WorldAccessRule::Open);
+                for &source in sources {
+                    give_character(&fx, &chars, alice(), source);
+                }
+                s.ladder.seed(&LeaderboardTop { identity: alice() });
+                give_character(&fx, &chars, bob(), Source::Profile);
+                s.ladder.seed(&LeaderboardTop { identity: bob() });
+                assert_eq!(unbind(&fx, alice(), BIND_AT), Ok(()), "{label}: the unbind");
+                assert!(!owns(&fx, alice()), "{label}: alice owns no character");
+                assert!(owns(&fx, bob()), "{label}: bob still owns his");
+            }
+        }
+
+        /// Alice joins, holds a profile and a seat, and unbinds; bob holds a row in every table
+        /// the sweep deletes from, a profile, a seat and a battle. The account then checks in
+        /// from carol: a fresh row for carol, no `world_move` write, no other table changed;
+        /// carol's join grants exactly one starter; alice owns nothing and carol owns a
+        /// character.
+        ///
+        /// kills: the profile kept (alice still owns a character under the handle carol
+        /// holds); the standing zeroed instead of the row deleted.
+        #[test]
+        fn after_a_ranked_owners_unbind_another_identity_checks_in_and_starts_one_character_rb163_5(
+        ) {
+            let fx = fixture();
+            let (w, _chars, s) = sweep_world(&fx, WorldAccessRule::Open);
+            let _ = populate(&w, &s, bob(), 2, peer());
+            let _ = seed_profile(&s, bob(), 2);
+            let _ = seed_battle(&s, BOB_BATTLE, bob(), peer());
+            assert_eq!(join_kit(&fx, alice(), T0), Ok(()), "fixture: alice joins");
+            let _ = seed_profile(&s, alice(), 1);
+            assert_eq!(monsters_of(&s, alice()), 1, "fixture: alice's starter");
+            assert_eq!(unbind(&fx, alice(), BIND_AT), Ok(()), "the unbind");
+            assert!(
+                s.profile.rows().iter().any(|p| p.identity == bob())
+                    && s.ladder.rows().iter().any(|r| r.identity == bob()),
+                "fixture: bob holds a profile row and a seat"
+            );
+            fx.reset_writes();
+            let before = all(&fx, &w, &s);
+            assert_eq!(
+                check_in(&fx, carol(), CHECK_AT),
+                Ok(true),
+                "carol checks in"
+            );
+            assert_eq!(
+                sorted(encs(&w.accounts.rows())),
+                sorted(encs(&[bob_row(), fresh_row(carol())])),
+                "a fresh row for carol under the handle"
+            );
+            assert_eq!(
+                fx.writes_to("world_move"),
+                0,
+                "no world_move row is written"
+            );
+            let stored = ["world_account", "world_check_budget"];
+            assert_eq!(
+                rows_of(&but(&all(&fx, &w, &s), &stored)),
+                rows_of(&but(&before, &stored)),
+                "no character moves"
+            );
+            assert_eq!(join_kit(&fx, carol(), CHECK_AT + 1), Ok(()), "carol joins");
+            assert_eq!(
+                (monsters_of(&s, alice()), monsters_of(&s, carol())),
+                (0, 1),
+                "the account holds exactly 1 monster, carol's starter"
+            );
+            assert_eq!(
+                (owns(&fx, alice()), owns(&fx, carol())),
+                (false, true),
+                "alice owns nothing; carol owns a character"
+            );
+        }
+
+        /// Alice joins, holds a profile and a seat, and unbinds; carol checks the account in and
+        /// has not joined; alice then checks in under that handle. She owns nothing, so she is
+        /// not refused as a caller that owns a character: the check answers `Ok(true)`, the
+        /// handle's row names alice (checked at that instant), carol gets a `world_move` row
+        /// stamped then, and no other table but the redeem budget and [`HOUSEKEEPING`]
+        /// changes; neither owns a character.
+        ///
+        /// kills: the profile kept (the check is refused with the caller-owns-a-character
+        /// reason); the standing zeroed instead of the row deleted.
+        #[test]
+        fn after_the_unbind_the_identity_takes_back_the_handle_another_identity_checked_in_rb163_5()
+        {
+            const TAKE_BACK_AT: i64 = CHECK_AT + 1;
+            let fx = fixture();
+            let (w, _chars, s) = sweep_world(&fx, WorldAccessRule::Open);
+            let _ = populate(&w, &s, bob(), 2, peer());
+            let _ = seed_profile(&s, bob(), 2);
+            assert_eq!(join_kit(&fx, alice(), T0), Ok(()), "fixture: alice joins");
+            let _ = seed_profile(&s, alice(), 1);
+            assert_eq!(unbind(&fx, alice(), BIND_AT), Ok(()), "the unbind");
+            assert_eq!(
+                check_in(&fx, carol(), CHECK_AT),
+                Ok(true),
+                "carol checks in"
+            );
+            assert!(!owns(&fx, carol()), "fixture: carol has not joined");
+            let mut moves_want = encs(&s.moves.rows());
+            assert!(
+                !moves_want.is_empty(),
+                "fixture: bob holds a world_move row"
+            );
+            moves_want.push(enc(&WorldMove {
+                identity: carol(),
+                moved_at_ms: TAKE_BACK_AT,
+            }));
+            moves_want.sort();
+            fx.reset_writes();
+            let before = all(&fx, &w, &s);
+            let got = check_in(&fx, alice(), TAKE_BACK_AT);
+            assert_ne!(
+                got,
+                Err(REJECT_CALLER_OWNS_CHARACTER.to_string()),
+                "alice is not refused as a caller that owns a character"
+            );
+            assert_eq!(
+                got,
+                Ok(true),
+                "alice's check-in under the handle carol holds"
+            );
+            assert_eq!(
+                sorted(encs(&w.accounts.rows())),
+                sorted(encs(&[
+                    bob_row(),
+                    WorldAccount {
+                        checked_at_ms: TAKE_BACK_AT,
+                        ..fresh_row(alice())
+                    }
+                ])),
+                "the handle's row names alice"
+            );
+            assert_eq!(
+                encs(&s.moves.rows()),
+                moves_want,
+                "carol gets a world_move row; bob's stays"
+            );
+            let changed: Vec<&str> = ["world_account", "world_move", "world_check_budget"]
+                .into_iter()
+                .chain(HOUSEKEEPING)
+                .collect();
+            assert_eq!(
+                rows_of(&but(&all(&fx, &w, &s), &changed)),
+                rows_of(&but(&before, &changed)),
+                "every other table as it was"
+            );
+            assert_eq!(
+                (owns(&fx, alice()), owns(&fx, carol())),
+                (false, false),
+                "neither owns a character"
+            );
         }
     }
 }
