@@ -340,6 +340,8 @@ test.describe
         null,
         { timeout: 10_000 },
       );
+      // The watcher's render time trails the walker's last row, so the remote gets time to settle before the rest condition is polled.
+      await watcher.waitForTimeout(8 * stepMs);
       const end = (await snap(walker)).ownAuthTile;
       if (end === null) throw new Error('the walker lost its character row');
       await watcher.evaluate(() => {
