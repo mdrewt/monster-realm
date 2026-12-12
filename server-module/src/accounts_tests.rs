@@ -14607,6 +14607,381 @@ mod acct_nh {
         assert_sessions_exactly(&w, &[&strangers], "ts2/claim-deletes");
     }
 
+    // --- the encounter countdown row across the claim, the move and the erase -------
+
+    mod encounter_budget_rows {
+        use super::*;
+        use crate::schema::EncounterBudget;
+
+        /// A guest or source identity, its claimer or destination, a bystander, an erased subject.
+        const FROM: u8 = 0xE1;
+        const TO: u8 = 0xE2;
+        const BYSTANDER: u8 = 0xE3;
+        const SUBJECT: u8 = 0xE4;
+
+        /// One rekey path under test: `(fixture, from, to)`, run as `to`.
+        type Rekey = fn(&Fixture, Identity, Identity) -> Result<(), String>;
+
+        fn claim(fx: &Fixture, from: Identity, to: Identity) -> Result<(), String> {
+            fx.run_as_at(to, at(T0), |ctx| crate::accounts::rekey_all(ctx, from, to))
+        }
+
+        fn move_to(fx: &Fixture, from: Identity, to: Identity) -> Result<(), String> {
+            fx.run_as_at(to, at(T0), |ctx| {
+                crate::accounts::move_character(ctx, from, to)
+            })
+        }
+
+        /// The `encounter_budget` table on its primary key.
+        fn budget_table(fx: &Fixture) -> Handle<'_, EncounterBudget> {
+            fx.table_keyed::<EncounterBudget, Identity>("encounter_budget", "identity", |r| {
+                r.identity
+            })
+            .unique()
+            .writable()
+        }
+
+        /// A walker's row: every field distinct from its default and from the other rows here.
+        fn walked_budget(who: Identity) -> EncounterBudget {
+            EncounterBudget {
+                identity: who,
+                budget: 731_904,
+                grace: 2,
+                armed: true,
+                seen_entity_id: 4_242,
+                seen_zone: 3,
+                seen_lead_level: 17,
+            }
+        }
+
+        /// A row the destination already holds, distinct in every field from [`walked_budget`].
+        fn held_budget(who: Identity) -> EncounterBudget {
+            EncounterBudget {
+                identity: who,
+                budget: 58_113,
+                grace: 1,
+                armed: false,
+                seen_entity_id: 909,
+                seen_zone: 1,
+                seen_lead_level: 6,
+            }
+        }
+
+        /// The bystander's row, distinct from both.
+        fn bystander_budget(who: Identity) -> EncounterBudget {
+            EncounterBudget {
+                identity: who,
+                budget: 12,
+                grace: 3,
+                armed: true,
+                seen_entity_id: 77,
+                seen_zone: 2,
+                seen_lead_level: 40,
+            }
+        }
+
+        /// Every table of the accounts world as sorted canonical bytes.
+        fn every_table(w: &W<'_>) -> Vec<(&'static str, Vec<Vec<u8>>)> {
+            vec![
+                ("account", encs(&w.account.rows())),
+                ("guest_claim", encs(&w.claim.rows())),
+                ("guest_claim_reaper_schedule", encs(&w.claim_reaper.rows())),
+                (
+                    "account_deletion_reaper_schedule",
+                    encs(&w.del_reaper.rows()),
+                ),
+                ("player", encs(&w.player.rows())),
+                ("player_session", encs(&w.session.rows())),
+                ("monster", encs(&w.monster.rows())),
+                ("monster_pub", encs(&w.monster_pub.rows())),
+                ("pending_evolution_notice", encs(&w.notice.rows())),
+                ("inventory", encs(&w.inventory.rows())),
+                ("player_quest", encs(&w.quest.rows())),
+                ("player_dialogue_state", encs(&w.dialogue.rows())),
+                ("player_conversation", encs(&w.conversation.rows())),
+                ("heal_cooldown", encs(&w.heal.rows())),
+                ("last_position", encs(&w.last_position.rows())),
+                ("player_wallet", encs(&w.wallet.rows())),
+                ("profile", encs(&w.profile.rows())),
+                ("leaderboard_top", encs(&w.ladder.rows())),
+                ("character", encs(&w.character.rows())),
+                ("move_intent", encs(&w.intent.rows())),
+                ("trade_offer", encs(&w.trade.rows())),
+                ("trade_offer_reaper_schedule", encs(&w.trade_reaper.rows())),
+                ("battle_challenge", encs(&w.challenge.rows())),
+                (
+                    "battle_challenge_reaper_schedule",
+                    encs(&w.challenge_reaper.rows()),
+                ),
+                ("playtest_event", encs(&w.playtest.rows())),
+                ("export_bundle", encs(&w.export.rows())),
+                (
+                    "export_bundle_reaper_schedule",
+                    encs(&w.export_reaper.rows()),
+                ),
+                ("battle", encs(&w.battle.rows())),
+                ("battle_tactical", encs(&w.tactical.rows())),
+                ("battle_unit", encs(&w.unit.rows())),
+                ("battle_queue", encs(&w.queue.rows())),
+                ("battle_deploy", encs(&w.deploy.rows())),
+                ("battle_clock", encs(&w.clock.rows())),
+                ("battle_secret", encs(&w.secret.rows())),
+                ("battle_wild_unit", encs(&w.wild_unit.rows())),
+                ("battle_event", encs(&w.event.rows())),
+                ("battle_summary", encs(&w.summary.rows())),
+                ("player_formation", encs(&w.formation.rows())),
+                ("player_handle", encs(&w.handle.rows())),
+                ("trade_session", encs(&w.trade_session.rows())),
+                ("trade_session_snapshot", encs(&w.trade_snapshot.rows())),
+                (
+                    "trade_session_reaper_schedule",
+                    encs(&w.trade_session_reaper.rows()),
+                ),
+                ("world_admission", encs(&w.admission.rows())),
+                ("world_admission_attempt", encs(&w.admission_attempt.rows())),
+                ("world_binding", encs(&w.binding.rows())),
+                ("world_bind_nonce", encs(&w.bind_nonce.rows())),
+                ("world_account", encs(&w.world_account.rows())),
+                ("recheck_schedule", encs(&w.recheck.rows())),
+                ("world_move", encs(&w.world_move.rows())),
+            ]
+        }
+
+        /// A bystander holding a full character, its own budget row, and the true ladder.
+        fn seed_bystander(w: &W<'_>, budget: &Handle<'_, EncounterBudget>) {
+            let b = id(BYSTANDER);
+            seed_rekey_rows(w, b, 2);
+            for identity in ladder_oracle(&w.profile.rows(), 100) {
+                w.ladder.seed(&crate::schema::LeaderboardTop { identity });
+            }
+            budget.seed(&bystander_budget(b));
+        }
+
+        /// Runs `call(from, to)` with `from` and `to` holding the given budget rows beside the
+        /// bystander, and asserts: the call succeeds, `encounter_budget` holds exactly `want`
+        /// plus the bystander's row, every other table is byte-equal, and with no `from` row
+        /// the call makes no write to `encounter_budget`.
+        fn assert_budget_rekey(
+            call: Rekey,
+            from_row: Option<EncounterBudget>,
+            to_row: Option<EncounterBudget>,
+            want: Vec<EncounterBudget>,
+            label: &str,
+        ) {
+            let fx = fixture();
+            let w = world(&fx);
+            let budget = budget_table(&fx);
+            let (from, to, b) = (id(FROM), id(TO), id(BYSTANDER));
+            seed_bystander(&w, &budget);
+            let had_from = from_row.is_some();
+            if let Some(r) = from_row {
+                budget.seed(&r);
+            }
+            if let Some(r) = to_row {
+                budget.seed(&r);
+            }
+            let world_before = every_table(&w);
+            fx.reset_writes();
+
+            assert_eq!(call(&fx, from, to), Ok(()), "{label}: the call runs");
+
+            let mut expected = want;
+            expected.push(bystander_budget(b));
+            assert_eq!(
+                encs(&budget.rows()),
+                encs(&expected),
+                "{label}: encounter_budget holds exactly the expected rows and the bystander's"
+            );
+            assert!(
+                budget.rows().iter().all(|r| r.identity != from),
+                "{label}: the source holds no budget row"
+            );
+            assert_eq!(
+                budget.rows().iter().filter(|r| r.identity == to).count(),
+                expected.iter().filter(|r| r.identity == to).count(),
+                "{label}: the destination holds no duplicate budget row"
+            );
+            if !had_from {
+                assert_eq!(
+                    fx.writes_to("encounter_budget"),
+                    0,
+                    "{label}: with no source row nothing is written to encounter_budget"
+                );
+            }
+            assert_eq!(
+                every_table(&w),
+                world_before,
+                "{label}: every other table is byte-equal"
+            );
+        }
+
+        /// The claim moves the guest's budget row onto the claimer with every other field equal
+        /// and leaves the guest none.
+        #[test]
+        fn a_guest_claim_moves_the_budget_row_onto_the_claimer_wr261204_l5() {
+            let (from, to) = (id(FROM), id(TO));
+            assert_budget_rekey(
+                claim,
+                Some(walked_budget(from)),
+                None,
+                vec![EncounterBudget {
+                    identity: to,
+                    ..walked_budget(from)
+                }],
+                "claim",
+            );
+        }
+
+        /// The claim replaces a budget row the claimer already holds with the guest's: one row
+        /// under the claimer, holding the guest's values.
+        #[test]
+        fn a_guest_claim_replaces_the_claimers_own_budget_row_wr261204_l5() {
+            let (from, to) = (id(FROM), id(TO));
+            assert_budget_rekey(
+                claim,
+                Some(walked_budget(from)),
+                Some(held_budget(to)),
+                vec![EncounterBudget {
+                    identity: to,
+                    ..walked_budget(from)
+                }],
+                "claim over a held row",
+            );
+        }
+
+        /// The claim of a guest with no budget row writes nothing to `encounter_budget`; the
+        /// claimer's own row stays.
+        #[test]
+        fn a_guest_claim_of_a_guest_with_no_budget_row_writes_no_budget_row_wr261204_l5() {
+            let to = id(TO);
+            assert_budget_rekey(
+                claim,
+                None,
+                Some(held_budget(to)),
+                vec![held_budget(to)],
+                "claim with no guest row",
+            );
+        }
+
+        /// The identity move carries the source's budget row to the destination with every other
+        /// field equal and leaves the source none.
+        #[test]
+        fn a_moved_character_carries_its_budget_row_to_the_destination_wr261204_l5() {
+            let (from, to) = (id(FROM), id(TO));
+            assert_budget_rekey(
+                move_to,
+                Some(walked_budget(from)),
+                None,
+                vec![EncounterBudget {
+                    identity: to,
+                    ..walked_budget(from)
+                }],
+                "move",
+            );
+        }
+
+        /// The identity move replaces a budget row the destination already holds with the
+        /// source's: one row under the destination, holding the source's values.
+        #[test]
+        fn a_moved_character_replaces_the_destinations_own_budget_row_wr261204_l5() {
+            let (from, to) = (id(FROM), id(TO));
+            assert_budget_rekey(
+                move_to,
+                Some(walked_budget(from)),
+                Some(held_budget(to)),
+                vec![EncounterBudget {
+                    identity: to,
+                    ..walked_budget(from)
+                }],
+                "move over a held row",
+            );
+        }
+
+        /// The identity move of a source with no budget row writes nothing to
+        /// `encounter_budget`; the destination's own row stays.
+        #[test]
+        fn a_moved_character_with_no_budget_row_writes_no_budget_row_wr261204_l5() {
+            let to = id(TO);
+            assert_budget_rekey(
+                move_to,
+                None,
+                Some(held_budget(to)),
+                vec![held_budget(to)],
+                "move with no source row",
+            );
+        }
+
+        /// The erase sweep deletes the subject's budget row; the bystander's row and every other
+        /// table are byte-equal.
+        #[test]
+        fn the_erase_sweep_deletes_the_subjects_budget_row_only_wr261204_l5() {
+            let fx = fixture();
+            let w = world(&fx);
+            let budget = budget_table(&fx);
+            let (s, b) = (id(SUBJECT), id(BYSTANDER));
+            seed_bystander(&w, &budget);
+            budget.seed(&walked_budget(s));
+            let world_before = every_table(&w);
+
+            fx.run_as_at(scheduler(), at(T0), |ctx| {
+                crate::accounts::erase_all(ctx, s);
+            });
+
+            assert_eq!(
+                encs(&budget.rows()),
+                encs(&[bystander_budget(b)]),
+                "only the bystander's budget row is left, byte-equal"
+            );
+            assert_eq!(
+                every_table(&w),
+                world_before,
+                "every other table is byte-equal"
+            );
+        }
+
+        /// A lone budget row is not game data; a saved position beside it is.
+        #[test]
+        fn a_lone_budget_row_is_not_game_data_wr261204_l5() {
+            let fx = fixture();
+            let w = world(&fx);
+            let budget = budget_table(&fx);
+            let g = id(FROM);
+            budget.seed(&walked_budget(g));
+            let lone = fx.run_as(g, |ctx| crate::accounts::account_has_game_data(ctx, g));
+            assert!(
+                !lone,
+                "a lone encounter_budget row does not count as game data"
+            );
+            w.last_position.seed(&last_position_row(g, 3));
+            let with_position = fx.run_as(g, |ctx| crate::accounts::account_has_game_data(ctx, g));
+            assert!(
+                with_position,
+                "a saved position beside the budget row counts as game data"
+            );
+        }
+
+        /// The manifest classifies `encounter_budget` once, erased at cascade time and not
+        /// exported.
+        #[test]
+        fn the_manifest_erases_the_budget_row_and_never_exports_it_wr261204_l5() {
+            let entries: Vec<&crate::schema::DataLifecycleEntry> = DATA_LIFECYCLE_MANIFEST
+                .iter()
+                .filter(|e| e.table == "encounter_budget")
+                .collect();
+            assert_eq!(
+                entries.len(),
+                1,
+                "exactly one manifest entry names encounter_budget"
+            );
+            assert!(
+                matches!(entries[0].policy, DeletionPolicy::Erase),
+                "encounter_budget is erased at cascade time, got {:?}",
+                entries[0].policy
+            );
+            assert!(!entries[0].exportable, "encounter_budget is not exportable");
+        }
+    }
+
     // --- the world's admission and binding rows across the claim and the cascade ----
 
     mod world_rows {
