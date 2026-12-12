@@ -2000,23 +2000,35 @@ export function formatMarker(m) {
 export function parseMarker(text) {
   try {
     const m = JSON.parse(text);
-    if (typeof m.pid !== 'number' || !Number.isFinite(m.pid)) return null;
+    if (!isPid(m.pid)) return null;
     const hostPid = m.hostPid ?? null;
-    if (hostPid !== null && !Number.isInteger(hostPid)) return null;
+    if (hostPid !== null && !isPid(hostPid)) return null;
     return { pid: m.pid, hostPid, dataDir: m.dataDir, stdb: m.stdb, issuer: m.issuer, tmp: m.tmp };
   } catch {
     return null;
   }
 }
 
+function isPid(v) {
+  return Number.isInteger(v) && v > 0;
+}
+
 const RUNNER_NEEDLES = ['evals/run.mjs', 'account-e2e.eval.mjs'];
+
+// The value of the last `--data-dir` in a space-joined command line: the `spacetime` CLI puts the
+// default data directory first and the caller's after it, and the last one wins.
+function lastDataDir(cmd) {
+  const argv = cmd.split(' ');
+  const i = argv.lastIndexOf('--data-dir');
+  return i >= 0 ? argv[i + 1] : undefined;
+}
 
 /**
  * What the orphan sweep does with the marker a previous run left. `probes.alive(pid)` and
  * `probes.cmdline(pid)` return null when they cannot read the process; an unreadable process is
  * never killed. A live runner is another run of this checkout: refuse rather than kill it. A dead
- * runner's host is killed only when its command line still names the recorded data directory, so a
- * recycled pid survives. Returns { action: 'none' | 'kill' | 'refuse', pid, note }.
+ * runner's host is killed only when the last `--data-dir` on its command line is the recorded data
+ * directory, so a recycled pid survives. Returns { action: 'none' | 'kill' | 'refuse', pid, note }.
  */
 export function decideOrphanSweep(marker, probes) {
   if (!marker) return { action: 'none', pid: null, note: 'no marker' };
@@ -2052,8 +2064,12 @@ export function decideOrphanSweep(marker, probes) {
   if (hostCmd === null) {
     return { action: 'none', pid: host, note: `orphan host pid ${host} unreadable; not killed` };
   }
-  if (typeof marker.dataDir === 'string' && ` ${hostCmd} `.includes(` ${marker.dataDir} `)) {
-    return { action: 'kill', pid: host, note: `killed orphan host pid ${host}` };
+  if (marker.dataDir && lastDataDir(hostCmd) === marker.dataDir) {
+    return {
+      action: 'kill',
+      pid: host,
+      note: `orphan host pid ${host} serves the recorded data dir`,
+    };
   }
   return {
     action: 'none',
@@ -2653,7 +2669,7 @@ const DRIVER_SRC = [
 ].join('\n');
 
 // Process probes for decideOrphanSweep: null when the process cannot be read.
-function probeAlive(pid) {
+export function probeAlive(pid) {
   try {
     process.kill(pid, 0);
     return true;
@@ -2663,7 +2679,7 @@ function probeAlive(pid) {
   }
 }
 
-function probeCmdline(pid) {
+export function probeCmdline(pid) {
   try {
     return readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').join(' ').trim();
   } catch {
@@ -2674,16 +2690,19 @@ function probeCmdline(pid) {
 // A previous run of this checkout that was hard-killed (CI cancellation, SIGKILL) leaves its
 // spacetime child holding a port. The marker is removed in this eval's `finally`, so a marker found
 // at startup is either that crash or a run of this checkout still in flight; decideOrphanSweep
-// tells them apart. Throws on a live run; otherwise removes the marker.
-function sweepOrphan(markerFile) {
+// tells them apart. Throws on a live run; otherwise removes the marker. A marker naming this
+// process as its runner is stale (its pid was reused), never a live sibling.
+export function sweepOrphan(markerFile) {
   if (!existsSync(markerFile)) return 'no marker';
   const marker = parseMarker(readFileSync(markerFile, 'utf8'));
-  const d = decideOrphanSweep(marker, { alive: probeAlive, cmdline: probeCmdline });
+  const alive = (pid) => (pid === process.pid ? false : probeAlive(pid));
+  const d = decideOrphanSweep(marker, { alive, cmdline: probeCmdline });
   if (d.action === 'refuse') throw new Error(`${d.note}; marker ${markerFile}`);
   let note = marker ? d.note : 'unreadable marker removed';
   if (d.action === 'kill') {
     try {
       process.kill(d.pid, 'SIGKILL');
+      note = `killed orphan host pid ${d.pid}`;
     } catch {
       note = `orphan host pid ${d.pid} already gone`;
     }
@@ -3006,6 +3025,7 @@ async function runLivePhase() {
   const dbUrl = httpOrigin(stdbPort);
 
   let tmp = null;
+  let markerOwned = false;
   let stub = null;
   let stdb = null;
   let driver = null;
@@ -3022,7 +3042,14 @@ async function runLivePhase() {
       issuer: issuerPort,
       tmp,
     };
-    writeFileSync(markerFile, formatMarker(marker));
+    // `wx`: a run of this checkout that started after the sweep above holds the marker; refuse.
+    try {
+      writeFileSync(markerFile, formatMarker(marker), { flag: 'wx' });
+    } catch (e) {
+      if (e.code !== 'EEXIST') throw e;
+      throw new Error(`another account-e2e run of this checkout holds ${markerFile}`);
+    }
+    markerOwned = true;
 
     stub = await startIssuerStub(issuerPort);
 
@@ -3751,7 +3778,7 @@ async function runLivePhase() {
       /* best effort */
     }
     try {
-      if (existsSync(markerFile)) unlinkSync(markerFile);
+      if (markerOwned) unlinkSync(markerFile);
     } catch {
       /* best effort */
     }
