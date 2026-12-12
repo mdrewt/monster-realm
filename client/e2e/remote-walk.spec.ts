@@ -40,9 +40,9 @@ import { type Dir, safeTile, walkPath } from './controls';
 // 2. UNHELD walk (back west). Localhost: a step on every tick, no Idle row between steps. A
 //    held key's steps can reach the server two inside one tick, published as one row two tiles
 //    on, where the store restarts the ring. So this walk asserts the order, the rest and the
-//    ring's per-frame rules, and the four-deep ring whenever every row came one tile on. The leg
-//    walked back east by acknowledged steps (`walkPath`: one row per tile) asserts the four-deep
-//    ring on every run.
+//    ring's per-frame rules, and the four-deep ring whenever its rows include four in a line, each
+//    one tile on. The leg walked back east by acknowledged steps (`walkPath`: one row per tile)
+//    asserts the four-deep ring on every run.
 // Both walks share the two contexts and the corridor, and each starts from rest; the hold is a
 // switch the route reads.
 //
@@ -701,13 +701,19 @@ test.describe
         test.info().annotations.push({ type: 'two-tile row', description: arrivalsOf(w).log });
       }
       checkWalk(w, 5);
-      // When every row the watcher held came one tile on, the westward ring must reach four tiles.
-      // The condition is exact: a frame exists for every tile in the list, so with one-tile rows
-      // the frame that first holds the fourth tile holds a four-deep ring.
+      // If the held tiles include four in a line, each one tile on, the ring must hold four tiles.
+      // Exact: the store restarts the ring only at a row more than one tile on and a frame exists
+      // for every tile, so the frame that first holds the line's fourth tile holds those four;
+      // with no such line, no ring holds four tiles advancing along the walk.
       const { tiles } = arrivalsOf(w);
-      if (tiles.every((x, i) => i === 0 || (x - (tiles[i - 1] as number)) * w.dir === 1)) {
-        expectFourDeepRing(w.frames, w.dir);
-      }
+      const fourInLine = tiles.some(
+        (_, i) =>
+          i >= 3 &&
+          [i - 2, i - 1, i].every(
+            (k) => ((tiles[k] as number) - (tiles[k - 1] as number)) * w.dir === 1,
+          ),
+      );
+      if (fourInLine) expectFourDeepRing(w.frames, w.dir);
 
       // The stepped leg: each step is sent once the walker's own row shows the one before, so
       // every row is one tile on, and the ring must reach four tiles advancing east.
