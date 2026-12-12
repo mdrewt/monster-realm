@@ -1035,58 +1035,13 @@ const readCurrentTactics = (page: Page): Promise<TacticsSnap | null> =>
 /** The tactical shell's frame anchor: shown exactly while the shell owns the battle frame. */
 const SHELL_TITLE = `${TACTICS.shell} [data-testid="battle-title"]`;
 
-/** Waits (≤ TACTICAL_START_MS) until the tactical shell is on screen (its frame anchor visible)
- *  or the current battle is `Finished`. Returns the current battle read once the shell shows, or
- *  the Finished snapshot. Throws when the battle's tactical row vanishes. */
-async function awaitShellShown(
-  page: Page,
-  active: TacticsSnap,
-  label: string,
-): Promise<TacticsSnap> {
-  const title = page.locator(SHELL_TITLE).first();
-  const vanished = (): Error =>
-    new Error(`${label}: battle ${active.battleId} vanished while its tactical shell was awaited`);
-  let finished: TacticsSnap | null = null;
-  let gone = false;
-  await expect
-    .poll(
-      async () => {
-        if (await title.isVisible()) return 'shown';
-        const now = await readCurrentTactics(page);
-        if (now === null) {
-          gone = true;
-          return 'vanished';
-        }
-        if (now.phase !== 'Finished') return 'waiting';
-        finished = now;
-        return 'finished';
-      },
-      {
-        message: `${label}: the tactical shell of Active battle ${active.battleId} is on screen within ${TACTICAL_START_MS} ms`,
-        timeout: TACTICAL_START_MS,
-      },
-    )
-    .toMatch(/^(shown|finished|vanished)$/);
-  // `gone` and `finished` are written inside the poll closure, which control-flow analysis does
-  // not follow.
-  if (gone as boolean) throw vanished();
-  const done = finished as TacticsSnap | null;
-  if (done !== null) return done;
-  const now = await readCurrentTactics(page);
-  if (now === null) throw vanished();
-  return now;
-}
-
 /**
  * Waits (≤ TACTICAL_START_MS) for the current battle's tactical row; when it is `Deploying`,
  * presses Deploy by buttons (`deployByButtons`) unless this side's Deploy row is already refused
- * (locked: an earlier call deployed it); then waits (≤ TACTICAL_ACTIVE_MS) for `Active`. An
- * `Active` row is returned only once the tactical shell is on screen (≤ TACTICAL_START_MS more):
- * the client may hold a battle's first show while the world still draws the step that started
- * it, so the row can be Active before any battle button press reaches the shell. Returns the
- * Active snapshot, or a `Finished` one when the battle ended first (no wait for the shell).
- * Idempotent on an Active battle whose shell shows. Callers that need BOTH PvP sides Active run
- * it on both pages CONCURRENTLY (each presses its own Deploy; the second lock flips the phase).
+ * (locked: an earlier call deployed it); then waits (≤ TACTICAL_ACTIVE_MS) for `Active`. Returns
+ * the Active snapshot, or a `Finished` one when the battle ended first. Idempotent on an Active
+ * battle. Callers that need BOTH PvP sides Active run it on both pages CONCURRENTLY (each presses
+ * its own Deploy; the second lock flips the phase).
  */
 export async function awaitTacticalActive(page: Page, label: string): Promise<TacticsSnap> {
   let seen: TacticsSnap | null = null;
@@ -1105,8 +1060,7 @@ export async function awaitTacticalActive(page: Page, label: string): Promise<Ta
   // `seen` is written inside the poll closure, which control-flow analysis does not follow.
   const first = seen as TacticsSnap | null;
   if (first === null) throw new Error(`${label}: no tactical battle`);
-  if (first.phase === 'Active') return awaitShellShown(page, first, label);
-  if (first.phase === 'Finished') return first;
+  if (first.phase === 'Active' || first.phase === 'Finished') return first;
   if (first.phase === 'Deploying') {
     const row = page.locator(`${TACTICS.deploy} [data-row="deploy"]`);
     await expect(row, `${label}: the deploy panel paints its Deploy row`).toHaveCount(1, {
@@ -1131,7 +1085,7 @@ export async function awaitTacticalActive(page: Page, label: string): Promise<Ta
     .toMatch(/^(Active|Finished)$/);
   const done = last as TacticsSnap | null;
   if (done === null) throw new Error(`${label}: the battle vanished while deploying`);
-  return done.phase === 'Active' ? awaitShellShown(page, done, label) : done;
+  return done;
 }
 
 /** Waits (≤ `timeoutMs`) for the next OWN live turn of the current battle — `Waiting` on one of
@@ -1197,8 +1151,15 @@ export async function settle(page: Page): Promise<void> {
   }
 }
 
-/** Opens the own unit's command menu: the cursor on `tile` (its unit), then A. */
+/** Opens the own unit's command menu: once the tactical shell is on screen (≤ TACTICAL_START_MS),
+ *  the cursor on `tile` (its unit), then A. The wait comes first because the client may hold a
+ *  battle's first show while the world still draws the step that started it, and a shell hidden
+ *  since an earlier battle still answers a cursor read. */
 export async function openMenu(page: Page, tile: Tile): Promise<void> {
+  await expect(
+    page.locator(SHELL_TITLE).first(),
+    `openMenu: the tactical shell is on screen within ${TACTICAL_START_MS} ms (it must be on screen before its cursor is read)`,
+  ).toBeVisible({ timeout: TACTICAL_START_MS });
   await settle(page);
   await dpadCursorTo(page, tile);
   await pressButton(page, 'A');

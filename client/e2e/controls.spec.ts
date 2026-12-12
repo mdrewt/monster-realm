@@ -8,6 +8,7 @@ import {
   CLOSE_ALL_MAX_PRESSES,
   closeAll,
   fightToRecruit,
+  openMenu,
   pressAccel,
   pressButton,
   type RecruitTally,
@@ -226,7 +227,12 @@ const startSnap = (): TacticsSnap => ({
 });
 
 async function installTacticalShell(page: Page, late: LateOutcome): Promise<void> {
-  await page.setContent('<html><body><div id="shell"></div></body></html>');
+  // The shell is on screen: its root holds the battle title that `render()` leaves alone.
+  await page.setContent(
+    '<html><body><div class="tactics-battle">' +
+      '<div data-testid="battle-title">Wild battle</div><div id="shell"></div>' +
+      '</div></body></html>',
+  );
   await page.evaluate(
     ({ snap, late, delay, aKeys, downKeys }) => {
       const w = window as unknown as FakeShellWin & {
@@ -372,5 +378,73 @@ test.describe('rb-139 fightToRecruit', () => {
     expect(answer).toBe('ended');
     expect(seen.commits).toBe(1);
     expect(tally.clicks).toBe(1);
+  });
+});
+
+// A fake tactical shell that starts hidden and is shown after a delay. Its cursor is already on the
+// unit's tile and answers a read while hidden; an A that arrives while hidden opens nothing.
+interface FakeHiddenShellWin {
+  __shownAt: number | null;
+  __aShownAt: number[];
+  __aLost: number;
+}
+
+/** How long after install the fake shows its shell. */
+const SHELL_SHOW_DELAY_MS = 400;
+const UNIT_TILE = { x: 1, y: 1 } as const;
+
+async function installHiddenShell(page: Page): Promise<void> {
+  await page.setContent(
+    '<html><body><div id="root" class="tactics-battle" style="display: none">' +
+      '<div data-testid="battle-title">Wild battle</div>' +
+      `<div class="tactics-tile--cursor" data-x="${UNIT_TILE.x}" data-y="${UNIT_TILE.y}"></div>` +
+      '</div></body></html>',
+  );
+  await page.evaluate(
+    ({ delay, aKeys }) => {
+      const w = window as unknown as FakeHiddenShellWin;
+      w.__shownAt = null;
+      w.__aShownAt = [];
+      w.__aLost = 0;
+      const root = document.getElementById('root') as HTMLElement;
+      window.addEventListener('keydown', (e) => {
+        if (!aKeys.includes(e.code)) return;
+        if (root.style.display === 'none') {
+          w.__aLost += 1;
+          return;
+        }
+        w.__aShownAt.push(performance.now());
+        if (root.querySelector('.tactics-menu') === null) {
+          const menu = document.createElement('div');
+          menu.className = 'tactics-menu';
+          root.appendChild(menu);
+        }
+      });
+      setTimeout(() => {
+        w.__shownAt = performance.now();
+        root.style.display = '';
+      }, delay);
+    },
+    { delay: SHELL_SHOW_DELAY_MS, aKeys: [...DEFAULT_BINDINGS.buttons.A] },
+  );
+}
+
+test.describe('openMenu', () => {
+  test('openMenu waits for a hidden tactical shell to be shown before it presses A [wr261204-x3.3]', async ({
+    page,
+  }) => {
+    await installHiddenShell(page);
+    await openMenu(page, UNIT_TILE);
+    await expect(page.locator('.tactics-menu'), 'the A opened the menu').toHaveCount(1);
+    const seen = await page.evaluate(() => {
+      const w = window as unknown as FakeHiddenShellWin;
+      return { shownAt: w.__shownAt, aShownAt: w.__aShownAt, aLost: w.__aLost };
+    });
+    expect(seen.aLost, 'no A arrived while the shell was hidden').toBe(0);
+    expect(seen.aShownAt.length, 'exactly one A arrived').toBe(1);
+    expect(seen.shownAt, 'the shell was shown').not.toBeNull();
+    expect(seen.aShownAt[0], 'the A arrived after the shell was shown').toBeGreaterThanOrEqual(
+      seen.shownAt ?? Number.POSITIVE_INFINITY,
+    );
   });
 });
