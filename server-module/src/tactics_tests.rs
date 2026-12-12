@@ -12015,3 +12015,475 @@ fn a_whiteout_charges_nothing_and_neither_reads_nor_writes_the_heal_cooldown_wr2
         "the relocating tick leaves the cooldown row, the balance and the stack as they were"
     );
 }
+
+// ===========================================================================
+// The shell's map-derived board fields and wild spawn tiles come from game-core's
+// `map_fields` / `wild_spawn`: what `load` builds, how a wild off `spawn_b` is skipped by the
+// hooks, and the refusal `materialize` keeps for such a wild row
+// ===========================================================================
+
+use game_core::tactics::map::{map_fields, wild_spawn};
+use game_core::tactics::{Cell, HaltKind, PlanHaltedEvent};
+
+/// A `wild_index` no shipped battle map has a `spawn_b` slot for.
+const OFF_SPAWN_RB153: u8 = 9;
+
+/// Move the wild `unit`'s index to `to` CONSISTENTLY: its `battle_unit.wild_index` and the
+/// `battle_wild_unit` row holding its current index (so the seed lookup still finds it).
+fn set_wild_index_rb153(w: &World<'_>, id: u64, unit: u32, to: u8) {
+    let from = w
+        .unit(unit)
+        .wild_index
+        .expect("a wild unit names its wild_index");
+    w.edit_unit(unit, |u| u.wild_index = Some(to));
+    edit_wild_row_index_rb153(w, id, from, to);
+}
+
+/// Rewrite the `battle_wild_unit` row of battle `id` holding `from` to hold `to`, in place.
+fn edit_wild_row_index_rb153(w: &World<'_>, id: u64, from: u8, to: u8) {
+    let mut row = w
+        .wild_units_of(id)
+        .into_iter()
+        .find(|r| r.wild_index == from)
+        .unwrap_or_else(|| panic!("battle {id} has a battle_wild_unit row for wild {from}"));
+    assert_eq!(
+        w.wild_units.remove(row.wild_unit_id),
+        1,
+        "battle_wild_unit {} edited in place",
+        row.wild_unit_id
+    );
+    row.wild_index = to;
+    w.wild_units.seed(&row);
+}
+
+/// `(attacks, moves, turn ends)` the transcript records for `unit`.
+fn acts_of_rb153(w: &World<'_>, id: u64, unit: u32) -> (usize, usize, usize) {
+    let mut acts = (0, 0, 0);
+    for e in w.events_of(id) {
+        let p = &e.payload;
+        if matches!(p, EventPayload::Executed(x) if x.attacker == unit)
+            || matches!(p, EventPayload::Missed(x) if x.attacker == unit)
+        {
+            acts.0 += 1;
+        }
+        if matches!(p, EventPayload::Moved(m) if m.unit == unit) {
+            acts.1 += 1;
+        }
+        if matches!(p, EventPayload::TurnEnded(t) if t.unit == unit) {
+            acts.2 += 1;
+        }
+    }
+    acts
+}
+
+fn halts_rb153(w: &World<'_>, id: u64) -> Vec<PlanHaltedEvent> {
+    w.events_of(id)
+        .into_iter()
+        .filter_map(|e| match e.payload {
+            EventPayload::PlanHalted(h) => Some(h),
+            _ => None,
+        })
+        .collect()
+}
+
+/// `load` builds width, height, terrain and line-of-sight blockers exactly as game-core's
+/// `map_fields` does for the battle's content map, on a 7x7 and an 8x8 map with non-uniform
+/// terrain. Kills: a transposed or column-major terrain copy, width and height swapped, a grid
+/// taken from another map, a constant terrain fill.
+#[test]
+fn load_builds_the_map_fields_game_core_builds_for_the_battle_map_rb153() {
+    let mut sizes: Vec<(u8, u8)> = Vec::new();
+    let mut non_uniform = false;
+    for map_id in [3_u32, 6] {
+        let fx = fixture();
+        let w = world(&fx);
+        w.join(a(), 1);
+        w.seed_party(a(), &PAIR);
+        let id = if map_id == 3 {
+            start(&fx, a(), seed_for(map_id, Some(1)), None, T0)
+        } else {
+            let id = start(&fx, a(), seed_for(map_id, None), Some(2), T0);
+            deploy(&fx, a(), T0 + 10_000, id, vec![pick(12, 0), pick(11, 1)])
+                .expect("a legal pick set deploys");
+            id
+        };
+        let t = w.tactical(id);
+        assert_eq!(
+            (t.map_id, t.phase),
+            (map_id, Phase::Active),
+            "PRECONDITION: a live battle on map {map_id}"
+        );
+        let state = loaded(&fx, id, T0 + 20_000).state;
+        let want = map_fields(&map_def(map_id));
+        assert_eq!(state.width, want.width, "map {map_id}: width");
+        assert_eq!(state.height, want.height, "map {map_id}: height");
+        assert_eq!(state.terrain, want.terrain, "map {map_id}: terrain");
+        assert_eq!(
+            state.blocks_los, want.blocks_los,
+            "map {map_id}: blocks_los"
+        );
+        sizes.push((want.width, want.height));
+        non_uniform |= want.terrain.iter().any(|tile| *tile != want.terrain[0]);
+    }
+    assert_ne!(
+        sizes[0], sizes[1],
+        "PRECONDITION: the two maps differ in size"
+    );
+    assert!(
+        non_uniform,
+        "PRECONDITION: at least one map has more than one terrain"
+    );
+}
+
+/// A wild whose `wild_index` has no `spawn_b` slot gets no wild entry in the hooks: its AI turn
+/// is `[EndTurn]` (no attack, no move), every reducer call is `Ok`, and the round runs on to the
+/// party's next window. The arm without the edit has the same wild attack, so the skip is the
+/// only difference. Kills: a reducer refusing the battle over the missing spawn; a fallback
+/// spawn tile that lets the wild plan its attack; a panic on the out-of-range index.
+#[test]
+fn a_wild_off_the_maps_spawn_b_ends_its_turn_and_no_reducer_refuses_rb153() {
+    for skip in [true, false] {
+        let fx = fixture();
+        let w = world(&fx);
+        let live = live_pair(&fx, &w);
+        seat_in_light_range(&w, live.u1, live.wild);
+        let map = map_def(w.tactical(live.id).map_id);
+        assert!(
+            map.spawn_b.len() <= usize::from(OFF_SPAWN_RB153),
+            "PRECONDITION: the map has fewer than {} spawn_b slots",
+            OFF_SPAWN_RB153 + 1
+        );
+        assert_eq!(
+            wild_spawn(&map, OFF_SPAWN_RB153),
+            None,
+            "PRECONDITION: game-core has no spawn tile for the index"
+        );
+        if skip {
+            set_wild_index_rb153(&w, live.id, live.wild, OFF_SPAWN_RB153);
+        }
+        let seated = w.unit(live.wild);
+        let party_hp = |w: &World<'_>| w.unit(live.u1).cur_hp + w.unit(live.u2).cur_hp;
+        assert_eq!(party_hp(&w), 600, "PRECONDITION: the party is unhurt");
+        assert_eq!(
+            submit(
+                &fx,
+                a(),
+                T0 + 1_000,
+                live.id,
+                live.u2,
+                vec![QueuedAction::EndTurn]
+            ),
+            Ok(()),
+            "skip={skip}: pre-queue u2's End"
+        );
+        assert_eq!(
+            submit(
+                &fx,
+                a(),
+                T0 + 2_000,
+                live.id,
+                live.u1,
+                vec![QueuedAction::EndTurn]
+            ),
+            Ok(()),
+            "skip={skip}: u1 ends live and the chain runs the wild's turn"
+        );
+        let (attacks, moves, turn_ends) = acts_of_rb153(&w, live.id, live.wild);
+        if !skip {
+            assert_eq!(attacks, 1, "ANTI-VACUITY: the in-range wild attacks");
+            assert!(party_hp(&w) < 600, "ANTI-VACUITY: its hit landed");
+            continue;
+        }
+        assert_eq!(
+            (attacks, moves, turn_ends),
+            (0, 0, 1),
+            "the skipped wild's turn is a lone EndTurn"
+        );
+        let after = w.unit(live.wild);
+        assert_eq!(
+            (after.x, after.y),
+            (seated.x, seated.y),
+            "the wild did not move"
+        );
+        assert_eq!(party_hp(&w), 600, "the party keeps its HP");
+        assert_eq!(
+            w.anchor(live.id).expect("the anchor exists").state.outcome,
+            BattleOutcome::Ongoing,
+            "the battle is still live"
+        );
+        let t = w.tactical(live.id);
+        assert_eq!(
+            (t.turn_state, t.round),
+            (TurnState::Advancing, 2),
+            "the round ran past the wild to the boundary"
+        );
+        let adv = w.advances_of(live.id);
+        assert_eq!(adv.len(), 1, "exactly one advance row");
+        assert_eq!(
+            fire_advance(&fx, T0 + 3_000, advance_args(&adv[0])),
+            Ok(()),
+            "the boundary fire over the skipped wild is Ok"
+        );
+        let next = w.tactical(live.id).turn_state;
+        assert!(
+            next == TurnState::Waiting(live.u1) || next == TurnState::Waiting(live.u2),
+            "a party unit holds the window again, got {next:?}"
+        );
+    }
+}
+
+/// A pre-queued Recruit aimed at a wild off `spawn_b` halts `TargetGone` at pop and spends
+/// nothing (bait, draw, AP); the seed row moves with the index, so only the missing spawn
+/// makes the target gone. The arm without the edit resolves the same recruit. Kills: a fallback
+/// spawn that keeps the wild recruitable; a reducer refusing the submit.
+#[test]
+fn a_recruit_of_a_wild_off_the_maps_spawn_b_halts_target_gone_spending_nothing_rb153() {
+    for skip in [true, false] {
+        let fx = fixture();
+        let w = world(&fx);
+        let live = live_pair(&fx, &w);
+        let (p, q) = (w.unit(live.u1), w.unit(live.u2));
+        assert_eq!(
+            (p.y, q.y, p.x + 2),
+            (1, 1, q.x),
+            "PRECONDITION: u1 and u2 stand two tiles apart on row 1"
+        );
+        w.edit_unit(live.wild, |u| {
+            u.x = p.x + 1;
+            u.y = p.y;
+        });
+        w.inventory.seed(&Inventory {
+            inv_id: 501,
+            owner_identity: a(),
+            item_id: 1,
+            count: 2,
+        });
+        let recruit = QueuedAction::Recruit(RecruitAction {
+            target: live.wild,
+            bait: Some(1),
+        });
+        assert_eq!(
+            submit(&fx, a(), T0 + 10_000, live.id, live.u2, vec![recruit]),
+            Ok(()),
+            "skip={skip}: a pre-queued recruit is stored"
+        );
+        if skip {
+            set_wild_index_rb153(&w, live.id, live.wild, OFF_SPAWN_RB153);
+        }
+        let seq = w.secret(live.id).action_seq;
+        assert_eq!(
+            submit(
+                &fx,
+                a(),
+                T0 + 20_000,
+                live.id,
+                live.u1,
+                vec![QueuedAction::EndTurn]
+            ),
+            Ok(()),
+            "skip={skip}: u1 ends its turn and u2's plan pops"
+        );
+        let recruit_results = w
+            .events_of(live.id)
+            .iter()
+            .filter(|e| matches!(e.payload, EventPayload::RecruitResult(_)))
+            .count();
+        if !skip {
+            assert_eq!(
+                (halts_rb153(&w, live.id), recruit_results),
+                (Vec::new(), 1),
+                "ANTI-VACUITY: the in-range wild's recruit resolves"
+            );
+            continue;
+        }
+        assert_eq!(
+            halts_rb153(&w, live.id),
+            vec![PlanHaltedEvent {
+                unit: live.u2,
+                idx: 0,
+                reason_kind: HaltKind::TargetGone
+            }]
+        );
+        assert_eq!(recruit_results, 0, "no recruit resolves");
+        let held: u32 = w
+            .inventory
+            .rows()
+            .iter()
+            .filter(|r| r.owner_identity == a() && r.item_id == 1)
+            .map(|r| r.count)
+            .sum();
+        assert_eq!(held, 2, "the bait is untouched");
+        assert_eq!(w.secret(live.id).action_seq, seq, "no draw");
+        let ap_turn = load_tactics_tuning()
+            .expect("tactics tuning content loads")
+            .ap_turn;
+        assert_eq!(w.unit(live.u2).ap, ap_turn, "no AP spent");
+        assert_eq!(w.unit(live.wild).state, UnitState::Active);
+        assert!(
+            w.monsters
+                .rows()
+                .iter()
+                .all(|m| PAIR.iter().any(|&(mid, ..)| mid == m.monster_id)),
+            "no monster is inserted"
+        );
+        assert!(
+            w.playtests.rows().iter().all(|e| e.battle_id != live.id),
+            "a halted attempt writes no playtest row"
+        );
+    }
+}
+
+/// A Territorial wild at an in-range index plans from `wild_spawn(map, wild_index)`: seated
+/// where only a move beyond the leash around that spawn reaches a party unit, game-core's plan
+/// from the spawn holds while the plan from its own tile attacks, and the real wild turn holds
+/// (no attack, no move). Kills: the spawn taken from the wild's own tile; spawn_a instead of
+/// spawn_b; a wrong slot of spawn_b.
+#[test]
+fn a_territorial_wild_plans_its_turn_from_its_spawn_b_tile_rb153() {
+    let fx = fixture();
+    let w = world(&fx);
+    let live = live_pair(&fx, &w);
+    let row = w.unit(live.wild);
+    assert_eq!(
+        sidecar(row.species_id).stance,
+        Stance::Territorial,
+        "PRECONDITION: the wild's species is Territorial"
+    );
+    assert!(
+        matches!(row.stance, Some(StanceRow::Territorial)),
+        "PRECONDITION: the wild's row carries its Territorial stance"
+    );
+    let map = map_def(w.tactical(live.id).map_id);
+    let idx = row.wild_index.expect("a wild unit names its wild_index");
+    let spawn = wild_spawn(&map, idx).expect("PRECONDITION: the wild's index is on spawn_b");
+    let tuning = load_tactics_tuning().expect("tactics tuning content loads");
+    let plan_from = |st: &TacticalState, anchor: Cell| {
+        game_core::tactics::plan(st, live.wild, Stance::Territorial, anchor, &tuning)
+    };
+
+    // The first free tile (row-major) where the spawn-leashed plan holds but the plan leashed
+    // to the tile itself attacks.
+    let st0 = loaded(&fx, live.id, T0).state;
+    let occupied: Vec<Cell> = st0
+        .units
+        .iter()
+        .filter(|u| u.id != live.wild)
+        .map(|u| u.pos)
+        .collect();
+    let tile = (0..st0.height)
+        .flat_map(|y| (0..st0.width).map(move |x| Cell { x, y }))
+        .filter(|c| !occupied.contains(c))
+        .find(|&c| {
+            let mut st = st0.clone();
+            st.units
+                .iter_mut()
+                .find(|u| u.id == live.wild)
+                .expect("the wild is on the board")
+                .pos = c;
+            plan_from(&st, spawn) == [QueuedAction::EndTurn]
+                && plan_from(&st, c)
+                    .iter()
+                    .any(|e| matches!(e, QueuedAction::Skill(_)))
+        })
+        .expect("PRECONDITION: some tile makes the spawn decide the wild's plan");
+    w.edit_unit(live.wild, |u| {
+        u.x = tile.x;
+        u.y = tile.y;
+    });
+
+    let st = loaded(&fx, live.id, T0).state;
+    let want = plan_from(&st, spawn);
+    assert_eq!(
+        want,
+        vec![QueuedAction::EndTurn],
+        "leashed to its spawn the wild holds"
+    );
+    assert_ne!(
+        plan_from(&st, tile),
+        want,
+        "ANTI-VACUITY: leashed to its own tile the wild would attack"
+    );
+
+    let party_hp = |w: &World<'_>| w.unit(live.u1).cur_hp + w.unit(live.u2).cur_hp;
+    assert_eq!(party_hp(&w), 600, "PRECONDITION: the party is unhurt");
+    submit(
+        &fx,
+        a(),
+        T0 + 1_000,
+        live.id,
+        live.u2,
+        vec![QueuedAction::EndTurn],
+    )
+    .expect("pre-queue u2's End");
+    submit(
+        &fx,
+        a(),
+        T0 + 2_000,
+        live.id,
+        live.u1,
+        vec![QueuedAction::EndTurn],
+    )
+    .expect("u1 ends live and the chain runs the wild's turn");
+    assert_eq!(
+        acts_of_rb153(&w, live.id, live.wild),
+        (0, 0, 1),
+        "the wild's real turn is the spawn-leashed EndTurn"
+    );
+    let after = w.unit(live.wild);
+    assert_eq!(
+        (after.x, after.y),
+        (tile.x, tile.y),
+        "the wild held its tile"
+    );
+    assert_eq!(party_hp(&w), 600, "the party keeps its HP");
+}
+
+/// `materialize` refuses a `battle_wild_unit` row whose `wild_index` has no `spawn_b` slot, with
+/// the quoted message and before any write; the same deploy with the row restored is admitted.
+/// Kills: the refusal dropped (a wild seated on a fallback tile or skipped); a write before the
+/// refusal; a message naming another map or index.
+#[test]
+fn deploy_refuses_a_wild_row_off_the_maps_spawn_b_and_writes_nothing_rb153() {
+    let fx = fixture();
+    let w = world(&fx);
+    let id = deploying_pair(&fx, &w);
+    let map_id = w.tactical(id).map_id;
+    let map = map_def(map_id);
+    assert_eq!(
+        w.wild_units_of(id)
+            .iter()
+            .map(|r| r.wild_index)
+            .collect::<Vec<u8>>(),
+        vec![0, 1],
+        "PRECONDITION: a pack of two wild rows"
+    );
+    assert!(
+        map.spawn_b.len() <= usize::from(OFF_SPAWN_RB153),
+        "PRECONDITION: the map has fewer than {} spawn_b slots",
+        OFF_SPAWN_RB153 + 1
+    );
+    assert_eq!(
+        wild_spawn(&map, OFF_SPAWN_RB153),
+        None,
+        "PRECONDITION: game-core has no spawn tile for the index"
+    );
+    edit_wild_row_index_rb153(&w, id, 1, OFF_SPAWN_RB153);
+
+    let before = w.snapshot();
+    assert_eq!(
+        deploy(&fx, a(), T0 + 10_000, id, vec![pick(12, 0), pick(11, 1)]),
+        Err(format!(
+            "map {map_id} has no spawn for wild {OFF_SPAWN_RB153}"
+        ))
+    );
+    assert_eq!(
+        changed(&before, &w.snapshot()),
+        none(),
+        "the refused deploy writes nothing"
+    );
+
+    edit_wild_row_index_rb153(&w, id, OFF_SPAWN_RB153, 1);
+    deploy(&fx, a(), T0 + 10_000, id, vec![pick(12, 0), pick(11, 1)])
+        .expect("with the row back on spawn_b the same deploy is admitted");
+    assert_eq!(w.tactical(id).phase, Phase::Active);
+}
