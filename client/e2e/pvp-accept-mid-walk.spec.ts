@@ -77,8 +77,8 @@ interface GameSnap {
   step: (d: string) => void;
   moveEvents: (entityId: string) => MoveEventObs[];
   /** The server clock: `offsetMs` is server time minus `performance.now()`, `samples` the write
-   *  samples it is measured from. */
-  clock: () => { offsetMs: number; samples: number };
+   *  samples it is measured from, `watcher` the renderer that draws remotes ('on': the watcher). */
+  clock: () => { offsetMs: number; samples: number; watcher: 'on' | 'off' };
 }
 
 /** One kept move event of a character, oldest first (`snapshot().moveEvents`). */
@@ -412,9 +412,28 @@ function fallsIn(values: readonly { t: number; v: number }[]): string[] {
   return out;
 }
 
-async function heldWalkAccepted(delayMs: number): Promise<void> {
+/** Skips the test unless A's build draws remotes with the watcher. */
+async function skipUnlessWatcher(p: Page): Promise<void> {
+  const flag = await p.evaluate(() => (window as unknown as Win).__game().clock().watcher);
+  expect(['on', 'off'], 'the hook reports which renderer draws remotes').toContain(flag);
+  test.skip(
+    flag !== 'on',
+    'the watcher draws remotes only in a build started with VITE_MR_REMOTE_WATCHER=on',
+  );
+}
+
+/** What A's screen drew of B's walk, B's own frames and the tile B rests on. */
+type EndCheck = (watch: readonly WatchFrame[], own: readonly OwnFrame[], rest: Tile) => void;
+
+/**
+ * The held walk and the accept, on two fresh players. Without `endCheck` the run is judged by the
+ * link tests' assertions; with it, the test is skipped unless A's screen draws remotes with the
+ * watcher, and `endCheck` alone judges the run once its preconditions hold.
+ */
+async function heldWalkAccepted(delayMs: number, endCheck?: EndCheck): Promise<void> {
   await withTwoPlayers(delayMs, async (pageA, pageB) => {
     const label = `link +${delayMs} ms`;
+    if (endCheck !== undefined) await skipUnlessWatcher(pageA);
 
     // World preconditions, read from the zone map B holds.
     const a0 = await snap(pageA);
@@ -690,6 +709,10 @@ async function heldWalkAccepted(delayMs: number): Promise<void> {
       watch.some((f) => f.battle),
       'precondition: A reports an ongoing battle too (the PvP battle)',
     ).toBe(true);
+    if (endCheck !== undefined) {
+      endCheck(watch, own, restTile);
+      return;
+    }
 
     // The measured overshoot and settle-back of B on A's screen.
     const finalX = restTile.x;
@@ -1075,5 +1098,52 @@ test('a door step sent just before the accept takes the challenged player throug
         ]);
       },
     );
+  });
+});
+
+// Last in the file: the file runs serially, and a failure skips every test after it.
+test('a challenged player holding a walk when the challenge is accepted is drawn on the watching screen ending on the tile its own screen shows, never past it and never backward [wr261204-y2.13]', async () => {
+  test.setTimeout(180_000);
+  await heldWalkAccepted(0, (watch, own, rest) => {
+    // The tile B's own screen draws B on at rest: its last own frame.
+    const ownLast = own[own.length - 1];
+    if (ownLast === undefined) throw new Error('precondition: B recorded frames');
+    expect(
+      Math.abs(ownLast.drawnX - rest.x) <= EPS && Math.abs(ownLast.drawnY - rest.y) <= EPS,
+      `B's own screen draws B at rest on (${rest.x},${rest.y}): ${JSON.stringify(ownLast)}`,
+    ).toBe(true);
+
+    const along = watch.map((f) => ({ t: f.t, v: f.drawnX - WALK_START_X }));
+    const finalAlong = rest.x - WALK_START_X;
+    const backward = along.flatMap((cur, i) => {
+      const prev = along[i - 1];
+      return prev !== undefined && cur.v - prev.v < -1e-3
+        ? [`${prev.v.toFixed(4)} -> ${cur.v.toFixed(4)} at ${Math.round(cur.t)}`]
+        : [];
+    });
+    expect(backward, "A's screen never draws B backward").toEqual([]);
+    expect(
+      along.filter((p) => p.v > finalAlong + 1e-3).map((p) => `${p.v} at ${Math.round(p.t)}`),
+      `A's screen never draws B past B's final tile (${rest.x},${rest.y})`,
+    ).toEqual([]);
+    const last = watch[watch.length - 1];
+    expect(
+      last !== undefined &&
+        Math.abs(last.drawnX - rest.x) <= EPS &&
+        Math.abs(last.drawnY - rest.y) <= EPS,
+      `A's last sampled frame draws B exactly on (${rest.x},${rest.y}): ${JSON.stringify(last)}`,
+    ).toBe(true);
+    const fractional = new Set(
+      along
+        .filter((p) => {
+          const f = p.v - Math.floor(p.v);
+          return f > EPS && f < 1 - EPS;
+        })
+        .map((p) => p.v.toFixed(6)),
+    );
+    expect(
+      fractional.size,
+      "ANTI-VACUITY: A's screen drew B between tiles (3 distinct positions or more)",
+    ).toBeGreaterThanOrEqual(3);
   });
 });

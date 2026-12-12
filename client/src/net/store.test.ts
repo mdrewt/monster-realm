@@ -17,6 +17,8 @@ import { healLocationRowToStore, npcRowToStore } from './rowConvert';
 import {
   AuthoritativeStore,
   type EssenceByAffinity,
+  FEED_KEPT,
+  type FeedItem,
   MOVE_EVENTS_KEPT,
   ownPerspective,
   // 12r-d [E2]: the REAL heal-location row type, imported under an alias because this file
@@ -7017,5 +7019,163 @@ describe('AuthoritativeStore: move events per entity [wr261204-y.4]', () => {
     s.upsertCharacter(char(1n, 1, 0), 120);
     s.flushBatch();
     expect(cb).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('AuthoritativeStore: the per-character feed of rows and move events', () => {
+  function feedEvent(
+    entityId: bigint,
+    seq: bigint,
+    kind: StoreMoveEvent['kind'] = 'Move',
+  ): StoreMoveEvent {
+    return {
+      entityId,
+      zoneId: 0,
+      seq,
+      kind,
+      dir: 'East',
+      fromX: 1,
+      fromY: 2,
+      fromSlotMs: 1_000n + seq,
+      prevDir: 'East',
+      acceptedAtMs: 2_000n + seq,
+    };
+  }
+  const ns = (items: readonly FeedItem[]): number[] => items.map((i) => i.n);
+  const kinds = (items: readonly FeedItem[]): string[] => items.map((i) => i.kind);
+
+  it('rows and events come back in arrival order, numbered 1, 2, 3 for the character', () => {
+    const s = new AuthoritativeStore();
+    const r1 = char(1n, 0, 0);
+    const r2 = { ...char(1n, 1, 0), moveStartedAtMs: 1_200n, writtenAtMs: 1_250n, held: true };
+    s.upsertCharacter(r1, 100);
+    s.addMoveEvent(feedEvent(1n, 4n), 110);
+    s.upsertCharacter(r2, 120);
+    s.addMoveEvent(feedEvent(1n, 5n, 'StopReleased'), 130);
+    expect(s.feed(1n)).toEqual([
+      { n: 1, kind: 'row', row: r1 },
+      { n: 2, kind: 'event', event: { ...feedEvent(1n, 4n), arrivalMs: 110 } },
+      { n: 3, kind: 'row', row: r2 },
+      { n: 4, kind: 'event', event: { ...feedEvent(1n, 5n, 'StopReleased'), arrivalMs: 130 } },
+    ]);
+  });
+
+  it('a same-tile row appends an item like any other row', () => {
+    const s = new AuthoritativeStore();
+    const first = char(1n, 3, 3);
+    const sameTile = { ...char(1n, 3, 3), facing: 'North' as const, writtenAtMs: 400n };
+    const again = { ...char(1n, 3, 3), facing: 'North' as const, writtenAtMs: 600n };
+    s.upsertCharacter(first, 100);
+    s.upsertCharacter(sameTile, 300);
+    s.upsertCharacter(again, 500);
+    expect(s.feed(1n)).toEqual([
+      { n: 1, kind: 'row', row: first },
+      { n: 2, kind: 'row', row: sameTile },
+      { n: 3, kind: 'row', row: again },
+    ]);
+  });
+
+  it('an event for a character with no row is not kept and takes no number', () => {
+    const s = new AuthoritativeStore();
+    s.addMoveEvent(feedEvent(5n, 1n), 100);
+    expect(s.feed(5n)).toEqual([]);
+    const row = char(5n, 0, 0);
+    s.upsertCharacter(row, 110);
+    s.addMoveEvent(feedEvent(5n, 2n), 120);
+    expect(s.feed(5n)).toEqual([
+      { n: 1, kind: 'row', row },
+      { n: 2, kind: 'event', event: { ...feedEvent(5n, 2n), arrivalMs: 120 } },
+    ]);
+  });
+
+  it('the feed keeps the newest 32 items and the numbering keeps counting past the cap', () => {
+    expect(FEED_KEPT).toBe(32);
+    const s = new AuthoritativeStore();
+    // 40 items: a row, then an event and a row alternately.
+    s.upsertCharacter(char(1n, 0, 0), 100);
+    for (let i = 1; i < 40; i += 1) {
+      if (i % 2 === 1) s.addMoveEvent(feedEvent(1n, BigInt(i)), 100 + i);
+      else s.upsertCharacter(char(1n, i / 2, 0), 100 + i);
+    }
+    const items = s.feed(1n);
+    expect(items).toHaveLength(32);
+    expect(items[0]?.n, 'the 8 oldest are gone').toBe(9);
+    expect(items[31]?.n).toBe(40);
+    expect(ns(items)).toEqual(Array.from({ length: 32 }, (_, i) => 9 + i));
+    expect(items[31]).toEqual({
+      n: 40,
+      kind: 'event',
+      event: { ...feedEvent(1n, 39n), arrivalMs: 139 },
+    });
+    expect(items[30]).toEqual({ n: 39, kind: 'row', row: char(1n, 19, 0) });
+    s.upsertCharacter(char(1n, 20, 0), 200);
+    expect(s.feed(1n)).toHaveLength(32);
+    expect(s.feed(1n)[31]?.n).toBe(41);
+    expect(s.feed(1n)[0]?.n).toBe(10);
+  });
+
+  it('removeCharacter empties the feed and a re-added character numbers on above the old values', () => {
+    const s = new AuthoritativeStore();
+    s.upsertCharacter(char(1n, 0, 0), 100);
+    s.addMoveEvent(feedEvent(1n, 1n), 110);
+    s.upsertCharacter(char(1n, 1, 0), 120);
+    s.removeCharacter(1n);
+    expect(s.feed(1n)).toEqual([]);
+    const back = char(1n, 4, 4);
+    s.upsertCharacter(back, 200);
+    expect(s.feed(1n)).toEqual([{ n: 4, kind: 'row', row: back }]);
+  });
+
+  it('the store reset empties every feed and a re-added character numbers on above the old values', () => {
+    const s = new AuthoritativeStore();
+    s.upsertCharacter(char(1n, 0, 0), 100);
+    s.upsertCharacter(char(1n, 1, 0), 120);
+    s.addMoveEvent(feedEvent(1n, 1n), 130);
+    s.upsertCharacter(char(2n, 7, 7), 100);
+    s.reset();
+    expect(s.feed(1n)).toEqual([]);
+    expect(s.feed(2n)).toEqual([]);
+    const back = char(1n, 0, 0);
+    s.upsertCharacter(back, 300);
+    s.addMoveEvent(feedEvent(1n, 2n), 310);
+    expect(ns(s.feed(1n))).toEqual([4, 5]);
+    expect(s.feed(1n)[0]).toEqual({ n: 4, kind: 'row', row: back });
+  });
+
+  it('another character`s rows and events neither appear in a feed nor take its numbers', () => {
+    const s = new AuthoritativeStore();
+    s.upsertCharacter(char(2n, 9, 9), 90);
+    s.upsertCharacter(char(1n, 0, 0), 100);
+    s.addMoveEvent(feedEvent(2n, 1n), 105);
+    s.upsertCharacter(char(2n, 9, 8), 106);
+    s.addMoveEvent(feedEvent(1n, 1n), 110);
+    s.addMoveEvent(feedEvent(2n, 2n), 115);
+    s.upsertCharacter(char(1n, 1, 0), 120);
+    expect(ns(s.feed(1n))).toEqual([1, 2, 3]);
+    expect(kinds(s.feed(1n))).toEqual(['row', 'event', 'row']);
+    expect(s.feed(1n).every((i) => (i.kind === 'row' ? i.row : i.event).entityId === 1n)).toBe(
+      true,
+    );
+    expect(ns(s.feed(2n))).toEqual([1, 2, 3, 4]);
+    expect(kinds(s.feed(2n))).toEqual(['row', 'event', 'row', 'event']);
+  });
+
+  it('moveEvents() still keeps the newest 8 events alone, with their arrival times, beside a long feed', () => {
+    const s = new AuthoritativeStore();
+    s.upsertCharacter(char(1n, 0, 0), 100);
+    for (let i = 1; i <= 20; i += 1) {
+      s.addMoveEvent(feedEvent(1n, BigInt(i)), 100 + 2 * i);
+      s.upsertCharacter(char(1n, i, 0), 101 + 2 * i);
+    }
+    expect(s.feed(1n)).toHaveLength(32);
+    expect(s.moveEvents(1n)).toEqual(
+      Array.from({ length: MOVE_EVENTS_KEPT }, (_, k) => {
+        const seq = 13 + k;
+        return { ...feedEvent(1n, BigInt(seq)), arrivalMs: 100 + 2 * seq };
+      }),
+    );
+    s.removeCharacter(1n);
+    s.upsertCharacter(char(1n, 0, 0), 500);
+    expect(s.moveEvents(1n)).toEqual([]);
   });
 });

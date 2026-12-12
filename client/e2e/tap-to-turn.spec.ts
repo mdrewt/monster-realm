@@ -39,8 +39,13 @@ import {
 //              keydown arrives.
 //   [np-c2.5]  standing beside the stationary shopkeeper facing away, a tap toward her turns the
 //              character on its tile; A then opens HER conversation.
-//   [np-c2.6]  a watching context renders a remote player that tap-turns on its tile at every
-//              sampled frame until that player's next position change.
+//   [np-c2.6]  a watching context draws a remote player that tap-turns exactly on its tile at
+//              every sampled frame until that player's next input is sent, and its row for the
+//              player (and, with the watcher drawing remotes, the watcher's known facing) ends
+//              facing the way the player faces.
+// A last test watches a walk that ends in a turn in place, with the watcher drawing remotes: the
+// remote ends on the tile the walker's own screen shows, facing its way, never drawn past that
+// tile or backward.
 //
 // Each test is self-contained: it launches its own browser, joins fresh players and closes the
 // browser in a `finally`, so one test runs alone after a fresh publish and no player stays
@@ -73,9 +78,17 @@ interface Hook {
   stepMs: number;
   ownEntityId: string | null;
   ownAuthTile: Tile | null;
+  ownPredictedTile: Tile | null;
   characters: HookChar[];
   rendered: { entityId: string; x: number; y: number }[];
   moveEvents: (entityId: string) => MoveEventObs[];
+  /** `watcher`: the renderer that draws remotes ('on': the watcher). */
+  clock: () => { watcher: 'on' | 'off' };
+  /** Why the last frame drew a remote where it did; `watcher` is the watcher's account (null for
+   *  a remote it does not draw), its `knownMoves` oldest first. */
+  why: (entityId: string) => {
+    watcher?: { knownMoves: { kind: string; dir: string }[] } | null;
+  } | null;
   /** The query sets the connection holds (net/worldScope.ts `describeScope`): `settled` while the
    *  own-row set and the own zone's set are applied; a zone's set carries its `character` and
    *  `move_event` queries. */
@@ -134,6 +147,8 @@ const MAX_DELAY_STEPS = INTERP_MAX_DELAY_STEPS;
 const ON_TILE_EPS = 5e-7;
 /** The fewest watcher frames the turn window must hold for np-c2.6 to have measured anything. */
 const MIN_TURN_FRAMES = 10;
+/** Consecutive watcher frames that must draw the remote on its last tile to count as at rest. */
+const REST_FRAMES = 10;
 /** How long a fresh player's zone set (its `character` and `move_event` queries) may take to
  *  apply. */
 const SCOPE_APPLY_MS = 10_000;
@@ -216,6 +231,32 @@ async function expectFreshSpawn(p: Page, label: string): Promise<void> {
     ).toBe(true);
   }
 }
+
+/** Waits until the player is at rest and its own screen draws it on its authoritative tile;
+ *  returns that tile. */
+async function ownRest(p: Page): Promise<Tile> {
+  const handle = await p.waitForFunction(
+    (eps: number) => {
+      const g = (window as unknown as HookWindow).__game();
+      const a = g.ownAuthTile;
+      const q = g.ownPredictedTile;
+      const r = g.rendered.find((e) => e.entityId === g.ownEntityId);
+      if (a === null || q === null || r === undefined || a.x !== q.x || a.y !== q.y) return false;
+      return Math.abs(r.x - a.x) <= eps && Math.abs(r.y - a.y) <= eps ? { x: a.x, y: a.y } : false;
+    },
+    ON_TILE_EPS,
+    { timeout: 10_000, polling: 'raf' },
+  );
+  return (await handle.jsonValue()) as Tile;
+}
+
+/** The watcher's known facing for `entityId` on `p`: the direction of the newest move its account
+ *  lists (null when it lists none or the remote is not drawn by the watcher). */
+const watcherFacing = (p: Page, entityId: string): Promise<string | null> =>
+  p.evaluate((id: string) => {
+    const moves = (window as unknown as HookWindow).__game().why(id)?.watcher?.knownMoves ?? [];
+    return moves[moves.length - 1]?.dir ?? null;
+  }, entityId);
 
 test.describe('np-c2 — a press of a direction the character does not face turns it first', () => {
   test('a tap of a direction the character does not face turns it on its tile, and a second tap moves it exactly one tile [np-c2.3]', async () => {
@@ -535,7 +576,7 @@ test.describe('np-c2 — a press of a direction the character does not face turn
     }
   });
 
-  test('a watcher renders a remote player that tap-turns on its tile at every sampled frame until its next position change [np-c2.6]', async () => {
+  test('a watcher draws a remote player that tap-turns exactly on its tile at every sampled frame until its next input, facing the way the player faces [np-c2.6]', async () => {
     test.setTimeout(120_000);
     const browser = await chromium.launch();
     try {
@@ -619,6 +660,20 @@ test.describe('np-c2 — a press of a direction the character does not face turn
       // Keep sampling through the continuation window plus the interpolation delay, and a step.
       await b.waitForTimeout((WINDOW_STEPS + MAX_DELAY_STEPS + 1) * stepMs);
 
+      // The facing B holds for A at the end of the turn window: its row's, and with the watcher
+      // drawing remotes, the watcher's known facing (the direction of its newest known move).
+      const aFacing = (await readWorld(a)).ownFacing;
+      const rowFacing = await b.evaluate(
+        (id: string) =>
+          (window as unknown as HookWindow).__game().characters.find((d) => d.entityId === id)
+            ?.facing ?? null,
+        aId,
+      );
+      const renderer = await b.evaluate(
+        () => (window as unknown as HookWindow).__game().clock().watcher,
+      );
+      const drawnFacing = renderer === 'on' ? await watcherFacing(b, aId) : null;
+
       // The bound: A taps East again, now facing East, and B's row for A leaves the origin.
       const secondTapAt = await b.evaluate(() => performance.now());
       await pressButton(a, 'Right');
@@ -643,7 +698,9 @@ test.describe('np-c2 — a press of a direction the character does not face turn
       if (bound === undefined) {
         throw new Error('np-c2.6: B never recorded a frame with A off its tile after the 2nd tap');
       }
-      const before = samples.filter((s) => s.t < bound.t);
+      // The frames before A sends the second tap: a renderer that draws the second tap's move
+      // from its event moves A before B's row for A changes.
+      const before = samples.filter((s) => s.t < secondTapAt);
       const drawnOff = before
         .filter(
           (s) =>
@@ -656,11 +713,21 @@ test.describe('np-c2 — a press of a direction the character does not face turn
         );
       expect(
         drawnOff.slice(0, 8),
-        `np-c2.6: until A's next position change (B's row for A left ${tileName(origin)} at ` +
-          `t=${Math.round(bound.t)}; the turn reached B at ${Math.round(sawTurnAt)}, the second ` +
-          `tap was sent at ${Math.round(secondTapAt)}), B draws A on ${tileName(origin)} at every ` +
-          `sampled frame; ${drawnOff.length} of ${before.length} frames drew it elsewhere`,
+        `np-c2.6: until A's next input is sent (at ${Math.round(secondTapAt)}; the turn reached ` +
+          `B at ${Math.round(sawTurnAt)}; B's row for A left ${tileName(origin)} at ` +
+          `t=${Math.round(bound.t)}), B draws A on ${tileName(origin)} at every sampled frame; ` +
+          `${drawnOff.length} of ${before.length} frames drew it elsewhere`,
       ).toEqual([]);
+      expect(aFacing, 'np-c2.6: A faces East after the tap').toBe('East');
+      expect(rowFacing, "np-c2.6: B's row for A ends the turn window facing as A faces").toBe(
+        aFacing,
+      );
+      if (renderer === 'on') {
+        expect(
+          drawnFacing,
+          "np-c2.6: B's watcher ends the turn window holding A facing as A faces",
+        ).toBe(aFacing);
+      }
 
       // Anti-vacuity: B sampled the turn window, and saw the turn on the origin.
       const turnWindow = before.filter((s) => s.t >= sawTurnAt && s.t < secondTapAt);
@@ -676,6 +743,204 @@ test.describe('np-c2 — a press of a direction the character does not face turn
         tileName(aAfterTurn),
         'np-c2.6: A`s authoritative tile did not change across the turn',
       ).toBe(tileName(origin));
+    } finally {
+      await browser.close();
+    }
+  });
+
+  test('a remote that walks two tiles, stops and taps a perpendicular direction is drawn ending on the tile its own screen shows, facing its way, never past that tile and never backward [wr261204-y2.13]', async () => {
+    test.setTimeout(120_000);
+    const browser = await chromium.launch();
+    try {
+      const a = await join(browser);
+      const b = await join(browser);
+      const renderer = await b.evaluate(
+        () => (window as unknown as HookWindow).__game().clock().watcher,
+      );
+      expect(['on', 'off'], 'the hook reports which renderer draws remotes').toContain(renderer);
+      test.skip(
+        renderer !== 'on',
+        'the watcher draws remotes only in a build started with VITE_MR_REMOTE_WATCHER=on',
+      );
+      await expectFreshSpawn(a, 'turn in place, A');
+      const aId = (await readWorld(a)).ownEntityId;
+      if (aId === null) throw new Error('turn in place: A has no character row');
+      const code = (await liveBindings(a)).buttons.Right[0];
+      if (code === undefined) throw new Error('turn in place: Right has no key in the live table');
+
+      // B holds A's row on the spawn facing South, and draws A at rest on it.
+      await b.waitForFunction(
+        (o: { id: string; x: number; y: number; eps: number }) => {
+          const g = (window as unknown as HookWindow).__game();
+          const c = g.characters.find((d) => d.entityId === o.id);
+          const r = g.rendered.find((d) => d.entityId === o.id);
+          return (
+            c !== undefined &&
+            c.tileX === o.x &&
+            c.tileY === o.y &&
+            c.facing === 'South' &&
+            r !== undefined &&
+            Math.abs(r.x - o.x) < o.eps &&
+            Math.abs(r.y - o.y) < o.eps
+          );
+        },
+        { id: aId, x: SPAWN.x, y: SPAWN.y, eps: ON_TILE_EPS },
+        { timeout: 30_000 },
+      );
+
+      // B's recorder, armed before A's first key: per animation frame, its row for A and the
+      // position it drew A at.
+      await b.evaluate((id: string) => {
+        const w = window as unknown as HookWindow & {
+          __turnEnd: WatchSample[];
+          __turnRec: boolean;
+        };
+        w.__turnEnd = [];
+        w.__turnRec = true;
+        const sample = (t: number): void => {
+          if (!w.__turnRec) return;
+          const g = w.__game();
+          const c = g.characters.find((d) => d.entityId === id);
+          const r = g.rendered.find((d) => d.entityId === id);
+          if (c !== undefined && r !== undefined) {
+            w.__turnEnd.push({
+              t,
+              tileX: c.tileX,
+              tileY: c.tileY,
+              facing: c.facing,
+              rx: r.x,
+              ry: r.y,
+            });
+          }
+          requestAnimationFrame(sample);
+        };
+        requestAnimationFrame(sample);
+      }, aId);
+
+      // A holds East until its row is two tiles along the corridor, releases, and comes to rest.
+      await a.bringToFront();
+      await a.keyboard.down(code);
+      try {
+        await a.waitForFunction(
+          (want: number) => {
+            const t = (window as unknown as HookWindow).__game().ownAuthTile;
+            return t !== null && t.y === 1 && t.x >= want;
+          },
+          SPAWN.x + 2,
+          { timeout: 15_000 },
+        );
+      } finally {
+        await a.keyboard.up(code);
+      }
+      const walked = await ownRest(a);
+      expect(walked.y, 'turn in place: A walked along the corridor row').toBe(CORRIDOR_Y);
+      expect(walked.x, 'ANTI-VACUITY: A walked at least 2 tiles').toBeGreaterThanOrEqual(
+        SPAWN.x + 2,
+      );
+
+      // One tap of South, perpendicular to the walk: A turns on its tile.
+      await pressButton(a, DPAD_BUTTON.South);
+      await expect
+        .poll(() => posted(a), {
+          message: 'turn in place: the tap of South turns A on its tile',
+          timeout: 8_000,
+        })
+        .toBe(`${tileName(walked)} facing South`);
+      const rest = await ownRest(a);
+      expect(rest, "turn in place: A's own screen shows it on the tile it walked to").toEqual(
+        walked,
+      );
+      const aFacing = (await readWorld(a)).ownFacing;
+
+      // B draws A at rest on that tile for REST_FRAMES consecutive frames.
+      await b.evaluate(() => {
+        (window as unknown as { __turnRun: number }).__turnRun = 0;
+      });
+      await b
+        .waitForFunction(
+          (o: { id: string; x: number; y: number; eps: number; run: number }) => {
+            const w = window as unknown as HookWindow & { __turnRun: number };
+            const r = w.__game().rendered.find((d) => d.entityId === o.id);
+            const on =
+              r !== undefined && Math.abs(r.x - o.x) <= o.eps && Math.abs(r.y - o.y) <= o.eps;
+            w.__turnRun = on ? w.__turnRun + 1 : 0;
+            return w.__turnRun >= o.run;
+          },
+          { id: aId, x: rest.x, y: rest.y, eps: ON_TILE_EPS, run: REST_FRAMES },
+          { timeout: 15_000, polling: 'raf' },
+        )
+        .catch((err: unknown) => {
+          throw new Error(
+            `turn in place: B never drew A at rest on ${tileName(rest)}: ${(err as Error).message}`,
+          );
+        });
+      // B's row for A carries the turn before B's facing is read.
+      await expect
+        .poll(
+          () =>
+            b.evaluate(
+              (id: string) =>
+                (window as unknown as HookWindow).__game().characters.find((d) => d.entityId === id)
+                  ?.facing ?? null,
+              aId,
+            ),
+          { message: "turn in place: B's row for A faces as A faces", timeout: 8_000 },
+        )
+        .toBe(aFacing);
+      const samples = await b.evaluate(() => {
+        const w = window as unknown as { __turnEnd: WatchSample[]; __turnRec: boolean };
+        w.__turnRec = false;
+        return w.__turnEnd.slice();
+      });
+
+      expect(aFacing, 'turn in place: A faces South after the tap').toBe('South');
+      expect(
+        await watcherFacing(b, aId),
+        "turn in place: B's watcher ends holding A facing as A's own row faces",
+      ).toBe(aFacing);
+
+      const along = samples.map((s) => ({ t: s.t, v: s.rx - SPAWN.x }));
+      const finalAlong = rest.x - SPAWN.x;
+      expect(along.length, 'ANTI-VACUITY: B drew A').toBeGreaterThan(0);
+      const backward = along.flatMap((cur, i) => {
+        const prev = along[i - 1];
+        return prev !== undefined && cur.v - prev.v < -1e-3
+          ? [`${prev.v.toFixed(4)} -> ${cur.v.toFixed(4)} at ${Math.round(cur.t)}`]
+          : [];
+      });
+      expect(backward, 'turn in place: B never draws A backward').toEqual([]);
+      expect(
+        along.filter((p) => p.v > finalAlong + 1e-3).map((p) => `${p.v} at ${Math.round(p.t)}`),
+        `turn in place: B never draws A past ${tileName(rest)}`,
+      ).toEqual([]);
+      const onRest = (s: WatchSample): boolean =>
+        Math.abs(s.rx - rest.x) <= ON_TILE_EPS && Math.abs(s.ry - rest.y) <= ON_TILE_EPS;
+      const last = samples[samples.length - 1];
+      expect(
+        last !== undefined && onRest(last),
+        `turn in place: the last sampled frame draws A exactly on ${tileName(rest)}: ` +
+          `${JSON.stringify(last)}`,
+      ).toBe(true);
+      const firstRest = samples.findIndex(onRest);
+      expect(
+        samples
+          .slice(firstRest)
+          .filter((s) => !onRest(s))
+          .map((s) => `(${s.rx.toFixed(4)},${s.ry.toFixed(4)}) at ${Math.round(s.t)}`),
+        `turn in place: once B draws A at rest on ${tileName(rest)} it never moves it off`,
+      ).toEqual([]);
+      const fractional = new Set(
+        along
+          .filter((p) => {
+            const f = p.v - Math.floor(p.v);
+            return f > ON_TILE_EPS && f < 1 - ON_TILE_EPS;
+          })
+          .map((p) => p.v.toFixed(6)),
+      );
+      expect(
+        fractional.size,
+        'ANTI-VACUITY: B drew A between tiles (3 distinct positions or more)',
+      ).toBeGreaterThanOrEqual(3);
     } finally {
       await browser.close();
     }

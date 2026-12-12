@@ -6,18 +6,20 @@ import {
   type Page,
   test,
 } from '@playwright/test';
+import type { RawTileMap } from '../src/render/map';
+import { safeTile, walkPath } from './controls';
 
 // Remote-walk e2e: one browser context WATCHES another walk a straight line, twice.
 //
 // The server writes a walking character's public `character` row once per step, and again on
-// the same tile (action Idle) whenever a tick finds its move queue empty. The watcher's store
-// keeps one snapshot per position (a same-tile row replaces the row and adds no snapshot), so
-// its interpolation ring (depth 4) holds four consecutive tiles. While the remote is on a
-// straight walk and its newest row is `held` (the walker still holds the key), the watcher draws
-// it past its newest tile, in the walk direction, at most half a tile and for at most
-// JITTER_IDLE_GAP_STEPS (3) x STEP_MS after the newest step arrived, so a late step does not stop
-// it. The key's release reaches the server as `release_move`, the next row is not held, and from
-// then on the remote is drawn no farther than its last tile: drawn past it, it goes back onto it.
+// the same tile (action Idle) whenever a tick finds its move queue empty. The row is the tick's
+// sample, so two steps inside one tick show as one row change. The watcher's store keeps one
+// snapshot per position (a same-tile row replaces the row and adds no snapshot), so its
+// interpolation ring (depth 4) holds distinct tiles in walk order. The build draws remotes with
+// one of two renderers (`__game().clock().watcher`): both continue a held straight walk past the
+// newest tile they hold, at most one tile, and bring the remote to rest on the walker's last
+// tile once the key's release (`release_move`) reaches them. These tests assert that flow only;
+// a bound in milliseconds on drawn motion is proved on an injected clock in the unit suites.
 //
 // 1. HELD walk (east). The walker's steps (its `enqueue_move` calls) are held, and each of the
 //    walker's own Idle rows releases one. The tick that drains a step writes the row with
@@ -29,13 +31,11 @@ import {
 //    later, the next position change two steps after the previous one. One step per Idle row,
 //    because the client sends a step behind an unanswered one once the held replies make its
 //    link measure slow (`frameLoopMaySend` in shell/movement.ts): two steps released together
-//    are drained on consecutive ticks, the watcher then reads a one-step cadence, and it draws
-//    the two-step gap after such a pair with a stand-still longer than half a step. Asserted as
-//    a precondition, so a run where the hold did not shape the stream, where a step missed two
-//    ticks, or where two steps came on consecutive ticks, cannot pass.
+//    are drained on consecutive ticks. Asserted as a precondition, so a run where the hold did
+//    not shape the stream, where a step missed two ticks, or where two steps came on
+//    consecutive ticks, cannot pass.
 // 2. UNHELD walk (back west). Localhost: a step on every tick, no Idle row between steps.
-//    It protects the one-step-per-tick stream: the ring, the order, the glide, no snap, the
-//    settle.
+//    It protects the one-step-per-tick stream: the ring, the order, the rest.
 // Both walks share the two contexts and the corridor, and each starts from rest; the hold is a
 // switch the route reads.
 //
@@ -88,8 +88,10 @@ const CORRIDOR_MIN_X = 1;
 const CORRIDOR_MAX_X = 8;
 /** The continuation window, in steps: JITTER_IDLE_GAP_STEPS (client/src/shared/interpConfig.ts). */
 const WINDOW_STEPS = 3;
-/** The adaptive interpolation delay's cap, in steps: INTERP_MAX_DELAY_STEPS (render/config.ts). */
-const MAX_DELAY_STEPS = 2.5;
+/** "Drawn on the tile", in tiles. */
+const ON_TILE_EPS = 1e-6;
+/** Consecutive watcher frames that must draw the remote on its last tile to count as at rest. */
+const REST_FRAMES = 10;
 /**
  * Read by the walker's WebSocket route on every message the page sends: when set, a step is
  * held in `heldWalkerSends` instead of reaching the server, and any other message waits behind
@@ -326,8 +328,8 @@ test.describe
       );
       const releaseAt = await watcher.evaluate(() => performance.now());
       await walker.keyboard.up(key);
-      // The walker settles, then the watcher's delayed render clock catches up and the remote
-      // stands on its last tile.
+      // The walker settles, then the watcher draws the remote at rest on the walker's last tile
+      // for REST_FRAMES consecutive frames.
       await walker.waitForFunction(
         () => {
           const g = (window as unknown as { __game: () => Snap }).__game();
@@ -338,15 +340,38 @@ test.describe
         null,
         { timeout: 10_000 },
       );
-      await watcher.waitForTimeout(8 * stepMs);
+      const end = (await snap(walker)).ownAuthTile;
+      if (end === null) throw new Error('the walker lost its character row');
+      await watcher.evaluate(() => {
+        (window as unknown as { __restRun: number }).__restRun = 0;
+      });
+      await watcher
+        .waitForFunction(
+          (a: { id: string; x: number; y: number; eps: number; run: number }) => {
+            const w = window as unknown as { __game: () => Snap; __restRun: number };
+            const r = w.__game().rendered.find((d) => d.entityId === a.id);
+            const on =
+              r !== undefined && Math.abs(r.x - a.x) <= a.eps && Math.abs(r.y - a.y) <= a.eps;
+            w.__restRun = on ? w.__restRun + 1 : 0;
+            return w.__restRun >= a.run;
+          },
+          { id: walkerId, x: end.x, y: end.y, eps: ON_TILE_EPS, run: REST_FRAMES },
+          { timeout: 10_000, polling: 'raf' },
+        )
+        .catch(async (err: unknown) => {
+          const s = await snap(watcher);
+          throw new Error(
+            `the watcher never drew the remote at rest on the walker's last tile ` +
+              `(${end.x},${end.y}): it draws ` +
+              `${JSON.stringify(s.rendered.find((r) => r.entityId === walkerId))}: ${(err as Error).message}`,
+          );
+        });
 
       const frames = await watcher.evaluate(() => {
         const w = window as unknown as { __remoteFrames: Frame[]; __remoteRec: boolean };
         w.__remoteRec = false;
         return w.__remoteFrames.slice();
       });
-      const end = (await snap(walker)).ownAuthTile;
-      if (end === null) throw new Error('the walker lost its character row');
       return { frames, start, end, dir, releaseAt, stepMs };
     }
 
@@ -362,188 +387,78 @@ test.describe
       return { tiles, arrivals, log };
     }
 
-    /**
-     * A STALLED step: one that reached the watcher more than the continuation window after the
-     * step before it. Past the window the remote correctly settles back onto its newest tile and
-     * waits there until the late step's slide starts, at most the delay cap after it arrives.
-     * That is network weather, not a defect, so the stand-still and never-backward checks skip
-     * frames inside [previous arrival + window, late arrival + delay cap].
-     */
-    function stalledIn(arrivals: readonly number[], stepMs: number): (t: number) => boolean {
-      const stalls: [number, number][] = [];
-      for (let k = 1; k < arrivals.length; k += 1) {
-        const prev = arrivals[k - 1] as number;
-        const cur = arrivals[k] as number;
-        if (cur - prev > WINDOW_STEPS * stepMs) {
-          stalls.push([prev + WINDOW_STEPS * stepMs, cur + MAX_DELAY_STEPS * stepMs]);
-        }
-      }
-      return (t) => stalls.some(([a, b]) => t >= a && t <= b);
-    }
-
-    /**
-     * The longest run of consecutive frames with an identical drawn position in [from, to],
-     * measured as last-frame time minus first-frame time; a stalled frame ends a run. Also the
-     * number of unstalled frames considered.
-     */
-    function longestStill(
-      frames: readonly Frame[],
-      from: number,
-      to: number,
-      stalled: (t: number) => boolean,
-    ): { ms: number; at: string; counted: number } {
-      const EPS = 1e-6;
-      const span = frames.filter((f) => f.t >= from && f.t <= to);
-      let runStart: Frame | undefined;
-      let best = { ms: 0, at: 'none' };
-      let counted = 0;
-      for (let i = 0; i < span.length; i += 1) {
-        const cur = span[i] as Frame;
-        if (stalled(cur.t)) {
-          runStart = undefined;
-          continue;
-        }
-        counted += 1;
-        const prev = runStart === undefined ? undefined : (span[i - 1] as Frame);
-        const same =
-          prev !== undefined &&
-          Math.abs(cur.drawn.x - prev.drawn.x) <= EPS &&
-          Math.abs(cur.drawn.y - prev.drawn.y) <= EPS;
-        if (runStart === undefined || !same) runStart = cur;
-        const ms = cur.t - runStart.t;
-        if (ms > best.ms) {
-          best = {
-            ms,
-            at: `x=${cur.drawn.x} from ${Math.round(runStart.t)} to ${Math.round(cur.t)}`,
-          };
-        }
-      }
-      return { ...best, counted };
-    }
-
-    /** Every np-a.9 assertion, and what the one-step-per-tick stream always guaranteed. */
-    function checkWalk(w: Walk, minSteps: number): { arrivals: number[]; log: string } {
-      const { frames, start, end, dir, releaseAt, stepMs } = w;
+    /** The np-a.9 flow: the rows the watcher holds, where it draws the remote, and the rest. */
+    function checkWalk(w: Walk, minSteps: number): void {
+      const { frames, start, end, dir, releaseAt } = w;
       const steps = (end.x - start.x) * dir;
       expect(steps, 'ANTI-VACUITY: the walker actually walked').toBeGreaterThanOrEqual(minSteps);
       expect(end.y, 'the walk stays on the corridor row').toBe(CORRIDOR_Y);
       expect(frames.length, 'ANTI-VACUITY: the watcher sampled frames').toBeGreaterThan(steps * 4);
 
-      // 1. The authoritative tile the watcher holds: every tile of the line, in order.
-      const { tiles, arrivals, log } = arrivalsOf(w);
+      // 1. The sampled row: tiles strictly increasing along the walk, from the start tile to the
+      //    end tile. A tick's sample can skip a tile when two steps land inside one tick.
+      const { tiles, log } = arrivalsOf(w);
+      expect(tiles[0], `the first tile the watcher holds is the start tile (${log})`).toBe(start.x);
+      expect(tiles[tiles.length - 1], `the last tile it holds is the end tile (${log})`).toBe(
+        end.x,
+      );
       expect(
-        tiles,
-        'the watcher receives each tile of the walk exactly once, in order: no tile skipped, ' +
-          'none revisited',
-      ).toEqual(Array.from({ length: steps + 1 }, (_, i) => start.x + dir * i));
-      const stalled = stalledIn(arrivals, stepMs);
+        tiles.filter((x, i) => i > 0 && (x - (tiles[i - 1] as number)) * dir <= 0),
+        `the tiles the watcher holds only advance along the walk: no step back (${log})`,
+      ).toEqual([]);
 
-      // 2. The sprite: never backwards while the key is held, never a whole tile in one
-      //    ordinary frame, and drawn BETWEEN every pair of tiles it crosses (a glide).
-      const EPS = 1e-6;
-      for (let i = 1; i < frames.length; i += 1) {
-        const prev = frames[i - 1] as Frame;
+      // 2. The sprite: on the corridor row, on tiles in walk order while the key is held, and
+      //    never more than one tile past the newest row the watcher holds.
+      const tileAlong = (x: number): number => Math.floor((x - start.x) * dir + ON_TILE_EPS);
+      const backTiles: string[] = [];
+      const ahead: string[] = [];
+      for (let i = 0; i < frames.length; i += 1) {
         const cur = frames[i] as Frame;
         expect(cur.drawn.y, 'the sprite stays on the corridor row').toBeCloseTo(CORRIDOR_Y, 6);
-        const along = (cur.drawn.x - prev.drawn.x) * dir;
-        if (cur.t <= releaseAt && !stalled(prev.t) && !stalled(cur.t)) {
-          expect(
-            along,
-            `the sprite never moves backwards while the key is held (frame ${i} at ` +
-              `${Math.round(cur.t)}: ${prev.drawn.x} → ${cur.drawn.x}; arrivals ${log})`,
-          ).toBeGreaterThanOrEqual(-EPS);
+        const past = (cur.drawn.x - cur.tile.x) * dir;
+        if (past > 1 + 1e-3) {
+          ahead.push(`${cur.drawn.x} with row ${cur.tile.x} at ${Math.round(cur.t)}`);
         }
-        // A frame shorter than half a step cannot legitimately cover a whole tile.
-        if (cur.t - prev.t < stepMs / 2) {
-          expect(
-            Math.abs(along),
-            `no snap: the sprite jumped ${along} tiles in a ${cur.t - prev.t}ms frame ` +
-              `(${prev.drawn.x} → ${cur.drawn.x})`,
-          ).toBeLessThan(1);
+        const prev = frames[i - 1];
+        if (
+          prev !== undefined &&
+          cur.t <= releaseAt &&
+          tileAlong(cur.drawn.x) < tileAlong(prev.drawn.x)
+        ) {
+          backTiles.push(`${prev.drawn.x} -> ${cur.drawn.x} at ${Math.round(cur.t)}`);
         }
       }
-      for (let k = Math.min(start.x, end.x); k < Math.max(start.x, end.x); k += 1) {
-        expect(
-          frames.some((f) => f.drawn.x > k + EPS && f.drawn.x < k + 1 - EPS),
-          `the sprite is drawn between tiles ${k} and ${k + 1} on at least one frame`,
-        ).toBe(true);
-      }
-      // After the release: at most one move back onto the last tile, at most half a tile, inside
-      // one step (a held row drew the remote at most 0.5 past its newest tile before the row that
-      // is not held arrived).
-      const backward = frames
-        .map((cur, i) => ({ cur, prev: frames[i - 1] }))
-        .filter(
-          (p): p is { cur: Frame; prev: Frame } =>
-            p.prev !== undefined &&
-            p.cur.t > releaseAt &&
-            !stalled(p.prev.t) &&
-            !stalled(p.cur.t) &&
-            (p.cur.drawn.x - p.prev.drawn.x) * dir < -EPS,
-        );
-      const settled = backward.reduce(
-        (sum, p) => sum + Math.abs(p.prev.drawn.x - p.cur.drawn.x),
-        0,
-      );
-      expect(settled, 'the settle after the release is at most half a tile').toBeLessThanOrEqual(
-        0.5 + EPS,
-      );
-      if (backward.length > 0) {
-        const first = backward[0] as { cur: Frame; prev: Frame };
-        const lastBack = backward[backward.length - 1] as { cur: Frame; prev: Frame };
-        expect(
-          lastBack.cur.t - first.prev.t,
-          `the settle after the release takes at most one step (arrivals ${log})`,
-        ).toBeLessThanOrEqual(stepMs);
-      }
+      expect(
+        backTiles,
+        `while the key is held the sprite is drawn on the walk's tiles in order (arrivals ${log})`,
+      ).toEqual([]);
+      expect(
+        ahead,
+        `the sprite is never drawn more than 1 tile past the newest row the watcher holds (arrivals ${log})`,
+      ).toEqual([]);
 
-      // 3. np-a.9: between the watcher's second authoritative position change for the walker
-      //    and the key's release, the drawn position never stands still for a step or longer.
-      const secondChange = arrivals[2];
-      if (secondChange === undefined) throw new Error('the watcher saw fewer than two changes');
-      const still = longestStill(frames, secondChange, releaseAt, stalled);
-      expect(
-        still.counted,
-        `INCONCLUSIVE: no unstalled frames between the second change and the release ` +
-          `(release ${Math.round(releaseAt)}; arrivals ${log})`,
-      ).toBeGreaterThan(1);
-      expect(
-        still.ms,
-        `np-a.9: the sprite stood still ${Math.round(still.ms)} ms (${still.at}; release ` +
-          `${Math.round(releaseAt)}; arrivals ${log})`,
-      ).toBeLessThan(stepMs);
-
-      // 4. np-a.9: within the window plus two steps after the last position change, the drawn
-      //    position equals the walker's authoritative tile and stays there.
-      const lastChange = arrivals[arrivals.length - 1] as number;
-      const restBy = lastChange + (WINDOW_STEPS + 2) * stepMs;
-      const resting = frames.filter((f) => f.t >= restBy);
-      expect(
-        resting.length,
-        `ANTI-VACUITY: frames sampled after ${Math.round(restBy)} (last change ${Math.round(lastChange)})`,
-      ).toBeGreaterThan(0);
-      for (const f of resting) {
-        expect(f.drawn.x, `on the final tile at ${Math.round(f.t)}`).toBeCloseTo(end.x, 6);
-        expect(f.drawn.y).toBeCloseTo(CORRIDOR_Y, 6);
-      }
+      // 3. The rest: the last sampled frame draws the remote exactly on the walker's last tile.
       const last = frames[frames.length - 1] as Frame;
-      expect(last.drawn.x, 'the sprite comes to rest on the final tile').toBeCloseTo(end.x, 6);
+      expect(
+        Math.abs(last.drawn.x - end.x),
+        `the sprite comes to rest exactly on the walker's last tile ${end.x} (drawn ${last.drawn.x})`,
+      ).toBeLessThanOrEqual(ON_TILE_EPS);
 
-      // 5. One snapshot per position: at some frame mid-walk the ring is four consecutive tiles.
+      // 4. One snapshot per position: at some frame mid-walk the ring is four tiles strictly
+      //    advancing along the walk (a snapshot per row update holds a tile twice).
       const rings = frames.map((f) => f.history.map((h) => h.x));
-      const consecutive = rings.filter(
-        (r) => r.length === 4 && r.every((x, i) => i === 0 || x === (r[i - 1] as number) + dir),
+      const ordered = rings.filter(
+        (r) => r.length === 4 && r.every((x, i) => i === 0 || (x - (r[i - 1] as number)) * dir > 0),
       );
       expect(
-        consecutive.length,
+        ordered.length,
         'during a straight walk the interpolation ring (depth 4) must at some frame hold four ' +
-          'CONSECUTIVE tiles. A snapshot per row update leaves it holding a tile twice. ' +
-          `Rings seen: ${[...new Set(rings.map((r) => r.join(',')))].join(' | ')}`,
+          'tiles strictly advancing along the walk. A snapshot per row update leaves it holding ' +
+          `a tile twice. Rings seen: ${[...new Set(rings.map((r) => r.join(',')))].join(' | ')}`,
       ).toBeGreaterThanOrEqual(1);
-      return { arrivals, log };
     }
 
-    test('with a step every other tick and an Idle row between steps, the remote keeps walking, never pausing 100 ms, and settles on the last tile [np-a.9]', async () => {
+    test('with a step every other tick and an Idle row between steps, the remote is drawn on the walk`s tiles in order and comes to rest on the last tile [np-a.9]', async () => {
       // The walker's steps are held for the whole walk. Once per walker frame the observer
       // releases one step, while the walker has sent a step it has not released and the walker's
       // own row is an Idle row that no release has used. With one step in flight the client
@@ -685,18 +600,16 @@ test.describe
         `PRECONDITION: a step missed two ticks inside the checked span (gaps ` +
           `${missedTwo.join(', ')}; arrivals ${log})`,
       ).toEqual([]);
-      // The checked span holds a whole gap between two changes only if the third change reaches
-      // the watcher at or before the key release; otherwise the bound below checks part of one
-      // gap, cut short by the release.
+      // The held walk shows at least two whole gaps between changes only if the third change
+      // reaches the watcher at or before the key release.
       const thirdChange = arrivals[3];
       expect(
         thirdChange ?? Number.POSITIVE_INFINITY,
         `INCONCLUSIVE: the key was released before the third position change (release ` +
           `${Math.round(releaseAt)}; arrivals ${log})`,
       ).toBeLessThanOrEqual(releaseAt);
-      // Two changes on consecutive ticks are not this stream: the stand-still after such a pair
-      // runs to one step, not half a step. Every gap between two changes ending by the release
-      // is checked.
+      // Two changes on consecutive ticks are not this stream. Every gap between two changes
+      // ending by the release is checked.
       const consecutiveTicks: string[] = [];
       for (let k = 2; k < arrivals.length; k += 1) {
         const at = arrivals[k] as number;
@@ -711,29 +624,377 @@ test.describe
           `(gaps ${consecutiveTicks.join(', ')}; arrivals ${log})`,
       ).toEqual([]);
 
-      // np-a.9 for this stream. np-a.3 states the bound for exactly this stream (steps two
-      // STEP_MS apart with same-tile Idle rows between them): no interval of 100 ms (STEP_MS / 2)
-      // or more standing still. np-a.9's own "STEP_MS or longer" reads 183 ms of stand-still per
-      // tile as a pass, so this bound, between the second authoritative position change and the
-      // release (stalls exempt, as in checkWalk), is what proves the remote keeps walking on
-      // this stream. Measured: 17 to 50 ms; 117 to 133 ms on the first checked tile for a
-      // renderer that never continues a walk; 183 to 200 ms on every tile for a store that keeps
-      // a snapshot per same-tile row.
-      const secondChange = arrivals[2];
-      if (secondChange === undefined) throw new Error('the watcher saw fewer than two changes');
-      const still = longestStill(frames, secondChange, releaseAt, stalledIn(arrivals, stepMs));
-      expect(
-        still.ms,
-        `the sprite stood still ${Math.round(still.ms)} ms (${still.at}; release ` +
-          `${Math.round(releaseAt)}; arrivals ${log})`,
-      ).toBeLessThan(stepMs / 2);
-
       checkWalk(w, 6);
     });
 
-    test('with a step every tick, the remote advances one tile per step, gliding, the ring holds four consecutive tiles, and it settles on the last tile [np-a.9]', async () => {
+    test('with a step every tick, the remote is drawn on the walk`s tiles in order, the ring holds four tiles in walk order, and it comes to rest on the last tile [np-a.9]', async () => {
       holdWalkerSends = false;
       const w = await walk('ArrowLeft', 5); // (7,1) -> (2,1); (1,1) ahead is walkable
       checkWalk(w, 5);
     });
   });
+
+// A walk that ends at a wall or on a warp, watched by a second player, with the watcher drawing
+// remotes. Each test launches its own browser with two fresh players (both spawn on (1,1) in
+// zone 0) and closes it in a `finally`. The watcher records, on every animation frame from before
+// the walker's first key, where it draws the walker (`rendered`) and its row for the walker.
+//
+// WORLD FACTS (asserted at runtime, loudly): (0,1), west of the corridor, is not walkable; column
+// x=1 is safe for y=2..4 and (1,5) is a warp source into another zone.
+
+/** The slice of `__game()` the walk-end tests read. */
+interface EndHook {
+  map: RawTileMap;
+  ownEntityId: string | null;
+  ownAuthTile: Tile | null;
+  ownPredictedTile: Tile | null;
+  ownSync: { zoneId: number } | null;
+  presenceCount: number;
+  characters: { entityId: string; zoneId: number; tileX: number; tileY: number }[];
+  rendered: { entityId: string; x: number; y: number }[];
+  clock: () => { watcher: 'on' | 'off' };
+}
+type EndWindow = { __game: () => EndHook };
+
+/** One watcher frame: where it draws the walker (null when it does not) and its row for it. */
+interface EndFrame {
+  t: number;
+  drawn: Tile | null;
+  row: { zoneId: number; x: number; y: number } | null;
+}
+
+/** How long the walker keeps its key down after it reaches the tile beside the wall. */
+const HOLD_INTO_WALL_MS = 600;
+/** The warp source in zone 0 the warp walk ends on. */
+const WARP_FROM: Tile = { x: 1, y: 5 };
+const SPAWN: Tile = { x: CORRIDOR_MIN_X, y: CORRIDOR_Y };
+
+const endSnap = (p: Page): Promise<Omit<EndHook, 'clock'>> =>
+  p.evaluate(() => {
+    const g = (window as unknown as EndWindow).__game();
+    return {
+      map: g.map,
+      ownEntityId: g.ownEntityId,
+      ownAuthTile: g.ownAuthTile,
+      ownPredictedTile: g.ownPredictedTile,
+      ownSync: g.ownSync,
+      presenceCount: g.presenceCount,
+      characters: g.characters,
+      rendered: g.rendered,
+    };
+  });
+
+/** Two fresh players in two contexts of `browser`, joined, each counting two players. */
+async function twoPlayers(browser: Browser): Promise<{ walker: Page; watcher: Page }> {
+  const pages: Page[] = [];
+  for (let i = 0; i < 2; i += 1) {
+    const p = await (await browser.newContext()).newPage();
+    await p.goto('/');
+    await ready(p);
+    pages.push(p);
+  }
+  for (const p of pages) {
+    await p.waitForFunction(
+      () => (window as unknown as EndWindow).__game().presenceCount === 2,
+      null,
+      { timeout: 30_000 },
+    );
+  }
+  return { walker: pages[0] as Page, watcher: pages[1] as Page };
+}
+
+/** Skips the test unless the watcher's build draws remotes with the watcher. */
+async function skipUnlessWatcher(p: Page): Promise<void> {
+  const flag = await p.evaluate(() => (window as unknown as EndWindow).__game().clock().watcher);
+  expect(['on', 'off'], 'the hook reports which renderer draws remotes').toContain(flag);
+  test.skip(
+    flag !== 'on',
+    'the watcher draws remotes only in a build started with VITE_MR_REMOTE_WATCHER=on',
+  );
+}
+
+/** Waits until the watcher holds the walker's row on `tile` and draws it at rest there. */
+async function drawnAtRest(watcher: Page, id: string, tile: Tile): Promise<void> {
+  await watcher.waitForFunction(
+    (a: { id: string; x: number; y: number; eps: number }) => {
+      const g = (window as unknown as EndWindow).__game();
+      const c = g.characters.find((d) => d.entityId === a.id);
+      const r = g.rendered.find((d) => d.entityId === a.id);
+      return (
+        c !== undefined &&
+        c.tileX === a.x &&
+        c.tileY === a.y &&
+        r !== undefined &&
+        Math.abs(r.x - a.x) <= a.eps &&
+        Math.abs(r.y - a.y) <= a.eps
+      );
+    },
+    { id, x: tile.x, y: tile.y, eps: ON_TILE_EPS },
+    { timeout: 15_000 },
+  );
+}
+
+/** Starts the watcher's per-frame recorder for the walker `id`. */
+async function recordEnd(watcher: Page, id: string): Promise<void> {
+  await watcher.evaluate((entityId: string) => {
+    const w = window as unknown as EndWindow & { __endFrames: EndFrame[]; __endRec: boolean };
+    w.__endFrames = [];
+    w.__endRec = true;
+    const sample = (t: number): void => {
+      if (!w.__endRec) return;
+      const g = w.__game();
+      const c = g.characters.find((d) => d.entityId === entityId);
+      const r = g.rendered.find((d) => d.entityId === entityId);
+      w.__endFrames.push({
+        t,
+        drawn: r === undefined ? null : { x: r.x, y: r.y },
+        row: c === undefined ? null : { zoneId: c.zoneId, x: c.tileX, y: c.tileY },
+      });
+      requestAnimationFrame(sample);
+    };
+    requestAnimationFrame(sample);
+  }, id);
+}
+
+/** Stops the recorder and returns its frames. */
+const stopEnd = (watcher: Page): Promise<EndFrame[]> =>
+  watcher.evaluate(() => {
+    const w = window as unknown as { __endFrames: EndFrame[]; __endRec: boolean };
+    w.__endRec = false;
+    return w.__endFrames.slice();
+  });
+
+/** Waits until the walker is at rest and its own screen draws it on its authoritative tile;
+ *  returns that tile. */
+async function ownRest(walker: Page): Promise<Tile> {
+  const handle = await walker.waitForFunction(
+    (eps: number) => {
+      const g = (window as unknown as EndWindow).__game();
+      const a = g.ownAuthTile;
+      const q = g.ownPredictedTile;
+      const r = g.rendered.find((e) => e.entityId === g.ownEntityId);
+      if (a === null || q === null || r === undefined || a.x !== q.x || a.y !== q.y) return false;
+      return Math.abs(r.x - a.x) <= eps && Math.abs(r.y - a.y) <= eps ? { x: a.x, y: a.y } : false;
+    },
+    ON_TILE_EPS,
+    { timeout: 10_000, polling: 'raf' },
+  );
+  return (await handle.jsonValue()) as Tile;
+}
+
+/** Waits until the watcher draws the walker on `tile` for REST_FRAMES consecutive frames. */
+async function restOnWatcher(watcher: Page, id: string, tile: Tile): Promise<void> {
+  await watcher.evaluate(() => {
+    (window as unknown as { __endRun: number }).__endRun = 0;
+  });
+  await watcher.waitForFunction(
+    (a: { id: string; x: number; y: number; eps: number; run: number }) => {
+      const w = window as unknown as EndWindow & { __endRun: number };
+      const r = w.__game().rendered.find((d) => d.entityId === a.id);
+      const on = r !== undefined && Math.abs(r.x - a.x) <= a.eps && Math.abs(r.y - a.y) <= a.eps;
+      w.__endRun = on ? w.__endRun + 1 : 0;
+      return w.__endRun >= a.run;
+    },
+    { id, x: tile.x, y: tile.y, eps: ON_TILE_EPS, run: REST_FRAMES },
+    { timeout: 15_000, polling: 'raf' },
+  );
+}
+
+/** The drawn distance from `start` along the walk, in tiles, of every frame that draws the
+ *  walker. */
+const alongOf = (
+  frames: readonly EndFrame[],
+  axis: 'x' | 'y',
+  start: number,
+  dir: 1 | -1,
+): { t: number; v: number }[] =>
+  frames.flatMap((f) => (f.drawn === null ? [] : [{ t: f.t, v: (f.drawn[axis] - start) * dir }]));
+
+/** Every pair of consecutive drawn frames where the walker goes back by more than 1e-3 tile. */
+const backwardIn = (along: readonly { t: number; v: number }[]): string[] =>
+  along.flatMap((cur, i) => {
+    const prev = along[i - 1];
+    return prev !== undefined && cur.v - prev.v < -1e-3
+      ? [`${prev.v.toFixed(4)} -> ${cur.v.toFixed(4)} at ${Math.round(cur.t)}`]
+      : [];
+  });
+
+/** How many distinct positions between two tiles the watcher drew. */
+const fractionalCount = (along: readonly { t: number; v: number }[]): number =>
+  new Set(
+    along
+      .filter((p) => {
+        const f = p.v - Math.floor(p.v);
+        return f > ON_TILE_EPS && f < 1 - ON_TILE_EPS;
+      })
+      .map((p) => p.v.toFixed(6)),
+  ).size;
+
+test.describe('remote walk end — the watcher draws a walk that stops at a wall or a warp', () => {
+  test('a remote that walks into a wall and keeps its key down is drawn ending on the tile its own screen shows, never past it and never backward [wr261204-y2.13]', async () => {
+    test.setTimeout(120_000);
+    const browser = await chromium.launch();
+    try {
+      const { walker, watcher } = await twoPlayers(browser);
+      await skipUnlessWatcher(watcher);
+      const w0 = await endSnap(walker);
+      const walkerId = w0.ownEntityId;
+      if (walkerId === null) throw new Error('the walker has no character row');
+      expect(w0.ownAuthTile, 'precondition: the walker spawns on (1,1)').toEqual(SPAWN);
+      const start: Tile = { x: CORRIDOR_MIN_X + 3, y: CORRIDOR_Y };
+      for (let x = CORRIDOR_MIN_X; x <= start.x; x += 1) {
+        expect(
+          safeTile(w0.map, { x, y: CORRIDOR_Y }),
+          `precondition: (${x},${CORRIDOR_Y}) is safe to walk`,
+        ).toBe(true);
+      }
+      const wall = { x: CORRIDOR_MIN_X - 1, y: CORRIDOR_Y };
+      expect(
+        w0.map.walkable[wall.y * w0.map.width + wall.x],
+        `precondition: (${wall.x},${wall.y}), west of the corridor, is a wall`,
+      ).not.toBe(true);
+      expect(await walkPath(walker, ['East', 'East', 'East'], 'to the walk start')).toBe('arrived');
+      expect((await endSnap(walker)).ownAuthTile, 'the walk starts on (4,1)').toEqual(start);
+      await drawnAtRest(watcher, walkerId, start);
+
+      await recordEnd(watcher, walkerId);
+      // The walker's window keeps focus for the whole hold: a blur releases held keys.
+      await walker.bringToFront();
+      await walker.keyboard.down('ArrowLeft');
+      let releaseAt = Number.POSITIVE_INFINITY;
+      try {
+        await walker.waitForFunction(
+          (x: number) => (window as unknown as EndWindow).__game().ownAuthTile?.x === x,
+          CORRIDOR_MIN_X,
+          { timeout: 20_000 },
+        );
+        // The key stays down HOLD_INTO_WALL_MS more, timed on the walker's own frames.
+        await walker.evaluate(
+          (ms: number) =>
+            new Promise<void>((resolve) => {
+              const t0 = performance.now();
+              const tick = (): void => {
+                if (performance.now() - t0 >= ms) resolve();
+                else requestAnimationFrame(tick);
+              };
+              requestAnimationFrame(tick);
+            }),
+          HOLD_INTO_WALL_MS,
+        );
+        releaseAt = await watcher.evaluate(() => performance.now());
+      } finally {
+        await walker.keyboard.up('ArrowLeft');
+      }
+      const rest = await ownRest(walker);
+      expect(rest, "the walker's own screen shows it at rest beside the wall").toEqual(SPAWN);
+      await restOnWatcher(watcher, walkerId, rest).catch(async (err: unknown) => {
+        const s = await endSnap(watcher);
+        throw new Error(
+          `the watcher never drew the walker at rest on (${rest.x},${rest.y}): it draws ` +
+            `${JSON.stringify(s.rendered.find((r) => r.entityId === walkerId))}: ${(err as Error).message}`,
+        );
+      });
+      const frames = await stopEnd(watcher);
+
+      const along = alongOf(frames, 'x', start.x, -1);
+      const finalAlong = start.x - rest.x;
+      expect(along.length, 'ANTI-VACUITY: the watcher drew the walker').toBeGreaterThan(0);
+      expect(backwardIn(along), 'the watcher never draws the walker backward').toEqual([]);
+      expect(
+        along.filter((p) => p.v > finalAlong + 1e-3).map((p) => `${p.v} at ${Math.round(p.t)}`),
+        'the watcher never draws the walker past the tile beside the wall',
+      ).toEqual([]);
+      const last = frames[frames.length - 1];
+      expect(last?.drawn, 'the last sampled frame draws the walker').not.toBeNull();
+      expect(
+        Math.abs((last?.drawn?.x ?? Number.NaN) - rest.x) <= ON_TILE_EPS &&
+          Math.abs((last?.drawn?.y ?? Number.NaN) - rest.y) <= ON_TILE_EPS,
+        `the last sampled frame draws the walker exactly on (${rest.x},${rest.y}): ` +
+          `${JSON.stringify(last)}`,
+      ).toBe(true);
+      expect(
+        fractionalCount(along),
+        'ANTI-VACUITY: the watcher drew the walker between tiles (3 distinct positions or more)',
+      ).toBeGreaterThanOrEqual(3);
+      expect(
+        frames.filter((f) => f.t > releaseAt && f.drawn !== null).length,
+        "ANTI-VACUITY: the watcher sampled a frame after the walker's release",
+      ).toBeGreaterThanOrEqual(1);
+    } finally {
+      await browser.close();
+    }
+  });
+
+  test('a remote that walks onto a warp tile leaves the watching screen, never drawn past the warp tile and never backward [wr261204-y2.13]', async () => {
+    test.setTimeout(120_000);
+    const browser = await chromium.launch();
+    try {
+      const { walker, watcher } = await twoPlayers(browser);
+      await skipUnlessWatcher(watcher);
+      const w0 = await endSnap(walker);
+      const walkerId = w0.ownEntityId;
+      if (walkerId === null) throw new Error('the walker has no character row');
+      expect(w0.ownAuthTile, 'precondition: the walker spawns on (1,1)').toEqual(SPAWN);
+      expect(w0.map.zone_id, 'precondition: the walker spawns in zone 0').toBe(0);
+      for (let y = SPAWN.y + 1; y < WARP_FROM.y; y += 1) {
+        expect(safeTile(w0.map, { x: WARP_FROM.x, y }), `precondition: (1,${y}) is safe`).toBe(
+          true,
+        );
+      }
+      const warp = (w0.map.warps ?? []).find(
+        (w) => w.from.x === WARP_FROM.x && w.from.y === WARP_FROM.y,
+      );
+      if (warp === undefined) throw new Error('precondition: zone 0 has a warp on (1,5)');
+      expect(warp.to_zone, 'precondition: the warp on (1,5) leads into another zone').not.toBe(
+        w0.map.zone_id,
+      );
+      await drawnAtRest(watcher, walkerId, SPAWN);
+
+      await recordEnd(watcher, walkerId);
+      // The walker's window keeps focus for the whole hold: a blur releases held keys.
+      await walker.bringToFront();
+      await walker.keyboard.down('ArrowDown');
+      try {
+        await walker.waitForFunction(
+          (zone: number) => (window as unknown as EndWindow).__game().ownSync?.zoneId === zone,
+          warp.to_zone,
+          { timeout: 20_000 },
+        );
+      } finally {
+        await walker.keyboard.up('ArrowDown');
+      }
+      await watcher
+        .waitForFunction(
+          (id: string) =>
+            !(window as unknown as EndWindow).__game().rendered.some((e) => e.entityId === id),
+          walkerId,
+          { timeout: 15_000, polling: 'raf' },
+        )
+        .catch((err: unknown) => {
+          throw new Error(
+            `the walker warped out of zone 0 and the watcher still draws it: ${(err as Error).message}`,
+          );
+        });
+      const frames = await stopEnd(watcher);
+
+      const along = alongOf(frames, 'y', SPAWN.y, 1);
+      const warpAlong = WARP_FROM.y - SPAWN.y;
+      expect(along.length, 'ANTI-VACUITY: the watcher drew the walker').toBeGreaterThan(0);
+      expect(backwardIn(along), 'the watcher never draws the walker backward').toEqual([]);
+      expect(
+        along.filter((p) => p.v > warpAlong + 1e-3).map((p) => `${p.v} at ${Math.round(p.t)}`),
+        'the watcher never draws the walker past the warp tile',
+      ).toEqual([]);
+      expect(
+        frames[frames.length - 1]?.drawn,
+        "the walker has left the watcher's drawn entities at the last sampled frame",
+      ).toBeNull();
+      expect(
+        fractionalCount(along),
+        'ANTI-VACUITY: the watcher drew the walker between tiles (3 distinct positions or more)',
+      ).toBeGreaterThanOrEqual(3);
+    } finally {
+      await browser.close();
+    }
+  });
+});

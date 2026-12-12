@@ -614,6 +614,7 @@ describe('shell/devHooks: snapshot()', () => {
       deltaMs: null,
       samples: 0,
       playback: 'adaptive',
+      watcher: 'off',
     });
   });
 
@@ -633,6 +634,7 @@ describe('shell/devHooks: snapshot()', () => {
       deltaMs: 1000 / 60,
       samples: 1,
       playback: 'adaptive',
+      watcher: 'off',
     });
   });
 
@@ -1521,7 +1523,15 @@ describe('shell/devHooks: snapshot().why', () => {
     m.session.store.upsertCharacter(whyRow(BIG_A, 3, 4), 1_000);
     m.movement.stepWorldFrame(1_000);
     const w = whyOf(m, BIG_A);
-    expect(Object.keys(w).sort()).toEqual(['branch', 'delayMs', 'lastCause', 'row', 'rows']);
+    expect(Object.keys(w).sort()).toEqual([
+      'branch',
+      'delayMs',
+      'lastCause',
+      'row',
+      'rows',
+      'watcher',
+    ]);
+    expect(w.watcher, 'not drawn by a watcher').toBeNull();
     expect(Object.keys(w.row).sort()).toEqual([
       'action',
       'facing',
@@ -1839,6 +1849,220 @@ describe('shell/devHooks: snapshot().why', () => {
     expect(w.branch).toBe('hold');
     expect(w.lastCause).toEqual({ at: 1_100, from: 'place', to: 'hold', cause: 'clock' });
     expect(frameOf(w)).toEqual(await frameAccount(m, BIG_A));
+  });
+});
+
+describe('shell/devHooks: snapshot().why under the remote watcher', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  const WATCHER_BRANCHES: readonly string[] = [
+    'known',
+    'implied',
+    'withdraw',
+    'stand',
+    'place',
+    'reduced-motion',
+  ];
+
+  /** One write sample on the boot zone with stamp = arrival: the server clock reads local time,
+   *  and Delta is the frame floor. */
+  async function sampleClock(m: Loaded): Promise<void> {
+    const { serverClock } = await import('./battleFrame');
+    const drawn = m.movement.rawMap.zone_id;
+    serverClock.offerRow(
+      { kind: 'update', fromZoneId: drawn },
+      { zoneId: drawn, writtenAtMs: 1_000n, moveStartedAtMs: 1_000n },
+      1_000,
+      drawn,
+    );
+  }
+
+  /** BIG_A walks East from (3,4) to (4,4) with its key held, then releases on (4,4): rows and the
+   *  stop delivered at their arrival times, a world frame every 20 ms from 1_020 to `until`. */
+  function walkAndStop(m: Loaded, until: number): void {
+    const arrivals: { at: number; apply: () => void }[] = [
+      {
+        at: 1_020,
+        apply: () =>
+          m.session.store.upsertCharacter(
+            whyRow(BIG_A, 3, 4, {
+              facing: 'East',
+              action: 'Walking',
+              moveStartedAtMs: 900n,
+              writtenAtMs: 1_000n,
+              held: true,
+            }),
+            1_020,
+          ),
+      },
+      {
+        at: 1_270,
+        apply: () =>
+          m.session.store.upsertCharacter(
+            whyRow(BIG_A, 4, 4, {
+              facing: 'East',
+              action: 'Walking',
+              moveStartedAtMs: 1_200n,
+              writtenAtMs: 1_250n,
+              held: true,
+            }),
+            1_270,
+          ),
+      },
+      {
+        at: 1_450,
+        apply: () =>
+          m.session.store.addMoveEvent(
+            {
+              entityId: BIG_A,
+              zoneId: 0,
+              seq: 3n,
+              kind: 'StopReleased',
+              dir: 'East',
+              fromX: 4,
+              fromY: 4,
+              fromSlotMs: 1_400n,
+              prevDir: 'East',
+              acceptedAtMs: 1_420n,
+            },
+            1_450,
+          ),
+      },
+    ];
+    for (let now = 1_020; now <= until; now += 20) {
+      while (arrivals.length > 0 && (arrivals[0]?.at ?? Number.POSITIVE_INFINITY) <= now) {
+        arrivals.shift()?.apply();
+      }
+      m.movement.stepWorldFrame(now);
+    }
+  }
+
+  it('a remote walked by rows and one event reports its watcher: moves, implied tile, held, stamps, Delta, target and render time [wr261204-y2.7]', async () => {
+    vi.stubEnv('VITE_MR_REMOTE_WATCHER', 'on');
+    const m = await fresh();
+    await sampleClock(m);
+    walkAndStop(m, 1_500);
+    const w = whyOf(m, BIG_A);
+    expect(w.watcher, 'drawn by the watcher').not.toBeNull();
+    const wt = w.watcher!;
+    expect(Object.keys(wt).sort()).toEqual([
+      'deltaMs',
+      'held',
+      'heldSetBy',
+      'impliedTile',
+      'knownMoves',
+      'renderTimeMs',
+      'stamps',
+      'targetMs',
+    ]);
+    expect(wt.held).toBe(false);
+    expect(wt.heldSetBy).toBe('StopReleased');
+    expect(wt.stamps).toStrictEqual({
+      rowSlotMs: 1_200,
+      rowWrittenAtMs: 1_250,
+      eventFromSlotMs: 1_400,
+      eventAcceptedAtMs: 1_420,
+    });
+    expect(wt.deltaMs, 'the frame`s Delta, as clock() reads it').toBe(
+      m.hooks.snapshot().clock().deltaMs,
+    );
+    // Server time is local time: the target is the frame clock less Delta less the flat buffer of 10 ms.
+    expect(wt.targetMs).toBeCloseTo(1_500 - wt.deltaMs - 10, 6);
+    expect(typeof wt.renderTimeMs).toBe('number');
+    expect(w.delayMs).toBeCloseTo(1_500 - wt.renderTimeMs, 6);
+    expect(wt.impliedTile === null || typeof wt.impliedTile.x === 'number').toBe(true);
+  });
+
+  it('each known move reports its kind, direction, tiles, slot, scheduled start and duration, compressed and implied [wr261204-y2.7]', async () => {
+    vi.stubEnv('VITE_MR_REMOTE_WATCHER', 'on');
+    const m = await fresh();
+    await sampleClock(m);
+    walkAndStop(m, 1_500);
+    const moves = whyOf(m, BIG_A).watcher!.knownMoves;
+    expect(moves.length).toBeGreaterThan(0);
+    for (const move of moves) {
+      expect(Object.keys(move).sort()).toEqual([
+        'compressed',
+        'dir',
+        'durationMs',
+        'fromX',
+        'fromY',
+        'implied',
+        'kind',
+        'slotMs',
+        'startMs',
+        'toX',
+        'toY',
+      ]);
+    }
+    const step = moves.find((mv) => mv.kind === 'step' && !mv.implied);
+    expect(step, 'the step from (3,4) to (4,4)').toBeDefined();
+    expect(step).toMatchObject({
+      kind: 'step',
+      dir: 'East',
+      fromX: 3,
+      fromY: 4,
+      toX: 4,
+      toY: 4,
+      slotMs: 1_200,
+      implied: false,
+    });
+    // The row arrived after its slot began: the step started late, over 0.9 of 200 ms.
+    expect(step!.startMs).toBeGreaterThan(1_200);
+    expect(step!.compressed).toBe(true);
+    expect(step!.durationMs).toBeCloseTo(0.9 * 200, 6);
+  });
+
+  it('branch and lastCause stay top-level, the branch is the watcher`s, and they match the resolver`s account [wr261204-y2.7]', async () => {
+    vi.stubEnv('VITE_MR_REMOTE_WATCHER', 'on');
+    const m = await fresh();
+    await sampleClock(m);
+    walkAndStop(m, 1_500);
+    const w = whyOf(m, BIG_A);
+    expect(Object.keys(w).sort()).toEqual([
+      'branch',
+      'delayMs',
+      'lastCause',
+      'row',
+      'rows',
+      'watcher',
+    ]);
+    expect(WATCHER_BRANCHES).toContain(w.branch);
+    expect(Object.keys(w.lastCause).sort()).toEqual(['at', 'cause', 'from', 'to']);
+    expect(frameOf(w)).toEqual(await frameAccount(m, BIG_A));
+  });
+
+  it('the watcher answer is plain data: it survives a JSON round trip and holds no bigint [wr261204-y2.7]', async () => {
+    vi.stubEnv('VITE_MR_REMOTE_WATCHER', 'on');
+    const m = await fresh();
+    await sampleClock(m);
+    walkAndStop(m, 1_500);
+    const w = whyOf(m, BIG_A);
+    expect(w.watcher).not.toBeNull();
+    expect(JSON.parse(JSON.stringify(w))).toStrictEqual(w);
+    expect(bigintsIn(w)).toBe(0);
+  });
+
+  it('with the watcher flag off, watcher is null for a remote drawn on the clock playback [wr261204-y2.7]', async () => {
+    vi.stubEnv('VITE_MR_REMOTE_PLAYBACK', 'clock');
+    const m = await fresh();
+    await sampleClock(m);
+    walkAndStop(m, 1_500);
+    const w = whyOf(m, BIG_A);
+    expect(w.watcher).toBeNull();
+    expect(['interpolate', 'hold', 'continue', 'slew', 'place', 'reduced-motion']).toContain(
+      w.branch,
+    );
+  });
+
+  it('clock() reports the watcher flag: off by default, on with VITE_MR_REMOTE_WATCHER=on [wr261204-y2.7]', async () => {
+    const off = await fresh();
+    expect(off.hooks.snapshot().clock().watcher).toBe('off');
+    vi.stubEnv('VITE_MR_REMOTE_WATCHER', 'on');
+    const on = await fresh();
+    expect(on.hooks.snapshot().clock().watcher).toBe('on');
   });
 });
 

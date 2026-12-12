@@ -1369,6 +1369,132 @@ describe('shell/movement', () => {
     });
   });
 
+  describe('stepWorldFrame under the remote watcher', () => {
+    const WATCHER_BRANCHES: readonly string[] = [
+      'known',
+      'implied',
+      'withdraw',
+      'stand',
+      'place',
+      'reduced-motion',
+    ];
+
+    async function loadWatcher() {
+      vi.stubEnv('VITE_MR_REMOTE_WATCHER', 'on');
+      const m = await fresh();
+      const bf = await import('./battleFrame');
+      const rr = await import('../render/renderResolver');
+      return { m, bf, rr };
+    }
+
+    /** One write sample of `zoneId` stamped at its arrival: the server clock reads local time. */
+    function sampleClock(bf: typeof import('./battleFrame'), zoneId: number): void {
+      bf.serverClock.offerRow(
+        { kind: 'update', fromZoneId: zoneId },
+        { zoneId, writtenAtMs: BigInt(T0 - 1_000), moveStartedAtMs: BigInt(T0 - 1_000) },
+        T0 - 1_000,
+        zoneId,
+      );
+    }
+
+    /** A remote's held walk: `first` arriving at T0, `second` one tile on at T0 + 270, its slot
+     *  at T0 + 200; a world frame every 20 ms from T0 to `until`. */
+    function heldWalk(
+      m: Loaded,
+      zoneId: number,
+      first: Tile,
+      second: Tile,
+      facing: WasmDirection,
+      until: number,
+    ): void {
+      const row = (t: Tile, slot: number, written: number): StoreCharacter =>
+        remote({
+          zoneId,
+          tileX: t.x,
+          tileY: t.y,
+          facing,
+          action: 'Walking',
+          held: true,
+          moveStartedAtMs: BigInt(slot),
+          writtenAtMs: BigInt(written),
+        });
+      m.session.store.upsertCharacter(row(first, T0 - 200, T0 - 150), T0);
+      let secondIn = false;
+      for (let now = T0; now <= until; now += 20) {
+        if (!secondIn && now >= T0 + 270) {
+          m.session.store.upsertCharacter(row(second, T0 + 200, T0 + 250), T0 + 270);
+          secondIn = true;
+        }
+        m.mv.stepWorldFrame(now);
+      }
+    }
+
+    // kills: a watcher built only when the playback flag selects the clock, or a resolver without the store feed
+    it('with VITE_MR_REMOTE_WATCHER=on and the playback variable unset, the world frame draws a remote through the watcher on a clock reading', async () => {
+      expect(import.meta.env.VITE_MR_REMOTE_PLAYBACK, 'the variable is unset').toBeUndefined();
+      const { m, bf, rr } = await loadWatcher();
+      expect(m.config.REMOTE_PLAYBACK, 'fixture: the playback flag is the default').toBe(
+        'adaptive',
+      );
+      sampleClock(bf, 0);
+      const resolve = vi.spyOn(rr.RenderResolver.prototype, 'resolve');
+      heldWalk(m, 0, { x: 5, y: 5 }, { x: 6, y: 5 }, 'East', T0 + 400);
+      const drawn = entity(m.mv.lastRendered, REMOTE);
+      expect(drawn, 'the remote is drawn').toBeDefined();
+      const why = rr.whyRemote(drawn!);
+      expect(why?.watcher, 'a watcher account').toBeDefined();
+      expect(WATCHER_BRANCHES).toContain(why?.branch);
+      // The row after the first watcher frame reached the watcher through the store feed.
+      expect(why?.watcher?.stamps.rowSlotMs).toBe(T0 + 200);
+      expect(why?.watcher?.stamps.rowWrittenAtMs).toBe(T0 + 250);
+      const input = resolve.mock.calls.at(-1)?.[0];
+      expect(input?.timeline, 'a clock reading reaches resolve').toEqual({
+        serverNowMs: T0 + 400,
+        deltaMs: m.mv.frameMs(),
+      });
+      expect(typeof input?.isWarp).toBe('function');
+      expect(input?.isWarp?.(1, 5), 'zone 0`s warp tile').toBe(true);
+      expect(input?.isWarp?.(2, 5)).toBe(false);
+    });
+
+    // kills: isWarp not passed to resolve, or read from another zone's map
+    it('a remote that stepped onto a warp tile with its key held is not continued off it', async () => {
+      const { m, bf, rr } = await loadWatcher();
+      m.mv.setRawMapZoneForTest(1);
+      const map = m.mv.rawMap;
+      expect(isWarp(map, 1, 5), 'fixture: (1,5) is zone 1`s warp tile').toBe(true);
+      expect(openTile(map, 1, 6), 'fixture: the tile past it is open').toBe(true);
+      sampleClock(bf, 1);
+      heldWalk(m, 1, { x: 1, y: 4 }, { x: 1, y: 5 }, 'South', T0 + 1_000);
+      const drawn = entity(m.mv.lastRendered, REMOTE);
+      expect(rr.whyRemote(drawn!)?.watcher, 'drawn by the watcher').toBeDefined();
+      expect([drawn?.x, drawn?.y], 'standing on the warp tile').toEqual([1, 5]);
+    });
+
+    // positive control: the same held walk ending one tile short of the warp is continued onto it
+    it('the same held walk ending on an open tile before the warp is continued one tile', async () => {
+      const { m, bf } = await loadWatcher();
+      m.mv.setRawMapZoneForTest(1);
+      sampleClock(bf, 1);
+      heldWalk(m, 1, { x: 1, y: 3 }, { x: 1, y: 4 }, 'South', T0 + 1_000);
+      const drawn = entity(m.mv.lastRendered, REMOTE);
+      expect(drawn?.x).toBe(1);
+      expect(drawn?.y).toBeCloseTo(5, 9);
+    });
+
+    // kills: the interpolation gap recorded as Delta + STEP_MS under the watcher
+    it("records the frame's Delta + the flat buffer of 10 ms as the interpolation gap on a completed window", async () => {
+      const { m, bf } = await loadWatcher();
+      const t = fakeTelemetry();
+      m.mv.adoptTelemetry(t.telemetry);
+      join(m);
+      sampleClock(bf, 0);
+      m.session.store.upsertCharacter(remote({ writtenAtMs: BigInt(T0 - 1_000) }), T0 - 1_000);
+      for (let i = 0; i < 26; i += 1) m.mv.stepWorldFrame(T0 + 40 * i);
+      expect(t.args('recordInterpGap')).toStrictEqual([40 + 10]); // Delta 40 + INTERP_FLAT_BUFFER_MS 10
+    });
+  });
+
   describe('switchZone', () => {
     // kills: a switch that redraws, rebuilds or reports the zone already drawn
     it('a switch to the zone already drawn does nothing', async () => {
