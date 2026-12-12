@@ -1894,6 +1894,74 @@ what confirmed reads protect is not measured here ("Not measured").
 
 `confirmed-reads-off: go`
 
+## Link profiles: committed traces a rig cell replays
+
+**What this records.** The uneven links a rig cell can run on are committed files, so two builds
+compared on one link meet the same delays walk for walk. The set below is synthetic; the
+experiment that uses it to choose `Delta`'s percentile has not run ("Not measured").
+
+A profile is a pair of traces in the format of `docs/net-capture.md`, one for the uplink and one
+for the downlink, under `client/e2e/net-profiles/`. Each synthetic trace is 120 s long with one
+row every 50 ms (20 Hz); a message takes the delay of the last row at or before the trace time it
+is sent at, and the trace wraps at its end. Every profile has a tuning pair and a held-out pair,
+which differ only in their seeds; the 20 files have 20 different seeds (1204000 to 1204043).
+
+| Profile      | Generator (up / down)   | Parameters                                                                                              | In the committed files                                                               |
+| ------------ | ----------------------- | ------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `heavy-tail` | `heavy-tail` both ways  | 40 ms base, 10 ms jitter; 4 samples in 100 add a spike of 20 ms ÷ a uniform draw, at most 400 ms          | median 45 ms, 95th percentile 50 ms, largest 443 to 447 ms; 16 to 26 spikes of 100 ms or more a file |
+| `bursty`     | `bursty` both ways      | good 30 ms, bad 150 ms, 15 ms jitter; a good period lasts 6 s on average, a bad one 2 s                   | 12 to 15 bad periods a file, 1.8 to 2.9 s long on average, 21 to 34 % of the time     |
+| `ramp`       | `ramp` both ways        | 4 s at 30 ms, 3 s climbing to 180 ms, 3 s draining back, 10 ms jitter                                     | median 59 to 61 ms, 95th percentile 172 to 173 ms                                    |
+| `loss-stall` | `loss-stall` / `steady` | 40 ms base, 8 ms jitter; the uplink is held for 200 to 400 ms about every 5 s; the downlink is never held | 22 holds in each uplink file, 200 to 400 ms long                                     |
+| `step`       | `step` both ways        | 30 ms base, 10 ms jitter, 90 ms more from trace time 60 s on                                             | 30 to 40 ms before 60 s; 120 to 130 ms from 60 s on                                  |
+
+- **A hold** delays a message sent at one of its sample instants until the hold ends, so
+  everything sent in it comes out together and in order, as after a retransmission. A message
+  sent between two samples takes the earlier sample's delay, so it comes out up to 50 ms after
+  the hold ends.
+- **The step** is in the trace, not in the cell: a walk reading from before 60 s meets the low
+  latency, one from after it the high latency, and one that spans the end of the trace meets the
+  jump back down.
+- **Regeneration.** A synthetic file's header names its generator, parameters and seed, and
+  `generateTrace` builds the file again from those alone, byte for byte: the generators use only
+  exactly rounded operations (the four arithmetic ones, square root, remainder, rounding and
+  minimum; no exponential, logarithm or power) on two seeded streams (one draw of jitter per
+  sample, and the shape's own draws), rounded to a microsecond.
+  `node scripts/net-profiles.mjs check` and the node tests fail when a file differs from its
+  regeneration; the node tests also fail when a file differs from the spec `profileSpecs()`
+  lists for it. `node scripts/net-profiles.mjs profiles` writes the set.
+- **Recorded profiles: none committed.** The sessions of `docs/net-capture.md` go under
+  `client/e2e/net-profiles/recorded/`; `recordedSplit` takes the first day's one-way files (`d1-…`)
+  as tuning and the second day's (`d2-…`) as held-out.
+- **Tuning against held-out.** `splitProblems` refuses a held-out trace that has a tuning trace's
+  rows, shares a source with one (a transform of it, its source, or another transform of the same
+  session) or shares a generator seed with one. It reads the hashes each header names, so a chain
+  through a trace that is in neither set is not seen.
+
+### How a cell replays a profile
+
+`createProfileLink` (`scripts/net-profiles.mjs`) makes one link for the cell, and
+`routeThroughLink` (`client/e2e/netProfiles.ts`) puts each page's socket on it: a pair of in-order
+lanes per page, the uplink lane reading the profile's `up` trace and the downlink lane its `down`
+trace. Every timer and clock read is the lane's.
+
+`startWalk(k)` restarts every lane of the cell at one instant. A message sent after the call, x ms
+after that instant, takes the delay at trace time k × W + x, modulo the trace's 120 s, where W is
+the profile's walk window: 7 s for every profile of the set. Walk k therefore reads the same
+stretch of the trace on both pages and in every run, whatever was sent before it. With W = 7 s
+the offsets repeat every 120 walks, so walk 120 reads what walk 0 read.
+
+One thing carries over a walk's start: a lane never delivers a message before one sent ahead of
+it, so a message still in a lane holds back a later one that drew a shorter delay. `startWalk`
+returns `carriedMs`, the time until the last message already in any lane is due. Seen once, in a
+two-page run of three short walks on `loss-stall` and on `bursty` (two contexts, each routed
+through one link, the walker holding a key for two tiles): 26 to 45 ms, one downlink delay,
+since the server's rows never stop, and 149 ms after a walk that ended in a `bursty` bad period.
+
+When a page's socket closes, the route closes its other side with the same code and reason and
+drops that socket's messages still in the lanes; the page's next socket uses the same lanes, and
+its first messages wait their turn behind the dropped ones' delivery times. The pages are closed
+before the link: a closed link's lanes refuse a send.
+
 ## How to repeat
 
 Everything ran from scratch worktrees of the commit. Neither the probe, the module change nor
@@ -2078,6 +2146,9 @@ bundled against the slice's `client/src/module_bindings`.
 
 ## Not measured
 
+- **`Delta`'s percentile.** `DELTA_PERCENTILE` is 95. The paired runs of 75, 90 and 95 on the
+  profiles of "Link profiles" have not been made, so there is no table of what a lower
+  percentile gains in delay and costs in overshoots, recoils and stand-stills.
 - **The watcher on a link.** `remoteTimeline.ts` is proved on an injected clock and by the
   two-browser flow tests with the flag on. The rig has not run it: A's keydown to B's first
   pixel, excess stand-stills, recoils per 100 stops and turns, the stall rows and the lost
