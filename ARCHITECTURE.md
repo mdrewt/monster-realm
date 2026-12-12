@@ -1707,6 +1707,8 @@ callbacks.
 flushes once per burst, and the predictor reconciles against a consistent snapshot.
 `net/rowConvert.ts` and `convert/convert.ts` convert SDK rows (tagged unions,
 `bigint` ids) into store and wasm shapes, explicitly and without abstraction.
+Every row cast in `wireTables` (`net/connection.ts`) names an SDK row type that
+`net/rowConvert.ts` exports beside its converter; `wireTables` declares no copy of one.
 
 Views behave differently from tables on the client. None of the module's views
 declares a primary key, so the SDK never fires `onUpdate` for a view row: a change

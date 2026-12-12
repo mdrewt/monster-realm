@@ -587,10 +587,9 @@ export function evolutionPathRowToStore(row: SdkEvolutionPathRow): StoreEvolutio
 
 // --- M12d: player_conversation / player_quest / heal_location_row / npc converters ----
 
-// Rows now arrive through the owner-scoped `my_conversation`
-// VIEW binding — structurally identical to the old table row (the view returns
-// Option<PlayerConversation>), so this converter is unchanged.
-interface SdkPlayerConversation {
+// Rows arrive through the owner-scoped `my_conversation` VIEW binding; the view
+// returns Option<PlayerConversation>, so a row has the `player_conversation` table's fields.
+export interface SdkPlayerConversation {
   readonly ownerIdentity: { toHexString(): string };
   readonly npcEntityId: bigint;
   readonly currentNodeId: string;
@@ -851,7 +850,7 @@ export function playerQuestRowToStore(row: SdkPlayerQuest): StorePlayerQuest {
   };
 }
 
-interface SdkHealLocationRow {
+export interface SdkHealLocationRow {
   readonly locationId: number;
   readonly zoneId: number;
   readonly tileX: number;
@@ -878,7 +877,7 @@ export function healLocationRowToStore(row: SdkHealLocationRow): StoreHealLocati
   };
 }
 
-interface SdkNpcRow {
+export interface SdkNpcRow {
   readonly entityId: bigint;
   readonly npcId: string;
   readonly zoneId: number;

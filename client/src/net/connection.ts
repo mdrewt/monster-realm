@@ -68,8 +68,11 @@ import {
   type SdkBattleChallengeRow,
   type SdkCharacterRow,
   type SdkEvolutionPathRow,
+  type SdkHealLocationRow,
   type SdkItemRowRow,
   type SdkMoveEventRow,
+  type SdkNpcRow,
+  type SdkPlayerConversation,
   type SdkPlayerRow,
   type SdkPlayerWalletRow,
   type SdkProfileRow,
@@ -660,22 +663,17 @@ export function connect(opts: ConnectionOptions): Connection {
     // (viewDelete.test.ts): remove ONLY when the deleted row matches the
     // currently-stored one — otherwise it is the old-version half of an update
     // pair and the just-applied new row must survive.
-    type SdkConversationRow = {
-      ownerIdentity: { toHexString(): string };
-      npcEntityId: bigint;
-      currentNodeId: string;
-    };
     conn.db.my_conversation.onInsert(
       recoverViewsOnThrow((_ctx, row) => {
         store.upsertConversation(
-          playerConversationRowToStore(row as unknown as SdkConversationRow),
+          playerConversationRowToStore(row as unknown as SdkPlayerConversation),
         );
         batcher.schedule();
       }),
     );
     conn.db.my_conversation.onDelete(
       recoverViewsOnThrow((_ctx, row) => {
-        const deleted = playerConversationRowToStore(row as unknown as SdkConversationRow);
+        const deleted = playerConversationRowToStore(row as unknown as SdkPlayerConversation);
         if (shouldRemoveOnViewDelete(store.ownConversation(deleted.ownerIdentity), deleted)) {
           store.removeConversation(deleted.ownerIdentity);
         }
@@ -683,29 +681,21 @@ export function connect(opts: ConnectionOptions): Connection {
       }),
     );
 
-    type SdkHealRow = {
-      locationId: number;
-      zoneId: number;
-      tileX: number;
-      tileY: number;
-      costItemId?: number;
-      costQty: number;
-      cooldownMs: number;
-      costCurrency: bigint;
-    };
-    const ingestHealLocation = (row: SdkHealRow): void => {
+    const ingestHealLocation = (row: SdkHealLocationRow): void => {
       store.upsertHealLocation(healLocationRowToStore(row));
       batcher.schedule();
     };
     conn.db.heal_location_row.onInsert(
-      recoverViewsOnThrow((_ctx, row) => ingestHealLocation(row as unknown as SdkHealRow)),
+      recoverViewsOnThrow((_ctx, row) => ingestHealLocation(row as unknown as SdkHealLocationRow)),
     );
     conn.db.heal_location_row.onUpdate(
-      recoverViewsOnThrow((_ctx, _old, row) => ingestHealLocation(row as unknown as SdkHealRow)),
+      recoverViewsOnThrow((_ctx, _old, row) =>
+        ingestHealLocation(row as unknown as SdkHealLocationRow),
+      ),
     );
     conn.db.heal_location_row.onDelete(
       recoverViewsOnThrow((_ctx, row) => {
-        store.removeHealLocation((row as unknown as SdkHealRow).locationId);
+        store.removeHealLocation((row as unknown as SdkHealLocationRow).locationId);
         batcher.schedule();
       }),
     );
@@ -726,18 +716,6 @@ export function connect(opts: ConnectionOptions): Connection {
       }),
     );
 
-    type SdkNpcRow = {
-      entityId: bigint;
-      npcId: string;
-      zoneId: number;
-      homeX: number;
-      homeY: number;
-      wanderRadius: number;
-      dialogueTreeId: string;
-      // The NpcInteraction tagged union as the SDK delivers
-      // it — normalized (totally, AC-16) by npcRowToStore.
-      interaction: { tag: string; value?: number };
-    };
     const ingestNpc = (row: SdkNpcRow): void => {
       store.upsertNpc(npcRowToStore(row));
       batcher.schedule();
