@@ -15,18 +15,21 @@
 //! display-name mirror and are exercised directly by ranking_tests.rs via
 //! `super::`.
 //!
-//! This module also owns `leaderboard_top`, the leaderboard's membership. The
-//! four crate-visible `profile` writers — `apply_pvp_rating`, `rekey_profile`,
-//! `move_profile` and `anonymize_display_names` — end their profile writes with
-//! `refresh_leaderboard_top`, a full rescan that leaves exactly the top
-//! `LEADERBOARD_TOP_K` identities in the table. `get_or_init_profile` inserts
-//! too, but it is private and reached only through the first two, so its insert
-//! is always followed by their rescan.
+//! This module also owns `leaderboard_top`, the leaderboard's membership: after
+//! every transaction that writes `profile`, the table holds exactly the top
+//! `game_core::LEADERBOARD_TOP_K` identities in `game_core::ladder_order`.
+//! `rekey_profile`, `move_profile` and `anonymize_display_names` end their
+//! profile writes with `refresh_leaderboard_top`, a full rescan.
+//! `apply_pvp_rating` rescans too, unless `settle_keeps_membership` shows the
+//! two rows it wrote cannot have changed the membership. `get_or_init_profile`
+//! inserts, but it is private and reached only through `apply_pvp_rating` and
+//! `rekey_profile`, so its insert is always followed by their check or rescan.
 
 use crate::guards::{log_reject, validate_name};
 use crate::schema::{leaderboard_top, player, profile, Battle, LeaderboardTop, Player, Profile};
-use game_core::BattleOutcome;
+use game_core::{ladder_order, BattleOutcome, LadderEntry, LEADERBOARD_TOP_K};
 use spacetimedb::{Identity, ReducerContext, Table};
+use std::cmp::Ordering;
 use std::collections::BTreeSet;
 
 /// Find-or-insert the `profile` row for `identity` — the total seam that
@@ -95,7 +98,8 @@ fn live_player_name(ctx: &ReducerContext, identity: Identity) -> Option<String> 
 /// (`guards::is_ranked_pvp` — wild and practice self-battles never rate,
 /// RL-6) AND the outcome is decisive. Profile rows are updated in place,
 /// NEVER deleted (RL-2). After both writes the leaderboard membership is
-/// rescanned; the early returns write no profile and rescan nothing.
+/// rescanned, unless `settle_keeps_membership` shows the two written rows left
+/// it as it is; the early returns write no profile and rescan nothing.
 pub(crate) fn apply_pvp_rating(ctx: &ReducerContext, battle: &Battle) {
     if !crate::guards::is_ranked_pvp(battle) {
         return;
@@ -117,17 +121,20 @@ pub(crate) fn apply_pvp_rating(ctx: &ReducerContext, battle: &Battle) {
         game_core::compute_rating_update(winner.rating, loser.rating);
     // Saturating counters: the cap is unreachable (u32::MAX games) but keeps
     // the increment panic-free, mirroring the rating field's saturating policy.
-    ctx.db.profile().identity().update(Profile {
+    let winner = ctx.db.profile().identity().update(Profile {
         rating: new_winner_rating,
         wins: winner.wins.saturating_add(1),
         ..winner
     });
-    ctx.db.profile().identity().update(Profile {
+    let loser = ctx.db.profile().identity().update(Profile {
         rating: new_loser_rating,
         losses: loser.losses.saturating_add(1),
         ..loser
     });
-    refresh_leaderboard_top(ctx);
+    let members = usize::try_from(ctx.db.leaderboard_top().count()).unwrap_or(usize::MAX);
+    if !settle_keeps_membership([&winner, &loser], last_member(ctx).as_ref(), members) {
+        refresh_leaderboard_top(ctx);
+    }
 }
 
 /// Rename the caller's display name. The single client-callable
@@ -334,50 +341,71 @@ pub(crate) fn anonymize_display_names(ctx: &ReducerContext, owner: Identity) {
 
 // --- leaderboard membership (`leaderboard_top`) -----------------------------
 
-/// How many profiles `leaderboard_top` holds. The client's
-/// `ui/leaderboardModel.ts` `LEADERBOARD_TOP_K` is the same number: the board
-/// lists exactly the members, plus the caller's own row marked `100+` when it
-/// is not one.
-pub(crate) const LEADERBOARD_TOP_K: usize = 100;
-
-/// Pure core of the membership: the identities of at most `k` of `profiles`,
-/// in ladder order (rank 1 first). Average O(n): a selection partitions out
-/// the first `k`, and only those are sorted.
-///
-/// The ladder order is rating descending, then name ascending, then identity
-/// ascending — total, since the identity is the primary key. Names compare by
-/// UTF-16 code units, which is the order of JavaScript's `<` that the client's
-/// `ui/leaderboardModel.ts` `compareProfiles` ranks with (Rust's byte order
-/// disagrees for a supplementary-plane letter against one in U+E000..U+FFFF,
-/// and `guards::validate_name` admits both). `Identity`'s `Ord` is its u256
-/// value, which is the client's fixed-width hex-string order.
-pub(crate) fn top_identities(mut profiles: Vec<Profile>, k: usize) -> Vec<Identity> {
-    let ladder = |a: &Profile, b: &Profile| {
-        b.rating
-            .cmp(&a.rating)
-            .then_with(|| a.name.encode_utf16().cmp(b.name.encode_utf16()))
-            .then_with(|| a.identity.cmp(&b.identity))
-    };
-    if profiles.len() > k {
-        profiles.select_nth_unstable_by(k, ladder);
-        profiles.truncate(k);
+/// A `profile` row is a ladder entry. `Identity`'s `Ord` is its u256 value,
+/// which is the order of the fixed-width hex strings the client ranks by.
+impl LadderEntry for Profile {
+    type Identity = Identity;
+    fn rating(&self) -> i32 {
+        self.rating
     }
-    profiles.sort_unstable_by(ladder);
-    profiles.into_iter().map(|p| p.identity).collect()
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn identity(&self) -> &Identity {
+        &self.identity
+    }
 }
 
-/// Rewrite `leaderboard_top` to the true top `LEADERBOARD_TOP_K` profiles,
-/// from a full rescan of `profile`. Every transaction that writes `profile`
-/// calls this after its last write, as do `init` and `sync_content`, so after
-/// any commit the table holds exactly the members. Only rows that left are
+/// Pure core of a settle's membership check: true when the two `written`
+/// profile rows leave `leaderboard_top` as it is, so no rescan is due.
+///
+/// `last_member` is the member that ranks last among the members' `profile`
+/// rows as stored after the write (`None`: no member, or a member with no
+/// profile row), and `members` is how many rows the table holds. The
+/// membership holds when the table is full and both written rows rank below
+/// `last_member`: neither is a member then (a member never ranks below the
+/// last one), so every member's row is as it stood, and every other profile
+/// already ranked below them.
+pub(crate) fn settle_keeps_membership(
+    written: [&Profile; 2],
+    last_member: Option<&Profile>,
+    members: usize,
+) -> bool {
+    members == LEADERBOARD_TOP_K
+        && last_member.is_some_and(|last| {
+            written
+                .iter()
+                .all(|row| ladder_order(*row, last) == Ordering::Greater)
+        })
+}
+
+/// The member that ranks last, from one point read of `profile` per
+/// `leaderboard_top` row: at most `LEADERBOARD_TOP_K` reads, whatever the
+/// number of profiles. `None` when the table is empty or a member has no
+/// profile row.
+fn last_member(ctx: &ReducerContext) -> Option<Profile> {
+    ctx.db
+        .leaderboard_top()
+        .iter()
+        .map(|member| ctx.db.profile().identity().find(member.identity))
+        .collect::<Option<Vec<Profile>>>()?
+        .into_iter()
+        .max_by(ladder_order)
+}
+
+/// Rewrite `leaderboard_top` to the true top `LEADERBOARD_TOP_K` profiles in
+/// ladder order, from a full rescan of `profile`. A transaction that writes
+/// `profile` calls this after its last write, as do `init` and `sync_content`;
+/// a settle calls it unless `settle_keeps_membership` holds. So after any
+/// commit the table holds exactly the members. Only rows that left are
 /// deleted and only rows that entered are inserted: a rescan that changes no
 /// membership writes nothing, because every write reaches each client's join
-/// subscription. O(profiles) per call, by design: profile writes come at human
-/// rates (first ratings, settles, claims, deletions).
+/// subscription. O(profiles) per call.
 pub(crate) fn refresh_leaderboard_top(ctx: &ReducerContext) {
     let mut entering: BTreeSet<Identity> =
-        top_identities(ctx.db.profile().iter().collect(), LEADERBOARD_TOP_K)
+        game_core::ladder_top(ctx.db.profile().iter().collect(), LEADERBOARD_TOP_K)
             .into_iter()
+            .map(|profile| profile.identity)
             .collect();
     let held: Vec<Identity> = ctx
         .db

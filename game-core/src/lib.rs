@@ -90,7 +90,10 @@ pub use quest::{
 pub use raising::{
     focus_train, is_cooldown_ready, FocusTrainError, FocusTrainResult, CARE_COOLDOWN_MS,
 };
-pub use ranking::{apply_elo, compute_rating_update, INITIAL_RATING};
+pub use ranking::{
+    apply_elo, compute_rating_update, ladder_order, ladder_top, LadderEntry, INITIAL_RATING,
+    LEADERBOARD_TOP_K,
+};
 pub use tactics::{
     find_path, load_battle_maps, load_tactics_items, load_tactics_skills, load_tactics_species,
     load_tactics_tuning, load_tactics_zones, parse_battle_map, resolve_attack, run_golden,

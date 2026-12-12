@@ -1,9 +1,17 @@
-//! Ranked-ladder rating rules: a pure, deterministic
+//! Ranked-ladder rules: the rating update and the ladder order.
+//!
+//! The rating update is a pure, deterministic
 //! integer linear approximation of Elo. No floats (determinism),
 //! no ambient entropy, no clock — identical inputs always yield identical
 //! deltas (RL-12). `compute_rating_update` is the SSOT for applying a delta
 //! to a winner/loser rating pair; the server shell never does rating
 //! arithmetic (functional-core discipline).
+//!
+//! The ladder order (`ladder_order`) and the leaderboard's size
+//! (`LEADERBOARD_TOP_K`) are the one rule the server's membership table and
+//! the client's board both rank by.
+
+use core::cmp::Ordering;
 
 /// Starting rating for every new profile (RL-4). The SSOT: the server's
 /// `get_or_init_profile` seeds from this constant, never the bare literal.
@@ -59,6 +67,47 @@ pub fn compute_rating_update(winner_rating: i32, loser_rating: i32) -> (i32, i32
         winner_rating.saturating_add(d),
         loser_rating.saturating_sub(d),
     )
+}
+
+/// How many profiles the leaderboard holds: the server's `leaderboard_top`
+/// membership and the rows the client's board ranks.
+pub const LEADERBOARD_TOP_K: usize = 100;
+
+/// A row the ladder ranks: a server `profile` row, or the client's copy of one.
+pub trait LadderEntry {
+    /// Breaks a full tie on rating and name. Two rows of one ladder never
+    /// share an identity (it is the profile's primary key), which makes the
+    /// order total.
+    type Identity: Ord;
+    fn rating(&self) -> i32;
+    fn name(&self) -> &str;
+    fn identity(&self) -> &Self::Identity;
+}
+
+/// The ladder order: `Less` when `a` ranks above `b`. Rating descending, then
+/// name ascending, then identity ascending.
+///
+/// Names compare by UTF-16 code units, the order of JavaScript's `<`. Rust's
+/// string order (UTF-8 bytes) disagrees for a supplementary-plane letter
+/// against one in U+E000..U+FFFF, and a player may choose either.
+#[must_use]
+pub fn ladder_order<E: LadderEntry>(a: &E, b: &E) -> Ordering {
+    b.rating()
+        .cmp(&a.rating())
+        .then_with(|| a.name().encode_utf16().cmp(b.name().encode_utf16()))
+        .then_with(|| a.identity().cmp(b.identity()))
+}
+
+/// The first `k` of `entries` in ladder order, rank 1 first. Average O(n): a
+/// selection partitions out the first `k`, and only those are sorted.
+#[must_use]
+pub fn ladder_top<E: LadderEntry>(mut entries: Vec<E>, k: usize) -> Vec<E> {
+    if entries.len() > k {
+        entries.select_nth_unstable_by(k, ladder_order);
+        entries.truncate(k);
+    }
+    entries.sort_unstable_by(ladder_order);
+    entries
 }
 
 // ===========================================================================

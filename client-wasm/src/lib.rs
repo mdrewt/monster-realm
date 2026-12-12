@@ -311,6 +311,62 @@ pub fn max_trade_monsters_per_side() -> u32 {
     game_core::MAX_TRADE_MONSTERS_PER_SIDE as u32
 }
 
+/// How many profiles the leaderboard holds, single-sourced from `game-core` so
+/// the client's board never hard-codes it.
+#[wasm_bindgen]
+#[must_use]
+pub fn leaderboard_top_k() -> u32 {
+    game_core::LEADERBOARD_TOP_K as u32
+}
+
+/// One profile row as the client holds it, in the shape `game-core`'s ladder
+/// order reads. The identity key is the identity string's UTF-16 code units
+/// (JavaScript's `<`, which for the client's fixed-width hex identities is the
+/// server's identity order), then the row's index, so rows equal in rating,
+/// name and identity keep their input order.
+struct LadderRow<'a> {
+    rating: i32,
+    name: &'a str,
+    identity: (Vec<u16>, u32),
+}
+
+impl game_core::LadderEntry for LadderRow<'_> {
+    type Identity = (Vec<u16>, u32);
+    fn rating(&self) -> i32 {
+        self.rating
+    }
+    fn name(&self) -> &str {
+        self.name
+    }
+    fn identity(&self) -> &Self::Identity {
+        &self.identity
+    }
+}
+
+/// The indices of the client's profile rows in `game-core`'s ladder order,
+/// rank 1 first. Row `i` is `(ratings[i], names[i], identities[i])`; the rows
+/// ranked are the ones all three arrays have (the client builds the three from
+/// one list). Every row is returned: the caller cuts the board at
+/// `leaderboard_top_k()`. A lone surrogate in a string arrives as U+FFFD; a
+/// name or identity the server stores never holds one.
+#[wasm_bindgen]
+#[must_use]
+pub fn ladder_sorted(ratings: Vec<i32>, names: Vec<String>, identities: Vec<String>) -> Vec<u32> {
+    let rows: Vec<LadderRow<'_>> = (0u32..)
+        .zip(ratings.iter().zip(names.iter().zip(identities.iter())))
+        .map(|(index, (&rating, (name, identity)))| LadderRow {
+            rating,
+            name,
+            identity: (identity.encode_utf16().collect(), index),
+        })
+        .collect();
+    let every_row = rows.len();
+    game_core::ladder_top(rows, every_row)
+        .into_iter()
+        .map(|row| row.identity.1)
+        .collect()
+}
+
 /// The protocol number this client build speaks, single-sourced from `game-core`. A server
 /// records the same constant of its own build in its `module_info` row.
 #[wasm_bindgen]
