@@ -1945,7 +1945,8 @@ describe('shell/devHooks: snapshot().moveEvents', () => {
 
   it('answers only the exact decimal id: every other spelling or type of a held id is empty, never a throw [wr261204-x3.3]', async () => {
     const m = await fresh();
-    // Id 7: the padded, signed, hex, suffixed and numeric spellings below all normalise to it.
+    // Id 7 is held. None of the ids below is its exact decimal string '7'; some of them are ones
+    // a BigInt parse reads as 7 (' 7 ', '7 ', '007', '+7', '0x7' and the number 7).
     m.session.store.upsertCharacter(character(7n, 1, 1), 1_000);
     m.session.store.addMoveEvent(moveEvent(7n), 1_100);
     expect(m.hooks.snapshot().moveEvents('7'), 'the exact id answers').toHaveLength(1);

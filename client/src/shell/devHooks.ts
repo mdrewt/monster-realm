@@ -106,15 +106,18 @@ export function snapshot() {
         },
       };
     },
-    // The move events the store keeps for one character, oldest first: one per change in its
-    // input, as the server published it when it accepted the input. The `character` row is the
-    // zone tick's sample of the walk, so two inputs accepted between two ticks show there as one
-    // change; each has its own event here. Seqs and stamps are decimal strings. The id is matched
-    // as `why` matches it; any other id answers an empty list.
+    // The move events the store keeps for one character, oldest first: a change in its input,
+    // as the server published it when it accepted the input. The `character` row is the zone
+    // tick's sample of the walk, so two inputs accepted between two ticks show there as one
+    // change, while each change the server published has its own event here. The server
+    // publishes a change only while the character's event budget pays for it (a stop always),
+    // and the store keeps the newest few of a character whose row it holds. Seqs and stamps are
+    // decimal strings. The id is matched as `why` matches it; any other id answers an empty
+    // list.
     moveEvents: (entityId: string) => {
-      const held = [...store.characters()].find((c) => c.row.entityId.toString() === entityId);
-      if (held === undefined) return [];
-      return store.moveEvents(held.row.entityId).map((e) => ({
+      const character = [...store.characters()].find((c) => c.row.entityId.toString() === entityId);
+      if (character === undefined) return [];
+      return store.moveEvents(character.row.entityId).map((e) => ({
         zoneId: e.zoneId,
         seq: e.seq.toString(),
         kind: e.kind,

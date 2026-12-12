@@ -773,8 +773,8 @@ test.describe
       // THE BUDGET: a gated 1s hold issues ~1 first step + ~5 continuations = ~6 sends. 12 is
       // 2x headroom for jitter and the reconcile-divergence emitter, and still ~5x below the
       // storm the narrow mutant produces. `ΔmoveRejectCount === 0` is the healthy-contract
-      // half: a client that only sends when the server owes nothing is NEVER queue-full
-      // rejected, so any rejection at all means the gate is leaking.
+      // half: a client that only sends when the server owes nothing is NEVER refused, so any
+      // rejection at all means the gate is leaking.
       await recenter(page, 1);
       const g0 = await snap(page);
       expect(
@@ -907,10 +907,9 @@ test.describe
     test('G: across a held walk and a warp, every position the own row shows arrives with the drained queue and the ack of the step that made it', async () => {
       // The server publishes position, remaining queue and accepted seq in ONE character
       // row write. A write split in two would show the client an in-between row:
-      // the new tile with the drained step still queued (it is replayed on top of itself:
-      // a one-tile overshoot and pull-back), or the ack ahead of the tile. An in-page
-      // recorder reads the own row once per animation frame, which is finer than the
-      // server's write cadence, and keeps every distinct state it sees.
+      // the new tile without the ack of the step that made it, or the ack ahead of the
+      // tile. An in-page recorder reads the own row once per animation frame, which is
+      // finer than the server's write cadence, and keeps every distinct state it sees.
       //
       // The path: (1,1) south down the zone-0 x=1 column to (1,5), the warp tile to zone 1.
       await recenter(page, 1, 'South');

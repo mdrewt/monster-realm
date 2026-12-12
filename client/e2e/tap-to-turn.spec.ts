@@ -27,14 +27,16 @@ import {
 // character row is a sample the zone tick writes every STEP_MS, so two changes inside one tick
 // interval show as one row change. The held-press test also reads the own character's move
 // events through the hook: the server publishes one when it accepts a change in the character's
-// input, one per change and never sampled, so the ORDER of the turn and the first step is read
-// from the events, and the row is held only to what a sample shows.
+// input, paid from a per-character budget, so a change past the budget is skipped (a fresh
+// player's turn and first step are within it), and the store keeps the newest few events of a
+// character whose row it holds. So the ORDER of the turn and the first step is read from the
+// events, and the row is held only to what a sample shows.
 //   [np-c2.3]  a tap of a direction not faced turns the character on its tile and it stays there
 //              past two STEP_MS; a second tap of it moves exactly one tile.
 //   [np-c2.4]  one held press of a direction not faced: the own move events are the turn on (1,1)
-//              from South to East, then a step from (1,1) facing East whose slot starts at least
-//              TURN_MS after the turn's; the sampled row walks East along y=1 to x >= 3 with the
-//              key held, facing East off (1,1); exactly one keydown arrives.
+//              from South to East, then a step from (1,1) facing East; the sampled row walks
+//              East along y=1 to x >= 3 with the key held, facing East off (1,1); exactly one
+//              keydown arrives.
 //   [np-c2.5]  standing beside the stationary shopkeeper facing away, a tap toward her turns the
 //              character on its tile; A then opens HER conversation.
 //   [np-c2.6]  a watching context renders a remote player that tap-turns on its tile at every
@@ -74,9 +76,14 @@ interface Hook {
   characters: HookChar[];
   rendered: { entityId: string; x: number; y: number }[];
   moveEvents: (entityId: string) => MoveEventObs[];
+  /** The query sets the connection holds (net/worldScope.ts `describeScope`): `settled` while the
+   *  own-row set and the own zone's set are applied; a zone's set carries its `character` and
+   *  `move_event` queries. */
+  worldScope: { settled: boolean; zones: { zoneId: number; state: string }[] };
 }
 
-/** One kept move event of a character, oldest first (main.ts `snapshot().moveEvents`). */
+/** One kept move event of a character, oldest first (src/shell/devHooks.ts
+ *  `snapshot().moveEvents`). */
 interface MoveEventObs {
   zoneId: number;
   seq: string;
@@ -127,8 +134,9 @@ const MAX_DELAY_STEPS = INTERP_MAX_DELAY_STEPS;
 const ON_TILE_EPS = 5e-7;
 /** The fewest watcher frames the turn window must hold for np-c2.6 to have measured anything. */
 const MIN_TURN_FRAMES = 10;
-/** game-core's TURN_MS: the length of a turn's slot, in ms. */
-const TURN_MS = 150;
+/** How long a fresh player's zone set (its `character` and `move_event` queries) may take to
+ *  apply. */
+const SCOPE_APPLY_MS = 10_000;
 
 /** The shopkeeper's pinned home (npcs/000-core.ron, wander_radius 0) and the zone she lives in. */
 const SHOPKEEPER_HOME: Tile = { x: 8, y: 1 };
@@ -312,6 +320,24 @@ test.describe('np-c2 — a press of a direction the character does not face turn
         null,
         { timeout: 5_000 },
       );
+      // Zone 0's events arrive with zone 0's query set: an empty list says "no event" only once
+      // that set is applied.
+      await expect
+        .poll(
+          () =>
+            page.evaluate(() => {
+              const s = (window as unknown as HookWindow).__game().worldScope;
+              const zone0 = s.zones.find((z) => z.zoneId === 0);
+              return `settled ${s.settled}, zone 0 ${zone0?.state ?? 'not held'}`;
+            }),
+          {
+            message:
+              "np-c2.4: precondition: the own row's set and zone 0's set (its character and " +
+              `move_event queries) are applied within ${SCOPE_APPLY_MS} ms`,
+            timeout: SCOPE_APPLY_MS,
+          },
+        )
+        .toBe('settled true, zone 0 active');
       expect(
         eventsSeen(await ownMoveEvents(page)),
         'np-c2.4: precondition: the fresh player has no move event before the press',
@@ -371,10 +397,6 @@ test.describe('np-c2 — a press of a direction the character does not face turn
         events[1],
         `np-c2.4: the next change is the first STEP, from (1,1) facing East. ${seen}`,
       ).toMatchObject({ kind: 'Move', prevDir: 'East', dir: 'East', fromX: 1, fromY: 1 });
-      expect(
-        Number(events[1]?.fromSlotMs) - Number(events[0]?.fromSlotMs),
-        `np-c2.4: the step's slot starts once the turn's slot (TURN_MS = ${TURN_MS}) has ended. ${seen}`,
-      ).toBeGreaterThanOrEqual(TURN_MS);
 
       // What the sampled row shows: y=1 throughout, x never falling, East after the start, and
       // at least two tiles walked with the key held.

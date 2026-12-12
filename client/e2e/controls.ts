@@ -1036,20 +1036,28 @@ const readCurrentTactics = (page: Page): Promise<TacticsSnap | null> =>
 const SHELL_TITLE = `${TACTICS.shell} [data-testid="battle-title"]`;
 
 /** Waits (≤ TACTICAL_START_MS) until the tactical shell is on screen (its frame anchor visible)
- *  or the current battle is `Finished`. Returns `active`, or the Finished snapshot. */
+ *  or the current battle is `Finished`. Returns the current battle read once the shell shows, or
+ *  the Finished snapshot. Throws when the battle's tactical row vanishes. */
 async function awaitShellShown(
   page: Page,
   active: TacticsSnap,
   label: string,
 ): Promise<TacticsSnap> {
   const title = page.locator(SHELL_TITLE).first();
+  const vanished = (): Error =>
+    new Error(`${label}: battle ${active.battleId} vanished while its tactical shell was awaited`);
   let finished: TacticsSnap | null = null;
+  let gone = false;
   await expect
     .poll(
       async () => {
         if (await title.isVisible()) return 'shown';
         const now = await readCurrentTactics(page);
-        if (now === null || now.phase !== 'Finished') return 'waiting';
+        if (now === null) {
+          gone = true;
+          return 'vanished';
+        }
+        if (now.phase !== 'Finished') return 'waiting';
         finished = now;
         return 'finished';
       },
@@ -1058,9 +1066,15 @@ async function awaitShellShown(
         timeout: TACTICAL_START_MS,
       },
     )
-    .toMatch(/^(shown|finished)$/);
-  // `finished` is written inside the poll closure, which control-flow analysis does not follow.
-  return (finished as TacticsSnap | null) ?? active;
+    .toMatch(/^(shown|finished|vanished)$/);
+  // `gone` and `finished` are written inside the poll closure, which control-flow analysis does
+  // not follow.
+  if (gone as boolean) throw vanished();
+  const done = finished as TacticsSnap | null;
+  if (done !== null) return done;
+  const now = await readCurrentTactics(page);
+  if (now === null) throw vanished();
+  return now;
 }
 
 /**

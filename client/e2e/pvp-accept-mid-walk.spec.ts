@@ -76,6 +76,9 @@ interface GameSnap {
   stack: Stack;
   step: (d: string) => void;
   moveEvents: (entityId: string) => MoveEventObs[];
+  /** The server clock: `offsetMs` is server time minus `performance.now()`, `samples` the write
+   *  samples it is measured from. */
+  clock: () => { offsetMs: number; samples: number };
 }
 
 /** One kept move event of a character, oldest first (`snapshot().moveEvents`). */
@@ -185,8 +188,14 @@ const ON_TILE = 0.01;
 const EPS = 1e-6;
 /** The delays the link tests add to every message, each way. */
 const LINK_DELAYS_MS = [0, 100, 150] as const;
+/** Server ms an empty move-event budget takes to fill: game-core move_event.rs EVENT_BURST /
+ *  EVENT_REFILL_PER_MS, with EVENT_BURST = 4 * EVENT_TOKEN = 4000 and EVENT_REFILL_PER_MS = 3,
+ *  rounded up. */
+const EVENT_BUDGET_FILL_MS = 1334;
+/** How long the door tests wait for B's move-event budget to be full. */
+const EVENT_BUDGET_WAIT_MS = 5_000;
 
-const snap = (p: Page): Promise<Omit<GameSnap, 'step' | 'moveEvents'>> =>
+const snap = (p: Page): Promise<Omit<GameSnap, 'step' | 'moveEvents' | 'clock'>> =>
   p.evaluate(() => {
     const g = (window as unknown as Win).__game();
     return {
@@ -820,9 +829,10 @@ const eventsSeen = (events: readonly MoveEventObs[]): string =>
 
 /**
  * The door case on two fresh players: A challenges B on the spawn tile, B walks to the tile
- * before zone 0's warp on (1,5) and rests, then ONE page task on B sends the accept and the step
- * onto the warp in `order` and awaits the accept. `onAccepted` judges what the page read in the
- * accept's continuation (`destZone` is the warp's destination). Once B's row is in the
+ * before zone 0's warp on (1,5), rests and waits until its move-event budget is full, then ONE
+ * page task on B sends the accept and the step onto the warp in `order` and awaits the accept.
+ * `onAccepted` judges what the page read in the accept's continuation (`destZone` is the warp's
+ * destination). Once B's row is in the
  * destination zone, `onWarped` judges B's move events, given the index of the door step's `Move`
  * from the approach tile. Then the end state is asserted: both pages in the same battle, B at
  * rest on the warp's landing tile in its destination zone, no input refused, the battle the
@@ -874,6 +884,37 @@ async function doorStep(
   expect(before.ongoingBattle, 'precondition: no battle before the accept').toBeNull();
   expect(before.stack.length, 'precondition: B is on its bare world base').toBe(1);
   const rejects0 = before.moveRejectCount;
+
+  // Each step of B's setup walk publishes a `Move` and an exempt `StopReleased`, and both are
+  // paid from B's move-event budget, so B may reach the approach tile with a budget that cannot
+  // pay for the door step's `Move`, which is then skipped. So the door step goes out once the
+  // budget is full: EVENT_BUDGET_FILL_MS of server time past B's newest event. Server time here
+  // is `performance.now()` plus the clock's offset, which reads behind the server, so the wait
+  // never ends early.
+  const budget = await pageB
+    .waitForFunction(
+      (fillMs: number) => {
+        const g = (window as unknown as Win).__game();
+        const clock = g.clock();
+        if (clock.samples <= 0) return 'no write sample: the clock offset is not a measurement';
+        const events = g.ownEntityId === null ? [] : g.moveEvents(g.ownEntityId);
+        if (events.length === 0) return 'B has no move event from the setup walk';
+        const newest = Math.max(...events.map((e) => Number(e.acceptedAtMs)));
+        return performance.now() + clock.offsetMs >= newest + fillMs ? 'full' : false;
+      },
+      EVENT_BUDGET_FILL_MS,
+      { timeout: EVENT_BUDGET_WAIT_MS, polling: 'raf' },
+    )
+    .then((h) => h.jsonValue() as Promise<string>)
+    .catch((err: unknown) => {
+      throw new Error(
+        `${label}: B's move-event budget is not full (${EVENT_BUDGET_FILL_MS} ms of server time ` +
+          `past B's newest event) within ${EVENT_BUDGET_WAIT_MS} ms: ${(err as Error).message}`,
+      );
+    });
+  expect(budget, `precondition: ${label}: B's event budget is full before the door step`).toBe(
+    'full',
+  );
 
   // One page task: the accept and the step onto the warp, in `order` on one connection. The
   // zone and the battle are read in the accept's continuation.
@@ -986,7 +1027,7 @@ test('a door step on the network when the challenge is accepted is admitted in t
         test.info().annotations.push({ type: 'door', description });
         console.log(`[pvp-accept-mid-walk door] ${description}`);
         // The accept goes out first, so its update is applied before the step's.
-        expect(read.battle, 'precondition: the battle is on B`s page when the accept settles').toBe(
+        expect(read.battle, "precondition: the battle is on B's page when the accept settles").toBe(
           true,
         );
       },
@@ -995,7 +1036,7 @@ test('a door step on the network when the challenge is accepted is admitted in t
         // publishes no stop: the door step's `Move` is B's newest event.
         expect(
           doorAt,
-          'precondition: B`s door step is admitted in the battle: its Move from the approach ' +
+          "precondition: B's door step is admitted in the battle: its Move from the approach " +
             `tile is B's newest event and no StopWarp follows it. Events: ${eventsSeen(events)}`,
         ).toBe(events.length - 1);
       },
@@ -1018,7 +1059,7 @@ test('a door step sent just before the accept takes the challenged player throug
         // the accept's.
         expect(
           read.zoneId,
-          'precondition: B is in the warp`s destination zone when the accept settles',
+          "precondition: B is in the warp's destination zone when the accept settles",
         ).toBe(destZone);
       },
       (events, doorAt) => {
@@ -1026,7 +1067,7 @@ test('a door step sent just before the accept takes the challenged player throug
         const seq = events[doorAt]?.seq ?? '(none)';
         expect(
           events.slice(doorAt),
-          'precondition: B`s door step is applied before the battle: its Move from the approach ' +
+          "precondition: B's door step is applied before the battle: its Move from the approach " +
             `tile is followed by a StopWarp on the warp tile, nothing after. Events: ${eventsSeen(events)}`,
         ).toMatchObject([
           { kind: 'Move', seq },
