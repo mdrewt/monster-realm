@@ -474,22 +474,26 @@ test.describe
         requestAnimationFrame(sample);
       }, bId);
 
-      // B walks east by a held key (its window keeps focus). Meanwhile A steps into range of the
-      // warp, so its zone-1 set is issued and applies while B is mid-walk.
+      // B walks east to the row's end one step at a time (its window keeps focus): each step is
+      // sent once B's own row shows the step before it, so the server publishes one row per tile.
+      // A held key's steps can be accepted two inside one tick, and the tick then publishes one
+      // row two tiles on (server-module/src/movement.rs, module doc; docs/remote-timeline.md,
+      // "The cadence sender: measured, in use"). Meanwhile A steps into range of the warp, so its
+      // zone-1 set is issued and applies while B walks.
       await b.bringToFront();
-      await b.keyboard.down('ArrowRight');
-      await a.evaluate(() => {
-        (window as unknown as { __game: () => { step: (d: string) => void } })
-          .__game()
-          .step('West');
-      });
-      await b.waitForFunction(
-        (want: number) =>
-          ((window as unknown as { __game: () => Snap }).__game().ownAuthTile?.x ?? 0) >= want,
-        ROW_END,
-        { timeout: 15_000 },
-      );
-      await b.keyboard.up('ArrowRight');
+      const [walked] = await Promise.all([
+        walkPath(
+          b,
+          Array.from({ length: ROW_END - 1 }, () => 'East' as const),
+          'B east along row y=1',
+        ),
+        a.evaluate(() => {
+          (window as unknown as { __game: () => { step: (d: string) => void } })
+            .__game()
+            .step('West');
+        }),
+      ]);
+      expect(walked, 'B: row y=1 of zone 1 is grass-free').toBe('arrived');
       await crossWarp(a, 0, 'A into zone 1');
       const end = (await snap(b)).ownAuthTile;
       if (end === null) throw new Error('B lost its character row');
