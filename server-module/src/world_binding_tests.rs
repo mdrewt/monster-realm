@@ -11123,6 +11123,79 @@ mod character_owner {
             assert!(s.ladder.rows().is_empty(), "the board holds no seat");
         }
 
+        /// Alice, holding a row in every table the sweep deletes from, a profile row with a
+        /// standing and a seat, beside bob's profile row and seat, is the player of an ongoing
+        /// battle, then (in a fresh world) the sender of a trade offer: each unbind is refused
+        /// with no write, no write call on `profile` or `leaderboard_top`, and alice's profile
+        /// row and seat stay byte for byte.
+        ///
+        /// kills: the caller's ladder entry deleted ahead of the battle-or-trade refusal.
+        #[test]
+        fn a_ranked_owner_refused_in_a_battle_or_a_trade_keeps_its_profile_and_seat_rb163_1() {
+            for in_battle in [true, false] {
+                let label = if in_battle {
+                    "an ongoing battle as player"
+                } else {
+                    "a trade offer alice sent"
+                };
+                let fx = fixture();
+                let (w, _chars, s) = sweep_world(&fx, WorldAccessRule::Open);
+                let _ = populate(&w, &s, alice(), 1, carol());
+                let mine = seed_profile(&s, alice(), 1);
+                let _ = seed_profile(&s, bob(), 2);
+                if in_battle {
+                    s.battle.seed(&battle_row(
+                        3_001,
+                        alice(),
+                        bob(),
+                        game_core::BattleOutcome::Ongoing,
+                    ));
+                } else {
+                    s.trade.seed(&trade_row(4_001, alice(), bob()));
+                }
+                let seat = enc(&LeaderboardTop { identity: alice() });
+                assert_eq!(
+                    (mine.rating, mine.wins, mine.losses),
+                    (1_501, 7, 2),
+                    "{label}: fixture: alice's standing is not the default one"
+                );
+                assert!(
+                    encs(&s.profile.rows()).contains(&enc(&mine)),
+                    "{label}: fixture: alice holds a profile row"
+                );
+                assert!(
+                    encs(&s.ladder.rows()).contains(&seat),
+                    "{label}: fixture: alice holds a seat"
+                );
+                assert_untouched(
+                    &fx,
+                    &w,
+                    &s,
+                    Err(REJECT_UNBIND_NOT_NOW.to_string()),
+                    label,
+                    || unbind(&fx, alice(), BIND_AT),
+                );
+                assert_eq!(
+                    fx.writes_to("profile"),
+                    0,
+                    "{label}: no write call on profile"
+                );
+                assert_eq!(
+                    fx.writes_to("leaderboard_top"),
+                    0,
+                    "{label}: no write call on leaderboard_top"
+                );
+                assert!(
+                    encs(&s.profile.rows()).contains(&enc(&mine)),
+                    "{label}: alice's profile row stays byte for byte"
+                );
+                assert!(
+                    encs(&s.ladder.rows()).contains(&seat),
+                    "{label}: alice's seat stays"
+                );
+            }
+        }
+
         // --- Opponents keep their results ---------------------------------------------------
 
         /// Alice and bob each hold a profile and a seat and fought a finished battle; bob
