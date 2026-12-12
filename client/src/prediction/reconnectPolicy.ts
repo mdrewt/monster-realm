@@ -1,7 +1,7 @@
 // prediction/reconnectPolicy.ts — the pure app-level reconnect state machine.
 //
-// WHAT: backoff delays + a flat link/attempt state with four transitions, feeding
-// connection.ts's rebuild-with-backoff loop and main.ts's input freeze.
+// WHAT: backoff delays, the per-attempt time budget and a flat link/attempt state with four
+// transitions, feeding connection.ts's rebuild-with-backoff loop and main.ts's input freeze.
 // WHY IT EXISTS: the SDK does NOT auto-reconnect on the raw builder path (its
 // ConnectionManager backoff layer is not root-exported),
 // so the app owns the retry policy. This module is PURE (no Date, no setTimeout,
@@ -21,6 +21,16 @@ export const RECONNECT_BASE_DELAY_MS = 1000;
  * (YAGNI).
  */
 export const RECONNECT_MAX_DELAY_MS = 30_000;
+
+/**
+ * How long one attempt may run, from its start to its first applied subscription, before the
+ * caller counts it as failed. One attempt is a credential resolve (a network call with no
+ * timeout of its own), the socket open, the protocol and content checks and the base snapshot.
+ * WHY 30_000: an attempt that needs longer than its budget can never connect, however often it
+ * is retried, so the budget is several times what a healthy attempt takes; a stalled attempt
+ * waiting this long is the price.
+ */
+export const RECONNECT_ATTEMPT_TIMEOUT_MS = 30_000;
 
 /**
  * Exponential backoff: `min(BASE · 2**attempt, MAX)`.
@@ -65,12 +75,13 @@ export function initialReconnectState(): ReconnectState {
 
 /**
  * A connection attempt is starting, on any build path (the reconnect timer, the
- * first boot, a user retry). No-op when already connected — a stale timer must
- * not regress a live link. Does NOT touch `attempt`: attempts count FAILURES
- * (onAttemptFailed), not tries, so the delay ladder only climbs on actual failure.
+ * first boot, a user retry). From every state the link becomes 'reconnecting': an
+ * attempt over a connected link replaces that link (the caller closes its socket),
+ * so its failure climbs like any other. Does NOT touch `attempt`: attempts count
+ * FAILURES (onAttemptFailed), not tries, so the delay ladder only climbs on actual
+ * failure.
  */
 export function onReconnectAttempt(s: ReconnectState): ReconnectState {
-  if (s.link === 'connected') return s;
   return { link: 'reconnecting', attempt: s.attempt };
 }
 
@@ -98,7 +109,8 @@ export function onDisconnected(s: ReconnectState): ReconnectState {
 
 /**
  * The attempt in flight failed: a connect error, a credential or build failure,
- * or (through onDisconnected) a drop before the first applied subscription.
+ * its time budget running out, or (through onDisconnected) a drop before the first
+ * applied subscription.
  * Climbs ONE rung — this is the only place the ladder climbs — and returns to
  * 'disconnected' to await the next scheduled attempt. Only a 'reconnecting' link
  * climbs: on 'disconnected' the attempt has already failed, so a second event
