@@ -21,13 +21,13 @@ export const CLAIM_REJECT_OUTCOMES = [
 ] as const;
 export type ClaimRejectOutcome = (typeof CLAIM_REJECT_OUTCOMES)[number];
 
-/** accounts.rs:61 — shared by guards 5/6 so malformed / never-existed / consumed are deliberately
- *  indistinguishable (AUTH-35 no-oracle). */
+/** accounts.rs `ERR_INVALID_CODE` — shared by `complete_guest_claim`'s guards 5/6 so malformed /
+ *  never-existed / consumed are deliberately indistinguishable (AUTH-35 no-oracle). */
 const ERR_INVALID_CODE = 'invalid or already-used code';
 
 /** The exact server strings → bucket. EXACT MATCH ONLY (the SDK delivers the reducer Err verbatim
  *  — a substring/case-folding match is a second, divergent copy of the contract). */
-const REJECT_TABLE: ReadonlyMap<string, ClaimRejectOutcome> = new Map([
+export const REJECT_TABLE: ReadonlyMap<string, ClaimRejectOutcome> = new Map([
   [ERR_INVALID_CODE, 'delete-code-and-permit-join'],
   ['code expired', 'delete-code-and-permit-join'],
   // The guest holds its starter marker and owns no monster. The code completes no claim while
@@ -40,6 +40,9 @@ const REJECT_TABLE: ReadonlyMap<string, ClaimRejectOutcome> = new Map([
   ['already in an ongoing battle', 'retain-transient-no-autoretry'],
   ['sign in required', 'retain-not-claim-specific'],
   ['no account', 'retain-not-claim-specific'],
+  // Guard 3's terminal branch (accounts.rs `REJECT_ALREADY_DELETED`): the account is erased, and
+  // nothing about the code failed.
+  ['this account has already been permanently deleted', 'retain-not-claim-specific'],
   ['account pending deletion', 'retain-not-claim-specific'],
 ]);
 
