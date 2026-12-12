@@ -1228,7 +1228,6 @@ export function findS9Event(text, name) {
 export function trackDriver(child, graceMs = 2000) {
   const outDecoder = new StringDecoder('utf8');
   const errDecoder = new StringDecoder('utf8');
-  const text = (decoder, chunk) => (typeof chunk === 'string' ? chunk : decoder.write(chunk));
   let out = '';
   let errTail = '';
   let end = null;
@@ -1244,10 +1243,10 @@ export function trackDriver(child, graceMs = 2000) {
     resolveEnded(end);
   };
   child.stdout.on('data', (d) => {
-    out += text(outDecoder, d);
+    out += outDecoder.write(d);
   });
   child.stderr.on('data', (d) => {
-    errTail = (errTail + text(errDecoder, d)).slice(-2000);
+    errTail = (errTail + errDecoder.write(d)).slice(-2000);
   });
   child.on('exit', (code, signal) => {
     grace = setTimeout(finish, graceMs, code, signal);
@@ -2147,7 +2146,7 @@ function registerSrc(tsresolvePath) {
   ].join('\n');
 }
 
-// No backticks in this source. Every line is emitted verbatim but one: the
+// No backticks in this source. Every element is emitted verbatim but one: the
 // source of `s9ShuttleDir`, the walk the driver shares with its test.
 const DRIVER_SRC = [
   "import { pathToFileURL } from 'node:url';",
@@ -2452,8 +2451,8 @@ const DRIVER_SRC = [
   '  await stepDir("South");',
   '  await sleep(260);',
   '  let wild = null;',
-  '  // The walk advances only on a step the server accepted (a refused step moved',
-  '  // nobody), so a refusal repeats its direction and the walk stays on the grass.',
+  '  // The walk advances only on a step the server accepted: a refused step is',
+  '  // never applied, so repeating its direction keeps the walk on the grass.',
   '  let walked = 0;',
   '  let refused = 0;',
   '  let lastRefusal = null;',
@@ -3469,26 +3468,23 @@ async function runLivePhase() {
         }
       }
     })();
-    const exitCode = await new Promise((resolve) => {
+    const { code: exitCode, signal: exitSignal } = await new Promise((resolve) => {
       const watchdog = setTimeout(() => {
         try {
           driver.kill('SIGKILL');
         } catch {
           /* already gone */
         }
-        resolve('watchdog-timeout');
+        resolve({ code: 'watchdog-timeout', signal: 'SIGKILL' });
       }, 480_000);
       drv.whenEnded.then((end) => {
         clearTimeout(watchdog);
-        resolve(end.code);
+        resolve(end);
       });
     });
-    const exitSignal = drv.ended()?.signal ?? null;
-    const out = drv.out();
-    const errTail = drv.errTail();
 
     const events = [];
-    for (const line of out.split('\n')) {
+    for (const line of drv.out().split('\n')) {
       const t = line.trim();
       if (!t.startsWith('{')) continue;
       try {
@@ -3511,14 +3507,9 @@ async function runLivePhase() {
     }
     const milestones = checkMilestones(events, { issuer: stub.iss1 });
     if (!milestones.ok) {
-      const lastEvents = out
-        .split('\n')
-        .filter((l) => l.trim().startsWith('{'))
-        .slice(-4)
-        .join(' ~ ');
       throw new Error(
-        `driver milestones: ${milestones.reason} (exit ${exitCode}, signal ${exitSignal}; stderr tail: ${errTail.slice(-400)}; ` +
-          `last events: ${lastEvents.slice(-900)})`,
+        `driver milestones: ${milestones.reason} ` +
+          `(exit ${exitCode}, signal ${exitSignal}; ${driverReport(drv)})`,
       );
     }
 
@@ -3545,9 +3536,7 @@ async function runLivePhase() {
     // ---- M22-S9 verdicts ----
     const s9m = checkS9Milestones(events, exitCode);
     if (!s9m.ok) {
-      throw new Error(
-        s9m.reason + ' (signal ' + exitSignal + '; stderr tail: ' + errTail.slice(-400) + ')',
-      );
+      throw new Error(`${s9m.reason} (signal ${exitSignal}; ${driverReport(drv)})`);
     }
     if (s9.censusCancel !== 0) {
       throw new Error(

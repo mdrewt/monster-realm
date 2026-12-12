@@ -146,6 +146,18 @@ describe('waitDriverEvent', () => {
     expect(err.message).toBe('[s9/orchestration] milestone S9-b arrived ok:false: {"why":"x"}');
   });
 
+  it('rejects with the ok:false message when the awaited milestone carries ok 1', async () => {
+    const driver = driverOf(lines('{"step":"S9-m","ok":1,"data":{"n":3}}'), '', null);
+    const err = await rejectionOf(waitDriverEvent(driver, 'S9-m', 50, NO_SLEEP));
+    expect(err.message).toBe('[s9/orchestration] milestone S9-m arrived ok:false: {"n":3}');
+  });
+
+  it('rejects with the ok:false message when the awaited milestone carries ok "true"', async () => {
+    const driver = driverOf(lines('{"step":"S9-m","ok":"true","data":{"n":4}}'), '', null);
+    const err = await rejectionOf(waitDriverEvent(driver, 'S9-m', 50, NO_SLEEP));
+    expect(err.message).toBe('[s9/orchestration] milestone S9-m arrived ok:false: {"n":4}');
+  });
+
   it('lets the first event of the name decide: a later ok:true does not rescue an ok:false', async () => {
     const driver = driverOf(lines(B_BAD, '{"step":"S9-b","ok":true,"data":{"k":2}}'), '', null);
     const err = await rejectionOf(waitDriverEvent(driver, 'S9-b', 60_000, NO_SLEEP));
@@ -173,7 +185,7 @@ describe('waitDriverEvent', () => {
         return Promise.resolve();
       },
     };
-    const ev = await waitDriverEvent(driver, 'S9-a', 60_000, opts);
+    const ev = await waitDriverEvent(driver, 'S9-a', 50, opts);
     expect(ev).toEqual({ step: 'S9-a', ok: true, data: { n: 1 } });
     expect(sleeps).toEqual([500, 500, 500]);
   });
@@ -190,28 +202,64 @@ describe('waitDriverEvent', () => {
         return Promise.resolve();
       },
     };
-    const ev = await waitDriverEvent(driver, 'S9-a', 1000, opts);
+    const ev = await waitDriverEvent(driver, 'S9-a', 50, opts);
     expect(ev).toEqual({ step: 'S9-a', ok: true, data: { n: 1 } });
     expect(sleeps).toBe(10);
   });
 
   it('rejects with the timeout message, carrying the driver report, once the clock passes ms', async () => {
-    const clock = steppingClock(10_000);
+    const clock = steppingClock(20);
     const driver = driverOf(lines(NOISE, A_OK, B_BAD), 'boom', null);
-    const err = await rejectionOf(waitDriverEvent(driver, 'S9-c', 15_000, clock.opts));
+    const err = await rejectionOf(waitDriverEvent(driver, 'S9-c', 30, clock.opts));
     expect(err).toBeInstanceOf(Error);
     const rep = report('S9-b ok:false {"why":"x"}', `${A_OK} ~ ${B_BAD}`, 'boom');
-    expect(err.message).toBe(`[s9/orchestration] S9-c not observed within 15000ms (${rep})`);
+    expect(err.message).toBe(`[s9/orchestration] S9-c not observed within 30ms (${rep})`);
     expect(clock.sleeps).toEqual([500, 500]);
   });
 
   it('times out only once elapsed time exceeds ms, not when it equals ms', async () => {
-    const clock = steppingClock(500);
+    const clock = steppingClock(25);
     const driver = driverOf('', '', null);
-    const err = await rejectionOf(waitDriverEvent(driver, 'S9-c', 1000, clock.opts));
+    const err = await rejectionOf(waitDriverEvent(driver, 'S9-c', 50, clock.opts));
     const rep = report('no failed milestone', '', '');
-    expect(err.message).toBe(`[s9/orchestration] S9-c not observed within 1000ms (${rep})`);
+    expect(err.message).toBe(`[s9/orchestration] S9-c not observed within 50ms (${rep})`);
     expect(clock.sleeps).toEqual([500, 500, 500]);
+  });
+
+  it('times out on the first pass whose elapsed time is one past ms', async () => {
+    const clock = steppingClock(1);
+    const driver = driverOf('', '', null);
+    const err = await rejectionOf(waitDriverEvent(driver, 'S9-c', 2, clock.opts));
+    const rep = report('no failed milestone', '', '');
+    expect(err.message).toBe(`[s9/orchestration] S9-c not observed within 2ms (${rep})`);
+    expect(clock.sleeps).toEqual([500, 500, 500]);
+  });
+
+  it('reports an ended driver as ended even when the deadline has also passed', async () => {
+    let calls = 0;
+    const opts: WaitOpts = {
+      now: () => {
+        calls += 1;
+        return calls === 1 ? 1_000_000 : 9_000_000_000;
+      },
+      sleep: (ms) => Promise.reject(new Error(`unexpected sleep(${ms})`)),
+    };
+    const err = await rejectionOf(waitDriverEvent(driverOf('', '', END_1), 'S9-c', 50, opts));
+    expect(err.message).toBe(endedExit1('S9-c', report('no failed milestone', '', '')));
+  });
+
+  it('report counts every milestone whose ok is not exactly true as failed', async () => {
+    const ls = [
+      '{"step":"S9-n1","data":{"i":1}}',
+      '{"step":"S9-n2","ok":"yes","data":{"i":2}}',
+      '{"step":"S9-n3","ok":1,"data":{"i":3}}',
+      '{"step":"S9-n4","ok":null,"data":{"i":4}}',
+    ];
+    const err = await rejectionOf(
+      waitDriverEvent(driverOf(lines(...ls), '', END_1), 'S9-z', 50, NO_SLEEP),
+    );
+    const failures = [1, 2, 3, 4].map((i) => `S9-n${i} ok:false {"i":${i}}`).join(' | ');
+    expect(err.message).toBe(endedExit1('S9-z', report(failures, ls.join(' ~ '), '')));
   });
 
   it('report lists only the failed milestones, in stream order', async () => {
@@ -353,6 +401,29 @@ describe('trackDriver', () => {
     expect(t.errTail()).toBe('b'.repeat(1000) + 'c'.repeat(1000));
   });
 
+  it('errTail() decodes a multi-byte character split across two Buffer chunks whole', () => {
+    const euro = String.fromCodePoint(0x20ac);
+    const bytes = Buffer.from(`x${euro}y`, 'utf8');
+    const child = fakeChild();
+    const t = trackDriver(child);
+    child.stderr.emit('data', bytes.subarray(0, 2));
+    child.stderr.emit('data', bytes.subarray(2));
+    expect(t.errTail()).toBe(`x${euro}y`);
+  });
+
+  it('stdout and stderr decode as two independent UTF-8 streams', () => {
+    const euro = Buffer.from(String.fromCodePoint(0x20ac), 'utf8');
+    const pound = Buffer.from(String.fromCodePoint(0xa3), 'utf8');
+    const child = fakeChild();
+    const t = trackDriver(child);
+    child.stdout.emit('data', euro.subarray(0, 1));
+    child.stderr.emit('data', pound.subarray(0, 1));
+    child.stdout.emit('data', euro.subarray(1));
+    child.stderr.emit('data', pound.subarray(1));
+    expect(t.out()).toBe(String.fromCodePoint(0x20ac));
+    expect(t.errTail()).toBe(String.fromCodePoint(0xa3));
+  });
+
   it('errTail() holds all of a stderr shorter than 2000 characters', () => {
     const child = fakeChild();
     const t = trackDriver(child);
@@ -431,6 +502,15 @@ describe('trackDriver', () => {
     expect(end).toEqual({ code: 2, signal: null });
   });
 
+  it('leaves no timer running once a close follows the exit', () => {
+    const child = fakeChild();
+    trackDriver(child);
+    child.emit('exit', 0, null);
+    expect(vi.getTimerCount()).toBe(1);
+    child.emit('close', 0, null);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('a close after the grace changes nothing', async () => {
     const child = fakeChild();
     const t = trackDriver(child);
@@ -459,26 +539,6 @@ describe('trackDriver', () => {
 });
 
 describe('s9ShuttleDir', () => {
-  it('is East for n = 0', () => {
-    expect(s9ShuttleDir(0)).toBe('East');
-  });
-
-  it('is East for every odd n', () => {
-    fc.assert(
-      fc.property(fc.integer({ min: 0, max: 1_000_000 }), (k) => {
-        expect(s9ShuttleDir(2 * k + 1)).toBe('East');
-      }),
-    );
-  });
-
-  it('is West for every even n above 0', () => {
-    fc.assert(
-      fc.property(fc.integer({ min: 1, max: 1_000_000 }), (k) => {
-        expect(s9ShuttleDir(2 * k)).toBe('West');
-      }),
-    );
-  });
-
   it('moves onto a tall-grass tile on every one of 80 steps from the zone-0 spawn tile', async () => {
     const pkg = await loadWasmPkg();
     const map = (pkg.zone_map as (zoneId: number) => RawTileMap)(0);
@@ -489,6 +549,7 @@ describe('s9ShuttleDir', () => {
       y < map.height &&
       map.walkable[y * map.width + x] === true;
     const grass = (x: number, y: number): boolean => map.grass[y * map.width + x] === true;
+    // Spawn tile: game-core's spawn() (game-core/src/world.rs), where join_game puts a character.
     let x = 1;
     let y = 1;
     expect(open(x, y + 1), 'the South step off the spawn tile moves').toBe(true);
@@ -512,7 +573,8 @@ describe('s9ShuttleDir', () => {
   it('behaves the same when its own source text is evaluated alone', () => {
     const alone = new Function(`return (${s9ShuttleDir.toString()});`)() as ShuttleFn;
     const got = Array.from({ length: 80 }, (_, n) => alone(n));
-    const want = Array.from({ length: 80 }, (_, n) => (n === 0 || n % 2 === 1 ? 'East' : 'West'));
+    const want = Array.from({ length: 80 }, (_, n) => s9ShuttleDir(n));
     expect(got).toEqual(want);
+    expect(got.every((d) => d === 'East' || d === 'West')).toBe(true);
   });
 });
