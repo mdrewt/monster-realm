@@ -8020,7 +8020,9 @@ mod character_owner {
         use super::super::join_fixture::join_world;
         use super::*;
         use crate::account_checks::{WorldCheckBudget, WorldMove, REJECT_CALLER_OWNS_CHARACTER};
+        use crate::accounts::AccountDeletionReaperSchedule;
         use crate::movement::MovementTickSchedule;
+        use crate::native_host_tests::DEFAULT_DATABASE_IDENTITY;
         use crate::playtest::{PlaytestEvent, PlaytestReaperSchedule};
         use crate::privacy::ExportBundleReaperSchedule;
         use crate::pvp::BattleChallengeReaperSchedule;
@@ -10316,6 +10318,334 @@ mod character_owner {
                 REJECT_UNBIND_NOT_NOW,
                 "this identity is in a battle or a trade; unlink when it ends"
             );
+        }
+
+        // --- What the account row says does not decide the sweep ------------------------------
+
+        /// Thirty days: a row checked this long before [`BIND_AT`] is far past the age at which
+        /// a connection arms its re-check.
+        const MONTH_MS: i64 = 30 * 24 * 60 * 60 * 1_000;
+
+        /// Whatever alice's account row says (entitled or not, checked a month ago or seconds
+        /// ago, its re-check armed or not), her unbind as a character owner of either shape
+        /// answers `Ok` and erases her account row, re-check, admission row, binding, nonce,
+        /// listed handle and character rows, so she owns no character afterwards; bob, owning a
+        /// character of the same shape, keeps every row byte for byte, and every other table
+        /// holds what it held.
+        ///
+        /// kills: the sweep run only for an entitled row (`owns_character && row.entitled`, an
+        /// unentitled owner keeps its character rows); the sweep decided on the row's age or on
+        /// an armed re-check; `forget_account` run for a character owner under any of those rows.
+        #[test]
+        fn the_unbind_sweeps_a_character_owner_whatever_its_account_row_says_wr261211d_1() {
+            for shape in SHAPES {
+                for entitled in [false, true] {
+                    for checked_at_ms in [BIND_AT - MONTH_MS, T0 - 9_000] {
+                        for armed in [false, true] {
+                            let label = format!(
+                                "{shape:?}, entitled {entitled}, checked at {checked_at_ms}, \
+                                 re-check armed {armed}"
+                            );
+                            let fx = fixture();
+                            let (w, chars, s) = sweep_world(&fx, WorldAccessRule::Open);
+                            assert_eq!(
+                                w.accounts.remove(alice()),
+                                1,
+                                "{label}: fixture: alice's row is replaced"
+                            );
+                            let row = account_row(alice(), HANDLE, entitled, checked_at_ms);
+                            w.accounts.seed(&row);
+                            if !armed {
+                                assert_eq!(
+                                    w.rechecks.remove(alice()),
+                                    1,
+                                    "{label}: fixture: alice's re-check is disarmed"
+                                );
+                            }
+                            give_character(&fx, &chars, bob(), shape);
+                            let bobs = chars.tables();
+                            give_character(&fx, &chars, alice(), shape);
+                            assert_eq!(
+                                w.accounts
+                                    .rows()
+                                    .iter()
+                                    .filter(|r| r.identity == alice())
+                                    .map(enc)
+                                    .collect::<Vec<_>>(),
+                                vec![enc(&row)],
+                                "{label}: fixture: alice's account row as seeded"
+                            );
+                            assert_eq!(
+                                w.rechecks.rows().iter().any(|r| r.identity == alice()),
+                                armed,
+                                "{label}: fixture: alice's re-check armed as seeded"
+                            );
+                            let skip: Vec<&str> =
+                                SWEPT.iter().chain(HOUSEKEEPING.iter()).copied().collect();
+                            fx.reset_writes();
+                            let before = all(&fx, &w, &s);
+                            assert_eq!(
+                                unbind(&fx, alice(), BIND_AT),
+                                Ok(()),
+                                "{label}: the unbind"
+                            );
+                            assert_eq!(
+                                links(&w),
+                                links_of(&[bob()]),
+                                "{label}: alice's account row, re-check, admission row, binding, \
+                                 nonce and listed handle go; bob's stay byte for byte"
+                            );
+                            assert_eq!(
+                                chars.tables(),
+                                bobs,
+                                "{label}: alice's character rows go; bob's stay byte for byte"
+                            );
+                            assert_eq!(
+                                rows_of(&but(&all(&fx, &w, &s), &skip)),
+                                rows_of(&but(&before, &skip)),
+                                "{label}: every other table as it was"
+                            );
+                            assert!(
+                                !owns(&fx, alice()),
+                                "{label}: alice owns no character afterwards"
+                            );
+                            assert!(owns(&fx, bob()), "{label}: bob still owns his");
+                        }
+                    }
+                }
+            }
+        }
+
+        // --- The reaper's count of purged export chunks ---------------------------------------
+
+        /// `count` export chunks of one request of `who`'s, keyed from `first`.
+        fn export_chunks(who: Identity, first: u64, count: u32) -> Vec<ExportBundle> {
+            (0..count)
+                .map(|i| ExportBundle {
+                    chunk_id: first + u64::from(i),
+                    owner_identity: who,
+                    request_id: first,
+                    table_name: "monster".to_string(),
+                    chunk_index: i,
+                    total_chunks: count,
+                    payload_json: "{}".to_string(),
+                    created_at_ms: T0 - 7,
+                })
+                .collect()
+        }
+
+        /// The export chunks `who` holds.
+        fn chunks_of(s: &S<'_>, who: Identity) -> Vec<Vec<u8>> {
+            encs(
+                &s.export
+                    .rows()
+                    .into_iter()
+                    .filter(|c| c.owner_identity == who)
+                    .collect::<Vec<_>>(),
+            )
+        }
+
+        /// Every captured `account_deletion_cascade` line, parsed.
+        fn cascade_lines() -> Vec<serde_json::Value> {
+            let tag = "\"evt\":\"account_deletion_cascade\"";
+            SWEEP_LOGS
+                .0
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .filter(|line| line.contains(tag))
+                .map(|line| serde_json::from_str(line).expect("a cascade line is one JSON object"))
+                .collect()
+        }
+
+        /// The real `account_deletion_reaper` runs as the scheduler at the grace end of the
+        /// deletion [`deleting_account`] requests for `who`.
+        fn reap(fx: &Fixture, who: Identity) {
+            let requested = deleting_account(who)
+                .deletion_requested_at_ms
+                .expect("fixture: a pending deletion carries its request instant");
+            let grace_end = crate::accounts::deletion_fire_at_ms(requested);
+            let sched = AccountDeletionReaperSchedule {
+                scheduled_id: 1,
+                scheduled_at: spacetimedb::ScheduleAt::Time(at(grace_end)),
+                account_identity: who,
+            };
+            assert_eq!(
+                fx.run_as_at(
+                    Identity::from_byte_array(DEFAULT_DATABASE_IDENTITY),
+                    at(grace_end),
+                    |ctx| crate::accounts::account_deletion_reaper(ctx, sched)
+                ),
+                Ok(()),
+                "the reaper runs the cascade"
+            );
+        }
+
+        /// A subject pending deletion past its grace end holds 3 export chunks and bob holds
+        /// 2; the reaper's one `account_deletion_cascade` line names the subject with
+        /// `"export_bundle":3`, the subject's chunks are gone and bob's 2 stay byte for byte.
+        /// This is a test of the reaper, placed here because this module owns the fixture that
+        /// registers every table the shared sweep touches.
+        ///
+        /// kills: `erase_all` answering 0 or any constant; a count of the whole table, or of
+        /// another identity's chunks; the reaper logging a count other than the purge's.
+        #[test]
+        fn the_reaper_logs_the_count_of_export_chunks_the_sweep_purged_wr261211d_4() {
+            log::set_logger(&SWEEP_LOGS)
+                .expect("no logger installed in this test process (nextest)");
+            log::set_max_level(log::LevelFilter::Info);
+            let fx = fixture();
+            let (w, _chars, s) = sweep_world(&fx, WorldAccessRule::Open);
+            w.account.seed(&deleting_account(alice()));
+            w.account.seed(&active_account(bob()));
+            for c in export_chunks(alice(), 1, 3) {
+                s.export.seed(&c);
+            }
+            for c in export_chunks(bob(), 10, 2) {
+                s.export.seed(&c);
+            }
+            assert_eq!(
+                chunks_of(&s, alice()).len(),
+                3,
+                "fixture: alice holds 3 chunks"
+            );
+            let bobs = chunks_of(&s, bob());
+            assert_eq!(bobs.len(), 2, "fixture: bob holds 2 chunks");
+            assert!(cascade_lines().is_empty(), "fixture: no cascade line yet");
+            reap(&fx, alice());
+            let lines = cascade_lines();
+            assert_eq!(lines.len(), 1, "one account_deletion_cascade line");
+            assert_eq!(
+                lines[0]["subject"].as_str(),
+                Some(alice().to_string().as_str()),
+                "the line names the subject"
+            );
+            assert_eq!(
+                lines[0]["export_bundle"].as_u64(),
+                Some(3),
+                "the line carries the 3 chunks the sweep purged"
+            );
+            assert!(chunks_of(&s, alice()).is_empty(), "alice's chunks are gone");
+            assert_eq!(
+                chunks_of(&s, bob()),
+                bobs,
+                "bob's 2 chunks stay byte for byte"
+            );
+        }
+
+        /// A subject pending deletion past its grace end that holds no export chunk, while bob
+        /// holds 2: the reaper's one `account_deletion_cascade` line carries
+        /// `"export_bundle":0`, and bob's chunks stay. This is a test of the reaper, placed here
+        /// because this module owns the fixture that registers every table the shared sweep
+        /// touches.
+        ///
+        /// kills: a constant non-zero count; a count of the whole table.
+        #[test]
+        fn the_reaper_logs_zero_export_chunks_for_a_subject_holding_none_wr261211d_4() {
+            log::set_logger(&SWEEP_LOGS)
+                .expect("no logger installed in this test process (nextest)");
+            log::set_max_level(log::LevelFilter::Info);
+            let fx = fixture();
+            let (w, _chars, s) = sweep_world(&fx, WorldAccessRule::Open);
+            w.account.seed(&deleting_account(alice()));
+            w.account.seed(&active_account(bob()));
+            for c in export_chunks(bob(), 10, 2) {
+                s.export.seed(&c);
+            }
+            assert!(
+                chunks_of(&s, alice()).is_empty(),
+                "fixture: alice holds no chunk"
+            );
+            let bobs = chunks_of(&s, bob());
+            assert_eq!(bobs.len(), 2, "fixture: bob holds 2 chunks");
+            reap(&fx, alice());
+            let lines = cascade_lines();
+            assert_eq!(lines.len(), 1, "one account_deletion_cascade line");
+            assert_eq!(
+                lines[0]["subject"].as_str(),
+                Some(alice().to_string().as_str()),
+                "the line names the subject"
+            );
+            assert_eq!(
+                lines[0]["export_bundle"].as_u64(),
+                Some(0),
+                "the line carries 0 chunks purged"
+            );
+            assert_eq!(
+                chunks_of(&s, bob()),
+                bobs,
+                "bob's 2 chunks stay byte for byte"
+            );
+        }
+
+        // --- The caller's socket closes after the unbind --------------------------------------
+
+        /// Alice, holding a `player_session` row for her connection, joins over it (a `player`,
+        /// a `character` and a `move_intent` row, a starter monster) and unbinds; bob holds a
+        /// row in every table the sweep deletes from. Her socket then closes: `on_disconnect`
+        /// returns and every registered table holds what it held, so no `last_position`, no
+        /// `player` and no other row of hers is written and bob's rows stay byte for byte. She
+        /// then checks the account in again and joins: exactly 1 monster is hers.
+        ///
+        /// kills: the `player` row, its `character` or `move_intent` row, or her
+        /// `player_session` row kept by the unbind (the close would save a `last_position` and
+        /// delete them); a close that writes for an identity the sweep left nothing; a rejoin
+        /// refused, or granted no starter, after the close.
+        #[test]
+        fn the_callers_socket_closes_after_the_unbind_and_it_joins_again_wr261211d_1() {
+            let fx = fixture();
+            let (w, _chars, s) = sweep_world(&fx, WorldAccessRule::Open);
+            let _ = populate(&w, &s, bob(), 2, peer());
+            w.session.seed(&PlayerSession {
+                connection_id: ConnectionId::from_u128(conn_of(alice())),
+                identity: alice(),
+            });
+            assert_eq!(join_kit(&fx, alice(), T0), Ok(()), "fixture: alice joins");
+            let entity = s
+                .player
+                .rows()
+                .into_iter()
+                .find(|p| p.identity == alice())
+                .map(|p| p.entity_id)
+                .expect("fixture: alice holds a player row");
+            assert!(
+                s.character.rows().iter().any(|c| c.entity_id == entity),
+                "fixture: alice holds a character row"
+            );
+            assert!(
+                s.intent.rows().iter().any(|i| i.entity_id == entity),
+                "fixture: alice holds a move_intent row"
+            );
+            assert_eq!(
+                sessions_of(&w, alice()),
+                vec![conn_of(alice())],
+                "fixture: alice holds a player_session row for her connection"
+            );
+            assert_eq!(monsters_of(&s, alice()), 1, "fixture: alice's starter");
+            assert_eq!(unbind(&fx, alice(), BIND_AT), Ok(()), "the unbind");
+            let before = all(&fx, &w, &s);
+            call(&fx, alice(), BIND_AT + 1, crate::on_disconnect);
+            assert_eq!(
+                rows_of(&all(&fx, &w, &s)),
+                rows_of(&before),
+                "the close writes no row: every table as it was, bob's rows included"
+            );
+            assert!(
+                !s.saved.rows().iter().any(|p| p.owner_identity == alice()),
+                "alice holds no last_position row"
+            );
+            assert!(
+                !s.player.rows().iter().any(|p| p.identity == alice()),
+                "alice holds no player row"
+            );
+            assert_eq!(
+                check_in(&fx, alice(), CHECK_AT),
+                Ok(true),
+                "alice checks in again"
+            );
+            assert_eq!(join_kit(&fx, alice(), CHECK_AT + 1), Ok(()), "alice joins");
+            assert_eq!(monsters_of(&s, alice()), 1, "alice holds exactly 1 monster");
+            assert!(owns(&fx, alice()), "alice owns the new character");
         }
     }
 }
