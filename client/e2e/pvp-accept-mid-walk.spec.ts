@@ -832,11 +832,11 @@ const eventsSeen = (events: readonly MoveEventObs[]): string =>
  * before zone 0's warp on (1,5), rests and waits until its move-event budget is full, then ONE
  * page task on B sends the accept and the step onto the warp in `order` and awaits the accept.
  * `onAccepted` judges what the page read in the accept's continuation (`destZone` is the warp's
- * destination). Once B's row is in the
- * destination zone, `onWarped` judges B's move events, given the index of the door step's `Move`
- * from the approach tile. Then the end state is asserted: both pages in the same battle, B at
- * rest on the warp's landing tile in its destination zone, no input refused, the battle the
- * stack's base and its deploy panel on screen after the zone change and ten frames later.
+ * destination). Once B's row is in the destination zone, `onWarped` judges B's move events,
+ * given the index of the door step's `Move` from the approach tile. Then the end state is
+ * asserted: both pages in the same battle, B at rest on the warp's landing tile in its
+ * destination zone, no input refused, the battle the stack's base and its deploy panel on screen
+ * after the zone change and ten frames later.
  */
 async function doorStep(
   pageA: Page,
