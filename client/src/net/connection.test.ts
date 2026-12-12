@@ -23,7 +23,7 @@ import { claimCode } from './claimCode';
 import { type ConnectionOptions, connect, shouldRejoinAfterAccountChange } from './connection';
 import type { RenewalOutcome } from './credentialDecision';
 import { AuthoritativeStore } from './store';
-import { ownCharacterQuery, zoneEventQuery, zoneQuery } from './worldScope';
+import { INITIAL_SCOPE, PREFETCH_TILES, syncScope, wantedZones } from './worldScope';
 
 type Cb = (...args: unknown[]) => void;
 /** One `subscriptionBuilder().subscribe(...)` call on either connection object. */
@@ -940,64 +940,68 @@ function baseBatchQueries(hex: string): string[] {
 /** What one subscribe call was handed. */
 type IssuedQuery = SubRec['query'];
 
-/** The query a world-scope builder makes for the id at the end of `q`, or undefined when the id
- *  is missing or out of the builder's range. */
-function rebuiltScopeQuery(
-  q: string | undefined,
-  make: (id: string) => string,
-): string | undefined {
-  const id = q === undefined ? undefined : /= (\d+)$/.exec(q)?.[1];
-  if (id === undefined) return undefined;
-  try {
-    return make(id);
-  } catch {
-    return undefined;
-  }
+/** Where the own character stands, as the world scope reads it. */
+interface PlannedOwn {
+  readonly entityId: bigint;
+  readonly zoneId: number;
+  readonly tileX: number;
+  readonly tileY: number;
 }
 
-/** A set the world scope's plan names: the own-row set or one zone's two-query set. */
-function isWorldScopeSet(queries: readonly string[]): boolean {
-  if (queries.length === 1) {
-    const [own] = queries;
-    return own === rebuiltScopeQuery(own, (id) => ownCharacterQuery(BigInt(id)));
-  }
-  if (queries.length === 2) {
-    const [rows, events] = queries;
-    return (
-      rows === rebuiltScopeQuery(rows, (id) => zoneQuery(Number(id))) &&
-      events === rebuiltScopeQuery(rows, (id) => zoneEventQuery(Number(id)))
-    );
-  }
-  return false;
+/** The query sets the world scope's plan names for a client with no warps whose own character is
+ *  `own`: none without an own row. Read from the real plan, a first sync from the initial state. */
+function plannedScopeSets(own: PlannedOwn | undefined): readonly (readonly string[])[] {
+  const step = syncScope(INITIAL_SCOPE, {
+    wantEntity: own?.entityId,
+    ownZone: own?.zoneId,
+    wantZones: wantedZones(own, [], PREFETCH_TILES),
+    now: 0,
+  });
+  return step.effects.flatMap((effect) => (effect.kind === 'subscribe' ? [effect.queries] : []));
+}
+
+/** Whether two query lists hold the same queries, order aside. */
+function sameQueries(a: readonly string[], b: readonly string[]): boolean {
+  const left = [...a].sort();
+  const right = [...b].sort();
+  return left.length === right.length && left.every((q, i) => q === right[i]);
 }
 
 /**
  * The subscribe calls of one build that are none of: the protocol gate's string, the content
- * check's string, the one base batch (by content), or a world-scope set. A second gate, content
- * check or base batch is returned too. Order is kept.
+ * check's string, the one base batch (by content), or one of the `planned` world-scope sets (by
+ * exact content). Each of those is admitted once; a second gate, content check, base batch or
+ * planned set is returned too. Order is kept.
  */
-function unexpectedSubscribes(calls: readonly IssuedQuery[], hex: string): IssuedQuery[] {
-  const base = [...baseBatchQueries(hex)].sort();
-  const isBase = (queries: readonly string[]): boolean => {
-    const sorted = [...queries].sort();
-    return sorted.length === base.length && sorted.every((q, i) => q === base[i]);
-  };
-  const kindOf = (call: IssuedQuery): 'gate' | 'content' | 'base' | 'scope' | undefined => {
-    if (call === undefined) return undefined;
-    if (typeof call === 'string') {
-      if (call === MODULE_INFO_QUERY) return 'gate';
-      return call === CONFIG_QUERY ? 'content' : undefined;
-    }
-    if (isBase(call)) return 'base';
-    return isWorldScopeSet(call) ? 'scope' : undefined;
-  };
-  const seen = new Set<string>();
+function unexpectedSubscribes(
+  calls: readonly IssuedQuery[],
+  hex: string,
+  planned: readonly (readonly string[])[],
+): IssuedQuery[] {
+  const base = baseBatchQueries(hex);
+  const unclaimed = [...planned];
   const out: IssuedQuery[] = [];
+  let gate = false;
+  let content = false;
+  let batch = false;
   for (const call of calls) {
-    const kind = kindOf(call);
-    if (kind === 'scope') continue;
-    if (kind === undefined || seen.has(kind)) out.push(call);
-    else seen.add(kind);
+    const list = typeof call === 'string' ? undefined : call;
+    if (call === MODULE_INFO_QUERY && !gate) {
+      gate = true;
+    } else if (call === CONFIG_QUERY && !content) {
+      content = true;
+    } else if (list !== undefined && !batch && sameQueries(list, base)) {
+      batch = true;
+    } else {
+      const at =
+        list === undefined
+          ? -1
+          : unclaimed.findIndex(
+              (set) => set.length === list.length && set.every((q, i) => q === list[i]),
+            );
+      if (at === -1) out.push(call);
+      else unclaimed.splice(at, 1);
+    }
   }
   return out;
 }
@@ -1076,20 +1080,26 @@ describe('ts-4.4 connect() subscribes no trade_offer and wires no handler on it'
   });
 
   it('every subscribe call of a booted build is the protocol gate, the content check, the one base batch or a world-scope set, and the failure names any other call [rb-154 C1.3]', async () => {
-    // Reads every subscribe call the build issued, so a second subscription call of any shape
-    // fails here and is printed: an extra array, a second base batch, a second gate or content
-    // check, or a set whose queries the world scope does not build.
+    // Reads every subscribe call the build issued, on either connection object, so any call
+    // besides one gate, one content check and one base batch fails here and is printed. This build
+    // holds no own player or character row, so the world scope's plan names no set and every
+    // scope-shaped call is unexpected too.
     // WRONG IMPL KILLED: a scratch subscribe of another table next to the base batch; the base
-    // batch subscribed twice; the gate or the content check subscribed twice.
+    // batch subscribed twice; the gate or the content check subscribed twice; an own-row set for
+    // an entity no own row names; a zone set no own row places the client in.
     const { b } = await bootAnon(makeOpts());
     await settle();
     expect(b.queries, 'precondition: the base batch is issued').toBeDefined();
+    const planned = plannedScopeSets(undefined);
+    expect(planned, 'precondition: with no own row the plan names no set').toEqual([]);
+    const stray = unexpectedSubscribes(
+      b.issued.map((sub) => sub.query),
+      ID.toHexString(),
+      planned,
+    );
     expect(
-      unexpectedSubscribes(
-        b.issued.map((sub) => sub.query),
-        ID.toHexString(),
-      ),
-      'subscribe calls that are not the gate, the content check, the base batch or a world-scope set',
+      stray,
+      `subscribe calls besides the gate, the content check, the base batch and the planned sets: ${JSON.stringify(stray)}`,
     ).toEqual([]);
   });
 });

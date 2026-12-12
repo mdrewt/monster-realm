@@ -28,7 +28,14 @@ import type { RenewalOutcome, SignInMode } from './credentialDecision';
 import { oidcFlowStorageKey } from './oidc';
 import { AuthoritativeStore } from './store';
 import { OWNER_VIEWS, type OwnerView } from './viewReconcile';
-import { APPLY_TIMEOUT_MS, LINGER_MS } from './worldScope';
+import {
+  APPLY_TIMEOUT_MS,
+  INITIAL_SCOPE,
+  LINGER_MS,
+  PREFETCH_TILES,
+  syncScope,
+  wantedZones,
+} from './worldScope';
 import type { TicketOutcome, TicketSource, WorldGateEvent } from './worldTicket';
 
 type Cb = (...args: unknown[]) => void;
@@ -829,10 +836,12 @@ describe('connect() credential wiring (runtime)', { sequential: true }, () => {
   // is fed row by row (heal_location_row's idiom) and onUpdate DOES fire.
   it('the one subscription batch includes the public zone_def table exactly once and adds no other query, 30 in all [QF15-1-SUBSCRIBE-ZONE-DEF]', async () => {
     // WRONG IMPL KILLED: no subscription (the client never receives a zone name and the cue stays
-    // silent forever); a second subscription call or a duplicate entry (the length pin); a query
-    // for a table nobody named riding along (the length pin); the table spelled differently
-    // (`zoneDef`, `zone_defs`); `character` in the base set (every step of every player in the
-    // world would reach every client).
+    // silent forever); a duplicate entry or a query for a table nobody named riding along in the
+    // batch (the length pin); a second subscription call of any shape, a second base batch or a
+    // world-scope set the plan does not name for this build, which holds no own row (the list of
+    // every subscribe call); a second protocol gate or content check (their lists); the table
+    // spelled differently (`zoneDef`, `zone_defs`); `character` in the base set (every step of
+    // every player in the world would reach every client).
     // The 30: 21 base queries (the two `profile` queries among them: the leaderboard_top join
     // and the own row, SR4B.3), zone_def, the seven tactical views (BT12-1-SUBSCRIBE-SEVEN pins
     // which seven) and `my_trade_session` (TS3-SUBSCRIBE-SESSION-VIEW). Not among them:
@@ -855,6 +864,21 @@ describe('connect() credential wiring (runtime)', { sequential: true }, () => {
       queries.filter((q) => /\bcharacter\b/.test(q)),
       'no base query reads `character`: the world scope subscribes it by own row and by zone',
     ).toEqual([]);
+    const planned = plannedScopeSets(undefined);
+    expect(planned, 'precondition: with no own row the plan names no set').toEqual([]);
+    const calls = H.builds[0].subs.map((sub) => sub.query);
+    expect(
+      calls,
+      `every subscribe call besides the gate and the content check: ${JSON.stringify(calls)}`,
+    ).toEqual([queries, ...planned]);
+    expect(
+      H.builds[0].gate.map((sub) => sub.query),
+      'one protocol gate',
+    ).toEqual([MODULE_INFO_QUERY]);
+    expect(
+      H.builds[0].contentGate.map((sub) => sub.query),
+      'one content check',
+    ).toEqual([CONFIG_QUERY]);
   });
 
   it('an inserted zone_def row stores its name by zone id, an update replaces it, a delete removes it, and each change flushes one batch [QF15-1-WIRE-ZONE-DEF]', async () => {
@@ -1713,6 +1737,20 @@ describe('connect(): the bounded leaderboard subscription (sr-4b)', { sequential
 // faked: what is subscribed and when, what a warp does, what a rebuild and a failed set do.
 // =============================================================================================
 
+/** The query sets the world scope's plan names for a client with no warps whose own character is
+ *  `own`: none without an own row. Read from the real plan, a first sync from the initial state. */
+function plannedScopeSets(
+  own: { entityId: bigint; zoneId: number; tileX: number; tileY: number } | undefined,
+): readonly (readonly string[])[] {
+  const step = syncScope(INITIAL_SCOPE, {
+    wantEntity: own?.entityId,
+    ownZone: own?.zoneId,
+    wantZones: wantedZones(own, [], PREFETCH_TILES),
+    now: 0,
+  });
+  return step.effects.flatMap((effect) => (effect.kind === 'subscribe' ? [effect.queries] : []));
+}
+
 const WS_E = 77n;
 /** The own-row set's query list. */
 const WS_OWN_QUERY: readonly string[] = ['SELECT * FROM character WHERE entity_id = 77'];
@@ -1893,6 +1931,37 @@ describe('connect(): the world scope', { sequential: true }, () => {
     const { b, handle } = await wsSettled(1);
     expect(wsQueries(b)).toEqual([WS_OWN_QUERY, wsZoneQuery(1)]);
     expect(handle.worldScope().settled).toBe(true);
+  });
+
+  it('with an own row delivered, the subscribe calls are one gate, one content check, the one base batch and exactly the sets the world scope plans for that row, and the failure names any other call [rb-154 C1.3]', async () => {
+    // Reads every subscribe call the build issued after the own player row and the own character
+    // row (zone 1, no warps) arrived and both sets applied, then a quiet stretch: any call besides
+    // one gate, one content check, one base batch and the planned sets fails and is printed.
+    // WRONG IMPL KILLED: a scratch subscribe of another table; the base batch subscribed twice;
+    // an own-row set for another entity; a zone set for a zone the plan does not want; a planned
+    // set subscribed twice; a second gate or content check.
+    const { b } = await wsSettled(1);
+    await vi.advanceTimersByTimeAsync(30_000);
+    const planned = plannedScopeSets({ entityId: WS_E, zoneId: 1, tileX: 2, tileY: 2 });
+    expect(planned, 'precondition: the plan names the own-row set and one zone set').toHaveLength(
+      2,
+    );
+    const calls = b.subs.map((sub) => sub.query);
+    expect(calls[0], 'the base batch is the first call').toEqual(b.queries);
+    const byText = (sets: readonly unknown[]): string[] =>
+      sets.map((set) => JSON.stringify(set)).sort();
+    expect(
+      byText(calls.slice(1)),
+      `subscribe calls after the base batch: ${JSON.stringify(calls.slice(1))}`,
+    ).toEqual(byText(planned));
+    expect(
+      b.gate.map((sub) => sub.query),
+      'one protocol gate',
+    ).toEqual([MODULE_INFO_QUERY]);
+    expect(
+      b.contentGate.map((sub) => sub.query),
+      'one content check',
+    ).toEqual([CONFIG_QUERY]);
   });
 
   it('a warp is one own-row update: exactly one onOwnWarp, before the store takes the row, and the new zone is subscribed inside that same callback; the old zone is unsubscribed once, after the new one applied and the linger passed [WS-WARP]', async () => {
