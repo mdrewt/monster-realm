@@ -540,8 +540,9 @@ fn disarm_recheck(ctx: &ReducerContext, identity: Identity) {
 }
 
 /// Delete `identity`'s move record, when it holds one: at its next successful check, and as
-/// the step for `world_move` of the deletion cascade and of a guest claim for the guest
-/// identity it retires. An unbind and the owner's drop do not run it: a moved-away identity
+/// the step for `world_move` of the erase sweep (`accounts::erase_all`) and of a guest claim
+/// for the guest identity it retires. The unbind of an identity that owns no character and
+/// the owner's drop do not run it: a moved-away identity
 /// that could clear its own record without checking in would pass `join_game`'s refusal and be
 /// granted a second starter.
 pub(crate) fn erase_world_move(ctx: &ReducerContext, identity: Identity) {
@@ -552,8 +553,8 @@ pub(crate) fn erase_world_move(ctx: &ReducerContext, identity: Identity) {
 
 /// Erase what this module holds about the account `identity` plays under: its row and its
 /// armed re-check. Answers whether a `world_account` row went. The step for these two tables
-/// of the deletion cascade, of a guest claim for the guest identity it retires, and of an
-/// unbind and the owner's drop for an identity that owns no character.
+/// of the erase sweep (`accounts::erase_all`), of a guest claim for the guest identity it
+/// retires, and of an unbind and the owner's drop for an identity that owns no character.
 pub(crate) fn erase_world_account(ctx: &ReducerContext, identity: Identity) -> bool {
     disarm_recheck(ctx, identity);
     if account_of(ctx, identity).is_none() {

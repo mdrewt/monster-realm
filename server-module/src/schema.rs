@@ -1859,8 +1859,8 @@ pub(crate) fn rekey_formation(ctx: &ReducerContext, from: Identity, to: Identity
 
 /// The tactical half of an identity's erasure, always called immediately
 /// BEFORE `battle::anonymize_battles` (after it the owner's anchors are no
-/// longer findable by identity). Two callers: `accounts::account_deletion_reaper`
-/// for the account its cascade erases, and `accounts::complete_guest_claim` for
+/// longer findable by identity). Two callers: the erase sweep (`accounts::erase_all`)
+/// for the identity it erases, and `accounts::complete_guest_claim` for
 /// the guest identity a claim retires. The claim calls it after `rekey_all` has
 /// moved the guest's `player_formation` onto the claimer, so step (3) finds no
 /// formation to delete there.

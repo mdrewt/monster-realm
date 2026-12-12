@@ -791,7 +791,7 @@ pub(crate) fn rekey_heal_cooldown(ctx: &ReducerContext, from: Identity, to: Iden
 }
 
 /// delete the `heal_cooldown` row owned by `owner` — a PK point delete,
-/// nothing else. Called only from `accounts::account_deletion_reaper`.
+/// nothing else. Called only from the erase sweep (`accounts::erase_all`).
 pub(crate) fn erase_heal_cooldown(ctx: &ReducerContext, owner: Identity) {
     ctx.db.heal_cooldown().owner_identity().delete(owner);
 }

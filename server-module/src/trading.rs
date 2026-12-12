@@ -202,8 +202,8 @@ pub fn cancel_trade(ctx: &ReducerContext, trade_id: u64) -> Result<(), String> {
 /// parent, the disarm idiom). After the cascade's 6a resolve this is
 /// defense-in-depth over an already-empty set; it must still exist and sweep
 /// BOTH columns, or an incoming offer the deleted player never answered
-/// survives in a public table naming them. Called only from
-/// `accounts::account_deletion_reaper`.
+/// survives in a public table naming them. Called only from the erase sweep
+/// (`accounts::erase_all`).
 pub(crate) fn erase_trade_offers(ctx: &ReducerContext, owner: Identity) {
     let ids: Vec<u64> = ctx
         .db

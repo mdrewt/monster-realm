@@ -142,7 +142,7 @@ pub(crate) fn rekey_inventory(ctx: &ReducerContext, from: Identity, to: Identity
 }
 
 /// delete every `inventory` row
-/// owned by `owner`. Called only from `accounts::account_deletion_reaper`.
+/// owned by `owner`. Called only from the erase sweep (`accounts::erase_all`).
 /// Collect ids via the owner index before mutating;
 /// never an unbounded table iteration.
 pub(crate) fn erase_inventory(ctx: &ReducerContext, owner: Identity) {

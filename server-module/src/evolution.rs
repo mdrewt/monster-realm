@@ -359,7 +359,7 @@ pub fn ack_evolution_notices(ctx: &ReducerContext, count: u32) -> Result<(), Str
 }
 
 /// Cascade step: erase `owner`'s pending reveal queue.
-/// Called by `accounts::account_deletion_reaper` immediately after the monster
+/// Called by the erase sweep (`accounts::erase_all`) immediately after the monster
 /// erase — the queue is derived bookkeeping about monsters, so it goes with
 /// them. A primary-key delete on a missing row is a no-op, so this is
 /// idempotent and infallible, like every other delegated cascade step.

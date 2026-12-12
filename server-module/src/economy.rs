@@ -365,7 +365,8 @@ pub(crate) fn zeroed_wallet(row: PlayerWallet) -> PlayerWallet {
 /// delete `owner`'s wallet row
 /// outright — the ONE sanctioned `player_wallet` delete in the crate.
 /// `player_wallet` is ERASE-classified: a surviving zeroed row is exactly the
-/// orphaned data. Called only from `accounts::account_deletion_reaper`.
+/// orphaned data. Called from the erase sweep (`accounts::erase_all`) and
+/// `accounts::move_character`.
 pub(crate) fn erase_wallet(ctx: &ReducerContext, owner: Identity) {
     ctx.db.player_wallet().owner_identity().delete(owner);
 }

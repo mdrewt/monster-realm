@@ -772,8 +772,8 @@ pub(crate) fn rekey_npc_state(ctx: &ReducerContext, from: Identity, to: Identity
 /// delete every NPC-progress row
 /// owned by `owner` — `player_dialogue_state` (PK point delete),
 /// `player_quest` (owner index → collect ids → PK deletes), and the
-/// transient `player_conversation` row (PK point delete). Called only from
-/// `accounts::account_deletion_reaper`; never an
+/// transient `player_conversation` row (PK point delete). Called from the erase
+/// sweep (`accounts::erase_all`) and `accounts::move_character`; never an
 /// unbounded table iteration. The quest and conversation rows go in ONE
 /// transaction on purpose: the client reads a quest row leaving while the
 /// conversation row is present as a completion (see `apply_quest_trigger`).

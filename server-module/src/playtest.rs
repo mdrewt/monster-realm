@@ -370,7 +370,7 @@ pub(crate) fn ensure_playtest_reaper(ctx: &ReducerContext) {
 /// must not survive account deletion, and this sweep is uncapped: the cascade
 /// deletes ALL of the identity's rows, never a per-tick batch). The column is
 /// unindexed, so this is one of the cascade's two accepted linear scans.
-/// Called only from `accounts::account_deletion_reaper`.
+/// Called only from the erase sweep (`accounts::erase_all`).
 pub(crate) fn erase_playtest_events(ctx: &ReducerContext, owner: Identity) {
     let mut ids: Vec<u64> = Vec::new();
     let mut others = false;

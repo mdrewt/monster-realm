@@ -17,9 +17,9 @@
 //! owner's list cannot leave it out, and a check of the owner's identity adds it. A re-check
 //! that is answered under a newer handle replaces the listed one ([`replace_on_allowlist`]).
 //! The list never holds more than [`MAX_ALLOWLIST_ACCOUNTS`]; a write that would exceed that
-//! is refused whole. An account's deletion takes the deleted identity's handle off the list
-//! ([`delist_account_of`]), and so does the owner's drop of an identity, other than the owner's
-//! own, that owns a character.
+//! is refused whole. The erase sweep (`accounts::erase_all`) takes the erased identity's handle
+//! off the list ([`delist_account_of`]), and so does the owner's drop of an identity, other
+//! than the owner's own, that owns a character.
 //!
 //! A player erases what the world holds about its account with [`unbind_world_account`], the
 //! one client-callable reducer the access rule does not gate (it makes no ownership check
@@ -28,13 +28,15 @@
 //! Erasing a `world_account` row withdraws that identity's admission row too, so it never lets
 //! in an identity whose handle the owner removed.
 //!
-//! The `world_account` row of an identity that owns a character is erased by neither
-//! ([`keeps_account_row`]): the handle stays tied to the character, so the account's next check
-//! from another identity moves that character (`account_checks.rs`) and starts no second one.
-//! The unbind of such an identity is refused with no write
-//! ([`REJECT_UNBIND_OWNS_CHARACTER`]). The drop keeps the row, erases the binding and nonce,
-//! withdraws the identity's admission row and takes its handle off the host's list, the owner
-//! identity's own handle excepted.
+//! A handle freed while its identity keeps a character would let the account check in from
+//! another identity and start a second one, so the two calls part ways for an identity that
+//! owns a character. Its own unbind erases the character with the link: it runs the erase sweep
+//! of the deletion cascade (`accounts::erase_all`) and deletes its `player` row, and is refused
+//! with no write while the identity is in a battle or a trade ([`REJECT_UNBIND_NOT_NOW`]). The
+//! owner's drop deletes no character: it keeps the `world_account` row ([`keeps_account_row`]),
+//! so the account's next check from another identity moves that character
+//! (`account_checks.rs`), erases the binding and nonce, withdraws the identity's admission row
+//! and takes its handle off the host's list, the owner identity's own handle excepted.
 //!
 //! The attestation binding grants nothing: no rule reads it. [`bind_identity`] still checks a
 //! world attestation (a compact JWT the account service signs at `POST /attest`, naming this
@@ -57,8 +59,9 @@
 //! and `world_allowlist`. It reads the owner and the rule in force through `crate::access` and
 //! withdraws an admission through it, reads and erases a `world_account` row through
 //! `crate::account_checks` and tells it when the world's names change, and reads the deletion
-//! state through `crate::guards` and whether an identity owns a character through
-//! `crate::accounts`.
+//! state through `crate::guards` and whether an identity owns a character or is in a battle or
+//! a trade through `crate::accounts`, whose erase sweep it runs for a character owner's unbind;
+//! that identity's `player` row goes through `crate::erase_player_row`.
 
 use crate::accounts::{AttestationKey, BuildProfile, BUILD_PROFILE, ENTITLEMENT_BASE_GAME};
 use crate::guards::log_reject;
@@ -97,10 +100,6 @@ pub(crate) const REJECT_TOO_MANY_ALLOWLIST_ACCOUNTS: &str = "an allowlist has at
 pub(crate) const REJECT_DUPLICATE_ENTRY: &str = "the list repeats an entry";
 /// The owner's drop of an identity that holds neither a `world_account` row nor a binding.
 pub(crate) const REJECT_NO_BINDING: &str = "that identity holds no world binding";
-/// The unbind of a caller that holds a `world_account` row and owns a character
-/// ([`keeps_account_row`]).
-pub(crate) const REJECT_UNBIND_OWNS_CHARACTER: &str =
-    "this identity plays a character here; its account stays linked to it";
 
 /// The unbind of a caller that is in an ongoing battle or a trade.
 pub(crate) const REJECT_UNBIND_NOT_NOW: &str =
@@ -344,19 +343,20 @@ pub(crate) fn on_allowlist(ctx: &ReducerContext, handle: &str) -> bool {
 }
 
 /// Erase what this module holds about `identity`: its binding and its bind nonce. The step for
-/// these two tables of the deletion cascade, and of a guest claim for the guest identity it
-/// retires.
+/// these two tables of the erase sweep (`accounts::erase_all`), and of a guest claim for the
+/// guest identity it retires.
 pub(crate) fn erase_world_binding(ctx: &ReducerContext, identity: Identity) {
     ctx.db.world_binding().identity().delete(identity);
     ctx.db.world_bind_nonce().identity().delete(identity);
 }
 
-/// Take the handle of `identity`'s `world_account` row off the host's list. The deletion
-/// cascade's step for `world_allowlist`, and the owner's drop's for an identity whose row stays
-/// ([`keeps_account_row`]). In the cascade it runs before `account_checks::erase_world_account`:
-/// the row is the only record of the handle, so an identity with no row takes nothing off the
-/// list, one whose row an unbind or a drop erased before its deletion included. An entry the
-/// host typed that equals the handle goes too, because it names the same account.
+/// Take the handle of `identity`'s `world_account` row off the host's list. The erase sweep's
+/// step for `world_allowlist` (`accounts::erase_all`), and the owner's drop's for an identity
+/// whose row stays ([`keeps_account_row`]). In the sweep it runs before
+/// `account_checks::erase_world_account`: the row is the only record of the handle, so an
+/// identity with no row takes nothing off the list, one whose row an unbind or a drop erased
+/// before its deletion included. An entry the host typed that equals the handle goes too,
+/// because it names the same account.
 pub(crate) fn delist_account_of(ctx: &ReducerContext, identity: Identity) {
     let Some(account) = crate::account_checks::account_of(ctx, identity) else {
         return;
@@ -441,10 +441,11 @@ fn holds_an_account(ctx: &ReducerContext, who: Identity) -> bool {
         || ctx.db.world_binding().identity().find(who).is_some()
 }
 
-/// Whether `who`'s `world_account` row stays with it: `who` holds one and owns a character
-/// (`accounts::owns_character`). A handle freed while its identity keeps the character would
-/// let the same account check in from another identity under a fresh row and start a second
-/// character; a row that stays sends that check down the move path of `account_checks.rs`.
+/// Whether `who`'s `world_account` row stays with it through the owner's drop: `who` holds one
+/// and owns a character (`accounts::owns_character`). A handle freed while its identity keeps
+/// the character would let the same account check in from another identity under a fresh row
+/// and start a second character; a row that stays sends that check down the move path of
+/// `account_checks.rs`.
 fn keeps_account_row(ctx: &ReducerContext, who: Identity) -> bool {
     crate::account_checks::account_of(ctx, who).is_some()
         && crate::accounts::owns_character(ctx, who)
@@ -466,8 +467,8 @@ fn forget_binding(ctx: &ReducerContext, who: Identity) {
 /// row went, `who`'s admission row goes with it, under every rule: while the row existed
 /// `Allowlist` governed `who` by its handle alone and left the admission row unread, so keeping
 /// it would let in an identity whose handle the owner removed. The host's list is not written.
-/// What an unbind and the owner's drop do for an identity whose row does not stay
-/// ([`keeps_account_row`]).
+/// What an unbind does for a caller that owns no character, and the owner's drop for an
+/// identity whose row does not stay ([`keeps_account_row`]).
 fn forget_account(ctx: &ReducerContext, who: Identity) {
     if crate::account_checks::erase_world_account(ctx, who) {
         crate::access::withdraw_admission(ctx, who);
@@ -628,28 +629,38 @@ pub fn bind_world_account_for(
     )
 }
 
-/// Erase what the world holds about the caller's own account ([`forget_account`]). In this
-/// order: a build that neither binds nor checks an account refuses; a caller with neither a
-/// `world_account` row nor a binding gets `Ok` with no write, a nonce it holds kept; a caller
-/// whose account is pending deletion is refused by the deletion gate; a caller that holds a
-/// `world_account` row and owns a character ([`keeps_account_row`]) is refused with no write
-/// ([`REJECT_UNBIND_OWNS_CHARACTER`]).
+/// Erase what the world holds about the caller's own account, and the caller's character with
+/// it. In this order: a build that neither binds nor checks an account refuses; a caller with
+/// neither a `world_account` row nor a binding gets `Ok` with no write, a nonce it holds kept; a
+/// caller whose account is pending deletion is refused by the deletion gate; a caller in an
+/// ongoing battle or a trade (`accounts::in_battle_or_trade`) is refused with no write
+/// ([`REJECT_UNBIND_NOT_NOW`]).
 ///
-/// That last caller's handle is what ties its character to its account, so the link is not
-/// the player's to erase while the character is its own: it goes when the character moves to
-/// another identity of the account or the account is deleted, and the owner's
-/// [`drop_world_binding`] erases the binding and nonce beside it. A caller that owns a
-/// character and holds a binding alone erases it.
+/// A caller that owns no character then loses its `world_account` row with its armed re-check,
+/// its binding and its nonce ([`forget_account`]).
+///
+/// A caller that owns a character (`accounts::owns_character`), whichever of the two rows it
+/// holds, is erased from the world: the erase sweep of the deletion cascade
+/// (`accounts::erase_all`) runs for it in this transaction, and its `player` row is deleted
+/// (`crate::erase_player_row`). So its monsters, items, currency, quest and dialogue state, saved
+/// position and discriminator go, with its admission rows, its handle on the host's list, its
+/// binding, nonce, `world_account` row and move record, and its `player_session` rows, live
+/// ones included. What the cascade anonymizes stays anonymized: its ladder `profile` row keeps
+/// its standing under the deleted-player name, and its side of each finished battle becomes the
+/// tombstone identity. The `account` row is not written and nothing is logged. The account's
+/// next check, from any identity, stores a fresh row, and the join that follows grants a
+/// starter.
 ///
 /// The one client-callable reducer the access rule does not gate, so an identity the rule
-/// refuses (one whose handle the owner took off the list included) can still erase the link
-/// of an account it plays no character under, over a connection the connect reducer let in.
-/// It makes no ownership check either: a caller who is not entitled is answered like any
-/// other.
+/// refuses (one whose handle the owner took off the list included) can still erase its link
+/// and its character, over a connection the connect reducer let in. It makes no ownership check
+/// either: a caller who is not entitled is answered like any other.
 ///
 /// Once its `world_account` row is gone, the identity gets back into a world that is not
 /// `Open` only by the owner: the door, the admission list of `access::set_world_access`, a
-/// relayed check, or a change of rule from `Open` while it is connected.
+/// relayed check, or a change of rule from `Open` while it is connected and has reconnected
+/// since the unbind (the unbind of a character owner erases its live `player_session` rows,
+/// which that change reads).
 #[spacetimedb::reducer]
 pub fn unbind_world_account(ctx: &ReducerContext) -> Result<(), String> {
     if keeps_no_account(&BUILD_PROFILE) {
@@ -664,15 +675,21 @@ pub fn unbind_world_account(ctx: &ReducerContext) -> Result<(), String> {
         return Ok(());
     }
     crate::guards::require_not_deleting(ctx, "unbind_world_account")?;
-    if keeps_account_row(ctx, who) {
-        return reject("unbind_world_account", who, REJECT_UNBIND_OWNS_CHARACTER);
+    if crate::accounts::in_battle_or_trade(ctx, who) {
+        return reject("unbind_world_account", who, REJECT_UNBIND_NOT_NOW);
     }
-    forget_account(ctx, who);
+    if crate::accounts::owns_character(ctx, who) {
+        crate::accounts::erase_all(ctx, who);
+        crate::erase_player_row(ctx, who);
+    } else {
+        forget_account(ctx, who);
+    }
     Ok(())
 }
 
 /// Erase what the world holds about `identity`'s account, by the world's owner: what
-/// [`unbind_world_account`] erases for a caller that owns no character. Refused with no write, in
+/// [`unbind_world_account`] erases for a caller that owns no character. It deletes no
+/// character. Refused with no write, in
 /// this order: a build that neither binds nor checks an account; a caller that is not the owner; an
 /// `identity` whose account is pending deletion (the cascade erases its rows, and reads the handle
 /// to take off the list from them); an `identity` with neither row ([`REJECT_NO_BINDING`]). When

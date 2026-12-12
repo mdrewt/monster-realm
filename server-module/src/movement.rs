@@ -411,7 +411,7 @@ pub(crate) fn erase_last_position(ctx: &ReducerContext, owner: Identity) {
 const DEFAULT_PLAYER_NAME: &str = "Player";
 
 /// Join: one `player` + one `character` + its `move_intent` row, and the starter grant
-/// `onboarding` decides (the starter kit and the starter `monster`, once per identity: an
+/// `onboarding` decides (the starter kit and the starter `monster`, once per starter marker: an
 /// identity whose starter marker is set gets the three presence rows and nothing else).
 /// The `player` row carries the identity's discriminator, minted by its first join and
 /// read back by every later one (`onboarding::ensure_handle`), and the level of its lead

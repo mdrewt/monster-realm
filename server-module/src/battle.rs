@@ -690,7 +690,7 @@ pub(crate) fn battle_with_forced_terminal(mut b: Battle, deleting: Identity) -> 
 /// it marks a 6a-resolver gap to investigate, and the cascade line carries the
 /// subject.
 ///
-/// Two callers: `accounts::account_deletion_reaper`, for the account it erases,
+/// Two callers: the erase sweep (`accounts::erase_all`), for the identity it erases,
 /// and `accounts::complete_guest_claim`, for the guest identity it retires. The
 /// claim refuses while any row naming the guest is `Ongoing` (its guard 10), so
 /// there every row is already settled: nothing is forced and nothing is logged.
