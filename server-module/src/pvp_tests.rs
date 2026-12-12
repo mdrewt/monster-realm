@@ -1704,7 +1704,11 @@ fn nh_forfeit_on_disconnect_settles_both_roles_and_rates_once() {
         after,
         "a second disconnect settles and rates nothing again"
     );
-    assert_eq!(w.profiles.rows().len(), 3, "a disconnect deletes no profile");
+    assert_eq!(
+        w.profiles.rows().len(),
+        3,
+        "a disconnect deletes no profile"
+    );
 
     // Practice self-battle: settled, never rated.
     drop(fx);
