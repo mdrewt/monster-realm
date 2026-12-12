@@ -474,12 +474,14 @@ test.describe
         requestAnimationFrame(sample);
       }, bId);
 
-      // B walks east to the row's end one step at a time (its window keeps focus): each step is
-      // sent once B's own row shows the step before it, so the server publishes one row per tile.
-      // A held key's steps can be accepted two inside one tick, and the tick then publishes one
-      // row two tiles on (server-module/src/movement.rs, module doc; docs/remote-timeline.md,
-      // "The cadence sender: measured, in use"). Meanwhile A steps into range of the warp, so its
-      // zone-1 set is issued and applies while B walks.
+      // B walks east to the row's end one step at a time: each step is sent once B's own row
+      // shows the step before it, so the server publishes one row per tile. A held key's steps
+      // can be accepted two inside one tick, and the tick then publishes one row two tiles on
+      // (server-module/src/movement.rs, module doc; docs/remote-timeline.md, "The cadence
+      // sender: measured, in use"). B's window goes in front, so A's frame recorder runs on the
+      // page behind it. A's step into range of the warp is issued with B's first step, so its
+      // zone-1 set applies during B's first steps: the snapshot holds B on one of the walk's
+      // first tiles and every later tile reaches A as an update.
       await b.bringToFront();
       const [walked] = await Promise.all([
         walkPath(
