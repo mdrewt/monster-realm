@@ -1840,7 +1840,16 @@ fn settle_keeps_membership_only_when_both_rows_rank_below_a_full_boards_last_rb1
     let last_wide = sr4b_profile(id(0x22), &fullwidth, 1000);
     let supp_row = sr4b_profile(id(0x42), &supplementary, 1000);
 
-    let cases: Vec<(&str, &Profile, &Profile, Option<&Profile>, usize, bool)> = vec![
+    // A case: its label, the two written rows, the last member, the member count, the decision.
+    type Case<'a> = (
+        &'a str,
+        &'a Profile,
+        &'a Profile,
+        Option<&'a Profile>,
+        usize,
+        bool,
+    );
+    let cases: Vec<Case<'_>> = vec![
         (
             "both below, full table",
             &low,

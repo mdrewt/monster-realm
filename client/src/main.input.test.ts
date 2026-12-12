@@ -34,6 +34,7 @@ import {
   clock,
   datedMoveWasmFakes,
   frame,
+  ladderWasmFakes,
   mountIndexHtmlShell,
   pinAckSenderUnlessChosen,
   raf,
@@ -154,6 +155,7 @@ vi.mock('../../client-wasm/pkg/client_wasm.js', () => {
   return {
     apply_move,
     ...datedMoveWasmFakes(apply_move),
+    ...ladderWasmFakes(),
     deletion_grace_ms_default: () => 1n,
     move_queue_cap: () => 4,
     party_size: () => 3,

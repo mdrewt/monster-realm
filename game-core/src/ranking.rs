@@ -666,7 +666,9 @@ mod tests {
         let all = || vec![zoe(), ann3(), bob(), empty(), ann1()];
         // Bob; at 1200 the empty name, then "Ann" (1 before 3); Zoe.
         let ladder = vec![2_u8, 5, 1, 3, 4];
-        let cases: [(&str, Vec<Row<u8>>, usize, Vec<u8>); 9] = [
+        // A case: its label, the input rows, k, and the expected identities in order.
+        type Case = (&'static str, Vec<Row<u8>>, usize, Vec<u8>);
+        let cases: [Case; 9] = [
             ("no rows", vec![], 3, vec![]),
             ("one row", vec![zoe()], 3, vec![4]),
             (

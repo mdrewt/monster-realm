@@ -203,7 +203,7 @@ Rule lookups the screens read: `evolution_eligibility`, `interact_candidates_cod
 `tactics_fresh_budget`, `tactics_is_exhausted`. The golden harness entry the parity
 tests call directly: `tactics_golden`. Constant accessors: `step_ms`, `move_queue_cap`,
 `party_size`, `party_slot_none`, `talk_range`, `max_trade_monsters_per_side`,
-`protocol_version`, `min_client_protocol`, `content_version`, `deletion_grace_ms_default` (returned as a JS `BigInt`). The dated move rule: `apply_move_dated` (a move applied and dated after the
+`protocol_version`, `min_client_protocol`, `content_version`, `leaderboard_top_k`, `deletion_grace_ms_default` (returned as a JS `BigInt`). The ladder order: `ladder_sorted` (the indices of the client's profile rows in `game_core::ladder_order`). The dated move rule: `apply_move_dated` (a move applied and dated after the
 character's previous slot, `game_core::apply_move_dated`; it throws `"too early"`), with
 `next_slot` and the timings `turn_ms`, `allow_ms`, `too_early_ms`. Values cross the boundary as
 serde values (`serde-wasm-bindgen`). The
@@ -541,8 +541,8 @@ call, by the tick or by `request_relocation`.
   (`tactics::start_pvp_tactical`) whose deploy picks are revealed by copy; the tactical
   clocks and auto-pass rules end a stalled battle. Only a battle between two distinct
   real players is ranked (`guards::is_ranked_pvp`): Elo from `INITIAL_RATING` 1000,
-  with no floor. Ranked results update the public `profile` table, and `ranking.rs` then
-  rescans it into `leaderboard_top`, the identities of the top 100.
+  with no floor. Ranked results update the public `profile` table, and `ranking.rs` keeps
+  `leaderboard_top`, the identities of the top 100, in step with it.
 - **Trading.** Trades run through trade sessions (next item). The public `trade_offer`
   table is drain-only: no reducer inserts a row. A row still in it keeps its
   assets guarded (they cannot be spent, sold or evolved) until `cancel_trade`,
@@ -1177,18 +1177,25 @@ body is the whole security boundary.
   costs 0 AP. Game-core's non-wire enums (`Side`, `MoveClass`, `Stance`, `Entry`) are stored
   through schema-local `SpacetimeType` twins (`SideRow`, `MoveClassRow`, `StanceRow`,
   `BudgetLastEntry`), never as integer codes.
-- **Leaderboard.** `ranking.rs` is the only writer of `profile`, and its three writers
-  (`apply_pvp_rating`, `rekey_profile`, `anonymize_display_names`) end their profile writes
-  with `refresh_leaderboard_top`, which `init` and `sync_content` also call. The rescan
+- **Leaderboard.** `ranking.rs` is the only writer of `profile`. The ladder order and the
+  board's size are game-core's (`ladder_order`, `LEADERBOARD_TOP_K`), and the server's
+  membership and the client's board both rank by them. `rekey_profile`, `move_profile` and
+  `anonymize_display_names` end their profile writes with `refresh_leaderboard_top`, a
+  rescan of `profile` that `init` and `sync_content` also call. The rescan
   deletes only the members that left and inserts only those that entered, so an unchanged
-  membership writes nothing. A publish over existing data runs no `init`, so the table fills
+  membership writes nothing. A rated settle (`apply_pvp_rating`) reads the members' rows, at
+  most 100 point reads, and skips the rescan when the table is full and both rows it wrote
+  rank below the last member (`settle_keeps_membership`); any other settle rescans. A
+  publish over existing data runs no `init`, so the table fills
   at the deploy's owner `sync_content` call or the first rated settle, and until then a client
-  sees only its own row. The client subscribes
+  sees only its own row; a full table is ranked again by `sync_content`, not by a settle
+  that skips. The client subscribes
   `SELECT profile.* FROM profile JOIN leaderboard_top ON profile.identity = leaderboard_top.identity`
   and its own row by identity. A member that leaves the top 100 arrives as a profile delete;
   the SDK counts a row once per query that holds it, so the own row survives leaving the top
-  100. `ui/leaderboardModel.ts` ranks the rows held and marks the caller's own row `100+`
-  when it is not a member.
+  100. `ui/leaderboardModel.ts` ranks the rows held through the client-wasm exports
+  `ladder_sorted` and `leaderboard_top_k`, and marks the caller's own row `100+` when it is
+  not a member.
 - **Accepted exposures.** `trade_offer` is public, so the amounts in a row still
   draining from it reveal a lower bound on the offering player's balance; no reducer
   adds rows. The display cards in an offer carry public-projection fields only.

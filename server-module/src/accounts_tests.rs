@@ -5357,8 +5357,8 @@ mod acct_nh {
         last_position: Handle<'a, LastPosition>,
         wallet: Handle<'a, PlayerWallet>,
         profile: Handle<'a, Profile>,
-        // sr-4b: the leaderboard membership every `profile` writer ends by rescanning (the
-        // claim's `rekey_profile`, the cascade's `anonymize_display_names`).
+        // The leaderboard membership, which the claim's `rekey_profile` and the cascade's
+        // `anonymize_display_names` end by rescanning.
         ladder: Handle<'a, crate::schema::LeaderboardTop>,
         character: Handle<'a, Character, u64>,
         intent: Handle<'a, crate::schema::MoveIntent, u64>,
@@ -5415,7 +5415,7 @@ mod acct_nh {
     /// the `export_bundle` count, the export reaper singleton, `battle_unit`
     /// for the tactical cascade's `owner == Some(..)` scan — a sum type carries
     /// no index — and, through `Fixture::ladder`, `profile` and `leaderboard_top`
-    /// for the membership rescan that ends every `profile` write).
+    /// for the membership rescan that ends the claim's and the cascade's `profile` writes).
     ///
     /// bt-7: EVERY index of the ten tactical tables is registered here,
     /// unconditionally — the participant / owner views read through them, and

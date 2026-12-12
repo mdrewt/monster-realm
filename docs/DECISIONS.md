@@ -260,24 +260,30 @@ reaper.
 
 **Decision.** The public `leaderboard_top` table holds only the identities of the top 100
 profiles in the ladder order: rating descending, name ascending by UTF-16 code units, identity
-ascending. The ranking module rewrites it from a full rescan of `profile` after each profile write
-and at `init` and `sync_content`. The client subscribes `profile` joined to `leaderboard_top`, plus
-its own row, ranks the rows it holds, and shows its own row marked `100+` when it is not a member.
+ascending. The order and the size are defined once, in game-core (`ladder_order`,
+`LEADERBOARD_TOP_K`). The ranking module rewrites the table from a full rescan of `profile` after a
+claim, a move or a deletion writes a profile, and at `init` and `sync_content`. A rated settle
+rescans too, unless the table is full and both rows it wrote rank below the last member, which
+leaves the membership as it is. The client subscribes `profile` joined to `leaderboard_top`, plus
+its own row, ranks the rows it holds through a client-wasm export of the same order, and shows its
+own row marked `100+` when it is not a member.
 
 **Why.** A whole-table `profile` subscription sent every profile to every joining client. Measured
 2026-11-16: 2,440,223 bytes at 50,002 profiles against 5,041 for the join and the own row, and
 about 7.5 ms of reducer thread per rescan at 50,000. The membership is an invariant recomputed
 from `profile`, not an incremental guess, and display data stays in `profile`, so a rename or a
-tombstone needs no second write; profile writes come at human rates. Names compare by UTF-16 code
-units because the client ranks the rows it holds with JavaScript's `<`, and the two orders must
-agree at the 100th place. The client holds no profile below the top 100, so a true rank there
-cannot be computed.
+tombstone needs no second write. A settle skips the rescan only when the membership provably
+holds: every member's row is as it stood and both written rows rank below all of them. Names
+compare by UTF-16 code units, JavaScript's string order, and both sides rank by the one game-core
+rule, so they cannot disagree at the 100th place. The client holds no profile below the top 100,
+so a true rank there cannot be computed.
 
 **Rules out.** Subscribing `profile` whole again; copying display columns into `leaderboard_top`;
-incremental or boundary upkeep, or a `rating` index, before the rescan's measured cost binds. Two
-colluding account holders can loop challenge, accept, deploy and forfeit with no cooldown and pay
-one rescan per loop; if that shows in the reducer-thread share, the next step is skipping the scan
-when no written row is or becomes a member.
+incremental or boundary upkeep, or a `rating` index, before the rescan's measured cost binds; a
+second copy of the order or of the size in the server or the client. Two colluding account holders
+can loop challenge, accept, deploy and forfeit with no cooldown. A loop pays one rescan per settle
+only while one of the two is a member or ranks above the last member; if that shows in the
+reducer-thread share, the next step is a limit on how often a pair's settles rescan.
 
 The rescan's callers, the query and the publish-without-`init` gap: `ARCHITECTURE.md` "Schema and
 privacy model".
