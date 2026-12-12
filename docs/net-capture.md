@@ -19,12 +19,14 @@ direction (`rtt` as captured; `up` and `down` after conversion). The header hold
 numbers only: a free-text `label`, the enumerated `network`, `side`, `timeOfDay`, `route`, `mode`,
 `direction` and `linkLoad`, the send rate, the duration, the tool version, the machine's CPU load
 over the session, the counts of skipped sends and of reconnects, optionally the speed test's idle
-latency, jitter and loaded latency, and for a derived trace its source's SHA-256, the transform,
-its parameters and seed. It never holds an IP address, a host name, a URL or a wall-clock time:
+latency, jitter and loaded latency, for a derived trace its source's SHA-256, the transform,
+its parameters and seed, and for a synthetic trace its generator, parameters and seed
+(`docs/remote-timeline.md`, "Link profiles"). It never holds an IP address, a host name, a URL or a wall-clock time:
 the endpoint is given on the command line and is never written. `just test` checks every file
 under `client/e2e/net-profiles/` against the header allow-list and fails on an unknown key, a
-missing key, a mistyped value, a file that is not in canonical form, or a label or file name
-that looks like an address, a host name, a URL or a date or time. Labels are lowercase letters,
+missing key, a mistyped value, a file that is not in canonical form, a synthetic file that
+differs from what its header generates, or a label or file name that looks like an address, a
+host name, a URL or a date or time. Labels are lowercase letters,
 digits and single hyphens, with no run of four or more digits. A file name is a label-like stem,
 then dotted tags — a direction (`rtt`, `up`, `down`) or a transform and its seed (`stall-7`) —
 then `.json`; a directory name follows the label rule.
