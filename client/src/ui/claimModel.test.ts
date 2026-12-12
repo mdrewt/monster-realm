@@ -116,7 +116,8 @@ const NO_OFFER: SignInOffer = { kind: 'none' };
 // ---------------------------------------------------------------------------
 // The TWELVE exact reject strings `complete_guest_claim` can return, transcribed
 // from server-module/src/accounts.rs by reading it, with the constant or guard each comes from.
-// The guard NUMBERS are ADR-0182 D16's table; the STRINGS are the Rust source.
+// The guard NUMBERS are `complete_guest_claim`'s own `// Guard N` comments; the STRINGS are
+// the Rust source.
 // ---------------------------------------------------------------------------
 
 /** accounts.rs `ERR_INVALID_CODE` — shared by guards 5 and 6 so malformed / never-existed /
@@ -153,11 +154,7 @@ const SERVER_REJECTS: readonly (readonly [string, ClaimRejectOutcome, string])[]
   ['no account', 'retain-not-claim-specific', 'complete_guest_claim guard 2'],
   [ALREADY_DELETED, 'retain-not-claim-specific', 'REJECT_ALREADY_DELETED (guard 3, terminal)'],
   ['account pending deletion', 'retain-not-claim-specific', 'complete_guest_claim guard 3'],
-  [
-    GUEST_HAS_NO_MONSTER,
-    'delete-code-and-permit-join',
-    'accounts.rs complete_guest_claim (the guest-has-no-monster guard)',
-  ],
+  [GUEST_HAS_NO_MONSTER, 'delete-code-and-permit-join', 'complete_guest_claim guard 12'],
 ];
 
 const GUEST_IDENTITY = 'guest-identity-hex';
