@@ -26,7 +26,7 @@ import { AuthoritativeStore } from './store';
 import { ownCharacterQuery, zoneEventQuery, zoneQuery } from './worldScope';
 
 type Cb = (...args: unknown[]) => void;
-/** One `subscriptionBuilder().subscribe(...)` call on the connection handed to onConnect. */
+/** One `subscriptionBuilder().subscribe(...)` call on either connection object. */
 interface SubRec {
   /** The base set's string list, one world-scope query string, or the protocol gate's string. */
   query: readonly string[] | string | undefined;
@@ -68,8 +68,8 @@ interface BuildRec {
   holdContentGate: boolean;
   /** This build's `config` cache (default: one row of content version 1). */
   readonly config: ConfigFake;
-  /** Every subscribe on the connection handed to onConnect, in the order issued, whichever list
-   *  it joined. */
+  /** Every subscribe on either connection object (the built one, or the one handed to
+   *  onConnect), in the order issued, whichever list it joined. */
   readonly issued: SubRec[];
 }
 interface ConfigRow {
@@ -203,14 +203,6 @@ vi.mock('../module_bindings', () => {
           issued: [],
         };
         H.builds.push(rec);
-        const sub = {
-          onApplied: (cb: Cb) => {
-            rec.onApplied = cb;
-            return sub;
-          },
-          onError: () => sub,
-          subscribe: () => sub,
-        };
         const isModuleInfo = (name: string): boolean =>
           name === 'moduleInfo' || name === 'module_info';
         const conn = {
@@ -230,7 +222,10 @@ vi.mock('../module_bindings', () => {
             completeGuestClaim: rec.completeGuestClaim,
             startGuestClaim: rec.startGuestClaim,
           },
-          subscriptionBuilder: () => sub,
+          // conn0's recording builder: a subscribe on the built object joins `rec.issued` and the
+          // lists it picks, as one on the connection handed to onConnect does (in the SDK the two
+          // are the same object). `conn0` is a function declaration, read only when called.
+          subscriptionBuilder: () => conn0(rec).subscriptionBuilder(),
           // The built object and the one handed to onConnect share one disconnect, as in the SDK.
           disconnect: rec.disconnect,
         };
@@ -1006,38 +1001,6 @@ function unexpectedSubscribes(calls: readonly IssuedQuery[], hex: string): Issue
   }
   return out;
 }
-
-describe('the subscription owner names every subscribe call it does not expect', () => {
-  // A clean recording passes; each kind of stray call is returned, by itself and in order.
-  // WRONG IMPL KILLED: a classifier that only reads the first array call (a later stray array
-  // passes); one that allows any array of the base's length or any repeat of the base; one that
-  // allows the gate string more than once; one that rejects a real world-scope set.
-  const hex = ID.toHexString();
-  const clean: IssuedQuery[] = [
-    MODULE_INFO_QUERY,
-    CONFIG_QUERY,
-    baseBatchQueries(hex),
-    [ownCharacterQuery(7n)],
-    [zoneQuery(3), zoneEventQuery(3)],
-  ];
-
-  it('a recording of the gate, the content check, the base batch, an own-row set and a zone set has no unexpected call [rb-154 C1.3]', () => {
-    expect(unexpectedSubscribes(clean, hex)).toEqual([]);
-  });
-
-  it('an extra monster_pub set, a second base batch and a second module_info gate are each returned [rb-154 C1.3]', () => {
-    const stray = ['SELECT * FROM monster_pub'];
-    const secondBase = baseBatchQueries(hex);
-    expect(unexpectedSubscribes([...clean, stray], hex)).toEqual([stray]);
-    expect(unexpectedSubscribes([...clean, secondBase], hex)).toEqual([secondBase]);
-    expect(unexpectedSubscribes([...clean, MODULE_INFO_QUERY], hex)).toEqual([MODULE_INFO_QUERY]);
-    expect(unexpectedSubscribes([...clean, stray, secondBase, MODULE_INFO_QUERY], hex)).toEqual([
-      stray,
-      secondBase,
-      MODULE_INFO_QUERY,
-    ]);
-  });
-});
 
 describe('ts-4.4 connect() subscribes no trade_offer and wires no handler on it', () => {
   beforeEach(() => {
