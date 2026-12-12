@@ -21,13 +21,22 @@ import {
 //
 // A press of a direction key sends `Face`: game-core turns a character that does not face that
 // way, on its tile, and steps one that already does. A held press continues with `Step`s once the
-// hold is committed and the `Face` is acknowledged. Each test below drives the real keyboard
+// hold is committed and the turn's slot has ended. Each test below drives the real keyboard
 // path (the live binding table, through controls.ts) and reads positions and facing from the
-// AUTHORITATIVE character rows through the DEV `__game()` hook, never from prediction.
+// AUTHORITATIVE character rows through the DEV `__game()` hook, never from prediction. A
+// character row is a sample the zone tick writes every STEP_MS, so two changes inside one tick
+// interval show as one row change. The held-press test also reads the own character's move
+// events through the hook: the server publishes one when it accepts a change in the character's
+// input, paid from a per-character budget, so a change past the budget is skipped (a fresh
+// player's turn and first step are within it), and the store keeps the newest few events of a
+// character whose row it holds. So the ORDER of the turn and the first step is read from the
+// events, and the row is held only to what a sample shows.
 //   [np-c2.3]  a tap of a direction not faced turns the character on its tile and it stays there
 //              past two STEP_MS; a second tap of it moves exactly one tile.
-//   [np-c2.4]  one held press of a direction not faced: the row's first change is the turn on the
-//              same tile, then the walk visits (2,1) and (3,1); exactly one keydown arrives.
+//   [np-c2.4]  one held press of a direction not faced: the own move events are the turn on (1,1)
+//              from South to East, then a step from (1,1) facing East; the sampled row walks
+//              East along y=1 to x >= 3 with the key held, facing East off (1,1); exactly one
+//              keydown arrives.
 //   [np-c2.5]  standing beside the stationary shopkeeper facing away, a tap toward her turns the
 //              character on its tile; A then opens HER conversation.
 //   [np-c2.6]  a watching context renders a remote player that tap-turns on its tile at every
@@ -66,6 +75,25 @@ interface Hook {
   ownAuthTile: Tile | null;
   characters: HookChar[];
   rendered: { entityId: string; x: number; y: number }[];
+  moveEvents: (entityId: string) => MoveEventObs[];
+  /** The query sets the connection holds (net/worldScope.ts `describeScope`): `settled` while the
+   *  own-row set and the own zone's set are applied; a zone's set carries its `character` and
+   *  `move_event` queries. */
+  worldScope: { settled: boolean; zones: { zoneId: number; state: string }[] };
+}
+
+/** One kept move event of a character, oldest first (src/shell/devHooks.ts
+ *  `snapshot().moveEvents`). */
+interface MoveEventObs {
+  zoneId: number;
+  seq: string;
+  kind: string;
+  dir: string;
+  fromX: number;
+  fromY: number;
+  fromSlotMs: string;
+  prevDir: string;
+  acceptedAtMs: string;
 }
 
 type HookWindow = { __game: () => Hook };
@@ -106,6 +134,9 @@ const MAX_DELAY_STEPS = INTERP_MAX_DELAY_STEPS;
 const ON_TILE_EPS = 5e-7;
 /** The fewest watcher frames the turn window must hold for np-c2.6 to have measured anything. */
 const MIN_TURN_FRAMES = 10;
+/** How long a fresh player's zone set (its `character` and `move_event` queries) may take to
+ *  apply. */
+const SCOPE_APPLY_MS = 10_000;
 
 /** The shopkeeper's pinned home (npcs/000-core.ron, wander_radius 0) and the zone she lives in. */
 const SHOPKEEPER_HOME: Tile = { x: 8, y: 1 };
@@ -148,6 +179,24 @@ async function join(browser: Browser): Promise<Page> {
 
 const readStepMs = (p: Page): Promise<number> =>
   p.evaluate(() => (window as unknown as HookWindow).__game().stepMs);
+
+/** The own character's kept move events, oldest first. */
+const ownMoveEvents = (p: Page): Promise<MoveEventObs[]> =>
+  p.evaluate(() => {
+    const g = (window as unknown as HookWindow).__game();
+    return g.ownEntityId === null ? [] : g.moveEvents(g.ownEntityId);
+  });
+
+/** Move events as one readable line, for assertion messages. */
+const eventsSeen = (events: readonly MoveEventObs[]): string =>
+  events.length === 0
+    ? '(none)'
+    : events
+        .map(
+          (e) =>
+            `${e.kind} ${e.prevDir}->${e.dir} from (${e.fromX},${e.fromY}) slot ${e.fromSlotMs}`,
+        )
+        .join(', ');
 
 /** LOUD precondition: the player stands on the zone-0 spawn (1,1) facing South, and the y=1
  *  corridor is safe (walkable, grass-free, no warp) for x=1..8 in the live map. */
@@ -271,10 +320,33 @@ test.describe('np-c2 — a press of a direction the character does not face turn
         null,
         { timeout: 5_000 },
       );
+      // Zone 0's events arrive with zone 0's query set: an empty list says "no event" only once
+      // that set is applied.
+      await expect
+        .poll(
+          () =>
+            page.evaluate(() => {
+              const s = (window as unknown as HookWindow).__game().worldScope;
+              const zone0 = s.zones.find((z) => z.zoneId === 0);
+              return `settled ${s.settled}, zone 0 ${zone0?.state ?? 'not held'}`;
+            }),
+          {
+            message:
+              "np-c2.4: precondition: the own row's set and zone 0's set (its character and " +
+              `move_event queries) are applied within ${SCOPE_APPLY_MS} ms`,
+            timeout: SCOPE_APPLY_MS,
+          },
+        )
+        .toBe('settled true, zone 0 active');
+      expect(
+        eventsSeen(await ownMoveEvents(page)),
+        'np-c2.4: precondition: the fresh player has no move event before the press',
+      ).toBe(eventsSeen([]));
 
       await page.bringToFront();
       await page.keyboard.down(code);
-      await page
+      // Whether the row reached x >= 3 on y=1 with the key down; asserted below with the trail.
+      const reachedHeld = await page
         .waitForFunction(
           () => {
             const t = (window as unknown as HookWindow).__game().ownAuthTile;
@@ -283,7 +355,10 @@ test.describe('np-c2 — a press of a direction the character does not face turn
           null,
           { timeout: 15_000 },
         )
-        .catch(() => undefined); // the trail assertions below name what happened instead
+        .then(
+          () => true,
+          () => false,
+        );
       await page.keyboard.up(code);
 
       const { rows, downs } = await page.evaluate(() => {
@@ -297,25 +372,59 @@ test.describe('np-c2 — a press of a direction the character does not face turn
       });
       const trail = rows.map((r) => `(${r.x},${r.y}) ${r.facing}`).join(' → ');
 
+      // The order of the changes, from the move events the server published at accept.
+      let events: MoveEventObs[] = [];
+      await expect
+        .poll(
+          async () => {
+            events = await ownMoveEvents(page);
+            return events.length;
+          },
+          {
+            message:
+              'np-c2.4: the turn and the first step are on record as move events within 5000 ms',
+            timeout: 5_000,
+          },
+        )
+        .toBeGreaterThanOrEqual(2);
+      const seen = `Events: ${eventsSeen(events)}. Trail: ${trail}`;
+      expect(
+        events[0],
+        'np-c2.4: the first change after the press is the TURN on its tile, (1,1) from South to ' +
+          `East, with nothing before it. ${seen}`,
+      ).toMatchObject({ kind: 'Turn', prevDir: 'South', dir: 'East', fromX: 1, fromY: 1 });
+      expect(
+        events[1],
+        `np-c2.4: the next change is the first STEP, from (1,1) facing East. ${seen}`,
+      ).toMatchObject({ kind: 'Move', prevDir: 'East', dir: 'East', fromX: 1, fromY: 1 });
+
+      // What the sampled row shows: y=1 throughout, x never falling, East after the start, and
+      // at least two tiles walked with the key held.
       expect(
         rows[0],
         `np-c2.4: the recorder starts on the spawn facing South. Trail: ${trail}`,
       ).toEqual({ x: 1, y: 1, facing: 'South' });
       expect(
-        rows[1],
-        'np-c2.4: the first change of the own row is the TURN on the same tile, (1,1) facing ' +
-          `East, not a step. Trail: ${trail}`,
-      ).toEqual({ x: 1, y: 1, facing: 'East' });
-      const at2 = rows.findIndex((r) => r.x === 2 && r.y === 1 && r.facing === 'East');
-      const at3 = rows.findIndex((r) => r.x === 3 && r.y === 1 && r.facing === 'East');
+        rows.filter((r) => r.y !== CORRIDOR_Y),
+        `np-c2.4: every sampled row stands on y=${CORRIDOR_Y}. Trail: ${trail}`,
+      ).toEqual([]);
       expect(
-        at2,
-        `np-c2.4: after the turn the hold walks onto (2,1). Trail: ${trail}`,
-      ).toBeGreaterThan(1);
+        rows.filter((r, i) => i > 0 && r.x < (rows[i - 1]?.x ?? r.x)),
+        `np-c2.4: x never decreases along the sampled rows. Trail: ${trail}`,
+      ).toEqual([]);
       expect(
-        at3,
-        `np-c2.4: and then onto (3,1), with no second press. Trail: ${trail}`,
-      ).toBeGreaterThan(at2);
+        rows.filter((r, i) => i > 0 && r.x === SPAWN.x && r.y === SPAWN.y && r.facing !== 'East'),
+        `np-c2.4: a sampled row on (1,1) after the first is the turn: it faces East. Trail: ${trail}`,
+      ).toEqual([]);
+      expect(
+        rows.filter((r) => (r.x !== SPAWN.x || r.y !== SPAWN.y) && r.facing !== 'East'),
+        `np-c2.4: every sampled row off (1,1) faces East. Trail: ${trail}`,
+      ).toEqual([]);
+      expect(
+        reachedHeld,
+        'np-c2.4: with the key held the walk reaches x >= 3 on y=1, at least two tiles from ' +
+          `(1,1), with no second press. Trail: ${trail}`,
+      ).toBe(true);
       const fresh = downs.filter((d) => !d.repeat);
       expect(
         fresh.map((d) => d.code),

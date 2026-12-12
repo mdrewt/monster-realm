@@ -20,27 +20,30 @@ import {
 //
 // The link tests: B holds a walk East along the corridor row y=10 over a link that adds 0, 100
 // or 150 ms to every message each way, and accepts the challenge mid-walk with the key still
-// down. The battle keeps the inputs B queued or had on the link when it started, so B ends on
-// the tile its last sent input aimed at: its own screen draws no backward move, its predicted
-// tile never falls back, and the server refuses none of its inputs. A's screen draws B through
-// the remote renderer, which continues a walk past B's newest tile only while B's row is `held`;
-// the battle start clears B's held direction, so the row of every step drained after it is not
-// held. A row drained before the start is held and may let A's screen draw B up to half a tile
-// past it, which stays short of B's final tile only while B has another input admitted after the
-// accept: on these links B always does (its walk ends past the tile of the accept). So on A's
-// screen B walks onto its final tile and stops there: no backward move at any point, never past
-// the final tile and never behind it. Each run records the measured overshoot
-// and settle-back (both zero).
+// down. The battle keeps the moves B had accepted and admits the inputs B had on the link when
+// it started, so B ends on the tile its last sent input aimed at: its own screen draws no
+// backward move, its predicted tile never falls back, and the server refuses none of its inputs.
+// A's screen draws B through the remote renderer, which continues a walk past B's newest tile
+// only while B's row is `held`; the battle start clears B's held direction, so every row
+// published after it is not held. A row published before the start is held and may let A's
+// screen draw B up to half a tile past it, which stays short of B's final tile only while B has
+// another input admitted after the accept: on these links B always does (its walk ends past the
+// tile of the accept). So on A's screen B walks onto its final tile and stops there: no backward
+// move at any point, never past the final tile and never behind it. Each run records the
+// measured overshoot and settle-back (both zero).
 //
-// The door tests: B stands on the tile before a warp and sends the accept and a step onto the
-// warp in one page task (two reducer calls in wire order on one connection). With the accept
-// first, the step reaches the server after the battle started and is admitted under the
-// battle's allowance; with the step first, it is queued when the battle starts and the battle
-// keeps it. Either way the zone tick carries B through the warp while the battle is on, and B's
-// PvP battle stays on B's screen across the zone change. The page reads B's zone in the accept's
-// own continuation: the SDK applies transaction updates in order, and that continuation runs
-// before a later update is handled, so a zone still 0 there means the warp landed after the
-// battle started.
+// The door tests: B stands at rest on the tile before a warp and sends the accept and a step onto
+// the warp in one page task (two reducer calls in wire order on one connection). B is at rest, so
+// the step's slot starts at once and the step's own reducer call takes B through the warp. With
+// the accept first, the step reaches the server after the battle started and is admitted under
+// the battle's allowance, holding no direction: the warp ends no hold, so B's move events end
+// with the door step's `Move` and no `StopWarp` follows it. With the step first, the step is
+// applied before the battle and holds its direction, the warp ends that hold (`Move`, then
+// `StopWarp` on the warp tile), and the battle starts with B in the destination zone. Either way
+// B's PvP battle is on B's screen in the destination zone. The page reads B's zone and battle
+// when the accept settles; the step's update may be applied by then too, so that read is judged
+// only where the order fixes it: with the accept first the battle is on B's page, with the step
+// first B is in the destination zone (the step's update is applied before the accept's).
 //
 // WORLD FACTS (asserted at runtime, loudly): players spawn on (1,1) in zone 0. The setup path
 // South along x=1 to (1,4), East to (2,4), South to (2,5), East to (3,5), South along x=3 to
@@ -72,6 +75,23 @@ interface GameSnap {
   ownMonsters: { monsterId: string; partySlot: number }[];
   stack: Stack;
   step: (d: string) => void;
+  moveEvents: (entityId: string) => MoveEventObs[];
+  /** The server clock: `offsetMs` is server time minus `performance.now()`, `samples` the write
+   *  samples it is measured from. */
+  clock: () => { offsetMs: number; samples: number };
+}
+
+/** One kept move event of a character, oldest first (`snapshot().moveEvents`). */
+interface MoveEventObs {
+  zoneId: number;
+  seq: string;
+  kind: string;
+  dir: string;
+  fromX: number;
+  fromY: number;
+  fromSlotMs: string;
+  prevDir: string;
+  acceptedAtMs: string;
 }
 
 interface MrPvp {
@@ -168,8 +188,14 @@ const ON_TILE = 0.01;
 const EPS = 1e-6;
 /** The delays the link tests add to every message, each way. */
 const LINK_DELAYS_MS = [0, 100, 150] as const;
+/** Server ms an empty move-event budget takes to fill: game-core move_event.rs EVENT_BURST /
+ *  EVENT_REFILL_PER_MS, with EVENT_BURST = 4 * EVENT_TOKEN = 4000 and EVENT_REFILL_PER_MS = 3,
+ *  rounded up. */
+const EVENT_BUDGET_FILL_MS = 1334;
+/** How long the door tests wait for B's move-event budget to be full. */
+const EVENT_BUDGET_WAIT_MS = 5_000;
 
-const snap = (p: Page): Promise<Omit<GameSnap, 'step'>> =>
+const snap = (p: Page): Promise<Omit<GameSnap, 'step' | 'moveEvents' | 'clock'>> =>
   p.evaluate(() => {
     const g = (window as unknown as Win).__game();
     return {
@@ -782,25 +808,42 @@ type DoorOrder = 'accept-then-step' | 'step-then-accept';
 interface DoorRead {
   /** The door step went out as one reducer call inside the task, before the accept settled. */
   stepSent: boolean;
-  /** B's zone as the client held it when the accept's update had just been applied. */
+  /** B's zone as the client held it when the accept settled (a later update may be applied). */
   zoneId: number | null;
   /** Whether B's page held the battle at that point. */
   battle: boolean;
 }
 
+/** The own character's kept move events on `p`, oldest first. */
+const ownMoveEvents = (p: Page): Promise<MoveEventObs[]> =>
+  p.evaluate(() => {
+    const g = (window as unknown as Win).__game();
+    return g.ownEntityId === null ? [] : g.moveEvents(g.ownEntityId);
+  });
+
+/** Move events as one readable line, for assertion messages. */
+const eventsSeen = (events: readonly MoveEventObs[]): string =>
+  events.length === 0
+    ? '(none)'
+    : events.map((e) => `${e.kind} ${e.dir} from (${e.fromX},${e.fromY}) seq ${e.seq}`).join(', ');
+
 /**
  * The door case on two fresh players: A challenges B on the spawn tile, B walks to the tile
- * before zone 0's warp on (1,5) and rests, then ONE page task on B sends the accept and the step
- * onto the warp in `order` and awaits the accept. `onAccepted` judges what the page read in the
- * accept's continuation; then the end state is asserted: both pages in the same battle, B at
- * rest on the warp's landing tile in its destination zone, no input refused, the battle the
- * stack's base and its deploy panel on screen after the zone change and ten frames later.
+ * before zone 0's warp on (1,5), rests and waits until its move-event budget is full, then ONE
+ * page task on B sends the accept and the step onto the warp in `order` and awaits the accept.
+ * `onAccepted` judges what the page read in the accept's continuation (`destZone` is the warp's
+ * destination). Once B's row is in the destination zone, `onWarped` judges B's move events,
+ * given the index of the door step's `Move` from the approach tile. Then the end state is
+ * asserted: both pages in the same battle, B at rest on the warp's landing tile in its
+ * destination zone, no input refused, the battle the stack's base and its deploy panel on screen
+ * after the zone change and ten frames later.
  */
 async function doorStep(
   pageA: Page,
   pageB: Page,
   order: DoorOrder,
-  onAccepted: (read: DoorRead, startZone: number) => void,
+  onAccepted: (read: DoorRead, destZone: number) => void,
+  onWarped: (events: MoveEventObs[], doorAt: number) => void,
 ): Promise<void> {
   const label = `door step (${order})`;
   const a0 = await snap(pageA);
@@ -842,8 +885,39 @@ async function doorStep(
   expect(before.stack.length, 'precondition: B is on its bare world base').toBe(1);
   const rejects0 = before.moveRejectCount;
 
+  // Each step of B's setup walk publishes a `Move` and an exempt `StopReleased`, and both are
+  // paid from B's move-event budget, so B may reach the approach tile with a budget that cannot
+  // pay for the door step's `Move`, which is then skipped. So the door step goes out once the
+  // budget is full: EVENT_BUDGET_FILL_MS of server time past B's newest event. Server time here
+  // is `performance.now()` plus the clock's offset, which reads behind the server, so the wait
+  // never ends early.
+  const budget = await pageB
+    .waitForFunction(
+      (fillMs: number) => {
+        const g = (window as unknown as Win).__game();
+        const clock = g.clock();
+        if (clock.samples <= 0) return 'no write sample: the clock offset is not a measurement';
+        const events = g.ownEntityId === null ? [] : g.moveEvents(g.ownEntityId);
+        if (events.length === 0) return 'B has no move event from the setup walk';
+        const newest = Math.max(...events.map((e) => Number(e.acceptedAtMs)));
+        return performance.now() + clock.offsetMs >= newest + fillMs ? 'full' : false;
+      },
+      EVENT_BUDGET_FILL_MS,
+      { timeout: EVENT_BUDGET_WAIT_MS, polling: 'raf' },
+    )
+    .then((h) => h.jsonValue() as Promise<string>)
+    .catch((err: unknown) => {
+      throw new Error(
+        `${label}: B's move-event budget is not full (${EVENT_BUDGET_FILL_MS} ms of server time ` +
+          `past B's newest event) within ${EVENT_BUDGET_WAIT_MS} ms: ${(err as Error).message}`,
+      );
+    });
+  expect(budget, `precondition: ${label}: B's event budget is full before the door step`).toBe(
+    'full',
+  );
+
   // One page task: the accept and the step onto the warp, in `order` on one connection. The
-  // zone is read in the accept's continuation, before any later update is applied.
+  // zone and the battle are read in the accept's continuation.
   const read = await pageB.evaluate(
     async (args: { order: DoorOrder; dir: Dir; id: string; party: string[] }) => {
       const w = window as unknown as Win;
@@ -868,7 +942,7 @@ async function doorStep(
     read.stepSent,
     'precondition: the door step went out as one reducer call inside the task',
   ).toBe(true);
-  onAccepted(read, b0.map.zone_id);
+  onAccepted(read, warp.to_zone);
 
   const battles = await bothInBattle(pageA, pageB);
   expect(battles.a, 'B is in the PvP battle A reports').toBe(battles.b);
@@ -883,12 +957,35 @@ async function doorStep(
       },
       {
         message:
-          "the door step is drained in the battle: B's row ends in the warp's " +
+          "the door step takes B through the warp: B's row ends in the warp's " +
           'destination zone on its landing tile',
         timeout: 15_000,
       },
     )
     .toBe(`zone ${warp.to_zone} tile ${warp.to_tile.x},${warp.to_tile.y}`);
+
+  // B's door step on record: its `Move` from the approach tile, published at accept. The warp's
+  // stop, when the step holds a direction, is published in the same reducer call, so it is on
+  // record together with the `Move`.
+  const door = { x: approach.x, y: approach.y, dir: into };
+  const doorLine = `Move ${door.dir} from (${door.x},${door.y})`;
+  let events: MoveEventObs[] = [];
+  await expect
+    .poll(
+      async () => {
+        events = await ownMoveEvents(pageB);
+        return eventsSeen(events);
+      },
+      {
+        message: `B's move events hold the door step (${doorLine}) within 5000 ms`,
+        timeout: 5_000,
+      },
+    )
+    .toContain(doorLine);
+  const doorAt = events.findIndex(
+    (e) => e.kind === 'Move' && e.fromX === door.x && e.fromY === door.y && e.dir === door.dir,
+  );
+  onWarped(events, doorAt);
   await atRest(pageB, 15_000, label);
   const after = await snap(pageB);
   expect(after.ownAuthTile, 'B rests on the landing tile').toEqual({
@@ -921,33 +1018,62 @@ async function doorStep(
 test('a door step on the network when the challenge is accepted is admitted in the battle and carries the challenged player through the warp, at rest with no input refused, and its PvP battle stays on its screen [wr261204-j.1]', async () => {
   test.setTimeout(180_000);
   await withTwoPlayers(0, async (pageA, pageB) => {
-    await doorStep(pageA, pageB, 'accept-then-step', (read, startZone) => {
-      const description = `accept-then-step: zone at accept ${read.zoneId}, battle at accept ${read.battle}`;
-      test.info().annotations.push({ type: 'door', description });
-      console.log(`[pvp-accept-mid-walk door] ${description}`);
-      // The accept goes out first, so its update is applied before the step's zone tick: a
-      // zone other than the start here means the run is not the case under test.
-      expect(
-        read.zoneId,
-        'precondition: B is still in its start zone when the accept settles, so the warp lands ' +
-          'while the battle is on',
-      ).toBe(startZone);
-    });
+    await doorStep(
+      pageA,
+      pageB,
+      'accept-then-step',
+      (read) => {
+        const description = `accept-then-step: zone at accept ${read.zoneId}, battle at accept ${read.battle}`;
+        test.info().annotations.push({ type: 'door', description });
+        console.log(`[pvp-accept-mid-walk door] ${description}`);
+        // The accept goes out first, so its update is applied before the step's.
+        expect(read.battle, "precondition: the battle is on B's page when the accept settles").toBe(
+          true,
+        );
+      },
+      (events, doorAt) => {
+        // Admitted in the battle, the step holds no direction, so the warp ends no hold and
+        // publishes no stop: the door step's `Move` is B's newest event.
+        expect(
+          doorAt,
+          "precondition: B's door step is admitted in the battle: its Move from the approach " +
+            `tile is B's newest event and no StopWarp follows it. Events: ${eventsSeen(events)}`,
+        ).toBe(events.length - 1);
+      },
+    );
   });
 });
 
-test('a door step queued when the challenge is accepted carries the challenged player through the warp, at rest with no input refused, and its PvP battle stays on its screen [wr261204-j.1]', async () => {
+test('a door step sent just before the accept takes the challenged player through the warp before the battle starts, at rest with no input refused, and the PvP battle that starts shows on its screen in the new zone [wr261204-j.1]', async () => {
   test.setTimeout(180_000);
   await withTwoPlayers(0, async (pageA, pageB) => {
-    await doorStep(pageA, pageB, 'step-then-accept', (read, startZone) => {
-      // A zone tick between the two calls warps B before the battle starts; such a run keeps
-      // every end-state oracle and is counted, not failed.
-      const queuedAtStart = read.zoneId === startZone;
-      test.info().annotations.push({
-        type: 'door',
-        description: `queued-at-start=${queuedAtStart} (zone at accept ${read.zoneId}, battle at accept ${read.battle})`,
-      });
-      console.log(`[pvp-accept-mid-walk door] queued-at-start=${queuedAtStart}`);
-    });
+    await doorStep(
+      pageA,
+      pageB,
+      'step-then-accept',
+      (read, destZone) => {
+        const description = `step-then-accept: zone at accept ${read.zoneId}, battle at accept ${read.battle}`;
+        test.info().annotations.push({ type: 'door', description });
+        console.log(`[pvp-accept-mid-walk door] ${description}`);
+        // The step's own reducer call takes B through the warp, and its update is applied before
+        // the accept's.
+        expect(
+          read.zoneId,
+          "precondition: B is in the warp's destination zone when the accept settles",
+        ).toBe(destZone);
+      },
+      (events, doorAt) => {
+        // Applied before the battle, the step holds its direction and the warp ends that hold.
+        const seq = events[doorAt]?.seq ?? '(none)';
+        expect(
+          events.slice(doorAt),
+          "precondition: B's door step is applied before the battle: its Move from the approach " +
+            `tile is followed by a StopWarp on the warp tile, nothing after. Events: ${eventsSeen(events)}`,
+        ).toMatchObject([
+          { kind: 'Move', seq },
+          { kind: 'StopWarp', fromX: DOOR.x, fromY: DOOR.y, seq },
+        ]);
+      },
+    );
   });
 });

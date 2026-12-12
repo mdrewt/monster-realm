@@ -5,16 +5,17 @@ import { type Dir, walkPath } from './controls';
 // client, SDK and server.
 //
 // The page's WebSocket goes through a route that forwards every message, in each direction,
-// 150 ms after it arrives (one timer per message with the same delay keeps the order). The
-// server drains one queued step per tick, so a client that keeps only one step in flight walks
-// at about 2.5 tiles a second over this link; the full rate is 5. The client measures the link
-// from the answers to its own movement calls, so the setup walk (one step at a time, each
-// answered) gives it those answers before the measured walk.
+// 150 ms after it arrives (one timer per message with the same delay keeps the order). A
+// client that waits for each step's answer before it sends the next sends one step per round
+// trip, 300 ms here, and walks at about 3.3 tiles a second at most; the full rate is 5. The
+// client measures the link from the answers to its own movement calls, so the setup walk (one
+// step at a time, each answered) gives it those answers before the measured walk.
 //
 // WORLD FACTS (asserted at runtime, loudly): the player spawns on (1,1) in zone 0. The setup
 // path South along x=1 to (1,4), East to (2,4), South to (2,5), East to (3,5), South along x=3
-// to (3,10) is walkable and grass-free and avoids the warp on (1,5). Row y=10 is walkable and
-// grass-free for x=1..17.
+// to (3,10), then West along y=10 to (1,10), is walkable and grass-free and avoids the warp on
+// (1,5). Row y=10 is walkable and grass-free for x=1..17. The measured walk runs East from
+// (1,10), so it is long enough to measure its rate over at least 8 tiles.
 
 interface Tile {
   x: number;
@@ -50,9 +51,12 @@ type Win = Window & {
 const LINK_DELAY_MS = 150;
 const SPAWN: Tile = { x: 1, y: 1 };
 const CORRIDOR_Y = 10;
-const WALK_START_X = 3;
-/** The walk's key comes up once the predicted tile reaches this x. */
-const WALK_TARGET_X = 15;
+const WALK_START_X = 1;
+/** The walk's key comes up once the predicted tile reaches this x; the walk ends at most one
+ *  tile past it, inside the corridor. */
+const WALK_TARGET_X = 16;
+/** The fewest tiles the rate is measured over. */
+const MIN_MEASURED_TILES = 8;
 /** The last grass-free x on the corridor row; nothing in the walk may pass it. */
 const CORRIDOR_LAST_X = 17;
 /** The setup walk after the first (measured) step South from the spawn. */
@@ -67,6 +71,8 @@ const SETUP_PATH: readonly Dir[] = [
   'South',
   'South',
   'South',
+  'West',
+  'West',
 ];
 /** Every tile the setup walk stands on, the spawn included. */
 const SETUP_TILES: readonly Tile[] = [
@@ -82,6 +88,8 @@ const SETUP_TILES: readonly Tile[] = [
   { x: 3, y: 8 },
   { x: 3, y: 9 },
   { x: 3, y: 10 },
+  { x: 2, y: 10 },
+  { x: 1, y: 10 },
 ];
 
 const snap = (p: Page): Promise<Omit<Snap, 'step'>> =>
@@ -229,7 +237,7 @@ test('a held walk over a link adding 150 ms each way keeps well above one step i
   expect(await walkPath(page, SETUP_PATH, 'slow-link setup walk')).toBe('arrived');
   await atRest(page, 15_000);
   const start = await snap(page);
-  expect(start.ownAuthTile, 'the measured walk starts on (3,10)').toEqual({
+  expect(start.ownAuthTile, 'the measured walk starts on (1,10)').toEqual({
     x: WALK_START_X,
     y: CORRIDOR_Y,
   });
@@ -287,30 +295,41 @@ test('a held walk over a link adding 150 ms each way keeps well above one step i
   });
   const end = await snap(page);
 
-  // 1. Speed: the times the authoritative x changed while the key was down.
-  const changes: number[] = [];
+  // 1. Speed: the frames where the authoritative x changed while the key was down. The row is the
+  // zone tick's sample, so one change may carry more than one tile: the rate counts tiles.
+  const changes: Frame[] = [];
   for (let i = 1; i < frames.length; i += 1) {
     const f = frames[i];
     const prev = frames[i - 1];
     if (f !== undefined && prev !== undefined && f.authX !== prev.authX && f.t <= release.t) {
-      changes.push(f.t);
+      changes.push(f);
     }
   }
   // From the third change on: the first two are where the walk is still filling the link.
-  const span = changes.slice(2);
+  const third = changes[2];
+  const last = changes[changes.length - 1];
+  if (third === undefined || last === undefined) {
+    throw new Error(
+      'precondition: at least three authoritative changes before the key release (changes: ' +
+        `${changes.length})`,
+    );
+  }
+  const tiles = last.authX - third.authX;
   expect(
-    span.length,
-    `precondition: at least 6 authoritative steps from the third change to the key release ` +
-      `(changes before release: ${changes.length})`,
-  ).toBeGreaterThanOrEqual(6);
-  const first = span[0] ?? Number.NaN;
-  const last = span[span.length - 1] ?? Number.NaN;
-  const rate = ((span.length - 1) * 1000) / (last - first);
+    tiles,
+    `precondition: at least ${MIN_MEASURED_TILES} tiles from the third change ` +
+      `(x=${third.authX}) to the last change before the key release (x=${last.authX})`,
+  ).toBeGreaterThanOrEqual(MIN_MEASURED_TILES);
+  const rate = (tiles * 1000) / (last.t - third.t);
+  // Over N >= 8 tiles, with up to one 200 ms tick of sampling error on the span: the full rate
+  // (one tile per 200 ms) measures at least N / (0.2 N + 0.2) >= 8 / 1.8 = 4.44 tiles/s, and one
+  // step per 300 ms round trip measures at most N / (0.3 N - 0.2) <= 8 / 2.2 = 3.64 tiles/s.
   expect(
     rate,
-    `a held walk over a 150 ms link moves at ${rate.toFixed(2)} tiles/s; one step in flight ` +
-      'gives 2.5 and the full rate is 5',
-  ).toBeGreaterThanOrEqual(3.5);
+    `a held walk over a 150 ms link moves at ${rate.toFixed(2)} tiles/s (${tiles} tiles in ` +
+      `${Math.round(last.t - third.t)} ms); a client that waits for each answer sends one step ` +
+      'per 300 ms round trip (3.3 tiles/s at most) and the full rate is 5',
+  ).toBeGreaterThanOrEqual(4);
 
   // 2. No input of the walk is refused.
   expect(end.moveRejectCount, 'the server refuses none of the walk inputs').toBe(rejects0);

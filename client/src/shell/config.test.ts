@@ -213,15 +213,23 @@ describe('remote playback flag', () => {
 });
 
 describe('move sender flag', () => {
+  // The default: unset or empty is the cadence sender, in a dev and a production build alike.
   it.each([
     undefined,
     '',
-    'ack',
-  ] as const)('the value %j resolves to ack in dev and production and warns nothing [wr261204-x2.1]', async (raw) => {
+  ] as const)('the unset or empty value %j resolves to cadence in dev and production and warns nothing [wr261204-x3.2]', async (raw) => {
     const { resolveMoveSender } = await loadConfig();
     const warn = vi.fn<(msg: string) => void>();
-    expect(resolveMoveSender(raw, true, warn), 'dev').toBe('ack');
-    expect(resolveMoveSender(raw, false, warn), 'production').toBe('ack');
+    expect(resolveMoveSender(raw, true, warn), 'dev').toBe('cadence');
+    expect(resolveMoveSender(raw, false, warn), 'production').toBe('cadence');
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('the value "ack" still selects the ack-paced sender in dev and production and warns nothing [wr261204-x3.2]', async () => {
+    const { resolveMoveSender } = await loadConfig();
+    const warn = vi.fn<(msg: string) => void>();
+    expect(resolveMoveSender('ack', true, warn), 'dev').toBe('ack');
+    expect(resolveMoveSender('ack', false, warn), 'production').toBe('ack');
     expect(warn).not.toHaveBeenCalled();
   });
 
@@ -255,27 +263,30 @@ describe('move sender flag', () => {
   it.each([
     'Ack',
     'tick',
-  ])('a production build warns once on %j, naming both, and sends on the ack [wr261204-x2.1]', async (raw) => {
+  ])('a production build warns once on %j, naming both, and sends on the cadence [wr261204-x3.2]', async (raw) => {
     const { resolveMoveSender } = await loadConfig();
     const warn = vi.fn<(msg: string) => void>();
-    expect(resolveMoveSender(raw, false, warn)).toBe('ack');
+    expect(resolveMoveSender(raw, false, warn)).toBe('cadence');
     expect(warn).toHaveBeenCalledTimes(1);
     const message = String(warn.mock.calls[0]?.[0]);
     expect(message).toContain('VITE_MR_MOVE_SENDER');
     expect(message).toContain(raw);
   });
 
-  // The value is matched exactly: another case or surrounding spaces is not a sender name.
+  // The value is matched exactly: another case or surrounding spaces is not a sender name, and a
+  // production build reads it as the default, cadence.
   it.each([
     'Cadence',
     'CADENCE',
     ' cadence',
     'cadence ',
     'Ack',
+    'ACK',
+    ' ack',
   ])('a dev build throws on the inexact value %j [wr261204-x2.1]', async (raw) => {
     const { resolveMoveSender } = await loadConfig();
     const warn = vi.fn<(msg: string) => void>();
-    expect(() => resolveMoveSender(raw, true, warn)).toThrow(Error);
+    expect(() => resolveMoveSender(raw, true, warn)).toThrow('VITE_MR_MOVE_SENDER');
     expect(warn).not.toHaveBeenCalled();
   });
 
@@ -285,20 +296,25 @@ describe('move sender flag', () => {
     ' cadence',
     'cadence ',
     'Ack',
-  ])('a production build warns once on the inexact value %j and sends on the ack [wr261204-x2.1]', async (raw) => {
+    'ACK',
+    ' ack',
+  ])('a production build warns once on the inexact value %j and sends on the cadence [wr261204-x3.2]', async (raw) => {
     const { resolveMoveSender } = await loadConfig();
     const warn = vi.fn<(msg: string) => void>();
-    expect(resolveMoveSender(raw, false, warn)).toBe('ack');
+    expect(resolveMoveSender(raw, false, warn)).toBe('cadence');
     expect(warn).toHaveBeenCalledTimes(1);
+    const message = String(warn.mock.calls[0]?.[0]);
+    expect(message).toContain('VITE_MR_MOVE_SENDER');
+    expect(message).toContain(raw);
   });
 
-  it('MOVE_SENDER is ack with the variable unset [wr261204-x2.1]', async () => {
+  it('MOVE_SENDER is cadence with the variable unset [wr261204-x3.2]', async () => {
     expect(import.meta.env.VITE_MR_MOVE_SENDER, 'the variable is unset').toBeUndefined();
     const unset = await loadConfig();
-    expect(unset.MOVE_SENDER).toBe('ack');
+    expect(unset.MOVE_SENDER).toBe('cadence');
   });
 
-  it('MOVE_SENDER follows the variable when it is set [wr261204-x2.1]', async () => {
+  it('MOVE_SENDER follows the variable when it is set to ack or cadence [wr261204-x3.2]', async () => {
     vi.stubEnv('VITE_MR_MOVE_SENDER', 'ack');
     const ack = await loadConfig();
     expect(ack.MOVE_SENDER).toBe('ack');

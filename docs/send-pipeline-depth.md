@@ -1,6 +1,10 @@
 # Send-pipeline depth: one step in flight, and a second on a slow link
 
-**What ships.** A held key keeps one `Step` in flight. On a link whose round trip is within
+**What ships.** A held key's steps are sent on the frame the own predicted slide ends, to a server
+that applies each step when it accepts it ("The cadence sender: measured, in use"). The rest of
+this document measures the ack-paced sender, which `VITE_MR_MOVE_SENDER=ack` selects; "as it
+ships" in its measurements names that sender at the commit measured. Under it a held key keeps
+one `Step` in flight. On a link whose round trip is within
 50 ms of the step interval, or longer, the frame loop sends the next `Step` while one input is
 still unanswered, timed to reach the server just after the tick that drains the input before
 it. The divergence emitter sends only with nothing unanswered, on every link.
@@ -28,9 +32,9 @@ it. The divergence emitter sends only with nothing unanswered, on every link.
   input in flight", `fork-a: no-go`). With `MOVE_QUEUE_CAP` 3 and three inputs in flight a
   walk's start pauses in 194 of 200 presses at 150 ms each way, against 64. With the third
   input paced no walk start of 200 pauses, and 3 held walks of 52 stand still once mid-walk.
-- A sender that sends a held walk's steps at the end of the own slide is built behind a flag
-  and not in use ("The cadence sender: measured, not in use"). On a server that applies a step
-  when it accepts it, it teleports in 0 of 1,300 presses, has no second direction refused in
+- The sender that ships sends a held walk's steps at the end of the own slide ("The cadence
+  sender: measured, in use"). On a server that applies a step when it accepts it, it teleports in
+  0 of 1,300 presses, has no second direction refused in
   480 and no pause at a walk's start in 200 at 150 ms each way.
 
 Three sets of measurements, all in headless Chromium under Playwright (1.61.1 for the first two,
@@ -75,7 +79,7 @@ walking speed without the costs of a second step: "The slow link's second step".
 | Depth 1 | `=== 0` | `=== 0` |
 | Depth 2 | `<= 1` | `<= 1` |
 | Depth 2, frame loop only | `<= 1` | `=== 0` |
-| Depth 1, with the slow link's second step (what ships) | `=== 0`, or `<= 1` on a slow link once the step would land after the next tick (`frameLoopMaySend`) | `=== 0` |
+| Depth 1, with the slow link's second step (the ack-paced sender) | `=== 0`, or `<= 1` on a slow link once the step would land after the next tick (`frameLoopMaySend`) | `=== 0` |
 
 Each cell is the condition on both counts: `<= 1` stands for
 `predictor.outstandingSteps <= 1 && owed.count <= 1`. "`<= 1`" names no emitter, so the third
@@ -834,14 +838,15 @@ as wontfix by the line above. The measured reason:
 
 Three inputs in flight is not built.
 
-## The cadence sender: measured, not in use
+## The cadence sender: measured, in use
 
-The client holds a second sender behind a build flag (`VITE_MR_MOVE_SENDER=cadence`;
-`docs/DECISIONS.md`, "Held keys"): a press sends its `Face`, and a held key sends one `Step` on
-the frame the own predicted slide ends, with at most two `Step` calls and three inputs whose
-reducer promise has not settled. It needs a server that applies a step when it accepts it
-(`game_core::MOVE_APPLY = Accept`). The build runs the sender above and `Tick`; why is in
-`docs/remote-timeline.md` ("The cadence sender: measured, not in use"). This is the probe of
+The client's default sender (`VITE_MR_MOVE_SENDER` unset or `cadence`; `docs/DECISIONS.md`,
+"Held keys"): a press sends its `Face`, and a held key sends one `Step` on the frame the own
+predicted slide ends, with at most two `Step` calls and three inputs whose reducer promise has
+not settled. It needs a server that applies a step when it accepts it
+(`game_core::MOVE_APPLY = Accept`), and the build runs both; why, and the watcher's cost on a
+jittery link, is in `docs/remote-timeline.md` ("The cadence sender: measured, in use"). This is
+the probe of
 "How to repeat" on that pair of switches, the walker alone, seven processes side by side,
 2026-12-11, SpacetimeDB 2.16.1, with the presses and the held walk of `docs/remote-timeline.md`
 ("The own avatar's send pipeline").

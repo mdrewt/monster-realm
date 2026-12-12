@@ -287,13 +287,12 @@ pub enum MoveApply {
     Accept,
 }
 
-/// The mode the server runs in. `Accept` is built and tested behind this constant and is not
-/// the mode in use. It needs a client that sends a held walk's steps at the end of its own
-/// slide (`VITE_MR_MOVE_SENDER=cadence`); with that client no walk is drawn past its corner,
-/// but the tick samples moves that arrive on the client's clock, and on a jittery link a
-/// watcher is shown more stand-stills than under `Tick` (docs/remote-timeline.md, "The cadence
-/// sender: measured, not in use").
-pub const MOVE_APPLY: MoveApply = MoveApply::Tick;
+/// The mode the server runs in: `Accept`. It pairs with the client's cadence sender, which sends
+/// a held walk's steps at the end of its own slide (`VITE_MR_MOVE_SENDER`, default `cadence`);
+/// with that client no walk is drawn past its corner. The tick samples moves that arrive on the
+/// client's clock, so on a jittery link a watcher is shown more stand-stills than under `Tick`
+/// (docs/remote-timeline.md, "The cadence sender: measured, in use").
+pub const MOVE_APPLY: MoveApply = MoveApply::Accept;
 
 /// What an accepted input does, as `apply_move` resolved it (`move_kind`).
 ///
@@ -3942,11 +3941,10 @@ mod tests {
             assert_eq!(black_box(MAX_SLOT_LEAD_MS), 750, "MAX_SLOT_LEAD_MS");
         }
 
-        /// The build ships with the tick applying one queued input per character; the accept
-        /// path is built and not in use.
+        /// The build applies each accepted input at accept.
         #[test]
-        fn the_shipped_move_apply_mode_is_tick_wr261204_x2_1() {
-            assert_eq!(black_box(MOVE_APPLY), MoveApply::Tick);
+        fn the_shipped_move_apply_mode_is_accept_wr261204_x3_1() {
+            assert_eq!(black_box(MOVE_APPLY), MoveApply::Accept);
         }
 
         // --- durations -----------------------------------------------------

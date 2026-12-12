@@ -19,6 +19,7 @@ import type {
   StoreCharacter,
   StoreInventory,
   StoreMonsterPub,
+  StoreMoveEvent,
   StorePlayer,
   StoreTacticalBattle,
   StoreTradeSession,
@@ -1838,5 +1839,164 @@ describe('shell/devHooks: snapshot().why', () => {
     expect(w.branch).toBe('hold');
     expect(w.lastCause).toEqual({ at: 1_100, from: 'place', to: 'hold', cause: 'clock' });
     expect(frameOf(w)).toEqual(await frameAccount(m, BIG_A));
+  });
+});
+
+describe('shell/devHooks: snapshot().moveEvents', () => {
+  // Stamps past 2^53, so a Number() round-trip shows as a wrong decimal string.
+  const SLOT_BIG = 9_007_199_254_741_005n;
+  const ACCEPT_BIG = 9_007_199_254_741_007n;
+
+  function moveEvent(entityId: bigint, over: Partial<StoreMoveEvent> = {}): StoreMoveEvent {
+    return {
+      entityId,
+      zoneId: 0,
+      seq: 1n,
+      kind: 'Move',
+      dir: 'East',
+      fromX: 1,
+      fromY: 1,
+      fromSlotMs: 1_000n,
+      prevDir: 'East',
+      acceptedAtMs: 1_000n,
+      ...over,
+    };
+  }
+
+  it('maps the kept events of that character oldest first, exactly the contract keys, seq and stamps as decimal strings [wr261204-x3.3]', async () => {
+    const m = await fresh();
+    m.session.store.upsertCharacter(character(BIG_A, 1, 1), 1_000);
+    m.session.store.upsertCharacter(character(BIG_B, 5, 5), 1_000);
+    m.session.store.addMoveEvent(
+      moveEvent(BIG_A, {
+        zoneId: 2,
+        seq: BIG_C,
+        kind: 'Turn',
+        dir: 'East',
+        prevDir: 'South',
+        fromX: 1,
+        fromY: 1,
+        fromSlotMs: SLOT_BIG,
+        acceptedAtMs: ACCEPT_BIG,
+      }),
+      1_100,
+    );
+    // A bystander's event between the two: it must not show in BIG_A's list.
+    m.session.store.addMoveEvent(moveEvent(BIG_B, { seq: 4n, kind: 'Bump', dir: 'West' }), 1_150);
+    m.session.store.addMoveEvent(
+      moveEvent(BIG_A, {
+        zoneId: 2,
+        seq: 12n,
+        kind: 'StopWarp',
+        dir: 'North',
+        prevDir: 'East',
+        fromX: 3,
+        fromY: 5,
+        fromSlotMs: 1_750_000_000_150n,
+        acceptedAtMs: 1_750_000_000_100n,
+      }),
+      1_200,
+    );
+    expect(m.hooks.snapshot().moveEvents(String(BIG_A))).toEqual([
+      {
+        zoneId: 2,
+        seq: '9007199254740999',
+        kind: 'Turn',
+        dir: 'East',
+        fromX: 1,
+        fromY: 1,
+        fromSlotMs: '9007199254741005',
+        prevDir: 'South',
+        acceptedAtMs: '9007199254741007',
+      },
+      {
+        zoneId: 2,
+        seq: '12',
+        kind: 'StopWarp',
+        dir: 'North',
+        fromX: 3,
+        fromY: 5,
+        fromSlotMs: '1750000000150',
+        prevDir: 'East',
+        acceptedAtMs: '1750000000100',
+      },
+    ]);
+  });
+
+  it('is empty for a held character with no events, beside one whose events answer [wr261204-x3.3]', async () => {
+    const m = await fresh();
+    m.session.store.upsertCharacter(character(BIG_A, 1, 1), 1_000);
+    m.session.store.upsertCharacter(character(BIG_B, 5, 5), 1_000);
+    m.session.store.addMoveEvent(moveEvent(BIG_A), 1_100);
+    expect(
+      m.hooks.snapshot().moveEvents(String(BIG_A)),
+      'the character with an event',
+    ).toHaveLength(1);
+    expect(m.hooks.snapshot().moveEvents(String(BIG_B))).toEqual([]);
+  });
+
+  it('is empty for an id no character has, never a throw [wr261204-x3.3]', async () => {
+    const m = await fresh();
+    m.session.store.upsertCharacter(character(BIG_A, 1, 1), 1_000);
+    m.session.store.addMoveEvent(moveEvent(BIG_A), 1_100);
+    expect(m.hooks.snapshot().moveEvents(String(BIG_A)), 'the held id answers').toHaveLength(1);
+    expect(m.hooks.snapshot().moveEvents(String(BIG_C))).toEqual([]);
+  });
+
+  it('answers only the exact decimal id: every other spelling or type of a held id is empty, never a throw [wr261204-x3.3]', async () => {
+    const m = await fresh();
+    // Id 7 is held. None of the ids below is its exact decimal string '7'; some of them are ones
+    // a BigInt parse reads as 7 (' 7 ', '7 ', '007', '+7', '0x7' and the number 7).
+    m.session.store.upsertCharacter(character(7n, 1, 1), 1_000);
+    m.session.store.addMoveEvent(moveEvent(7n), 1_100);
+    expect(m.hooks.snapshot().moveEvents('7'), 'the exact id answers').toHaveLength(1);
+    const spellings: readonly unknown[] = [
+      '',
+      'abc',
+      '7n',
+      ' 7 ',
+      '7 ',
+      '007',
+      '+7',
+      '0x7',
+      '-1',
+      '9'.repeat(400),
+      undefined,
+      null,
+      7,
+    ];
+    const outcome = (id: unknown): string => {
+      try {
+        return JSON.stringify(m.hooks.snapshot().moveEvents(id as unknown as string));
+      } catch (err) {
+        return `threw ${String(err)}`;
+      }
+    };
+    const seen = Object.fromEntries(
+      spellings.map((id) => [JSON.stringify(id) ?? 'undefined', outcome(id)]),
+    );
+    expect(seen).toEqual(
+      Object.fromEntries(spellings.map((id) => [JSON.stringify(id) ?? 'undefined', '[]'])),
+    );
+  });
+
+  it('reads the store live: an event kept after one snapshot shows in the next snapshot`s answer [wr261204-x3.3]', async () => {
+    const m = await fresh();
+    m.session.store.upsertCharacter(character(BIG_A, 1, 1), 1_000);
+    m.session.store.addMoveEvent(moveEvent(BIG_A, { seq: 1n, kind: 'Turn' }), 1_100);
+    expect(
+      m.hooks
+        .snapshot()
+        .moveEvents(String(BIG_A))
+        .map((e) => e.seq),
+      'precondition: the first event',
+    ).toEqual(['1']);
+    m.session.store.addMoveEvent(moveEvent(BIG_A, { seq: 2n, kind: 'Move' }), 1_200);
+    expect(
+      m.hooks
+        .snapshot()
+        .moveEvents(String(BIG_A))
+        .map((e) => `${e.seq} ${e.kind}`),
+    ).toEqual(['1 Turn', '2 Move']);
   });
 });

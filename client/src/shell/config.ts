@@ -79,25 +79,27 @@ export const REMOTE_PLAYBACK = resolveRemotePlayback(
 );
 
 /** How the own character's movement inputs are sent: one step per acknowledgement on the own
- *  row ('ack', the default), or a held walk's steps at the end of the own predicted slide
- *  ('cadence'). */
+ *  row ('ack'), or a held walk's steps at the end of the own predicted slide ('cadence', the
+ *  default). */
 export type MoveSender = 'cadence' | 'ack';
 
-/** VITE_MR_MOVE_SENDER: unset, empty or 'ack' is the ack-paced sender; 'cadence' sends a held
- *  walk's steps at the end of the own slide and needs a server built with
- *  `game_core::MOVE_APPLY = Accept`. Any other value throws in a dev build and, in a
- *  production build, is reported through `warn` and read as 'ack'. */
+/** VITE_MR_MOVE_SENDER: unset, empty or 'cadence' sends a held walk's steps at the end of the
+ *  own slide, for a server built with `game_core::MOVE_APPLY = Accept`; 'ack' is the ack-paced
+ *  sender, made for a server built with `MOVE_APPLY = Tick`: against the `Accept` server the
+ *  module ships, the server dates many of its moves more than a step ahead. Any other value throws
+ *  in a dev build and, in a production build, is reported through `warn` and read as
+ *  'cadence'. */
 export function resolveMoveSender(
   raw: string | undefined,
   isDev: boolean,
   warn: (msg: string) => void,
 ): MoveSender {
-  if (raw === undefined || raw === '' || raw === 'ack') return 'ack';
-  if (raw === 'cadence') return 'cadence';
+  if (raw === undefined || raw === '' || raw === 'cadence') return 'cadence';
+  if (raw === 'ack') return 'ack';
   const msg = `VITE_MR_MOVE_SENDER=${JSON.stringify(raw)} is neither 'cadence' nor 'ack'`;
   if (isDev) throw new Error(msg);
-  warn(`${msg} — held steps are sent on the own row's acknowledgement`);
-  return 'ack';
+  warn(`${msg} — held steps are sent at the end of the own slide`);
+  return 'cadence';
 }
 // Module scope, for the DEV_LOG_LEVEL reason above.
 export const MOVE_SENDER = resolveMoveSender(

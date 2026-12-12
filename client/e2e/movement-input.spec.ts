@@ -41,8 +41,9 @@ import {
 // throws loudly rather than skipping): zone 0 is 28x20 and its row y=1 starts "#........#" —
 // a grass-free corridor, walkable x=1..8, walls at x=0 and x=9 (the row runs on past the
 // wall; nothing here reads it). Spawn is (1,1) (game-core world.rs).
-// STEP_MS is read from the hook, never hard-coded. The server drains one queued step per
-// movement_tick, so travel is paced at STEP_MS regardless of client send rate.
+// STEP_MS is read from the hook, never hard-coded. The server gives each accepted step a slot
+// of STEP_MS that starts no earlier than the end of the one before, so travel is paced at
+// STEP_MS regardless of client send rate.
 //
 // NO BigInt crosses page.evaluate (structured-clone boundary) — this spec reads only
 // numbers, strings and booleans off the snapshot.
@@ -763,8 +764,8 @@ test.describe
     // -------------------------------------------------------------------------------
     test('D: a sustained 1s hold stays inside the send budget and is NEVER rejected (kills the narrow `&& true ||` outstandingSteps mutant)', async () => {
       // ★ WHY A COUNTER AND NOT TILES (the whole reason these fields exist): ADR-0148
-      // MEASURED the broken-gate world at UNCHANGED 5.00 tiles/s. The server's movement_tick
-      // paces ACCEPTANCE at one step per STEP_MS no matter how fast the client sends, so a
+      // MEASURED the broken-gate world at UNCHANGED 5.00 tiles/s. The server paces travel
+      // at one step per STEP_MS no matter how fast the client sends, so a
       // client re-issuing every frame the local queue is empty (~60+/s at 60fps) travels at
       // exactly the same speed as a correctly gated one. Tile assertions are structurally
       // blind to it; a send-budget observable is the minimal sufficient instrument.
@@ -772,8 +773,8 @@ test.describe
       // THE BUDGET: a gated 1s hold issues ~1 first step + ~5 continuations = ~6 sends. 12 is
       // 2x headroom for jitter and the reconcile-divergence emitter, and still ~5x below the
       // storm the narrow mutant produces. `ΔmoveRejectCount === 0` is the healthy-contract
-      // half: a client that only sends when the server owes nothing is NEVER queue-full
-      // rejected, so any rejection at all means the gate is leaking.
+      // half: a client that only sends when the server owes nothing is NEVER refused, so any
+      // rejection at all means the gate is leaking.
       await recenter(page, 1);
       const g0 = await snap(page);
       expect(
@@ -905,11 +906,10 @@ test.describe
     // LAST on purpose: it ends in zone 1, and every scenario above measures in zone 0.
     test('G: across a held walk and a warp, every position the own row shows arrives with the drained queue and the ack of the step that made it', async () => {
       // The server publishes position, remaining queue and accepted seq in ONE character
-      // row write per step. A write split in two would show the client an in-between row:
-      // the new tile with the drained step still queued (it is replayed on top of itself:
-      // a one-tile overshoot and pull-back), or the ack ahead of the tile. An in-page
-      // recorder reads the own row once per animation frame, which is finer than the
-      // server's write cadence, and keeps every distinct state it sees.
+      // row write. A write split in two would show the client an in-between row:
+      // the new tile without the ack of the step that made it, or the ack ahead of the
+      // tile. An in-page recorder reads the own row once per animation frame, which is
+      // finer than the server's write cadence, and keeps every distinct state it sees.
       //
       // The path: (1,1) south down the zone-0 x=1 column to (1,5), the warp tile to zone 1.
       await recenter(page, 1, 'South');

@@ -106,6 +106,29 @@ export function snapshot() {
         },
       };
     },
+    // The move events the store keeps for one character, oldest first: a change in its input,
+    // as the server published it when it accepted the input. The `character` row is the zone
+    // tick's sample of the walk, so two inputs accepted between two ticks show there as one
+    // change, while each change the server published has its own event here. The server
+    // publishes a change only while the character's event budget pays for it (a stop always),
+    // and the store keeps the newest few of a character whose row it holds. Seqs and stamps are
+    // decimal strings. The id is matched as `why` matches it; any other id answers an empty
+    // list.
+    moveEvents: (entityId: string) => {
+      const character = [...store.characters()].find((c) => c.row.entityId.toString() === entityId);
+      if (character === undefined) return [];
+      return store.moveEvents(character.row.entityId).map((e) => ({
+        zoneId: e.zoneId,
+        seq: e.seq.toString(),
+        kind: e.kind,
+        dir: e.dir,
+        fromX: e.fromX,
+        fromY: e.fromY,
+        fromSlotMs: e.fromSlotMs.toString(),
+        prevDir: e.prevDir,
+        acceptedAtMs: e.acceptedAtMs.toString(),
+      }));
+    },
     // The server clock: the offset (server time minus `performance.now()`), Delta read at the
     // world frame's length (null before the first write sample), the write samples taken and the
     // playback in use.

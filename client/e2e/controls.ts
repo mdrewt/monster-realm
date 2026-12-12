@@ -1032,6 +1032,9 @@ const readCurrentTactics = (page: Page): Promise<TacticsSnap | null> =>
     return t;
   });
 
+/** The tactical shell's frame anchor: shown exactly while the shell owns the battle frame. */
+const SHELL_TITLE = `${TACTICS.shell} [data-testid="battle-title"]`;
+
 /**
  * Waits (≤ TACTICAL_START_MS) for the current battle's tactical row; when it is `Deploying`,
  * presses Deploy by buttons (`deployByButtons`) unless this side's Deploy row is already refused
@@ -1148,8 +1151,15 @@ export async function settle(page: Page): Promise<void> {
   }
 }
 
-/** Opens the own unit's command menu: the cursor on `tile` (its unit), then A. */
+/** Opens the own unit's command menu: once the tactical shell is on screen (≤ TACTICAL_START_MS),
+ *  the cursor on `tile` (its unit), then A. The wait comes first because the client may hold a
+ *  battle's first show while the world still draws the step that started it, and a shell hidden
+ *  since an earlier battle still answers a cursor read. */
 export async function openMenu(page: Page, tile: Tile): Promise<void> {
+  await expect(
+    page.locator(SHELL_TITLE).first(),
+    `openMenu: the tactical shell is on screen within ${TACTICAL_START_MS} ms (it must be on screen before its cursor is read)`,
+  ).toBeVisible({ timeout: TACTICAL_START_MS });
   await settle(page);
   await dpadCursorTo(page, tile);
   await pressButton(page, 'A');
