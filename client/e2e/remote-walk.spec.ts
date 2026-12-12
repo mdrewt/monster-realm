@@ -9,7 +9,8 @@ import {
 import type { RawTileMap } from '../src/render/map';
 import { type Dir, safeTile, walkPath } from './controls';
 
-// Remote-walk e2e: one browser context WATCHES another walk a straight line, twice.
+// Remote-walk e2e: one browser context WATCHES another walk a straight line: two walks by a held
+// key, then a short leg by acknowledged steps.
 //
 // The server writes a walking character's public `character` row once per step, and again on
 // the same tile (action Idle) whenever a tick finds its move queue empty. The row is the tick's
@@ -39,8 +40,9 @@ import { type Dir, safeTile, walkPath } from './controls';
 // 2. UNHELD walk (back west). Localhost: a step on every tick, no Idle row between steps. A
 //    held key's steps can reach the server two inside one tick, published as one row two tiles
 //    on, where the store restarts the ring. So this walk asserts the order, the rest and the
-//    ring's per-frame rules, and the four-deep ring is asserted on a leg walked back east by
-//    acknowledged steps (`walkPath`: one row per tile).
+//    ring's per-frame rules, and the four-deep ring whenever every row came one tile on. The leg
+//    walked back east by acknowledged steps (`walkPath`: one row per tile) asserts the four-deep
+//    ring on every run.
 // Both walks share the two contexts and the corridor, and each starts from rest; the hold is a
 // switch the route reads.
 //
@@ -691,7 +693,7 @@ test.describe
       expectFourDeepRing(w.frames, w.dir);
     });
 
-    test('with a step every tick, the remote is drawn on the walk`s tiles in order and comes to rest on the last tile, and walked on by acknowledged steps the ring holds four tiles in walk order [np-a.9]', async () => {
+    test('with a step every tick, the remote is drawn on the walk`s tiles in order and comes to rest on the last tile, and on a leg of acknowledged steps the ring holds four tiles in walk order [np-a.9]', async () => {
       holdWalkerSends = false;
       const w = await walk('ArrowLeft', 5); // (7,1) -> (2,1); (1,1) ahead is walkable
       // A ring of one tile after a deeper one: the store restarted it at a row two tiles on.
@@ -699,6 +701,13 @@ test.describe
         test.info().annotations.push({ type: 'two-tile row', description: arrivalsOf(w).log });
       }
       checkWalk(w, 5);
+      // When every row the watcher held came one tile on, the westward ring must reach four tiles.
+      // The condition is exact: a frame exists for every tile in the list, so with one-tile rows
+      // the frame that first holds the fourth tile holds a four-deep ring.
+      const { tiles } = arrivalsOf(w);
+      if (tiles.every((x, i) => i === 0 || (x - (tiles[i - 1] as number)) * w.dir === 1)) {
+        expectFourDeepRing(w.frames, w.dir);
+      }
 
       // The stepped leg: each step is sent once the walker's own row shows the one before, so
       // every row is one tile on, and the ring must reach four tiles advancing east.
