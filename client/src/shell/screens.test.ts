@@ -504,9 +504,9 @@ describe('shell/screens: the screens, reached through the module', () => {
       const french = m.i18n.tf('quest.complete.done', { name: 'q-herbs' });
       expect(french, 'fixture: the two locales differ').not.toBe(english);
       m.session.noteHydrated();
-      m.session.store.upsertQuest(quest(1n, ME, 'q-herbs'));
+      m.session.store.reconcileQuestsFromView([quest(1n, ME, 'q-herbs')]);
       m.s.acknowledgeQuest();
-      m.session.store.removeQuest(1n);
+      m.session.store.reconcileQuestsFromView([]);
       m.session.store.upsertConversation({
         ownerIdentity: ME,
         npcEntityId: 9n,
@@ -578,10 +578,10 @@ describe('shell/screens: the screens, reached through the module', () => {
   it('resetTradeSessionState leaves the quest-acknowledgement baseline: a completion across it is acknowledged', async () => {
     const m = await fresh();
     m.session.noteHydrated();
-    m.session.store.upsertQuest(quest(1n, ME, 'q-herbs'));
+    m.session.store.reconcileQuestsFromView([quest(1n, ME, 'q-herbs')]);
     m.s.acknowledgeQuest();
     m.s.resetTradeSessionState();
-    m.session.store.removeQuest(1n);
+    m.session.store.reconcileQuestsFromView([]);
     m.session.store.upsertConversation({
       ownerIdentity: ME,
       npcEntityId: 9n,
@@ -716,12 +716,14 @@ describe('shell/screens: the screens, reached through the module', () => {
   it('a quest completed between two batches with gold moved toasts the reward line', async () => {
     const m = await fresh();
     m.session.noteHydrated();
-    m.session.store.upsertQuest(quest(1n, ME, 'q-herbs'));
-    m.session.store.upsertQuest(quest(2n, PEER, 'q-bystander'));
+    m.session.store.reconcileQuestsFromView([
+      quest(1n, ME, 'q-herbs'),
+      quest(2n, PEER, 'q-bystander'),
+    ]);
     m.session.store.upsertWallet({ ownerIdentity: ME, balance: 100n });
     m.s.acknowledgeQuest();
     expect(shownToasts(m), 'the first batch is the baseline').toEqual([]);
-    m.session.store.removeQuest(1n);
+    m.session.store.reconcileQuestsFromView([quest(2n, PEER, 'q-bystander')]);
     m.session.store.upsertConversation({
       ownerIdentity: ME,
       npcEntityId: 9n,
@@ -737,9 +739,9 @@ describe('shell/screens: the screens, reached through the module', () => {
   it('a quest completed between two batches with no gold moved toasts the done line', async () => {
     const m = await fresh();
     m.session.noteHydrated();
-    m.session.store.upsertQuest(quest(1n, ME, 'q-herbs'));
+    m.session.store.reconcileQuestsFromView([quest(1n, ME, 'q-herbs')]);
     m.s.acknowledgeQuest();
-    m.session.store.removeQuest(1n);
+    m.session.store.reconcileQuestsFromView([]);
     m.session.store.upsertConversation({
       ownerIdentity: ME,
       npcEntityId: 9n,
@@ -752,10 +754,10 @@ describe('shell/screens: the screens, reached through the module', () => {
   it('resetQuestAck makes the next batch a fresh baseline: a completion across it is not acknowledged, the next one is', async () => {
     const m = await fresh();
     m.session.noteHydrated();
-    m.session.store.upsertQuest(quest(1n, ME, 'q-herbs'));
+    m.session.store.reconcileQuestsFromView([quest(1n, ME, 'q-herbs')]);
     m.s.acknowledgeQuest();
     m.s.resetQuestAck();
-    m.session.store.removeQuest(1n);
+    m.session.store.reconcileQuestsFromView([]);
     m.session.store.upsertConversation({
       ownerIdentity: ME,
       npcEntityId: 9n,
@@ -764,9 +766,9 @@ describe('shell/screens: the screens, reached through the module', () => {
     m.s.acknowledgeQuest();
     expect(shownToasts(m)).toEqual([]);
 
-    m.session.store.upsertQuest(quest(3n, ME, 'q-ore'));
+    m.session.store.reconcileQuestsFromView([quest(3n, ME, 'q-ore')]);
     m.s.acknowledgeQuest();
-    m.session.store.removeQuest(3n);
+    m.session.store.reconcileQuestsFromView([]);
     m.s.acknowledgeQuest();
     expect(shownToasts(m), 'control: the baseline after the reset counts').toEqual([
       m.i18n.tf('quest.complete.done', { name: 'q-ore' }),

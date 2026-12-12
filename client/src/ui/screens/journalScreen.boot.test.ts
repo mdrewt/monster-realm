@@ -240,18 +240,10 @@ function server(at: number): void {
 
 /** Two active quests: quest_001 at step 0, quest_002 at step 2. */
 function seedQuests(): void {
-  opts.store.upsertQuest({
-    pqId: 1n,
-    ownerIdentity: H.identity,
-    questId: 'quest_001',
-    stepIndex: 0,
-  });
-  opts.store.upsertQuest({
-    pqId: 2n,
-    ownerIdentity: H.identity,
-    questId: 'quest_002',
-    stepIndex: 2,
-  });
+  opts.store.reconcileQuestsFromView([
+    { pqId: 1n, ownerIdentity: H.identity, questId: 'quest_001', stepIndex: 0 },
+    { pqId: 2n, ownerIdentity: H.identity, questId: 'quest_002', stepIndex: 2 },
+  ]);
   server(1000);
 }
 

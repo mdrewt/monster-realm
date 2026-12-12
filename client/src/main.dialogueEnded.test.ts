@@ -696,16 +696,18 @@ describe('main.ts refused advance and quest completion (runtime, qf-6)', {
       ownRows(s, t);
       elderRows(s, t);
       s.upsertWallet({ ownerIdentity: H.identity, balance });
-      s.upsertQuest({ pqId: 1n, ownerIdentity: H.identity, questId: 'quest_001', stepIndex: 0 });
+      s.reconcileQuestsFromView([
+        { pqId: 1n, ownerIdentity: H.identity, questId: 'quest_001', stepIndex: 0 },
+      ]);
       if (conversation) s.upsertConversation(conversationWith());
     });
   }
 
-  /** The completing talk as one transaction: quest row `pqId` leaves, my wallet becomes `balance`
-   *  and my conversation row is upserted. */
-  function completingTalk(t: number, balance: bigint, pqId = 1n): void {
+  /** The completing talk as one transaction: the quest view empties (the one quest row leaves),
+   *  my wallet becomes `balance` and my conversation row is upserted. */
+  function completingTalk(t: number, balance: bigint): void {
     batch(t, (s) => {
-      s.removeQuest(pqId);
+      s.reconcileQuestsFromView([]);
       s.upsertWallet({ ownerIdentity: H.identity, balance });
       s.upsertConversation(conversationWith());
     });
@@ -760,12 +762,9 @@ describe('main.ts refused advance and quest completion (runtime, qf-6)', {
         opts.onHydrated();
         beforeCompletion(1000, 30n);
         batch(2000, (s) => {
-          s.upsertQuest({
-            pqId: 1n,
-            ownerIdentity: H.identity,
-            questId: 'quest_001',
-            stepIndex: 1,
-          });
+          s.reconcileQuestsFromView([
+            { pqId: 1n, ownerIdentity: H.identity, questId: 'quest_001', stepIndex: 1 },
+          ]);
           s.upsertWallet({ ownerIdentity: H.identity, balance: 80n });
           s.upsertConversation(conversationWith());
         });
@@ -788,7 +787,7 @@ describe('main.ts refused advance and quest completion (runtime, qf-6)', {
         opts.onHydrated();
         beforeCompletion(1000, 30n, true);
         batch(2000, (s) => {
-          s.removeQuest(1n);
+          s.reconcileQuestsFromView([]);
           s.removeConversation(H.identity);
         });
       },
@@ -801,9 +800,11 @@ describe('main.ts refused advance and quest completion (runtime, qf-6)', {
           ownRows(s, 1000);
           elderRows(s, 1000);
           s.upsertWallet({ ownerIdentity: H.identity, balance: 30n });
-          s.upsertQuest({ pqId: 2n, ownerIdentity: OTHER, questId: 'quest_001', stepIndex: 0 });
+          s.reconcileQuestsFromView([
+            { pqId: 2n, ownerIdentity: OTHER, questId: 'quest_001', stepIndex: 0 },
+          ]);
         });
-        completingTalk(2000, 80n, 2n);
+        completingTalk(2000, 80n);
       },
     ],
     [
