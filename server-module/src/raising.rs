@@ -24,7 +24,7 @@ use crate::marshal::{now_ms, pub_from_monster};
 use crate::monster_mgmt::update_monster_synced;
 use crate::schema::{
     heal_cooldown, heal_location_row, item_row, monster, monster_pub, player, species_row,
-    HealCooldown, Monster, Relocation,
+    HealCooldown, HealLocationRow, Monster, Relocation,
 };
 use game_core::interact::within_interact_range;
 use game_core::{
@@ -337,19 +337,39 @@ pub fn heal_party(ctx: &ReducerContext, location_id: u32) -> Result<(), String> 
         .unwrap_or(0);
     evaluate_heal(last_heal, now, loc.cooldown_ms)?;
 
-    // Step 5b: the cost is decided before the first write. The currency price comes from the
-    // process-wide heal-location cache (no per-call RON re-parse) and is judged by the pure
-    // seam `evaluate_heal_currency`; the wallet/escrow reads stay lazy (only for a priced
-    // location).
-    let defs = crate::content_cache::cached_heal_locations()
+    // Step 5b: the heal-location definitions come from the process-wide cache (no per-call
+    // RON re-parse); the paying half judges and takes the cost over them.
+    let heal_defs = crate::content_cache::cached_heal_locations()
         .map_err(|e| format!("heal_party: cached_heal_locations: {e}"))?;
-    let currency_cost = evaluate_heal_currency(defs, location_id, || {
+    pay_and_heal(ctx, me, &loc, heal_defs, now)?;
+
+    log::info!("{{\"evt\":\"heal_party\",\"sender\":\"{me}\",\"location\":{location_id}}}");
+    Ok(())
+}
+
+/// The paying half of `heal_party`, over the location row and the heal-location definitions
+/// the reducer resolved: decide the cost, take it, heal the party and stamp the cooldown with
+/// `now`. `heal_party` has already judged admission, the joined player, the deletion gate,
+/// reach, the battle guard and the cooldown.
+///
+/// The currency cost is the definition's (`evaluate_heal_currency` over `heal_defs`; the
+/// row's `cost_currency` is not read) and the item cost is the row's. The currency cost is
+/// decided before the first write, and the wallet and the currency escrow are read only for
+/// a priced location.
+fn pay_and_heal(
+    ctx: &ReducerContext,
+    me: Identity,
+    loc: &HealLocationRow,
+    heal_defs: &[HealLocationDef],
+    now: i64,
+) -> Result<(), String> {
+    let currency_cost = evaluate_heal_currency(heal_defs, loc.location_id, || {
         let escrowed = escrowed_currency_of(ctx, me);
         (wallet_balance(ctx, me), escrowed)
     })?;
 
-    // Step 6: take the cost. The item goes first: its debit can still refuse, and it does so
-    // ahead of every other write of this call.
+    // Take the cost. The item goes first: its debit can still refuse, and it does so ahead
+    // of every other write of this call.
     if let Some(item_id) = loc.cost_item_id {
         // A cost item one of the caller's trades has locked is not theirs to spend. Only a
         // stack that covers the cost is judged for that: one that does not is `consume_n`'s
@@ -364,10 +384,8 @@ pub fn heal_party(ctx: &ReducerContext, location_id: u32) -> Result<(), String> 
         spend_currency(ctx, me, currency_cost)?;
     }
 
-    // Step 7: heal all party monsters
     restore_party(ctx, me)?;
 
-    // Step 8: upsert heal_cooldown
     match ctx.db.heal_cooldown().owner_identity().find(me) {
         Some(existing) => {
             ctx.db
@@ -385,8 +403,6 @@ pub fn heal_party(ctx: &ReducerContext, location_id: u32) -> Result<(), String> 
             });
         }
     }
-
-    log::info!("{{\"evt\":\"heal_party\",\"sender\":\"{me}\",\"location\":{location_id}}}");
     Ok(())
 }
 

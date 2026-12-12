@@ -14,12 +14,12 @@ use crate::currency::MAX_BALANCE;
 use crate::monster::types::NatureKind;
 use crate::trading::{
     apply_edit, arrival_slots, can_confirm, check_offer_eligibility, check_offer_size,
-    check_session_open, is_session_stale, judge_execute, open_session_count, pair_has_open_session,
-    reset_confirms, side_check, snapshot_drifted, ExecuteVerdict, ItemStack, MonsterCard,
-    MonsterSnapshot, OwnedMonster, ReceiptFacts, SessionSide, SideFacts, TradeItem,
-    TradeSessionError, TradeSessionOffer, TradeSessionState, MAX_ITEM_STACK,
-    MAX_OPEN_TRADE_SESSIONS, MAX_TRADE_ITEMS_PER_SIDE, MAX_TRADE_MONSTERS_PER_SIDE,
-    TRADE_SESSION_TTL_MS,
+    check_session_open, check_spend, free_amount, is_session_stale, judge_execute,
+    open_session_count, pair_has_open_session, reset_confirms, side_check, snapshot_drifted,
+    ExecuteVerdict, ItemStack, MonsterCard, MonsterSnapshot, OwnedMonster, ReceiptFacts,
+    SessionSide, SideFacts, SpendRefusal, TradeItem, TradeSessionError, TradeSessionOffer,
+    TradeSessionState, MAX_ITEM_STACK, MAX_OPEN_TRADE_SESSIONS, MAX_TRADE_ITEMS_PER_SIDE,
+    MAX_TRADE_MONSTERS_PER_SIDE, TRADE_SESSION_TTL_MS,
 };
 use crate::world::{PARTY_SIZE, PARTY_SLOT_NONE};
 
@@ -2219,4 +2219,201 @@ fn session_constants_hold_their_contract_values_ts1_6() {
     assert_eq!(MAX_OPEN_TRADE_SESSIONS, 4);
     assert_eq!(TRADE_SESSION_TTL_MS, 3_600_000);
     assert_eq!(MAX_TRADE_ITEMS_PER_SIDE, 64);
+}
+
+// ---------------------------------------------------------------------------
+// The spend rule: held minus locked
+// ---------------------------------------------------------------------------
+
+type SpendRow<T> = (T, T, T, Result<(), SpendRefusal>);
+
+/// Asserts `check_spend(want, held, locked)` for every `(want, held, locked, expected)` row.
+fn assert_spend_rows<T>(rows: &[SpendRow<T>])
+where
+    T: Copy + Ord + core::ops::Sub<Output = T> + core::fmt::Debug,
+{
+    for &(want, held, locked, expected) in rows {
+        assert_eq!(
+            check_spend(want, held, locked),
+            expected,
+            "want {want:?}, held {held:?}, locked {locked:?}"
+        );
+    }
+}
+
+/// Asserts `free_amount(held, locked)` for every `(held, locked, expected)` row.
+fn assert_free_rows<T>(rows: &[(T, T, T)])
+where
+    T: Copy + Ord + core::ops::Sub<Output = T> + core::fmt::Debug,
+{
+    for &(held, locked, expected) in rows {
+        assert_eq!(
+            free_amount(held, locked),
+            expected,
+            "held {held:?}, locked {locked:?}"
+        );
+    }
+}
+
+/// Spending exactly held − locked is allowed and one more is refused as locked,
+/// up to the whole holding; zero is always allowed.
+/// kills: `>=` for `>` at the free comparison; `+` for `-`; a constant Ok.
+#[test]
+fn spending_the_free_amount_is_allowed_and_one_more_is_locked_rb155_1() {
+    assert_spend_rows::<u32>(&[
+        (5, 8, 3, Ok(())),
+        (6, 8, 3, Err(SpendRefusal::Locked)),
+        (8, 8, 3, Err(SpendRefusal::Locked)),
+        (0, 8, 3, Ok(())),
+        (8, 8, 0, Ok(())),
+        (1, 8, 7, Ok(())),
+        (2, 8, 7, Err(SpendRefusal::Locked)),
+    ]);
+    assert_spend_rows::<u64>(&[
+        (2_000_000_000, 5_000_000_000, 3_000_000_000, Ok(())),
+        (
+            2_000_000_001,
+            5_000_000_000,
+            3_000_000_000,
+            Err(SpendRefusal::Locked),
+        ),
+        (
+            5_000_000_000,
+            5_000_000_000,
+            3_000_000_000,
+            Err(SpendRefusal::Locked),
+        ),
+        (0, 5_000_000_000, 3_000_000_000, Ok(())),
+        (5_000_000_000, 5_000_000_000, 0, Ok(())),
+    ]);
+}
+
+/// Asking more than the holding itself is short whatever is locked: no lock,
+/// a lock below the holding, a lock equal to it and a lock above it.
+/// kills: `>=` for `>` at the holding comparison; the locked check run first.
+#[test]
+fn asking_more_than_the_holding_is_short_whatever_is_locked_rb155_1() {
+    assert_spend_rows::<u32>(&[
+        (9, 8, 0, Err(SpendRefusal::Short)),
+        (9, 8, 3, Err(SpendRefusal::Short)),
+        (9, 8, 8, Err(SpendRefusal::Short)),
+        (9, 8, 11, Err(SpendRefusal::Short)),
+        (40, 8, 3, Err(SpendRefusal::Short)),
+    ]);
+    assert_spend_rows::<u64>(&[
+        (5_000_000_001, 5_000_000_000, 0, Err(SpendRefusal::Short)),
+        (
+            5_000_000_001,
+            5_000_000_000,
+            3_000_000_000,
+            Err(SpendRefusal::Short),
+        ),
+        (
+            5_000_000_001,
+            5_000_000_000,
+            5_000_000_000,
+            Err(SpendRefusal::Short),
+        ),
+        (
+            5_000_000_001,
+            5_000_000_000,
+            7_000_000_000,
+            Err(SpendRefusal::Short),
+        ),
+    ]);
+}
+
+/// Locks that reach or pass the holding leave nothing free: zero is allowed,
+/// one is locked. kills: a bare `held - locked` (overflows when locked > held).
+#[test]
+fn locks_at_or_above_the_holding_leave_nothing_to_spend_rb155_1() {
+    assert_spend_rows::<u32>(&[
+        (0, 8, 8, Ok(())),
+        (1, 8, 8, Err(SpendRefusal::Locked)),
+        (8, 8, 8, Err(SpendRefusal::Locked)),
+        (0, 8, 11, Ok(())),
+        (1, 8, 11, Err(SpendRefusal::Locked)),
+        (8, 8, 11, Err(SpendRefusal::Locked)),
+    ]);
+    assert_spend_rows::<u64>(&[
+        (0, 5_000_000_000, 5_000_000_000, Ok(())),
+        (1, 5_000_000_000, 5_000_000_000, Err(SpendRefusal::Locked)),
+        (0, 5_000_000_000, 7_000_000_000, Ok(())),
+        (1, 5_000_000_000, 7_000_000_000, Err(SpendRefusal::Locked)),
+    ]);
+}
+
+/// An empty holding allows zero and is short of one, locked or not.
+#[test]
+fn an_empty_holding_allows_zero_and_is_short_of_one_rb155_1() {
+    assert_spend_rows::<u32>(&[
+        (0, 0, 0, Ok(())),
+        (1, 0, 0, Err(SpendRefusal::Short)),
+        (0, 0, 4, Ok(())),
+        (1, 0, 4, Err(SpendRefusal::Short)),
+    ]);
+    assert_spend_rows::<u64>(&[
+        (0, 0, 0, Ok(())),
+        (1, 0, 0, Err(SpendRefusal::Short)),
+        (0, 0, 4, Ok(())),
+        (1, 0, 4, Err(SpendRefusal::Short)),
+    ]);
+}
+
+/// The rule holds at the type extremes: a MAX holding with no lock covers MAX,
+/// one locked unit makes MAX locked and MAX − 1 allowed, a MAX − 1 holding is
+/// short of MAX, and a MAX lock frees nothing.
+/// kills: an addition-based comparison that overflows; `>=` at either comparison.
+#[test]
+fn the_spend_rule_holds_at_the_type_extremes_rb155_1() {
+    assert_spend_rows::<u32>(&[
+        (u32::MAX, u32::MAX, 0, Ok(())),
+        (u32::MAX, u32::MAX, 1, Err(SpendRefusal::Locked)),
+        (u32::MAX - 1, u32::MAX, 1, Ok(())),
+        (u32::MAX, u32::MAX - 1, 0, Err(SpendRefusal::Short)),
+        (u32::MAX, u32::MAX - 1, u32::MAX, Err(SpendRefusal::Short)),
+        (0, 8, u32::MAX, Ok(())),
+        (1, 8, u32::MAX, Err(SpendRefusal::Locked)),
+    ]);
+    assert_spend_rows::<u64>(&[
+        (u64::MAX, u64::MAX, 0, Ok(())),
+        (u64::MAX, u64::MAX, 1, Err(SpendRefusal::Locked)),
+        (u64::MAX - 1, u64::MAX, 1, Ok(())),
+        (u64::MAX, u64::MAX - 1, 0, Err(SpendRefusal::Short)),
+        (u64::MAX, u64::MAX - 1, u64::MAX, Err(SpendRefusal::Short)),
+        (0, 8, u64::MAX, Ok(())),
+        (1, 8, u64::MAX, Err(SpendRefusal::Locked)),
+    ]);
+}
+
+/// The free amount is held minus locked and zero when the locks reach or pass
+/// the holding. kills: swapped arguments; `+` for `-`; a bare `held - locked`;
+/// a constant return.
+#[test]
+fn the_free_amount_is_held_minus_locked_floored_at_zero_rb155_1() {
+    assert_free_rows::<u32>(&[
+        (8, 3, 5),
+        (3, 8, 0),
+        (8, 8, 0),
+        (8, 0, 8),
+        (0, 0, 0),
+        (0, 5, 0),
+        (8, 7, 1),
+        (u32::MAX, 0, u32::MAX),
+        (u32::MAX, 1, u32::MAX - 1),
+        (u32::MAX, u32::MAX, 0),
+        (1, u32::MAX, 0),
+    ]);
+    assert_free_rows::<u64>(&[
+        (5_000_000_000, 3_000_000_000, 2_000_000_000),
+        (3_000_000_000, 5_000_000_000, 0),
+        (5_000_000_000, 5_000_000_000, 0),
+        (5_000_000_000, 0, 5_000_000_000),
+        (0, 0, 0),
+        (0, 5, 0),
+        (u64::MAX, 0, u64::MAX),
+        (u64::MAX, 1, u64::MAX - 1),
+        (u64::MAX, u64::MAX, 0),
+        (1, u64::MAX, 0),
+    ]);
 }

@@ -11,6 +11,12 @@
 //! A side is judged on its own facts plus the other side's offer, which both
 //! participants can see. [`judge_execute`] takes the other side's result and
 //! discards its reason.
+//!
+//! The spend rule for a holding a trade can lock ([`check_spend`], [`free_amount`])
+//! is here too: the session's offer checks, the server's spends and its tactical
+//! item count all net locks through it.
+
+use core::ops::Sub;
 
 use super::rules::{
     check_currency_headroom, check_item_headroom, ItemStack, MAX_TRADE_ITEMS_PER_SIDE,
@@ -278,6 +284,40 @@ fn first_repeated_id<T, K: PartialEq>(entries: &[T], id_of: impl Fn(&T) -> K) ->
     })
 }
 
+/// Why a holding a trade can lock does not cover an amount.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpendRefusal {
+    /// The amount exceeds the holding itself, whatever is locked.
+    Short,
+    /// The holding covers the amount; the part of it no trade locks does not.
+    Locked,
+}
+
+/// The part of a holding no trade locks: `held` minus `locked`, zero when the locks
+/// reach or pass the holding. For unsigned holdings (item counts, currency).
+#[must_use]
+pub fn free_amount<T: Copy + Ord + Sub<Output = T>>(held: T, locked: T) -> T {
+    held - held.min(locked)
+}
+
+/// The spend rule for a holding a trade can lock: whether `want` of it can be spent
+/// or offered. More than `held` is [`SpendRefusal::Short`], whatever is locked; an
+/// amount `held` covers but [`free_amount`] does not is [`SpendRefusal::Locked`].
+/// Exactly the free amount is allowed.
+pub fn check_spend<T: Copy + Ord + Sub<Output = T>>(
+    want: T,
+    held: T,
+    locked: T,
+) -> Result<(), SpendRefusal> {
+    if want > held {
+        return Err(SpendRefusal::Short);
+    }
+    if want > free_amount(held, locked) {
+        return Err(SpendRefusal::Locked);
+    }
+    Ok(())
+}
+
 /// Bound one side's request by count alone: `TooManyMonsters` above
 /// [`MAX_TRADE_MONSTERS_PER_SIDE`], else `TooManyItems` above
 /// [`MAX_TRADE_ITEMS_PER_SIDE`]. Both caps are inclusive and independent.
@@ -320,10 +360,8 @@ pub fn check_offer_eligibility(side: &SideFacts<'_>) -> Result<(), TradeSessionE
     for item in side.items {
         check_offered_item(side, item)?;
     }
-    if side.currency > side.balance.saturating_sub(side.locked_currency) {
-        return Err(TradeSessionError::InsufficientCurrency);
-    }
-    Ok(())
+    check_spend(side.currency, side.balance, side.locked_currency)
+        .map_err(|_| TradeSessionError::InsufficientCurrency)
 }
 
 fn check_offered_monster(rows: &[OwnedMonster], monster_id: u64) -> Result<(), TradeSessionError> {
@@ -353,12 +391,12 @@ fn check_offered_item(side: &SideFacts<'_>, item: &TradeItem) -> Result<(), Trad
     if item.qty == 0 {
         return Err(TradeSessionError::ZeroItemQuantity { item_id });
     }
-    let unlocked =
-        stack_count(side.stacks, item_id).saturating_sub(stack_count(side.locked_stacks, item_id));
-    if item.qty > unlocked {
-        return Err(TradeSessionError::InsufficientItems { item_id });
-    }
-    Ok(())
+    check_spend(
+        item.qty,
+        stack_count(side.stacks, item_id),
+        stack_count(side.locked_stacks, item_id),
+    )
+    .map_err(|_| TradeSessionError::InsufficientItems { item_id })
 }
 
 /// The full check of one side: run for the confirming side at confirm and for
