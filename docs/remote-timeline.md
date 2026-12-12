@@ -1848,10 +1848,11 @@ until a wild battle starts. The battle's tile is read from the `StopEncounter` m
 server publishes at the start. In 10 of 10 runs the avatar ends on that tile, authoritative and
 predicted, is never predicted past it, never moves against the direction held, and no input is
 refused. With the countdown's verdict forced to "go" in the client, 3 of 4 runs end one tile past
-the battle's tile: the server admits the step that was on the wire. Nine of the ten battles start
-on the fifth grass step, the earliest this walk allows when the countdown is armed on its first
-grass step (a grace of 4 holds a battle off for three more inputs, and the next is the turn);
-the tenth on the sixth. The longest stand before the stop step is 0 ms in nine runs and 200 ms in one. The
+the battle's tile: the server admits the step that was on the wire. The battles start on the fifth
+grass step in five runs, the sixth in three, the seventh in one and the eighteenth in one; the
+fifth is the earliest this walk allows when the countdown is armed on its first grass step (a
+grace of 4 holds a battle off for three more inputs, and the next is the turn). The avatar never
+stands longer than one step (200 ms) before the stop step. The
 same spec's floor walk keeps its bound (4 tiles a second or more over 8 tiles, no input refused).
 
 **The watcher's bound.** For a remote whose row has a hint the bound is the row's own tile while
@@ -2244,8 +2245,9 @@ bundled against the slice's `client/src/module_bindings`.
   stand in for the own avatar; nothing stands in for the watcher's screen.
 - **The rig's effect rows.** A door tile or an encounter tile as a step after a stall, a walk
   that ends on a door tile, and a burst of steps sent 20 ms apart are not in the rig. In this
-  build the tick that applies a step resolves its warp and rolls its encounter in the same
-  transaction (`server-module/src/movement.rs`).
+  build an accepted step takes its warp and counts its encounter cost at once when its slot
+  starts within the effect lead (150 ms), and otherwise by the first tick or input that close to
+  it (`server-module/src/movement.rs`).
 - **A bump, a jump and a turn in place on their own.** The walk with a turn has straight steps,
   one turn made at a walk, and a stop. The drawn duration of no other move is taken, and a
   walk's first and last steps are not in the step durations.
