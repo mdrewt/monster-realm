@@ -2,9 +2,9 @@
 //
 // EARS COVERED
 //   AUTH-54 — the FOUR-WAY reject taxonomy, keyed on the EXACT strings
-//             `complete_guest_claim` returns (server-module/src/accounts.rs:375-424, and
-//             `ERR_INVALID_CODE` at :61). Read from the Rust source this session, not
-//             transcribed from the spec prose.
+//             `complete_guest_claim` returns (server-module/src/accounts.rs: its guard
+//             chain, `ERR_INVALID_CODE` and `REJECT_ALREADY_DELETED`). Read from the Rust
+//             source, not transcribed from the spec prose.
 //   AUTH-55 — client-side elapsed time is NEVER grounds to resume automatic `join_game`
 //             while a claim code is outstanding and not explicitly declined.
 //   AUTH-56 — declining a pending claim requires a DISTINCT confirmation step naming the
@@ -50,6 +50,7 @@ import {
   claimStep,
   classifyClaimReject,
   OWNERSHIP_STORE_URL,
+  REJECT_TABLE,
   SIGN_IN_GATE_INITIAL,
   type SignInGateEvent,
   type SignInGatePhase,
@@ -113,14 +114,20 @@ const PROVIDER_OFFER: SignInOffer = { kind: 'provider', name: PROVIDER_NAME };
 const NO_OFFER: SignInOffer = { kind: 'none' };
 
 // ---------------------------------------------------------------------------
-// The ELEVEN exact reject strings `complete_guest_claim` can return, transcribed
-// from server-module/src/accounts.rs by reading it, with the line or guard each sits on.
-// The guard NUMBERS are ADR-0182 D16's table; the STRINGS are the Rust source.
+// The TWELVE exact reject strings `complete_guest_claim` can return, transcribed
+// from server-module/src/accounts.rs by reading it, with the constant or guard each comes from.
+// The guard NUMBERS are `complete_guest_claim`'s own `// Guard N` comments; the STRINGS are
+// the Rust source.
 // ---------------------------------------------------------------------------
 
-/** accounts.rs:61 — shared by guards 5 and 6 so malformed / never-existed / already-consumed
- *  are deliberately indistinguishable to a caller (AUTH-35's no-oracle requirement). */
+/** accounts.rs `ERR_INVALID_CODE` — shared by guards 5 and 6 so malformed / never-existed /
+ *  already-consumed are deliberately indistinguishable to a caller (AUTH-35's no-oracle
+ *  requirement). */
 const ERR_INVALID_CODE = 'invalid or already-used code';
+
+/** accounts.rs `REJECT_ALREADY_DELETED` — guard 3's terminal branch: the signed-in account
+ *  holds a permanent-deletion marker, checked before the pending-deletion branch. */
+const ALREADY_DELETED = 'this account has already been permanently deleted';
 
 /** The refusal of a claim whose guest holds its starter marker and owns no monster (a guest
  *  another account already claimed): the claim would move no monster. */
@@ -128,25 +135,26 @@ const GUEST_HAS_NO_MONSTER = 'guest has no monster to claim';
 
 const SERVER_REJECTS: readonly (readonly [string, ClaimRejectOutcome, string])[] = [
   // reason string                      expected outcome                 provenance
-  [ERR_INVALID_CODE, 'delete-code-and-permit-join', 'accounts.rs:61 (guards 5/6)'],
-  ['code expired', 'delete-code-and-permit-join', 'accounts.rs:402 (guard 7)'],
-  ['already has game data', 'retain-destination-terminal', 'accounts.rs:424 (guard 11)'],
-  ['account already claimed', 'retain-destination-terminal', 'accounts.rs:387 (guard 4)'],
-  ['cannot claim your own session', 'retain-destination-terminal', 'accounts.rs:406 (guard 8)'],
+  [ERR_INVALID_CODE, 'delete-code-and-permit-join', 'ERR_INVALID_CODE (guards 5/6)'],
+  ['code expired', 'delete-code-and-permit-join', 'complete_guest_claim guard 7'],
+  ['already has game data', 'retain-destination-terminal', 'complete_guest_claim guard 11'],
+  ['account already claimed', 'retain-destination-terminal', 'complete_guest_claim guard 4'],
+  ['cannot claim your own session', 'retain-destination-terminal', 'complete_guest_claim guard 8'],
   [
     'close your other tab, then retry',
     'retain-transient-no-autoretry',
-    'accounts.rs:414 (guard 9)',
+    'complete_guest_claim guard 9',
   ],
-  ['already in an ongoing battle', 'retain-transient-no-autoretry', 'accounts.rs:420 (guard 10)'],
-  ['sign in required', 'retain-not-claim-specific', 'accounts.rs:375 (guard 1)'],
-  ['no account', 'retain-not-claim-specific', 'accounts.rs:379 (guard 2)'],
-  ['account pending deletion', 'retain-not-claim-specific', 'accounts.rs:383 (guard 3)'],
   [
-    GUEST_HAS_NO_MONSTER,
-    'delete-code-and-permit-join',
-    'accounts.rs complete_guest_claim (the guest-has-no-monster guard)',
+    'already in an ongoing battle',
+    'retain-transient-no-autoretry',
+    'complete_guest_claim guard 10',
   ],
+  ['sign in required', 'retain-not-claim-specific', 'complete_guest_claim guard 1'],
+  ['no account', 'retain-not-claim-specific', 'complete_guest_claim guard 2'],
+  [ALREADY_DELETED, 'retain-not-claim-specific', 'REJECT_ALREADY_DELETED (guard 3, terminal)'],
+  ['account pending deletion', 'retain-not-claim-specific', 'complete_guest_claim guard 3'],
+  [GUEST_HAS_NO_MONSTER, 'delete-code-and-permit-join', 'complete_guest_claim guard 12'],
 ];
 
 const GUEST_IDENTITY = 'guest-identity-hex';
@@ -200,7 +208,7 @@ const SWEEP_STATES: readonly ClaimModelState[] = [
 // ===========================================================================
 
 describe('classifyClaimReject (AUTH-54): the four-way taxonomy over the exact accounts.rs strings', () => {
-  it('★★ BITES: all eleven server reject strings classify into their AUTH-54 bucket', () => {
+  it('★★ BITES: all twelve server reject strings classify into their AUTH-54 bucket', () => {
     // Each bucket has a distinct consequence, and getting one wrong is destructive in a
     // different way:
     //   delete-code-and-permit-join   — the code is DEAD (consumed / never existed /
@@ -222,7 +230,37 @@ describe('classifyClaimReject (AUTH-54): the four-way taxonomy over the exact ac
       );
       checked += 1;
     }
-    expect(checked, 'the eleven accounts.rs reject strings must all be exercised').toBe(11);
+    expect(checked, 'the twelve accounts.rs reject strings must all be exercised').toBe(12);
+  });
+
+  it('★★ BITES: the already-deleted refusal is classified by its own table row [RB151-C1.1-ALREADY-DELETED-ROW]', () => {
+    // WRONG IMPL KILLED: the string left to the unknown-message default. The bucket matches
+    // today, but a future change of the default bucket would silently move a known server
+    // refusal with it.
+    expect(REJECT_TABLE.has(ALREADY_DELETED), 'an explicit row, not the default').toBe(true);
+    expect(REJECT_TABLE.get(ALREADY_DELETED)).toBe('retain-not-claim-specific');
+    expect(classifyClaimReject(ALREADY_DELETED)).toBe('retain-not-claim-specific');
+    const step = claimStep(pending(), {
+      kind: 'claim-rejected',
+      message: ALREADY_DELETED,
+      claimedFrom: undefined,
+    });
+    expect(step.effect).toBe('none');
+    expect(step.next.codeRetained).toBe(true);
+    expect(step.next.joinPermitted).toBe(false);
+    expect(step.next.phase).toBe('rejected');
+  });
+
+  it('★★ BITES: every server reject string has its own row, and the table has no other [RB151-C1.3-EVERY-SERVER-STRING-HAS-A-ROW]', () => {
+    // No known server refusal relies on the default bucket; no row names a string the server
+    // never sends.
+    for (const [message, expected, provenance] of SERVER_REJECTS) {
+      expect(REJECT_TABLE.get(message), `${JSON.stringify(message)} — ${provenance}`).toBe(
+        expected,
+      );
+    }
+    expect(SERVER_REJECTS.length).toBe(12);
+    expect(REJECT_TABLE.size).toBe(SERVER_REJECTS.length);
   });
 
   it('★★ BITES: a guest with no monster left to claim deletes the code and lets the player join', () => {
@@ -1527,6 +1565,7 @@ describe('claimModel polish-1 P4: claim-succeeded deletes the stored code', () =
       'already in an ongoing battle',
       'sign in required',
       'no account',
+      ALREADY_DELETED,
       'account pending deletion',
     ];
     for (const message of retain) {
