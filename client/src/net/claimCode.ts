@@ -11,14 +11,18 @@
 //
 // The storage/crypto HOST is INJECTED (never an ambient reach), exactly as authToken.ts
 // does, so every branch — including the throwing storage-property access — is unit-testable
-// in node with no DOM. G30 source-scans this file to prove it names no ambient global.
+// in node with no DOM. claimCode.test.ts runs every export with the ambient storage surfaces
+// trapped and proves none is reached.
 //
-// Type-only import (G30 allows this): the runtime dependency graph is EMPTY on purpose — a
-// runtime import of authToken.ts's private storageMethod would grow a shared mutable seam
-// between two modules with different fail directions (authToken fails to 'anon'; claimCode
-// fails to "no code"). We re-derive the tiny helper here instead.
+// Narrowing the host to one storage method, drawing random bytes, hex-encoding them and
+// building a target's key are hostAccess.ts's helpers, which authToken.ts and oidc.ts call too.
+// They hold no state and answer a bound method, bytes, a string or nothing, so sharing them is
+// no seam between modules that fail in different directions (authToken fails to 'anon'; this
+// module fails to "no code"): each caller keeps its own `try` and its own answer on failure.
+// The import of authToken.ts is type-only.
 
 import type { TokenStorageHost } from './authToken';
+import { drawRandomBytes, storageMethod, targetKey, toLowerHex } from './hostAccess';
 
 /** The injected host: `sessionStorage` (per-tab) plus a `crypto` that may
  *  expose `getRandomValues`. Both typed `unknown` — parse-don't-validate happens below. */
@@ -37,68 +41,19 @@ const CODE_BYTE_LENGTH = 32;
 const CODE_HEX_LENGTH = 64;
 
 /**
- * Per-target code key. Two axes, each percent-encoded so a `|` inside a value cannot collide
- * two distinct targets onto one key (`encodeURIComponent` escapes `|`, making the derivation
- * injective). Case is PRESERVED — connectionConfig.ts treats `Monster-Realm-Playtest` as a
- * legitimately distinct database. Same construction as authToken.ts's storageKey.
+ * Per-target code key: two axes, the URI and the database, under this module's namespace.
+ * hostAccess.ts's `targetKey` percent-encodes each, which keeps two distinct targets on two
+ * distinct keys, and preserves case.
  */
 export function claimCodeStorageKey(uri: string, db: string): string {
-  return `${CLAIM_CODE_KEY_PREFIX}|${encodeURIComponent(uri)}|${encodeURIComponent(db)}`;
+  return targetKey(CLAIM_CODE_KEY_PREFIX, uri, db);
 }
 
 /** The first-run nudge slot. Distinct from the code key by construction: the fixed `nudge`
  *  infix gives it one more `|`-segment than any code key, so the two can never collide (a
  *  code key has exactly two `|`; this has exactly three). Same namespace, no new prefix. */
 function nudgeStorageKey(uri: string, db: string): string {
-  return `${CLAIM_CODE_KEY_PREFIX}|nudge|${encodeURIComponent(uri)}|${encodeURIComponent(db)}`;
-}
-
-/** Narrow an unknown storage-ish value to the one method we are about to call. Returns
- *  undefined rather than throwing so every caller degrades silently — the property access
- *  itself can throw SecurityError when site data is blocked, which is why the host is
- *  injected. Mirrors authToken.ts's `storageMethod`. */
-function storageMethod(
-  host: ClaimCodeHost | undefined,
-  name: 'getItem' | 'setItem' | 'removeItem',
-) {
-  try {
-    const storage = host?.sessionStorage as Record<string, unknown> | undefined | null;
-    if (typeof storage !== 'object' || storage === null) return undefined;
-    const fn = storage[name];
-    return typeof fn === 'function'
-      ? (fn as (...args: string[]) => unknown).bind(storage)
-      : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/** Draw exactly `n` bytes from the injected CSPRNG. Returns undefined — never a Math.random
- *  fallback — when crypto is absent, the wrong shape, or throws: a predictable claim code
- *  would let any observer complete someone else's claim, so we fail CLOSED (AUTH-60). */
-function drawRandomBytes(host: ClaimCodeHost | undefined, n: number): Uint8Array | undefined {
-  try {
-    const source = host?.crypto as { getRandomValues?: unknown } | undefined | null;
-    if (typeof source !== 'object' || source === null) return undefined;
-    const fn = source.getRandomValues;
-    if (typeof fn !== 'function') return undefined;
-    const bytes = new Uint8Array(n);
-    (fn as (a: Uint8Array) => unknown).call(source, bytes);
-    return bytes;
-  } catch {
-    return undefined;
-  }
-}
-
-/** Lowercase, zero-padded base16 of every byte. `.toString(16)` is already lowercase; the
- *  `padStart(2, '0')` is what keeps a low byte (0x05) two characters wide so the code is
- *  always 64 chars (a missing pad yields a short code the server rejects). */
-function toLowerHex(bytes: Uint8Array): string {
-  let out = '';
-  for (let i = 0; i < bytes.length; i += 1) {
-    out += bytes[i].toString(16).padStart(2, '0');
-  }
-  return out;
+  return targetKey(`${CLAIM_CODE_KEY_PREFIX}|nudge`, uri, db);
 }
 
 /**
@@ -131,10 +86,13 @@ export const claimCode = {
    *  could not be drawn or could not be persisted. Never returns a code the tab cannot
    *  re-issue: a stored-but-unremembered claim strands the guest's progress. */
   mint(host: ClaimCodeHost | undefined, uri: string, db: string): string | undefined {
+    // No bytes is no code, never a Math.random fallback: a predictable claim code would let
+    // any observer complete someone else's claim, so the mint fails CLOSED (AUTH-60).
     const bytes = drawRandomBytes(host, CODE_BYTE_LENGTH);
     if (bytes === undefined) return undefined;
+    // Two lowercase hex characters per byte: a shorter code is one the server rejects.
     const code = toLowerHex(bytes);
-    const setItem = storageMethod(host, 'setItem');
+    const setItem = storageMethod(host, 'sessionStorage', 'setItem');
     if (setItem === undefined) return undefined;
     try {
       setItem(claimCodeStorageKey(uri, db), code);
@@ -146,7 +104,7 @@ export const claimCode = {
 
   /** The stored code for this target, or `undefined` if absent or malformed. */
   read(host: ClaimCodeHost | undefined, uri: string, db: string): string | undefined {
-    const getItem = storageMethod(host, 'getItem');
+    const getItem = storageMethod(host, 'sessionStorage', 'getItem');
     if (getItem === undefined) return undefined;
     try {
       const raw = getItem(claimCodeStorageKey(uri, db));
@@ -165,7 +123,7 @@ export const claimCode = {
   /** Remove the stored code (declining or completing a claim). Silent no-op on an empty
    *  store; does NOT touch the nudge slot. */
   clear(host: ClaimCodeHost | undefined, uri: string, db: string): void {
-    const removeItem = storageMethod(host, 'removeItem');
+    const removeItem = storageMethod(host, 'sessionStorage', 'removeItem');
     if (removeItem === undefined) return;
     try {
       removeItem(claimCodeStorageKey(uri, db));
@@ -177,7 +135,7 @@ export const claimCode = {
   /** Whether this tab has already shown the first-run multi-device nudge. Fails to `false`
    *  (show it) on every lossy path. */
   hasSeenFirstRunNudge(host: ClaimCodeHost | undefined, uri: string, db: string): boolean {
-    const getItem = storageMethod(host, 'getItem');
+    const getItem = storageMethod(host, 'sessionStorage', 'getItem');
     if (getItem === undefined) return false;
     try {
       return getItem(nudgeStorageKey(uri, db)) === '1';
@@ -188,7 +146,7 @@ export const claimCode = {
 
   /** Record that the nudge has been shown. Idempotent; silent on a blocked host. */
   markFirstRunNudgeSeen(host: ClaimCodeHost | undefined, uri: string, db: string): void {
-    const setItem = storageMethod(host, 'setItem');
+    const setItem = storageMethod(host, 'sessionStorage', 'setItem');
     if (setItem === undefined) return;
     try {
       setItem(nudgeStorageKey(uri, db), '1');

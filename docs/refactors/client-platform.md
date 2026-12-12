@@ -51,9 +51,10 @@ owns it.
 | `client/src/main.ts` | `TELEMETRY_CONFIG`, `WORLD_TICKET_ISSUER`, `WORLD_ACCESS`, `main` | `import.meta.env` (`VITE_MR_OTLP_ENDPOINT`, `VITE_MR_OTLP_INTERVAL_MS`, `VITE_MR_WORLD_TICKET_ISSUER`, `VITE_MR_OIDC_CLIENT_ID`, `VITE_MR_OIDC_REDIRECT_URI`, `DEV`) | build configuration |
 | `client/src/shell/account.ts` | `SIGN_IN_OFFER` | `import.meta.env` (`VITE_MR_OIDC_PROVIDER_NAME`) | build configuration |
 | `client/src/input/bindingStore.ts` | `browserStorage` | `window.` (`window.localStorage`); its three callers in `client/src/shell/inputState.ts` (`bindings`, `padBindings`, `applyTables`) and three in `client/src/main.ts` (`textStep`, `main` twice) take the handle it returns | device storage |
-| `client/src/net/authToken.ts` | `TokenStorageHost`, `storageMethod`, `createAuthTokenGate`, `readAuthKind`, `writeAuthKind` | `localStorage`, `sessionStorage` of the injected host | credential storage |
-| `client/src/net/claimCode.ts` | `ClaimCodeHost`, `storageMethod`, `drawRandomBytes` | `sessionStorage`, `readonly crypto?` of the injected host | credential storage |
-| `client/src/net/oidc.ts` | `OidcHost`, `storageMethod`, `drawRandomBytes`, `computeChallenge`, `createOidcClient` | `sessionStorage`, `readonly crypto?`, `readonly fetch?`, `readonly location?`, `readonly history?` of the injected host | sign-in navigation |
+| `client/src/net/authToken.ts` | `TokenStorageHost`, `createAuthTokenGate`, `readAuthKind`, `writeAuthKind` | `localStorage`, `sessionStorage` of the injected host | credential storage |
+| `client/src/net/claimCode.ts` | `ClaimCodeHost`, `claimCode` | `sessionStorage`, `readonly crypto?` of the injected host | credential storage |
+| `client/src/net/oidc.ts` | `OidcHost`, `computeChallenge`, `createOidcClient` | `sessionStorage`, `readonly crypto?`, `readonly fetch?`, `readonly location?`, `readonly history?` of the injected host | sign-in navigation |
+| `client/src/net/hostAccess.ts` | `storageMethod`, `drawRandomBytes` | `sessionStorage`, `localStorage`, `crypto` of the host its three callers pass in (`net/authToken.ts`, `net/claimCode.ts`, `net/oidc.ts`) | credential storage, sign-in navigation |
 | `client/src/net/connection.ts` | `connect` | `globalThis` handed as the host at ten call sites (`createAuthTokenGate`, `createOidcClient`, `writeAuthKind`, `wasEverAuthenticated` twice, `claimCode.hasUnconsumed` twice, `.read`, `.mint`, `.clear`) | credential storage |
 | `client/src/net/connection.ts` | `connect` (`beginOidcRedirect`) | `globalThis` read for `location.assign` | sign-in navigation |
 | `client/src/shell/account.ts` | `applyClaim`, `openProfile` | `globalThis` handed to `claimCode.clear`, `.hasSeenFirstRunNudge`, `.markFirstRunNudgeSeen` | credential storage |
@@ -332,7 +333,7 @@ finding below was checked against the code again before it was written down.
 |---|---|---|---|
 | D1 | `ensureElement` and `frameAnchor`, declared once and imported by four views (a fifth `ensureElement`, in `ui/evolutionNotice.ts`, is a different function) | `ui/domParts.ts`, imported by `ui/claimView.ts`, `ui/controlsView.ts`, `ui/privacyView.ts`, `ui/sessionView.ts` | built: `ui/domParts.ts` |
 | D2 | three SDK row shapes, declared once and imported by `wireTables` | `net/rowConvert.ts` (`SdkPlayerConversation`, `SdkHealLocationRow`, `SdkNpcRow`), imported by `net/connection.ts` | built: `net/rowConvert.ts` exports them |
-| D3 | narrowing an injected host to one storage method, drawing random bytes, hex encoding, the `prefix\|uri\|db` key | `net/authToken.ts`, `net/claimCode.ts`, `net/oidc.ts` (`storageMethod` three times, `drawRandomBytes` twice, `toLowerHex` and `toHex`) | extraction 18: `net/hostAccess.ts`; each caller keeps its own failure direction |
+| D3 | narrowing an injected host to one storage method, drawing random bytes, hex encoding, the `prefix\|uri\|db` key, declared once and imported by three modules | `net/hostAccess.ts` (`storageMethod`, `drawRandomBytes`, `toLowerHex`, `targetKey`), imported by `net/authToken.ts`, `net/claimCode.ts`, `net/oidc.ts` | built: `net/hostAccess.ts`; each caller keeps its own failure direction |
 | D4 | the keep-set reconcile loop written five times beside a generic one | `net/store.ts` (monsters, battles, trade sessions, inventory, export chunks; `#reconcileKeyed`) | extraction 19: `#reconcileKeyed` takes the equality as a parameter |
 | D5 | twelve identical insert, update and delete registrations | `net/connection.ts` (`wireTables`) | extraction 20: one local helper, the registration order unchanged |
 | D6 | the battle panels' element helper (four copies), root and title (three), countdown line (two) | `tactics/clock.ts`, `tactics/hud.ts`, `tactics/deployPanel.ts`, `tactics/results.ts`, `tactics/tacticsBattle.ts` | extraction 21: `tactics/panelParts.ts` |
@@ -372,7 +373,6 @@ fixed in the slice. The slice for a row deletes that row. The symbol lists are m
 
 | # | Module | Kind | Tier | Creates | Covering tests | Feature change |
 |---|---|---|---|---|---|---|
-| 18 | host access | interface | hard | `client/src/net/hostAccess.ts` | `client/src/net/authToken.test.ts`, `client/src/net/claimCode.test.ts`, `client/src/net/oidc.test.ts` | none added, none removed |
 | 19 | store reconcile | interface | hard | nothing | `client/src/net/store.test.ts`, `client/src/net/viewReconcile.test.ts` | none added, none removed |
 | 20 | table registrations | interface | hard | nothing | `client/src/net/connection.runtime.test.ts`, `client/src/net/connection.test.ts`, `client/src/net/viewDelete.test.ts` | none added, none removed |
 | 21 | battle panel parts | interface | hard | `client/src/tactics/panelParts.ts` | `client/src/tactics/deployPanel.test.ts`, `client/src/tactics/results.test.ts`, `client/src/tactics/tacticsBattle.test.ts`, `client/src/tactics/hud.test.ts`, `client/src/tactics/clock.test.ts`, `client/src/tactics/strings.test.ts` | none added, none removed |
@@ -380,15 +380,6 @@ fixed in the slice. The slice for a row deletes that row. The symbol lists are m
 
 What each row takes, and the files it touches.
 
-18. `client/src/net/hostAccess.ts` is created with the storage narrowing, the random-byte draw,
-    the hex encoder and the target key; `client/src/net/authToken.ts`,
-    `client/src/net/claimCode.ts` and `client/src/net/oidc.ts` call it. The header of
-    `claimCode.ts` gives a reason for keeping its own copy: a shared helper would be a seam
-    between modules that fail in different directions. The helper here holds no state and returns
-    a bound method or nothing, and each caller keeps its own `try` and its own answer on failure
-    (anonymous, no code, a transient error), so that reason does not apply to it; the three
-    headers are rewritten to say so. Touches: those four files and
-    `client/src/net/hostAccess.test.ts`. The three existing tests fake the host and run unedited.
 19. `client/src/net/store.ts`: `#reconcileKeyed` takes the equality function; the five
     hand-written loops call it with the equality each uses (shallow for monsters, inventory and
     export chunks, deep for battles and trade sessions). Touches: that file.
@@ -420,7 +411,7 @@ tracked row.
 
 | # | Finding | Where | Follow-up |
 |---|---|---|---|
-| F1 | Comments name a check, a file or a line that is not there: a "G30 source scan" of files no test reads as text; `authToken.ts:104-120` and `:70-77` for functions at other lines; `main.ts` as the owner of the OIDC navigation and of reducer-rejection routing, which `net/connection.ts` and `shell/session.ts` hold; a source-scan gate on `WorldRenderer.init`; `battleModel.ts` as an importer of `hpPercent`; `ui/frame.ts` as unwired | `client/src/net/claimCode.ts`, `client/src/net/oidc.ts`, `client/src/net/connection.ts`, `client/src/render/world.ts`, `client/src/ui/boxModel.ts`, `client/src/ui/frame.ts` | `R-st-21-NOTEA408CD` |
+| F1 | Comments name a check, a file or a line that is not there: `main.ts` as the owner of the OIDC navigation and of reducer-rejection routing, which `net/connection.ts` and `shell/session.ts` hold; a source-scan gate on `WorldRenderer.init`; `battleModel.ts` as an importer of `hpPercent`; `ui/frame.ts` as unwired | `client/src/net/oidc.ts`, `client/src/net/connection.ts`, `client/src/render/world.ts`, `client/src/ui/boxModel.ts`, `client/src/ui/frame.ts` | `R-st-21-NOTEA408CD` |
 | F2 | Three exports have no production caller, only tests: `SIGN_IN_REASONS`, `characterFieldsFromWasm`, `EMPTY_OVERLAYS` | `client/src/net/oidc.ts`, `client/src/convert/convert.ts`, `client/src/tactics/boardModel.ts` | `R-st-21-NOTECB143D` |
 | F3 | The bug bundle's download removes its anchor and revokes its object URL inside the `try`, so a throw after the URL is made leaves both behind; the export does this in a `finally`. The fix is for it to call `saveFile` | `client/src/shell/bugReport.ts` (`downloadBugBundle`) | `R-st-21-NOTED582FF` |
 | F4 | The challenges listener builds its view model on every batch before it checks whether the panel shows | `client/src/main.ts` (the PvP batch listener) | `R-st-21-NOTEAD375C` |
