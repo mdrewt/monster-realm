@@ -3,11 +3,13 @@
 // API CONTRACT (pinned — write tests against EXACTLY these exports):
 //   RECONNECT_BASE_DELAY_MS = 1000
 //   RECONNECT_MAX_DELAY_MS  = 30_000
+//   RECONNECT_ATTEMPT_TIMEOUT_MS = 30_000 (one attempt's watchdog budget, from its start)
 //   reconnectDelayMs(attempt: number): number  = min(1000 * 2**attempt, 30_000)
 //   type LinkState = 'connected' | 'disconnected' | 'reconnecting'
 //   interface ReconnectState { readonly link: LinkState; readonly attempt: number }
 //   initialReconnectState(): ReconnectState         → { link:'disconnected', attempt:0 }
-//   onReconnectAttempt(s): ReconnectState           → if connected: s unchanged; else { link:'reconnecting', attempt:s.attempt }
+//   onReconnectAttempt(s): ReconnectState           → { link:'reconnecting', attempt:s.attempt } from every link,
+//                                                     a connected one included (the attempt supersedes it)
 //   onConnected(s): ReconnectState                  → { link:'connected', attempt:0 }
 //   onDisconnected(s): ReconnectState               → if connected: { link:'disconnected', attempt:s.attempt };
 //                                                     if reconnecting: { link:'disconnected', attempt:s.attempt+1 }; if disconnected: s unchanged
@@ -31,6 +33,7 @@ import {
   onConnected,
   onDisconnected,
   onReconnectAttempt,
+  RECONNECT_ATTEMPT_TIMEOUT_MS,
   RECONNECT_BASE_DELAY_MS,
   RECONNECT_MAX_DELAY_MS,
   type ReconnectState,
@@ -50,6 +53,11 @@ describe('reconnectPolicy: constants', () => {
   it('RECONNECT_MAX_DELAY_MS === 30_000', () => {
     // Kills: wrong cap (e.g. 60_000 or 10_000).
     expect(RECONNECT_MAX_DELAY_MS).toBe(30_000);
+  });
+
+  it('RECONNECT_ATTEMPT_TIMEOUT_MS === 30000 [rb-154 C1.1]', () => {
+    // Kills: a watchdog budget other than the 30 s one attempt may run before it counts as failed.
+    expect(RECONNECT_ATTEMPT_TIMEOUT_MS).toBe(30000);
   });
 });
 
@@ -241,11 +249,30 @@ describe('reconnectPolicy: onReconnectAttempt', () => {
     expect(linkFrozen(s)).toBe(true); // still frozen during attempt
   });
 
-  it('from connected: no-op (returns s unchanged) [np-d.6]', () => {
-    // Kills: an impl that overrides the link even when already connected.
-    const connected: ReconnectState = { link: 'connected', attempt: 0 };
-    const result = onReconnectAttempt(connected);
-    expect(result).toEqual(connected);
+  it('from connected: → { link:"reconnecting", attempt: preserved }, input frozen [rb-154 C1.2]', () => {
+    // An attempt that starts over a live link supersedes it: input waits for the new snapshot.
+    // Kills: a connected link returned unchanged (input unfrozen with no applied connection, and
+    // the attempt's failure climbing nothing); an attempt counter touched by the start.
+    const result = onReconnectAttempt({ link: 'connected', attempt: 0 });
+    expect(result).toEqual({ link: 'reconnecting', attempt: 0 });
+    expect(linkFrozen(result)).toBe(true);
+    expect(onReconnectAttempt({ link: 'connected', attempt: 2 })).toEqual({
+      link: 'reconnecting',
+      attempt: 2,
+    });
+  });
+
+  it('an attempt started over a connected link that fails climbs one rung per failure: next delay 2000, then 4000, never 1000 [rb-154 C1.2]', () => {
+    // Kills: the failure of an attempt over a live link left uncounted (every retry at 1000 ms
+    // with input unfrozen); a failure that climbs two rungs.
+    let s = onConnected(onReconnectAttempt(initialReconnectState()));
+    s = onAttemptFailed(onReconnectAttempt(s));
+    expect(s).toEqual({ link: 'disconnected', attempt: 1 });
+    expect(linkFrozen(s)).toBe(true);
+    expect(reconnectDelayMs(s.attempt)).toBe(2000);
+    s = onAttemptFailed(onReconnectAttempt(s));
+    expect(s).toEqual({ link: 'disconnected', attempt: 2 });
+    expect(reconnectDelayMs(s.attempt)).toBe(4000);
   });
 
   it('from reconnecting: no-op on attempt field (idempotent link field)', () => {
@@ -488,8 +515,9 @@ function failOneAttempt(s: ReconnectState, events: readonly FailureEvent[]): Rec
 
 /**
  * The pre-attempt states every build path starts from: the first boot (the initial state), a
- * timer firing after a failure (`disconnected` at n), and a parked attempt that is retried
- * (`reconnecting` at n). `n` is the rung the state already stands on.
+ * timer firing after a failure (`disconnected` at n), a parked attempt that is retried
+ * (`reconnecting` at n), and a user retry over a live link (`connected`, always at 0). `n` is the
+ * rung the state already stands on.
  */
 const PRE_ATTEMPT_STATES: ReadonlyArray<{ readonly name: string; readonly s: ReconnectState }> = [
   { name: 'initial (first boot)', s: initialReconnectState() },
@@ -497,6 +525,7 @@ const PRE_ATTEMPT_STATES: ReadonlyArray<{ readonly name: string; readonly s: Rec
   { name: 'disconnected at 3', s: { link: 'disconnected', attempt: 3 } },
   { name: 'reconnecting at 0 (parked, retried)', s: { link: 'reconnecting', attempt: 0 } },
   { name: 'reconnecting at 3 (parked, retried)', s: { link: 'reconnecting', attempt: 3 } },
+  { name: 'connected (a retry over a live link)', s: { link: 'connected', attempt: 0 } },
 ];
 
 describe('reconnectPolicy: a failed attempt climbs exactly one rung', () => {
@@ -529,7 +558,7 @@ describe('reconnectPolicy: a failed attempt climbs exactly one rung', () => {
     expect(s).toEqual({ link: 'disconnected', attempt: 2 });
   });
 
-  it('one attempt reporting a connect error and a drop, in either order, climbs exactly one rung from every pre-attempt state [np-d.5]', () => {
+  it('one attempt reporting a connect error and a drop, in either order, climbs exactly one rung from every pre-attempt state [np-d.5] [rb-154 C1.2]', () => {
     // Kills: an impl where both events of the one attempt climb (two rungs); an impl where the
     // second event re-opens the attempt.
     for (const { name, s } of PRE_ATTEMPT_STATES) {
@@ -545,7 +574,7 @@ describe('reconnectPolicy: a failed attempt climbs exactly one rung', () => {
     }
   });
 
-  it('one attempt reporting a longer mix of failure events still climbs exactly one rung from every pre-attempt state [np-d.5]', () => {
+  it('one attempt reporting a longer mix of failure events still climbs exactly one rung from every pre-attempt state [np-d.5] [rb-154 C1.2]', () => {
     // Kills: a connect error that climbs off a 'disconnected' link (the attempt already failed);
     // a drop that climbs nothing off a 'reconnecting' link.
     const mixes: ReadonlyArray<readonly FailureEvent[]> = [
@@ -592,12 +621,14 @@ describe('reconnectPolicy: a failed attempt climbs exactly one rung', () => {
     }
   });
 
-  it('property: attempt equals the number of started attempts that saw a failure event since the last onConnected [np-d.5]', () => {
+  it('property: attempt equals the number of started attempts that saw a failure event since the last onConnected [np-d.5] [rb-154 C1.2]', () => {
     // Trace-level count, not a copy of the transition table: an attempt is STARTED by
-    // onReconnectAttempt on a link that is not connected; it FAILED if a connect error or a drop
-    // arrives before the next start; a connected drop is not an attempt failure.
+    // onReconnectAttempt on any link, a connected one included (the attempt supersedes it); it
+    // FAILED if a connect error or a drop arrives before the next start; a connected drop is not
+    // an attempt failure.
     // Kills: any event that climbs twice for one attempt, a drop that never climbs, a failure
-    // event with no attempt started that climbs.
+    // event with no attempt started that climbs, an attempt over a live link whose failure climbs
+    // nothing.
     type OpKind = 'reconnectAttempt' | 'connected' | 'disconnected' | 'attemptFailed';
     const opArb = fc.constantFrom<OpKind>(
       'reconnectAttempt',
@@ -615,7 +646,8 @@ describe('reconnectPolicy: a failed attempt climbs exactly one rung', () => {
           switch (op) {
             case 'reconnectAttempt':
               s = onReconnectAttempt(s);
-              if (!connected) inFlight = true;
+              connected = false;
+              inFlight = true;
               break;
             case 'connected':
               s = onConnected(s);
