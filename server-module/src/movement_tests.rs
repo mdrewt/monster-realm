@@ -3180,11 +3180,18 @@ mod nh {
         }
     }
 
-    /// The tactical world + the movement indexes, with zone 0's encounter row = `table`.
+    /// The tactical world + the movement indexes and the `encounter_budget` table (by its owner
+    /// and by the character it last counted), with zone 0's encounter row = `table`.
     fn bt16_world(fx: &Fixture, table: crate::schema::EncounterRow) -> tt::World<'_> {
         let w = tt::world(fx);
         let _ = fx.table_keyed::<Player, u64>("player", "entity_id", |r| r.entity_id);
         let _ = fx.table_keyed::<Character, u32>("character", "zone_id", |r| r.zone_id);
+        let _ = fx.table_keyed::<crate::schema::EncounterBudget, u64>(
+            "encounter_budget",
+            "seen_entity_id",
+            |r| r.seen_entity_id,
+        );
+        let _ = bt16_budgets(fx);
         assert_eq!(
             w.encounters.remove(0),
             1,
@@ -3224,6 +3231,40 @@ mod nh {
     /// The tactics fixture's sturdy level-5 species-1 party monster 11 of A.
     fn bt16_lead() -> Monster {
         tt::party_monster(a(), (11, 1, 0, 200))
+    }
+
+    /// The `encounter_budget` table, keyed by its owner.
+    fn bt16_budgets(fx: &Fixture) -> Handle<'_, crate::schema::EncounterBudget> {
+        fx.table::<crate::schema::EncounterBudget>("encounter_budget", "identity", |r| r.identity)
+            .writable()
+            .unique()
+    }
+
+    /// Ready `who`'s countdown to fire: its player row carries the lead's level, and its budget
+    /// row (replacing any it has), seen for its character in `zone` at that level, is armed with
+    /// no grace and a budget of 1, so its next costed step it can battle on starts a wild battle.
+    fn bt16_arm(fx: &Fixture, w: &tt::World<'_>, who: Identity, zone: u32) {
+        let level = bt16_lead().level;
+        let mut p = w
+            .players
+            .rows()
+            .into_iter()
+            .find(|p| p.identity == who)
+            .expect("the walker's player row");
+        assert_eq!(w.players.remove(who), 1, "the player row is re-seeded");
+        p.lead_level = level;
+        w.players.seed(&p);
+        let budgets = bt16_budgets(fx);
+        budgets.remove(who);
+        budgets.seed(&crate::schema::EncounterBudget {
+            identity: who,
+            budget: 1,
+            grace: 0,
+            armed: true,
+            seen_entity_id: p.entity_id,
+            seen_zone: zone,
+            seen_lead_level: level,
+        });
     }
 
     /// One zone-0 `movement_tick` at `now`, run as the module (the tactical world's identity).
@@ -3268,13 +3309,14 @@ mod nh {
     /// one `battle_tactical` row (`kind: Wild`, `Active` — a one-monster party rolls pack 1, which
     /// auto-deploys), one `battle_secret`, one `battle_wild_unit`, one side-A `battle_clock` for
     /// the walker, the walker's monster on the board as a `battle_unit` — and ZERO `battle_wild`
-    /// rows (the retired 1v1 table is never written). The trigger survives the flip: a floor step,
-    /// a grass step under a Grass rate of 0, and a grass step whose only band starts above the
-    /// lead's level 5 open nothing. The step itself is applied in every arm.
+    /// rows (the retired 1v1 table is never written). Every arm's walker holds a budget row ready
+    /// to fire: a floor step, a grass step under a Grass rate of 0, and a grass step whose only
+    /// band starts above the lead's level 5 cost nothing, open nothing and leave that row as it
+    /// was. The step itself is applied in every arm.
     ///
     /// kills: the grass predicate negated; the 1v1 `begin_encounter` path kept (a `battle_wild`
-    /// row, no tactical rows); the trigger roll dropped or bypassed (rate 0 / out-of-band arms
-    /// open a battle); the writer called without the walker's identity.
+    /// row, no tactical rows); the step's cost ignoring the rate or the band (rate 0 /
+    /// out-of-band arms open a battle); the writer called without the walker's identity.
     #[test]
     fn nh_movement_tick_opens_a_tactical_wild_battle_only_on_a_triggered_grass_step_bt16_1() {
         use crate::schema::{EncounterEntryRow, EncounterRow, SideRow};
@@ -3312,6 +3354,8 @@ mod nh {
             let w = bt16_world(&fx, table);
             let (start, dir) = bt16_approach(grass);
             bt16_walker(&w, start, dir, vec![bt16_lead()]);
+            bt16_arm(&fx, &w, a(), 0);
+            let armed = tt::row_set(&bt16_budgets(&fx).rows());
             bt16_tick(&fx, T0);
             let to = start.step(dir);
             assert_eq!(
@@ -3324,6 +3368,11 @@ mod nh {
                     bt16_counts(&w),
                     [0; 6],
                     "{label}: no battle of either engine"
+                );
+                assert_eq!(
+                    tt::row_set(&bt16_budgets(&fx).rows()),
+                    armed,
+                    "{label}: the step costs nothing, so the ready budget row is unchanged"
                 );
                 continue;
             }
@@ -3379,7 +3428,8 @@ mod nh {
     }
 
     /// BT16.1 + plan A3 — the grass path SWALLOWS a refused start, so the writer must not leave a
-    /// half battle behind: a party whose monster passes every pre-insert check but is refused by
+    /// half battle behind: a walker whose budget row is ready to fire, with a party whose monster
+    /// passes every pre-insert check but is refused by
     /// the deploy dry run (zero defense -> `ZeroDefense`; current HP above max -> `HpAboveMax`,
     /// game-core's `validate_unit`) leaves ZERO rows in `battle`, `battle_tactical`,
     /// `battle_secret`, `battle_wild_unit`, `battle_clock` and `battle_unit`, and the walker is
@@ -3409,6 +3459,7 @@ mod nh {
                 let w = bt16_world(&fx, bt16_always());
                 let (start, dir) = bt16_approach(true);
                 bt16_walker(&w, start, dir, vec![faulty()]);
+                bt16_arm(&fx, &w, a(), 0);
                 bt16_tick(&fx, T0);
                 let to = start.step(dir);
                 assert_eq!(
@@ -3545,12 +3596,12 @@ mod nh {
         assert_eq!(w.intent(1), (vec![], 5), "the private row agrees");
     }
 
-    /// Tall grass: under an always-firing encounter table, a walker
-    /// standing ON a grass tile, not facing `d` (whose neighbour is grass too),
-    /// with `Face(d)` queued, turns in place and opens no battle of either
-    /// engine. Positive control in the same fixture and party: the walker on the
-    /// same tile with `Step(d)` queued moves onto the grass neighbour and opens
-    /// a battle, so the fixture can encounter.
+    /// Tall grass: a walker whose budget row is ready to fire, standing ON a
+    /// grass tile, not facing `d` (whose neighbour is grass too), with `Face(d)`
+    /// queued, turns in place, opens no battle of either engine and leaves the
+    /// budget row as it was. Positive control in the same fixture and party: the
+    /// walker on the same tile with `Step(d)` queued moves onto the grass
+    /// neighbour and opens a battle, so the fixture can encounter.
     ///
     /// kills: Face treated as Step (moves; a battle opens) / an encounter rolled
     /// for a turn / the ack not published.
@@ -3581,6 +3632,8 @@ mod nh {
             });
             w.intents.seed(&intent(1, vec![input], 3));
             w.seed_monster(&bt16_lead());
+            bt16_arm(&fx, &w, a(), 0);
+            let armed = tt::row_set(&bt16_budgets(&fx).rows());
             bt16_tick(&fx, T0);
             let ch = w
                 .characters
@@ -3611,6 +3664,11 @@ mod nh {
                     (ch.move_queue, ch.acked_seq),
                     (vec![], 3),
                     "{label}: drained and acked"
+                );
+                assert_eq!(
+                    tt::row_set(&bt16_budgets(&fx).rows()),
+                    armed,
+                    "{label}: the turn costs nothing, so the ready budget row is unchanged"
                 );
             }
         }
@@ -4227,7 +4285,8 @@ mod nh {
             .collect()
     }
 
-    /// BT16.1 — the failure arms of the live wild start charge the `wild_start_error` limiter
+    /// BT16.1 — the failure arms of the live wild start, each walker's budget row ready to fire,
+    /// charge the `wild_start_error` limiter
     /// (`WILD_START_ERR_LIMITER`) and log by the refusal's CLASS: a deletion-gated walker (a
     /// routine refusal: `guards::REJECT_DELETION_GATED`) and an all-fainted party (routine
     /// gameplay: `battle::NO_CONSCIOUS_MONSTER_REASON`) are logged NOWHERE and consume NEITHER the
@@ -4268,6 +4327,7 @@ mod nh {
             let mut lead = bt16_lead();
             lead.current_hp = hp;
             bt16_walker(&w, start, dir, vec![lead]);
+            bt16_arm(&fx, &w, a(), 0);
             assert!(limiter.check(t, window).is_some(), "{label}: primed");
             bt16_tick(&fx, t + 1);
             assert_eq!(
@@ -4295,6 +4355,7 @@ mod nh {
         let mut faulty = bt16_lead();
         faulty.stat_defense = 0;
         bt16_walker(&w, start, dir, vec![faulty]);
+        bt16_arm(&fx, &w, a(), 0);
         bt16_tick(&fx, t);
         assert_eq!(
             bt16_walker_at(&w),
@@ -4331,6 +4392,8 @@ mod nh {
         });
         assert_eq!(w.intents.remove(1), 1, "and so is its intent row");
         w.intents.seed(&intent(1, vec![MoveInput::Step(dir)], 0));
+        // The fire redrew the budget: the row is made ready again.
+        bt16_arm(&fx, &w, a(), 0);
         bt16_tick(&fx, t + 1);
         assert_eq!(
             bt16_walker_at(&w),
@@ -4469,9 +4532,10 @@ mod nh {
         );
     }
 
-    /// With the trade row gone, the walker put back on the approach tile steps onto the grass
-    /// again and exactly one battle opens for it: the trigger fires in this fixture and the trade
-    /// row was the only thing refusing.
+    /// The refused step left the walker's budget row at 0, disarmed, its grace 0. With the trade
+    /// row gone, the walker put back on the approach tile with its row made ready again steps
+    /// onto the grass and exactly one battle opens for it: the countdown fires in this fixture
+    /// and the trade row was the only thing refusing.
     fn assert_control_starts(
         label: &str,
         fx: &Fixture,
@@ -4480,7 +4544,18 @@ mod nh {
         start: game_core::TilePos,
         dir: Direction,
     ) {
+        let refused = bt16_budgets(fx)
+            .rows()
+            .into_iter()
+            .find(|r| r.identity == a())
+            .map(|r| (r.budget, r.grace, r.armed));
+        assert_eq!(
+            refused,
+            Some((0, 0, false)),
+            "{label}: the refused step paid its cost and disarmed the row"
+        );
         put_walker_back(w, start, dir);
+        bt16_arm(fx, w, a(), 0);
         bt16_tick(fx, t);
         assert_eq!(
             walker_anchors(w),
@@ -4489,13 +4564,13 @@ mod nh {
         );
     }
 
-    /// A grass start refused because a party monster is held by a trade is ordinary play on the
-    /// live path: no `wild_start_error` line and no charge to `WILD_START_ERR_LIMITER`, whether the
-    /// limiter was never asked in this process (a charge would log) or primed (a charge shows as a
-    /// suppressed count an hour later); for the walker's own offer and for its confirmed session
-    /// side. Each arm's control removes the trade row and the same step opens one battle. A writer
-    /// fault (a lead of a species the content lacks) still logs one structured line and charges
-    /// the limiter.
+    /// A grass step whose ready budget row is refused at the preflight because a party monster is
+    /// held by a trade is ordinary play on the live path: no `wild_start_error` line and no charge
+    /// to `WILD_START_ERR_LIMITER`, whether the limiter was never asked in this process (a charge
+    /// would log) or primed (a charge shows as a suppressed count an hour later); for the walker's
+    /// own offer and for its confirmed session side. Each arm's control removes the trade row,
+    /// makes the row ready again, and the same step opens one battle. A writer fault (a lead of a
+    /// species the content lacks) still logs one structured line and charges the limiter.
     ///
     /// kills: the trade-held refusal treated as a fault by the tick (logged, or the limiter asked);
     /// every refusal silenced (the fault arm logs nothing).
@@ -4516,6 +4591,7 @@ mod nh {
             let fx = fixture();
             let w = bt16_world(&fx, bt16_always());
             bt16_walker(&w, start, dir, vec![bt16_lead()]);
+            bt16_arm(&fx, &w, a(), 0);
             w.offers.seed(&tt::offer(1, a(), b(), vec![11]));
             bt16_tick(&fx, t);
             assert_eq!(
@@ -4540,6 +4616,7 @@ mod nh {
             let fx = fixture();
             let w = bt16_world(&fx, bt16_always());
             bt16_walker(&w, start, dir, vec![bt16_lead()]);
+            bt16_arm(&fx, &w, a(), 0);
             w.offers.seed(&tt::offer(1, a(), b(), vec![11]));
             assert_primed_trade_refusal_is_uncharged(label, &fx, &w, t, to);
             assert_eq!(w.offers.remove(1), 1, "{label}: the offer is withdrawn");
@@ -4554,6 +4631,7 @@ mod nh {
             let w = bt16_world(&fx, bt16_always());
             let sessions = tt::trade_session_table(&fx);
             bt16_walker(&w, start, dir, vec![bt16_lead()]);
+            bt16_arm(&fx, &w, a(), 0);
             sessions.seed(&crate::schema::TradeSession {
                 session_id: 700,
                 opener: a(),
@@ -4581,6 +4659,7 @@ mod nh {
             let mut lead = bt16_lead();
             lead.species_id = 9_999;
             bt16_walker(&w, start, dir, vec![lead]);
+            bt16_arm(&fx, &w, a(), 0);
             bt16_tick(&fx, t);
             assert_eq!(
                 bt16_walker_at(&w),
@@ -4605,6 +4684,8 @@ mod nh {
             );
             assert_eq!(bt16_counts(&w), [0; 6], "the fault opened no battle");
             put_walker_back(&w, start, dir);
+            // The fire redrew the budget: the row is made ready again.
+            bt16_arm(&fx, &w, a(), 0);
             bt16_tick(&fx, t + 1);
             assert_eq!(
                 mv_lines("wild_start_error").len(),
@@ -4619,9 +4700,10 @@ mod nh {
         }
     }
 
-    /// A tick whose grass step starts a wild battle keeps the walker's remaining queue: its one
-    /// `character` write carries the new position, the queue left after the drained step and
-    /// seq 9 — byte-for-byte the row the same walk publishes under a rate that never fires —
+    /// A tick whose grass step fires the walker's ready budget row and starts a wild battle keeps
+    /// the walker's remaining queue: its one `character` write carries the new position, the
+    /// queue left after the drained step and seq 9 — byte-for-byte the row the same walk
+    /// publishes under a rate that never fires, but for the hint of the redrawn budget row —
     /// and the stored row is that queue, seq 9 and `lock_allowance = 2 − remaining`: 1 with one
     /// input left (a leftover 2 overwritten), 2 with none (a leftover 0 overwritten). The next
     /// tick drains the remaining input with no second battle and no allowance change. A
@@ -4650,6 +4732,7 @@ mod nh {
             );
             walker_queued(&w, a(), 1, start, walk.clone(), 9);
             w.seed_monster(&bt16_lead());
+            bt16_arm(&fx, &w, a(), 0);
             bt16_tick(&fx, T0);
             assert_eq!(
                 w.battles.rows().len(),
@@ -4662,6 +4745,10 @@ mod nh {
                 (vec![MoveInput::Step(dir)], 9),
                 "quiet control: the tick publishes the post-drain queue with seq 9"
             );
+            assert_eq!(
+                quiet.encounter_hint, None,
+                "quiet control: a zone whose rate is 0 reveals no hint"
+            );
             quiet
         };
 
@@ -4672,6 +4759,7 @@ mod nh {
             walker_queued(&w, a(), 1, start, walk.clone(), 9);
             seed_allowance(&w, 1, 2);
             w.seed_monster(&bt16_lead());
+            bt16_arm(&fx, &w, a(), 0);
             fx.reset_writes();
             bt16_tick(&fx, T0);
             let anchors = w.battles.rows();
@@ -4694,10 +4782,32 @@ mod nh {
                 1,
                 "the walker's character row is written once"
             );
+            let budget = bt16_budgets(&fx)
+                .rows()
+                .into_iter()
+                .find(|r| r.identity == a())
+                .expect("the walker's budget row");
             assert_eq!(
-                tt::enc(&char_row(&w, 1)),
+                (budget.grace, budget.armed),
+                (0, true),
+                "the fire leaves the budget row armed with no grace"
+            );
+            let started = char_row(&w, 1);
+            assert_eq!(
+                started.encounter_hint,
+                Some(game_core::EncounterHint {
+                    left: budget.budget,
+                    grace: 0
+                }),
+                "the published hint is the redrawn budget row's"
+            );
+            assert_eq!(
+                tt::enc(&Character {
+                    encounter_hint: quiet.encounter_hint,
+                    ..started
+                }),
                 tt::enc(&quiet),
-                "a start changes nothing on the published row"
+                "a start changes nothing else on the published row"
             );
             assert_eq!(
                 tt::enc(&intent_row(&w, 1)),
@@ -4730,6 +4840,7 @@ mod nh {
             let w = bt16_world(&fx, bt16_always());
             walker_queued(&w, a(), 1, start, vec![MoveInput::Step(dir)], 9);
             w.seed_monster(&bt16_lead());
+            bt16_arm(&fx, &w, a(), 0);
             fx.reset_writes();
             bt16_tick(&fx, T0);
             assert_eq!(walker_anchors(&w), 1, "exactly one battle started");
@@ -4771,6 +4882,7 @@ mod nh {
                 walker_queued(&w, b(), 2, by_start, by_walk, 5);
             }
             w.seed_monster(&bt16_lead());
+            bt16_arm(&fx, &w, a(), 0);
             fx.reset_writes();
             bt16_tick(&fx, T0);
             let anchors = w.battles.rows();
@@ -4815,7 +4927,8 @@ mod nh {
         }
     }
 
-    /// A tick whose grass start is refused, routine or fault, publishes the post-drain queue on
+    /// A tick whose grass step empties the walker's ready budget row and whose start is refused,
+    /// routine (at the preflight) or fault, publishes the post-drain queue on
     /// the character row in its one write and keeps it in the private row: the second input stays
     /// queued with seq 9, and the row's leftover allowance (2) is left as it is. Routine: the lead
     /// in an active offer, a fainted lead, a deletion-gated walker. Fault: a zero-defense lead
@@ -4867,6 +4980,7 @@ mod nh {
             );
             seed_allowance(&w, 1, 2);
             w.seed_monster(&lead);
+            bt16_arm(&fx, &w, a(), 0);
             fx.reset_writes();
             bt16_tick(&fx, T0);
             assert_eq!(
@@ -4890,41 +5004,52 @@ mod nh {
         }
     }
 
-    /// A battler's drained step onto an encounter tile, under an always-firing table, is applied
-    /// and starts no battle, in every battle role (side A vs wild, side A vs player, side B): no
-    /// battle row of any kind is written, and nothing is drawn from the tick's random stream —
-    /// `tt::c()` stepping onto the same grass after the battler in the same tick gets the very
-    /// battle it gets when the battler stands still. The draw probe is what sees a guard that
-    /// skips a role: the writer refuses a battler's second battle by itself, so without the
-    /// tick's guard no row appears and only the stream shifts.
+    /// A battler's drained step onto an encounter tile, its budget row ready to fire, is applied,
+    /// pays its cost and starts no battle, in every battle role (side A vs wild, side A vs player,
+    /// side B): no battle row of any kind is written, the row is left at budget 0 disarmed (the
+    /// preflight refuses a player in a battle), and nothing is drawn from the tick's random
+    /// stream — `tt::c()`, its own row ready, stepping onto the same grass after the battler in
+    /// the same tick gets the very battle it gets when the battler stands still. The draw probe
+    /// is what sees a fire attempted for a battler in some role: the writer refuses a battler's
+    /// second battle by itself, so without the preflight no row appears and only the stream
+    /// shifts.
     ///
     /// Two controls. With the battle decided, the same step starts one battle for the walker, in
     /// every role. And the probe can see a draw at all, with the probe character handled after
-    /// the walker: a walker out of battle whose lead an offer holds draws the roll and both
-    /// seeds and is refused without a row, and the probe character's battle then differs from
-    /// the standing run (for at least one of three tick times). Were the probe character handled
-    /// first, its battle would match in every run and that control fails.
+    /// the walker: a walker out of battle with no budget row creates one on its costed step,
+    /// drawing one `u32`, and starts nothing (the new row's grace is 4), and the probe
+    /// character's battle then differs from the standing run (for at least one of three tick
+    /// times). Were the probe character handled first, its battle would match in every run and
+    /// that control fails.
     ///
-    /// kills: the battler's drain skipped; the encounter roll run for a battler in any one role
-    /// (a draw shifts the next character's battle); a second battle started for a battler; a
-    /// probe that cannot see a draw.
+    /// kills: the battler's drain skipped; the battler's cost not paid; a fire attempted for a
+    /// battler in any one role (its seed draws shift the next character's battle); a second
+    /// battle started for a battler; a probe that cannot see a draw.
     #[test]
     fn nh_a_battlers_step_onto_an_encounter_tile_starts_no_battle_and_draws_nothing_wr261204j_4() {
         /// Far above any battle id the writer mints, so the seeded anchor never collides.
         const HELD: u64 = 9_000_001;
         let (start, dir) = bt16_approach(true);
         let to = start.step(dir);
+        let level = bt16_lead().level;
 
         // One zone-0 tick at `now`: the walker a() on `start` (stepping onto the grass, or with
-        // nothing queued), lead 11 (held by an offer when `lead_held`), the anchor HELD between
-        // `player` and `opponent`; then `tt::c()` on `start` stepping onto the grass. Returns the
-        // walker's tile, the six battle tables, and the walker's battles other than HELD.
-        type Ran = ((i32, i32), Vec<Vec<Vec<u8>>>, usize);
+        // nothing queued), lead 11 and the lead's level on its player row, its budget row ready
+        // to fire when `walker_has_row` (none otherwise), the anchor HELD between `player` and
+        // `opponent`; then `tt::c()`, its row ready, on `start` stepping onto the grass. Returns
+        // the walker's tile, the six battle tables, the walker's battles other than HELD and its
+        // budget row as `(budget, grace, armed, seen_entity_id, seen_zone, seen_lead_level)`.
+        type Ran = (
+            (i32, i32),
+            Vec<Vec<Vec<u8>>>,
+            usize,
+            Option<(u32, u8, bool, u64, u32, u8)>,
+        );
         let run = |player: Identity,
                    opponent: Identity,
                    outcome: BattleOutcome,
                    walker_steps: bool,
-                   lead_held: bool,
+                   walker_has_row: bool,
                    now: i64|
          -> Ran {
             let fx = fixture();
@@ -4936,12 +5061,18 @@ mod nh {
             };
             walker_queued(&w, a(), 1, start, queue, 9);
             w.seed_monster(&bt16_lead());
-            if lead_held {
-                w.offers.seed(&tt::offer(1, a(), b(), vec![11]));
+            bt16_arm(&fx, &w, a(), 0);
+            if !walker_has_row {
+                assert_eq!(
+                    bt16_budgets(&fx).remove(a()),
+                    1,
+                    "the walker has no budget row"
+                );
             }
             w.battles.seed(&battle(HELD, player, opponent, outcome));
             walker_queued(&w, tt::c(), 3, start, vec![MoveInput::Step(dir)], 9);
             w.seed_monster(&tt::party_monster(tt::c(), (31, 1, 0, 200)));
+            bt16_arm(&fx, &w, tt::c(), 0);
             bt16_tick(&fx, now);
             assert_eq!(
                 w.battles
@@ -4958,24 +5089,48 @@ mod nh {
                 .iter()
                 .filter(|r| r.battle_id != HELD && r.player_identity == a())
                 .count();
-            (bt16_walker_at(&w), bt16_snapshot(&w), walker_battles)
+            let row = bt16_budgets(&fx)
+                .rows()
+                .into_iter()
+                .find(|r| r.identity == a())
+                .map(|r| {
+                    (
+                        r.budget,
+                        r.grace,
+                        r.armed,
+                        r.seen_entity_id,
+                        r.seen_zone,
+                        r.seen_lead_level,
+                    )
+                });
+            (bt16_walker_at(&w), bt16_snapshot(&w), walker_battles, row)
         };
 
         for (label, player, opponent) in battle_roles() {
-            let (tile, stepped, started) =
-                run(player, opponent, BattleOutcome::Ongoing, true, false, T0);
+            let (tile, stepped, started, row) =
+                run(player, opponent, BattleOutcome::Ongoing, true, true, T0);
             assert_eq!(tile, (to.x, to.y), "{label}: the battler's step is applied");
             assert_eq!(started, 0, "{label}: no battle started for the battler");
-            let (tile, standing, _) =
-                run(player, opponent, BattleOutcome::Ongoing, false, false, T0);
+            assert_eq!(
+                row,
+                Some((0, 0, false, 1, 0, level)),
+                "{label}: the battler's step pays its cost and the refused preflight disarms"
+            );
+            let (tile, standing, _, row) =
+                run(player, opponent, BattleOutcome::Ongoing, false, true, T0);
             assert_eq!(tile, (start.x, start.y), "{label}: the standing run");
+            assert_eq!(
+                row,
+                Some((1, 0, true, 1, 0, level)),
+                "{label}: the standing run leaves the ready row"
+            );
             assert!(
                 stepped == standing,
                 "{label}: the battler's step writes no battle row and draws nothing"
             );
 
-            let (tile, _, started) =
-                run(player, opponent, BattleOutcome::SideAWins, true, false, T0);
+            let (tile, _, started, _) =
+                run(player, opponent, BattleOutcome::SideAWins, true, true, T0);
             assert_eq!(tile, (to.x, to.y), "{label}: control: the step");
             assert_eq!(
                 started, 1,
@@ -4985,25 +5140,30 @@ mod nh {
 
         // Control: the probe sees a draw made by a walker handled before it.
         let shifted = [T0, T0 + 1_000, T0 + 2_000].into_iter().any(|now| {
-            let (tile, drawn, started) = run(
+            let (tile, drawn, started, row) = run(
                 a(),
                 crate::WILD_IDENTITY,
                 BattleOutcome::SideAWins,
                 true,
-                true,
+                false,
                 now,
             );
             assert_eq!(tile, (to.x, to.y), "control at {now}: the step");
             assert_eq!(
                 started, 0,
-                "control at {now}: the held lead's start is refused"
+                "control at {now}: the step that creates the budget row starts nothing"
             );
-            let (_, still, _) = run(
+            assert_eq!(
+                row.map(|(_, grace, ..)| grace),
+                Some(4),
+                "control at {now}: the step created the walker's row, grace 4"
+            );
+            let (_, still, _, _) = run(
                 a(),
                 crate::WILD_IDENTITY,
                 BattleOutcome::SideAWins,
                 false,
-                true,
+                false,
                 now,
             );
             drawn != still
@@ -5028,29 +5188,40 @@ mod nh {
     }
 
     /// A tick's wild starts draw from the tick's random stream in zone order: a character whose
-    /// step goes onto grass and passes every guard draws one `u32` roll, then the encounter seed,
-    /// then the battle seed, and starts with those seeds whether the start opens a battle or is
-    /// refused; a character that fails a guard (a step onto a plain tile, no `player` row) draws
-    /// nothing. Over a crowd (a player-less plain walker, a player-less grass walker, then `a()`,
-    /// `b()` whose lead its own offer holds, `tt::c()`, all stepping onto grass) one tick leaves the
-    /// six battle tables exactly as direct starts for `a()`, `b()`, `tt::c()` leave them when fed
-    /// roll, encounter seed, battle seed in turn from the same stream: two battles, for `a()` and
-    /// `tt::c()`, with `b()` refused as routine. A lone walker's tick equals the direct start fed in
-    /// that order and differs from one fed the seeds swapped and from one that skips the roll.
+    /// costed step fires its budget row draws the encounter seed, then the battle seed, starts
+    /// with those seeds, then draws the new budget's `u32`; a character whose costed step creates
+    /// its budget row draws that row's `u32` and fires nothing; a character whose countdown is
+    /// refused at the preflight, or that fails a guard (a step onto a plain tile, no `player`
+    /// row), draws nothing. Over a crowd (a player-less plain walker, a player-less grass walker,
+    /// then `a()`, `b()` whose lead its own offer holds, `d` with no budget row, `tt::c()`, all
+    /// stepping onto grass, every other player's row ready to fire) one tick leaves the six battle
+    /// tables exactly as direct starts leave them fed from the same stream in that order: two
+    /// battles, for `a()` and `tt::c()`, with `b()` refused as routine. A lone walker's tick
+    /// equals the direct start fed encounter seed then battle seed, and differs from one fed the
+    /// seeds swapped and from one that draws a `u32` before the seeds.
     ///
     /// kills: an extra draw for a character that fails a guard (a non-grass step, a player-less
-    /// character on grass); an extra draw after a start or after a refusal; the two seeds swapped;
-    /// the roll not drawn.
+    /// character on grass) or whose preflight refuses; the new budget's draw skipped or taken
+    /// before the start; the created row's draw skipped; the two seeds swapped; a roll drawn
+    /// before the seeds.
     #[test]
     fn nh_a_ticks_wild_starts_take_the_roll_then_the_two_seeds_and_only_a_rolling_character_draws()
     {
         use crate::tactics::{start_wild_tactical, WildStartRefusal};
         use spacetimedb::ReducerContext;
 
+        /// The crowd's player with no budget row.
+        fn d() -> Identity {
+            Identity::from_byte_array([0xD4; 32])
+        }
+
         /// Entity 51 (no player row) stepping onto a plain tile, entity 52 (no player row)
-        /// stepping onto grass, then `a()`, `b()` (its lead in its own active offer) and `tt::c()`
-        /// stepping onto grass with a one-monster party each — seeded in that order.
+        /// stepping onto grass, then `a()`, `b()` (its lead in its own active offer), `d()`
+        /// (entity 4, no budget row) and `tt::c()` stepping onto grass with a one-monster party
+        /// each and the lead's level on their player rows — seeded in that order. `a()`, `b()`
+        /// and `tt::c()` hold a budget row ready to fire.
         fn crowd(
+            fx: &Fixture,
             w: &tt::World<'_>,
             plain: (game_core::TilePos, Direction),
             grass: (game_core::TilePos, Direction),
@@ -5068,23 +5239,32 @@ mod nh {
             let step = || vec![MoveInput::Step(grass.1)];
             walker_queued(w, a(), 1, grass.0, step(), 9);
             w.seed_monster(&bt16_lead());
+            bt16_arm(fx, w, a(), 0);
             walker_queued(w, b(), 2, grass.0, step(), 9);
             w.seed_monster(&tt::party_monster(b(), (21, 1, 0, 200)));
             w.offers.seed(&tt::offer(1, b(), tt::c(), vec![21]));
+            bt16_arm(fx, w, b(), 0);
+            walker_queued(w, d(), 4, grass.0, step(), 9);
+            w.seed_monster(&tt::party_monster(d(), (41, 1, 0, 200)));
+            bt16_arm(fx, w, d(), 0);
+            assert_eq!(bt16_budgets(fx).remove(d()), 1, "d() has no budget row");
             walker_queued(w, tt::c(), 3, grass.0, step(), 9);
             w.seed_monster(&tt::party_monster(tt::c(), (31, 1, 0, 200)));
+            bt16_arm(fx, w, tt::c(), 0);
         }
 
         /// Draws a start's two seeds from a tick's random stream.
         type Draw = fn(&ReducerContext) -> (u64, u64);
 
-        /// `a()` alone stepping onto grass, then the tick (`draw` is `None`) or a direct start fed
-        /// the seeds `draw` returns from the stream the tick at `T0` sees; the six battle tables.
+        /// `a()` alone stepping onto grass, its row ready to fire, then the tick (`draw` is
+        /// `None`) or a direct start fed the seeds `draw` returns from the stream the tick at `T0`
+        /// sees; the six battle tables.
         fn lone(grass: (game_core::TilePos, Direction), draw: Option<Draw>) -> Vec<Vec<Vec<u8>>> {
             let fx = fixture();
             let w = bt16_world(&fx, bt16_always());
             walker_queued(&w, a(), 1, grass.0, vec![MoveInput::Step(grass.1)], 9);
             w.seed_monster(&bt16_lead());
+            bt16_arm(&fx, &w, a(), 0);
             match draw {
                 None => bt16_tick(&fx, T0),
                 Some(draw) => {
@@ -5104,22 +5284,27 @@ mod nh {
         let grass = bt16_approach(true);
         let plain = bt16_approach(false);
 
-        // Direct starts fed roll, encounter seed, battle seed from the stream of the tick at T0.
+        // Direct starts fed from the stream of the tick at T0, in the crowd's order: a()'s seeds,
+        // its start and its new budget; b()'s refused start, which draws nothing; d()'s created
+        // row; tt::c()'s seeds, its start and its new budget.
         let (results, reference) = {
             let fx = fixture();
             let w = bt16_world(&fx, bt16_always());
-            crowd(&w, plain, grass);
+            crowd(&fx, &w, plain, grass);
             let results: Vec<Result<u64, WildStartRefusal>> =
                 fx.run_as_at(tt::module(), at(T0), |ctx| {
-                    [a(), b(), tt::c()]
-                        .into_iter()
-                        .map(|who| {
-                            let _roll: u32 = ctx.random();
-                            let es: u64 = ctx.random();
-                            let bs: u64 = ctx.random();
-                            start_wild_tactical(ctx, who, es, bs, None)
-                        })
-                        .collect()
+                    let fire = |who: Identity| -> Result<u64, WildStartRefusal> {
+                        let es: u64 = ctx.random();
+                        let bs: u64 = ctx.random();
+                        let started = start_wild_tactical(ctx, who, es, bs, None);
+                        let _new_budget: u32 = ctx.random();
+                        started
+                    };
+                    let a_start = fire(a());
+                    let b_start = start_wild_tactical(ctx, b(), 0, 0, None);
+                    let _created_row: u32 = ctx.random();
+                    let c_start = fire(tt::c());
+                    vec![a_start, b_start, c_start]
                 });
             (results, bt16_snapshot(&w))
         };
@@ -5146,7 +5331,7 @@ mod nh {
         let ticked = {
             let fx = fixture();
             let w = bt16_world(&fx, bt16_always());
-            crowd(&w, plain, grass);
+            crowd(&fx, &w, plain, grass);
             bt16_tick(&fx, T0);
             assert_eq!(
                 bt16_counts(&w),
@@ -5159,27 +5344,35 @@ mod nh {
                 battlers.len() == 2 && battlers.contains(&a()) && battlers.contains(&tt::c()),
                 "the battlers are a() and tt::c(): {battlers:?}"
             );
+            assert_eq!(
+                bt16_budgets(&fx)
+                    .rows()
+                    .iter()
+                    .find(|r| r.identity == d())
+                    .map(|r| r.grace),
+                Some(4),
+                "d()'s step created its budget row, grace 4"
+            );
             bt16_snapshot(&w)
         };
         assert_eq!(
             ticked, reference,
-            "the tick's battle tables equal the direct starts fed roll, then the two seeds"
+            "the tick's battle tables equal the direct starts fed from the stream in order"
         );
 
         // The equality is sensitive to the draw order.
         let in_order: fn(&ReducerContext) -> (u64, u64) = |ctx| {
-            let _roll: u32 = ctx.random();
             let es: u64 = ctx.random();
             let bs: u64 = ctx.random();
             (es, bs)
         };
         let swapped: fn(&ReducerContext) -> (u64, u64) = |ctx| {
-            let _roll: u32 = ctx.random();
             let es: u64 = ctx.random();
             let bs: u64 = ctx.random();
             (bs, es)
         };
-        let no_roll: fn(&ReducerContext) -> (u64, u64) = |ctx| {
+        let rolled_first: fn(&ReducerContext) -> (u64, u64) = |ctx| {
+            let _roll: u32 = ctx.random();
             let es: u64 = ctx.random();
             let bs: u64 = ctx.random();
             (es, bs)
@@ -5188,7 +5381,7 @@ mod nh {
         assert_eq!(
             lone(grass, Some(in_order)),
             lone_tick,
-            "a lone walker's tick equals the direct start fed roll, encounter seed, battle seed"
+            "a lone walker's tick equals the direct start fed encounter seed, battle seed"
         );
         assert_ne!(
             lone(grass, Some(swapped)),
@@ -5196,15 +5389,16 @@ mod nh {
             "control: the seeds swapped give other battle rows"
         );
         assert_ne!(
-            lone(grass, Some(no_roll)),
+            lone(grass, Some(rolled_first)),
             lone_tick,
-            "control: skipping the roll gives other battle rows"
+            "control: a u32 drawn before the seeds gives other battle rows"
         );
     }
 
     /// A wild start's writer fault logs one `wild_start_error` line from `movement` carrying the
     /// tick's zone, the writer's refusal and the number of faults the limiter swallowed since the
-    /// last line. In zone 1 a lead of a species the content lacks logs `zone` 1, that reason and
+    /// last line. In zone 1 a countdown that fires for a lead of a species the content lacks logs
+    /// `zone` 1, that reason and
     /// `suppressed` 0; two more faults inside the window add no line; the fault at the window's end
     /// logs the same line with `suppressed` 2. Each tick applies the step and opens no battle.
     ///
@@ -5239,8 +5433,10 @@ mod nh {
         let mut lead = bt16_lead();
         lead.species_id = 9_999;
         w.seed_monster(&lead);
-        // One zone-1 tick at the given time over the walker stepping from `start` onto the grass.
+        // One zone-1 tick at the given time over the walker, its budget row ready to fire,
+        // stepping from `start` onto the grass.
         let fault_tick = |now: i64| {
+            bt16_arm(&fx, &w, a(), 1);
             w.characters.seed(&Character {
                 zone_id: 1,
                 tile_x: start.x,
@@ -5363,11 +5559,12 @@ mod nh {
         }
     }
 
-    /// A player's step from floor (27, 6) onto the sand tile (28, 6) of zone 1 rolls at the
-    /// row's Sand slot: with only Sand at 1000 the tick opens exactly one tactical wild battle;
-    /// with Grass and Water at 1000 and Sand at 0 it opens nothing. The step is applied in both.
+    /// A player's step from floor (27, 6) onto the sand tile (28, 6) of zone 1, its budget row
+    /// ready to fire, costs at the row's Sand slot: with only Sand at 1000 the tick opens exactly
+    /// one tactical wild battle; with Grass and Water at 1000 and Sand at 0 it opens nothing. The
+    /// step is applied in both.
     ///
-    /// kills: the roll reading the Grass slot (or any one fixed slot) for every kind; the Water
+    /// kills: the cost reading the Grass slot (or any one fixed slot) for every kind; the Water
     /// and Sand slots swapped; a sand step treated as a kind with no encounter.
     #[test]
     fn nh_a_step_onto_sand_rolls_at_the_rows_sand_slot_wr261204r_2() {
@@ -5431,6 +5628,7 @@ mod nh {
                 lead_level: 0,
             });
             w.seed_monster(&bt16_lead());
+            bt16_arm(&fx, &w, a(), 1);
             w.characters.seed(&Character {
                 zone_id: 1,
                 tile_x: start.x,
@@ -5482,8 +5680,8 @@ mod nh {
     }
 
     /// One zone-1 `movement_tick` over a fresh fixture: zone 1's encounter row rated
-    /// `kind_rates`, player A (level-5 lead) on `start` with one queued `Step(dir)`. Returns
-    /// the walker's character row and `bt16_counts` after the tick.
+    /// `kind_rates`, player A (level-5 lead, its budget row ready to fire) on `start` with one
+    /// queued `Step(dir)`. Returns the walker's character row and `bt16_counts` after the tick.
     fn wade_zone_1_tick(
         kind_rates: Vec<u16>,
         start: game_core::TilePos,
@@ -5510,6 +5708,7 @@ mod nh {
             lead_level: 0,
         });
         w.seed_monster(&bt16_lead());
+        bt16_arm(&fx, &w, a(), 1);
         w.characters.seed(&Character {
             zone_id: 1,
             tile_x: start.x,
@@ -5589,16 +5788,16 @@ mod nh {
         }
     }
 
-    /// A player's step from the sand (30, 6) South onto the shallow water (30, 7) of zone 1 rolls
-    /// at the row's Water slot: with only Water at 1000 the tick opens exactly one tactical wild
-    /// battle; with Grass and Sand at 1000 and Water 0 it opens nothing. Under zone 0's shipped
-    /// row (Grass 200 only), a step from (3, 12) East onto the pond (4, 12) opens nothing at any
-    /// of 40 tick times, while a step onto zone 0's tall grass at the same times opens a tactical
-    /// wild battle at one or more of them. The step is applied in every arm.
+    /// A player's step from the sand (30, 6) South onto the shallow water (30, 7) of zone 1, its
+    /// budget row ready to fire, costs at the row's Water slot: with only Water at 1000 the tick
+    /// opens exactly one tactical wild battle; with Grass and Sand at 1000 and Water 0 it opens
+    /// nothing. Under zone 0's shipped row (Grass 200 only), a step from (3, 12) East onto the
+    /// pond (4, 12) with the same ready row opens nothing, while a step onto zone 0's tall grass
+    /// at the same time opens a tactical wild battle. The step is applied in every arm.
     ///
-    /// kills: the roll reading the Grass or Sand slot for a water step; a water step treated as
-    /// a kind with no encounter; zone 0's pond rolling at its Grass rate (the grass control
-    /// shows that rate opens a battle at those times).
+    /// kills: the cost reading the Grass or Sand slot for a water step; a water step treated as
+    /// a kind with no encounter; zone 0's pond costing its Grass rate (the grass control shows
+    /// that rate fires the row).
     #[test]
     fn nh_a_step_onto_shallow_water_rolls_at_the_rows_water_slot_wr261204u_2() {
         use game_core::{EncounterKind, TilePos};
@@ -5694,6 +5893,7 @@ mod nh {
                 },
             );
             bt16_walker(&w, from, dir, vec![bt16_lead()]);
+            bt16_arm(&fx, &w, a(), 0);
             bt16_tick(&fx, now);
             let anchors = w.battles.rows();
             let wild = anchors.len() == 1
@@ -5704,34 +5904,24 @@ mod nh {
         };
         let (grass_from, grass_dir) = bt16_approach(true);
         let grass = grass_from.step(grass_dir);
-        let mut grass_battles = 0u32;
-        for k in 0i64..40 {
-            let now = T0 + k * 1_000;
-            let (at_tile, counts, _) = zone_0_tick(pond_from, Direction::East, now);
-            assert_eq!(
-                at_tile,
-                (pond.x, pond.y),
-                "zone 0 at {now}: the step onto the pond was applied"
-            );
-            assert_eq!(counts, [0; 6], "zone 0 at {now}: the pond starts no battle");
-            // Control: the same row, lead and time on a grass step.
-            let (at_tile, counts, wild) = zone_0_tick(grass_from, grass_dir, now);
-            assert_eq!(
-                at_tile,
-                (grass.x, grass.y),
-                "zone 0 at {now}: the step onto the grass was applied"
-            );
-            if counts != [0; 6] {
-                assert!(
-                    wild,
-                    "zone 0 at {now}: a grass battle is one tactical wild battle"
-                );
-                grass_battles += 1;
-            }
-        }
+        let (at_tile, counts, _) = zone_0_tick(pond_from, Direction::East, T0);
+        assert_eq!(
+            at_tile,
+            (pond.x, pond.y),
+            "zone 0: the step onto the pond was applied"
+        );
+        assert_eq!(counts, [0; 6], "zone 0: the pond starts no battle");
+        // Control: the same row, lead, budget row and time on a grass step.
+        let (at_tile, _, wild) = zone_0_tick(grass_from, grass_dir, T0);
+        assert_eq!(
+            at_tile,
+            (grass.x, grass.y),
+            "zone 0: the step onto the grass was applied"
+        );
         assert!(
-            grass_battles >= 1,
-            "control: a zone-0 grass step at Grass 200 opens a battle at one of the 40 times"
+            wild,
+            "control: a zone-0 grass step at Grass 200 fires the same budget row and opens one \
+             tactical wild battle"
         );
     }
 
@@ -10454,8 +10644,8 @@ mod nh {
         );
     }
 
-    /// A wild battle the tick's encounter roll starts clears the battler's held direction; a
-    /// bystander walking in the same tick keeps its own.
+    /// A wild battle the tick's encounter countdown starts clears the battler's held direction;
+    /// a bystander walking in the same tick keeps its own.
     #[test]
     fn nh_a_wild_start_in_the_tick_clears_only_the_battlers_held_direction_wr261204_w1() {
         let (start, dir) = bt16_approach(true);
@@ -10465,6 +10655,7 @@ mod nh {
         w_held_walker(&w, a(), 1, start, dir, T0 + 2_000);
         w_held_walker(&w, b(), 2, by_start, by_dir, T0 + 2_000);
         w.seed_monster(&bt16_lead());
+        bt16_arm(&fx, &w, a(), 0);
         bt16_tick(&fx, T0 + 100);
         assert_eq!(
             walker_anchors(&w),
@@ -10798,9 +10989,9 @@ mod nh {
         assert!(!w.character(1).held);
     }
 
-    /// A step whose encounter roll starts a wild battle publishes `held = false` in the same one
-    /// `character` write as the new tile; the same step under a rate that never fires publishes
-    /// `held = true` there.
+    /// A step whose encounter countdown starts a wild battle publishes `held = false` in the same
+    /// one `character` write as the new tile; the same step, with the same ready budget row,
+    /// under a rate that never fires publishes `held = true` there.
     #[test]
     fn nh_a_step_that_starts_a_wild_battle_publishes_held_false_with_its_tile_wr261204_w3() {
         let (start, dir) = bt16_approach(true);
@@ -10817,6 +11008,7 @@ mod nh {
             let w = bt16_world(&fx, table);
             w_held_walker(&w, a(), 1, start, dir, T0 + 2_000);
             w.seed_monster(&bt16_lead());
+            bt16_arm(&fx, &w, a(), 0);
             fx.reset_writes();
             bt16_tick(&fx, T0 + 100);
             assert_eq!(
@@ -12236,8 +12428,8 @@ mod nh {
             );
         }
 
-        /// A step onto grass rolls the encounter in the reducer call (no tick runs): the
-        /// always-firing table starts a battle, which clears the stored hold.
+        /// A step onto grass runs the encounter countdown in the reducer call (no tick runs): a
+        /// budget row ready to fire starts a battle, which clears the stored hold.
         #[test]
         fn a_grass_step_rolls_the_encounter_in_the_reducer_call_and_clears_held_wr261204_x6() {
             let _mode = pin_move_apply(MoveApply::Accept);
@@ -12245,6 +12437,7 @@ mod nh {
             let fx = fixture();
             let w = bt16_world(&fx, bt16_always());
             tt_walker(&w, start, idle());
+            bt16_arm(&fx, &w, a(), 0);
             assert_eq!(step(&fx, MoveInput::Step(dir), 1, T0), Ok(()));
             assert_eq!(walker_anchors(&w), 1, "the step started a battle");
             assert_eq!(
@@ -12255,7 +12448,8 @@ mod nh {
         }
 
         /// A step that starts a battle still accrues Quality Time: the lead's Quality Time
-        /// columns end as a floor step that starts nothing leaves them.
+        /// columns end as a floor step that starts nothing leaves them. Both walkers hold a
+        /// budget row ready to fire; only the grass step costs budget.
         #[test]
         fn a_battle_starting_step_accrues_quality_time_as_a_floor_step_does_wr261204_x6() {
             let _mode = pin_move_apply(MoveApply::Accept);
@@ -12265,6 +12459,7 @@ mod nh {
                 let fx = fixture();
                 let w = bt16_world(&fx, bt16_always());
                 tt_walker(&w, start, idle());
+                bt16_arm(&fx, &w, a(), 0);
                 let seeded_lead = to_vec(&w.monster(11)).unwrap();
                 assert_eq!(step(&fx, MoveInput::Step(dir), 1, T0), Ok(()));
                 assert_eq!(walker_anchors(&w), battles, "grass {grass}: battles");
@@ -12361,6 +12556,7 @@ mod nh {
             let fx = fixture();
             let w = bt16_world(&fx, bt16_always());
             tt_walker(&w, start, idle());
+            bt16_arm(&fx, &w, a(), 0);
             assert_eq!(step(&fx, MoveInput::Step(dir), 1, T0), Ok(()));
             assert_eq!(
                 walker_anchors(&w),
@@ -12371,7 +12567,8 @@ mod nh {
         }
 
         /// A wild battle started by an accepted step whose own slot starts 100 ms after the
-        /// accept counts that slot: allowance 1.
+        /// accept counts that slot: allowance 1. The slot is within the 150 ms effect lead, so
+        /// the countdown runs in the accepting call.
         #[test]
         fn a_wild_start_by_a_step_slotted_ahead_counts_its_own_slot_wr261204_x7() {
             let _mode = pin_move_apply(MoveApply::Accept);
@@ -12380,6 +12577,7 @@ mod nh {
             let w = bt16_world(&fx, bt16_always());
             // The previous step in the same direction ends at T0 + 100.
             tt_walker(&w, start, (T0 - 100, 200, Some(MoveKind::Step(dir))));
+            bt16_arm(&fx, &w, a(), 0);
             assert_eq!(step(&fx, MoveInput::Step(dir), 1, T0), Ok(()));
             assert_eq!(
                 walker_anchors(&w),
@@ -13518,6 +13716,7 @@ mod nh {
                 let w = bt16_world(&fx, bt16_always());
                 let ev = event_table(&fx);
                 tt_walker(&w, start, idle());
+                bt16_arm(&fx, &w, a(), 0);
                 assert_eq!(step(&fx, MoveInput::Step(dir), 1, T0), Ok(()));
                 assert_eq!(
                     walker_anchors(&w),
@@ -14669,10 +14868,8 @@ mod nh {
                 .scannable()
                 .unique()
                 .auto_inc(|r| r.id, |r, v| r.id = v);
-            let budgets = fx
-                .table::<EncounterBudget>("encounter_budget", "identity", |r| r.identity)
-                .writable()
-                .unique();
+            // `bt16_world` registers the table by both of its indexes.
+            let budgets = bt16_budgets(fx);
             let events = fx
                 .table_keyed::<MoveEvent, u32>("move_event", "zone_id", |r| r.zone_id)
                 .writable();
@@ -15662,8 +15859,8 @@ mod nh {
                     .expect("the step started a battle");
             assert_eq!(
                 cd.w.secret(id).seed,
-                battle_seed,
-                "the battle seed is the second draw"
+                game_core::tactics::splitmix64(battle_seed ^ crate::tactics::BATTLE_SEED_SALT),
+                "the battle's secret seed is the salted mix of the second draw"
             );
             let (e, z, l) = home();
             assert_eq!(
@@ -15745,14 +15942,17 @@ mod nh {
 
         /// After a tick the walker's row carries `Some(EncounterHint)` equal to its budget row
         /// when armed with a budget at or below the reveal, and `None` one above it, disarmed, or
-        /// with no budget row; a tick writes the row only for a changed hint.
+        /// with no budget row, or with a row that last counted another character's input; a tick
+        /// writes the row only for a changed hint.
         #[test]
         fn the_tick_publishes_a_hint_only_for_an_armed_budget_within_the_reveal_wr261204_l3() {
             let reveal = reveal_of(&grass_rate(RATE));
-            let cases: [(&str, Option<(u32, u8, bool)>, Option<EncounterHint>); 5] = [
+            let (_, zone, level) = home();
+            let elsewhere: Seen = (WALKER + 1, zone, level);
+            let cases: [(&str, Option<(u32, u8, bool, Seen)>, Option<EncounterHint>); 6] = [
                 (
                     "armed at the reveal",
-                    Some((reveal, 2, true)),
+                    Some((reveal, 2, true, home())),
                     Some(EncounterHint {
                         left: reveal,
                         grace: 2,
@@ -15760,24 +15960,33 @@ mod nh {
                 ),
                 (
                     "armed one above the reveal",
-                    Some((reveal + 1, 2, true)),
+                    Some((reveal + 1, 2, true, home())),
                     None,
                 ),
-                ("disarmed at the reveal", Some((reveal, 2, false)), None),
+                (
+                    "disarmed at the reveal",
+                    Some((reveal, 2, false, home())),
+                    None,
+                ),
                 (
                     "armed at 0",
-                    Some((0, 0, true)),
+                    Some((0, 0, true, home())),
                     Some(EncounterHint { left: 0, grace: 0 }),
                 ),
                 ("no budget row", None, None),
+                (
+                    "armed at the reveal, last counted for another character",
+                    Some((reveal, 2, true, elsewhere)),
+                    None,
+                ),
             ];
             let (p, d) = adjacent_grass_pair();
             for (label, row, want) in cases {
                 let fx = fixture();
                 let cd = cd_world(&fx);
                 walker_on(&cd, 0, p, d);
-                if let Some((budget, grace, armed)) = row {
-                    seed_budget(&cd, budget, grace, armed, home());
+                if let Some((budget, grace, armed, seen)) = row {
+                    seed_budget(&cd, budget, grace, armed, seen);
                 }
                 fx.reset_writes();
                 bt16_tick(&fx, T0);

@@ -2033,6 +2033,7 @@ fn a_procedures_verdict_holds_every_classified_table_its_body_reaches_lpw23_9() 
 /// - `schema::rekey_formation`: `player_formation`.
 /// - `movement::move_position`: `character`, `move_intent`, `player`; `save_last_position`:
 ///   `last_position`.
+/// - `movement::rekey_encounter_budget`: `encounter_budget`.
 /// - `onboarding::rekey_handle`: `player_handle`.
 /// - `privacy::purge_export_bundles`: `export_bundle`; `ensure_export_bundle_reaper` ->
 ///   `arm_export_bundle_reaper`: `export_bundle_reaper_schedule`.
@@ -2115,6 +2116,7 @@ fn the_real_crates_procedures_and_their_writes_are_pinned_lpw23_9() {
         "character",
         "move_intent",
         "last_position",
+        "encounter_budget",
         "player_handle",
         "export_bundle",
         "export_bundle_reaper_schedule",
