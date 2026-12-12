@@ -2877,6 +2877,202 @@ fn ts2_edit_holdings_net_only_other_confirmed_commitments() {
     }
 }
 
+/// Standard world (alice holds 10 of item 5 and 500 coins), alice -> bob session; `seed` writes
+/// the locks; alice's edit offering `items` and `currency` (no monster) is accepted when `want`
+/// is `None` — her side holds exactly the offer, revision + 1, and no other row moves — or
+/// refused with exactly `want` and nothing written.
+fn assert_edit_against_locks(
+    label: &str,
+    seed: impl FnOnce(&S2World<'_>),
+    items: &[TradeItem],
+    currency: u64,
+    want: Option<TradeSessionError>,
+) {
+    let fx = fixture();
+    let w = s2_std(&fx);
+    assert_eq!(s2_open(&fx, alice(), bob()), Ok(()), "{label}: setup open");
+    let sid = w.sid(alice(), bob());
+    seed(&w);
+    assert_eq!(
+        (w.count(alice(), 5), w.balance(alice())),
+        (10, 500),
+        "{label}: PRECONDITION: alice holds 10 of item 5 and 500 coins"
+    );
+    let other_sessions = |w: &S2World<'_>| {
+        let rows: Vec<TradeSession> = w
+            .sessions
+            .rows()
+            .into_iter()
+            .filter(|s| s.session_id != sid)
+            .collect();
+        sorted_bytes(&rows)
+    };
+    let before = (
+        w.session(sid),
+        other_sessions(&w),
+        sorted_bytes(&w.offers.rows()),
+        sorted_bytes(&w.snaps.rows()),
+        sorted_bytes(&w.scheds.rows()),
+        w.assets(),
+    );
+    let call = || s2_set(&fx, alice(), sid, &[], items, currency);
+    match want {
+        Some(e) => {
+            s2_refused(&fx, &w, label, &e.to_string(), call);
+            assert_eq!(
+                sorted_bytes(&w.offers.rows()),
+                before.2,
+                "{label}: the legacy offers are unchanged"
+            );
+        }
+        None => {
+            assert_eq!(call(), Ok(()), "{label}: accepted");
+            let want_row = TradeSession {
+                opener_offer: s2_offer(&[], items, currency),
+                opener_confirmed: false,
+                partner_confirmed: false,
+                revision: before.0.revision + 1,
+                ..before.0.clone()
+            };
+            assert_eq!(
+                bytes(&w.session(sid)),
+                bytes(&want_row),
+                "{label}: alice's side holds exactly the offer, revision + 1"
+            );
+            let after = (
+                other_sessions(&w),
+                sorted_bytes(&w.offers.rows()),
+                sorted_bytes(&w.snaps.rows()),
+                sorted_bytes(&w.scheds.rows()),
+                w.assets(),
+            );
+            assert_eq!(
+                after,
+                (before.1, before.2, before.3, before.4, before.5),
+                "{label}: no other session, offer, snapshot, schedule or asset row moves"
+            );
+        }
+    }
+}
+
+/// A legacy offer locking 3 of item 5 and 120 coins leaves 7 and 380 free, with alice as its
+/// initiator or its counterparty (dave's side lists 3 of item 5 and 100 coins, never alice's
+/// lock): offering exactly 7 items or exactly 380 coins is accepted, 8 or 381 is refused.
+/// kills: `>=` for `>` at the free comparison; the raw holding judged; one role's chain left out;
+/// dave's side counted against alice.
+#[test]
+fn an_offer_of_the_free_amount_beside_a_legacy_offer_is_accepted_and_one_more_refused_rb155_1() {
+    use TradeSessionError as E;
+    for (role, alice_initiates) in [("initiator", true), ("counterparty", false)] {
+        let seed = |w: &S2World<'_>| {
+            let (mine, dave_items) = (vec![item(5, 3)], vec![item(5, 3)]);
+            w.offers.seed(&if alice_initiates {
+                TradeOffer {
+                    initiator_items: mine,
+                    initiator_currency: 120,
+                    counterparty_items: dave_items,
+                    counterparty_currency: 100,
+                    ..s2_legacy(800, alice(), dave())
+                }
+            } else {
+                TradeOffer {
+                    initiator_items: dave_items,
+                    initiator_currency: 100,
+                    counterparty_items: mine,
+                    counterparty_currency: 120,
+                    ..s2_legacy(800, dave(), alice())
+                }
+            });
+        };
+        assert_edit_against_locks(&format!("{role}: 7 items"), seed, &[item(5, 7)], 0, None);
+        assert_edit_against_locks(&format!("{role}: 380 coins"), seed, &[], 380, None);
+        assert_edit_against_locks(
+            &format!("{role}: 8 items"),
+            seed,
+            &[item(5, 8)],
+            0,
+            Some(E::InsufficientItems { item_id: 5 }),
+        );
+        assert_edit_against_locks(
+            &format!("{role}: 381 coins"),
+            seed,
+            &[],
+            381,
+            Some(E::InsufficientCurrency),
+        );
+    }
+}
+
+/// Another session whose confirmed side is alice's, as opener or as partner, locking 3 of item 5
+/// and 120 coins leaves 7 and 380 free (dave's unconfirmed side lists 3 of item 5 and 100 coins):
+/// exactly 7 items or 380 coins is accepted, 8 or 381 is refused.
+/// kills: `>=` for `>` at the free comparison; the raw holding judged; one role left out.
+#[test]
+fn an_offer_of_the_free_amount_beside_a_confirmed_session_is_accepted_and_one_more_refused_rb155_1()
+{
+    use TradeSessionError as E;
+    for (role, alice_opens) in [("opener", true), ("partner", false)] {
+        let seed = |w: &S2World<'_>| {
+            let mine = s2_offer(&[], &[item(5, 3)], 120);
+            let daves = s2_offer(&[], &[item(5, 3)], 100);
+            if alice_opens {
+                w.seed_session(700, alice(), dave(), mine, daves, (true, false));
+            } else {
+                w.seed_session(700, dave(), alice(), daves, mine, (false, true));
+            }
+        };
+        assert_edit_against_locks(&format!("{role}: 7 items"), seed, &[item(5, 7)], 0, None);
+        assert_edit_against_locks(&format!("{role}: 380 coins"), seed, &[], 380, None);
+        assert_edit_against_locks(
+            &format!("{role}: 8 items"),
+            seed,
+            &[item(5, 8)],
+            0,
+            Some(E::InsufficientItems { item_id: 5 }),
+        );
+        assert_edit_against_locks(
+            &format!("{role}: 381 coins"),
+            seed,
+            &[],
+            381,
+            Some(E::InsufficientCurrency),
+        );
+    }
+}
+
+/// A confirmed session side (2 of item 5, 70 coins) and a legacy offer (1 of item 5, 50 coins)
+/// together lock 3 and 120: exactly 7 items or 380 coins is accepted, 8 or 381 is refused.
+/// kills: netting only the sessions (8 items, 430 coins free) or only the offers (9, 450).
+#[test]
+fn an_offer_of_the_free_amount_beside_a_session_and_an_offer_together_rb155_1() {
+    use TradeSessionError as E;
+    let seed = |w: &S2World<'_>| {
+        w.seed_session(
+            700,
+            alice(),
+            dave(),
+            s2_offer(&[], &[item(5, 2)], 70),
+            TradeSessionOffer::default(),
+            (true, false),
+        );
+        w.offers.seed(&TradeOffer {
+            initiator_items: vec![item(5, 1)],
+            initiator_currency: 50,
+            ..s2_legacy(800, alice(), dave())
+        });
+    };
+    assert_edit_against_locks("7 items", seed, &[item(5, 7)], 0, None);
+    assert_edit_against_locks("380 coins", seed, &[], 380, None);
+    assert_edit_against_locks(
+        "8 items",
+        seed,
+        &[item(5, 8)],
+        0,
+        Some(E::InsufficientItems { item_id: 5 }),
+    );
+    assert_edit_against_locks("381 coins", seed, &[], 381, Some(E::InsufficientCurrency));
+}
+
 // ---------------------------------------------------------------------------
 // confirm_trade_session (a confirm that does not complete the set)
 // ---------------------------------------------------------------------------
