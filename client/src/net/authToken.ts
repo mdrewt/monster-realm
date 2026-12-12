@@ -7,6 +7,11 @@
 // only be reached when the browser throws on the storage property access itself — is
 // unit-testable in a node environment with no DOM.
 //
+// Narrowing that host to one storage method and building a target's key are hostAccess.ts's
+// stateless helpers, which claimCode.ts and oidc.ts call too. Each answers a bound method, a
+// string or nothing, so sharing them joins no failure direction: this module keeps its own
+// `try` around every storage call and its own answer when one fails (an anonymous connect).
+//
 // WHY THIS MODULE EXISTS AT ALL: `connection.ts` is coverage-EXCLUDED (client/vite.config.ts),
 // so logic living there is provable only by source-scan — which can pin wiring but never
 // behavior. Keeping the state machine here is what makes "the classifier was quietly changed
@@ -23,6 +28,7 @@
 // A non-auth failure (an unreachable or flaky host) never advances the counter at all, so
 // an outage can never cost the player their identity.
 
+import { storageMethod, targetKey } from './hostAccess';
 import type { TargetKind } from './shellDocument';
 
 /**
@@ -103,35 +109,11 @@ export function isStoredCredentialRejected(err: unknown): boolean {
 /**
  * Per-target storage key. Two axes because `uri` is the token's VALIDITY domain (the JWT is
  * verified host-level, so a token minted by one host is refused by another) and `db` its
- * USEFULNESS domain (state is per-database). Each segment is percent-encoded so a `|` inside
- * a value cannot collide two distinct targets onto one key — `encodeURIComponent` escapes
- * `|`, which makes the derivation injective. Case is PRESERVED: connectionConfig.ts
- * deliberately treats `Monster-Realm-Playtest` as a legitimately distinct database.
+ * USEFULNESS domain (state is per-database). hostAccess.ts's `targetKey` percent-encodes each
+ * segment, which keeps two distinct targets on two distinct keys, and preserves case.
  */
 function storageKey(uri: string, db: string): string {
-  return `${KEY_PREFIX}|${encodeURIComponent(uri)}|${encodeURIComponent(db)}`;
-}
-
-/** Narrow an unknown storage-ish value to the one method we are about to call. Returns
- *  undefined rather than throwing so every caller degrades silently. */
-function storageMethod(
-  host: TokenStorageHost | undefined,
-  area: keyof TokenStorageHost,
-  name: 'getItem' | 'setItem' | 'removeItem',
-) {
-  try {
-    // The PROPERTY ACCESS itself can throw SecurityError when cookies/site data are
-    // blocked — this is exactly why the HOST is injected instead of a resolved storage
-    // object: the throwing read has to sit inside this try/catch to be testable.
-    const storage = host?.[area] as Record<string, unknown> | undefined | null;
-    if (typeof storage !== 'object' || storage === null) return undefined;
-    const fn = storage[name];
-    return typeof fn === 'function'
-      ? (fn as (...args: string[]) => unknown).bind(storage)
-      : undefined;
-  } catch {
-    return undefined;
-  }
+  return targetKey(KEY_PREFIX, uri, db);
 }
 
 /**
@@ -291,7 +273,7 @@ export const AUTH_KIND_KEY_PREFIX = 'mr.authKind.v1';
  *  injective) derivation as `storageKey` above, over the new namespace — the
  *  marker must be scoped to exactly the target whose token it describes. */
 export function authKindStorageKey(uri: string, db: string): string {
-  return `${AUTH_KIND_KEY_PREFIX}|${encodeURIComponent(uri)}|${encodeURIComponent(db)}`;
+  return targetKey(AUTH_KIND_KEY_PREFIX, uri, db);
 }
 
 /**

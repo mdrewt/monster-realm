@@ -2,9 +2,16 @@
 //
 // Everything the flow touches — storage, the URL bar, history, crypto and the network — is
 // INJECTED through OidcHost (never an ambient reach), so every branch is unit-testable in
-// node with no DOM. G30 source-scans this file to prove it names no ambient global and that
-// its only module edge is a TYPE import of RenewalOutcome. There is no scheme literal in this
-// source: every endpoint comes from the discovery document or from OidcConfig.
+// node with no DOM. oidc.test.ts runs the whole flow with every ambient surface trapped and
+// proves none is reached. There is no scheme literal in this source: every endpoint comes from
+// the discovery document or from OidcConfig.
+//
+// Narrowing the host to one storage method, drawing random bytes, hex-encoding them and
+// building a target's key are hostAccess.ts's helpers, which authToken.ts and claimCode.ts call
+// too. They hold no state and answer a bound method, bytes, a string or nothing, so sharing
+// them joins no failure direction: this module keeps its own `try` around every storage call
+// and its own answer on failure (a transient error, or no session). Its other module edge is a
+// TYPE import of RenewalOutcome.
 //
 // TOTALITY IS LOAD-BEARING (G27's precondition, the C1 CRITICAL): renewOrExchange() and
 // beginSignIn() NEVER reject across the boundary. Every internal fetch/crypto/JSON error is
@@ -20,11 +27,12 @@
 // replayable authorization code is the worse failure.
 
 import type { RenewalOutcome } from './credentialDecision';
+import { drawRandomBytes, storageMethod, targetKey, toLowerHex } from './hostAccess';
 
 /** The injected host. `location`/`history`/`crypto`/`fetch` are `unknown` on purpose —
  *  parse-don't-validate happens at each use, because a real browser hands back any shape and
- *  the property access itself can throw. `sessionStorage` is reached through a cast in
- *  storageMethod (never re-declared here) so the G30 scan sees it only host-scoped. */
+ *  the property access itself can throw. `sessionStorage` is not declared here:
+ *  hostAccess.ts's `storageMethod` reads it off the host by name. */
 export interface OidcHost {
   readonly location?: unknown;
   readonly history?: unknown;
@@ -85,12 +93,12 @@ export interface OidcClient {
 }
 
 /**
- * Per-target flow key. Two axes, each percent-encoded so a `|` inside a value cannot collide
- * two targets onto one key (encodeURIComponent escapes `|`, making the derivation injective).
- * Case is PRESERVED. Same construction as authToken.ts's storageKey.
+ * Per-target flow key: two axes, the URI and the database, under this module's namespace.
+ * hostAccess.ts's `targetKey` percent-encodes each, which keeps two distinct targets on two
+ * distinct keys, and preserves case.
  */
 export function oidcFlowStorageKey(uri: string, db: string): string {
-  return `${OIDC_FLOW_KEY_PREFIX}|${encodeURIComponent(uri)}|${encodeURIComponent(db)}`;
+  return targetKey(OIDC_FLOW_KEY_PREFIX, uri, db);
 }
 
 /**
@@ -117,27 +125,8 @@ export function classifySignInReason(raw: unknown): SignInReason {
   return 'sign-in-failed';
 }
 
-/** Narrow an unknown storage-ish value to the one method we are about to call. Returns
- *  undefined rather than throwing so every caller degrades silently. Mirrors
- *  authToken.ts's `storageMethod`; the sessionStorage read is host-scoped (G30). */
-function storageMethod(host: OidcHost | undefined, name: 'getItem' | 'setItem' | 'removeItem') {
-  try {
-    const storage = (host as { readonly sessionStorage?: unknown } | undefined)?.sessionStorage as
-      | Record<string, unknown>
-      | undefined
-      | null;
-    if (typeof storage !== 'object' || storage === null) return undefined;
-    const fn = storage[name];
-    return typeof fn === 'function'
-      ? (fn as (...args: string[]) => unknown).bind(storage)
-      : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 function readItem(host: OidcHost | undefined, key: string): string | undefined {
-  const getItem = storageMethod(host, 'getItem');
+  const getItem = storageMethod(host, 'sessionStorage', 'getItem');
   if (getItem === undefined) return undefined;
   try {
     const raw = getItem(key);
@@ -150,7 +139,7 @@ function readItem(host: OidcHost | undefined, key: string): string | undefined {
 /** Write a value, returning whether it landed. The caller uses the boolean to REFUSE (mint a
  *  one-shot secret it cannot remember). */
 function writeItem(host: OidcHost | undefined, key: string, value: string): boolean {
-  const setItem = storageMethod(host, 'setItem');
+  const setItem = storageMethod(host, 'sessionStorage', 'setItem');
   if (setItem === undefined) return false;
   try {
     setItem(key, value);
@@ -161,38 +150,13 @@ function writeItem(host: OidcHost | undefined, key: string, value: string): bool
 }
 
 function deleteItem(host: OidcHost | undefined, key: string): void {
-  const removeItem = storageMethod(host, 'removeItem');
+  const removeItem = storageMethod(host, 'sessionStorage', 'removeItem');
   if (removeItem === undefined) return;
   try {
     removeItem(key);
   } catch {
     // silent degradation
   }
-}
-
-/** Draw exactly `n` bytes from the injected CSPRNG, or undefined (never a Math.random
- *  fallback) — a predictable state/verifier defeats PKCE entirely. */
-function drawRandomBytes(host: OidcHost | undefined, n: number): Uint8Array | undefined {
-  try {
-    const source = (host as { crypto?: unknown } | undefined)?.crypto as
-      | { getRandomValues?: unknown }
-      | undefined
-      | null;
-    if (typeof source !== 'object' || source === null) return undefined;
-    const fn = source.getRandomValues;
-    if (typeof fn !== 'function') return undefined;
-    const bytes = new Uint8Array(n);
-    (fn as (a: Uint8Array) => unknown).call(source, bytes);
-    return bytes;
-  } catch {
-    return undefined;
-  }
-}
-
-function toHex(bytes: Uint8Array): string {
-  let out = '';
-  for (let i = 0; i < bytes.length; i += 1) out += bytes[i].toString(16).padStart(2, '0');
-  return out;
 }
 
 /** base64url with no padding, computed from the alphabet directly so this file depends on no
@@ -431,12 +395,14 @@ export function createOidcClient(host: OidcHost | undefined, config: OidcConfig)
     async beginSignIn(): Promise<BeginSignInResult> {
       try {
         const disco = await getDiscovery();
+        // No bytes is a refused sign-in, never a Math.random fallback: a predictable state or
+        // verifier defeats PKCE entirely.
         const stateBytes = drawRandomBytes(host, RANDOM_BYTE_LENGTH);
         const verifierBytes = drawRandomBytes(host, RANDOM_BYTE_LENGTH);
         if (stateBytes === undefined || verifierBytes === undefined) {
           return { kind: 'transient-error' };
         }
-        const state = toHex(stateBytes);
+        const state = toLowerHex(stateBytes);
         const verifier = base64UrlEncode(verifierBytes);
         const challenge = await computeChallenge(host, verifier);
         if (challenge === undefined) return { kind: 'transient-error' };
