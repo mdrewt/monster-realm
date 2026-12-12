@@ -23,11 +23,6 @@ spacetimedb = { workspace = true }
 log.workspace = true
 # NFC canonicalization for player/monster names (#27c, guards::validate_name).
 unicode-normalization = { workspace = true }
-# Argon2id for the world password (access.rs). Pure Rust, builds for wasm32-unknown-unknown, and
-# hashing with a caller-supplied salt reads no clock and no randomness. `alloc` only: the PHC
-# string format and the crate's own salt generator stay out. Not a [workspace.dependencies]
-# entry: single consumer.
-argon2 = { version = "0.5", default-features = false, features = ["alloc"] }
 # The world attestation (world_binding.rs): an Ed25519 signature check, the token's base64url
 # segments and its JSON claims. Pure Rust, all three build for wasm32-unknown-unknown, and none
 # reads a clock or randomness. `ed25519-dalek` takes no default feature: `fast` buys 4 percent
