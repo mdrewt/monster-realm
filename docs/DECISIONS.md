@@ -237,7 +237,8 @@ tactical seed), `battle_summary` (telemetry),
 genes included), `move_intent` (each character's undrained input queue and seq guard;
 `movement_tick` publishes a copy on the public `character` row), `last_position` (where
 an account's character stood at its last disconnect), `heal_cooldown`,
-`guest_claim`, `player_session`. `encounter` has none either, and holds nothing hidden: the zone
+`guest_claim`, `player_session`, `encounter_budget` (each player's encounter countdown; the
+owner's row carries the part of it a client may know, `character.encounter_hint`). `encounter` has none either, and holds nothing hidden: the zone
 encounter tables (rates, species, weights, level bands) are game-core content, which the client
 wasm is built from and may compile in. That table is private because no client reads its rows,
 not to keep them from players.
@@ -3502,3 +3503,42 @@ refresh tokens for the desktop (it exchanges a fresh ticket); the publisher key 
 service's secret store, read by one module and never logged.
 
 The routes, grants, profiles, keys, storage and deployment: `docs/account-service.md`.
+
+## A wild encounter is a countdown the server spends, not a roll per step
+
+The server keeps one private `encounter_budget` row a player: a budget drawn from the random
+stream (`game_core::draw_budget`, an exponential variate), a grace count, whether the player can
+battle now, and the character, zone and lead level the countdown last saw. Each accepted step
+onto an encounter tile takes that tile's cost off the budget (`taming::encounter_step_cost`), and
+a wild battle starts on the costed step that leaves the budget at 0, the grace at 0 and the player
+able to battle; the next budget is drawn then. The rule is `game_core::countdown_step`; the shell
+is `movement::count_down`. The chance a given step starts a battle is the one the per-step roll
+gave, apart from the steps a grace holds a battle off.
+
+Once the budget is within `ENCOUNTER_HORIZON + 1` (4) steps of the zone's dearest tile
+(`game_core::encounter_reveal`), the server asks whether the player can battle
+(`tactics::wild_preflight`: a party with a conscious member, no battle, no trade lock) and
+publishes the budget and the grace on the player's own `character` row (`encounter_hint`, `None`
+above that line, for an NPC and for a player with no countdown). A countdown that meets a new
+character, zone or lead level, or that becomes able to battle, takes a grace of 4: no battle
+starts on the next three accepted inputs. `ENCOUNTER_HORIZON` (3) is the largest number of inputs
+measured accepted past the newest own row (`docs/remote-timeline.md`).
+
+A costed step whose slot starts more than `EFFECT_LEAD_MS` ahead is not counted when accepted:
+it is recorded as `move_intent.pending_effect` (`Encounter`) and counted by the first tick or
+accepted input no earlier than `EFFECT_LEAD_MS` before the slot starts; an input before then is refused `"effect pending"`.
+A player who disconnects or is relocated (a whiteout) before then has the step uncounted.
+
+A budget is spent while the player cannot battle and stays at 0 until they can: the encounter is
+owed, not lost. The countdown is rekeyed with the account on a claim and erased with it. The
+protocol and the oldest served protocol are 14: `character` gained a column.
+
+**Why.** A client that knows the budget and the grace can tell, from inputs it has sent and the
+server has not yet answered, which one starts a battle, and stop drawing its own walk there
+(`wr261204-m`). A per-step roll cannot be known ahead without publishing the seed. The grace is
+what makes the published numbers safe to act on: every change the client could not have seen
+holds a battle off for more inputs than can be in flight.
+
+**Rules out.** Rolling an encounter per step; publishing a seed, or the budget above the reveal
+line; a client deciding that a battle starts (the hint predicts, the `StopEncounter` stop and the
+battle row decide); counting a step before its slot is within the effect lead.

@@ -2496,6 +2496,7 @@ mod nh {
                 acked_seq: 0,
                 written_at_ms: 0,
                 held: false,
+                encounter_hint: None,
             });
         }
         fn snapshot(&self) -> Vec<Vec<u8>> {
@@ -3349,6 +3350,7 @@ mod nh {
                 acked_seq: 0,
                 written_at_ms: 0,
                 held: false,
+                encounter_hint: None,
             });
         }
     }
@@ -3419,6 +3421,7 @@ mod nh {
             acked_seq: 0,
             written_at_ms: 0,
             held: false,
+            encounter_hint: None,
         });
         let mut m = monster(11, a(), 0);
         m.quality_time_window_start_ms = T0;

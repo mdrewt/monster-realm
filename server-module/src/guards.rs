@@ -148,7 +148,7 @@ pub(crate) fn require_commitment_predates_deletion(
 /// The subject-keyed member of the deletion family:
 /// refuse a NAMED subject whose account is mid-grace or terminal, for an opener
 /// the subject did not call — the scheduler-opened wild encounter
-/// (`tactics::start_wild_tactical`, where the caller is the module itself and the
+/// (`tactics::wild_preflight`, where the caller may be the module itself and the
 /// walker is derived server-side from the character's own row), the
 /// challenge accept (`tactics::start_pvp_tactical`, gating both participants), and
 /// the world owner's relayed bind and nonce request and its drop of a binding
@@ -169,7 +169,7 @@ pub(crate) fn require_commitment_predates_deletion(
 /// it. One static reason, as for every gated shape.
 ///
 /// It deliberately does NOT log, and therefore takes no `reducer` tag: on this
-/// path the CALLER owns observability — `tactics::start_wild_tactical` logs none of
+/// path the CALLER owns observability — `tactics::wild_preflight` logs none of
 /// its `Err` returns — and a `log_reject` call here would be an unbounded,
 /// client-triggered warn stream, roughly one line per second per deleting walker
 /// on encounter tiles for the whole grace window, on a refusal the scheduler treats as a
@@ -268,7 +268,7 @@ pub(crate) struct Standing {
     pub facing: Direction,
     /// The start of the latest slot, in server ms.
     slot_start_ms: i64,
-    /// A warp the latest step owes and has not taken yet.
+    /// An effect the latest step owes that has not run yet: a warp, or an encounter countdown.
     effect_pending: bool,
     /// When the latest slot ends, in server ms; 0 when the position is the published row's.
     pub ready_at_ms: i64,
@@ -276,7 +276,8 @@ pub(crate) struct Standing {
 
 impl Standing {
     /// Whether the character is ahead of the present at `now`: its latest slot starts more than
-    /// `EFFECT_LEAD_MS` after `now`, or its latest step owes a warp. A range-gated action is
+    /// `EFFECT_LEAD_MS` after `now`, or its latest step owes an effect (a warp or an encounter
+    /// countdown, until a tick or an input runs it). A range-gated action is
     /// refused `"moving"` then, so nothing acts on a tile further ahead than a door may.
     pub(crate) fn is_moving(&self, now: i64) -> bool {
         self.effect_pending || effect_is_early(self.slot_start_ms, now)

@@ -329,6 +329,7 @@ fn rb73_exec_on_disconnect_skips_while_another_session_is_live() {
         acked_seq: 0,
         written_at_ms: 0,
         held: false,
+        encounter_hint: None,
     });
     intent_t.seed(&MoveIntent {
         entity_id: ENTITY_ID,
@@ -1227,6 +1228,7 @@ mod moved_source_disconnect {
             acked_seq: 5,
             written_at_ms: 0,
             held: false,
+            encounter_hint: None,
         });
         t.intents.seed(&MoveIntent {
             entity_id,
@@ -1635,6 +1637,7 @@ mod walk_rejoin {
             acked_seq: 0,
             written_at_ms: 0,
             held: false,
+            encounter_hint: None,
         }
     }
 

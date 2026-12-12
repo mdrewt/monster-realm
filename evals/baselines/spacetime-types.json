@@ -988,7 +988,8 @@
   "EffectKind": {
     "kind": "enum",
     "variants": [
-      "Warp"
+      "Warp",
+      "Encounter"
     ]
   },
   "MoveKind": {
@@ -1011,6 +1012,19 @@
       "StopLock",
       "StopWarp",
       "StopEncounter"
+    ]
+  },
+  "EncounterHint": {
+    "kind": "struct",
+    "fields": [
+      [
+        "left",
+        "u32"
+      ],
+      [
+        "grace",
+        "u8"
+      ]
     ]
   }
 }

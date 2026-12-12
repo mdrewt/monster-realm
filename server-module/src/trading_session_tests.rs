@@ -1083,6 +1083,7 @@ impl S2World<'_> {
             acked_seq: 0,
             written_at_ms: 0,
             held: false,
+            encounter_hint: None,
         });
     }
     fn move_to(&self, who: Identity, zone_id: u32, tile_x: i32, tile_y: i32) {

@@ -1341,6 +1341,8 @@ unsafe extern "C" {
     fn register_table_move_event();
     #[link_name = "__preinit__20_register_describer_last_position"]
     fn register_table_last_position();
+    #[link_name = "__preinit__20_register_describer_encounter_budget"]
+    fn register_table_encounter_budget();
     #[link_name = "__preinit__20_register_describer_config"]
     fn register_table_config();
     #[link_name = "__preinit__20_register_describer_zone_def"]
@@ -1483,7 +1485,7 @@ unsafe extern "C" {
 
 /// Every table describer, in `evals/baselines/table-schemas.json` order (the
 /// order is immaterial to the module def; it is a set).
-const TABLE_DESCRIBERS: [unsafe extern "C" fn(); 76] = [
+const TABLE_DESCRIBERS: [unsafe extern "C" fn(); 77] = [
     register_table_guest_claim_reaper_schedule,
     register_table_movement_tick_schedule,
     register_table_mr_heartbeat_schedule,
@@ -1496,6 +1498,7 @@ const TABLE_DESCRIBERS: [unsafe extern "C" fn(); 76] = [
     register_table_move_intent,
     register_table_move_event,
     register_table_last_position,
+    register_table_encounter_budget,
     register_table_config,
     register_table_zone_def,
     register_table_species_row,

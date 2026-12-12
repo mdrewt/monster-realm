@@ -974,6 +974,7 @@ pub(crate) fn move_character(
     crate::ranking::move_profile(ctx, from, to);
     crate::schema::rekey_formation(ctx, from, to);
     crate::movement::move_position(ctx, from, to);
+    crate::movement::rekey_encounter_budget(ctx, from, to);
     crate::onboarding::rekey_handle(ctx, from, to);
     crate::privacy::purge_export_bundles(ctx, from);
     Ok(())
@@ -1001,6 +1002,7 @@ pub(crate) fn rekey_all(ctx: &ReducerContext, from: Identity, to: Identity) -> R
     crate::ranking::rekey_profile(ctx, from, to);
     crate::schema::rekey_formation(ctx, from, to);
     crate::movement::rekey_last_position(ctx, from, to);
+    crate::movement::rekey_encounter_budget(ctx, from, to);
     crate::onboarding::rekey_handle(ctx, from, to);
     crate::trading_session::delete_sessions_of(ctx, from);
     crate::trading_session::delete_sessions_of(ctx, to);
@@ -1031,6 +1033,7 @@ pub(crate) fn erase_all(ctx: &ReducerContext, identity: Identity) -> usize {
     crate::npc::erase_npc_state(ctx, identity);
     crate::raising::erase_heal_cooldown(ctx, identity);
     crate::movement::erase_last_position(ctx, identity);
+    crate::movement::erase_encounter_budget(ctx, identity);
     crate::onboarding::erase_handle(ctx, identity);
     crate::economy::erase_wallet(ctx, identity);
     crate::playtest::erase_playtest_events(ctx, identity);

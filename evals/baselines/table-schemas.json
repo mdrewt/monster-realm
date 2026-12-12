@@ -134,7 +134,8 @@
       "move_queue": "Vec<MoveInput>",
       "acked_seq": "u64",
       "written_at_ms": "i64",
-      "held": "bool"
+      "held": "bool",
+      "encounter_hint": "Option<game_core::EncounterHint>"
     },
     "order": [
       "entity_id",
@@ -148,12 +149,14 @@
       "move_queue",
       "acked_seq",
       "written_at_ms",
-      "held"
+      "held",
+      "encounter_hint"
     ],
     "defaults": [
       "acked_seq",
       "written_at_ms",
-      "held"
+      "held",
+      "encounter_hint"
     ],
     "unique": [],
     "indexes": [
@@ -2118,6 +2121,34 @@
     "unique": [],
     "indexes": [
       "zone_id"
+    ],
+    "scheduled": null
+  },
+  "encounter_budget": {
+    "pk": "identity",
+    "visibility": "private",
+    "columns": {
+      "identity": "Identity",
+      "budget": "u32",
+      "grace": "u8",
+      "armed": "bool",
+      "seen_entity_id": "u64",
+      "seen_zone": "u32",
+      "seen_lead_level": "u8"
+    },
+    "order": [
+      "identity",
+      "budget",
+      "grace",
+      "armed",
+      "seen_entity_id",
+      "seen_zone",
+      "seen_lead_level"
+    ],
+    "defaults": [],
+    "unique": [],
+    "indexes": [
+      "seen_entity_id"
     ],
     "scheduled": null
   }

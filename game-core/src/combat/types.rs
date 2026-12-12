@@ -715,7 +715,7 @@ mod tests {
     /// EARS E1: an all-fainted team has no legal lead.
     ///
     /// `None` IS the "has a conscious member" precondition — the shells
-    /// (today `tactics::start_wild_tactical`; the retired 1v1 starts before it) fold
+    /// (today `tactics::wild_preflight`; the retired 1v1 starts before it) fold
     /// their separate `any(conscious)` check into this return value.
     ///
     /// Kills: an impl that returns `Some(BattleSide { active: 0, .. })` for an

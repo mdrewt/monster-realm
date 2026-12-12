@@ -2425,6 +2425,7 @@ fn enqueue_move_without_a_party_reads_no_trade_offer_index_ts0b() {
         acked_seq: 0,
         written_at_ms: 0,
         held: false,
+        encounter_hint: None,
     });
     monsters.seed(&ts0b_boxed_monster(61, me));
     ts0b_offer_table(&fx).seed(&ts0b_offer(
@@ -2587,6 +2588,7 @@ fn enqueue_move_without_a_party_reads_no_trade_offer_index_wr261204_x3() {
         acked_seq: 0,
         written_at_ms: 0,
         held: false,
+        encounter_hint: None,
     });
     monsters.seed(&ts0b_boxed_monster(61, me));
     ts0b_offer_table(&fx).seed(&ts0b_offer(
@@ -3459,6 +3461,7 @@ fn ts6b2_character(entity_id: u64, zone_id: u32, x: i32, y: i32) -> crate::schem
         acked_seq: 0,
         written_at_ms: 0,
         held: false,
+        encounter_hint: None,
     }
 }
 

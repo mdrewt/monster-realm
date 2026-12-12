@@ -3,6 +3,7 @@
 //! the client predictor both call THIS function, so prediction can never
 //! numerically diverge from authority.
 
+use crate::taming::{encounter_cost, EncounterHint, EncounterTable};
 use crate::types::{
     action_code, action_from_code, dir_code, dir_from_code, ActionState, CharacterState, Direction,
     Millis, MoveInput, TileKind, TilePos,
@@ -273,6 +274,112 @@ pub const TOO_EARLY_MS: i64 = 2 * STEP_MS + TURN_MS;
 /// How long before its slot starts a step's effect (a warp) may act, in ms. An effect further
 /// ahead waits, and a range check treats a character that far ahead as moving.
 pub const EFFECT_LEAD_MS: i64 = 150;
+
+/// The most inputs the server can accept past the newest own row a client has seen
+/// (docs/remote-timeline.md, "The largest number of inputs accepted past the newest own row").
+/// The encounter countdown holds a fire for one more input than this after any change a
+/// client could not have seen, and shows its budget from one more step's cost than this away.
+pub const ENCOUNTER_HORIZON: u8 = 3;
+
+/// The grace the countdown sets when its inputs change other than by a step.
+const COUNTDOWN_GRACE: u8 = ENCOUNTER_HORIZON + 1;
+
+/// The countdown of a player's wild encounters: the `budget` left, in the units of
+/// `taming::encounter_cost`; the `grace`, how many more accepted inputs start no battle; and
+/// whether the player was `armed`, able to battle, when last asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Countdown {
+    pub budget: u32,
+    pub grace: u8,
+    pub armed: bool,
+}
+
+impl Countdown {
+    /// A countdown that starts on `budget`: not armed, with a full grace, so it starts no
+    /// battle before a hint of it could have been published.
+    #[must_use]
+    pub const fn fresh(budget: u32) -> Self {
+        Self {
+            budget,
+            grace: COUNTDOWN_GRACE,
+            armed: false,
+        }
+    }
+}
+
+/// What one accepted input does to a `Countdown`: the countdown after it, and whether a wild
+/// battle starts on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CountdownStep {
+    pub next: Countdown,
+    pub fires: bool,
+}
+
+/// One accepted input of a player whose countdown is `c`. `cost` is the input's
+/// `taming::encounter_step_cost`, `relatched` whether the character, its zone or its lead level
+/// is not the one the countdown last saw, and `reveal` the zone's `encounter_reveal`.
+///
+/// 1. `cost` comes off the budget, armed or not: an encounter a player cannot take is owed.
+/// 2. The grace falls by 1, on a costed input and an uncosted one alike.
+/// 3. A relatch sets the grace to `ENCOUNTER_HORIZON + 1`. With the budget at or under `reveal`,
+///    `can_battle` is asked, once, and its answer is the new `armed`; an answer that arms a
+///    countdown that was not armed sets the grace to `ENCOUNTER_HORIZON + 1` too. Above `reveal`
+///    it is not asked and `armed` stays as it was.
+/// 4. A battle starts when the input cost something and the budget and the grace are both 0
+///    and the countdown is armed. The budget is left at 0: the caller draws the next one.
+#[must_use]
+pub fn countdown_step(
+    c: Countdown,
+    cost: u32,
+    relatched: bool,
+    reveal: u32,
+    can_battle: impl FnOnce() -> bool,
+) -> CountdownStep {
+    let budget = c.budget.saturating_sub(cost);
+    let mut grace = c.grace.saturating_sub(1);
+    if relatched {
+        grace = COUNTDOWN_GRACE;
+    }
+    let mut armed = c.armed;
+    if budget <= reveal {
+        let can = can_battle();
+        if can && !armed {
+            grace = COUNTDOWN_GRACE;
+        }
+        armed = can;
+    }
+    CountdownStep {
+        next: Countdown {
+            budget,
+            grace,
+            armed,
+        },
+        fires: cost > 0 && budget == 0 && grace == 0 && armed,
+    }
+}
+
+/// How close to 0 a countdown's budget has to be before it is published in a zone whose
+/// encounter table is `table`: `ENCOUNTER_HORIZON + 1` steps of the zone's dearest encounter
+/// kind (`taming::encounter_cost` of its largest rate), at most `u32::MAX`. A zone with no
+/// table, or with no rate above 0, reveals nothing above a budget of 0.
+#[must_use]
+pub fn encounter_reveal(table: Option<&EncounterTable>) -> u32 {
+    let dearest = table
+        .and_then(|t| t.rates.iter().map(|r| encounter_cost(r.rate)).max())
+        .unwrap_or(0);
+    dearest.saturating_mul(u32::from(COUNTDOWN_GRACE))
+}
+
+/// What a character's row publishes of countdown `c` in a zone whose `encounter_reveal` is
+/// `reveal`: the budget and the grace of an armed countdown at or under `reveal`, and nothing
+/// of any other.
+#[must_use]
+pub fn countdown_hint(c: Countdown, reveal: u32) -> Option<EncounterHint> {
+    (c.armed && c.budget <= reveal).then_some(EncounterHint {
+        left: c.budget,
+        grace: c.grace,
+    })
+}
 
 /// The latest a slot the server dated can end, measured from the server's present: a slot that
 /// starts `TOO_EARLY_MS` ahead and lasts a step.
@@ -4632,5 +4739,513 @@ mod tests {
                 prop_assert_eq!(apply_move_dated(&state, prev, input, &map, now), want);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod countdown_tests {
+    use super::*;
+    use crate::taming::{draw_budget, encounter_cost, EncounterHint, EncounterTable, KindRate};
+    use std::cell::Cell;
+    use std::hint::black_box;
+
+    fn cd(budget: u32, grace: u8, armed: bool) -> Countdown {
+        Countdown {
+            budget,
+            grace,
+            armed,
+        }
+    }
+
+    fn step(next: Countdown, fires: bool) -> CountdownStep {
+        CountdownStep { next, fires }
+    }
+
+    /// Walks `inputs` of `(cost, relatched, can_battle)` from `start`, one `countdown_step`
+    /// per input, and returns every step.
+    fn walk(start: Countdown, reveal: u32, inputs: &[(u32, bool, bool)]) -> Vec<CountdownStep> {
+        let mut c = start;
+        let mut out = Vec::new();
+        for &(cost, relatched, can) in inputs {
+            let s = countdown_step(c, cost, relatched, reveal, move || can);
+            c = s.next;
+            out.push(s);
+        }
+        out
+    }
+
+    fn table(rates: &[(EncounterKind, u16)]) -> EncounterTable {
+        EncounterTable {
+            zone_id: 7,
+            rates: rates
+                .iter()
+                .map(|&(kind, rate)| KindRate { kind, rate })
+                .collect(),
+            entries: Vec::new(),
+        }
+    }
+
+    fn splitmix(state: &mut u64) -> u64 {
+        *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = *state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    // -----------------------------------------------------------------------
+    // Decrement and the owed battle.
+    // -----------------------------------------------------------------------
+
+    /// An unarmed row pays the cost of a step outside the band and keeps its other fields.
+    #[test]
+    fn unarmed_budget_is_decremented_by_the_cost_wr261204_l2() {
+        let got = countdown_step(cd(1_000, 0, false), 300, false, 0, || false);
+        assert_eq!(got, step(cd(700, 0, false), false));
+    }
+
+    /// An armed row pays the cost the same way and does not fire while budget is left.
+    #[test]
+    fn armed_budget_is_decremented_by_the_cost_wr261204_l2() {
+        let got = countdown_step(cd(1_000, 0, true), 300, false, 0, || true);
+        assert_eq!(got, step(cd(700, 0, true), false));
+    }
+
+    /// A cost larger than the budget leaves it at 0, not wrapped.
+    #[test]
+    fn budget_saturates_at_zero_wr261204_l2() {
+        let got = countdown_step(cd(100, 0, false), 300, false, 0, || false);
+        assert_eq!(got, step(cd(0, 0, false), false));
+    }
+
+    /// An unarmed row at budget 0 pays a costed step and does not fire.
+    #[test]
+    fn unarmed_row_at_budget_zero_does_not_fire_wr261204_l2() {
+        let got = countdown_step(cd(0, 0, false), 50, false, 1_000, || false);
+        assert_eq!(got, step(cd(0, 0, false), false));
+    }
+
+    /// An armed row at budget 0 with grace 0 fires on a costed step and keeps budget 0.
+    #[test]
+    fn armed_row_at_budget_zero_fires_on_a_costed_step_wr261204_l2() {
+        let got = countdown_step(cd(0, 0, true), 50, false, 1_000, || true);
+        assert_eq!(got, step(cd(0, 0, true), true));
+    }
+
+    /// The step that empties the budget fires when armed with grace 0.
+    #[test]
+    fn the_step_that_empties_the_budget_fires_wr261204_l2() {
+        let got = countdown_step(cd(100, 0, true), 100, false, 1_000, || true);
+        assert_eq!(got, step(cd(0, 0, true), true));
+    }
+
+    /// A step that leaves 1 of the budget does not fire.
+    #[test]
+    fn a_step_that_leaves_budget_does_not_fire_wr261204_l2() {
+        let got = countdown_step(cd(101, 0, true), 100, false, 1_000, || true);
+        assert_eq!(got, step(cd(1, 0, true), false));
+    }
+
+    /// An uncosted input at budget 0, armed, grace 0, does not fire.
+    #[test]
+    fn an_uncosted_input_never_fires_wr261204_l2() {
+        let got = countdown_step(cd(0, 0, true), 0, false, 1_000, || true);
+        assert_eq!(got, step(cd(0, 0, true), false));
+    }
+
+    /// Grace drops by 1 on an uncosted input too.
+    #[test]
+    fn grace_drops_on_an_uncosted_input_wr261204_l2() {
+        let got = countdown_step(cd(5_000, 3, false), 0, false, 0, || false);
+        assert_eq!(got, step(cd(5_000, 2, false), false));
+    }
+
+    /// Grace 1 runs out on this input, so a costed step at budget 0 fires on it.
+    #[test]
+    fn grace_one_runs_out_and_fires_on_the_same_input_wr261204_l2() {
+        let got = countdown_step(cd(0, 1, true), 10, false, 1_000, || true);
+        assert_eq!(got, step(cd(0, 0, true), true));
+    }
+
+    /// Grace 2 leaves 1 after the input, so no fire.
+    #[test]
+    fn grace_two_holds_the_fire_wr261204_l2() {
+        let got = countdown_step(cd(0, 2, true), 10, false, 1_000, || true);
+        assert_eq!(got, step(cd(0, 1, true), false));
+    }
+
+    /// Owed battle: while unable to battle the budget runs to 0 with no fire; the arming
+    /// input sets grace 4; the fire lands on the first costed input once grace is 0,
+    /// after two uncosted inputs at grace 0.
+    #[test]
+    fn owed_battle_fires_on_first_costed_input_after_grace_wr261204_l2() {
+        let got = walk(
+            cd(300, 0, false),
+            1_000,
+            &[
+                (100, false, false),
+                (100, false, false),
+                (100, false, false),
+                (100, false, false),
+                (100, false, true), // arming input
+                (100, false, true),
+                (0, false, true),
+                (100, false, true),
+                (0, false, true), // 4th after arming: grace 0, uncosted
+                (0, false, true),
+                (100, false, true),
+            ],
+        );
+        assert_eq!(
+            got,
+            vec![
+                step(cd(200, 0, false), false),
+                step(cd(100, 0, false), false),
+                step(cd(0, 0, false), false),
+                step(cd(0, 0, false), false),
+                step(cd(0, 4, true), false),
+                step(cd(0, 3, true), false),
+                step(cd(0, 2, true), false),
+                step(cd(0, 1, true), false),
+                step(cd(0, 0, true), false),
+                step(cd(0, 0, true), false),
+                step(cd(0, 0, true), true),
+            ]
+        );
+    }
+
+    /// Owed battle: when the 4th input after the arming one is costed, it fires there.
+    #[test]
+    fn owed_battle_fires_on_the_fourth_input_when_it_is_costed_wr261204_l2() {
+        let got = walk(
+            cd(0, 0, false),
+            1_000,
+            &[
+                (100, false, false),
+                (100, false, true), // arming input
+                (0, false, true),
+                (100, false, true),
+                (0, false, true),
+                (100, false, true),
+            ],
+        );
+        assert_eq!(
+            got,
+            vec![
+                step(cd(0, 0, false), false),
+                step(cd(0, 4, true), false),
+                step(cd(0, 3, true), false),
+                step(cd(0, 2, true), false),
+                step(cd(0, 1, true), false),
+                step(cd(0, 0, true), true),
+            ]
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // Relatch and the arming flip.
+    // -----------------------------------------------------------------------
+
+    /// The horizon is 3 inputs.
+    #[test]
+    fn encounter_horizon_is_three_wr261204_l4() {
+        assert_eq!(black_box(ENCOUNTER_HORIZON), 3);
+    }
+
+    /// A fresh countdown keeps the budget, has grace 4 and is unarmed, in const context too.
+    #[test]
+    fn fresh_countdown_has_grace_four_and_is_unarmed_wr261204_l4() {
+        const FRESH: Countdown = Countdown::fresh(1_234);
+        assert_eq!(FRESH, cd(1_234, 4, false));
+        assert_eq!(Countdown::fresh(0), cd(0, 4, false));
+        assert_eq!(Countdown::fresh(u32::MAX), cd(u32::MAX, 4, false));
+    }
+
+    /// A relatch sets grace to exactly 4 after the input's decrement.
+    #[test]
+    fn relatch_sets_grace_four_after_the_decrement_wr261204_l4() {
+        let got = countdown_step(cd(5_000, 0, true), 10, true, 0, || true);
+        assert_eq!(got, step(cd(4_990, 4, true), false));
+        let got = countdown_step(cd(5_000, 2, false), 10, true, 0, || false);
+        assert_eq!(got, step(cd(4_990, 4, false), false));
+    }
+
+    /// Without a relatch grace only drops by 1.
+    #[test]
+    fn no_relatch_leaves_grace_decremented_wr261204_l4() {
+        let got = countdown_step(cd(5_000, 2, true), 10, false, 0, || true);
+        assert_eq!(got, step(cd(4_990, 1, true), false));
+    }
+
+    /// A relatch blocks the fire a row ready to fire would have on that input.
+    #[test]
+    fn relatch_blocks_the_fire_on_the_observing_input_wr261204_l4() {
+        let got = countdown_step(cd(0, 0, true), 10, true, 1_000, || true);
+        assert_eq!(got, step(cd(0, 4, true), false));
+    }
+
+    /// The disarmed to armed flip sets grace to exactly 4.
+    #[test]
+    fn arming_flip_sets_grace_four_wr261204_l4() {
+        let got = countdown_step(cd(500, 0, false), 100, false, 1_000, || true);
+        assert_eq!(got, step(cd(400, 4, true), false));
+    }
+
+    /// Armed staying armed only drops grace by 1.
+    #[test]
+    fn armed_to_armed_keeps_grace_decremented_wr261204_l4() {
+        let got = countdown_step(cd(500, 2, true), 100, false, 1_000, || true);
+        assert_eq!(got, step(cd(400, 1, true), false));
+    }
+
+    /// Unarmed staying unarmed only drops grace by 1.
+    #[test]
+    fn unarmed_to_unarmed_keeps_grace_decremented_wr261204_l4() {
+        let got = countdown_step(cd(500, 2, false), 100, false, 1_000, || false);
+        assert_eq!(got, step(cd(400, 1, false), false));
+    }
+
+    /// Armed turning unarmed in the band disarms and only drops grace by 1.
+    #[test]
+    fn armed_to_unarmed_disarms_wr261204_l4() {
+        let got = countdown_step(cd(500, 2, true), 100, false, 1_000, || false);
+        assert_eq!(got, step(cd(400, 1, false), false));
+    }
+
+    /// After a relatch, no fire on the observing input nor the next 3; the 4th costed one fires.
+    #[test]
+    fn relatch_holds_the_fire_for_the_horizon_wr261204_l4() {
+        let got = walk(
+            cd(0, 0, true),
+            1_000,
+            &[
+                (100, true, true),
+                (100, false, true),
+                (100, false, true),
+                (100, false, true),
+                (100, false, true),
+            ],
+        );
+        assert_eq!(
+            got,
+            vec![
+                step(cd(0, 4, true), false),
+                step(cd(0, 3, true), false),
+                step(cd(0, 2, true), false),
+                step(cd(0, 1, true), false),
+                step(cd(0, 0, true), true),
+            ]
+        );
+    }
+
+    /// After arming, no fire on the observing input nor the next 3; the 4th costed one fires.
+    #[test]
+    fn arming_holds_the_fire_for_the_horizon_wr261204_l4() {
+        let got = walk(
+            cd(0, 0, false),
+            1_000,
+            &[
+                (100, false, true),
+                (100, false, true),
+                (100, false, true),
+                (100, false, true),
+                (100, false, true),
+            ],
+        );
+        assert_eq!(
+            got,
+            vec![
+                step(cd(0, 4, true), false),
+                step(cd(0, 3, true), false),
+                step(cd(0, 2, true), false),
+                step(cd(0, 1, true), false),
+                step(cd(0, 0, true), true),
+            ]
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // The reveal band and the hint.
+    // -----------------------------------------------------------------------
+
+    /// An armed row with budget equal to the reveal has a hint of its budget and grace.
+    #[test]
+    fn hint_is_some_for_armed_budget_at_the_reveal_wr261204_l3() {
+        assert_eq!(
+            countdown_hint(cd(500, 2, true), 500),
+            Some(EncounterHint {
+                left: 500,
+                grace: 2
+            })
+        );
+        assert_eq!(
+            countdown_hint(cd(0, 4, true), 0),
+            Some(EncounterHint { left: 0, grace: 4 })
+        );
+    }
+
+    /// An armed row with budget below the reveal has a hint.
+    #[test]
+    fn hint_is_some_for_armed_budget_below_the_reveal_wr261204_l3() {
+        assert_eq!(
+            countdown_hint(cd(499, 1, true), 500),
+            Some(EncounterHint {
+                left: 499,
+                grace: 1
+            })
+        );
+    }
+
+    /// An armed row with budget one above the reveal has no hint.
+    #[test]
+    fn hint_is_none_for_budget_one_above_the_reveal_wr261204_l3() {
+        assert_eq!(countdown_hint(cd(501, 2, true), 500), None);
+    }
+
+    /// An unarmed row inside the band has no hint.
+    #[test]
+    fn hint_is_none_for_an_unarmed_row_wr261204_l3() {
+        assert_eq!(countdown_hint(cd(500, 2, false), 500), None);
+        assert_eq!(countdown_hint(cd(0, 0, false), 500), None);
+    }
+
+    /// No table: the reveal is 0.
+    #[test]
+    fn reveal_of_no_table_is_zero_wr261204_l3() {
+        assert_eq!(encounter_reveal(None), 0);
+    }
+
+    /// A table with no rate, or only rate 0, has reveal 0.
+    #[test]
+    fn reveal_of_a_table_without_a_positive_rate_is_zero_wr261204_l3() {
+        assert_eq!(encounter_reveal(Some(&table(&[]))), 0);
+        assert_eq!(
+            encounter_reveal(Some(&table(&[(EncounterKind::Grass, 0)]))),
+            0
+        );
+    }
+
+    /// One rate: the reveal is 4 times its cost.
+    #[test]
+    fn reveal_of_one_rate_is_four_costs_wr261204_l3() {
+        let t = table(&[(EncounterKind::Grass, 200)]);
+        assert_eq!(encounter_reveal(Some(&t)), 4 * encounter_cost(200));
+    }
+
+    /// Two kinds: the larger rate's cost sets the reveal, whichever is listed first.
+    #[test]
+    fn reveal_takes_the_largest_rate_wr261204_l3() {
+        let larger_first = table(&[(EncounterKind::Grass, 200), (EncounterKind::Water, 50)]);
+        let larger_last = table(&[(EncounterKind::Water, 50), (EncounterKind::Sand, 200)]);
+        assert_eq!(
+            encounter_reveal(Some(&larger_first)),
+            4 * encounter_cost(200)
+        );
+        assert_eq!(
+            encounter_reveal(Some(&larger_last)),
+            4 * encounter_cost(200)
+        );
+    }
+
+    /// A rate-0 kind beside a positive rate does not change the reveal.
+    #[test]
+    fn reveal_ignores_a_rate_zero_kind_wr261204_l3() {
+        let t = table(&[(EncounterKind::Sand, 0), (EncounterKind::Grass, 50)]);
+        assert_eq!(encounter_reveal(Some(&t)), 4 * encounter_cost(50));
+    }
+
+    /// A rate of 1000 costs u32::MAX, and 4 of those saturate to u32::MAX.
+    #[test]
+    fn reveal_saturates_at_u32_max_wr261204_l3() {
+        let t = table(&[(EncounterKind::Grass, 1000)]);
+        assert_eq!(encounter_reveal(Some(&t)), u32::MAX);
+    }
+
+    /// Budget above the reveal after the subtraction: `can_battle` is not called.
+    #[test]
+    fn can_battle_is_not_called_above_the_reveal_wr261204_l3() {
+        let calls = Cell::new(0u32);
+        let got = countdown_step(cd(1_100, 2, false), 100, false, 999, || {
+            calls.set(calls.get() + 1);
+            true
+        });
+        assert_eq!(calls.get(), 0);
+        assert_eq!(got, step(cd(1_000, 1, false), false));
+    }
+
+    /// Budget equal to the reveal after the subtraction: `can_battle` is called once.
+    #[test]
+    fn can_battle_is_called_once_at_the_reveal_wr261204_l3() {
+        let calls = Cell::new(0u32);
+        let got = countdown_step(cd(1_100, 2, false), 100, false, 1_000, || {
+            calls.set(calls.get() + 1);
+            true
+        });
+        assert_eq!(calls.get(), 1);
+        assert_eq!(got, step(cd(1_000, 4, true), false));
+    }
+
+    /// Budget below the reveal: `can_battle` is called once.
+    #[test]
+    fn can_battle_is_called_once_below_the_reveal_wr261204_l3() {
+        let calls = Cell::new(0u32);
+        let got = countdown_step(cd(1_100, 2, true), 100, false, 5_000, || {
+            calls.set(calls.get() + 1);
+            false
+        });
+        assert_eq!(calls.get(), 1);
+        assert_eq!(got, step(cd(1_000, 1, false), false));
+    }
+
+    /// Outside the band a stored armed true is kept.
+    #[test]
+    fn outside_the_band_armed_is_kept_wr261204_l3() {
+        let got = countdown_step(cd(5_000, 2, true), 100, false, 10, || false);
+        assert_eq!(got, step(cd(4_900, 1, true), false));
+    }
+
+    /// Outside the band a stored armed false is kept.
+    #[test]
+    fn outside_the_band_unarmed_is_kept_wr261204_l3() {
+        let got = countdown_step(cd(5_000, 2, false), 100, false, 10, || true);
+        assert_eq!(got, step(cd(4_900, 1, false), false));
+    }
+
+    // -----------------------------------------------------------------------
+    // The geometric rate.
+    // -----------------------------------------------------------------------
+
+    /// 100,000 seeded budgets walked at rate 200 fire after a mean of 5 steps within 1 %,
+    /// each exactly on the step that empties the budget, never while budget is left.
+    #[test]
+    fn countdown_fires_at_the_geometric_rate_wr261204_l1() {
+        const TRIALS: u64 = 100_000;
+        let cost = encounter_cost(200);
+        let mut seed: u64 = 0x5EED_0000_0000_0001;
+        let mut total_steps: u64 = 0;
+        for _ in 0..TRIALS {
+            let u = u32::try_from(splitmix(&mut seed) >> 32).expect("upper 32 bits fit in u32");
+            let budget = draw_budget(u);
+            let mut c = cd(budget, 0, true);
+            let mut steps: u32 = 0;
+            loop {
+                steps += 1;
+                assert!(steps <= 1_000, "budget {budget} never fired");
+                let s = countdown_step(c, cost, false, u32::MAX, || true);
+                if s.fires {
+                    assert_eq!(s.next, cd(0, 0, true));
+                    break;
+                }
+                assert!(s.next.budget > 0, "budget {budget}: empty without a fire");
+                c = s.next;
+            }
+            assert_eq!(steps, budget.div_ceil(cost).max(1), "budget {budget}");
+            total_steps += u64::from(steps);
+        }
+        // Mean 1000 / 200 = 5.0 steps; 1 % of it is 0.05 steps.
+        assert!(
+            (495_000..=505_000).contains(&total_steps),
+            "total steps {total_steps} over {TRIALS} trials"
+        );
     }
 }

@@ -1771,12 +1771,13 @@ fn anchor_monster(m: &Monster, species: &Species) -> BattleMonster {
     }
 }
 
-/// Why `start_wild_tactical` refused, classed where the refusal is decided.
+/// Why a wild start (`wild_preflight`, `start_wild_prepared`) refused, classed where the
+/// refusal is decided.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum WildStartRefusal {
-    /// A state ordinary play leaves a walker in: deletion requested, already in a battle, a
-    /// party monster held by a trade, no conscious party monster. The caller starts nothing
-    /// and logs nothing.
+    /// A state ordinary play leaves a walker in: deletion requested, no party monster, already
+    /// in a battle, a party monster held by a trade, no conscious party monster. The caller
+    /// starts nothing and logs nothing.
     Routine(String),
     /// Anything else: content, stored data or a `forced_pack` the start cannot use. The
     /// caller logs it.
@@ -1791,37 +1792,29 @@ impl From<String> for WildStartRefusal {
     }
 }
 
-/// Start a wild tactical battle for `player` (design §3.4) — the ONE live writer of a wild
-/// battle, called by `movement::movement_tick` once the encounter trigger fired: the
-/// anchor `battle` row (Ongoing, the whole party as side A), `battle_tactical`,
-/// `battle_secret`, one `battle_wild_unit` per wild and the side-A clock; a pack of 1
-/// auto-deploys the remembered formation and starts at once, a pack ≥ 2 opens the
-/// Deploying window (the tuning's `pve_deploy_ms`).
-///
-/// Two seeds, both drawn by the caller from `ctx.random()`: `encounter_seed` rolls the pack,
-/// the map and every wild's individuality (public through `battle_unit`); `battle_seed`
-/// alone feeds `battle_secret.seed`, so the private roll stream cannot be recovered from
-/// the wilds' public stats (R-bt-8/R-bt-12-SEEDENTROPY). `forced_pack` is the test seam
-/// (the live caller passes `None`; `1..=MAX_PACK` and never more than the conscious party —
-/// reject, never clamp).
-///
-/// Atomic under a swallowing caller: `movement_tick` carries on with the tick after a refusal
-/// (it logs a `Fault` and nothing for a `Routine` one), so a refusal AFTER the first insert (the
-/// dry run of a one-wild pack's auto-deploy) undoes every row this call wrote before returning
-/// the `Err` — nothing half-written ever locks a player.
-/// A started battle keeps the player's queued moves and sets its lock allowance
-/// (`movement::grant_lock_allowance`) as its last step, after every refusal, so a refused start
-/// leaves the `move_intent` row as it was.
-pub(crate) fn start_wild_tactical(
+/// What `wild_preflight` read for a player who can start a wild battle: the lead party in
+/// slot order, the lead's level, the character's zone, the party's rows and how many of them
+/// are conscious.
+pub(crate) struct WildPrepared {
+    party_ids: Vec<u64>,
+    lead_level: Level,
+    zone_id: u32,
+    party: Vec<Monster>,
+    conscious: u8,
+}
+
+/// Whether `player` can start a wild battle now, and what the start needs if so. Every refusal
+/// that depends on the player's own state is here, classed: a deletion requested, no party
+/// monster (a player may box them all), already in a battle, a party monster held by a trade
+/// and no conscious party monster are `Routine`; a party the stored rows cannot give (too
+/// large, a duplicate, a missing or foreign monster, no character) is a `Fault`. Reads only.
+pub(crate) fn wild_preflight(
     ctx: &ReducerContext,
     player: Identity,
-    encounter_seed: u64,
-    battle_seed: u64,
-    forced_pack: Option<u8>,
-) -> Result<u64, WildStartRefusal> {
+) -> Result<WildPrepared, WildStartRefusal> {
     require_subject_not_deleting(ctx, player).map_err(WildStartRefusal::Routine)?;
     let Some((party_ids, lead_level)) = lead_party(ctx, player) else {
-        return Err(WildStartRefusal::Fault("no party monster".to_string()));
+        return Err(WildStartRefusal::Routine("no party monster".to_string()));
     };
     check_party_size(party_ids.len())?;
     for (i, mid) in party_ids.iter().enumerate() {
@@ -1844,9 +1837,6 @@ pub(crate) fn start_wild_tactical(
         .and_then(|p| ctx.db.character().entity_id().find(p.entity_id))
         .map(|c| c.zone_id)
         .ok_or_else(|| "no character".to_string())?;
-    let content = content()?;
-    let zone = content.zone(zone_id)?;
-    let table = content.encounter(zone_id)?;
     let mut party: Vec<Monster> = Vec::with_capacity(party_ids.len());
     for &mid in &party_ids {
         let m = ctx
@@ -1870,6 +1860,77 @@ pub(crate) fn start_wild_tactical(
             NO_CONSCIOUS_MONSTER_REASON.to_string(),
         ));
     }
+    Ok(WildPrepared {
+        party_ids,
+        lead_level,
+        zone_id,
+        party,
+        conscious,
+    })
+}
+
+/// Start a wild tactical battle for `player` (design §3.4): `wild_preflight`, then
+/// `start_wild_prepared`. The test seam of the wild start; the encounter countdown
+/// (`movement::count_down`) calls the two halves itself.
+#[cfg(test)]
+pub(crate) fn start_wild_tactical(
+    ctx: &ReducerContext,
+    player: Identity,
+    encounter_seed: u64,
+    battle_seed: u64,
+    forced_pack: Option<u8>,
+) -> Result<u64, WildStartRefusal> {
+    let prepared = wild_preflight(ctx, player)?;
+    start_wild_prepared(
+        ctx,
+        player,
+        prepared,
+        encounter_seed,
+        battle_seed,
+        forced_pack,
+    )
+}
+
+/// Write a wild tactical battle for `player`, whom `wild_preflight` passed in this
+/// transaction — the ONE live writer of a wild battle: the
+/// anchor `battle` row (Ongoing, the whole party as side A), `battle_tactical`,
+/// `battle_secret`, one `battle_wild_unit` per wild and the side-A clock; a pack of 1
+/// auto-deploys the remembered formation and starts at once, a pack ≥ 2 opens the
+/// Deploying window (the tuning's `pve_deploy_ms`).
+///
+/// Two seeds, both drawn by the caller from `ctx.random()`: `encounter_seed` rolls the pack,
+/// the map and every wild's individuality (public through `battle_unit`); `battle_seed`
+/// alone feeds `battle_secret.seed`, so the private roll stream cannot be recovered from
+/// the wilds' public stats (R-bt-8/R-bt-12-SEEDENTROPY). `forced_pack` is the test seam
+/// (the live caller passes `None`; `1..=MAX_PACK` and never more than the conscious party —
+/// reject, never clamp).
+///
+/// Every refusal here is a `Fault`: content or a `forced_pack` the start cannot use.
+/// Atomic under a swallowing caller: the countdown carries on after a refusal (it logs the
+/// fault), so a refusal AFTER the first insert (the dry run of a one-wild pack's auto-deploy)
+/// undoes every row this call wrote before returning the `Err` — nothing half-written ever
+/// locks a player.
+/// A started battle keeps the player's accepted moves and sets its lock allowance
+/// (`movement::grant_lock_allowance`) as its last step, after every refusal, so a refused start
+/// leaves the `move_intent` row as it was.
+pub(crate) fn start_wild_prepared(
+    ctx: &ReducerContext,
+    player: Identity,
+    prepared: WildPrepared,
+    encounter_seed: u64,
+    battle_seed: u64,
+    forced_pack: Option<u8>,
+) -> Result<u64, WildStartRefusal> {
+    let WildPrepared {
+        party_ids,
+        lead_level,
+        zone_id,
+        party,
+        conscious,
+    } = prepared;
+    let content = content()?;
+    let zone = content.zone(zone_id)?;
+    let table = content.encounter(zone_id)?;
     let encounter = generate_encounter(
         &zone.pack_weights,
         zone.battle_map_pool.len(),
@@ -2046,9 +2107,9 @@ pub(crate) fn start_wild_tactical(
     Ok(battle_id)
 }
 
-/// Delete every row `start_wild_tactical` wrote for `battle_id` before a late refusal (the
+/// Delete every row `start_wild_prepared` wrote for `battle_id` before a late refusal (the
 /// anchor, the tactical row, the secret, the wild units, the side-A clock). The native host
-/// has no rollback and the encounter trigger swallows the `Err`, so the writer compensates itself.
+/// has no rollback and the encounter countdown swallows the `Err`, so the writer compensates itself.
 fn undo_wild_start(ctx: &ReducerContext, battle_id: u64) {
     ctx.db.battle_clock().battle_id().delete(battle_id);
     ctx.db.battle_wild_unit().battle_id().delete(battle_id);

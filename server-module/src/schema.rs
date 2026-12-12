@@ -60,6 +60,41 @@ pub struct Character {
     /// true. Always false for an NPC.
     #[default(false)]
     pub held: bool,
+    /// What the row tells of the player's encounter countdown (`game_core::countdown_hint` of
+    /// its private `encounter_budget` row): the budget left and the grace, published only for
+    /// a player able to battle whose budget is within the zone's `game_core::encounter_reveal`.
+    /// `movement_tick` and an arrival write it with the position, from the same state. `None`
+    /// otherwise, and always for an NPC.
+    #[default(None)]
+    pub encounter_hint: Option<game_core::EncounterHint>,
+}
+
+/// One player's wild-encounter countdown (`game_core::Countdown`), kept across disconnects.
+/// PRIVATE with no view: the public `character.encounter_hint` is all a client sees of it.
+/// `budget` falls by the cost of each step onto an encounter tile and a wild battle starts on
+/// the step that finds it at 0 with `grace` at 0 and `armed` set; the next budget is drawn
+/// then. `armed` is whether the player could battle when last asked, which is while the budget
+/// is within the zone's reveal. `seen_entity_id`, `seen_zone` and `seen_lead_level` are the
+/// character, zone and lead level of the latest input counted: an input that finds another
+/// sets `grace` to `game_core::ENCOUNTER_HORIZON + 1`. `seen_entity_id` is indexed: the zone
+/// tick finds a character's row by it, so a row publishes no hint for a character it has not
+/// counted an input of.
+///
+/// A row is created by a player's first costed step. It is written by the countdown of an
+/// accepted input (`movement::count_down`), which the zone tick runs for a step whose
+/// countdown waited (`EffectKind::Encounter`), for a warp that waited and for a step it drains
+/// from a queue; and an account move or claim rekeys it (`movement::rekey_encounter_budget`).
+#[spacetimedb::table(accessor = encounter_budget)]
+pub struct EncounterBudget {
+    #[primary_key]
+    pub identity: Identity,
+    pub budget: u32,
+    pub grace: u8,
+    pub armed: bool,
+    #[index(btree)]
+    pub seen_entity_id: u64,
+    pub seen_zone: u32,
+    pub seen_lead_level: u8,
 }
 
 /// Links a connection identity to its character. The move-seq guard is not here:
@@ -119,7 +154,7 @@ pub struct PlayerHandle {
 /// is the start of the slot before that one. `pos` is `None` while the row holds
 /// no walk state and the `character` row is the position: a row never seeded, or
 /// one the queue path last wrote, which under `game_core::MOVE_APPLY = Tick` is
-/// every row. `pending_effect` is a warp the latest step
+/// every row. `pending_effect` is a warp or an encounter countdown the latest step
 /// owes and has not taken, because its slot starts more than
 /// `game_core::EFFECT_LEAD_MS` ahead.
 /// `zone_id` is indexed as every table's `zone_id` column is; nothing reads the
@@ -238,6 +273,8 @@ pub struct PendingEffect {
 pub enum EffectKind {
     /// The step stands on a warp tile: the character arrives at the warp's destination.
     Warp,
+    /// The step cost encounter budget: its countdown runs (`movement::count_down`).
+    Encounter,
 }
 
 /// A tile of a zone the tick is asked to put a character on
@@ -2278,6 +2315,12 @@ pub const DATA_LIFECYCLE_MANIFEST: &[DataLifecycleEntry] = &[
         table: "last_position",
         policy: DeletionPolicy::Erase,
         basis: "the zone and tile the owner's character stood on at its last disconnect, deleted outright at cascade time; re-keyed by the claim flow; not exported: an owner in the game has no row and has the same position in the exported character row, and an export requested by an account with no character omits its saved position",
+        exportable: false,
+    },
+    DataLifecycleEntry {
+        table: "encounter_budget",
+        policy: DeletionPolicy::Erase,
+        basis: "the owner's wild-encounter countdown, deleted outright at cascade time; re-keyed by the claim flow and by a character move; not exported: it is game state the server keeps from its own player, not data about the person",
         exportable: false,
     },
     DataLifecycleEntry {

@@ -2223,6 +2223,7 @@ mod character_move {
         conversation: Handle<'a, PlayerConversation>,
         heal: Handle<'a, HealCooldown>,
         last_position: Handle<'a, LastPosition>,
+        budget: Handle<'a, crate::schema::EncounterBudget>,
         wallet: Handle<'a, PlayerWallet>,
         profile: Handle<'a, Profile>,
         ladder: Handle<'a, LeaderboardTop>,
@@ -2372,6 +2373,12 @@ mod character_move {
                 .writable(),
             last_position: fx
                 .table::<LastPosition>("last_position", "owner_identity", |r| r.owner_identity)
+                .unique()
+                .writable(),
+            budget: fx
+                .table::<crate::schema::EncounterBudget>("encounter_budget", "identity", |r| {
+                    r.identity
+                })
                 .unique()
                 .writable(),
             wallet: fx
@@ -2598,6 +2605,19 @@ mod character_move {
         }
     }
 
+    /// A walker's encounter countdown: every field distinct from its default.
+    fn budget_row(who: Identity) -> crate::schema::EncounterBudget {
+        crate::schema::EncounterBudget {
+            identity: who,
+            budget: 48_211,
+            grace: 2,
+            armed: true,
+            seen_entity_id: LIVE_ENTITY,
+            seen_zone: 1,
+            seen_lead_level: 12,
+        }
+    }
+
     fn challenge_row(challenge_id: u64, challenger: Identity, target: Identity) -> BattleChallenge {
         BattleChallenge {
             challenge_id,
@@ -2784,6 +2804,7 @@ mod character_move {
             acked_seq: 0,
             written_at_ms: 0,
             held: false,
+            encounter_hint: None,
         }
     }
 
@@ -2847,7 +2868,7 @@ mod character_move {
 
     /// One character: two monsters with their `monster_pub` twins, an evolution notice, two
     /// stacks, a quest, the dialogue row, a heal cooldown, a wallet, a profile, a formation,
-    /// a handle and a saved position.
+    /// a handle, a saved position and an encounter countdown.
     fn seed_character(m: &MW<'_>, who: Identity) {
         for id in SRC_MONSTERS {
             let row = mon(id, who);
@@ -2866,6 +2887,7 @@ mod character_move {
         m.formation.seed(&formation_row(who));
         m.handle.seed(&handle_row(who, SRC_DISCRIMINATOR));
         m.last_position.seed(&saved_position(who));
+        m.budget.seed(&budget_row(who));
     }
 
     /// A conversation, an outgoing and an incoming challenge (each with its reaper row) and
@@ -3005,6 +3027,12 @@ mod character_move {
                     r.owner_identity == who
                 }),
             ),
+            (
+                "encounter_budget",
+                naming(m.budget.rows(), |r: &crate::schema::EncounterBudget| {
+                    r.identity == who
+                }),
+            ),
         ]
     }
 
@@ -3029,6 +3057,7 @@ mod character_move {
             ("player_formation", encs(&[formation_row(who)])),
             ("player_handle", encs(&[handle_row(who, SRC_DISCRIMINATOR)])),
             ("last_position", encs(&[saved_position(who)])),
+            ("encounter_budget", encs(&[budget_row(who)])),
         ]
     }
 
@@ -3170,6 +3199,7 @@ mod character_move {
             ("player_conversation", encs(&m.conversation.rows())),
             ("heal_cooldown", encs(&m.heal.rows())),
             ("last_position", encs(&m.last_position.rows())),
+            ("encounter_budget", encs(&m.budget.rows())),
             ("player_wallet", encs(&m.wallet.rows())),
             ("profile", encs(&m.profile.rows())),
             ("leaderboard_top", encs(&m.ladder.rows())),
@@ -3508,6 +3538,7 @@ mod character_move {
         ("player_conversation", Fate::Cleared),
         ("heal_cooldown", Fate::Moved),
         ("last_position", Fate::Moved),
+        ("encounter_budget", Fate::Moved),
         ("player_wallet", Fate::Moved),
         (
             "playtest_event",
@@ -3663,6 +3694,31 @@ mod character_move {
                 },
             }
         }
+    }
+
+    /// A caller holding only an encounter countdown owns no character: the move runs, and the
+    /// source's countdown replaces the caller's, one row under the caller.
+    #[test]
+    fn a_move_onto_a_caller_holding_only_a_countdown_replaces_it_wr261204_l5() {
+        let fx = fixture();
+        let m = moving_world(&fx);
+        let own = crate::schema::EncounterBudget {
+            identity: alice(),
+            budget: 7,
+            grace: 0,
+            armed: false,
+            seen_entity_id: BYSTANDER_ENTITY,
+            seen_zone: 3,
+            seen_lead_level: 40,
+        };
+        m.budget.seed(&own);
+        let (got, _) = alice_checks(&fx, spki_answer());
+        assert_eq!(got, Ok(true), "a lone countdown does not refuse the move");
+        assert_eq!(
+            encs(&m.budget.rows()),
+            encs(&[budget_row(alice())]),
+            "the source's countdown, under the caller alone"
+        );
     }
 
     /// The row writes of one move of a source holding 100 monsters (each with its twin), 5

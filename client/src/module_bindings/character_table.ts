@@ -13,6 +13,7 @@ import {
   Direction,
   ActionState,
   MoveInput,
+  EncounterHint,
 } from "./types";
 
 
@@ -35,4 +36,7 @@ export default __t.row({
   ackedSeq: __t.u64().name("acked_seq"),
   writtenAtMs: __t.i64().name("written_at_ms"),
   held: __t.bool(),
+  get encounterHint() {
+    return __t.option(EncounterHint).name("encounter_hint");
+  },
 });

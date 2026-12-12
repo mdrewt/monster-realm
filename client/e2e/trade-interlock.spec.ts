@@ -21,8 +21,8 @@ import { awaitTacticalActive, closeAll, fleeByButtons, readWorld, walkTo } from 
 //       `challenge_pvp` (server-module/src/pvp.rs: every party monster passes
 //       `guards::reject_if_monster_locked`, which refuses a monster on one of the caller's
 //       confirmed session sides with `REJECT_MONSTER_IN_TRADE`, guards.rs). The same guard gates
-//       `tactics::stage_side` (the deploy) and `tactics::start_wild_tactical`; a wild start's
-//       refusal is swallowed by the movement tick and reaches no client, so the grass walk is used
+//       `tactics::stage_side` (the deploy) and `tactics::wild_preflight`; a wild start's
+//       refusal is swallowed by the encounter countdown and reaches no client, so the grass walk is used
 //       only on the UNCONFIRMED side, where it must open a battle.
 //   (2) IN-BATTLE: a monster in an ongoing battle cannot be offered: `set_trade_offer` runs
 //       game-core `check_offer_eligibility`, whose `MonsterInBattle` reads

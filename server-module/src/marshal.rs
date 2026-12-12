@@ -126,8 +126,8 @@ pub(crate) fn encounter_rows_from_table(table: &game_core::EncounterTable) -> En
 }
 
 // `convert` seam: inverse of `encounter_rows_from_table` — rebuild the pure
-// `game_core::EncounterTable` from the private `EncounterRow` so the tick's
-// encounter trigger can call `resolve_encounter` (the SSOT trigger decision).
+// `game_core::EncounterTable` from the private `EncounterRow` so the encounter
+// countdown can price a step with `encounter_step_cost` (the SSOT cost rule).
 // Pure, no `ctx`. Slot `i` of `kind_rates` is the rate of `EncounterKind::RATED[i]`;
 // a row with fewer slots leaves the later kinds unlisted (rate 0), and a row with
 // more slots than there are kinds is refused, since no kind owns the extra rate.

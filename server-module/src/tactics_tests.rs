@@ -680,6 +680,7 @@ impl World<'_> {
             acked_seq: 0,
             written_at_ms: 0,
             held: false,
+            encounter_hint: None,
         });
         self.intents.seed(&crate::schema::MoveIntent {
             entity_id,
@@ -2290,7 +2291,7 @@ fn start_refuses_bad_packs_busy_or_unfit_parties_and_writes_nothing_bt8_2() {
             }
         },
     );
-    assert_start_refused("no party", None, fault("no party monster"), |_, _| {});
+    assert_start_refused("no party", None, routine("no party monster"), |_, _| {});
     assert_start_refused(
         "party monster in a trade",
         None,
@@ -9438,6 +9439,7 @@ fn npd_join_queued(
         acked_seq: seq,
         written_at_ms: 0,
         held: false,
+        encounter_hint: None,
     });
     w.intents.seed(&npd_intent(entity_id, queue, seq));
 }
@@ -9464,7 +9466,44 @@ fn npd_tick_world(fx: &Fixture) -> World<'_> {
     let w = world(fx);
     let _ = fx.table_keyed::<Player, u64>("player", "entity_id", |r| r.entity_id);
     let _ = fx.table_keyed::<Character, u32>("character", "zone_id", |r| r.zone_id);
+    let _ = fx.table_keyed::<crate::schema::EncounterBudget, u64>(
+        "encounter_budget",
+        "seen_entity_id",
+        |r| r.seen_entity_id,
+    );
+    let _ = npd_budgets(fx);
     w
+}
+
+/// The `encounter_budget` table, keyed by its owner.
+fn npd_budgets(fx: &Fixture) -> Handle<'_, crate::schema::EncounterBudget> {
+    fx.table::<crate::schema::EncounterBudget>("encounter_budget", "identity", |r| r.identity)
+        .writable()
+        .unique()
+}
+
+/// Ready `who`'s encounter countdown to fire in zone 0: its player row carries `level` as its
+/// lead level, and its budget row, seen for its character there at that level, is armed with no
+/// grace and a budget of 1, so its next costed step it can battle on starts a wild battle.
+fn npd_ready_to_fire(fx: &Fixture, w: &World<'_>, who: Identity, level: u8) {
+    let mut p = w
+        .players
+        .rows()
+        .into_iter()
+        .find(|p| p.identity == who)
+        .expect("the walker's player row");
+    assert_eq!(w.players.remove(who), 1, "the player row is re-seeded");
+    p.lead_level = level;
+    w.players.seed(&p);
+    npd_budgets(fx).seed(&crate::schema::EncounterBudget {
+        identity: who,
+        budget: 1,
+        grace: 0,
+        armed: true,
+        seen_entity_id: p.entity_id,
+        seen_zone: crate::ZONE_0,
+        seen_lead_level: level,
+    });
 }
 
 /// Replace zone 0's shipped encounter row with an always-firing one-entry table (species 1, every
@@ -9715,8 +9754,9 @@ fn a_battle_start_inserts_no_move_intent_row_for_a_battler_without_one() {
     }
 }
 
-/// The same through the live path: a walker with a queued step onto grass (seq 9), the
-/// always-firing table and a one-monster party, once with a second input queued behind the grass
+/// The same through the live path: a walker with a queued step onto grass (seq 9), its encounter
+/// budget row ready to fire, the always-firing table and a one-monster party, once with a second
+/// input queued behind the grass
 /// step (leftover allowance 2) and once with none (leftover 0). One tick applies the step and
 /// starts exactly one battle with the walker in it, in ONE `character` write that carries the new
 /// tile, the queue left after the drained step and seq 9; the stored `move_intent` row then holds
@@ -9754,7 +9794,9 @@ fn a_battle_started_by_the_zone_tick_keeps_and_publishes_the_remaining_queue_and
         npd_always_firing(&w);
         npd_join_queued(&w, a(), 1, (from.x, from.y), queued, 9);
         npd_set_allowance(&w, 1, leftover);
-        w.seed_monster(&party_monster(a(), (11, 1, 0, 200)));
+        let lead = party_monster(a(), (11, 1, 0, 200));
+        w.seed_monster(&lead);
+        npd_ready_to_fire(&fx, &w, a(), lead.level);
         fx.reset_writes();
 
         npd_tick(&fx, T0);
@@ -9857,8 +9899,8 @@ fn a_refused_wild_start_leaves_the_players_queue_and_the_world_as_they_were_np_d
     }
 }
 
-/// A wild start refused through `movement_tick` (the late refusal: a zero-defense party): the
-/// step is applied, no battle row exists, and the walker's `move_intent` row is exactly the
+/// A wild start refused through `movement_tick` (the late refusal: a zero-defense party, its
+/// budget row ready to fire): the step is applied, no battle row exists, and the walker's `move_intent` row is exactly the
 /// post-drain queue the tick wrote (the second input still queued, seq 9 kept) with the leftover
 /// allowance 2 it had.
 ///
@@ -9882,6 +9924,7 @@ fn a_zone_tick_whose_wild_start_is_refused_keeps_the_post_drain_queue_np_d_1() {
     let mut m = party_monster(a(), (11, 1, 0, 200));
     m.stat_defense = 0;
     w.seed_monster(&m);
+    npd_ready_to_fire(&fx, &w, a(), m.level);
 
     npd_tick(&fx, T0);
     let to = from.step(dir);

@@ -1422,6 +1422,11 @@ of the newest own row in the store, and the last sequence number sent less the s
 
 Three is the most, in 7 walks of 400, all on the uneven links, for 2 to 8 frames a cell.
 
+The countdown as built (`wr261204-l`, protocol 14) takes that 3 as `ENCOUNTER_HORIZON`. The pair
+was not run on it: how often a walk on these links is refused `"effect pending"` (a step onto an
+encounter tile whose slot starts more than 150 ms ahead holds the next input until it is due),
+and whether the hint a walker's page holds names the input a battle starts on, are not measured.
+
 ### Not run on the pair
 
 - **A door.** The rig has no door row: the effect lead at a door, a door step after a stall, a

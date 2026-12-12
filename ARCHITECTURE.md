@@ -223,10 +223,10 @@ writes:
 
 | Module | Reducers |
 |---|---|
-| `movement` | `join_game`, `enqueue_move`, `set_move`, `clear_queue`, `release_move`, scheduled `movement_tick` (the encounter trigger opens a tactical wild battle through `tactics::start_wild_tactical`) |
+| `movement` | `join_game`, `enqueue_move`, `set_move`, `clear_queue`, `release_move`, scheduled `movement_tick` (the encounter countdown, `movement::count_down`, opens a tactical wild battle through `tactics::wild_preflight` and `tactics::start_wild_prepared`) |
 | `battle` | no reducers since bt-17 (BT17.1): the 1v1 start and per-turn action reducers are deleted; the module keeps the write-back, terminal-sweep, faint-penalty and disconnect helpers the tactical settle funnel and the account lifecycle call |
 | `taming` | dev-only `grant_bait`; the tactical recruit's insert (`insert_recruited`, called from `tactics.rs`'s recruit hook) — the 1v1 `attempt_recruit` is deleted since bt-17 |
-| `tactics` | `deploy_units`, `submit_queue`, `cancel_queue`, `forfeit`, scheduled `tactical_deadline_fire`, `tactical_advance` and `battle_gc`; its two `pub(crate)` writers `start_wild_tactical` (called by `movement_tick`) and `start_pvp_tactical` (called by `accept_challenge`) are the only places a battle is created |
+| `tactics` | `deploy_units`, `submit_queue`, `cancel_queue`, `forfeit`, scheduled `tactical_deadline_fire`, `tactical_advance` and `battle_gc`; its two `pub(crate)` writers `start_wild_prepared` (called by the encounter countdown in `movement`) and `start_pvp_tactical` (called by `accept_challenge`) are the only places a battle is created |
 | `tactics_settle` | no reducers: the one terminal settlement `tactics::finish` calls (reward ledger, faint penalty, prior-terminal sweep, `battle_summary`) |
 | `raising` | `care`, `train`, `essence_train`, `consume_crystalized_essence`, `heal_party` |
 | `evolution` | `evolve`, `ack_evolution_notices` |
@@ -344,7 +344,7 @@ holds no direction any more, clears `held` in one `move_intent` write and cancel
 nothing held it writes nothing. A battle start (`grant_lock_allowance`) and an `arrive` clear it
 too. Every tick publishes `character.held` (`held` is set and the tick's time is at most
 `held_until_ms`) in the character's one write, changed rows only; on a step, after the encounter
-roll, so a wild battle the step starts is published not held with its position. A watcher reads
+countdown, so a wild battle the step starts is published not held with its position. A watcher reads
 it to end a remote's continued walk (Rendering).
 
 A zone has an interval schedule row that runs `movement_tick` every `STEP_MS` only
@@ -362,7 +362,7 @@ still hold a row from before keep ticking if occupied and disarm on their next t
 not.
 
 A tick drains at most one move per character through `game_core::apply_move`, moves NPCs
-with `npc_decide`, and rolls wild encounters. `npc_decide` (`game-core/src/npc/rules.rs:105`)
+with `npc_decide`, and runs the encounter countdown of a step it applies or of a deferred one that came due. `npc_decide` (`game-core/src/npc/rules.rs:105`)
 never answers a step onto shallow water: its wander set leaves such a tile out, and an NPC
 outside its radius whose way home leads into shallow water stays where it stands for as long
 as that tile is in the way. `apply_move` gives `MoveInput::Face` two arms: a
@@ -385,10 +385,10 @@ up to one tick after the input was accepted, and every other client receives one
 `character` update per step. A battle start keeps each battler's private queue and its seq
 and sets `move_intent.lock_allowance` to `MAX_INPUTS_IN_FLIGHT` minus the queue's length, never
 below 0 (`movement::grant_lock_allowance`, rule `game_core::lock_allowance`, from
-`tactics::start_wild_tactical` and `tactics::start_pvp_tactical`), writing no public row under
+`tactics::start_wild_prepared` and `tactics::start_pvp_tactical`), writing no public row under
 `Tick`;
 the allowance is never published. The tick writes a drained step's
-`move_intent` row, then decides its wild encounter, then writes that step's `character` row, so
+`move_intent` row, then runs its encounter countdown, then writes that step's `character` row, so
 a wild battle it starts sets the allowance on the stored row from the queue that remains (the
 start reads that row) and is published with that queue in the same update. During a battle `enqueue_move` and
 `set_move` admit an input only while the caller's allowance is above 0; an admitted input takes one
@@ -396,7 +396,7 @@ in the same `move_intent` write and, under `Tick`, writes nothing else (under `A
 is published as a `move_event` like any other, and no stop follows it). With none left they refuse, before the seq
 guard and before any write; `clear_queue` stays allowed and does not change the allowance. The
 tick drains a battler's queue like anyone else's, one input a tick, but a battler's step starts no
-wild battle and draws nothing from the random stream. So after a start a battler moves at most
+wild battle: the countdown's preflight (`tactics::wild_preflight`) refuses it. So after a start a battler moves at most
 `MAX_INPUTS_IN_FLIGHT` tiles in all, and its avatar comes to rest on the tile its inputs aimed at,
 unless its battle ends in a whiteout (below);
 the server queue cap equals that bound (a compile-time assert in game-core). Quality-Time accrues in
@@ -413,8 +413,10 @@ A step in the previous step's direction that
 arrives up to `ALLOW_MS` (50 ms) after the previous slot's end starts at that end, and any
 other move starts at the later of that end and now. A slot that would start more than
 `TOO_EARLY_MS` (550 ms) ahead is refused `"too early"`, and an input sent while a relocation
-waits `"relocating"`. The step's encounter is rolled in that call, after the Quality Time
-accrual. A step onto a warp tile arrives in that call (`movement::arrive`) when its slot starts
+waits `"relocating"`. The step's encounter countdown runs in that call, after the Quality Time
+accrual, when its slot starts within `EFFECT_LEAD_MS`; a costed step that starts later is
+recorded as `pending_effect` (`Encounter`) and counted by the first tick or accepted input at
+or after its due time, and an input before then is refused `"effect pending"`. A step onto a warp tile arrives in that call (`movement::arrive`) when its slot starts
 within `EFFECT_LEAD_MS` (150 ms); one that starts later is recorded as
 `move_intent.pending_effect` and arrives at the first tick or accepted input at or after
 `game_core::effect_due_ms`, an input before then being refused `"effect pending"`. The tick
@@ -423,7 +425,7 @@ its slot runs and `Idle` from its end, and the slot's start as `move_started_at_
 start counts the moves that start after it (`game_core::future_slots`) where the queue path
 counts the queue. The range and reach checks and the position a disconnect saves read the
 private tile (`guards::standing`); a range-gated action is refused `"moving"` while a party's
-latest slot starts more than `EFFECT_LEAD_MS` ahead or it owes a warp; and
+latest slot starts more than `EFFECT_LEAD_MS` ahead or it owes a warp or an encounter countdown; and
 `last_position.ready_at_ms` carries the latest slot's end into the next join, whose first move
 is dated no earlier. A row that holds queued inputs stays on the queue path until they drain.
 Under `Tick` none of this runs: no row holds walk state, `guards::standing` is the `character`
@@ -444,7 +446,7 @@ as `Move`, `Turn`, `Bump` or `Jump`. The row's `from` is the tile the move start
 character that has stepped since its press (`move_intent.stepped_since_press`) and whose hold
 has not lapsed (a lapsed one is published by the tick's `held = false` alone):
 `StopReleased` from `release_move`, `StopLock` and `StopEncounter` from `grant_lock_allowance`
-(`tactics::start_pvp_tactical` and `start_wild_tactical` name the kind), `StopWarp` where a
+(`tactics::start_pvp_tactical` and `start_wild_prepared` name the kind), `StopWarp` where a
 warp is taken, in the zone the character leaves. A stop's `from` is the tile the character
 stops on and `from_slot_ms` the end of its latest slot. A tap that only turns publishes its
 `Turn` and no stop. Each character has a token bucket, kept on its `move_intent` row as a debt
@@ -510,7 +512,7 @@ call, by the tick or by `request_relocation`.
 ### Battles, trades and the rest
 
 - **PvE.** A wild encounter opens a tactical wild battle
-  (`tactics::start_wild_tactical`) and stores each wild's individuality seed
+  (`tactics::start_wild_prepared`) and stores each wild's individuality seed
   in the private `battle_wild_unit` table; the battle's own seed lives in
   `battle_secret`. Turns resolve in `game-core`'s tactical engine from the stored
   seed. A recruit rebuilds the exact individual from the wild's seed at full HP,
@@ -1124,7 +1126,7 @@ part of the schema:
 | Private, owner-readable | `monster_pub`, `inventory`, `player_quest`, `player_wallet`, `player_conversation`, `account`, `pending_evolution_notice`, `export_bundle`, `world_binding`, `world_bind_nonce`, `world_account` | views `my_monster_pub`, `my_inventory`, `my_player_quest`, `my_wallet`, `my_conversation`, `my_account`, `my_pending_evolution_notices`, `my_export_bundle`, `my_world_binding`, `my_bind_nonce`, `my_world_account` |
 | Private, owner-readable (tactical) | `battle_queue`, `battle_deploy`, `player_formation` | views `my_battle_queue`, `my_battle_deploy`, `my_formation` |
 | Private, participant-readable | `battle`, `battle_tactical`, `battle_unit`, `battle_event`, `battle_clock`, `trade_session` | views `my_battle`, `my_tactical_battle`, `my_battle_units`, `my_battle_events`, `my_battle_clock` (either side, joined through `battle`), `my_trade_session` (opener or partner) |
-| Private, server only | `monster`, `encounter`, `battle_secret`, `battle_wild_unit`, `battle_summary`, `trade_session_snapshot`, `player_dialogue_state`, `heal_cooldown`, `last_position`, `guest_claim`, `player_session`, `world_access`, `world_admission`, `world_admission_attempt`, `world_name`, `world_allowlist`, all schedule tables | none |
+| Private, server only | `monster`, `encounter`, `battle_secret`, `battle_wild_unit`, `battle_summary`, `trade_session_snapshot`, `player_dialogue_state`, `heal_cooldown`, `last_position`, `guest_claim`, `player_session`, `encounter_budget`, `world_access`, `world_admission`, `world_admission_attempt`, `world_name`, `world_allowlist`, all schedule tables | none |
 
 A view takes only its context and filters on `ctx.sender()` through an index. That
 body is the whole security boundary.

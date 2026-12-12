@@ -136,10 +136,10 @@ pub(crate) fn refresh_lead_level(ctx: &ReducerContext, owner: Identity) {
     }
 }
 
-/// The text of `tactics::start_wild_tactical`'s refusal when the party has zero
+/// The text of `tactics::wild_preflight`'s refusal when the party has zero
 /// conscious monsters (a fainted party walking grass — normal gameplay, not a fault).
-/// The start classes it `WildStartRefusal::Routine`, so `movement_tick` neither logs it
-/// nor asks `movement::WILD_START_ERR_LIMITER`: a hostile client cannot saturate that
+/// The preflight classes it `WildStartRefusal::Routine`, so the encounter countdown neither
+/// logs it nor asks `movement::WILD_START_ERR_LIMITER`: a hostile client cannot saturate that
 /// limiter with this reason and mask genuine faults.
 pub(crate) const NO_CONSCIOUS_MONSTER_REASON: &str = "party has no conscious monster";
 
@@ -545,7 +545,7 @@ pub(crate) fn is_ongoing_wild_battle(b: &Battle, player: Identity) -> bool {
 /// disconnect would otherwise leave an `Ongoing` `battle` row forever —
 /// soft-locking the returning player out of any new battle
 /// (`is_in_ongoing_battle`'s player arm has no WILD exclusion, so any lingering
-/// `Ongoing` row blocks `tactics::start_wild_tactical`).
+/// `Ongoing` row blocks `tactics::wild_preflight`).
 ///
 /// Resolution = **auto-flee**: the flee write-back this path owns
 /// (`write_back_battle_results` — persists damaged HP clamped to `stat_hp`, no XP

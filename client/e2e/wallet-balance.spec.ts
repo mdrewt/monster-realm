@@ -106,7 +106,7 @@ import {
 //   walkable and grass-free. In zone 0 (2,3), (2,4) and row y=5 (x=1..6) are floor (A's lane to the elder post), and
 //   column x=1 is clean floor for y=1..5; warp at zone 0 (1,5) <-> zone 1 (1,5) (qf-15 moved
 //   the pair off elder_oak's home tile (5,5)). Verified tile-by-tile, all grass-free (an
-//   encounter roll happens only on STEPPING ONTO a '~' tile, so a grass-free route cannot
+//   wild battle starts only on STEPPING ONTO a '~' tile, so a grass-free route cannot
 //   start a battle):
 //     A: zone 0 spawn (1,1) → the elder TALK POST (4,5) = S,S,E,S,S,E,E (facing East):
 //        (1,2),(1,3),(2,3),(2,4),(2,5),(3,5),(4,5) — beside the warp (1,5), never on it
