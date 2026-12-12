@@ -1598,8 +1598,8 @@ export class AuthoritativeStore {
    *  rebuilt fresh by every `pendingEvolutionNoticeRowToStore` call, and the one-level
    *  compare reports every one of them as changed — the render storm already seen in
    *  the sibling battle reconcile. This reconcile runs on a batch where its view is dirty,
-   *  and a snapshot or rebuild without a reset, or a row-handler throw, re-delivers an
-   *  unchanged row, so an unchanged re-delivery must cost no listener wake. */
+   *  and a row-handler throw re-delivers an unchanged row, so an unchanged re-delivery must
+   *  cost no listener wake. */
   reconcileEvolutionNoticesFromView(rows: readonly StorePendingEvolutionNotice[]): void {
     const next = rows[0];
     const prev = this.#ownEvolutionNotices;

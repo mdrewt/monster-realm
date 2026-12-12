@@ -27,8 +27,8 @@ export const RECONNECT_MAX_DELAY_MS = 30_000;
  * caller counts it as failed. One attempt is a credential resolve (a network call with no
  * timeout of its own), the socket open, the protocol and content checks and the base snapshot.
  * WHY 30_000: an attempt that needs longer than its budget can never connect, however often it
- * is retried, so the budget is several times what a healthy attempt takes; a stalled attempt
- * waiting this long is the price.
+ * is retried, so the budget errs long; a stalled attempt waiting this long is the price. The
+ * value is a judgement, not a measurement of snapshot times on slow links.
  */
 export const RECONNECT_ATTEMPT_TIMEOUT_MS = 30_000;
 

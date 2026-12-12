@@ -783,7 +783,10 @@ adapter drives. After `n` failed attempts in a row, the next attempt waits `min(
 account session, an unreachable auth service) until the player retries or continues anonymously,
 and a refusal by the protocol or content check, which lasts until reload. Every build path starts an attempt,
 and every attempt that fails climbs exactly one rung, whether it ends in a connect error, a drop
-after the socket opened, or both in either order. A failed attempt is marked, so a second event
+after the socket opened, both in either order, or the attempt's 30 s watchdog expiring before its
+base subscription applies. An attempt replaces the previous build (socket closed, rows wiped,
+pending rebuild cancelled; over a connected link, input frozen at once). A failed attempt is
+marked, so a second event
 for the same failure changes nothing. Only an applied subscription resets the ladder. A drop from
 a connected link does not climb, so its first retry waits the base delay. The "connection lost"
 notice shows on the connected-to-disconnected edge only.
@@ -792,11 +795,14 @@ notice shows on the connected-to-disconnected edge only.
 restarting host often accepts the socket and drops it before the subscription applies. If only a
 connect error climbed, that client would retry every second for as long as the restart lasts. The
 SDK can report one drop as both an error and a close, so the ladder counts failed attempts, not
-failure events.
+failure events. An attempt that opens and stalls, or whose credential never resolves, reports
+nothing, so without a time budget the ladder stops. A superseded build left open, or an attempt
+over a link the policy still calls connected, retried every second unfrozen.
 
 **Rules out.** Resetting the ladder when the socket opens, or on anything but an applied
 subscription; climbing once per failure event; a build path that does not start an attempt; a
-give-up rung on the ladder.
+give-up rung on the ladder; an attempt with no time budget; a superseded build left with an open
+socket; an attempt that leaves the link `connected`.
 
 The policy module and the build paths: `ARCHITECTURE.md` "Connection and store".
 
@@ -2565,8 +2571,9 @@ The two indexes, the reads on each and the assert: `ARCHITECTURE.md` "Schema and
 
 **Decision.** The client rebuilds an owner view from the SDK cache only when that view is dirty. A
 view's own insert and delete handlers mark it; there is no update handler and no per-row store
-write. Every view is marked when the store is reset on a drop, after every connection build wires
-its tables, and first when the base subscription applies. A view is cleared once its reconcile
+write. Every view is marked when the store is reset (a drop, the start of an attempt, or an
+attempt's watchdog expiring) and when the base subscription applies; a connection build marks
+nothing. A view is cleared once its reconcile
 returns; a throw leaves that view, and the later dirty views of its try group, dirty for the next
 batch. Every non-view row handler is wrapped so that a throw marks every view, schedules the flush
 and rethrows.
