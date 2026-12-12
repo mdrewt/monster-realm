@@ -1,0 +1,42 @@
+// Puts a page's SpacetimeDB connection on a rig cell's link: every WebSocket the page opens is
+// relayed through one pair of the link's delay lanes (scripts/net-profiles.mjs), page-to-server
+// messages on `up` and server-to-page messages on `down`. The lanes own every timer and clock
+// read; this file only wires sockets to them.
+import type { Page } from '@playwright/test';
+import type { ProfileLink } from '../../scripts/net-profiles.mjs';
+
+/**
+ * Routes every WebSocket of `page` whose URL matches `url` through one lane pair of `link`. When
+ * either side of a socket closes, the other side is closed with the same code and reason, and a
+ * message of that socket still waiting in a lane is dropped; a later socket of the page uses the
+ * same pair.
+ */
+export async function routeThroughLink(
+  page: Pick<Page, 'routeWebSocket'>,
+  link: Pick<ProfileLink, 'lanes'>,
+  url: string | RegExp = /.*/,
+): Promise<void> {
+  const { up, down } = link.lanes();
+  await page.routeWebSocket(url, (ws) => {
+    const server = ws.connectToServer();
+    let open = true;
+    ws.onMessage((message) => {
+      up.send(() => {
+        if (open) server.send(message);
+      });
+    });
+    server.onMessage((message) => {
+      down.send(() => {
+        if (open) ws.send(message);
+      });
+    });
+    ws.onClose((code, reason) => {
+      open = false;
+      server.close({ code, reason });
+    });
+    server.onClose((code, reason) => {
+      open = false;
+      ws.close({ code, reason });
+    });
+  });
+}

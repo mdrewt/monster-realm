@@ -1,14 +1,17 @@
 // Link traces: the file format and its check, the round-trip-to-one-way conversion, the seeded
-// transforms and the in-order replay lane. A trace is a header of labels and numbers plus rows of
-// [ms since start, delay in ms]; it never holds an address, a host name, a URL or a wall-clock
-// time. Runbook: docs/net-capture.md. Plain Node 24, no dependencies.
+// transforms, the seeded generators of the synthetic profiles, the in-order replay lane and the
+// per-walk replay of a profile on both pages of a rig cell. A trace is a header of labels and
+// numbers plus rows of [ms since start, delay in ms]; it never holds an address, a host name, a
+// URL or a wall-clock time. Runbooks: docs/net-capture.md (recording), docs/remote-timeline.md
+// "Link profiles" (the synthetic set and its replay). Plain Node 24, no dependencies.
 //
 //   node scripts/net-profiles.mjs convert <rtt.json> --split half|up|down --out-up <f> --out-down <f>
 //   node scripts/net-profiles.mjs transform <src.json> --transform <name> --param k=v … --seed N
 //       [--with <second.json>] --out <f>
 //   node scripts/net-profiles.mjs check [dir]
+//   node scripts/net-profiles.mjs profiles [dir]     writes the synthetic set (profileSpecs)
 import { createHash } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { pathToFileURL } from 'node:url';
@@ -66,6 +69,7 @@ const HEADER = [
   ['sourceSha256', false, isSha],
   ['source2Sha256', false, isSha],
   ['transform', false, oneOf('scale', 'shift', 'stretch', 'splice', 'stall', 'step')],
+  ['generator', false, oneOf('steady', 'heavy-tail', 'bursty', 'ramp', 'loss-stall', 'step')],
   ['params', false, isPlain],
   ['seed', false, intRange(0, MAX_SEED)],
 ];
@@ -80,6 +84,16 @@ const PARAMS = {
   splice: ['segmentMs'],
   stall: ['atMs', 'holdMs'],
   step: ['atMs', 'deltaMs'],
+};
+
+/** Each generator's parameters (its own table: the generator `step` is not the transform). */
+const GENERATOR_PARAMS = {
+  steady: ['baseMs', 'jitterMs'],
+  'heavy-tail': ['baseMs', 'jitterMs', 'spikeProb', 'tailScaleMs', 'tailAlpha', 'capMs'],
+  bursty: ['goodMs', 'badMs', 'jitterMs', 'meanGoodMs', 'meanBadMs'],
+  ramp: ['baseMs', 'peakMs', 'restMs', 'riseMs', 'fallMs', 'jitterMs'],
+  'loss-stall': ['baseMs', 'jitterMs', 'minHoldMs', 'maxHoldMs', 'meanGapMs'],
+  step: ['baseMs', 'jitterMs', 'atMs', 'deltaMs'],
 };
 
 /** Text shapes that must never sit in a label or a file name, by kind. */
@@ -134,19 +148,34 @@ function headerProblems(h) {
     for (const k of ['sourceSha256', 'params', 'seed']) {
       if (!has(k)) out.push(`cross-key: transform needs ${k}`);
     }
-  } else {
+  } else if (!has('generator')) {
     for (const k of ['params', 'seed']) {
-      if (has(k)) out.push(`cross-key: ${k} needs transform`);
+      if (has(k)) out.push(`cross-key: ${k} needs transform or generator`);
     }
   }
   if (has('source2Sha256') !== (h.transform === 'splice')) {
     out.push('cross-key: source2Sha256 goes with splice only');
   }
-  if (isPlain(h.params) && Object.hasOwn(PARAMS, h.transform)) {
-    const want = PARAMS[h.transform];
+  if (has('generator')) {
+    for (const k of ['params', 'seed']) {
+      if (!has(k)) out.push(`cross-key: generator needs ${k}`);
+    }
+    for (const k of ['transform', 'split', 'sourceSha256', 'source2Sha256']) {
+      if (has(k)) out.push(`cross-key: generator goes without ${k}`);
+    }
+    if (h.network !== 'synthetic' || h.mode !== 'synthetic') {
+      out.push('cross-key: generator needs network and mode synthetic');
+    }
+    if (h.direction !== 'up' && h.direction !== 'down') {
+      out.push('cross-key: generator needs direction up or down');
+    }
+  }
+  const [table, name] = has('transform') ? [PARAMS, h.transform] : [GENERATOR_PARAMS, h.generator];
+  if (isPlain(h.params) && typeof name === 'string' && Object.hasOwn(table, name)) {
+    const want = table[name];
     const got = Object.keys(h.params);
     if (got.length !== want.length || !want.every((k) => got.includes(k))) {
-      out.push(`cross-key: ${h.transform} params are ${want.join(', ')}`);
+      out.push(`cross-key: ${name} params are ${want.join(', ')}`);
     }
     for (const [k, v] of Object.entries(h.params)) {
       if (!isNum(v) || Math.abs(v) > MAX_PARAM) out.push(`type: params ${quote(k)}`);
@@ -396,15 +425,17 @@ export function sampleDelay(trace, traceMs) {
  */
 export function createLane({
   trace,
-  startMs,
-  offsetMs = 0,
+  startMs: firstStartMs,
+  offsetMs: firstOffsetMs = 0,
   now = () => performance.now(),
   setTimer = setTimeout,
   clearTimer = clearTimeout,
 }) {
-  if (!Number.isFinite(startMs) || !Number.isFinite(offsetMs)) {
+  if (!Number.isFinite(firstStartMs) || !Number.isFinite(firstOffsetMs)) {
     throw new Error('createLane needs finite startMs and offsetMs');
   }
+  let startMs = firstStartMs;
+  let offsetMs = firstOffsetMs;
   const problems = traceProblems(trace);
   if (problems.length > 0) throw new Error(`not a valid trace:\n  ${problems.join('\n  ')}`);
   const queue = [];
@@ -436,6 +467,19 @@ export function createLane({
       arm();
       return deliverAt;
     },
+    /**
+     * Later sends read the trace from `newOffsetMs` at `newStartMs`. Queued messages keep their
+     * delivery times, and a later message is still never delivered before an earlier one.
+     */
+    restart(newStartMs, newOffsetMs) {
+      if (!Number.isFinite(newStartMs) || !Number.isFinite(newOffsetMs)) {
+        throw new Error('restart needs finite startMs and offsetMs');
+      }
+      startMs = newStartMs;
+      offsetMs = newOffsetMs;
+    },
+    /** The delivery time of the last message sent so far; -Infinity before any. */
+    pendingUntil: () => last,
     close() {
       closed = true;
       if (timer !== null) clearTimer(timer);
@@ -443,6 +487,402 @@ export function createLane({
       queue.length = 0;
     },
   };
+}
+
+/** The trace time walk `k` starts reading from: (k × windowMs) mod durationMs. */
+export function walkOffsetMs(k, windowMs, durationMs) {
+  if (!Number.isInteger(k) || k < 0) throw new Error('a walk number is a non-negative integer');
+  if (
+    !(Number.isFinite(windowMs) && windowMs > 0 && Number.isFinite(durationMs) && durationMs > 0)
+  ) {
+    throw new Error('walkOffsetMs needs windowMs and durationMs above 0');
+  }
+  return (k * windowMs) % durationMs;
+}
+
+/**
+ * One rig cell's link: a profile's up and down traces replayed on every page's lane pair, all
+ * restarted at one instant per walk, so a message sent x ms after walk k's start takes
+ * sampleDelay(trace, k × windowMs + x) on either page, in any run. The in-order rule can still
+ * hold a walk's first messages behind one queued before it; `startWalk` reports by how much.
+ */
+export function createProfileLink({
+  profile,
+  now = () => performance.now(),
+  setTimer = setTimeout,
+  clearTimer = clearTimeout,
+}) {
+  const traces = { up: profile.up, down: profile.down };
+  walkOffsetMs(0, profile.windowMs, 1);
+  const pairs = [];
+  const reading = { startMs: now(), up: 0, down: 0 };
+  return {
+    /** A fresh pair of lanes for one page, reading the walk in progress as the earlier pairs do. */
+    lanes() {
+      const lane = (side) =>
+        createLane({
+          trace: traces[side],
+          startMs: reading.startMs,
+          offsetMs: reading[side],
+          now,
+          setTimer,
+          clearTimer,
+        });
+      const pair = { up: lane('up'), down: lane('down') };
+      pairs.push(pair);
+      return pair;
+    },
+    startWalk(k, atMs = now()) {
+      const up = walkOffsetMs(k, profile.windowMs, traces.up.header.durationMs);
+      const down = walkOffsetMs(k, profile.windowMs, traces.down.header.durationMs);
+      if (!Number.isFinite(atMs) || atMs > now()) {
+        throw new Error('a walk starts at a finite instant, never in the future');
+      }
+      let carriedMs = 0;
+      for (const pair of pairs) {
+        for (const side of ['up', 'down']) {
+          carriedMs = Math.max(carriedMs, pair[side].pendingUntil() - atMs);
+          pair[side].restart(atMs, side === 'up' ? up : down);
+        }
+      }
+      Object.assign(reading, { startMs: atMs, up, down });
+      return { k, atMs, upOffsetMs: up, downOffsetMs: down, carriedMs };
+    },
+    close() {
+      for (const pair of pairs) {
+        pair.up.close();
+        pair.down.close();
+      }
+    },
+  };
+}
+
+// ---- the synthetic profiles ----
+
+const atLeast = (lo) => (v) => v >= lo;
+/** Range rules beyond "every …Ms but deltaMs is ≥ 0": [parameter, check(value, params, ctx), rule]. */
+const GENERATOR_RANGES = {
+  steady: [],
+  'heavy-tail': [
+    ['spikeProb', (v) => v >= 0 && v <= 1, 'is within 0..1'],
+    ['tailScaleMs', (v) => v > 0, 'is above 0'],
+    ['tailAlpha', (v) => v === 1 || v === 2, 'is 1 or 2'],
+    ['capMs', (v, p) => v >= p.tailScaleMs, 'is at least tailScaleMs'],
+  ],
+  bursty: [
+    ['meanGoodMs', (v, _p, c) => v >= c.period, 'is at least one send period'],
+    ['meanBadMs', (v, _p, c) => v >= c.period, 'is at least one send period'],
+  ],
+  ramp: [
+    ['peakMs', (v, p) => v >= p.baseMs, 'is at least baseMs'],
+    ['restMs', (v, p) => v + p.riseMs + p.fallMs > 0, 'plus riseMs plus fallMs is above 0'],
+  ],
+  'loss-stall': [
+    ['minHoldMs', (v, _p, c) => v >= c.period, 'is at least one send period'],
+    ['maxHoldMs', (v, p) => v >= p.minHoldMs, 'is at least minHoldMs'],
+    ['meanGapMs', (v, _p, c) => v >= c.period, 'is at least one send period'],
+  ],
+  step: [
+    ['atMs', (v, _p, c) => v < c.durationMs, 'is before durationMs'],
+    ['deltaMs', (v, p) => atLeast(-p.baseMs)(v), 'keeps the delay at or above 0'],
+  ],
+};
+
+/**
+ * Each shape returns delay(t, i, j): t the sample's instant, i its index, j its jitter. `draw` is
+ * the structure stream; a shape takes a fixed number of draws per sample (or per stall), so one
+ * parameter never shifts another's draws.
+ */
+const SHAPES = {
+  steady: (p) => (_t, _i, j) => p.baseMs + j,
+  'heavy-tail': (p, draw) => (_t, _i, j) => {
+    const coin = draw();
+    const v = draw();
+    if (coin >= p.spikeProb) return p.baseMs + j;
+    // A truncated Pareto tail of index tailAlpha: tailScaleMs / v^(1/alpha), at most capMs.
+    return p.baseMs + j + Math.min(p.capMs, p.tailScaleMs / (p.tailAlpha === 1 ? v : Math.sqrt(v)));
+  },
+  bursty: (p, draw, { period }) => {
+    let bad = false;
+    return (_t, _i, j) => {
+      const level = bad ? p.badMs : p.goodMs;
+      if (draw() < period / (bad ? p.meanBadMs : p.meanGoodMs)) bad = !bad;
+      return level + j;
+    };
+  },
+  ramp: (p, draw) => {
+    const cycle = p.restMs + p.riseMs + p.fallMs;
+    const phase = draw() * cycle;
+    const span = p.peakMs - p.baseMs;
+    return (t, _i, j) => {
+      const x = (t + phase) % cycle;
+      if (x < p.restMs) return p.baseMs + j;
+      if (x < p.restMs + p.riseMs) return p.baseMs + (span * (x - p.restMs)) / p.riseMs + j;
+      return p.peakMs - (span * (x - p.restMs - p.riseMs)) / p.fallMs + j;
+    };
+  },
+  'loss-stall': (p, draw, { period, durationMs }) => {
+    // Stalls on the sample grid, as [first held sample, first sample after the hold].
+    const periods = (ms) => Math.round(ms / period);
+    const stalls = [];
+    for (let end = 0; ; ) {
+      const start = end + periods((0.5 + draw()) * p.meanGapMs);
+      end = start + Math.max(1, periods(p.minHoldMs + draw() * (p.maxHoldMs - p.minHoldMs)));
+      if (end * period > durationMs) break;
+      stalls.push([start, end]);
+    }
+    let next = 0;
+    return (_t, i, j) => {
+      while (next < stalls.length && stalls[next][1] <= i) next += 1;
+      const held = next < stalls.length && stalls[next][0] <= i;
+      // Everything sent in a hold is due together when it ends.
+      return held ? p.baseMs + (stalls[next][1] - i) * period : p.baseMs + j;
+    };
+  },
+  step: (p) => (t, _i, j) => p.baseMs + j + (t >= p.atMs ? p.deltaMs : 0),
+};
+
+/** A second seeded stream for a shape's own draws, apart from the per-sample jitter draws. */
+const STRUCTURE_STREAM = 0x9e3779b9;
+
+function checkGeneratorSpec({ generator, params, seed, direction, durationMs, rateHz }) {
+  if (typeof generator !== 'string' || !Object.hasOwn(GENERATOR_PARAMS, generator)) {
+    throw new Error(`unknown generator ${quote(generator)}`);
+  }
+  const want = GENERATOR_PARAMS[generator];
+  if (!isPlain(params)) throw new Error('params must be an object');
+  const got = Object.keys(params);
+  if (got.length !== want.length || !want.every((k) => got.includes(k))) {
+    throw new Error(`${generator} takes exactly ${want.join(', ')}`);
+  }
+  for (const k of want) {
+    if (!isNum(params[k]) || Math.abs(params[k]) > MAX_PARAM) {
+      throw new Error(`param ${k} must be a finite number with at most 3 decimals`);
+    }
+    if (k.endsWith('Ms') && k !== 'deltaMs' && params[k] < 0) {
+      throw new Error(`param ${k} must be at least 0`);
+    }
+  }
+  if (!intRange(0, MAX_SEED)(seed)) throw new Error('seed must be an integer 0..4294967295');
+  if (direction !== 'up' && direction !== 'down') throw new Error('direction must be up or down');
+  if (!(isNum(durationMs) && durationMs > 0 && isNum(rateHz) && rateHz > 0)) {
+    throw new Error('durationMs and rateHz must be numbers above 0');
+  }
+  const period = 1000 / rateHz;
+  if (round3(period) !== period) {
+    throw new Error('the send period must be a whole number of microseconds');
+  }
+  if (durationMs / period > MAX_ROWS) throw new Error('too many rows');
+  for (const [k, ok, rule] of GENERATOR_RANGES[generator]) {
+    if (!ok(params[k], params, { period, durationMs })) throw new Error(`param ${k} ${rule}`);
+  }
+  return period;
+}
+
+/**
+ * The canonical text of a synthetic trace: one sample per send period from the generator, its
+ * parameters and seed, all named in the header. The same spec gives the same bytes: the
+ * arithmetic is + − × ÷ and square root only, rounded to the format's precision.
+ */
+export function generateTrace(spec) {
+  if (!isPlain(spec)) throw new Error('generateTrace takes a spec object');
+  const period = checkGeneratorSpec(spec);
+  const { generator, params, seed, label, direction, durationMs, rateHz } = spec;
+  const jitter = mulberry32(seed);
+  const delayAt = SHAPES[generator](params, mulberry32((seed ^ STRUCTURE_STREAM) >>> 0), {
+    period,
+    durationMs,
+  });
+  const rows = [];
+  for (let i = 0; i * period < durationMs; i += 1) {
+    const t = round3(i * period);
+    rows.push([t, round3(delayAt(t, i, params.jitterMs * jitter()))]);
+  }
+  return serializeTrace({
+    header: {
+      format: FORMAT_VERSION,
+      label,
+      network: 'synthetic',
+      side: 'none',
+      timeOfDay: 'none',
+      route: 'none',
+      mode: 'synthetic',
+      direction,
+      linkLoad: 'idle',
+      rateHz,
+      durationMs,
+      toolVersion: 1,
+      cpuBusyPct: 0,
+      skipped: 0,
+      reconnects: 0,
+      generator,
+      params: { ...params },
+      seed,
+    },
+    rows,
+  });
+}
+
+/** A synthetic trace's text again, from its header's generator, parameters and seed alone. */
+export function regenerateTrace(text) {
+  const { header } = parseTrace(text);
+  if (!Object.hasOwn(header, 'generator')) throw new Error('the trace names no generator');
+  const { generator, params, seed, label, direction, durationMs, rateHz } = header;
+  return generateTrace({ generator, params, seed, label, direction, durationMs, rateHz });
+}
+
+const PROFILE_DURATION_MS = 120_000;
+const PROFILE_RATE_HZ = 20;
+const PROFILE_WINDOW_MS = 7000;
+const PROFILE_SEED_BASE = 1_204_000;
+const STALL_LINK = { baseMs: 40, jitterMs: 8 };
+/** Each synthetic profile's [generator, params] by direction; a loss stall holds the uplink only. */
+const PROFILE_SHAPES = {
+  'heavy-tail': both('heavy-tail', {
+    baseMs: 40,
+    jitterMs: 10,
+    spikeProb: 0.04,
+    tailScaleMs: 20,
+    tailAlpha: 1,
+    capMs: 400,
+  }),
+  bursty: both('bursty', {
+    goodMs: 30,
+    badMs: 150,
+    jitterMs: 15,
+    meanGoodMs: 6000,
+    meanBadMs: 2000,
+  }),
+  ramp: both('ramp', {
+    baseMs: 30,
+    peakMs: 180,
+    restMs: 4000,
+    riseMs: 3000,
+    fallMs: 3000,
+    jitterMs: 10,
+  }),
+  'loss-stall': {
+    up: ['loss-stall', { ...STALL_LINK, minHoldMs: 200, maxHoldMs: 400, meanGapMs: 5000 }],
+    down: ['steady', STALL_LINK],
+  },
+  step: both('step', { baseMs: 30, jitterMs: 10, atMs: 60_000, deltaMs: 90 }),
+};
+
+function both(generator, params) {
+  return { up: [generator, params], down: [generator, params] };
+}
+
+const SPLITS_OF_A_PROFILE = [
+  ['tuning', 'tuning'],
+  ['heldOut', 'held-out'],
+];
+
+/** The committed synthetic profiles: each one's walk window and its four files. */
+export const PROFILES = Object.freeze(
+  Object.keys(PROFILE_SHAPES).map((name) => {
+    const files = (tag) =>
+      Object.freeze({ up: `${name}-${tag}.up.json`, down: `${name}-${tag}.down.json` });
+    return Object.freeze({
+      name,
+      windowMs: PROFILE_WINDOW_MS,
+      tuning: files('tuning'),
+      heldOut: files('held-out'),
+    });
+  }),
+);
+
+/** Every committed synthetic file with the spec that generates it; each has its own seed. */
+export function profileSpecs() {
+  const out = [];
+  for (const [p, profile] of PROFILES.entries()) {
+    for (const [s, [split, tag]] of SPLITS_OF_A_PROFILE.entries()) {
+      for (const [d, direction] of ['up', 'down'].entries()) {
+        const [generator, params] = PROFILE_SHAPES[profile.name][direction];
+        out.push({
+          file: profile[split][direction],
+          spec: {
+            generator,
+            params: { ...params },
+            seed: PROFILE_SEED_BASE + 10 * p + 2 * s + d,
+            label: `${profile.name}-${tag}-${direction}`,
+            direction,
+            durationMs: PROFILE_DURATION_MS,
+            rateHz: PROFILE_RATE_HZ,
+          },
+        });
+      }
+    }
+  }
+  return out;
+}
+
+/** One profile's tuning or held-out traces, with each file's SHA-256 for the run log. */
+export function loadProfile(name, split, dir = PROFILES_DIR) {
+  const profile = PROFILES.find((p) => p.name === name);
+  if (profile === undefined) throw new Error(`unknown profile ${quote(name)}`);
+  if (split !== 'tuning' && split !== 'heldOut') throw new Error(`unknown split ${quote(split)}`);
+  const text = (direction) => readFileSync(join(dir, profile[split][direction]), 'utf8');
+  const [up, down] = [text('up'), text('down')];
+  return {
+    name,
+    split,
+    windowMs: profile.windowMs,
+    up: parseTrace(up),
+    down: parseTrace(down),
+    sha256: { up: sha256Hex(up), down: sha256Hex(down) },
+  };
+}
+
+/**
+ * The recorded one-way traces under `<dir>/recorded/` by the day rule: `d1-…` files are tuning,
+ * `d2-…` files held-out (docs/net-capture.md). Round-trip captures are not replayed, so not listed.
+ */
+export function recordedSplit(dir = PROFILES_DIR) {
+  const out = { tuning: [], heldOut: [] };
+  const recorded = join(dir, 'recorded');
+  if (!existsSync(recorded)) return out;
+  for (const name of readdirSync(recorded).sort()) {
+    const tags = name.split('.').slice(1);
+    if (tags.at(-1) !== 'json' || !(tags.includes('up') || tags.includes('down'))) continue;
+    const day = name.startsWith('d1-') ? out.tuning : name.startsWith('d2-') ? out.heldOut : null;
+    day?.push({ file: `recorded/${name}`, text: readFileSync(join(recorded, name), 'utf8') });
+  }
+  return out;
+}
+
+/**
+ * Why a held-out set is not independent of a tuning set, one line per held-out trace and kind:
+ * the same rows, a shared source (a trace's sources are its own hash and the source hashes its
+ * header names, so a transform of a tuning trace and two transforms of one session both count),
+ * or a shared generator seed. A chain through a trace in neither list is not seen.
+ */
+export function splitProblems({ tuning, heldOut }) {
+  const facts = (text) => {
+    const trace = parseTrace(text);
+    const h = trace.header;
+    return {
+      rows: sha256Hex(JSON.stringify(trace.rows)),
+      sources: [sha256Hex(serializeTrace(trace)), h.sourceSha256, h.source2Sha256].filter(Boolean),
+      seed: Object.hasOwn(h, 'generator') ? h.seed : undefined,
+    };
+  };
+  const tuned = tuning.map(facts);
+  const kinds = [
+    ['has the rows of tuning trace', (a, b) => a.rows === b.rows],
+    ['shares a source with tuning trace', (a, b) => a.sources.some((s) => b.sources.includes(s))],
+    [
+      'shares its seed with generated tuning trace',
+      (a, b) => a.seed !== undefined && a.seed === b.seed,
+    ],
+  ];
+  const out = [];
+  for (const [i, held] of heldOut.map(facts).entries()) {
+    for (const [what, same] of kinds) {
+      const j = tuned.findIndex((t) => same(held, t));
+      if (j !== -1) out.push(`held-out: trace ${i} ${what} ${j}`);
+    }
+  }
+  return out;
 }
 
 /** Checks every file under `dir` (recursively); a missing directory holds no files. */
@@ -492,6 +932,15 @@ function fileProblems(abs, rel, entry) {
   const problems = traceProblems(value);
   if (problems.length > 0) return [...out, ...problems];
   if (serializeTrace(value) !== text) out.push('canonical: not in the canonical form');
+  if (Object.hasOwn(value.header, 'generator')) {
+    try {
+      if (regenerateTrace(text) !== text) {
+        out.push('generated: does not regenerate from its header');
+      }
+    } catch (err) {
+      out.push(`generated: ${err.message}`);
+    }
+  }
   return out;
 }
 
@@ -573,7 +1022,16 @@ function main(argv) {
     console.log(`checked ${report.length} files`);
     return 0;
   }
-  throw usage('usage: net-profiles.mjs convert|transform|check …');
+  if (command === 'profiles') {
+    const { positional } = flags(rest, []);
+    if (positional.length > 1) throw usage('profiles takes at most one directory');
+    const dir = positional[0] ?? PROFILES_DIR;
+    mkdirSync(dir, { recursive: true });
+    for (const { file, spec } of profileSpecs())
+      writeFileSync(join(dir, file), generateTrace(spec));
+    return 0;
+  }
+  throw usage('usage: net-profiles.mjs convert|transform|check|profiles …');
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
