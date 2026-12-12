@@ -988,7 +988,7 @@ Admission rows are written only by the owner-only reducer `set_world_access`, wh
 joiners' identities, and deleted by a player's own unbind and the owner's `drop_world_binding` when
 either erases a `world_account` row, by that drop for an identity whose row stays because it owns a
 character, by the erase sweep (the deletion cascade, and the unbind of an identity that owns a
-character) and a guest claim (for the retired guest), and by a character
+character) and a guest claim (for the guest identity it retires), and by a character
 move, for a source the rule was not admitting (A character move, above).
 A retired guest identity that reconnects holds no world row: in a `Password` or `Allowlist` world it
 is refused until the owner admits it or relays a check for it.
