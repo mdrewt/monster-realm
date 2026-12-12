@@ -23,6 +23,7 @@ import { claimCode } from './claimCode';
 import { type ConnectionOptions, connect, shouldRejoinAfterAccountChange } from './connection';
 import type { RenewalOutcome } from './credentialDecision';
 import { AuthoritativeStore } from './store';
+import { ownCharacterQuery, zoneEventQuery, zoneQuery } from './worldScope';
 
 type Cb = (...args: unknown[]) => void;
 /** One `subscriptionBuilder().subscribe(...)` call on the connection handed to onConnect. */
@@ -230,6 +231,8 @@ vi.mock('../module_bindings', () => {
             startGuestClaim: rec.startGuestClaim,
           },
           subscriptionBuilder: () => sub,
+          // The built object and the one handed to onConnect share one disconnect, as in the SDK.
+          disconnect: rec.disconnect,
         };
         const b = {
           withUri: () => b,
@@ -311,8 +314,11 @@ function makeOpts(): ConnectionOptions & Record<string, ReturnType<typeof vi.fn>
 }
 
 const settle = () => vi.advanceTimersByTimeAsync(0);
-/** Let every scheduled reconnect fire (backoff is bounded well under a minute). */
-const nextAttempt = () => vi.advanceTimersByTimeAsync(60_000);
+/**
+ * Let the rebuild after a drop of a connected link fire (1000 ms after the drop) and stop before
+ * that build's 30 000 ms attempt budget runs out, so the build it makes is still the newest.
+ */
+const nextAttempt = () => vi.advanceTimersByTimeAsync(30_000);
 
 /** The connection object handed to onConnect: its subscriptionBuilder, reducers, the
  *  `module_info` table the protocol gate reads and the `config` table the content check reads. */
@@ -894,6 +900,145 @@ describe('E1-JOIN Connection.join() surfaces failures', () => {
   });
 });
 
+/** The 30 queries of the base batch for the player whose identity hex is `hex`, in issue order. */
+function baseBatchQueries(hex: string): string[] {
+  const whole = (tables: string[]): string[] => tables.map((table) => `SELECT * FROM ${table}`);
+  return [
+    ...whole([
+      'player',
+      'my_monster_pub',
+      'species_row',
+      'my_battle',
+      'skill_row',
+      'my_inventory',
+      'item_row',
+      'evolution_path',
+      'my_conversation',
+      'my_player_quest',
+      'heal_location_row',
+      'npc',
+      'zone_def',
+      'shop_row',
+      'shop_item_row',
+      'my_wallet',
+      'battle_challenge',
+    ]),
+    // `profile` is read as the leaderboard_top members (a join) plus the own row.
+    'SELECT profile.* FROM profile JOIN leaderboard_top ON profile.identity = leaderboard_top.identity',
+    `SELECT * FROM profile WHERE identity = 0x${hex}`,
+    ...whole([
+      'my_account',
+      'my_export_bundle',
+      'my_pending_evolution_notices',
+      'my_tactical_battle',
+      'my_battle_units',
+      'my_battle_queue',
+      'my_battle_deploy',
+      'my_battle_clock',
+      'my_battle_events',
+      'my_formation',
+      'my_trade_session',
+    ]),
+  ];
+}
+
+/** What one subscribe call was handed. */
+type IssuedQuery = SubRec['query'];
+
+/** The query a world-scope builder makes for the id at the end of `q`, or undefined when the id
+ *  is missing or out of the builder's range. */
+function rebuiltScopeQuery(
+  q: string | undefined,
+  make: (id: string) => string,
+): string | undefined {
+  const id = q === undefined ? undefined : /= (\d+)$/.exec(q)?.[1];
+  if (id === undefined) return undefined;
+  try {
+    return make(id);
+  } catch {
+    return undefined;
+  }
+}
+
+/** A set the world scope's plan names: the own-row set or one zone's two-query set. */
+function isWorldScopeSet(queries: readonly string[]): boolean {
+  if (queries.length === 1) {
+    const [own] = queries;
+    return own === rebuiltScopeQuery(own, (id) => ownCharacterQuery(BigInt(id)));
+  }
+  if (queries.length === 2) {
+    const [rows, events] = queries;
+    return (
+      rows === rebuiltScopeQuery(rows, (id) => zoneQuery(Number(id))) &&
+      events === rebuiltScopeQuery(rows, (id) => zoneEventQuery(Number(id)))
+    );
+  }
+  return false;
+}
+
+/**
+ * The subscribe calls of one build that are none of: the protocol gate's string, the content
+ * check's string, the one base batch (by content), or a world-scope set. A second gate, content
+ * check or base batch is returned too. Order is kept.
+ */
+function unexpectedSubscribes(calls: readonly IssuedQuery[], hex: string): IssuedQuery[] {
+  const base = [...baseBatchQueries(hex)].sort();
+  const isBase = (queries: readonly string[]): boolean => {
+    const sorted = [...queries].sort();
+    return sorted.length === base.length && sorted.every((q, i) => q === base[i]);
+  };
+  const kindOf = (call: IssuedQuery): 'gate' | 'content' | 'base' | 'scope' | undefined => {
+    if (call === undefined) return undefined;
+    if (typeof call === 'string') {
+      if (call === MODULE_INFO_QUERY) return 'gate';
+      return call === CONFIG_QUERY ? 'content' : undefined;
+    }
+    if (isBase(call)) return 'base';
+    return isWorldScopeSet(call) ? 'scope' : undefined;
+  };
+  const seen = new Set<string>();
+  const out: IssuedQuery[] = [];
+  for (const call of calls) {
+    const kind = kindOf(call);
+    if (kind === 'scope') continue;
+    if (kind === undefined || seen.has(kind)) out.push(call);
+    else seen.add(kind);
+  }
+  return out;
+}
+
+describe('the subscription owner names every subscribe call it does not expect', () => {
+  // A clean recording passes; each kind of stray call is returned, by itself and in order.
+  // WRONG IMPL KILLED: a classifier that only reads the first array call (a later stray array
+  // passes); one that allows any array of the base's length or any repeat of the base; one that
+  // allows the gate string more than once; one that rejects a real world-scope set.
+  const hex = ID.toHexString();
+  const clean: IssuedQuery[] = [
+    MODULE_INFO_QUERY,
+    CONFIG_QUERY,
+    baseBatchQueries(hex),
+    [ownCharacterQuery(7n)],
+    [zoneQuery(3), zoneEventQuery(3)],
+  ];
+
+  it('a recording of the gate, the content check, the base batch, an own-row set and a zone set has no unexpected call [rb-154 C1.3]', () => {
+    expect(unexpectedSubscribes(clean, hex)).toEqual([]);
+  });
+
+  it('an extra monster_pub set, a second base batch and a second module_info gate are each returned [rb-154 C1.3]', () => {
+    const stray = ['SELECT * FROM monster_pub'];
+    const secondBase = baseBatchQueries(hex);
+    expect(unexpectedSubscribes([...clean, stray], hex)).toEqual([stray]);
+    expect(unexpectedSubscribes([...clean, secondBase], hex)).toEqual([secondBase]);
+    expect(unexpectedSubscribes([...clean, MODULE_INFO_QUERY], hex)).toEqual([MODULE_INFO_QUERY]);
+    expect(unexpectedSubscribes([...clean, stray, secondBase, MODULE_INFO_QUERY], hex)).toEqual([
+      stray,
+      secondBase,
+      MODULE_INFO_QUERY,
+    ]);
+  });
+});
+
 describe('ts-4.4 connect() subscribes no trade_offer and wires no handler on it', () => {
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
@@ -946,44 +1091,7 @@ describe('ts-4.4 connect() subscribes no trade_offer and wires no handler on it'
       (b.queries ?? []).filter((q) => /\bconfig\b/.test(q)),
       'the base batch never names config',
     ).toEqual([]);
-    const whole = (tables: string[]): string[] => tables.map((table) => `SELECT * FROM ${table}`);
-    const want = [
-      ...whole([
-        'player',
-        'my_monster_pub',
-        'species_row',
-        'my_battle',
-        'skill_row',
-        'my_inventory',
-        'item_row',
-        'evolution_path',
-        'my_conversation',
-        'my_player_quest',
-        'heal_location_row',
-        'npc',
-        'zone_def',
-        'shop_row',
-        'shop_item_row',
-        'my_wallet',
-        'battle_challenge',
-      ]),
-      // sr-4b: `profile` is read as the leaderboard_top members (a join) plus the own row.
-      'SELECT profile.* FROM profile JOIN leaderboard_top ON profile.identity = leaderboard_top.identity',
-      `SELECT * FROM profile WHERE identity = 0x${ID.toHexString()}`,
-      ...whole([
-        'my_account',
-        'my_export_bundle',
-        'my_pending_evolution_notices',
-        'my_tactical_battle',
-        'my_battle_units',
-        'my_battle_queue',
-        'my_battle_deploy',
-        'my_battle_clock',
-        'my_battle_events',
-        'my_formation',
-        'my_trade_session',
-      ]),
-    ];
+    const want = baseBatchQueries(ID.toHexString());
     expect(want).toHaveLength(30);
     expect([...(b.queries ?? [])].sort()).toEqual([...want].sort());
     // `character` is written on every step of every player, so the base set never carries it
@@ -1002,6 +1110,24 @@ describe('ts-4.4 connect() subscribes no trade_offer and wires no handler on it'
     const handled = [...Object.keys(H.rowCbs), ...Object.keys(H.updCbs)];
     expect(handled, 'precondition: the row handlers were wired').toContain('my_account');
     expect(handled.filter((name) => /trade_?offer/i.test(name))).toEqual([]);
+  });
+
+  it('every subscribe call of a booted build is the protocol gate, the content check, the one base batch or a world-scope set, and the failure names any other call [rb-154 C1.3]', async () => {
+    // Reads every subscribe call the build issued, so a second subscription call of any shape
+    // fails here and is printed: an extra array, a second base batch, a second gate or content
+    // check, or a set whose queries the world scope does not build.
+    // WRONG IMPL KILLED: a scratch subscribe of another table next to the base batch; the base
+    // batch subscribed twice; the gate or the content check subscribed twice.
+    const { b } = await bootAnon(makeOpts());
+    await settle();
+    expect(b.queries, 'precondition: the base batch is issued').toBeDefined();
+    expect(
+      unexpectedSubscribes(
+        b.issued.map((sub) => sub.query),
+        ID.toHexString(),
+      ),
+      'subscribe calls that are not the gate, the content check, the base batch or a world-scope set',
+    ).toEqual([]);
   });
 });
 

@@ -17,7 +17,10 @@ import {
   type MockInstance,
   vi,
 } from 'vitest';
-import { RECONNECT_BASE_DELAY_MS } from '../prediction/reconnectPolicy';
+import {
+  RECONNECT_ATTEMPT_TIMEOUT_MS,
+  RECONNECT_BASE_DELAY_MS,
+} from '../prediction/reconnectPolicy';
 import { createAuthTokenGate, wasEverAuthenticated, writeAuthKind } from './authToken';
 import { claimCode } from './claimCode';
 import { type ConnectionOptions, connect } from './connection';
@@ -339,6 +342,9 @@ vi.mock('../module_bindings', () => {
           },
           procedures: { checkAccount: rec.checkAccount },
           subscriptionBuilder: () => sub,
+          // The same function as on the connection handed to onConnect: in the SDK the built
+          // connection and that one are the same object.
+          disconnect: rec.disconnect,
         };
         const record = (method: string, args: unknown[]): void => {
           rec.calls.push({ method, args });
@@ -457,8 +463,21 @@ const stored = (s: Storage): string[] =>
   Array.from({ length: s.length }, (_, i) => s.getItem(s.key(i) ?? '') ?? '');
 
 const settle = () => vi.advanceTimersByTimeAsync(0);
-/** Let every scheduled reconnect fire (backoff is bounded well under a minute). */
-const nextAttempt = () => vi.advanceTimersByTimeAsync(60_000);
+/**
+ * Run the timers until the next reconnect attempt starts (a new build, or a new credential
+ * resolve on an account tab), at most a minute. Stepped by 1000 ms, the base of every backoff
+ * delay, so it stops within a second of that attempt and never runs on into the attempt
+ * watchdog of a build the test is about to drive.
+ */
+async function nextAttempt(): Promise<void> {
+  const builds = H.builds.length;
+  const resolves = H.renewCalls;
+  for (let ms = 0; ms < 60_000; ms += 1000) {
+    await vi.advanceTimersByTimeAsync(1000);
+    if (H.builds.length !== builds || H.renewCalls !== resolves) break;
+  }
+  await settle();
+}
 
 describe('connect() credential wiring (runtime)', { sequential: true }, () => {
   beforeEach(() => {
@@ -2610,14 +2629,14 @@ describe('connect(): one backoff rung per failed reconnect attempt', { sequentia
     await npExpectNextAttemptAfter(4000);
   });
 
-  it('reconnectNow called on a disconnected link with a rebuild pending starts an attempt that climbs its own rung [np-d.5]', async () => {
+  it('reconnectNow called on a disconnected link with a rebuild pending cancels that rebuild and starts an attempt that climbs its own rung [np-d.5] [rb-154 C1.2]', async () => {
     // Trace (rung after each step):
     //   boot attempt 0 → connect error → rung 1, link disconnected, the 2000 ms rebuild pending
-    //   reconnectNow → attempt 1 → open, drop → rung 2 (the pending timer is kept)
-    //   the pending timer fires at 2000 → attempt 2 → open, drop → rung 3 → 8000 ms
-    // WRONG IMPL KILLED: reconnectNow not starting an attempt (its drop lands on a disconnected
-    // link and climbs nothing: rung 2 → 4000); the drop of a non-connected link climbing nothing
-    // (2000).
+    //   reconnectNow → attempt 1, the pending rebuild cancelled → open, drop → rung 2 → 4000 ms
+    //   attempt 2 → open, drop → rung 3 → 8000 ms
+    // WRONG IMPL KILLED: the pending rebuild kept (a second build 2000 ms after the error);
+    // reconnectNow not starting an attempt (its drop climbs nothing: 2000 where 4000 is due); the
+    // drop of a non-connected link climbing nothing.
     const handle = connect(makeOpts());
     await settle();
     npConnectError(npBuild(0));
@@ -2625,18 +2644,20 @@ describe('connect(): one backoff rung per failed reconnect attempt', { sequentia
     await settle();
     expect(H.builds, 'reconnectNow built at once').toHaveLength(2);
     npOpenAndDrop(npBuild(1));
-    await npExpectNextAttemptAfter(2000);
+    await npExpectNextAttemptAfter(4000);
     npOpenAndDrop(npBuild(2));
     await npExpectNextAttemptAfter(8000);
   });
 
-  it('continueAnonymously called on a disconnected link with a rebuild pending starts an attempt that climbs its own rung [np-d.5]', async () => {
+  it('continueAnonymously called on a disconnected link with a rebuild pending cancels that rebuild and starts an attempt that climbs its own rung [np-d.5] [rb-154 C1.2]', async () => {
     // Trace (rung after each step), an account tab:
     //   boot attempt 0 → the credential resolve rejects → rung 1, link disconnected, 2000 pending
-    //   continueAnonymously → attempt 1 (anon build) → open, drop → rung 2
-    //   the pending timer fires at 2000 → attempt 2 (anon, no resolve) → open, drop → rung 3 → 8000
-    // WRONG IMPL KILLED: continueAnonymously not starting an attempt (rung 2 → 4000); the drop of a
-    // non-connected link climbing nothing (2000).
+    //   continueAnonymously → attempt 1 (anon build), the pending rebuild cancelled → open, drop →
+    //   rung 2 → 4000 ms
+    //   attempt 2 (anon, no resolve) → open, drop → rung 3 → 8000 ms
+    // WRONG IMPL KILLED: the pending rebuild kept (a second build 2000 ms after the reject);
+    // continueAnonymously not starting an attempt (2000 where 4000 is due); the drop of a
+    // non-connected link climbing nothing.
     writeAuthKind(globalThis, URI, DB, 'account');
     H.renew = () => Promise.reject(new Error('boom'));
     const handle = connect(makeOpts());
@@ -2647,7 +2668,7 @@ describe('connect(): one backoff rung per failed reconnect attempt', { sequentia
     await settle();
     expect(H.builds, 'continueAnonymously built at once').toHaveLength(1);
     npOpenAndDrop(npBuild(0));
-    await npExpectNextAttemptAfter(2000);
+    await npExpectNextAttemptAfter(4000);
     expect(H.renewCalls, 'forced anonymous: no further resolve').toBe(1);
     npOpenAndDrop(npBuild(1));
     await npExpectNextAttemptAfter(8000);
@@ -2720,6 +2741,548 @@ describe('connect(): one backoff rung per failed reconnect attempt', { sequentia
     await npExpectNextAttemptAfter(4000);
     npConnectedDrop(npBuild(3));
     await npExpectNextAttemptAfter(1000);
+  });
+});
+
+// =============================================================================================
+// A reconnect attempt always ends. Each attempt arms a watchdog when it starts; an attempt that
+// has neither applied its base set nor ended another way when the watchdog fires is superseded,
+// its socket is closed, it climbs one rung and a rebuild is scheduled. An attempt that starts
+// supersedes the build before it: it cancels a pending rebuild, closes that build's socket, and
+// over a connected link freezes input and wipes the store with no lost-link report.
+// =============================================================================================
+
+/** The report a watchdog expiry makes, as onError('connect', …). */
+const WD_TIMED_OUT = 'connection attempt timed out';
+/** Several watchdog budgets: any watchdog still armed fires within it. */
+const wdSeveral = (): number => 3 * RECONNECT_ATTEMPT_TIMEOUT_MS;
+/** The two user entry points that start an attempt at once. */
+const WD_HOW = (['reconnectNow', 'continueAnonymously'] as const).map((how) => [how] as const);
+type WdOpts = ReturnType<typeof makeOpts>;
+
+/** Every onError call of kind `where`, oldest first. */
+const wdReports = (opts: WdOpts, where: string): unknown[][] =>
+  vi.mocked(opts.onError).mock.calls.filter(([kind]) => kind === where);
+/** How many watchdog expiries were reported. */
+const wdTimeouts = (opts: WdOpts): number =>
+  wdReports(opts, 'connect').filter(([, message]) => message === WD_TIMED_OUT).length;
+
+/** Connect and let the cold start's attempt reach the builder (no fake time passes). */
+async function wdStart(opts: WdOpts = makeOpts()) {
+  const handle = connect(opts);
+  await settle();
+  return { opts, handle };
+}
+
+/** Open `b` (both server checks admit it) and leave its base set waiting for its snapshot. */
+function wdOpenStalled(b: BuildRec): void {
+  b.onConnect?.(conn0(b), ID, 'anon-tok');
+  expect(b.subs, 'the base set opened and waits for its snapshot').toHaveLength(1);
+}
+
+/** Open `b` and apply its base set: the link is connected. */
+function wdOpenApplied(b: BuildRec): void {
+  b.onConnect?.(conn0(b), ID, 'anon-tok');
+  b.onApplied?.();
+}
+
+/** An account tab whose every credential resolve waits until the test settles it, in order. */
+function wdDeferredRenewals(): ((outcome: RenewalOutcome) => void)[] {
+  writeAuthKind(globalThis, URI, DB, 'account');
+  const settleRenewal: ((outcome: RenewalOutcome) => void)[] = [];
+  H.renew = () =>
+    new Promise<RenewalOutcome>((resolve) => {
+      settleRenewal.push(resolve);
+    });
+  return settleRenewal;
+}
+
+/**
+ * A watchdog expiry lands exactly `afterMs` ahead: no timeout report (and `b`'s socket still
+ * open) after `afterMs - 1`, then one report (and `b` closed once more) after 1 ms more.
+ */
+async function wdExpectTimeoutAfter(opts: WdOpts, afterMs: number, b?: BuildRec): Promise<void> {
+  const timeouts = wdTimeouts(opts);
+  const closes = b?.disconnect.mock.calls.length ?? 0;
+  await vi.advanceTimersByTimeAsync(afterMs - 1);
+  expect(wdTimeouts(opts), `no expiry ${afterMs - 1} ms on`).toBe(timeouts);
+  if (b !== undefined) {
+    expect(b.disconnect, 'its socket open until the expiry').toHaveBeenCalledTimes(closes);
+  }
+  await vi.advanceTimersByTimeAsync(1);
+  expect(wdTimeouts(opts), `the expiry ${afterMs} ms on`).toBe(timeouts + 1);
+  if (b !== undefined) {
+    expect(b.disconnect, 'the expiry closes its socket once').toHaveBeenCalledTimes(closes + 1);
+  }
+}
+
+describe('connect(): every reconnect attempt ends, and a starting attempt supersedes the last', {
+  sequential: true,
+}, () => {
+  beforeEach(() => {
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance'],
+    });
+    H.builds = [];
+    H.renew = null;
+    H.renewCalls = 0;
+    H.startGuestClaimImpl = null;
+    H.viewRows = {};
+    H.rowCbs = {};
+    H.rowEvents = {};
+    H.builderThrows = false;
+    H.beginSignIn = vi.fn(() => Promise.resolve({ kind: 'transient-error' }));
+    sessionStorage.clear();
+    localStorage.clear();
+    // Call-through: every listener is still registered; the spy only remembers which, so a test
+    // reaches its own connection's pageshow listener.
+    lpw4WindowListeners = vi.spyOn(window, 'addEventListener') as unknown as MockInstance;
+  });
+  afterEach(() => {
+    window.dispatchEvent(new Event('pagehide'));
+    lpw4WindowListeners?.mockRestore();
+    lpw4WindowListeners = undefined;
+    vi.useRealTimers();
+  });
+
+  // --- the watchdog fires --------------------------------------------------------------------
+
+  it('a cold-start attempt whose socket opens and whose base set never applies fails at 30000 ms, not 1 ms sooner: its socket is closed once, the timeout is reported once, and the next build follows 2000 ms later [rb-154 C1.1]', async () => {
+    // WRONG IMPL KILLED: no watchdog (the attempt waits forever and nothing rebuilds); a watchdog
+    // 1 ms early or late; an expiry that leaves the socket open, reports nothing, schedules no
+    // rebuild, climbs no rung (the next build at 1000) or two (4000).
+    const { opts, handle } = await wdStart();
+    const b0 = npBuild(0);
+    wdOpenStalled(b0);
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(wdReports(opts, 'connect'), 'no expiry at 29999 ms').toEqual([]);
+    expect(b0.disconnect, 'its socket open at 29999 ms').not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(wdReports(opts, 'connect'), 'one timeout report at 30000 ms').toEqual([
+      ['connect', WD_TIMED_OUT],
+    ]);
+    expect(b0.disconnect, 'the expiry closes its socket once').toHaveBeenCalledTimes(1);
+    expect(handle.linkFrozen(), 'input stays frozen after the expiry').toBe(true);
+    expect(H.builds, 'the rebuild waits for its delay').toHaveLength(1);
+    await npExpectNextAttemptAfter(2000);
+    expect(handle.linkFrozen(), 'input stays frozen through the rebuild').toBe(true);
+  });
+
+  it('two stalled attempts in a row each fail at their own watchdog: the next build 2000 ms after the first expiry, then 4000 ms after the second [rb-154 C1.1]', async () => {
+    // WRONG IMPL KILLED: an expiry that resets the rung or climbs it twice; a watchdog armed on
+    // the cold start only (the rebuilt attempt waits forever).
+    const { opts } = await wdStart();
+    wdOpenStalled(npBuild(0));
+    await wdExpectTimeoutAfter(opts, RECONNECT_ATTEMPT_TIMEOUT_MS, npBuild(0));
+    await npExpectNextAttemptAfter(2000);
+    const b1 = npBuild(1);
+    wdOpenStalled(b1);
+    await wdExpectTimeoutAfter(opts, RECONNECT_ATTEMPT_TIMEOUT_MS, b1);
+    await npExpectNextAttemptAfter(4000);
+  });
+
+  it('an attempt whose base set errors and never applies reports the subscribe error at once and fails only at its watchdog, 30000 ms after it started [rb-154 C1.1]', async () => {
+    // WRONG IMPL KILLED: a base-set error that leaves the attempt waiting forever; a base-set
+    // error that fails the attempt at once (a rebuild long before the watchdog).
+    const { opts } = await wdStart();
+    const b0 = npBuild(0);
+    wdOpenStalled(b0);
+    b0.subs[0].onError?.({ event: new Error('bad query') });
+    expect(wdReports(opts, 'subscribe'), 'the base-set error is reported').toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(RECONNECT_ATTEMPT_TIMEOUT_MS - 1);
+    expect(H.builds, 'the error alone ends nothing: no rebuild').toHaveLength(1);
+    expect(wdReports(opts, 'connect'), 'and no connect failure').toEqual([]);
+    expect(b0.disconnect, 'and its socket open').not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(wdReports(opts, 'connect')).toEqual([['connect', WD_TIMED_OUT]]);
+    expect(b0.disconnect).toHaveBeenCalledTimes(1);
+    expect(wdReports(opts, 'subscribe'), 'still the one subscribe report').toHaveLength(1);
+    await npExpectNextAttemptAfter(2000);
+  });
+
+  it('an account tab whose credential resolve never settles fails at its watchdog, and that resolve settling later builds nothing [rb-154 C1.1]', async () => {
+    // WRONG IMPL KILLED: a watchdog armed at build() (an attempt stuck before the builder never
+    // ends); a late resolve of a timed-out attempt that still builds (a zombie connection beside
+    // the live attempt's).
+    const settleRenewal = wdDeferredRenewals();
+    const { opts } = await wdStart();
+    expect(H.renewCalls, 'precondition: the cold start is resolving').toBe(1);
+    await wdExpectTimeoutAfter(opts, RECONNECT_ATTEMPT_TIMEOUT_MS);
+    expect(H.builds, 'nothing was built, so nothing is closed').toHaveLength(0);
+    await npExpectNextAttemptAfter(2000, () => H.renewCalls);
+    settleRenewal[0]({ kind: 'ok', token: 'acct-jwt' });
+    await settle();
+    expect(H.builds, 'the timed-out attempt`s resolve builds nothing').toHaveLength(0);
+    settleRenewal[1]({ kind: 'ok', token: 'acct-jwt' });
+    await settle();
+    expect(
+      H.builds.map((b) => b.token),
+      'the live attempt`s resolve builds',
+    ).toEqual(['acct-jwt']);
+  });
+
+  it('the watchdog budget runs from the start of the attempt, credential resolve included: a resolve that takes 10000 ms leaves its build 20000 ms [rb-154 C1.1]', async () => {
+    // WRONG IMPL KILLED: a watchdog armed when the build is made (the expiry 10000 ms late).
+    const settleRenewal = wdDeferredRenewals();
+    const { opts } = await wdStart();
+    await vi.advanceTimersByTimeAsync(10_000);
+    settleRenewal[0]({ kind: 'ok', token: 'acct-jwt' });
+    await settle();
+    const b0 = npBuild(0);
+    wdOpenStalled(b0);
+    await wdExpectTimeoutAfter(opts, RECONNECT_ATTEMPT_TIMEOUT_MS - 10_000, b0);
+  });
+
+  it('a build whose socket never opens is closed at the expiry, and its late onConnect is ignored: no server check, no base set, no token saved [rb-154 C1.1]', async () => {
+    // WRONG IMPL KILLED: an expiry that does not supersede the build (its late open subscribes
+    // the gate and saves its token); an expiry that leaves a connecting socket open.
+    const { opts } = await wdStart();
+    const b0 = npBuild(0);
+    await wdExpectTimeoutAfter(opts, RECONNECT_ATTEMPT_TIMEOUT_MS, b0);
+    b0.onConnect?.(conn0(b0), ID, 'late-tok');
+    expect(b0.gate, 'no protocol gate on the superseded build').toEqual([]);
+    expect(b0.subs, 'no base set').toEqual([]);
+    expect(stored(sessionStorage), 'its token is not saved').not.toContain('late-tok');
+  });
+
+  it('a late base-set apply of a timed-out attempt leaves input frozen: no join, no onReady [rb-154 C1.1]', async () => {
+    // WRONG IMPL KILLED: an expiry that does not supersede the build (its late snapshot unfreezes
+    // input on a closed socket and joins there).
+    const { opts, handle } = await wdStart();
+    const b0 = npBuild(0);
+    wdOpenStalled(b0);
+    await wdExpectTimeoutAfter(opts, RECONNECT_ATTEMPT_TIMEOUT_MS, b0);
+    b0.onApplied?.();
+    expect(handle.linkFrozen(), 'input stays frozen').toBe(true);
+    expect(b0.joinGame, 'no join on the superseded build').not.toHaveBeenCalled();
+    expect(opts.onReady).not.toHaveBeenCalled();
+    expect(opts.onReconnect).not.toHaveBeenCalled();
+  });
+
+  it('a late connect error and drop of a timed-out attempt report nothing and climb no second rung: the next build still 2000 ms after the expiry [rb-154 C1.1]', async () => {
+    // WRONG IMPL KILLED: an expiry that does not supersede the build (its late connect error is
+    // reported as a second failure of the attempt).
+    const { opts } = await wdStart();
+    const b0 = npBuild(0);
+    wdOpenStalled(b0);
+    await wdExpectTimeoutAfter(opts, RECONNECT_ATTEMPT_TIMEOUT_MS, b0);
+    npConnectError(b0);
+    b0.onDisconnect?.();
+    expect(wdReports(opts, 'connect'), 'only the timeout is reported').toEqual([
+      ['connect', WD_TIMED_OUT],
+    ]);
+    expect(wdReports(opts, 'link'), 'no lost-link report').toEqual([]);
+    await npExpectNextAttemptAfter(2000);
+  });
+
+  // --- every attempt arms one ----------------------------------------------------------------
+
+  it('an attempt the rebuild timer starts arms its own watchdog: it fails 30000 ms after it started and climbs to the 2000 ms rung [rb-154 C1.1]', async () => {
+    // WRONG IMPL KILLED: a watchdog armed on the cold start only.
+    const { opts } = await wdStart();
+    wdOpenApplied(npBuild(0));
+    npBuild(0).onDisconnect?.();
+    await npExpectNextAttemptAfter(1000);
+    const b1 = npBuild(1);
+    wdOpenStalled(b1);
+    await wdExpectTimeoutAfter(opts, RECONNECT_ATTEMPT_TIMEOUT_MS, b1);
+    await npExpectNextAttemptAfter(2000);
+  });
+
+  it.each(
+    WD_HOW,
+  )('an attempt %s starts over a connected link arms its own watchdog: it fails 30000 ms after the call, input frozen throughout, and climbs to the 2000 ms rung [rb-154 C1.1]', async (how) => {
+    // WRONG IMPL KILLED: a watchdog armed by the timer path only; an attempt over a live link
+    // that never counts as failed (input unfrozen with no applied connection, retried at 1000).
+    const { opts, handle } = await wdStart();
+    wdOpenApplied(npBuild(0));
+    handle[how]();
+    await settle();
+    const b1 = npBuild(1);
+    wdOpenStalled(b1);
+    expect(handle.linkFrozen(), 'frozen while the attempt runs').toBe(true);
+    await wdExpectTimeoutAfter(opts, RECONNECT_ATTEMPT_TIMEOUT_MS, b1);
+    expect(handle.linkFrozen(), 'frozen after the expiry').toBe(true);
+    await npExpectNextAttemptAfter(2000);
+  });
+
+  it('the watchdog of a superseded attempt never fails the newer one: reconnectNow 20000 ms into a stalled attempt fails only at its own expiry, 30000 ms after the call [rb-154 C1.1]', async () => {
+    // WRONG IMPL KILLED: a watchdog with no generation check and not cancelled by the next start
+    // (the first attempt's expiry at 30000 ms fails the newer attempt and closes its socket).
+    const { opts, handle } = await wdStart();
+    wdOpenStalled(npBuild(0));
+    await vi.advanceTimersByTimeAsync(20_000);
+    handle.reconnectNow();
+    await settle();
+    const b1 = npBuild(1);
+    wdOpenStalled(b1);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(wdTimeouts(opts), 'the superseded watchdog reports nothing').toBe(0);
+    expect(b1.disconnect, 'and leaves the newer socket open').not.toHaveBeenCalled();
+    expect(H.builds, 'and schedules nothing').toHaveLength(2);
+    await wdExpectTimeoutAfter(opts, RECONNECT_ATTEMPT_TIMEOUT_MS - 10_000, b1);
+    await npExpectNextAttemptAfter(2000);
+  });
+
+  // --- the watchdog is disarmed when the attempt ends another way ----------------------------
+
+  it('an attempt whose base set applies is never timed out: several budgets later the link is connected, open and unreported [rb-154 C1.1]', async () => {
+    // WRONG IMPL KILLED: a watchdog left armed by the apply (it tears down a live link).
+    const { opts, handle } = await wdStart();
+    const b0 = npBuild(0);
+    wdOpenApplied(b0);
+    await vi.advanceTimersByTimeAsync(wdSeveral());
+    expect(wdTimeouts(opts)).toBe(0);
+    expect(handle.linkFrozen()).toBe(false);
+    expect(b0.disconnect).not.toHaveBeenCalled();
+    expect(H.builds).toHaveLength(1);
+  });
+
+  it('a connect error 29000 ms into an attempt ends it: its watchdog reports nothing at 30000 ms and the attempt climbs one rung, the next build 2000 ms after the error [rb-154 C1.1]', async () => {
+    // WRONG IMPL KILLED: a watchdog left armed by the connect error (a second failure reported
+    // for the same attempt at 30000 ms).
+    const { opts } = await wdStart();
+    await vi.advanceTimersByTimeAsync(29_000);
+    npConnectError(npBuild(0));
+    await npExpectNextAttemptAfter(2000);
+    expect(wdTimeouts(opts), 'no expiry of the failed attempt').toBe(0);
+  });
+
+  it('a drop 29000 ms into an attempt ends it: its watchdog reports nothing at 30000 ms and the attempt climbs one rung, the next build 2000 ms after the drop [rb-154 C1.1]', async () => {
+    // WRONG IMPL KILLED: a watchdog left armed by the drop.
+    const { opts } = await wdStart();
+    wdOpenStalled(npBuild(0));
+    await vi.advanceTimersByTimeAsync(29_000);
+    npBuild(0).onDisconnect?.();
+    await npExpectNextAttemptAfter(2000);
+    expect(wdTimeouts(opts), 'no expiry of the failed attempt').toBe(0);
+  });
+
+  it('a session-expired attempt parks: several budgets later there is no timeout, no rung and no further resolve, until reconnectNow starts one [rb-154 C1.1]', async () => {
+    // WRONG IMPL KILLED: a watchdog left armed by the session terminal (its expiry fails the
+    // parked attempt and a rebuild resolves again).
+    writeAuthKind(globalThis, URI, DB, 'account');
+    H.renew = () => Promise.resolve({ kind: 'no-session' });
+    const { opts, handle } = await wdStart();
+    expect(handle.sessionState(), 'precondition: parked on session-expired').toBe('expired');
+    await vi.advanceTimersByTimeAsync(wdSeveral());
+    expect(wdTimeouts(opts)).toBe(0);
+    expect(H.renewCalls, 'no rebuild resolved again').toBe(1);
+    expect(H.builds).toHaveLength(0);
+    handle.reconnectNow();
+    await settle();
+    expect(H.renewCalls, 'reconnectNow starts an attempt').toBe(2);
+  });
+
+  it('an auth-service-unreachable attempt parks: several budgets later there is no timeout and no further resolve, until continueAnonymously builds [rb-154 C1.1]', async () => {
+    // WRONG IMPL KILLED: a watchdog left armed by the session terminal.
+    writeAuthKind(globalThis, URI, DB, 'account');
+    H.renew = () => Promise.resolve({ kind: 'transient-error' });
+    const { opts, handle } = await wdStart();
+    await npExpectNextAttemptAfter(2000, () => H.renewCalls);
+    expect(handle.sessionState(), 'precondition: parked on unreachable').toBe('unreachable');
+    await vi.advanceTimersByTimeAsync(wdSeveral());
+    expect(wdTimeouts(opts)).toBe(0);
+    expect(H.renewCalls, 'no rebuild resolved again').toBe(2);
+    expect(H.builds).toHaveLength(0);
+    handle.continueAnonymously();
+    await settle();
+    expect(H.builds, 'continueAnonymously builds').toHaveLength(1);
+  });
+
+  it('a protocol refusal ends the attempt: several budgets later there is no timeout, no build, and its socket closed exactly once [rb-154 C1.1]', async () => {
+    // WRONG IMPL KILLED: a watchdog left armed by the refusal (a timeout reported on a refused
+    // page, its socket closed twice).
+    const { opts } = await wdStart();
+    const b0 = npBuild(0);
+    b0.moduleInfo.rows = [{ id: 0, protocol: 5, minClientProtocol: 3 }];
+    b0.onConnect?.(conn0(b0), ID, 'anon-tok');
+    expect(lpw4Mismatches(opts), 'precondition: the server is refused').toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(wdSeveral());
+    expect(wdTimeouts(opts)).toBe(0);
+    expect(H.builds).toHaveLength(1);
+    expect(b0.disconnect, 'closed once').toHaveBeenCalledTimes(1);
+  });
+
+  it('pagehide ends the attempt: several budgets later there is no timeout and no build [rb-154 C1.1]', async () => {
+    // WRONG IMPL KILLED: a watchdog left armed by pagehide (a dying page reports a timeout).
+    const { opts } = await wdStart();
+    wdOpenStalled(npBuild(0));
+    window.dispatchEvent(new Event('pagehide'));
+    await vi.advanceTimersByTimeAsync(wdSeveral());
+    expect(wdTimeouts(opts)).toBe(0);
+    expect(H.builds).toHaveLength(1);
+  });
+
+  // --- a starting attempt supersedes the build before it ------------------------------------
+
+  it.each(
+    WD_HOW,
+  )('%s over a connected link freezes input at once, before any build of its own [rb-154 C1.2]', async (how) => {
+    // WRONG IMPL KILLED: an attempt start that leaves a connected link as it is (input unfrozen
+    // with no applied connection).
+    const { handle } = await wdStart();
+    wdOpenApplied(npBuild(0));
+    expect(handle.linkFrozen(), 'precondition: connected').toBe(false);
+    handle[how]();
+    expect(handle.linkFrozen()).toBe(true);
+  });
+
+  it.each(
+    WD_HOW,
+  )('%s over a connected link closes that link`s socket once and never the new build`s [rb-154 C1.2]', async (how) => {
+    // WRONG IMPL KILLED: the superseded socket left open; the new build's socket closed instead.
+    const { handle } = await wdStart();
+    const b0 = npBuild(0);
+    wdOpenApplied(b0);
+    handle[how]();
+    await settle();
+    expect(b0.disconnect, 'the superseded socket closed once').toHaveBeenCalledTimes(1);
+    expect(npBuild(1).disconnect, 'the new build left open').not.toHaveBeenCalled();
+  });
+
+  it('reconnectNow while the first build is open but not applied closes that build`s socket once and never the new build`s [rb-154 C1.2]', async () => {
+    // WRONG IMPL KILLED: an attempt start that closes only a connected link's socket.
+    const { handle } = await wdStart();
+    const b0 = npBuild(0);
+    wdOpenStalled(b0);
+    handle.reconnectNow();
+    await settle();
+    expect(b0.disconnect).toHaveBeenCalledTimes(1);
+    expect(npBuild(1).disconnect).not.toHaveBeenCalled();
+  });
+
+  it('a bfcache restore and the attempt after it close the frozen socket exactly once in all, and never the new build`s [rb-154 C1.2]', async () => {
+    // WRONG IMPL KILLED: a frozen socket nobody closes; one closed both at the restore and at the
+    // next attempt.
+    await wdStart();
+    const b0 = npBuild(0);
+    wdOpenApplied(b0);
+    window.dispatchEvent(new Event('pagehide'));
+    lpw4OwnPageShow()(Object.assign(new Event('pageshow'), { persisted: true }));
+    await npExpectNextAttemptAfter(1000);
+    expect(b0.disconnect, 'the frozen socket closed once').toHaveBeenCalledTimes(1);
+    expect(npBuild(1).disconnect, 'the new build left open').not.toHaveBeenCalled();
+  });
+
+  it.each(
+    WD_HOW,
+  )('%s over a connected link wipes the rows that link delivered before any new snapshot, and reports no lost link [rb-154 C1.2]', async (how) => {
+    // WRONG IMPL KILLED: a superseded link's rows kept in the store under frozen input (merged
+    // into the next snapshot); the deliberate rebuild reported as "connection lost".
+    const { opts, handle } = await wdStart();
+    wdOpenApplied(npBuild(0));
+    wsFire('character', 'insert', [wsChar(901n, 0)], 0);
+    await settle();
+    expect(opts.store.character(901n)?.row.entityId, 'precondition: build 0`s row').toBe(901n);
+    handle[how]();
+    await settle();
+    expect(H.builds, 'the attempt built').toHaveLength(2);
+    expect(opts.store.character(901n), 'build 0`s row is gone').toBeUndefined();
+    expect(lpw4LinkErrors(opts), 'no lost-link report').toEqual([]);
+  });
+
+  it.each(
+    WD_HOW,
+  )('the connect error of an attempt %s starts over a connected link climbs one rung with input frozen: rebuilt at 2000 ms, then 4000, never every 1000 ms [rb-154 C1.2]', async (how) => {
+    // WRONG IMPL KILLED: the failure of an attempt over a live link left uncounted (rebuilt every
+    // 1000 ms with input unfrozen and no applied connection).
+    const { handle } = await wdStart();
+    wdOpenApplied(npBuild(0));
+    handle[how]();
+    await settle();
+    npConnectError(npBuild(1));
+    expect(handle.linkFrozen(), 'frozen after the first failure').toBe(true);
+    await npExpectNextAttemptAfter(2000);
+    npConnectError(npBuild(2));
+    expect(handle.linkFrozen(), 'frozen after the second failure').toBe(true);
+    await npExpectNextAttemptAfter(4000);
+  });
+
+  it('a superseded attempt counts no rung: reconnectNow over an attempt in flight, then a connect error, is rebuilt at 2000 ms, not 4000 [rb-154 C1.2]', async () => {
+    // WRONG IMPL KILLED: superseding counted as a failure of the superseded attempt.
+    const { handle } = await wdStart();
+    wdOpenStalled(npBuild(0));
+    handle.reconnectNow();
+    await settle();
+    npConnectError(npBuild(1));
+    await npExpectNextAttemptAfter(2000);
+  });
+
+  it('the superseded build is stale before its socket closes: a close that reports its drop at once leaves no lost-link report and no stray rebuild [rb-154 C1.2]', async () => {
+    // The mocked disconnect runs build 0's onDisconnect synchronously, as a socket may.
+    // WRONG IMPL KILLED: the socket closed before the build is superseded (its drop runs the drop
+    // path: a lost-link report, or a stray rebuild timer that fires 1500 ms after the new
+    // attempt's error instead of 2000).
+    const { opts, handle } = await wdStart();
+    const b0 = npBuild(0);
+    wdOpenApplied(b0);
+    b0.disconnect.mockImplementation(() => {
+      b0.onDisconnect?.();
+    });
+    handle.reconnectNow();
+    await settle();
+    expect(b0.disconnect, 'precondition: the close ran').toHaveBeenCalledTimes(1);
+    expect(lpw4LinkErrors(opts), 'no lost-link report').toEqual([]);
+    expect(H.builds).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(H.builds, 'no stray rebuild').toHaveLength(2);
+    npConnectError(npBuild(1));
+    await npExpectNextAttemptAfter(2000);
+  });
+
+  it('a base-set apply cancels a pending rebuild: a bfcache restore during the credential resolve, then that attempt applying, leaves the link connected with no further attempt [rb-154 C1.2]', async () => {
+    // The restore runs the drop path while the resolve is pending, which schedules a rebuild; the
+    // resolve then builds and the build applies.
+    // WRONG IMPL KILLED: the pending rebuild left to fire over the live link (a second resolve
+    // that supersedes the applied connection).
+    const settleRenewal = wdDeferredRenewals();
+    const { handle } = await wdStart();
+    lpw4OwnPageShow()(Object.assign(new Event('pageshow'), { persisted: true }));
+    settleRenewal[0]({ kind: 'ok', token: 'acct-jwt' });
+    await settle();
+    expect(H.builds, 'precondition: the resolve built').toHaveLength(1);
+    wdOpenApplied(npBuild(0));
+    expect(handle.linkFrozen(), 'precondition: connected').toBe(false);
+    await vi.advanceTimersByTimeAsync(wdSeveral());
+    expect(H.renewCalls, 'no further attempt resolved').toBe(1);
+    expect(H.builds).toHaveLength(1);
+    expect(handle.linkFrozen(), 'still connected').toBe(false);
+  });
+
+  it('a connect error closes that build`s socket once, and its trailing drop closes nothing more [rb-154 C1.2]', async () => {
+    // WRONG IMPL KILLED: a failed build left holding its socket; a second close on the trailing
+    // drop.
+    await wdStart();
+    const b0 = npBuild(0);
+    npConnectError(b0);
+    expect(b0.disconnect).toHaveBeenCalledTimes(1);
+    b0.onDisconnect?.();
+    expect(b0.disconnect).toHaveBeenCalledTimes(1);
+  });
+
+  it('an ordinary drop of a connected link closes nothing: the socket the SDK reported closed is not closed again, by the drop or by the next attempt [rb-154 C1.2]', async () => {
+    // WRONG IMPL KILLED: the next attempt closing a socket its own drop already ended.
+    await wdStart();
+    const b0 = npBuild(0);
+    wdOpenApplied(b0);
+    b0.onDisconnect?.();
+    expect(b0.disconnect).not.toHaveBeenCalled();
+    await npExpectNextAttemptAfter(1000);
+    expect(b0.disconnect).not.toHaveBeenCalled();
+  });
+
+  it('reconnectNow after pagehide does nothing: no build, no close, and a connected link stays unfrozen [rb-154 C1.2]', async () => {
+    // WRONG IMPL KILLED: an attempt start that freezes, wipes or closes before checking teardown.
+    const { handle } = await wdStart();
+    const b0 = npBuild(0);
+    wdOpenApplied(b0);
+    window.dispatchEvent(new Event('pagehide'));
+    handle.reconnectNow();
+    expect(handle.linkFrozen()).toBe(false);
+    await settle();
+    expect(H.builds).toHaveLength(1);
+    expect(b0.disconnect).not.toHaveBeenCalled();
   });
 });
 
