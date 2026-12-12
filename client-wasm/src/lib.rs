@@ -1020,7 +1020,8 @@ fn opponent(side: Side) -> Side {
 
 /// The rules state for a client board, field by field (never `TacticalState::new`, which refuses
 /// the fainted units and wiped sides a mid-battle board holds): the content map's fields from
-/// game-core's `map_fields`, the joined units sorted `(side, slot)` (the server's order), seed / action_seq 0, round 1, `Ongoing`.
+/// game-core's `map_fields`, the joined units sorted `(side, slot)` (the server's order), seed /
+/// action_seq 0, round 1, `Ongoing`.
 ///
 /// # Errors
 /// Unknown map, a row that fails to join, duplicate unit ids, a duplicate `(side, slot)` (the
