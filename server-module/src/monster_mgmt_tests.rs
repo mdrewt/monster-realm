@@ -858,7 +858,8 @@ fn dw_pvp_side_b_site() {
         .table::<Profile>("profile", "identity", |r| r.identity)
         .writable()
         .unique();
-    // sr-4b: the settle's rating ends with the leaderboard membership rescan.
+    // The settle's rating ends by checking the leaderboard membership, and rescans it when it
+    // can have changed.
     let _ = fx.ladder();
     let mon = |hp: u16| game_core::BattleMonster {
         species_id: 1,
@@ -1539,7 +1540,8 @@ fn ts2_auto_cancel_on_pvp_settle_writeback() {
         .table::<Profile>("profile", "identity", |r| r.identity)
         .writable()
         .unique();
-    // sr-4b: the settle's rating ends with the leaderboard membership rescan.
+    // The settle's rating ends by checking the leaderboard membership, and rescans it when it
+    // can have changed.
     let _ = fx.ladder();
     w.monster(11, dw_a(), 0);
     w.monster(21, dw_b(), 0);

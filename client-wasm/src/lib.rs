@@ -311,6 +311,59 @@ pub fn max_trade_monsters_per_side() -> u32 {
     game_core::MAX_TRADE_MONSTERS_PER_SIDE as u32
 }
 
+/// How many profiles the leaderboard holds, single-sourced from `game-core` so
+/// the client's board never hard-codes it.
+#[wasm_bindgen]
+#[must_use]
+pub fn leaderboard_top_k() -> u32 {
+    game_core::LEADERBOARD_TOP_K as u32
+}
+
+/// One profile row as the client holds it, in the shape `game-core`'s ladder
+/// order reads. The identity key is the identity string's UTF-16 code units
+/// (JavaScript's `<`, which for the client's fixed-width hex identities is the
+/// server's identity order), then the row's index, so rows equal in rating,
+/// name and identity keep their input order.
+struct LadderRow<'a> {
+    rating: i32,
+    name: &'a str,
+    identity: (Vec<u16>, u32),
+}
+
+impl game_core::LadderEntry for LadderRow<'_> {
+    type Identity = (Vec<u16>, u32);
+    fn rating(&self) -> i32 {
+        self.rating
+    }
+    fn name(&self) -> &str {
+        self.name
+    }
+    fn identity(&self) -> &Self::Identity {
+        &self.identity
+    }
+}
+
+/// The indices of the client's profile rows in `game-core`'s ladder order,
+/// rank 1 first. Row `i` is `(ratings[i], names[i], identities[i])`; the rows
+/// ranked are the ones all three arrays have (the client builds the three from
+/// one list). Every row is returned: the caller cuts the board at
+/// `leaderboard_top_k()`. A lone surrogate in a string arrives as U+FFFD; a
+/// name or identity the server stores never holds one.
+#[wasm_bindgen]
+#[must_use]
+pub fn ladder_sorted(ratings: Vec<i32>, names: Vec<String>, identities: Vec<String>) -> Vec<u32> {
+    let mut rows: Vec<LadderRow<'_>> = (0u32..)
+        .zip(ratings.iter().zip(names.iter().zip(identities.iter())))
+        .map(|(index, (&rating, (name, identity)))| LadderRow {
+            rating,
+            name,
+            identity: (identity.encode_utf16().collect(), index),
+        })
+        .collect();
+    rows.sort_unstable_by(game_core::ladder_order);
+    rows.into_iter().map(|row| row.identity.1).collect()
+}
+
 /// The protocol number this client build speaks, single-sourced from `game-core`. A server
 /// records the same constant of its own build in its `module_info` row.
 #[wasm_bindgen]
@@ -2738,5 +2791,161 @@ mod tests {
         for (i, (k, w)) in p.terrain.iter().zip(&p.walkable).enumerate() {
             assert_eq!(*w, walks(*k), "tile {i} ({k:?})");
         }
+    }
+
+    fn owned(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    /// A string made of the code point `lead` followed by "x".
+    fn text_led_by(lead: u32) -> String {
+        let c = char::from_u32(lead).expect("a scalar value");
+        format!("{c}x")
+    }
+
+    /// The board's window through the wasm export is game-core's K, which is 100.
+    /// kills: a literal in the shell not sourced from game-core; K = 99 or 101.
+    #[test]
+    fn leaderboard_top_k_equals_game_core_and_100_rb156_2() {
+        assert_eq!(
+            super::leaderboard_top_k(),
+            game_core::LEADERBOARD_TOP_K as u32
+        );
+        assert_eq!(std::hint::black_box(super::leaderboard_top_k()), 100);
+    }
+
+    /// Higher ratings come first.
+    /// kills: rating ascending; the input order returned unsorted.
+    #[test]
+    fn ladder_sorted_orders_rating_descending_rb156_2() {
+        assert_eq!(
+            super::ladder_sorted(
+                vec![10, 30, 20],
+                owned(&["a", "a", "a"]),
+                owned(&["x", "y", "z"])
+            ),
+            vec![1, 2, 0]
+        );
+    }
+
+    /// At one rating, "zz" (0x007A) ranks first, then a name led by U+1D400 (surrogate pair from
+    /// 0xD835), then one led by U+FF21 (0xFF21), which byte and code-point order put before the
+    /// U+1D400 name. Identities are chosen so neither identity order gives the expected one.
+    /// kills: names compared as Rust strings (bytes) or by chars; the identity standing in for
+    /// the name, ascending or descending; the input order leaking through.
+    #[test]
+    fn ladder_sorted_orders_names_by_utf16_code_units_rb156_2() {
+        let names = vec![text_led_by(0xFF21), "zz".to_owned(), text_led_by(0x1D400)];
+        assert_eq!(
+            super::ladder_sorted(vec![900, 900, 900], names, owned(&["a", "m", "z"])),
+            vec![1, 2, 0]
+        );
+    }
+
+    /// At equal rating and name, identity strings compare by UTF-16 code units (JavaScript's
+    /// `<`): plain hex ids first in their own order, then an id led by U+1D400, then one led by
+    /// U+FF21.
+    /// kills: identities compared as Rust strings (bytes) or by chars; identity descending; no
+    /// identity tie-break.
+    #[test]
+    fn ladder_sorted_orders_identities_by_utf16_code_units_rb156_2() {
+        let ids = vec![
+            text_led_by(0xFF21),
+            "00ab".to_owned(),
+            text_led_by(0x1D400),
+            "00aa".to_owned(),
+        ];
+        assert_eq!(
+            super::ladder_sorted(vec![5, 5, 5, 5], owned(&["n", "n", "n", "n"]), ids),
+            vec![3, 1, 2, 0]
+        );
+    }
+
+    /// Rows equal in rating, name and identity keep their input order, alone and interleaved
+    /// with higher-rated rows (40 rows, so a sort that is not stable has room to reorder).
+    /// kills: an unstable sort; equal rows reversed.
+    #[test]
+    fn ladder_sorted_keeps_input_order_for_equal_rows_rb156_2() {
+        assert_eq!(
+            super::ladder_sorted(
+                vec![1, 1, 1],
+                owned(&["n", "n", "n"]),
+                owned(&["id", "id", "id"])
+            ),
+            vec![0, 1, 2]
+        );
+        let n: u32 = 40;
+        let ratings: Vec<i32> = (0..n).map(|i| if i % 2 == 1 { 7 } else { 3 }).collect();
+        let names = vec!["n".to_owned(); 40];
+        let ids = vec!["id".to_owned(); 40];
+        let want: Vec<u32> = (0..n)
+            .filter(|i| i % 2 == 1)
+            .chain((0..n).filter(|i| i % 2 == 0))
+            .collect();
+        assert_eq!(super::ladder_sorted(ratings, names, ids), want);
+    }
+
+    /// No rows rank to no indices.
+    /// kills: a panic or a placeholder index on empty input.
+    #[test]
+    fn ladder_sorted_of_no_rows_is_empty_rb156_2() {
+        assert_eq!(
+            super::ladder_sorted(vec![], vec![], vec![]),
+            Vec::<u32>::new()
+        );
+    }
+
+    /// Mismatched lengths rank only the rows all three inputs have, and never panic.
+    /// kills: indexing past the shortest input (a panic); ranking by the ratings' length; an
+    /// out-of-range index in the result.
+    #[test]
+    fn ladder_sorted_ranks_only_rows_all_three_inputs_have_rb156_2() {
+        assert_eq!(
+            super::ladder_sorted(vec![1, 2, 3], owned(&["a", "a"]), owned(&["x", "y", "z"])),
+            vec![1, 0],
+            "3 ratings, 2 names, 3 identities"
+        );
+        assert_eq!(
+            super::ladder_sorted(vec![1, 2, 3], owned(&["a", "a", "a"]), owned(&["x"])),
+            vec![0],
+            "one identity"
+        );
+        assert_eq!(
+            super::ladder_sorted(vec![], owned(&["a", "a"]), owned(&["x", "y"])),
+            Vec::<u32>::new(),
+            "no ratings"
+        );
+        assert_eq!(
+            super::ladder_sorted(vec![4, 9], owned(&["a", "a", "a"]), owned(&["x", "y", "z"])),
+            vec![1, 0],
+            "2 ratings, 3 names, 3 identities"
+        );
+    }
+
+    /// The i32 extremes order correctly through the export.
+    /// kills: a rating compare by i32 subtraction (overflow).
+    #[test]
+    fn ladder_sorted_orders_the_i32_extremes_rb156_2() {
+        assert_eq!(
+            super::ladder_sorted(
+                vec![i32::MIN, -1, i32::MAX, 1],
+                owned(&["a", "a", "a", "a"]),
+                owned(&["w", "x", "y", "z"])
+            ),
+            vec![2, 3, 1, 0]
+        );
+    }
+
+    /// 150 rows give all 150 indices, in ladder order: the export is not cut at K.
+    /// kills: the export truncating to K = 100; dropped or duplicated indices.
+    #[test]
+    fn ladder_sorted_returns_every_row_not_cut_at_k_rb156_2() {
+        let n: u32 = 150;
+        let ratings: Vec<i32> = (0..150).collect();
+        let names = vec!["n".to_owned(); 150];
+        let ids: Vec<String> = (0..n).map(|i| format!("{i:04}")).collect();
+        let got = super::ladder_sorted(ratings, names, ids);
+        assert_eq!(got.len(), 150);
+        assert_eq!(got, (0..n).rev().collect::<Vec<u32>>());
     }
 }

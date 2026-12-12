@@ -52,8 +52,8 @@ export const sendLogger = makeSendLogger(DEV_LOG_LEVEL, (line) => console.log(li
 export const fateLogger = makeFateLogger(DEV_LOG_LEVEL, (line) => console.log(line));
 
 /** How remotes are played back: on the per-character adaptive delay ('adaptive', the default),
- *  or on the one server clock fed by write stamps ('clock', which `wr261204-y2` makes the
- *  default). */
+ *  or on the one server clock fed by write stamps ('clock'). The watcher flag
+ *  (`render/config.ts`, `REMOTE_WATCHER`) draws on that clock whatever this says. */
 export type RemotePlayback = 'clock' | 'adaptive';
 
 /** VITE_MR_REMOTE_PLAYBACK: unset or empty is 'adaptive'; any value but 'clock' or 'adaptive'

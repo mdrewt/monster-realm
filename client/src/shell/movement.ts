@@ -50,8 +50,9 @@ import {
   DatedPredictor,
   Predictor,
 } from '../prediction/predictor';
+import { INTERP_FLAT_BUFFER_MS, REMOTE_WATCHER } from '../render/config';
 import { type RawWarpDef, TileMap } from '../render/map';
-import { RenderResolver, remoteTimeline, walkableIn } from '../render/renderResolver';
+import { RenderResolver, remoteTimeline, walkableIn, warpIn } from '../render/renderResolver';
 import type { RenderEntity, WorldRenderer } from '../render/world';
 import { makeZoneChange } from '../ui/eventRing';
 import { t as i18nT, tf } from '../ui/i18n/resolver';
@@ -99,7 +100,11 @@ export let predictor: Predictor | DatedPredictor = makePredictor();
 // still owed, and this is the only place that still counts it. Cleared on reconnect.
 export const owed = new OwedInputs();
 // Routes own (slide clock) vs remote (interpolation buffer) renders (M8.6b).
-const resolver = new RenderResolver(STEP_MS);
+// With the watcher flag on, remotes are drawn by their watchers, fed from the store.
+const resolver = new RenderResolver(
+  STEP_MS,
+  REMOTE_WATCHER === 'on' ? { turnMs: TURN_MS, feed: (id) => store.feed(id) } : undefined,
+);
 // renderer is module-scope so switchZone (below) can call setMap without
 // being inside main(). Defined here; main() mounts it once (adoptRenderer) before its async init.
 export let renderer: WorldRenderer | undefined;
@@ -963,9 +968,15 @@ function drawWorldFrame(now: number, snapped: boolean): void {
     if (frameIntervals.length > FRAME_INTERVALS) frameIntervals.shift();
   }
   lastFrameAt = now;
-  // Remotes play back on the adaptive delay unless the flag selects the server clock; on the
-  // clock, with no write sample yet, they are drawn on their tiles.
-  const timeline = remoteTimeline(REMOTE_PLAYBACK, serverClock, frameMs(), now);
+  // Remotes play back on the adaptive delay unless a flag selects the server clock (the playback
+  // flag, or the watcher flag, which reads no other clock); on the clock, with no write sample
+  // yet, they are drawn on their tiles.
+  const timeline = remoteTimeline(
+    REMOTE_WATCHER === 'on' ? 'clock' : REMOTE_PLAYBACK,
+    serverClock,
+    frameMs(),
+    now,
+  );
   const entities = resolver.resolve({
     characters:
       pendingZone !== undefined && ownEntityId !== undefined
@@ -978,6 +989,7 @@ function drawWorldFrame(now: number, snapped: boolean): void {
     currentZoneId: rawMap.zone_id,
     reduceMotion: motionPreference.reduceMotion,
     walkable: walkableIn(rawMap),
+    isWarp: warpIn(rawMap),
     timeline,
   });
   lastRendered = entities;
@@ -1016,12 +1028,13 @@ function drawWorldFrame(now: number, snapped: boolean): void {
     telemetry.recordFrameSample(obsTick.sample);
     const remotes = Array.from(store.characters()).filter((c) => c.row.entityId !== ownEntityId);
     // The adaptive delay is per remote (the worst one counts). On the server clock every remote is
-    // read Delta + STEP_MS behind the server: how far behind it a remote reaches its tile.
+    // read Delta + STEP_MS behind the server: how far behind it a remote reaches its tile. A
+    // watcher starts a move at its slot, so its remotes are Delta and the flat buffer behind.
     let gapMs: number | undefined;
     if (ownEntityId === undefined) gapMs = undefined;
     else if (timeline === undefined) gapMs = maxRemoteGapMs(remotes, rawMap.zone_id, STEP_MS);
     else if (timeline !== null && remotes.some((c) => c.row.zoneId === rawMap.zone_id))
-      gapMs = timeline.deltaMs + STEP_MS;
+      gapMs = timeline.deltaMs + (REMOTE_WATCHER === 'on' ? INTERP_FLAT_BUFFER_MS : STEP_MS);
     telemetry.recordInterpGap(gapMs);
   }
 }

@@ -161,3 +161,38 @@ export const TERRAIN_CHUNK_TILES = 16;
  *  SwiftShader on 2 cores: limit 32 holds 30 to 39 fps, limit 4 holds 60 fps, with identical pixels.
  *  The world draws from about seven textures, so 4 costs at most two extra draw calls. */
 export const MAX_BATCH_TEXTURES = 4;
+
+// ---------------------------------------------------------------------------
+// The watcher — `remoteTimeline.ts` drawing remotes from their dated moves, behind a build flag.
+// ---------------------------------------------------------------------------
+
+export type RemoteWatcherFlag = 'on' | 'off';
+
+/** VITE_MR_REMOTE_WATCHER: unset, empty or 'off' → 'off'; 'on' → 'on'. Any other value throws in
+ *  a dev build and, in a production build, is reported through `warn` and read as 'off'. */
+export function resolveRemoteWatcher(
+  raw: string | undefined,
+  isDev: boolean,
+  warn: (message: string) => void,
+): RemoteWatcherFlag {
+  if (raw === undefined || raw === '' || raw === 'off') return 'off';
+  if (raw === 'on') return 'on';
+  const message = `VITE_MR_REMOTE_WATCHER must be 'on' or 'off', got ${JSON.stringify(raw)}`;
+  if (isDev) throw new Error(message);
+  warn(message);
+  return 'off';
+}
+
+/** The build's variables. Undefined where no Vite build defines them: the e2e specs import this
+ *  module's constants into the Playwright process. */
+const buildEnv = import.meta.env as ImportMetaEnv | undefined;
+
+/** Whether remote characters are drawn by the watcher (`remoteTimeline.ts`) on the server clock.
+ *  WHAT: 'on' replaces the remote arm of `RenderResolver` for a frame with a clock reading.
+ *  WHY 'off': the watcher's bounds are proved on an injected clock; what it shows on a real link
+ *  (docs/remote-timeline.md, "The watcher") is not measured. */
+export const REMOTE_WATCHER: RemoteWatcherFlag = resolveRemoteWatcher(
+  buildEnv?.VITE_MR_REMOTE_WATCHER as string | undefined,
+  buildEnv?.DEV === true,
+  (m) => console.error(m),
+);

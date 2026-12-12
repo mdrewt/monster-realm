@@ -467,7 +467,8 @@ fn pv_world(fx: &PvFixture, content: bool) -> PvWorld<'_> {
         .table::<PvProfile>("profile", "identity", |r| r.identity)
         .writable()
         .unique();
-    // sr-4b: a rated settle ends with the leaderboard membership rescan.
+    // A rated settle ends by checking the leaderboard membership, and rescans it when it can
+    // have changed.
     let _ = fx.ladder();
     let _ = fx
         .table_keyed::<crate::playtest::PlaytestEvent, u64>("playtest_event", "event_id", |r| {

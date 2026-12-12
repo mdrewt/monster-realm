@@ -48,6 +48,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   datedMoveWasmFakes,
+  ladderWasmFakes,
   mountIndexHtmlShell,
   pinAckSenderUnlessChosen,
 } from '../../../test-util/mainBootHarness';
@@ -71,6 +72,7 @@ vi.mock('../../../../client-wasm/pkg/client_wasm.js', () => {
   return {
     apply_move: (state: unknown) => state,
     ...datedMoveWasmFakes((state: unknown) => state),
+    ...ladderWasmFakes(),
     // uif-9 (named fixture change, additive): the two exports a RUNNING frame may read (the UIF9.5
     // request case runs frames; the other cases never do): care readiness (always ready) and the
     // interact candidates (none), as test-util/mainBootHarness.ts's wasmPkgStubMock answers them.

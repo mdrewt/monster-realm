@@ -140,6 +140,29 @@ export function datedMoveWasmFakes(
   };
 }
 
+/**
+ * A stand-in for the client-wasm ladder exports the leaderboard model reads: `leaderboard_top_k`
+ * answers 100, and `ladder_sorted` answers the row indices by rating descending, then name
+ * ascending, then identity ascending (JavaScript `<`), ties in input order. That is the real
+ * export's answer for plain-ASCII names; the real rule is pinned against the built pkg in
+ * `client/src/ui/leaderboardModel.test.ts`.
+ */
+export function ladderWasmFakes() {
+  const asc = (a: string, b: string): number => (a < b ? -1 : b < a ? 1 : 0);
+  return {
+    leaderboard_top_k: () => 100,
+    ladder_sorted: (ratings: Int32Array, names: string[], identities: string[]): Uint32Array =>
+      Uint32Array.from(
+        Array.from(ratings, (_rating, i) => i).sort(
+          (a, b) =>
+            (ratings[b] ?? 0) - (ratings[a] ?? 0) ||
+            asc(names[a] ?? '', names[b] ?? '') ||
+            asc(identities[a] ?? '', identities[b] ?? ''),
+        ),
+      ),
+  };
+}
+
 /** What a test file's stubbed wasm `interact_candidates_coded` answers. */
 export type InteractStub = (...args: unknown[]) => unknown;
 
@@ -205,6 +228,7 @@ export function wasmPkgWalkingMock(
   return {
     apply_move,
     ...datedMoveWasmFakes(apply_move),
+    ...ladderWasmFakes(),
     // qf-3: named fixture change: the care-readiness export (`-> i64` crosses as a BigInt).
     care_remaining_ms: opts.careRemaining ?? ((): bigint => 0n),
     deletion_grace_ms_default: () => 1n,
@@ -245,6 +269,7 @@ export function wasmPkgStubMock(opts: { interact?: InteractStub; grace?: () => b
   return {
     apply_move: () => ({}),
     ...datedMoveWasmFakes(() => ({})),
+    ...ladderWasmFakes(),
     // qf-3: named fixture change: the care-readiness export, always ready (0n).
     care_remaining_ms: (): bigint => 0n,
     // `-> i64` crosses as a BigInt, so the stub is `1n`, not `1`.
@@ -287,6 +312,7 @@ export function wasmPkgIdentityMoveMock(opts: { interact?: InteractStub } = {}) 
   return {
     apply_move: (state: unknown) => state,
     ...datedMoveWasmFakes((state: unknown) => state),
+    ...ladderWasmFakes(),
     // qf-3: named fixture change: the care-readiness export, always ready (0n).
     care_remaining_ms: (): bigint => 0n,
     deletion_grace_ms_default: () => 1n,

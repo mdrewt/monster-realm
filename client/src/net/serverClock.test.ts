@@ -1,17 +1,20 @@
 // net/serverClock.test.ts — the per-connection server-time estimate: battle-window samples and the
 // write-stamp clock with its Delta. Pure and node-only: no wall clock is read, every "local now" and
 // every arrival time is an argument.
+import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { stillThereSeconds } from '../ui/battlePolicy';
 import {
   type ClockWindowRow,
   DELTA_FALL_DIVISOR,
+  DELTA_PERCENTILE,
   DELTA_SAMPLES,
   OFFSET_WINDOW_MS,
   RESET_BOUND_MS,
   RESET_RUN,
   RESET_SPAN_MS,
   ServerClock,
+  type WriteStampRow,
 } from './serverClock';
 
 /** An arbitrary server epoch instant (ms). */
@@ -775,5 +778,202 @@ describe('wr261204-p: the write-stamp clock', () => {
     windowed.observe(50_000, 10_000);
     windowed.forgetWrites();
     expect(windowed.offsetMs(), 'battle-window sample').toBe(40_000);
+  });
+});
+
+describe('the write-stamp sample rule: written_at_ms of a drawn-zone update only', () => {
+  it('a drawn-zone update is sampled: the count rises and the offset is stamp minus arrival [wr261204-y2.6]', () => {
+    const clock = new ServerClock({ fallbackOffsetMs: 7_000 });
+    expect(clock.sampleCount()).toBe(0);
+    offer(clock, upd(100_000, 10_000));
+    expect(clock.sampleCount()).toBe(1);
+    expect(clock.offsetMs()).toBe(90_000);
+    offer(clock, upd(100_100, 10_090));
+    expect(clock.sampleCount()).toBe(2);
+    expect(clock.offsetMs(), 'the larger stamp - arrival').toBe(90_010);
+  });
+
+  it('move_started_at_ms far ahead of or far behind the write leaves offset, Delta and count as the write stamps set them [wr261204-y2.6]', () => {
+    // [written, arrival]: one of them 30 ms late, so Delta is above the frame floor.
+    const rows: readonly (readonly [number, number])[] = [
+      [100_000, 10_000],
+      [100_100, 10_100],
+      [100_200, 10_230],
+      [100_300, 10_300],
+      [100_400, 10_401],
+    ];
+    const leads = [-1_000_000_000_000, -3_600_000, -5_000, 0, 5_000, 3_600_000, 1_000_000_000_000];
+    for (const lead of leads) {
+      const fed = runTwin(
+        rows.map(([w, a]) => ({ stamps: upd(w, a), offered: upd(w, a, w + lead) })),
+      );
+      expect(state(fed), `lead ${lead}`).toEqual({
+        offset: 90_000,
+        delta60: 30,
+        delta30: 33.3,
+        samples: 5,
+      });
+    }
+  });
+
+  it('move_started_at_ms varying freely across otherwise identical offers changes nothing the clock reports [wr261204-y2.6]', () => {
+    const rows: readonly (readonly [number, number])[] = [
+      [100_000, 10_004],
+      [100_100, 10_100],
+      [100_200, 10_260],
+      [100_300, 10_301],
+    ];
+    fc.assert(
+      fc.property(
+        fc.array(fc.integer({ min: -2_000_000_000_000, max: 2_000_000_000_000 }), {
+          minLength: rows.length,
+          maxLength: rows.length,
+        }),
+        (moveStarts) => {
+          runTwin(
+            rows.map(([w, a], i) => ({
+              stamps: upd(w, a),
+              offered: upd(w, a, moveStarts[i] ?? 0),
+            })),
+          );
+        },
+      ),
+      { numRuns: 100 },
+    );
+  });
+
+  it('a row object also carrying fromSlotMs and acceptedAtMs with extreme values is sampled on writtenAtMs alone [wr261204-y2.6]', () => {
+    const plain = new ServerClock();
+    const carrying = new ServerClock();
+    const stamps: readonly (readonly [number, number])[] = [
+      [100_000, 10_000],
+      [100_100, 10_140],
+      [100_200, 10_200],
+    ];
+    for (const [i, [w, a]] of stamps.entries()) {
+      plain.offerRow(
+        { kind: 'update', fromZoneId: DRAWN },
+        { zoneId: DRAWN, writtenAtMs: BigInt(w), moveStartedAtMs: BigInt(w) },
+        a,
+        DRAWN,
+      );
+      // Extra event-stamp fields, far ahead and far behind the write: either one read as a stamp
+      // would move the offset by hours.
+      const sign = i % 2 === 0 ? 1 : -1;
+      const extended = {
+        zoneId: DRAWN,
+        writtenAtMs: BigInt(w),
+        moveStartedAtMs: BigInt(w),
+        fromSlotMs: BigInt(w + sign * 7_200_000),
+        acceptedAtMs: BigInt(w - sign * 7_200_000),
+      } as WriteStampRow;
+      carrying.offerRow({ kind: 'update', fromZoneId: DRAWN }, extended, a, DRAWN);
+      expect(state(carrying), `after row ${i}`).toEqual(state(plain));
+    }
+    expect(state(carrying)).toEqual({ offset: 90_000, delta60: 40, delta30: 40, samples: 3 });
+  });
+
+  it('the same stamps through the battle-window entries are no write sample: count 0, Delta undefined [wr261204-y2.6]', () => {
+    const clock = new ServerClock({ fallbackOffsetMs: 7_000 });
+    clock.observe(100_000, 10_000);
+    clock.observeWindows([row(1n, 100_000n)], 10_050);
+    clock.observeWindows([row(1n, 100_100n)], 10_100);
+    expect(clock.offsetMs(), 'the battle-window path took the stamp').toBe(90_000);
+    expect(clock.sampleCount()).toBe(0);
+    expect(clock.deltaMs(16.7)).toBeUndefined();
+    // Positive control: the same stamp offered as a drawn-zone update is a write sample.
+    offer(clock, upd(100_200, 10_200));
+    expect(clock.sampleCount()).toBe(1);
+    expect(clock.deltaMs(16.7)).toBe(16.7);
+  });
+});
+
+/** Twenty drawn-zone updates 100 ms of stamp apart, sample i arriving 5·i ms late against the
+ *  first (lateness 0, 5, ..., 95), in that order: offset 90_000 throughout. */
+const RING_LATENESS = Array.from({ length: 20 }, (_, i) => 5 * i);
+const feedRing = (clock: ServerClock, upTo: number = RING_LATENESS.length): void => {
+  for (let i = 0; i < upTo; i++) {
+    offer(clock, upd(100_000 + 100 * i, 10_000 + 100 * i + (RING_LATENESS[i] ?? 0)));
+  }
+};
+
+describe('Delta read at a named nearest-rank percentile', () => {
+  it('DELTA_PERCENTILE is 95 [wr261204-y2.22]', () => {
+    expect(DELTA_PERCENTILE).toBe(95);
+  });
+
+  it('over one fixed ring of 20 lateness values, percentiles 75, 90 and 95 read 70, 85 and 90 [wr261204-y2.22]', () => {
+    const at = (p: number): number | undefined => {
+      const clock = new ServerClock({ stepMs: 200, deltaPercentile: p });
+      feedRing(clock);
+      return clock.deltaMs(16.7);
+    };
+    expect(at(75)).toBe(70);
+    expect(at(90)).toBe(85);
+    expect(at(95)).toBe(90);
+  });
+
+  it('a clock built with no percentile reads Delta as the one built with 95 [wr261204-y2.22]', () => {
+    const byDefault = new ServerClock({ stepMs: 200 });
+    const at95 = new ServerClock({ stepMs: 200, deltaPercentile: 95 });
+    for (let i = 1; i <= RING_LATENESS.length; i++) {
+      offer(byDefault, upd(100_000 + 100 * (i - 1), 10_000 + 100 * (i - 1) + 5 * (i - 1)));
+      offer(at95, upd(100_000 + 100 * (i - 1), 10_000 + 100 * (i - 1) + 5 * (i - 1)));
+      expect(byDefault.deltaMs(16.7), `after sample ${i}`).toBe(at95.deltaMs(16.7));
+    }
+    expect(byDefault.deltaMs(16.7)).toBe(90);
+  });
+
+  it('the percentile changes nothing but Delta: offset, sample count and now() agree at 75, 90 and 95 after every sample [wr261204-y2.22]', () => {
+    const clocks = [75, 90, 95].map((p) => new ServerClock({ stepMs: 200, deltaPercentile: p }));
+    for (let i = 0; i < RING_LATENESS.length; i++) {
+      for (const clock of clocks) {
+        offer(clock, upd(100_000 + 100 * i, 10_000 + 100 * i + (RING_LATENESS[i] ?? 0)));
+      }
+      const seen = clocks.map((c) => ({
+        offset: c.offsetMs(),
+        samples: c.sampleCount(),
+        now: c.now(12_345),
+      }));
+      expect(seen[1], `after sample ${i + 1}`).toEqual(seen[0]);
+      expect(seen[2], `after sample ${i + 1}`).toEqual(seen[0]);
+    }
+    const [first] = clocks;
+    expect(first?.offsetMs()).toBe(90_000);
+    expect(first?.sampleCount()).toBe(20);
+    expect(first?.now(12_345)).toBe(102_345);
+    // The three Delta readings differ, so the agreement above is not a clock ignoring its option.
+    expect(new Set(clocks.map((c) => c.deltaMs(16.7))).size).toBe(3);
+  });
+
+  it('a lateness far above STEP_MS is capped before the fall rule: once it leaves the percentile rank Delta falls from 200 [wr261204-y2.22]', () => {
+    // Ring: five 0s, one 900, then 0s. Nearest-rank p95 is the 900 up to 19 entries, 0 from 20.
+    const clock = new ServerClock({ stepMs: 200 });
+    feedExact(clock, 0, 4);
+    offer(clock, lateBy(5, 900));
+    feedExact(clock, 6, 18);
+    expect(clock.deltaMs(16.7), 'the spike still at the rank: the cap').toBe(200);
+    offer(clock, exact(19));
+    // 200 + (0 - 200) / 6; falling from the raw 900 would still read the 200 cap.
+    expect(clock.deltaMs(16.7)).toBeCloseTo(500 / 3, 9);
+    feedExact(clock, 20, 29);
+    // Ten more falls: 200 · (5/6)^11 ≈ 26.9; from 900 it would be ≈ 121.
+    expect(clock.deltaMs(16.7)).toBeCloseTo(200 * (5 / 6) ** 11, 9);
+  });
+
+  it('forgetWrites resets each percentile clock alike: Delta undefined, count 0, offset kept [wr261204-y2.22]', () => {
+    const clocks = [75, 90, 95].map((p) => new ServerClock({ stepMs: 200, deltaPercentile: p }));
+    for (const clock of clocks) {
+      feedRing(clock);
+      clock.forgetWrites();
+    }
+    for (const clock of clocks) {
+      expect(state(clock)).toEqual({
+        offset: 90_000,
+        delta60: undefined,
+        delta30: undefined,
+        samples: 0,
+      });
+    }
   });
 });
