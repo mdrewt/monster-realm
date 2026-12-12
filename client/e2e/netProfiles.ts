@@ -8,8 +8,9 @@ import type { ProfileLink } from '../../scripts/net-profiles.mjs';
 /**
  * Routes every WebSocket of `page` whose URL matches `url` through one lane pair of `link`. When
  * either side of a socket closes, the other side is closed with the same code and reason, and a
- * message of that socket still waiting in a lane is dropped; a later socket of the page uses the
- * same pair.
+ * message of that socket still waiting in a lane is dropped. A later socket of the page uses the
+ * same pair, so its first messages are still held in order behind the dropped ones' places.
+ * Close the page before the link: a closed link's lanes refuse sends.
  */
 export async function routeThroughLink(
   page: Pick<Page, 'routeWebSocket'>,

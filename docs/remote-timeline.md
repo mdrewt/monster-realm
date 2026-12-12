@@ -1912,7 +1912,7 @@ which differ only in their seeds; the 20 files have 20 different seeds (1204000 
 | `bursty`     | `bursty` both ways      | good 30 ms, bad 150 ms, 15 ms jitter; a good period lasts 6 s on average, a bad one 2 s                   | 12 to 15 bad periods a file, 1.8 to 2.9 s long on average, 21 to 34 % of the time     |
 | `ramp`       | `ramp` both ways        | 4 s at 30 ms, 3 s climbing to 180 ms, 3 s draining back, 10 ms jitter                                     | median 59 to 61 ms, 95th percentile 172 to 173 ms                                    |
 | `loss-stall` | `loss-stall` / `steady` | 40 ms base, 8 ms jitter; the uplink is held for 200 to 400 ms about every 5 s; the downlink is never held | 22 holds in each uplink file, 200 to 400 ms long                                     |
-| `step`       | `step` both ways        | 30 ms base, 10 ms jitter, 90 ms more from trace time 60 s on                                             | median 40 ms; 120 to 130 ms in the second half                                       |
+| `step`       | `step` both ways        | 30 ms base, 10 ms jitter, 90 ms more from trace time 60 s on                                             | 30 to 40 ms before 60 s; 120 to 130 ms from 60 s on                                  |
 
 - **A hold** delays a message sent at one of its sample instants until the hold ends, so
   everything sent in it comes out together and in order, as after a retransmission. A message
@@ -1923,11 +1923,12 @@ which differ only in their seeds; the 20 files have 20 different seeds (1204000 
   jump back down.
 - **Regeneration.** A synthetic file's header names its generator, parameters and seed, and
   `generateTrace` builds the file again from those alone, byte for byte: the generators use only
-  addition, subtraction, multiplication, division and square root on two seeded streams (one draw
-  of jitter per sample, and the shape's own draws), rounded to a microsecond.
+  exactly rounded operations (the four arithmetic ones, square root, remainder, rounding and
+  minimum; no exponential, logarithm or power) on two seeded streams (one draw of jitter per
+  sample, and the shape's own draws), rounded to a microsecond.
   `node scripts/net-profiles.mjs check` and the node tests fail when a file differs from its
-  regeneration or from the spec `profileSpecs()` lists for it;
-  `node scripts/net-profiles.mjs profiles` writes the set.
+  regeneration; the node tests also fail when a file differs from the spec `profileSpecs()`
+  lists for it. `node scripts/net-profiles.mjs profiles` writes the set.
 - **Recorded profiles: none committed.** The sessions of `docs/net-capture.md` go under
   `client/e2e/net-profiles/recorded/`; `recordedSplit` takes the first day's one-way files (`d1-…`)
   as tuning and the second day's (`d2-…`) as held-out.
@@ -1943,20 +1944,23 @@ which differ only in their seeds; the 20 files have 20 different seeds (1204000 
 lanes per page, the uplink lane reading the profile's `up` trace and the downlink lane its `down`
 trace. Every timer and clock read is the lane's.
 
-`startWalk(k)` restarts every lane of the cell at one instant. From then on a message sent x ms
-after that instant takes the delay at trace time k × W + x, modulo the trace's 120 s, where W is
+`startWalk(k)` restarts every lane of the cell at one instant. A message sent after the call, x ms
+after that instant, takes the delay at trace time k × W + x, modulo the trace's 120 s, where W is
 the profile's walk window: 7 s for every profile of the set. Walk k therefore reads the same
 stretch of the trace on both pages and in every run, whatever was sent before it. With W = 7 s
 the offsets repeat every 120 walks, so walk 120 reads what walk 0 read.
 
 One thing carries over a walk's start: a lane never delivers a message before one sent ahead of
 it, so a message still in a lane holds back a later one that drew a shorter delay. `startWalk`
-returns `carriedMs`, the time until the last message already in any lane is due. In a two-page
-run of three short walks on `loss-stall` and on `bursty` it was 26 to 45 ms, one downlink delay,
+returns `carriedMs`, the time until the last message already in any lane is due. Seen once, in a
+two-page run of three short walks on `loss-stall` and on `bursty` (two contexts, each routed
+through one link, the walker holding a key for two tiles): 26 to 45 ms, one downlink delay,
 since the server's rows never stop, and 149 ms after a walk that ended in a `bursty` bad period.
 
 When a page's socket closes, the route closes its other side with the same code and reason and
-drops that socket's messages still in the lanes; the page's next socket uses the same lanes.
+drops that socket's messages still in the lanes; the page's next socket uses the same lanes, and
+its first messages wait their turn behind the dropped ones' delivery times. The pages are closed
+before the link: a closed link's lanes refuse a send.
 
 ## How to repeat
 

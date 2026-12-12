@@ -497,14 +497,16 @@ export function walkOffsetMs(k, windowMs, durationMs) {
   ) {
     throw new Error('walkOffsetMs needs windowMs and durationMs above 0');
   }
+  if (k * windowMs > Number.MAX_SAFE_INTEGER) throw new Error('the walk number is too large');
   return (k * windowMs) % durationMs;
 }
 
 /**
  * One rig cell's link: a profile's up and down traces replayed on every page's lane pair, all
- * restarted at one instant per walk, so a message sent x ms after walk k's start takes
- * sampleDelay(trace, k × windowMs + x) on either page, in any run. The in-order rule can still
- * hold a walk's first messages behind one queued before it; `startWalk` reports by how much.
+ * restarted at one instant per walk, so a message sent x ms after walk k's start (and after the
+ * `startWalk` call) takes sampleDelay(trace, k × windowMs + x) on either page, in any run. The
+ * in-order rule can still hold a walk's first messages behind one queued before it; `startWalk`
+ * reports by how much. Close the pages before the link: a closed link's lanes refuse sends.
  */
 export function createProfileLink({
   profile,
@@ -513,12 +515,19 @@ export function createProfileLink({
   clearTimer = clearTimeout,
 }) {
   const traces = { up: profile.up, down: profile.down };
-  walkOffsetMs(0, profile.windowMs, 1);
+  if (!(Number.isFinite(profile.windowMs) && profile.windowMs > 0)) {
+    throw new Error('a profile needs a walk window above 0');
+  }
   const pairs = [];
   const reading = { startMs: now(), up: 0, down: 0 };
+  let closed = false;
+  const live = () => {
+    if (closed) throw new Error('the link is closed');
+  };
   return {
     /** A fresh pair of lanes for one page, reading the walk in progress as the earlier pairs do. */
     lanes() {
+      live();
       const lane = (side) =>
         createLane({
           trace: traces[side],
@@ -533,10 +542,11 @@ export function createProfileLink({
       return pair;
     },
     startWalk(k, atMs = now()) {
+      live();
       const up = walkOffsetMs(k, profile.windowMs, traces.up.header.durationMs);
       const down = walkOffsetMs(k, profile.windowMs, traces.down.header.durationMs);
-      if (!Number.isFinite(atMs) || atMs > now()) {
-        throw new Error('a walk starts at a finite instant, never in the future');
+      if (!Number.isFinite(atMs) || atMs > now() || atMs < reading.startMs) {
+        throw new Error('a walk starts at or after the one before it, never in the future');
       }
       let carriedMs = 0;
       for (const pair of pairs) {
@@ -549,6 +559,7 @@ export function createProfileLink({
       return { k, atMs, upOffsetMs: up, downOffsetMs: down, carriedMs };
     },
     close() {
+      closed = true;
       for (const pair of pairs) {
         pair.up.close();
         pair.down.close();
@@ -559,7 +570,6 @@ export function createProfileLink({
 
 // ---- the synthetic profiles ----
 
-const atLeast = (lo) => (v) => v >= lo;
 /** Range rules beyond "every …Ms but deltaMs is ≥ 0": [parameter, check(value, params, ctx), rule]. */
 const GENERATOR_RANGES = {
   steady: [],
@@ -584,14 +594,14 @@ const GENERATOR_RANGES = {
   ],
   step: [
     ['atMs', (v, _p, c) => v < c.durationMs, 'is before durationMs'],
-    ['deltaMs', (v, p) => atLeast(-p.baseMs)(v), 'keeps the delay at or above 0'],
+    ['deltaMs', (v, p) => v >= -p.baseMs, 'keeps the delay at or above 0'],
   ],
 };
 
 /**
  * Each shape returns delay(t, i, j): t the sample's instant, i its index, j its jitter. `draw` is
- * the structure stream; a shape takes a fixed number of draws per sample (or per stall), so one
- * parameter never shifts another's draws.
+ * the structure stream; a shape takes a fixed number of draws (per sample, per stall, or once
+ * for the trace), so one parameter never shifts another's draws.
  */
 const SHAPES = {
   steady: (p) => (_t, _i, j) => p.baseMs + j,
@@ -681,8 +691,9 @@ function checkGeneratorSpec({ generator, params, seed, direction, durationMs, ra
 
 /**
  * The canonical text of a synthetic trace: one sample per send period from the generator, its
- * parameters and seed, all named in the header. The same spec gives the same bytes: the
- * arithmetic is + − × ÷ and square root only, rounded to the format's precision.
+ * parameters and seed, all named in the header. The same spec gives the same bytes: every
+ * operation is exactly rounded (+ − × ÷, square root, remainder, rounding, min; never exp, log
+ * or pow).
  */
 export function generateTrace(spec) {
   if (!isPlain(spec)) throw new Error('generateTrace takes a spec object');
@@ -780,14 +791,11 @@ const SPLITS_OF_A_PROFILE = [
 /** The committed synthetic profiles: each one's walk window and its four files. */
 export const PROFILES = Object.freeze(
   Object.keys(PROFILE_SHAPES).map((name) => {
-    const files = (tag) =>
-      Object.freeze({ up: `${name}-${tag}.up.json`, down: `${name}-${tag}.down.json` });
-    return Object.freeze({
-      name,
-      windowMs: PROFILE_WINDOW_MS,
-      tuning: files('tuning'),
-      heldOut: files('held-out'),
-    });
+    const files = SPLITS_OF_A_PROFILE.map(([split, tag]) => [
+      split,
+      Object.freeze({ up: `${name}-${tag}.up.json`, down: `${name}-${tag}.down.json` }),
+    ]);
+    return Object.freeze({ name, windowMs: PROFILE_WINDOW_MS, ...Object.fromEntries(files) });
   }),
 );
 
@@ -841,9 +849,14 @@ export function recordedSplit(dir = PROFILES_DIR) {
   const out = { tuning: [], heldOut: [] };
   const recorded = join(dir, 'recorded');
   if (!existsSync(recorded)) return out;
-  for (const name of readdirSync(recorded).sort()) {
+  const entries = readdirSync(recorded, { withFileTypes: true });
+  for (const name of entries
+    .filter((e) => e.isFile())
+    .map((e) => e.name)
+    .sort()) {
     const tags = name.split('.').slice(1);
-    if (tags.at(-1) !== 'json' || !(tags.includes('up') || tags.includes('down'))) continue;
+    const oneWay = (tags.includes('up') || tags.includes('down')) && !tags.includes('rtt');
+    if (tags.at(-1) !== 'json' || !oneWay) continue;
     const day = name.startsWith('d1-') ? out.tuning : name.startsWith('d2-') ? out.heldOut : null;
     day?.push({ file: `recorded/${name}`, text: readFileSync(join(recorded, name), 'utf8') });
   }
@@ -1027,8 +1040,9 @@ function main(argv) {
     if (positional.length > 1) throw usage('profiles takes at most one directory');
     const dir = positional[0] ?? PROFILES_DIR;
     mkdirSync(dir, { recursive: true });
-    for (const { file, spec } of profileSpecs())
-      writeFileSync(join(dir, file), generateTrace(spec));
+    const specs = profileSpecs();
+    for (const { file, spec } of specs) writeFileSync(join(dir, file), generateTrace(spec));
+    console.log(`wrote ${specs.length} files`);
     return 0;
   }
   throw usage('usage: net-profiles.mjs convert|transform|check|profiles …');
