@@ -69,8 +69,8 @@ test:
     }
     shopt -s nullglob
     door "ops node suites" 7 141 ops/observability/relay/*.test.mjs ops/observability/checks/stack-config-checks.test.mjs
-    door "scripts node suites" 10 239 scripts/*.test.mjs
-    door "justfile node suite" 1 47 justfile.test.mjs
+    door "scripts node suites" 10 251 scripts/*.test.mjs
+    door "justfile node suite" 1 56 justfile.test.mjs
     guard() {
         local hook=$1 ok=$2 floor=$3 out n
         out="$(CLAUDE_PROJECT_DIR="$PWD" node "$hook" --selftest 2>&1)" || { echo "$out" >&2; exit 1; }
@@ -175,13 +175,15 @@ module-profile $wasm:
 # (a world a player hosts: no login issuer). Both enforce ownership. It builds the module alone, with
 # exactly that feature and no default, from the committed lock file, into a target directory of its
 # own (the test and e2e builds share the other one), with no compiler flags from the environment or
-# a config file and no compiler or wrapper named by the environment. It then
-# reads the profile back from the artefact and refuses one that is not the profile asked for, does
-# not enforce ownership, compiles a dev reducer or names one, or trusts anything but one `https:`
-# login issuer (`official`) or none (`world`). Last, it reads the definition the host reads from the
-# artefact, with `spacetimedb-standalone extract-schema` from the directory of the `spacetime` CLI on
-# PATH (the path `spacetime --version` prints), and refuses one that declares an HTTP handler, an
-# HTTP route or a row filter (scripts/verify-release-reducers.mjs), or that it cannot read. An
+# a config file and no compiler or wrapper named by the environment. It then reads the profile back
+# from the artefact and refuses one that is not a WebAssembly module, is not the profile asked for,
+# does not enforce ownership, compiles a dev reducer or names one, trusts anything but one `https:`
+# login issuer (`official`) or none (`world`), or imports the host call
+# `volatile_nonatomic_schedule_immediate` (scripts/verify-release-reducers.mjs). Last, it reads the
+# definition the host reads from the artefact, with `spacetimedb-standalone extract-schema` from the
+# directory of the `spacetime` CLI on PATH (the path `spacetime --version` prints), and refuses one
+# that declares an HTTP handler, an HTTP route or a row filter
+# (scripts/verify-release-reducers.mjs), or that it cannot read. An
 # accepted artefact is copied to
 # <target>/release-module/monster-realm-<profile>.wasm with its SHA-256 beside it (.sha256, the
 # `sha256sum` format), and the last line printed is `release-module: <profile> <sha256> <path>`.
@@ -213,13 +215,22 @@ release-module profile:
     import { basename, dirname, join } from 'node:path';
     import { pathToFileURL } from 'node:url';
     const { MR_PROFILE: profile, MR_BUILT: built, MR_OUT: out, MR_REDUCER_LIST: reducerList } = process.env;
-    const { FORBIDDEN_REDUCERS, findDefinitionViolations } = await import(pathToFileURL(reducerList).href);
+    const { FORBIDDEN_REDUCERS, findDefinitionViolations, findModuleImportViolations } = await import(
+      pathToFileURL(reducerList).href
+    );
     const refuse = (why) => {
       console.error(`release-module: refusing ${built}: ${why}`);
       process.exit(1);
     };
-    const bytes = readFileSync(built);
-    const sections = WebAssembly.Module.customSections(new WebAssembly.Module(bytes), 'mr_build_profile');
+    let bytes;
+    let module;
+    try {
+      bytes = readFileSync(built);
+      module = new WebAssembly.Module(bytes);
+    } catch (e) {
+      refuse(`it cannot be read as a WebAssembly module: ${e.message}`);
+    }
+    const sections = WebAssembly.Module.customSections(module, 'mr_build_profile');
     if (sections.length !== 1) refuse(`it holds ${sections.length} mr_build_profile sections, not one`);
     const lines = Buffer.from(sections[0]).toString('utf8').split('\n');
     if (lines.pop() !== '') refuse('its profile does not end with a newline');
@@ -237,6 +248,8 @@ release-module profile:
     }
     const named = FORBIDDEN_REDUCERS.filter((name) => bytes.includes(name));
     if (named.length > 0) refuse(`it names the dev reducer(s) ${named.join(', ')}`);
+    const imported = findModuleImportViolations(module);
+    if (imported.length > 0) refuse(`it imports the ${imported.join(', ')}`);
     const run = (file, args, what) => {
       try {
         return execFileSync(file, args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -266,14 +279,16 @@ release-module profile:
     EOF
 
 # Build the module naming no feature, as `just gen` and the bindings-drift eval do, and refuse it
-# when the definition the host reads from it declares an HTTP handler, an HTTP route or a row
-# filter, or when that definition cannot be read. The ownership features gate no table, reducer,
-# view, handler or filter, so the `open_join` build that `just build` and `just playtest-up` make
-# has the same definition. The definition is read as
-# `just release-module` reads it, with `spacetimedb-standalone extract-schema` from the directory of
-# the `spacetime` CLI on PATH, and checked by scripts/verify-release-reducers.mjs. A native test
-# cannot do this: the test binary keeps no describer that no test calls, so a handler or a filter
-# never reaches the fixture's definition.
+# when it is not a WebAssembly module or imports the host call
+# `volatile_nonatomic_schedule_immediate`, when the definition the host reads from it declares an
+# HTTP handler, an HTTP route or a row filter, or when that definition cannot be read. The last line
+# printed names the build and says it passed both checks. The ownership features gate no table,
+# reducer, view, handler or filter, so the `open_join` build that `just build` and `just
+# playtest-up` make has the same definition. The definition is read as `just release-module` reads
+# it, with `spacetimedb-standalone extract-schema` from the directory of the `spacetime` CLI on
+# PATH, and checked by scripts/verify-release-reducers.mjs. A native test cannot do this: the test
+# binary keeps no describer that no test calls, so a handler or a filter never reaches the fixture's
+# definition.
 module-definition:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -283,14 +298,25 @@ module-definition:
         MR_DEFINITION_CHECK={{quote(justfile_directory() / "scripts" / "verify-release-reducers.mjs")}} \
         node --input-type=module - <<'EOF'
     import { execFileSync } from 'node:child_process';
+    import { readFileSync } from 'node:fs';
     import { dirname, join } from 'node:path';
     import { pathToFileURL } from 'node:url';
     const { MR_BUILT: built, MR_DEFINITION_CHECK: check } = process.env;
-    const { findDefinitionViolations } = await import(pathToFileURL(check).href);
+    const { FORBIDDEN_HOST_IMPORTS, findDefinitionViolations, findModuleImportViolations } = await import(
+      pathToFileURL(check).href
+    );
     const refuse = (why) => {
       console.error(`module-definition: refusing ${built}: ${why}`);
       process.exit(1);
     };
+    let module;
+    try {
+      module = new WebAssembly.Module(readFileSync(built));
+    } catch (e) {
+      refuse(`it cannot be read as a WebAssembly module: ${e.message}`);
+    }
+    const imported = findModuleImportViolations(module);
+    if (imported.length > 0) refuse(`it imports the ${imported.join(', ')}`);
     const run = (file, args, what) => {
       try {
         return execFileSync(file, args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -312,7 +338,9 @@ module-definition:
       refuse(`its definition cannot be read: ${e.message}`);
     }
     if (violations.length > 0) refuse(`its definition declares ${violations.join('; ')}`);
-    console.log(`module-definition: ${built} declares no HTTP handler, HTTP route or row filter`);
+    console.log(
+      `module-definition: ${built} declares no HTTP handler, HTTP route or row filter and imports no ${FORBIDDEN_HOST_IMPORTS.join(', ')}`,
+    );
     EOF
 
 # Publish over whatever {{db}} holds, keeping its data, then re-seed as the owner: `init` runs

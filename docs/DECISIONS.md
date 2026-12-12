@@ -1608,13 +1608,18 @@ module is a check of the generated module definition, not the feature: it refuse
 submodule depth, and any section kind it does not know, on the default build in the merge gate and
 on every release artefact. The same check refuses any procedure but the world's own account checks
 and any schedule but the module's own, and the reducer census refuses a procedure outside the
-account-check module. Nothing checks the immediate-schedule call or a unique column's
-insert-or-update, which are calls, not declarations: review keeps them out. The immediate-schedule
-call is the one that matters to the access design: the host queues it when the call runs, so it runs
-even if the calling reducer then fails, and it runs as the database identity, so it passes every
-scheduler-only guard. What the feature gates at the pinned version and what it adds to the built
-module (one export; the imports and the definition unchanged) are measured in
-`docs/spacetimedb-2.16.md`.
+account-check module. The immediate-schedule call is a call, not a declaration, so the definition
+check cannot see it; it is the one that matters to the access design: the host queues it when the
+call runs, so it runs even if the calling reducer then fails, and it runs as the database identity,
+so it passes every scheduler-only guard. `just module-definition` and `just release-module`
+therefore read the built module's WebAssembly imports and refuse one that imports its host call,
+`volatile_nonatomic_schedule_immediate`, by that name from any import namespace
+(`FORBIDDEN_HOST_IMPORTS`). The list names that one call rather than allowing the host calls the
+module makes today, so a SpacetimeDB upgrade that adds a host call the module uses passes; an
+upgrade that renames the immediate-schedule call changes the list with it. Nothing checks a unique
+column's insert-or-update, which is a call too: review keeps it out. What the feature gates at the
+pinned version and what it adds to the built module (one export; the imports and the definition
+unchanged) are measured in `docs/spacetimedb-2.16.md`.
 
 **Why.** A slice that uses one of these APIs then measures only that API, against a module already
 built and tested with the feature on. The guarantee the access design needs (no route the host
@@ -1624,7 +1629,7 @@ feature is invisible to the test build, hence the check on each release artefact
 
 **Rules out.** Turning the feature off to keep those APIs out (the check is the guard); a
 declaration of a handler, a route or a row filter without a slice that changes the check and
-`docs/local-play.md` §3; a call of the immediate-schedule macro from a reducer a client can call; a
+`docs/local-play.md` §3; a call of the immediate-schedule macro anywhere in the module; a
 host older than 2.14.0 for this module, since such a host rejects the HTTP-handler export with the
 signature the 2.14.0 crate and later emit (it gained the sender and the JWT; vendor release notes,
 2.14.0).

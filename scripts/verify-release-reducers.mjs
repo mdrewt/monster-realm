@@ -8,8 +8,12 @@
 // reducers (a published module always has join_game/sync_content, so an empty
 // parse means the check did not actually run and must never read as green).
 //
+// The build recipes (`just module-definition`, `just release-module`) also import from here: the
+// check of a built module's definition (findDefinitionViolations) and of its WebAssembly imports
+// (findModuleImportViolations).
+//
 // Functional-core / imperative-shell: the pure checkers below are exported and
-// unit-gated by evals/playtest-verify.eval.mjs; the live CLI I/O runs only in
+// unit-gated by scripts/verify-release-reducers.test.mjs; the live CLI I/O runs only in
 // the main-guarded driver at the bottom.
 //
 // NO `new RegExp(...)` anywhere (Semgrep detect-non-literal-regexp — 3x bites):
@@ -262,6 +266,32 @@ export function findDefinitionViolations(extractSchemaOutput) {
     throw new Error('findDefinitionViolations: the definition declares no reducer');
   }
   return found;
+}
+
+// The host calls a built module may not import. `volatile_nonatomic_schedule_immediate` queues a
+// reducer call the host runs as the database identity, so its target passes every scheduler-only
+// guard, and it runs even when the reducer that queued it then fails. The module's definition does
+// not show a host call, so this check reads the module's WebAssembly imports.
+export const FORBIDDEN_HOST_IMPORTS = ['volatile_nonatomic_schedule_immediate'];
+
+// findImportViolations(imports) -> string[]
+//
+// `imports` is what `WebAssembly.Module.imports` returns (`{ module, name, kind }`). Returns one
+// line for each import whose name is in FORBIDDEN_HOST_IMPORTS, from whichever import module and
+// of whichever kind: the host binds an import by its name within a versioned namespace, and a later
+// namespace may declare the same call. THROWS (TypeError) when `imports` is not an array.
+export function findImportViolations(imports) {
+  return imports
+    .filter((i) => FORBIDDEN_HOST_IMPORTS.includes(i.name))
+    .map((i) => `host call \`${i.name}\` from \`${i.module}\``);
+}
+
+// findModuleImportViolations(module) -> string[]
+//
+// findImportViolations over a compiled `WebAssembly.Module`. `just module-definition` and
+// `just release-module` apply it to the module they build, before its definition is read.
+export function findModuleImportViolations(module) {
+  return findImportViolations(WebAssembly.Module.imports(module));
 }
 
 // ---------------------------------------------------------------------------
