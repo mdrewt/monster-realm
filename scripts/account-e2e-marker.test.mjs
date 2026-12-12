@@ -2,6 +2,10 @@
 // starts its SpacetimeDB host on a data dir inside the run's temp dir, round-trips the marker, and
 // decides the orphan sweep (none / kill the recorded host / refuse) from injected process probes.
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import {
@@ -9,8 +13,11 @@ import {
   decideOrphanSweep,
   formatMarker,
   parseMarker,
+  probeAlive,
+  probeCmdline,
   stdbDataDir,
   stdbStartArgs,
+  sweepOrphan,
 } from '../evals/account-e2e.eval.mjs';
 
 const TMP_DIR = '/tmp';
@@ -377,3 +384,231 @@ test('C1.4 two repo roots get distinct marker paths in the same tmpDir', () => {
   assert.equal(path.dirname(a), TMP_DIR);
   assert.equal(path.dirname(b), TMP_DIR);
 });
+
+// --- C1.3 host match is exact on the last --data-dir ----------------------------------------
+
+test('C1.3 a host whose last --data-dir only shares the recorded dir as a prefix is not killed', () => {
+  const r = decide(
+    marker(),
+    probes(
+      new Map([
+        [RUNNER, false],
+        [HOST, true],
+      ]),
+      new Map([[HOST, hostCmd(DATA_DIR + '2')]]),
+    ),
+  );
+  assert.equal(r.action, 'none');
+});
+
+test('C1.3 a host naming the recorded dir before a later --data-dir for another dir is not killed', () => {
+  const cmd =
+    '/home/u/.local/share/spacetime/bin/2.16.1/spacetimedb-standalone start ' +
+    `--data-dir ${DATA_DIR} --in-memory --data-dir /tmp/other/stdb-data --listen-addr 127.0.0.1:39417`;
+  const r = decide(
+    marker(),
+    probes(
+      new Map([
+        [RUNNER, false],
+        [HOST, true],
+      ]),
+      new Map([[HOST, cmd]]),
+    ),
+  );
+  assert.equal(r.action, 'none');
+});
+
+for (const [label, over] of [
+  ['pid 0', { pid: 0 }],
+  ['pid -1', { pid: -1 }],
+  ['pid 1.5', { pid: 1.5 }],
+  ['hostPid 0', { hostPid: 0 }],
+  ['hostPid -5', { hostPid: -5 }],
+]) {
+  test(`C1.3 parseMarker returns null for ${label}`, () => {
+    assert.equal(parseMarker(JSON.stringify(marker(over))), null);
+  });
+}
+
+// --- C1.3 / C1.1 sweep I/O shell over real processes ----------------------------------------
+
+const IS_LINUX = process.platform === 'linux';
+const LINUX_ONLY = { skip: !IS_LINUX };
+const IDLE = 'setInterval(() => {}, 1000)';
+
+// An idle node child whose /proc cmdline ends with `extra`; resolves once exec has happened.
+async function spawnIdle(t, extra = []) {
+  const child = spawn(process.execPath, ['-e', IDLE, '--', ...extra], { stdio: 'ignore' });
+  t.after(() => {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+  });
+  await once(child, 'spawn');
+  return child;
+}
+
+// Resolves { code, signal } on exit, or 'timeout' after ms.
+function waitExit(child, ms) {
+  if (child.exitCode !== null || child.signalCode !== null) {
+    return Promise.resolve({ code: child.exitCode, signal: child.signalCode });
+  }
+  return new Promise((resolve) => {
+    const onExit = (code, signal) => {
+      clearTimeout(timer);
+      resolve({ code, signal });
+    };
+    const timer = setTimeout(() => {
+      child.off('exit', onExit);
+      resolve('timeout');
+    }, ms);
+    child.once('exit', onExit);
+  });
+}
+
+// The pid of a process that has exited and been reaped.
+async function deadPid() {
+  const c = spawn(process.execPath, ['-e', ''], { stdio: 'ignore' });
+  const r = await waitExit(c, 5000);
+  assert.notEqual(r, 'timeout', 'the short-lived child did not exit');
+  return c.pid;
+}
+
+function tempDir(t) {
+  const dir = mkdtempSync(path.join(tmpdir(), 'rb152-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function writeMarker(file, m) {
+  writeFileSync(file, formatMarker(m));
+}
+
+test('C1.3 probeAlive is true for this process', () => {
+  assert.equal(probeAlive(process.pid), true);
+});
+
+test('C1.3 probeAlive is false for an exited pid', async () => {
+  assert.equal(probeAlive(await deadPid()), false);
+});
+
+test('C1.3 probeCmdline of this process is a non-empty string', LINUX_ONLY, () => {
+  const c = probeCmdline(process.pid);
+  assert.equal(typeof c, 'string');
+  assert.ok(c.length > 0);
+});
+
+test('C1.3 probeCmdline joins a child argv with single spaces', LINUX_ONLY, async (t) => {
+  const child = await spawnIdle(t, ['--data-dir', '/x/y']);
+  const c = probeCmdline(child.pid);
+  assert.ok(c.includes('--data-dir /x/y'), c);
+});
+
+test('C1.3 probeCmdline of an exited pid is null', LINUX_ONLY, async () => {
+  assert.equal(probeCmdline(await deadPid()), null);
+});
+
+test('C1.3 sweepOrphan with no marker file returns no marker', (t) => {
+  const dir = tempDir(t);
+  assert.equal(sweepOrphan(path.join(dir, 'absent.pid')), 'no marker');
+});
+
+test(
+  'C1.3 sweepOrphan kills the orphan host of a dead runner and removes the marker',
+  LINUX_ONLY,
+  async (t) => {
+    const dir = tempDir(t);
+    const D = path.join(dir, 'stdb-data');
+    const host = await spawnIdle(t, ['--data-dir', D]);
+    const file = path.join(dir, 'm.pid');
+    writeMarker(file, marker({ pid: await deadPid(), hostPid: host.pid, dataDir: D, tmp: dir }));
+    sweepOrphan(file);
+    const r = await waitExit(host, 5000);
+    assert.notEqual(r, 'timeout', 'the orphan host was not killed');
+    assert.equal(r.signal, 'SIGKILL');
+    assert.equal(existsSync(file), false);
+  },
+);
+
+test(
+  'C1.3 sweepOrphan refuses a live runner: throws with its pid, kills nothing, keeps the marker',
+  LINUX_ONLY,
+  async (t) => {
+    const dir = tempDir(t);
+    const D = path.join(dir, 'stdb-data');
+    const runner = await spawnIdle(t, ['evals/run.mjs']);
+    const host = await spawnIdle(t, ['--data-dir', D]);
+    const file = path.join(dir, 'm.pid');
+    writeMarker(file, marker({ pid: runner.pid, hostPid: host.pid, dataDir: D, tmp: dir }));
+    assert.throws(
+      () => sweepOrphan(file),
+      (e) => e instanceof Error && e.message.includes(String(runner.pid)),
+    );
+    assert.equal(existsSync(file), true);
+    assert.equal(await waitExit(host, 500), 'timeout', 'the host was killed');
+    assert.equal(await waitExit(runner, 1), 'timeout', 'the runner was killed');
+    assert.equal(probeAlive(runner.pid), true);
+    assert.equal(probeAlive(host.pid), true);
+  },
+);
+
+test(
+  'C1.3 sweepOrphan leaves a recycled host pid alone and removes the marker',
+  LINUX_ONLY,
+  async (t) => {
+    const dir = tempDir(t);
+    const D = path.join(dir, 'stdb-data');
+    const other = await spawnIdle(t);
+    const file = path.join(dir, 'm.pid');
+    writeMarker(file, marker({ pid: await deadPid(), hostPid: other.pid, dataDir: D, tmp: dir }));
+    sweepOrphan(file);
+    assert.equal(await waitExit(other, 500), 'timeout', 'the recycled pid was killed');
+    assert.equal(existsSync(file), false);
+  },
+);
+
+test('C1.3 sweepOrphan treats a marker naming this process as runner as stale', LINUX_ONLY, (t) => {
+  const dir = tempDir(t);
+  const file = path.join(dir, 'm.pid');
+  writeMarker(file, marker({ pid: process.pid, hostPid: null, tmp: dir }));
+  assert.doesNotThrow(() => sweepOrphan(file));
+  assert.equal(existsSync(file), false);
+});
+
+test(
+  'C1.3 sweepOrphan treats this process as stale even when its cmdline names evals/run.mjs',
+  LINUX_ONLY,
+  (t) => {
+    const dir = tempDir(t);
+    const file = path.join(dir, 'm.pid');
+    writeMarker(file, marker({ pid: process.pid, hostPid: null, tmp: dir }));
+    const title = process.title;
+    process.title = 'node evals/run.mjs';
+    try {
+      assert.ok(
+        (probeCmdline(process.pid) ?? '').includes('evals/run.mjs'),
+        'precondition: process.title did not reach /proc cmdline',
+      );
+      assert.doesNotThrow(() => sweepOrphan(file));
+    } finally {
+      process.title = title;
+    }
+    assert.equal(existsSync(file), false);
+  },
+);
+
+test(
+  'C1.1 sweepOrphan on one checkout marker never touches another checkout marker',
+  LINUX_ONLY,
+  async (t) => {
+    const dir = tempDir(t);
+    const a = accountE2eMarkerPath('/home/u/repo-a', dir);
+    const b = accountE2eMarkerPath('/home/u/repo-b', dir);
+    assert.notEqual(a, b);
+    writeMarker(a, marker({ pid: await deadPid(), hostPid: null, tmp: dir }));
+    const bText = formatMarker(marker({ pid: await deadPid(), hostPid: null, tmp: dir + '/b' }));
+    writeFileSync(b, bText);
+    sweepOrphan(a);
+    assert.equal(existsSync(a), false);
+    assert.equal(existsSync(b), true);
+    assert.equal(readFileSync(b, 'utf8'), bText);
+  },
+);
