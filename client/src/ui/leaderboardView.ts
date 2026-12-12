@@ -128,7 +128,7 @@ export class LeaderboardView {
   }
 
   /** Render or re-render the board. Rows render in VM order — never re-sort here
-   *  (the comparator is the model's contract). replaceChildren keeps
+   *  (the order is the model's contract). replaceChildren keeps
    *  re-renders replace-not-append; the object last rendered rebuilds nothing (the model hands
    *  the same object back while no profile changed). */
   render(vm: LeaderboardViewModel): void {

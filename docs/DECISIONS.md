@@ -273,16 +273,18 @@ own row marked `100+` when it is not a member.
 about 7.5 ms of reducer thread per rescan at 50,000. The membership is an invariant recomputed
 from `profile`, not an incremental guess, and display data stays in `profile`, so a rename or a
 tombstone needs no second write. A settle skips the rescan only when the membership provably
-holds: every member's row is as it stood and both written rows rank below all of them. Names
+holds: every member's row is as it stood and both written rows rank below all of them. The skip
+never edits the table; a membership change always comes from a rescan. Names
 compare by UTF-16 code units, JavaScript's string order, and both sides rank by the one game-core
 rule, so they cannot disagree at the 100th place. The client holds no profile below the top 100,
 so a true rank there cannot be computed.
 
 **Rules out.** Subscribing `profile` whole again; copying display columns into `leaderboard_top`;
-incremental or boundary upkeep, or a `rating` index, before the rescan's measured cost binds; a
-second copy of the order or of the size in the server or the client. Two colluding account holders
-can loop challenge, accept, deploy and forfeit with no cooldown. A loop pays one rescan per settle
-only while one of the two is a member or ranks above the last member; if that shows in the
+editing the membership without a rescan (incremental or boundary upkeep), or a `rating` index,
+before the rescan's measured cost binds; a second copy of the order or of the size in the server
+or the client. Two colluding account holders can loop challenge, accept, deploy and forfeit with
+no cooldown. A loop pays one rescan per settle only while one of the two is a member or ranks
+above the last member, or while the table holds fewer than 100 rows; if that shows in the
 reducer-thread share, the next step is a limit on how often a pair's settles rescan.
 
 The rescan's callers, the query and the publish-without-`init` gap: `ARCHITECTURE.md` "Schema and

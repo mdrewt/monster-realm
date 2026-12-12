@@ -1,8 +1,9 @@
 // ui/leaderboardModel.ts — pure view model for the ranked leaderboard overlay.
 //
 // No DOM, no SDK; the only state is the one-entry memo below, and the models it hands out are
-// frozen, so no caller can change one another caller holds. Never throws on any input — a throw
-// here would starve sibling store batch-listeners (store.ts one-way flow).
+// frozen, so no caller can change one another caller holds. Never throws on any `StoreProfile`
+// rows (string names and identities, number ratings) — a throw here would starve sibling store
+// batch-listeners (store.ts one-way flow).
 //
 // The profile table is PUBLIC (world-readable leaderboard — RL-13) and this model
 // is a pure subscription view with NO write path (RL-15).
@@ -21,7 +22,7 @@ import { ladder_sorted, leaderboard_top_k } from '../../../client-wasm/pkg/clien
 import type { StoreProfile } from '../net/store';
 
 /** The rank shown on the caller's own row when the caller ranks below the top K: `<K>+`. */
-export type RankBelowTopK = `${number}+`;
+type RankBelowTopK = `${number}+`;
 
 /** One leaderboard row, ready to render (all numbers — no bigints in profile rows). */
 export interface LeaderboardRowViewModel {

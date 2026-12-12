@@ -1654,7 +1654,7 @@ fn a_settle_that_changes_no_membership_writes_nothing_to_the_board_sr4b_1() {
 
 /// Profile rows a settle that keeps the board reads: the two `get_or_init_profile` point finds
 /// (one row each), the two updates (writes, no row handed out), the 100 members' point reads,
-/// plus two for a read-back of the written rows. A scan of `profile` hands out every row.
+/// plus two rows of slack above the 102 rows the path hands out. A scan of `profile` hands out every row.
 const SKIP_PROFILE_READS: u32 = 2 + 100 + 2;
 
 /// A ranked PvP battle, `player` on side A against `opponent` on side B, that ended with
@@ -2001,7 +2001,9 @@ fn a_settle_far_below_a_full_board_writes_no_member_and_scans_no_profile_rb156_1
 /// The skip leaves the board as it is rather than recomputing it: a full board that is NOT the
 /// true top 100 (the true 100th swapped for the true 101st) stays exactly as seeded after a
 /// settle whose two non-members stay below its last member, with zero writes, where a rescan
-/// would repair it. The stale board is a test device: no reachable state holds one.
+/// would repair it. The stale board is a test device: within one module version every `profile`
+/// writer leaves the board true, and a full board can differ from the true top only after a
+/// publish that changes the ladder order, which `sync_content` rescans.
 ///
 /// kills: the rescan run on every settle (it repairs the board: two writes); the last member
 /// taken from the oracle's order instead of the stored board.

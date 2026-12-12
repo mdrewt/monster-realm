@@ -15,13 +15,15 @@
 //! display-name mirror and are exercised directly by ranking_tests.rs via
 //! `super::`.
 //!
-//! This module also owns `leaderboard_top`, the leaderboard's membership: after
-//! every transaction that writes `profile`, the table holds exactly the top
-//! `game_core::LEADERBOARD_TOP_K` identities in `game_core::ladder_order`.
+//! This module also owns `leaderboard_top`, the leaderboard's membership: the
+//! top `game_core::LEADERBOARD_TOP_K` identities in `game_core::ladder_order`.
 //! `rekey_profile`, `move_profile` and `anonymize_display_names` end their
-//! profile writes with `refresh_leaderboard_top`, a full rescan.
-//! `apply_pvp_rating` rescans too, unless `settle_keeps_membership` shows the
-//! two rows it wrote cannot have changed the membership. `get_or_init_profile`
+//! profile writes with `refresh_leaderboard_top`, a full rescan, which leaves
+//! exactly those identities in the table. `apply_pvp_rating` rescans too,
+//! unless `settle_keeps_membership` shows the two rows it wrote cannot have
+//! changed the membership: a table that held the top before such a settle
+//! holds it after, and one that did not is put right by the next rescan.
+//! `get_or_init_profile`
 //! inserts, but it is private and reached only through `apply_pvp_rating` and
 //! `rekey_profile`, so its insert is always followed by their check or rescan.
 
@@ -396,8 +398,9 @@ fn last_member(ctx: &ReducerContext) -> Option<Profile> {
 /// Rewrite `leaderboard_top` to the true top `LEADERBOARD_TOP_K` profiles in
 /// ladder order, from a full rescan of `profile`. A transaction that writes
 /// `profile` calls this after its last write, as do `init` and `sync_content`;
-/// a settle calls it unless `settle_keeps_membership` holds. So after any
-/// commit the table holds exactly the members. Only rows that left are
+/// a settle calls it unless `settle_keeps_membership` holds. After a rescan
+/// the table holds exactly the members, and a settle that skips it leaves the
+/// membership as it stood. Only rows that left are
 /// deleted and only rows that entered are inserted: a rescan that changes no
 /// membership writes nothing, because every write reaches each client's join
 /// subscription. O(profiles) per call.

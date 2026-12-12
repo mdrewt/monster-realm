@@ -1357,7 +1357,8 @@ pub struct Profile {
 /// `profile` ends by rewriting it from a full rescan
 /// (`ranking::refresh_leaderboard_top`), as do `init` and `sync_content`; a rated
 /// settle skips the rescan when the two rows it wrote cannot have changed the
-/// membership (`ranking::settle_keeps_membership`). It holds no display data: a
+/// membership (`ranking::settle_keeps_membership`), which leaves the table as
+/// the last rescan and the settles since made it. It holds no display data: a
 /// rename or a tombstone reaches the board through `profile` itself.
 #[spacetimedb::table(accessor = leaderboard_top, public)]
 pub struct LeaderboardTop {

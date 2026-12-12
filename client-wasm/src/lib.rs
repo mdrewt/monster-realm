@@ -352,7 +352,7 @@ impl game_core::LadderEntry for LadderRow<'_> {
 #[wasm_bindgen]
 #[must_use]
 pub fn ladder_sorted(ratings: Vec<i32>, names: Vec<String>, identities: Vec<String>) -> Vec<u32> {
-    let rows: Vec<LadderRow<'_>> = (0u32..)
+    let mut rows: Vec<LadderRow<'_>> = (0u32..)
         .zip(ratings.iter().zip(names.iter().zip(identities.iter())))
         .map(|(index, (&rating, (name, identity)))| LadderRow {
             rating,
@@ -360,11 +360,8 @@ pub fn ladder_sorted(ratings: Vec<i32>, names: Vec<String>, identities: Vec<Stri
             identity: (identity.encode_utf16().collect(), index),
         })
         .collect();
-    let every_row = rows.len();
-    game_core::ladder_top(rows, every_row)
-        .into_iter()
-        .map(|row| row.identity.1)
-        .collect()
+    rows.sort_unstable_by(game_core::ladder_order);
+    rows.into_iter().map(|row| row.identity.1).collect()
 }
 
 /// The protocol number this client build speaks, single-sourced from `game-core`. A server
