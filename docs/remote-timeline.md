@@ -1672,6 +1672,45 @@ The same bot against the slice's module built with `MOVE_APPLY = Tick`: one run.
 The two subscribers downloaded the same number of bytes at every level: a subscription to
 `move_event` that delivers no row costs nothing a second.
 
+## Publishing `held` only after a hold-committed step: modelled, not built
+
+Stops are always published, and 48 tap-walking bots then cost a subscriber 27.6 KB/s against a
+budget of 20 ("Bytes per subscriber"). The alternative on record is to publish the row's `held`
+as true only once a `Step` is accepted while the hold was already in force (the second step of a
+held walk), so that a tap is never continued by a watcher and needs no stop event. This section
+models it. Every figure here is a model figure or an estimate from sizes measured above; nothing
+was run.
+
+**Bytes.** A tap-walker's stop goes away and its `Move` stays inside the bucket of 3 a second:
+0.85 + 48 × 0.085 + 48 × 3 × (0.083 to 0.095) = 16.9 to 18.6 KB/s for 48 tap-walkers, under the
+budget. The 48 walkers that reverse on every step are not helped: each reversal is accepted with
+the hold in force, so it stays a run-ending change that is always published, and the 28.1 KB/s
+measured for them stands.
+
+**What a watcher draws.** The watcher reads `held` from rows alone, so its rules are the same
+under either publication; what changes is when a row first says `held`.
+
+| Case | Stops always published (the build) | `held` after a hold-committed step |
+|---|---|---|
+| A tap of the faced direction | the step, then the stop. A stop later than the step's drawn end (a link whose jitter exceeds the rest of the step) starts an implied tile and withdraws it | the step; no row is ever `held`, so nothing is implied and nothing can be withdrawn |
+| A tap that turns, then a release | no movement | no movement |
+| A held walk, first step | a `held` row is written within one tick of the first step's accept, so it is on the watcher before that step ends; the second step is implied if its own row is late | no `held` row can exist before the second step is accepted. The watcher stands on the first tile until the second step's row arrives |
+| A held walk, later steps | implied step covers a late row | the same |
+| The end of a held walk | a stop | a stop (the run stepped under a committed hold) |
+
+The stand after the first step is the cost. The second step is accepted at its slot less the
+sender's lead, and its row is written up to one tick (200 ms) later; the watcher can draw it from
+about 10 ms before that write (the flat buffer, with a lateness near `Delta`). With no lead (a
+local link) the stand is 0 to 190 ms, about 90 ms on average, and 50 ms or more in about three
+walks of four; with a lead of 100 ms it is 50 ms or more in about one walk of five. Under the
+build's rule the same model gives no stand there.
+
+**What it means for the watcher.** A run's stop is published under both rules, so the watcher
+needs its stop rule either way, and the module is the same code under both: a tap is the case "no
+implied step without a `held` row", and a tap-turn then a release is the case "no movement". The
+alternative would trade the tap-walkers' bytes for a stand at the start of most held walks on an
+even link, and leaves the reversing walkers over the budget. It is not built.
+
 ## Confirmed reads
 
 With confirmed reads a subscriber is sent a transaction's rows once the server has made the
