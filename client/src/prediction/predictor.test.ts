@@ -3558,3 +3558,116 @@ describe('DatedPredictor', () => {
     expect(p.lastQueuedDir).toBeUndefined();
   });
 });
+
+describe('DatedPredictor: the unacknowledged inputs', () => {
+  /** A seeded predictor that has sent a Step, a turn and a Jump, on seqs 1, 2 and 3. */
+  function threeSent(): {
+    p: DatedPredictor;
+    seqs: readonly number[];
+    epoch: PredictorEpoch;
+  } {
+    const { p } = seededDated();
+    const a = sent(p.enqueue(east(), D0), 'step');
+    const b = sent(p.enqueue({ Face: 'North' }, D0), 'turn');
+    const c = sent(p.enqueue(jump(), D0), 'jump');
+    return { p, seqs: [a.seq, b.seq, c.seq], epoch: a.epoch };
+  }
+
+  // Every input sent above the ack is listed, in send order.
+  it('lists every input sent above ack 0 in send order [wr261204-m.1]', () => {
+    const { p, seqs } = threeSent();
+    expect(seqs).toEqual([1, 2, 3]);
+    expect(p.unackedInputs(0)).toEqual([{ Step: 'East' }, { Face: 'North' }, 'Jump']);
+  });
+
+  // Only inputs whose seq is above the asked ack are listed.
+  it('lists only the inputs sent above the asked ack [wr261204-m.1]', () => {
+    const { p } = threeSent();
+    expect(p.unackedInputs(1)).toEqual([{ Face: 'North' }, 'Jump']);
+    expect(p.unackedInputs(2)).toEqual(['Jump']);
+    expect(p.unackedInputs(3)).toEqual([]);
+    expect(p.unackedInputs(4)).toEqual([]);
+  });
+
+  // A reconcile that acks seq 2 removes the first two even when asked from 0.
+  it('leaves out the inputs a reconcile acknowledged [wr261204-m.1]', () => {
+    const { p } = threeSent();
+    p.reconcile(baseline(6, 5, D0 + 200), [], 2, D0 + 350);
+    expect(p.unackedInputs(0)).toEqual(['Jump']);
+  });
+
+  // A rejected input is gone; its neighbours stay in order.
+  it('leaves out an input dropped as rejected [wr261204-m.1]', () => {
+    const { p, seqs, epoch } = threeSent();
+    expect(p.dropRejected(seqs[1] ?? -1, epoch)).toBe(true);
+    expect(p.unackedInputs(0)).toEqual([{ Step: 'East' }, 'Jump']);
+  });
+
+  // Nothing sent, nothing listed.
+  it('is empty before any send [wr261204-m.1]', () => {
+    const { p } = seededDated();
+    expect(p.unackedInputs(0)).toEqual([]);
+  });
+
+  // A declined send adds nothing beside the inputs that went.
+  it('adds nothing for a declined send [wr261204-m.1]', () => {
+    const { p } = seededDated();
+    sent(p.enqueue(east(), D0), '1st');
+    sent(p.enqueue(east(), D0), '2nd');
+    sent(p.enqueue(east(), D0), '3rd');
+    expect(p.enqueue(north(), D0), 'PRECONDITION: the fourth is too early').toBeUndefined();
+    expect(p.unackedInputs(0)).toEqual([{ Step: 'East' }, { Step: 'East' }, { Step: 'East' }]);
+  });
+});
+
+describe('Predictor: the unacknowledged inputs', () => {
+  /** Enqueue East (1), SetMove North (2), Clear (3), Enqueue West (4). */
+  function mixedSent(): Predictor {
+    const p = mkPredictor();
+    p.reconcile(baseline(5, 5, 9_600), [], 0, 10_000);
+    const seqs = [
+      p.enqueue(east())?.seq,
+      p.setMove(north()).seq,
+      p.clearQueue().seq,
+      p.enqueue(west())?.seq,
+    ];
+    expect(seqs, 'PRECONDITION: seqs 1 to 4').toEqual([1, 2, 3, 4]);
+    return p;
+  }
+
+  // Enqueue and SetMove inputs are listed in send order; a Clear is left out.
+  it('lists Enqueue and SetMove inputs and leaves a Clear out [wr261204-m.1]', () => {
+    const p = mixedSent();
+    expect(p.unackedInputs(0)).toEqual([{ Step: 'East' }, { Step: 'North' }, { Step: 'West' }]);
+  });
+
+  // Only inputs whose seq is above the asked ack are listed.
+  it('lists only the inputs sent above the asked ack [wr261204-m.1]', () => {
+    const p = mixedSent();
+    expect(p.unackedInputs(1)).toEqual([{ Step: 'North' }, { Step: 'West' }]);
+    expect(p.unackedInputs(2)).toEqual([{ Step: 'West' }]);
+    expect(p.unackedInputs(3)).toEqual([{ Step: 'West' }]);
+    expect(p.unackedInputs(4)).toEqual([]);
+  });
+
+  // A reconcile that acks them empties the list.
+  it('leaves out the inputs a reconcile acknowledged [wr261204-m.1]', () => {
+    const p = mixedSent();
+    p.reconcile(baseline(5, 5, 9_800), [], 2, 10_000);
+    expect(p.unackedInputs(0)).toEqual([{ Step: 'West' }]);
+    p.reconcile(baseline(5, 5, 9_800), [], 4, 10_000);
+    expect(p.unackedInputs(0)).toEqual([]);
+  });
+
+  // A rejected input is gone; its neighbours stay in order.
+  it('leaves out an input dropped as rejected [wr261204-m.1]', () => {
+    const p = mkPredictor();
+    p.reconcile(baseline(5, 5, 9_600), [], 0, 10_000);
+    const a = p.enqueue(east());
+    const b = p.enqueue(north());
+    const c = p.enqueue(west());
+    if (a === undefined || b === undefined || c === undefined) throw new Error('declined');
+    expect(p.dropRejected(b.seq, b.epoch)).toBe(true);
+    expect(p.unackedInputs(0)).toEqual([{ Step: 'East' }, { Step: 'West' }]);
+  });
+});

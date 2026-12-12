@@ -831,6 +831,58 @@ describe('AuthoritativeStore: own-character identification (identity -> player -
   });
 });
 
+describe('AuthoritativeStore: the lead level of an entity', () => {
+  // Each entity reads the lead level of its own player row, not a bystander's.
+  it('reads the lead level of the player whose entity it is [wr261204-m.4]', () => {
+    const s = new AuthoritativeStore();
+    s.upsertPlayer({ ...player('abc', 42n), leadLevel: 7 });
+    s.upsertPlayer({ ...player('def', 43n), leadLevel: 23 });
+    expect(s.leadLevelOf(42n)).toBe(7);
+    expect(s.leadLevelOf(43n)).toBe(23);
+  });
+
+  // An entity no player row has (an NPC) reads 0.
+  it('reads 0 for an entity no player row has [wr261204-m.4]', () => {
+    const s = new AuthoritativeStore();
+    s.upsertPlayer({ ...player('abc', 42n), leadLevel: 7 });
+    expect(s.leadLevelOf(99n)).toBe(0);
+  });
+
+  // A re-upserted player row replaces the lead level read.
+  it('reads the newest player row after an upsert [wr261204-m.4]', () => {
+    const s = new AuthoritativeStore();
+    s.upsertPlayer({ ...player('abc', 42n), leadLevel: 7 });
+    s.upsertPlayer({ ...player('abc', 42n), leadLevel: 12 });
+    expect(s.leadLevelOf(42n)).toBe(12);
+  });
+
+  // A removed player row leaves its entity at 0 while a bystander keeps its level.
+  it('reads 0 after the player row is removed [wr261204-m.4]', () => {
+    const s = new AuthoritativeStore();
+    s.upsertPlayer({ ...player('abc', 42n), leadLevel: 7 });
+    s.upsertPlayer({ ...player('def', 43n), leadLevel: 23 });
+    s.removePlayer('abc');
+    expect(s.leadLevelOf(42n)).toBe(0);
+    expect(s.leadLevelOf(43n)).toBe(23);
+  });
+});
+
+describe('AuthoritativeStore: the encounter hint of a character row', () => {
+  // The own character and its feed carry the row's hint unchanged.
+  it('keeps the hint on the own character and in its feed row [wr261204-m.1]', () => {
+    const s = new AuthoritativeStore();
+    s.upsertPlayer(player('abc', 42n));
+    s.upsertCharacter({ ...char(42n, 3, 4), encounterHint: { left: 14624, grace: 2 } }, 100);
+    expect(s.ownCharacter('abc')?.row.encounterHint).toEqual({ left: 14624, grace: 2 });
+    const items = s.feed(42n);
+    expect(items).toHaveLength(1);
+    const item = items[0];
+    expect(item?.kind).toBe('row');
+    if (item?.kind !== 'row') throw new Error('the feed item is not a row');
+    expect(item.row.encounterHint).toEqual({ left: 14624, grace: 2 });
+  });
+});
+
 describe('AuthoritativeStore: reconnect reset (clean re-init, no stale merge)', () => {
   it('reset clears all rows but keeps batch listeners (the loop survives a reconnect)', () => {
     const s = new AuthoritativeStore();

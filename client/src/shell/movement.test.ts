@@ -1934,6 +1934,107 @@ describe('shell/movement', () => {
     });
   });
 
+  describe('sendIntent and the encounter countdown', () => {
+    // Zone 0: (17,9) is floor, (18,9) tall grass; at lead level 5 one grass step costs 14,624.
+    const BUDGET_FOR_ONE_GRASS_STEP = { left: 14_624, grace: 0 };
+
+    /** ME with a player row of lead level 5 and its own row on (17,9) facing East, with one
+     *  grass step of budget and no grace. */
+    function seatOnGrassEdge(m: Loaded): FakeLink {
+      const link = connect(m);
+      m.session.store.upsertPlayer({ ...PLAYER, leadLevel: 5 });
+      m.session.store.upsertCharacter(
+        character({
+          tileX: 17,
+          tileY: 9,
+          facing: 'East',
+          encounterHint: BUDGET_FOR_ONE_GRASS_STEP,
+        }),
+        clock.t,
+      );
+      m.mv.reconcileFromStore();
+      return link;
+    }
+
+    /** With no hint, ME joined on (11,9) facing East; three Steps sent, the move queue drained
+     *  by frames between them. */
+    function threeStepsSent(m: Loaded): FakeLink {
+      const link = join(m, { tileX: 11, tileY: 9, facing: 'East' });
+      m.mv.step('East');
+      m.mv.step('East');
+      m.mv.stepWorldFrame(T0 + 1000);
+      m.mv.step('East');
+      m.mv.stepWorldFrame(T0 + 2000);
+      expect(link.calls, 'fixture: three Steps are sent').toHaveLength(3);
+      return link;
+    }
+
+    it('the Step onto the predicted stop tile is sent and the Step past it is not [wr261204-m.1]', async () => {
+      const m = await fresh();
+      const link = seatOnGrassEdge(m);
+      m.mv.sendIntent({ Step: 'East' });
+      expect(link.calls).toEqual([{ input: moveInputToSdk({ Step: 'East' }), seq: 1n }]);
+      expect(
+        m.mv.predictor.queueDepth,
+        'fixture: the move queue has room, so its cap does not hold the next Step',
+      ).toBeLessThan(m.config.QUEUE_CAP);
+      m.mv.sendIntent({ Step: 'East' });
+      expect(link.calls).toEqual([{ input: moveInputToSdk({ Step: 'East' }), seq: 1n }]);
+    });
+
+    it('a turn in place is sent while a stop is pending [wr261204-m.1]', async () => {
+      const m = await fresh();
+      const link = seatOnGrassEdge(m);
+      m.mv.sendIntent({ Step: 'East' });
+      m.mv.sendIntent({ Face: 'North' });
+      expect(link.calls).toEqual([
+        { input: moveInputToSdk({ Step: 'East' }), seq: 1n },
+        { input: moveInputToSdk({ Face: 'North' }), seq: 2n },
+      ]);
+    });
+
+    it('with no hint a fourth Step is not sent while three are unacknowledged, and goes once a row acknowledges one [wr261204-m.1]', async () => {
+      const m = await fresh();
+      const link = threeStepsSent(m);
+      expect(
+        m.mv.predictor.queueDepth,
+        'fixture: the move queue has room, so its cap does not hold the next Step',
+      ).toBeLessThan(m.config.QUEUE_CAP);
+      m.mv.sendIntent({ Step: 'East' });
+      expect(link.calls).toHaveLength(3);
+      m.session.store.upsertCharacter(
+        character({ tileX: 12, tileY: 9, facing: 'East', ackedSeq: 1n }),
+        clock.t,
+      );
+      m.mv.reconcileFromStore();
+      expect(m.mv.predictor.queueDepth, 'fixture: the move queue has room').toBeLessThan(
+        m.config.QUEUE_CAP,
+      );
+      m.mv.sendIntent({ Step: 'East' });
+      expect(link.calls.at(-1)).toEqual({ input: moveInputToSdk({ Step: 'East' }), seq: 4n });
+    });
+
+    it('with no hint a turn in place is sent while three are unacknowledged [wr261204-m.1]', async () => {
+      const m = await fresh();
+      const link = threeStepsSent(m);
+      m.mv.sendIntent({ Face: 'North' });
+      expect(link.calls.at(-1)).toEqual({ input: moveInputToSdk({ Face: 'North' }), seq: 4n });
+    });
+
+    it('with no hint and two unacknowledged a Step is sent [wr261204-m.1]', async () => {
+      const m = await fresh();
+      const link = join(m, { tileX: 11, tileY: 9, facing: 'East' });
+      m.mv.step('East');
+      m.mv.step('East');
+      m.mv.stepWorldFrame(T0 + 1000);
+      expect(m.mv.predictor.queueDepth, 'fixture: the move queue has room').toBeLessThan(
+        m.config.QUEUE_CAP,
+      );
+      m.mv.sendIntent({ Step: 'East' });
+      expect(link.calls.map((c) => c.seq)).toEqual([1n, 2n, 3n]);
+    });
+  });
+
   describe('a rejected send', () => {
     // kills: a rejection that keeps the seq owed, records a round trip, or does not re-reconcile after the drop
     it('releases the owed seq, drops the op and re-reconciles from the store', async () => {
@@ -3789,6 +3890,604 @@ describe('shell/movement', () => {
         const walk = await walkFrames(m, link, { base: T0 + 50 + 2001, period: P16 }, 0, 5, true);
         expect(walk.sentAt).toEqual([]);
         expect(link.calls).toHaveLength(1);
+      });
+    });
+
+    describe('the encounter countdown', () => {
+      // Zone 0, row 9: floor to x = 17, tall grass from x = 18 to 23. At a lead level of 5 (in
+      // the zone's bands) one grass step costs GRASS_STEP; a floor step costs nothing.
+      const GRASS_STEP = 14_624;
+      const IN_BAND_LEAD = 5;
+      const GRASS_EDGE: Tile = { x: 17, y: 9 };
+      /** A budget the first grass step spends to 0, with no grace: that step starts the battle. */
+      const ONE_STEP_LEFT = { left: GRASS_STEP, grace: 0 };
+      /** The budget and the grace both spent. */
+      const SPENT = { left: 0, grace: 0 };
+
+      const stepCall = (dir: WasmDirection, seq: bigint): MoveCall => ({
+        input: moveInputToSdk({ Step: dir }),
+        seq,
+      });
+      const faceCall = (dir: WasmDirection, seq: bigint): MoveCall => ({
+        input: moveInputToSdk({ Face: dir }),
+        seq,
+      });
+
+      /** ME connected with a player row of lead level `leadLevel` and its own row on `at` of
+       *  zone 0 facing `facing` (`over` on top), reconciled. */
+      function seatWithLead(
+        m: Loaded,
+        at: Tile,
+        facing: WasmDirection,
+        over: Partial<StoreCharacter> = {},
+        leadLevel = IN_BAND_LEAD,
+      ): FakeLink {
+        const link = connect(m);
+        m.session.store.upsertPlayer({ ...PLAYER, leadLevel });
+        m.session.store.upsertCharacter(
+          character({ tileX: at.x, tileY: at.y, facing, ...over }),
+          clock.t,
+        );
+        m.mv.reconcileFromStore();
+        return link;
+      }
+
+      /** A newer own row on (x, y) facing `facing` (`over` on top), reconciled. */
+      function ownRowOn(
+        m: Loaded,
+        x: number,
+        y: number,
+        facing: WasmDirection,
+        over: Partial<StoreCharacter> = {},
+      ): void {
+        m.session.store.upsertCharacter(
+          character({ tileX: x, tileY: y, facing, ...over }),
+          clock.t,
+        );
+        m.mv.reconcileFromStore();
+      }
+
+      const holdKey = (m: Loaded, dir: WasmDirection): void => {
+        m.inputState.held.press(dir, clock.t - 200);
+      };
+
+      /** The own row on the grass edge facing East with one grass step of budget, East held
+       *  past the commit threshold, frames every 16 ms from T0 to frame `last`. */
+      async function heldIntoStop(
+        m: Loaded,
+        last: number,
+        settle: boolean,
+      ): Promise<{ link: FakeLink; s: Schedule; walk: Walk }> {
+        const link = seatWithLead(m, GRASS_EDGE, 'East', { encounterHint: ONE_STEP_LEFT });
+        holdKey(m, 'East');
+        const s = { base: T0, period: P16 };
+        frameOf(m, s, 0);
+        const walk = await walkFrames(m, link, s, 1, last, settle);
+        return { link, s, walk };
+      }
+
+      it('the step onto the predicted stop tile goes at a lead of 0, and no Step follows it over 2 s of a held key, every call answered [wr261204-m.1]', async () => {
+        const m = await freshCadence();
+        const { link, s, walk } = await heldIntoStop(m, 130, true);
+        expect(frameTime(s, 130) - frameTime(s, 1), 'fixture: over 2 s of frames').toBeGreaterThan(
+          2000,
+        );
+        expect(walk.sentAt).toEqual([1]);
+        expect(link.calls).toEqual([stepCall('East', 1n)]);
+        expect(walk.tiles.get(130)).toEqual({ x: 18, y: 9 });
+      });
+
+      it('the step onto the predicted stop tile goes, and no Step follows it over 2 s of a held key with that call unanswered [wr261204-m.1]', async () => {
+        const m = await freshCadence();
+        const { link, walk } = await heldIntoStop(m, 130, false);
+        expect(walk.sentAt).toEqual([1]);
+        expect(link.calls).toEqual([stepCall('East', 1n)]);
+      });
+
+      it('with a grace of 2 the first grass step cannot start a battle: the second is the stop step and no Step follows it [wr261204-m.1]', async () => {
+        const m = await freshCadence();
+        const link = seatWithLead(m, GRASS_EDGE, 'East', {
+          encounterHint: { left: GRASS_STEP, grace: 2 },
+        });
+        holdKey(m, 'East');
+        const s = { base: T0, period: P16 };
+        frameOf(m, s, 0);
+        const walk = await walkFrames(m, link, s, 1, 60, true);
+        expect(link.calls).toEqual([stepCall('East', 1n), stepCall('East', 2n)]);
+        expect(walk.tiles.get(60)).toEqual({ x: 19, y: 9 });
+      });
+
+      /** The own row on the grass edge facing East with one grass step of budget, drawn at T0;
+       *  the stop step sent by `step` at T0 and answered at T0 + 10. */
+      async function stopStepAnswered(m: Loaded): Promise<FakeLink> {
+        const link = seatWithLead(m, GRASS_EDGE, 'East', { encounterHint: ONE_STEP_LEFT });
+        frameOf(m, { base: T0, period: P16 }, 0);
+        m.mv.step('East');
+        expect(link.calls, 'fixture: the stop step is sent').toEqual([stepCall('East', 1n)]);
+        clock.t = T0 + 10;
+        await settleAll(link);
+        clock.t = T0 + 20;
+        expect(m.mv.estimatedLeadMs(clock.t), 'fixture: the lead holds no press').toBe(180);
+        return link;
+      }
+
+      it('a press that steps past a pending stop is not sent [wr261204-m.1]', async () => {
+        const m = await freshCadence();
+        const link = await stopStepAnswered(m);
+        m.mv.sendIntent({ Face: 'East' });
+        expect(link.calls).toEqual([stepCall('East', 1n)]);
+      });
+
+      it('a Jump while a stop is pending is not sent [wr261204-m.1]', async () => {
+        const m = await freshCadence();
+        const link = await stopStepAnswered(m);
+        m.mv.jump();
+        expect(link.calls).toEqual([stepCall('East', 1n)]);
+      });
+
+      it('a turn in place while a stop is pending is sent [wr261204-m.1]', async () => {
+        const m = await freshCadence();
+        const link = await stopStepAnswered(m);
+        m.mv.sendIntent({ Face: 'North' });
+        expect(link.calls).toEqual([stepCall('East', 1n), faceCall('North', 2n)]);
+      });
+
+      it('with no hint a held Step waits while three inputs are unacknowledged, all answered, and goes on the frame after a row acknowledges one [wr261204-m.1]', async () => {
+        const m = await freshCadence();
+        expect(
+          m.wasm.encounter_horizon(),
+          'the unacknowledged inputs a moving one waits behind',
+        ).toBe(3);
+        const link = seed(m, { x: 11, y: 9 }, 'East');
+        holdKey(m, 'East');
+        const s = { base: T0, period: P16 };
+        frameOf(m, s, 0);
+        // Every call is answered on its frame, so the base's caps on unsettled calls hold nothing.
+        const walk = await walkFrames(m, link, s, 1, 60, true);
+        expect(m.mv.unsettledStepCount(), 'fixture: every call is answered').toBe(0);
+        expect(walk.sentAt).toHaveLength(3);
+        expect(inputs(link)).toEqual([
+          moveInputToSdk({ Step: 'East' }),
+          moveInputToSdk({ Step: 'East' }),
+          moveInputToSdk({ Step: 'East' }),
+        ]);
+        ownRowOn(m, 12, 9, 'East', { ackedSeq: 1n });
+        const next = await walkFrames(m, link, s, 61, 61, true);
+        expect(next.sentAt).toEqual([61]);
+        expect(link.calls.at(-1)).toEqual(stepCall('East', 4n));
+      });
+
+      /** With no hint, the own row on (11,9) facing East drawn at T0; three Steps sent (two at
+       *  T0, one at T0 + 10), each answered 10 ms after it went, none acknowledged; the clock at
+       *  T0 + 200, where the estimated lead (400) holds no press. */
+      async function threeStepsAnswered(m: Loaded): Promise<FakeLink> {
+        const link = seed(m, { x: 11, y: 9 }, 'East');
+        frameOf(m, { base: T0, period: P16 }, 0);
+        m.mv.step('East');
+        m.mv.step('East');
+        clock.t = T0 + 10;
+        await settleAll(link);
+        m.mv.step('East');
+        clock.t = T0 + 20;
+        await settleAll(link);
+        expect(link.calls, 'fixture: three Steps are sent').toHaveLength(3);
+        // All answered, so the base's cap of three unsettled inputs is not what holds the next.
+        expect(m.mv.unsettledStepCount(), 'fixture: every call is answered').toBe(0);
+        clock.t = T0 + 200;
+        expect(m.mv.estimatedLeadMs(clock.t), 'fixture: the lead holds no press').toBe(400);
+        return link;
+      }
+
+      it('with no hint a press that steps waits while three inputs are unacknowledged, all answered, and the frame after a row acknowledges one sends it [wr261204-m.1]', async () => {
+        const m = await freshCadence();
+        const link = await threeStepsAnswered(m);
+        m.mv.sendIntent({ Face: 'East' });
+        expect(link.calls).toHaveLength(3);
+        ownRowOn(m, 12, 9, 'East', { ackedSeq: 1n });
+        clock.t = T0 + 216;
+        m.mv.stepWorldFrame(clock.t);
+        expect(link.calls).toHaveLength(4);
+        expect(link.calls.at(-1)).toEqual(faceCall('East', 4n));
+      });
+
+      it('with no hint a Jump while three inputs are unacknowledged, all answered, is not sent, nor later [wr261204-m.1]', async () => {
+        const m = await freshCadence();
+        const link = await threeStepsAnswered(m);
+        m.mv.jump();
+        expect(link.calls).toHaveLength(3);
+        ownRowOn(m, 12, 9, 'East', { ackedSeq: 1n });
+        clock.t = T0 + 216;
+        m.mv.stepWorldFrame(clock.t);
+        expect(link.calls).toHaveLength(3);
+      });
+
+      it('with no hint a turn in place is sent while three inputs are unacknowledged [wr261204-m.1]', async () => {
+        const m = await freshCadence();
+        const link = await threeStepsAnswered(m);
+        m.mv.sendIntent({ Face: 'North' });
+        expect(link.calls).toHaveLength(4);
+        expect(link.calls.at(-1)).toEqual(faceCall('North', 4n));
+      });
+
+      it('with no hint a press that steps is sent while two inputs are unacknowledged [wr261204-m.1]', async () => {
+        const m = await freshCadence();
+        const link = seed(m, { x: 11, y: 9 }, 'East');
+        frameOf(m, { base: T0, period: P16 }, 0);
+        m.mv.step('East');
+        m.mv.step('East');
+        clock.t = T0 + 10;
+        await settleAll(link);
+        clock.t = T0 + 200;
+        expect(m.mv.estimatedLeadMs(clock.t), 'fixture: the lead holds no press').toBe(200);
+        m.mv.sendIntent({ Face: 'East' });
+        expect(link.calls).toEqual([
+          stepCall('East', 1n),
+          stepCall('East', 2n),
+          faceCall('East', 3n),
+        ]);
+      });
+
+      it('with a player row and no own row nothing is sent, and the own row lets the held Step go [wr261204-m.1]', async () => {
+        const m = await freshCadence();
+        const link = connect(m);
+        m.session.store.upsertPlayer({ ...PLAYER, leadLevel: IN_BAND_LEAD });
+        holdKey(m, 'East');
+        const s = { base: T0, period: P16 };
+        const before = await walkFrames(m, link, s, 0, 10, true);
+        m.mv.step('East');
+        m.mv.sendIntent({ Face: 'East' });
+        m.mv.jump();
+        expect(before.sentAt).toEqual([]);
+        expect(link.calls).toEqual([]);
+        ownRowOn(m, 11, 9, 'East');
+        const after = await walkFrames(m, link, s, 11, 20, true);
+        expect(after.sentAt).toEqual([12]);
+        expect(link.calls).toEqual([stepCall('East', 1n)]);
+      });
+
+      it('with an own row and no player row nothing is sent, and the player row lets the held Step go [wr261204-m.1]', async () => {
+        const m = await freshCadence();
+        const link = connect(m);
+        ownRowOn(m, 11, 9, 'East');
+        holdKey(m, 'East');
+        const s = { base: T0, period: P16 };
+        const before = await walkFrames(m, link, s, 0, 10, true);
+        m.mv.step('East');
+        m.mv.sendIntent({ Face: 'East' });
+        m.mv.jump();
+        expect(before.sentAt).toEqual([]);
+        expect(link.calls).toEqual([]);
+        m.session.store.upsertPlayer({ ...PLAYER, leadLevel: IN_BAND_LEAD });
+        m.mv.reconcileFromStore();
+        const after = await walkFrames(m, link, s, 11, 20, true);
+        expect(after.sentAt).toEqual([12]);
+        expect(link.calls).toEqual([stepCall('East', 1n)]);
+      });
+
+      /** The held walk from the grass edge with one grass step of budget and a lead level of
+       *  `leadLevel`, frames every 16 ms to T0 + 320, every call answered. */
+      async function heldWalkAtLead(leadLevel: number): Promise<FakeLink> {
+        const m = await freshCadence();
+        const link = seatWithLead(
+          m,
+          GRASS_EDGE,
+          'East',
+          { encounterHint: ONE_STEP_LEFT },
+          leadLevel,
+        );
+        holdKey(m, 'East');
+        const s = { base: T0, period: P16 };
+        frameOf(m, s, 0);
+        await walkFrames(m, link, s, 1, 20, true);
+        return link;
+      }
+
+      it('a lead level of 0 holds nothing: the held walk goes on past (18,9) [wr261204-m.1]', async () => {
+        const link = await heldWalkAtLead(0);
+        expect(link.calls).toEqual([stepCall('East', 1n), stepCall('East', 2n)]);
+      });
+
+      it('a lead level of 9, in no band of the zone, holds nothing: the held walk goes on past (18,9) [wr261204-m.1]', async () => {
+        const link = await heldWalkAtLead(9);
+        expect(link.calls).toEqual([stepCall('East', 1n), stepCall('East', 2n)]);
+      });
+
+      it('a newer own row with no hint, the stop step still unacknowledged, lets the next held Step go on the next frame [wr261204-m.1]', async () => {
+        const m = await freshCadence();
+        const { link, s } = await heldIntoStop(m, 40, true);
+        expect(inputs(link), 'fixture: the stop step alone is sent').toEqual([
+          moveInputToSdk({ Step: 'East' }),
+        ]);
+        ownRowOn(m, 17, 9, 'East');
+        const next = await walkFrames(m, link, s, 41, 41, true);
+        expect(next.sentAt).toEqual([41]);
+        expect(link.calls.at(-1)).toEqual(stepCall('East', 2n));
+      });
+
+      /** At 60 Hz, the own row on (15,9) facing North, the lead level at 5, no hint: a turn
+       *  East at T0 + 3 answered in 10 ms, a press East at t0 = T0 + 395 (its Face steps onto
+       *  (16,9)), the held Step onto (17,9) on the frame that slide ends, both answered at
+       *  t0 + 390; then a row that acknowledges all three on (17,9) facing East (`over` on top).
+       *  The held Step that comes next lands on (18,9). */
+      async function approachGrassEdge(
+        m: Loaded,
+        over: Partial<StoreCharacter>,
+      ): Promise<{ link: FakeLink; s: Schedule; t0: number }> {
+        const link = seatWithLead(m, { x: 15, y: 9 }, 'North');
+        const s = { base: T0, period: HZ60 };
+        frameOf(m, s, 0);
+        clock.t = T0 + 3;
+        m.mv.sendIntent({ Face: 'East' });
+        clock.t = T0 + 13;
+        link.settles[0]?.resolve();
+        await flush();
+        await walkFrames(m, link, s, 1, 23, false);
+        const t0 = T0 + 395;
+        pressAt(m, 'East', t0);
+        const toC = await walkFrames(m, link, s, 24, 47, false);
+        expect(toC.sentAt, 'fixture: the Step onto (17,9) goes as the slide ends').toEqual([
+          firstFrameAtOrAfter(s, t0 + 200),
+        ]);
+        clock.t = t0 + 390;
+        link.settles[1]?.resolve();
+        link.settles[2]?.resolve();
+        await flush();
+        ownRowOn(m, 17, 9, 'East', { ackedSeq: 3n, ...over });
+        expect(inputs(link), 'fixture: a turn, a press and a Step').toEqual([
+          moveInputToSdk({ Face: 'East' }),
+          moveInputToSdk({ Face: 'East' }),
+          moveInputToSdk({ Step: 'East' }),
+        ]);
+        return { link, s, t0 };
+      }
+
+      it('the held Step onto the predicted stop tile is not sent on any frame whose estimated lead is over 100 and goes on the first frame at or under it [wr261204-m.6]', async () => {
+        const m = await freshCadence();
+        const { link, s, t0 } = await approachGrassEdge(m, { encounterHint: ONE_STEP_LEFT });
+        expect(m.mv.estimatedLeadMs(t0 + 679)).toBe(101);
+        expect(m.mv.estimatedLeadMs(t0 + 680)).toBe(100);
+        const leads = new Map<number, number>();
+        const sentAt: number[] = [];
+        for (let k = 48; k <= 70; k += 1) {
+          leads.set(k, m.mv.estimatedLeadMs(frameTime(s, k)));
+          const before = link.calls.length;
+          frameOf(m, s, k);
+          if (link.calls.length > before) sentAt.push(k);
+        }
+        const due = firstFrameAtOrAfter(s, t0 + 680);
+        expect(due, 'fixture: t0 + 680 falls strictly between two frames').toBe(65);
+        expect(sentAt).toEqual([due]);
+        for (let k = 48; k < due; k += 1) {
+          expect(leads.get(k), `the lead at frame ${k}`).toBeGreaterThan(100);
+        }
+        expect(leads.get(due)).toBeLessThanOrEqual(100);
+        expect(link.calls.at(-1)).toEqual(stepCall('East', 4n));
+      });
+
+      it('at a lead over 100 a held Step that is not the stop step goes as the slide ends: one more grass step of budget [wr261204-m.6]', async () => {
+        const m = await freshCadence();
+        const { link, s, t0 } = await approachGrassEdge(m, {
+          encounterHint: { left: GRASS_STEP + 1, grace: 0 },
+        });
+        expect(
+          m.mv.estimatedLeadMs(frameTime(s, 48)),
+          'fixture: the lead is over 100',
+        ).toBeGreaterThan(100);
+        const walk = await walkFrames(m, link, s, 48, 55, false);
+        expect(walk.sentAt).toEqual([firstFrameAtOrAfter(s, t0 + 400)]);
+        expect(link.calls.at(-1)).toEqual(stepCall('East', 4n));
+      });
+
+      it('at a lead over 100 a held Step goes as the slide ends when the row has no hint [wr261204-m.6]', async () => {
+        const m = await freshCadence();
+        const { link, s, t0 } = await approachGrassEdge(m, {});
+        expect(
+          m.mv.estimatedLeadMs(frameTime(s, 48)),
+          'fixture: the lead is over 100',
+        ).toBeGreaterThan(100);
+        const walk = await walkFrames(m, link, s, 48, 55, false);
+        expect(walk.sentAt).toEqual([firstFrameAtOrAfter(s, t0 + 400)]);
+        expect(link.calls.at(-1)).toEqual(stepCall('East', 4n));
+      });
+
+      it('the held Step onto the predicted stop tile goes on the frame whose estimated lead is exactly 100 [wr261204-m.6]', async () => {
+        const m = await freshCadence();
+        expect(m.config.EFFECT_SEND_LEAD_MS).toBe(100);
+        const link = seatWithLead(m, { x: 16, y: 9 }, 'North', { encounterHint: ONE_STEP_LEFT });
+        const s = { base: T0, period: 10 };
+        frameOf(m, s, 0);
+        // A turn East answered in 10 ms: estimated [T0+5, T0+155].
+        m.mv.sendIntent({ Face: 'East' });
+        frameOf(m, s, 1);
+        link.settles[0]?.resolve();
+        await flush();
+        await walkFrames(m, link, s, 2, 20, false);
+        // The press steps onto (17,9), [T0+200, T0+400] on the chain; answered at T0 + 330.
+        pressAt(m, 'East', T0 + 200);
+        const toEdge = await walkFrames(m, link, s, 21, 33, false);
+        expect(toEdge.sentAt, 'fixture: nothing goes before the slide onto (17,9) ends').toEqual(
+          [],
+        );
+        link.settles[1]?.resolve();
+        await flush();
+        expect(m.mv.estimatedLeadMs(T0 + 400), 'fixture: the lead at the chain end').toBe(120);
+        expect(m.mv.estimatedLeadMs(T0 + 410)).toBe(110);
+        expect(m.mv.estimatedLeadMs(T0 + 420)).toBe(100);
+        const toStop = await walkFrames(m, link, s, 34, 50, false);
+        expect(toStop.sentAt).toEqual([42]);
+        expect(link.calls).toEqual([
+          faceCall('East', 1n),
+          faceCall('East', 2n),
+          stepCall('East', 3n),
+        ]);
+      });
+
+      it('a press that steps onto the predicted stop tile at a lead over 100 is kept and sent once by the first frame at a lead of 100 [wr261204-m.6]', async () => {
+        const m = await freshCadence();
+        const link = seatWithLead(m, GRASS_EDGE, 'North', { encounterHint: ONE_STEP_LEFT });
+        const s = { base: T0, period: 10 };
+        frameOf(m, s, 0);
+        m.mv.sendIntent({ Face: 'East' });
+        frameOf(m, s, 1);
+        link.settles[0]?.resolve();
+        await flush();
+        frameOf(m, s, 2);
+        // The turn answered in 10 ms ends at T0 + 155 in the estimate.
+        expect(m.mv.estimatedLeadMs(T0 + 20), 'fixture: the lead at the press').toBe(130);
+        m.mv.sendIntent({ Face: 'East' });
+        expect(link.calls, 'the press is not sent').toEqual([faceCall('East', 1n)]);
+        expect(m.mv.estimatedLeadMs(T0 + 40)).toBe(110);
+        expect(m.mv.estimatedLeadMs(T0 + 50)).toBe(100);
+        const walk = await walkFrames(m, link, s, 3, 20, true);
+        expect(walk.sentAt).toEqual([5]);
+        expect(link.calls).toEqual([faceCall('East', 1n), faceCall('East', 2n)]);
+      });
+
+      it('a row that acknowledges the stop step on the stop tile with no hint lets the next held Step go on the very next frame [wr261204-m.2]', async () => {
+        const m = await freshCadence();
+        const { link, s } = await heldIntoStop(m, 40, true);
+        expect(inputs(link), 'fixture: the stop step alone is sent').toEqual([
+          moveInputToSdk({ Step: 'East' }),
+        ]);
+        ownRowOn(m, 18, 9, 'East', { ackedSeq: 1n });
+        const next = await walkFrames(m, link, s, 41, 41, true);
+        expect(next.sentAt).toEqual([41]);
+        expect(link.calls.at(-1)).toEqual(stepCall('East', 2n));
+      });
+
+      it('a row that acknowledges the stop step on the stop tile with a relatched budget lets the next held Step go on the very next frame [wr261204-m.2]', async () => {
+        const m = await freshCadence();
+        const { link, s } = await heldIntoStop(m, 40, true);
+        expect(inputs(link), 'fixture: the stop step alone is sent').toEqual([
+          moveInputToSdk({ Step: 'East' }),
+        ]);
+        ownRowOn(m, 18, 9, 'East', { ackedSeq: 1n, encounterHint: { left: 0, grace: 4 } });
+        const next = await walkFrames(m, link, s, 41, 41, true);
+        expect(next.sentAt).toEqual([41]);
+        expect(link.calls.at(-1)).toEqual(stepCall('East', 2n));
+      });
+
+      it('a newer row that does not yet acknowledge the stop step, with the same hint, lets no Step go [wr261204-m.2]', async () => {
+        const m = await freshCadence();
+        const { link, s } = await heldIntoStop(m, 40, true);
+        expect(inputs(link), 'fixture: the stop step alone is sent').toEqual([
+          moveInputToSdk({ Step: 'East' }),
+        ]);
+        ownRowOn(m, 17, 9, 'East', { encounterHint: ONE_STEP_LEFT });
+        const walk = await walkFrames(m, link, s, 41, 60, true);
+        expect(walk.sentAt).toEqual([]);
+        expect(link.calls).toEqual([stepCall('East', 1n)]);
+      });
+
+      /** The own row on the grass edge facing East with one grass step of budget, drawn at T0;
+       *  the stop step sent by `step` at T0 (answered on each frame when `settle`), frames to
+       *  T0 + 320; then the row that acknowledges it on (18,9) facing East, budget and grace
+       *  spent: the battle of that step is owed. */
+      async function stopOwed(
+        m: Loaded,
+        settle: boolean,
+      ): Promise<{ link: FakeLink; s: Schedule }> {
+        const link = seatWithLead(m, GRASS_EDGE, 'East', { encounterHint: ONE_STEP_LEFT });
+        const s = { base: T0, period: P16 };
+        frameOf(m, s, 0);
+        m.mv.step('East');
+        expect(link.calls, 'fixture: the stop step is sent').toEqual([stepCall('East', 1n)]);
+        await walkFrames(m, link, s, 1, 20, settle);
+        ownRowOn(m, 18, 9, 'East', { ackedSeq: 1n, encounterHint: SPENT });
+        return { link, s };
+      }
+
+      it('while the acknowledged stop step owes its battle no held Step goes, and a row with no hint resumes the walk on the next frame [wr261204-m.6]', async () => {
+        const m = await freshCadence();
+        const { link, s } = await stopOwed(m, true);
+        holdKey(m, 'East');
+        const owedWalk = await walkFrames(m, link, s, 21, 80, true);
+        expect(owedWalk.sentAt).toEqual([]);
+        ownRowOn(m, 18, 9, 'East', { ackedSeq: 1n });
+        const resumed = await walkFrames(m, link, s, 81, 81, true);
+        expect(resumed.sentAt).toEqual([81]);
+        expect(link.calls).toEqual([stepCall('East', 1n), stepCall('East', 2n)]);
+      });
+
+      it('while the acknowledged stop step owes its battle a turn in place is not sent [wr261204-m.6]', async () => {
+        const m = await freshCadence();
+        const { link } = await stopOwed(m, true);
+        m.mv.sendIntent({ Face: 'North' });
+        expect(link.calls).toEqual([stepCall('East', 1n)]);
+      });
+
+      it('a row on a grass tile with budget and grace spent owes nothing when the input it acknowledges is a turn: a held floor Step goes [wr261204-m.6]', async () => {
+        const m = await freshCadence();
+        const link = seatWithLead(m, { x: 18, y: 9 }, 'East');
+        const s = { base: T0, period: P16 };
+        frameOf(m, s, 0);
+        m.mv.sendIntent({ Face: 'North' });
+        expect(link.calls, 'fixture: the turn is sent').toEqual([faceCall('North', 1n)]);
+        await walkFrames(m, link, s, 1, 20, true);
+        // Facing North, the tile behind (18,9) is (18,10), tall grass.
+        ownRowOn(m, 18, 9, 'North', { ackedSeq: 1n, encounterHint: SPENT });
+        holdKey(m, 'West');
+        const walk = await walkFrames(m, link, s, 21, 40, true);
+        expect(walk.sentAt).toEqual([21]);
+        expect(link.calls).toEqual([faceCall('North', 1n), stepCall('West', 2n)]);
+      });
+
+      it('a prediction reset drops the owed stop: on the same row a held floor Step refused before it goes after it [wr261204-m.6]', async () => {
+        const m = await freshCadence();
+        const { link, s } = await stopOwed(m, true);
+        holdKey(m, 'West');
+        const owedWalk = await walkFrames(m, link, s, 21, 30, true);
+        expect(owedWalk.sentAt, 'the owed stop holds the floor Step').toEqual([]);
+        m.mv.resetPredictionState();
+        m.mv.reconcileFromStore();
+        holdKey(m, 'West');
+        const walk = await walkFrames(m, link, s, 31, 40, true);
+        expect(walk.sentAt).toEqual([32]);
+        expect(link.calls).toEqual([stepCall('East', 1n), stepCall('West', 2n)]);
+      });
+
+      it('a reconnect drops the owed stop: a held floor Step refused before it goes after it [wr261204-m.6]', async () => {
+        const m = await freshCadence();
+        const { link, s } = await stopOwed(m, true);
+        holdKey(m, 'West');
+        const owedWalk = await walkFrames(m, link, s, 21, 30, true);
+        expect(owedWalk.sentAt, 'the owed stop holds the floor Step').toEqual([]);
+        m.mv.resetSenderForReconnect(true);
+        const walk = await walkFrames(m, link, s, 31, 40, true);
+        expect(walk.sentAt).toEqual([31]);
+        expect(link.calls).toEqual([stepCall('East', 1n), stepCall('West', 2n)]);
+      });
+
+      it('the rejection of the stop step drops the owed stop: on the next row a held floor Step refused before it goes [wr261204-m.6]', async () => {
+        const m = await freshCadence();
+        const { link, s } = await stopOwed(m, false);
+        holdKey(m, 'West');
+        const owedWalk = await walkFrames(m, link, s, 21, 30, false);
+        expect(owedWalk.sentAt, 'the owed stop holds the floor Step').toEqual([]);
+        link.settles[0]?.reject(new Error('rejected'));
+        await flush();
+        ownRowOn(m, 18, 9, 'East', { ackedSeq: 1n, encounterHint: SPENT });
+        const walk = await walkFrames(m, link, s, 31, 40, false);
+        expect(walk.sentAt).toEqual([31]);
+        expect(link.calls).toEqual([stepCall('East', 1n), stepCall('West', 2n)]);
+      });
+
+      it('a frame drawn with the movement gate closed drops the owed stop: once it reopens a held floor Step refused before goes [wr261204-m.6]', async () => {
+        const m = await freshCadence();
+        const { link, s } = await stopOwed(m, true);
+        holdKey(m, 'West');
+        const owedWalk = await walkFrames(m, link, s, 21, 30, true);
+        expect(owedWalk.sentAt, 'the owed stop holds the floor Step').toEqual([]);
+        openHelp(m);
+        expect(m.frames.movementGate(), 'fixture: the frame shuts the movement gate').toBe(false);
+        frameOf(m, s, 31);
+        m.frames.hideFrame('helpView');
+        m.frames.syncStack();
+        expect(m.frames.movementGate(), 'fixture: the frame is closed').toBe(true);
+        holdKey(m, 'West');
+        const walk = await walkFrames(m, link, s, 32, 40, true);
+        expect(walk.sentAt).toEqual([32]);
+        expect(link.calls).toEqual([stepCall('East', 1n), stepCall('West', 2n)]);
       });
     });
   });

@@ -2948,4 +2948,175 @@ mod tests {
         assert_eq!(got.len(), 150);
         assert_eq!(got, (0..n).rev().collect::<Vec<u32>>());
     }
+
+    fn character_at(x: i32, y: i32, facing: game_core::Direction) -> game_core::CharacterState {
+        game_core::CharacterState {
+            pos: game_core::TilePos { x, y },
+            facing,
+            action: game_core::ActionState::Idle,
+            move_started_at: game_core::Millis(0),
+        }
+    }
+
+    fn encounter_hint(left: u32, grace: u8) -> Option<game_core::EncounterHint> {
+        Some(game_core::EncounterHint { left, grace })
+    }
+
+    const STEP_EAST: game_core::MoveInput = game_core::MoveInput::Step(game_core::Direction::East);
+
+    /// The encounter horizon accessor is game-core's constant, 3.
+    #[test]
+    fn encounter_horizon_is_game_cores_3_wr261204_m1() {
+        assert_eq!(
+            i64::from(super::encounter_horizon()),
+            i64::from(game_core::ENCOUNTER_HORIZON)
+        );
+        assert_eq!(
+            i64::from(std::hint::black_box(super::encounter_horizon())),
+            3
+        );
+    }
+
+    /// Zone 0: one step East from the floor at (17,9) onto the grass at (18,9) with
+    /// C(200) = 14,624 left and no grace fires on that step at lead 5.
+    #[test]
+    fn predicted_stop_of_fires_on_the_shipped_grass_step_wr261204_m1() {
+        assert_eq!(
+            super::predicted_stop_of(
+                &character_at(17, 9, game_core::Direction::East),
+                0,
+                encounter_hint(14_624, 0),
+                &[STEP_EAST],
+                5
+            ),
+            Ok(Some(game_core::PredictedStop {
+                input_index: 0,
+                zone_id: 0,
+                tile: game_core::TilePos { x: 18, y: 9 },
+            }))
+        );
+    }
+
+    /// One unit more than C(200) left carries the fire to the second grass step.
+    #[test]
+    fn predicted_stop_of_fires_on_the_second_shipped_grass_step_wr261204_m1() {
+        let row = character_at(17, 9, game_core::Direction::East);
+        assert_eq!(
+            super::predicted_stop_of(&row, 0, encounter_hint(14_625, 0), &[STEP_EAST], 5),
+            Ok(None)
+        );
+        assert_eq!(
+            super::predicted_stop_of(
+                &row,
+                0,
+                encounter_hint(14_625, 0),
+                &[STEP_EAST, STEP_EAST],
+                5
+            ),
+            Ok(Some(game_core::PredictedStop {
+                input_index: 1,
+                zone_id: 0,
+                tile: game_core::TilePos { x: 19, y: 9 },
+            }))
+        );
+    }
+
+    /// Lead 9 is in no band of zone 0: no stop.
+    #[test]
+    fn predicted_stop_of_gives_none_for_a_lead_in_no_band_wr261204_m1() {
+        let row = character_at(17, 9, game_core::Direction::East);
+        assert_eq!(
+            super::predicted_stop_of(&row, 0, encounter_hint(14_624, 0), &[STEP_EAST], 9),
+            Ok(None)
+        );
+    }
+
+    /// An unknown zone gives no stop, owes none and bounds nothing, all without an error.
+    #[test]
+    fn the_cores_answer_nothing_in_an_unknown_zone_wr261204_m4() {
+        let row = character_at(17, 9, game_core::Direction::East);
+        assert_eq!(
+            super::predicted_stop_of(&row, 999, encounter_hint(0, 0), &[STEP_EAST], 5),
+            Ok(None)
+        );
+        let on_grass = character_at(18, 9, game_core::Direction::East);
+        assert_eq!(
+            super::stop_owed_of(&on_grass, 999, encounter_hint(0, 0), 5),
+            Ok(false)
+        );
+        assert_eq!(
+            super::stop_bound_of(&row, 999, encounter_hint(0, 0), 5),
+            Ok(None)
+        );
+    }
+
+    /// A step onto zone 0's warp at (1,5) ends the fold: the walk after it, which fires
+    /// from zone 1's arrival tile (1,5) on the grass at (2,2), gives no stop.
+    #[test]
+    fn predicted_stop_of_ends_at_the_shipped_warp_wr261204_m5() {
+        use game_core::Direction::{East, North, South};
+        use game_core::MoveInput::Step;
+        let after_warp = [Step(North), Step(North), Step(North), Step(East)];
+        assert_eq!(
+            super::predicted_stop_of(
+                &character_at(1, 5, South),
+                1,
+                encounter_hint(0, 0),
+                &after_warp,
+                5
+            ),
+            Ok(Some(game_core::PredictedStop {
+                input_index: 3,
+                zone_id: 1,
+                tile: game_core::TilePos { x: 2, y: 2 },
+            }))
+        );
+        let mut walk = vec![Step(South)];
+        walk.extend(after_warp);
+        assert_eq!(
+            super::predicted_stop_of(
+                &character_at(1, 4, South),
+                0,
+                encounter_hint(0, 0),
+                &walk,
+                5
+            ),
+            Ok(None)
+        );
+    }
+
+    /// A row on zone 0's grass at (18,9), entered from the floor at (17,9), with nothing
+    /// left and no grace is owed its stop; the row on the floor is not.
+    #[test]
+    fn stop_owed_of_on_the_shipped_grass_tile_wr261204_m4() {
+        let east = game_core::Direction::East;
+        assert_eq!(
+            super::stop_owed_of(&character_at(18, 9, east), 0, encounter_hint(0, 0), 5),
+            Ok(true)
+        );
+        assert_eq!(
+            super::stop_owed_of(&character_at(17, 9, east), 0, encounter_hint(0, 0), 5),
+            Ok(false)
+        );
+    }
+
+    /// The bound is the owed row's own tile, or the grass tile ahead when the implied
+    /// step fires there, and nothing when it does not.
+    #[test]
+    fn stop_bound_of_on_the_shipped_row_wr261204_m4() {
+        let east = game_core::Direction::East;
+        let grass = game_core::TilePos { x: 18, y: 9 };
+        assert_eq!(
+            super::stop_bound_of(&character_at(18, 9, east), 0, encounter_hint(0, 0), 5),
+            Ok(Some(grass))
+        );
+        assert_eq!(
+            super::stop_bound_of(&character_at(17, 9, east), 0, encounter_hint(14_624, 0), 5),
+            Ok(Some(grass))
+        );
+        assert_eq!(
+            super::stop_bound_of(&character_at(17, 9, east), 0, encounter_hint(14_625, 0), 5),
+            Ok(None)
+        );
+    }
 }
