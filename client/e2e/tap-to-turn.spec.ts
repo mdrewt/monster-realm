@@ -21,7 +21,7 @@ import {
 //
 // A press of a direction key sends `Face`: game-core turns a character that does not face that
 // way, on its tile, and steps one that already does. A held press continues with `Step`s once the
-// hold is committed and the `Face` is acknowledged. Each test below drives the real keyboard
+// hold is committed and the turn's slot has ended. Each test below drives the real keyboard
 // path (the live binding table, through controls.ts) and reads positions and facing from the
 // AUTHORITATIVE character rows through the DEV `__game()` hook, never from prediction. A
 // character row is a sample the zone tick writes every STEP_MS, so two changes inside one tick

@@ -5,11 +5,11 @@ import { type Dir, walkPath } from './controls';
 // client, SDK and server.
 //
 // The page's WebSocket goes through a route that forwards every message, in each direction,
-// 150 ms after it arrives (one timer per message with the same delay keeps the order). The
-// server drains one queued step per tick, so a client that keeps only one step in flight walks
-// at about 2.5 tiles a second over this link; the full rate is 5. The client measures the link
-// from the answers to its own movement calls, so the setup walk (one step at a time, each
-// answered) gives it those answers before the measured walk.
+// 150 ms after it arrives (one timer per message with the same delay keeps the order). A
+// client that waits for each step's answer before it sends the next sends one step per round
+// trip, 300 ms here, and walks at about 3.3 tiles a second at most; the full rate is 5. The
+// client measures the link from the answers to its own movement calls, so the setup walk (one
+// step at a time, each answered) gives it those answers before the measured walk.
 //
 // WORLD FACTS (asserted at runtime, loudly): the player spawns on (1,1) in zone 0. The setup
 // path South along x=1 to (1,4), East to (2,4), South to (2,5), East to (3,5), South along x=3

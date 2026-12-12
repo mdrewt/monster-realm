@@ -20,17 +20,17 @@ import {
 //
 // The link tests: B holds a walk East along the corridor row y=10 over a link that adds 0, 100
 // or 150 ms to every message each way, and accepts the challenge mid-walk with the key still
-// down. The battle keeps the inputs B queued or had on the link when it started, so B ends on
-// the tile its last sent input aimed at: its own screen draws no backward move, its predicted
-// tile never falls back, and the server refuses none of its inputs. A's screen draws B through
-// the remote renderer, which continues a walk past B's newest tile only while B's row is `held`;
-// the battle start clears B's held direction, so the row of every step drained after it is not
-// held. A row drained before the start is held and may let A's screen draw B up to half a tile
-// past it, which stays short of B's final tile only while B has another input admitted after the
-// accept: on these links B always does (its walk ends past the tile of the accept). So on A's
-// screen B walks onto its final tile and stops there: no backward move at any point, never past
-// the final tile and never behind it. Each run records the measured overshoot
-// and settle-back (both zero).
+// down. The battle keeps the moves B had accepted and admits the inputs B had on the link when
+// it started, so B ends on the tile its last sent input aimed at: its own screen draws no
+// backward move, its predicted tile never falls back, and the server refuses none of its inputs.
+// A's screen draws B through the remote renderer, which continues a walk past B's newest tile
+// only while B's row is `held`; the battle start clears B's held direction, so every row
+// published after it is not held. A row published before the start is held and may let A's
+// screen draw B up to half a tile past it, which stays short of B's final tile only while B has
+// another input admitted after the accept: on these links B always does (its walk ends past the
+// tile of the accept). So on A's screen B walks onto its final tile and stops there: no backward
+// move at any point, never past the final tile and never behind it. Each run records the
+// measured overshoot and settle-back (both zero).
 //
 // The door tests: B stands at rest on the tile before a warp and sends the accept and a step onto
 // the warp in one page task (two reducer calls in wire order on one connection). B is at rest, so
