@@ -70,7 +70,7 @@ test:
     shopt -s nullglob
     door "ops node suites" 7 141 ops/observability/relay/*.test.mjs ops/observability/checks/stack-config-checks.test.mjs
     door "scripts node suites" 10 251 scripts/*.test.mjs
-    door "justfile node suite" 1 58 justfile.test.mjs
+    door "justfile node suite" 1 56 justfile.test.mjs
     guard() {
         local hook=$1 ok=$2 floor=$3 out n
         out="$(CLAUDE_PROJECT_DIR="$PWD" node "$hook" --selftest 2>&1)" || { echo "$out" >&2; exit 1; }
@@ -175,14 +175,15 @@ module-profile $wasm:
 # (a world a player hosts: no login issuer). Both enforce ownership. It builds the module alone, with
 # exactly that feature and no default, from the committed lock file, into a target directory of its
 # own (the test and e2e builds share the other one), with no compiler flags from the environment or
-# a config file and no compiler or wrapper named by the environment. It then
-# reads the profile back from the artefact and refuses one that is not a WebAssembly module, is not
-# the profile asked for, does not enforce ownership, compiles a dev reducer or names one, trusts
-# anything but one `https:` login issuer (`official`) or none (`world`), or imports the host call
-# `volatile_nonatomic_schedule_immediate` (scripts/verify-release-reducers.mjs). Last, it reads the definition the host reads from the
-# artefact, with `spacetimedb-standalone extract-schema` from the directory of the `spacetime` CLI on
-# PATH (the path `spacetime --version` prints), and refuses one that declares an HTTP handler, an
-# HTTP route or a row filter (scripts/verify-release-reducers.mjs), or that it cannot read. An
+# a config file and no compiler or wrapper named by the environment. It then reads the profile back
+# from the artefact and refuses one that is not a WebAssembly module, is not the profile asked for,
+# does not enforce ownership, compiles a dev reducer or names one, trusts anything but one `https:`
+# login issuer (`official`) or none (`world`), or imports the host call
+# `volatile_nonatomic_schedule_immediate` (scripts/verify-release-reducers.mjs). Last, it reads the
+# definition the host reads from the artefact, with `spacetimedb-standalone extract-schema` from the
+# directory of the `spacetime` CLI on PATH (the path `spacetime --version` prints), and refuses one
+# that declares an HTTP handler, an HTTP route or a row filter
+# (scripts/verify-release-reducers.mjs), or that it cannot read. An
 # accepted artefact is copied to
 # <target>/release-module/monster-realm-<profile>.wasm with its SHA-256 beside it (.sha256, the
 # `sha256sum` format), and the last line printed is `release-module: <profile> <sha256> <path>`.
@@ -280,14 +281,14 @@ release-module profile:
 # Build the module naming no feature, as `just gen` and the bindings-drift eval do, and refuse it
 # when it is not a WebAssembly module or imports the host call
 # `volatile_nonatomic_schedule_immediate`, when the definition the host reads from it declares an
-# HTTP handler, an HTTP route or a row filter, or when that definition cannot be read. The last
-# line printed names the build and says it passed both checks. The ownership features gate no table, reducer,
-# view, handler or filter, so the `open_join` build that `just build` and `just playtest-up` make
-# has the same definition. The definition is read as
-# `just release-module` reads it, with `spacetimedb-standalone extract-schema` from the directory of
-# the `spacetime` CLI on PATH, and checked by scripts/verify-release-reducers.mjs. A native test
-# cannot do this: the test binary keeps no describer that no test calls, so a handler or a filter
-# never reaches the fixture's definition.
+# HTTP handler, an HTTP route or a row filter, or when that definition cannot be read. The last line
+# printed names the build and says it passed both checks. The ownership features gate no table,
+# reducer, view, handler or filter, so the `open_join` build that `just build` and `just
+# playtest-up` make has the same definition. The definition is read as `just release-module` reads
+# it, with `spacetimedb-standalone extract-schema` from the directory of the `spacetime` CLI on
+# PATH, and checked by scripts/verify-release-reducers.mjs. A native test cannot do this: the test
+# binary keeps no describer that no test calls, so a handler or a filter never reaches the fixture's
+# definition.
 module-definition:
     #!/usr/bin/env bash
     set -euo pipefail

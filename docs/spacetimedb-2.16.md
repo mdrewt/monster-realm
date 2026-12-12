@@ -39,11 +39,11 @@ generated definition is checked instead"). At 2.16.1 it gates:
 | `insert_or_update`, `try_insert_or_update` on a unique column                                                                                | `vendor/spacetimedb/src/table.rs:826-848`                                       | the delete then insert of the `player_session` row on connect (`open_player_session`, `server-module/src/lib.rs`)                                     | nothing: that code must not fail before the connect reducer's early return, `insert_or_update` panics on a constraint violation, and `try_insert_or_update` is the same delete then insert. The comment there names the feature's gate as the reason it is two calls                                                                       | no                                                                                                            |
 
 The check of the generated definition (`findDefinitionViolations`, `just module-definition`,
-`just release-module`) refuses a handler, a route or a row filter, so a slice that adopts one
-changes that check first. The immediate-schedule call and `insert_or_update` are calls that check cannot
-see. The same recipes read the built module's WebAssembly imports (`findModuleImportViolations`) and
-refuse one that imports `volatile_nonatomic_schedule_immediate`, the host call the macro reaches.
-Review keeps `insert_or_update` out.
+`just release-module`) refuses a handler, a route or a row filter, so a slice that adopts one changes
+that check first. The immediate-schedule call and `insert_or_update` are calls that check cannot see. The
+same recipes read the built module's WebAssembly imports (`findModuleImportViolations`) and refuse
+one that imports `volatile_nonatomic_schedule_immediate`, the host call the macro reaches. Review
+keeps `insert_or_update` out.
 
 ### What the feature adds to the built module
 

@@ -13,7 +13,7 @@
 // (findModuleImportViolations).
 //
 // Functional-core / imperative-shell: the pure checkers below are exported and
-// unit-gated by evals/playtest-verify.eval.mjs; the live CLI I/O runs only in
+// unit-gated by scripts/verify-release-reducers.test.mjs; the live CLI I/O runs only in
 // the main-guarded driver at the bottom.
 //
 // NO `new RegExp(...)` anywhere (Semgrep detect-non-literal-regexp — 3x bites):
@@ -279,13 +279,10 @@ export const FORBIDDEN_HOST_IMPORTS = ['volatile_nonatomic_schedule_immediate'];
 // `imports` is what `WebAssembly.Module.imports` returns (`{ module, name, kind }`). Returns one
 // line for each import whose name is in FORBIDDEN_HOST_IMPORTS, from whichever import module and
 // of whichever kind: the host binds an import by its name within a versioned namespace, and a later
-// namespace may declare the same call. THROWS when `imports` is not an array.
+// namespace may declare the same call. THROWS (TypeError) when `imports` is not an array.
 export function findImportViolations(imports) {
-  if (!Array.isArray(imports)) {
-    throw new Error('findImportViolations: the imports are not an array');
-  }
   return imports
-    .filter((i) => FORBIDDEN_HOST_IMPORTS.includes(i?.name))
+    .filter((i) => FORBIDDEN_HOST_IMPORTS.includes(i.name))
     .map((i) => `host call \`${i.name}\` from \`${i.module}\``);
 }
 

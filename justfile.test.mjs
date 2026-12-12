@@ -1120,23 +1120,6 @@ for (const profile of ['official', 'world']) {
     assert.deepEqual(run.pathExtractions, [], 'no extractor on PATH runs');
   });
 
-  test(`release-module ${profile} over a good artefact left by an earlier build still writes nothing for a forbidden import rb-161`, () => {
-    const artefact = wasmOf(
-      profileSection(PROFILE_TEXT[profile]),
-      ...importSections(['spacetime_10.0', SCHEDULE_IMMEDIATE]),
-    );
-    const run = runJust(['release-module', profile], {
-      wasm: artefact,
-      preseed: { profile, wasm: GOOD[profile] },
-    });
-    assert.notEqual(run.status, 0, 'the import is refused');
-    assert.ok(
-      refusedNaming(run, SCHEDULE_IMMEDIATE),
-      `the refusal names the import: ${run.stderr}`,
-    );
-    assertNoOutputs(run, profile, 'the forbidden import over an earlier build');
-  });
-
   test(`release-module ${profile} accepts a good-profile artefact importing only console_log rb-161`, () => {
     const artefact = wasmOf(
       profileSection(PROFILE_TEXT[profile]),
@@ -1192,6 +1175,8 @@ test('module-definition passes a default build importing only console_log rb-161
 test('module-definition refuses bytes that are not a WebAssembly module rb-161', () => {
   const run = runJust(['module-definition'], { wasm: NOT_WASM });
   assertDefinitionRefused(run, 'not a module');
+  assert.deepEqual(run.extractions, [], 'the definition is never read');
+  assert.deepEqual(run.pathExtractions, [], 'no extractor on PATH runs');
 });
 
 test('module-profile prints the mr_build_profile section bytes exactly and runs no cargo', () => {

@@ -1611,15 +1611,15 @@ and any schedule but the module's own, and the reducer census refuses a procedur
 account-check module. The immediate-schedule call is a call, not a declaration, so the definition
 check cannot see it; it is the one that matters to the access design: the host queues it when the
 call runs, so it runs even if the calling reducer then fails, and it runs as the database identity,
-so it passes every scheduler-only guard. The same two recipes therefore read the built module's
-WebAssembly imports and refuse one that imports its host call, `volatile_nonatomic_schedule_immediate`,
-by that name from any import namespace (`FORBIDDEN_HOST_IMPORTS`). The list names that one call
-rather than allowing the host calls the module makes today, so a SpacetimeDB upgrade that adds a
-host call the module uses passes; an upgrade that renames the immediate-schedule call changes the
-list with it. Nothing checks a unique column's insert-or-update, which is a call too: review keeps
-it out. What the feature gates at the pinned version and what it adds to the built
-module (one export; the imports and the definition unchanged) are measured in
-`docs/spacetimedb-2.16.md`.
+so it passes every scheduler-only guard. `just module-definition` and `just release-module`
+therefore read the built module's WebAssembly imports and refuse one that imports its host call,
+`volatile_nonatomic_schedule_immediate`, by that name from any import namespace
+(`FORBIDDEN_HOST_IMPORTS`). The list names that one call rather than allowing the host calls the
+module makes today, so a SpacetimeDB upgrade that adds a host call the module uses passes; an
+upgrade that renames the immediate-schedule call changes the list with it. Nothing checks a unique
+column's insert-or-update, which is a call too: review keeps it out. What the feature gates at the
+pinned version and what it adds to the built module (one export; the imports and the definition
+unchanged) are measured in `docs/spacetimedb-2.16.md`.
 
 **Why.** A slice that uses one of these APIs then measures only that API, against a module already
 built and tested with the feature on. The guarantee the access design needs (no route the host

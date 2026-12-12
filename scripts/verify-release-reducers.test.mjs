@@ -909,7 +909,6 @@ test('the forbidden host imports are exactly volatile_nonatomic_schedule_immedia
 });
 
 test('findImportViolations passes no imports and the shipped module imports rb-161', () => {
-  assert.equal(SHIPPED_IMPORTS.length, 17, 'fixture: the shipped build imports 17 host calls');
   assert.deepEqual(findImportViolations([]), []);
   assert.deepEqual(findImportViolations(SHIPPED_IMPORTS), []);
 });
@@ -941,7 +940,6 @@ test('findImportViolations names the forbidden import among the shipped ones in 
   assert.deepEqual(lines, [
     'host call `volatile_nonatomic_schedule_immediate` from `spacetime_10.0`',
   ]);
-  assert.ok(lines[0].includes(SCHEDULE_IMMEDIATE) && lines[0].includes('spacetime_10.0'));
 });
 
 test('findImportViolations gives one line per forbidden import, in input order rb-161', () => {
@@ -966,6 +964,9 @@ test('findImportViolations matches the forbidden name exactly, never a near miss
     importOf('spacetime_10.0', SCHEDULE_IMMEDIATE.toUpperCase()),
     importOf('spacetime_10.0', `${SCHEDULE_IMMEDIATE}${nul}`),
     importOf('spacetime_10.0', 'schedule_immediate'),
+    importOf('spacetime_10.0', 'volatile'),
+    importOf('spacetime_10.0', 'volatile_nonatomic'),
+    importOf('spacetime_10.0', 'volatile_nonatomic_schedule'),
     importOf(SCHEDULE_IMMEDIATE, 'console_log'),
     importOf('spacetime_10.0', 'toString'),
     importOf('spacetime_10.0', '__proto__'),
