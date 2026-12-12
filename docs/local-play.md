@@ -1458,7 +1458,7 @@ not-owned message for a bind), the shell and gate halves, the development recipe
 the run over two real hosts, and everything of a browser's bind (the account service's bind route,
 the page's half and a certificate for a bare address). On a `world` build no account exists, so `delete_account` and
 `request_data_export` cannot be reached by a bound player there; the host owns that data and
-deletes rows over SQL or drops a binding with `drop_world_binding`, and a player erases their own binding with `unbind_world_account`, which is refused while their identity holds the account's row and owns a character there. The audience-scoped fallback
+deletes rows over SQL or drops a binding with `drop_world_binding`, and a player erases their own link with `unbind_world_account`, which also erases the character their identity owns there (and is refused during a battle or a trade). The audience-scoped fallback
 (tokens from the account issuer addressed to one server, with the official module's audience
 check as the single defence and a private host that learns official identities) is not the route:
 a verifier builds and fits the budget. Its one untested question is answered: the audience check

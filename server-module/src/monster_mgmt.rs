@@ -164,7 +164,7 @@ pub(crate) fn rekey_monsters(
 /// delete every `monster` row owned by `owner`, PUBLIC TWIN INCLUDED, in ONE
 /// function body — the dual-write invariant rides the same fn as the
 /// `monster` delete, exactly like `rekey_monsters` above. Called only from
-/// `accounts::account_deletion_reaper`. Collect ids via the owner index
+/// the erase sweep (`accounts::erase_all`). Collect ids via the owner index
 /// before mutating; never an unbounded table iteration. Infallible: a
 /// missing `monster_pub` twin is a PK no-op delete, and an erase has no tier
 /// to fabricate.

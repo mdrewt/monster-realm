@@ -239,7 +239,7 @@ writes:
 | `ranking` | `set_profile_name` |
 | `accounts` | `start_guest_claim`, `complete_guest_claim`, `delete_account`, `cancel_account_deletion`, scheduled `guest_claim_reaper` and `account_deletion_reaper` |
 | `access` | `set_world_access` (owner-only): the world's access rule (`Open`, `Password` or `Allowlist`) and the admission list; `require_admitted` (the access rule, then ownership) opens every non-owner-only client reducer but `unbind_world_account` and the account's own five, which open with `require_rule_admits`, the access rule alone |
-| `world_binding` | `request_bind_nonce`, `bind_world_account` and their owner-relayed forms `request_bind_nonce_for`, `bind_world_account_for`; `unbind_world_account`, the one client reducer outside the owner-only set with no admission check, which erases the caller's `world_account` row with its armed re-check, its binding and its nonce, and withdraws its admission row when a `world_account` row went; owner-only `set_world_names`, `set_world_allowlist` (the list holds handles) and `drop_world_binding` (the same erasure for a named identity, which leaves the list as it is when it erases the row). The `world_account` row of an identity that owns a character is erased by neither: its unbind is refused with no write, and the drop keeps the row, erases the binding and nonce, withdraws the admission row and takes the handle off the list (the owner identity's own handle excepted). Owns `world_binding`, `world_bind_nonce`, `world_name` and `world_allowlist`, and verifies the attestation (`verify_attestation`), whose binding grants nothing; a build with no attestation key refuses the four nonce and bind reducers; `delist_account_of`, the deletion cascade's step and the drop's for a row that stays, takes an identity's handle off the list |
+| `world_binding` | `request_bind_nonce`, `bind_world_account` and their owner-relayed forms `request_bind_nonce_for`, `bind_world_account_for`; `unbind_world_account`, the one client reducer outside the owner-only set with no admission check, which erases the caller's `world_account` row with its armed re-check, its binding and its nonce, and withdraws its admission row when a `world_account` row went; owner-only `set_world_names`, `set_world_allowlist` (the list holds handles) and `drop_world_binding` (the same erasure for a named identity, which leaves the list as it is when it erases the row). For an identity that owns a character the two part ways: its own unbind runs the erase sweep of the deletion cascade (`accounts::erase_all`) and deletes its `player` row, so the character goes with the link, and is refused with no write during a battle or a trade; the drop deletes no character, keeps the `world_account` row, erases the binding and nonce, withdraws the admission row and takes the handle off the list (the owner identity's own handle excepted). Owns `world_binding`, `world_bind_nonce`, `world_name` and `world_allowlist`, and verifies the attestation (`verify_attestation`), whose binding grants nothing; a build with no attestation key refuses the four nonce and bind reducers; `delist_account_of`, the erase sweep's step and the drop's for a row that stays, takes an identity's handle off the list |
 | `account_checks` | procedures `check_account` (a client's one-use ticket), `check_account_for` (owner-only relay), scheduled `recheck_account` (the database only, armed by the connect reducer) and scheduled `host_account_check` (the database only: the account the world's host plays under): the world asks the account service the build names (`POST /world/check`, 3 s timeout) whether an account owns the game and stores the answer. Owns `world_account`, `world_check_budget`, `recheck_schedule`, `world_move`, `world_egress` and `host_check_schedule`; `entitled` and the `Allowlist` rule read `world_account` |
 | `privacy` | `request_data_export`, scheduled `export_bundle_reaper` |
 | `observability` | scheduled `mr_heartbeat` |
@@ -738,8 +738,7 @@ same at every check, and not a credential.
   refused by it. A handle another identity holds moves that identity's character to the caller
   (`docs/DECISIONS.md`, "One character per account in a world: a check under a handle another
   identity holds moves the character"). A second account for an identity that holds one is refused:
-  an identity that owns no character unbinds first, and one that owns a character keeps the account
-  its character is tied to.
+  the identity unbinds first, which erases any character it plays under the account it holds.
 - **Each later connection.** The connect reducer arms one one-shot `recheck_schedule` row for an
   identity whose row was last checked 10 minutes ago or more, that has none armed and whose account
   is not pending deletion, and stamps the row's `checked_at_ms` as it arms: the world asks about one
@@ -798,17 +797,31 @@ same at every check, and not a credential.
 - **Erasing it.** `unbind_world_account()` erases the caller's row with its armed re-check, and the
   owner's `drop_world_binding(identity)` does the same for a named identity. The unbind is the one
   reducer of the client roster the access rule does not gate, so a player whose handle the host took
-  off the list can still erase the link of an account it plays no character under, over a connection
-  the connect reducer let in while the player was admitted. When a row goes, that identity's
-  `world_admission` row goes with it, under every rule. The row of an identity that owns a character
-  (`accounts::owns_character`) is erased by neither call: it stays whole, with its armed re-check,
-  so the account's next check from another identity moves that character (A character move, below)
-  and starts no second one. The unbind of such an identity is refused with no write (`this identity
-  plays a character here; its account stays linked to it`); the identity stops holding the row when
-  its character moves to another identity of the account or the account is deleted. The drop of such
-  an identity erases its binding and nonce, deletes its `world_admission` row and takes its handle
-  off the host's list, the owner identity's own handle excepted. Under `Password` an identity other
-  than the owner is then refused until it is admitted again, and under `Allowlist` whichever
+  off the list can still erase its account's link, over a connection the connect reducer let in
+  while the player was admitted. When a row goes, that identity's `world_admission` row goes with
+  it, under every rule. The unbind of any caller that holds a row or a binding is refused with no
+  write while that caller is in an ongoing battle or a trade (`this identity is in a battle or a
+  trade; unlink when it ends`), after the deletion gate. A handle is never freed while its identity
+  keeps a character (`accounts::owns_character`), so for such an identity the two calls differ.
+  - Its own unbind erases the character with the link. In one transaction it runs the erase sweep
+    the account-deletion cascade runs (`accounts::erase_all`, one function for both callers) and
+    deletes the identity's `player` row (`erase_player_row`): its monsters, items, currency, quest
+    and dialogue state, saved position and discriminator go, with its `character`, `move_intent`
+    and `player_session` rows, its admission rows, its handle on the host's list, its binding,
+    nonce, `world_account` row with the armed re-check, and its `world_move` row. What the cascade
+    anonymizes stays: the ladder `profile` row keeps its standing under the deleted-player name,
+    and the identity's side of each finished battle becomes the tombstone identity. The `account`
+    row is not written and the cascade's log line is not emitted. The account's next check, from
+    any identity, stores a fresh row, and the join after it grants a starter. A character owner
+    that holds a binding and no `world_account` row is erased the same way.
+  - The owner's drop deletes no character. The row stays whole, with its armed re-check, so the
+    account's next check from another identity moves that character (A character move, below) and
+    starts no second one. The drop erases the identity's binding and nonce, deletes its
+    `world_admission` row and takes its handle off the host's list, the owner identity's own handle
+    excepted.
+
+  After such a drop, under `Password` an identity other
+  than the owner is refused until it is admitted again, and under `Allowlist` whichever
   identity holds the account's row is refused until the owner lists the handle again; under `Open`
   it plays on. A second drop of it answers `Ok` with no write. A caller with nothing to erase gets
   `Ok` with no write (the drop answers `that identity holds no world binding`), and an account
@@ -894,8 +907,9 @@ play here`), so checking in again with the same account moves the character back
   at connect once its account row is gone, and comes back through the owner's relay.
 - **Deletion and export.** The deletion cascade and a guest claim, for the guest identity it
   retires, delete an identity's `world_move` row (`account_checks::erase_world_move`), and the data
-  export carries the caller's own. An unbind and the owner's drop leave it: the row goes only by a
-  check, the identity's own or one the owner relays, or by the cascade.
+  export carries the caller's own. The owner's drop leaves it, and so does the unbind of an identity
+  that owns no character, which a moved-away identity is: the row goes only by a check, the
+  identity's own or one the owner relays, or by the erase sweep.
 
 Proved by `server-module/src/account_checks_tests.rs` (`mod character_move`, and `mod ip_move` for a
 move through an `ip:` name) through the procedures with the service's answer stubbed, and by the
@@ -973,7 +987,8 @@ owner's relayed account check (`check_account_for`) and the listing of the handl
 Admission rows are written only by the owner-only reducer `set_world_access`, which takes the
 joiners' identities, and deleted by a player's own unbind and the owner's `drop_world_binding` when
 either erases a `world_account` row, by that drop for an identity whose row stays because it owns a
-character, by the deletion cascade and a guest claim (for the retired guest), and by a character
+character, by the erase sweep (the deletion cascade, and the unbind of an identity that owns a
+character) and a guest claim (for the guest identity it retires), and by a character
 move, for a source the rule was not admitting (A character move, above).
 A retired guest identity that reconnects holds no world row: in a `Password` or `Allowlist` world it
 is refused until the owner admits it or relays a check for it.
@@ -992,12 +1007,13 @@ owner names it, and not read; the next change to `Allowlist` adds to it. A re-ch
 answers under a newer handle puts that handle in the listed one's place. An account's deletion takes
 the handle of the deleted identity's `world_account` row off the list; an identity with no row takes
 nothing off, and a row the host typed that equals the handle goes too, because it names the same
-account (`world_binding::delist_account_of`, called by `accounts::account_deletion_reaper` before
-the row's erase). The owner's drop of an identity that owns a character takes that identity's handle
+account (`world_binding::delist_account_of`, called by the erase sweep `accounts::erase_all` before
+the row's erase). The unbind of an identity that owns a character runs that sweep, so it takes the
+handle off too. The owner's drop of an identity that owns a character takes that identity's handle
 off the list the same way, under every rule, the owner identity's own handle excepted. The row is
 the only record of the handle, so an identity whose row is already gone takes nothing off: a player
-whose row an unbind or the owner's drop erased before the account's deletion leaves the handle
-listed. A guest claim does not write the list either, so the handle of the guest identity it retires
+whose row the owner's drop, or its own unbind while it owned no character, erased before the
+account's deletion leaves the handle listed. A guest claim does not write the list either, so the handle of the guest identity it retires
 stays listed until the host removes it.
 
 The module declares no HTTP handler, no HTTP route and no row filter: a check of the generated
@@ -1049,8 +1065,8 @@ The gate reads what is stored when the call runs: the token the connection opene
 caller's `world_account` row. It asks the account service nothing. So an identity that has joined is
 refused from the first call that finds it not entitled: after a re-check or the host's own check
 stores a negative answer, or after its character moved to another identity (the row then points at
-that identity). The owner's drop keeps the row of an identity that owns a character, and that
-identity's own unbind is refused, so neither ends its entitlement.
+that identity). The owner's drop keeps the row of an identity that owns a character, so it does not
+end its entitlement; that identity's own unbind erases the row with the character, which does.
 
 `accounts::entitled(ctx, profile)` entitles everyone on a build that does not enforce. An enforcing
 build entitles a connection whose login token entitles it, or whose identity holds a `world_account`

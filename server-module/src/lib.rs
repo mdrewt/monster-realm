@@ -251,9 +251,9 @@ pub fn on_connect(ctx: &ReducerContext) -> Result<(), String> {
 /// Force-resolve every live interaction for `identity` — the tactical resolver
 /// first, then trade offers, trade sessions, PvP battles, legacy wild battles
 /// and challenges.
-/// Shared by BOTH `on_disconnect` and the deletion cascade
-/// (`accounts::account_deletion_reaper`), so a resolver added to this bundle
-/// is picked up by both callers automatically. The tactical resolver runs
+/// Shared by BOTH `on_disconnect` and the erase sweep (`accounts::erase_all`,
+/// which the deletion cascade and a character owner's unbind run), so a resolver
+/// added to this bundle is picked up by every caller automatically. The tactical resolver runs
 /// FIRST because `battle::resolve_wild_battle_on_disconnect` DELETES an
 /// `Ongoing` wild anchor: the tactical path must leave the anchor terminal
 /// (`Fled`, HP persisted, READY rows voided, GC armed) before the legacy
@@ -338,9 +338,20 @@ pub(crate) fn live_session_identities(ctx: &ReducerContext) -> Vec<Identity> {
 /// goes with the presence rows. A subject deleted while connected keeps
 /// such a row until this step; afterwards that socket's own close is
 /// last-out and runs the legacy cleanup, which is right for a tombstoned
-/// account.
+/// account. The same holds for a character owner that unbinds over a live
+/// connection: until it reconnects, the close of any one of its sockets is
+/// last-out.
 pub(crate) fn erase_player_sessions(ctx: &ReducerContext, owner: Identity) {
     ctx.db.player_session().identity().delete(owner);
+}
+
+/// Delete `owner`'s `player` row. `world_binding::unbind_world_account` runs it after the erase
+/// sweep (`accounts::erase_all`), which deletes the row's `character` and `move_intent` rows and
+/// keeps the `player` row itself. The deletion gate refuses every later call of a deleted
+/// account; an unbound identity goes on calling reducers, so it is left no presence row to act
+/// through, and its next `join_game` starts from none.
+pub(crate) fn erase_player_row(ctx: &ReducerContext, owner: Identity) {
+    ctx.db.player().identity().delete(owner);
 }
 
 /// Lifecycle: the disconnecting socket's row goes first; the trade / PvP /

@@ -18,7 +18,7 @@
 //! same check before it reads or writes anything else, because the host checks a connection
 //! only when it opens. The one exception is `world_binding::unbind_world_account`, which makes
 //! no admission check, so an identity the rule refuses can still erase, over a connection
-//! already open, the row of an account it plays no character under. The binding reducers of
+//! already open, its account's row and the character it plays under it. The binding reducers of
 //! `world_binding.rs` answer their build's refusal first, which reads nothing. The reducers
 //! that exist only in a dev build
 //! (`dev_reducers`, `load_test_zones`) are outside that roster and make no check. The procedure
@@ -225,8 +225,8 @@ pub(crate) fn withdraw_admission(ctx: &ReducerContext, identity: Identity) {
 }
 
 /// Erase what this module holds about `identity`: its admission and any wrong-password record an
-/// earlier module wrote. The step for these two tables of the deletion cascade, and of a guest
-/// claim for the guest identity it retires.
+/// earlier module wrote. The step for these two tables of the erase sweep
+/// (`accounts::erase_all`), and of a guest claim for the guest identity it retires.
 pub(crate) fn erase_admission(ctx: &ReducerContext, identity: Identity) {
     ctx.db.world_admission().identity().delete(identity);
     ctx.db.world_admission_attempt().identity().delete(identity);

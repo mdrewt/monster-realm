@@ -1,5 +1,5 @@
 //! `onboarding` — what a join grants: the starter monster and the starter kit, once per
-//! identity, and the identity's handle (its minted discriminator), which this module owns.
+//! starter marker, and the identity's handle (its minted discriminator), which this module owns.
 //!
 //! "New player" is never inferred from what an identity owns. The grant is recorded by a
 //! persistent marker (`npc::STARTER_CLAIMED_FLAG`) set in the same transaction as the kit,

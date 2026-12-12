@@ -313,7 +313,7 @@ pub(crate) fn profile_with_deleted_name(p: Profile) -> Profile {
 /// Field updates only, never a delete, each through its pure seam. The
 /// tombstone name is part of the ladder order, so a written `profile` row is
 /// followed by a membership rescan; an owner who never ranked costs no scan. Called
-/// only from `accounts::account_deletion_reaper`. The
+/// only from the erase sweep (`accounts::erase_all`). The
 /// `for`-over-`into_iter` shape is load-bearing: any `let`/`if let` binding
 /// of these reads.
 pub(crate) fn anonymize_display_names(ctx: &ReducerContext, owner: Identity) {

@@ -6,14 +6,16 @@
 //! through a `pub(crate)` helper in that table's OWNING module — the `rekey_*`
 //! family (monster_mgmt / inventory / npc / raising / economy / ranking /
 //! `schema::rekey_formation`), `privacy::purge_export_bundles`, and the
-//! `erase_*` / `anonymize_*` cascade family the deletion reaper delegates to
-//! (the tactical tables' `schema::erase_tactical_rows` included). The guest
+//! `erase_*` / `anonymize_*` cascade family the erase sweep (`erase_all`) delegates
+//! to (the tactical tables' `schema::erase_tactical_rows` included). The sweep has two
+//! callers: the deletion reaper, and `world_binding::unbind_world_account` for a caller
+//! that owns a character. The guest
 //! claim delegates to five of that family, `access::erase_admission`,
 //! `world_binding::erase_world_binding`, `account_checks::erase_world_account`,
 //! `account_checks::erase_world_move`,
 //! `schema::erase_tactical_rows` and `battle::anonymize_battles`, for the guest
-//! identity it retires. The reaper also calls `world_binding::delist_account_of`,
-//! which takes the deleted identity's handle off the host's list. `move_character`,
+//! identity it retires. The sweep also calls `world_binding::delist_account_of`,
+//! which takes the erased identity's handle off the host's list. `move_character`,
 //! which an account check runs to move a character between two identities of one
 //! account, delegates the same way: the `rekey_*` family, `npc::erase_npc_state`,
 //! `economy::erase_wallet`, `pvp::erase_pvp_rows`, `ranking::move_profile`,
@@ -802,7 +804,7 @@ pub(crate) fn anonymized_account(existing: Account) -> Account {
 }
 
 /// stamp the terminal marker — only
-/// after steps 6a-6d completed without error, which the single reducer
+/// after the erase sweep completed without error, which the single reducer
 /// transaction guarantees structurally (an `Err` aborts every prior write).
 /// Touches nothing but `terminal_at_ms`; the cascade recheck already proved
 /// `PendingDeletion` with a `Some` request stamp, so legality is a theorem
@@ -1003,6 +1005,50 @@ pub(crate) fn rekey_all(ctx: &ReducerContext, from: Identity, to: Identity) -> R
     crate::trading_session::delete_sessions_of(ctx, from);
     crate::trading_session::delete_sessions_of(ctx, to);
     Ok(())
+}
+
+/// Erase `identity` from the world: the sweep of the deletion cascade
+/// ([`account_deletion_reaper`]) and of the unbind of an identity that owns a character
+/// (`world_binding::unbind_world_account`), one list for both. Answers how many export chunks
+/// the purge deleted.
+///
+/// In this order, every foreign-table write in its owning module: the force-resolve of every
+/// live interaction through the bundle `on_disconnect` shares, first, so nothing below takes
+/// rows from under a live battle or trade; the delegated erase sweeps, the export-bundle
+/// purge among them; the `character` and `move_intent` rows, strictly before the display-name
+/// tombstone (the join key is the live `player` row); the `player_session` rows; the admission
+/// rows; the handle on the host's list, ahead of the erase of the checked account whose row is
+/// the only record of it; the binding, the checked account and the move record; the
+/// display-name tombstone on the `player` and `profile` rows, which stay; the tactical rows;
+/// and the battle anonymize, which sweeps its own join-only children per row before each
+/// identity swap. It writes no `account` row and emits no `account_deletion_cascade` line: both
+/// are the reaper's.
+pub(crate) fn erase_all(ctx: &ReducerContext, identity: Identity) -> usize {
+    crate::resolve_all_live_interactions(ctx, identity);
+    crate::monster_mgmt::erase_monsters(ctx, identity);
+    crate::evolution::erase_evolution_notices(ctx, identity);
+    crate::inventory::erase_inventory(ctx, identity);
+    crate::npc::erase_npc_state(ctx, identity);
+    crate::raising::erase_heal_cooldown(ctx, identity);
+    crate::movement::erase_last_position(ctx, identity);
+    crate::onboarding::erase_handle(ctx, identity);
+    crate::economy::erase_wallet(ctx, identity);
+    crate::playtest::erase_playtest_events(ctx, identity);
+    crate::trading::erase_trade_offers(ctx, identity);
+    crate::trading_session::delete_sessions_of(ctx, identity);
+    crate::pvp::erase_pvp_rows(ctx, identity);
+    let export_chunks = crate::privacy::purge_export_bundles(ctx, identity);
+    crate::erase_character_rows(ctx, identity);
+    crate::erase_player_sessions(ctx, identity);
+    crate::access::erase_admission(ctx, identity);
+    crate::world_binding::delist_account_of(ctx, identity);
+    crate::world_binding::erase_world_binding(ctx, identity);
+    crate::account_checks::erase_world_account(ctx, identity);
+    crate::account_checks::erase_world_move(ctx, identity);
+    crate::ranking::anonymize_display_names(ctx, identity);
+    crate::schema::erase_tactical_rows(ctx, identity);
+    crate::battle::anonymize_battles(ctx, identity);
+    export_chunks
 }
 
 // --- Claim / reaper lifecycle helpers -----------------------------------------
@@ -1350,7 +1396,7 @@ fn purge_fields(guest: Identity, chunks: usize) -> String {
 /// row keeps that same key permanently, so this 30-day host-log copy is the
 /// shorter-lived one — rendered through the `Identity` Display impl (64
 /// lowercase hex digits, structurally quote-safe). `export_bundle` is the
-/// count step 6b's `purge_export_bundles` returned, unquoted, keyed by the
+/// count the sweep's `purge_export_bundles` returned, unquoted, keyed by the
 /// helper noun so the deferred per-step counts append beside it.
 /// No player-authored field and no pre-tombstone value may ever join
 /// this fragment (which name this reducer literally).
@@ -1570,24 +1616,14 @@ pub struct AccountDeletionReaperSchedule {
 /// before the no-op return; an `Active`, terminal or missing row re-arms
 /// nothing and no-ops.
 ///
-/// The cascade proper, one transaction: 6a force-resolve every live
-/// interaction via the shared `on_disconnect` bundle — FIRST, so nothing
-/// below yanks rows out from under a live battle/trade resolution; 6b the
-/// delegated ERASE sweeps in manifest order (write isolation: every
-/// foreign-table write lives in its owning module, the `rekey_all`
-/// precedent), including the export-bundle purge, and, ahead of the erase of
-/// the subject's checked account, the removal of its handle from the
-/// host's allowlist (`world_binding::delist_account_of`); 6d `character` strictly
-/// before 6c's player display-name tombstone (the spec's order pin — the join
-/// key is the live `player` row); the battle anonymize sweeps its own
-/// join-only children per row before each identity swap; then 6e — LAST, and
-/// only reachable when everything above returned — one `account` update
+/// The cascade proper, one transaction: the erase sweep ([`erase_all`]); then,
+/// LAST, and only reachable when the sweep returned, one `account` update
 /// stamping the auth-issuer tombstone and the terminal marker. An `Err`
 /// anywhere aborts the whole transaction, so a partially-erased account
 /// cannot persist and the marker can never precede the erasure.
 /// Then, TERMINALLY, one `account_deletion_cascade` line
 /// through `observability::mr_log` carrying the subject hex and the count
-/// step 6b's purge returned — written pre-commit, at-least-once, never a
+/// the sweep's export purge returned — written pre-commit, at-least-once, never a
 /// commit record: the SSOT for `was X erased` is the row's `terminal_at_ms`.
 /// Scheduler-only: the guard is the entire precondition.
 #[spacetimedb::reducer]
@@ -1608,32 +1644,7 @@ pub fn account_deletion_reaper(
         }
         return Ok(());
     }
-    crate::resolve_all_live_interactions(ctx, args.account_identity);
-    crate::monster_mgmt::erase_monsters(ctx, args.account_identity);
-    crate::evolution::erase_evolution_notices(ctx, args.account_identity);
-    crate::inventory::erase_inventory(ctx, args.account_identity);
-    crate::npc::erase_npc_state(ctx, args.account_identity);
-    crate::raising::erase_heal_cooldown(ctx, args.account_identity);
-    crate::movement::erase_last_position(ctx, args.account_identity);
-    crate::onboarding::erase_handle(ctx, args.account_identity);
-    crate::economy::erase_wallet(ctx, args.account_identity);
-    crate::playtest::erase_playtest_events(ctx, args.account_identity);
-    crate::trading::erase_trade_offers(ctx, args.account_identity);
-    crate::trading_session::delete_sessions_of(ctx, args.account_identity);
-    crate::pvp::erase_pvp_rows(ctx, args.account_identity);
-    let export_chunks = crate::privacy::purge_export_bundles(ctx, args.account_identity);
-    crate::erase_character_rows(ctx, args.account_identity);
-    crate::erase_player_sessions(ctx, args.account_identity);
-    crate::access::erase_admission(ctx, args.account_identity);
-    // Before the checked account goes: its row is the only record of the handle to take
-    // off the list.
-    crate::world_binding::delist_account_of(ctx, args.account_identity);
-    crate::world_binding::erase_world_binding(ctx, args.account_identity);
-    crate::account_checks::erase_world_account(ctx, args.account_identity);
-    crate::account_checks::erase_world_move(ctx, args.account_identity);
-    crate::ranking::anonymize_display_names(ctx, args.account_identity);
-    crate::schema::erase_tactical_rows(ctx, args.account_identity);
-    crate::battle::anonymize_battles(ctx, args.account_identity);
+    let export_chunks = erase_all(ctx, args.account_identity);
     ctx.db
         .account()
         .identity()
