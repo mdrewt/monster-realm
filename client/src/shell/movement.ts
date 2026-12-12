@@ -205,11 +205,13 @@ type CountdownVerdict = 'go' | 'stop-step' | 'wait';
  * The countdown's verdict on sending `input` at `now`, and whether the input moves the
  * character to another tile. Read from the newest own row and the inputs sent past it:
  * - every input waits while that row acknowledges the last step sent and still owes its battle;
- * - a turn in place goes;
+ * - a turn in place (a Face that changes the facing and not the tile) goes;
  * - any other input waits while the server may have accepted `encounter_horizon()` inputs this
  *   client has seen no row for, and while one of them is predicted to start a battle;
  * - an input predicted to start a battle itself is the stop step.
- * With no own row or no player row there is nothing to fold: the input goes.
+ * With no own row or no player row there is nothing to fold: the input goes. So it does while
+ * a zone switch waits for the own slide: the row is in a zone the predictor is not in, and the
+ * grace a countdown takes on arrival covers the inputs sent meanwhile.
  */
 function countdownVerdict(
   input: WasmMoveInput,
@@ -218,6 +220,7 @@ function countdownVerdict(
   const own = store.ownCharacter(identity);
   const player = store.player(identity);
   if (own === undefined || player === undefined) return { verdict: 'go', moves: false };
+  if (own.row.zoneId !== rawMap.zone_id) return { verdict: 'go', moves: false };
   try {
     const acked = boundSeq(own.row.ackedSeq);
     const { zoneId, encounterHint: hint } = own.row;
@@ -232,10 +235,13 @@ function countdownVerdict(
     const t = Math.floor(now);
     let head = row;
     for (const sent of pending) head = applyMove(head, sent, t);
-    if (input !== 'Jump' && 'Face' in input && input.Face !== head.facing)
+    const after = applyMove(head, input, t);
+    const stepped = after.pos.x !== head.pos.x || after.pos.y !== head.pos.y;
+    if (input !== 'Jump' && 'Face' in input && !stepped && after.facing !== head.facing)
       return { verdict: 'go', moves: false };
-    const after = applyMove(head, input, t).pos;
-    const moves = after.x !== head.pos.x || after.y !== head.pos.y;
+    // A step onto a warp tile is not remembered as the last move: its countdown is the
+    // arrival's, so the row that acknowledges it owes nothing.
+    const moves = stepped && !isWarpTile(after.pos);
     if (pending.length >= encounter_horizon()) return { verdict: 'wait', moves };
     if (hint === undefined) return { verdict: 'go', moves };
     const stop = predicted_stop(row, zoneId, hint, [...pending, input], player.leadLevel) as
@@ -245,9 +251,17 @@ function countdownVerdict(
     return { verdict: stop.input_index < pending.length ? 'wait' : 'stop-step', moves };
   } catch (err) {
     // A row the fold cannot read holds nothing back: the server still decides every input.
-    console.error('[countdown] fold failed', err);
+    reportFoldFailure(err);
     return { verdict: 'go', moves: false };
   }
+}
+
+// A fold that fails is reported once: a held key asks for a verdict every frame.
+let foldFailureReported = false;
+function reportFoldFailure(err: unknown): void {
+  if (foldFailureReported) return;
+  foldFailureReported = true;
+  console.error('[countdown] fold failed', err);
 }
 
 /** The stop bound of a remote's row for its watcher (game-core `stop_bound`): none for a row
@@ -264,7 +278,7 @@ function remoteStopBound(
       store.leadLevelOf(row.entityId),
     ) as { readonly x: number; readonly y: number } | undefined;
   } catch (err) {
-    console.error('[countdown] stop bound failed', err);
+    reportFoldFailure(err);
     return undefined;
   }
 }
@@ -451,6 +465,7 @@ function sendDated(p: DatedPredictor, input: WasmMoveInput, now: number, replay:
   const seq = intent.seq;
   const epoch = intent.epoch;
   lastSentSeq = seq;
+  const moveBefore = lastMoveSeq;
   if (countdown.moves) lastMoveSeq = seq;
   moveSendCount += 1;
   owed.sent(seq);
@@ -503,7 +518,8 @@ function sendDated(p: DatedPredictor, input: WasmMoveInput, now: number, replay:
       // record this module would otherwise drop with the log.
       if (settle()) sentMoves = sentMoves.filter((m) => m !== move);
       if (replay) holdReplayRejectCount += 1;
-      if (seq === lastMoveSeq) lastMoveSeq = undefined;
+      // A refused step never moved the character: the last move is the one before it.
+      if (seq === lastMoveSeq) lastMoveSeq = moveBefore;
       owed.rejected(seq);
       const dropped = predictor.dropRejected(seq, epoch);
       if (dropped) reconcileFromStore();
@@ -884,8 +900,7 @@ export function sendIntent(input: WasmMoveInput): void {
     sendDated(predictor, input, performance.now(), false);
     return;
   }
-  // The stop step itself goes at once here: this sender dates nothing, so it has no lead to
-  // wait out.
+  // The stop step itself goes at once here: this sender estimates no lead to wait out.
   const countdown = countdownVerdict(input, performance.now());
   if (countdown.verdict === 'wait') return;
   const intent = predictor.enqueue(input);
@@ -893,6 +908,7 @@ export function sendIntent(input: WasmMoveInput): void {
   const seq = intent.seq;
   const epoch = intent.epoch;
   lastSentSeq = seq; // nh3 Case-M2 floor: reached only when the reducer call below is issued
+  const moveBefore = lastMoveSeq;
   if (countdown.moves) lastMoveSeq = seq;
   moveSendCount += 1; // Every intent issued to the reducer (DEV e2e send budget)
   const t0 = performance.now();
@@ -939,7 +955,7 @@ export function sendIntent(input: WasmMoveInput): void {
       // re-derivation from store truth (idempotent, converging). No coalescing needed.
       // `owed` settles whatever the predictor generation: a rejected input is no longer
       // owed even when the instance that issued it has been replaced.
-      if (seq === lastMoveSeq) lastMoveSeq = undefined;
+      if (seq === lastMoveSeq) lastMoveSeq = moveBefore;
       owed.rejected(seq);
       const dropped = predictor.dropRejected(seq, epoch);
       if (dropped) reconcileFromStore();
@@ -1023,7 +1039,8 @@ export function stepWorldFrame(now: number): void {
   // firing when `predicted` advances two tiles between rendered frames. Do NOT move this
   // back below the block.
   const { snapped, applied } = predictor.drain(now);
-  // A battle that is up has been decided: the step sent last owes none.
+  // A frame over the world drops the owed stop. A battle that is up has been decided; under
+  // any other frame the step may still wait, and the next input sent is then refused once.
   if (!movementGate()) lastMoveSeq = undefined;
   if (predictor instanceof DatedPredictor) cadenceFrame(now, applied);
   else ackFrame(now);

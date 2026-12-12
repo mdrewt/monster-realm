@@ -1817,7 +1817,7 @@ never drawn backward in these streams and passes every tile in order.
 
 The own `character` row publishes the countdown to the next wild battle (`encounter_hint`). The
 client folds the inputs it has sent past its newest own row over it (`game_core::predicted_stop`
-through client-wasm) and sends nothing past the input a battle starts on (`docs/DECISIONS.md`,
+through client-wasm) and sends no moving input past the input a battle starts on (`docs/DECISIONS.md`,
 "Held keys: commit threshold and warp continuity"). Both senders do it. The watcher takes a stop
 bound from the same countdown (`game_core::taming::rules::stop_bound`) and starts no continued
 step from that tile; it is in use only where the watcher is (`VITE_MR_REMOTE_WATCHER=on`).
@@ -1858,6 +1858,8 @@ same spec's floor walk keeps its bound (4 tiles a second or more over 8 tiles, n
 the row's last step still waits for its countdown (`stop_owed`), and otherwise the tile a fold
 over one more step in the facing stops on. A fold alone would put the bound a tile too far in
 the first case: while a step waits, the row shows the countdown as that step will leave it.
+A remote that turns in place on an encounter tile until its grace runs out, the budget spent,
+reads as owed too: its next continued step waits for the move event.
 Unit tests only: `game-core/src/taming/rules_countdown_tests.rs`, `client-wasm/src/lib.rs`,
 `client/src/render/renderResolver.test.ts` (the resolver asks once for each row it feeds and
 passes the newest row's bound) and `client/src/render/remoteTimeline.test.ts` (no continued step

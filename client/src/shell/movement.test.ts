@@ -1493,6 +1493,103 @@ describe('shell/movement', () => {
       for (let i = 0; i < 26; i += 1) m.mv.stepWorldFrame(T0 + 40 * i);
       expect(t.args('recordInterpGap')).toStrictEqual([40 + 10]); // Delta 40 + INTERP_FLAT_BUFFER_MS 10
     });
+
+    // Zone 0, row 9: floor to x = 17, tall grass from x = 18 to 23. A lead level of 5 is inside
+    // the zone's bands (a grass step costs 14,624); a lead level of 0 is in none (it costs nothing).
+    const LEAD_IN_BAND = 5;
+    const LEAD_IN_NO_BAND = 0;
+
+    /** The player row whose character is the remote, with lead level `leadLevel`. */
+    const theirPlayer = (leadLevel: number): StorePlayer => ({
+      identity: 'b2'.repeat(32),
+      entityId: REMOTE,
+      name: 'them',
+      online: true,
+      discriminator: 2,
+      leadLevel,
+    });
+
+    /** A remote's held walk East along row 9 of zone 0: a row on `firstX` arriving at T0, then a
+     *  row one tile on (`newest` on top) arriving at T0 + 270 with its slot at T0 + 200; a world
+     *  frame every 20 ms from T0 to T0 + 1000. The remote's drawn position of every frame. */
+    function drawnWalkEast(
+      m: Loaded,
+      firstX: number,
+      newest: Partial<StoreCharacter>,
+    ): { readonly x: number; readonly y: number }[] {
+      const row = (x: number, slot: number, written: number): StoreCharacter =>
+        remote({
+          zoneId: 0,
+          tileX: x,
+          tileY: 9,
+          facing: 'East',
+          action: 'Walking',
+          held: true,
+          moveStartedAtMs: BigInt(slot),
+          writtenAtMs: BigInt(written),
+        });
+      m.session.store.upsertCharacter(row(firstX, T0 - 200, T0 - 150), T0);
+      const drawn: { x: number; y: number }[] = [];
+      let newestIn = false;
+      for (let now = T0; now <= T0 + 1_000; now += 20) {
+        if (!newestIn && now >= T0 + 270) {
+          m.session.store.upsertCharacter(
+            { ...row(firstX + 1, T0 + 200, T0 + 250), ...newest },
+            T0 + 270,
+          );
+          newestIn = true;
+        }
+        m.mv.stepWorldFrame(now);
+        const at = entity(m.mv.lastRendered, REMOTE);
+        if (at !== undefined) drawn.push({ x: at.x, y: at.y });
+      }
+      return drawn;
+    }
+
+    // kills: a watcher source without the stop bound, a bound read at another lead level than the remote's own
+    it('a remote whose newest row owes its grass step a battle is never drawn past that row`s tile [wr261204-m.4]', async () => {
+      const { m, bf } = await loadWatcher();
+      sampleClock(bf, 0);
+      m.session.store.upsertPlayer(PLAYER);
+      m.session.store.upsertPlayer(theirPlayer(LEAD_IN_BAND));
+      const drawn = drawnWalkEast(m, 17, { encounterHint: { left: 0, grace: 0 } });
+      expect(Math.max(...drawn.map((p) => p.x))).toBe(18);
+      expect(drawn.at(-1)).toEqual({ x: 18, y: 9 });
+    });
+
+    // positive control: with no hint the same held walk is continued past the row's tile
+    it('the same remote and row with no encounter hint is drawn one tile past the row`s tile [wr261204-m.4]', async () => {
+      const { m, bf } = await loadWatcher();
+      sampleClock(bf, 0);
+      m.session.store.upsertPlayer(PLAYER);
+      m.session.store.upsertPlayer(theirPlayer(LEAD_IN_BAND));
+      const drawn = drawnWalkEast(m, 17, {});
+      expect(drawn.at(-1)?.x).toBeCloseTo(19, 9);
+      expect(drawn.at(-1)?.y).toBe(9);
+    });
+
+    // kills: a bound on the row's tile whenever the row has a hint
+    it('a remote one grass step from its battle is drawn onto that grass tile and not past it [wr261204-m.4]', async () => {
+      const { m, bf } = await loadWatcher();
+      sampleClock(bf, 0);
+      m.session.store.upsertPlayer(PLAYER);
+      m.session.store.upsertPlayer(theirPlayer(LEAD_IN_BAND));
+      const drawn = drawnWalkEast(m, 16, { encounterHint: { left: 14_624, grace: 0 } });
+      expect(Math.max(...drawn.map((p) => p.x))).toBeLessThanOrEqual(18);
+      expect(drawn.at(-1)?.x).toBeCloseTo(18, 9);
+      expect(drawn.at(-1)?.y).toBe(9);
+    });
+
+    // kills: the bound read at the own player's lead level instead of the remote's
+    it('a remote whose own lead level is in no band owes nothing and is drawn past the row`s tile [wr261204-m.4]', async () => {
+      const { m, bf } = await loadWatcher();
+      sampleClock(bf, 0);
+      m.session.store.upsertPlayer({ ...PLAYER, leadLevel: LEAD_IN_BAND });
+      m.session.store.upsertPlayer(theirPlayer(LEAD_IN_NO_BAND));
+      const drawn = drawnWalkEast(m, 17, { encounterHint: { left: 0, grace: 0 } });
+      expect(drawn.at(-1)?.x).toBeCloseTo(19, 9);
+      expect(drawn.at(-1)?.y).toBe(9);
+    });
   });
 
   describe('switchZone', () => {

@@ -277,9 +277,10 @@ pub fn encounter_step_cost(
 ///
 /// 1. moves the character with `apply_move`;
 /// 2. ends the replay with `None` when it is a warp (`warp_step`: it moved onto a
-///    warp tile), into another zone or within this one. The server drops what a
-///    client sent behind a warp, and the row it writes on arrival carries the
-///    countdown the replay goes on from;
+///    warp tile), into another zone or within this one. The row the server
+///    writes on arrival carries the countdown a replay goes on from, and an
+///    arrival in another zone takes a grace that covers the inputs sent behind
+///    the warp;
 /// 3. takes its `encounter_step_cost` from `left` and 1 from `grace` (both stop
 ///    at 0);
 /// 4. starts the battle when its cost is above 0 and `left` and `grace` are

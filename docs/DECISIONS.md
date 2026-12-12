@@ -695,13 +695,17 @@ client folds the inputs it has sent past its newest own row over that hint with
   estimated lead is at or under `EFFECT_SEND_LEAD_MS`, as for a step onto a warp tile;
 - sends no input at all, a turn included, while the row acknowledges the last step sent and that
   step's countdown still waits for its slot (`game_core::taming::rules::stop_owed`): the server
-  refuses every input until it has counted that step.
+  refuses every input until it has counted that step. A newer row, a prediction reset or a frame
+  drawn over the world (a battle, a menu) ends it.
 
 A moving input is a `Step`, a `Jump`, or a `Face` of the direction already faced. A turn in place
 is otherwise sent. An input that waits is asked again: a held `Step` by the next frame, a press by
 the cadence sender's kept press; the ack-paced sender drops the press, and either sender drops a
 `Jump`. The walk goes on with the first own row whose fold predicts no stop. With no own row or no
-player row nothing is folded. Each sender has one sending point and the countdown gates it there:
+player row nothing is folded, nor while a zone switch waits for the own slide: the row is then in
+a zone the predictor is not in, and the grace a countdown takes on arrival covers the inputs sent
+meanwhile. The fold reads the row as the `Accept` server writes it, with no queue behind it. Each
+sender has one sending point and the countdown gates it there:
 `sendDated` for the cadence sender, `sendIntent` for the ack-paced one. The fold ends at a warp,
 as the server's walk does: the countdown past a warp belongs to another zone.
 
@@ -736,8 +740,9 @@ holds nothing, so the start's clearing stands while the battle drains the walk.
 A client that sends past the step a battle starts on has the next step on the wire when the
 battle starts. The server admits it (`lock_allowance`), so the avatar comes to rest a tile past
 the battle's tile, and an input past the allowance is refused and slides the avatar back. With
-the countdown stop the walk ends on the battle's tile and nothing is sent that the battle would
-answer (`docs/remote-timeline.md`, "The encounter stop: built, in use for the own avatar"). Rule
+the countdown stop the walk ends on the battle's tile and no moving input is sent that the battle
+would answer; a turn in place still goes, and the battle's allowance takes it
+(`docs/remote-timeline.md`, "The encounter stop: built, in use for the own avatar"). Rule
 (a) is what makes the fold sound: the server reveals the countdown four steps ahead and gives a
 grace to every change a client could not have seen, both sized to `ENCOUNTER_HORIZON` inputs past
 the newest row. A held walk keeps its 5 tiles a second under it up to 150 ms each way; a row
