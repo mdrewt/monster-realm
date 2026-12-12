@@ -279,8 +279,8 @@ export function connect(opts: ConnectionOptions): Connection {
   // Armed by each applied snapshot (stale-guarded), consumed by the FIRST flush after it.
   let snapshotApplied = false;
   // Which owner views changed since their last rebuild. ONE for ALL rebuilds, like the batcher:
-  // every build's view handlers mark it, and each build, applied snapshot, store reset and
-  // throwing row handler marks every view.
+  // every build's view handlers mark it, and each applied snapshot, store reset and throwing
+  // row handler marks every view.
   const ownerViews = createOwnerViewReconciler();
   // Reconcile once per transaction: each row callback schedules; the batcher fires
   // store.flushBatch() once on the next microtask (no per-transaction SDK hook in 2.6).
@@ -353,7 +353,8 @@ export function connect(opts: ConnectionOptions): Connection {
   let scopeSummary: () => ScopeSummary = () => describeScope(INITIAL_SCOPE);
   // `move_event` rows the current build's connection has delivered.
   let moveEventsReceived = 0;
-  // Build generation: each build() bumps this;
+  // Build generation: each attempt bumps this when it starts, and so does an attempt's
+  // failure that may leave a build behind (its watchdog, a throw out of build());
   // lifecycle callbacks from a SUPERSEDED build (a late onDisconnect the browser
   // buffered across a bfcache freeze, a slow onConnectError racing a successful
   // retry) compare their captured generation and no-op — a stale socket's events
