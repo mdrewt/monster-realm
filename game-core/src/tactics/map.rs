@@ -1,4 +1,5 @@
-//! Battle maps — design §3.2: the RON schema and its validator.
+//! Battle maps — design §3.2: the RON schema and its validator, plus what a battle reads off
+//! a map: the board fields ([`map_fields`]) and a wild's spawn tile ([`wild_spawn`]).
 //!
 //! A map is `width × height` (each 6..=8) row-major tiles plus three ordered spawn
 //! slots per side. The validator rejects every violation with a typed error naming
@@ -169,4 +170,34 @@ pub fn parse_battle_map(src: &str) -> Result<BattleMapDef, MapError> {
     let def: BattleMapDef = ron::from_str(src).map_err(|e| MapError::Parse(e.to_string()))?;
     validate_battle_map(&def)?;
     Ok(def)
+}
+
+/// The fields of a tactical board that its map decides.
+#[derive(Debug, PartialEq, Eq)]
+pub struct MapFields {
+    pub width: u8,
+    pub height: u8,
+    /// Row-major `y * width + x`: each tile's terrain.
+    pub terrain: Vec<Terrain>,
+    /// Row-major: each tile's line-of-sight blocker flag.
+    pub blocks_los: Vec<bool>,
+}
+
+/// `def`'s board fields: its size, and every tile's terrain and blocker flag in the map's own
+/// tile order. The grid is copied as it is; nothing is validated.
+#[must_use]
+pub fn map_fields(def: &BattleMapDef) -> MapFields {
+    MapFields {
+        width: def.width,
+        height: def.height,
+        terrain: def.tiles.iter().map(|t| t.terrain).collect(),
+        blocks_los: def.tiles.iter().map(|t| t.blocks_los).collect(),
+    }
+}
+
+/// The spawn tile of the wild at `wild_index`: `def.spawn_b[wild_index]`, `None` for an index
+/// off `spawn_b`.
+#[must_use]
+pub fn wild_spawn(def: &BattleMapDef, wild_index: u8) -> Option<Cell> {
+    def.spawn_b.get(usize::from(wild_index)).copied()
 }
