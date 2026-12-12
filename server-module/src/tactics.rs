@@ -1771,7 +1771,8 @@ fn anchor_monster(m: &Monster, species: &Species) -> BattleMonster {
     }
 }
 
-/// Why `start_wild_tactical` refused, classed where the refusal is decided.
+/// Why a wild start (`wild_preflight`, `start_wild_prepared`) refused, classed where the
+/// refusal is decided.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum WildStartRefusal {
     /// A state ordinary play leaves a walker in: deletion requested, already in a battle, a
@@ -2106,9 +2107,9 @@ pub(crate) fn start_wild_prepared(
     Ok(battle_id)
 }
 
-/// Delete every row `start_wild_tactical` wrote for `battle_id` before a late refusal (the
+/// Delete every row `start_wild_prepared` wrote for `battle_id` before a late refusal (the
 /// anchor, the tactical row, the secret, the wild units, the side-A clock). The native host
-/// has no rollback and the encounter trigger swallows the `Err`, so the writer compensates itself.
+/// has no rollback and the encounter countdown swallows the `Err`, so the writer compensates itself.
 fn undo_wild_start(ctx: &ReducerContext, battle_id: u64) {
     ctx.db.battle_clock().battle_id().delete(battle_id);
     ctx.db.battle_wild_unit().battle_id().delete(battle_id);

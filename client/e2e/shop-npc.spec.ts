@@ -93,7 +93,7 @@ import { expectPosted, interactChip, interactWithNpc, pressButton, readWorld } f
 // shops/000-core.ron: shop id 1 = "Pebble Town Shop" (the shopkeeper's Shop(1) target).
 //
 // ---------------------------------------------------------------------------------------
-// THE ROUTE — and why every step is grass-free (an encounter roll happens only when the
+// THE ROUTE — and why every step is grass-free (a wild battle starts only when the
 // player STEPS ONTO a '~' tile, so a grass-free path cannot start a wild battle and this
 // spec needs no battle-dismiss latch).
 // ---------------------------------------------------------------------------------------

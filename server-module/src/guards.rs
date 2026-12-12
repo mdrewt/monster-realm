@@ -148,7 +148,7 @@ pub(crate) fn require_commitment_predates_deletion(
 /// The subject-keyed member of the deletion family:
 /// refuse a NAMED subject whose account is mid-grace or terminal, for an opener
 /// the subject did not call — the scheduler-opened wild encounter
-/// (`tactics::start_wild_tactical`, where the caller is the module itself and the
+/// (`tactics::wild_preflight`, where the caller may be the module itself and the
 /// walker is derived server-side from the character's own row), the
 /// challenge accept (`tactics::start_pvp_tactical`, gating both participants), and
 /// the world owner's relayed bind and nonce request and its drop of a binding
@@ -169,7 +169,7 @@ pub(crate) fn require_commitment_predates_deletion(
 /// it. One static reason, as for every gated shape.
 ///
 /// It deliberately does NOT log, and therefore takes no `reducer` tag: on this
-/// path the CALLER owns observability — `tactics::start_wild_tactical` logs none of
+/// path the CALLER owns observability — `tactics::wild_preflight` logs none of
 /// its `Err` returns — and a `log_reject` call here would be an unbounded,
 /// client-triggered warn stream, roughly one line per second per deleting walker
 /// on encounter tiles for the whole grace window, on a refusal the scheduler treats as a

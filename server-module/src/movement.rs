@@ -4,18 +4,23 @@
 //! accepted input is applied, and the build runs `Accept` (below). Under `Tick` the input
 //! waits in the character's PRIVATE `move_intent` row, no public row is written, and the scheduled
 //! `movement_tick` drains at most one per character through `game_core::apply_move`,
-//! runs the encounter trigger for the step (a step onto a tile of an encounter
-//! kind, at the rate the zone's row holds for it), which opens a TACTICAL wild
-//! battle through `tactics::start_wild_tactical` (the one live wild path), takes a
-//! warp, and publishes the result on the `character` row.
+//! runs the encounter countdown for it (`count_down`), takes a warp, and publishes the
+//! result on the `character` row.
 //! Under `Accept` the reducer call that accepts an input applies it to private walk
 //! state on the same row (`apply_at_accept`): `game_core::apply_move_dated` dates it, the
-//! encounter is rolled there, a warp is taken at once when the step's slot starts
-//! within `game_core::EFFECT_LEAD_MS` and waits on the row when it starts later,
+//! encounter countdown runs there, and a warp is taken at once, when the step's slot starts
+//! within `game_core::EFFECT_LEAD_MS`; a warp, or the countdown of a step that costs
+//! encounter budget, waits on the row when the slot starts later (`pending_effect`),
 //! and the tick publishes each character's private state. A change in the
 //! character's input, and a stop, are published in that call as a `move_event` row
 //! (`game_core::input_event` and `stop_event` decide; `publish_event` inserts).
 //! The module's tests pin the mode they exercise (`pin_move_apply`).
+//! Wild encounters are a countdown per player, the private `encounter_budget` row
+//! (`game_core::countdown_step`): each step onto a tile of an encounter kind takes its cost
+//! off a drawn budget, and the step that finds the budget at 0, with no grace left and the
+//! player able to battle (`tactics::wild_preflight`), opens a TACTICAL wild battle through
+//! `tactics::start_wild_prepared` (the one live wild path). The tick publishes what a client
+//! may know of it as `character.encounter_hint` (`published_hint`).
 //! A battle start keeps what each battler has accepted and sets its lock
 //! allowance (`grant_lock_allowance`): the intake reducers admit that many more
 //! inputs during the battle and refuse the rest, so its avatar comes to rest on
@@ -1069,18 +1074,21 @@ fn owed_warp(intent: &MoveIntent) -> Option<(u32, TilePos)> {
 /// reject log; `allowance_left` is the battle half of the intake check.
 ///
 /// Refused, nothing written: `"relocating"` while a relocation waits for the tick,
-/// `"effect pending"` while a warp the latest step owes is not due yet, `"too early"` when the
+/// `"effect pending"` while a warp or a countdown the latest step owes is not due yet, `"too early"` when the
 /// move's slot would start more than `TOO_EARLY_MS` ahead (`game_core::next_slot`),
 /// `"no character"` when the row's character is gone, and the map error of a zone with no map.
 ///
 /// A warp that is due is taken here and this input is spent on it: it was aimed from the tile
-/// left behind, so its seq is accepted and nothing is applied on the tile arrived on.
+/// left behind, so its seq is accepted and nothing is applied on the tile arrived on. A
+/// countdown that is due is counted here first; this input is then applied unless the count
+/// started a battle that leaves it no allowance.
 ///
 /// Otherwise `game_core::apply_move_dated` decides the move and dates it, and the row takes
 /// the new tile, facing and action, the slot, and the held direction or the allowance. A move
 /// onto a warp tile arrives at once when its slot starts within `EFFECT_LEAD_MS` (the one
 /// `character` write made at accept) and is recorded as `pending_effect` when it starts later.
-/// Any other move is returned for the caller to roll its encounter.
+/// Any other move is returned for the caller to run its encounter countdown; a costed move
+/// whose slot starts later than `EFFECT_LEAD_MS` is recorded as `pending_effect` instead.
 fn apply_at_accept(
     ctx: &ReducerContext,
     reducer: &str,
@@ -1364,7 +1372,7 @@ fn battle_allowance_after_input(ctx: &ReducerContext, reducer: &str) -> Result<O
 }
 
 /// What a battle start does to each battler's movement intent
-/// (`tactics::start_wild_tactical`, `tactics::start_pvp_tactical`): what the
+/// (`tactics::start_wild_prepared`, `tactics::start_pvp_tactical`): what the
 /// battler has accepted and the accepted seq stay as they are, the held
 /// direction is cleared (an input the allowance admits holds nothing), and
 /// `lock_allowance` becomes `game_core::lock_allowance` of the moves the battler
@@ -1383,7 +1391,7 @@ fn battle_allowance_after_input(ctx: &ReducerContext, reducer: &str) -> Result<O
 ///
 /// Writes the private `move_intent` row and, when `end_hold` finds a walk to
 /// stop, publishes a `move_event` of kind `stop` with it (`StopEncounter` from
-/// `start_wild_tactical`, `StopLock` from `start_pvp_tactical`). Writes nothing
+/// `start_wild_prepared`, `StopLock` from `start_pvp_tactical`). Writes nothing
 /// when `player` has no `player` row or no intent row. A start made by a step (a wild battle) reads
 /// the row as that step's write left it.
 pub(crate) fn grant_lock_allowance(ctx: &ReducerContext, player: Identity, stop: MoveEventKind) {
@@ -1464,9 +1472,10 @@ const ENCOUNTER_ERR_WINDOW_MS: i64 = 5000;
 /// Gates `encounter_table_error` logging (a failed `table_from_encounter_row`).
 static ENCOUNTER_TABLE_ERR_LIMITER: RateLimiter = RateLimiter::new();
 
-/// Gates `wild_start_error` logging. Asked only for a
-/// `WildStartRefusal::Fault`: a routine refusal never reaches it, so a player
-/// walking encounter tiles in an ordinary state cannot use up the window a fault needs.
+/// Gates `wild_start_error` logging. Asked only for a fault of the wild start (a
+/// `WildStartRefusal::Fault` of the preflight, any refusal of the writer): a routine refusal
+/// never reaches it, so a player walking encounter tiles in an ordinary state cannot use up
+/// the window a fault needs.
 /// A SECOND, independent limiter on purpose: a zone whose encounter row is
 /// malformed must not mask a failing start, nor a failing start that row.
 static WILD_START_ERR_LIMITER: RateLimiter = RateLimiter::new();
@@ -1474,14 +1483,17 @@ static WILD_START_ERR_LIMITER: RateLimiter = RateLimiter::new();
 /// Per-zone, server-paced tick. Scheduler-only. For each player character of
 /// THIS zone, in order: a relocation asked for through `request_relocation` is
 /// applied, and nothing else that tick; a warp the latest step owes is taken
-/// once it is due; otherwise the private walk state is published
+/// once it is due, and an encounter countdown it owes is run then
+/// (`count_pending`); otherwise the private walk state is published
 /// (`publish_walk`). A character on the queue path (`queues`) has at most one
 /// queued input drained instead, its outcome computed by `game_core::apply_move`
-/// and its encounter rolled here. NPCs then wander.
+/// and its countdown run here. NPCs then wander.
 ///
 /// The `character` row is written only when what it publishes changed, and the
-/// position, `move_queue` and `acked_seq` it carries are always from one
-/// `move_intent` row, in one write.
+/// position, `move_queue`, `acked_seq` and `encounter_hint` it carries are always
+/// from one `move_intent` row and the `encounter_budget` row as that row's inputs
+/// left it, in one write. The tick writes `encounter_budget` only through a
+/// countdown it runs: one that waited, or a drained input's.
 #[spacetimedb::reducer]
 pub fn movement_tick(ctx: &ReducerContext, sched: MovementTickSchedule) -> Result<(), String> {
     if ctx.sender() != ctx.database_identity() {
@@ -1635,13 +1647,13 @@ pub fn movement_tick(ctx: &ReducerContext, sched: MovementTickSchedule) -> Resul
             }
         }
 
-        // Normal (non-warp) path. The intent row is written BEFORE the encounter
-        // is decided and nothing below writes it again: a battle the step starts
+        // Normal (non-warp) path. The intent row is written BEFORE the countdown
+        // runs and nothing below writes it again: a battle the step starts
         // works on the stored row (its lock allowance and held direction, a
         // relocation asked for by a battle that also ends inside the start), and
         // what it leaves there stands. The ONE character write carries position,
-        // the queue, the accepted seq and the held flag of the step, the flag read
-        // from the row as the roll left it.
+        // the queue, the accepted seq, the held flag of the step, read from the
+        // row as the countdown left it, and the hint of the countdown after it.
         let intent = ctx.db.move_intent().entity_id().update(intent);
         if let Some(reads) = step_reads(ctx, entity_id, zone, now.0) {
             let cost = step_cost(&reads, map, prev, next.pos);
