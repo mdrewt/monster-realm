@@ -2373,7 +2373,26 @@ describe('shell/movement', () => {
       readonly ownDrawn: Map<number, RenderEntity | undefined>;
     }
 
-    /** Frames `from` to `to` of `s`; with `settle`, every call is resolved after each frame. */
+    /** The own row a server publishes once it has accepted every input `link` was sent: on the
+     *  predicted head's tile, facing as the head, acknowledging the last seq sent; then
+     *  reconciled. It agrees with the prediction, so the reconcile changes no tile and no date.
+     *  Nothing is published while the row already acknowledges the last seq sent. */
+    function publishAcceptedRow(m: Loaded, link: FakeLink): void {
+      const own = m.session.store.ownCharacter(ME);
+      const p = m.mv.predictor;
+      const head = 'head' in p ? p.head : undefined;
+      const last = link.calls.at(-1)?.seq;
+      if (own === undefined || head === undefined || last === undefined) return;
+      if (own.row.ackedSeq >= last) return;
+      m.session.store.upsertCharacter(
+        { ...own.row, tileX: head.pos.x, tileY: head.pos.y, facing: head.facing, ackedSeq: last },
+        clock.t,
+      );
+      m.mv.reconcileFromStore();
+    }
+
+    /** Frames `from` to `to` of `s`; with `settle`, every call is resolved after each frame;
+     *  `afterFrame` runs after each frame and its settle. */
     async function walkFrames(
       m: Loaded,
       link: FakeLink,
@@ -2381,6 +2400,7 @@ describe('shell/movement', () => {
       from: number,
       to: number,
       settle: boolean,
+      afterFrame: () => void = () => undefined,
     ): Promise<Walk> {
       const walk: Walk = {
         sentAt: [],
@@ -2400,6 +2420,7 @@ describe('shell/movement', () => {
         walk.zones.set(k, m.mv.rawMap.zone_id);
         walk.ownDrawn.set(k, entity(m.mv.lastRendered, OWN));
         if (settle) await settleAll(link);
+        afterFrame();
       });
       return walk;
     }
@@ -2427,7 +2448,7 @@ describe('shell/movement', () => {
         frameOf(m, s, 0);
         pressAt(m, run.dir, T0 + 3);
         expect(inputs(link)).toEqual([moveInputToSdk({ Face: run.dir })]);
-        const walk = await walkFrames(m, link, s, 1, 50, true);
+        const walk = await walkFrames(m, link, s, 1, 50, true, () => publishAcceptedRow(m, link));
         const due = [1, 2, 3, 4].map((n) => firstFrameAtOrAfter(s, T0 + 3 + 200 * n));
         expect(due, 'fixture: each slot end falls strictly between two frames').toEqual([
           13, 25, 37, 49,
@@ -2450,7 +2471,7 @@ describe('shell/movement', () => {
         const s = { base: T0, period: HZ30 };
         frameOf(m, s, 0);
         pressAt(m, run.dir, T0 + 3);
-        const walk = await walkFrames(m, link, s, 1, 26, true);
+        const walk = await walkFrames(m, link, s, 1, 26, true, () => publishAcceptedRow(m, link));
         const due = [1, 2, 3, 4].map((n) => firstFrameAtOrAfter(s, T0 + 3 + 200 * n));
         expect(due, 'fixture: each slot end falls strictly between two frames').toEqual([
           7, 13, 19, 25,
@@ -2480,6 +2501,13 @@ describe('shell/movement', () => {
         clock.t = frameTime(s, 80) + 5;
         link.settles[0]?.resolve();
         await flush();
+        // The row of the Face: it walked one tile; the two Steps are past it.
+        const faced = ahead(run.from, run.dir, 1);
+        m.session.store.upsertCharacter(
+          character({ tileX: faced.x, tileY: faced.y, facing: run.dir, ackedSeq: 1n }),
+          clock.t,
+        );
+        m.mv.reconcileFromStore();
         const faceSettled = await walkFrames(m, link, s, 81, 90, false);
         expect(faceSettled.sentAt, 'two Steps are still unsettled').toEqual([]);
 
@@ -2731,8 +2759,9 @@ describe('shell/movement', () => {
       });
 
       /** The worked door example up to the settle of both calls at S = t0 + 390, at 60 Hz: the
-       *  own row on A facing across the path, a tap-turn answered in 10 ms, the press of the path's
-       *  direction at t0 (its Face steps to B), the Step to C on the frame the slide onto B ends. */
+       *  own row on A facing across the path, a tap-turn answered in 10 ms and the row that
+       *  acknowledges it, the press of the path's direction at t0 (its Face steps to B), the Step
+       *  to C on the frame the slide onto B ends. */
       async function doorApproach(
         m: Loaded,
         path: { readonly a: Tile; readonly dir: WasmDirection },
@@ -2745,6 +2774,7 @@ describe('shell/movement', () => {
         clock.t = T0 + 13;
         link.settles[0]?.resolve();
         await flush();
+        publishAcceptedRow(m, link);
         await walkFrames(m, link, s, 1, 23, false);
         const t0 = T0 + 395;
         pressAt(m, path.dir, t0);
@@ -2894,8 +2924,9 @@ describe('shell/movement', () => {
        * The own row seeded on a floor run of 13 and drawn by a frame at T0, then 13 Steps along it,
        * no key held: P at T0, answered at T0 + 10 (rt = 10); A at T0 + 200 and B at T0 + 400, both
        * answered at T0 + 1200 (the stall); then C_k at T0 + 1200 + 200k, each answered 10 ms
-       * later, for k = 0 to 9. `afterStall()` runs once A and B are answered, before C_0;
-       * `afterSettle(k)` runs once C_k is answered.
+       * later, for k = 0 to 9. Each answer is followed by the row that acknowledges every Step
+       * sent. `afterStall()` runs once A and B are answered, before C_0; `afterSettle(k)` runs
+       * once C_k is answered.
        */
       async function stallThenWalk(
         m: Loaded,
@@ -2910,6 +2941,7 @@ describe('shell/movement', () => {
         clock.t = T0 + 10;
         link.settles[0]?.resolve();
         await flush();
+        publishAcceptedRow(m, link);
         clock.t = T0 + 200;
         m.mv.step(run.dir);
         clock.t = T0 + 400;
@@ -2920,6 +2952,7 @@ describe('shell/movement', () => {
         link.settles[1]?.resolve();
         link.settles[2]?.resolve();
         await flush();
+        publishAcceptedRow(m, link);
         afterStall();
         await inSequence(10, async (k) => {
           clock.t = T0 + 1200 + 200 * k;
@@ -2927,6 +2960,7 @@ describe('shell/movement', () => {
           clock.t += 10;
           link.settles.at(-1)?.resolve();
           await flush();
+          publishAcceptedRow(m, link);
           afterSettle(k);
         });
         expect(link.calls, 'fixture: every one of the 13 Steps is sent').toHaveLength(13);
@@ -3676,8 +3710,9 @@ describe('shell/movement', () => {
       /** The own row on a floor run, frames every 16 ms from T0, every call settled after its
        *  frame. Two Steps at T0 + 20 and the intro hold asked then (its cap T0 + 402); the second
        *  Step is drawn from T0 + 224, so its slide is drawn until T0 + 440 and the cap ends the
-       *  hold on the frame at T0 + 416. Frames run to T0 + 496; then two more Steps at T0 + 500
-       *  (slots [T0+500, T0+700] and [T0+700, T0+900]), no frame after them. Returns T0 + 500. */
+       *  hold on the frame at T0 + 416. Frames run to T0 + 496; then the row that acknowledges
+       *  both Steps, and two more Steps at T0 + 500 (slots [T0+500, T0+700] and
+       *  [T0+700, T0+900]), no frame after them. Returns T0 + 500. */
       async function introHoldEndedByCap(m: Loaded): Promise<number> {
         const run = floorRun(zoneOf(m, 0), 4);
         const link = seed(m, run.from, run.dir);
@@ -3694,6 +3729,7 @@ describe('shell/movement', () => {
         expect(walk.tiles.get(14), 'fixture: the second tile from T0 + 224').toEqual(
           ahead(run.from, run.dir, 2),
         );
+        publishAcceptedRow(m, link);
         const ask = T0 + 500;
         clock.t = ask;
         m.mv.step(run.dir);
@@ -4427,7 +4463,8 @@ describe('shell/movement', () => {
         // Facing North, the tile behind (18,9) is (18,10), tall grass.
         ownRowOn(m, 18, 9, 'North', { ackedSeq: 1n, encounterHint: SPENT });
         holdKey(m, 'West');
-        const walk = await walkFrames(m, link, s, 21, 40, true);
+        // Frame 33 is the last before the slide onto (17,9) ends and the next floor Step is due.
+        const walk = await walkFrames(m, link, s, 21, 33, true);
         expect(walk.sentAt).toEqual([21]);
         expect(link.calls).toEqual([faceCall('North', 1n), stepCall('West', 2n)]);
       });

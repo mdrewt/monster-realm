@@ -118,7 +118,8 @@ const GRASS_WALK_FROM: Tile = { x: 11, y: 9 };
 const FIRST_GRASS_X = 18;
 /** Row 10 of zone 0: floor for x = 1..17. */
 const FLOOR_WALK_FROM: Tile = { x: 1, y: 10 };
-const FLOOR_WALK_STEPS = 16;
+/** The held Steps of a floor walk: after the press's Face to (2,10) they end on (17,10). */
+const FLOOR_WALK_STEPS = 15;
 
 const periodOf = (hz: Hz): number => (hz === 60 ? HZ60 : HZ30);
 
@@ -883,8 +884,9 @@ async function armingLostWalk(sim: Sim, seed: number): Promise<ArmingLostOutcome
   const tag = `[seed ${seed}, stop predicted on (${stopTile.x},${stopTile.y})]`;
   const firstSend = sim.sends.length;
   const firstRow = sim.rows.length;
-  // Steps from (11,9): the (6 + k)-th lands on the stop tile, the next one beyond it.
-  const stopIndex = stopTile.x - GRASS_WALK_FROM.x - 1;
+  // The press's Face walks to (12,9); then the (5 + k)-th Step lands on the stop tile, the next
+  // one beyond it.
+  const stopIndex = stopTile.x - GRASS_WALK_FROM.x - 2;
   sim.beginRecording();
   sim.press('East');
   await sim.run(press + 8_000, () => sim.stepsSince(firstSend).length >= stopIndex + 2);
@@ -921,7 +923,8 @@ async function armingLostWalk(sim: Sim, seed: number): Promise<ArmingLostOutcome
   return { stall: nextStep.t - stopStep.t, faults };
 }
 
-/** East held from (1,10) along the floor of row 10 for 16 steps, with no countdown published. */
+/** East held from (1,10) along the floor of row 10, with no countdown published: the press's
+ *  Face and `FLOOR_WALK_STEPS` Steps, ending on (17,10). */
 async function floorWalk(sim: Sim, seed: number): Promise<{ speed: number; faults: string[] }> {
   const rng = mulberry32(seed);
   const press = await sim.prepare(FLOOR_WALK_FROM, 'East', DISARMED, rng);
@@ -941,7 +944,7 @@ async function floorWalk(sim: Sim, seed: number): Promise<{ speed: number; fault
   }
   const refused = refusedOf(sim.sends.slice(firstSend));
   if (refused.length > 0) faults.push(`${tag} refused: ${refused.join('; ')}`);
-  const end = { x: FLOOR_WALK_FROM.x + FLOOR_WALK_STEPS, y: FLOOR_WALK_FROM.y };
+  const end = { x: FLOOR_WALK_FROM.x + 1 + FLOOR_WALK_STEPS, y: FLOOR_WALK_FROM.y };
   if (!sameTile(sim.server.state.pos, end)) {
     faults.push(`${tag} the server has the character on ${showTile(sim.server.state.pos)}`);
   }
@@ -961,7 +964,8 @@ function teleportsOf(frames: readonly FrameRec[], press: number): string[] {
   return out;
 }
 
-/** 450 presses from rest on a local link, each holding East for three tiles. */
+/** 450 presses from rest on a local link, each walking East four tiles: the press's Face and
+ *  three held Steps. */
 async function teleportPresses(hz: Hz): Promise<{ presses: number; withTeleport: string[] }> {
   const sim = await Sim.open(0, periodOf(hz), FLOOR_WALK_FROM);
   const withTeleport: string[] = [];
@@ -980,7 +984,7 @@ async function teleportPresses(hz: Hz): Promise<{ presses: number; withTeleport:
     const frames = sim.endRecording();
     const jumps = teleportsOf(frames, press);
     if (jumps.length > 0) withTeleport.push(`[seed ${seed}] ${jumps.join('; ')}`);
-    const end = { x: FLOOR_WALK_FROM.x + 3, y: FLOOR_WALK_FROM.y };
+    const end = { x: FLOOR_WALK_FROM.x + 4, y: FLOOR_WALK_FROM.y };
     if (!sameTile(sim.server.state.pos, end)) {
       faults.push(
         `[seed ${seed}] the server has the character on ${showTile(sim.server.state.pos)}`,
@@ -989,7 +993,7 @@ async function teleportPresses(hz: Hz): Promise<{ presses: number; withTeleport:
     const refused = refusedOf(sim.sends.slice(firstSend));
     if (refused.length > 0) faults.push(`[seed ${seed}] refused: ${refused.join('; ')}`);
   }
-  expect(faults.slice(0, 3), `fixture: ${faults.length} presses did not walk three tiles`).toEqual(
+  expect(faults.slice(0, 3), `fixture: ${faults.length} presses did not walk four tiles`).toEqual(
     [],
   );
   return { presses, withTeleport };
