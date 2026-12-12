@@ -77,6 +77,7 @@ import type { LeaderboardViewModel } from './leaderboardModel';
 import { LeaderboardView, type SocialRankingsPaint } from './leaderboardView';
 import { closeOverlayA11y, openOverlayA11y } from './overlayA11y';
 import { OVERLAY_A11Y, OVERLAY_IDS, type OverlayId } from './overlayRegistry';
+import { PLAYER_TAG_CLASS } from './playerTag';
 import type { SocialPlayerRow } from './socialModel';
 
 // The m23-s3 MECHANISM oracle. `{ spy: true }` records every call AND calls through to the real
@@ -2659,14 +2660,48 @@ function ih3Option(key: string): HTMLElement {
 }
 
 describe('LeaderboardView — the Players row shows the tag and the lead level', () => {
-  function paintRows(rows: readonly SocialPlayerRow[], cursor: string | null = null): void {
+  function paintRows(
+    rows: readonly SocialPlayerRow[],
+    cursor: string | null = null,
+    View: typeof LeaderboardView = LeaderboardView,
+  ): LeaderboardView {
     mountLeaderboardOverlay();
-    const view = new LeaderboardView();
+    const view = new View();
     view.show();
     view.render(makeVm(BOARD));
     vi.clearAllMocks();
     view.paintSocial(playersPaint(rows, cursor));
+    return view;
   }
+
+  it('the Players row tag span wears the class playerTag.ts exports [rb-150.C1.1]', async () => {
+    // A view built against a probe value of the exported constant paints exactly that class.
+    vi.doMock('./playerTag', async (importOriginal) => ({
+      ...(await importOriginal<typeof import('./playerTag')>()),
+      PLAYER_TAG_CLASS: 'probe-tag-class',
+    }));
+    vi.resetModules();
+    let view: LeaderboardView | null = null;
+    try {
+      const fresh = await import('./leaderboardView');
+      view = paintRows(
+        [{ key: 'aa', name: 'Bob', tag: '#0042', level: null, nearby: false }],
+        null,
+        fresh.LeaderboardView,
+      );
+      const tag = ih3Option('aa').querySelector('bdi + span');
+      expect(tag, 'the tag span').not.toBeNull();
+      expect(tag?.className, 'the probe class, exactly').toBe('probe-tag-class');
+    } finally {
+      view?.hide();
+      vi.doUnmock('./playerTag');
+      vi.resetModules();
+    }
+  });
+
+  it('the exported player tag class is mr-player-tag [rb-150.C1.2]', () => {
+    expect(PLAYER_TAG_CLASS).toBe('mr-player-tag');
+  });
 
   it('a row`s child nodes are exactly the name, then the tag, the level and the Nearby badge each after one space, every part present only when the row carries it [ih-3.4]', () => {
     // WRONG IMPL KILLED: the tag inside the `<bdi>` (`Bob #0042` as the name's text); the level
@@ -2729,6 +2764,7 @@ describe('LeaderboardView — the Players row shows the tag and the lead level',
     expect(tag.children.length, 'markup stays text').toBe(0);
     expect(document.querySelector('#leaderboard-players b'), 'no element from the tag').toBeNull();
     expect(tag.className, 'the class').toBe('mr-player-tag');
+    expect(tag.className, 'the class playerTag.ts exports').toBe(PLAYER_TAG_CLASS);
     expect(ih3Option('bb').querySelector('.mr-player-tag')?.textContent).toBe('#0042');
     const keys = [...vi.mocked(i18nT).mock.calls, ...vi.mocked(i18nTf).mock.calls].map((c) => c[0]);
     expect(keys.includes('identity.tag'), 'the view does not resolve the tag').toBe(false);

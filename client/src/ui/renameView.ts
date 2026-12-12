@@ -27,10 +27,11 @@
 // ui/i18n/resolver.ts) in show(), on every show(); `index.html` ships neither, so both are EMPTY
 // until the first show(). The current display name and the player's tag are model data, rendered
 // raw: `#rename-current` holds the name in a <bdi> and, after one space, the tag in
-// `span#rename-tag.mr-player-tag` (the Players tab's tag class, leaderboardView.ts), both built
-// here; with no tag the span stays empty and the space is left out.
+// `span#rename-tag`, which wears playerTag.ts's `PLAYER_TAG_CLASS` (the class every tag element
+// wears). Both are built here; with no tag the span stays empty and the space is left out.
 import { type Bindings, DEFAULT_BINDINGS } from '../input/bindings';
 import { t } from './i18n/resolver';
+import { PLAYER_TAG_CLASS } from './playerTag';
 import { buildRenameViewModel, type RenameViewModel } from './renameModel';
 import type { RowSection } from './screens/profileScreen';
 
@@ -85,7 +86,7 @@ export class RenameView implements RowSection {
     this.#name = document.createElement('bdi');
     this.#tag = document.createElement('span');
     this.#tag.id = 'rename-tag';
-    this.#tag.className = 'mr-player-tag';
+    this.#tag.className = PLAYER_TAG_CLASS;
     current.replaceChildren(this.#name, this.#tag);
 
     const input = document.getElementById('rename-input');

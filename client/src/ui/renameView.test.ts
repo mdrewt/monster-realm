@@ -109,6 +109,7 @@ import { CATALOG_FR } from './i18n/catalog.fr';
 import { setLocale } from './i18n/resolver';
 import { closeOverlayA11y, openOverlayA11y } from './overlayA11y';
 import { OVERLAY_IDS } from './overlayRegistry';
+import { PLAYER_TAG_CLASS } from './playerTag';
 import { buildRenameViewModel } from './renameModel';
 import { RenameView } from './renameView';
 import { type RowOp, type RowSection, walkSection } from './screens/profileScreen';
@@ -1772,6 +1773,7 @@ describe('RenameView player tag beside the current name', () => {
     expect(tag.textContent).toBe('#0042');
     expect(tag.tagName).toBe('SPAN');
     expect(tag.classList.contains('mr-player-tag')).toBe(true);
+    expect(tag.classList.contains(PLAYER_TAG_CLASS), 'the class playerTag.ts exports').toBe(true);
     expect(current.contains(tag), 'the tag is inside #rename-current').toBe(true);
     expect(bdi.textContent).toBe('Aria');
     expect(
@@ -1779,6 +1781,26 @@ describe('RenameView player tag beside the current name', () => {
       'the tag follows the name',
     ).toBeTruthy();
     expect(current.textContent).toBe('Aria #0042');
+  });
+
+  it('#rename-tag wears the class playerTag.ts exports [rb-150.C1.1]', async () => {
+    // A view built against a probe value of the exported constant paints exactly that class.
+    vi.doMock('./playerTag', async (importOriginal) => ({
+      ...(await importOriginal<typeof import('./playerTag')>()),
+      PLAYER_TAG_CLASS: 'probe-tag-class',
+    }));
+    vi.resetModules();
+    try {
+      const fresh = await import('./renameView');
+      const view = new fresh.RenameView({ onSubmit: async () => {} });
+      view.render(vmOf('Aria', '#0042'));
+      const tag = tagEl();
+      expect(tag, 'the tag element exists').not.toBeNull();
+      expect(tag?.className, 'the probe class, exactly').toBe('probe-tag-class');
+    } finally {
+      vi.doUnmock('./playerTag');
+      vi.resetModules();
+    }
   });
 
   it('render of the real model for discriminator 42 shows Aria with #0042 [lpw-40.1]', () => {
