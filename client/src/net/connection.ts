@@ -869,9 +869,10 @@ export function connect(opts: ConnectionOptions): Connection {
     // Profile (PUBLIC table — the ranked leaderboard). The client holds the leaderboard_top
     // members' rows and its own row (the two profile queries in the subscription below).
     // profile is a REGULAR table with a primary key, so onUpdate fires normally — the
-    // my_conversation view-delete gating above does NOT apply here. The server never deletes a
-    // profile row; a delete is a member leaving the top 100. The own row is held by its own query
-    // too, and the SDK counts rows per primary key across queries, so it never sees that delete.
+    // my_conversation view-delete gating above does NOT apply here. A delete is a member leaving
+    // the top 100, or a row the server deleted or re-keyed (a character owner's unlink, a
+    // character move). The own row is held by its own query too, and the SDK counts rows per
+    // primary key across queries, so leaving the top 100 never deletes it.
     const ingestProfile = (row: SdkProfileRow): void => {
       store.upsertProfile(profileRowToStore(row));
       batcher.schedule();

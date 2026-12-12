@@ -144,7 +144,7 @@ pub const MIN_CLIENT_PROTOCOL: u32 = 14;
 /// module reseeds its content tables when the stored `config.content_version` differs from it and
 /// then stores it; `client-wasm` exports it as `content_version()`, and a client leaves a server
 /// whose stored number is not its own.
-pub const CONTENT_VERSION: u32 = 31;
+pub const CONTENT_VERSION: u32 = 32;
 
 /// a pure, deterministic state transition over an
 /// explicit seed (splitmix64-style mix). Identical `(state, input, seed)`

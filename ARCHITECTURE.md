@@ -239,7 +239,7 @@ writes:
 | `ranking` | `set_profile_name` |
 | `accounts` | `start_guest_claim`, `complete_guest_claim`, `delete_account`, `cancel_account_deletion`, scheduled `guest_claim_reaper` and `account_deletion_reaper` |
 | `access` | `set_world_access` (owner-only): the world's access rule (`Open`, `Password` or `Allowlist`) and the admission list; `require_admitted` (the access rule, then ownership) opens every non-owner-only client reducer but `unbind_world_account` and the account's own five, which open with `require_rule_admits`, the access rule alone |
-| `world_binding` | `request_bind_nonce`, `bind_world_account` and their owner-relayed forms `request_bind_nonce_for`, `bind_world_account_for`; `unbind_world_account`, the one client reducer outside the owner-only set with no admission check, which erases the caller's `world_account` row with its armed re-check, its binding and its nonce, and withdraws its admission row when a `world_account` row went; owner-only `set_world_names`, `set_world_allowlist` (the list holds handles) and `drop_world_binding` (the same erasure for a named identity, which leaves the list as it is when it erases the row). For an identity that owns a character the two part ways: its own unbind runs the erase sweep of the deletion cascade (`accounts::erase_all`) and deletes its `player` row, so the character goes with the link, and is refused with no write during a battle or a trade; the drop deletes no character, keeps the `world_account` row, erases the binding and nonce, withdraws the admission row and takes the handle off the list (the owner identity's own handle excepted). Owns `world_binding`, `world_bind_nonce`, `world_name` and `world_allowlist`, and verifies the attestation (`verify_attestation`), whose binding grants nothing; a build with no attestation key refuses the four nonce and bind reducers; `delist_account_of`, the erase sweep's step and the drop's for a row that stays, takes an identity's handle off the list |
+| `world_binding` | `request_bind_nonce`, `bind_world_account` and their owner-relayed forms `request_bind_nonce_for`, `bind_world_account_for`; `unbind_world_account`, the one client reducer outside the owner-only set with no admission check, which erases the caller's `world_account` row with its armed re-check, its binding and its nonce, and withdraws its admission row when a `world_account` row went; owner-only `set_world_names`, `set_world_allowlist` (the list holds handles) and `drop_world_binding` (the same erasure for a named identity, which leaves the list as it is when it erases the row). For an identity that owns a character the two part ways: its own unbind runs the erase sweep of the deletion cascade (`accounts::erase_all`) and deletes its ladder `profile` row (`ranking::erase_profile`) and its `player` row, so the character goes with the link, and is refused with no write during a battle or a trade; the drop deletes no character, keeps the `world_account` row, erases the binding and nonce, withdraws the admission row and takes the handle off the list (the owner identity's own handle excepted). Owns `world_binding`, `world_bind_nonce`, `world_name` and `world_allowlist`, and verifies the attestation (`verify_attestation`), whose binding grants nothing; a build with no attestation key refuses the four nonce and bind reducers; `delist_account_of`, the erase sweep's step and the drop's for a row that stays, takes an identity's handle off the list |
 | `account_checks` | procedures `check_account` (a client's one-use ticket), `check_account_for` (owner-only relay), scheduled `recheck_account` (the database only, armed by the connect reducer) and scheduled `host_account_check` (the database only: the account the world's host plays under): the world asks the account service the build names (`POST /world/check`, 3 s timeout) whether an account owns the game and stores the answer. Owns `world_account`, `world_check_budget`, `recheck_schedule`, `world_move`, `world_egress` and `host_check_schedule`; `entitled` and the `Allowlist` rule read `world_account` |
 | `privacy` | `request_data_export`, scheduled `export_bundle_reaper` |
 | `observability` | scheduled `mr_heartbeat` |
@@ -810,12 +810,19 @@ same at every check, and not a credential.
     deletes the identity's `player` row (`erase_player_row`): its monsters, items, currency, quest
     and dialogue state, saved position and discriminator go, with its `character`, `move_intent`
     and `player_session` rows, its admission rows, its handle on the host's list, its binding,
-    nonce, `world_account` row with the armed re-check, and its `world_move` row. What the cascade
-    anonymizes stays: the ladder `profile` row keeps its standing under the deleted-player name,
-    and the identity's side of each finished battle becomes the tombstone identity. The `account`
-    row is not written and the cascade's log line is not emitted. The account's next check, from
-    any identity, stores a fresh row, and the join after it grants a starter. A character owner
-    that holds a binding and no `world_account` row is erased the same way.
+    nonce, `world_account` row with the armed re-check, and its `world_move` row. Its ladder
+    entry goes too: after the sweep, `ranking::erase_profile` deletes its `profile` row and
+    rescans `leaderboard_top`, so the board loses the entry and the next profile in ladder order
+    takes a seat it held. The identity's side of each finished battle becomes the tombstone
+    identity, as the cascade leaves it, and no opponent's `profile` row is written. The identity
+    then owns no character (`accounts::owns_character`). The `account` row is not written and the
+    cascade's log line is not emitted. The account's next check, from any identity, stores a
+    fresh row, and the join after it grants a starter and the starter kit; that join writes no
+    `profile` row, and the identity's first rated game starts one from the default rating with no
+    wins and no losses. Only that first join after an unlink starts over: a reconnect, or a join
+    from another client of the account, finds the character, its standing and its quests as they
+    were. A character owner that holds a binding and no `world_account` row is erased the same
+    way.
   - The owner's drop deletes no character. The row stays whole, with its armed re-check, so the
     account's next check from another identity moves that character (A character move, below) and
     starts no second one. The drop erases the identity's binding and nonce, deletes its
@@ -1181,9 +1188,12 @@ body is the whole security boundary.
   `BudgetLastEntry`), never as integer codes.
 - **Leaderboard.** `ranking.rs` is the only writer of `profile`. The ladder order and the
   board's size are game-core's (`ladder_order`, `LEADERBOARD_TOP_K`), and the server's
-  membership and the client's board both rank by them. `rekey_profile`, `move_profile` and
-  `anonymize_display_names` end their profile writes with `refresh_leaderboard_top`, a
-  rescan of `profile` that `init` and `sync_content` also call. The rescan
+  membership and the client's board both rank by them. `rekey_profile`, `move_profile`,
+  `anonymize_display_names` and `erase_profile` end their profile writes with
+  `refresh_leaderboard_top`, a rescan of `profile` that `init` and `sync_content` also call.
+  `erase_profile` is the one path that deletes an entry, called by the unbind of an identity
+  that owns a character; an account deletion and a guest claim keep the row under a tombstone
+  name. The rescan
   deletes only the members that left and inserts only those that entered, so an unchanged
   membership writes nothing. A rated settle (`apply_pvp_rating`) reads the members' rows, at
   most 100 point reads, and skips the rescan when the table is full and both rows it wrote
@@ -2385,7 +2395,9 @@ root, so opening one never closes a sibling.
   for download from the privacy overlay, which opens from the account overlay (`C`).
 - **The starter.** A first `join_game` grants the starter monster and the kit in
   `game-core/content/starter_kit.ron` (200 gold, 2 Lure Berries, 1 Antidote), which
-  `validate_starter_kit` checks at publish. The grant is recorded by the flag
+  `validate_starter_kit` checks at publish. An identity is granted both at its first join, and
+  again at its first join after its unlink erased its character (the unbind's sweep erases the
+  flag below with the dialogue state). The grant is recorded by the flag
   `sys:starter_claimed` (`npc::STARTER_CLAIMED_FLAG`) in the owner's private
   `player_dialogue_state.flags`, set in the same transaction as the kit;
   `onboarding::starter_grant(claimed, owns_monster)` is the rule. A kit that does not fit the

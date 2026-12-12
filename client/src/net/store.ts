@@ -649,7 +649,7 @@ export class AuthoritativeStore {
   readonly #tradeSessions = new Map<bigint, StoreTradeSession>();
   // Profile rows keyed by identity hex: the leaderboard members' rows plus the caller's own
   // (the two `profile` queries in connection.ts). A member that leaves the top 100 arrives as a
-  // delete (`removeProfile`); the server never deletes a profile row itself.
+  // delete (`removeProfile`), and so does a row the server deleted or re-keyed.
   readonly #profiles = new Map<string, StoreProfile>();
   /** Changes on every `upsertProfile`, every `removeProfile` that drops a row and `reset()`, and on
    *  nothing else (`profilesVersion()`). */
