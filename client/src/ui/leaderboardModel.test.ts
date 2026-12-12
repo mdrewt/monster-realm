@@ -17,8 +17,9 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
+import { leaderboard_top_k } from '../../../client-wasm/pkg/client_wasm.js';
 import type { StoreProfile } from '../net/store';
-import { buildLeaderboardViewModel, LEADERBOARD_TOP_K, RANK_BELOW_TOP_K } from './leaderboardModel';
+import { buildLeaderboardViewModel } from './leaderboardModel';
 
 // ---------------------------------------------------------------------------
 // Factories
@@ -389,10 +390,13 @@ function ladder(n: number): StoreProfile[] {
 }
 
 describe('sr-4a constants', () => {
-  it('SR4A.1-CONSTS BITES: the window is 100 and the marker is the string "100+" — kills K=99/101 and a numeric marker', () => {
-    expect(LEADERBOARD_TOP_K).toBe(100);
-    expect(RANK_BELOW_TOP_K).toBe('100+');
-    expect(typeof RANK_BELOW_TOP_K).toBe('string');
+  // kills: K = 99 or 101 in game-core; a numeric own-row marker; a marker not built from K.
+  it('game-core K through the real export is 100, and a profile ranked past it gets the string rank "100+" [rb-156.2]', () => {
+    expect(leaderboard_top_k()).toBe(100);
+    const vm = buildLeaderboardViewModel(ladder(101), idOf(100));
+    expect(vm.rows).toHaveLength(101);
+    expect(vm.rows[100]?.rank).toBe('100+');
+    expect(typeof vm.rows[100]?.rank).toBe('string');
   });
 });
 
@@ -408,7 +412,7 @@ describe('sr-4a.1: the model holds the top 100 in the total order, ranks 1-100',
     // 1-based, in order, numbers (kills 0-based ranks and a string rank on a plain row).
     expect(vm.rows.map((r) => r.rank)).toEqual(Array.from({ length: 100 }, (_, i) => i + 1));
     expect(vm.rows.some((r) => r.isOwn)).toBe(false);
-    expect(vm.rows.some((r) => r.rank === RANK_BELOW_TOP_K)).toBe(false);
+    expect(vm.rows.some((r) => r.rank === '100+')).toBe(false);
     expect(profiles).toHaveLength(150);
   });
 
@@ -525,7 +529,7 @@ describe('sr-4a.1: the model holds the top 100 in the total order, ranks 1-100',
         `${s.name}: own rows`,
       ).toHaveLength(s.own);
       expect(
-        vm.rows.some((r) => r.rank === RANK_BELOW_TOP_K),
+        vm.rows.some((r) => r.rank === '100+'),
         `${s.name}: a 100+ row`,
       ).toBe(s.below);
       for (const [index, match] of s.at) {
@@ -660,5 +664,92 @@ describe('sr-4a.2: the one-entry memo keyed on (profilesVersion, identity)', () 
     const profiles = ladder(130);
     const versioned = buildLeaderboardViewModel(profiles, idOf(125), freshVersion());
     expect(versioned).toEqual(buildLeaderboardViewModel(profiles, idOf(125)));
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The board ranks by game-core's ladder order and K, through the real client-wasm pkg.
+// ---------------------------------------------------------------------------
+
+/** A string made of the code point `lead` followed by "x". */
+const textLedBy = (lead: number): string => `${String.fromCodePoint(lead)}x`;
+
+describe("the board follows game-core's ladder order and K", () => {
+  // kills: names compared by code point or UTF-8 bytes (both put U+FF21 first); the identity
+  // standing in for the name, ascending or descending; the input order leaking through.
+  it('at one rating, "zz" ranks first, then a name led by U+1D400, then one led by U+FF21 [rb-156.2]', () => {
+    const vm = buildLeaderboardViewModel(
+      [
+        makeProfile('aaa', 900, textLedBy(0xff21)),
+        makeProfile('mmm', 900, 'zz'),
+        makeProfile('zzz', 900, textLedBy(0x1d400)),
+      ],
+      '',
+    );
+    expect(vm.rows.map((r) => r.identityHex)).toEqual(['mmm', 'zzz', 'aaa']);
+    expect(vm.rows.map((r) => r.rank)).toEqual([1, 2, 3]);
+  });
+
+  // kills: identities compared by code point or UTF-8 bytes; identity descending.
+  it('at one rating and name, identities rank by UTF-16 code units: plain hex, then one led by U+1D400, then one led by U+FF21 [rb-156.2]', () => {
+    const fullwidthId = textLedBy(0xff21);
+    const supplementaryId = textLedBy(0x1d400);
+    const vm = buildLeaderboardViewModel(
+      [
+        makeProfile(fullwidthId, 5, 'Same'),
+        makeProfile('00ab', 5, 'Same'),
+        makeProfile(supplementaryId, 5, 'Same'),
+        makeProfile('00aa', 5, 'Same'),
+      ],
+      '',
+    );
+    expect(vm.rows.map((r) => r.identityHex)).toEqual([
+      '00aa',
+      '00ab',
+      supplementaryId,
+      fullwidthId,
+    ]);
+  });
+
+  // kills: a rating compare by i32 subtraction in the ranking rule.
+  it('the i32 extremes rank MAX, 1, -1, MIN [rb-156.2]', () => {
+    const vm = buildLeaderboardViewModel(
+      [
+        makeProfile('p-min', -2147483648, 'a'),
+        makeProfile('p-neg', -1, 'a'),
+        makeProfile('p-max', 2147483647, 'a'),
+        makeProfile('p-one', 1, 'a'),
+      ],
+      '',
+    );
+    expect(vm.rows.map((r) => r.identityHex)).toEqual(['p-max', 'p-one', 'p-neg', 'p-min']);
+  });
+
+  // kills: a window that is not game-core's K; ranks not 1..K.
+  it('150 profiles and no caller give exactly game-core K ranked rows, ranks 1..K [rb-156.2]', () => {
+    const k = leaderboard_top_k();
+    const vm = buildLeaderboardViewModel(ladder(150), '');
+    expect(vm.rows).toHaveLength(k);
+    expect(vm.rows).toHaveLength(100);
+    expect(vm.rows.map((r) => r.rank)).toEqual(Array.from({ length: k }, (_, i) => i + 1));
+    expect(vm.rows.map((r) => r.identityHex)).toEqual(Array.from({ length: k }, (_, i) => idOf(i)));
+  });
+
+  // kills: the caller past K dropped, ranked numerically, or marked with something other than "100+".
+  it('a caller past game-core K among 150 profiles is appended once, marked "100+" [rb-156.2]', () => {
+    const k = leaderboard_top_k();
+    const vm = buildLeaderboardViewModel(ladder(150), idOf(120));
+    expect(vm.rows).toHaveLength(k + 1);
+    expect(vm.rows.filter((r) => r.isOwn)).toHaveLength(1);
+    expect(vm.rows[k]).toMatchObject({ identityHex: idOf(120), rank: '100+', isOwn: true });
+  });
+
+  // kills: an extra row added for a caller already inside the top K.
+  it('a caller inside game-core K among 150 profiles adds no extra row [rb-156.2]', () => {
+    const k = leaderboard_top_k();
+    const vm = buildLeaderboardViewModel(ladder(150), idOf(k - 1));
+    expect(vm.rows).toHaveLength(k);
+    expect(vm.rows[k - 1]).toMatchObject({ identityHex: idOf(k - 1), rank: k, isOwn: true });
+    expect(vm.rows.some((r) => r.rank === '100+')).toBe(false);
   });
 });

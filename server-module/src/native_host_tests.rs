@@ -1710,10 +1710,12 @@ impl Fixture {
 }
 
 // ---------------------------------------------------------------------------
-// sr-4b: the leaderboard membership. Every transaction that writes `profile` (and
-// `init` / `sync_content`) ends with a full rescan: it scans `profile`, scans
-// `leaderboard_top`, deletes the members that left and inserts the ones that
-// entered. A world whose test reaches one of those calls `Fixture::ladder` once.
+// The leaderboard membership. A claim, a move, a deletion, `init` and `sync_content`
+// end with a full rescan: it scans `profile`, scans `leaderboard_top`, deletes the
+// members that left and inserts the ones that entered. A rated settle counts
+// `leaderboard_top`, reads each member's `profile` row, and runs that rescan unless the
+// membership cannot have changed. A world whose test reaches one of those calls
+// `Fixture::ladder` once.
 // ---------------------------------------------------------------------------
 
 impl Fixture {
@@ -1737,7 +1739,7 @@ impl Fixture {
 /// The ladder tests' oracle: the identities of the first `k` of `profiles` in ladder order —
 /// rating descending, then name ascending by UTF-16 code units (the client's JS `<`), then
 /// identity ascending by its big-endian hex (the u256 value). Sorted here, independently of
-/// `ranking::top_identities`; the raw byte array is never compared (`from_byte_array` is
+/// `game_core::ladder_top`; the raw byte array is never compared (`from_byte_array` is
 /// little-endian).
 pub(crate) fn ladder_oracle(profiles: &[crate::schema::Profile], k: usize) -> Vec<Identity> {
     let mut keyed: Vec<(i32, Vec<u16>, String, Identity)> = profiles

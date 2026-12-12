@@ -1335,8 +1335,8 @@ pub struct GuestClaim {
 /// character's new identity (`ranking::move_profile`). Runtime table,
 /// not seeded content → NO CONTENT_VERSION bump. Clients do not subscribe the
 /// whole table: they read the `leaderboard_top` members' rows through a join,
-/// plus their own row. No `#[index(btree)]` on `rating`: the membership is
-/// rebuilt by a full rescan in `ranking.rs`.
+/// plus their own row. No `#[index(btree)]` on `rating`: when the membership
+/// can change, `ranking.rs` rebuilds it by a full rescan.
 #[spacetimedb::table(accessor = profile, public)]
 pub struct Profile {
     #[primary_key]
@@ -1350,13 +1350,16 @@ pub struct Profile {
 }
 
 /// The leaderboard's membership: the identities of the top
-/// `ranking::LEADERBOARD_TOP_K` profiles in ladder order (rating desc, name asc,
-/// identity asc). PUBLIC: clients subscribe the members' `profile` rows through a
-/// join on this table, plus their own row, instead of every profile. Only
-/// `ranking.rs` writes it, and every transaction that writes `profile` ends by
-/// rewriting it from a full rescan (`ranking::refresh_leaderboard_top`), as do
-/// `init` and `sync_content`. It holds no display data: a rename or a tombstone
-/// reaches the board through `profile` itself.
+/// `game_core::LEADERBOARD_TOP_K` profiles in `game_core::ladder_order` (rating
+/// desc, name asc, identity asc). PUBLIC: clients subscribe the members'
+/// `profile` rows through a join on this table, plus their own row, instead of
+/// every profile. Only `ranking.rs` writes it: a transaction that writes
+/// `profile` ends by rewriting it from a full rescan
+/// (`ranking::refresh_leaderboard_top`), as do `init` and `sync_content`; a rated
+/// settle skips the rescan when the two rows it wrote cannot have changed the
+/// membership (`ranking::settle_keeps_membership`), which leaves the table as
+/// the last rescan and the settles since made it. It holds no display data: a
+/// rename or a tombstone reaches the board through `profile` itself.
 #[spacetimedb::table(accessor = leaderboard_top, public)]
 pub struct LeaderboardTop {
     #[primary_key]

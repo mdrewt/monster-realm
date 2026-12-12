@@ -729,7 +729,7 @@ struct RkWorld<'a> {
     players: RkHandle<'a, RkPlayer>,
     profiles: RkHandle<'a, Profile>,
     accounts: RkHandle<'a, RkAccount>,
-    /// sr-4b: every `profile` writer ends with the membership rescan.
+    /// The leaderboard membership (`leaderboard_top`).
     ladder: RkHandle<'a, crate::schema::LeaderboardTop>,
 }
 
@@ -1216,7 +1216,7 @@ fn the_deletion_tombstone_zeroes_the_discriminator_and_the_lead_level_ih1_7() {
 // and §Decisions `leaderboard-shape=membership-table-plus-join`: after every transaction that
 // writes `profile`, `leaderboard_top` holds exactly the identities of the top 100 profiles by
 // rating desc, name asc (UTF-16 code units, the client's order), identity asc. The oracle is
-// `native_host_tests::ladder_oracle`, an independent sort; `top_identities` never checks itself.
+// `native_host_tests::ladder_oracle`, an independent sort; the ladder rule never checks itself.
 // A board that changes no member is written nothing (an unchanged write still reaches every
 // join subscriber), so the write counts below are part of the contract.
 // ===========================================================================
@@ -1643,95 +1643,61 @@ fn a_settle_that_changes_no_membership_writes_nothing_to_the_board_sr4b_1() {
     );
 }
 
-/// `top_identities` returns at most `k` identities in ladder order (rating desc, name asc,
-/// identity asc) for input lengths 0, 1, k and k + 1, for k = 0 and for k above the length,
-/// whatever order the input arrives in. An empty name sorts before "Ann"; the two "Ann" rows at
-/// one rating are ordered by identity.
-///
-/// kills: no truncation to `k`; a `len > k` guard written `>=` (len == k is cut short) or a
-/// panic at k = 0 / an empty input; the rating sorted ascending; the name sorted descending or
-/// ignored; the identity tie-break missing (input order leaks through).
-#[test]
-fn top_identities_lists_at_most_k_in_ladder_order_sr4b_1() {
-    let id = |b: u8| Identity::from_byte_array([b; 32]);
-    // `Profile` is not `Clone`: each fixture row is rebuilt per use.
-    let bob = || sr4b_profile(id(2), "Bob", 1300);
-    let empty = || sr4b_profile(id(5), "", 1200);
-    let ann1 = || sr4b_profile(id(1), "Ann", 1200);
-    let ann3 = || sr4b_profile(id(3), "Ann", 1200);
-    let zoe = || sr4b_profile(id(4), "Zoe", -5);
-    let all = || vec![zoe(), ann3(), bob(), empty(), ann1()];
-    // The ladder: Bob; at 1200 the empty name, then "Ann" ([1; 32] before [3; 32]); Zoe.
-    let ladder = vec![id(2), id(5), id(1), id(3), id(4)];
-    let cases: Vec<(&str, Vec<Profile>, usize, Vec<Identity>)> = vec![
-        ("no profiles", vec![], 3, vec![]),
-        ("one profile", vec![zoe()], 3, vec![id(4)]),
-        (
-            "len == k",
-            vec![ann1(), empty(), bob()],
-            3,
-            ladder[..3].to_vec(),
-        ),
-        (
-            "len == k + 1: the last one is cut",
-            vec![ann3(), ann1(), empty(), bob()],
-            3,
-            ladder[..3].to_vec(),
-        ),
-        ("k = 0", all(), 0, vec![]),
-        ("len == k, all five", all(), 5, ladder.clone()),
-        ("len == k + 1, all five", all(), 4, ladder[..4].to_vec()),
-        ("k above the length", all(), 10, ladder),
-    ];
-    for (label, input, k, want) in cases {
-        assert_eq!(super::top_identities(input, k), want, "{label}");
+// ===========================================================================
+// The ladder rule through `Profile`, and the settle's skip of the membership rescan.
+//
+// `Profile` ranks through game-core's `ladder_order` / `ladder_top` (its `LadderEntry` impl).
+// A settle leaves `leaderboard_top` as it is when the table holds 100 rows and both written
+// rows rank strictly below its last member (`settle_keeps_membership`); every other settle
+// rescans, and the board ends as the oracle's top 100.
+// ===========================================================================
+
+/// Profile rows a settle that keeps the board reads: the two `get_or_init_profile` point finds
+/// (one row each), the two updates (writes, no row handed out), the 100 members' point reads,
+/// plus two rows of slack above the 102 rows the path hands out. A scan of `profile` hands out every row.
+const SKIP_PROFILE_READS: u32 = 2 + 100 + 2;
+
+/// A ranked PvP battle, `player` on side A against `opponent` on side B, that ended with
+/// `outcome`.
+fn ranked_battle(player: Identity, opponent: Identity, outcome: RkOutcome) -> RkBattle {
+    RkBattle {
+        player_identity: player,
+        opponent_identity: opponent,
+        ..sr4b_battle(outcome)
     }
 }
 
-/// Names compare by UTF-16 code units, the order the client's board sorts by: at one rating, a
-/// name opening with the supplementary-plane letter U+1D400 (a surrogate pair from 0xD835)
-/// ranks before one opening with U+FF21 (0xFF21), which UTF-8 byte order and code-point order
-/// both put first. Both are names `validate_name` accepts.
-///
-/// kills: names compared as Rust strings (bytes) or by chars; identity order standing in for
-/// the name order.
-#[test]
-fn top_identities_orders_names_by_utf16_code_units_sr4b_1() {
-    let bold_a = char::from_u32(0x1D400).expect("U+1D400 is a scalar value");
-    let wide_a = char::from_u32(0xFF21).expect("U+FF21 is a scalar value");
-    let supplementary = format!("{bold_a}x");
-    let fullwidth = format!("{wide_a}x");
-    for name in [&supplementary, &fullwidth] {
-        assert_eq!(
-            crate::guards::validate_name(name),
-            Ok(name.clone()),
-            "fixture: {name:?} is a name a player can choose"
-        );
+/// Two distinct entries of `pool` (at least two long), picked by `x` and `y`.
+fn two_of(pool: &[Identity], x: usize, y: usize) -> (Identity, Identity) {
+    let i = x % pool.len();
+    let mut j = y % (pool.len() - 1);
+    if j >= i {
+        j += 1;
     }
-    assert!(
-        fullwidth < supplementary,
-        "fixture: Rust's string order puts the U+FF21 name first, so the case discriminates"
-    );
-    let id = |b: u8| Identity::from_byte_array([b; 32]);
-    let input = vec![
-        sr4b_profile(id(7), &fullwidth, 900),
-        sr4b_profile(id(9), "zz", 900),
-        sr4b_profile(id(8), &supplementary, 900),
-    ];
-    assert_eq!(
-        super::top_identities(input, 3),
-        vec![id(9), id(8), id(7)],
-        "\"zz\" (0x007A), then the U+1D400 name (0xD835), then the U+FF21 name (0xFF21)"
-    );
+    (pool[i], pool[j])
 }
 
-/// A full tie (rating and name) is broken by the identity's value, the big-endian hex order:
-/// two identities whose low and high bytes differ in opposite directions (the raw byte arrays
-/// order them the other way) and two that differ only in the high byte. k = 3 cuts the largest.
+impl RkWorld<'_> {
+    /// Seeds the board with exactly `ids`, whatever the profiles say.
+    fn seed_board(&self, ids: impl IntoIterator<Item = Identity>) {
+        for identity in ids {
+            self.ladder.seed(&LeaderboardTop { identity });
+        }
+    }
+}
+
+/// Through `impl LadderEntry for Profile`, a full tie (rating and name) is ordered by the
+/// identity's value (big-endian hex), not by its little-endian byte array: two identities whose
+/// low and high bytes differ in opposite directions, and two that differ only in the high byte.
+/// Rating descending and then name ascending come through the impl too, each against an
+/// identity (and a win count) that would order the pair the other way.
 ///
-/// kills: identities compared by their little-endian byte array, or by a prefix of it.
+/// kills: `identity()` compared by its byte array (a newtype or a `to_byte_array` key);
+/// `rating()` returning another field (wins, losses) or the sign flipped; `name()` returning a
+/// constant or another row's field; `ladder_top` ignoring the impl's identity.
 #[test]
-fn top_identities_breaks_a_full_tie_by_the_identity_value_sr4b_1() {
+fn a_profile_full_tie_ranks_by_the_identity_value_not_its_bytes_rb156_2() {
+    use std::cmp::Ordering;
     let with = |low: u8, high: u8| {
         let mut b = [0x66; 32];
         b[0] = low;
@@ -1757,21 +1723,859 @@ fn top_identities_breaks_a_full_tie_by_the_identity_value_sr4b_1() {
         byte_order, want,
         "fixture: the raw byte-array order differs from the value order"
     );
-    // `Profile` is not `Clone`: the input is rebuilt per call.
-    let input = || -> Vec<Profile> {
-        ids.iter()
-            .map(|&identity| sr4b_profile(identity, "Twin", 500))
-            .collect()
-    };
-    assert_eq!(
-        super::top_identities(input(), 4),
-        want,
-        "the four tied rows in value order"
+    let twin = |identity: Identity| sr4b_profile(identity, "Twin", 500);
+    let (larger, smaller) = (ids[0], ids[1]);
+    assert!(
+        smaller.to_hex().to_string() < larger.to_hex().to_string() && raw[0] < raw[1],
+        "fixture: `smaller` is the smaller value while its byte array is the larger"
     );
     assert_eq!(
-        super::top_identities(input(), 3),
-        want[..3].to_vec(),
-        "k = 3 cuts the largest value"
+        game_core::ladder_order(&twin(smaller), &twin(larger)),
+        Ordering::Less,
+        "full tie: the smaller identity value ranks above"
+    );
+    assert_eq!(
+        game_core::ladder_order(&twin(larger), &twin(smaller)),
+        Ordering::Greater,
+        "full tie: the larger identity value ranks below"
+    );
+    assert_eq!(
+        game_core::ladder_order(&twin(larger), &twin(larger)),
+        Ordering::Equal,
+        "the same row is Equal"
+    );
+    // `Profile` is not `Clone`: the input is rebuilt per call.
+    let input = || -> Vec<Profile> { ids.iter().map(|&identity| twin(identity)).collect() };
+    let top = |k: usize| -> Vec<Identity> {
+        game_core::ladder_top(input(), k)
+            .into_iter()
+            .map(|p| p.identity)
+            .collect()
+    };
+    assert_eq!(top(4), want, "the four tied rows in value order");
+    assert_eq!(top(3), want[..3].to_vec(), "k = 3 cuts the largest value");
+
+    let id = |b: u8| Identity::from_byte_array([b; 32]);
+    let zed = Profile {
+        wins: 0,
+        ..sr4b_profile(id(9), "Zed", 1300)
+    };
+    let ann = Profile {
+        wins: 5_000,
+        ..sr4b_profile(id(1), "Ann", 1200)
+    };
+    assert_eq!(
+        game_core::ladder_order(&zed, &ann),
+        Ordering::Less,
+        "the higher rating ranks above, against the name, the identity and the wins"
+    );
+    assert_eq!(game_core::ladder_order(&ann, &zed), Ordering::Greater);
+    let ann_level = sr4b_profile(id(9), "Ann", 1200);
+    let bob_level = sr4b_profile(id(1), "Bob", 1200);
+    assert_eq!(
+        game_core::ladder_order(&ann_level, &bob_level),
+        Ordering::Less,
+        "at one rating the earlier name ranks above, against the identity"
+    );
+    assert_eq!(
+        game_core::ladder_order(&bob_level, &ann_level),
+        Ordering::Greater
+    );
+}
+
+/// The skip decision as a table: it keeps the board only when the table holds exactly 100 rows,
+/// a last member is known, and BOTH written rows rank strictly below it. Each boundary key is
+/// probed in both directions: the rating, the name at one rating, the identity value at one
+/// rating and name (identities whose byte arrays order the other way), and a name pair that
+/// UTF-16 code units order against Rust's byte order. Every case also runs with the two rows
+/// swapped: their order does not matter.
+///
+/// kills: a size check written `>=` / `<=` / `!= 0` or dropped; a `None` last member read as
+/// "keep"; only one of the two rows checked (either one); `Equal` read as "below" (a written
+/// row that is the last member); the ladder order reversed; names compared by bytes or
+/// ignored; identities compared by their byte array or ignored.
+#[test]
+fn settle_keeps_membership_only_when_both_rows_rank_below_a_full_boards_last_rb156_1() {
+    let id = |b: u8| Identity::from_byte_array([b; 32]);
+    let last = sr4b_profile(id(0x50), "Mid", 1000);
+    let last_again = sr4b_profile(id(0x50), "Mid", 1000);
+    let low = sr4b_profile(id(0x10), "Low", 900);
+    let lower = sr4b_profile(id(0x11), "Lower", 800);
+    let high = sr4b_profile(id(0x60), "Top", 1100);
+    let higher = sr4b_profile(id(0x61), "Tops", 1200);
+    // One rating as the last member: the name decides, against the identity.
+    let name_after = sr4b_profile(id(0x01), "Mie", 1000);
+    let name_before = sr4b_profile(id(0x7F), "Mic", 1000);
+    // One rating and name: the identity value decides, against the byte array.
+    let bytes = |low: u8, high: u8| {
+        let mut b = [0x5C; 32];
+        b[0] = low;
+        b[31] = high;
+        b
+    };
+    let (big_bytes, small_bytes) = (bytes(0x01, 0x02), bytes(0x02, 0x01));
+    let (big, small) = (
+        Identity::from_byte_array(big_bytes),
+        Identity::from_byte_array(small_bytes),
+    );
+    assert!(
+        small.to_hex().to_string() < big.to_hex().to_string() && big_bytes < small_bytes,
+        "fixture: the value order and the byte-array order disagree"
+    );
+    let last_small = sr4b_profile(small, "Twin", 1000);
+    let twin_big = sr4b_profile(big, "Twin", 1000);
+    let last_big = sr4b_profile(big, "Twin", 1000);
+    let twin_small = sr4b_profile(small, "Twin", 1000);
+    // One rating: UTF-16 puts the U+1D400 name (0xD835) before the U+FF21 name (0xFF21).
+    let bold_a = char::from_u32(0x1D400).expect("U+1D400 is a scalar value");
+    let wide_a = char::from_u32(0xFF21).expect("U+FF21 is a scalar value");
+    let supplementary = format!("{bold_a}x");
+    let fullwidth = format!("{wide_a}x");
+    assert!(
+        fullwidth < supplementary,
+        "fixture: Rust's string order puts the U+FF21 name first, so the cases discriminate"
+    );
+    let last_supp = sr4b_profile(id(0x40), &supplementary, 1000);
+    let wide_row = sr4b_profile(id(0x20), &fullwidth, 1000);
+    let last_wide = sr4b_profile(id(0x22), &fullwidth, 1000);
+    let supp_row = sr4b_profile(id(0x42), &supplementary, 1000);
+
+    // A case: its label, the two written rows, the last member, the member count, the decision.
+    type Case<'a> = (
+        &'a str,
+        &'a Profile,
+        &'a Profile,
+        Option<&'a Profile>,
+        usize,
+        bool,
+    );
+    let cases: Vec<Case<'_>> = vec![
+        (
+            "both below, full table",
+            &low,
+            &lower,
+            Some(&last),
+            100,
+            true,
+        ),
+        (
+            "the first row above",
+            &high,
+            &lower,
+            Some(&last),
+            100,
+            false,
+        ),
+        ("the second row above", &low, &high, Some(&last), 100, false),
+        ("both above", &high, &higher, Some(&last), 100, false),
+        (
+            "a written row is the last member",
+            &last_again,
+            &low,
+            Some(&last),
+            100,
+            false,
+        ),
+        ("99 members", &low, &lower, Some(&last), 99, false),
+        ("0 members", &low, &lower, Some(&last), 0, false),
+        ("0 members, no last", &low, &lower, None, 0, false),
+        ("101 members", &low, &lower, Some(&last), 101, false),
+        ("no last member, 100 rows", &low, &lower, None, 100, false),
+        (
+            "one rating, the later name",
+            &name_after,
+            &low,
+            Some(&last),
+            100,
+            true,
+        ),
+        (
+            "one rating, the earlier name",
+            &name_before,
+            &low,
+            Some(&last),
+            100,
+            false,
+        ),
+        (
+            "full tie, the larger identity value",
+            &twin_big,
+            &low,
+            Some(&last_small),
+            100,
+            true,
+        ),
+        (
+            "full tie, the smaller identity value",
+            &twin_small,
+            &low,
+            Some(&last_big),
+            100,
+            false,
+        ),
+        (
+            "U+FF21 name under a U+1D400 last",
+            &wide_row,
+            &low,
+            Some(&last_supp),
+            100,
+            true,
+        ),
+        (
+            "U+1D400 name over a U+FF21 last",
+            &supp_row,
+            &low,
+            Some(&last_wide),
+            100,
+            false,
+        ),
+    ];
+    for (label, a, b, last_member, members, want) in cases {
+        assert_eq!(
+            super::settle_keeps_membership([a, b], last_member, members),
+            want,
+            "{label}"
+        );
+        assert_eq!(
+            super::settle_keeps_membership([b, a], last_member, members),
+            want,
+            "{label}, rows swapped"
+        );
+    }
+}
+
+/// A settle between two non-members who stay far below the 100th, over 210 profiles, leaves
+/// the board as it is without a scan of `profile`: it writes both profiles (rating and record),
+/// writes nothing to `leaderboard_top`, and hands out at most `SKIP_PROFILE_READS` profile rows
+/// where a scan hands out all 210.
+///
+/// kills: the rescan run on every settle (210 rows read); the skip also skipping the profile
+/// writes; a skip that rewrites the board; the members read through a scan of `profile`.
+#[test]
+fn a_settle_far_below_a_full_board_writes_no_member_and_scans_no_profile_rb156_1() {
+    let fx = rk_fixture();
+    let w = rk_world(&fx);
+    sr4b_seed_fillers(&w, 0, 208, |i| 1500 + (i as i32 * 7) % 50);
+    w.seed_profile(rk_a(), "Alice", 300, 3, 4);
+    w.seed_profile(rk_b(), "Bob", 290, 2, 5);
+    w.seed_true_board();
+    assert_eq!(
+        w.every_profile().len(),
+        210,
+        "fixture: 208 others and the two players"
+    );
+    let before = w.members();
+    assert!(
+        before.len() == SR4B_K && !w.is_member(rk_a()) && !w.is_member(rk_b()),
+        "precondition: a full board holding neither player"
+    );
+    let (won, lost) = game_core::compute_rating_update(300, 290);
+    fx.reset_reads();
+    fx.reset_writes();
+    super::apply_pvp_rating(&fx.ctx(), &sr4b_battle(RkOutcome::SideAWins));
+    assert_eq!(
+        w.profile(rk_a()),
+        Some(("Alice".to_string(), won, 4, 4)),
+        "the winner's rating and win are written"
+    );
+    assert_eq!(
+        w.profile(rk_b()),
+        Some(("Bob".to_string(), lost, 2, 6)),
+        "the loser's rating and loss are written"
+    );
+    assert_eq!(fx.writes_to("profile"), 2, "two profile updates");
+    assert_eq!(w.members(), before, "the board as it is");
+    assert_eq!(w.members(), w.true_top(), "and the true ladder");
+    assert_eq!(
+        fx.writes_to("leaderboard_top"),
+        0,
+        "nothing is written to the board"
+    );
+    let reads = fx.rows_read("profile");
+    assert!(
+        reads <= SKIP_PROFILE_READS,
+        "the settle read {reads} profile rows; a scan reads all 210"
+    );
+}
+
+/// The skip leaves the board as it is rather than recomputing it: a full board that is NOT the
+/// true top 100 (the true 100th swapped for the true 101st) stays exactly as seeded after a
+/// settle whose two non-members stay below its last member, with zero writes, where a rescan
+/// would repair it. The stale board is a test device: within one module version every `profile`
+/// writer leaves the board true, and a full board can differ from the true top only after a
+/// publish that changes the ladder order, which `sync_content` rescans.
+///
+/// kills: the rescan run on every settle (it repairs the board: two writes); the last member
+/// taken from the oracle's order instead of the stored board.
+#[test]
+fn a_skipped_settle_leaves_a_full_board_exactly_as_it_is_rb156_1() {
+    let fx = rk_fixture();
+    let w = rk_world(&fx);
+    sr4b_seed_fillers(&w, 0, 99, |i| 2000 + (i as i32 * 7) % 50);
+    sr4b_seed_fillers(&w, 99, 1, |_| 1800);
+    sr4b_seed_fillers(&w, 100, 1, |_| 1500);
+    w.seed_profile(rk_a(), "Alice", 300, 3, 4);
+    w.seed_profile(rk_b(), "Bob", 290, 2, 5);
+    let (true_100th, true_101st) = (sr4b_filler(99), sr4b_filler(100));
+    w.seed_board((0..99).map(sr4b_filler).chain([true_101st]));
+    let seeded = w.members();
+    assert_eq!(seeded.len(), SR4B_K, "fixture: a full board");
+    assert_ne!(
+        seeded,
+        w.true_top(),
+        "fixture: a rescan would change the board"
+    );
+    let (won, _) = game_core::compute_rating_update(300, 290);
+    assert!(
+        won < 1500,
+        "fixture: the winner stays below the board's last member"
+    );
+    fx.reset_writes();
+    super::apply_pvp_rating(&fx.ctx(), &sr4b_battle(RkOutcome::SideAWins));
+    assert_eq!(
+        w.profile(rk_a()).map(|p| p.1),
+        Some(won),
+        "precondition: the settle wrote the winner's rating"
+    );
+    assert_eq!(w.members(), seeded, "the board exactly as seeded");
+    assert!(
+        w.is_member(true_101st) && !w.is_member(true_100th),
+        "the seeded member stays and the true 100th stays out"
+    );
+    assert_eq!(
+        fx.writes_to("leaderboard_top"),
+        0,
+        "nothing is written to the board"
+    );
+}
+
+/// The skip at the smallest world it can apply to: exactly 102 profiles, the 100 members and
+/// the two players, both far below the 100th. The board stays the true ladder with zero writes.
+///
+/// kills: a skip condition keyed on more profiles than the board plus the two players; a skip
+/// that rewrites the board.
+#[test]
+fn a_skipped_settle_over_exactly_102_profiles_keeps_the_board_rb156_1() {
+    let fx = rk_fixture();
+    let w = rk_world(&fx);
+    sr4b_seed_fillers(&w, 0, 100, |i| 1500 + (i as i32 * 7) % 50);
+    w.seed_profile(rk_a(), "Alice", 300, 3, 4);
+    w.seed_profile(rk_b(), "Bob", 290, 2, 5);
+    w.seed_true_board();
+    assert_eq!(
+        w.every_profile().len(),
+        102,
+        "fixture: 100 members and the two players"
+    );
+    let before = w.members();
+    fx.reset_writes();
+    super::apply_pvp_rating(&fx.ctx(), &sr4b_battle(RkOutcome::SideBWins));
+    let (won, lost) = game_core::compute_rating_update(290, 300);
+    assert_eq!(
+        (
+            w.profile(rk_b()).map(|p| p.1),
+            w.profile(rk_a()).map(|p| p.1)
+        ),
+        (Some(won), Some(lost)),
+        "precondition: the settle wrote both ratings"
+    );
+    assert_eq!(w.members(), before, "the board as it is");
+    assert_eq!(w.members(), w.true_top(), "and the true ladder");
+    assert_eq!(
+        fx.writes_to("leaderboard_top"),
+        0,
+        "nothing is written to the board"
+    );
+}
+
+/// A non-member winner rising above the 100th enters: 99 far above, a filler the 100th at
+/// 1010, both players at 1000. The winner's 1016 passes the 100th, the loser's 984 does not:
+/// one delete (the filler) and one insert (the winner).
+///
+/// kills: a decision that checks only the loser; a skip whenever neither written row is a
+/// member.
+#[test]
+fn a_non_member_winner_rising_above_the_100th_enters_rb156_1() {
+    let fx = rk_fixture();
+    let w = rk_world(&fx);
+    let cut = sr4b_filler(99);
+    let (won, lost) = game_core::compute_rating_update(1000, 1000);
+    assert!(
+        won > 1010 && lost < 1010,
+        "fixture: only the winner passes 1010"
+    );
+    sr4b_seed_fillers(&w, 0, 99, |i| 2000 + (i as i32 * 7) % 50);
+    w.seed_profile(cut, "Kit", 1010, 4, 4);
+    w.seed_profile(rk_a(), "Alice", 1000, 3, 3);
+    w.seed_profile(rk_b(), "Bob", 1000, 3, 3);
+    sr4b_seed_fillers(&w, 100, 2, |i| 300 - i as i32);
+    w.seed_true_board();
+    assert!(
+        w.is_member(cut) && !w.is_member(rk_a()) && !w.is_member(rk_b()),
+        "precondition: the filler is the 100th, neither player a member"
+    );
+    fx.reset_writes();
+    super::apply_pvp_rating(&fx.ctx(), &sr4b_battle(RkOutcome::SideAWins));
+    assert_eq!(w.members(), w.true_top(), "the board is the true ladder");
+    assert!(w.is_member(rk_a()), "the winner entered");
+    assert!(
+        !w.is_member(cut) && !w.is_member(rk_b()),
+        "the 100th left, the loser stays out"
+    );
+    assert_eq!(
+        fx.writes_to("leaderboard_top"),
+        2,
+        "one delete and one insert"
+    );
+}
+
+/// A brand-new loser enters a full low-rated board while the winner stays out: 100 members at
+/// 400..449, a non-member at 100 beats a player with no profile, who starts at 1000 and loses
+/// 31 to 969, still above every member; the winner's 131 stays below. One delete (the 100th)
+/// and one insert (the loser).
+///
+/// kills: a decision that checks only the winner; the loser's row read before its insert.
+#[test]
+fn a_new_loser_still_above_a_low_board_enters_rb156_1() {
+    let fx = rk_fixture();
+    let w = rk_world(&fx);
+    let winner = sr4b_filler(100);
+    let (won, lost) = game_core::compute_rating_update(100, game_core::INITIAL_RATING);
+    assert!(
+        lost > 449 && won < 400,
+        "fixture: the loser above the board, the winner below"
+    );
+    sr4b_seed_fillers(&w, 0, 100, |i| 400 + (i as i32 * 7) % 50);
+    sr4b_seed_fillers(&w, 100, 2, |i| 200 - 100 * (i as i32 - 99));
+    assert_eq!(
+        w.profile(winner).map(|p| p.1),
+        Some(100),
+        "fixture: the winner at 100"
+    );
+    w.seed_true_board();
+    assert!(
+        w.profile(rk_b()).is_none() && !w.is_member(winner),
+        "precondition: the loser has no profile, the winner is no member"
+    );
+    fx.reset_writes();
+    super::apply_pvp_rating(
+        &fx.ctx(),
+        &ranked_battle(winner, rk_b(), RkOutcome::SideAWins),
+    );
+    assert_eq!(
+        w.profile(rk_b()).map(|p| p.1),
+        Some(lost),
+        "precondition: the loser at {lost}"
+    );
+    assert_eq!(w.members(), w.true_top(), "the board is the true ladder");
+    assert!(w.is_member(rk_b()), "the new loser entered");
+    assert!(!w.is_member(winner), "the winner stays out");
+    assert_eq!(
+        fx.writes_to("leaderboard_top"),
+        2,
+        "one delete and one insert"
+    );
+}
+
+/// Two brand-new players enter a full low-rated board together: 1016 and 984 both rank above
+/// every member at 400..449. Two deletes and two inserts.
+///
+/// kills: a rescan that inserts only one entrant; no rescan when neither written row is a
+/// member.
+#[test]
+fn two_new_players_both_enter_a_low_board_rb156_1() {
+    let fx = rk_fixture();
+    let w = rk_world(&fx);
+    let (won, lost) =
+        game_core::compute_rating_update(game_core::INITIAL_RATING, game_core::INITIAL_RATING);
+    assert!(lost > 449 && won > 449, "fixture: both above the board");
+    sr4b_seed_fillers(&w, 0, 100, |i| 400 + (i as i32 * 7) % 50);
+    sr4b_seed_fillers(&w, 100, 2, |i| 200 - 100 * (i as i32 - 99));
+    w.seed_true_board();
+    fx.reset_writes();
+    super::apply_pvp_rating(&fx.ctx(), &sr4b_battle(RkOutcome::SideAWins));
+    assert_eq!(
+        w.every_profile().len(),
+        104,
+        "precondition: both players inserted"
+    );
+    assert_eq!(w.members(), w.true_top(), "the board is the true ladder");
+    assert!(w.is_member(rk_a()) && w.is_member(rk_b()), "both entered");
+    assert_eq!(
+        fx.writes_to("leaderboard_top"),
+        4,
+        "two deletes and two inserts"
+    );
+}
+
+/// A member loses to another member and falls below the 101st: 98 far above, both players
+/// members (1300, the 100th at 1210), a filler the 101st at 1200. The loser's 1197 drops under
+/// it: one delete (the loser) and one insert (the 101st).
+///
+/// kills: a skip when the written rows were members; a rescan that only inserts.
+#[test]
+fn a_member_losing_to_a_member_below_the_101st_swaps_it_out_rb156_1() {
+    let fx = rk_fixture();
+    let w = rk_world(&fx);
+    let next = sr4b_filler(98);
+    let (won, lost) = game_core::compute_rating_update(1300, 1210);
+    assert!(
+        lost < 1200 && won > 1200,
+        "fixture: the loser drops under the 101st"
+    );
+    sr4b_seed_fillers(&w, 0, 98, |i| 2000 + (i as i32 * 7) % 50);
+    w.seed_profile(rk_a(), "Alice", 1300, 5, 1);
+    w.seed_profile(rk_b(), "Bob", 1210, 4, 2);
+    w.seed_profile(next, "Kit", 1200, 2, 2);
+    sr4b_seed_fillers(&w, 99, 3, |i| 300 - i as i32);
+    w.seed_true_board();
+    assert!(
+        w.is_member(rk_a()) && w.is_member(rk_b()) && !w.is_member(next),
+        "precondition: both players members, the filler the 101st"
+    );
+    fx.reset_writes();
+    super::apply_pvp_rating(&fx.ctx(), &sr4b_battle(RkOutcome::SideAWins));
+    assert_eq!(w.members(), w.true_top(), "the board is the true ladder");
+    assert!(
+        !w.is_member(rk_b()) && w.is_member(next),
+        "the loser out, the 101st in"
+    );
+    assert!(w.is_member(rk_a()), "the winner stays");
+    assert_eq!(
+        fx.writes_to("leaderboard_top"),
+        2,
+        "one delete and one insert"
+    );
+}
+
+/// A member loses and stays a member: 98 far above, both players members (1300, 1250), the
+/// rest at 300 and below. The loser's 1236 keeps its place; the board is unchanged, equals the
+/// oracle, and takes zero writes.
+///
+/// kills: a rescan that rewrites the board; a settle that drops a written member.
+#[test]
+fn a_member_losing_but_staying_a_member_writes_nothing_rb156_1() {
+    let fx = rk_fixture();
+    let w = rk_world(&fx);
+    let (_, lost) = game_core::compute_rating_update(1300, 1250);
+    assert!(lost > 300, "fixture: the loser stays above the non-members");
+    sr4b_seed_fillers(&w, 0, 98, |i| 2000 + (i as i32 * 7) % 50);
+    w.seed_profile(rk_a(), "Alice", 1300, 5, 1);
+    w.seed_profile(rk_b(), "Bob", 1250, 4, 2);
+    sr4b_seed_fillers(&w, 98, 4, |i| 300 - i as i32);
+    w.seed_true_board();
+    let before = w.members();
+    assert!(
+        w.is_member(rk_a()) && w.is_member(rk_b()),
+        "precondition: both members"
+    );
+    fx.reset_writes();
+    super::apply_pvp_rating(&fx.ctx(), &sr4b_battle(RkOutcome::SideAWins));
+    assert_eq!(w.members(), before, "the membership is unchanged");
+    assert_eq!(w.members(), w.true_top(), "and the true ladder");
+    assert_eq!(
+        fx.writes_to("leaderboard_top"),
+        0,
+        "nothing is written to the board"
+    );
+}
+
+/// A member wins against the 101st: the 100th (1000) beats the 101st (995); the winner rises
+/// to 1016, the loser falls to 979. The board is unchanged, equals the oracle, zero writes.
+///
+/// kills: a settle that drops or re-inserts a written member; a rescan that rewrites the board.
+#[test]
+fn a_member_winning_keeps_the_board_rb156_1() {
+    let fx = rk_fixture();
+    let w = rk_world(&fx);
+    sr4b_seed_fillers(&w, 0, 99, |i| 2000 + (i as i32 * 7) % 50);
+    w.seed_profile(rk_a(), "Alice", 1000, 1, 1);
+    w.seed_profile(rk_b(), "Bob", 995, 1, 1);
+    sr4b_seed_fillers(&w, 99, 2, |i| 300 - i as i32);
+    w.seed_true_board();
+    let before = w.members();
+    assert!(
+        w.is_member(rk_a()) && !w.is_member(rk_b()),
+        "precondition: the winner the 100th, the loser the 101st"
+    );
+    fx.reset_writes();
+    super::apply_pvp_rating(&fx.ctx(), &sr4b_battle(RkOutcome::SideAWins));
+    assert_eq!(w.members(), before, "the membership is unchanged");
+    assert_eq!(w.members(), w.true_top(), "and the true ladder");
+    assert_eq!(
+        fx.writes_to("leaderboard_top"),
+        0,
+        "nothing is written to the board"
+    );
+}
+
+/// A short table rescans even when both written rows rank below its last member: 99 members
+/// far above, two new players. The winner (1016) takes the 100th place, the loser (984) is the
+/// 101st: one insert, and the board holds 100.
+///
+/// kills: the size check dropped or written `>= 99` (the skip leaves 99 members); a rescan that
+/// inserts both.
+#[test]
+fn a_settle_over_a_short_board_fills_it_to_the_true_100_rb156_1() {
+    let fx = rk_fixture();
+    let w = rk_world(&fx);
+    sr4b_seed_fillers(&w, 0, 99, |i| 2000 + (i as i32 * 7) % 50);
+    w.seed_true_board();
+    assert_eq!(w.members().len(), 99, "precondition: a board of 99");
+    fx.reset_writes();
+    super::apply_pvp_rating(&fx.ctx(), &sr4b_battle(RkOutcome::SideAWins));
+    assert_eq!(w.members(), w.true_top(), "the board is the true ladder");
+    assert_eq!(w.members().len(), 100, "the board holds 100");
+    assert!(
+        w.is_member(rk_a()) && !w.is_member(rk_b()),
+        "the winner in, the loser out"
+    );
+    assert_eq!(fx.writes_to("leaderboard_top"), 1, "one insert");
+}
+
+/// The first settle over an empty board (as after a publish) and 152 profiles fills it with
+/// the true top 100: 100 inserts.
+///
+/// kills: a skip on an empty board; a rescan capped below 100.
+#[test]
+fn a_settle_over_an_empty_board_fills_it_with_the_true_100_rb156_1() {
+    let fx = rk_fixture();
+    let w = rk_world(&fx);
+    sr4b_seed_fillers(&w, 0, 150, |i| 800 + (i as i32 * 13) % 400);
+    w.seed_profile(rk_a(), "Alice", 1000, 0, 0);
+    w.seed_profile(rk_b(), "Bob", 1000, 0, 0);
+    assert!(w.members().is_empty(), "precondition: an empty board");
+    fx.reset_writes();
+    super::apply_pvp_rating(&fx.ctx(), &sr4b_battle(RkOutcome::SideAWins));
+    assert_eq!(w.members(), w.true_top(), "the board is the true ladder");
+    assert_eq!(w.members().len(), 100, "the board holds 100");
+    assert_eq!(fx.writes_to("leaderboard_top"), 100, "100 inserts");
+}
+
+/// A board row whose `profile` row is missing makes the settle rescan, even though both players
+/// stay far below every stored member: the dangling member leaves and the best non-member
+/// enters, one delete and one insert.
+///
+/// kills: a last member taken over only the members that have a profile row (the skip keeps
+/// the dangling member); a missing profile read as a member ranking last.
+#[test]
+fn a_settle_over_a_board_with_a_dangling_member_rescans_rb156_1() {
+    let fx = rk_fixture();
+    let w = rk_world(&fx);
+    let (dangling, best_outside) = (sr4b_filler(0), sr4b_filler(100));
+    sr4b_seed_fillers(&w, 0, 100, |i| 2000 + (i as i32 * 7) % 50);
+    w.seed_true_board();
+    sr4b_seed_fillers(&w, 100, 5, |i| 1100 - i as i32);
+    w.seed_profile(rk_a(), "Alice", 300, 3, 4);
+    w.seed_profile(rk_b(), "Bob", 290, 2, 5);
+    assert_eq!(
+        w.profiles.remove(dangling),
+        1,
+        "fixture: one member's profile row removed"
+    );
+    assert!(
+        w.is_member(dangling) && w.members().len() == SR4B_K,
+        "precondition: a full board holding a member with no profile row"
+    );
+    fx.reset_writes();
+    super::apply_pvp_rating(&fx.ctx(), &sr4b_battle(RkOutcome::SideAWins));
+    assert_eq!(w.members(), w.true_top(), "the board is the true ladder");
+    assert!(!w.is_member(dangling), "the dangling member left");
+    assert!(w.is_member(best_outside), "the best non-member entered");
+    assert_eq!(
+        fx.writes_to("leaderboard_top"),
+        2,
+        "one delete and one insert"
+    );
+}
+
+/// A rating tie at the 100th decided by the winner's refreshed name: the winner's stored
+/// profile name is "Zara", its live `player` name "Alice"; the 100th, "Bea", sits at the
+/// winner's post-settle rating. "Alice" ranks before "Bea" (the stored "Zara" would not), so
+/// the winner enters: one delete and one insert.
+///
+/// kills: the decision made on the stored row instead of the written one (the skip keeps
+/// "Bea" and leaves the winner out).
+#[test]
+fn a_tie_at_the_100th_won_by_the_refreshed_name_enters_rb156_1() {
+    let fx = rk_fixture();
+    let w = rk_world(&fx);
+    let cut = sr4b_filler(99);
+    let (won, lost) = game_core::compute_rating_update(1000, 1000);
+    let [live, cut_name, stored] = std::hint::black_box(["Alice", "Bea", "Zara"]);
+    assert!(
+        live < cut_name && cut_name < stored && lost < won,
+        "fixture: the refreshed name ranks before the 100th, the stored one after"
+    );
+    sr4b_seed_fillers(&w, 0, 99, |i| 2000 + (i as i32 * 7) % 50);
+    w.seed_profile(cut, cut_name, won, 4, 4);
+    w.seed_profile(rk_a(), stored, 1000, 3, 3);
+    w.seed_profile(rk_b(), "Bob", 1000, 3, 3);
+    sr4b_seed_fillers(&w, 100, 2, |i| 300 - i as i32);
+    w.seed_true_board();
+    assert!(
+        w.is_member(cut) && !w.is_member(rk_a()) && w.name(rk_a()).as_deref() == Some(live),
+        "precondition: \"Bea\" is the 100th, the winner no member, its live name \"Alice\""
+    );
+    fx.reset_writes();
+    super::apply_pvp_rating(&fx.ctx(), &sr4b_battle(RkOutcome::SideAWins));
+    assert_eq!(
+        w.profile(rk_a()).map(|p| (p.0, p.1)),
+        Some((live.to_string(), won)),
+        "precondition: the written row carries the refreshed name at {won}"
+    );
+    assert_eq!(w.members(), w.true_top(), "the board is the true ladder");
+    assert!(
+        w.is_member(rk_a()) && !w.is_member(cut),
+        "the winner in, \"Bea\" out"
+    );
+    assert_eq!(
+        fx.writes_to("leaderboard_top"),
+        2,
+        "one delete and one insert"
+    );
+}
+
+/// A rating tie at the 100th lost by the winner's refreshed name: the stored "Aaron" would rank
+/// before the 100th "Ali", the live "Alice" ranks after it. Over 210 profiles the settle keeps
+/// the board without a scan: zero writes, at most `SKIP_PROFILE_READS` profile rows read, and
+/// the board still the oracle's top 100.
+///
+/// kills: the decision made on the stored row instead of the written one (it rescans: 210 rows
+/// read); names compared after the identity.
+#[test]
+fn a_tie_at_the_100th_lost_by_the_refreshed_name_keeps_the_board_rb156_1() {
+    let fx = rk_fixture();
+    let w = rk_world(&fx);
+    let cut = sr4b_filler(99);
+    let (won, _) = game_core::compute_rating_update(1000, 1000);
+    let [stored, cut_name, live] = std::hint::black_box(["Aaron", "Ali", "Alice"]);
+    assert!(
+        stored < cut_name && cut_name < live,
+        "fixture: the stored name ranks before the 100th, the refreshed one after"
+    );
+    sr4b_seed_fillers(&w, 0, 99, |i| 2000 + (i as i32 * 7) % 50);
+    w.seed_profile(cut, cut_name, won, 4, 4);
+    w.seed_profile(rk_a(), stored, 1000, 3, 3);
+    w.seed_profile(rk_b(), "Bob", 1000, 3, 3);
+    sr4b_seed_fillers(&w, 100, 108, |i| 300 - (i as i32 % 50));
+    w.seed_true_board();
+    assert_eq!(w.every_profile().len(), 210, "fixture: 210 profiles");
+    let before = w.members();
+    assert!(
+        w.is_member(cut) && !w.is_member(rk_a()) && w.name(rk_a()).as_deref() == Some(live),
+        "precondition: \"Ali\" is the 100th, the winner no member, its live name \"Alice\""
+    );
+    fx.reset_reads();
+    fx.reset_writes();
+    super::apply_pvp_rating(&fx.ctx(), &sr4b_battle(RkOutcome::SideAWins));
+    assert_eq!(
+        w.profile(rk_a()).map(|p| (p.0, p.1)),
+        Some((live.to_string(), won)),
+        "precondition: the written row carries the refreshed name at {won}"
+    );
+    assert_eq!(w.members(), before, "the board as it is");
+    assert_eq!(w.members(), w.true_top(), "and the true ladder");
+    assert_eq!(
+        fx.writes_to("leaderboard_top"),
+        0,
+        "nothing is written to the board"
+    );
+    let reads = fx.rows_read("profile");
+    assert!(
+        reads <= SKIP_PROFILE_READS,
+        "the settle read {reads} profile rows; a scan reads all 210"
+    );
+}
+
+/// Over random settle sequences near the 100th place the board equals the oracle's top 100
+/// after every settle. Each case seeds 100 profiles at 1000..1024 and 4..12 more at 952..1000
+/// (names from a small pool, so rating, name and identity ties occur), seeds the true board,
+/// then plays up to 16 settles: a third between two non-members, a third between a non-member
+/// and anyone, a third between anyone (brand-new identities included), the winner's side
+/// random. The run must reach both a kept board (at most `SKIP_PROFILE_READS` profile rows read)
+/// and a rescan.
+///
+/// kills: a skip on a written row that ranks above the last member, or on a written member; a
+/// last member computed off by one place or from the pre-settle rows; any order key compared
+/// the wrong way at the boundary; the rescan run on every settle (no kept board reached).
+#[test]
+fn after_every_settle_near_the_100th_the_board_is_the_true_top_100_rb156_1() {
+    use proptest::prelude::*;
+    use std::cell::Cell;
+    const NAMES: [&str; 4] = ["Ivy", "Oak", "ivy", ""];
+    let (kept, rescanned) = (Cell::new(0u32), Cell::new(0u32));
+    let config = ProptestConfig {
+        cases: 48,
+        rng_seed: proptest::test_runner::RngSeed::Fixed(156),
+        failure_persistence: None,
+        max_shrink_iters: 256,
+        ..ProptestConfig::default()
+    };
+    proptest!(config, |(
+        member_offsets in prop::collection::vec(0i32..=24, 100),
+        tail_offsets in prop::collection::vec(0i32..=48, 4..=12),
+        names in prop::collection::vec(0usize..NAMES.len(), 112),
+        settles in prop::collection::vec(
+            (0u8..3, any::<usize>(), any::<usize>(), any::<bool>()),
+            1..=16,
+        ),
+    )| {
+        let fx = rk_fixture();
+        let w = rk_world(&fx);
+        let seeded = 100 + tail_offsets.len();
+        for i in 0..seeded {
+            let rating = if i < 100 {
+                1000 + member_offsets[i]
+            } else {
+                1000 - tail_offsets[i - 100]
+            };
+            w.seed_profile(sr4b_filler(i), NAMES[names[i]], rating, 0, 0);
+        }
+        w.seed_true_board();
+        let newcomers = [rk_a(), rk_b(), sr4b_filler(200), sr4b_filler(201)];
+        for (step, (mode, x, y, side_a)) in settles.into_iter().enumerate() {
+            let ladder = ladder_oracle(&w.profiles.rows(), usize::MAX);
+            let outside = &ladder[SR4B_K..];
+            let mut anyone = ladder.clone();
+            for n in newcomers {
+                if !anyone.contains(&n) {
+                    anyone.push(n);
+                }
+            }
+            let (player, opponent) = match mode {
+                0 => two_of(outside, x, y),
+                1 => {
+                    let first = outside[x % outside.len()];
+                    let others: Vec<Identity> =
+                        anyone.iter().copied().filter(|&id| id != first).collect();
+                    (first, others[y % others.len()])
+                }
+                _ => two_of(&anyone, x, y),
+            };
+            let outcome = if side_a { RkOutcome::SideAWins } else { RkOutcome::SideBWins };
+            fx.reset_reads();
+            super::apply_pvp_rating(&fx.ctx(), &ranked_battle(player, opponent, outcome));
+            if fx.rows_read("profile") <= SKIP_PROFILE_READS {
+                kept.set(kept.get() + 1);
+            } else {
+                rescanned.set(rescanned.get() + 1);
+            }
+            prop_assert_eq!(
+                w.members(),
+                w.true_top(),
+                "settle {} ({:?} vs {:?}): the board is the true ladder",
+                step,
+                player,
+                opponent
+            );
+        }
+    });
+    assert!(
+        kept.get() > 0 && rescanned.get() > 0,
+        "the run reached {} kept boards and {} rescans; it must reach both",
+        kept.get(),
+        rescanned.get()
     );
 }
 
