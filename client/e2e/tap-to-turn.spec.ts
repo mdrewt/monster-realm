@@ -85,6 +85,8 @@ interface Hook {
   /** What the last frame drew: each entity's position and the facing it was drawn with. */
   rendered: { entityId: string; x: number; y: number; facing: string }[];
   moveEvents: (entityId: string) => MoveEventObs[];
+  /** The last frame's account of a drawn remote: `branch` is what set its position. */
+  why: (entityId: string) => { branch: string } | null;
   /** `watcher`: the renderer that draws remotes ('on': the watcher). */
   clock: () => { watcher: 'on' | 'off' };
   /** The query sets the connection holds (net/worldScope.ts `describeScope`): `settled` while the
@@ -130,6 +132,12 @@ interface WatchSample {
   facing: string;
   rx: number;
   ry: number;
+}
+
+/** One animation frame of the turn-in-place watcher sample, with the branch that set the drawn
+ *  position (`why(id).branch`; null when the frame has no account for the remote). */
+interface TurnSample extends WatchSample {
+  branch: string | null;
 }
 
 /** The corridor row and its walkable span (WORLD FACTS). */
@@ -787,10 +795,10 @@ test.describe('np-c2 — a press of a direction the character does not face turn
       );
 
       // B's recorder, armed before A's first key: per animation frame, its row for A and the
-      // position it drew A at.
+      // position it drew A at, and the branch that set that position.
       await b.evaluate((id: string) => {
         const w = window as unknown as HookWindow & {
-          __turnEnd: WatchSample[];
+          __turnEnd: TurnSample[];
           __turnRec: boolean;
         };
         w.__turnEnd = [];
@@ -808,6 +816,7 @@ test.describe('np-c2 — a press of a direction the character does not face turn
               facing: c.facing,
               rx: r.x,
               ry: r.y,
+              branch: g.why(id)?.branch ?? null,
             });
           }
           requestAnimationFrame(sample);
@@ -886,7 +895,7 @@ test.describe('np-c2 — a press of a direction the character does not face turn
         )
         .toBe(aFacing);
       const samples = await b.evaluate(() => {
-        const w = window as unknown as { __turnEnd: WatchSample[]; __turnRec: boolean };
+        const w = window as unknown as { __turnEnd: TurnSample[]; __turnRec: boolean };
         w.__turnRec = false;
         return w.__turnEnd.slice();
       });
@@ -937,10 +946,22 @@ test.describe('np-c2 — a press of a direction the character does not face turn
           })
           .map((p) => p.v.toFixed(6)),
       );
+      // B either slides A between tiles or places it (the watcher's place branch).
+      const branches = [...new Set(samples.map((s) => s.branch))];
       expect(
-        fractional.size,
-        'ANTI-VACUITY: B drew A between tiles (3 distinct positions or more)',
-      ).toBeGreaterThanOrEqual(3);
+        fractional.size >= 3 || samples.some((s) => s.branch === 'place'),
+        `ANTI-VACUITY: B drew A between tiles (3 distinct positions or more) or placed it: ` +
+          `${fractional.size} fractional positions, branches ${JSON.stringify(branches)}`,
+      ).toBe(true);
+      // The recorded window covers the move: a frame on the spawn tile before the first at rest.
+      const firstSpawn = samples.findIndex(
+        (s) => Math.abs(s.rx - SPAWN.x) <= ON_TILE_EPS && Math.abs(s.ry - SPAWN.y) <= ON_TILE_EPS,
+      );
+      expect(
+        firstSpawn >= 0 && firstRest > firstSpawn,
+        `ANTI-VACUITY: B drew A on ${tileName(SPAWN)} (frame ${firstSpawn}) before at rest on ` +
+          `${tileName(rest)} (frame ${firstRest})`,
+      ).toBe(true);
     } finally {
       await browser.close();
     }
