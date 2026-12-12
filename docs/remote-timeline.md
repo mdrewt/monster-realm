@@ -5,8 +5,9 @@ build as it ships, measured with a two-browser rig that later changes are compar
 that screen draws through a turn, a stop, a stalled uplink and a zone of fifteen walkers; and
 two gates for changing it: a public intent event, and confirmed reads. The probes, the bots,
 the per-input event table of "A per-zone filtered subscription delivers" and the `Accept` build
-of "Move events: measured, not in use" are scratch builds ("How to repeat"). The module's own
-`move_event` table ships, and publishes nothing while the build runs `Tick`.
+of "Move events: measured, in use" are scratch builds ("How to repeat"). The module's own
+`move_event` table ships, and the build runs `Accept`, so it publishes a row for each change of
+input.
 
 - From rest on a local link, B's screen first moves the walker 132 to 141 ms after A's keydown
   on average (60 and 30 Hz) and 272 ms at worst. With 100 ms added each way it is 333 to 336 ms
@@ -64,15 +65,16 @@ of "Move events: measured, not in use" are scratch builds ("How to repeat"). The
   against 772 to 988 ms. Stand-stills a walk are the base's own on the same rig at the same time
   (1.013 against 1.016 of 50 ms or more, 0.792 against 0.794 of 100 ms or more; "A release is
   sent").
-- A sender that sends a held walk's steps at the end of the own slide, to a server that applies
-  each step when it accepts it, is built and not in use ("The cadence sender: measured, not in
-  use"). With both, B draws no walk of 1,900 past its corner and the server refuses none of
-  their inputs; on the links of 40 to 120 ms and 20 to 140 ms B is shown 1.23 to 1.83
-  stand-stills of 100 ms or more a walk against 0.35 to 0.40.
+- The build sends a held walk's steps at the end of the own slide, to a server that applies
+  each step when it accepts it ("The cadence sender: measured, in use"). With both, B draws no
+  walk of 1,900 past its corner and the server refuses none of their inputs; on the links of 40
+  to 120 ms and 20 to 140 ms B is shown 1.23 to 1.83 stand-stills of 100 ms or more a walk
+  against 0.35 to 0.40 under `Tick` and the ack-paced sender, a cost the game owner accepted
+  (decision issue monster-realm#977).
 
-- The module publishes a `move_event` row for each change in a character's input where an input
-  is applied when it is accepted, which the build does not do ("Move events: measured, not in
-  use"). On a scratch build that does, a subscriber in a zone of 50 downloads 3.8 to 3.9 KB/s
+- The module publishes a `move_event` row for each change in a character's input, as the build
+  applies each input when it accepts it ("Move events: measured, in use"). On a scratch build
+  of that module, a subscriber in a zone of 50 downloads 3.8 to 3.9 KB/s
   with 15 walking and 10.5 to 10.7 KB/s with 48, each walker turning back once a second; 48
   tap-walking bots cost it 27.6 KB/s.
 
@@ -94,7 +96,7 @@ no drawn position.
 "A release is sent" was measured on 2026-12-06 (UTC) on the same machine at the slice's commit
 `9ea794a0` and its base `38d570aa`.
 
-"Move events: measured, not in use" was measured on 2026-12-11 on the same machine with the
+"Move events: measured, in use" was measured on 2026-12-11 on the same machine with the
 module at commit `ae744f0b`.
 
 ## The rig
@@ -1135,13 +1137,13 @@ east on the page. 61 of 200 presses at 150 ms each way stand still 100 ms or mor
 rates. The one change the slice makes to the own avatar's sends is one `release_move` at the
 last key up.
 
-## Applied at accept: measured, not in use
+## Applied at accept: measured, in use
 
-The module holds a second way to apply a movement input: the reducer call that accepts it
-applies it and dates it into a slot (`game_core::next_slot`), and the tick publishes the result
-(`game_core::MOVE_APPLY = Accept`; `ARCHITECTURE.md`, "Movement"). The build runs
-`MOVE_APPLY = Tick`, where the tick applies one queued input per character. This section is the
-run that decided that: the extended probe's walk with a turn, with the base build (`14f936cb`)
+The module holds two ways to apply a movement input. The build runs `MOVE_APPLY = Accept`: the
+reducer call that accepts an input applies it and dates it into a slot
+(`game_core::next_slot`), and the tick publishes the result (`ARCHITECTURE.md`, "Movement").
+Under `MOVE_APPLY = Tick` the tick applies one queued input per character. This section is the
+run that kept `Tick` while the client sent one step at a time: the extended probe's walk with a turn, with the base build (`14f936cb`)
 and a build of the same module with `Accept` side by side on one rig, same seeds, same load, 125
 walks a cell, 2026-12-10. The client is the same in both: one step in flight, and a second on a
 slow link.
@@ -1202,13 +1204,13 @@ fifteen walkers, and the door, encounter and burst rows, which are not in the ri
 waits on a client that sends a held walk's steps by the slide's end and not by the
 acknowledgement; that client and its run are the next section.
 
-## The cadence sender: measured, not in use
+## The cadence sender: measured, in use
 
-The client holds a second sender behind a build flag (`VITE_MR_MOVE_SENDER=cadence`;
-`ARCHITECTURE.md`, "Client"): a press sends its `Face`, and a held key sends one `Step` on the
-frame the own predicted slide ends, with at most two `Step` calls and three inputs whose reducer
-promise has not settled. It is made for `MOVE_APPLY = Accept`. The build runs the ack-paced
-sender and `Tick`. This section is the run that decided that: the walk with a turn, with the
+The client's default sender (`VITE_MR_MOVE_SENDER` unset or `cadence`; `ARCHITECTURE.md`,
+"Client"): a press sends its `Face`, and a held key sends one `Step` on the frame the own
+predicted slide ends, with at most two `Step` calls and three inputs whose reducer promise has
+not settled. It is made for `MOVE_APPLY = Accept`, and the build runs both; `ack` selects the
+ack-paced sender. This section is the run that decided it: the walk with a turn, with the
 base (`d2573ed1`: `Tick`, the ack-paced sender) and a build with both switches turned
 (`Accept`, the cadence sender) as pairs of processes on one rig, same seeds, same load, 125
 walks a cell, 2026-12-11 (decision issue monster-realm#977). "Both" below is that second build.
@@ -1293,7 +1295,8 @@ the turn's 150 ms, where the base has 5.1 to 7.6 a walk on the uneven links and 
 at 150 ms each way. At 250 ms each way both stand still nine times a walk (9.0 against 9.5):
 two unsettled steps cover a round trip of 400 ms, and this one is 500 ms.
 
-On B's screen it is the worse one, and that is why it is not in use.
+On B's screen it is the worse one; the game owner accepted that cost and turned both switches
+on (decision issue monster-realm#977).
 
 - **Uneven links.** B is shown 1.23 to 1.83 stand-stills of 100 ms or more a walk against 0.35
   to 0.40, more than its own count in 43 to 69 of 125 walks against none, the longest 633 to
@@ -1354,7 +1357,7 @@ Medians of each cell, base then pair.
 
 The own first pixel of a press is where it was: 23 to 24 ms at 60 Hz and 46 to 52 ms at 30 Hz.
 The probe of `docs/send-pipeline-depth.md` on the same build is in that document ("The cadence
-sender: measured, not in use"): no teleport in 1,300 presses, no second direction refused in
+sender: measured, in use"): no teleport in 1,300 presses, no second direction refused in
 480, no pause at a walk's start at 150 ms each way in 200, 5.00 tiles a second from 75 to
 150 ms each way. `client/e2e/tap-to-turn.spec.ts` passes 40 of 40 on the build
 (`--repeat-each=10`).
@@ -1553,14 +1556,14 @@ which everyone walks, the same numbers give the other answer.
 
 `intent-event: go`
 
-## Move events: measured, not in use
+## Move events: measured, in use
 
 The module holds a public event table, `move_event`, and publishes one row for each change in a
 character's input when it accepts the input: the first move after rest, a move in another
 direction, a turn, the first bump of a run, a jump and a stop. A steady step and a steady bump
 publish nothing (`ARCHITECTURE.md`, "Movement"; `game-core/src/move_event.rs`). Rows are
 published only where an input is applied when it is accepted (`MOVE_APPLY = Accept`). The build
-runs `Tick`, so it publishes none; the client subscribes each wanted zone's events beside its
+runs `Accept`, so it publishes them; the client subscribes each wanted zone's events beside its
 rows and keeps the newest eight a character, and draws nothing from them. This section is the
 run on a scratch build of the slice's module with `MOVE_APPLY` set to `Accept` ("How to
 repeat"), 2026-12-11, the module at commit `ae744f0b`. The rule changed after it in two cases
@@ -1619,9 +1622,9 @@ the event (2,423 and 6,272 B/s without), 15.0 and 48.0 event rows a second, no i
   that publishes one a second adds 89 B/s to each subscriber of its zone.
 - **The zone commits publicly 20 times a second at 15 walkers and 53 at 48**: the tick's five and
   one for each event row. At 48 walkers the 53 arrive as 52 messages.
-- **The tick's rows cost more on this build than on the build as it runs.** Without the event the
+- **The tick's rows cost more on this build than on the `Tick` build.** Without the event the
   subscriber downloads 2.5 to 2.6 KB/s at 15 walkers and 6.2 to 6.5 KB/s at 48; the same bot
-  against the slice's module as built (`Tick`) gives 2.1 and 5.1 KB/s ("The build as it runs").
+  against the slice's module built with `Tick` gives 2.1 and 5.1 KB/s ("The `Tick` build").
   What in the rows differs was not looked into.
 
 ### A change on more steps
@@ -1654,9 +1657,9 @@ No input was refused. At commit `ff37aea0` the 48 tap-walkers cost a subscriber 
 - Both patterns of five events a second put a full zone over the 20 KB/s budget, by 38 % and
   40 %. At 15 of 50 they are under half of it.
 
-### The build as it runs
+### The `Tick` build
 
-The same bot against the slice's module as built, with `MOVE_APPLY = Tick`: one run.
+The same bot against the slice's module built with `MOVE_APPLY = Tick`: one run.
 
 | Walkers of 50 | Download, with or without the event subscription | Event rows a second | Messages a second |
 |---|---|---|---|
@@ -1921,7 +1924,7 @@ The scratch tree is `git archive` of the commit with `MOVE_APPLY` set to `Accept
 `game-core/src/world.rs`, built with
 `cargo build -p monster-realm-module --release --target wasm32-unknown-unknown --features dev_reducers`
 into its own target directory and published with `spacetime publish --bin-path`, one database a
-run. "The build as it runs" is the same tree with the constant left at `Tick`. The bot is
+run. "The `Tick` build" is the same tree with the constant left at `Tick`. The bot is
 bundled against the slice's `client/src/module_bindings`.
 
 - **The subscribers** hold the base set of `client/src/net/connection.ts`, their own row, and
@@ -1950,12 +1953,13 @@ bundled against the slice's `client/src/module_bindings`.
 - **Two machines.** Both browsers and the server share one machine and one clock; no clock
   offset between players is in any number here.
 - **The event's bytes for `set_move` and `clear_queue`.** The bot sends `enqueue_move` only.
-- **A browser delivered a `move_event` row.** The build publishes none, so the two-browser test
-  of the zone scope shows each page's sets and an empty cache; delivery by zone is the bot's, on
-  the scratch build.
+- **A browser's delivery rate.** The two-browser test of the zone scope
+  (`client/e2e/zone-scope.spec.ts`) checks that a watcher in the walker's zone receives the
+  walk's `move_event` rows and one in another zone receives none; the rows and bytes a second
+  are the bot's, on the scratch build.
 - **Events from turns in place, bumps, jumps, a battle lock and an encounter** in the byte runs.
   Their rows have the same columns as the `Move` and `StopReleased` rows counted.
-- **Why the tick's rows cost a fifth more on the `Accept` build** than on the build as it runs.
+- **Why the tick's rows cost a fifth more on the `Accept` build** than on the `Tick` build.
 - **The rest of the budget's population.** The bot fills one zone of 50; the other 950 clients
   are absent, so the server is idle apart from that zone.
 - **What a client has drawn when a server without confirmed reads loses a transaction.** The

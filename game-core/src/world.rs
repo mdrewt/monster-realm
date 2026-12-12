@@ -287,13 +287,12 @@ pub enum MoveApply {
     Accept,
 }
 
-/// The mode the server runs in. `Accept` is built and tested behind this constant and is not
-/// the mode in use. It needs a client that sends a held walk's steps at the end of its own
-/// slide (`VITE_MR_MOVE_SENDER=cadence`); with that client no walk is drawn past its corner,
-/// but the tick samples moves that arrive on the client's clock, and on a jittery link a
-/// watcher is shown more stand-stills than under `Tick` (docs/remote-timeline.md, "The cadence
-/// sender: measured, not in use").
-pub const MOVE_APPLY: MoveApply = MoveApply::Tick;
+/// The mode the server runs in: `Accept`. It pairs with the client's cadence sender, which sends
+/// a held walk's steps at the end of its own slide (`VITE_MR_MOVE_SENDER`, default `cadence`);
+/// with that client no walk is drawn past its corner. The tick samples moves that arrive on the
+/// client's clock, so on a jittery link a watcher is shown more stand-stills than under `Tick`
+/// (docs/remote-timeline.md, "The cadence sender: measured, in use").
+pub const MOVE_APPLY: MoveApply = MoveApply::Accept;
 
 /// What an accepted input does, as `apply_move` resolved it (`move_kind`).
 ///

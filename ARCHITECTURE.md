@@ -402,8 +402,8 @@ unless its battle ends in a whiteout (below);
 the server queue cap equals that bound (a compile-time assert in game-core). Quality-Time accrues in
 `enqueue_move` outside a battle only.
 
-`game_core::MOVE_APPLY` chooses between that path (`Tick`, the mode in use) and a second one
-that is built and tested and not in use (`Accept`); the module's tests pin the mode they
+`game_core::MOVE_APPLY` chooses between that path (`Tick`) and a second one (`Accept`, the mode
+in use); the module's tests pin the mode they
 exercise (`movement::pin_move_apply`). Under `Accept` the reducer call that accepts an input
 applies it at once (`movement::apply_at_accept`) to private walk state on the `move_intent` row
 (`pos`, `zone_id`, `facing`, `action`) through `game_core::apply_move_dated`, the function the
@@ -427,9 +427,9 @@ latest slot starts more than `EFFECT_LEAD_MS` ahead or it owes a warp; and
 `last_position.ready_at_ms` carries the latest slot's end into the next join, whose first move
 is dated no earlier. A row that holds queued inputs stays on the queue path until they drain.
 Under `Tick` none of this runs: no row holds walk state, `guards::standing` is the `character`
-row, nothing is refused `"moving"`, and `ready_at_ms` is 0. Why `Accept` is not in use:
-`docs/remote-timeline.md`, "Applied at accept: measured, not in use" and "The cadence sender:
-measured, not in use".
+row, nothing is refused `"moving"`, and `ready_at_ms` is 0. Why `Accept` is in use:
+`docs/remote-timeline.md`, "Applied at accept: measured, in use" and "The cadence sender:
+measured, in use".
 
 Under `Accept` a change in a character's input is also published when it is accepted, as one
 row of the public event table `move_event` (`entity_id`, `zone_id`, `seq`, `kind`, `dir`,
@@ -463,7 +463,7 @@ and made again at `join_game`, so a player that rejoins starts with no debt. `pu
 the one insert, called by `write_intent` and, for the step of a warp taken at once, beside
 `arrive`, so an event and the intent write it belongs to are one transaction. Under `Tick` no
 input reaches `input_event`, `stepped_since_press` is never set, and no row is published. What the events
-cost a subscriber: `docs/remote-timeline.md`, "Move events: measured, not in use".
+cost a subscriber: `docs/remote-timeline.md`, "Move events: measured, in use".
 
 A battle's finish (`tactics::finish`, whatever the kind or outcome of the battle and the way it
 closed) calls `raising::white_out_if_fainted` for each of the anchor's two identities. One whose
@@ -1866,7 +1866,8 @@ player immediately:
 
 Held keys (`prediction/heldKeys.ts`) keep a most-recent-first stack of held
 directions. A press sends `Face` at once: a turn in place for a character that faces
-another way, a step for one that already faces the direction. The frame loop continues
+another way, a step for one that already faces the direction. Under the ack-paced sender
+(`VITE_MR_MOVE_SENDER=ack`; the default is the cadence sender below) the frame loop continues
 a hold with `Step` in the active direction only after it has been held 150 ms
 (`HOLD_COMMIT_MS`), only when `frameLoopMaySend` in `shell/movement.ts` allows it, and only while
 `movementGate()` in `shell/frames.ts` passes: `movementEnabled`
@@ -1896,10 +1897,10 @@ input that was on the wire at the warp, so `prediction/owedInputs.ts` counts sen
 inputs outside the predictor: each stays owed until the own row's `acked_seq` covers
 it or its reducer call rejects, and a reconnect clears the set.
 
-A second sender is built behind the client flag `VITE_MR_MOVE_SENDER=cadence` and is not in
-use: the flag's default, `ack`, is the sender above, and `cadence` needs a server built with
-`game_core::MOVE_APPLY = Accept` (`docs/remote-timeline.md`, "The cadence sender: measured,
-not in use"). With it the own avatar is predicted by `DatedPredictor`
+The client flag `VITE_MR_MOVE_SENDER` chooses the sender: `ack` is the sender above, and the
+default (unset or `cadence`) is the cadence sender, made for a server built with
+`game_core::MOVE_APPLY = Accept`, which the module is (`docs/remote-timeline.md`, "The cadence
+sender: measured, in use"). With it the own avatar is predicted by `DatedPredictor`
 (`prediction/predictor.ts`): each input sent is applied and dated by the wasm export
 `apply_move_dated`, and the frame loop draws a move from its slot's start. A press sends its
 `Face` at once. While a direction has been held for the commit threshold the frame loop sends

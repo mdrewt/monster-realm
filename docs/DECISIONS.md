@@ -344,18 +344,21 @@ publishes whenever the private pair differs from the published one, so the owner
 accepted input within one tick. There is no view and no extra subscription; the owner reads the
 queue and the ack from its own `character` row.
 
-The module also holds a second way to apply an input, behind `game_core::MOVE_APPLY`, and does
-not use it. Under `Accept` the reducer that accepts an input applies it to private walk state on
+The module holds two ways to apply an input, behind `game_core::MOVE_APPLY`, and runs `Accept`
+(decision issue <https://github.com/mdrewt/monster-realm/issues/977>). Under `Accept` the reducer that accepts an input applies it to private walk state on
 the same row and dates it (`game_core::next_slot`), a warp is taken within `EFFECT_LEAD_MS` of
 its step's slot, the range checks and a disconnect read the private tile, and the tick only
 publishes (decision issue <https://github.com/mdrewt/monster-realm/issues/954>, rulings M3, M4
-and M7). The constant is `Tick`. A client that sends a held walk's steps at the end of its own
-slide is built behind `VITE_MR_MOVE_SENDER=cadence` and is not in use either. Run together, the
-two draw no walk past its corner and take the walker's own stand-stills on a jittery link from
-5.1 to 7.6 a walk to one, but the tick then samples moves that arrive on the client's clock,
-and a watcher on a jittery link is shown more stand-stills than under `Tick`
-(`docs/remote-timeline.md`, "The cadence sender: measured, not in use"; decision issue
-<https://github.com/mdrewt/monster-realm/issues/977>). The two switches turn together. Turning
+and M7). Under `Tick` the tick applies one queued input per character, as above. The client's
+default sender sends a held walk's steps at the end of its own slide (`VITE_MR_MOVE_SENDER`
+unset or `cadence`; `ack` selects the ack-paced sender). Run together, the two draw no walk
+past its corner and take the walker's own stand-stills on a jittery link from 5.1 to 7.6 a walk
+to one, but the tick then samples moves that arrive on the client's clock, and a watcher on the
+40–120 ms and 20–140 ms links is shown 1.23 to 1.83 stand-stills of 100 ms or more a walk
+against 0.35 to 0.40 under `Tick` and the ack-paced sender (`docs/remote-timeline.md`, "The
+cadence sender: measured, in use"). The game owner accepted that watcher cost until remotes are
+drawn from change events (decision issue <https://github.com/mdrewt/monster-realm/issues/977>).
+The two switches turn together. Turning
 them raises no protocol number: under `Accept` `character.move_started_at_ms` holds the start of the move's slot where
 under `Tick` it holds the time of the tick that applied the move, the column keeps its type and
 position, so no wire-contract entry breaks, and no client reads it to draw or to predict (the
@@ -392,7 +395,7 @@ past its corner in 190 of 227 walks, against 0 of 500 with the tick applying inp
 for every accepted input costs a subscriber in a zone of 50 7.7 to 8.3 KB/s with 15 walking and
 24.3 KB/s with 48, over the 20 KB/s budget; an event for a change costs 3.8 to 3.9 and 10.5 to
 10.7 KB/s with each walker turning back once a second, 89 bytes a row
-(`docs/remote-timeline.md`, "Move events: measured, not in use"). A stop is outside the bucket
+(`docs/remote-timeline.md`, "Move events: measured, in use"). A stop is outside the bucket
 because a watcher that misses one has no other word that the walker let go until the tick's
 row. The price is the zone where everyone taps: 48 tap-walking bots cost a subscriber
 27.6 KB/s, and 48 walkers that reverse on every step cost 28.1 KB/s. The operator ruled on
@@ -639,8 +642,9 @@ holds the direction of each `Face` or `Step` it accepts outside a battle in the 
 `release_move`, a battle start, an `arrive` (a warp, a relocation) and `dev_place_character` clear
 it. The zone tick publishes whether it holds as `character.held`, written only when it changes:
 with the step that moves the character, or as a same-tile row for one standing. A hold
-continues with `Step`, which the frame loop, or
-the reconcile after a server correction, sends only after the key has been held for the commit
+continues with `Step`. Under the ack-paced sender (`VITE_MR_MOVE_SENDER=ack`; the default is
+the cadence sender below) the frame loop, or the reconcile after a server correction, sends it
+only after the key has been held for the commit
 threshold (150 ms), only when the predictor has no outstanding steps and no sent input is still
 owed, and only while the world base takes input (no frame or sheet above it, the session gate
 open); a tap only turns. On a slow link the frame loop also sends a `Step` while one input is
@@ -651,9 +655,10 @@ character is predicted on a warp tile. Every push of a frame, and every change o
 clears the held set. A zone warp keeps the held set across the prediction reset; a reconnect does
 not.
 
-A second sender is built behind `VITE_MR_MOVE_SENDER=cadence` for a server that applies a move
-when it accepts it (`game_core::MOVE_APPLY = Accept`), and is not in use ("Movement is public;
-only the raw input queue is private"). It replaces one step in flight and the slow link's second step:
+The client's default sender (`VITE_MR_MOVE_SENDER` unset or `cadence`) is made for a server that
+applies a move when it accepts it, and the module runs `game_core::MOVE_APPLY = Accept`
+("Movement is public; only the raw input queue is private"); `ack` selects the ack-paced sender
+above. It replaces one step in flight and the slow link's second step:
 a held walk's `Step` leaves on the frame the own predicted slide ends, one per `STEP_MS` on any
 link, with at most two `Step` calls whose reducer promise has not settled, and the reconcile
 sends nothing. A turn in place takes `TURN_MS` (150 ms) there, so a hold from another facing
