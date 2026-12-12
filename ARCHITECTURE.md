@@ -738,7 +738,7 @@ same at every check, and not a credential.
   refused by it. A handle another identity holds moves that identity's character to the caller
   (`docs/DECISIONS.md`, "One character per account in a world: a check under a handle another
   identity holds moves the character"). A second account for an identity that holds one is refused:
-  the identity unbinds first, which erases the character it plays under the account it holds.
+  the identity unbinds first, which erases any character it plays under the account it holds.
 - **Each later connection.** The connect reducer arms one one-shot `recheck_schedule` row for an
   identity whose row was last checked 10 minutes ago or more, that has none armed and whose account
   is not pending deletion, and stamps the row's `checked_at_ms` as it arms: the world asks about one
@@ -799,8 +799,10 @@ same at every check, and not a credential.
   reducer of the client roster the access rule does not gate, so a player whose handle the host took
   off the list can still erase its account's link, over a connection the connect reducer let in
   while the player was admitted. When a row goes, that identity's `world_admission` row goes with
-  it, under every rule. A handle is never freed while its identity keeps a character
-  (`accounts::owns_character`), so for such an identity the two calls differ.
+  it, under every rule. The unbind of any caller that holds a row or a binding is refused with no
+  write while that caller is in an ongoing battle or a trade (`this identity is in a battle or a
+  trade; unlink when it ends`), after the deletion gate. A handle is never freed while its identity
+  keeps a character (`accounts::owns_character`), so for such an identity the two calls differ.
   - Its own unbind erases the character with the link. In one transaction it runs the erase sweep
     the account-deletion cascade runs (`accounts::erase_all`, one function for both callers) and
     deletes the identity's `player` row (`erase_player_row`): its monsters, items, currency, quest
@@ -812,8 +814,6 @@ same at every check, and not a credential.
     row is not written and the cascade's log line is not emitted. The account's next check, from
     any identity, stores a fresh row, and the join after it grants a starter. A character owner
     that holds a binding and no `world_account` row is erased the same way.
-  - The unbind is refused with no write while the caller is in an ongoing battle or a trade (`this
-    identity is in a battle or a trade; unlink when it ends`), after the deletion gate.
   - The owner's drop deletes no character. The row stays whole, with its armed re-check, so the
     account's next check from another identity moves that character (A character move, below) and
     starts no second one. The drop erases the identity's binding and nonce, deletes its
@@ -821,7 +821,7 @@ same at every check, and not a credential.
     excepted.
 
   After such a drop, under `Password` an identity other
-  than the owner is then refused until it is admitted again, and under `Allowlist` whichever
+  than the owner is refused until it is admitted again, and under `Allowlist` whichever
   identity holds the account's row is refused until the owner lists the handle again; under `Open`
   it plays on. A second drop of it answers `Ok` with no write. A caller with nothing to erase gets
   `Ok` with no write (the drop answers `that identity holds no world binding`), and an account

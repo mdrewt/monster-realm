@@ -31,12 +31,13 @@
 //! A handle freed while its identity keeps a character would let the account check in from
 //! another identity and start a second one, so the two calls part ways for an identity that
 //! owns a character. Its own unbind erases the character with the link: it runs the erase sweep
-//! of the deletion cascade (`accounts::erase_all`) and deletes its `player` row, and is refused
-//! with no write while the identity is in a battle or a trade ([`REJECT_UNBIND_NOT_NOW`]). The
+//! of the deletion cascade (`accounts::erase_all`) and deletes its `player` row. The
 //! owner's drop deletes no character: it keeps the `world_account` row ([`keeps_account_row`]),
 //! so the account's next check from another identity moves that character
 //! (`account_checks.rs`), erases the binding and nonce, withdraws the identity's admission row
-//! and takes its handle off the host's list, the owner identity's own handle excepted.
+//! and takes its handle off the host's list, the owner identity's own handle excepted. The
+//! unbind of any caller that holds a link is refused with no write while that caller is in a
+//! battle or a trade ([`REJECT_UNBIND_NOT_NOW`]).
 //!
 //! The attestation binding grants nothing: no rule reads it. [`bind_identity`] still checks a
 //! world attestation (a compact JWT the account service signs at `POST /attest`, naming this
@@ -647,7 +648,8 @@ pub fn bind_world_account_for(
 /// binding, nonce, `world_account` row and move record, and its `player_session` rows, live
 /// ones included. What the cascade anonymizes stays anonymized: its ladder `profile` row keeps
 /// its standing under the deleted-player name, and its side of each finished battle becomes the
-/// tombstone identity. The `account` row is not written and nothing is logged. The account's
+/// tombstone identity. The `account` row is not written and the cascade's log line is not
+/// emitted. The account's
 /// next check, from any identity, stores a fresh row, and the join that follows grants a
 /// starter.
 ///

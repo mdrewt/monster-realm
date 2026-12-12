@@ -1021,7 +1021,8 @@ pub(crate) fn rekey_all(ctx: &ReducerContext, from: Identity, to: Identity) -> R
 /// the only record of it; the binding, the checked account and the move record; the
 /// display-name tombstone on the `player` and `profile` rows, which stay; the tactical rows;
 /// and the battle anonymize, which sweeps its own join-only children per row before each
-/// identity swap. The `account` row is not written and nothing is logged.
+/// identity swap. It writes no `account` row and emits no `account_deletion_cascade` line: both
+/// are the reaper's.
 pub(crate) fn erase_all(ctx: &ReducerContext, identity: Identity) -> usize {
     crate::resolve_all_live_interactions(ctx, identity);
     crate::monster_mgmt::erase_monsters(ctx, identity);

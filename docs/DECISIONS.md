@@ -1251,7 +1251,10 @@ lifecycle", Signing in and Claiming guest progress.
 
 ## The starter is a once-per-identity grant recorded by a marker; ownership is never the test
 
-**Decision.** A first join grants the starter monster and the starter kit, once per identity. The
+**Decision.** A first join grants the starter monster and the starter kit, once per identity while
+its marker stands: a character owner's unbind erases the marker with the character, and the join
+after it is a first join again ("One character per account in a world: a check under a handle
+another identity holds moves the character"). The
 kit is content, checked at publish, and its items are ordinary items: they can be traded and sold.
 The join shows no notice for the kit, because the wallet readout and the Bag already show it. The
 grant is recorded by a marker flag in the owner's private dialogue state, set in the same
@@ -2762,8 +2765,8 @@ identity's admission row and takes its handle off the host's list, the owner ide
 excepted, and deletes no character. That identity's own unbind erases the character with the link:
 it runs the erase sweep of the account-deletion cascade (`accounts::erase_all`, the one list both
 callers run) and deletes the identity's `player` row, so the account's next check, from any
-identity, is a new account's and the join that follows grants a starter. The unbind is refused with
-no write while the identity is in an ongoing battle or a trade.
+identity, is a new account's and the join that follows grants a starter. The unbind of any identity
+that holds a link is refused with no write while that identity is in an ongoing battle or a trade.
 
 **Why.** An account owns the game once, and a browser connects under a fresh identity at every
 session, so without a move a returning player would start over or hold one character per browser
@@ -2848,22 +2851,29 @@ as defaults the operator may overrule:
   so an identity that unbound with ladder history still owns a character by that test: a join under
   it inherits the standing, and once the account has checked in from another identity, a check from
   the unbound one is refused as a caller that owns a character.
-- **The starter is granted again.** The sweep erases the starter marker with the dialogue state, so
-  each unlink and check-in buys a new starter monster and kit, which a player can first trade to
-  another account. Every round costs a check with the account service, which the check budget
-  bounds.
-- **A character owner linked by a binding alone is erased too**, on a build that binds and checks no
-  account included, and it loses its admission row, which the unbind of a caller with no character
-  withdraws only with a `world_account` row.
+- **The starter is granted again, and quest rewards can be earned again.** The sweep erases the
+  starter marker and the done quests with the dialogue state, so each unlink and check-in buys a
+  new starter monster and kit and opens every quest reward again, all of which a player can first
+  trade to another account. Where the link is a checked account, every round costs a check with the
+  account service, which the check budget bounds. Where it is an attestation binding, a round costs
+  an attestation, and on the `test` and `dev-enforcing` builds the local development key is public,
+  so there a round costs nothing.
+- **A character owner linked by a binding alone is erased too**, on a build that binds and does not
+  check accounts included, and it loses its admission row, which the unbind of a caller with no
+  character withdraws only with a `world_account` row.
 
 Also as built: the sweep erases the caller's live `player_session` rows, so until that identity
 reconnects a rule change away from `Open` gives it no admission row and the close of any one of its
 sockets counts as its last; the sweep's linear scans (playtest events, battle units, the ladder
-rescan) run at a player's call, once per link, where the cascade runs them once per deleted account;
-the tactical rows of the caller's finished battles go, the other side's record of those battles with
-them, as at a deletion and a guest claim; a host-marked owner that owns a character loses the mark
-with its row, as one that owns none does; and an offer another player sent refuses the unbind until
-the caller declines it.
+rescan) run at a player's call, once per link, where the cascade runs them once per deleted account,
+and a link costs what the starter bullet above says it costs; the tactical rows of the caller's
+finished battles go, the other side's record of those battles with them, as at a deletion and a
+guest claim; a host-marked owner that owns a character loses the mark with its row, as one that owns
+none does; and an offer or a trade session another player opened refuses the unbind until it ends.
+An admitted caller declines the offer or cancels the session. A caller the access rule refuses can
+do neither, since both reducers make the admission check, and a session needs no consent from its
+partner, so a player in range can hold such a caller's unbind off for the session's hour and open
+another when it ends.
 
 What a move carries, deletes and leaves, its refusals, admission, deletion and export, and the
 tests: `ARCHITECTURE.md` "server-module: the authority", Private worlds; the measured cost:
@@ -3130,7 +3140,7 @@ owner's to edit, at most 256 handles, and is made from the players already let i
 the owner's own handle stays listed while the rule is `Allowlist`, a write that would take the list
 past its bound is refused, and an account's deletion takes off the handle of the deleted identity's
 `world_account` row, as do the owner's drop and the identity's own unbind for an identity that owns
-a character. The module
+a character (the unbind takes the owner identity's own handle off as well; the drop leaves it). The module
 declares no HTTP handler, no HTTP route and no row filter. The
 module's half is built; the gate's half (the door endpoint and its password check, closing a removed
 identity's sockets) is designed, not built.

@@ -123,7 +123,7 @@ pub(crate) fn apply_evolution(
     };
     // Capture the owner BEFORE the write-back below moves
     // `m`. It is the MONSTER's owner and never the caller: this helper is
-    // reachable from account_deletion_reaper -> resolve_all_live_interactions ->
+    // reachable from account_deletion_reaper -> erase_all -> resolve_all_live_interactions ->
     // forfeit_on_disconnect -> apply_pvp_forfeit -> settle_pvp_battle ->
     // write_back_battle_results, where the caller is the SCHEDULER identity, which
     // owns no monsters and could never ack the queue.
@@ -219,7 +219,7 @@ pub(crate) fn apply_evolution(
 /// the intent reducers (care / train / essence_train / consume_crystalized_
 /// essence / enqueue_move) and from the battle write-back — never DIRECTLY
 /// from a scheduled reducer's own body. It stays
-/// transitively reachable via account_deletion_reaper ->
+/// transitively reachable via account_deletion_reaper -> erase_all ->
 /// resolve_all_live_interactions -> forfeit_on_disconnect -> apply_pvp_forfeit ->
 /// settle_pvp_battle -> write_back_battle_results, where the only gate value
 /// that can have changed is level/XP from the forfeit settlement — harmless, and
