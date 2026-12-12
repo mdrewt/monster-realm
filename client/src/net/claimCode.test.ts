@@ -417,7 +417,7 @@ describe('claimCodeStorageKey: namespaced under mr.claimCode.v1, injective per s
   });
 
   it('★★ BITES (property): DISTINCT (uri, db) pairs always derive DISTINCT keys', () => {
-    // The `|`-collision argument authToken.ts's `storageKey` doc makes in prose, made
+    // The `|`-collision argument hostAccess.ts's `targetKey` doc makes in prose, made
     // mechanical over arbitrary inputs — including the separator character itself, which
     // fast-check's string generator produces freely.
     fc.assert(

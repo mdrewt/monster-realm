@@ -12,7 +12,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AUTH_KIND_KEY_PREFIX, authKindStorageKey, createAuthTokenGate } from './authToken';
 import { CLAIM_CODE_KEY_PREFIX, claimCode, claimCodeStorageKey } from './claimCode';
 import { drawRandomBytes, storageMethod, targetKey, toLowerHex } from './hostAccess';
-import { OIDC_FLOW_KEY_PREFIX, oidcFlowStorageKey } from './oidc';
+import { createOidcClient, OIDC_FLOW_KEY_PREFIX, oidcFlowStorageKey } from './oidc';
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -273,6 +273,10 @@ describe('storageMethod: a missing or wrong-shaped host, area or method answers 
     { what: 'a number method', host: { sessionStorage: { getItem: 1 } } },
     { what: 'a null method', host: { sessionStorage: { getItem: null } } },
     { what: 'an object method', host: { sessionStorage: { getItem: {} } } },
+    {
+      what: 'an object method carrying its own bind',
+      host: { sessionStorage: { getItem: { bind: () => () => 'bound' } } },
+    },
   ];
   for (const { what, host } of shapeCases) {
     it(`${what} answers undefined without throwing`, () => {
@@ -319,6 +323,23 @@ describe('storageMethod: a missing or wrong-shaped host, area or method answers 
     expect(hits).toEqual([]);
     expect(answers.every((a) => a === undefined)).toBe(true);
   });
+
+  it('calibration: the trap records a bare ambient reach, so the zero-hit tests are not vacuous', () => {
+    const hits = trapGlobals(['sessionStorage', 'localStorage', 'crypto']);
+    const ambient = globalThis as unknown as {
+      sessionStorage: { getItem(key: string): unknown };
+      localStorage: { setItem(key: string, value: string): unknown };
+      crypto: { getRandomValues(bytes: Uint8Array): unknown };
+    };
+    ambient.sessionStorage.getItem('k');
+    ambient.localStorage.setItem('k', 'v');
+    ambient.crypto.getRandomValues(new Uint8Array(1));
+    expect(hits).toEqual([
+      'sessionStorage.getItem',
+      'localStorage.setItem',
+      'crypto.getRandomValues',
+    ]);
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -351,7 +372,8 @@ describe('drawRandomBytes: n bytes from the host crypto.getRandomValues', () => 
     expect(bytes).toEqual(new Uint8Array(16).fill(7));
   });
 
-  it('a getRandomValues that fills nothing yields n zero bytes', () => {
+  it('hands back the allocated array untouched, without judging its contents', () => {
+    // A callee that writes nothing leaves the fresh allocation as it is; the helper returns it.
     const crypto = { getRandomValues: () => undefined };
     expect(drawRandomBytes({ crypto }, 8)).toEqual(new Uint8Array(8));
   });
@@ -392,6 +414,10 @@ describe('drawRandomBytes: no usable crypto yields undefined and no other source
       { what: 'a string getRandomValues', host: { crypto: { getRandomValues: 'fill' } } },
       { what: 'a number getRandomValues', host: { crypto: { getRandomValues: 1 } } },
       { what: 'an object getRandomValues', host: { crypto: { getRandomValues: {} } } },
+      {
+        what: 'an object getRandomValues carrying its own call',
+        host: { crypto: { getRandomValues: { call: () => 1 } } },
+      },
       {
         what: 'a throwing getRandomValues',
         host: { crypto: { getRandomValues: () => blocked() } },
@@ -610,5 +636,146 @@ describe('the callers derive byte-identical storage keys through the shared help
         expect(oidcFlowStorageKey(uri, db)).toBe(targetKey('mr.oidcFlow.v1', uri, db));
       }),
     );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Each caller's own `try` around the bound storage method
+// ---------------------------------------------------------------------------
+
+type MethodName = (typeof METHOD_NAMES)[number];
+
+/** A storage over a seeded Map whose one named method always throws, counting the throws. */
+class FailingStorage {
+  readonly #map: Map<string, string>;
+  readonly #failing: MethodName;
+  throws = 0;
+
+  constructor(seed: Readonly<Record<string, string>>, failing: MethodName) {
+    this.#map = new Map(Object.entries(seed));
+    this.#failing = failing;
+  }
+
+  getItem(key: string): string | null {
+    this.#failIf('getItem');
+    return this.#map.get(key) ?? null;
+  }
+
+  setItem(key: string, value: string): void {
+    this.#failIf('setItem');
+    this.#map.set(key, value);
+  }
+
+  removeItem(key: string): void {
+    this.#failIf('removeItem');
+    this.#map.delete(key);
+  }
+
+  #failIf(name: MethodName): void {
+    if (name !== this.#failing) return;
+    this.throws += 1;
+    throw new Error('storage blocked');
+  }
+}
+
+const OIDC_CONFIG = {
+  issuer: 'https://issuer.invalid',
+  clientId: 'client',
+  redirectUri: 'https://app.invalid/',
+  uri: 'u',
+  db: 'd',
+} as const;
+const OIDC_DISCOVERY_URL = 'https://issuer.invalid/.well-known/openid-configuration';
+const OIDC_TOKEN_URL = 'https://issuer.invalid/token';
+const OIDC_REFRESH_KEY = 'mr.oidcFlow.v1|u|d|refresh';
+const OIDC_CODE_KEY = 'mr.oidcFlow.v1|u|d|code';
+const OIDC_VERIFIER_KEY = 'mr.oidcFlow.v1|u|d|verifier';
+
+interface FakeResponse {
+  readonly ok: boolean;
+  readonly status: number;
+  json(): Promise<unknown>;
+}
+
+/** An issuer serving the discovery document and one fixed token-endpoint body; records URLs. */
+function fakeIssuer(tokenBody: unknown): {
+  readonly urls: string[];
+  readonly fetch: (url: string) => Promise<FakeResponse>;
+} {
+  const urls: string[] = [];
+  const respond = (ok: boolean, body: unknown): FakeResponse => ({
+    ok,
+    status: ok ? 200 : 404,
+    json: async () => body,
+  });
+  const fetch = async (url: string): Promise<FakeResponse> => {
+    urls.push(url);
+    if (url === OIDC_DISCOVERY_URL) {
+      return respond(true, {
+        authorization_endpoint: 'https://issuer.invalid/authorize',
+        token_endpoint: OIDC_TOKEN_URL,
+      });
+    }
+    if (url === OIDC_TOKEN_URL) return respond(true, tokenBody);
+    return respond(false, {});
+  };
+  return { urls, fetch };
+}
+
+describe('each caller answers quietly when the bound storage method throws', () => {
+  it('oidc: a refresh whose rotated-token write throws still resolves ok with the id token', async () => {
+    const storage = new FailingStorage({ [OIDC_REFRESH_KEY]: 'r1' }, 'setItem');
+    const issuer = fakeIssuer({ id_token: 'idt', refresh_token: 'r2' });
+    const host = { sessionStorage: storage, fetch: issuer.fetch };
+    const outcome = await createOidcClient(host, OIDC_CONFIG).renewOrExchange();
+    expect(outcome).toEqual({ kind: 'ok', token: 'idt' });
+    expect(storage.throws).toBe(1);
+    expect(issuer.urls).toEqual([OIDC_DISCOVERY_URL, OIDC_TOKEN_URL]);
+  });
+
+  it('oidc: a throwing read answers no return leg and no session, with no network', async () => {
+    const storage = new FailingStorage({ [OIDC_REFRESH_KEY]: 'r1' }, 'getItem');
+    const issuer = fakeIssuer({ id_token: 'idt' });
+    const host = {
+      sessionStorage: storage,
+      fetch: issuer.fetch,
+      location: { search: '?code=c&state=s', pathname: '/' },
+    };
+    const client = createOidcClient(host, OIDC_CONFIG);
+    expect(client.consumeReturnLeg()).toBe(false);
+    expect(await client.renewOrExchange()).toEqual({ kind: 'no-session' });
+    expect(storage.throws).toBeGreaterThan(0);
+    expect(issuer.urls).toEqual([]);
+  });
+
+  it('oidc: an exchange whose single-use deletes throw still resolves ok with the id token', async () => {
+    const seed = { [OIDC_CODE_KEY]: 'c', [OIDC_VERIFIER_KEY]: 'v' };
+    const storage = new FailingStorage(seed, 'removeItem');
+    const issuer = fakeIssuer({ id_token: 'idt' });
+    const host = { sessionStorage: storage, fetch: issuer.fetch };
+    const outcome = await createOidcClient(host, OIDC_CONFIG).renewOrExchange();
+    expect(outcome).toEqual({ kind: 'ok', token: 'idt' });
+    expect(storage.throws).toBe(2);
+    expect(issuer.urls).toEqual([OIDC_DISCOVERY_URL, OIDC_TOKEN_URL]);
+  });
+
+  it('authToken: a throwing read gives no token for the next attempt', () => {
+    const storage = new FailingStorage({}, 'getItem');
+    const gate = createAuthTokenGate('u', 'd', { sessionStorage: storage }, 'tab');
+    expect(gate.tokenForNextAttempt()).toBeUndefined();
+    expect(storage.throws).toBe(1);
+  });
+
+  it('claimCode: a throwing write mints no code', () => {
+    const storage = new FailingStorage({}, 'setItem');
+    const host = { sessionStorage: storage, crypto: { getRandomValues: fillOnes } };
+    expect(claimCode.mint(host, 'u', 'd')).toBeUndefined();
+    expect(storage.throws).toBe(1);
+  });
+
+  it('claimCode: a throwing read reads no code', () => {
+    const storage = new FailingStorage({}, 'getItem');
+    expect(claimCode.read({ sessionStorage: storage }, 'u', 'd')).toBeUndefined();
+    expect(storage.throws).toBe(1);
   });
 });
