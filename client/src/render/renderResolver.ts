@@ -335,7 +335,7 @@ export class RenderResolver {
       const frame = { wallMs: now, serverNowMs: timeline.serverNowMs, deltaMs: timeline.deltaMs };
       watching = { ...this.#renderClock.advance(frame, fast), timeline, watched };
       this.#watched = watched;
-    } else {
+    } else if (source !== undefined) {
       this.#watched = new Map();
       this.#renderClock = undefined;
     }
@@ -461,20 +461,22 @@ export class RenderResolver {
   }
 
   /** The watcher of one remote for this frame, given every feed item that arrived since the last
-   *  one it read. A remote with no watcher, or one whose feed dropped items it had not read,
-   *  starts a new watcher on its newest row. */
+   *  one it read. A remote with no watcher, or one whose feed no longer holds the last item its
+   *  watcher read (FEED_KEPT or more arrived since, or the character left the store and came
+   *  back), starts a new watcher on its newest row. */
   #feedWatcher(c: StoredCharacter, source: WatcherSource): Watched {
     const items = source.feed(c.row.entityId);
     const newestN = items[items.length - 1]?.n;
     const before = this.#watched.get(c.row.entityId);
-    const unread = before === undefined ? [] : items.filter((item) => item.n > before.lastN);
-    if (before === undefined || (unread[0] !== undefined && unread[0].n !== before.lastN + 1)) {
+    const oldest = items[0];
+    if (before === undefined || (oldest !== undefined && oldest.n > before.lastN)) {
       const watcher = new RemoteWatcher({ stepMs: this.#stepMs, turnMs: source.turnMs });
       watcher.row(watcherRow(c.row));
       return { watcher, lastN: newestN ?? 0, fed: undefined };
     }
     let fed: Watched['fed'];
-    for (const item of unread) {
+    for (const item of items) {
+      if (item.n <= before.lastN) continue;
       if (item.kind === 'row') {
         before.watcher.row(watcherRow(item.row));
         fed ??= 'row';

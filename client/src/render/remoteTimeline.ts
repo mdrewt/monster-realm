@@ -15,7 +15,7 @@
 //   a warp tile or a stop bound, never a second one, and not again after one was withdrawn until
 //   a new step is known.
 // - A change event makes the steps up to its `from` known, dated back from its slot, confirms an
-//   implied tile on that path or withdraws one beyond it, and then adds the change itself. A row
+//   implied tile on that path or withdraws one that is not on it, and then adds the change itself. A row
 //   ahead of the known tile along a straight walk does the same from the row's slot.
 // - Withdrawal walks the remote back to the known tile at walking speed.
 // - Placing. A first row, a row no straight walk reaches, a zone change, an event whose `from` is
@@ -31,10 +31,13 @@ import { INTERP_FLAT_BUFFER_MS, REMOTE_SNAP_TILES } from './config';
 
 /** A move that starts late is drawn over this share of its duration. */
 export const COMPRESS = 0.9;
-/** Implied tiles drawn past the newest known move. */
+/** Implied tiles drawn past the newest known move. The watcher draws exactly one implied step:
+ *  its schedule, its confirmation and its withdrawal are written for one tile. */
 export const CONTINUE_TILES = 1;
-/** A row more tiles ahead of the known tile than this is a relocation: the remote is placed.
- *  A tick's row is at most a tick and the server's slot lead ahead, under four steps. */
+/** A row more tiles ahead of the known tile than this is placed, not walked. A walker at
+ *  cadence is a tile a tick ahead; a tick and the server's slot lead (`TOO_EARLY_MS`) together
+ *  hold four slot starts, so a burst after a stall can put a row four tiles ahead, and that
+ *  row is placed. */
 export const ROW_WALK_MAX_TILES = 3;
 
 /** Finished moves kept for `why`. */
@@ -110,7 +113,7 @@ export interface WatcherEvent {
   readonly kind: MoveEventKind;
   /** The facing after the change. */
   readonly dir: WasmDirection;
-  /** The direction of the run that reached `from`. */
+  /** The character's facing before the change. */
   readonly prevDir: WasmDirection;
   readonly fromX: number;
   readonly fromY: number;
@@ -237,7 +240,7 @@ export class RemoteWatcher {
   #ky = 0;
   #facing: WasmDirection = 'South';
   /** The moves drawn after the anchor, oldest first: finished ones kept for `why`, then the
-   *  unfinished; an implied step or a withdraw is the last of them. */
+   *  unfinished; an implied step, when there is one, is the last of them. */
   #moves: Move[] = [];
   #implied: Move | undefined;
   /** An implied step was withdrawn since the last step became known. */
@@ -249,6 +252,8 @@ export class RemoteWatcher {
   #newestSlotEndMs = Number.NEGATIVE_INFINITY;
   /** Where and when the last frame drew the remote; undefined before the first frame. */
   #last: { x: number; y: number; t: number } | undefined;
+  /** The step a placing ended on, while no move is known after it: the last known move. */
+  #arrived: { readonly dir: WasmDirection; readonly endMs: number } | undefined;
   /** A placing the next frame reports. */
   #placed = false;
   #walkable: WatcherFrame['walkable'] | undefined;
@@ -297,6 +302,8 @@ export class RemoteWatcher {
   /** One move event, in arrival order. Ignored before the first row. */
   event(event: WatcherEvent): void {
     if (this.#row === undefined) return;
+    // A direction this page does not know (events are not checked against the four) moves nothing.
+    if (!Object.hasOwn(FACING_STEP, event.dir)) return;
     this.#eventFromSlotMs = event.fromSlotMs;
     this.#eventAcceptedAtMs = event.acceptedAtMs;
     const dx = event.fromX - this.#kx;
@@ -557,11 +564,15 @@ export class RemoteWatcher {
     this.#moves = [];
     this.#implied = undefined;
     this.#impliedSpent = false;
+    this.#arrived = undefined;
     this.#placed = true;
+    // The placed tile is where the remote is from here on, before a frame draws it there.
+    if (this.#last !== undefined) this.#last = { x, y, t: this.#last.t };
   }
 
   /** A remote REMOTE_SNAP_TILES or more behind the tile its slots say it has reached by `t` is
-   *  put on that tile; the moves that reached it are dropped. */
+   *  put on that tile, and the moves that reached it are dropped: none of them was drawn. A
+   *  step that reached it with nothing known after it is remembered as ended at `t`. */
   #placeWhereDue(t: number): void {
     let due = -1;
     for (let i = 0; i < this.#moves.length; i++) {
@@ -575,8 +586,11 @@ export class RemoteWatcher {
     const drawn = this.#last ?? this.#anchor;
     if (Math.abs(reached.toX - drawn.x) + Math.abs(reached.toY - drawn.y) < REMOTE_SNAP_TILES)
       return;
-    this.#anchor = { x: reached.toX, y: reached.toY, facing: reached.dir };
-    this.#moves = this.#moves.slice(due + 1);
+    this.#fold(due + 1);
+    this.#arrived =
+      reached.kind === 'step' && this.#moves.length === 0
+        ? { dir: reached.dir, endMs: t }
+        : undefined;
     this.#placed = true;
   }
 
@@ -601,12 +615,14 @@ export class RemoteWatcher {
   #imply(frame: WatcherFrame, t: number, lastT: number | undefined): void {
     if (this.#implied !== undefined || this.#impliedSpent || !this.#held) return;
     const last = this.#moves[this.#moves.length - 1];
-    if (last === undefined || last.kind !== 'step' || last.dir !== this.#facing) return;
-    const e = endOf(last);
+    if (last !== undefined && last.kind !== 'step') return;
+    const step = last === undefined ? this.#arrived : { dir: last.dir, endMs: endOf(last) };
+    if (step === undefined || step.dir !== this.#facing) return;
+    const e = step.endMs;
     if (e > t) return;
-    const [sx, sy] = FACING_STEP[last.dir];
-    const toX = this.#kx + sx * CONTINUE_TILES;
-    const toY = this.#ky + sy * CONTINUE_TILES;
+    const [sx, sy] = FACING_STEP[step.dir];
+    const toX = this.#kx + sx;
+    const toY = this.#ky + sy;
     if (!frame.walkable(toX, toY)) return;
     if (frame.isWarp?.(this.#kx, this.#ky) === true) return;
     if (
@@ -619,7 +635,7 @@ export class RemoteWatcher {
     const startMs = lastT === undefined || lastT < e ? e : t;
     const implied: Move = {
       kind: 'step',
-      dir: last.dir,
+      dir: step.dir,
       fromX: this.#kx,
       fromY: this.#ky,
       toX,
@@ -640,16 +656,20 @@ export class RemoteWatcher {
     let finished = 0;
     while (finished < this.#moves.length && endOf(this.#moves[finished] as Move) <= t)
       finished += 1;
-    const drop = finished - FINISHED_KEPT;
-    if (drop <= 0) return;
+    this.#fold(finished - FINISHED_KEPT);
+  }
+
+  /** Drop the first `count` moves: the remote stands where they end, facing as they left it. */
+  #fold(count: number): void {
+    if (count <= 0) return;
     let { facing } = this.#anchor;
-    for (let i = 0; i < drop; i++) {
+    for (let i = 0; i < count; i++) {
       const m = this.#moves[i] as Move;
       if (m.kind !== 'withdraw') facing = m.dir;
     }
-    const reached = this.#moves[drop - 1] as Move;
+    const reached = this.#moves[count - 1] as Move;
     this.#anchor = { x: reached.toX, y: reached.toY, facing };
-    this.#moves = this.#moves.slice(drop);
+    this.#moves = this.#moves.slice(count);
   }
 }
 
@@ -662,7 +682,9 @@ export type WatcherInput =
   | { readonly type: 'frame'; readonly frame: ReplayFrame };
 
 /** One fresh clock and watcher fed `inputs` in order; one draw per frame input, with the target
- *  the clock aimed at. Recorded rows, events and frames reproduce the positions of their run. */
+ *  the clock aimed at. It reproduces what the resolver draws for one remote from the same rows,
+ *  events and frames, while no other remote of the frame is compressing and the remote's
+ *  watcher is not restarted. */
 export function replay(
   opts: { readonly stepMs: number; readonly turnMs: number; readonly bufferMs?: number },
   inputs: readonly WatcherInput[],

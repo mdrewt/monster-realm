@@ -1721,7 +1721,7 @@ measurement on a link. The gates that need the rig ("Not measured") decide when 
 
 What it reads. The server dates every accepted input; the slot start of a character's newest move
 is the row's `move_started_at_ms`. A `move_event` row carries a change of input with the tile and
-the slot it begins on (`from`, `from_slot_ms`) and the direction of the run before it
+the slot it begins on (`from`, `from_slot_ms`) and the character's facing before it
 (`prev_dir`). The store hands the watcher a character's rows and events in the order they arrived
 (`AuthoritativeStore.feed`); one connection delivers them in commit order.
 
@@ -1745,12 +1745,14 @@ What it draws, at one render time for every remote:
   was never told of is added before those steps only where it fits the server's timeline.
 - **A stop** (`StopReleased`, `StopLock`, `StopWarp`, `StopEncounter`) clears `held`. A row that
   is not held, faces another way or carries a newer slot on the same tile, and an event that is
-  not the implied step, withdraw the implied step: the remote is walked back to the known tile at
-  walking speed from where it was drawn.
+  not the implied step (a stop, a turn, a bump, a jump, a move in another direction), withdraw
+  the implied step: the remote is walked back to the known tile at walking speed from where it
+  was drawn.
 - **Placing.** The remote is drawn on a tile at once on its first row, a row in another zone, a
   row no straight walk of three tiles reaches, an event whose `from` is two tiles or more from
-  the drawn position, and when its slots say it has reached a tile two or more ahead of where it
-  is drawn.
+  the drawn position or not ahead of the known tile along `prev_dir`, and when its slots say it has reached a tile two
+  or more from where it is drawn. The moves a placing skips are not drawn and not reported; a
+  held walk placed on its newest tile goes on with its implied step from that frame.
 - **Reduced motion** draws the newest row's tile and nothing else.
 
 The clock is sampled from row write stamps only. An event's `accepted_at_ms` is never a sample:
@@ -1759,8 +1761,10 @@ late event could move every remote's render time.
 
 `__game().why(id).watcher` reports the moves with their slots, scheduled starts and drawn
 durations, the implied tile, `held` and what set it, the newest stamps, `Delta`, the target and
-the render time; `__game().clock().watcher` reports the flag; `replay` in the module reproduces
-a run's positions from its recorded rows, events and frames.
+the render time; `__game().clock().watcher` reports the flag. `replay` in the module runs one
+remote's rows, events and frames through a fresh clock and watcher: it draws what the resolver
+draws for that remote while no other remote on screen is compressing and its watcher is not
+restarted.
 
 ### A held walk whose rows arrive in bursts, on an injected clock
 
@@ -1784,8 +1788,22 @@ never drawn backward in these streams and passes every tile in order.
 
 - A row cannot tell a first bump from a later one when the `Bump` event was not published (the
   event budget): a same-tile row with a newer slot is drawn as a bump.
-- A remote whose `from` is two tiles or more from where it is drawn is placed, forward too. A
-  watcher that fell that far behind jumps instead of running to catch up.
+- A remote whose `from` is two tiles or more from where it is drawn is placed, forward too, and
+  whether or not the steps up to `from` are due: a slot can lie up to 550 ms ahead of the
+  server's present and the render time trails it by `Delta` and the buffer, so the remote can be
+  put on a tile the server's timeline reaches up to that much later. A row is placed by its
+  slots (only on tiles that are due); an event is placed by distance alone.
+- A row four tiles ahead is placed. A tick and the server's slot lead together hold four slot
+  starts, so a burst after a stall can produce one.
+- A row or an event that makes a walk in another direction known adds a turn before its first
+  step wherever a turn fits between the newest slot seen and that step. A `Step` in a direction
+  the character does not face takes no turn on the server, so such a walk can be drawn up to
+  135 ms late.
+- A jump is drawn as a step when the tile ahead is walkable on the watcher's map and as a bump
+  otherwise; the next row corrects a wrong guess.
+- A watcher starts over on the newest row, placed, when the last item it read is no longer among
+  the 32 the store keeps: 32 or more arrived between two frames, or the character left the
+  store and came back. Events that arrived after that row are not drawn.
 - A remote that leaves the zone disappears with its row; no walk-off is drawn.
 - With no clock sample yet a remote is drawn on its newest tile, and its watcher starts on the
   first frame with a clock reading, on the newest row: moves before that frame are not replayed.

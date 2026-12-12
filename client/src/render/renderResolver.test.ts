@@ -4706,6 +4706,198 @@ describe('watcher mode: remotes drawn by their watchers from the store feed', ()
     }
   });
 
+  it('a row and then an event fed before one frame make that frame`s cause event', () => {
+    const h = harness([
+      WALK[0]!,
+      { at: 1400, row: wrow(1, 0, 1200, 1390) },
+      { at: 1401, event: stop(1, 0, 1400, 1395) },
+    ]);
+    const before = h.run(1020, 1390);
+    expect(before[before.length - 1]!.w.branch).toBe('stand');
+    const { w } = h.frame(1410);
+    expect(w.branch).not.toBe('stand');
+    expect(w.lastCause.cause).toBe('event');
+    expect(w.lastCause.at).toBe(1410);
+  });
+
+  it('after reset() the next clock frame`s render time is its own target: the render clock was dropped [wr261204-y2.18]', () => {
+    const h = harness(WALK);
+    h.run(1020, 1500);
+    h.resolver.reset();
+    const { w } = h.frame(1510, { timeline: { serverNowMs: 500, deltaMs: DELTA } });
+    // serverNow 500 - Delta 40 - the flat buffer 10.
+    expect(w.watcher?.targetMs).toBe(450);
+    expect(w.watcher?.renderTimeMs).toBe(450);
+  });
+
+  /** A resolver in watcher mode whose feed records every entity id it is asked for. */
+  function recordingResolver() {
+    const store = new AuthoritativeStore(STEP_MS);
+    const reads: bigint[] = [];
+    const resolver = new RenderResolver(STEP_MS, {
+      turnMs: 150,
+      feed: (id) => {
+        reads.push(id);
+        return store.feed(id);
+      },
+    });
+    const at = (now: number, extra: Partial<ResolveInput> = {}): Drawn[] =>
+      resolver.resolve(
+        makeInput({
+          characters: [...store.characters()],
+          now,
+          walkable: OPEN,
+          timeline: clockAt(now),
+          ...extra,
+        }),
+      );
+    return { store, reads, at };
+  }
+
+  it('the own character with a predicted state never has its feed read; without a predicted state it is drawn by a watcher', () => {
+    const r = recordingResolver();
+    r.store.upsertCharacter(wrow(5, 5, 900, 1000, true, 'South', OWN), 1020);
+    r.store.upsertCharacter(wrow(0, 0, 900, 1000), 1020);
+    for (const now of [1020, 1030, 1040]) {
+      const out = r.at(now, { ownEntityId: OWN, predicted: makePredicted(5, 5) });
+      expect(whyRemote(out.find((d) => d.entityId === OWN)!), `own at ${now}`).toBeUndefined();
+    }
+    expect(r.reads).toContain(ID);
+    expect(r.reads).not.toContain(OWN);
+    // Control: the same entity with no predicted state is a remote, read and drawn by a watcher.
+    const out = r.at(1050, { ownEntityId: OWN, predicted: undefined });
+    expect(r.reads).toContain(OWN);
+    expect(whyRemote(out.find((d) => d.entityId === OWN)!)?.watcher).toBeDefined();
+  });
+
+  it('a remote in another zone is not drawn and its feed is not read; back in the zone its first frame is a first-frame place', () => {
+    const r = recordingResolver();
+    const zone1 = { currentZoneId: 1 };
+    r.store.upsertCharacter(wrow(0, 0, 900, 1000), 1020);
+    r.at(1020, zone1);
+    r.at(1030, zone1);
+    expect(r.reads, 'read while in the zone').toContain(ID);
+    r.store.upsertCharacter({ ...wrow(1, 0, 1100, 1110), zoneId: 2 }, 1040);
+    const readsBefore = r.reads.length;
+    const away = r.at(1050, zone1);
+    expect(away.find((d) => d.entityId === ID)).toBeUndefined();
+    expect(r.reads.slice(readsBefore)).not.toContain(ID);
+    r.store.upsertCharacter(wrow(1, 0, 1200, 1210), 1060);
+    const back = r.at(1070, zone1).find((d) => d.entityId === ID)!;
+    const w = whyRemote(back)!;
+    expect(w.branch).toBe('place');
+    expect(w.lastCause.cause).toBe('first-frame');
+    expect([back.x, back.y]).toEqual([1, 0]);
+  });
+
+  it.each<[string, boolean]>([
+    ['first', true],
+    ['second', false],
+  ])('with the walker listed %s, the shared render time runs at wall speed while any watcher is compressing and at 1/0.9 once none is [wr261204-y2.18]', (_order, walkerFirst) => {
+    const WALKER = ID;
+    const STILL = 22n;
+    const WALL_MS = 16;
+    const SERVER_MS = 24;
+    const store = new AuthoritativeStore(STEP_MS);
+    const resolver = new RenderResolver(STEP_MS, { turnMs: 150, feed: (id) => store.feed(id) });
+    const seeds = [
+      wrow(0, 0, 900, 900, false, 'East', WALKER),
+      wrow(5, 5, 900, 900, false, 'East', STILL),
+    ];
+    for (const s of walkerFirst ? seeds : [...seeds].reverse()) store.upsertCharacter(s, 1000);
+    // Server time runs 24 ms per 16 ms frame: the target pulls ahead, so the clock is behind.
+    const frame = (k: number) => {
+      const out = resolver.resolve(
+        makeInput({
+          characters: [...store.characters()],
+          now: 1000 + WALL_MS * k,
+          walkable: OPEN,
+          timeline: { serverNowMs: 1000 + SERVER_MS * k, deltaMs: DELTA },
+        }),
+      );
+      const of = (id: bigint) => whyRemote(out.find((d) => d.entityId === id)!)!.watcher!;
+      return { still: of(STILL), walker: of(WALKER) };
+    };
+    const rt = [frame(0).still.renderTimeMs];
+    expect(rt[0]).toBe(950);
+    // A late step: slot 900, first scheduled on frame 1, drawn over 0.9 × 200 ms.
+    store.upsertCharacter(wrow(1, 0, 900, 960, false, 'East', WALKER), 1001);
+    const first = frame(1);
+    rt.push(first.still.renderTimeMs);
+    expect(first.walker.renderTimeMs).toBe(first.still.renderTimeMs);
+    expect(rt[1]! - rt[0]!, 'nothing compressing on the frame before').toBeCloseTo(
+      WALL_MS / 0.9,
+      9,
+    );
+    const step = first.walker.knownMoves.find((m) => m.kind === 'step' && m.toX === 1)!;
+    expect(step.compressed).toBe(true);
+    const end = step.startMs! + step.durationMs!;
+    let slow = 0;
+    let fast = 0;
+    for (let k = 2; k <= 24; k += 1) {
+      const { still } = frame(k);
+      rt.push(still.renderTimeMs);
+      expect(still.targetMs - still.renderTimeMs, `behind the target at ${k}`).toBeGreaterThan(0);
+      const dt = rt[k]! - rt[k - 1]!;
+      if (rt[k - 1]! < end) {
+        expect(dt, `frame ${k}, the step unfinished`).toBeCloseTo(WALL_MS, 9);
+        slow += 1;
+      } else {
+        expect(dt, `frame ${k}, nothing compressing`).toBeCloseTo(WALL_MS / 0.9, 9);
+        fast += 1;
+      }
+    }
+    expect(slow).toBeGreaterThanOrEqual(10);
+    expect(fast).toBeGreaterThanOrEqual(5);
+  });
+
+  /** Two rows not held, resting on (1,0) from render time 1400. */
+  const REST: readonly Arrival[] = [
+    { at: 1020, row: wrow(0, 0, 900, 1000, false) },
+    { at: 1270, row: wrow(1, 0, 1200, 1250, false) },
+  ];
+
+  it.each([
+    1, 2, 3,
+  ])('a remote removed and re-added between two frames, %i tile(s) on along its line, gets a fresh watcher placed on the new row`s tile', (k) => {
+    const h = harness(REST);
+    const before = h.run(1020, 1600);
+    const rest = before[before.length - 1]!;
+    expect([rest.e.x, rest.e.y]).toEqual([1, 0]);
+    h.store.removeCharacter(ID);
+    h.store.upsertCharacter(wrow(1 + k, 0, 1600, 1600, false), 1605);
+    // The feed is the new row alone, numbered on from the old items.
+    expect(h.store.feed(ID).map((i) => i.n)).toEqual([3]);
+    const { e, w } = h.frame(1610);
+    expect(w.branch).toBe('place');
+    expect([e.x, e.y]).toEqual([1 + k, 0]);
+  });
+
+  it('with exactly FEED_KEPT items since the last frame the watcher restarts on the newest row; with FEED_KEPT - 1 it reads on', () => {
+    const between = (count: number): Arrival[] => {
+      const out: Arrival[] = [];
+      for (let i = 1; i < count; i += 1) out.push({ at: 1100 + i, row: wrow(0, 0, 900, 1000 + i) });
+      out.push({ at: 1290, row: wrow(2, 0, 1250, 1260) });
+      return out;
+    };
+    const r0: Arrival = { at: 1020, row: wrow(0, 0, 900, 1000) };
+
+    const full = harness([r0, ...between(FEED_KEPT)]);
+    full.frame(1100);
+    full.deliver(1300);
+    // The item the last frame read (n = 1) has just left the feed.
+    expect(full.store.feed(ID)[0]?.n).toBe(2);
+    const restarted = full.frame(1300);
+    expect(restarted.w.branch).toBe('place');
+    expect(restarted.e.x).toBe(2);
+
+    const kept = harness([r0, ...between(FEED_KEPT - 1)]);
+    kept.frame(1100);
+    const walked = kept.frame(1300);
+    expect(walked.w.branch).not.toBe('place');
+    expect(walked.e.x).toBeLessThan(1);
+  });
+
   it('warpIn is true exactly on the from tiles of the grid`s warps', () => {
     const isWarp = warpIn({ warps: [{ from: { x: 2, y: 3 } }, { from: { x: 5, y: 0 } }] });
     for (let y = -1; y <= 6; y += 1) {

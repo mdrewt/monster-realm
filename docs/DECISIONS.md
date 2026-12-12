@@ -907,8 +907,8 @@ target at 0.9 to 1/0.9 of wall time. A known move starts at the latest of its sl
 the move before it and the frame that first sees it, and a late one is drawn over 0.9 of its
 duration. While the row is `held` and the last known move is a step in the faced direction, one
 implied step (`CONTINUE_TILES` = 1) is drawn past it, never onto a tile that is not walkable and
-never off a warp tile; a stop event or a row that contradicts it walks the remote back at walking
-speed. A change event dates the steps before its `from` back from its slot. A remote two tiles or
+never off a warp tile; a stop, any other change event that is not that step, or a row that
+contradicts it walks the remote back at walking speed. A change event dates the steps before its `from` back from its slot. A remote two tiles or
 more from an event's `from`, or that far behind the tile its slots say it has reached, is placed.
 
 The module is wired into `RenderResolver` and ships off: the build flag

@@ -857,8 +857,8 @@ export class AuthoritativeStore {
 
   /** Keep one move event of a held character. An event for a character with no row is dropped:
    *  its zone's rows have not arrived, or the character has left. A kept event joins the
-   *  character's feed; it changes no other state and raises no batch signal (the watcher reads
-   *  the feed every frame). */
+   *  character's feed; it changes no other state and raises no batch signal (the watcher, when
+   *  its flag is on, reads the feed every frame). */
   addMoveEvent(event: StoreMoveEvent, arrivalMs: number): void {
     if (!this.#chars.has(event.entityId)) return;
     const stored: StoredMoveEvent = { ...event, arrivalMs };

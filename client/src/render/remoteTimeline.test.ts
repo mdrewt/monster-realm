@@ -107,6 +107,24 @@ function moveIn(d: WatcherDraw, pred: (m: WatcherMove) => boolean, what: string)
 const isStep = (m: WatcherMove, fromX: number, toX: number, y = 1): boolean =>
   m.kind === 'step' && m.fromX === fromX && m.toX === toX && m.fromY === y && m.toY === y;
 
+/** One frame of `w` at render time `t`, every tile walkable unless `extra` says otherwise. */
+const drawAt = (w: RemoteWatcher, t: number, extra: FrameExtra = {}): WatcherDraw =>
+  w.draw({ walkable: always, ...extra, renderTimeMs: t });
+
+const kindsAndSlots = (d: WatcherDraw): [string, number][] =>
+  d.why.knownMoves.map((m) => [m.kind, m.slotMs]);
+
+/** A remote on (0,0) facing East, then a held row on (1,0) dated 200, drawn at 0 and 400: the
+ *  known step runs 200–400 and the implied step 1 → 2 starts at 400. */
+function impliedFrom400(): RemoteWatcher {
+  const w = new RemoteWatcher(OPTS);
+  w.row(row(0, 0));
+  w.row(row(1, 0, { slotMs: 200 }));
+  drawAt(w, 0);
+  drawAt(w, 400);
+  return w;
+}
+
 /** A remote standing on (0,1) facing East, then a row one tile East dated 1000: the known step
  *  runs 1000–1200 on the render timeline. */
 function heldStep(o: Partial<WatcherRow> = {}): RemoteWatcher {
@@ -539,6 +557,58 @@ describe('RemoteWatcher: the schedule', () => {
 
 // ============================================================================================
 
+describe('RemoteWatcher: the schedule at its edges', () => {
+  it('a draw exactly at a step`s end stands on its tile, not moving [wr261204-y2.1]', () => {
+    const w = new RemoteWatcher(OPTS);
+    w.row(row(0, 0));
+    w.row(row(1, 0, { held: false, slotMs: 200 }));
+    drawAt(w, 0);
+    const d = drawAt(w, 400);
+    expect([d.why.branch, d.moving]).toEqual(['stand', false]);
+    expect([d.x, d.y]).toEqual([1, 0]);
+  });
+
+  it('compressing() is true while a compressed move is unfinished and false from its end [wr261204-y2.1]', () => {
+    const w = new RemoteWatcher(OPTS);
+    w.row(row(0, 0));
+    drawAt(w, 0);
+    w.row(row(1, 0, { held: false, slotMs: 200 }));
+    // Started late at 300, drawn over 0.9 × 200 = 180 ms: it ends at 480.
+    drawAt(w, 300);
+    expect(w.compressing()).toBe(true);
+    drawAt(w, 479);
+    expect(w.compressing()).toBe(true);
+    drawAt(w, 480);
+    expect(w.compressing()).toBe(false);
+  });
+
+  it('a render time lower than the frame before draws the position of the frame before [wr261204-y2.18]', () => {
+    const w = new RemoteWatcher(OPTS);
+    w.row(row(0, 0));
+    w.row(row(1, 0, { held: false, slotMs: 200 }));
+    drawAt(w, 0);
+    const a = drawAt(w, 300);
+    expect(a.x).toBe(0.5);
+    const b = drawAt(w, 250);
+    expect([b.x, b.y]).toEqual([a.x, a.y]);
+  });
+
+  it('why.knownMoves holds at most 4 finished moves, the newest last', () => {
+    const w = new RemoteWatcher(OPTS);
+    w.row(row(0, 0));
+    drawAt(w, 0);
+    for (let i = 1; i <= 8; i += 1) {
+      w.row(row(i, 0, { held: false, slotMs: 200 * i }));
+      drawAt(w, 200 * i + 5);
+    }
+    const d = drawAt(w, 3000);
+    expect(d.why.knownMoves).toHaveLength(4);
+    expect(last(d.why.knownMoves).toX).toBe(8);
+  });
+});
+
+// ============================================================================================
+
 describe('RemoteWatcher: the implied step', () => {
   it('draws one implied step at cadence from the known step`s end, 200 ms long, ending 1 tile past, and never a second [wr261204-y2.2]', () => {
     const w = heldStep();
@@ -677,6 +747,137 @@ describe('RemoteWatcher: the implied step', () => {
     const drawn = drawFrames(w, 1300 + FRAME_60, 2300);
     expect(drawn.some((f) => f.d.why.knownMoves.some((m) => m.kind === 'withdraw'))).toBe(false);
     expect([last(drawn).d.x, last(drawn).d.y]).toEqual([2, 1]);
+  });
+});
+
+// ============================================================================================
+
+describe('RemoteWatcher: the implied step at its edges', () => {
+  it('the implied step exists on the frame whose render time is exactly the known step`s end [wr261204-y2.2]', () => {
+    const w = new RemoteWatcher(OPTS);
+    w.row(row(0, 0));
+    w.row(row(1, 0, { slotMs: 200 }));
+    drawAt(w, 0);
+    expect(drawAt(w, 400).why.impliedTile).toEqual({ x: 2, y: 0 });
+  });
+
+  it.each<[string, { x: number; y: number }]>([
+    ['the known tile`s x only', { x: 1, y: 1 }],
+    ['the known tile`s y only', { x: 0, y: 0 }],
+  ])('a stop bound sharing %s does not stop the implied step [wr261204-y2.2]', (_name, stopBound) => {
+    const w = new RemoteWatcher(OPTS);
+    w.row(row(0, 0));
+    w.row(row(1, 0, { slotMs: 200 }));
+    drawAt(w, 0);
+    expect(drawAt(w, 400, { stopBound }).why.impliedTile).toEqual({ x: 2, y: 0 });
+  });
+
+  it('an implied step allowed after a frame drawn at rest on the step`s end starts at this frame`s render time [wr261204-y2.2]', () => {
+    const w = new RemoteWatcher(OPTS);
+    w.row(row(0, 0));
+    w.row(row(1, 0, { held: false, slotMs: 200 }));
+    drawAt(w, 0);
+    drawAt(w, 400);
+    w.row(row(1, 0, { held: true, slotMs: 200 }));
+    const implied = moveIn(drawAt(w, 416), (m) => m.implied, 'implied step');
+    expect(isStep(implied, 1, 2, 0)).toBe(true);
+    expect(implied.startMs).toBe(416);
+  });
+
+  it('standing on the unconfirmed implied tile reports branch implied [wr261204-y2.2]', () => {
+    const w = impliedFrom400();
+    const d = drawAt(w, 700);
+    expect([d.why.branch, d.x, d.y]).toEqual(['implied', 2, 0]);
+  });
+
+  it('a held same-tile row facing another way, its slot not newer, withdraws the implied step [wr261204-y2.2]', () => {
+    const w = impliedFrom400();
+    expect(drawAt(w, 450).why.impliedTile).toEqual({ x: 2, y: 0 });
+    w.row(row(1, 0, { facing: 'North', slotMs: 200 }));
+    expect(drawAt(w, 500).why.impliedTile).toBeNull();
+  });
+
+  it('after a withdrawal, a new known step arms the implied step again [wr261204-y2.2]', () => {
+    const w = impliedFrom400();
+    drawAt(w, 450);
+    w.row(row(1, 0, { held: false, slotMs: 200 }));
+    drawAt(w, 460);
+    drawAt(w, 480);
+    drawAt(w, 520);
+    w.row(row(2, 0, { slotMs: 600 }));
+    drawAt(w, 600);
+    drawAt(w, 800);
+    expect(drawAt(w, 810).why.impliedTile).toEqual({ x: 3, y: 0 });
+  });
+
+  it('after a withdrawal at distance 0, a held same-tile row with the same slot starts no implied step [wr261204-y2.2]', () => {
+    const w = impliedFrom400();
+    w.row(row(1, 0, { held: false, slotMs: 200 }));
+    drawAt(w, 410);
+    w.row(row(1, 0, { held: true, slotMs: 200 }));
+    drawAt(w, 500);
+    drawAt(w, 600);
+    const d = drawAt(w, 700);
+    expect(d.why.impliedTile).toBeNull();
+    expect([d.x, d.y]).toEqual([1, 0]);
+  });
+});
+
+/** A remote at rest on (0,1), then a row 3 tiles East dated 400 (steps slotted 0, 200 and 400),
+ *  first drawn at 1000: every step is due, 3 tiles from the drawn position. */
+function dueRow(held: boolean): RemoteWatcher {
+  const w = new RemoteWatcher(OPTS);
+  w.row(row(0, 1, { held: false, slotMs: 0 }));
+  drawAt(w, 100);
+  w.row(row(3, 1, { held, slotMs: 400, writtenAtMs: 390 }));
+  return w;
+}
+
+describe('RemoteWatcher: placing where due: the skipped moves are not reported, and a held walk goes on', () => {
+  it('held: the placing frame reports only the implied step past the placed tile, starting on that frame [wr261204-y2.2]', () => {
+    const d = drawAt(dueRow(true), 1000);
+    expect(d.why.branch).toBe('place');
+    expect([d.x, d.y]).toEqual([3, 1]);
+    expect(d.why.knownMoves).toHaveLength(1);
+    expect(d.why.knownMoves.filter((m) => !m.implied)).toEqual([]);
+    const implied = d.why.knownMoves[0];
+    expect(implied.implied).toBe(true);
+    expect(isStep(implied, 3, 4)).toBe(true);
+    expect(implied.startMs).toBe(1000);
+    expect(implied.durationMs).toBe(200);
+    expect(implied.compressed).toBe(false);
+  });
+
+  it('not held: the placing frame reports no move and no implied tile [wr261204-y2.2]', () => {
+    const d = drawAt(dueRow(false), 1000);
+    expect(d.why.branch).toBe('place');
+    expect([d.x, d.y]).toEqual([3, 1]);
+    expect(d.why.knownMoves).toEqual([]);
+    expect(d.why.impliedTile).toBeNull();
+  });
+
+  it('held: the implied step past the placed tile starts on the placing frame and is walked over 200 ms [wr261204-y2.2]', () => {
+    const w = dueRow(true);
+    const d = drawAt(w, 1000);
+    const implied = moveIn(d, (m) => m.implied, 'implied step');
+    expect(isStep(implied, 3, 4)).toBe(true);
+    expect(implied.startMs).toBe(1000);
+    expect(implied.durationMs).toBe(200);
+    expect(implied.compressed).toBe(false);
+    expect(d.why.impliedTile).toEqual({ x: 4, y: 1 });
+    const mid = drawAt(w, 1100);
+    expect(mid.x).toBeCloseTo(3.5, 9);
+    expect(mid.why.branch).toBe('implied');
+    expect([drawAt(w, 1200).x, drawAt(w, 1400).x]).toEqual([4, 4]);
+  });
+
+  it('not held: the remote stays on the placed tile with no implied tile [wr261204-y2.2]', () => {
+    const w = dueRow(false);
+    for (const t of [1000, 1100, 1200, 1400]) {
+      const d = drawAt(w, t);
+      expect([d.x, d.y], `at ${t}`).toEqual([3, 1]);
+      expect(d.why.impliedTile, `at ${t}`).toBeNull();
+    }
   });
 });
 
@@ -823,6 +1024,84 @@ describe('RemoteWatcher: change events', () => {
 
 // ============================================================================================
 
+describe('RemoteWatcher: change events at their edges', () => {
+  it('a Move whose `from` is behind the known tile places the remote on `from` [wr261204-y2.3]', () => {
+    const w = new RemoteWatcher(OPTS);
+    w.row(row(5, 0));
+    drawAt(w, 0);
+    w.event(ev('Move', 4, 0, 1000));
+    const d = drawAt(w, 500);
+    expect(d.why.branch).toBe('place');
+    expect([d.x, d.y]).toEqual([4, 0]);
+  });
+
+  it.each<['step' | 'bump', string, boolean]>([
+    ['step', 'allows', true],
+    ['bump', 'refuses', false],
+  ])('a Jump is a known %s when the last frame`s walkable %s the tile ahead [wr261204-y2.3]', (kind, _verb, open) => {
+    const walkable = (): boolean => open;
+    const w = new RemoteWatcher(OPTS);
+    w.row(row(0, 0));
+    drawAt(w, 0, { walkable });
+    w.event(ev('Jump', 0, 0, 100));
+    const d = drawAt(w, 500, { walkable });
+    expect(d.why.knownMoves.map((m) => m.kind)).toEqual([kind]);
+  });
+
+  it('a Jump before any frame is a known bump [wr261204-y2.3]', () => {
+    const w = new RemoteWatcher(OPTS);
+    w.row(row(0, 0));
+    w.event(ev('Jump', 0, 0, 100));
+    expect(drawAt(w, 500).why.knownMoves.map((m) => m.kind)).toEqual(['bump']);
+  });
+
+  it('an event before the first row is ignored: no event stamp after the row; one after the row is stamped [wr261204-y2.3]', () => {
+    const w = new RemoteWatcher(OPTS);
+    w.event(ev('Move', 0, 0, 100));
+    w.row(row(0, 0));
+    const d = drawAt(w, 0);
+    expect(d.why.stamps.eventFromSlotMs).toBeNull();
+    expect(d.why.stamps.eventAcceptedAtMs).toBeNull();
+    w.event(ev('Move', 0, 0, 100));
+    expect(drawAt(w, 10).why.stamps.eventFromSlotMs).toBe(100);
+  });
+});
+
+/** What an ignored event must leave as it was. */
+const drawnState = (d: WatcherDraw) => ({
+  x: d.x,
+  y: d.y,
+  facing: d.facing,
+  held: d.why.held,
+  knownMoves: d.why.knownMoves,
+});
+const EVENT_KINDS: readonly MoveEventKind[] = ['Move', 'Turn', 'Bump', 'Jump', 'StopReleased'];
+
+describe('RemoteWatcher: an event with a direction that is not a compass direction', () => {
+  it.each(
+    EVENT_KINDS,
+  )('a %s event with dir Up is ignored: no throw, and the position, moves and held are as without it [wr261204-y2.3]', (kind) => {
+    const plain = impliedHalfway();
+    const probed = impliedHalfway();
+    const bad = ev(kind, 1, 1, 1400, { dir: 'Up' as never, acceptedAtMs: 1290 });
+    expect(() => probed.w.event(bad)).not.toThrow();
+    const got: WatcherDraw[] = [];
+    expect(() => got.push(drawAt(probed.w, 1350))).not.toThrow();
+    expect(got.map(drawnState)).toEqual([drawnState(drawAt(plain.w, 1350))]);
+  });
+
+  it.each(
+    EVENT_KINDS,
+  )('the same %s event with dir North changes what is drawn [wr261204-y2.3]', (kind) => {
+    const plain = impliedHalfway();
+    const probed = impliedHalfway();
+    probed.w.event(ev(kind, 1, 1, 1400, { dir: 'North', acceptedAtMs: 1290 }));
+    expect(drawnState(drawAt(probed.w, 1350))).not.toEqual(drawnState(drawAt(plain.w, 1350)));
+  });
+});
+
+// ============================================================================================
+
 describe('RemoteWatcher: stops and withdrawals', () => {
   it.each([
     'StopReleased',
@@ -934,6 +1213,19 @@ describe('RemoteWatcher: stops and withdrawals', () => {
 
 // ============================================================================================
 
+describe('RemoteWatcher: a withdrawal in progress', () => {
+  it('a frame mid-withdraw reports branch withdraw and moving [wr261204-y2.4]', () => {
+    const w = impliedFrom400();
+    expect(drawAt(w, 500).x).toBe(1.5);
+    w.row(row(1, 0, { held: false, slotMs: 200 }));
+    drawAt(w, 510);
+    const d = drawAt(w, 550);
+    expect([d.why.branch, d.moving]).toEqual(['withdraw', true]);
+  });
+});
+
+// ============================================================================================
+
 describe('RemoteWatcher: rows ahead of the known tile', () => {
   it.each([
     2, 3,
@@ -1006,6 +1298,70 @@ describe('RemoteWatcher: rows ahead of the known tile', () => {
     const d = w.draw({ renderTimeMs: 1000, walkable: always });
     expect(d.why.branch).toBe('place');
     expect([d.x, d.y, d.facing]).toEqual([r.tileX, r.tileY, 'South']);
+  });
+});
+
+// ============================================================================================
+
+describe('RemoteWatcher: rows ahead at their edges', () => {
+  it.each<[number, number, [string, number][]]>([
+    [
+      1,
+      400,
+      [
+        ['step', 200],
+        ['turn', 400],
+      ],
+    ],
+    [
+      2,
+      1000,
+      [
+        ['step', 600],
+        ['step', 800],
+        ['turn', 1000],
+      ],
+    ],
+  ])('a row %i tile(s) ahead facing another way dates its last step 200 ms before the row`s slot %i and the turn on it [wr261204-y2.19]', (k, slot, want) => {
+    const w = new RemoteWatcher(OPTS);
+    w.row(row(0, 0));
+    drawAt(w, 0);
+    w.row(row(k, 0, { facing: 'North', held: false, slotMs: slot }));
+    expect(kindsAndSlots(drawAt(w, 10))).toEqual(want);
+  });
+
+  it.each<[number, [string, number][]]>([
+    [
+      350,
+      [
+        ['turn', 200],
+        ['step', 350],
+      ],
+    ],
+    [349, [['step', 349]]],
+  ])('a row turning before its step dated %i: the leading turn is added only when the newest slot ends at or before 150 ms before the step [wr261204-y2.19]', (slot, want) => {
+    // The first row's slot 0 ends at 200.
+    const w = new RemoteWatcher(OPTS);
+    w.row(row(0, 0));
+    drawAt(w, 0);
+    w.row(row(0, 1, { facing: 'South', held: false, slotMs: slot }));
+    expect(kindsAndSlots(drawAt(w, 10))).toEqual(want);
+  });
+
+  it('a placing moves the drawn position to the placed tile at once: a step due before the next frame is walked from there [wr261204-y2.19]', () => {
+    const w = new RemoteWatcher(OPTS);
+    w.row(row(0, 1, { held: false, slotMs: 0 }));
+    drawAt(w, 100);
+    w.row(row(9, 1, { held: false, slotMs: 1000, writtenAtMs: 990 }));
+    // Before any frame: one tile on from the placed tile, due at 1200 + 200 <= 1500.
+    w.row(row(10, 1, { held: false, slotMs: 1200, writtenAtMs: 1190 }));
+    const d = drawAt(w, 1500);
+    expect([d.x, d.y]).toEqual([9, 1]);
+    const step = moveIn(d, (m) => isStep(m, 9, 10), 'step 9 to 10');
+    expect(step.startMs).toBe(1500);
+    expect(step.durationMs).toBeCloseTo(0.9 * 200, 9);
+    expect(step.compressed).toBe(true);
+    expect(drawAt(w, 1590).x).toBeCloseTo(9.5, 9);
   });
 });
 

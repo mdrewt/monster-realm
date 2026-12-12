@@ -946,6 +946,21 @@ describe('Delta read at a named nearest-rank percentile', () => {
     expect(new Set(clocks.map((c) => c.deltaMs(16.7))).size).toBe(3);
   });
 
+  it('a lateness far above STEP_MS is capped before the fall rule: once it leaves the percentile rank Delta falls from 200 [wr261204-y2.22]', () => {
+    // Ring: five 0s, one 900, then 0s. Nearest-rank p95 is the 900 up to 19 entries, 0 from 20.
+    const clock = new ServerClock({ stepMs: 200 });
+    feedExact(clock, 0, 4);
+    offer(clock, lateBy(5, 900));
+    feedExact(clock, 6, 18);
+    expect(clock.deltaMs(16.7), 'the spike still at the rank: the cap').toBe(200);
+    offer(clock, exact(19));
+    // 200 + (0 - 200) / 6; falling from the raw 900 would still read the 200 cap.
+    expect(clock.deltaMs(16.7)).toBeCloseTo(500 / 3, 9);
+    feedExact(clock, 20, 29);
+    // Ten more falls: 200 · (5/6)^11 ≈ 26.9; from 900 it would be ≈ 121.
+    expect(clock.deltaMs(16.7)).toBeCloseTo(200 * (5 / 6) ** 11, 9);
+  });
+
   it('forgetWrites resets each percentile clock alike: Delta undefined, count 0, offset kept [wr261204-y2.22]', () => {
     const clocks = [75, 90, 95].map((p) => new ServerClock({ stepMs: 200, deltaPercentile: p }));
     for (const clock of clocks) {
