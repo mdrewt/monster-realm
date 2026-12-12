@@ -461,10 +461,10 @@ export function connect(opts: ConnectionOptions): Connection {
   /**
    * Shared drop path: close the socket, wipe stale rows, freeze the link, surface the loss ONCE
    * (only on the genuine connected→disconnected edge), and schedule the rebuild. onDisconnected
-   * counts the drop of an attempt that never applied as that attempt's failure (one rung) and leaves an
-   * already-down link as it is, so the SDK's onerror-then-onclose double event cannot transition
-   * or climb twice (A7/A8). On a refused page it wipes and freezes only: nothing is reconnecting,
-   * so nothing says so, and the rebuild it schedules builds nothing (attemptBuild).
+   * counts the drop of an attempt that never applied as that attempt's failure (one rung) and
+   * leaves an already-down link as it is, so the SDK's onerror-then-onclose double event cannot
+   * transition or climb twice (A7/A8). On a refused page it wipes and freezes only: nothing is
+   * reconnecting, so nothing says so, and the rebuild it schedules builds nothing (attemptBuild).
    */
   function handleDrop(): void {
     disarmWatchdog();
@@ -477,13 +477,13 @@ export function connect(opts: ConnectionOptions): Connection {
   }
 
   /**
-   * The protocol or the content check refused the server `c` reached: this is the page's last
-   * connection. It ends the way a drop does (scope stopped, rows wiped, link frozen) and nothing
+   * The protocol or the content check refused the server the current build reached: this is the
+   * page's last connection. It ends the way a drop does (scope stopped, rows wiped, link frozen) and nothing
    * is built after it; `current` is dropped so no reducer can be sent; a session terminal is
    * cleared, since on a refused page its actions cannot do anything. The drop path closes the
    * socket, so the server sees this connection end, and the caller is told last. Rows the SDK
-   * still delivers from the message being dispatched land in the wiped store, as after the world scope's `drop`;
-   * its close event runs the drop path once more and wipes them.
+   * still delivers from the message being dispatched land in the wiped store, as after the world
+   * scope's `drop`; its close event runs the drop path once more and wipes them.
    */
   function refuse(side: ProtocolMismatch): void {
     refused = true;
