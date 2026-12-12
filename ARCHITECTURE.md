@@ -1625,7 +1625,10 @@ called, and the reducer methods send through the live connection, with ids cross
 strings. The snapshot's `why(id)` also reads the resolver's account of a remote character the
 last frame drew (`whyRemote`, `render/renderResolver.ts`): the rows the frame held with their
 arrival stamps, the delay in use, the branch that set the position and the newest branch change
-with its cause. `main.ts` assigns the four to `window` (`__game`, `__mrTrade`, `__mrPvp`,
+with its cause, and under `watcher` the account of a remote drawn by its watcher (its known
+moves, the implied tile, `held`, the newest stamps, `Delta`, the target and the render time;
+null otherwise). `rendered` lists where the last frame drew each character and the facing it
+drew, and `clock()` reports the watcher flag beside the playback. `main.ts` assigns the four to `window` (`__game`, `__mrTrade`, `__mrPvp`,
 `__mrTactics`) inside its `import.meta.env.DEV` branch, so a production build carries none of
 them. Its module scope registers nothing, writes nothing to the document and resolves no string;
 the row probe registers its table callbacks, and the subscription probe its subscription, only
@@ -1716,7 +1719,10 @@ a zone behind a nearby warp or still lingering, which the render filter leaves o
 `move_event` row arrives as an insert and is never in the SDK's cache; the store keeps the
 newest eight of each character it holds a row for, each with the `performance.now()` of its
 arrival (`AuthoritativeStore.addMoveEvent`, `moveEvents`), drops them with the character's row, and
-raises no batch signal for one. Nothing drawn reads them. `__game().worldScope` reports the
+raises no batch signal for one. It also keeps each held character's newest 32 rows and events
+in arrival order (`feed`), numbered per character without gaps for as long as the store lives,
+so a reader knows when it missed one. Only the watcher reads the feed (Rendering); with its flag
+off, the default, nothing drawn reads an event. `__game().worldScope` reports the
 sets and, as `moveEvents`, the rows in the cache and the rows delivered. The SDK fires per-row
 callbacks.
 `net/batch.ts` coalesces a transaction's callbacks within one microtask so the store
@@ -1946,8 +1952,8 @@ snapshot holds the own player row it sends one `release_move`, unless a press ha
   and the arrival time the store got, and `main.ts` adds the zone the frame loop draws
   (`rawMap.zone_id`). An update that stays in that zone and whose `written_at_ms` is newer than the
   last sampled stamp is a sample, one per stamp; any other row changes nothing. Its offset
-  is the largest stamp − arrival over `OFFSET_WINDOW_MS` (15 s) and `Delta` the p95 of the lateness
-  of the last `DELTA_SAMPLES` (64), rising at once, falling by `1/DELTA_FALL_DIVISOR` (6) of the gap
+  is the largest stamp − arrival over `OFFSET_WINDOW_MS` (15 s) and `Delta` the nearest-rank
+  `DELTA_PERCENTILE` (95) of the lateness of the last `DELTA_SAMPLES` (64), rising at once, falling by `1/DELTA_FALL_DIVISOR` (6) of the gap
   per sample, floored at one frame and capped at `STEP_MS`; a run of `RESET_RUN` (8) updates
   beyond `RESET_BOUND_MS` (1 s) over at least `RESET_SPAN_MS` (1 s) restarts it. The battle
   countdowns read the same estimate (`serverClock.now(performance.now())`); before its first write
@@ -1962,14 +1968,29 @@ snapshot holds the own player row it sends one `release_move`, unless a press ha
   `frameMs()`, the median of the last eight frame intervals): a remote's snapshots are placed at
   their write stamps and read at `serverNow − Delta − STEP_MS` (a row's step starts at its stamp
   and reaches its tile a step later), at one render time for every remote that never moves back by
-  up to a step, and with no sample yet a remote is drawn on its newest tile. `clock` becomes the
-  default in `wr261204-y2`. On either path the resolver keeps each remote's last drawn position and
+  up to a step, and with no sample yet a remote is drawn on its newest tile. On either path the
+  resolver keeps each remote's last drawn position and
   moves it toward the frame's target at no more than one tile per step on the local frame clock,
   or draws it at the target once that is two tiles or more away. It continues a walk only while
   the remote's newest row is `held`, only for three steps after its newest step and only toward a
   tile the zone map allows; the world step passes that map's walkability in every frame. A walk
   whose newest row is not held is drawn no farther than that row's tile along it: a remote a
   continued walk drew past the tile is drawn back onto it in that frame, not walked back.
+- `remoteTimeline.ts` is the watcher, a pure module: `RemoteWatcher` turns one remote's rows
+  and move events, in arrival order, into dated moves and draws them at a render time it is
+  given; `RenderClock` is that render time (the server time less `Delta` less
+  `INTERP_FLAT_BUFFER_MS`, never decreasing, at 0.9 to 1/0.9 of wall time); `replay` runs a
+  recorded list of rows, events and frames through both. A move starts at its slot or as soon
+  after as the frame and the move before allow, a late one over `COMPRESS` (0.9) of its
+  duration; one implied step (`CONTINUE_TILES`) is drawn past the last known step while the row
+  is `held`, and withdrawn at walking speed when a stop or a contradicting row arrives. The
+  build flag `VITE_MR_REMOTE_WATCHER` (`render/config.ts`, off by default) builds the resolver
+  with the store's feed and `TURN_MS` (`shell/movement.ts`): a frame with a clock reading then
+  feeds each remote's watcher the items that arrived since the frame before, advances the one
+  `RenderClock` and draws every remote from its watcher, passing the zone's walkability and its
+  warp tiles (`warpIn`). A frame with no clock sample, a reduced-motion frame and `reset()` drop
+  the watchers, and a remote whose feed dropped unread items starts a new one on its newest row.
+  The rules and what is unmeasured: `docs/remote-timeline.md`, "The watcher: built, not in use".
 - `map.ts` parses the tile map once from the wasm `zone_map()` value; `camera.ts`
   follows the player and centres maps smaller than the viewport; `viewport.ts` picks
   an integer device scale aimed at `TARGET_VISIBLE_TILES` (11) on the shorter axis, never more
