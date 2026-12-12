@@ -1735,13 +1735,15 @@ row. A view's row events only mark it dirty, and before each flush while the lin
 connected `viewReconcile.ts` rebuilds the dirty views and no others, so a batch of `character`
 or `player` rows rebuilds none. From a drop until the next build's snapshot applies no view is
 rebuilt: the views stay empty and dirty, and never refill from the dropped connection's cache.
-Every owner view is marked when the base subscription's snapshot applies, when a
-connection is built, when the store is reset, and when another table's row handler throws
-(the SDK then skips the rest of that message, whose rows are already in its cache).
+Every owner view is marked when the base subscription's snapshot applies, when the store is
+reset (a drop, the start of an attempt, or an attempt's watchdog expiring), and when another table's row
+handler throws (the SDK then skips the rest of that message, whose rows are already in its cache). A
+connection build itself marks nothing: the link is frozen from the attempt's start until its
+snapshot applies, and the batcher rebuilds views only while connected.
 `createOwnerViewReconciler` (`markDirty`, `markAllDirty`, `reconcileOwnerViews`) holds the dirty
 set. `connection.ts` loops over `OWNER_VIEWS` to give each view's `onInsert` and `onDelete` handlers
-their mark; `markAllDirty` runs beside `store.reset()` on a drop, after every build's `wireTables`,
-and first in the base subscription's `onApplied`. A view is cleared once its reconcile returns, and
+their mark; `markAllDirty` runs beside `store.reset()` (`wipeLink`) and first in the base
+subscription's `onApplied`. A view is cleared once its reconcile returns, and
 a throw leaves it and the later dirty views of its try group dirty for the next batch. Every
 non-view row handler is wrapped in `recoverViewsOnThrow`, which marks every view, schedules the
 flush and rethrows. A new owner view gets a `RECONCILE` entry and a `TRY_GROUPS` slot.
@@ -1758,7 +1760,22 @@ per-character jitter estimate taken from the intervals between position changes.
 Reconnect uses exponential backoff from 1 s to 30 s (`prediction/reconnectPolicy.ts`, a pure
 state machine `net/connection.ts` drives). `attemptBuild` is the one caller of the build, so every
 build path starts an attempt there: the reconnect timer, the first boot, `reconnectNow` and
-`continueAnonymously`. The shared drop path (`handleDrop`) counts the drop of an attempt that never
+`continueAnonymously`. An attempt replaces what came before: it cancels a pending rebuild timer,
+supersedes the previous build, closes its socket and wipes the store, so every attempt starts from
+an empty store; over a connected link that freezes input at once (`onReconnectAttempt` moves every
+state, `connected` included, to `reconnecting`). On a refused page or after pagehide it does nothing. Each attempt has a
+watchdog of `RECONNECT_ATTEMPT_TIMEOUT_MS` (30 s) from its start, credential resolve included. An
+attempt that has neither applied its base subscription nor ended another way by then is superseded,
+its socket closed and its rows wiped, counted as one failed attempt (one rung), a rebuild scheduled,
+and reported as
+`onError('connect', 'connection attempt timed out')`; this ends a socket that opened and stalled, a
+base subscription that errored (its `onError` only reports) and a credential resolve that never
+settles. A session terminal ends the attempt without failing it: the watchdog is disarmed, no rung
+is climbed and no rebuild is scheduled. An applied base subscription disarms the watchdog and cancels a
+pending rebuild timer. `closeSocket` is the one place that closes a socket, and the drop path
+(`handleDrop`) uses it, so a protocol or content refusal, the world scope's drop, a bfcache restore
+and a connect error all close the socket the shell holds; a build whose builder returned a connection
+before throwing is superseded and closed. The drop path counts the drop of an attempt that never
 applied as that attempt's failure, and shows "connection lost" only on the connected-to-disconnected
 edge and never on a page the protocol or content check refused.
 The SpacetimeDB token for an anonymous identity is kept where the host and the target's kind

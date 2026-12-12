@@ -59,6 +59,8 @@ vi.mock('../module_bindings', () => {
             completeGuestClaim: vi.fn(() => Promise.resolve()),
           },
           subscriptionBuilder: () => sub,
+          // connect() closes the socket of a build it supersedes or fails.
+          disconnect: vi.fn(),
         };
         const b = {
           withUri: () => b,

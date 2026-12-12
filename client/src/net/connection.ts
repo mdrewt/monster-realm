@@ -19,6 +19,7 @@ import {
   onConnected,
   onDisconnected,
   onReconnectAttempt,
+  RECONNECT_ATTEMPT_TIMEOUT_MS,
   type ReconnectState,
   reconnectDelayMs,
 } from '../prediction/reconnectPolicy';
@@ -240,7 +241,8 @@ export interface Connection {
    *  `'sign-in-off'` through onSignInFailed. While the server needs an account the redirect begins
    *  with no claim code: a connection it never admitted has no progress to claim. */
   startSignIn(): void;
-  /** Fire a fresh connect attempt for the session 'retry' affordance. */
+  /** Fire a fresh connect attempt for the session 'retry' affordance. It replaces a live link:
+   *  the socket is closed, the store wiped and input frozen, with no lost-link report. */
   reconnectNow(): void;
   /** joinGame on the live link, failures surfaced through onError('join', …) and an ownership
    *  refusal through onOwnershipRefused. A no-op while frozen or unbuilt: a call on a dead conn
@@ -278,8 +280,8 @@ export function connect(opts: ConnectionOptions): Connection {
   // Armed by each applied snapshot (stale-guarded), consumed by the FIRST flush after it.
   let snapshotApplied = false;
   // Which owner views changed since their last rebuild. ONE for ALL rebuilds, like the batcher:
-  // every build's view handlers mark it, and each build, applied snapshot, store reset and
-  // throwing row handler marks every view.
+  // every build's view handlers mark it, and each applied snapshot, store reset and throwing
+  // row handler marks every view.
   const ownerViews = createOwnerViewReconciler();
   // Reconcile once per transaction: each row callback schedules; the batcher fires
   // store.flushBatch() once on the next microtask (no per-transaction SDK hook in 2.6).
@@ -290,9 +292,10 @@ export function connect(opts: ConnectionOptions): Connection {
   const batcher = new MicrotaskBatcher(() => {
     // Rebuild the dirty owner-view collections from the SDK's post-burst cache BEFORE
     // notifying listeners (viewReconcile.ts), only while the link is connected: never before the
-    // first snapshot applies, nor on a refused page. From a drop until the next build's snapshot
-    // applies, `current` may still name the dropped connection, so no view is rebuilt: the views
-    // stay empty, and their marks wait for that snapshot's batch.
+    // first snapshot applies, nor on a refused page. From a drop, a failed attempt or the start
+    // of the next one until a build's snapshot applies, `current` may still name a closed
+    // connection, so no view is rebuilt: the views stay empty, and their marks wait for that
+    // snapshot's batch.
     const live = current;
     if (live !== undefined && !linkFrozen(state)) {
       ownerViews.reconcileOwnerViews(store, live.db);
@@ -336,6 +339,11 @@ export function connect(opts: ConnectionOptions): Connection {
   // onConnectError both route through scheduleRebuild(); while a rebuild is already
   // pending, a second schedule attempt is a no-op.
   let rebuildTimer: ReturnType<typeof setTimeout> | undefined;
+  // The watchdog of the attempt in flight: armed when the attempt starts, disarmed when it ends.
+  let attemptTimer: ReturnType<typeof setTimeout> | undefined;
+  // The RAW connection of the newest build, while its socket may be open: until this shell
+  // closes it or the SDK reports it closed.
+  let socket: DbConnection | undefined;
   // Teardown guard: once the page is going away, never rebuild.
   let teardown = false;
   // Set when the protocol or the content check refuses the server: that connection is the
@@ -347,7 +355,8 @@ export function connect(opts: ConnectionOptions): Connection {
   let scopeSummary: () => ScopeSummary = () => describeScope(INITIAL_SCOPE);
   // `move_event` rows the current build's connection has delivered.
   let moveEventsReceived = 0;
-  // Build generation: each build() bumps this;
+  // Build generation: each attempt bumps this when it starts, and so does an attempt's
+  // failure that may leave a build behind (its watchdog, a throw out of build());
   // lifecycle callbacks from a SUPERSEDED build (a late onDisconnect the browser
   // buffered across a bfcache freeze, a slow onConnectError racing a successful
   // retry) compare their captured generation and no-op — a stale socket's events
@@ -386,6 +395,56 @@ export function connect(opts: ConnectionOptions): Connection {
   // verifier.
   if (oidc?.consumeReturnLeg() === true) isReturnLegAttempt = true;
 
+  function cancelRebuild(): void {
+    if (rebuildTimer !== undefined) clearTimeout(rebuildTimer);
+    rebuildTimer = undefined;
+  }
+
+  function disarmWatchdog(): void {
+    if (attemptTimer !== undefined) clearTimeout(attemptTimer);
+    attemptTimer = undefined;
+  }
+
+  /** Close the socket this shell holds, if any: the ONE place a socket is closed. TOTAL: it runs
+   *  in timers and at the head of an attempt, where a throw would strand the ladder. */
+  function closeSocket(): void {
+    const open = socket;
+    socket = undefined;
+    try {
+      open?.disconnect();
+    } catch (err) {
+      console.error('[net] closing a connection threw (continuing)', err);
+    }
+  }
+
+  /** The attempt in flight failed: one rung, and the next attempt after that rung's delay. */
+  function failAttempt(): void {
+    disarmWatchdog();
+    state = onAttemptFailed(state);
+    scheduleRebuild();
+  }
+
+  /** The connection `current` named is gone, applied or not: its world scope stops and the rows
+   *  it delivered are wiped. */
+  function wipeLink(): void {
+    const dead = current === undefined ? undefined : rawConnectionOf.get(current);
+    if (dead !== undefined) dropped.add(dead);
+    stopScope?.();
+    store.reset();
+    // The reset store holds no owner-view rows, so every view is due a rebuild. The base set's
+    // onApplied marks them all again before the link connects; either mark alone is enough for
+    // the first batch on the next link.
+    ownerViews.markAllDirty();
+  }
+
+  /** End the newest build without a link: whatever it reports later is a stale event, its socket
+   *  is closed and its rows are wiped. */
+  function supersede(): void {
+    buildGen += 1;
+    closeSocket();
+    wipeLink();
+  }
+
   /** Schedule ONE rebuild after the current backoff delay. */
   function scheduleRebuild(): void {
     if (teardown || rebuildTimer !== undefined) return;
@@ -400,22 +459,17 @@ export function connect(opts: ConnectionOptions): Connection {
   }
 
   /**
-   * Shared drop path: wipe stale rows, freeze the link, surface the loss ONCE (only on the
-   * genuine connected→disconnected edge), and schedule the rebuild. onDisconnected counts the
-   * drop of an attempt that never applied as that attempt's failure (one rung) and leaves an
-   * already-down link as it is, so the SDK's onerror-then-onclose double event cannot transition
-   * or climb twice (A7/A8). On a refused page it wipes and freezes only: nothing is reconnecting,
-   * so nothing says so, and the rebuild it schedules builds nothing (attemptBuild).
+   * Shared drop path: close the socket, wipe stale rows, freeze the link, surface the loss ONCE
+   * (only on the genuine connected→disconnected edge), and schedule the rebuild. onDisconnected
+   * counts the drop of an attempt that never applied as that attempt's failure (one rung) and
+   * leaves an already-down link as it is, so the SDK's onerror-then-onclose double event cannot
+   * transition or climb twice (A7/A8). On a refused page it wipes and freezes only: nothing is
+   * reconnecting, so nothing says so, and the rebuild it schedules builds nothing (attemptBuild).
    */
   function handleDrop(): void {
-    const dead = current === undefined ? undefined : rawConnectionOf.get(current);
-    if (dead !== undefined) dropped.add(dead);
-    stopScope?.();
-    store.reset();
-    // The reset store holds no owner-view rows. No batch reads this mark (the next build's
-    // build() and onApplied mark every view before the link connects again); it keeps the
-    // reconciler's state true to the store while no build is live.
-    ownerViews.markAllDirty();
+    disarmWatchdog();
+    closeSocket();
+    wipeLink();
     const wasConnected = state.link === 'connected';
     state = onDisconnected(state);
     if (wasConnected && !refused) opts.onError('link', 'connection lost — reconnecting…');
@@ -423,20 +477,19 @@ export function connect(opts: ConnectionOptions): Connection {
   }
 
   /**
-   * The protocol or the content check refused the server `c` reached: this is the page's last
-   * connection. It ends the way a drop does (scope stopped, rows wiped, link frozen) and nothing
+   * The protocol or the content check refused the server the current build reached: this is the
+   * page's last connection. It ends the way a drop does (scope stopped, rows wiped, link frozen) and nothing
    * is built after it; `current` is dropped so no reducer can be sent; a session terminal is
-   * cleared, since on a refused page its actions cannot do anything. The socket is closed so the
-   * server sees this connection end, and the caller is told last. Rows the SDK still delivers
-   * from the message being dispatched land in the wiped store, as after the world scope's `drop`;
-   * its close event runs the drop path once more and wipes them.
+   * cleared, since on a refused page its actions cannot do anything. The drop path closes the
+   * socket, so the server sees this connection end, and the caller is told last. Rows the SDK
+   * still delivers from the message being dispatched land in the wiped store, as after the world
+   * scope's `drop`; its close event runs the drop path once more and wipes them.
    */
-  function refuse(c: DbConnection, side: ProtocolMismatch): void {
+  function refuse(side: ProtocolMismatch): void {
     refused = true;
     handleDrop();
     sessionMode = 'hidden';
     current = undefined;
-    c.disconnect();
     opts.onProtocolMismatch(side);
   }
 
@@ -451,10 +504,8 @@ export function connect(opts: ConnectionOptions): Connection {
   window.addEventListener('pagehide', () => {
     teardown = true;
     stopScope?.();
-    if (rebuildTimer !== undefined) {
-      clearTimeout(rebuildTimer);
-      rebuildTimer = undefined;
-    }
+    cancelRebuild();
+    disarmWatchdog();
   });
 
   // pageshow inverse: a bfcache restore resumes JS with the
@@ -463,7 +514,8 @@ export function connect(opts: ConnectionOptions): Connection {
   // and been lost). Without this, the client is permanently frozen after Back
   // navigation. persisted=false (a fresh load) never gets here: connect() below is
   // that path. handleDrop() is safe if the drop was already processed (a down link keeps its
-  // rung); an attempt that was in flight when the page froze counts as failed.
+  // rung); an attempt that was in flight when the page froze climbs its rung here, and a build
+  // it still makes either applies or is replaced by the rebuild this schedules.
   window.addEventListener('pageshow', (e) => {
     if (!e.persisted) return;
     teardown = false;
@@ -1135,10 +1187,9 @@ export function connect(opts: ConnectionOptions): Connection {
           return;
         case 'drop':
           // The sets this client needs cannot be had on this connection (rejected past the
-          // retries, or never applied): take the drop path, then close the socket the SDK
-          // still holds open so the server sees this connection end.
+          // retries, or never applied): take the drop path, which closes the socket the SDK
+          // still holds open, so the server sees this connection end.
           handleDrop();
-          c.disconnect();
           return;
       }
     };
@@ -1202,8 +1253,10 @@ export function connect(opts: ConnectionOptions): Connection {
               // A superseded or dropped build: never unfreeze/join on a dead link, and never let
               // the batcher rebuild the owner views from its cache.
               if (stale() || dropped.has(conn)) return;
-              // The snapshot is in the cache: every owner view is rebuilt on the next batch. First,
-              // so a throwing callback below cannot skip it.
+              // The attempt ended in a link, so nothing is left to time out or to rebuild.
+              disarmWatchdog();
+              cancelRebuild();
+              // The snapshot is in the cache: every owner view is rebuilt on the next batch.
               ownerViews.markAllDirty();
               // The link is fully usable only once the initial snapshot applies: unfreeze + reset
               // the backoff ladder here (the ONLY attempt reset), and clear any session terminal.
@@ -1394,7 +1447,7 @@ export function connect(opts: ConnectionOptions): Connection {
             if (stale() || refused) return;
             const verdict = check(server);
             if (verdict !== 'ok') {
-              refuse(c, verdict);
+              refuse(verdict);
               return;
             }
             if (admitted) return;
@@ -1449,10 +1502,11 @@ export function connect(opts: ConnectionOptions): Connection {
         // else leaves it as it is, so an unreachable host never costs the player their identity.
         // Reporting rides the EXISTING backoff ladder below — no second retry path.
         auth.onConnectFailed(err);
-        // A failed (re)build attempt: surface, climb the backoff ladder, retry.
+        // A failed (re)build attempt: close what the SDK may still hold, climb the backoff
+        // ladder, retry, and surface it.
+        closeSocket();
+        failAttempt();
         opts.onError('connect', err.message);
-        state = onAttemptFailed(state);
-        scheduleRebuild();
       })
       // Clean re-init on a drop: drop stale rows so a reconnect never merges stale
       // state. CONFIRMED (closes the M5 open question): the SDK does NOT
@@ -1462,14 +1516,13 @@ export function connect(opts: ConnectionOptions): Connection {
       // the CURRENT build's subscription already delivered (review RT-02).
       .onDisconnect(() => {
         if (stale()) return;
+        // The SDK reports this socket closed: there is nothing left to close.
+        socket = undefined;
         handleDrop();
       })
       .build();
+    socket = conn;
     wireTables(conn, runScope, sendAwaitedClaim, reportMove);
-    // A new connection is a new cache: every owner view is rebuilt from it on the next batch the
-    // batcher runs while the link is connected, whether or not this rebuild reset the store
-    // (reconnectNow and continueAnonymously do not).
-    ownerViews.markAllDirty();
     // dev-observability: wrap AFTER wireTables so the inbound row callbacks
     // stay wired to the RAW connection. Identity when opts.onSend is undefined.
     const wrapped = wrapReducerLogging(conn, opts.onSend);
@@ -1531,40 +1584,55 @@ export function connect(opts: ConnectionOptions): Connection {
 
   /**
    * The ONE caller of build(), and so the entry of every build path: the rebuild timer, the cold
-   * start, reconnectNow and continueAnonymously. Starts the reconnect attempt and bumps the
-   * generation before the async gap, resolves the credential inside an exception boundary (C1:
-   * an ordinary Better Auth hiccup must never stop the ladder), re-checks staleness after the
-   * await, and routes each terminal kind. On a page a server check refused it builds nothing.
+   * start, reconnectNow and continueAnonymously. It replaces whatever came before it: a pending
+   * rebuild is cancelled, and the previous build is superseded, its socket closed and its rows
+   * wiped, the connected link included. It starts the reconnect attempt and its watchdog
+   * before the async gap, resolves the credential inside an exception boundary (C1: an ordinary
+   * Better Auth hiccup must never stop the ladder), re-checks staleness after the await, and
+   * routes each terminal kind. On a page a server check refused, or one that is going away, it
+   * does nothing.
    */
   async function attemptBuild(): Promise<void> {
-    if (refused) return;
-    // Started here, before the async gap, so every failure of this attempt — an arm below, or
-    // the build's own onConnectError / onDisconnect — finds an attempt in flight and climbs the
-    // ladder once for it.
-    state = onReconnectAttempt(state);
-    // The build this attempt supersedes stops driving its world scope.
-    stopScope?.();
-    buildGen += 1; // opens the generation BEFORE the async gap
+    if (refused || teardown) return;
+    cancelRebuild();
+    disarmWatchdog();
+    // Opens the generation BEFORE the async gap, and before the previous build's socket closes,
+    // so whatever that close reports is a superseded build's event. Every attempt starts from an
+    // empty store.
+    supersede();
     const gen = buildGen;
+    // Started here, before the async gap, so every failure of this attempt — an arm below, the
+    // build's own onConnectError / onDisconnect, or the watchdog — finds an attempt in flight
+    // and climbs the ladder once for it.
+    state = onReconnectAttempt(state);
+    attemptTimer = setTimeout(() => {
+      if (gen !== buildGen) return;
+      // Neither applied nor failed in its budget: the attempt is over. Superseding it first makes
+      // anything its credential or its socket reports later a stale event.
+      supersede();
+      failAttempt();
+      opts.onError('connect', 'connection attempt timed out');
+    }, RECONNECT_ATTEMPT_TIMEOUT_MS);
     let credential: ConnectCredential;
     try {
       credential = await resolveCredential();
     } catch {
       if (gen !== buildGen || teardown) return;
-      state = onAttemptFailed(state);
-      scheduleRebuild();
+      failAttempt();
       return;
     }
     if (gen !== buildGen || teardown) return; // re-checked AFTER the await
     if (credential.kind === 'retry') {
       // AUTH-45: an ambiguous transient outcome climbs the SAME backoff ladder a socket-level
       // failure uses and builds nothing — it must never reach build().
-      state = onAttemptFailed(state);
-      scheduleRebuild();
+      failAttempt();
       return;
     }
     if (credential.kind === 'session-expired' || credential.kind === 'auth-service-unreachable') {
       sessionMode = credential.kind === 'session-expired' ? 'expired' : 'unreachable';
+      // A session terminal ends the attempt without failing it: it climbs no rung and schedules
+      // no rebuild.
+      disarmWatchdog();
     }
     if (credential.kind === 'session-expired') {
       opts.onSessionExpired?.();
@@ -1587,9 +1655,11 @@ export function connect(opts: ConnectionOptions): Connection {
       current = build(credential.kind === 'sign-in-failed' ? { kind: 'anon', token: auth.tokenForNextAttempt() } : credential);
       currentIsAccount = credential.kind === 'account';
     } catch (err) {
+      // A connection the builder returned before the throw is superseded and closed, so it can
+      // never apply behind a `current` that does not name it.
+      supersede();
+      failAttempt();
       opts.onError('connect', err instanceof Error ? err.message : 'rebuild failed');
-      state = onAttemptFailed(state);
-      scheduleRebuild();
     }
   }
 

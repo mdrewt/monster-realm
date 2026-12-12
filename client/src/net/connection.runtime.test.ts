@@ -17,7 +17,10 @@ import {
   type MockInstance,
   vi,
 } from 'vitest';
-import { RECONNECT_BASE_DELAY_MS } from '../prediction/reconnectPolicy';
+import {
+  RECONNECT_ATTEMPT_TIMEOUT_MS,
+  RECONNECT_BASE_DELAY_MS,
+} from '../prediction/reconnectPolicy';
 import { createAuthTokenGate, wasEverAuthenticated, writeAuthKind } from './authToken';
 import { claimCode } from './claimCode';
 import { type ConnectionOptions, connect } from './connection';
@@ -25,7 +28,14 @@ import type { RenewalOutcome, SignInMode } from './credentialDecision';
 import { oidcFlowStorageKey } from './oidc';
 import { AuthoritativeStore } from './store';
 import { OWNER_VIEWS, type OwnerView } from './viewReconcile';
-import { APPLY_TIMEOUT_MS, LINGER_MS } from './worldScope';
+import {
+  APPLY_TIMEOUT_MS,
+  INITIAL_SCOPE,
+  LINGER_MS,
+  PREFETCH_TILES,
+  syncScope,
+  wantedZones,
+} from './worldScope';
 import type { TicketOutcome, TicketSource, WorldGateEvent } from './worldTicket';
 
 type Cb = (...args: unknown[]) => void;
@@ -162,6 +172,12 @@ const H = vi.hoisted(() => ({
    */
   builderThrows: false,
   /**
+   * When a string, the next registration of a row handler on a table of a built connection (the
+   * wiring that follows `build()` returning it) throws an Error with this message, once, and the
+   * field goes back to null. Null by default.
+   */
+  wireThrows: null as null | string,
+  /**
    * How many times each table's `iter()` (an SDK cache read) was called, by table name. Additive:
    * counting changes nothing `iter()` returns; reset by the describes that read it.
    */
@@ -204,6 +220,11 @@ vi.mock('../module_bindings', () => {
           }
           if (name === 'moveEvent' && k === 'count') return () => rec.moveEventCount;
           return (cb: Cb) => {
+            const wireThrows = H.wireThrows;
+            if (wireThrows !== null && eventOf.has(k)) {
+              H.wireThrows = null;
+              throw new Error(wireThrows);
+            }
             if (name === 'myWorldMove' && k === 'onInsert') rec.moveInserts.push(cb);
             if (k === 'onInsert' || k === 'onDelete') {
               H.rowCbs[name] = [...(H.rowCbs[name] ?? []), cb];
@@ -339,6 +360,9 @@ vi.mock('../module_bindings', () => {
           },
           procedures: { checkAccount: rec.checkAccount },
           subscriptionBuilder: () => sub,
+          // The same function as on the connection handed to onConnect: in the SDK the built
+          // connection and that one are the same object.
+          disconnect: rec.disconnect,
         };
         const record = (method: string, args: unknown[]): void => {
           rec.calls.push({ method, args });
@@ -427,6 +451,49 @@ const URI = 'ws://test.invalid';
 const DB = 'mr-test';
 const ID = { toHexString: () => 'cd'.repeat(32) };
 
+/** The 30 queries of a non-world build's base batch for the player whose identity hex is `hex`,
+ *  in issue order. */
+function baseBatchQueries(hex: string): string[] {
+  const whole = (tables: string[]): string[] => tables.map((table) => `SELECT * FROM ${table}`);
+  return [
+    ...whole([
+      'player',
+      'my_monster_pub',
+      'species_row',
+      'my_battle',
+      'skill_row',
+      'my_inventory',
+      'item_row',
+      'evolution_path',
+      'my_conversation',
+      'my_player_quest',
+      'heal_location_row',
+      'npc',
+      'zone_def',
+      'shop_row',
+      'shop_item_row',
+      'my_wallet',
+      'battle_challenge',
+    ]),
+    // `profile` is read as the leaderboard_top members (a join) plus the own row.
+    'SELECT profile.* FROM profile JOIN leaderboard_top ON profile.identity = leaderboard_top.identity',
+    `SELECT * FROM profile WHERE identity = 0x${hex}`,
+    ...whole([
+      'my_account',
+      'my_export_bundle',
+      'my_pending_evolution_notices',
+      'my_tactical_battle',
+      'my_battle_units',
+      'my_battle_queue',
+      'my_battle_deploy',
+      'my_battle_clock',
+      'my_battle_events',
+      'my_formation',
+      'my_trade_session',
+    ]),
+  ];
+}
+
 function makeOpts(): ConnectionOptions & Record<string, ReturnType<typeof vi.fn>> {
   return {
     uri: URI,
@@ -457,8 +524,21 @@ const stored = (s: Storage): string[] =>
   Array.from({ length: s.length }, (_, i) => s.getItem(s.key(i) ?? '') ?? '');
 
 const settle = () => vi.advanceTimersByTimeAsync(0);
-/** Let every scheduled reconnect fire (backoff is bounded well under a minute). */
-const nextAttempt = () => vi.advanceTimersByTimeAsync(60_000);
+/**
+ * Run the timers until the next reconnect attempt starts (a new build, or a new credential
+ * resolve on an account tab), at most a minute. Stepped by 1000 ms, the base of every backoff
+ * delay, so it stops within a second of that attempt and never runs on into the attempt
+ * watchdog of a build the test is about to drive.
+ */
+async function nextAttempt(): Promise<void> {
+  const builds = H.builds.length;
+  const resolves = H.renewCalls;
+  for (let ms = 0; ms < 60_000; ms += 1000) {
+    await vi.advanceTimersByTimeAsync(1000);
+    if (H.builds.length !== builds || H.renewCalls !== resolves) break;
+  }
+  await settle();
+}
 
 describe('connect() credential wiring (runtime)', { sequential: true }, () => {
   beforeEach(() => {
@@ -799,10 +879,12 @@ describe('connect() credential wiring (runtime)', { sequential: true }, () => {
   // is fed row by row (heal_location_row's idiom) and onUpdate DOES fire.
   it('the one subscription batch includes the public zone_def table exactly once and adds no other query, 30 in all [QF15-1-SUBSCRIBE-ZONE-DEF]', async () => {
     // WRONG IMPL KILLED: no subscription (the client never receives a zone name and the cue stays
-    // silent forever); a second subscription call or a duplicate entry (the length pin); a query
-    // for a table nobody named riding along (the length pin); the table spelled differently
-    // (`zoneDef`, `zone_defs`); `character` in the base set (every step of every player in the
-    // world would reach every client).
+    // silent forever); a duplicate entry or a query for a table nobody named riding along in the
+    // batch (the length pin); a second subscription call of any shape, a second base batch or a
+    // world-scope set the plan does not name for this build, which holds no own row (the list of
+    // every subscribe call); a second protocol gate or content check (their lists); the table
+    // spelled differently (`zoneDef`, `zone_defs`); `character` in the base set (every step of
+    // every player in the world would reach every client).
     // The 30: 21 base queries (the two `profile` queries among them: the leaderboard_top join
     // and the own row, SR4B.3), zone_def, the seven tactical views (BT12-1-SUBSCRIBE-SEVEN pins
     // which seven) and `my_trade_session` (TS3-SUBSCRIBE-SESSION-VIEW). Not among them:
@@ -821,10 +903,26 @@ describe('connect() credential wiring (runtime)', { sequential: true }, () => {
       queries,
       'the 21 base queries, zone_def, the seven tactical views and my_trade_session',
     ).toHaveLength(30);
+    expect(queries, 'the base batch, query by query').toEqual(baseBatchQueries(ID.toHexString()));
     expect(
       queries.filter((q) => /\bcharacter\b/.test(q)),
       'no base query reads `character`: the world scope subscribes it by own row and by zone',
     ).toEqual([]);
+    const planned = plannedScopeSets(undefined);
+    expect(planned, 'precondition: with no own row the plan names no set').toEqual([]);
+    const calls = H.builds[0].subs.map((sub) => sub.query);
+    expect(
+      calls,
+      `every subscribe call besides the gate and the content check: ${JSON.stringify(calls)}`,
+    ).toEqual([queries, ...planned]);
+    expect(
+      H.builds[0].gate.map((sub) => sub.query),
+      'one protocol gate',
+    ).toEqual([MODULE_INFO_QUERY]);
+    expect(
+      H.builds[0].contentGate.map((sub) => sub.query),
+      'one content check',
+    ).toEqual([CONFIG_QUERY]);
   });
 
   it('an inserted zone_def row stores its name by zone id, an update replaces it, a delete removes it, and each change flushes one batch [QF15-1-WIRE-ZONE-DEF]', async () => {
@@ -1683,6 +1781,20 @@ describe('connect(): the bounded leaderboard subscription (sr-4b)', { sequential
 // faked: what is subscribed and when, what a warp does, what a rebuild and a failed set do.
 // =============================================================================================
 
+/** The query sets the world scope's plan names for a client with no warps whose own character is
+ *  `own`: none without an own row. Read from the real plan, a first sync from the initial state. */
+function plannedScopeSets(
+  own: { entityId: bigint; zoneId: number; tileX: number; tileY: number } | undefined,
+): readonly (readonly string[])[] {
+  const step = syncScope(INITIAL_SCOPE, {
+    wantEntity: own?.entityId,
+    ownZone: own?.zoneId,
+    wantZones: wantedZones(own, [], PREFETCH_TILES),
+    now: 0,
+  });
+  return step.effects.flatMap((effect) => (effect.kind === 'subscribe' ? [effect.queries] : []));
+}
+
 const WS_E = 77n;
 /** The own-row set's query list. */
 const WS_OWN_QUERY: readonly string[] = ['SELECT * FROM character WHERE entity_id = 77'];
@@ -1863,6 +1975,55 @@ describe('connect(): the world scope', { sequential: true }, () => {
     const { b, handle } = await wsSettled(1);
     expect(wsQueries(b)).toEqual([WS_OWN_QUERY, wsZoneQuery(1)]);
     expect(handle.worldScope().settled).toBe(true);
+  });
+
+  it('with an own row delivered, the subscribe calls are one gate, one content check, the one base batch and exactly the sets the world scope plans for that row, and the failure names any other call [rb-154 C1.3]', async () => {
+    // Reads every subscribe call the build issued after the own player row and the own character
+    // row (zone 1, no warps) arrived and both sets applied, then a quiet stretch: any call besides
+    // one gate, one content check, one base batch and the planned sets fails and is printed.
+    // WRONG IMPL KILLED: a scratch subscribe of another table; the base batch subscribed twice;
+    // an own-row set for another entity; a zone set for a zone the plan does not want; a planned
+    // set subscribed twice; a second gate or content check.
+    const { b } = await wsSettled(1);
+    await vi.advanceTimersByTimeAsync(30_000);
+    const planned = plannedScopeSets({ entityId: WS_E, zoneId: 1, tileX: 2, tileY: 2 });
+    expect(planned, 'precondition: the plan names the own-row set and one zone set').toHaveLength(
+      2,
+    );
+    // The base batch is found by its contents, wherever it sits among the calls.
+    const base = JSON.stringify(baseBatchQueries(ID.toHexString()));
+    const callTexts = b.subs.map((sub) => JSON.stringify(sub.query));
+    const rest = [...callTexts];
+    const baseAt = rest.indexOf(base);
+    if (baseAt >= 0) rest.splice(baseAt, 1);
+    const neither = [...rest];
+    const missing: string[] = [];
+    for (const set of planned.map((p) => JSON.stringify(p))) {
+      const at = neither.indexOf(set);
+      if (at >= 0) neither.splice(at, 1);
+      else missing.push(set);
+    }
+    expect(
+      neither,
+      `calls that are neither the one base batch nor a planned set: ${neither.join(' ')}`,
+    ).toEqual([]);
+    expect(
+      callTexts.filter((text) => text === base),
+      `one base batch among the subscribe calls: ${callTexts.join(' ')}`,
+    ).toHaveLength(1);
+    expect(missing, `planned sets never subscribed: ${missing.join(' ')}`).toEqual([]);
+    expect(
+      [...rest].sort(),
+      'the calls besides the base batch are exactly the planned sets',
+    ).toEqual(planned.map((p) => JSON.stringify(p)).sort());
+    expect(
+      b.gate.map((sub) => sub.query),
+      'one protocol gate',
+    ).toEqual([MODULE_INFO_QUERY]);
+    expect(
+      b.contentGate.map((sub) => sub.query),
+      'one content check',
+    ).toEqual([CONFIG_QUERY]);
   });
 
   it('a warp is one own-row update: exactly one onOwnWarp, before the store takes the row, and the new zone is subscribed inside that same callback; the old zone is unsubscribed once, after the new one applied and the linger passed [WS-WARP]', async () => {
@@ -2171,6 +2332,11 @@ describe('connect(): the world scope', { sequential: true }, () => {
     expect(w.opts.store.playerCount, 'the drop path reset the store').toBe(0);
     await nextAttempt();
     expect(H.builds, 'and a rebuild follows').toHaveLength(2);
+    // The rebuild applies, so no attempt watchdog runs, and a minute passes on the dropped build.
+    const b1 = H.builds[1];
+    b1.onConnect?.(conn0(b1), ID, 'anon-tok');
+    b1.onApplied?.();
+    await vi.advanceTimersByTimeAsync(60_000);
     expect(b.subs, 'no further retry on the dropped build').toHaveLength(6);
   });
 
@@ -2215,6 +2381,12 @@ describe('connect(): the world scope', { sequential: true }, () => {
     expect(wsUnsubscribes(b)).toBe(0);
     await nextAttempt();
     expect(H.builds).toHaveLength(2);
+    // The rebuild applies, so no attempt watchdog runs, and a minute brings no further build.
+    const b1 = H.builds[1];
+    b1.onConnect?.(conn0(b1), ID, 'anon-tok');
+    b1.onApplied?.();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(H.builds, 'one rebuild for the one drop').toHaveLength(2);
   });
 
   it('an own-row set still not applied after 5 s takes the drop path too [WS-TIMEOUT-OWN]', async () => {
@@ -2610,14 +2782,14 @@ describe('connect(): one backoff rung per failed reconnect attempt', { sequentia
     await npExpectNextAttemptAfter(4000);
   });
 
-  it('reconnectNow called on a disconnected link with a rebuild pending starts an attempt that climbs its own rung [np-d.5]', async () => {
+  it('reconnectNow called on a disconnected link with a rebuild pending cancels that rebuild and starts an attempt that climbs its own rung [np-d.5] [rb-154 C1.2]', async () => {
     // Trace (rung after each step):
     //   boot attempt 0 → connect error → rung 1, link disconnected, the 2000 ms rebuild pending
-    //   reconnectNow → attempt 1 → open, drop → rung 2 (the pending timer is kept)
-    //   the pending timer fires at 2000 → attempt 2 → open, drop → rung 3 → 8000 ms
-    // WRONG IMPL KILLED: reconnectNow not starting an attempt (its drop lands on a disconnected
-    // link and climbs nothing: rung 2 → 4000); the drop of a non-connected link climbing nothing
-    // (2000).
+    //   reconnectNow → attempt 1, the pending rebuild cancelled → open, drop → rung 2 → 4000 ms
+    //   attempt 2 → open, drop → rung 3 → 8000 ms
+    // WRONG IMPL KILLED: the pending rebuild kept (a second build 2000 ms after the error);
+    // reconnectNow not starting an attempt (its drop climbs nothing: 2000 where 4000 is due); the
+    // drop of a non-connected link climbing nothing.
     const handle = connect(makeOpts());
     await settle();
     npConnectError(npBuild(0));
@@ -2625,18 +2797,20 @@ describe('connect(): one backoff rung per failed reconnect attempt', { sequentia
     await settle();
     expect(H.builds, 'reconnectNow built at once').toHaveLength(2);
     npOpenAndDrop(npBuild(1));
-    await npExpectNextAttemptAfter(2000);
+    await npExpectNextAttemptAfter(4000);
     npOpenAndDrop(npBuild(2));
     await npExpectNextAttemptAfter(8000);
   });
 
-  it('continueAnonymously called on a disconnected link with a rebuild pending starts an attempt that climbs its own rung [np-d.5]', async () => {
+  it('continueAnonymously called on a disconnected link with a rebuild pending cancels that rebuild and starts an attempt that climbs its own rung [np-d.5] [rb-154 C1.2]', async () => {
     // Trace (rung after each step), an account tab:
     //   boot attempt 0 → the credential resolve rejects → rung 1, link disconnected, 2000 pending
-    //   continueAnonymously → attempt 1 (anon build) → open, drop → rung 2
-    //   the pending timer fires at 2000 → attempt 2 (anon, no resolve) → open, drop → rung 3 → 8000
-    // WRONG IMPL KILLED: continueAnonymously not starting an attempt (rung 2 → 4000); the drop of a
-    // non-connected link climbing nothing (2000).
+    //   continueAnonymously → attempt 1 (anon build), the pending rebuild cancelled → open, drop →
+    //   rung 2 → 4000 ms
+    //   attempt 2 (anon, no resolve) → open, drop → rung 3 → 8000 ms
+    // WRONG IMPL KILLED: the pending rebuild kept (a second build 2000 ms after the reject);
+    // continueAnonymously not starting an attempt (2000 where 4000 is due); the drop of a
+    // non-connected link climbing nothing.
     writeAuthKind(globalThis, URI, DB, 'account');
     H.renew = () => Promise.reject(new Error('boom'));
     const handle = connect(makeOpts());
@@ -2647,7 +2821,7 @@ describe('connect(): one backoff rung per failed reconnect attempt', { sequentia
     await settle();
     expect(H.builds, 'continueAnonymously built at once').toHaveLength(1);
     npOpenAndDrop(npBuild(0));
-    await npExpectNextAttemptAfter(2000);
+    await npExpectNextAttemptAfter(4000);
     expect(H.renewCalls, 'forced anonymous: no further resolve').toBe(1);
     npOpenAndDrop(npBuild(1));
     await npExpectNextAttemptAfter(8000);
@@ -2724,13 +2898,664 @@ describe('connect(): one backoff rung per failed reconnect attempt', { sequentia
 });
 
 // =============================================================================================
+// A reconnect attempt always ends. Each attempt arms a watchdog when it starts; an attempt that
+// has neither applied its base set nor ended another way when the watchdog fires is superseded,
+// its socket is closed, it climbs one rung and a rebuild is scheduled. An attempt that starts
+// supersedes the build before it: it cancels a pending rebuild, closes that build's socket, and
+// over a connected link freezes input and wipes the store with no lost-link report.
+// =============================================================================================
+
+/** The report a watchdog expiry makes, as onError('connect', …). */
+const WD_TIMED_OUT = 'connection attempt timed out';
+/** What the table wiring of a returned connection throws, through `H.wireThrows`. */
+const WD_WIRE_THREW = 'table wiring threw';
+/** Several watchdog budgets: any watchdog still armed fires within it. */
+const wdSeveral = (): number => 3 * RECONNECT_ATTEMPT_TIMEOUT_MS;
+/** The two user entry points that start an attempt at once. */
+const WD_HOW = (['reconnectNow', 'continueAnonymously'] as const).map((how) => [how] as const);
+type WdOpts = ReturnType<typeof makeOpts>;
+
+/** Every onError call of kind `where`, oldest first. */
+const wdReports = (opts: WdOpts, where: string): unknown[][] =>
+  vi.mocked(opts.onError).mock.calls.filter(([kind]) => kind === where);
+/** How many watchdog expiries were reported. */
+const wdTimeouts = (opts: WdOpts): number =>
+  wdReports(opts, 'connect').filter(([, message]) => message === WD_TIMED_OUT).length;
+
+/** Connect and let the cold start's attempt reach the builder (no fake time passes). */
+async function wdStart(opts: WdOpts = makeOpts()) {
+  const handle = connect(opts);
+  await settle();
+  return { opts, handle };
+}
+
+/** Open `b` (both server checks admit it) and leave its base set waiting for its snapshot. */
+function wdOpenStalled(b: BuildRec): void {
+  b.onConnect?.(conn0(b), ID, 'anon-tok');
+  expect(b.subs, 'the base set opened and waits for its snapshot').toHaveLength(1);
+}
+
+/** Open `b` and apply its base set: the link is connected. */
+function wdOpenApplied(b: BuildRec): void {
+  b.onConnect?.(conn0(b), ID, 'anon-tok');
+  b.onApplied?.();
+}
+
+/** An account tab whose every credential resolve waits until the test settles it, in order. */
+function wdDeferredRenewals(): ((outcome: RenewalOutcome) => void)[] {
+  writeAuthKind(globalThis, URI, DB, 'account');
+  const settleRenewal: ((outcome: RenewalOutcome) => void)[] = [];
+  H.renew = () =>
+    new Promise<RenewalOutcome>((resolve) => {
+      settleRenewal.push(resolve);
+    });
+  return settleRenewal;
+}
+
+/**
+ * A watchdog expiry lands exactly `afterMs` ahead: no timeout report (and `b`'s socket still
+ * open) after `afterMs - 1`, then one report (and `b` closed once more) after 1 ms more.
+ */
+async function wdExpectTimeoutAfter(opts: WdOpts, afterMs: number, b?: BuildRec): Promise<void> {
+  const timeouts = wdTimeouts(opts);
+  const closes = b?.disconnect.mock.calls.length ?? 0;
+  await vi.advanceTimersByTimeAsync(afterMs - 1);
+  expect(wdTimeouts(opts), `no expiry ${afterMs - 1} ms on`).toBe(timeouts);
+  if (b !== undefined) {
+    expect(b.disconnect, 'its socket open until the expiry').toHaveBeenCalledTimes(closes);
+  }
+  await vi.advanceTimersByTimeAsync(1);
+  expect(wdTimeouts(opts), `the expiry ${afterMs} ms on`).toBe(timeouts + 1);
+  if (b !== undefined) {
+    expect(b.disconnect, 'the expiry closes its socket once').toHaveBeenCalledTimes(closes + 1);
+  }
+}
+
+describe('connect(): every reconnect attempt ends, and a starting attempt supersedes the last', {
+  sequential: true,
+}, () => {
+  beforeEach(() => {
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance'],
+    });
+    H.builds = [];
+    H.renew = null;
+    H.renewCalls = 0;
+    H.startGuestClaimImpl = null;
+    H.viewRows = {};
+    H.rowCbs = {};
+    H.rowEvents = {};
+    H.builderThrows = false;
+    H.wireThrows = null;
+    H.beginSignIn = vi.fn(() => Promise.resolve({ kind: 'transient-error' }));
+    sessionStorage.clear();
+    localStorage.clear();
+    // Call-through: every listener is still registered; the spy only remembers which, so a test
+    // reaches its own connection's pageshow listener.
+    lpw4WindowListeners = vi.spyOn(window, 'addEventListener') as unknown as MockInstance;
+  });
+  afterEach(() => {
+    window.dispatchEvent(new Event('pagehide'));
+    lpw4WindowListeners?.mockRestore();
+    lpw4WindowListeners = undefined;
+    vi.useRealTimers();
+  });
+
+  // --- the watchdog fires --------------------------------------------------------------------
+
+  it('a cold-start attempt whose socket opens and whose base set never applies fails at 30000 ms, not 1 ms sooner: its socket is closed once, the timeout is reported once, and the next build follows 2000 ms later [rb-154 C1.1]', async () => {
+    // WRONG IMPL KILLED: no watchdog (the attempt waits forever and nothing rebuilds); a watchdog
+    // 1 ms early or late; an expiry that leaves the socket open, reports nothing, schedules no
+    // rebuild, climbs no rung (the next build at 1000) or two (4000).
+    const { opts, handle } = await wdStart();
+    const b0 = npBuild(0);
+    wdOpenStalled(b0);
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(wdReports(opts, 'connect'), 'no expiry at 29999 ms').toEqual([]);
+    expect(b0.disconnect, 'its socket open at 29999 ms').not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(wdReports(opts, 'connect'), 'one timeout report at 30000 ms').toEqual([
+      ['connect', WD_TIMED_OUT],
+    ]);
+    expect(b0.disconnect, 'the expiry closes its socket once').toHaveBeenCalledTimes(1);
+    expect(handle.linkFrozen(), 'input stays frozen after the expiry').toBe(true);
+    expect(H.builds, 'the rebuild waits for its delay').toHaveLength(1);
+    await npExpectNextAttemptAfter(2000);
+    expect(handle.linkFrozen(), 'input stays frozen through the rebuild').toBe(true);
+  });
+
+  it('two stalled attempts in a row each fail at their own watchdog: the next build 2000 ms after the first expiry, then 4000 ms after the second [rb-154 C1.1]', async () => {
+    // WRONG IMPL KILLED: an expiry that resets the rung or climbs it twice; a watchdog armed on
+    // the cold start only (the rebuilt attempt waits forever).
+    const { opts } = await wdStart();
+    wdOpenStalled(npBuild(0));
+    await wdExpectTimeoutAfter(opts, RECONNECT_ATTEMPT_TIMEOUT_MS, npBuild(0));
+    await npExpectNextAttemptAfter(2000);
+    const b1 = npBuild(1);
+    wdOpenStalled(b1);
+    await wdExpectTimeoutAfter(opts, RECONNECT_ATTEMPT_TIMEOUT_MS, b1);
+    await npExpectNextAttemptAfter(4000);
+  });
+
+  it('an attempt whose base set errors and never applies reports the subscribe error at once and fails only at its watchdog, 30000 ms after it started [rb-154 C1.1]', async () => {
+    // WRONG IMPL KILLED: a base-set error that leaves the attempt waiting forever; a base-set
+    // error that fails the attempt at once (a rebuild long before the watchdog).
+    const { opts } = await wdStart();
+    const b0 = npBuild(0);
+    wdOpenStalled(b0);
+    b0.subs[0].onError?.({ event: new Error('bad query') });
+    expect(wdReports(opts, 'subscribe'), 'the base-set error is reported').toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(RECONNECT_ATTEMPT_TIMEOUT_MS - 1);
+    expect(H.builds, 'the error alone ends nothing: no rebuild').toHaveLength(1);
+    expect(wdReports(opts, 'connect'), 'and no connect failure').toEqual([]);
+    expect(b0.disconnect, 'and its socket open').not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(wdReports(opts, 'connect')).toEqual([['connect', WD_TIMED_OUT]]);
+    expect(b0.disconnect).toHaveBeenCalledTimes(1);
+    expect(wdReports(opts, 'subscribe'), 'still the one subscribe report').toHaveLength(1);
+    await npExpectNextAttemptAfter(2000);
+  });
+
+  it('an account tab whose credential resolve never settles fails at its watchdog, and that resolve settling later builds nothing [rb-154 C1.1]', async () => {
+    // WRONG IMPL KILLED: a watchdog armed at build() (an attempt stuck before the builder never
+    // ends); a late resolve of a timed-out attempt that still builds (a zombie connection beside
+    // the live attempt's).
+    const settleRenewal = wdDeferredRenewals();
+    const { opts } = await wdStart();
+    expect(H.renewCalls, 'precondition: the cold start is resolving').toBe(1);
+    await wdExpectTimeoutAfter(opts, RECONNECT_ATTEMPT_TIMEOUT_MS);
+    expect(H.builds, 'nothing was built, so nothing is closed').toHaveLength(0);
+    await npExpectNextAttemptAfter(2000, () => H.renewCalls);
+    settleRenewal[0]({ kind: 'ok', token: 'acct-jwt' });
+    await settle();
+    expect(H.builds, 'the timed-out attempt`s resolve builds nothing').toHaveLength(0);
+    settleRenewal[1]({ kind: 'ok', token: 'acct-jwt' });
+    await settle();
+    expect(
+      H.builds.map((b) => b.token),
+      'the live attempt`s resolve builds',
+    ).toEqual(['acct-jwt']);
+  });
+
+  it('the watchdog budget runs from the start of the attempt, credential resolve included: a resolve that takes 10000 ms leaves its build 20000 ms [rb-154 C1.1]', async () => {
+    // WRONG IMPL KILLED: a watchdog armed when the build is made (the expiry 10000 ms late).
+    const settleRenewal = wdDeferredRenewals();
+    const { opts } = await wdStart();
+    await vi.advanceTimersByTimeAsync(10_000);
+    settleRenewal[0]({ kind: 'ok', token: 'acct-jwt' });
+    await settle();
+    const b0 = npBuild(0);
+    wdOpenStalled(b0);
+    await wdExpectTimeoutAfter(opts, RECONNECT_ATTEMPT_TIMEOUT_MS - 10_000, b0);
+  });
+
+  it('a build whose socket never opens is closed at the expiry, and its late onConnect is ignored: no server check, no base set, no token saved [rb-154 C1.1]', async () => {
+    // WRONG IMPL KILLED: an expiry that does not supersede the build (its late open subscribes
+    // the gate and saves its token); an expiry that leaves a connecting socket open.
+    const { opts } = await wdStart();
+    const b0 = npBuild(0);
+    await wdExpectTimeoutAfter(opts, RECONNECT_ATTEMPT_TIMEOUT_MS, b0);
+    b0.onConnect?.(conn0(b0), ID, 'late-tok');
+    expect(b0.gate, 'no protocol gate on the superseded build').toEqual([]);
+    expect(b0.subs, 'no base set').toEqual([]);
+    expect(stored(sessionStorage), 'its token is not saved').not.toContain('late-tok');
+  });
+
+  it('a late base-set apply of a timed-out attempt leaves input frozen: no join, no onReady [rb-154 C1.1]', async () => {
+    // WRONG IMPL KILLED: an expiry that does not supersede the build (its late snapshot unfreezes
+    // input on a closed socket and joins there).
+    const { opts, handle } = await wdStart();
+    const b0 = npBuild(0);
+    wdOpenStalled(b0);
+    await wdExpectTimeoutAfter(opts, RECONNECT_ATTEMPT_TIMEOUT_MS, b0);
+    b0.onApplied?.();
+    expect(handle.linkFrozen(), 'input stays frozen').toBe(true);
+    expect(b0.joinGame, 'no join on the superseded build').not.toHaveBeenCalled();
+    expect(opts.onReady).not.toHaveBeenCalled();
+    expect(opts.onReconnect).not.toHaveBeenCalled();
+  });
+
+  it('a late connect error and drop of a timed-out attempt report nothing and climb no second rung: the next build still 2000 ms after the expiry [rb-154 C1.1]', async () => {
+    // WRONG IMPL KILLED: an expiry that does not supersede the build (its late connect error is
+    // reported as a second failure of the attempt).
+    const { opts } = await wdStart();
+    const b0 = npBuild(0);
+    wdOpenStalled(b0);
+    await wdExpectTimeoutAfter(opts, RECONNECT_ATTEMPT_TIMEOUT_MS, b0);
+    npConnectError(b0);
+    b0.onDisconnect?.();
+    expect(wdReports(opts, 'connect'), 'only the timeout is reported').toEqual([
+      ['connect', WD_TIMED_OUT],
+    ]);
+    expect(wdReports(opts, 'link'), 'no lost-link report').toEqual([]);
+    await npExpectNextAttemptAfter(2000);
+  });
+
+  // --- every attempt arms one ----------------------------------------------------------------
+
+  it('an attempt the rebuild timer starts arms its own watchdog: it fails 30000 ms after it started and climbs to the 2000 ms rung [rb-154 C1.1]', async () => {
+    // WRONG IMPL KILLED: a watchdog armed on the cold start only.
+    const { opts } = await wdStart();
+    wdOpenApplied(npBuild(0));
+    npBuild(0).onDisconnect?.();
+    await npExpectNextAttemptAfter(1000);
+    const b1 = npBuild(1);
+    wdOpenStalled(b1);
+    await wdExpectTimeoutAfter(opts, RECONNECT_ATTEMPT_TIMEOUT_MS, b1);
+    await npExpectNextAttemptAfter(2000);
+  });
+
+  it.each(
+    WD_HOW,
+  )('an attempt %s starts over a connected link arms its own watchdog: it fails 30000 ms after the call, input frozen throughout, and climbs to the 2000 ms rung [rb-154 C1.1]', async (how) => {
+    // WRONG IMPL KILLED: a watchdog armed by the timer path only; an attempt over a live link
+    // that never counts as failed (input unfrozen with no applied connection, retried at 1000).
+    const { opts, handle } = await wdStart();
+    wdOpenApplied(npBuild(0));
+    handle[how]();
+    await settle();
+    const b1 = npBuild(1);
+    wdOpenStalled(b1);
+    expect(handle.linkFrozen(), 'frozen while the attempt runs').toBe(true);
+    await wdExpectTimeoutAfter(opts, RECONNECT_ATTEMPT_TIMEOUT_MS, b1);
+    expect(handle.linkFrozen(), 'frozen after the expiry').toBe(true);
+    await npExpectNextAttemptAfter(2000);
+  });
+
+  it('the watchdog of a superseded attempt never fails the newer one: reconnectNow 20000 ms into a stalled attempt fails only at its own expiry, 30000 ms after the call [rb-154 C1.1]', async () => {
+    // WRONG IMPL KILLED: a watchdog with no generation check and not cancelled by the next start
+    // (the first attempt's expiry at 30000 ms fails the newer attempt and closes its socket).
+    const { opts, handle } = await wdStart();
+    wdOpenStalled(npBuild(0));
+    await vi.advanceTimersByTimeAsync(20_000);
+    handle.reconnectNow();
+    await settle();
+    const b1 = npBuild(1);
+    wdOpenStalled(b1);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(wdTimeouts(opts), 'the superseded watchdog reports nothing').toBe(0);
+    expect(b1.disconnect, 'and leaves the newer socket open').not.toHaveBeenCalled();
+    expect(H.builds, 'and schedules nothing').toHaveLength(2);
+    await wdExpectTimeoutAfter(opts, RECONNECT_ATTEMPT_TIMEOUT_MS - 10_000, b1);
+    await npExpectNextAttemptAfter(2000);
+  });
+
+  // --- the watchdog is disarmed when the attempt ends another way ----------------------------
+
+  it('an attempt whose base set applies is never timed out: several budgets later the link is connected, open and unreported [rb-154 C1.1]', async () => {
+    // WRONG IMPL KILLED: a watchdog left armed by the apply (it tears down a live link).
+    const { opts, handle } = await wdStart();
+    const b0 = npBuild(0);
+    wdOpenApplied(b0);
+    await vi.advanceTimersByTimeAsync(wdSeveral());
+    expect(wdTimeouts(opts)).toBe(0);
+    expect(handle.linkFrozen()).toBe(false);
+    expect(b0.disconnect).not.toHaveBeenCalled();
+    expect(H.builds).toHaveLength(1);
+  });
+
+  it('a connect error 29000 ms into an attempt ends it: its watchdog reports nothing at 30000 ms and the attempt climbs one rung, the next build 2000 ms after the error [rb-154 C1.1]', async () => {
+    // WRONG IMPL KILLED: a watchdog left armed by the connect error (a second failure reported
+    // for the same attempt at 30000 ms).
+    const { opts } = await wdStart();
+    await vi.advanceTimersByTimeAsync(29_000);
+    npConnectError(npBuild(0));
+    await npExpectNextAttemptAfter(2000);
+    expect(wdTimeouts(opts), 'no expiry of the failed attempt').toBe(0);
+  });
+
+  it('a drop 29000 ms into an attempt ends it: its watchdog reports nothing at 30000 ms and the attempt climbs one rung, the next build 2000 ms after the drop [rb-154 C1.1]', async () => {
+    // WRONG IMPL KILLED: a watchdog left armed by the drop.
+    const { opts } = await wdStart();
+    wdOpenStalled(npBuild(0));
+    await vi.advanceTimersByTimeAsync(29_000);
+    npBuild(0).onDisconnect?.();
+    await npExpectNextAttemptAfter(2000);
+    expect(wdTimeouts(opts), 'no expiry of the failed attempt').toBe(0);
+  });
+
+  it('a session-expired attempt parks: several budgets later there is no timeout, no rung and no further resolve, until reconnectNow starts one [rb-154 C1.1]', async () => {
+    // WRONG IMPL KILLED: a watchdog left armed by the session terminal (its expiry fails the
+    // parked attempt and a rebuild resolves again).
+    writeAuthKind(globalThis, URI, DB, 'account');
+    H.renew = () => Promise.resolve({ kind: 'no-session' });
+    const { opts, handle } = await wdStart();
+    expect(handle.sessionState(), 'precondition: parked on session-expired').toBe('expired');
+    await vi.advanceTimersByTimeAsync(wdSeveral());
+    expect(wdTimeouts(opts)).toBe(0);
+    expect(H.renewCalls, 'no rebuild resolved again').toBe(1);
+    expect(H.builds).toHaveLength(0);
+    handle.reconnectNow();
+    await settle();
+    expect(H.renewCalls, 'reconnectNow starts an attempt').toBe(2);
+  });
+
+  it('an auth-service-unreachable attempt parks: several budgets later there is no timeout and no further resolve, until continueAnonymously builds [rb-154 C1.1]', async () => {
+    // WRONG IMPL KILLED: a watchdog left armed by the session terminal.
+    writeAuthKind(globalThis, URI, DB, 'account');
+    H.renew = () => Promise.resolve({ kind: 'transient-error' });
+    const { opts, handle } = await wdStart();
+    await npExpectNextAttemptAfter(2000, () => H.renewCalls);
+    expect(handle.sessionState(), 'precondition: parked on unreachable').toBe('unreachable');
+    await vi.advanceTimersByTimeAsync(wdSeveral());
+    expect(wdTimeouts(opts)).toBe(0);
+    expect(H.renewCalls, 'no rebuild resolved again').toBe(2);
+    expect(H.builds).toHaveLength(0);
+    handle.continueAnonymously();
+    await settle();
+    expect(H.builds, 'continueAnonymously builds').toHaveLength(1);
+  });
+
+  it('a protocol refusal ends the attempt: several budgets later there is no timeout, no build, and its socket closed exactly once [rb-154 C1.1]', async () => {
+    // WRONG IMPL KILLED: a watchdog left armed by the refusal (a timeout reported on a refused
+    // page, its socket closed twice).
+    const { opts } = await wdStart();
+    const b0 = npBuild(0);
+    b0.moduleInfo.rows = [{ id: 0, protocol: 5, minClientProtocol: 3 }];
+    b0.onConnect?.(conn0(b0), ID, 'anon-tok');
+    expect(lpw4Mismatches(opts), 'precondition: the server is refused').toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(wdSeveral());
+    expect(wdTimeouts(opts)).toBe(0);
+    expect(H.builds).toHaveLength(1);
+    expect(b0.disconnect, 'closed once').toHaveBeenCalledTimes(1);
+  });
+
+  it('pagehide ends the attempt: several budgets later there is no timeout and no build [rb-154 C1.1]', async () => {
+    // WRONG IMPL KILLED: a watchdog left armed by pagehide (a dying page reports a timeout).
+    const { opts } = await wdStart();
+    wdOpenStalled(npBuild(0));
+    window.dispatchEvent(new Event('pagehide'));
+    await vi.advanceTimersByTimeAsync(wdSeveral());
+    expect(wdTimeouts(opts)).toBe(0);
+    expect(H.builds).toHaveLength(1);
+  });
+
+  // --- a starting attempt supersedes the build before it ------------------------------------
+
+  it.each(
+    WD_HOW,
+  )('%s over a connected link freezes input at once, before any build of its own [rb-154 C1.2]', async (how) => {
+    // WRONG IMPL KILLED: an attempt start that leaves a connected link as it is (input unfrozen
+    // with no applied connection).
+    const { handle } = await wdStart();
+    wdOpenApplied(npBuild(0));
+    expect(handle.linkFrozen(), 'precondition: connected').toBe(false);
+    handle[how]();
+    expect(handle.linkFrozen()).toBe(true);
+  });
+
+  it.each(
+    WD_HOW,
+  )('%s over a connected link closes that link`s socket once and never the new build`s [rb-154 C1.2]', async (how) => {
+    // WRONG IMPL KILLED: the superseded socket left open; the new build's socket closed instead.
+    const { handle } = await wdStart();
+    const b0 = npBuild(0);
+    wdOpenApplied(b0);
+    handle[how]();
+    await settle();
+    expect(b0.disconnect, 'the superseded socket closed once').toHaveBeenCalledTimes(1);
+    expect(npBuild(1).disconnect, 'the new build left open').not.toHaveBeenCalled();
+  });
+
+  it('reconnectNow while the first build is open but not applied closes that build`s socket once and never the new build`s [rb-154 C1.2]', async () => {
+    // WRONG IMPL KILLED: an attempt start that closes only a connected link's socket.
+    const { handle } = await wdStart();
+    const b0 = npBuild(0);
+    wdOpenStalled(b0);
+    handle.reconnectNow();
+    await settle();
+    expect(b0.disconnect).toHaveBeenCalledTimes(1);
+    expect(npBuild(1).disconnect).not.toHaveBeenCalled();
+  });
+
+  it('a bfcache restore and the attempt after it close the frozen socket exactly once in all, and never the new build`s [rb-154 C1.2]', async () => {
+    // WRONG IMPL KILLED: a frozen socket nobody closes; one closed both at the restore and at the
+    // next attempt.
+    await wdStart();
+    const b0 = npBuild(0);
+    wdOpenApplied(b0);
+    window.dispatchEvent(new Event('pagehide'));
+    lpw4OwnPageShow()(Object.assign(new Event('pageshow'), { persisted: true }));
+    await npExpectNextAttemptAfter(1000);
+    expect(b0.disconnect, 'the frozen socket closed once').toHaveBeenCalledTimes(1);
+    expect(npBuild(1).disconnect, 'the new build left open').not.toHaveBeenCalled();
+  });
+
+  it.each(
+    WD_HOW,
+  )('%s over a connected link wipes the rows that link delivered before any new snapshot, and reports no lost link [rb-154 C1.2]', async (how) => {
+    // WRONG IMPL KILLED: a superseded link's rows kept in the store under frozen input (merged
+    // into the next snapshot); the deliberate rebuild reported as "connection lost".
+    const { opts, handle } = await wdStart();
+    wdOpenApplied(npBuild(0));
+    wsFire('character', 'insert', [wsChar(901n, 0)], 0);
+    await settle();
+    expect(opts.store.character(901n)?.row.entityId, 'precondition: build 0`s row').toBe(901n);
+    handle[how]();
+    await settle();
+    expect(H.builds, 'the attempt built').toHaveLength(2);
+    expect(opts.store.character(901n), 'build 0`s row is gone').toBeUndefined();
+    expect(lpw4LinkErrors(opts), 'no lost-link report').toEqual([]);
+  });
+
+  it.each(
+    WD_HOW,
+  )('the connect error of an attempt %s starts over a connected link climbs one rung with input frozen: rebuilt at 2000 ms, then 4000, never every 1000 ms [rb-154 C1.2]', async (how) => {
+    // WRONG IMPL KILLED: the failure of an attempt over a live link left uncounted (rebuilt every
+    // 1000 ms with input unfrozen and no applied connection).
+    const { handle } = await wdStart();
+    wdOpenApplied(npBuild(0));
+    handle[how]();
+    await settle();
+    npConnectError(npBuild(1));
+    expect(handle.linkFrozen(), 'frozen after the first failure').toBe(true);
+    await npExpectNextAttemptAfter(2000);
+    npConnectError(npBuild(2));
+    expect(handle.linkFrozen(), 'frozen after the second failure').toBe(true);
+    await npExpectNextAttemptAfter(4000);
+  });
+
+  it('a superseded attempt counts no rung: reconnectNow over an attempt in flight, then a connect error, is rebuilt at 2000 ms, not 4000 [rb-154 C1.2]', async () => {
+    // WRONG IMPL KILLED: superseding counted as a failure of the superseded attempt.
+    const { handle } = await wdStart();
+    wdOpenStalled(npBuild(0));
+    handle.reconnectNow();
+    await settle();
+    npConnectError(npBuild(1));
+    await npExpectNextAttemptAfter(2000);
+  });
+
+  it('the superseded build is stale before its socket closes: a close that reports its drop at once leaves no lost-link report and no stray rebuild [rb-154 C1.2]', async () => {
+    // The mocked disconnect runs build 0's onDisconnect synchronously, as a socket may.
+    // WRONG IMPL KILLED: the socket closed before the build is superseded (its drop runs the drop
+    // path: a lost-link report, or a stray rebuild timer that fires 1500 ms after the new
+    // attempt's error instead of 2000).
+    const { opts, handle } = await wdStart();
+    const b0 = npBuild(0);
+    wdOpenApplied(b0);
+    b0.disconnect.mockImplementation(() => {
+      b0.onDisconnect?.();
+    });
+    handle.reconnectNow();
+    await settle();
+    expect(b0.disconnect, 'precondition: the close ran').toHaveBeenCalledTimes(1);
+    expect(lpw4LinkErrors(opts), 'no lost-link report').toEqual([]);
+    expect(H.builds).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(H.builds, 'no stray rebuild').toHaveLength(2);
+    npConnectError(npBuild(1));
+    await npExpectNextAttemptAfter(2000);
+  });
+
+  it('a base-set apply cancels a pending rebuild: a bfcache restore during the credential resolve, then that attempt applying, leaves the link connected with no further attempt [rb-154 C1.2]', async () => {
+    // The restore runs the drop path while the resolve is pending, which schedules a rebuild; the
+    // resolve then builds and the build applies.
+    // WRONG IMPL KILLED: the pending rebuild left to fire over the live link (a second resolve
+    // that supersedes the applied connection).
+    const settleRenewal = wdDeferredRenewals();
+    const { handle } = await wdStart();
+    lpw4OwnPageShow()(Object.assign(new Event('pageshow'), { persisted: true }));
+    settleRenewal[0]({ kind: 'ok', token: 'acct-jwt' });
+    await settle();
+    expect(H.builds, 'precondition: the resolve built').toHaveLength(1);
+    wdOpenApplied(npBuild(0));
+    expect(handle.linkFrozen(), 'precondition: connected').toBe(false);
+    await vi.advanceTimersByTimeAsync(wdSeveral());
+    expect(H.renewCalls, 'no further attempt resolved').toBe(1);
+    expect(H.builds).toHaveLength(1);
+    expect(handle.linkFrozen(), 'still connected').toBe(false);
+  });
+
+  it('a connect error closes that build`s socket once, and its trailing drop closes nothing more [rb-154 C1.2]', async () => {
+    // WRONG IMPL KILLED: a failed build left holding its socket; a second close on the trailing
+    // drop.
+    await wdStart();
+    const b0 = npBuild(0);
+    npConnectError(b0);
+    expect(b0.disconnect).toHaveBeenCalledTimes(1);
+    b0.onDisconnect?.();
+    expect(b0.disconnect).toHaveBeenCalledTimes(1);
+  });
+
+  it('an ordinary drop of a connected link closes nothing: the socket the SDK reported closed is not closed again, by the drop or by the next attempt [rb-154 C1.2]', async () => {
+    // WRONG IMPL KILLED: the next attempt closing a socket its own drop already ended.
+    await wdStart();
+    const b0 = npBuild(0);
+    wdOpenApplied(b0);
+    b0.onDisconnect?.();
+    expect(b0.disconnect).not.toHaveBeenCalled();
+    await npExpectNextAttemptAfter(1000);
+    expect(b0.disconnect).not.toHaveBeenCalled();
+  });
+
+  it('reconnectNow after pagehide does nothing: no build, no close, and a connected link stays unfrozen [rb-154 C1.2]', async () => {
+    // WRONG IMPL KILLED: an attempt start that freezes, wipes or closes before checking teardown.
+    const { handle } = await wdStart();
+    const b0 = npBuild(0);
+    wdOpenApplied(b0);
+    window.dispatchEvent(new Event('pagehide'));
+    handle.reconnectNow();
+    expect(handle.linkFrozen()).toBe(false);
+    await settle();
+    expect(H.builds).toHaveLength(1);
+    expect(b0.disconnect).not.toHaveBeenCalled();
+  });
+
+  it('an account tab whose credential resolve is pending at pagehide builds nothing when that resolve settles after it [rb-154 C1.1]', async () => {
+    // WRONG IMPL KILLED: an attempt that re-checks only its generation after the credential
+    // await (a page that is going away opens a fresh socket).
+    const settleRenewal = wdDeferredRenewals();
+    await wdStart();
+    expect(H.renewCalls, 'precondition: the cold start is resolving').toBe(1);
+    window.dispatchEvent(new Event('pagehide'));
+    settleRenewal[0]({ kind: 'ok', token: 'acct-jwt' });
+    await settle();
+    expect(H.builds).toHaveLength(0);
+  });
+
+  // --- a build that ends without a link leaves no rows and no open socket ---------------------
+
+  it('rows a build delivered before its base set applied are gone at its watchdog expiry [rb-154 C1.1]', async () => {
+    // WRONG IMPL KILLED: an expiry that supersedes and closes the build but keeps the store (rows
+    // of a build that never applied stay under frozen input).
+    const { opts } = await wdStart();
+    const b0 = npBuild(0);
+    wdOpenStalled(b0);
+    wsFire('character', 'insert', [wsChar(900n, 0)], 0);
+    expect(opts.store.character(900n)?.row.entityId, 'precondition: build 0`s row').toBe(900n);
+    await wdExpectTimeoutAfter(opts, RECONNECT_ATTEMPT_TIMEOUT_MS, b0);
+    expect([...opts.store.characters()], 'no character survives the expiry').toEqual([]);
+  });
+
+  it('a row a timed-out build delivers after its expiry is gone once the next attempt starts, and the next link holds only its own rows [rb-154 C1.1]', async () => {
+    // WRONG IMPL KILLED: an attempt start that wipes the store only over a connected link (the
+    // timed-out build's late row is kept and shows beside the next link's rows).
+    const { opts, handle } = await wdStart();
+    const b0 = npBuild(0);
+    wdOpenStalled(b0);
+    await wdExpectTimeoutAfter(opts, RECONNECT_ATTEMPT_TIMEOUT_MS, b0);
+    wsFire('character', 'insert', [wsChar(901n, 0)], 0);
+    await npExpectNextAttemptAfter(2000);
+    expect([...opts.store.characters()], 'the next attempt starts from an empty store').toEqual([]);
+    const b1 = npBuild(1);
+    wdOpenApplied(b1);
+    wsFire('character', 'insert', [wsChar(902n, 0)], 1);
+    await settle();
+    expect(handle.linkFrozen(), 'precondition: build 1 holds the link').toBe(false);
+    expect(
+      [...opts.store.characters()].map((c) => c.row.entityId),
+      'the next link holds only its own row',
+    ).toEqual([902n]);
+  });
+
+  it('reconnectNow while the first build is open, not applied and has delivered a row leaves the store empty before any new snapshot [rb-154 C1.2]', async () => {
+    // WRONG IMPL KILLED: an attempt start that wipes the store only over a connected link (the
+    // superseded build's row is kept under the new attempt).
+    const { opts, handle } = await wdStart();
+    wdOpenStalled(npBuild(0));
+    wsFire('character', 'insert', [wsChar(900n, 0)], 0);
+    expect(opts.store.character(900n)?.row.entityId, 'precondition: build 0`s row').toBe(900n);
+    handle.reconnectNow();
+    await settle();
+    expect(H.builds, 'the attempt built and its build has not opened').toHaveLength(2);
+    expect([...opts.store.characters()]).toEqual([]);
+  });
+
+  it('a build that throws after the builder returned its connection is superseded and closed before the failure counts: closed once, the throw reported, one rung, and its late open inert [rb-154 C1.2]', async () => {
+    // WRONG IMPL KILLED: the throw counted with no supersede (the returned connection stays open,
+    // and its late open subscribes and its snapshot unfreezes input on it); the socket recorded
+    // only after the table wiring (the throw leaves that connection unrecorded and open).
+    H.wireThrows = WD_WIRE_THREW;
+    const { opts, handle } = await wdStart();
+    const b0 = npBuild(0);
+    expect(H.wireThrows, 'precondition: the wiring of build 0 threw').toBeNull();
+    expect(b0.disconnect, 'the returned connection closed once').toHaveBeenCalledTimes(1);
+    expect(wdReports(opts, 'connect'), 'the throw reported once').toEqual([
+      ['connect', WD_WIRE_THREW],
+    ]);
+    b0.onConnect?.(conn0(b0), ID, 'anon-tok');
+    b0.onApplied?.();
+    expect(b0.gate, 'no protocol gate on the superseded build').toEqual([]);
+    expect(b0.subs, 'no base set').toEqual([]);
+    expect(b0.joinGame, 'no join').not.toHaveBeenCalled();
+    expect(handle.linkFrozen(), 'input stays frozen').toBe(true);
+    expect(b0.disconnect, 'still closed once').toHaveBeenCalledTimes(1);
+    await npExpectNextAttemptAfter(2000);
+  });
+
+  it('a socket close that throws does not stop the attempt: reconnectNow over a connected link whose disconnect throws still builds with input frozen, and its connect error climbs one rung [rb-154 C1.2]', async () => {
+    // WRONG IMPL KILLED: a close with no exception boundary (the throw escapes the attempt start:
+    // no build, input left unfrozen, nothing rebuilds).
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const { handle } = await wdStart();
+      const b0 = npBuild(0);
+      wdOpenApplied(b0);
+      b0.disconnect.mockImplementation(() => {
+        throw new Error('close threw');
+      });
+      handle.reconnectNow();
+      expect(handle.linkFrozen(), 'input frozen at once').toBe(true);
+      await settle();
+      expect(b0.disconnect, 'precondition: the close ran and threw').toHaveBeenCalledTimes(1);
+      expect(H.builds, 'the attempt built').toHaveLength(2);
+      npConnectError(npBuild(1));
+      expect(handle.linkFrozen(), 'frozen after its failure').toBe(true);
+      await npExpectNextAttemptAfter(2000);
+    } finally {
+      errors.mockRestore();
+    }
+  });
+});
+
+// =============================================================================================
 // sr-6b: the owner views reconcile only when dirty. Each owner view's onInsert / onDelete marks
-// that view for the next batch; an applied snapshot, a connection build() builds and a reset
-// store mark every view; a non-view row handler that throws marks every view and schedules the
-// flush before its error goes on to the SDK. Observed through the store's reconcile methods
-// (spied, calling through) and the SDK cache reads (`H.iterCalls`). A new connection's views all
-// start dirty, so each test first proves every view clean (a burst of character rows reconciles
-// nothing) and only then pulls the one trigger it is about.
+// that view for the next batch; an applied snapshot and a reset store mark every view; a non-view
+// row handler that throws marks every view and schedules the flush before its error goes on to
+// the SDK. A batch rebuilds views only while the link is connected. Observed through the store's
+// reconcile methods (spied, calling through) and the SDK cache reads (`H.iterCalls`). The first
+// batch on a connected link rebuilds every view, so each test first proves every view clean (a
+// burst of character rows reconciles nothing) and only then pulls the one trigger it is about.
 // =============================================================================================
 
 type Sr6bMethod = Extract<keyof AuthoritativeStore, `reconcile${string}FromView`>;
@@ -2891,23 +3716,28 @@ async function sr6bConnected(opts: ConnectionOptions = makeOpts(), applied = tru
   return { handle, b0, spies: sr6bSpy(opts.store) };
 }
 
-/** Rebuild a connected link with reconnectNow() (the link stays connected), open build 1 over its
- *  own cache (one inventory row) without applying its snapshot, land the burst that rebuilds every
- *  view from it, and drain: build()'s mark is spent, so only a later mark rebuilds a view. */
-async function sr6bRebuiltAndDrained(
+/** Rebuild a connected link with `how` (the link freezes at once and the store is wiped), open
+ *  build 1 over `viewRows` without applying its snapshot, and land one burst of character rows on
+ *  each build: neither reconciles a view nor reads either connection's view cache. */
+async function sr6bRebuiltFrozen(
   handle: ReturnType<typeof connect>,
   spies: Sr6bSpies,
+  how: 'reconnectNow' | 'continueAnonymously',
+  viewRows: Record<string, unknown[]>,
 ): Promise<BuildRec> {
-  handle.reconnectNow();
+  handle[how]();
+  expect(handle.linkFrozen(), `${how} freezes the link at once`).toBe(true);
   await settle();
   expect(H.builds, 'the rebuild built a second connection').toHaveLength(2);
   const b1 = npBuild(1);
-  b1.viewRows = { my_inventory: [sr6bInventory(1n, 3)] };
+  b1.viewRows = viewRows;
   b1.onConnect?.(conn0(b1), ID, 'anon-tok');
+  for (const buildIdx of [0, 1]) {
+    sr6bClear(spies);
+    await sr6bCharacterBurst(buildIdx);
+    sr6bExpect(spies, [], `a burst on build ${buildIdx} before build 1's snapshot`);
+  }
   sr6bClear(spies);
-  await sr6bCharacterBurst(1);
-  sr6bExpect(spies, OWNER_VIEWS, 'build 1`s first batch, before its snapshot');
-  await sr6bExpectDrained(spies, 1);
   return b1;
 }
 
@@ -3155,65 +3985,65 @@ describe('connect(): owner views reconcile only when dirty (sr-6b)', { sequentia
     expect(hydratedAt, 'the hydration edge fires before the listener').toBeLessThan(listenedAt);
   });
 
-  it('an applied snapshot marks every view: on a connection whose batches already rebuilt every view, the next batch after its snapshot, of character rows only, reconciles each one, and the store takes the rows the snapshot left in the cache [SR6B.3]', async () => {
-    // WRONG IMPL KILLED: onApplied's markAllDirty() deleted (build 1's views are clean when its
-    // snapshot lands, so a view the snapshot changed with no row callback keeps its old rows until
-    // it next changes).
+  it('an applied snapshot on a rebuilt connection: the first batch after it, of character rows only, reconciles every view, and the store takes the rows the snapshot left in the cache and none of the previous connection`s [SR6B.3]', async () => {
+    // WRONG IMPL KILLED: no every-view mark from either the snapshot or the store reset (the
+    // snapshot's rows, which arrive with no row callback, never land); a reconcile that reads the
+    // previous connection's cache (its rows land instead); a batch that rebuilds views from build
+    // 1's cache before its snapshot applies. The snapshot's own mark alone is not isolated here:
+    // the store reset of the superseded link already marks every view and no batch spends a mark
+    // while the link is frozen.
     const opts = makeOpts();
-    const { handle, spies } = await sr6bConnected(opts);
-    const b1 = await sr6bRebuiltAndDrained(handle, spies);
-    expect(opts.store.ownInventory(BT12_ME), 'precondition: build 1`s first rows').toEqual([
-      sr6bStoredInventory(1n, 3),
-    ]);
-    b1.viewRows = { my_inventory: [sr6bInventory(1n, 2), sr6bInventory(2n, 1)] };
+    const { handle, spies } = await rb143Connected(opts);
+    const b1 = await sr6bRebuiltFrozen(handle, spies, 'reconnectNow', rb143LiveRows());
+    // The snapshot changes build 1's cache with no row callback.
+    b1.viewRows = {
+      my_inventory: [sr6bInventory(1n, 2), sr6bInventory(2n, 1)],
+      myFormation: [],
+      myTradeSession: [],
+    };
     b1.onApplied?.();
     await sr6bCharacterBurst(1);
     sr6bExpect(spies, OWNER_VIEWS, 'the first batch after the snapshot');
-    expect(opts.store.ownInventory(BT12_ME)).toEqual([
-      sr6bStoredInventory(1n, 2),
-      sr6bStoredInventory(2n, 1),
-    ]);
+    expect(rb143Views(opts.store), 'the snapshot`s rows, none of build 0`s').toEqual({
+      inventory: [sr6bStoredInventory(1n, 2), sr6bStoredInventory(2n, 1)],
+      formation: null,
+      sessions: [],
+    });
     await sr6bExpectDrained(spies, 1);
   });
 
   it.each(
     (['reconnectNow', 'continueAnonymously'] as const).map((how) => [how] as const),
-  )('a connection rebuilt by %s marks every view: the first batch on it, of character rows only, reconciles each one from the new cache [SR6B.3]', async (how) => {
-    // WRONG IMPL KILLED: no mark when build() builds a connection (this rebuild resets nothing and
-    // applies no snapshot, so every view keeps the old connection's rows until it next changes);
-    // a reconcile that keeps reading the first connection's cache (the old rows land instead).
+  )('a connection rebuilt by %s reconciles no view from either cache before its snapshot applies, and the first batch after it, of character rows only, reconciles each one from the new cache [SR6B.3]', async (how) => {
+    // WRONG IMPL KILLED: a batch that rebuilds views while the superseded link's replacement is
+    // frozen (a pre-snapshot batch refills every view from build 1's unfilled cache, or from build
+    // 0's while `current` still names it); no wipe of the superseded link (build 0's rows stay in
+    // the store); no every-view mark from either the store reset or the snapshot (the batch after
+    // the snapshot rebuilds nothing); a reconcile that keeps reading the first connection's cache
+    // (its rows land instead).
     const opts = makeOpts();
-    H.viewRows.my_inventory = [sr6bInventory(1n, 3)];
-    H.viewRows.myFormation = [bt12Formation([37n])];
-    H.viewRows.myTradeSession = [ts3Row(9n)];
-    const { handle, spies } = await sr6bConnected(opts);
-    await sr6bExpectDrained(spies);
+    const { handle, b0, spies } = await rb143Connected(opts);
     // The first connection's cache moves on too, with no row callback: only the new
     // connection's rows may land.
-    H.viewRows.my_inventory = [sr6bInventory(1n, 7)];
-    H.viewRows.myFormation = [bt12Formation([43n])];
-    H.viewRows.myTradeSession = [ts3Row(5n)];
+    b0.viewRows = {
+      my_inventory: [sr6bInventory(1n, 7)],
+      myFormation: [bt12Formation([43n])],
+      myTradeSession: [ts3Row(5n)],
+    };
     handle[how]();
+    expect(handle.linkFrozen(), `${how} freezes the link at once`).toBe(true);
+    expect(rb143Views(opts.store), `${how} wipes every view`).toEqual(RB143_EMPTY);
     await settle();
     expect(H.builds, 'the rebuild built a second connection').toHaveLength(2);
     const b1 = npBuild(1);
-    b1.viewRows = {
-      my_inventory: [sr6bInventory(1n, 2)],
-      myFormation: [bt12Formation([41n])],
-      myTradeSession: [ts3Row(4n)],
-    };
+    b1.viewRows = rb143LiveRows();
     b1.onConnect?.(conn0(b1), ID, 'anon-tok');
-    await sr6bCharacterBurst(1);
-    sr6bExpect(spies, OWNER_VIEWS, `the first batch on the connection ${how} built`);
-    expect(opts.store.ownInventory(BT12_ME), 'the new connection`s inventory').toEqual([
-      sr6bStoredInventory(1n, 2),
-    ]);
-    expect(opts.store.ownFormation(BT12_ME)?.monsterIds, 'its formation').toEqual([41n]);
-    expect(
-      opts.store.allTradeSessions().map((s) => s.sessionId),
-      'its trade session',
-    ).toEqual([4n]);
-    await sr6bExpectDrained(spies, 1);
+    const flushed = vi.fn();
+    opts.store.onBatchApplied(flushed);
+    await rb143FrozenBurst(opts, spies, flushed, 905n, 0, 'build 0, before the snapshot');
+    await rb143FrozenBurst(opts, spies, flushed, 906n, 1, 'build 1, before the snapshot');
+    b1.onApplied?.();
+    await rb143ExpectLiveBatch(opts, spies, `the first batch on the connection ${how} built`);
   });
 
   it('a dropped connection resets the store, and no batch before the next build is live rebuilds a view from the dropped cache: each view stays empty until the rebuilt connection`s first batch after its snapshot reconciles every view from its own cache [RB143.1] [SR6B.3]', async () => {
@@ -3223,7 +4053,7 @@ describe('connect(): owner views reconcile only when dirty (sr-6b)', { sequentia
     // from the whole batcher or skips flushBatch (no batch listener runs, the character row never
     // reaches one); a fix that never reconciles again after a drop (the live batch rebuilds
     // nothing and the views stay empty). The drop path's own mark is a backstop no batch can
-    // observe: every live batch follows build()'s mark and the snapshot's.
+    // observe: every live batch follows the snapshot's mark.
     const opts = makeOpts();
     const { b0, spies } = await rb143Connected(opts);
     b0.onDisconnect?.();
@@ -3302,8 +4132,7 @@ describe('connect(): owner views reconcile only when dirty (sr-6b)', { sequentia
     // in the onDisconnect callback (the same); a guard that lifts after one batch; a guard that
     // returns from the whole batcher or skips flushBatch (no batch listener runs); a fix that
     // never reconciles again after a drop (the live batch rebuilds nothing). The drop path's own
-    // mark is a backstop no batch can observe: every live batch follows build()'s mark and the
-    // snapshot's.
+    // mark is a backstop no batch can observe: every live batch follows the snapshot's mark.
     const opts = makeOpts();
     const { b0, spies } = await rb143Connected(opts);
     // The login sequence: the own player row, its own-row set applied, then the own character
@@ -3552,21 +4381,28 @@ describe('connect(): owner views reconcile only when dirty (sr-6b)', { sequentia
 
   it.each(
     SR6B_APPLIED_THROWERS,
-  )('an applied snapshot marks every owner view before anything in it can throw: a throw from %s escapes onApplied and the next batch still reconciles every view [SR6B.3]', async (thrower) => {
-    // WRONG IMPL KILLED: onApplied's markAllDirty() moved after a call onApplied makes that can
-    // throw (claimCode.hasUnconsumed is the earliest after the stale check, onScopeSettled is near
-    // the end), or deleted: the throw skips the mark, and the rows the snapshot left in the cache
-    // never land.
-    // The snapshot lands on build 1, whose batches already rebuilt every view: only onApplied's own
-    // mark can rebuild them again, so a mark moved after the throwing call (or deleted) fails here.
+  )('an applied snapshot whose onApplied throws from %s still connects the link with every owner view marked: the throw escapes onApplied and the next batch reconciles every view from the new cache [SR6B.3]', async (thrower) => {
+    // WRONG IMPL KILLED: the link connected only after a call onApplied makes that can throw
+    // (claimCode.hasUnconsumed is the earliest after the stale check, onScopeSettled is near the
+    // end): the throw leaves the link frozen, the next batch rebuilds nothing and the rows the
+    // snapshot left in the cache never land; no every-view mark from either the store reset or the
+    // snapshot. The snapshot's own mark moved after the throwing call is not isolated here: the
+    // store reset of the superseded link already marks every view and no batch spends a mark
+    // while the link is frozen.
     const onScopeSettled = vi.fn<(settled: boolean) => void>();
     const opts: ConnectionOptions = { ...makeOpts(), onScopeSettled };
+    H.viewRows.my_inventory = [sr6bInventory(9n, 1)];
     const { handle, spies } = await sr6bConnected(opts);
-    const b1 = await sr6bRebuiltAndDrained(handle, spies);
-    expect(opts.store.ownInventory(BT12_ME), 'precondition: build 1`s first rows').toEqual([
-      sr6bStoredInventory(1n, 3),
+    expect(opts.store.ownInventory(BT12_ME), 'precondition: build 0`s rows').toEqual([
+      sr6bStoredInventory(9n, 1),
     ]);
-    // Build 0's snapshot reached the scope listener; only build 1's calls are counted below.
+    await sr6bExpectDrained(spies);
+    const b1 = await sr6bRebuiltFrozen(handle, spies, 'reconnectNow', {
+      my_inventory: [sr6bInventory(1n, 3)],
+    });
+    expect(opts.store.ownInventory(BT12_ME), 'precondition: the store is wiped').toEqual([]);
+    // Build 0's snapshot and the rebuild's scope stop reached the scope listener; only build 1's
+    // snapshot's calls are counted below.
     onScopeSettled.mockClear();
     const thrown = new Error(`${thrower} threw`);
     const hasUnconsumed = vi.spyOn(claimCode, 'hasUnconsumed');
@@ -3586,6 +4422,7 @@ describe('connect(): owner views reconcile only when dirty (sr-6b)', { sequentia
         onScopeSettled.mock.calls.length,
         'the scope listener is reached only when the claim-code check returns',
       ).toBe(thrower === 'claimCode.hasUnconsumed' ? 0 : 1);
+      expect(handle.linkFrozen(), 'the link is connected though onApplied threw').toBe(false);
       await sr6bCharacterBurst(1);
       sr6bExpect(spies, OWNER_VIEWS, 'the first batch after the snapshot');
       expect(opts.store.ownInventory(BT12_ME)).toEqual([sr6bStoredInventory(1n, 2)]);
@@ -3635,6 +4472,12 @@ describe('connect(): owner views reconcile only when dirty (sr-6b)', { sequentia
     }
     const BURSTS: readonly Sr3Burst[] = [
       { burst: 'a delete-only burst', before: [Q1, Q2], events: [['delete', Q1]], after: [Q2] },
+      {
+        burst: 'a delete-only burst that empties the view',
+        before: [Q1],
+        events: [['delete', Q1]],
+        after: [],
+      },
       { burst: 'an insert-only burst', before: [Q1], events: [['insert', Q2]], after: [Q1, Q2] },
       {
         burst: 'a step advance delivered delete first',
@@ -3664,7 +4507,8 @@ describe('connect(): owner views reconcile only when dirty (sr-6b)', { sequentia
       // per-row store write (insert-first, the advance's delete half removes the row its insert
       // half just wrote, since both carry the same pqId); an appending store (the advanced quest
       // shows twice); a reconcile per row event (the cache read twice for one advance); a quest
-      // reconcile that runs another view too.
+      // reconcile that runs another view too; an `if (rows.length === 0) return` guard in the
+      // quest reconcile (the emptied view keeps its last quest).
       const opts = makeOpts();
       H.viewRows.myPlayerQuest = c.before.map(sdkQuest);
       const { spies } = await sr6bConnected(opts);
@@ -3737,11 +4581,16 @@ describe('connect(): owner views reconcile only when dirty (sr-6b)', { sequentia
       ]);
     });
 
-    it('a connection rebuilt with an empty quest view drops the quest the old connection stored, on its first batch, with no store reset [SR3.3]', async () => {
-      // WRONG IMPL KILLED: the quest view left out of the every-view mark a build makes (the old
-      // connection's quest stays in the log until a quest row next changes); an
-      // `if (rows.length === 0) return` guard in the quest reconcile; quests written row by row
-      // (the new connection's empty cache fires no delete, so nothing removes the stale quest).
+    it('a connection rebuilt with an empty quest view drops the quest the first connection stored when the rebuild starts, and its first batch after its snapshot reads its own empty quest view and leaves the quest gone [SR3.3]', async () => {
+      // WRONG IMPL KILLED: no wipe of the superseded link (the first connection's quest stays in
+      // the log); a quest reconcile that reads the first connection's cache, which still holds the
+      // quest (it comes back); a batch before the snapshot that rebuilds the quest view (the same); the
+      // quest view left out of the every-view marks (its cache is not read after the snapshot).
+      // The rebuild empties the store before this view is read, so two kills sit elsewhere: an
+      // `if (rows.length === 0) return` guard in the quest reconcile ("a delete-only burst that
+      // empties the view on myPlayerQuest …" above, and store.test.ts's "reconcileQuestsFromView
+      // is authoritative …"); quests written row by row ("a step advance delivered insert first
+      // on myPlayerQuest …" above).
       const opts = makeOpts();
       H.viewRows.myPlayerQuest = [sdkQuest(Q1)];
       const { handle, spies } = await sr6bConnected(opts);
@@ -3749,14 +4598,12 @@ describe('connect(): owner views reconcile only when dirty (sr-6b)', { sequentia
         storedQuest(Q1),
       ]);
       await sr6bExpectDrained(spies);
-      handle.reconnectNow();
-      await settle();
-      expect(H.builds, 'the rebuild built a second connection').toHaveLength(2);
-      const b1 = npBuild(1);
-      b1.viewRows = { myPlayerQuest: [] };
-      b1.onConnect?.(conn0(b1), ID, 'anon-tok');
+      const b1 = await sr6bRebuiltFrozen(handle, spies, 'reconnectNow', { myPlayerQuest: [] });
+      expect(questsOf(opts.store), 'the rebuild dropped the stale quest').toEqual([]);
+      b1.onApplied?.();
       await sr6bCharacterBurst(1);
-      expect(questsOf(opts.store), 'the stale quest is gone').toEqual([]);
+      sr6bExpect(spies, OWNER_VIEWS, 'the first batch after the rebuilt snapshot');
+      expect(questsOf(opts.store), 'the stale quest stays gone').toEqual([]);
     });
   });
 });
