@@ -15,8 +15,8 @@
 // offset = the largest (stamp − arrival) among the samples that arrived in the last
 // OFFSET_WINDOW_MS. It is a receive-only estimate, so it reads behind the true offset by the link's
 // smallest one-way delay; that bias is the same for every row and cancels in playback.
-// lateness = arrival + offset − stamp. Delta = the nearest-rank p95 of the lateness of the last
-// DELTA_SAMPLES samples: it rises at once and falls by 1/DELTA_FALL_DIVISOR of the gap per sample,
+// lateness = arrival + offset − stamp. Delta = the nearest-rank DELTA_PERCENTILE of the lateness of
+// the last DELTA_SAMPLES samples: it rises at once and falls by 1/DELTA_FALL_DIVISOR of the gap per sample,
 // and a reading is floored at one frame and capped at STEP_MS. A sample that raises the offset by
 // more than RESET_BOUND_MS (a forward clock step, a sleep) empties the lateness ring, which was
 // measured against the offset before it. RESET_RUN consecutive updates beyond the bound (later than
@@ -59,9 +59,11 @@ export type RowOffer =
 
 /** The offset's window, in local (arrival) time. */
 export const OFFSET_WINDOW_MS = 15_000;
-/** The lateness ring Delta is the p95 of. */
+/** The lateness ring Delta is a percentile of. */
 export const DELTA_SAMPLES = 64;
-/** A lower p95 is approached by 1/DELTA_FALL_DIVISOR of the remaining gap per sample. */
+/** The nearest-rank percentile of the ring's lateness Delta is read at. */
+export const DELTA_PERCENTILE = 95;
+/** A lower percentile reading is approached by 1/DELTA_FALL_DIVISOR of the remaining gap per sample. */
 export const DELTA_FALL_DIVISOR = 6;
 /** A sample this far out (late, or a stamp this much older than the last sampled one) is beyond
  *  the bound. */
@@ -80,6 +82,7 @@ interface WriteSample {
 export class ServerClock {
   readonly #stepMs: number;
   readonly #fallbackOffsetMs: number;
+  readonly #deltaPercentile: number;
   /** Server time minus local time from the latest battle-window sample; undefined before any. */
   #windowOffsetMs: number | undefined;
   /** Each clock id's last `windowOpenMs` seen (null kept: null → a value is a new window). */
@@ -96,9 +99,16 @@ export class ServerClock {
   #run = 0;
   #runFromMs = 0;
 
-  constructor(opts: { readonly stepMs?: number; readonly fallbackOffsetMs?: number } = {}) {
+  constructor(
+    opts: {
+      readonly stepMs?: number;
+      readonly fallbackOffsetMs?: number;
+      readonly deltaPercentile?: number;
+    } = {},
+  ) {
     this.#stepMs = opts.stepMs ?? 200;
     this.#fallbackOffsetMs = opts.fallbackOffsetMs ?? 0;
+    this.#deltaPercentile = opts.deltaPercentile ?? DELTA_PERCENTILE;
   }
 
   /** One `character` row as the SDK delivered it, at local time `arrivalMs`, while the watcher
@@ -149,8 +159,8 @@ export class ServerClock {
     this.#ring.push(v);
     if (this.#ring.length > DELTA_SAMPLES) this.#ring.shift();
     const lateness = this.#ring.map((x) => Math.max(0, offset - x)).sort((a, b) => a - b);
-    const p95 = lateness[Math.ceil(0.95 * lateness.length) - 1] ?? 0;
-    const p = Math.min(this.#stepMs, p95);
+    const rank = Math.ceil((this.#deltaPercentile * lateness.length) / 100);
+    const p = Math.min(this.#stepMs, lateness[rank - 1] ?? 0);
     this.#raw = p >= this.#raw ? p : this.#raw + (p - this.#raw) / DELTA_FALL_DIVISOR;
     this.#lastStamp = stamp;
     this.#count += 1;

@@ -1566,7 +1566,8 @@ direction, a turn, the first bump of a run, a jump and a stop. A steady step and
 publish nothing (`ARCHITECTURE.md`, "Movement"; `game-core/src/move_event.rs`). Rows are
 published only where an input is applied when it is accepted (`MOVE_APPLY = Accept`). The build
 runs `Accept`, so it publishes them; the client subscribes each wanted zone's events beside its
-rows and keeps the newest eight a character, and draws nothing from them. This section is the
+rows and keeps the newest eight a character; it draws from them only with the watcher flag on
+("The watcher: built, not in use"). This section is the
 run on a scratch build of the slice's module with `MOVE_APPLY` set to `Accept` ("How to
 repeat"), 2026-12-11, the module at commit `ae744f0b`. The rule changed after it in two cases
 none of these runs reaches (a hold that has lapsed publishes no stop; the debt's time never
@@ -1671,6 +1672,141 @@ The same bot against the slice's module built with `MOVE_APPLY = Tick`: one run.
 
 The two subscribers downloaded the same number of bytes at every level: a subscription to
 `move_event` that delivers no row costs nothing a second.
+
+## Publishing `held` only after a hold-committed step: modelled, not built
+
+Stops are always published, and 48 tap-walking bots then cost a subscriber 27.6 KB/s against a
+budget of 20 ("Bytes per subscriber"). The alternative on record is to publish the row's `held`
+as true only once a `Step` is accepted while the hold was already in force (the second step of a
+held walk), so that a tap is never continued by a watcher and needs no stop event. This section
+models it. Every figure here is a model figure or an estimate from sizes measured above; nothing
+was run.
+
+**Bytes.** A tap-walker's stop goes away and its `Move` stays inside the bucket of 3 a second:
+0.85 + 48 × 0.085 + 48 × 3 × (0.083 to 0.095) = 16.9 to 18.6 KB/s for 48 tap-walkers, under the
+budget. The 48 walkers that reverse on every step are not helped: each reversal is accepted with
+the hold in force, so it stays a run-ending change that is always published, and the 28.1 KB/s
+measured for them stands.
+
+**What a watcher draws.** The watcher reads `held` from rows alone, so its rules are the same
+under either publication; what changes is when a row first says `held`.
+
+| Case | Stops always published (the build) | `held` after a hold-committed step |
+|---|---|---|
+| A tap of the faced direction | the step, then the stop. A stop later than the step's drawn end (a link whose jitter exceeds the rest of the step) starts an implied tile and withdraws it | the step; no row is ever `held`, so nothing is implied and nothing can be withdrawn |
+| A tap that turns, then a release | no movement | no movement |
+| A held walk, first step | a `held` row is written within one tick of the first step's accept, so it is on the watcher before that step ends; the second step is implied if its own row is late | no `held` row can exist before the second step is accepted. The watcher stands on the first tile until the second step's row arrives |
+| A held walk, later steps | implied step covers a late row | the same |
+| The end of a held walk | a stop | a stop (the run stepped under a committed hold) |
+
+The stand after the first step is the cost. The second step is accepted at its slot less the
+sender's lead, and its row is written up to one tick (200 ms) later; the watcher can draw it from
+about 10 ms before that write (the flat buffer, with a lateness near `Delta`). With no lead (a
+local link) the stand is 0 to 190 ms, about 90 ms on average, and 50 ms or more in about three
+walks of four; with a lead of 100 ms it is 50 ms or more in about one walk of five. Under the
+build's rule the same model gives no stand there.
+
+**What it means for the watcher.** A run's stop is published under both rules, so the watcher
+needs its stop rule either way, and the module is the same code under both: a tap is the case "no
+implied step without a `held` row", and a tap-turn then a release is the case "no movement". The
+alternative would trade the tap-walkers' bytes for a stand at the start of most held walks on an
+even link, and leaves the reversing walkers over the budget. It is not built.
+
+## The watcher: built, not in use
+
+`client/src/render/remoteTimeline.ts` draws a remote character from its dated moves. It is built
+and proved on an injected clock, and it is off: a build draws remotes with it only when
+`VITE_MR_REMOTE_WATCHER=on` (`client/src/render/config.ts`), and no number in this section is a
+measurement on a link. The gates that need the rig ("Not measured") decide when it is turned on.
+
+What it reads. The server dates every accepted input; the slot start of a character's newest move
+is the row's `move_started_at_ms`. A `move_event` row carries a change of input with the tile and
+the slot it begins on (`from`, `from_slot_ms`) and the character's facing before it
+(`prev_dir`). The store hands the watcher a character's rows and events in the order they arrived
+(`AuthoritativeStore.feed`); one connection delivers them in commit order.
+
+What it draws, at one render time for every remote:
+
+- **The render time** is the server-time estimate less `Delta` less the flat buffer of 10 ms
+  (`renderTarget`). It never decreases. It runs at 0.9 of wall time while ahead of that target
+  and at 1/0.9 while behind, never crossing it; a target more than a step ahead is taken at once.
+  While a compressed move is on screen the upper rate is wall speed, so the two speed-ups never
+  stack.
+- **A known move** starts at the latest of its slot, the end of the move before it and the render
+  time of the first frame after it became known. One that starts late is drawn over 0.9 of its
+  duration (a step in 180 ms, a turn in 135 ms).
+- **One implied step.** While the newest row is `held` and the last known move is a step in the
+  faced direction, one more step is drawn past it at cadence: onto a walkable tile only, never
+  off a warp tile, never past an injected stop bound, never a second one, and not again after one
+  was withdrawn until a new step is known.
+- **A change event** makes the steps up to its `from` known, dated back from its slot by one step
+  each, confirms an implied step on that path, and adds the change. A row ahead of the known tile
+  along a straight walk, up to three tiles, does the same from the row's slot. A turn the watcher
+  was never told of is added before those steps only where it fits the server's timeline.
+- **A stop** (`StopReleased`, `StopLock`, `StopWarp`, `StopEncounter`) clears `held`. A row that
+  is not held, faces another way or carries a newer slot on the same tile, and an event that is
+  not the implied step (a stop, a turn, a bump, a jump, a move in another direction), withdraw
+  the implied step: the remote is walked back to the known tile at walking speed from where it
+  was drawn.
+- **Placing.** The remote is drawn on a tile at once on its first row, a row in another zone, a
+  row no straight walk of three tiles reaches, an event whose `from` is two tiles or more from
+  the drawn position or not ahead of the known tile along `prev_dir`, and when its slots say it has reached a tile two
+  or more from where it is drawn. The moves a placing skips are not drawn and not reported; a
+  held walk placed on its newest tile goes on with its implied step from that frame.
+- **Reduced motion** draws the newest row's tile and nothing else.
+
+The clock is sampled from row write stamps only. An event's `accepted_at_ms` is never a sample:
+the lateness of event stamps beside the tick rows' has not been measured, and until it is, one
+late event could move every remote's render time.
+
+`__game().why(id).watcher` reports the moves with their slots, scheduled starts and drawn
+durations, the implied tile, `held` and what set it, the newest stamps, `Delta`, the target and
+the render time; `__game().clock().watcher` reports the flag. `replay` in the module runs one
+remote's rows, events and frames through a fresh clock and watcher: it draws what the resolver
+draws for that remote while no other remote on screen is compressing and its watcher is not
+restarted.
+
+### A held walk whose rows arrive in bursts, on an injected clock
+
+The four row streams of the CI runs in which `np-a.9` failed (two rows on consecutive ticks, the
+next two steps later), replayed through the watcher at 60 Hz with `Delta` at one frame, against
+a stream of the same walk with a row every 400 ms:
+
+| Stream | Largest gap between rows | Longest stand, recorded stream | Longest stand, steady 400 ms stream |
+|---|---|---|---|
+| 1 | 417 ms | 200.0 ms | 200.0 ms |
+| 2 | 433 ms | 216.7 ms | 200.0 ms |
+| 3 | 433 ms | 233.3 ms | 200.0 ms |
+| 4 | 433 ms | 216.7 ms | 200.0 ms |
+
+The implied step covers one step of a gap, and the remote stands for the rest of it. A stand is
+at most the gap less one step plus a frame, so a row 433 ms after the one before it costs up to
+250 ms; the 33 ms over the steady stream's stand is the stream's own longer gap. The remote is
+never drawn backward in these streams and passes every tile in order.
+
+### Limits on record
+
+- A row cannot tell a first bump from a later one when the `Bump` event was not published (the
+  event budget): a same-tile row with a newer slot is drawn as a bump.
+- A remote whose `from` is two tiles or more from where it is drawn is placed, forward too, and
+  whether or not the steps up to `from` are due: a slot can lie up to 550 ms ahead of the
+  server's present and the render time trails it by `Delta` and the buffer, so the remote can be
+  put on a tile the server's timeline reaches up to that much later. A row is placed by its
+  slots (only on tiles that are due); an event is placed by distance alone.
+- A row four tiles ahead is placed. A tick and the server's slot lead together hold four slot
+  starts, so a burst after a stall can produce one.
+- A row or an event that makes a walk in another direction known adds a turn before its first
+  step wherever a turn fits between the newest slot seen and that step. A `Step` in a direction
+  the character does not face takes no turn on the server, so such a walk can be drawn up to
+  135 ms late.
+- A jump is drawn as a step when the tile ahead is walkable on the watcher's map and as a bump
+  otherwise; the next row corrects a wrong guess.
+- A watcher starts over on the newest row, placed, when the last item it read is not among
+  the 32 the store keeps: 32 or more arrived between two frames, or the character left the
+  store and came back. Events that arrived after that row are not drawn.
+- A remote that leaves the zone disappears with its row; no walk-off is drawn.
+- With no clock sample yet a remote is drawn on its newest tile, and its watcher starts on the
+  first frame with a clock reading, on the newest row: moves before that frame are not replayed.
 
 ## Confirmed reads
 
@@ -1942,6 +2078,12 @@ bundled against the slice's `client/src/module_bindings`.
 
 ## Not measured
 
+- **The watcher on a link.** `remoteTimeline.ts` is proved on an injected clock and by the
+  two-browser flow tests with the flag on. The rig has not run it: A's keydown to B's first
+  pixel, excess stand-stills, recoils per 100 stops and turns, the stall rows and the lost
+  release, the share of compressed moves, placed steps per walk, the 250 ms row, the fifteen
+  walkers, `Delta` and the clock's distance from the true offset with playback on the clock, the
+  lateness of event stamps, and the staircase stand are all unmeasured with it.
 - **The time B schedules a step for.** The client has no such value on its default playback; the
   frame B first moves stands in for it. On the `clock` playback a step starts at its row's write
   stamp, which `__game().why(id)` lists.

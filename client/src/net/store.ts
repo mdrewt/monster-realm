@@ -85,6 +85,14 @@ export type StoredMoveEvent = StoreMoveEvent & { readonly arrivalMs: number };
 /** How many move events the store keeps per character, newest last. */
 export const MOVE_EVENTS_KEPT = 8;
 
+/** One item of a character's feed: a row or a move event, numbered in arrival order. */
+export type FeedItem =
+  | { readonly n: number; readonly kind: 'row'; readonly row: StoreCharacter }
+  | { readonly n: number; readonly kind: 'event'; readonly event: StoredMoveEvent };
+
+/** How many feed items the store keeps per character, newest last. */
+export const FEED_KEPT = 32;
+
 /** A player row, normalized (identity as its hex key string). */
 export interface StorePlayer {
   readonly identity: string;
@@ -580,7 +588,7 @@ export interface StoredCharacter {
 }
 
 /** The tile a step in each direction moves by. */
-const FACING_STEP: Readonly<Record<WasmDirection, readonly [number, number]>> = {
+export const FACING_STEP: Readonly<Record<WasmDirection, readonly [number, number]>> = {
   North: [0, -1],
   South: [0, 1],
   East: [1, 0],
@@ -606,6 +614,11 @@ export class AuthoritativeStore {
   readonly #chars = new Map<bigint, StoredCharacter>();
   /** The newest `MOVE_EVENTS_KEPT` move events of each held character, oldest first. */
   readonly #moveEvents = new Map<bigint, readonly StoredMoveEvent[]>();
+  /** The newest `FEED_KEPT` rows and move events of each held character, in arrival order. */
+  readonly #feeds = new Map<bigint, readonly FeedItem[]>();
+  /** The `n` of each character's last feed item. Never cleared: a character that leaves and
+   *  comes back numbers on, so a reader holding an old `n` sees that it missed items. */
+  readonly #feedCount = new Map<bigint, number>();
   readonly #players = new Map<string, StorePlayer>();
   readonly #monsters = new Map<bigint, StoreMonsterPub>();
   readonly #species = new Map<number, StoreSpeciesRow>();
@@ -693,6 +706,7 @@ export class AuthoritativeStore {
 
   upsertCharacter(row: StoreCharacter, now: number): void {
     const existing = this.#chars.get(row.entityId);
+    this.#feed(row.entityId, (n) => ({ n, kind: 'row', row }));
 
     // Snap (drop prev) on zone change or large tile delta: interpolating
     // across a zone transition or a >1-tile jump smears the sprite through walls.
@@ -829,21 +843,36 @@ export class AuthoritativeStore {
     this.#dirty = true;
   }
 
+  #feed(entityId: bigint, item: (n: number) => FeedItem): void {
+    const n = (this.#feedCount.get(entityId) ?? 0) + 1;
+    this.#feedCount.set(entityId, n);
+    this.#feeds.set(entityId, [...(this.#feeds.get(entityId) ?? []), item(n)].slice(-FEED_KEPT));
+  }
+
   removeCharacter(entityId: bigint): void {
     this.#moveEvents.delete(entityId);
+    this.#feeds.delete(entityId);
     if (this.#chars.delete(entityId)) this.#dirty = true;
   }
 
   /** Keep one move event of a held character. An event for a character with no row is dropped:
-   *  its zone's rows have not arrived, or the character has left. Nothing reads the events for
-   *  drawing, so an event changes no other state and raises no batch signal. */
+   *  its zone's rows have not arrived, or the character has left. A kept event joins the
+   *  character's feed; it changes no other state and raises no batch signal (the watcher, when
+   *  its flag is on, reads the feed every frame). */
   addMoveEvent(event: StoreMoveEvent, arrivalMs: number): void {
     if (!this.#chars.has(event.entityId)) return;
+    const stored: StoredMoveEvent = { ...event, arrivalMs };
     const kept = this.#moveEvents.get(event.entityId) ?? [];
-    this.#moveEvents.set(
-      event.entityId,
-      [...kept, { ...event, arrivalMs }].slice(-MOVE_EVENTS_KEPT),
-    );
+    this.#moveEvents.set(event.entityId, [...kept, stored].slice(-MOVE_EVENTS_KEPT));
+    this.#feed(event.entityId, (n) => ({ n, kind: 'event', event: stored }));
+  }
+
+  /** One character's rows and move events in arrival order, oldest first: the newest `FEED_KEPT`.
+   *  `n` counts the character's items from 1 with no gaps for as long as this store lives, so a
+   *  reader that remembers the last `n` it read knows whether it missed one. Empty for a
+   *  character the store does not hold. */
+  feed(entityId: bigint): readonly FeedItem[] {
+    return this.#feeds.get(entityId) ?? [];
   }
 
   /** The kept move events of one character, oldest first; empty for a character with none. */
@@ -1064,6 +1093,7 @@ export class AuthoritativeStore {
   reset(): void {
     this.#chars.clear();
     this.#moveEvents.clear();
+    this.#feeds.clear();
     this.#players.clear();
     this.#monsters.clear();
     this.#species.clear();

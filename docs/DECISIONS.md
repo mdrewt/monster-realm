@@ -416,8 +416,10 @@ that movement is not private, meaning other players must see it, and left the re
 to judgment; they are kept as built: `accepted_at_ms` and the stop kinds stay public
 (`ARCHITECTURE.md` "Accepted exposures"), and a battle start or a warp publishes its stop only
 when there is a walk to stop (without it the one-plus-steps bound does not hold). The modelling
-the movement design asks for when such a zone is over the budget is filed as a follow-up
-(`R-wr261204-y-NOTEF7E1BF`), to be done before `wr261204-y2` depends on stops. The enum
+the movement design asks for when such a zone is over the budget is in
+`docs/remote-timeline.md`, "Publishing `held` only after a hold-committed step: modelled, not
+built": it brings 48 tap-walkers under the budget and leaves reversing walkers over it, at the
+cost of a stand after the first step of every held walk, and it is not built. The enum
 columns spare the client a copy of the direction codes.
 
 **Rules out.** A `character` or `player` write in an intent reducer, except a warp's `arrive` under `Accept`; a view or a second public
@@ -862,11 +864,13 @@ transaction's time. The clock samples the stamps of row updates that stay in the
 loop draws, one sample per stamp: a subscription insert, a zone-changing update, a row of another
 zone and a stamp older than the last one sampled are no samples, and `move_started_at_ms` is never
 read. Its offset is the largest stamp − arrival among the samples of the last 15 s. `Delta` is the
-p95 of the lateness (arrival + offset − stamp) of the last 64 samples; it rises at once, falls by
-a sixth of the gap per sample, and is read floored at one frame and capped at `STEP_MS`. The
+nearest-rank percentile `DELTA_PERCENTILE` (95) of the lateness (arrival + offset − stamp) of the
+last 64 samples; it rises at once, falls by a sixth of the gap per sample, and is read floored at
+one frame and capped at `STEP_MS`. The
 renderer draws on the adaptive delay by default; the client flag `VITE_MR_REMOTE_PLAYBACK=clock`
 instead places each row at its stamp and reads every remote at `serverNow − Delta − STEP_MS`.
-Drawing on the clock becomes the default in `wr261204-y2`, not before.
+A third renderer, off by default, draws remotes from their dated moves on that clock ("The
+watcher: remotes drawn from dated moves, behind a flag").
 
 **Why.** Snapshots arrive in bursts: a fixed delay either pops under jitter or lags all the time,
 and treating a pause as jitter would inflate the delay after every stop. The own client sends one
@@ -899,12 +903,54 @@ default.
 farther than half a tile, past the window, or toward a tile that is not walkable; drawing a
 remote whose newest row is not held past that row's tile on any frame; continuing from a single
 step (a tap, an NPC's wander); appending a same-tile row to the snapshot ring; a single global interpolation delay
-(the flag's `clock` value, off by default, is the one `wr261204-y2` turns on); sampling a
+as the default (the flag's `clock` value and the watcher read one, and both are off by default); sampling a
 subscription insert, a zone-changing update, another zone's row, an older stamp or
 `move_started_at_ms`.
 
 The interpolation core, the clock and the resolver's arms: `ARCHITECTURE.md` "Rendering"; the
 measurements: `docs/remote-timeline.md` "One server clock on write stamps".
+
+## The watcher: remotes drawn from dated moves, behind a flag
+
+**Decision.** `client/src/render/remoteTimeline.ts` is a pure module that draws a remote
+character from the server's dated moves: the slot start in each `character` row
+(`move_started_at_ms`), the row's `held`, and the `move_event` rows, taken in arrival order from
+the store's per-character feed. Every remote is read at one render time, the server-time
+estimate less `Delta` less the flat 10 ms buffer; it never decreases and moves toward that
+target at 0.9 to 1/0.9 of wall time. A known move starts at the latest of its slot, the end of
+the move before it and the frame that first sees it, and a late one is drawn over 0.9 of its
+duration. While the row is `held` and the last known move is a step in the faced direction, one
+implied step (`CONTINUE_TILES` = 1) is drawn past it, never onto a tile that is not walkable and
+never off a warp tile; a stop, any other change event that is not that step, or a row that
+contradicts it walks the remote back at walking speed. A change event dates the steps before its `from` back from its slot. A remote two tiles or
+more from an event's `from`, or that far behind the tile its slots say it has reached, is placed.
+
+The module is wired into `RenderResolver` and ships off: the build flag
+`VITE_MR_REMOTE_WATCHER=on` (`render/config.ts`) turns it on, and then a frame with a clock
+reading draws every remote through it whatever `VITE_MR_REMOTE_PLAYBACK` says. The clock is
+sampled from row write stamps only; a move event's `accepted_at_ms` is never a sample.
+
+**Why.** The adaptive delay infers a walk from rows that arrive a tick apart and continues it by
+guessing; the server already states when each move starts and when the input changes. Drawing
+those moves on the server's timeline removes the guess for every move the watcher is told of, and
+one implied step is the least continuation that keeps a held walk moving between ticks: its cost
+when wrong is one tile walked back (`docs/remote-timeline.md`, "The watcher: built, not in use",
+has the four recorded CI row streams replayed through it). Pure, with the clock and the feed
+injected, so its millisecond bounds are proved on an injected clock and the two-browser tests
+assert only the flow (harness `standards/testing-tdd.md`, Determinism). Off by default because
+nothing about it is measured on a link: the rig rows that bound first pixel, stand-stills,
+recoils, stalls and `Delta` under it have not been run, and the tick-era clock playback measured
+worse than the adaptive delay when it was first drawn. Event stamps are no clock samples because
+their lateness beside the tick rows' is unmeasured, and one late event would move every remote.
+
+**Rules out.** Turning the flag on by default before the rig's rows for it are recorded; a
+second implied tile; drawing an implied step from a row that is not held, after a turn, off a
+warp tile or onto a tile that is not walkable; sampling the clock from `move_event` stamps;
+reading a wall clock or the store inside `remoteTimeline.ts`; a millisecond bound on drawn
+motion asserted in a browser test.
+
+The module's rules and what is not measured: `docs/remote-timeline.md` "The watcher: built, not
+in use"; the wiring: `ARCHITECTURE.md` "Rendering".
 
 ## Integer pixel scaling
 
