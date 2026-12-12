@@ -681,17 +681,20 @@ test.describe('np-c2 — a press of a direction the character does not face turn
       );
       const drawn = await drawnFacing(b, aId);
 
-      // The bound: A taps East again, now facing East, and B's row for A leaves the origin.
+      // The bound: A taps East again, already facing East, and B's row for A leaves the origin.
+      // The wait reads B's recorder buffer, so the recorder is stopped only once it holds the
+      // frame the bound judges. A wait on B's game state can pass between frames (Playwright
+      // runs a wait's predicate at once, outside any frame, then once per frame), before
+      // the recorder has sampled the moved row. The recorder samples only in animation frames;
+      // B keeps drawing them while A is in front, and the turn-window count below counts them.
       const secondTapAt = await b.evaluate(() => performance.now());
       await pressButton(a, 'Right');
       await b.waitForFunction(
-        (o: { id: string; x: number; y: number }) => {
-          const c = (window as unknown as HookWindow)
-            .__game()
-            .characters.find((d) => d.entityId === o.id);
-          return c !== undefined && (c.tileX !== o.x || c.tileY !== o.y);
-        },
-        { id: aId, x: origin.x, y: origin.y },
+        (o: { since: number; x: number; y: number }) =>
+          (window as unknown as { __np6: WatchSample[] }).__np6.some(
+            (s) => s.t >= o.since && (s.tileX !== o.x || s.tileY !== o.y),
+          ),
+        { since: secondTapAt, x: origin.x, y: origin.y },
         { timeout: 8_000 },
       );
       const samples = await b.evaluate(() => {
