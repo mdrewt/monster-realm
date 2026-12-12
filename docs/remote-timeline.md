@@ -1425,7 +1425,8 @@ Three is the most, in 7 walks of 400, all on the uneven links, for 2 to 8 frames
 The countdown as built (`wr261204-l`, protocol 14) takes that 3 as `ENCOUNTER_HORIZON`. The pair
 was not run on it: how often a walk on these links is refused `"effect pending"` (a step onto an
 encounter tile whose slot starts more than 150 ms ahead holds the next input until it is due),
-and whether the hint a walker's page holds names the input a battle starts on, are not measured.
+and whether the hint a walker's page holds names the input a battle starts on, are not measured
+(the simulation and the e2e of "The encounter stop" cover the own avatar off the pair).
 
 ### Not run on the pair
 
@@ -1842,18 +1843,18 @@ reply, row and battle by `d` ms each way. Tall grass costs 14,624 a step, the zo
 
 The model is not the module. The run against the module is the e2e below.
 
-**Against the module** (`client/e2e/slow-link-walk.spec.ts`, one browser, the page's socket
-delayed 150 ms each way). A key is held across the four grass tiles of row 10, back and forth,
-until a wild battle starts. The battle's tile is read from the `StopEncounter` move event the
-server publishes at the start. In 10 of 10 runs the avatar ends on that tile, authoritative and
-predicted, is never predicted past it, never moves against the direction held, and no input is
-refused. With the countdown's verdict forced to "go" in the client, 3 of 4 runs end one tile past
-the battle's tile: the server admits the step that was on the wire. The battles start on the fifth
-grass step in five runs, the sixth in three, the seventh in one and the eighteenth in one; the
-fifth is the earliest this walk allows when the countdown is armed on its first grass step (a
-grace of 4 holds a battle off for three more inputs, and the next is the turn). The avatar never
-stands longer than one step (200 ms) before the stop step. The
-same spec's floor walk keeps its bound (4 tiles a second or more over 8 tiles, no input refused).
+**Against the module** (`client/e2e/slow-link-walk.spec.ts`, one browser, the page's socket delayed
+150 ms each way). A key is held across the four grass tiles of row 10, back and forth, until a wild
+battle starts. The battle's tile is read from the `StopEncounter` move event the server publishes
+at the start. In 10 of 10 runs the avatar ends on that tile, authoritative and predicted, is never
+predicted past it, never moves against the direction held, and no input is refused. With the
+countdown's verdict forced to "go" in the client (a run by hand, not in the spec), 3 of 4 runs end
+one tile past the battle's tile: the server admits the step that was on the wire. The battles start
+on the fifth grass step in five runs, the sixth in three, the seventh in one and the eighteenth in
+one; the fifth is the earliest this walk allows when the countdown is armed on its first grass step
+(a grace of 4 holds a battle off for three more inputs, and the next is the turn). The avatar's
+longest pause before the stop step, recorded and not asserted, is one step (200 ms). The same
+spec's floor walk keeps its bound (4 tiles a second or more over 8 tiles, no input refused).
 
 **The watcher's bound.** For a remote whose row has a hint the bound is the row's own tile while
 the row's last step still waits for its countdown (`stop_owed`), and otherwise the tile a fold

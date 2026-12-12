@@ -695,8 +695,8 @@ client folds the inputs it has sent past its newest own row over that hint with
   estimated lead is at or under `EFFECT_SEND_LEAD_MS`, as for a step onto a warp tile;
 - sends no input at all, a turn included, while the row acknowledges the last step sent and that
   step's countdown still waits for its slot (`game_core::taming::rules::stop_owed`): the server
-  refuses every input until it has counted that step. A newer row, a prediction reset or a frame
-  drawn over the world (a battle, a menu) ends it.
+  refuses every input until it has counted that step. A newer row, a prediction reset, a
+  reconnect or a frame drawn over the world (a battle, a menu) ends it.
 
 A moving input is a `Step`, a `Jump`, or a `Face` of the direction already faced. A turn in place
 is otherwise sent. An input that waits is asked again: a held `Step` by the next frame, a press by
