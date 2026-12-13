@@ -1424,7 +1424,7 @@ describe('AuthoritativeStore 13r-e: reconcileMonstersFromView post-condition', (
     // the boundary converter emits: monsterPubRowToStore
     // constructs a new `essence: { Fire: …, … }` literal on EVERY call, so the
     // store never sees the same nested object twice in production. That shape is
-    // what makes this test meaningful: it kills a `prev === m` reference-equality
+    // what makes this test meaningful: it kills a `prev === row` reference-equality
     // cheat, and it is the only shape the guard will ever actually face.
     //
     // The forbidden "fix" is editing THIS test to share one `essence` reference
