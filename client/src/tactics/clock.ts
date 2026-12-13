@@ -16,6 +16,7 @@
 // presentation only; the forfeit itself is the server's.
 import type { StoreBattleClock } from '../net/store';
 import { structurallyEqual } from '../ui/battlePolicy';
+import { el } from './panelParts';
 import * as s from './strings';
 import type { RuleSide } from './wasm';
 
@@ -113,12 +114,6 @@ export function clockVM(input: ClockInput): ClockVM | null {
 // --- the DOM ------------------------------------------------------------------------------------
 
 const RING = 'tactics-clock-ring';
-
-function el(tag: string, className: string): HTMLElement {
-  const node = document.createElement(tag);
-  node.className = className;
-  return node;
-}
 
 function paintRing(turnbar: HTMLElement, ring: ClockRingVM | null): void {
   const chip =

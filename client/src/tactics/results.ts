@@ -12,6 +12,7 @@ import type { EndHow } from '../module_bindings/types';
 import type { StoreBattleEvent, StoreBattleUnit } from '../net/store';
 import { structurallyEqual } from '../ui/battlePolicy';
 import { closeOverlayA11y, openOverlayA11y } from '../ui/overlayA11y';
+import { battleRoot } from './panelParts';
 import * as s from './strings';
 import type { RuleSide } from './wasm';
 
@@ -194,20 +195,16 @@ export class ResultsPanel {
   #vm: ResultsVM | null = null;
 
   constructor(parent: HTMLElement, deps: ResultsPanelDeps) {
-    this.#root = document.createElement('div');
-    this.#root.className = 'mr-frame mr-shell mr-shell--top mr-shell--battle tactics-results';
-    this.#root.style.display = 'none';
-    this.#titleEl = document.createElement('h2');
-    this.#titleEl.className = 'tactics-title';
-    this.#titleEl.setAttribute('data-testid', 'battle-title');
-    this.#titleEl.setAttribute('tabindex', '-1');
+    const { root, title } = battleRoot('tactics-results');
+    this.#root = root;
+    this.#titleEl = title;
     this.#listEl = document.createElement('ul');
     this.#listEl.className = 'tactics-results-list';
     this.#continueEl = document.createElement('button');
     this.#continueEl.type = 'button';
     this.#continueEl.className = 'tactics-results-continue';
     this.#continueEl.addEventListener('click', () => deps.onContinue());
-    this.#root.append(this.#titleEl, this.#listEl, this.#continueEl);
+    this.#root.append(this.#listEl, this.#continueEl);
     parent.appendChild(this.#root);
   }
 

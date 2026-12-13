@@ -1,7 +1,7 @@
 // tactics/deployPanel.ts — the wild pack ≥ 2 confirm screen and the formation editor (bt-12: BT12.2,
 // BT12.3), and the PvP side's deploy (bt-15: BT15.1). A constructed overlay root (the ui/battleView.ts
-// header's a11y wiring: the root is `document.createElement`'d here, every ARIA attribute on it comes
-// from `openOverlayA11y`, `wasVisible` is the FIRST statement of `show()`, `hide()` calls
+// header's a11y wiring: the root is built by `battleRoot` (./panelParts), every ARIA attribute on it
+// comes from `openOverlayA11y`, `wasVisible` is the FIRST statement of `show()`, `hide()` calls
 // `closeOverlayA11y` unguarded, the open is the LAST statement of the open path). It shares the
 // `battleView` overlay id with the 1v1 view, the tactical shell and the results panel; main.ts keeps
 // them mutually exclusive (`hideOtherBattleViews`).
@@ -19,6 +19,7 @@ import { structurallyEqual } from '../ui/battlePolicy';
 import type { HintDeploy } from '../ui/hintBarModel';
 import { closeOverlayA11y, openOverlayA11y } from '../ui/overlayA11y';
 import type { BattleOp, BattleOpsView } from '../ui/screens/battleScreen';
+import { battleRoot, CountdownLine, el } from './panelParts';
 import * as s from './strings';
 
 /** One party monster as the panel shows it (the nickname, else the species name, else `#id`). */
@@ -155,17 +156,6 @@ export type DeployMode = 'confirm' | 'edit';
 
 const CONFIRM_ROWS: readonly string[] = ['deploy', 'edit'];
 
-function el<K extends keyof HTMLElementTagNameMap>(
-  tag: K,
-  className: string,
-  text?: string,
-): HTMLElementTagNameMap[K] {
-  const node = document.createElement(tag);
-  node.className = className;
-  if (text !== undefined) node.textContent = text;
-  return node;
-}
-
 /** The name, level and HP spans of a slot's or the candidate's monster. */
 function monsterSpans(m: DeployMonster): HTMLElement[] {
   return [
@@ -194,21 +184,18 @@ export class DeployPanel implements BattleOpsView {
   #assignment: (DeployMonster | null)[] = [];
   /** The in-flight send's token; null when unlocked. */
   #lock: symbol | null = null;
-  /** The "Still there?" line (bt-12 B) and the whole seconds it shows; null when none shows. */
-  #countdownEl: HTMLElement | null = null;
-  #countdownValue: number | null = null;
+  /** The "Still there?" line: a `p`, the root's last child. */
+  readonly #countdown: CountdownLine;
 
   constructor(parent: HTMLElement, deps: DeployPanelDeps) {
     this.#deps = deps;
-    this.#root = el('div', 'mr-frame mr-shell mr-shell--top mr-shell--battle tactics-deploy');
-    this.#root.style.display = 'none';
-    // The OVERLAY_A11Y initialFocusSelector anchor; tabindex -1 makes it programmatically focusable
-    // without a permanent tab stop. Its text is resolved on every paint (the locale may switch).
-    this.#titleEl = el('h2', 'tactics-title');
-    this.#titleEl.setAttribute('data-testid', 'battle-title');
-    this.#titleEl.setAttribute('tabindex', '-1');
+    const { root, title } = battleRoot('tactics-deploy');
+    this.#root = root;
+    // Its text is resolved on every paint (the locale may switch).
+    this.#titleEl = title;
     this.#bodyEl = el('div', 'tactics-deploy-body');
-    this.#root.append(this.#titleEl, this.#bodyEl);
+    this.#root.append(this.#bodyEl);
+    this.#countdown = new CountdownLine('p', this.#root);
     parent.appendChild(this.#root);
   }
 
@@ -263,9 +250,7 @@ export class DeployPanel implements BattleOpsView {
     this.#cursor = 'deploy';
     this.#candidate = null;
     this.#assignment = [];
-    this.#countdownEl?.remove();
-    this.#countdownEl = null;
-    this.#countdownValue = null;
+    this.#countdown.set(null);
     this.#bodyEl.replaceChildren();
     closeOverlayA11y('battleView', null);
   }
@@ -278,17 +263,7 @@ export class DeployPanel implements BattleOpsView {
   /** The "Still there?" countdown (BT12.2): `n` seconds paints one `.tactics-countdown` line as the root's
    *  last child, the same value writes nothing, null removes it. Driven by main.ts's frame pump. */
   setCountdown(seconds: number | null): void {
-    if (seconds === this.#countdownValue) return;
-    this.#countdownValue = seconds;
-    if (seconds === null) {
-      this.#countdownEl?.remove();
-      this.#countdownEl = null;
-      return;
-    }
-    if (this.#countdownEl === null) this.#countdownEl = el('p', 'tactics-countdown');
-    this.#countdownEl.textContent = s.stillThere(seconds);
-    // The root's last child (appending a node already there moves it there).
-    this.#root.appendChild(this.#countdownEl);
+    this.#countdown.set(seconds);
   }
 
   applyBattleOp(op: BattleOp): void {

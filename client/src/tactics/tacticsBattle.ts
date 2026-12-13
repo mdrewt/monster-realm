@@ -5,8 +5,8 @@
 // `BattleOpsView` (the D-pad / A / B / X / LB / RB / Start contract).
 //
 // Overlay a11y wiring: this view is a CONSTRUCTED shell, exactly like ui/battleView.ts, and follows
-// that file's header. Its root is `document.createElement`'d here and appended into the parent it
-// is handed; every ARIA attribute on the root comes from `openOverlayA11y`, never from a literal in
+// that file's header. Its root is built by `battleRoot` (./panelParts) and appended into the parent
+// it is handed; every ARIA attribute on the root comes from `openOverlayA11y`, never from a literal in
 // this file. `wasVisible` is read as the FIRST statement of `show()` (a re-open would otherwise
 // re-schedule the deferred focus and drag it off whatever the player Tabbed to); `hide()` calls
 // `closeOverlayA11y` every time, deliberately unguarded (it is a documented no-op with no record);
@@ -72,6 +72,7 @@ import {
 import { applyPlan, type Draft, emptyDraft, pop, push, toWire, withRow } from './draft';
 import { forecastVM } from './forecast';
 import { type InfoBoxesVM, infoBoxes, renderInfoBoxes } from './hud';
+import { battleRoot, CountdownLine, el } from './panelParts';
 import { Playback, planBeats, showsTurnBanner } from './presentation';
 import { type PlanInput, project } from './provisionalBoard';
 import { type Badge, type StripVM, stripVM } from './queueStrip';
@@ -256,12 +257,6 @@ interface Frame {
   readonly reduced: boolean;
 }
 
-function div(className: string): HTMLElement {
-  const el = document.createElement('div');
-  el.className = className;
-  return el;
-}
-
 const isOwnActive = (u: TacticalUnit): boolean => u.mine && u.state === 'Active';
 const sameTile = (a: Cell, b: Cell): boolean => a.x === b.x && a.y === b.y;
 const aimKeyOf = (target: ActionTarget): string =>
@@ -367,9 +362,8 @@ export class TacticsBattle implements BattleOpsView {
   #clearHoldable = false;
   #menuOpen = false;
   #rules: TacticsRules | null = null;
-  /** The "Still there?" line (bt-12 B) and the whole seconds it shows; null when none shows. */
-  #countdownEl: HTMLElement | null = null;
-  #countdownValue: number | null = null;
+  /** The "Still there?" line: a `div`, the field's last child. */
+  readonly #countdown: CountdownLine;
   /** bt-15: the last clock VM the pump set (the ring + the strip); null when none shows. */
   #clock: ClockVM | null = null;
   /** ts-6b-7.1: the event lines and the own-turn line waiting for `tick()` to speak them as one
@@ -384,31 +378,27 @@ export class TacticsBattle implements BattleOpsView {
     this.#deps = deps;
     this.#playback = new Playback(deps.now);
 
-    this.#root = div('mr-frame mr-shell mr-shell--top mr-shell--battle tactics-battle');
-    this.#root.style.display = 'none';
+    const { root, title } = battleRoot('tactics-battle');
+    this.#root = root;
+    // Its text is resolved in show().
+    this.#titleEl = title;
 
-    // The OVERLAY_A11Y initialFocusSelector anchor; tabindex -1 makes it programmatically
-    // focusable without adding a permanent tab stop. Its text is resolved in show().
-    this.#titleEl = document.createElement('h2');
-    this.#titleEl.className = 'tactics-title';
-    this.#titleEl.setAttribute('data-testid', 'battle-title');
-    this.#titleEl.setAttribute('tabindex', '-1');
-
-    this.#turnbarEl = div('tactics-turnbar');
+    this.#turnbarEl = el('div', 'tactics-turnbar');
     this.#turnbarEl.setAttribute('role', 'group');
-    this.#playersEl = div('tactics-players');
+    this.#playersEl = el('div', 'tactics-players');
     this.#playersEl.hidden = true;
 
-    this.#fieldEl = div('tactics-field');
-    this.#boardEl = div('tactics-board');
-    this.#hudEl = div('tactics-hud');
-    this.#bannerEl = div('tactics-banner');
+    this.#fieldEl = el('div', 'tactics-field');
+    this.#boardEl = el('div', 'tactics-board');
+    this.#hudEl = el('div', 'tactics-hud');
+    this.#bannerEl = el('div', 'tactics-banner');
     this.#bannerEl.hidden = true;
     this.#fieldEl.append(this.#boardEl, this.#hudEl, this.#bannerEl);
+    this.#countdown = new CountdownLine('div', this.#fieldEl);
 
-    this.#root.append(this.#titleEl, this.#turnbarEl, this.#playersEl, this.#fieldEl);
+    this.#root.append(this.#turnbarEl, this.#playersEl, this.#fieldEl);
     this.#ticker = new Ticker(this.#root);
-    this.#dockEl = div('tactics-dock');
+    this.#dockEl = el('div', 'tactics-dock');
     this.#dockEl.setAttribute('role', 'group');
     this.#root.appendChild(this.#dockEl);
     parent.appendChild(this.#root);
@@ -497,17 +487,7 @@ export class TacticsBattle implements BattleOpsView {
    *  the field after the banner, the same value writes nothing, null removes it; `#commit` never touches
    *  it; `hide()` and a new battle clear it. Driven by main.ts's frame pump on its server-time estimate. */
   setCountdown(seconds: number | null): void {
-    if (seconds === this.#countdownValue) return;
-    this.#countdownValue = seconds;
-    if (seconds === null) {
-      this.#countdownEl?.remove();
-      this.#countdownEl = null;
-      return;
-    }
-    if (this.#countdownEl === null) this.#countdownEl = div('tactics-countdown');
-    this.#countdownEl.textContent = s.stillThere(seconds);
-    // In the field after the banner: `#commit` rewrites the field's other bands, never this one.
-    this.#fieldEl.appendChild(this.#countdownEl);
+    this.#countdown.set(seconds);
   }
 
   /** The PvP clock ring and the players strip (bt-15, BT15.2): `vm` paints the ring onto the waiting
@@ -1736,23 +1716,23 @@ export class TacticsBattle implements BattleOpsView {
   #paintGhost(ghost: NonNullable<Frame['ghost']>): void {
     const grid = this.#boardEl.querySelector<HTMLElement>('.tactics-grid');
     if (grid === null) return;
-    const el = div('tactics-ghost');
-    el.setAttribute('data-unit-id', String(ghost.unitId));
-    el.setAttribute('aria-label', s.ghostLabel());
-    el.style.setProperty('grid-column', String(ghost.tile.x + 1));
-    el.style.setProperty('grid-row', String(ghost.tile.y + 1));
-    const sprite = div('tactics-sprite');
+    const ghostEl = el('div', 'tactics-ghost');
+    ghostEl.setAttribute('data-unit-id', String(ghost.unitId));
+    ghostEl.setAttribute('aria-label', s.ghostLabel());
+    ghostEl.style.setProperty('grid-column', String(ghost.tile.x + 1));
+    ghostEl.style.setProperty('grid-row', String(ghost.tile.y + 1));
+    const sprite = el('div', 'tactics-sprite');
     if (ghost.spriteUrl === null) sprite.classList.add('tactics-sprite--none');
     else sprite.style.backgroundImage = `url("${ghost.spriteUrl}")`;
-    el.appendChild(sprite);
-    grid.appendChild(el);
+    ghostEl.appendChild(sprite);
+    grid.appendChild(ghostEl);
   }
 
   #paintDock(frame: Frame): void {
     const dock = this.#dockEl;
     dock.setAttribute('aria-label', s.dockLabel());
 
-    const buttons = div('tactics-dock-buttons');
+    const buttons = el('div', 'tactics-dock-buttons');
     const button = (className: string, label: string, onClick: () => void): HTMLElement => {
       const b = document.createElement('button');
       b.type = 'button';
@@ -1802,9 +1782,9 @@ export class TacticsBattle implements BattleOpsView {
   /** The plan strip: one chip per step — its label, the rules' AP cost as pips (none for a null or
    *  zero cost), its badge (the word in title and name; the glyph is CSS) and the bait note. */
   #paintStrip(strip: Frame['strip']): HTMLElement {
-    const el = div('tactics-strip');
-    el.setAttribute('aria-label', s.queueLabel());
-    if (strip.locked) el.classList.add('tactics-strip--locked');
+    const stripEl = el('div', 'tactics-strip');
+    stripEl.setAttribute('aria-label', s.queueLabel());
+    if (strip.locked) stripEl.classList.add('tactics-strip--locked');
     const span = (className: string): HTMLSpanElement => {
       const x = document.createElement('span');
       x.className = className;
@@ -1833,17 +1813,17 @@ export class TacticsBattle implements BattleOpsView {
         note.textContent = chip.note;
         c.appendChild(note);
       }
-      el.appendChild(c);
+      stripEl.appendChild(c);
     }
-    return el;
+    return stripEl;
   }
 
   /** The forecast panel, wrapped in the Projected frame on a pre-queued aim: each numeric line
    *  leads with its own tilde node, a skull line holds the skull image, a hidden number is a dash. */
   #paintPanel(panel: PanelVM): HTMLElement {
-    const el = div('tactics-forecast');
-    el.setAttribute('role', 'group');
-    el.setAttribute('aria-label', panel.label);
+    const forecastEl = el('div', 'tactics-forecast');
+    forecastEl.setAttribute('role', 'group');
+    forecastEl.setAttribute('aria-label', panel.label);
     for (const line of panel.lines) {
       const row = document.createElement('span');
       row.className = 'tactics-forecast-line';
@@ -1864,10 +1844,10 @@ export class TacticsBattle implements BattleOpsView {
       } else {
         row.appendChild(document.createTextNode(line.text));
       }
-      el.appendChild(row);
+      forecastEl.appendChild(row);
     }
-    if (panel.projected === null) return el;
-    const wrap = div('tactics-projected');
+    if (panel.projected === null) return forecastEl;
+    const wrap = el('div', 'tactics-projected');
     const text = (className: string, value: string): HTMLSpanElement => {
       const x = document.createElement('span');
       x.className = className;
@@ -1875,7 +1855,7 @@ export class TacticsBattle implements BattleOpsView {
       return x;
     };
     wrap.appendChild(text('tactics-projected-label', panel.projected.label));
-    wrap.appendChild(el);
+    wrap.appendChild(forecastEl);
     if (panel.projected.assumes !== null) {
       wrap.appendChild(text('tactics-projected-assumes', panel.projected.assumes));
     }
@@ -1886,39 +1866,39 @@ export class TacticsBattle implements BattleOpsView {
   }
 
   #paintMenu(menu: NonNullable<Frame['menu']>): HTMLElement {
-    const list = div('tactics-menu');
+    const list = el('div', 'tactics-menu');
     list.setAttribute('role', 'listbox');
     list.setAttribute('tabindex', '0');
     list.setAttribute('aria-label', s.menuLabel());
     menu.rows.forEach((row, i) => {
-      const el = document.createElement('button');
-      el.type = 'button';
-      el.className = 'tactics-menu-row';
-      el.id = `tactics-menu-row-${row.key.replace(/[^A-Za-z0-9]/g, '-')}`;
-      el.setAttribute('role', 'option');
-      el.setAttribute('data-row', row.key);
-      el.setAttribute('aria-selected', i === menu.index ? 'true' : 'false');
-      if (row.sub) el.setAttribute('data-sub', 'true');
-      if (!row.enabled) el.setAttribute('aria-disabled', 'true');
+      const rowEl = document.createElement('button');
+      rowEl.type = 'button';
+      rowEl.className = 'tactics-menu-row';
+      rowEl.id = `tactics-menu-row-${row.key.replace(/[^A-Za-z0-9]/g, '-')}`;
+      rowEl.setAttribute('role', 'option');
+      rowEl.setAttribute('data-row', row.key);
+      rowEl.setAttribute('aria-selected', i === menu.index ? 'true' : 'false');
+      if (row.sub) rowEl.setAttribute('data-sub', 'true');
+      if (!row.enabled) rowEl.setAttribute('aria-disabled', 'true');
       const label = document.createElement('span');
       label.className = 'tactics-menu-label';
       label.textContent = row.label;
-      el.appendChild(label);
+      rowEl.appendChild(label);
       if (row.reason !== null) {
         const reason = document.createElement('span');
         reason.className = 'tactics-reason';
         reason.textContent = row.reason;
-        el.appendChild(reason);
+        rowEl.appendChild(reason);
       }
-      el.addEventListener('click', () => {
+      rowEl.addEventListener('click', () => {
         this.#atomic(() => {
           if (this.#mode.kind !== 'menu') return;
           this.#mode = { ...this.#mode, index: i };
           this.#chooseRow(i);
         });
       });
-      if (i === menu.index) list.setAttribute('aria-activedescendant', el.id);
-      list.appendChild(el);
+      if (i === menu.index) list.setAttribute('aria-activedescendant', rowEl.id);
+      list.appendChild(rowEl);
     });
     return list;
   }
