@@ -49,5 +49,5 @@ for both (it leaves `<worktree>/.codegraph/codegraph.db`); re-run it after each 
 builder's cbm MCP normally serves its slice worktree (`index_status` shows which index answered);
 other sessions reach a worktree's cbm index with `mr-cg-index --cbm-query <worktree> <tool> ...`.
 Before changing a shared `game-core` signature, list its callers with CodeGraph
-(`callers -l 50`) plus a grep for `<fn>(` (calls through objects and callbacks); cbm answers
+(`callers -l 50`) plus a grep for the bare name `<fn>` (macro bodies, calls through objects and callbacks, functions passed as values); cbm answers
 set questions and `detect_changes`.

@@ -14,7 +14,7 @@ WebFetch/docs.rs at the pinned version. Do not modify anything.
 Symbol questions go graph-first (harness `code-intel` skill): codegraph_explore
 for a symbol + neighborhood (`projectPath` = the slice worktree when one is
 named and has `.codegraph/codegraph.db`; else Read/Grep it); `codegraph_callers` (`limit: 50`)
-plus a grep for `X(` for caller/impact lists (calls through objects and callbacks), and cbm
+plus a grep for the bare name `X` for caller/impact lists (macro bodies, calls through objects and callbacks, functions passed as values), and cbm
 for what it alone does well: `query_graph` (Cypher/set questions, e.g. "every function calling the `battle()` table accessor"),
 `search_code` (ranked text skims), `detect_changes` (the symbols a diff touches) and
 `check_index_coverage` (`freshness: metadata_changed` = a file newer than the snapshot) (in a loop build cbm normally serves the slice worktree;

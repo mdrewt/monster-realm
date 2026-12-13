@@ -25,8 +25,8 @@ You are **read-only**. You never edit code. You produce a findings report.
 2. **Run impact analysis FIRST for any change to a shared `game-core` signature.** Enumerate
    callers with CodeGraph (MCP `codegraph_callers`, `limit: 50`, `projectPath` = the slice
    worktree from the brief, or `codegraph callers <fn> -l 50 -p <worktree>`; only when
-   `<worktree>/.codegraph/codegraph.db` exists, else grep) plus a grep for `<fn>(` — calls
-   through objects, mocks and injected callbacks, which no graph resolves — across `client-wasm` AND
+   `<worktree>/.codegraph/codegraph.db` exists, else grep) plus a grep for the bare name `<fn>` — macro bodies, calls
+   through objects, mocks and injected callbacks, functions passed as values, which no graph resolves — across `client-wasm` AND
    `server-module`; a graph's caller list alone is not complete (harness `code-intel` skill).
    Set questions ("every export that marshals type T") go to codebase-memory's `query_graph`
    (MCP — in a loop build it normally serves the slice worktree — or `$MEM/mr-cg-index --cbm-query

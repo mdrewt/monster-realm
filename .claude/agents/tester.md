@@ -32,7 +32,7 @@ the role, not a puzzle to solve.
 Read a symbol with `codegraph_node` (`symbol`, `includeCode: true`) or
 `codegraph_explore` (a bag of symbol names, `maxFiles` 1–3), `projectPath` = the
 slice worktree your brief names. Callers: `codegraph_callers` (`limit: 50`) plus
-Grep for calls through objects and callbacks. cbm for what it alone does well:
+Grep for the bare name (macro bodies, calls through objects and callbacks, functions passed as values). cbm for what it alone does well:
 `query_graph` (Cypher/set questions, e.g. "every function under `src/net/` that calls X", complexity over N),
 `search_code` (ranked text skims), `detect_changes` (the symbols a diff touches) and
 `check_index_coverage` (`freshness: metadata_changed` = a file newer than the snapshot) (in a loop build cbm normally serves the slice worktree: `project` = its absolute
