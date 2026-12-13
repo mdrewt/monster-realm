@@ -2311,7 +2311,11 @@ control the player had reached; `hide()` calls `closeOverlayA11y` UNGUARDED (a n
 pure no-op, a guarded close leaks a capture listener, a timer and a return target whenever a record
 desynchronises from the DOM); and the open is the LAST statement of the open path, after the display
 write, since `.focus()` on a `display:none` node is a silent no-op. Each `#app`-mounted view owns its
-root, so opening one never closes a sibling.
+root, so opening one never closes a sibling. The battle frame's three roots (deploy, results, the
+tactical shell) take their hidden root and its title, the `battle-title` focus anchor, from
+`battleRoot` in `tactics/panelParts.ts`, each passing its own class; the deploy panel and the
+tactical shell paint their "Still there?" line through that file's `CountdownLine`, each naming
+the tag and the parent. The tactics painters build elements with its `el`.
 
 ### Diagnostics
 

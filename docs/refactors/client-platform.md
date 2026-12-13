@@ -336,7 +336,7 @@ finding below was checked against the code again before it was written down.
 | D3 | narrowing an injected host to one storage method, drawing random bytes, hex encoding, the `prefix\|uri\|db` key, declared once and imported by three modules | `net/hostAccess.ts` (`storageMethod`, `drawRandomBytes`, `toLowerHex`, `targetKey`), imported by `net/authToken.ts`, `net/claimCode.ts`, `net/oidc.ts` | built: `net/hostAccess.ts`; each caller keeps its own failure direction |
 | D4 | the keep-set reconcile loop, written once and called by the twelve keyed view reconciles | `net/store.ts` (`#reconcileKeyed`; monsters, inventory and export chunks pass `shallowRowEq`, battles, trade sessions, quests and the six tactical views `deepRowEq`) | built: `#reconcileKeyed` takes the equality as a parameter |
 | D5 | the insert, update and delete registration of a table, written once and called by twelve tables | `net/connection.ts` (`wireRows`, local to `wireTables`) | built: `wireRows` registers the three in that order |
-| D6 | the battle panels' element helper (four copies), root and title (three), countdown line (two) | `tactics/clock.ts`, `tactics/hud.ts`, `tactics/deployPanel.ts`, `tactics/results.ts`, `tactics/tacticsBattle.ts` | extraction 21: `tactics/panelParts.ts` |
+| D6 | the battle panels' element helper, root and title, and countdown line, each written once | `tactics/panelParts.ts` (`el`, `battleRoot`, `CountdownLine`), imported by `tactics/clock.ts`, `tactics/hud.ts`, `tactics/deployPanel.ts`, `tactics/results.ts`, `tactics/tacticsBattle.ts` | built: `tactics/panelParts.ts`; each panel names its own class, and the tag and parent of its countdown line |
 | D7 | store-to-view-model mappers in the wasm port's file | `tactics/wasm.ts` (`shellKind`, `activeUnitOf`, `statusTagOf`, `intentKind`, `overlaySets`, `unitRowOf`) | extraction 22: `tactics/storeMap.ts` |
 | D8 | the Blob, object URL and hidden anchor of a download, twice | `platform/handoff.ts` (`saveFile`, which the export calls), `shell/bugReport.ts` (`downloadBugBundle`) | `saveFile` in `platform/handoff.ts` holds the export's steps; the bug bundle differs in its cleanup on a failure and joins through finding F3 |
 | D9 | `globalThis` handed as the host at ten call sites | `net/connection.ts` (`connect`) | not worth moving: one local alias saves ten identical words and changes no dependency; `connect` takes a host option when a shell supplies a credential |
@@ -373,19 +373,10 @@ fixed in the slice. The slice for a row deletes that row. The symbol lists are m
 
 | # | Module | Kind | Tier | Creates | Covering tests | Feature change |
 |---|---|---|---|---|---|---|
-| 21 | battle panel parts | interface | hard | `client/src/tactics/panelParts.ts` | `client/src/tactics/deployPanel.test.ts`, `client/src/tactics/results.test.ts`, `client/src/tactics/tacticsBattle.test.ts`, `client/src/tactics/hud.test.ts`, `client/src/tactics/clock.test.ts`, `client/src/tactics/strings.test.ts` | none added, none removed |
 | 22 | tactics store map | move | routine | `client/src/tactics/storeMap.ts` | `client/src/tactics/wasm.test.ts`, `client/src/net/rowConvert.test.ts` | none added, none removed |
 
 What each row takes, and the files it touches.
 
-21. `client/src/tactics/panelParts.ts` is created with one element helper, the battle root and
-    title, and the countdown line; `client/src/tactics/clock.ts`, `client/src/tactics/hud.ts`,
-    `client/src/tactics/deployPanel.ts`, `client/src/tactics/results.ts` and
-    `client/src/tactics/tacticsBattle.ts` use it. The root's class list, the title's `data-testid`
-    and its `tabindex` are the ones the end-to-end selectors and
-    `client/src/ui/overlayRegistry.ts` name. Touches: those six files and
-    `client/src/tactics/panelParts.test.ts`. Pin: `client/src/tactics/strings.test.ts` reads every
-    tactics file and must pass over the new one unedited.
 22. `client/src/tactics/storeMap.ts` is created and takes `shellKind`, `activeUnitOf`,
     `statusTagOf`, `intentKind`, `overlaySets` and `unitRowOf` from `client/src/tactics/wasm.ts`,
     with `copyTiles`, the private helper only `overlaySets` calls. Their importers are re-pointed:

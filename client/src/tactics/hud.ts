@@ -6,6 +6,7 @@
 // `infoBoxes` is pure (no DOM); `renderInfoBoxes` paints a view-model with createElement +
 // textContent only. Every word comes from tactics/strings.ts.
 import type { Stance, StatusTag, TacticalUnit } from './boardModel';
+import { el } from './panelParts';
 import * as s from './strings';
 
 export type PipState = 'full' | 'drafted' | 'spent';
@@ -86,13 +87,6 @@ export function infoBoxes(
     (u.mine ? own : foe).push(row);
   }
   return { own, foe };
-}
-
-function el(tag: string, className: string, text?: string): HTMLElement {
-  const node = document.createElement(tag);
-  node.className = className;
-  if (text !== undefined) node.textContent = text;
-  return node;
 }
 
 function chip(kind: string, text: string): HTMLElement {
