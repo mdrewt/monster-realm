@@ -1,10 +1,9 @@
+# Cheap per-commit checks only: lint, tests and builds are gated by `just ci` and CI,
+# and a whole-workspace lint on every commit stalls agent loops.
 pre-commit:
-  parallel: true
   commands:
     secrets:
-      run: node scripts/check-secrets.mjs .
-    lint:
-      run: just lint
+      run: node scripts/check-secrets.mjs {staged_files}
 commit-msg:
   commands:
     conventional:
