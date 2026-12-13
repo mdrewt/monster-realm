@@ -298,6 +298,14 @@ test('wr261204-y4.2: encodeRow writes one JSON line that parses back to the row'
   assert.deepEqual(JSON.parse(line), row);
 });
 
+test("wr261204-y4.2: encodeRow writes the columns in ROW_SCHEMA order whatever the row's key order", () => {
+  const reversed = Object.fromEntries(Object.entries(validRow()).reverse());
+  assert.deepEqual(
+    Object.keys(JSON.parse(encodeRow(reversed))),
+    ROW_SCHEMA.map((c) => c.name),
+  );
+});
+
 test('wr261204-y4.2: encodeRow refuses a row with a problem', () => {
   const row = validRow();
   delete row.cell;
@@ -393,4 +401,11 @@ test('wr261204-y4.2: lateP99 is the upper edge of the bin holding the 99th-perce
   );
   assert.equal(lateP99(hist([[5, 100]])), 3);
   assert.equal(lateP99(hist([])), null);
+});
+
+test('wr261204-y4.2: lateP99 ranks at ceil(0.99 x total): of 150, message 149', () => {
+  const h = new Array(LATE_EDGES_MS.length + 1).fill(0);
+  h[0] = 148;
+  h[3] = 2;
+  assert.equal(lateP99(h), LATE_EDGES_MS[3]);
 });

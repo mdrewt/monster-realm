@@ -201,6 +201,24 @@ test('wr261204-y4.7: corners, turn kinds and start facing follow each class', ()
   }
 });
 
+test('wr261204-y4.7: turns and reversal walks reach 3 corners and never more', () => {
+  const cornered = big().filter((w) => w.cls === 'turns' || w.cls === 'reversal');
+  const most = Math.max(...cornered.map((w) => w.legs.length - 1));
+  assert.equal(most, 3);
+});
+
+test('wr261204-y4.7: a bump walk is at most 18 steps and bumps of 9 steps or more occur', () => {
+  const bumps = big().filter((w) => w.cls === 'bump');
+  assert.ok(
+    bumps.every((w) => w.steps <= 18),
+    `${Math.max(...bumps.map((w) => w.steps))} steps`,
+  );
+  assert.ok(
+    bumps.some((w) => w.steps >= 9),
+    `longest bump ${Math.max(...bumps.map((w) => w.steps))}`,
+  );
+});
+
 test('wr261204-y4.7: tap, bump and release parameters are in their ranges and null elsewhere', () => {
   for (const w of big()) {
     const id = `walk ${w.k} (${w.cls})`;

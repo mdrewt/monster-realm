@@ -158,6 +158,17 @@ test('wr261204-y4.8: the first pixel is the first B frame a whole pixel off the 
   near(r.first_px_ms, 280, T_TOL, 'first_px_ms');
 });
 
+test("wr261204-y4.8: a B frame at the keydown's own instant already 1 px off counts: first pixel 0 ms", () => {
+  const r = straightWith('1000 5.03125 7, 2000 10 7');
+  assert.equal(r.first_px_ms, 0);
+});
+
+test('wr261204-y4.8: a B frame exactly 1 px off is the first pixel; 0.5 px off before it is not', () => {
+  // Frames: 1260 is 0.5 px off, 1280 exactly 1 px.
+  const r = straightWith('1160 5 7, 1260 5.015625 7, 1280 5.03125 7, 2280 10 7');
+  assert.equal(r.first_px_ms, 280);
+});
+
 test('wr261204-y4.8: the first pixel is null when B never moves', () => {
   assert.equal(straightWith('1165 5 7').first_px_ms, null);
 });
@@ -170,6 +181,11 @@ test('wr261204-y4.8: an overshoot at the stop and its settle-back, one recoil ru
   assert.equal(r.stop_recoil_runs_8px, 1);
   near(r.stop_recoil_max_px, 16, PX_TOL, 'stop_recoil_max_px');
   near(r.release_to_rest_ms, 580, T_TOL, 'release_to_rest_ms');
+});
+
+test('wr261204-y4.8: the overshoot is 0, never negative, when B stops short of the last tile', () => {
+  const r = straightWith('1165 5 7, 2165 9.5 7');
+  assert.equal(r.overshoot_px, 0);
 });
 
 test('wr261204-y4.8: settle-back is taken after the furthest point; each backward run is its own recoil', () => {
@@ -265,6 +281,26 @@ test('wr261204-y4.8: a stand before progress passes one tile, or the rest after 
   assert.equal(r.excess_50, 0);
 });
 
+test('wr261204-y4.8: a position drawn for one frame only is not a stand-still, however long the frame', () => {
+  // Frames 1720 and 1740 dropped: the 1700 position stays on screen 60 ms, in one frame.
+  const b = trackB(kf(B_STRAIGHT), { drop: [1720, 1740] });
+  const r = measure({ walk: STRAIGHT, keys: K_STRAIGHT, a: track(A_STRAIGHT), b });
+  assert.equal(r.standstills_50, 0);
+});
+
+test('wr261204-y4.8: a walk of exactly 2 steps has a 1-tile stand-still window', () => {
+  const two = mkWalk({ start: { x: 5, y: 7 }, legs: [{ dir: 'East', steps: 2 }] });
+  const r = measure({
+    walk: two,
+    keys: [down(1000, 'East'), up(1300, 'East')],
+    a: track(kf('1005 5 7, 1405 7 7')),
+    b: trackB(kf('1165 5 7, 1565 7 7')),
+  });
+  assert.equal(r.window_tiles, 1);
+  for (const key of ['standstill_max_ms', ...STAND_KEYS])
+    assert.equal(typeof r[key], 'number', `${key}: ${r[key]}`);
+});
+
 test('wr261204-y4.8: a walk of one tile has no stand-still window: those keys are null', () => {
   const r = oneTile();
   for (const key of ['window_tiles', 'standstill_max_ms', ...STAND_KEYS])
@@ -303,6 +339,12 @@ test('wr261204-y4.8: B drawn 6 px past a 90 degree corner is one turn overshoot 
   near(r.turn_overshoot_max_px, 6, PX_TOL, 'turn_overshoot_max_px');
   assert.equal(r.turn_recoils_3px, 0);
   assert.equal(r.stop_recoil_runs_3px, 0);
+});
+
+test('wr261204-y4.8: a corner drawn exactly 1 px past is a turn overshoot; 0.5 px is not', () => {
+  const past = (x) => t90With(`1165 5 7, 1960 9 7, 1980 ${x} 7, 2000 9 7, 2600 9 4`);
+  assert.equal(past(9.03125).turn_overshoots, 1);
+  assert.equal(past(9.015625).turn_overshoots, 0);
 });
 
 test("wr261204-y4.8: a backward run on the incoming leg after the turn's keydown is a turn recoil", () => {
@@ -463,6 +505,15 @@ test('wr261204-y4.8: long frames are gaps above one and a half nominal frames; t
   const slow = measure({ walk: STRAIGHT, keys: K_STRAIGHT, a, b, frameMs: 1000 / 30 });
   assert.equal(slow.long_frames_a, 0);
   assert.equal(slow.long_frames_b, 0);
+});
+
+test('wr261204-y4.8: a frame gap of exactly 1.5 frames is not long; just above it is', () => {
+  const moved = (to) => track(A_STRAIGHT).map((f) => (f[0] === 1500 ? [to, f[1], f[2]] : f));
+  const b = trackB(kf(B_STRAIGHT));
+  const at30 = measure({ walk: STRAIGHT, keys: K_STRAIGHT, a: moved(1510), b });
+  assert.equal(at30.long_frames_a, 0);
+  const at31 = measure({ walk: STRAIGHT, keys: K_STRAIGHT, a: moved(1511), b });
+  assert.equal(at31.long_frames_a, 1);
 });
 
 test('wr261204-y4.8: measureWalk refuses empty frames or keys without a keydown', () => {

@@ -333,6 +333,15 @@ test('wr261204-y4.2: pinning keeps at least two CPUs for the rest and refuses wh
   assert.deepEqual(pairs.rest, [0, 1]);
 });
 
+test("wr261204-y4.2: pinning lists each lane's CPUs and the rest in ascending order", () => {
+  const got = pinning(2, [7, 3, 9, 0, 5, 1, 8, 2, 6, 4]);
+  assert.deepEqual(got.lanes, [
+    [7, 8, 9],
+    [4, 5, 6],
+  ]);
+  assert.deepEqual(got.rest, [0, 1, 2, 3]);
+});
+
 test('wr261204-y4.2: planHash is a SHA-256 hex that ignores key order and nothing else', () => {
   const a = { cells: [{ id: 'x', walks: 120 }], lanes: 4, meta: { b: 1, a: [1, 2] } };
   const b = { meta: { a: [1, 2], b: 1 }, lanes: 4, cells: [{ walks: 120, id: 'x' }] };
@@ -397,6 +406,20 @@ test('wr261204-y4.2: fitNight counts the calibration in the projection', () => {
   assert.deepEqual(fitNight({ lanes: 1, timings: TIMINGS, maxHours: 15.5 }).cuts, ['no-agree']);
 });
 
+test('wr261204-y4.2: fitNight cuts nothing at exactly maxHours and the first cut one minute above', () => {
+  // Every cell is a whole number of minutes at these timings, so the projection is exact.
+  const whole = { walkS: { mix: 6, press: 6, turn: 6, stall: 6 }, setupS: 60 };
+  const p = projectMinutes(stage1Groups({}), 1, whole);
+  assert.ok(Number.isInteger(p), `projection ${p}`);
+  const calibrationMin = 60 - (p % 60);
+  const maxHours = (calibrationMin + p) / 60;
+  assert.deepEqual(fitNight({ lanes: 1, timings: whole, calibrationMin, maxHours }).cuts, []);
+  assert.deepEqual(
+    fitNight({ lanes: 1, timings: whole, calibrationMin: calibrationMin + 1, maxHours }).cuts,
+    ['no-agree'],
+  );
+});
+
 // ---------- the calibration (y4.3) ----------
 
 const hist13 = (bins) => {
@@ -429,6 +452,13 @@ test('wr261204-y4.3: summariseCalibration reads the counted walks and leaves the
   assert.equal(got.firstPxP95, 140);
   assert.equal(got.lateP99, 1);
   assert.ok('longFramesPer1000' in got);
+});
+
+test('wr261204-y4.3: summariseCalibration takes the nearest-rank p95 and the median of the first pixels', () => {
+  const rows = range(100).map((i) => calRow({ first_px_ms: i + 1 }));
+  const got = summariseCalibration(rows);
+  assert.equal(got.firstPxP95, 95);
+  assert.equal(got.firstPxMedian, 50.5);
 });
 
 const summary = (over = {}) => ({
@@ -495,6 +525,21 @@ test('wr261204-y4.3: each tolerance holds at its edge and fails just past it', (
   ];
   for (const over of passes) assert.equal(choose([at(2, over)]).lanes, 2, JSON.stringify(over));
   for (const over of fails) assert.equal(choose([at(2, over)]).lanes, 1, JSON.stringify(over));
+});
+
+test("wr261204-y4.3: a count's lateness far below the baseline's still passes: the bound is one-sided", () => {
+  const got = choose([at(2, { lateP99: 2 })], { baseline: summary({ lateP99: 12 }) });
+  assert.equal(got.lanes, 2);
+  assert.equal(got.reason, 'ok');
+});
+
+test('wr261204-y4.3: the two 1-lane runs compare their lateness both ways', () => {
+  const runs = (second) => [summary({ lateP99: 5 }), summary({ lateP99: second })];
+  assert.equal(choose([at(2)], { baselineRuns: runs(2.99) }).reason, 'baseline-unstable');
+  // Positive control: exactly 2 ms below is within the tolerance.
+  const edge = choose([at(2)], { baselineRuns: runs(3) });
+  assert.equal(edge.reason, 'ok');
+  assert.equal(edge.lanes, 2);
 });
 
 test('wr261204-y4.3: chooseLanes uses the tolerances it is given, the share in percentage points', () => {
@@ -711,6 +756,22 @@ test('wr261204-y4.4: with two candidates each gets its own rig rows and the mix 
   assert.deepEqual(got.groups[0].variants, ['P75', 'P90', 'P95']);
   assert.ok(got.groups.slice(24, 66).every((g) => g.variants[0] === 'P75'));
   assert.ok(got.groups.slice(66, 108).every((g) => g.variants[0] === 'P90'));
+});
+
+test('wr261204-y4.4: a pilot with no walk countable for a stop or a stand-still leaves stage 2 undecided', () => {
+  const line = 'STAGE2 undecided: the pilot has no walk countable for a stop or for a stand-still';
+  for (const [label, row] of [
+    ['no stop', () => ({ c_stop: false })],
+    ['no stand-still', () => ({ c_standstill: false })],
+    ['zero windows', () => ({ window_tiles: 0 })],
+  ]) {
+    const got = plan2(pilotRows(P75_FAST, () => ({ extraRows: 0, row })));
+    assert.equal(got.decision, 'undecided', label);
+    assert.deepEqual(got.candidates, [], label);
+    assert.deepEqual(got.groups, [], label);
+    assert.equal(got.walksPerCell, null, label);
+    assert.equal(got.line, line, label);
+  }
 });
 
 const plan2With = (rows, extra) =>

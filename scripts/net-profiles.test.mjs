@@ -2811,6 +2811,50 @@ test('wr261204-y4.7: startWalk reports the walk, its instant and the time still 
   assert.equal(later.carriedMs, 0);
 });
 
+test('wr261204-y4.7: a per-message link measures carriedMs from atMs, not from now', () => {
+  const clock = fakeClock();
+  const link = uniformLink(clock, { upMs: [100, 100], downMs: [0, 0] });
+  const pair = link.lanes();
+  clock.advance(1000);
+  pair.up.send(ignore); // due at 1100
+  clock.advance(1050);
+  assert.equal(link.startWalk(1, 1020).carriedMs, 80);
+});
+
+test("wr261204-y4.7: a per-message link refuses a walk that starts before the previous walk's start", () => {
+  const clock = fakeClock();
+  const link = uniformLink(clock);
+  link.lanes();
+  clock.advance(1000);
+  link.startWalk(0);
+  clock.advance(2000);
+  assert.throws(() => link.startWalk(1, 999));
+  // Positive control: at the previous start itself the walk is admitted.
+  assert.equal(link.startWalk(1, 1000).atMs, 1000);
+});
+
+test('wr261204-y4.7: a lane handed out after startWalk(k) draws what a lane reseeded by it draws', () => {
+  const delays = (lanesFirst) => {
+    const clock = fakeClock();
+    const link = uniformLink(clock);
+    let pair = lanesFirst ? link.lanes() : null;
+    link.startWalk(4);
+    pair ??= link.lanes();
+    return { up: spacedDelays(clock, pair.up, 5), down: spacedDelays(clock, pair.down, 5) };
+  };
+  assert.deepEqual(delays(false), delays(true));
+});
+
+test('wr261204-y4.7: golden: seed 7, walk 0, 40-120 ms delays the first uplink message 91.6299 ms', () => {
+  const clock = fakeClock();
+  const link = uniformLink(clock, { upMs: [40, 120], downMs: [40, 120] });
+  const pair = link.lanes();
+  clock.advance(500);
+  link.startWalk(0, 500);
+  const [delay] = spacedDelays(clock, pair.up, 1);
+  assert.ok(Math.abs(delay - 91.62994803860784) <= 1e-9, `delay ${delay}`);
+});
+
 test('wr261204-y4.7: a zero range delivers on the injected timer, in order', () => {
   const clock = fakeClock();
   const link = uniformLink(clock, { upMs: [0, 0], downMs: [0, 0] });

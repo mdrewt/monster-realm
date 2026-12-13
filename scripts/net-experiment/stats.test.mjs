@@ -2,6 +2,7 @@
 // experiment's stage-2 rules and reports use.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { mulberry32 } from './rng.mjs';
 import {
   bootstrapPercentileDiff,
   cpLower,
@@ -262,6 +263,35 @@ test('wr261204-y4.4: bootstrapPercentileDiff is reproducible from its seed and o
     assert.deepEqual(a, b, `seed ${seed}`);
     assert.ok(a.lo <= a.hi, `seed ${seed}: ${JSON.stringify(a)}`);
   }
+});
+
+test('wr261204-y4.4: bootstrapPercentileDiff lo and hi are the 2.5th and 97.5th percentiles of the resampled differences', () => {
+  const pairs = Array.from({ length: 80 }, (_, i) => [((i * 37) % 101) * 3, (i * 53) % 97]);
+  const seed = 9;
+  const resamples = 400;
+  // The documented resampling: sample[i] = pairs[floor(next() * n)] from mulberry32(seed).
+  const next = mulberry32(seed);
+  const diffs = [];
+  for (let r = 0; r < resamples; r += 1) {
+    const sample = pairs.map(() => pairs[Math.floor(next() * pairs.length)]);
+    diffs.push(
+      percentile(
+        sample.map((x) => x[0]),
+        95,
+      ) -
+        percentile(
+          sample.map((x) => x[1]),
+          95,
+        ),
+    );
+  }
+  // The data must tell the 97.5th from the 95th and the 2.5th from the 5th.
+  assert.notEqual(percentile(diffs, 97.5), percentile(diffs, 95));
+  assert.notEqual(percentile(diffs, 2.5), percentile(diffs, 5));
+  const got = bootstrapPercentileDiff(pairs, { seed, resamples });
+  assert.equal(got.lo, percentile(diffs, 2.5));
+  assert.equal(got.hi, percentile(diffs, 97.5));
+  assert.ok(got.lo < got.hi, JSON.stringify(got));
 });
 
 test('wr261204-y4.4: bootstrapPercentileDiff refuses no pairs', () => {

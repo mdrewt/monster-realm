@@ -63,6 +63,17 @@ test('wr261204-y4.7: seedOf is order-sensitive and keeps part boundaries', () =>
   assert.notEqual(seedOf('a'), seedOf('a', 'a'));
 });
 
+test('wr261204-y4.7: seedOf delimits parts by length and tells a number from its string', () => {
+  assert.notEqual(seedOf('a', 'sb'), seedOf('as', 'b'));
+  assert.notEqual(seedOf(1), seedOf('1'));
+});
+
+test('wr261204-y4.7: seedOf uses all 32 bits: some seed is at least 2^31, every one an integer below 2^32', () => {
+  const seeds = Array.from({ length: 1000 }, (_, i) => seedOf('x', i));
+  assert.ok(seeds.every((s) => Number.isInteger(s) && s >= 0 && s < 2 ** 32));
+  assert.ok(seeds.some((s) => s >= 2 ** 31));
+});
+
 test('wr261204-y4.7: seedOf tells negative walk indices from positive ones and gives distinct seeds per walk', () => {
   // Warm-up walks have k < 0: walk -1 and walk 1 must not share a seed.
   for (let k = 1; k <= 3; k++) {

@@ -70,7 +70,7 @@ test:
     shopt -s nullglob
     door "ops node suites" 7 141 ops/observability/relay/*.test.mjs ops/observability/checks/stack-config-checks.test.mjs
     door "scripts node suites" 10 251 scripts/*.test.mjs
-    door "net-experiment node suites" 7 197 scripts/net-experiment/*.test.mjs
+    door "net-experiment node suites" 7 217 scripts/net-experiment/*.test.mjs
     door "justfile node suite" 1 56 justfile.test.mjs
     guard() {
         local hook=$1 ok=$2 floor=$3 out n
