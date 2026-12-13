@@ -1,0 +1,523 @@
+// measures.mjs: the per-walk measures of docs/remote-timeline.md "Measures on any path of the
+// mix", on synthetic frame streams of A's own avatar and B's drawing of the walker.
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { measureWalk } from './measures.mjs';
+
+// Synthetic frames every 20 ms (passed as frameMs). Tolerances: one frame for times, 0.5 px for
+// distances, as frame sampling allows.
+const FRAME = 20;
+const T_TOL = 20;
+const PX_TOL = 0.5;
+const DIRV = { North: [0, -1], South: [0, 1], East: [1, 0], West: [-1, 0] };
+const OPPOSITE = { North: 'South', South: 'North', East: 'West', West: 'East' };
+const OUTPUT_KEYS =
+  `first_px_ms overshoot_px stop_recoil_runs_3px stop_recoil_runs_8px stop_recoil_max_px
+  settle_back_px release_to_rest_ms a_release_to_rest_ms turns turn_overshoots turn_overshoot_max_px
+  turn_recoils_3px turn_recoils_8px interior_stops interior_recoils_3px standstills_50 standstills_100
+  a_standstills_50 a_standstills_100 excess_50 excess_100 standstill_max_ms window_tiles slews places
+  straight_moves compressed_moves delta_keydown_ms delta_median_ms clock_err_max_ms long_frames_a
+  long_frames_b frame_median_a_ms frame_median_b_ms`
+    .trim()
+    .split(/\s+/);
+const STAND_KEYS = [
+  'standstills_50',
+  'standstills_100',
+  'a_standstills_50',
+  'a_standstills_100',
+  'excess_50',
+  'excess_100',
+];
+
+function mkWalk({ cls = 'straight', start, legs, pause = null, releasePhase = 0.5 }) {
+  let end = start;
+  for (const { dir, steps } of legs)
+    end = { x: end.x + DIRV[dir][0] * steps, y: end.y + DIRV[dir][1] * steps };
+  return {
+    k: 0,
+    warmup: false,
+    seed: 1,
+    cls,
+    start,
+    startFacing: legs[0].dir,
+    legs,
+    turnKinds: legs.slice(1).map((l, i) => (OPPOSITE[legs[i].dir] === l.dir ? 180 : 90)),
+    bump: false,
+    tapMs: null,
+    pause,
+    releasePhase,
+    bumpHoldMs: null,
+    restOffsetMs: 0,
+    reposition: null,
+    end,
+    endFacing: legs[legs.length - 1].dir,
+    steps: legs.reduce((s, l) => s + l.steps, 0),
+  };
+}
+
+// Keyframes written 't x y, t x y, …'.
+const kf = (s) => s.split(',').map((p) => p.trim().split(/\s+/).map(Number));
+
+// Drawn position at t: linear between keyframes, held before the first and after the last.
+function at(frames, t) {
+  if (t <= frames[0][0]) return [frames[0][1], frames[0][2]];
+  for (let i = 1; i < frames.length; i++) {
+    const [t1, x1, y1] = frames[i];
+    if (t === t1) return [x1, y1];
+    if (t < t1) {
+      const [t0, x0, y0] = frames[i - 1];
+      const f = (t - t0) / (t1 - t0);
+      return [x0 + (x1 - x0) * f, y0 + (y1 - y0) * f];
+    }
+  }
+  const last = frames[frames.length - 1];
+  return [last[1], last[2]];
+}
+
+function track(keys, { from = 400, to = 3400, drop = [] } = {}) {
+  const rows = [];
+  for (let t = from; t <= to; t += FRAME) if (!drop.includes(t)) rows.push([t, ...at(keys, t)]);
+  return rows;
+}
+
+function trackB(keys, opts = {}, extra = () => ({})) {
+  return track(keys, opts).map(([t, x, y], i) => {
+    const e = { branch: 'interpolate', delayMs: 220, deltaMs: 230, clockErrMs: 1, ...extra(t, i) };
+    return [t, x, y, e.branch, e.delayMs, e.deltaMs, e.clockErrMs];
+  });
+}
+
+const measure = ({ walk, keys, a, b, frameMs = FRAME }) =>
+  measureWalk({ walk, keys, framesA: a, framesB: b, stepMs: 200, tilePx: 32, frameMs });
+
+function near(actual, want, tol, label) {
+  assert.equal(typeof actual, 'number', `${label}: ${actual} is not a number`);
+  assert.ok(Math.abs(actual - want) <= tol, `${label}: ${actual}, want ${want} +/- ${tol}`);
+}
+
+const down = (t, ...dirs) => ({ t, down: dirs, up: [] });
+const up = (t, ...dirs) => ({ t, down: [], up: dirs });
+const turn = (t, from, to) => ({ t, down: [to], up: [from] });
+
+// A straight walk of 5 tiles East from (5, 7); A moves 5 ms after the keydown, B 165 ms after.
+const STRAIGHT = mkWalk({ start: { x: 5, y: 7 }, legs: [{ dir: 'East', steps: 5 }] });
+const K_STRAIGHT = [down(1000, 'East'), up(1900, 'East')];
+const A_STRAIGHT = kf('1005 5 7, 2005 10 7');
+const B_STRAIGHT = '1165 5 7, 2165 10 7';
+const straightWith = (b, a = A_STRAIGHT, keys = K_STRAIGHT) =>
+  measure({ walk: STRAIGHT, keys, a: track(a), b: trackB(kf(b)) });
+
+const ONE = mkWalk({ start: { x: 5, y: 7 }, legs: [{ dir: 'East', steps: 1 }] });
+const oneTile = () =>
+  measure({
+    walk: ONE,
+    keys: [down(1000, 'East'), up(1100, 'East')],
+    a: track(kf('1005 5 7, 1205 6 7')),
+    b: trackB(kf('1165 5 7, 1365 6 7')),
+  });
+
+test('wr261204-y4.8: every output key is present, each a number or null', () => {
+  for (const r of [straightWith(B_STRAIGHT), oneTile()]) {
+    for (const key of OUTPUT_KEYS) {
+      assert.ok(Object.hasOwn(r, key), `${key} is missing`);
+      const v = r[key];
+      assert.ok(v === null || (typeof v === 'number' && Number.isFinite(v)), `${key}: ${v}`);
+    }
+  }
+});
+
+test('wr261204-y4.8: a clean straight walk has no overshoot, recoil or stand-still, and its moves and rest', () => {
+  const r = straightWith(B_STRAIGHT);
+  near(r.first_px_ms, 180, T_TOL, 'first_px_ms');
+  near(r.overshoot_px, 0, PX_TOL, 'overshoot_px');
+  near(r.settle_back_px, 0, PX_TOL, 'settle_back_px');
+  assert.equal(r.stop_recoil_runs_3px, 0);
+  assert.equal(r.stop_recoil_runs_8px, 0);
+  near(r.stop_recoil_max_px, 0, PX_TOL, 'stop_recoil_max_px');
+  assert.equal(r.turns, 0);
+  assert.equal(r.window_tiles, 4);
+  for (const key of STAND_KEYS) assert.equal(r[key], 0, key);
+  assert.equal(r.slews, 0);
+  assert.equal(r.places, 0);
+  // Moves 2 to 4 of 5 are straight, each drawn in 200 ms.
+  assert.equal(r.straight_moves, 3);
+  assert.equal(r.compressed_moves, 0);
+  near(r.release_to_rest_ms, 280, T_TOL, 'release_to_rest_ms');
+  near(r.a_release_to_rest_ms, 120, T_TOL, 'a_release_to_rest_ms');
+  assert.equal(r.long_frames_a, 0);
+  assert.equal(r.long_frames_b, 0);
+  near(r.frame_median_a_ms, 20, 1e-9, 'frame_median_a_ms');
+  near(r.frame_median_b_ms, 20, 1e-9, 'frame_median_b_ms');
+  assert.equal(r.delta_keydown_ms, 230);
+  assert.equal(r.clock_err_max_ms, 1);
+});
+
+test('wr261204-y4.8: the first pixel is the first B frame a whole pixel off the start tile', () => {
+  // B creeps 0.75 px in its first 100 ms, then walks: any movement at all would read 180 ms.
+  const r = straightWith('1165 5 7, 1265 5.0234375 7, 2265 10 7');
+  near(r.first_px_ms, 280, T_TOL, 'first_px_ms');
+});
+
+test('wr261204-y4.8: the first pixel is null when B never moves', () => {
+  assert.equal(straightWith('1165 5 7').first_px_ms, null);
+});
+
+test('wr261204-y4.8: an overshoot at the stop and its settle-back, one recoil run, and rest after it', () => {
+  const r = straightWith(`${B_STRAIGHT}, 2280 10.5 7, 2480 10 7`);
+  near(r.overshoot_px, 16, PX_TOL, 'overshoot_px');
+  near(r.settle_back_px, 16, PX_TOL, 'settle_back_px');
+  assert.equal(r.stop_recoil_runs_3px, 1);
+  assert.equal(r.stop_recoil_runs_8px, 1);
+  near(r.stop_recoil_max_px, 16, PX_TOL, 'stop_recoil_max_px');
+  near(r.release_to_rest_ms, 580, T_TOL, 'release_to_rest_ms');
+});
+
+test('wr261204-y4.8: settle-back is taken after the furthest point; each backward run is its own recoil', () => {
+  const r = straightWith(`${B_STRAIGHT}, 2240 10.25 7, 2280 10.125 7, 2380 10.5 7, 2580 10 7`);
+  near(r.overshoot_px, 16, PX_TOL, 'overshoot_px');
+  near(r.settle_back_px, 16, PX_TOL, 'settle_back_px');
+  assert.equal(r.stop_recoil_runs_3px, 2);
+  assert.equal(r.stop_recoil_runs_8px, 1);
+  near(r.stop_recoil_max_px, 16, PX_TOL, 'stop_recoil_max_px');
+});
+
+test('wr261204-y4.8: a stop recoil counts from 3 px and again from 8 px', () => {
+  const sized = (px) => straightWith(`${B_STRAIGHT}, 2200 ${10 + px / 32} 7, 2400 10 7`);
+  const r4 = sized(4);
+  assert.equal(r4.stop_recoil_runs_3px, 1);
+  assert.equal(r4.stop_recoil_runs_8px, 0);
+  near(r4.stop_recoil_max_px, 4, PX_TOL, '4 px max');
+  const r9 = sized(9);
+  assert.equal(r9.stop_recoil_runs_3px, 1);
+  assert.equal(r9.stop_recoil_runs_8px, 1);
+  near(r9.stop_recoil_max_px, 9, PX_TOL, '9 px max');
+  // A 2 px run is under both thresholds but is still the longest run ("Largest" holds sub-3 px runs).
+  const r2 = sized(2);
+  assert.equal(r2.stop_recoil_runs_3px, 0);
+  assert.equal(r2.stop_recoil_runs_8px, 0);
+  near(r2.stop_recoil_max_px, 2, PX_TOL, '2 px max');
+  near(r2.overshoot_px, 2, PX_TOL, '2 px overshoot');
+});
+
+test('wr261204-y4.8: a backward run before the last key release is not a stop recoil; after it, it is', () => {
+  // B draws a 10 px backward run at 1500-1600 ms, mid-walk.
+  const b = '1165 5 7, 1500 6.675 7, 1600 6.3625 7, 2327.5 10 7';
+  const before = straightWith(b);
+  assert.equal(before.stop_recoil_runs_3px, 0);
+  assert.equal(before.stop_recoil_runs_8px, 0);
+  const after = straightWith(b, A_STRAIGHT, [down(1000, 'East'), up(1400, 'East')]);
+  assert.equal(after.stop_recoil_runs_3px, 1);
+  assert.equal(after.stop_recoil_runs_8px, 1);
+});
+
+// B holds 7.5 for 140 ms: frames 1680-1800 unchanged.
+const B_STAND = '1165 5 7, 1665 7.5 7, 1805 7.5 7, 2305 10 7';
+const A_STAND = kf('1005 5 7, 1505 7.5 7, 1645 7.5 7, 2145 10 7');
+
+test('wr261204-y4.8: a stand on B inside the window and none on A is an excess stand-still', () => {
+  const r = straightWith(B_STAND);
+  assert.equal(r.standstills_50, 1);
+  assert.equal(r.standstills_100, 1);
+  assert.equal(r.a_standstills_50, 0);
+  assert.equal(r.a_standstills_100, 0);
+  assert.equal(r.excess_50, 1);
+  assert.equal(r.excess_100, 1);
+  assert.equal(r.window_tiles, 4);
+  // 120 ms first to last unchanged frame, 140 ms to the next change: allow a frame either side.
+  assert.ok(
+    r.standstill_max_ms >= 100 && r.standstill_max_ms <= 160,
+    `standstill_max_ms ${r.standstill_max_ms}`,
+  );
+});
+
+test('wr261204-y4.8: a stand of 50 to 100 ms counts at 50 ms only', () => {
+  // Frames 1680-1740 unchanged: 60 ms first to last, 80 ms to the next change.
+  const r = straightWith('1165 5 7, 1665 7.5 7, 1745 7.5 7, 2245 10 7');
+  assert.equal(r.standstills_50, 1);
+  assert.equal(r.standstills_100, 0);
+  assert.equal(r.excess_50, 1);
+  assert.equal(r.excess_100, 0);
+});
+
+test('wr261204-y4.8: the same stand on both pages is no excess', () => {
+  const r = straightWith(B_STAND, A_STAND);
+  assert.equal(r.standstills_50, 1);
+  assert.equal(r.standstills_100, 1);
+  assert.equal(r.a_standstills_50, 1);
+  assert.equal(r.a_standstills_100, 1);
+  assert.equal(r.excess_50, 0);
+  assert.equal(r.excess_100, 0);
+});
+
+test("wr261204-y4.8: the excess is 0, never negative, where A's count is the greater", () => {
+  const r = straightWith(B_STRAIGHT, A_STAND);
+  assert.equal(r.standstills_50, 0);
+  assert.equal(r.a_standstills_50, 1);
+  assert.equal(r.excess_50, 0);
+  assert.equal(r.excess_100, 0);
+});
+
+test('wr261204-y4.8: a stand before progress passes one tile, or the rest after the end, is not counted', () => {
+  // B holds 0.6 tile along for 140 ms, then rests on the last tile for over a second.
+  const r = straightWith('1165 5 7, 1285 5.6 7, 1425 5.6 7, 2305 10 7');
+  assert.equal(r.standstills_50, 0);
+  assert.equal(r.standstills_100, 0);
+  assert.equal(r.excess_50, 0);
+});
+
+test('wr261204-y4.8: a walk of one tile has no stand-still window: those keys are null', () => {
+  const r = oneTile();
+  for (const key of ['window_tiles', 'standstill_max_ms', ...STAND_KEYS])
+    assert.equal(r[key], null, key);
+  near(r.first_px_ms, 180, T_TOL, 'first_px_ms still applies');
+  near(r.overshoot_px, 0, PX_TOL, 'overshoot_px still applies');
+});
+
+// East 4 to the corner (9, 7), then North 3 to (9, 4).
+const T90 = mkWalk({
+  start: { x: 5, y: 7 },
+  legs: [
+    { dir: 'East', steps: 4 },
+    { dir: 'North', steps: 3 },
+  ],
+});
+const K_T90 = [down(1000, 'East'), turn(1805, 'East', 'North'), up(2400, 'North')];
+const t90With = (b, keys = K_T90) =>
+  measure({ walk: T90, keys, a: track(kf('1005 5 7, 1805 9 7, 2405 9 4')), b: trackB(kf(b)) });
+
+test('wr261204-y4.8: a clean 90 degree turn has no turn overshoot or recoil', () => {
+  const r = t90With('1165 5 7, 1965 9 7, 2565 9 4');
+  assert.equal(r.turns, 1);
+  assert.equal(r.turn_overshoots, 0);
+  near(r.turn_overshoot_max_px, 0, PX_TOL, 'turn_overshoot_max_px');
+  assert.equal(r.turn_recoils_3px, 0);
+  assert.equal(r.turn_recoils_8px, 0);
+  assert.equal(r.stop_recoil_runs_3px, 0);
+  near(r.overshoot_px, 0, PX_TOL, 'overshoot_px');
+});
+
+test('wr261204-y4.8: B drawn 6 px past a 90 degree corner is one turn overshoot of 6 px, not a recoil', () => {
+  const r = t90With('1165 5 7, 1965 9 7, 2000 9.1875 7, 2200 9 6, 2600 9 4');
+  assert.equal(r.turns, 1);
+  assert.equal(r.turn_overshoots, 1);
+  near(r.turn_overshoot_max_px, 6, PX_TOL, 'turn_overshoot_max_px');
+  assert.equal(r.turn_recoils_3px, 0);
+  assert.equal(r.stop_recoil_runs_3px, 0);
+});
+
+test("wr261204-y4.8: a backward run on the incoming leg after the turn's keydown is a turn recoil", () => {
+  // 10 px backward at 1880-1980 ms, still on the first leg.
+  const b = '1165 5 7, 1880 8.575 7, 1980 8.2625 7, 2120 9 7, 2720 9 4';
+  const r = t90With(b);
+  assert.equal(r.turn_recoils_3px, 1);
+  assert.equal(r.turn_recoils_8px, 1);
+  assert.equal(r.turn_overshoots, 0);
+  assert.equal(r.stop_recoil_runs_3px, 0);
+  // With the turn's keydown after that run, it is not a turn recoil.
+  const later = t90With(b, [down(1000, 'East'), turn(1990, 'East', 'North'), up(2400, 'North')]);
+  assert.equal(later.turn_recoils_3px, 0);
+});
+
+// East 4 to the corner (9, 7), then back West 3 to (6, 7).
+const REV = mkWalk({
+  start: { x: 5, y: 7 },
+  legs: [
+    { dir: 'East', steps: 4 },
+    { dir: 'West', steps: 3 },
+  ],
+});
+const revWith = (b) =>
+  measure({
+    walk: REV,
+    keys: [down(1000, 'East'), turn(1805, 'East', 'West'), up(2400, 'West')],
+    a: track(kf('1005 5 7, 1805 9 7, 2405 6 7')),
+    b: trackB(kf(b)),
+  });
+
+test('wr261204-y4.8: a reversal drawn cleanly has no turn recoil and no stop recoil', () => {
+  const r = revWith('1165 5 7, 1965 9 7, 2565 6 7');
+  assert.equal(r.turns, 1);
+  assert.equal(r.turn_recoils_3px, 0);
+  assert.equal(r.turn_recoils_8px, 0);
+  assert.equal(r.stop_recoil_runs_3px, 0);
+  assert.equal(r.stop_recoil_runs_8px, 0);
+  assert.equal(r.turn_overshoots, 0);
+  near(r.overshoot_px, 0, PX_TOL, 'overshoot_px');
+});
+
+test('wr261204-y4.8: a reversal drawn 6 px past its corner is a turn overshoot; the way back is no recoil', () => {
+  const r = revWith('1165 5 7, 1965 9 7, 2000 9.1875 7, 2600 6 7');
+  assert.equal(r.turn_overshoots, 1);
+  near(r.turn_overshoot_max_px, 6, PX_TOL, 'turn_overshoot_max_px');
+  assert.equal(r.turn_recoils_3px, 0);
+  assert.equal(r.stop_recoil_runs_3px, 0);
+});
+
+test("wr261204-y4.8: a reversal's turn recoils are the backward runs before its furthest point", () => {
+  const r = revWith('1165 5 7, 1880 8.575 7, 1980 8.2625 7, 2120 9 7, 2720 6 7');
+  assert.equal(r.turn_recoils_3px, 1);
+  assert.equal(r.turn_recoils_8px, 1);
+  assert.equal(r.stop_recoil_runs_3px, 0);
+});
+
+// stop-go-real: East 8 from (3, 7), the interior stop on (7, 7) after 4 steps.
+const SG = mkWalk({
+  cls: 'stop-go-real',
+  start: { x: 3, y: 7 },
+  legs: [{ dir: 'East', steps: 8 }],
+  pause: { afterSteps: 4, regime: 'real', releasePhase: 0.3, repressAfterMs: 540 },
+});
+const K_SG = [down(1000, 'East'), up(1865, 'East'), down(2405, 'East'), up(3060, 'East')];
+const A_SG = kf('1005 3 7, 1805 7 7, 2405 7 7, 3205 11 7');
+const sgWith = (b) =>
+  measure({ walk: SG, keys: K_SG, a: track(A_SG, { to: 4400 }), b: trackB(kf(b), { to: 4400 }) });
+
+test("wr261204-y4.8: a stop-go walk's interior stand is left out on both pages", () => {
+  const r = sgWith('1165 3 7, 1965 7 7, 2565 7 7, 3365 11 7');
+  assert.equal(r.interior_stops, 1);
+  assert.equal(r.window_tiles, 7);
+  for (const key of STAND_KEYS) assert.equal(r[key], 0, key);
+  assert.equal(r.interior_recoils_3px, 0);
+  assert.equal(r.stop_recoil_runs_3px, 0);
+});
+
+test('wr261204-y4.8: a stand 2 px short of the interior stop tile is counted', () => {
+  const r = sgWith('1165 3 7, 1952.5 6.9375 7, 2552.5 6.9375 7, 3365 11 7');
+  assert.equal(r.standstills_50, 1);
+  assert.equal(r.standstills_100, 1);
+  assert.equal(r.a_standstills_50, 0);
+  assert.equal(r.excess_50, 1);
+});
+
+test('wr261204-y4.8: a backward run at the interior stop is an interior recoil, not a stop recoil', () => {
+  const r = sgWith('1165 3 7, 1965 7 7, 2000 7.1875 7, 2060 7 7, 2565 7 7, 3365 11 7');
+  assert.equal(r.interior_stops, 1);
+  assert.equal(r.interior_recoils_3px, 1);
+  assert.equal(r.stop_recoil_runs_3px, 0);
+  assert.equal(r.standstills_50, 0);
+});
+
+test("wr261204-y4.8: slews and places count B's changes to that branch from the first keydown", () => {
+  const branchAt = (t) => {
+    if ((t >= 600 && t < 700) || (t >= 1000 && t < 1100) || (t >= 1300 && t < 1400)) return 'slew';
+    if ((t >= 1400 && t < 1500) || (t >= 1600 && t < 1700)) return 'place';
+    return 'interpolate';
+  };
+  const b = trackB(kf(B_STRAIGHT), {}, (t) => ({ branch: branchAt(t) }));
+  const r = measure({ walk: STRAIGHT, keys: K_STRAIGHT, a: track(A_STRAIGHT), b });
+  assert.equal(r.slews, 2);
+  assert.equal(r.places, 2);
+});
+
+test('wr261204-y4.8: a straight move drawn in 180 ms or less is compressed', () => {
+  const r160 = straightWith('1165 5 7, 1565 7 7, 1725 8 7, 1965 9 7, 2165 10 7');
+  assert.equal(r160.straight_moves, 3);
+  assert.equal(r160.compressed_moves, 1);
+  const r180 = straightWith('1165 5 7, 1565 7 7, 1745 8 7, 1965 9 7, 2165 10 7');
+  assert.equal(r180.compressed_moves, 1);
+});
+
+test("wr261204-y4.8: the walk's first move is not a straight move, however short", () => {
+  const r = straightWith('1165 5 7, 1325 6 7, 2165 10 7');
+  assert.equal(r.straight_moves, 3);
+  assert.equal(r.compressed_moves, 0);
+});
+
+test("wr261204-y4.8: Delta at the keydown is B's last frame at or before it", () => {
+  const b = trackB(kf(B_STRAIGHT), {}, (t) => ({ deltaMs: t / 10 }));
+  const a = track(A_STRAIGHT);
+  const between = measure({ walk: STRAIGHT, keys: [down(1015, 'East'), up(1915, 'East')], a, b });
+  assert.equal(between.delta_keydown_ms, 100);
+  const onFrame = measure({ walk: STRAIGHT, keys: K_STRAIGHT, a, b });
+  assert.equal(onFrame.delta_keydown_ms, 100);
+});
+
+test("wr261204-y4.8: Delta's median skips frames without one", () => {
+  const pattern = [230, 900, 900, null];
+  const b = trackB(kf(B_STRAIGHT), {}, (_t, i) => ({ deltaMs: pattern[i % 4] }));
+  const r = measure({ walk: STRAIGHT, keys: K_STRAIGHT, a: track(A_STRAIGHT), b });
+  assert.equal(r.delta_median_ms, 900);
+});
+
+test("wr261204-y4.8: the clock's error is the largest absolute clockErrMs; Delta and clock are null without data", () => {
+  const errAt = (t) => (t === 1500 ? -7.5 : t === 2000 ? 6 : t === 2500 ? null : 1);
+  const b = trackB(kf(B_STRAIGHT), {}, (t) => ({ clockErrMs: errAt(t) }));
+  const r = measure({ walk: STRAIGHT, keys: K_STRAIGHT, a: track(A_STRAIGHT), b });
+  assert.equal(r.clock_err_max_ms, 7.5);
+  const bare = trackB(kf(B_STRAIGHT), {}, () => ({ deltaMs: null, clockErrMs: null }));
+  const none = measure({ walk: STRAIGHT, keys: K_STRAIGHT, a: track(A_STRAIGHT), b: bare });
+  assert.equal(none.delta_keydown_ms, null);
+  assert.equal(none.delta_median_ms, null);
+  assert.equal(none.clock_err_max_ms, null);
+});
+
+test('wr261204-y4.8: long frames are gaps above one and a half nominal frames; the median frame interval', () => {
+  const a = track(A_STRAIGHT, { drop: [1500, 2500] });
+  const b = trackB(kf(B_STRAIGHT), { drop: [2000] });
+  const r = measure({ walk: STRAIGHT, keys: K_STRAIGHT, a, b, frameMs: FRAME });
+  assert.equal(r.long_frames_a, 2);
+  assert.equal(r.long_frames_b, 1);
+  near(r.frame_median_a_ms, 20, 1e-9, 'frame_median_a_ms');
+  near(r.frame_median_b_ms, 20, 1e-9, 'frame_median_b_ms');
+  // A 40 ms gap is not long against a 33.3 ms nominal frame.
+  const slow = measure({ walk: STRAIGHT, keys: K_STRAIGHT, a, b, frameMs: 1000 / 30 });
+  assert.equal(slow.long_frames_a, 0);
+  assert.equal(slow.long_frames_b, 0);
+});
+
+test('wr261204-y4.8: measureWalk refuses empty frames or keys without a keydown', () => {
+  const a = track(A_STRAIGHT);
+  const b = trackB(kf(B_STRAIGHT));
+  assert.throws(() => measure({ walk: STRAIGHT, keys: K_STRAIGHT, a: [], b }));
+  assert.throws(() => measure({ walk: STRAIGHT, keys: K_STRAIGHT, a, b: [] }));
+  assert.throws(() => measure({ walk: STRAIGHT, keys: [], a, b }));
+  assert.throws(() => measure({ walk: STRAIGHT, keys: [up(1900, 'East')], a, b }));
+  assert.doesNotThrow(() => measure({ walk: STRAIGHT, keys: K_STRAIGHT, a, b }));
+});
+
+test('wr261204-y4.8: the 20-step walk with a turn gives the figures of its older definition', () => {
+  // Out: East 16 to (18, 7), North 4 to (18, 3). Both pages stand 200 ms on the corner; B draws
+  // the walker half a tile past (18, 3) and back.
+  const walk = {
+    ...mkWalk({
+      cls: 'protocol',
+      start: { x: 2, y: 7 },
+      legs: [
+        { dir: 'East', steps: 16 },
+        { dir: 'North', steps: 4 },
+      ],
+      releasePhase: 0,
+    }),
+    seed: 0,
+  };
+  const r = measure({
+    walk,
+    keys: [down(1000, 'East'), turn(4205, 'East', 'North'), up(5010, 'North')],
+    a: track(kf('1005 2 7, 4205 18 7, 4405 18 7, 5205 18 3'), { to: 6400 }),
+    b: trackB(kf('1165 2 7, 4365 18 7, 4565 18 7, 5365 18 3, 5480 18 2.5, 5780 18 3'), {
+      to: 6400,
+    }),
+  });
+  near(r.first_px_ms, 180, T_TOL, 'first_px_ms');
+  near(r.overshoot_px, 16, PX_TOL, 'overshoot_px');
+  near(r.settle_back_px, 16, PX_TOL, 'settle_back_px');
+  assert.equal(r.stop_recoil_runs_3px, 1);
+  assert.equal(r.stop_recoil_runs_8px, 1);
+  near(r.stop_recoil_max_px, 16, PX_TOL, 'stop_recoil_max_px');
+  assert.equal(r.turns, 1);
+  assert.equal(r.turn_overshoots, 0);
+  assert.equal(r.turn_recoils_3px, 0);
+  assert.equal(r.turn_recoils_8px, 0);
+  assert.equal(r.window_tiles, 19);
+  assert.equal(r.standstills_50, 1);
+  assert.equal(r.standstills_100, 1);
+  assert.equal(r.a_standstills_50, 1);
+  assert.equal(r.a_standstills_100, 1);
+  assert.equal(r.excess_50, 0);
+  assert.equal(r.excess_100, 0);
+  // The second step to the last but one, without the two at the corner.
+  assert.equal(r.straight_moves, 16);
+  assert.equal(r.compressed_moves, 0);
+  near(r.release_to_rest_ms, 770, T_TOL, 'release_to_rest_ms');
+  near(r.a_release_to_rest_ms, 210, T_TOL, 'a_release_to_rest_ms');
+});
