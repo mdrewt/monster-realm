@@ -1412,8 +1412,9 @@ describe('AuthoritativeStore 13r-e: reconcileMonstersFromView post-condition', (
     // batch marks the store dirty and re-notifies every UI listener: a render storm
     // that no other test in this file can see (all of them assert a REAL change).
     //
-    // MUTANTS THIS KILLS: `shallowRowEq -> false` and deletion of the
-    // `prev === undefined || !shallowRowEq(prev, m)` guard (both make the
+    // MUTANTS THIS KILLS: `shallowRowEq -> false` (the equality monsters pass to
+    // the store's keyed reconcile) and deletion of its
+    // `prev === undefined || !eq(prev, row)` guard (both make the
     // no-change half notify); `shallowRowEq -> true` (makes the changed half
     // silently drop a real update — the balance-freeze failure mode).
     //
