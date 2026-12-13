@@ -150,7 +150,7 @@ test('wr261204-y4.7: buildZone reports its id, size and anchor', () => {
   assert.deepEqual(zone.anchor, { x: 1, y: 2 });
 });
 
-test('wr261204-y4.7: walkable is floor, tall grass, path or sand, and false outside the grid', () => {
+test('wr261204-y4.7: walkable is floor, tall grass, path, sand or shallow water, and false outside the grid', () => {
   const zone = buildZone(SMALL, SMALL_NPC, SMALL_OPTS({ x: 1, y: 2 }));
   for (const [x, y] of [
     [1, 1],
@@ -160,12 +160,12 @@ test('wr261204-y4.7: walkable is floor, tall grass, path or sand, and false outs
     [6, 1],
     [8, 1],
     [4, 2],
+    [1, 3], // shallow water
   ]) {
     assert.equal(zone.walkable(x, y), true, `(${x}, ${y}) should be walkable`);
   }
   for (const [x, y] of [
     [7, 1],
-    [1, 3],
     [2, 3],
     [3, 3],
     [4, 3],
@@ -427,7 +427,20 @@ const TERRAIN = {
   T: 'Tree',
   '*': 'Bush',
 };
-const WALKABLE = new Set(['.', '~', '=', ':']);
+// game-core's class table (types.rs `class_row`): glyph and walkable.
+const WALKABLE_TABLE = [
+  ['.', true],
+  ['~', true],
+  ['=', true],
+  [':', true],
+  ['w', true],
+  ['#', false],
+  ['W', false],
+  ['^', false],
+  ['T', false],
+  ['*', false],
+];
+const WALKABLE = new Set(WALKABLE_TABLE.filter(([, walkable]) => walkable).map(([g]) => g));
 
 function rawMapOf(zoneMap, withTerrain = true) {
   const glyphs = zoneMap.rows.join('').split('');
@@ -447,6 +460,26 @@ test('wr261204-y4.7: wasmMapProblems is empty when the page map agrees with the 
   assert.deepEqual(wasmMapProblems(z1, rawMapOf(z1)), []);
   assert.deepEqual(wasmMapProblems(z1, rawMapOf(z1, false)), []);
   assert.deepEqual(wasmMapProblems(SMALL, rawMapOf(SMALL)), []);
+});
+
+// One row holding each of the ten glyphs once, in WALKABLE_TABLE order.
+const TABLE_ROW = { zoneId: 5, rows: [WALKABLE_TABLE.map(([g]) => g).join('')], warps: [] };
+
+test('wr261204-y4.7: buildZone walkable follows the ten-glyph table, shallow water walkable', () => {
+  const zone = buildZone(TABLE_ROW, [], { watcher: { x: 2, y: 0 }, anchor: { x: 0, y: 0 } });
+  for (const [x, [g, walkable]] of WALKABLE_TABLE.entries()) {
+    assert.equal(zone.walkable(x, 0), walkable, `'${g}' at (${x}, 0)`);
+  }
+});
+
+test('wr261204-y4.7: wasmMapProblems accepts the ten-glyph table and names a non-walkable shallow water tile', () => {
+  assert.deepEqual(wasmMapProblems(TABLE_ROW, rawMapOf(TABLE_ROW)), []);
+  const wx = WALKABLE_TABLE.findIndex(([g]) => g === 'w');
+  const raw = rawMapOf(TABLE_ROW);
+  raw.walkable[wx] = false;
+  const problems = wasmMapProblems(TABLE_ROW, raw);
+  assert.equal(problems.length, 1, problems.join('; '));
+  assert.ok(problems[0].includes(`(${wx}, 0)`), problems[0]);
 });
 
 test('wr261204-y4.7: wasmMapProblems names a disagreement in id, size, walkability, grass or terrain', () => {

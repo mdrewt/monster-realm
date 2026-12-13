@@ -12,6 +12,7 @@ import {
   leaveEarly,
   leaveEarlyRate,
   nextWalk,
+  pairedCounts,
   pendingCells,
   pinning,
   planHash,
@@ -19,6 +20,7 @@ import {
   projectMinutes,
   slots,
   stage1Groups,
+  stage2Groups,
   stage2Plan,
   summariseCalibration,
   VARIANTS,
@@ -565,7 +567,7 @@ const pilotRows = (baseOf, opts = () => ({})) =>
   PILOT_CELLS.flatMap((c) => cellRows(c, baseOf(c.link, c.variant), opts(c)));
 const plan2 = (rows) =>
   stage2Plan({ pilotRows: rows, expectedCells: EXPECTED, lanes: 4, timings: TIMINGS });
-const P75_FAST = (link, v) => (v === 'P75' ? 85 : 100);
+const P75_FAST = (_link, v) => (v === 'P75' ? 85 : 100);
 
 test('wr261204-y4.4: no variant 10 ms below P95 on every link of J skips stage 2', () => {
   // P90's median is far lower but its p95 is P95's: the rule reads the p95.
@@ -598,7 +600,7 @@ test('wr261204-y4.4: a variant 10 ms below P95 on every link of J is a candidate
 });
 
 test("wr261204-y4.4: two candidates are named in the variants' order", () => {
-  const got = plan2(pilotRows((link, v) => (v === 'P95' ? 100 : v === 'P90' ? 70 : 80)));
+  const got = plan2(pilotRows((_link, v) => (v === 'P95' ? 100 : v === 'P90' ? 70 : 80)));
   assert.deepEqual(got.candidates, ['P75', 'P90']);
   assert.ok(got.line.startsWith('STAGE2 needed: candidates P75, P90'), got.line);
 });
@@ -701,7 +703,7 @@ test("wr261204-y4.4: stage 2 runs tuning mix, the candidate's rig rows, then hel
 test('wr261204-y4.4: with two candidates each gets its own rig rows and the mix runs all three', () => {
   const got = plan2(
     pilotRows(
-      (link, v) => (v === 'P95' ? 100 : 80),
+      (_link, v) => (v === 'P95' ? 100 : 80),
       () => ({ extraRows: 0 }),
     ),
   );
@@ -709,6 +711,241 @@ test('wr261204-y4.4: with two candidates each gets its own rig rows and the mix 
   assert.deepEqual(got.groups[0].variants, ['P75', 'P90', 'P95']);
   assert.ok(got.groups.slice(24, 66).every((g) => g.variants[0] === 'P75'));
   assert.ok(got.groups.slice(66, 108).every((g) => g.variants[0] === 'P90'));
+});
+
+const plan2With = (rows, extra) =>
+  stage2Plan({ pilotRows: rows, expectedCells: EXPECTED, lanes: 4, timings: TIMINGS, ...extra });
+
+test('wr261204-y4.4: minPilotWalks 1 lets one first-pixel walk a cell decide; the default and 2 do not', () => {
+  const rows = pilotRows(P75_FAST, () => ({ n: 1 }));
+  assert.equal(plan2With(rows, {}).decision, 'undecided');
+  assert.equal(plan2With(rows, { minPilotWalks: 2 }).decision, 'undecided');
+  const one = plan2With(rows, { minPilotWalks: 1 });
+  assert.equal(one.decision, 'needed');
+  assert.deepEqual(one.candidates, ['P75']);
+});
+
+test('wr261204-y4.4: minPilotWalks replaces the 60: a 59-walk cell is complete at minPilotWalks 59', () => {
+  const short = PILOT_CELLS[4].cellId;
+  const rows = pilotRows(P75_FAST, (c) => (c.cellId === short ? { n: 59 } : {}));
+  assert.equal(plan2With(rows, { minPilotWalks: 60 }).decision, 'undecided');
+  assert.equal(plan2With(rows, { minPilotWalks: 59 }).decision, 'needed');
+});
+
+const withoutId = ({ id: _id, ...g }) => g;
+/** Stage 2's mix groups of one split, built from the contract: J, 60 then 30 Hz, pass 1 then 2. */
+const mixList = (split, walks, variants) =>
+  J_LINKS.flatMap((link) =>
+    [60, 30].flatMap((rateHz) =>
+      [1, 2].map((pass) => ({
+        stage: 's2',
+        part: 'mix',
+        protocol: 'mix',
+        link,
+        rateHz,
+        pass,
+        split,
+        stall: null,
+        switchAfterJoin: false,
+        walks,
+        variants,
+      })),
+    ),
+  );
+/** One candidate's uncut rig rows: stage 1's rig groups on stage s2 with that variant alone. */
+const rigList = (variant) =>
+  stage1Groups({})
+    .filter((g) => ['press', 'turn', 'stall', 'switch'].includes(kindOf(g)))
+    .map((g) => ({ ...withoutId(g), stage: 's2', variants: [variant] }));
+
+test('wr261204-y4.4: stage2Groups for P75 is tuning mix, P75 rig rows, held-out mix: 90 groups', () => {
+  const got = stage2Groups({ candidates: ['P75'], walksPerCell: 240 });
+  assert.equal(got.length, 24 + 42 + 24);
+  assert.deepEqual(got.map(withoutId), [
+    ...mixList('tuning', 240, ['P75', 'P95']),
+    ...rigList('P75'),
+    ...mixList('heldOut', 240, ['P75', 'P95']),
+  ]);
+});
+
+test('wr261204-y4.4: stage2Groups runs the rig rows in the order given and the mix in VARIANTS order', () => {
+  const got = stage2Groups({ candidates: ['P90', 'P75'], walksPerCell: 360 });
+  assert.equal(got.length, 24 + 84 + 24);
+  const mixVariants = ['P75', 'P90', 'P95'];
+  assert.deepEqual(got.map(withoutId), [
+    ...mixList('tuning', 360, mixVariants),
+    ...rigList('P90'),
+    ...rigList('P75'),
+    ...mixList('heldOut', 360, mixVariants),
+  ]);
+});
+
+test('wr261204-y4.4: stage2Groups for P90 alone runs the mix on P90 and P95', () => {
+  const got = stage2Groups({ candidates: ['P90'], walksPerCell: 120 });
+  assert.deepEqual(got[0].variants, ['P90', 'P95']);
+  assert.deepEqual(got[got.length - 1].variants, ['P90', 'P95']);
+  assert.ok(got.slice(24, 66).every((g) => g.variants.length === 1 && g.variants[0] === 'P90'));
+});
+
+test("wr261204-y4.4: stage2Plan's groups are stage2Groups of its own candidates and walks", () => {
+  const got = plan2(
+    pilotRows(P75_FAST, () => ({ n: 100, extraRows: 0, row: (i) => ({ c_stop: i % 50 < 41 }) })),
+  );
+  assert.equal(got.decision, 'needed');
+  assert.deepEqual(
+    got.groups,
+    stage2Groups({ candidates: got.candidates, walksPerCell: got.walksPerCell }),
+  );
+});
+
+// ---------- paired counts (y4.4) ----------
+
+const PAIR_Q = { link: 'bursty', split: 'tuning', variant: 'P75' };
+/** A counted stage-2 mix row of PAIR_Q's link and split, countable for the stop only, no events. */
+const s2Row = (over) => ({
+  warmup: false,
+  stage: 's2',
+  part: 'mix',
+  link: 'bursty',
+  split: 'tuning',
+  variant: 'P75',
+  rate_hz: 60,
+  pass: 1,
+  walk_k: 0,
+  c_stop: true,
+  c_standstill: false,
+  overshoot_px: 0,
+  stop_recoil_runs_3px: 0,
+  excess_50: 0,
+  window_tiles: 5,
+  ...over,
+});
+/** A P75 row and a P95 row of walk k, each with its own fields over `shared`. */
+const pairOf = (k, mine = {}, base = {}, shared = {}) => [
+  s2Row({ walk_k: k, ...shared, ...mine }),
+  s2Row({ walk_k: k, ...shared, variant: 'P95', ...base }),
+];
+const ZERO_COUNTS = {
+  n: 0,
+  overshoot: { b: 0, c: 0 },
+  recoil: { b: 0, c: 0 },
+  standstill: { x: 0, y: 0, tiles: 0, walks: 0 },
+};
+
+test('wr261204-y4.4: pairedCounts of no rows is all zeros', () => {
+  assert.deepEqual(pairedCounts([], PAIR_Q), ZERO_COUNTS);
+});
+
+test('wr261204-y4.4: pairedCounts: an overshoot is 1 px or more; b is the variant alone, c P95 alone', () => {
+  const rows = [
+    ...pairOf(0, { overshoot_px: 1 }, { overshoot_px: 0 }), // b
+    ...pairOf(1, { overshoot_px: 0 }, { overshoot_px: 1 }), // c
+    ...pairOf(2, { overshoot_px: 0.99 }, { overshoot_px: 0 }), // neither
+    ...pairOf(3, { overshoot_px: 1 }, { overshoot_px: 1 }), // both
+    ...pairOf(4, { overshoot_px: 1 }, { overshoot_px: 0.99 }), // b
+  ];
+  const got = pairedCounts(rows, PAIR_Q);
+  assert.equal(got.n, 5);
+  assert.deepEqual(got.overshoot, { b: 2, c: 1 });
+  assert.deepEqual(got.recoil, { b: 0, c: 0 });
+});
+
+test('wr261204-y4.4: pairedCounts: a recoil is one run of 3 px or more; none is no event', () => {
+  const rows = [
+    ...pairOf(0, { stop_recoil_runs_3px: 1 }, { stop_recoil_runs_3px: 0 }), // b
+    ...pairOf(1, { stop_recoil_runs_3px: 0 }, { stop_recoil_runs_3px: 0 }), // neither
+    ...pairOf(2, { stop_recoil_runs_3px: 0 }, { stop_recoil_runs_3px: 2 }), // c
+    ...pairOf(3, { stop_recoil_runs_3px: 0 }, { stop_recoil_runs_3px: 1 }), // c
+  ];
+  const got = pairedCounts(rows, PAIR_Q);
+  assert.equal(got.n, 4);
+  assert.deepEqual(got.recoil, { b: 1, c: 2 });
+  assert.deepEqual(got.overshoot, { b: 0, c: 0 });
+});
+
+test('wr261204-y4.4: pairedCounts pairs only rows of the same rate, pass and walk', () => {
+  const mine = s2Row({ overshoot_px: 2 });
+  for (const [label, other] of [
+    ['rate', { rate_hz: 30 }],
+    ['pass', { pass: 2 }],
+    ['walk', { walk_k: 1 }],
+  ]) {
+    const base = s2Row({ variant: 'P95', ...other });
+    assert.deepEqual(pairedCounts([mine, base], PAIR_Q), ZERO_COUNTS, label);
+  }
+  // Positive control: the P95 row of the same rate, pass and walk pairs.
+  const got = pairedCounts([mine, s2Row({ variant: 'P95' })], PAIR_Q);
+  assert.equal(got.n, 1);
+  assert.deepEqual(got.overshoot, { b: 1, c: 0 });
+});
+
+test('wr261204-y4.4: pairedCounts leaves out warm-ups, stage 1, other parts, links, splits and variants', () => {
+  // Each pair has the variant's overshoot and both stand-stills countable.
+  const event = { overshoot_px: 2 };
+  const both = { c_standstill: true, excess_50: 1 };
+  for (const [label, shared, mineOver] of [
+    ['warm-up', { warmup: true }, {}],
+    ['stage s1', { stage: 's1' }, {}],
+    ['part turn', { part: 'turn' }, {}],
+    ['link ramp', { link: 'ramp' }, {}],
+    ['split heldOut', { split: 'heldOut' }, {}],
+    ['variant P90', {}, { variant: 'P90' }],
+  ]) {
+    const rows = pairOf(0, { ...event, ...mineOver }, {}, { ...both, ...shared });
+    assert.deepEqual(pairedCounts(rows, PAIR_Q), ZERO_COUNTS, label);
+  }
+  // Positive control: the same pair on PAIR_Q's own fields counts.
+  const got = pairedCounts(pairOf(0, event, {}, both), PAIR_Q);
+  assert.equal(got.n, 1);
+  assert.deepEqual(got.overshoot, { b: 1, c: 0 });
+  assert.equal(got.standstill.walks, 1);
+});
+
+test('wr261204-y4.4: pairedCounts: a row without a partner counts nowhere', () => {
+  const rows = [
+    s2Row({ walk_k: 0, overshoot_px: 2, c_standstill: true, excess_50: 3 }),
+    s2Row({ walk_k: 1, variant: 'P95', overshoot_px: 2, c_standstill: true, excess_50: 3 }),
+  ];
+  assert.deepEqual(pairedCounts(rows, PAIR_Q), ZERO_COUNTS);
+});
+
+test('wr261204-y4.4: pairedCounts: a pair is in n only when both rows are countable for the stop', () => {
+  for (const [label, mine, base] of [
+    ['variant only', { c_stop: true }, { c_stop: false }],
+    ['P95 only', { c_stop: false }, { c_stop: true }],
+  ]) {
+    const rows = pairOf(0, { ...mine, overshoot_px: 2, stop_recoil_runs_3px: 1 }, base);
+    const got = pairedCounts(rows, PAIR_Q);
+    assert.equal(got.n, 0, label);
+    assert.deepEqual(got.overshoot, { b: 0, c: 0 }, label);
+    assert.deepEqual(got.recoil, { b: 0, c: 0 }, label);
+  }
+});
+
+test("wr261204-y4.4: pairedCounts sums each side's excess and P95's window tiles over pairs both countable for them", () => {
+  const rows = [
+    // Both countable for the stand-still: x 2, y 1, P95's 4 tiles (the variant's 7 are not used).
+    ...pairOf(
+      0,
+      { c_standstill: true, excess_50: 2, window_tiles: 7 },
+      { c_standstill: true, excess_50: 1, window_tiles: 4 },
+    ),
+    // One side only: not counted.
+    ...pairOf(
+      1,
+      { c_standstill: true, excess_50: 10, window_tiles: 100 },
+      { c_standstill: false, excess_50: 10, window_tiles: 100 },
+    ),
+    // Both countable for the stand-still, neither for the stop: counted here, not in n.
+    ...pairOf(
+      2,
+      { c_stop: false, c_standstill: true, excess_50: 3, window_tiles: 9 },
+      { c_stop: false, c_standstill: true, excess_50: 0, window_tiles: 6 },
+    ),
+  ];
+  const got = pairedCounts(rows, PAIR_Q);
+  assert.deepEqual(got.standstill, { x: 5, y: 1, tiles: 10, walks: 2 });
+  assert.equal(got.n, 2);
 });
 
 test('wr261204-y4.4: leaveEarly gives up only when even a clean finish cannot meet the bar', () => {

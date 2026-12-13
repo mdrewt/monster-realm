@@ -56,8 +56,11 @@ const CALIBRATION_COUNTS = [1, 2, 4, 6, 8, 1];
 const CALIBRATION_WALKS = 60;
 const MIN_FREE_BYTES = 5 * 1024 ** 3;
 const SLEEP_GAP_MS = 30_000;
-/** Wall seconds of a walk by protocol and of a cell's setup: the dry run's timings. */
-const TIMINGS = { walkS: { mix: 5, press: 4, turn: 8.5, stall: 10.5 }, setupS: 90 };
+/**
+ * Wall seconds of a walk by protocol and of a cell's setup, for projections and deadlines: the
+ * dry run's means (docs/net-experiment.md, "Dry run"), rounded up.
+ */
+const TIMINGS = { walkS: { mix: 3, press: 5.5, turn: 6.6, stall: 8.5 }, setupS: 25 };
 
 const { positionals, values: flags } = parseArgs({
   allowPositionals: true,
@@ -164,7 +167,7 @@ class Night {
     this.history = [];
     this.stoppedLanes = new Set();
     this.running = new Map();
-    this.total = 0;
+    this.planned = new Set();
     this.host = null;
     this.remainingS = 0;
     this.lastCpu = null;
@@ -315,19 +318,23 @@ class Night {
     }
   }
 
-  /** The night's Prometheus series, an hour a file, when the sidecar answers. */
+  /** The night's Prometheus series of the host and of the machine's load, an hour a file. */
   async exportSidecar() {
     if (!this.sidecarUp) return;
     mkdirSync(this.path('prometheus'), { recursive: true });
+    const queries = {
+      spacetimedb: '{job="spacetimedb"}',
+      node: '{job="node",__name__=~"node_load1|node_memory_MemAvailable_bytes|node_cpu_seconds_total|node_pressure_.+"}',
+    };
     try {
       for (let from = this.started; from < Date.now(); from += 3_600_000) {
         const to = Math.min(Date.now(), from + 3_600_000);
-        const url = `http://127.0.0.1:${SIDECAR_PORT}/api/v1/query_range?query=${encodeURIComponent('{job=~".+"}')}&start=${from / 1000}&end=${to / 1000}&step=15`;
-        const res = await fetch(url);
-        writeFileSync(
-          this.path('prometheus', `${new Date(from).toISOString().replaceAll(':', '')}.json`),
-          await res.text(),
-        );
+        for (const [name, query] of Object.entries(queries)) {
+          const url = `http://127.0.0.1:${SIDECAR_PORT}/api/v1/query_range?query=${encodeURIComponent(query)}&start=${from / 1000}&end=${to / 1000}&step=15`;
+          const res = await fetch(url);
+          const stamp = new Date(from).toISOString().replaceAll(':', '');
+          writeFileSync(this.path('prometheus', `${stamp}.${name}.json`), await res.text());
+        }
       }
     } catch (e) {
       this.log(`sidecar export failed: ${e.message}`);
@@ -336,10 +343,7 @@ class Night {
       'docker',
       ['compose', '-f', join(import.meta.dirname, 'sidecar/compose.yml'), 'down'],
       {
-        env: {
-          ...process.env,
-          MR_EXP_PROM_PORT: String(SIDECAR_PORT),
-        },
+        env: { ...process.env, MR_EXP_PROM_PORT: String(SIDECAR_PORT) },
         timeout: 120_000,
       },
     );
@@ -415,9 +419,15 @@ class Night {
   }
 
   heartbeat(extra = {}) {
-    const lines = this.cellLines().filter((l) => l.event === 'end');
-    const done = lines.filter((l) => l.state === 'done').length;
-    const failed = lines.filter((l) => l.state === 'failed' || l.state === 'stalled').length;
+    // A cell's newest end line, for the cells this start has planned.
+    const newest = new Map();
+    for (const l of this.cellLines()) {
+      if (l.event === 'end' && this.planned.has(l.cellId)) newest.set(l.cellId, l.state);
+    }
+    const states = [...newest.values()];
+    const done = states.filter((st) => st === 'done').length;
+    const failed = states.filter((st) => st === 'failed' || st === 'stalled').length;
+    const total = this.planned.size;
     const walksDone = this.rows().filter((r) => !r.warmup).length;
     const lanes = [...this.running.values()].map((r) => {
       const st = readJson(this.path('cells', `${r.cell.cellId}.status.json`), {});
@@ -434,7 +444,7 @@ class Night {
       stage: this.stage,
       cells_done: done,
       cells_failed: failed,
-      cells_left: Math.max(0, this.total - done - failed),
+      cells_left: Math.max(0, total - newest.size),
       walks_done: walksDone,
       lanes,
       lane_stopped: [...this.stoppedLanes],
@@ -444,7 +454,7 @@ class Night {
     return progressLine({
       done,
       failed,
-      total: this.total,
+      total,
       walksDone,
       elapsedMs: Date.now() - this.started,
       projectedEndMs,
@@ -717,7 +727,7 @@ async function calibrate(night, timings) {
   const runs = counts.map((lanes, run) =>
     Array.from({ length: lanes }, (_, lane) => cellOf(run, lanes, lane)),
   );
-  night.total += runs.flat().length;
+  for (const c of runs.flat()) night.planned.add(c.cellId);
   const began = Date.now();
   const cpu = pinning(Math.max(...counts), cpuIds()).lanes;
   const outcome = await night.runSlots(runs, { cpuOf: (lane) => cpu[lane], timings });
@@ -812,7 +822,7 @@ async function stage1(night, manifest, timings) {
       );
   }
   const cells = cellsOf(plan.groups);
-  night.total += cells.length;
+  for (const c of cells) night.planned.add(c.cellId);
   const cpu = pinning(plan.lanes, cpuIds()).lanes;
   const outcome = await night.runSlots(slots(cells, plan.lanes), {
     cpuOf: (lane) => cpu[lane],
@@ -853,7 +863,7 @@ async function stage2(night, manifest, timings) {
   manifest.stages.s2 = { lanes, candidates, groups, hash, pinning: pinning(lanes, cpuIds()) };
   writeJson(night.path('manifest.json'), manifest);
   const cells = cellsOf(groups);
-  night.total += cells.length;
+  for (const c of cells) night.planned.add(c.cellId);
 
   // What a link and split still has to walk, countable for the stop, from the seeded plan.
   const zone = loadZone(1, { watcher: { x: 2, y: 5 }, anchor: { x: 10, y: 7 } });
@@ -1116,7 +1126,10 @@ async function dryRun() {
   );
   const med = (list) =>
     list.length === 0 ? null : [...list].sort((a, b) => a - b)[Math.floor(list.length / 2)];
-  const walkS = (test) => med(counted.filter(test).map((r) => r.wall_ms / 1000));
+  const walkS = (test) => {
+    const walls = counted.filter(test).map((r) => r.wall_ms / 1000);
+    return walls.length === 0 ? null : walls.reduce((a, b) => a + b, 0) / walls.length;
+  };
   const setups = ends
     .filter(
       (l) =>

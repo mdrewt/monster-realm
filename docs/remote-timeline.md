@@ -2085,9 +2085,10 @@ trace. Every timer and clock read is the lane's.
 
 `startWalk(k)` restarts every lane of the cell at one instant. A message sent after the call, x ms
 after that instant, takes the delay at trace time k × W + x, modulo the trace's 120 s, where W is
-the profile's walk window: 7 s for every profile of the set. Walk k therefore reads the same
-stretch of the trace on both pages and in every run, whatever was sent before it. With W = 7 s
-the offsets repeat every 120 walks, so walk 120 reads what walk 0 read.
+the profile's walk window: 11 s for every profile of the set. Walk k therefore reads the same
+stretch of the trace on both pages and in every run, whatever was sent before it. With W = 11 s,
+which shares no factor with 120 s, walk k starts at trace second 11 k mod 120: 120 walks start
+once at each whole second of the trace, and walk 120 reads what walk 0 read.
 
 One thing carries over a walk's start: a lane never delivers a message before one sent ahead of
 it, so a message still in a lane holds back a later one that drew a shorter delay. `startWalk`
@@ -2288,12 +2289,17 @@ bundled against the slice's `client/src/module_bindings`.
 - **`Delta`'s percentile.** `DELTA_PERCENTILE` is 95. The paired runs of 75, 90 and 95 on the
   profiles of "Link profiles" have not been made, so there is no table of what a lower
   percentile gains in delay and costs in overshoots, recoils and stand-stills.
+  `docs/net-experiment.md` is their plan and `scripts/net-experiment/` the runner that makes
+  them overnight.
 - **The watcher on a link.** `remoteTimeline.ts` is proved on an injected clock and by the
   two-browser flow tests with the flag on. The rig has not run it: A's keydown to B's first
   pixel, excess stand-stills, recoils per 100 stops and turns, the stall rows and the lost
   release, the share of compressed moves, placed steps per walk, the 250 ms row, the fifteen
   walkers, `Delta` and the clock's distance from the true offset with playback on the clock, the
-  lateness of event stamps, and the staircase stand are all unmeasured with it.
+  lateness of event stamps, and the staircase stand are all unmeasured with it. The overnight
+  runner of `docs/net-experiment.md` runs the press, the walk with a turn, the stall rows and
+  the switch after join; it does not run the fifteen walkers, the lateness of event stamps or
+  the staircase.
 - **The time B schedules a step for.** The client has no such value on its default playback; the
   frame B first moves stands in for it. On the `clock` playback a step starts at its row's write
   stamp, which `__game().why(id)` lists.

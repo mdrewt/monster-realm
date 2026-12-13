@@ -214,7 +214,8 @@ test('wr261204-y4.7: tap, bump and release parameters are in their ranges and nu
     else assert.ok(inRange(w.releasePhase, 0.05, 0.75), `${id}: releasePhase ${w.releasePhase}`);
     if (w.cls === 'bump') {
       assert.equal(w.bump, true, id);
-      assert.ok(w.steps >= 1 && w.steps <= 8, `${id}: ${w.steps} steps`);
+      // A bump runs to the tile before the nearest blocker; a leg is at most 18 steps.
+      assert.ok(w.steps >= 1 && w.steps <= 18, `${id}: ${w.steps} steps`);
       assert.ok(inRange(w.bumpHoldMs, 200, 500), `${id}: bumpHoldMs ${w.bumpHoldMs}`);
     } else {
       assert.equal(w.bump, false, id);

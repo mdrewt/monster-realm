@@ -2,7 +2,7 @@
 // mix", on synthetic frame streams of A's own avatar and B's drawing of the walker.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { measureWalk } from './measures.mjs';
+import { measureWalk, withdrawal } from './measures.mjs';
 
 // Synthetic frames every 20 ms (passed as frameMs). Tolerances: one frame for times, 0.5 px for
 // distances, as frame sampling allows.
@@ -520,4 +520,150 @@ test('wr261204-y4.8: the 20-step walk with a turn gives the figures of its older
   assert.equal(r.compressed_moves, 0);
   near(r.release_to_rest_ms, 770, T_TOL, 'release_to_rest_ms');
   near(r.a_release_to_rest_ms, 210, T_TOL, 'a_release_to_rest_ms');
+});
+
+// ---------- withdrawal (a stall row's backward runs) ----------
+
+// B's frames on STRAIGHT, written as [t, progress in px at 32 px a tile] (progress = x - 5).
+const framesAt = (pts) =>
+  pts.map(([t, px]) => [
+    t,
+    STRAIGHT.start.x + px / 32,
+    STRAIGHT.start.y,
+    'interpolate',
+    220,
+    230,
+    1,
+  ]);
+const withdraw = (pts, fromT, opts = {}) =>
+  withdrawal({ walk: STRAIGHT, keys: K_STRAIGHT, framesB: framesAt(pts), fromT, ...opts });
+const EXACT = 1e-9;
+
+test('wr261204-y4.8: withdrawal is 0 px and no start when B never moves back', () => {
+  assert.deepEqual(
+    withdraw(
+      [
+        [1000, 0],
+        [1020, 10],
+        [1040, 20],
+        [1060, 20],
+      ],
+      1000,
+    ),
+    { maxPx: 0, startMs: null },
+  );
+});
+
+test('wr261204-y4.8: withdrawal: a 2 px run alone is its maxPx and gives no start', () => {
+  const got = withdraw(
+    [
+      [1000, 40],
+      [1020, 40],
+      [1040, 38],
+      [1060, 38],
+      [1080, 50],
+    ],
+    1000,
+  );
+  near(got.maxPx, 2, EXACT, 'maxPx');
+  assert.equal(got.startMs, null);
+});
+
+test('wr261204-y4.8: withdrawal: a run of exactly 3 px starts at the frame before its fall', () => {
+  const got = withdraw(
+    [
+      [1000, 40],
+      [1020, 40],
+      [1040, 37],
+      [1060, 37],
+    ],
+    1000,
+  );
+  near(got.maxPx, 3, EXACT, 'maxPx');
+  assert.equal(got.startMs, 20);
+});
+
+test('wr261204-y4.8: withdrawal ignores a run before fromT and counts from the frame at fromT', () => {
+  const pts = [
+    [1000, 40],
+    [1020, 30],
+    [1040, 30],
+    [1060, 35],
+    [1080, 40],
+  ];
+  assert.deepEqual(withdraw(pts, 1040), { maxPx: 0, startMs: null });
+  // Positive control: the same frames from 1000 hold the 10 px run.
+  const all = withdraw(pts, 1000);
+  near(all.maxPx, 10, EXACT, 'maxPx from 1000');
+  assert.equal(all.startMs, 0);
+  // The frame at fromT itself is the one the fall is measured from.
+  const edge = withdraw(
+    [
+      [1000, 40],
+      [1020, 40],
+      [1040, 30],
+    ],
+    1020,
+  );
+  near(edge.maxPx, 10, EXACT, 'maxPx from 1020');
+  assert.equal(edge.startMs, 0);
+});
+
+test('wr261204-y4.8: withdrawal: of a 4 px run then a 10 px run, maxPx is 10 and the start is the 4 px run', () => {
+  const got = withdraw(
+    [
+      [1000, 50],
+      [1020, 50],
+      [1040, 46],
+      [1060, 46],
+      [1080, 60],
+      [1100, 50],
+      [1120, 50],
+    ],
+    1000,
+  );
+  near(got.maxPx, 10, EXACT, 'maxPx');
+  assert.equal(got.startMs, 20);
+});
+
+test('wr261204-y4.8: withdrawal: the start skips a first run under 3 px', () => {
+  const got = withdraw(
+    [
+      [1000, 50],
+      [1020, 48],
+      [1040, 48],
+      [1060, 43],
+    ],
+    1000,
+  );
+  near(got.maxPx, 5, EXACT, 'maxPx');
+  assert.equal(got.startMs, 40);
+});
+
+test('wr261204-y4.8: withdrawal: two consecutive falls are one run whose extents add', () => {
+  const got = withdraw(
+    [
+      [1000, 50],
+      [1020, 48],
+      [1040, 46],
+      [1060, 46],
+    ],
+    1000,
+  );
+  near(got.maxPx, 4, EXACT, 'maxPx');
+  assert.equal(got.startMs, 0);
+});
+
+test('wr261204-y4.8: withdrawal: tilePx scales the extent', () => {
+  // A fall of 1/8 tile: 4 px at 32, 2 px at 16, 8 px at 64.
+  const pts = [
+    [1000, 40],
+    [1020, 40],
+    [1040, 36],
+  ];
+  near(withdraw(pts, 1000).maxPx, 4, EXACT, 'default tilePx');
+  const half = withdraw(pts, 1000, { tilePx: 16 });
+  near(half.maxPx, 2, EXACT, 'tilePx 16');
+  assert.equal(half.startMs, null);
+  near(withdraw(pts, 1000, { tilePx: 64 }).maxPx, 8, EXACT, 'tilePx 64');
 });

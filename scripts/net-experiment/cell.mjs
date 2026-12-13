@@ -359,7 +359,9 @@ async function main() {
 
       const stall = stallOf(cell.stall, walk, keyPlan(walk));
       let stallStart = null;
+      let stallEnd = null;
       stallSignal = () => {
+        stallEnd = performance.now() + stall.startIn + stall.ms;
         setTimeout(() => {
           stallStart = epoch();
           link.holdUplink(A, stall.ms);
@@ -385,6 +387,11 @@ async function main() {
         timeoutMs: 12_000 + (stall.ms ?? 0),
       });
       await A.evaluate(inPage.walkerDone);
+      // A stall row is recorded until its held messages have gone on, and B has settled after.
+      if (cell.stall !== null) {
+        await sleep(50);
+        if (stallEnd !== null) await sleep(Math.max(0, stallEnd - performance.now()));
+      }
       await atRest(A);
       const end = (await A.evaluate(inPage.readState)).auth;
       await B.waitForFunction(

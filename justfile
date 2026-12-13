@@ -70,6 +70,7 @@ test:
     shopt -s nullglob
     door "ops node suites" 7 141 ops/observability/relay/*.test.mjs ops/observability/checks/stack-config-checks.test.mjs
     door "scripts node suites" 10 251 scripts/*.test.mjs
+    door "net-experiment node suites" 7 197 scripts/net-experiment/*.test.mjs
     door "justfile node suite" 1 56 justfile.test.mjs
     guard() {
         local hook=$1 ok=$2 floor=$3 out n
@@ -708,6 +709,12 @@ playtest-wipe:
         exit 1
     fi
     just playtest-verify-release
+
+# The overnight experiment's runner (docs/net-experiment.md): stage1 | stage2 | dry-run | status |
+# stop, with --run-dir, --lanes, --max-hours, --retry-failed, --no-sidecar. A stage runs for hours,
+# starts its own SpacetimeDB host and needs the machine to itself.
+net-experiment *args:
+    node scripts/net-experiment/run.mjs {{args}}
 
 # Aggregate playtest_event into the GDD §4 H1/H2 proxy report.
 playtest-report:
