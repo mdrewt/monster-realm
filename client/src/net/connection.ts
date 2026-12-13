@@ -549,6 +549,21 @@ export function connect(opts: ConnectionOptions): Connection {
           throw err;
         }
       };
+    // One table's insert, update and delete handlers, registered in that order. An insert and an
+    // update ingest the new row alike.
+    const wireRows = <Row>(
+      table: {
+        onInsert(cb: (ctx: unknown, row: Row) => void): void;
+        onUpdate(cb: (ctx: unknown, oldRow: Row, row: Row) => void): void;
+        onDelete(cb: (ctx: unknown, row: Row) => void): void;
+      },
+      ingest: (row: Row) => void,
+      remove: (row: Row) => void,
+    ): void => {
+      table.onInsert(recoverViewsOnThrow((_ctx, row) => ingest(row)));
+      table.onUpdate(recoverViewsOnThrow((_ctx, _old, row) => ingest(row)));
+      table.onDelete(recoverViewsOnThrow((_ctx, row) => remove(row)));
+    };
     const ingestChar = (row: SdkCharacterRow, offer: RowOffer): void => {
       const arrivalMs = performance.now();
       const character = characterRowToStore(row);
@@ -614,70 +629,54 @@ export function connect(opts: ConnectionOptions): Connection {
       batcher.schedule();
       if (player.identity === identity) runScope();
     };
-    conn.db.player.onInsert(
-      recoverViewsOnThrow((_ctx, row) => ingestPlayer(row as unknown as SdkPlayerRow)),
-    );
-    conn.db.player.onUpdate(
-      recoverViewsOnThrow((_ctx, _old, row) => ingestPlayer(row as unknown as SdkPlayerRow)),
-    );
-    conn.db.player.onDelete(
-      recoverViewsOnThrow((_ctx, row) => {
+    wireRows(
+      conn.db.player,
+      (row) => ingestPlayer(row as unknown as SdkPlayerRow),
+      (row) => {
         const hex = (row as unknown as SdkPlayerRow).identity.toHexString();
         store.removePlayer(hex);
         batcher.schedule();
         if (hex === identity) runScope();
-      }),
+      },
     );
 
     const ingestSpecies = (row: SdkSpeciesRowRow): void => {
       store.upsertSpecies(speciesRowToStore(row));
       batcher.schedule();
     };
-    conn.db.species_row.onInsert(
-      recoverViewsOnThrow((_ctx, row) => ingestSpecies(row as unknown as SdkSpeciesRowRow)),
-    );
-    conn.db.species_row.onUpdate(
-      recoverViewsOnThrow((_ctx, _old, row) => ingestSpecies(row as unknown as SdkSpeciesRowRow)),
-    );
-    conn.db.species_row.onDelete(
-      recoverViewsOnThrow((_ctx, row) => {
+    wireRows(
+      conn.db.species_row,
+      (row) => ingestSpecies(row as unknown as SdkSpeciesRowRow),
+      (row) => {
         store.removeSpecies((row as unknown as SdkSpeciesRowRow).id);
         batcher.schedule();
-      }),
+      },
     );
 
     const ingestSkill = (row: SdkSkillRowRow): void => {
       store.upsertSkill(skillRowToStore(row));
       batcher.schedule();
     };
-    conn.db.skill_row.onInsert(
-      recoverViewsOnThrow((_ctx, row) => ingestSkill(row as unknown as SdkSkillRowRow)),
-    );
-    conn.db.skill_row.onUpdate(
-      recoverViewsOnThrow((_ctx, _old, row) => ingestSkill(row as unknown as SdkSkillRowRow)),
-    );
-    conn.db.skill_row.onDelete(
-      recoverViewsOnThrow((_ctx, row) => {
+    wireRows(
+      conn.db.skill_row,
+      (row) => ingestSkill(row as unknown as SdkSkillRowRow),
+      (row) => {
         store.removeSkill((row as unknown as SdkSkillRowRow).id);
         batcher.schedule();
-      }),
+      },
     );
 
     const ingestItemDef = (row: SdkItemRowRow): void => {
       store.upsertItemDef(itemRowToStore(row));
       batcher.schedule();
     };
-    conn.db.item_row.onInsert(
-      recoverViewsOnThrow((_ctx, row) => ingestItemDef(row as unknown as SdkItemRowRow)),
-    );
-    conn.db.item_row.onUpdate(
-      recoverViewsOnThrow((_ctx, _old, row) => ingestItemDef(row as unknown as SdkItemRowRow)),
-    );
-    conn.db.item_row.onDelete(
-      recoverViewsOnThrow((_ctx, row) => {
+    wireRows(
+      conn.db.item_row,
+      (row) => ingestItemDef(row as unknown as SdkItemRowRow),
+      (row) => {
         store.removeItemDef((row as unknown as SdkItemRowRow).id);
         batcher.schedule();
-      }),
+      },
     );
 
     // The essence-graph edges. `sync_content` republishes this table as
@@ -689,21 +688,13 @@ export function connect(opts: ConnectionOptions): Connection {
       store.upsertEvolutionPath(evolutionPathRowToStore(row));
       batcher.schedule();
     };
-    conn.db.evolution_path.onInsert(
-      recoverViewsOnThrow((_ctx, row) =>
-        ingestEvolutionPath(row as unknown as SdkEvolutionPathRow),
-      ),
-    );
-    conn.db.evolution_path.onUpdate(
-      recoverViewsOnThrow((_ctx, _old, row) =>
-        ingestEvolutionPath(row as unknown as SdkEvolutionPathRow),
-      ),
-    );
-    conn.db.evolution_path.onDelete(
-      recoverViewsOnThrow((_ctx, row) => {
+    wireRows(
+      conn.db.evolution_path,
+      (row) => ingestEvolutionPath(row as unknown as SdkEvolutionPathRow),
+      (row) => {
         store.removeEvolutionPath((row as unknown as SdkEvolutionPathRow).pathId);
         batcher.schedule();
-      }),
+      },
     );
 
     // conversation / heal_location_row / npc (quests are an owner view, viewReconcile.ts).
@@ -737,19 +728,13 @@ export function connect(opts: ConnectionOptions): Connection {
       store.upsertHealLocation(healLocationRowToStore(row));
       batcher.schedule();
     };
-    conn.db.heal_location_row.onInsert(
-      recoverViewsOnThrow((_ctx, row) => ingestHealLocation(row as unknown as SdkHealLocationRow)),
-    );
-    conn.db.heal_location_row.onUpdate(
-      recoverViewsOnThrow((_ctx, _old, row) =>
-        ingestHealLocation(row as unknown as SdkHealLocationRow),
-      ),
-    );
-    conn.db.heal_location_row.onDelete(
-      recoverViewsOnThrow((_ctx, row) => {
+    wireRows(
+      conn.db.heal_location_row,
+      (row) => ingestHealLocation(row as unknown as SdkHealLocationRow),
+      (row) => {
         store.removeHealLocation((row as unknown as SdkHealLocationRow).locationId);
         batcher.schedule();
-      }),
+      },
     );
 
     // zone_def (public content, PK zone_id): the client's only zone-name source, read by main.ts's
@@ -759,30 +744,26 @@ export function connect(opts: ConnectionOptions): Connection {
       store.upsertZoneName(row.zoneId, row.name);
       batcher.schedule();
     };
-    conn.db.zoneDef.onInsert(recoverViewsOnThrow((_ctx, row) => ingestZoneName(row)));
-    conn.db.zoneDef.onUpdate(recoverViewsOnThrow((_ctx, _old, row) => ingestZoneName(row)));
-    conn.db.zoneDef.onDelete(
-      recoverViewsOnThrow((_ctx, row) => {
+    wireRows(
+      conn.db.zoneDef,
+      (row) => ingestZoneName(row),
+      (row) => {
         store.removeZoneName(row.zoneId);
         batcher.schedule();
-      }),
+      },
     );
 
     const ingestNpc = (row: SdkNpcRow): void => {
       store.upsertNpc(npcRowToStore(row));
       batcher.schedule();
     };
-    conn.db.npc.onInsert(
-      recoverViewsOnThrow((_ctx, row) => ingestNpc(row as unknown as SdkNpcRow)),
-    );
-    conn.db.npc.onUpdate(
-      recoverViewsOnThrow((_ctx, _old, row) => ingestNpc(row as unknown as SdkNpcRow)),
-    );
-    conn.db.npc.onDelete(
-      recoverViewsOnThrow((_ctx, row) => {
+    wireRows(
+      conn.db.npc,
+      (row) => ingestNpc(row as unknown as SdkNpcRow),
+      (row) => {
         store.removeNpc((row as unknown as SdkNpcRow).entityId);
         batcher.schedule();
-      }),
+      },
     );
 
     // shop_row / shop_item_row — public content tables.
@@ -790,34 +771,26 @@ export function connect(opts: ConnectionOptions): Connection {
       store.upsertShop(shopRowToStore(row));
       batcher.schedule();
     };
-    conn.db.shop_row.onInsert(
-      recoverViewsOnThrow((_ctx, row) => ingestShop(row as unknown as SdkShopRowRow)),
-    );
-    conn.db.shop_row.onUpdate(
-      recoverViewsOnThrow((_ctx, _old, row) => ingestShop(row as unknown as SdkShopRowRow)),
-    );
-    conn.db.shop_row.onDelete(
-      recoverViewsOnThrow((_ctx, row) => {
+    wireRows(
+      conn.db.shop_row,
+      (row) => ingestShop(row as unknown as SdkShopRowRow),
+      (row) => {
         store.removeShop((row as unknown as SdkShopRowRow).shopId);
         batcher.schedule();
-      }),
+      },
     );
 
     const ingestShopItem = (row: SdkShopItemRowRow): void => {
       store.upsertShopItem(shopItemRowToStore(row));
       batcher.schedule();
     };
-    conn.db.shop_item_row.onInsert(
-      recoverViewsOnThrow((_ctx, row) => ingestShopItem(row as unknown as SdkShopItemRowRow)),
-    );
-    conn.db.shop_item_row.onUpdate(
-      recoverViewsOnThrow((_ctx, _old, row) => ingestShopItem(row as unknown as SdkShopItemRowRow)),
-    );
-    conn.db.shop_item_row.onDelete(
-      recoverViewsOnThrow((_ctx, row) => {
+    wireRows(
+      conn.db.shop_item_row,
+      (row) => ingestShopItem(row as unknown as SdkShopItemRowRow),
+      (row) => {
         store.removeShopItem((row as unknown as SdkShopItemRowRow).shopItemId);
         batcher.schedule();
-      }),
+      },
     );
 
     // ux2b: my_wallet — the owner-scoped VIEW over the PRIVATE
@@ -851,19 +824,13 @@ export function connect(opts: ConnectionOptions): Connection {
       store.upsertChallenge(battleChallengeRowToStore(row));
       batcher.schedule();
     };
-    conn.db.battle_challenge.onInsert(
-      recoverViewsOnThrow((_ctx, row) => ingestChallenge(row as unknown as SdkBattleChallengeRow)),
-    );
-    conn.db.battle_challenge.onUpdate(
-      recoverViewsOnThrow((_ctx, _old, row) =>
-        ingestChallenge(row as unknown as SdkBattleChallengeRow),
-      ),
-    );
-    conn.db.battle_challenge.onDelete(
-      recoverViewsOnThrow((_ctx, row) => {
+    wireRows(
+      conn.db.battle_challenge,
+      (row) => ingestChallenge(row as unknown as SdkBattleChallengeRow),
+      (row) => {
         store.removeChallenge((row as unknown as SdkBattleChallengeRow).challengeId);
         batcher.schedule();
-      }),
+      },
     );
 
     // Profile (PUBLIC table — the ranked leaderboard). The client holds the leaderboard_top
@@ -877,17 +844,13 @@ export function connect(opts: ConnectionOptions): Connection {
       store.upsertProfile(profileRowToStore(row));
       batcher.schedule();
     };
-    conn.db.profile.onInsert(
-      recoverViewsOnThrow((_ctx, row) => ingestProfile(row as unknown as SdkProfileRow)),
-    );
-    conn.db.profile.onUpdate(
-      recoverViewsOnThrow((_ctx, _old, row) => ingestProfile(row as unknown as SdkProfileRow)),
-    );
-    conn.db.profile.onDelete(
-      recoverViewsOnThrow((_ctx, row) => {
+    wireRows(
+      conn.db.profile,
+      (row) => ingestProfile(row as unknown as SdkProfileRow),
+      (row) => {
         store.removeProfile((row as unknown as SdkProfileRow).identity.toHexString());
         batcher.schedule();
-      }),
+      },
     );
 
     // my_account is the owner-scoped VIEW over the PRIVATE account table
