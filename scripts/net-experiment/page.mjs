@@ -26,6 +26,21 @@ export function installRig({ everyN }) {
     walk.resolve();
   };
 
+  const change = (walk, action, now) => {
+    for (const dir of action.down) {
+      press('keydown', dir);
+      walk.held.add(dir);
+    }
+    for (const dir of action.up) {
+      press('keyup', dir);
+      walk.held.delete(dir);
+    }
+    walk.fired.push({ t: epoch(), down: action.down, up: action.up });
+    walk.lastFired = now;
+    walk.seenAt = null;
+    walk.next += 1;
+  };
+
   // The walker's key plan: actions fire strictly in order, each in the frame its trigger is met.
   const runPlan = (g, walk) => {
     const now = performance.now();
@@ -47,6 +62,7 @@ export function installRig({ everyN }) {
       return finish(walk, `predicted tile (${pred.x}, ${pred.y}) is off the planned path`);
     }
     if (now > walk.t0 + walk.timeoutMs) return finish(walk, 'the key plan timed out');
+    if (walk.waiting) return;
     while (walk.next < walk.plan.length) {
       const action = walk.plan[walk.next];
       let fire = false;
@@ -64,19 +80,19 @@ export function installRig({ everyN }) {
         fire = walk.seenAt !== null && now >= walk.seenAt + action.on.afterMs;
       }
       if (!fire) return;
-      for (const dir of action.down) {
-        press('keydown', dir);
-        walk.held.add(dir);
+      if (action.signal !== undefined) {
+        // The cell is told first and answers before the keys change, so what it does to the
+        // link is in place for the first message these keys send.
+        walk.waiting = true;
+        w.__rigSignal(action.signal).then(() => {
+          if (walk.done) return;
+          change(walk, action, performance.now());
+          walk.waiting = false;
+          if (walk.next === walk.plan.length) finish(walk, null);
+        });
+        return;
       }
-      for (const dir of action.up) {
-        press('keyup', dir);
-        walk.held.delete(dir);
-      }
-      walk.fired.push({ t: epoch(), down: action.down, up: action.up });
-      if (action.signal !== undefined) w.__rigSignal(action.signal);
-      walk.lastFired = now;
-      walk.seenAt = null;
-      walk.next += 1;
+      change(walk, action, now);
     }
     finish(walk, null);
   };
@@ -275,6 +291,7 @@ export function armWalker({ plan, leadMs, allowed, signals, timeoutMs }) {
     allowed: new Set(allowed),
     signals: signals.map((s) => ({ ...s, sent: false })),
     next: 0,
+    waiting: false,
     lastFired: 0,
     seenAt: null,
     held: new Set(),

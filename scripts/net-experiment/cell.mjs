@@ -3,7 +3,14 @@
 // Started by run.mjs as `node cell.mjs <spec.json>`; writes one frames line and one row per
 // walk, and a status file the runner reads.
 import { execFileSync, spawn } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from 'node:fs';
 import { createRequire } from 'node:module';
 import { loadavg } from 'node:os';
 import { join } from 'node:path';
@@ -12,13 +19,13 @@ import { createCellLink, routePage } from './links.mjs';
 import { measureWalk, withdrawal } from './measures.mjs';
 import * as inPage from './page.mjs';
 import { fixedWalk, keyPlan, planWalks } from './patterns.mjs';
+import { nextWalk } from './plan.mjs';
 import { mulberry32, seedOf } from './rng.mjs';
 import { countable, encodeRow, lateHistogram } from './rows.mjs';
-import { DIRS, loadZone, loadZoneMap, pathTiles, STEP, wasmMapProblems } from './zone-map.mjs';
+import { DIRS, loadZone, loadZoneMap, pathTiles, RIG, STEP, wasmMapProblems } from './zone-map.mjs';
 
-const ZONE_ID = 1;
-const WATCHER = { x: 2, y: 5 };
-const ANCHOR = { x: 10, y: 7 };
+const ZONE_ID = RIG.zoneId;
+const WATCHER = RIG.watcher;
 const STEP_MS = 200;
 const TILE_PX = 32;
 const WARMUPS = 3;
@@ -35,8 +42,14 @@ const { cell, runDir } = spec;
 const statusFile = join(runDir, 'cells', `${cell.cellId}.status.json`);
 const consoleLog = join(runDir, 'logs', `${cell.cellId}.console.log`);
 const epoch = () => performance.timeOrigin + performance.now();
-const status = (fields) =>
-  writeFileSync(statusFile, JSON.stringify({ cellId: cell.cellId, at: Date.now(), ...fields }));
+// Written whole or not at all: the runner reads it while the cell runs.
+const status = (fields) => {
+  writeFileSync(
+    `${statusFile}.tmp`,
+    JSON.stringify({ cellId: cell.cellId, at: Date.now(), ...fields }),
+  );
+  renameSync(`${statusFile}.tmp`, statusFile);
+};
 const note = (text) => console.log(`${new Date().toISOString()} ${text}`);
 
 /** The first step of a shortest route over open tiles, or null when already there. */
@@ -246,7 +259,7 @@ async function startVite() {
   for (let i = 0; i < 300; i += 1) {
     if (child.exitCode !== null) throw new Error(`vite exited with ${child.exitCode}`);
     try {
-      if ((await fetch(url)).ok) return { child, url };
+      if ((await fetch(url, { signal: AbortSignal.timeout(5000) })).ok) return { child, url };
     } catch {
       // not listening yet
     }
@@ -272,11 +285,11 @@ function plannedWalks(zone) {
 async function main() {
   mkdirSync(join(runDir, 'cells'), { recursive: true });
   status({ state: 'setup' });
-  const zone = loadZone(ZONE_ID, { watcher: WATCHER, anchor: ANCHOR });
+  const zone = loadZone(ZONE_ID, RIG);
   const walks = plannedWalks(zone);
   const done = new Set(spec.doneKs);
-  const firstK = walks.find((w) => w.k >= 0 && !done.has(w.k))?.k;
-  if (firstK === undefined) return 'done';
+  const firstK = nextWalk(cell.walks, done);
+  if (firstK === null) return 'done';
   const todo = walks
     .filter((w) => (w.k >= firstK - WARMUPS && w.k < firstK) || (w.k >= firstK && !done.has(w.k)))
     .map((w) => (w.k < firstK ? { ...w, warmup: true } : w));
@@ -335,6 +348,7 @@ async function main() {
     status({ state: 'ready' });
     const go = join(runDir, 'barrier', `slot-${spec.slotKey}.go`);
     for (let i = 0; i < 900 && !existsSync(go); i += 1) await sleep(200);
+    if (!existsSync(go)) note('the slot did not start together in 180 s: walking alone');
     if (process.env.MR_EXP_TEST_HANG === cell.cellId) await sleep(86_400_000);
 
     let switchedAt = null;
@@ -360,12 +374,16 @@ async function main() {
       const stall = stallOf(cell.stall, walk, keyPlan(walk));
       let stallStart = null;
       let stallEnd = null;
+      // A stall from the release starts before this returns, and the page changes no key until
+      // it has: nothing sent at or after the release passes.
       stallSignal = () => {
         stallEnd = performance.now() + stall.startIn + stall.ms;
-        setTimeout(() => {
+        const begin = () => {
           stallStart = epoch();
           link.holdUplink(A, stall.ms);
-        }, stall.startIn);
+        };
+        if (stall.startIn === 0) begin();
+        else setTimeout(begin, stall.startIn);
       };
       const allowed = new Set();
       for (const t of pathTiles(walk)) {

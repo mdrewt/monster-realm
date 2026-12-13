@@ -166,7 +166,7 @@ with a turn", "A stalled uplink").
 | y2.8, y2.14 | press from rest, 650 ms | `local`, `c100`, `c150`, `c250`, `u40-120`, `u20-140` | 60, 30 Hz | 50 | 12 |
 | y2.9, y2.10, y2.12, y2.14, y2.15, y2.19, y2.20 (delay on before join) | the 20-step walk with a turn | the same six | 60, 30 Hz | 200 | 12 |
 | y2.9 (stall), y2.10, y2.11 | the five stall rows | `local` | 60, 30 Hz | 100 | 10 |
-| y2.15, y2.20 (delay switched on after join) | the walk with a turn; the link is `local` until both pages have joined | `c100`, `c150`, `u40-120`, `u20-140` | 60, 30 Hz | 20 | 8 |
+| y2.15, y2.20 (delay switched on after join) | the walk with a turn; the link is `local` through the join and the three warm-up walks, and the delay starts at the first counted walk (a cell resumed after a restart starts it at its first walk then: `since_switch_ms` says how long before each walk) | `c100`, `c150`, `u40-120`, `u20-140` | 60, 30 Hz | 20 | 8 |
 
 Not run by the runner: y2.16's fifteen walkers and its hostile walker, y2.17's three records
 (the jittery walker's delay on one direction or in another zone, the lateness of event stamps,
@@ -179,10 +179,10 @@ y2.8 to y2.15 only.
 
 P75, P90 and P95 on every link of J at 60 Hz, tuning traces, one pass, 120 walks a cell: 18
 cells. 120 walks cover every offset of a trace once, and about 98 of them count for the first
-pixel. The pilot's question is the difference of the 95th percentiles, by nearest rank. It is
-reported with a paired percentile bootstrap interval (2,000 seeded resamples of the walks that
-count in both variants, the same nearest-rank percentile); the interval is reported and the
-candidate rule does not use it. The bootstrap treats walks as independent, which they are not
+pixel. The pilot's question is the difference of the 95th percentiles, by nearest rank.
+`stage2-plan.json` reports it with a paired percentile bootstrap interval (2,000 seeded
+resamples of the walks that count in both variants, the same nearest-rank percentile); the
+candidate rule does not use the interval. The bootstrap treats walks as independent, which they are not
 quite (`Delta`'s window spans the walk before).
 
 ### The agreement cells
@@ -288,7 +288,13 @@ When stage 1 ends the runner computes stage 2 from the pilot's rows, writes it t
   later night resumes. Each night is one command.
 - **For the analysis.** In stage 2 each trace offset is read about eight times per link and
   variant, so walks are not independent draws, and the exact bounds assume they are. The rows
-  carry the offset (`walk_k mod 120`), so a check by offset is possible.
+  carry the offset (`walk_k mod 120`), so a check by offset is possible. y3.3 (a) is read per
+  link and split: the tuning table decides and the held-out table checks it. The pilot's 120
+  walks are the first 120 of stage 2's pass 1 at 60 Hz on the tuning traces (the stage is not
+  in the seed), so the walks that picked a candidate are among those that judge it there; the
+  held-out traces, pass 2 and 30 Hz share none.
+- Once every candidate has left a link, P95's remaining cells on it are recorded as
+  `left-early` too: they would pair with nothing.
 - Not run: y2.16's fifteen-walker phase (above).
 
 ## How a stage runs
@@ -299,12 +305,14 @@ When stage 1 ends the runner computes stage 2 from the pilot's rows, writes it t
   (`scripts/net-experiment/vite-server.mjs`) has its own cache directory, no hot reload and no
   file watcher, and a rig page's socket to it is answered by one that never speaks. A row counts
   its pages' reloads, which must be 0.
-- **Lanes.** A lane is three logical CPUs. At lane count L the runner pins lane i to its own
-  and the SpacetimeDB host, the sidecar and itself to the rest. One cell runs in a lane at a
-  time, as one child process group with its own two browsers, vite server, replay link and
-  database. The host is the installed `spacetimedb-standalone`, started by the runner on port
+- **Lanes.** A lane is three logical CPUs, the same ones at every lane count. The runner pins
+  lane i's cell to them, and the SpacetimeDB host and itself to the CPUs no lane has at 8
+  lanes. The sidecar runs in Docker's own machine and is not pinned. One cell runs in a lane at
+  a time: a child process group (the cell, its vite server, its replay link) and two browsers
+  whose profiles are under the lane's directory, with a database of its own. The host is the installed `spacetimedb-standalone`, started by the runner on port
   3970 with its data directory and keys under the run directory; a taken port stops the start,
-  so the runner never attaches to a host it did not start. Lane i's vite server is on port
+  so the runner never attaches to a host it did not start. A calibration that was interrupted
+  is run again whole. Lane i's vite server is on port
   5470 + i.
 - **Slots.** The stage's cells are listed group by group (a group is a link, a rate, a pass and
   a split; its cells are the variants, in the reverse order for pass 2). A slot is the next L
@@ -312,7 +320,11 @@ When stage 1 ends the runner computes stage 2 from the pilot's rows, writes it t
   slot set up, wait for each other, and start walking together; the next slot starts when the
   last has ended. So the variants of a group walk at the same time on the same machine. Over a
   list long enough every variant passes through every lane; within one pass of a link the
-  variants' cell counts in a lane differ by at most one.
+  variants' cell counts in a lane differ by at most one. A slot is cut every L cells whatever
+  the groups, so a group's variants walk in the same slot or in two neighbouring ones; every
+  slot but a stage's last is full when no cell is skipped, so each cell walks beside L − 1
+  others. `cells.jsonl` has every cell's slot, start and end, for an analysis that wants to
+  know what ran beside a cell.
 - **A cell that fails or stalls.** A cell has a planned duration (its walks × the timed walk,
   plus its setup). A child that exits with an error, or is still running at twice its planned
   duration, has its process group killed and is recorded in `cells.jsonl` as `failed` or
@@ -323,10 +335,12 @@ When stage 1 ends the runner computes stage 2 from the pilot's rows, writes it t
   again.
 - **Time that did not pass.** The runner ticks once a second. A gap of more than 30 s between
   ticks (the machine slept) is added to every deadline and written to `progress.log`.
-- **Heartbeat.** Every 15 s the runner rewrites `heartbeat.json` (time, cells done, failed and
+- **Heartbeat.** Every 15 s while a slot runs the runner rewrites `heartbeat.json` (time, cells done, failed and
   left, walks done, each lane's cell and walk) and appends a line to `progress.log`: cells done
   of total, elapsed, projected end.
-- **Restart.** A walk's frames are written first and its row second, each as one append. On a
+- **Restart.** A walk's frames are written first and its row second, each as one append; a
+  walk cut between the two is walked again, and the later of its two frames lines is its
+  row's. On a
   start with an existing run directory the runner takes the directory's lock (a second runner
   on it refuses), kills what a dead runner left running (its cells, their browsers and vite
   servers, its host), checks the commit and the plan hash, cuts a last line with no newline, keeps every row,
@@ -351,7 +365,7 @@ When stage 1 ends the runner computes stage 2 from the pilot's rows, writes it t
 | `cells.jsonl` | one line per cell start and end: state, error, duration |
 | `calibration.json`, `stage2-plan.json` | the two computed decisions with their inputs |
 | `heartbeat.json`, `progress.log` | where the run is |
-| `logs/` | each cell's output, each page's console errors, the host's module log of each database |
+| `logs/` | each cell's output, each page's console errors, the host's module log of each database whose cell ended by itself (a killed cell leaves none), the build's and the host's output |
 | `machine.jsonl` | load average, CPU and memory every 15 s, sampled by the runner |
 | `host-metrics.jsonl` | the host's `/v1/metrics` every 60 s, fetched by the runner |
 | `cells/`, `specs/` | each cell's last status, what it served (`<cell>.facts.json`) and the spec it was started with |
@@ -391,11 +405,14 @@ just net-experiment stage2 --run-dir <dir>       # night 2, and again to resume 
 just net-experiment dry-run                      # both stages, a few walks a cell, two lanes
 ```
 
-`--lanes N` takes a lane count without the calibration, `--max-hours H` moves the night's
-length from 8.5, `--retry-failed` runs failed and stalled cells again, and `--no-sidecar`
+`--lanes N` takes a lane count without the calibration, `--max-hours H` moves the 8.5 h that
+stage 1's cuts are fitted to and that stage 2 stops starting slots at, `--retry-failed` runs failed and stalled cells again, and `--no-sidecar`
 starts no sidecar. A stage needs `client/node_modules` (`npm ci` in `client/`), a committed
 tree, ports 3970, 5470 to 5477 and 9470 free, and the machine left alone: no builds, no other
-runs, no sleep.
+runs, no sleep. Start it where closing the terminal does not end it (`tmux`, or `setsid
+nohup`): the runner ends its children when it is told to end, and a later start on the same
+run directory kills what a runner that died left behind. It kills only processes started with
+a path under that directory's `specs/`, `tmp/`, `vite-cache/` or `stdb`.
 
 ## Dry run
 

@@ -10,6 +10,7 @@ import {
   openSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   statfsSync,
   statSync,
@@ -42,8 +43,10 @@ import {
   summariseCalibration,
   VARIANTS,
 } from './plan.mjs';
+import { seedOf } from './rng.mjs';
 import { countable, parseRows, ROW_SCHEMA } from './rows.mjs';
-import { loadZone } from './zone-map.mjs';
+import { bootstrapPercentileDiff } from './stats.mjs';
+import { loadZone, RIG } from './zone-map.mjs';
 
 const ROOT = resolve(import.meta.dirname, '../..');
 const CLIENT = join(ROOT, 'client');
@@ -76,11 +79,24 @@ const { positionals, values: flags } = parseArgs({
   },
 });
 const command = positionals[0];
+if (!(Number(flags['max-hours']) > 0)) throw new Error('--max-hours takes hours above 0');
+if (
+  flags.lanes !== undefined &&
+  !(Number.isInteger(Number(flags.lanes)) && Number(flags.lanes) >= 1)
+)
+  throw new Error('--lanes takes a whole number of 1 or more');
+if (flags['force-candidates'] !== undefined && !flags.dry)
+  throw new Error("--force-candidates is the dry run's");
 
 const iso = () => new Date().toISOString();
 const readJson = (file, fallback = null) =>
   existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : fallback;
-const writeJson = (file, value) => writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`);
+/** Written whole or not at all: a reader never finds half a file. */
+const writeJson = (file, value) => {
+  writeFileSync(`${file}.tmp`, `${JSON.stringify(value, null, 2)}\n`);
+  renameSync(`${file}.tmp`, file);
+};
+const get = (url, ms = 5000) => fetch(url, { signal: AbortSignal.timeout(ms) });
 const git = (...args) => execFileSync('git', args, { cwd: ROOT, encoding: 'utf8' }).trim();
 const alive = (pid) => {
   try {
@@ -104,7 +120,7 @@ const killGroup = (pid) => {
     // already gone
   }
 };
-/** Kills every other process whose command line names `text` (a path under the run directory). */
+/** Kills every other process whose command line names `text`: a path only the runner's children are given. */
 function killNaming(text) {
   for (const entry of readdirSync('/proc')) {
     const pid = Number(entry);
@@ -125,16 +141,15 @@ const portFree = (port) =>
     probe.listen(port, '127.0.0.1', () => probe.close(() => done(true)));
   });
 
+/** The run directory named, or the one whose progress log was written last. */
 function newestRun() {
   if (flags['run-dir'] !== undefined) return resolve(flags['run-dir']);
   if (!existsSync(HOME)) return null;
+  const written = (dir) => statSync(join(dir, 'progress.log')).mtimeMs;
   const runs = readdirSync(HOME)
     .map((name) => join(HOME, name))
-    .filter((dir) => existsSync(join(dir, 'manifest.json')))
-    .sort(
-      (a, b) =>
-        statSync(join(b, 'manifest.json')).mtimeMs - statSync(join(a, 'manifest.json')).mtimeMs,
-    );
+    .filter((dir) => existsSync(join(dir, 'progress.log')))
+    .sort((a, b) => written(b) - written(a));
   return runs[0] ?? null;
 }
 
@@ -163,7 +178,6 @@ class Night {
     this.stage = stage;
     this.started = Date.now();
     this.maxHours = Number(flags['max-hours']);
-    this.extraMs = 0;
     this.history = [];
     this.stoppedLanes = new Set();
     this.running = new Map();
@@ -205,7 +219,12 @@ class Night {
       if (alive(pid) && cmdline(pid).includes(this.dir)) killGroup(pid);
       rmSync(this.path('pids', name));
     }
-    killNaming(`${this.dir}/`);
+    this.killChildren();
+  }
+
+  /** The cells, browsers, vite servers and host of this run directory, whoever started them. */
+  killChildren() {
+    for (const sub of ['specs/', 'tmp/', 'vite-cache/', 'stdb ']) killNaming(`${this.dir}/${sub}`);
   }
 
   tree() {
@@ -236,7 +255,10 @@ class Night {
       'open_join',
     ]);
     copyFileSync(
-      join(ROOT, 'target/wasm32-unknown-unknown/release/monster_realm_module.wasm'),
+      join(
+        resolve(ROOT, process.env.CARGO_TARGET_DIR ?? 'target'),
+        'wasm32-unknown-unknown/release/monster_realm_module.wasm',
+      ),
       this.path('module.wasm'),
     );
     // A build may not leave the tree changed.
@@ -273,7 +295,7 @@ class Night {
     for (let i = 0; i < 150; i += 1) {
       if (this.host.exitCode !== null) break;
       try {
-        if ((await fetch(`http://127.0.0.1:${HOST_PORT}/v1/ping`)).ok) return;
+        if ((await get(`http://127.0.0.1:${HOST_PORT}/v1/ping`)).ok) return;
       } catch {
         // not listening yet
       }
@@ -310,7 +332,7 @@ class Night {
 
   async sidecarTargets() {
     try {
-      const res = await fetch(`http://127.0.0.1:${SIDECAR_PORT}/api/v1/targets`);
+      const res = await get(`http://127.0.0.1:${SIDECAR_PORT}/api/v1/targets`);
       const body = await res.json();
       return body.data.activeTargets.map((t) => ({ job: t.labels.job, health: t.health }));
     } catch (e) {
@@ -331,7 +353,7 @@ class Night {
         const to = Math.min(Date.now(), from + 3_600_000);
         for (const [name, query] of Object.entries(queries)) {
           const url = `http://127.0.0.1:${SIDECAR_PORT}/api/v1/query_range?query=${encodeURIComponent(query)}&start=${from / 1000}&end=${to / 1000}&step=15`;
-          const res = await fetch(url);
+          const res = await get(url, 60_000);
           const stamp = new Date(from).toISOString().replaceAll(':', '');
           writeFileSync(this.path('prometheus', `${stamp}.${name}.json`), await res.text());
         }
@@ -339,6 +361,11 @@ class Night {
     } catch (e) {
       this.log(`sidecar export failed: ${e.message}`);
     }
+  }
+
+  stopSidecar() {
+    if (!this.sidecarUp) return;
+    this.sidecarUp = false;
     spawnSync(
       'docker',
       ['compose', '-f', join(import.meta.dirname, 'sidecar/compose.yml'), 'down'],
@@ -359,6 +386,7 @@ class Night {
   repair() {
     const files = [
       this.path('rows.jsonl'),
+      this.path('cells.jsonl'),
       ...readdirSync(this.path('frames')).map((f) => this.path('frames', f)),
     ];
     for (const file of files) {
@@ -405,7 +433,7 @@ class Night {
 
   async hostMetrics() {
     try {
-      const res = await fetch(`http://127.0.0.1:${HOST_PORT}/v1/metrics`);
+      const res = await get(`http://127.0.0.1:${HOST_PORT}/v1/metrics`);
       appendFileSync(
         this.path('host-metrics.jsonl'),
         `${JSON.stringify({ at: iso(), metrics: await res.text() })}\n`,
@@ -585,6 +613,9 @@ class Night {
       child.on('exit', (code) => {
         entry.exit = code ?? -1;
       });
+      child.on('error', () => {
+        entry.exit = -1;
+      });
       writeFileSync(this.path('pids', `${cell.cellId}.pid`), String(child.pid));
       this.running.set(cell.cellId, entry);
       this.cellLine({
@@ -666,6 +697,7 @@ class Night {
   close() {
     for (const r of this.running.values()) killGroup(r.child.pid);
     if (this.host !== null) killGroup(this.host.pid);
+    this.killChildren();
     rmSync(this.path('pids', 'host.pid'), { force: true });
     rmSync(this.path('lock'), { force: true });
   }
@@ -703,12 +735,16 @@ function dryStage2Groups(candidates) {
     .map((g) => ({ ...g, walks: g.part === 'mix' ? 4 : 2 }));
 }
 
-async function calibrate(night, timings) {
+async function calibrate(night, manifest, timings) {
+  // An interrupted calibration is run again whole: its cells take the attempt's number.
+  manifest.calibrations = (manifest.calibrations ?? 0) + 1;
+  writeJson(night.path('manifest.json'), manifest);
+  const tag = `a${manifest.calibrations}r`;
   const counts = (flags.dry ? [1, 2, 1] : CALIBRATION_COUNTS).filter(fits);
   const walks = flags.dry ? 3 : CALIBRATION_WALKS;
   const cellOf = (run, lanes, lane) => ({
-    id: `cal.calib.c100.60.r${run}n${lanes}`,
-    cellId: `cal.calib.c100.60.r${run}n${lanes}.l${lane}.P95`,
+    id: `cal.calib.c100.60.${tag}${run}n${lanes}`,
+    cellId: `cal.calib.c100.60.${tag}${run}n${lanes}.l${lane}.P95`,
     stage: 'cal',
     part: 'calib',
     protocol: 'mix',
@@ -775,7 +811,7 @@ async function stage1(night, manifest, timings) {
     lanesSource = 'operator (--lanes)';
   } else {
     const calibration =
-      readJson(night.path('calibration.json')) ?? (await calibrate(night, timings));
+      readJson(night.path('calibration.json')) ?? (await calibrate(night, manifest, timings));
     if (calibration === null) return 'stopped';
     lanes = calibration.decision.lanes;
     lanesSource = `calibration (${calibration.decision.reason})`;
@@ -838,7 +874,42 @@ async function stage1(night, manifest, timings) {
     timings,
     ...(flags.dry ? { minPilotWalks: 1 } : {}),
   });
-  writeJson(night.path('stage2-plan.json'), { at: iso(), lanes: plan.lanes, ...decided });
+  // Reported beside the rule, which does not read it: each variant's p95 first pixel less P95's,
+  // with a bootstrap interval over the walks that count in both.
+  const firstPx = new Map();
+  for (const r of night.rows()) {
+    if (
+      r.stage === 's1' &&
+      r.part === 'pilot' &&
+      !r.warmup &&
+      r.c_first_px &&
+      r.first_px_ms !== null
+    )
+      firstPx.set(`${r.link}.${r.variant}.${r.walk_k}`, r.first_px_ms);
+  }
+  const bootstrap = J.flatMap((link) =>
+    VARIANTS.filter((v) => v.name !== 'P95').map((v) => {
+      const pairs = [];
+      for (let k = 0; k < 120; k += 1) {
+        const mine = firstPx.get(`${link}.${v.name}.${k}`);
+        const base = firstPx.get(`${link}.P95.${k}`);
+        if (mine !== undefined && base !== undefined) pairs.push([mine, base]);
+      }
+      const seed = seedOf('bootstrap', link, v.name);
+      return {
+        link,
+        variant: v.name,
+        pairs: pairs.length,
+        ...(pairs.length === 0 ? {} : bootstrapPercentileDiff(pairs, { seed })),
+      };
+    }),
+  );
+  writeJson(night.path('stage2-plan.json'), {
+    at: iso(),
+    lanes: plan.lanes,
+    ...decided,
+    bootstrap,
+  });
   night.log(decided.line);
   return 'done';
 }
@@ -866,7 +937,7 @@ async function stage2(night, manifest, timings) {
   for (const c of cells) night.planned.add(c.cellId);
 
   // What a link and split still has to walk, countable for the stop, from the seeded plan.
-  const zone = loadZone(1, { watcher: { x: 2, y: 5 }, anchor: { x: 10, y: 7 } });
+  const zone = loadZone(RIG.zoneId, RIG);
   const planned = new Map();
   const plannedCountable = (link, split) => {
     const key = `${link}.${split}`;
@@ -922,8 +993,11 @@ async function stage2(night, manifest, timings) {
   const before = (cell) => {
     if (cell.part !== 'mix') return false;
     judge();
-    const key = `${cell.variant}.${cell.link}`;
-    if (!left.has(key)) return false;
+    // P95's cells on a link every candidate has left pair with nothing.
+    const mine = candidates.map((c) => `${c}.${cell.link}`);
+    const key = cell.variant === 'P95' ? mine[0] : `${cell.variant}.${cell.link}`;
+    const gone = cell.variant === 'P95' ? mine.every((k) => left.has(k)) : left.has(key);
+    if (!gone) return false;
     night.cellLine({
       event: 'end',
       cellId: cell.cellId,
@@ -960,6 +1034,8 @@ async function runNight(stage) {
     flags['run-dir'] !== undefined
       ? resolve(flags['run-dir'])
       : join(HOME, `${stamp}-${sha.slice(0, 8)}`);
+  if (existsSync(dir) && readdirSync(dir).length > 0 && !existsSync(join(dir, 'progress.log')))
+    throw new Error(`${dir} holds files and is not a run directory`);
   for (const sub of ['', 'logs', 'frames', 'cells', 'barrier', 'pids', 'specs', 'tmp'])
     mkdirSync(join(dir, sub), { recursive: true });
   const night = new Night(dir, stage);
@@ -969,10 +1045,11 @@ async function runNight(stage) {
     night.close();
     process.exit(130);
   };
-  process.on('SIGINT', onSignal);
-  process.on('SIGTERM', onSignal);
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, onSignal);
   try {
     night.reap();
+    // What was killed may still be ending a write.
+    await sleep(1000);
     rmSync(night.path('STOP'), { force: true });
     night.sha = night.tree();
     const manifest = readJson(night.path('manifest.json')) ?? {
@@ -990,7 +1067,10 @@ async function runNight(stage) {
     night.log(`${stage} starts on ${night.sha} in ${dir}`);
     night.build();
     const hostLanes = Math.min(MAX_LANES, Math.floor((availableParallelism() - 2) / 3));
-    await night.startHost(pinning(hostLanes, cpuIds()).rest);
+    const rest = pinning(hostLanes, cpuIds()).rest;
+    // The runner keeps off the lanes' CPUs too.
+    spawnSync('taskset', ['-cp', rest.join(','), String(process.pid)]);
+    await night.startHost(rest);
     const sidecar = night.startSidecar();
     if (sidecar.sidecar_ok) {
       await sleep(20_000);
@@ -1049,12 +1129,13 @@ async function runNight(stage) {
     writeJson(night.path('manifest.json'), manifest);
     night.heartbeat({ ended: outcome });
     await night.hostMetrics();
-    await night.exportSidecar();
     night.log(`${stage} ${outcome}`);
   } catch (error) {
     night.log(`${stage} stopped: ${error.message}`);
     process.exitCode = 1;
   } finally {
+    await night.exportSidecar();
+    night.stopSidecar();
     night.close();
   }
   return { dir, outcome };

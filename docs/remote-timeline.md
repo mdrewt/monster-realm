@@ -214,8 +214,8 @@ No measure counts a warm-up walk or a walk recorded `off_plan`; "counts" below a
   among B's frames from the interior release to B's first frame more than one tile beyond the
   stop tile, per 100 interior stops. *Counts:* interior stops of the `stop-go-real` regime;
   those of the quick regime are reported apart. For either regime the row says whether the
-  server published the stop (a `StopReleased` move event of the walker after the release and
-  before the next `Move` event).
+  server published the stop: B received two or more `StopReleased` move events of the walker
+  in the walk, the interior stop's and the last stop's.
 - **Stand-still.** A run of a page's frames on one drawn position, of 50 ms or more and of
   100 ms or more, inside that page's **window**: from its first frame with progress above one
   tile to its first frame whose progress reaches the path's length, leaving out the frames

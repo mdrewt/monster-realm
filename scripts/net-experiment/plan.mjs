@@ -348,6 +348,14 @@ export function stage2Plan({
   const windowPerWalk =
     counted.filter((r) => r.c_standstill).reduce((sum, r) => sum + r.window_tiles, 0) /
     counted.length;
+  if (!(countableShare > 0 && windowPerWalk > 0)) {
+    return {
+      ...empty,
+      perLink,
+      decision: 'undecided',
+      line: 'STAGE2 undecided: the pilot has no walk countable for a stop or for a stand-still',
+    };
+  }
   let walksPerCell = CELL_MULTIPLE;
   while (
     CELLS_PER_LINK * walksPerCell * countableShare < COUNTABLE_TARGET ||

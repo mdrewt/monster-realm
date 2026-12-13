@@ -28,6 +28,12 @@ const TERRAIN_OF_GLYPH = {
   T: 'Tree',
   '*': 'Bush',
 };
+/** Where the rig walks: zone 1, the watcher's tile and the tile the walk paths grow from. */
+export const RIG = Object.freeze({
+  zoneId: 1,
+  watcher: Object.freeze({ x: 2, y: 5 }),
+  anchor: Object.freeze({ x: 10, y: 7 }),
+});
 const WALKABLE_GLYPHS = '.~=:w';
 const OPEN_GLYPHS = '.=';
 

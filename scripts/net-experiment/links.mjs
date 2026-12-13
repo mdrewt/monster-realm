@@ -45,6 +45,7 @@ export function createCellLink(name, split, { on = true } = {}) {
   const pages = new Map();
   let delayed = on;
   let lateness = [];
+  const timers = new Set();
   const direct = (deliver) => {
     deliver();
     return performance.now();
@@ -53,8 +54,10 @@ export function createCellLink(name, split, { on = true } = {}) {
     const state = { sent: 0, held: null };
     const pass = (deliver) => {
       if (!delayed || innerLane === null) return direct(deliver);
+      // A delivery is counted in the walk its message was sent in.
+      const list = lateness;
       const due = innerLane.send(() => {
-        lateness.push(performance.now() - due);
+        list.push(performance.now() - due);
         deliver();
       });
       return due;
@@ -72,11 +75,13 @@ export function createCellLink(name, split, { on = true } = {}) {
       hold(ms) {
         if (state.held !== null) return;
         state.held = [];
-        setTimeout(() => {
+        const timer = setTimeout(() => {
+          timers.delete(timer);
           const held = state.held;
           state.held = null;
           for (const deliver of held) pass(deliver);
         }, ms);
+        timers.add(timer);
       },
     };
   };
@@ -114,6 +119,7 @@ export function createCellLink(name, split, { on = true } = {}) {
       };
     },
     close() {
+      for (const timer of timers) clearTimeout(timer);
       inner?.close();
     },
   };
