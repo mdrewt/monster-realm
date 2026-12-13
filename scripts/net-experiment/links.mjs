@@ -12,7 +12,7 @@ const UNIFORM = { 'u40-120': [40, 120], 'u20-140': [20, 140] };
 const OFFSETS = 120;
 
 /** What a link name stands for: its kind, its trace hashes and the seed of its draws. */
-export function describeLink(name, split) {
+function describeLink(name, split) {
   if (name === 'local') return { kind: 'none', sha256: { up: null, down: null }, seed: null };
   const range = Object.hasOwn(CONSTANT, name) ? [CONSTANT[name], CONSTANT[name]] : UNIFORM[name];
   if (range !== undefined) {

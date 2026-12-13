@@ -246,14 +246,17 @@ When stage 1 ends the runner computes stage 2 from the pilot's rows, writes it t
   the first pixel, no rule is applied. The line is
   `STAGE2 undecided: pilot cells <names> are incomplete; run stage1 again with --retry-failed`.
 - **Sizing.** Walks per link and variant, pooled over the two passes and the two rates = 800 ÷
-  the share of the pilot's walks that were countable for the scarcer of the two gated counts
-  (an overshoot past the last tile, a 3 px recoil at the stop), and no fewer than the walks that
-  give 1,600 tiles of stand-still window (no event in 1,403 tiles has an upper end of 0.263 per
-  100 window tiles at the 97.5 % bound the interval uses). A cell is a quarter of that, rounded
-  up to a multiple of 120, so every trace offset is read equally often. With 82 % countable the
-  first term gives 976 walks: 240 a cell is 960, and the next multiple, 360 a cell, is taken
-  only when 960 falls short of 800 countable. The pilot ran at 60 Hz; `stage2-plan.json` records
-  the share, and a 30 Hz cell's own share is in its rows.
+  the share of the pilot's walks that were countable for the stop (the two gated counts, an
+  overshoot past the last tile and a 3 px recoil at the stop, have the same countable walks),
+  and no fewer than the walks that give 1,600 tiles of stand-still window (no event in 1,403
+  tiles has an upper end of 0.263 per 100 window tiles at the 97.5 % bound the interval uses).
+  A cell is a quarter of that, rounded up to a multiple of 120, so every trace offset is read
+  equally often. The seeded plan has about 91 % of its walks countable for the stop (every
+  class but `bump`) and, its walks being short (3.4 steps on average), about 1.9 window tiles a
+  walk: 240 a cell gives 960 walks, about 875 countable and about 1,800 window tiles. The next
+  size, 360 a cell, is taken when the pilot's own figures are under 83.4 % countable or under
+  1.67 window tiles a walk. The pilot ran at 60 Hz; `stage2-plan.json` records both figures,
+  and a 30 Hz cell's own are in its rows.
 - **Leaving early.** Before a mix cell starts the runner pairs the variant's finished walks on
   that link and split with P95's (same rate, pass and k) and, for each gated count, asks whether
   y3.3 (a) could still hold if every remaining countable walk of that link and split were clean
@@ -272,17 +275,19 @@ When stage 1 ends the runner computes stage 2 from the pilot's rows, writes it t
   - Excess stand-stills: the same with exact Poisson bounds on the two event totals over the
     paired walks' window tiles, per 100 window tiles. y3.3's 0.05 per walk was set on the walk
     with a turn, whose window is 19 tiles: the bar is 0.263 per 100 window tiles.
-- **Length.** A stage-2 mix cell of 240 walks takes about 12.4 minutes with its setup. Per
-  candidate: 48 mix cells (596 lane-minutes) and the rig rows (496 lane-minutes); P95's 48 mix
-  cells are run once.
+- **Length.** A stage-2 mix cell of 240 walks takes about 12.4 minutes with its setup, one of
+  360 walks 18.4. Per candidate: 48 mix cells (596 lane-minutes at 240 walks, 885 at 360) and
+  the rig rows (496 lane-minutes); P95's 48 mix cells are run once.
 
-  | Candidates | Cells | Lane-hours | 8 lanes | 6 lanes | 4 lanes | 2 lanes |
+  | Candidates, walks a cell | Cells | Lane-hours | 8 lanes | 6 lanes | 4 lanes | 2 lanes |
   |---|---|---|---|---|---|---|
-  | 1 | 138 | 28 | 3.5 h | 4.7 h | 7.0 h | 14.1 h |
-  | 2 | 228 | 46 | 5.8 h | 7.7 h | 11.6 h | 23.2 h |
+  | 1, 240 | 138 | 28 | 3.5 h | 4.7 h | 7.0 h | 14.1 h |
+  | 1, 360 | 138 | 38 | 4.7 h | 6.3 h | 9.4 h | 18.9 h |
+  | 2, 240 | 228 | 46 | 5.8 h | 7.7 h | 11.6 h | 23.2 h |
+  | 2, 360 | 228 | 61 | 7.6 h | 10.1 h | 15.2 h | 30.4 h |
 
-  No cut is planned: one candidate fits one night at 4 lanes or more and two candidates at 6;
-  anything slower takes more nights, and the line stage 1 prints gives the hours. The command
+  No cut is planned: one candidate at 240 walks a cell fits one night at 4 lanes or more, and
+  two at 6; anything slower takes more nights, and the line stage 1 prints gives the hours. The command
   stops starting slots once the next one would end past `--max-hours` (8.5), prints
   `STAGE2 not finished: <n> cells left; run the same command again`, and the same command on a
   later night resumes. Each night is one command.
@@ -418,7 +423,7 @@ a path under that directory's `specs/`, `tmp/`, `vite-cache/` or `stdb`.
 
 `just net-experiment dry-run` runs both stages on a short plan in 2 lanes, in a run directory
 of its own (`~/mr-experiments/dry-<time>-<commit>`), and ends with `DRY RUN ok` or
-`DRY RUN NOT ok` and a report (`dry-run.json`). It takes 25 to 30 minutes.
+`DRY RUN NOT ok` and a report (`dry-run.json`). It takes about 25 minutes.
 
 - **Stage 1**: a calibration of 3 walks a lane at 1, 2 and 1 lanes (its decision is recorded
   and not used: the dry run takes 2 lanes), one press cell, one walk-with-a-turn cell at 30 Hz,
