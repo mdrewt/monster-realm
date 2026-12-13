@@ -5,8 +5,8 @@
 // `BattleOpsView` (the D-pad / A / B / X / LB / RB / Start contract).
 //
 // Overlay a11y wiring: this view is a CONSTRUCTED shell, exactly like ui/battleView.ts, and follows
-// that file's header. Its root is built by `battleRoot` (./panelParts) and appended into the parent it
-// is handed; every ARIA attribute on the root comes from `openOverlayA11y`, never from a literal in
+// that file's header. Its root is built by `battleRoot` (./panelParts) and appended into the parent
+// it is handed; every ARIA attribute on the root comes from `openOverlayA11y`, never from a literal in
 // this file. `wasVisible` is read as the FIRST statement of `show()` (a re-open would otherwise
 // re-schedule the deferred focus and drag it off whatever the player Tabbed to); `hide()` calls
 // `closeOverlayA11y` every time, deliberately unguarded (it is a documented no-op with no record);

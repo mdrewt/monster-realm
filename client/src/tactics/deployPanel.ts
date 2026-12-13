@@ -1,7 +1,7 @@
 // tactics/deployPanel.ts — the wild pack ≥ 2 confirm screen and the formation editor (bt-12: BT12.2,
 // BT12.3), and the PvP side's deploy (bt-15: BT15.1). A constructed overlay root (the ui/battleView.ts
-// header's a11y wiring: the root is built by `battleRoot` (./panelParts), every ARIA attribute on it comes
-// from `openOverlayA11y`, `wasVisible` is the FIRST statement of `show()`, `hide()` calls
+// header's a11y wiring: the root is built by `battleRoot` (./panelParts), every ARIA attribute on it
+// comes from `openOverlayA11y`, `wasVisible` is the FIRST statement of `show()`, `hide()` calls
 // `closeOverlayA11y` unguarded, the open is the LAST statement of the open path). It shares the
 // `battleView` overlay id with the 1v1 view, the tactical shell and the results panel; main.ts keeps
 // them mutually exclusive (`hideOtherBattleViews`).

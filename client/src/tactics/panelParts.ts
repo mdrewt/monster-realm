@@ -1,7 +1,8 @@
-// tactics/panelParts.ts — the DOM parts the battle frame's panels share: the element helper every
-// tactics painter builds with, the hidden root and title of a battle panel (deploy, results, the
-// tactical shell), and the "Still there?" countdown line. Each panel keeps its own children, its
-// own title text and the tag and parent of its countdown line. Nothing here registers a listener.
+// tactics/panelParts.ts — the DOM parts the battle frame's panels share: the element helper the
+// clock, the info boxes, the deploy panel and the tactical shell build with, the hidden root and
+// title of a battle panel (deploy, results, the tactical shell), and the "Still there?" countdown
+// line. Each panel keeps its own children, its own title text and the tag and parent of its
+// countdown line. Nothing here registers a listener.
 import * as s from './strings';
 
 /** One element with its class and, when given, its text. */

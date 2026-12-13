@@ -2315,7 +2315,8 @@ root, so opening one never closes a sibling. The battle frame's three roots (dep
 tactical shell) take their hidden root and its title, the `battle-title` focus anchor, from
 `battleRoot` in `tactics/panelParts.ts`, each passing its own class; the deploy panel and the
 tactical shell paint their "Still there?" line through that file's `CountdownLine`, each naming
-the tag and the parent. The tactics painters build elements with its `el`.
+the tag and the parent. The clock, the info boxes, the deploy panel and the tactical shell build
+their elements with its `el`.
 
 ### Diagnostics
 

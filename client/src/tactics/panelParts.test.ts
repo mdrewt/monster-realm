@@ -13,7 +13,9 @@ import { CATALOG_EN } from '../ui/i18n/catalog.en';
 import { CATALOG_FR } from '../ui/i18n/catalog.fr';
 import { setLocale } from '../ui/i18n/resolver';
 import { OVERLAY_A11Y } from '../ui/overlayRegistry';
+import { DeployPanel } from './deployPanel';
 import { battleRoot, CountdownLine, el } from './panelParts';
+import { TacticsBattle, type TacticsBattleDeps } from './tacticsBattle';
 
 type Catalog = Record<string, unknown>;
 const EN = CATALOG_EN as unknown as Catalog;
@@ -78,6 +80,28 @@ function watch(parent: HTMLElement): MutationObserver {
 }
 
 const attributeNames = (node: Element): string[] => node.getAttributeNames().sort();
+
+/** Deps for a tactical shell that is never rendered: the rules port, bound lazily, throws if read. */
+function shellDeps(): TacticsBattleDeps {
+  return {
+    now: () => 0,
+    reduceMotion: () => false,
+    names: {
+      mySide: 'A',
+      unit: (id) => `unit#${id}`,
+      skill: (id) => `skill#${id}`,
+      item: (id) => `item#${id}`,
+    },
+    rules: () => {
+      throw new Error('the rules port is not read');
+    },
+    onSubmitQueue: () => undefined,
+    onCancelQueue: () => undefined,
+    onForfeit: () => undefined,
+    keycap: () => '',
+    announce: () => undefined,
+  };
+}
 
 afterEach(() => {
   for (const observer of observers.splice(0)) observer.disconnect();
@@ -150,6 +174,10 @@ describe('panel parts: battleRoot', () => {
         'class',
         'style',
       ]);
+      expect(root.getAttributeNames(), `${panelClass}: class, then style`).toEqual([
+        'class',
+        'style',
+      ]);
       expect(root.childNodes.length, `${panelClass}: one child`).toBe(1);
       expect(root.firstChild, `${panelClass}: the title`).toBe(title);
     }
@@ -164,6 +192,11 @@ describe('panel parts: battleRoot', () => {
     expect(title.getAttribute('data-testid'), 'its test id').toBe('battle-title');
     expect(title.getAttribute('tabindex'), 'focusable, no tab stop').toBe('-1');
     expect(attributeNames(title), 'no other attribute').toEqual([
+      'class',
+      'data-testid',
+      'tabindex',
+    ]);
+    expect(title.getAttributeNames(), 'set in this order, as serialised').toEqual([
       'class',
       'data-testid',
       'tabindex',
@@ -304,5 +337,35 @@ describe('panel parts: CountdownLine', () => {
     b.set(4);
     expect(nodeB.textContent, 'b repaints').toBe(stillThere(EN, 4));
     expect(lines(deploy), 'a stays empty').toHaveLength(0);
+  });
+});
+
+describe('panel parts: the panels` countdown lines', () => {
+  it('the tactical shell paints its countdown as a div last in its field, the deploy panel as a p last in its root, and null removes each [ST44-PARTS-CALLERS]', () => {
+    // WRONG IMPL KILLED: the shell's line built as a p, or put under its root instead of the
+    // field; the deploy panel's line built as a div, or put inside its body.
+    const shellParent = host();
+    const shell = new TacticsBattle(shellParent, shellDeps());
+    shell.setCountdown(7);
+    const shellLine = onlyLine(shellParent);
+    const field = shellParent.querySelector<HTMLElement>('.tactics-field');
+    const shellRoot = shellParent.querySelector<HTMLElement>('.tactics-battle');
+    expect(shellLine.tagName, 'shell: a div').toBe('DIV');
+    expect(field?.lastElementChild, 'shell: the field`s last child').toBe(shellLine);
+    expect(shellLine.parentElement === shellRoot, 'shell: not a child of the root').toBe(false);
+    expect(shellLine.textContent, 'shell: the line').toBe(stillThere(EN, 7));
+    shell.setCountdown(null);
+    expect(lines(shellParent), 'shell: removed').toHaveLength(0);
+
+    const deployParent = host();
+    const panel = new DeployPanel(deployParent, { onDeploy: () => Promise.resolve() });
+    panel.setCountdown(7);
+    const deployLine = onlyLine(deployParent);
+    const deployRoot = deployParent.querySelector<HTMLElement>('.tactics-deploy');
+    expect(deployLine.tagName, 'deploy: a p').toBe('P');
+    expect(deployRoot?.lastElementChild, 'deploy: the root`s last child').toBe(deployLine);
+    expect(deployLine.textContent, 'deploy: the line').toBe(stillThere(EN, 7));
+    panel.setCountdown(null);
+    expect(lines(deployParent), 'deploy: removed').toHaveLength(0);
   });
 });
