@@ -2,6 +2,7 @@ import { argon2, argon2Sync, randomBytes, randomUUID, timingSafeEqual } from 'no
 import type { Adapter } from 'oidc-provider';
 import { devSubject } from '../claims.ts';
 import { addressLimitKey, createRateLimiter, type RateLimiter } from '../rateLimit.ts';
+import type { StoreAdapter } from '../store/sqliteAdapter.ts';
 import type { Account, PasswordStep, SignInOutcome } from './router.ts';
 
 export const PASSWORD_FAILURE_LIMIT = 5;
@@ -20,14 +21,18 @@ export interface DevAccount {
 }
 
 export class DevAccountError extends Error {
-  readonly reason: 'invalid-email' | 'exists' | 'unknown';
+  readonly reason: 'invalid-email' | 'exists' | 'unknown' | 'changed';
 
-  constructor(reason: DevAccountError['reason']) {
+  constructor(reason: 'invalid-email' | 'unknown');
+  /** `email` names the account the command was refused on. */
+  constructor(reason: 'exists' | 'changed', email: string);
+  constructor(reason: DevAccountError['reason'], email?: string) {
     super(
       {
         'invalid-email': 'that is not an email address this service accepts',
-        exists: 'an account with that email already exists',
+        exists: `an account with the email ${email} already exists`,
         unknown: 'no account has that email',
+        changed: `the account ${email} changed while this command ran; nothing was written, so run it again`,
       }[reason],
     );
     this.name = 'DevAccountError';
@@ -35,7 +40,11 @@ export class DevAccountError extends Error {
   }
 }
 
-/** The dev accounts of one store. Only the admin command writes them. */
+/**
+ * The dev accounts of one store. Only the admin command writes them. Each write lands only over
+ * the record it read, so of two commands on one account the later write is refused ('exists' or
+ * 'changed') and changes nothing.
+ */
 export interface DevAccounts {
   /** Makes an account with a generated password, returned once; refuses an email that has one. */
   create(
@@ -103,18 +112,22 @@ export async function verifyPassword(hash: string, password: string): Promise<bo
   }
 }
 
-export function devAccounts(adapter: (model: string) => Adapter): DevAccounts {
+export function devAccounts(adapter: (model: string) => StoreAdapter): DevAccounts {
   const records = adapter(MODEL);
 
-  const read = async (email: string): Promise<StoredAccount> => {
+  const read = async (
+    email: string,
+  ): Promise<{ readonly stored: StoredAccount; readonly version: string }> => {
     const id = normaliseEmail(email);
     if (id === undefined) throw new DevAccountError('invalid-email');
-    const stored = parseRecord(await records.find(id));
-    if (stored === undefined) throw new DevAccountError('unknown');
-    return stored;
+    const found = await records.findVersioned(id);
+    const stored = parseRecord(found?.payload);
+    if (found === undefined || stored === undefined) throw new DevAccountError('unknown');
+    return { stored, version: found.version };
   };
-  const write = async (account: StoredAccount): Promise<void> => {
-    await records.upsert(
+  /** Writes the account over `version` (undefined: only when it has no record); whether it wrote. */
+  const write = (account: StoredAccount, version: string | undefined): Promise<boolean> =>
+    records.upsertIf(
       account.email,
       {
         uid: account.sub,
@@ -124,20 +137,24 @@ export function devAccounts(adapter: (model: string) => Adapter): DevAccounts {
         // Absent reads as 0, so a password that was never reset writes no key.
         ...(account.passwordChangedAt > 0 ? { passwordChangedAt: account.passwordChangedAt } : {}),
       },
-      // The store keeps a record given no lifetime until it is destroyed.
-      undefined as unknown as number,
+      version,
     );
+  const update = async (
+    email: string,
+    change: (stored: StoredAccount) => StoredAccount,
+  ): Promise<StoredAccount> => {
+    const { stored, version } = await read(email);
+    const account = change(stored);
+    if (!(await write(account, version))) throw new DevAccountError('changed', account.email);
+    return account;
   };
 
   return {
     async create(email, options) {
       const id = normaliseEmail(email);
       if (id === undefined) throw new DevAccountError('invalid-email');
-      // The hash is made before the record is read, so nothing but the store is awaited between
-      // the read and the write.
       const password = generatePassword();
       const passwordHash = await hashPassword(password);
-      if ((await records.find(id)) !== undefined) throw new DevAccountError('exists');
       const account: StoredAccount = {
         sub: devSubject(randomUUID()),
         email: id,
@@ -145,7 +162,7 @@ export function devAccounts(adapter: (model: string) => Adapter): DevAccounts {
         passwordHash,
         passwordChangedAt: 0,
       };
-      await write(account);
+      if (!(await write(account, undefined))) throw new DevAccountError('exists', id);
       return { account: published(account), password };
     },
     async resetPassword(email) {
@@ -154,14 +171,15 @@ export function devAccounts(adapter: (model: string) => Adapter): DevAccounts {
       // Whole seconds, as a token's `iat` and `authTime` are: the provider refuses a code or
       // refresh token issued, or signed in for, in an earlier second.
       const passwordChangedAt = Math.floor(Date.now() / 1000);
-      const account = { ...(await read(email)), passwordHash, passwordChangedAt };
-      await write(account);
+      const account = await update(email, (stored) => ({
+        ...stored,
+        passwordHash,
+        passwordChangedAt,
+      }));
       return { account: published(account), password };
     },
     async setEntitled(email, entitled) {
-      const account = { ...(await read(email)), entitled };
-      await write(account);
-      return published(account);
+      return published(await update(email, (stored) => ({ ...stored, entitled })));
     },
     async find(email) {
       const id = normaliseEmail(email);

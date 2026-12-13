@@ -2,10 +2,34 @@ import { closeSync, openSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import type { Adapter, AdapterPayload } from 'oidc-provider';
 
+/** A live record and the version it was read at; the version is opaque to callers. */
+export interface VersionedRecord {
+  readonly payload: AdapterPayload;
+  readonly version: string;
+}
+
+/** The provider's adapter, plus a conditional write over the same records. */
+export interface StoreAdapter extends Adapter {
+  /** What `find` gives for the record `id`, with the version it is at; undefined when it gives nothing. */
+  findVersioned(id: string): Promise<VersionedRecord | undefined>;
+  /**
+   * Writes `payload` as the record `id`, kept until it is destroyed, only while the record is at
+   * `version`; with `version` undefined, only while no live record has the id (an expired one is
+   * replaced). Returns whether it wrote; a refused write changes nothing. One statement checks and
+   * writes, so of two writes from one version, in this process or another on the same file, at
+   * most one lands.
+   *
+   * The version is the payload as stored, so a consume mark is not part of it. A record changed
+   * and then changed back to the same payload is at its old version again: a write over it merges
+   * into the content the record holds.
+   */
+  upsertIf(id: string, payload: AdapterPayload, version: string | undefined): Promise<boolean>;
+}
+
 /** The provider's storage: one SQLite database holding every model's records. */
 export interface AccountStore {
   /** The provider's `adapter` option: one adapter per model name, all over this database. */
-  readonly adapter: (model: string) => Adapter;
+  readonly adapter: (model: string) => StoreAdapter;
   /**
    * Removes the record `id` of `model` and returns its payload when it was live. An expired
    * record is removed and not returned. One statement does both: of two calls for one record,
@@ -79,6 +103,22 @@ export function openAccountStore(
        uid = excluded.uid,
        user_code = excluded.user_code`,
   );
+  const insertIfAbsent = db.prepare(
+    `INSERT INTO oidc_record (model, id, payload, expires_at, grant_id, uid, user_code)
+     VALUES (?, ?, ?, NULL, ?, ?, ?)
+     ON CONFLICT (model, id) DO UPDATE SET
+       payload = excluded.payload,
+       expires_at = NULL,
+       consumed_at = NULL,
+       grant_id = excluded.grant_id,
+       uid = excluded.uid,
+       user_code = excluded.user_code
+     WHERE oidc_record.expires_at IS NOT NULL AND oidc_record.expires_at <= ?`,
+  );
+  const updateAtVersion = db.prepare(
+    `UPDATE oidc_record SET payload = ?, expires_at = NULL, grant_id = ?, uid = ?, user_code = ?
+     WHERE model = ? AND id = ? AND payload = ? AND ${LIVE}`,
+  );
   const select = 'SELECT payload, consumed_at FROM oidc_record WHERE model = ?';
   const findById = db.prepare(`${select} AND id = ? AND ${LIVE}`);
   const findByUid = db.prepare(`${select} AND uid = ? AND ${LIVE} LIMIT 1`);
@@ -106,9 +146,7 @@ export function openAccountStore(
         ) {
           throw new TypeError('expiresIn must be a finite number of seconds, or undefined');
         }
-        if (typeof payload !== 'object' || payload === null) {
-          throw new TypeError('the payload must be an object');
-        }
+        requireObject(payload);
         upsert.run(
           model,
           id,
@@ -119,8 +157,29 @@ export function openAccountStore(
           lookup(payload.userCode),
         );
       },
+      async upsertIf(id, payload, version) {
+        requireObject(payload);
+        const [text, grantId, uid, userCode] = [
+          JSON.stringify(payload),
+          lookup(payload.grantId),
+          lookup(payload.uid),
+          lookup(payload.userCode),
+        ];
+        const written =
+          version === undefined
+            ? insertIfAbsent.run(model, id, text, grantId, uid, userCode, now())
+            : updateAtVersion.run(text, grantId, uid, userCode, model, id, version, now());
+        return Number(written.changes) === 1;
+      },
       async find(id) {
         return read(findById.get(model, id, now()));
+      },
+      async findVersioned(id) {
+        const row = findById.get(model, id, now()) as Row | undefined;
+        const payload = read(row);
+        return row === undefined || payload === undefined
+          ? undefined
+          : { payload, version: row.payload };
       },
       async findByUid(uid) {
         return read(findByUid.get(model, uid, now()));
@@ -156,6 +215,12 @@ export function openAccountStore(
       db.close();
     },
   };
+}
+
+function requireObject(payload: unknown): asserts payload is AdapterPayload {
+  if (typeof payload !== 'object' || payload === null) {
+    throw new TypeError('the payload must be an object');
+  }
 }
 
 /** A lookup column holds a payload member only when it is a string. */
