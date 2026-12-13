@@ -79,21 +79,36 @@ const CATALOGUE: readonly string[] = [
   '.data/keys.json',
   'node_modules/jose/index.js',
 ];
+// Root-level local files git does not ignore and no deny pattern names; only the allowlist keeps them out.
+const UNCOPIED: readonly string[] = [
+  'signing-key.pem',
+  'notes/private.txt',
+  'scratch/keys.json',
+  'account-backup.tar',
+];
 
 const bothDepths = (paths: readonly string[]): string[] => paths.flatMap((p) => [p, `${DEEP}${p}`]);
 
-const gitHome = mkdtempSync(join(tmpdir(), 'mr-build-context-git-'));
-
 function gitIgnores(path: string): boolean {
-  const result = spawnSync('git', ['check-ignore', '-q', '--no-index', `account-service/${path}`], {
-    cwd: REPO_ROOT,
-    env: {
-      ...process.env,
-      GIT_CONFIG_GLOBAL: '/dev/null',
-      GIT_CONFIG_NOSYSTEM: '1',
-      XDG_CONFIG_HOME: gitHome,
+  const result = spawnSync(
+    'git',
+    [
+      '-c',
+      'core.excludesFile=/dev/null',
+      'check-ignore',
+      '-q',
+      '--no-index',
+      `account-service/${path}`,
+    ],
+    {
+      cwd: REPO_ROOT,
+      env: {
+        ...process.env,
+        GIT_CONFIG_GLOBAL: '/dev/null',
+        GIT_CONFIG_NOSYSTEM: '1',
+      },
     },
-  });
+  );
   if (result.error) throw result.error;
   return result.status === 0;
 }
@@ -133,7 +148,8 @@ beforeAll(() => {
     mkdirSync(dirname(join(ctx, path)), { recursive: true });
     copyFileSync(join(ACCOUNT_SERVICE, path), join(ctx, path));
   }
-  for (const path of [...bothDepths(LEFTOVERS), ...bothDepths(CATALOGUE)]) plant(ctx, path);
+  for (const path of [...bothDepths(LEFTOVERS), ...bothDepths(CATALOGUE), ...UNCOPIED])
+    plant(ctx, path);
   writeFileSync(join(ctx, 'Dockerfile'), 'FROM scratch\nCOPY . /\n');
 
   const env: NodeJS.ProcessEnv = {};
@@ -161,28 +177,31 @@ beforeAll(() => {
 }, 120_000);
 
 afterAll(() => {
-  for (const dir of [ctx, out, gitHome])
-    if (dir !== '') rmSync(dir, { recursive: true, force: true });
+  for (const dir of [ctx, out]) if (dir !== '') rmSync(dir, { recursive: true, force: true });
 });
 
 test.each(
   bothDepths(LEFTOVERS),
-)('rb-162 C2.1 leaves the local leftover %s out of the build context', (path) => {
+)('leaves the local leftover %s out of the build context rb-162', (path) => {
   expect(context.has(path), `${path} reached the build context`).toBe(false);
 });
 
-test.each(KEPT)('rb-162 C2.1 keeps %s, which the image copies, in the build context', (path) => {
+test.each(KEPT)('keeps %s, which the image copies, in the build context rb-162', (path) => {
   expect(context.has(path), `${path} is missing from the build context`).toBe(true);
 });
 
-test('rb-162 C2.1 git ignores the service data and dependency folders the parity check relies on', () => {
+test("git keeps the service's local data and dependencies out of commits rb-162", () => {
   expect(GIT_IGNORED).toEqual(
     expect.arrayContaining(['.data/keys.json', 'node_modules/jose/index.js']),
   );
 });
 
-test.each(
-  GIT_IGNORED,
-)('rb-162 C2.1 leaves %s, which git ignores, out of the build context', (path) => {
+test.each(GIT_IGNORED)('leaves %s, which git ignores, out of the build context rb-162', (path) => {
   expect(context.has(path), `${path} is ignored by git but reached the build context`).toBe(false);
+});
+
+test.each(
+  UNCOPIED,
+)('leaves %s, a local file the image does not copy, out of the build context rb-162', (path) => {
+  expect(context.has(path), `${path} reached the build context`).toBe(false);
 });

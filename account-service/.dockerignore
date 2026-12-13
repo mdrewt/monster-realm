@@ -10,8 +10,12 @@
 # the repository's .gitignore ignores.
 **/.data
 **/node_modules
-**/*.sqlite*
-**/*.db*
+**/*.sqlite
+**/*.sqlite-*
+**/*.sqlite3
+**/*.sqlite3-*
+**/*.db
+**/*.db-*
 **/.env
 **/.env.*
 **/*.log
@@ -19,7 +23,6 @@
 **/*.tsbuildinfo
 **/*.wasm
 **/.DS_Store
-**/Thumbs.db
 **/.idea
 **/.vite
 **/.venv
