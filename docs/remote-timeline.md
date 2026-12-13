@@ -165,6 +165,69 @@ gap in every cell.
   backward drawn movement after that furthest point. Backward movement before it is counted
   apart.
 
+### Measures on any path of the mix
+
+The overnight experiment (`docs/net-experiment.md`) walks paths with any number of turns,
+reversals, pauses and a bump. Each measure of the percentile table is defined here for such a
+path, with the walks that count for it. A tile is 32 px. For the walk with a turn these are the
+definitions of "What is measured in a walk with a turn", unchanged.
+
+- **The path** is the planned one: a start tile and legs, each a direction and a number of
+  tiles. A corner is the tile where one leg ends and the next begins. **Progress** is distance
+  along the path, in tiles.
+- **Which leg a frame is on.** B's frames are read in order, starting on the first leg. The walk
+  moves on to the next leg at the first frame that draws the walker off the incoming leg's line
+  by one pixel or more toward the next leg (a 90° turn), or, at a reversal, at the frame of the
+  walker's furthest drawn point along the incoming leg. A reversal's second leg is therefore not
+  a backward run.
+- **First pixel.** From the first keydown to B's first frame with the walker one pixel or more
+  off its rest tile. *Counts:* walks that start facing their first direction from rest. A walk
+  that turns in place first (`turn-walk`) is reported apart, as "turn, then first pixel".
+- **Overshoot at the stop.** How far past the last tile, along the last leg, B draws the walker
+  at its furthest. An overshoot is 1 px or more. *Counts:* walks that end on open ground as
+  planned (not a `bump`, not `off_plan`).
+- **Recoil at the stop.** The longest run of consecutive frames of B that draw the walker moving
+  backward along the last leg, after the last key release; counted at 3 px or more, at a quarter
+  tile (8 px) or more, and at more than half a tile. *Counts:* as the overshoot. The measured
+  stop of a walk is its last.
+- **Settle-back.** Backward drawn movement along the last leg after the furthest drawn point.
+- **Release to rest.** From the last key release to the first frame of the run of frames that
+  lasts to the end of the recording on one drawn position, on B and on A's own screen.
+- **Turn overshoot.** For each corner: how far past the corner, along the incoming leg, B draws
+  the walker at its furthest; 1 px or more is an overshoot. **Turn recoil:** a backward run along
+  the incoming leg after the turn's keydown and before the walk moves on to the next leg, at 3 px
+  or more and at 8 px or more. Both are per 100 turns, for 90° and 180° turns alike. *Counts:*
+  every turn made at a walk in a walk that is not `off_plan`. A turn in place before the first
+  step is not a turn of the path.
+- **Interior-stop recoil.** At the stop inside a `stop-go` walk: a backward run of 3 px or more
+  along the leg between the interior release and the next keydown, per 100 interior stops.
+  *Counts:* interior stops of the `stop-go-real` regime in walks that are not `off_plan`. The row
+  also says whether the server published a stop for it (a `StopReleased` move event of the
+  walker between the release and the re-press).
+- **Stand-still.** A run of frames on one drawn position, of 50 ms or more and of 100 ms or
+  more, inside the **window**: from B's first frame with progress above one tile to its first
+  frame on the last tile, leaving out, for an interior stop, the frames from the interior
+  release to B's first frame that draws the walker moving after the re-press. The **excess** is
+  B's count less the count over A's frames of its own avatar in the same window, and 0 where A's
+  is greater. Reported per walk and per 100 **window tiles** (the path's length less one tile).
+  *Counts:* walks of two tiles or more that are not `off_plan` and not a `bump`.
+- **Slews and placed steps.** The frames of B whose branch (`__game().why(id).branch`) becomes
+  `slew` or `place` after the first keydown: counted per walk.
+- **Compressed moves.** A drawn move is the time from B's first frame with progress above n
+  tiles to its first frame above n + 1. A straight move (not the first, the last, or one at a
+  corner or an interior stop) is compressed when it lasts under 0.9 × `STEP_MS`. Reported as a
+  share of straight moves.
+- **`Delta`** is `why(id).watcher.deltaMs` at B's frame of the first keydown, and its median
+  over the walk. **The clock's error** is the largest distance, over the walk's frames of B,
+  between `clock().offsetMs` and `Date.now() − performance.now()` read in the same frame.
+- **A long frame.** Two consecutive frames of a page's recording more than one and a half
+  nominal frames apart. A row counts A's and B's.
+- **Replay lateness.** For each message a lane delivers in the walk, the time from its scheduled
+  delivery to its delivery. A row holds the walk's largest and its count over 2 ms.
+
+The gated counts of the percentile choice (y3.3 (a)) are the overshoot at the stop, the 3 px
+recoil at the stop, and the excess stand-stills of 50 ms or more.
+
 ## From rest: A's keydown to B's first moved pixel
 
 | Added delay each way | Rate | Presses | Mean | p95 | Worst | Best |
