@@ -1714,3 +1714,155 @@ fn no_shipped_npc_starts_or_homes_on_shallow_water_wr261204u_3() {
         );
     }
 }
+
+// ===========================================================================
+// The NPC slot rule: an NPC's latest move holds its slot for STEP_MS (200 ms)
+// from the move's start; `npc_slot_free` is true once that slot has ended, or when
+// the slot ends more than 750 ms after `now` (no clock reading `now` dated it).
+// ===========================================================================
+
+use crate::npc::rules::npc_slot_free;
+
+/// A move that started at `start` frees its slot exactly 200 ms later, not a millisecond sooner.
+/// kills: `>` for `>=` (200 ms wrongly held); a bound other than 200 (199 ms free, or 200 ms
+/// held); the two arguments swapped; a rule that ignores `now` or always answers one way.
+#[test]
+fn npc_slot_free_opens_exactly_200_ms_after_the_move_started_wr261204_z2() {
+    let start = 1_750_000_000_037i64;
+    assert!(
+        !npc_slot_free(Millis(start), Millis(start)),
+        "the move's own instant: its slot is held"
+    );
+    assert!(
+        !npc_slot_free(Millis(start), Millis(start + 199)),
+        "199 ms after the start: its slot is held"
+    );
+    assert!(
+        npc_slot_free(Millis(start), Millis(start + 200)),
+        "200 ms after the start: its slot has ended"
+    );
+    assert!(
+        npc_slot_free(Millis(start), Millis(start + 201)),
+        "201 ms after the start: its slot has ended"
+    );
+    assert!(
+        npc_slot_free(Millis(start), Millis(start + 1000)),
+        "a second after the start: its slot has ended"
+    );
+}
+
+/// A row whose move started at 0 is free at any real tick time, and from 200 ms on.
+/// kills: a start of 0 read as "a slot that never ends"; `>` for `>=`; a bound other than 200.
+#[test]
+fn npc_slot_free_is_true_for_a_row_whose_move_started_at_zero_wr261204_z2() {
+    assert!(
+        npc_slot_free(Millis(0), Millis(1_750_000_000_037)),
+        "a real tick time"
+    );
+    assert!(npc_slot_free(Millis(0), Millis(200)), "exactly 200 ms");
+    assert!(!npc_slot_free(Millis(0), Millis(199)), "199 ms");
+}
+
+/// A move that starts at most 550 ms after `now` holds its slot: its slot ends at most 750 ms
+/// after `now`, so a clock reading `now` could have dated it.
+/// kills: a rule that frees every slot starting after `now`; a lead bound below 550 ms (or a
+/// lead measured from the move's start instead of its slot's end); `>=` for `>` on the lead.
+#[test]
+fn npc_slot_free_holds_a_slot_starting_at_most_550_ms_ahead_wr261204_z2() {
+    let start = 1_750_000_000_037i64;
+    for ahead in [1i64, 199, 200, 201, 549, 550] {
+        assert!(
+            !npc_slot_free(Millis(start), Millis(start - ahead)),
+            "now {ahead} ms before the move's start: its slot is held"
+        );
+    }
+}
+
+/// A move that starts more than 550 ms after `now` was not dated by a clock reading `now`:
+/// it holds nothing, however far ahead it starts.
+/// kills: a rule that holds a slot for any stamp in the future (an NPC frozen while the clock
+/// runs behind its stamp); a lead bound above 550 ms; an absolute difference; a wrapping
+/// subtraction.
+#[test]
+fn npc_slot_free_ignores_a_move_starting_more_than_550_ms_ahead_wr261204_z2() {
+    let start = 1_750_000_000_037i64;
+    for ahead in [551i64, 552, 1000, 3_600_000, 86_400_000, start] {
+        assert!(
+            npc_slot_free(Millis(start), Millis(start - ahead)),
+            "now {ahead} ms before the move's start: the stamp holds nothing"
+        );
+    }
+}
+
+/// Pairs at the ends of `i64` answer by the rule and never panic.
+/// kills: a plain `+` or `-` (an overflow panic under debug assertions); a wrapping `+` or `-`
+/// (the wrong answer once a sum leaves `i64`).
+#[test]
+fn npc_slot_free_answers_by_the_rule_at_the_i64_extremes_wr261204_z2() {
+    assert!(npc_slot_free(Millis(i64::MIN), Millis(i64::MAX)));
+    assert!(npc_slot_free(Millis(-1), Millis(i64::MAX)));
+    assert!(npc_slot_free(Millis(i64::MAX - 200), Millis(i64::MAX)));
+    // A start far ahead of `now` holds nothing.
+    assert!(npc_slot_free(Millis(i64::MAX), Millis(i64::MIN)));
+    assert!(npc_slot_free(Millis(i64::MAX), Millis(-1)));
+    assert!(npc_slot_free(Millis(1), Millis(i64::MIN)));
+    // The slot and lead bounds at the low end.
+    assert!(!npc_slot_free(Millis(i64::MIN), Millis(i64::MIN)));
+    assert!(!npc_slot_free(Millis(i64::MIN), Millis(i64::MIN + 199)));
+    assert!(npc_slot_free(Millis(i64::MIN), Millis(i64::MIN + 200)));
+    assert!(!npc_slot_free(Millis(i64::MIN + 550), Millis(i64::MIN)));
+    assert!(npc_slot_free(Millis(i64::MIN + 551), Millis(i64::MIN)));
+    // The slot and lead bounds near the high end, below any saturation.
+    let high = i64::MAX - 1_000;
+    assert!(!npc_slot_free(Millis(high), Millis(high + 199)));
+    assert!(npc_slot_free(Millis(high), Millis(high + 200)));
+    assert!(!npc_slot_free(Millis(high), Millis(high - 550)));
+    assert!(npc_slot_free(Millis(high), Millis(high - 551)));
+}
+
+/// The rule from its definition, in `i128`: the slot ends 200 ms after `last` and the lead
+/// bound is 750 ms after `now`, each capped at `i64::MAX`; free once `now` reaches the end, or
+/// when the end lies beyond the lead bound.
+fn slot_free_oracle(last: i64, now: i64) -> bool {
+    let cap = i128::from(i64::MAX);
+    let end = (i128::from(last) + 200).min(cap);
+    let lead = (i128::from(now) + 750).min(cap);
+    i128::from(now) >= end || end > lead
+}
+
+proptest! {
+    /// For any pair of times the rule matches its definition.
+    /// kills: arithmetic that wraps or panics anywhere in `i64`; a slot bound other than 200; a
+    /// lead bound other than 750 from `now`; a rule that holds a slot for any future stamp.
+    #[test]
+    fn npc_slot_free_matches_the_rule_for_any_pair_wr261204_z2(
+        last in any::<i64>(),
+        now in any::<i64>(),
+    ) {
+        prop_assert_eq!(
+            npc_slot_free(Millis(last), Millis(now)),
+            slot_free_oracle(last, now),
+            "last={} now={}",
+            last,
+            now
+        );
+    }
+
+    /// Near the slot's end and the lead bound the rule is held exactly for offsets -550..200.
+    /// kills: `>` for `>=` at the slot's end; `>=` for `>` at the lead bound; either bound off by
+    /// a few milliseconds.
+    #[test]
+    fn npc_slot_free_matches_the_rule_near_the_slot_end_and_lead_bound_wr261204_z2(
+        last in (i64::MIN / 2)..(i64::MAX / 2),
+        offset in -1_000i64..1_000,
+    ) {
+        let now = last + offset;
+        prop_assert_eq!(
+            npc_slot_free(Millis(last), Millis(now)),
+            !(-550..STEP_MS).contains(&offset),
+            "last={} offset={}",
+            last,
+            offset
+        );
+    }
+}

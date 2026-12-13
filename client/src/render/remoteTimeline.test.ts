@@ -1736,3 +1736,154 @@ describe('replay: a held walk whose rows arrive in bursts', () => {
     expect(rested).toBeGreaterThan(arrivals.length);
   });
 });
+
+// ============================================================================================
+
+/** The first step's slot in the wander stream. */
+const WANDER_FIRST_SLOT = 10_000;
+/** Steps in the wander stream. */
+const WANDER_STEPS = 3;
+/** The slot of wander step `i` (1-based): one step a second. */
+const wanderSlot = (i: number): number => WANDER_FIRST_SLOT + (i - 1) * 1000;
+/** The standing row before the first wander step: (0,1) facing East, not held. */
+const wanderSeed = (): WatcherRow =>
+  row(0, 1, {
+    held: false,
+    slotMs: WANDER_FIRST_SLOT - 1000,
+    writtenAtMs: WANDER_FIRST_SLOT - 1000,
+  });
+/** Wander step `i` as the server writes an NPC's step: onto x = i facing East, not held, its
+ *  slot start and its write stamp both the tick's time. */
+const wanderStep = (i: number, o: Partial<WatcherRow> = {}): WatcherRow =>
+  row(i, 1, { held: false, slotMs: wanderSlot(i), writtenAtMs: wanderSlot(i), ...o });
+/** The next tick's Idle rewrite of step `i`: the same tile and slot, written a tick later. */
+const wanderIdle = (i: number): WatcherRow =>
+  row(i, 1, { held: false, slotMs: wanderSlot(i), writtenAtMs: wanderSlot(i) + STEP_MS });
+
+/** The wander stream through replay: each row arrives at its write time; frames at 60 Hz with
+ *  the server clock on the wall clock and Delta 50 ms, so every row is known before its slot;
+ *  frames run until more than 1000 ms after the last step ends. */
+function wanderReplay(): { draws: WatcherDraw[]; newestRow: WatcherRow[] } {
+  const timed: Timed[] = [];
+  for (let i = 1; i <= WANDER_STEPS; i += 1) {
+    timed.push({ at: wanderStep(i).writtenAtMs, input: rowIn(wanderStep(i)) });
+    timed.push({ at: wanderIdle(i).writtenAtMs, input: rowIn(wanderIdle(i)) });
+  }
+  const built = build(
+    wanderSeed(),
+    timed,
+    WANDER_FIRST_SLOT - 500,
+    wanderSlot(WANDER_STEPS) + STEP_MS + 1100,
+    60,
+    (wall) => ({ wallMs: wall, serverNowMs: wall, deltaMs: 50, walkable: always }),
+  );
+  return { draws: replay(OPTS, built.inputs), newestRow: built.newestRow };
+}
+
+describe('replay: an NPC wander stream (not held, slot at the write, a step a second, then an Idle rewrite)', () => {
+  it('draws each step as a known move from its slot start over 200 ms, a second apart, and the Idle rewrites add none [wr261204-z.2]', () => {
+    const { draws } = wanderReplay();
+    const moves = last(draws).why.knownMoves;
+    expect(moves).toEqual(
+      Array.from({ length: WANDER_STEPS }, (_v, k) => ({
+        kind: 'step',
+        dir: 'East',
+        fromX: k,
+        fromY: 1,
+        toX: k + 1,
+        toY: 1,
+        slotMs: wanderSlot(k + 1),
+        startMs: wanderSlot(k + 1),
+        durationMs: 200,
+        compressed: false,
+        implied: false,
+      })),
+    );
+    expect((moves[1]?.startMs ?? 0) - (moves[0]?.startMs ?? 0)).toBe(1000);
+  });
+
+  it('walks each step at walking speed and stands exactly on the tile between steps [wr261204-z.2]', () => {
+    const { draws } = wanderReplay();
+    expect(draws[0]?.why.branch).toBe('place');
+    let movingFrames = 0;
+    let standingFrames = 0;
+    for (const d of draws.slice(1)) {
+      const t = d.why.renderTimeMs;
+      let begun = 0;
+      for (let i = 1; i <= WANDER_STEPS; i += 1) if (wanderSlot(i) <= t) begun = i;
+      const slot = wanderSlot(begun);
+      if (begun > 0 && t < slot + STEP_MS) {
+        expect(d.why.branch).toBe('known');
+        expect(d.moving).toBe(true);
+        expect(d.x).toBeCloseTo(begun - 1 + (t - slot) / STEP_MS, 9);
+        expect(d.y).toBe(1);
+        movingFrames += 1;
+      } else {
+        expect(d.why.branch).toBe('stand');
+        expect(d.moving).toBe(false);
+        expect([d.x, d.y]).toEqual([begun, 1]);
+        standingFrames += 1;
+      }
+    }
+    expect(movingFrames).toBeGreaterThanOrEqual(WANDER_STEPS * 10);
+    expect(standingFrames).toBeGreaterThan(movingFrames);
+  });
+
+  it('never draws an implied step, a withdrawal or a placing after the first frame, and never passes the newest row`s tile [wr261204-z.2]', () => {
+    const { draws, newestRow } = wanderReplay();
+    for (const [k, d] of draws.entries()) {
+      const newest = newestRow[k];
+      if (newest === undefined) throw new Error('missing newest row');
+      if (k > 0) expect(['implied', 'withdraw', 'place']).not.toContain(d.why.branch);
+      expect(d.why.impliedTile).toBeNull();
+      expect(d.why.knownMoves.some((m) => m.implied || m.kind === 'withdraw')).toBe(false);
+      expect(d.x).toBeLessThanOrEqual(newest.tileX + EPS);
+      expect(d.y).toBe(1);
+    }
+    expect(last(draws).why.renderTimeMs).toBeGreaterThanOrEqual(
+      wanderSlot(WANDER_STEPS) + STEP_MS + 800,
+    );
+  });
+
+  it.each<[string, number]>([
+    ['mid-step', 140],
+    ['after the step ends', 260],
+  ])('an Idle rewrite arriving %s adds no move and moves nothing drawn [wr261204-z.2]', (_name, afterSlot) => {
+    const w = new RemoteWatcher(OPTS);
+    w.row(wanderSeed());
+    drawAt(w, WANDER_FIRST_SLOT - 100);
+    w.row(wanderStep(1));
+    drawAt(w, WANDER_FIRST_SLOT - 50);
+    const t = WANDER_FIRST_SLOT + afterSlot;
+    const before = drawAt(w, t);
+    expect(before.why.knownMoves).toHaveLength(1);
+    w.row(wanderIdle(1));
+    const after = drawAt(w, t);
+    expect(after.why.stamps.rowWrittenAtMs).toBe(wanderIdle(1).writtenAtMs);
+    expect(after.why.knownMoves).toEqual(before.why.knownMoves);
+    expect([after.x, after.y, after.moving, after.why.branch]).toEqual([
+      before.x,
+      before.y,
+      before.moving,
+      before.why.branch,
+    ]);
+  });
+
+  it('control: the same first step row held draws an implied step past its tile, and not held draws none [wr261204-z.2]', () => {
+    const drawStep = (held: boolean): Drawn[] => {
+      const w = new RemoteWatcher(OPTS);
+      w.row(wanderSeed());
+      drawAt(w, WANDER_FIRST_SLOT - 100);
+      w.row(wanderStep(1, { held }));
+      return drawFrames(w, WANDER_FIRST_SLOT - 50, WANDER_FIRST_SLOT + 600);
+    };
+    const held = drawStep(true);
+    expect(held.some((f) => f.d.why.branch === 'implied')).toBe(true);
+    expect(last(held).d.why.impliedTile).toEqual({ x: 2, y: 1 });
+    expect(last(held).d.x).toBe(2);
+    const notHeld = drawStep(false);
+    expect(notHeld.some((f) => f.d.why.branch === 'implied')).toBe(false);
+    expect(last(notHeld).d.why.impliedTile).toBeNull();
+    expect(last(notHeld).d.x).toBe(1);
+  });
+});

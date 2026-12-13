@@ -6,7 +6,7 @@
 //! the WANDER branch chooses only LEGAL steps (walkable, off shallow water, inside the radius),
 //! so it never picks a wall; HOMING answers its heading unless it leads into shallow water.
 
-use crate::types::{Direction, TileKind, TilePos};
+use crate::types::{Direction, Millis, TileKind, TilePos};
 
 /// Non-commutative salt for NPC wander decisions.
 const NPC_DECIDE_SALT: u64 = 0xDEAD_BEEF_CAFE_1234;
@@ -207,6 +207,18 @@ pub const NPC_STEP_TICKS: u64 = 5;
 #[must_use]
 pub fn npc_step_due(npc_id: u64, tick: u64) -> bool {
     tick.wrapping_add(npc_id).is_multiple_of(NPC_STEP_TICKS)
+}
+
+/// True when an NPC whose latest move started at `last_move_started` may start another at
+/// `now`: that move's slot (a step's, [`STEP_MS`](crate::world::STEP_MS)) has ended, or it ends
+/// later than `now + MAX_SLOT_LEAD_MS` and so was not dated by a clock that reads `now` (the
+/// rule [`next_slot`](crate::world::next_slot) applies to a player's previous slot). The
+/// server steps an NPC only then, so two movement ticks that share one value of the tick
+/// counter cannot give it two overlapping slots.
+#[must_use]
+pub fn npc_slot_free(last_move_started: Millis, now: Millis) -> bool {
+    let end = last_move_started.0.saturating_add(crate::world::STEP_MS);
+    now.0 >= end || end > now.0.saturating_add(crate::world::MAX_SLOT_LEAD_MS)
 }
 
 /// True when `a` and `b` are within [`TALK_RANGE`](super::TALK_RANGE) tiles

@@ -362,7 +362,7 @@ still hold a row from before keep ticking if occupied and disarm on their next t
 not.
 
 A tick drains at most one move per character through `game_core::apply_move`, moves NPCs
-with `npc_decide`, and runs the encounter countdown of a step it applies or of a deferred one that came due. `npc_decide` (`game-core/src/npc/rules.rs:105`)
+with `npc_decide` (an NPC steps only once its latest move's `STEP_MS` slot has ended, `npc_slot_free`, so two ticks that share a tick counter value never move it twice), and runs the encounter countdown of a step it applies or of a deferred one that came due. `npc_decide` (`game-core/src/npc/rules.rs:105`)
 never answers a step onto shallow water: its wander set leaves such a tile out, and an NPC
 outside its radius whose way home leads into shallow water stays where it stands for as long
 as that tile is in the way. `apply_move` gives `MoveInput::Face` two arms: a
