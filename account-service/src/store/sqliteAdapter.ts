@@ -19,7 +19,8 @@ export interface StoreAdapter extends Adapter {
    * writes, so of two writes from one version, in this process or another on the same file, at
    * most one lands.
    *
-   * The version is the payload as stored, so a consume mark is not part of it. A record changed
+   * The version is the payload as stored, so a consume mark is not part of it, and a write at a
+   * version keeps the record's consume mark (a replaced expired record has none). A record changed
    * and then changed back to the same payload is at its old version again: a write over it merges
    * into the content the record holds.
    */

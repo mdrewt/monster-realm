@@ -23,6 +23,13 @@ function open(path = ':memory:', now: (() => number) | null = clock): AccountSto
   return store;
 }
 
+// A fresh directory, removed after the test.
+function tempDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'account-store-'));
+  dirs.push(dir);
+  return dir;
+}
+
 function closeQuietly(store: AccountStore): void {
   try {
     store.close();
@@ -432,12 +439,6 @@ describe('payload fidelity', () => {
 });
 
 describe('a file-backed store', () => {
-  function tempDir(): string {
-    const dir = mkdtempSync(join(tmpdir(), 'acs1-'));
-    dirs.push(dir);
-    return dir;
-  }
-
   test('keeps records, expiries and consume marks across close and reopen', async () => {
     const path = join(tempDir(), 'account.sqlite');
     const first = open(path);
@@ -604,12 +605,6 @@ describe('take removes a record and gives its payload only while it is live', ()
     account: 'dev:1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed',
     world: 'ip:192.0.2.7',
   });
-
-  function tempDir(): string {
-    const dir = mkdtempSync(join(tmpdir(), 'acs14-'));
-    dirs.push(dir);
-    return dir;
-  }
 
   test('a live record is given once, and never again acs-14.3', async () => {
     const store = open();
@@ -807,12 +802,6 @@ describe('take removes a record and gives its payload only while it is live', ()
 
 describe('upsertIf writes only over the version it read', () => {
   const FOREVER = 100 * 365 * 24 * 3600;
-
-  function tempDir(): string {
-    const dir = mkdtempSync(join(tmpdir(), 'store-cas-'));
-    dirs.push(dir);
-    return dir;
-  }
 
   interface RawRow {
     readonly model: string;

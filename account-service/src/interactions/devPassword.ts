@@ -42,8 +42,8 @@ export class DevAccountError extends Error {
 
 /**
  * The dev accounts of one store. Only the admin command writes them. Each write lands only over
- * the record it read, so of two commands on one account the later write is refused ('exists' or
- * 'changed') and changes nothing.
+ * the record it read, so of two commands that read one account's record the later write is
+ * refused ('exists' or 'changed') and changes nothing.
  */
 export interface DevAccounts {
   /** Makes an account with a generated password, returned once; refuses an email that has one. */
@@ -117,18 +117,22 @@ export function devAccounts(adapter: (model: string) => StoreAdapter): DevAccoun
 
   const read = async (
     email: string,
-  ): Promise<{ readonly stored: StoredAccount; readonly version: string }> => {
+  ): Promise<{ readonly id: string; readonly stored: StoredAccount; readonly version: string }> => {
     const id = normaliseEmail(email);
     if (id === undefined) throw new DevAccountError('invalid-email');
     const found = await records.findVersioned(id);
     const stored = parseRecord(found?.payload);
     if (found === undefined || stored === undefined) throw new DevAccountError('unknown');
-    return { stored, version: found.version };
+    return { id, stored, version: found.version };
   };
-  /** Writes the account over `version` (undefined: only when it has no record); whether it wrote. */
-  const write = (account: StoredAccount, version: string | undefined): Promise<boolean> =>
+  /** Writes the account as record `id` over `version` (undefined: only while it has no record). */
+  const write = (
+    id: string,
+    account: StoredAccount,
+    version: string | undefined,
+  ): Promise<boolean> =>
     records.upsertIf(
-      account.email,
+      id,
       {
         uid: account.sub,
         email: account.email,
@@ -143,9 +147,9 @@ export function devAccounts(adapter: (model: string) => StoreAdapter): DevAccoun
     email: string,
     change: (stored: StoredAccount) => StoredAccount,
   ): Promise<StoredAccount> => {
-    const { stored, version } = await read(email);
+    const { id, stored, version } = await read(email);
     const account = change(stored);
-    if (!(await write(account, version))) throw new DevAccountError('changed', account.email);
+    if (!(await write(id, account, version))) throw new DevAccountError('changed', id);
     return account;
   };
 
@@ -162,7 +166,7 @@ export function devAccounts(adapter: (model: string) => StoreAdapter): DevAccoun
         passwordHash,
         passwordChangedAt: 0,
       };
-      if (!(await write(account, undefined))) throw new DevAccountError('exists', id);
+      if (!(await write(id, account, undefined))) throw new DevAccountError('exists', id);
       return { account: published(account), password };
     },
     async resetPassword(email) {

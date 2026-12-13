@@ -1549,15 +1549,21 @@ describe('two admin commands on one account', () => {
     return { first: store, second, path };
   }
 
-  interface HeldWrite {
+  interface HeldCall {
     readonly adapter: AccountStore['adapter'];
-    /** Resolves when the first write call arrives, before it reaches the store. */
+    /** Resolves when the first record call is held: a read once it has returned, a write before it runs. */
     readonly reached: Promise<void>;
     release(): void;
   }
 
-  /** The store's adapter, except that its first write call waits for `release` before it runs. */
-  function holdFirstWrite(store: AccountStore): HeldWrite {
+  const RECORD_READS = new Set<PropertyKey>(['find', 'findVersioned']);
+  const RECORD_WRITES = new Set<PropertyKey>(['upsert', 'upsertIf']);
+
+  /**
+   * The store's adapter, except that its first call touching a record waits for `release`: a read
+   * after the store answers and before the caller gets the answer, a write before it reaches the store.
+   */
+  function holdFirstRecordCall(store: AccountStore): HeldCall {
     let markReached: () => void = () => undefined;
     const reached = new Promise<void>((resolve) => {
       markReached = resolve;
@@ -1567,22 +1573,34 @@ describe('two admin commands on one account', () => {
       open = resolve;
     });
     let holding = false;
+    const hold = async (): Promise<void> => {
+      if (holding) return;
+      holding = true;
+      markReached();
+      await released;
+    };
     const adapter: AccountStore['adapter'] = (model) => {
       const real = store.adapter(model);
       return new Proxy(real, {
         get(target, name, receiver) {
           const value: unknown = Reflect.get(target, name, receiver);
-          if ((name !== 'upsert' && name !== 'upsertIf') || typeof value !== 'function') {
-            return value;
+          if (typeof value !== 'function') return value;
+          const call = (args: unknown[]): unknown =>
+            (value as (...a: unknown[]) => unknown).apply(target, args);
+          if (RECORD_READS.has(name)) {
+            return async (...args: unknown[]) => {
+              const answer = await call(args);
+              await hold();
+              return answer;
+            };
           }
-          return async (...args: unknown[]) => {
-            if (!holding) {
-              holding = true;
-              markReached();
-              await released;
-            }
-            return (value as (...a: unknown[]) => unknown).apply(target, args);
-          };
+          if (RECORD_WRITES.has(name)) {
+            return async (...args: unknown[]) => {
+              await hold();
+              return call(args);
+            };
+          }
+          return value;
         },
       });
     };
@@ -1607,12 +1625,12 @@ describe('two admin commands on one account', () => {
   }
 
   /**
-   * Starts `first`, waits until it reaches its write, runs `second` to the end, snapshots the
-   * rows, lets `first` write, and snapshots again.
+   * Starts `first`, waits until its first record call is held, runs `second` to the end,
+   * snapshots the rows, lets `first` go on, and snapshots again.
    */
   async function heldBehind<A, B>(
     path: string,
-    held: HeldWrite,
+    held: HeldCall,
     first: () => Promise<A>,
     second: () => Promise<B>,
   ) {
@@ -1637,11 +1655,11 @@ describe('two admin commands on one account', () => {
     expect((error as DevAccountError).message).toContain(RACE_ID);
   }
 
-  test('a reset held at its write behind a completed entitlement change is refused, and the record is the entitlement change [RB157-RESET-HELD-BEHIND-ENTITLE]', async () => {
+  test('a reset held after its read behind a completed entitlement change is refused, and the record is the entitlement change [RB157-RESET-HELD-BEHIND-ENTITLE]', async () => {
     const { first, second, path } = twoStoresOnOneFile();
     const created = await devAccounts(second.adapter).create(RACE_EMAIL, { entitled: false });
     const createdPayload = storedOf(accountRows(path)[0]!);
-    const held = holdFirstWrite(first);
+    const held = holdFirstRecordCall(first);
 
     const race = await heldBehind(
       path,
@@ -1665,10 +1683,10 @@ describe('two admin commands on one account', () => {
     });
   });
 
-  test('an entitlement change held at its write behind a completed reset is refused, and the record is the reset [RB157-ENTITLE-HELD-BEHIND-RESET]', async () => {
+  test('an entitlement change held after its read behind a completed reset is refused, and the record is the reset [RB157-ENTITLE-HELD-BEHIND-RESET]', async () => {
     const { first, second, path } = twoStoresOnOneFile();
     const created = await devAccounts(second.adapter).create(RACE_EMAIL, { entitled: false });
-    const held = holdFirstWrite(first);
+    const held = holdFirstRecordCall(first);
     let earliest = 0;
     let latest = 0;
 
@@ -1710,7 +1728,7 @@ describe('two admin commands on one account', () => {
 
   test('a create held at its write behind a completed create of the same email is refused, and the account is the completed one [RB157-CREATE-TWICE]', async () => {
     const { first, second, path } = twoStoresOnOneFile();
-    const held = holdFirstWrite(first);
+    const held = holdFirstRecordCall(first);
 
     const race = await heldBehind(
       path,
