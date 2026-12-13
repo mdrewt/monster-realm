@@ -10,8 +10,8 @@
 // It also reads the same database itself (default `${CARGO_HOME:-~/.cargo}/advisory-db`, where
 // cargo audit fetches it) and fails, writing no file, when a vendored crate is missing from the
 // input, an advisory affects a locked version, or the database or an advisory cannot be read.
-// Like cargo audit's defaults, informational and withdrawn advisories do not fail. The repo has
-// no `.cargo/audit.toml`; this script would not honour an ignore list there.
+// Like cargo audit's defaults, informational and withdrawn advisories do not fail. It reads no
+// ignore list: an advisory accepted in a `.cargo/audit.toml` still fails here.
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -159,23 +159,12 @@ function parsePartial(text) {
   return [num(m[1]), num(m[2]), num(m[3]), m[4] ? m[4].split('.') : []];
 }
 
-function comparePre(a, b) {
-  if (!a.length || !b.length) return b.length - a.length;
-  for (let i = 0; i < Math.min(a.length, b.length); i++) {
-    const [x, y] = [a[i], b[i]];
-    const [nx, ny] = [/^\d+$/.test(x), /^\d+$/.test(y)];
-    if (nx && ny) {
-      if (Number(x) !== Number(y)) return Number(x) - Number(y);
-    } else if (nx !== ny) {
-      return nx ? -1 : 1;
-    } else if (x !== y) {
-      return x < y ? -1 : 1;
-    }
-  }
-  return a.length - b.length;
-}
+// A release sorts above a pre-release of the same numbers. Only a requirement's bound can carry a
+// pre-release (`versionMatches` refuses a pre-release version), so two pre-releases never meet.
+const preRank = (pre) => (pre.length ? 0 : 1);
 
-const compare = (a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2] || comparePre(a[3], b[3]);
+const compare = (a, b) =>
+  a[0] - b[0] || a[1] - b[1] || a[2] - b[2] || preRank(a[3]) - preRank(b[3]);
 
 // One comparator as a [lower bound, inclusive] / [upper bound, inclusive] pair over full versions.
 function comparatorHolds(v, op, [maj, min, pat, pre]) {
@@ -202,10 +191,9 @@ function comparatorHolds(v, op, [maj, min, pat, pre]) {
       return next ? compare(v, next) < 0 : compare(v, lo) <= 0;
     case '~':
       return ge && compare(v, min === null ? [maj + 1, 0, 0, []] : [maj, min + 1, 0, []]) < 0;
-    case '^':
-      return ge && compare(v, caretNext) < 0;
     default:
-      return false;
+      // '^', the parser's only other operator and the default for a bare version.
+      return ge && compare(v, caretNext) < 0;
   }
 }
 

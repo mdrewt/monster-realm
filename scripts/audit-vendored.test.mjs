@@ -261,6 +261,19 @@ test('an advisory for the second vendored crate fails naming that crate', () => 
   );
 });
 
+// A non-affecting advisory sorting first must not hide an affecting one after it.
+test('every advisory file of a crate is read, not only the first', () => {
+  const { failures } = auditWith({
+    'spacetimedb/RUSTSEC-2099-0001.md': advisoryText({ versions: 'patched = [">= 2.16.0"]' }),
+    'spacetimedb/RUSTSEC-2099-0002.md': advisoryText({
+      id: 'RUSTSEC-2099-0002',
+      versions: 'patched = [">= 2.17.0"]',
+    }),
+  });
+  assert.ok(hasFailure(failures, 'RUSTSEC-2099-0002', 'spacetimedb'), JSON.stringify(failures));
+  assert.ok(!hasFailure(failures, 'RUSTSEC-2099-0001'), JSON.stringify(failures));
+});
+
 test('an advisory file whose package is another crate is skipped', () => {
   const text = advisoryText({ crate: 'spacetimedb-lib' });
   const { failures } = auditWith({ 'spacetimedb/RUSTSEC-2099-0001.md': text });
@@ -445,6 +458,8 @@ const MATCH_TABLE = [
   ['<= 1.2', '1.3.0', false],
   ['^1', '1.9.0', true],
   ['^1', '2.0.0', false],
+  ['~1', '1.5.0', true],
+  ['~1', '2.0.0', false],
   ['>= 111.25, < 300.0', '111.25.0', true],
   ['>= 111.25, < 300.0', '111.24.9', false],
   ['>= 111.25, < 300.0', '299.9.9', true],
@@ -587,6 +602,17 @@ test('the CLI exits 1 naming an affecting advisory and leaves no input file (C2.
   const r = runCli(['--out', f.out, '--lock', f.lock, '--vendor', f.vendor, '--db', f.db]);
   assert.equal(r.status, 1, r.stderr);
   assert.ok(r.stderr.includes('RUSTSEC-2099-0001'), r.stderr);
+  assert.equal(existsSync(f.out), false);
+});
+
+// A stale passing input from an earlier run must not survive a failing audit.
+test('the CLI removes a stale input file when an advisory affects a vendored crate', () => {
+  const f = cliFixture({ 'spacetimedb/RUSTSEC-2099-0001.md': advisoryText() });
+  mkdirSync(path.dirname(f.out), { recursive: true });
+  writeFileSync(f.out, buildAuditInput(LOCK, VENDORED));
+  assert.equal(existsSync(f.out), true);
+  const r = runCli(['--out', f.out, '--lock', f.lock, '--vendor', f.vendor, '--db', f.db]);
+  assert.equal(r.status, 1, r.stderr);
   assert.equal(existsSync(f.out), false);
 });
 

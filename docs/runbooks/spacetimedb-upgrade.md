@@ -179,8 +179,7 @@ patched where they refuse a native host"). At each hop, with `VER` the new versi
 
 6. **Read the advisories for both crates.** CI audits them by name and version against the RustSec
    database (`scripts/audit-vendored.mjs`, `vendor/README.md`), which can lag the vendor's own
-   advisories, so read the
-   release notes (step 1 of the procedure), GitHub's advisories for the vendor
+   advisories, so read the release notes (step 1 of the procedure), GitHub's advisories for the vendor
    (`gh api repos/clockworklabs/SpacetimeDB/security-advisories`) and OSV
    (`curl -sS https://api.osv.dev/v1/query -d '{"package":{"name":"spacetimedb","ecosystem":"crates.io"},"version":"'$VER'"}'`,
    and the same for `spacetimedb-bindings-sys`). An empty answer is `{}`.
