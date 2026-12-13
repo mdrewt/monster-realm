@@ -1782,6 +1782,10 @@ position (a row update on the same tile replaces the row and adds no snapshot), 
 character's last two position changes and whether it has turned since (a same-tile row
 facing another way, or a row that steps and does not face along its step), and a
 per-character jitter estimate taken from the intervals between position changes.
+An owner view that holds many rows is rebuilt through one private keyed reconcile
+(`#reconcileKeyed`), which each `reconcile…FromView` calls with its view's key and equality: a
+delivered row replaces the stored one only when it differs, a key the rebuild lacks is deleted,
+and only such a change marks the batch, so an unchanged rebuild wakes no listener.
 
 Reconnect uses exponential backoff from 1 s to 30 s (`prediction/reconnectPolicy.ts`, a pure
 state machine `net/connection.ts` drives). `attemptBuild` is the one caller of the build, so every
