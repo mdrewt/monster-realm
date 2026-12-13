@@ -53,7 +53,7 @@ use crate::schema::{
 };
 use crate::tactics::{start_wild_prepared, wild_preflight, WildStartRefusal};
 use crate::{SPRITE_PLAYER, STARTER_SPECIES_ID, ZONE_0};
-use game_core::npc::rules::{in_talk_range, npc_step_due};
+use game_core::npc::rules::{in_talk_range, npc_slot_free, npc_step_due};
 use game_core::{
     apply_move, apply_move_dated, can_resume_at, countdown_hint, countdown_step, draw_budget,
     effect_due_ms, effect_is_early, encounter_reveal, encounter_step_cost, future_slots,
@@ -1717,6 +1717,10 @@ pub fn movement_tick(ctx: &ReducerContext, sched: MovementTickSchedule) -> Resul
         let Some(mut ch) = ctx.db.character().entity_id().find(entity_id) else {
             continue;
         };
+        // One move a slot: a second tick inside the cadence tick that stepped the NPC waits.
+        if !npc_slot_free(Millis(ch.move_started_at_ms), now) {
+            continue;
+        }
         let current = TilePos {
             x: ch.tile_x,
             y: ch.tile_y,

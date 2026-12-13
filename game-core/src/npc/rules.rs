@@ -6,7 +6,7 @@
 //! the WANDER branch chooses only LEGAL steps (walkable, off shallow water, inside the radius),
 //! so it never picks a wall; HOMING answers its heading unless it leads into shallow water.
 
-use crate::types::{Direction, TileKind, TilePos};
+use crate::types::{Direction, Millis, TileKind, TilePos};
 
 /// Non-commutative salt for NPC wander decisions.
 const NPC_DECIDE_SALT: u64 = 0xDEAD_BEEF_CAFE_1234;
@@ -207,6 +207,15 @@ pub const NPC_STEP_TICKS: u64 = 5;
 #[must_use]
 pub fn npc_step_due(npc_id: u64, tick: u64) -> bool {
     tick.wrapping_add(npc_id).is_multiple_of(NPC_STEP_TICKS)
+}
+
+/// True when the slot of an NPC's latest move has ended: `now` is at least
+/// [`STEP_MS`](crate::world::STEP_MS) after `last_move_started`. The server steps an NPC only
+/// then, so two movement ticks that fall in one cadence tick cannot give it two overlapping
+/// slots. False while `now` is before `last_move_started`.
+#[must_use]
+pub fn npc_slot_free(last_move_started: Millis, now: Millis) -> bool {
+    now.0.saturating_sub(last_move_started.0) >= crate::world::STEP_MS
 }
 
 /// True when `a` and `b` are within [`TALK_RANGE`](super::TALK_RANGE) tiles
