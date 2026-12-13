@@ -13,7 +13,7 @@ WebFetch/docs.rs at the pinned version. Do not modify anything.
 
 Symbol questions go graph-first (harness `code-intel` skill): codegraph_explore
 for a symbol + neighborhood (`projectPath` = the slice worktree when one is
-named and has `.codegraph/codegraph.db`; else Read/Grep it); `codegraph_callers` (`limit: 50`)
+named and has `.codegraph/codegraph.db`; else Read/Grep it); `codegraph_callers` (`limit: 50`; where only `codegraph_explore` is served, its blast radius, which is not exhaustive)
 plus a grep for the bare name `X` for caller/impact lists (macro bodies, calls through objects and callbacks, functions passed as values), and cbm
 for what it alone does well: `query_graph` (Cypher/set questions, e.g. "every function calling the `battle()` table accessor"),
 `search_code` (ranked text skims), `detect_changes` (the symbols a diff touches) and

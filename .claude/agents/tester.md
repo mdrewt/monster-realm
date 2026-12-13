@@ -55,9 +55,8 @@ Rules: `~/.claude/skills/code-intel/SKILL.md`.
    map) keeps the suite fast + node-only; the real rule is proven elsewhere. Seed
    RNG; inject clocks.
 3. **Behavior-focused + mutation-ready.** Assert concrete values (tiles, counts,
-   return booleans), never just "did not throw". The suite must start red for the
-   right reason — a missing implementation, not a typo in your test.
-4. **Every criterion → a test you watch fail for the right reason** (a missing
+   return booleans), never just "did not throw".
+4. **Every criterion → a test the orchestrator's red run shows failing for the right reason** (a missing
    or wrong implementation, not a typo in the test). That one red run is the
    only bite-proof a check ever needs — once per invariant, never recursively
    (`~/.claude/harness/standards/testing-tdd.md`). Never write a test that

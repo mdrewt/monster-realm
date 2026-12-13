@@ -37,7 +37,7 @@ a crate with no diff is skipped; CI gates the server crate alone).
 5. **Never copy a game-core constant into TypeScript.** Export it from
    `client-wasm/src/lib.rs` and import that.
 6. **Live-data safety.** New columns go at the end with a `#[default]`; any edit
-   under `game-core/content/` bumps `CONTENT_VERSION` (`server-module/src/lib.rs`) and
+   under `game-core/content/` bumps `CONTENT_VERSION` (`game-core/src/lib.rs`) and
    regenerates `evals/baselines/content-hash.json` (the eval prints the command).
    Per-player tables stay private behind an owner-scoped view.
 
