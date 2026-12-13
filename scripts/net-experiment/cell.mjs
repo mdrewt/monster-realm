@@ -374,7 +374,7 @@ async function main() {
       const stall = stallOf(cell.stall, walk, keyPlan(walk));
       let stallStart = null;
       let stallEnd = null;
-      // A stall from the release starts before this returns, and the page changes no key until
+      // A stall from the release starts inside this call, and the page changes no key until
       // it has: nothing sent at or after the release passes.
       stallSignal = () => {
         stallEnd = performance.now() + stall.startIn + stall.ms;

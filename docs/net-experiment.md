@@ -77,7 +77,7 @@ walk is in exactly the class it was drawn as.
   facing another way, A turns in place (a tap, not recorded) before the lead-in. A `turn-walk`
   starts facing a direction other than its first.
 - A turn is made in the page, in the frame that first reads A's predicted tile on the corner:
-  the new key goes down and the old one up in the same frame (as the walk with a turn does).
+  the next direction's key goes down and the held one up in the same frame (as the walk with a turn does).
 - The release falls at a phase of a step drawn from 0.05 to 0.75: the page lets go that
   fraction of `STEP_MS` after the frame that first reads the predicted tile on the walk's last
   tile. The cadence sender sends the next step on the frame a slide ends, and a key fires in a
@@ -275,7 +275,7 @@ When stage 1 ends the runner computes stage 2 from the pilot's rows, writes it t
   - Excess stand-stills: the same with exact Poisson bounds on the two event totals over the
     paired walks' window tiles, per 100 window tiles. y3.3's 0.05 per walk was set on the walk
     with a turn, whose window is 19 tiles: the bar is 0.263 per 100 window tiles.
-- **Length.** A stage-2 mix cell of 240 walks takes about 12.4 minutes with its setup, one of
+- **Length.** A mix cell of stage 2 of 240 walks takes about 12.4 minutes with its setup, one of
   360 walks 18.4. Per candidate: 48 mix cells (596 lane-minutes at 240 walks, 885 at 360) and
   the rig rows (496 lane-minutes); P95's 48 mix cells are run once.
 
@@ -431,14 +431,14 @@ of its own (`~/mr-experiments/dry-<time>-<commit>`), and ends with `DRY RUN ok` 
   three agreement cells on `step`.
 - **A stalled cell.** One agreement cell is made to hang after the barrier. It must be recorded
   as `stalled` and the run must go on.
-- **A restart.** The dry run kills its stage-1 runner (SIGKILL) once the pilot has written five
+- **A restart.** The dry run kills the runner of stage 1 (SIGKILL) once the pilot has written five
   rows, and starts it again on the same directory. No counted walk may have two rows, and rows
   after the restart carry `attempt` 2.
 - **Stage 2** with P75 taken as a candidate whatever the pilot says: `u40-120` at both rates
   and `heavy-tail` at 60 Hz, both passes, both splits, 4 walks a cell, and four rig cells for
   P75. No bound can hold on cells this short, so the leave-early rule is applied on
   `heavy-tail` only: P75's remaining `heavy-tail` cells must be recorded as `left-early`.
-- A stage-2 plan is `needed` in the dry run only when the pilot's four walks happen to make a
+- The plan of stage 2 is `needed` in the dry run only when the pilot's four walks happen to make a
   candidate; the unit tests of `plan.mjs` cover the three lines.
 
 The run of 2026-12-13 (commit `30166a4d`, a 32-thread WSL2 machine with other work on it: load

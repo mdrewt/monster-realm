@@ -1143,7 +1143,7 @@ async function runNight(stage) {
 
 /**
  * The dry run: both stages on the short plan in 2 lanes, with one cell made to hang (it is
- * recorded as stalled and skipped) and the stage-1 runner killed part-way and started again.
+ * recorded as stalled and skipped) and the runner of stage 1 killed part-way and started again.
  */
 async function dryRun() {
   const sha = git('rev-parse', 'HEAD');

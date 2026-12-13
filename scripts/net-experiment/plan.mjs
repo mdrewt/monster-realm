@@ -387,7 +387,7 @@ export function leaveEarlyRate({ x, y, tiles, remainingTiles, bar = 0.00263 }) {
 }
 
 /**
- * A variant's stage-2 mix walks on one link and split paired with P95's (same rate, pass and k):
+ * A variant's mix walks of stage 2 on one link and split paired with P95's (same rate, pass and k):
  * for the two gated counts the walks where only the variant (`b`) or only P95 (`c`) has the
  * event among the `n` pairs countable for the stop, and the excess stand-stills of each
  * (`x` the variant's, `y` P95's) over the window tiles of the pairs countable for them.
