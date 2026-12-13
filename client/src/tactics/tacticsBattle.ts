@@ -362,7 +362,7 @@ export class TacticsBattle implements BattleOpsView {
   #clearHoldable = false;
   #menuOpen = false;
   #rules: TacticsRules | null = null;
-  /** The "Still there?" line (bt-12 B): a `div`, the field's last child. */
+  /** The "Still there?" line: a `div`, the field's last child. */
   readonly #countdown: CountdownLine;
   /** bt-15: the last clock VM the pump set (the ring + the strip); null when none shows. */
   #clock: ClockVM | null = null;

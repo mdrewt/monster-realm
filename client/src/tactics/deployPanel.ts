@@ -184,7 +184,7 @@ export class DeployPanel implements BattleOpsView {
   #assignment: (DeployMonster | null)[] = [];
   /** The in-flight send's token; null when unlocked. */
   #lock: symbol | null = null;
-  /** The "Still there?" line (bt-12 B): a `p`, the root's last child. */
+  /** The "Still there?" line: a `p`, the root's last child. */
   readonly #countdown: CountdownLine;
 
   constructor(parent: HTMLElement, deps: DeployPanelDeps) {
