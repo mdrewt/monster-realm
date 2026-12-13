@@ -15,7 +15,7 @@ pattern (solo vs brainstorm/debate/compete/redteam) with a one-line cost/benefit
 justification.
 
 Derive affected-files/impact graph-first (harness `code-intel` skill):
-codegraph_explore to read a seam, CodeGraph callers (`codegraph_callers`, `limit: 50`) plus a
+codegraph_explore to read a seam, CodeGraph callers (`codegraph_callers`, `limit: 50`; where only `codegraph_explore` is served, its blast radius, which is not exhaustive) plus a
 grep for the bare name `X` for shared-signature blast radius (macro bodies, calls through objects and callbacks, functions passed as values), and cbm
 for what it alone does well: `query_graph` (Cypher/set questions, e.g. "every function calling the `battle()` table accessor"),
 `search_code` (ranked text skims), `detect_changes` (the symbols a diff touches) and
