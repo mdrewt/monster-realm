@@ -1714,3 +1714,121 @@ fn no_shipped_npc_starts_or_homes_on_shallow_water_wr261204u_3() {
         );
     }
 }
+
+// ===========================================================================
+// The NPC slot rule: an NPC's latest move holds its slot for STEP_MS (200 ms)
+// from the move's start; `npc_slot_free` is true once that slot has ended.
+// ===========================================================================
+
+use crate::npc::rules::npc_slot_free;
+
+/// A move that started at `start` frees its slot exactly 200 ms later, not a millisecond sooner.
+/// kills: `>` for `>=` (200 ms wrongly held); a bound other than 200 (199 ms free, or 200 ms
+/// held); the two arguments swapped; a rule that ignores `now` or always answers one way.
+#[test]
+fn npc_slot_free_opens_exactly_200_ms_after_the_move_started_wr261204_z2() {
+    let start = 1_750_000_000_037i64;
+    assert!(
+        !npc_slot_free(Millis(start), Millis(start)),
+        "the move's own instant: its slot is held"
+    );
+    assert!(
+        !npc_slot_free(Millis(start), Millis(start + 199)),
+        "199 ms after the start: its slot is held"
+    );
+    assert!(
+        npc_slot_free(Millis(start), Millis(start + 200)),
+        "200 ms after the start: its slot has ended"
+    );
+    assert!(
+        npc_slot_free(Millis(start), Millis(start + 201)),
+        "201 ms after the start: its slot has ended"
+    );
+    assert!(
+        npc_slot_free(Millis(start), Millis(start + 1000)),
+        "a second after the start: its slot has ended"
+    );
+}
+
+/// A row whose move started at 0 is free at any real tick time, and from 200 ms on.
+/// kills: a start of 0 read as "a slot that never ends"; `>` for `>=`; a bound other than 200.
+#[test]
+fn npc_slot_free_is_true_for_a_row_whose_move_started_at_zero_wr261204_z2() {
+    assert!(
+        npc_slot_free(Millis(0), Millis(1_750_000_000_037)),
+        "a real tick time"
+    );
+    assert!(npc_slot_free(Millis(0), Millis(200)), "exactly 200 ms");
+    assert!(!npc_slot_free(Millis(0), Millis(199)), "199 ms");
+}
+
+/// A move that starts after `now` holds its slot, however far after.
+/// kills: an absolute difference (`abs_diff`), a wrapping subtraction (`i64::MIN - 1` wraps to
+/// `i64::MAX`), a comparison that admits a negative difference.
+#[test]
+fn npc_slot_free_is_false_when_now_is_before_the_move_started_wr261204_z2() {
+    let start = 1_750_000_000_037i64;
+    for ahead in [1i64, 199, 200, 201, 1000, start] {
+        assert!(
+            !npc_slot_free(Millis(start), Millis(start - ahead)),
+            "now {ahead} ms before the move's start: its slot is held"
+        );
+    }
+    assert!(
+        !npc_slot_free(Millis(1), Millis(i64::MIN)),
+        "now at i64::MIN, the move at 1: the true difference is far below 200"
+    );
+}
+
+/// Pairs at the ends of `i64` answer by the true difference and never panic.
+/// kills: a plain `-` (an overflow panic under debug assertions); a wrapping `-` (the wrong
+/// answer once the difference leaves `i64`).
+#[test]
+fn npc_slot_free_saturates_at_the_i64_extremes_wr261204_z2() {
+    assert!(npc_slot_free(Millis(i64::MIN), Millis(i64::MAX)));
+    assert!(npc_slot_free(Millis(-1), Millis(i64::MAX)));
+    assert!(!npc_slot_free(Millis(i64::MAX), Millis(i64::MIN)));
+    assert!(!npc_slot_free(Millis(i64::MAX), Millis(-1)));
+    assert!(!npc_slot_free(Millis(i64::MAX), Millis(i64::MAX)));
+    assert!(!npc_slot_free(Millis(i64::MIN), Millis(i64::MIN)));
+    assert!(!npc_slot_free(Millis(i64::MIN), Millis(i64::MIN + 199)));
+    assert!(npc_slot_free(Millis(i64::MIN), Millis(i64::MIN + 200)));
+    assert!(!npc_slot_free(Millis(i64::MAX - 199), Millis(i64::MAX)));
+    assert!(npc_slot_free(Millis(i64::MAX - 200), Millis(i64::MAX)));
+}
+
+proptest! {
+    /// For any pair of times the rule is the exact difference compared with 200 ms.
+    /// kills: arithmetic that wraps or panics anywhere in `i64`; a bound other than 200.
+    #[test]
+    fn npc_slot_free_matches_the_exact_difference_for_any_pair_wr261204_z2(
+        last in any::<i64>(),
+        now in any::<i64>(),
+    ) {
+        let exact = i128::from(now) - i128::from(last) >= 200;
+        prop_assert_eq!(
+            npc_slot_free(Millis(last), Millis(now)),
+            exact,
+            "last={} now={}",
+            last,
+            now
+        );
+    }
+
+    /// Near the slot's end the rule is the exact difference compared with STEP_MS.
+    /// kills: `>` for `>=`; a bound off by a few milliseconds either way.
+    #[test]
+    fn npc_slot_free_matches_the_exact_difference_near_the_slot_end_wr261204_z2(
+        last in (i64::MIN / 2)..(i64::MAX / 2),
+        offset in -1_000i64..1_000,
+    ) {
+        let now = last + offset;
+        prop_assert_eq!(
+            npc_slot_free(Millis(last), Millis(now)),
+            offset >= STEP_MS,
+            "last={} offset={}",
+            last,
+            offset
+        );
+    }
+}

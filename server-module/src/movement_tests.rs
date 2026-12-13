@@ -6727,6 +6727,395 @@ mod nh {
     }
 
     // -----------------------------------------------------------------------
+    // An NPC's step as the tick publishes it: dated at its slot start (the
+    // tick's time), stamped with the write, never held, at most one a second,
+    // and never a second step inside the slot of the first.
+    // -----------------------------------------------------------------------
+
+    /// The first tick `T0 + k * 200 + offset` (k < 400) on which NPC `npc`, standing on `home`
+    /// facing `facing`, is due and steps, while the tick `gap` ms later is due and the NPC's
+    /// decision from the tile it reached is a step; returned with that tile and facing.
+    fn wander_two_step_ticks(
+        npc: u64,
+        home: game_core::TilePos,
+        facing: Direction,
+        offset: i64,
+        gap: i64,
+    ) -> (i64, (i32, i32, Direction)) {
+        (0..400i64)
+            .map(|k| T0 + k * 200 + offset)
+            .find_map(|n| {
+                if !qf5_due(npc, n) || !qf5_due(npc, n + gap) {
+                    return None;
+                }
+                qf5_decision(home, facing, npc, home, n)?;
+                let reached = qf5_expected(home, facing, npc, home, n);
+                let from = game_core::TilePos {
+                    x: reached.0,
+                    y: reached.1,
+                };
+                qf5_decision(from, reached.2, npc, home, n + gap).map(|_| (n, reached))
+            })
+            .expect("a due tick on which the NPC steps, and steps again from the tile it reached")
+    }
+
+    /// Over 6 s of ticks 200 ms apart, off the 200 ms grid, two NPCs with different phases on
+    /// one fixture, their rows seeded with stamps no tick carries: every tick leaves each NPC
+    /// where the cadence rule says; a tick that changes an NPC's tile is a due tick and publishes
+    /// the step with `move_started_at_ms` and `written_at_ms` at that tick's time and `held`
+    /// false; one NPC's steps are at least 1000 ms apart.
+    ///
+    /// kills: the `npc_step_due` gate dropped; the counter taken from a count of ticks instead of
+    /// the clock; the step stamped with a stale or zero time; the row written without `stamped`;
+    /// `held` set true on a step; a slot guard that blocks a due step a second after the last.
+    #[test]
+    fn nh_npc_steps_are_published_at_their_slot_start_and_not_held_wr261204_z2() {
+        let (home_first, home_second) = qf5_homes();
+        // 901 % 5 == 1 and 902 % 5 == 2: the two step on different ticks.
+        let npcs = [(901u64, home_first), (902u64, home_second)];
+        let fx = fixture();
+        let q = qf5_world(&fx);
+        for &(id, home) in &npcs {
+            q.npcs.seed(&qf5_npc_row(id, home));
+            q.w.chars.seed(&p1_seeded(qf5_char(id, home)));
+        }
+        p1_bystander(&q.w, QF5_ZONE);
+        let mut last_step: [Option<i64>; 2] = [None, None];
+        let mut steps = 0usize;
+        let mut spaced = 0usize;
+        for k in 0..30i64 {
+            let now = T0 + k * 200 + 37;
+            let before: Vec<Character> = npcs.iter().map(|&(id, _)| q.w.character(id)).collect();
+            p1_tick(&fx, QF5_ZONE, now);
+            for (n, &(id, home)) in npcs.iter().enumerate() {
+                let was = &before[n];
+                let after = q.w.character(id);
+                let from = game_core::TilePos {
+                    x: was.tile_x,
+                    y: was.tile_y,
+                };
+                assert_eq!(
+                    qf5_pos(&after),
+                    qf5_expected(from, was.facing, id, home, now),
+                    "NPC {id}, tick {k}: the stored row follows the cadence-gated rule"
+                );
+                if (after.tile_x, after.tile_y) == (was.tile_x, was.tile_y) {
+                    continue;
+                }
+                assert!(
+                    qf5_due(id, now),
+                    "NPC {id}, tick {k}: its tile changed on a tick that is not due"
+                );
+                assert_eq!(
+                    (after.move_started_at_ms, after.written_at_ms, after.held),
+                    (now, now, false),
+                    "NPC {id}, tick {k}: the step is dated at the tick, stamped with it, not held"
+                );
+                if let Some(prev) = last_step[n] {
+                    assert!(
+                        now - prev >= 1000,
+                        "NPC {id}: steps at {prev} and {now} are less than 1000 ms apart"
+                    );
+                    spaced += 1;
+                }
+                last_step[n] = Some(now);
+                steps += 1;
+            }
+        }
+        assert!(
+            steps >= 2,
+            "the NPCs must step at least twice; stepped {steps} times"
+        );
+        assert!(
+            spaced >= 1,
+            "one NPC must step twice, so the spacing is checked; {spaced} pairs"
+        );
+    }
+
+    /// The tick after an NPC's step writes its row Idle on the step's tile with the step's
+    /// `move_started_at_ms`, stamped with that tick's time and not held; the tick after that
+    /// writes no `character` row and leaves the NPC's row as it was.
+    ///
+    /// kills: the Idle normalisation restamping `move_started_at_ms`; the normalisation written
+    /// without `stamped`; `held` set true by it; the normalisation rewriting an Idle row on every
+    /// tick, stamped or not.
+    #[test]
+    fn nh_the_tick_after_an_npc_step_writes_it_idle_once_wr261204_z2() {
+        const NPC: u64 = 901;
+        let (home, _) = qf5_homes();
+        let step_at = sr10_stepping_now(NPC, home);
+        let idle_at = step_at + 200;
+        let quiet_at = step_at + 400;
+        assert!(
+            !qf5_due(NPC, idle_at) && !qf5_due(NPC, quiet_at),
+            "PRECONDITION: neither later tick is due"
+        );
+        let fx = fixture();
+        let q = qf5_world(&fx);
+        q.npcs.seed(&qf5_npc_row(NPC, home));
+        q.w.chars.seed(&p1_seeded(Character {
+            facing: Direction::East,
+            ..qf5_char(NPC, home)
+        }));
+        p1_bystander(&q.w, QF5_ZONE);
+
+        p1_tick(&fx, QF5_ZONE, step_at);
+        let stepped = q.w.character(NPC);
+        assert_ne!(
+            (stepped.tile_x, stepped.tile_y),
+            (home.x, home.y),
+            "PRECONDITION: the NPC stepped"
+        );
+        assert_eq!(
+            stepped.action,
+            ActionState::Walking,
+            "PRECONDITION: a step leaves the row Walking"
+        );
+
+        p1_tick(&fx, QF5_ZONE, idle_at);
+        let idle = q.w.character(NPC);
+        assert_eq!(
+            fx.writes_to("character"),
+            1,
+            "the NPC's row alone is written"
+        );
+        assert_eq!(
+            (
+                idle.tile_x,
+                idle.tile_y,
+                idle.facing,
+                idle.action,
+                idle.move_started_at_ms,
+                idle.written_at_ms,
+                idle.held
+            ),
+            (
+                stepped.tile_x,
+                stepped.tile_y,
+                stepped.facing,
+                ActionState::Idle,
+                stepped.move_started_at_ms,
+                idle_at,
+                false
+            ),
+            "Idle on the step's tile, the step's slot start kept, stamped with this tick"
+        );
+
+        p1_tick(&fx, QF5_ZONE, quiet_at);
+        assert_eq!(
+            fx.writes_to("character"),
+            0,
+            "an Idle NPC on a tick that is not due is not written"
+        );
+        assert_eq!(
+            to_vec(&q.w.character(NPC)).unwrap(),
+            to_vec(&idle).unwrap(),
+            "the NPC's row is unchanged"
+        );
+    }
+
+    /// Two due ticks in one 200 ms counter, the NPC's decision a step from both the tile it
+    /// starts on and the tile the first step reaches: the first tick steps it, and the second,
+    /// 190 ms later and inside the first step's slot, leaves its tile, facing and
+    /// `move_started_at_ms` as the first left them.
+    ///
+    /// kills: the slot guard dropped (two steps 190 ms apart, their slots overlapping).
+    #[test]
+    fn nh_an_npc_does_not_step_twice_in_one_slot_wr261204_z2() {
+        const NPC: u64 = 901;
+        let (home, _) = qf5_homes();
+        let (first_at, reached) = wander_two_step_ticks(NPC, home, Direction::East, 0, 190);
+        let second_at = first_at + 190;
+        assert_eq!(
+            qf5_tick_of(first_at),
+            qf5_tick_of(second_at),
+            "PRECONDITION: both ticks fall in one counter"
+        );
+        let from = game_core::TilePos {
+            x: reached.0,
+            y: reached.1,
+        };
+        assert_ne!(
+            qf5_expected(from, reached.2, NPC, home, second_at),
+            reached,
+            "PRECONDITION: the cadence rule alone would step the NPC again on the second tick"
+        );
+        let fx = fixture();
+        let q = qf5_world(&fx);
+        q.npcs.seed(&qf5_npc_row(NPC, home));
+        q.w.chars.seed(&p1_seeded(Character {
+            facing: Direction::East,
+            ..qf5_char(NPC, home)
+        }));
+        p1_bystander(&q.w, QF5_ZONE);
+
+        p1_tick(&fx, QF5_ZONE, first_at);
+        let stepped = q.w.character(NPC);
+        assert_eq!(
+            (qf5_pos(&stepped), stepped.move_started_at_ms),
+            (reached, first_at),
+            "PRECONDITION: the first tick steps the NPC"
+        );
+
+        p1_tick(&fx, QF5_ZONE, second_at);
+        let after = q.w.character(NPC);
+        assert_eq!(
+            (
+                after.tile_x,
+                after.tile_y,
+                after.facing,
+                after.move_started_at_ms
+            ),
+            (reached.0, reached.1, reached.2, first_at),
+            "a tick 190 ms after the NPC's step, inside its slot, does not step it again"
+        );
+        assert!(!after.held, "an NPC's row is never held");
+    }
+
+    /// An NPC that stepped is stepped again by its next due tick, 1000 ms later, with no tick
+    /// between: that tick first writes the row Idle (stamping it with the tick's time), and the
+    /// step follows, dated and stamped at the tick, not held.
+    ///
+    /// kills: the slot guard reading `written_at_ms` instead of `move_started_at_ms` (the Idle
+    /// write of the same tick stamps it with the tick's time); a guard that never admits a second
+    /// step.
+    #[test]
+    fn nh_a_due_npc_steps_again_once_its_slot_has_ended_wr261204_z2() {
+        const NPC: u64 = 901;
+        let (home, _) = qf5_homes();
+        let (first_at, reached) = wander_two_step_ticks(NPC, home, Direction::East, 37, 1000);
+        let next_at = first_at + 1000;
+        let from = game_core::TilePos {
+            x: reached.0,
+            y: reached.1,
+        };
+        let want = qf5_expected(from, reached.2, NPC, home, next_at);
+        assert_ne!(
+            (want.0, want.1),
+            (reached.0, reached.1),
+            "PRECONDITION: the cadence rule steps the NPC on the next due tick"
+        );
+        let fx = fixture();
+        let q = qf5_world(&fx);
+        q.npcs.seed(&qf5_npc_row(NPC, home));
+        q.w.chars.seed(&p1_seeded(Character {
+            facing: Direction::East,
+            ..qf5_char(NPC, home)
+        }));
+        p1_bystander(&q.w, QF5_ZONE);
+
+        p1_tick(&fx, QF5_ZONE, first_at);
+        let stepped = q.w.character(NPC);
+        assert_eq!(
+            (qf5_pos(&stepped), stepped.action),
+            (reached, ActionState::Walking),
+            "PRECONDITION: the first tick steps the NPC and leaves it Walking"
+        );
+
+        p1_tick(&fx, QF5_ZONE, next_at);
+        let after = q.w.character(NPC);
+        assert_eq!(
+            (
+                qf5_pos(&after),
+                after.move_started_at_ms,
+                after.written_at_ms,
+                after.held
+            ),
+            (want, next_at, next_at, false),
+            "the next due tick steps the NPC, dated and stamped at that tick"
+        );
+    }
+
+    /// An NPC outside its wander radius whose way home is a wall bumps on each due tick: its
+    /// tile stays, it faces the wall, Idle, and the row is stamped as a step is
+    /// (`move_started_at_ms` and `written_at_ms` at the tick's time, `held` false); a tick that
+    /// is not due writes no `character` row.
+    ///
+    /// kills: a bump dated with a stale or zero time or written without `stamped`; `held` set
+    /// true on a bump; the `npc_step_due` gate dropped (a write on a tick that is not due); the
+    /// Idle normalisation rewriting an Idle row on every tick.
+    #[test]
+    fn nh_an_npc_bumping_a_wall_is_stamped_like_a_step_and_not_held_wr261204_z2() {
+        const NPC: u64 = 901;
+        let zone_maps = crate::content_cache::cached_zone_maps().expect("shipped zone maps");
+        let map = game_core::map_for(QF5_ZONE, zone_maps).expect("zone 0 map");
+        let dirs = [
+            Direction::North,
+            Direction::South,
+            Direction::East,
+            Direction::West,
+        ];
+        let (stand, wall_dir) = (0..map.height)
+            .flat_map(|y| (0..map.width).map(move |x| game_core::TilePos { x, y }))
+            .filter(|&p| map.is_walkable(p) && map.warp_at(p).is_none())
+            .find_map(|p| {
+                dirs.iter()
+                    .copied()
+                    .find(|&d| !map.is_walkable(p.step(d)))
+                    .map(|d| (p, d))
+            })
+            .expect("zone 0 has an open tile beside a wall");
+        // Three tiles beyond the wall: outside radius 2, straight along the wall's direction.
+        let home = stand.step(wall_dir).step(wall_dir).step(wall_dir);
+        let nows: Vec<i64> = (0..10i64).map(|k| T0 + k * 200 + 37).collect();
+        for &n in &nows {
+            assert_eq!(
+                qf5_decision(stand, Direction::South, NPC, home, n),
+                Some(wall_dir),
+                "PRECONDITION: the NPC heads home into the wall at {n}"
+            );
+        }
+        let fx = fixture();
+        let q = qf5_world(&fx);
+        q.npcs.seed(&qf5_npc_row(NPC, home));
+        q.w.chars.seed(&p1_seeded(qf5_char(NPC, stand)));
+        p1_bystander(&q.w, QF5_ZONE);
+        let mut bumps = 0usize;
+        for &now in &nows {
+            let before = q.w.character(NPC);
+            p1_tick(&fx, QF5_ZONE, now);
+            let after = q.w.character(NPC);
+            if qf5_due(NPC, now) {
+                bumps += 1;
+                assert_eq!(
+                    (
+                        after.tile_x,
+                        after.tile_y,
+                        after.facing,
+                        after.action,
+                        after.move_started_at_ms,
+                        after.written_at_ms,
+                        after.held
+                    ),
+                    (
+                        stand.x,
+                        stand.y,
+                        wall_dir,
+                        ActionState::Idle,
+                        now,
+                        now,
+                        false
+                    ),
+                    "a due tick at {now}: the bump keeps the tile and is stamped with the tick"
+                );
+                assert_eq!(fx.writes_to("character"), 1, "the bump is written at {now}");
+            } else {
+                assert_eq!(
+                    fx.writes_to("character"),
+                    0,
+                    "a tick that is not due writes nothing at {now}"
+                );
+                assert_eq!(
+                    to_vec(&after).unwrap(),
+                    to_vec(&before).unwrap(),
+                    "a tick that is not due leaves the row at {now}"
+                );
+            }
+        }
+        assert_eq!(bumps, 2, "ten ticks hold exactly two due ticks");
+    }
+
+    // -----------------------------------------------------------------------
     // SR10 — a zone with no player's character in it does no work.
     //
     // A zone's `movement_tick_schedule` row exists only while a player's
