@@ -1,0 +1,194 @@
+// The per-walk row of the overnight experiment (docs/net-experiment.md, "The run directory"):
+// its columns, which measures a walk counts for, the append-only line format, and the
+// histogram a walk's replay lateness is kept as.
+
+const col = (name, type, unit, nullable, meaning) =>
+  Object.freeze({ name, type, unit, nullable, meaning });
+const S = 'string';
+const I = 'integer';
+const N = 'number';
+const B = 'boolean';
+const J = 'json';
+
+/** Every column of `rows.jsonl`, in the order a line is written. `schema.json` is this list. */
+export const ROW_SCHEMA = Object.freeze([
+  col('run_id', S, '', false, 'The run directory the row belongs to.'),
+  col('stage', S, '', false, 's1, s2, or cal for the calibration.'),
+  col('part', S, '', false, 'The part of the stage: calib, press, turn, stall, switch, pilot, agree or mix.'),
+  col('slot', I, '', false, 'The slot the cell ran in.'),
+  col('lane', I, '', false, 'The lane the cell ran in.'),
+  col('cell', S, '', false, 'The cell id.'),
+  col('variant', S, '', false, 'P75, P90 or P95.'),
+  col('percentile', I, '', false, 'The DELTA_PERCENTILE the pages ran.'),
+  col('link', S, '', false, 'The link both pages were routed through.'),
+  col('split', S, '', false, 'tuning or heldOut.'),
+  col('trace_sha256_up', S, '', true, 'SHA-256 of the uplink trace file; null for a link with no trace.'),
+  col('trace_sha256_down', S, '', true, 'SHA-256 of the downlink trace file; null for a link with no trace.'),
+  col('pass', I, '', false, 'The pass, 1 or 2.'),
+  col('rate_hz', I, 'Hz', false, 'The frame rate of both pages, 60 or 30.'),
+  col('walk_k', I, '', false, 'The walk index; negative for a warm-up walk.'),
+  col('seed', I, '', false, "The seed of the walk's own draws; 0 for a protocol walk."),
+  col('attempt', I, '', false, 'Which start of the cell wrote the row; above 1 after a restart.'),
+  col('warmup', B, '', false, 'A warm-up walk: in no countable set.'),
+  col('protocol', S, '', false, 'mix, press or turn.'),
+  col('cls', S, '', false, "The pattern's class, or protocol."),
+  col('steps', I, 'tiles', false, 'The planned path length.'),
+  col('turn_kinds', J, 'degrees', false, 'One entry per corner: 90 or 180.'),
+  col('start_facing', S, '', false, 'The facing A starts the walk with.'),
+  col('pause_regime', S, '', true, 'quick or real for a stop-go walk; null otherwise.'),
+  col('release_phase', N, 'steps', true, 'The phase of a step the last release was planned at.'),
+  col('stall', S, '', true, "The stall row's kind; null outside the stall rows."),
+  col('off_plan', B, '', false, "A's predicted tiles differ from the planned path's, or the page aborted."),
+  col('aborted', B, '', false, 'The page let go of every key off the planned path.'),
+  col('reposition_steps', I, 'steps', false, 'Hook steps and taps A made before the lead-in to reach its start and facing.'),
+  col('c_first_px', B, '', false, 'Counts for the first pixel.'),
+  col('c_stop', B, '', false, 'Counts for the overshoot, recoil and settle-back at the stop.'),
+  col('c_standstill', B, '', false, 'Counts for stand-stills.'),
+  col('c_turns', B, '', false, 'Its turns count for turn overshoots and recoils.'),
+  col('c_interior', B, '', false, 'Its interior stop counts for interior-stop recoils.'),
+  col('keydown_epoch_ms', N, 'ms', false, 'The first keydown on the wall clock.'),
+  col('first_key_trace_ms', N, 'ms', false, 'The first keydown, from the startWalk instant.'),
+  col('stop_trace_ms', N, 'ms', true, 'The last key release, from the startWalk instant.'),
+  col('carried_ms', N, 'ms', false, 'How long a message queued before startWalk could hold the first ones.'),
+  col('interior_stop_sent', B, '', true, 'The server published a StopReleased event for the interior stop.'),
+  col('first_px_ms', N, 'ms', true, 'First keydown to B first drawing the walker a pixel off its rest tile.'),
+  col('overshoot_px', N, 'px', true, 'Furthest drawn point past the last tile along the last leg.'),
+  col('stop_recoil_runs_3px', I, '', true, 'Backward runs of 3 px or more after the last release.'),
+  col('stop_recoil_runs_8px', I, '', true, 'Backward runs of 8 px or more after the last release.'),
+  col('stop_recoil_max_px', N, 'px', true, 'The longest backward run after the last release.'),
+  col('settle_back_px', N, 'px', true, 'Backward movement after the furthest drawn point.'),
+  col('release_to_rest_ms', N, 'ms', true, 'Last release to B at rest.'),
+  col('a_release_to_rest_ms', N, 'ms', true, "Last release to A's own avatar at rest."),
+  col('turns', I, '', true, 'Corners of the path.'),
+  col('turn_overshoots', I, '', true, 'Corners drawn 1 px or more past along the incoming leg.'),
+  col('turn_overshoot_max_px', N, 'px', true, 'The largest of them.'),
+  col('turn_recoils_3px', I, '', true, 'Backward runs of 3 px or more on an incoming leg after its turn keydown.'),
+  col('turn_recoils_8px', I, '', true, 'The same of 8 px or more.'),
+  col('interior_stops', I, '', true, 'Interior stops of the path: 0 or 1.'),
+  col('interior_recoils_3px', I, '', true, 'Backward runs of 3 px or more at the interior stop.'),
+  col('standstills_50', I, '', true, 'Stands of 50 ms or more in B\'s window.'),
+  col('standstills_100', I, '', true, 'Stands of 100 ms or more in B\'s window.'),
+  col('a_standstills_50', I, '', true, "The same on A's own screen."),
+  col('a_standstills_100', I, '', true, "The same on A's own screen."),
+  col('excess_50', I, '', true, "B's stands of 50 ms or more less A's own, 0 at least."),
+  col('excess_100', I, '', true, "B's stands of 100 ms or more less A's own, 0 at least."),
+  col('standstill_max_ms', N, 'ms', true, "The longest stand in B's window."),
+  col('window_tiles', I, 'tiles', true, 'The stand-still window: the path length less one tile.'),
+  col('slews', I, '', true, "Times B's branch changed to slew."),
+  col('places', I, '', true, "Times B's branch changed to place."),
+  col('straight_moves', I, '', true, 'Drawn straight moves.'),
+  col('compressed_moves', I, '', true, 'Straight moves of 180 ms or less.'),
+  col('delta_keydown_ms', N, 'ms', true, 'Delta at the first keydown.'),
+  col('delta_median_ms', N, 'ms', true, 'Median Delta from the first keydown to rest.'),
+  col('clock_err_max_ms', N, 'ms', true, "Largest distance of B's clock offset from Date.now() − performance.now()."),
+  col('long_frames_a', I, '', true, "A's frame gaps above one and a half nominal frames."),
+  col('long_frames_b', I, '', true, "B's frame gaps above one and a half nominal frames."),
+  col('frame_median_a_ms', N, 'ms', true, "A's median frame gap."),
+  col('frame_median_b_ms', N, 'ms', true, "B's median frame gap."),
+  col('frames_a', I, '', false, "Frames in A's recording."),
+  col('frames_b', I, '', false, "Frames in B's recording."),
+  col('stall_start_ms', N, 'ms', true, "The uplink freeze's start, from the first keydown."),
+  col('stall_ms', N, 'ms', true, 'The length of the uplink freeze.'),
+  col('withdraw_px', N, 'px', true, 'The longest backward run B drew from the freeze\'s start to rest.'),
+  col('withdraw_start_ms', N, 'ms', true, 'The start of the first backward run of 3 px or more, from the freeze\'s start.'),
+  col('since_switch_ms', N, 'ms', true, "The first keydown, from the moment the cell's delay was switched on."),
+  col('late_n', I, '', false, 'Messages the lanes delivered in the walk.'),
+  col('late_max_ms', N, 'ms', true, 'The largest replay lateness of them.'),
+  col('late_hist', J, '', false, 'Their lateness histogram (LATE_EDGES_MS, then one bin above).'),
+  col('msgs', J, '', false, 'Messages sent in the walk: [A up, A down, B up, B down].'),
+  col('clock_skew_a_ms', N, 'ms', false, "Date.now() less A's performance clock at the walk's start."),
+  col('clock_skew_b_ms', N, 'ms', false, "Date.now() less B's performance clock at the walk's start."),
+  col('clock_skew_drift_ms', N, 'ms', false, 'The largest change of either skew by the walk\'s end.'),
+  col('page_reloads', I, '', false, 'Reloads of either page since the cell started; must be 0.'),
+  col('load1', N, '', false, "The machine's 1-minute load average at the walk's start."),
+  col('wall_ms', N, 'ms', false, 'The walk from its repositioning to its row.'),
+]);
+
+const TYPE_OK = {
+  string: (v) => typeof v === 'string',
+  integer: (v) => Number.isSafeInteger(v),
+  number: (v) => typeof v === 'number' && Number.isFinite(v),
+  boolean: (v) => typeof v === 'boolean',
+  json: (v) => typeof v === 'object' && v !== null,
+};
+
+/** Which measures a walk counts for (docs/remote-timeline.md, "Measures on any path of the mix"). */
+export function countable(walk, { offPlan }) {
+  const counts = !walk.warmup && !offPlan;
+  const bump = walk.cls === 'bump';
+  return {
+    c_first_px: counts && !bump && walk.cls !== 'turn-walk',
+    c_stop: counts && !bump,
+    c_standstill: counts && !bump && walk.steps >= 2,
+    c_turns: counts && walk.turnKinds.length > 0,
+    c_interior: counts && walk.cls === 'stop-go-real',
+  };
+}
+
+/** Why a row does not fit the schema; empty when it does. */
+export function rowProblems(row) {
+  const problems = [];
+  const known = new Set(ROW_SCHEMA.map((c) => c.name));
+  for (const name of Object.keys(row)) {
+    if (!known.has(name)) problems.push(`${name}: not a column of the schema`);
+  }
+  for (const c of ROW_SCHEMA) {
+    if (!Object.hasOwn(row, c.name) || row[c.name] === undefined) {
+      problems.push(`${c.name}: missing`);
+      continue;
+    }
+    const v = row[c.name];
+    if (v === null) {
+      if (!c.nullable) problems.push(`${c.name}: null in a column that is never null`);
+    } else if (!TYPE_OK[c.type](v)) {
+      problems.push(`${c.name}: ${JSON.stringify(v) ?? String(v)} is not ${c.type}`);
+    }
+  }
+  return problems;
+}
+
+/** One line of `rows.jsonl`, its columns in the schema's order. */
+export function encodeRow(row) {
+  const problems = rowProblems(row);
+  if (problems.length > 0) throw new Error(`not a row:\n  ${problems.join('\n  ')}`);
+  return `${JSON.stringify(Object.fromEntries(ROW_SCHEMA.map((c) => [c.name, row[c.name]])))}\n`;
+}
+
+/**
+ * The rows of a `.jsonl` text. A last line with no newline (a write cut short) is not parsed
+ * and comes back as `tail`; the text without it is the repaired file.
+ */
+export function parseRows(text) {
+  const cut = text.lastIndexOf('\n') + 1;
+  const rows = text
+    .slice(0, cut)
+    .split('\n')
+    .filter((line) => line !== '')
+    .map((line) => JSON.parse(line));
+  return { rows, tail: text.slice(cut) };
+}
+
+/** The upper edges of the lateness histogram's bins, in ms; one more bin holds what is above. */
+export const LATE_EDGES_MS = Object.freeze([0.25, 0.5, 1, 1.5, 2, 3, 4, 6, 8, 12, 16, 32]);
+
+export function lateHistogram(latenessMs) {
+  const hist = new Array(LATE_EDGES_MS.length + 1).fill(0);
+  for (const v of latenessMs) {
+    const bin = LATE_EDGES_MS.findIndex((edge) => v <= edge);
+    hist[bin === -1 ? LATE_EDGES_MS.length : bin] += 1;
+  }
+  return hist;
+}
+
+/** The upper edge of the bin holding the 99th-percentile message, by nearest rank. */
+export function lateP99(hist) {
+  const total = hist.reduce((a, b) => a + b, 0);
+  if (total === 0) return null;
+  const rank = Math.ceil(0.99 * total);
+  let seen = 0;
+  for (const [i, n] of hist.entries()) {
+    seen += n;
+    if (seen >= rank) return LATE_EDGES_MS[i] ?? Number.POSITIVE_INFINITY;
+  }
+  return Number.POSITIVE_INFINITY;
+}

@@ -116,6 +116,19 @@ export interface ProfileLink {
   close(): void;
 }
 
+export interface UniformLane {
+  send(deliver: () => void): number;
+  pendingUntil(): number;
+  reseed(k: number): void;
+  close(): void;
+}
+
+export interface UniformLink {
+  lanes(): { up: UniformLane; down: UniformLane };
+  startWalk(k: number, atMs?: number): { k: number; atMs: number; carriedMs: number };
+  close(): void;
+}
+
 export interface RecordedFile {
   file: string;
   text: string;
@@ -144,6 +157,9 @@ export function walkOffsetMs(k: number, windowMs: number, durationMs: number): n
 export function createProfileLink(
   options: { profile: Pick<LoadedProfile, 'windowMs' | 'up' | 'down'> } & LaneClock,
 ): ProfileLink;
+export function createUniformLink(
+  options: { upMs: [number, number]; downMs: [number, number]; seed: number } & LaneClock,
+): UniformLink;
 export function generateTrace(spec: GeneratorSpec): string;
 export function regenerateTrace(text: string): string;
 export function profileSpecs(): { file: string; spec: GeneratorSpec }[];
