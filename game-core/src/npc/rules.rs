@@ -209,13 +209,16 @@ pub fn npc_step_due(npc_id: u64, tick: u64) -> bool {
     tick.wrapping_add(npc_id).is_multiple_of(NPC_STEP_TICKS)
 }
 
-/// True when the slot of an NPC's latest move has ended: `now` is at least
-/// [`STEP_MS`](crate::world::STEP_MS) after `last_move_started`. The server steps an NPC only
-/// then, so two movement ticks that fall in one cadence tick cannot give it two overlapping
-/// slots. False while `now` is before `last_move_started`.
+/// True when an NPC whose latest move started at `last_move_started` may start another at
+/// `now`: that move's slot (a step's, [`STEP_MS`](crate::world::STEP_MS)) has ended, or it ends
+/// later than `now + MAX_SLOT_LEAD_MS` and so was not dated by a clock that reads `now` (the
+/// rule [`next_slot`](crate::world::next_slot) applies to a player's previous slot). The
+/// server steps an NPC only then, so two movement ticks that share one value of the tick
+/// counter cannot give it two overlapping slots.
 #[must_use]
 pub fn npc_slot_free(last_move_started: Millis, now: Millis) -> bool {
-    now.0.saturating_sub(last_move_started.0) >= crate::world::STEP_MS
+    let end = last_move_started.0.saturating_add(crate::world::STEP_MS);
+    now.0 >= end || end > now.0.saturating_add(crate::world::MAX_SLOT_LEAD_MS)
 }
 
 /// True when `a` and `b` are within [`TALK_RANGE`](super::TALK_RANGE) tiles

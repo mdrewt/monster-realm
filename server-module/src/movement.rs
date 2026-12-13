@@ -1717,7 +1717,8 @@ pub fn movement_tick(ctx: &ReducerContext, sched: MovementTickSchedule) -> Resul
         let Some(mut ch) = ctx.db.character().entity_id().find(entity_id) else {
             continue;
         };
-        // One move a slot: a second tick inside the cadence tick that stepped the NPC waits.
+        // One move a slot: a tick that shares the tick counter's value with the tick that
+        // moved the NPC leaves it alone.
         if !npc_slot_free(Millis(ch.move_started_at_ms), now) {
             continue;
         }

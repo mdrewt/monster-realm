@@ -7115,6 +7115,53 @@ mod nh {
         assert_eq!(bumps, 2, "ten ticks hold exactly two due ticks");
     }
 
+    /// An NPC whose row carries a `move_started_at_ms` an hour after the tick's time (the host
+    /// clock running behind the stamp) still steps on a due tick whose decision is a step, and
+    /// the step is dated and stamped at the tick, not held.
+    ///
+    /// kills: a slot guard that holds the slot for any stamp in the future (the NPC frozen for
+    /// as long as the clock runs behind); a lead bound measured in hours.
+    #[test]
+    fn nh_an_npc_stamped_far_ahead_of_the_clock_still_steps_wr261204_z2() {
+        const NPC: u64 = 901;
+        let (home, _) = qf5_homes();
+        let step_at = sr10_stepping_now(NPC, home);
+        assert!(qf5_due(NPC, step_at), "PRECONDITION: the tick is due");
+        assert!(
+            qf5_decision(home, Direction::East, NPC, home, step_at).is_some(),
+            "PRECONDITION: the NPC's decision on the tick is a move"
+        );
+        let want = qf5_expected(home, Direction::East, NPC, home, step_at);
+        assert_ne!(
+            (want.0, want.1),
+            (home.x, home.y),
+            "PRECONDITION: the cadence rule moves the NPC off its tile"
+        );
+        let fx = fixture();
+        let q = qf5_world(&fx);
+        q.npcs.seed(&qf5_npc_row(NPC, home));
+        q.w.chars.seed(&Character {
+            facing: Direction::East,
+            move_started_at_ms: step_at + 3_600_000,
+            written_at_ms: step_at + 3_600_000,
+            ..qf5_char(NPC, home)
+        });
+        p1_bystander(&q.w, QF5_ZONE);
+
+        p1_tick(&fx, QF5_ZONE, step_at);
+        let after = q.w.character(NPC);
+        assert_eq!(
+            (
+                qf5_pos(&after),
+                after.move_started_at_ms,
+                after.written_at_ms,
+                after.held
+            ),
+            (want, step_at, step_at, false),
+            "the due tick steps the NPC, dated and stamped at the tick"
+        );
+    }
+
     // -----------------------------------------------------------------------
     // SR10 — a zone with no player's character in it does no work.
     //
