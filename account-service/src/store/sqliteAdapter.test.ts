@@ -2,6 +2,7 @@ import { generateKeyPairSync } from 'node:crypto';
 import { mkdtempSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import Provider, { type AdapterPayload } from 'oidc-provider';
@@ -801,5 +802,274 @@ describe('take removes a record and gives its payload only while it is live', ()
       expect([...givenToA, ...givenToB].sort()).toEqual([...ids].sort());
       expect(store.take(MODEL, ids[0]!)).toBeUndefined();
     });
+  });
+});
+
+describe('upsertIf writes only over the version it read', () => {
+  const FOREVER = 100 * 365 * 24 * 3600;
+
+  function tempDir(): string {
+    const dir = mkdtempSync(join(tmpdir(), 'store-cas-'));
+    dirs.push(dir);
+    return dir;
+  }
+
+  interface RawRow {
+    readonly model: string;
+    readonly id: string;
+    readonly payload: string;
+    readonly expires_at: number | null;
+    readonly consumed_at: number | null;
+    readonly grant_id: string | null;
+    readonly uid: string | null;
+    readonly user_code: string | null;
+  }
+
+  /** Every column of every row, read from the file by a connection of its own. */
+  function rawRows(path: string): RawRow[] {
+    const db = new DatabaseSync(path, { readOnly: true });
+    try {
+      return db
+        .prepare(
+          `SELECT model, id, payload, expires_at, consumed_at, grant_id, uid, user_code
+           FROM oidc_record ORDER BY model, id`,
+        )
+        .all()
+        .map((row) => ({ ...row })) as unknown as RawRow[];
+    } finally {
+      db.close();
+    }
+  }
+
+  // Calls upsertIf so that a synchronous throw and a rejection both arrive as a rejection.
+  function attempt(run: () => Promise<boolean>): Promise<boolean> {
+    return (async () => run())();
+  }
+
+  test('a write at the version it read lands, moves the lookups and keeps the record with no lifetime [RB157-STORE-WRITES-AT-VERSION]', async () => {
+    const adapter = open().adapter('DeviceCode');
+    const first = payload({ uid: 'u-old', userCode: 'UC-OLD', grantId: 'g-old', v: 1 });
+    const second = payload({ uid: 'u-new', userCode: 'UC-NEW', grantId: 'g-new', v: 2 });
+    await adapter.upsert('d1', first, 60);
+    const read = await adapter.findVersioned('d1');
+    expect(read?.payload).toEqual(first);
+
+    expect(await adapter.upsertIf('d1', second, read!.version)).toBe(true);
+    expect(await adapter.find('d1')).toEqual(second);
+    expect(await adapter.findByUid('u-new')).toEqual(second);
+    expect(await adapter.findByUid('u-old')).toBeUndefined();
+    expect(await adapter.findByUserCode('UC-NEW')).toEqual(second);
+    expect(await adapter.findByUserCode('UC-OLD')).toBeUndefined();
+    await adapter.revokeByGrantId('g-old');
+    expect(await adapter.find('d1')).toEqual(second);
+
+    const again = await adapter.findVersioned('d1');
+    expect(again?.payload).toEqual(second);
+    expect(again?.version).not.toBe(read!.version);
+
+    t = T0 + FOREVER;
+    expect(await adapter.find('d1')).toEqual(second);
+
+    await adapter.revokeByGrantId('g-new');
+    expect(await adapter.find('d1')).toBeUndefined();
+  });
+
+  test('a write from a version another write has replaced is refused and the other write stays [RB157-STORE-REFUSES-CHANGED]', async () => {
+    const adapter = open().adapter('Session');
+    await adapter.upsert('s1', payload({ uid: 'u-1', v: 1 }), undefined);
+    const stale = (await adapter.findVersioned('s1'))!.version;
+    await adapter.upsert('s1', payload({ uid: 'u-2', v: 2 }), undefined);
+
+    expect(await adapter.upsertIf('s1', payload({ uid: 'u-3', v: 3 }), stale)).toBe(false);
+    expect(await adapter.find('s1')).toEqual({ uid: 'u-2', v: 2 });
+    expect(await adapter.findByUid('u-2')).toEqual({ uid: 'u-2', v: 2 });
+    expect(await adapter.findByUid('u-1')).toBeUndefined();
+    expect(await adapter.findByUid('u-3')).toBeUndefined();
+
+    // A version read before a destroy creates nothing.
+    const beforeDestroy = (await adapter.findVersioned('s1'))!.version;
+    await adapter.destroy('s1');
+    expect(await adapter.upsertIf('s1', payload({ uid: 'u-4', v: 4 }), beforeDestroy)).toBe(false);
+    expect(await adapter.find('s1')).toBeUndefined();
+    expect(await adapter.findVersioned('s1')).toBeUndefined();
+    expect(await adapter.findByUid('u-4')).toBeUndefined();
+
+    // The version of one id does not open another id of the same model.
+    await adapter.upsert('x', payload({ v: 'x' }), undefined);
+    await adapter.upsert('y', payload({ v: 'y' }), undefined);
+    const ofX = (await adapter.findVersioned('x'))!.version;
+    expect(await adapter.upsertIf('y', payload({ v: 'z' }), ofX)).toBe(false);
+    expect(await adapter.find('y')).toEqual({ v: 'y' });
+    expect(await adapter.find('x')).toEqual({ v: 'x' });
+  });
+
+  test('a write over a version upsertIf itself replaced is refused', async () => {
+    const adapter = open().adapter('Session');
+    await adapter.upsertIf('s1', payload({ v: 1 }), undefined);
+    const read = (await adapter.findVersioned('s1'))!.version;
+    expect(await adapter.upsertIf('s1', payload({ v: 2 }), read)).toBe(true);
+    expect(await adapter.upsertIf('s1', payload({ v: 3 }), read)).toBe(false);
+    expect(await adapter.find('s1')).toEqual({ v: 2 });
+  });
+
+  test('a write for an absent record lands once, and replaces an expired one as a fresh live record [RB157-STORE-INSERT-IF-ABSENT]', async () => {
+    const adapter = open().adapter('AuthorizationCode');
+    expect(await adapter.upsertIf('c1', payload({ uid: 'u-1', v: 1 }), undefined)).toBe(true);
+    expect(await adapter.find('c1')).toEqual({ uid: 'u-1', v: 1 });
+    expect(await adapter.upsertIf('c1', payload({ uid: 'u-2', v: 2 }), undefined)).toBe(false);
+    expect(await adapter.find('c1')).toEqual({ uid: 'u-1', v: 1 });
+    expect(await adapter.findByUid('u-2')).toBeUndefined();
+
+    // An expired record, consumed while live, counts as absent.
+    await adapter.upsert('c2', payload({ uid: 'u-old', v: 'old' }), 10);
+    t = T0 + 5;
+    await adapter.consume('c2');
+    t = T0 + 10;
+    expect(await adapter.find('c2')).toBeUndefined();
+    expect(await adapter.upsertIf('c2', payload({ uid: 'u-fresh', v: 'fresh' }), undefined)).toBe(
+      true,
+    );
+    expect(await adapter.find('c2')).toEqual({ uid: 'u-fresh', v: 'fresh' });
+    expect(await adapter.findByUid('u-fresh')).toEqual({ uid: 'u-fresh', v: 'fresh' });
+    expect(await adapter.findByUid('u-old')).toBeUndefined();
+
+    t = T0 + FOREVER;
+    expect(await adapter.find('c1')).toEqual({ uid: 'u-1', v: 1 });
+    expect(await adapter.find('c2')).toEqual({ uid: 'u-fresh', v: 'fresh' });
+  });
+
+  test('the version is the record as stored, whatever its spacing and key order', async () => {
+    const path = join(tempDir(), 'account.sqlite');
+    const adapter = open(path).adapter('Session');
+    const db = new DatabaseSync(path);
+    try {
+      db.prepare(
+        `INSERT INTO oidc_record (model, id, payload, expires_at, consumed_at, grant_id, uid, user_code)
+         VALUES ('Session', 'raw', ?, NULL, NULL, NULL, NULL, NULL)`,
+      ).run('{ "b": 1,  "a": 2 }');
+    } finally {
+      db.close();
+    }
+    const read = await adapter.findVersioned('raw');
+    expect(read?.payload).toEqual({ b: 1, a: 2 });
+    expect(await adapter.upsertIf('raw', payload({ a: 3 }), read!.version)).toBe(true);
+    expect(await adapter.find('raw')).toEqual({ a: 3 });
+  });
+
+  test('the same id in two models: a version writes only its own model and never opens the other', async () => {
+    const path = join(tempDir(), 'account.sqlite');
+    const store = open(path);
+    const sessions = store.adapter('Session');
+    const grants = store.adapter('Grant');
+    await sessions.upsert('same', payload({ m: 'session' }), undefined);
+    await grants.upsert('same', payload({ m: 'grant' }), undefined);
+    const grantRow = (): RawRow | undefined =>
+      rawRows(path).find((row) => row.model === 'Grant' && row.id === 'same');
+    const grantBefore = grantRow();
+    const ofSession = (await sessions.findVersioned('same'))!.version;
+
+    expect(await grants.upsertIf('same', payload({ m: 'crossed' }), ofSession)).toBe(false);
+    expect(grantRow()).toEqual(grantBefore);
+    expect(await sessions.find('same')).toEqual({ m: 'session' });
+
+    expect(await sessions.upsertIf('same', payload({ m: 'session 2' }), ofSession)).toBe(true);
+    expect(await sessions.find('same')).toEqual({ m: 'session 2' });
+    expect(grantRow()).toEqual(grantBefore);
+    expect(await grants.find('same')).toEqual({ m: 'grant' });
+  });
+
+  test('a version read while live does not write once the record has expired, at its expiry second', async () => {
+    const adapter = open().adapter('Session');
+    await adapter.upsert('e1', payload({ v: 1 }), 10);
+    const read = (await adapter.findVersioned('e1'))!.version;
+    t = T0 + 10;
+    expect(await adapter.upsertIf('e1', payload({ v: 2 }), read)).toBe(false);
+    expect(await adapter.find('e1')).toBeUndefined();
+    expect(await adapter.findVersioned('e1')).toBeUndefined();
+    t = T0 + FOREVER;
+    expect(await adapter.find('e1')).toBeUndefined();
+  });
+
+  test('a write at its version over a record that had a lifetime leaves it with none', async () => {
+    const adapter = open().adapter('Session');
+    await adapter.upsert('l1', payload({ v: 1 }), 10);
+    const read = (await adapter.findVersioned('l1'))!.version;
+    expect(await adapter.upsertIf('l1', payload({ v: 2 }), read)).toBe(true);
+    t = T0 + 10;
+    expect(await adapter.find('l1')).toEqual({ v: 2 });
+    t = T0 + FOREVER;
+    expect(await adapter.find('l1')).toEqual({ v: 2 });
+  });
+
+  test('a refused write leaves every column of the row as it was', async () => {
+    const path = join(tempDir(), 'account.sqlite');
+    const adapter = open(path).adapter('DeviceCode');
+    await adapter.upsert('d1', payload({ uid: 'u-1', userCode: 'UC-1', grantId: 'g-1' }), 600);
+    const stale = (await adapter.findVersioned('d1'))!.version;
+    await adapter.upsert('d1', payload({ uid: 'u-2', userCode: 'UC-2', grantId: 'g-2' }), 300);
+    t = T0 + 4;
+    await adapter.consume('d1');
+    const before = rawRows(path);
+    expect(before).toHaveLength(1);
+
+    const changed = payload({ uid: 'u-3', userCode: 'UC-3', grantId: 'g-3' });
+    expect(await adapter.upsertIf('d1', changed, stale)).toBe(false);
+    expect(rawRows(path)).toEqual(before);
+    expect(await adapter.upsertIf('d1', changed, undefined)).toBe(false);
+    expect(rawRows(path)).toEqual(before);
+  });
+
+  test.each([
+    ['null', null],
+    ['a string', 'text'],
+    ['a number', 5],
+  ])('a payload that is %s rejects with a TypeError and writes nothing', async (_name, bad) => {
+    const adapter = open().adapter('Session');
+    await expect(
+      attempt(() => adapter.upsertIf('fresh', bad as unknown as AdapterPayload, undefined)),
+    ).rejects.toBeInstanceOf(TypeError);
+    expect(await adapter.find('fresh')).toBeUndefined();
+
+    await adapter.upsert('kept', payload({ v: 1 }), undefined);
+    const read = (await adapter.findVersioned('kept'))!.version;
+    await expect(
+      attempt(() => adapter.upsertIf('kept', bad as unknown as AdapterPayload, read)),
+    ).rejects.toBeInstanceOf(TypeError);
+    expect(await adapter.find('kept')).toEqual({ v: 1 });
+    expect(await adapter.upsertIf('kept', payload({ v: 2 }), read)).toBe(true);
+  });
+
+  test('findVersioned gives what find gives, a consume mark included, and nothing for an expired or absent record', async () => {
+    const store = open();
+    const adapter = store.adapter('AuthorizationCode');
+    await adapter.upsert('c1', payload({ uid: 'u-1', a: 1 }), 600);
+    await adapter.upsert('short', payload({ a: 2 }), 10);
+    t = T0 + 5;
+    await adapter.consume('c1');
+    expect((await adapter.findVersioned('c1'))?.payload).toEqual(await adapter.find('c1'));
+    expect((await adapter.findVersioned('c1'))?.payload).toEqual({
+      uid: 'u-1',
+      a: 1,
+      consumed: T0 + 5,
+    });
+    expect((await adapter.findVersioned('short'))?.payload).toEqual({ a: 2 });
+    t = T0 + 10;
+    expect(await adapter.findVersioned('short')).toBeUndefined();
+    expect(await adapter.findVersioned('absent')).toBeUndefined();
+    expect(await store.adapter('RefreshToken').findVersioned('c1')).toBeUndefined();
+  });
+
+  test('of two stores on one file writing from one version, only the first lands [RB157-STORE-TWO-CONNECTIONS]', async () => {
+    const path = join(tempDir(), 'account.sqlite');
+    const one = open(path).adapter('DevAccount');
+    const two = open(path).adapter('DevAccount');
+    await one.upsert('acct', payload({ uid: 'u', v: 0 }), undefined);
+    const readByOne = (await one.findVersioned('acct'))!.version;
+    const readByTwo = (await two.findVersioned('acct'))!.version;
+
+    expect(await one.upsertIf('acct', payload({ uid: 'u', v: 'one' }), readByOne)).toBe(true);
+    expect(await two.upsertIf('acct', payload({ uid: 'u', v: 'two' }), readByTwo)).toBe(false);
+    expect(await one.find('acct')).toEqual({ uid: 'u', v: 'one' });
+    expect(await two.find('acct')).toEqual({ uid: 'u', v: 'one' });
   });
 });

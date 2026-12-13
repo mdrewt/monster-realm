@@ -1504,3 +1504,254 @@ describe('one address holds at most its share of the concurrent hashes', () => {
     ]);
   });
 });
+
+describe('two admin commands on one account', () => {
+  // Raw spelling differs from the stored form, so a message naming the account shows normalising.
+  const RACE_EMAIL = 'Racer@Example.COM';
+  const RACE_OTHER_SPELLING = 'RACER@EXAMPLE.COM';
+  const RACE_ID = 'racer@example.com';
+
+  interface AccountRow {
+    readonly id: string;
+    readonly payload: string;
+    readonly expires_at: number | null;
+    readonly consumed_at: number | null;
+    readonly grant_id: string | null;
+    readonly uid: string | null;
+    readonly user_code: string | null;
+  }
+
+  /** Every DevAccount row, every column, read from the file by a connection of its own. */
+  function accountRows(path: string): AccountRow[] {
+    const db = new DatabaseSync(path, { readOnly: true });
+    try {
+      return db
+        .prepare(
+          `SELECT id, payload, expires_at, consumed_at, grant_id, uid, user_code
+           FROM oidc_record WHERE model = 'DevAccount' ORDER BY id`,
+        )
+        .all()
+        .map((row) => ({ ...row })) as unknown as AccountRow[];
+    } finally {
+      db.close();
+    }
+  }
+
+  function storedOf(row: AccountRow): Record<string, unknown> {
+    return JSON.parse(row.payload) as Record<string, unknown>;
+  }
+
+  /** Two stores, each with its own connection, on one database file. */
+  function twoStoresOnOneFile(): { first: AccountStore; second: AccountStore; path: string } {
+    const { store, path } = fileStore();
+    const second = openAccountStore(path);
+    stores.push(second);
+    return { first: store, second, path };
+  }
+
+  interface HeldWrite {
+    readonly adapter: AccountStore['adapter'];
+    /** Resolves when the first write call arrives, before it reaches the store. */
+    readonly reached: Promise<void>;
+    release(): void;
+  }
+
+  /** The store's adapter, except that its first write call waits for `release` before it runs. */
+  function holdFirstWrite(store: AccountStore): HeldWrite {
+    let markReached: () => void = () => undefined;
+    const reached = new Promise<void>((resolve) => {
+      markReached = resolve;
+    });
+    let open: () => void = () => undefined;
+    const released = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    let holding = false;
+    const adapter: AccountStore['adapter'] = (model) => {
+      const real = store.adapter(model);
+      return new Proxy(real, {
+        get(target, name, receiver) {
+          const value: unknown = Reflect.get(target, name, receiver);
+          if ((name !== 'upsert' && name !== 'upsertIf') || typeof value !== 'function') {
+            return value;
+          }
+          return async (...args: unknown[]) => {
+            if (!holding) {
+              holding = true;
+              markReached();
+              await released;
+            }
+            return (value as (...a: unknown[]) => unknown).apply(target, args);
+          };
+        },
+      });
+    };
+    return {
+      adapter,
+      reached,
+      release: () => {
+        open();
+      },
+    };
+  }
+
+  type Settled<T> =
+    | { readonly status: 'fulfilled'; readonly value: T }
+    | { readonly status: 'rejected'; readonly reason: unknown };
+
+  function settledOf<T>(run: Promise<T>): Promise<Settled<T>> {
+    return run.then(
+      (value) => ({ status: 'fulfilled', value }) as const,
+      (reason: unknown) => ({ status: 'rejected', reason }) as const,
+    );
+  }
+
+  /**
+   * Starts `first`, waits until it reaches its write, runs `second` to the end, snapshots the
+   * rows, lets `first` write, and snapshots again.
+   */
+  async function heldBehind<A, B>(
+    path: string,
+    held: HeldWrite,
+    first: () => Promise<A>,
+    second: () => Promise<B>,
+  ) {
+    const firstSettled = settledOf(first());
+    const reachedFirst = await Promise.race([
+      held.reached.then(() => true),
+      firstSettled.then(() => false),
+    ]);
+    const secondValue = await second();
+    const beforeRelease = accountRows(path);
+    held.release();
+    const firstResult = await firstSettled;
+    const afterRelease = accountRows(path);
+    return { reachedFirst, secondValue, firstResult, beforeRelease, afterRelease };
+  }
+
+  function expectRefused(result: Settled<unknown>, reason: string): void {
+    expect(result.status).toBe('rejected');
+    const error = result.status === 'rejected' ? result.reason : undefined;
+    expect(error).toBeInstanceOf(DevAccountError);
+    expect((error as DevAccountError).reason).toBe(reason);
+    expect((error as DevAccountError).message).toContain(RACE_ID);
+  }
+
+  test('a reset held at its write behind a completed entitlement change is refused, and the record is the entitlement change [RB157-RESET-HELD-BEHIND-ENTITLE]', async () => {
+    const { first, second, path } = twoStoresOnOneFile();
+    const created = await devAccounts(second.adapter).create(RACE_EMAIL, { entitled: false });
+    const createdPayload = storedOf(accountRows(path)[0]!);
+    const held = holdFirstWrite(first);
+
+    const race = await heldBehind(
+      path,
+      held,
+      () => devAccounts(held.adapter).resetPassword(RACE_EMAIL),
+      () => devAccounts(second.adapter).setEntitled(RACE_OTHER_SPELLING, true),
+    );
+
+    expect(race.reachedFirst).toBe(true);
+    expect(race.secondValue).toEqual({ ...created.account, entitled: true });
+    expectRefused(race.firstResult, 'changed');
+    expect(race.afterRelease).toEqual(race.beforeRelease);
+    expect(race.afterRelease).toHaveLength(1);
+    const stored = storedOf(race.afterRelease[0]!);
+    expect(stored).toEqual({ ...createdPayload, entitled: true });
+    expect(Object.hasOwn(stored, 'passwordChangedAt')).toBe(false);
+    expect(await verifyPassword(stored.passwordHash as string, created.password)).toBe(true);
+    expect(await devAccounts(second.adapter).find(RACE_ID)).toEqual({
+      ...created.account,
+      entitled: true,
+    });
+  });
+
+  test('an entitlement change held at its write behind a completed reset is refused, and the record is the reset [RB157-ENTITLE-HELD-BEHIND-RESET]', async () => {
+    const { first, second, path } = twoStoresOnOneFile();
+    const created = await devAccounts(second.adapter).create(RACE_EMAIL, { entitled: false });
+    const held = holdFirstWrite(first);
+    let earliest = 0;
+    let latest = 0;
+
+    const race = await heldBehind(
+      path,
+      held,
+      () => devAccounts(held.adapter).setEntitled(RACE_EMAIL, true),
+      async () => {
+        earliest = Math.floor(Date.now() / 1000);
+        const reset = await devAccounts(second.adapter).resetPassword(RACE_OTHER_SPELLING);
+        latest = Math.floor(Date.now() / 1000);
+        return reset;
+      },
+    );
+
+    expect(race.reachedFirst).toBe(true);
+    expectRefused(race.firstResult, 'changed');
+    expect(race.afterRelease).toEqual(race.beforeRelease);
+    expect(race.afterRelease).toHaveLength(1);
+    const stored = storedOf(race.afterRelease[0]!);
+    expect(Object.keys(stored).sort()).toEqual([
+      'email',
+      'entitled',
+      'passwordChangedAt',
+      'passwordHash',
+      'uid',
+    ]);
+    expect(stored.uid).toBe(created.account.sub);
+    expect(stored.email).toBe(RACE_ID);
+    expect(stored.entitled).toBe(false);
+    const changedAt = stored.passwordChangedAt as number;
+    expect(Number.isSafeInteger(changedAt)).toBe(true);
+    expect(changedAt).toBeGreaterThanOrEqual(earliest);
+    expect(changedAt).toBeLessThanOrEqual(latest);
+    const hash = stored.passwordHash as string;
+    expect(await verifyPassword(hash, race.secondValue.password)).toBe(true);
+    expect(await verifyPassword(hash, created.password)).toBe(false);
+  });
+
+  test('a create held at its write behind a completed create of the same email is refused, and the account is the completed one [RB157-CREATE-TWICE]', async () => {
+    const { first, second, path } = twoStoresOnOneFile();
+    const held = holdFirstWrite(first);
+
+    const race = await heldBehind(
+      path,
+      held,
+      () => devAccounts(held.adapter).create(RACE_EMAIL, { entitled: true }),
+      () => devAccounts(second.adapter).create(RACE_OTHER_SPELLING, { entitled: false }),
+    );
+
+    expect(race.reachedFirst).toBe(true);
+    expectRefused(race.firstResult, 'exists');
+    expect(race.afterRelease).toEqual(race.beforeRelease);
+    expect(race.afterRelease).toHaveLength(1);
+    const row = race.afterRelease[0]!;
+    expect(row.id).toBe(RACE_ID);
+    expect(row.uid).toBe(race.secondValue.account.sub);
+    const stored = storedOf(row);
+    expect(stored.uid).toBe(race.secondValue.account.sub);
+    expect(stored.entitled).toBe(false);
+    expect(await verifyPassword(stored.passwordHash as string, race.secondValue.password)).toBe(
+      true,
+    );
+  });
+
+  test('two creates of one email started together: one makes the account, the other is refused as existing', async () => {
+    const { first, second, path } = twoStoresOnOneFile();
+    const results = await Promise.allSettled([
+      devAccounts(first.adapter).create(RACE_EMAIL, { entitled: true }),
+      devAccounts(second.adapter).create(RACE_OTHER_SPELLING, { entitled: false }),
+    ]);
+    const made = results.filter((result) => result.status === 'fulfilled');
+    const refused = results.filter((result) => result.status === 'rejected');
+    expect(made).toHaveLength(1);
+    expect(refused).toHaveLength(1);
+    const error: unknown = refused[0]!.reason;
+    expect(error).toBeInstanceOf(DevAccountError);
+    expect((error as DevAccountError).reason).toBe('exists');
+    const all = accountRows(path);
+    expect(all).toHaveLength(1);
+    expect(all[0]!.uid).toBe(made[0]!.value.account.sub);
+    expect(
+      await verifyPassword(storedOf(all[0]!).passwordHash as string, made[0]!.value.password),
+    ).toBe(true);
+  });
+});
