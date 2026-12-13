@@ -165,6 +165,86 @@ gap in every cell.
   backward drawn movement after that furthest point. Backward movement before it is counted
   apart.
 
+### Measures on any path of the mix
+
+The overnight experiment (`docs/net-experiment.md`) walks paths with any number of turns,
+reversals, a pause or a bump. Each measure of the percentile table is defined here for such a
+path, with the walks that count for it. A tile is 32 px. On the walk with a turn each gives the
+figure "What is measured in a walk with a turn" defines, with two additions named below (the
+per-stop flag beside the run count, and the leg rule).
+
+No measure counts a warm-up walk or a walk recorded `off_plan`; "counts" below adds to that.
+
+- **The path** is the planned one: a start tile and legs, each a direction and a number of
+  tiles. A corner is the tile where one leg ends and the next begins. **Progress** is distance
+  along the path, in tiles: the legs before the current one, plus the drawn position's
+  coordinate along the current leg from its start. A position off the leg's line is read by
+  that coordinate alone.
+- **Which leg a frame is on.** A page's frames are read in order, starting on the first leg. At
+  a 90° turn the walk moves on to the next leg at the first frame that draws the walker one
+  pixel or more off the incoming leg's line toward the next leg. At a reversal the two legs
+  share a line; the walk moves on at the frame of the furthest drawn point along the incoming
+  leg, taken over the frames from the turn's keydown to the first frame drawn at or behind the
+  next corner (or the path's end). A reversal's second leg is therefore not a backward run.
+- **First pixel.** From the first keydown to B's first frame with the walker one pixel or more
+  off its rest tile. *Counts:* walks that start facing their first direction from rest and are
+  not a `bump`. A walk that turns in place first (`turn-walk`) is reported apart, as "turn, then
+  first pixel".
+- **Overshoot at the stop.** How far past the last tile, along the last leg, B draws the walker
+  at its furthest, in pixels; 1 px or more is an overshoot. *Counts:* walks that are not a
+  `bump`. The measured stop of a walk is its last.
+- **Recoil at the stop.** A run of consecutive frames of B that draw the walker moving backward
+  along the last leg, after the last key release. A row holds the number of such runs of 3 px
+  or more and of a quarter tile (8 px) or more, and the longest. The rig's tables give runs per
+  100 stops, as before. The percentile choice pairs walks on a flag: the stop has a run of 3 px
+  or more, or has none. *Counts:* as the overshoot.
+- **Settle-back.** The backward drawn movement along the last leg after the furthest drawn
+  point, in pixels. *Counts:* as the overshoot.
+- **Release to rest.** From the last key release to the first frame of the run of frames that
+  lasts to the end of the recording on one drawn position, on B and on A's own screen. *Counts:*
+  every walk; a table gives it by class.
+- **Turn overshoot.** For each corner: how far past the corner, along the incoming leg, B draws
+  the walker at its furthest; 1 px or more is an overshoot. **Turn recoil:** a run of frames
+  drawn moving backward along the incoming leg, after the turn's keydown and while the walker
+  is on that leg, of 3 px or more and of 8 px or more. At a reversal the leg rule ends the
+  incoming leg at the furthest point, so its turn recoils are the backward runs before that
+  point. Both are per 100 turns, and a table gives 90° and 180° turns apart. *Counts:* every
+  turn made at a walk. A turn in place before the first step is not a turn of the path.
+- **Interior-stop recoil.** At the stop inside a `stop-go` walk: a backward run of 3 px or more
+  among B's frames from the interior release to B's first frame more than one tile beyond the
+  stop tile, per 100 interior stops. *Counts:* interior stops of the `stop-go-real` regime;
+  those of the quick regime are reported apart. For either regime the row says whether the
+  server published the stop: B received two or more `StopReleased` move events of the walker
+  in the walk, the interior stop's and the last stop's.
+- **Stand-still.** A run of a page's frames on one drawn position, of 50 ms or more and of
+  100 ms or more, inside that page's **window**: from its first frame with progress above one
+  tile to its first frame whose progress reaches the path's length, leaving out the frames
+  drawn within one pixel of an interior stop's tile. The **excess** is B's count less the count
+  over A's frames of its own avatar in A's window, and 0 where A's is greater. Reported per walk
+  and per 100 **window tiles** (the path's length less one tile). *Counts:* walks of two tiles
+  or more that are not a `bump`.
+- **Slews and placed steps.** The times B's branch (`__game().why(id).branch`) changes to
+  `slew`, and to `place`, from the first keydown to rest: two counts per walk. *Counts:* every
+  walk.
+- **Compressed moves.** A drawn move is the time from B's first frame with progress above n
+  tiles to its first frame above n + 1. A straight move (not the walk's first or last, and not
+  one that starts or ends on a corner or an interior stop) is compressed when it lasts 180 ms
+  or less. A row holds the walk's straight moves and how many are compressed. *Counts:* every
+  walk with a straight move.
+- **`Delta`** is `why(id).watcher.deltaMs` at B's frame of the first keydown: the table's median
+  and 95th percentile are over a cell's walks. The row also holds its median over the walk's
+  frames. **The clock's error** is the largest distance, over the walk's frames of B, between
+  `clock().offsetMs` and `Date.now() − performance.now()` read in the same frame. *Counts:*
+  every walk.
+- **A long frame.** Two consecutive frames of a page's recording more than one and a half
+  nominal frames apart. A row counts A's and B's, and holds each page's median frame interval.
+- **Replay lateness.** For each message a lane delivers in the walk, the time from its scheduled
+  delivery to its delivery. A row holds the number of messages, the largest lateness, and a
+  histogram, from which a percentile over messages is read to a bin's width.
+
+The gated counts of the percentile choice (y3.3 (a)) are the overshoot at the stop, the flag of
+a 3 px recoil at the stop, and the excess stand-stills of 50 ms or more.
+
 ## From rest: A's keydown to B's first moved pixel
 
 | Added delay each way | Rate | Presses | Mean | p95 | Worst | Best |
@@ -2005,9 +2085,10 @@ trace. Every timer and clock read is the lane's.
 
 `startWalk(k)` restarts every lane of the cell at one instant. A message sent after the call, x ms
 after that instant, takes the delay at trace time k × W + x, modulo the trace's 120 s, where W is
-the profile's walk window: 7 s for every profile of the set. Walk k therefore reads the same
-stretch of the trace on both pages and in every run, whatever was sent before it. With W = 7 s
-the offsets repeat every 120 walks, so walk 120 reads what walk 0 read.
+the profile's walk window: 11 s for every profile of the set. Walk k therefore reads the same
+stretch of the trace on both pages and in every run, whatever was sent before it. With W = 11 s,
+which shares no factor with 120 s, walk k starts at trace second 11 k mod 120: 120 walks start
+once at each whole second of the trace, and walk 120 reads what walk 0 read.
 
 One thing carries over a walk's start: a lane never delivers a message before one sent ahead of
 it, so a message still in a lane holds back a later one that drew a shorter delay. `startWalk`
@@ -2208,12 +2289,17 @@ bundled against the slice's `client/src/module_bindings`.
 - **`Delta`'s percentile.** `DELTA_PERCENTILE` is 95. The paired runs of 75, 90 and 95 on the
   profiles of "Link profiles" have not been made, so there is no table of what a lower
   percentile gains in delay and costs in overshoots, recoils and stand-stills.
+  `docs/net-experiment.md` is their plan and `scripts/net-experiment/` the runner that makes
+  them overnight.
 - **The watcher on a link.** `remoteTimeline.ts` is proved on an injected clock and by the
   two-browser flow tests with the flag on. The rig has not run it: A's keydown to B's first
   pixel, excess stand-stills, recoils per 100 stops and turns, the stall rows and the lost
   release, the share of compressed moves, placed steps per walk, the 250 ms row, the fifteen
   walkers, `Delta` and the clock's distance from the true offset with playback on the clock, the
-  lateness of event stamps, and the staircase stand are all unmeasured with it.
+  lateness of event stamps, and the staircase stand are all unmeasured with it. The overnight
+  runner of `docs/net-experiment.md` runs the press, the walk with a turn, the stall rows and
+  the switch after join; it does not run the fifteen walkers, the lateness of event stamps or
+  the staircase.
 - **The time B schedules a step for.** The client has no such value on its default playback; the
   frame B first moves stands in for it. On the `clock` playback a step starts at its row's write
   stamp, which `__game().why(id)` lists.

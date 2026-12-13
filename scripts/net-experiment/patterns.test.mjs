@@ -1,0 +1,452 @@
+// patterns.mjs: the seeded walk-pattern mix, the page's key script for a walk, and the rig rows'
+// fixed protocol walks, on the real zone 1.
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { fixedWalk, keyPlan, MIX, planWalks } from './patterns.mjs';
+import { seedOf } from './rng.mjs';
+import { loadZone, pathProblems, pathTiles } from './zone-map.mjs';
+
+const zone = loadZone(1, { watcher: { x: 2, y: 5 }, anchor: { x: 10, y: 7 } });
+const ANCHOR = { x: 10, y: 7 };
+const DIRS = ['North', 'South', 'East', 'West'];
+const DIRV = { North: [0, -1], South: [0, 1], East: [1, 0], West: [-1, 0] };
+const OPPOSITE = { North: 'South', South: 'North', East: 'West', West: 'East' };
+const ONE_LEG = new Set(['straight', 'tap', 'turn-walk', 'stop-go-quick', 'stop-go-real', 'bump']);
+const EPS = 1e-9;
+
+const PARTS = ['u40-120', 60, 1, 'tuning'];
+let bigPlan;
+// 4,000 counted walks on one seed, shared by the tests that look at the mix as a whole.
+const big = () =>
+  (bigPlan ??= planWalks({ zone, seedParts: ['u20-140', 30, 2, 'heldOut'], count: 4000 }));
+
+const along = (tile, dir, n) => ({ x: tile.x + DIRV[dir][0] * n, y: tile.y + DIRV[dir][1] * n });
+const inRange = (v, lo, hi) => typeof v === 'number' && v >= lo - EPS && v <= hi + EPS;
+const corners = (w) => {
+  const out = [];
+  let t = w.start;
+  for (let i = 0; i < w.legs.length - 1; i++) {
+    t = along(t, w.legs[i].dir, w.legs[i].steps);
+    out.push(t);
+  }
+  return out;
+};
+const withoutSeed = (plan) => plan.map(({ seed: _seed, ...rest }) => rest);
+
+test('wr261204-y4.7: MIX is the frozen list of classes and shares in the plan order', () => {
+  assert.ok(Object.isFrozen(MIX));
+  assert.deepEqual(
+    MIX.map(({ cls, share }) => ({ cls, share })),
+    [
+      { cls: 'straight', share: 28 },
+      { cls: 'turns', share: 18 },
+      { cls: 'reversal', share: 10 },
+      { cls: 'tap', share: 10 },
+      { cls: 'turn-walk', share: 10 },
+      { cls: 'stop-go-quick', share: 8 },
+      { cls: 'stop-go-real', share: 8 },
+      { cls: 'bump', share: 8 },
+    ],
+  );
+});
+
+test('wr261204-y4.7: planWalks is reproducible, numbers walks from -warmups, seeds walk k from (seedParts, k)', () => {
+  const a = planWalks({ zone, seedParts: PARTS, count: 40 });
+  const b = planWalks({ zone, seedParts: PARTS, count: 40 });
+  assert.deepEqual(a, b);
+  assert.equal(a.length, 43);
+  a.forEach((w, i) => {
+    assert.equal(w.k, i - 3);
+    assert.equal(w.warmup, w.k < 0);
+    assert.equal(w.seed, seedOf(...PARTS, w.k));
+  });
+  assert.deepEqual(a[0].start, ANCHOR);
+  const none = planWalks({ zone, seedParts: PARTS, count: 5, warmups: 0 });
+  assert.deepEqual(
+    none.map((w) => w.k),
+    [0, 1, 2, 3, 4],
+  );
+  assert.deepEqual(none[0].start, ANCHOR);
+});
+
+test('wr261204-y4.7: a longer plan on the same seed parts has the shorter one as its prefix', () => {
+  const short = planWalks({ zone, seedParts: PARTS, count: 30 });
+  const long = planWalks({ zone, seedParts: PARTS, count: 90 });
+  assert.deepEqual(long.slice(0, short.length), short);
+});
+
+test('wr261204-y4.7: the plan depends on seedParts alone: two variants pair, another link, rate, pass or split differs', () => {
+  const p95 = planWalks({ zone, seedParts: PARTS, count: 30 });
+  // Planning another cell in between leaves no state behind.
+  planWalks({ zone, seedParts: ['c150', 30, 2, 'heldOut'], count: 30 });
+  const p75 = planWalks({ zone, seedParts: PARTS, count: 30 });
+  assert.deepEqual(p75, p95);
+  const others = [
+    ['u20-140', 60, 1, 'tuning'],
+    ['u40-120', 30, 1, 'tuning'],
+    ['u40-120', 60, 2, 'tuning'],
+    ['u40-120', 60, 1, 'heldOut'],
+  ];
+  for (const parts of others) {
+    const other = planWalks({ zone, seedParts: parts, count: 30 });
+    assert.notDeepEqual(
+      withoutSeed(other),
+      withoutSeed(p95),
+      `${parts.join('/')} walks the same patterns`,
+    );
+  }
+});
+
+test("wr261204-y4.7: a walk's class comes from its own seed, whatever its start", () => {
+  // With no warm-ups walk 0 starts on the anchor instead of where walk -1 ended; its seed is the same.
+  const warm = planWalks({ zone, seedParts: PARTS, count: 60 }).filter((w) => w.k >= 0);
+  const cold = planWalks({ zone, seedParts: PARTS, count: 60, warmups: 0 });
+  assert.deepEqual(
+    cold.map((w) => w.cls),
+    warm.map((w) => w.cls),
+  );
+});
+
+test('wr261204-y4.7: every planned walk is fit to walk, at most 24 steps, and ends where its path ends', () => {
+  const plans = [
+    big(),
+    planWalks({ zone, seedParts: ['local', 60, 1, 'tuning'], count: 300 }),
+    planWalks({ zone, seedParts: ['loss-stall', 30, 2, 'heldOut'], count: 300 }),
+  ];
+  for (const plan of plans) {
+    for (const w of plan) {
+      assert.deepEqual(pathProblems(zone, w), [], `walk ${w.k} (${w.cls})`);
+      const total = w.legs.reduce((s, l) => s + l.steps, 0);
+      assert.equal(w.steps, total, `walk ${w.k}: steps is not the legs' total`);
+      assert.ok(w.steps >= 1 && w.steps <= 24, `walk ${w.k}: ${w.steps} steps`);
+      const tiles = pathTiles(w);
+      assert.deepEqual(w.end, tiles[tiles.length - 1], `walk ${w.k}: end`);
+      assert.equal(w.endFacing, w.legs[w.legs.length - 1].dir, `walk ${w.k}: endFacing`);
+    }
+  }
+});
+
+test('wr261204-y4.7: each walk starts where the one before ended, or records its repositioning to the anchor', () => {
+  for (const plan of [
+    big(),
+    planWalks({ zone, seedParts: ['ramp', 60, 2, 'tuning'], count: 400 }),
+  ]) {
+    assert.deepEqual(plan[0].start, ANCHOR);
+    for (let i = 1; i < plan.length; i++) {
+      const w = plan[i];
+      const prev = plan[i - 1];
+      if (w.reposition === null) {
+        assert.deepEqual(
+          w.start,
+          prev.end,
+          `walk ${w.k} does not start where walk ${prev.k} ended`,
+        );
+      } else {
+        assert.deepEqual(w.reposition, { from: prev.end, to: ANCHOR }, `walk ${w.k}: reposition`);
+        assert.deepEqual(w.start, ANCHOR, `walk ${w.k}: a repositioned walk starts on the anchor`);
+      }
+    }
+  }
+});
+
+test('wr261204-y4.7: the class shares over 4,000 walks are within 3 percentage points of the mix', () => {
+  const counted = big().filter((w) => w.k >= 0);
+  assert.equal(counted.length, 4000);
+  const want = {
+    straight: 28,
+    turns: 18,
+    reversal: 10,
+    tap: 10,
+    'turn-walk': 10,
+    'stop-go-quick': 8,
+    'stop-go-real': 8,
+    bump: 8,
+  };
+  const got = {};
+  for (const w of counted) got[w.cls] = (got[w.cls] ?? 0) + 1;
+  assert.deepEqual(Object.keys(got).sort(), Object.keys(want).sort());
+  for (const [cls, share] of Object.entries(want)) {
+    const pct = (got[cls] / 4000) * 100;
+    assert.ok(Math.abs(pct - share) <= 3, `${cls}: ${pct.toFixed(2)} % against ${share} %`);
+  }
+});
+
+test('wr261204-y4.7: corners, turn kinds and start facing follow each class', () => {
+  for (const w of big()) {
+    const n = w.legs.length - 1;
+    assert.equal(w.turnKinds.length, n, `walk ${w.k}: one turn kind per corner`);
+    w.turnKinds.forEach((kind, i) => {
+      const want = OPPOSITE[w.legs[i].dir] === w.legs[i + 1].dir ? 180 : 90;
+      assert.equal(kind, want, `walk ${w.k}: corner ${i} kind`);
+    });
+    if (ONE_LEG.has(w.cls)) assert.equal(n, 0, `walk ${w.k} (${w.cls}) has a corner`);
+    if (w.cls === 'turns') {
+      assert.ok(n >= 1 && n <= 3, `walk ${w.k}: ${n} turns`);
+      assert.ok(
+        w.turnKinds.every((k) => k === 90),
+        `walk ${w.k}: a turns walk reverses`,
+      );
+    }
+    if (w.cls === 'reversal') {
+      assert.ok(n >= 1 && n <= 3, `walk ${w.k}: ${n} turns`);
+      assert.equal(
+        w.turnKinds.filter((k) => k === 180).length,
+        1,
+        `walk ${w.k}: not exactly one reversal`,
+      );
+    }
+    assert.ok(DIRS.includes(w.startFacing));
+    if (w.cls === 'turn-walk') assert.notEqual(w.startFacing, w.legs[0].dir, `walk ${w.k}`);
+    else assert.equal(w.startFacing, w.legs[0].dir, `walk ${w.k} (${w.cls})`);
+  }
+});
+
+test('wr261204-y4.7: turns and reversal walks reach 3 corners and never more', () => {
+  const cornered = big().filter((w) => w.cls === 'turns' || w.cls === 'reversal');
+  const most = Math.max(...cornered.map((w) => w.legs.length - 1));
+  assert.equal(most, 3);
+});
+
+test('wr261204-y4.7: a bump walk is at most 18 steps and bumps of 9 steps or more occur', () => {
+  const bumps = big().filter((w) => w.cls === 'bump');
+  assert.ok(
+    bumps.every((w) => w.steps <= 18),
+    `${Math.max(...bumps.map((w) => w.steps))} steps`,
+  );
+  assert.ok(
+    bumps.some((w) => w.steps >= 9),
+    `longest bump ${Math.max(...bumps.map((w) => w.steps))}`,
+  );
+});
+
+test('wr261204-y4.7: tap, bump and release parameters are in their ranges and null elsewhere', () => {
+  for (const w of big()) {
+    const id = `walk ${w.k} (${w.cls})`;
+    if (w.cls === 'tap') {
+      assert.equal(w.steps, 1, id);
+      assert.ok(inRange(w.tapMs, 40, 180), `${id}: tapMs ${w.tapMs}`);
+    } else {
+      assert.equal(w.tapMs, null, id);
+    }
+    if (w.cls === 'tap' || w.cls === 'bump') assert.equal(w.releasePhase, null, id);
+    else assert.ok(inRange(w.releasePhase, 0.05, 0.75), `${id}: releasePhase ${w.releasePhase}`);
+    if (w.cls === 'bump') {
+      assert.equal(w.bump, true, id);
+      // A bump runs to the tile before the nearest blocker; a leg is at most 18 steps.
+      assert.ok(w.steps >= 1 && w.steps <= 18, `${id}: ${w.steps} steps`);
+      assert.ok(inRange(w.bumpHoldMs, 200, 500), `${id}: bumpHoldMs ${w.bumpHoldMs}`);
+    } else {
+      assert.equal(w.bump, false, id);
+      assert.equal(w.bumpHoldMs, null, id);
+    }
+    assert.ok(
+      Math.abs(w.restOffsetMs - ((Math.abs(w.k) * 0.618) % 1) * 200) < 1e-6,
+      `${id}: restOffsetMs`,
+    );
+  }
+});
+
+test('wr261204-y4.7: a stop-go walk has one pause in its regime; other walks have none', () => {
+  let quick = 0;
+  let real = 0;
+  for (const w of big()) {
+    const id = `walk ${w.k} (${w.cls})`;
+    if (w.cls !== 'stop-go-quick' && w.cls !== 'stop-go-real') {
+      assert.equal(w.pause, null, id);
+      continue;
+    }
+    const p = w.pause;
+    assert.ok(p && typeof p === 'object', id);
+    assert.ok(
+      Number.isInteger(p.afterSteps) && p.afterSteps >= 1 && p.afterSteps <= 8,
+      `${id}: afterSteps`,
+    );
+    assert.ok(w.steps - p.afterSteps >= 1 && w.steps - p.afterSteps <= 8, `${id}: second part`);
+    if (w.cls === 'stop-go-quick') {
+      quick += 1;
+      assert.equal(p.regime, 'quick', id);
+      assert.ok(inRange(p.releasePhase, 0.1, 0.4), `${id}: pause.releasePhase ${p.releasePhase}`);
+      assert.ok(inRange(p.repressAfterMs, 20, 60), `${id}: repressAfterMs ${p.repressAfterMs}`);
+    } else {
+      real += 1;
+      assert.equal(p.regime, 'real', id);
+      assert.ok(inRange(p.releasePhase, 0.05, 0.75), `${id}: pause.releasePhase ${p.releasePhase}`);
+      const stand = p.repressAfterMs - (1 - p.releasePhase) * 200;
+      assert.ok(inRange(stand, 200, 500), `${id}: stand ${stand} ms`);
+    }
+  }
+  assert.ok(quick > 0 && real > 0);
+});
+
+test('wr261204-y4.7: walk lengths are skewed short and reach from one tile to long legs', () => {
+  const straight = big().filter((w) => w.cls === 'straight');
+  const short = straight.filter((w) => w.steps <= 4).length;
+  const long = straight.filter((w) => w.steps >= 9).length;
+  assert.ok(short > long, `${short} straight walks of 1-4 tiles against ${long} of 9 or more`);
+  assert.ok(
+    straight.some((w) => w.steps === 1),
+    'no one-tile straight walk',
+  );
+  assert.ok(
+    Math.max(...straight.map((w) => w.steps)) >= 10,
+    'no straight walk of 10 tiles or more',
+  );
+});
+
+test('wr261204-y4.7: planWalks refuses a count that is not a positive integer, or an anchor outside the region', () => {
+  for (const count of [0, -1, 1.5, '3', undefined, Number.NaN]) {
+    assert.throws(
+      () => planWalks({ zone, seedParts: PARTS, count }),
+      undefined,
+      `count ${String(count)}`,
+    );
+  }
+  // (2, 2) is tall grass: not in the region.
+  const offAnchor = Object.create(zone, { anchor: { value: { x: 2, y: 2 }, enumerable: true } });
+  assert.throws(() => planWalks({ zone: offAnchor, seedParts: PARTS, count: 3 }));
+  assert.equal(planWalks({ zone, seedParts: PARTS, count: 1 }).length, 4);
+});
+
+// afterMs is a product of floats: compare it to 1e-6 ms.
+const norm = (plan) =>
+  plan.map((a) => ({
+    ...a,
+    on: 'afterMs' in a.on ? { ...a.on, afterMs: Math.round(a.on.afterMs * 1e6) / 1e6 } : a.on,
+  }));
+
+function expectedKeys(w, stepMs) {
+  const first = w.legs[0].dir;
+  const last = w.legs[w.legs.length - 1].dir;
+  const out = [{ on: { type: 'start' }, down: [first], up: [] }];
+  if (w.cls === 'tap')
+    return [...out, { on: { type: 'after', afterMs: w.tapMs }, down: [], up: [first] }];
+  if (w.cls === 'bump') {
+    out.push({
+      on: { type: 'tile', ...w.end, afterMs: stepMs + w.bumpHoldMs },
+      down: [],
+      up: [first],
+    });
+    return out;
+  }
+  if (w.pause) {
+    const stop = along(w.start, first, w.pause.afterSteps);
+    out.push({
+      on: { type: 'tile', ...stop, afterMs: w.pause.releasePhase * stepMs },
+      down: [],
+      up: [first],
+    });
+    out.push({ on: { type: 'after', afterMs: w.pause.repressAfterMs }, down: [first], up: [] });
+  }
+  corners(w).forEach((c, i) => {
+    out.push({
+      on: { type: 'tile', ...c, afterMs: 0 },
+      down: [w.legs[i + 1].dir],
+      up: [w.legs[i].dir],
+    });
+  });
+  out.push({
+    on: { type: 'tile', ...w.end, afterMs: w.releasePhase * stepMs },
+    down: [],
+    up: [last],
+  });
+  return out;
+}
+
+function heldAfter(plan) {
+  const held = new Set();
+  for (const a of plan) {
+    for (const d of a.up) {
+      assert.ok(held.has(d), `${d} goes up while not held`);
+      held.delete(d);
+    }
+    for (const d of a.down) held.add(d);
+  }
+  return held;
+}
+
+test('wr261204-y4.7: keyPlan gives every class its key script, and leaves no key held', () => {
+  const seen = new Set();
+  for (const w of big().slice(0, 800)) {
+    seen.add(w.cls);
+    const plan = keyPlan(w, { stepMs: 200 });
+    assert.deepEqual(norm(plan), norm(expectedKeys(w, 200)), `walk ${w.k} (${w.cls})`);
+    assert.equal(heldAfter(plan).size, 0, `walk ${w.k}: a key is left down`);
+  }
+  assert.equal(seen.size, 8, 'the first 800 walks do not cover every class');
+});
+
+test('wr261204-y4.7: keyPlan scales its tile triggers by stepMs and defaults it to 200', () => {
+  const plan = big();
+  for (const cls of ['straight', 'bump', 'stop-go-real']) {
+    const w = plan.find((x) => x.cls === cls);
+    assert.deepEqual(norm(keyPlan(w, { stepMs: 100 })), norm(expectedKeys(w, 100)), cls);
+    assert.deepEqual(norm(keyPlan(w, {})), norm(expectedKeys(w, 200)), cls);
+  }
+});
+
+test("wr261204-y4.7: fixedWalk('press') is the 650 ms press East from (2, 7) on every walk", () => {
+  for (const k of [0, 1, 7]) {
+    const w = fixedWalk('press', { zone, k });
+    assert.equal(w.cls, 'protocol');
+    assert.equal(w.k, k);
+    assert.equal(w.seed, 0);
+    assert.equal(w.pause, null);
+    assert.equal(w.releasePhase, null);
+    assert.deepEqual(w.start, { x: 2, y: 7 });
+    assert.deepEqual(w.legs, [{ dir: 'East', steps: 4 }]);
+    assert.equal(w.steps, 4);
+    assert.deepEqual(w.end, { x: 6, y: 7 });
+    assert.deepEqual(w.turnKinds, []);
+    assert.equal(w.startFacing, 'East');
+    assert.deepEqual(keyPlan(w, { stepMs: 200 }), [
+      { on: { type: 'start' }, down: ['East'], up: [] },
+      { on: { type: 'after', afterMs: 650 }, down: [], up: ['East'] },
+    ]);
+  }
+});
+
+test("wr261204-y4.7: fixedWalk('turn') alternates the out and back walks with a turn", () => {
+  for (const k of [0, 2, 10]) {
+    const w = fixedWalk('turn', { zone, k });
+    assert.equal(w.cls, 'protocol');
+    assert.equal(w.seed, 0);
+    assert.equal(w.pause, null);
+    assert.equal(w.releasePhase, 0);
+    assert.deepEqual(w.start, { x: 2, y: 7 });
+    assert.deepEqual(w.legs, [
+      { dir: 'East', steps: 16 },
+      { dir: 'North', steps: 4 },
+    ]);
+    assert.equal(w.steps, 20);
+    assert.deepEqual(w.end, { x: 18, y: 3 });
+    assert.deepEqual(w.turnKinds, [90]);
+    assert.equal(w.startFacing, 'East');
+    assert.equal(w.endFacing, 'North');
+    assert.deepEqual(norm(keyPlan(w, { stepMs: 200 })), [
+      { on: { type: 'start' }, down: ['East'], up: [] },
+      { on: { type: 'tile', x: 18, y: 7, afterMs: 0 }, down: ['North'], up: ['East'] },
+      { on: { type: 'tile', x: 18, y: 3, afterMs: 0 }, down: [], up: ['North'] },
+    ]);
+  }
+  for (const k of [1, 3, 11]) {
+    const w = fixedWalk('turn', { zone, k });
+    assert.deepEqual(w.start, { x: 18, y: 2 });
+    assert.deepEqual(w.legs, [
+      { dir: 'South', steps: 5 },
+      { dir: 'West', steps: 15 },
+    ]);
+    assert.equal(w.steps, 20);
+    assert.deepEqual(w.end, { x: 3, y: 7 });
+    assert.equal(w.startFacing, 'South');
+    assert.deepEqual(norm(keyPlan(w, { stepMs: 200 })), [
+      { on: { type: 'start' }, down: ['South'], up: [] },
+      { on: { type: 'tile', x: 18, y: 7, afterMs: 0 }, down: ['West'], up: ['South'] },
+      { on: { type: 'tile', x: 3, y: 7, afterMs: 0 }, down: [], up: ['West'] },
+    ]);
+  }
+});
+
+test('wr261204-y4.7: fixedWalk refuses another name', () => {
+  assert.throws(() => fixedWalk('stall', { zone, k: 0 }));
+  assert.throws(() => fixedWalk('', { zone, k: 0 }));
+});

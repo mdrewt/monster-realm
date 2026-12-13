@@ -1,0 +1,12 @@
+# The sidecar's scrape config. 3970 is run.mjs's HOST_PORT: the runner's own SpacetimeDB host,
+# reached from the container through the host gateway.
+global:
+  scrape_interval: 15s
+scrape_configs:
+  - job_name: node
+    static_configs:
+      - targets: ['node-exporter:9100']
+  - job_name: spacetimedb
+    metrics_path: /v1/metrics
+    static_configs:
+      - targets: ['host.docker.internal:3970']

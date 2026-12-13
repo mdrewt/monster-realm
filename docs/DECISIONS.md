@@ -995,6 +995,35 @@ motion asserted in a browser test.
 The module's rules and what is not measured: `docs/remote-timeline.md` "The watcher: built, not
 in use"; the wiring: `ARCHITECTURE.md` "Rendering".
 
+## `DELTA_PERCENTILE` is chosen by an overnight experiment whose only record is a run directory outside the repository
+
+**Decision.** `scripts/net-experiment/` runs the experiment unattended (plan and rules:
+`docs/net-experiment.md`). Its record is `~/mr-experiments/<run-id>/`: one row per walk, the
+per-frame recordings, a schema and a manifest; the repository gets derived tables only. The three
+percentiles are one tree: a cell answers the page's request for `serverClock.ts` with the one
+constant rewritten, so the shipped client keeps a single compiled-in percentile and no switch.
+Cells run in parallel lanes, each pinned to its own CPUs with its own browsers, vite server,
+replay link and database, at a lane count a calibration admits against tolerances fixed in the
+plan before any run. Two stages, with rules the runner computes: a pilot names the candidate
+variants (a 95th-percentile first pixel at least 10 ms below P95's on every jittery link), and
+only candidates get the expensive paired glitch counts, with a futility rule for leaving a link
+early. A walk window of 11 s, coprime with the 120 s traces, makes 120 walks read 120 distinct
+trace offsets and holds the longest walk of the mix.
+
+**Why.** Per-walk rows and exact paired counts do not fit the observability stack: its ingest keeps
+allow-listed attributes under a cardinality budget and takes pre-bucketed histograms, and opening
+that allowlist would weaken a control on a public ingest. Prometheus is a sidecar for the machine's
+and host's context, never the record, and browser telemetry is off in rig pages (an exporter would
+post from inside the pages being timed). CPU contention makes long frames that read as stand-stills
+and recoils, reads as link jitter to the `Delta` estimator and delays the replay timers; lanes
+sharing a database would feed each other's server-clock samples. The 0.5-per-100-stops bound needs
+about 800 countable stops per variant and link, which one serial night cannot give for three variants.
+
+**Rules out.** A `VITE_*` percentile switch, or any runtime knob for it, in the client; widening the
+ingest allowlist or recording rows through Prometheus or browser telemetry; running more cells at
+once than the calibration admits to fit the night, or sharing a database between cells; paired
+glitch counts for every variant before the pilot has named candidates.
+
 ## Integer pixel scaling
 
 **Decision.** The renderer chooses an integer device scale (source pixels to device pixels) from

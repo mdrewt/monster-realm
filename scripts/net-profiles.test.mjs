@@ -5,6 +5,8 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
+// Read through the namespace so a missing export reds only the tests that call it.
+import * as netProfilesModule from './net-profiles.mjs';
 import {
   checkProfilesDir,
   convertTrace,
@@ -2097,7 +2099,7 @@ const committedText = (file) => readFileSync(join(PROFILES_DIR, file), 'utf8');
 test('wr261204-y3.1: PROFILES names the five profiles in order with a 7000 ms window and their files', () => {
   const want = PROFILE_NAMES.map((name) => ({
     name,
-    windowMs: 7000,
+    windowMs: 11000,
     tuning: { up: `${name}-tuning.up.json`, down: `${name}-tuning.down.json` },
     heldOut: { up: `${name}-held-out.up.json`, down: `${name}-held-out.down.json` },
   }));
@@ -2144,7 +2146,7 @@ test('wr261204-y3.1: loadProfile returns the parsed traces, the window and each 
       assert.deepEqual(loadProfile(name, split), {
         name,
         split,
-        windowMs: 7000,
+        windowMs: 11000,
         up: parseTrace(up),
         down: parseTrace(down),
         sha256: { up: sha256Hex(up), down: sha256Hex(down) },
@@ -2609,4 +2611,292 @@ test('wr261204-y3.1: recordedSplit lists each side sorted by file name', () => {
   const names = (list) => list.map((e) => e.file.split('/').pop());
   assert.deepEqual(names(got.tuning), ['d1-a.down.json', 'd1-b.up.json', 'd1-c.up.json']);
   assert.deepEqual(names(got.heldOut), ['d2-m.down.json', 'd2-z.up.json']);
+});
+
+// ---------- y4.7: the walk window W and the per-message links ----------
+
+test('wr261204-y4.7: with W 11000 and a 120 s trace walks 0..119 start at 120 distinct whole seconds', () => {
+  for (const p of PROFILES) assert.equal(p.windowMs, 11000, p.name);
+  for (const name of PROFILE_NAMES) {
+    for (const side of ['up', 'down']) {
+      const profile = loadProfile(name, 'tuning');
+      const durationMs = profile[side].header.durationMs;
+      assert.equal(durationMs, 120000, `${name} ${side}`);
+      const offsets = Array.from({ length: 120 }, (_, k) =>
+        walkOffsetMs(k, profile.windowMs, durationMs),
+      );
+      assert.equal(new Set(offsets).size, 120, `${name} ${side}`);
+      assert.ok(
+        offsets.every((o) => o % 1000 === 0),
+        `${name} ${side}`,
+      );
+      assert.equal(walkOffsetMs(120, profile.windowMs, durationMs), offsets[0], `${name} ${side}`);
+    }
+  }
+});
+
+test('wr261204-y4.7: a committed profile link starts walk 1 at trace second 11', () => {
+  const clock = fakeClock();
+  const link = createProfileLink({
+    profile: loadProfile('heavy-tail', 'tuning'),
+    now: clock.now,
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+  });
+  link.lanes();
+  const w1 = link.startWalk(1);
+  assert.equal(w1.upOffsetMs, 11000);
+  assert.equal(w1.downOffsetMs, 11000);
+  assert.equal(link.startWalk(11).upOffsetMs, 1000);
+  link.close();
+});
+
+/** A per-message link on the fake clock: 40-120 ms up, 20-140 ms down unless overridden. */
+const uniformLink = (clock, over = {}) =>
+  netProfilesModule.createUniformLink({
+    upMs: [40, 120],
+    downMs: [20, 140],
+    seed: 7,
+    now: clock.now,
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+    ...over,
+  });
+
+/** Sends `count` messages on `lane`, one every `gapMs` (wider than any delay); each one's delay. */
+function spacedDelays(clock, lane, count, gapMs = 1000) {
+  const out = [];
+  for (let i = 0; i < count; i += 1) {
+    const sentAt = clock.now();
+    lane.send(() => {
+      out[i] = clock.now() - sentAt;
+    });
+    clock.advance(sentAt + gapMs);
+  }
+  return out;
+}
+
+test("wr261204-y4.7: a per-message link draws each direction's delay across its own range", () => {
+  const clock = fakeClock();
+  const link = uniformLink(clock);
+  const pair = link.lanes();
+  link.startWalk(0);
+  const up = spacedDelays(clock, pair.up, 200);
+  const down = spacedDelays(clock, pair.down, 200);
+  assert.equal(up.length, 200);
+  assert.ok(
+    up.every((d) => d >= 40 && d <= 120),
+    `up ${Math.min(...up)}..${Math.max(...up)}`,
+  );
+  assert.ok(
+    down.every((d) => d >= 20 && d <= 140),
+    `down ${Math.min(...down)}..${Math.max(...down)}`,
+  );
+  // Spread over the range, not one value: 200 uniform draws reach near both ends.
+  assert.ok(Math.min(...up) < 50 && Math.max(...up) > 110, 'up spread');
+  assert.ok(Math.min(...down) < 35 && Math.max(...down) > 125, 'down spread');
+});
+
+test('wr261204-y4.7: a range of one value delays every message by exactly that value', () => {
+  const clock = fakeClock();
+  const link = uniformLink(clock, { upMs: [50, 50], downMs: [30, 30] });
+  const pair = link.lanes();
+  link.startWalk(2);
+  assert.deepEqual(spacedDelays(clock, pair.up, 5), [50, 50, 50, 50, 50]);
+  assert.deepEqual(spacedDelays(clock, pair.down, 5), [30, 30, 30, 30, 30]);
+});
+
+test('wr261204-y4.7: a per-message lane never delivers a message before the one sent ahead of it', () => {
+  const clock = fakeClock();
+  const link = uniformLink(clock);
+  const pair = link.lanes();
+  link.startWalk(0);
+  const got = [];
+  for (let i = 0; i < 50; i += 1) {
+    clock.advance(1000 + i);
+    pair.up.send(() => got.push([i, clock.now()]));
+  }
+  clock.advance(3000);
+  assert.deepEqual(
+    got.map(([i]) => i),
+    Array.from({ length: 50 }, (_, i) => i),
+  );
+  for (let i = 1; i < got.length; i += 1) assert.ok(got[i][1] >= got[i - 1][1], `message ${i}`);
+});
+
+/** Walk 3's first 12 delays on each page and direction after `before` drove other traffic. */
+function walk3UniformDelays(before) {
+  const clock = fakeClock();
+  const link = uniformLink(clock);
+  const pages = [link.lanes(), link.lanes()];
+  before(clock, link, pages);
+  clock.advance(clock.now() + 2000);
+  link.startWalk(3);
+  const out = pages.map(() => ({ up: [], down: [] }));
+  for (let i = 0; i < 12; i += 1) {
+    const sentAt = clock.now();
+    for (const [p, pair] of pages.entries()) {
+      for (const dir of ['up', 'down']) {
+        pair[dir].send(() => {
+          out[p][dir][i] = clock.now() - sentAt;
+        });
+      }
+    }
+    clock.advance(sentAt + 1000);
+  }
+  return out;
+}
+
+test('wr261204-y4.7: after startWalk(k) the n-th message of a direction draws one delay in every run and page', () => {
+  const quiet = walk3UniformDelays(() => {});
+  const busy = walk3UniformDelays((clock, link, [p, q]) => {
+    p.up.send(ignore);
+    q.down.send(ignore);
+    clock.advance(500);
+    link.startWalk(0);
+    p.up.send(ignore);
+    p.up.send(ignore);
+    q.down.send(ignore);
+    clock.advance(900);
+  });
+  assert.deepEqual(busy, quiet);
+  assert.deepEqual(quiet[1], quiet[0]);
+  assert.equal(quiet[0].up.length, 12);
+});
+
+/** The first 10 delays of `dir` after startWalk(k) on a link with one range both ways. */
+function sequenceOf({ seed = 7, k = 3, dir = 'up' }) {
+  const clock = fakeClock();
+  const link = uniformLink(clock, { upMs: [40, 120], downMs: [40, 120], seed });
+  const pair = link.lanes();
+  link.startWalk(k);
+  return spacedDelays(clock, pair[dir], 10);
+}
+
+test('wr261204-y4.7: another walk, seed or direction draws another sequence', () => {
+  const base = sequenceOf({});
+  assert.deepEqual(sequenceOf({}), base);
+  assert.notDeepEqual(sequenceOf({ k: 4 }), base);
+  assert.notDeepEqual(sequenceOf({ seed: 8 }), base);
+  assert.notDeepEqual(sequenceOf({ dir: 'down' }), base);
+});
+
+test('wr261204-y4.7: startWalk with the same k starts the same sequence again', () => {
+  const clock = fakeClock();
+  const link = uniformLink(clock);
+  const pair = link.lanes();
+  link.startWalk(5);
+  const first = spacedDelays(clock, pair.up, 6);
+  link.startWalk(5);
+  assert.deepEqual(spacedDelays(clock, pair.up, 6), first);
+  link.startWalk(6);
+  assert.notDeepEqual(spacedDelays(clock, pair.up, 6), first);
+});
+
+test('wr261204-y4.7: startWalk reports the walk, its instant and the time still carried', () => {
+  const clock = fakeClock();
+  const link = uniformLink(clock, { upMs: [100, 100], downMs: [0, 0] });
+  const pair = link.lanes();
+  clock.advance(1000);
+  pair.up.send(ignore);
+  clock.advance(1030);
+  const w = link.startWalk(5);
+  assert.equal(w.k, 5);
+  assert.equal(w.atMs, 1030);
+  assert.equal(w.carriedMs, 70);
+  clock.advance(2000);
+  const later = link.startWalk(6, 1500);
+  assert.equal(later.k, 6);
+  assert.equal(later.atMs, 1500);
+  assert.equal(later.carriedMs, 0);
+});
+
+test('wr261204-y4.7: a per-message link measures carriedMs from atMs, not from now', () => {
+  const clock = fakeClock();
+  const link = uniformLink(clock, { upMs: [100, 100], downMs: [0, 0] });
+  const pair = link.lanes();
+  clock.advance(1000);
+  pair.up.send(ignore); // due at 1100
+  clock.advance(1050);
+  assert.equal(link.startWalk(1, 1020).carriedMs, 80);
+});
+
+test("wr261204-y4.7: a per-message link refuses a walk that starts before the previous walk's start", () => {
+  const clock = fakeClock();
+  const link = uniformLink(clock);
+  link.lanes();
+  clock.advance(1000);
+  link.startWalk(0);
+  clock.advance(2000);
+  assert.throws(() => link.startWalk(1, 999));
+  // Positive control: at the previous start itself the walk is admitted.
+  assert.equal(link.startWalk(1, 1000).atMs, 1000);
+});
+
+test('wr261204-y4.7: a lane handed out after startWalk(k) draws what a lane reseeded by it draws', () => {
+  const delays = (lanesFirst) => {
+    const clock = fakeClock();
+    const link = uniformLink(clock);
+    let pair = lanesFirst ? link.lanes() : null;
+    link.startWalk(4);
+    pair ??= link.lanes();
+    return { up: spacedDelays(clock, pair.up, 5), down: spacedDelays(clock, pair.down, 5) };
+  };
+  assert.deepEqual(delays(false), delays(true));
+});
+
+test('wr261204-y4.7: golden: seed 7, walk 0, 40-120 ms delays the first uplink message 91.6299 ms', () => {
+  const clock = fakeClock();
+  const link = uniformLink(clock, { upMs: [40, 120], downMs: [40, 120] });
+  const pair = link.lanes();
+  clock.advance(500);
+  link.startWalk(0, 500);
+  const [delay] = spacedDelays(clock, pair.up, 1);
+  assert.ok(Math.abs(delay - 91.62994803860784) <= 1e-9, `delay ${delay}`);
+});
+
+test('wr261204-y4.7: a zero range delivers on the injected timer, in order', () => {
+  const clock = fakeClock();
+  const link = uniformLink(clock, { upMs: [0, 0], downMs: [0, 0] });
+  const pair = link.lanes();
+  link.startWalk(0);
+  clock.advance(500);
+  const got = [];
+  for (const name of ['a', 'b', 'c']) pair.up.send(() => got.push([name, clock.now()]));
+  assert.deepEqual(got, []);
+  assert.ok(clock.pending() > 0);
+  clock.advance(500);
+  assert.deepEqual(got, [
+    ['a', 500],
+    ['b', 500],
+    ['c', 500],
+  ]);
+});
+
+test('wr261204-y4.7: a closed per-message link refuses lanes, walks and sends', () => {
+  const clock = fakeClock();
+  const link = uniformLink(clock);
+  const pair = link.lanes();
+  assert.doesNotThrow(() => pair.up.send(ignore));
+  assert.doesNotThrow(() => link.startWalk(0));
+  link.close();
+  assert.throws(() => link.lanes());
+  assert.throws(() => link.startWalk(1));
+  assert.throws(() => pair.up.send(ignore));
+  assert.throws(() => pair.down.send(ignore));
+});
+
+test('wr261204-y4.7: a per-message link refuses a range that is reversed, negative or not finite', () => {
+  const clock = fakeClock();
+  const bad = [
+    [50, 40],
+    [-1, 10],
+    [0, Number.POSITIVE_INFINITY],
+    [Number.NaN, 10],
+  ];
+  for (const range of bad) {
+    assert.throws(() => uniformLink(clock, { upMs: range }), `up ${range}`);
+    assert.throws(() => uniformLink(clock, { downMs: range }), `down ${range}`);
+  }
+  assert.doesNotThrow(() => uniformLink(clock, { upMs: [0, 0], downMs: [40, 40] }));
 });

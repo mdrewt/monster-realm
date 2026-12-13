@@ -420,24 +420,10 @@ export function sampleDelay(trace, traceMs) {
 }
 
 /**
- * An in-order delay lane replaying a trace by time: a message sent at `now()` takes the delay at
- * trace time offsetMs + (now() − startMs), and is never delivered before the one sent ahead of it.
+ * An in-order delay lane: a message sent at `now()` takes `delayAt(now())` and is never
+ * delivered before the one sent ahead of it.
  */
-export function createLane({
-  trace,
-  startMs: firstStartMs,
-  offsetMs: firstOffsetMs = 0,
-  now = () => performance.now(),
-  setTimer = setTimeout,
-  clearTimer = clearTimeout,
-}) {
-  if (!Number.isFinite(firstStartMs) || !Number.isFinite(firstOffsetMs)) {
-    throw new Error('createLane needs finite startMs and offsetMs');
-  }
-  let startMs = firstStartMs;
-  let offsetMs = firstOffsetMs;
-  const problems = traceProblems(trace);
-  if (problems.length > 0) throw new Error(`not a valid trace:\n  ${problems.join('\n  ')}`);
+function inOrderLane({ delayAt, now, setTimer, clearTimer }) {
   const queue = [];
   let last = Number.NEGATIVE_INFINITY;
   let timer = null;
@@ -461,12 +447,50 @@ export function createLane({
     send(deliver) {
       if (closed) throw new Error('the lane is closed');
       const at = now();
-      const deliverAt = Math.max(at + sampleDelay(trace, offsetMs + (at - startMs)), last);
+      const deliverAt = Math.max(at + delayAt(at), last);
       last = deliverAt;
       queue.push({ at: deliverAt, deliver });
       arm();
       return deliverAt;
     },
+    /** The delivery time of the last message sent so far; -Infinity before any. */
+    pendingUntil: () => last,
+    close() {
+      closed = true;
+      if (timer !== null) clearTimer(timer);
+      timer = null;
+      queue.length = 0;
+    },
+  };
+}
+
+/**
+ * An in-order delay lane replaying a trace by time: a message sent at `now()` takes the delay at
+ * trace time offsetMs + (now() − startMs), and is never delivered before the one sent ahead of it.
+ */
+export function createLane({
+  trace,
+  startMs: firstStartMs,
+  offsetMs: firstOffsetMs = 0,
+  now = () => performance.now(),
+  setTimer = setTimeout,
+  clearTimer = clearTimeout,
+}) {
+  if (!Number.isFinite(firstStartMs) || !Number.isFinite(firstOffsetMs)) {
+    throw new Error('createLane needs finite startMs and offsetMs');
+  }
+  let startMs = firstStartMs;
+  let offsetMs = firstOffsetMs;
+  const problems = traceProblems(trace);
+  if (problems.length > 0) throw new Error(`not a valid trace:\n  ${problems.join('\n  ')}`);
+  const lane = inOrderLane({
+    delayAt: (at) => sampleDelay(trace, offsetMs + (at - startMs)),
+    now,
+    setTimer,
+    clearTimer,
+  });
+  return {
+    ...lane,
     /**
      * Later sends read the trace from `newOffsetMs` at `newStartMs`. Queued messages keep their
      * delivery times, and a later message is still never delivered before an earlier one.
@@ -477,14 +501,6 @@ export function createLane({
       }
       startMs = newStartMs;
       offsetMs = newOffsetMs;
-    },
-    /** The delivery time of the last message sent so far; -Infinity before any. */
-    pendingUntil: () => last,
-    close() {
-      closed = true;
-      if (timer !== null) clearTimer(timer);
-      timer = null;
-      queue.length = 0;
     },
   };
 }
@@ -557,6 +573,90 @@ export function createProfileLink({
       }
       Object.assign(reading, { startMs: atMs, up, down });
       return { k, atMs, upOffsetMs: up, downOffsetMs: down, carriedMs };
+    },
+    close() {
+      closed = true;
+      for (const pair of pairs) {
+        pair.up.close();
+        pair.down.close();
+      }
+    },
+  };
+}
+
+/** The seed of one direction's delays in walk `k` of a per-message link. */
+function uniformSeed(seed, k, side) {
+  const mixed = (seed ^ Math.imul(k + 1, 0x9e3779b1) ^ (side === 'up' ? 0 : 0x85ebca6b)) >>> 0;
+  return mixed;
+}
+
+/**
+ * One rig cell's per-message link: each message's delay is drawn uniformly from its direction's
+ * range, in order. `startWalk(k)` reseeds every lane from (seed, k, direction), so the n-th
+ * message a lane sends after it draws the same delay on either page, in any run. The result has
+ * the shape of `createProfileLink`'s.
+ */
+export function createUniformLink({
+  upMs,
+  downMs,
+  seed,
+  now = () => performance.now(),
+  setTimer = setTimeout,
+  clearTimer = clearTimeout,
+}) {
+  const ranges = { up: upMs, down: downMs };
+  for (const [side, range] of Object.entries(ranges)) {
+    const ok =
+      Array.isArray(range) &&
+      range.length === 2 &&
+      range.every((v) => Number.isFinite(v) && v >= 0) &&
+      range[0] <= range[1];
+    if (!ok) throw new Error(`the ${side} range is [lo, hi] with 0 <= lo <= hi, both finite`);
+  }
+  if (!Number.isInteger(seed) || seed < 0 || seed > MAX_SEED) {
+    throw new Error('a per-message link needs a uint32 seed');
+  }
+  const pairs = [];
+  let walk = 0;
+  let startMs = now();
+  let closed = false;
+  const live = () => {
+    if (closed) throw new Error('the link is closed');
+  };
+  const lane = (side) => {
+    const [lo, hi] = ranges[side];
+    let next = mulberry32(uniformSeed(seed, walk, side));
+    return {
+      ...inOrderLane({ delayAt: () => lo + next() * (hi - lo), now, setTimer, clearTimer }),
+      reseed(k) {
+        next = mulberry32(uniformSeed(seed, k, side));
+      },
+    };
+  };
+  return {
+    /** A fresh pair of lanes for one page, at the start of the walk in progress. */
+    lanes() {
+      live();
+      const pair = { up: lane('up'), down: lane('down') };
+      pairs.push(pair);
+      return pair;
+    },
+    startWalk(k, atMs = now()) {
+      live();
+      if (!Number.isInteger(k) || k < 0) throw new Error('a walk number is a non-negative integer');
+      if (!Number.isFinite(atMs) || atMs > now() || atMs < startMs) {
+        throw new Error('a walk starts at or after the one before it, never in the future');
+      }
+      let carriedMs = 0;
+      for (const pair of pairs) {
+        for (const side of ['up', 'down']) {
+          carriedMs = Math.max(carriedMs, pair[side].pendingUntil() - atMs);
+          pair[side].reseed(k);
+        }
+      }
+      walk = k;
+      startMs = atMs;
+      return { k, atMs, carriedMs };
     },
     close() {
       closed = true;
@@ -744,7 +844,7 @@ export function regenerateTrace(text) {
 
 const PROFILE_DURATION_MS = 120_000;
 const PROFILE_RATE_HZ = 20;
-const PROFILE_WINDOW_MS = 7000;
+const PROFILE_WINDOW_MS = 11_000;
 const PROFILE_SEED_BASE = 1_204_000;
 const STALL_LINK = { baseMs: 40, jitterMs: 8 };
 /** Each synthetic profile's [generator, params] by direction; a loss stall holds the uplink only. */
