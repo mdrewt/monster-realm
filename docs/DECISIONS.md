@@ -263,7 +263,8 @@ reaper.
 profiles in the ladder order: rating descending, name ascending by UTF-16 code units, identity
 ascending. The order and the size are defined once, in game-core (`ladder_order`,
 `LEADERBOARD_TOP_K`). The ranking module rewrites the table from a full rescan of `profile` after a
-claim, a move or a deletion writes a profile, and at `init` and `sync_content`. A rated settle
+claim, a move or a deletion writes a profile, after a character owner's unlink deletes one, and at
+`init` and `sync_content`. A rated settle
 rescans too, unless the table is full and both rows it wrote rank below the last member, which
 leaves the membership as it is. The client subscribes `profile` joined to `leaderboard_top`, plus
 its own row, ranks the rows it holds through a client-wasm export of the same order, and shows its
@@ -2839,8 +2840,9 @@ next check from another identity is a move: the drop erases the binding and nonc
 identity's admission row and takes its handle off the host's list, the owner identity's own handle
 excepted, and deletes no character. That identity's own unbind erases the character with the link:
 it runs the erase sweep of the account-deletion cascade (`accounts::erase_all`, the one list both
-callers run) and deletes the identity's `player` row, so the account's next check, from any
-identity, is a new account's and the join that follows grants a starter. The unbind of any identity
+callers run), then deletes the identity's ladder `profile` row, so the leaderboard loses the entry,
+and its `player` row. The account's next check, from any identity, is a new account's, and the join
+that follows grants a starter and the starter kit. The unbind of any identity
 that holds a link is refused with no write while that identity is in an ongoing battle or a trade.
 
 **Why.** An account owns the game once, and a browser connects under a fresh identity at every
@@ -2848,8 +2850,9 @@ session, so without a move a returning player would start over or hold one chara
 session. The move is its own primitive because the guest claim's re-key leaves the source a
 starter marker, a zeroed wallet and a tombstoned profile: the claim retires its source, while a
 move's source must be able to receive the character again. For the same reason the profile row is
-re-keyed whole. `profile` rows otherwise survive every path, an account deletion included, so the
-ladder never loses an entry; a move keeps the entry and changes the identity it is filed under.
+re-keyed whole. A `profile` row survives an account deletion and a guest claim under a tombstone
+name, and a move keeps the entry and changes the identity it is filed under; only a character
+owner's unbind deletes one.
 The presence rows are deleted and not re-keyed because `guards::authorize_move` refuses an input
 sequence at or below the character's last one, so a second client would be refused until its
 counter passed the first's; because the owner's relay names an identity that is not connected,
@@ -2880,7 +2883,15 @@ sweep so the two lists of what an erasure deletes cannot drift; the terminal `ac
 cascade's log line stay the reaper's alone, because the unbind deletes no login. The sweep keeps the
 `player` row of a connected subject, which is safe for a deleted account because the deletion gate
 refuses its every later call; an unbound identity goes on calling reducers, so the unbind deletes
-that row too and leaves it no presence row to act through. It is refused during a battle or a trade,
+that row too and leaves it no presence row to act through. The unbind deletes the ladder entry
+because the character is deleted, so its rating and every other fact about it go with it (the
+operator's ruling on <https://github.com/mdrewt/monster-realm/issues/997>). A kept row would also
+count as a character (`accounts::owns_character` counts a `profile` row): the identity's next join
+would inherit the standing, and its check under a handle another identity had since taken would be
+refused as a caller that owns a character. The delete runs after the sweep, beside the `player`
+row's, so the sweep stays the one list and an account deletion still keeps its anonymized row; a
+finished battle is history shared with an opponent, so the battles stay and no opponent's rating,
+wins or losses are written. It is refused during a battle or a trade,
 as a move is, so a player cannot unlink out of a stake. The unbind tests ownership alone: a character
 owner that holds only an attestation binding is erased as well, since the ruling is about what the
 player asks for and not about which row records the link. The drop is the owner's call to put an
@@ -2898,8 +2909,10 @@ twice); a refusal reason that tells which state the other identity is in; a drop
 an identity that owns no character, that clears a `world_move` row; a drop that erases the
 `world_account` row of an identity that owns a character, or deletes a character; an unbind that
 erases that row and keeps the character; an unbind that answers `Ok` and leaves the row standing; an
-unbind out of a battle or a trade; a second list of what an erasure deletes; a `player` row left to
-an identity that unbound; a drop that leaves a
+unbind out of a battle or a trade; a second list of what an erasure deletes; a `player` row, a
+`profile` row or a leaderboard seat left to an identity that unbound; a `profile` delete inside the
+shared sweep, or at an account deletion; a write to an opponent's `profile` row, or a deleted battle,
+at an unbind; a `profile` row written at a join; a drop that leaves a
 character owner its admission row, or one other than the owner its listed handle; a move that leaves
 the source admitted where the rule was refusing it.
 Defaults the operator may overrule: a ticket is a bearer credential for its 60 s, so whoever
@@ -2917,20 +2930,32 @@ identity holds the account's row is refused under `Allowlist` until the owner li
 again, and listing it before the account has checked in from its new identity lets the dropped
 identity in.
 
-What the unbind's sweep brings with it, asked on <https://github.com/mdrewt/monster-realm/issues/997>
-as defaults the operator may overrule:
+What the unbind brings with it, as the operator ruled on
+<https://github.com/mdrewt/monster-realm/issues/997>:
 
-- **The ladder entry stays.** The sweep anonymizes what the cascade anonymizes: the `profile` row
-  keeps its rating, wins and losses under the deleted-player name, and the identity's side of each
-  finished battle becomes the tombstone identity. `accounts::owns_character` counts a `profile` row,
-  so an identity that unbound with ladder history still owns a character by that test: a join under
-  it inherits the standing, and once the account has checked in from another identity, a check from
-  the unbound one is refused as a caller that owns a character.
+- **The ladder entry is deleted.** After the sweep the unbind deletes the identity's `profile` row
+  and rescans the leaderboard's membership (`ranking::erase_profile`): the board loses the entry,
+  and where it held a seat and more profiles stand than the board holds, the highest-ranked
+  profile outside the board takes it. The identity's side of each finished
+  battle becomes the tombstone identity, as at an account deletion, and each opponent's rating,
+  wins and losses stay as they are. The identity then owns no character
+  (`accounts::owns_character`), and the sweep erased its `world_account` row: a later check from
+  another identity stores a fresh row and moves nothing, and a later check from it is not refused
+  as a caller that owns a character. Where another identity has since checked in under the
+  handle, that identity's character moves to it, as at any check. An account deletion is
+  unchanged: its `profile` row stays under the deleted-player name with its standing.
+- **A rejoin is a blank slate.** A rejoin here is an identity's first join of the world after its
+  unlink deleted its character. It writes no `profile` row, as no join does; the identity's first
+  rated game starts one from the default rating (`game_core::INITIAL_RATING`) with no wins and
+  no losses. Logging back
+  on after logging off, or joining from another computer, is not a rejoin: the character, its
+  ladder standing and its quest history are untouched.
 - **The starter is granted again, and quest rewards can be earned again.** The sweep erases the
-  starter marker and the done quests with the dialogue state, so each unlink and check-in buys a
-  new starter monster and kit and opens every quest reward again, all of which a player can first
-  trade to another account. Where the link is a checked account, every round costs a check with the
-  account service, which the check budget bounds. Where it is an attestation binding, a round costs
+  starter marker and the done quests with the dialogue state, so the kit is granted at an
+  identity's first join and again at its first join after its unlink erased its character: each
+  unlink and check-in buys a new starter monster and kit and opens every quest reward again, all
+  of which a player can first trade to another account. Where the link is a checked account,
+  every round costs a check with the account service, which the check budget bounds. Where it is an attestation binding, a round costs
   an attestation, and on the `test` and `dev-enforcing` builds the local development key is public,
   so there a round costs nothing.
 - **A character owner linked by a binding alone is erased too**, on a build that binds and does not
@@ -2940,8 +2965,14 @@ as defaults the operator may overrule:
 Also as built: the sweep erases the caller's live `player_session` rows, so until that identity
 reconnects a rule change away from `Open` gives it no admission row and the close of any one of its
 sockets counts as its last; the sweep's linear scans (playtest events, battle units, the ladder
-rescan) run at a player's call, once per link, where the cascade runs them once per deleted account,
-and a link costs what the starter bullet above says it costs; the tactical rows of the caller's
+rescan, which the unbind of a caller holding a `profile` row runs a second time after its delete)
+run at a player's call, once per link, where the cascade runs them once per deleted account,
+and a link costs what the starter bullet above says it costs; an unlink resets a rating at that
+cost, so a player rated below the default climbs back to it by unlinking, and no rule reads a
+rating (matchmaking, admission and rewards ignore it; the leaderboard, the results screen and the
+export show it); the unbind of an identity that holds no link writes nothing, so it deletes no
+`profile` row, and the row an account deletion left under the deleted-player name stays unless
+that identity later links again and unlinks as a character owner; the tactical rows of the caller's
 finished battles go, the other side's record of those battles with them, as at a deletion and a
 guest claim; a host-marked owner that owns a character loses the mark with its row, as one that owns
 none does; and an offer or a trade session another player opened refuses the unbind until it ends.

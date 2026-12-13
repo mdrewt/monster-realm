@@ -6,9 +6,10 @@
 //! pvp.rs). The `profile` table is module-write-only:
 //! this module declares exactly one reducer, `set_profile_name`,
 //! which writes `player.name` and keeps the name for the caller's later joins
-//! (`npc::keep_name`); `profile` rating/wins/losses stay
-//! module-write-only via `apply_pvp_rating` (no client-callable path writes
-//! them). The rename surfaces on the leaderboard on the caller's next rated
+//! (`npc::keep_name`); `profile` rating/wins/losses are computed
+//! only by `apply_pvp_rating` (no client-callable path sets them; a client's
+//! call can only take the whole row away, by an unbind or a character move).
+//! The rename surfaces on the leaderboard on the caller's next rated
 //! game. Rating arithmetic lives in `game_core::ranking` (the functional
 //! core); this shell only reads and writes rows. Private helpers
 //! `refresh_profile_name` + `live_player_name` implement the passive
@@ -17,10 +18,10 @@
 //!
 //! This module also owns `leaderboard_top`, the leaderboard's membership: the
 //! top `game_core::LEADERBOARD_TOP_K` identities in `game_core::ladder_order`.
-//! `rekey_profile`, `move_profile` and `anonymize_display_names` end their
-//! profile writes with `refresh_leaderboard_top`, a full rescan, which leaves
-//! exactly those identities in the table. `apply_pvp_rating` rescans too,
-//! unless `settle_keeps_membership` shows the two rows it wrote cannot have
+//! `rekey_profile`, `move_profile`, `anonymize_display_names` and
+//! `erase_profile` end their profile writes with `refresh_leaderboard_top`, a
+//! full rescan, which leaves exactly those identities in the table.
+//! `apply_pvp_rating` rescans too, unless `settle_keeps_membership` shows the two rows it wrote cannot have
 //! changed the membership: a table that held the top before such a settle
 //! holds it after, and one that did not is put right by the next rescan.
 //! `get_or_init_profile`
@@ -98,8 +99,8 @@ fn live_player_name(ctx: &ReducerContext, identity: Identity) -> Option<String> 
 /// either row write, so a partial (zero-sum-breaking) write is
 /// unrepresentable. No-op (early return) unless the battle is ranked PvP
 /// (`guards::is_ranked_pvp` — wild and practice self-battles never rate,
-/// RL-6) AND the outcome is decisive. Profile rows are updated in place,
-/// NEVER deleted (RL-2). After both writes the leaderboard membership is
+/// RL-6) AND the outcome is decisive. It writes the two profile rows, inserting
+/// a missing one at the default rating, and deletes none (RL-2). After both writes the leaderboard membership is
 /// rescanned, unless `settle_keeps_membership` shows the two written rows left
 /// it as it is; the early returns write no profile and rescan nothing.
 pub(crate) fn apply_pvp_rating(ctx: &ReducerContext, battle: &Battle) {
@@ -179,7 +180,8 @@ pub fn set_profile_name(ctx: &ReducerContext, name: String) -> Result<(), String
 
 // --- M21 guest→account profile re-key (AUTH-23/25) ---------------
 
-/// Tombstone name for a claimed guest's retained (never-deleted) `profile` row.
+/// Tombstone name for the `profile` row a guest claim leaves under the guest identity (the
+/// claim deletes no row).
 /// 15 chars ≤ `MAX_NAME_LEN` (24). Deliberately UN-TYPABLE: the parentheses are
 /// not alphanumeric, so `guards::validate_name` rejects it — no player can mint a
 /// name impersonating a tombstone.
@@ -337,6 +339,21 @@ pub(crate) fn anonymize_display_names(ctx: &ReducerContext, owner: Identity) {
             .profile()
             .identity()
             .update(profile_with_deleted_name(p));
+        refresh_leaderboard_top(ctx);
+    }
+}
+
+/// Delete `owner`'s ladder entry: its `profile` row, then a membership rescan, so a seat it
+/// held on `leaderboard_top` goes; where more profiles stand than the board holds, the
+/// highest-ranked one outside it takes the seat. An owner with no row costs no write and no
+/// scan. Called only by the unbind of an identity that owns
+/// a character (`world_binding::unbind_world_account`), after the erase sweep: the character
+/// is deleted, so its standing goes with it, and the identity's next rated game starts a new
+/// row (`get_or_init_profile`). The deletion cascade never calls it; a deleted account's row
+/// stays under the tombstone name ([`anonymize_display_names`]).
+pub(crate) fn erase_profile(ctx: &ReducerContext, owner: Identity) {
+    if profile_exists(ctx, owner) {
+        ctx.db.profile().identity().delete(owner);
         refresh_leaderboard_top(ctx);
     }
 }

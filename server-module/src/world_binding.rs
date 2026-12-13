@@ -646,12 +646,14 @@ pub fn bind_world_account_for(
 /// (`crate::erase_player_row`). So its monsters, items, currency, quest and dialogue state, saved
 /// position and discriminator go, with its admission rows, its handle on the host's list, its
 /// binding, nonce, `world_account` row and move record, and its `player_session` rows, live
-/// ones included. What the cascade anonymizes stays anonymized: its ladder `profile` row keeps
-/// its standing under the deleted-player name, and its side of each finished battle becomes the
-/// tombstone identity. The `account` row is not written and the cascade's log line is not
-/// emitted. The account's
-/// next check, from any identity, stores a fresh row, and the join that follows grants a
-/// starter.
+/// ones included. Its ladder entry goes too: after the sweep its `profile` row is deleted and
+/// the leaderboard's membership rescanned (`ranking::erase_profile`), so it holds no seat and
+/// no standing, and it owns no character afterwards. Each finished battle it fought stays,
+/// its side the tombstone identity as the cascade leaves it, and no opponent's `profile` row
+/// is written. The `account` row is not written and the cascade's log line is not emitted.
+/// The account's next check, from any identity, stores a fresh row, and the join that follows
+/// grants a starter and the kit; the identity's next rated game starts its standing from the
+/// default rating with no wins and no losses.
 ///
 /// The one client-callable reducer the access rule does not gate, so an identity the rule
 /// refuses (one whose handle the owner took off the list included) can still erase its link
@@ -682,6 +684,7 @@ pub fn unbind_world_account(ctx: &ReducerContext) -> Result<(), String> {
     }
     if crate::accounts::owns_character(ctx, who) {
         crate::accounts::erase_all(ctx, who);
+        crate::ranking::erase_profile(ctx, who);
         crate::erase_player_row(ctx, who);
     } else {
         forget_account(ctx, who);

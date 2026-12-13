@@ -1021,10 +1021,11 @@ pub(crate) fn rekey_all(ctx: &ReducerContext, from: Identity, to: Identity) -> R
 /// tombstone (the join key is the live `player` row); the `player_session` rows; the admission
 /// rows; the handle on the host's list, ahead of the erase of the checked account whose row is
 /// the only record of it; the binding, the checked account and the move record; the
-/// display-name tombstone on the `player` and `profile` rows, which stay; the tactical rows;
-/// and the battle anonymize, which sweeps its own join-only children per row before each
-/// identity swap. It writes no `account` row and emits no `account_deletion_cascade` line: both
-/// are the reaper's.
+/// display-name tombstone on the `player` and `profile` rows, which the sweep keeps (the
+/// unbind then deletes both, `ranking::erase_profile` and `crate::erase_player_row`); the
+/// tactical rows; and the battle anonymize, which sweeps its own join-only children per row
+/// before each identity swap. It writes no `account` row and emits no
+/// `account_deletion_cascade` line: both are the reaper's.
 pub(crate) fn erase_all(ctx: &ReducerContext, identity: Identity) -> usize {
     crate::resolve_all_live_interactions(ctx, identity);
     crate::monster_mgmt::erase_monsters(ctx, identity);

@@ -814,7 +814,7 @@ test.describe
 // profiles (every one of them while fewer than 100 exist).
 //
 // CLEANUP: afterAll closes both browsers (the server deletes their presence rows on disconnect).
-// The two profile rows the match wrote stay: profile rows are never deleted.
+// The two profile rows the match wrote stay: neither identity unlinks.
 // ---------------------------------------------------------------------------------------------
 
 const SR4B_JOIN_MS = 30_000;

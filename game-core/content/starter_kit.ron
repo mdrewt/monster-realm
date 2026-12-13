@@ -1,5 +1,6 @@
-// Starter kit — DATA, not code. What an identity receives at its first join,
-// beside its starter monster: once per identity, never again.
+// Starter kit — DATA, not code. What an identity receives beside its starter
+// monster at its first join, and again at its first join after its unlink
+// erased its character.
 // Each `item_id` names an entry of items/000-core.ron and appears once.
 (
     currency: 200,
