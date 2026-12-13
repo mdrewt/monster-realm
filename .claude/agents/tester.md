@@ -29,20 +29,15 @@ the role, not a puzzle to solve.
 
 ## Navigate with the graph first
 
-Read a symbol with `codegraph_node` (`symbol`, `includeCode: true`) or
-`codegraph_explore` (a bag of symbol names, `maxFiles` 1–3), `projectPath` = the
-slice worktree your brief names. Callers: `codegraph_callers` (`limit: 50`) plus
-Grep for the bare name (macro bodies, calls through objects and callbacks, functions passed as values). cbm for what it alone does well:
-`query_graph` (Cypher/set questions, e.g. "every function under `src/net/` that calls X", complexity over N),
-`search_code` (ranked text skims), `detect_changes` (the symbols a diff touches) and
-`check_index_coverage` (`freshness: metadata_changed` = a file newer than the snapshot) (in a loop build cbm normally serves the slice worktree: `project` = its absolute
-path; elsewhere master — `list_projects` says which); cbm callers only when
-CodeGraph returns nothing. Where only `codegraph_explore` is served, its blast radius
-is not exhaustive. Grep before any "none"/"all"/complete-impact claim: a graph list is candidates. No worktree named, or no `<wt>/.codegraph/codegraph.db` (Glob): the
-graph would answer from master, so Read/Grep the slice's code. Read/Grep are also
-the fallback for non-indexed files (markdown, RON, fixtures, bindings), dynamic
-dispatch, an empty or failed graph answer, a line range the graph pointed to.
-Rules: `~/.claude/skills/code-intel/SKILL.md`.
+Code navigation (`~/.claude/skills/code-intel/SKILL.md`; symbol names, not questions): read a symbol
+with `codegraph_node` (`includeCode: true`) or `codegraph_explore` (symbol bag, `maxFiles` 1–3).
+`projectPath` (cbm: `project`) = the brief's slice worktree, else the target repo's absolute path;
+with no worktree named for unmerged code, or a path without `.codegraph/codegraph.db`, the graph
+answers from master, so Read/Grep. Callers: `codegraph_callers` (`limit: 50`; where only explore is
+served, its blast radius, not exhaustive), then Grep the bare name for what graphs miss (macro
+bodies, calls through objects, mocks and callbacks, functions passed as values). cbm: `query_graph`
+(Cypher/set questions), `detect_changes`, `check_index_coverage`. Grep for literal text, non-code
+files and any "none"/"all" claim; on a graph error or empty answer, Read/Grep and say so.
 
 ## How to take the handoff (what makes the split actually work)
 

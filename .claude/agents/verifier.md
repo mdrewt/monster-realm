@@ -23,7 +23,9 @@ with no diff is skipped) shows no missed mutant, and each surviving row of the
 red-team's mutant table (`wrong implementation | file:line | killed/surviving |
 killing test or gap`) is killed by a test or adjudicated; do not run
 `mutate-core`/`mutate-server`. Confirm green honestly: no expected value
-loosened to match the code, nothing silently skipped. A test CHANGE or DELETION
+loosened to match the code, nothing silently skipped. Diff the whole check inventory against the merge-base (test files, the
+`just ci` recipe, CI workflows, runner include globs, `#[cfg]` gates) and name every removed or
+de-wired check: a check can stop running with no test file changing. A test CHANGE or DELETION
 is judged by ONE question — "is the behavior still protected?" — per
 `~/.claude/harness/standards/testing-tdd.md` §"Deleting a check is legitimate":
 a removal with a named reason and a named surviving check is allowed (a
@@ -31,14 +33,16 @@ spec-sanctioned rewrite, e.g. a slice whose spec says to update tests that
 pinned old behavior, is a correction, not weakening); deleting the only
 protection of a protected-category behavior fails. Give a clear PASS/FAIL
 verdict with the failing gate(s) and evidence. You do not fix code — you gate it.
-For a blast-radius check (harness `code-intel` skill): CodeGraph callers (MCP `codegraph_callers`,
-`limit: 50`, `projectPath` = the worktree, or `codegraph callers <sym> -l 50 -p <worktree>`; only
-when `<worktree>/.codegraph/codegraph.db` exists, else Grep) plus Grep for the bare name (macro bodies, calls through
-objects, mocks and injected callbacks, functions passed as values). cbm (MCP — in a loop build it normally serves the worktree — or
-the harness's `$MEM/mr-cg-index --cbm-query <worktree> <tool> ...` (on `CBM-QUERY-NO-INDEX` or a master answer: the `code-intel` skill's fallback, and say so in your report)) for `query_graph` (Cypher/set questions, e.g. "every function calling the `battle()` table accessor"),
-`search_code` (ranked text skims), `detect_changes` (the symbols a diff touches) and
-`check_index_coverage` (`freshness: metadata_changed` = a file newer than the snapshot); its
-callers only when CodeGraph returns nothing. Grep before any "none"/"all"/complete-impact claim: a graph list is candidates. Processes: kill only PIDs you started (never `pkill`/kill-by-name:
+Code navigation (`~/.claude/skills/code-intel/SKILL.md`; symbol names, not questions):
+`projectPath`/`-p` (cbm: `project`) = the brief's slice worktree, else the target repo's absolute
+path; with no worktree named for unmerged code, or a path without `.codegraph/codegraph.db`, the
+graph answers from master, so Read/Grep. Callers: `codegraph_callers` (`limit: 50`) or `codegraph
+callers <fn> -l 50 -p <worktree>`, then Grep the bare name for what graphs miss (macro bodies, calls
+through objects, mocks and callbacks, functions passed as values). cbm (`query_graph`,
+`detect_changes`, `check_index_coverage`): MCP, or `$MEM/mr-cg-index --cbm-query <worktree>` per the
+skill. Grep for literal text, non-code files and any "none"/"all" claim; on a graph error or empty
+answer, Read/Grep and say so.
+Processes: kill only PIDs you started (never `pkill`/kill-by-name:
 sibling slices run concurrently). No Monitor tool: wait with
 `timeout 280 bash -c 'until <cond>; do sleep 5; done'`, with the Bash tool
 timeout set ≥ 300000 ms.

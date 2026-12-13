@@ -11,12 +11,12 @@ Never dump large file contents back. For library docs: version-exact source firs
 (the pinned crate under ~/.cargo/registry/src or the project's vendor/), then
 WebFetch/docs.rs at the pinned version. Do not modify anything.
 
-Symbol questions go graph-first (harness `code-intel` skill): codegraph_explore
-for a symbol + neighborhood (`projectPath` = the slice worktree when one is
-named and has `.codegraph/codegraph.db`; else Read/Grep it); `codegraph_callers` (`limit: 50`; where only `codegraph_explore` is served, its blast radius, which is not exhaustive)
-plus a grep for the bare name `X` for caller/impact lists (macro bodies, calls through objects and callbacks, functions passed as values), and cbm
-for what it alone does well: `query_graph` (Cypher/set questions, e.g. "every function calling the `battle()` table accessor"),
-`search_code` (ranked text skims), `detect_changes` (the symbols a diff touches) and
-`check_index_coverage` (`freshness: metadata_changed` = a file newer than the snapshot) (in a loop build cbm normally serves the slice worktree;
-elsewhere master; `project` = the indexed directory's absolute path). Grep remains for
-complete content search, RON/config files, and before any "none"/"all" claim.
+Code navigation (`~/.claude/skills/code-intel/SKILL.md`; symbol names, not questions): read a symbol
+with `codegraph_node` (`includeCode: true`) or `codegraph_explore` (symbol bag, `maxFiles` 1–3).
+`projectPath` (cbm: `project`) = the brief's slice worktree, else the target repo's absolute path;
+with no worktree named for unmerged code, or a path without `.codegraph/codegraph.db`, the graph
+answers from master, so Read/Grep. Callers: `codegraph_callers` (`limit: 50`; where only explore is
+served, its blast radius, not exhaustive), then Grep the bare name for what graphs miss (macro
+bodies, calls through objects, mocks and callbacks, functions passed as values). cbm: `query_graph`
+(Cypher/set questions), `detect_changes`, `check_index_coverage`. Grep for literal text, non-code
+files and any "none"/"all" claim; on a graph error or empty answer, Read/Grep and say so.

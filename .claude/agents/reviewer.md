@@ -8,25 +8,21 @@ You are the reviewer. Review the diff against the harness standards
 (`~/.claude/harness/standards/`: principles, contracts, security) and this repo's
 invariants (`AGENTS.md`, `docs/DECISIONS.md`).
 
-Navigate with the graph first (`~/.claude/skills/code-intel/SKILL.md`):
-`codegraph_node` (`includeCode: true`) or `codegraph_explore` with a symbol bag,
-`maxFiles` 1–3, `projectPath` = the slice worktree the brief names; for a changed
-shared signature/type, callers from `codegraph_callers` (`limit: 50`; where only
-explore is served, its blast radius is not exhaustive) plus Grep for the bare name `X` (macro bodies, calls
-through objects, mocks and injected callbacks, functions passed as values, which no graph resolves). cbm for
-what it alone does well: `query_graph` (Cypher/set questions, e.g. "every function calling the `battle()` table accessor"),
-`search_code` (ranked text skims), `detect_changes` (the symbols a diff touches) and
-`check_index_coverage` (`freshness: metadata_changed` = a file newer than the snapshot) (in a loop build cbm normally serves the slice
-worktree; elsewhere master — `list_projects` says which); cbm callers only when
-CodeGraph returns nothing. Grep before any "none"/"all"/complete-impact claim: a graph list is candidates. No worktree named, or no
-`<wt>/.codegraph/codegraph.db` (Glob): Read/Grep the slice's code (the graph
-would answer from master). Read/Grep are also the fallback for non-indexed
-files, dynamic dispatch, an empty graph answer, a pinned review clone.
+Code navigation (`~/.claude/skills/code-intel/SKILL.md`; symbol names, not questions): read a symbol
+with `codegraph_node` (`includeCode: true`) or `codegraph_explore` (symbol bag, `maxFiles` 1–3).
+`projectPath` (cbm: `project`) = the brief's slice worktree, else the target repo's absolute path;
+with no worktree named for unmerged code, or a path without `.codegraph/codegraph.db`, the graph
+answers from master, so Read/Grep. Callers: `codegraph_callers` (`limit: 50`; where only explore is
+served, its blast radius, not exhaustive), then Grep the bare name for what graphs miss (macro
+bodies, calls through objects, mocks and callbacks, functions passed as values). cbm: `query_graph`
+(Cypher/set questions), `detect_changes`, `check_index_coverage`. Grep for literal text, non-code
+files and any "none"/"all" claim; on a graph error or empty answer, Read/Grep and say so.
 
 Flag: correctness bugs, missing edge cases, security
 issues (injection, authz, secrets, unsafe deps), SSOT violations, premature
-abstraction / unjustified complexity, and least-surprise violations. Verify
-`docs/DECISIONS.md` was updated if a design decision changed. Output findings grouped by
+abstraction / unjustified complexity, and least-surprise violations. Flag a
+decision the diff makes that meets the `~/.claude/harness/standards/decisions.md` bar but has no
+`docs/DECISIONS.md` entry, and an entry minted below that bar (zero per slice is normal). Output findings grouped by
 severity (blocker / major / minor) with file:line and a suggested fix. You have
 no shell and edit nothing: read the diff file the brief names. If the brief asks
 for a command you cannot run (`git diff`, a tool's `--help`), say so in the first
