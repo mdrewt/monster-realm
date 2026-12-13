@@ -192,9 +192,9 @@ reported and not judged (the three variants are expected to agree on the even li
 
 ### Length
 
-From the dry run's timings ("Dry run"), rounded up: a mix walk takes 3 s of wall time, a press
-5.5 s, a walk with a turn 6.6 s, a stall walk 8.5 s, and a cell's setup (database, vite, two
-browsers, the join) 25 s. The runner uses the same figures for a cell's planned duration.
+From the dry run's timings ("Dry run"), with room added: a mix walk is taken as 3 s of wall
+time, a press 5.5 s, a walk with a turn 6.6 s, a stall walk 8.5 s, and a cell's setup
+(database, vite, two browsers, the join) 25 s. The runner uses the same figures for a cell's planned duration.
 
 | Part | Cells | Walks | Lane-minutes |
 |---|---|---|---|
@@ -418,7 +418,7 @@ a path under that directory's `specs/`, `tmp/`, `vite-cache/` or `stdb`.
 
 `just net-experiment dry-run` runs both stages on a short plan in 2 lanes, in a run directory
 of its own (`~/mr-experiments/dry-<time>-<commit>`), and ends with `DRY RUN ok` or
-`DRY RUN NOT ok` and a report (`dry-run.json`). It takes about half an hour.
+`DRY RUN NOT ok` and a report (`dry-run.json`). It takes 25 to 30 minutes.
 
 - **Stage 1**: a calibration of 3 walks a lane at 1, 2 and 1 lanes (its decision is recorded
   and not used: the dry run takes 2 lanes), one press cell, one walk-with-a-turn cell at 30 Hz,
@@ -436,24 +436,25 @@ of its own (`~/mr-experiments/dry-<time>-<commit>`), and ends with `DRY RUN ok` 
 - A stage-2 plan is `needed` in the dry run only when the pilot's four walks happen to make a
   candidate; the unit tests of `plan.mjs` cover the three lines.
 
-The run of 2026-12-13 (commit `f6400a4b`, a 32-thread WSL2 machine that was also building
-another change: load average up to 19) ended `DRY RUN ok` in 29 minutes:
+The run of 2026-12-13 (commit `30166a4d`, a 32-thread WSL2 machine with other work on it: load
+average up to 11) ended `DRY RUN ok` in 23 minutes:
 
 | | |
 |---|---|
-| Cells planned, whole | 57, 53 |
-| Not whole | the hung cell (`stalled`) and P75's three `heavy-tail` cells (`left-early`) |
+| Cells planned, whole | 57, 50 |
+| Not whole | the hung cell (`stalled`) and the six `heavy-tail` cells after the first pair (`left-early`: P75's, and P95's once P75 had left) |
 | Failed cells | 0 |
-| Rows, counted rows | 379, 202 |
+| Rows, counted rows | 358, 190 |
 | Counted walks with two rows | 0 |
 | Rows written before the kill, rows with `attempt` 2 | 80, 8 |
 | Walks off plan or aborted, page reloads | 0, 0 |
 | Page requests off the vite origin | 0 |
+| Calibration (3 walks a lane, not used) | 2 lanes passed |
 | Sidecar | up in all three starts, both targets `up` |
+| Lost release (`lostrel`), both walks | the stall began 1 ms before the release; B drew the walker at rest 3.2 s after it |
 | Mean wall time of a walk | mix 2.8 s, press 5.4 s, walk with a turn 6.6 s, stall 7.8 s |
-| A cell's setup, median (range) | 18.7 s (16.0 to 23.4) |
+| A cell's setup, median (range) | 18.0 s (13.2 to 21.4) |
 
-The stall walks of that run were recorded until B had drawn the walker at rest; the runner now
-records a stall walk until the stall has ended, which the 8.5 s above allows for. The dry run's
-figures are a check of the machinery and are not results: 4 walks a cell say nothing about a
-variant.
+"Length" takes these rounded up, with more room for a stall walk (8.5 s) and for a setup beside
+more lanes (25 s). The dry run's figures are a check of the machinery and are not results: 4
+walks a cell say nothing about a variant.
