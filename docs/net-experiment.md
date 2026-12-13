@@ -15,7 +15,10 @@ path of the mix". This document cites them and does not restate them.
 - **Variant.** A client build that differs from the commit only in `DELTA_PERCENTILE`: P75, P90
   and P95. The runner serves each from the same tree through a vite transform that rewrites the
   one constant and refuses to start when the line is not found exactly once. Every variant is
-  built with `VITE_MR_REMOTE_WATCHER=on`.
+  built with `VITE_MR_REMOTE_WATCHER=on`. Each cell reads the constant back from the module its
+  vite server serves and records it; a cell whose readback differs from its variant fails. Both
+  pages of a cell load the variant. Only the watcher's drawing reads `Delta`
+  (`remoteTimeline.ts`), so the walker's inputs do not depend on it.
 - **Link.** What both pages' sockets are routed through (`client/e2e/netProfiles.ts`):
   - `local`: routed, no delay.
   - `c100`, `c150`, `c250`: that many milliseconds on every message, each way.
@@ -32,6 +35,9 @@ path of the mix". This document cites them and does not restate them.
   server and its replay timers are pinned to it (`taskset`). The SpacetimeDB host is one process
   for all lanes, pinned to cores no lane has.
 - **Walk.** One pattern walked by A and watched by B, recorded as one row.
+- **Warm-up walk.** One of the three walks a cell makes before its first counted walk, and
+  again before the first walk after a restart: recorded with `warmup` set, in no countable set.
+  They fill the watcher's clock and `Delta` windows after the join.
 
 ## The walk-pattern mix
 
@@ -50,49 +56,68 @@ walk is in exactly the class it was drawn as.
 | `reversal` | 10 % | A held walk with 1 to 3 turns, at least one of them 180°. |
 | `tap` | 10 % | Facing its direction, presses for 40 to 180 ms: one step. |
 | `turn-walk` | 10 % | Starts facing another way, presses and holds: turns in place, then walks n tiles. |
-| `stop-go-quick` | 8 % | Walks, lets go during a step and presses again 20 to 80 ms later, before that step's slide ends (so before the client's next send), and walks on. |
+| `stop-go-quick` | 8 % | Walks, lets go 0.1 to 0.4 of a step into a slide and presses again 20 to 60 ms later, before that slide ends: the client sends a `release_move` and a `Face`, and its next `Step` leaves on time. |
 | `stop-go-real` | 8 % | Walks, lets go, stands on the tile for 200 to 500 ms after the slide ends, presses again and walks on. |
 | `bump` | 8 % | Holds a direction into a blocking tile and keeps the key down 200 to 500 ms after reaching it. |
 
 **Parameters.**
 
-- Lengths are skewed short: a leg is 1 + ⌊u² × (max − 1)⌋ tiles for a uniform u, where max is
-  what the open region allows from that tile in that direction (at most 19, the run of row 7 of
-  zone 1 from x = 2 to x = 21). A walk has at most 24 steps.
-- A `tap` is one tile. `stop-go` walks have one interior stop; each of their two parts is 1 to 8
-  tiles.
+- Every draw is uniform unless stated. Lengths are skewed short: a leg is 1 + ⌊u² × (max − 1)⌋
+  tiles for a uniform u, where max is what the open region allows from that tile in that
+  direction (at most 18: row 7 of zone 1 is open from x = 1 to x = 21, and two open tiles stay
+  beyond a path's end). A walk has at most 24 steps: a leg that would pass the cap is cut to it.
+- `turns` has 1, 2 or 3 turns, each left or right. `reversal` has 1, 2 or 3 turns, exactly one
+  of them 180°, at a uniform place among them. `straight`, `tap`, `turn-walk`, `stop-go` and
+  `bump` walks have no turn.
+- A `tap` is one tile. A `stop-go` walk has one interior stop; each of its two parts is 1 to 8
+  tiles by the length rule. A `bump` runs 1 to 8 tiles, by the length rule, to the tile before
+  the blocking one.
+- Every class but `turn-walk` starts facing its first direction: where the walk before left A
+  facing another way, A turns in place (a tap, not recorded) before the lead-in. A `turn-walk`
+  starts facing a direction other than its first.
 - A turn is made in the page, in the frame that first reads A's predicted tile on the corner:
   the new key goes down and the old one up in the same frame (as the walk with a turn does).
-- The release falls at a phase of a step drawn uniformly from 0.05 to 0.95: the page lets go
-  that fraction of `STEP_MS` after the frame that first reads the predicted tile on the walk's
-  last tile. The cadence sender sends the next step when a slide ends, so a release inside the
-  slide ends the walk on that tile.
+- The release falls at a phase of a step drawn from 0.05 to 0.75: the page lets go that
+  fraction of `STEP_MS` after the frame that first reads the predicted tile on the walk's last
+  tile. The cadence sender sends the next step on the frame a slide ends, and a key fires in a
+  frame callback that runs after the game's, so a release must land a frame before that one:
+  0.75 leaves one 30 Hz frame and 17 ms. Phases from 0.75 to 1 are not walked.
+- Each trigger (a turn, a release, a re-press) fires once. In every frame the page also checks
+  the predicted tile against the planned path and its two tiles of margin; off them, or with a
+  context above the world on the stack, it lets go of every key and marks the walk aborted.
 - Before the first key B has drawn A at rest for four steps plus an offset: the fractional part
-  of k × 0.618, times `STEP_MS`.
+  of k × 0.618, times `STEP_MS`. The link's `startWalk(k)` is called at the start of that
+  lead-in, and the first key goes down the lead-in's length after it, in the page; the row
+  records the trace time of the first keydown and `carriedMs`.
 - Every key change is fired by the page itself in a frame callback. The test runner sends the
   whole key plan to the page once, before the lead-in.
+- The keydown is not tied to the server's tick. The server applies an input when it accepts it
+  and publishes it at once as an event, so the first pixel does not wait for a tick; the row
+  holds the keydown's time for a later check.
 
 **Paths.** The generator reads `game-core/content/zone_maps/000-core.ron` and
 `game-core/content/npcs/000-core.ron`, and a cell refuses to start when the page's wasm map
 (`__game().map`: `walkable` and `terrain`) differs from what the generator read. A tile is
 **open** when it is floor or path (not tall grass, not sand), not a warp, not the watcher's tile
-(2, 5), not an NPC's tile and not next to one. Every tile of a path is open. One more open tile
-lies beyond the path's end along its last leg, and beyond every corner along the incoming leg,
+(2, 5), not an NPC's tile and not next to one. The **region** is the set of open tiles
+connected to the anchor (10, 7). Every tile of a path is in the region. Two more open tiles lie
+beyond the path's end along its last leg and one beyond every corner along the incoming leg,
 except at the end of a `bump`, where the next tile blocks. Each pattern starts where the one
 before it ended. When no path of the drawn class fits from there (40 seeded attempts), the plan
-moves A to the anchor (10, 7) by single hook steps first; that repositioning is part of the
-seeded plan, is not recorded as a walk, and is in the duration estimate. A walker found off its
-planned start (a walk that ran a tile long) is walked back the same way.
+moves A to the anchor by single hook steps first; that repositioning is part of the seeded
+plan and is counted on the next walk's row (`reposition_steps`). A walker found off its planned
+start is walked to it the same way before the lead-in, which also counts there.
 
-**What counts.** A walk whose end tile on the server differs from the planned one is recorded
-with `off_plan` set and leaves every countable set. `bump` walks are reported only and leave
-every gated denominator: the watcher draws a bump as no displacement, so their overshoots and
-recoils are 0 by construction. Encounter stops are not in the mix; the rig cannot place one
-(every path keeps off grass and sand), so `wr261204-m.4`'s row is not run.
+**What counts.** A walk whose predicted tiles, in order, differ from the planned path's, or
+that the page aborted, is recorded with `off_plan` set and leaves every countable set. `bump`
+walks are reported only and leave every gated denominator, the first pixel's included: the
+watcher draws a bump as no displacement, so their overshoots and recoils are 0 by construction.
+Of 120 walks about 98 count for the first pixel (every class but `turn-walk` and `bump`). A walk
+that reaches sand and starts a battle fails its cell. Encounter stops are not in the mix.
 
 **The walk window W** is 11 s (`PROFILE_WINDOW_MS`). The longest walk of the mix is 1.0 s of
-lead-in, at most 24 steps and one stand (5.6 s), and up to 1.8 s from the release to the end of
-the recording: 8.4 s. 11 s and the traces' 120 s share no factor above 1 s, so walk k reads from
+lead-in; at most 24 steps (4.8 s), three corners at one tick each or one stand (0.6 s) and the
+release phase (0.2 s); and up to 1.9 s from the release to the end of the recording: 8.5 s. 11 s and the traces' 120 s share no factor above 1 s, so walk k reads from
 trace second (11 k) mod 120 and a cell of 120 walks starts once at each of the 120 whole seconds
 of the trace: 120 distinct offsets. A per-message link has no trace; `startWalk(k)` reseeds each
 lane's generator from (seed, k, direction).
@@ -103,25 +128,31 @@ In order: the calibration, the watcher's rig rows on P95, the pilot, the agreeme
 
 ### The calibration
 
-The P95 build walks the mix on `c100` at 60 Hz with the sidecar running: 120 walks in 1 lane,
-then at 2, 4, 6 and 8 lanes at least 120 walks in all and at least 30 in each lane. About
-30 minutes. Each count is compared with the 1-lane run:
+A lane is three logical CPUs at every lane count. The P95 build walks the mix on `c100` at
+60 Hz with the sidecar running, 60 counted walks a lane, every lane the same 60 (one seed): in
+1 lane, then at 2, 4, 6 and 8 lanes, then in 1 lane again. Seven runs of about 7 minutes with
+their setup: 47 minutes. The
+two 1-lane runs pooled are the baseline. Each count's pooled walks are compared with it:
 
 | Measure | Tolerance, fixed before any run |
 |---|---|
 | Share of walks with a long frame (on A or on B) | within 1 percentage point |
 | First pixel, median | within 5 ms |
 | First pixel, 95th percentile | within 5 ms |
-| Replay lateness, 99th percentile (a message's delivery after its scheduled time) | within 2 ms |
+| Replay lateness, 99th percentile over messages (a message's delivery after its scheduled time) | at most 2 ms above the baseline's |
 
-The runner takes the largest count that passes all four, writes the comparison to
-`calibration.json`, and prints the count. When no count above 1 passes it goes on with 1 lane
-and says so. `--lanes N` skips the calibration and is recorded in the manifest as the
-operator's choice.
+- The two 1-lane runs are compared with each other by the same four tolerances. When they
+  differ by more, the comparison cannot tell contention from drift, and the runner goes on with
+  1 lane and says so.
+- Otherwise it takes the largest count L for which L and every smaller count pass all four.
+  When no count above 1 passes it goes on with 1 lane and says so.
+- `calibration.json` holds every run's four figures, pooled and per lane, the long frames per
+  1,000 frames, and the decision. `--lanes N` skips the calibration and is recorded in the
+  manifest as the operator's choice.
 
-`c100` is used because every message passes a replay timer there and the first pixel varies only
-with the tick phase, which the rest offset sweeps: the 95th percentile of 120 walks is steady to
-about 1 ms, so the 5 ms tolerance measures contention, not sampling.
+`c100` is used because every message passes a replay timer there. The percentiles of 60 to 480
+walks are noisy against these tolerances when the machine's own long frames are frequent; the
+noise can only lower the count chosen.
 
 ### The watcher's rig rows (P95)
 
@@ -131,23 +162,26 @@ with a turn", "A stalled uplink").
 | Rows | Protocol | Links | Rates | Walks a cell | Cells |
 |---|---|---|---|---|---|
 | y2.8, y2.14 | press from rest, 650 ms | `local`, `c100`, `c150`, `c250`, `u40-120`, `u20-140` | 60, 30 Hz | 50 | 12 |
-| y2.9, y2.10, y2.12, y2.14, y2.15, y2.19, y2.20 (delay on before join) | the 20-step walk with a turn | the same six | 60, 30 Hz | 100 | 12 |
+| y2.9, y2.10, y2.12, y2.14, y2.15, y2.19, y2.20 (delay on before join) | the 20-step walk with a turn | the same six | 60, 30 Hz | 200 | 12 |
 | y2.9 (stall), y2.10, y2.11 | the five stall rows | `local` | 60, 30 Hz | 100 | 10 |
 | y2.15, y2.20 (delay switched on after join) | the walk with a turn; the link is `local` until both pages have joined | `c100`, `c150`, `u40-120`, `u20-140` | 60, 30 Hz | 20 | 8 |
 
 Not run by the runner: y2.16's fifteen walkers and its hostile walker, y2.17's three records
 (the jittery walker's delay on one direction or in another zone, the lateness of event stamps,
 the staircase), and `wr261204-m.4`'s encounter stop. They need a crowd of pages, a client that
-sends past the page's own sender, an arrival stamp for events, and an encounter the paths keep
-off; none is in the two-page engine.
+sends past the page's own sender, an arrival stamp for events, and a protocol that walks onto
+an encounter tile; the two-page engine has none of them. Until they run, y3.3 (c) is checked on
+y2.8 to y2.15 only.
 
 ### The pilot
 
 P75, P90 and P95 on every link of J at 60 Hz, tuning traces, one pass, 120 walks a cell: 18
-cells. 120 walks cover every offset of a trace once. About 90 of them start facing their
-direction from rest and so count for the first pixel; the pilot's question is the difference of
-the 95th percentiles, reported with a bootstrap interval over the paired walks (2,000 resamples,
-seeded).
+cells. 120 walks cover every offset of a trace once, and about 98 of them count for the first
+pixel. The pilot's question is the difference of the 95th percentiles, by nearest rank. It is
+reported with a paired percentile bootstrap interval (2,000 seeded resamples of the walks that
+count in both variants, the same nearest-rank percentile); the interval is reported and the
+candidate rule does not use it. The bootstrap treats walks as independent, which they are not
+quite (`Delta`'s window spans the walk before).
 
 ### The agreement cells
 
@@ -156,31 +190,35 @@ reported and not judged (the three variants are expected to agree on the even li
 
 ### Length
 
-Estimated from the timed cells of "Dry run": a mix walk takes about 5 s of wall time, a press
-4 s, a walk with a turn 8.5 s, a stall walk 10.5 s.
+Provisional until "Dry run" times the cells; the figures here are then replaced by its timings.
+A mix walk is taken as 5 s of wall time, a press 4 s, a walk with a turn 8.5 s, a stall walk
+10.5 s, and a cell's setup (database, vite, two browsers, the join and three warm-up walks) as
+90 s.
 
-| Part | Lane-minutes |
-|---|---|
-| Rig rows: press | 40 |
-| Rig rows: walk with a turn | 170 |
-| Rig rows: stall | 175 |
-| Rig rows: switch after join | 25 |
-| Pilot | 180 |
-| Agreement cells | 50 |
-| Sum | 640 |
+| Part | Cells | Walks | Lane-minutes |
+|---|---|---|---|
+| Rig rows: press | 12 | 600 | 58 |
+| Rig rows: walk with a turn | 12 | 2,400 | 358 |
+| Rig rows: stall | 10 | 1,000 | 190 |
+| Rig rows: switch after join | 8 | 160 | 35 |
+| Pilot | 18 | 2,160 | 207 |
+| Agreement cells | 12 | 600 | 68 |
+| Sum | 72 | 6,920 | 916 |
 
-Stage 1 is the calibration's 30 minutes plus 640 lane-minutes divided by the lanes: 3.2 h at 4
-lanes, 5.8 h at 2 lanes, 11.2 h at 1 lane. At 1 lane the runner applies these cuts, in this
-order, until the projection is under 8.5 h, and names each in `progress.log`:
+Stage 1 is the calibration's 47 minutes plus 916 lane-minutes divided by the lanes: 3.3 h at 6
+lanes, 4.6 h at 4, 8.4 h at 2, 16.1 h at 1. Before it starts the rig rows the runner projects
+the night from the lanes chosen and, while the projection is over 8.5 h, applies the next of
+these cuts, naming each in `progress.log` and the manifest:
 
-1. The agreement cells are not run (they are reported only).
-2. Stall rows: 50 walks a cell. y2.11's "0 of 100 walks" becomes 0 of 50: the upper end of the
-   exact 95 % interval for no event rises from 3.6 to 7.1 per 100 walks.
-3. Walk with a turn: 60 walks a cell. A recoil rate with no event has an upper end of 6.0 per
-   100 stops in place of 3.6.
+1. The agreement cells are not run (they are reported only): 68 lane-minutes.
+2. Walk with a turn: 100 walks a cell. A recoil rate with no event has an upper end of 3.6 per
+   100 stops in place of 1.8: 170 lane-minutes.
+3. Stall rows: 50 walks a cell. y2.11's "0 of 100 walks" becomes 0 of 50: the upper end of the
+   exact 95 % interval for no event rises from 3.6 to 7.1 per 100 walks: 88 lane-minutes.
+4. Walk with a turn: 60 walks a cell, an upper end of 6.0 per 100 stops: 68 lane-minutes.
 
-With all three the 1-lane night is 30 + 180 + 40 + 102 + 88 + 25 = 465 minutes, 7.8 h. No cut is
-made to the pilot.
+At 2 lanes no cut is made. At 1 lane all four leave 47 + 522 = 569 minutes, 9.5 h: over the
+9 h the night allows, and the runner says so before it starts. No cut is made to the pilot.
 
 ## Stage 2 (a second night, only for a candidate)
 
@@ -201,18 +239,26 @@ When stage 1 ends the runner computes stage 2 from the pilot's rows, writes it t
   3. P95 and the candidates on J's held-out traces at both rates in two passes. Their pattern
      seeds carry the split's name, so no held-out walk repeats a tuning pattern, and a
      per-message link takes a different seed.
+- **Undecided.** When a pilot cell is missing, failed, or has fewer than 60 walks countable for
+  the first pixel, no rule is applied. The line is
+  `STAGE2 undecided: pilot cells <names> are incomplete; run stage1 again with --retry-failed`.
 - **Sizing.** Walks per link and variant, pooled over the two passes and the two rates = 800 ÷
   the share of the pilot's walks that were countable for the scarcer of the two gated counts
   (an overshoot past the last tile, a 3 px recoil at the stop), and no fewer than the walks that
-  give 1,140 tiles of stand-still window (a rate with no event then has an upper end of 0.263
-  per 100 window tiles). A cell is a quarter of that, rounded up. With 87 % countable the first
-  term gives 920 walks, 230 a cell.
-- **Leaving early.** After each cell the runner pairs the variant's finished walks on that link
+  give 1,600 tiles of stand-still window (no event in 1,403 tiles has an upper end of 0.263 per
+  100 window tiles at the 97.5 % bound the interval uses). A cell is a quarter of that, rounded
+  up to a multiple of 120, so every trace offset is read equally often. With 82 % countable the
+  first term gives 976 walks: 240 a cell is 960, and the next multiple, 360 a cell, is taken
+  only when 960 falls short of 800 countable. The pilot ran at 60 Hz; `stage2-plan.json` records
+  the share, and a 30 Hz cell's own share is in its rows.
+- **Leaving early.** After each slot the runner pairs the variant's finished walks on that link
   with P95's (same split, rate, pass and k) and, for each gated count, asks whether y3.3 (a)
   could still hold if every remaining countable walk of that link were clean in both variants
   (the remaining countable walks are known from the seeded plan). When it could not, the
   variant's remaining cells on that link are recorded as `left-early` with the counts, and are
-  not run.
+  not run. This is a futility rule on the assumption of a clean finish: a finish in which P95
+  alone had many more events could still have met the bound, and that case is given up. The
+  variant's other links run on, so the table a decision would need stays whole.
 - **The interval** of a variant's difference from P95, per link:
   - Counts per 100 stops (overshoots, 3 px recoils): over the paired countable walks n, with b
     walks where only the variant has the event and c where only P95 has it, the upper end is
@@ -222,41 +268,63 @@ When stage 1 ends the runner computes stage 2 from the pilot's rows, writes it t
   - Excess stand-stills: the same with exact Poisson bounds on the two event totals over the
     paired walks' window tiles, per 100 window tiles. y3.3's 0.05 per walk was set on the walk
     with a turn, whose window is 19 tiles: the bar is 0.263 per 100 window tiles.
-- **Length.** A stage-2 mix cell of 230 walks takes about 19 minutes. Per candidate: 48 mix
-  cells (912 lane-minutes) and the rig rows (410 lane-minutes); P95's 48 mix cells are run once.
+- **Length** (provisional, as stage 1's). A stage-2 mix cell of 240 walks takes about 21.5
+  minutes with its setup. Per candidate: 48 mix cells (1,032 lane-minutes) and the rig rows (641
+  lane-minutes); P95's 48 mix cells are run once.
 
-  | Candidates | Lane-hours | 8 lanes | 4 lanes | 2 lanes | 1 lane |
+  | Candidates | Lane-hours | 8 lanes | 6 lanes | 4 lanes | 2 lanes |
   |---|---|---|---|---|---|
-  | 1 | 37 | 4.7 h | 9.3 h | 18.6 h | 37 h |
-  | 2 | 60 | 7.4 h | 14.9 h | 30 h | 60 h |
+  | 1 | 45 | 5.6 h | 7.5 h | 11.3 h | 22.5 h |
+  | 2 | 73 | 9.1 h | 12.2 h | 18.2 h | 36.5 h |
 
-  The command stops starting cells once the next one would end past `--max-hours` (8.5), prints
+  No cut is planned: one candidate fits one night at 6 lanes or more and two nights at 4;
+  anything slower takes more nights, and the line stage 1 prints gives the hours. The command
+  stops starting slots once the next one would end past `--max-hours` (8.5), prints
   `STAGE2 not finished: <n> cells left; run the same command again`, and the same command on a
   later night resumes. Each night is one command.
+- **For the analysis.** In stage 2 each trace offset is read about eight times per link and
+  variant, so walks are not independent draws, and the exact bounds assume they are. The rows
+  carry the offset (`walk_k mod 120`), so a check by offset is possible.
 - Not run: y2.16's fifteen-walker phase (above).
 
 ## How a stage runs
 
-- **Lanes.** At lane count L the runner pins lane i to its own cores and the SpacetimeDB host,
-  the sidecar and itself to the rest. One cell runs in a lane at a time, as one child process
-  with its own two browsers, vite server, replay link and database.
-- **Rotation.** In slot s lane l runs a cell of variant (s + l) mod V of the stage's variant
-  list (reversed for pass 2), taking that variant's next cell. Every variant passes through
-  every lane, and in any slot the lanes' variants differ in number by at most one. Cells of one
-  group take about the same time, so the slots stay close to aligned.
+- **The tree.** The runner serves the checkout it is started from. It refuses to start on a
+  tree with uncommitted changes to tracked files, records the commit, and checks both again
+  before every slot: a change stops the run. Each lane's vite server has its own cache
+  directory, no hot reload and no file watcher. A row counts its pages' reloads, which must be 0.
+- **Lanes.** A lane is three logical CPUs. At lane count L the runner pins lane i to its own
+  and the SpacetimeDB host, the sidecar and itself to the rest. One cell runs in a lane at a
+  time, as one child process group with its own two browsers, vite server, replay link and
+  database. The host is started by the runner on its own port and data directory under the run
+  directory; the runner never attaches to a host it did not start.
+- **Slots.** The stage's cells are listed group by group (a group is a link, a rate, a pass and
+  a split; its cells are the variants, in the reverse order for pass 2). A slot is the next L
+  cells of the list; the cell at place p of slot s runs in lane (p + s) mod L. The cells of a
+  slot set up, wait for each other, and start walking together; the next slot starts when the
+  last has ended. So the variants of a group walk at the same time on the same machine, every
+  variant passes through every lane, and in any slot the variants' counts differ by at most one.
 - **A cell that fails or stalls.** A cell has a planned duration (its walks × the timed walk,
-  plus 90 s). A child that exits with an error, or is still running at twice its planned
-  duration, is killed and recorded in `cells.jsonl` as `failed` or `stalled` with its error
-  text and log path, and the lane takes its next cell. A failed cell is not retried in the same
-  run; `--retry-failed` on a later start runs them again.
+  plus its setup). A child that exits with an error, or is still running at twice its planned
+  duration, has its process group killed and is recorded in `cells.jsonl` as `failed` or
+  `stalled` with its error text and log path. The run moves on. Before a cell starts the runner
+  checks that the lane's ports are free. Three failures in a row in one lane stop that lane and
+  raise `lane_stopped` in the heartbeat. `--retry-failed` on a later start runs failed cells
+  again.
+- **Time that did not pass.** The runner ticks once a second. A gap of more than 30 s between
+  ticks (the machine slept) is added to every deadline and written to `progress.log`.
 - **Heartbeat.** Every 15 s the runner rewrites `heartbeat.json` (time, cells done, failed and
   left, walks done, each lane's cell and walk) and appends a line to `progress.log`: cells done
   of total, elapsed, projected end.
-- **Restart.** Rows are appended and flushed walk by walk. On a start with an existing run
-  directory the runner checks the plan hash, keeps every row, skips finished cells and resumes
-  an unfinished cell at its first walk without a row.
+- **Restart.** A walk's frames are written first and its row second, each as one append. On a
+  start with an existing run directory the runner takes the directory's lock (a second runner
+  on it refuses), checks the plan hash, cuts a last line with no newline, keeps every row,
+  skips finished cells and resumes an unfinished cell at its first walk without a row, after
+  three warm-up walks. Rows written after a restart carry `attempt` above 1.
 - **Stop.** `just net-experiment stop` creates `STOP` in the run directory; each lane ends its
   cell after the walk in progress, and the runner exits.
+- **Disk.** Before each slot the runner checks for 5 GB free and stops with a message under it.
+  A walk's frames take about 30 KB; stage 1 about 250 MB.
 
 ## The run directory
 
@@ -272,21 +340,26 @@ When stage 1 ends the runner computes stage 2 from the pilot's rows, writes it t
 | `calibration.json`, `stage2-plan.json` | the two computed decisions with their inputs |
 | `heartbeat.json`, `progress.log` | where the run is |
 | `logs/` | each cell's output, each page's console errors, the host's module log of each database |
-| `machine.jsonl` | load average, CPU and memory every 15 s |
-| `host-metrics/` | the host's `/v1/metrics` every 15 s |
-| `prometheus/` | the run window's Prometheus series, exported at the end of a night |
+| `machine.jsonl` | load average, CPU and memory every 15 s, sampled by the runner |
+| `host-metrics.jsonl` | the host's `/v1/metrics` every 60 s, fetched by the runner |
+| `prometheus/` | the run window's Prometheus series, exported at the end of a night when the sidecar is healthy |
 
-A row names: stage, lane, cell, variant, link, the traces' SHA-256, pass, frame rate, walk index,
-seed, the pattern's class and parameters (turn count and kinds, start facing, pause regime),
-every measure with a countable flag (a measure that does not apply is `null`, never 0), the
-measured stop's trace time, whether each interior stop reached the server, long frames, replay
-lateness, and the machine's load.
+A row names: stage, slot, lane, cell, variant, link, the traces' SHA-256, pass, frame rate, walk
+index, seed, attempt, the pattern's class and parameters (turn count and kinds, start facing,
+pause regime), every measure with a countable flag (a measure that does not apply is `null`,
+never 0), the first keydown's and the measured stop's trace time, `carriedMs`, whether each
+interior stop reached the server, long frames and the median frame interval of each page, the
+messages each lane carried and a histogram of their replay lateness, each page's clock skew at
+the walk's start and end, page reloads, and the machine's load. The planned path, the key plan
+and the times the keys fired are in the walk's line of `frames/`.
 
 **The sidecar.** `scripts/net-experiment/sidecar/compose.yml` starts Prometheus scraping
-node_exporter and the host's `/v1/metrics` every 15 s, and Grafana under the `watch` profile.
-Alloy, Loki, Tempo and the browser's OTLP path do not run, and `ops/observability/` is unchanged.
-Browser telemetry is off in every rig page. The runner also samples the machine and the host's
-metrics itself, into the run directory, so the record does not depend on the stack.
+node_exporter and the host's `/v1/metrics` every 15 s, and Grafana under the `watch` profile,
+every port bound to 127.0.0.1 and Grafana's admin password taken from the operator's
+environment. Alloy, Loki, Tempo and the browser's OTLP path do not run, and `ops/observability/`
+is unchanged. Browser telemetry is off in every rig page. A sidecar that does not come up does
+not stop the run: the manifest records `sidecar_ok` and each service's state, and the runner's
+own samples of the machine and of the host's metrics are the record either way.
 
 ## Commands
 
