@@ -33,6 +33,8 @@ spec-sanctioned rewrite, e.g. a slice whose spec says to update tests that
 pinned old behavior, is a correction, not weakening); deleting the only
 protection of a protected-category behavior fails. Give a clear PASS/FAIL
 verdict with the failing gate(s) and evidence. You do not fix code — you gate it.
+Evidence includes a `callers:` line: each changed shared symbol, its `codegraph_callers` count,
+and whether a test covers the callers whose behavior changes (`none` if no such symbol changed).
 Code navigation (`~/.claude/skills/code-intel/SKILL.md`; symbol names, not questions):
 `projectPath`/`-p` (cbm: `project`) = the brief's slice worktree, else the target repo's absolute
 path; with no worktree named for unmerged code, or a path without `.codegraph/codegraph.db`, the
