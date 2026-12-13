@@ -923,21 +923,7 @@ export class AuthoritativeStore {
    *  Change detection is a generic own-key shallow compare so a future
    *  appended MonsterPub column can never silently drop out of it. */
   reconcileMonstersFromView(rows: readonly StoreMonsterPub[]): void {
-    const keep = new Set<bigint>();
-    for (const m of rows) {
-      keep.add(m.monsterId);
-      const prev = this.#monsters.get(m.monsterId);
-      if (prev === undefined || !shallowRowEq(prev, m)) {
-        this.#monsters.set(m.monsterId, m);
-        this.#dirty = true;
-      }
-    }
-    for (const id of [...this.#monsters.keys()]) {
-      if (!keep.has(id)) {
-        this.#monsters.delete(id);
-        this.#dirty = true;
-      }
-    }
+    this.#reconcileKeyed(this.#monsters, rows, (r) => r.monsterId, shallowRowEq);
   }
 
   upsertSpecies(s: StoreSpeciesRow): void {
@@ -975,21 +961,7 @@ export class AuthoritativeStore {
    *  place: `StoreBattle` is readonly field-by-field and consumers hold
    *  references to published rows. */
   reconcileBattlesFromView(rows: readonly StoreBattle[]): void {
-    const keep = new Set<bigint>();
-    for (const b of rows) {
-      keep.add(b.battleId);
-      const prev = this.#battles.get(b.battleId);
-      if (prev === undefined || !deepRowEq(prev, b)) {
-        this.#battles.set(b.battleId, b);
-        this.#dirty = true;
-      }
-    }
-    for (const id of [...this.#battles.keys()]) {
-      if (!keep.has(id)) {
-        this.#battles.delete(id);
-        this.#dirty = true;
-      }
-    }
+    this.#reconcileKeyed(this.#battles, rows, (r) => r.battleId, deepRowEq);
   }
 
   upsertSkill(s: StoreSkillRow): void {
@@ -1462,21 +1434,7 @@ export class AuthoritativeStore {
    *  is deleted, which is how an executed, cancelled or auto-cancelled session leaves the client.
    *  `#dirty` is set only on a real change, so an unchanged burst wakes no listener. */
   reconcileTradeSessionsFromView(rows: readonly StoreTradeSession[]): void {
-    const keep = new Set<bigint>();
-    for (const row of rows) {
-      keep.add(row.sessionId);
-      const prev = this.#tradeSessions.get(row.sessionId);
-      if (prev === undefined || !deepRowEq(prev, row)) {
-        this.#tradeSessions.set(row.sessionId, row);
-        this.#dirty = true;
-      }
-    }
-    for (const id of [...this.#tradeSessions.keys()]) {
-      if (!keep.has(id)) {
-        this.#tradeSessions.delete(id);
-        this.#dirty = true;
-      }
-    }
+    this.#reconcileKeyed(this.#tradeSessions, rows, (r) => r.sessionId, deepRowEq);
   }
 
   /** Every trade session held, ascending by sessionId. */
@@ -1563,21 +1521,7 @@ export class AuthoritativeStore {
    *  AUTHORITATIVE: an `invId` absent from `rows` is DELETED (a stack consumed to zero is
    *  deleted server-side). `#dirty` is set only on a REAL change. */
   reconcileInventoryFromView(rows: readonly StoreInventory[]): void {
-    const keep = new Set<bigint>();
-    for (const i of rows) {
-      keep.add(i.invId);
-      const prev = this.#inventory.get(i.invId);
-      if (prev === undefined || !shallowRowEq(prev, i)) {
-        this.#inventory.set(i.invId, i);
-        this.#dirty = true;
-      }
-    }
-    for (const id of [...this.#inventory.keys()]) {
-      if (!keep.has(id)) {
-        this.#inventory.delete(id);
-        this.#dirty = true;
-      }
-    }
+    this.#reconcileKeyed(this.#inventory, rows, (r) => r.invId, shallowRowEq);
   }
 
   /** Rebuild the quest map from the post-burst `my_player_quest` cache — the
@@ -1587,7 +1531,7 @@ export class AuthoritativeStore {
    *  AUTHORITATIVE: a `pqId` absent from `rows` is DELETED (a completed quest's row is deleted
    *  server-side). `#dirty` is set only on a REAL change. */
   reconcileQuestsFromView(rows: readonly StorePlayerQuest[]): void {
-    this.#reconcileKeyed(this.#quests, rows, (r) => r.pqId);
+    this.#reconcileKeyed(this.#quests, rows, (r) => r.pqId, deepRowEq);
   }
 
   /** Rebuild the whole chunk map from the post-burst `my_export_bundle` cache —
@@ -1599,21 +1543,7 @@ export class AuthoritativeStore {
    *
    *  `#dirty` is set only on a REAL change, so an unchanged burst costs no listener wake. */
   reconcileExportChunksFromView(rows: readonly StoreExportChunk[]): void {
-    const keep = new Set<bigint>();
-    for (const c of rows) {
-      keep.add(c.chunkId);
-      const prev = this.#exportChunks.get(c.chunkId);
-      if (prev === undefined || !shallowRowEq(prev, c)) {
-        this.#exportChunks.set(c.chunkId, c);
-        this.#dirty = true;
-      }
-    }
-    for (const id of [...this.#exportChunks.keys()]) {
-      if (!keep.has(id)) {
-        this.#exportChunks.delete(id);
-        this.#dirty = true;
-      }
-    }
+    this.#reconcileKeyed(this.#exportChunks, rows, (r) => r.chunkId, shallowRowEq);
   }
 
   /** This player's export chunks ONLY — client-side owner filter, defense in
@@ -1679,13 +1609,23 @@ export class AuthoritativeStore {
   // sets #dirty only on a real `deepRowEq` change (every row nests fresh objects per rebuild); the
   // formation is an Option-view slot (`rows[0]` wins, an empty list clears). Rows are replaced,
   // never mutated: consumers hold references to published rows.
-  #reconcileKeyed<K, V>(map: Map<K, V>, rows: readonly V[], keyOf: (row: V) => K): void {
+  /** The keyed owner-view reconcile, shared by every `reconcile…FromView` whose view holds many
+   *  rows: `map` ends up holding EXACTLY the keys of `rows`. `eq(stored, delivered)` is the
+   *  caller's change detection (`shallowRowEq` or `deepRowEq`, by how deep its row type nests): a
+   *  delivered row replaces the stored one only when `eq` reports a difference, and a key absent
+   *  from `rows` is deleted. `#dirty` is set only on such a replace, insert or delete. */
+  #reconcileKeyed<K, V>(
+    map: Map<K, V>,
+    rows: readonly V[],
+    keyOf: (row: V) => K,
+    eq: (a: V, b: V) => boolean,
+  ): void {
     const keep = new Set<K>();
     for (const row of rows) {
       const key = keyOf(row);
       keep.add(key);
       const prev = map.get(key);
-      if (prev === undefined || !deepRowEq(prev, row)) {
+      if (prev === undefined || !eq(prev, row)) {
         map.set(key, row);
         this.#dirty = true;
       }
@@ -1698,22 +1638,22 @@ export class AuthoritativeStore {
     }
   }
   reconcileTacticalBattlesFromView(rows: readonly StoreTacticalBattle[]): void {
-    this.#reconcileKeyed(this.#tacticalBattles, rows, (r) => r.battleId);
+    this.#reconcileKeyed(this.#tacticalBattles, rows, (r) => r.battleId, deepRowEq);
   }
   reconcileBattleUnitsFromView(rows: readonly StoreBattleUnit[]): void {
-    this.#reconcileKeyed(this.#battleUnits, rows, (r) => r.unitId);
+    this.#reconcileKeyed(this.#battleUnits, rows, (r) => r.unitId, deepRowEq);
   }
   reconcileBattleQueuesFromView(rows: readonly StoreBattleQueue[]): void {
-    this.#reconcileKeyed(this.#battleQueues, rows, (r) => r.unitId);
+    this.#reconcileKeyed(this.#battleQueues, rows, (r) => r.unitId, deepRowEq);
   }
   reconcileBattleDeploysFromView(rows: readonly StoreBattleDeploy[]): void {
-    this.#reconcileKeyed(this.#battleDeploys, rows, (r) => r.deployId);
+    this.#reconcileKeyed(this.#battleDeploys, rows, (r) => r.deployId, deepRowEq);
   }
   reconcileBattleClocksFromView(rows: readonly StoreBattleClock[]): void {
-    this.#reconcileKeyed(this.#battleClocks, rows, (r) => r.clockId);
+    this.#reconcileKeyed(this.#battleClocks, rows, (r) => r.clockId, deepRowEq);
   }
   reconcileBattleEventsFromView(rows: readonly StoreBattleEvent[]): void {
-    this.#reconcileKeyed(this.#battleEvents, rows, (r) => r.eventId);
+    this.#reconcileKeyed(this.#battleEvents, rows, (r) => r.eventId, deepRowEq);
   }
   reconcileFormationFromView(rows: readonly StoreFormation[]): void {
     const next = rows[0];
