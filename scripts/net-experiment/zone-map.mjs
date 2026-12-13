@@ -40,7 +40,8 @@ export function parseZoneMaps(ronText) {
   return starts.map((m, i) => {
     const body = text.slice(m.index, starts[i + 1]?.index ?? text.length);
     const rowsBlock = /rows:\s*\[([^\]]*)\]/.exec(body);
-    const rows = rowsBlock === null ? [] : [...rowsBlock[1].matchAll(/"([^"]*)"/g)].map((r) => r[1]);
+    const rows =
+      rowsBlock === null ? [] : [...rowsBlock[1].matchAll(/"([^"]*)"/g)].map((r) => r[1]);
     const zoneId = Number(m[1]);
     if (rows.some((r) => r.length !== rows[0].length)) {
       throw new Error(`zone ${zoneId}: its rows differ in length`);

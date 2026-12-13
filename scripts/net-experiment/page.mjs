@@ -33,7 +33,8 @@ export function installRig({ everyN }) {
     if (now < walk.t0) return;
     if (pred !== null) {
       const last = walk.tiles[walk.tiles.length - 1];
-      if (last === undefined || last[0] !== pred.x || last[1] !== pred.y) walk.tiles.push([pred.x, pred.y]);
+      if (last === undefined || last[0] !== pred.x || last[1] !== pred.y)
+        walk.tiles.push([pred.x, pred.y]);
       for (const signal of walk.signals) {
         if (!signal.sent && pred.x === signal.x && pred.y === signal.y) {
           signal.sent = true;
@@ -52,7 +53,12 @@ export function installRig({ everyN }) {
       if (action.on.type === 'start') fire = true;
       else if (action.on.type === 'after') fire = now >= walk.lastFired + action.on.afterMs;
       else {
-        if (walk.seenAt === null && pred !== null && pred.x === action.on.x && pred.y === action.on.y) {
+        if (
+          walk.seenAt === null &&
+          pred !== null &&
+          pred.x === action.on.x &&
+          pred.y === action.on.y
+        ) {
           walk.seenAt = now;
         }
         fire = walk.seenAt !== null && now >= walk.seenAt + action.on.afterMs;
@@ -82,7 +88,8 @@ export function installRig({ everyN }) {
     if (rig.recA !== null) {
       const drawn = g.rendered.find((e) => e.entityId === g.ownEntityId);
       const pred = g.ownPredictedTile;
-      if (drawn !== undefined) rig.recA.frames.push([t, drawn.x, drawn.y, pred?.x ?? null, pred?.y ?? null]);
+      if (drawn !== undefined)
+        rig.recA.frames.push([t, drawn.x, drawn.y, pred?.x ?? null, pred?.y ?? null]);
       if (rig.walk !== null && !rig.walk.done) runPlan(g, rig.walk);
     }
     if (rig.recB !== null) {
@@ -157,7 +164,8 @@ export function isReady() {
 export function readState() {
   const g = window.__game();
   const me = g.characters.find((c) => c.entityId === g.ownEntityId);
-  const facing = me === undefined ? null : typeof me.facing === 'string' ? me.facing : (me.facing?.tag ?? null);
+  const facing =
+    me === undefined ? null : typeof me.facing === 'string' ? me.facing : (me.facing?.tag ?? null);
   const clock = g.clock();
   return {
     zone: g.map.zone_id,
@@ -190,7 +198,8 @@ export function ownAtRest() {
   const drawn = g.rendered.find((c) => c.entityId === g.ownEntityId);
   const a = g.ownAuthTile;
   const q = g.ownPredictedTile;
-  const action = me === undefined ? null : typeof me.action === 'string' ? me.action : me.action?.tag;
+  const action =
+    me === undefined ? null : typeof me.action === 'string' ? me.action : me.action?.tag;
   return (
     me !== undefined &&
     drawn !== undefined &&

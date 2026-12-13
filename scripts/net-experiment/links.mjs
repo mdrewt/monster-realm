@@ -24,7 +24,11 @@ export function describeLink(name, split) {
 
 function innerLink(described) {
   if (described.kind === 'uniform') {
-    return createUniformLink({ upMs: described.range, downMs: described.range, seed: described.seed });
+    return createUniformLink({
+      upMs: described.range,
+      downMs: described.range,
+      seed: described.seed,
+    });
   }
   if (described.kind === 'trace') return createProfileLink({ profile: described.profile });
   return null;
@@ -45,7 +49,7 @@ export function createCellLink(name, split, { on = true } = {}) {
     deliver();
     return performance.now();
   };
-  const lane = (page, side, innerLane) => {
+  const lane = (innerLane) => {
     const state = { sent: 0, held: null };
     const pass = (deliver) => {
       if (!delayed || innerLane === null) return direct(deliver);
@@ -80,7 +84,7 @@ export function createCellLink(name, split, { on = true } = {}) {
     described,
     lanes(page) {
       const pair = inner === null ? { up: null, down: null } : inner.lanes();
-      const wrapped = { up: lane(page, 'up', pair.up), down: lane(page, 'down', pair.down) };
+      const wrapped = { up: lane(pair.up), down: lane(pair.down) };
       pages.set(page, wrapped);
       return wrapped;
     },

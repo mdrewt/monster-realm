@@ -12,7 +12,14 @@ const BASELINE = 'P95';
 const ALL_VARIANTS = VARIANTS.map((v) => v.name);
 
 /** The jittery set: the links the percentile is judged on. */
-export const J = Object.freeze(['u40-120', 'u20-140', 'heavy-tail', 'bursty', 'ramp', 'loss-stall']);
+export const J = Object.freeze([
+  'u40-120',
+  'u20-140',
+  'heavy-tail',
+  'bursty',
+  'ramp',
+  'loss-stall',
+]);
 const RIG_LINKS = ['local', 'c100', 'c150', 'c250', 'u40-120', 'u20-140'];
 const SWITCH_LINKS = ['c100', 'c150', 'u40-120', 'u20-140'];
 const AGREE_LINKS = ['local', 'c100', 'c150', 'step'];
@@ -50,9 +57,13 @@ function rigGroups(stage, variant, cuts) {
   const each = (links, make) => links.flatMap((link) => RATES.map((rate) => make(link, rate)));
   return [
     ...each(RIG_LINKS, (link, rate) => group(stage, 'press', 'press', link, rate, 50, [variant])),
-    ...each(RIG_LINKS, (link, rate) => group(stage, 'turn', 'turn', link, rate, turnWalks, [variant])),
+    ...each(RIG_LINKS, (link, rate) =>
+      group(stage, 'turn', 'turn', link, rate, turnWalks, [variant]),
+    ),
     ...STALLS.flatMap((stall) =>
-      RATES.map((rate) => group(stage, 'stall', 'turn', 'local', rate, stallWalks, [variant], { stall })),
+      RATES.map((rate) =>
+        group(stage, 'stall', 'turn', 'local', rate, stallWalks, [variant], { stall }),
+      ),
     ),
     ...each(SWITCH_LINKS, (link, rate) =>
       group(stage, 'switch', 'turn', link, rate, 20, [variant], { switchAfterJoin: true }),
@@ -86,7 +97,8 @@ export function cellsOf(groups) {
 
 /** Slot s is the next `lanes` cells; the cell at place p of slot s runs in lane (p + s) mod lanes. */
 export function slots(cells, lanes) {
-  if (!(Number.isInteger(lanes) && lanes >= 1)) throw new Error('a lane count is an integer of 1 or more');
+  if (!(Number.isInteger(lanes) && lanes >= 1))
+    throw new Error('a lane count is an integer of 1 or more');
   const out = [];
   for (let s = 0; s * lanes < cells.length; s += 1) {
     out.push(
@@ -160,9 +172,12 @@ export function breaker(history, lane) {
  * list down, the same ones at every lane count; at least two are left for the rest.
  */
 export function pinning(lanes, cpus, { perLane = 3 } = {}) {
-  if (!(Number.isInteger(lanes) && lanes >= 1)) throw new Error('a lane count is an integer of 1 or more');
+  if (!(Number.isInteger(lanes) && lanes >= 1))
+    throw new Error('a lane count is an integer of 1 or more');
   if (lanes * perLane > cpus.length - 2) {
-    throw new Error(`${lanes} lanes of ${perLane} CPUs do not leave 2 of ${cpus.length} for the rest`);
+    throw new Error(
+      `${lanes} lanes of ${perLane} CPUs do not leave 2 of ${cpus.length} for the rest`,
+    );
   }
   const top = [...cpus].sort((a, b) => b - a);
   return {
@@ -179,7 +194,9 @@ const sumHists = (rows) =>
 /** The calibration's four figures over the counted walks of one run. */
 export function summariseCalibration(rows) {
   const counted = rows.filter((r) => !r.warmup);
-  const firstPx = counted.filter((r) => r.c_first_px && r.first_px_ms !== null).map((r) => r.first_px_ms);
+  const firstPx = counted
+    .filter((r) => r.c_first_px && r.first_px_ms !== null)
+    .map((r) => r.first_px_ms);
   const longFrames = counted.reduce((n, r) => n + r.long_frames_a + r.long_frames_b, 0);
   const frames = counted.reduce((n, r) => n + (r.frames_a ?? 0) + (r.frames_b ?? 0), 0);
   return {
@@ -195,14 +212,20 @@ export function summariseCalibration(rows) {
   };
 }
 
-const DEFAULT_TOLERANCES = { longFrameSharePp: 1, firstPxMedianMs: 5, firstPxP95Ms: 5, lateP99Ms: 2 };
+const DEFAULT_TOLERANCES = {
+  longFrameSharePp: 1,
+  firstPxMedianMs: 5,
+  firstPxP95Ms: 5,
+  lateP99Ms: 2,
+};
 // A share's tolerance is in percentage points; the float sum of two shares is given 1e-9.
 const SLACK = 1e-9;
 
 function within(summary, baseline, tol, { bothWays = false } = {}) {
   const late = summary.lateP99 - baseline.lateP99;
   return (
-    Math.abs(summary.longFrameShare - baseline.longFrameShare) <= tol.longFrameSharePp / 100 + SLACK &&
+    Math.abs(summary.longFrameShare - baseline.longFrameShare) <=
+      tol.longFrameSharePp / 100 + SLACK &&
     Math.abs(summary.firstPxMedian - baseline.firstPxMedian) <= tol.firstPxMedianMs + SLACK &&
     Math.abs(summary.firstPxP95 - baseline.firstPxP95) <= tol.firstPxP95Ms + SLACK &&
     (bothWays ? Math.abs(late) : late) <= tol.lateP99Ms + SLACK
@@ -238,17 +261,50 @@ const CELL_MULTIPLE = 120;
 const CELLS_PER_LINK = 4;
 
 /**
+ * Stage 2's groups in the order they run: P95 and the candidates on J's tuning traces, each
+ * candidate's rig rows, then J's held-out traces.
+ */
+export function stage2Groups({ candidates, walksPerCell }) {
+  const variants = ALL_VARIANTS.filter((v) => v === BASELINE || candidates.includes(v));
+  const mix = (split) =>
+    J.flatMap((link) =>
+      RATES.flatMap((rate) =>
+        [1, 2].map((pass) =>
+          group('s2', 'mix', 'mix', link, rate, walksPerCell, variants, { pass, split }),
+        ),
+      ),
+    );
+  return [
+    ...mix('tuning'),
+    ...candidates.flatMap((c) => rigGroups('s2', c, [])),
+    ...mix('heldOut'),
+  ];
+}
+
+/**
  * Stage 2 from the pilot's rows: which variants go on (a 95th-percentile first pixel at least
  * 10 ms below P95's on every link of J), how many walks a cell needs, and the groups to run.
  * An incomplete pilot decides nothing.
  */
-export function stage2Plan({ pilotRows, expectedCells, lanes, timings }) {
+export function stage2Plan({
+  pilotRows,
+  expectedCells,
+  lanes,
+  timings,
+  minPilotWalks = MIN_PILOT_WALKS,
+}) {
   const counted = pilotRows.filter((r) => !r.warmup);
   const firstPx = counted.filter((r) => r.c_first_px && r.first_px_ms !== null);
   const incomplete = expectedCells.filter(
-    (id) => firstPx.filter((r) => r.cell === id).length < MIN_PILOT_WALKS,
+    (id) => firstPx.filter((r) => r.cell === id).length < minPilotWalks,
   );
-  const empty = { candidates: [], perLink: [], countableShare: null, walksPerCell: null, groups: [] };
+  const empty = {
+    candidates: [],
+    perLink: [],
+    countableShare: null,
+    walksPerCell: null,
+    groups: [],
+  };
   if (incomplete.length > 0) {
     return {
       ...empty,
@@ -258,11 +314,19 @@ export function stage2Plan({ pilotRows, expectedCells, lanes, timings }) {
   }
   const perLink = J.flatMap((link) =>
     ALL_VARIANTS.map((variant) => {
-      const values = firstPx.filter((r) => r.link === link && r.variant === variant).map((r) => r.first_px_ms);
-      return { link, variant, p95: values.length === 0 ? null : percentile(values, 95), n: values.length };
+      const values = firstPx
+        .filter((r) => r.link === link && r.variant === variant)
+        .map((r) => r.first_px_ms);
+      return {
+        link,
+        variant,
+        p95: values.length === 0 ? null : percentile(values, 95),
+        n: values.length,
+      };
     }),
   );
-  const p95Of = (link, variant) => perLink.find((p) => p.link === link && p.variant === variant).p95;
+  const p95Of = (link, variant) =>
+    perLink.find((p) => p.link === link && p.variant === variant).p95;
   const candidates = ALL_VARIANTS.filter(
     (variant) =>
       variant !== BASELINE &&
@@ -282,7 +346,8 @@ export function stage2Plan({ pilotRows, expectedCells, lanes, timings }) {
   }
   const countableShare = counted.filter((r) => r.c_stop).length / counted.length;
   const windowPerWalk =
-    counted.filter((r) => r.c_standstill).reduce((sum, r) => sum + r.window_tiles, 0) / counted.length;
+    counted.filter((r) => r.c_standstill).reduce((sum, r) => sum + r.window_tiles, 0) /
+    counted.length;
   let walksPerCell = CELL_MULTIPLE;
   while (
     CELLS_PER_LINK * walksPerCell * countableShare < COUNTABLE_TARGET ||
@@ -290,14 +355,7 @@ export function stage2Plan({ pilotRows, expectedCells, lanes, timings }) {
   ) {
     walksPerCell += CELL_MULTIPLE;
   }
-  const variants = ALL_VARIANTS.filter((v) => v === BASELINE || candidates.includes(v));
-  const mix = (split) =>
-    J.flatMap((link) =>
-      RATES.flatMap((rate) =>
-        [1, 2].map((pass) => group('s2', 'mix', 'mix', link, rate, walksPerCell, variants, { pass, split })),
-      ),
-    );
-  const groups = [...mix('tuning'), ...candidates.flatMap((c) => rigGroups('s2', c, [])), ...mix('heldOut')];
+  const groups = stage2Groups({ candidates, walksPerCell });
   const hours = projectMinutes(groups, lanes, timings) / 60;
   return {
     decision: 'needed',
@@ -320,6 +378,50 @@ export function leaveEarlyRate({ x, y, tiles, remainingTiles, bar = 0.00263 }) {
   return pairedPoissonUpper({ x, y, exposure: tiles + remainingTiles }) > bar;
 }
 
+/**
+ * A variant's stage-2 mix walks on one link and split paired with P95's (same rate, pass and k):
+ * for the two gated counts the walks where only the variant (`b`) or only P95 (`c`) has the
+ * event among the `n` pairs countable for the stop, and the excess stand-stills of each
+ * (`x` the variant's, `y` P95's) over the window tiles of the pairs countable for them.
+ */
+export function pairedCounts(rows, { link, split, variant }) {
+  const mine = new Map();
+  const base = new Map();
+  for (const r of rows) {
+    if (r.warmup || r.stage !== 's2' || r.part !== 'mix' || r.link !== link || r.split !== split)
+      continue;
+    const key = `${r.rate_hz}.${r.pass}.${r.walk_k}`;
+    if (r.variant === variant) mine.set(key, r);
+    else if (r.variant === BASELINE) base.set(key, r);
+  }
+  const out = {
+    n: 0,
+    overshoot: { b: 0, c: 0 },
+    recoil: { b: 0, c: 0 },
+    standstill: { x: 0, y: 0, tiles: 0, walks: 0 },
+  };
+  const tally = (count, v, p) => {
+    if (v && !p) count.b += 1;
+    if (p && !v) count.c += 1;
+  };
+  for (const [key, v] of mine) {
+    const p = base.get(key);
+    if (p === undefined) continue;
+    if (v.c_stop && p.c_stop) {
+      out.n += 1;
+      tally(out.overshoot, v.overshoot_px >= 1, p.overshoot_px >= 1);
+      tally(out.recoil, v.stop_recoil_runs_3px > 0, p.stop_recoil_runs_3px > 0);
+    }
+    if (v.c_standstill && p.c_standstill) {
+      out.standstill.x += v.excess_50;
+      out.standstill.y += p.excess_50;
+      out.standstill.tiles += p.window_tiles;
+      out.standstill.walks += 1;
+    }
+  }
+  return out;
+}
+
 function canonical(value) {
   if (Array.isArray(value)) return value.map(canonical);
   if (value !== null && typeof value === 'object') {
@@ -334,5 +436,7 @@ function canonical(value) {
 
 /** A SHA-256 of the value's JSON with every object's keys sorted. */
 export function planHash(value) {
-  return createHash('sha256').update(JSON.stringify(canonical(value)), 'utf8').digest('hex');
+  return createHash('sha256')
+    .update(JSON.stringify(canonical(value)), 'utf8')
+    .digest('hex');
 }

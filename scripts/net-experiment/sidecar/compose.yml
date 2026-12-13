@@ -1,0 +1,19 @@
+# The overnight experiment's sidecar (docs/net-experiment.md, "The run directory"): Prometheus
+# scraping node_exporter and the runner's SpacetimeDB host. run.mjs starts and stops it; a run
+# goes on without it. Every published port is bound to 127.0.0.1.
+name: mr-net-experiment
+services:
+  prometheus:
+    image: prom/prometheus:v3.13.2@sha256:1147c92841726a6fef55fe6124491d6f85480f8de204f7d420304ca5bbd0a8f7
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=7d
+    ports:
+      - '127.0.0.1:${MR_EXP_PROM_PORT:-9470}:9090'
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    extra_hosts:
+      - 'host.docker.internal:host-gateway'
+  node-exporter:
+    image: prom/node-exporter:v1.12.1@sha256:da83fae85603c4e47e6c68369a7d746e2dda683dc35ea2e234b4f171e0d92798
+    pid: host

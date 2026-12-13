@@ -63,7 +63,8 @@ function firstStep(zone, from, to) {
   throw new Error(`no open route from (${from.x}, ${from.y}) to (${to.x}, ${to.y})`);
 }
 
-const atRest = (page) => page.waitForFunction(inPage.ownAtRest, null, { timeout: 20_000, polling: 'raf' });
+const atRest = (page) =>
+  page.waitForFunction(inPage.ownAtRest, null, { timeout: 20_000, polling: 'raf' });
 
 async function hookStep(page, dir) {
   await page.evaluate(inPage.hookStep, dir);
@@ -95,7 +96,8 @@ async function face(page, dir) {
     (want) => {
       const g = window.__game();
       const me = g.characters.find((c) => c.entityId === g.ownEntityId);
-      const facing = me === undefined ? null : typeof me.facing === 'string' ? me.facing : me.facing?.tag;
+      const facing =
+        me === undefined ? null : typeof me.facing === 'string' ? me.facing : me.facing?.tag;
       return facing === want;
     },
     dir,
@@ -121,7 +123,9 @@ function legsWalked(tiles) {
 }
 
 const sameLegs = (a, b) =>
-  a !== null && a.length === b.length && a.every((leg, i) => leg.dir === b[i].dir && leg.steps === b[i].steps);
+  a !== null &&
+  a.length === b.length &&
+  a.every((leg, i) => leg.dir === b[i].dir && leg.steps === b[i].steps);
 
 /**
  * The walk as measured: a mix walk is its plan, and is off plan when the predicted tiles differ.
@@ -161,7 +165,9 @@ function stallOf(kind, walk, plan) {
     const releaseIn = startIn + 300 + rnd() * 400;
     const mark = at(tiles.length - 3);
     const changed = plan.map((a, i) =>
-      i === plan.length - 1 ? { ...a, on: { type: 'tile', x: mark.x, y: mark.y, afterMs: releaseIn } } : a,
+      i === plan.length - 1
+        ? { ...a, on: { type: 'tile', x: mark.x, y: mark.y, afterMs: releaseIn } }
+        : a,
     );
     return { signals: [mark], plan: changed, startIn, ms };
   }
@@ -175,15 +181,19 @@ async function openPage(browser, link, { viteUrl, hostWs, everyN, name }) {
   const page = await context.newPage();
   const counts = { loads: 0, offOrigin: 0 };
   page.on('console', (m) => {
-    if (m.type() === 'error') appendFileSync(consoleLog, `${new Date().toISOString()} ${name} ${m.text()}\n`);
+    if (m.type() === 'error')
+      appendFileSync(consoleLog, `${new Date().toISOString()} ${name} ${m.text()}\n`);
   });
-  page.on('pageerror', (e) => appendFileSync(consoleLog, `${new Date().toISOString()} ${name} ${e.message}\n`));
+  page.on('pageerror', (e) =>
+    appendFileSync(consoleLog, `${new Date().toISOString()} ${name} ${e.message}\n`),
+  );
   page.on('load', () => {
     counts.loads += 1;
   });
   page.on('request', (r) => {
     const url = r.url();
-    if (!url.startsWith(viteUrl) && !url.startsWith('data:') && !url.startsWith('blob:')) counts.offOrigin += 1;
+    if (!url.startsWith(viteUrl) && !url.startsWith('data:') && !url.startsWith('blob:'))
+      counts.offOrigin += 1;
   });
   let served = null;
   await page.route('**/src/net/serverClock.ts*', async (route) => {
@@ -222,12 +232,16 @@ async function startVite() {
     VITE_MR_OIDC_ISSUER: 'https://auth.monster-realm.invalid/',
     VITE_MR_OIDC_PROVIDER_NAME: 'Placeholder ID',
   });
-  // Started as one process, with no wrapper between, so that stopping it stops the server.
-  const child = spawn(process.execPath, [join(spec.clientDir, 'node_modules/vite/bin/vite.js')], {
-    cwd: spec.clientDir,
-    env,
-    stdio: ['ignore', 'inherit', 'inherit'],
-  });
+  const child = spawn(
+    process.execPath,
+    [
+      join(import.meta.dirname, 'vite-server.mjs'),
+      spec.clientDir,
+      String(spec.vitePort),
+      spec.viteCacheDir,
+    ],
+    { env, stdio: ['ignore', 'inherit', 'inherit'] },
+  );
   const url = `http://localhost:${spec.vitePort}`;
   for (let i = 0; i < 300; i += 1) {
     if (child.exitCode !== null) throw new Error(`vite exited with ${child.exitCode}`);
@@ -241,13 +255,17 @@ async function startVite() {
   throw new Error('vite did not answer in 60 s');
 }
 
-const spacetime = (...args) => execFileSync('spacetime', args, { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' });
+const spacetime = (...args) =>
+  execFileSync('spacetime', args, { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' });
 
 function plannedWalks(zone) {
   if (cell.protocol !== 'mix') {
-    return Array.from({ length: WARMUPS + cell.walks }, (_, i) => fixedWalk(cell.protocol, { k: i - WARMUPS }));
+    return Array.from({ length: WARMUPS + cell.walks }, (_, i) =>
+      fixedWalk(cell.protocol, { k: i - WARMUPS }),
+    );
   }
-  const seedParts = cell.part === 'calib' ? ['calib'] : [cell.link, cell.rateHz, cell.pass, cell.split];
+  const seedParts =
+    cell.part === 'calib' ? ['calib'] : [cell.link, cell.rateHz, cell.pass, cell.split];
   return planWalks({ zone, seedParts, count: cell.walks, warmups: WARMUPS });
 }
 
@@ -263,7 +281,16 @@ async function main() {
     .filter((w) => (w.k >= firstK - WARMUPS && w.k < firstK) || (w.k >= firstK && !done.has(w.k)))
     .map((w) => (w.k < firstK ? { ...w, warmup: true } : w));
 
-  spacetime('publish', '-s', spec.hostHttp, '--bin-path', spec.moduleWasm, '--delete-data', '-y', spec.db);
+  spacetime(
+    'publish',
+    '-s',
+    spec.hostHttp,
+    '--bin-path',
+    spec.moduleWasm,
+    '--delete-data',
+    '-y',
+    spec.db,
+  );
   const vite = await startVite();
   const { chromium } = createRequire(join(spec.clientDir, 'package.json'))('@playwright/test');
   const launch = () =>
@@ -294,7 +321,8 @@ async function main() {
       if (st.watcher !== 'on') throw new Error('the build does not draw remotes with the watcher');
     }
     const mapProblems = wasmMapProblems(loadZoneMap(ZONE_ID), await A.evaluate(inPage.readMap));
-    if (mapProblems.length > 0) throw new Error(`the wasm map differs from the content: ${mapProblems[0]}`);
+    if (mapProblems.length > 0)
+      throw new Error(`the wasm map differs from the content: ${mapProblems[0]}`);
     await goTo(B, zone, WATCHER);
     await goTo(A, zone, todo[0].start);
     const aId = (await A.evaluate(inPage.readState)).ownId;
@@ -319,7 +347,11 @@ async function main() {
       const wallStart = performance.now();
       let reposition = await goTo(A, zone, walk.start);
       reposition += await face(A, walk.startFacing);
-      await B.waitForFunction(inPage.remoteAtRest, { id: aId, ...walk.start }, { timeout: 20_000, polling: 'raf' });
+      await B.waitForFunction(
+        inPage.remoteAtRest,
+        { id: aId, ...walk.start },
+        { timeout: 20_000, polling: 'raf' },
+      );
       if (cell.switchAfterJoin && !walk.warmup && switchedAt === null) {
         link.switchOn();
         switchedAt = epoch();
@@ -336,7 +368,8 @@ async function main() {
       const allowed = new Set();
       for (const t of pathTiles(walk)) {
         for (const dir of DIRS) {
-          for (const n of [0, 1, 2]) allowed.add(`${t.x + STEP[dir].x * n},${t.y + STEP[dir].y * n}`);
+          for (const n of [0, 1, 2])
+            allowed.add(`${t.x + STEP[dir].x * n},${t.y + STEP[dir].y * n}`);
         }
       }
       const skew = { a: await A.evaluate(inPage.clockSkew), b: await B.evaluate(inPage.clockSkew) };
@@ -354,11 +387,18 @@ async function main() {
       await A.evaluate(inPage.walkerDone);
       await atRest(A);
       const end = (await A.evaluate(inPage.readState)).auth;
-      await B.waitForFunction(inPage.remoteAtRest, { id: aId, ...end }, { timeout: 20_000, polling: 'raf' });
+      await B.waitForFunction(
+        inPage.remoteAtRest,
+        { id: aId, ...end },
+        { timeout: 20_000, polling: 'raf' },
+      );
       await sleep(TAIL_MS);
       const recA = await A.evaluate(inPage.stopWalker);
       const recB = await B.evaluate(inPage.stopWatcher, { sinceSeq });
-      const skewEnd = { a: await A.evaluate(inPage.clockSkew), b: await B.evaluate(inPage.clockSkew) };
+      const skewEnd = {
+        a: await A.evaluate(inPage.clockSkew),
+        b: await B.evaluate(inPage.clockSkew),
+      };
       const stats = link.walkStats([A, B]);
       stallSignal = null;
 
@@ -369,9 +409,18 @@ async function main() {
       const measured = measuredWalk(walk, recA.tiles, recA.aborted);
       const m =
         keys.some((k) => k.down.length > 0) && framesA.length > 0 && framesB.length > 0
-          ? measureWalk({ walk: measured.walk, keys, framesA, framesB, stepMs: STEP_MS, tilePx: TILE_PX, frameMs })
+          ? measureWalk({
+              walk: measured.walk,
+              keys,
+              framesA,
+              framesB,
+              stepMs: STEP_MS,
+              tilePx: TILE_PX,
+              frameMs,
+            })
           : null;
-      if (m === null) throw new Error(`walk ${walk.k}: no keydown or no frames (${recA.aborted ?? 'no reason'})`);
+      if (m === null)
+        throw new Error(`walk ${walk.k}: no keydown or no frames (${recA.aborted ?? 'no reason'})`);
       const keydown = keys.find((k) => k.down.length > 0).t;
       const releases = keys.filter((k) => k.up.length > 0);
       const stallAt = stallStart === null ? null : stallStart + nodeSkew;
@@ -415,7 +464,9 @@ async function main() {
         stop_trace_ms: releases.length === 0 ? null : releases[releases.length - 1].t - startedAt,
         carried_ms: Math.max(0, started.carriedMs),
         interior_stop_sent:
-          walk.pause === null ? null : recB.events.filter((e) => e.kind === 'StopReleased').length >= 2,
+          walk.pause === null
+            ? null
+            : recB.events.filter((e) => e.kind === 'StopReleased').length >= 2,
         ...m,
         frames_a: framesA.length,
         frames_b: framesB.length,
@@ -463,7 +514,10 @@ async function main() {
       JSON.stringify({
         served: a.served,
         linkSeed: link.described.seed,
-        telemetry: { otlpEndpointEnv: null, requestsOffOrigin: a.counts.offOrigin + b.counts.offOrigin },
+        telemetry: {
+          otlpEndpointEnv: null,
+          requestsOffOrigin: a.counts.offOrigin + b.counts.offOrigin,
+        },
       }),
     );
   } finally {

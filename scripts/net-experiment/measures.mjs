@@ -62,14 +62,22 @@ function progressOf(frames, legs, turnTimes, px) {
       let moveOn = false;
       if (leg.turn === 180) moveOn = reverseAfter !== null && i > reverseAfter;
       else {
-        const corner = { x: leg.origin.x + leg.d.x * leg.length, y: leg.origin.y + leg.d.y * leg.length };
+        const corner = {
+          x: leg.origin.x + leg.d.x * leg.length,
+          y: leg.origin.y + leg.d.y * leg.length,
+        };
         moveOn = (f[1] - corner.x) * leg.nextD.x + (f[2] - corner.y) * leg.nextD.y >= px - EPS;
       }
       if (!moveOn) break;
       c += 1;
       planReversal(i);
     }
-    out.push({ t: f[0], leg: c, a: along(legs[c], f[1], f[2]), s: legs[c].from + along(legs[c], f[1], f[2]) });
+    out.push({
+      t: f[0],
+      leg: c,
+      a: along(legs[c], f[1], f[2]),
+      s: legs[c].from + along(legs[c], f[1], f[2]),
+    });
   }
   return out;
 }
@@ -103,7 +111,8 @@ function stands(frames, progress, total, stopAt, px) {
   const out = [];
   let runStart = -1;
   const close = (i) => {
-    if (runStart !== -1 && i - runStart >= 2) out.push(frames[Math.min(i, end)][0] - frames[runStart][0]);
+    if (runStart !== -1 && i - runStart >= 2)
+      out.push(frames[Math.min(i, end)][0] - frames[runStart][0]);
     runStart = -1;
   };
   for (let i = start; i <= end; i += 1) {
@@ -141,7 +150,11 @@ function releaseToRest(frames, releaseT) {
   if (releaseT === null) return null;
   const last = frames[frames.length - 1];
   let i = frames.length - 1;
-  while (i > 0 && Math.abs(frames[i - 1][1] - last[1]) <= EPS && Math.abs(frames[i - 1][2] - last[2]) <= EPS) {
+  while (
+    i > 0 &&
+    Math.abs(frames[i - 1][1] - last[1]) <= EPS &&
+    Math.abs(frames[i - 1][2] - last[2]) <= EPS
+  ) {
     i -= 1;
   }
   return frames[i][0] - releaseT;
@@ -154,7 +167,9 @@ function releaseToRest(frames, releaseT) {
 export function withdrawal({ walk, keys, framesB, fromT, tilePx = 32 }) {
   const downs = keys.filter((k) => k.down.length > 0);
   const turnTimes = walk.pause === null ? downs.slice(1).map((k) => k.t) : [];
-  const progress = progressOf(framesB, legsOf(walk), turnTimes, 1 / tilePx).filter((p) => p.t >= fromT);
+  const progress = progressOf(framesB, legsOf(walk), turnTimes, 1 / tilePx).filter(
+    (p) => p.t >= fromT,
+  );
   let maxPx = 0;
   let startMs = null;
   let run = null;
@@ -183,7 +198,8 @@ export function withdrawal({ walk, keys, framesB, fromT, tilePx = 32 }) {
  * the result is a number, or null where the measure does not apply.
  */
 export function measureWalk({ walk, keys, framesA, framesB, stepMs = 200, tilePx = 32, frameMs }) {
-  if (framesA.length === 0 || framesB.length === 0) throw new Error('a walk needs frames of both pages');
+  if (framesA.length === 0 || framesB.length === 0)
+    throw new Error('a walk needs frames of both pages');
   const downs = keys.filter((k) => k.down.length > 0);
   if (downs.length === 0) throw new Error('a walk needs a keydown');
   const px = 1 / tilePx;
@@ -201,7 +217,8 @@ export function measureWalk({ walk, keys, framesA, framesB, stepMs = 200, tilePx
 
   const moved = framesB.find(
     (f) =>
-      f[0] >= t0 && Math.max(Math.abs(f[1] - walk.start.x), Math.abs(f[2] - walk.start.y)) >= px - EPS,
+      f[0] >= t0 &&
+      Math.max(Math.abs(f[1] - walk.start.x), Math.abs(f[2] - walk.start.y)) >= px - EPS,
   );
 
   // The stop: along the last leg.
@@ -211,7 +228,8 @@ export function measureWalk({ walk, keys, framesA, framesB, stepMs = 200, tilePx
   let settleBack = 0;
   if (furthest !== null) {
     const after = onLast.filter((p) => p.i >= furthest.i);
-    for (let i = 1; i < after.length; i += 1) settleBack += Math.max(0, after[i - 1].s - after[i].s);
+    for (let i = 1; i < after.length; i += 1)
+      settleBack += Math.max(0, after[i - 1].s - after[i].s);
   }
   const stopRuns = releaseT === null ? [] : backwardRuns(onLast.filter((p) => p.t >= releaseT));
 
@@ -225,7 +243,8 @@ export function measureWalk({ walk, keys, framesA, framesB, stepMs = 200, tilePx
     const over = on.reduce((m, p) => Math.max(m, p.a - legs[c].length), 0);
     if (toPx(over) >= 1 - EPS) turnOvershoots += 1;
     turnOvershootMax = Math.max(turnOvershootMax, toPx(over));
-    if (turnTimes[c] !== undefined) turnRuns.push(...backwardRuns(on.filter((p) => p.t >= turnTimes[c])));
+    if (turnTimes[c] !== undefined)
+      turnRuns.push(...backwardRuns(on.filter((p) => p.t >= turnTimes[c])));
   }
 
   // The interior stop of a stop-go walk.
@@ -247,7 +266,8 @@ export function measureWalk({ walk, keys, framesA, framesB, stepMs = 200, tilePx
   const standsB = stands(framesB, pB, total, stopAt, px);
   const standsA = stands(framesA, pA, total, stopAt, px);
   const stand = (list, ms) => (list === null ? null : countFrom(list, ms));
-  const excess = (ms) => (standsB === null ? null : Math.max(0, stand(standsB, ms) - stand(standsA, ms)));
+  const excess = (ms) =>
+    standsB === null ? null : Math.max(0, stand(standsB, ms) - stand(standsA, ms));
 
   // Drawn moves: move n runs from the first frame above n tiles to the first above n + 1.
   const firstAbove = (n) => pB.find((p) => p.s > n + EPS)?.t;
@@ -265,11 +285,16 @@ export function measureWalk({ walk, keys, framesA, framesB, stepMs = 200, tilePx
   }
 
   const changesTo = (branch) =>
-    framesB.filter((f, i) => f[0] >= t0 && f[3] === branch && (i === 0 || framesB[i - 1][3] !== branch))
-      .length;
+    framesB.filter(
+      (f, i) => f[0] >= t0 && f[3] === branch && (i === 0 || framesB[i - 1][3] !== branch),
+    ).length;
   const atKeydown = framesB.filter((f) => f[0] <= t0).pop();
-  const deltas = framesB.filter((f) => f[0] >= t0 && f[5] !== null && f[5] !== undefined).map((f) => f[5]);
-  const clockErrs = framesB.filter((f) => f[6] !== null && f[6] !== undefined).map((f) => Math.abs(f[6]));
+  const deltas = framesB
+    .filter((f) => f[0] >= t0 && f[5] !== null && f[5] !== undefined)
+    .map((f) => f[5]);
+  const clockErrs = framesB
+    .filter((f) => f[6] !== null && f[6] !== undefined)
+    .map((f) => Math.abs(f[6]));
   const gapsA = frameGaps(framesA, frameMs);
   const gapsB = frameGaps(framesB, frameMs);
 

@@ -38,7 +38,10 @@ const pick = (rnd, list) => list[Math.floor(rnd() * list.length)];
 /** How many tiles of the region lie on from `at` in `dir`. */
 function run(zone, at, dir) {
   let n = 0;
-  while (n < MAX_STEPS && zone.inRegion(at.x + STEP[dir].x * (n + 1), at.y + STEP[dir].y * (n + 1))) {
+  while (
+    n < MAX_STEPS &&
+    zone.inRegion(at.x + STEP[dir].x * (n + 1), at.y + STEP[dir].y * (n + 1))
+  ) {
     n += 1;
   }
   return n;
@@ -77,7 +80,12 @@ function drawShape(zone, cls, at, rnd) {
       return { ...base, legs: [{ dir, steps: 1 }], tapMs: between(rnd, 40, 180) };
     case 'bump': {
       if (room < 1 || room > MAX_LEG) return null;
-      return { ...base, legs: [{ dir, steps: room }], bump: true, bumpHoldMs: between(rnd, 200, 500) };
+      return {
+        ...base,
+        legs: [{ dir, steps: room }],
+        bump: true,
+        bumpHoldMs: between(rnd, 200, 500),
+      };
     }
     case 'stop-go-quick':
     case 'stop-go-real': {
