@@ -1751,6 +1751,9 @@ flushes once per burst, and the predictor reconciles against a consistent snapsh
 `bigint` ids) into store and wasm shapes, explicitly and without abstraction.
 Every row cast in `wireTables` (`net/connection.ts`) names an SDK row type that
 `net/rowConvert.ts` exports beside its converter; `wireTables` declares no copy of one.
+A table whose insert and update ingest the new row alike, and which has a delete handler,
+registers the three through `wireRows`, local to `wireTables`. `character`, whose update also
+reads the old row, registers its own three.
 
 Views behave differently from tables on the client. None of the module's views
 declares a primary key, so the SDK never fires `onUpdate` for a view row: a change
