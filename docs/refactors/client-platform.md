@@ -334,7 +334,7 @@ finding below was checked against the code again before it was written down.
 | D1 | `ensureElement` and `frameAnchor`, declared once and imported by four views (a fifth `ensureElement`, in `ui/evolutionNotice.ts`, is a different function) | `ui/domParts.ts`, imported by `ui/claimView.ts`, `ui/controlsView.ts`, `ui/privacyView.ts`, `ui/sessionView.ts` | built: `ui/domParts.ts` |
 | D2 | three SDK row shapes, declared once and imported by `wireTables` | `net/rowConvert.ts` (`SdkPlayerConversation`, `SdkHealLocationRow`, `SdkNpcRow`), imported by `net/connection.ts` | built: `net/rowConvert.ts` exports them |
 | D3 | narrowing an injected host to one storage method, drawing random bytes, hex encoding, the `prefix\|uri\|db` key, declared once and imported by three modules | `net/hostAccess.ts` (`storageMethod`, `drawRandomBytes`, `toLowerHex`, `targetKey`), imported by `net/authToken.ts`, `net/claimCode.ts`, `net/oidc.ts` | built: `net/hostAccess.ts`; each caller keeps its own failure direction |
-| D4 | the keep-set reconcile loop written five times beside a generic one | `net/store.ts` (monsters, battles, trade sessions, inventory, export chunks; `#reconcileKeyed`) | extraction 19: `#reconcileKeyed` takes the equality as a parameter |
+| D4 | the keep-set reconcile loop, written once and called by the twelve keyed view reconciles | `net/store.ts` (`#reconcileKeyed`; monsters, inventory and export chunks pass `shallowRowEq`, battles, trade sessions, quests and the six tactical views `deepRowEq`) | built: `#reconcileKeyed` takes the equality as a parameter |
 | D5 | twelve identical insert, update and delete registrations | `net/connection.ts` (`wireTables`) | extraction 20: one local helper, the registration order unchanged |
 | D6 | the battle panels' element helper (four copies), root and title (three), countdown line (two) | `tactics/clock.ts`, `tactics/hud.ts`, `tactics/deployPanel.ts`, `tactics/results.ts`, `tactics/tacticsBattle.ts` | extraction 21: `tactics/panelParts.ts` |
 | D7 | store-to-view-model mappers in the wasm port's file | `tactics/wasm.ts` (`shellKind`, `activeUnitOf`, `statusTagOf`, `intentKind`, `overlaySets`, `unitRowOf`) | extraction 22: `tactics/storeMap.ts` |
@@ -373,16 +373,12 @@ fixed in the slice. The slice for a row deletes that row. The symbol lists are m
 
 | # | Module | Kind | Tier | Creates | Covering tests | Feature change |
 |---|---|---|---|---|---|---|
-| 19 | store reconcile | interface | hard | nothing | `client/src/net/store.test.ts`, `client/src/net/viewReconcile.test.ts` | none added, none removed |
 | 20 | table registrations | interface | hard | nothing | `client/src/net/connection.runtime.test.ts`, `client/src/net/connection.test.ts`, `client/src/net/viewDelete.test.ts` | none added, none removed |
 | 21 | battle panel parts | interface | hard | `client/src/tactics/panelParts.ts` | `client/src/tactics/deployPanel.test.ts`, `client/src/tactics/results.test.ts`, `client/src/tactics/tacticsBattle.test.ts`, `client/src/tactics/hud.test.ts`, `client/src/tactics/clock.test.ts`, `client/src/tactics/strings.test.ts` | none added, none removed |
 | 22 | tactics store map | move | routine | `client/src/tactics/storeMap.ts` | `client/src/tactics/wasm.test.ts`, `client/src/net/rowConvert.test.ts` | none added, none removed |
 
 What each row takes, and the files it touches.
 
-19. `client/src/net/store.ts`: `#reconcileKeyed` takes the equality function; the five
-    hand-written loops call it with the equality each uses (shallow for monsters, inventory and
-    export chunks, deep for battles and trade sessions). Touches: that file.
 20. `client/src/net/connection.ts`: the twelve tables `wireTables` registers with one insert, one
     update and one delete go through one local helper, in the same order. The conversation, wallet
     and account views keep their own handlers. Touches: that file. `client/vite.config.ts` names

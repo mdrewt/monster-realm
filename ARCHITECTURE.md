@@ -1783,6 +1783,11 @@ character's last two position changes and whether it has turned since (a same-ti
 facing another way, or a row that steps and does not face along its step), and a
 per-character jitter estimate taken from the intervals between position changes.
 
+The store applies the rebuild of an owner view that holds many rows through one private keyed
+reconcile (`#reconcileKeyed`), which the reconcile of each such view calls with its key and its
+equality: a delivered row replaces the stored one only when it differs, a key the rebuild lacks is
+deleted, and only such a change marks the store dirty, so an unchanged rebuild wakes no listener.
+
 Reconnect uses exponential backoff from 1 s to 30 s (`prediction/reconnectPolicy.ts`, a pure
 state machine `net/connection.ts` drives). `attemptBuild` is the one caller of the build, so every
 build path starts an attempt there: the reconnect timer, the first boot, `reconnectNow` and
