@@ -1609,16 +1609,17 @@ export class AuthoritativeStore {
   // sets #dirty only on a real `deepRowEq` change (every row nests fresh objects per rebuild); the
   // formation is an Option-view slot (`rows[0]` wins, an empty list clears). Rows are replaced,
   // never mutated: consumers hold references to published rows.
+
   /** The keyed owner-view reconcile, shared by every `reconcile…FromView` whose view holds many
    *  rows: `map` ends up holding EXACTLY the keys of `rows`. `eq(stored, delivered)` is the
-   *  caller's change detection (`shallowRowEq` or `deepRowEq`, by how deep its row type nests): a
-   *  delivered row replaces the stored one only when `eq` reports a difference, and a key absent
-   *  from `rows` is deleted. `#dirty` is set only on such a replace, insert or delete. */
+   *  caller's change detection (`shallowRowEq` or `deepRowEq`): a delivered row is stored when
+   *  its key is new or `eq` reports a difference, and a key absent from `rows` is deleted.
+   *  `#dirty` is set only when a row is stored or deleted. */
   #reconcileKeyed<K, V>(
     map: Map<K, V>,
     rows: readonly V[],
     keyOf: (row: V) => K,
-    eq: (a: V, b: V) => boolean,
+    eq: (stored: V, delivered: V) => boolean,
   ): void {
     const keep = new Set<K>();
     for (const row of rows) {
