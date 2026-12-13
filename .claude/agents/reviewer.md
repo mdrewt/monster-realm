@@ -28,3 +28,6 @@ no shell and edit nothing: read the diff file the brief names. If the brief asks
 for a command you cannot run (`git diff`, a tool's `--help`), say so in the first
 line of your report and list what that left unverified; never answer it from
 memory.
+
+Include a `callers:` line: each changed shared symbol (used outside its own file), its
+`codegraph_callers` count and any caller only Grep found (`none` if no such symbol changed).
