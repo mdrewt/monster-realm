@@ -31,7 +31,7 @@
 // reduced-motion frame drop them and draw as above.
 
 import type { WasmCharacterState } from '../convert/convert';
-import type { FeedItem, Snapshot, StoredCharacter } from '../net/store';
+import type { FeedItem, Snapshot, StoreCharacter, StoredCharacter } from '../net/store';
 import { JITTER_IDLE_GAP_STEPS, REMOTE_SNAP_TILES } from './config';
 import {
   adaptiveInterpDelayMs,
@@ -103,7 +103,13 @@ export interface ResolveInput {
 export interface WatcherSource {
   readonly turnMs: number;
   readonly feed: (entityId: bigint) => readonly FeedItem[];
+  /** The tile a remote's continued step never leaves, from the encounter hint of `row`;
+   *  undefined for none. Asked once for each row a watcher is given. */
+  readonly stopBound?: (row: StoreCharacter) => StopBound | undefined;
 }
+
+/** A tile on a remote's path that its watcher draws no continued step from. */
+type StopBound = { readonly x: number; readonly y: number };
 
 /** One frame's reading of the server clock: the estimate of server time now and Delta. */
 export interface RemoteTimeline {
@@ -218,12 +224,13 @@ export interface RemoteWhy {
   readonly watcher?: WatcherWhy & { readonly deltaMs: number; readonly targetMs: number };
 }
 
-/** A remote's watcher, the `n` of the last feed item it was given, and what it was fed for the
- *  current frame. */
+/** A remote's watcher, the `n` of the last feed item it was given, what it was fed for the
+ *  current frame, and the stop bound of the newest row it was given. */
 interface Watched {
   readonly watcher: RemoteWatcher;
   readonly lastN: number;
   readonly fed: 'event' | 'row' | undefined;
+  readonly stopBound: StopBound | undefined;
 }
 
 /** A frame drawn by the watchers: the clocks' reading and each remote's watcher. */
@@ -401,6 +408,7 @@ export class RenderResolver {
           renderTimeMs: watching.renderTimeMs,
           walkable: walkable ?? NOWHERE,
           ...(input.isWarp === undefined ? {} : { isWarp: input.isWarp }),
+          ...(watched.stopBound === undefined ? {} : { stopBound: watched.stopBound }),
         });
         drawn.set(c.row.entityId, { x: d.x, y: d.y, at: now });
         // A row's `Walking` says a tick found a move in progress; the watcher says whether one is
@@ -472,13 +480,15 @@ export class RenderResolver {
     if (before === undefined || (oldest !== undefined && oldest.n > before.lastN)) {
       const watcher = new RemoteWatcher({ stepMs: this.#stepMs, turnMs: source.turnMs });
       watcher.row(watcherRow(c.row));
-      return { watcher, lastN: newestN ?? 0, fed: undefined };
+      return { watcher, lastN: newestN ?? 0, fed: undefined, stopBound: source.stopBound?.(c.row) };
     }
     let fed: Watched['fed'];
+    let stopBound = before.stopBound;
     for (const item of items) {
       if (item.n <= before.lastN) continue;
       if (item.kind === 'row') {
         before.watcher.row(watcherRow(item.row));
+        stopBound = source.stopBound?.(item.row);
         fed ??= 'row';
       } else {
         const { kind, dir, prevDir, fromX, fromY, fromSlotMs, acceptedAtMs } = item.event;
@@ -494,7 +504,7 @@ export class RenderResolver {
         fed = 'event';
       }
     }
-    return { watcher: before.watcher, lastN: newestN ?? before.lastN, fed };
+    return { watcher: before.watcher, lastN: newestN ?? before.lastN, fed, stopBound };
   }
 
   /** One remote's account of this frame: the branch and delay it was drawn with, and its newest

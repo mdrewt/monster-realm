@@ -4917,3 +4917,142 @@ describe('watcher mode: remotes drawn by their watchers from the store feed', ()
     }
   });
 });
+
+describe('watcher mode: the stop bound of a remote`s rows', () => {
+  const ID = 21n;
+  const DELTA = 40;
+  const OPEN = (): boolean => true;
+  /** The tile the server starts a wild battle on, along the walk. */
+  const FIRE = { x: 3, y: 0 } as const;
+  type Bound = { readonly x: number; readonly y: number } | undefined;
+  type Drawn = ReturnType<RenderResolver['resolve']>[number];
+
+  const brow = (x: number, slot: number, written: number): StoreCharacter => ({
+    entityId: ID,
+    zoneId: 1,
+    tileX: x,
+    tileY: 0,
+    facing: 'East',
+    action: 'Walking',
+    moveStartedAtMs: BigInt(slot),
+    moveQueue: [],
+    ackedSeq: 0n,
+    writtenAtMs: BigInt(written),
+    held: true,
+  });
+
+  interface Arrival {
+    readonly at: number;
+    readonly row: StoreCharacter;
+  }
+  interface Seen {
+    readonly now: number;
+    readonly e: Drawn;
+    readonly w: RemoteWhy;
+  }
+
+  /** A held East walk onto the fire tile, each row arriving 20 ms after its write. */
+  const HELD_WALK: readonly Arrival[] = [
+    { at: 1020, row: brow(0, 900, 1000) },
+    { at: 1270, row: brow(1, 1200, 1250) },
+    { at: 1470, row: brow(2, 1400, 1450) },
+    { at: 1670, row: brow(3, 1600, 1650) },
+  ];
+
+  function rig(arrivals: readonly Arrival[], stopBound?: (row: StoreCharacter) => Bound) {
+    const store = new AuthoritativeStore(STEP_MS);
+    const feed = (id: bigint) => store.feed(id);
+    const resolver = new RenderResolver(
+      STEP_MS,
+      stopBound === undefined ? { turnMs: 150, feed } : { turnMs: 150, feed, stopBound },
+    );
+    const queue = [...arrivals].sort((a, b) => a.at - b.at);
+    const frame = (now: number): Seen => {
+      while (queue.length > 0 && (queue[0]?.at ?? Number.POSITIVE_INFINITY) <= now) {
+        const a = queue.shift();
+        if (a !== undefined) store.upsertCharacter(a.row, a.at);
+      }
+      const out = resolver.resolve(
+        makeInput({
+          characters: [...store.characters()],
+          now,
+          walkable: OPEN,
+          timeline: { serverNowMs: now, deltaMs: DELTA },
+        }),
+      );
+      const e = out.find((d) => d.entityId === ID);
+      if (e === undefined) throw new Error(`remote not drawn at ${now}`);
+      const w = whyRemote(e);
+      if (w === undefined) throw new Error(`no account at ${now}`);
+      return { now, e, w };
+    };
+    const run = (from: number, to: number): Seen[] => {
+      const seen: Seen[] = [];
+      for (let now = from; now <= to; now += 10) seen.push(frame(now));
+      return seen;
+    };
+    return { store, frame, run };
+  }
+
+  const maxX = (seen: readonly Seen[]): number => Math.max(...seen.map((s) => s.e.x));
+  const onFire = (row: StoreCharacter): Bound =>
+    row.tileX === FIRE.x && row.tileY === FIRE.y ? { x: FIRE.x, y: FIRE.y } : undefined;
+
+  // A bound on the remote's known tile keeps it there; the same feed without one walks past.
+  it('draws no implied step off the bound tile, and one without a bound [wr261204-m.4]', () => {
+    const bounded = rig(HELD_WALK, vi.fn(onFire)).run(1020, 2300);
+    expect(maxX(bounded)).toBe(3);
+    for (const s of bounded.filter((b) => b.now >= 1900)) {
+      expect(s.w.watcher?.impliedTile, `no implied tile at ${s.now}`).toBeNull();
+      expect(s.e.x, `on the fire tile at ${s.now}`).toBe(3);
+    }
+
+    const plain = rig(HELD_WALK).run(1020, 2300);
+    expect(maxX(plain), 'the control draws past the fire tile').toBeGreaterThan(3 + 0.5);
+    expect(plain[plain.length - 1]?.w.watcher?.impliedTile).toEqual({ x: 4, y: 0 });
+  });
+
+  // A bound one tile ahead allows the implied step onto it, then holds the remote there.
+  it('draws the implied step onto a bound one tile ahead and none past it [wr261204-m.4]', () => {
+    const ahead = (row: StoreCharacter): Bound =>
+      row.tileX === FIRE.x - 1 || row.tileX === FIRE.x ? { x: FIRE.x, y: FIRE.y } : undefined;
+    const seen = rig(HELD_WALK, vi.fn(ahead)).run(1020, 2300);
+    const before = seen.filter((s) => s.now < 1670);
+    expect(
+      before.some((s) => s.w.watcher?.impliedTile?.x === 3 && s.w.watcher?.impliedTile?.y === 0),
+      'the implied step onto the bound tile is drawn before its row',
+    ).toBe(true);
+    expect(maxX(seen)).toBe(3);
+  });
+
+  // The bound is asked once per row the watcher is given, with that row, and never per frame.
+  it('asks the bound once for each row given to the watcher [wr261204-m.4]', () => {
+    const bound = vi.fn(onFire);
+    const r = rig(HELD_WALK, bound);
+    r.frame(1020);
+    expect(bound).toHaveBeenCalledTimes(1);
+    expect(bound).toHaveBeenNthCalledWith(1, HELD_WALK[0]?.row);
+    r.run(1030, 1700);
+    expect(bound).toHaveBeenCalledTimes(4);
+    for (const [i, a] of HELD_WALK.entries()) expect(bound).toHaveBeenNthCalledWith(i + 1, a.row);
+    r.run(1710, 1800);
+    expect(bound, 'ten frames with no new row ask nothing').toHaveBeenCalledTimes(4);
+  });
+
+  // The newest row's answer replaces the earlier one: an undefined answer frees the implied step.
+  it('keeps the answer of the newest row only [wr261204-m.4]', () => {
+    const LATER = 1900;
+    const arrivals = [...HELD_WALK, { at: LATER + 20, row: brow(3, 1600, LATER) }];
+    const bound = vi.fn(
+      (row: StoreCharacter): Bound => (row.writtenAtMs === BigInt(LATER) ? undefined : onFire(row)),
+    );
+    const r = rig(arrivals, bound);
+    const held = r.run(1020, LATER + 10);
+    expect(maxX(held), 'held on the fire tile while its row is the newest').toBe(3);
+    const freed = r.run(LATER + 20, 2400);
+    expect(bound).toHaveBeenCalledTimes(5);
+    expect(bound).toHaveBeenLastCalledWith(arrivals[4]?.row);
+    expect(maxX(freed), 'the implied step from the later row is drawn').toBeGreaterThan(3 + 0.5);
+    expect(freed[freed.length - 1]?.w.watcher?.impliedTile).toEqual({ x: 4, y: 0 });
+  });
+});

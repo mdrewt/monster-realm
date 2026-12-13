@@ -1425,7 +1425,8 @@ Three is the most, in 7 walks of 400, all on the uneven links, for 2 to 8 frames
 The countdown as built (`wr261204-l`, protocol 14) takes that 3 as `ENCOUNTER_HORIZON`. The pair
 was not run on it: how often a walk on these links is refused `"effect pending"` (a step onto an
 encounter tile whose slot starts more than 150 ms ahead holds the next input until it is due),
-and whether the hint a walker's page holds names the input a battle starts on, are not measured.
+and whether the hint a walker's page holds names the input a battle starts on, are not measured
+(the simulation and the e2e of "The encounter stop" cover the own avatar off the pair).
 
 ### Not run on the pair
 
@@ -1813,6 +1814,59 @@ never drawn backward in these streams and passes every tile in order.
 - With no clock sample yet a remote is drawn on its newest tile, and its watcher starts on the
   first frame with a clock reading, on the newest row: moves before that frame are not replayed.
 
+## The encounter stop: built, in use for the own avatar
+
+The own `character` row publishes the countdown to the next wild battle (`encounter_hint`). The
+client folds the inputs it has sent past its newest own row over it (`game_core::predicted_stop`
+through client-wasm) and sends no moving input past the input a battle starts on (`docs/DECISIONS.md`,
+"Held keys: commit threshold and warp continuity"). Both senders do it. The watcher takes a stop
+bound from the same countdown (`game_core::taming::rules::stop_bound`) and starts no continued
+step from that tile; it is in use only where the watcher is (`VITE_MR_REMOTE_WATCHER=on`).
+
+None of this section is a rig run. The A0 rig has no encounter rows ("Not measured").
+
+**Simulation** (`client/src/shell/movement.encounterSim.test.ts`). The client is the real module
+registry, wasm included, on an injected clock: `shell/movement.ts` with the cadence sender, the
+predictor, the store and the frame stack. The server is a model in the test: the accept-time
+reducer (`apply_move_dated`, the seq guard, a costed step dated more than 150 ms ahead waits with
+its countdown and refuses inputs `"effect pending"`, the battle's allowance of two inputs), the
+countdown and its hint, and a 200 ms tick that publishes the row. The link delays every call,
+reply, row and battle by `d` ms each way. Tall grass costs 14,624 a step, the zone 0 rate.
+
+| What | Cells | Result |
+| --- | --- | --- |
+| A held walk East from (11,9) into the grass of row 9, the battle owed on the first to the sixth grass step | 0, 100 and 150 ms each way, 60 and 30 Hz; 200 encounters a cell | 1,200 of 1,200 battles start on the owed tile. Slide-backs: 0. Drawn past the battle's tile: 0. Moving inputs sent past the stop step: 0. Inputs refused: 0. The last frame is on the battle's tile. |
+| The same walk with the countdown's arming lost on the step before the predicted stop, so no battle starts | 0, 100 and 150 ms each way, 60 Hz; 50 walks a cell | The walk goes on past the stop tile in 150 of 150. The longest wait from the stop step's send to the next step's is within `2d + 200` ms and one frame. No slide-back, no input refused. |
+| A held walk of 15 steps on the floor of row 10, no hint | 75, 100 and 150 ms each way, 60 and 30 Hz; 4 walks a cell | 5.00 tiles a second from the third to the fifteenth step in all 24. At most 3 inputs past the newest own row when a moving input leaves. No input refused. |
+| 450 presses from rest, each held for four tiles | local link, 60 and 30 Hz | Presses that draw the avatar a tile or more between two frames: 0 of 450 at 60 Hz; within the 3 of 450 allowed at 30 Hz. |
+| A turn South pressed mid-walk | 150 ms each way, 60 Hz; 100 walks | The turn is sent in 100 of 100, no input is refused, and the walk ends drawn and predicted where the server has it. |
+
+The model is not the module. The run against the module is the e2e below.
+
+**Against the module** (`client/e2e/slow-link-walk.spec.ts`, one browser, the page's socket delayed
+150 ms each way). A key is held across the four grass tiles of row 10, back and forth, until a wild
+battle starts. The battle's tile is read from the `StopEncounter` move event the server publishes
+at the start. In 10 of 10 runs the avatar ends on that tile, authoritative and predicted, is never
+predicted past it, never moves against the direction held, and no input is refused. With the
+countdown's verdict forced to "go" in the client (a run by hand, not in the spec), 3 of 4 runs end
+one tile past the battle's tile: the server admits the step that was on the wire. The battles start
+on the fifth grass step in five runs, the sixth in three, the seventh in one and the eighteenth in
+one; the fifth is the earliest this walk allows when the countdown is armed on its first grass step
+(a grace of 4 holds a battle off for three more inputs, and the next is the turn). The avatar's
+longest pause before the stop step, recorded and not asserted, is one step (200 ms). The same
+spec's floor walk keeps its bound (4 tiles a second or more over 8 tiles, no input refused).
+
+**The watcher's bound.** For a remote whose row has a hint the bound is the row's own tile while
+the row's last step still waits for its countdown (`stop_owed`), and otherwise the tile a fold
+over one more step in the facing stops on. A fold alone would put the bound a tile too far in
+the first case: while a step waits, the row shows the countdown as that step will leave it.
+A remote that turns in place on an encounter tile until its grace runs out, the budget spent,
+reads as owed too: its next continued step waits for the move event.
+Unit tests only: `game-core/src/taming/rules_countdown_tests.rs`, `client-wasm/src/lib.rs`,
+`client/src/render/renderResolver.test.ts` (the resolver asks once for each row it feeds and
+passes the newest row's bound) and `client/src/render/remoteTimeline.test.ts` (no continued step
+starts from the bound).
+
 ## Confirmed reads
 
 With confirmed reads a subscriber is sent a transaction's rows once the server has made the
@@ -2184,10 +2238,17 @@ bundled against the slice's `client/src/module_bindings`.
   are absent, so the server is idle apart from that zone.
 - **What a client has drawn when a server without confirmed reads loses a transaction.** The
   runs measure the delay confirmed reads add, not what they protect.
+- **The encounter stop on the rig.** The rig has no encounter rows, and the watcher is not in
+  use. Not measured: recoils of 3 px or more per 100 encounter stops on a watcher's screen on
+  the local, 100 ms, 150 ms, 40–120 ms and 20–140 ms links; inputs refused `"effect pending"`,
+  the share of firing steps the server defers and the own avatar's pause before the firing step,
+  at 30 and 60 Hz on every link. The simulation and the one-browser e2e of "The encounter stop"
+  stand in for the own avatar; nothing stands in for the watcher's screen.
 - **The rig's effect rows.** A door tile or an encounter tile as a step after a stall, a walk
   that ends on a door tile, and a burst of steps sent 20 ms apart are not in the rig. In this
-  build the tick that applies a step resolves its warp and rolls its encounter in the same
-  transaction (`server-module/src/movement.rs`).
+  build an accepted step takes its warp and counts its encounter cost at once when its slot
+  starts within the effect lead (150 ms), and otherwise by the first tick or input that close to
+  it (`server-module/src/movement.rs`).
 - **A bump, a jump and a turn in place on their own.** The walk with a turn has straight steps,
   one turn made at a walk, and a stop. The drawn duration of no other move is taken, and a
   walk's first and last steps are not in the step durations.

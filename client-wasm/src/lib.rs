@@ -36,6 +36,14 @@ static ZONE_MAPS: LazyLock<Result<Vec<game_core::ZoneMapDef>, String>> =
 static HEAL_LOCATIONS: LazyLock<Result<Vec<game_core::HealLocationDef>, String>> =
     LazyLock::new(game_core::load_heal_locations);
 
+// Every zone's tile map and every zone's encounter table, for the encounter fold
+// (`predicted_stop`), which names its zone: an own row can be in a zone other than
+// the active one while a zone switch is held, and a remote is folded in its own.
+static ZONE_TILE_MAPS: LazyLock<Result<game_core::ZoneTileMaps, String>> =
+    LazyLock::new(|| cached_zone_maps().map(|maps| game_core::ZoneTileMaps::build(maps)));
+static ENCOUNTER_TABLES: LazyLock<Result<Vec<game_core::EncounterTable>, String>> =
+    LazyLock::new(game_core::load_encounters);
+
 // Active-zone TileMap: cached to avoid re-running build_grid on every apply_move.
 // Invalidated (set to None) in set_active_zone so the first apply_move after a
 // zone transition rebuilds for the new zone. thread_local is idiomatic
@@ -257,6 +265,147 @@ pub fn next_slot(prev: JsValue, this: JsValue, now_ms: i64) -> Result<i64, JsVal
     let prev: Option<game_core::Slot> = serde_wasm_bindgen::from_value(prev)?;
     let this: game_core::MoveKind = serde_wasm_bindgen::from_value(this)?;
     game_core::next_slot(prev, this, now_ms).map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+/// The embedded content the encounter fold replays through, parsed once per instance.
+fn encounter_content() -> Result<game_core::EncounterContent<'static>, String> {
+    Ok(game_core::EncounterContent {
+        maps: (*ZONE_TILE_MAPS).as_ref().map_err(Clone::clone)?,
+        tables: (*ENCOUNTER_TABLES).as_ref().map_err(Clone::clone)?,
+    })
+}
+
+/// `game_core::predicted_stop` over the embedded content: where a wild battle starts if the
+/// server accepts `pending` after `row` in `zone_id`, for a player whose lead monster is at
+/// `lead_level`. A zone the content does not hold gives `None`.
+///
+/// # Errors
+/// Returns the parse error of the embedded zone maps or encounter tables.
+pub fn predicted_stop_of(
+    row: &CharacterState,
+    zone_id: u32,
+    hint: Option<game_core::EncounterHint>,
+    pending: &[MoveInput],
+    lead_level: u8,
+) -> Result<Option<game_core::PredictedStop>, String> {
+    Ok(game_core::predicted_stop(
+        row,
+        zone_id,
+        hint,
+        pending,
+        &encounter_content()?,
+        lead_level,
+        game_core::CostState {},
+    ))
+}
+
+/// `game_core::taming::rules::stop_owed` over the embedded content: whether the wild battle of
+/// the step that put `row` on its tile is still to start.
+///
+/// # Errors
+/// Returns the parse error of the embedded zone maps or encounter tables.
+pub fn stop_owed_of(
+    row: &CharacterState,
+    zone_id: u32,
+    hint: Option<game_core::EncounterHint>,
+    lead_level: u8,
+) -> Result<bool, String> {
+    Ok(game_core::taming::rules::stop_owed(
+        row,
+        zone_id,
+        hint,
+        &encounter_content()?,
+        lead_level,
+        game_core::CostState {},
+    ))
+}
+
+/// `game_core::taming::rules::stop_bound` over the embedded content: the tile a watcher draws
+/// no continued step from, for a remote whose newest row is `row`.
+///
+/// # Errors
+/// Returns the parse error of the embedded zone maps or encounter tables.
+pub fn stop_bound_of(
+    row: &CharacterState,
+    zone_id: u32,
+    hint: Option<game_core::EncounterHint>,
+    lead_level: u8,
+) -> Result<Option<game_core::TilePos>, String> {
+    Ok(game_core::taming::rules::stop_bound(
+        row,
+        zone_id,
+        hint,
+        &encounter_content()?,
+        lead_level,
+        game_core::CostState {},
+    ))
+}
+
+/// Where a wild battle starts if the server accepts `pending` (an array of move inputs) after
+/// the character row `row` in `zone_id`, whose encounter hint is `hint` (`{ left, grace }`, or
+/// `undefined` for none): `{ input_index, zone_id, tile }`, or `undefined` when none of those
+/// inputs starts one (`predicted_stop_of`).
+///
+/// # Errors
+/// Returns a JS error if an argument is not valid or the embedded content does not parse.
+#[wasm_bindgen]
+pub fn predicted_stop(
+    row: JsValue,
+    zone_id: u32,
+    hint: JsValue,
+    pending: JsValue,
+    lead_level: u8,
+) -> Result<JsValue, JsValue> {
+    let row: CharacterState = serde_wasm_bindgen::from_value(row)?;
+    let hint: Option<game_core::EncounterHint> = serde_wasm_bindgen::from_value(hint)?;
+    let pending: Vec<MoveInput> = serde_wasm_bindgen::from_value(pending)?;
+    let stop = predicted_stop_of(&row, zone_id, hint, &pending, lead_level)
+        .map_err(|e| JsValue::from_str(&e))?;
+    Ok(serde_wasm_bindgen::to_value(&stop)?)
+}
+
+/// Whether the wild battle of the step that put the character row `row` on its tile is still
+/// to start (`stop_owed_of`).
+///
+/// # Errors
+/// Returns a JS error if an argument is not valid or the embedded content does not parse.
+#[wasm_bindgen]
+pub fn stop_owed(
+    row: JsValue,
+    zone_id: u32,
+    hint: JsValue,
+    lead_level: u8,
+) -> Result<bool, JsValue> {
+    let row: CharacterState = serde_wasm_bindgen::from_value(row)?;
+    let hint: Option<game_core::EncounterHint> = serde_wasm_bindgen::from_value(hint)?;
+    stop_owed_of(&row, zone_id, hint, lead_level).map_err(|e| JsValue::from_str(&e))
+}
+
+/// The tile `{ x, y }` a watcher draws no continued step from, for a remote whose newest row
+/// is `row`, or `undefined` for none (`stop_bound_of`).
+///
+/// # Errors
+/// Returns a JS error if an argument is not valid or the embedded content does not parse.
+#[wasm_bindgen]
+pub fn stop_bound(
+    row: JsValue,
+    zone_id: u32,
+    hint: JsValue,
+    lead_level: u8,
+) -> Result<JsValue, JsValue> {
+    let row: CharacterState = serde_wasm_bindgen::from_value(row)?;
+    let hint: Option<game_core::EncounterHint> = serde_wasm_bindgen::from_value(hint)?;
+    let bound =
+        stop_bound_of(&row, zone_id, hint, lead_level).map_err(|e| JsValue::from_str(&e))?;
+    Ok(serde_wasm_bindgen::to_value(&bound)?)
+}
+
+/// The most inputs the server can accept past the newest own row a client has seen,
+/// single-sourced from `game-core`.
+#[wasm_bindgen]
+#[must_use]
+pub fn encounter_horizon() -> u32 {
+    u32::from(game_core::ENCOUNTER_HORIZON)
 }
 
 /// The bounded move-queue cap, single-sourced from `game-core`.
@@ -2947,5 +3096,176 @@ mod tests {
         let got = super::ladder_sorted(ratings, names, ids);
         assert_eq!(got.len(), 150);
         assert_eq!(got, (0..n).rev().collect::<Vec<u32>>());
+    }
+
+    fn character_at(x: i32, y: i32, facing: game_core::Direction) -> game_core::CharacterState {
+        game_core::CharacterState {
+            pos: game_core::TilePos { x, y },
+            facing,
+            action: game_core::ActionState::Idle,
+            move_started_at: game_core::Millis(0),
+        }
+    }
+
+    fn encounter_hint(left: u32, grace: u8) -> Option<game_core::EncounterHint> {
+        Some(game_core::EncounterHint { left, grace })
+    }
+
+    const STEP_EAST: game_core::MoveInput = game_core::MoveInput::Step(game_core::Direction::East);
+
+    /// The encounter horizon accessor is game-core's constant, 3.
+    #[test]
+    fn encounter_horizon_is_game_cores_3_wr261204_m1() {
+        assert_eq!(
+            i64::from(super::encounter_horizon()),
+            i64::from(game_core::ENCOUNTER_HORIZON)
+        );
+        assert_eq!(
+            i64::from(std::hint::black_box(super::encounter_horizon())),
+            3
+        );
+    }
+
+    /// Zone 0: one step East from the floor at (17,9) onto the grass at (18,9) with
+    /// C(200) = 14,624 left and no grace fires on that step at lead 5.
+    #[test]
+    fn predicted_stop_of_fires_on_the_shipped_grass_step_wr261204_m1() {
+        assert_eq!(
+            super::predicted_stop_of(
+                &character_at(17, 9, game_core::Direction::East),
+                0,
+                encounter_hint(14_624, 0),
+                &[STEP_EAST],
+                5
+            ),
+            Ok(Some(game_core::PredictedStop {
+                input_index: 0,
+                zone_id: 0,
+                tile: game_core::TilePos { x: 18, y: 9 },
+            }))
+        );
+    }
+
+    /// One unit more than C(200) left carries the fire to the second grass step.
+    #[test]
+    fn predicted_stop_of_fires_on_the_second_shipped_grass_step_wr261204_m1() {
+        let row = character_at(17, 9, game_core::Direction::East);
+        assert_eq!(
+            super::predicted_stop_of(&row, 0, encounter_hint(14_625, 0), &[STEP_EAST], 5),
+            Ok(None)
+        );
+        assert_eq!(
+            super::predicted_stop_of(
+                &row,
+                0,
+                encounter_hint(14_625, 0),
+                &[STEP_EAST, STEP_EAST],
+                5
+            ),
+            Ok(Some(game_core::PredictedStop {
+                input_index: 1,
+                zone_id: 0,
+                tile: game_core::TilePos { x: 19, y: 9 },
+            }))
+        );
+    }
+
+    /// Lead 9 is in no band of zone 0: no stop.
+    #[test]
+    fn predicted_stop_of_gives_none_for_a_lead_in_no_band_wr261204_m1() {
+        let row = character_at(17, 9, game_core::Direction::East);
+        assert_eq!(
+            super::predicted_stop_of(&row, 0, encounter_hint(14_624, 0), &[STEP_EAST], 9),
+            Ok(None)
+        );
+    }
+
+    /// An unknown zone gives no stop, owes none and bounds nothing, all without an error.
+    #[test]
+    fn the_cores_answer_nothing_in_an_unknown_zone_wr261204_m4() {
+        let row = character_at(17, 9, game_core::Direction::East);
+        assert_eq!(
+            super::predicted_stop_of(&row, 999, encounter_hint(0, 0), &[STEP_EAST], 5),
+            Ok(None)
+        );
+        let on_grass = character_at(18, 9, game_core::Direction::East);
+        assert_eq!(
+            super::stop_owed_of(&on_grass, 999, encounter_hint(0, 0), 5),
+            Ok(false)
+        );
+        assert_eq!(
+            super::stop_bound_of(&row, 999, encounter_hint(0, 0), 5),
+            Ok(None)
+        );
+    }
+
+    /// A step onto zone 0's warp at (1,5) ends the fold: the walk after it, which fires
+    /// from zone 1's arrival tile (1,5) on the grass at (2,2), gives no stop.
+    #[test]
+    fn predicted_stop_of_ends_at_the_shipped_warp_wr261204_m5() {
+        use game_core::Direction::{East, North, South};
+        use game_core::MoveInput::Step;
+        let after_warp = [Step(North), Step(North), Step(North), Step(East)];
+        assert_eq!(
+            super::predicted_stop_of(
+                &character_at(1, 5, South),
+                1,
+                encounter_hint(0, 0),
+                &after_warp,
+                5
+            ),
+            Ok(Some(game_core::PredictedStop {
+                input_index: 3,
+                zone_id: 1,
+                tile: game_core::TilePos { x: 2, y: 2 },
+            }))
+        );
+        let mut walk = vec![Step(South)];
+        walk.extend(after_warp);
+        assert_eq!(
+            super::predicted_stop_of(
+                &character_at(1, 4, South),
+                0,
+                encounter_hint(0, 0),
+                &walk,
+                5
+            ),
+            Ok(None)
+        );
+    }
+
+    /// A row on zone 0's grass at (18,9), entered from the floor at (17,9), with nothing
+    /// left and no grace is owed its stop; the row on the floor is not.
+    #[test]
+    fn stop_owed_of_on_the_shipped_grass_tile_wr261204_m4() {
+        let east = game_core::Direction::East;
+        assert_eq!(
+            super::stop_owed_of(&character_at(18, 9, east), 0, encounter_hint(0, 0), 5),
+            Ok(true)
+        );
+        assert_eq!(
+            super::stop_owed_of(&character_at(17, 9, east), 0, encounter_hint(0, 0), 5),
+            Ok(false)
+        );
+    }
+
+    /// The bound is the owed row's own tile, or the grass tile ahead when the implied
+    /// step fires there, and nothing when it does not.
+    #[test]
+    fn stop_bound_of_on_the_shipped_row_wr261204_m4() {
+        let east = game_core::Direction::East;
+        let grass = game_core::TilePos { x: 18, y: 9 };
+        assert_eq!(
+            super::stop_bound_of(&character_at(18, 9, east), 0, encounter_hint(0, 0), 5),
+            Ok(Some(grass))
+        );
+        assert_eq!(
+            super::stop_bound_of(&character_at(17, 9, east), 0, encounter_hint(14_624, 0), 5),
+            Ok(Some(grass))
+        );
+        assert_eq!(
+            super::stop_bound_of(&character_at(17, 9, east), 0, encounter_hint(14_625, 0), 5),
+            Ok(None)
+        );
     }
 }

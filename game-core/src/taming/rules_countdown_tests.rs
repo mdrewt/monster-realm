@@ -3,13 +3,15 @@
 
 use crate::content::{load_encounters, load_zone_maps, WarpDef, ZoneMapDef};
 use crate::monster::types::Level;
-use crate::taming::rules::{draw_budget, encounter_cost, encounter_step_cost, predicted_stop};
+use crate::taming::rules::{
+    draw_budget, encounter_cost, encounter_step_cost, predicted_stop, stop_bound, stop_owed,
+};
 use crate::taming::types::{
     CostState, EncounterContent, EncounterEntry, EncounterHint, EncounterTable, KindRate, Mover,
     PredictedStop,
 };
 use crate::types::{ActionState, CharacterState, Direction, Millis, MoveInput, TilePos};
-use crate::world::{apply_move, EncounterKind, TileMap, ZoneTileMaps, MAX_INPUTS_IN_FLIGHT};
+use crate::world::{apply_move, EncounterKind, TileMap, ZoneTileMaps};
 
 use proptest::prelude::*;
 use proptest::test_runner::RngSeed;
@@ -856,7 +858,8 @@ fn fixture_grass_cost(zone: u32, lead: u8) -> u32 {
 }
 
 /// Drains the pending inputs one tick at a time and reports the first tick a
-/// wild battle starts on.
+/// wild battle starts on. The server's walk drops every input after a warp, so
+/// the drain ends at the first input that moves onto a warp source.
 fn reference_stop(
     maps: &ZoneTileMaps,
     start: CharacterState,
@@ -864,40 +867,30 @@ fn reference_stop(
     hint: Option<EncounterHint>,
     pending: &[MoveInput],
     lead: u8,
-    max_in_flight: u8,
 ) -> Option<PredictedStop> {
     let hint = hint?;
     let mut state = start;
-    let mut zone = start_zone;
     let mut budget = hint.left;
     let mut grace = hint.grace;
     for (index, input) in pending.iter().enumerate() {
-        let map = maps.get(zone).ok()?;
-        let mut next = apply_move(&state, *input, map, Millis(0));
+        let map = maps.get(start_zone).ok()?;
+        let next = apply_move(&state, *input, map, Millis(0));
         let moved = next.pos != state.pos;
-        let warp = if moved {
-            map.warp_at(next.pos).cloned()
-        } else {
-            None
-        };
-        let cost = if warp.is_none() && moved && map.is_grass(next.pos) {
-            fixture_grass_cost(zone, lead)
+        if moved && map.warp_at(next.pos).is_some() {
+            return None;
+        }
+        let cost = if moved && map.is_grass(next.pos) {
+            fixture_grass_cost(start_zone, lead)
         } else {
             0
         };
         budget = budget.saturating_sub(cost);
         grace = grace.saturating_sub(1);
-        if let Some(w) = warp {
-            next.pos = w.to_tile;
-            next.action = ActionState::Idle;
-            zone = w.to_zone;
-            grace = max_in_flight + 1;
-        }
         state = next;
         if cost > 0 && budget == 0 && grace == 0 {
             return Some(PredictedStop {
                 input_index: index,
-                zone_id: zone,
+                zone_id: start_zone,
                 tile: state.pos,
             });
         }
@@ -912,7 +905,6 @@ fn predict_in(
     hint: Option<EncounterHint>,
     pending: &[MoveInput],
     lead: u8,
-    max_in_flight: u8,
 ) -> Option<PredictedStop> {
     let tables = fixture_tables();
     let content = EncounterContent {
@@ -927,7 +919,6 @@ fn predict_in(
         &content,
         lead,
         CostState::default(),
-        max_in_flight,
     )
 }
 
@@ -938,17 +929,43 @@ fn predict(
     hint: Option<EncounterHint>,
     pending: &[MoveInput],
     lead: u8,
-    max_in_flight: u8,
 ) -> Option<PredictedStop> {
-    predict_in(
-        &fixture_maps(),
-        start,
-        zone,
-        hint,
-        pending,
-        lead,
-        max_in_flight,
-    )
+    predict_in(&fixture_maps(), start, zone, hint, pending, lead)
+}
+
+/// The two fixture zones with every warp removed: each warp source is a plain
+/// tile of its glyph.
+fn warp_free_maps() -> ZoneTileMaps {
+    let mut a = zone_a_def(ZONE_B);
+    a.warps.clear();
+    let mut b = zone_b_def();
+    b.warps.clear();
+    ZoneTileMaps::build(&[a, b])
+}
+
+/// The fold over the fixture with no warps.
+fn predict_without_warps(
+    start: CharacterState,
+    zone: u32,
+    hint: Option<EncounterHint>,
+    pending: &[MoveInput],
+    lead: u8,
+) -> Option<PredictedStop> {
+    predict_in(&warp_free_maps(), start, zone, hint, pending, lead)
+}
+
+/// Replays `pending[..=index]` on `zone`'s fixture map from `start` and asserts
+/// that input `index` is the first one to move onto a warp source.
+fn assert_first_warp_at(zone: u32, start: CharacterState, pending: &[MoveInput], index: usize) {
+    let maps = fixture_maps();
+    let map = maps.get(zone).expect("fixture zone has a map");
+    let mut state = start;
+    for (i, input) in pending[..=index].iter().enumerate() {
+        let next = apply_move(&state, *input, map, Millis(0));
+        let onto_warp = next.pos != state.pos && map.warp_at(next.pos).is_some();
+        assert_eq!(onto_warp, i == index, "input {i} moves onto a warp source");
+        state = next;
+    }
 }
 
 fn at(x: i32, y: i32, facing: Direction) -> CharacterState {
@@ -983,19 +1000,19 @@ fn a_grass_walk_fires_on_the_input_that_empties_left_wr261204i_4() {
     let start = at(1, 1, Direction::East);
     let walk = [E, E, E];
     assert_eq!(
-        predict(start, ZONE_A, hint(C200, 0), &walk, 5, 2),
+        predict(start, ZONE_A, hint(C200, 0), &walk, 5),
         stop(0, ZONE_A, tp(2, 1))
     );
     assert_eq!(
-        predict(start, ZONE_A, hint(2 * C200 - 1, 0), &walk, 5, 2),
+        predict(start, ZONE_A, hint(2 * C200 - 1, 0), &walk, 5),
         stop(1, ZONE_A, tp(3, 1))
     );
     assert_eq!(
-        predict(start, ZONE_A, hint(2 * C200, 0), &walk, 5, 2),
+        predict(start, ZONE_A, hint(2 * C200, 0), &walk, 5),
         stop(1, ZONE_A, tp(3, 1))
     );
     assert_eq!(
-        predict(start, ZONE_A, hint(2 * C200 + 1, 0), &walk, 5, 2),
+        predict(start, ZONE_A, hint(2 * C200 + 1, 0), &walk, 5),
         stop(2, ZONE_A, tp(4, 1))
     );
 }
@@ -1004,11 +1021,11 @@ fn a_grass_walk_fires_on_the_input_that_empties_left_wr261204i_4() {
 #[test]
 fn a_bump_on_grass_costs_nothing_wr261204i_4() {
     assert_eq!(
-        predict(at(1, 2, Direction::West), ZONE_A, hint(1, 0), &[W], 5, 2),
+        predict(at(1, 2, Direction::West), ZONE_A, hint(1, 0), &[W], 5),
         None
     );
     assert_eq!(
-        predict(at(1, 1, Direction::East), ZONE_A, hint(1, 0), &[E], 5, 2),
+        predict(at(1, 1, Direction::East), ZONE_A, hint(1, 0), &[E], 5),
         stop(0, ZONE_A, tp(2, 1))
     );
 }
@@ -1022,8 +1039,7 @@ fn a_bump_spends_one_grace_wr261204i_4() {
             ZONE_A,
             hint(C200, 2),
             &[N, E],
-            5,
-            2
+            5
         ),
         stop(1, ZONE_A, tp(2, 1))
     );
@@ -1040,8 +1056,7 @@ fn a_face_turns_in_place_or_steps_wr261204i_4() {
             ZONE_A,
             hint(0, 0),
             &[face_east],
-            5,
-            2
+            5
         ),
         None
     );
@@ -1051,8 +1066,7 @@ fn a_face_turns_in_place_or_steps_wr261204i_4() {
             ZONE_A,
             hint(0, 0),
             &[face_east],
-            5,
-            2
+            5
         ),
         stop(0, ZONE_A, tp(2, 1))
     );
@@ -1062,8 +1076,7 @@ fn a_face_turns_in_place_or_steps_wr261204i_4() {
             ZONE_A,
             hint(C200, 2),
             &[face_east, face_east],
-            5,
-            2
+            5
         ),
         stop(1, ZONE_A, tp(2, 1))
     );
@@ -1078,8 +1091,7 @@ fn a_jump_onto_grass_costs_wr261204i_4() {
             ZONE_A,
             hint(C200, 0),
             &[MoveInput::Jump],
-            5,
-            2
+            5
         ),
         stop(0, ZONE_A, tp(2, 1))
     );
@@ -1089,8 +1101,7 @@ fn a_jump_onto_grass_costs_wr261204i_4() {
             ZONE_A,
             hint(1, 0),
             &[MoveInput::Jump],
-            5,
-            2
+            5
         ),
         None
     );
@@ -1102,82 +1113,163 @@ fn left_0_fires_once_the_grace_is_spent_wr261204i_4() {
     let start = at(1, 1, Direction::East);
     let walk = [E, E, E];
     assert_eq!(
-        predict(start, ZONE_A, hint(0, 2), &walk, 5, 2),
+        predict(start, ZONE_A, hint(0, 2), &walk, 5),
         stop(1, ZONE_A, tp(3, 1))
     );
     assert_eq!(
-        predict(start, ZONE_A, hint(0, 1), &walk, 5, 2),
+        predict(start, ZONE_A, hint(0, 1), &walk, 5),
         stop(0, ZONE_A, tp(2, 1))
     );
     assert_eq!(
-        predict(start, ZONE_A, hint(0, 0), &walk, 5, 2),
+        predict(start, ZONE_A, hint(0, 0), &walk, 5),
         stop(0, ZONE_A, tp(2, 1))
     );
 }
 
-/// A warp step costs nothing and relatches the grace: the first fire after it is
-/// `max_in_flight + 1` inputs later, in the destination zone.
+/// A cross-zone warp as the first input ends the replay: the walk that fires on
+/// the same map without the warp gives no stop.
 #[test]
-fn a_warp_relatches_the_grace_to_one_more_than_in_flight_wr261204i_4() {
+fn a_warp_ends_the_replay_before_the_destination_zone_wr261204_m5() {
     let start = at(4, 1, Direction::East);
     let walk = [E, E, E, W, S, W];
+    assert_first_warp_at(ZONE_A, start, &walk, 0);
     assert_eq!(
-        predict(start, ZONE_A, hint(0, 0), &walk, 5, 2),
-        stop(3, ZONE_B, tp(2, 1))
+        predict_without_warps(start, ZONE_A, hint(0, 0), &walk, 5),
+        stop(3, ZONE_A, tp(4, 1))
     );
-    assert_eq!(
-        predict(start, ZONE_A, hint(0, 0), &walk, 5, 3),
-        stop(4, ZONE_B, tp(2, 2))
-    );
-    assert_eq!(predict(start, ZONE_A, hint(0, 0), &[E], 5, 2), None);
+    assert_eq!(predict(start, ZONE_A, hint(0, 0), &walk, 5), None);
+    assert_eq!(predict(start, ZONE_A, hint(0, 0), &[E], 5), None);
 }
 
-/// A step onto a warp source that is a grass tile costs nothing.
+/// A step onto a warp source that is a grass tile ends the replay: the grass steps
+/// that follow it count toward no stop.
 #[test]
-fn a_warp_onto_a_grass_source_costs_nothing_wr261204i_4() {
+fn a_warp_onto_a_grass_source_ends_the_replay_wr261204_m5() {
+    let start = at(2, 3, Direction::East);
+    let walk = [E, N, S, N, S, N];
+    assert_first_warp_at(ZONE_A, start, &walk, 0);
     assert_eq!(
-        predict(
-            at(2, 3, Direction::East),
-            ZONE_A,
-            hint(3 * C200, 0),
-            &[E, N, S, N, S, N],
-            5,
-            2
-        ),
-        stop(5, ZONE_A, tp(1, 2))
+        predict_without_warps(start, ZONE_A, hint(3 * C200, 0), &walk, 5),
+        stop(4, ZONE_A, tp(3, 3))
+    );
+    assert_eq!(predict(start, ZONE_A, hint(3 * C200, 0), &walk, 5), None);
+}
+
+/// A warp within one zone ends the replay too.
+#[test]
+fn a_same_zone_warp_ends_the_replay_wr261204_m5() {
+    let start = at(2, 3, Direction::East);
+    let walk = [E, N, S, N];
+    assert_first_warp_at(ZONE_A, start, &walk, 0);
+    assert_eq!(
+        predict_without_warps(start, ZONE_A, hint(0, 0), &walk, 5),
+        stop(0, ZONE_A, tp(3, 3))
+    );
+    assert_eq!(
+        predict(at(1, 3, Direction::East), ZONE_A, hint(0, 0), &walk[1..], 5),
+        stop(0, ZONE_A, tp(1, 2))
+    );
+    assert_eq!(predict(start, ZONE_A, hint(0, 0), &walk, 5), None);
+}
+
+/// After a warp onto zone B's arrival tile, a warp source itself, the replay is
+/// already over: the inputs that fire from the arrival tile give no stop.
+#[test]
+fn an_arrival_on_a_warp_source_ends_the_replay_wr261204_m5() {
+    let start = at(4, 1, Direction::East);
+    let walk = [E, S, E, N];
+    assert_first_warp_at(ZONE_A, start, &walk, 0);
+    assert_eq!(
+        predict(at(1, 1, Direction::East), ZONE_B, hint(0, 0), &walk[1..], 5),
+        stop(0, ZONE_B, tp(1, 2))
+    );
+    assert_eq!(predict(start, ZONE_A, hint(0, 0), &walk, 5), None);
+}
+
+/// A cross-zone warp after a grass step ends the replay: the step after the warp,
+/// which fires in zone B with what is left, gives no stop.
+#[test]
+fn a_cross_zone_warp_mid_walk_gives_none_wr261204_m5() {
+    let start = at(3, 1, Direction::East);
+    let walk = [E, E, E];
+    assert_first_warp_at(ZONE_A, start, &walk, 1);
+    assert_eq!(
+        predict(start, ZONE_A, hint(C200 + 1, 0), &walk[..1], 5),
+        None
+    );
+    assert_eq!(
+        predict(at(1, 1, Direction::East), ZONE_B, hint(1, 0), &walk[2..], 5),
+        stop(0, ZONE_B, tp(2, 1))
+    );
+    assert_eq!(predict(start, ZONE_A, hint(C200 + 1, 0), &walk, 5), None);
+}
+
+/// A same-zone warp after a floor step ends the replay: the grass step after the
+/// warp, which fires from the arrival tile, gives no stop.
+#[test]
+fn a_same_zone_warp_mid_walk_gives_none_wr261204_m5() {
+    let start = at(5, 3, Direction::West);
+    let walk = [W, W, N];
+    assert_first_warp_at(ZONE_A, start, &walk, 1);
+    assert_eq!(
+        predict_without_warps(start, ZONE_A, hint(0, 2), &walk, 5),
+        stop(1, ZONE_A, tp(3, 3))
+    );
+    assert_eq!(
+        predict(at(1, 3, Direction::West), ZONE_A, hint(0, 0), &walk[2..], 5),
+        stop(0, ZONE_A, tp(1, 2))
+    );
+    assert_eq!(predict(start, ZONE_A, hint(0, 2), &walk, 5), None);
+}
+
+/// A stop on an input before the warp is still predicted, index and tile exact.
+#[test]
+fn a_stop_before_a_warp_is_still_predicted_wr261204_m5() {
+    let start = at(2, 1, Direction::East);
+    let walk = [E, E, E, E];
+    assert_first_warp_at(ZONE_A, start, &walk, 2);
+    assert_eq!(
+        predict(start, ZONE_A, hint(2 * C200, 0), &walk, 5),
+        stop(1, ZONE_A, tp(4, 1))
+    );
+    assert_eq!(
+        predict(start, ZONE_A, hint(0, 1), &walk, 5),
+        stop(0, ZONE_A, tp(3, 1))
     );
 }
 
-/// A warp within one zone relatches the grace too.
+/// The warp input is never the stop, even onto a grass warp source with a hint
+/// that fires on that tile when it is no warp.
 #[test]
-fn a_same_zone_warp_relatches_wr261204i_4() {
-    assert_eq!(
-        predict(
-            at(2, 3, Direction::East),
-            ZONE_A,
-            hint(0, 0),
-            &[E, N, S, N],
-            5,
-            2
-        ),
-        stop(3, ZONE_A, tp(1, 2))
-    );
+fn the_warp_input_is_never_the_stop_wr261204_m5() {
+    let start = at(2, 3, Direction::East);
+    assert_first_warp_at(ZONE_A, start, &[E], 0);
+    assert!(fixture_maps()
+        .get(ZONE_A)
+        .expect("zone A has a map")
+        .is_grass(tp(3, 3)));
+    for h in [hint(0, 0), hint(1, 0), hint(C200, 0), hint(0, 1)] {
+        assert_eq!(
+            predict_without_warps(start, ZONE_A, h, &[E], 5),
+            stop(0, ZONE_A, tp(3, 3)),
+            "{h:?} with no warp"
+        );
+        assert_eq!(predict(start, ZONE_A, h, &[E], 5), None, "{h:?}");
+    }
 }
 
-/// An arrival tile that is itself a warp source does not warp again.
+/// A warp as the first pending input gives no stop, though the input after it
+/// fires from the arrival tile.
 #[test]
-fn an_arrival_on_a_warp_source_does_not_warp_again_wr261204i_4() {
+fn a_warp_as_the_first_input_gives_none_wr261204_m5() {
+    let start = at(4, 1, Direction::East);
+    let walk = [E, E];
+    assert_first_warp_at(ZONE_A, start, &walk, 0);
     assert_eq!(
-        predict(
-            at(4, 1, Direction::East),
-            ZONE_A,
-            hint(0, 0),
-            &[E, S, E, N],
-            5,
-            2
-        ),
-        stop(3, ZONE_B, tp(2, 1))
+        predict(at(1, 1, Direction::East), ZONE_B, hint(0, 0), &walk[1..], 5),
+        stop(0, ZONE_B, tp(2, 1))
     );
+    assert_eq!(predict(start, ZONE_A, hint(0, 0), &walk, 5), None);
 }
 
 /// The walk every `None` case varies one input of, and its stop.
@@ -1187,7 +1279,7 @@ fn firing_walk(
     pending: &[MoveInput],
     lead: u8,
 ) -> Option<PredictedStop> {
-    predict(at(1, 1, Direction::East), zone, hint, pending, lead, 2)
+    predict(at(1, 1, Direction::East), zone, hint, pending, lead)
 }
 
 /// No hint gives no stop.
@@ -1246,27 +1338,23 @@ fn an_empty_pending_list_gives_none_wr261204i_4() {
     );
 }
 
-/// A warp into a zone with no map gives no stop.
+/// A warp into a zone with no map gives no stop, as a warp into a mapped zone
+/// does, though the same walk fires with no warp.
 #[test]
-fn a_warp_into_a_zone_with_no_map_gives_none_wr261204i_4() {
+fn a_warp_into_a_zone_with_no_map_gives_none_wr261204_m5() {
+    let start = at(4, 1, Direction::East);
     let walk = [E, E, E, W];
     let no_map = ZoneTileMaps::build(&[zone_a_def(NO_MAP_ZONE), zone_b_def()]);
+    assert_first_warp_at(ZONE_A, start, &walk, 0);
     assert_eq!(
-        predict_in(
-            &no_map,
-            at(4, 1, Direction::East),
-            ZONE_A,
-            hint(0, 0),
-            &walk,
-            5,
-            2
-        ),
+        predict_without_warps(start, ZONE_A, hint(0, 0), &walk, 5),
+        stop(3, ZONE_A, tp(4, 1))
+    );
+    assert_eq!(
+        predict_in(&no_map, start, ZONE_A, hint(0, 0), &walk, 5),
         None
     );
-    assert_eq!(
-        predict(at(4, 1, Direction::East), ZONE_A, hint(0, 0), &walk, 5, 2),
-        stop(3, ZONE_B, tp(2, 1))
-    );
+    assert_eq!(predict(start, ZONE_A, hint(0, 0), &walk, 5), None);
 }
 
 /// Shipped zone 0: one step onto tall grass with exactly C(200) left and no grace
@@ -1295,7 +1383,6 @@ fn shipped_zone_0_fires_on_the_grass_step_at_lead_5_only_wr261204i_4() {
             &content,
             lead,
             CostState::default(),
-            MAX_INPUTS_IN_FLIGHT,
         )
     };
     assert_eq!(fold(5), stop(0, 0, grass));
@@ -1341,10 +1428,10 @@ fn zone_b_grass_shuttle(len: usize) -> Vec<MoveInput> {
         .collect()
 }
 
-/// With `max_in_flight` 255 a warp sets the grace to 255: the first fire is the
-/// 255th input after the warp, and the walk one input shorter gives no stop.
+/// No number of grass steps after a warp gives a stop: 255 of them in zone B, which
+/// fire on the first from the arrival tile, give none after the warp.
 #[test]
-fn a_warp_relatch_saturates_at_255_wr261204i_4() {
+fn a_long_walk_after_a_warp_gives_none_wr261204_m5() {
     let maps = fixture_maps();
     assert_east_warp_to_zone_b(&maps);
     let shuttle = zone_b_grass_shuttle(255);
@@ -1354,24 +1441,28 @@ fn a_warp_relatch_saturates_at_255_wr261204i_4() {
         &shuttle,
         true,
     );
+    assert_eq!(
+        predict(
+            at(1, 1, Direction::East),
+            ZONE_B,
+            hint(C150, 0),
+            &shuttle,
+            5
+        ),
+        stop(0, ZONE_B, tp(2, 1))
+    );
     let mut walk = vec![E];
     walk.extend(shuttle);
     assert_eq!(walk.len(), 256);
     let start = at(4, 1, Direction::East);
-    assert_eq!(
-        predict(start, ZONE_A, hint(C150, 0), &walk, 5, 255),
-        stop(255, ZONE_B, tp(2, 1))
-    );
-    assert_eq!(
-        predict(start, ZONE_A, hint(C150, 0), &walk[..255], 5, 255),
-        None
-    );
+    assert_first_warp_at(ZONE_A, start, &walk, 0);
+    assert_eq!(predict(start, ZONE_A, hint(C150, 0), &walk, 5), None);
 }
 
-/// After a warp each step costs the destination zone's C(150), not the starting
-/// zone's C(200): with 4 x C(150) left the fire is on the fourth step after the warp.
+/// The steps after a warp count toward no stop: with 4 x C(150) left they fire on
+/// the fourth zone B step from the arrival tile, and after the warp give none.
 #[test]
-fn after_a_warp_a_step_costs_the_destination_zones_rate_wr261204i_4() {
+fn steps_after_a_warp_give_no_stop_in_the_destination_zone_wr261204_m5() {
     let maps = fixture_maps();
     assert_east_warp_to_zone_b(&maps);
     let walk = [E, E, E, W, E, W];
@@ -1383,15 +1474,17 @@ fn after_a_warp_a_step_costs_the_destination_zones_rate_wr261204i_4() {
     );
     assert_eq!(
         predict(
-            at(4, 1, Direction::East),
-            ZONE_A,
+            at(1, 1, Direction::East),
+            ZONE_B,
             hint(42_604, 0),
-            &walk,
-            5,
-            2
+            &walk[1..],
+            5
         ),
-        stop(4, ZONE_B, tp(3, 1))
+        stop(3, ZONE_B, tp(3, 1))
     );
+    let start = at(4, 1, Direction::East);
+    assert_first_warp_at(ZONE_A, start, &walk, 0);
+    assert_eq!(predict(start, ZONE_A, hint(42_604, 0), &walk, 5), None);
 }
 
 /// With a rate listed for the `None` kind, a walk over floor gives no stop, while a
@@ -1425,11 +1518,264 @@ fn a_rate_listed_for_the_none_kind_never_fires_on_floor_wr261204i_4() {
             &content,
             5,
             CostState::default(),
-            2,
         )
     };
     assert_eq!(fold(&floor_walk[..]), None);
     assert_eq!(fold(&[N][..]), stop(0, ZONE_A, tp(4, 2)));
+}
+
+// ===========================================================================
+// The owed stop and the watcher's bound
+// ===========================================================================
+
+fn owed_with(
+    maps: &ZoneTileMaps,
+    tables: &[EncounterTable],
+    row: CharacterState,
+    zone: u32,
+    hint: Option<EncounterHint>,
+    lead: u8,
+) -> bool {
+    let content = EncounterContent { maps, tables };
+    stop_owed(&row, zone, hint, &content, lead, CostState::default())
+}
+
+/// `stop_owed` over the two-zone fixture.
+fn owed(row: CharacterState, zone: u32, hint: Option<EncounterHint>, lead: u8) -> bool {
+    owed_with(&fixture_maps(), &fixture_tables(), row, zone, hint, lead)
+}
+
+fn bound_in(
+    maps: &ZoneTileMaps,
+    row: CharacterState,
+    zone: u32,
+    hint: Option<EncounterHint>,
+    lead: u8,
+) -> Option<TilePos> {
+    let tables = fixture_tables();
+    let content = EncounterContent {
+        maps,
+        tables: &tables,
+    };
+    stop_bound(&row, zone, hint, &content, lead, CostState::default())
+}
+
+/// `stop_bound` over the two-zone fixture.
+fn bound(row: CharacterState, zone: u32, hint: Option<EncounterHint>, lead: u8) -> Option<TilePos> {
+    bound_in(&fixture_maps(), row, zone, hint, lead)
+}
+
+/// A grass row entered from the floor behind it, with nothing left and no grace,
+/// is owed its stop, in either zone.
+#[test]
+fn stop_owed_on_grass_with_nothing_left_and_no_grace_wr261204_m4() {
+    assert!(owed(at(2, 1, Direction::East), ZONE_A, hint(0, 0), 5));
+    assert!(owed(at(3, 1, Direction::West), ZONE_B, hint(0, 0), 5));
+}
+
+/// No hint owes no stop.
+#[test]
+fn stop_owed_is_false_with_no_hint_wr261204_m4() {
+    assert!(!owed(at(2, 1, Direction::East), ZONE_A, None, 5));
+    assert!(owed(at(2, 1, Direction::East), ZONE_A, hint(0, 0), 5));
+}
+
+/// Budget left owes no stop.
+#[test]
+fn stop_owed_is_false_with_budget_left_wr261204_m4() {
+    assert!(!owed(at(2, 1, Direction::East), ZONE_A, hint(1, 0), 5));
+    assert!(!owed(at(2, 1, Direction::East), ZONE_A, hint(C200, 0), 5));
+    assert!(owed(at(2, 1, Direction::East), ZONE_A, hint(0, 0), 5));
+}
+
+/// Grace left owes no stop.
+#[test]
+fn stop_owed_is_false_with_grace_left_wr261204_m4() {
+    assert!(!owed(at(2, 1, Direction::East), ZONE_A, hint(0, 1), 5));
+    assert!(owed(at(2, 1, Direction::East), ZONE_A, hint(0, 0), 5));
+}
+
+/// A row on a floor tile owes no stop.
+#[test]
+fn stop_owed_is_false_on_a_floor_tile_wr261204_m4() {
+    assert!(!owed(at(5, 3, Direction::East), ZONE_A, hint(0, 0), 5));
+    assert!(!owed(at(1, 1, Direction::North), ZONE_A, hint(0, 0), 5));
+    assert!(owed(at(2, 1, Direction::East), ZONE_A, hint(0, 0), 5));
+}
+
+/// A lead of 0, or one in no band of the zone, owes no stop; a lead at each band
+/// edge does.
+#[test]
+fn stop_owed_is_false_for_a_lead_in_no_band_wr261204_m4() {
+    let row = at(2, 1, Direction::East);
+    for lead in [0u8, 2, 9, 13, 17] {
+        assert!(!owed(row, ZONE_A, hint(0, 0), lead), "lead {lead}");
+    }
+    for lead in [3u8, 8, 14, 16] {
+        assert!(owed(row, ZONE_A, hint(0, 0), lead), "lead {lead}");
+    }
+}
+
+/// A row in a zone with no map owes no stop, though that zone has a table.
+#[test]
+fn stop_owed_is_false_in_a_zone_with_no_map_wr261204_m4() {
+    let maps = fixture_maps();
+    let mut tables = fixture_tables();
+    tables.push(EncounterTable {
+        zone_id: NO_MAP_ZONE,
+        rates: grass_rate(200),
+        entries: vec![entry(1, 3, 8)],
+    });
+    let row = at(2, 1, Direction::East);
+    assert!(!owed_with(&maps, &tables, row, NO_MAP_ZONE, hint(0, 0), 5));
+    assert!(owed_with(&maps, &tables, row, ZONE_A, hint(0, 0), 5));
+}
+
+/// A row in a zone with no table owes no stop.
+#[test]
+fn stop_owed_is_false_in_a_zone_with_no_table_wr261204_m4() {
+    let maps = fixture_maps();
+    let zone_b_only: Vec<EncounterTable> = fixture_tables()
+        .into_iter()
+        .filter(|t| t.zone_id == ZONE_B)
+        .collect();
+    let row = at(3, 1, Direction::West);
+    assert!(!owed_with(&maps, &zone_b_only, row, ZONE_A, hint(0, 0), 5));
+    assert!(owed_with(&maps, &zone_b_only, row, ZONE_B, hint(0, 0), 5));
+    assert!(owed(row, ZONE_A, hint(0, 0), 5));
+}
+
+/// The facing matters only through the tile behind it: a grass row with a
+/// walkable tile behind each facing is owed, whether that tile is grass or floor,
+/// and a floor row with grass behind is not.
+#[test]
+fn stop_owed_reads_only_the_tile_entered_wr261204_m4() {
+    for d in ALL_DIRECTIONS {
+        assert!(
+            owed(at(4, 2, d), ZONE_A, hint(0, 0), 5),
+            "grass row facing {d:?}"
+        );
+    }
+    for d in [Direction::South, Direction::West] {
+        assert!(
+            !owed(at(3, 2, d), ZONE_A, hint(0, 0), 5),
+            "floor row facing {d:?}"
+        );
+    }
+}
+
+/// An owed stop bounds the watcher at the row's own tile, not the grass tile ahead.
+#[test]
+fn stop_bound_is_the_row_tile_when_a_stop_is_owed_wr261204_m4() {
+    assert_eq!(
+        bound(at(2, 1, Direction::East), ZONE_A, hint(0, 0), 5),
+        Some(tp(2, 1))
+    );
+}
+
+/// With no stop owed, the bound is the tile ahead when the implied step fires there.
+#[test]
+fn stop_bound_is_the_tile_ahead_when_the_implied_step_fires_wr261204_m4() {
+    assert_eq!(
+        bound(at(2, 1, Direction::East), ZONE_A, hint(C200, 0), 5),
+        Some(tp(3, 1))
+    );
+    assert_eq!(
+        bound(at(2, 1, Direction::East), ZONE_A, hint(0, 1), 5),
+        Some(tp(3, 1))
+    );
+    assert_eq!(
+        bound(at(1, 1, Direction::East), ZONE_A, hint(0, 0), 5),
+        Some(tp(2, 1))
+    );
+}
+
+/// With budget left past the implied step's cost, there is no bound.
+#[test]
+fn stop_bound_is_none_when_the_implied_step_leaves_budget_wr261204_m4() {
+    assert_eq!(
+        bound(at(2, 1, Direction::East), ZONE_A, hint(C200 + 1, 0), 5),
+        None
+    );
+    assert_eq!(
+        bound(at(2, 1, Direction::East), ZONE_A, hint(C200, 0), 5),
+        Some(tp(3, 1))
+    );
+}
+
+/// With a grace of 2, the implied step does not fire and there is no bound.
+#[test]
+fn stop_bound_is_none_with_grace_2_wr261204_m4() {
+    assert_eq!(
+        bound(at(2, 1, Direction::East), ZONE_A, hint(0, 2), 5),
+        None
+    );
+    assert_eq!(
+        bound(at(2, 1, Direction::East), ZONE_A, hint(0, 1), 5),
+        Some(tp(3, 1))
+    );
+}
+
+/// An implied step into a wall or onto floor costs nothing: no bound.
+#[test]
+fn stop_bound_is_none_when_the_implied_step_costs_nothing_wr261204_m4() {
+    assert_eq!(
+        bound(at(1, 2, Direction::West), ZONE_A, hint(C200, 0), 5),
+        None,
+        "wall ahead"
+    );
+    assert_eq!(
+        bound(at(4, 2, Direction::East), ZONE_A, hint(C200, 0), 5),
+        None,
+        "floor ahead"
+    );
+    assert_eq!(
+        bound(at(4, 2, Direction::North), ZONE_A, hint(C200, 0), 5),
+        Some(tp(4, 1))
+    );
+}
+
+/// An implied step onto a warp source gives no bound, though the same grass tile
+/// with no warp does.
+#[test]
+fn stop_bound_is_none_when_the_implied_step_is_a_warp_wr261204_m4() {
+    let row = at(2, 3, Direction::East);
+    assert_first_warp_at(ZONE_A, row, &[E], 0);
+    assert_eq!(
+        bound_in(&warp_free_maps(), row, ZONE_A, hint(0, 1), 5),
+        Some(tp(3, 3))
+    );
+    assert_eq!(bound(row, ZONE_A, hint(0, 1), 5), None);
+}
+
+/// No hint gives no bound.
+#[test]
+fn stop_bound_is_none_with_no_hint_wr261204_m4() {
+    assert_eq!(bound(at(2, 1, Direction::East), ZONE_A, None, 5), None);
+    assert_eq!(
+        bound(at(2, 1, Direction::East), ZONE_A, hint(0, 0), 5),
+        Some(tp(2, 1))
+    );
+}
+
+/// Shipped zone 0: a row on the floor at (17,9) facing East with C(200) left and no
+/// grace at lead 5 is bounded on the tall grass at (18,9).
+#[test]
+fn shipped_zone_0_bound_is_the_grass_tile_ahead_wr261204_m4() {
+    let maps = ZoneTileMaps::build(&load_zone_maps().expect("shipped zone maps parse"));
+    let tables = load_encounters().expect("shipped encounters parse");
+    let content = EncounterContent {
+        maps: &maps,
+        tables: &tables,
+    };
+    let zone_0 = maps.get(0).expect("zone 0 has a map");
+    assert!(zone_0.is_walkable(tp(17, 9)) && !zone_0.is_grass(tp(17, 9)));
+    assert!(zone_0.is_grass(tp(18, 9)));
+    let row = at(17, 9, Direction::East);
+    assert_eq!(
+        stop_bound(&row, 0, hint(14_624, 0), &content, 5, CostState::default()),
+        Some(tp(18, 9))
+    );
 }
 
 /// Every walkable tile of both fixture zones, with its zone.
@@ -1480,7 +1826,6 @@ proptest! {
         random_left in 0u32..=4 * C200,
         grace in 0u8..=4,
         lead in prop::sample::select(vec![0u8, 2, 5, 9, 15]),
-        max_in_flight in prop::sample::select(vec![2u8, 3]),
     ) {
         let (zone, pos) = start_tile;
         let c = if zone == ZONE_A { C200 } else { C150 };
@@ -1504,8 +1849,8 @@ proptest! {
         };
         let maps = fixture_maps();
         prop_assert_eq!(
-            predict_in(&maps, start, zone, hint, &pending, lead, max_in_flight),
-            reference_stop(&maps, start, zone, hint, &pending, lead, max_in_flight)
+            predict_in(&maps, start, zone, hint, &pending, lead),
+            reference_stop(&maps, start, zone, hint, &pending, lead)
         );
     }
 }

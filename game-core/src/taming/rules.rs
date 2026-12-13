@@ -269,28 +269,24 @@ pub fn encounter_step_cost(
     encounter_cost(table.rate_of(kind))
 }
 
-/// Where a wild battle starts if the server drains `pending` from `row`, or
+/// Where a wild battle starts if the server accepts `pending` after `row`, or
 /// `None` if none of those inputs starts one. Pure and total.
 ///
 /// `hint` is the countdown the row carries; without one the answer is `None`.
-/// The inputs are replayed in order from `row` in zone `row_zone`. Each one:
+/// The inputs are replayed in order from `row` on the map of `row_zone`. Each one:
 ///
-/// 1. moves the character with `apply_move` on its zone's map;
-/// 2. is a warp when `warp_step` says so (it moved onto a warp tile);
+/// 1. moves the character with `apply_move`;
+/// 2. ends the replay with `None` when it is a warp (`warp_step`: it moved onto a
+///    warp tile), into another zone or within this one. The row the server
+///    writes on arrival carries the countdown a replay goes on from, and an
+///    arrival in another zone takes a grace that covers the inputs sent behind
+///    the warp;
 /// 3. takes its `encounter_step_cost` from `left` and 1 from `grace` (both stop
 ///    at 0);
-/// 4. when a warp, puts the character on the warp's target tile in the target
-///    zone, facing kept, and sets `grace` to `max_in_flight + 1` (at most 255).
-///    The arrival tile is not checked for a second warp, and a warp inside one
-///    zone sets `grace` the same way;
-/// 5. starts the battle when its cost is above 0 and `left` and `grace` are
+/// 4. starts the battle when its cost is above 0 and `left` and `grace` are
 ///    both 0.
 ///
-/// The replay carries on past a warp, where the server drops what is queued
-/// behind one. The two agree while `pending` holds at most `max_in_flight`
-/// inputs: the `grace` a warp sets outlasts every input after it. A zone
-/// `content` has no map for ends the replay with `None`.
-#[allow(clippy::too_many_arguments)]
+/// A zone `content` has no map for gives `None`.
 #[must_use]
 pub fn predicted_stop(
     row: &CharacterState,
@@ -300,25 +296,25 @@ pub fn predicted_stop(
     content: &EncounterContent<'_>,
     lead_level: u8,
     cost_state: CostState,
-    max_in_flight: u8,
 ) -> Option<PredictedStop> {
     let EncounterHint {
         mut left,
         mut grace,
     } = hint?;
+    let map = content.maps.get(row_zone).ok()?;
+    let table = content.tables.iter().find(|t| t.zone_id == row_zone);
     let mut state = *row;
-    let mut zone = row_zone;
     for (input_index, &input) in pending.iter().enumerate() {
-        let map = content.maps.get(zone).ok()?;
-        let table = content.tables.iter().find(|t| t.zone_id == zone);
         let next = apply_move(&state, input, map, state.move_started_at);
-        let warp = warp_step(state.pos, next.pos, map);
+        if warp_step(state.pos, next.pos, map).is_some() {
+            return None;
+        }
         let cost = encounter_step_cost(
             map,
             table,
             state.pos,
             next.pos,
-            warp.is_some(),
+            false,
             Mover::Player,
             lead_level,
             cost_state,
@@ -326,20 +322,88 @@ pub fn predicted_stop(
         left = left.saturating_sub(cost);
         grace = grace.saturating_sub(1);
         state = next;
-        if let Some(warp) = warp {
-            state.pos = warp.to_tile;
-            zone = warp.to_zone;
-            grace = max_in_flight.saturating_add(1);
-        }
         if cost > 0 && left == 0 && grace == 0 {
             return Some(PredictedStop {
                 input_index,
-                zone_id: zone,
+                zone_id: row_zone,
                 tile: state.pos,
             });
         }
     }
     None
+}
+
+/// Whether the wild battle of the step that put `row` on its tile is still to
+/// start: `hint` has nothing left and no grace, and a step onto `row.pos` costs a
+/// player of `lead_level` something in `row_zone`.
+///
+/// A countdown that has counted a costed step and stands at nothing left and no
+/// grace has started its battle, so a row publishes that hint behind such a step
+/// only while the step's countdown waits for its slot (`world::EFFECT_LEAD_MS`).
+/// The step is taken to have entered `row.pos` from the tile behind `row.facing`:
+/// a row whose latest input turned or bumped on an encounter tile reads the same,
+/// and a caller that knows its latest input was no step does not ask.
+#[must_use]
+pub fn stop_owed(
+    row: &CharacterState,
+    row_zone: u32,
+    hint: Option<EncounterHint>,
+    content: &EncounterContent<'_>,
+    lead_level: u8,
+    cost_state: CostState,
+) -> bool {
+    if hint != Some(EncounterHint { left: 0, grace: 0 }) {
+        return false;
+    }
+    let Ok(map) = content.maps.get(row_zone) else {
+        return false;
+    };
+    let table = content.tables.iter().find(|t| t.zone_id == row_zone);
+    // One step against the facing. At the edge of the coordinate range it is the
+    // row's own tile, which costs nothing.
+    let ahead = row.pos.step(row.facing);
+    let behind = TilePos {
+        x: row.pos.x.saturating_sub(ahead.x.saturating_sub(row.pos.x)),
+        y: row.pos.y.saturating_sub(ahead.y.saturating_sub(row.pos.y)),
+    };
+    encounter_step_cost(
+        map,
+        table,
+        behind,
+        row.pos,
+        false,
+        Mover::Player,
+        lead_level,
+        cost_state,
+    ) > 0
+}
+
+/// The tile a watcher draws no continued step from, for a remote whose newest row
+/// is `row` with `hint`: the row's own tile while its battle is still to start
+/// (`stop_owed`), else the tile `predicted_stop` gives for one more step in the
+/// faced direction, else none.
+#[must_use]
+pub fn stop_bound(
+    row: &CharacterState,
+    row_zone: u32,
+    hint: Option<EncounterHint>,
+    content: &EncounterContent<'_>,
+    lead_level: u8,
+    cost_state: CostState,
+) -> Option<TilePos> {
+    if stop_owed(row, row_zone, hint, content, lead_level, cost_state) {
+        return Some(row.pos);
+    }
+    predicted_stop(
+        row,
+        row_zone,
+        hint,
+        &[MoveInput::Step(row.facing)],
+        content,
+        lead_level,
+        cost_state,
+    )
+    .map(|stop| stop.tile)
 }
 
 /// The per-mille bonus applied per unit of missing-HP fraction.

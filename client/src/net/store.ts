@@ -32,6 +32,13 @@ export type { AffinityName };
  *  never positional, never partial. */
 export type EssenceByAffinity = Readonly<Record<AffinityName, number>>;
 
+/** A character row's encounter hint (game-core `EncounterHint`): the encounter budget left, in
+ *  cost units, and how many more accepted inputs start no wild battle. */
+export interface StoreEncounterHint {
+  readonly left: number;
+  readonly grace: number;
+}
+
 /** A character row, normalized at the SDK boundary (ids `bigint`, enums as strings). */
 export interface StoreCharacter {
   readonly entityId: bigint;
@@ -51,6 +58,9 @@ export interface StoreCharacter {
   /** Whether the player holds a movement direction (the server's published hold; false for an
    *  NPC). A watcher continues this remote's walk past its newest tile only while it is true. */
   readonly held: boolean;
+  /** The countdown to the player's next wild battle, published only when it is close and the
+   *  player can battle; absent otherwise (and for an NPC). */
+  readonly encounterHint?: StoreEncounterHint;
 }
 
 /** The kinds of `move_event`, by name: the variants of game-core's `MoveEventKind`, read from
@@ -1167,6 +1177,13 @@ export class AuthoritativeStore {
 
   player(identity: string): StorePlayer | undefined {
     return this.#players.get(identity);
+  }
+
+  /** The lead level of the player whose character `entityId` is; 0 when no player row has it
+   *  (an NPC). */
+  leadLevelOf(entityId: bigint): number {
+    for (const p of this.#players.values()) if (p.entityId === entityId) return p.leadLevel;
+    return 0;
   }
 
   /** Own-character identification: identity -> player row -> entity_id. */

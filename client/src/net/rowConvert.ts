@@ -169,6 +169,7 @@ export interface SdkCharacterRow {
   readonly ackedSeq: bigint;
   readonly writtenAtMs: bigint;
   readonly held: boolean;
+  readonly encounterHint?: { readonly left: number; readonly grace: number } | undefined;
 }
 
 export interface SdkPlayerRow {
@@ -193,6 +194,10 @@ export function characterRowToStore(row: SdkCharacterRow): StoreCharacter {
     ackedSeq: row.ackedSeq,
     writtenAtMs: row.writtenAtMs,
     held: row.held,
+    // A row with no hint has no key: absent is the store's one spelling of "none".
+    ...(row.encounterHint === undefined
+      ? {}
+      : { encounterHint: { left: row.encounterHint.left, grace: row.encounterHint.grace } }),
   };
 }
 

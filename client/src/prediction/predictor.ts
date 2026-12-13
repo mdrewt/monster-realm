@@ -356,6 +356,12 @@ export class Predictor {
     return this.#pending.length;
   }
 
+  /** The inputs sent with a seq above `ackedSeq` and still pending, in send order (a Clear
+   *  carries none). */
+  unackedInputs(ackedSeq: number): readonly WasmMoveInput[] {
+    return unackedInputsOf(this.#pending, ackedSeq);
+  }
+
   get queueDepth(): number {
     return this.#queue.length;
   }
@@ -418,6 +424,15 @@ export type ApplyMoveDated = (
 
 /** What `DatedPredictor.enqueue` returns: the intent to send and the dated move predicted for it. */
 export type DatedIntent = IntentToSend & { readonly move: WasmDatedMove };
+
+/** The inputs of the ops in `pending` whose seq is above `ackedSeq`, in send order. */
+function unackedInputsOf(pending: readonly PendingOp[], ackedSeq: number): WasmMoveInput[] {
+  const inputs: WasmMoveInput[] = [];
+  for (const p of pending) {
+    if (p.seq > ackedSeq && p.op.kind !== 'Clear') inputs.push(p.op.input);
+  }
+  return inputs;
+}
 
 /** The direction an input names, or undefined for a Jump. */
 function inputDir(input: WasmMoveInput): WasmDirection | undefined {
@@ -596,6 +611,11 @@ export class DatedPredictor {
 
   get pendingCount(): number {
     return this.#pending.length;
+  }
+
+  /** The inputs sent with a seq above `ackedSeq` and still pending, in send order. */
+  unackedInputs(ackedSeq: number): readonly WasmMoveInput[] {
+    return unackedInputsOf(this.#pending, ackedSeq);
   }
 
   /** Moves sent and not yet begun at the last drain. */

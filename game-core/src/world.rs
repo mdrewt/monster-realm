@@ -21,12 +21,9 @@ pub const MOVE_QUEUE_CAP: usize = 2;
 /// a hold whose release never arrives (a closed tab, a lost link).
 pub const HELD_TTL_MS: i64 = 2_000;
 
-/// The bound the encounter fold assumes on the movement inputs a client has sent
-/// and no authoritative row has yet answered. A caller passes it to
-/// `taming::predicted_stop`, which sets its grace to one more than this at a warp,
-/// so that no input sent before the warp was seen can be the one a wild battle
-/// starts on. It is also what a battle start counts a battler's queue against
-/// (`lock_allowance`): the most tiles a battler moves after the start.
+/// The most movement inputs a battle start admits from a battler
+/// (`lock_allowance`), and so the most tiles a battler moves after the start: the
+/// inputs a client had sent and not seen answered when the battle reached it.
 pub const MAX_INPUTS_IN_FLIGHT: u8 = 2;
 
 // The server's queue holds exactly that many. No fewer: the intake refuses a press
@@ -252,9 +249,8 @@ pub fn warp_step(prev: TilePos, next: TilePos, map: &TileMap) -> Option<&crate::
 /// How many more movement inputs a battle start admits from a player who has
 /// `queued` moves accepted and not yet begun (the slots that start after the
 /// battle does, `future_slots`; on the server's queue path, the queued inputs):
-/// what is left of `MAX_INPUTS_IN_FLIGHT`, and 0 once there are that many. A
-/// client keeps at most `MAX_INPUTS_IN_FLIGHT` inputs unanswered, so the ones it
-/// sent before it saw the battle fit, and nothing past them is admitted.
+/// what is left of `MAX_INPUTS_IN_FLIGHT`, and 0 once there are that many.
+/// Nothing past them is admitted.
 #[must_use]
 pub fn lock_allowance(queued: usize) -> u8 {
     u8::try_from(queued).map_or(0, |queued| MAX_INPUTS_IN_FLIGHT.saturating_sub(queued))

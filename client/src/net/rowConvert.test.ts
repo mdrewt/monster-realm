@@ -94,6 +94,61 @@ describe('rowConvert: character row -> store', () => {
   });
 });
 
+describe('rowConvert: the encounter hint of a character row', () => {
+  const sdkCharacter = () => ({
+    entityId: 42n,
+    zoneId: 2,
+    tileX: 3,
+    tileY: 4,
+    facing: { tag: 'East' as const },
+    action: { tag: 'Idle' as const },
+    moveStartedAtMs: 1_700_000_000_250n,
+    moveQueue: [],
+    ackedSeq: 9n,
+    writtenAtMs: 1_700_000_000_123n,
+    held: true,
+  });
+  const storeFields = {
+    entityId: 42n,
+    zoneId: 2,
+    tileX: 3,
+    tileY: 4,
+    facing: 'East',
+    action: 'Idle',
+    moveStartedAtMs: 1_700_000_000_250n,
+    moveQueue: [],
+    ackedSeq: 9n,
+    writtenAtMs: 1_700_000_000_123n,
+    held: true,
+  };
+
+  // A row with a hint carries it unchanged beside every other field.
+  it('carries a present hint as it is [wr261204-m.1]', () => {
+    const out = characterRowToStore({
+      ...sdkCharacter(),
+      encounterHint: { left: 14624, grace: 2 },
+    });
+    expect(out.encounterHint).toEqual({ left: 14624, grace: 2 });
+    expect(out).toEqual({ ...storeFields, encounterHint: { left: 14624, grace: 2 } });
+  });
+
+  // An undefined hint leaves no key at all on the store row.
+  it('leaves no hint key for an undefined hint [wr261204-m.1]', () => {
+    const out = characterRowToStore({ ...sdkCharacter(), encounterHint: undefined });
+    expect('encounterHint' in out).toBe(false);
+    expect(Object.keys(out).sort()).toEqual(Object.keys(storeFields).sort());
+    expect(out).toEqual(storeFields);
+  });
+
+  // A row without the hint field leaves no key at all on the store row.
+  it('leaves no hint key for a row without one [wr261204-m.1]', () => {
+    const out = characterRowToStore(sdkCharacter());
+    expect('encounterHint' in out).toBe(false);
+    expect(Object.keys(out).sort()).toEqual(Object.keys(storeFields).sort());
+    expect(out).toEqual(storeFields);
+  });
+});
+
 describe('rowConvert: move_event row -> store [wr261204-y.4]', () => {
   const sdkMoveEvent = (kind: SdkMoveEventRow['kind']['tag']): SdkMoveEventRow => ({
     entityId: 42n,

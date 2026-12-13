@@ -1213,6 +1213,75 @@ describe('RemoteWatcher: stops and withdrawals', () => {
 
 // ============================================================================================
 
+describe('RemoteWatcher: a held walk onto the predicted stop', () => {
+  /** The tile the server starts a wild battle on: one past heldStep's known step. */
+  const BOUND = { x: 2, y: 1 } as const;
+  const bounded: FrameExtra = { stopBound: BOUND };
+
+  /** heldStep drawn with the bound up to 1299, then the row that makes the bound tile known,
+   *  still held. */
+  function onTheBound(extra: FrameExtra): { readonly w: RemoteWatcher; readonly early: Drawn[] } {
+    const w = heldStep();
+    const early = drawFrames(w, 905, 1299, extra);
+    w.row(row(BOUND.x, BOUND.y, { held: true, slotMs: 1200, writtenAtMs: 1290 }));
+    return { w, early };
+  }
+
+  // One tile short of the bound, the implied step onto the bound tile is drawn.
+  it('draws the implied step onto the bound tile while the known tile is one short [wr261204-m.4]', () => {
+    const w = heldStep();
+    const drawn = drawFrames(w, 905, 1399, bounded);
+    const mid = firstWhere(drawn, (t) => t > 1250 && t < 1400);
+    expect(mid.d.why.impliedTile).toEqual({ x: 2, y: 1 });
+    expect(mid.d.why.branch).toBe('implied');
+    expect(mid.d.x).toBeCloseTo(1 + (mid.t - 1200) / 200, 9);
+  });
+
+  // With the bound tile known and the row still held, no implied step leaves it for 600 ms+.
+  it('draws no implied step from the bound tile while the row stays held [wr261204-m.4]', () => {
+    const { w } = onTheBound(bounded);
+    const drawn = drawFrames(w, 1300 + FRAME_60, 2100, bounded);
+    expect(last(drawn).t - (drawn[0]?.t ?? Number.NaN)).toBeGreaterThanOrEqual(600);
+    expect(Math.max(...drawn.map((f) => f.d.x))).toBe(2);
+    for (const f of drawn) {
+      expect(f.d.why.impliedTile, `no implied tile at ${f.t}`).toBeNull();
+      expect(f.d.why.held).toBe(true);
+    }
+    expect([last(drawn).d.x, last(drawn).d.y]).toEqual([2, 1]);
+  });
+
+  // Control: the same rows without the bound draw the implied step past the bound tile.
+  it('draws the implied step past that tile without the bound [wr261204-m.4]', () => {
+    const { w } = onTheBound({});
+    const drawn = drawFrames(w, 1300 + FRAME_60, 2100);
+    expect([last(drawn).d.x, last(drawn).d.y]).toEqual([3, 1]);
+    expect(last(drawn).d.why.impliedTile).toEqual({ x: 3, y: 1 });
+  });
+
+  // The encounter stop from the bound tile leaves the remote standing there, never withdrawn.
+  it('a StopEncounter from the bound tile leaves the remote there with no withdrawal [wr261204-m.4]', () => {
+    const { w, early } = onTheBound(bounded);
+    const held = drawFrames(w, 1300 + FRAME_60, 1700, bounded);
+    w.event(ev('StopEncounter', BOUND.x, BOUND.y, 1400, { acceptedAtMs: 1390 }));
+    const after = drawFrames(w, 1700 + FRAME_60, 2700, bounded);
+    for (const f of [...early, ...held, ...after]) {
+      expect(
+        f.d.why.knownMoves.some((m) => m.kind === 'withdraw'),
+        `withdraw at ${f.t}`,
+      ).toBe(false);
+      expect(f.d.why.branch, `branch at ${f.t}`).not.toBe('withdraw');
+    }
+    for (const f of after) {
+      expect([f.d.x, f.d.y], `on the bound tile at ${f.t}`).toEqual([2, 1]);
+      expect(f.d.why.impliedTile).toBeNull();
+    }
+    expect(last(after).d.why.held).toBe(false);
+    expect(last(after).d.why.heldSetBy).toBe('StopEncounter');
+  });
+});
+
+// ============================================================================================
+
 describe('RemoteWatcher: a withdrawal in progress', () => {
   it('a frame mid-withdraw reports branch withdraw and moving [wr261204-y2.4]', () => {
     const w = impliedFrom400();

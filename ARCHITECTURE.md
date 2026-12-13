@@ -1955,10 +1955,14 @@ unsettled one half of it after it was sent, and reads no row: a press or a held 
 while the estimate is within 60 ms of `TOO_EARLY_MS`, and a held step onto a warp tile waits
 while it exceeds `EFFECT_SEND_LEAD_MS` (100 ms). After a step onto a warp tile is sent, no
 press and no held step goes out until the zone switches, a correction arrives or 1 s has passed
-since that step's slot ended. A press that has to wait, or that meets the caps on unsettled
-calls, is kept, the latest one, and sent once on a frame after the avatar is drawn again; it
+since that step's slot ended. A press that has to wait (the lead, or the encounter
+countdown), or that meets the caps on unsettled calls, is kept, the latest one, and sent once
+on a frame after the avatar is drawn again; it
 is dropped after 2 s, when a frame or a battle takes the world, and by a later press that does
-not wait. A `Jump` waits for the caps alone. `switchZone` waits for the own slide to be drawn
+not wait. A `Jump` waits for the caps and, like every moving input of either sender, for the
+encounter countdown: no moving input goes out while three are unacknowledged past the newest own
+row or one of them is predicted to start a wild battle (`countdownVerdict`; `docs/DECISIONS.md`,
+"Held keys: commit threshold and warp continuity"). `switchZone` waits for the own slide to be drawn
 to its end, at most a step, a turn and two frames after the row, with the own row drawn in the
 zone still on screen; a battle's first show waits the same way (`introHeld`, which `main()`
 installs in `shell/battleFrame.ts`). A reconnect zeroes the unsettled counts and the
