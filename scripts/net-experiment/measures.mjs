@@ -148,6 +148,35 @@ function releaseToRest(frames, releaseT) {
 }
 
 /**
+ * A stall row's withdrawal: B's backward runs from `fromT` on, as the longest in pixels and the
+ * start of the first of 3 px or more, in ms from `fromT`. Null start when there is none.
+ */
+export function withdrawal({ walk, keys, framesB, fromT, tilePx = 32 }) {
+  const downs = keys.filter((k) => k.down.length > 0);
+  const turnTimes = walk.pause === null ? downs.slice(1).map((k) => k.t) : [];
+  const progress = progressOf(framesB, legsOf(walk), turnTimes, 1 / tilePx).filter((p) => p.t >= fromT);
+  let maxPx = 0;
+  let startMs = null;
+  let run = null;
+  const close = () => {
+    if (run === null) return;
+    const px = run.extent * tilePx;
+    maxPx = Math.max(maxPx, px);
+    if (startMs === null && px >= 3 - EPS) startMs = run.t - fromT;
+    run = null;
+  };
+  for (let i = 1; i < progress.length; i += 1) {
+    const back = progress[i - 1].s - progress[i].s;
+    if (back > EPS) {
+      run ??= { t: progress[i - 1].t, extent: 0 };
+      run.extent += back;
+    } else close();
+  }
+  close();
+  return { maxPx, startMs };
+}
+
+/**
  * `walk` is the planned path; `keys` the fired key changes `{t, down, up}` in time order;
  * `framesA` rows of `[t, x, y]` (A's own avatar, in tiles); `framesB` rows of
  * `[t, x, y, branch, delayMs, deltaMs, clockErrMs]` (B's drawing of the walker). Every key of

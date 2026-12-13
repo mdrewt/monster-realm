@@ -28,7 +28,7 @@ const TERRAIN_OF_GLYPH = {
   T: 'Tree',
   '*': 'Bush',
 };
-const WALKABLE_GLYPHS = '.~=:';
+const WALKABLE_GLYPHS = '.~=:w';
 const OPEN_GLYPHS = '.=';
 
 const withoutComments = (ron) => ron.replace(/\/\/[^\n]*/g, '');
