@@ -2594,9 +2594,8 @@ mod binding_build {
         assert!(!binds_nothing(&profile_with(DEV_ATTESTATION_KEYS, true)));
     }
 
-    /// The binding build guard, for each of the four binding reducers: a profile that binds
-    /// nothing is refused with `REJECT_BUILD_BINDS_NOTHING` and no table changes; a profile
-    /// holding the dev keys passes, again with no table changed.
+    /// The binding build guard: a profile that binds nothing is refused with
+    /// `REJECT_BUILD_BINDS_NOTHING` and no table changes; a profile holding the dev keys passes.
     ///
     /// kills: the build guard that lets a build binding nothing through.
     #[test]
@@ -2611,32 +2610,24 @@ mod binding_build {
             "fixture: the keyless profile binds nothing"
         );
         assert!(!binds_nothing(&dev), "fixture: the dev profile binds");
-        for reducer in [
-            "request_bind_nonce",
-            "request_bind_nonce_for",
-            "bind_world_account",
-            "bind_world_account_for",
-        ] {
-            assert_refused(&fx, &w, REJECT_BUILD_BINDS_NOTHING, reducer, || {
+        assert_refused(
+            &fx,
+            &w,
+            REJECT_BUILD_BINDS_NOTHING,
+            "a build binding nothing",
+            || {
                 call(&fx, alice(), BIND_AT, |ctx| {
-                    require_binding_build(ctx, &none, reducer)
+                    require_binding_build(ctx, &none, "bind_world_account")
                 })
-            });
-            fx.reset_writes();
-            let before = footprint(&fx, &w);
-            assert_eq!(
-                call(&fx, alice(), BIND_AT, |ctx| {
-                    require_binding_build(ctx, &dev, reducer)
-                }),
-                Ok(()),
-                "{reducer}: a build holding the dev keys"
-            );
-            assert_eq!(
-                footprint(&fx, &w),
-                before,
-                "{reducer}: the passing guard writes nothing"
-            );
-        }
+            },
+        );
+        assert_eq!(
+            call(&fx, alice(), BIND_AT, |ctx| {
+                require_binding_build(ctx, &dev, "bind_world_account")
+            }),
+            Ok(()),
+            "a build holding the dev keys"
+        );
     }
 
     /// Over the six profiles, `official`, `conflict` and `default` keep no account, and

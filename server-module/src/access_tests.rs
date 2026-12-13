@@ -1471,16 +1471,24 @@ mod allowlist {
     }
 
     /// An `Allowlist` world where a non-owner identity bound to a listed account holds a live
-    /// session and no admission row, and another identity holds an admission row. Returns the
-    /// tables, the listed identity and the held admission as `(identity bytes, ms)`.
-    fn listed_live_world(fx: &Fixture) -> (A<'_>, Identity, ([u8; 32], i64)) {
+    /// session and no admission row, another identity holds an admission row, and the owner,
+    /// with no session, holds a checked account whose handle is not listed.
+    fn listed_live_world(fx: &Fixture) -> A<'_> {
         let a = allowlist_world(fx);
         enlist(&a, &[ALICE]);
         let listed = id(0x93);
-        let held = id(0x94);
         bind(&a, listed, ALICE);
+        bind(&a, owner(), CAROL);
         a.w.session.seed(&session_row(listed, 0x0931));
-        a.w.admission.seed(&admission_row(held, T0 - 7));
+        a.w.admission.seed(&admission_row(id(0x94), T0 - 7));
+        assert!(
+            !a.list.rows().iter().any(|row| row.account_subject == CAROL),
+            "fixture: the owner's handle is not listed"
+        );
+        assert!(
+            sessions_of(&a.w, owner()).is_empty(),
+            "fixture: the owner holds no session"
+        );
         assert_ne!(
             listed,
             owner(),
@@ -1496,7 +1504,7 @@ mod allowlist {
             None,
             "fixture: the listed identity holds no admission row"
         );
-        (a, listed, (held.to_byte_array(), T0 - 7))
+        a
     }
 
     /// Every table but `world_access` (which the call rewrites), rows and write counts.
@@ -1507,15 +1515,15 @@ mod allowlist {
             .collect()
     }
 
-    /// Setting `Allowlist` again writes no admission row for a live identity the list admits;
-    /// the admission held stays, and no table but `world_access` changes (the list is not
-    /// reseeded).
+    /// Setting `Allowlist` again writes no admission row for a live identity the list admits,
+    /// and no table but `world_access` changes: the admission held stays, and the list does
+    /// not take the owner's unlisted handle.
     ///
     /// kills: the carry-over taken when the rule set is the rule already in force.
     #[test]
     fn allowlist_again_admits_no_listed_live_session_rb158() {
         let fx = fixture();
-        let (a, listed, held) = listed_live_world(&fx);
+        let a = listed_live_world(&fx);
         fx.reset_writes();
         let before = footprint_but_access(&fx, &a);
         assert_eq!(
@@ -1523,16 +1531,6 @@ mod allowlist {
             Ok(())
         );
         assert_eq!(fx.writes_to("world_admission"), 0, "no admission write");
-        assert_eq!(
-            admissions(&a.w),
-            vec![held],
-            "the admissions stay as seeded"
-        );
-        assert_eq!(
-            admitted_at(&a.w, listed),
-            None,
-            "the listed identity gets no row"
-        );
         assert_eq!(access_row(&a.w), enc(&allowlist_row()));
         assert_eq!(
             footprint_but_access(&fx, &a),
@@ -1548,7 +1546,7 @@ mod allowlist {
     #[test]
     fn allowlist_to_open_admits_no_listed_live_session_rb158() {
         let fx = fixture();
-        let (a, listed, held) = listed_live_world(&fx);
+        let a = listed_live_world(&fx);
         fx.reset_writes();
         let before = footprint_but_access(&fx, &a);
         assert_eq!(
@@ -1556,16 +1554,6 @@ mod allowlist {
             Ok(())
         );
         assert_eq!(fx.writes_to("world_admission"), 0, "no admission write");
-        assert_eq!(
-            admissions(&a.w),
-            vec![held],
-            "the admissions stay as seeded"
-        );
-        assert_eq!(
-            admitted_at(&a.w, listed),
-            None,
-            "the listed identity gets no row"
-        );
         assert_eq!(access_row(&a.w), enc(&open_row()));
         assert_eq!(
             footprint_but_access(&fx, &a),
