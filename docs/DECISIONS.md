@@ -1719,8 +1719,13 @@ transaction's rows back and answers each HTTP request from a queue the test stub
 request opens no connection. A test proves each copy, with the patch undone, matches the crates.io
 release, and that every changed line is such an attribute selecting on wasm what the original
 selected; every SpacetimeDB hop re-copies both crates, re-records their hashes and re-applies the
-patch. CI's dependency audit skips packages not from crates.io, so these two are checked at each
-hop, in release notes and advisories, until CI audits them by name and version. The alternatives and
+patch. CI's dependency audit skips packages not from crates.io, so CI audits these two by their crates.io
+name and locked version: a generated lockfile lists them with the crates.io source for `cargo audit`
+to scan against the database it already fetched, and `scripts/audit-vendored.mjs` reads the same
+database, failing the job on an advisory for a locked version or a vendored crate missing from the
+generated lockfile. `cargo audit` is the authority; the script's reading is the unit-tested,
+fail-closed check that the generated input is complete. Each hop also reads the vendor's release
+notes and advisories, which RustSec can lag. The alternatives and
 the measurements behind the choice are in `docs/spacetimedb-2.16.md` ("The vendor's unit-test
 harness").
 

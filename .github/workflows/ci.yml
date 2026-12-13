@@ -54,6 +54,12 @@ jobs:
         with: { tool: cargo-audit@0.22.2 }
       - name: SCA (cargo audit)
         run: cargo audit --file Cargo.lock
+      # cargo audit skips path packages, so the crates vendored under vendor/ are audited under
+      # their crates.io name and locked version, against the database the step above fetched.
+      - name: SCA (vendored crates)
+        run: |
+          node scripts/audit-vendored.mjs --out "$RUNNER_TEMP/audit-vendored/Cargo.lock"
+          cargo audit --no-fetch --file "$RUNNER_TEMP/audit-vendored/Cargo.lock"
 
   eval:
     runs-on: ubuntu-latest

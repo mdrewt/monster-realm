@@ -2563,7 +2563,9 @@ the patch and a `procedure_sleep_until` to the host.
 with `vendor/native-host.patch` undone, matches the hashes in `vendor/PRISTINE.sha256`, and that
 every changed line is a `#[cfg]` attribute selecting on wasm what the original selected; each
 SpacetimeDB hop re-records them (`docs/runbooks/spacetimedb-upgrade.md`). CI's `cargo audit`
-skips packages not from crates.io, so the two copies are checked at each hop by hand.
+skips packages not from crates.io, so the `rust` job audits the two copies under their crates.io
+name and locked version (`scripts/audit-vendored.mjs` and a second `cargo audit` over the
+lockfile it generates).
 
 Mutation testing. The nightly `mutation` job runs game-core as six cargo-mutants `--shard k/n`
 jobs, each its own zero-tolerance verdict. The pull-request job `mutation-diff` (`just mutate-diff
