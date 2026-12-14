@@ -1719,8 +1719,13 @@ transaction's rows back and answers each HTTP request from a queue the test stub
 request opens no connection. A test proves each copy, with the patch undone, matches the crates.io
 release, and that every changed line is such an attribute selecting on wasm what the original
 selected; every SpacetimeDB hop re-copies both crates, re-records their hashes and re-applies the
-patch. CI's dependency audit skips packages not from crates.io, so these two are checked at each
-hop, in release notes and advisories, until CI audits them by name and version. The alternatives and
+patch. CI's dependency audit skips packages not from crates.io, so CI audits these two by their
+crates.io name and locked version: `scripts/audit-vendored.mjs` lists every crate directory under
+`vendor/` in a generated lockfile with the crates.io source and fails when `Cargo.lock` has no
+single path entry for one, and `cargo audit` scans that lockfile against the database it already
+fetched. The script also reads that database itself and fails on an advisory affecting a locked
+version, so the rule is unit-tested; `cargo audit` stays the authority. Each hop also reads the
+vendor's release notes and advisories, which RustSec can lag. The alternatives and
 the measurements behind the choice are in `docs/spacetimedb-2.16.md` ("The vendor's unit-test
 harness").
 
@@ -3648,3 +3653,22 @@ holds a battle off for more inputs than can be in flight.
 **Rules out.** Rolling an encounter per step; publishing a seed, or the budget above the reveal
 line; a client deciding that a battle starts (the hint predicts, the `StopEncounter` stop and the
 battle row decide); counting a step before its slot is within the effect lead.
+
+## A node test door checks its pass floor, never a count of test files
+
+**Decision.** Each node:test door of `just test` (the `door` helper in the `justfile`'s `test`
+recipe) runs the files its glob matches and requires at least one matched file, a parsed summary,
+no failure, and a pass count of at least its floor. Each floor is the suite's pass count when it
+was last set, so a test file that is deleted, renamed out of the glob, or stops running drops the
+pass count below it. Adding a test file needs no `justfile` edit; removing tests lowers the floor in
+the same change. The operator ruled this on
+[#1032](https://github.com/mdrewt/monster-realm/issues/1032).
+
+**Why.** The door shell sets `nullglob`, so a glob that matches nothing passes no arguments, and a
+bare `node --test` then discovers files by its own default patterns and can pass. That is the one
+case a file count covered that the floor does not; the at-least-one-file check keeps it. A floor set
+well below the suite's pass count does not catch a dropped file (the scripts suites passed 358 with
+one 55-test file left out, above a floor of 251), so a floor tracks the count.
+
+**Rules out.** An exact or minimum count of test files per door; a floor left below the suite's
+pass count.

@@ -67,8 +67,13 @@ checked against crates.io by re-running the re-vendor steps in a scratch directo
 the result with `vendor/` (`docs/runbooks/spacetimedb-upgrade.md`, "Check vendor/ against
 crates.io"), which any change to `vendor/` should get in review.
 
-`cargo audit` does not check path packages, so CI's audit does not cover these two crates. The
-upgrade runbook reads the vendor's advisories for them at each hop.
+`cargo audit` does not check path packages, so CI audits these two crates under their crates.io
+name and the version `Cargo.lock` records: `scripts/audit-vendored.mjs` lists them in a generated
+lockfile with the crates.io source, `cargo audit` scans it against the RustSec database the
+lockfile audit fetched, and the script fails the job itself when that database holds an advisory
+affecting a locked version or a vendored crate is missing from the generated lockfile. The script
+reads no ignore list, so an advisory accepted in `.cargo/audit.toml` still fails it. The upgrade
+runbook also reads the vendor's own advisories at each hop, which RustSec can lag.
 
 ## Re-vendoring at a SpacetimeDB upgrade
 
