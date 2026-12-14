@@ -3371,7 +3371,9 @@ identity's admission row with it under every rule, as its own unbind does, so th
 again a player it means to keep. The row of an identity that owns a character stays through a drop
 ("One character per account in a world"), which takes its admission row and its listed handle: it
 counts toward the bound under `Open`, and under `Password` it is not among the handles a change
-lists. A handle stands for one person's account in this world, and an
+lists. The drop of an identity other than the owner's that holds an admission row and neither a
+`world_account` row nor a binding deletes that admission row and its bind nonce, so the owner can
+put out an identity that `Password` let in. A handle stands for one person's account in this world, and an
 account's deletion erases what identifies its player, so the cascade delists it. That is a default taken while the
 operator's decision is open (<https://github.com/mdrewt/monster-realm/issues/886>): the alternative
 not taken is to keep the entry as host-owned data and document the retention. It is reversible: one

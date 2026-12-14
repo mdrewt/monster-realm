@@ -579,8 +579,10 @@ left a stranger 1 of its 20 rows over `/sql` and in a subscription, while the ow
   it. Reducers that exist only in a dev build (`dev_reducers`, `load_test_zones`) make no check.
 - _When the rule changes or an identity is removed._ When the rule leaves `Open`, the reducer that
   sets it admits every identity that has a connection open at that moment (the `player_session`
-  table), so no unadmitted connection is left open, with or without a gate. A removed identity's
-  reducer calls are refused at once. Its reads end when its socket closes: the host gate records
+  table), so no unadmitted connection is left open, with or without a gate. The owner removes an
+  identity with `drop_world_binding`: for one other than the owner's own that holds an admission
+  row and neither a `world_account` row nor a binding, it deletes the admission row and its bind
+  nonce. A removed identity's reducer calls are refused at once. Its reads end when its socket closes: the host gate records
   the identity behind each socket it forwards and closes the sockets of an identity the owner
   removes. On a host with no gate the removed identity keeps reading what it subscribed to until
   it disconnects, and is refused when it returns.

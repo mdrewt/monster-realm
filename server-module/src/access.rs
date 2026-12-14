@@ -215,13 +215,16 @@ fn admit_identity(ctx: &ReducerContext, who: Identity, now: i64) {
     }
 }
 
-/// Delete `identity`'s admission row, when it holds one, and nothing else. Called by
-/// `world_binding.rs` when an unbind or the owner's drop erases a `world_account` row, and when
-/// the owner drops an identity whose row stays.
-pub(crate) fn withdraw_admission(ctx: &ReducerContext, identity: Identity) {
-    if holds_admission(ctx, identity) {
+/// Delete `identity`'s admission row, when it holds one, and nothing else; whether it held one.
+/// Called by `world_binding.rs` when an unbind or the owner's drop erases a `world_account` row,
+/// when the owner drops an identity whose row stays, and when the owner drops an identity that
+/// holds an admission row and no account.
+pub(crate) fn withdraw_admission(ctx: &ReducerContext, identity: Identity) -> bool {
+    let held = holds_admission(ctx, identity);
+    if held {
         ctx.db.world_admission().identity().delete(identity);
     }
+    held
 }
 
 /// Erase what this module holds about `identity`: its admission and any wrong-password record an

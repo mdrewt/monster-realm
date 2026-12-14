@@ -834,7 +834,10 @@ same at every check, and not a credential.
   than the owner is refused until it is admitted again, and under `Allowlist` whichever
   identity holds the account's row is refused until the owner lists the handle again; under `Open`
   it plays on. A second drop of it answers `Ok` with no write. A caller with nothing to erase gets
-  `Ok` with no write (the drop answers `that identity holds no world binding`), and an account
+  `Ok` with no write. The owner's drop of an identity other than its own that holds an admission
+  row and neither a `world_account` row nor a binding deletes that admission row and its bind nonce
+  and answers `Ok`; of an identity with neither of those two rows that holds no admission row or
+  is the owner's own, it answers `that identity holds no world binding` with no write; and an account
   pending deletion is refused by the deletion gate. The deletion cascade takes the identity's handle
   off the host's list and erases the row and the identity's `world_move` row; a guest claim erases
   both for the guest identity it retires and moves none; the data export carries the caller's own
