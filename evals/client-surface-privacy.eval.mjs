@@ -674,7 +674,36 @@ export function teeth() {
   expectP('T24 baseline lists a removed procedure', cleanP, 'missing=[gone]', {
     base: { ...pBase, gone: { args: [], returns: 'unit()' } },
   });
-  return { count: 25, bad };
+
+  // The real HIDDEN_TYPES list hides the world's egress and host-check schedule rows: an
+  // accessor reaching either fails (B type).
+  const scheduleTypes = [
+    FX_TYPES,
+    'export const WorldEgress = __t.object("WorldEgress", { scheduledId: __t.u64(), url: __t.string() });',
+    'export const HostCheckSchedule = __t.object("HostCheckSchedule", { scheduledId: __t.u64(), owner: __t.u64() });',
+  ].join('\n');
+  for (const [label, type] of [
+    ['T25 a public row reaching WorldEgress', 'WorldEgress'],
+    ['T26 a public row reaching HostCheckSchedule', 'HostCheckSchedule'],
+  ]) {
+    const rows = {
+      ...clean,
+      offer: fxRow(`  get e() { return ${type}; },`, `import { ${type} } from "./types";`),
+    };
+    const f = analyze({
+      accessors: new Map(Object.entries(rows)),
+      typesSrc: scheduleTypes,
+      indexSrc: fxIndex(Object.keys(rows)),
+      allowlist: Object.keys(rows),
+      hiddenFields: [],
+      hiddenTypes: HIDDEN_TYPES,
+    }).failures;
+    const needle = `offer reaches hidden type '${type}'`;
+    if (!f.some((x) => x.includes(needle))) {
+      bad.push(`${label}: expected ${needle}, got [${f.join(' | ')}]`);
+    }
+  }
+  return { count: 27, bad };
 }
 
 // ---------------------------------------------------------------------------

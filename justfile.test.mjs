@@ -1091,6 +1091,95 @@ test('module-definition refuses when the definition cannot be read or the build 
   assert.deepEqual(failed.pathExtractions, [], 'a failing cargo: no extractor on PATH runs');
 });
 
+// Profile texts the no-feature build must not carry: [label, the section's text, the found lines
+// the refusal names].
+const NOT_DEFAULT_PROFILES = [
+  [
+    'the open_join profile',
+    'profile=open_join\nenforces_ownership=false\ndev_reducers=false\n',
+    ['profile=open_join', 'enforces_ownership=false'],
+  ],
+  [
+    'the test profile',
+    'profile=test\nenforces_ownership=false\ndev_reducers=false\n',
+    ['profile=test', 'enforces_ownership=false'],
+  ],
+  [
+    'the default profile not enforcing ownership',
+    'profile=default\nenforces_ownership=false\ndev_reducers=false\n',
+    ['enforces_ownership=false'],
+  ],
+  [
+    'the official profile',
+    'profile=official\nenforces_ownership=true\ndev_reducers=false\nlogin_issuer=https://x.invalid/\n',
+    ['profile=official'],
+  ],
+  [
+    'the world profile',
+    'profile=world\nenforces_ownership=true\ndev_reducers=false\n',
+    ['profile=world'],
+  ],
+  [
+    'the dev-enforcing profile',
+    'profile=dev-enforcing\nenforces_ownership=true\ndev_reducers=false\n',
+    ['profile=dev-enforcing'],
+  ],
+  [
+    'the default profile compiling dev reducers',
+    'profile=default\nenforces_ownership=true\ndev_reducers=true\n',
+    ['dev_reducers=true'],
+  ],
+  [
+    'the default profile trusting a login issuer',
+    'profile=default\nenforces_ownership=true\ndev_reducers=false\nlogin_issuer=https://x.invalid/\n',
+    ['login_issuer=https://x.invalid/'],
+  ],
+  [
+    'the default profile with no ownership line',
+    'profile=default\ndev_reducers=false\n',
+    ['profile=default'],
+  ],
+  [
+    'the default profile with CRLF line ends',
+    'profile=default\r\nenforces_ownership=true\r\ndev_reducers=false\r\n',
+    [],
+  ],
+];
+
+// Each non-default profile is refused, naming the lines found, before the definition is read.
+test('module-definition refuses a no-feature artefact whose build profile is not default and enforcing, naming the profile found rb-165', () => {
+  for (const [label, text, named] of NOT_DEFAULT_PROFILES) {
+    const run = runJust(['module-definition'], { wasm: wasmOf(profileSection(text)) });
+    assertDefinitionRefused(run, label, named);
+    assert.deepEqual(run.extractions, [], `${label}: the definition is never read`);
+    assert.deepEqual(run.pathExtractions, [], `${label}: no extractor on PATH runs`);
+  }
+});
+
+// A profile that cannot be read (no section, or two) is refused before the definition is read.
+test('module-definition refuses an artefact with no build profile section or two of them rb-165', () => {
+  const DEFAULT_TEXT = 'profile=default\nenforces_ownership=true\ndev_reducers=false\n';
+  for (const [label, artefact] of [
+    ['no mr_build_profile section', wasmOf()],
+    [
+      'two mr_build_profile sections',
+      wasmOf(profileSection(DEFAULT_TEXT), profileSection(DEFAULT_TEXT)),
+    ],
+  ]) {
+    const run = runJust(['module-definition'], { wasm: artefact });
+    assertDefinitionRefused(run, label);
+    assert.deepEqual(run.extractions, [], `${label}: the definition is never read`);
+    assert.deepEqual(run.pathExtractions, [], `${label}: no extractor on PATH runs`);
+  }
+});
+
+// Positive control: the default, enforcing profile passes and its definition is read.
+test('module-definition passes the no-feature artefact carrying the default enforcing profile rb-165', () => {
+  const run = runJust(['module-definition'], { wasm: DEFAULT_BUILD });
+  assert.deepEqual(run.calls, [defaultBuildArgs('target')], 'exactly this one cargo command');
+  assertDefinitionClean(run, 'the default profile', DEFAULT_BUILD);
+});
+
 // --- the host calls a built module imports.
 
 // True when one stderr line begins `release-module: refusing <built>: ` and names `name`.
