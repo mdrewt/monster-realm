@@ -5897,7 +5897,8 @@ mod unbind {
 
 // =====================================================================================
 // The world's owner drops the binding of an identity it names. A binding the build counts
-// takes that identity's admission row with it; nothing of the owner's, and nothing of anyone
+// takes that identity's admission row with it, and an identity other than the owner's that holds
+// only an admission row and a nonce loses both; nothing of the owner's, and nothing of anyone
 // else's, changes.
 // =====================================================================================
 
@@ -6303,35 +6304,162 @@ mod drop_binding {
         }
     }
 
-    /// The owner naming an identity with no binding is refused with no write, whether it
-    /// holds nothing (carol) or a nonce and an admission row ([`alice`], whose rows stay).
+    /// The owner naming an identity that holds nothing ([`carol`]: no binding, no account row,
+    /// no admission row) is refused with the no-binding refusal and no write.
     ///
-    /// kills: the inert reducer; `Ok` for an identity with no binding; its nonce or its
-    /// admission row deleted.
+    /// kills: the inert reducer; `Ok` for an identity holding none of the three.
     #[test]
     fn the_owner_naming_an_identity_with_no_binding_is_refused_wr261127a_6() {
         let fx = fixture();
         let (w, attempts) = drop_world(&fx, WorldAccessRule::Password);
-        w.admission.seed(&admission_row(alice()));
-        for who in [carol(), alice()] {
-            let label = format!("no binding: {}", who.to_hex());
-            assert_drop_refused(
+        assert_drop_refused(
+            &fx,
+            &w,
+            &attempts,
+            (owner(), carol()),
+            REJECT_NO_BINDING,
+            "an identity holding nothing",
+        );
+    }
+
+    /// Under `Open`, `Password` and `Allowlist`, [`alice`] holds an admission row and
+    /// [`NONCE_A`], and neither a binding nor an account row. The owner's drop answers `Ok`
+    /// and takes her admission row and her nonce; the owner's and the bystander's admission
+    /// rows and nonces stay, with no write call outside the two tables.
+    ///
+    /// kills: the no-binding refusal kept for an admitted identity; the admission row or the
+    /// nonce left behind; the owner's or the bystander's rows erased; a binding, account or
+    /// wrong-password write; the withdrawal gated on one rule.
+    #[test]
+    fn the_owner_drops_an_admission_row_held_without_a_binding_rb164() {
+        for (rule, label) in [
+            (WorldAccessRule::Open, "under Open"),
+            (WorldAccessRule::Password, "under Password"),
+            (WorldAccessRule::Allowlist, "under Allowlist"),
+        ] {
+            let fx = fixture();
+            let (w, attempts) = drop_world(&fx, rule);
+            w.admission.seed(&admission_row(alice()));
+            assert_eq!(
+                nonce_of(&w, alice()),
+                Some((NONCE_A.to_string(), NONCE_EXPIRES)),
+                "{label}: fixture: alice holds her nonce"
+            );
+            assert_drops(
                 &fx,
                 &w,
                 &attempts,
-                (owner(), who),
-                REJECT_NO_BINDING,
-                &label,
+                alice(),
+                &["world_admission", "world_bind_nonce"],
+                label,
+            );
+            assert_eq!(
+                admitted(&w),
+                sorted(vec![bob().to_byte_array(), owner().to_byte_array()]),
+                "{label}: alice's admission row is gone; the owner's and the bystander's stay"
+            );
+            assert_eq!(
+                nonce_of(&w, alice()),
+                None,
+                "{label}: alice's nonce is gone"
+            );
+            assert_eq!(
+                nonces(&w),
+                sorted(vec![bob_nonce(), owner_nonce()]),
+                "{label}: the owner's and the bystander's nonces stay"
+            );
+            assert_eq!(
+                bindings(&w),
+                sorted(vec![bob_binding(), owner_binding()]),
+                "{label}: the owner's and the bystander's bindings stay"
             );
         }
+    }
+
+    /// [`alice`] holds an admission row and no nonce, binding or account row: the owner's drop
+    /// answers `Ok` and writes only `world_admission`.
+    ///
+    /// kills: a nonce delete issued for an identity that holds none.
+    #[test]
+    fn an_admission_row_with_no_nonce_writes_only_the_admission_table_rb164() {
+        let fx = fixture();
+        let (w, attempts) = drop_world(&fx, WorldAccessRule::Open);
+        assert_eq!(w.nonce.remove(alice()), 1, "fixture: alice's nonce removed");
+        w.admission.seed(&admission_row(alice()));
+        assert_drops(
+            &fx,
+            &w,
+            &attempts,
+            alice(),
+            &["world_admission"],
+            "an admission row with no nonce",
+        );
         assert_eq!(
-            nonce_of(&w, alice()),
-            Some((NONCE_A.to_string(), NONCE_EXPIRES)),
-            "alice's nonce stays"
+            admitted(&w),
+            sorted(vec![bob().to_byte_array(), owner().to_byte_array()]),
+            "alice's admission row is gone; the owner's and the bystander's stay"
+        );
+        assert_eq!(nonces(&w), sorted(vec![bob_nonce(), owner_nonce()]));
+    }
+
+    /// The owner naming itself while holding an admission row and a nonce but no binding and
+    /// no account row is refused with the no-binding refusal and no write: its admission row
+    /// and nonce stay.
+    ///
+    /// kills: the owner's own admission row withdrawn by its own drop (no owner exemption).
+    #[test]
+    fn the_owner_naming_itself_with_only_an_admission_row_is_refused_rb164() {
+        let fx = fixture();
+        let (w, attempts) = drop_world(&fx, WorldAccessRule::Password);
+        assert_eq!(
+            w.binding.remove(owner()),
+            1,
+            "fixture: the owner's binding removed"
+        );
+        assert_drop_refused(
+            &fx,
+            &w,
+            &attempts,
+            (owner(), owner()),
+            REJECT_NO_BINDING,
+            "the owner naming itself",
         );
         assert!(
-            admitted(&w).contains(&alice().to_byte_array()),
-            "alice's admission row stays"
+            admitted(&w).contains(&owner().to_byte_array()),
+            "the owner's admission row stays"
+        );
+        assert_eq!(
+            nonce_of(&w, owner()),
+            Some((NONCE_C.to_string(), NONCE_EXPIRES)),
+            "the owner's nonce stays"
+        );
+    }
+
+    /// After the owner drops [`alice`]'s admission row (she held no binding and no account
+    /// row), a second drop of her finds none of the three and is refused with the no-binding
+    /// refusal and no write.
+    ///
+    /// kills: `Ok` for an identity holding nothing once its admission row is gone.
+    #[test]
+    fn a_second_drop_of_a_dropped_admission_is_refused_rb164() {
+        let fx = fixture();
+        let (w, attempts) = drop_world(&fx, WorldAccessRule::Open);
+        w.admission.seed(&admission_row(alice()));
+        assert_drops(
+            &fx,
+            &w,
+            &attempts,
+            alice(),
+            &["world_admission", "world_bind_nonce"],
+            "the first drop",
+        );
+        assert_drop_refused(
+            &fx,
+            &w,
+            &attempts,
+            (owner(), alice()),
+            REJECT_NO_BINDING,
+            "the second drop",
         );
     }
 
@@ -6377,6 +6505,36 @@ mod drop_binding {
             (owner(), alice()),
             REJECT_DELETION_GATED,
             "an unbound identity pending deletion",
+        );
+    }
+
+    /// The owner naming an identity with an admission row and a nonce but no binding, whose
+    /// account is pending deletion, gets the deletion gate's refusal and no write: her
+    /// admission row and nonce stay.
+    ///
+    /// kills: the admission withdrawal placed before the deletion gate.
+    #[test]
+    fn the_deletion_gate_comes_before_the_admission_withdrawal_rb164() {
+        let fx = fixture();
+        let (w, attempts) = drop_world(&fx, WorldAccessRule::Password);
+        w.admission.seed(&admission_row(alice()));
+        w.account.seed(&deleting_account(alice()));
+        assert_drop_refused(
+            &fx,
+            &w,
+            &attempts,
+            (owner(), alice()),
+            REJECT_DELETION_GATED,
+            "an admitted, unbound identity pending deletion",
+        );
+        assert!(
+            admitted(&w).contains(&alice().to_byte_array()),
+            "alice's admission row stays"
+        );
+        assert_eq!(
+            nonce_of(&w, alice()),
+            Some((NONCE_A.to_string(), NONCE_EXPIRES)),
+            "alice's nonce stays"
         );
     }
 }

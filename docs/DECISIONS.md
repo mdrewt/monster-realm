@@ -3335,7 +3335,8 @@ other than the owner that the rule in force before the call admitted (a live ide
 refused gets none unless the call names it). One is deleted with its identity's `world_account` row
 by the player's own unbind and the owner's drop, by the deletion cascade and a guest claim (for the
 retired guest), and by a character move, for a source the rule was not admitting; the owner's drop
-also deletes it for an identity whose row stays because it owns a character, and the unbind of a
+also deletes it for an identity whose row stays because it owns a character and for an identity
+other than the owner's that holds neither a `world_account` row nor a binding, and the unbind of a
 character owner deletes it whichever row that identity holds. The list is the
 owner's to edit, at most 256 handles, and is made from the players already let in: a change to
 `Allowlist` adds the handle of every `world_account` row whose identity the rule in force admitted,
@@ -3371,7 +3372,10 @@ identity's admission row with it under every rule, as its own unbind does, so th
 again a player it means to keep. The row of an identity that owns a character stays through a drop
 ("One character per account in a world"), which takes its admission row and its listed handle: it
 counts toward the bound under `Open`, and under `Password` it is not among the handles a change
-lists. A handle stands for one person's account in this world, and an
+lists. The drop of an identity other than the owner's that holds an admission row and neither a
+`world_account` row nor a binding deletes that admission row and its bind nonce, so the owner can
+put out an identity that `Password` let in. A drop that erases a binding and no `world_account` row
+leaves the admission row, so putting out such an identity takes a second drop. A handle stands for one person's account in this world, and an
 account's deletion erases what identifies its player, so the cascade delists it. That is a default taken while the
 operator's decision is open (<https://github.com/mdrewt/monster-realm/issues/886>): the alternative
 not taken is to keep the entry as host-owned data and document the retention. It is reversible: one

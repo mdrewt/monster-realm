@@ -2136,9 +2136,9 @@ pub struct WorldAccess {
 }
 
 /// An identity the host's rule admitted, and when. PRIVATE: who may join a world is the host's
-/// to know. Written only by `access.rs`; erased by the deletion cascade, by a guest claim for
-/// the guest identity it retires, and with a binding the build counts by that identity's
-/// unbind or the owner's drop.
+/// to know. Written only by `access.rs`; erased as `ARCHITECTURE.md` lists: by the deletion
+/// cascade, a guest claim for the guest identity it retires, a character move, an unbind, and the
+/// owner's drop (of an identity that holds only an admission row, among others).
 #[spacetimedb::table(accessor = world_admission)]
 pub struct WorldAdmission {
     #[primary_key]
