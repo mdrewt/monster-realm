@@ -103,7 +103,8 @@ pub(crate) fn is_world_owner(ctx: &ReducerContext, identity: Identity) -> bool {
         .is_some_and(|cfg| cfg.owner_identity != Identity::ZERO && cfg.owner_identity == identity)
 }
 
-fn holds_admission(ctx: &ReducerContext, identity: Identity) -> bool {
+/// Whether `identity` holds a `world_admission` row.
+pub(crate) fn holds_admission(ctx: &ReducerContext, identity: Identity) -> bool {
     ctx.db.world_admission().identity().find(identity).is_some()
 }
 
@@ -215,16 +216,15 @@ fn admit_identity(ctx: &ReducerContext, who: Identity, now: i64) {
     }
 }
 
-/// Delete `identity`'s admission row, when it holds one, and nothing else; whether it held one.
-/// Called by `world_binding.rs` when an unbind or the owner's drop erases a `world_account` row,
-/// when the owner drops an identity whose row stays, and when the owner drops an identity that
-/// holds an admission row and no account.
-pub(crate) fn withdraw_admission(ctx: &ReducerContext, identity: Identity) -> bool {
-    let held = holds_admission(ctx, identity);
-    if held {
+/// Delete `identity`'s admission row, when it holds one, and nothing else. Called by
+/// `world_binding.rs` when an unbind or the owner's drop erases a `world_account` row, when the
+/// owner drops an identity whose row stays, and when the owner drops an identity that holds an
+/// admission row and neither a `world_account` row nor a binding; and by a character move
+/// (`account_checks.rs`), for a source the rule was not admitting.
+pub(crate) fn withdraw_admission(ctx: &ReducerContext, identity: Identity) {
+    if holds_admission(ctx, identity) {
         ctx.db.world_admission().identity().delete(identity);
     }
-    held
 }
 
 /// Erase what this module holds about `identity`: its admission and any wrong-password record an

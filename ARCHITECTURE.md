@@ -836,8 +836,8 @@ same at every check, and not a credential.
   it plays on. A second drop of it answers `Ok` with no write. A caller with nothing to erase gets
   `Ok` with no write. The owner's drop of an identity other than its own that holds an admission
   row and neither a `world_account` row nor a binding deletes that admission row and its bind nonce
-  and answers `Ok`; of an identity with neither of those two rows that holds no admission row or
-  is the owner's own, it answers `that identity holds no world binding` with no write; and an account
+  and answers `Ok` (under `Open` that identity plays on); of an identity holding neither of those
+  two rows, when it holds no admission row or is the owner's own, it answers `that identity holds no world binding` with no write; and an account
   pending deletion is refused by the deletion gate. The deletion cascade takes the identity's handle
   off the host's list and erases the row and the identity's `world_move` row; a guest claim erases
   both for the guest identity it retires and moves none; the data export carries the caller's own
@@ -1001,8 +1001,10 @@ Admission rows are written only by the owner-only reducer `set_world_access`, wh
 joiners' identities, and deleted by a player's own unbind and the owner's `drop_world_binding` when
 either erases a `world_account` row, by that drop for an identity whose row stays because it owns a
 character, by the erase sweep (the deletion cascade, and the unbind of an identity that owns a
-character) and a guest claim (for the guest identity it retires), and by a character
-move, for a source the rule was not admitting (A character move, above).
+character) and a guest claim (for the guest identity it retires), by a character
+move, for a source the rule was not admitting (A character move, above), and by the owner's drop
+of an identity other than the owner's that holds an admission row and neither a `world_account`
+row nor a binding.
 A retired guest identity that reconnects holds no world row: in a `Password` or `Allowlist` world it
 is refused until the owner admits it or relays a check for it.
 

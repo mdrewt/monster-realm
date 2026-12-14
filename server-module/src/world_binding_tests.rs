@@ -5897,7 +5897,8 @@ mod unbind {
 
 // =====================================================================================
 // The world's owner drops the binding of an identity it names. A binding the build counts
-// takes that identity's admission row with it; nothing of the owner's, and nothing of anyone
+// takes that identity's admission row with it, and an identity other than the owner's that holds
+// only an admission row and a nonce loses both; nothing of the owner's, and nothing of anyone
 // else's, changes.
 // =====================================================================================
 
@@ -6504,6 +6505,36 @@ mod drop_binding {
             (owner(), alice()),
             REJECT_DELETION_GATED,
             "an unbound identity pending deletion",
+        );
+    }
+
+    /// The owner naming an identity with an admission row and a nonce but no binding, whose
+    /// account is pending deletion, gets the deletion gate's refusal and no write: her
+    /// admission row and nonce stay.
+    ///
+    /// kills: the admission withdrawal placed before the deletion gate.
+    #[test]
+    fn the_deletion_gate_comes_before_the_admission_withdrawal_rb164() {
+        let fx = fixture();
+        let (w, attempts) = drop_world(&fx, WorldAccessRule::Password);
+        w.admission.seed(&admission_row(alice()));
+        w.account.seed(&deleting_account(alice()));
+        assert_drop_refused(
+            &fx,
+            &w,
+            &attempts,
+            (owner(), alice()),
+            REJECT_DELETION_GATED,
+            "an admitted, unbound identity pending deletion",
+        );
+        assert!(
+            admitted(&w).contains(&alice().to_byte_array()),
+            "alice's admission row stays"
+        );
+        assert_eq!(
+            nonce_of(&w, alice()),
+            Some((NONCE_A.to_string(), NONCE_EXPIRES)),
+            "alice's nonce stays"
         );
     }
 }

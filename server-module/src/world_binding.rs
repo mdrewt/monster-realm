@@ -694,14 +694,14 @@ pub fn unbind_world_account(ctx: &ReducerContext) -> Result<(), String> {
 }
 
 /// Erase what the world holds about `identity`'s account, by the world's owner: what
-/// [`unbind_world_account`] erases for a caller that owns no character. It deletes no
-/// character. Refused with no write, in
+/// [`unbind_world_account`] erases for a caller that owns no character, and for an `identity` that
+/// holds only an admission row, that row and its bind nonce (below). It deletes no character. Refused with no write, in
 /// this order: a build that neither binds nor checks an account; a caller that is not the owner; an
 /// `identity` whose account is pending deletion (the cascade erases its rows, and reads the handle
 /// to take off the list from them); an `identity` with neither row that is the owner's own or holds
 /// no admission row ([`REJECT_NO_BINDING`]). An `identity` other than the owner's that holds an
 /// admission row and neither of the other two loses that admission row and its bind nonce, so the
-/// owner can put out an identity that `Password` let in. When
+/// owner can put out an identity that `Password` let in (under `Open` it plays on). When
 /// the `world_account` row goes, the host's list is not written: the handle stays listed until the
 /// owner's [`set_world_allowlist`] leaves it out. Under `Open` the dropped identity can check in
 /// again at once. Under the other rules an identity whose `world_account` row went is refused, its
@@ -729,10 +729,11 @@ pub fn drop_world_binding(ctx: &ReducerContext, identity: Identity) -> Result<()
     crate::guards::require_subject_not_deleting(ctx, identity)?;
     if !holds_an_account(ctx, identity) {
         if crate::access::is_world_owner(ctx, identity)
-            || !crate::access::withdraw_admission(ctx, identity)
+            || !crate::access::holds_admission(ctx, identity)
         {
             return reject("drop_world_binding", ctx.sender(), REJECT_NO_BINDING);
         }
+        crate::access::withdraw_admission(ctx, identity);
         forget_binding(ctx, identity);
         return Ok(());
     }
