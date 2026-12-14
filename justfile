@@ -48,6 +48,9 @@ test:
     # refusals run on a real dev-enforcing build: `dev_issuers` alone. `--no-default-features` keeps
     # the line that build whatever the manifest's `default` holds.
     cargo nextest run --workspace --no-default-features --features monster-realm-module/dev_issuers -E 'package(monster-realm-module) & test(/acs6_enforcing/)'
+    # `mod official_build` compiles only on a build that names `official` and not `world`: the
+    # official build's refusals of every binding reducer, run on that build.
+    cargo nextest run --workspace --no-default-features --features monster-realm-module/official --no-tests=fail -E 'package(monster-realm-module) & test(/::world_binding_tests::official_build::/)'
     cargo test --doc --workspace
     door() {
         local label=$1 floor=$2 out pass fail
@@ -282,11 +285,14 @@ release-module profile:
     EOF
 
 # Build the module naming no feature, as `just gen` and the bindings-drift eval do, and refuse it
-# when it is not a WebAssembly module or imports the host call
-# `volatile_nonatomic_schedule_immediate`, when the definition the host reads from it declares an
-# HTTP handler, an HTTP route or a row filter, or when that definition cannot be read. The last line
-# printed names the build and says it passed both checks. The ownership features gate no table,
-# reducer, view, handler or filter, so the `open_join` build that `just build` and `just
+# when it is not a WebAssembly module; when its build profile, as `just module-profile` prints it,
+# is not exactly `profile=default`, `enforces_ownership=true`, `dev_reducers=false` (the no-feature
+# build's: it enforces ownership, compiles no dev reducer and trusts no login issuer), naming the
+# profile it found; when it imports the host call `volatile_nonatomic_schedule_immediate`; when the
+# definition the host reads from it declares an HTTP handler, an HTTP route or a row filter; or
+# when that definition cannot be read. The last line printed names the build and says it passed
+# the import and definition checks. The ownership features gate no table, reducer, view, handler
+# or filter, so the `open_join` build that `just build` and `just
 # playtest-up` make has the same definition. The definition is read as `just release-module` reads
 # it, with `spacetimedb-standalone extract-schema` from the directory of the `spacetime` CLI on
 # PATH, and checked by scripts/verify-release-reducers.mjs. A native test cannot do this: the test
@@ -299,12 +305,13 @@ module-definition:
     cargo build --locked -p monster-realm-module --release --target wasm32-unknown-unknown --target-dir "$target"
     MR_BUILT="$target/wasm32-unknown-unknown/release/monster_realm_module.wasm" \
         MR_DEFINITION_CHECK={{quote(justfile_directory() / "scripts" / "verify-release-reducers.mjs")}} \
+        MR_JUST={{quote(just_executable())}} MR_JUSTFILE={{quote(justfile())}} \
         node --input-type=module - <<'EOF'
     import { execFileSync } from 'node:child_process';
     import { readFileSync } from 'node:fs';
-    import { dirname, join } from 'node:path';
+    import { dirname, join, resolve } from 'node:path';
     import { pathToFileURL } from 'node:url';
-    const { MR_BUILT: built, MR_DEFINITION_CHECK: check } = process.env;
+    const { MR_BUILT: built, MR_DEFINITION_CHECK: check, MR_JUST: just, MR_JUSTFILE: justfile } = process.env;
     const { FORBIDDEN_HOST_IMPORTS, findDefinitionViolations, findModuleImportViolations } = await import(
       pathToFileURL(check).href
     );
@@ -318,15 +325,26 @@ module-definition:
     } catch (e) {
       refuse(`it cannot be read as a WebAssembly module: ${e.message}`);
     }
-    const imported = findModuleImportViolations(module);
-    if (imported.length > 0) refuse(`it imports the ${imported.join(', ')}`);
-    const run = (file, args, what) => {
+    const run = (file, args, what, unread = 'its definition') => {
       try {
         return execFileSync(file, args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
       } catch (e) {
-        return refuse(`${what} failed, so its definition cannot be read: ${e.message}`);
+        return refuse(`${what} failed, so ${unread} cannot be read: ${e.message}`);
       }
     };
+    const profile = run(
+      just,
+      ['--justfile', justfile, 'module-profile', resolve(built)],
+      '`just module-profile`',
+      'its build profile',
+    );
+    const want = ['profile=default', 'enforces_ownership=true', 'dev_reducers=false'];
+    if (profile !== `${want.join('\n')}\n`) {
+      const found = profile.endsWith('\n') ? profile.slice(0, -1).split('\n') : profile.split('\n');
+      refuse(`its build profile is ${JSON.stringify(found)}, not ${JSON.stringify(want)}`);
+    }
+    const imported = findModuleImportViolations(module);
+    if (imported.length > 0) refuse(`it imports the ${imported.join(', ')}`);
     const pathKey = 'spacetime Path: ';
     const cliPath = run('spacetime', ['--version'], '`spacetime --version`')
       .split('\n')

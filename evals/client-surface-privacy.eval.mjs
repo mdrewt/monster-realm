@@ -100,6 +100,8 @@ export const HIDDEN_TYPES = [
   'TradeOfferReaperSchedule',
   'RecheckSchedule', // whose account is about to be asked about again
   'WorldCheckBudget',
+  'WorldEgress', // the address the account service saw the world's requests leave from
+  'HostCheckSchedule', // when the host's own account is next checked
 ].map((type) => ({ type, allowedIn: [] }));
 
 // ---------------------------------------------------------------------------

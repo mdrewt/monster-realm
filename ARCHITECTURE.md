@@ -649,7 +649,9 @@ call, by the tick or by `request_relocation`.
   reaches cargo (measured on CLI 2.16.1). `just test`, `just ci-fast` and the mutation recipes name
   it for the module's tests, which join anonymously. `just gen`, the bindings-drift eval and `just
   module-definition` name no feature, because the ownership features change neither the bindings nor
-  the definition. `just release-module <official|world>` makes the module to ship and does not
+  the definition. `just module-definition` refuses its build unless the profile `just
+  module-profile` prints is exactly `profile=default`, `enforces_ownership=true`,
+  `dev_reducers=false`, and names the profile it found. `just release-module <official|world>` makes the module to ship and does not
   depend on the default: it passes `--no-default-features`, and a release feature wins anyway.
 - **The release artefact.** The artefact carries its profile as the wasm custom section
   `mr_build_profile` (`profile=`, `enforces_ownership=`, `dev_reducers=`, then a `login_issuer=`
@@ -969,9 +971,8 @@ that answers nothing, so a `world` build entitles nobody until a real address sh
 `dev-enforcing` name `hosted-dev`, because the host refuses a procedure's request to `local-dev` on
 loopback (`docs/refactors/account-checks.md`, row P2). The artefact's `mr_build_profile` section
 does not carry the address. Proved by `mod binding_build` and `mod official_build` in
-`server-module/src/world_binding_tests.rs` (the second under the `official` build, which no run of
-`just ci` includes: `cargo nextest run --workspace --no-default-features --features
-monster-realm-module/official -E 'package(monster-realm-module) & test(/official_build/)'`).
+`server-module/src/world_binding_tests.rs` (the second under the `official` build, which one line
+of `just test` makes: `--no-default-features --features monster-realm-module/official`).
 `docs/local-play.md` §3, fork (b).
 
 **Access.** While a world's access rule is `Password` or `Allowlist`, the connect reducer refuses,
@@ -2541,7 +2542,9 @@ The module-definition check (`findDefinitionViolations` in
 HTTP handler, an HTTP route, a row filter, a procedure not in `ALLOWED_PROCEDURES` (the four
 account checks in `account_checks.rs`), a schedule not in `ALLOWED_SCHEDULES`, at any
 submodule depth, and any section kind it does not know. `just module-definition` (in `just
-ci`) applies it to the default build and `just release-module` to each artefact it makes.
+ci`) applies it to the default build, once that build's profile reads `profile=default` with
+`enforces_ownership=true` and `dev_reducers=false`, and `just release-module` to each artefact it
+makes.
 Before reading the definition, both recipes compile the built module and refuse one that imports the
 host call in `FORBIDDEN_HOST_IMPORTS`, `volatile_nonatomic_schedule_immediate`, from any import
 namespace (`findModuleImportViolations`, over `WebAssembly.Module.imports`): a call is not in the

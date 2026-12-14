@@ -591,7 +591,9 @@ left a stranger 1 of its 20 rows over `/sql` and in a subscription, while the ow
   generated module definition refuses each, at any submodule depth, and any section kind it does
   not know (`findDefinitionViolations` in `scripts/verify-release-reducers.mjs`). It reads the
   definition `spacetimedb-standalone extract-schema` takes from a built module: the build that
-  names no feature in `just ci` (`just module-definition`) and each artefact `just release-module`
+  names no feature in `just ci` (`just module-definition`, which first refuses that build unless
+  its `mr_build_profile` reads exactly `profile=default`, `enforces_ownership=true`,
+  `dev_reducers=false`, naming the profile it found) and each artefact `just release-module`
   makes, because a declaration behind a release feature is not in that build. A native test cannot make the
   check: the test binary keeps no describer that no test calls, so a handler or a filter never
   reaches the fixture's definition (measured on 2.12.0 with a planted handler, route and filter).
@@ -767,9 +769,9 @@ that carries the entitlement put in place for the caller, `join_game` returns th
 refusal and writes no player row (`mod official_build`, which also has the build refuse before any
 other check). `mod binding_build`, on every build, shows that a build binds nothing exactly when it
 holds no attestation key, that a binding counts only under a profile holding its key, and holds the
-key lists to the generated `account-service/attestation-public-keys.json`. No run of `just ci` includes `official_build`; it runs with `cargo nextest
-run --workspace --no-default-features --features monster-realm-module/official -E
-'package(monster-realm-module) & test(/official_build/)'`. acs-6.5 repeats the join half on the
+key lists to the generated `account-service/attestation-public-keys.json`. `just test` runs
+`official_build` on a build that names only `official` (`--no-default-features --features
+monster-realm-module/official`). acs-6.5 repeats the join half on the
 built `official` artefact, on a live host.
 
 #### (c) What the attestation names
