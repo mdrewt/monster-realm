@@ -76,7 +76,7 @@ test:
     door "ops node suites" 141 ops/observability/relay/*.test.mjs ops/observability/checks/stack-config-checks.test.mjs
     door "scripts node suites" 413 scripts/*.test.mjs
     door "net-experiment node suites" 217 scripts/net-experiment/*.test.mjs
-    door "justfile node suite" 56 justfile.test.mjs
+    door "justfile node suite" 59 justfile.test.mjs
     guard() {
         local hook=$1 ok=$2 floor=$3 out n
         out="$(CLAUDE_PROJECT_DIR="$PWD" node "$hook" --selftest 2>&1)" || { echo "$out" >&2; exit 1; }
@@ -340,7 +340,7 @@ module-definition:
     );
     const want = ['profile=default', 'enforces_ownership=true', 'dev_reducers=false'];
     if (profile !== `${want.join('\n')}\n`) {
-      const found = profile.endsWith('\n') ? profile.slice(0, -1).split('\n') : profile.split('\n');
+      const found = profile.replace(/\n$/, '').split('\n');
       refuse(`its build profile is ${JSON.stringify(found)}, not ${JSON.stringify(want)}`);
     }
     const imported = findModuleImportViolations(module);

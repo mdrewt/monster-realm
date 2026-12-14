@@ -651,8 +651,9 @@ call, by the tick or by `request_relocation`.
   module-definition` name no feature, because the ownership features change neither the bindings nor
   the definition. `just module-definition` refuses its build unless the profile `just
   module-profile` prints is exactly `profile=default`, `enforces_ownership=true`,
-  `dev_reducers=false`, and names the profile it found. `just release-module <official|world>` makes the module to ship and does not
-  depend on the default: it passes `--no-default-features`, and a release feature wins anyway.
+  `dev_reducers=false`, and names the profile it found. `just release-module <official|world>`
+  makes the module to ship and does not depend on the default: it passes `--no-default-features`,
+  and a release feature wins anyway.
 - **The release artefact.** The artefact carries its profile as the wasm custom section
   `mr_build_profile` (`profile=`, `enforces_ownership=`, `dev_reducers=`, then a `login_issuer=`
   line per issuer), which `just module-profile <wasm>` prints. `just release-module
@@ -2542,8 +2543,8 @@ The module-definition check (`findDefinitionViolations` in
 HTTP handler, an HTTP route, a row filter, a procedure not in `ALLOWED_PROCEDURES` (the four
 account checks in `account_checks.rs`), a schedule not in `ALLOWED_SCHEDULES`, at any
 submodule depth, and any section kind it does not know. `just module-definition` (in `just
-ci`) applies it to the default build, once that build's profile reads `profile=default` with
-`enforces_ownership=true` and `dev_reducers=false`, and `just release-module` to each artefact it
+ci`) applies it to the default build, once that build's profile reads exactly `profile=default`,
+`enforces_ownership=true`, `dev_reducers=false`, and `just release-module` to each artefact it
 makes.
 Before reading the definition, both recipes compile the built module and refuse one that imports the
 host call in `FORBIDDEN_HOST_IMPORTS`, `volatile_nonatomic_schedule_immediate`, from any import

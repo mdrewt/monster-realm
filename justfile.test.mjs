@@ -1137,12 +1137,27 @@ const NOT_DEFAULT_PROFILES = [
   [
     'the default profile with no ownership line',
     'profile=default\ndev_reducers=false\n',
-    ['profile=default'],
+    ['is ["profile=default","dev_reducers=false"]'],
   ],
   [
     'the default profile with CRLF line ends',
     'profile=default\r\nenforces_ownership=true\r\ndev_reducers=false\r\n',
-    [],
+    ['is ["profile=default\\r","enforces_ownership=true\\r","dev_reducers=false\\r"]'],
+  ],
+  [
+    'the default profile with an extra blank line',
+    'profile=default\nenforces_ownership=true\ndev_reducers=false\n\n',
+    ['is ["profile=default","enforces_ownership=true","dev_reducers=false",""]'],
+  ],
+  [
+    'the default profile with no final line end',
+    'profile=default\nenforces_ownership=true\ndev_reducers=false',
+    ['is ["profile=default","enforces_ownership=true","dev_reducers=false"], not'],
+  ],
+  [
+    'the default profile with trailing spaces on its last line',
+    'profile=default\nenforces_ownership=true\ndev_reducers=false  \n',
+    ['"dev_reducers=false  "'],
   ],
 ];
 
