@@ -1470,6 +1470,98 @@ mod allowlist {
         assert_eq!(access_row(&a.w), enc(&open_row()));
     }
 
+    /// An `Allowlist` world where a non-owner identity bound to a listed account holds a live
+    /// session and no admission row, another identity holds an admission row, and the owner,
+    /// with no session, holds a checked account whose handle is not listed.
+    fn listed_live_world(fx: &Fixture) -> A<'_> {
+        let a = allowlist_world(fx);
+        enlist(&a, &[ALICE]);
+        let listed = id(0x93);
+        bind(&a, listed, ALICE);
+        bind(&a, owner(), CAROL);
+        a.w.session.seed(&session_row(listed, 0x0931));
+        a.w.admission.seed(&admission_row(id(0x94), T0 - 7));
+        assert!(
+            !a.list.rows().iter().any(|row| row.account_subject == CAROL),
+            "fixture: the owner's handle is not listed"
+        );
+        assert!(
+            sessions_of(&a.w, owner()).is_empty(),
+            "fixture: the owner holds no session"
+        );
+        assert_ne!(
+            listed,
+            owner(),
+            "fixture: the listed identity is not the owner"
+        );
+        assert_eq!(
+            passes(fx, listed, T0 - 1),
+            Ok(()),
+            "fixture: the list admits the live identity"
+        );
+        assert_eq!(
+            admitted_at(&a.w, listed),
+            None,
+            "fixture: the listed identity holds no admission row"
+        );
+        a
+    }
+
+    /// Every table but `world_access` (which the call rewrites), rows and write counts.
+    fn footprint_but_access(fx: &Fixture, a: &A<'_>) -> Vec<(&'static str, Vec<Vec<u8>>, u32)> {
+        footprint_all(fx, a)
+            .into_iter()
+            .filter(|(table, _, _)| *table != "world_access")
+            .collect()
+    }
+
+    /// Setting `Allowlist` again writes no admission row for a live identity the list admits,
+    /// and no table but `world_access` changes: the admission held stays, and the list does
+    /// not take the owner's unlisted handle.
+    ///
+    /// kills: the carry-over taken when the rule set is the rule already in force.
+    #[test]
+    fn allowlist_again_admits_no_listed_live_session_rb158() {
+        let fx = fixture();
+        let a = listed_live_world(&fx);
+        fx.reset_writes();
+        let before = footprint_but_access(&fx, &a);
+        assert_eq!(
+            set_access(&fx, owner(), WorldAccessRule::Allowlist, Vec::new(), T0),
+            Ok(())
+        );
+        assert_eq!(fx.writes_to("world_admission"), 0, "no admission write");
+        assert_eq!(access_row(&a.w), enc(&allowlist_row()));
+        assert_eq!(
+            footprint_but_access(&fx, &a),
+            before,
+            "every other table as seeded"
+        );
+    }
+
+    /// Leaving `Allowlist` for `Open` writes no admission row for a live identity the list
+    /// admits; the admission held stays, and the list and the checked accounts are untouched.
+    ///
+    /// kills: the carry-over taken when the rule set is `Open`.
+    #[test]
+    fn allowlist_to_open_admits_no_listed_live_session_rb158() {
+        let fx = fixture();
+        let a = listed_live_world(&fx);
+        fx.reset_writes();
+        let before = footprint_but_access(&fx, &a);
+        assert_eq!(
+            set_access(&fx, owner(), WorldAccessRule::Open, Vec::new(), T0),
+            Ok(())
+        );
+        assert_eq!(fx.writes_to("world_admission"), 0, "no admission write");
+        assert_eq!(access_row(&a.w), enc(&open_row()));
+        assert_eq!(
+            footprint_but_access(&fx, &a),
+            before,
+            "every other table as seeded"
+        );
+    }
+
     /// The admit list admits under `Allowlist` as under the other rules; the row admits an
     /// unbound identity and not one bound to an unlisted account.
     ///

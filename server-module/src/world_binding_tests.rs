@@ -2594,6 +2594,42 @@ mod binding_build {
         assert!(!binds_nothing(&profile_with(DEV_ATTESTATION_KEYS, true)));
     }
 
+    /// The binding build guard: a profile that binds nothing is refused with
+    /// `REJECT_BUILD_BINDS_NOTHING` and no table changes; a profile holding the dev keys passes.
+    ///
+    /// kills: the build guard that lets a build binding nothing through.
+    #[test]
+    fn require_binding_build_refuses_a_build_that_binds_nothing_rb158() {
+        use super::super::{require_binding_build, REJECT_BUILD_BINDS_NOTHING};
+        let fx = fixture();
+        let w = valid_world(&fx);
+        let none = profile_with(&[], true);
+        let dev = profile_with(DEV_ATTESTATION_KEYS, true);
+        assert!(
+            binds_nothing(&none),
+            "fixture: the keyless profile binds nothing"
+        );
+        assert!(!binds_nothing(&dev), "fixture: the dev profile binds");
+        assert_refused(
+            &fx,
+            &w,
+            REJECT_BUILD_BINDS_NOTHING,
+            "a build binding nothing",
+            || {
+                call(&fx, alice(), BIND_AT, |ctx| {
+                    require_binding_build(ctx, &none, "bind_world_account")
+                })
+            },
+        );
+        assert_eq!(
+            call(&fx, alice(), BIND_AT, |ctx| {
+                require_binding_build(ctx, &dev, "bind_world_account")
+            }),
+            Ok(()),
+            "a build holding the dev keys"
+        );
+    }
+
     /// Over the six profiles, `official`, `conflict` and `default` keep no account, and
     /// `world`, `test` and `dev-enforcing` do. `world` is the case that matters: it names an
     /// account service, so an unbind and a drop run there whatever keys it holds.
