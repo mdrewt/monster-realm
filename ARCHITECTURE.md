@@ -2003,7 +2003,11 @@ snapshot holds the own player row it sends one `release_move`, unless a press ha
   last sampled stamp is a sample, one per stamp; any other row changes nothing. Its offset
   is the largest stamp − arrival over `OFFSET_WINDOW_MS` (15 s) and `Delta` the nearest-rank
   `DELTA_PERCENTILE` (95) of the lateness of the last `DELTA_SAMPLES` (64), rising at once, falling by `1/DELTA_FALL_DIVISOR` (6) of the gap
-  per sample, floored at one frame and capped at `STEP_MS`; a run of `RESET_RUN` (8) updates
+  per sample, floored at one frame and capped at `STEP_MS`. The percentile is 95 by the
+  overnight experiment's pilot (run `20261214T002101-ca510a9d`): P75 lowers the 95th-percentile
+  first pixel by 10 ms or more on four of the six jittery links and P90 on two, and a lower
+  percentile is taken only when it does on all six (`docs/remote-timeline.md`, "The overnight
+  run"). A run of `RESET_RUN` (8) updates
   beyond `RESET_BOUND_MS` (1 s) over at least `RESET_SPAN_MS` (1 s) restarts it. The battle
   countdowns read the same estimate (`serverClock.now(performance.now())`); before its first write
   sample it is the battle clock windows' estimate, then the device clock, and a reconnect
@@ -2042,7 +2046,8 @@ snapshot holds the own player row it sends one `release_move`, unless a press ha
   the watchers, and a remote whose feed does not hold the last item its watcher read (32 or
   more arrived since, or the character left the store and came back) starts a new one on its
   newest row.
-  The rules and what is unmeasured: `docs/remote-timeline.md`, "The watcher: built, not in use".
+  The rules: `docs/remote-timeline.md`, "The watcher: built, not in use". Its rows on the
+  rig's links, and the ones over their bounds that keep the flag off: "The overnight run".
 - `map.ts` parses the tile map once from the wasm `zone_map()` value; `camera.ts`
   follows the player and centres maps smaller than the viewport; `viewport.ts` picks
   an integer device scale aimed at `TARGET_VISIBLE_TILES` (11) on the shorter axis, never more

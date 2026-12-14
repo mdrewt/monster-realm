@@ -4,8 +4,9 @@
 (`client/src/net/serverClock.ts`) and measures the watcher (`client/src/render/remoteTimeline.ts`)
 on a link, and the runner that carries it out unattended (`scripts/net-experiment/`). The runner
 spends no model tokens: node and shell drive the two-browser rig of `docs/remote-timeline.md`. The
-operator starts each night by hand. The data stays outside the repository; a later change reads
-it and commits the derived tables.
+operator starts each night by hand. The data stays outside the repository; the tables derived
+from a night are in `docs/remote-timeline.md` ("The overnight run"), and "The first night" below
+is that night's record as a run.
 
 The measures are defined in `docs/remote-timeline.md`, "What is measured" and "Measures on any
 path of the mix". This document cites them and does not restate them.
@@ -131,8 +132,10 @@ In order: the calibration, the watcher's rig rows on P95, the pilot, the agreeme
 
 A lane is three logical CPUs at every lane count. The P95 build walks the mix on `c100` at
 60 Hz with the sidecar running, 60 counted walks a lane, every lane the same 60 (one seed): in
-1 lane, then at 2, 4, 6 and 8 lanes, then in 1 lane again. Six runs of about 3.4 minutes with
-their setup: 21 minutes. The
+1 lane, then at each of 2, 4, 6 and 8 lanes that fits the machine, then in 1 lane again. A count
+fits when three CPUs a lane and two more, for the host and the runner, are within the logical
+CPUs the runner sees; a count that does not fit is not run. On a machine that fits all four that
+is six runs of about 3.4 minutes with their setup: 21 minutes. The
 two 1-lane runs pooled are the baseline. Each count's pooled walks are compared with it:
 
 | Measure | Tolerance, fixed before any run |
@@ -158,8 +161,10 @@ noise can only lower the count chosen.
 
 ### The watcher's rig rows (P95)
 
-Each keeps the protocol its bound is defined on (`docs/remote-timeline.md`, "The rig", "A walk
-with a turn", "A stalled uplink").
+Each walks the protocol its bound is defined on (`docs/remote-timeline.md`, "The rig", "A walk
+with a turn", "A stalled uplink"): its path, its key plan, its links and its walks a cell. As in
+the mix, the page fires every key change in a frame callback that runs after the game's, the
+first keydown included, so a keydown falls at a fixed phase of the walker's frame.
 
 | Rows | Protocol | Links | Rates | Walks a cell | Cells |
 |---|---|---|---|---|---|
@@ -311,8 +316,8 @@ When stage 1 ends the runner computes stage 2 from the pilot's rows, writes it t
   file watcher, and a rig page's socket to it is answered by one that never speaks. A row counts
   its pages' reloads, which must be 0.
 - **Lanes.** A lane is three logical CPUs, the same ones at every lane count. The runner pins
-  lane i's cell to them, and the SpacetimeDB host and itself to the CPUs no lane has at 8
-  lanes. The sidecar runs in Docker's own machine and is not pinned. One cell runs in a lane at
+  lane i's cell to them, and the SpacetimeDB host and itself to the CPUs that no lane of the
+  largest count the machine fits has. The sidecar runs in Docker's own machine and is not pinned. One cell runs in a lane at
   a time: a child process group (the cell, its vite server, its replay link) and two browsers
   whose profiles are under the lane's directory, with a database of its own. The host is the installed `spacetimedb-standalone`, started by the runner on port
   3970 with its data directory and keys under the run directory; a taken port stops the start,
@@ -354,8 +359,10 @@ When stage 1 ends the runner computes stage 2 from the pilot's rows, writes it t
 - **Stop.** `just net-experiment stop` creates `STOP` in the run directory; each lane ends its
   cell after the walk in progress, and the runner exits.
 - **Disk.** Before each slot the runner checks for 5 GB free and stops with a message under it.
-  A walk's frames take about 20 KB and the host's data directory about 10 MB a cell: stage 1
-  about 1 GB, a stage 2 with one candidate about 2.5 GB.
+  A walk's frames take about 28 KB and the host's data directory about 11 MB a cell: 1 GB for
+  stage 1 and about 2.5 GB for a stage 2 with one candidate. Two files are larger than those: a
+  sample of the host's metrics is about 19 MB, one a minute, so `host-metrics.jsonl` grows by
+  about 1.1 GB an hour, and the sidecar's export is about 0.4 GB an hour ("The first night").
 
 ## The run directory
 
@@ -463,3 +470,25 @@ average up to 11) ended `DRY RUN ok` in 23 minutes:
 "Length" takes these rounded up, with more room for a stall walk (8.5 s) and for a setup beside
 more lanes (25 s). The dry run's figures are a check of the machinery and are not results: 4
 walks a cell say nothing about a variant.
+
+## The first night
+
+`just net-experiment stage1` on 2026-12-14, 00:21 to 06:06 UTC, at commit `ca510a9d`, on a
+machine that gave the runner 8 logical CPUs. This is its record as a run; what it measured is in
+`docs/remote-timeline.md`, "The overnight run".
+
+| | |
+|---|---|
+| Lane counts that fit | 1 and 2, so the calibration ran 1, 2 and 1 lanes (10 minutes) |
+| Calibration | 2 lanes passed; lanes `[5, 6, 7]` and `[2, 3, 4]`, the host and the runner on CPUs 0 and 1 |
+| Cuts | none |
+| Stage 1's 72 cells: projected at their start, taken | 5 h 23 min, 5 h 34 min, in 36 slots |
+| Cells planned, whole | 76, 76 |
+| Failed, stalled, restarted | 0, 0, 0 |
+| Rows, counted rows | 7,388, 7,160 |
+| Counted walks with two rows | 0 |
+| Walks off plan or aborted, page reloads | 0, 0 |
+| Page requests off the vite origin | 0 |
+| The last line | `STAGE2 skipped: P95 stands on (b); no variant is 10 ms below it on every link of J` |
+| Sidecar | up at the start; the export at the end wrote three of six hours and stopped with `Cannot create a string longer than 0x1fffffe8 characters` |
+| Run directory | 8.6 GB: `host-metrics.jsonl` 6.3 GB (326 samples), `prometheus/` 1.2 GB, `stdb/` 0.8 GB, `frames/` 0.2 GB |

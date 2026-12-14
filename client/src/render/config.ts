@@ -189,8 +189,9 @@ const buildEnv = import.meta.env as ImportMetaEnv | undefined;
 
 /** Whether remote characters are drawn by the watcher (`remoteTimeline.ts`) on the server clock.
  *  WHAT: 'on' replaces the remote arm of `RenderResolver` for a frame with a clock reading.
- *  WHY 'off': the watcher's bounds are proved on an injected clock; what it shows on a real link
- *  (docs/remote-timeline.md, "The watcher") is not measured. */
+ *  WHY 'off': on the rig's links it is over the bounds set for its first pixel and its excess
+ *  stand-stills, and its fifteen-walker rows are not run (docs/remote-timeline.md, "The overnight
+ *  run"). */
 export const REMOTE_WATCHER: RemoteWatcherFlag = resolveRemoteWatcher(
   buildEnv?.VITE_MR_REMOTE_WATCHER as string | undefined,
   buildEnv?.DEV === true,
