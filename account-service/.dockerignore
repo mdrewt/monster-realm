@@ -1,0 +1,46 @@
+# What the docker daemon receives when the image is built from this directory: only what the
+# Dockerfile copies (the package files and src). Everything else stays on the host, above all
+# .data, where the local-dev profile keeps its database and the issuer's private signing keys.
+*
+!package.json
+!package-lock.json
+!src
+
+# Never sent from any depth: local data, dependencies, every SQLite file, and every other path
+# the repository's .gitignore ignores.
+**/.data
+**/node_modules
+**/*.sqlite
+**/*.sqlite-*
+**/*.sqlite3
+**/*.sqlite3-*
+**/*.db
+**/*.db-*
+**/.env
+**/.env.*
+**/*.log
+**/*.swp
+**/*.tsbuildinfo
+**/*.wasm
+**/.DS_Store
+**/.idea
+**/.vite
+**/.venv
+**/__pycache__
+**/coverage
+**/dist
+**/build
+**/pkg
+**/target
+**/test-results
+**/playwright-report
+**/blob-report
+**/.playwright
+**/.agents
+**/.codegraph
+**/.codebase-memory
+**/.codebase-memory-mcp
+**/.mcp.json
+**/spacetime.json
+**/spacetime.local.json
+**/mutants.out*
