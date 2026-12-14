@@ -316,8 +316,9 @@ When stage 1 ends the runner computes stage 2 from the pilot's rows, writes it t
   file watcher, and a rig page's socket to it is answered by one that never speaks. A row counts
   its pages' reloads, which must be 0.
 - **Lanes.** A lane is three logical CPUs, the same ones at every lane count. The runner pins
-  lane i's cell to them, and the SpacetimeDB host and itself to the CPUs that no lane of the
-  largest count the machine fits has. The sidecar runs in Docker's own machine and is not pinned. One cell runs in a lane at
+  lane i's cell to them, and the SpacetimeDB host and itself to the CPUs left when as many
+  lanes as the machine has room for (three CPUs each and two over, eight lanes at most) have
+  theirs. The sidecar runs in Docker's own machine and is not pinned. One cell runs in a lane at
   a time: a child process group (the cell, its vite server, its replay link) and two browsers
   whose profiles are under the lane's directory, with a database of its own. The host is the installed `spacetimedb-standalone`, started by the runner on port
   3970 with its data directory and keys under the run directory; a taken port stops the start,
@@ -491,4 +492,4 @@ machine that gave the runner 8 logical CPUs. This is its record as a run; what i
 | Page requests off the vite origin | 0 |
 | The last line | `STAGE2 skipped: P95 stands on (b); no variant is 10 ms below it on every link of J` |
 | Sidecar | up at the start; the export at the end wrote three of six hours and stopped with `Cannot create a string longer than 0x1fffffe8 characters` |
-| Run directory | 8.6 GB: `host-metrics.jsonl` 6.3 GB (326 samples), `prometheus/` 1.2 GB, `stdb/` 0.8 GB, `frames/` 0.2 GB |
+| Run directory, on disk in units of 10⁹ bytes (`du -sh` prints 8.1G) | 8.6 GB: `host-metrics.jsonl` 6.3 GB (326 samples), `prometheus/` 1.2 GB, `stdb/` 0.8 GB, `frames/` 0.2 GB |

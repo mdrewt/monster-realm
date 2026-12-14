@@ -79,10 +79,11 @@ input.
   with 15 walking and 10.5 to 10.7 KB/s with 48, each walker turning back once a second; 48
   tap-walking bots cost it 27.6 KB/s.
 - The watcher (`remoteTimeline.ts`), run overnight on the rig with its flag on ("The overnight
-  run"), draws no recoil at 2,400 stops and 2,400 turns on any link and holds `Delta` under its
-  bound. B's first pixel is the link's two delays and 50 ms after the keydown on an even link at
-  60 Hz, 4 to 10 ms over the bound set for it, and 16 to 55 ms over on the uneven links; excess
-  stand-stills are over their bound in nine of the ten cells that have one. The watcher is off by
+  run"), draws no recoil at the 2,400 stops and 2,400 turns of the walk with a turn on any link,
+  and holds `Delta` under its bound. B's first pixel is the link's two delays and 50 ms after the
+  keydown on an even link at 60 Hz, 5 to 10 ms over the bound set for it with the key fired at a
+  fixed phase of the frame, and 16 to 55 ms over on the uneven links; excess stand-stills are over
+  their bound in nine of the ten walk-with-a-turn cells that have one. The watcher is off by
   default.
 - `DELTA_PERCENTILE` is kept at 95 by that night's pilot: P75 and P90 lower the 95th-percentile
   first pixel by 10 ms or more on four and on two of the six jittery links, and the rule asks for
@@ -1815,10 +1816,9 @@ even link, and leaves the reversing walkers over the budget. It is not built.
 `client/src/render/remoteTimeline.ts` draws a remote character from its dated moves. It is built
 and proved on an injected clock, and it is off: a build draws remotes with it only when
 `VITE_MR_REMOTE_WATCHER=on` (`client/src/render/config.ts`). No number in this section is a
-measurement on a link; those are in "The overnight run". It is turned on when the rig's rows for
-it are within their bounds: the rows measured there that are over theirs (the first pixel, excess
-stand-stills, compressed moves on the even links, the clock on the 20 to 140 ms link at 60 Hz),
-and the rows the rig has not run ("Not measured").
+measurement on a link; those are in "The overnight run", with the rows that are over their
+bounds there. The rule that keeps it off is in `docs/DECISIONS.md`, "The watcher: remotes drawn
+from dated moves, behind a flag"; the rows the rig has not run are in "Not measured".
 
 What it reads. The server dates every accepted input; the slot start of a character's newest move
 is the row's `move_started_at_ms`. A `move_event` row carries a change of input with the tile and
@@ -2130,11 +2130,14 @@ jittery links.
   95th-percentile first pixel is 10 ms or more below P95's on every jittery link. P75 is on four
   links of six and P90 on two, so there is no candidate, the second night was not run, and no
   table of this section pools two passes.
-- **The watcher is not turned on.** On this rig it is over its bound on the first pixel in every
-  cell, on excess stand-stills in every cell but one, on compressed moves on the even links at
-  60 Hz and on the clock on the 20 to 140 ms link at 60 Hz. It is within its bound on recoils (none
-  at 2,400 stops and 2,400 turns), on `Delta`, on the 1 s stall and on the lost release; the 2.5 s
-  stall's withdrawal begins at its bound.
+- **The watcher is not turned on.** As recorded on this rig it is over its bound on the first
+  pixel in every cell: by less than one frame on the even links, where the rig fires the key at a
+  fixed phase of the frame, and by 16 to 55 ms on the uneven ones. It is over on excess
+  stand-stills in nine of the ten walk-with-a-turn cells that have a bound, on compressed moves
+  on the even links at 60 Hz (read from frames), and on the clock on the 20 to 140 ms link at
+  60 Hz. It is within its bound on recoils (none at the 2,400 stops and 2,400 turns of the walk
+  with a turn), on `Delta`, in the 1 s stall with the key held, in the 2.5 s stall (by 0.1 ms)
+  and in the lost release.
 
 ### The night
 
@@ -2156,18 +2159,18 @@ memory, Node 24.22.3, SpacetimeDB 2.16.1, Playwright 1.65.1. The run directory i
   phase of A's frame, and the first pixel on an even link falls on the frame grid: the cell's
   worst and best press are 4.2 ms apart at most. The scratch probe of "The rig" is not in the
   repository, and the phase of a frame its keydown fell at is not on record. What the phase does
-  to a mean is not measured; the figures here are as recorded.
+  to a mean is not measured; the figures here are as recorded. If B's frames are in step with
+  A's, as that grid suggests, a key fired just after a frame waits longest for B's next one, and
+  a keydown at a uniform phase would be drawn half a frame sooner on average: 8 ms at 60 Hz and
+  17 ms at 30 Hz.
 - **Load.** The runner's own samples (`machine.jsonl`, one every 15 s, 1,354 of them): a load
   average of 4.3 at the median, 7.8 at the 95th percentile and 11.6 at most, the CPUs 5.4 % busy
   at the median and 9.7 % at most, 36.7 to 39.8 GiB of memory available. Of the 273,349 messages
-  the replay lanes carried, the 99th percentile was delivered 1.5 ms after its scheduled time and
-  the latest 21.5 ms after.
-- **The sidecar** was up at the start. Its export at the end of the night wrote three of six
-  hours and stopped (`Cannot create a string longer than 0x1fffffe8 characters`), so
-  `machine.jsonl` and `host-metrics.jsonl` (326 samples of the host's metrics) are the load
-  record.
-- **Disk.** The run directory is 8.6 GB: `host-metrics.jsonl` 6.3 GB, the three exported hours
-  1.2 GB, the host's data 0.8 GB, the frames 0.2 GB.
+  the replay lanes carried in the counted walks, the 99th percentile was delivered 1.5 ms after
+  its scheduled time and the latest 21.5 ms after. The sidecar's export did not complete, so the
+  runner's samples are the load record.
+- **The run as a run** (its timing, the sidecar and the disk it took):
+  `docs/net-experiment.md`, "The first night".
 
 **The calibration.** A lane is three CPUs, and two more are kept for the host and the runner, so
 on 8 CPUs the lane counts that fit are 1 and 2. The calibration ran 1 lane, 2 lanes and 1 lane
@@ -2243,18 +2246,18 @@ delivered more than 4 ms after its scheduled time (the calibration allows a 99th
 
 The P95 build. "Even links" are none, 100 ms and 150 ms each way; "uneven" are 40 to 120 ms and
 20 to 140 ms. Each bound is the one set for the watcher before the run (the harness's slice
-`wr261204-y2`; the row's number there is in brackets).
+`wr261204-y2`; the row's number there is in parentheses).
 
 | Row | Bound | Measured | Result |
 |---|---|---|---|
-| Keydown to B's first pixel, press from rest (y2.8) | Mean at 60 Hz: 40 ms on the local link, 245 ms at 100 ms, 345 ms at 150 ms, 195 ms on each uneven link, with a p95 of 250 ms and 280 ms there. Each 20 ms more at 30 Hz. | 60 Hz: 49.6, 249.5 and 349.7 ms; 224.4 and 249.5 ms, with a p95 of 265.3 and 299.1 ms. 30 Hz: 66.6, 283.2 and 366.4 ms; 231.2 and 257.7 ms, with a p95 of 267.0 and 300.3 ms. | Missed in every cell. One figure is within its bound: the p95 on 40 to 120 ms at 30 Hz. |
-| Excess stand-stills of 50 ms or more, a walk (y2.9) | 0 on the even links, 0.2 on 40 to 120 ms, 0.5 on 20 to 140 ms; 0.3 beyond the stall itself in the 1 s stall with the key held. | Even links: 0.005 to 0.025 (1 to 5 walks of 200 in every cell). 40 to 120 ms: 0.275 and 0.405. 20 to 140 ms: 0.400 and 0.510. 1 s stall, key held: 0.02. | Missed on the even links, on 40 to 120 ms, and on 20 to 140 ms at 30 Hz. Met on 20 to 140 ms at 60 Hz and in the stall row. |
-| Recoils per 100 stops and per 100 turns (y2.10) | Of 3 px or more: 0 on the even links, 4 on 40 to 120 ms, 5 on 20 to 140 ms. Of a quarter tile or more: 1 and 2 there. None over half a tile outside the 2.5 s stall and the lost release. | 0 at the 2,400 stops and the 2,400 turns of the twelve cells, and no backward run anywhere in their walks. Among the stall rows, a backward run only in the 2.5 s stall and the lost release. | Met. |
-| The stall rows (y2.11) | 1 s with the key held: nothing withdrawn (0 of 100 walks). 2.5 s, and the lost release: at most one tile withdrawn, beginning no later than 2.3 s after the walker's last accepted input. | 1 s: 0 of 100 at both rates. 2.5 s: one tile, beginning 2,299.9 ms (60 Hz) and 2,266.9 ms (30 Hz) after that input at the latest, and 2,316.9 and 2,300.2 ms after it by B's first frame drawn backward. Lost release: one tile, beginning 2,149.3 and 2,232.6 ms after it at the latest. | Met in the 1 s stall and the lost release. The 2.5 s stall begins at the bound: within it by one reading, over it by up to 17 ms in 1 and 2 walks of 100 by the other. |
-| Compressed moves (y2.12) | At most 45 % of moves on the uneven links, none on the even ones. | Uneven links: 2.8 to 11.8 % of straight moves. Even links: 1.1 to 1.3 % at 60 Hz and 2.0 to 3.3 % at 30 Hz. | Met on the uneven links. Missed on the even links at 60 Hz. At 30 Hz the even links' share cannot be told from frame phase. |
+| Keydown to B's first pixel, press from rest (y2.8) | Mean at 60 Hz: 40 ms on the local link, 245 ms at 100 ms, 345 ms at 150 ms, 195 ms on each uneven link, with a p95 of 250 ms and 280 ms there. Each 20 ms more at 30 Hz. | 60 Hz: 49.6, 249.5 and 349.7 ms; 224.4 and 249.5 ms, with a p95 of 265.3 and 299.1 ms. 30 Hz: 66.6, 283.2 and 366.4 ms; 231.2 and 257.7 ms, with a p95 of 267.0 and 300.3 ms. | Missed in every cell as recorded; one figure is within its bound, the p95 on 40 to 120 ms at 30 Hz. The even-link misses are 1 to 18 ms, each under one frame, with the key fired at a fixed phase of the frame ("The night"); the uneven-link ones are 16 to 55 ms. |
+| Excess stand-stills of 50 ms or more, a walk (y2.9) | 0 on the even links, 0.2 on 40 to 120 ms, 0.5 on 20 to 140 ms; 0.3 beyond the stall itself in the 1 s stall row. | Even links: 0.005 to 0.025 (1 to 5 walks of 200 in every cell). 40 to 120 ms: 0.275 and 0.405. 20 to 140 ms: 0.400 and 0.510. 1 s stall with the key held, which is taken as the 1 s stall row: 0.02. The two other 1 s rows: 0.98 and 1.01 with the release inside the stall, 1.00 and 1.02 before the turn, one stand a walk that A's own screen does not have. | Missed on the even links, on 40 to 120 ms, and on 20 to 140 ms at 30 Hz. Met on 20 to 140 ms at 60 Hz and in the 1 s stall with the key held. In the two other 1 s rows the one stand a walk is B's stand for the stall itself ("A stalled uplink" below): met when that stand is left out, as the bound's words leave it out, and missed as the excess counts it. |
+| Recoils per 100 stops and per 100 turns (y2.10) | Of 3 px or more: 0 on the even links, 4 on 40 to 120 ms, 5 on 20 to 140 ms. Of a quarter tile or more: 1 and 2 there. None over half a tile outside the 2.5 s stall and the lost release. | The walk with a turn: 0 at the 2,400 stops and the 2,400 turns of the twelve cells, and no backward run anywhere in their walks. The presses: 0 at the 500 stops on the five links with a bound. Among the stall rows, a backward run only in the 2.5 s stall and the lost release. With 250 ms each way, which has no bound: 49 of 100 presses recoil. | Met. |
+| The stall rows (y2.11) | 1 s with the key held: nothing withdrawn (0 of 100 walks). 2.5 s, and the lost release: at most one tile withdrawn, beginning no later than 2.3 s after the walker's last accepted input. | 1 s: 0 of 100 at both rates. 2.5 s: one tile, beginning 2,299.9 ms (60 Hz) and 2,266.9 ms (30 Hz) after that input at the latest, and 2,316.9 and 2,300.2 ms after it by B's first frame drawn backward. Lost release: one tile, beginning 2,149.3 and 2,232.6 ms after it at the latest. | Met. The 2.5 s stall is inside its bound by 0.1 ms with the withdrawal's beginning read as "A stalled uplink" below reads it; read as B's first frame drawn backward, 1 and 2 walks of 100 are over, by up to 17 ms. |
+| Compressed moves (y2.12) | At most 45 % of moves on the uneven links, none on the even ones, read from the durations `why()` lists. | Read from B's frames instead. Uneven links: 2.8 to 11.8 % of straight moves. Even links: 1.1 to 1.3 % at 60 Hz and 2.0 to 3.3 % at 30 Hz. | Met on the uneven links. Missed on the even links at 60 Hz. At 30 Hz the even links' share cannot be told from frame phase. |
 | 250 ms each way (y2.14) | Recorded, not gated. | In the tables below. | Recorded. |
-| `Delta` (y2.15) | One frame and 5 ms on the even links, 90 ms on 40 to 120 ms, 130 ms on 20 to 140 ms; back within them 35 s after a delay is switched on. | Largest: 17.0 to 17.1 ms at 60 Hz and 33.5 to 33.7 ms at 30 Hz on the even links, 79.5 and 80.7 ms, 120.3 and 121.9 ms. After a switch, within the bound from 17.5 s at the latest. | Met. |
-| Placed steps a walk (y2.19) | Recorded. | 0 on every link but 20 to 140 ms, where 0.105 and 0.110. | Recorded. |
+| `Delta` (y2.15) | One frame and 5 ms on the even links, 90 ms on 40 to 120 ms, 130 ms on 20 to 140 ms; back within them 35 s after a delay is switched on. | Largest in any cell: 17.1 ms at 60 Hz and 33.8 ms at 30 Hz on the even links, 79.5 and 80.7 ms, 120.3 and 121.9 ms. After a switch, within the bound from 17.5 s at the latest. | Met. |
+| Placed steps a walk (y2.19) | Recorded. | The walk with a turn: 0 on every link but 20 to 140 ms, where 0.105 and 0.110. The stall rows: 1.5 after a stall with the key held, 1 after the stall before the turn. | Recorded. |
 | The clock within a frame of the true offset less the link's one-way delay (y2.20) | Every frame after 64 samples with the delay on before the join, and from 20 s after a switch. | Within a frame in every cell but 20 to 140 ms at 60 Hz, where 385 of 71,983 frames of the walk with a turn (least −27.4 ms) and 107 of 7,080 of the presses are beyond it. From 20 s after a switch: within a frame in all eight cells. | Missed on 20 to 140 ms at 60 Hz with the delay on before the join. Met in every other cell. |
 
 Not run: the fifteen walkers and the hostile walker (y2.16), the jittery walker's delay on one
@@ -2287,6 +2290,9 @@ keydown.
   40 and 45 ms over the two delays at 60 Hz, and 60 and 65 ms at 30 Hz.
 - On an uneven link the mean is 16 to 55 ms over its bound. `Delta` is 72 to 74 ms on 40 to 120 ms
   and 111 ms on 20 to 140 ms when the key goes down.
+- With half a frame taken off every mean (the reading of "The night"; not a measurement), five
+  cells are over the bound on the mean: both uneven links at 60 Hz, by 21 and 46 ms, 20 to 140 ms at 30 Hz
+  by 26 ms, the local link at 60 Hz by 1 ms and 100 ms at 30 Hz by 2 ms.
 - With 250 ms each way every one of the 100 presses is drawn past its last tile, and 49 recoil by
   3 px or more: the walker has stopped before B learns of it. No press on another link is drawn
   past its tile.
@@ -2420,8 +2426,8 @@ runs on the 20 to 140 ms link at 60 Hz); that section has no 250 ms cell.
 - The clock is within a frame of the true offset less the fixed delay in every cell but the 20 to
   140 ms link at 60 Hz, as in `wr261204-p`'s runs. There it reads behind by more than a frame in
   385 frames of 4 walks of the 200 (least −27.4 ms) and in 107 frames of 2 presses.
-- `Delta` is one frame on the even links and at 250 ms each way, 74 ms at the median on 40 to
-  120 ms and 111 ms on 20 to 140 ms, and under its bound in every frame of every cell.
+- `Delta` is one frame on the even links and at 250 ms each way, 74 to 75 ms at the median on 40
+  to 120 ms and 111 ms on 20 to 140 ms, and under its bound in every frame of every cell.
 
 **After a switch.** The link is local through the join and the three warm-up walks, and the
 delay starts at the first counted walk; 20 walks follow, 134 to 141 s. "From" columns give the
@@ -2440,9 +2446,9 @@ left it.
 | 20 to 140 ms | 30 Hz | 20 | 135 s | 0.0 s | 3,077 | −11.6 ms | −1.4 ms | ±33.3 ms | met | 0.0 s | 114.6 ms | ≤ 130.0 ms | met |
 
 In seven cells the clock is within a frame from 15.0 to 15.3 s after the switch and for the rest
-of the cell; the eighth never leaves the bound. `wr261204-p`'s cells ran 60 to 200 walks, and on
-the uneven links at 60 Hz left the bound later than these cells last. `Delta` is within its bound
-from 17.5 s at the latest.
+of the cell; the eighth never leaves the bound. These cells end 134 to 141 s after the switch.
+`wr261204-p`'s cells ran for 60 to 200 walks, and on the uneven links at 60 Hz they left the
+bound again at times later than that. `Delta` is within its bound from 17.5 s at the latest.
 
 ### A stalled uplink
 
@@ -2491,9 +2497,10 @@ from 17.5 s at the latest.
   freeze. The withdrawal begins at B's last frame before the backward run. By that reading the
   latest is 2,299.9 ms at 60 Hz and 2,266.9 ms at 30 Hz, against 2,300 ms. Taking B's first frame
   drawn backward in its place, one walk at 60 Hz (2,316.9 ms) and two at 30 Hz (2,300.2 ms) are
-  over. The bound is met to within one frame and not by more.
-- **From the release, 3 s.** Every walk is drawn one tile past its last tile and walked back, the
-  withdrawal beginning 2,149.3 and 2,232.6 ms after the last input at the latest (2,166.4 and
+  over. The bound is met by 0.1 ms on the first reading and missed by up to 17 ms on the second.
+- **From the release, 3 s.** B draws every walk on to its last tile as the implied step, never
+  past it, walks it back a tile and returns it once the thaw delivers what was frozen. The
+  withdrawal begins 2,149.3 and 2,232.6 ms after the last input at the latest (2,166.4 and
   2,265.9 ms by the first frame drawn backward). B draws the walker at rest 3.2 to 3.3 s after
   the release.
 - **Placed steps.** B places the walker when the frozen steps arrive together after a stall with
@@ -2555,24 +2562,24 @@ about glitches either way.
 
 | Link | Variant | Stops | Drawn past the last tile | With a recoil of 3 px or more | Past the last tile, against P95: only the variant / only P95, upper end per 100 stops | Recoil, against P95: the same | Window tiles | Excess stand-stills of 50 ms or more | Against P95: upper end per 100 window tiles | Turns | Drawn past the corner | Turn recoils of 3 px or more | Interior stops (`stop-go-real`) | Recoils of 3 px or more there | Placed steps | Release to B at rest: mean |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| `u40-120` | P75 | 109 | 4 | 1 | 1 / 0, 5.0 | 1 / 0, 5.0 | 222 | 6 | 3.7 | 68 | 1 | 3 | 8 | 0 | 0 | 314 ms |
-| `u40-120` | P90 | 109 | 3 | 0 | 0 / 0, 3.3 | 0 / 0, 3.3 | 222 | 8 | 4.9 | 68 | 1 | 4 | 8 | 0 | 0 | 324 ms |
-| `u40-120` | P95 | 109 | 3 | 0 | — | — | 222 | 10 | — | 68 | 1 | 4 | 8 | 0 | 0 | 331 ms |
-| `u20-140` | P75 | 112 | 5 | 0 | 1 / 1, 4.9 | 0 / 1, 3.2 | 220 | 6 | 4.7 | 76 | 1 | 2 | 4 | 0 | 0 | 337 ms |
-| `u20-140` | P90 | 112 | 3 | 0 | 0 / 2, 3.0 | 0 / 1, 3.2 | 220 | 5 | 4.0 | 76 | 1 | 2 | 4 | 0 | 2 | 349 ms |
-| `u20-140` | P95 | 112 | 5 | 1 | — | — | 220 | 7 | — | 76 | 1 | 2 | 4 | 0 | 0 | 358 ms |
-| `heavy-tail` | P75 | 111 | 3 | 1 | 0 / 0, 3.3 | 0 / 0, 3.3 | 232 | 4 | 4.1 | 61 | 0 | 0 | 9 | 0 | 2 | 247 ms |
-| `heavy-tail` | P90 | 111 | 4 | 2 | 1 / 0, 4.9 | 1 / 0, 4.9 | 232 | 3 | 3.5 | 61 | 0 | 0 | 9 | 0 | 0 | 253 ms |
-| `heavy-tail` | P95 | 111 | 3 | 1 | — | — | 232 | 3 | — | 61 | 0 | 1 | 9 | 0 | 4 | 277 ms |
-| `bursty` | P75 | 108 | 3 | 0 | 0 / 0, 3.4 | 0 / 1, 3.3 | 216 | 6 | 5.3 | 64 | 0 | 0 | 12 | 0 | 1 | 316 ms |
-| `bursty` | P90 | 108 | 3 | 1 | 0 / 0, 3.4 | 0 / 0, 3.4 | 216 | 4 | 4.0 | 64 | 0 | 1 | 12 | 0 | 2 | 349 ms |
-| `bursty` | P95 | 108 | 3 | 1 | — | — | 216 | 5 | — | 64 | 0 | 2 | 12 | 0 | 3 | 359 ms |
-| `ramp` | P75 | 108 | 2 | 2 | 0 / 0, 3.4 | 1 / 3, 4.5 | 226 | 7 | 5.4 | 45 | 0 | 2 | 10 | 0 | 0 | 329 ms |
-| `ramp` | P90 | 108 | 2 | 2 | 0 / 0, 3.4 | 0 / 2, 3.1 | 226 | 7 | 5.4 | 45 | 0 | 3 | 10 | 0 | 0 | 362 ms |
-| `ramp` | P95 | 108 | 2 | 4 | — | — | 226 | 6 | — | 45 | 0 | 3 | 10 | 0 | 0 | 372 ms |
-| `loss-stall` | P75 | 110 | 4 | 1 | 0 / 0, 3.3 | 0 / 0, 3.3 | 222 | 8 | 5.2 | 62 | 0 | 0 | 10 | 0 | 2 | 241 ms |
-| `loss-stall` | P90 | 110 | 4 | 1 | 0 / 0, 3.3 | 0 / 0, 3.3 | 222 | 8 | 5.2 | 62 | 0 | 0 | 10 | 0 | 2 | 238 ms |
-| `loss-stall` | P95 | 110 | 4 | 1 | — | — | 222 | 9 | — | 62 | 0 | 0 | 10 | 0 | 2 | 239 ms |
+| `u40-120` | P75 | 109 | 4 | 1 | 1 / 0, 5.0 | 1 / 0, 5.0 | 222 | 6 | 3.7 | 68 | 1 | 3 | 8 | 0 | 0 | 273 ms |
+| `u40-120` | P90 | 109 | 3 | 0 | 0 / 0, 3.3 | 0 / 0, 3.3 | 222 | 8 | 4.9 | 68 | 1 | 4 | 8 | 0 | 0 | 283 ms |
+| `u40-120` | P95 | 109 | 3 | 0 | — | — | 222 | 10 | — | 68 | 1 | 4 | 8 | 0 | 0 | 290 ms |
+| `u20-140` | P75 | 112 | 5 | 0 | 1 / 1, 4.9 | 0 / 1, 3.2 | 220 | 6 | 4.7 | 76 | 1 | 2 | 4 | 0 | 0 | 303 ms |
+| `u20-140` | P90 | 112 | 3 | 0 | 0 / 2, 3.0 | 0 / 1, 3.2 | 220 | 5 | 4.0 | 76 | 1 | 2 | 4 | 0 | 2 | 315 ms |
+| `u20-140` | P95 | 112 | 5 | 1 | — | — | 220 | 7 | — | 76 | 1 | 2 | 4 | 0 | 0 | 323 ms |
+| `heavy-tail` | P75 | 111 | 3 | 1 | 0 / 0, 3.3 | 0 / 0, 3.3 | 232 | 4 | 4.1 | 61 | 0 | 0 | 9 | 0 | 2 | 218 ms |
+| `heavy-tail` | P90 | 111 | 4 | 2 | 1 / 0, 4.9 | 1 / 0, 4.9 | 232 | 3 | 3.5 | 61 | 0 | 0 | 9 | 0 | 0 | 225 ms |
+| `heavy-tail` | P95 | 111 | 3 | 1 | — | — | 232 | 3 | — | 61 | 0 | 1 | 9 | 0 | 4 | 248 ms |
+| `bursty` | P75 | 108 | 3 | 0 | 0 / 0, 3.4 | 0 / 1, 3.3 | 216 | 6 | 5.3 | 64 | 0 | 0 | 12 | 0 | 1 | 270 ms |
+| `bursty` | P90 | 108 | 3 | 1 | 0 / 0, 3.4 | 0 / 0, 3.4 | 216 | 4 | 4.0 | 64 | 0 | 1 | 12 | 0 | 2 | 305 ms |
+| `bursty` | P95 | 108 | 3 | 1 | — | — | 216 | 5 | — | 64 | 0 | 2 | 12 | 0 | 3 | 314 ms |
+| `ramp` | P75 | 108 | 2 | 2 | 0 / 0, 3.4 | 1 / 3, 4.5 | 226 | 7 | 5.4 | 45 | 0 | 2 | 10 | 0 | 0 | 278 ms |
+| `ramp` | P90 | 108 | 2 | 2 | 0 / 0, 3.4 | 0 / 2, 3.1 | 226 | 7 | 5.4 | 45 | 0 | 3 | 10 | 0 | 0 | 311 ms |
+| `ramp` | P95 | 108 | 2 | 4 | — | — | 226 | 6 | — | 45 | 0 | 3 | 10 | 0 | 0 | 321 ms |
+| `loss-stall` | P75 | 110 | 4 | 1 | 0 / 0, 3.3 | 0 / 0, 3.3 | 222 | 8 | 5.2 | 62 | 0 | 0 | 10 | 0 | 2 | 204 ms |
+| `loss-stall` | P90 | 110 | 4 | 1 | 0 / 0, 3.3 | 0 / 0, 3.3 | 222 | 8 | 5.2 | 62 | 0 | 0 | 10 | 0 | 2 | 201 ms |
+| `loss-stall` | P95 | 110 | 4 | 1 | — | — | 222 | 9 | — | 62 | 0 | 0 | 10 | 0 | 2 | 202 ms |
 
 By pattern class, pooled over the six links:
 
@@ -2633,8 +2640,10 @@ On the even links `Delta` is one frame under every variant and the three medians
 
 ## How to repeat
 
-Everything ran from scratch worktrees of the commit. Neither the probe, the module change nor
-the bot is in the repository; this section is what there is to rebuild them from.
+"The overnight run" is repeated with `just net-experiment stage1` (`docs/net-experiment.md`,
+"Commands"), whose runner is in the repository. Everything else ran from scratch worktrees of the
+commit: neither the probe, the module change nor the bot is in the repository, and this section
+is what there is to rebuild them from.
 
 ### Server
 

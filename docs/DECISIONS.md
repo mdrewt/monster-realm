@@ -986,20 +986,23 @@ has the four recorded CI row streams replayed through it). Pure, with the clock 
 injected, so its millisecond bounds are proved on an injected clock and the two-browser tests
 assert only the flow (harness `standards/testing-tdd.md`, Determinism). Off by default because
 the rig rows set for it are not all met and not all run. Measured on the rig's links
-(`docs/remote-timeline.md`, "The overnight run") it draws no recoil at 2,400 stops and 2,400
-turns and holds `Delta` under its bound, and it is over its bound on the first pixel (by 4 to
-10 ms on the even links at 60 Hz and 16 to 55 ms on the uneven ones), on excess stand-stills, on
-compressed moves on the even links at 60 Hz and on the clock on the 20 to 140 ms link at 60 Hz.
-The fifteen-walker rows have not been run, and the tick-era clock playback measured worse than
-the adaptive delay when it was first drawn. The bounds came with a rule (harness spec
-`wr261204-y2`, its kill criterion): a miss on the first pixel, excess stand-stills, recoils, the
-stall rows, compressed moves, the stops at a wall, a turn, a warp or a lock, or the fifteen
-walkers keeps the flag off until the movement design is planned again. Event stamps are no clock samples because
+(`docs/remote-timeline.md`, "The overnight run", "The rows against their bounds") it is within
+its bound on recoils, the stall rows and `Delta`, and as recorded it is over on the first pixel
+(on the even links by less than a frame, with the rig's key at a fixed phase of the frame), on
+excess stand-stills, on compressed moves on the even links at 60 Hz (read from frames, not from
+`why()`) and on the clock on the 20 to 140 ms link at 60 Hz. The fifteen-walker rows have not
+been run, and the tick-era clock playback measured worse than the adaptive delay when it was
+first drawn. The bounds came with a rule (harness spec `wr261204-y2`, its kill criterion): a
+miss on the first pixel, excess stand-stills, recoils, the stall rows, compressed moves, the
+stops at a wall, a turn, a warp or a lock, or the fifteen walkers keeps the flag off until the
+movement design is planned again; a miss on `Delta` or on the clock alone goes back to the game
+owner (decision issue <https://github.com/mdrewt/monster-realm/issues/964> accepted the clock's
+miss on the jittery link at 60 Hz only while no playback read the clock). Event stamps are no clock samples because
 their lateness beside the tick rows' is unmeasured, and one late event would move every remote.
 
 **Rules out.** Turning the flag on by default before the rig's rows for it are recorded, or
-while one of the rows that rule names is over its bound or not run (the first pixel, excess
-stand-stills and compressed moves are over theirs; the fifteen walkers are not run); a
+while one of the rows that rule names is over its bound or not run (as recorded, the first pixel,
+excess stand-stills and compressed moves are over theirs; the fifteen walkers are not run); a
 second implied tile; drawing an implied step from a row that is not held, after a turn, off a
 warp tile or onto a tile that is not walkable; sampling the clock from `move_event` stamps;
 reading a wall clock or the store inside `remoteTimeline.ts`; a millisecond bound on drawn
@@ -1022,9 +1025,8 @@ plan before any run. Two stages, with rules the runner computes: a pilot names t
 variants (a 95th-percentile first pixel at least 10 ms below P95's on every jittery link), and
 only candidates get the expensive paired glitch counts, with a futility rule for leaving a link
 early. A walk window of 11 s, coprime with the 120 s traces, makes 120 walks read 120 distinct
-trace offsets and holds the longest walk of the mix. The first night (run
-`20261214T002101-ca510a9d`) named no candidate: the constant is 95 and no second stage has run
-("Remote interpolation: adaptive delay; hold, except a bounded continued walk").
+trace offsets and holds the longest walk of the mix. The choice it gave is under "Remote
+interpolation: adaptive delay; hold, except a bounded continued walk".
 
 **Why.** Per-walk rows and exact paired counts do not fit the observability stack: its ingest keeps
 allow-listed attributes under a cardinality budget and takes pre-bucketed histograms, and opening
