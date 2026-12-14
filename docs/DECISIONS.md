@@ -987,7 +987,8 @@ injected, so its millisecond bounds are proved on an injected clock and the two-
 assert only the flow (harness `standards/testing-tdd.md`, Determinism). Off by default because
 the rig rows set for it are not all met and not all run. Measured on the rig's links
 (`docs/remote-timeline.md`, "The overnight run", "The rows against their bounds") it is within
-its bound on recoils, the stall rows and `Delta`, and as recorded it is over on the first pixel
+its bound on recoils, the stall rows (the 2.5 s stall by 0.1 ms, on one reading of where its
+withdrawal begins) and `Delta`, and as recorded it is over on the first pixel
 (on the even links by less than a frame, with the rig's key at a fixed phase of the frame), on
 excess stand-stills, on compressed moves on the even links at 60 Hz (read from frames, not from
 `why()`) and on the clock on the 20 to 140 ms link at 60 Hz. The fifteen-walker rows have not
@@ -995,7 +996,9 @@ been run, and the tick-era clock playback measured worse than the adaptive delay
 first drawn. The bounds came with a rule (harness spec `wr261204-y2`, its kill criterion): a
 miss on the first pixel, excess stand-stills, recoils, the stall rows, compressed moves, the
 stops at a wall, a turn, a warp or a lock, or the fifteen walkers keeps the flag off until the
-movement design is planned again; a miss on `Delta` or on the clock alone goes back to the game
+movement design is planned again, and so does the rig differing from the design's modelled
+figures by more than twice on stand-stills or recoils, a comparison that has not been made; a
+miss on `Delta` or on the clock alone goes back to the game
 owner (decision issue <https://github.com/mdrewt/monster-realm/issues/964> accepted the clock's
 miss on the jittery link at 60 Hz only while no playback read the clock). Event stamps are no clock samples because
 their lateness beside the tick rows' is unmeasured, and one late event would move every remote.

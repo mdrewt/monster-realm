@@ -2146,9 +2146,9 @@ owner's machine: an AMD Ryzen 9 9950X under WSL2 that gave the runner 8 logical 
 memory, Node 24.22.3, SpacetimeDB 2.16.1, Playwright 1.65.1. The run directory is
 `~/mr-experiments/20261214T002101-ca510a9d` and is not in the repository.
 
-- **Cells.** 76: the calibration's 4, and stage 1's 72 (`docs/net-experiment.md`, "Stage 1") in 36
-  slots of two. None failed, none stalled and none was restarted: every row is a first attempt.
-- **Cells lost: none.** No cut was applied to the plan.
+- **Cells lost: none.** 76 cells, the calibration's 4 and stage 1's 72
+  (`docs/net-experiment.md`, "Stage 1"); none failed, stalled or was restarted, and no cut was
+  applied to the plan.
 - **Walks.** 7,160 counted (240 of the calibration, 600 presses, 2,400 walks with a turn, 1,000
   stall walks, 160 after a switch, 2,160 of the pilot, 600 of the agreement cells) and 228 warm-up
   walks. No walk is off its plan or aborted, no counted walk has two rows, no page reloaded and no
@@ -2161,8 +2161,8 @@ memory, Node 24.22.3, SpacetimeDB 2.16.1, Playwright 1.65.1. The run directory i
   repository, and the phase of a frame its keydown fell at is not on record. What the phase does
   to a mean is not measured; the figures here are as recorded. If B's frames are in step with
   A's, as that grid suggests, a key fired just after a frame waits longest for B's next one, and
-  a keydown at a uniform phase would be drawn half a frame sooner on average: 8 ms at 60 Hz and
-  17 ms at 30 Hz.
+  a keydown at a uniform phase would be drawn half a frame sooner on average: 8.3 ms at 60 Hz
+  and 16.7 ms at 30 Hz.
 - **Load.** The runner's own samples (`machine.jsonl`, one every 15 s, 1,354 of them): a load
   average of 4.3 at the median, 7.8 at the 95th percentile and 11.6 at most, the CPUs 5.4 % busy
   at the median and 9.7 % at most, 36.7 to 39.8 GiB of memory available. Of the 273,349 messages
@@ -2184,8 +2184,7 @@ again, the P95 build on `c100` at 60 Hz, 60 counted walks a lane:
 
 The two 1-lane runs agree, and the 2-lane run is within every tolerance of them (a long-frame
 share within 1 point, both first-pixel figures within 5 ms, the lateness at most 2 ms above
-theirs). The night ran in 2 lanes: `[5, 6, 7]` and `[2, 3, 4]`, with the host and the runner on
-CPUs 0 and 1.
+theirs). The night ran in 2 lanes.
 
 **Traces and seeds.** A profile cell replays the committed tuning pair of its profile
 (`client/e2e/net-profiles/<profile>-tuning.{up,down}.json`). Every row holds the two files'
@@ -2251,8 +2250,8 @@ The P95 build. "Even links" are none, 100 ms and 150 ms each way; "uneven" are 4
 | Row | Bound | Measured | Result |
 |---|---|---|---|
 | Keydown to B's first pixel, press from rest (y2.8) | Mean at 60 Hz: 40 ms on the local link, 245 ms at 100 ms, 345 ms at 150 ms, 195 ms on each uneven link, with a p95 of 250 ms and 280 ms there. Each 20 ms more at 30 Hz. | 60 Hz: 49.6, 249.5 and 349.7 ms; 224.4 and 249.5 ms, with a p95 of 265.3 and 299.1 ms. 30 Hz: 66.6, 283.2 and 366.4 ms; 231.2 and 257.7 ms, with a p95 of 267.0 and 300.3 ms. | Missed in every cell as recorded; one figure is within its bound, the p95 on 40 to 120 ms at 30 Hz. The even-link misses are 1 to 18 ms, each under one frame, with the key fired at a fixed phase of the frame ("The night"); the uneven-link ones are 16 to 55 ms. |
-| Excess stand-stills of 50 ms or more, a walk (y2.9) | 0 on the even links, 0.2 on 40 to 120 ms, 0.5 on 20 to 140 ms; 0.3 beyond the stall itself in the 1 s stall row. | Even links: 0.005 to 0.025 (1 to 5 walks of 200 in every cell). 40 to 120 ms: 0.275 and 0.405. 20 to 140 ms: 0.400 and 0.510. 1 s stall with the key held, which is taken as the 1 s stall row: 0.02. The two other 1 s rows: 0.98 and 1.01 with the release inside the stall, 1.00 and 1.02 before the turn, one stand a walk that A's own screen does not have. | Missed on the even links, on 40 to 120 ms, and on 20 to 140 ms at 30 Hz. Met on 20 to 140 ms at 60 Hz and in the 1 s stall with the key held. In the two other 1 s rows the one stand a walk is B's stand for the stall itself ("A stalled uplink" below): met when that stand is left out, as the bound's words leave it out, and missed as the excess counts it. |
-| Recoils per 100 stops and per 100 turns (y2.10) | Of 3 px or more: 0 on the even links, 4 on 40 to 120 ms, 5 on 20 to 140 ms. Of a quarter tile or more: 1 and 2 there. None over half a tile outside the 2.5 s stall and the lost release. | The walk with a turn: 0 at the 2,400 stops and the 2,400 turns of the twelve cells, and no backward run anywhere in their walks. The presses: 0 at the 500 stops on the five links with a bound. Among the stall rows, a backward run only in the 2.5 s stall and the lost release. With 250 ms each way, which has no bound: 49 of 100 presses recoil. | Met. |
+| Excess stand-stills of 50 ms or more, a walk (y2.9) | 0 on the even links, 0.2 on 40 to 120 ms, 0.5 on 20 to 140 ms; 0.3 beyond the stall itself in the 1 s stall row. | Even links: 0.005 to 0.025 (1 to 5 walks of 200 in every cell). 40 to 120 ms: 0.275 and 0.405. 20 to 140 ms: 0.400 and 0.510. 1 s stall with the key held, which is taken as the 1 s stall row: 0.02. The two other 1 s rows: 0.98 and 1.01 with the release inside the stall, 1.00 and 1.02 before the turn, one stand a walk that A's own screen does not have. | Missed on the even links, on 40 to 120 ms, and on 20 to 140 ms at 30 Hz. Met on 20 to 140 ms at 60 Hz and in the 1 s stall with the key held. The two other 1 s rows are over 0.3 as the excess counts them; their one stand a walk is B's stand for the stall itself ("A stalled uplink" below). |
+| Recoils per 100 stops and per 100 turns (y2.10) | Of 3 px or more: 0 on the even links, 4 on 40 to 120 ms, 5 on 20 to 140 ms. Of a quarter tile or more: 1 and 2 there. None over half a tile outside the 2.5 s stall and the lost release. | The walk with a turn: 0 at the 2,400 stops and the 2,400 turns of the twelve cells, and no backward run anywhere in their walks. The presses: 0 at the 500 stops on the five links with a bound. The stall rows: the 2.5 s stall and the lost release withdraw one tile in every walk, which y2.11 allows and this row's last clause exempts; in the lost release that withdrawal is a recoil at the stop, 100 of 100. No other stall row has a backward run. With 250 ms each way, which has no bound: 49 of 100 presses recoil. | Met. |
 | The stall rows (y2.11) | 1 s with the key held: nothing withdrawn (0 of 100 walks). 2.5 s, and the lost release: at most one tile withdrawn, beginning no later than 2.3 s after the walker's last accepted input. | 1 s: 0 of 100 at both rates. 2.5 s: one tile, beginning 2,299.9 ms (60 Hz) and 2,266.9 ms (30 Hz) after that input at the latest, and 2,316.9 and 2,300.2 ms after it by B's first frame drawn backward. Lost release: one tile, beginning 2,149.3 and 2,232.6 ms after it at the latest. | Met. The 2.5 s stall is inside its bound by 0.1 ms with the withdrawal's beginning read as "A stalled uplink" below reads it; read as B's first frame drawn backward, 1 and 2 walks of 100 are over, by up to 17 ms. |
 | Compressed moves (y2.12) | At most 45 % of moves on the uneven links, none on the even ones, read from the durations `why()` lists. | Read from B's frames instead. Uneven links: 2.8 to 11.8 % of straight moves. Even links: 1.1 to 1.3 % at 60 Hz and 2.0 to 3.3 % at 30 Hz. | Met on the uneven links. Missed on the even links at 60 Hz. At 30 Hz the even links' share cannot be told from frame phase. |
 | 250 ms each way (y2.14) | Recorded, not gated. | In the tables below. | Recorded. |
@@ -2291,8 +2290,8 @@ keydown.
 - On an uneven link the mean is 16 to 55 ms over its bound. `Delta` is 72 to 74 ms on 40 to 120 ms
   and 111 ms on 20 to 140 ms when the key goes down.
 - With half a frame taken off every mean (the reading of "The night"; not a measurement), five
-  cells are over the bound on the mean: both uneven links at 60 Hz, by 21 and 46 ms, 20 to 140 ms at 30 Hz
-  by 26 ms, the local link at 60 Hz by 1 ms and 100 ms at 30 Hz by 2 ms.
+  cells are over the bound on the mean: both uneven links at 60 Hz, by 21 and 46 ms, 20 to
+  140 ms at 30 Hz by 26 ms, the local link at 60 Hz by 1.3 ms and 100 ms at 30 Hz by 1.5 ms.
 - With 250 ms each way every one of the 100 presses is drawn past its last tile, and 49 recoil by
   3 px or more: the walker has stopped before B learns of it. No press on another link is drawn
   past its tile.
@@ -2446,9 +2445,10 @@ left it.
 | 20 to 140 ms | 30 Hz | 20 | 135 s | 0.0 s | 3,077 | −11.6 ms | −1.4 ms | ±33.3 ms | met | 0.0 s | 114.6 ms | ≤ 130.0 ms | met |
 
 In seven cells the clock is within a frame from 15.0 to 15.3 s after the switch and for the rest
-of the cell; the eighth never leaves the bound. These cells end 134 to 141 s after the switch.
-`wr261204-p`'s cells ran for 60 to 200 walks, and on the uneven links at 60 Hz they left the
-bound again at times later than that. `Delta` is within its bound from 17.5 s at the latest.
+of the cell, 134 to 141 s; the eighth never leaves the bound. `wr261204-p`'s after-join cells
+on the uneven links at 60 Hz left the bound again after their first return, two of the three
+20 to 140 ms runs inside that length (run 2 until 51.6 s, run 1 from 110 s); none of these eight
+cells does. `Delta` is within its bound from 17.5 s at the latest.
 
 ### A stalled uplink
 
