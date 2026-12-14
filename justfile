@@ -27,8 +27,10 @@ typecheck:
 # the justfile's own recipes), then the tester guards' own fixture batteries (.claude/hooks), each
 # held to a fixture floor.
 # `node --test` exits 0 on a zero-test file, an all-skip file, or a failure followed by
-# process.exit(0), so each door also checks the file count, parses the summary (unparsed = fatal),
-# requires fail=0 and pass >= floor. Re-derive a floor after adding or removing a test.
+# process.exit(0), so each door also requires at least one file (with nullglob an empty glob would
+# leave a bare `node --test` to discover files by its own patterns), parses the summary (unparsed =
+# fatal), and requires fail=0 and pass >= floor; the floor is what catches a test file that drops
+# out. Re-derive a floor after removing tests.
 test:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -48,10 +50,10 @@ test:
     cargo nextest run --workspace --no-default-features --features monster-realm-module/dev_issuers -E 'package(monster-realm-module) & test(/acs6_enforcing/)'
     cargo test --doc --workspace
     door() {
-        local label=$1 want=$2 floor=$3 out pass fail
-        shift 3
-        if [ "$#" -ne "$want" ]; then
-            echo "$label: expected $want test files, found $#: $*" >&2
+        local label=$1 floor=$2 out pass fail
+        shift 2
+        if [ "$#" -eq 0 ]; then
+            echo "$label: no test files matched" >&2
             exit 1
         fi
         out="$(mktemp)"
@@ -68,10 +70,10 @@ test:
         fi
     }
     shopt -s nullglob
-    door "ops node suites" 7 141 ops/observability/relay/*.test.mjs ops/observability/checks/stack-config-checks.test.mjs
-    door "scripts node suites" 10 251 scripts/*.test.mjs
-    door "net-experiment node suites" 7 217 scripts/net-experiment/*.test.mjs
-    door "justfile node suite" 1 56 justfile.test.mjs
+    door "ops node suites" 141 ops/observability/relay/*.test.mjs ops/observability/checks/stack-config-checks.test.mjs
+    door "scripts node suites" 251 scripts/*.test.mjs
+    door "net-experiment node suites" 217 scripts/net-experiment/*.test.mjs
+    door "justfile node suite" 56 justfile.test.mjs
     guard() {
         local hook=$1 ok=$2 floor=$3 out n
         out="$(CLAUDE_PROJECT_DIR="$PWD" node "$hook" --selftest 2>&1)" || { echo "$out" >&2; exit 1; }
