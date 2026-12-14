@@ -887,9 +887,13 @@ adapts per character from a jitter estimate that ignores intervals longer than t
 not to notice: with the `held` gate below, 3 of 788 stops on the uneven links were still drawn
 past their tile, by up to 0.4 tile (`docs/remote-timeline.md`, "A release is sent"), and a little
 more lead should let more of those final rows arrive in time (an inference; the buffer's effect
-is not measured). The server-clock playback that replaces this delay keeps the buffer, and a
-paired experiment chooses its lateness percentile (P75, P90 or P95; harness spec
-`wr261204-y3`). The store keeps one snapshot per position: a row
+is not measured). The server-clock playback that replaces this delay keeps the buffer. Its
+lateness percentile, `DELTA_PERCENTILE`, is 95, kept by the pilot of the overnight experiment
+(2026-12-14, run `20261214T002101-ca510a9d`; harness spec `wr261204-y3`): against P95, P75
+lowers the 95th-percentile first pixel by 10 ms or more on four of the six jittery links (by 16
+to 151 ms) and P90 on two (by 17 and 134 ms), neither moves it by 1 ms on `bursty` or
+`loss-stall`, and a lower percentile is taken only when it gains 10 ms on all six
+(`docs/remote-timeline.md`, "The overnight run"). The store keeps one snapshot per position: a row
 update on the same tile replaces the row and is neither a snapshot nor a jitter sample. At the
 newest snapshot a remote holds position, with one exception: a remote whose last two position
 changes were the same one-tile step, at most three steps apart, the newer at most three steps ago,
@@ -981,19 +985,35 @@ when wrong is one tile walked back (`docs/remote-timeline.md`, "The watcher: bui
 has the four recorded CI row streams replayed through it). Pure, with the clock and the feed
 injected, so its millisecond bounds are proved on an injected clock and the two-browser tests
 assert only the flow (harness `standards/testing-tdd.md`, Determinism). Off by default because
-nothing about it is measured on a link: the rig rows that bound first pixel, stand-stills,
-recoils, stalls and `Delta` under it have not been run, and the tick-era clock playback measured
-worse than the adaptive delay when it was first drawn. Event stamps are no clock samples because
+the rig rows set for it are not all met and not all run. Measured on the rig's links
+(`docs/remote-timeline.md`, "The overnight run", "The rows against their bounds") it is within
+its bound on recoils, the stall rows (the 2.5 s stall by 0.1 ms, on one reading of where its
+withdrawal begins) and `Delta`, and as recorded it is over on the first pixel
+(on the even links by less than a frame, with the rig's key at a fixed phase of the frame), on
+excess stand-stills, on compressed moves on the even links at 60 Hz (read from frames, not from
+`why()`) and on the clock on the 20 to 140 ms link at 60 Hz. The fifteen-walker rows have not
+been run, and the tick-era clock playback measured worse than the adaptive delay when it was
+first drawn. The bounds came with a rule (harness spec `wr261204-y2`, its kill criterion): a
+miss on the first pixel, excess stand-stills, recoils, the stall rows, compressed moves, the
+stops at a wall, a turn, a warp or a lock, or the fifteen walkers keeps the flag off until the
+movement design is planned again, and so does the rig differing from the design's modelled
+figures by more than twice on stand-stills or recoils, a comparison that has not been made; a
+miss on `Delta` or on the clock alone goes back to the game
+owner (decision issue <https://github.com/mdrewt/monster-realm/issues/964> accepted the clock's
+miss on the jittery link at 60 Hz only while no playback read the clock). Event stamps are no clock samples because
 their lateness beside the tick rows' is unmeasured, and one late event would move every remote.
 
-**Rules out.** Turning the flag on by default before the rig's rows for it are recorded; a
+**Rules out.** Turning the flag on by default before the rig's rows for it are recorded, or
+while one of the rows that rule names is over its bound or not run (as recorded, the first pixel,
+excess stand-stills and compressed moves are over theirs; the fifteen walkers are not run); a
 second implied tile; drawing an implied step from a row that is not held, after a turn, off a
 warp tile or onto a tile that is not walkable; sampling the clock from `move_event` stamps;
 reading a wall clock or the store inside `remoteTimeline.ts`; a millisecond bound on drawn
 motion asserted in a browser test.
 
-The module's rules and what is not measured: `docs/remote-timeline.md` "The watcher: built, not
-in use"; the wiring: `ARCHITECTURE.md` "Rendering".
+The module's rules: `docs/remote-timeline.md` "The watcher: built, not in use"; its rows on a
+link: "The overnight run"; what is not measured: "Not measured"; the wiring: `ARCHITECTURE.md`
+"Rendering".
 
 ## `DELTA_PERCENTILE` is chosen by an overnight experiment whose only record is a run directory outside the repository
 
@@ -1008,7 +1028,8 @@ plan before any run. Two stages, with rules the runner computes: a pilot names t
 variants (a 95th-percentile first pixel at least 10 ms below P95's on every jittery link), and
 only candidates get the expensive paired glitch counts, with a futility rule for leaving a link
 early. A walk window of 11 s, coprime with the 120 s traces, makes 120 walks read 120 distinct
-trace offsets and holds the longest walk of the mix.
+trace offsets and holds the longest walk of the mix. The choice it gave is under "Remote
+interpolation: adaptive delay; hold, except a bounded continued walk".
 
 **Why.** Per-walk rows and exact paired counts do not fit the observability stack: its ingest keeps
 allow-listed attributes under a cardinality budget and takes pre-bucketed histograms, and opening
