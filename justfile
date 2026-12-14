@@ -23,9 +23,9 @@ lint:
 typecheck:
     cargo check --workspace --all-targets
 
-# Rust tests, then three fail-closed node:test doors (ops observability suites, scripts/ tooling,
-# the justfile's own recipes), then the tester guards' own fixture batteries (.claude/hooks), each
-# held to a fixture floor.
+# Rust tests, then four fail-closed node:test doors (ops observability suites, scripts/ tooling,
+# the net-experiment suites, the justfile's own recipes), then the tester guards' own fixture
+# batteries (.claude/hooks), each held to a fixture floor.
 # `node --test` exits 0 on a zero-test file, an all-skip file, or a failure followed by
 # process.exit(0), so each door also requires at least one file (with nullglob an empty glob would
 # leave a bare `node --test` to discover files by its own patterns), parses the summary (unparsed =
