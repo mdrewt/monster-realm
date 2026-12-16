@@ -1802,10 +1802,9 @@ under either publication; what changes is when a row first says `held`.
 The stand after the first step is the cost. The second step is accepted at its slot less the
 sender's lead, and its row is written up to one tick (200 ms) later; the watcher can draw it from
 about 10 ms before that write (the flat buffer, 10 ms in this model, with a lateness near
-`Delta`). With no lead (a
-local link) the stand is 0 to 190 ms, about 90 ms on average, and 50 ms or more in about three
-walks of four; with a lead of 100 ms it is 50 ms or more in about one walk of five. Under the
-build's rule the same model gives no stand there.
+`Delta`). With no lead (a local link) the stand is 0 to 190 ms, about 90 ms on average, and 50 ms
+or more in about three walks of four; with a lead of 100 ms it is 50 ms or more in about one walk
+of five. Under the build's rule the same model gives no stand there.
 
 **What it means for the watcher.** A run's stop is published under both rules, so the watcher
 needs its stop rule either way, and the module is the same code under both: a tap is the case "no
@@ -1831,10 +1830,10 @@ the slot it begins on (`from`, `from_slot_ms`) and the character's facing before
 What it draws, at one render time for every remote:
 
 - **The render time** is the server-time estimate less `Delta` less the flat buffer of 20 ms
-  (`renderTarget`, `INTERP_FLAT_BUFFER_MS`; movement design ruling M10). It never decreases. It runs at 0.9 of wall time while ahead of that target
-  and at 1/0.9 while behind, never crossing it; a target more than a step ahead is taken at once.
-  While a compressed move is on screen the upper rate is wall speed, so the two speed-ups never
-  stack.
+  (`renderTarget`, `INTERP_FLAT_BUFFER_MS`; movement design ruling M10). It never decreases. It
+  runs at 0.9 of wall time while ahead of that target and at 1/0.9 while behind, never crossing
+  it; a target more than a step ahead is taken at once. While a compressed move is on screen the
+  upper rate is wall speed, so the two speed-ups never stack.
 - **A known move** starts at the latest of its slot, the end of the move before it and the render
   time of the first frame after it became known. One that starts late is drawn over 0.9 of its
   duration (a step in 180 ms, a turn in 135 ms).

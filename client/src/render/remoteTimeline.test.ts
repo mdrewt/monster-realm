@@ -205,7 +205,7 @@ describe('renderTarget and RenderClock: the render time', () => {
     expect(byDefault.renderTimeMs).toBe(noBuffer.renderTimeMs - 20);
   });
 
-  it('a 10 ms buffer targets exactly 10 ms behind a 0 ms buffer [wr261204-y2.21]', () => {
+  it('a 10 ms buffer targets exactly 10 ms behind a 0 ms buffer, and the default target is s − d − 20 [wr261204-y2.21]', () => {
     fc.assert(
       fc.property(
         fc.integer({ min: -1_000_000, max: 1_000_000 }),

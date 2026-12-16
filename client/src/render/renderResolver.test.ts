@@ -848,7 +848,7 @@ describe('11r-f resolver wiring + evolving-D (ADR-0171)', () => {
       maxDelta = Math.max(maxDelta, Math.abs(xs[i]! - xs[i - 1]!));
     }
     // <= 0.08 tile per 16 ms frame. Today the resume frame moves ~0.90 tile in one
-    // frame (delay clamped to 500 → renderTime 5512 → a = 0.9024 on the raw span).
+    // frame (delay clamped to 500 → renderTime 5500 → a = 0.9 on the raw span).
     expect(maxDelta).toBeLessThanOrEqual(FRAME_MS / STEP_MS + 1e-9);
 
     // and the transition completes inside one step (+ one frame of sampling slack)
@@ -2099,9 +2099,10 @@ describe('np-a remote continuation and slew (real store into the resolver)', () 
 
   it('a burst of steps followed by a late step never draws it backward, not even by a jump to the target [np-a.6]', () => {
     // First sight (0,0) at 0, then East steps to x = 1..7 arriving at 1442, 1852, four at 3516
-    // (one burst) and 3908; 18 ms frames from 1006. Estimate: 26.25 after 1852 (410 ms), the
-    // burst's first step gated (1664 ms), then three 0 ms samples: 47.97, 66.97, 83.60 (delay
-    // 387.2 with the 20 ms flat buffer). The burst leaves the ring [3,4,5,6], all stamped 3516;
+    // (one burst) and 3908; 18 ms frames from 1006, so one frame falls in [3903.2, 3908): after
+    // the render clock reaches 3516 and before the 3908 step arrives (the 3904 frame).
+    // Estimate: 26.25 after 1852 (410 ms), the burst's first step gated (1664 ms), then three
+    // 0 ms samples: 47.97, 66.97, 83.60 (delay 387.2 with the 20 ms flat buffer). The burst leaves the ring [3,4,5,6], all stamped 3516;
     // the render clock clamps to the oldest snapshot (3) until it reaches 3516 at 3903.2, when
     // the target (6, continued) is 2+ tiles ahead and the remote is drawn at it (6.004 at 3904).
     // The step at 3908 evicts 3 and moves the estimate to 97.15 (delay 414.3): at 3922 the render
@@ -3041,7 +3042,7 @@ describe('whyRemote: the branch, delay and last cause of each remote drawn', () 
 
   it('a branch change over the same store entry is caused by the clock [wr261204-v.4]', () => {
     // No row after 1200: the 1310 and 1500 frames read the 1300 frame's entry. At 1500 the
-    // render clock (1300) is past the newest row: held on (6,5).
+    // render clock (1280) is past the newest row: held on (6,5).
     const { store, resolver, stepped } = standThenStep();
     frame(resolver, store, 1310, MOVER);
     const held = frame(resolver, store, 1500, MOVER);
@@ -3399,7 +3400,7 @@ describe('record and replay through a fresh store and resolver', () => {
   }
 
   /** The turn in place: a same-tile row facing South on (5,0), while MOVER, left behind by the
-   *  burst, is still walked East toward that tile (drawn at about x 4.31). */
+   *  burst, is still walked East toward that tile (drawn at about x 4.26). */
   const TURN_AT = 2150;
   /** A position row (4,0) that tooth (b) moves 40 ms later. */
   const SHIFT_AT = 1660;

@@ -87,20 +87,19 @@ export const INTERP_DELAY_STEPS = 1.0;
 
 /** Multiplier applied to the jitter estimate to derive extra delay.
  *  WHAT: delay = base + INTERP_FLAT_BUFFER_MS + JITTER_COEFF × jitterMs.
- *  WHY 2.0: a 1-tick burst (jitter ≈ STEP_MS = 200 ms) → +400 ms extra → 600 ms
+ *  WHY 2.0: a 1-tick burst (jitter ≈ STEP_MS = 200 ms) → +400 ms extra → 620 ms
  *  total, which is above MAX_DELAY_STEPS×STEP_MS so the MAX clamp applies (500 ms).
- *  At moderate jitter (50 ms) → +100 ms → 310 ms — enough to bracket pre-burst. */
+ *  At moderate jitter (50 ms) → +100 ms → 320 ms — enough to bracket pre-burst. */
 export const INTERP_JITTER_COEFF = 2.0;
 
 /** Flat buffer added to every adaptive delay, in ms (before the clamps).
  *  WHAT: delay = base + INTERP_FLAT_BUFFER_MS + JITTER_COEFF × jitterMs. The legacy two-snapshot
  *  path (`interpDelayMs`, a character with no snapshot ring) does not add it.
  *  The watcher's render time (`renderTarget`, render/remoteTimeline.ts) subtracts the same buffer.
- *  WHY 20: more lead lets more of a remote's rows arrive before they are drawn (an inference: with
- *  the `held` gate, 3 of 788 stops on the uneven links were still drawn past their tile,
- *  docs/remote-timeline.md, "A release is sent"), and 20 ms is too small to notice. Set by the
- *  operator (movement design ruling M10); the three-arm night of the harness spec's wr261204-z1
- *  measures its effect. */
+ *  WHY 20: set by the operator to give a remote's rows more time to arrive before they are drawn
+ *  (an inference: with the `held` gate, 3 of 788 stops on the uneven links were still drawn past
+ *  their tile, docs/remote-timeline.md, "A release is sent"); its effect is unmeasured. The reason
+ *  is recorded in docs/DECISIONS.md, "Remote interpolation". */
 export const INTERP_FLAT_BUFFER_MS = 20;
 
 /** Minimum adaptive delay in STEP_MS multiples.
