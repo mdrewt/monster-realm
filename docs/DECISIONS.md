@@ -357,17 +357,18 @@ queue and the ack from its own `character` row.
 The module holds two ways to apply an input, behind `game_core::MOVE_APPLY`, and runs `Accept`
 (decision issue <https://github.com/mdrewt/monster-realm/issues/977>). Under `Accept` the reducer
 that accepts an input applies it to private walk state on
-the same row and dates it (`game_core::next_slot`; a held step, a `Step` input, by
-`game_core::next_held_slot`, which dates one arriving more than `ALLOW_MS` late up to `ALLOW_MS`
-before its arrival, falling to none at 250 ms late: ruling M9, operator, 2026-12-15, in session,
-after 290 of the first overnight run's 323 uneven-link stand-stills traced to gaps in this
-dating; a press keeps the allowance alone, since back-dating presses too drew 65 % of tapped
-steps compressed in a replay of the watcher; an arrival through a warp or a relocation ends a
-continuation), a warp is taken within `EFFECT_LEAD_MS` of
+the same row and dates it (`game_core::next_slot`, and `game_core::next_held_slot` for a held
+step), a warp is taken within `EFFECT_LEAD_MS` of
 its step's slot, the range checks and a disconnect read the private tile, and the tick only
 publishes (decision issue <https://github.com/mdrewt/monster-realm/issues/954>, rulings M3, M4
-and M7). Under `Tick` the tick applies one queued input per character, as above. The client's
-default sender sends a held walk's steps at the end of its own slide (`VITE_MR_MOVE_SENDER`
+and M7). A held step (a `Step` input) in the previous step's direction that arrives more than
+`ALLOW_MS` after that step's end is dated up to `ALLOW_MS` before its arrival, never before that
+end, the back-dating falling to none at 250 ms late (ruling M9, operator, 2026-12-15, in
+session): 290 of the first overnight run's 323 uneven-link stand-stills traced to gaps this
+dating left. A press keeps `ALLOW_MS` alone, since back-dating presses too drew 65 % of tapped
+steps compressed in a replay of the watcher. An arrival through a warp or a relocation ends the
+walk, so the step after it continues nothing. Under `Tick` the tick applies one queued input per
+character, as above. The client's default sender sends a held walk's steps at the end of its own slide (`VITE_MR_MOVE_SENDER`
 unset or `cadence`; `ack` selects the ack-paced sender). Run together, the two draw no walk
 past its corner and take the walker's own stand-stills on a jittery link from 5.1 to 7.6 a walk
 to one, but the tick then samples moves that arrive on the client's clock, and a watcher on the

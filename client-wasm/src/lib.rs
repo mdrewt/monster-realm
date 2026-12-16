@@ -255,8 +255,9 @@ pub fn too_early_ms() -> u32 {
     game_core::TOO_EARLY_MS as u32
 }
 
-/// The server's dating rule (`game_core::next_slot`): the start, in server ms, of the slot of
-/// move `this` accepted at `now_ms` after the slot `prev` (`null` when no move came before).
+/// The server's dating rule for every input but a held step (`game_core::next_slot`): the start,
+/// in server ms, of the slot of move `this` accepted at `now_ms` after the slot `prev` (`null`
+/// when no move came before).
 ///
 /// # Errors
 /// Returns a JS error if `prev` or `this` is not valid, and the string `"too early"` when the

@@ -487,7 +487,7 @@ pub fn next_slot(prev: Option<Slot>, this: MoveKind, now_ms: i64) -> Result<i64,
 /// arrives `late` ms after the previous slot's end is dated up to `ALLOW_MS` before its arrival,
 /// never before that end: up to `ALLOW_MS` late it starts at the end, as `next_slot` dates it;
 /// later it keeps all but `ALLOW_MS` of its gap; past `LATE_STEP_SPAN_MS` late the back-dating
-/// falls by a ms a ms, to none at `LATE_STEP_SPAN_MS + ALLOW_MS`. The start never jumps as the
+/// falls by 1 ms for each ms later, to none at `LATE_STEP_SPAN_MS + ALLOW_MS`. The start never jumps as the
 /// arrival moves. Every other move is dated as `next_slot` dates it, with the same filter and
 /// the same refusal.
 ///
@@ -4996,7 +4996,7 @@ mod tests {
 
         /// One ms past the allowance a pressed continuation is dated and stamped at its accept time.
         #[test]
-        fn a_dated_continuation_51_ms_late_is_dated_and_stamped_now_wr261204_x2_1() {
+        fn a_dated_pressed_continuation_51_ms_late_is_dated_and_stamped_now_wr261204_x2_1() {
             let now = PREV_END + 51;
             let got = dated(
                 walking_at(2, 1, E, PREV_START),

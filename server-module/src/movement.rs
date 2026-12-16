@@ -233,9 +233,10 @@ fn arrive(
     intent.held = None;
     close_ledger(&mut intent);
     intent.pending_effect = None;
-    // The latest slot keeps its start and end, but the step after the arrival continues no
-    // walk: it is dated when it arrives, not after that slot. The slot stays a move, so the
-    // moves still ahead are counted as before.
+    // The latest slot keeps its start and end, but no step continues it: the step after the
+    // arrival is dated at the later of that slot's end and its own arrival. The slot is still a
+    // move, so `moves_ahead` counts it. `input_event` reads this kind only under a hold, which
+    // the arrival has just ended.
     if intent.prev_kind.is_some() {
         intent.prev_kind = Some(MoveKind::Jump);
     }
@@ -1086,7 +1087,7 @@ fn owed_warp(intent: &MoveIntent) -> Option<(u32, TilePos)> {
 /// Refused, and what the call wrote is rolled back with it: `"relocating"` while a relocation waits for the tick,
 /// `"effect pending"` while a warp or a countdown the latest step owes is not due yet,
 /// `"too early"` when the
-/// move's slot would start more than `TOO_EARLY_MS` ahead (`game_core::next_slot`),
+/// move's slot would start more than `TOO_EARLY_MS` ahead (`game_core::apply_move_dated`),
 /// `"no character"` when the row's character is gone, and the map error of a zone with no map.
 ///
 /// A warp that is due is taken here and this input is spent on it: it was aimed from the tile

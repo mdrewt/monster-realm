@@ -1235,7 +1235,8 @@ last key up.
 
 The module holds two ways to apply a movement input. The build runs `MOVE_APPLY = Accept`: the
 reducer call that accepts an input applies it and dates it into a slot
-(`game_core::next_slot`, or `next_held_slot` for a held step), and the tick publishes the result (`ARCHITECTURE.md`, "Movement").
+(`game_core::next_slot`, or `next_held_slot` for a held step), and the tick publishes the result
+(`ARCHITECTURE.md`, "Movement").
 Under `MOVE_APPLY = Tick` the tick applies one queued input per character. This section is the
 two modes compared with a client that sends one step at a time: the extended probe's walk with a
 turn, with the base build (`14f936cb`)

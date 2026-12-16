@@ -314,8 +314,11 @@ let unsettledInputs = 0;
 /** One own input the server has been sent on this connection. */
 interface SentMove {
   readonly kind: WasmMoveKind;
-  /** Whether the input was a held step (`{ Step }`), which the server dates by its own rule. */
-  readonly held: boolean;
+  /** Whether the input was a `{ Step }`, which the server dates by `next_held_slot`. */
+  readonly stepInput: boolean;
+  /** Whether it is the first input sent after a zone switch: the server's arrival left the slot
+   *  before it continued by no step. */
+  readonly afterArrival: boolean;
   readonly durMs: number;
   readonly sentAt: number;
   settledAt: number | undefined;
@@ -323,6 +326,8 @@ interface SentMove {
 let sentMoves: SentMove[] = [];
 // The slot the server is estimated to have given the newest input that has left `sentMoves`.
 let leadBase: WasmSlot | null = null;
+// Whether a zone switch was committed since the last input sent.
+let arrivedSinceSend = false;
 // The smallest round trip of a settled movement call on this connection.
 let smallestRoundTrip: number | undefined;
 // A press that could not go when it was made (a warp awaited, a zone switch held, the lead too
@@ -378,9 +383,12 @@ function estimatedSlot(prev: WasmSlot | null, move: SentMove, half: number): Was
   const accepted = Math.floor(
     move.settledAt !== undefined ? move.settledAt - half : move.sentAt + half,
   );
+  // The server's arrival keeps the slot it ends but makes it one no step continues.
+  const before: WasmSlot | null =
+    move.afterArrival && prev !== null ? { ...prev, kind: 'Jump' } : prev;
   try {
-    const date = move.held ? next_held_slot : next_slot;
-    const start = Number(date(prev, move.kind, BigInt(accepted)));
+    const date = move.stepInput ? next_held_slot : next_slot;
+    const start = Number(date(before, move.kind, BigInt(accepted)));
     return { start_ms: start, dur_ms: move.durMs, kind: move.kind };
   } catch {
     return prev;
@@ -486,15 +494,16 @@ function sendDated(p: DatedPredictor, input: WasmMoveInput, now: number, replay:
   )
     warpAwaitedUntil = slot.start_ms + slot.dur_ms + WARP_WAIT_MS;
   const gen = senderGen;
-  const held = typeof input === 'object' && 'Step' in input;
   const move: SentMove = {
     kind: slot.kind,
-    held,
+    stepInput: isStep,
+    afterArrival: arrivedSinceSend,
     durMs: slot.dur_ms,
     sentAt: now,
     settledAt: undefined,
   };
   sentMoves.push(move);
+  arrivedSinceSend = false;
   const oldest = sentMoves.length > LEAD_LOG_LEN ? sentMoves.shift() : undefined;
   if (oldest !== undefined)
     leadBase = estimatedSlot(leadBase, oldest, (smallestRoundTrip ?? 0) / 2);
@@ -592,6 +601,7 @@ export function resetSenderForReconnect(sameIdentity: boolean): void {
   unsettledInputs = 0;
   sentMoves = [];
   leadBase = null;
+  arrivedSinceSend = false;
   smallestRoundTrip = undefined;
   keptPress = undefined;
   warpAwaitedUntil = Number.NEGATIVE_INFINITY;
@@ -737,6 +747,7 @@ function commitZoneSwitch(newZoneId: number): void {
     const heldSnapshot = held.snapshot();
     resetPredictionState();
     held.restore(heldSnapshot);
+    arrivedSinceSend = true;
     zoneSyncFailureCount = 0; // success: reset streak
     // emit the zone-change event ONLY on the success path, after set_active_zone.
     eventRing.push(makeZoneChange(fromZone, newZoneId));
