@@ -100,6 +100,8 @@ export const HIDDEN_TYPES = [
   'TradeOfferReaperSchedule',
   'RecheckSchedule', // whose account is about to be asked about again
   'WorldCheckBudget',
+  'WorldEgress', // the address the account service saw the world's requests leave from
+  'HostCheckSchedule', // the tick of the host's own account check, and when it last succeeded
 ].map((type) => ({ type, allowedIn: [] }));
 
 // ---------------------------------------------------------------------------
@@ -674,7 +676,36 @@ export function teeth() {
   expectP('T24 baseline lists a removed procedure', cleanP, 'missing=[gone]', {
     base: { ...pBase, gone: { args: [], returns: 'unit()' } },
   });
-  return { count: 25, bad };
+
+  // The real HIDDEN_TYPES list hides the world's egress and host-check schedule rows: an
+  // accessor reaching either fails (B type).
+  const scheduleTypes = [
+    FX_TYPES,
+    'export const WorldEgress = __t.object("WorldEgress", {\n  family: __t.u8(),\n  address: __t.string(),\n  confirmedAtMs: __t.i64(),\n});',
+    'export const HostCheckSchedule = __t.object("HostCheckSchedule", {\n  scheduledId: __t.u64(),\n  scheduledAt: __t.scheduleAt(),\n  lastSuccessMs: __t.option(__t.i64()),\n});',
+  ].join('\n');
+  for (const [label, type] of [
+    ['T25 a public row reaching WorldEgress', 'WorldEgress'],
+    ['T26 a public row reaching HostCheckSchedule', 'HostCheckSchedule'],
+  ]) {
+    const rows = {
+      ...clean,
+      offer: fxRow(`  get e() { return ${type}; },`, `import { ${type} } from "./types";`),
+    };
+    const f = analyze({
+      accessors: new Map(Object.entries(rows)),
+      typesSrc: scheduleTypes,
+      indexSrc: fxIndex(Object.keys(rows)),
+      allowlist: Object.keys(rows),
+      hiddenFields: [],
+      hiddenTypes: HIDDEN_TYPES,
+    }).failures;
+    const needle = `offer reaches hidden type '${type}'`;
+    if (!f.some((x) => x.includes(needle))) {
+      bad.push(`${label}: expected ${needle}, got [${f.join(' | ')}]`);
+    }
+  }
+  return { count: 27, bad };
 }
 
 // ---------------------------------------------------------------------------
