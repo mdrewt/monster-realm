@@ -487,8 +487,8 @@ pub fn next_slot(prev: Option<Slot>, this: MoveKind, now_ms: i64) -> Result<i64,
 /// arrives `late` ms after the previous slot's end is dated up to `ALLOW_MS` before its arrival,
 /// never before that end: up to `ALLOW_MS` late it starts at the end, as `next_slot` dates it;
 /// later it keeps all but `ALLOW_MS` of its gap; past `LATE_STEP_SPAN_MS` late the back-dating
-/// falls by 1 ms for each ms later, to none at `LATE_STEP_SPAN_MS + ALLOW_MS`. The start never jumps as the
-/// arrival moves. Every other move is dated as `next_slot` dates it, with the same filter and
+/// falls by 1 ms for each ms later, to none at `LATE_STEP_SPAN_MS + ALLOW_MS`. The start never
+/// jumps as the arrival moves. Every other move is dated as `next_slot` dates it, with the same filter and
 /// the same refusal.
 ///
 /// # Errors

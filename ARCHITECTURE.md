@@ -414,7 +414,7 @@ direction that arrives up to `ALLOW_MS` (50 ms) after the previous slot's end st
 a held one that arrives later is dated up to `ALLOW_MS` before its arrival and never before that
 end, the back-dating falling to none between `LATE_STEP_SPAN_MS` (200 ms) and 250 ms late; any
 other move starts at the later of that end and now. An arrival through a warp or a relocation
-keeps the latest slot's start and end but ends the walk's continuation, so the step after it
+keeps the latest slot's end but ends the walk's continuation, so the step after it
 starts at the later of that end and now. A slot that would start more than
 `TOO_EARLY_MS` (550 ms) ahead is refused `"too early"`, and an input sent while a relocation
 waits `"relocating"`. The step's encounter countdown runs in that call, after the Quality Time
