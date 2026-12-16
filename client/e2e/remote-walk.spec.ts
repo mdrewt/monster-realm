@@ -104,12 +104,23 @@ const REST_FRAMES = 10;
  * Read by the walker's WebSocket route on every message the page sends: when set, a step is
  * held in `heldWalkerSends` instead of reaching the server, and any other message waits behind
  * a held step. Rows from the server reach the walker as they arrive. The held walk sets it, and
- * a walker-page observer releases one held step on each of the walker's own same-tile Idle
- * rows, so the step lands on the server just after the tick that wrote that row. A fixed delay
- * cannot give this stream: the walker's frame time adds to it, so on a slow machine a step
- * misses two ticks and arrives a whole continuation window after the one before.
+ * a walker-page observer releases one held step `RELEASE_DELAY_MS` after each of the walker's
+ * own same-tile Idle rows, so the step lands on the server between 50 ms and one step after the
+ * tick that wrote that row. The observer waits for the Idle row rather than a timer alone: a
+ * timer alone adds the walker's frame time, so on a slow machine a step misses two ticks and
+ * arrives a whole continuation window after the one before.
  */
 let holdWalkerSends = false;
+
+/**
+ * How long the held walk's observer waits, after it decides to release a held step, before it
+ * releases it, in ms. The server dates a held step that reaches it soon after the tick that wrote
+ * the walker's Idle row up to 50 ms (ALLOW_MS, game-core world.rs) before its arrival, so the step
+ * must arrive more than 50 ms after that tick for the tick that publishes it to still find it
+ * walking, and less than one step (200 ms) after it for the next tick to publish it. This wait,
+ * plus the observer's frame and the release's trip to the server, lands it between the two.
+ */
+const RELEASE_DELAY_MS = 100;
 
 /** The reducer a step calls. The SDK's CallReducer frame carries the name as text. */
 const STEP_REDUCER = 'enqueue_move';
@@ -523,17 +534,22 @@ test.describe
 
     test('with a step every other tick and an Idle row between steps, the remote is drawn on the walk`s tiles in order and comes to rest on the last tile [np-a.9]', async () => {
       // The walker's steps are held for the whole walk. Once per walker frame the observer
-      // releases one step, while the walker has sent a step it has not released and the walker's
-      // own row is an Idle row that no release has used. With one step in flight the client
-      // sends its next step only after the row acknowledging the previous one arrives, and the
-      // tick that drained that step wrote it with action Walking; a held step cannot reach the
-      // server, so only the next tick, finding the queue empty, writes Idle. A row that is
-      // Idle and unused when the step goes out releases it at once: the press at the standing
-      // start (the row is Idle at rest) and the step after a turn in place (the turn's row is
-      // Idle). Once two held replies have made the link measure slow (`frameLoopMaySend` in
-      // shell/movement.ts) the client sends a step behind the unanswered one, while the row is
-      // still the Idle row that released that one. That step waits for the next Idle row, so
-      // from there the walker has two steps in flight and each still misses exactly one tick.
+      // decides to release one step, while the walker has sent a step it has not released and
+      // the walker's own row is an Idle row that no release has used, and releases it
+      // RELEASE_DELAY_MS later. The server dates a held step that reaches it soon after the
+      // tick that wrote that Idle row up to 50 ms before its arrival, so the step must arrive
+      // more than 50 ms after that tick for the tick that publishes it to still find it
+      // walking; it arrives within one step of that tick, so the next tick publishes it. With
+      // one step in flight the client sends its next step only after the row acknowledging the
+      // previous one arrives, and the tick that drained that step wrote it with action Walking;
+      // a held step cannot reach the server, so only the next tick, finding the queue empty,
+      // writes Idle. A row that is Idle and unused when the step goes out releases it after the
+      // same delay: the press at the standing start (the row is Idle at rest) and the step
+      // after a turn in place (the turn's row is Idle). Once two held replies have made the
+      // link measure slow (`frameLoopMaySend` in shell/movement.ts) the client sends a step
+      // behind the unanswered one, while the row is still the Idle row that released that one.
+      // That step waits for the next Idle row, so from there the walker has two steps in flight
+      // and each still misses exactly one tick.
       // The key's release (`release_move`) is not a step: it goes with the step it was sent
       // behind.
       heldWalkerSends.length = 0;
@@ -549,7 +565,7 @@ test.describe
       holdWalkerSends = true;
       let w: Walk;
       try {
-        await walker.evaluate(() => {
+        await walker.evaluate((delayMs: number) => {
           const win = window as unknown as {
             __game: () => {
               moveSendCount: number;
@@ -584,12 +600,15 @@ test.describe
               usedRow = row;
               // Handled: main.ts records an unhandled rejection as a client error and shows its
               // error overlay, and a fault in the test's release is not the client's.
-              win.__releaseWalkerStep().catch(() => {});
+              // e2e-lint-ok: the release delay shapes the held stream the test draws
+              setTimeout(() => {
+                win.__releaseWalkerStep().catch(() => {});
+              }, delayMs);
             }
             requestAnimationFrame(observe);
           };
           requestAnimationFrame(observe);
-        });
+        }, RELEASE_DELAY_MS);
         w = await walk('ArrowRight', 6); // (1,1) -> (7,1); (8,1) ahead is walkable
       } finally {
         holdWalkerSends = false;

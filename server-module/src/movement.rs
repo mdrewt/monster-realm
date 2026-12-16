@@ -213,8 +213,9 @@ pub(crate) fn stamped(ctx: &ReducerContext, row: Character) -> Character {
 /// `held = false` and the encounter hint as the countdown stands in the zone arrived in
 /// (`published_hint`); one `move_intent` write carries the emptied queue, no held
 /// direction, no pending effect, no open run and the walk state standing on the
-/// tile (`stand_walk`); the zone arrived in is armed. `stop` is the stop a warp
-/// publishes for the zone left (`end_hold`); a relocation passes none.
+/// tile (`stand_walk`), its latest slot continued by no step; the zone arrived in is
+/// armed. `stop` is the stop a warp publishes for the zone left (`end_hold`); a
+/// relocation passes none.
 fn arrive(
     ctx: &ReducerContext,
     mut row: Character,
@@ -232,6 +233,13 @@ fn arrive(
     intent.held = None;
     close_ledger(&mut intent);
     intent.pending_effect = None;
+    // The latest slot keeps its start and end, but no step continues it: the step after the
+    // arrival is dated at the later of that slot's end and its own arrival. The slot is still a
+    // move, so `moves_ahead` counts it. `input_event` reads this kind only under a hold, which
+    // the arrival has just ended.
+    if intent.prev_kind.is_some() {
+        intent.prev_kind = Some(MoveKind::Jump);
+    }
     stand_walk(&mut row, &mut intent);
     publish_intent(&mut row, &intent.queue, intent.last_input_seq);
     let table = zone_encounter_table(ctx, zone_id, now_ms(ctx));
@@ -1079,7 +1087,7 @@ fn owed_warp(intent: &MoveIntent) -> Option<(u32, TilePos)> {
 /// Refused, and what the call wrote is rolled back with it: `"relocating"` while a relocation waits for the tick,
 /// `"effect pending"` while a warp or a countdown the latest step owes is not due yet,
 /// `"too early"` when the
-/// move's slot would start more than `TOO_EARLY_MS` ahead (`game_core::next_slot`),
+/// move's slot would start more than `TOO_EARLY_MS` ahead (`game_core::apply_move_dated`),
 /// `"no character"` when the row's character is gone, and the map error of a zone with no map.
 ///
 /// A warp that is due is taken here and this input is spent on it: it was aimed from the tile

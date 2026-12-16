@@ -12813,7 +12813,8 @@ mod nh {
                     ActionState::Idle,
                     T0,
                     game_core::STEP_MS,
-                    Some(MoveKind::Step(dir)),
+                    // The arrival keeps the slot and ends the continuation: no step continues it.
+                    Some(MoveKind::Jump),
                     false,
                     None,
                     IDLE_SINCE
@@ -13475,6 +13476,246 @@ mod nh {
                 to_vec(&saved.rows()).unwrap() == to_vec(&vec![want]).unwrap(),
                 "one saved position: the warp tile, its zone, the step's facing"
             );
+        }
+
+        // --- the first step after an arrival ----------------------------------------------
+
+        /// `sr10_warp`'s walker, idle, steps onto the warp at T0 as seq 1: the step's slot is
+        /// T0 to T0 + 200 and it arrives in the call. Returns the warp and the step's direction.
+        fn arrived_by_warp_at_t0(fx: &Fixture, w: &World<'_>) -> (game_core::WarpDef, Direction) {
+            let (zone, warp, start, dir) = sr10_warp();
+            let dest = crate::content_cache::cached_zone_tile_map(warp.to_zone)
+                .expect("destination zone map");
+            let next = warp.to_tile.step(dir);
+            assert!(
+                dest.is_walkable(next) && !dest.is_grass(next) && dest.warp_at(next).is_none(),
+                "PRECONDITION: the tile past the destination in the warp step's direction is plain"
+            );
+            walker(w, zone, start, dir, idle());
+            assert_eq!(
+                step(fx, MoveInput::Step(dir), 1, T0),
+                Ok(()),
+                "PRECONDITION: the warp step is accepted"
+            );
+            let r = row(w);
+            assert_eq!(
+                (
+                    r.pos,
+                    r.zone_id,
+                    r.slot_start_ms,
+                    r.slot_start_ms + r.slot_dur_ms
+                ),
+                (Some(warp.to_tile), warp.to_zone, T0, T0 + 200),
+                "PRECONDITION: arrived in the call, the warp step's slot T0 to T0 + 200"
+            );
+            (warp, dir)
+        }
+
+        /// A held step in the warp step's direction, accepted from the walker of
+        /// [`arrived_by_warp_at_t0`] as seq 2 `late` ms after the warp step's slot ends: its
+        /// slot starts at the accept, and it is applied as any accepted step is (one tile on in
+        /// the destination, Walking, facing the direction, the hold renewed, nothing queued). A
+        /// tick of the destination 70 ms later publishes it dated at the accept.
+        fn held_step_after_a_warp_is_dated_at_its_accept(late: i64) {
+            let _mode = pin_move_apply(MoveApply::Accept);
+            let fx = fixture();
+            let w = world(&fx);
+            let (warp, dir) = arrived_by_warp_at_t0(&fx, &w);
+            let accept = T0 + 200 + late;
+            assert_eq!(
+                step(&fx, MoveInput::Step(dir), 2, accept),
+                Ok(()),
+                "the held step is accepted"
+            );
+            let r = row(&w);
+            assert_eq!(r.slot_start_ms, accept, "the slot starts at the accept");
+            let to = warp.to_tile.step(dir);
+            assert_eq!(
+                (
+                    r.pos,
+                    r.zone_id,
+                    r.facing,
+                    r.action,
+                    r.slot_dur_ms,
+                    r.prev_kind,
+                    r.pending_effect
+                ),
+                (
+                    Some(to),
+                    warp.to_zone,
+                    dir,
+                    ActionState::Walking,
+                    game_core::STEP_MS,
+                    Some(MoveKind::Step(dir)),
+                    None
+                )
+            );
+            assert_eq!(
+                intake_of(&r),
+                (
+                    vec![],
+                    2,
+                    0,
+                    None,
+                    Some(dir),
+                    accept + game_core::HELD_TTL_MS
+                )
+            );
+            tick(&fx, warp.to_zone, accept + 70);
+            assert_eq!(
+                pub_of(&w.character(1)),
+                (
+                    warp.to_zone,
+                    to.x,
+                    to.y,
+                    dir,
+                    ActionState::Walking,
+                    accept,
+                    vec![],
+                    2,
+                    accept + 70,
+                    true
+                )
+            );
+        }
+
+        /// A held step 30 ms after the warp step's slot end is dated at its accept, not at
+        /// that end.
+        #[test]
+        fn a_held_step_30_ms_after_a_warp_steps_end_is_dated_at_its_accept_wr261204_y6_4() {
+            held_step_after_a_warp_is_dated_at_its_accept(30);
+        }
+
+        /// A held step 120 ms after the warp step's slot end is dated at its accept.
+        #[test]
+        fn a_held_step_120_ms_after_a_warp_steps_end_is_dated_at_its_accept_wr261204_y6_4() {
+            held_step_after_a_warp_is_dated_at_its_accept(120);
+        }
+
+        /// A walker whose latest step (West, T0 - 100 to T0 + 100) has started when the tick at
+        /// T0 applies a relocation to zone 0 (8, 3); a held step West accepted 30 ms after that
+        /// slot's end is dated at its accept and moves the walker from the relocation's tile one
+        /// tile West, Walking, the hold renewed.
+        #[test]
+        fn the_first_held_step_after_a_relocation_is_dated_at_its_accept_wr261204_y6_4() {
+            let _mode = pin_move_apply(MoveApply::Accept);
+            let to = TilePos { x: 7, y: 3 };
+            assert!(
+                zone0_plain(to),
+                "PRECONDITION: (7, 3) is plain, so a step West of (8, 3) moves"
+            );
+            let (p, _) = plain_run(1);
+            let fx = fixture();
+            let w = world(&fx);
+            walker(&w, 0, p, Direction::West, idle());
+            w.set_intent(MoveIntent {
+                action: ActionState::Walking,
+                slot_start_ms: T0 - 100,
+                slot_dur_ms: 200,
+                prev_kind: Some(MoveKind::Step(Direction::West)),
+                prev_slot_start_ms: T0 - 300,
+                pending_relocation: wo_request(),
+                ..seeded(0, p, Direction::West, idle())
+            });
+            tick(&fx, 0, T0);
+            let r = row(&w);
+            assert_eq!(
+                (
+                    r.pos,
+                    r.pending_relocation,
+                    r.slot_start_ms + r.slot_dur_ms
+                ),
+                (Some(TilePos { x: 8, y: 3 }), None, T0 + 100),
+                "PRECONDITION: the tick applied the relocation; the latest slot still ends at T0 + 100"
+            );
+            assert_eq!(
+                step(&fx, MoveInput::Step(Direction::West), 1, T0 + 130),
+                Ok(()),
+                "the held step is accepted"
+            );
+            let r = row(&w);
+            assert_eq!(r.slot_start_ms, T0 + 130, "the slot starts at the accept");
+            assert_eq!(
+                (
+                    r.pos,
+                    r.zone_id,
+                    r.facing,
+                    r.action,
+                    r.slot_dur_ms,
+                    r.prev_kind,
+                    r.pending_effect
+                ),
+                (
+                    Some(to),
+                    0,
+                    Direction::West,
+                    ActionState::Walking,
+                    game_core::STEP_MS,
+                    Some(MoveKind::Step(Direction::West)),
+                    None
+                )
+            );
+            assert_eq!(
+                intake_of(&r),
+                (
+                    vec![],
+                    1,
+                    0,
+                    None,
+                    Some(Direction::West),
+                    T0 + 130 + game_core::HELD_TTL_MS
+                )
+            );
+        }
+
+        /// A battle start right after a deferred warp's arrival (the tick at T0 + 250, the warp
+        /// step's slot starting at T0 + 400) counts that slot as a move still to begin.
+        #[test]
+        fn a_battle_start_right_after_a_deferred_warp_arrival_counts_its_slot_wr261204_y6_4() {
+            let _mode = pin_move_apply(MoveApply::Accept);
+            let fx = fixture();
+            let w = world(&fx);
+            let (zone, warp, _) = deferred_warp(&fx, &w);
+            tick(&fx, zone, T0 + 250);
+            let r = row(&w);
+            assert_eq!(
+                (r.pos, r.zone_id, r.slot_start_ms, r.pending_effect),
+                (Some(warp.to_tile), warp.to_zone, T0 + 400, None),
+                "PRECONDITION: arrived, the warp step's slot still starting at T0 + 400"
+            );
+            fx.run_as_at(w_module(), at(T0 + 250), |ctx| {
+                grant_lock_allowance(ctx, a(), game_core::MoveEventKind::StopLock)
+            });
+            assert_eq!(row(&w).lock_allowance, game_core::lock_allowance(1));
+        }
+
+        /// A battle start right after a warp step slotted 150 ms ahead arrives in the call
+        /// counts that slot as a move still to begin.
+        #[test]
+        fn a_battle_start_right_after_a_warp_arrival_in_the_call_counts_its_slot_wr261204_y6_4() {
+            let _mode = pin_move_apply(MoveApply::Accept);
+            let (zone, warp, start, dir) = sr10_warp();
+            let fx = fixture();
+            let w = world(&fx);
+            // The previous step in the same direction ends at T0 + 150: the warp step continues it.
+            walker(
+                &w,
+                zone,
+                start,
+                dir,
+                (T0 - 50, 200, Some(MoveKind::Step(dir))),
+            );
+            assert_eq!(step(&fx, MoveInput::Step(dir), 1, T0), Ok(()));
+            let r = row(&w);
+            assert_eq!(
+                (r.pos, r.zone_id, r.slot_start_ms),
+                (Some(warp.to_tile), warp.to_zone, T0 + 150),
+                "PRECONDITION: arrived in the call, the warp step's slot starting at T0 + 150"
+            );
+            fx.run_as_at(w_module(), at(T0), |ctx| {
+                grant_lock_allowance(ctx, a(), game_core::MoveEventKind::StopLock)
+            });
+            assert_eq!(row(&w).lock_allowance, game_core::lock_allowance(1));
         }
 
         // --- the tick's live-conversation check ------------------------------------------

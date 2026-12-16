@@ -15,8 +15,10 @@ use game_core::{
 
 /// The walk the dated case replays: each input and the clock it is accepted on. It holds a
 /// step, a step queued behind it, a turn, a step a wall stops, an input refused as too
-/// early, a jump, and a step after the chain has run out.
-const DATED_WALK: [(MoveInput, i64); 9] = [
+/// early, a jump, a step after the chain has run out, and two held steps South that arrive
+/// late: the first 120 ms after the previous slot's end (5 400 ms, so at 5 520 ms) and the
+/// second 225 ms after that step's end (5 670 ms, so at 5 895 ms).
+const DATED_WALK: [(MoveInput, i64); 11] = [
     (MoveInput::Step(Direction::East), 1_000),
     (MoveInput::Step(Direction::East), 1_010),
     (MoveInput::Face(Direction::North), 1_020),
@@ -26,6 +28,8 @@ const DATED_WALK: [(MoveInput, i64); 9] = [
     (MoveInput::Face(Direction::South), 1_900),
     (MoveInput::Step(Direction::South), 5_000),
     (MoveInput::Step(Direction::South), 5_199),
+    (MoveInput::Step(Direction::South), 5_520),
+    (MoveInput::Step(Direction::South), 5_895),
 ];
 
 /// `input` in the shape serde gives it across the wasm boundary.

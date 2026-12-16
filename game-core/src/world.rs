@@ -260,8 +260,14 @@ pub fn lock_allowance(queued: usize) -> u8 {
 pub const TURN_MS: i64 = 150;
 
 /// How long after the previous step's end a step in the same direction is still dated at that
-/// end, in ms: a held walk whose next step arrives a little late keeps its cadence.
+/// end, in ms: a held walk whose next step arrives a little late keeps its cadence. It is also
+/// the most a held step that arrives later is dated before its arrival (`next_held_slot`).
 pub const ALLOW_MS: i64 = 50;
+
+/// How late after the previous step's end a held step in the same direction may arrive and still
+/// be dated `ALLOW_MS` before its arrival, in ms. Over the next `ALLOW_MS` that back-dating falls
+/// to none, so a held step a whole step and `ALLOW_MS` late starts when it arrives.
+pub const LATE_STEP_SPAN_MS: i64 = STEP_MS;
 
 /// How far ahead of the server's present a move's slot may start, in ms: two steps sent and not
 /// yet settled, then a turn. A slot that would start later is refused `"too early"`.
@@ -457,7 +463,8 @@ impl std::fmt::Display for TooEarly {
 /// A step in the previous step's direction that arrives no later than `ALLOW_MS` after the
 /// previous slot's end starts at that end, so a held walk keeps one step per `STEP_MS` though
 /// its inputs arrive unevenly. Every other move starts when the previous slot ends, or now if
-/// that has passed. Starts are therefore at least the previous move's duration apart.
+/// that has passed. Starts are therefore at least the previous move's duration apart. This dates
+/// a press and every other input but a held step, which `next_held_slot` dates.
 ///
 /// A previous slot that ends later than `now_ms + MAX_SLOT_LEAD_MS` was not dated by a clock
 /// that reads `now_ms` (no slot this rule accepts ends later): it is ignored.
@@ -465,17 +472,61 @@ impl std::fmt::Display for TooEarly {
 /// # Errors
 /// `TooEarly` when the slot would start later than `now_ms + TOO_EARLY_MS`.
 pub fn next_slot(prev: Option<Slot>, this: MoveKind, now_ms: i64) -> Result<i64, TooEarly> {
+    slot_after(prev, now_ms, |prev| {
+        let prev_end = prev.end_ms();
+        if continues(prev.kind, this) && now_ms <= prev_end.saturating_add(ALLOW_MS) {
+            prev_end
+        } else {
+            prev_end.max(now_ms)
+        }
+    })
+}
+
+/// The start, in server ms, of the slot of a held step (a `Step` input) whose move is `this`,
+/// accepted at `now_ms` after the slot `prev`. A step in the previous step's direction that
+/// arrives `late` ms after the previous slot's end is dated up to `ALLOW_MS` before its arrival,
+/// never before that end: up to `ALLOW_MS` late it starts at the end, as `next_slot` dates it;
+/// later it keeps all but `ALLOW_MS` of its gap; past `LATE_STEP_SPAN_MS` late the back-dating
+/// falls by 1 ms for each ms later, to none at `LATE_STEP_SPAN_MS + ALLOW_MS`. The start never
+/// jumps as the arrival moves. Every other move is dated as `next_slot` dates it, with the same filter and
+/// the same refusal.
+///
+/// # Errors
+/// `TooEarly` when the slot would start later than `now_ms + TOO_EARLY_MS`.
+pub fn next_held_slot(prev: Option<Slot>, this: MoveKind, now_ms: i64) -> Result<i64, TooEarly> {
+    slot_after(prev, now_ms, |prev| {
+        let prev_end = prev.end_ms();
+        let back = if continues(prev.kind, this) {
+            let late = now_ms.saturating_sub(prev_end);
+            let taper = LATE_STEP_SPAN_MS
+                .saturating_add(ALLOW_MS)
+                .saturating_sub(late);
+            late.min(ALLOW_MS).min(taper).max(0)
+        } else {
+            0
+        };
+        prev_end.max(now_ms.saturating_sub(back))
+    })
+}
+
+/// Whether a move of kind `this` continues the previous move `prev`: a step in its direction.
+fn continues(prev: MoveKind, this: MoveKind) -> bool {
+    matches!((prev, this), (MoveKind::Step(a), MoveKind::Step(b)) if a == b)
+}
+
+/// The dating rules' shared frame: no previous slot, or one the `MAX_SLOT_LEAD_MS` filter drops,
+/// starts the slot now; otherwise `start_after` dates it after the previous slot, and a start
+/// later than `now_ms + TOO_EARLY_MS` is refused.
+fn slot_after(
+    prev: Option<Slot>,
+    now_ms: i64,
+    start_after: impl FnOnce(Slot) -> i64,
+) -> Result<i64, TooEarly> {
     let prev = prev.filter(|p| p.end_ms() <= now_ms.saturating_add(MAX_SLOT_LEAD_MS));
     let Some(prev) = prev else {
         return Ok(now_ms);
     };
-    let prev_end = prev.end_ms();
-    let continues = matches!((prev.kind, this), (MoveKind::Step(a), MoveKind::Step(b)) if a == b);
-    let start = if continues && now_ms <= prev_end.saturating_add(ALLOW_MS) {
-        prev_end
-    } else {
-        prev_end.max(now_ms)
-    };
+    let start = start_after(prev);
     if start > now_ms.saturating_add(TOO_EARLY_MS) {
         return Err(TooEarly);
     }
@@ -508,12 +559,13 @@ pub struct DatedMove {
 
 /// Apply `input` to `state` and date it after the character's previous slot `prev`, as the
 /// server does when it accepts the input at `now_ms`: `apply_move` decides the move,
-/// `move_kind` names what it did, and `next_slot` dates it. The state returned carries the
-/// slot's start as `move_started_at`. The server and the client's own prediction both date a
-/// move through this one function.
+/// `move_kind` names what it did, and `next_held_slot` dates it for a `Step` input (the held
+/// step) and `next_slot` for any other. The state returned carries the slot's start as
+/// `move_started_at`. The server and the client's own prediction both date a move through this
+/// one function.
 ///
 /// # Errors
-/// `TooEarly` when the slot would start later than `now_ms + TOO_EARLY_MS` (`next_slot`).
+/// `TooEarly` when the slot would start later than `now_ms + TOO_EARLY_MS`.
 pub fn apply_move_dated(
     state: &CharacterState,
     prev: Option<Slot>,
@@ -523,7 +575,10 @@ pub fn apply_move_dated(
 ) -> Result<DatedMove, TooEarly> {
     let mut after = apply_move(state, input, map, Millis(now_ms));
     let kind = move_kind(state, input, &after);
-    let start_ms = next_slot(prev, kind, now_ms)?;
+    let start_ms = match input {
+        MoveInput::Step(_) => next_held_slot(prev, kind, now_ms)?,
+        MoveInput::Face(_) | MoveInput::Jump => next_slot(prev, kind, now_ms)?,
+    };
     after.move_started_at = Millis(start_ms);
     Ok(DatedMove {
         state: after,
@@ -3980,8 +4035,9 @@ mod tests {
     mod slot_dating {
         use super::super::{
             apply_move, apply_move_dated, effect_due_ms, effect_is_early, future_slots, move_kind,
-            next_slot, zone_0, DatedMove, MoveApply, MoveKind, Slot, TooEarly, ALLOW_MS,
-            EFFECT_LEAD_MS, MAX_SLOT_LEAD_MS, MOVE_APPLY, STEP_MS, TOO_EARLY_MS, TURN_MS,
+            next_held_slot, next_slot, zone_0, DatedMove, MoveApply, MoveKind, Slot, TooEarly,
+            ALLOW_MS, EFFECT_LEAD_MS, LATE_STEP_SPAN_MS, MAX_SLOT_LEAD_MS, MOVE_APPLY, STEP_MS,
+            TOO_EARLY_MS, TURN_MS,
         };
         use crate::types::{ActionState, CharacterState, Direction, Millis, MoveInput, TilePos};
         use proptest::prelude::*;
@@ -4042,6 +4098,12 @@ mod tests {
             assert_eq!(black_box(TOO_EARLY_MS), 550, "TOO_EARLY_MS");
             assert_eq!(black_box(EFFECT_LEAD_MS), 150, "EFFECT_LEAD_MS");
             assert_eq!(black_box(MAX_SLOT_LEAD_MS), 750, "MAX_SLOT_LEAD_MS");
+        }
+
+        /// The span over which a late held step's back-dating shrinks to zero is 200 ms.
+        #[test]
+        fn late_step_span_is_200_ms_wr261204_y6_1() {
+            assert_eq!(black_box(LATE_STEP_SPAN_MS), 200);
         }
 
         /// The build applies each accepted input at accept.
@@ -4384,6 +4446,307 @@ mod tests {
             }
         }
 
+        // --- next_held_slot ---------------------------------------------------
+
+        /// A held step in the previous step's direction is dated by the late-step table.
+        #[test]
+        fn next_held_slot_follows_the_late_step_table_wr261204_y6_1() {
+            for (late, held, _press) in LATE_TABLE {
+                assert_eq!(
+                    next_held_slot(Some(step_e()), MoveKind::Step(E), PREV_END + late),
+                    Ok(held),
+                    "{late} ms late"
+                );
+            }
+        }
+
+        /// With no previous move, a held move is dated at its accept time.
+        #[test]
+        fn a_first_held_move_is_dated_now_wr261204_y6_1() {
+            for this in [
+                MoveKind::Step(E),
+                MoveKind::Turn(N),
+                MoveKind::Bump(N),
+                MoveKind::Jump,
+            ] {
+                assert_eq!(next_held_slot(None, this, 4_321), Ok(4_321), "{this:?}");
+            }
+        }
+
+        /// Every pair that is not a same-direction step after a step is dated at the later of
+        /// the previous end and now.
+        #[test]
+        fn next_held_slot_dates_every_other_pair_at_the_later_of_end_and_now_wr261204_y6_1() {
+            for (case, prev, this) in non_continuations() {
+                assert_eq!(prev.end_ms(), PREV_END, "PRECONDITION {case}");
+                for (late, want) in [
+                    (-100, 10_200),
+                    (0, 10_200),
+                    (50, 10_250),
+                    (51, 10_251),
+                    (120, 10_320),
+                    (225, 10_425),
+                    (251, 10_451),
+                ] {
+                    assert_eq!(
+                        next_held_slot(Some(prev), this, PREV_END + late),
+                        Ok(want),
+                        "{case}, {late} ms late"
+                    );
+                }
+            }
+        }
+
+        /// A previous slot ending more than 750 ms ahead is ignored: a held step is dated now.
+        #[test]
+        fn a_held_step_after_a_previous_end_past_the_max_slot_lead_is_dated_now_wr261204_y6_1() {
+            let now = 50_000;
+            for (this, case) in [
+                (MoveKind::Step(E), "continuation"),
+                (MoveKind::Turn(N), "turn"),
+            ] {
+                let prev = Slot {
+                    start_ms: now + 551,
+                    dur_ms: 200,
+                    kind: MoveKind::Step(E),
+                };
+                assert_eq!(next_held_slot(Some(prev), this, now), Ok(now), "{case}");
+            }
+        }
+
+        /// A previous slot ending exactly 750 ms ahead is kept, so a held step is too early.
+        #[test]
+        fn a_held_step_after_a_previous_end_at_the_max_slot_lead_is_refused_too_early_wr261204_y6_1(
+        ) {
+            let now = 50_000;
+            for (this, case) in [
+                (MoveKind::Step(E), "continuation"),
+                (MoveKind::Turn(N), "turn"),
+            ] {
+                let prev = Slot {
+                    start_ms: now + 550,
+                    dur_ms: 200,
+                    kind: MoveKind::Step(E),
+                };
+                assert_eq!(
+                    next_held_slot(Some(prev), this, now),
+                    Err(TooEarly),
+                    "{case}"
+                );
+            }
+        }
+
+        /// A held move starting 550 ms ahead is accepted and one starting 551 ms ahead refused.
+        #[test]
+        fn a_held_move_550_ms_ahead_is_accepted_and_551_ms_ahead_refused_wr261204_y6_1() {
+            let now = 20_000;
+            for this in [MoveKind::Step(E), MoveKind::Step(N), MoveKind::Turn(N)] {
+                assert_eq!(
+                    next_held_slot(Some(prev_ending_at(now + 550)), this, now),
+                    Ok(now + 550),
+                    "{this:?} at 550"
+                );
+                assert_eq!(
+                    next_held_slot(Some(prev_ending_at(now + 551)), this, now),
+                    Err(TooEarly),
+                    "{this:?} at 551"
+                );
+            }
+        }
+
+        /// At the i64 extremes a first held move is dated now and no input panics.
+        #[test]
+        fn next_held_slot_at_the_i64_extremes_does_not_panic_wr261204_y6_2() {
+            let edges = [i64::MIN, i64::MIN + 1, -1, 0, 1, i64::MAX - 1, i64::MAX];
+            let durs = [i64::MIN, -1, 0, 150, 200, i64::MAX];
+            let kinds = [MoveKind::Step(E), MoveKind::Turn(E), MoveKind::Jump];
+            for now in edges {
+                for this in kinds {
+                    assert_eq!(
+                        next_held_slot(None, this, now),
+                        Ok(now),
+                        "{this:?} at {now}"
+                    );
+                    for start_ms in edges {
+                        for dur_ms in durs {
+                            for kind in kinds {
+                                let prev = Slot {
+                                    start_ms,
+                                    dur_ms,
+                                    kind,
+                                };
+                                let _start = next_held_slot(Some(prev), this, now);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        /// How late a move arrives after the previous end, weighted toward the 0-250 ms window.
+        fn lateness() -> impl Strategy<Value = i64> {
+            prop_oneof![-1_000i64..1_000, -10i64..300]
+        }
+
+        /// A previous slot ending at `end_ms`: a step in `d` when `same`, else of `kind`.
+        fn prev_before(same: bool, kind: MoveKind, d: Direction, dur_ms: i64, end_ms: i64) -> Slot {
+            Slot {
+                start_ms: end_ms - dur_ms,
+                dur_ms,
+                kind: if same { MoveKind::Step(d) } else { kind },
+            }
+        }
+
+        /// Whether `prev` ends no later than 750 ms after `now`.
+        fn kept_at(prev: Option<Slot>, now: i64) -> bool {
+            prev.is_some_and(|p| p.end_ms() <= now.saturating_add(750))
+        }
+
+        proptest! {
+            /// A held step is dated at most 50 ms before now, and never before a kept previous end.
+            #[test]
+            fn a_held_step_is_dated_at_most_50_ms_back_and_never_before_a_kept_end_wr261204_y6_2(
+                has_prev in any::<bool>(),
+                same in any::<bool>(),
+                (pk, pd) in (0u8..4, 0u8..4),
+                d in 0u8..4,
+                dur in prop_oneof![Just(150i64), Just(200i64)],
+                late in lateness(),
+                now in -1_000_000_000i64..1_000_000_000,
+            ) {
+                let prev = has_prev
+                    .then_some(prev_before(same, kind_of(pk, pd), dir(d), dur, now - late));
+                if let Ok(s) = next_held_slot(prev, MoveKind::Step(dir(d)), now) {
+                    prop_assert!(now - s <= 50, "dated {s} at {now} after {prev:?}");
+                    if let (true, Some(p)) = (kept_at(prev, now), prev) {
+                        prop_assert!(s >= p.end_ms(), "dated {s} at {now} after {p:?}");
+                    }
+                }
+            }
+
+            /// A held step is refused exactly when a kept previous slot ends more than 550 ms ahead.
+            #[test]
+            fn a_held_step_is_refused_exactly_when_a_kept_end_is_past_550_ms_ahead_wr261204_y6_2(
+                has_prev in any::<bool>(),
+                same in any::<bool>(),
+                (pk, pd) in (0u8..4, 0u8..4),
+                d in 0u8..4,
+                dur in prop_oneof![Just(150i64), Just(200i64)],
+                late in lateness(),
+                now in -1_000_000_000i64..1_000_000_000,
+            ) {
+                let prev = has_prev
+                    .then_some(prev_before(same, kind_of(pk, pd), dir(d), dur, now - late));
+                let refused = kept_at(prev, now) && prev.is_some_and(|p| p.end_ms() > now + 550);
+                prop_assert_eq!(
+                    next_held_slot(prev, MoveKind::Step(dir(d)), now).is_err(),
+                    refused,
+                    "at {} after {:?}", now, prev
+                );
+            }
+
+            /// Arriving 1 ms later with the same filter verdict moves an accepted start 0 to 2 ms on.
+            #[test]
+            fn a_held_step_one_ms_later_starts_0_to_2_ms_later_wr261204_y6_2(
+                has_prev in any::<bool>(),
+                same in any::<bool>(),
+                (pk, pd) in (0u8..4, 0u8..4),
+                d in 0u8..4,
+                dur in prop_oneof![Just(150i64), Just(200i64)],
+                late in lateness(),
+                now in -1_000_000_000i64..1_000_000_000,
+            ) {
+                let prev = has_prev
+                    .then_some(prev_before(same, kind_of(pk, pd), dir(d), dur, now - late));
+                let this = MoveKind::Step(dir(d));
+                if let (Ok(a), Ok(b)) = (
+                    next_held_slot(prev, this, now),
+                    next_held_slot(prev, this, now + 1),
+                ) {
+                    if kept_at(prev, now) == kept_at(prev, now + 1) {
+                        let gap = b - a;
+                        prop_assert!((0..=2).contains(&gap), "{a} at {now}, {b} at {} after {prev:?}", now + 1);
+                    }
+                }
+            }
+
+            /// Every pair other than a same-direction step after a kept step is dated as next_slot dates it.
+            #[test]
+            fn a_non_continuation_is_dated_as_next_slot_dates_it_wr261204_y6_2(
+                has_prev in any::<bool>(),
+                (pk, pd) in (0u8..4, 0u8..4),
+                (tk, td) in (0u8..4, 0u8..4),
+                dur in prop_oneof![Just(150i64), Just(200i64)],
+                late in lateness(),
+                now in -1_000_000_000i64..1_000_000_000,
+            ) {
+                let prev = has_prev.then_some(Slot {
+                    start_ms: now - late - dur,
+                    dur_ms: dur,
+                    kind: kind_of(pk, pd),
+                });
+                let this = kind_of(tk, td);
+                let continues = kept_at(prev, now)
+                    && prev.is_some_and(|p| {
+                        matches!((p.kind, this), (MoveKind::Step(a), MoveKind::Step(b)) if a == b)
+                    });
+                if !continues {
+                    prop_assert_eq!(
+                        next_held_slot(prev, this, now),
+                        next_slot(prev, this, now),
+                        "{:?} at {} after {:?}", this, now, prev
+                    );
+                }
+            }
+
+            /// Across any accepted sequence of held and pressed moves, each start is at least the
+            /// previous move's duration after the previous start and at most 550 ms ahead of now.
+            #[test]
+            fn accepted_held_and_pressed_slots_never_overlap_and_never_start_too_early_wr261204_y6_2(
+                t0 in -1_000_000_000i64..1_000_000_000,
+                moves in proptest::collection::vec((0u8..4, 0u8..4, any::<bool>(), 0i64..=300), 0..40),
+            ) {
+                let mut now = t0;
+                let mut prev: Option<Slot> = None;
+                for (k, d, held, dt) in moves {
+                    now += dt;
+                    let this = kind_of(k, d);
+                    let dated = if held {
+                        next_held_slot(prev, this, now)
+                    } else {
+                        next_slot(prev, this, now)
+                    };
+                    if let Ok(start) = dated {
+                        prop_assert!(start <= now + 550, "{this:?} at {now} dated {start}");
+                        if let Some(p) = prev {
+                            prop_assert!(
+                                start >= p.start_ms + spec_dur(p.kind),
+                                "{this:?} at {now} dated {start} after {p:?}"
+                            );
+                        }
+                        prev = Some(Slot { start_ms: start, dur_ms: this.dur_ms(), kind: this });
+                    }
+                }
+            }
+
+            /// No i64 input panics, and an accepted held start lies between 50 ms back and 550 ms ahead.
+            #[test]
+            fn next_held_slot_is_total_over_arbitrary_i64_inputs_wr261204_y6_2(
+                has_prev in any::<bool>(),
+                start_ms in any::<i64>(),
+                dur_ms in any::<i64>(),
+                pk in 0u8..4, pd in 0u8..4, tk in 0u8..4, td in 0u8..4,
+                now in any::<i64>(),
+            ) {
+                let prev = has_prev.then_some(Slot { start_ms, dur_ms, kind: kind_of(pk, pd) });
+                let this = kind_of(tk, td);
+                if let Ok(start) = next_held_slot(prev, this, now) {
+                    prop_assert!(start <= now.saturating_add(550), "dated {start} at {now}");
+                    prop_assert!(start >= now.saturating_sub(50), "dated {start} at {now}");
+                }
+            }
+        }
+
         // --- move_kind --------------------------------------------------------
 
         fn kind_after(before: CharacterState, input: MoveInput) -> MoveKind {
@@ -4631,19 +4994,186 @@ mod tests {
             }
         }
 
-        /// One ms past the allowance a continuation is dated and stamped at its accept time.
+        /// One ms past the allowance a pressed continuation is dated and stamped at its accept time.
         #[test]
-        fn a_dated_continuation_51_ms_late_is_dated_and_stamped_now_wr261204_x2_1() {
+        fn a_dated_pressed_continuation_51_ms_late_is_dated_and_stamped_now_wr261204_x2_1() {
             let now = PREV_END + 51;
             let got = dated(
                 walking_at(2, 1, E, PREV_START),
                 Some(step_e()),
-                MoveInput::Step(E),
+                MoveInput::Face(E),
                 now,
             )
             .expect("a late continuation is accepted");
             assert_eq!(got.slot.start_ms, 10_251);
             assert_eq!(got.state, walking_at(3, 1, E, 10_251));
+        }
+
+        /// A held continuation 51 ms late is dated and stamped 50 ms before its accept time.
+        #[test]
+        fn a_dated_held_continuation_51_ms_late_is_dated_and_stamped_one_ms_after_the_end_wr261204_y6_1(
+        ) {
+            let got = dated(
+                walking_at(2, 1, E, PREV_START),
+                Some(step_e()),
+                MoveInput::Step(E),
+                PREV_END + 51,
+            )
+            .expect("a late held continuation is accepted");
+            assert_eq!(
+                got.slot,
+                Slot {
+                    start_ms: 10_201,
+                    dur_ms: 200,
+                    kind: MoveKind::Step(E),
+                }
+            );
+            assert_eq!(got.state, walking_at(3, 1, E, 10_201));
+        }
+
+        /// Arrival lateness after the previous end, the held step's start, and the press's start.
+        const LATE_TABLE: [(i64, i64, i64); 12] = [
+            (-100, 10_200, 10_200),
+            (0, 10_200, 10_200),
+            (50, 10_200, 10_200),
+            (51, 10_201, 10_251),
+            (120, 10_270, 10_320),
+            (199, 10_349, 10_399),
+            (200, 10_350, 10_400),
+            (201, 10_352, 10_401),
+            (225, 10_400, 10_425),
+            (249, 10_448, 10_449),
+            (250, 10_450, 10_450),
+            (251, 10_451, 10_451),
+        ];
+
+        /// A held step in the previous step's direction is dated by the late-step table.
+        #[test]
+        fn a_dated_held_continuation_follows_the_late_step_table_wr261204_y6_1() {
+            for (late, held, _press) in LATE_TABLE {
+                let got = dated(
+                    walking_at(2, 1, E, PREV_START),
+                    Some(step_e()),
+                    MoveInput::Step(E),
+                    PREV_END + late,
+                )
+                .expect("a held continuation is accepted");
+                assert_eq!(
+                    got.slot,
+                    Slot {
+                        start_ms: held,
+                        dur_ms: 200,
+                        kind: MoveKind::Step(E),
+                    },
+                    "{late} ms late"
+                );
+                assert_eq!(got.state, walking_at(3, 1, E, held), "{late} ms late");
+            }
+        }
+
+        /// A press of the faced direction is dated by the allowance rule at every lateness.
+        #[test]
+        fn a_dated_pressed_continuation_follows_the_allowance_rule_wr261204_y6_1() {
+            for (late, _held, press) in LATE_TABLE {
+                let got = dated(
+                    walking_at(2, 1, E, PREV_START),
+                    Some(step_e()),
+                    MoveInput::Face(E),
+                    PREV_END + late,
+                )
+                .expect("a pressed continuation is accepted");
+                assert_eq!(
+                    got.slot,
+                    Slot {
+                        start_ms: press,
+                        dur_ms: 200,
+                        kind: MoveKind::Step(E),
+                    },
+                    "{late} ms late"
+                );
+                assert_eq!(got.state, walking_at(3, 1, E, press), "{late} ms late");
+            }
+        }
+
+        /// A held step into a wall after a step that way is a bump, dated now 120 ms late.
+        #[test]
+        fn a_dated_held_bump_120_ms_late_is_dated_now_wr261204_y6_1() {
+            let prev = Slot {
+                start_ms: PREV_START,
+                dur_ms: 200,
+                kind: MoveKind::Step(N),
+            };
+            let got = dated(
+                walking_at(1, 1, N, PREV_START),
+                Some(prev),
+                MoveInput::Step(N),
+                PREV_END + 120,
+            )
+            .expect("a held bump is accepted");
+            assert_eq!(
+                got.slot,
+                Slot {
+                    start_ms: 10_320,
+                    dur_ms: 200,
+                    kind: MoveKind::Bump(N),
+                }
+            );
+            assert_eq!(got.state.pos, TilePos { x: 1, y: 1 });
+            assert_eq!(got.state.move_started_at, Millis(10_320));
+        }
+
+        /// A held step after a step another way, or after a turn, is dated now 120 ms late.
+        #[test]
+        fn a_dated_held_step_after_another_direction_or_a_turn_120_ms_late_is_dated_now_wr261204_y6_1(
+        ) {
+            let after_north = Slot {
+                start_ms: PREV_START,
+                dur_ms: 200,
+                kind: MoveKind::Step(N),
+            };
+            let after_turn = Slot {
+                start_ms: PREV_END - 150,
+                dur_ms: 150,
+                kind: MoveKind::Turn(E),
+            };
+            for (prev, case) in [
+                (after_north, "after a step North"),
+                (after_turn, "after a turn East"),
+            ] {
+                let got = dated(
+                    walking_at(2, 1, E, PREV_START),
+                    Some(prev),
+                    MoveInput::Step(E),
+                    PREV_END + 120,
+                )
+                .expect("a held step is accepted");
+                assert_eq!(got.slot.kind, MoveKind::Step(E), "{case}");
+                assert_eq!(got.slot.start_ms, 10_320, "{case}");
+                assert_eq!(got.state, walking_at(3, 1, E, 10_320), "{case}");
+            }
+        }
+
+        /// A held continuation whose previous slot ends 551 ms ahead, inside the slot lead, is refused.
+        #[test]
+        fn a_dated_held_continuation_more_than_550_ms_ahead_is_too_early_wr261204_y6_1() {
+            let now = 20_000;
+            assert_eq!(
+                dated(
+                    walking_at(2, 1, E, now),
+                    Some(prev_ending_at(now + 551)),
+                    MoveInput::Step(E),
+                    now,
+                ),
+                Err(TooEarly)
+            );
+            let got = dated(
+                walking_at(2, 1, E, now),
+                Some(prev_ending_at(now + 550)),
+                MoveInput::Step(E),
+                now,
+            )
+            .expect("a held continuation 550 ms ahead is accepted");
+            assert_eq!(got.slot.start_ms, 20_550);
         }
 
         /// A move whose slot would start more than 550 ms ahead is refused too early.
@@ -4691,7 +5221,8 @@ mod tests {
         }
 
         proptest! {
-            /// The dated rule equals apply_move, move_kind and next_slot composed by hand.
+            /// The dated rule equals apply_move, move_kind and the slot rule composed by hand: a
+            /// held step dated by next_held_slot, a press or a jump by next_slot.
             #[test]
             fn apply_move_dated_equals_the_three_rules_composed_wr261204_x2_1(
                 (x, y) in (-2i32..32, -2i32..20),
@@ -4720,7 +5251,11 @@ mod tests {
 
                 let applied = apply_move(&state, input, &map, Millis(now));
                 let kind = move_kind(&state, input, &applied);
-                let want = next_slot(prev, kind, now).map(|start_ms| DatedMove {
+                let slot_start = match input {
+                    MoveInput::Step(_) => next_held_slot(prev, kind, now),
+                    MoveInput::Face(_) | MoveInput::Jump => next_slot(prev, kind, now),
+                };
+                let want = slot_start.map(|start_ms| DatedMove {
                     state: CharacterState {
                         move_started_at: Millis(start_ms),
                         ..applied

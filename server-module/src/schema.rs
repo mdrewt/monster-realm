@@ -31,8 +31,8 @@ use spacetimedb::{ConnectionId, Identity, ReducerContext, Table};
 ///
 /// `move_started_at_ms` is the time of the tick that moved the character from its
 /// queue; for a character whose inputs are applied at accept it is the start of
-/// the slot of its latest move (`game_core::next_slot`), which may lie a little
-/// before or after the write that publishes it.
+/// the slot of its latest move (`game_core::next_slot` or `next_held_slot`), which
+/// may lie a little before or after the write that publishes it.
 #[spacetimedb::table(accessor = character, public)]
 pub struct Character {
     #[primary_key]
@@ -150,7 +150,8 @@ pub struct PlayerHandle {
 /// The walk state is where the character is once every accepted input is
 /// applied (`movement::apply_at_accept`): `pos`, `zone_id`, `facing`, `action`,
 /// and the slot of its latest move, `slot_start_ms` for `slot_dur_ms`, of kind
-/// `prev_kind` (`None`: no move since the state was seeded). `prev_slot_start_ms`
+/// `prev_kind` (`None`: no move since the state was seeded; `Jump` after a jump and also
+/// after an arrival through a warp or a relocation, which no step continues). `prev_slot_start_ms`
 /// is the start of the slot before that one. `pos` is `None` while the row holds
 /// no walk state and the `character` row is the position: a row never seeded, or
 /// one the queue path last wrote, which under `game_core::MOVE_APPLY = Tick` is

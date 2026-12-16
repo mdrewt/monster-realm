@@ -104,10 +104,21 @@ function fakeSlotStart(prev: DatedSlot | null | undefined, now: number): number 
   return start;
 }
 
+/** The start the fakes give a held step (a `Step` input) accepted at `now` after `prev`: the
+ *  `fakeSlotStart` answer less 30 ms, never before the previous slot's end. A stand-in that
+ *  differs from `next_slot`'s fake only for a step accepted after that end. */
+function fakeHeldSlotStart(prev: DatedSlot | null | undefined, now: number): number {
+  const start = fakeSlotStart(prev, now);
+  if (prev === null || prev === undefined) return start;
+  return Math.max(prev.start_ms + prev.dur_ms, start - 30);
+}
+
 /**
  * The client-wasm movement timings and dated rule the cadence sender reads, over a factory's own
  * `apply_move`: a turn (a `Face` of a direction the state does not face) lasts 150 ms, anything
- * else 200 ms; `next_slot` answers the slot start as a BigInt (an i64 crosses as one).
+ * else 200 ms; `next_slot` and `next_held_slot` answer the slot start as a BigInt (an i64 crosses
+ * as one), and `apply_move_dated` dates a `Step` input as `next_held_slot` does and any other
+ * input as `next_slot` does.
  */
 export function datedMoveWasmFakes(
   applyMove: (state: never, input: never, now: number) => unknown,
@@ -117,6 +128,8 @@ export function datedMoveWasmFakes(
     too_early_ms: () => 550,
     next_slot: (prev: DatedSlot | null, _kind: unknown, now: unknown): bigint =>
       BigInt(fakeSlotStart(prev, Math.floor(Number(now)))),
+    next_held_slot: (prev: DatedSlot | null, _kind: unknown, now: unknown): bigint =>
+      BigInt(fakeHeldSlotStart(prev, Math.floor(Number(now)))),
     apply_move_dated: (
       state: { facing?: string },
       prev: DatedSlot | null,
@@ -125,7 +138,8 @@ export function datedMoveWasmFakes(
     ) => {
       const at = Math.floor(Number(now));
       const turn = input !== 'Jump' && 'Face' in input && input.Face !== state.facing;
-      const start = fakeSlotStart(prev, at);
+      const start =
+        input !== 'Jump' && 'Step' in input ? fakeHeldSlotStart(prev, at) : fakeSlotStart(prev, at);
       const dir = input === 'Jump' ? state.facing : 'Face' in input ? input.Face : input.Step;
       const next = applyMove(state as never, input as never, start) as Record<string, unknown>;
       return {
