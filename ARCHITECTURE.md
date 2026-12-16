@@ -205,7 +205,7 @@ tests call directly: `tactics_golden`. Constant accessors: `step_ms`, `move_queu
 `party_size`, `party_slot_none`, `talk_range`, `max_trade_monsters_per_side`,
 `protocol_version`, `min_client_protocol`, `content_version`, `leaderboard_top_k`, `deletion_grace_ms_default` (returned as a JS `BigInt`). The ladder order: `ladder_sorted` (the indices of the client's profile rows in `game_core::ladder_order`). The dated move rule: `apply_move_dated` (a move applied and dated after the
 character's previous slot, `game_core::apply_move_dated`; it throws `"too early"`), with
-`next_slot` and the timings `turn_ms`, `allow_ms`, `too_early_ms`. Values cross the boundary as
+`next_slot`, `next_held_slot` and the timings `turn_ms`, `allow_ms`, `too_early_ms`. Values cross the boundary as
 serde values (`serde-wasm-bindgen`). The
 module parses zone maps once per instance and caches the active zone's tile map
 until `set_active_zone` changes it. The parity evals (`prediction-parity`,
@@ -408,10 +408,14 @@ exercise (`movement::pin_move_apply`). Under `Accept` the reducer call that acce
 applies it at once (`movement::apply_at_accept`) to private walk state on the `move_intent` row
 (`pos`, `zone_id`, `facing`, `action`) through `game_core::apply_move_dated`, the function the
 client's dated prediction also calls: `apply_move` decides the move, `move_kind` names the
-result and `next_slot` dates it into a slot of `STEP_MS`, or `TURN_MS` (150 ms) for a turn.
-A step in the previous step's direction that
-arrives up to `ALLOW_MS` (50 ms) after the previous slot's end starts at that end, and any
-other move starts at the later of that end and now. A slot that would start more than
+result, and `next_held_slot` dates a held step (a `Step` input) and `next_slot` any other
+input into a slot of `STEP_MS`, or `TURN_MS` (150 ms) for a turn. A step in the previous step's
+direction that arrives up to `ALLOW_MS` (50 ms) after the previous slot's end starts at that end;
+a held one that arrives later is dated up to `ALLOW_MS` before its arrival and never before that
+end, the back-dating falling to none between `LATE_STEP_SPAN_MS` (200 ms) and 250 ms late; any
+other move starts at the later of that end and now. An arrival through a warp or a relocation
+keeps the latest slot's start and end but ends the walk's continuation, so the step after it
+starts at the later of that end and now. A slot that would start more than
 `TOO_EARLY_MS` (550 ms) ahead is refused `"too early"`, and an input sent while a relocation
 waits `"relocating"`. The step's encounter countdown runs in that call, after the Quality Time
 accrual, when its slot starts within `EFFECT_LEAD_MS`; a costed step that starts later is
@@ -1962,7 +1966,8 @@ sender: measured, in use"). With it the own avatar is predicted by `DatedPredict
 `Face` at once. While a direction has been held for the commit threshold the frame loop sends
 one `Step` on the frame the own predicted slide ends, with at most two `Step` calls and three
 inputs unsettled (a call is unsettled until its reducer promise settles), and a reconcile
-sends nothing. `estimatedLeadMs` replays `next_slot` over the client's own sends, taking a
+sends nothing. `estimatedLeadMs` replays the server's dating over the client's own sends
+(`next_held_slot` for a held step, `next_slot` for any other), taking a
 settled input as accepted half the smallest round trip before its promise settled and an
 unsettled one half of it after it was sent, and reads no row: a press or a held step waits
 while the estimate is within 60 ms of `TOO_EARLY_MS`, and a held step onto a warp tile waits

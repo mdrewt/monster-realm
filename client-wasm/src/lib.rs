@@ -239,7 +239,8 @@ pub fn turn_ms() -> u32 {
 }
 
 /// How long after the previous step's end a step in the same direction is still dated at that
-/// end (ms), single-sourced from `game-core`.
+/// end, and the most a later held step is dated before its arrival (ms), single-sourced from
+/// `game-core`.
 #[wasm_bindgen]
 #[must_use]
 pub fn allow_ms() -> u32 {
@@ -265,6 +266,20 @@ pub fn next_slot(prev: JsValue, this: JsValue, now_ms: i64) -> Result<i64, JsVal
     let prev: Option<game_core::Slot> = serde_wasm_bindgen::from_value(prev)?;
     let this: game_core::MoveKind = serde_wasm_bindgen::from_value(this)?;
     game_core::next_slot(prev, this, now_ms).map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+/// The server's dating rule for a held step (`game_core::next_held_slot`): the start, in server
+/// ms, of the slot of move `this`, made by a `Step` input accepted at `now_ms` after the slot
+/// `prev` (`null` when no move came before).
+///
+/// # Errors
+/// Returns a JS error if `prev` or `this` is not valid, and the string `"too early"` when the
+/// slot would start later than the server accepts.
+#[wasm_bindgen]
+pub fn next_held_slot(prev: JsValue, this: JsValue, now_ms: i64) -> Result<i64, JsValue> {
+    let prev: Option<game_core::Slot> = serde_wasm_bindgen::from_value(prev)?;
+    let this: game_core::MoveKind = serde_wasm_bindgen::from_value(this)?;
+    game_core::next_held_slot(prev, this, now_ms).map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
 /// The embedded content the encounter fold replays through, parsed once per instance.

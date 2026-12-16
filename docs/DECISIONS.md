@@ -357,7 +357,13 @@ queue and the ack from its own `character` row.
 The module holds two ways to apply an input, behind `game_core::MOVE_APPLY`, and runs `Accept`
 (decision issue <https://github.com/mdrewt/monster-realm/issues/977>). Under `Accept` the reducer
 that accepts an input applies it to private walk state on
-the same row and dates it (`game_core::next_slot`), a warp is taken within `EFFECT_LEAD_MS` of
+the same row and dates it (`game_core::next_slot`; a held step, a `Step` input, by
+`game_core::next_held_slot`, which dates one arriving more than `ALLOW_MS` late up to `ALLOW_MS`
+before its arrival, falling to none at 250 ms late: ruling M9, operator, 2026-12-15, in session,
+after 290 of the first overnight run's 323 uneven-link stand-stills traced to gaps in this
+dating; a press keeps the allowance alone, since back-dating presses too drew 65 % of tapped
+steps compressed in a replay of the watcher; an arrival through a warp or a relocation ends a
+continuation), a warp is taken within `EFFECT_LEAD_MS` of
 its step's slot, the range checks and a disconnect read the private tile, and the tick only
 publishes (decision issue <https://github.com/mdrewt/monster-realm/issues/954>, rulings M3, M4
 and M7). Under `Tick` the tick applies one queued input per character, as above. The client's

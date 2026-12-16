@@ -31,8 +31,8 @@ use spacetimedb::{ConnectionId, Identity, ReducerContext, Table};
 ///
 /// `move_started_at_ms` is the time of the tick that moved the character from its
 /// queue; for a character whose inputs are applied at accept it is the start of
-/// the slot of its latest move (`game_core::next_slot`), which may lie a little
-/// before or after the write that publishes it.
+/// the slot of its latest move (`game_core::next_slot` or `next_held_slot`), which
+/// may lie a little before or after the write that publishes it.
 #[spacetimedb::table(accessor = character, public)]
 pub struct Character {
     #[primary_key]
