@@ -95,11 +95,13 @@ export const INTERP_JITTER_COEFF = 2.0;
 /** Flat buffer added to every adaptive delay, in ms (before the clamps).
  *  WHAT: delay = base + INTERP_FLAT_BUFFER_MS + JITTER_COEFF × jitterMs. The legacy two-snapshot
  *  path (`interpDelayMs`, a character with no snapshot ring) does not add it.
- *  WHY 10: with the `held` gate, 3 of 788 stops on the uneven links were still drawn past their
- *  tile, by up to 0.4 tile (docs/remote-timeline.md, "A release is sent"). More lead should let
- *  more final rows arrive in time (inferred, not measured), and 10 ms is too small to notice. A
- *  starting value (operator, 2026-12-06); the clock playback keeps it and tunes its percentile. */
-export const INTERP_FLAT_BUFFER_MS = 10;
+ *  The watcher's render time (`renderTarget`, render/remoteTimeline.ts) subtracts the same buffer.
+ *  WHY 20: more lead lets more of a remote's rows arrive before they are drawn (an inference: with
+ *  the `held` gate, 3 of 788 stops on the uneven links were still drawn past their tile,
+ *  docs/remote-timeline.md, "A release is sent"), and 20 ms is too small to notice. Set by the
+ *  operator (movement design ruling M10); the three-arm night of the harness spec's wr261204-z1
+ *  measures its effect. */
+export const INTERP_FLAT_BUFFER_MS = 20;
 
 /** Minimum adaptive delay in STEP_MS multiples.
  *  WHAT: lower clamp on adaptiveInterpDelayMs output.
