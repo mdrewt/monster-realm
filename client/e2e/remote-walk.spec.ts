@@ -600,6 +600,7 @@ test.describe
               usedRow = row;
               // Handled: main.ts records an unhandled rejection as a client error and shows its
               // error overlay, and a fault in the test's release is not the client's.
+              // e2e-lint-ok: the release delay shapes the held stream the test draws
               setTimeout(() => {
                 win.__releaseWalkerStep().catch(() => {});
               }, delayMs);
