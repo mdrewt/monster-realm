@@ -22,6 +22,7 @@ import {
   apply_move,
   apply_move_dated,
   encounter_horizon,
+  next_held_slot,
   next_slot,
   predicted_stop,
   set_active_zone,
@@ -313,6 +314,8 @@ let unsettledInputs = 0;
 /** One own input the server has been sent on this connection. */
 interface SentMove {
   readonly kind: WasmMoveKind;
+  /** Whether the input was a held step (`{ Step }`), which the server dates by its own rule. */
+  readonly held: boolean;
   readonly durMs: number;
   readonly sentAt: number;
   settledAt: number | undefined;
@@ -356,9 +359,10 @@ export function zoneSwapHeld(): boolean {
 
 /**
  * How far ahead of its arrival the server would date an input sent at `now` (ms), estimated
- * from this connection's own sends alone: the server's dating rule (`next_slot`) replayed over
- * every input sent, each accepted half the smallest round trip before its promise settled, or
- * half of it after it was sent while unsettled. 0 with nothing sent. It reads no row.
+ * from this connection's own sends alone: the server's dating rules replayed over every input
+ * sent (`next_held_slot` for a held step, `next_slot` for any other), each accepted half the
+ * smallest round trip before its promise settled, or half of it after it was sent while
+ * unsettled. 0 with nothing sent. It reads no row.
  */
 export function estimatedLeadMs(now: number): number {
   const half = (smallestRoundTrip ?? 0) / 2;
@@ -375,7 +379,8 @@ function estimatedSlot(prev: WasmSlot | null, move: SentMove, half: number): Was
     move.settledAt !== undefined ? move.settledAt - half : move.sentAt + half,
   );
   try {
-    const start = Number(next_slot(prev, move.kind, BigInt(accepted)));
+    const date = move.held ? next_held_slot : next_slot;
+    const start = Number(date(prev, move.kind, BigInt(accepted)));
     return { start_ms: start, dur_ms: move.durMs, kind: move.kind };
   } catch {
     return prev;
@@ -481,7 +486,14 @@ function sendDated(p: DatedPredictor, input: WasmMoveInput, now: number, replay:
   )
     warpAwaitedUntil = slot.start_ms + slot.dur_ms + WARP_WAIT_MS;
   const gen = senderGen;
-  const move: SentMove = { kind: slot.kind, durMs: slot.dur_ms, sentAt: now, settledAt: undefined };
+  const held = typeof input === 'object' && 'Step' in input;
+  const move: SentMove = {
+    kind: slot.kind,
+    held,
+    durMs: slot.dur_ms,
+    sentAt: now,
+    settledAt: undefined,
+  };
   sentMoves.push(move);
   const oldest = sentMoves.length > LEAD_LOG_LEN ? sentMoves.shift() : undefined;
   if (oldest !== undefined)

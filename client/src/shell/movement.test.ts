@@ -2800,6 +2800,66 @@ describe('shell/movement', () => {
         expect(walk.sentAt).toEqual([20]);
         expect(walk.tiles.get(20)).toEqual(ahead(run.from, run.dir, 2));
       });
+
+      it('a held Step the unsettled cap holds until 101 ms after the own chain end is dated 50 ms before it is sent, the next goes on the first frame at or after that new end, and the own avatar slides onto each tile [wr261204-y6.5]', async () => {
+        const m = await freshCadence();
+        const run = floorRun(zoneOf(m, 0), 6);
+        const link = seed(m, run.from, run.dir);
+        const s = { base: T0, period: P16 };
+        const chainEnd = (): number => (m.mv.predictor as DatedPredictor).chainEndMs;
+        const drawnAt = (e: RenderEntity | undefined, at: Tile, label: string): void => {
+          expect(e?.x, `${label}: x`).toBeCloseTo(at.x, 6);
+          expect(e?.y, `${label}: y`).toBeCloseTo(at.y, 6);
+        };
+        frameOf(m, s, 0);
+        // The press steps along the run, [T0+3, T0+203], and is answered in 10 ms with the row
+        // that acknowledges it, so the encounter countdown holds back none of the Steps below.
+        pressAt(m, run.dir, T0 + 3);
+        clock.t = T0 + 13;
+        link.settles[0]?.resolve();
+        await flush();
+        publishAcceptedRow(m, link);
+        expect(m.session.store.ownCharacter(ME)?.row.ackedSeq, 'fixture: the press is acked').toBe(
+          1n,
+        );
+        // Steps at the slot ends, [T0+203, T0+403] and [T0+403, T0+603]; both stay unsettled.
+        const capped = await walkFrames(m, link, s, 1, 43, false);
+        expect(capped.sentAt, 'fixture: two Steps go, then the cap holds the third').toEqual([
+          13, 26,
+        ]);
+        expect(chainEnd(), 'fixture: the own chain ends at T0 + 603').toBe(T0 + 603);
+
+        clock.t = T0 + 700;
+        link.settles[1]?.resolve();
+        await flush();
+        expect(frameTime(s, 44), 'fixture: frame 44 is 101 ms after the chain end').toBe(T0 + 704);
+        const released = await walkFrames(m, link, s, 44, 44, false);
+        expect(released.sentAt).toEqual([44]);
+        // Its slot starts 50 ms before the send: [T0+654, T0+854].
+        expect(chainEnd()).toBe(T0 + 854);
+        expect(released.tiles.get(44)).toEqual(ahead(run.from, run.dir, 4));
+        drawnAt(
+          released.ownDrawn.get(44),
+          ahead(run.from, run.dir, 3),
+          'frame 44, the slide begins',
+        );
+
+        clock.t = T0 + 705;
+        link.settles[2]?.resolve();
+        link.settles[3]?.resolve();
+        await flush();
+        // Every call is answered: the row acknowledges all four inputs.
+        publishAcceptedRow(m, link);
+        expect(m.session.store.ownCharacter(ME)?.row.ackedSeq, 'fixture: all four are acked').toBe(
+          4n,
+        );
+        const next = await walkFrames(m, link, s, 45, 60, false);
+        const due = firstFrameAtOrAfter(s, T0 + 854);
+        expect(due, 'fixture: T0 + 854 falls strictly between two frames').toBe(54);
+        expect(next.sentAt).toEqual([due]);
+        drawnAt(next.ownDrawn.get(45), ahead(run.from, run.dir, 3.08), 'frame 45, 16 ms in');
+        drawnAt(next.ownDrawn.get(54), ahead(run.from, run.dir, 3.8), 'frame 54, 160 ms in');
+      });
     });
 
     describe('the effect lead', () => {
@@ -2831,6 +2891,42 @@ describe('shell/movement', () => {
         // rt = 10: slots [T0+5, T0+205] and [T0+205, T0+405]; the lead at T0+30 is 405 - 35.
         expect(m.mv.estimatedLeadMs(T0 + 30)).toBe(370);
         expect(m.mv.estimatedLeadMs(T0 + 500)).toBe(0);
+      });
+
+      /** A Step along a run sent at T0 and answered at T0 + 10 (rt = 10, estimated
+       *  [T0+5, T0+205]), then `input` sent at T0 + 320, unsettled: estimated accepted at
+       *  T0 + 325, 120 ms after that slot's end. */
+      async function sentLateAfterAStep(
+        m: Loaded,
+        input: (dir: WasmDirection) => void,
+      ): Promise<FakeLink> {
+        const run = floorRun(zoneOf(m, 0), 2);
+        const link = seed(m, run.from, run.dir);
+        clock.t = T0;
+        m.mv.step(run.dir);
+        clock.t = T0 + 10;
+        link.settles[0]?.resolve();
+        await flush();
+        expect(m.mv.estimatedLeadMs(T0 + 320), 'fixture: the first slot has ended').toBe(0);
+        clock.t = T0 + 320;
+        input(run.dir);
+        expect(link.calls, 'fixture: both inputs are sent').toHaveLength(2);
+        return link;
+      }
+
+      it('estimatedLeadMs dates a held Step estimated 120 ms after the Step before it ends 50 ms before its estimated acceptance [wr261204-y6.3]', async () => {
+        const m = await freshCadence();
+        await sentLateAfterAStep(m, (dir) => m.mv.step(dir));
+        // Estimated [T0+275, T0+475]; the lead at T0+330 is 475 - 335.
+        expect(m.mv.estimatedLeadMs(T0 + 330)).toBe(140);
+      });
+
+      it('estimatedLeadMs dates a press estimated 120 ms after the Step before it at its estimated acceptance [wr261204-y6.3]', async () => {
+        const m = await freshCadence();
+        // The run's direction is faced: the press steps along it.
+        await sentLateAfterAStep(m, (dir) => m.mv.sendIntent({ Face: dir }));
+        // Estimated [T0+325, T0+525]; the lead at T0+330 is 525 - 335.
+        expect(m.mv.estimatedLeadMs(T0 + 330)).toBe(190);
       });
 
       it('estimatedLeadMs is unchanged by own and remote rows fed to the store and reconciled [wr261204-x2.8]', async () => {

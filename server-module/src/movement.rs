@@ -213,8 +213,9 @@ pub(crate) fn stamped(ctx: &ReducerContext, row: Character) -> Character {
 /// `held = false` and the encounter hint as the countdown stands in the zone arrived in
 /// (`published_hint`); one `move_intent` write carries the emptied queue, no held
 /// direction, no pending effect, no open run and the walk state standing on the
-/// tile (`stand_walk`); the zone arrived in is armed. `stop` is the stop a warp
-/// publishes for the zone left (`end_hold`); a relocation passes none.
+/// tile (`stand_walk`), its latest slot continued by no step; the zone arrived in is
+/// armed. `stop` is the stop a warp publishes for the zone left (`end_hold`); a
+/// relocation passes none.
 fn arrive(
     ctx: &ReducerContext,
     mut row: Character,
@@ -232,6 +233,12 @@ fn arrive(
     intent.held = None;
     close_ledger(&mut intent);
     intent.pending_effect = None;
+    // The latest slot keeps its start and end, but the step after the arrival continues no
+    // walk: it is dated when it arrives, not after that slot. The slot stays a move, so the
+    // moves still ahead are counted as before.
+    if intent.prev_kind.is_some() {
+        intent.prev_kind = Some(MoveKind::Jump);
+    }
     stand_walk(&mut row, &mut intent);
     publish_intent(&mut row, &intent.queue, intent.last_input_seq);
     let table = zone_encounter_table(ctx, zone_id, now_ms(ctx));
