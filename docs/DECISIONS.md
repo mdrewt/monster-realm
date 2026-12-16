@@ -895,23 +895,23 @@ the watcher a little more time to receive data about the other player's movement
 have to start rendering them": with the `held` gate below, 3 of 788 stops on the uneven links were
 still drawn past their tile, by up to 0.4 tile (`docs/remote-timeline.md`, "A release is sent"),
 and more lead should let more of those final rows arrive in time. That is an inference; the
-three-arm night (harness spec `wr261204-z1`) is the measurement. The server-clock playback that replaces this delay keeps the buffer. Its
-lateness percentile, `DELTA_PERCENTILE`, is 95, kept by the pilot of the overnight experiment
-(2026-12-14, run `20261214T002101-ca510a9d`; harness spec `wr261204-y3`): against P95, P75
-lowers the 95th-percentile first pixel by 10 ms or more on four of the six jittery links (by 16
-to 151 ms) and P90 on two (by 17 and 134 ms), neither moves it by 1 ms on `bursty` or
-`loss-stall`, and a lower percentile is taken only when it gains 10 ms on all six
-(`docs/remote-timeline.md`, "The overnight run"). The store keeps one snapshot per position: a row
-update on the same tile replaces the row and is neither a snapshot nor a jitter sample. At the
+three-arm night (harness spec `wr261204-z1`) is the measurement. The server-clock playback that
+replaces this delay keeps the buffer. Its lateness percentile, `DELTA_PERCENTILE`, is 95, kept by
+the pilot of the overnight experiment (2026-12-14, run `20261214T002101-ca510a9d`; harness spec
+`wr261204-y3`): against P95, P75 lowers the 95th-percentile first pixel by 10 ms or more on four
+of the six jittery links (by 16 to 151 ms) and P90 on two (by 17 and 134 ms), neither moves it by
+1 ms on `bursty` or `loss-stall`, and a lower percentile is taken only when it gains 10 ms on all
+six (`docs/remote-timeline.md`, "The overnight run"). The store keeps one snapshot per position: a
+row update on the same tile replaces the row and is neither a snapshot nor a jitter sample. At the
 newest snapshot a remote holds position, with one exception: a remote whose last two position
 changes were the same one-tile step, at most three steps apart, the newer at most three steps ago,
-which has not turned since (a same-tile row that faces another way, or a row that steps and
-does not face along its step: a step and the turn after it published as one row), and whose
-newest row is `held` (its player still holds a
-direction, "Held keys: commit threshold and warp continuity"), is drawn on past its newest tile at
-the walk's cadence, at most half a tile and only toward a walkable tile. While its newest row is
-not held, a remote on such a walk is drawn no farther than that row's tile along it: one a
-continued walk drew past the tile is drawn back onto it in that frame, never behind it.
+which has not turned since (a same-tile row that faces another way, or a row that steps and does
+not face along its step: a step and the turn after it published as one row), and whose newest row
+is `held` (its player still holds a direction, "Held keys: commit threshold and warp continuity"),
+is drawn on past its newest tile at the walk's cadence, at most half a tile and only toward a
+walkable tile. While its newest row is not held, a remote on such a walk is drawn no farther than
+that row's tile along it: one a continued walk drew past the tile is drawn back onto it in that
+frame, never behind it.
 
 One server clock per connection exists beside it (`net/serverClock.ts`), and the battle
 countdowns read it. Every write of a `character` row stamps `written_at_ms` with the writing
