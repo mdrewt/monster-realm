@@ -459,3 +459,11 @@ test('clusterBootstrap resamples 10000 times by default [wr261204-z1a.1]', () =>
   const stats = clusterResampleStats(strata, 10000, 17);
   assert.equal(byDefault.p, stats.filter((s) => s <= 0).length / 10000);
 });
+
+test('clusterBootstrap with zero resamples over a non-empty stratum throws, one resample does not [wr261204-z1a.1]', () => {
+  const strata = [[[1, 2], [-1]]];
+  assert.throws(() => clusterBootstrap(strata, { resamples: 0, seed: 1 }), /resample/);
+  const one = clusterBootstrap(strata, { resamples: 1, seed: 1 });
+  assert.equal(one.n, 3);
+  assert.ok(Number.isFinite(one.lo) && Number.isFinite(one.hi), JSON.stringify(one));
+});

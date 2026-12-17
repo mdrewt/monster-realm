@@ -15,7 +15,7 @@ import {
 
 const NIGHT = { walks: 10000, cells: 200, minutes: 600, sidecar: true };
 
-test('the disk constants carry the measured sizes and the 5 GB floor [wr261204-z1a.3]', () => {
+test('the disk constants carry the measured sizes and the 5 GiB floor [wr261204-z1a.3]', () => {
   assert.deepEqual(
     {
       FRAME_BYTES_PER_WALK,

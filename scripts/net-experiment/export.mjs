@@ -38,7 +38,13 @@ export async function exportSidecar({
       try {
         await pipeline(Readable.fromWeb(res.body), open(stamp, name));
       } catch (e) {
-        await remove(stamp, name);
+        try {
+          await remove(stamp, name);
+        } catch (r) {
+          throw new Error(`${e.message}; removing ${stamp}.${name} failed: ${r.message}`, {
+            cause: e,
+          });
+        }
         throw e;
       }
       written.push({ stamp, name });

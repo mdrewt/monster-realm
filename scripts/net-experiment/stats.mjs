@@ -177,6 +177,7 @@ export const ROUNDING = 1e-9;
  * of differences.
  */
 export function clusterBootstrap(strata, { resamples = 10000, seed }) {
+  if (!(resamples >= 1)) throw new Error('a bootstrap needs at least one resample');
   const sums = strata.map((clusters) =>
     clusters.map((c) => [c.reduce((s, d) => s + d, 0), c.length]),
   );

@@ -435,6 +435,41 @@ test('with no remove a failed stream rejects with the original error [wr261204-z
   }
 });
 
+test('a failed stream whose remove also rejects names both errors and keeps the stream error as cause [wr261204-z1a.3]', async () => {
+  const from = Date.UTC(2026, 11, 14, 0, 0, 0);
+  for (const mode of ['body', 'sink']) {
+    const streamErr = new Error(`the ${mode} stream broke`);
+    const removeErr = new Error(`the ${mode} partial file could not be deleted`);
+    const removed = [];
+    let caught = null;
+    try {
+      await exportSidecar({
+        get: async () => new Response(mode === 'body' ? breakingBody(streamErr) : 'ok'),
+        base: BASE,
+        queries: { a: 'qa' },
+        from,
+        to: from + HOUR_MS,
+        open: () => (mode === 'sink' ? failingSink(streamErr) : collectingSink()),
+        remove: async (stamp, name) => {
+          removed.push({ stamp, name });
+          throw removeErr;
+        },
+      });
+    } catch (e) {
+      caught = e;
+    }
+    assert.deepEqual(removed, [{ stamp: '2026-12-14T000000.000Z', name: 'a' }], mode);
+    assert.ok(caught instanceof Error, mode);
+    assert.ok(caught.message.includes(`the ${mode} stream broke`), `${mode}: ${caught.message}`);
+    assert.ok(
+      caught.message.includes(`the ${mode} partial file could not be deleted`),
+      `${mode}: ${caught.message}`,
+    );
+    assert.ok(caught.cause instanceof Error, mode);
+    assert.ok(caught.cause.message.includes(`the ${mode} stream broke`), mode);
+  }
+});
+
 test('an empty or inverted span writes nothing and returns an empty list [wr261204-z1a.3]', async () => {
   const from = Date.UTC(2026, 11, 14, 0, 0, 0);
   for (const to of [from, from - 1]) {
