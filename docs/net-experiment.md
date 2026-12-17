@@ -359,11 +359,16 @@ When stage 1 ends the runner computes stage 2 from the pilot's rows, writes it t
   three warm-up walks. Rows written after a restart carry `attempt` above 1.
 - **Stop.** `just net-experiment stop` creates `STOP` in the run directory; each lane ends its
   cell after the walk in progress, and the runner exits.
-- **Disk.** Before each slot the runner checks for 5 GB free and stops with a message under it.
-  A walk's frames take about 28 KB and the host's data directory about 11 MB a cell: 1 GB for
-  stage 1 and about 2.5 GB for a stage 2 with one candidate. Two files are larger than those: a
-  sample of the host's metrics is about 19 MB, one a minute, so `host-metrics.jsonl` grows by
-  about 1.1 GB an hour, and the sidecar's export is about 0.4 GB an hour ("The first night").
+- **Disk.** Before a stage's first cell the runner estimates the stage's disk use and refuses to
+  start when that estimate would leave less than 5 GB free (`scripts/net-experiment/disk.mjs`);
+  before each slot it checks for 5 GB free and stops with a message under it. The estimate counts
+  a walk's frames at about 28 KB, the host's data directory at about 11 MB a cell, a sample of the
+  host's metrics at about 19.3 MB, one a minute (6.3 GB over 326 samples on the first night), and
+  the sidecar's export at 0.6 GB an hour (its largest hour on the first night was over 0.54 GB).
+  The metrics sample can grow with the number of databases, so the estimate is a floor.
+- **Sidecar export.** At the end the runner exports the sidecar's samples an hour at a time, each
+  response streamed to its file (`scripts/net-experiment/export.mjs`), so no hour is held as one
+  string.
 
 ## The run directory
 
@@ -471,6 +476,88 @@ average up to 11) ended `DRY RUN ok` in 23 minutes:
 "Length" takes these rounded up, with more room for a stall walk (8.5 s) and for a setup beside
 more lanes (25 s). The dry run's figures are a check of the machinery and are not results: 4
 walks a cell say nothing about a variant.
+
+## The three-arm verdict
+
+`scripts/net-experiment/verdict.mjs` gives ruling M10's verdict on a three-arm night (harness spec
+`wr261204-z1.10`): arm O is the head build with the watcher off, W1 the first night's watcher
+(`db32b1a7`) and W2 the head build with the watcher on. It reads walk records, not rows: a record
+is one walk of one arm, `{ arm, cell, pair, cluster, seed, measures }`, and each measure is in one
+of three states: it does not apply (no battle fired, no straight move drawn, no withdrawal to
+time), it has a value, or it applies with no value (a flagged walk). A comparison pairs W2 with
+its comparator over the walks that have a value in both, resampled 10,000 times by cluster within
+each cell from the seed the night's request states. `scripts/net-experiment/model.mjs` gives the
+movement design's model figure beside each of W2's figures.
+
+### The bound checks
+
+Each check reads every W2 record of one cell that has a value; a cell with none meets its bound.
+The first night's readings are in `docs/remote-timeline.md`, "The overnight run".
+
+| Check | Rule | Measure | Rows | Links | Statistic | Bound | Criterion | First night's reading |
+|---|---|---|---|---|---|---|---|---|
+| B1 | (a) | `excess_stand` | turn, switch, tap, door walk | local, c100, c150 | share of walks with an excess stand-still (B's stands of 50 ms or more less A's own, above 0) | ≤ 0.03 | y2.9 | "Walks with an excess", B's count less A's |
+| B2 | (d) | `excess_stand` | held1 stall | local | mean per walk; A's own stand through the stall cancels the stall itself | ≤ 0.3 | y2.9 ("beyond the stall itself") | 0.02 a walk at both rates |
+| B3 | (d) | `withdraw_px` | held1 stall | local | walks with a backward run of 3 px or more after the freeze began | 0 | y2.11 ("withdraw nothing") | 0 of 100 at each rate |
+| B4 | (d) | `withdraw_px` | held25, lostrel stalls | local | the longest backward run | ≤ 32 px (one tile) | y2.11 | 32.0 px, never more |
+| B5 | (d) | `withdraw_start_ms` | held25, lostrel stalls | local | the latest, over walks that withdrew 3 px or more: from A's frame before the one in which its predicted tile last changes ahead of the freeze, to B's last frame before the backward run | ≤ 2,300 ms | y2.11 | 2,299.9 ms (60 Hz) and 2,266.9 ms (30 Hz) on the 2.5 s stall |
+| B6 | (d) | `compressed_share` | press, turn, switch, tap, door walk, x2.3 | local, c100, c150 | mean per walk of moves drawn in 10 frames or fewer at 60 Hz, 5 or fewer at 30 Hz, over straight moves | ≤ 0.02 at 60 Hz, ≤ 0.04 at 30 Hz | y2.12 | 1.1–1.3 % at 60 Hz, 2.0–3.3 % at 30 Hz |
+| B7 | (d) | `excess_stand` | crowd of 1 and of 3 | local | share of undelayed walkers' records with an excess stand-still | ≤ 0.03 | y2.16 | not run |
+| B8 | (d) | `recoils_3px` | crowd of 1 and of 3 | local | records with a recoil of 3 px or more | 0 | y2.16 | not run |
+
+Readings the criteria leave open:
+- B6's first-night share is a ratio of totals over the cell; a record carries one walk's share, so
+  the check is the mean of walks' shares. The two agree when every walk has the same number of
+  straight moves, as the walk with a turn does (16).
+- B7 and B8 have no first-night reading. A walk of the crowd gives one record per undelayed
+  walker, and each record counts as a walk.
+- B3 reads "withdraw nothing" as no backward run of 3 px or more, the threshold
+  `withdraw_start_ms` uses.
+
+### The verdict's other readings
+
+- A comparison of (a) or (b) with no pair has no interval: a "below" check fails, and (b)'s "not
+  shown to be more than 10 ms slower than W1" holds.
+- A lacking cell fails each rule that reads that cell for that measure (any measure when the whole
+  cell is missing) and compares the arm it lacks in: O, W1 and W2 in (a)–(c), W1 and W2 in (d).
+- (a)'s even-link bound is checked per cell, not pooled over a link's rows.
+- A record whose cell the plan does not schedule is left out.
+- `unpaired` lists a cell and measure once, whichever comparator it has no pair against.
+
+### The model figures
+
+`modelFigure({ row_key, link, rate_hz, measure })` gives the movement design's figure (harness
+`specs/monster-realm-v2/movement-design.md`) as harness spec `wr261204-z1.9` asks: the stand-stills
+and recoils from the design's own model, the first pixel with the 20 ms buffer added, and at 30 Hz
+the 60 Hz figure except the first pixel, 16–18 ms later. A ratio of rig to model is given for
+stand-stills and recoils where the figure is above 0; every other figure gives a difference. A
+range is compared against both ends.
+
+| Measure | Rows | Link | 60 Hz | 30 Hz | Kind | Source |
+|---|---|---|---|---|---|---|
+| `first_px_ms` | press | local, c100, c150, u40-120, u20-140 | 41, 239, 338, 188, 181 | 57–59, 255–257, 354–356, 204–206, 197–199 | difference | §9's table (21, 219, 318, 168, 161) plus 20 ms; §9's 30 Hz rule |
+| `first_px_ms` | press | c250 | 539 | 555–557 | difference | §10 (519) plus 20 ms; §9's 30 Hz rule |
+| `excess_stand` | turn, switch | local, c100, c150 | 0 | 0 | difference | §9: the design's model agrees within 2× where nothing is noted, and the table is 0 |
+| `excess_stand` | turn, switch | u40-120, u20-140 | 0.12, 0.27 | 0.12, 0.27 | ratio | §9, "Where the two models differ" |
+| `recoils_3px` | press | local, c100, c150 | 0 | 0 | difference | §9, case 4 |
+| `recoils_3px` | press | u40-120 | 2.0 | 2.0 | ratio | §9, "Where the two models differ" (per 100 stops) |
+| `recoils_3px` | press | c250 | 38 | 38 | ratio | §10 (per 100 stops) |
+| `compressed_share` | press, turn, switch | local, c100, c150 | 0 | 0 | difference | §9's table (0 %) |
+| `compressed_share` | press, turn, switch | u40-120, u20-140 | 0.20–0.34 | 0.20–0.34 | difference | §9's table (20–34 %) |
+| `off_tile` | press, turn, switch | local, c100, c150, u40-120, u20-140 | 0 | 0 | difference | §9's table ("end tile differs" 0) |
+| `withdraw_px` | held1 stall | local | 0 | 0 | difference | §9's stall table (0 withdrawals) |
+| `withdraw_px` | rel1 stall | local | 0 | 0 | difference | §9's stall table (0 recoil) |
+| `withdraw_px` | held25, lostrel stalls | local | 32 | 32 | difference | §9's stall table (one tile withdrawn) |
+
+Every other combination is not modelled, among them:
+- `recoils_3px` on the turn and switch rows: the design gives recoils per 100 stops and per 100
+  turns, not per walk of both.
+- `recoils_3px` on the press row at u20-140: the design's own model gives no stop figure there, and
+  harness spec `wr261204-z1.9` excludes the review's.
+- `excess_stand` on c250 (§10's 4.9 is a raw count), and on the tap, door-walk and stall rows.
+- `lead_outside` everywhere (§9 gives a worst lead, not a share), `withdraw_start_ms` (§9's
+  2,064–2,083 ms is the phantom's length, not from the last input), and every measure on the tap,
+  door-walk, x2.3, door, encounter, crowd and turn1 rows.
 
 ## The first night
 
