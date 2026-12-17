@@ -490,7 +490,9 @@ is one walk of one arm, `{ arm, cell, pair, cluster, seed, measures }`, and each
 of three states: it does not apply (no battle fired, no straight move drawn, no withdrawal to
 time), it has a value, or it applies with no value (a flagged walk). A comparison pairs W2 with
 its comparator over the walks that have a value in both, resampled 10,000 times by cluster within
-each cell from the seed the night's request states. `scripts/net-experiment/model.mjs` gives the
+each cell from the seed the night's request states. Each (c) and (d) comparison's p-value, the
+share of resamples at or below zero, is adjusted by Holm's method over all of them together, and a
+comparison is worse when its adjusted p-value is below 0.05. `scripts/net-experiment/model.mjs` gives the
 movement design's model figure beside each of W2's figures.
 
 ### The bound checks
