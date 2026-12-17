@@ -202,15 +202,21 @@ describe('adaptiveInterpDelayMs e-5: jitter-aware delay budget', () => {
   it('zero jitter → delay equals base (1.0 × stepMs) plus the flat buffer', () => {
     // With no jitter, the adaptive delay degenerates to 1.0×stepMs + INTERP_FLAT_BUFFER_MS.
     // WRONG IMPL KILLED: an impl that always returns 1.5×stepMs regardless of jitter.
-    expect(INTERP_FLAT_BUFFER_MS).toBe(10);
-    expect(adaptiveInterpDelayMs(0, 200)).toBe(210);
+    expect(INTERP_FLAT_BUFFER_MS).toBe(20);
+    expect(adaptiveInterpDelayMs(0, 200)).toBe(220);
+  });
+
+  it('with no jitter the adaptive delay is one step plus 20 ms [wr261204-y7.1]', () => {
+    // Proves the flat buffer is 20 ms at two step lengths inside the clamps.
+    expect(adaptiveInterpDelayMs(0, 200)).toBe(220);
+    expect(adaptiveInterpDelayMs(0, 300)).toBe(300 + 20);
   });
 
   it('the flat buffer adds to every delay below the upper clamp, which still bounds it', () => {
     // WRONG IMPL KILLED: a buffer applied only at zero jitter, or added after the clamp.
-    expect(adaptiveInterpDelayMs(50, 200)).toBe(310); // 200 + 10 + 2×50
-    expect(adaptiveInterpDelayMs(140, 200)).toBe(490); // 200 + 10 + 2×140, under 500
-    expect(adaptiveInterpDelayMs(150, 200)).toBe(500); // 200 + 10 + 300 = 510, clamped to 2.5×200
+    expect(adaptiveInterpDelayMs(50, 200)).toBe(320); // 200 + 20 + 2×50
+    expect(adaptiveInterpDelayMs(135, 200)).toBe(490); // 200 + 20 + 2×135, under 500
+    expect(adaptiveInterpDelayMs(145, 200)).toBe(500); // 200 + 20 + 290 = 510, clamped to 2.5×200
   });
 
   it('high jitter → delay greater than base stepMs', () => {
@@ -230,7 +236,7 @@ describe('adaptiveInterpDelayMs e-5: jitter-aware delay budget', () => {
 
   it('delay >= INTERP_MIN_DELAY_STEPS×stepMs (lower clamp enforced)', () => {
     // The true lower bound is INTERP_MIN_DELAY_STEPS×stepMs (=0.5×stepMs=100ms, not stepMs).
-    // At zero jitter, raw = 1.0×stepMs + 10 = 210, which already exceeds the 100ms lower clamp,
+    // At zero jitter, raw = 1.0×stepMs + 20 = 220, which already exceeds the 100ms lower clamp,
     // so these assertions happen to also be ≥ stepMs. A test with raw < stepMs would
     // expose the 0.5× clamp — see the positive jitter tests above for that path.
     // WRONG IMPL KILLED: an impl that subtracts jitter from stepMs (reduces delay on jitter).
@@ -457,8 +463,8 @@ describe('interpolateHistory: a remote walker written once per step renders one 
       receivedAt: 1000 + i * stepMs,
     }));
     const delay = adaptiveInterpDelayMs(5, stepMs);
-    expect(delay, 'a calm link adds almost nothing to the one-step base').toBeLessThan(
-      1.1 * stepMs,
+    expect(delay, 'a calm link adds only twice its jitter to one step plus the flat buffer').toBe(
+      stepMs + INTERP_FLAT_BUFFER_MS + 2 * 5,
     );
 
     // Frames while the whole ring brackets the render clock.
@@ -637,7 +643,7 @@ describe('11r-f re-anchor (ADR-0171)', () => {
   it('(v) E1 HEADLINE: a 16 ms frame walk across the resume renders one <= stepMs slide, no pop', () => {
     // The criterion itself, at production cadence. FIXED delay for the walk (a clean
     // estimator: the D1 gate keeps jitterEwma at 0 across an idle gap, so D = stepMs plus the
-    // 10 ms flat buffer). Evolving-D is covered by the deterministic T-A case in
+    // 20 ms flat buffer). Evolving-D is covered by the deterministic T-A case in
     // renderResolver.test.ts. The frames start the buffer late, so the render clock samples
     // the instants it did at the 200 ms base.
     const D = adaptiveInterpDelayMs(0, STEP_MS);

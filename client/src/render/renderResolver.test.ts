@@ -823,11 +823,11 @@ describe('11r-f resolver wiring + evolving-D (ADR-0171)', () => {
     let resumeApplied = false;
     const times: number[] = [];
     const xs: number[] = [];
-    // The frame grid starts 10 ms (INTERP_FLAT_BUFFER_MS) late so the render clock samples
-    // the same instants it did at the 200 ms base delay.
-    for (let now = 5910; now <= 6460; now += FRAME_MS) {
-      // The resume row lands on the wire at wall-clock 6000, between two frames.
-      // Interval 5000 > 3 x 200 → the D1 gate keeps jitterEwma at 0 → delay = 210.
+    // The frame grid starts 20 ms (INTERP_FLAT_BUFFER_MS) late so the render clock samples
+    // the instants a 200 ms delay would sample from a grid at 5900.
+    for (let now = 5920; now <= 6460; now += FRAME_MS) {
+      // The resume row lands on the wire at wall-clock 6000, on a frame.
+      // Interval 5000 > 3 x 200 → the D1 gate keeps jitterEwma at 0 → delay = 220.
       if (!resumeApplied && now >= 6000) {
         store.upsertCharacter(row(NPC_ID, 6, 5), 6000);
         resumeApplied = true;
@@ -848,7 +848,7 @@ describe('11r-f resolver wiring + evolving-D (ADR-0171)', () => {
       maxDelta = Math.max(maxDelta, Math.abs(xs[i]! - xs[i - 1]!));
     }
     // <= 0.08 tile per 16 ms frame. Today the resume frame moves ~0.90 tile in one
-    // frame (delay clamped to 500 → renderTime 5512 → a = 0.9024 on the raw span).
+    // frame (delay clamped to 500 → renderTime 5500 → a = 0.9 on the raw span).
     expect(maxDelta).toBeLessThanOrEqual(FRAME_MS / STEP_MS + 1e-9);
 
     // and the transition completes inside one step (+ one frame of sampling slack)
@@ -870,24 +870,24 @@ describe('11r-f resolver wiring + evolving-D (ADR-0171)', () => {
     const store = new AuthoritativeStore(STEP_MS);
     const resolver = new RenderResolver(STEP_MS);
 
-    // Arrivals sit 10 ms (INTERP_FLAT_BUFFER_MS) earlier than the frames' 200 ms-base layout,
-    // so the render clock lands where it did before the buffer.
-    store.upsertCharacter(row(NPC_ID, 0, 0), 990); // A: idle on (0,0)
-    store.upsertCharacter(row(NPC_ID, 1, 0), 5990); // B: resume step; interval 5000 → GATED
+    // Arrivals sit 20 ms (INTERP_FLAT_BUFFER_MS) earlier than the frames' 200 ms-delay layout,
+    // so the render clock lands where a 200 ms delay would put it.
+    store.upsertCharacter(row(NPC_ID, 0, 0), 980); // A: idle on (0,0)
+    store.upsertCharacter(row(NPC_ID, 1, 0), 5980); // B: resume step; interval 5000 → GATED
     expect(store.character(NPC_ID)!.jitterEwma).toBe(0); // precondition (today: 600)
 
-    // Frame 1 — clean estimator → delay 210 → renderTime 5829.9.
-    // Bracket A->B, rawSpan 5000 > 400 → window [5790, 5990] → a = 39.9/200 = 0.1995.
+    // Frame 1 — clean estimator → delay 220 → renderTime 5819.9.
+    // Bracket A->B, rawSpan 5000 > 400 → window [5780, 5980] → a = 39.9/200 = 0.1995.
     const before = renderX(store, resolver, 6039.9);
     expect(before).toBeCloseTo(0.1995, 6);
 
     // C arrives 40 ms after B — the closed-form worst case. Interval 40 <= 600 →
     // ADMITTED; deviation |40-200| = 160 → ewma = 0.125*160 + 0.875*0 = 20
-    // → delay = clamp(200 + 10 + 2*20, 100, 500) = 250.
-    store.upsertCharacter(row(NPC_ID, 2, 0), 6030);
+    // → delay = clamp(200 + 20 + 2*20, 100, 500) = 260.
+    store.upsertCharacter(row(NPC_ID, 2, 0), 6020);
     expect(store.character(NPC_ID)!.jitterEwma).toBe(20);
 
-    // Frame 2 — renderTime 6040.1 - 250 = 5790.1: STILL the A->B bracket, now only
+    // Frame 2 — renderTime 6040.1 - 260 = 5780.1: STILL the A->B bracket, now only
     // 0.1 ms into its window → the interpolated target is a = 0.0005. The render clock stepped
     // backward 40 ms.
     // Named intentional change (np-a): B and C are a straight walk, on which the drawn position
@@ -913,7 +913,7 @@ describe('11r-f resolver wiring + evolving-D (ADR-0171)', () => {
     // Every interval here is > 3 x stepMs, so the D1 gate freezes the EWMA at 0.
     // That is BY DESIGN, not lost adaptation: the re-anchor makes wide-bracket
     // rendering independent of the span, so no delay adaptation is needed there, and
-    // the delay stays at its 210 ms base (200 + the flat buffer) instead of inflating toward the 500 ms
+    // the delay stays at its 220 ms base (200 + the flat buffer) instead of inflating toward the 500 ms
     // clamp. Sustained NETWORK degradation does not produce this shape — a stalled
     // connection burst-delivers (small intra-burst intervals still update the EWMA,
     // case (xii) in store.test.ts) or delivers a multi-tile delta that trips
@@ -933,7 +933,7 @@ describe('11r-f resolver wiring + evolving-D (ADR-0171)', () => {
         const at = ARRIVALS[nextArrival]!;
         store.upsertCharacter(row(NPC_ID, nextArrival, 0), at);
         // CLAUSE 1 — the gate fires on EVERY arrival (700 > 3 x 200), so the estimate
-        // never leaves 0 and the delay never leaves its 210 ms base (200 + the flat buffer).
+        // never leaves 0 and the delay never leaves its 220 ms base (200 + the flat buffer).
         // WRONG IMPL KILLED: a gate that admits intervals above 3 x stepMs. Today the
         // ungated EWMA walks 62.5 -> 117.1875 -> 165.0390625 -> 206.9091796875
         // (deviation |700-200| = 500 every time), clamping the delay at 500 ms from
@@ -994,7 +994,7 @@ describe('11r-f resolver wiring + evolving-D (ADR-0171)', () => {
     // Ring span 1150 - 1000 = 150 ms:
     //   correct (stepMs = 50): 150 >  2 x 50  = 100 → RE-ANCHOR, window [1100, 1150]
     //   cheat   (literal 200): 150 >  2 x 200 = 400 is FALSE → legacy lerp over 150 ms
-    // delay = adaptiveInterpDelayMs(0, 50) = clamp(50 + 10 + 0, 25, 125) = 60 under BOTH,
+    // delay = adaptiveInterpDelayMs(0, 50) = clamp(50 + 20 + 0, 25, 125) = 70 under BOTH,
     // so the third argument is the only difference between them.
     const resolver50 = new RenderResolver(50);
     const remote: StoredCharacter = {
@@ -1033,14 +1033,14 @@ describe('11r-f resolver wiring + evolving-D (ADR-0171)', () => {
       return npc!.x;
     };
 
-    // The delay is 50 + 10 (INTERP_FLAT_BUFFER_MS) = 60.
-    // now 1135 → renderTime 1075 <= lower 1100 → dead zone → EXACTLY the old tile.
+    // The delay is 50 + 20 (INTERP_FLAT_BUFFER_MS) = 70.
+    // now 1145 → renderTime 1075 <= lower 1100 → dead zone → EXACTLY the old tile.
     //   200-literal cheat: legacy a = (1075 - 1000)/150 = 0.5 → x = 0.5.
-    expect(at(1135)).toBe(0);
-    // now 1185 → renderTime 1125, inside the re-anchored window:
+    expect(at(1145)).toBe(0);
+    // now 1195 → renderTime 1125, inside the re-anchored window:
     //   a = (1125 - 1100)/50 = 0.5 → x = 0.5.
     //   200-literal cheat: a = (1125 - 1000)/150 = 0.8333... → x = 0.8333333333333334.
-    expect(at(1185)).toBe(0.5);
+    expect(at(1195)).toBe(0.5);
   });
 });
 
@@ -1524,8 +1524,8 @@ describe('m23-s7 reduced motion (A11Y-27)', () => {
 //     the move backward along the walk is removed
 //   action: 'Walking' for an Idle row while the remote is not drawn on the row's tile
 // "Timing facts" for the base walk A@1000 (0,0), B@1200 (1,0), C@1400 (2,0), all East, delay
-// 210: the render clock passes C at now 1610; continuation adds one tile per 200 ms up to +0.5
-// at 1710; the window ends at 2000 (C's arrival + 600); the settle back takes 100 ms.
+// 220: the render clock passes C at now 1620; continuation adds one tile per 200 ms up to +0.5
+// at 1720; the window ends at 2000 (C's arrival + 600); the settle back takes 100 ms.
 
 describe('np-a remote continuation and slew (real store into the resolver)', () => {
   const EPS = 1e-9;
@@ -1673,32 +1673,32 @@ describe('np-a remote continuation and slew (real store into the resolver)', () 
 
   it("keeps walking past its newest tile, in the walk's direction, once the render clock passes it [np-a.1]", () => {
     // Steps exactly STEP_MS apart: every jitter sample deviates 0, the estimate stays 0 and the
-    // delay is pinned at adaptiveInterpDelayMs(0, 200) = 210 (the 10 ms flat buffer included).
-    // The render clock passes C (1400) at now 1610. The cadence is max(200, 1400 - 1200) = 200,
-    // so x = 2 + (now - 1610) / 200 up to the 0.5 cap at 1710, then 2.5 to the end of the window
+    // delay is pinned at adaptiveInterpDelayMs(0, 200) = 220 (the 20 ms flat buffer included).
+    // The render clock passes C (1400) at now 1620. The cadence is max(200, 1400 - 1200) = 200,
+    // so x = 2 + (now - 1620) / 200 up to the 0.5 cap at 1720, then 2.5 to the end of the window
     // (2000). The 10 ms frames move 0.05 tile each: exactly the slew budget, so the drawn
     // position is the continued target.
     const t = track(
       run(walkEast(9n, [1000, 1200, 1400]), { from: 1000, to: 2000, frameMs: 10, walkable: OPEN }),
       9n,
     );
-    for (const f of t) expect(adaptiveInterpDelayMs(f.c.jitterEwma, STEP_MS)).toBe(210);
-    for (const f of t.filter((d) => d.now >= 1610 && d.now <= 1710)) {
-      expect(f.x, `x at ${f.now}`).toBeCloseTo(2 + (f.now - 1610) / 200, 9);
+    for (const f of t) expect(adaptiveInterpDelayMs(f.c.jitterEwma, STEP_MS)).toBe(220);
+    for (const f of t.filter((d) => d.now >= 1620 && d.now <= 1720)) {
+      expect(f.x, `x at ${f.now}`).toBeCloseTo(2 + (f.now - 1620) / 200, 9);
       expect(f.y).toBeCloseTo(0, 12);
     }
-    for (const f of t.filter((d) => d.now >= 1710 && d.now <= 2000)) {
+    for (const f of t.filter((d) => d.now >= 1720 && d.now <= 2000)) {
       expect(f.x, `x at ${f.now}`).toBeCloseTo(2.5, 9);
     }
   });
 
   it("continues at the walk's own observed cadence, not at one tile per STEP_MS [np-a.1]", () => {
     // Steps 300 ms apart: A@1000, B@1300, C@1600; the resolver is handed jitterEwma 0, so the
-    // delay is pinned at 210 (200 + the 10 ms flat buffer). Cadence = max(200, 1600 - 1300) = 300 ms per tile.
-    // Before C, each new bracket starts 1/3 tile ahead of the held position and the slew
-    // (0.05 / 10 ms frame) closes it in 17 frames, so by 1770 the drawn position is the target.
-    // The render clock passes C at now 1810; then x = 2 + (now - 1810) / 300 (e.g. 2.3 at 1900;
-    // a one-tile-per-STEP_MS continuation would read 2.45 there), capped at 2.5 from 1960 to
+    // delay is pinned at 220 (200 + the 20 ms flat buffer). Cadence = max(200, 1600 - 1300) = 300 ms per tile.
+    // Before C, each new bracket starts ahead of the held position and the slew
+    // (0.05 / 10 ms frame) closes the gap before the render clock passes C.
+    // The render clock passes C at now 1820; then x = 2 + (now - 1820) / 300 (e.g. 2.2667 at
+    // 1900; a one-tile-per-STEP_MS continuation would read 2.4 there), capped at 2.5 from 1970 to
     // the end of the window (1600 + 600 = 2200).
     const t = track(
       run(walkEast(9n, [1000, 1300, 1600]), {
@@ -1710,10 +1710,10 @@ describe('np-a remote continuation and slew (real store into the resolver)', () 
       }),
       9n,
     );
-    for (const f of t.filter((d) => d.now >= 1810 && d.now <= 1960)) {
-      expect(f.x, `x at ${f.now}`).toBeCloseTo(2 + (f.now - 1810) / 300, 9);
+    for (const f of t.filter((d) => d.now >= 1820 && d.now <= 1970)) {
+      expect(f.x, `x at ${f.now}`).toBeCloseTo(2 + (f.now - 1820) / 300, 9);
     }
-    for (const f of t.filter((d) => d.now >= 1960 && d.now <= 2200)) {
+    for (const f of t.filter((d) => d.now >= 1970 && d.now <= 2200)) {
       expect(f.x, `x at ${f.now}`).toBeCloseTo(2.5, 9);
     }
   });
@@ -1721,9 +1721,9 @@ describe('np-a remote continuation and slew (real store into the resolver)', () 
   // --- np-a.2 -------------------------------------------------------------------------------
 
   it('is drawn at most half a tile (Manhattan) past its newest tile, and does reach that half tile [np-a.2]', () => {
-    // Cadence 200 (natural, delay 210) and cadence 300 (pinned delay 210), each at 10 ms and
-    // 50 ms frames. The cap is reached at 1700 (cadence 200) / 1950 (cadence 300), both on
-    // either frame grid, and held to the window's end.
+    // Cadence 200 (natural, delay 220) and cadence 300 (pinned delay 220), each at 10 ms and
+    // 50 ms frames. The cap is reached at 1720 (cadence 200) / 1970 (cadence 300) and held to
+    // the window's end, so either frame grid samples it.
     const cases = [
       { times: [1000, 1200, 1400], pinDelay: false, to: 2000 },
       { times: [1000, 1300, 1600], pinDelay: true, to: 2200 },
@@ -1761,7 +1761,7 @@ describe('np-a remote continuation and slew (real store into the resolver)', () 
 
   it('holds short of a tile the walkability predicate rejects, while a walk toward an accepted tile is continued [np-a.2]', () => {
     // Two remotes walk east in step: 9n on row 0 toward (3,0), which the predicate rejects; 10n on
-    // row 1 toward (3,1), which it accepts. Delay 210 (steps exactly 200 apart).
+    // row 1 toward (3,1), which it accepts. Delay 220 (steps exactly 200 apart).
     const walkable = (x: number, y: number): boolean => !(x === 3 && y === 0);
     const m = run(
       [...walkEast(9n, [1000, 1200, 1400], 0), ...walkEast(10n, [1000, 1200, 1400], 1)],
@@ -1948,7 +1948,7 @@ describe('np-a remote continuation and slew (real store into the resolver)', () 
   // --- np-a.4 -------------------------------------------------------------------------------
 
   it('with no position change within the window, returns to the newest tile within one STEP_MS, no faster than one tile per STEP_MS, and then shows the row action [np-a.4]', () => {
-    // The base walk (delay 210) plus an Idle row on C's tile at 1600. Continued to 2.5 by 1710;
+    // The base walk (delay 220) plus an Idle row on C's tile at 1600. Continued to 2.5 by 1720;
     // the window ends at 2000 (C + 600); from 2010 the target is C's tile and the 0.05-per-frame
     // slew brings 2.5 back to 2 by 2100, inside 2000 + STEP_MS. Drawn Walking while off the
     // tile, Idle once on it.
@@ -2005,10 +2005,10 @@ describe('np-a remote continuation and slew (real store into the resolver)', () 
     ['a same-tile turn', row(9n, 2, 0, 'North', 'Idle')],
   ] as const) {
     it(`after ${name} it stays within half a tile of its last segment, moves no faster than one tile per STEP_MS and reaches the authoritative path within one STEP_MS [np-a.5]`, () => {
-      // The base walk, continued to 2.5 by 1710; the contradicting row arrives at 1750.
-      // Reversal: D (1,0) West. Interval 350 -> estimate 18.75 -> delay 247.5; a turn, so not
-      //   continued; the target is the C->D lerp, 2 - 102.5/350 = 1.71 at 1750, heading for 1.
-      // Perpendicular: D (2,1) South, the same delay; the target (2, 0.32) at 1750; the slew goes
+      // The base walk, continued to 2.5 by 1720; the contradicting row arrives at 1750.
+      // Reversal: D (1,0) West. Interval 350 -> estimate 18.75 -> delay 257.5; a turn, so not
+      //   continued; the target is the C->D lerp, 2 - 92.5/350 = 1.74 at 1750, heading for 1.
+      // Perpendicular: D (2,1) South, the same delay; the target (2, 0.26) at 1750; the slew goes
       //   x first (its corner (2,0) is a tile centre), so it walks back along y = 0 to (2,0).
       // Same-tile turn: (2,0) facing North; no snapshot, no jitter sample; the target holds C.
       // Each way the drawn position goes from (2.5, 0) to x = 2 in 10 frames (1840), on the path.
@@ -2048,13 +2048,13 @@ describe('np-a remote continuation and slew (real store into the resolver)', () 
 
   for (const dAt of [1750, 1850, 1990]) {
     it(`a same-direction step arriving while continued (${dAt - 1400} ms after the last) never draws it backward [np-a.6]`, () => {
-      // The base walk, continued to 2.5 by 1710, then D (3,0) East at dAt. 1850 and 1990 make
+      // The base walk, continued to 2.5 by 1720, then D (3,0) East at dAt. 1850 and 1990 make
       // brackets of 450 and 590 ms, past REANCHOR_SPAN_STEPS (2) x STEP_MS = 400.
-      // D at 1750: interval 350 -> estimate 18.75 -> delay 247.5; the C->D target is 2.29 at 1750,
+      // D at 1750: interval 350 -> estimate 18.75 -> delay 257.5; the C->D target is 2.26 at 1750,
       //   behind the drawn 2.5, which therefore waits (it is not past the newest tile, 3) until
-      //   the target passes 2.5 at 1812.5, then walks on, continued to 3.5 by 2162.5.
-      // D at 1850: delay 272.5, cadence 450, at 3.5 by 2347.5. D at 1990: delay 307.5, cadence
-      //   590, at 3.5 by 2582.5. Each is still continued at its last frame, dAt + 600.
+      //   the target passes 2.5 at 1832.5, then walks on, continued to 3.5 by 2182.5.
+      // D at 1850: delay 282.5, cadence 450, at 3.5 by 2357.5. D at 1990: delay 317.5, cadence
+      //   590, at 3.5 by 2602.5. Each is still continued at its last frame, dAt + 600.
       const t = track(
         run(walkEast(9n, [1000, 1200, 1400, dAt]), {
           from: 1000,
@@ -2080,8 +2080,8 @@ describe('np-a remote continuation and slew (real store into the resolver)', () 
 
   it('a south walk with a late same-direction step is never drawn backward along y [np-a.6]', () => {
     // The base walk turned south: (0,0)@1000, (0,1)@1200, (0,2)@1400, continued to y = 2.5 by
-    // 1710; D (0,3) at 1750. The C->D target is y = 2.29 at 1750 (delay 247.5), behind the drawn
-    // 2.5, so the remote waits; continued to 3.5 by 2162.5.
+    // 1720; D (0,3) at 1750. The C->D target is y = 2.26 at 1750 (delay 257.5), behind the drawn
+    // 2.5, so the remote waits; continued to 3.5 by 2182.5.
     const south = [1000, 1200, 1400, 1750].map((at, k) => ({ at, row: row(9n, 0, k, 'South') }));
     const t = track(run(south, { from: 1000, to: 2350, frameMs: 10, walkable: OPEN }), 9n);
     expect(frameAt(t, 1740).y, 'ANTI-VACUITY: continued when D arrives').toBeCloseTo(2.5, 9);
@@ -2099,30 +2099,31 @@ describe('np-a remote continuation and slew (real store into the resolver)', () 
 
   it('a burst of steps followed by a late step never draws it backward, not even by a jump to the target [np-a.6]', () => {
     // First sight (0,0) at 0, then East steps to x = 1..7 arriving at 1442, 1852, four at 3516
-    // (one burst) and 3908; 18 ms frames from 1000. Estimate: 26.25 after 1852 (410 ms), the
-    // burst's first step gated (1664 ms), then three 0 ms samples: 47.97, 66.97, 83.60 (delay
-    // 377.2 with the 10 ms flat buffer). The burst leaves the ring [3,4,5,6], all stamped 3516;
-    // the render clock clamps to the oldest snapshot (3) until it reaches 3516 at 3893.2, when
-    // the target (6, continued) is 2+ tiles ahead and the remote is drawn at it (6.02 at 3898).
-    // The step at 3908 evicts 3 and moves the estimate to 97.15 (delay 404.3): at 3916 the render
-    // clock (3511.7) is before the new oldest snapshot, so the target is 4, two tiles back. The
-    // straight walk (East, 0 then 392 ms apart) drops that backward move; from 3934 the target is
-    // ahead again. Checked from the burst to the end of the window after the last step
-    // (3908 + 600).
+    // (one burst) and 3908; 18 ms frames from 1006, so one frame falls in [3903.2, 3908): after
+    // the render clock reaches 3516 and before the 3908 step arrives (the 3904 frame).
+    // Estimate: 26.25 after 1852 (410 ms), the burst's first step gated (1664 ms), then three
+    // 0 ms samples: 47.97, 66.97, 83.60 (delay 387.2 with the 20 ms flat buffer). The burst leaves the ring [3,4,5,6], all stamped 3516;
+    // the render clock clamps to the oldest snapshot (3) until it reaches 3516 at 3903.2, when
+    // the target (6, continued) is 2+ tiles ahead and the remote is drawn at it (6.004 at 3904).
+    // The step at 3908 evicts 3 and moves the estimate to 97.15 (delay 414.3): at 3922 the render
+    // clock (3507.7) is before the new oldest snapshot, so the target is 4, two tiles back. The
+    // straight walk (East, 0 then 392 ms apart) drops that backward move; a frame or two later
+    // the target is ahead again. Checked from the burst to the end of the window after the last
+    // step (3908 + 600).
     const times = [1442, 1852, 3516, 3516, 3516, 3516, 3908];
     const arrivals = [
       { at: 0, row: row(9n, 0, 0) },
       ...times.map((at, k) => ({ at, row: row(9n, k + 1, 0) })),
     ];
-    const t = track(run(arrivals, { from: 1000, to: 4508, frameMs: 18, walkable: OPEN }), 9n);
+    const t = track(run(arrivals, { from: 1006, to: 4508, frameMs: 18, walkable: OPEN }), 9n);
     // ANTI-VACUITY: the case this test exists for happens. The remote is drawn at the far target
-    // at 3898, and at 3916 the plain interpolation target falls two tiles behind it.
-    expect(adaptiveInterpDelayMs(frameAt(t, 3898).c.jitterEwma, STEP_MS)).toBeCloseTo(377.2, 1);
-    expect(frameAt(t, 3898).x, 'drawn at the far target').toBeGreaterThan(6);
-    const behind = frameAt(t, 3916);
+    // at 3904, and at 3922 the plain interpolation target falls two tiles behind it.
+    expect(adaptiveInterpDelayMs(frameAt(t, 3904).c.jitterEwma, STEP_MS)).toBeCloseTo(387.2, 1);
+    expect(frameAt(t, 3904).x, 'drawn at the far target').toBeGreaterThan(6);
+    const behind = frameAt(t, 3922);
     const target = interpolateHistory(
       behind.c.snapshots,
-      3916 - adaptiveInterpDelayMs(behind.c.jitterEwma, STEP_MS),
+      3922 - adaptiveInterpDelayMs(behind.c.jitterEwma, STEP_MS),
       STEP_MS,
     );
     expect(target.x, 'the target falls behind the drawn position').toBeLessThan(behind.x - 1.5);
@@ -2143,9 +2144,9 @@ describe('np-a remote continuation and slew (real store into the resolver)', () 
   it('a remote two or more tiles behind its target is drawn at the target on that frame [np-a.5]', () => {
     // First sight (0,0)@1000, then three one-tile steps in one burst at 3000. The first is gated
     // (2000 ms idle); the two burst intervals (0 ms, deviation 200) give 25, then 46.875: delay
-    // 303.75 (with the 10 ms flat buffer). Ring [0@1000, 1@3000, 2@3000, 3@3000]. The 0->1
-    // bracket is re-anchored to [2800, 3000], so x = (renderTime - 2800) / 200 from now 3103.75,
-    // 0.05 per 10 ms frame (the slew budget): 0.98125 at 3300. At 3310 the render clock (3006.25) reaches 3000 and the
+    // 313.75 (with the 20 ms flat buffer). Ring [0@1000, 1@3000, 2@3000, 3@3000]. The 0->1
+    // bracket is re-anchored to [2800, 3000], so x = (renderTime - 2800) / 200 from now 3113.75,
+    // 0.05 per 10 ms frame (the slew budget): 0.98125 at 3310. At 3320 the render clock (3006.25) reaches 3000 and the
     // target is the newest snapshot, 3: 2.02 tiles away, so the remote is drawn at 3 at once.
     // No walkability predicate: never continued.
     const arrivals = [
@@ -2155,24 +2156,24 @@ describe('np-a remote continuation and slew (real store into the resolver)', () 
       { at: 3000, row: row(9n, 3, 0) },
     ];
     const t = track(run(arrivals, { from: 1000, to: 3600, frameMs: 10 }), 9n);
-    expect(adaptiveInterpDelayMs(frameAt(t, 3310).c.jitterEwma, STEP_MS)).toBe(303.75);
-    expect(frameAt(t, 3300).x).toBeCloseTo(0.98125, 9);
-    expect(frameAt(t, 3310).x, 'drawn at the far target on the frame it jumps').toBeCloseTo(3, 9);
+    expect(adaptiveInterpDelayMs(frameAt(t, 3320).c.jitterEwma, STEP_MS)).toBe(313.75);
+    expect(frameAt(t, 3310).x).toBeCloseTo(0.98125, 9);
+    expect(frameAt(t, 3320).x, 'drawn at the far target on the frame it jumps').toBeCloseTo(3, 9);
   });
 
   it('a remote less than two tiles behind its target is walked there at no more than one tile per STEP_MS [np-a.5]', () => {
-    // As above with a two-step burst: ring [0@1000, 1@3000, 2@3000], estimate 25, delay 260.
-    // x = (renderTime - 2800) / 200 from now 3060: 0.95 at 3250. At 3260 the render clock reaches
-    // 3000 and the target is 2, 1.05 tiles away: walked, 1.0 at 3260, on 2 by 3460.
+    // As above with a two-step burst: ring [0@1000, 1@3000, 2@3000], estimate 25, delay 270.
+    // x = (renderTime - 2800) / 200 from now 3070: 0.95 at 3260. At 3270 the render clock reaches
+    // 3000 and the target is 2, 1.05 tiles away: walked, 1.0 at 3270, on 2 by 3470.
     const arrivals = [
       { at: 1000, row: row(9n, 0, 0) },
       { at: 3000, row: row(9n, 1, 0) },
       { at: 3000, row: row(9n, 2, 0) },
     ];
     const t = track(run(arrivals, { from: 1000, to: 3600, frameMs: 10 }), 9n);
-    expect(adaptiveInterpDelayMs(frameAt(t, 3260).c.jitterEwma, STEP_MS)).toBe(260);
-    expect(frameAt(t, 3250).x).toBeCloseTo(0.95, 9);
-    expect(frameAt(t, 3260).x, 'walked toward the near target').toBeCloseTo(1, 9);
+    expect(adaptiveInterpDelayMs(frameAt(t, 3270).c.jitterEwma, STEP_MS)).toBe(270);
+    expect(frameAt(t, 3260).x).toBeCloseTo(0.95, 9);
+    expect(frameAt(t, 3270).x, 'walked toward the near target').toBeCloseTo(1, 9);
     expectBoundedSpeed(t, 'two-step burst');
     expect(frameAt(t, 3600).x).toBeCloseTo(2, 9);
   });
@@ -2180,7 +2181,7 @@ describe('np-a remote continuation and slew (real store into the resolver)', () 
   // --- the action rule ----------------------------------------------------------------------
 
   it('a same-tile row with another action than Idle is drawn with that action while the remote is off its tile [np-a.4]', () => {
-    // The base walk, continued to 2.5 by 1710; a same-tile row (2,0) facing East with action
+    // The base walk, continued to 2.5 by 1720; a same-tile row (2,0) facing East with action
     // Jumping at 1750 (not a turn: the walk stays continued, at 2.5, to the window's end, 2000).
     const t = track(
       run(
@@ -2201,9 +2202,9 @@ describe('np-a remote continuation and slew (real store into the resolver)', () 
     // The base walk to (2,0) at 1400, then same-tile Idle rows facing South at 1600 and East
     // again at 1800, and one more East row at 1900 (an ordinary write with an unchanged facing,
     // inside the window that ends at 2000). The South row lands at 1600 and the render clock
-    // passes C at 1610: from then the walk is a turn in place (not continuable); neither facing
-    // East again nor a later row with the same facing undoes it. The target holds (2,0); the
-    // drawn position is on it from 1610 on.
+    // passes C at 1620 (at 1610 it is 1390, x 1.95, still short of C): from then the walk is a
+    // turn in place (not continuable); neither facing East again nor a later row with the same
+    // facing undoes it. The target holds (2,0); the drawn position is on it from 1620 on.
     const t = track(
       run(
         [
@@ -2216,7 +2217,8 @@ describe('np-a remote continuation and slew (real store into the resolver)', () 
       ),
       9n,
     );
-    for (const f of t.filter((d) => d.now >= 1610)) {
+    expect(frameAt(t, 1610).x, 'still short of C at 1610').toBeCloseTo(1.95, 9);
+    for (const f of t.filter((d) => d.now >= 1620)) {
       expect(f.x, `on its tile at ${f.now}`).toBeCloseTo(2, 9);
       expect(f.y).toBeCloseTo(0, 12);
       expect(f.action, `action at ${f.now}`).toBe('Idle');
@@ -2226,7 +2228,7 @@ describe('np-a remote continuation and slew (real store into the resolver)', () 
   // --- reset() and a clock that moves backward ---------------------------------------------
 
   /** The base walk through a real store, frames every 10 ms from 1000 to `until` (continued to
-   *  2.5 by 1710; the window ends at 2000, then it settles back: 2.45 at 2010). Returns the
+   *  2.5 by 1720; the window ends at 2000, then it settles back: 2.45 at 2010). Returns the
    *  store, the resolver and a one-frame resolver for remote 9n. */
   function baseWalkUntil(until: number): {
     readonly frame: (now: number) => number;
@@ -2345,7 +2347,7 @@ describe('np-a remote continuation and slew (real store into the resolver)', () 
 
   it('a lone step after a long idle renders as a held remote: one STEP_MS slide, then HOLD on the new tile [np-a.7]', () => {
     // (5,5) since 1000, one step to (6,5) at 6000: one position change, not a walk. The idle gap
-    // is gated out of the estimate, delay 210; the re-anchored slide moves 16/200 = 0.08 tile
+    // is gated out of the estimate, delay 220; the re-anchored slide moves 16/200 = 0.08 tile
     // per 16 ms frame, exactly the slew budget, so the drawn position is the held baseline.
     const t = track(
       run(
@@ -2363,8 +2365,8 @@ describe('np-a remote continuation and slew (real store into the resolver)', () 
 
   it('two same-direction steps 1000 ms apart (an NPC wandering) render as a held remote and come to rest on the newest tile [np-a.7]', () => {
     // 1000 ms between position changes is more than the 600 ms window: not a walk. Every interval
-    // is gated (> 600), delay 210; each step is a hold-then-slide (0.08 tile / frame).
-    // The Idle row at 3100 lands mid-slide: drawn Walking until the remote is on (2,0) at 3210.
+    // is gated (> 600), delay 220; each step is a hold-then-slide (0.08 tile / frame).
+    // The Idle row at 3100 lands mid-slide: drawn Walking until the remote is on (2,0) at 3220.
     const t = track(
       run([...walkEast(9n, [1000, 2000, 3000]), { at: 3100, row: row(9n, 2, 0, 'East', 'Idle') }], {
         from: 1000,
@@ -2380,7 +2382,7 @@ describe('np-a remote continuation and slew (real store into the resolver)', () 
       const want = f.c.row.action === 'Idle' && !onTile ? 'Walking' : f.c.row.action;
       expect(f.action, `action at ${f.now}`).toBe(want);
     }
-    for (const f of t.filter((d) => d.now >= 3210)) {
+    for (const f of t.filter((d) => d.now >= 3220)) {
       expect(f.x).toBeCloseTo(2, 9);
       expect(f.action).toBe('Idle');
     }
@@ -2389,7 +2391,7 @@ describe('np-a remote continuation and slew (real store into the resolver)', () 
   it('after a zone change it renders as a held remote: drawn on the new tile at once, then interpolation and HOLD [np-a.7]', () => {
     // The base walk in zone 1, then (3,0)@1600 and (4,0)@1800 in zone 2. The zone change is a
     // snap (the record empties), so the second zone-2 step is a lone step: interpolated
-    // 3 -> 4 over 1810..2010 at delay 210, then HOLD at 4, never continued.
+    // 3 -> 4 over 1820..2020 at delay 220, then HOLD at 4, never continued.
     const t = track(
       run(
         [
@@ -2410,8 +2412,8 @@ describe('np-a remote continuation and slew (real store into the resolver)', () 
 
   // --- wr261204-w.5: the newest row's `held` gates the continued walk ------------------------
   //
-  // The base walk A@1000 (0,0), B@1200 (1,0), C@1400 (2,0), delay 210: the render clock passes C
-  // at 1610, a continued walk reaches the cap at 1710 and the window ends at 2000.
+  // The base walk A@1000 (0,0), B@1200 (1,0), C@1400 (2,0), delay 220: the render clock passes C
+  // at 1620, a continued walk reaches the cap at 1720 and the window ends at 2000.
 
   /** The base walk East of `id` on row `y`, every row's `held` as given. */
   function baseWalk(id: bigint, held: boolean, y = 0): Arrival[] {
@@ -2433,8 +2435,8 @@ describe('np-a remote continuation and slew (real store into the resolver)', () 
       ).toBeLessThanOrEqual(CONTINUE_MAX_TILES + EPS);
       expect(f.y).toBeCloseTo(0, 12);
     }
-    expect(frameAt(t, 1660).x, 'a quarter tile past at 1660').toBeCloseTo(2.25, 9);
-    for (const f of t.filter((d) => d.now >= 1710 && d.now <= 2000)) {
+    expect(frameAt(t, 1670).x, 'a quarter tile past at 1670').toBeCloseTo(2.25, 9);
+    for (const f of t.filter((d) => d.now >= 1720 && d.now <= 2000)) {
       expect(f.x, `at the cap at ${f.now}`).toBeCloseTo(2 + CONTINUE_MAX_TILES, 9);
     }
   });
@@ -2450,13 +2452,14 @@ describe('np-a remote continuation and slew (real store into the resolver)', () 
       );
       expect(f.y).toBeCloseTo(0, 12);
     }
-    for (const f of t.filter((d) => d.now >= 1610)) {
+    expect(frameAt(t, 1610).x, 'still short of C at 1610').toBeCloseTo(1.95, 9);
+    for (const f of t.filter((d) => d.now >= 1620)) {
       expect(f.x, `on its newest tile at ${f.now}`).toBeCloseTo(2, 9);
     }
   });
 
   it('a north walk whose rows are not held is never drawn past its tile, while the same walk held is continued north [wr261204-w.5]', () => {
-    // (0,3)@1000, (0,2)@1200, (0,1)@1400 facing North: the render clock passes (0,1) at 1610.
+    // (0,3)@1000, (0,2)@1200, (0,1)@1400 facing North: the render clock passes (0,1) at 1620.
     const north = (held: boolean): Arrival[] =>
       [1000, 1200, 1400].map((at, k) => ({
         at,
@@ -2472,7 +2475,8 @@ describe('np-a remote continuation and slew (real store into the resolver)', () 
       );
       expect(f.x).toBeCloseTo(0, 12);
     }
-    for (const f of free.filter((d) => d.now >= 1610)) {
+    expect(frameAt(free, 1610).y, 'still short of (0,1) at 1610').toBeCloseTo(1.05, 9);
+    for (const f of free.filter((d) => d.now >= 1620)) {
       expect(f.y, `on its newest tile at ${f.now}`).toBeCloseTo(1, 9);
     }
     const held = track(run(north(true), { from: 1000, to: 2000, frameMs: 10, walkable: OPEN }), 9n);
@@ -2483,7 +2487,7 @@ describe('np-a remote continuation and slew (real store into the resolver)', () 
   });
 
   it('a row that is not held and turns in place ends a continued walk on the frame it arrives: drawn on the tile, not walked back [wr261204-w.5]', () => {
-    // Continued to 2.5 by 1710; at 1750 a same-tile row (2,0) facing North, Idle, not held: the
+    // Continued to 2.5 by 1720; at 1750 a same-tile row (2,0) facing North, Idle, not held: the
     // player tapped North and let go, so the walk is no longer straight.
     const t = track(
       run([...baseWalk(9n, true), { at: 1750, row: row(9n, 2, 0, 'North', 'Idle', 1, false) }], {
@@ -2505,7 +2509,7 @@ describe('np-a remote continuation and slew (real store into the resolver)', () 
   });
 
   it('a row that is not held for the same tile ends a continued walk on the frame it arrives: drawn on the tile from then on, never past it and never behind it [wr261204-w.5]', () => {
-    // Continued to 2.5 by 1710; at 1750 a same-tile row (2,0) East Walking, not held.
+    // Continued to 2.5 by 1720; at 1750 a same-tile row (2,0) East Walking, not held.
     const t = track(
       run([...baseWalk(9n, true), { at: 1750, row: row(9n, 2, 0, 'East', 'Walking', 1, false) }], {
         from: 1000,
@@ -2529,15 +2533,15 @@ describe('np-a remote continuation and slew (real store into the resolver)', () 
   });
 
   it('rows that are not held still interpolate between tiles: the remote walks forward to its newest tile at the delay [wr261204-w.5]', () => {
-    // Delay 210: from 1210 to 1610 the render clock runs from A to C, x = (now - 1210) / 200.
+    // Delay 220: from 1220 to 1620 the render clock runs from A to C, x = (now - 1220) / 200.
     const t = track(
       run(baseWalk(9n, false), { from: 1000, to: 2000, frameMs: 10, walkable: OPEN }),
       9n,
     );
-    for (const f of t.filter((d) => d.now >= 1210 && d.now <= 1610)) {
-      expect(f.x, `x at ${f.now}`).toBeCloseTo((f.now - 1210) / 200, 9);
+    for (const f of t.filter((d) => d.now >= 1220 && d.now <= 1620)) {
+      expect(f.x, `x at ${f.now}`).toBeCloseTo((f.now - 1220) / 200, 9);
     }
-    expect(frameAt(t, 1510).x, 'between B and C').toBeCloseTo(1.5, 9);
+    expect(frameAt(t, 1520).x, 'between B and C').toBeCloseTo(1.5, 9);
     expect(frameAt(t, 2000).x, 'on its newest tile').toBeCloseTo(2, 9);
   });
 
@@ -2556,7 +2560,8 @@ describe('np-a remote continuation and slew (real store into the resolver)', () 
         f.c.latest.tileX + EPS,
       );
     }
-    for (const f of npc.filter((d) => d.now >= 1610)) {
+    expect(frameAt(npc, 1610).x, 'the NPC still short of its tile at 1610').toBeCloseTo(1.95, 9);
+    for (const f of npc.filter((d) => d.now >= 1620)) {
       expect(f.x, `the NPC on its tile at ${f.now}`).toBeCloseTo(2, 9);
     }
     expect(frameAt(player, 1800).x, 'the player is continued').toBeCloseTo(
@@ -2571,7 +2576,7 @@ describe('np-a remote continuation and slew (real store into the resolver)', () 
 // ---------------------------------------------------------------------------
 //
 // Every branch test asserts the reported branch together with the drawn-position fact that
-// defines it, so a branch read from anything but what the resolver did fails. Delay 210 unless a
+// defines it, so a branch read from anything but what the resolver did fails. Delay 220 unless a
 // test says otherwise (the store's jitter estimate stays 0 for steps exactly 200 ms apart).
 
 describe('whyRemote: the branch, delay and last cause of each remote drawn', () => {
@@ -2663,7 +2668,7 @@ describe('whyRemote: the branch, delay and last cause of each remote drawn', () 
   }
 
   /** MOVER walks East A(0,0)@1000, B(1,0)@1200, C(2,0)@1400 (plus `more`), drawn every 10 ms
-   *  from 1000 to `until`. Continued from now 1610 up to 2.5 at 1710; the window ends at 2000. */
+   *  from 1000 to `until`. Continued from now 1620 up to 2.5 at 1720; the window ends at 2000. */
   function walkEastUntil(
     until: number,
     walkable: ResolveInput['walkable'],
@@ -2698,8 +2703,8 @@ describe('whyRemote: the branch, delay and last cause of each remote drawn', () 
   // --- hold, and the delay in use -----------------------------------------------------------
 
   it.each([
-    { jitter: 0, delay: 210 },
-    { jitter: 50, delay: 310 },
+    { jitter: 0, delay: 220 },
+    { jitter: 50, delay: 320 },
     { jitter: -100, delay: 100 },
     { jitter: 1000, delay: 500 },
   ])('a ring character with jitter $jitter past its newest row is held on its tile at a delay of $delay ms [wr261204-v.4]', ({
@@ -2723,25 +2728,25 @@ describe('whyRemote: the branch, delay and last cause of each remote drawn', () 
     expect(w.delayMs).toBe(delay);
   });
 
-  it('the delay reported is the one the frame was drawn at: jitter 50 draws the ring 310 ms back [wr261204-v.4]', () => {
-    // At now 1410 a 310 ms delay (with the 10 ms flat buffer) puts the render clock at 1100,
-    // halfway from (4,5)@1000 to (5,5)@1200: x 4.5. At 210 ms it would be the newest tile, x 5.
+  it('the delay reported is the one the frame was drawn at: jitter 50 draws the ring 320 ms back [wr261204-v.4]', () => {
+    // At now 1420 a 320 ms delay (with the 20 ms flat buffer) puts the render clock at 1100,
+    // halfway from (4,5)@1000 to (5,5)@1200: x 4.5. At 220 ms it would be the newest tile, x 5.
     const stored = storeWith([
       { at: 1000, row: row(MOVER, 4, 5) },
       { at: 1200, row: row(MOVER, 5, 5) },
     ]).character(MOVER)!;
     const c: StoredCharacter = { ...stored, jitterEwma: 50 };
     const resolver = new RenderResolver(STEP_MS);
-    frameOf(resolver, c, 1400);
-    const { e, w } = frameOf(resolver, c, 1410);
-    expect(w.delayMs).toBe(310);
+    frameOf(resolver, c, 1410);
+    const { e, w } = frameOf(resolver, c, 1420);
+    expect(w.delayMs).toBe(320);
     expect(e.x).toBeCloseTo(4.5, 9);
     expect(w.branch).toBe('interpolate');
   });
 
   it('a legacy character (no snapshot ring) is held at the fixed 200 ms delay, whatever its jitter [wr261204-v.4]', () => {
     // prev (4,5)@800, latest (5,5)@1000, snapshots empty: the two-snapshot path at the fixed
-    // delay. Its jitter (50) would give 310 on the ring path; the legacy path ignores it.
+    // delay. Its jitter (50) would give 320 on the ring path; the legacy path ignores it.
     const c: StoredCharacter = { ...makeChar(MOVER, 5, 5, 1000, 4, 5, 800), jitterEwma: 50 };
     expect(c.snapshots.length).toBe(0);
     const resolver = new RenderResolver(STEP_MS);
@@ -2756,14 +2761,14 @@ describe('whyRemote: the branch, delay and last cause of each remote drawn', () 
   // --- interpolate, and the holds before the newest row --------------------------------------
 
   it('a remote drawn strictly between two held rows reports interpolate [wr261204-v.4]', () => {
-    // (4,5)@1000, (5,5)@1200. At 1320 the render clock is 1110: x 4.55, between the rows.
+    // (4,5)@1000, (5,5)@1200. At 1330 the render clock is 1110: x 4.55, between the rows.
     const store = storeWith([
       { at: 1000, row: row(MOVER, 4, 5) },
       { at: 1200, row: row(MOVER, 5, 5) },
     ]);
     const resolver = new RenderResolver(STEP_MS);
-    frame(resolver, store, 1310, MOVER);
-    const { e, w } = frame(resolver, store, 1320, MOVER);
+    frame(resolver, store, 1320, MOVER);
+    const { e, w } = frame(resolver, store, 1330, MOVER);
     expect(e.x).toBeGreaterThan(4);
     expect(e.x).toBeLessThan(5);
     expect(e.x).toBeCloseTo(4.55, 9);
@@ -2772,7 +2777,7 @@ describe('whyRemote: the branch, delay and last cause of each remote drawn', () 
 
   it('a remote clamped at its oldest row (the render clock before it) reports hold, on the oldest tile [wr261204-v.4]', () => {
     // (4,5)@1000, (5,5)@1100: the 100 ms interval deviates 100 from a step, jitter 12.5, delay
-    // 225. At 1110 the render clock is 885, before the oldest row: drawn on (4,5), not (5,5).
+    // 245. At 1110 the render clock is 865, before the oldest row: drawn on (4,5), not (5,5).
     const store = storeWith([
       { at: 1000, row: row(MOVER, 4, 5) },
       { at: 1100, row: row(MOVER, 5, 5) },
@@ -2788,16 +2793,16 @@ describe('whyRemote: the branch, delay and last cause of each remote drawn', () 
 
   it('a remote in the dead zone of an idle gap reports hold on the older tile, and interpolate once the slide opens [wr261204-v.4]', () => {
     // (4,5)@1000, then (5,5)@2000: a 1000 ms bracket (more than two steps, one position change:
-    // no walk) re-anchors to [1800, 2000]. At now 2010 the render clock is 1800, on the dead
-    // zone's edge: drawn on (4,5). At 2110 (render clock 1900) it is halfway: x 4.5.
+    // no walk) re-anchors to [1800, 2000]. At now 2020 the render clock is 1800, on the dead
+    // zone's edge: drawn on (4,5). At 2120 (render clock 1900) it is halfway: x 4.5.
     const store = storeWith([{ at: 1000, row: row(MOVER, 4, 5) }]);
     const resolver = new RenderResolver(STEP_MS);
     frame(resolver, store, 1990, MOVER);
     store.upsertCharacter(row(MOVER, 5, 5), 2000);
-    const dead = frame(resolver, store, 2010, MOVER);
+    const dead = frame(resolver, store, 2020, MOVER);
     expect(dead.e.x).toBe(4);
     expect(dead.w.branch).toBe('hold');
-    const sliding = frame(resolver, store, 2110, MOVER);
+    const sliding = frame(resolver, store, 2120, MOVER);
     expect(sliding.e.x).toBeCloseTo(4.5, 9);
     expect(sliding.w.branch).toBe('interpolate');
   });
@@ -2805,8 +2810,8 @@ describe('whyRemote: the branch, delay and last cause of each remote drawn', () 
   // --- continue ---------------------------------------------------------------------------
 
   it('a straight walk past its newest arrival, toward a walkable tile, reports continue, drawn past the newest tile [wr261204-v.4]', () => {
-    // At 1660 the render clock is 1450, 50 ms past C(2,0)@1400: continued to 2.25.
-    const { seen } = walkEastUntil(1660, OPEN);
+    // At 1670 the render clock is 1450, 50 ms past C(2,0)@1400: continued to 2.25.
+    const { seen } = walkEastUntil(1670, OPEN);
     const { e, w } = seen[seen.length - 1]!;
     expect(e.x).toBeGreaterThan(2);
     expect(e.x).toBeCloseTo(2.25, 9);
@@ -2834,18 +2839,18 @@ describe('whyRemote: the branch, delay and last cause of each remote drawn', () 
   // --- slew -------------------------------------------------------------------------------
 
   it('a target the step budget cannot reach in the frame reports slew, drawn short of it [wr261204-v.4]', () => {
-    // Continued to 2.5 by 1710; a same-tile row facing South at 1720 is a turn in place: the
+    // Continued to 2.5 by 1720; a same-tile row facing South at 1730 is a turn in place: the
     // target falls back to (2,0), half a tile away, and a 10 ms frame walks 0.05 of it: 2.45.
-    const w = walkEastUntil(1710, OPEN, [{ at: 1720, row: row(MOVER, 2, 0, 'South', 'Idle') }]);
+    const w = walkEastUntil(1720, OPEN, [{ at: 1730, row: row(MOVER, 2, 0, 'South', 'Idle') }]);
     expect(w.seen[w.seen.length - 1]!.e.x).toBeCloseTo(2.5, 9);
-    const { e, w: why } = w.step(1720);
+    const { e, w: why } = w.step(1730);
     expect(e.x).toBeGreaterThan(2);
     expect(e.x).toBeCloseTo(2.45, 9);
     expect(why.branch).toBe('slew');
   });
 
   it("a slew that reaches its target reports the target's kind, never place [wr261204-v.4]", () => {
-    // From 2.45 at 1710, the 1810 frame has a 0.5-tile budget and reaches (2,0): held there.
+    // From 2.35 at 1710, the 1810 frame has a 0.5-tile budget and reaches (2,0): held there.
     const w = walkEastUntil(1700, OPEN, [{ at: 1710, row: row(MOVER, 2, 0, 'South', 'Idle') }]);
     expect(w.step(1710).w.branch).toBe('slew');
     const { e, w: why } = w.step(1810);
@@ -2855,8 +2860,8 @@ describe('whyRemote: the branch, delay and last cause of each remote drawn', () 
   });
 
   it('a target that steps back along a straight walk reports slew, and the remote does not move backward [wr261204-v.4]', () => {
-    // Drawn at 2.5 at 1740. D(3,0) arrives 350 ms after C: jitter 18.75, delay 247.5, render
-    // clock 1502.5 at 1750, inside C..D: the target is 2 + 102.5 / 350 (about 2.29), behind the
+    // Drawn at 2.5 at 1740. D(3,0) arrives 350 ms after C: jitter 18.75, delay 257.5, render
+    // clock 1492.5 at 1750, inside C..D: the target is 2 + 92.5 / 350 (about 2.26), behind the
     // drawn position. The remote waits at 2.5 instead of walking back toward it.
     const w = walkEastUntil(1740, OPEN, [{ at: 1750, row: row(MOVER, 3, 0) }]);
     const before = w.seen[w.seen.length - 1]!.e.x;
@@ -2884,14 +2889,15 @@ describe('whyRemote: the branch, delay and last cause of each remote drawn', () 
 
   it('a remote 2 tiles (Manhattan) from its new target reports place, drawn exactly on the target [wr261204-v.4]', () => {
     // A diagonal step (5,5) -> (6,6) is no store snap (one tile per axis) but 2 tiles Manhattan.
-    // From 1190 to 1410 the step budget is 1.1 tiles, so a walked remote would fall short.
+    // At 1420 the render clock (1200) has reached the new row. From 1190 to 1420 the step budget
+    // is 1.15 tiles, so a walked remote would fall short.
     const store = storeWith([{ at: 1000, row: row(MOVER, 5, 5) }]);
     const resolver = new RenderResolver(STEP_MS);
     frame(resolver, store, 1000, MOVER);
     frame(resolver, store, 1190, MOVER);
     store.upsertCharacter(row(MOVER, 6, 6), 1200);
     expect(store.character(MOVER)!.prev).toBeDefined();
-    const { e, w } = frame(resolver, store, 1410, MOVER);
+    const { e, w } = frame(resolver, store, 1420, MOVER);
     expect(e.x).toBe(6);
     expect(e.y).toBe(6);
     expect(w.branch).toBe('place');
@@ -2903,7 +2909,7 @@ describe('whyRemote: the branch, delay and last cause of each remote drawn', () 
     frame(resolver, store, 1000, MOVER);
     frame(resolver, store, 1190, MOVER);
     store.upsertCharacter(row(MOVER, 6, 5), 1200);
-    const { e, w } = frame(resolver, store, 1410, MOVER);
+    const { e, w } = frame(resolver, store, 1420, MOVER);
     expect(e.x).toBe(6);
     expect(e.y).toBe(5);
     expect(w.branch).toBe('hold');
@@ -2965,19 +2971,19 @@ describe('whyRemote: the branch, delay and last cause of each remote drawn', () 
   });
 
   it('the first frame after reduced motion turns off reports place, caused by reduced-motion [wr261204-v.4]', () => {
-    // At 1320 the render clock is 1110 (a 210 ms delay): the target is x 4.55, drawn there at once.
+    // At 1330 the render clock is 1110 (a 220 ms delay): the target is x 4.55, drawn there at once.
     const store = storeWith([
       { at: 1000, row: row(MOVER, 4, 5) },
       { at: 1200, row: row(MOVER, 5, 5) },
     ]);
     const resolver = new RenderResolver(STEP_MS);
-    frame(resolver, store, 1300, MOVER, { reduceMotion: true });
     frame(resolver, store, 1310, MOVER, { reduceMotion: true });
-    const { e, w } = frame(resolver, store, 1320, MOVER);
+    frame(resolver, store, 1320, MOVER, { reduceMotion: true });
+    const { e, w } = frame(resolver, store, 1330, MOVER);
     expect(e.x).toBeCloseTo(4.55, 9);
     expect(w.branch).toBe('place');
     expect(w.lastCause).toEqual({
-      at: 1320,
+      at: 1330,
       from: 'reduced-motion',
       to: 'place',
       cause: 'reduced-motion',
@@ -3001,7 +3007,7 @@ describe('whyRemote: the branch, delay and last cause of each remote drawn', () 
   // --- lastCause --------------------------------------------------------------------------
 
   /** MOVER stands on (5,5) from 1000 (frames 1000 place, 1010 hold), steps to (6,5) at 1200;
-   *  the 1300 frame interpolates (render clock 1100: x 5.5). */
+   *  the 1300 frame interpolates (render clock 1080: x 5.4). */
   function standThenStep(): {
     readonly store: AuthoritativeStore;
     readonly resolver: RenderResolver;
@@ -3024,7 +3030,7 @@ describe('whyRemote: the branch, delay and last cause of each remote drawn', () 
 
   it('a branch change on a frame that reads a new store entry is caused by the row [wr261204-v.4]', () => {
     const { stepped } = standThenStep();
-    expect(stepped.e.x).toBeCloseTo(5.45, 9); // render clock 1300 − 210 = 1090
+    expect(stepped.e.x).toBeCloseTo(5.4, 9); // render clock 1300 − 220 = 1080
     expect(stepped.w.branch).toBe('interpolate');
     expect(stepped.w.lastCause).toEqual({
       at: 1300,
@@ -3036,7 +3042,7 @@ describe('whyRemote: the branch, delay and last cause of each remote drawn', () 
 
   it('a branch change over the same store entry is caused by the clock [wr261204-v.4]', () => {
     // No row after 1200: the 1310 and 1500 frames read the 1300 frame's entry. At 1500 the
-    // render clock (1300) is past the newest row: held on (6,5).
+    // render clock (1280) is past the newest row: held on (6,5).
     const { store, resolver, stepped } = standThenStep();
     frame(resolver, store, 1310, MOVER);
     const held = frame(resolver, store, 1500, MOVER);
@@ -3076,7 +3082,7 @@ describe('whyRemote: the branch, delay and last cause of each remote drawn', () 
   // --- keying -----------------------------------------------------------------------------
 
   it('two remotes in one frame each report their own branch and store entry [wr261204-v.4]', () => {
-    // STANDER holds on (5,5); MOVER is between (0,0)@1000 and (1,0)@1200 at render clock 1110.
+    // STANDER holds on (5,5); MOVER is between (0,0)@1000 and (1,0)@1200 at render clock 1090.
     const store = new AuthoritativeStore(STEP_MS);
     store.upsertCharacter(row(STANDER, 5, 5), 1000);
     store.upsertCharacter(row(MOVER, 0, 0), 1000);
@@ -3271,17 +3277,18 @@ describe('whyRemote: the branch, delay and last cause of each remote drawn', () 
 
   it('a branch change on the frame after a turn-in-place row is caused by the row [wr261204-v.4]', () => {
     // The turn is a same-tile row: it moves no snapshot, only the store entry is new.
-    const w = walkEastUntil(1710, OPEN, [{ at: 1720, row: row(MOVER, 2, 0, 'South', 'Idle') }]);
+    const w = walkEastUntil(1720, OPEN, [{ at: 1730, row: row(MOVER, 2, 0, 'South', 'Idle') }]);
     expect(w.seen[w.seen.length - 1]!.w.branch).toBe('continue');
-    const { e, w: why } = w.step(1720);
+    const { e, w: why } = w.step(1730);
     expect(e.x).toBeCloseTo(2.45, 9);
-    expect(why.lastCause).toEqual({ at: 1720, from: 'continue', to: 'slew', cause: 'row' });
+    expect(why.lastCause).toEqual({ at: 1730, from: 'continue', to: 'slew', cause: 'row' });
   });
 
   it('a row stamped in the same millisecond as the entry the last frame read still causes a row change [wr261204-v.4]', () => {
-    // (6,5) arrives at 1200 and the 1200 frame reads it (render clock 990: still on (5,5)). A
+    // (6,5) arrives at 1200 and the 1200 frame reads it (render clock 980: still on (5,5)). A
     // same-tile row lands in that same millisecond after the frame: a new entry with the same
-    // arrival stamp. The 1220 frame interpolates (5.05): the change is the row's.
+    // arrival stamp. The 1230 frame (render clock 1010) interpolates (5.05): the change is the
+    // row's.
     const store = storeWith([{ at: 1000, row: row(MOVER, 5, 5) }]);
     const resolver = new RenderResolver(STEP_MS);
     frame(resolver, store, 1000, MOVER);
@@ -3294,9 +3301,9 @@ describe('whyRemote: the branch, delay and last cause of each remote drawn', () 
     const entry = store.character(MOVER)!;
     expect(entry).not.toBe(read.w.character);
     expect(entry.rowReceivedAt).toBe(read.w.character.rowReceivedAt);
-    const { e, w } = frame(resolver, store, 1220, MOVER);
+    const { e, w } = frame(resolver, store, 1230, MOVER);
     expect(e.x).toBeCloseTo(5.05, 9);
-    expect(w.lastCause).toEqual({ at: 1220, from: 'hold', to: 'interpolate', cause: 'row' });
+    expect(w.lastCause).toEqual({ at: 1230, from: 'hold', to: 'interpolate', cause: 'row' });
   });
 
   it('after a same-tile row that leaves the branch unchanged, the account holds the new store entry [wr261204-v.4]', () => {
@@ -3318,8 +3325,8 @@ describe('whyRemote: the branch, delay and last cause of each remote drawn', () 
   });
 
   it('a remote short of its target only on the y axis reports slew [wr261204-v.4]', () => {
-    // South (5,0)@1000, (5,1)@1200, (5,2)@1400: continued to y 2.5 by 1710. A same-tile row
-    // facing East at 1715 ends the walk: the target is (5,2), drawn at x 5 (the target's x) and
+    // South (5,0)@1000, (5,1)@1200, (5,2)@1400: continued to y 2.5 by 1720. A same-tile row
+    // facing East at 1725 ends the walk: the target is (5,2), drawn at x 5 (the target's x) and
     // y 2.45 after a 10 ms frame.
     const store = new AuthoritativeStore(STEP_MS);
     const resolver = new RenderResolver(STEP_MS);
@@ -3327,7 +3334,7 @@ describe('whyRemote: the branch, delay and last cause of each remote drawn', () 
       { at: 1000, row: row(MOVER, 5, 0, 'South') },
       { at: 1200, row: row(MOVER, 5, 1, 'South') },
       { at: 1400, row: row(MOVER, 5, 2, 'South') },
-      { at: 1715, row: row(MOVER, 5, 2, 'East', 'Idle') },
+      { at: 1725, row: row(MOVER, 5, 2, 'East', 'Idle') },
     ];
     const step = (now: number): Seen => {
       while (queue.length > 0 && queue[0]!.at <= now) {
@@ -3337,10 +3344,10 @@ describe('whyRemote: the branch, delay and last cause of each remote drawn', () 
       return frame(resolver, store, now, MOVER, { walkable: OPEN });
     };
     let last = step(1000);
-    for (let now = 1010; now <= 1710; now += 10) last = step(now);
+    for (let now = 1010; now <= 1720; now += 10) last = step(now);
     expect(last.e.y).toBeCloseTo(2.5, 9);
     expect(last.w.branch).toBe('continue');
-    const { e, w } = step(1720);
+    const { e, w } = step(1730);
     expect(e.x).toBe(5);
     expect(e.y).toBeGreaterThan(2);
     expect(e.y).toBeCloseTo(2.45, 9);
@@ -3393,7 +3400,7 @@ describe('record and replay through a fresh store and resolver', () => {
   }
 
   /** The turn in place: a same-tile row facing South on (5,0), while MOVER, left behind by the
-   *  burst, is still walked East toward that tile (drawn at about x 4.31). */
+   *  burst, is still walked East toward that tile (drawn at about x 4.26). */
   const TURN_AT = 2150;
   /** A position row (4,0) that tooth (b) moves 40 ms later. */
   const SHIFT_AT = 1660;
@@ -3995,7 +4002,7 @@ describe('clock playback: a remote placed at its write stamps and read at server
 // The snapshot is master's adaptive renderer at 66d6e2ed on the same trace. A slice that changes
 // how the adaptive renderer draws regenerates the snapshot (or retires this test). The flat
 // buffer (INTERP_FLAT_BUFFER_MS) is the one change compared against it instead: frames drawn the
-// buffer later, with the settle frames it moves pinned by index (valid for a 10 ms buffer only).
+// buffer later, with the settle frames it moves pinned by index (valid for a 20 ms buffer only).
 
 /** ['R', kind (0 insert, 1 update), entityId, zoneId, tileX, tileY, facing, action,
  *  moveStartedAtMs, writtenAtMs, arrivalMs, fromZoneId (an update's old zone; null on an insert)] */
@@ -4157,8 +4164,10 @@ describe('wr261204-p.8: a recorded rig trace replays at the default flag as mast
     // render clock, so it draws the same positions and branches at a delay that much longer
     // (every snapshot delay is under the 500 ms clamp by more than the buffer). The one
     // exception: a continued walk's window is timed on the frame clock, so it ends one frame
-    // sooner, and the settle-back after the two continued walks of the trace starts a frame
-    // early: frames 859-864 and 1361-1366, each less than 0.1 tile from the snapshot.
+    // sooner, and the settle-back after the three continued walks of the trace starts a frame
+    // early: frames 317-322, 859-864 and 1361-1366, each less than 0.1 tile from the snapshot.
+    // The first of them reaches its tile a frame early: on frame 322 it holds on the whole tile
+    // the snapshot is still slewing toward.
     const { resolveRemotePlayback } = await import('../shell/config');
     const warn = vi.fn<(msg: string) => void>();
     const playback = resolveRemotePlayback(undefined, false, warn);
@@ -4172,17 +4181,33 @@ describe('wr261204-p.8: a recorded rig trace replays at the default flag as mast
       ),
     ) as ReplaySnapshotFrame[];
     const got = replay(playback, INTERP_FLAT_BUFFER_MS).frames;
-    const settle = [859, 860, 861, 862, 863, 864, 1361, 1362, 1363, 1364, 1365, 1366];
+    const settle = [
+      317, 318, 319, 320, 321, 322, 859, 860, 861, 862, 863, 864, 1361, 1362, 1363, 1364, 1365,
+      1366,
+    ];
+    const arrivedEarly = 322;
     expect(differences(got, want).map((d) => d.frame)).toEqual(settle);
     for (const i of settle) {
       const [g, w] = [got[i]!['3']!, want[i]!['3']!];
-      expect(g.slice(2, 4)).toEqual(w.slice(2, 4));
-      expect(g[4], `frame ${i}: the settle-back is a slew`).toBe('slew');
+      expect(g[3], `frame ${i}: facing`).toBe(w[3]);
       expect(g[5]).toBe(w[5]);
       const dx = Math.abs((g[0] as number) - (w[0] as number));
       const dy = Math.abs((g[1] as number) - (w[1] as number));
       expect(dx + dy, `frame ${i}`).toBeGreaterThan(0);
       expect(dx + dy, `frame ${i}`).toBeLessThan(0.1);
+      if (i === arrivedEarly) {
+        // On its tile a frame before the snapshot: held on the tile the snapshot slews toward.
+        expect(w[4], `frame ${i}: the snapshot is still slewing`).toBe('slew');
+        expect(g[4], `frame ${i}: arrived, so held`).toBe('hold');
+        expect(g[2], `frame ${i}: on its tile, the row's action`).toBe('Idle');
+        expect([g[0], g[1]], `frame ${i}: on a whole tile`).toEqual([
+          Math.round(w[0] as number),
+          Math.round(w[1] as number),
+        ]);
+      } else {
+        expect(g[2], `frame ${i}: action`).toBe(w[2]);
+        expect(g[4], `frame ${i}: the settle-back is a slew`).toBe('slew');
+      }
     }
     const unchanged = (frames: readonly ReplaySnapshotFrame[]) =>
       frames.filter((_, i) => !settle.includes(i));
@@ -4487,12 +4512,13 @@ describe('watcher mode: remotes drawn by their watchers from the store feed', ()
     expect(w.branch).toBe(wt.branch);
     expect(w.branch, 'mid-step on the first known step').toBe('known');
     expect(wt.deltaMs).toBe(40);
-    // serverNow 1300 - Delta 40 - the flat buffer 10.
-    expect(wt.targetMs).toBe(1250);
-    expect(wt.renderTimeMs).toBe(1250);
+    // serverNow 1300 - Delta 40 - the flat buffer 20.
+    expect(wt.targetMs).toBe(1240);
+    expect(wt.renderTimeMs).toBe(1240);
     expect(w.delayMs).toBe(1300 - wt.renderTimeMs);
-    expect(w.delayMs).toBe(50);
-    // The step slotted at 1200 starts late at render time 1220 and is drawn over 0.9 of 200 ms.
+    expect(w.delayMs).toBe(60);
+    // The step slotted at 1200 starts late at render time 1210 (its row's first frame, 1270)
+    // and is drawn over 0.9 of 200 ms: 30 ms in at render time 1240.
     expect(e.x).toBeCloseTo(30 / (0.9 * 200), 9);
     expect(e.y).toBe(0);
     expect(e.facing).toBe('East');
@@ -4725,9 +4751,9 @@ describe('watcher mode: remotes drawn by their watchers from the store feed', ()
     h.run(1020, 1500);
     h.resolver.reset();
     const { w } = h.frame(1510, { timeline: { serverNowMs: 500, deltaMs: DELTA } });
-    // serverNow 500 - Delta 40 - the flat buffer 10.
-    expect(w.watcher?.targetMs).toBe(450);
-    expect(w.watcher?.renderTimeMs).toBe(450);
+    // serverNow 500 - Delta 40 - the flat buffer 20.
+    expect(w.watcher?.targetMs).toBe(440);
+    expect(w.watcher?.renderTimeMs).toBe(440);
   });
 
   /** A resolver in watcher mode whose feed records every entity id it is asked for. */
@@ -4819,7 +4845,8 @@ describe('watcher mode: remotes drawn by their watchers from the store feed', ()
       return { still: of(STILL), walker: of(WALKER) };
     };
     const rt = [frame(0).still.renderTimeMs];
-    expect(rt[0]).toBe(950);
+    // serverNow 1000 - Delta 40 - the flat buffer 20.
+    expect(rt[0]).toBe(940);
     // A late step: slot 900, first scheduled on frame 1, drawn over 0.9 × 200 ms.
     store.upsertCharacter(wrow(1, 0, 900, 960, false, 'East', WALKER), 1001);
     const first = frame(1);
@@ -4851,7 +4878,7 @@ describe('watcher mode: remotes drawn by their watchers from the store feed', ()
     expect(fast).toBeGreaterThanOrEqual(5);
   });
 
-  /** Two rows not held, resting on (1,0) from render time 1400. */
+  /** Two rows not held, resting on (1,0) from render time 1390. */
   const REST: readonly Arrival[] = [
     { at: 1020, row: wrow(0, 0, 900, 1000, false) },
     { at: 1270, row: wrow(1, 0, 1200, 1250, false) },
