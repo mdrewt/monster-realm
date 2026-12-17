@@ -14,9 +14,13 @@ const HOUR_MS = 3_600_000;
 
 /**
  * Exports `[from, to)` an hour at a time: for each window and query, fetches the range query
- * through `get(url)` and streams the body into `open(stamp, name)`. An hour whose streaming fails
- * is passed to `remove(stamp, name)` before the error is rethrown, so no part-written hour is
- * left. Returns `{ stamp, name }` of each file written.
+ * through `get(url)` and streams the body into `open(stamp, name)`. A range query includes both
+ * ends, so each window's query ends 1 ms before the next window starts, and a window shorter than
+ * 1 ms is not asked for. A failed window does not end the export: a streamed body that fails is
+ * passed to `remove(stamp, name)` so no part-written file is left, a refused answer's body is
+ * cancelled, and every other window is still exported. Resolves with `{ stamp, name }` of each
+ * file written; when any window failed, rejects after the last one with an error naming each
+ * failure in the order attempted, the first as its cause.
  */
 export async function exportSidecar({
   get,
@@ -28,27 +32,45 @@ export async function exportSidecar({
   remove = () => {},
 }) {
   const written = [];
+  const failed = [];
   for (let h = from; h < to; h += HOUR_MS) {
     const end = Math.min(to, h + HOUR_MS);
+    if (end - h < 1) continue;
+    const stamp = new Date(h).toISOString().replaceAll(':', '');
     for (const [name, query] of Object.entries(queries)) {
-      const url = `${base}/api/v1/query_range?query=${encodeURIComponent(query)}&start=${h / 1000}&end=${end / 1000}&step=15`;
-      const res = await get(url);
-      if (!res.ok) throw new Error(`the sidecar answered ${res.status} for ${name}`);
-      const stamp = new Date(h).toISOString().replaceAll(':', '');
+      const url = `${base}/api/v1/query_range?query=${encodeURIComponent(query)}&start=${h / 1000}&end=${(end - 1) / 1000}&step=15`;
       try {
-        await pipeline(Readable.fromWeb(res.body), open(stamp, name));
+        await exportOne({ get, url, stamp, name, open, remove });
+        written.push({ stamp, name });
       } catch (e) {
-        try {
-          await remove(stamp, name);
-        } catch (r) {
-          throw new Error(`${e.message}; removing ${stamp}.${name} failed: ${r.message}`, {
-            cause: e,
-          });
-        }
-        throw e;
+        failed.push({ stamp, name, error: e });
       }
-      written.push({ stamp, name });
     }
   }
+  if (failed.length > 0) {
+    const list = failed.map((f) => `${f.stamp} ${f.name}: ${f.error.message}`).join('; ');
+    throw new Error(`the sidecar export failed for ${failed.length} file(s): ${list}`, {
+      cause: failed[0].error,
+    });
+  }
   return written;
+}
+
+/** One window and query: fetched, then streamed to its file, which is removed if streaming fails. */
+async function exportOne({ get, url, stamp, name, open, remove }) {
+  const res = await get(url);
+  if (!res.ok) {
+    await res.body?.cancel().catch(() => {});
+    throw new Error(`the sidecar answered ${res.status} for ${name}`);
+  }
+  try {
+    await pipeline(Readable.fromWeb(res.body), open(stamp, name));
+  } catch (e) {
+    try {
+      await remove(stamp, name);
+    } catch (r) {
+      throw new Error(`${e.message}; removing ${stamp}.${name} failed: ${r.message}`, { cause: e });
+    }
+    throw e;
+  }
 }

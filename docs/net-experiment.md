@@ -362,7 +362,7 @@ When stage 1 ends the runner computes stage 2 from the pilot's rows, writes it t
 - **Disk.** The runner refuses to start cells whose estimated disk use would leave less than 5 GiB
   free (`scripts/net-experiment/disk.mjs`). A new stage 1 is checked before calibration: the uncut
   plan, the calibration's cells, and samples and export hours to `--max-hours`, the length the cuts
-  fit the stage to (about 16.6 GB at the default 8.5 hours); the dry run skips this check. Each
+  fit the stage to (about 16.6 GB at the default 8.5 hours, 11.2 GB without the sidecar); the dry run skips this check. Each
   stage's remaining slots are checked again before their first cell, a slot lasting as long as its
   longest cell, with the export hours of those slots only; nothing left to run is not checked.
   Before each slot the runner checks for 5 GiB free and stops with a message under it. The estimate
@@ -372,7 +372,9 @@ When stage 1 ends the runner computes stage 2 from the pilot's rows, writes it t
   The metrics sample can grow with the number of databases, so the estimate is a floor.
 - **Sidecar export.** At the end the runner exports the sidecar's samples an hour at a time, each
   response streamed to its file (`scripts/net-experiment/export.mjs`), so no hour is held as one
-  string. An hour whose export fails is removed, the export stops there, and the failure is logged.
+  string. Each hour's query ends 1 ms before the next hour starts, as a range query includes both
+  ends. A file whose export fails is removed and the export goes on to the next; the failures are
+  logged together at the end.
 
 ## The run directory
 
@@ -525,21 +527,28 @@ Readings the criteria leave open:
 - A comparison of (a) or (b) with no pair has no interval: a "below" check fails, and (b)'s "not
   shown to be more than 10 ms slower than W1" holds.
 - A lacking cell fails each rule that reads that cell for that measure (any measure when the whole
-  cell is missing) through the arm it lacks in: a comparison reads W2 and its comparator, a bound
-  reads W2 alone. So O lacking a crowd cell fails nothing, and W2 lacking a stall measure fails (d)
-  although the bound, with no value, is met.
+  cell is missing), by a comparison or a bound, when it lacks in an arm the rule compares: O, W1
+  and W2 in (a)–(c), W1 and W2 in (d). So O lacking `excess_stand` on an even turn cell fails (a)
+  through its bound, and O lacking a crowd cell fails nothing.
 - A measure lacks in an arm when every walk of the cell the measure applies to is flagged; walks it
   does not apply to (an encounter walk with no battle) are left out of that count, so an arm with
-  none valued and some flagged lacks rather than leaving the cell unpaired.
+  none valued and some flagged lacks rather than leaving the cell unpaired. A measure that applies
+  in a comparator's walks of a cell and in none of W2's lacks in W2. (Operator rulings of
+  2026-12-17 in harness spec `wr261204-z1`.)
+- `unread` lists each scheduled cell no comparison and no bound reads (a crowd cell off `local`, a
+  stall row on another link), and W2 is not favoured while it has any.
 - The verdict favours W2 only when each rule reads something at 60 Hz and at 30 Hz, a comparison
   with at least one pair or a bound with a value (`uncovered` lists any rule and rate with none),
   as harness spec `wr261204-z1.10`'s "at both frame rates" asks.
 - Comparisons and bounds allow 1e-9 for floating-point rounding: a bound is met within it, "below
   zero" is below -1e-9, (b)'s 10 ms against W1 is met within it, and a resample counts as at or
   below zero within it.
-- A record with an arm other than O, W1 and W2, or with a measure whose `applies` is not a boolean
-  or that applies with a value neither a finite number nor null, is refused; so is a cell listed
-  twice in the cells.
+- A record is refused when its arm is not O, W1 or W2, its `pair` is not a string, its `cluster`
+  is missing or (outside the crowd rows) not its `pair`, its measures are not exactly the eight, a
+  measure's `applies` is not a boolean, an applying measure's value is neither a finite number nor
+  null, or a stall record's `withdraw_px` does not apply (it applies always). A cell is refused
+  when it is listed twice, its `row_key` is not one of the rows, its link not one of the six, or
+  its rate not 60 or 30 Hz.
 - (a)'s even-link bound is checked per cell, not pooled over a link's rows.
 - A record whose cell the plan does not schedule is left out.
 - `unpaired` lists a cell and measure once, whichever comparator it has no pair against.
@@ -576,7 +585,10 @@ Every other combination is not modelled, among them:
 - `recoils_3px` on the turn and switch rows: the design gives recoils per 100 stops and per 100
   turns, not per walk of both.
 - `recoils_3px` on the press row at u20-140: the design's own model gives no stop figure there, and
-  harness spec `wr261204-z1.9` excludes the review's.
+  harness spec `wr261204-z1.9` excludes the review's. That is also why z1.9's "case 4's own 30 Hz
+  figures" (2.5 and 1.0 per 100 stops on u20-140) are not used: they are the review's figures. The
+  even links' 0 is §9's case 4 row, which the design's own model does not differ from there (its
+  "Where the two models differ" names only 40–120 ms and 20–140 ms).
 - `excess_stand` on c250 (§10's 4.9 is a raw count), and on the tap, door-walk and stall rows.
 - `lead_outside` everywhere (§9 gives a worst lead, not a share), `withdraw_start_ms` (§9's
   2,064–2,083 ms is the phantom's length, not from the last input), and every measure on the tap,

@@ -110,13 +110,52 @@ test('a 2.5-hour span asks for three windows of both queries with exact URLs [wr
   const q = (query, start, end) =>
     `http://127.0.0.1:9470/api/v1/query_range?query=${query}&start=${start}&end=${end}&step=15`;
   assert.deepEqual(urls, [
-    q(s, 1797206400, 1797210000),
-    q(n, 1797206400, 1797210000),
-    q(s, 1797210000, 1797213600),
-    q(n, 1797210000, 1797213600),
-    q(s, 1797213600, 1797215400),
-    q(n, 1797213600, 1797215400),
+    q(s, 1797206400, 1797209999.999),
+    q(n, 1797206400, 1797209999.999),
+    q(s, 1797210000, 1797213599.999),
+    q(n, 1797210000, 1797213599.999),
+    q(s, 1797213600, 1797215399.999),
+    q(n, 1797213600, 1797215399.999),
   ]);
+});
+
+test('windows from 0 to 2 hours end 1 ms before the next one starts [wr261204-z1a.3]', async () => {
+  const urls = [];
+  await exportSidecar({
+    get: async (url) => {
+      urls.push(url);
+      return new Response('{}');
+    },
+    base: BASE,
+    queries: { a: 'qa' },
+    from: 0,
+    to: 2 * HOUR_MS,
+    open: () => collectingSink(),
+  });
+  assert.deepEqual(urls, [
+    'http://127.0.0.1:9470/api/v1/query_range?query=qa&start=0&end=3599.999&step=15',
+    'http://127.0.0.1:9470/api/v1/query_range?query=qa&start=3600&end=7199.999&step=15',
+  ]);
+});
+
+test('a last window shorter than 1 ms is not requested [wr261204-z1a.3]', async () => {
+  const from = Date.UTC(2026, 11, 14, 0, 0, 0);
+  const urls = [];
+  const written = await exportSidecar({
+    get: async (url) => {
+      urls.push(url);
+      return new Response('{}');
+    },
+    base: BASE,
+    queries: { a: 'qa' },
+    from,
+    to: from + HOUR_MS + 0.5,
+    open: () => collectingSink(),
+  });
+  assert.deepEqual(urls, [
+    'http://127.0.0.1:9470/api/v1/query_range?query=qa&start=1797206400&end=1797209999.999&step=15',
+  ]);
+  assert.deepEqual(written, [{ stamp: '2026-12-14T000000.000Z', name: 'a' }]);
 });
 
 test('a 2.5-hour span opens one file per hour and query and returns them in order [wr261204-z1a.3]', async () => {
@@ -193,11 +232,11 @@ test('a window exactly one hour long is one window, one millisecond more is two 
     return urls;
   };
   assert.deepEqual(await run(from + HOUR_MS), [
-    'http://127.0.0.1:9470/api/v1/query_range?query=qa&start=1797206400&end=1797210000&step=15',
+    'http://127.0.0.1:9470/api/v1/query_range?query=qa&start=1797206400&end=1797209999.999&step=15',
   ]);
   assert.deepEqual(await run(from + HOUR_MS + 1), [
-    'http://127.0.0.1:9470/api/v1/query_range?query=qa&start=1797206400&end=1797210000&step=15',
-    'http://127.0.0.1:9470/api/v1/query_range?query=qa&start=1797210000&end=1797210000.001&step=15',
+    'http://127.0.0.1:9470/api/v1/query_range?query=qa&start=1797206400&end=1797209999.999&step=15',
+    'http://127.0.0.1:9470/api/v1/query_range?query=qa&start=1797210000&end=1797210000&step=15',
   ]);
 });
 
@@ -267,12 +306,19 @@ function failingSink(err) {
 
 /**
  * Runs a two-hour export of queries a and b where the third file (hour 1, query a) fails as
- * `mode` says ('body' or 'sink'); records every get, open and remove, and whether each remove had
- * finished when the export rejected.
+ * `mode` says ('body' or 'sink'); records every get, open, sink and remove, and whether each remove
+ * had finished when the export rejected.
  */
 async function exportWithThirdFileFailing(mode, err) {
   const from = Date.UTC(2026, 11, 14, 0, 0, 0);
-  const log = { gets: 0, opened: [], removed: [], removesDoneAtRejection: null, error: null };
+  const log = {
+    gets: 0,
+    opened: [],
+    sinks: [],
+    removed: [],
+    removesDoneAtRejection: null,
+    error: null,
+  };
   let removesDone = 0;
   let served = 0;
   try {
@@ -288,7 +334,10 @@ async function exportWithThirdFileFailing(mode, err) {
       to: from + 2 * HOUR_MS,
       open: (stamp, name) => {
         log.opened.push({ stamp, name });
-        return mode === 'sink' && log.opened.length === 3 ? failingSink(err) : collectingSink();
+        const sink =
+          mode === 'sink' && log.opened.length === 3 ? failingSink(err) : collectingSink();
+        log.sinks.push(sink);
+        return sink;
       },
       remove: async (stamp, name) => {
         log.removed.push({ stamp, name });
@@ -322,26 +371,237 @@ test('a failed stream rejects with the original error after remove finished [wr2
     const err = new Error(`the ${mode} failed`);
     const log = await exportWithThirdFileFailing(mode, err);
     assert.ok(log.error instanceof Error, mode);
-    assert.equal(log.error.message, `the ${mode} failed`, mode);
+    assert.ok(log.error.message.includes(`the ${mode} failed`), `${mode}: ${log.error.message}`);
     assert.equal(log.removed.length, 1, mode);
     assert.equal(log.removesDoneAtRejection, 1, mode);
   }
 });
 
-test('a failed stream exports nothing after it [wr261204-z1a.3]', async () => {
+test('a failed stream still exports every hour and query after it [wr261204-z1a.3]', async () => {
   for (const mode of ['body', 'sink']) {
     const log = await exportWithThirdFileFailing(mode, new Error('stream failed'));
-    assert.equal(log.gets, 3, mode);
+    assert.ok(log.error instanceof Error, mode);
+    assert.equal(log.gets, 4, mode);
     assert.deepEqual(
       log.opened,
       [
         { stamp: '2026-12-14T000000.000Z', name: 'a' },
         { stamp: '2026-12-14T000000.000Z', name: 'b' },
         HOUR_ONE_A,
+        { stamp: '2026-12-14T010000.000Z', name: 'b' },
       ],
       mode,
     );
+    assert.equal(log.sinks[3].text(), 'body-3', mode);
+    assert.equal(log.sinks[3].finishedWriting, true, mode);
+    assert.deepEqual(log.removed, [HOUR_ONE_A], mode);
   }
+});
+
+/**
+ * Runs a two-hour export of queries a and b where the first get answers with `first()` and the
+ * rest answer `body-<i>`; records every get, open and remove, the sinks, and the error.
+ */
+async function exportWithFirstGetFailing(first) {
+  const from = Date.UTC(2026, 11, 14, 0, 0, 0);
+  const log = { gets: 0, opened: [], sinks: [], removed: [], error: null };
+  let served = 0;
+  try {
+    await exportSidecar({
+      get: async () => {
+        log.gets++;
+        const i = served++;
+        return i === 0 ? first() : new Response(`body-${i}`);
+      },
+      base: BASE,
+      queries: { a: 'qa', b: 'qb' },
+      from,
+      to: from + 2 * HOUR_MS,
+      open: (stamp, name) => {
+        log.opened.push({ stamp, name });
+        const sink = collectingSink();
+        log.sinks.push(sink);
+        return sink;
+      },
+      remove: async (stamp, name) => {
+        log.removed.push({ stamp, name });
+      },
+    });
+  } catch (e) {
+    log.error = e;
+  }
+  return log;
+}
+
+const AFTER_FIRST = [
+  { stamp: '2026-12-14T000000.000Z', name: 'b' },
+  { stamp: '2026-12-14T010000.000Z', name: 'a' },
+  { stamp: '2026-12-14T010000.000Z', name: 'b' },
+];
+
+test('a refused answer still exports every hour and query after it [wr261204-z1a.3]', async () => {
+  const log = await exportWithFirstGetFailing(() => new Response('boom', { status: 503 }));
+  assert.ok(log.error instanceof Error);
+  assert.ok(log.error.message.includes('503'), log.error.message);
+  assert.equal(log.gets, 4);
+  assert.deepEqual(log.opened, AFTER_FIRST);
+  assert.deepEqual(
+    log.sinks.map((s) => s.text()),
+    ['body-1', 'body-2', 'body-3'],
+  );
+  assert.deepEqual(log.removed, []);
+});
+
+test('a get that rejects still exports every hour and query after it [wr261204-z1a.3]', async () => {
+  const log = await exportWithFirstGetFailing(() => {
+    throw new Error('the socket hung up');
+  });
+  assert.ok(log.error instanceof Error);
+  assert.ok(log.error.message.includes('the socket hung up'), log.error.message);
+  assert.equal(log.gets, 4);
+  assert.deepEqual(log.opened, AFTER_FIRST);
+  assert.deepEqual(
+    log.sinks.map((s) => s.text()),
+    ['body-1', 'body-2', 'body-3'],
+  );
+  assert.deepEqual(log.removed, []);
+});
+
+test('the rejection names every failed stamp and query with its own message in the order attempted [wr261204-z1a.3]', async () => {
+  const from = Date.UTC(2026, 11, 14, 0, 0, 0);
+  const streamErr = new Error('the alpha body broke');
+  let served = 0;
+  const removed = [];
+  let caught = null;
+  try {
+    await exportSidecar({
+      get: async () => {
+        const i = served++;
+        if (i === 1) throw new Error('the beta connection reset');
+        if (i === 2) return new Response(breakingBody(streamErr));
+        if (i === 3) return new Response('boom', { status: 502 });
+        return new Response(`body-${i}`);
+      },
+      base: BASE,
+      queries: { alpha: 'qa', beta: 'qb' },
+      from,
+      to: from + 2 * HOUR_MS,
+      open: () => collectingSink(),
+      remove: async (stamp, name) => {
+        removed.push({ stamp, name });
+      },
+    });
+  } catch (e) {
+    caught = e;
+  }
+  assert.equal(served, 4);
+  assert.deepEqual(removed, [{ stamp: '2026-12-14T010000.000Z', name: 'alpha' }]);
+  assert.ok(caught instanceof Error);
+  const m = caught.message;
+  for (const part of [
+    '2026-12-14T000000.000Z',
+    '2026-12-14T010000.000Z',
+    'alpha',
+    'beta',
+    'the beta connection reset',
+    'the alpha body broke',
+    '502',
+  ]) {
+    assert.ok(m.includes(part), `${part} missing from: ${m}`);
+  }
+  const first = m.indexOf('the beta connection reset');
+  const second = m.indexOf('the alpha body broke');
+  const third = m.indexOf('502', second);
+  assert.ok(first < second, m);
+  assert.ok(second < third, m);
+  assert.ok(m.indexOf('2026-12-14T010000.000Z') > first, m);
+});
+
+test('a failed hour whose remove also rejects names both and the next hour is still written [wr261204-z1a.3]', async () => {
+  const from = Date.UTC(2026, 11, 14, 0, 0, 0);
+  let served = 0;
+  const sinks = [];
+  let caught = null;
+  try {
+    await exportSidecar({
+      get: async () =>
+        served++ === 0
+          ? new Response(breakingBody(new Error('the first hour broke')))
+          : new Response('second hour'),
+      base: BASE,
+      queries: { alpha: 'qa' },
+      from,
+      to: from + 2 * HOUR_MS,
+      open: () => {
+        const sink = collectingSink();
+        sinks.push(sink);
+        return sink;
+      },
+      remove: async () => {
+        throw new Error('the partial first hour stayed');
+      },
+    });
+  } catch (e) {
+    caught = e;
+  }
+  assert.equal(served, 2);
+  assert.equal(sinks.length, 2);
+  assert.equal(sinks[1].text(), 'second hour');
+  assert.ok(caught instanceof Error);
+  assert.ok(caught.message.includes('the first hour broke'), caught.message);
+  assert.ok(caught.message.includes('the partial first hour stayed'), caught.message);
+});
+
+test('a refused answer has its body cancelled and an ok body is read to its end [wr261204-z1a.3]', async () => {
+  const from = Date.UTC(2026, 11, 14, 0, 0, 0);
+  const cancelled = { a: 0, b: 0 };
+  const trackedBody = (name, text) =>
+    new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(text));
+        controller.close();
+      },
+      cancel() {
+        cancelled[name]++;
+      },
+    });
+  const sinks = [];
+  await assert.rejects(
+    exportSidecar({
+      get: async (url) =>
+        url.includes('query=qa')
+          ? new Response(trackedBody('a', 'boom'), { status: 503 })
+          : new Response(trackedBody('b', 'fine')),
+      base: BASE,
+      queries: { a: 'qa', b: 'qb' },
+      from,
+      to: from + HOUR_MS,
+      open: () => {
+        const sink = collectingSink();
+        sinks.push(sink);
+        return sink;
+      },
+    }),
+    (e) => e instanceof Error && e.message.includes('503'),
+  );
+  assert.deepEqual(cancelled, { a: 1, b: 0 });
+  assert.equal(sinks.length, 1);
+  assert.equal(sinks[0].text(), 'fine');
+});
+
+test('a refused answer with no body rejects naming its status [wr261204-z1a.3]', async () => {
+  const from = Date.UTC(2026, 11, 14, 0, 0, 0);
+  await assert.rejects(
+    exportSidecar({
+      get: async () => new Response(null, { status: 504 }),
+      base: BASE,
+      queries: { a: 'qa' },
+      from,
+      to: from + HOUR_MS,
+      open: () => collectingSink(),
+    }),
+    (e) => e instanceof Error && !(e instanceof TypeError) && e.message.includes('504'),
+  );
 });
 
 test('a refused answer calls neither open nor remove for its hour [wr261204-z1a.3]', async () => {
@@ -371,7 +631,7 @@ test('a refused answer calls neither open nor remove for its hour [wr261204-z1a.
   assert.deepEqual(removed, []);
 });
 
-test('a get that rejects calls neither open nor remove and rejects with its error [wr261204-z1a.3]', async () => {
+test('a get that rejects calls neither open nor remove and rejects naming its error [wr261204-z1a.3]', async () => {
   const from = Date.UTC(2026, 11, 14, 0, 0, 0);
   const err = new Error('the connection was refused');
   let opens = 0;
@@ -393,7 +653,7 @@ test('a get that rejects calls neither open nor remove and rejects with its erro
         removes++;
       },
     }),
-    (e) => e === err,
+    (e) => e instanceof Error && e.message.includes('the connection was refused'),
   );
   assert.equal(opens, 0);
   assert.equal(removes, 0);
@@ -430,7 +690,10 @@ test('with no remove a failed stream rejects with the original error [wr261204-z
         to: from + HOUR_MS,
         open: () => (mode === 'sink' ? failingSink(err) : collectingSink()),
       }),
-      (e) => !(e instanceof TypeError) && e.message === `the ${mode} failed alone`,
+      (e) =>
+        e instanceof Error &&
+        !(e instanceof TypeError) &&
+        e.message.includes(`the ${mode} failed alone`),
     );
   }
 });

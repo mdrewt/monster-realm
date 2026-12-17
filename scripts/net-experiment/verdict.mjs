@@ -23,6 +23,11 @@ export const POOLS = {
 };
 
 const ARMS = ['O', 'W1', 'W2'];
+const LINKS = ['local', 'c100', 'c150', 'u40-120', 'u20-140', 'c250'];
+const ROW_KEY =
+  /^(press|turn|switch|tap|door-walk|x2\.3|stall:(held1|rel1|turn1|held25|lostrel)|door:.+|encounter:.+|crowd:[13])$/;
+/** The arms a rule compares: a gap in any of them, in a cell the rule reads, fails the rule. */
+const armsCompared = (rule) => (rule === 'd' ? ['W1', 'W2'] : ARMS);
 const EVEN = POOLS.even;
 const POOL_ORDER = ['even', 'uneven', 'c250', 'local', 'c100', 'c150'];
 const POOL_LINKS = { ...POOLS, local: ['local'], c100: ['c100'], c150: ['c150'] };
@@ -68,7 +73,7 @@ const comparatorsOf = (rule) => (rule === 'd' ? ['W1'] : ['O', 'W1']);
 const mean = (vs) => vs.reduce((s, v) => s + v, 0) / vs.length;
 const share = (test) => (vs) => vs.filter(test).length / vs.length;
 const count = (test) => (vs) => vs.filter(test).length;
-const max = (vs) => Math.max(...vs);
+const max = (vs) => vs.reduce((m, v) => (v > m ? v : m), -Infinity);
 
 /** B1–B8: each reads every W2 value of one cell; `met` compares the statistic with the bound. */
 const BOUNDS = [
@@ -183,8 +188,29 @@ const isFlagged = (record, measure) => {
 export function verdict(records, family, cells, { seed }) {
   const scheduled = new Map(cells.map((c) => [keyOf(c), c]));
   if (scheduled.size !== cells.length) throw new Error('a cell is listed twice in the cells');
+  for (const c of cells) {
+    if (!ROW_KEY.test(c.row_key)) throw new Error(`a cell's row_key ${c.row_key} is not a row`);
+    if (!LINKS.includes(c.link)) throw new Error(`a cell's link ${c.link} is not one of the six`);
+    if (!RATES.includes(c.rate_hz)) throw new Error(`a cell's rate ${c.rate_hz} is not 60 or 30`);
+  }
   for (const r of records) {
     if (!ARMS.includes(r.arm)) throw new Error(`a record's arm ${r.arm} is not O, W1 or W2`);
+    if (typeof r.pair !== 'string') throw new Error(`a ${r.arm} record's pair is not a string`);
+    if (r.cluster === undefined || r.cluster === null) {
+      throw new Error(`a ${r.arm} record of pair ${r.pair} has no cluster`);
+    }
+    if (!r.cell.row_key.startsWith('crowd:') && r.cluster !== r.pair) {
+      throw new Error(
+        `a ${r.arm} record of pair ${r.pair} outside the crowd has a cluster other than its pair`,
+      );
+    }
+    const names = Object.keys(r.measures);
+    if (names.length !== MEASURES.length || MEASURES.some((m) => !names.includes(m))) {
+      throw new Error(`a ${r.arm} record's measures are not exactly ${MEASURES.join(', ')}`);
+    }
+    if (r.cell.row_key.startsWith('stall:') && r.measures.withdraw_px?.applies !== true) {
+      throw new Error(`a ${r.arm} stall record's withdraw_px does not apply`);
+    }
     for (const [name, m] of Object.entries(r.measures)) {
       if (typeof m?.applies !== 'boolean') {
         throw new Error(`measure ${name} of a ${r.arm} record has no boolean applies`);
@@ -346,9 +372,10 @@ export function verdict(records, family, cells, { seed }) {
     }
   }
 
-  // Lacking: a whole cell missing in an arm, or a measure a rule reads flagged in every walk it
-  // applies to.
+  // Lacking: a whole cell missing in an arm; a measure a rule reads flagged in every walk of an
+  // arm it applies to; or a measure a comparator's walks apply that none of W2's do.
   const lacking = [];
+  const applies = (r, m) => r.measures[m].applies === true;
   for (const c of cells) {
     const k = keyOf(c);
     const arms = byCell.get(k);
@@ -358,25 +385,30 @@ export function verdict(records, family, cells, { seed }) {
       [...reads, ...boundReads].filter((x) => x[2] === k).map(([, measure]) => measure),
     );
     for (const m of MEASURES.filter((x) => measuresRead.has(x))) {
-      const flaggedArms = ARMS.filter((a) => {
-        const applying = arms[a].filter((r) => r.measures[m]?.applies === true);
+      const comparators = new Set(reads.filter((x) => x[2] === k && x[1] === m).map((x) => x[3]));
+      const w2Absent =
+        arms.W2.length > 0 &&
+        !arms.W2.some((r) => applies(r, m)) &&
+        [...comparators].some((cmp) => arms[cmp].some((r) => applies(r, m)));
+      const lackingArms = ARMS.filter((a) => {
+        if (a === 'W2' && w2Absent) return true;
+        const applying = arms[a].filter((r) => applies(r, m));
         return applying.length > 0 && applying.every((r) => isFlagged(r, m));
       });
-      if (flaggedArms.length > 0) lacking.push({ cell: c, measure: m, arms: flaggedArms });
+      if (lackingArms.length > 0) lacking.push({ cell: c, measure: m, arms: lackingArms });
     }
   }
-  /** The arms a rule reads in a cell: W2 and each comparator, and W2 alone for a bound. */
-  const armsRead = (rule, k, measure) => {
-    const matches = (x) => x[0] === rule && x[2] === k && (measure === null || x[1] === measure);
-    const read = new Set(reads.filter(matches).flatMap((x) => ['W2', x[3]]));
-    if (boundReads.some(matches)) read.add('W2');
-    return read;
-  };
+  /** Whether a rule reads a cell (and, for a measure, that measure there). */
+  const ruleReads = (rule, k, measure) =>
+    [...reads, ...boundReads].some(
+      (x) => x[0] === rule && x[2] === k && (measure === null || x[1] === measure),
+    );
   const failsByLacking = (rule) =>
-    lacking.some((l) => {
-      const read = armsRead(rule, keyOf(l.cell), l.measure);
-      return l.arms.some((a) => read.has(a));
-    });
+    lacking.some(
+      (l) =>
+        ruleReads(rule, keyOf(l.cell), l.measure) &&
+        l.arms.some((a) => armsCompared(rule).includes(a)),
+    );
 
   // Unpaired: a cell and measure a comparison reads with no pair against one of its comparators.
   const unpaired = [];
@@ -387,12 +419,8 @@ export function verdict(records, family, cells, { seed }) {
         ...new Set(reads.filter((x) => x[2] === k && x[1] === m).map((x) => x[3])),
       ];
       if (comparators.length === 0) continue;
-      const used = new Set(['W2', ...comparators]);
       const hidden = lacking.some(
-        (l) =>
-          keyOf(l.cell) === k &&
-          (l.measure === null || l.measure === m) &&
-          l.arms.some((a) => used.has(a)),
+        (l) => keyOf(l.cell) === k && (l.measure === null || l.measure === m),
       );
       if (hidden) continue;
       if (comparators.some((cmp) => pairsIn(k, m, cmp).length === 0))
@@ -441,10 +469,20 @@ export function verdict(records, family, cells, { seed }) {
       if (!read) uncovered.push({ rule, rate_hz });
     }
   }
+  // A scheduled cell no comparison and no bound reads: W2 is favoured only when there is none.
+  const unread = cells.filter(
+    (c) =>
+      !ruleReads('a', keyOf(c), null) &&
+      !ruleReads('b', keyOf(c), null) &&
+      !ruleReads('c', keyOf(c), null) &&
+      !ruleReads('d', keyOf(c), null),
+  );
   return {
-    favoured: rules.a && rules.b && rules.c && rules.d && uncovered.length === 0,
+    favoured:
+      rules.a && rules.b && rules.c && rules.d && uncovered.length === 0 && unread.length === 0,
     rules,
     uncovered,
+    unread,
     comparisons,
     bounds,
     per_cell,

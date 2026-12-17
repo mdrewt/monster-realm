@@ -467,3 +467,26 @@ test('clusterBootstrap with zero resamples over a non-empty stratum throws, one 
   assert.equal(one.n, 3);
   assert.ok(Number.isFinite(one.lo) && Number.isFinite(one.hi), JSON.stringify(one));
 });
+
+test('clusterBootstrap refuses a resample count that is not an integer [wr261204-z1a.1]', () => {
+  const strata = [[[1, 2], [-1]]];
+  for (const resamples of [2.5, 1.5, 10000.5]) {
+    assert.throws(
+      () => clusterBootstrap(strata, { resamples, seed: 1 }),
+      /resample/,
+      `${resamples}`,
+    );
+  }
+  assert.equal(clusterBootstrap(strata, { resamples: 2, seed: 1 }).n, 3);
+});
+
+test('clusterBootstrap refuses a seed that is not an integer [wr261204-z1a.1]', () => {
+  const strata = [[[1, 2], [-1]]];
+  for (const seed of [undefined, 1.5, Number.NaN, '7']) {
+    assert.throws(() => clusterBootstrap(strata, { resamples: 10, seed }), /seed/, `${seed}`);
+  }
+  assert.throws(() => clusterBootstrap(strata, { resamples: 10 }), /seed/, 'no seed key');
+  for (const seed of [0, 7, 4294967295]) {
+    assert.equal(clusterBootstrap(strata, { resamples: 10, seed }).n, 3, `seed ${seed}`);
+  }
+});

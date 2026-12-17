@@ -1,5 +1,6 @@
-// The statistics of the overnight experiment (docs/net-experiment.md, "Stage 2"): nearest-rank
-// percentiles, exact one-sided bounds for a count, and the upper end of a paired difference.
+// The statistics of the overnight experiment (docs/net-experiment.md, "Stage 2" and "The three-arm
+// verdict"): nearest-rank percentiles, exact one-sided bounds for a count, the upper end of a
+// paired difference, Holm's adjustment and the paired cluster bootstrap.
 import { mulberry32 } from './rng.mjs';
 
 /** Nearest rank: the value at rank ceil(p / 100 × n) of the ascending list (the smallest at 0). */
@@ -177,7 +178,10 @@ export const ROUNDING = 1e-9;
  * of differences.
  */
 export function clusterBootstrap(strata, { resamples = 10000, seed }) {
-  if (!(resamples >= 1)) throw new Error('a bootstrap needs at least one resample');
+  if (!Number.isInteger(resamples) || resamples < 1) {
+    throw new Error('a bootstrap needs a whole number of resamples, at least one');
+  }
+  if (!Number.isInteger(seed)) throw new Error('a bootstrap needs an integer seed');
   const sums = strata.map((clusters) =>
     clusters.map((c) => [c.reduce((s, d) => s + d, 0), c.length]),
   );
