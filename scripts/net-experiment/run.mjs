@@ -365,7 +365,7 @@ class Night {
         },
       });
     } catch (e) {
-      // The hour that failed is removed, so every file left holds a whole hour.
+      // An hour whose export fails is removed rather than left part-written.
       if (current !== null) rmSync(current, { force: true });
       this.log(`sidecar export failed: ${e.message}`);
     }
@@ -498,10 +498,15 @@ class Night {
     });
   }
 
-  /** Throws before any cell when `bytes` would leave less than the floor free. */
+  /** Bytes free in the run directory's file system. */
+  freeBytes() {
+    const fs = statfsSync(this.dir);
+    return fs.bavail * fs.bsize;
+  }
+
+  /** Throws when `bytes` would leave less than the floor free. */
   refuseUnlessFits(bytes) {
-    const freeBytes = statfsSync(this.dir).bavail * statfsSync(this.dir).bsize;
-    const refused = refusal({ freeBytes, estimateBytes: bytes });
+    const refused = refusal({ freeBytes: this.freeBytes(), estimateBytes: bytes });
     if (refused !== null) throw new Error(`${refused} at ${this.dir}`);
   }
 
@@ -544,8 +549,8 @@ class Night {
       if (existsSync(this.path('STOP'))) return 'stopped';
       const sha = this.tree();
       if (sha !== this.sha) throw new Error(`the checkout moved from ${this.sha} to ${sha}`);
-      if (statfsSync(this.dir).bavail * statfsSync(this.dir).bsize < MIN_FREE_BYTES) {
-        throw new Error(`under 5 GB free at ${this.dir}`);
+      if (this.freeBytes() < MIN_FREE_BYTES) {
+        throw new Error(`under 5 GiB free at ${this.dir}`);
       }
       const slotS = Math.max(...slot.map((c) => cellDeadlineMs(c, timings) / 2000));
       if (
@@ -828,10 +833,11 @@ async function stage1(night, manifest, timings) {
   let lanes;
   let lanesSource;
   let calibrationMin = 0;
-  if (manifest.stages.s1 === undefined) {
-    // Before any cell, calibration included: the whole stage at its longest, the plan uncut and
-    // every sample to --max-hours, since the lanes and cuts are not known until calibration ends.
-    const uncut = cellsOf(flags.dry ? dryStage1Groups() : stage1Groups({ cuts: [] }));
+  if (manifest.stages.s1 === undefined && !flags.dry) {
+    // Before any cell, calibration included: the plan uncut, and samples and export hours to
+    // --max-hours, the length the cuts fit the stage to, since the lanes and cuts are not known
+    // until calibration ends. The dry run, a few minutes long, is left to the check of its slots.
+    const uncut = cellsOf(stage1Groups({ cuts: [] }));
     const calibrating = flags.lanes === undefined && !existsSync(night.path('calibration.json'));
     const calibrationCells = calibrating ? CALIBRATION_COUNTS.reduce((s, n) => s + n, 0) : 0;
     night.refuseUnlessFits(

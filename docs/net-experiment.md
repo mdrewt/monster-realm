@@ -360,18 +360,19 @@ When stage 1 ends the runner computes stage 2 from the pilot's rows, writes it t
 - **Stop.** `just net-experiment stop` creates `STOP` in the run directory; each lane ends its
   cell after the walk in progress, and the runner exits.
 - **Disk.** The runner refuses to start cells whose estimated disk use would leave less than 5 GiB
-  free (`scripts/net-experiment/disk.mjs`). A new stage 1 is checked before calibration, as the
-  whole stage at its longest: the uncut plan, the calibration's cells, and samples and export hours
-  to `--max-hours` (about 17 GB for 9 hours). Each stage's remaining slots are checked again before
-  their first cell, a slot lasting as long as its longest cell; nothing left to run is not checked.
-  Before each slot the runner checks for 5 GiB free and stops with a message under it. The estimate counts
-  a walk's frames at about 28 KB, the host's data directory at about 11 MB a cell, a sample of the
+  free (`scripts/net-experiment/disk.mjs`). A new stage 1 is checked before calibration: the uncut
+  plan, the calibration's cells, and samples and export hours to `--max-hours`, the length the cuts
+  fit the stage to (about 16.6 GB at the default 8.5 hours); the dry run skips this check. Each
+  stage's remaining slots are checked again before their first cell, a slot lasting as long as its
+  longest cell, with the export hours of those slots only; nothing left to run is not checked.
+  Before each slot the runner checks for 5 GiB free and stops with a message under it. The estimate
+  counts a walk's frames at about 28 KB, the host's data directory at about 11 MB a cell, a sample of the
   host's metrics at about 19.3 MB, one a minute (6.3 GB over 326 samples on the first night), and
   the sidecar's export at 0.6 GB an hour (its largest hour on the first night was over 512 MiB).
   The metrics sample can grow with the number of databases, so the estimate is a floor.
 - **Sidecar export.** At the end the runner exports the sidecar's samples an hour at a time, each
   response streamed to its file (`scripts/net-experiment/export.mjs`), so no hour is held as one
-  string.
+  string. An hour whose export fails is removed, the export stops there, and the failure is logged.
 
 ## The run directory
 
@@ -528,13 +529,15 @@ Readings the criteria leave open:
 - A measure lacks in an arm when every walk of the cell the measure applies to is flagged; walks it
   does not apply to (an encounter walk with no battle) are left out of that count, so an arm with
   none valued and some flagged lacks rather than leaving the cell unpaired.
-- The verdict favours W2 only when each rule reads something at 60 Hz and at 30 Hz (`uncovered`
-  lists any rule and rate with nothing to read), as harness spec `wr261204-z1.10`'s "at both frame
-  rates" asks.
+- The verdict favours W2 only when each rule reads something at 60 Hz and at 30 Hz, a comparison
+  with at least one pair or a bound with a value (`uncovered` lists any rule and rate with none),
+  as harness spec `wr261204-z1.10`'s "at both frame rates" asks.
 - Comparisons and bounds allow 1e-9 for floating-point rounding: a bound is met within it, "below
-  zero" is below -1e-9, and a resample counts as at or below zero within it.
-- A record with an arm other than O, W1 and W2, a cell listed twice, or a measure that applies with
-  a value neither a finite number nor null is refused, not read.
+  zero" is below -1e-9, (b)'s 10 ms against W1 is met within it, and a resample counts as at or
+  below zero within it.
+- A record with an arm other than O, W1 and W2, or with a measure whose `applies` is not a boolean
+  or that applies with a value neither a finite number nor null, is refused; so is a cell listed
+  twice in the cells.
 - (a)'s even-link bound is checked per cell, not pooled over a link's rows.
 - A record whose cell the plan does not schedule is left out.
 - `unpaired` lists a cell and measure once, whichever comparator it has no pair against.

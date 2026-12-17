@@ -14,7 +14,8 @@ const HOUR_MS = 3_600_000;
 
 /**
  * Exports `[from, to)` an hour at a time: for each window and query, fetches the range query
- * through `get(url)` and streams the body into `open(stamp, name)`. Returns `{ stamp, name }` of each file written.
+ * through `get(url)` and streams the body into `open(stamp, name)`. Returns `{ stamp, name }` of
+ * each file written.
  */
 export async function exportSidecar({ get, base, queries = SIDECAR_QUERIES, from, to, open }) {
   const written = [];

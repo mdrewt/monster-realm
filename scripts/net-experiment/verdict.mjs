@@ -1,6 +1,7 @@
-// The three-arm verdict (docs/net-experiment.md, "The three-arm verdict"): whether the night's walk records favour W2 (head, watcher on) over O (head,
-// watcher off) and W1 (the first night's watcher), by rules (a)–(d), the bound checks B1–B8 and
-// Holm's correction over the (c) and (d) comparisons. Pure: records in, verdict out.
+// The three-arm verdict (docs/net-experiment.md, "The three-arm verdict"): whether the night's
+// walk records favour W2 (head, watcher on) over O (head, watcher off) and W1 (the first night's
+// watcher), by rules (a)–(d), the bound checks B1–B8 and Holm's correction over the (c) and (d)
+// comparisons. Pure: records in, verdict out.
 import { seedOf } from './rng.mjs';
 import { clusterBootstrap, holm, percentile } from './stats.mjs';
 
@@ -185,10 +186,14 @@ export function verdict(records, family, cells, { seed }) {
   for (const r of records) {
     if (!ARMS.includes(r.arm)) throw new Error(`a record's arm ${r.arm} is not O, W1 or W2`);
     for (const [name, m] of Object.entries(r.measures)) {
-      const valid =
-        typeof m?.applies === 'boolean' &&
-        (!m.applies || m.value === null || Number.isFinite(m.value));
-      if (!valid) throw new Error(`measure ${name} applies with a value neither finite nor null`);
+      if (typeof m?.applies !== 'boolean') {
+        throw new Error(`measure ${name} of a ${r.arm} record has no boolean applies`);
+      }
+      if (m.applies && m.value !== null && !Number.isFinite(m.value)) {
+        throw new Error(
+          `measure ${name} of a ${r.arm} record applies with a value neither finite nor null`,
+        );
+      }
     }
   }
   const expected = familyFor(cells);
@@ -340,7 +345,8 @@ export function verdict(records, family, cells, { seed }) {
     }
   }
 
-  // Lacking: a whole cell missing in an arm, or a measure a rule reads flagged in every walk it applies to.
+  // Lacking: a whole cell missing in an arm, or a measure a rule reads flagged in every walk it
+  // applies to.
   const readsOf = (k) => [
     ...reads.filter((x) => x[2] === k).map(([rule, measure]) => [rule, measure]),
     ...boundReads.filter((x) => x[2] === k).map(([rule, measure]) => [rule, measure]),
@@ -431,8 +437,8 @@ export function verdict(records, family, cells, { seed }) {
   for (const rule of ['a', 'b', 'c', 'd']) {
     for (const rate_hz of RATES) {
       const read =
-        comparisons.some((x) => x.rule === rule && x.rate_hz === rate_hz) ||
-        bounds.some((b) => b.rule === rule && b.cell.rate_hz === rate_hz);
+        comparisons.some((x) => x.rule === rule && x.rate_hz === rate_hz && x.n_pairs > 0) ||
+        bounds.some((b) => b.rule === rule && b.cell.rate_hz === rate_hz && b.value !== null);
       if (!read) uncovered.push({ rule, rate_hz });
     }
   }

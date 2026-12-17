@@ -164,8 +164,8 @@ const AT_ZERO = 1e-9;
 
 /**
  * The mean of paired differences, with the 2.5th and 97.5th percentiles of seeded resamples that
- * draw whole clusters with replacement within each stratum, and the share of resamples at or
- * below 0. `strata` is a list of strata, each a list of clusters, each a list of differences.
+ * draw whole clusters with replacement within each stratum, and the share of resamples within
+ * 1e-9 of 0 or below it. `strata` is a list of strata, each a list of clusters, each a list of differences.
  */
 export function clusterBootstrap(strata, { resamples = 10000, seed }) {
   const sums = strata.map((clusters) =>

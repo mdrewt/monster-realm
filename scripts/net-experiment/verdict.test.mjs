@@ -260,20 +260,21 @@ function withFirstPx(measureEntry) {
 }
 
 test('verdict refuses a measure whose applies is not a boolean or whose value is not finite or null [wr261204-z1a.1]', () => {
+  // Each refusal names the field at fault.
   const refused = [
-    { applies: 'yes', value: 3 },
-    { applies: 1, value: 3 },
-    { applies: null, value: null },
-    { value: 3 },
-    { applies: true, value: Number.NaN },
-    { applies: true, value: Number.POSITIVE_INFINITY },
-    { applies: true, value: Number.NEGATIVE_INFINITY },
-    { applies: true },
-    { applies: true, value: undefined },
-    { applies: true, value: '3' },
+    [{ applies: 'yes', value: 3 }, /applies/],
+    [{ applies: 1, value: 3 }, /applies/],
+    [{ applies: null, value: null }, /applies/],
+    [{ value: 3 }, /applies/],
+    [{ applies: true, value: Number.NaN }, /value/],
+    [{ applies: true, value: Number.POSITIVE_INFINITY }, /value/],
+    [{ applies: true, value: Number.NEGATIVE_INFINITY }, /value/],
+    [{ applies: true }, /value/],
+    [{ applies: true, value: undefined }, /value/],
+    [{ applies: true, value: '3' }, /value/],
   ];
-  refused.forEach((m, i) => {
-    assert.throws(() => run([PRESS_L60], withFirstPx(m)), /value/, `refused entry ${i}`);
+  refused.forEach(([m, word], i) => {
+    assert.throws(() => run([PRESS_L60], withFirstPx(m)), word, `refused entry ${i}`);
   });
 });
 
@@ -1450,4 +1451,214 @@ test('Holm: one family spans (c) and (d), so a (d) comparison raises a marginal 
   const vsO = comparisonFor(out, 'c', 'recoils_3px', 'O', 'even', 60);
   assert.ok(vsO.p_adj > 0.05 && vsO.p_adj < 0.1, `p_adj ${vsO.p_adj}`);
   assert.equal(vsO.worse, false);
+});
+
+// ---------- lacking cells fail a rule on their own ----------
+
+const TURN_U2_60 = cell('turn', 'u20-140', 60);
+
+test('(a) fails by a lacking uneven cell while its interval against W1 lies below zero [wr261204-z1a.1]', () => {
+  const cells = [TURN_U60, TURN_U2_60, TURN_U30];
+  const drop = (a, key) => a === 'W1' && key === cellKey(TURN_U2_60);
+  const out = run(cells, build(cells, { drop }));
+  assert.deepEqual(out.lacking, [{ cell: TURN_U2_60, measure: null, arms: ['W1'] }]);
+  const vsW1 = comparisonFor(out, 'a', 'excess_stand', 'W1', 'uneven', 60);
+  assert.equal(vsW1.n_pairs, 4);
+  assert.deepEqual(vsW1.interval, [-1, -1]);
+  assert.deepEqual(out.bounds, []);
+  assert.deepEqual(out.rules, { a: false, b: true, c: false, d: true });
+});
+
+test('W2 flagged throughout for an uneven recoil only (c) reads lacks and fails (c) [wr261204-z1a.1]', () => {
+  const out = run(
+    FAV_CELLS,
+    build(FAV_CELLS, { set: setOne('W2', TURN_U60, 'recoils_3px', null) }),
+  );
+  assert.deepEqual(out.lacking, [{ cell: TURN_U60, measure: 'recoils_3px', arms: ['W2'] }]);
+  assert.equal(out.flagged.W2.recoils_3px, 4);
+  // The press cell keeps the pooled comparison paired and not worse.
+  const vsO = comparisonFor(out, 'c', 'recoils_3px', 'O', 'uneven', 60);
+  assert.equal(vsO.n_pairs, 4);
+  assert.equal(vsO.worse, false);
+  assert.deepEqual(out.rules, { ...ALL_HOLD, c: false });
+  assert.equal(out.favoured, false);
+});
+
+// ---------- a value under applies:false ----------
+
+test('a number under applies:false is not paired, counted in per_cell or flagged [wr261204-z1a.1]', () => {
+  const records = build(FAV_CELLS);
+  const w2 = records.find(
+    (r) => r.arm === 'W2' && r.pair === 'w0' && cellKey(r.cell) === cellKey(TURN_U60),
+  );
+  w2.measures.compressed_share = { applies: false, value: 5 };
+  const out = run(FAV_CELLS, records);
+  // Uneven 60 Hz reads the turn and press cells: 4 + 4 walks, less the one W2 does not apply to.
+  const vsO = comparisonFor(out, 'c', 'compressed_share', 'O', 'uneven', 60);
+  assert.equal(vsO.n_pairs, 7);
+  assert.ok(vsO.diff === 0, `diff ${vsO.diff}`);
+  const mine = out.per_cell.find(
+    (p) =>
+      cellKey(p.cell) === cellKey(TURN_U60) && p.measure === 'compressed_share' && p.arm === 'W2',
+  );
+  assert.deepEqual({ n: mine.n, mean: mine.mean }, { n: 3, mean: 0 });
+  assert.deepEqual(out.flagged, zeroFlagged());
+  assert.deepEqual(out.lacking, []);
+});
+
+// ---------- rows and pools each rule reads ----------
+
+test('(b) reads press on even and uneven links only: not press on c250, not tap [wr261204-z1a.1]', () => {
+  const cells = [cell('press', 'c250', 60), cell('tap', 'local', 60), PRESS_L30];
+  const out = run(cells, build(cells));
+  const bRows = out.comparisons
+    .filter((c) => c.rule === 'b')
+    .map((c) => [c.comparator, c.pool, c.rate_hz]);
+  assert.deepEqual(bRows, [
+    ['O', 'even', 30],
+    ['W1', 'even', 30],
+  ]);
+});
+
+test('(c) compressed share reads no door or encounter cell [wr261204-z1a.1]', () => {
+  const cells = [cell('door:portal', 'u40-120', 60), cell('encounter:wild', 'u40-120', 60)];
+  assert.deepEqual(familyFor(cells), [
+    entry('c', 'recoils_3px', 'O', 'uneven', 60),
+    entry('c', 'recoils_3px', 'W1', 'uneven', 60),
+    entry('c', 'off_tile', 'O', 'uneven', 60),
+    entry('c', 'off_tile', 'W1', 'uneven', 60),
+    entry('c', 'lead_outside', 'O', 'uneven', 60),
+    entry('c', 'lead_outside', 'W1', 'uneven', 60),
+  ]);
+});
+
+test('a crowd cell on c100 feeds no (d) comparison and no bound [wr261204-z1a.1]', () => {
+  const cells = [cell('crowd:1', 'c100', 60)];
+  assert.deepEqual(familyFor(cells), []);
+  const out = run(cells, build(cells));
+  assert.deepEqual(out.comparisons, []);
+  assert.deepEqual(out.bounds, []);
+});
+
+// ---------- the family's membership ----------
+
+test('verdict throws on a family of the right size with one entry substituted [wr261204-z1a.1]', () => {
+  const family = familyFor(FAV_CELLS);
+  const at = family.findIndex((e) => e.rule === 'd' && e.measure === 'excess_stand');
+  const swapped = family.map((e, i) => (i === at ? { ...e, comparator: 'O' } : e));
+  assert.equal(swapped.length, family.length);
+  assert.throws(() => verdict(build(FAV_CELLS), swapped, FAV_CELLS, { seed: SEED }), /family/);
+});
+
+// ---------- strata are cells ----------
+
+const SPREAD_BY_CELL = {
+  [cellKey(TURN_U60)]: [0.5, 0.1, 0.8, 0.3],
+  [cellKey(TURN_U2_60)]: [0, 0.6, 0.2, 0.9],
+};
+
+test('a pooled comparison resamples each cell as its own stratum, cells and clusters in key order [wr261204-z1a.1]', () => {
+  const cells = [TURN_U60, TURN_U2_60];
+  const records = build(cells, {
+    set: (a, key, i, m) => (m === 'excess_stand' && a === 'W2' ? SPREAD_BY_CELL[key][i] : KEEP),
+  }).reverse();
+  const out = verdict(records, familyFor(cells), cells, { seed: SEED });
+  const got = comparisonFor(out, 'a', 'excess_stand', 'O', 'uneven', 60);
+  const diffs = (c) => SPREAD_BY_CELL[cellKey(c)].map((v) => v - 1);
+  const opts = { resamples: 10000, seed: seedOf(SEED, 'a', 'excess_stand', 'O', 'uneven', 60) };
+  // 'turn|u20-140|60' sorts before 'turn|u40-120|60'; clusters w0..w3 in each.
+  const perCell = clusterBootstrap(
+    [diffs(TURN_U2_60).map((d) => [d]), diffs(TURN_U60).map((d) => [d])],
+    opts,
+  );
+  const merged = clusterBootstrap([diffs(TURN_U2_60).map((d, i) => [d, diffs(TURN_U60)[i]])], opts);
+  assert.equal(got.n_pairs, 8);
+  assert.deepEqual(got.interval, [perCell.lo, perCell.hi]);
+  assert.notDeepEqual([merged.lo, merged.hi], got.interval);
+});
+
+// ---------- lacking reads only what a rule reads ----------
+
+test('a measure no rule reads in a cell, flagged throughout, does not lack [wr261204-z1a.1]', () => {
+  const records = build(FAV_CELLS);
+  for (const r of records) {
+    if (r.arm === 'W1' && cellKey(r.cell) === cellKey(TURN_U60)) {
+      r.measures.first_px_ms = { applies: true, value: null };
+    }
+  }
+  const out = run(FAV_CELLS, records);
+  assert.deepEqual(out.lacking, []);
+  assert.deepEqual(out.rules, ALL_HOLD);
+  assert.equal(out.favoured, true);
+});
+
+// ---------- records in unscheduled cells ----------
+
+const STRAY = cell('tap', 'u40-120', 60);
+
+test('two records sharing arm and pair in an unscheduled cell do not throw [wr261204-z1a.1]', () => {
+  const stray = build([STRAY]);
+  const twin = structuredClone(stray.find((r) => r.arm === 'W2' && r.pair === 'w1'));
+  const out = run(FAV_CELLS, [...build(FAV_CELLS), ...stray, twin]);
+  assert.equal(out.favoured, true);
+});
+
+test('one pair with different seeds across arms in an unscheduled cell does not throw [wr261204-z1a.1]', () => {
+  const stray = build([STRAY]);
+  stray.find((r) => r.arm === 'W1' && r.pair === 'w2').seed += 1;
+  const out = run(FAV_CELLS, [...build(FAV_CELLS), ...stray]);
+  assert.equal(out.favoured, true);
+});
+
+test('a record in an unscheduled cell with arm W3 is refused [wr261204-z1a.1]', () => {
+  const stray = build([STRAY]);
+  stray.find((r) => r.arm === 'W2').arm = 'W3';
+  assert.throws(() => run(FAV_CELLS, [...build(FAV_CELLS), ...stray]), /arm/);
+});
+
+// ---------- coverage reads a rate only through pairs or a valued bound ----------
+
+const AT_30 = new Set(FAV_CELLS.filter((c) => c.rate_hz === 30).map(cellKey));
+
+test('comparisons with no pair at 30 Hz leave their rules uncovered there [wr261204-z1a.1]', () => {
+  const set = (a, key) => ((a === 'O' || a === 'W1') && AT_30.has(key) ? ABSENT : KEEP);
+  const out = run(FAV_CELLS, build(FAV_CELLS, { set }));
+  assert.equal(comparisonFor(out, 'c', 'recoils_3px', 'O', 'uneven', 30).n_pairs, 0);
+  // (d) at 30 Hz reads B6 on the 30 Hz press cell, whose W2 values remain.
+  assert.deepEqual(out.uncovered, [
+    { rule: 'a', rate_hz: 30 },
+    { rule: 'b', rate_hz: 30 },
+    { rule: 'c', rate_hz: 30 },
+  ]);
+  assert.equal(out.favoured, false);
+});
+
+/** At 30 Hz O and W1 carry no recoil, off-tile or compressed share; `w2Share` keeps W2's share. */
+const unpairedCAt30 = (w2Share) => {
+  const gone = ['recoils_3px', 'off_tile', 'compressed_share'];
+  const set = (a, key, _i, m) => {
+    if (!AT_30.has(key) || !gone.includes(m)) return KEEP;
+    if (a === 'W2') return m === 'compressed_share' && !w2Share ? ABSENT : KEEP;
+    return ABSENT;
+  };
+  return run(FAV_CELLS, build(FAV_CELLS, { set }));
+};
+
+test('(c) with every 30 Hz comparison unpaired is uncovered at 30 Hz with every rule holding [wr261204-z1a.1]', () => {
+  const out = unpairedCAt30(true);
+  assert.deepEqual(out.rules, ALL_HOLD);
+  assert.equal(boundFor(out, 'compressed_share', PRESS_L30).value, 0);
+  assert.deepEqual(out.uncovered, [{ rule: 'c', rate_hz: 30 }]);
+  assert.equal(out.favoured, false);
+});
+
+test('a bound with value null does not cover its rule at a rate [wr261204-z1a.1]', () => {
+  const out = unpairedCAt30(false);
+  assert.equal(boundFor(out, 'compressed_share', PRESS_L30).value, null);
+  assert.deepEqual(out.rules, ALL_HOLD);
+  assert.deepEqual(out.uncovered, [
+    { rule: 'c', rate_hz: 30 },
+    { rule: 'd', rate_hz: 30 },
+  ]);
+  assert.equal(out.favoured, false);
 });
