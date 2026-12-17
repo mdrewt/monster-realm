@@ -7,7 +7,7 @@ import { exportSidecar, SIDECAR_QUERIES } from './export.mjs';
 const HOUR_MS = 3_600_000;
 const BASE = 'http://127.0.0.1:9470';
 const MIB = 1024 * 1024;
-const STRING_LIMIT = 0x1fffffe8;
+/** 513 MiB: one MiB over V8's 512 MiB string limit. */
 const OVER_LIMIT_BYTES = 537_919_488;
 
 const SPACETIMEDB_QUERY = '{job="spacetimedb"}';
@@ -72,8 +72,6 @@ test('SIDECAR_QUERIES are the spacetimedb and node selectors [wr261204-z1a.3]', 
 });
 
 test('a body over the 512 MiB string limit streams whole to the sink [wr261204-z1a.3]', async () => {
-  assert.ok(OVER_LIMIT_BYTES > STRING_LIMIT);
-  assert.equal(OVER_LIMIT_BYTES, 513 * MIB);
   const from = Date.UTC(2026, 11, 14, 0, 0, 0);
   const sinks = [];
   const written = await exportSidecar({
@@ -221,6 +219,8 @@ test('a non-ok response rejects with an error naming its status [wr261204-z1a.3]
 test('an ok response beside the refused one is written [wr261204-z1a.3]', async () => {
   const from = Date.UTC(2026, 11, 14, 0, 0, 0);
   const opened = [];
+  const sinks = [];
+  let atRejection = null;
   await assert.rejects(
     exportSidecar({
       get: async (url) =>
@@ -231,12 +231,18 @@ test('an ok response beside the refused one is written [wr261204-z1a.3]', async 
       to: from + HOUR_MS,
       open: (_stamp, name) => {
         opened.push(name);
-        return collectingSink();
+        const sink = collectingSink();
+        sinks.push(sink);
+        return sink;
       },
+    }).catch((e) => {
+      atRejection = { finished: sinks[0]?.finishedWriting, text: sinks[0]?.text() };
+      throw e;
     }),
     (e) => e instanceof Error && e.message.includes('503'),
   );
   assert.deepEqual(opened, ['a']);
+  assert.deepEqual(atRejection, { finished: true, text: 'ok' });
 });
 
 test('an empty or inverted span writes nothing and returns an empty list [wr261204-z1a.3]', async () => {

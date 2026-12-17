@@ -8,7 +8,7 @@ export const FRAME_BYTES_PER_WALK = 28_000;
 export const STDB_BYTES_PER_CELL = 11_000_000;
 /** One sample of the host's metrics: 6.3 GB over 326 samples on the first night. */
 export const HOST_METRICS_SAMPLE_BYTES = 19_300_000;
-/** An hour of the sidecar's export: its largest hour on the first night was over 0.54 GB. */
+/** An hour of the sidecar's export: its largest hour on the first night was over 512 MiB. */
 export const PROMETHEUS_BYTES_PER_HOUR = 600_000_000;
 export const MIN_FREE_BYTES = 5 * 1024 ** 3;
 export const WARMUPS_PER_CELL = 3;
@@ -30,5 +30,21 @@ const gb = (bytes) => `${(bytes / 1e9).toFixed(1)} GB`;
 /** Null when the stage fits above the floor, else the reason it does not. */
 export function refusal({ freeBytes, estimateBytes }) {
   if (freeBytes - estimateBytes >= MIN_FREE_BYTES) return null;
-  return `the stage needs about ${gb(estimateBytes)} and ${gb(MIN_FREE_BYTES)} kept free (the 5 GB floor); ${gb(freeBytes)} is free`;
+  return `the stage needs about ${gb(estimateBytes)} above the 5 GiB floor; ${gb(freeBytes)} is free`;
+}
+
+/**
+ * The estimate of a plan's remaining slots: a slot lasts as long as its longest cell, so mixed
+ * slots are not packed. Nothing to run estimates 0 bytes.
+ */
+export function planDiskBytes({ slots, remaining, seconds, sidecar }) {
+  const cells = slots.flat();
+  const walks = cells.reduce((s, c) => s + remaining(c), 0);
+  const minutes =
+    slots
+      .filter((slot) => slot.length > 0)
+      .reduce((s, slot) => s + Math.max(...slot.map(seconds)), 0) / 60;
+  const bytes =
+    cells.length === 0 ? 0 : estimateDiskBytes({ walks, cells: cells.length, minutes, sidecar });
+  return { walks, cells: cells.length, minutes, bytes };
 }

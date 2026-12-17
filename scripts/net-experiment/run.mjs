@@ -22,7 +22,7 @@ import { availableParallelism, cpus, homedir, loadavg, release, totalmem } from 
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
-import { estimateDiskBytes, MIN_FREE_BYTES, refusal } from './disk.mjs';
+import { estimateDiskBytes, MIN_FREE_BYTES, planDiskBytes, refusal } from './disk.mjs';
 import { exportSidecar as writeSidecarExport } from './export.mjs';
 import { planWalks } from './patterns.mjs';
 import {
@@ -346,15 +346,27 @@ class Night {
   async exportSidecar() {
     if (!this.sidecarUp) return;
     mkdirSync(this.path('prometheus'), { recursive: true });
+    let current = null;
     try {
       await writeSidecarExport({
+        // The timeout covers the whole streamed body of an hour, over 512 MiB on a busy night.
         get: (url) => get(url, 600_000),
         base: `http://127.0.0.1:${SIDECAR_PORT}`,
         from: this.started,
         to: Date.now(),
-        open: (stamp, name) => createWriteStream(this.path('prometheus', `${stamp}.${name}.json`)),
+        open: (stamp, name) => {
+          const file = this.path('prometheus', `${stamp}.${name}.json`);
+          current = file;
+          const stream = createWriteStream(file);
+          stream.on('finish', () => {
+            if (current === file) current = null;
+          });
+          return stream;
+        },
       });
     } catch (e) {
+      // The hour that failed is removed, so every file left holds a whole hour.
+      if (current !== null) rmSync(current, { force: true });
       this.log(`sidecar export failed: ${e.message}`);
     }
   }
@@ -486,6 +498,13 @@ class Night {
     });
   }
 
+  /** Throws before any cell when `bytes` would leave less than the floor free. */
+  refuseUnlessFits(bytes) {
+    const freeBytes = statfsSync(this.dir).bavail * statfsSync(this.dir).bsize;
+    const refused = refusal({ freeBytes, estimateBytes: bytes });
+    if (refused !== null) throw new Error(`${refused} at ${this.dir}`);
+  }
+
   /** The counted walks a cell already has a row for. */
   doneKs(cellId, rows) {
     return rows.filter((r) => r.cell === cellId && !r.warmup).map((r) => r.walk_k);
@@ -510,19 +529,13 @@ class Night {
     }
     const pending = pendingCells(slotList, skip);
     const secondsOf = (cells) => cells.reduce((s, c) => s + cellDeadlineMs(c, timings) / 2000, 0);
-    const freeBytes = () => statfsSync(this.dir).bavail * statfsSync(this.dir).bsize;
-    const toRun = pending.flat();
-    const estimateBytes = estimateDiskBytes({
-      walks: toRun.reduce(
-        (s, c) => s + Math.max(0, c.walks - new Set(this.doneKs(c.cellId, rows)).size),
-        0,
-      ),
-      cells: toRun.length,
-      minutes: secondsOf(toRun) / Math.max(1, ...slotList.map((s) => s.length)) / 60,
+    const { bytes } = planDiskBytes({
+      slots: pending,
+      remaining: (c) => Math.max(0, c.walks - new Set(this.doneKs(c.cellId, rows)).size),
+      seconds: (c) => cellDeadlineMs(c, timings) / 2000,
       sidecar: this.sidecarUp === true,
     });
-    const refused = refusal({ freeBytes: freeBytes(), estimateBytes });
-    if (refused !== null) throw new Error(`${refused} at ${this.dir}`);
+    if (bytes > 0) this.refuseUnlessFits(bytes);
     for (let i = 0; i < pending.length; i += 1) {
       const slot = pending[i].filter((cell) => !before(cell));
       if (slot.length === 0) continue;
@@ -531,7 +544,7 @@ class Night {
       if (existsSync(this.path('STOP'))) return 'stopped';
       const sha = this.tree();
       if (sha !== this.sha) throw new Error(`the checkout moved from ${this.sha} to ${sha}`);
-      if (freeBytes() < MIN_FREE_BYTES) {
+      if (statfsSync(this.dir).bavail * statfsSync(this.dir).bsize < MIN_FREE_BYTES) {
         throw new Error(`under 5 GB free at ${this.dir}`);
       }
       const slotS = Math.max(...slot.map((c) => cellDeadlineMs(c, timings) / 2000));
@@ -815,6 +828,21 @@ async function stage1(night, manifest, timings) {
   let lanes;
   let lanesSource;
   let calibrationMin = 0;
+  if (manifest.stages.s1 === undefined) {
+    // Before any cell, calibration included: the whole stage at its longest, the plan uncut and
+    // every sample to --max-hours, since the lanes and cuts are not known until calibration ends.
+    const uncut = cellsOf(flags.dry ? dryStage1Groups() : stage1Groups({ cuts: [] }));
+    const calibrating = flags.lanes === undefined && !existsSync(night.path('calibration.json'));
+    const calibrationCells = calibrating ? CALIBRATION_COUNTS.reduce((s, n) => s + n, 0) : 0;
+    night.refuseUnlessFits(
+      estimateDiskBytes({
+        walks: uncut.reduce((s, c) => s + c.walks, 0) + calibrationCells * CALIBRATION_WALKS,
+        cells: uncut.length + calibrationCells,
+        minutes: night.maxHours * 60,
+        sidecar: night.sidecarUp === true,
+      }),
+    );
+  }
   if (flags.lanes !== undefined) {
     lanes = Number(flags.lanes);
     lanesSource = 'operator (--lanes)';

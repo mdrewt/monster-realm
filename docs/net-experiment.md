@@ -359,12 +359,15 @@ When stage 1 ends the runner computes stage 2 from the pilot's rows, writes it t
   three warm-up walks. Rows written after a restart carry `attempt` above 1.
 - **Stop.** `just net-experiment stop` creates `STOP` in the run directory; each lane ends its
   cell after the walk in progress, and the runner exits.
-- **Disk.** Before a stage's first cell the runner estimates the stage's disk use and refuses to
-  start when that estimate would leave less than 5 GB free (`scripts/net-experiment/disk.mjs`);
-  before each slot it checks for 5 GB free and stops with a message under it. The estimate counts
+- **Disk.** The runner refuses to start cells whose estimated disk use would leave less than 5 GiB
+  free (`scripts/net-experiment/disk.mjs`). A new stage 1 is checked before calibration, as the
+  whole stage at its longest: the uncut plan, the calibration's cells, and samples and export hours
+  to `--max-hours` (about 17 GB for 9 hours). Each stage's remaining slots are checked again before
+  their first cell, a slot lasting as long as its longest cell; nothing left to run is not checked.
+  Before each slot the runner checks for 5 GiB free and stops with a message under it. The estimate counts
   a walk's frames at about 28 KB, the host's data directory at about 11 MB a cell, a sample of the
   host's metrics at about 19.3 MB, one a minute (6.3 GB over 326 samples on the first night), and
-  the sidecar's export at 0.6 GB an hour (its largest hour on the first night was over 0.54 GB).
+  the sidecar's export at 0.6 GB an hour (its largest hour on the first night was over 512 MiB).
   The metrics sample can grow with the number of databases, so the estimate is a floor.
 - **Sidecar export.** At the end the runner exports the sidecar's samples an hour at a time, each
   response streamed to its file (`scripts/net-experiment/export.mjs`), so no hour is held as one
@@ -519,7 +522,19 @@ Readings the criteria leave open:
 - A comparison of (a) or (b) with no pair has no interval: a "below" check fails, and (b)'s "not
   shown to be more than 10 ms slower than W1" holds.
 - A lacking cell fails each rule that reads that cell for that measure (any measure when the whole
-  cell is missing) and compares the arm it lacks in: O, W1 and W2 in (a)–(c), W1 and W2 in (d).
+  cell is missing) through the arm it lacks in: a comparison reads W2 and its comparator, a bound
+  reads W2 alone. So O lacking a crowd cell fails nothing, and W2 lacking a stall measure fails (d)
+  although the bound, with no value, is met.
+- A measure lacks in an arm when every walk of the cell the measure applies to is flagged; walks it
+  does not apply to (an encounter walk with no battle) are left out of that count, so an arm with
+  none valued and some flagged lacks rather than leaving the cell unpaired.
+- The verdict favours W2 only when each rule reads something at 60 Hz and at 30 Hz (`uncovered`
+  lists any rule and rate with nothing to read), as harness spec `wr261204-z1.10`'s "at both frame
+  rates" asks.
+- Comparisons and bounds allow 1e-9 for floating-point rounding: a bound is met within it, "below
+  zero" is below -1e-9, and a resample counts as at or below zero within it.
+- A record with an arm other than O, W1 and W2, a cell listed twice, or a measure that applies with
+  a value neither a finite number nor null is refused, not read.
 - (a)'s even-link bound is checked per cell, not pooled over a link's rows.
 - A record whose cell the plan does not schedule is left out.
 - `unpaired` lists a cell and measure once, whichever comparator it has no pair against.
@@ -531,9 +546,9 @@ Readings the criteria leave open:
 and recoils from the design's own model, the first pixel with the 20 ms buffer added, and at 30 Hz
 the 60 Hz figure except the first pixel, 16–18 ms later. A ratio of rig to model is given for
 stand-stills and recoils where the figure is above 0; every other figure gives a difference. A
-range is compared against both ends. The figures are in the design's units, so the arm's figure is
-put in the same unit first: `excess_stand` is the mean of extra stand-stills a walk,
-`recoils_3px` is per 100 stops (100 × the mean count a press walk, one stop each),
+range is compared against both ends. The figures are in the design's units, which the arm's mean
+of each measure already is: `excess_stand` is extra stand-stills a walk, `recoils_3px` is per 100
+stops and turns (each walk's value is 100 × its recoils over its counted stops and turns),
 `compressed_share` is a share of steps, and the pixels and milliseconds are as measured.
 
 | Measure | Rows | Link | 60 Hz | 30 Hz | Kind | Source |

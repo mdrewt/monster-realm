@@ -7,6 +7,7 @@ import {
   HOST_METRICS_SAMPLE_BYTES,
   MIN_FREE_BYTES,
   PROMETHEUS_BYTES_PER_HOUR,
+  planDiskBytes,
   refusal,
   STDB_BYTES_PER_CELL,
   WARMUPS_PER_CELL,
@@ -102,4 +103,90 @@ test('free space below the estimate is refused and far above it is admitted [wr2
   assert.ok(short.includes('20.1 GB'), short);
   assert.ok(short.includes('12.0 GB'), short);
   assert.equal(refusal({ freeBytes: 400_000_000_000, estimateBytes: 20_115_400_000 }), null);
+});
+
+/** A cell for planDiskBytes: `r` walks still to run, `s` planned seconds. */
+const cell = (r, s) => ({ r, s });
+const remaining = (c) => c.r;
+const seconds = (c) => c.s;
+const plan = (slots, sidecar) => planDiskBytes({ slots, remaining, seconds, sidecar });
+
+test('a slot lasts as long as its longest cell: 600 s and 60 s is 10 minutes [wr261204-z1a.3]', () => {
+  assert.equal(plan([[cell(10, 600), cell(0, 60)]], false).minutes, 10);
+  assert.equal(plan([[cell(0, 60), cell(10, 600)]], false).minutes, 10);
+});
+
+test('slots add their longest cells: [[60 s], [120 s, 30 s]] is 3 minutes [wr261204-z1a.3]', () => {
+  assert.equal(plan([[cell(5, 60)], [cell(5, 120), cell(5, 30)]], false).minutes, 3);
+});
+
+test('an empty slot beside full ones adds no time and no cells [wr261204-z1a.3]', () => {
+  const result = plan([[], [cell(4, 120)]], false);
+  assert.equal(result.minutes, 2);
+  assert.equal(result.cells, 1);
+  assert.equal(result.walks, 4);
+});
+
+test('a slot of 90 s is 1.5 minutes, left unrounded for the estimate [wr261204-z1a.3]', () => {
+  assert.equal(plan([[cell(1, 90)]], false).minutes, 1.5);
+});
+
+test('walks sum the remaining walks and cells count every cell over all slots [wr261204-z1a.3]', () => {
+  const result = plan([[cell(10, 600), cell(0, 60)], [cell(7, 30)]], false);
+  assert.equal(result.walks, 17);
+  assert.equal(result.cells, 3);
+});
+
+test('one slot of 600 s and 60 s with 10 and 0 walks left plans 854,048,000 bytes with the sidecar [wr261204-z1a.3]', () => {
+  assert.deepEqual(plan([[cell(10, 600), cell(0, 60)]], true), {
+    walks: 10,
+    cells: 2,
+    minutes: 10,
+    bytes: 854_048_000,
+  });
+});
+
+test('the same slot without the sidecar plans 254,048,000 bytes [wr261204-z1a.3]', () => {
+  assert.equal(plan([[cell(10, 600), cell(0, 60)]], false).bytes, 254_048_000);
+});
+
+test('[[60 s], [120 s, 30 s]] with five walks each plans 130,172,000 bytes without the sidecar [wr261204-z1a.3]', () => {
+  assert.deepEqual(plan([[cell(5, 60)], [cell(5, 120), cell(5, 30)]], false), {
+    walks: 15,
+    cells: 3,
+    minutes: 3,
+    bytes: 130_172_000,
+  });
+});
+
+test('bytes equal estimateDiskBytes of the planned walks, cells, minutes and sidecar [wr261204-z1a.3]', () => {
+  const slots = [[cell(12, 400), cell(3, 900)], [cell(0, 45)], [cell(8, 3700)]];
+  for (const sidecar of [true, false]) {
+    const result = plan(slots, sidecar);
+    assert.equal(
+      result.bytes,
+      estimateDiskBytes({
+        walks: result.walks,
+        cells: result.cells,
+        minutes: result.minutes,
+        sidecar,
+      }),
+    );
+  }
+  assert.notEqual(plan(slots, true).bytes, plan(slots, false).bytes);
+});
+
+test('no slots, or only empty slots, plan nothing and zero bytes [wr261204-z1a.3]', () => {
+  const none = { walks: 0, cells: 0, minutes: 0, bytes: 0 };
+  assert.deepEqual(plan([], true), none);
+  assert.deepEqual(plan([[], []], true), none);
+});
+
+test('one cell with no walks left and no seconds still counts its warm-ups, database and samples [wr261204-z1a.3]', () => {
+  assert.deepEqual(plan([[cell(0, 0)]], false), {
+    walks: 0,
+    cells: 1,
+    minutes: 0,
+    bytes: 49_684_000,
+  });
 });

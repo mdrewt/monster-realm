@@ -1,5 +1,4 @@
-// The three-arm verdict (docs/net-experiment.md, "The three-arm verdict"; harness spec
-// wr261204-z1.10): whether the night's walk records favour W2 (head, watcher on) over O (head,
+// The three-arm verdict (docs/net-experiment.md, "The three-arm verdict"): whether the night's walk records favour W2 (head, watcher on) over O (head,
 // watcher off) and W1 (the first night's watcher), by rules (a)–(d), the bound checks B1–B8 and
 // Holm's correction over the (c) and (d) comparisons. Pure: records in, verdict out.
 import { seedOf } from './rng.mjs';
@@ -26,9 +25,10 @@ const ARMS = ['O', 'W1', 'W2'];
 const EVEN = POOLS.even;
 const POOL_ORDER = ['even', 'uneven', 'c250', 'local', 'c100', 'c150'];
 const POOL_LINKS = { ...POOLS, local: ['local'], c100: ['c100'], c150: ['c150'] };
-/** The arms a rule compares: a cell lacking in one of them fails the rule. */
-const COMPARED = { a: ARMS, b: ARMS, c: ARMS, d: ['W1', 'W2'] };
 const WORSE_P = 0.05;
+/** Room for floating-point rounding at a bound, at zero and at the 10 ms of (b). */
+const EPS = 1e-9;
+const RATES = [60, 30];
 const W1_SLOWER_MS = 10;
 
 const MOVES = ['press', 'turn', 'switch', 'tap', 'door-walk', 'x2.3'];
@@ -39,7 +39,7 @@ const STEPS = ['turn', 'switch', 'tap', 'door-walk'];
 const rowIn = (rows, row_key) =>
   rows.some((r) => (r.endsWith(':') ? row_key.startsWith(r) : row_key === r));
 
-/** Rules (a) and (b): comparisons only, against O and W1. */
+/** The comparisons of rules (a) and (b), against O and W1; (a) also has bound B1. */
 const BELOW = [
   { rule: 'a', measure: 'excess_stand', rows: STEPS, pools: ['uneven'] },
   { rule: 'b', measure: 'first_px_ms', rows: ['press'], pools: ['even', 'uneven'] },
@@ -171,7 +171,7 @@ export function familyFor(cells) {
 
 const valueIn = (record, measure) => {
   const m = record.measures[measure];
-  return m?.applies === true && typeof m.value === 'number' ? m.value : undefined;
+  return m?.applies === true && Number.isFinite(m.value) ? m.value : undefined;
 };
 const isFlagged = (record, measure) => {
   const m = record.measures[measure];
@@ -181,6 +181,16 @@ const isFlagged = (record, measure) => {
 /** The verdict over the night's walk records; throws on a family or records it cannot trust. */
 export function verdict(records, family, cells, { seed }) {
   const scheduled = new Map(cells.map((c) => [keyOf(c), c]));
+  if (scheduled.size !== cells.length) throw new Error('a cell is listed twice in the cells');
+  for (const r of records) {
+    if (!ARMS.includes(r.arm)) throw new Error(`a record's arm ${r.arm} is not O, W1 or W2`);
+    for (const [name, m] of Object.entries(r.measures)) {
+      const valid =
+        typeof m?.applies === 'boolean' &&
+        (!m.applies || m.value === null || Number.isFinite(m.value));
+      if (!valid) throw new Error(`measure ${name} applies with a value neither finite nor null`);
+    }
+  }
   const expected = familyFor(cells);
   const given = new Set(family.map(entryKey));
   if (
@@ -312,7 +322,7 @@ export function verdict(records, family, cells, { seed }) {
         cell: c,
         value,
         bound,
-        met: value === null || value <= bound,
+        met: value === null || value <= bound + EPS,
       });
       boundReads.push([b.rule, b.measure, keyOf(c)]);
     }
@@ -330,7 +340,7 @@ export function verdict(records, family, cells, { seed }) {
     }
   }
 
-  // Lacking: a whole cell missing in an arm, or a measure a rule reads flagged in all its walks.
+  // Lacking: a whole cell missing in an arm, or a measure a rule reads flagged in every walk it applies to.
   const readsOf = (k) => [
     ...reads.filter((x) => x[2] === k).map(([rule, measure]) => [rule, measure]),
     ...boundReads.filter((x) => x[2] === k).map(([rule, measure]) => [rule, measure]),
@@ -350,14 +360,18 @@ export function verdict(records, family, cells, { seed }) {
       if (flaggedArms.length > 0) lacking.push({ cell: c, measure: m, arms: flaggedArms });
     }
   }
+  /** The arms a rule reads in a cell: W2 and each comparator, and W2 alone for a bound. */
+  const armsRead = (rule, k, measure) => {
+    const of = (x) => x[0] === rule && x[2] === k && (measure === null || x[1] === measure);
+    const read = new Set(reads.filter(of).flatMap((x) => ['W2', x[3]]));
+    if (boundReads.some(of)) read.add('W2');
+    return read;
+  };
   const failsByLacking = (rule) =>
-    lacking.some(
-      (l) =>
-        l.arms.some((a) => COMPARED[rule].includes(a)) &&
-        readsOf(keyOf(l.cell)).some(
-          ([r, m]) => r === rule && (l.measure === null || l.measure === m),
-        ),
-    );
+    lacking.some((l) => {
+      const read = armsRead(rule, keyOf(l.cell), l.measure);
+      return l.arms.some((a) => read.has(a));
+    });
 
   // Unpaired: a cell and measure a comparison reads with no pair against one of its comparators.
   const unpaired = [];
@@ -368,8 +382,14 @@ export function verdict(records, family, cells, { seed }) {
         ...new Set(reads.filter((x) => x[2] === k && x[1] === m).map((x) => x[3])),
       ];
       if (comparators.length === 0) continue;
-      if (lacking.some((l) => keyOf(l.cell) === k && (l.measure === null || l.measure === m)))
-        continue;
+      const used = new Set(['W2', ...comparators]);
+      const hidden = lacking.some(
+        (l) =>
+          keyOf(l.cell) === k &&
+          (l.measure === null || l.measure === m) &&
+          l.arms.some((a) => used.has(a)),
+      );
+      if (hidden) continue;
       if (comparators.some((cmp) => pairsIn(k, m, cmp).length === 0))
         unpaired.push({ cell: c, measure: m });
     }
@@ -394,21 +414,32 @@ export function verdict(records, family, cells, { seed }) {
   const boundsMet = (rule) => bounds.filter((b) => b.rule === rule).every((b) => b.met);
   const rules = {
     a:
-      of('a').every((x) => x.interval !== null && x.interval[1] < 0) &&
+      of('a').every((x) => x.interval !== null && x.interval[1] < -EPS) &&
       boundsMet('a') &&
       !failsByLacking('a'),
     b:
       of('b').every((x) =>
         x.comparator === 'O'
-          ? x.interval !== null && x.interval[1] < 0
-          : x.interval === null || x.interval[0] <= W1_SLOWER_MS,
+          ? x.interval !== null && x.interval[1] < -EPS
+          : x.interval === null || x.interval[0] <= W1_SLOWER_MS + EPS,
       ) && !failsByLacking('b'),
     c: of('c').every((x) => !x.worse) && !failsByLacking('c'),
     d: of('d').every((x) => !x.worse) && boundsMet('d') && !failsByLacking('d'),
   };
+  // A rule and rate with nothing to read: W2 is favoured only when every rule reads both rates.
+  const uncovered = [];
+  for (const rule of ['a', 'b', 'c', 'd']) {
+    for (const rate_hz of RATES) {
+      const read =
+        comparisons.some((x) => x.rule === rule && x.rate_hz === rate_hz) ||
+        bounds.some((b) => b.rule === rule && b.cell.rate_hz === rate_hz);
+      if (!read) uncovered.push({ rule, rate_hz });
+    }
+  }
   return {
-    favoured: rules.a && rules.b && rules.c && rules.d,
+    favoured: rules.a && rules.b && rules.c && rules.d && uncovered.length === 0,
     rules,
+    uncovered,
     comparisons,
     bounds,
     per_cell,

@@ -403,6 +403,14 @@ test('clusterBootstrap p counts a resample statistic of exactly zero [wr261204-z
   near(got.diff, 0, 1e-12, 'diff');
 });
 
+test('clusterBootstrap p counts a resample statistic within 1e-9 of zero as at or below it [wr261204-z1a.1]', () => {
+  assert.equal(clusterBootstrap([[[5e-10]]], { seed: 4, resamples: 50 }).p, 1);
+  assert.equal(clusterBootstrap([[[1e-9]]], { seed: 4, resamples: 50 }).p, 1);
+  assert.equal(clusterBootstrap([[[2e-9]]], { seed: 4, resamples: 50 }).p, 0);
+  // One cluster whose differences sum to rounding error: every resample is ~4.7e-15.
+  assert.equal(clusterBootstrap([[[50, 100 / 3, -500 / 6]]], { seed: 4, resamples: 50 }).p, 1);
+});
+
 test('clusterBootstrap p is 0 for all-positive and 1 for all-negative differences [wr261204-z1a.1]', () => {
   const pos = clusterBootstrap(
     [

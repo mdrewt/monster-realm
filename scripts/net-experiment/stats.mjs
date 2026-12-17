@@ -159,6 +159,9 @@ export function holm(ps) {
   return adjusted;
 }
 
+/** A resample statistic within this of zero counts as at or below it, for rounding. */
+const AT_ZERO = 1e-9;
+
 /**
  * The mean of paired differences, with the 2.5th and 97.5th percentiles of seeded resamples that
  * draw whole clusters with replacement within each stratum, and the share of resamples at or
@@ -186,7 +189,7 @@ export function clusterBootstrap(strata, { resamples = 10000, seed }) {
     }
     const stat = total / size;
     stats.push(stat);
-    if (stat <= 0) atOrBelow += 1;
+    if (stat <= AT_ZERO) atOrBelow += 1;
   }
   return {
     diff,
