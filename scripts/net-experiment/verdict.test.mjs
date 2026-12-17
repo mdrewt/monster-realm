@@ -1550,6 +1550,13 @@ test('verdict throws on a family of the right size with one entry substituted [w
   assert.throws(() => verdict(build(FAV_CELLS), swapped, FAV_CELLS, { seed: SEED }), /family/);
 });
 
+test('verdict throws on a family holding every entry with one of them listed twice [wr261204-z1a.1]', () => {
+  const family = familyFor(FAV_CELLS);
+  assert.ok(family.length > 0);
+  const repeated = [...family, { ...family[0] }];
+  assert.throws(() => verdict(build(FAV_CELLS), repeated, FAV_CELLS, { seed: SEED }), /family/);
+});
+
 // ---------- strata are cells ----------
 
 const SPREAD_BY_CELL = {
