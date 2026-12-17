@@ -3,7 +3,7 @@
 // watcher), by rules (a)–(d), the bound checks B1–B8 and Holm's correction over the (c) and (d)
 // comparisons. Pure: records in, verdict out.
 import { seedOf } from './rng.mjs';
-import { clusterBootstrap, holm, percentile } from './stats.mjs';
+import { clusterBootstrap, holm, percentile, ROUNDING } from './stats.mjs';
 
 export const MEASURES = [
   'excess_stand',
@@ -28,7 +28,7 @@ const POOL_ORDER = ['even', 'uneven', 'c250', 'local', 'c100', 'c150'];
 const POOL_LINKS = { ...POOLS, local: ['local'], c100: ['c100'], c150: ['c150'] };
 const WORSE_P = 0.05;
 /** Room for floating-point rounding at a bound, at zero and at the 10 ms of (b). */
-const EPS = 1e-9;
+const EPS = ROUNDING;
 const RATES = [60, 30];
 const W1_SLOWER_MS = 10;
 
@@ -242,7 +242,8 @@ export function verdict(records, family, cells, { seed }) {
     return out;
   };
 
-  const compare = (rule, measure, comparator, pool, rate_hz, spec) => {
+  const compare = (spec, comparator, pool, rate_hz) => {
+    const { rule, measure } = spec;
     const keys = cellsFor(cells, spec, pool, rate_hz).map(keyOf).sort();
     const strata = [];
     const paired = [];
@@ -289,7 +290,7 @@ export function verdict(records, family, cells, { seed }) {
       for (const pool of spec.pools) {
         for (const rate_hz of ratesOf(cells)) {
           if (cellsFor(cells, spec, pool, rate_hz).length === 0) continue;
-          const { out, keys } = compare(spec.rule, spec.measure, comparator, pool, rate_hz, spec);
+          const { out, keys } = compare(spec, comparator, pool, rate_hz);
           comparisons.push(out);
           for (const k of keys) reads.push([spec.rule, spec.measure, k, comparator]);
         }
@@ -298,7 +299,7 @@ export function verdict(records, family, cells, { seed }) {
   }
   const familyResults = expected.map((e) => {
     const spec = FAMILY_SPECS.find((s) => s.rule === e.rule && s.measure === e.measure);
-    const res = compare(e.rule, e.measure, e.comparator, e.pool, e.rate_hz, spec);
+    const res = compare(spec, e.comparator, e.pool, e.rate_hz);
     for (const k of res.keys) reads.push([e.rule, e.measure, k, e.comparator]);
     return res;
   });
@@ -337,9 +338,9 @@ export function verdict(records, family, cells, { seed }) {
   const flagged = Object.fromEntries(
     ARMS.map((a) => [a, Object.fromEntries(MEASURES.map((m) => [m, 0]))]),
   );
-  for (const k of scheduled.keys()) {
+  for (const arms of byCell.values()) {
     for (const a of ARMS) {
-      for (const r of byCell.get(k)[a]) {
+      for (const r of arms[a]) {
         for (const m of MEASURES) if (isFlagged(r, m)) flagged[a][m] += 1;
       }
     }
@@ -347,17 +348,15 @@ export function verdict(records, family, cells, { seed }) {
 
   // Lacking: a whole cell missing in an arm, or a measure a rule reads flagged in every walk it
   // applies to.
-  const readsOf = (k) => [
-    ...reads.filter((x) => x[2] === k).map(([rule, measure]) => [rule, measure]),
-    ...boundReads.filter((x) => x[2] === k).map(([rule, measure]) => [rule, measure]),
-  ];
   const lacking = [];
   for (const c of cells) {
     const k = keyOf(c);
     const arms = byCell.get(k);
     const missing = ARMS.filter((a) => arms[a].length === 0);
     if (missing.length > 0) lacking.push({ cell: c, measure: null, arms: missing });
-    const measuresRead = new Set(readsOf(k).map(([, m]) => m));
+    const measuresRead = new Set(
+      [...reads, ...boundReads].filter((x) => x[2] === k).map(([, measure]) => measure),
+    );
     for (const m of MEASURES.filter((x) => measuresRead.has(x))) {
       const flaggedArms = ARMS.filter((a) => {
         const applying = arms[a].filter((r) => r.measures[m]?.applies === true);
@@ -368,9 +367,9 @@ export function verdict(records, family, cells, { seed }) {
   }
   /** The arms a rule reads in a cell: W2 and each comparator, and W2 alone for a bound. */
   const armsRead = (rule, k, measure) => {
-    const of = (x) => x[0] === rule && x[2] === k && (measure === null || x[1] === measure);
-    const read = new Set(reads.filter(of).flatMap((x) => ['W2', x[3]]));
-    if (boundReads.some(of)) read.add('W2');
+    const matches = (x) => x[0] === rule && x[2] === k && (measure === null || x[1] === measure);
+    const read = new Set(reads.filter(matches).flatMap((x) => ['W2', x[3]]));
+    if (boundReads.some(matches)) read.add('W2');
     return read;
   };
   const failsByLacking = (rule) =>

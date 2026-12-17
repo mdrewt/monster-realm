@@ -5,7 +5,14 @@ import { mulberry32 } from './rng.mjs';
 /** Nearest rank: the value at rank ceil(p / 100 × n) of the ascending list (the smallest at 0). */
 export function percentile(values, p) {
   if (values.length === 0) throw new Error('a percentile needs at least one value');
-  const sorted = [...values].sort((a, b) => a - b);
+  return ofSorted(
+    [...values].sort((a, b) => a - b),
+    p,
+  );
+}
+
+/** `percentile` of a list already in ascending order. */
+function ofSorted(sorted, p) {
   const rank = Math.max(1, Math.ceil((p / 100) * sorted.length));
   return sorted[Math.min(rank, sorted.length) - 1];
 }
@@ -159,23 +166,26 @@ export function holm(ps) {
   return adjusted;
 }
 
-/** A resample statistic within this of zero counts as at or below it, for rounding. */
-const AT_ZERO = 1e-9;
+/** Room for floating-point rounding: a resample statistic within it of zero counts as at or
+ * below it. */
+export const ROUNDING = 1e-9;
 
 /**
  * The mean of paired differences, with the 2.5th and 97.5th percentiles of seeded resamples that
  * draw whole clusters with replacement within each stratum, and the share of resamples within
- * 1e-9 of 0 or below it. `strata` is a list of strata, each a list of clusters, each a list of differences.
+ * `ROUNDING` of 0 or below it. `strata` is a list of strata, each a list of clusters, each a list
+ * of differences.
  */
 export function clusterBootstrap(strata, { resamples = 10000, seed }) {
   const sums = strata.map((clusters) =>
     clusters.map((c) => [c.reduce((s, d) => s + d, 0), c.length]),
   );
-  const n = sums.flat().reduce((s, [, k]) => s + k, 0);
+  const all = sums.flat();
+  const n = all.reduce((s, [, k]) => s + k, 0);
   if (n === 0) return { diff: null, lo: null, hi: null, p: 1, n: 0 };
-  const diff = sums.flat().reduce((s, [sum]) => s + sum, 0) / n;
+  const diff = all.reduce((s, [sum]) => s + sum, 0) / n;
   const next = mulberry32(seed);
-  const stats = [];
+  const stats = new Float64Array(resamples);
   let atOrBelow = 0;
   for (let r = 0; r < resamples; r += 1) {
     let total = 0;
@@ -188,13 +198,14 @@ export function clusterBootstrap(strata, { resamples = 10000, seed }) {
       }
     }
     const stat = total / size;
-    stats.push(stat);
-    if (stat <= AT_ZERO) atOrBelow += 1;
+    stats[r] = stat;
+    if (stat <= ROUNDING) atOrBelow += 1;
   }
+  stats.sort();
   return {
     diff,
-    lo: percentile(stats, 2.5),
-    hi: percentile(stats, 97.5),
+    lo: ofSorted(stats, 2.5),
+    hi: ofSorted(stats, 97.5),
     p: atOrBelow / resamples,
     n,
   };

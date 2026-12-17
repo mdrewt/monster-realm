@@ -14,10 +14,19 @@ const HOUR_MS = 3_600_000;
 
 /**
  * Exports `[from, to)` an hour at a time: for each window and query, fetches the range query
- * through `get(url)` and streams the body into `open(stamp, name)`. Returns `{ stamp, name }` of
- * each file written.
+ * through `get(url)` and streams the body into `open(stamp, name)`. An hour whose streaming fails
+ * is passed to `remove(stamp, name)` before the error is rethrown, so no part-written hour is
+ * left. Returns `{ stamp, name }` of each file written.
  */
-export async function exportSidecar({ get, base, queries = SIDECAR_QUERIES, from, to, open }) {
+export async function exportSidecar({
+  get,
+  base,
+  queries = SIDECAR_QUERIES,
+  from,
+  to,
+  open,
+  remove = () => {},
+}) {
   const written = [];
   for (let h = from; h < to; h += HOUR_MS) {
     const end = Math.min(to, h + HOUR_MS);
@@ -26,7 +35,12 @@ export async function exportSidecar({ get, base, queries = SIDECAR_QUERIES, from
       const res = await get(url);
       if (!res.ok) throw new Error(`the sidecar answered ${res.status} for ${name}`);
       const stamp = new Date(h).toISOString().replaceAll(':', '');
-      await pipeline(Readable.fromWeb(res.body), open(stamp, name));
+      try {
+        await pipeline(Readable.fromWeb(res.body), open(stamp, name));
+      } catch (e) {
+        await remove(stamp, name);
+        throw e;
+      }
       written.push({ stamp, name });
     }
   }

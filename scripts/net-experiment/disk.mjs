@@ -11,6 +11,8 @@ export const HOST_METRICS_SAMPLE_BYTES = 19_300_000;
 /** An hour of the sidecar's export: its largest hour on the first night was over 512 MiB. */
 export const PROMETHEUS_BYTES_PER_HOUR = 600_000_000;
 export const MIN_FREE_BYTES = 5 * 1024 ** 3;
+/** The floor as the messages state it. */
+export const FLOOR_TEXT = `${MIN_FREE_BYTES / 1024 ** 3} GiB`;
 export const WARMUPS_PER_CELL = 3;
 
 /**
@@ -30,7 +32,7 @@ const gb = (bytes) => `${(bytes / 1e9).toFixed(1)} GB`;
 /** Null when the stage fits above the floor, else the reason it does not. */
 export function refusal({ freeBytes, estimateBytes }) {
   if (freeBytes - estimateBytes >= MIN_FREE_BYTES) return null;
-  return `the stage needs about ${gb(estimateBytes)} above the 5 GiB floor; ${gb(freeBytes)} is free`;
+  return `the stage needs about ${gb(estimateBytes)} above the ${FLOOR_TEXT} floor; ${gb(freeBytes)} is free`;
 }
 
 /**

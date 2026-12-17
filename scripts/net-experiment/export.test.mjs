@@ -245,6 +245,196 @@ test('an ok response beside the refused one is written [wr261204-z1a.3]', async 
   assert.deepEqual(atRejection, { finished: true, text: 'ok' });
 });
 
+/** A body that sends one chunk and then errors with `err`. */
+function breakingBody(err) {
+  let pulls = 0;
+  return new ReadableStream({
+    pull(controller) {
+      if (pulls++ === 0) controller.enqueue(new TextEncoder().encode('partial'));
+      else controller.error(err);
+    },
+  });
+}
+
+/** A Writable whose every write fails with `err`. */
+function failingSink(err) {
+  return new Writable({
+    write(_chunk, _enc, cb) {
+      cb(err);
+    },
+  });
+}
+
+/**
+ * Runs a two-hour export of queries a and b where the third file (hour 1, query a) fails as
+ * `mode` says ('body' or 'sink'); records every get, open and remove, and whether each remove had
+ * finished when the export rejected.
+ */
+async function exportWithThirdFileFailing(mode, err) {
+  const from = Date.UTC(2026, 11, 14, 0, 0, 0);
+  const log = { gets: 0, opened: [], removed: [], removesDoneAtRejection: null, error: null };
+  let removesDone = 0;
+  let served = 0;
+  try {
+    await exportSidecar({
+      get: async () => {
+        log.gets++;
+        const i = served++;
+        return new Response(mode === 'body' && i === 2 ? breakingBody(err) : `body-${i}`);
+      },
+      base: BASE,
+      queries: { a: 'qa', b: 'qb' },
+      from,
+      to: from + 2 * HOUR_MS,
+      open: (stamp, name) => {
+        log.opened.push({ stamp, name });
+        return mode === 'sink' && log.opened.length === 3 ? failingSink(err) : collectingSink();
+      },
+      remove: async (stamp, name) => {
+        log.removed.push({ stamp, name });
+        await new Promise((r) => setTimeout(r, 10));
+        removesDone++;
+      },
+    });
+  } catch (e) {
+    log.error = e;
+    log.removesDoneAtRejection = removesDone;
+  }
+  return log;
+}
+
+const HOUR_ONE_A = { stamp: '2026-12-14T010000.000Z', name: 'a' };
+
+test('a body that errors mid-stream removes exactly that hour and query [wr261204-z1a.3]', async () => {
+  const err = new Error('the body broke');
+  const log = await exportWithThirdFileFailing('body', err);
+  assert.deepEqual(log.removed, [HOUR_ONE_A]);
+});
+
+test('a write stream that errors removes exactly that hour and query [wr261204-z1a.3]', async () => {
+  const err = new Error('the disk is full');
+  const log = await exportWithThirdFileFailing('sink', err);
+  assert.deepEqual(log.removed, [HOUR_ONE_A]);
+});
+
+test('a failed stream rejects with the original error after remove finished [wr261204-z1a.3]', async () => {
+  for (const mode of ['body', 'sink']) {
+    const err = new Error(`the ${mode} failed`);
+    const log = await exportWithThirdFileFailing(mode, err);
+    assert.ok(log.error instanceof Error, mode);
+    assert.equal(log.error.message, `the ${mode} failed`, mode);
+    assert.equal(log.removed.length, 1, mode);
+    assert.equal(log.removesDoneAtRejection, 1, mode);
+  }
+});
+
+test('a failed stream exports nothing after it [wr261204-z1a.3]', async () => {
+  for (const mode of ['body', 'sink']) {
+    const log = await exportWithThirdFileFailing(mode, new Error('stream failed'));
+    assert.equal(log.gets, 3, mode);
+    assert.deepEqual(
+      log.opened,
+      [
+        { stamp: '2026-12-14T000000.000Z', name: 'a' },
+        { stamp: '2026-12-14T000000.000Z', name: 'b' },
+        HOUR_ONE_A,
+      ],
+      mode,
+    );
+  }
+});
+
+test('a refused answer calls neither open nor remove for its hour [wr261204-z1a.3]', async () => {
+  const from = Date.UTC(2026, 11, 14, 0, 0, 0);
+  const opened = [];
+  const removed = [];
+  let served = 0;
+  await assert.rejects(
+    exportSidecar({
+      get: async () =>
+        served++ === 1 ? new Response('boom', { status: 503 }) : new Response('ok'),
+      base: BASE,
+      queries: { a: 'qa', b: 'qb' },
+      from,
+      to: from + HOUR_MS,
+      open: (stamp, name) => {
+        opened.push({ stamp, name });
+        return collectingSink();
+      },
+      remove: async (stamp, name) => {
+        removed.push({ stamp, name });
+      },
+    }),
+    (e) => e instanceof Error && e.message.includes('503'),
+  );
+  assert.deepEqual(opened, [{ stamp: '2026-12-14T000000.000Z', name: 'a' }]);
+  assert.deepEqual(removed, []);
+});
+
+test('a get that rejects calls neither open nor remove and rejects with its error [wr261204-z1a.3]', async () => {
+  const from = Date.UTC(2026, 11, 14, 0, 0, 0);
+  const err = new Error('the connection was refused');
+  let opens = 0;
+  let removes = 0;
+  await assert.rejects(
+    exportSidecar({
+      get: async () => {
+        throw err;
+      },
+      base: BASE,
+      queries: { a: 'qa' },
+      from,
+      to: from + HOUR_MS,
+      open: () => {
+        opens++;
+        return collectingSink();
+      },
+      remove: async () => {
+        removes++;
+      },
+    }),
+    (e) => e === err,
+  );
+  assert.equal(opens, 0);
+  assert.equal(removes, 0);
+});
+
+test('a successful export never calls remove [wr261204-z1a.3]', async () => {
+  const from = Date.UTC(2026, 11, 14, 0, 0, 0);
+  let removes = 0;
+  const written = await exportSidecar({
+    get: async () => new Response('ok'),
+    base: BASE,
+    queries: { a: 'qa', b: 'qb' },
+    from,
+    to: from + 2 * HOUR_MS,
+    open: () => collectingSink(),
+    remove: async () => {
+      removes++;
+    },
+  });
+  assert.equal(written.length, 4);
+  assert.equal(removes, 0);
+});
+
+test('with no remove a failed stream rejects with the original error [wr261204-z1a.3]', async () => {
+  const from = Date.UTC(2026, 11, 14, 0, 0, 0);
+  for (const mode of ['body', 'sink']) {
+    const err = new Error(`the ${mode} failed alone`);
+    await assert.rejects(
+      exportSidecar({
+        get: async () => new Response(mode === 'body' ? breakingBody(err) : 'ok'),
+        base: BASE,
+        queries: { a: 'qa' },
+        from,
+        to: from + HOUR_MS,
+        open: () => (mode === 'sink' ? failingSink(err) : collectingSink()),
+      }),
+      (e) => !(e instanceof TypeError) && e.message === `the ${mode} failed alone`,
+    );
+  }
+});
+
 test('an empty or inverted span writes nothing and returns an empty list [wr261204-z1a.3]', async () => {
   const from = Date.UTC(2026, 11, 14, 0, 0, 0);
   for (const to of [from, from - 1]) {

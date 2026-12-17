@@ -3,7 +3,9 @@
 // stand-stills and recoils are the design's own model, the first pixel carries the 20 ms flat
 // buffer, and at 30 Hz every figure is the 60 Hz one except the first pixel, 16–18 ms later.
 
-const EVEN = ['local', 'c100', 'c150'];
+import { POOLS } from './verdict.mjs';
+
+const EVEN = POOLS.even;
 const NINE = '§9';
 const TEN = '§10';
 

@@ -22,7 +22,7 @@ import { availableParallelism, cpus, homedir, loadavg, release, totalmem } from 
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
-import { estimateDiskBytes, MIN_FREE_BYTES, planDiskBytes, refusal } from './disk.mjs';
+import { estimateDiskBytes, FLOOR_TEXT, MIN_FREE_BYTES, planDiskBytes, refusal } from './disk.mjs';
 import { exportSidecar as writeSidecarExport } from './export.mjs';
 import { planWalks } from './patterns.mjs';
 import {
@@ -346,7 +346,7 @@ class Night {
   async exportSidecar() {
     if (!this.sidecarUp) return;
     mkdirSync(this.path('prometheus'), { recursive: true });
-    let current = null;
+    const file = (stamp, name) => this.path('prometheus', `${stamp}.${name}.json`);
     try {
       await writeSidecarExport({
         // The timeout covers the whole streamed body of an hour, over 512 MiB on a busy night.
@@ -354,19 +354,10 @@ class Night {
         base: `http://127.0.0.1:${SIDECAR_PORT}`,
         from: this.started,
         to: Date.now(),
-        open: (stamp, name) => {
-          const file = this.path('prometheus', `${stamp}.${name}.json`);
-          current = file;
-          const stream = createWriteStream(file);
-          stream.on('finish', () => {
-            if (current === file) current = null;
-          });
-          return stream;
-        },
+        open: (stamp, name) => createWriteStream(file(stamp, name)),
+        remove: (stamp, name) => rmSync(file(stamp, name), { force: true }),
       });
     } catch (e) {
-      // An hour whose export fails is removed rather than left part-written.
-      if (current !== null) rmSync(current, { force: true });
       this.log(`sidecar export failed: ${e.message}`);
     }
   }
@@ -522,22 +513,24 @@ class Night {
   async runSlots(slotList, { cpuOf, timings, before = () => {} }) {
     const rows = this.rows();
     const ends = this.cellLines().filter((l) => l.event === 'end');
+    const doneOf = (c) => new Set(this.doneKs(c.cellId, rows)).size;
     const skip = new Set();
     for (const slot of slotList) {
       for (const cell of slot) {
         const last = ends.filter((l) => l.cellId === cell.cellId).at(-1);
-        const complete = new Set(this.doneKs(cell.cellId, rows)).size >= cell.walks;
+        const complete = doneOf(cell) >= cell.walks;
         const gaveUp = last !== undefined && (last.state === 'failed' || last.state === 'stalled');
         if (complete || last?.state === 'left-early' || (gaveUp && !flags['retry-failed']))
           skip.add(cell.cellId);
       }
     }
     const pending = pendingCells(slotList, skip);
-    const secondsOf = (cells) => cells.reduce((s, c) => s + cellDeadlineMs(c, timings) / 2000, 0);
+    const cellS = (c) => cellDeadlineMs(c, timings) / 2000;
+    const secondsOf = (cells) => cells.reduce((s, c) => s + cellS(c), 0);
     const { bytes } = planDiskBytes({
       slots: pending,
-      remaining: (c) => Math.max(0, c.walks - new Set(this.doneKs(c.cellId, rows)).size),
-      seconds: (c) => cellDeadlineMs(c, timings) / 2000,
+      remaining: (c) => Math.max(0, c.walks - doneOf(c)),
+      seconds: cellS,
       sidecar: this.sidecarUp === true,
     });
     if (bytes > 0) this.refuseUnlessFits(bytes);
@@ -550,9 +543,9 @@ class Night {
       const sha = this.tree();
       if (sha !== this.sha) throw new Error(`the checkout moved from ${this.sha} to ${sha}`);
       if (this.freeBytes() < MIN_FREE_BYTES) {
-        throw new Error(`under 5 GiB free at ${this.dir}`);
+        throw new Error(`under ${FLOOR_TEXT} free at ${this.dir}`);
       }
-      const slotS = Math.max(...slot.map((c) => cellDeadlineMs(c, timings) / 2000));
+      const slotS = Math.max(...slot.map(cellS));
       if (
         this.stage === 's2' &&
         Date.now() - this.started + slotS * 1000 > this.maxHours * 3_600_000
