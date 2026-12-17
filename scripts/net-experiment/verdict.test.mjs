@@ -1,0 +1,950 @@
+// verdict.mjs: the three-arm verdict over synthetic walk records (rules (a)-(d), the bound
+// checks, pairing, flagged and lacking cells, Holm over the family).
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { familyFor, MEASURES, POOLS, RESAMPLES, verdict } from './verdict.mjs';
+
+// ---------- fixtures ----------
+
+const ARMS = ['O', 'W1', 'W2'];
+const SEED = 7;
+const cell = (row_key, link, rate_hz) => ({ row_key, link, rate_hz });
+const cellKey = (c) => `${c.row_key}|${c.link}|${c.rate_hz}`;
+const entry = (rule, measure, comparator, pool, rate_hz) => ({
+  rule,
+  measure,
+  comparator,
+  pool,
+  rate_hz,
+});
+
+/** Sentinels a fixture override returns: keep the base value, leave the key out, or applies:false. */
+const KEEP = Symbol('keep');
+const ABSENT = Symbol('absent');
+const OFF = Symbol('off');
+
+function rowMeasures(row_key) {
+  if (row_key === 'press') return ['first_px_ms', 'recoils_3px', 'compressed_share', 'off_tile'];
+  if (['turn', 'switch', 'tap', 'door-walk'].includes(row_key)) {
+    return ['excess_stand', 'recoils_3px', 'compressed_share', 'off_tile'];
+  }
+  if (row_key.startsWith('stall:')) return ['excess_stand', 'withdraw_px', 'withdraw_start_ms'];
+  if (row_key.startsWith('crowd:')) return ['excess_stand', 'recoils_3px'];
+  throw new Error(`no fixture measures for ${row_key}`);
+}
+
+/** Values under which W2 is favoured: better or equal everywhere, every bound met. */
+function baseValue(arm, measure, i) {
+  switch (measure) {
+    case 'excess_stand':
+      return arm === 'W2' ? 0 : 1;
+    case 'first_px_ms':
+      return arm === 'W2' ? 50 + i : 55 + i;
+    case 'withdraw_start_ms':
+      return 100;
+    default:
+      return 0;
+  }
+}
+
+/** Records for every arm, cell and walk index; `set` overrides a measure, `drop` removes a record. */
+function build(cells, { n = 4, set = () => KEEP, drop = () => false, clusterOf } = {}) {
+  const out = [];
+  for (const c of cells) {
+    const key = cellKey(c);
+    const count = typeof n === 'function' ? n(key) : n;
+    for (const arm of ARMS) {
+      for (let i = 0; i < count; i += 1) {
+        if (drop(arm, key, i)) continue;
+        const measures = {};
+        for (const m of rowMeasures(c.row_key)) {
+          let v = set(arm, key, i, m);
+          if (v === KEEP) v = baseValue(arm, m, i);
+          if (v === ABSENT) continue;
+          if (v === OFF) measures[m] = { applies: false, value: null };
+          else measures[m] = { applies: true, value: v };
+        }
+        out.push({
+          arm,
+          cell: { ...c },
+          pair: `w${i}`,
+          cluster: clusterOf ? clusterOf(arm, key, i) : `w${i}`,
+          seed: 1000 + i,
+          measures,
+        });
+      }
+    }
+  }
+  return out;
+}
+
+const run = (cells, records) => verdict(records, familyFor(cells), cells, { seed: SEED });
+
+function comparisonFor(out, rule, measure, comparator, pool, rate_hz) {
+  const found = out.comparisons.filter(
+    (c) =>
+      c.rule === rule &&
+      c.measure === measure &&
+      c.comparator === comparator &&
+      c.pool === pool &&
+      c.rate_hz === rate_hz,
+  );
+  assert.equal(
+    found.length,
+    1,
+    `one comparison ${rule} ${measure} ${comparator} ${pool} ${rate_hz}`,
+  );
+  return found[0];
+}
+
+function boundFor(out, measure, c) {
+  const found = out.bounds.filter((b) => b.measure === measure && cellKey(b.cell) === cellKey(c));
+  assert.equal(found.length, 1, `one bound ${measure} ${cellKey(c)}`);
+  return found[0];
+}
+
+function zeroFlagged() {
+  const per = () => Object.fromEntries(MEASURES.map((m) => [m, 0]));
+  return { O: per(), W1: per(), W2: per() };
+}
+
+const TURN_U60 = cell('turn', 'u40-120', 60);
+const TURN_U30 = cell('turn', 'u40-120', 30);
+const TURN_L60 = cell('turn', 'local', 60);
+const PRESS_L60 = cell('press', 'local', 60);
+const PRESS_L30 = cell('press', 'local', 30);
+const PRESS_U60 = cell('press', 'u20-140', 60);
+const HELD1 = cell('stall:held1', 'local', 60);
+const CROWD1 = cell('crowd:1', 'local', 60);
+const FAV_CELLS = [TURN_U60, TURN_U30, TURN_L60, PRESS_L60, PRESS_L30, PRESS_U60, HELD1, CROWD1];
+
+/** One override: `value` for (arm, cell, measure), every walk unless `only` names an index. */
+const setOne = (arm, c, measure, value, only) => (a, key, i, m) =>
+  a === arm && key === cellKey(c) && m === measure && (only === undefined || only === i)
+    ? typeof value === 'function'
+      ? value(i)
+      : value
+    : KEEP;
+
+const ALL_HOLD = { a: true, b: true, c: true, d: true };
+
+// ---------- constants and the family ----------
+
+test('MEASURES, RESAMPLES and POOLS are the verdict table and its pools [wr261204-z1a.1]', () => {
+  assert.deepEqual(MEASURES, [
+    'excess_stand',
+    'first_px_ms',
+    'recoils_3px',
+    'compressed_share',
+    'off_tile',
+    'lead_outside',
+    'withdraw_px',
+    'withdraw_start_ms',
+  ]);
+  assert.equal(RESAMPLES, 10000);
+  assert.deepEqual(POOLS, {
+    even: ['local', 'c100', 'c150'],
+    uneven: ['u40-120', 'u20-140'],
+    c250: ['c250'],
+  });
+});
+
+test('familyFor lists every (c) and (d) entry a small cell list feeds, in family order [wr261204-z1a.1]', () => {
+  const cells = [
+    cell('door:portal', 'c250', 30),
+    cell('x2.3', 'c100', 60),
+    cell('stall:held25', 'local', 30),
+    cell('tap', 'u20-140', 60),
+    cell('press', 'c150', 30),
+    cell('encounter:wild', 'local', 60),
+  ];
+  const sharedRows = (measure) => [
+    entry('c', measure, 'O', 'even', 60),
+    entry('c', measure, 'O', 'even', 30),
+    entry('c', measure, 'O', 'uneven', 60),
+    entry('c', measure, 'O', 'c250', 30),
+    entry('c', measure, 'W1', 'even', 60),
+    entry('c', measure, 'W1', 'even', 30),
+    entry('c', measure, 'W1', 'uneven', 60),
+    entry('c', measure, 'W1', 'c250', 30),
+  ];
+  assert.deepEqual(familyFor(cells), [
+    ...sharedRows('recoils_3px'),
+    entry('c', 'compressed_share', 'O', 'uneven', 60),
+    entry('c', 'compressed_share', 'W1', 'uneven', 60),
+    ...sharedRows('off_tile'),
+    entry('c', 'lead_outside', 'O', 'even', 60),
+    entry('c', 'lead_outside', 'O', 'c250', 30),
+    entry('c', 'lead_outside', 'W1', 'even', 60),
+    entry('c', 'lead_outside', 'W1', 'c250', 30),
+    entry('d', 'compressed_share', 'W1', 'c100', 60),
+    entry('d', 'compressed_share', 'W1', 'c150', 30),
+    entry('d', 'withdraw_px', 'W1', 'local', 30),
+    entry('d', 'withdraw_start_ms', 'W1', 'local', 30),
+  ]);
+});
+
+// ---------- refusals ----------
+
+test('verdict throws on a family missing an entry or with an extra one, and accepts any order [wr261204-z1a.1]', () => {
+  const records = build(FAV_CELLS);
+  const family = familyFor(FAV_CELLS);
+  assert.throws(() => verdict(records, family.slice(1), FAV_CELLS, { seed: SEED }), Error);
+  const extra = [...family, entry('c', 'lead_outside', 'O', 'even', 60)];
+  assert.throws(() => verdict(records, extra, FAV_CELLS, { seed: SEED }), Error);
+  const reversed = [...family].reverse();
+  assert.equal(verdict(records, reversed, FAV_CELLS, { seed: SEED }).favoured, true);
+});
+
+test('verdict throws on two records sharing arm, cell and pair [wr261204-z1a.1]', () => {
+  const records = build(FAV_CELLS);
+  const twin = structuredClone(records.find((r) => r.arm === 'W2' && r.pair === 'w1'));
+  assert.throws(() => run(FAV_CELLS, [...records, twin]), Error);
+  // The same pair name in another cell is a different walk.
+  const elsewhere = structuredClone(twin);
+  elsewhere.cell = cell('turn', 'c100', 60);
+  assert.doesNotThrow(() => run(FAV_CELLS, [...records, elsewhere]));
+});
+
+test('verdict throws when one pair carries different seeds across arms [wr261204-z1a.1]', () => {
+  const records = build(FAV_CELLS);
+  const w1 = records.find(
+    (r) => r.arm === 'W1' && r.pair === 'w2' && cellKey(r.cell) === cellKey(PRESS_L60),
+  );
+  w1.seed += 1;
+  assert.throws(() => run(FAV_CELLS, records), Error);
+});
+
+// ---------- the favoured arms ----------
+
+test('synthetic arms better or equal everywhere favour W2 with every rule holding [wr261204-z1a.1]', () => {
+  const out = run(FAV_CELLS, build(FAV_CELLS));
+  assert.equal(out.favoured, true);
+  assert.deepEqual(out.rules, ALL_HOLD);
+  assert.deepEqual(out.lacking, []);
+  assert.deepEqual(out.unpaired, []);
+  assert.deepEqual(out.flagged, zeroFlagged());
+});
+
+test('comparisons list (a), then (b), then the family, each only where a cell feeds it [wr261204-z1a.1]', () => {
+  const out = run(FAV_CELLS, build(FAV_CELLS));
+  const got = out.comparisons.map((c) => [c.rule, c.measure, c.comparator, c.pool, c.rate_hz]);
+  const shared = (measure) => [
+    ['c', measure, 'O', 'even', 60],
+    ['c', measure, 'O', 'even', 30],
+    ['c', measure, 'O', 'uneven', 60],
+    ['c', measure, 'O', 'uneven', 30],
+    ['c', measure, 'W1', 'even', 60],
+    ['c', measure, 'W1', 'even', 30],
+    ['c', measure, 'W1', 'uneven', 60],
+    ['c', measure, 'W1', 'uneven', 30],
+  ];
+  assert.deepEqual(got, [
+    ['a', 'excess_stand', 'O', 'uneven', 60],
+    ['a', 'excess_stand', 'O', 'uneven', 30],
+    ['a', 'excess_stand', 'W1', 'uneven', 60],
+    ['a', 'excess_stand', 'W1', 'uneven', 30],
+    ['b', 'first_px_ms', 'O', 'even', 60],
+    ['b', 'first_px_ms', 'O', 'even', 30],
+    ['b', 'first_px_ms', 'O', 'uneven', 60],
+    ['b', 'first_px_ms', 'W1', 'even', 60],
+    ['b', 'first_px_ms', 'W1', 'even', 30],
+    ['b', 'first_px_ms', 'W1', 'uneven', 60],
+    ...shared('recoils_3px'),
+    ['c', 'compressed_share', 'O', 'uneven', 60],
+    ['c', 'compressed_share', 'O', 'uneven', 30],
+    ['c', 'compressed_share', 'W1', 'uneven', 60],
+    ['c', 'compressed_share', 'W1', 'uneven', 30],
+    ...shared('off_tile'),
+    ['d', 'excess_stand', 'W1', 'local', 60],
+    ['d', 'recoils_3px', 'W1', 'local', 60],
+    ['d', 'compressed_share', 'W1', 'local', 60],
+    ['d', 'compressed_share', 'W1', 'local', 30],
+    ['d', 'withdraw_px', 'W1', 'local', 60],
+    ['d', 'withdraw_start_ms', 'W1', 'local', 60],
+  ]);
+});
+
+test('a comparison gives its pairs, W2-less-comparator diff, interval, p95 and adjusted p [wr261204-z1a.1]', () => {
+  const out = run(FAV_CELLS, build(FAV_CELLS));
+  const a = comparisonFor(out, 'a', 'excess_stand', 'O', 'uneven', 60);
+  assert.equal(a.n_pairs, 4);
+  assert.equal(a.diff, -1);
+  assert.deepEqual(a.interval, [-1, -1]);
+  const b = comparisonFor(out, 'b', 'first_px_ms', 'O', 'even', 60);
+  assert.equal(b.n_pairs, 4);
+  assert.equal(b.diff, -5);
+  assert.deepEqual(b.interval, [-5, -5]);
+  // Nearest-rank 95th of W2's 50..53 and O's 55..58.
+  assert.deepEqual(b.p95, { W2: 53, comparator: 58 });
+  // Two even cells at 60 Hz feed the pooled recoil comparison.
+  const c = comparisonFor(out, 'c', 'recoils_3px', 'O', 'even', 60);
+  assert.equal(c.n_pairs, 8);
+  assert.equal(c.p_adj, 1);
+  assert.equal(c.worse, false);
+  const d = comparisonFor(out, 'd', 'compressed_share', 'W1', 'local', 60);
+  assert.equal(d.n_pairs, 8);
+  assert.equal(d.worse, false);
+});
+
+test('bounds give one entry per scheduled cell of each check [wr261204-z1a.1]', () => {
+  const out = run(FAV_CELLS, build(FAV_CELLS));
+  const got = out.bounds.map((b) => `${b.rule}|${b.measure}|${cellKey(b.cell)}`).sort();
+  assert.deepEqual(
+    got,
+    [
+      'a|excess_stand|turn|local|60',
+      'd|excess_stand|stall:held1|local|60',
+      'd|withdraw_px|stall:held1|local|60',
+      'd|compressed_share|turn|local|60',
+      'd|compressed_share|press|local|60',
+      'd|compressed_share|press|local|30',
+      'd|excess_stand|crowd:1|local|60',
+      'd|recoils_3px|crowd:1|local|60',
+    ].sort(),
+  );
+  assert.ok(out.bounds.every((b) => b.met === true));
+});
+
+// ---------- each rule failing ----------
+
+test('(a) fails when the uneven interval against O reaches zero [wr261204-z1a.1]', () => {
+  const out = run(FAV_CELLS, build(FAV_CELLS, { set: setOne('O', TURN_U60, 'excess_stand', 0) }));
+  assert.deepEqual(comparisonFor(out, 'a', 'excess_stand', 'O', 'uneven', 60).interval, [0, 0]);
+  assert.deepEqual(out.rules, { ...ALL_HOLD, a: false });
+  assert.equal(out.favoured, false);
+});
+
+test('(a) fails when the 30 Hz uneven interval against W1 reaches zero [wr261204-z1a.1]', () => {
+  const out = run(FAV_CELLS, build(FAV_CELLS, { set: setOne('W1', TURN_U30, 'excess_stand', 0) }));
+  assert.deepEqual(comparisonFor(out, 'a', 'excess_stand', 'W1', 'uneven', 30).interval, [0, 0]);
+  assert.deepEqual(out.rules, { ...ALL_HOLD, a: false });
+  assert.equal(out.favoured, false);
+});
+
+test('(a) fails by its even-link bound while every interval lies below zero [wr261204-z1a.1]', () => {
+  const out = run(
+    FAV_CELLS,
+    build(FAV_CELLS, { set: setOne('W2', TURN_L60, 'excess_stand', 1, 0) }),
+  );
+  assert.deepEqual(boundFor(out, 'excess_stand', TURN_L60), {
+    rule: 'a',
+    measure: 'excess_stand',
+    cell: TURN_L60,
+    value: 0.25,
+    bound: 0.03,
+    met: false,
+  });
+  assert.deepEqual(out.rules, { ...ALL_HOLD, a: false });
+  assert.equal(out.favoured, false);
+});
+
+test('(a) with no pair on a pool has no interval and fails [wr261204-z1a.1]', () => {
+  const out = run(
+    FAV_CELLS,
+    build(FAV_CELLS, { set: setOne('O', TURN_U30, 'excess_stand', ABSENT) }),
+  );
+  const a = comparisonFor(out, 'a', 'excess_stand', 'O', 'uneven', 30);
+  assert.equal(a.n_pairs, 0);
+  assert.equal(a.interval, null);
+  assert.deepEqual(out.unpaired, [{ cell: TURN_U30, measure: 'excess_stand' }]);
+  assert.deepEqual(out.rules, { ...ALL_HOLD, a: false });
+});
+
+test('(b) fails when the interval against O reaches zero [wr261204-z1a.1]', () => {
+  const out = run(
+    FAV_CELLS,
+    build(FAV_CELLS, { set: setOne('O', PRESS_U60, 'first_px_ms', (i) => 50 + i) }),
+  );
+  assert.deepEqual(comparisonFor(out, 'b', 'first_px_ms', 'O', 'uneven', 60).interval, [0, 0]);
+  assert.deepEqual(out.rules, { ...ALL_HOLD, b: false });
+  assert.equal(out.favoured, false);
+});
+
+test('(b) fails when the interval against W1 starts above 10 ms [wr261204-z1a.1]', () => {
+  const out = run(
+    FAV_CELLS,
+    build(FAV_CELLS, { set: setOne('W1', PRESS_L30, 'first_px_ms', (i) => 39 + i) }),
+  );
+  assert.deepEqual(comparisonFor(out, 'b', 'first_px_ms', 'W1', 'even', 30).interval, [11, 11]);
+  assert.deepEqual(out.rules, { ...ALL_HOLD, b: false });
+  assert.equal(out.favoured, false);
+});
+
+test('(b) holds when the interval against W1 starts at exactly 10 ms [wr261204-z1a.1]', () => {
+  const out = run(
+    FAV_CELLS,
+    build(FAV_CELLS, { set: setOne('W1', PRESS_L30, 'first_px_ms', (i) => 40 + i) }),
+  );
+  assert.deepEqual(comparisonFor(out, 'b', 'first_px_ms', 'W1', 'even', 30).interval, [10, 10]);
+  assert.deepEqual(out.rules, ALL_HOLD);
+  assert.equal(out.favoured, true);
+});
+
+test('(b) against W1 with no pair has no interval and holds [wr261204-z1a.1]', () => {
+  const set = (a, _key, _i, m) => (a === 'W1' && m === 'first_px_ms' ? ABSENT : KEEP);
+  const out = run(FAV_CELLS, build(FAV_CELLS, { set }));
+  assert.equal(comparisonFor(out, 'b', 'first_px_ms', 'W1', 'even', 60).interval, null);
+  assert.deepEqual(out.rules, ALL_HOLD);
+  assert.deepEqual(out.unpaired, [
+    { cell: PRESS_L60, measure: 'first_px_ms' },
+    { cell: PRESS_L30, measure: 'first_px_ms' },
+    { cell: PRESS_U60, measure: 'first_px_ms' },
+  ]);
+});
+
+test('(c) fails when W2 recoils more on the uneven pool [wr261204-z1a.1]', () => {
+  const out = run(FAV_CELLS, build(FAV_CELLS, { set: setOne('W2', TURN_U60, 'recoils_3px', 10) }));
+  const c = comparisonFor(out, 'c', 'recoils_3px', 'O', 'uneven', 60);
+  assert.equal(c.worse, true);
+  assert.equal(c.p_adj, 0);
+  assert.deepEqual(out.rules, { ...ALL_HOLD, c: false });
+  assert.equal(out.favoured, false);
+});
+
+test('(d) fails by a worse compressed share against W1 with its bound met [wr261204-z1a.1]', () => {
+  const out = run(
+    FAV_CELLS,
+    build(FAV_CELLS, { set: setOne('W2', PRESS_L30, 'compressed_share', 0.01) }),
+  );
+  assert.equal(comparisonFor(out, 'd', 'compressed_share', 'W1', 'local', 30).worse, true);
+  assert.equal(boundFor(out, 'compressed_share', PRESS_L30).met, true);
+  assert.deepEqual(out.rules, { ...ALL_HOLD, d: false });
+  assert.equal(out.favoured, false);
+});
+
+test('(d) fails by a bound with no comparison worse [wr261204-z1a.1]', () => {
+  const set = (a, key, i, m) =>
+    (a === 'W2' || a === 'W1') && key === cellKey(HELD1) && m === 'withdraw_px' && i === 0
+      ? 3
+      : KEEP;
+  const out = run(FAV_CELLS, build(FAV_CELLS, { set }));
+  assert.equal(comparisonFor(out, 'd', 'withdraw_px', 'W1', 'local', 60).worse, false);
+  assert.equal(boundFor(out, 'withdraw_px', HELD1).met, false);
+  assert.deepEqual(out.rules, { ...ALL_HOLD, d: false });
+  assert.equal(out.favoured, false);
+});
+
+// ---------- lacking cells ----------
+
+test('an arm with no record in a cell lacks that cell and fails the rules reading it [wr261204-z1a.1]', () => {
+  const drop = (a, key) => a === 'W1' && key === cellKey(TURN_U60);
+  const out = run(FAV_CELLS, build(FAV_CELLS, { drop }));
+  assert.deepEqual(out.lacking, [{ cell: TURN_U60, measure: null, arms: ['W1'] }]);
+  assert.deepEqual(out.unpaired, []);
+  assert.deepEqual(out.rules, { a: false, b: true, c: false, d: true });
+  assert.equal(out.favoured, false);
+});
+
+test('a cell missing in two arms names both in arm order [wr261204-z1a.1]', () => {
+  const drop = (a, key) => (a === 'W2' || a === 'O') && key === cellKey(PRESS_U60);
+  const out = run(FAV_CELLS, build(FAV_CELLS, { drop }));
+  assert.deepEqual(out.lacking, [{ cell: PRESS_U60, measure: null, arms: ['O', 'W2'] }]);
+  assert.deepEqual(out.rules, { a: true, b: false, c: false, d: true });
+});
+
+test('a crowd cell missing only in O fails no rule [wr261204-z1a.1]', () => {
+  const drop = (a, key) => a === 'O' && key === cellKey(CROWD1);
+  const out = run(FAV_CELLS, build(FAV_CELLS, { drop }));
+  assert.deepEqual(out.lacking, [{ cell: CROWD1, measure: null, arms: ['O'] }]);
+  assert.deepEqual(out.rules, ALL_HOLD);
+  assert.equal(out.favoured, true);
+});
+
+test('a crowd cell missing in W2 fails (d) [wr261204-z1a.1]', () => {
+  const drop = (a, key) => a === 'W2' && key === cellKey(CROWD1);
+  const out = run(FAV_CELLS, build(FAV_CELLS, { drop }));
+  assert.deepEqual(out.lacking, [{ cell: CROWD1, measure: null, arms: ['W2'] }]);
+  assert.deepEqual(out.rules, { ...ALL_HOLD, d: false });
+});
+
+test('a cell flagged throughout in one arm lacks for that measure and fails its rule [wr261204-z1a.1]', () => {
+  const out = run(
+    FAV_CELLS,
+    build(FAV_CELLS, { set: setOne('W1', TURN_U60, 'recoils_3px', null) }),
+  );
+  assert.deepEqual(out.lacking, [{ cell: TURN_U60, measure: 'recoils_3px', arms: ['W1'] }]);
+  assert.equal(out.flagged.W1.recoils_3px, 4);
+  assert.deepEqual(out.unpaired, []);
+  assert.deepEqual(out.rules, { ...ALL_HOLD, c: false });
+  assert.equal(out.favoured, false);
+});
+
+test('a crowd measure flagged throughout in O lacks but fails no rule [wr261204-z1a.1]', () => {
+  const out = run(FAV_CELLS, build(FAV_CELLS, { set: setOne('O', CROWD1, 'excess_stand', null) }));
+  assert.deepEqual(out.lacking, [{ cell: CROWD1, measure: 'excess_stand', arms: ['O'] }]);
+  assert.equal(out.flagged.O.excess_stand, 4);
+  assert.equal(out.favoured, true);
+});
+
+// ---------- not applying, flagged, unpaired ----------
+
+test('a measure not applying in one arm leaves that walk out of pairing, not flagged [wr261204-z1a.1]', () => {
+  const set = (a, key, i, m) => {
+    if (key !== cellKey(TURN_U60) || m !== 'compressed_share' || i !== 0) return KEEP;
+    return a === 'O' ? OFF : 0.5;
+  };
+  const out = run(FAV_CELLS, build(FAV_CELLS, { set }));
+  // Uneven 60 Hz reads the turn and press cells: 4 + 4 walks, less the one O does not apply to.
+  const vsO = comparisonFor(out, 'c', 'compressed_share', 'O', 'uneven', 60);
+  assert.equal(vsO.n_pairs, 7);
+  assert.ok(vsO.diff === 0, `diff ${vsO.diff}`);
+  const vsW1 = comparisonFor(out, 'c', 'compressed_share', 'W1', 'uneven', 60);
+  assert.equal(vsW1.n_pairs, 8);
+  assert.ok(vsW1.diff === 0, `diff ${vsW1.diff}`);
+  assert.deepEqual(out.flagged, zeroFlagged());
+  assert.deepEqual(out.lacking, []);
+  assert.deepEqual(out.unpaired, []);
+  assert.equal(out.favoured, true);
+});
+
+test('a flagged walk is counted for its arm and measure and left out of pairing [wr261204-z1a.1]', () => {
+  const out = run(
+    FAV_CELLS,
+    build(FAV_CELLS, { set: setOne('O', PRESS_L60, 'first_px_ms', null, 0) }),
+  );
+  const want = zeroFlagged();
+  want.O.first_px_ms = 1;
+  assert.deepEqual(out.flagged, want);
+  const b = comparisonFor(out, 'b', 'first_px_ms', 'O', 'even', 60);
+  assert.equal(b.n_pairs, 3);
+  assert.equal(b.diff, -5);
+  assert.deepEqual(out.lacking, []);
+  assert.equal(out.favoured, true);
+});
+
+test('a cell with no pair for a measure is named in unpaired and the verdict stands [wr261204-z1a.1]', () => {
+  const out = run(FAV_CELLS, build(FAV_CELLS, { set: setOne('O', TURN_L60, 'off_tile', ABSENT) }));
+  assert.deepEqual(out.unpaired, [{ cell: TURN_L60, measure: 'off_tile' }]);
+  assert.equal(comparisonFor(out, 'c', 'off_tile', 'O', 'even', 60).n_pairs, 4);
+  assert.equal(comparisonFor(out, 'c', 'off_tile', 'W1', 'even', 60).n_pairs, 8);
+  assert.deepEqual(out.lacking, []);
+  assert.deepEqual(out.rules, ALL_HOLD);
+  assert.equal(out.favoured, true);
+});
+
+test('unpaired names a cell and measure once when both comparators lack a pair [wr261204-z1a.1]', () => {
+  const set = (a, key, _i, m) =>
+    (a === 'O' || a === 'W1') && key === cellKey(TURN_L60) && m === 'off_tile' ? ABSENT : KEEP;
+  const out = run(FAV_CELLS, build(FAV_CELLS, { set }));
+  assert.deepEqual(out.unpaired, [{ cell: TURN_L60, measure: 'off_tile' }]);
+  assert.equal(out.favoured, true);
+});
+
+test('records in unscheduled cells are left out [wr261204-z1a.1]', () => {
+  const stray = cell('tap', 'u40-120', 60);
+  const set = (a, _key, _i, m) => {
+    if (a !== 'W2') return KEEP;
+    if (m === 'recoils_3px') return 10;
+    if (m === 'excess_stand') return null;
+    return KEEP;
+  };
+  const records = [...build(FAV_CELLS), ...build([stray], { set })];
+  const out = run(FAV_CELLS, records);
+  assert.equal(out.favoured, true);
+  assert.deepEqual(out.flagged, zeroFlagged());
+  assert.ok(out.per_cell.every((p) => cellKey(p.cell) !== cellKey(stray)));
+});
+
+test('per_cell gives each measure mean per arm over walks with a value [wr261204-z1a.1]', () => {
+  const cells = [CROWD1];
+  const set = (a, _key, i, m) => {
+    if (m !== 'excess_stand') return KEEP;
+    if (a === 'O') return i === 0 ? 4 : 6;
+    if (a === 'W1') return i === 0 ? 2 : ABSENT;
+    return i === 0 ? 0 : null;
+  };
+  const out = run(cells, build(cells, { n: 2, set }));
+  assert.deepEqual(out.per_cell, [
+    { cell: CROWD1, measure: 'excess_stand', arm: 'O', n: 2, mean: 5 },
+    { cell: CROWD1, measure: 'excess_stand', arm: 'W1', n: 1, mean: 2 },
+    { cell: CROWD1, measure: 'excess_stand', arm: 'W2', n: 1, mean: 0 },
+    { cell: CROWD1, measure: 'recoils_3px', arm: 'O', n: 2, mean: 0 },
+    { cell: CROWD1, measure: 'recoils_3px', arm: 'W1', n: 2, mean: 0 },
+    { cell: CROWD1, measure: 'recoils_3px', arm: 'W2', n: 2, mean: 0 },
+  ]);
+});
+
+// ---------- pools and clusters ----------
+
+test('c250 feeds (c) only: no even-link bound or (d) comparison reads it [wr261204-z1a.1]', () => {
+  const C250 = cell('turn', 'c250', 60);
+  const cells = [C250];
+  assert.deepEqual(familyFor(cells), [
+    entry('c', 'recoils_3px', 'O', 'c250', 60),
+    entry('c', 'recoils_3px', 'W1', 'c250', 60),
+    entry('c', 'off_tile', 'O', 'c250', 60),
+    entry('c', 'off_tile', 'W1', 'c250', 60),
+  ]);
+  // W2 stands still in every walk and compresses half its moves: B1 or (d) would fail it.
+  const loose = (a, _key, _i, m) => {
+    if (a === 'W2' && m === 'excess_stand') return 1;
+    if (m === 'compressed_share') return a === 'W1' ? 0 : 0.5;
+    return KEEP;
+  };
+  const out = run(cells, build(cells, { set: loose }));
+  assert.deepEqual(out.bounds, []);
+  assert.deepEqual(
+    out.comparisons.map((c) => [c.rule, c.measure, c.comparator, c.pool]),
+    [
+      ['c', 'recoils_3px', 'O', 'c250'],
+      ['c', 'recoils_3px', 'W1', 'c250'],
+      ['c', 'off_tile', 'O', 'c250'],
+      ['c', 'off_tile', 'W1', 'c250'],
+    ],
+  );
+  assert.deepEqual(out.rules, ALL_HOLD);
+  // A worse off-tile share on c250 fails (c).
+  const worse = (a, key, i, m) => (m === 'off_tile' && a === 'W2' ? 1 : loose(a, key, i, m));
+  const failed = run(cells, build(cells, { set: worse }));
+  assert.equal(failed.rules.c, false);
+});
+
+test('crowd walkers sharing a cluster resample together [wr261204-z1a.1]', () => {
+  const cells = [CROWD1];
+  // Ten walkers of one walk 1 better for W1, one walker of another walk 1 better for W2.
+  const set = (a, _key, i, m) => (a === 'W1' && m === 'excess_stand' ? (i < 10 ? -1 : 1) : KEEP);
+  const walkOf = (a, _key, i) => (a === 'W2' ? (i < 10 ? 'walk-a' : 'walk-b') : `w${i}`);
+  const clustered = run(cells, build(cells, { n: 11, set, clusterOf: walkOf }));
+  const c = comparisonFor(clustered, 'd', 'excess_stand', 'W1', 'local', 60);
+  assert.equal(c.n_pairs, 11);
+  assert.ok(Math.abs(c.diff - 9 / 11) < 1e-12);
+  // Two clusters: both draws of the lone walker (P = 0.25) reach zero or below.
+  assert.ok(c.p_adj > 0.1, `p_adj ${c.p_adj}`);
+  assert.equal(c.worse, false);
+  assert.equal(clustered.rules.d, true);
+  // Each walker its own cluster: a draw of six lone-walker records out of eleven is rare.
+  const apart = run(cells, build(cells, { n: 11, set }));
+  assert.equal(comparisonFor(apart, 'd', 'excess_stand', 'W1', 'local', 60).worse, true);
+  assert.equal(apart.rules.d, false);
+});
+
+// ---------- Holm over the family ----------
+
+/** 14 walks +1 and 2 walks -2.5: a resample reaches zero when it draws 5+ of the two (P ~ 0.041). */
+const marginal = (i) => (i < 14 ? { w2: 1, other: 0 } : { w2: 0, other: 2.5 });
+
+test('Holm: two marginal (d) comparisons are worse alone and neither worse together [wr261204-z1a.1]', () => {
+  const cells = [HELD1];
+  const build16 = (pxMarginal) =>
+    build(cells, {
+      n: 16,
+      set: (a, _key, i, m) => {
+        if (a === 'O') return KEEP;
+        const side = a === 'W2' ? 'w2' : 'other';
+        if (m === 'withdraw_start_ms') return 100 + marginal(i)[side];
+        if (m === 'withdraw_px') return pxMarginal ? marginal(i)[side] : a === 'W2' ? 1 : 0;
+        return KEEP;
+      },
+    });
+  // withdraw_px constantly 1 worse (p = 0): Holm judges withdraw_start_ms at the full 5 %.
+  const alone = run(cells, build16(false));
+  const start = comparisonFor(alone, 'd', 'withdraw_start_ms', 'W1', 'local', 60);
+  assert.equal(comparisonFor(alone, 'd', 'withdraw_px', 'W1', 'local', 60).worse, true);
+  assert.ok(start.p_adj > 0.025 && start.p_adj < 0.05, `p_adj ${start.p_adj}`);
+  assert.equal(start.worse, true);
+  // Both marginal: the smaller is doubled past 0.05 and the larger is raised to it.
+  const together = run(cells, build16(true));
+  for (const measure of ['withdraw_px', 'withdraw_start_ms']) {
+    const c = comparisonFor(together, 'd', measure, 'W1', 'local', 60);
+    assert.ok(c.p_adj >= 0.05, `${measure} p_adj ${c.p_adj}`);
+    assert.equal(c.worse, false);
+  }
+  assert.equal(together.rules.d, true);
+});
+
+test('Holm: two marginal (c) recoil comparisons are worse alone and neither worse together [wr261204-z1a.1]', () => {
+  const PRESS_U = cell('press', 'u40-120', 60);
+  const cells = [PRESS_U];
+  const build16 = (bothMarginal) =>
+    build(cells, {
+      n: 16,
+      set: (a, _key, i, m) => {
+        if (m === 'compressed_share') return a === 'W2' ? 0.5 : 0;
+        if (m === 'off_tile') return a === 'W2' ? 1 : 0;
+        if (m !== 'recoils_3px') return KEEP;
+        if (a === 'W2') return marginal(i).w2;
+        if (a === 'O' || bothMarginal) return marginal(i).other;
+        return marginal(i).w2 - 1;
+      },
+    });
+  // Four comparisons at p = 0 and one marginal: the marginal one is worse.
+  const alone = run(cells, build16(false));
+  const vsO = comparisonFor(alone, 'c', 'recoils_3px', 'O', 'uneven', 60);
+  assert.ok(vsO.p_adj > 0.025 && vsO.p_adj < 0.05, `p_adj ${vsO.p_adj}`);
+  assert.equal(vsO.worse, true);
+  assert.equal(comparisonFor(alone, 'c', 'recoils_3px', 'W1', 'uneven', 60).worse, true);
+  // Two marginal: neither is worse.
+  const together = run(cells, build16(true));
+  for (const comparator of ['O', 'W1']) {
+    const c = comparisonFor(together, 'c', 'recoils_3px', comparator, 'uneven', 60);
+    assert.ok(c.p_adj >= 0.05, `${comparator} p_adj ${c.p_adj}`);
+    assert.equal(c.worse, false);
+  }
+});
+
+// ---------- each bound at its edge and one step over ----------
+
+test('B1 meets 3 excess walks in 100 on an even link and fails 4 [wr261204-z1a.1]', () => {
+  const TURN_C100 = cell('turn', 'c100', 60);
+  const cells = [TURN_C100];
+  const withExcess = (k) =>
+    run(
+      cells,
+      build(cells, {
+        n: 100,
+        set: (a, _key, i, m) =>
+          m !== 'excess_stand' ? ABSENT : a === 'W2' ? (i < k ? 1 : 0) : KEEP,
+      }),
+    );
+  const at = withExcess(3);
+  assert.deepEqual(boundFor(at, 'excess_stand', TURN_C100), {
+    rule: 'a',
+    measure: 'excess_stand',
+    cell: TURN_C100,
+    value: 0.03,
+    bound: 0.03,
+    met: true,
+  });
+  assert.equal(at.rules.a, true);
+  const over = withExcess(4);
+  const b = boundFor(over, 'excess_stand', TURN_C100);
+  assert.equal(b.value, 0.04);
+  assert.equal(b.met, false);
+  assert.equal(over.rules.a, false);
+});
+
+test('B2 meets a mean excess of 0.30 in the held1 stall and fails 0.31 [wr261204-z1a.1]', () => {
+  const cells = [HELD1];
+  const withValues = (valueAt) =>
+    run(
+      cells,
+      build(cells, {
+        n: 10,
+        set: (a, _key, i, m) => (a === 'W2' && m === 'excess_stand' ? valueAt(i) : KEEP),
+      }),
+    );
+  const at = withValues((i) => (i < 3 ? 1 : 0));
+  assert.deepEqual(boundFor(at, 'excess_stand', HELD1), {
+    rule: 'd',
+    measure: 'excess_stand',
+    cell: HELD1,
+    value: 0.3,
+    bound: 0.3,
+    met: true,
+  });
+  assert.equal(at.rules.d, true);
+  const over = withValues((i) => (i === 0 ? 3.1 : 0));
+  const b = boundFor(over, 'excess_stand', HELD1);
+  assert.ok(Math.abs(b.value - 0.31) < 1e-12, `value ${b.value}`);
+  assert.equal(b.met, false);
+  assert.equal(over.rules.d, false);
+});
+
+test('B3 meets a held1 withdrawal of 2.9 px and fails one of 3 px [wr261204-z1a.1]', () => {
+  const cells = [HELD1];
+  const withPx = (px) =>
+    run(
+      cells,
+      build(cells, {
+        set: (a, _key, i, m) => (a !== 'O' && m === 'withdraw_px' && i === 0 ? px : KEEP),
+      }),
+    );
+  const at = withPx(2.9);
+  assert.deepEqual(boundFor(at, 'withdraw_px', HELD1), {
+    rule: 'd',
+    measure: 'withdraw_px',
+    cell: HELD1,
+    value: 0,
+    bound: 0,
+    met: true,
+  });
+  assert.equal(at.rules.d, true);
+  const over = withPx(3);
+  const b = boundFor(over, 'withdraw_px', HELD1);
+  assert.equal(b.value, 1);
+  assert.equal(b.met, false);
+  assert.equal(over.rules.d, false);
+});
+
+test('B4 meets a longest withdrawal of 32 px in held25 and lostrel and fails 33 [wr261204-z1a.1]', () => {
+  const HELD25 = cell('stall:held25', 'local', 60);
+  const LOSTREL = cell('stall:lostrel', 'local', 30);
+  const cells = [HELD25, LOSTREL];
+  const withPx = (lostrelPx) =>
+    run(
+      cells,
+      build(cells, {
+        set: (a, key, i, m) => {
+          if (a === 'O' || m !== 'withdraw_px' || i !== 0) return KEEP;
+          return key === cellKey(LOSTREL) ? lostrelPx : 32;
+        },
+      }),
+    );
+  const at = withPx(32);
+  for (const c of cells) {
+    assert.deepEqual(boundFor(at, 'withdraw_px', c), {
+      rule: 'd',
+      measure: 'withdraw_px',
+      cell: c,
+      value: 32,
+      bound: 32,
+      met: true,
+    });
+  }
+  // One withdraw_px and one withdraw_start_ms check per cell; the held1 checks read neither.
+  assert.equal(at.bounds.length, 4);
+  assert.equal(at.rules.d, true);
+  const over = withPx(33);
+  const b = boundFor(over, 'withdraw_px', LOSTREL);
+  assert.equal(b.value, 33);
+  assert.equal(b.met, false);
+  assert.equal(boundFor(over, 'withdraw_px', HELD25).met, true);
+  assert.equal(over.rules.d, false);
+});
+
+test('B5 meets a latest withdrawal start of 2300 ms and fails 2300.1 [wr261204-z1a.1]', () => {
+  const LOSTREL = cell('stall:lostrel', 'local', 60);
+  const cells = [LOSTREL];
+  const withStart = (ms) =>
+    run(
+      cells,
+      build(cells, {
+        n: 2,
+        set: (a, _key, i, m) => (a !== 'O' && m === 'withdraw_start_ms' && i === 0 ? ms : KEEP),
+      }),
+    );
+  const at = withStart(2300);
+  assert.deepEqual(boundFor(at, 'withdraw_start_ms', LOSTREL), {
+    rule: 'd',
+    measure: 'withdraw_start_ms',
+    cell: LOSTREL,
+    value: 2300,
+    bound: 2300,
+    met: true,
+  });
+  assert.equal(at.rules.d, true);
+  const over = withStart(2300.1);
+  const b = boundFor(over, 'withdraw_start_ms', LOSTREL);
+  assert.equal(b.value, 2300.1);
+  assert.equal(b.met, false);
+  assert.equal(over.rules.d, false);
+});
+
+test('B6 meets 0.02 at 60 Hz and 0.04 at 30 Hz; 0.03 fails at 60 and passes at 30 [wr261204-z1a.1]', () => {
+  const P60 = cell('press', 'local', 60);
+  const P30 = cell('press', 'c150', 30);
+  const cells = [P60, P30];
+  const withShares = (at60, at30) =>
+    run(
+      cells,
+      build(cells, {
+        n: 1,
+        set: (a, key, _i, m) =>
+          a !== 'O' && m === 'compressed_share' ? (key === cellKey(P60) ? at60 : at30) : KEEP,
+      }),
+    );
+  const edge = withShares(0.02, 0.04);
+  assert.deepEqual(boundFor(edge, 'compressed_share', P60), {
+    rule: 'd',
+    measure: 'compressed_share',
+    cell: P60,
+    value: 0.02,
+    bound: 0.02,
+    met: true,
+  });
+  assert.deepEqual(boundFor(edge, 'compressed_share', P30), {
+    rule: 'd',
+    measure: 'compressed_share',
+    cell: P30,
+    value: 0.04,
+    bound: 0.04,
+    met: true,
+  });
+  assert.equal(edge.rules.d, true);
+  const over = withShares(0.021, 0.041);
+  assert.equal(boundFor(over, 'compressed_share', P60).met, false);
+  assert.equal(boundFor(over, 'compressed_share', P30).met, false);
+  assert.equal(over.rules.d, false);
+  const mid = withShares(0.03, 0.03);
+  assert.equal(boundFor(mid, 'compressed_share', P60).met, false);
+  assert.equal(boundFor(mid, 'compressed_share', P30).met, true);
+  assert.equal(mid.rules.d, false);
+});
+
+test('B7 meets 3 excess crowd records in 100 and fails 4 [wr261204-z1a.1]', () => {
+  const CROWD3 = cell('crowd:3', 'local', 30);
+  const cells = [CROWD1, CROWD3];
+  const withExcess = (k3) =>
+    run(
+      cells,
+      build(cells, {
+        n: 100,
+        set: (a, key, i, m) => {
+          if (a !== 'W2' || m !== 'excess_stand') return KEEP;
+          return i < (key === cellKey(CROWD3) ? k3 : 3) ? 1 : 0;
+        },
+      }),
+    );
+  const at = withExcess(3);
+  for (const c of cells) {
+    assert.deepEqual(boundFor(at, 'excess_stand', c), {
+      rule: 'd',
+      measure: 'excess_stand',
+      cell: c,
+      value: 0.03,
+      bound: 0.03,
+      met: true,
+    });
+  }
+  assert.equal(at.rules.d, true);
+  const over = withExcess(4);
+  const b = boundFor(over, 'excess_stand', CROWD3);
+  assert.equal(b.value, 0.04);
+  assert.equal(b.met, false);
+  assert.equal(over.rules.d, false);
+});
+
+test('B8 meets a crowd with no recoil record and fails one [wr261204-z1a.1]', () => {
+  const CROWD3 = cell('crowd:3', 'local', 60);
+  const cells = [CROWD3];
+  const withRecoil = (r) =>
+    run(
+      cells,
+      build(cells, {
+        set: (a, _key, i, m) => (a !== 'O' && m === 'recoils_3px' && i === 0 ? r : KEEP),
+      }),
+    );
+  const at = withRecoil(0);
+  assert.deepEqual(boundFor(at, 'recoils_3px', CROWD3), {
+    rule: 'd',
+    measure: 'recoils_3px',
+    cell: CROWD3,
+    value: 0,
+    bound: 0,
+    met: true,
+  });
+  assert.equal(at.rules.d, true);
+  const over = withRecoil(1);
+  const b = boundFor(over, 'recoils_3px', CROWD3);
+  assert.equal(b.value, 1);
+  assert.equal(b.met, false);
+  assert.equal(over.rules.d, false);
+});
+
+test('a bound with no W2 value is met with value null [wr261204-z1a.1]', () => {
+  const cells = [HELD1];
+  const out = run(
+    cells,
+    build(cells, { set: (a, _key, _i, m) => (a === 'W2' && m === 'excess_stand' ? ABSENT : KEEP) }),
+  );
+  assert.deepEqual(boundFor(out, 'excess_stand', HELD1), {
+    rule: 'd',
+    measure: 'excess_stand',
+    cell: HELD1,
+    value: null,
+    bound: 0.3,
+    met: true,
+  });
+  assert.equal(out.rules.d, true);
+});

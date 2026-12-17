@@ -306,7 +306,9 @@ test('wr261204-y4.4: bootstrapPercentileDiff refuses no pairs', () => {
 /** Element-wise closeness of two arrays of the same length. */
 const nearAll = (got, want, tol) => {
   assert.equal(got.length, want.length, `length of ${JSON.stringify(got)}`);
-  want.forEach((w, i) => near(got[i], w, tol, `index ${i}`));
+  want.forEach((w, i) => {
+    near(got[i], w, tol, `index ${i}`);
+  });
 };
 
 test('holm adjusts step-down with a running maximum and answers in input order [wr261204-z1a.1]', () => {

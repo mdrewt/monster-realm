@@ -531,7 +531,10 @@ Readings the criteria leave open:
 and recoils from the design's own model, the first pixel with the 20 ms buffer added, and at 30 Hz
 the 60 Hz figure except the first pixel, 16–18 ms later. A ratio of rig to model is given for
 stand-stills and recoils where the figure is above 0; every other figure gives a difference. A
-range is compared against both ends.
+range is compared against both ends. The figures are in the design's units, so the arm's figure is
+put in the same unit first: `excess_stand` is the mean of extra stand-stills a walk,
+`recoils_3px` is per 100 stops (100 × the mean count a press walk, one stop each),
+`compressed_share` is a share of steps, and the pixels and milliseconds are as measured.
 
 | Measure | Rows | Link | 60 Hz | 30 Hz | Kind | Source |
 |---|---|---|---|---|---|---|

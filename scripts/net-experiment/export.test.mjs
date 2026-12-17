@@ -229,7 +229,7 @@ test('an ok response beside the refused one is written [wr261204-z1a.3]', async 
       queries: { a: 'qa', b: 'qb' },
       from,
       to: from + HOUR_MS,
-      open: (stamp, name) => {
+      open: (_stamp, name) => {
         opened.push(name);
         return collectingSink();
       },
