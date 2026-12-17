@@ -5,8 +5,10 @@ import { test } from 'node:test';
 import { mulberry32 } from './rng.mjs';
 import {
   bootstrapPercentileDiff,
+  clusterBootstrap,
   cpLower,
   cpUpper,
+  holm,
   median,
   pairedPoissonUpper,
   pairedRateUpper,
@@ -297,4 +299,153 @@ test('wr261204-y4.4: bootstrapPercentileDiff lo and hi are the 2.5th and 97.5th 
 test('wr261204-y4.4: bootstrapPercentileDiff refuses no pairs', () => {
   assert.throws(() => bootstrapPercentileDiff([], { seed: 1 }));
   assert.deepEqual(bootstrapPercentileDiff([[5, 2]], { seed: 1 }), { diff: 3, lo: 3, hi: 3 });
+});
+
+// ---------- Holm ----------
+
+/** Element-wise closeness of two arrays of the same length. */
+const nearAll = (got, want, tol) => {
+  assert.equal(got.length, want.length, `length of ${JSON.stringify(got)}`);
+  want.forEach((w, i) => near(got[i], w, tol, `index ${i}`));
+};
+
+test('holm adjusts step-down with a running maximum and answers in input order [wr261204-z1a.1]', () => {
+  // Sorted: 0.005×4 = 0.02, 0.01×3 = 0.03, 0.03×2 = 0.06, 0.04×1 = 0.04 raised to 0.06.
+  nearAll(holm([0.01, 0.04, 0.03, 0.005]), [0.03, 0.06, 0.06, 0.02], 1e-12);
+});
+
+test('holm caps an adjusted p-value at 1 [wr261204-z1a.1]', () => {
+  assert.deepEqual(holm([0.6, 0.7]), [1, 1]);
+  nearAll(holm([0.5, 0.5]), [1, 1], 1e-12);
+  // One step under the cap stays below it.
+  nearAll(holm([0.4, 0.45]), [0.8, 0.8], 1e-12);
+});
+
+test('holm of one p-value is that p-value and of none is an empty list [wr261204-z1a.1]', () => {
+  assert.deepEqual(holm([]), []);
+  nearAll(holm([0.3]), [0.3], 1e-12);
+});
+
+test('holm gives tied p-values the same adjusted value [wr261204-z1a.1]', () => {
+  // Sorted: 0.01×3 = 0.03, 0.02×2 = 0.04, 0.02×1 = 0.02 raised to 0.04.
+  nearAll(holm([0.02, 0.01, 0.02]), [0.04, 0.03, 0.04], 1e-12);
+});
+
+test('holm leaves its input as it was [wr261204-z1a.1]', () => {
+  const ps = [0.04, 0.01, 0.03];
+  holm(ps);
+  assert.deepEqual(ps, [0.04, 0.01, 0.03]);
+});
+
+// ---------- cluster bootstrap ----------
+
+/** The resample statistics of the documented draw: one mulberry32 stream, strata in order. */
+function clusterResampleStats(strata, resamples, seed) {
+  const next = mulberry32(seed);
+  const stats = [];
+  for (let r = 0; r < resamples; r += 1) {
+    let sum = 0;
+    let size = 0;
+    for (const stratum of strata) {
+      const k = stratum.length;
+      for (let i = 0; i < k; i += 1) {
+        const cluster = stratum[Math.floor(next() * k)];
+        sum += cluster.reduce((a, b) => a + b, 0);
+        size += cluster.length;
+      }
+    }
+    stats.push(sum / size);
+  }
+  return stats;
+}
+
+const nullShape = { diff: null, lo: null, hi: null, p: 1, n: 0 };
+
+test('clusterBootstrap of no difference returns the null shape [wr261204-z1a.1]', () => {
+  assert.deepEqual(clusterBootstrap([], { seed: 1 }), nullShape);
+  assert.deepEqual(clusterBootstrap([[], []], { seed: 1 }), nullShape);
+});
+
+test('clusterBootstrap diff is the mean of every difference and n their count [wr261204-z1a.1]', () => {
+  // 20 over 5 differences; the mean of stratum means would be 6.25, of cluster means 16/3.
+  const got = clusterBootstrap([[[1, 2, 3], [4]], [[10]]], { seed: 5, resamples: 200 });
+  near(got.diff, 4, 1e-12, 'diff');
+  assert.equal(got.n, 5);
+});
+
+test('clusterBootstrap with one cluster per stratum has lo = hi = diff [wr261204-z1a.1]', () => {
+  // Strata are kept apart: pooling the two clusters would spread the resamples from -1 to 3.
+  const got = clusterBootstrap([[[2, 4]], [[-1]]], { seed: 3, resamples: 500 });
+  near(got.diff, 5 / 3, 1e-12, 'diff');
+  near(got.lo, 5 / 3, 1e-12, 'lo');
+  near(got.hi, 5 / 3, 1e-12, 'hi');
+  assert.equal(got.p, 0);
+  assert.equal(got.n, 3);
+});
+
+test('clusterBootstrap draws whole clusters and weights them by size [wr261204-z1a.1]', () => {
+  // Clusters [1,1,1] and [-1]: two of the first give 1, two of the second -1, one each 2/4.
+  const got = clusterBootstrap([[[1, 1, 1], [-1]]], { seed: 21 });
+  near(got.diff, 0.5, 1e-12, 'diff');
+  assert.equal(got.n, 4);
+  assert.equal(got.lo, -1);
+  assert.equal(got.hi, 1);
+  // Only two draws of [-1] reach zero or below: P = 0.25.
+  near(got.p, 0.25, 0.02, 'p');
+});
+
+test('clusterBootstrap p counts a resample statistic of exactly zero [wr261204-z1a.1]', () => {
+  // Clusters [1] and [-1]: P(both -1) + P(one each, statistic 0) = 0.25 + 0.5.
+  const got = clusterBootstrap([[[1], [-1]]], { seed: 8, resamples: 10000 });
+  near(got.p, 0.75, 0.02, 'p');
+  near(got.diff, 0, 1e-12, 'diff');
+});
+
+test('clusterBootstrap p is 0 for all-positive and 1 for all-negative differences [wr261204-z1a.1]', () => {
+  const pos = clusterBootstrap(
+    [
+      [[1, 2], [3]],
+      [[0.5], [4, 1]],
+    ],
+    { seed: 2, resamples: 300 },
+  );
+  assert.equal(pos.p, 0);
+  assert.ok(pos.lo > 0, JSON.stringify(pos));
+  const neg = clusterBootstrap([[[-1, -2], [-3]], [[-0.5]]], { seed: 2, resamples: 300 });
+  assert.equal(neg.p, 1);
+  assert.ok(neg.hi < 0, JSON.stringify(neg));
+});
+
+/** Integer differences in three strata, a single-cluster stratum in the middle. */
+const mixedStrata = [[[3, -1], [-4], [2, 2, -5], [1]], [[5]], [[-2, 6], [0], [-3]]];
+
+test('clusterBootstrap lo, hi and p are the 2.5th, 97.5th percentiles and the share at or below 0 of the documented draws [wr261204-z1a.1]', () => {
+  const resamples = 400;
+  for (const seed of [9, 4294967295]) {
+    const stats = clusterResampleStats(mixedStrata, resamples, seed);
+    const got = clusterBootstrap(mixedStrata, { seed, resamples });
+    assert.equal(got.lo, percentile(stats, 2.5), `lo, seed ${seed}`);
+    assert.equal(got.hi, percentile(stats, 97.5), `hi, seed ${seed}`);
+    assert.equal(got.p, stats.filter((s) => s <= 0).length / resamples, `p, seed ${seed}`);
+    assert.ok(got.lo < got.hi, JSON.stringify(got));
+    near(got.diff, 4 / 12, 1e-12, 'diff');
+    assert.equal(got.n, 12);
+  }
+});
+
+test('clusterBootstrap is reproducible from its seed and varies with it [wr261204-z1a.1]', () => {
+  const a = clusterBootstrap(mixedStrata, { seed: 42, resamples: 500 });
+  const b = clusterBootstrap(mixedStrata, { seed: 42, resamples: 500 });
+  assert.deepEqual(a, b);
+  const c = clusterBootstrap(mixedStrata, { seed: 43, resamples: 500 });
+  assert.notDeepEqual(a, c);
+});
+
+test('clusterBootstrap resamples 10000 times by default [wr261204-z1a.1]', () => {
+  const strata = [[[1], [-1]]];
+  const byDefault = clusterBootstrap(strata, { seed: 17 });
+  assert.deepEqual(byDefault, clusterBootstrap(strata, { seed: 17, resamples: 10000 }));
+  assert.notDeepEqual(byDefault, clusterBootstrap(strata, { seed: 17, resamples: 9999 }));
+  const stats = clusterResampleStats(strata, 10000, 17);
+  assert.equal(byDefault.p, stats.filter((s) => s <= 0).length / 10000);
 });

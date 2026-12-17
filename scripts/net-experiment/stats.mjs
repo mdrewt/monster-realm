@@ -142,3 +142,57 @@ export function bootstrapPercentileDiff(pairs, { p = 95, resamples = 2000, seed 
   }
   return { diff: stat(pairs), lo: percentile(diffs, 2.5), hi: percentile(diffs, 97.5) };
 }
+
+/**
+ * Holm's step-down adjustment, in the input's order: the j-th smallest of m p-values becomes the
+ * running maximum of (m − i + 1) · p over the i-th smallest up to it, capped at 1.
+ */
+export function holm(ps) {
+  const m = ps.length;
+  const order = ps.map((p, i) => [p, i]).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const adjusted = new Array(m);
+  let running = 0;
+  order.forEach(([p, i], j) => {
+    running = Math.max(running, (m - j) * p);
+    adjusted[i] = Math.min(1, running);
+  });
+  return adjusted;
+}
+
+/**
+ * The mean of paired differences, with the 2.5th and 97.5th percentiles of seeded resamples that
+ * draw whole clusters with replacement within each stratum, and the share of resamples at or
+ * below 0. `strata` is a list of strata, each a list of clusters, each a list of differences.
+ */
+export function clusterBootstrap(strata, { resamples = 10000, seed }) {
+  const sums = strata.map((clusters) =>
+    clusters.map((c) => [c.reduce((s, d) => s + d, 0), c.length]),
+  );
+  const n = sums.flat().reduce((s, [, k]) => s + k, 0);
+  if (n === 0) return { diff: null, lo: null, hi: null, p: 1, n: 0 };
+  const diff = sums.flat().reduce((s, [sum]) => s + sum, 0) / n;
+  const next = mulberry32(seed);
+  const stats = [];
+  let atOrBelow = 0;
+  for (let r = 0; r < resamples; r += 1) {
+    let total = 0;
+    let size = 0;
+    for (const clusters of sums) {
+      for (let j = 0; j < clusters.length; j += 1) {
+        const [sum, k] = clusters[Math.floor(next() * clusters.length)];
+        total += sum;
+        size += k;
+      }
+    }
+    const stat = total / size;
+    stats.push(stat);
+    if (stat <= 0) atOrBelow += 1;
+  }
+  return {
+    diff,
+    lo: percentile(stats, 2.5),
+    hi: percentile(stats, 97.5),
+    p: atOrBelow / resamples,
+    n,
+  };
+}

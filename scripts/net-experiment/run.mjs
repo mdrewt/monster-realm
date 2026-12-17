@@ -5,6 +5,7 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import {
   appendFileSync,
   copyFileSync,
+  createWriteStream,
   existsSync,
   mkdirSync,
   openSync,
@@ -21,6 +22,8 @@ import { availableParallelism, cpus, homedir, loadavg, release, totalmem } from 
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
+import { estimateDiskBytes, MIN_FREE_BYTES, refusal } from './disk.mjs';
+import { exportSidecar as writeSidecarExport } from './export.mjs';
 import { planWalks } from './patterns.mjs';
 import {
   breaker,
@@ -57,7 +60,6 @@ const SIDECAR_PORT = 9470;
 const MAX_LANES = 8;
 const CALIBRATION_COUNTS = [1, 2, 4, 6, 8, 1];
 const CALIBRATION_WALKS = 60;
-const MIN_FREE_BYTES = 5 * 1024 ** 3;
 const SLEEP_GAP_MS = 30_000;
 /**
  * Wall seconds of a walk by protocol and of a cell's setup, for projections and deadlines: the
@@ -344,20 +346,14 @@ class Night {
   async exportSidecar() {
     if (!this.sidecarUp) return;
     mkdirSync(this.path('prometheus'), { recursive: true });
-    const queries = {
-      spacetimedb: '{job="spacetimedb"}',
-      node: '{job="node",__name__=~"node_load1|node_memory_MemAvailable_bytes|node_cpu_seconds_total|node_pressure_.+"}',
-    };
     try {
-      for (let from = this.started; from < Date.now(); from += 3_600_000) {
-        const to = Math.min(Date.now(), from + 3_600_000);
-        for (const [name, query] of Object.entries(queries)) {
-          const url = `http://127.0.0.1:${SIDECAR_PORT}/api/v1/query_range?query=${encodeURIComponent(query)}&start=${from / 1000}&end=${to / 1000}&step=15`;
-          const res = await get(url, 60_000);
-          const stamp = new Date(from).toISOString().replaceAll(':', '');
-          writeFileSync(this.path('prometheus', `${stamp}.${name}.json`), await res.text());
-        }
-      }
+      await writeSidecarExport({
+        get: (url) => get(url, 600_000),
+        base: `http://127.0.0.1:${SIDECAR_PORT}`,
+        from: this.started,
+        to: Date.now(),
+        open: (stamp, name) => createWriteStream(this.path('prometheus', `${stamp}.${name}.json`)),
+      });
     } catch (e) {
       this.log(`sidecar export failed: ${e.message}`);
     }
@@ -514,6 +510,19 @@ class Night {
     }
     const pending = pendingCells(slotList, skip);
     const secondsOf = (cells) => cells.reduce((s, c) => s + cellDeadlineMs(c, timings) / 2000, 0);
+    const freeBytes = () => statfsSync(this.dir).bavail * statfsSync(this.dir).bsize;
+    const toRun = pending.flat();
+    const estimateBytes = estimateDiskBytes({
+      walks: toRun.reduce(
+        (s, c) => s + Math.max(0, c.walks - new Set(this.doneKs(c.cellId, rows)).size),
+        0,
+      ),
+      cells: toRun.length,
+      minutes: secondsOf(toRun) / Math.max(1, ...slotList.map((s) => s.length)) / 60,
+      sidecar: this.sidecarUp === true,
+    });
+    const refused = refusal({ freeBytes: freeBytes(), estimateBytes });
+    if (refused !== null) throw new Error(`${refused} at ${this.dir}`);
     for (let i = 0; i < pending.length; i += 1) {
       const slot = pending[i].filter((cell) => !before(cell));
       if (slot.length === 0) continue;
@@ -522,7 +531,7 @@ class Night {
       if (existsSync(this.path('STOP'))) return 'stopped';
       const sha = this.tree();
       if (sha !== this.sha) throw new Error(`the checkout moved from ${this.sha} to ${sha}`);
-      if (statfsSync(this.dir).bavail * statfsSync(this.dir).bsize < MIN_FREE_BYTES) {
+      if (freeBytes() < MIN_FREE_BYTES) {
         throw new Error(`under 5 GB free at ${this.dir}`);
       }
       const slotS = Math.max(...slot.map((c) => cellDeadlineMs(c, timings) / 2000));
