@@ -77,8 +77,11 @@ export function linkedSocket({ socket, up, down, now, onSend, onFrame }) {
       };
     },
     send(data) {
-      onSend(now(), data);
-      up.send(() => socket.send(data));
+      // The SDK hands over a view of a buffer it writes its next message into: the lane sends
+      // a copy, taken now.
+      const bytes = new Uint8Array(ArrayBuffer.isView(data) ? data : new Uint8Array(data)).slice();
+      onSend(now(), bytes);
+      up.send(() => socket.send(bytes));
     },
     close() {
       socket.close();
@@ -183,8 +186,18 @@ export async function startScriptedWalker({ arm, uri, db, link, mode, path, walk
     conn.disconnect();
     throw error;
   };
+  // The SDK settles an accepted call's promise, but over a delayed link a refused call's may
+  // never settle: a call is waited on for its effect on the rows (or bounded), never for its
+  // answer, and the answers are read from the frames.
+  const bounded = (promise, ms, what) =>
+    Promise.race([
+      promise,
+      sleep(ms).then(() => {
+        throw new Error(`the walker waited for ${what}`);
+      }),
+    ]);
   try {
-    await conn.reducers.joinGame({ name: '' });
+    await bounded(conn.reducers.joinGame({ name: '' }), CONNECT_MS, 'its join');
     await new Promise((resolve, reject) => {
       conn
         .subscriptionBuilder()
@@ -219,7 +232,9 @@ export async function startScriptedWalker({ arm, uri, db, link, mode, path, walk
   const step = async (dir) => {
     seq += 1n;
     const mine = seq;
-    await conn.reducers.enqueueMove({ input: { tag: 'Step', value: { tag: dir } }, seq: mine });
+    conn.reducers
+      .enqueueMove({ input: { tag: 'Step', value: { tag: dir } }, seq: mine })
+      .catch(() => {});
     await until(() => (own()?.ackedSeq ?? 0n) >= mine && own()?.action.tag === 'Idle', 'a step');
   };
   const at = () => {
@@ -261,14 +276,14 @@ export async function startScriptedWalker({ arm, uri, db, link, mode, path, walk
       const dir = path.legs[0].dir;
       burstFrom = sent.length;
       heardFrom = received.length;
-      const calls = burstSchedule({ t0: performance.now() + 50 }).map(async (t) => {
+      const sends = burstSchedule({ t0: performance.now() + 50 }).map(async (t) => {
         await sleep(Math.max(0, t - performance.now()));
         seq += 1n;
-        return conn.reducers
+        conn.reducers
           .enqueueMove({ input: { tag: 'Step', value: { tag: dir } }, seq })
           .catch(() => {});
       });
-      await Promise.all(calls);
+      await Promise.all(sends);
       await sleep(SETTLE_MS / 2);
     },
     async stop() {

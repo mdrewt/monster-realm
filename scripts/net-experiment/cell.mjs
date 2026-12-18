@@ -73,6 +73,8 @@ const ZONE_ID = RIG.zoneId;
 const WATCHER = RIG.watcher;
 // Zone 0 as the rig routes it: the door walk's watcher stands on (3, 3).
 const ZONE0_RIG = { watcher: DOOR_WALK_WATCHER.tile, anchor: { x: 1, y: 4 } };
+/** The most trips onto the grass a priming takes before the walk goes ahead unprimed. */
+const PRIME_TRIPS = 60;
 /**
  * Where an encounter walk primes its countdown: steps onto the grass tile and back to the quiet
  * one until the next grass step starts a battle (docs/net-experiment.md, "The encounter rows").
@@ -124,7 +126,7 @@ async function hookStep(page, dir) {
 async function rejoined(page, before) {
   for (let i = 0; i < 300; i += 1) {
     const st = await page.evaluate(inPage.readState).catch(() => null);
-    if (st !== null && st.ownId !== null && st.ownId !== before && st.stack === 1) {
+    if (st !== null && st.ownId !== null && st.ownId !== before && !st.battle && st.stack === 1) {
       await atRest(page);
       return st.ownId;
     }
@@ -138,17 +140,34 @@ async function rejoined(page, before) {
  * hook steps, through the door when it is in the other zone; answers how many it took.
  */
 async function goTo(page, zones, target, zoneId = ZONE_ID) {
+  let st;
+  let dir;
   for (let steps = 0; steps < 200; steps += 1) {
-    const st = await page.evaluate(inPage.readState);
+    st = await page.evaluate(inPage.readState);
     if (st.stack !== 1) throw new Error('a context is open over the world');
-    const dir =
+    if (st.battle) throw new Error('the character is in a battle');
+    dir =
       st.zone === zoneId
         ? firstStep(zones[zoneId], st.auth, target)
         : doorRoute({ at: st.auth, zoneId: st.zone, target, targetZoneId: zoneId });
     if (dir === null) return steps;
     await hookStep(page, dir);
   }
-  throw new Error(`no arrival at (${target.x}, ${target.y}) in zone ${zoneId}`);
+  throw new Error(
+    `no arrival at (${target.x}, ${target.y}) in zone ${zoneId}: stepping ${dir} from ` +
+      `${JSON.stringify({ zone: st.zone, auth: st.auth, pred: st.pred, ownId: st.ownId })} ` +
+      JSON.stringify(
+        await page.evaluate(() => {
+          const g = window.__game();
+          return {
+            battle: g.ongoingBattle,
+            sends: g.moveSendCount,
+            rejects: g.moveRejectCount,
+            scope: g.worldScope,
+          };
+        }),
+      ),
+  );
 }
 
 /** Turns the character in place with a tap, when it faces another way; answers 1 when it did. */
@@ -502,6 +521,15 @@ async function main() {
       } finally {
         sent = await w.stop();
       }
+      // The effect's path index is the row's burst step.
+      const { fire_idx: _fireIdx, ...burstCells } = burstColumns({
+        family: cell.protocol,
+        walk,
+        entityId: w.entityId,
+        events: sent.events,
+        sends: sent.sends,
+        refusals: sent.refusals,
+      });
       // The walker's send times are node's; on the wall clock with the walk's skew.
       const nodeSkew = Date.now() - epoch();
       const firstSend = sent.sends[0]?.at_ms ?? null;
@@ -525,6 +553,8 @@ async function main() {
         off_plan: false,
         aborted: false,
         reposition_steps: reposition,
+        // The walker primes until its countdown is ready, or the walk fails.
+        primed: cell.protocol === 'encounter' ? true : null,
         ...countable(walk, { offPlan: true }),
         keydown_epoch_ms:
           (firstSend === null ? epoch() : performance.timeOrigin + firstSend) + nodeSkew,
@@ -532,14 +562,7 @@ async function main() {
         carried_ms: Math.max(0, started.carriedMs),
         frames_a: 0,
         frames_b: 0,
-        ...burstColumns({
-          family: cell.protocol,
-          walk,
-          entityId: w.entityId,
-          events: sent.events,
-          sends: sent.sends,
-          refusals: sent.refusals,
-        }),
+        ...burstCells,
         late_n: stats.lateness.length,
         late_max_ms: stats.lateness.length === 0 ? null : Math.max(...stats.lateness),
         late_hist: lateHistogram(stats.lateness),
@@ -571,7 +594,7 @@ async function main() {
       if (encounter) {
         // The countdown is primed so the walk's grass step starts the battle.
         primed = false;
-        for (let n = 0; n < 400 && !primed; n += 1) {
+        for (let n = 0; n < PRIME_TRIPS && !primed; n += 1) {
           await goTo(A, zones, PRIME.quiet);
           primed = primeDone({
             hint: aHint,
@@ -654,7 +677,7 @@ async function main() {
         if (stallEnd !== null) await sleep(Math.max(0, stallEnd - performance.now()));
       }
       // A walk that ended at its battle stands where the battle started.
-      if ((await A.evaluate(inPage.readState)).stack === 1) await atRest(A);
+      if (!(await A.evaluate(inPage.readState)).battle) await atRest(A);
       const end = (await A.evaluate(inPage.readState)).auth;
       // A walk B draws ending elsewhere is recorded (`off_tile`), not a failure of the cell. A
       // door row's walker leaves B's zone at the door, and B draws it to there.
@@ -922,7 +945,7 @@ async function main() {
       appendFileSync(join(runDir, 'rows.jsonl'), line);
       status({ state: 'walking', walk: walk.k, of: cell.walks });
       if (row.page_reloads !== 0) throw new Error('a rig page reloaded');
-      if ((await A.evaluate(inPage.readState)).stack !== 1) {
+      if ((await A.evaluate(inPage.readState)).battle) {
         // A wild battle that is still deploying ends when its player's connection drops: A's
         // page reconnects, and its rejoin is a character with a new id.
         const before = aId;

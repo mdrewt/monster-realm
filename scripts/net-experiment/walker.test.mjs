@@ -60,20 +60,22 @@ function rig() {
   const down = fakeLane();
   const clock = { t: 0 };
   const sends = [];
+  const sendData = [];
   const linked = linkedSocket({
     socket,
     up,
     down,
     now: () => clock.t,
-    onSend: (t) => {
+    onSend: (t, data) => {
       sends.push(t);
+      sendData.push(data);
     },
   });
   const received = [];
   linked.onmessage = (event) => {
     received.push(event);
   };
-  return { socket, up, down, clock, sends, linked, received };
+  return { socket, up, down, clock, sends, sendData, linked, received };
 }
 
 /** A server message as the socket delivers it: an ArrayBuffer of the given bytes. */
@@ -160,7 +162,7 @@ test('a send is timed as it enters the up lane and reaches the socket when the l
   clock.t = 180;
   up.deliverAll();
   assert.equal(socket.sent.length, 1);
-  assert.equal(socket.sent[0], data);
+  assert.deepEqual([...socket.sent[0]], [4, 5, 6]);
   assert.deepEqual(sends, [100]);
 });
 
@@ -174,7 +176,59 @@ test('sends reach the socket in the order they were sent [wr261204-z1c.3]', () =
   linked.send(second);
   assert.deepEqual(sends, [100, 120]);
   up.deliverAll();
-  assert.deepEqual(socket.sent, [first, second]);
+  assert.deepEqual(
+    socket.sent.map((bytes) => [...bytes]),
+    [[1], [2]],
+  );
+});
+
+test('a send reaches the socket with the bytes it had when sent, though the caller overwrites its buffer before the lane delivers [wr261204-z1c.3]', () => {
+  const { socket, up, linked } = rig();
+  const buf = new Uint8Array([1, 2, 3]);
+  linked.send(buf);
+  buf[0] = 9;
+  buf[1] = 9;
+  buf[2] = 9;
+  up.deliverAll();
+  assert.equal(socket.sent.length, 1);
+  assert.ok(socket.sent[0] instanceof Uint8Array);
+  assert.deepEqual([...socket.sent[0]], [1, 2, 3]);
+});
+
+test('an ArrayBuffer send reaches the socket as a Uint8Array of the bytes it had when sent [wr261204-z1c.3]', () => {
+  const { socket, up, linked } = rig();
+  const buffer = new Uint8Array([1, 2, 3]).buffer;
+  linked.send(buffer);
+  new Uint8Array(buffer).fill(9);
+  up.deliverAll();
+  assert.equal(socket.sent.length, 1);
+  assert.ok(socket.sent[0] instanceof Uint8Array);
+  assert.deepEqual([...socket.sent[0]], [1, 2, 3]);
+});
+
+test('two sends from one reused buffer reach the socket as each was when sent [wr261204-z1c.3]', () => {
+  const { socket, up, linked } = rig();
+  const buf = new Uint8Array(1);
+  buf[0] = 1;
+  linked.send(buf);
+  buf[0] = 2;
+  linked.send(buf);
+  up.deliverAll();
+  assert.deepEqual(
+    socket.sent.map((bytes) => [...bytes]),
+    [[1], [2]],
+  );
+});
+
+test('onSend records the bytes as they were when sent, though the caller overwrites its buffer after [wr261204-z1c.3]', () => {
+  const { up, sendData, linked } = rig();
+  const buf = new Uint8Array([1, 2, 3]);
+  linked.send(buf);
+  buf.fill(9);
+  assert.equal(sendData.length, 1);
+  assert.deepEqual([...sendData[0]], [1, 2, 3]);
+  up.deliverAll();
+  assert.deepEqual([...sendData[0]], [1, 2, 3]);
 });
 
 test('a server message passes the down lane and arrives without its compression byte [wr261204-z1c.3]', async () => {

@@ -86,10 +86,10 @@ export function installRig({ everyN }) {
         }
       }
     }
-    // An encounter walk ends at its battle; any other walk is aborted by a context.
-    if (g.stack.length > 1) {
-      return finish(walk, walk.endOnBattle ? null : 'a context opened over the world');
-    }
+    // An encounter walk ends at its battle (a wild battle deploys with the world on screen);
+    // any other walk is aborted by a context.
+    if (walk.endOnBattle && g.ongoingBattle !== null) return finish(walk, null);
+    if (g.stack.length > 1) return finish(walk, 'a context opened over the world');
     if (pred !== null && !walk.allowed.has(`${pred.x},${pred.y}`)) {
       return finish(walk, `predicted tile (${pred.x}, ${pred.y}) is off the planned path`);
     }
@@ -226,6 +226,7 @@ export function readState() {
     pred: g.ownPredictedTile,
     facing,
     stack: g.stack.length,
+    battle: g.ongoingBattle !== null,
     ownId: g.ownEntityId,
     watcher: clock.watcher,
   };
