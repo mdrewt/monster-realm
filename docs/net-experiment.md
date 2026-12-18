@@ -223,8 +223,9 @@ below, and its row is `door:<kind>` or `encounter:<kind>` (`rowKeyOf`, `plan.mjs
   joined for the walk over the cell's link with the arm's own generated client code, sends 8
   steps 20 ms apart; the effect is on its 2nd, 3rd or 4th step, in turn over the cell's bursts.
   Each burst is a fresh walker, since a dropped connection deletes its character. Its row has no
-  A screen: it records the effect, the step it acted on (`burst_step`), the steps sent
-  (`sends_n`) and the refusals by the reason the server gave (`refusals`). The walker copies each
+  A screen: it records the effect, the step of its path it acted on (`burst_step`: the tile, not
+  the send, so a refused send moves no step), the steps sent (`sends_n`) and the refusals by the
+  reason the server gave (`refusals`). The walker copies each
   message as it is sent (the SDK reuses the buffer it hands the socket), and waits on the rows,
   not on a reducer's answer, which over a delayed link the SDK may never settle for a refused
   call; the answers are read from its frames.
@@ -241,7 +242,10 @@ below, and its row is `door:<kind>` or `encounter:<kind>` (`rowKeyOf`, `plan.mjs
   read from A's own rows (`effectActedAt`): the write of A's row in another zone for a door, and
   A's row written in the message that brings its battle for an encounter. That write's time is the
   time the effect acted, and the release's stop gives its tile, slot and seq (`effectEvent`). The
-  walk's frames line says which it was (`effect_source`: `event` or `release`).
+  walk's frames line says which it was (`effect_source`: `event` or `release`). An effect A's
+  rows show that no stop names is not imputed: the cell logs it, and its frames line says
+  `rows only`. The night's manifest records each encounter row key's battles by the kind they
+  were labelled (`encounterKinds`).
 - **The door rows.** B stands in zone 1, and the walker leaves its zone at the door: `off_tile`
   reads B's last frame of it against the door tile (`offTileAtExit`).
 - **The encounter rows' end.** A walk ends at its battle. The battle can start as its step is
@@ -409,7 +413,7 @@ its projection when the plan is fixed.
 
 | File | Holds |
 |---|---|
-| `manifest.json` | git SHA, each arm's build, commit, watcher and module SHA-256 (and every start's, `armsByStart`), the plan, its hash and the verdict's cells, lane count and pinning, start and end times, machine facts, the client's resolved telemetry config (which must be disabled), the sidecar's services |
+| `manifest.json` | git SHA, each arm's build, commit, watcher and module SHA-256 (and every start's, `armsByStart`), the plan, its hash and the verdict's cells, lane count and pinning, start and end times, machine facts, the client's resolved telemetry config (which must be disabled), the sidecar's services, each night's encounter battles by kind (`encounterKinds`) |
 | `schema.json` | every column of `rows.jsonl`: name, type, unit, meaning |
 | `rows.jsonl` | one line per walk, append-only |
 | `frames/<cell>.jsonl` | the two pages' per-frame recordings of each walk, so a measure can be recomputed |

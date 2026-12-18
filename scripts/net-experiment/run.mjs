@@ -24,7 +24,7 @@ import { dirname, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { estimateDiskBytes, FLOOR_TEXT, MIN_FREE_BYTES, planDiskBytes, refusal } from './disk.mjs';
-import { burstEffectStep } from './effects.mjs';
+import { burstEffectStep, kindCounts } from './effects.mjs';
 import { exportSidecar as writeSidecarExport } from './export.mjs';
 import {
   ARMS,
@@ -1036,6 +1036,8 @@ async function runNight() {
     manifest.nights.at(-1).endedAt = iso();
     manifest.nights.at(-1).outcome = outcome;
     manifest.nights.at(-1).requestsOffOrigin = offOrigin;
+    // Each encounter row key's battles by the kind they were labelled, as found.
+    manifest.nights.at(-1).encounterKinds = kindCounts(night.rows());
     writeJson(night.path('manifest.json'), manifest);
     night.heartbeat({ ended: outcome });
     await night.hostMetrics();

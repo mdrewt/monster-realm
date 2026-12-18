@@ -1,4 +1,4 @@
-// The door and encounter rows (docs/net-experiment.md, "The door and encounter rows"): each
+// The door and encounter rows (docs/net-experiment.md, "The door, encounter and tap rows"): each
 // kind's walk on zone 1, its effect step and its stall, the burst's effect step, and the
 // watcher of the door walk's destination zone. Pure: no clock, no files.
 import { ownPauseBefore, slideBeforeSwap } from './measures.mjs';

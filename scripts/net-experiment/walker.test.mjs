@@ -1,8 +1,11 @@
 // walker.mjs and ts-resolve.mjs: the scripted walker's burst times, its send kinds, the socket it
 // hands the SDK (fake socket, fake lanes run by hand), the bindings loader and the start refusals.
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
-import { test } from 'node:test';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { resolve } from './ts-resolve.mjs';
 import {
@@ -501,4 +504,357 @@ test('startScriptedWalker connects for each arm O, W1 and W2 on a burst over one
       server.close();
     }
   }
+});
+
+// startScriptedWalker over fake bindings: a fake DbConnection (loaded from a temporary client
+// directory through loadBindings) and a fake WebSocket behind the walker's own socket factory.
+
+/** walker.mjs's CONNECT_MS (not exported): the bound on its connect, its join and its subscription. */
+const CONNECT_MS = 15_000;
+const ENTITY = 42n;
+// BSATN wire tags, as wslog.mjs reads them.
+const CALL_REDUCER = 3;
+const TRANSACTION_UPDATE = 4;
+const REDUCER_RESULT = 6;
+const OUTCOME_ERR = 2;
+const EVENT_TABLE = 1;
+const FIXED_SIZE = 0;
+const INPUT_STEP = 0;
+const INPUT_FACE = 2;
+const EAST = 2;
+const EVENT_MOVE = 0;
+const NOT_A_MESSAGE = 99;
+
+let fakeClientDir;
+/** A client directory whose module bindings hand out `globalThis.__fakeWalkerDb`'s builder. */
+function fakeBindingsDir() {
+  if (fakeClientDir === undefined) {
+    fakeClientDir = mkdtempSync(join(tmpdir(), 'walker-fake-client-'));
+    const bindingsDir = join(fakeClientDir, 'src', 'module_bindings');
+    mkdirSync(bindingsDir, { recursive: true });
+    writeFileSync(join(fakeClientDir, 'package.json'), '{ "type": "module" }\n');
+    writeFileSync(
+      join(bindingsDir, 'index.ts'),
+      'export const DbConnection = { builder: () => globalThis.__fakeWalkerDb.builder() };\n',
+    );
+  }
+  return fakeClientDir;
+}
+after(() => {
+  if (fakeClientDir !== undefined) rmSync(fakeClientDir, { recursive: true, force: true });
+});
+
+/**
+ * A fake server world for one test: the connection the fake builder hands the walker (its
+ * subscription settled by `subscribe({ applied, error })`), the walker's linked socket and the
+ * fake WebSocket under it. Restored when the test ends.
+ */
+function fakeWorld(t, subscribe) {
+  const world = { disconnects: 0, linked: null, socket: null };
+  const conn = {
+    identity: { toHexString: () => 'aa' },
+    db: {
+      player: { iter: () => [{ identity: { toHexString: () => 'aa' }, entityId: ENTITY }] },
+      character: { iter: () => [] },
+    },
+    reducers: { joinGame: async () => {}, enqueueMove: async () => {} },
+    subscriptionBuilder() {
+      const handlers = {};
+      const sub = {
+        onApplied(cb) {
+          handlers.applied = cb;
+          return sub;
+        },
+        onError(cb) {
+          handlers.error = cb;
+          return sub;
+        },
+        subscribe() {
+          subscribe({
+            applied: () => handlers.applied?.({}),
+            error: (error) => handlers.error?.({}, error),
+          });
+          return sub;
+        },
+      };
+      return sub;
+    },
+    disconnect() {
+      world.disconnects += 1;
+    },
+  };
+  const builder = () => {
+    const opts = {};
+    const b = {
+      withUri: (uri) => ((opts.uri = uri), b),
+      withDatabaseName: (db) => ((opts.db = db), b),
+      withCompression: () => b,
+      withWSFn: (fn) => ((opts.wsFn = fn), b),
+      onConnect: (cb) => ((opts.onConnect = cb), b),
+      onConnectError: () => b,
+      onDisconnect: () => b,
+      build() {
+        (async () => {
+          world.linked = await opts.wsFn({
+            url: new URL(opts.uri),
+            nameOrAddress: opts.db,
+            wsProtocol: 'v2.bsatn.spacetimedb',
+          });
+          world.linked.onmessage = () => {};
+          opts.onConnect(conn);
+        })();
+        return conn;
+      },
+    };
+    return b;
+  };
+  class FakeWebSocket {
+    constructor(url, protocol) {
+      Object.assign(this, fakeSocket(), { url, protocol, binaryType: 'blob' });
+      world.socket = this;
+    }
+  }
+  const savedSocket = Object.getOwnPropertyDescriptor(globalThis, 'WebSocket');
+  Object.defineProperty(globalThis, 'WebSocket', {
+    value: FakeWebSocket,
+    configurable: true,
+    writable: true,
+  });
+  globalThis.__fakeWalkerDb = { builder };
+  t.after(() => {
+    if (savedSocket) Object.defineProperty(globalThis, 'WebSocket', savedSocket);
+    else delete globalThis.WebSocket;
+    delete globalThis.__fakeWalkerDb;
+  });
+  return world;
+}
+
+/** Walker options that pass every check, on the fake bindings. */
+function fakeOptions() {
+  return { ...validOptions(1), arm: { name: 'O', clientDir: fakeBindingsDir() } };
+}
+
+const u16 = (n) => {
+  const b = new Uint8Array(2);
+  new DataView(b.buffer).setUint16(0, n, true);
+  return [...b];
+};
+const u32 = (n) => {
+  const b = new Uint8Array(4);
+  new DataView(b.buffer).setUint32(0, n, true);
+  return [...b];
+};
+const i32 = (n) => {
+  const b = new Uint8Array(4);
+  new DataView(b.buffer).setInt32(0, n, true);
+  return [...b];
+};
+const u64 = (n) => {
+  const b = new Uint8Array(8);
+  new DataView(b.buffer).setBigUint64(0, BigInt(n), true);
+  return [...b];
+};
+const i64 = (n) => {
+  const b = new Uint8Array(8);
+  new DataView(b.buffer).setBigInt64(0, BigInt(n), true);
+  return [...b];
+};
+const byteArray = (bytes) => [...u32(bytes.length), ...bytes];
+const bsatnString = (s) => byteArray([...new TextEncoder().encode(s)]);
+
+/** A client frame of one enqueue_move call: request id, input tag (Step/Face), East, seq. */
+const moveCallFrame = (requestId, inputTag, seq) =>
+  new Uint8Array([
+    CALL_REDUCER,
+    ...u32(requestId),
+    0,
+    ...bsatnString('enqueue_move'),
+    ...byteArray([inputTag, EAST, ...u64(seq)]),
+  ]);
+
+/** A server frame (no compression) of one reducer result refusing `requestId` with `error`. */
+const refusalFrame = (requestId, error) =>
+  new Uint8Array([
+    0,
+    REDUCER_RESULT,
+    ...u32(requestId),
+    ...i64(1_000_000),
+    OUTCOME_ERR,
+    ...byteArray(bsatnString(error)),
+  ]);
+
+/** A server frame (no compression) of one transaction inserting a Move East event of `entity`. */
+function moveEventFrame({ entity, seq }) {
+  const row = [
+    ...u64(entity),
+    ...u32(0),
+    ...u64(seq),
+    EVENT_MOVE,
+    EAST,
+    ...i32(3),
+    ...i32(3),
+    ...i64(5_000),
+    EAST,
+    ...i64(5_000),
+  ];
+  return new Uint8Array([
+    0,
+    TRANSACTION_UPDATE,
+    ...u32(1),
+    ...u32(0),
+    ...u32(1),
+    ...bsatnString('move_event'),
+    ...u32(1),
+    EVENT_TABLE,
+    FIXED_SIZE,
+    ...u16(row.length),
+    ...byteArray(row),
+  ]);
+}
+
+/** The event moveEventFrame({ entity: ENTITY, seq }) decodes to, heard at `recvMs`. */
+const ownMoveEvent = (seq, recvMs) => ({
+  entity_id: ENTITY.toString(),
+  zone_id: 0,
+  seq: String(seq),
+  kind: 'Move',
+  dir: 'East',
+  from_x: 3,
+  from_y: 3,
+  from_slot_ms: 5_000,
+  prev_dir: 'East',
+  accepted_at_ms: 5_000,
+  recv_ms: recvMs,
+});
+
+const badClientFrame = () => new Uint8Array([NOT_A_MESSAGE]);
+const badServerFrame = () => new Uint8Array([0, NOT_A_MESSAGE]);
+
+/**
+ * A walker on the fake bindings that has sent its burst, with a hand-set clock: `send(at, bytes)`
+ * sends a frame through its socket at `at`, `hear(at, bytes)` hands it a server frame at `at`.
+ */
+async function burstWalker(t) {
+  const clock = { t: 1_000 };
+  t.mock.method(performance, 'now', () => clock.t);
+  const world = fakeWorld(t, ({ applied }) => applied());
+  const handle = await startScriptedWalker(fakeOptions());
+  await handle.burst();
+  return {
+    handle,
+    send: (at, bytes) => {
+      clock.t = at;
+      world.linked.send(bytes);
+    },
+    hear: (at, bytes) => {
+      clock.t = at;
+      world.socket.onmessage({ data: bytes.buffer });
+    },
+  };
+}
+
+test('a subscription that never applies rejects the walker with "the walker waited for its subscription" after CONNECT_MS and disconnects [wr261204-z1c.3]', {
+  timeout: CONNECT_MS + 15_000,
+}, async (t) => {
+  const world = fakeWorld(t, () => {});
+  const started = Date.now();
+  const outcome = await settleWithin(() => startScriptedWalker(fakeOptions()), CONNECT_MS + 5_000);
+  const elapsed = Date.now() - started;
+  assert.equal(outcome.status, 'rejected');
+  assert.ok(outcome.error instanceof Error);
+  assert.equal(outcome.error.message, 'the walker waited for its subscription');
+  assert.ok(elapsed >= CONNECT_MS - 5, `rejected after ${elapsed} ms`);
+  assert.equal(world.disconnects, 1);
+});
+
+test('a subscription that applies within CONNECT_MS resolves the walker without a disconnect [wr261204-z1c.3]', {
+  timeout: CONNECT_MS,
+}, async (t) => {
+  const world = fakeWorld(t, ({ applied }) => {
+    setTimeout(applied, 200);
+  });
+  const outcome = await settleWithin(() => startScriptedWalker(fakeOptions()), 5_000);
+  assert.equal(outcome.status, 'resolved');
+  assert.equal(outcome.value.entityId, ENTITY.toString());
+  assert.equal(world.disconnects, 0);
+});
+
+test('a subscription onError rejects the walker with that error [wr261204-z1c.3]', {
+  timeout: CONNECT_MS,
+}, async (t) => {
+  const failure = new Error('a fake subscription error');
+  fakeWorld(t, ({ error }) => error(failure));
+  const outcome = await settleWithin(() => startScriptedWalker(fakeOptions()), 5_000);
+  assert.equal(outcome.status, 'rejected');
+  assert.equal(outcome.error, failure);
+});
+
+test('stop() skips an undecodable received frame and counts it in decode_errors [wr261204-z1c.3]', {
+  timeout: 20_000,
+}, async (t) => {
+  const { handle, send, hear } = await burstWalker(t);
+  send(1_000, moveCallFrame(7, INPUT_STEP, 1));
+  send(1_020, moveCallFrame(8, INPUT_STEP, 2));
+  hear(1_100, refusalFrame(7, 'a step is queued'));
+  hear(1_110, badServerFrame());
+  hear(1_120, moveEventFrame({ entity: ENTITY, seq: 2 }));
+  const result = await handle.stop();
+  assert.deepEqual(result.events, [ownMoveEvent(2, 1_120)]);
+  assert.deepEqual(result.refusals, { 'a step is queued': 1 });
+  assert.equal(result.decode_errors, 1);
+});
+
+test('stop() skips an undecodable sent frame and counts it in decode_errors [wr261204-z1c.3]', {
+  timeout: 20_000,
+}, async (t) => {
+  const { handle, send, hear } = await burstWalker(t);
+  send(1_000, moveCallFrame(7, INPUT_STEP, 1));
+  send(1_010, badClientFrame());
+  send(1_020, moveCallFrame(8, INPUT_FACE, 2));
+  hear(1_100, refusalFrame(8, 'a turn is refused'));
+  const result = await handle.stop();
+  assert.deepEqual(result.sends, [
+    { at_ms: 1_000, kind: 'step' },
+    { at_ms: 1_020, kind: 'turn' },
+  ]);
+  assert.deepEqual(result.refusals, { 'a turn is refused': 1 });
+  assert.equal(result.decode_errors, 1);
+});
+
+test('stop() counts an undecodable sent frame and an undecodable received frame as decode_errors 2 [wr261204-z1c.3]', {
+  timeout: 20_000,
+}, async (t) => {
+  const { handle, send, hear } = await burstWalker(t);
+  send(1_000, moveCallFrame(7, INPUT_STEP, 1));
+  send(1_010, badClientFrame());
+  hear(1_100, badServerFrame());
+  hear(1_110, refusalFrame(7, 'a step is queued'));
+  hear(1_120, moveEventFrame({ entity: ENTITY, seq: 1 }));
+  const result = await handle.stop();
+  assert.deepEqual(result, {
+    sends: [{ at_ms: 1_000, kind: 'step' }],
+    refusals: { 'a step is queued': 1 },
+    events: [ownMoveEvent(1, 1_120)],
+    decode_errors: 2,
+  });
+});
+
+test('stop() with every frame decodable reports its sends, refusals and events and decode_errors 0 [wr261204-z1c.3]', {
+  timeout: 20_000,
+}, async (t) => {
+  const { handle, send, hear } = await burstWalker(t);
+  send(1_000, moveCallFrame(7, INPUT_STEP, 1));
+  send(1_020, moveCallFrame(8, INPUT_STEP, 2));
+  hear(1_100, refusalFrame(8, 'a step is queued'));
+  hear(1_120, moveEventFrame({ entity: ENTITY, seq: 1 }));
+  const result = await handle.stop();
+  assert.deepEqual(result, {
+    sends: [
+      { at_ms: 1_000, kind: 'step' },
+      { at_ms: 1_020, kind: 'step' },
+    ],
+    refusals: { 'a step is queued': 1 },
+    events: [ownMoveEvent(1, 1_120)],
+    decode_errors: 0,
+  });
 });

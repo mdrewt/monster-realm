@@ -78,7 +78,7 @@ const ZONE0_RIG = { watcher: DOOR_WALK_WATCHER.tile, anchor: { x: 1, y: 4 } };
 const PRIME_TRIPS = 60;
 /**
  * Where an encounter walk primes its countdown: steps onto the grass tile and back to the quiet
- * one until the next grass step starts a battle (docs/net-experiment.md, "The encounter rows").
+ * one until the next grass step starts a battle (docs/net-experiment.md, "The door, encounter and tap rows").
  */
 const PRIME = { grass: { x: 5, y: 10 }, quiet: { x: 6, y: 10 }, cost: encounterCost(150) };
 const STEP_MS = 200;
@@ -239,12 +239,12 @@ async function openPage(
   page.on('load', () => {
     counts.loads += 1;
   });
-  // The game's own host is not off origin: a page that reconnects asks it for a token.
-  const hostHttp = hostWs.replace(/^ws/, 'http');
+  // A page that reconnects asks the game's host for a token: that request is the game's own.
+  const token = `${hostWs.replace(/^ws/, 'http')}/v1/identity/websocket-token`;
   page.on('request', (r) => {
     const url = r.url();
-    const own = [viteUrl, hostHttp, 'data:', 'blob:'];
-    if (!own.some((origin) => url.startsWith(origin))) counts.offOrigin += 1;
+    const own = [`${viteUrl}/`, 'data:', 'blob:'];
+    if (url !== token && !own.some((origin) => url.startsWith(origin))) counts.offOrigin += 1;
   });
   await page.addInitScript(inPage.installRig, { everyN });
   await routePage(page, link, {
@@ -524,6 +524,8 @@ async function main() {
       } finally {
         sent = await w.stop();
       }
+      // The walker's frames that did not decode count as the cell's.
+      decodeErrors += sent.decode_errors;
       // The effect's path index is the row's burst step.
       const { fire_idx: _fireIdx, ...burstCells } = burstColumns({
         family: cell.protocol,
@@ -547,6 +549,7 @@ async function main() {
           walk,
           sends: sent.sends,
           events: sent.events,
+          decode_errors: sent.decode_errors,
         })}\n`,
       );
       return {
@@ -662,8 +665,9 @@ async function main() {
       const nodeSkew = Date.now() - epoch();
       const started = link.startWalk(walk.k);
       const startedAt = epoch() + nodeSkew;
-      const aSentFrom = aSent.length;
-      const aHeardFrom = aHeard.length;
+      // A's log holds this walk's frames only.
+      aSent.length = 0;
+      aHeard.length = 0;
       const sinceSeq = await B.evaluate(inPage.startWatcher, { id: aId });
       await A.evaluate(inPage.armWalker, {
         plan: stall.plan,
@@ -720,8 +724,8 @@ async function main() {
             return [];
           }
         });
-      const aDown = decoded(aHeard.slice(aHeardFrom), decodeServerFrame);
-      const aCalls = decoded(aSent.slice(aSentFrom), decodeClientFrames)
+      const aDown = decoded(aHeard, decodeServerFrame);
+      const aCalls = decoded(aSent, decodeClientFrames)
         .flatMap((f) => f.messages)
         .filter((m) => m.kind === 'CallReducer');
       const aResults = aDown.flatMap((f) => reducerResults(f.messages));
@@ -741,6 +745,15 @@ async function main() {
       const keys = recA.fired.map((k) => ({ ...k, t: k.t + skew.a }));
       const measured = measuredWalk(walk, recA.tiles, recA.aborted);
       const offPlan = measured.offPlan || !restedAtStart;
+      const actedAtMs =
+        effectFamily === null
+          ? null
+          : effectActedAt({
+              family: effectFamily,
+              frames: aDown,
+              entityId: aId,
+              zoneId: framesA.length > 0 ? framesA[0][5] : ZONE_ID,
+            });
       const effect =
         effectFamily === null
           ? null
@@ -755,13 +768,11 @@ async function main() {
               results: aResults,
               framesA,
               stallAtMs: stallStart === null ? null : stallStart + nodeSkew,
-              actedAtMs: effectActedAt({
-                family: effectFamily,
-                frames: aDown,
-                entityId: aId,
-                zoneId: framesA.length > 0 ? framesA[0][5] : ZONE_ID,
-              }),
+              actedAtMs,
             });
+      // A's rows show an effect that no stop names: kept visible, never imputed.
+      if (effect !== null && effect.event === null && actedAtMs !== null)
+        note(`walk ${walk.k}: A's ${effectFamily} effect acted with no stop event`);
       const m =
         keys.some((k) => k.down.length > 0) && framesA.length > 0 && framesB.length > 0
           ? measureWalk({
@@ -953,7 +964,16 @@ async function main() {
           tiles: recA.tiles,
           aborted: recA.aborted,
           events: recB.events,
-          effect_source: effect?.event ? (effect.event.released_first ? 'release' : 'event') : null,
+          effect_source:
+            effect === null
+              ? null
+              : effect.event !== null
+                ? effect.event.released_first
+                  ? 'release'
+                  : 'event'
+                : actedAtMs !== null
+                  ? 'rows only'
+                  : null,
           missing_b: recB.missing,
           framesA: recA.frames.map(([t, ...rest]) => [t + skew.a, ...rest]),
           framesB,

@@ -2,6 +2,8 @@
 // three-arm verdict"): each counted walk's eight measures, whether each applies and its value.
 // Pure: rows in, records out.
 
+import { leadOutside as leadOutsideMs } from './effects.mjs';
+
 const applying = (value) => ({ applies: true, value: value ?? null });
 const NOT_APPLIED = Object.freeze({ applies: false, value: null });
 
@@ -34,9 +36,7 @@ function leadOutside(row) {
     row.row_key.startsWith('door:') ||
     row.row_key.startsWith('encounter:');
   if (!effectRow || !effectActed(row)) return NOT_APPLIED;
-  const lead = row.effect_lead_ms;
-  if (lead == null) return applying(null);
-  return applying(lead < -60 || lead > 150 ? 1 : 0);
+  return applying(leadOutsideMs(row.effect_lead_ms ?? null));
 }
 
 // The door and encounter kinds whose walk stalls before its effect.

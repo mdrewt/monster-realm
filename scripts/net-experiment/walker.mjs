@@ -1,4 +1,4 @@
-// The scripted walker (docs/net-experiment.md, "The scripted walker"): a player with no page,
+// The scripted walker (docs/net-experiment.md, "The door, encounter and tap rows"): a player with no page,
 // in node, that connects with a build's own generated bindings and SDK, reaches a route's
 // start, and sends the hostile burst over the cell's link. Its sends, the server's answers and
 // its move events are kept from the frames it sends and is sent.
@@ -147,7 +147,8 @@ async function openSocket({ url, nameOrAddress, wsProtocol, authToken, connectio
  * settled step at a time; `prime({ grass, quiet, cost, inputsBeforeEffect })` steps on and off
  * a grass tile until the next grass step starts a battle; `burst()` sends the route's 8 steps
  * 20 ms apart; `stop()` disconnects and resolves to the burst's sends (each timed as it entered
- * the up lane), its refusals by the error the server named, and the walker's move events from the burst on.
+ * the up lane), its refusals by the error the server named, the walker's move events from the burst
+ * on, and how many of its frames did not decode (`decode_errors`), which it skips.
  */
 export async function startScriptedWalker({ arm, uri, db, link, mode, path, walker }) {
   const refused = refusal({ arm, mode, path });
@@ -189,27 +190,31 @@ export async function startScriptedWalker({ arm, uri, db, link, mode, path, walk
   // The SDK settles an accepted call's promise, but over a delayed link a refused call's may
   // never settle: a call is waited on for its effect on the rows (or bounded), never for its
   // answer, and the answers are read from the frames.
-  const bounded = (promise, ms, what) =>
-    Promise.race([
-      promise,
-      sleep(ms).then(() => {
-        throw new Error(`the walker waited for ${what}`);
-      }),
-    ]);
+  const bounded = (promise, ms, what) => {
+    let timer;
+    const limit = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`the walker waited for ${what}`)), ms);
+    });
+    return Promise.race([promise, limit]).finally(() => clearTimeout(timer));
+  };
   try {
     await bounded(conn.reducers.joinGame({ name: '' }), CONNECT_MS, 'its join');
-    await new Promise((resolve, reject) => {
-      conn
-        .subscriptionBuilder()
-        .onApplied(() => resolve())
-        .onError((_c, error) => reject(error ?? new Error('a subscription failed')))
-        .subscribe([
-          'SELECT * FROM player',
-          'SELECT * FROM character',
-          'SELECT * FROM move_event WHERE zone_id = 0',
-          'SELECT * FROM move_event WHERE zone_id = 1',
-        ]);
-    });
+    await bounded(
+      new Promise((resolve, reject) => {
+        conn
+          .subscriptionBuilder()
+          .onApplied(() => resolve())
+          .onError((_c, error) => reject(error ?? new Error('a subscription failed')))
+          .subscribe([
+            'SELECT * FROM player',
+            'SELECT * FROM character',
+            'SELECT * FROM move_event WHERE zone_id = 0',
+            'SELECT * FROM move_event WHERE zone_id = 1',
+          ]);
+      }),
+      CONNECT_MS,
+      'its subscription',
+    );
   } catch (error) {
     await fail(error);
   }
@@ -288,13 +293,25 @@ export async function startScriptedWalker({ arm, uri, db, link, mode, path, walk
     },
     async stop() {
       conn.disconnect();
+      // A frame that does not decode is skipped and counted.
+      let decodeErrors = 0;
+      const decoded = (decode, bytes) => {
+        try {
+          return decode(bytes);
+        } catch {
+          decodeErrors += 1;
+          return [];
+        }
+      };
       const calls = sent
         .slice(burstFrom)
-        .flatMap(({ t, bytes }) => decodeClientFrames(bytes).map((m) => ({ ...m, at_ms: t })))
+        .flatMap(({ t, bytes }) =>
+          decoded(decodeClientFrames, bytes).map((m) => ({ ...m, at_ms: t })),
+        )
         .filter((m) => m.kind === 'CallReducer');
       const messages = received
         .slice(heardFrom)
-        .map(({ t, bytes }) => ({ t, messages: decodeServerFrame(bytes) }));
+        .map(({ t, bytes }) => ({ t, messages: decoded(decodeServerFrame, bytes) }));
       const results = messages.flatMap((m) => reducerResults(m.messages));
       return {
         sends: calls
@@ -304,6 +321,7 @@ export async function startScriptedWalker({ arm, uri, db, link, mode, path, walk
         events: messages
           .flatMap((m) => moveEvents(m.messages, m.t))
           .filter((e) => e.entity_id === entityId.toString()),
+        decode_errors: decodeErrors,
       };
     },
   };

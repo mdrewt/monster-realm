@@ -301,7 +301,13 @@ export const ROW_SCHEMA = Object.freeze([
     true,
     "The share of A's slide onto the door drawn before the map swapped.",
   ),
-  col('burst_step', I, '', true, "The burst's step the effect acted on; null outside a burst."),
+  col(
+    'burst_step',
+    I,
+    '',
+    true,
+    "The burst path's step (its tile, not its send) the effect acted on; null outside a burst.",
+  ),
   col('sends_n', I, '', true, "The scripted walker's sends; null when A's page walked."),
   col(
     'turn_wait_ms',
