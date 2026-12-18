@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { fixedWalk, keyPlan, MIX, planWalks } from './patterns.mjs';
-import { seedOf } from './rng.mjs';
+import { mulberry32, seedOf } from './rng.mjs';
 import { loadZone, pathProblems, pathTiles } from './zone-map.mjs';
 
 const zone = loadZone(1, { watcher: { x: 2, y: 5 }, anchor: { x: 10, y: 7 } });
@@ -314,7 +314,10 @@ const norm = (plan) =>
     on: 'afterMs' in a.on ? { ...a.on, afterMs: Math.round(a.on.afterMs * 1e6) / 1e6 } : a.on,
   }));
 
-function expectedKeys(w, stepMs) {
+// Every action of a plan made without phases carries phase null.
+const expectedKeys = (w, stepMs) => scriptOf(w, stepMs).map((a) => ({ ...a, phase: null }));
+
+function scriptOf(w, stepMs) {
   const first = w.legs[0].dir;
   const last = w.legs[w.legs.length - 1].dir;
   const out = [{ on: { type: 'start' }, down: [first], up: [] }];
@@ -399,8 +402,8 @@ test("wr261204-y4.7: fixedWalk('press') is the 650 ms press East from (2, 7) on 
     assert.deepEqual(w.turnKinds, []);
     assert.equal(w.startFacing, 'East');
     assert.deepEqual(keyPlan(w, { stepMs: 200 }), [
-      { on: { type: 'start' }, down: ['East'], up: [] },
-      { on: { type: 'after', afterMs: 650 }, down: [], up: ['East'] },
+      { on: { type: 'start' }, down: ['East'], up: [], phase: null },
+      { on: { type: 'after', afterMs: 650 }, down: [], up: ['East'], phase: null },
     ]);
   }
 });
@@ -423,9 +426,14 @@ test("wr261204-y4.7: fixedWalk('turn') alternates the out and back walks with a 
     assert.equal(w.startFacing, 'East');
     assert.equal(w.endFacing, 'North');
     assert.deepEqual(norm(keyPlan(w, { stepMs: 200 })), [
-      { on: { type: 'start' }, down: ['East'], up: [] },
-      { on: { type: 'tile', x: 18, y: 7, afterMs: 0 }, down: ['North'], up: ['East'] },
-      { on: { type: 'tile', x: 18, y: 3, afterMs: 0 }, down: [], up: ['North'] },
+      { on: { type: 'start' }, down: ['East'], up: [], phase: null },
+      {
+        on: { type: 'tile', x: 18, y: 7, afterMs: 0 },
+        down: ['North'],
+        up: ['East'],
+        phase: null,
+      },
+      { on: { type: 'tile', x: 18, y: 3, afterMs: 0 }, down: [], up: ['North'], phase: null },
     ]);
   }
   for (const k of [1, 3, 11]) {
@@ -439,9 +447,14 @@ test("wr261204-y4.7: fixedWalk('turn') alternates the out and back walks with a 
     assert.deepEqual(w.end, { x: 3, y: 7 });
     assert.equal(w.startFacing, 'South');
     assert.deepEqual(norm(keyPlan(w, { stepMs: 200 })), [
-      { on: { type: 'start' }, down: ['South'], up: [] },
-      { on: { type: 'tile', x: 18, y: 7, afterMs: 0 }, down: ['West'], up: ['South'] },
-      { on: { type: 'tile', x: 3, y: 7, afterMs: 0 }, down: [], up: ['West'] },
+      { on: { type: 'start' }, down: ['South'], up: [], phase: null },
+      {
+        on: { type: 'tile', x: 18, y: 7, afterMs: 0 },
+        down: ['West'],
+        up: ['South'],
+        phase: null,
+      },
+      { on: { type: 'tile', x: 3, y: 7, afterMs: 0 }, down: [], up: ['West'], phase: null },
     ]);
   }
 });
@@ -449,4 +462,106 @@ test("wr261204-y4.7: fixedWalk('turn') alternates the out and back walks with a 
 test('wr261204-y4.7: fixedWalk refuses another name', () => {
   assert.throws(() => fixedWalk('stall', { zone, k: 0 }));
   assert.throws(() => fixedWalk('', { zone, k: 0 }));
+});
+
+const RELEASE_PARTS = ['c100', 60, 'turn'];
+const releaseDraw = (parts, k) => mulberry32(seedOf('release', ...parts, k))();
+
+test("fixedWalk('turn') with seedParts takes its release phase from the release seed of (seedParts, k) [wr261204-z1b.2]", () => {
+  for (const k of [0, 1, 2, 5]) {
+    const w = fixedWalk('turn', { zone, k, seedParts: RELEASE_PARTS });
+    assert.equal(w.releasePhase, releaseDraw(RELEASE_PARTS, k), `walk ${k}`);
+    assert.ok(w.releasePhase >= 0 && w.releasePhase < 1, `walk ${k}: ${w.releasePhase}`);
+    assert.equal(
+      fixedWalk('turn', { zone, k, seedParts: RELEASE_PARTS }).releasePhase,
+      w.releasePhase,
+    );
+  }
+  const another = ['u40-120', 30, 'turn'];
+  assert.equal(
+    fixedWalk('turn', { zone, k: 0, seedParts: another }).releasePhase,
+    releaseDraw(another, 0),
+  );
+});
+
+test("fixedWalk('turn'): walks of another k draw another release phase [wr261204-z1b.2]", () => {
+  const phases = [0, 1, 2, 3, 4, 5].map(
+    (k) => fixedWalk('turn', { zone, k, seedParts: RELEASE_PARTS }).releasePhase,
+  );
+  assert.equal(new Set(phases).size, phases.length, `phases ${phases.join(', ')}`);
+});
+
+test("fixedWalk('turn') without seedParts keeps release phase 0 [wr261204-z1b.2]", () => {
+  for (const k of [0, 1, 4]) assert.equal(fixedWalk('turn', { zone, k }).releasePhase, 0);
+});
+
+test("fixedWalk('press') is a 650 ms tap with no release phase, with or without seedParts [wr261204-z1b.2]", () => {
+  for (const opts of [
+    { zone, k: 0 },
+    { zone, k: 3, seedParts: RELEASE_PARTS },
+  ]) {
+    const w = fixedWalk('press', opts);
+    assert.equal(w.tapMs, 650);
+    assert.equal(w.releasePhase, null);
+  }
+});
+
+test('keyPlan with phases gives action i the phase phases[i] [wr261204-z1b.2]', () => {
+  const w = fixedWalk('turn', { zone, k: 0 });
+  const phases = [0.11, 0.52, 0.93];
+  const plan = keyPlan(w, { stepMs: 200, phases });
+  assert.equal(plan.length, 3);
+  assert.deepEqual(
+    plan.map((a) => a.phase),
+    phases,
+  );
+  // The phases leave the triggers and keys as they are.
+  assert.deepEqual(
+    norm(plan.map(({ phase: _p, ...a }) => a)),
+    norm(keyPlan(w, { stepMs: 200 }).map(({ phase: _p, ...a }) => a)),
+  );
+});
+
+test('keyPlan takes a phases array longer than the plan and uses its first entries [wr261204-z1b.2]', () => {
+  const w = fixedWalk('press', { zone, k: 0 });
+  const plan = keyPlan(w, { stepMs: 200, phases: [0.25, 0.75, 0.5, 0.1] });
+  assert.deepEqual(
+    plan.map((a) => a.phase),
+    [0.25, 0.75],
+  );
+});
+
+test('keyPlan refuses a phases array one shorter than the plan [wr261204-z1b.2]', () => {
+  const w = fixedWalk('turn', { zone, k: 0 });
+  assert.throws(() => keyPlan(w, { stepMs: 200, phases: [0.1, 0.2] }));
+  assert.throws(() => keyPlan(w, { stepMs: 200, phases: [] }));
+  assert.equal(keyPlan(w, { stepMs: 200, phases: [0.1, 0.2, 0.3] }).length, 3);
+});
+
+test('keyPlan without phases gives every action phase null [wr261204-z1b.2]', () => {
+  for (const w of big().slice(0, 200)) {
+    for (const a of keyPlan(w, { stepMs: 200 })) assert.equal(a.phase, null, `walk ${w.k}`);
+  }
+});
+
+test('keyPlan releases a turn walk of release phase 0.37 74 ms after its end tile at stepMs 200 [wr261204-z1b.2]', () => {
+  const w = { ...fixedWalk('turn', { zone, k: 0 }), releasePhase: 0.37 };
+  const plan = keyPlan(w, { stepMs: 200 });
+  const last = plan[plan.length - 1];
+  assert.equal(last.on.type, 'tile');
+  assert.equal(last.on.x, 18);
+  assert.equal(last.on.y, 3);
+  assert.ok(Math.abs(last.on.afterMs - 74) < 1e-6, `afterMs ${last.on.afterMs}`);
+  assert.deepEqual(last.up, ['North']);
+});
+
+test('keyPlan: a turn walk with a drawn release phase fires its release that fraction of a step after the end tile [wr261204-z1b.2]', () => {
+  for (const k of [0, 1]) {
+    const w = fixedWalk('turn', { zone, k, seedParts: RELEASE_PARTS });
+    assert.equal(w.releasePhase, releaseDraw(RELEASE_PARTS, k));
+    const plan = keyPlan(w, { stepMs: 200 });
+    const last = plan[plan.length - 1];
+    assert.deepEqual({ x: last.on.x, y: last.on.y }, w.end);
+    assert.ok(Math.abs(last.on.afterMs - w.releasePhase * 200) < 1e-6, `walk ${k}`);
+  }
 });

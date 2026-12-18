@@ -230,10 +230,15 @@ const PROTOCOL = {
  * Walk k of a rig row's own protocol (docs/remote-timeline.md, "The rig", "A walk with a
  * turn"): 'press', the 650 ms press from rest, or 'turn', the 20-step walk with a turn, out on
  * even k and back on odd k. These are the rig's routes and are not held to `pathProblems`.
+ * Given `seedParts`, a turn walk releases at a uniformly drawn phase of its last step; without
+ * them, at the step's start.
  */
-export function fixedWalk(name, { k }) {
+export function fixedWalk(name, { k, seedParts }) {
   if (!Object.hasOwn(PROTOCOL, name)) throw new Error(`unknown protocol ${String(name)}`);
   const shape = PROTOCOL[name](k);
+  if (seedParts !== undefined && shape.releasePhase !== undefined) {
+    shape.releasePhase = mulberry32(seedOf('release', ...seedParts, k))();
+  }
   return finished({
     k,
     warmup: k < 0,
@@ -257,9 +262,20 @@ export function fixedWalk(name, { k }) {
  * The key changes a page makes for a walk, run strictly in order: an action is armed when the
  * one before it has fired. `start` fires at the walk's first keydown; `tile` fires `afterMs`
  * after the first frame, once armed, that reads the predicted tile on (x, y); `after` fires
- * `afterMs` after the action before it.
+ * `afterMs` after the action before it. Action i fires at frame phase `phases[i]`, or at once
+ * (`phase` null) without `phases`.
  */
-export function keyPlan(walk, { stepMs = STEP_MS } = {}) {
+export function keyPlan(walk, { stepMs = STEP_MS, phases } = {}) {
+  const plan = actionsOf(walk, stepMs);
+  if (phases !== undefined && phases.length < plan.length) {
+    throw new Error(
+      `a walk of ${plan.length} key changes needs as many phases, got ${phases.length}`,
+    );
+  }
+  return plan.map((action, i) => ({ ...action, phase: phases === undefined ? null : phases[i] }));
+}
+
+function actionsOf(walk, stepMs) {
   const first = walk.legs[0].dir;
   const last = walk.legs[walk.legs.length - 1].dir;
   const plan = [{ on: { type: 'start' }, down: [first], up: [] }];

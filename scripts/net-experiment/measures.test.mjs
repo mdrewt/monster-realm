@@ -2,7 +2,7 @@
 // mix", on synthetic frame streams of A's own avatar and B's drawing of the walker.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { measureWalk, withdrawal } from './measures.mjs';
+import { measureWalk, ownTileTimes, withdrawal } from './measures.mjs';
 
 // Synthetic frames every 20 ms (passed as frameMs). Tolerances: one frame for times, 0.5 px for
 // distances, as frame sampling allows.
@@ -717,4 +717,102 @@ test('wr261204-y4.8: withdrawal: tilePx scales the extent', () => {
   near(half.maxPx, 2, EXACT, 'tilePx 16');
   assert.equal(half.startMs, null);
   near(withdraw(pts, 1000, { tilePx: 64 }).maxPx, 8, EXACT, 'tilePx 64');
+});
+
+// A's frames at 60 Hz, 5 ms after each 200 ms grid point, so no frame lands on a tile boundary.
+const FRAME_60 = 1000 / 60;
+function sampled60(keys, { from = 405, to } = {}) {
+  const rows = [];
+  for (let i = 0; from + i * FRAME_60 <= to; i += 1) {
+    const t = from + i * FRAME_60;
+    rows.push([t, ...at(keys, t)]);
+  }
+  return rows;
+}
+
+const FIVE = mkWalk({ start: { x: 5, y: 7 }, legs: [{ dir: 'East', steps: 5 }] });
+
+test('ownTileTimes: a steady walk at 200 ms a tile times every tile within a frame of 200 ms [wr261204-z1b.4]', () => {
+  const framesA = sampled60(kf('1000 5 7, 2000 10 7'), { to: 2600 });
+  const got = ownTileTimes({ walk: FIVE, framesA, stepMs: 200 });
+  assert.equal(got.tileMs.length, 5);
+  for (const [n, ms] of got.tileMs.entries()) near(ms, 200, FRAME_60, `tile ${n}`);
+  assert.equal(got.fastTiles, 0);
+  near(got.minMs, 200, FRAME_60, 'minMs');
+});
+
+test('ownTileTimes: one tile drawn in 150 ms is one fast tile and the least time [wr261204-z1b.4]', () => {
+  const keys = kf('1000 5 7, 1200 6 7, 1400 7 7, 1550 8 7, 1750 9 7, 1950 10 7');
+  const got = ownTileTimes({ walk: FIVE, framesA: sampled60(keys, { to: 2600 }), stepMs: 200 });
+  assert.equal(got.tileMs.length, 5);
+  near(got.tileMs[2], 150, FRAME_60, 'tile 2');
+  for (const n of [0, 1, 3, 4]) near(got.tileMs[n], 200, FRAME_60, `tile ${n}`);
+  assert.equal(got.fastTiles, 1);
+  near(got.minMs, 150, FRAME_60, 'minMs');
+});
+
+// Two tiles East from (5, 7): tile 0 runs from the frame at 10 to the frame at 190 (180 ms),
+// tile 1 from the frame at 200 to the frame at 381 (181 ms).
+const TWO = mkWalk({ start: { x: 5, y: 7 }, legs: [{ dir: 'East', steps: 2 }] });
+const EDGE_FRAMES = [
+  [0, 5, 7],
+  [10, 5.5, 7],
+  [190, 6, 7],
+  [200, 6.5, 7],
+  [381, 7, 7],
+  [400, 7, 7],
+];
+
+test('ownTileTimes: a tile runs from the first frame past it to the first frame on the next [wr261204-z1b.4]', () => {
+  const got = ownTileTimes({ walk: TWO, framesA: EDGE_FRAMES, stepMs: 200 });
+  assert.deepEqual(got.tileMs, [180, 181]);
+  assert.equal(got.minMs, 180);
+});
+
+test('ownTileTimes: at stepMs 200 a tile of 180 ms is fast and one of 181 ms is not [wr261204-z1b.4]', () => {
+  assert.equal(ownTileTimes({ walk: TWO, framesA: EDGE_FRAMES, stepMs: 200 }).fastTiles, 1);
+  assert.equal(ownTileTimes({ walk: TWO, framesA: EDGE_FRAMES }).fastTiles, 1);
+});
+
+test('ownTileTimes: the fast bound is 0.9 of stepMs [wr261204-z1b.4]', () => {
+  // 0.9 x 202 = 181.8: both tiles are fast. 0.9 x 100 = 90: neither is.
+  assert.equal(ownTileTimes({ walk: TWO, framesA: EDGE_FRAMES, stepMs: 202 }).fastTiles, 2);
+  assert.equal(ownTileTimes({ walk: TWO, framesA: EDGE_FRAMES, stepMs: 100 }).fastTiles, 0);
+});
+
+test('ownTileTimes: a tile A never reaches is null and is not counted [wr261204-z1b.4]', () => {
+  // A stops halfway through tile 2 and never reaches tile 3.
+  const framesA = sampled60(kf('1000 5 7, 1500 7.5 7'), { to: 2600 });
+  const got = ownTileTimes({ walk: FIVE, framesA, stepMs: 200 });
+  assert.equal(got.tileMs.length, 5);
+  near(got.tileMs[0], 200, FRAME_60, 'tile 0');
+  near(got.tileMs[1], 200, FRAME_60, 'tile 1');
+  assert.deepEqual(got.tileMs.slice(2), [null, null, null]);
+  assert.equal(got.fastTiles, 0);
+  near(got.minMs, 200, FRAME_60, 'minMs');
+});
+
+test('ownTileTimes: when A never moves every tile is null, none is fast and minMs is null [wr261204-z1b.4]', () => {
+  const framesA = sampled60(kf('1000 5 7'), { to: 2600 });
+  const got = ownTileTimes({ walk: FIVE, framesA, stepMs: 200 });
+  assert.deepEqual(got.tileMs, [null, null, null, null, null]);
+  assert.equal(got.fastTiles, 0);
+  assert.equal(got.minMs, null);
+});
+
+test('ownTileTimes: a walk with a turn times all 20 tiles, the corner like any other [wr261204-z1b.4]', () => {
+  const walk = mkWalk({
+    cls: 'protocol',
+    start: { x: 2, y: 7 },
+    legs: [
+      { dir: 'East', steps: 16 },
+      { dir: 'North', steps: 4 },
+    ],
+  });
+  const framesA = sampled60(kf('1000 2 7, 4200 18 7, 5000 18 3'), { to: 5600 });
+  const got = ownTileTimes({ walk, framesA, stepMs: 200 });
+  assert.equal(got.tileMs.length, 20);
+  // The leg changes one pixel past the corner: 1/32 of a 200 ms tile is 6.25 ms.
+  for (const [n, ms] of got.tileMs.entries()) near(ms, 200, FRAME_60 + 6.25, `tile ${n}`);
+  assert.equal(got.fastTiles, 0);
 });

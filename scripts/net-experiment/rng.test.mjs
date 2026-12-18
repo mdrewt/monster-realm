@@ -1,7 +1,7 @@
 // rng.mjs: the seeded generator and the seed derivation every walk of the mix draws from.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mulberry32, seedOf } from './rng.mjs';
+import { keyPhases, mulberry32, seedOf } from './rng.mjs';
 
 const take = (next, n) => Array.from({ length: n }, () => next());
 const isUint32 = (v) => Number.isInteger(v) && v >= 0 && v <= 0xffffffff;
@@ -92,4 +92,53 @@ test('wr261204-y4.7: seedOf refuses a part that is neither a string nor a safe i
   assert.ok(isUint32(seedOf('ok', -1)));
   assert.ok(isUint32(seedOf('ok', Number.MAX_SAFE_INTEGER)));
   assert.ok(isUint32(seedOf('ok', '')));
+});
+
+const PHASE_ROW = { row_key: 'turn', link: 'c100', rate_hz: 60, k: 7 };
+
+test('keyPhases gives the first n draws of the phase seed of (row_key, link, rate_hz, k) [wr261204-z1b.2]', () => {
+  const got = keyPhases(PHASE_ROW, 5);
+  assert.equal(got.length, 5);
+  assert.deepEqual(got, take(mulberry32(seedOf('phase', 'turn', 'c100', 60, 7)), 5));
+  for (const v of got) assert.ok(v >= 0 && v < 1, `${v} is outside [0, 1)`);
+  // A shorter n is a prefix of the same stream.
+  assert.deepEqual(keyPhases(PHASE_ROW, 2), got.slice(0, 2));
+  assert.deepEqual(keyPhases(PHASE_ROW, 1), [got[0]]);
+});
+
+test('keyPhases gives the same phases for the same input, whatever arm the row carries [wr261204-z1b.2]', () => {
+  assert.deepEqual(keyPhases({ ...PHASE_ROW }, 8), keyPhases({ ...PHASE_ROW }, 8));
+  assert.deepEqual(
+    keyPhases({ ...PHASE_ROW, arm: 'control' }, 8),
+    keyPhases({ ...PHASE_ROW, arm: 'treatment' }, 8),
+  );
+  assert.deepEqual(keyPhases({ ...PHASE_ROW, arm: 'control' }, 8), keyPhases(PHASE_ROW, 8));
+});
+
+test('keyPhases: another k, link, rate or row_key gives another first draw [wr261204-z1b.2]', () => {
+  const first = keyPhases(PHASE_ROW, 1)[0];
+  const others = [
+    { ...PHASE_ROW, k: 8 },
+    { ...PHASE_ROW, k: 0 },
+    { ...PHASE_ROW, link: 'u40-120' },
+    { ...PHASE_ROW, rate_hz: 30 },
+    { ...PHASE_ROW, row_key: 'press' },
+  ];
+  for (const row of others) {
+    const other = keyPhases(row, 1)[0];
+    assert.notEqual(other, first, `${JSON.stringify(row)} draws the same first phase`);
+    assert.equal(other, mulberry32(seedOf('phase', row.row_key, row.link, row.rate_hz, row.k))());
+  }
+});
+
+test('keyPhases: over k 0..9999 each decile of the first draw holds 1000 +/- 120 [wr261204-z1b.2]', () => {
+  const bins = new Array(10).fill(0);
+  for (let k = 0; k < 10000; k += 1) {
+    const [v] = keyPhases({ row_key: 'turn', link: 'c100', rate_hz: 60, k }, 1);
+    assert.ok(v >= 0 && v < 1, `k ${k}: ${v} is outside [0, 1)`);
+    bins[Math.floor(v * 10)] += 1;
+  }
+  for (const [i, c] of bins.entries()) {
+    assert.ok(c >= 880 && c <= 1120, `decile ${i} holds ${c}`);
+  }
 });

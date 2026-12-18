@@ -335,3 +335,24 @@ export function measureWalk({ walk, keys, framesA, framesB, stepMs = 200, tilePx
     frame_median_b_ms: gapsB.median,
   };
 }
+
+/**
+ * A's own drawn time per tile of a walk: tile n's time runs from the first frame past tile n to
+ * the first frame on tile n + 1, null when A never reaches tile n + 1. A tile drawn in 0.9 of a
+ * step or less is fast. `framesA` rows are `[t, x, y]` in tiles.
+ */
+export function ownTileTimes({ walk, framesA, stepMs = 200, tilePx = 32 }) {
+  const progress = progressOf(framesA, legsOf(walk), [], 1 / tilePx);
+  const firstT = (ok) => progress.find((p) => ok(p.s))?.t ?? null;
+  const tileMs = Array.from({ length: walk.steps }, (_, n) => {
+    const leave = firstT((s) => s > n + EPS);
+    const arrive = firstT((s) => s >= n + 1 - EPS);
+    return leave === null || arrive === null ? null : arrive - leave;
+  });
+  const timed = tileMs.filter((ms) => ms !== null);
+  return {
+    tileMs,
+    fastTiles: timed.filter((ms) => ms <= 0.9 * stepMs + EPS).length,
+    minMs: timed.length === 0 ? null : Math.min(...timed),
+  };
+}
