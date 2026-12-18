@@ -348,8 +348,8 @@ the walk's start and its largest change by the end, page reloads, and the machin
 walk's interior stop counts as sent when B received two or more `StopReleased` events in the
 walk. A stall row adds when the stall began, its length, and B's withdrawal after it began (the
 longest backward run in pixels and the start of the first of 3 px or more). Every row adds
-whether B's first rest after the last key change is off the walk's end tile (`off_tile`; a walk
-B draws ending elsewhere is recorded, not a failed cell), B's message log's columns ("B's
+whether B's final rest (its last frame, held for a step after the last key change) is off the
+tile the walker ended on, A's own (`off_tile`; a walk B draws ending elsewhere is recorded, not a failed cell), B's message log's columns ("B's
 message log") and A's own tile times. The planned path, the key plan and the times the keys
 fired are in the walk's line of `frames/`.
 

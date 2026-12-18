@@ -171,31 +171,26 @@ export function standsList({ walk, keys, framesB, tilePx = 32 }) {
 }
 
 /**
- * Whether B's first rest after the walk's last key change (a position it keeps drawing for at
- * least `stepMs`) is 1 px or more from `end` on either axis: 1 or 0, null when B never rests.
+ * Whether B's final rest is 1 px or more from `end` on either axis: 1 or 0. The final rest is the
+ * position of B's last frame, drawn unchanged for at least `stepMs` after the walk's last key
+ * change up to that frame; null when B has none.
  */
 export function offTile({ keys, framesB, end, stepMs = 200, tilePx = 32 }) {
   if (keys.length === 0) throw new Error('a walk needs a key change');
   const lastT = keys.reduce((m, k) => Math.max(m, k.t), Number.NEGATIVE_INFINITY);
   const after = framesB.filter((f) => f[0] >= lastT);
-  let from = 0;
-  for (let i = 1; i <= after.length; i += 1) {
-    const moved =
-      i === after.length ||
-      Math.abs(after[i][1] - after[from][1]) > EPS ||
-      Math.abs(after[i][2] - after[from][2]) > EPS;
-    if (!moved) continue;
-    const heldTo = i === after.length ? after[i - 1][0] : after[i][0];
-    if (heldTo - after[from][0] >= stepMs - EPS) {
-      const px = 1 / tilePx;
-      const off =
-        Math.abs(after[from][1] - end.x) >= px - EPS ||
-        Math.abs(after[from][2] - end.y) >= px - EPS;
-      return off ? 1 : 0;
-    }
-    from = i;
-  }
-  return null;
+  if (after.length === 0) return null;
+  const last = after[after.length - 1];
+  let from = after.length - 1;
+  while (
+    from > 0 &&
+    Math.abs(after[from - 1][1] - last[1]) <= EPS &&
+    Math.abs(after[from - 1][2] - last[2]) <= EPS
+  )
+    from -= 1;
+  if (last[0] - after[from][0] < stepMs - EPS) return null;
+  const px = 1 / tilePx;
+  return Math.abs(last[1] - end.x) >= px - EPS || Math.abs(last[2] - end.y) >= px - EPS ? 1 : 0;
 }
 
 function frameGaps(frames, frameMs) {

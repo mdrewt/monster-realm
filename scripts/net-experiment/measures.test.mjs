@@ -981,11 +981,11 @@ test('standsList: a walk shorter than 2 steps gives an empty list [wr261204-z1b.
   assert.equal(atLeast(list, 100).length, 1);
 });
 
-// ---------- offTile (B's first rest after the last key change, against the end tile) ----------
+// ---------- offTile (B's final rest after the last key change, against the end tile) ----------
 
 const END = { x: 10, y: 7 };
-const offOf = (b, keys = K_STRAIGHT, opts = {}) =>
-  measures.offTile({ keys, framesB: trackB(kf(b)), end: END, ...opts });
+const offOf = (b, keys = K_STRAIGHT, opts = {}, trackOpts = {}) =>
+  measures.offTile({ keys, framesB: trackB(kf(b), trackOpts), end: END, ...opts });
 
 test('offTile: B resting exactly on the end tile is 0 [wr261204-z1b.1]', () => {
   assert.equal(offOf('1165 5 7, 2165 10 7'), 0);
@@ -1006,30 +1006,65 @@ test('offTile: 1 px is 1 / tilePx tiles [wr261204-z1b.1]', () => {
   assert.equal(offOf('1165 5 7, 2165 10.015625 7', K_STRAIGHT, { tilePx: 64 }), 1);
 });
 
-test('offTile: the first rest decides: one tile short for 400 ms, then on to the end, is 1 [wr261204-z1b.1]', () => {
-  assert.equal(offOf('1165 5 7, 1965 9 7, 2365 9 7, 2565 10 7'), 1);
+test('offTile: one tile short for 400 ms, then on to the end and resting there, is 0 [wr261204-z1b.1]', () => {
+  assert.equal(offOf('1165 5 7, 1965 9 7, 2365 9 7, 2565 10 7'), 0);
 });
 
-test('offTile: a hold of 100 ms before moving on is not a rest; 300 ms is [wr261204-z1b.1]', () => {
-  assert.equal(offOf('1165 5 7, 1965 9 7, 2065 9 7, 2265 10 7'), 0);
-  assert.equal(offOf('1165 5 7, 1965 9 7, 2265 9 7, 2465 10 7'), 1);
+test('offTile: B coming to rest one tile short and staying there to the last frame is 1 [wr261204-z1b.1]', () => {
+  assert.equal(offOf('1165 5 7, 1965 9 7'), 1);
 });
 
-test('offTile: a rest is held for at least stepMs [wr261204-z1b.1]', () => {
-  const b = '1165 5 7, 1965 9 7, 2265 9 7, 2465 10 7';
-  assert.equal(offOf(b, K_STRAIGHT, { stepMs: 200 }), 1);
-  assert.equal(offOf(b, K_STRAIGHT, { stepMs: 400 }), 0);
+test('offTile: a final hold of 100 ms at the last frame is null at stepMs 200 [wr261204-z1b.1]', () => {
+  // B reaches the end at 2160 and the recording stops at 2260.
+  assert.equal(offOf('1160 5 7, 2160 10 7', K_STRAIGHT, {}, { to: 2260 }), null);
+  assert.equal(offOf('1160 5 7, 2160 10 7', K_STRAIGHT, { stepMs: 200 }, { to: 2260 }), null);
+});
+
+test('offTile: the same 100 ms final hold at stepMs 50 gives a value by position [wr261204-z1b.1]', () => {
+  assert.equal(offOf('1160 5 7, 2160 10 7', K_STRAIGHT, { stepMs: 50 }, { to: 2260 }), 0);
+  assert.equal(offOf('1160 5 7, 2160 9 7', K_STRAIGHT, { stepMs: 50 }, { to: 2260 }), 1);
+});
+
+test('offTile: a final hold of exactly 200 ms is a rest; 180 ms is not [wr261204-z1b.1]', () => {
+  // The hold runs from the first frame of the unchanged run to the last frame.
+  assert.equal(offOf('1160 5 7, 2160 10 7', K_STRAIGHT, {}, { to: 2360 }), 0);
+  assert.equal(offOf('1160 5 7, 2160 10 7', K_STRAIGHT, {}, { to: 2340 }), null);
 });
 
 test('offTile is null when B keeps moving to the last frame [wr261204-z1b.1]', () => {
   assert.equal(offOf('1165 5 7, 3400 10 7'), null);
 });
 
-test('offTile: a position held before the last key change does not count [wr261204-z1b.1]', () => {
-  const b = '1165 5 7, 1965 9 7, 2365 9 7, 2565 10 7';
-  assert.equal(offOf(b, [down(1000, 'East'), up(2400, 'East')]), 0);
-  // The last key change may be a keydown.
-  assert.equal(offOf(b, [down(1000, 'East'), up(1900, 'East'), down(2400, 'East')]), 0);
-  // Positive control: with the last key change at 1900 the hold is the first rest.
-  assert.equal(offOf(b, [down(1000, 'East'), up(1900, 'East')]), 1);
+test('offTile is null when B rests one tile short, then is moving again at the last frame [wr261204-z1b.1]', () => {
+  assert.equal(offOf('1165 5 7, 1965 9 7, 2965 9 7, 3400 10 7'), null);
+});
+
+test('offTile: a last frame 1e-6 tiles from the one before ends the run; 1e-12 does not [wr261204-z1b.1]', () => {
+  assert.equal(offOf('1160 5 7, 2160 10 7, 3380 10 7, 3400 10.000001 7'), null);
+  assert.equal(offOf('1160 5 7, 2160 10 7, 3380 10 7, 3400 10 7.000001'), null);
+  assert.equal(offOf('1160 5 7, 2160 10 7, 3380 10 7, 3400 10.000000000001 7'), 0);
+});
+
+test('offTile: the hold counts only from the last key change [wr261204-z1b.1]', () => {
+  // B is on the end from 2180 to the last frame at 3400.
+  const b = '1165 5 7, 2165 10 7';
+  assert.equal(offOf(b, [down(1000, 'East'), up(3300, 'East')]), null);
+  assert.equal(offOf(b, [down(1000, 'East'), up(3210, 'East')]), null);
+  assert.equal(offOf(b, [down(1000, 'East'), up(3200, 'East')]), 0);
+  assert.equal(offOf(b, [down(1000, 'East'), up(3000, 'East')]), 0);
+});
+
+test('offTile: the last key change may be a keydown [wr261204-z1b.1]', () => {
+  const b = '1165 5 7, 2165 10 7';
+  assert.equal(offOf(b, [down(1000, 'East'), up(1900, 'East'), down(3300, 'East')]), null);
+  assert.equal(offOf(b, [down(1000, 'East'), up(1900, 'East'), down(3000, 'East')]), 0);
+});
+
+test('offTile is null when no B frame lies at or after the last key change [wr261204-z1b.1]', () => {
+  const b = '1165 5 7, 2165 10 7';
+  assert.equal(offOf(b, [down(1000, 'East'), up(3500, 'East')]), null);
+  // A key change at the last frame leaves that one frame: a hold of 0 ms.
+  assert.equal(offOf(b, [down(1000, 'East'), up(3400, 'East')]), null);
+  // Positive control: a key change 200 ms before the last frame leaves a rest.
+  assert.equal(offOf(b, [down(1000, 'East'), up(3200, 'East')]), 0);
 });

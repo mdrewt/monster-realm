@@ -42,7 +42,8 @@ function measuresOf(row) {
 }
 
 /**
- * The verdict's records of the night's rows: warm-ups and walks off plan left out, one record per
+ * The verdict's records of the night's rows (`stage` `night`; the calibration's rows are no
+ * cell's walks): warm-ups and walks off plan left out, one record per
  * counted walk, paired across arms by its trace position (`k<walk_k>`), its own cluster.
  */
 export function toWalkRecords(rows) {
