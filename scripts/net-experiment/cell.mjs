@@ -481,11 +481,11 @@ async function main() {
     else await goTo(B, zones, WATCHER);
     await goTo(A, zones, todo[0].start);
     aId = (await A.evaluate(inPage.readState)).ownId;
-    // The lane's database is cleared by the cell's publish: a third character is a process an
+    // The lane's database is cleared by the cell's publish: a third player is a process an
     // earlier cell left connected to it.
     for (const page of [A, B]) {
-      const { characters } = await page.evaluate(inPage.readState);
-      if (characters > 2) throw new Error(`the lane's database holds ${characters} characters`);
+      const { players } = await page.evaluate(inPage.readState);
+      if (players > 2) throw new Error(`the lane's database holds ${players} players`);
     }
 
     let stallSignal = null;

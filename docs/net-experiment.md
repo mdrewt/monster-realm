@@ -351,7 +351,7 @@ its projection when the plan is fixed.
   log afresh, and leaves it running for the lane's next cell. The host reports every database it
   has run, deleted ones too: with one database a lane its metrics cover the lanes' databases
   only, where one a cell added about 0.6 MB to every scrape for every cell run. A cell whose
-  pages see more than their two characters after joining fails: a process an earlier cell left
+  pages see more than their two players after joining fails: a process an earlier cell left
   connected to the database. The host is the installed `spacetimedb-standalone`,
   started by the runner on port 3970 with its data directory and keys under the run directory; a
   taken port stops the start, so the runner never attaches to a host it did not start. The

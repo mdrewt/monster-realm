@@ -229,7 +229,7 @@ export function readState() {
     battle: g.ongoingBattle !== null,
     ownId: g.ownEntityId,
     watcher: clock.watcher,
-    characters: g.characters.length,
+    players: g.presenceCount,
   };
 }
 
