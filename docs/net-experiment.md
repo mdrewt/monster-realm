@@ -375,8 +375,9 @@ When stage 1 ends the runner computes stage 2 from the pilot's rows, writes it t
   response streamed to its file (`scripts/net-experiment/export.mjs`), so no hour is held as one
   string. Each hour's query ends 1 ms before the next hour starts, as a range query includes both
   ends. A file whose stream fails is removed and the export goes on to the next, as it does after
-  a refused answer; a query the sidecar does not answer at all (a network failure or the 600 s
-  timeout) ends the export, the files after it skipped. The failures are logged together at the
+  a refused answer; a query the sidecar does not answer at all (a network failure, or the 600 s
+  timeout before any answer) ends the export, the files after it skipped. A timeout during a
+  streamed body is a failed stream. The failures are logged together at the
   end.
 
 ## The run directory
@@ -548,16 +549,18 @@ Readings the criteria leave open:
   zero" is below -1e-9, (b)'s 10 ms against W1 is met within it, and a resample counts as at or
   below zero within it.
 - A record is refused when its arm is not O, W1 or W2, it has no cell with a string `row_key`, its
-  measures are not an object, its `pair` is not a string, its `cluster`
-  is missing or (outside the crowd rows) not its `pair`, its measures are not exactly the eight, a
-  measure's `applies` is not a boolean, an applying measure's value is neither a finite number nor
-  null, or a stall record's `withdraw_px` does not apply (it applies always). A cell is refused
+  measures are not an object, its `pair` is not a string, its `cluster` is missing or (outside the
+  crowd rows) not its `pair`, its measures are not exactly the eight, a measure's `applies` is not
+  a boolean, an applying measure's value is neither a finite number nor null, or a stall record's
+  `withdraw_px` does not apply (it applies always). A cell is refused
   when it is listed twice, its `row_key` is not one of the rows, its link not one of the six, or
   its rate not 60 or 30 Hz.
 - (a)'s even-link bound is checked per cell, not pooled over a link's rows.
 - A record whose cell the plan does not schedule is left out, after the record checks above.
 - `unpaired` lists a cell and measure once, whichever comparator it has no pair against, unless
-  `lacking` names that cell (or that measure there) in W2 or that comparator.
+  `lacking` names that cell (or that measure there) in W2 or in any comparator a comparison of
+  that cell and measure uses. A stall cell where some W1 walk withdrew and no W2 walk did is
+  listed for `withdraw_start_ms`: W2 has no withdrawal to time, the good outcome, not a gap.
 
 ### The model figures
 

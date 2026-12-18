@@ -18,10 +18,10 @@ const HOUR_MS = 3_600_000;
  * ends, so each window's query ends 1 ms before the next window starts, and a window shorter than
  * 1 ms is not asked for. A refused answer or a failed stream does not end the export: a streamed
  * body that fails is passed to `remove(stamp, name)` so no part-written file is left, a refused
- * answer's body is cancelled, and the next window is asked for. A `get` that rejects (no answer)
- * ends it, the windows after it skipped. Resolves with `{ stamp, name }` of each
- * file written; when any window failed, rejects after the last one with an error naming each
- * failure in the order attempted, the first as its cause.
+ * answer's body is cancelled, and the next window is asked for. A `get` that rejects (no answer
+ * at all) ends it, the windows after it skipped. Resolves with `{ stamp, name }` of each file
+ * written; when any window failed, rejects after the last window asked for with an error naming
+ * each failure in the order attempted, and how many were skipped, the first failure as its cause.
  */
 export async function exportSidecar({
   get,

@@ -379,7 +379,8 @@ export function verdict(records, family, cells, { seed }) {
   }
 
   // Lacking: a whole cell missing in an arm; a measure a rule reads flagged in every walk of an
-  // arm it applies to; or a measure a comparator's walks apply that none of W2's do.
+  // arm it applies to; or a measure a comparator's walks apply that none of W2's do (save
+  // withdraw_start_ms).
   const lacking = [];
   const applies = (r, m) => r.measures[m].applies === true;
   for (const c of cells) {
