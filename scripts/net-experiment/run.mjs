@@ -1016,7 +1016,7 @@ async function runNight() {
     };
     manifest.telemetry = {
       enabled: false,
-      why: "a rig page is served with no VITE_* variable but the host, the database, the watcher switch and the OIDC placeholders, so the client resolves its telemetry as disabled; each cell counts its pages' requests off the vite origin in cells/<cell>.facts.json",
+      why: "a rig page is served with no VITE_* variable but the host, the database, the watcher switch and the OIDC placeholders, so the client resolves its telemetry as disabled; each cell counts its pages' requests to neither the vite origin nor the game's host in cells/<cell>.facts.json",
     };
     manifest.timings = TIMINGS;
     writeJson(night.path('manifest.json'), manifest);
@@ -1030,7 +1030,9 @@ async function runNight() {
       .map((f) => readJson(night.path('cells', f)));
     const offOrigin = facts.reduce((n, f) => n + f.telemetry.requestsOffOrigin, 0);
     if (offOrigin > 0)
-      night.log(`${offOrigin} page requests left the vite origin: telemetry may not be off`);
+      night.log(
+        `${offOrigin} page requests went to neither the vite origin nor the game's host: telemetry may not be off`,
+      );
     manifest.nights.at(-1).endedAt = iso();
     manifest.nights.at(-1).outcome = outcome;
     manifest.nights.at(-1).requestsOffOrigin = offOrigin;

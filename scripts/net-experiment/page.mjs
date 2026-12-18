@@ -245,6 +245,14 @@ export function readMap() {
   };
 }
 
+/** The page's own server tile is its predicted tile. */
+export function ownTileConfirmed() {
+  const g = window.__game();
+  const a = g.ownAuthTile;
+  const q = g.ownPredictedTile;
+  return a !== null && q !== null && a.x === q.x && a.y === q.y;
+}
+
 /** At rest: predicted and authoritative tiles equal, drawn on the tile, Idle, nothing queued. */
 export function ownAtRest() {
   const g = window.__game();

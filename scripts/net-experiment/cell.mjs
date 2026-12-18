@@ -239,10 +239,12 @@ async function openPage(
   page.on('load', () => {
     counts.loads += 1;
   });
+  // The game's own host is not off origin: a page that reconnects asks it for a token.
+  const hostHttp = hostWs.replace(/^ws/, 'http');
   page.on('request', (r) => {
     const url = r.url();
-    if (!url.startsWith(viteUrl) && !url.startsWith('data:') && !url.startsWith('blob:'))
-      counts.offOrigin += 1;
+    const own = [viteUrl, hostHttp, 'data:', 'blob:'];
+    if (!own.some((origin) => url.startsWith(origin))) counts.offOrigin += 1;
   });
   await page.addInitScript(inPage.installRig, { everyN });
   await routePage(page, link, {
@@ -677,8 +679,15 @@ async function main() {
         await sleep(50);
         if (stallEnd !== null) await sleep(Math.max(0, stallEnd - performance.now()));
       }
-      // A walk that ended at its battle stands where the battle started.
+      // A walk that ended at its battle stands where the battle started. The battle can start
+      // as its step is accepted, before the step's slot; A's row takes that tile when the slot
+      // starts, so A's server tile is waited for before it is read.
       if (!(await A.evaluate(inPage.readState)).battle) await atRest(A);
+      else
+        await A.waitForFunction(inPage.ownTileConfirmed, null, {
+          timeout: REST_WAIT_MS,
+          polling: 'raf',
+        }).catch(() => note(`walk ${walk.k}: A's server tile never reached its battle's tile`));
       const end = (await A.evaluate(inPage.readState)).auth;
       // A walk B draws ending elsewhere is recorded (`off_tile`), not a failure of the cell. A
       // door row's walker leaves B's zone at the door, and B draws it to there.

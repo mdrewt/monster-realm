@@ -244,6 +244,10 @@ below, and its row is `door:<kind>` or `encounter:<kind>` (`rowKeyOf`, `plan.mjs
   walk's frames line says which it was (`effect_source`: `event` or `release`).
 - **The door rows.** B stands in zone 1, and the walker leaves its zone at the door: `off_tile`
   reads B's last frame of it against the door tile (`offTileAtExit`).
+- **The encounter rows' end.** A walk ends at its battle. The battle can start as its step is
+  accepted, before the step's slot starts and A's row takes that tile, so the cell waits for A's
+  server tile to reach its predicted tile before it reads the walk's end tile for B and
+  `off_tile`.
 
 ### B's message log
 
