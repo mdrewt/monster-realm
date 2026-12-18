@@ -1,11 +1,19 @@
-// The statistics of the overnight experiment (docs/net-experiment.md, "Stage 2"): nearest-rank
-// percentiles, exact one-sided bounds for a count, and the upper end of a paired difference.
+// The statistics of the overnight experiment (docs/net-experiment.md, "Stage 2" and "The three-arm
+// verdict"): nearest-rank percentiles, exact one-sided bounds for a count, the upper end of a
+// paired difference, Holm's adjustment and the paired cluster bootstrap.
 import { mulberry32 } from './rng.mjs';
 
 /** Nearest rank: the value at rank ceil(p / 100 × n) of the ascending list (the smallest at 0). */
 export function percentile(values, p) {
   if (values.length === 0) throw new Error('a percentile needs at least one value');
-  const sorted = [...values].sort((a, b) => a - b);
+  return ofSorted(
+    [...values].sort((a, b) => a - b),
+    p,
+  );
+}
+
+/** `percentile` of a list already in ascending order. */
+function ofSorted(sorted, p) {
   const rank = Math.max(1, Math.ceil((p / 100) * sorted.length));
   return sorted[Math.min(rank, sorted.length) - 1];
 }
@@ -141,4 +149,69 @@ export function bootstrapPercentileDiff(pairs, { p = 95, resamples = 2000, seed 
     diffs.push(stat(sample));
   }
   return { diff: stat(pairs), lo: percentile(diffs, 2.5), hi: percentile(diffs, 97.5) };
+}
+
+/**
+ * Holm's step-down adjustment, in the input's order: the j-th smallest of m p-values becomes the
+ * running maximum of (m − i + 1) · p over the i-th smallest up to it, capped at 1.
+ */
+export function holm(ps) {
+  const m = ps.length;
+  const order = ps.map((p, i) => [p, i]).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const adjusted = new Array(m);
+  let running = 0;
+  order.forEach(([p, i], j) => {
+    running = Math.max(running, (m - j) * p);
+    adjusted[i] = Math.min(1, running);
+  });
+  return adjusted;
+}
+
+/** Room for floating-point rounding: a resample statistic within it of zero counts as at or
+ * below it. */
+export const ROUNDING = 1e-9;
+
+/**
+ * The mean of paired differences, with the 2.5th and 97.5th percentiles of seeded resamples that
+ * draw whole clusters with replacement within each stratum, and the share of resamples within
+ * `ROUNDING` of 0 or below it. `strata` is a list of strata, each a list of clusters, each a list
+ * of differences.
+ */
+export function clusterBootstrap(strata, { resamples = 10000, seed }) {
+  if (!Number.isInteger(resamples) || resamples < 1) {
+    throw new Error('a bootstrap needs a whole number of resamples, at least one');
+  }
+  if (!Number.isInteger(seed)) throw new Error('a bootstrap needs an integer seed');
+  const sums = strata.map((clusters) =>
+    clusters.map((c) => [c.reduce((s, d) => s + d, 0), c.length]),
+  );
+  const all = sums.flat();
+  const n = all.reduce((s, [, k]) => s + k, 0);
+  if (n === 0) return { diff: null, lo: null, hi: null, p: 1, n: 0 };
+  const diff = all.reduce((s, [sum]) => s + sum, 0) / n;
+  const next = mulberry32(seed);
+  const stats = new Float64Array(resamples);
+  let atOrBelow = 0;
+  for (let r = 0; r < resamples; r += 1) {
+    let total = 0;
+    let size = 0;
+    for (const clusters of sums) {
+      for (let j = 0; j < clusters.length; j += 1) {
+        const [sum, k] = clusters[Math.floor(next() * clusters.length)];
+        total += sum;
+        size += k;
+      }
+    }
+    const stat = total / size;
+    stats[r] = stat;
+    if (stat <= ROUNDING) atOrBelow += 1;
+  }
+  stats.sort();
+  return {
+    diff,
+    lo: ofSorted(stats, 2.5),
+    hi: ofSorted(stats, 97.5),
+    p: atOrBelow / resamples,
+    n,
+  };
 }

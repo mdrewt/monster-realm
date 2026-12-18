@@ -5,6 +5,7 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import {
   appendFileSync,
   copyFileSync,
+  createWriteStream,
   existsSync,
   mkdirSync,
   openSync,
@@ -21,6 +22,8 @@ import { availableParallelism, cpus, homedir, loadavg, release, totalmem } from 
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
+import { estimateDiskBytes, FLOOR_TEXT, MIN_FREE_BYTES, planDiskBytes, refusal } from './disk.mjs';
+import { exportSidecar as writeSidecarExport } from './export.mjs';
 import { planWalks } from './patterns.mjs';
 import {
   breaker,
@@ -57,7 +60,6 @@ const SIDECAR_PORT = 9470;
 const MAX_LANES = 8;
 const CALIBRATION_COUNTS = [1, 2, 4, 6, 8, 1];
 const CALIBRATION_WALKS = 60;
-const MIN_FREE_BYTES = 5 * 1024 ** 3;
 const SLEEP_GAP_MS = 30_000;
 /**
  * Wall seconds of a walk by protocol and of a cell's setup, for projections and deadlines: the
@@ -344,20 +346,17 @@ class Night {
   async exportSidecar() {
     if (!this.sidecarUp) return;
     mkdirSync(this.path('prometheus'), { recursive: true });
-    const queries = {
-      spacetimedb: '{job="spacetimedb"}',
-      node: '{job="node",__name__=~"node_load1|node_memory_MemAvailable_bytes|node_cpu_seconds_total|node_pressure_.+"}',
-    };
+    const file = (stamp, name) => this.path('prometheus', `${stamp}.${name}.json`);
     try {
-      for (let from = this.started; from < Date.now(); from += 3_600_000) {
-        const to = Math.min(Date.now(), from + 3_600_000);
-        for (const [name, query] of Object.entries(queries)) {
-          const url = `http://127.0.0.1:${SIDECAR_PORT}/api/v1/query_range?query=${encodeURIComponent(query)}&start=${from / 1000}&end=${to / 1000}&step=15`;
-          const res = await get(url, 60_000);
-          const stamp = new Date(from).toISOString().replaceAll(':', '');
-          writeFileSync(this.path('prometheus', `${stamp}.${name}.json`), await res.text());
-        }
-      }
+      await writeSidecarExport({
+        // The timeout covers the whole streamed body of an hour, over 512 MiB on a busy night.
+        get: (url) => get(url, 600_000),
+        base: `http://127.0.0.1:${SIDECAR_PORT}`,
+        from: this.started,
+        to: Date.now(),
+        open: (stamp, name) => createWriteStream(file(stamp, name)),
+        remove: (stamp, name) => rmSync(file(stamp, name), { force: true }),
+      });
     } catch (e) {
       this.log(`sidecar export failed: ${e.message}`);
     }
@@ -490,6 +489,18 @@ class Night {
     });
   }
 
+  /** Bytes free in the run directory's file system. */
+  freeBytes() {
+    const fs = statfsSync(this.dir);
+    return fs.bavail * fs.bsize;
+  }
+
+  /** Throws when `bytes` would leave less than the floor free. */
+  refuseUnlessFits(bytes) {
+    const refused = refusal({ freeBytes: this.freeBytes(), estimateBytes: bytes });
+    if (refused !== null) throw new Error(`${refused} at ${this.dir}`);
+  }
+
   /** The counted walks a cell already has a row for. */
   doneKs(cellId, rows) {
     return rows.filter((r) => r.cell === cellId && !r.warmup).map((r) => r.walk_k);
@@ -502,18 +513,27 @@ class Night {
   async runSlots(slotList, { cpuOf, timings, before = () => {} }) {
     const rows = this.rows();
     const ends = this.cellLines().filter((l) => l.event === 'end');
+    const doneOf = (c) => new Set(this.doneKs(c.cellId, rows)).size;
     const skip = new Set();
     for (const slot of slotList) {
       for (const cell of slot) {
         const last = ends.filter((l) => l.cellId === cell.cellId).at(-1);
-        const complete = new Set(this.doneKs(cell.cellId, rows)).size >= cell.walks;
+        const complete = doneOf(cell) >= cell.walks;
         const gaveUp = last !== undefined && (last.state === 'failed' || last.state === 'stalled');
         if (complete || last?.state === 'left-early' || (gaveUp && !flags['retry-failed']))
           skip.add(cell.cellId);
       }
     }
     const pending = pendingCells(slotList, skip);
-    const secondsOf = (cells) => cells.reduce((s, c) => s + cellDeadlineMs(c, timings) / 2000, 0);
+    const cellS = (c) => cellDeadlineMs(c, timings) / 2000;
+    const secondsOf = (cells) => cells.reduce((s, c) => s + cellS(c), 0);
+    const { bytes } = planDiskBytes({
+      slots: pending,
+      remaining: (c) => Math.max(0, c.walks - doneOf(c)),
+      seconds: cellS,
+      sidecar: this.sidecarUp === true,
+    });
+    if (bytes > 0) this.refuseUnlessFits(bytes);
     for (let i = 0; i < pending.length; i += 1) {
       const slot = pending[i].filter((cell) => !before(cell));
       if (slot.length === 0) continue;
@@ -522,10 +542,10 @@ class Night {
       if (existsSync(this.path('STOP'))) return 'stopped';
       const sha = this.tree();
       if (sha !== this.sha) throw new Error(`the checkout moved from ${this.sha} to ${sha}`);
-      if (statfsSync(this.dir).bavail * statfsSync(this.dir).bsize < MIN_FREE_BYTES) {
-        throw new Error(`under 5 GB free at ${this.dir}`);
+      if (this.freeBytes() < MIN_FREE_BYTES) {
+        throw new Error(`under ${FLOOR_TEXT} free at ${this.dir}`);
       }
-      const slotS = Math.max(...slot.map((c) => cellDeadlineMs(c, timings) / 2000));
+      const slotS = Math.max(...slot.map(cellS));
       if (
         this.stage === 's2' &&
         Date.now() - this.started + slotS * 1000 > this.maxHours * 3_600_000
@@ -806,6 +826,22 @@ async function stage1(night, manifest, timings) {
   let lanes;
   let lanesSource;
   let calibrationMin = 0;
+  if (manifest.stages.s1 === undefined && !flags.dry) {
+    // Before any cell, calibration included: the plan uncut, and samples and export hours to
+    // --max-hours, the length the cuts fit the stage to, since the lanes and cuts are not known
+    // until calibration ends. The dry run, a few minutes long, is left to the check of its slots.
+    const uncut = cellsOf(stage1Groups({ cuts: [] }));
+    const calibrating = flags.lanes === undefined && !existsSync(night.path('calibration.json'));
+    const calibrationCells = calibrating ? CALIBRATION_COUNTS.reduce((s, n) => s + n, 0) : 0;
+    night.refuseUnlessFits(
+      estimateDiskBytes({
+        walks: uncut.reduce((s, c) => s + c.walks, 0) + calibrationCells * CALIBRATION_WALKS,
+        cells: uncut.length + calibrationCells,
+        minutes: night.maxHours * 60,
+        sidecar: night.sidecarUp === true,
+      }),
+    );
+  }
   if (flags.lanes !== undefined) {
     lanes = Number(flags.lanes);
     lanesSource = 'operator (--lanes)';
