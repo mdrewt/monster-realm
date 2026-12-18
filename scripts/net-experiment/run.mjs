@@ -1256,6 +1256,12 @@ async function dryRun() {
     )
       .filter((r) => r.effect_lead_ms === null)
       .map((r) => `${r.cell}#${r.walk_k}`),
+    // A door or encounter row of A's whose effect acted, without whether it waited past its step.
+    effectDeferredMissing: effectRows(
+      (key) => (key.startsWith('door:') || key.startsWith('encounter:')) && !key.endsWith(':burst'),
+    )
+      .filter((r) => r.effect_kind !== null && r.effect_deferred === null)
+      .map((r) => `${r.cell}#${r.walk_k}`),
     // An encounter row whose battle is not on the step its kind names, or did not fire.
     encounterOffKind: effectRows((key) => key.startsWith('encounter:'))
       .filter((r) => r.encounter_kind !== r.row_key.slice('encounter:'.length))
@@ -1332,6 +1338,7 @@ async function dryRun() {
     report.rowKeysMissing.length === 0 &&
     report.effectLeadMissing.length === 0 &&
     report.encounterOffKind.length === 0 &&
+    report.effectDeferredMissing.length === 0 &&
     report.primedNot.length === 0 &&
     report.burstOffSchedule.length === 0 &&
     report.burstSendsNot8.length === 0 &&

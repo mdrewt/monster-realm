@@ -507,7 +507,8 @@ run directory of its own, and ends with `DRY RUN ok` or `DRY RUN NOT ok` and a r
   the walker's updates in it on every counted walk; and B's stands by cause adding up to
   `standstills_50` on every counted row. The scripted walker's bursts are left out of those
   checks (no A screen, key plan or B log). OK also needs every door, encounter and tap row in
-  every arm; an effect lead on every door walk, door and burst row; every encounter row primed,
+  every arm; an effect lead on every door walk, door and burst row; `effect_deferred` on every
+  door and encounter row of A's whose effect acted; every encounter row primed,
   with its battle on the step its kind names; each burst's effect on the step its schedule names, 8 step sends, 20 ms apart
   to within 5 ms; and a `refusals` object on every row. A door or encounter cell has one counted
   burst, its effect on step 2. Bursts with the effect on steps 3 and 4 were run apart from the dry
