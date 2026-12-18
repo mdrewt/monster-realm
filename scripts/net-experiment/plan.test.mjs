@@ -2,6 +2,7 @@
 // resume point, the calibration's lane choice and the runner's watchdog figures.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import * as planModule from './plan.mjs';
 import {
   ARMS,
   breaker,
@@ -659,6 +660,40 @@ test('wr261204-y4.2: planHash is a SHA-256 hex that ignores key order and nothin
   assert.notEqual(planHash(a), planHash({ ...a, lanes: 5 }));
   assert.notEqual(planHash(a), planHash({ ...a, meta: { b: 1, a: [2, 1] } }));
   assert.notEqual(planHash(a), planHash({ ...a, cells: [{ id: 'x', walks: 121 }] }));
+});
+
+// ---------- the lane's database ----------
+
+const RUN_ID = '2026-12-18T01-00-00Z-night';
+const laneDatabase = (...args) => planModule.laneDatabase(...args);
+
+test("laneDatabase names the lane's database from the run id's hash and the lane [wr261204-z1c.3]", () => {
+  const hash12 = planHash([RUN_ID]).slice(0, 12);
+  assert.equal(laneDatabase(RUN_ID, 0), `mrexp-${hash12}-l0`);
+  assert.equal(laneDatabase(RUN_ID, 7), `mrexp-${hash12}-l7`);
+});
+
+test('laneDatabase is the same for the same run and lane and differs by lane and by run [wr261204-z1c.3]', () => {
+  assert.equal(laneDatabase(RUN_ID, 3), laneDatabase(RUN_ID, 3));
+  assert.notEqual(laneDatabase(RUN_ID, 3), laneDatabase(RUN_ID, 4));
+  assert.notEqual(laneDatabase(RUN_ID, 3), laneDatabase(`${RUN_ID}-2`, 3));
+});
+
+test("laneDatabase's names keep SpacetimeDB's database-name rule for lanes 0 to 15 [wr261204-z1c.3]", () => {
+  for (let lane = 0; lane <= 15; lane += 1) {
+    assert.match(laneDatabase(RUN_ID, lane), /^[a-z0-9]+(-[a-z0-9]+)*$/, String(lane));
+  }
+});
+
+test('laneDatabase takes no cell: a third argument leaves the name as it was [wr261204-z1c.3]', () => {
+  assert.equal(laneDatabase(RUN_ID, 2, 'night:press:O:P95'), laneDatabase(RUN_ID, 2));
+});
+
+test('laneDatabase throws unless the lane is an integer of 0 or more [wr261204-z1c.3]', () => {
+  for (const lane of [-1, 1.5, '0']) {
+    assert.throws(() => laneDatabase(RUN_ID, lane), Error, String(lane));
+  }
+  assert.equal(typeof laneDatabase(RUN_ID, 0), 'string');
 });
 
 // ---------- the night's length ----------
