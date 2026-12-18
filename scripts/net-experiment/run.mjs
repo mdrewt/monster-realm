@@ -387,6 +387,7 @@ class Night {
     });
     if (!res.ok) throw new Error(`the host refused an identity: ${res.status}`);
     const { token } = await res.json();
+    if (typeof token !== 'string' || token === '') throw new Error('the host issued no token');
     // Written whole or not at all: a login the kill cuts short leaves no config to trust. The
     // token is the throwaway host's, on its argv for the CLI's lifetime and never in a message.
     const part = `${this.cliConfig}.part`;
@@ -642,7 +643,7 @@ class Night {
       slots: pending,
       remaining: (c) => Math.max(0, c.walks - doneOf(c)),
       seconds: cellS,
-      sidecar: this.sidecarUp === true,
+      sidecar: this.sidecarScraping === true,
       databases: this.databases(slotList),
     });
     if (bytes > 0) this.refuseUnlessFits(bytes);
@@ -952,7 +953,7 @@ async function runPlan(night, manifest, timings) {
         walks: cells.reduce((s, c) => s + c.walks, 0) + calibrationCells * CALIBRATION_WALKS,
         cells: cells.length + calibrationCells,
         minutes: projectMinutes(groups, fitLanes, timings),
-        sidecar: night.sidecarUp === true,
+        sidecar: night.sidecarScraping === true,
         databases: Math.max(
           night.databases(),
           fitLanes,
