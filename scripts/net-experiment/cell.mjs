@@ -20,17 +20,19 @@ import { createCellLink, routePage } from './links.mjs';
 import { measureWalk, offTile, ownTileTimes, standsList, withdrawal } from './measures.mjs';
 import * as inPage from './page.mjs';
 import { fixedWalk, keyPlan, planWalks } from './patterns.mjs';
-import { nextWalk } from './plan.mjs';
+import { nextWalk, REST_WAIT_MS } from './plan.mjs';
 import { keyPhases, mulberry32, seedOf } from './rng.mjs';
 import { countable, encodeRow, lateHistogram } from './rows.mjs';
 import { median } from './stats.mjs';
 import { measuredWalk } from './walks.mjs';
 import {
+  alignReplay,
   attributeStands,
   characterChanges,
   checkReplay,
   decodeServerFrame,
   replayDelta,
+  stepsFromUpdates,
 } from './wslog.mjs';
 import { DIRS, loadZone, loadZoneMap, pathTiles, RIG, STEP, wasmMapProblems } from './zone-map.mjs';
 
@@ -244,9 +246,8 @@ function plannedWalks(zone) {
       }),
     );
   }
-  const seedParts =
-    cell.part === 'calib' ? ['calib'] : [cell.link, cell.rateHz, cell.pass, cell.split];
-  return planWalks({ zone, seedParts, count: cell.walks, warmups: WARMUPS });
+  // The mix is walked by the calibration only.
+  return planWalks({ zone, seedParts: ['calib'], count: cell.walks, warmups: WARMUPS });
 }
 
 async function main() {
@@ -291,19 +292,19 @@ async function main() {
     const everyN = cell.rateHz === 30 ? 2 : 1;
     const opts = { viteUrl: vite.url, hostWs: spec.hostWs, everyN };
     // B's message log: each server frame's character changes as the down lane delivers it.
-    // Kept as it is delivered, on the wall clock the pages' frames are put on, and decoded after
-    // the walk, so the delivery waits for nothing.
+    // Kept as it is delivered and decoded after the walk, so the delivery waits for nothing; put
+    // on the wall clock with the walk's own skew, as the frames of its pages are.
     const changes = [];
     let frames = [];
     let decodeErrors = 0;
     let lineDecodeErrors = 0;
     const onDownlink = (message, atMs) => {
-      if (typeof message !== 'string') frames.push([message, atMs + (Date.now() - epoch())]);
+      if (typeof message !== 'string') frames.push([message, atMs]);
     };
-    const decodeFrames = () => {
-      for (const [message, wallMs] of frames) {
+    const decodeFrames = (skew) => {
+      for (const [message, atMs] of frames) {
         try {
-          changes.push(...characterChanges(decodeServerFrame(message), wallMs));
+          changes.push(...characterChanges(decodeServerFrame(message), atMs + skew));
         } catch (e) {
           decodeErrors += 1;
           lineDecodeErrors += 1;
@@ -356,10 +357,17 @@ async function main() {
       const wallStart = performance.now();
       let reposition = await goTo(A, zone, walk.start);
       reposition += await face(A, walk.startFacing);
-      await B.waitForFunction(
+      // A walk B does not draw starting at rest on its start tile is walked and marked off plan.
+      const restedAtStart = await B.waitForFunction(
         inPage.remoteAtRest,
         { id: aId, ...walk.start },
-        { timeout: 20_000, polling: 'raf' },
+        { timeout: REST_WAIT_MS, polling: 'raf' },
+      ).then(
+        () => true,
+        () => {
+          note(`walk ${walk.k}: B did not draw the walker at rest on its start tile`);
+          return false;
+        },
       );
       if (cell.switchAfterJoin && !walk.warmup && switchedAt === null) {
         link.switchOn();
@@ -415,8 +423,8 @@ async function main() {
       await B.waitForFunction(
         inPage.remoteAtRest,
         { id: aId, ...end },
-        // Short beside a cell's deadline: the frames show where B rests.
-        { timeout: 6_000, polling: 'raf' },
+        // The frames show where B rests.
+        { timeout: REST_WAIT_MS, polling: 'raf' },
       ).catch(() => note(`walk ${walk.k}: B did not draw the walker at rest on its end tile`));
       await sleep(TAIL_MS);
       const recA = await A.evaluate(inPage.stopWalker);
@@ -433,6 +441,7 @@ async function main() {
       const framesB = recB.frames.map(([t, ...rest]) => [t + skew.b, ...rest]);
       const keys = recA.fired.map((k) => ({ ...k, t: k.t + skew.a }));
       const measured = measuredWalk(walk, recA.tiles, recA.aborted);
+      const offPlan = measured.offPlan || !restedAtStart;
       const m =
         keys.some((k) => k.down.length > 0) && framesA.length > 0 && framesB.length > 0
           ? measureWalk({
@@ -457,7 +466,7 @@ async function main() {
       // B's message log of the walk, B's clock replayed over it, and B's stands by cause.
       const walkFrom = startedAt;
       const walkTo = framesB.length === 0 ? walkFrom : framesB[framesB.length - 1][0];
-      decodeFrames();
+      decodeFrames(nodeSkew);
       const history = changes.filter(
         (c) => c.recv_ms >= walkFrom - REPLAY_HISTORY_MS && c.recv_ms <= walkTo,
       );
@@ -472,46 +481,28 @@ async function main() {
       const atKeydown = replayed[0];
       const overFrames = replayed.slice(1);
       const gaps = framesB.slice(1).map((f, i) => f[0] - framesB[i][0]);
-      // The runner sees a message just before the page is sent it, and the page handles it
-      // after the frame it is drawing: a frame is held to the replay at it or at the frame before.
       const recorded = framesB.map((f) => f[5]);
-      const near = (r, i) =>
-        typeof r?.delta === 'number' && typeof recorded[i] === 'number'
-          ? Math.abs(r.delta - recorded[i])
-          : Number.POSITIVE_INFINITY;
-      const aligned = overFrames.map((r, i) =>
-        i > 0 && near(overFrames[i - 1], i) < near(r, i) ? overFrames[i - 1] : r,
+      const replay = checkReplay(
+        alignReplay(overFrames, recorded),
+        recorded,
+        medianOr(gaps, frameMs),
       );
-      const replay = checkReplay(aligned, recorded, medianOr(gaps, frameMs));
       const ownSteps = walkChanges.filter(
         (c) => c.kind === 'update' && c.row.entity_id === String(aId),
       );
-      // A row can carry more than one step (the server publishes the newest tile of a tick):
-      // each path tile it moves the walker over is a step, back to back, the last starting at
-      // the row's slot.
-      const path = pathTiles(measured.walk);
-      const steps = [];
-      let reached = 0;
-      for (const c of ownSteps) {
-        const i = path.findIndex((t) => t.x === c.row.tile_x && t.y === c.row.tile_y);
-        if (i <= reached) continue;
-        const offset =
+      // A row can carry more than one step: the server publishes the newest tile of a tick.
+      const steps = stepsFromUpdates({
+        updates: ownSteps,
+        path: pathTiles(measured.walk),
+        stepMs: STEP_MS,
+        offsetAt: (t) =>
           replayDelta({
             ServerClock,
             changes: history,
             drawnZoneId: ZONE_ID,
-            reads: [{ t: c.recv_ms, frameMs }],
-          })[0].offset ?? null;
-        for (let j = reached + 1; j <= i; j += 1) {
-          steps.push({
-            recv_ms: c.recv_ms,
-            tile: [path[j].x, path[j].y],
-            move_started_at_ms: c.row.move_started_at_ms - (i - j) * STEP_MS,
-            offset_ms: offset,
-          });
-        }
-        reached = i;
-      }
+            reads: [{ t, frameMs }],
+          })[0].offset,
+      });
       // The stands `standstills_50` counts, by its rule (50 ms, less a rounding error).
       const attributed =
         m.standstills_50 === null
@@ -520,7 +511,7 @@ async function main() {
               stands: standsList({ walk: measured.walk, keys, framesB, tilePx: TILE_PX }).filter(
                 (x) => x.ms >= 50 - 1e-9,
               ),
-              steps: steps.filter((st) => st.offset_ms !== null),
+              steps,
             });
       // Every change since the walk before's line: the lines together are B's log of the cell up
       // to its last walk written.
@@ -594,10 +585,10 @@ async function main() {
         pause_regime: walk.pause?.regime ?? null,
         release_phase: walk.releasePhase,
         stall: cell.stall,
-        off_plan: measured.offPlan,
+        off_plan: offPlan,
         aborted: recA.aborted !== null,
         reposition_steps: reposition,
-        ...countable(measured.walk, { offPlan: measured.offPlan }),
+        ...countable(measured.walk, { offPlan }),
         keydown_epoch_ms: keydown,
         first_key_trace_ms: keydown - startedAt,
         stop_trace_ms: releases.length === 0 ? null : releases[releases.length - 1].t - startedAt,

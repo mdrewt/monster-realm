@@ -343,3 +343,43 @@ export function attributeStands({ stands, steps }) {
     each,
   };
 }
+
+/**
+ * B's steps of the walker from its update rows in time order: a row moving the walker past the
+ * furthest path tile reached is one step for each path tile it passes (the first index holding
+ * its tile), back to back, the last starting at the row's slot, with the clock offset at the
+ * row's arrival. A row on no tile ahead (an Idle row, a tile behind, off the path) is none.
+ */
+export function stepsFromUpdates({ updates, path, stepMs, offsetAt }) {
+  const steps = [];
+  let reached = 0;
+  for (const u of updates) {
+    const i = path.findIndex((t) => t.x === u.row.tile_x && t.y === u.row.tile_y);
+    if (i <= reached) continue;
+    const offset = offsetAt(u.recv_ms);
+    for (let j = reached + 1; j <= i; j += 1) {
+      steps.push({
+        recv_ms: u.recv_ms,
+        tile: [path[j].x, path[j].y],
+        move_started_at_ms: u.row.move_started_at_ms - (i - j) * stepMs,
+        offset_ms: offset,
+      });
+    }
+    reached = i;
+  }
+  return steps;
+}
+
+/**
+ * The replay held to each of B's frames: the runner sees a message just before the page is sent
+ * it, and the page handles it after the frame it is drawing, so frame i takes the replay at the
+ * frame before when that is strictly nearer the `Delta` the page drew with. A value that is not
+ * a number is never nearer.
+ */
+export function alignReplay(reads, recorded) {
+  const far = (r, i) =>
+    typeof r?.delta === 'number' && typeof recorded[i] === 'number'
+      ? Math.abs(r.delta - recorded[i])
+      : Number.POSITIVE_INFINITY;
+  return reads.map((r, i) => (i > 0 && far(reads[i - 1], i) < far(r, i) ? reads[i - 1] : r));
+}

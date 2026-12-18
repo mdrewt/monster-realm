@@ -7,7 +7,8 @@
  * by the native one, so the page can draw every `everyN`-th display frame (2 gives 30 Hz), and
  * runs the rig's own work after the game's callbacks of a frame: the walker's key plan and the
  * two recorders. A key change whose trigger a frame meets fires its `phase` of a frame interval
- * after that frame, so key changes fall at a uniform point between two drawn frames.
+ * after that frame, or after the cell's answer for one the cell is told of first (a stall's
+ * start), so key changes fall at a uniform point between two drawn frames.
  */
 export function installRig({ everyN }) {
   const w = window;

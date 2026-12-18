@@ -114,44 +114,6 @@ export function poissonLower(x, conf) {
 }
 
 /**
- * The upper end of the difference of two paired event rates over n pairs: b pairs where only
- * the variant has the event, c where only the baseline has it. Two one-sided bounds at `conf`.
- */
-export function pairedRateUpper({ b, c, n, conf = 0.975 }) {
-  return cpUpper(b, n, conf) - cpLower(c, n, conf);
-}
-
-/** The same for two event totals over one exposure. */
-export function pairedPoissonUpper({ x, y, exposure, conf = 0.975 }) {
-  if (!(exposure > 0)) throw new Error('an exposure is above 0');
-  return (poissonUpper(x, conf) - poissonLower(y, conf)) / exposure;
-}
-
-/**
- * The difference of two columns' nearest-rank percentiles over paired values, with the 2.5th
- * and 97.5th percentiles of the same difference over seeded resamples of the pairs.
- */
-export function bootstrapPercentileDiff(pairs, { p = 95, resamples = 2000, seed }) {
-  if (pairs.length === 0) throw new Error('a bootstrap needs at least one pair');
-  const stat = (rows) =>
-    percentile(
-      rows.map((r) => r[0]),
-      p,
-    ) -
-    percentile(
-      rows.map((r) => r[1]),
-      p,
-    );
-  const next = mulberry32(seed);
-  const diffs = [];
-  for (let i = 0; i < resamples; i += 1) {
-    const sample = pairs.map(() => pairs[Math.floor(next() * pairs.length)]);
-    diffs.push(stat(sample));
-  }
-  return { diff: stat(pairs), lo: percentile(diffs, 2.5), hi: percentile(diffs, 97.5) };
-}
-
-/**
  * Holm's step-down adjustment, in the input's order: the j-th smallest of m p-values becomes the
  * running maximum of (m − i + 1) · p over the i-th smallest up to it, capped at 1.
  */

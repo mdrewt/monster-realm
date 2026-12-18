@@ -32,7 +32,7 @@ path of the mix". This document cites them and does not restate them.
 - **J**, the jittery set the first night judged `DELTA_PERCENTILE` on: `u40-120`, `u20-140`,
   `heavy-tail`, `bursty`, `ramp`, `loss-stall`.
 - **Row.** What the verdict reads a measure on (`row_key`): `press`, `turn`, `switch`, or
-  `stall:<kind>` for the five stall rows.
+  `stall:<kind>` for the five stall rows; the calibration's walks are `calib`.
 - **Cell.** One arm on one row, link and frame rate: a fixed number of walks by one walker
   browser watched by one watcher browser, on one database of its own.
 - **Lane.** A set of CPU cores that runs one cell at a time: the cell's two browsers, its vite
@@ -81,9 +81,10 @@ walk is in exactly the class it was drawn as.
   the next direction's key goes down and the held one up in the same frame (as the walk with a turn does).
 - The release falls at a phase of a step drawn from 0.05 to 0.75: the page lets go that
   fraction of `STEP_MS` after the frame that first reads the predicted tile on the walk's last
-  tile. The cadence sender sends the next step on the frame a slide ends, and a key fires in a
-  frame callback that runs after the game's, so a release must land a frame before that one:
-  0.75 leaves one 30 Hz frame and 17 ms. Phases from 0.75 to 1 are not walked.
+  tile. The cadence sender sends the next step on the frame a slide ends, and a key fires on a
+  timer up to a frame interval after the frame callback it is met in, which runs after the
+  game's, so a release must land a frame before that one: the mix walks at 60 Hz, where 0.75
+  and the timer's frame leave 33 ms, two frames. Phases from 0.75 to 1 are not walked.
 - Each trigger (a turn, a release, a re-press) fires once. In every frame the page also checks
   the predicted tile against the planned path and its two tiles of margin; off them, or with a
   context above the world on the stack, it lets go of every key and marks the walk aborted.
@@ -91,8 +92,9 @@ walk is in exactly the class it was drawn as.
   of k × 0.618, times `STEP_MS`. The link's `startWalk(k)` is called at the start of that
   lead-in, and the first key goes down the lead-in's length after it, in the page; the row
   records the trace time of the first keydown and `carriedMs`.
-- Every key change is fired by the page itself in a frame callback. The test runner sends the
-  whole key plan to the page once, before the lead-in.
+- Every key change is fired by the page itself, on a timer set in the frame callback its trigger
+  is met in ("Key phase", below). The test runner sends the whole key plan to the page once,
+  before the lead-in.
 - The keydown is not tied to the server's tick. The server applies an input when it accepts it
   and publishes it at once as an event, so the first pixel does not wait for a tick; the row
   holds the keydown's time for a later check.
@@ -164,7 +166,9 @@ noise can only lower the count chosen.
 Each walks the protocol its bound is defined on (`docs/remote-timeline.md`, "The rig", "A walk
 with a turn", "A stalled uplink"): its path, its key plan, its links and its walks a cell. Every
 row runs in each of the three arms, with every walk the same in each: the same path, key plan,
-key phases, release point, stall and link trace.
+key phases, release point, stall and link seed. A drawn link (`u40-120`, `u20-140`) draws one
+delay a message in order, so where an arm's server or client sends other messages, the same
+step can be given another delay.
 
 | Row (`row_key`) | Protocol | Links | Rates | Walks a cell | Cells (3 arms) |
 |---|---|---|---|---|---|
@@ -176,11 +180,12 @@ key phases, release point, stall and link trace.
 - **Key phase.** Each key change of a walk is drawn a phase, uniform in [0, 1), from a stream
   seeded by the row, link, rate and walk (`keyPhases`, `rng.mjs`), so the three arms draw the
   same phases. The page fires a key change that phase of a frame interval after the frame its
-  trigger is met in (a timer), so a keydown falls at a uniform point between two drawn frames.
+  trigger is met in (a timer), or after the cell's answer for a key change the cell is told of
+  first (a stall's start), so a keydown falls at a uniform point between two drawn frames.
   The row records the phases (`key_phases`) and the largest distance of a key change from its
   planned point (`key_fire_err_ms`).
 - **Release point.** A walk with a turn releases its key at a uniform point of its last step,
-  drawn from the same seeds (`releasePhase`, `patterns.mjs`).
+  drawn from the seed of its row, link, rate and walk (`releasePhase`, `patterns.mjs`).
 - **Steps taken.** `steps` is the path A took and `planned_steps` the path planned.
 
 Not run by these rows: y2.16's crowd and its hostile walker (`wr261204-z1d`), the door,
@@ -192,22 +197,24 @@ The runner reads each server message to B's page as the link's down lane deliver
 the page is sent it (`onDownlink`, `client/e2e/netProfiles.ts`), and decodes its `character`
 changes outside the page (`scripts/net-experiment/wslog.mjs`, the SDK's 2.16.1 frame layout), so
 no build's page needs a hook of its own. A delete and an insert of one character in one message
-are an update. Frames are kept as delivered and decoded after the walk, so the delivery waits
-for nothing; a frame that does not decode is counted in its line (`decode_errors`) and in the
+are an update. Frames are kept as delivered, on the runner's clock, and decoded after the walk,
+so the delivery waits for nothing; their times are put on the wall clock with the walk's own
+skew, as its pages' frames are; a frame that does not decode is counted in its line (`decode_errors`) and in the
 cell's facts (`wsDecodeErrors`), and fails a dry run. `ws/<cell>.jsonl` holds one line per walk
 (keyed like its row by `walk_k`, `attempt` and `warmup`) with every change received since the
 line before, so the lines together are B's log of the cell up to its last walk written, and
 `walk_from_ms`, where the walk's own changes begin.
 
 - **`Delta` before its floor.** The runner replays B's clock (`ServerClock` from the arm's own
-  `client/src/net/serverClock.ts`) over the changes received in the 60 s before each of B's
-  frames, as the page's connection offers them, and reads `Delta` with no floor
+  `client/src/net/serverClock.ts`) over the changes received from 60 s before the walk up to each
+  of B's frames, as the page's connection offers them, and reads `Delta` with no floor (it is
+  still capped at a step, 200 ms, as `deltaMs` caps it)
   (`delta_raw_keydown_ms` at the first keydown, `delta_raw_median_ms` over B's frames). The
   replay is checked against the `Delta` B's page drew with at each frame: `delta_replay_ok` when
   every frame is within one measured frame interval (the median gap of B's frames), with the
-  largest distance in `delta_replay_err_max_ms`. The runner sees a message just before the page
-  is sent it, and the page handles it after the frame it is drawing, so each frame is held to the
-  replay at it or at the frame before, whichever is nearer.
+  largest distance in `delta_replay_err_max_ms`. The runner sees a message just before the page is
+  sent it, and the page handles it after the frame it is drawing, so each frame is held to the
+  replay at it or at the frame before, whichever is nearer (`alignReplay`, `wslog.mjs`).
 - **A stand by its cause.** Each of B's stands that `standstills_50` counts (`standsList`,
   `scripts/net-experiment/measures.mjs`, the same rule) is matched with the logged step to the
   walk's tile after the stand. A row can carry more
@@ -217,7 +224,9 @@ line before, so the lines together are B's log of the cell up to its last walk w
   (`recv_ms + offset_ms < move_started_at_ms`, the offset replayed at the arrival), and late data
   (`stands50_late`) otherwise; a stand with no logged step to that tile is
   `stands50_unattributed`. The three add up to `standstills_50`: B's stands, not the excess
-  over A's.
+  over A's. z1.6 asks for the cause of each excess stand-still; a walk's stands are not matched
+  one to one with A's, so every stand the excess is counted from is given its cause. The steps
+  are built from the walker's own update rows (`stepsFromUpdates`, `wslog.mjs`).
 - **A's own tiles.** `a_tile_ms` is A's own drawn time of each tile of the walk, from leaving the
   tile before to arriving; `a_fast_tiles` counts those of 0.9 of a step or less.
 
@@ -247,9 +256,10 @@ its projection when the plan is fixed.
   start on a tree with uncommitted changes to tracked files, records the commit, and checks both
   again before every slot: a change stops the run. An arm of another commit is built from a
   detached tree of its own (`git worktree add --detach <run>/trees/<commit>`), with its own cargo
-  target and `npm ci` in its client; the build may not change its tracked files. Each build's
-  server module is `module.<build>.wasm`, and the manifest records each arm's commit and the
-  module's SHA-256. The tree stays registered with the repository after the night: remove it
+  target and `npm ci` in its client (run again on a later start until it has once finished); the
+  build may not change its tracked files. Each build's server module is `module.<build>.wasm`,
+  and the manifest records each arm's commit and the module's SHA-256, for every start
+  (`armsByStart`). The tree stays registered with the repository after the night: remove it
   with `git worktree remove <run>/trees/<commit>`. Each lane's vite server
   (`scripts/net-experiment/vite-server.mjs`) has its own cache directory, no hot reload and no
   file watcher, and a rig page's socket to it is answered by one that never speaks. A row counts
@@ -268,18 +278,26 @@ its projection when the plan is fixed.
   rate; its cells are the arms O, W1, W2). A slot is the next L cells of the list; the cell at
   place p of slot s runs in lane (p + s) mod L. The cells of a slot set up, wait for each other,
   and start walking together; the next slot starts when the last has ended. So the arms of a
-  group walk at the same time or in neighbouring slots on the same machine, and every slot's
-  arm counts differ by at most one. Each lane's vite server keeps a cache directory per build.
+  group walk at the same time or in neighbouring slots on the same machine, always in different
+  lanes, and every slot's arm counts differ by at most one. A group's arms run in the order O,
+  W1, W2, so where a group is cut between two slots its later arms are the ones in the later
+  slot; at some lane counts (4, 7) a lane runs one arm for several slots in a row. After a
+  resume a slot keeps only its unfinished cells, so a resumed slot can be short and its arm
+  counts can differ by more. Each lane's vite server keeps a cache directory per build.
   A slot is cut every L cells whatever the groups; every slot but the night's last is full when
   no cell is skipped, so each cell walks beside L − 1 others. `cells.jsonl` has every cell's slot, start and end, for an analysis that wants to
   know what ran beside a cell.
 - **A cell that fails or stalls.** A cell has a planned duration (its walks × the timed walk,
   plus its setup). A child that exits with an error, or is still running at twice its planned
-  duration, has its process group killed and is recorded in `cells.jsonl` as `failed` or
+  duration plus 12 s a walk (B's two waits of up to 6 s for the walker at rest, before and after
+  each walk: a renderer that does not settle is a finding, not a fault), has its process group
+  killed and is recorded in `cells.jsonl` as `failed` or
   `stalled` with its error text and log path. The run moves on; the rest of the slot waits for
   a stalled cell's deadline. Before a cell starts the runner checks that the lane's port is
-  free, and kills what a dead cell of this run left on it. Three failures in a row in one lane stop that lane and
-  raise `lane_stopped` in the heartbeat. `--retry-failed` on a later start runs failed cells
+  free, and kills what a dead cell of this run left on it. Three failures or stalls in a row in
+  one lane, of more than one arm, stop that lane and raise `lane_stopped` in the heartbeat: a
+  fault of the lane fails every arm, and one arm's failures are that arm's finding, so its cells
+  are recorded and the lane goes on. `--retry-failed` on a later start runs failed cells
   again.
 - **Time that did not pass.** The runner ticks once a second. A gap of more than 30 s between
   ticks (the machine slept) is added to every deadline and written to `progress.log`.
@@ -291,19 +309,23 @@ its projection when the plan is fixed.
   row's. On a
   start with an existing run directory the runner takes the directory's lock (a second runner
   on it refuses), kills what a dead runner left running (its cells, their browsers and vite
-  servers, its host), checks the commit and the plan hash, cuts a last line with no newline, keeps every row,
+  servers, its host), checks the commit and the plan hash, cuts a last line with no newline from the rows, the
+  cells, the frames and B's message log, keeps every row,
   skips finished cells and resumes an unfinished cell at its first walk without a row, after
   three warm-up walks. Rows written after a restart carry `attempt` above 1.
 - **Stop.** `just net-experiment stop` creates `STOP` in the run directory; each lane ends its
   cell after the walk in progress, and the runner exits.
 - **Disk.** The runner refuses to start cells whose estimated disk use would leave less than 5 GiB
   free (`scripts/net-experiment/disk.mjs`). A new night is checked before calibration: the plan,
-  the calibration's cells, and samples and export hours for the night's projection at the most
-  lanes the machine fits; the dry run skips this check. The remaining slots are checked again
+  the calibration's cells, and samples and export hours for the night's projection at one lane
+  (or `--lanes`), the longest it can run, so a night the calibration slows does not stop on disk
+  after it; the calibration's own minutes and the trees of other commits are not counted. The
+  dry run skips this check. The remaining slots are checked again
   before their first cell at the lanes chosen, a slot lasting as long as its longest cell, with
   the export hours of those slots only; nothing left to run is not checked. Before each slot the
   runner checks for 5 GiB free and stops with a message under it. The estimate counts a walk's
-  frames at about 28 KB and its line of B's message log at 6 KB, the host's data directory at
+  frames at about 28 KB and its line of B's message log at 6 KB (2.8 KB on average and 9.8 KB at
+  most on the dry run), the host's data directory at
   about 11 MB a cell, a sample of the host's metrics at about 19.3 MB, one a minute (6.3 GB over 326
   samples on the first night), and the sidecar's export at 0.6 GB an hour (its largest hour on the
   first night was over 512 MiB). The metrics sample can grow with the number of databases, so the
@@ -400,7 +422,9 @@ run directory of its own, and ends with `DRY RUN ok` or `DRY RUN NOT ok` and a r
   rows after the restart carry `attempt` 2.
 - **OK** also needs counted rows in every arm; key phases on every counted row, and the same key
   phases and release point in every arm's walk of one row, link, rate and `walk_k`; the `Delta`
-  replay within one frame interval on every counted walk; every frame of B's log decoded, and
+  replay within one frame interval on every counted walk; every counted walk's key phases and
+  release point the ones their seeds give, and every key change within 10 ms of its planned
+  point; every frame of B's log decoded, and
   the walker's updates in it on every counted walk; and B's stands by cause adding up to
   `standstills_50` on every counted row.
 

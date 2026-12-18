@@ -997,7 +997,8 @@ the rig rows set for it are not all met and not all run. Measured on the rig's l
 (`docs/remote-timeline.md`, "The overnight run", "The rows against their bounds") it is within
 its bound on recoils, the stall rows (the 2.5 s stall by 0.1 ms, on one reading of where its
 withdrawal begins) and `Delta`, and as recorded it is over on the first pixel
-(on the even links by less than a frame, with the rig's key at a fixed phase of the frame), on
+(on the even links by less than a frame, with the first night's rig's key at a fixed phase of
+the frame), on
 excess stand-stills, on compressed moves on the even links at 60 Hz (read from frames, not from
 `why()`) and on the clock on the 20 to 140 ms link at 60 Hz. The fifteen-walker rows have not
 been run, and the tick-era clock playback measured worse than the adaptive delay when it was
@@ -1028,11 +1029,12 @@ link: "The overnight run"; what is not measured: "Not measured"; the wiring: `AR
 **Decision.** `scripts/net-experiment/` runs the experiment unattended (`docs/net-experiment.md`).
 Its record is `~/mr-experiments/<run-id>/`: per-walk rows, per-frame recordings, B's decoded
 WebSocket log, a schema and a manifest; the repository gets derived tables only. Each arm is a
-separate build from its own tree and module (the first night's watcher from a detached worktree
-of its commit), checked by each page's build stamp and watcher switch. Cells run in parallel
+separate build from its own tree and module (the first night's watcher, `db32b1a7`, from a
+detached worktree of its commit), checked by each page's build stamp and watcher switch. Cells run in parallel
 lanes, each with its own CPUs, browsers, vite server, replay link and database, at a lane count a
 calibration admits against tolerances fixed before any run. A walk is the same walk in every
-arm: its key phases, release point and stall come from seeds that leave the arm out. The first
+arm: its key phases and release point come from seeds that leave the arm out, and its stall is
+fixed by its row. The first
 night's choice of percentile is under "Remote interpolation: adaptive delay; hold, except a
 bounded continued walk".
 

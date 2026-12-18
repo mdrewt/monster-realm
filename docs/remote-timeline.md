@@ -2122,7 +2122,7 @@ before the link: a closed link's lanes refuse a send.
 
 **What this records.** The first night of the overnight experiment (`docs/net-experiment.md`): the
 watcher (`client/src/render/remoteTimeline.ts`, `VITE_MR_REMOTE_WATCHER=on`) on the rig's links
-beside the bounds set for it, and the pilot that runs `DELTA_PERCENTILE` at 75, 90 and 95 on the
+beside the bounds set for it, and the pilot that ran `DELTA_PERCENTILE` at 75, 90 and 95 on the
 jittery links.
 
 **Verdicts.**
@@ -2513,8 +2513,8 @@ cells does. `Delta` is within its bound from 17.5 s at the latest.
 P75, P90 and P95 on the six jittery links at 60 Hz, on the tuning traces, 120 walks a cell, one
 pass: 18 cells. Walk k is the same pattern on the same stretch of the trace under the three
 variants. A percentile is by nearest rank over the walks that count for the first pixel. The
-interval is the runner's paired bootstrap (`stage2-plan.json`; 2,000 seeded resamples), which the
-rule does not use.
+interval is the first night's runner's paired bootstrap (`stage2-plan.json` in its run directory,
+the runner of `ca510a9d`; 2,000 seeded resamples), which the rule does not use.
 
 | Link | Variant | Walks | Count for the first pixel | Mean | Median | 95th percentile | Worst | Against P95's 95th percentile | Bootstrap 95 % interval of that difference | 10 ms or more below P95 | `Delta` at the keydown: median | p95 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|

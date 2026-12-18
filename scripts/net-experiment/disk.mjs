@@ -1,10 +1,10 @@
 // The overnight runner's disk budget (docs/net-experiment.md, "How a night runs" → Disk): an
-// estimate of a stage's use from the first night's measured sizes, and the refusal to start a
-// stage that would leave less than the 5 GiB floor free.
+// estimate of a night's use from measured sizes, and the refusal to start cells that would leave
+// less than the 5 GiB floor free.
 
 /** A walk's frames. */
 export const FRAME_BYTES_PER_WALK = 28_000;
-/** A walk's line of B's message log: the character changes B received during it. */
+/** A walk's line of B's message log: 2.8 KB on average and 9.8 KB at most on the dry run. */
 export const WS_BYTES_PER_WALK = 6_000;
 /** The host's data directory, per cell. */
 export const STDB_BYTES_PER_CELL = 11_000_000;

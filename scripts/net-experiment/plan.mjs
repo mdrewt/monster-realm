@@ -5,9 +5,8 @@ import { createHash } from 'node:crypto';
 import { lateP99 } from './rows.mjs';
 import { median, percentile } from './stats.mjs';
 
-export const VARIANTS = Object.freeze(
-  [75, 90, 95].map((percentile) => Object.freeze({ name: `P${percentile}`, percentile })),
-);
+/** How long a cell waits for B to draw the walker at rest, before a walk and after it. */
+export const REST_WAIT_MS = 6_000;
 
 const RIG_LINKS = ['local', 'c100', 'c150', 'c250', 'u40-120', 'u20-140'];
 const SWITCH_LINKS = ['c100', 'c150', 'u40-120', 'u20-140'];
@@ -89,19 +88,6 @@ export function scheduledCells(groups) {
   return groups.map((g) => ({ row_key: g.row_key, link: g.link, rate_hz: g.rateHz }));
 }
 
-/** The cells of a list of groups, group by group; pass 2 lists a group's variants in reverse. */
-export function cellsOf(groups) {
-  return groups.flatMap((g) => {
-    const variants = g.pass === 2 ? [...g.variants].reverse() : g.variants;
-    return variants.map((variant) => ({
-      ...g,
-      variant,
-      percentile: VARIANTS.find((v) => v.name === variant).percentile,
-      cellId: `${idOf(g)}.${variant}`,
-    }));
-  });
-}
-
 /** Slot s is the next `lanes` cells; the cell at place p of slot s runs in lane (p + s) mod lanes. */
 export function slots(cells, lanes) {
   if (!(Number.isInteger(lanes) && lanes >= 1))
@@ -160,10 +146,17 @@ export function progressLine({ done, failed, total, walksDone, elapsedMs, projec
   ].join(' | ');
 }
 
-/** Whether a lane's last three finished cells all failed or stalled. */
+/**
+ * Whether a lane's last three finished cells all failed or stalled, in more than one arm: a fault
+ * of the lane fails every arm, and one arm's failures are that arm's finding, not the lane's.
+ */
 export function breaker(history, lane) {
   const last = history.filter((h) => h.lane === lane).slice(-3);
-  return last.length === 3 && last.every((h) => h.state !== 'done');
+  return (
+    last.length === 3 &&
+    last.every((h) => h.state !== 'done') &&
+    new Set(last.map((h) => h.arm)).size > 1
+  );
 }
 
 /**

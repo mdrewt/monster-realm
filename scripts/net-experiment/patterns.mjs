@@ -158,8 +158,7 @@ function finished(walk) {
 /**
  * `warmups + count` walks of the mix, k from −warmups to count − 1, the first from the zone's
  * anchor and each from where the one before ended. `seedParts` is the only source of
- * randomness: a cell group's link, rate, pass and split, and never its variant, so every
- * variant of the group walks the same plan.
+ * randomness, and never names an arm, so every arm walks the same plan.
  */
 export function planWalks({ zone, seedParts, count, warmups = 3 }) {
   if (!(Number.isInteger(count) && count >= 1)) throw new Error('count is a positive integer');

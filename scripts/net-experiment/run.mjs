@@ -1,5 +1,5 @@
 // The overnight runner (docs/net-experiment.md): `node run.mjs night|dry-run|status|stop`.
-// It builds each arm once, starts its own SpacetimeDB host, runs the night's cells slot by slot in
+// It builds each arm's commit once, starts its own SpacetimeDB host, runs the night's cells slot by slot in
 // pinned lanes, and keeps the run directory, which is the only record.
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -37,10 +37,12 @@ import {
   planHash,
   progressLine,
   projectMinutes,
+  REST_WAIT_MS,
   scheduledCells,
   slots,
   summariseCalibration,
 } from './plan.mjs';
+import { keyPhases, mulberry32, seedOf } from './rng.mjs';
 import { parseRows, ROW_SCHEMA } from './rows.mjs';
 
 const ROOT = resolve(import.meta.dirname, '../..');
@@ -279,8 +281,12 @@ class Night {
       if (!sha.startsWith(build)) throw new Error(`${tree} is at ${sha}, not ${build}`);
       if (clean(tree) !== '') throw new Error(`${tree} has changes to tracked files`);
       module(tree, this.path('trees', `${build}-target`), file);
-      if (!existsSync(join(tree, 'client/node_modules')))
+      // A marker written once `npm ci` has finished, so an install cut short is run again.
+      const installed = this.path('trees', `${build}.npm-ci-done`);
+      if (!existsSync(installed)) {
         run('npm', ['ci', '--prefer-offline'], { cwd: join(tree, 'client') });
+        writeFileSync(installed, '');
+      }
       // A build may not leave its tree changed.
       if (clean(tree) !== '') throw new Error(`building ${build} changed tracked files in ${tree}`);
       this.builds[build] = { tree, clientDir: join(tree, 'client'), sha, module: file };
@@ -415,7 +421,9 @@ class Night {
     const files = [
       this.path('rows.jsonl'),
       this.path('cells.jsonl'),
-      ...readdirSync(this.path('frames')).map((f) => this.path('frames', f)),
+      ...['frames', 'ws'].flatMap((d) =>
+        existsSync(this.path(d)) ? readdirSync(this.path(d)).map((f) => this.path(d, f)) : [],
+      ),
     ];
     for (const file of files) {
       if (!existsSync(file)) continue;
@@ -539,7 +547,7 @@ class Night {
    * Runs slots one after another. `slotList` holds cells with their slot and lane; `cpuOf(lane)`
    * the lane's CPUs. Answers 'done' or 'stopped'.
    */
-  async runSlots(slotList, { cpuOf, timings, before = () => {} }) {
+  async runSlots(slotList, { cpuOf, timings }) {
     const rows = this.rows();
     const ends = this.cellLines().filter((l) => l.event === 'end');
     const doneOf = (c) => new Set(this.doneKs(c.cellId, rows)).size;
@@ -563,7 +571,7 @@ class Night {
     });
     if (bytes > 0) this.refuseUnlessFits(bytes);
     for (let i = 0; i < pending.length; i += 1) {
-      const slot = pending[i].filter((cell) => !before(cell));
+      const slot = pending[i];
       if (slot.length === 0) continue;
       const lanes = Math.max(1, ...slotList.map((s) => s.length));
       this.remainingS = secondsOf(pending.slice(i).flat()) / lanes;
@@ -651,7 +659,8 @@ class Night {
         child,
         log,
         startedAt: Date.now(),
-        deadline: Date.now() + cellDeadlineMs(cell, timings),
+        // Room for B's two waits a walk on top: a renderer that never settles is a finding.
+        deadline: Date.now() + cellDeadlineMs(cell, timings) + 2 * REST_WAIT_MS * cell.walks,
         exit: null,
       };
       child.on('exit', (code) => {
@@ -721,7 +730,7 @@ class Night {
         });
         if (state !== 'done')
           this.log(`cell ${r.cell.cellId} ${state}: ${error ?? 'ended at STOP'} (${r.log})`);
-        if (state !== 'stopped') this.history.push({ lane: r.cell.lane, state });
+        if (state !== 'stopped') this.history.push({ lane: r.cell.lane, arm: r.cell.arm, state });
         if (breaker(this.history, r.cell.lane) && !this.stoppedLanes.has(r.cell.lane)) {
           this.stoppedLanes.add(r.cell.lane);
           this.log(`lane ${r.cell.lane} stopped after three failures in a row`);
@@ -838,12 +847,13 @@ async function calibrate(night, manifest, timings) {
 async function runPlan(night, manifest, timings) {
   const groups = flags.dry ? dryGroups() : nightGroups();
   if (manifest.stages.night === undefined && !flags.dry) {
-    // Before any cell, calibration included, at the most lanes this machine fits; the check of
-    // the slots before they run repeats it at the lanes chosen.
+    // Before any cell, calibration included, at one lane (or the operator's): the longest the
+    // night can run, so a night the calibration slows does not stop on disk after it. The check
+    // of the slots before they run repeats it at the lanes chosen.
     const cells = nightCells(groups);
     const calibrating = flags.lanes === undefined && !existsSync(night.path('calibration.json'));
     const calibrationCells = calibrating ? CALIBRATION_COUNTS.reduce((s, n) => s + n, 0) : 0;
-    const fitLanes = Number(flags.lanes ?? Math.max(1, ...CALIBRATION_COUNTS.filter(fits)));
+    const fitLanes = Number(flags.lanes ?? 1);
     night.refuseUnlessFits(
       estimateDiskBytes({
         walks: cells.reduce((s, c) => s + c.walks, 0) + calibrationCells * CALIBRATION_WALKS,
@@ -937,6 +947,8 @@ async function runNight() {
     night.repair();
     night.log(`${stage} starts on ${night.sha} in ${dir}`);
     manifest.arms = night.build();
+    // Each start's builds, so a resume that built a different module is on record.
+    manifest.armsByStart = [...(manifest.armsByStart ?? []), manifest.arms];
     const hostLanes = Math.min(MAX_LANES, Math.floor((availableParallelism() - 2) / 3));
     const rest = pinning(hostLanes, cpuIds()).rest;
     // The runner keeps off the lanes' CPUs too.
@@ -1017,6 +1029,24 @@ function unpairedPhases(rows) {
     byWalk.set(key, [...(byWalk.get(key) ?? []), drawn]);
   }
   return [...byWalk].filter(([, drawn]) => new Set(drawn).size > 1).map(([key]) => key);
+}
+
+/** The dry run's bound on a key change's distance from its planned point (a 60 Hz frame is 16.7). */
+const KEY_FIRE_ERR_OK_MS = 10;
+
+/** The walks whose key phases or release point are not the ones their seeds give. */
+function unseeded(rows) {
+  return rows
+    .filter((r) => {
+      const at = { row_key: r.row_key, link: r.link, rate_hz: r.rate_hz, k: r.walk_k };
+      const phases = keyPhases(at, r.key_phases?.length ?? 0);
+      const releaseAt = mulberry32(seedOf('release', r.row_key, r.link, r.rate_hz, r.walk_k))();
+      return (
+        JSON.stringify(r.key_phases) !== JSON.stringify(phases) ||
+        (r.release_phase !== null && r.release_phase !== releaseAt)
+      );
+    })
+    .map((r) => `${r.cell}#${r.walk_k}`);
 }
 
 /** The frames of B's log, in every attempt of every cell, that did not decode. */
@@ -1151,6 +1181,7 @@ async function dryRun() {
       .map((r) => `${r.cell}#${r.walk_k}`),
     // A walk of one row, link, rate and k is the same walk in every arm.
     keyPhasesUnpaired: unpairedPhases(night),
+    keyPhasesUnseeded: unseeded(night),
     calibration: readJson(join(dir, 'calibration.json'))?.decision,
     sidecar: manifest.nights.map((n) => n.sidecar.sidecar_ok),
     timings: {
@@ -1177,6 +1208,9 @@ async function dryRun() {
     report.rowsWithoutKeyPhases === 0 &&
     report.replayNotOk.length === 0 &&
     report.keyPhasesUnpaired.length === 0 &&
+    report.keyPhasesUnseeded.length === 0 &&
+    // A key fired at once, its phase ignored, is up to a frame interval off its planned point.
+    report.keyFireErrMaxMs < KEY_FIRE_ERR_OK_MS &&
     report.wsDecodeErrors === 0 &&
     report.standsUnreconciled.length === 0 &&
     report.wsUpdatesMin > 0;

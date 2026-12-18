@@ -6,7 +6,6 @@ import {
   ARMS,
   breaker,
   cellDeadlineMs,
-  cellsOf,
   chooseLanes,
   nextWalk,
   nightCells,
@@ -19,7 +18,6 @@ import {
   scheduledCells,
   slots,
   summariseCalibration,
-  VARIANTS,
 } from './plan.mjs';
 import { familyFor } from './verdict.mjs';
 
@@ -47,7 +45,6 @@ const GROUP_FIELDS = [
 
 const near = (got, want, tol, msg) =>
   assert.ok(Math.abs(got - want) <= tol, `${msg ?? ''} got ${got}, want ${want} (± ${tol})`);
-const collapse = (xs) => xs.filter((x, i) => i === 0 || xs[i - 1] !== x);
 const linkRates = (groups) => new Set(groups.map((g) => `${g.link}@${g.rateHz}`));
 const cross = (links, rates) => new Set(links.flatMap((l) => rates.map((r) => `${l}@${r}`)));
 const sortedNum = (xs) => [...xs].sort((a, b) => a - b);
@@ -71,6 +68,11 @@ const variantGroup = (i) => ({
 });
 /** n three-variant groups that differ in rate, so every cell id differs. */
 const manyGroups = (n) => range(n).map(variantGroup);
+/** One cell per variant of each group, group by group, each with a unique cellId. */
+const variantCells = (groups) =>
+  groups.flatMap((g) =>
+    g.variants.map((variant) => ({ ...g, variant, cellId: `${g.id}.${variant}` })),
+  );
 
 // ---------- the arms ----------
 
@@ -148,17 +150,32 @@ test('nightGroups() has no pilot, agreement, mix or calibration group and no mix
   }
 });
 
-test("nightGroups' counts are fixed: an argument of cuts changes nothing [wr261204-z1b.1]", () => {
-  const cuts = ['no-agree', 'turn-100', 'stall-50', 'turn-60'];
-  assert.deepEqual(nightGroups({ cuts }), nightGroups());
-});
-
 // ---------- the night's cells ----------
 
 test('nightCells(nightGroups()) is 126 cells with unique ids [wr261204-z1b.1]', () => {
   const cells = nightCells(nightGroups());
   assert.equal(cells.length, 126);
   assert.equal(new Set(cells.map((c) => c.cellId)).size, 126);
+});
+
+test("a night cell id is safe characters, its group's id, a dot and its arm [wr261204-z1b.1]", () => {
+  const groups = nightGroups();
+  const cells = nightCells(groups);
+  assert.equal(cells.length, 126);
+  assert.equal(new Set(cells.map((c) => c.cellId)).size, 126);
+  for (const [n, c] of cells.entries()) {
+    assert.match(c.cellId, /^[A-Za-z0-9._-]+$/);
+    const groupPart = c.cellId.slice(0, c.cellId.lastIndexOf('.'));
+    assert.equal(c.cellId, `${groupPart}.${c.arm}`, c.cellId);
+    assert.equal(groupPart, groups[Math.floor(n / 3)].id, c.cellId);
+  }
+  for (const i of range(groups.length)) {
+    const parts = cells
+      .slice(3 * i, 3 * i + 3)
+      .map((c) => c.cellId.slice(0, c.cellId.lastIndexOf('.')));
+    assert.equal(new Set(parts).size, 1, `group ${i}`);
+  }
+  assert.equal(new Set(groups.map((g) => g.id)).size, 42);
 });
 
 test('every group runs its three cells in ARMS order, O, W1, W2, group by group [wr261204-z1b.1]', () => {
@@ -245,78 +262,10 @@ test("the night's scheduled cells feed verdict's familyFor without a throw [wr26
   assert.ok(family.length > 0);
 });
 
-// ---------- variants ----------
-
-test("wr261204-y4.2: VARIANTS are the plan's three builds", () => {
-  assert.deepEqual(VARIANTS, [
-    { name: 'P75', percentile: 75 },
-    { name: 'P90', percentile: 90 },
-    { name: 'P95', percentile: 95 },
-  ]);
-});
-
-// ---------- cells ----------
-
-test("wr261204-y4.2: cellsOf lists each group's variants in order, group by group", () => {
-  const groups = [variantGroup(0), { ...variantGroup(1), walks: 50, variants: ['P95'] }];
-  const cells = cellsOf(groups);
-  assert.equal(cells.length, 4);
-  assert.deepEqual(
-    collapse(cells.map((c) => c.id)),
-    groups.map((g) => g.id),
-  );
-  for (const g of groups) {
-    const mine = cells.filter((c) => c.id === g.id);
-    assert.deepEqual(
-      mine.map((c) => c.variant),
-      g.variants,
-      g.id,
-    );
-    for (const c of mine) {
-      assert.equal(c.percentile, Number(c.variant.slice(1)), c.cellId);
-      assert.equal(c.link, g.link);
-      assert.equal(c.walks, g.walks);
-    }
-  }
-});
-
-test("wr261204-y4.2: pass 2 runs a group's variants in the reverse order", () => {
-  const g = variantGroup(0);
-  assert.deepEqual(
-    cellsOf([g]).map((c) => c.variant),
-    ['P75', 'P90', 'P95'],
-  );
-  assert.deepEqual(
-    cellsOf([{ ...g, pass: 2 }]).map((c) => c.variant),
-    ['P95', 'P90', 'P75'],
-  );
-});
-
-test('wr261204-y4.2: a cell id joins its fields, is unique and uses a safe alphabet', () => {
-  const groups = [...manyGroups(4), { ...variantGroup(9), stall: 'held1' }];
-  const cells = cellsOf(groups);
-  for (const c of cells) {
-    const want = [
-      c.stage,
-      c.part,
-      c.link,
-      c.rateHz,
-      `p${c.pass}`,
-      c.split,
-      c.stall ?? 'nostall',
-      c.variant,
-    ];
-    assert.equal(c.cellId, want.join('.'));
-    assert.match(c.cellId, /^[A-Za-z0-9._-]+$/);
-  }
-  assert.ok(cells.some((c) => c.cellId.includes('.held1.')));
-  assert.equal(new Set(cells.map((c) => c.cellId)).size, 15);
-});
-
 // ---------- slots and lane rotation ----------
 
 test('wr261204-y4.2: slot s takes the next cells and place p runs in lane (p + s) mod lanes', () => {
-  const cells = cellsOf(manyGroups(4));
+  const cells = variantCells(manyGroups(4));
   const got = slots(cells, 4);
   assert.deepEqual(
     got.map((s) => s.length),
@@ -338,7 +287,7 @@ test('wr261204-y4.2: slot s takes the next cells and place p runs in lane (p + s
       [2, 2, 2, 2],
     ],
   );
-  const short = slots(cellsOf(manyGroups(3)).slice(0, 7), 3);
+  const short = slots(variantCells(manyGroups(3)).slice(0, 7), 3);
   assert.deepEqual(
     short.map((s) => s.map((c) => c.lane)),
     [[0, 1, 2], [1, 2, 0], [2]],
@@ -346,7 +295,7 @@ test('wr261204-y4.2: slot s takes the next cells and place p runs in lane (p + s
 });
 
 test('wr261204-y4.2: every cell is placed once, in order, with no lane twice in a slot', () => {
-  const cells = cellsOf(manyGroups(10));
+  const cells = variantCells(manyGroups(10));
   for (let lanes = 1; lanes <= 8; lanes += 1) {
     const got = slots(cells, lanes);
     assert.deepEqual(
@@ -363,7 +312,7 @@ test('wr261204-y4.2: every cell is placed once, in order, with no lane twice in 
 });
 
 test("wr261204-y4.2: in every slot the variants' counts differ by at most one", () => {
-  const cells = cellsOf(manyGroups(48));
+  const cells = variantCells(manyGroups(48));
   for (let lanes = 1; lanes <= 8; lanes += 1) {
     for (const [s, slot] of slots(cells, lanes).entries()) {
       const counts = ['P75', 'P90', 'P95'].map((v) => slot.filter((c) => c.variant === v).length);
@@ -376,7 +325,7 @@ test("wr261204-y4.2: in every slot the variants' counts differ by at most one", 
 });
 
 test('wr261204-y4.2: over the stage every variant runs in every lane', () => {
-  const cells = cellsOf(manyGroups(48));
+  const cells = variantCells(manyGroups(48));
   for (let lanes = 1; lanes <= 8; lanes += 1) {
     const placed = slots(cells, lanes).flat();
     for (const v of ['P75', 'P90', 'P95']) {
@@ -387,7 +336,7 @@ test('wr261204-y4.2: over the stage every variant runs in every lane', () => {
 });
 
 test('wr261204-y4.2: slots refuses a lane count that is not an integer of at least 1', () => {
-  const cells = cellsOf(manyGroups(2));
+  const cells = variantCells(manyGroups(2));
   for (const bad of [0, -1, 1.5, Number.NaN, '2'])
     assert.throws(() => slots(cells, bad), String(bad));
   assert.equal(slots(cells, 1).length, 6);
@@ -396,7 +345,7 @@ test('wr261204-y4.2: slots refuses a lane count that is not an integer of at lea
 // ---------- resume ----------
 
 test('wr261204-y4.2: pendingCells drops finished cells and empty slots and keeps the order', () => {
-  const list = slots(cellsOf(manyGroups(4)), 4);
+  const list = slots(variantCells(manyGroups(4)), 4);
   const finished = new Set([...list[0].map((c) => c.cellId), list[1][2].cellId]);
   assert.deepEqual(pendingCells(list, finished), [list[1].filter((_, i) => i !== 2), list[2]]);
   assert.deepEqual(pendingCells(list, new Set()), list);
@@ -662,7 +611,10 @@ test('wr261204-y4.3: chooseLanes uses the tolerances it is given, the share in p
 test("wr261204-y4.5: a cell's deadline is twice its planned walks and setup", () => {
   const cells = nightCells(nightGroups());
   const first = (pred) => cells.find(pred);
-  assert.equal(cellDeadlineMs(cellsOf([variantGroup(0)])[0], TIMINGS), 2 * (120 * 5 + 90) * 1000);
+  assert.equal(
+    cellDeadlineMs(variantCells([variantGroup(0)])[0], TIMINGS),
+    2 * (120 * 5 + 90) * 1000,
+  );
   assert.equal(
     cellDeadlineMs(
       first((c) => c.row_key === 'press'),
@@ -718,13 +670,118 @@ test('wr261204-y4.5: progressLine pads minutes and lets hours grow', () => {
   assert.match(progressLine({ ...base, elapsedMs: (10 * 60 + 3) * 60000 }), /(^|\D)10:03(\D|$)/);
 });
 
+/** A breaker history from [lane, state, arm] triples. */
+const laneHistory = (...xs) => xs.map(([lane, state, arm]) => ({ lane, arm, state }));
+
 test("wr261204-y4.5: breaker trips on a lane's last three cells failed or stalled, and only that lane", () => {
-  const h = (...xs) => xs.map(([lane, state]) => ({ lane, state }));
-  const tripped = h([0, 'failed'], [1, 'done'], [0, 'stalled'], [1, 'failed'], [0, 'failed']);
+  const h = laneHistory;
+  const tripped = h(
+    [0, 'failed', 'O'],
+    [1, 'done', 'O'],
+    [0, 'stalled', 'W1'],
+    [1, 'failed', 'W1'],
+    [0, 'failed', 'W2'],
+  );
   assert.equal(breaker(tripped, 0), true);
   assert.equal(breaker(tripped, 1), false);
-  assert.equal(breaker(h([0, 'failed'], [0, 'done'], [0, 'failed'], [0, 'failed']), 0), false);
-  assert.equal(breaker(h([0, 'failed'], [0, 'stalled']), 0), false);
-  assert.equal(breaker(h([0, 'failed'], [1, 'failed'], [0, 'failed'], [1, 'failed']), 0), false);
+  assert.equal(
+    breaker(h([0, 'failed', 'O'], [0, 'done', 'W1'], [0, 'failed', 'W2'], [0, 'failed', 'O']), 0),
+    false,
+  );
+  assert.equal(breaker(h([0, 'failed', 'O'], [0, 'stalled', 'W1']), 0), false);
+  assert.equal(
+    breaker(h([0, 'failed', 'O'], [1, 'failed', 'W1'], [0, 'failed', 'W2'], [1, 'failed', 'O']), 0),
+    false,
+  );
   assert.equal(breaker([], 0), false);
+});
+
+test('breaker does not trip on three failures of one arm in a lane [wr261204-z1b.1]', () => {
+  const h = laneHistory;
+  for (const arm of ARM_NAMES) {
+    assert.equal(
+      breaker(h([0, 'failed', arm], [0, 'stalled', arm], [0, 'failed', arm]), 0),
+      false,
+      arm,
+    );
+  }
+});
+
+test('breaker trips when a failure of another arm follows three of one arm [wr261204-z1b.1]', () => {
+  const h = laneHistory;
+  const three = [
+    [2, 'failed', 'W1'],
+    [2, 'failed', 'W1'],
+    [2, 'failed', 'W1'],
+  ];
+  assert.equal(breaker(h(...three), 2), false);
+  assert.equal(breaker(h(...three, [2, 'stalled', 'W2']), 2), true);
+  assert.equal(breaker(h(...three, [2, 'failed', 'O']), 2), true);
+});
+
+test('breaker looks at the arms of only the last three finished cells of the lane [wr261204-z1b.1]', () => {
+  const h = laneHistory;
+  // An older failure of another arm before three of one arm leaves the last three one arm.
+  assert.equal(
+    breaker(h([0, 'failed', 'W2'], [0, 'failed', 'O'], [0, 'failed', 'O'], [0, 'failed', 'O']), 0),
+    false,
+  );
+  // An older done before three failures of three arms does not count.
+  assert.equal(
+    breaker(h([0, 'done', 'O'], [0, 'failed', 'O'], [0, 'failed', 'W1'], [0, 'failed', 'W2']), 0),
+    true,
+  );
+});
+
+test('breaker trips on three failures of three arms and of two arms [wr261204-z1b.1]', () => {
+  const h = laneHistory;
+  assert.equal(breaker(h([1, 'failed', 'O'], [1, 'failed', 'W1'], [1, 'failed', 'W2']), 1), true);
+  assert.equal(breaker(h([1, 'failed', 'O'], [1, 'stalled', 'O'], [1, 'failed', 'W1']), 1), true);
+  assert.equal(breaker(h([1, 'stalled', 'W2'], [1, 'failed', 'O'], [1, 'failed', 'O']), 1), true);
+  assert.equal(breaker(h([1, 'failed', 'W1'], [1, 'failed', 'W2'], [1, 'failed', 'W1']), 1), true);
+});
+
+test('breaker does not trip with a done among the last three, mixed arms or not [wr261204-z1b.1]', () => {
+  const h = laneHistory;
+  for (const at of [0, 1, 2]) {
+    const entries = [
+      [0, 'failed', 'O'],
+      [0, 'failed', 'W1'],
+      [0, 'failed', 'W2'],
+    ];
+    entries[at] = [0, 'done', entries[at][2]];
+    assert.equal(breaker(h(...entries), 0), false, `done at ${at}`);
+  }
+});
+
+test('breaker does not trip on fewer than three entries of the lane [wr261204-z1b.1]', () => {
+  const h = laneHistory;
+  assert.equal(breaker(h([3, 'failed', 'O'], [3, 'failed', 'W1']), 3), false);
+  assert.equal(breaker(h([3, 'failed', 'O']), 3), false);
+  assert.equal(breaker([], 3), false);
+});
+
+test("breaker never counts another lane's entries or arms [wr261204-z1b.1]", () => {
+  const h = laneHistory;
+  // Lane 0 failed three times on arm O; lane 1's failures of other arms sit between them.
+  const oneArmHere = h(
+    [0, 'failed', 'O'],
+    [1, 'failed', 'W1'],
+    [0, 'failed', 'O'],
+    [1, 'failed', 'W2'],
+    [0, 'failed', 'O'],
+  );
+  assert.equal(breaker(oneArmHere, 0), false);
+  assert.equal(breaker(oneArmHere, 1), false);
+  // Lane 1's failures of three arms trip lane 1 and not lane 0, whose last cell is done.
+  const otherLaneFails = h(
+    [1, 'failed', 'O'],
+    [0, 'failed', 'O'],
+    [1, 'failed', 'W1'],
+    [0, 'failed', 'W1'],
+    [1, 'failed', 'W2'],
+    [0, 'done', 'W2'],
+  );
+  assert.equal(breaker(otherLaneFails, 1), true);
+  assert.equal(breaker(otherLaneFails, 0), false);
 });

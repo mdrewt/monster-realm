@@ -1,11 +1,13 @@
 // wslog.mjs: decodes B's logged WebSocket frames, turns their character rows into changes,
 // replays the page's Delta offline through ServerClock, checks the replay against the page's
-// recorded Delta and attributes B's stand-stills.
+// recorded Delta, aligns the replay to the drawn frames, builds B's steps from its own updates
+// and attributes B's stand-stills.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { brotliCompressSync } from 'node:zlib';
 import { ServerClock } from '../../client/src/net/serverClock.ts';
+import * as wslog from './wslog.mjs';
 import {
   attributeStands,
   characterChanges,
@@ -675,4 +677,206 @@ test('no stands give zero counts [wr261204-z1b.3]', () => {
     unattributed: 0,
     each: [],
   });
+});
+
+// B's steps from its own updates.
+
+/** The walker's own update at recv_ms, on tile (x, y), its slot starting at moveStarted. */
+const ownUpdate = (recv, x, y, moveStarted) => ({
+  recv_ms: recv,
+  row: { tile_x: x, tile_y: y, move_started_at_ms: moveStarted },
+});
+/** A walk east along row 3 from (0, 3) to (4, 3). */
+const eastPath = [0, 1, 2, 3, 4].map((x) => ({ x, y: 3 }));
+/** An offsetAt that records the times it is asked for and answers 10 t + 7. */
+function offsetRecorder() {
+  const calls = [];
+  const offsetAt = (t) => {
+    calls.push(t);
+    return t * 10 + 7;
+  };
+  return { calls, offsetAt };
+}
+
+test('stepsFromUpdates gives one step per update that reaches the next tile [wr261204-z1b.3]', () => {
+  const { calls, offsetAt } = offsetRecorder();
+  const updates = [
+    ownUpdate(100, 1, 3, 5000),
+    ownUpdate(320, 2, 3, 5200),
+    ownUpdate(510, 3, 3, 5400),
+  ];
+  const got = wslog.stepsFromUpdates({ updates, path: eastPath, stepMs: 200, offsetAt });
+  assert.deepEqual(got, [
+    stepAt([1, 3], 100, 5000, 1007),
+    stepAt([2, 3], 320, 5200, 3207),
+    stepAt([3, 3], 510, 5400, 5107),
+  ]);
+  assert.deepEqual(calls, [100, 320, 510]);
+});
+
+test('stepsFromUpdates gives two steps for an update two tiles ahead, the first one step earlier [wr261204-z1b.3]', () => {
+  const { calls, offsetAt } = offsetRecorder();
+  const updates = [ownUpdate(100, 1, 3, 5000), ownUpdate(600, 3, 3, 5500)];
+  const got = wslog.stepsFromUpdates({ updates, path: eastPath, stepMs: 250, offsetAt });
+  assert.deepEqual(got, [
+    stepAt([1, 3], 100, 5000, 1007),
+    stepAt([2, 3], 600, 5250, 6007),
+    stepAt([3, 3], 600, 5500, 6007),
+  ]);
+  assert.deepEqual(calls, [100, 600]);
+});
+
+test('stepsFromUpdates gives three back-to-back steps for a first update three tiles out [wr261204-z1b.3]', () => {
+  const { calls, offsetAt } = offsetRecorder();
+  const got = wslog.stepsFromUpdates({
+    updates: [ownUpdate(50, 3, 3, 9000)],
+    path: eastPath,
+    stepMs: 200,
+    offsetAt,
+  });
+  assert.deepEqual(got, [
+    stepAt([1, 3], 50, 8600, 507),
+    stepAt([2, 3], 50, 8800, 507),
+    stepAt([3, 3], 50, 9000, 507),
+  ]);
+  assert.deepEqual(calls, [50]);
+});
+
+test('stepsFromUpdates gives nothing for an update repeating the current tile [wr261204-z1b.3]', () => {
+  const { calls, offsetAt } = offsetRecorder();
+  const updates = [
+    ownUpdate(100, 1, 3, 5000),
+    ownUpdate(300, 1, 3, 5000),
+    ownUpdate(500, 2, 3, 5200),
+  ];
+  const got = wslog.stepsFromUpdates({ updates, path: eastPath, stepMs: 200, offsetAt });
+  assert.deepEqual(got, [stepAt([1, 3], 100, 5000, 1007), stepAt([2, 3], 500, 5200, 5007)]);
+  assert.deepEqual(calls, [100, 500]);
+});
+
+test('stepsFromUpdates gives nothing for an update back on an earlier tile and goes on from the furthest [wr261204-z1b.3]', () => {
+  const { calls, offsetAt } = offsetRecorder();
+  const updates = [
+    ownUpdate(100, 2, 3, 5200),
+    ownUpdate(300, 1, 3, 5400),
+    ownUpdate(500, 3, 3, 5600),
+  ];
+  const got = wslog.stepsFromUpdates({ updates, path: eastPath, stepMs: 200, offsetAt });
+  assert.deepEqual(got, [
+    stepAt([1, 3], 100, 5000, 1007),
+    stepAt([2, 3], 100, 5200, 1007),
+    stepAt([3, 3], 500, 5600, 5007),
+  ]);
+  assert.deepEqual(calls, [100, 500]);
+});
+
+test('stepsFromUpdates gives nothing for an update off the path or on the start tile [wr261204-z1b.3]', () => {
+  const { calls, offsetAt } = offsetRecorder();
+  const updates = [
+    ownUpdate(100, 9, 9, 4000),
+    ownUpdate(120, 3, 1, 4100),
+    ownUpdate(150, 0, 3, 4200),
+    ownUpdate(200, 1, 3, 5000),
+  ];
+  const got = wslog.stepsFromUpdates({ updates, path: eastPath, stepMs: 200, offsetAt });
+  assert.deepEqual(got, [stepAt([1, 3], 200, 5000, 2007)]);
+  assert.deepEqual(calls, [200]);
+});
+
+test('stepsFromUpdates of no updates is empty and asks for no offset [wr261204-z1b.3]', () => {
+  const { calls, offsetAt } = offsetRecorder();
+  assert.deepEqual(
+    wslog.stepsFromUpdates({ updates: [], path: eastPath, stepMs: 200, offsetAt }),
+    [],
+  );
+  assert.deepEqual(calls, []);
+});
+
+test('stepsFromUpdates matches a tile a reversing path revisits at its first index [wr261204-z1b.3]', () => {
+  const { calls, offsetAt } = offsetRecorder();
+  const outAndBack = [
+    { x: 0, y: 3 },
+    { x: 1, y: 3 },
+    { x: 2, y: 3 },
+    { x: 1, y: 3 },
+    { x: 0, y: 3 },
+  ];
+  const updates = [
+    ownUpdate(100, 1, 3, 5000),
+    ownUpdate(300, 2, 3, 5200),
+    ownUpdate(500, 1, 3, 5400),
+  ];
+  const got = wslog.stepsFromUpdates({ updates, path: outAndBack, stepMs: 200, offsetAt });
+  assert.deepEqual(got, [stepAt([1, 3], 100, 5000, 1007), stepAt([2, 3], 300, 5200, 3007)]);
+  assert.deepEqual(calls, [100, 300]);
+});
+
+// Aligning the replay to the frames the page drew.
+
+/** A replayed read carrying its delta and a marker field. */
+const replayRead = (delta, t) => ({ delta, t, frameMs: 16 });
+/** The aligned list holds exactly the given objects, in order. */
+function assertSameElements(got, want) {
+  assert.equal(got.length, want.length);
+  want.forEach((w, i) => {
+    assert.equal(got[i], w, `element ${i}`);
+  });
+}
+
+test('alignReplay keeps reads[0] at frame 0 [wr261204-z1b.3]', () => {
+  const a = replayRead(90, 0);
+  const b = replayRead(10, 16);
+  assertSameElements(wslog.alignReplay([a], [0]), [a]);
+  assertSameElements(wslog.alignReplay([a, b], [10, 10]), [a, b]);
+});
+
+test('alignReplay takes the read before when it is strictly nearer the recorded Delta [wr261204-z1b.3]', () => {
+  const a = replayRead(10, 0);
+  const b = replayRead(30, 16);
+  assertSameElements(wslog.alignReplay([a, b], [10, 19]), [a, a]);
+});
+
+test('alignReplay keeps reads[i] when both reads are equally near [wr261204-z1b.3]', () => {
+  const a = replayRead(10, 0);
+  const b = replayRead(30, 16);
+  assertSameElements(wslog.alignReplay([a, b], [10, 20]), [a, b]);
+  assertSameElements(wslog.alignReplay([a, b], [10, 21]), [a, b]);
+});
+
+test('alignReplay takes the read before over a null read [wr261204-z1b.3]', () => {
+  const a = replayRead(10, 0);
+  const b = replayRead(null, 16);
+  assertSameElements(wslog.alignReplay([a, b], [10, 500]), [a, a]);
+});
+
+test('alignReplay never prefers a null read before over a number [wr261204-z1b.3]', () => {
+  const a = replayRead(null, 0);
+  const b = replayRead(1000, 16);
+  assertSameElements(wslog.alignReplay([a, b], [0, 0]), [a, b]);
+});
+
+test('alignReplay keeps reads[i] when neither read is a number [wr261204-z1b.3]', () => {
+  const a = replayRead(null, 0);
+  const b = replayRead(null, 16);
+  assertSameElements(wslog.alignReplay([a, b], [0, 0]), [a, b]);
+  const text = replayRead('10', 0);
+  const far = replayRead(500, 16);
+  assertSameElements(wslog.alignReplay([text, far], [0, 10]), [text, far]);
+});
+
+test('alignReplay keeps reads[i] when the recorded Delta is not a number [wr261204-z1b.3]', () => {
+  const a = replayRead(5, 0);
+  const b = replayRead(500, 16);
+  assertSameElements(wslog.alignReplay([a, b], [5, null]), [a, b]);
+});
+
+test('alignReplay compares each frame with the original read before, not the aligned one [wr261204-z1b.3]', () => {
+  const a = replayRead(0, 0);
+  const b = replayRead(10, 16);
+  const c = replayRead(20, 32);
+  assertSameElements(wslog.alignReplay([a, b, c], [0, 1, 13]), [a, a, b]);
+});
+
+test('alignReplay of no reads is empty [wr261204-z1b.3]', () => {
+  assert.deepEqual(wslog.alignReplay([], []), []);
 });

@@ -1,17 +1,14 @@
-// stats.mjs: nearest-rank percentiles, exact one-sided bounds and the paired bootstrap the
-// experiment's stage-2 rules and reports use.
+// stats.mjs: nearest-rank percentiles, exact one-sided bounds, Holm's adjustment and the
+// cluster bootstrap the experiment's rules and reports use.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { mulberry32 } from './rng.mjs';
 import {
-  bootstrapPercentileDiff,
   clusterBootstrap,
   cpLower,
   cpUpper,
   holm,
   median,
-  pairedPoissonUpper,
-  pairedRateUpper,
   percentile,
   poissonLower,
   poissonUpper,
@@ -182,123 +179,6 @@ test('wr261204-y4.4: poissonUpper and poissonLower solve their defining tail equ
     near(1 - poissonCdf(x - 1, lo), 1 - conf, 1e-7, `lower ${x}`);
     assert.ok(lo < x && x < hi, `x ${x} between ${lo} and ${hi}`);
   }
-});
-
-// ---------- paired differences ----------
-
-test('wr261204-y4.4: pairedRateUpper with no discordant walk in 800 is about 0.46 per 100', () => {
-  near(pairedRateUpper({ b: 0, c: 0, n: 800 }), 1 - 0.025 ** (1 / 800), 1e-9);
-  near(pairedRateUpper({ b: 0, c: 0, n: 800, conf: 0.975 }), 0.0046, 1e-4);
-});
-
-test('wr261204-y4.4: pairedRateUpper is the upper bound of b less the lower bound of c', () => {
-  const got = pairedRateUpper({ b: 2, c: 5, n: 100 });
-  near(got, cpUpper(2, 100, 0.975) - cpLower(5, 100, 0.975), 1e-12);
-  // Swapping who had the events lowers the upper end: the variant's own events count against it.
-  assert.ok(pairedRateUpper({ b: 5, c: 2, n: 100 }) > got);
-  near(
-    pairedRateUpper({ b: 1, c: 0, n: 50, conf: 0.9 }),
-    cpUpper(1, 50, 0.9) - cpLower(0, 50, 0.9),
-    1e-12,
-  );
-});
-
-test('wr261204-y4.4: pairedPoissonUpper with no events over 1403 tiles is 0.263 per 100 tiles', () => {
-  near(pairedPoissonUpper({ x: 0, y: 0, exposure: 1403 }), -Math.log(0.025) / 1403, 1e-12);
-  near(pairedPoissonUpper({ x: 0, y: 0, exposure: 1403 }) * 100, 0.263, 5e-4);
-});
-
-test('wr261204-y4.4: pairedPoissonUpper divides the difference of the two bounds by the exposure', () => {
-  near(
-    pairedPoissonUpper({ x: 3, y: 1, exposure: 500 }),
-    (poissonUpper(3, 0.975) - poissonLower(1, 0.975)) / 500,
-    1e-12,
-  );
-  near(
-    pairedPoissonUpper({ x: 2, y: 4, exposure: 250, conf: 0.9 }),
-    (poissonUpper(2, 0.9) - poissonLower(4, 0.9)) / 250,
-    1e-12,
-  );
-});
-
-// ---------- bootstrap ----------
-
-/** Pairs [a, b] where a varies widely and b is a fixed shift of it. */
-const shifted = (shift) =>
-  Array.from({ length: 60 }, (_, i) => [(i * 37) % 101, ((i * 37) % 101) - shift]);
-
-test('wr261204-y4.4: bootstrapPercentileDiff of identical columns is zero with a zero interval', () => {
-  assert.deepEqual(bootstrapPercentileDiff(shifted(0), { seed: 11 }), { diff: 0, lo: 0, hi: 0 });
-});
-
-test('wr261204-y4.4: bootstrapPercentileDiff of a column shifted by 10 is exactly 10 in every resample', () => {
-  assert.deepEqual(bootstrapPercentileDiff(shifted(10), { seed: 3 }), { diff: 10, lo: 10, hi: 10 });
-  assert.deepEqual(bootstrapPercentileDiff(shifted(-4), { seed: 3, p: 50 }), {
-    diff: -4,
-    lo: -4,
-    hi: -4,
-  });
-});
-
-test('wr261204-y4.4: bootstrapPercentileDiff diff is the nearest-rank difference at p', () => {
-  // a = 1..20, b = 2a in another order: p95 is the 19th value, p50 the 10th.
-  const pairs = Array.from({ length: 20 }, (_, i) => [i + 1, 2 * (((i * 7) % 20) + 1)]);
-  assert.equal(bootstrapPercentileDiff(pairs, { seed: 1 }).diff, 19 - 38);
-  assert.equal(bootstrapPercentileDiff(pairs, { seed: 1, p: 50 }).diff, 10 - 20);
-});
-
-test('wr261204-y4.4: bootstrapPercentileDiff resamples: the interval spreads around a varied p95', () => {
-  // a = 1..100 against a zero column: p95 is 95; resampled p95s vary within 1..100.
-  const pairs = Array.from({ length: 100 }, (_, i) => [i + 1, 0]);
-  const got = bootstrapPercentileDiff(pairs, { seed: 7 });
-  assert.equal(got.diff, 95);
-  assert.ok(got.lo < got.hi, JSON.stringify(got));
-  assert.ok(got.lo <= 95 && got.hi >= 95, JSON.stringify(got));
-  assert.ok(got.lo >= 1 && got.hi <= 100, JSON.stringify(got));
-});
-
-test('wr261204-y4.4: bootstrapPercentileDiff is reproducible from its seed and orders lo before hi', () => {
-  const pairs = Array.from({ length: 80 }, (_, i) => [(i * 53) % 97, (i * 29) % 89]);
-  for (const seed of [0, 1, 42, 4294967295]) {
-    const a = bootstrapPercentileDiff(pairs, { seed, resamples: 500 });
-    const b = bootstrapPercentileDiff(pairs, { seed, resamples: 500 });
-    assert.deepEqual(a, b, `seed ${seed}`);
-    assert.ok(a.lo <= a.hi, `seed ${seed}: ${JSON.stringify(a)}`);
-  }
-});
-
-test('wr261204-y4.4: bootstrapPercentileDiff lo and hi are the 2.5th and 97.5th percentiles of the resampled differences', () => {
-  const pairs = Array.from({ length: 80 }, (_, i) => [((i * 37) % 101) * 3, (i * 53) % 97]);
-  const seed = 9;
-  const resamples = 400;
-  // The documented resampling: sample[i] = pairs[floor(next() * n)] from mulberry32(seed).
-  const next = mulberry32(seed);
-  const diffs = [];
-  for (let r = 0; r < resamples; r += 1) {
-    const sample = pairs.map(() => pairs[Math.floor(next() * pairs.length)]);
-    diffs.push(
-      percentile(
-        sample.map((x) => x[0]),
-        95,
-      ) -
-        percentile(
-          sample.map((x) => x[1]),
-          95,
-        ),
-    );
-  }
-  // The data must tell the 97.5th from the 95th and the 2.5th from the 5th.
-  assert.notEqual(percentile(diffs, 97.5), percentile(diffs, 95));
-  assert.notEqual(percentile(diffs, 2.5), percentile(diffs, 5));
-  const got = bootstrapPercentileDiff(pairs, { seed, resamples });
-  assert.equal(got.lo, percentile(diffs, 2.5));
-  assert.equal(got.hi, percentile(diffs, 97.5));
-  assert.ok(got.lo < got.hi, JSON.stringify(got));
-});
-
-test('wr261204-y4.4: bootstrapPercentileDiff refuses no pairs', () => {
-  assert.throws(() => bootstrapPercentileDiff([], { seed: 1 }));
-  assert.deepEqual(bootstrapPercentileDiff([[5, 2]], { seed: 1 }), { diff: 3, lo: 3, hi: 3 });
 });
 
 // ---------- Holm ----------
