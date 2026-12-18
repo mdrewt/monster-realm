@@ -195,6 +195,12 @@ export function verdict(records, family, cells, { seed }) {
   }
   for (const r of records) {
     if (!ARMS.includes(r.arm)) throw new Error(`a record's arm ${r.arm} is not O, W1 or W2`);
+    if (typeof r.cell?.row_key !== 'string') {
+      throw new Error(`a ${r.arm} record has no cell with a row_key`);
+    }
+    if (typeof r.measures !== 'object' || r.measures === null || Array.isArray(r.measures)) {
+      throw new Error(`a ${r.arm} record's measures are not an object`);
+    }
     if (typeof r.pair !== 'string') throw new Error(`a ${r.arm} record's pair is not a string`);
     if (r.cluster === undefined || r.cluster === null) {
       throw new Error(`a ${r.arm} record of pair ${r.pair} has no cluster`);
@@ -275,7 +281,7 @@ export function verdict(records, family, cells, { seed }) {
     const paired = [];
     for (const k of keys) {
       const pairs = pairsIn(k, measure, comparator);
-      paired.push(...pairs);
+      for (const p of pairs) paired.push(p);
       const clusters = new Map();
       for (const p of pairs) {
         if (!clusters.has(p.cluster)) clusters.set(p.cluster, []);
@@ -386,7 +392,9 @@ export function verdict(records, family, cells, { seed }) {
     );
     for (const m of MEASURES.filter((x) => measuresRead.has(x))) {
       const comparators = new Set(reads.filter((x) => x[2] === k && x[1] === m).map((x) => x[3]));
+      // The withdrawal's start is left out: its absence (no withdrawal to time) is the good outcome.
       const w2Absent =
+        m !== 'withdraw_start_ms' &&
         arms.W2.length > 0 &&
         !arms.W2.some((r) => applies(r, m)) &&
         [...comparators].some((cmp) => arms[cmp].some((r) => applies(r, m)));
@@ -419,8 +427,12 @@ export function verdict(records, family, cells, { seed }) {
         ...new Set(reads.filter((x) => x[2] === k && x[1] === m).map((x) => x[3])),
       ];
       if (comparators.length === 0) continue;
+      const used = new Set(['W2', ...comparators]);
       const hidden = lacking.some(
-        (l) => keyOf(l.cell) === k && (l.measure === null || l.measure === m),
+        (l) =>
+          keyOf(l.cell) === k &&
+          (l.measure === null || l.measure === m) &&
+          l.arms.some((a) => used.has(a)),
       );
       if (hidden) continue;
       if (comparators.some((cmp) => pairsIn(k, m, cmp).length === 0))
@@ -470,13 +482,8 @@ export function verdict(records, family, cells, { seed }) {
     }
   }
   // A scheduled cell no comparison and no bound reads: W2 is favoured only when there is none.
-  const unread = cells.filter(
-    (c) =>
-      !ruleReads('a', keyOf(c), null) &&
-      !ruleReads('b', keyOf(c), null) &&
-      !ruleReads('c', keyOf(c), null) &&
-      !ruleReads('d', keyOf(c), null),
-  );
+  const readCells = new Set([...reads, ...boundReads].map((x) => x[2]));
+  const unread = cells.filter((c) => !readCells.has(keyOf(c)));
   return {
     favoured:
       rules.a && rules.b && rules.c && rules.d && uncovered.length === 0 && unread.length === 0,

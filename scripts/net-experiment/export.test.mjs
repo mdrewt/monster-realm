@@ -452,19 +452,110 @@ test('a refused answer still exports every hour and query after it [wr261204-z1a
   assert.deepEqual(log.removed, []);
 });
 
-test('a get that rejects still exports every hour and query after it [wr261204-z1a.3]', async () => {
+test('a get that rejects asks for no later hour or query and opens no file [wr261204-z1a.3]', async () => {
   const log = await exportWithFirstGetFailing(() => {
     throw new Error('the socket hung up');
   });
   assert.ok(log.error instanceof Error);
   assert.ok(log.error.message.includes('the socket hung up'), log.error.message);
-  assert.equal(log.gets, 4);
-  assert.deepEqual(log.opened, AFTER_FIRST);
-  assert.deepEqual(
-    log.sinks.map((s) => s.text()),
-    ['body-1', 'body-2', 'body-3'],
-  );
+  assert.ok(log.error.message.includes('skipped'), log.error.message);
+  assert.equal(log.gets, 1);
+  assert.deepEqual(log.opened, []);
   assert.deepEqual(log.removed, []);
+});
+
+test('a get that times out skips the rest and the rejection names its stamp, query and message [wr261204-z1a.3]', async () => {
+  const log = await exportWithFirstGetFailing(() => {
+    throw new DOMException('the sidecar took too long', 'TimeoutError');
+  });
+  assert.ok(log.error instanceof Error);
+  for (const part of ['2026-12-14T000000.000Z', 'a', 'the sidecar took too long', 'skipped']) {
+    assert.ok(log.error.message.includes(part), `${part} missing from: ${log.error.message}`);
+  }
+  assert.equal(log.gets, 1);
+  assert.deepEqual(log.opened, []);
+});
+
+test('the rejection after a get rejects counts the files it skipped [wr261204-z1a.3]', async () => {
+  const from = Date.UTC(2026, 11, 14, 0, 0, 0);
+  let gets = 0;
+  let caught = null;
+  try {
+    await exportSidecar({
+      get: async () => {
+        gets++;
+        throw new Error('the network is down');
+      },
+      base: BASE,
+      queries: { a: 'qa' },
+      from,
+      to: from + 3 * HOUR_MS,
+      open: () => collectingSink(),
+    });
+  } catch (e) {
+    caught = e;
+  }
+  assert.equal(gets, 1);
+  assert.ok(caught instanceof Error);
+  const m = caught.message;
+  assert.ok(m.includes('the network is down'), m);
+  assert.ok(m.includes('skipped'), m);
+  // Three one-hour windows of one query: the first rejects, two are skipped.
+  assert.match(m, /\b2\b/);
+});
+
+test('a get that rejects after a written hour keeps that file and skips the next [wr261204-z1a.3]', async () => {
+  const from = Date.UTC(2026, 11, 14, 0, 0, 0);
+  let served = 0;
+  const sinks = [];
+  let caught = null;
+  try {
+    await exportSidecar({
+      get: async () => {
+        const i = served++;
+        if (i === 1) throw new Error('the connection reset');
+        return new Response(`body-${i}`);
+      },
+      base: BASE,
+      queries: { a: 'qa' },
+      from,
+      to: from + 3 * HOUR_MS,
+      open: () => {
+        const sink = collectingSink();
+        sinks.push(sink);
+        return sink;
+      },
+    });
+  } catch (e) {
+    caught = e;
+  }
+  assert.equal(served, 2);
+  assert.deepEqual(
+    sinks.map((s) => s.text()),
+    ['body-0'],
+  );
+  assert.equal(sinks[0].finishedWriting, true);
+  assert.ok(caught instanceof Error);
+  assert.ok(caught.message.includes('2026-12-14T010000.000Z'), caught.message);
+  assert.ok(caught.message.includes('the connection reset'), caught.message);
+  assert.ok(caught.message.includes('skipped'), caught.message);
+});
+
+test('a get that rejects with a string names that string in the rejection [wr261204-z1a.3]', async () => {
+  const from = Date.UTC(2026, 11, 14, 0, 0, 0);
+  await assert.rejects(
+    exportSidecar({
+      get: async () => {
+        throw 'boom';
+      },
+      base: BASE,
+      queries: { a: 'qa' },
+      from,
+      to: from + HOUR_MS,
+      open: () => collectingSink(),
+    }),
+    (e) => e instanceof Error && e.message.includes('boom'),
+  );
 });
 
 test('the rejection names every failed stamp and query with its own message in the order attempted [wr261204-z1a.3]', async () => {
@@ -477,9 +568,9 @@ test('the rejection names every failed stamp and query with its own message in t
     await exportSidecar({
       get: async () => {
         const i = served++;
-        if (i === 1) throw new Error('the beta connection reset');
-        if (i === 2) return new Response(breakingBody(streamErr));
-        if (i === 3) return new Response('boom', { status: 502 });
+        if (i === 0) return new Response(breakingBody(streamErr));
+        if (i === 1) return new Response('boom', { status: 502 });
+        if (i === 2) throw new Error('the alpha connection reset');
         return new Response(`body-${i}`);
       },
       base: BASE,
@@ -494,8 +585,9 @@ test('the rejection names every failed stamp and query with its own message in t
   } catch (e) {
     caught = e;
   }
-  assert.equal(served, 4);
-  assert.deepEqual(removed, [{ stamp: '2026-12-14T010000.000Z', name: 'alpha' }]);
+  // The rejected get at hour 1, query alpha, skips hour 1, query beta.
+  assert.equal(served, 3);
+  assert.deepEqual(removed, [{ stamp: '2026-12-14T000000.000Z', name: 'alpha' }]);
   assert.ok(caught instanceof Error);
   const m = caught.message;
   for (const part of [
@@ -503,18 +595,19 @@ test('the rejection names every failed stamp and query with its own message in t
     '2026-12-14T010000.000Z',
     'alpha',
     'beta',
-    'the beta connection reset',
     'the alpha body broke',
     '502',
+    'the alpha connection reset',
+    'skipped',
   ]) {
     assert.ok(m.includes(part), `${part} missing from: ${m}`);
   }
-  const first = m.indexOf('the beta connection reset');
-  const second = m.indexOf('the alpha body broke');
-  const third = m.indexOf('502', second);
+  const first = m.indexOf('the alpha body broke');
+  const second = m.indexOf('502', first);
+  const third = m.indexOf('the alpha connection reset');
   assert.ok(first < second, m);
   assert.ok(second < third, m);
-  assert.ok(m.indexOf('2026-12-14T010000.000Z') > first, m);
+  assert.ok(m.indexOf('2026-12-14T010000.000Z') > second, m);
 });
 
 test('a failed hour whose remove also rejects names both and the next hour is still written [wr261204-z1a.3]', async () => {

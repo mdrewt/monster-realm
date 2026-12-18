@@ -362,8 +362,8 @@ When stage 1 ends the runner computes stage 2 from the pilot's rows, writes it t
 - **Disk.** The runner refuses to start cells whose estimated disk use would leave less than 5 GiB
   free (`scripts/net-experiment/disk.mjs`). A new stage 1 is checked before calibration: the uncut
   plan, the calibration's cells, and samples and export hours to `--max-hours`, the length the cuts
-  fit the stage to (about 16.6 GB at the default 8.5 hours, 11.2 GB without the sidecar); the dry run skips this check. Each
-  stage's remaining slots are checked again before their first cell, a slot lasting as long as its
+  fit the stage to (about 16.6 GB at the default 8.5 hours, 11.2 GB without the sidecar); the dry
+  run skips this check. Each stage's remaining slots are checked again before their first cell, a slot lasting as long as its
   longest cell, with the export hours of those slots only; nothing left to run is not checked.
   Before each slot the runner checks for 5 GiB free and stops with a message under it. The estimate
   counts a walk's frames at about 28 KB, the host's data directory at about 11 MB a cell, a sample of the
@@ -373,8 +373,10 @@ When stage 1 ends the runner computes stage 2 from the pilot's rows, writes it t
 - **Sidecar export.** At the end the runner exports the sidecar's samples an hour at a time, each
   response streamed to its file (`scripts/net-experiment/export.mjs`), so no hour is held as one
   string. Each hour's query ends 1 ms before the next hour starts, as a range query includes both
-  ends. A file whose export fails is removed and the export goes on to the next; the failures are
-  logged together at the end.
+  ends. A file whose stream fails is removed and the export goes on to the next, as it does after
+  a refused answer; a query the sidecar does not answer at all (a network failure or the 600 s
+  timeout) ends the export, the files after it skipped. The failures are logged together at the
+  end.
 
 ## The run directory
 
@@ -533,8 +535,9 @@ Readings the criteria leave open:
 - A measure lacks in an arm when every walk of the cell the measure applies to is flagged; walks it
   does not apply to (an encounter walk with no battle) are left out of that count, so an arm with
   none valued and some flagged lacks rather than leaving the cell unpaired. A measure that applies
-  in a comparator's walks of a cell and in none of W2's lacks in W2. (Operator rulings of
-  2026-12-17 in harness spec `wr261204-z1`.)
+  in a comparator's walks of a cell and in none of W2's lacks in W2, save `withdraw_start_ms`,
+  whose absence (no withdrawal to time) is the good outcome. (Operator rulings of 2026-12-17 in
+  harness spec `wr261204-z1`.)
 - `unread` lists each scheduled cell no comparison and no bound reads (a crowd cell off `local`, a
   stall row on another link), and W2 is not favoured while it has any.
 - The verdict favours W2 only when each rule reads something at 60 Hz and at 30 Hz, a comparison
@@ -543,15 +546,17 @@ Readings the criteria leave open:
 - Comparisons and bounds allow 1e-9 for floating-point rounding: a bound is met within it, "below
   zero" is below -1e-9, (b)'s 10 ms against W1 is met within it, and a resample counts as at or
   below zero within it.
-- A record is refused when its arm is not O, W1 or W2, its `pair` is not a string, its `cluster`
+- A record is refused when its arm is not O, W1 or W2, it has no cell with a string `row_key`, its
+  measures are not an object, its `pair` is not a string, its `cluster`
   is missing or (outside the crowd rows) not its `pair`, its measures are not exactly the eight, a
   measure's `applies` is not a boolean, an applying measure's value is neither a finite number nor
   null, or a stall record's `withdraw_px` does not apply (it applies always). A cell is refused
   when it is listed twice, its `row_key` is not one of the rows, its link not one of the six, or
   its rate not 60 or 30 Hz.
 - (a)'s even-link bound is checked per cell, not pooled over a link's rows.
-- A record whose cell the plan does not schedule is left out.
-- `unpaired` lists a cell and measure once, whichever comparator it has no pair against.
+- A record whose cell the plan does not schedule is left out, after the record checks above.
+- `unpaired` lists a cell and measure once, whichever comparator it has no pair against, unless
+  `lacking` names that cell (or that measure there) in W2 or that comparator.
 
 ### The model figures
 

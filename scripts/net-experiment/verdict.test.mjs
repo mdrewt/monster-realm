@@ -1059,7 +1059,7 @@ test('B6 on c100 is the mean of walks with different shares [wr261204-z1a.1]', (
   assert.equal(over.rules.d, false);
 });
 
-// ---------- lacking reads through the arm a rule reads ----------
+// ---------- lacking reads through the arms a rule compares ----------
 
 test('O flagged throughout for a measure only B1 reads lacks and fails (a) [wr261204-z1a.1]', () => {
   const out = run(
@@ -1160,7 +1160,7 @@ test('a measure applying to no walk of an arm does not lack and leaves the cell 
   assert.deepEqual(out.unpaired, [{ cell: ENC, measure: 'lead_outside' }]);
 });
 
-test('unpaired leaves out a cell and measure lacking in an arm no comparison of it reads [wr261204-z1a.1]', () => {
+test('unpaired names a crowd cell with no W2-W1 pair while O, which (d) does not compare, lacks it [wr261204-z1a.1]', () => {
   const set = (a, _key, _i, m) => {
     if (m !== 'recoils_3px') return KEEP;
     if (a === 'O') return null;
@@ -1169,8 +1169,50 @@ test('unpaired leaves out a cell and measure lacking in an arm no comparison of 
   };
   const out = run([CROWD1], build([CROWD1], { set }));
   assert.deepEqual(out.lacking, [{ cell: CROWD1, measure: 'recoils_3px', arms: ['O'] }]);
-  assert.deepEqual(out.unpaired, []);
+  assert.deepEqual(out.unpaired, [{ cell: CROWD1, measure: 'recoils_3px' }]);
   assert.equal(out.rules.d, true);
+});
+
+test('unpaired names a crowd cell missing in O when W1 has no recoil to pair [wr261204-z1a.1]', () => {
+  const out = run(
+    [CROWD1],
+    build([CROWD1], {
+      drop: (a) => a === 'O',
+      set: (a, _key, _i, m) => (a === 'W1' && m === 'recoils_3px' ? OFF : KEEP),
+    }),
+  );
+  assert.deepEqual(out.lacking, [{ cell: CROWD1, measure: null, arms: ['O'] }]);
+  assert.deepEqual(out.unpaired, [{ cell: CROWD1, measure: 'recoils_3px' }]);
+});
+
+test('unpaired leaves out a crowd measure W1, the (d) comparator, lacks [wr261204-z1a.1]', () => {
+  const out = run([CROWD1], build([CROWD1], { set: setOne('W1', CROWD1, 'recoils_3px', null) }));
+  assert.deepEqual(out.lacking, [{ cell: CROWD1, measure: 'recoils_3px', arms: ['W1'] }]);
+  assert.deepEqual(out.unpaired, []);
+});
+
+test('unpaired leaves out a crowd measure W2 lacks [wr261204-z1a.1]', () => {
+  const out = run([CROWD1], build([CROWD1], { set: setOne('W2', CROWD1, 'recoils_3px', null) }));
+  assert.deepEqual(out.lacking, [{ cell: CROWD1, measure: 'recoils_3px', arms: ['W2'] }]);
+  assert.deepEqual(out.unpaired, []);
+});
+
+test('unpaired names a measure with no pair when the arm lacks only another measure of the cell [wr261204-z1a.1]', () => {
+  const set = (a, _key, _i, m) => {
+    if (a !== 'W1') return KEEP;
+    if (m === 'excess_stand') return null;
+    if (m === 'recoils_3px') return OFF;
+    return KEEP;
+  };
+  const out = run([CROWD1], build([CROWD1], { set }));
+  assert.deepEqual(out.lacking, [{ cell: CROWD1, measure: 'excess_stand', arms: ['W1'] }]);
+  assert.deepEqual(out.unpaired, [{ cell: CROWD1, measure: 'recoils_3px' }]);
+});
+
+test('unpaired leaves out an even turn recoil O lacks, since (c) compares O [wr261204-z1a.1]', () => {
+  const out = run(FAV_CELLS, build(FAV_CELLS, { set: setOne('O', TURN_L60, 'recoils_3px', null) }));
+  assert.deepEqual(out.lacking, [{ cell: TURN_L60, measure: 'recoils_3px', arms: ['O'] }]);
+  assert.deepEqual(out.unpaired, []);
 });
 
 // ---------- coverage at both rates ----------
@@ -1773,6 +1815,68 @@ test('verdict refuses a record in an unscheduled cell whose measures lack a key 
   assert.throws(() => run(FAV_CELLS, [...build(FAV_CELLS), ...stray]), /measure/);
 });
 
+/** An Error, not a TypeError, whose message matches `word`. */
+const refusedNaming = (word) => (e) =>
+  e instanceof Error && !(e instanceof TypeError) && word.test(e.message);
+
+test('verdict refuses a record with no cell by a message naming the cell [wr261204-z1a.1]', () => {
+  for (const missing of ['deleted', null, undefined]) {
+    const records = withRecord(FAV_CELLS, PRESS_L60, (r) => {
+      if (missing === 'deleted') delete r.cell;
+      else r.cell = missing;
+    });
+    assert.throws(() => run(FAV_CELLS, records), refusedNaming(/cell/), String(missing));
+  }
+});
+
+test('verdict refuses a record whose row_key is not a string by a message naming the cell [wr261204-z1a.1]', () => {
+  for (const row_key of [5, null, undefined, ['press'], {}]) {
+    const records = withRecord(FAV_CELLS, PRESS_L60, (r) => {
+      r.cell = { ...r.cell, row_key };
+    });
+    assert.throws(
+      () => run(FAV_CELLS, records),
+      refusedNaming(/cell/),
+      `row_key ${JSON.stringify(row_key)}`,
+    );
+  }
+});
+
+test('verdict refuses a record in an unscheduled cell whose row_key is not a string [wr261204-z1a.1]', () => {
+  const stray = build([STRAY]);
+  const r = stray.find((x) => x.arm === 'O');
+  r.cell = { ...r.cell, row_key: 7 };
+  assert.throws(() => run(FAV_CELLS, [...build(FAV_CELLS), ...stray]), refusedNaming(/cell/));
+});
+
+test('verdict refuses a record whose measures are not an object by a message naming the measures [wr261204-z1a.1]', () => {
+  for (const measures of ['deleted', null, undefined, []]) {
+    const records = withRecord(FAV_CELLS, PRESS_L60, (r) => {
+      if (measures === 'deleted') delete r.measures;
+      else r.measures = measures;
+    });
+    assert.throws(
+      () => run(FAV_CELLS, records),
+      refusedNaming(/measure/),
+      `measures ${JSON.stringify(measures)}`,
+    );
+  }
+});
+
+test('verdict refuses a record in an unscheduled cell whose measures are not an object [wr261204-z1a.1]', () => {
+  for (const measures of ['deleted', null, []]) {
+    const stray = build([STRAY]);
+    const r = stray.find((x) => x.arm === 'W1');
+    if (measures === 'deleted') delete r.measures;
+    else r.measures = measures;
+    assert.throws(
+      () => run(FAV_CELLS, [...build(FAV_CELLS), ...stray]),
+      refusedNaming(/measure/),
+      `measures ${JSON.stringify(measures)}`,
+    );
+  }
+});
+
 const STALL_KINDS = ['held1', 'rel1', 'turn1', 'held25', 'lostrel'];
 
 test('verdict refuses a stall record whose withdraw_px does not apply [wr261204-z1a.1]', () => {
@@ -1962,6 +2066,45 @@ test('W2 not applying a crowd measure only O applies does not lack: (d) compares
   const out = run([CROWD1], build([CROWD1], { set }));
   assert.deepEqual(out.lacking, []);
   assert.equal(out.rules.d, true);
+});
+
+/** The held1 stall where one W1 walk withdraws 5 px from 900 ms and every other walk withdraws 0 px with no start. */
+const oneW1Withdrawal = (a, key, i, m) => {
+  if (key !== cellKey(HELD1)) return KEEP;
+  const withdraws = a === 'W1' && i === 0;
+  if (m === 'withdraw_px') return withdraws ? 5 : 0;
+  if (m === 'withdraw_start_ms') return withdraws ? 900 : OFF;
+  return KEEP;
+};
+
+test('W2 with no withdrawal start where a W1 walk has one does not lack withdraw_start_ms and (d) holds [wr261204-z1a.1]', () => {
+  const out = run(FAV_CELLS, build(FAV_CELLS, { set: oneW1Withdrawal }));
+  assert.deepEqual(
+    out.lacking.filter((l) => l.measure === 'withdraw_start_ms'),
+    [],
+  );
+  assert.deepEqual(out.lacking, []);
+  const b2 = boundFor(out, 'excess_stand', HELD1);
+  assert.equal(b2.met, true);
+  const b3 = boundFor(out, 'withdraw_px', HELD1);
+  assert.equal(b3.value, 0);
+  assert.equal(b3.met, true);
+  assert.deepEqual(out.rules, ALL_HOLD);
+  assert.equal(out.favoured, true);
+});
+
+test('W2 with no withdrawal start where a W1 walk has one leaves the held1 start unpaired [wr261204-z1a.1]', () => {
+  const out = run(FAV_CELLS, build(FAV_CELLS, { set: oneW1Withdrawal }));
+  assert.deepEqual(out.unpaired, [{ cell: HELD1, measure: 'withdraw_start_ms' }]);
+});
+
+test('W2 flagged throughout for the held1 withdrawal start still lacks it and fails (d) [wr261204-z1a.1]', () => {
+  const out = run(
+    FAV_CELLS,
+    build(FAV_CELLS, { set: setOne('W2', HELD1, 'withdraw_start_ms', null) }),
+  );
+  assert.deepEqual(out.lacking, [{ cell: HELD1, measure: 'withdraw_start_ms', arms: ['W2'] }]);
+  assert.deepEqual(out.rules, { ...ALL_HOLD, d: false });
 });
 
 // ---------- scale ----------
