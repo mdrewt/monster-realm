@@ -1047,6 +1047,328 @@ test("effectColumns labels an encounter battle by the stall's place on the path 
   assert.equal(noStall.encounter_kind, 'other');
 });
 
+// ---------- when A's warp or battle acted, from A's own messages ----------
+
+/** A `character` row's bytes in the module's column order: no queued moves, no encounter hint. */
+function characterBytes({ entity, zone, written }) {
+  const bytes = new Uint8Array(56);
+  const v = new DataView(bytes.buffer);
+  v.setBigUint64(0, BigInt(entity), true);
+  v.setUint32(8, zone, true);
+  v.setInt32(12, 1, true); // tile_x
+  v.setInt32(16, 5, true); // tile_y
+  v.setUint8(20, 0); // facing North
+  v.setUint8(21, 0); // action Idle
+  v.setBigInt64(22, BigInt(written - 50), true); // move_started_at_ms
+  v.setUint32(30, 1, true); // sprite_id
+  v.setUint32(34, 0, true); // an empty move_queue
+  v.setBigUint64(38, 7n, true); // acked_seq
+  v.setBigInt64(46, BigInt(written), true); // written_at_ms
+  v.setUint8(54, 0); // held false
+  v.setUint8(55, 1); // encounter_hint None
+  return bytes;
+}
+const ownAt = (zone, written) => characterBytes({ entity: OWN, zone, written });
+const otherAt = (zone, written) => characterBytes({ entity: '120', zone, written });
+/** A decoded server message carrying the given tables' rows. */
+const txOf = (...tables) => ({ kind: 'TransactionUpdate', tables });
+const charTable = (inserts, deletes = []) => ({ table: 'character', inserts, deletes });
+const battleTable = (inserts, deletes = []) => ({ table: 'my_battle', inserts, deletes });
+const BATTLE_ROW = Uint8Array.from([9, 0, 0, 0]);
+const atFrame = (atMs, ...messages) => ({ atMs, messages });
+const actedAt = (family, frames, over = {}) =>
+  effectsModule.effectActedAt({ family, frames, entityId: OWN, zoneId: 1, ...over });
+
+test("effectActedAt of a door walk is the written_at_ms of A's first own row outside the walk's zone [wr261204-z1c.1]", () => {
+  const frames = [
+    atFrame(1000, txOf(charTable([ownAt(1, 1000)]))),
+    atFrame(2250, txOf(charTable([ownAt(0, 2200)], [ownAt(1, 2000)]))),
+    atFrame(2450, txOf(charTable([ownAt(0, 2400)], [ownAt(0, 2200)]))),
+  ];
+  assert.equal(actedAt('door', frames), 2200);
+  // Read against the zone given: from zone 0, the first row outside it is the zone 1 insert.
+  assert.equal(actedAt('door', frames, { zoneId: 0 }), 1000);
+  // A lone insert in another zone counts as well as an update.
+  assert.equal(actedAt('door', [atFrame(2250, txOf(charTable([ownAt(0, 2210)])))]), 2210);
+});
+
+test("effectActedAt of a door walk ignores another entity's row in another zone [wr261204-z1c.1]", () => {
+  const bystander = atFrame(2100, txOf(charTable([otherAt(0, 2100)], [otherAt(1, 1900)])));
+  assert.equal(actedAt('door', [bystander]), null);
+  const own = atFrame(2300, txOf(charTable([ownAt(0, 2300)], [ownAt(1, 2000)])));
+  assert.equal(actedAt('door', [bystander, own]), 2300);
+});
+
+test("effectActedAt of a door walk ignores A's own rows in the walk's zone [wr261204-z1c.1]", () => {
+  const frames = [
+    atFrame(1000, txOf(charTable([ownAt(1, 1000)]))),
+    atFrame(1200, txOf(charTable([ownAt(1, 1200)], [ownAt(1, 1000)]))),
+  ];
+  assert.equal(actedAt('door', frames), null);
+  assert.equal(actedAt('door', []), null);
+});
+
+test("effectActedAt of a door walk ignores A's own row deletes [wr261204-z1c.1]", () => {
+  const lone = atFrame(1500, txOf(charTable([], [ownAt(0, 1500)])));
+  assert.equal(actedAt('door', [lone]), null);
+  const moved = atFrame(2250, txOf(charTable([ownAt(0, 2200)], [ownAt(1, 2000)])));
+  assert.equal(actedAt('door', [lone, moved]), 2200);
+});
+
+test('effectActedAt compares entity ids as strings [wr261204-z1c.1]', () => {
+  const door = [atFrame(2250, txOf(charTable([ownAt(0, 2200)], [ownAt(1, 2000)])))];
+  assert.equal(actedAt('door', door, { entityId: 12 }), 2200);
+  assert.equal(actedAt('door', door, { entityId: 12n }), 2200);
+  const battle = [atFrame(2400, txOf(battleTable([BATTLE_ROW]), charTable([ownAt(1, 2380)])))];
+  assert.equal(actedAt('encounter', battle, { entityId: 12 }), 2380);
+  assert.equal(actedAt('encounter', battle, { entityId: 12n }), 2380);
+});
+
+test("effectActedAt of an encounter walk is A's own row's written_at_ms in the first frame that inserts a my_battle row [wr261204-z1c.1]", () => {
+  const frames = [
+    atFrame(2000, txOf(charTable([ownAt(1, 2000)], [ownAt(1, 1800)]))),
+    atFrame(
+      2400,
+      txOf(battleTable([BATTLE_ROW])),
+      txOf(charTable([otherAt(1, 2370)])),
+      txOf(charTable([ownAt(1, 2380)], [ownAt(1, 2000)])),
+      txOf(charTable([ownAt(1, 2390)], [ownAt(1, 2380)])),
+    ),
+    atFrame(2600, txOf(charTable([ownAt(1, 2600)], [ownAt(1, 2390)]))),
+  ];
+  assert.equal(actedAt('encounter', frames), 2380);
+  // The battle row may come in a later message of the frame than A's own row.
+  const ownFirst = atFrame(
+    2400,
+    txOf(charTable([ownAt(1, 2380)], [ownAt(1, 2000)])),
+    txOf(battleTable([BATTLE_ROW])),
+  );
+  assert.equal(actedAt('encounter', [ownFirst]), 2380);
+});
+
+test("effectActedAt of an encounter walk is null when the battle's frame has no own row, even with one later [wr261204-z1c.1]", () => {
+  const battle = atFrame(2400, txOf(battleTable([BATTLE_ROW]), charTable([otherAt(1, 2380)])));
+  const later = atFrame(2600, txOf(charTable([ownAt(1, 2600)], [ownAt(1, 2000)])));
+  assert.equal(actedAt('encounter', [battle, later]), null);
+  // Only the first battle frame is read.
+  const laterBattle = atFrame(2600, txOf(battleTable([BATTLE_ROW]), charTable([ownAt(1, 2600)])));
+  assert.equal(actedAt('encounter', [battle, laterBattle]), null);
+  assert.equal(actedAt('encounter', [laterBattle]), 2600);
+});
+
+test("effectActedAt of an encounter walk ignores A's own row deletes in the battle's frame [wr261204-z1c.1]", () => {
+  const deleted = atFrame(2400, txOf(battleTable([BATTLE_ROW]), charTable([], [ownAt(1, 2380)])));
+  assert.equal(actedAt('encounter', [deleted]), null);
+});
+
+test('effectActedAt of an encounter walk does not count a my_battle delete as a battle [wr261204-z1c.1]', () => {
+  const own = charTable([ownAt(1, 2380)], [ownAt(1, 2000)]);
+  assert.equal(
+    actedAt('encounter', [atFrame(2400, txOf(battleTable([], [BATTLE_ROW]), own))]),
+    null,
+  );
+  assert.equal(actedAt('encounter', [atFrame(2400, txOf(battleTable([], []), own))]), null);
+  assert.equal(actedAt('encounter', [atFrame(2400, txOf(battleTable([BATTLE_ROW]), own))]), 2380);
+  const ended = atFrame(2400, txOf(battleTable([], [BATTLE_ROW]), own));
+  const began = atFrame(2600, txOf(battleTable([BATTLE_ROW]), charTable([ownAt(1, 2600)])));
+  assert.equal(actedAt('encounter', [ended, began]), 2600);
+});
+
+test('effectActedAt of an encounter walk with no battle is null [wr261204-z1c.1]', () => {
+  const frames = [
+    atFrame(2000, txOf(charTable([ownAt(1, 2000)]))),
+    atFrame(2400, txOf(charTable([ownAt(1, 2380)], [ownAt(1, 2000)]))),
+  ];
+  assert.equal(actedAt('encounter', frames), null);
+  assert.equal(actedAt('encounter', []), null);
+});
+
+test('effectActedAt refuses a family that is not door or encounter [wr261204-z1c.1]', () => {
+  const frames = [atFrame(2250, txOf(charTable([ownAt(0, 2200)])))];
+  for (const family of ['warp', 'burst', 'Door', undefined]) {
+    assert.throws(() => actedAt(family, frames), Error, String(family));
+  }
+  assert.equal(actedAt('door', frames), 2200);
+});
+
+// ---------- the effect's event: its own stop, or the release before it acted ----------
+
+const pickEvent = (events, over = {}) =>
+  effectsModule.effectEvent({ family: 'door', events, entityId: OWN, actedAtMs: 2300, ...over });
+const releaseOf = (entity_id, x, y, over = {}) =>
+  effectEvent(entity_id, 'StopReleased', x, y, { accepted_at_ms: 2050, ...over });
+
+test("effectEvent is the effect's own stop, the same object, over a release [wr261204-z1c.1]", () => {
+  const warp = effectEvent(OWN, 'StopWarp', 1, 5);
+  const doorEvents = [releaseOf(OWN, 1, 5), effectEvent('120', 'StopWarp', 1, 5), warp];
+  assert.equal(pickEvent(doorEvents), warp);
+  assert.equal(pickEvent(doorEvents, { actedAtMs: null }), warp);
+  assert.deepEqual(warp, effectEvent(OWN, 'StopWarp', 1, 5));
+  const battle = effectEvent(OWN, 'StopEncounter', 4, 9);
+  const encounterEvents = [releaseOf(OWN, 4, 9), effectEvent(OWN, 'StopWarp', 4, 9), battle];
+  assert.equal(pickEvent(encounterEvents, { family: 'encounter' }), battle);
+});
+
+test("effectEvent without the stop is A's release copied as the family's stop at the time it acted [wr261204-z1c.1]", () => {
+  const release = releaseOf(OWN, 1, 5, { seq: '44', from_slot_ms: 2400 });
+  const events = [releaseOf('120', 1, 5), effectEvent(OWN, 'StopEncounter', 1, 7), release];
+  const got = pickEvent(events);
+  assert.deepEqual(got, {
+    ...effectEvent(OWN, 'StopWarp', 1, 5, { seq: '44', from_slot_ms: 2400 }),
+    accepted_at_ms: 2300,
+    released_first: true,
+  });
+  assert.notEqual(got, release);
+  assert.deepEqual(release, releaseOf(OWN, 1, 5, { seq: '44', from_slot_ms: 2400 }));
+  const battle = pickEvent([releaseOf(OWN, 4, 9)], { family: 'encounter', actedAtMs: 2450 });
+  assert.deepEqual(battle, {
+    ...effectEvent(OWN, 'StopEncounter', 4, 9),
+    accepted_at_ms: 2450,
+    released_first: true,
+  });
+});
+
+test('effectEvent takes the last release of A at or before the time the effect acted [wr261204-z1c.1]', () => {
+  const events = [
+    releaseOf(OWN, 1, 8, { seq: '40', accepted_at_ms: 1000 }),
+    releaseOf(OWN, 1, 6, { seq: '42', accepted_at_ms: 2000 }),
+    releaseOf(OWN, 1, 5, { seq: '43', accepted_at_ms: 2300 }),
+    releaseOf(OWN, 1, 4, { seq: '45', accepted_at_ms: 2500 }),
+  ];
+  assert.equal(pickEvent(events, { actedAtMs: 2300 }).seq, '43');
+  assert.equal(pickEvent(events, { actedAtMs: 2299 }).seq, '42');
+  assert.equal(pickEvent(events, { actedAtMs: 2299 }).from_y, 6);
+  // Last in the events' order, not the latest accepted.
+  const unordered = [
+    releaseOf(OWN, 1, 5, { seq: '43', accepted_at_ms: 2000 }),
+    releaseOf(OWN, 1, 8, { seq: '40', accepted_at_ms: 1000 }),
+  ];
+  assert.equal(pickEvent(unordered).seq, '40');
+});
+
+test('effectEvent ignores a release accepted after the effect acted [wr261204-z1c.1]', () => {
+  const events = [releaseOf(OWN, 1, 5, { accepted_at_ms: 2400 })];
+  assert.equal(pickEvent(events, { actedAtMs: 2300 }), null);
+  assert.equal(pickEvent(events, { actedAtMs: 2400 }).accepted_at_ms, 2400);
+});
+
+test("effectEvent ignores another entity's release and A's other stops [wr261204-z1c.1]", () => {
+  const others = [
+    releaseOf('120', 1, 5),
+    releaseOf('1', 1, 5),
+    effectEvent(OWN, 'Stop', 1, 5, { accepted_at_ms: 2050 }),
+    effectEvent(OWN, 'StopLock', 1, 5, { accepted_at_ms: 2050 }),
+    effectEvent(OWN, 'Move', 1, 5, { accepted_at_ms: 2050 }),
+  ];
+  assert.equal(pickEvent(others), null);
+  assert.equal(pickEvent([...others, releaseOf(OWN, 1, 5)]).from_y, 5);
+});
+
+test('effectEvent with no stop and no time the effect acted is null [wr261204-z1c.1]', () => {
+  assert.equal(pickEvent([releaseOf(OWN, 1, 5)], { actedAtMs: null }), null);
+  assert.equal(pickEvent([], { actedAtMs: 2300 }), null);
+});
+
+// ---------- the effect columns of a walk released before its effect acted ----------
+
+/** A's release from the door at (1, 5), its step's slot ending at 2400. */
+const doorRelease = () => releaseOf(OWN, 1, 5, { from_slot_ms: 2400, accepted_at_ms: 2050 });
+
+test('effectColumns of a door after2 walk released before its warp acted reads the warp from the release [wr261204-z1c.1]', () => {
+  const release = doorRelease();
+  const got = doorColumns([...bystanders(1, 9), release], { actedAtMs: 2350 });
+  assert.deepEqual(got.event, {
+    ...release,
+    kind: 'StopWarp',
+    accepted_at_ms: 2350,
+    released_first: true,
+  });
+  assert.equal(got.effect_kind, 'warp');
+  // 2400 - 200 - 2350
+  assert.equal(got.effect_lead_ms, -150);
+  assert.equal(got.fire_idx, 6);
+  assert.equal(got.effect_after_stall, 2);
+  // Seq 42's call succeeded at 2100, before 2350.
+  assert.equal(got.effect_deferred, true);
+  assert.equal(got.own_pause_ms, 150);
+  assert.equal(got.slide_before_swap, 0.25);
+  assert.equal(got.encounter_kind, null);
+});
+
+test('effectColumns of a released walk reads effect_deferred against the time the effect acted [wr261204-z1c.1]', () => {
+  const events = [doorRelease()];
+  const at = (stamp) => doorColumns(events, { actedAtMs: 2350, results: ownResult(stamp) });
+  assert.equal(at(2349.5).effect_deferred, false);
+  assert.equal(at(2349.4).effect_deferred, true);
+});
+
+test('effectColumns of an encounter after2 walk released before its battle acted [wr261204-z1c.1]', () => {
+  const got = effectsModule.effectColumns({
+    family: 'encounter',
+    walk: walkOf('encounter', 'after2'),
+    entityId: OWN,
+    events: [effectEvent('120', 'StopEncounter', 4, 9), releaseOf(OWN, 4, 9)],
+    calls: OWN_CALLS,
+    results: ownResult(2100),
+    framesA: encounterAfter2Frames(),
+    stallAtMs: 900,
+    actedAtMs: 2450,
+  });
+  assert.equal(got.event.kind, 'StopEncounter');
+  assert.equal(got.event.released_first, true);
+  assert.equal(got.effect_kind, 'encounter');
+  // 2400 - 200 - 2450
+  assert.equal(got.effect_lead_ms, -250);
+  assert.equal(got.fire_idx, 6);
+  assert.equal(got.effect_after_stall, 2);
+  assert.equal(got.effect_deferred, true);
+  assert.equal(got.slide_before_swap, null);
+  assert.equal(got.encounter_kind, 'after2');
+});
+
+test('effectColumns of an encounter turn walk released before its battle acted labels it turn [wr261204-z1c.1]', () => {
+  const release = releaseOf(OWN, 9, 6, { from_slot_ms: 2600, accepted_at_ms: 2300 });
+  const got = encounterTurnColumns([release], { actedAtMs: 2420 });
+  assert.equal(got.effect_kind, 'encounter');
+  // 2600 - 200 - 2420
+  assert.equal(got.effect_lead_ms, -20);
+  assert.equal(got.fire_idx, 7);
+  assert.equal(got.effect_after_stall, 3);
+  // Seq 42's call succeeded at 2380, 40 ms before.
+  assert.equal(got.effect_deferred, true);
+  assert.equal(got.own_pause_ms, 130);
+  assert.equal(got.encounter_kind, 'turn');
+});
+
+test("effectColumns with the time the effect acted still takes the effect's own stop first [wr261204-z1c.1]", () => {
+  const own = effectEvent(OWN, 'StopWarp', 1, 5);
+  const got = doorColumns([doorRelease(), own], { actedAtMs: 2350 });
+  assert.equal(got.event, own);
+  assert.equal(got.effect_lead_ms, 50);
+  assert.equal(got.fire_idx, 6);
+});
+
+test('effectColumns without the time the effect acted records no effect for a walk with only a release [wr261204-z1c.1]', () => {
+  for (const got of [
+    doorColumns([doorRelease()]),
+    doorColumns([doorRelease()], { actedAtMs: null }),
+  ]) {
+    assert.equal(got.event, null);
+    assert.equal(got.effect_kind, null);
+    assert.equal(got.effect_lead_ms, null);
+    assert.equal(got.fire_idx, null);
+    assert.equal(got.effect_after_stall, null);
+    assert.equal(got.effect_deferred, null);
+    assert.equal(got.own_pause_ms, null);
+    assert.equal(got.slide_before_swap, null);
+    assert.equal(got.encounter_kind, null);
+  }
+  const battle = encounterTurnColumns([releaseOf(OWN, 9, 6)]);
+  assert.equal(battle.effect_kind, null);
+  assert.equal(battle.fire_idx, null);
+  assert.equal(battle.encounter_kind, 'none');
+});
+
 // ---------- the effect columns of a scripted burst ----------
 
 const WALKER = '33';

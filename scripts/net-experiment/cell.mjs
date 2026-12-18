@@ -20,6 +20,7 @@ import {
   burstColumns,
   DOOR_WALK_WATCHER,
   doorRoute,
+  effectActedAt,
   effectColumns,
   effectStall,
   effectWalk,
@@ -745,6 +746,12 @@ async function main() {
               results: aResults,
               framesA,
               stallAtMs: stallStart === null ? null : stallStart + nodeSkew,
+              actedAtMs: effectActedAt({
+                family: effectFamily,
+                frames: aDown,
+                entityId: aId,
+                zoneId: framesA.length > 0 ? framesA[0][5] : ZONE_ID,
+              }),
             });
       const m =
         keys.some((k) => k.down.length > 0) && framesA.length > 0 && framesB.length > 0
@@ -937,6 +944,7 @@ async function main() {
           tiles: recA.tiles,
           aborted: recA.aborted,
           events: recB.events,
+          effect_source: effect?.event ? (effect.event.released_first ? 'release' : 'event') : null,
           missing_b: recB.missing,
           framesA: recA.frames.map(([t, ...rest]) => [t + skew.a, ...rest]),
           framesB,

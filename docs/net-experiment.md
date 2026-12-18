@@ -188,8 +188,62 @@ step can be given another delay.
   drawn from the seed of its row, link, rate and walk (`releasePhase`, `patterns.mjs`).
 - **Steps taken.** `steps` is the path A took and `planned_steps` the path planned.
 
-Not run by these rows: y2.16's crowd and its hostile walker (`wr261204-z1d`), the door,
-encounter and tap rows (`wr261204-z1c`), and y2.17's three records.
+Not run by these rows: y2.16's crowd and its hostile walker (`wr261204-z1d`), and y2.17's three
+records.
+
+### The door, encounter and tap rows
+
+| Row (`row_key`) | Protocol | Links | Rates | Walks a cell | Cells (3 arms) |
+|---|---|---|---|---|---|
+| `x2.3` | `turn-tap`: a tap that turns the walker, then a tap that steps it | `local`, `c100`, `c150` | 60, 30 Hz | 50 | 18 |
+| `tap` | `tap`: 8 taps along a row, each from the tile the last one reached | `local`, `c100`, `c150` | 60, 30 Hz | 200 | 18 |
+| `door-walk` | a held walk North from (1, 12) through the door at (1, 5) into zone 0; B stands in zone 0 at (3, 3) | the six | 60, 30 Hz | 200 | 36 |
+| `door:<kind>` | a walk into the door, by kind | the six | 60, 30 Hz | 64, 8 a kind | 36 |
+| `encounter:<kind>` | a walk onto the grass at (4, 9) with its countdown primed, by kind | the six | 60, 30 Hz | 56, 8 a kind | 36 |
+
+A door or encounter cell walks its kinds in turn: walk `k` is kind `k mod n` of the list
+below, and its row is `door:<kind>` or `encounter:<kind>` (`rowKeyOf`, `plan.mjs`; the routes are
+`effectWalk`'s, `scripts/net-experiment/effects.mjs`).
+
+- **Kinds.** `after1`, `after2`, `after3`, `after6`: a 1 s stall, and the door or the grass on the
+  1st, 2nd, 3rd or 6th step after it. `turn`: a 1 s stall, then a turn, and the effect after it;
+  at a door it is the 4th step after the turn, since no corner near either door has a longer
+  lead-in. `stall25`: a 2.5 s stall. `ends`: the walk ends on the door (doors only). `burst`: the
+  hostile burst, below.
+- **Priming.** A wild battle starts when a hidden countdown runs out, so before an encounter walk
+  A steps between the grass at (5, 10) and the floor at (6, 10), at most 60 times, until its own
+  row's countdown hint says the walk's grass step will start the battle (`primed`). The battle's
+  kind is still read after the walk, from the step it started on (`encounter_kind`): a battle on
+  another step is `other`, and a walk with none is `none`.
+- **A battle ends the walk.** A wild battle deploys with the world still on A's screen, so the
+  page ends an encounter walk when its battle begins (`ongoingBattle`). After the row is written
+  the cell drops A's connection, which closes a battle still deploying, and waits for the page to
+  rejoin as a new character.
+- **The burst.** A scripted walker (`scripts/net-experiment/walker.mjs`), a player of its own
+  joined for the walk over the cell's link with the arm's own generated client code, sends 8
+  steps 20 ms apart; the effect is on its 2nd, 3rd or 4th step, in turn over the cell's bursts.
+  Each burst is a fresh walker, since a dropped connection deletes its character. Its row has no
+  A screen: it records the effect, the step it acted on (`burst_step`), the steps sent
+  (`sends_n`) and the refusals by the reason the server gave (`refusals`). The walker copies each
+  message as it is sent (the SDK reuses the buffer it hands the socket), and waits on the rows,
+  not on a reducer's answer, which over a delayed link the SDK may never settle for a refused
+  call; the answers are read from its frames.
+- **A's message log.** The cell keeps the frames A's page sends and is sent (`onUplink`,
+  `onDownlink`) and reads A's move events, its `enqueue_move` calls and their results from them:
+  the effect's lead (`effect_lead_ms`), whether it acted after its step's transaction
+  (`effect_deferred`), its step counted from the stall (`effect_after_stall`), A's own pause before
+  it (`own_pause_ms`) and, at a door, how much of a tile A slid before the zone changed
+  (`slide_before_swap`). `refusals` counts A's refused calls by reason on every walked row.
+- **An effect after a release.** The effect is found by its stop event (`StopWarp`,
+  `StopEncounter`). When A lets go of the key during its last step and the release reaches the
+  server before a warp or battle that waits for its step's slot, the server publishes the walk's
+  stop as `StopReleased` and the warp or battle that follows publishes none. The effect is then
+  read from A's own rows (`effectActedAt`): the write of A's row in another zone for a door, and
+  A's row written in the message that brings its battle for an encounter. That write's time is the
+  time the effect acted, and the release's stop gives its tile, slot and seq (`effectEvent`). The
+  walk's frames line says which it was (`effect_source`: `event` or `release`).
+- **The door rows.** B stands in zone 1, and the walker leaves its zone at the door: `off_tile`
+  reads B's last frame of it against the door tile (`offTileAtExit`).
 
 ### B's message log
 
@@ -233,9 +287,10 @@ line before, so the lines together are B's log of the cell up to its last walk w
 ### Length
 
 From the dry run's timings ("Dry run"), with room added: a mix walk is taken as 3 s of wall
-time, a press 5.5 s, a walk with a turn 7 s, a stall walk 8.5 s, and a cell's setup
-(database, vite, two browsers, the join) 25 s. The runner uses the same figures for a cell's
-planned duration.
+time, a press 5.5 s, a walk with a turn 7 s, a stall walk 8.5 s, an x2.3 walk 5.5 s, a tap walk
+6 s, a door walk 10 s, a door row's walk 12 s, an encounter row's 25 s (its priming and rejoin
+included), and a cell's setup (database, vite, two browsers, the join) 25 s. The runner uses the
+same figures for a cell's planned duration.
 
 | Row | Cells | Walks | Lane-minutes |
 |---|---|---|---|
@@ -243,10 +298,15 @@ planned duration.
 | `turn` | 36 | 7,200 | 855 |
 | `stall:<kind>` | 30 | 3,000 | 438 |
 | `switch` | 24 | 480 | 66 |
-| Sum | 126 | 12,480 | 1,539 |
+| `x2.3` | 18 | 900 | 90 |
+| `tap` | 18 | 3,600 | 368 |
+| `door-walk` | 36 | 7,200 | 1,215 |
+| `door:<kind>` | 36 | 2,304 | 476 |
+| `encounter:<kind>` | 36 | 2,016 | 855 |
+| Sum | 270 | 28,500 | 4,542 |
 
-The night is the calibration's 21 minutes plus 1,539 lane-minutes divided by the lanes: 3.6 h at
-8 lanes, 4.6 h at 6, 6.8 h at 4, 13.2 h at 2, 26.0 h at 1. A slot lasts as long as its longest
+The night is the calibration's 21 minutes plus 4,542 lane-minutes divided by the lanes: 9.8 h at
+8 lanes, 13.0 h at 6, 19.3 h at 4, 38.2 h at 2, 76.0 h at 1. A slot lasts as long as its longest
 cell, so a night runs somewhat longer than the division says. Nothing is cut: the runner logs
 its projection when the plan is fixed.
 
@@ -413,8 +473,10 @@ run directory of its own, and ends with `DRY RUN ok` or `DRY RUN NOT ok` and a r
 
 - **The plan**: a calibration of 3 walks a lane at 1, 2 and 1 lanes (its decision is recorded
   and not used: the dry run takes 2 lanes), then in each arm a press cell on `c100` at 60 Hz, a
-  walk-with-a-turn cell on `u40-120` at 30 Hz, the `held1` stall at 60 Hz and a switch-after-join
-  cell on `u40-120` at 60 Hz: two even links and one uneven, 12 cells.
+  walk-with-a-turn cell on `u40-120` at 30 Hz, the `held1` stall at 60 Hz, a switch-after-join
+  cell on `u40-120` at 60 Hz, an `x2.3` cell on `c100` at 60 Hz, a `tap` cell on `local` at 30 Hz
+  and a door-walk cell on `u40-120` at 60 Hz (3 walks each), a door cell on `c150` at 30 Hz and an
+  encounter cell on `local` at 60 Hz (each kind once): 27 cells.
 - **A stalled cell.** W1's switch cell is made to hang after the barrier. It must be recorded
   as `stalled` and the run must go on.
 - **A restart.** The dry run kills the runner (SIGKILL) once five counted night rows are
@@ -426,7 +488,11 @@ run directory of its own, and ends with `DRY RUN ok` or `DRY RUN NOT ok` and a r
   release point the ones their seeds give, and every key change within 10 ms of its planned
   point; every frame of B's log decoded, and
   the walker's updates in it on every counted walk; and B's stands by cause adding up to
-  `standstills_50` on every counted row.
+  `standstills_50` on every counted row. The scripted walker's bursts are left out of those
+  checks (no A screen, key plan or B log). OK also needs every door, encounter and tap row in
+  every arm; an effect lead on every door walk, door and burst row; an `encounter_kind` on every
+  encounter row; each burst's effect on the step its schedule names, 8 step sends, 20 ms apart
+  to within 5 ms; and a `refusals` object on every row.
 
 The run of 2026-12-18 UTC (commit `209c4523`, a 32-thread WSL2 machine, with the sidecar) ended
 `DRY RUN ok` in 11.7 minutes, both builds included:

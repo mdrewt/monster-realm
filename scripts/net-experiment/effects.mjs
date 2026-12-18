@@ -4,6 +4,7 @@
 import { ownPauseBefore, slideBeforeSwap } from './measures.mjs';
 import { protocolWalk } from './patterns.mjs';
 import { mulberry32, seedOf } from './rng.mjs';
+import { characterChanges } from './wslog.mjs';
 import { pathTiles } from './zone-map.mjs';
 
 const STEP_MS = 200;
@@ -272,11 +273,61 @@ function fireIndex(walk, event) {
 
 const STOP_OF = { door: 'StopWarp', encounter: 'StopEncounter' };
 
+/** The entity's own rows of a decoded server frame, inserts and updates, in order. */
+function ownRows(messages, atMs, entityId) {
+  return characterChanges(messages, atMs)
+    .filter((c) => c.kind !== 'delete' && String(c.row.entity_id) === String(entityId))
+    .map((c) => c.row);
+}
+
+/**
+ * The server time a walk's warp or battle acted, read from A's own frames (`{ atMs, messages }`,
+ * decoded, in arrival order): for a door, the write of A's first row outside `zoneId`; for an
+ * encounter, the write of A's own row in the first frame that inserts a `my_battle` row. Null
+ * when A's frames show neither.
+ */
+export function effectActedAt({ family, frames, entityId, zoneId }) {
+  if (family !== 'door' && family !== 'encounter') {
+    throw new Error(`an effect is a door's or an encounter's, not a ${String(family)}`);
+  }
+  for (const { atMs, messages } of frames) {
+    if (family === 'door') {
+      const away = ownRows(messages, atMs, entityId).find((row) => row.zone_id !== zoneId);
+      if (away !== undefined) return away.written_at_ms;
+      continue;
+    }
+    const battle = messages.some((m) =>
+      m.tables.some((t) => t.table === 'my_battle' && t.inserts.length > 0),
+    );
+    if (battle) return ownRows(messages, atMs, entityId)[0]?.written_at_ms ?? null;
+  }
+  return null;
+}
+
+/**
+ * The stop of a walk's warp or battle: its own `StopWarp` or `StopEncounter` when published;
+ * otherwise, when the effect acted at `actedAtMs` after A's release had ended the walk (the
+ * server publishes no second stop), A's last `StopReleased` by then, as the effect's stop at
+ * that time (`released_first`). Null when there is neither.
+ */
+export function effectEvent({ family, events, entityId, actedAtMs }) {
+  const own = effectAt({ events, entityId, kind: STOP_OF[family] });
+  if (own !== null || actedAtMs === null) return own;
+  const release = events.findLast(
+    (e) =>
+      String(e.entity_id) === String(entityId) &&
+      e.kind === 'StopReleased' &&
+      e.accepted_at_ms <= actedAtMs,
+  );
+  if (release === undefined) return null;
+  return { ...release, kind: STOP_OF[family], accepted_at_ms: actedAtMs, released_first: true };
+}
+
 /**
  * The effect columns of a walk A's page drove (docs/net-experiment.md, "The door and encounter
  * rows"): A's door warp or battle, where on the path and how far into its step it acted, how
  * many steps after the stall, whether it acted after its step's transaction, and A's own pause
- * and slide before it.
+ * and slide before it. `actedAtMs` is `effectActedAt`'s, for a walk whose release came first.
  */
 export function effectColumns({
   family,
@@ -287,8 +338,9 @@ export function effectColumns({
   results,
   framesA,
   stallAtMs,
+  actedAtMs = null,
 }) {
-  const event = effectAt({ events, entityId, kind: STOP_OF[family] });
+  const event = effectEvent({ family, events, entityId, actedAtMs });
   const fireIdx = fireIndex(walk, event);
   const stallIdx = stepsAfterStall({ framesA, stallAtMs, walk });
   const before = fireIdx !== null && fireIdx >= 1;
