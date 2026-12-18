@@ -1,4 +1,4 @@
-# The overnight experiment: the old renderer, the first night's watcher and the watcher at head
+# The overnight experiment: the renderer in use, the first night's watcher and the watcher at head
 
 **What this records.** The plan of the night that compares three builds of the client on the
 same walks (`wr261204-z1`): the renderer players have today, the watcher as the first night
@@ -200,9 +200,13 @@ are an update. `ws/<cell>.jsonl` holds one line per walk with the changes receiv
   (`delta_raw_keydown_ms` at the first keydown, `delta_raw_median_ms` over B's frames). The
   replay is checked against the `Delta` B's page drew with at each frame: `delta_replay_ok` when
   every frame is within one measured frame interval (the median gap of B's frames), with the
-  largest distance in `delta_replay_err_max_ms`.
+  largest distance in `delta_replay_err_max_ms`. The runner sees a message just before the page
+  is sent it, and the page handles it after the frame it is drawing, so each frame is held to the
+  replay at it or at the frame before, whichever is nearer.
 - **A stand by its cause.** Each of B's stands of 50 ms or more between the walker's first and
-  last drawn move is matched with the logged step to the tile B draws next. It is a gap in the
+  last drawn move is matched with the logged step to the tile B draws next. A row can carry more
+  than one step (the server publishes a tick's newest tile): each path tile it moves the walker
+  over is a step, back to back, the last starting at the row's slot. A stand is a gap in the
   server's dating (`stands50_dating`) when that step reached B before its slot began on B's clock
   (`recv_ms + offset_ms < move_started_at_ms`, the offset replayed at the arrival), and late data
   (`stands50_late`) otherwise; a stand with no logged step to that tile is
