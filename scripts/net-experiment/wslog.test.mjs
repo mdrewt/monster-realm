@@ -1469,6 +1469,65 @@ test('refusalCounts counts only the reducers it is given [wr261204-z1c.3]', () =
   });
 });
 
+/** A client frame of several messages back to back, as the SDK's v3 protocol writes them. */
+const joinedFrame = (...frames) => Buffer.concat(frames.map((f) => Buffer.from(f)));
+const subscribeFrame = () =>
+  clientFrame({
+    tag: 'Subscribe',
+    value: { requestId: 9, querySetId: { id: 1 }, queryStrings: ['SELECT * FROM character'] },
+  });
+
+test('decodeClientFrames gives two CallReducers and a Subscribe of one frame in order [wr261204-z1c.3]', () => {
+  const stepArgs = enqueueArgs({ tag: 'Step', value: { tag: 'North' } }, 41n);
+  const first = callReducer(11, 0, 'enqueue_move', stepArgs);
+  const second = callReducer(12, 1, 'release_move', new Uint8Array(0));
+  const third = subscribeFrame();
+  const got = wslog.decodeClientFrames(joinedFrame(first, second, third));
+  assert.equal(got.length, 3);
+  assert.deepEqual(
+    got.map((m) => m.kind),
+    ['CallReducer', 'CallReducer', 'Subscribe'],
+  );
+  assert.deepEqual(got[0], wslog.decodeClientFrame(first));
+  assert.deepEqual(got[1], wslog.decodeClientFrame(second));
+  assert.deepEqual(got[2], wslog.decodeClientFrame(third));
+  assert.equal(got[0].request_id, 11);
+  assert.equal(got[0].reducer, 'enqueue_move');
+  assert.deepEqual(Array.from(got[0].args), Array.from(stepArgs));
+  assert.equal(got[1].request_id, 12);
+  assert.equal(got[1].flags, 1);
+  assert.equal(got[1].reducer, 'release_move');
+  assert.deepEqual(got[2], { kind: 'Subscribe' });
+});
+
+test('decodeClientFrames of a frame of one message gives that one entry [wr261204-z1c.3]', () => {
+  const one = callReducer(5, 0, 'release_move', new Uint8Array(0));
+  const got = wslog.decodeClientFrames(one);
+  assert.equal(got.length, 1);
+  assert.deepEqual(got[0], wslog.decodeClientFrame(one));
+});
+
+test('decodeClientFrames throws for an empty frame [wr261204-z1c.3]', () => {
+  assert.throws(() => wslog.decodeClientFrames(new Uint8Array(0)));
+  assert.throws(() => wslog.decodeClientFrames(Buffer.alloc(0)));
+});
+
+test('decodeClientFrames throws for a frame cut one byte short [wr261204-z1c.3]', () => {
+  const two = joinedFrame(
+    callReducer(1, 0, 'release_move', new Uint8Array(0)),
+    callReducer(2, 0, 'release_move', new Uint8Array(0)),
+  );
+  assert.equal(wslog.decodeClientFrames(two).length, 2);
+  assert.throws(() => wslog.decodeClientFrames(two.subarray(0, two.length - 1)));
+});
+
+test('decodeClientFrame throws for a frame of two messages and reads a frame of one [wr261204-z1c.3]', () => {
+  const one = callReducer(1, 0, 'release_move', new Uint8Array(0));
+  const two = joinedFrame(one, subscribeFrame());
+  assert.throws(() => wslog.decodeClientFrame(two));
+  assert.equal(wslog.decodeClientFrame(one).request_id, 1);
+});
+
 test('refusalCounts with nothing to count is an empty object [wr261204-z1c.3]', () => {
   assert.deepEqual(wslog.refusalCounts({ calls: [], results: [] }), {});
   assert.deepEqual(

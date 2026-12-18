@@ -2,6 +2,8 @@
 // effect step, and the watcher of the door walk's destination zone, on the real zones 1 and 0.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+// Read through the namespace so a missing export reds only the tests that call it.
+import * as effectsModule from './effects.mjs';
 import {
   burstEffectStep,
   DOOR_WALK_WATCHER,
@@ -59,8 +61,8 @@ test('burstEffectStep is 2, 3, 4, 2, 3, 4, 2, 3 over the eight burst walks [wr26
     BURST_WALKS.map((i) => burstEffectStep(i)),
     [2, 3, 4, 2, 3, 4, 2, 3],
   );
-  assert.equal(burstEffectStep(8), 2);
-  assert.equal(burstEffectStep(10), 4);
+  assert.equal(burstEffectStep(8), 4);
+  assert.equal(burstEffectStep(10), 3);
 });
 
 test('burstEffectStep refuses a negative or non-integer walk [wr261204-z1c.1]', () => {
@@ -777,4 +779,379 @@ test("effectDeferred is null without an event, a call of its seq or an 'ok' resu
   const refused = [result('r3', 1000, 'refused')];
   assert.equal(effectDeferred({ event, calls: CALLS, results: refused }), null);
   assert.equal(effectDeferred({ event, calls: CALLS, results: [result('r3', 1000)] }), true);
+});
+
+// ---------- the effect columns of a walk A's page drove ----------
+
+const OWN = '12';
+/** A move event as moveEvents gives it, on tile (x, y). */
+const effectEvent = (entity_id, kind, x, y, over = {}) => ({
+  entity_id,
+  zone_id: 1,
+  seq: '42',
+  kind,
+  dir: 'North',
+  from_x: x,
+  from_y: y,
+  from_slot_ms: 2400,
+  prev_dir: 'North',
+  accepted_at_ms: 2150,
+  recv_ms: 2200,
+  ...over,
+});
+const OWN_CALLS = [
+  { request_id: 7, seq: '41' },
+  { request_id: 8, seq: '42' },
+];
+/** A's reducer result for request 8 at `timestamp_ms`, as reducerResults gives it. */
+const ownResult = (timestamp_ms) => [{ request_id: 8, timestamp_ms, outcome: 'ok', error: null }];
+/** Events of other entities and of A's other stop kind, before A's own stop. */
+const bystanders = (x, y) => [
+  effectEvent('120', 'StopWarp', x, y),
+  effectEvent('120', 'StopEncounter', x, y),
+];
+
+/** A on the door after2 walk, (1, 11) North to the door (1, 5); in zone 0 from t = 2200. */
+const doorAfter2Frames = () => [
+  frameA(0, 1, 11, 1, 10),
+  frameA(100, 1, 10.5, 1, 10),
+  frameA(200, 1, 10, 1, 9),
+  frameA(400, 1, 9, 1, 8),
+  frameA(600, 1, 8, 1, 7),
+  frameA(800, 1, 7, 1, 7),
+  frameA(1800, 1, 7, 1, 6),
+  frameA(2000, 1, 6, 1, 5),
+  frameA(2100, 1, 6, 1, 5),
+  frameA(2150, 1, 5.75, 1, 5),
+  frameA(2200, 1, 5, 1, 5, 0),
+];
+const doorColumns = (events, over = {}) =>
+  effectsModule.effectColumns({
+    family: 'door',
+    walk: walkOf('door', 'after2'),
+    entityId: OWN,
+    events,
+    calls: OWN_CALLS,
+    results: ownResult(2100),
+    framesA: doorAfter2Frames(),
+    stallAtMs: 900,
+    ...over,
+  });
+
+test("effectColumns of a door after2 walk: A's warp on the door, 2 steps after the stall [wr261204-z1c.1]", () => {
+  const own = effectEvent(OWN, 'StopWarp', 1, 5);
+  const events = [...bystanders(1, 9), effectEvent(OWN, 'StopEncounter', 1, 8), own];
+  const got = doorColumns(events);
+  assert.equal(got.event, own);
+  assert.equal(got.effect_kind, 'warp');
+  // 2400 - 200 - 2150
+  assert.equal(got.effect_lead_ms, 50);
+  assert.equal(got.fire_idx, 6);
+  assert.equal(got.effect_after_stall, 2);
+  assert.equal(got.effect_deferred, true);
+  // On (1, 6) from 2000 until 2150.
+  assert.equal(got.own_pause_ms, 150);
+  // The last frame before zone 0 is a quarter of the way from (1, 6) to (1, 5).
+  assert.equal(got.slide_before_swap, 0.25);
+  assert.equal(got.encounter_kind, null);
+});
+
+test("effectColumns reads effect_deferred from the stop and A's result of its seq [wr261204-z1c.1]", () => {
+  const events = [effectEvent(OWN, 'StopWarp', 1, 5)];
+  assert.equal(doorColumns(events, { results: ownResult(2149.5) }).effect_deferred, false);
+  assert.equal(doorColumns(events, { results: ownResult(2149.4) }).effect_deferred, true);
+  assert.equal(doorColumns(events, { results: [] }).effect_deferred, null);
+});
+
+test("effectColumns of a door walk without A's warp is null in every effect column [wr261204-z1c.1]", () => {
+  const got = doorColumns(bystanders(1, 5));
+  assert.equal(got.event, null);
+  assert.equal(got.effect_kind, null);
+  assert.equal(got.effect_lead_ms, null);
+  assert.equal(got.fire_idx, null);
+  assert.equal(got.effect_after_stall, null);
+  assert.equal(got.effect_deferred, null);
+  assert.equal(got.own_pause_ms, null);
+  assert.equal(got.slide_before_swap, null);
+  assert.equal(got.encounter_kind, null);
+});
+
+test("effectColumns with A's warp on a tile off the path has no fire_idx and no columns that need it [wr261204-z1c.1]", () => {
+  const own = effectEvent(OWN, 'StopWarp', 3, 3);
+  const got = doorColumns([own]);
+  assert.equal(got.event, own);
+  assert.equal(got.effect_kind, 'warp');
+  assert.equal(got.effect_lead_ms, 50);
+  assert.equal(got.fire_idx, null);
+  assert.equal(got.effect_after_stall, null);
+  assert.equal(got.effect_deferred, true);
+  assert.equal(got.own_pause_ms, null);
+  assert.equal(got.slide_before_swap, null);
+  assert.equal(got.encounter_kind, null);
+});
+
+test('effectColumns leaves own_pause_ms and slide_before_swap null at fire_idx 0 and fills them at 1 [wr261204-z1c.1]', () => {
+  const atStart = doorColumns([effectEvent(OWN, 'StopWarp', 1, 11)]);
+  assert.equal(atStart.fire_idx, 0);
+  assert.equal(atStart.effect_after_stall, -4);
+  assert.equal(atStart.own_pause_ms, null);
+  assert.equal(atStart.slide_before_swap, null);
+  const firstStep = doorColumns([effectEvent(OWN, 'StopWarp', 1, 10)]);
+  assert.equal(firstStep.fire_idx, 1);
+  assert.equal(firstStep.effect_after_stall, -3);
+  // On (1, 11) from 0 until 100.
+  assert.equal(firstStep.own_pause_ms, 100);
+  // The last frame before the swap is past (1, 10): clamped to 1.
+  assert.equal(firstStep.slide_before_swap, 1);
+});
+
+test('effectColumns without a stall has no effect_after_stall [wr261204-z1c.1]', () => {
+  const got = doorColumns([effectEvent(OWN, 'StopWarp', 1, 5)], { stallAtMs: null });
+  assert.equal(got.fire_idx, 6);
+  assert.equal(got.effect_after_stall, null);
+  assert.equal(got.own_pause_ms, 150);
+});
+
+test('effectColumns of the door walk: the warp on its 7th step, no stall [wr261204-z1c.1]', () => {
+  const walk = fixedWalk('door-walk', { k: 0 });
+  assert.equal(walk.effectIndex, 7);
+  const framesA = [
+    frameA(0, 1, 12, 1, 11),
+    frameA(1000, 1, 6, 1, 5),
+    frameA(1160, 1, 5.5, 1, 5),
+    frameA(1200, 1, 5, 1, 4, 0),
+  ];
+  const own = effectEvent(OWN, 'StopWarp', 1, 5, { from_slot_ms: 1400, accepted_at_ms: 1100 });
+  const got = effectsModule.effectColumns({
+    family: 'door',
+    walk,
+    entityId: OWN,
+    events: [effectEvent('120', 'StopWarp', 1, 8), own],
+    calls: OWN_CALLS,
+    results: ownResult(1100),
+    framesA,
+    stallAtMs: null,
+  });
+  assert.equal(got.event, own);
+  assert.equal(got.effect_kind, 'warp');
+  assert.equal(got.effect_lead_ms, 100);
+  assert.equal(got.fire_idx, 7);
+  assert.equal(got.effect_after_stall, null);
+  assert.equal(got.effect_deferred, false);
+  assert.equal(got.own_pause_ms, 160);
+  assert.equal(got.slide_before_swap, 0.5);
+  assert.equal(got.encounter_kind, null);
+});
+
+/** A on the encounter turn walk, (15, 7) West to (9, 7), North onto the grass at (9, 6). */
+const encounterTurnFrames = () => [
+  frameA(0, 15, 7, 14, 7),
+  frameA(200, 14, 7, 13, 7),
+  frameA(400, 13, 7, 12, 7),
+  frameA(600, 12, 7, 11, 7),
+  frameA(800, 11, 7, 11, 7),
+  frameA(1800, 11, 7, 10, 7),
+  frameA(2000, 10, 7, 9, 7),
+  frameA(2200, 9, 7, 9, 6),
+  frameA(2330, 9, 6.6, 9, 6),
+  frameA(2400, 9, 6, 9, 6),
+  frameA(2600, 9, 6, 9, 6, 2),
+];
+const encounterTurnColumns = (events, over = {}) =>
+  effectsModule.effectColumns({
+    family: 'encounter',
+    walk: walkOf('encounter', 'turn'),
+    entityId: OWN,
+    events,
+    calls: OWN_CALLS,
+    results: ownResult(2380),
+    framesA: encounterTurnFrames(),
+    stallAtMs: 900,
+    ...over,
+  });
+
+test("effectColumns of an encounter turn walk: A's battle on the grass after the turn [wr261204-z1c.1]", () => {
+  const own = effectEvent(OWN, 'StopEncounter', 9, 6, { from_slot_ms: 2600, accepted_at_ms: 2380 });
+  const events = [...bystanders(9, 7), effectEvent(OWN, 'StopWarp', 10, 7), own];
+  const got = encounterTurnColumns(events);
+  assert.equal(got.event, own);
+  assert.equal(got.effect_kind, 'encounter');
+  assert.equal(got.effect_lead_ms, 20);
+  assert.equal(got.fire_idx, 7);
+  assert.equal(got.effect_after_stall, 3);
+  assert.equal(got.effect_deferred, false);
+  // On (9, 7) from 2200 until 2330.
+  assert.equal(got.own_pause_ms, 130);
+  // An encounter walk has no slide, even when a later frame is in another zone.
+  assert.equal(got.slide_before_swap, null);
+  assert.equal(got.encounter_kind, 'turn');
+});
+
+test("effectColumns of an encounter walk without A's battle labels it 'none' and nulls the rest [wr261204-z1c.1]", () => {
+  const got = encounterTurnColumns(bystanders(9, 6));
+  assert.equal(got.event, null);
+  assert.equal(got.effect_kind, null);
+  assert.equal(got.effect_lead_ms, null);
+  assert.equal(got.fire_idx, null);
+  assert.equal(got.effect_after_stall, null);
+  assert.equal(got.effect_deferred, null);
+  assert.equal(got.own_pause_ms, null);
+  assert.equal(got.slide_before_swap, null);
+  assert.equal(got.encounter_kind, 'none');
+});
+
+test("effectColumns of an encounter battle on a tile off the path labels it 'none' [wr261204-z1c.1]", () => {
+  const own = effectEvent(OWN, 'StopEncounter', 4, 9, { from_slot_ms: 2600, accepted_at_ms: 2380 });
+  const got = encounterTurnColumns([own]);
+  assert.equal(got.effect_kind, 'encounter');
+  assert.equal(got.effect_lead_ms, 20);
+  assert.equal(got.fire_idx, null);
+  assert.equal(got.effect_after_stall, null);
+  assert.equal(got.own_pause_ms, null);
+  assert.equal(got.encounter_kind, 'none');
+});
+
+/** A on the encounter after2 walk, (10, 9) West onto the grass at (4, 9). */
+const encounterAfter2Frames = () => [
+  frameA(0, 10, 9, 9, 9),
+  frameA(200, 9, 9, 8, 9),
+  frameA(400, 8, 9, 7, 9),
+  frameA(600, 7, 9, 6, 9),
+  frameA(800, 6, 9, 6, 9),
+  frameA(1800, 6, 9, 5, 9),
+  frameA(2000, 5, 9, 4, 9),
+  frameA(2200, 4, 9, 4, 9),
+];
+const encounterAfter2Kind = (stallAtMs) =>
+  effectsModule.effectColumns({
+    family: 'encounter',
+    walk: walkOf('encounter', 'after2'),
+    entityId: OWN,
+    events: [effectEvent(OWN, 'StopEncounter', 4, 9)],
+    calls: OWN_CALLS,
+    results: ownResult(2100),
+    framesA: encounterAfter2Frames(),
+    stallAtMs,
+  });
+
+test("effectColumns labels an encounter battle by the stall's place on the path [wr261204-z1c.1]", () => {
+  const atStep4 = encounterAfter2Kind(900);
+  assert.equal(atStep4.fire_idx, 6);
+  assert.equal(atStep4.effect_after_stall, 2);
+  assert.equal(atStep4.encounter_kind, 'after2');
+  const atStep3 = encounterAfter2Kind(500);
+  assert.equal(atStep3.effect_after_stall, 3);
+  assert.equal(atStep3.encounter_kind, 'after3');
+  const noStall = encounterAfter2Kind(null);
+  assert.equal(noStall.effect_after_stall, null);
+  assert.equal(noStall.encounter_kind, 'other');
+});
+
+// ---------- the effect columns of a scripted burst ----------
+
+const WALKER = '33';
+const BURST_SENDS = [
+  { at_ms: 0, kind: 'step' },
+  { at_ms: 20, kind: 'step' },
+  { at_ms: 40, kind: 'turn' },
+  { at_ms: 60, kind: 'step' },
+  { at_ms: 80, kind: 'release' },
+];
+const encounterBurst = (events, over = {}) =>
+  effectsModule.burstColumns({
+    family: 'encounter',
+    walk: walkOf('encounter', 'burst', { i: 0 }),
+    entityId: WALKER,
+    events,
+    sends: BURST_SENDS,
+    refusals: { blocked: 2, 'stale seq': 1 },
+    ...over,
+  });
+const walkerBattle = (x, y) =>
+  effectEvent(WALKER, 'StopEncounter', x, y, { from_slot_ms: 1000, accepted_at_ms: 760 });
+
+test("burstColumns of an encounter burst: the walker's battle on step 2, its step sends and refusals [wr261204-z1c.3]", () => {
+  const events = [effectEvent(OWN, 'StopEncounter', 5, 9), walkerBattle(4, 9)];
+  const got = encounterBurst(events);
+  assert.equal(got.effect_kind, 'encounter');
+  // 1000 - 200 - 760
+  assert.equal(got.effect_lead_ms, 40);
+  assert.equal(got.fire_idx, 2);
+  assert.equal(got.burst_step, 2);
+  assert.equal(got.sends_n, 3);
+  assert.deepEqual(got.refusals, { blocked: 2, 'stale seq': 1 });
+  assert.equal(got.encounter_kind, 'burst');
+});
+
+test('burstColumns copies the refusal counts [wr261204-z1c.3]', () => {
+  const refusals = { blocked: 2 };
+  const got = encounterBurst([walkerBattle(4, 9)], { refusals });
+  assert.deepEqual(got.refusals, { blocked: 2 });
+  assert.notEqual(got.refusals, refusals);
+  got.refusals.blocked = 9;
+  assert.deepEqual(refusals, { blocked: 2 });
+});
+
+test("burstColumns labels an encounter burst 'burst' on steps 2 to 4 and 'other' on 1 and 5 [wr261204-z1c.3]", () => {
+  for (const [x, idx, want] of [
+    [5, 1, 'other'],
+    [4, 2, 'burst'],
+    [3, 3, 'burst'],
+    [2, 4, 'burst'],
+    [1, 5, 'other'],
+  ]) {
+    const got = encounterBurst([walkerBattle(x, 9)]);
+    assert.equal(got.fire_idx, idx, `x ${x}`);
+    assert.equal(got.burst_step, idx, `x ${x}`);
+    assert.equal(got.encounter_kind, want, `x ${x}`);
+  }
+});
+
+test("burstColumns without the walker's battle labels it 'none' with null effect columns [wr261204-z1c.3]", () => {
+  const got = encounterBurst([effectEvent(OWN, 'StopEncounter', 4, 9)]);
+  assert.equal(got.effect_kind, null);
+  assert.equal(got.effect_lead_ms, null);
+  assert.equal(got.fire_idx, null);
+  assert.equal(got.burst_step, null);
+  assert.equal(got.sends_n, 3);
+  assert.deepEqual(got.refusals, { blocked: 2, 'stale seq': 1 });
+  assert.equal(got.encounter_kind, 'none');
+});
+
+test("burstColumns counts only the sends of kind 'step' [wr261204-z1c.3]", () => {
+  const events = [walkerBattle(4, 9)];
+  assert.equal(encounterBurst(events, { sends: [] }).sends_n, 0);
+  const turns = [
+    { at_ms: 0, kind: 'turn' },
+    { at_ms: 20, kind: 'release' },
+  ];
+  assert.equal(encounterBurst(events, { sends: turns }).sends_n, 0);
+  assert.equal(
+    encounterBurst(events, { sends: [...turns, { at_ms: 40, kind: 'step' }] }).sends_n,
+    1,
+  );
+});
+
+test("burstColumns of a door burst: the walker's warp on the door, step 3, no encounter label [wr261204-z1c.3]", () => {
+  const walk = walkOf('door', 'burst', { i: 1 });
+  const events = [
+    effectEvent(WALKER, 'StopEncounter', 1, 7),
+    effectEvent(OWN, 'StopWarp', 1, 6),
+    effectEvent(WALKER, 'StopWarp', 1, 5, { from_slot_ms: 900, accepted_at_ms: 800 }),
+  ];
+  const got = effectsModule.burstColumns({
+    family: 'door',
+    walk,
+    entityId: WALKER,
+    events,
+    sends: BURST_SENDS,
+    refusals: {},
+  });
+  assert.equal(got.effect_kind, 'warp');
+  assert.equal(got.effect_lead_ms, -100);
+  assert.equal(got.fire_idx, 3);
+  assert.equal(got.burst_step, 3);
+  assert.equal(got.sends_n, 3);
+  assert.deepEqual(got.refusals, {});
+  assert.equal(got.encounter_kind, null);
 });

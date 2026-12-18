@@ -16,21 +16,45 @@ import { loadavg } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
+import {
+  burstColumns,
+  DOOR_WALK_WATCHER,
+  doorRoute,
+  effectColumns,
+  effectStall,
+  effectWalk,
+  encounterCost,
+  primeDone,
+} from './effects.mjs';
 import { createCellLink, routePage } from './links.mjs';
-import { measureWalk, offTile, ownTileTimes, standsList, withdrawal } from './measures.mjs';
+import {
+  measureWalk,
+  offTile,
+  offTileAtExit,
+  ownTileTimes,
+  standsList,
+  turnWaitMs,
+  withdrawal,
+} from './measures.mjs';
 import * as inPage from './page.mjs';
 import { fixedWalk, keyPlan, planWalks } from './patterns.mjs';
-import { nextWalk, REST_WAIT_MS, WARMUPS } from './plan.mjs';
+import { kindWalkIndex, nextWalk, REST_WAIT_MS, rowKeyOf, WARMUPS } from './plan.mjs';
 import { keyPhases, mulberry32, seedOf } from './rng.mjs';
-import { countable, encodeRow, lateHistogram } from './rows.mjs';
+import { countable, encodeRow, lateHistogram, ROW_SCHEMA } from './rows.mjs';
 import { median } from './stats.mjs';
+import { startScriptedWalker } from './walker.mjs';
 import { measuredWalk } from './walks.mjs';
 import {
   alignReplay,
   attributeStands,
   characterChanges,
   checkReplay,
+  decodeClientFrames,
   decodeServerFrame,
+  moveCall,
+  moveEvents,
+  reducerResults,
+  refusalCounts,
   replayDelta,
   stepsFromUpdates,
 } from './wslog.mjs';
@@ -47,6 +71,13 @@ import {
 
 const ZONE_ID = RIG.zoneId;
 const WATCHER = RIG.watcher;
+// Zone 0 as the rig routes it: the door walk's watcher stands on (3, 3).
+const ZONE0_RIG = { watcher: DOOR_WALK_WATCHER.tile, anchor: { x: 1, y: 4 } };
+/**
+ * Where an encounter walk primes its countdown: steps onto the grass tile and back to the quiet
+ * one until the next grass step starts a battle (docs/net-experiment.md, "The encounter rows").
+ */
+const PRIME = { grass: { x: 5, y: 10 }, quiet: { x: 6, y: 10 }, cost: encounterCost(150) };
 const STEP_MS = 200;
 const TILE_PX = 32;
 const KEY = { North: 'ArrowUp', South: 'ArrowDown', East: 'ArrowRight', West: 'ArrowLeft' };
@@ -89,17 +120,35 @@ async function hookStep(page, dir) {
   await atRest(page);
 }
 
-/** Walks the page's character to (x, y) by single hook steps; answers how many it took. */
-async function goTo(page, zone, target) {
+/** The page's rejoin after its connection dropped: its new character's id, once at rest. */
+async function rejoined(page, before) {
+  for (let i = 0; i < 300; i += 1) {
+    const st = await page.evaluate(inPage.readState).catch(() => null);
+    if (st !== null && st.ownId !== null && st.ownId !== before && st.stack === 1) {
+      await atRest(page);
+      return st.ownId;
+    }
+    await sleep(200);
+  }
+  throw new Error('the page did not rejoin after its connection dropped');
+}
+
+/**
+ * Walks the page's character to (x, y) of zone `zoneId` (the rig's zone unless given) by single
+ * hook steps, through the door when it is in the other zone; answers how many it took.
+ */
+async function goTo(page, zones, target, zoneId = ZONE_ID) {
   for (let steps = 0; steps < 200; steps += 1) {
     const st = await page.evaluate(inPage.readState);
     if (st.stack !== 1) throw new Error('a context is open over the world');
-    if (st.zone !== ZONE_ID) throw new Error(`the character left zone ${ZONE_ID}`);
-    const dir = firstStep(zone, st.auth, target);
+    const dir =
+      st.zone === zoneId
+        ? firstStep(zones[zoneId], st.auth, target)
+        : doorRoute({ at: st.auth, zoneId: st.zone, target, targetZoneId: zoneId });
     if (dir === null) return steps;
     await hookStep(page, dir);
   }
-  throw new Error(`no arrival at (${target.x}, ${target.y})`);
+  throw new Error(`no arrival at (${target.x}, ${target.y}) in zone ${zoneId}`);
 }
 
 /** Turns the character in place with a tap, when it faces another way; answers 1 when it did. */
@@ -152,7 +201,11 @@ function stallOf(kind, walk, plan) {
   return { signals: [at(kind === 'turn1' ? corner - 2 : held)], plan, startIn, ms };
 }
 
-async function openPage(browser, link, { viteUrl, hostWs, everyN, name, onDownlink }) {
+async function openPage(
+  browser,
+  link,
+  { viteUrl, hostWs, everyN, name, onDownlink, onUplink, onSocket },
+) {
   const context = await browser.newContext({ viewport: { width: 480, height: 270 } });
   const page = await context.newPage();
   const counts = { loads: 0, offOrigin: 0 };
@@ -172,7 +225,13 @@ async function openPage(browser, link, { viteUrl, hostWs, everyN, name, onDownli
       counts.offOrigin += 1;
   });
   await page.addInitScript(inPage.installRig, { everyN });
-  await routePage(page, link, { hostWs, viteWs: viteUrl.replace('http', 'ws'), onDownlink });
+  await routePage(page, link, {
+    hostWs,
+    viteWs: viteUrl.replace('http', 'ws'),
+    onDownlink,
+    onUplink,
+    onSocket,
+  });
   await page.goto(viteUrl);
   await page.waitForFunction(inPage.isReady, null, { timeout: 90_000 });
   // The page is the arm's build: its stamp is the arm's commit.
@@ -222,6 +281,22 @@ const spacetime = (...args) =>
   execFileSync('spacetime', args, { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' });
 
 function plannedWalks(zone) {
+  if (cell.kinds) {
+    // A door or encounter cell walks its kinds in turn; a burst walk's place among the bursts
+    // picks its effect step.
+    return Array.from({ length: WARMUPS + cell.walks }, (_, i) => {
+      const k = i - WARMUPS;
+      const rowKey = rowKeyOf(cell, k);
+      const kind = rowKey.slice(cell.part.length + 1);
+      return effectWalk({
+        family: cell.protocol,
+        kind,
+        k,
+        seedParts: [rowKey, cell.link, cell.rateHz],
+        i: kind === 'burst' ? (k < 0 ? 0 : kindWalkIndex(cell, k)) : undefined,
+      });
+    });
+  }
   if (cell.protocol !== 'mix') {
     return Array.from({ length: WARMUPS + cell.walks }, (_, i) =>
       fixedWalk(cell.protocol, {
@@ -238,6 +313,7 @@ async function main() {
   mkdirSync(join(runDir, 'cells'), { recursive: true });
   status({ state: 'setup' });
   const zone = loadZone(ZONE_ID, RIG);
+  const zones = { 0: loadZone(0, ZONE0_RIG), [ZONE_ID]: zone };
   const walks = plannedWalks(zone);
   const done = new Set(spec.doneKs);
   const firstK = nextWalk(cell.walks, done);
@@ -299,8 +375,37 @@ async function main() {
     };
     let logged = 0;
     mkdirSync(join(runDir, 'ws'), { recursive: true });
+    // A's message log: the frames A sends and is sent, kept as they pass and decoded after the
+    // walk, but for the countdown hint of A's own row, which priming reads as it arrives.
+    const aSent = [];
+    const aHeard = [];
+    let aHint = null;
+    let aId = null;
+    let dropA = null;
+    const onUplinkA = (message, atMs) => {
+      if (typeof message !== 'string') aSent.push([message, atMs]);
+    };
+    const onDownlinkA = (message, atMs) => {
+      if (typeof message === 'string') return;
+      aHeard.push([message, atMs]);
+      try {
+        for (const c of characterChanges(decodeServerFrame(message), atMs)) {
+          if (c.kind !== 'delete' && c.row.entity_id === aId) aHint = c.row.encounter_hint;
+        }
+      } catch {
+        // Counted when the walk's frames are decoded.
+      }
+    };
     const b = await openPage(browsers[1], link, { ...opts, name: 'B', onDownlink });
-    const a = await openPage(browsers[0], link, { ...opts, name: 'A' });
+    const a = await openPage(browsers[0], link, {
+      ...opts,
+      name: 'A',
+      onDownlink: onDownlinkA,
+      onUplink: onUplinkA,
+      onSocket: (drop) => {
+        dropA = drop;
+      },
+    });
     const A = a.page;
     const B = b.page;
     for (const page of [B, A]) {
@@ -316,9 +421,12 @@ async function main() {
     const mapProblems = wasmMapProblems(loadZoneMap(ZONE_ID), await A.evaluate(inPage.readMap));
     if (mapProblems.length > 0)
       throw new Error(`the wasm map differs from the content: ${mapProblems[0]}`);
-    await goTo(B, zone, WATCHER);
-    await goTo(A, zone, todo[0].start);
-    const aId = (await A.evaluate(inPage.readState)).ownId;
+    // The door walk's watcher stands in the zone the walk ends in.
+    const doorWalk = cell.protocol === 'door-walk';
+    if (doorWalk) await goTo(B, zones, DOOR_WALK_WATCHER.tile, DOOR_WALK_WATCHER.zoneId);
+    else await goTo(B, zones, WATCHER);
+    await goTo(A, zones, todo[0].start);
+    aId = (await A.evaluate(inPage.readState)).ownId;
 
     let stallSignal = null;
     await A.exposeFunction('__rigSignal', (name) => stallSignal?.(name));
@@ -333,36 +441,177 @@ async function main() {
 
     let switchedAt = null;
     const frameMs = (1000 / 60) * everyN;
+    // The columns a row has before its walk fills them: null where a column may be null.
+    const nulls = Object.fromEntries(
+      ROW_SCHEMA.filter((c) => c.nullable).map((c) => [c.name, null]),
+    );
+    const cellColumns = (walk, rowKey) => ({
+      run_id: spec.runId,
+      stage: cell.stage,
+      part: cell.part,
+      slot: cell.slot,
+      lane: cell.lane,
+      cell: cell.cellId,
+      arm: cell.arm,
+      build_sha: cell.buildSha,
+      row_key: rowKey,
+      variant: cell.variant,
+      percentile: cell.percentile,
+      link: cell.link,
+      split: cell.split,
+      trace_sha256_up: link.described.sha256.up,
+      trace_sha256_down: link.described.sha256.down,
+      pass: cell.pass,
+      rate_hz: cell.rateHz,
+      walk_k: walk.k,
+      seed: walk.seed,
+      attempt: spec.attempt,
+      warmup: walk.warmup,
+      protocol: cell.protocol,
+      cls: walk.cls,
+      planned_steps: walk.steps,
+      turn_kinds: walk.turnKinds,
+      start_facing: walk.startFacing,
+      release_phase: walk.releasePhase,
+      stall: cell.stall,
+    });
+    // A burst is the scripted walker's: a player of its own, joined for the walk, with no A
+    // screen, so its row carries the effect and the sends alone.
+    const burstRow = async (walk, rowKey) => {
+      const wallStart = performance.now();
+      const w = await startScriptedWalker({
+        arm: { name: cell.arm, clientDir: spec.clientDir },
+        uri: spec.hostWs,
+        db: spec.db,
+        link,
+        rate_hz: cell.rateHz,
+        mode: 'burst',
+        path: walk,
+        walker: `burst${walk.k}`,
+      });
+      let sent;
+      let started;
+      let reposition;
+      try {
+        if (cell.protocol === 'encounter') {
+          await w.prime({ ...PRIME, inputsBeforeEffect: walk.effectIndex - 1 });
+        }
+        reposition = await w.goTo(ZONE_ID, walk.start);
+        started = link.startWalk(walk.k);
+        await w.burst();
+      } finally {
+        sent = await w.stop();
+      }
+      // The walker's send times are node's; on the wall clock with the walk's skew.
+      const nodeSkew = Date.now() - epoch();
+      const firstSend = sent.sends[0]?.at_ms ?? null;
+      const stats = link.walkStats([A, B]);
+      appendFileSync(
+        join(runDir, 'frames', `${cell.cellId}.jsonl`),
+        `${JSON.stringify({
+          cell: cell.cellId,
+          walk_k: walk.k,
+          attempt: spec.attempt,
+          warmup: walk.warmup,
+          walk,
+          sends: sent.sends,
+          events: sent.events,
+        })}\n`,
+      );
+      return {
+        ...nulls,
+        ...cellColumns(walk, rowKey),
+        steps: walk.steps,
+        off_plan: false,
+        aborted: false,
+        reposition_steps: reposition,
+        ...countable(walk, { offPlan: true }),
+        keydown_epoch_ms:
+          (firstSend === null ? epoch() : performance.timeOrigin + firstSend) + nodeSkew,
+        first_key_trace_ms: 0,
+        carried_ms: Math.max(0, started.carriedMs),
+        frames_a: 0,
+        frames_b: 0,
+        ...burstColumns({
+          family: cell.protocol,
+          walk,
+          entityId: w.entityId,
+          events: sent.events,
+          sends: sent.sends,
+          refusals: sent.refusals,
+        }),
+        late_n: stats.lateness.length,
+        late_max_ms: stats.lateness.length === 0 ? null : Math.max(...stats.lateness),
+        late_hist: lateHistogram(stats.lateness),
+        msgs: stats.msgs,
+        clock_skew_a_ms: 0,
+        clock_skew_b_ms: 0,
+        clock_skew_drift_ms: 0,
+        page_reloads: a.counts.loads + b.counts.loads - 2,
+        load1: loadavg()[0],
+        wall_ms: performance.now() - wallStart,
+      };
+    };
     for (const walk of todo) {
       if (existsSync(join(runDir, 'STOP'))) {
         result = 'stopped';
         break;
       }
+      const rowKey = rowKeyOf(cell, walk.k);
+      if (walk.burst) {
+        const row = await burstRow(walk, rowKey);
+        appendFileSync(join(runDir, 'rows.jsonl'), encodeRow(row));
+        status({ state: 'walking', walk: walk.k, of: cell.walks });
+        if (row.page_reloads !== 0) throw new Error('a rig page reloaded');
+        continue;
+      }
       const wallStart = performance.now();
-      let reposition = await goTo(A, zone, walk.start);
+      const encounter = cell.protocol === 'encounter';
+      let primed = null;
+      if (encounter) {
+        // The countdown is primed so the walk's grass step starts the battle.
+        primed = false;
+        for (let n = 0; n < 400 && !primed; n += 1) {
+          await goTo(A, zones, PRIME.quiet);
+          primed = primeDone({
+            hint: aHint,
+            cost: PRIME.cost,
+            inputsBeforeEffect: walk.effectIndex - 1,
+          });
+          if (!primed) await goTo(A, zones, PRIME.grass);
+        }
+      }
+      let reposition = await goTo(A, zones, walk.start);
       reposition += await face(A, walk.startFacing);
       // A walk B does not draw starting at rest on its start tile is walked and marked off plan.
-      const restedAtStart = await B.waitForFunction(
-        inPage.remoteAtRest,
-        { id: aId, ...walk.start },
-        { timeout: REST_WAIT_MS, polling: 'raf' },
-      ).then(
-        () => true,
-        () => {
-          note(`walk ${walk.k}: B did not draw the walker at rest on its start tile`);
-          return false;
-        },
-      );
+      // The door walk's watcher is in the zone the walk ends in, and does not see its start.
+      const restedAtStart = doorWalk
+        ? true
+        : await B.waitForFunction(
+            inPage.remoteAtRest,
+            { id: aId, ...walk.start },
+            { timeout: REST_WAIT_MS, polling: 'raf' },
+          ).then(
+            () => true,
+            () => {
+              note(`walk ${walk.k}: B did not draw the walker at rest on its start tile`);
+              return false;
+            },
+          );
       if (cell.switchAfterJoin && !walk.warmup && switchedAt === null) {
         link.switchOn();
         switchedAt = epoch();
       }
 
       const phases = keyPhases(
-        { row_key: cell.row_key, link: cell.link, rate_hz: cell.rateHz, k: walk.k },
+        { row_key: rowKey, link: cell.link, rate_hz: cell.rateHz, k: walk.k },
         keyPlan(walk).length,
       );
-      const stall = stallOf(cell.stall, walk, keyPlan(walk, { phases }));
+      const plan = keyPlan(walk, { phases });
+      // A door or encounter kind's own stall, or the stall row's.
+      const stall = walk.stall
+        ? { ...effectStall(walk, { row_key: rowKey, rateHz: cell.rateHz }), plan }
+        : stallOf(cell.stall, walk, plan);
       let stallStart = null;
       let stallEnd = null;
       // A stall from the release starts inside this call, and the page changes no key until
@@ -387,6 +636,8 @@ async function main() {
       const nodeSkew = Date.now() - epoch();
       const started = link.startWalk(walk.k);
       const startedAt = epoch() + nodeSkew;
+      const aSentFrom = aSent.length;
+      const aHeardFrom = aHeard.length;
       const sinceSeq = await B.evaluate(inPage.startWatcher, { id: aId });
       await A.evaluate(inPage.armWalker, {
         plan: stall.plan,
@@ -394,22 +645,27 @@ async function main() {
         allowed: [...allowed],
         signals: stall.signals,
         timeoutMs: 12_000 + (stall.ms ?? 0),
+        endOnBattle: encounter,
       });
       await A.evaluate(inPage.walkerDone);
-      // A stall row is recorded until its held messages have gone on, and B has settled after.
-      if (cell.stall !== null) {
+      // A stall is recorded until its held messages have gone on, and B has settled after.
+      if (stall.ms != null) {
         await sleep(50);
         if (stallEnd !== null) await sleep(Math.max(0, stallEnd - performance.now()));
       }
-      await atRest(A);
+      // A walk that ended at its battle stands where the battle started.
+      if ((await A.evaluate(inPage.readState)).stack === 1) await atRest(A);
       const end = (await A.evaluate(inPage.readState)).auth;
-      // A walk B draws ending elsewhere is recorded (`off_tile`), not a failure of the cell.
-      await B.waitForFunction(
-        inPage.remoteAtRest,
-        { id: aId, ...end },
-        // The frames show where B rests.
-        { timeout: REST_WAIT_MS, polling: 'raf' },
-      ).catch(() => note(`walk ${walk.k}: B did not draw the walker at rest on its end tile`));
+      // A walk B draws ending elsewhere is recorded (`off_tile`), not a failure of the cell. A
+      // door row's walker leaves B's zone at the door, and B draws it to there.
+      if (cell.protocol !== 'door') {
+        await B.waitForFunction(
+          inPage.remoteAtRest,
+          { id: aId, ...end },
+          // The frames show where B rests.
+          { timeout: REST_WAIT_MS, polling: 'raf' },
+        ).catch(() => note(`walk ${walk.k}: B did not draw the walker at rest on its end tile`));
+      }
       await sleep(TAIL_MS);
       const recA = await A.evaluate(inPage.stopWalker);
       const recB = await B.evaluate(inPage.stopWatcher, { sinceSeq });
@@ -419,13 +675,54 @@ async function main() {
       };
       const stats = link.walkStats([A, B]);
       stallSignal = null;
+      // A's message log of the walk: its move events, the calls it sent and their results.
+      let aDecodeErrors = 0;
+      const decoded = (list, decode) =>
+        list.flatMap(([bytes, atMs]) => {
+          try {
+            return [{ atMs, messages: decode(bytes) }];
+          } catch (e) {
+            aDecodeErrors += 1;
+            note(`a frame of A did not decode: ${e.message}`);
+            return [];
+          }
+        });
+      const aDown = decoded(aHeard.slice(aHeardFrom), decodeServerFrame);
+      const aCalls = decoded(aSent.slice(aSentFrom), decodeClientFrames)
+        .flatMap((f) => f.messages)
+        .filter((m) => m.kind === 'CallReducer');
+      const aResults = aDown.flatMap((f) => reducerResults(f.messages));
+      const aEvents = aDown.flatMap((f) => moveEvents(f.messages, f.atMs));
+      decodeErrors += aDecodeErrors;
+      const effectFamily =
+        cell.protocol === 'encounter'
+          ? 'encounter'
+          : cell.protocol === 'door' || doorWalk
+            ? 'door'
+            : null;
 
       // Both pages' times on one wall clock.
-      const framesA = recA.frames.map(([t, x, y]) => [t + skew.a, x, y]);
+      // A's frames: [t, x, y, predicted x, predicted y, zone].
+      const framesA = recA.frames.map(([t, ...rest]) => [t + skew.a, ...rest]);
       const framesB = recB.frames.map(([t, ...rest]) => [t + skew.b, ...rest]);
       const keys = recA.fired.map((k) => ({ ...k, t: k.t + skew.a }));
       const measured = measuredWalk(walk, recA.tiles, recA.aborted);
       const offPlan = measured.offPlan || !restedAtStart;
+      const effect =
+        effectFamily === null
+          ? null
+          : effectColumns({
+              family: effectFamily,
+              walk,
+              entityId: aId,
+              events: aEvents,
+              calls: aCalls
+                .filter((c) => c.reducer === 'enqueue_move')
+                .map((c) => ({ request_id: c.request_id, seq: moveCall(c).seq })),
+              results: aResults,
+              framesA,
+              stallAtMs: stallStart === null ? null : stallStart + nodeSkew,
+            });
       const m =
         keys.some((k) => k.down.length > 0) && framesA.length > 0 && framesB.length > 0
           ? measureWalk({
@@ -536,39 +833,13 @@ async function main() {
       const fireErrs = keys.map((k) => k.errMs).filter((e) => typeof e === 'number');
       const raws = overFrames.map((r) => r.raw).filter((v) => typeof v === 'number');
       const row = {
-        run_id: spec.runId,
-        stage: cell.stage,
-        part: cell.part,
-        slot: cell.slot,
-        lane: cell.lane,
-        cell: cell.cellId,
-        arm: cell.arm,
-        build_sha: cell.buildSha,
-        row_key: cell.row_key,
-        encounter_kind: null,
-        variant: cell.variant,
-        percentile: cell.percentile,
-        link: cell.link,
-        split: cell.split,
-        trace_sha256_up: link.described.sha256.up,
-        trace_sha256_down: link.described.sha256.down,
-        pass: cell.pass,
-        rate_hz: cell.rateHz,
-        walk_k: walk.k,
-        seed: walk.seed,
-        attempt: spec.attempt,
-        warmup: walk.warmup,
-        protocol: cell.protocol,
-        cls: walk.cls,
+        ...nulls,
+        ...cellColumns(walk, rowKey),
         steps: measured.walk.steps,
-        planned_steps: walk.steps,
         key_phases: phases,
         key_fire_err_ms: fireErrs.length === 0 ? null : Math.max(...fireErrs),
         turn_kinds: measured.walk.turnKinds,
-        start_facing: walk.startFacing,
         pause_regime: walk.pause?.regime ?? null,
-        release_phase: walk.releasePhase,
-        stall: cell.stall,
         off_plan: offPlan,
         aborted: recA.aborted !== null,
         reposition_steps: reposition,
@@ -588,7 +859,11 @@ async function main() {
         stall_ms: stallAt === null ? null : stall.ms,
         withdraw_px: withdrawn.maxPx,
         withdraw_start_ms: withdrawn.startMs,
-        off_tile: offTile({ keys, framesB, end, stepMs: STEP_MS, tilePx: TILE_PX }),
+        // A door row's walker leaves B's zone: B's last frame of it is read against the door.
+        off_tile:
+          cell.protocol === 'door'
+            ? offTileAtExit({ framesB, exitTile: walk.effectTile, tilePx: TILE_PX })
+            : offTile({ keys, framesB, end, stepMs: STEP_MS, tilePx: TILE_PX }),
         delta_raw_keydown_ms: atKeydown.raw,
         delta_raw_median_ms: medianOr(raws, null),
         delta_replay_err_max_ms: replay.maxErrMs,
@@ -611,6 +886,19 @@ async function main() {
         page_reloads: a.counts.loads + b.counts.loads - 2,
         load1: loadavg()[0],
         wall_ms: performance.now() - wallStart,
+        effect_kind: effect?.effect_kind ?? null,
+        effect_lead_ms: effect?.effect_lead_ms ?? null,
+        effect_after_stall: effect?.effect_after_stall ?? null,
+        effect_deferred: effect?.effect_deferred ?? null,
+        own_pause_ms: effect?.own_pause_ms ?? null,
+        slide_before_swap: effect?.slide_before_swap ?? null,
+        encounter_kind: effect?.encounter_kind ?? null,
+        turn_wait_ms:
+          cell.protocol === 'turn-tap'
+            ? turnWaitMs({ framesA, keys, start: walk.start, tilePx: TILE_PX })
+            : null,
+        primed,
+        refusals: refusalCounts({ calls: aCalls, results: aResults }),
       };
       const line = encodeRow(row);
       appendFileSync(
@@ -634,6 +922,14 @@ async function main() {
       appendFileSync(join(runDir, 'rows.jsonl'), line);
       status({ state: 'walking', walk: walk.k, of: cell.walks });
       if (row.page_reloads !== 0) throw new Error('a rig page reloaded');
+      if ((await A.evaluate(inPage.readState)).stack !== 1) {
+        // A wild battle that is still deploying ends when its player's connection drops: A's
+        // page reconnects, and its rejoin is a character with a new id.
+        const before = aId;
+        dropA?.();
+        aId = await rejoined(A, before);
+        aHint = null;
+      }
     }
     writeFileSync(
       join(runDir, 'cells', `${cell.cellId}.facts.json`),

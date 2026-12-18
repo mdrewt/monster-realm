@@ -24,12 +24,16 @@ import { dirname, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { estimateDiskBytes, FLOOR_TEXT, MIN_FREE_BYTES, planDiskBytes, refusal } from './disk.mjs';
+import { burstEffectStep } from './effects.mjs';
 import { exportSidecar as writeSidecarExport } from './export.mjs';
 import {
   ARMS,
   breaker,
   cellDeadlineMs,
   chooseLanes,
+  DOOR_KINDS,
+  ENCOUNTER_KINDS,
+  kindWalkIndex,
   nightCells,
   nightGroups,
   pendingCells,
@@ -38,6 +42,7 @@ import {
   progressLine,
   projectMinutes,
   REST_WAIT_MS,
+  rowKeyOf,
   scheduledCells,
   slots,
   summariseCalibration,
@@ -58,9 +63,23 @@ const CALIBRATION_WALKS = 60;
 const SLEEP_GAP_MS = 30_000;
 /**
  * Wall seconds of a walk by protocol and of a cell's setup, for projections and deadlines: the
- * dry run's means (docs/net-experiment.md, "Dry run"), rounded up.
+ * dry run's means (docs/net-experiment.md, "Dry run"), rounded up. An encounter walk's includes
+ * the priming of its countdown, and a door or encounter burst's its scripted walker's join.
  */
-const TIMINGS = { walkS: { mix: 3, press: 5.5, turn: 7, stall: 8.5 }, setupS: 25 };
+const TIMINGS = {
+  walkS: {
+    mix: 3,
+    press: 5.5,
+    turn: 7,
+    stall: 8.5,
+    'turn-tap': 5.5,
+    tap: 6,
+    'door-walk': 10,
+    door: 12,
+    encounter: 25,
+  },
+  setupS: 25,
+};
 
 const { positionals, values: flags } = parseArgs({
   allowPositionals: true,
@@ -759,15 +778,25 @@ class Night {
 const cpuIds = () => Array.from({ length: availableParallelism() }, (_, i) => i);
 const fits = (lanes) => lanes * 3 <= availableParallelism() - 2;
 
-/** The dry run's rows: press on an even link, turn and switch on an uneven one, one stall. */
+/**
+ * The dry run's rows: press on an even link, turn and switch on an uneven one, one stall, and
+ * each door, encounter and tap row, a door or encounter cell walking each of its kinds once.
+ */
 function dryGroups() {
   const all = nightGroups();
   const pick = (test, walks) => all.filter(test).map((g) => ({ ...g, walks }));
+  const at = (part, link, rateHz) => (g) =>
+    g.part === part && g.link === link && g.rateHz === rateHz;
   return [
-    ...pick((g) => g.part === 'press' && g.link === 'c100' && g.rateHz === 60, 3),
-    ...pick((g) => g.part === 'turn' && g.link === 'u40-120' && g.rateHz === 30, 4),
+    ...pick(at('press', 'c100', 60), 3),
+    ...pick(at('turn', 'u40-120', 30), 4),
     ...pick((g) => g.part === 'stall' && g.stall === 'held1' && g.rateHz === 60, 2),
-    ...pick((g) => g.part === 'switch' && g.link === 'u40-120' && g.rateHz === 60, 3),
+    ...pick(at('switch', 'u40-120', 60), 3),
+    ...pick(at('x2.3', 'c100', 60), 3),
+    ...pick(at('tap', 'local', 30), 3),
+    ...pick(at('door-walk', 'u40-120', 60), 3),
+    ...pick(at('door', 'c150', 30), DOOR_KINDS.length),
+    ...pick(at('encounter', 'local', 60), ENCOUNTER_KINDS.length),
   ];
 }
 
@@ -1127,6 +1156,17 @@ async function dryRun() {
   const manifest = readJson(join(dir, 'manifest.json'));
   const expected = nightCells(manifest.stages.night.groups);
   const night = counted.filter((r) => r.stage === 'night');
+  // The scripted walker's bursts have no A screen, key plan or watcher log to check.
+  const isBurst = (r) => r.row_key.endsWith(':burst');
+  const walked = night.filter((r) => !isBurst(r));
+  const bursts = night.filter(isBurst);
+  const cellOf = new Map(expected.map((c) => [c.cellId, c]));
+  const burstLines = readdirSync(join(dir, 'frames'))
+    .flatMap((name) => readFileSync(join(dir, 'frames', name), 'utf8').split('\n'))
+    .filter((line) => line.trim() !== '')
+    .map((line) => JSON.parse(line))
+    .filter((l) => Array.isArray(l.sends) && !l.warmup);
+  const effectRows = (test) => night.filter((r) => test(r.row_key));
   const whole = expected.filter(
     (c) => counted.filter((r) => r.cell === c.cellId).length === c.walks,
   );
@@ -1166,10 +1206,10 @@ async function dryRun() {
       ARMS.map(({ arm }) => [arm, night.filter((r) => r.arm === arm).length]),
     ),
     arms: manifest.arms,
-    rowsWithoutKeyPhases: night.filter((r) => r.key_phases === null).length,
-    keyFireErrMaxMs: Math.max(0, ...night.map((r) => r.key_fire_err_ms ?? 0)),
-    replayOk: night.filter((r) => r.delta_replay_ok === true).length,
-    replayNotOk: night
+    rowsWithoutKeyPhases: walked.filter((r) => r.key_phases === null).length,
+    keyFireErrMaxMs: Math.max(0, ...walked.map((r) => r.key_fire_err_ms ?? 0)),
+    replayOk: walked.filter((r) => r.delta_replay_ok === true).length,
+    replayNotOk: walked
       .filter((r) => r.delta_replay_ok !== true)
       .map((r) => `${r.cell}#${r.walk_k}: ${r.delta_replay_err_max_ms}`),
     stands50: {
@@ -1177,10 +1217,10 @@ async function dryRun() {
       late: night.reduce((s, r) => s + (r.stands50_late ?? 0), 0),
       unattributed: night.reduce((s, r) => s + (r.stands50_unattributed ?? 0), 0),
     },
-    wsUpdatesMin: night.length === 0 ? 0 : Math.min(...night.map((r) => r.ws_updates ?? 0)),
+    wsUpdatesMin: walked.length === 0 ? 0 : Math.min(...walked.map((r) => r.ws_updates ?? 0)),
     wsDecodeErrors: logDecodeErrors(dir),
     // A row whose stands by cause do not add up to the stands it counts.
-    standsUnreconciled: night
+    standsUnreconciled: walked
       .filter(
         (r) =>
           r.standstills_50 !== null &&
@@ -1188,8 +1228,60 @@ async function dryRun() {
       )
       .map((r) => `${r.cell}#${r.walk_k}`),
     // A walk of one row, link, rate and k is the same walk in every arm.
-    keyPhasesUnpaired: unpairedPhases(night),
-    keyPhasesUnseeded: unseeded(night),
+    keyPhasesUnpaired: unpairedPhases(walked),
+    keyPhasesUnseeded: unseeded(walked),
+    // Every door, encounter and tap row in every arm.
+    rowKeysMissing: ARMS.flatMap(({ arm }) =>
+      [
+        'x2.3',
+        'tap',
+        'door-walk',
+        ...DOOR_KINDS.map((k) => `door:${k}`),
+        ...ENCOUNTER_KINDS.map((k) => `encounter:${k}`),
+      ]
+        .filter((key) => !night.some((r) => r.arm === arm && r.row_key === key))
+        .map((key) => `${arm} ${key}`),
+    ),
+    effectLeadMissing: effectRows(
+      (key) => key === 'door-walk' || key.startsWith('door:') || key.endsWith(':burst'),
+    )
+      .filter((r) => r.effect_lead_ms === null)
+      .map((r) => `${r.cell}#${r.walk_k}`),
+    encounterUnlabelled: effectRows((key) => key.startsWith('encounter:'))
+      .filter((r) => r.encounter_kind === null)
+      .map((r) => `${r.cell}#${r.walk_k}`),
+    encounterLabels: Object.fromEntries(
+      ARMS.map(({ arm }) => [
+        arm,
+        Object.fromEntries(
+          effectRows((key) => key.startsWith('encounter:'))
+            .filter((r) => r.arm === arm)
+            .map((r) => [r.row_key, r.encounter_kind]),
+        ),
+      ]),
+    ),
+    primedNot: night.filter((r) => r.primed === false).map((r) => `${r.cell}#${r.walk_k}`),
+    burstOffSchedule: bursts
+      .filter((r) => {
+        const c = cellOf.get(r.cell);
+        return (
+          c === undefined ||
+          rowKeyOf(c, r.walk_k) !== r.row_key ||
+          r.burst_step !== burstEffectStep(kindWalkIndex(c, r.walk_k))
+        );
+      })
+      .map((r) => `${r.cell}#${r.walk_k}: step ${r.burst_step}`),
+    burstSendsNot8: bursts.filter((r) => r.sends_n !== 8).map((r) => `${r.cell}#${r.walk_k}`),
+    // The burst's step sends 20 ms apart, give or take 5.
+    burstGapsOff: burstLines
+      .filter((l) => {
+        const steps = l.sends.filter((x) => x.kind === 'step').map((x) => x.at_ms);
+        return steps.slice(1).some((t, i) => Math.abs(t - steps[i] - 20) > 5);
+      })
+      .map((l) => `${l.cell}#${l.walk_k}`),
+    refusalsNotObject: night
+      .filter((r) => r.refusals === null || typeof r.refusals !== 'object')
+      .map((r) => `${r.cell}#${r.walk_k}`),
     calibration: readJson(join(dir, 'calibration.json'))?.decision,
     sidecar: manifest.nights.map((n) => n.sidecar.sidecar_ok),
     timings: {
@@ -1198,6 +1290,11 @@ async function dryRun() {
         press: walkS((r) => r.protocol === 'press'),
         turn: walkS((r) => r.protocol === 'turn' && r.stall === null),
         stall: walkS((r) => r.stall !== null),
+        'turn-tap': walkS((r) => r.protocol === 'turn-tap'),
+        tap: walkS((r) => r.protocol === 'tap'),
+        'door-walk': walkS((r) => r.protocol === 'door-walk'),
+        door: walkS((r) => r.protocol === 'door'),
+        encounter: walkS((r) => r.protocol === 'encounter'),
       },
       setupS: med(setups),
     },
@@ -1221,7 +1318,14 @@ async function dryRun() {
     report.keyFireErrMaxMs < KEY_FIRE_ERR_OK_MS &&
     report.wsDecodeErrors === 0 &&
     report.standsUnreconciled.length === 0 &&
-    report.wsUpdatesMin > 0;
+    report.wsUpdatesMin > 0 &&
+    report.rowKeysMissing.length === 0 &&
+    report.effectLeadMissing.length === 0 &&
+    report.encounterUnlabelled.length === 0 &&
+    report.burstOffSchedule.length === 0 &&
+    report.burstSendsNot8.length === 0 &&
+    report.burstGapsOff.length === 0 &&
+    report.refusalsNotObject.length === 0;
   console.log(ok ? 'DRY RUN ok' : 'DRY RUN NOT ok');
   process.exitCode = ok ? 0 : 1;
 }

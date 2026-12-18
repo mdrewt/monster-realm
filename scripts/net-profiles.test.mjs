@@ -2900,3 +2900,217 @@ test('wr261204-y4.7: a per-message link refuses a range that is reversed, negati
   }
   assert.doesNotThrow(() => uniformLink(clock, { upMs: [0, 0], downMs: [40, 40] }));
 });
+
+// The shell's uplink hook and per-socket drop, driven with the fake page, sides and clock above.
+
+const epochNow = () => performance.timeOrigin + performance.now();
+
+/** Opens one routed socket through the handler of `route`: the page side and its server side. */
+async function openRoutedOn(route, clock) {
+  const server = fakeSocketSide(clock);
+  const ws = fakeSocketSide(clock);
+  ws.connects = 0;
+  ws.connectToServer = () => {
+    ws.connects += 1;
+    return server;
+  };
+  await route.handler(ws);
+  return { ws, server };
+}
+
+test('onUplink sees each page message as the page sends it, before the up lane delivers it [wr261204-z1c.3]', async () => {
+  const { routeThroughLink } = await loadLinkShell();
+  const clock = fakeClock();
+  const page = fakeRoutePage();
+  const seen = [];
+  const opened = {};
+  await routeThroughLink(page, profileLink(clock), /.*/, {
+    onUplink: (message, atMs) => {
+      seen.push({ message, atMs, serverHad: opened.server.sent.length });
+    },
+  });
+  Object.assign(opened, await openRouted(page, clock));
+  const { ws, server } = opened;
+  clock.advance(350);
+  const before = epochNow();
+  ws.emit('a');
+  const after = epochNow();
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].message, 'a');
+  assert.equal(seen[0].serverHad, 0);
+  assert.ok(
+    seen[0].atMs >= before && seen[0].atMs <= after,
+    `${before} <= ${seen[0].atMs} <= ${after}`,
+  );
+  ws.emit('b');
+  assert.deepEqual(
+    seen.map((s) => s.message),
+    ['a', 'b'],
+  );
+  assert.deepEqual(server.sent, []);
+  clock.advance(390);
+  assert.deepEqual(server.sent, [
+    ['a', 390],
+    ['b', 390],
+  ]);
+  assert.equal(seen.length, 2);
+});
+
+test('onUplink passes the message object the page sent [wr261204-z1c.3]', async () => {
+  const { routeThroughLink } = await loadLinkShell();
+  const clock = fakeClock();
+  const page = fakeRoutePage();
+  const seen = [];
+  await routeThroughLink(page, profileLink(clock), /.*/, { onUplink: (m) => seen.push(m) });
+  const { ws } = await openRouted(page, clock);
+  const payload = Buffer.from([3, 0, 0, 0, 7]);
+  ws.emit(payload);
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0], payload);
+});
+
+test('onUplink is not called for server-to-page messages [wr261204-z1c.3]', async () => {
+  const { routeThroughLink } = await loadLinkShell();
+  const clock = fakeClock();
+  const page = fakeRoutePage();
+  const seen = [];
+  await routeThroughLink(page, profileLink(clock), /.*/, { onUplink: (m) => seen.push(m) });
+  const { ws, server } = await openRouted(page, clock);
+  clock.advance(350);
+  server.emit('down-msg');
+  clock.advance(2000);
+  assert.deepEqual(ws.sent, [['down-msg', 375]]);
+  assert.deepEqual(seen, []);
+  ws.emit('up-msg');
+  assert.deepEqual(seen, ['up-msg']);
+});
+
+test('onSocket is called once per routed socket, after it is connected, with a drop function [wr261204-z1c.3]', async () => {
+  const { routeThroughLink } = await loadLinkShell();
+  const clock = fakeClock();
+  const page = fakeRoutePage();
+  const calls = [];
+  const pending = [];
+  await routeThroughLink(page, profileLink(clock), /.*/, {
+    onSocket: (drop) => {
+      calls.push({ drop, connects: pending[pending.length - 1]?.connects });
+    },
+  });
+  for (let i = 0; i < 2; i++) {
+    const server = fakeSocketSide(clock);
+    const ws = fakeSocketSide(clock);
+    ws.connects = 0;
+    ws.connectToServer = () => {
+      ws.connects += 1;
+      return server;
+    };
+    pending.push(ws);
+    await page.routes[0].handler(ws);
+  }
+  assert.equal(calls.length, 2);
+  for (const c of calls) {
+    assert.equal(typeof c.drop, 'function');
+    assert.equal(c.connects, 1);
+  }
+  assert.notEqual(calls[0].drop, calls[1].drop);
+});
+
+test('drop closes both sides of its socket once each, and a second drop closes nothing more [wr261204-z1c.3]', async () => {
+  const { routeThroughLink } = await loadLinkShell();
+  const clock = fakeClock();
+  const page = fakeRoutePage();
+  const drops = [];
+  await routeThroughLink(page, profileLink(clock), /.*/, { onSocket: (drop) => drops.push(drop) });
+  const one = await openRouted(page, clock);
+  const two = await openRouted(page, clock);
+  assert.equal(drops.length, 2);
+  assert.equal(one.ws.closed.length, 0);
+  assert.equal(one.server.closed.length, 0);
+  drops[0]();
+  assert.equal(one.ws.closed.length, 1);
+  assert.equal(one.server.closed.length, 1);
+  drops[0]();
+  assert.equal(one.ws.closed.length, 1);
+  assert.equal(one.server.closed.length, 1);
+  assert.deepEqual(two.ws.closed, []);
+  assert.deepEqual(two.server.closed, []);
+});
+
+test("drop discards what its socket has waiting in either lane, and another socket's messages still arrive [wr261204-z1c.3]", async () => {
+  const { routeThroughLink } = await loadLinkShell();
+  const clock = fakeClock();
+  const page = fakeRoutePage();
+  const drops = [];
+  await routeThroughLink(page, profileLink(clock), /.*/, { onSocket: (drop) => drops.push(drop) });
+  const one = await openRouted(page, clock);
+  const two = await openRouted(page, clock);
+  clock.advance(350);
+  one.ws.emit('queued-up');
+  one.server.emit('queued-down');
+  two.ws.emit('other-up');
+  two.server.emit('other-down');
+  clock.advance(360);
+  drops[0]();
+  clock.advance(2000);
+  assert.deepEqual(one.server.sent, []);
+  assert.deepEqual(one.ws.sent, []);
+  assert.deepEqual(two.server.sent, [['other-up', 390]]);
+  assert.deepEqual(two.ws.sent, [['other-down', 375]]);
+});
+
+test('a page message sent after drop reaches no server [wr261204-z1c.3]', async () => {
+  const { routeThroughLink } = await loadLinkShell();
+  const clock = fakeClock();
+  const page = fakeRoutePage();
+  const drops = [];
+  await routeThroughLink(page, profileLink(clock), /.*/, { onSocket: (drop) => drops.push(drop) });
+  const { ws, server } = await openRouted(page, clock);
+  clock.advance(350);
+  ws.emit('before');
+  clock.advance(400);
+  assert.deepEqual(server.sent, [['before', 390]]);
+  drops[0]();
+  ws.emit('after');
+  clock.advance(3000);
+  assert.deepEqual(server.sent, [['before', 390]]);
+});
+
+test('routePage passes onUplink and onSocket, beside onDownlink, to the host route [wr261204-z1c.3]', async () => {
+  const { routePage } = await import('./net-experiment/links.mjs');
+  const clock = fakeClock();
+  const inner = profileLink(clock);
+  const page = fakeRoutePage();
+  const lanesFor = [];
+  const link = {
+    lanes: (p) => {
+      lanesFor.push(p);
+      return inner.lanes();
+    },
+  };
+  const up = [];
+  const down = [];
+  const drops = [];
+  await routePage(page, link, {
+    hostWs: 'ws://127.0.0.1:3000',
+    viteWs: 'ws://127.0.0.1:5173',
+    onDownlink: (m) => down.push(m),
+    onUplink: (m) => up.push(m),
+    onSocket: (drop) => drops.push(drop),
+  });
+  assert.deepEqual(lanesFor, [page]);
+  const host = page.routes.find((r) => r.url === 'ws://127.0.0.1:3000/**');
+  assert.ok(host, page.routes.map((r) => String(r.url)).join(', '));
+  assert.ok(page.routes.some((r) => r.url === 'ws://127.0.0.1:5173/**'));
+  const { ws, server } = await openRoutedOn(host, clock);
+  assert.equal(drops.length, 1);
+  clock.advance(350);
+  ws.emit('up-msg');
+  assert.deepEqual(up, ['up-msg']);
+  server.emit('down-msg');
+  clock.advance(2000);
+  assert.deepEqual(server.sent, [['up-msg', 390]]);
+  assert.deepEqual(down, ['down-msg']);
+  drops[0]();
+  assert.equal(ws.closed.length, 1);
+  assert.equal(server.closed.length, 1);
+});

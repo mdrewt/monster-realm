@@ -1,6 +1,7 @@
 // The door and encounter rows (docs/net-experiment.md, "The door and encounter rows"): each
 // kind's walk on zone 1, its effect step and its stall, the burst's effect step, and the
 // watcher of the door walk's destination zone. Pure: no clock, no files.
+import { ownPauseBefore, slideBeforeSwap } from './measures.mjs';
 import { protocolWalk } from './patterns.mjs';
 import { mulberry32, seedOf } from './rng.mjs';
 import { pathTiles } from './zone-map.mjs';
@@ -260,4 +261,63 @@ export function effectDeferred({ event, calls, results }) {
   const result = call && results.find((r) => r.request_id === call.request_id);
   if (result?.outcome !== 'ok') return null;
   return event.accepted_at_ms - result.timestamp_ms > 0.5;
+}
+
+/** The path index of an effect's tile: its first place on the walk's path, or null. */
+function fireIndex(walk, event) {
+  if (event === null) return null;
+  const at = pathTiles(walk).findIndex((t) => t.x === event.from_x && t.y === event.from_y);
+  return at === -1 ? null : at;
+}
+
+const STOP_OF = { door: 'StopWarp', encounter: 'StopEncounter' };
+
+/**
+ * The effect columns of a walk A's page drove (docs/net-experiment.md, "The door and encounter
+ * rows"): A's door warp or battle, where on the path and how far into its step it acted, how
+ * many steps after the stall, whether it acted after its step's transaction, and A's own pause
+ * and slide before it.
+ */
+export function effectColumns({
+  family,
+  walk,
+  entityId,
+  events,
+  calls,
+  results,
+  framesA,
+  stallAtMs,
+}) {
+  const event = effectAt({ events, entityId, kind: STOP_OF[family] });
+  const fireIdx = fireIndex(walk, event);
+  const stallIdx = stepsAfterStall({ framesA, stallAtMs, walk });
+  const before = fireIdx !== null && fireIdx >= 1;
+  return {
+    event,
+    effect_kind: event === null ? null : family === 'door' ? 'warp' : 'encounter',
+    effect_lead_ms: effectLead(event),
+    fire_idx: fireIdx,
+    effect_after_stall: fireIdx !== null && stallIdx !== null ? fireIdx - stallIdx : null,
+    effect_deferred: effectDeferred({ event, calls, results }),
+    own_pause_ms: before ? ownPauseBefore({ framesA, walk, effectIdx: fireIdx }) : null,
+    slide_before_swap:
+      before && family === 'door' ? slideBeforeSwap({ framesA, walk, effectIdx: fireIdx }) : null,
+    encounter_kind: family === 'encounter' ? encounterLabel({ walk, fireIdx, stallIdx }) : null,
+  };
+}
+
+/** The effect columns of a burst the scripted walker sent: its effect, step sends and refusals. */
+export function burstColumns({ family, walk, entityId, events, sends, refusals }) {
+  const event = effectAt({ events, entityId, kind: STOP_OF[family] });
+  const fireIdx = fireIndex(walk, event);
+  return {
+    effect_kind: event === null ? null : family === 'door' ? 'warp' : 'encounter',
+    effect_lead_ms: effectLead(event),
+    fire_idx: fireIdx,
+    burst_step: fireIdx,
+    sends_n: sends.filter((s) => s.kind === 'step').length,
+    refusals: { ...refusals },
+    encounter_kind:
+      family === 'encounter' ? encounterLabel({ walk, fireIdx, stallIdx: null }) : null,
+  };
 }

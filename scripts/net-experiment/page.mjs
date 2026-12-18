@@ -86,7 +86,10 @@ export function installRig({ everyN }) {
         }
       }
     }
-    if (g.stack.length > 1) return finish(walk, 'a context opened over the world');
+    // An encounter walk ends at its battle; any other walk is aborted by a context.
+    if (g.stack.length > 1) {
+      return finish(walk, walk.endOnBattle ? null : 'a context opened over the world');
+    }
     if (pred !== null && !walk.allowed.has(`${pred.x},${pred.y}`)) {
       return finish(walk, `predicted tile (${pred.x}, ${pred.y}) is off the planned path`);
     }
@@ -132,7 +135,14 @@ export function installRig({ everyN }) {
       const drawn = g.rendered.find((e) => e.entityId === g.ownEntityId);
       const pred = g.ownPredictedTile;
       if (drawn !== undefined)
-        rig.recA.frames.push([t, drawn.x, drawn.y, pred?.x ?? null, pred?.y ?? null]);
+        rig.recA.frames.push([
+          t,
+          drawn.x,
+          drawn.y,
+          pred?.x ?? null,
+          pred?.y ?? null,
+          g.map.zone_id,
+        ]);
       if (rig.walk !== null && !rig.walk.done) runPlan(g, rig.walk);
     }
     if (rig.recB !== null) {
@@ -308,11 +318,12 @@ export function stopWatcher({ sinceSeq }) {
  * promise settles when the plan has run, or the page has let go of every key (off the planned
  * path, a context over the world, or the timeout).
  */
-export function armWalker({ plan, leadMs, allowed, signals, timeoutMs }) {
+export function armWalker({ plan, leadMs, allowed, signals, timeoutMs, endOnBattle = false }) {
   const rig = window.__rig;
   rig.recA = { frames: [] };
   const walk = {
     plan,
+    endOnBattle,
     t0: performance.now() + leadMs,
     timeoutMs,
     allowed: new Set(allowed),

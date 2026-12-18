@@ -347,7 +347,11 @@ function clientMessage(r) {
 
 /** The messages of one client frame, in order: one or more back to back, uncompressed. */
 export function decodeClientFrames(bytes) {
-  const r = new Reader(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
+  // A plain byte view, so the argument bytes a message carries are one too.
+  const view = ArrayBuffer.isView(bytes)
+    ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+    : new Uint8Array(bytes);
+  const r = new Reader(view);
   if (r.remaining === 0) throw new Error('a client frame with no message');
   const out = [];
   while (r.remaining > 0) out.push(clientMessage(r));

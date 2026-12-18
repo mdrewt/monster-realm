@@ -144,7 +144,7 @@ async function openSocket({ url, nameOrAddress, wsProtocol, authToken, connectio
  * settled step at a time; `prime({ grass, quiet, cost, inputsBeforeEffect })` steps on and off
  * a grass tile until the next grass step starts a battle; `burst()` sends the route's 8 steps
  * 20 ms apart; `stop()` disconnects and resolves to the burst's sends (each timed as it entered
- * the up lane), its refusals by the error the server named, and the walker's move events.
+ * the up lane), its refusals by the error the server named, and the walker's move events from the burst on.
  */
 export async function startScriptedWalker({ arm, uri, db, link, mode, path, walker }) {
   const refused = refusal({ arm, mode, path });
@@ -154,6 +154,7 @@ export async function startScriptedWalker({ arm, uri, db, link, mode, path, walk
   const sent = [];
   const received = [];
   let burstFrom = Number.POSITIVE_INFINITY;
+  let heardFrom = Number.POSITIVE_INFINITY;
   const factory = async (options) =>
     linkedSocket({
       socket: await openSocket(options),
@@ -259,6 +260,7 @@ export async function startScriptedWalker({ arm, uri, db, link, mode, path, walk
     async burst() {
       const dir = path.legs[0].dir;
       burstFrom = sent.length;
+      heardFrom = received.length;
       const calls = burstSchedule({ t0: performance.now() + 50 }).map(async (t) => {
         await sleep(Math.max(0, t - performance.now()));
         seq += 1n;
@@ -275,7 +277,9 @@ export async function startScriptedWalker({ arm, uri, db, link, mode, path, walk
         .slice(burstFrom)
         .flatMap(({ t, bytes }) => decodeClientFrames(bytes).map((m) => ({ ...m, at_ms: t })))
         .filter((m) => m.kind === 'CallReducer');
-      const messages = received.map(({ t, bytes }) => ({ t, messages: decodeServerFrame(bytes) }));
+      const messages = received
+        .slice(heardFrom)
+        .map(({ t, bytes }) => ({ t, messages: decodeServerFrame(bytes) }));
       const results = messages.flatMap((m) => reducerResults(m.messages));
       return {
         sends: calls
