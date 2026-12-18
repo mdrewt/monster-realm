@@ -204,6 +204,9 @@ class Night {
     this.host = null;
     this.remainingS = 0;
     this.lastCpu = null;
+    // The last host-metrics sample, and whether the sidecar is scraping the host.
+    this.hostMetricsAt = 0;
+    this.sidecarScraping = false;
   }
 
   path(...parts) {
@@ -384,9 +387,19 @@ class Night {
     });
     if (!res.ok) throw new Error(`the host refused an identity: ${res.status}`);
     const { token } = await res.json();
-    execFileSync('spacetime', ['--config-path', this.cliConfig, 'login', '--token', token], {
-      stdio: 'ignore',
-    });
+    // Written whole or not at all: a login the kill cuts short leaves no config to trust. The
+    // token is the throwaway host's, on its argv for the CLI's lifetime and never in a message.
+    const part = `${this.cliConfig}.part`;
+    try {
+      execFileSync('spacetime', ['--config-path', part, 'login', '--token', token], {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        encoding: 'utf8',
+        timeout: 30_000,
+      });
+    } catch (e) {
+      throw new Error(`spacetime login failed: ${String(e.stderr ?? '').trim() || 'no output'}`);
+    }
+    renameSync(part, this.cliConfig);
   }
 
   get cliConfig() {
@@ -529,6 +542,7 @@ class Night {
   }
 
   async hostMetrics() {
+    this.hostMetricsAt = Date.now();
     try {
       const res = await get(`http://127.0.0.1:${HOST_PORT}/v1/metrics`);
       appendFileSync(
@@ -805,10 +819,13 @@ class Night {
         appendFileSync(this.path('progress.log'), `${this.heartbeat()}\n`);
         this.sample();
       }
-      // The sidecar keeps the host's metrics every 15 s; the runner's own copy is its fallback.
+      // A scraping sidecar keeps the host's metrics every 15 s; the runner's own copy is its
+      // fallback. The interval runs across slots.
       const every =
-        this.sidecarUp === true ? HOST_METRICS_MINUTES.withSidecar : HOST_METRICS_MINUTES.alone;
-      if (tick % (60 * every) === 0) await this.hostMetrics();
+        this.sidecarScraping === true
+          ? HOST_METRICS_MINUTES.withSidecar
+          : HOST_METRICS_MINUTES.alone;
+      if (now - this.hostMetricsAt >= every * 60_000) await this.hostMetrics();
     }
     this.heartbeat();
   }
@@ -939,7 +956,7 @@ async function runPlan(night, manifest, timings) {
         databases: Math.max(
           night.databases(),
           fitLanes,
-          calibrating ? Math.max(...CALIBRATION_COUNTS) : 0,
+          calibrating ? Math.max(0, ...CALIBRATION_COUNTS.filter(fits)) : 0,
         ),
       }),
     );
@@ -1041,6 +1058,7 @@ async function runNight() {
       sidecar.services = await night.sidecarTargets();
       sidecar.sidecar_ok = sidecar.services.every((s) => s.health === 'up');
     }
+    night.sidecarScraping = sidecar.sidecar_ok;
     night.log(
       `sidecar_ok ${sidecar.sidecar_ok}${sidecar.reason === undefined ? '' : `: ${sidecar.reason}`}`,
     );

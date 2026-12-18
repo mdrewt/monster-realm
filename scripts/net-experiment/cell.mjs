@@ -1,5 +1,5 @@
 // One cell of the overnight experiment (docs/net-experiment.md, "How a night runs"): a walker
-// browser and a watcher browser on a database of their own, a vite server, and a replay link.
+// browser and a watcher browser on their lane's database, a vite server, and a replay link.
 // Started by run.mjs as `node cell.mjs <spec.json>`; writes one frames line and one row per
 // walk, and a status file the runner reads.
 import { execFileSync, spawn } from 'node:child_process';
@@ -481,6 +481,12 @@ async function main() {
     else await goTo(B, zones, WATCHER);
     await goTo(A, zones, todo[0].start);
     aId = (await A.evaluate(inPage.readState)).ownId;
+    // The lane's database is cleared by the cell's publish: a third character is a process an
+    // earlier cell left connected to it.
+    for (const page of [A, B]) {
+      const { characters } = await page.evaluate(inPage.readState);
+      if (characters > 2) throw new Error(`the lane's database holds ${characters} characters`);
+    }
 
     let stallSignal = null;
     await A.exposeFunction('__rigSignal', (name) => stallSignal?.(name));

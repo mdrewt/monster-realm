@@ -349,13 +349,16 @@ its projection when the plan is fixed.
   whose profiles are under the lane's directory, on the lane's database: each cell publishes its
   arm's module to it with the data cleared, which keeps the database's identity and starts its
   log afresh, and leaves it running for the lane's next cell. The host reports every database it
-  has run, deleted ones too, so one database a lane keeps its metrics to the lanes' (one a cell
-  grew them by about 0.6 MB a scrape a cell). The host is the installed `spacetimedb-standalone`,
+  has run, deleted ones too: with one database a lane its metrics cover the lanes' databases
+  only, where one a cell added about 0.6 MB to every scrape for every cell run. A cell whose
+  pages see more than their two characters after joining fails: a process an earlier cell left
+  connected to the database. The host is the installed `spacetimedb-standalone`,
   started by the runner on port 3970 with its data directory and keys under the run directory; a
   taken port stops the start, so the runner never attaches to a host it did not start. The
   runner logs in to it with an identity the host issues, in its own CLI config
   (`cli.toml` in the run directory), so the lane databases have one owner across restarts and no
-  publish depends on the operator's `spacetime login` or the login service. A calibration that was interrupted
+  publish depends on the operator's `spacetime login` or the login service. The login is written
+  whole or not at all, and the token is on the CLI's command line only while it runs. A calibration that was interrupted
   is run again whole. Lane i's vite server is on port
   5470 + i.
 - **Slots.** The night's cells are listed group by group (a group is a row, a link and a
@@ -411,10 +414,11 @@ its projection when the plan is fixed.
   frames at about 28 KB and its line of B's message log at 6 KB (2.8 KB on average and 9.8 KB at
   most on the dry run), the host's data directory at about 14 MB a cell (each cleared publish
   leaves a replica), and, for each lane database (the most lanes of the plan and of the
-  calibration), 0.6 MB a sample of the host's metrics and 30 MB an hour of the sidecar's export,
-  with 2 MB an hour of the machine's series. The runner samples the host's metrics every 5
-  minutes when the sidecar is up (the sidecar keeps them every 15 s) and every minute when it is
-  not, with a sample at the start and the end.
+  calibration lanes this machine runs), 0.8 MB a sample of the host's metrics (0.70 MB on the
+  dry run) and 30 MB an hour of the sidecar's export (20 MB), with 2 MB an hour of the machine's
+  series (1.5 MB). The runner samples the host's metrics every 5 minutes while the sidecar
+  scrapes the host (it keeps them every 15 s) and every minute when it does not, with a sample
+  at the start and the end.
 - **Sidecar export.** At the end the runner exports the sidecar's samples an hour at a time, each
   response streamed to its file (`scripts/net-experiment/export.mjs`), so no hour is held as one
   string. Each hour's query ends 1 ms before the next hour starts, as a range query includes both
@@ -440,7 +444,7 @@ its projection when the plan is fixed.
 | `heartbeat.json`, `progress.log` | where the run is |
 | `logs/` | each cell's output, each page's console errors, the host's module log of each cell that ended by itself, from its publish (a killed cell leaves none), the build's and the host's output |
 | `machine.jsonl` | load average, CPU and memory every 15 s, sampled by the runner |
-| `host-metrics.jsonl` | the host's `/v1/metrics` every 5 minutes with the sidecar up, else every 60 s, fetched by the runner |
+| `host-metrics.jsonl` | the host's `/v1/metrics` every 5 minutes while the sidecar scrapes the host, else every 60 s, fetched by the runner |
 | `cli.toml` | the runner's CLI config, logged in as the host's identity |
 | `cells/`, `specs/` | each cell's last status, its page's build stamp (`<cell>.facts.json`) and the spec it was started with |
 | `trees/`, `module.<build>.wasm` | the detached tree and cargo target of each arm not at head, and each build's server module |

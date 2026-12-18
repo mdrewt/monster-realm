@@ -10,12 +10,15 @@ export const WS_BYTES_PER_WALK = 6_000;
 export const STDB_BYTES_PER_CELL = 14_000_000;
 /**
  * One sample of the host's metrics, per lane database: the host reports every database it has
- * run, and a lane's cells reuse its database (0.57 to 0.59 MB a database on the dry run).
+ * run, and a lane's cells reuse its database (0.70 MB a database on the dry run).
  */
-export const HOST_METRICS_BYTES_PER_DATABASE = 600_000;
+export const HOST_METRICS_BYTES_PER_DATABASE = 800_000;
 /** Minutes between the runner's host-metrics samples: the sidecar keeps the same every 15 s. */
 export const HOST_METRICS_MINUTES = Object.freeze({ withSidecar: 5, alone: 1 });
-/** An hour of the sidecar's export: the host's series of one lane database, and the machine's. */
+/**
+ * An hour of the sidecar's export: the host's series of one lane database (20 MB an hour a
+ * database on the dry run) and the machine's (1.5 MB), each with a margin.
+ */
 export const PROMETHEUS_BYTES_PER_DATABASE_HOUR = 30_000_000;
 export const PROMETHEUS_MACHINE_BYTES_PER_HOUR = 2_000_000;
 export const MIN_FREE_BYTES = 5 * 1024 ** 3;
