@@ -2641,8 +2641,8 @@ On the even links `Delta` is one frame under every variant and the three medians
 
 ## How to repeat
 
-"The overnight run" is repeated with `just net-experiment stage1` (`docs/net-experiment.md`,
-"Commands"), whose runner is in the repository. Everything else ran from scratch worktrees of the
+"The overnight run" is repeated with the runner of its commit, `ca510a9d` (its `stage1`
+command; `docs/net-experiment.md`, "The first night"). Everything else ran from scratch worktrees of the
 commit: neither the probe, the module change nor the bot is in the repository, and this section
 is what there is to rebuild them from.
 

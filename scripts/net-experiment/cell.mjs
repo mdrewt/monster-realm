@@ -1,4 +1,4 @@
-// One cell of the overnight experiment (docs/net-experiment.md, "How a stage runs"): a walker
+// One cell of the overnight experiment (docs/net-experiment.md, "How a night runs"): a walker
 // browser and a watcher browser on a database of their own, a vite server, and a replay link.
 // Started by run.mjs as `node cell.mjs <spec.json>`; writes one frames line and one row per
 // walk, and a status file the runner reads.
@@ -17,12 +17,13 @@ import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { createCellLink, routePage } from './links.mjs';
-import { measureWalk, ownTileTimes, withdrawal } from './measures.mjs';
+import { measureWalk, offTile, ownTileTimes, standsList, withdrawal } from './measures.mjs';
 import * as inPage from './page.mjs';
 import { fixedWalk, keyPlan, planWalks } from './patterns.mjs';
 import { nextWalk } from './plan.mjs';
 import { keyPhases, mulberry32, seedOf } from './rng.mjs';
 import { countable, encodeRow, lateHistogram } from './rows.mjs';
+import { median } from './stats.mjs';
 import { measuredWalk } from './walks.mjs';
 import {
   attributeStands,
@@ -43,7 +44,11 @@ const KEY = { North: 'ArrowUp', South: 'ArrowDown', East: 'ArrowRight', West: 'A
 const LEAD_MS = 4 * STEP_MS;
 /** The recording runs on three steps after B has drawn the walker at rest. */
 const TAIL_MS = 3 * STEP_MS;
-/** B's changes the replay of its clock is offered before each read: more than the clock keeps. */
+/**
+ * B's changes the replay of its clock is offered before each read. The clock keeps its offset
+ * window (15 s) and its last 64 lateness samples; a walk updates the walker several times a
+ * second, so 60 s holds both.
+ */
 const REPLAY_HISTORY_MS = 60_000;
 const STALL_MS = { held1: 1000, rel1: 1000, turn1: 1000, held25: 2500, lostrel: 3000 };
 
@@ -86,41 +91,7 @@ function firstStep(zone, from, to) {
   throw new Error(`no open route from (${from.x}, ${from.y}) to (${to.x}, ${to.y})`);
 }
 
-const median = (list) => {
-  if (list.length === 0) return null;
-  const sorted = [...list].sort((a, b) => a - b);
-  const mid = Math.floor(sorted.length / 2);
-  return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
-};
-
-/**
- * B's stands of `minMs` or more between the walker's first and last drawn move: each lasts from
- * the frame that first draws a position to the first that draws another, and is followed by a
- * step toward `nextTile`, the tile ahead of the stand along that move.
- */
-function standsOf(framesB, minMs) {
-  const same = (a, b) => a[1] === b[1] && a[2] === b[2];
-  const first = framesB.findIndex((f) => !same(f, framesB[0]));
-  if (first === -1) return [];
-  let last = framesB.length - 1;
-  while (last > 0 && same(framesB[last], framesB[last - 1])) last -= 1;
-  const out = [];
-  let runStart = first;
-  for (let i = first + 1; i <= last; i += 1) {
-    if (same(framesB[i], framesB[runStart])) continue;
-    const at = framesB[runStart];
-    if (i - runStart >= 2 && framesB[i][0] - at[0] >= minMs) {
-      const ahead = (from, to) =>
-        to > from ? Math.floor(from) + 1 : to < from ? Math.ceil(from) - 1 : Math.round(from);
-      out.push({
-        endT: framesB[i][0],
-        nextTile: [ahead(at[1], framesB[i][1]), ahead(at[2], framesB[i][2])],
-      });
-    }
-    runStart = i;
-  }
-  return out;
-}
+const medianOr = (list, empty) => (list.length === 0 ? empty : median(list));
 
 const atRest = (page) =>
   page.waitForFunction(inPage.ownAtRest, null, { timeout: 20_000, polling: 'raf' });
@@ -319,17 +290,26 @@ async function main() {
     const everyN = cell.rateHz === 30 ? 2 : 1;
     const opts = { viteUrl: vite.url, hostWs: spec.hostWs, everyN };
     // B's message log: each server frame's character changes as the down lane delivers it.
+    // Kept as it is delivered, on the wall clock the pages' frames are put on, and decoded after
+    // the walk, so the delivery waits for nothing.
     const changes = [];
+    let frames = [];
+    let decodeErrors = 0;
     const onDownlink = (message, atMs) => {
-      if (typeof message === 'string') return;
-      try {
-        // On the wall clock the pages' frames are put on.
-        const wallMs = atMs + (Date.now() - epoch());
-        changes.push(...characterChanges(decodeServerFrame(message), wallMs));
-      } catch (e) {
-        note(`a server frame to B did not decode: ${e.message}`);
-      }
+      if (typeof message !== 'string') frames.push([message, atMs + (Date.now() - epoch())]);
     };
+    const decodeFrames = () => {
+      for (const [message, wallMs] of frames) {
+        try {
+          changes.push(...characterChanges(decodeServerFrame(message), wallMs));
+        } catch (e) {
+          decodeErrors += 1;
+          note(`a server frame to B did not decode: ${e.message}`);
+        }
+      }
+      frames = [];
+    };
+    let logged = 0;
     mkdirSync(join(runDir, 'ws'), { recursive: true });
     const b = await openPage(browsers[1], link, { ...opts, name: 'B', onDownlink });
     const a = await openPage(browsers[0], link, { ...opts, name: 'A' });
@@ -428,11 +408,12 @@ async function main() {
       }
       await atRest(A);
       const end = (await A.evaluate(inPage.readState)).auth;
+      // A walk B draws ending elsewhere is recorded (`off_tile`), not a failure of the cell.
       await B.waitForFunction(
         inPage.remoteAtRest,
         { id: aId, ...end },
         { timeout: 20_000, polling: 'raf' },
-      );
+      ).catch(() => note(`walk ${walk.k}: B did not draw the walker at rest on its end tile`));
       await sleep(TAIL_MS);
       const recA = await A.evaluate(inPage.stopWalker);
       const recB = await B.evaluate(inPage.stopWatcher, { sinceSeq });
@@ -472,6 +453,7 @@ async function main() {
       // B's message log of the walk, B's clock replayed over it, and B's stands by cause.
       const walkFrom = startedAt;
       const walkTo = framesB.length === 0 ? walkFrom : framesB[framesB.length - 1][0];
+      decodeFrames();
       const history = changes.filter(
         (c) => c.recv_ms >= walkFrom - REPLAY_HISTORY_MS && c.recv_ms <= walkTo,
       );
@@ -496,7 +478,7 @@ async function main() {
       const aligned = overFrames.map((r, i) =>
         i > 0 && near(overFrames[i - 1], i) < near(r, i) ? overFrames[i - 1] : r,
       );
-      const replay = checkReplay(aligned, recorded, median(gaps) ?? frameMs);
+      const replay = checkReplay(aligned, recorded, medianOr(gaps, frameMs));
       const ownSteps = walkChanges.filter(
         (c) => c.kind === 'update' && c.row.entity_id === String(aId),
       );
@@ -526,13 +508,17 @@ async function main() {
         }
         reached = i;
       }
+      // The stands of 50 ms or more `standstills_50` counts.
       const attributed =
-        framesB.length === 0
+        m === null
           ? null
           : attributeStands({
-              stands: standsOf(framesB, 50),
+              stands: standsList({ walk: measured.walk, keys, framesB, tilePx: TILE_PX }).filter(
+                (x) => x.ms >= 50,
+              ),
               steps: steps.filter((st) => st.offset_ms !== null),
             });
+      // Every change since the walk before's line, so the lines together are B's whole log.
       appendFileSync(
         join(runDir, 'ws', `${cell.cellId}.jsonl`),
         `${JSON.stringify({
@@ -540,28 +526,31 @@ async function main() {
           walk_k: walk.k,
           attempt: spec.attempt,
           warmup: walk.warmup,
-          changes: walkChanges.map((c) => [
-            c.recv_ms,
-            c.kind,
-            c.from_zone,
-            c.row.entity_id,
-            c.row.zone_id,
-            c.row.tile_x,
-            c.row.tile_y,
-            c.row.action,
-            c.row.move_started_at_ms,
-            c.row.written_at_ms,
-            c.row.held,
-          ]),
+          walk_from_ms: walkFrom,
+          changes: changes
+            .slice(logged)
+            .map((c) => [
+              c.recv_ms,
+              c.kind,
+              c.from_zone,
+              c.row.entity_id,
+              c.row.zone_id,
+              c.row.tile_x,
+              c.row.tile_y,
+              c.row.action,
+              c.row.move_started_at_ms,
+              c.row.written_at_ms,
+              c.row.held,
+            ]),
         })}\n`,
       );
+      logged = changes.length;
       const tileTimes = ownTileTimes({
         walk: measured.walk,
         framesA,
         stepMs: STEP_MS,
         tilePx: TILE_PX,
       });
-      const lastB = framesB[framesB.length - 1];
       const fireErrs = keys.map((k) => k.errMs).filter((e) => typeof e === 'number');
       const raws = overFrames.map((r) => r.raw).filter((v) => typeof v === 'number');
       const row = {
@@ -618,13 +607,9 @@ async function main() {
         withdraw_px: withdrawn.maxPx,
         withdraw_start_ms: withdrawn.startMs,
         off_tile:
-          lastB === undefined
-            ? null
-            : Math.max(Math.abs(lastB[1] - end.x), Math.abs(lastB[2] - end.y)) >= 1 / TILE_PX
-              ? 1
-              : 0,
+          m === null ? null : offTile({ keys, framesB, end, stepMs: STEP_MS, tilePx: TILE_PX }),
         delta_raw_keydown_ms: atKeydown.raw,
-        delta_raw_median_ms: median(raws),
+        delta_raw_median_ms: medianOr(raws, null),
         delta_replay_err_max_ms: replay.maxErrMs,
         delta_replay_ok: replay.ok,
         stands50_dating: attributed?.dating ?? null,
@@ -674,6 +659,7 @@ async function main() {
       JSON.stringify({
         build: a.build,
         linkSeed: link.described.seed,
+        wsDecodeErrors: decodeErrors,
         telemetry: {
           otlpEndpointEnv: null,
           requestsOffOrigin: a.counts.offOrigin + b.counts.offOrigin,

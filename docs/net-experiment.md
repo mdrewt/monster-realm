@@ -192,7 +192,11 @@ The runner reads each server message to B's page as the link's down lane deliver
 the page is sent it (`onDownlink`, `client/e2e/netProfiles.ts`), and decodes its `character`
 changes outside the page (`scripts/net-experiment/wslog.mjs`, the SDK's 2.16.1 frame layout), so
 no build's page needs a hook of its own. A delete and an insert of one character in one message
-are an update. `ws/<cell>.jsonl` holds one line per walk with the changes received during it.
+are an update. Frames are kept as delivered and decoded after the walk, so the delivery waits
+for nothing; a frame that does not decode is counted in the cell's facts (`wsDecodeErrors`) and
+fails a dry run. `ws/<cell>.jsonl` holds one line per walk (keyed like its row by `walk_k`,
+`attempt` and `warmup`) with every change received since the line before, so the lines together
+are B's whole log of the cell, and `walk_from_ms`, where the walk's own changes begin.
 
 - **`Delta` before its floor.** The runner replays B's clock (`ServerClock` from the arm's own
   `client/src/net/serverClock.ts`) over the changes received in the 60 s before each of B's
@@ -203,14 +207,16 @@ are an update. `ws/<cell>.jsonl` holds one line per walk with the changes receiv
   largest distance in `delta_replay_err_max_ms`. The runner sees a message just before the page
   is sent it, and the page handles it after the frame it is drawing, so each frame is held to the
   replay at it or at the frame before, whichever is nearer.
-- **A stand by its cause.** Each of B's stands of 50 ms or more between the walker's first and
-  last drawn move is matched with the logged step to the tile B draws next. A row can carry more
+- **A stand by its cause.** Each of B's stands that `standstills_50` counts (`standsList`,
+  `scripts/net-experiment/measures.mjs`, the same rule) is matched with the logged step to the
+  walk's tile after the stand. A row can carry more
   than one step (the server publishes a tick's newest tile): each path tile it moves the walker
   over is a step, back to back, the last starting at the row's slot. A stand is a gap in the
   server's dating (`stands50_dating`) when that step reached B before its slot began on B's clock
   (`recv_ms + offset_ms < move_started_at_ms`, the offset replayed at the arrival), and late data
   (`stands50_late`) otherwise; a stand with no logged step to that tile is
-  `stands50_unattributed`. These count B's stands, not the excess over A's.
+  `stands50_unattributed`. The three add up to `standstills_50`: B's stands, not the excess
+  over A's.
 - **A's own tiles.** `a_tile_ms` is A's own drawn time of each tile of the walk, from leaving the
   tile before to arriving; `a_fast_tiles` counts those of 0.9 of a step or less.
 
@@ -229,8 +235,8 @@ planned duration.
 | `switch` | 24 | 480 | 66 |
 | Sum | 126 | 12,480 | 1,539 |
 
-The night is the calibration's 21 minutes plus 1,539 lane-minutes divided by the lanes: 3.2 h at
-8 lanes, 4.3 h at 6, 6.4 h at 4, 12.8 h at 2, 25.6 h at 1. A slot lasts as long as its longest
+The night is the calibration's 21 minutes plus 1,539 lane-minutes divided by the lanes: 3.6 h at
+8 lanes, 4.6 h at 6, 6.8 h at 4, 13.2 h at 2, 26.0 h at 1. A slot lasts as long as its longest
 cell, so a night runs somewhat longer than the division says. Nothing is cut: the runner logs
 its projection when the plan is fixed.
 
@@ -342,7 +348,8 @@ the walk's start and its largest change by the end, page reloads, and the machin
 walk's interior stop counts as sent when B received two or more `StopReleased` events in the
 walk. A stall row adds when the stall began, its length, and B's withdrawal after it began (the
 longest backward run in pixels and the start of the first of 3 px or more). Every row adds
-whether B's last frame is off the walk's end tile (`off_tile`), B's message log's columns ("B's
+whether B's first rest after the last key change is off the walk's end tile (`off_tile`; a walk
+B draws ending elsewhere is recorded, not a failed cell), B's message log's columns ("B's
 message log") and A's own tile times. The planned path, the key plan and the times the keys
 fired are in the walk's line of `frames/`.
 
@@ -384,7 +391,7 @@ run directory of its own, and ends with `DRY RUN ok` or `DRY RUN NOT ok` and a r
 - **The plan**: a calibration of 3 walks a lane at 1, 2 and 1 lanes (its decision is recorded
   and not used: the dry run takes 2 lanes), then in each arm a press cell on `c100` at 60 Hz, a
   walk-with-a-turn cell on `u40-120` at 30 Hz, the `held1` stall at 60 Hz and a switch-after-join
-  cell on `u40-120` at 60 Hz: one even link and one uneven, 12 cells.
+  cell on `u40-120` at 60 Hz: two even links and one uneven, 12 cells.
 - **A stalled cell.** W1's switch cell is made to hang after the barrier. It must be recorded
   as `stalled` and the run must go on.
 - **A restart.** The dry run kills the runner (SIGKILL) once five counted night rows are

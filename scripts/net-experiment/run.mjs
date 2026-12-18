@@ -549,8 +549,7 @@ class Night {
         const last = ends.filter((l) => l.cellId === cell.cellId).at(-1);
         const complete = doneOf(cell) >= cell.walks;
         const gaveUp = last !== undefined && (last.state === 'failed' || last.state === 'stalled');
-        if (complete || last?.state === 'left-early' || (gaveUp && !flags['retry-failed']))
-          skip.add(cell.cellId);
+        if (complete || (gaveUp && !flags['retry-failed'])) skip.add(cell.cellId);
       }
     }
     const pending = pendingCells(slotList, skip);
@@ -1013,6 +1012,16 @@ async function runNight() {
  * The dry run: the short plan in all three arms in 2 lanes, with one cell made to hang (it is
  * recorded as stalled and skipped) and the runner killed part-way and started again.
  */
+/** The walks whose key phases differ between the arms that walked them. */
+function unpairedPhases(rows) {
+  const byWalk = new Map();
+  for (const r of rows) {
+    const key = `${r.row_key} ${r.link} ${r.rate_hz} ${r.walk_k}`;
+    byWalk.set(key, [...(byWalk.get(key) ?? []), JSON.stringify(r.key_phases)]);
+  }
+  return [...byWalk].filter(([, phases]) => new Set(phases).size > 1).map(([key]) => key);
+}
+
 async function dryRun() {
   const sha = git('rev-parse', 'HEAD');
   const dir =
@@ -1100,7 +1109,6 @@ async function dryRun() {
     cellsNotWhole: expected.filter((c) => !whole.includes(c)).map((c) => c.cellId),
     stalled: ends.filter((l) => l.state === 'stalled').map((l) => l.cellId),
     failed: ends.filter((l) => l.state === 'failed').map((l) => `${l.cellId}: ${l.error}`),
-    leftEarly: ends.filter((l) => l.state === 'left-early').map((l) => l.cellId),
     rowsAtKill,
     rowsAfterRestartWithAttemptAbove1: rows.filter((r) => r.attempt > 1).length,
     offPlanRows: counted.filter((r) => r.off_plan).length,
@@ -1119,7 +1127,14 @@ async function dryRun() {
       late: night.reduce((s, r) => s + (r.stands50_late ?? 0), 0),
       unattributed: night.reduce((s, r) => s + (r.stands50_unattributed ?? 0), 0),
     },
-    wsUpdatesMin: Math.min(...night.map((r) => r.ws_updates ?? 0)),
+    wsUpdatesMin: night.length === 0 ? 0 : Math.min(...night.map((r) => r.ws_updates ?? 0)),
+    wsDecodeErrors: expected.reduce(
+      (sum, c) =>
+        sum + (readJson(join(dir, 'cells', `${c.cellId}.facts.json`))?.wsDecodeErrors ?? 0),
+      0,
+    ),
+    // A walk of one row, link, rate and k is the same walk in every arm.
+    keyPhasesUnpaired: unpairedPhases(night),
     calibration: readJson(join(dir, 'calibration.json'))?.decision,
     sidecar: manifest.nights.map((n) => n.sidecar.sidecar_ok),
     timings: {
@@ -1144,6 +1159,9 @@ async function dryRun() {
     report.rowsAfterRestartWithAttemptAbove1 > 0 &&
     ARMS.every(({ arm }) => report.armRows[arm] > 0) &&
     report.rowsWithoutKeyPhases === 0 &&
+    report.replayNotOk.length === 0 &&
+    report.keyPhasesUnpaired.length === 0 &&
+    report.wsDecodeErrors === 0 &&
     report.wsUpdatesMin > 0;
   console.log(ok ? 'DRY RUN ok' : 'DRY RUN NOT ok');
   process.exitCode = ok ? 0 : 1;

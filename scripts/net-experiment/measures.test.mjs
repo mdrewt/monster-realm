@@ -2,7 +2,9 @@
 // mix", on synthetic frame streams of A's own avatar and B's drawing of the walker.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import * as measures from './measures.mjs';
 import { measureWalk, ownTileTimes, withdrawal } from './measures.mjs';
+import { pathTiles } from './zone-map.mjs';
 
 // Synthetic frames every 20 ms (passed as frameMs). Tolerances: one frame for times, 0.5 px for
 // distances, as frame sampling allows.
@@ -815,4 +817,219 @@ test('ownTileTimes: a walk with a turn times all 20 tiles, the corner like any o
   // The leg changes one pixel past the corner: 1/32 of a 200 ms tile is 6.25 ms.
   for (const [n, ms] of got.tileMs.entries()) near(ms, 200, FRAME_60 + 6.25, `tile ${n}`);
   assert.equal(got.fastTiles, 0);
+});
+
+// ---------- standsList (each of B's counted stands, with the tile after it) ----------
+
+const standsOf = (walk, keys, framesB) => measures.standsList({ walk, keys, framesB, tilePx: 32 });
+const atLeast = (list, ms) => list.filter((s) => s.ms >= ms - 1e-9);
+
+// standsList against measureWalk on the same frames: the 50 ms and 100 ms counts, the longest
+// stand, and time order.
+function agreesWithMeasureWalk(walk, keys, a, b) {
+  const r = measure({ walk, keys, a, b });
+  const list = standsOf(walk, keys, b);
+  assert.ok(Array.isArray(list), `standsList gave ${list}`);
+  assert.equal(atLeast(list, 50).length, r.standstills_50, 'stands of 50 ms or more');
+  assert.equal(atLeast(list, 100).length, r.standstills_100, 'stands of 100 ms or more');
+  const longest = list.reduce((m, s) => Math.max(m, s.ms), 0);
+  near(longest, r.standstill_max_ms, 1e-9, 'longest stand');
+  for (let i = 1; i < list.length; i += 1)
+    assert.ok(list[i - 1].endT < list[i].endT, `stand ${i} ends before stand ${i - 1}`);
+  return list;
+}
+
+const tileAt = (walk, index) => {
+  const t = pathTiles(walk)[index];
+  return [t.x, t.y];
+};
+
+const PROTOCOL = mkWalk({
+  cls: 'protocol',
+  start: { x: 2, y: 7 },
+  legs: [
+    { dir: 'East', steps: 16 },
+    { dir: 'North', steps: 4 },
+  ],
+  releasePhase: 0,
+});
+const K_PROTOCOL = [down(1000, 'East'), turn(4205, 'East', 'North'), up(5010, 'North')];
+const A_PROTOCOL = track(kf('1005 2 7, 4205 18 7, 4405 18 7, 5205 18 3'), { to: 6400 });
+const B_PROTOCOL = trackB(kf('1165 2 7, 4365 18 7, 4565 18 7, 5365 18 3, 5480 18 2.5, 5780 18 3'), {
+  to: 6400,
+});
+
+test('standsList counts the stands measureWalk counts on straight walks [wr261204-z1b.3]', () => {
+  const a = track(A_STRAIGHT);
+  for (const b of [
+    B_STRAIGHT,
+    B_STAND,
+    // A stand of 50 to 100 ms.
+    '1165 5 7, 1665 7.5 7, 1745 7.5 7, 2245 10 7',
+    // A stand before progress passes one tile, then the rest after the end.
+    '1165 5 7, 1285 5.6 7, 1425 5.6 7, 2305 10 7',
+    // Two stands, at 6.5 and 7.5.
+    '1165 5 7, 1465 6.5 7, 1605 6.5 7, 1805 7.5 7, 1945 7.5 7, 2445 10 7',
+  ])
+    agreesWithMeasureWalk(STRAIGHT, K_STRAIGHT, a, trackB(kf(b)));
+});
+
+test('standsList counts the stands measureWalk counts on walks with a turn [wr261204-z1b.3]', () => {
+  const a90 = track(kf('1005 5 7, 1805 9 7, 2405 9 4'));
+  for (const b of [
+    '1165 5 7, 1965 9 7, 2565 9 4',
+    '1165 5 7, 1965 9 7, 2165 9 5.5, 2465 9 5.5, 2765 9 4',
+  ])
+    agreesWithMeasureWalk(T90, K_T90, a90, trackB(kf(b)));
+  const list = agreesWithMeasureWalk(PROTOCOL, K_PROTOCOL, A_PROTOCOL, B_PROTOCOL);
+  assert.equal(atLeast(list, 50).length, 1);
+});
+
+test('standsList counts the stands measureWalk counts on a walk with a pause [wr261204-z1b.3]', () => {
+  const a = track(A_SG, { to: 4400 });
+  const onStop = trackB(kf('1165 3 7, 1965 7 7, 2565 7 7, 3365 11 7'), { to: 4400 });
+  const short = trackB(kf('1165 3 7, 1952.5 6.9375 7, 2552.5 6.9375 7, 3365 11 7'), { to: 4400 });
+  // The interior stand on the stop tile is left out; one 2 px short of it is counted.
+  assert.equal(atLeast(agreesWithMeasureWalk(SG, K_SG, a, onStop), 50).length, 0);
+  assert.equal(atLeast(agreesWithMeasureWalk(SG, K_SG, a, short), 50).length, 1);
+});
+
+// Start (0, 0), East 3. B walks a tile per 200 ms at 60 Hz, 5 ms off the 200 ms grid, holding
+// x = hold for 300 ms.
+const EAST3 = mkWalk({ start: { x: 0, y: 0 }, legs: [{ dir: 'East', steps: 3 }] });
+const K_EAST3 = [down(0, 'East'), up(500, 'East')];
+const A_EAST3 = sampled60(kf('0 0 0, 600 3 0'), { from: 5, to: 1400 });
+function heldB(hold) {
+  const holdFrom = 200 * hold;
+  const holdTo = holdFrom + 300;
+  const frames = sampled60(
+    kf(`0 0 0, ${holdFrom} ${hold} 0, ${holdTo} ${hold} 0, ${holdTo + 200 * (3 - hold)} 3 0`),
+    { from: 5, to: 1400 },
+  ).map(([t, x, y]) => [t, x, y, 'interpolate', 220, 230, 1]);
+  return { frames, holdTo };
+}
+
+test('standsList: a 300 ms hold at x 1.5 is one stand of 300 ms, ended by the next frame, before tile [2, 0] [wr261204-z1b.3]', () => {
+  const { frames, holdTo } = heldB(1.5);
+  const long = atLeast(agreesWithMeasureWalk(EAST3, K_EAST3, A_EAST3, frames), 50);
+  assert.equal(long.length, 1);
+  near(long[0].ms, 300, FRAME_60, 'ms');
+  assert.equal(long[0].endT, frames.find((f) => f[0] > holdTo)[0]);
+  assert.deepEqual(long[0].nextTile, [2, 0]);
+});
+
+test('standsList: a hold exactly on tile 2 has nextTile [3, 0] [wr261204-z1b.3]', () => {
+  const { frames } = heldB(2);
+  const long = atLeast(agreesWithMeasureWalk(EAST3, K_EAST3, A_EAST3, frames), 50);
+  assert.equal(long.length, 1);
+  near(long[0].ms, 300, FRAME_60, 'ms');
+  assert.deepEqual(long[0].nextTile, [3, 0]);
+});
+
+test('standsList: a hold exactly on tile 1 is counted as measureWalk counts it [wr261204-z1b.3]', () => {
+  const { frames } = heldB(1);
+  const long = atLeast(agreesWithMeasureWalk(EAST3, K_EAST3, A_EAST3, frames), 50);
+  for (const s of long) assert.deepEqual(s.nextTile, [2, 0]);
+});
+
+test("standsList: nextTile follows the path's progress, not x, on a walk with a turn [wr261204-z1b.3]", () => {
+  // (9, 5.5) is 5.5 tiles along East 4, North 3 from (5, 7).
+  const b = trackB(kf('1165 5 7, 1965 9 7, 2165 9 5.5, 2465 9 5.5, 2765 9 4'));
+  const long = atLeast(standsOf(T90, K_T90, b), 50);
+  assert.equal(long.length, 1);
+  near(long[0].ms, 300, T_TOL, 'ms');
+  assert.deepEqual(long[0].nextTile, tileAt(T90, 6));
+  assert.deepEqual(long[0].nextTile, [9, 5]);
+});
+
+test("standsList: a stand on a 90 degree corner's tile is followed by the next leg's first tile [wr261204-z1b.3]", () => {
+  const long = atLeast(standsOf(PROTOCOL, K_PROTOCOL, B_PROTOCOL), 50);
+  assert.equal(long.length, 1);
+  near(long[0].ms, 200, T_TOL, 'ms');
+  assert.deepEqual(long[0].nextTile, [18, 6]);
+});
+
+test('standsList: a stand 2 px short of the interior stop is followed by the stop tile [wr261204-z1b.3]', () => {
+  const b = trackB(kf('1165 3 7, 1952.5 6.9375 7, 2552.5 6.9375 7, 3365 11 7'), { to: 4400 });
+  const long = atLeast(standsOf(SG, K_SG, b), 50);
+  assert.equal(long.length, 1);
+  assert.deepEqual(long[0].nextTile, [7, 7]);
+});
+
+test('standsList: two stands come in time order, each with its own next tile [wr261204-z1b.3]', () => {
+  const b = trackB(kf('1165 5 7, 1465 6.5 7, 1605 6.5 7, 1805 7.5 7, 1945 7.5 7, 2445 10 7'));
+  const long = atLeast(standsOf(STRAIGHT, K_STRAIGHT, b), 50);
+  assert.equal(long.length, 2);
+  assert.deepEqual(
+    long.map((s) => s.nextTile),
+    [
+      [7, 7],
+      [8, 7],
+    ],
+  );
+  assert.equal(long[0].endT, 1620);
+  assert.equal(long[1].endT, 1960);
+});
+
+test('standsList: a walk shorter than 2 steps gives an empty list [wr261204-z1b.3]', () => {
+  const b = trackB(kf('1165 5 7, 1365 6 7'));
+  assert.deepEqual(standsOf(ONE, [down(1000, 'East'), up(1100, 'East')], b), []);
+  // Positive control: a 2-step walk gives a list.
+  const two = mkWalk({ start: { x: 5, y: 7 }, legs: [{ dir: 'East', steps: 2 }] });
+  const twoB = trackB(kf('1165 5 7, 1365 6 7, 1505 6.5 7, 1645 6.5 7, 1845 7 7'));
+  const list = standsOf(two, [down(1000, 'East'), up(1300, 'East')], twoB);
+  assert.equal(atLeast(list, 100).length, 1);
+});
+
+// ---------- offTile (B's first rest after the last key change, against the end tile) ----------
+
+const END = { x: 10, y: 7 };
+const offOf = (b, keys = K_STRAIGHT, opts = {}) =>
+  measures.offTile({ keys, framesB: trackB(kf(b)), end: END, ...opts });
+
+test('offTile: B resting exactly on the end tile is 0 [wr261204-z1b.1]', () => {
+  assert.equal(offOf('1165 5 7, 2165 10 7'), 0);
+});
+
+test('offTile: a rest 0.5 px off is 0; 1 px off, either way on either axis, is 1 [wr261204-z1b.1]', () => {
+  assert.equal(offOf('1165 5 7, 2165 10.015625 7'), 0);
+  assert.equal(offOf('1165 5 7, 2165 10.03125 7'), 1);
+  assert.equal(offOf('1165 5 7, 2165 9.96875 7'), 1);
+  assert.equal(offOf('1165 5 7, 2165 10 7, 2185 10 7.03125'), 1);
+  assert.equal(offOf('1165 5 7, 2165 10 7, 2185 10 7.015625'), 0);
+});
+
+test('offTile: 1 px is 1 / tilePx tiles [wr261204-z1b.1]', () => {
+  // 1/32 tile is 0.5 px at 16 px a tile and 2 px at 64.
+  assert.equal(offOf('1165 5 7, 2165 10.03125 7', K_STRAIGHT, { tilePx: 16 }), 0);
+  assert.equal(offOf('1165 5 7, 2165 10.0625 7', K_STRAIGHT, { tilePx: 16 }), 1);
+  assert.equal(offOf('1165 5 7, 2165 10.015625 7', K_STRAIGHT, { tilePx: 64 }), 1);
+});
+
+test('offTile: the first rest decides: one tile short for 400 ms, then on to the end, is 1 [wr261204-z1b.1]', () => {
+  assert.equal(offOf('1165 5 7, 1965 9 7, 2365 9 7, 2565 10 7'), 1);
+});
+
+test('offTile: a hold of 100 ms before moving on is not a rest; 300 ms is [wr261204-z1b.1]', () => {
+  assert.equal(offOf('1165 5 7, 1965 9 7, 2065 9 7, 2265 10 7'), 0);
+  assert.equal(offOf('1165 5 7, 1965 9 7, 2265 9 7, 2465 10 7'), 1);
+});
+
+test('offTile: a rest is held for at least stepMs [wr261204-z1b.1]', () => {
+  const b = '1165 5 7, 1965 9 7, 2265 9 7, 2465 10 7';
+  assert.equal(offOf(b, K_STRAIGHT, { stepMs: 200 }), 1);
+  assert.equal(offOf(b, K_STRAIGHT, { stepMs: 400 }), 0);
+});
+
+test('offTile is null when B keeps moving to the last frame [wr261204-z1b.1]', () => {
+  assert.equal(offOf('1165 5 7, 3400 10 7'), null);
+});
+
+test('offTile: a position held before the last key change does not count [wr261204-z1b.1]', () => {
+  const b = '1165 5 7, 1965 9 7, 2365 9 7, 2565 10 7';
+  assert.equal(offOf(b, [down(1000, 'East'), up(2400, 'East')]), 0);
+  // The last key change may be a keydown.
+  assert.equal(offOf(b, [down(1000, 'East'), up(1900, 'East'), down(2400, 'East')]), 0);
+  // Positive control: with the last key change at 1900 the hold is the first rest.
+  assert.equal(offOf(b, [down(1000, 'East'), up(1900, 'East')]), 1);
 });

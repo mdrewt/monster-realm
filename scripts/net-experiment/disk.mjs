@@ -1,4 +1,4 @@
-// The overnight runner's disk budget (docs/net-experiment.md, "How a stage runs" → Disk): an
+// The overnight runner's disk budget (docs/net-experiment.md, "How a night runs" → Disk): an
 // estimate of a stage's use from the first night's measured sizes, and the refusal to start a
 // stage that would leave less than the 5 GiB floor free.
 

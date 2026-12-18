@@ -1,8 +1,8 @@
 // Puts a page's SpacetimeDB connection on a rig cell's link: every WebSocket the page opens is
 // relayed through one pair of the link's delay lanes (scripts/net-profiles.mjs), page-to-server
 // messages on `up` and server-to-page messages on `down`; `onDownlink` sees each server message
-// as the down lane delivers it. The lanes own every timer and clock read; this file only wires
-// sockets to them.
+// as the down lane delivers it, with the time it does. The lanes own every timer; this file
+// wires sockets to them.
 import type { Page } from '@playwright/test';
 import type { ProfileLink } from '../../scripts/net-profiles.mjs';
 
