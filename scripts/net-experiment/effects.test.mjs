@@ -740,45 +740,80 @@ test('effectAt compares entity ids as strings [wr261204-z1c.1]', () => {
 
 // ---------- whether the effect waited past its step ----------
 
-const CALLS = [
-  { request_id: 'r1', seq: '41' },
-  { request_id: 'r2', seq: '42' },
-  { request_id: 'r3', seq: '42' },
-];
+/** One of A's `enqueue_move` calls; `input` is the move input's tag. */
+const call = (request_id, seq, input = 'Step') => ({ request_id, seq, input });
 const result = (request_id, timestamp_ms, outcome = 'ok') => ({
   request_id,
   timestamp_ms,
   outcome,
 });
+/** Two accepted Steps: the effect step is the 2nd, seq 42, accepted at 1000. */
+const CALLS = [call('r1', '41'), call('r2', '42')];
+const RESULTS = [result('r1', 500), result('r2', 1000)];
 
-test('effectDeferred is true past 0.5 ms after the step that caused it, false at 0.5 [wr261204-z1c.1]', () => {
-  const results = [result('r1', 500), result('r3', 1000)];
+test('effectDeferred is true past 0.5 ms after the effect step was accepted, false at 0.5 [wr261204-z1c.1]', () => {
   const at = (accepted_at_ms) =>
-    effectDeferred({ event: { seq: '42', accepted_at_ms }, calls: CALLS, results });
+    effectDeferred({
+      event: { seq: '42', accepted_at_ms },
+      calls: CALLS,
+      results: RESULTS,
+      fireIdx: 2,
+    });
+  // Acted at its own accept.
+  assert.equal(at(1000), false);
   assert.equal(at(1000.5), false);
   assert.equal(at(1000.501), true);
-  assert.equal(at(1000), false);
+  // Acted in a tick.
   assert.equal(at(1400), true);
 });
 
-test("effectDeferred reads the last call of the event's seq [wr261204-z1c.1]", () => {
-  // r2 would read as deferred, r3 as not.
-  const results = [result('r2', 900), result('r3', 1000)];
-  const event = { seq: '42', accepted_at_ms: 1000.5 };
-  assert.equal(effectDeferred({ event, calls: CALLS, results }), false);
-  assert.equal(effectDeferred({ event, calls: CALLS.slice(0, 2), results }), true);
+test('effectDeferred is true when a later accepted input took the effect, its stop carrying that seq [wr261204-z1c.1]', () => {
+  const calls = [...CALLS, call('r3', '43'), call('r4', '44', 'Face'), call('r5', '45')];
+  // Results out of send order: matched by request id.
+  const results = [
+    result('r5', 1200),
+    result('r4', 1100, 'err'),
+    result('r3', 1050, 'err'),
+    ...RESULTS,
+  ];
+  const event = { seq: '45', accepted_at_ms: 1200 };
+  assert.equal(effectDeferred({ event, calls, results, fireIdx: 2 }), true);
 });
 
-test("effectDeferred is null without an event, a call of its seq or an 'ok' result [wr261204-z1c.1]", () => {
-  const results = [result('r1', 500), result('r3', 1000)];
-  assert.equal(effectDeferred({ event: null, calls: CALLS, results }), null);
-  const lost = { seq: '43', accepted_at_ms: 1400 };
-  assert.equal(effectDeferred({ event: lost, calls: CALLS, results }), null);
-  const event = { seq: '42', accepted_at_ms: 1400 };
-  assert.equal(effectDeferred({ event, calls: CALLS, results: [result('r1', 500)] }), null);
-  const refused = [result('r3', 1000, 'refused')];
-  assert.equal(effectDeferred({ event, calls: CALLS, results: refused }), null);
-  assert.equal(effectDeferred({ event, calls: CALLS, results: [result('r3', 1000)] }), true);
+test('effectDeferred counts only accepted Step calls toward the effect step [wr261204-z1c.1]', () => {
+  const calls = [call('r1', '41'), call('r2', '42', 'Face'), call('r3', '43'), call('r4', '44')];
+  const results = [
+    result('r1', 500),
+    result('r2', 600),
+    result('r3', 700, 'err'),
+    result('r4', 900),
+  ];
+  // The 2nd accepted Step is r4 (seq 44), acted at its own accept.
+  const event = { seq: '44', accepted_at_ms: 900 };
+  assert.equal(effectDeferred({ event, calls, results, fireIdx: 2 }), false);
+  // Two accepted Steps, not three: the Face and the refused Step do not count.
+  assert.equal(effectDeferred({ event, calls, results, fireIdx: 3 }), null);
+});
+
+test('effectDeferred is null with fewer accepted Steps than fireIdx [wr261204-z1c.1]', () => {
+  const event = { seq: '42', accepted_at_ms: 1000 };
+  assert.equal(effectDeferred({ event, calls: CALLS, results: RESULTS, fireIdx: 3 }), null);
+  // r2 refused: one accepted Step.
+  const refused = [result('r1', 500), result('r2', 1000, 'err')];
+  assert.equal(effectDeferred({ event, calls: CALLS, results: refused, fireIdx: 2 }), null);
+  assert.equal(effectDeferred({ event, calls: CALLS, results: RESULTS, fireIdx: 2 }), false);
+});
+
+test('effectDeferred is null without an event or a fireIdx of 1 or more [wr261204-z1c.1]', () => {
+  const event = { seq: '42', accepted_at_ms: 1000 };
+  const of = (over) =>
+    effectDeferred({ event, calls: CALLS, results: RESULTS, fireIdx: 2, ...over });
+  assert.equal(of({ event: null }), null);
+  assert.equal(of({ fireIdx: null }), null);
+  assert.equal(of({ fireIdx: 0 }), null);
+  assert.equal(of({}), false);
+  // fireIdx 1: r1 (seq 41) is the effect step, so a stop of seq 42 was taken later.
+  assert.equal(of({ fireIdx: 1 }), true);
 });
 
 // ---------- the effect columns of a walk A's page drove ----------
@@ -799,12 +834,23 @@ const effectEvent = (entity_id, kind, x, y, over = {}) => ({
   recv_ms: 2200,
   ...over,
 });
-const OWN_CALLS = [
-  { request_id: 7, seq: '41' },
-  { request_id: 8, seq: '42' },
-];
-/** A's reducer result for request 8 at `timestamp_ms`, as reducerResults gives it. */
-const ownResult = (timestamp_ms) => [{ request_id: 8, timestamp_ms, outcome: 'ok', error: null }];
+/**
+ * A's accepted Step calls up to a walk's effect step, the `fireIdx`-th: requests 9 - fireIdx
+ * to 8, each of seq 34 + its request id, so the effect step is request 8, seq 42.
+ */
+const ownCalls = (fireIdx) =>
+  Array.from({ length: fireIdx }, (_, i) => {
+    const request_id = 9 - fireIdx + i;
+    return { request_id, seq: String(34 + request_id), input: 'Step' };
+  });
+/** A's reducer results, all 'ok': request 8 at `timestamp_ms`, request r 200 ms per step before. */
+const ownResult = (timestamp_ms) =>
+  Array.from({ length: 8 }, (_, i) => ({
+    request_id: i + 1,
+    timestamp_ms: timestamp_ms - 200 * (7 - i),
+    outcome: 'ok',
+    error: null,
+  }));
 /** Events of other entities and of A's other stop kind, before A's own stop. */
 const bystanders = (x, y) => [
   effectEvent('120', 'StopWarp', x, y),
@@ -831,7 +877,7 @@ const doorColumns = (events, over = {}) =>
     walk: walkOf('door', 'after2'),
     entityId: OWN,
     events,
-    calls: OWN_CALLS,
+    calls: ownCalls(6),
     results: ownResult(2100),
     framesA: doorAfter2Frames(),
     stallAtMs: 900,
@@ -856,11 +902,36 @@ test("effectColumns of a door after2 walk: A's warp on the door, 2 steps after t
   assert.equal(got.encounter_kind, null);
 });
 
-test("effectColumns reads effect_deferred from the stop and A's result of its seq [wr261204-z1c.1]", () => {
+test("effectColumns reads effect_deferred from the stop and A's result of its effect step [wr261204-z1c.1]", () => {
   const events = [effectEvent(OWN, 'StopWarp', 1, 5)];
   assert.equal(doorColumns(events, { results: ownResult(2149.5) }).effect_deferred, false);
   assert.equal(doorColumns(events, { results: ownResult(2149.4) }).effect_deferred, true);
   assert.equal(doorColumns(events, { results: [] }).effect_deferred, null);
+});
+
+test('effectColumns of a door walk whose warp a later accepted input took is deferred [wr261204-z1c.1]', () => {
+  // The 6th accepted Step (seq 42) reached the door; seq 43 was refused, seq 44 took the warp.
+  const calls = [
+    ...ownCalls(6),
+    { request_id: 9, seq: '43', input: 'Step' },
+    { request_id: 10, seq: '44', input: 'Step' },
+  ];
+  const results = [
+    ...ownResult(2100),
+    { request_id: 9, timestamp_ms: 2150, outcome: 'err', error: 'effect pending' },
+    { request_id: 10, timestamp_ms: 2400, outcome: 'ok', error: null },
+  ];
+  const own = effectEvent(OWN, 'StopWarp', 1, 5, { seq: '44', accepted_at_ms: 2400 });
+  const got = doorColumns([own], { calls, results });
+  assert.equal(got.fire_idx, 6);
+  assert.equal(got.effect_deferred, true);
+});
+
+test("effectColumns of a door walk whose warp acted at its own step's accept is not deferred [wr261204-z1c.1]", () => {
+  const own = effectEvent(OWN, 'StopWarp', 1, 5, { seq: '42', accepted_at_ms: 2100 });
+  const got = doorColumns([own]);
+  assert.equal(got.fire_idx, 6);
+  assert.equal(got.effect_deferred, false);
 });
 
 test("effectColumns of a door walk without A's warp is null in every effect column [wr261204-z1c.1]", () => {
@@ -884,7 +955,7 @@ test("effectColumns with A's warp on a tile off the path has no fire_idx and no 
   assert.equal(got.effect_lead_ms, 50);
   assert.equal(got.fire_idx, null);
   assert.equal(got.effect_after_stall, null);
-  assert.equal(got.effect_deferred, true);
+  assert.equal(got.effect_deferred, null);
   assert.equal(got.own_pause_ms, null);
   assert.equal(got.slide_before_swap, null);
   assert.equal(got.encounter_kind, null);
@@ -927,7 +998,7 @@ test('effectColumns of the door walk: the warp on its 7th step, no stall [wr2612
     walk,
     entityId: OWN,
     events: [effectEvent('120', 'StopWarp', 1, 8), own],
-    calls: OWN_CALLS,
+    calls: ownCalls(7),
     results: ownResult(1100),
     framesA,
     stallAtMs: null,
@@ -963,7 +1034,7 @@ const encounterTurnColumns = (events, over = {}) =>
     walk: walkOf('encounter', 'turn'),
     entityId: OWN,
     events,
-    calls: OWN_CALLS,
+    calls: ownCalls(7),
     results: ownResult(2380),
     framesA: encounterTurnFrames(),
     stallAtMs: 900,
@@ -1028,7 +1099,7 @@ const encounterAfter2Kind = (stallAtMs) =>
     walk: walkOf('encounter', 'after2'),
     entityId: OWN,
     events: [effectEvent(OWN, 'StopEncounter', 4, 9)],
-    calls: OWN_CALLS,
+    calls: ownCalls(6),
     results: ownResult(2100),
     framesA: encounterAfter2Frames(),
     stallAtMs,
@@ -1308,7 +1379,7 @@ test('effectColumns of an encounter after2 walk released before its battle acted
     walk: walkOf('encounter', 'after2'),
     entityId: OWN,
     events: [effectEvent('120', 'StopEncounter', 4, 9), releaseOf(OWN, 4, 9)],
-    calls: OWN_CALLS,
+    calls: ownCalls(6),
     results: ownResult(2100),
     framesA: encounterAfter2Frames(),
     stallAtMs: 900,
@@ -1367,6 +1438,37 @@ test('effectColumns without the time the effect acted records no effect for a wa
   assert.equal(battle.effect_kind, null);
   assert.equal(battle.fire_idx, null);
   assert.equal(battle.encounter_kind, 'none');
+});
+
+// ---------- the label of where a walk's effect was read from ----------
+
+const sourceOf = (effect, actedAtMs) => effectsModule.effectSource({ effect, actedAtMs });
+
+test('effectSource is null without effect columns [wr261204-z1c.1]', () => {
+  assert.equal(sourceOf(null, 2350), null);
+  assert.equal(sourceOf(null, null), null);
+});
+
+test("effectSource is 'release' for an effect read from A's release [wr261204-z1c.1]", () => {
+  const effect = doorColumns([doorRelease()], { actedAtMs: 2350 });
+  assert.equal(effect.event.released_first, true);
+  assert.equal(sourceOf(effect, 2350), 'release');
+});
+
+test("effectSource is 'event' for an effect with its own stop [wr261204-z1c.1]", () => {
+  const effect = doorColumns([effectEvent(OWN, 'StopWarp', 1, 5)], { actedAtMs: 2350 });
+  assert.equal(sourceOf(effect, 2350), 'event');
+  assert.equal(sourceOf(effect, null), 'event');
+  const notReleased = { ...effect, event: { ...effect.event, released_first: false } };
+  assert.equal(sourceOf(notReleased, 2350), 'event');
+});
+
+test("effectSource is 'rows only' when A's rows show the effect but no stop names it [wr261204-z1c.1]", () => {
+  const effect = doorColumns(bystanders(1, 5));
+  assert.equal(effect.event, null);
+  assert.equal(sourceOf(effect, 2350), 'rows only');
+  assert.equal(sourceOf(effect, 0), 'rows only');
+  assert.equal(sourceOf(effect, null), null);
 });
 
 // ---------- the effect columns of a scripted burst ----------

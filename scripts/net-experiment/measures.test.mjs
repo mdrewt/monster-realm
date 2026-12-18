@@ -1157,8 +1157,43 @@ test('ownPauseBefore takes the tile before effectIdx on the path [wr261204-z1c.1
 });
 
 test('ownPauseBefore is null when A never reaches the tile or never leaves it [wr261204-z1c.1]', () => {
-  assert.equal(pauseOf([aRow(700, 1, 6.5), aRow(720, 1, 5.5)]), null);
+  assert.equal(pauseOf([aRow(700, 1, 6.5), aRow(720, 1, 6.2)]), null);
+  assert.equal(pauseOf([aRow(700, 1, 6.5), aRow(720, 1, 6 + 1e-6)]), null);
   assert.equal(pauseOf([aRow(700, 1, 6.5), aRow(720, 1, 6), aRow(900, 1, 6)]), null);
+});
+
+test('ownPauseBefore is 0 when A slides through the tile before the effect without being drawn on it [wr261204-z1c.1]', () => {
+  assert.equal(pauseOf([aRow(700, 1, 6.5), aRow(720, 1, 5.5)]), 0);
+  assert.equal(pauseOf([aRow(700, 1, 6.5), aRow(720, 1, 5.75), aRow(740, 1, 5)]), 0);
+  // Just past the tile along the effect step, off it by more than 1e-9.
+  assert.equal(pauseOf([aRow(700, 1, 6.5), aRow(720, 1, 6 - 1e-6)]), 0);
+});
+
+test('ownPauseBefore is 0 when a frame without the tile is drawn in another zone than the first [wr261204-z1c.1]', () => {
+  // (3, 7) is behind (1, 6) on the North step: only the zone says A got past.
+  assert.equal(pauseOf([aRow(700, 1, 6.5), aRow(720, 3, 7, 0)]), 0);
+  assert.equal(pauseOf([aRow(700, 1, 6.5), aRow(720, 3, 7)]), null);
+});
+
+test('ownPauseBefore still times the pause on the tile when later frames are past it [wr261204-z1c.1]', () => {
+  const framesA = [aRow(700, 1, 6.5), aRow(720, 1, 6), aRow(860, 1, 6), aRow(880, 1, 5.5)];
+  assert.equal(pauseOf(framesA), 160);
+});
+
+/** West 2 from (3, 6), then North onto (1, 5): the walk turns on (1, 6), the tile before step 3. */
+const TURN_NORTH = mkWalk({
+  start: { x: 3, y: 6 },
+  legs: [
+    { dir: 'West', steps: 2 },
+    { dir: 'North', steps: 1 },
+  ],
+});
+const turnPauseOf = (framesA) =>
+  measures.ownPauseBefore({ framesA, walk: TURN_NORTH, effectIdx: 3 });
+
+test('ownPauseBefore: a frame approaching the turn tile from the side is not past it [wr261204-z1c.1]', () => {
+  assert.equal(turnPauseOf([aRow(700, 1.5, 6), aRow(720, 1.2, 6)]), null);
+  assert.equal(turnPauseOf([aRow(700, 1.5, 6), aRow(720, 1.2, 6), aRow(740, 1, 5.6)]), 0);
 });
 
 const swapOf = (framesA, walk = DOOR_NORTH5, effectIdx = 5) =>
