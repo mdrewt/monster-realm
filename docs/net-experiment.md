@@ -502,8 +502,8 @@ run directory of its own, and ends with `DRY RUN ok` or `DRY RUN NOT ok` and a r
   encounter row; each burst's effect on the step its schedule names, 8 step sends, 20 ms apart
   to within 5 ms; and a `refusals` object on every row.
 
-The run of 2026-12-18 UTC (commit `03d7f2d8`, a 32-thread WSL2 machine, with the sidecar) ended
-`DRY RUN ok` in 24.7 minutes, both builds included:
+The run of 2026-12-18 UTC (commit `7dbc0ffd`, a 32-thread WSL2 machine, with the sidecar) ended
+`DRY RUN ok` in 25.4 minutes, both builds included:
 
 | | |
 |---|---|
@@ -516,24 +516,25 @@ The run of 2026-12-18 UTC (commit `03d7f2d8`, a 32-thread WSL2 machine, with the
 | Rows written before the kill, rows with `attempt` 2 | 35, 4 |
 | Walks off plan or aborted | 0 |
 | Builds | head and `db32b1a7`, each with its own module, recorded for both starts; every page's build stamp and watcher switch were its arm's |
-| Key phases | on every counted row, the ones their seeds give, and with the release point the same in every arm's walk; the largest distance of a key change from its planned point 5.0 ms |
+| Key phases | on every counted row, the ones their seeds give, and with the release point the same in every arm's walk; the largest distance of a key change from its planned point 4.8 ms |
 | `Delta` replay | within one frame interval on all 99 counted walks of A's page |
-| B's stands of 50 ms or more | 31 from the server's dating, 91 from late data, 6 unattributed; on every row they add up to `standstills_50` |
-| B's message log | every frame decoded; at least 3 updates of the walker a walk |
+| B's stands of 50 ms or more | 30 from the server's dating, 94 from late data, 6 unattributed; on every row they add up to `standstills_50` |
+| B's message log | every frame decoded; at least 2 updates of the walker a walk |
 | `off_tile` | 19 of the 21 door rows, in every arm: B's last frame of the walker is one or two tiles short of the door, as the warp acts 150 ms before the door step's slot; 0 on the other 78 walks |
 | Door and encounter effects | on every door walk, door and encounter row, each with its lead; 6 (each arm's `door:after2` and `encounter:after2`) after A's release, read from A's rows |
-| Encounter labels | every encounter row's battle on the step its kind names |
+| Encounter labels | every encounter row's battle on the step its kind names; `encounterKinds` in the manifest |
+| A door walk's way back | 11 steps on every walk |
 | Bursts | each burst's effect on its scheduled step, 8 step sends 20 ms apart to within 5 ms |
 | Page requests to neither the vite origin nor the game's host | 0 |
-| Sidecar | not up at the first start (Prometheus had not yet scraped node_exporter), up at the restart |
-| Calibration (3 walks a lane, not used) | 2 lanes did not pass |
-| Mean wall time of a walk | mix 2.7 s, press 5.5 s, walk with a turn 6.9 s, stall 7.3 s, x2.3 2.2 s, tap 4.5 s, door walk 13.9 s, door row 9.3 s, encounter row 12.5 s |
-| A cell's setup, median | 17.8 s |
+| Sidecar | up at both starts |
+| Calibration (3 walks a lane, not used) | 2 lanes passed; it chose 1, its baseline unstable |
+| Mean wall time of a walk | mix 2.7 s, press 5.5 s, walk with a turn 6.9 s, stall 7.3 s, x2.3 2.2 s, tap 4.5 s, door walk 8.6 s, door row 9.3 s, encounter row 14.1 s |
+| A cell's setup, median | 17.6 s |
 
-"Length" takes these rounded up, with more room for a stall walk (8.5 s), a door walk (16 s: the
-earlier dry runs of the day took 15.4 and 15.9 s), an encounter row's walk (25 s: its priming
-varies with the countdown it finds) and a setup beside more lanes (25 s). The dry run's figures
-are a check of the machinery and are not results: a few walks a cell say nothing about an arm.
+"Length" takes these rounded up, with more room for a stall walk (8.5 s), an encounter row's
+walk (25 s: its priming varies with the countdown it finds) and a setup beside more lanes (25 s).
+The dry run's figures are a check of the machinery and are not results: a few walks a cell say
+nothing about an arm.
 
 ## The three-arm verdict
 
