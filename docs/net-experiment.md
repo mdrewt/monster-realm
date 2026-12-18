@@ -366,10 +366,11 @@ When stage 1 ends the runner computes stage 2 from the pilot's rows, writes it t
   run skips this check. Each stage's remaining slots are checked again before their first cell, a
   slot lasting as long as its longest cell, with the export hours of those slots only; nothing
   left to run is not checked. Before each slot the runner checks for 5 GiB free and stops with a
-  message under it. The estimate counts a walk's frames at about 28 KB, the host's data directory
-  at about 11 MB a cell, a sample of the host's metrics at about 19.3 MB, one a minute (6.3 GB over 326 samples on the first night), and
-  the sidecar's export at 0.6 GB an hour (its largest hour on the first night was over 512 MiB).
-  The metrics sample can grow with the number of databases, so the estimate is a floor.
+  message under it. The estimate counts a walk's frames at about 28 KB, the host's data directory at
+  about 11 MB a cell, a sample of the host's metrics at about 19.3 MB, one a minute (6.3 GB over 326
+  samples on the first night), and the sidecar's export at 0.6 GB an hour (its largest hour on the
+  first night was over 512 MiB). The metrics sample can grow with the number of databases, so the
+  estimate is a floor.
 - **Sidecar export.** At the end the runner exports the sidecar's samples an hour at a time, each
   response streamed to its file (`scripts/net-experiment/export.mjs`), so no hour is held as one
   string. Each hour's query ends 1 ms before the next hour starts, as a range query includes both
