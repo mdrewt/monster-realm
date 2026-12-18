@@ -57,7 +57,7 @@ const SLEEP_GAP_MS = 30_000;
  * Wall seconds of a walk by protocol and of a cell's setup, for projections and deadlines: the
  * dry run's means (docs/net-experiment.md, "Dry run"), rounded up.
  */
-const TIMINGS = { walkS: { mix: 3, press: 5.5, turn: 6.6, stall: 8.5 }, setupS: 25 };
+const TIMINGS = { walkS: { mix: 3, press: 5.5, turn: 7, stall: 8.5 }, setupS: 25 };
 
 const { positionals, values: flags } = parseArgs({
   allowPositionals: true,

@@ -217,20 +217,20 @@ are an update. `ws/<cell>.jsonl` holds one line per walk with the changes receiv
 ### Length
 
 From the dry run's timings ("Dry run"), with room added: a mix walk is taken as 3 s of wall
-time, a press 5.5 s, a walk with a turn 6.6 s, a stall walk 8.5 s, and a cell's setup
+time, a press 5.5 s, a walk with a turn 7 s, a stall walk 8.5 s, and a cell's setup
 (database, vite, two browsers, the join) 25 s. The runner uses the same figures for a cell's
 planned duration.
 
 | Row | Cells | Walks | Lane-minutes |
 |---|---|---|---|
 | `press` | 36 | 1,800 | 180 |
-| `turn` | 36 | 7,200 | 807 |
+| `turn` | 36 | 7,200 | 855 |
 | `stall:<kind>` | 30 | 3,000 | 438 |
-| `switch` | 24 | 480 | 63 |
-| Sum | 126 | 12,480 | 1,487 |
+| `switch` | 24 | 480 | 66 |
+| Sum | 126 | 12,480 | 1,539 |
 
-The night is the calibration's 21 minutes plus 1,487 lane-minutes divided by the lanes: 3.1 h at
-8 lanes, 4.1 h at 6, 6.2 h at 4, 12.4 h at 2, 24.8 h at 1. A slot lasts as long as its longest
+The night is the calibration's 21 minutes plus 1,539 lane-minutes divided by the lanes: 3.2 h at
+8 lanes, 4.3 h at 6, 6.4 h at 4, 12.8 h at 2, 25.6 h at 1. A slot lasts as long as its longest
 cell, so a night runs somewhat longer than the division says. Nothing is cut: the runner logs
 its projection when the plan is fixed.
 
@@ -394,7 +394,30 @@ run directory of its own, and ends with `DRY RUN ok` or `DRY RUN NOT ok` and a r
   log to hold the walker's updates on every counted walk. The report gives the replay's checks
   and the stands by cause; it does not judge them.
 
-DRY_RUN_RECORD
+The run of 2026-12-18 (commit `90609517`, a 32-thread WSL2 machine, `--no-sidecar`) ended
+`DRY RUN ok` in 11 minutes, both builds included:
+
+| | |
+|---|---|
+| Cells planned, whole | 12, 11 |
+| Not whole | the hung cell, W1's switch cell (`stalled`) |
+| Failed cells | 0 |
+| Rows, counted rows (calibration included) | 93, 45 |
+| Counted night rows by arm | O 12, W1 9, W2 12 |
+| Counted walks with two rows | 0 |
+| Rows written before the kill, rows with `attempt` 2 | 35, 4 |
+| Walks off plan or aborted | 0 |
+| Builds | head and `db32b1a7`, each with its own module; every page's build stamp and watcher switch were its arm's |
+| Key phases | on every counted row; the largest distance of a key change from its planned point 3.7 ms |
+| `Delta` replay | within one frame interval on all 33 counted night walks |
+| B's stands of 50 ms or more | 8 from the server's dating, 32 from late data, 0 unattributed |
+| Calibration (3 walks a lane, not used) | 2 lanes did not pass |
+| Mean wall time of a walk | mix 2.7 s, press 5.5 s, walk with a turn 6.9 s, stall 7.2 s |
+| A cell's setup, median | 21.6 s |
+
+"Length" takes these rounded up, with more room for a stall walk (8.5 s) and for a setup beside
+more lanes (25 s). The dry run's figures are a check of the machinery and are not results: a few
+walks a cell say nothing about an arm.
 
 ## The three-arm verdict
 
