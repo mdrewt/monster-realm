@@ -486,26 +486,46 @@ async function main() {
       const atKeydown = replayed[0];
       const overFrames = replayed.slice(1);
       const gaps = framesB.slice(1).map((f, i) => f[0] - framesB[i][0]);
-      const replay = checkReplay(
-        overFrames,
-        framesB.map((f) => f[5]),
-        median(gaps) ?? frameMs,
+      // The runner sees a message just before the page is sent it, and the page handles it
+      // after the frame it is drawing: a frame is held to the replay at it or at the frame before.
+      const recorded = framesB.map((f) => f[5]);
+      const near = (r, i) =>
+        typeof r?.delta === 'number' && typeof recorded[i] === 'number'
+          ? Math.abs(r.delta - recorded[i])
+          : Number.POSITIVE_INFINITY;
+      const aligned = overFrames.map((r, i) =>
+        i > 0 && near(overFrames[i - 1], i) < near(r, i) ? overFrames[i - 1] : r,
       );
+      const replay = checkReplay(aligned, recorded, median(gaps) ?? frameMs);
       const ownSteps = walkChanges.filter(
         (c) => c.kind === 'update' && c.row.entity_id === String(aId),
       );
-      const steps = ownSteps.map((c) => ({
-        recv_ms: c.recv_ms,
-        tile: [c.row.tile_x, c.row.tile_y],
-        move_started_at_ms: c.row.move_started_at_ms,
-        offset_ms:
+      // A row can carry more than one step (the server publishes the newest tile of a tick):
+      // each path tile it moves the walker over is a step, back to back, the last starting at
+      // the row's slot.
+      const path = pathTiles(measured.walk);
+      const steps = [];
+      let reached = 0;
+      for (const c of ownSteps) {
+        const i = path.findIndex((t) => t.x === c.row.tile_x && t.y === c.row.tile_y);
+        if (i <= reached) continue;
+        const offset =
           replayDelta({
             ServerClock,
             changes: history,
             drawnZoneId: ZONE_ID,
             reads: [{ t: c.recv_ms, frameMs }],
-          })[0].offset ?? null,
-      }));
+          })[0].offset ?? null;
+        for (let j = reached + 1; j <= i; j += 1) {
+          steps.push({
+            recv_ms: c.recv_ms,
+            tile: [path[j].x, path[j].y],
+            move_started_at_ms: c.row.move_started_at_ms - (i - j) * STEP_MS,
+            offset_ms: offset,
+          });
+        }
+        reached = i;
+      }
       const attributed =
         framesB.length === 0
           ? null
