@@ -419,7 +419,7 @@ The run of 2026-12-18 (commit `d5ea1079`, a 32-thread WSL2 machine, `--no-sideca
 | `Delta` replay | within one frame interval on all 33 counted night walks |
 | B's stands of 50 ms or more | 9 from the server's dating, 30 from late data, 0 unattributed |
 | B's message log | every frame decoded; at least 5 updates of the walker a walk |
-| `off_tile` | 0 on all 33 counted night walks |
+| `off_tile` | 0 on all 33 counted night walks, recomputed from the run's frames by the final-rest rule committed after it |
 | Calibration (3 walks a lane, not used) | 2 lanes did not pass |
 | Mean wall time of a walk | mix 2.7 s, press 5.5 s, walk with a turn 7.0 s, stall 7.3 s |
 | A cell's setup, median | 21.4 s |
