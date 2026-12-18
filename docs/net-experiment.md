@@ -401,7 +401,7 @@ run directory of its own, and ends with `DRY RUN ok` or `DRY RUN NOT ok` and a r
   log to hold the walker's updates on every counted walk. The report gives the replay's checks
   and the stands by cause; it does not judge them.
 
-The run of 2026-12-18 (commit `90609517`, a 32-thread WSL2 machine, `--no-sidecar`) ended
+The run of 2026-12-18 (commit `d5ea1079`, a 32-thread WSL2 machine, `--no-sidecar`) ended
 `DRY RUN ok` in 11 minutes, both builds included:
 
 | | |
@@ -415,12 +415,14 @@ The run of 2026-12-18 (commit `90609517`, a 32-thread WSL2 machine, `--no-sideca
 | Rows written before the kill, rows with `attempt` 2 | 35, 4 |
 | Walks off plan or aborted | 0 |
 | Builds | head and `db32b1a7`, each with its own module; every page's build stamp and watcher switch were its arm's |
-| Key phases | on every counted row; the largest distance of a key change from its planned point 3.7 ms |
+| Key phases | on every counted row and the same in every arm's walk; the largest distance of a key change from its planned point 4.5 ms |
 | `Delta` replay | within one frame interval on all 33 counted night walks |
-| B's stands of 50 ms or more | 8 from the server's dating, 32 from late data, 0 unattributed |
+| B's stands of 50 ms or more | 9 from the server's dating, 30 from late data, 0 unattributed |
+| B's message log | every frame decoded; at least 5 updates of the walker a walk |
+| `off_tile` | 0 on all 33 counted night walks |
 | Calibration (3 walks a lane, not used) | 2 lanes did not pass |
-| Mean wall time of a walk | mix 2.7 s, press 5.5 s, walk with a turn 6.9 s, stall 7.2 s |
-| A cell's setup, median | 21.6 s |
+| Mean wall time of a walk | mix 2.7 s, press 5.5 s, walk with a turn 7.0 s, stall 7.3 s |
+| A cell's setup, median | 21.4 s |
 
 "Length" takes these rounded up, with more room for a stall walk (8.5 s) and for a setup beside
 more lanes (25 s). The dry run's figures are a check of the machinery and are not results: a few
