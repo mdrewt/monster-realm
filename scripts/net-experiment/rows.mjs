@@ -66,7 +66,13 @@ export const ROW_SCHEMA = Object.freeze([
   col('warmup', B, '', false, 'A warm-up walk: in no countable set.'),
   col('protocol', S, '', false, 'mix, press or turn.'),
   col('cls', S, '', false, "The pattern's class, or protocol."),
-  col('steps', I, 'tiles', false, 'The path length A took.'),
+  col(
+    'steps',
+    I,
+    'tiles',
+    false,
+    'The path length A took; a burst row: the tiles its walker moved.',
+  ),
   col('planned_steps', I, 'tiles', false, 'The planned path length.'),
   col('key_phases', J, '', true, 'The frame phase, in [0, 1), each key change of the walk drew.'),
   col(

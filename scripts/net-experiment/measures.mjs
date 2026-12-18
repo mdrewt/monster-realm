@@ -423,12 +423,24 @@ export function offTileAtExit({ framesB, exitTile, tilePx = 32 }) {
 
 /**
  * A's own pause on the tile before the effect step: from its first frame drawn on that tile
- * to its first later frame drawn elsewhere; null when it never stands there or never leaves.
+ * to its first later frame drawn elsewhere; 0 when A is never drawn on it but slides past it
+ * toward the effect, or leaves its zone; null when it never reaches the tile or never leaves it.
  */
 export function ownPauseBefore({ framesA, walk, effectIdx }) {
-  const tile = pathTiles(walk)[effectIdx - 1];
+  const tiles = pathTiles(walk);
+  const tile = tiles[effectIdx - 1];
   const on = framesA.findIndex((row) => onTile(row, tile));
-  if (on < 0) return null;
+  if (on < 0) {
+    // Never drawn on it: 0 when A slid past it toward the effect, or left its zone.
+    const next = tiles[effectIdx];
+    const zone = framesA[0]?.[5];
+    const past = framesA.some(
+      (row) =>
+        row[5] !== zone ||
+        (row[1] - tile.x) * (next.x - tile.x) + (row[2] - tile.y) * (next.y - tile.y) > ON_TILE,
+    );
+    return past ? 0 : null;
+  }
   const off = framesA.findIndex((row, i) => i > on && !onTile(row, tile));
   return off < 0 ? null : framesA[off][0] - framesA[on][0];
 }

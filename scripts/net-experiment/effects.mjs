@@ -3,22 +3,31 @@
 // watcher of the door walk's destination zone. Pure: no clock, no files.
 import { ownPauseBefore, slideBeforeSwap } from './measures.mjs';
 import { protocolWalk } from './patterns.mjs';
+import { DOOR_KINDS, ENCOUNTER_KINDS } from './plan.mjs';
 import { mulberry32, seedOf } from './rng.mjs';
 import { characterChanges } from './wslog.mjs';
 import { pathTiles } from './zone-map.mjs';
 
 const STEP_MS = 200;
 export const DOOR_TILE = Object.freeze({ x: 1, y: 5 });
+// The burst's effect steps, in turn over a cell's bursts.
+const BURST_EFFECT_STEPS = Object.freeze([2, 3, 4]);
 
 /** The burst's effect step for burst walk i: steps 2, 3 and 4 in turn. */
 export function burstEffectStep(i) {
   if (!(Number.isInteger(i) && i >= 0))
     throw new Error(`a burst walk's index is 0 or more, not ${i}`);
-  return [2, 3, 4][i % 3];
+  return BURST_EFFECT_STEPS[i % BURST_EFFECT_STEPS.length];
 }
 
 /** Where the door walk's second page watches from: zone 0, off the walk's path. */
 export const DOOR_WALK_WATCHER = Object.freeze({ zoneId: 0, tile: Object.freeze({ x: 3, y: 3 }) });
+
+/** Zone 0 as the rig routes it (`loadZone`): the door walk's watcher and the anchor tile. */
+export const ZONE0_RIG = Object.freeze({
+  watcher: DOOR_WALK_WATCHER.tile,
+  anchor: Object.freeze({ x: 1, y: 4 }),
+});
 
 const stall = (ms, signalIndex) => ({ ms, signalIndex });
 const afterN = (kind) => /^after([1-9])$/.exec(kind)?.[1];
@@ -113,10 +122,7 @@ function route(family, kind, i) {
   return null;
 }
 
-const EFFECT_KINDS = {
-  door: ['after1', 'after2', 'after3', 'after6', 'turn', 'stall25', 'ends', 'burst'],
-  encounter: ['after1', 'after2', 'after3', 'after6', 'turn', 'stall25', 'burst'],
-};
+const EFFECT_KINDS = { door: DOOR_KINDS, encounter: ENCOUNTER_KINDS };
 
 /**
  * Walk k of a door or encounter kind (burst walk `i` for the burst): the route as the runner
@@ -194,7 +200,7 @@ export function stepsAfterStall({ framesA, stallAtMs, walk }) {
 /** The label of an encounter walk's battle by the step it fired on, read after the walk. */
 export function encounterLabel({ walk, fireIdx, stallIdx }) {
   if (fireIdx === null) return 'none';
-  if (walk.burst) return [2, 3, 4].includes(fireIdx) ? 'burst' : 'other';
+  if (walk.burst) return BURST_EFFECT_STEPS.includes(fireIdx) ? 'burst' : 'other';
   if (stallIdx === null) return 'other';
   const n = fireIdx - stallIdx;
   if (walk.stall?.ms === 2500) return n === 1 ? 'stall25' : 'other';
@@ -253,15 +259,20 @@ export function effectAt({ events, entityId, kind }) {
 }
 
 /**
- * Whether the effect acted after the transaction that accepted its step: the stop shares its
- * seq with the step that caused it; null when no accepted call of that seq is found.
+ * Whether the effect acted after the transaction that accepted its step. The step is A's
+ * `fireIdx`-th accepted `Step` call of the walk (each moves A one tile along its path). An effect
+ * acts in that transaction, in a tick (its stop keeps the step's seq), or at the first input
+ * accepted after it is due (its stop carries that input's seq); a release that came first gives
+ * the release's seq. Null without an event, a fire index of 1 or more, or that many accepted steps.
  */
-export function effectDeferred({ event, calls, results }) {
-  if (event === null) return null;
-  const call = calls.findLast((c) => c.seq === event.seq);
-  const result = call && results.find((r) => r.request_id === call.request_id);
-  if (result?.outcome !== 'ok') return null;
-  return event.accepted_at_ms - result.timestamp_ms > 0.5;
+export function effectDeferred({ event, calls, results, fireIdx }) {
+  if (event === null || fireIdx == null || fireIdx < 1) return null;
+  const ok = new Map(
+    results.filter((r) => r.outcome === 'ok').map((r) => [r.request_id, r.timestamp_ms]),
+  );
+  const step = calls.filter((c) => c.input === 'Step' && ok.has(c.request_id))[fireIdx - 1];
+  if (step === undefined) return null;
+  return step.seq !== event.seq || event.accepted_at_ms - ok.get(step.request_id) > 0.5;
 }
 
 /** The path index of an effect's tile: its first place on the walk's path, or null. */
@@ -350,7 +361,7 @@ export function effectColumns({
     effect_lead_ms: effectLead(event),
     fire_idx: fireIdx,
     effect_after_stall: fireIdx !== null && stallIdx !== null ? fireIdx - stallIdx : null,
-    effect_deferred: effectDeferred({ event, calls, results }),
+    effect_deferred: effectDeferred({ event, calls, results, fireIdx }),
     own_pause_ms: before ? ownPauseBefore({ framesA, walk, effectIdx: fireIdx }) : null,
     slide_before_swap:
       before && family === 'door' ? slideBeforeSwap({ framesA, walk, effectIdx: fireIdx }) : null,
@@ -372,4 +383,12 @@ export function burstColumns({ family, walk, entityId, events, sends, refusals }
     encounter_kind:
       family === 'encounter' ? encounterLabel({ walk, fireIdx, stallIdx: null }) : null,
   };
+}
+
+/** The source of a walk's effect, for its frames line: its own stop, a release, or A's rows. */
+export function effectSource({ effect, actedAtMs }) {
+  if (effect === null) return null;
+  if (effect.event?.released_first) return 'release';
+  if (effect.event != null) return 'event';
+  return actedAtMs != null ? 'rows only' : null;
 }

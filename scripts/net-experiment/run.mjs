@@ -1037,7 +1037,9 @@ async function runNight() {
     manifest.nights.at(-1).outcome = outcome;
     manifest.nights.at(-1).requestsOffOrigin = offOrigin;
     // Each encounter row key's battles by the kind they were labelled, as found.
-    manifest.nights.at(-1).encounterKinds = kindCounts(night.rows());
+    manifest.nights.at(-1).encounterKinds = Object.fromEntries(
+      ARMS.map(({ arm }) => [arm, kindCounts(night.rows().filter((r) => r.arm === arm))]),
+    );
     writeJson(night.path('manifest.json'), manifest);
     night.heartbeat({ ended: outcome });
     await night.hostMetrics();
@@ -1165,11 +1167,11 @@ async function dryRun() {
   const walked = night.filter((r) => !isBurst(r));
   const bursts = night.filter(isBurst);
   const cellOf = new Map(expected.map((c) => [c.cellId, c]));
-  const burstLines = readdirSync(join(dir, 'frames'))
-    .flatMap((name) => readFileSync(join(dir, 'frames', name), 'utf8').split('\n'))
-    .filter((line) => line.trim() !== '')
-    .map((line) => JSON.parse(line))
-    .filter((l) => Array.isArray(l.sends) && !l.warmup);
+  // Every walk's frames line; a line the kill cut short is left out.
+  const frameLines = readdirSync(join(dir, 'frames')).flatMap(
+    (name) => parseRows(readFileSync(join(dir, 'frames', name), 'utf8')).rows,
+  );
+  const burstLines = frameLines.filter((l) => Array.isArray(l.sends) && !l.warmup);
   const effectRows = (test) => night.filter((r) => test(r.row_key));
   const whole = expected.filter(
     (c) => counted.filter((r) => r.cell === c.cellId).length === c.walks,
@@ -1222,7 +1224,10 @@ async function dryRun() {
       unattributed: night.reduce((s, r) => s + (r.stands50_unattributed ?? 0), 0),
     },
     wsUpdatesMin: walked.length === 0 ? 0 : Math.min(...walked.map((r) => r.ws_updates ?? 0)),
-    wsDecodeErrors: logDecodeErrors(dir),
+    // B's frames, A's and the scripted walker's that did not decode.
+    wsDecodeErrors:
+      logDecodeErrors(dir) +
+      frameLines.reduce((sum, l) => sum + (l.a_decode_errors ?? 0) + (l.decode_errors ?? 0), 0),
     // A row whose stands by cause do not add up to the stands it counts.
     standsUnreconciled: walked
       .filter(
@@ -1251,9 +1256,10 @@ async function dryRun() {
     )
       .filter((r) => r.effect_lead_ms === null)
       .map((r) => `${r.cell}#${r.walk_k}`),
-    encounterUnlabelled: effectRows((key) => key.startsWith('encounter:'))
-      .filter((r) => r.encounter_kind === null)
-      .map((r) => `${r.cell}#${r.walk_k}`),
+    // An encounter row whose battle is not on the step its kind names, or did not fire.
+    encounterOffKind: effectRows((key) => key.startsWith('encounter:'))
+      .filter((r) => r.encounter_kind !== r.row_key.slice('encounter:'.length))
+      .map((r) => `${r.cell}#${r.walk_k}: ${r.encounter_kind}`),
     encounterLabels: Object.fromEntries(
       ARMS.map(({ arm }) => [
         arm,
@@ -1325,7 +1331,8 @@ async function dryRun() {
     report.wsUpdatesMin > 0 &&
     report.rowKeysMissing.length === 0 &&
     report.effectLeadMissing.length === 0 &&
-    report.encounterUnlabelled.length === 0 &&
+    report.encounterOffKind.length === 0 &&
+    report.primedNot.length === 0 &&
     report.burstOffSchedule.length === 0 &&
     report.burstSendsNot8.length === 0 &&
     report.burstGapsOff.length === 0 &&

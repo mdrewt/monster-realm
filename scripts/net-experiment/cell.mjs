@@ -23,10 +23,12 @@ import {
   doorRoute,
   effectActedAt,
   effectColumns,
+  effectSource,
   effectStall,
   effectWalk,
   encounterCost,
   primeDone,
+  ZONE0_RIG,
 } from './effects.mjs';
 import { createCellLink, routePage } from './links.mjs';
 import {
@@ -74,7 +76,6 @@ import {
 const ZONE_ID = RIG.zoneId;
 const WATCHER = RIG.watcher;
 // Zone 0 as the rig routes it: the door walk's watcher stands on (3, 3).
-const ZONE0_RIG = { watcher: DOOR_WALK_WATCHER.tile, anchor: { x: 1, y: 4 } };
 /** The most trips onto the grass a priming takes before the walk goes ahead unprimed. */
 const PRIME_TRIPS = 60;
 /**
@@ -137,10 +138,6 @@ async function rejoined(page, before) {
   throw new Error('the page did not rejoin after its connection dropped');
 }
 
-/**
- * Walks the page's character to (x, y) of zone `zoneId` (the rig's zone unless given) by single
- * hook steps, through the door when it is in the other zone; answers how many it took.
- */
 const onDoor = (tile) => tile !== null && tile.x === DOOR_TILE.x && tile.y === DOOR_TILE.y;
 
 /** After a step onto the door of zone `from`: waits until the page has left that zone. */
@@ -154,6 +151,10 @@ async function warped(page, from) {
   throw new Error(`the door of zone ${from} did not warp the character`);
 }
 
+/**
+ * Walks the page's character to (x, y) of zone `zoneId` (the rig's zone unless given) by single
+ * hook steps, through the door when it is in the other zone; answers how many it took.
+ */
 async function goTo(page, zones, target, zoneId = ZONE_ID) {
   let st;
   let dir;
@@ -424,16 +425,24 @@ async function main() {
     const onUplinkA = (message, atMs) => {
       if (typeof message !== 'string') aSent.push([message, atMs]);
     };
+    // A's frames are kept as they pass, and decoded later: the delivery waits for nothing.
     const onDownlinkA = (message, atMs) => {
-      if (typeof message === 'string') return;
-      aHeard.push([message, atMs]);
-      try {
-        for (const c of characterChanges(decodeServerFrame(message), atMs)) {
-          if (c.kind !== 'delete' && c.row.entity_id === aId) aHint = c.row.encounter_hint;
+      if (typeof message !== 'string') aHeard.push([message, atMs]);
+    };
+    // A's encounter hint, from the frames A was sent since it was last read.
+    let aHintFrom = 0;
+    const readHint = () => {
+      for (; aHintFrom < aHeard.length; aHintFrom += 1) {
+        const [message, atMs] = aHeard[aHintFrom];
+        try {
+          for (const c of characterChanges(decodeServerFrame(message), atMs)) {
+            if (c.kind !== 'delete' && c.row.entity_id === aId) aHint = c.row.encounter_hint;
+          }
+        } catch {
+          // Counted when the walk's frames are decoded.
         }
-      } catch {
-        // Counted when the walk's frames are decoded.
       }
+      return aHint;
     };
     const b = await openPage(browsers[1], link, { ...opts, name: 'B', onDownlink });
     const a = await openPage(browsers[0], link, {
@@ -462,6 +471,8 @@ async function main() {
       throw new Error(`the wasm map differs from the content: ${mapProblems[0]}`);
     // The door walk's watcher stands in the zone the walk ends in.
     const doorWalk = cell.protocol === 'door-walk';
+    // The zone B stands in, the one its clock reads rows of.
+    const bZoneId = doorWalk ? DOOR_WALK_WATCHER.zoneId : ZONE_ID;
     if (doorWalk) await goTo(B, zones, DOOR_WALK_WATCHER.tile, DOOR_WALK_WATCHER.zoneId);
     else await goTo(B, zones, WATCHER);
     await goTo(A, zones, todo[0].start);
@@ -531,6 +542,7 @@ async function main() {
       let sent;
       let started;
       let reposition;
+      let endAt = null;
       try {
         if (cell.protocol === 'encounter') {
           await w.prime({ ...PRIME, inputsBeforeEffect: walk.effectIndex - 1 });
@@ -538,6 +550,7 @@ async function main() {
         reposition = await w.goTo(ZONE_ID, walk.start);
         started = link.startWalk(walk.k);
         await w.burst();
+        endAt = w.at();
       } finally {
         sent = await w.stop();
       }
@@ -572,7 +585,15 @@ async function main() {
       return {
         ...nulls,
         ...cellColumns(walk, rowKey),
-        steps: walk.steps,
+        // The tiles the walker moved: to its effect's tile, or along its path.
+        steps:
+          burstCells.burst_step ??
+          Math.max(
+            0,
+            endAt?.zoneId === ZONE_ID
+              ? pathTiles(walk).findIndex((t) => t.x === endAt.x && t.y === endAt.y)
+              : 0,
+          ),
         off_plan: false,
         aborted: false,
         reposition_steps: reposition,
@@ -620,7 +641,7 @@ async function main() {
         for (let n = 0; n < PRIME_TRIPS && !primed; n += 1) {
           await goTo(A, zones, PRIME.quiet);
           primed = primeDone({
-            hint: aHint,
+            hint: readHint(),
             cost: PRIME.cost,
             inputsBeforeEffect: walk.effectIndex - 1,
           });
@@ -685,6 +706,7 @@ async function main() {
       // A's log holds this walk's frames only.
       aSent.length = 0;
       aHeard.length = 0;
+      aHintFrom = 0;
       const sinceSeq = await B.evaluate(inPage.startWatcher, { id: aId });
       await A.evaluate(inPage.armWalker, {
         plan: stall.plan,
@@ -761,7 +783,6 @@ async function main() {
       const framesB = recB.frames.map(([t, ...rest]) => [t + skew.b, ...rest]);
       const keys = recA.fired.map((k) => ({ ...k, t: k.t + skew.a }));
       const measured = measuredWalk(walk, recA.tiles, recA.aborted);
-      const offPlan = measured.offPlan || !restedAtStart;
       const actedAtMs =
         effectFamily === null
           ? null
@@ -781,15 +802,20 @@ async function main() {
               events: aEvents,
               calls: aCalls
                 .filter((c) => c.reducer === 'enqueue_move')
-                .map((c) => ({ request_id: c.request_id, seq: moveCall(c).seq })),
+                .map((c) => {
+                  const { input, seq } = moveCall(c);
+                  return { request_id: c.request_id, seq, input: input.tag };
+                }),
               results: aResults,
               framesA,
               stallAtMs: stallStart === null ? null : stallStart + nodeSkew,
               actedAtMs,
             });
-      // A's rows show an effect that no stop names: kept visible, never imputed.
-      if (effect !== null && effect.event === null && actedAtMs !== null)
-        note(`walk ${walk.k}: A's ${effectFamily} effect acted with no stop event`);
+      // A's rows show an effect that no stop names: the walk is off plan, never imputed.
+      const unnamedEffect = effect !== null && effect.event === null && actedAtMs !== null;
+      if (unnamedEffect)
+        note(`walk ${walk.k}: A's ${effectFamily} effect acted with no stop event; off plan`);
+      const offPlan = measured.offPlan || !restedAtStart || unnamedEffect;
       const m =
         keys.some((k) => k.down.length > 0) && framesA.length > 0 && framesB.length > 0
           ? measureWalk({
@@ -823,7 +849,7 @@ async function main() {
       const replayed = replayDelta({
         ServerClock,
         changes: history,
-        drawnZoneId: ZONE_ID,
+        drawnZoneId: bZoneId,
         reads: [{ t: keydown, frameMs }, ...reads],
       });
       const atKeydown = replayed[0];
@@ -847,7 +873,7 @@ async function main() {
           replayDelta({
             ServerClock,
             changes: history,
-            drawnZoneId: ZONE_ID,
+            drawnZoneId: bZoneId,
             reads: [{ t, frameMs }],
           })[0].offset,
       });
@@ -981,18 +1007,10 @@ async function main() {
           tiles: recA.tiles,
           aborted: recA.aborted,
           events: recB.events,
-          effect_source:
-            effect === null
-              ? null
-              : effect.event !== null
-                ? effect.event.released_first
-                  ? 'release'
-                  : 'event'
-                : actedAtMs !== null
-                  ? 'rows only'
-                  : null,
+          effect_source: effectSource({ effect, actedAtMs }),
           missing_b: recB.missing,
-          framesA: recA.frames.map(([t, ...rest]) => [t + skew.a, ...rest]),
+          a_decode_errors: aDecodeErrors,
+          framesA,
           framesB,
         })}\n`,
       );

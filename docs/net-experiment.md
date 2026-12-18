@@ -224,16 +224,22 @@ below, and its row is `door:<kind>` or `encounter:<kind>` (`rowKeyOf`, `plan.mjs
   steps 20 ms apart; the effect is on its 2nd, 3rd or 4th step, in turn over the cell's bursts.
   Each burst is a fresh walker, since a dropped connection deletes its character. Its row has no
   A screen: it records the effect, the step of its path it acted on (`burst_step`: the tile, not
-  the send, so a refused send moves no step), the steps sent (`sends_n`) and the refusals by the
-  reason the server gave (`refusals`). The walker copies each
+  the send, so a refused send moves no step), the tiles it moved (`steps`: to its effect's tile,
+  or along its path when none acted), the steps sent (`sends_n`) and the refusals by the reason
+  the server gave (`refusals`). A burst's sends keep v.6's 20 ms schedule, not a frame clock, so
+  a burst reads no frame rate (`rate_hz`). The walker copies each
   message as it is sent (the SDK reuses the buffer it hands the socket), and waits on the rows,
   not on a reducer's answer, which over a delayed link the SDK may never settle for a refused
   call; the answers are read from its frames.
 - **A's message log.** The cell keeps the frames A's page sends and is sent (`onUplink`,
-  `onDownlink`) and reads A's move events, its `enqueue_move` calls and their results from them:
-  the effect's lead (`effect_lead_ms`), whether it acted after its step's transaction
-  (`effect_deferred`), its step counted from the stall (`effect_after_stall`), A's own pause before
-  it (`own_pause_ms`) and, at a door, how much of a tile A slid before the zone changed
+  `onDownlink`), as they pass, and decodes them after the walk, so A's delivery waits for nothing
+  (between walks, A's encounter hint is read from them for priming). It reads A's move events,
+  its `enqueue_move` calls and their results from them: the effect's lead (`effect_lead_ms`),
+  whether it acted after the transaction that accepted its step (`effect_deferred`: the step is
+  A's accepted `Step` call onto the effect's tile, the `fire_idx`-th of the walk; an effect that
+  a later input took, or that came after a release, acted after it), its step counted from the stall (`effect_after_stall`), A's own pause before
+  it (`own_pause_ms`: 0 when A slides through the tile before the effect without stopping on it)
+  and, at a door, how much of a tile A slid before the zone changed
   (`slide_before_swap`). `refusals` counts A's refused calls by reason on every walked row.
 - **An effect after a release.** The effect is found by its stop event (`StopWarp`,
   `StopEncounter`). When A lets go of the key during its last step and the release reaches the
@@ -243,9 +249,9 @@ below, and its row is `door:<kind>` or `encounter:<kind>` (`rowKeyOf`, `plan.mjs
   A's row written in the message that brings its battle for an encounter. That write's time is the
   time the effect acted, and the release's stop gives its tile, slot and seq (`effectEvent`). The
   walk's frames line says which it was (`effect_source`: `event` or `release`). An effect A's
-  rows show that no stop names is not imputed: the cell logs it, and its frames line says
-  `rows only`. The night's manifest records each encounter row key's battles by the kind they
-  were labelled (`encounterKinds`).
+  rows show that no stop names is not imputed: the cell logs it, its frames line says
+  `rows only`, and the walk is off plan. The night's manifest records, by arm, each encounter row
+  key's battles by the kind they were labelled (`encounterKinds`).
 - **The door rows.** B stands in zone 1, and the walker leaves its zone at the door: `off_tile`
   reads B's last frame of it against the door tile (`offTileAtExit`).
 - **The encounter rows' end.** A walk ends at its battle. The battle can start as its step is
@@ -262,14 +268,16 @@ no build's page needs a hook of its own. A delete and an insert of one character
 are an update. Frames are kept as delivered, on the runner's clock, and decoded after the walk,
 so the delivery waits for nothing; their times are put on the wall clock with the walk's own
 skew, as its pages' frames are; a frame that does not decode is counted in its line (`decode_errors`) and in the
-cell's facts (`wsDecodeErrors`), and fails a dry run. `ws/<cell>.jsonl` holds one line per walk
+cell's facts (`wsDecodeErrors`), and fails a dry run, as one of A's (its frames line's
+`a_decode_errors`) or the scripted walker's (its frames line's `decode_errors`) does. `ws/<cell>.jsonl` holds one line per walk
 (keyed like its row by `walk_k`, `attempt` and `warmup`) with every change received since the
 line before, so the lines together are B's log of the cell up to its last walk written, and
 `walk_from_ms`, where the walk's own changes begin.
 
 - **`Delta` before its floor.** The runner replays B's clock (`ServerClock` from the arm's own
   `client/src/net/serverClock.ts`) over the changes received from 60 s before the walk up to each
-  of B's frames, as the page's connection offers them, and reads `Delta` with no floor (it is
+  of B's frames, as the page's connection offers them (the rows of the zone B stands in: zone 0
+  in the door walks, zone 1 otherwise), and reads `Delta` with no floor (it is
   still capped at a step, 200 ms, as `deltaMs` caps it)
   (`delta_raw_keydown_ms` at the first keydown, `delta_raw_median_ms` over B's frames). The
   replay is checked against the `Delta` B's page drew with at each frame: `delta_replay_ok` when
@@ -494,13 +502,17 @@ run directory of its own, and ends with `DRY RUN ok` or `DRY RUN NOT ok` and a r
   phases and release point in every arm's walk of one row, link, rate and `walk_k`; the `Delta`
   replay within one frame interval on every counted walk; every counted walk's key phases and
   release point the ones their seeds give, and every key change within 10 ms of its planned
-  point; every frame of B's log decoded, and
+  point; every frame of A's, B's and the scripted walker's logs decoded, and
   the walker's updates in it on every counted walk; and B's stands by cause adding up to
   `standstills_50` on every counted row. The scripted walker's bursts are left out of those
   checks (no A screen, key plan or B log). OK also needs every door, encounter and tap row in
-  every arm; an effect lead on every door walk, door and burst row; an `encounter_kind` on every
-  encounter row; each burst's effect on the step its schedule names, 8 step sends, 20 ms apart
-  to within 5 ms; and a `refusals` object on every row.
+  every arm; an effect lead on every door walk, door and burst row; every encounter row primed,
+  with its battle on the step its kind names; each burst's effect on the step its schedule names, 8 step sends, 20 ms apart
+  to within 5 ms; and a `refusals` object on every row. A door or encounter cell has one counted
+  burst, its effect on step 2. Bursts with the effect on steps 3 and 4 were run apart from the dry
+  run on `u20-140` (2026-12-18, a W2 door cell at 30 Hz and an encounter cell at 60 Hz): each
+  acted on its step, with 8 sends; the door's step-4 burst had 2 sends refused `too early` and 2
+  `effect pending`, the others 4 or 5 `effect pending`.
 
 The run of 2026-12-18 UTC (commit `7dbc0ffd`, a 32-thread WSL2 machine, with the sidecar) ended
 `DRY RUN ok` in 25.4 minutes, both builds included:

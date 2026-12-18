@@ -2,7 +2,7 @@
 // three-arm verdict"): each counted walk's eight measures, whether each applies and its value.
 // Pure: rows in, records out.
 
-import { leadOutside as leadOutsideMs } from './effects.mjs';
+import { leadOutside } from './effects.mjs';
 
 const applying = (value) => ({ applies: true, value: value ?? null });
 const NOT_APPLIED = Object.freeze({ applies: false, value: null });
@@ -30,13 +30,13 @@ function effectActed(row) {
 }
 
 /** 1 when the effect lead is outside −60 to 150 ms; on the door and encounter rows. */
-function leadOutside(row) {
+function leadOutsideMeasure(row) {
   const effectRow =
     row.row_key === 'door-walk' ||
     row.row_key.startsWith('door:') ||
     row.row_key.startsWith('encounter:');
   if (!effectRow || !effectActed(row)) return NOT_APPLIED;
-  return applying(leadOutsideMs(row.effect_lead_ms ?? null));
+  return applying(leadOutside(row.effect_lead_ms ?? null));
 }
 
 // The door and encounter kinds whose walk stalls before its effect.
@@ -57,7 +57,7 @@ function measuresOf(row) {
       recoils_3px: NOT_APPLIED,
       compressed_share: NOT_APPLIED,
       off_tile: NOT_APPLIED,
-      lead_outside: leadOutside(row),
+      lead_outside: leadOutsideMeasure(row),
       withdraw_px: NOT_APPLIED,
       withdraw_start_ms: NOT_APPLIED,
     };
@@ -73,7 +73,7 @@ function measuresOf(row) {
         ? NOT_APPLIED
         : applying(straight === null ? null : row.compressed_moves / straight),
     off_tile: applying(row.off_tile),
-    lead_outside: leadOutside(row),
+    lead_outside: leadOutsideMeasure(row),
     withdraw_px: stall ? applying(row.withdraw_px) : NOT_APPLIED,
     withdraw_start_ms:
       stall && (row.withdraw_px === null || row.withdraw_px >= 3)

@@ -5,7 +5,8 @@
 import { register } from 'node:module';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
-import { primeDone } from './effects.mjs';
+import { DOOR_TILE, primeDone, ZONE0_RIG } from './effects.mjs';
+import { ARMS } from './plan.mjs';
 import {
   decodeClientFrames,
   decodeServerFrame,
@@ -16,13 +17,10 @@ import {
 } from './wslog.mjs';
 import { firstStep, loadZone, RIG } from './zone-map.mjs';
 
-const ARM_NAMES = ['O', 'W1', 'W2'];
+const ARM_NAMES = ARMS.map((a) => a.arm);
 const BURST_STEPS = 8;
 const CONNECT_MS = 15_000;
 const SETTLE_MS = 5_000;
-const DOOR = Object.freeze({ x: 1, y: 5 });
-// Zone 0 as the walker routes it: the door walk's watcher stands on (3, 3).
-const ZONE0_RIG = Object.freeze({ watcher: { x: 3, y: 3 }, anchor: { x: 1, y: 4 } });
 
 /** The send times of a burst: `count` sends `gapMs` apart from `t0`. */
 export function burstSchedule({ t0, count = BURST_STEPS, gapMs = 20 }) {
@@ -240,7 +238,10 @@ export async function startScriptedWalker({ arm, uri, db, link, mode, path, walk
     conn.reducers
       .enqueueMove({ input: { tag: 'Step', value: { tag: dir } }, seq: mine })
       .catch(() => {});
-    await until(() => (own()?.ackedSeq ?? 0n) >= mine && own()?.action.tag === 'Idle', 'a step');
+    await until(() => {
+      const c = own();
+      return (c?.ackedSeq ?? 0n) >= mine && c?.action.tag === 'Idle';
+    }, 'a step');
   };
   const at = () => {
     const c = own();
@@ -256,12 +257,12 @@ export async function startScriptedWalker({ arm, uri, db, link, mode, path, walk
         let dir;
         if (here.zoneId !== zoneId) {
           // Through the door; on it, the walker has just arrived and steps off it first.
-          const onDoor = here.x === DOOR.x && here.y === DOOR.y;
+          const onDoor = here.x === DOOR_TILE.x && here.y === DOOR_TILE.y;
           dir = onDoor
             ? here.zoneId === 0
               ? 'North'
               : 'South'
-            : firstStep(zones[here.zoneId], here, DOOR);
+            : firstStep(zones[here.zoneId], here, DOOR_TILE);
         } else dir = firstStep(zones[zoneId], here, tile);
         if (dir === null) return n;
         await step(dir);
