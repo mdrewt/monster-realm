@@ -1167,7 +1167,7 @@ async function dryRun() {
   const walked = night.filter((r) => !isBurst(r));
   const bursts = night.filter(isBurst);
   const cellOf = new Map(expected.map((c) => [c.cellId, c]));
-  // Every walk's frames line; a line the kill cut short is left out.
+  // Every walk's frames line; a last line the kill cut short is left out.
   const frameLines = readdirSync(join(dir, 'frames')).flatMap(
     (name) => parseRows(readFileSync(join(dir, 'frames', name), 'utf8')).rows,
   );

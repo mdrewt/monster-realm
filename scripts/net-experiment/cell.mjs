@@ -804,7 +804,7 @@ async function main() {
                 .filter((c) => c.reducer === 'enqueue_move')
                 .map((c) => {
                   const { input, seq } = moveCall(c);
-                  return { request_id: c.request_id, seq, input: input.tag };
+                  return { request_id: c.request_id, seq, input: input.tag, dir: input.dir };
                 }),
               results: aResults,
               framesA,

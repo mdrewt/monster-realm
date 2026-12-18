@@ -236,8 +236,9 @@ below, and its row is `door:<kind>` or `encounter:<kind>` (`rowKeyOf`, `plan.mjs
   (between walks, A's encounter hint is read from them for priming). It reads A's move events,
   its `enqueue_move` calls and their results from them: the effect's lead (`effect_lead_ms`),
   whether it acted after the transaction that accepted its step (`effect_deferred`: the step is
-  A's accepted `Step` call onto the effect's tile, the `fire_idx`-th of the walk; an effect that
-  a later input took, or that came after a release, acted after it), its step counted from the stall (`effect_after_stall`), A's own pause before
+  the `fire_idx`-th of A's accepted calls that moved it, a `Step` or a `Face` toward the way A
+  faced, counted from the walk's start facing; an effect that a later input took, or that came
+  after a release, acted after it), its step counted from the stall (`effect_after_stall`), A's own pause before
   it (`own_pause_ms`: 0 when A slides through the tile before the effect without stopping on it)
   and, at a door, how much of a tile A slid before the zone changed
   (`slide_before_swap`). `refusals` counts A's refused calls by reason on every walked row.

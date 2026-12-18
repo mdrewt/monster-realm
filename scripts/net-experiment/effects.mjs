@@ -259,18 +259,26 @@ export function effectAt({ events, entityId, kind }) {
 }
 
 /**
- * Whether the effect acted after the transaction that accepted its step. The step is A's
- * `fireIdx`-th accepted `Step` call of the walk (each moves A one tile along its path). An effect
- * acts in that transaction, in a tick (its stop keeps the step's seq), or at the first input
- * accepted after it is due (its stop carries that input's seq); a release that came first gives
- * the release's seq. Null without an event, a fire index of 1 or more, or that many accepted steps.
+ * Whether the effect acted after the transaction that accepted its step. The step is the
+ * `fireIdx`-th of A's accepted calls that moved it: a `Step`, or a `Face` toward the way A faced
+ * (game-core moves it; a `Face` another way turns A in place), from the walk's `startFacing`.
+ * An effect acts in that transaction, in a tick (its stop keeps the step's seq), or at the first
+ * input accepted after it is due (its stop carries that input's seq); a release that came first
+ * gives the release's seq. Null without an event, a fire index of 1 or more, or that many steps.
  */
-export function effectDeferred({ event, calls, results, fireIdx }) {
+export function effectDeferred({ event, calls, results, fireIdx, startFacing }) {
   if (event === null || fireIdx == null || fireIdx < 1) return null;
   const ok = new Map(
     results.filter((r) => r.outcome === 'ok').map((r) => [r.request_id, r.timestamp_ms]),
   );
-  const step = calls.filter((c) => c.input === 'Step' && ok.has(c.request_id))[fireIdx - 1];
+  let facing = startFacing;
+  const moves = [];
+  for (const c of calls) {
+    if (!ok.has(c.request_id)) continue;
+    if (c.input === 'Step' || (c.input === 'Face' && c.dir === facing)) moves.push(c);
+    if (c.input === 'Step' || c.input === 'Face') facing = c.dir;
+  }
+  const step = moves[fireIdx - 1];
   if (step === undefined) return null;
   return step.seq !== event.seq || event.accepted_at_ms - ok.get(step.request_id) > 0.5;
 }
@@ -361,7 +369,13 @@ export function effectColumns({
     effect_lead_ms: effectLead(event),
     fire_idx: fireIdx,
     effect_after_stall: fireIdx !== null && stallIdx !== null ? fireIdx - stallIdx : null,
-    effect_deferred: effectDeferred({ event, calls, results, fireIdx }),
+    effect_deferred: effectDeferred({
+      event,
+      calls,
+      results,
+      fireIdx,
+      startFacing: walk.startFacing,
+    }),
     own_pause_ms: before ? ownPauseBefore({ framesA, walk, effectIdx: fireIdx }) : null,
     slide_before_swap:
       before && family === 'door' ? slideBeforeSwap({ framesA, walk, effectIdx: fireIdx }) : null,
