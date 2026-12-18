@@ -289,8 +289,8 @@ its projection when the plan is fixed.
   know what ran beside a cell.
 - **A cell that fails or stalls.** A cell has a planned duration (its walks × the timed walk,
   plus its setup). A child that exits with an error, or is still running at twice its planned
-  duration plus 12 s a walk (B's two waits of up to 6 s for the walker at rest, before and after
-  each walk: a renderer that does not settle is a finding, not a fault), has its process group
+  duration plus 12 s a walk, warm-ups included (B's two waits of up to 6 s for the walker at
+  rest, before and after each walk: a renderer that does not settle is a finding, not a fault), has its process group
   killed and is recorded in `cells.jsonl` as `failed` or
   `stalled` with its error text and log path. The run moves on; the rest of the slot waits for
   a stalled cell's deadline. Before a cell starts the runner checks that the lane's port is
@@ -345,7 +345,7 @@ its projection when the plan is fixed.
 
 | File | Holds |
 |---|---|
-| `manifest.json` | git SHA, each arm's build, commit, watcher and module SHA-256, the plan, its hash and the verdict's cells, lane count and pinning, start and end times, machine facts, the client's resolved telemetry config (which must be disabled), the sidecar's services |
+| `manifest.json` | git SHA, each arm's build, commit, watcher and module SHA-256 (and every start's, `armsByStart`), the plan, its hash and the verdict's cells, lane count and pinning, start and end times, machine facts, the client's resolved telemetry config (which must be disabled), the sidecar's services |
 | `schema.json` | every column of `rows.jsonl`: name, type, unit, meaning |
 | `rows.jsonl` | one line per walk, append-only |
 | `frames/<cell>.jsonl` | the two pages' per-frame recordings of each walk, so a measure can be recomputed |
@@ -428,8 +428,8 @@ run directory of its own, and ends with `DRY RUN ok` or `DRY RUN NOT ok` and a r
   the walker's updates in it on every counted walk; and B's stands by cause adding up to
   `standstills_50` on every counted row.
 
-The run of 2026-12-18 UTC (commit `afe8f0c9`, a 32-thread WSL2 machine, `--no-sidecar`) ended
-`DRY RUN ok` in 10.5 minutes, both builds included:
+The run of 2026-12-18 UTC (commit `209c4523`, a 32-thread WSL2 machine, with the sidecar) ended
+`DRY RUN ok` in 11.7 minutes, both builds included:
 
 | | |
 |---|---|
@@ -441,15 +441,15 @@ The run of 2026-12-18 UTC (commit `afe8f0c9`, a 32-thread WSL2 machine, `--no-si
 | Counted walks with two rows | 0 |
 | Rows written before the kill, rows with `attempt` 2 | 35, 4 |
 | Walks off plan or aborted | 0 |
-| Builds | head and `db32b1a7`, each with its own module; every page's build stamp and watcher switch were its arm's |
-| Key phases | on every counted row, and with the release point the same in every arm's walk; the largest distance of a key change from its planned point 4.0 ms |
+| Builds | head and `db32b1a7`, each with its own module, recorded for both starts; every page's build stamp and watcher switch were its arm's |
+| Key phases | on every counted row, the ones their seeds give, and with the release point the same in every arm's walk; the largest distance of a key change from its planned point 3.7 ms |
 | `Delta` replay | within one frame interval on all 33 counted night walks |
-| B's stands of 50 ms or more | 8 from the server's dating, 30 from late data, 0 unattributed; on every row they add up to `standstills_50` |
+| B's stands of 50 ms or more | 10 from the server's dating, 34 from late data, 0 unattributed; on every row they add up to `standstills_50` |
 | B's message log | every frame decoded; at least 5 updates of the walker a walk |
 | `off_tile` | 0 on all 33 counted night walks |
 | Calibration (3 walks a lane, not used) | 2 lanes did not pass |
 | Mean wall time of a walk | mix 2.7 s, press 5.5 s, walk with a turn 6.9 s, stall 7.2 s |
-| A cell's setup, median | 21.4 s |
+| A cell's setup, median | 20.4 s |
 
 "Length" takes these rounded up, with more room for a stall walk (8.5 s) and for a setup beside
 more lanes (25 s). The dry run's figures are a check of the machinery and are not results: a few

@@ -20,7 +20,7 @@ import { createCellLink, routePage } from './links.mjs';
 import { measureWalk, offTile, ownTileTimes, standsList, withdrawal } from './measures.mjs';
 import * as inPage from './page.mjs';
 import { fixedWalk, keyPlan, planWalks } from './patterns.mjs';
-import { nextWalk, REST_WAIT_MS } from './plan.mjs';
+import { nextWalk, REST_WAIT_MS, WARMUPS } from './plan.mjs';
 import { keyPhases, mulberry32, seedOf } from './rng.mjs';
 import { countable, encodeRow, lateHistogram } from './rows.mjs';
 import { median } from './stats.mjs';
@@ -40,7 +40,6 @@ const ZONE_ID = RIG.zoneId;
 const WATCHER = RIG.watcher;
 const STEP_MS = 200;
 const TILE_PX = 32;
-const WARMUPS = 3;
 const KEY = { North: 'ArrowUp', South: 'ArrowDown', East: 'ArrowRight', West: 'ArrowLeft' };
 /** Four steps at rest before the first key, plus the walk's offset. */
 const LEAD_MS = 4 * STEP_MS;

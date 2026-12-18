@@ -8,6 +8,9 @@ import { median, percentile } from './stats.mjs';
 /** How long a cell waits for B to draw the walker at rest, before a walk and after it. */
 export const REST_WAIT_MS = 6_000;
 
+/** The warm-up walks before a cell's first counted walk. */
+export const WARMUPS = 3;
+
 const RIG_LINKS = ['local', 'c100', 'c150', 'c250', 'u40-120', 'u20-140'];
 const SWITCH_LINKS = ['c100', 'c150', 'u40-120', 'u20-140'];
 const STALLS = ['held1', 'rel1', 'turn1', 'held25', 'lostrel'];

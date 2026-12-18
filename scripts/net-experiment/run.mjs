@@ -41,6 +41,7 @@ import {
   scheduledCells,
   slots,
   summariseCalibration,
+  WARMUPS,
 } from './plan.mjs';
 import { keyPhases, mulberry32, seedOf } from './rng.mjs';
 import { parseRows, ROW_SCHEMA } from './rows.mjs';
@@ -659,8 +660,7 @@ class Night {
         child,
         log,
         startedAt: Date.now(),
-        // Room for B's two waits a walk on top: a renderer that never settles is a finding.
-        deadline: Date.now() + cellDeadlineMs(cell, timings) + 2 * REST_WAIT_MS * cell.walks,
+        deadline: Date.now() + killAfterMs(cell, timings),
         exit: null,
       };
       child.on('exit', (code) => {
@@ -714,7 +714,7 @@ class Night {
         const st = readJson(this.path('cells', `${r.cell.cellId}.status.json`), {});
         const state = stalled ? 'stalled' : r.exit === 0 ? (st.state ?? 'failed') : 'failed';
         const error = stalled
-          ? `still running at twice its planned ${Math.round(cellDeadlineMs(r.cell, timings) / 2000)} s`
+          ? `still running at ${Math.round(killAfterMs(r.cell, timings) / 1000)} s, twice its planned ${Math.round(cellDeadlineMs(r.cell, timings) / 2000)} s and B's waits for rest`
           : state === 'failed'
             ? (st.error ?? `exit ${r.exit}`)
             : null;
@@ -1029,6 +1029,14 @@ function unpairedPhases(rows) {
     byWalk.set(key, [...(byWalk.get(key) ?? []), drawn]);
   }
   return [...byWalk].filter(([, drawn]) => new Set(drawn).size > 1).map(([key]) => key);
+}
+
+/**
+ * When a running cell is killed: twice its planned duration, and B's two waits for the walker at
+ * rest on every walk, warm-ups included, on top, so a renderer that never settles is a finding.
+ */
+function killAfterMs(cell, timings) {
+  return cellDeadlineMs(cell, timings) + 2 * REST_WAIT_MS * (cell.walks + WARMUPS);
 }
 
 /** The dry run's bound on a key change's distance from its planned point (a 60 Hz frame is 16.7). */
