@@ -1008,20 +1008,32 @@ async function runNight() {
   return { dir, outcome };
 }
 
-/**
- * The dry run: the short plan in all three arms in 2 lanes, with one cell made to hang (it is
- * recorded as stalled and skipped) and the runner killed part-way and started again.
- */
-/** The walks whose key phases differ between the arms that walked them. */
+/** The walks whose key phases or release point differ between the arms that walked them. */
 function unpairedPhases(rows) {
   const byWalk = new Map();
   for (const r of rows) {
     const key = `${r.row_key} ${r.link} ${r.rate_hz} ${r.walk_k}`;
-    byWalk.set(key, [...(byWalk.get(key) ?? []), JSON.stringify(r.key_phases)]);
+    const drawn = JSON.stringify([r.key_phases, r.release_phase]);
+    byWalk.set(key, [...(byWalk.get(key) ?? []), drawn]);
   }
-  return [...byWalk].filter(([, phases]) => new Set(phases).size > 1).map(([key]) => key);
+  return [...byWalk].filter(([, drawn]) => new Set(drawn).size > 1).map(([key]) => key);
 }
 
+/** The frames of B's log, in every attempt of every cell, that did not decode. */
+function logDecodeErrors(dir) {
+  const wsDir = join(dir, 'ws');
+  if (!existsSync(wsDir)) return 0;
+  let errors = 0;
+  for (const name of readdirSync(wsDir))
+    for (const line of readFileSync(join(wsDir, name), 'utf8').split('\n'))
+      if (line.trim() !== '') errors += JSON.parse(line).decode_errors ?? 0;
+  return errors;
+}
+
+/**
+ * The dry run: the short plan in all three arms in 2 lanes, with one cell made to hang (it is
+ * recorded as stalled and skipped) and the runner killed part-way and started again.
+ */
 async function dryRun() {
   const sha = git('rev-parse', 'HEAD');
   const dir =
@@ -1128,11 +1140,15 @@ async function dryRun() {
       unattributed: night.reduce((s, r) => s + (r.stands50_unattributed ?? 0), 0),
     },
     wsUpdatesMin: night.length === 0 ? 0 : Math.min(...night.map((r) => r.ws_updates ?? 0)),
-    wsDecodeErrors: expected.reduce(
-      (sum, c) =>
-        sum + (readJson(join(dir, 'cells', `${c.cellId}.facts.json`))?.wsDecodeErrors ?? 0),
-      0,
-    ),
+    wsDecodeErrors: logDecodeErrors(dir),
+    // A row whose stands by cause do not add up to the stands it counts.
+    standsUnreconciled: night
+      .filter(
+        (r) =>
+          r.standstills_50 !== null &&
+          r.stands50_dating + r.stands50_late + r.stands50_unattributed !== r.standstills_50,
+      )
+      .map((r) => `${r.cell}#${r.walk_k}`),
     // A walk of one row, link, rate and k is the same walk in every arm.
     keyPhasesUnpaired: unpairedPhases(night),
     calibration: readJson(join(dir, 'calibration.json'))?.decision,
@@ -1162,6 +1178,7 @@ async function dryRun() {
     report.replayNotOk.length === 0 &&
     report.keyPhasesUnpaired.length === 0 &&
     report.wsDecodeErrors === 0 &&
+    report.standsUnreconciled.length === 0 &&
     report.wsUpdatesMin > 0;
   console.log(ok ? 'DRY RUN ok' : 'DRY RUN NOT ok');
   process.exitCode = ok ? 0 : 1;

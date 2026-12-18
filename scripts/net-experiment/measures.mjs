@@ -149,6 +149,8 @@ function keyTimes(walk, keys) {
     ups,
     // Corner j is turned by the keydown after the first; a walk with a pause has no corner.
     turnTimes: walk.pause === null ? downs.slice(1).map((k) => k.t) : [],
+    // The interior stop of a walk with a pause, left out of its stands.
+    stopAt: walk.pause === null ? null : walk.pause.afterSteps,
   };
 }
 
@@ -159,8 +161,7 @@ function keyTimes(walk, keys) {
 export function standsList({ walk, keys, framesB, tilePx = 32 }) {
   const px = 1 / tilePx;
   const legs = legsOf(walk);
-  const { turnTimes } = keyTimes(walk, keys);
-  const stopAt = walk.pause === null ? null : walk.pause.afterSteps;
+  const { turnTimes, stopAt } = keyTimes(walk, keys);
   const list = stands(framesB, progressOf(framesB, legs, turnTimes, px), walk.steps, stopAt, px);
   if (list === null) return [];
   const path = pathTiles(walk);
@@ -257,7 +258,7 @@ export function withdrawal({ walk, keys, framesB, fromT, tilePx = 32 }) {
 export function measureWalk({ walk, keys, framesA, framesB, stepMs = 200, tilePx = 32, frameMs }) {
   if (framesA.length === 0 || framesB.length === 0)
     throw new Error('a walk needs frames of both pages');
-  const { t0, releaseT, ups, turnTimes } = keyTimes(walk, keys);
+  const { t0, releaseT, ups, turnTimes, stopAt } = keyTimes(walk, keys);
   const px = 1 / tilePx;
   const toPx = (tiles) => tiles * tilePx;
   const legs = legsOf(walk);
@@ -299,7 +300,6 @@ export function measureWalk({ walk, keys, framesA, framesB, stepMs = 200, tilePx
   }
 
   // The interior stop of a stop-go walk.
-  const stopAt = walk.pause === null ? null : walk.pause.afterSteps;
   let interiorRecoils = null;
   if (stopAt !== null) {
     const interiorRelease = ups[0]?.t ?? null;

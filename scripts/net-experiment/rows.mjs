@@ -219,7 +219,7 @@ export const ROW_SCHEMA = Object.freeze([
     I,
     '',
     true,
-    "1 when B's final rest (its last frame, held for a step after the last key change) is 1 px or more off the tile the walker ended on.",
+    "1 when B's final rest (its last frame, held for a step after the last key change) is 1 px or more off the tile the walker ended on; null when B has no final rest.",
   ),
   col(
     'delta_raw_keydown_ms',

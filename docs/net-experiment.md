@@ -193,10 +193,11 @@ the page is sent it (`onDownlink`, `client/e2e/netProfiles.ts`), and decodes its
 changes outside the page (`scripts/net-experiment/wslog.mjs`, the SDK's 2.16.1 frame layout), so
 no build's page needs a hook of its own. A delete and an insert of one character in one message
 are an update. Frames are kept as delivered and decoded after the walk, so the delivery waits
-for nothing; a frame that does not decode is counted in the cell's facts (`wsDecodeErrors`) and
-fails a dry run. `ws/<cell>.jsonl` holds one line per walk (keyed like its row by `walk_k`,
-`attempt` and `warmup`) with every change received since the line before, so the lines together
-are B's whole log of the cell, and `walk_from_ms`, where the walk's own changes begin.
+for nothing; a frame that does not decode is counted in its line (`decode_errors`) and in the
+cell's facts (`wsDecodeErrors`), and fails a dry run. `ws/<cell>.jsonl` holds one line per walk
+(keyed like its row by `walk_k`, `attempt` and `warmup`) with every change received since the
+line before, so the lines together are B's log of the cell up to its last walk written, and
+`walk_from_ms`, where the walk's own changes begin.
 
 - **`Delta` before its floor.** The runner replays B's clock (`ServerClock` from the arm's own
   `client/src/net/serverClock.ts`) over the changes received in the 60 s before each of B's
@@ -326,7 +327,7 @@ its projection when the plan is fixed.
 | `schema.json` | every column of `rows.jsonl`: name, type, unit, meaning |
 | `rows.jsonl` | one line per walk, append-only |
 | `frames/<cell>.jsonl` | the two pages' per-frame recordings of each walk, so a measure can be recomputed |
-| `ws/<cell>.jsonl` | B's message log: the `character` changes B received during each walk |
+| `ws/<cell>.jsonl` | B's message log: per walk, the `character` changes B received since the line before, where the walk began and the frames that did not decode |
 | `cells.jsonl` | one line per cell start and end: state, error, duration |
 | `calibration.json` | the lane decision with its inputs |
 | `heartbeat.json`, `progress.log` | where the run is |
@@ -397,11 +398,13 @@ run directory of its own, and ends with `DRY RUN ok` or `DRY RUN NOT ok` and a r
 - **A restart.** The dry run kills the runner (SIGKILL) once five counted night rows are
   written, and starts it again on the same directory. No counted walk may have two rows, and
   rows after the restart carry `attempt` 2.
-- **OK** also needs counted rows in every arm, key phases on every counted row, and B's message
-  log to hold the walker's updates on every counted walk. The report gives the replay's checks
-  and the stands by cause; it does not judge them.
+- **OK** also needs counted rows in every arm; key phases on every counted row, and the same key
+  phases and release point in every arm's walk of one row, link, rate and `walk_k`; the `Delta`
+  replay within one frame interval on every counted walk; every frame of B's log decoded, and
+  the walker's updates in it on every counted walk; and B's stands by cause adding up to
+  `standstills_50` on every counted row.
 
-The run of 2026-12-18 (commit `d5ea1079`, a 32-thread WSL2 machine, `--no-sidecar`) ended
+The run of 2026-12-18 UTC (commit `d5ea1079`, a 32-thread WSL2 machine, `--no-sidecar`) ended
 `DRY RUN ok` in 11 minutes, both builds included:
 
 | | |

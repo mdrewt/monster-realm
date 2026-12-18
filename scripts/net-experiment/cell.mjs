@@ -46,8 +46,9 @@ const LEAD_MS = 4 * STEP_MS;
 const TAIL_MS = 3 * STEP_MS;
 /**
  * B's changes the replay of its clock is offered before each read. The clock keeps its offset
- * window (15 s) and its last 64 lateness samples; a walk updates the walker several times a
- * second, so 60 s holds both.
+ * window (15 s) and its last 64 lateness samples, which a walk's several updates a second fill
+ * well inside 60 s; its raw lateness falls toward each new sample by a sixth, so what is older
+ * than that is spent. The replay check of each walk confirms it.
  */
 const REPLAY_HISTORY_MS = 60_000;
 const STALL_MS = { held1: 1000, rel1: 1000, turn1: 1000, held25: 2500, lostrel: 3000 };
@@ -295,6 +296,7 @@ async function main() {
     const changes = [];
     let frames = [];
     let decodeErrors = 0;
+    let lineDecodeErrors = 0;
     const onDownlink = (message, atMs) => {
       if (typeof message !== 'string') frames.push([message, atMs + (Date.now() - epoch())]);
     };
@@ -304,6 +306,7 @@ async function main() {
           changes.push(...characterChanges(decodeServerFrame(message), wallMs));
         } catch (e) {
           decodeErrors += 1;
+          lineDecodeErrors += 1;
           note(`a server frame to B did not decode: ${e.message}`);
         }
       }
@@ -412,7 +415,8 @@ async function main() {
       await B.waitForFunction(
         inPage.remoteAtRest,
         { id: aId, ...end },
-        { timeout: 20_000, polling: 'raf' },
+        // Short beside a cell's deadline: the frames show where B rests.
+        { timeout: 6_000, polling: 'raf' },
       ).catch(() => note(`walk ${walk.k}: B did not draw the walker at rest on its end tile`));
       await sleep(TAIL_MS);
       const recA = await A.evaluate(inPage.stopWalker);
@@ -508,17 +512,18 @@ async function main() {
         }
         reached = i;
       }
-      // The stands of 50 ms or more `standstills_50` counts.
+      // The stands `standstills_50` counts, by its rule (50 ms, less a rounding error).
       const attributed =
-        m === null
+        m.standstills_50 === null
           ? null
           : attributeStands({
               stands: standsList({ walk: measured.walk, keys, framesB, tilePx: TILE_PX }).filter(
-                (x) => x.ms >= 50,
+                (x) => x.ms >= 50 - 1e-9,
               ),
               steps: steps.filter((st) => st.offset_ms !== null),
             });
-      // Every change since the walk before's line, so the lines together are B's whole log.
+      // Every change since the walk before's line: the lines together are B's log of the cell up
+      // to its last walk written.
       appendFileSync(
         join(runDir, 'ws', `${cell.cellId}.jsonl`),
         `${JSON.stringify({
@@ -527,6 +532,7 @@ async function main() {
           attempt: spec.attempt,
           warmup: walk.warmup,
           walk_from_ms: walkFrom,
+          decode_errors: lineDecodeErrors,
           changes: changes
             .slice(logged)
             .map((c) => [
@@ -545,6 +551,7 @@ async function main() {
         })}\n`,
       );
       logged = changes.length;
+      lineDecodeErrors = 0;
       const tileTimes = ownTileTimes({
         walk: measured.walk,
         framesA,
@@ -606,8 +613,7 @@ async function main() {
         stall_ms: stallAt === null ? null : stall.ms,
         withdraw_px: withdrawn.maxPx,
         withdraw_start_ms: withdrawn.startMs,
-        off_tile:
-          m === null ? null : offTile({ keys, framesB, end, stepMs: STEP_MS, tilePx: TILE_PX }),
+        off_tile: offTile({ keys, framesB, end, stepMs: STEP_MS, tilePx: TILE_PX }),
         delta_raw_keydown_ms: atKeydown.raw,
         delta_raw_median_ms: medianOr(raws, null),
         delta_replay_err_max_ms: replay.maxErrMs,
