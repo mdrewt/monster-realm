@@ -4,6 +4,8 @@
 
 /** A walk's frames. */
 export const FRAME_BYTES_PER_WALK = 28_000;
+/** A walk's line of B's message log: the character changes B received during it. */
+export const WS_BYTES_PER_WALK = 6_000;
 /** The host's data directory, per cell. */
 export const STDB_BYTES_PER_CELL = 11_000_000;
 /** One sample of the host's metrics: 6.3 GB over 326 samples on the first night. */
@@ -16,11 +18,12 @@ export const FLOOR_TEXT = `${MIN_FREE_BYTES / 1024 ** 3} GiB`;
 export const WARMUPS_PER_CELL = 3;
 
 /**
- * Bytes a stage writes: the frames of its counted and warm-up walks, each cell's data directory,
- * one host-metrics sample a minute plus the start and end samples, and the sidecar's hours.
+ * Bytes a stage writes: the frames and B's message log of its counted and warm-up walks, each
+ * cell's data directory, one host-metrics sample a minute plus the start and end samples, and the
+ * sidecar's hours.
  */
 export function estimateDiskBytes({ walks, cells, minutes, sidecar }) {
-  const frames = (walks + WARMUPS_PER_CELL * cells) * FRAME_BYTES_PER_WALK;
+  const frames = (walks + WARMUPS_PER_CELL * cells) * (FRAME_BYTES_PER_WALK + WS_BYTES_PER_WALK);
   const stdb = cells * STDB_BYTES_PER_CELL;
   const host = (Math.ceil(minutes) + 2) * HOST_METRICS_SAMPLE_BYTES;
   const prometheus = sidecar ? Math.ceil(minutes / 60) * PROMETHEUS_BYTES_PER_HOUR : 0;
