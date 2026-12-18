@@ -1,0 +1,71 @@
+// The night's rows as the three-arm verdict's walk records (docs/net-experiment.md, "The
+// three-arm verdict"): each counted walk's eight measures, whether each applies and its value.
+// Pure: rows in, records out.
+
+const applying = (value) => ({ applies: true, value: value ?? null });
+const NOT_APPLIED = Object.freeze({ applies: false, value: null });
+
+/** 100 × the recoils of 3 px or more at the walk's stop, turns and interior stops it counts. */
+function recoils(row) {
+  const parts = [
+    [row.c_stop, 1, row.stop_recoil_runs_3px],
+    [row.c_turns, row.turns, row.turn_recoils_3px],
+    [row.c_interior, row.interior_stops, row.interior_recoils_3px],
+  ].filter(([counted]) => counted);
+  if (parts.length === 0) return NOT_APPLIED;
+  if (parts.some(([, events, n]) => events === null || n === null)) return applying(null);
+  const events = parts.reduce((sum, [, e]) => sum + e, 0);
+  if (events === 0) return NOT_APPLIED;
+  return applying((100 * parts.reduce((sum, [, , n]) => sum + n, 0)) / events);
+}
+
+function measuresOf(row) {
+  const stall = row.row_key.startsWith('stall:');
+  const straight = row.straight_moves;
+  return {
+    excess_stand: row.c_standstill ? applying(row.excess_50) : NOT_APPLIED,
+    first_px_ms: row.c_first_px ? applying(row.first_px_ms) : NOT_APPLIED,
+    recoils_3px: recoils(row),
+    // A stall-bearing walk's catch-up after its stall is compressed by design.
+    compressed_share:
+      stall || straight === 0
+        ? NOT_APPLIED
+        : applying(straight === null ? null : row.compressed_moves / straight),
+    off_tile: applying(row.off_tile),
+    lead_outside: NOT_APPLIED,
+    withdraw_px: stall ? applying(row.withdraw_px) : NOT_APPLIED,
+    withdraw_start_ms:
+      stall && (row.withdraw_px === null || row.withdraw_px >= 3)
+        ? applying(row.withdraw_px === null ? null : row.withdraw_start_ms)
+        : NOT_APPLIED,
+  };
+}
+
+/**
+ * The verdict's records of the night's rows: warm-ups and walks off plan left out, one record per
+ * counted walk, paired across arms by its trace position (`k<walk_k>`), its own cluster.
+ */
+export function toWalkRecords(rows) {
+  const seen = new Set();
+  const out = [];
+  for (const row of rows) {
+    if (row.warmup || row.off_plan) continue;
+    const key = [row.arm, row.row_key, row.link, row.rate_hz, row.walk_k].join('|');
+    if (seen.has(key)) {
+      throw new Error(
+        `two rows of ${row.arm} ${row.row_key} ${row.link} ${row.rate_hz} Hz walk ${row.walk_k}`,
+      );
+    }
+    seen.add(key);
+    const pair = `k${row.walk_k}`;
+    out.push({
+      arm: row.arm,
+      cell: { row_key: row.row_key, link: row.link, rate_hz: row.rate_hz },
+      pair,
+      cluster: pair,
+      seed: row.seed,
+      measures: measuresOf(row),
+    });
+  }
+  return out;
+}
