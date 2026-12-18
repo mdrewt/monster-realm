@@ -1797,6 +1797,20 @@ test('verdict refuses a record whose measures lack a key of MEASURES [wr261204-z
   }
 });
 
+test('verdict refuses a record whose measures swap a key of MEASURES for a stray key [wr261204-z1a.1]', () => {
+  // Eight keys, one of them not in MEASURES: the count alone does not reveal the swap.
+  for (const m of MEASURES) {
+    let keyCount;
+    const records = withRecord(FAV_CELLS, PRESS_L60, (r) => {
+      delete r.measures[m];
+      r.measures.excess_50 = { applies: false, value: null };
+      keyCount = Object.keys(r.measures).length;
+    });
+    assert.equal(keyCount, 8, `${m} swapped keeps eight keys`);
+    assert.throws(() => run(FAV_CELLS, records), refusedNaming(/measure/), `${m} swapped`);
+  }
+});
+
 test('verdict refuses a record whose measures hold a key outside MEASURES [wr261204-z1a.1]', () => {
   for (const extra of [
     { applies: true, value: 1 },
