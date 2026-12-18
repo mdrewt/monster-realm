@@ -516,8 +516,8 @@ run directory of its own, and ends with `DRY RUN ok` or `DRY RUN NOT ok` and a r
   acted on its step, with 8 sends; the door's step-4 burst had 2 sends refused `too early` and 2
   `effect pending`, the others 4 or 5 `effect pending`.
 
-The run of 2026-12-18 UTC (commit `7dbc0ffd`, a 32-thread WSL2 machine, with the sidecar) ended
-`DRY RUN ok` in 25.4 minutes, both builds included:
+The run of 2026-12-18 UTC (commit `631e522c`, a 32-thread WSL2 machine, with the sidecar) ended
+`DRY RUN ok` in 24.9 minutes, both builds included:
 
 | | |
 |---|---|
@@ -530,19 +530,19 @@ The run of 2026-12-18 UTC (commit `7dbc0ffd`, a 32-thread WSL2 machine, with the
 | Rows written before the kill, rows with `attempt` 2 | 35, 4 |
 | Walks off plan or aborted | 0 |
 | Builds | head and `db32b1a7`, each with its own module, recorded for both starts; every page's build stamp and watcher switch were its arm's |
-| Key phases | on every counted row, the ones their seeds give, and with the release point the same in every arm's walk; the largest distance of a key change from its planned point 4.8 ms |
+| Key phases | on every counted row, the ones their seeds give, and with the release point the same in every arm's walk; the largest distance of a key change from its planned point 5.7 ms |
 | `Delta` replay | within one frame interval on all 99 counted walks of A's page |
-| B's stands of 50 ms or more | 30 from the server's dating, 94 from late data, 6 unattributed; on every row they add up to `standstills_50` |
-| B's message log | every frame decoded; at least 2 updates of the walker a walk |
+| B's stands of 50 ms or more | 31 from the server's dating, 88 from late data, 6 unattributed; on every row they add up to `standstills_50` |
+| Message logs | every frame of A's, B's and the walker's decoded; at least 2 updates of the walker a walk in B's |
 | `off_tile` | 19 of the 21 door rows, in every arm: B's last frame of the walker is one or two tiles short of the door, as the warp acts 150 ms before the door step's slot; 0 on the other 78 walks |
-| Door and encounter effects | on every door walk, door and encounter row, each with its lead; 6 (each arm's `door:after2` and `encounter:after2`) after A's release, read from A's rows |
-| Encounter labels | every encounter row's battle on the step its kind names; `encounterKinds` in the manifest |
+| Door and encounter effects | on every door walk, door and encounter row, each with its lead; 6 (each arm's `door:after2` and `encounter:after2`) after A's release, read from A's rows; `effect_deferred` on all 39 door and encounter rows of A's, true on each arm's 2 `after2` rows |
+| Encounter labels | every encounter row primed, its battle on the step its kind names; `encounterKinds` by arm in the manifest |
 | A door walk's way back | 11 steps on every walk |
 | Bursts | each burst's effect on its scheduled step, 8 step sends 20 ms apart to within 5 ms |
 | Page requests to neither the vite origin nor the game's host | 0 |
 | Sidecar | up at both starts |
 | Calibration (3 walks a lane, not used) | 2 lanes passed; it chose 1, its baseline unstable |
-| Mean wall time of a walk | mix 2.7 s, press 5.5 s, walk with a turn 6.9 s, stall 7.3 s, x2.3 2.2 s, tap 4.5 s, door walk 8.6 s, door row 9.3 s, encounter row 14.1 s |
+| Mean wall time of a walk | mix 2.7 s, press 5.5 s, walk with a turn 6.9 s, stall 7.3 s, x2.3 2.2 s, tap 4.5 s, door walk 8.5 s, door row 9.3 s, encounter row 14.1 s |
 | A cell's setup, median | 17.6 s |
 
 "Length" takes these rounded up, with more room for a stall walk (8.5 s), an encounter row's
