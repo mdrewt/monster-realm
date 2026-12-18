@@ -586,11 +586,23 @@ function fakeWorld(t, subscribe) {
   const builder = () => {
     const opts = {};
     const b = {
-      withUri: (uri) => ((opts.uri = uri), b),
-      withDatabaseName: (db) => ((opts.db = db), b),
+      withUri: (uri) => {
+        opts.uri = uri;
+        return b;
+      },
+      withDatabaseName: (db) => {
+        opts.db = db;
+        return b;
+      },
       withCompression: () => b,
-      withWSFn: (fn) => ((opts.wsFn = fn), b),
-      onConnect: (cb) => ((opts.onConnect = cb), b),
+      withWSFn: (fn) => {
+        opts.wsFn = fn;
+        return b;
+      },
+      onConnect: (cb) => {
+        opts.onConnect = cb;
+        return b;
+      },
       onConnectError: () => b,
       onDisconnect: () => b,
       build() {
