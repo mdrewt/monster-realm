@@ -296,7 +296,7 @@ line before, so the lines together are B's log of the cell up to its last walk w
 
 From the dry run's timings ("Dry run"), with room added: a mix walk is taken as 3 s of wall
 time, a press 5.5 s, a walk with a turn 7 s, a stall walk 8.5 s, an x2.3 walk 5.5 s, a tap walk
-6 s, a door walk 16 s (its walk back through the door included), a door row's walk 12 s, an
+6 s, a door walk 10 s (its walk back through the door included), a door row's walk 12 s, an
 encounter row's 25 s (its priming and rejoin included), and a cell's setup (database, vite, two
 browsers, the join) 25 s. The runner uses the same figures for a cell's planned duration.
 
@@ -308,13 +308,13 @@ browsers, the join) 25 s. The runner uses the same figures for a cell's planned 
 | `switch` | 24 | 480 | 66 |
 | `x2.3` | 18 | 900 | 90 |
 | `tap` | 18 | 3,600 | 368 |
-| `door-walk` | 36 | 7,200 | 1,935 |
+| `door-walk` | 36 | 7,200 | 1,215 |
 | `door:<kind>` | 36 | 2,304 | 476 |
 | `encounter:<kind>` | 36 | 2,016 | 855 |
-| Sum | 270 | 28,500 | 5,263 |
+| Sum | 270 | 28,500 | 4,542 |
 
-The night is the calibration's 21 minutes plus 5,263 lane-minutes divided by the lanes: 11.3 h
-at 8 lanes, 15.0 h at 6, 22.3 h at 4, 44.2 h at 2, 88.1 h at 1. A slot lasts as long as its longest
+The night is the calibration's 21 minutes plus 4,542 lane-minutes divided by the lanes: 9.8 h at
+8 lanes, 13.0 h at 6, 19.3 h at 4, 38.2 h at 2, 76.0 h at 1. A slot lasts as long as its longest
 cell, so a night runs somewhat longer than the division says. Nothing is cut: the runner logs
 its projection when the plan is fixed.
 

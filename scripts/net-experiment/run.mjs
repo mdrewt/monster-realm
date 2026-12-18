@@ -74,7 +74,7 @@ const TIMINGS = {
     stall: 8.5,
     'turn-tap': 5.5,
     tap: 6,
-    'door-walk': 16,
+    'door-walk': 10,
     door: 12,
     encounter: 25,
   },

@@ -18,6 +18,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import {
   burstColumns,
+  DOOR_TILE,
   DOOR_WALK_WATCHER,
   doorRoute,
   effectActedAt,
@@ -140,6 +141,19 @@ async function rejoined(page, before) {
  * Walks the page's character to (x, y) of zone `zoneId` (the rig's zone unless given) by single
  * hook steps, through the door when it is in the other zone; answers how many it took.
  */
+const onDoor = (tile) => tile !== null && tile.x === DOOR_TILE.x && tile.y === DOOR_TILE.y;
+
+/** After a step onto the door of zone `from`: waits until the page has left that zone. */
+async function warped(page, from) {
+  const st = await page.evaluate(inPage.readState);
+  if (st.zone !== from || !onDoor(st.auth)) return;
+  for (let i = 0; i < 100; i += 1) {
+    await sleep(30);
+    if ((await page.evaluate(inPage.readState)).zone !== from) return atRest(page);
+  }
+  throw new Error(`the door of zone ${from} did not warp the character`);
+}
+
 async function goTo(page, zones, target, zoneId = ZONE_ID) {
   let st;
   let dir;
@@ -153,6 +167,9 @@ async function goTo(page, zones, target, zoneId = ZONE_ID) {
         : doorRoute({ at: st.auth, zoneId: st.zone, target, targetZoneId: zoneId });
     if (dir === null) return steps;
     await hookStep(page, dir);
+    // A step onto the door warps when its slot starts, which can be after the step is at rest:
+    // the zone is waited for, or the next step would take the door for an arrival and step off.
+    if (st.zone !== zoneId && !onDoor(st.auth)) await warped(page, st.zone);
   }
   throw new Error(
     `no arrival at (${target.x}, ${target.y}) in zone ${zoneId}: stepping ${dir} from ` +

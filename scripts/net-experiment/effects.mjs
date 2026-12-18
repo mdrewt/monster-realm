@@ -8,7 +8,7 @@ import { characterChanges } from './wslog.mjs';
 import { pathTiles } from './zone-map.mjs';
 
 const STEP_MS = 200;
-const DOOR_TILE = Object.freeze({ x: 1, y: 5 });
+export const DOOR_TILE = Object.freeze({ x: 1, y: 5 });
 
 /** The burst's effect step for burst walk i: steps 2, 3 and 4 in turn. */
 export function burstEffectStep(i) {
