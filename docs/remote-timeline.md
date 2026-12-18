@@ -111,7 +111,7 @@ no drawn position.
 module at commit `ae744f0b`.
 
 "The overnight run" was measured on 2026-12-14 (UTC) on the same machine at commit `ca510a9d`,
-by the runner of `docs/net-experiment.md`.
+by the runner of that commit (`docs/net-experiment.md`, "The first night").
 
 ## The rig
 
@@ -180,7 +180,7 @@ gap in every cell.
 
 ### Measures on any path of the mix
 
-The overnight experiment (`docs/net-experiment.md`) walks paths with any number of turns,
+The first night's runner (commit `ca510a9d`) walked paths with any number of turns,
 reversals, a pause or a bump. Each measure of the percentile table is defined here for such a
 path, with the walks that count for it. A tile is 32 px. On the walk with a turn each gives the
 figure "What is measured in a walk with a turn" defines, with two additions named below (the
@@ -2122,7 +2122,7 @@ before the link: a closed link's lanes refuse a send.
 
 **What this records.** The first night of the overnight experiment (`docs/net-experiment.md`): the
 watcher (`client/src/render/remoteTimeline.ts`, `VITE_MR_REMOTE_WATCHER=on`) on the rig's links
-beside the bounds set for it, and the pilot that runs `DELTA_PERCENTILE` at 75, 90 and 95 on the
+beside the bounds set for it, and the pilot that ran `DELTA_PERCENTILE` at 75, 90 and 95 on the
 jittery links.
 
 **Verdicts.**
@@ -2148,17 +2148,17 @@ memory, Node 24.22.3, SpacetimeDB 2.16.1, Playwright 1.65.1. The run directory i
 `~/mr-experiments/20261214T002101-ca510a9d` and is not in the repository.
 
 - **Cells lost: none.** 76 cells, the calibration's 4 and stage 1's 72
-  (`docs/net-experiment.md`, "Stage 1"); none failed, stalled or was restarted, and no cut was
+  (stage 1 of `docs/net-experiment.md` at `ca510a9d`); none failed, stalled or was restarted, and no cut was
   applied to the plan.
 - **Walks.** 7,160 counted (240 of the calibration, 600 presses, 2,400 walks with a turn, 1,000
   stall walks, 160 after a switch, 2,160 of the pilot, 600 of the agreement cells) and 228 warm-up
   walks. No walk is off its plan or aborted, no counted walk has two rows, no page reloaded and no
   page made a request off its vite origin. Every cell's `facts.json` names the percentile of its
   cell name.
-- **Keys.** The runner's page fires every key change in its own frame callback, after the game's
-  (`scripts/net-experiment/page.mjs`), and stamps it there. A keydown is therefore at a fixed
-  phase of A's frame, and the first pixel on an even link falls on the frame grid: the cell's
-  worst and best press are 4.2 ms apart at most. The scratch probe of "The rig" is not in the
+- **Keys.** The first night's page (`scripts/net-experiment/page.mjs` at `ca510a9d`) fired every
+  key change in its own frame callback, after the game's, and stamped it there. A keydown was at
+  a fixed phase of A's frame, and the first pixel on an even link fell on the frame grid: the
+  cell's worst and best press were 4.2 ms apart at most. The scratch probe of "The rig" is not in the
   repository, and the phase of a frame its keydown fell at is not on record. What the phase does
   to a mean is not measured; the figures here are as recorded. If B's frames are in step with
   A's, as that grid suggests, a key fired just after a frame waits longest for B's next one, and
@@ -2513,8 +2513,8 @@ cells does. `Delta` is within its bound from 17.5 s at the latest.
 P75, P90 and P95 on the six jittery links at 60 Hz, on the tuning traces, 120 walks a cell, one
 pass: 18 cells. Walk k is the same pattern on the same stretch of the trace under the three
 variants. A percentile is by nearest rank over the walks that count for the first pixel. The
-interval is the runner's paired bootstrap (`stage2-plan.json`; 2,000 seeded resamples), which the
-rule does not use.
+interval is the first night's runner's paired bootstrap (`stage2-plan.json` in its run directory,
+the runner of `ca510a9d`; 2,000 seeded resamples), which the rule does not use.
 
 | Link | Variant | Walks | Count for the first pixel | Mean | Median | 95th percentile | Worst | Against P95's 95th percentile | Bootstrap 95 % interval of that difference | 10 ms or more below P95 | `Delta` at the keydown: median | p95 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
@@ -2556,7 +2556,7 @@ P95's `Delta` reaches 189 ms at the 95th percentile of the walks against 17 and 
 and both frame rates, no exact interval on a variant's glitches, no held-out cells and no rig
 rows on P75 or P90. The pilot's own glitch counts follow. In the paired columns the two counts
 are the stops where only the variant has the event and where only P95 has it, and the upper end
-is that of the interval `docs/net-experiment.md` defines ("The interval"). With about 110 stops a
+is that of the interval `docs/net-experiment.md` at `ca510a9d` defines ("The interval"). With about 110 stops a
 cell the upper ends are 3.0 to 5.0 per 100 stops, where the rule's glitch bound is 0.5, and 3.5
 to 5.4 per 100 window tiles of excess stand-stills, where it is 0.263: the pilot decides nothing
 about glitches either way.
@@ -2641,8 +2641,8 @@ On the even links `Delta` is one frame under every variant and the three medians
 
 ## How to repeat
 
-"The overnight run" is repeated with `just net-experiment stage1` (`docs/net-experiment.md`,
-"Commands"), whose runner is in the repository. Everything else ran from scratch worktrees of the
+"The overnight run" is repeated with the runner of its commit, `ca510a9d` (its `stage1`
+command; `docs/net-experiment.md`, "The first night"). Everything else ran from scratch worktrees of the
 commit: neither the probe, the module change nor the bot is in the repository, and this section
 is what there is to rebuild them from.
 
@@ -2827,18 +2827,19 @@ bundled against the slice's `client/src/module_bindings`.
 
 - **What a lower `Delta` percentile costs in glitches.** `DELTA_PERCENTILE` is 95. The pilot of
   "The overnight run" gives the first pixel under 75, 90 and 95 on the six jittery links, at
-  60 Hz, on the tuning traces, in one pass of 120 walks a cell. The second stage of
-  `docs/net-experiment.md` has not run: there is no table pooled over two passes and both frame
+  60 Hz, on the tuning traces, in one pass of 120 walks a cell. The first night's second
+  stage did not run: there is no table pooled over two passes and both frame
   rates, no exact interval on a variant's overshoots, recoils and stand-stills, nothing on the
   held-out traces, and no rig row on P75 or P90.
 - **The watcher's rows the rig has not run.** With the fifteen walkers: one and three of them on
   40 to 120 ms uplinks, and a hostile walker. `Delta` with the jittery walker's delay on its
   uplink only, on its downlink only, and with that walker in another zone. The lateness of event
   stamps beside the tick rows'. The staircase stand. The overnight runner runs none of them
-  (`docs/net-experiment.md`, "The watcher's rig rows").
+  (`docs/net-experiment.md`, "The rows").
 - **The watcher beside a model.** No row of "The overnight run" is set beside a modelled figure.
-- **The watcher's first pixel from a keydown at any phase of a frame.** The overnight runner
-  fires a key in a frame callback after the game's ("The night").
+- **The watcher's first pixel from a keydown at any phase of a frame.** The first night's runner
+  fired a key in a frame callback after the game's; the runner at head fires each key change at a
+  drawn phase of a frame (`docs/net-experiment.md`, "The night") and has not run a night.
 - **The watcher through a 180° turn on the rig's protocol.** The walk with a turn has one 90°
   turn. The pilot's `reversal` walks have a 180° turn, 82 walks a variant over six links.
 - **The time B schedules a step for.** The client has no such value on its default playback; the

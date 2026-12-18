@@ -152,6 +152,139 @@ test('wr261204-y4.2: the countable flags are booleans and the walk index an inte
   assert.equal(byName.get('walk_k').type, 'integer');
 });
 
+// ---------- the three-arm runner's columns ----------
+
+/** [name, type, nullable] of the columns that name a walk's arm, build, row and tile. */
+const RUN_COLUMNS = [
+  ['arm', 'string', false],
+  ['build_sha', 'string', false],
+  ['row_key', 'string', false],
+  ['encounter_kind', 'string', true],
+  ['off_tile', 'integer', true],
+];
+/** The columns of a walk's key phase. */
+const KEY_COLUMNS = [
+  ['planned_steps', 'integer', false],
+  ['key_phases', 'json', true],
+  ['key_fire_err_ms', 'number', true],
+];
+/** The columns of B's message log and the Delta replay. */
+const REPLAY_COLUMNS = [
+  ['delta_raw_keydown_ms', 'number', true],
+  ['delta_raw_median_ms', 'number', true],
+  ['delta_replay_err_max_ms', 'number', true],
+  ['delta_replay_ok', 'boolean', true],
+  ['stands50_dating', 'integer', true],
+  ['stands50_late', 'integer', true],
+  ['stands50_unattributed', 'integer', true],
+  ['ws_updates', 'integer', true],
+];
+/** The columns of A's drawn time per tile. */
+const TILE_COLUMNS = [
+  ['a_tile_ms', 'json', true],
+  ['a_fast_tiles', 'integer', true],
+  ['a_tile_min_ms', 'number', true],
+];
+const WRONG_TYPE = { string: 3, integer: 1.5, number: '1', boolean: 0, json: 'x' };
+const problemsOf = (row, name) => rowProblems(row).filter((p) => p.startsWith(`${name}:`));
+
+function assertSchemaHas(columns) {
+  for (const [name, type, nullable] of columns) {
+    const c = ROW_SCHEMA.find((x) => x.name === name);
+    assert.ok(c, `the schema has ${name}`);
+    assert.equal(c.type, type, name);
+    assert.equal(c.nullable, nullable, name);
+  }
+}
+function assertMissingFlagged(columns) {
+  for (const [name] of columns) {
+    const row = validRow();
+    assert.ok(Object.hasOwn(row, name), `the full row carries ${name}`);
+    delete row[name];
+    assert.deepEqual(rowProblems(row), [`${name}: missing`], name);
+  }
+}
+function assertNullAndTypeChecked(columns) {
+  for (const [name, type, nullable] of columns) {
+    assert.ok(
+      ROW_SCHEMA.some((x) => x.name === name),
+      `the schema has ${name}`,
+    );
+    if (nullable) assert.deepEqual(rowProblems(withValue(name, null)), [], `${name} = null`);
+    else assert.equal(problemsOf(withValue(name, null), name).length, 1, `${name} = null`);
+    assert.equal(problemsOf(withValue(name, WRONG_TYPE[type]), name).length, 1, `${name} type`);
+  }
+}
+
+test('the schema has arm, build_sha and row_key never null, encounter_kind and off_tile nullable [wr261204-z1b.1]', () => {
+  assertSchemaHas(RUN_COLUMNS);
+  assertSchemaHas([
+    ['variant', 'string', false],
+    ['percentile', 'integer', false],
+  ]);
+});
+
+test('a row missing arm, build_sha, row_key, encounter_kind or off_tile is flagged missing [wr261204-z1b.1]', () => {
+  assertMissingFlagged(RUN_COLUMNS);
+});
+
+test('a null arm, build_sha or row_key and a wrong type in any run column are flagged [wr261204-z1b.1]', () => {
+  assertNullAndTypeChecked(RUN_COLUMNS);
+});
+
+test('encodeRow writes the arm, build, row and tile of a walk and parses back [wr261204-z1b.1]', () => {
+  const row = {
+    ...validRow(),
+    arm: 'W1',
+    build_sha: 'db32b1a7',
+    row_key: 'stall:held1',
+    encounter_kind: null,
+    off_tile: 0,
+  };
+  const back = JSON.parse(encodeRow(row));
+  assert.equal(back.arm, 'W1');
+  assert.equal(back.build_sha, 'db32b1a7');
+  assert.equal(back.row_key, 'stall:held1');
+  assert.equal(back.encounter_kind, null);
+  assert.equal(back.off_tile, 0);
+});
+
+test('the schema has planned_steps never null and key_phases and key_fire_err_ms nullable [wr261204-z1b.2]', () => {
+  assertSchemaHas(KEY_COLUMNS);
+});
+
+test('a row missing a key-phase column is flagged missing [wr261204-z1b.2]', () => {
+  assertMissingFlagged(KEY_COLUMNS);
+});
+
+test('a null planned_steps and a wrong type in any key-phase column are flagged [wr261204-z1b.2]', () => {
+  assertNullAndTypeChecked(KEY_COLUMNS);
+});
+
+test('the schema has the Delta replay and stand-still attribution columns, all nullable [wr261204-z1b.3]', () => {
+  assertSchemaHas(REPLAY_COLUMNS);
+});
+
+test('a row missing a Delta replay or attribution column is flagged missing [wr261204-z1b.3]', () => {
+  assertMissingFlagged(REPLAY_COLUMNS);
+});
+
+test('a wrong type in any Delta replay or attribution column is flagged; a null is not [wr261204-z1b.3]', () => {
+  assertNullAndTypeChecked(REPLAY_COLUMNS);
+});
+
+test('the schema has a_tile_ms, a_fast_tiles and a_tile_min_ms, all nullable [wr261204-z1b.4]', () => {
+  assertSchemaHas(TILE_COLUMNS);
+});
+
+test("a row missing a column of A's drawn time per tile is flagged missing [wr261204-z1b.4]", () => {
+  assertMissingFlagged(TILE_COLUMNS);
+});
+
+test("a wrong type in a column of A's drawn time per tile is flagged; a null is not [wr261204-z1b.4]", () => {
+  assertNullAndTypeChecked(TILE_COLUMNS);
+});
+
 // ---------- countable ----------
 
 test('wr261204-y4.2: a warm-up walk and an off-plan walk are in no countable set', () => {

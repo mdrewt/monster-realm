@@ -6,7 +6,9 @@
  * Installed before the page's own scripts. Replaces `requestAnimationFrame` with a queue pumped
  * by the native one, so the page can draw every `everyN`-th display frame (2 gives 30 Hz), and
  * runs the rig's own work after the game's callbacks of a frame: the walker's key plan and the
- * two recorders.
+ * two recorders. A key change whose trigger a frame meets fires its `phase` of a frame interval
+ * after that frame, or after the cell's answer for one the cell is told of first (a stall's
+ * start), so key changes fall at a uniform point between two drawn frames.
  */
 export function installRig({ everyN }) {
   const w = window;
@@ -26,7 +28,8 @@ export function installRig({ everyN }) {
     walk.resolve();
   };
 
-  const change = (walk, action, now) => {
+  const frameMs = (1000 / 60) * everyN;
+  const change = (walk, action, now, plannedAt = null) => {
     for (const dir of action.down) {
       press('keydown', dir);
       walk.held.add(dir);
@@ -35,13 +38,39 @@ export function installRig({ everyN }) {
       press('keyup', dir);
       walk.held.delete(dir);
     }
-    walk.fired.push({ t: epoch(), down: action.down, up: action.up });
+    walk.fired.push({
+      t: epoch(),
+      down: action.down,
+      up: action.up,
+      phase: action.phase ?? null,
+      errMs: plannedAt === null ? null : Math.abs(now - plannedAt),
+    });
     walk.lastFired = now;
     walk.seenAt = null;
     walk.next += 1;
   };
 
-  // The walker's key plan: actions fire strictly in order, each in the frame its trigger is met.
+  // Fires `action` its phase of a frame after `from`, holding the plan until it has; a plan's
+  // last action ends the walk.
+  const fireAt = (walk, action, from) => {
+    const fire = () => {
+      if (walk.done) return;
+      const now = performance.now();
+      change(
+        walk,
+        action,
+        now,
+        typeof action.phase === 'number' ? from + action.phase * frameMs : null,
+      );
+      walk.waiting = false;
+      if (walk.next === walk.plan.length) finish(walk, null);
+    };
+    walk.waiting = true;
+    if (typeof action.phase === 'number') setTimeout(fire, action.phase * frameMs);
+    else fire();
+  };
+
+  // The walker's key plan: actions fire strictly in order, each from the frame its trigger is met.
   const runPlan = (g, walk) => {
     const now = performance.now();
     const pred = g.ownPredictedTile;
@@ -85,14 +114,12 @@ export function installRig({ everyN }) {
         // link is in place for the first message these keys send.
         walk.waiting = true;
         w.__rigSignal(action.signal).then(() => {
-          if (walk.done) return;
-          change(walk, action, performance.now());
-          walk.waiting = false;
-          if (walk.next === walk.plan.length) finish(walk, null);
+          if (!walk.done) fireAt(walk, action, performance.now());
         });
         return;
       }
-      change(walk, action, now);
+      fireAt(walk, action, now);
+      return;
     }
     finish(walk, null);
   };

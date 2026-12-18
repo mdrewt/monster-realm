@@ -730,9 +730,9 @@ playtest-wipe:
     fi
     just playtest-verify-release
 
-# The overnight experiment's runner (docs/net-experiment.md): stage1 | stage2 | dry-run | status |
-# stop, with --run-dir, --lanes, --max-hours, --retry-failed, --no-sidecar. A stage runs for hours,
-# starts its own SpacetimeDB host and needs the machine to itself.
+# The overnight experiment's runner (docs/net-experiment.md): night | dry-run | status | stop, with
+# --run-dir, --lanes, --retry-failed, --no-sidecar. A night runs for hours, starts its own
+# SpacetimeDB host and needs the machine to itself.
 net-experiment *args:
     node scripts/net-experiment/run.mjs {{args}}
 

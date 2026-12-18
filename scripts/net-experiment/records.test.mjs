@@ -1,0 +1,419 @@
+// records.mjs: the night's rows as the walk records the three-arm verdict reads.
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { toWalkRecords } from './records.mjs';
+import { ROW_SCHEMA } from './rows.mjs';
+import { familyFor, MEASURES, verdict } from './verdict.mjs';
+
+const MEASURE_NAMES = [
+  'excess_stand',
+  'first_px_ms',
+  'recoils_3px',
+  'compressed_share',
+  'off_tile',
+  'lead_outside',
+  'withdraw_px',
+  'withdraw_start_ms',
+];
+const RECORD_KEYS = ['arm', 'cell', 'cluster', 'measures', 'pair', 'seed'];
+const NOT_APPLIED = { applies: false, value: null };
+const SAMPLE = { string: 'x', integer: 3, number: 2.5, boolean: false, json: [1, 2] };
+
+/**
+ * A counted, on-plan row of every schema column: a turn walk of arm W2 on the local link at
+ * 60 Hz, counted for nothing, with every measure source null and no straight move.
+ */
+const walkRow = (over = {}) => ({
+  ...Object.fromEntries(ROW_SCHEMA.map((c) => [c.name, SAMPLE[c.type]])),
+  arm: 'W2',
+  build_sha: 'head',
+  row_key: 'turn',
+  link: 'local',
+  rate_hz: 60,
+  walk_k: 0,
+  seed: 11,
+  warmup: false,
+  off_plan: false,
+  c_first_px: false,
+  c_stop: false,
+  c_standstill: false,
+  c_turns: false,
+  c_interior: false,
+  excess_50: null,
+  first_px_ms: null,
+  stop_recoil_runs_3px: null,
+  turn_recoils_3px: null,
+  turns: null,
+  interior_recoils_3px: null,
+  interior_stops: null,
+  straight_moves: 0,
+  compressed_moves: 0,
+  off_tile: 0,
+  withdraw_px: null,
+  withdraw_start_ms: null,
+  ...over,
+});
+/** The one measure of the one record of a row. */
+const measureOf = (over, name) => {
+  const records = toWalkRecords([walkRow(over)]);
+  assert.equal(records.length, 1);
+  return records[0].measures[name];
+};
+
+// ---------- the record's shape ----------
+
+test('a record has exactly arm, cell, pair, cluster, seed and measures, read from its row [wr261204-z1b.1]', () => {
+  const row = walkRow({
+    arm: 'W1',
+    row_key: 'press',
+    link: 'c150',
+    rate_hz: 30,
+    walk_k: 7,
+    seed: 4242,
+  });
+  const [rec] = toWalkRecords([row]);
+  assert.deepEqual(Object.keys(rec).sort(), RECORD_KEYS);
+  assert.equal(rec.arm, 'W1');
+  assert.deepEqual(rec.cell, { row_key: 'press', link: 'c150', rate_hz: 30 });
+  assert.equal(rec.pair, 'k7');
+  assert.equal(rec.cluster, 'k7');
+  assert.equal(rec.seed, 4242);
+});
+
+test("a record's measures are exactly verdict's eight, each an applies flag and a value [wr261204-z1b.1]", () => {
+  assert.deepEqual([...MEASURES].sort(), [...MEASURE_NAMES].sort());
+  const [rec] = toWalkRecords([walkRow({ c_standstill: true, excess_50: 1, off_tile: 2 })]);
+  assert.deepEqual(Object.keys(rec.measures).sort(), [...MEASURE_NAMES].sort());
+  assert.equal(Object.keys(rec.measures).length, 8);
+  for (const [name, m] of Object.entries(rec.measures)) {
+    assert.deepEqual(Object.keys(m).sort(), ['applies', 'value'], name);
+    assert.equal(typeof m.applies, 'boolean', name);
+    assert.ok(m.value === null || typeof m.value === 'number', name);
+  }
+});
+
+test('each counted row gives one record [wr261204-z1b.1]', () => {
+  const rows = [walkRow({ walk_k: 2 }), walkRow({ walk_k: 0, arm: 'O' }), walkRow({ walk_k: 1 })];
+  assert.deepEqual(
+    toWalkRecords(rows)
+      .map((r) => `${r.arm}.${r.pair}`)
+      .sort(),
+    ['O.k0', 'W2.k1', 'W2.k2'],
+  );
+});
+
+// ---------- rows left out and duplicates ----------
+
+test('a warm-up row and an off-plan row give no record; the same rows counted and on plan do [wr261204-z1b.1]', () => {
+  const rows = [
+    walkRow({ walk_k: -1, warmup: true }),
+    walkRow({ walk_k: 3, off_plan: true }),
+    walkRow({ walk_k: 4 }),
+  ];
+  assert.deepEqual(
+    toWalkRecords(rows).map((r) => r.pair),
+    ['k4'],
+  );
+  const control = [walkRow({ walk_k: -1 }), walkRow({ walk_k: 3 }), walkRow({ walk_k: 4 })];
+  assert.deepEqual(
+    toWalkRecords(control).map((r) => r.pair),
+    ['k-1', 'k3', 'k4'],
+  );
+});
+
+test('two rows of the same arm, row, link, rate and walk throw an error naming them [wr261204-z1b.1]', () => {
+  const dup = { arm: 'W1', row_key: 'stall:held25', walk_k: 7 };
+  assert.throws(
+    () => toWalkRecords([walkRow(dup), walkRow({ ...dup, seed: 12 })]),
+    (err) =>
+      err instanceof Error && err.message.includes('stall:held25') && err.message.includes('W1'),
+  );
+});
+
+test('two warm-up rows or two off-plan rows with the same key are left out without a throw [wr261204-z1b.1]', () => {
+  const dup = { arm: 'W1', row_key: 'stall:held25', walk_k: 7 };
+  const counted = walkRow({ ...dup, walk_k: 8 });
+  const warm = [walkRow({ ...dup, warmup: true }), walkRow({ ...dup, warmup: true, seed: 12 })];
+  assert.deepEqual(
+    toWalkRecords([...warm, counted]).map((r) => r.pair),
+    ['k8'],
+  );
+  const off = [walkRow({ ...dup, off_plan: true }), walkRow({ ...dup, off_plan: true, seed: 12 })];
+  assert.deepEqual(
+    toWalkRecords([...off, counted]).map((r) => r.pair),
+    ['k8'],
+  );
+});
+
+test('rows differing in any one of arm, row, link, rate or walk are not duplicates [wr261204-z1b.1]', () => {
+  const base = { arm: 'W1', row_key: 'turn', link: 'c100', rate_hz: 60, walk_k: 7 };
+  for (const other of [
+    { arm: 'O' },
+    { row_key: 'press' },
+    { link: 'c150' },
+    { rate_hz: 30 },
+    { walk_k: 8 },
+  ]) {
+    const rows = [walkRow(base), walkRow({ ...base, ...other })];
+    assert.equal(toWalkRecords(rows).length, 2, JSON.stringify(other));
+  }
+});
+
+// ---------- the measures ----------
+
+test('excess_stand applies when the walk counts for stand-stills and is its excess_50 [wr261204-z1b.1]', () => {
+  assert.deepEqual(measureOf({ c_standstill: true, excess_50: 2 }, 'excess_stand'), {
+    applies: true,
+    value: 2,
+  });
+  assert.deepEqual(measureOf({ c_standstill: false, excess_50: 2 }, 'excess_stand'), NOT_APPLIED);
+  assert.deepEqual(measureOf({ c_standstill: true, excess_50: null }, 'excess_stand'), {
+    applies: true,
+    value: null,
+  });
+});
+
+test('first_px_ms applies when the walk counts for the first pixel and is its first_px_ms [wr261204-z1b.1]', () => {
+  assert.deepEqual(measureOf({ c_first_px: true, first_px_ms: 87.5 }, 'first_px_ms'), {
+    applies: true,
+    value: 87.5,
+  });
+  assert.deepEqual(measureOf({ c_first_px: false, first_px_ms: 87.5 }, 'first_px_ms'), NOT_APPLIED);
+  assert.deepEqual(measureOf({ c_first_px: true, first_px_ms: null }, 'first_px_ms'), {
+    applies: true,
+    value: null,
+  });
+});
+
+test('recoils_3px over a stop and one turn with one stop recoil is 50 per 100 [wr261204-z1b.1]', () => {
+  const row = {
+    c_stop: true,
+    c_turns: true,
+    c_interior: false,
+    stop_recoil_runs_3px: 1,
+    turn_recoils_3px: 0,
+    turns: 1,
+  };
+  assert.deepEqual(measureOf(row, 'recoils_3px'), { applies: true, value: 50 });
+});
+
+test('recoils_3px sums every counted term: 0 + 1 + 2 recoils over 1 + 3 + 1 places is 60 [wr261204-z1b.1]', () => {
+  const row = {
+    c_stop: true,
+    c_turns: true,
+    c_interior: true,
+    stop_recoil_runs_3px: 0,
+    turn_recoils_3px: 1,
+    turns: 3,
+    interior_recoils_3px: 2,
+    interior_stops: 1,
+  };
+  assert.deepEqual(measureOf(row, 'recoils_3px'), { applies: true, value: 60 });
+});
+
+test('recoils_3px applies on any one of its flags alone [wr261204-z1b.1]', () => {
+  const values = {
+    stop_recoil_runs_3px: 1,
+    turn_recoils_3px: 1,
+    turns: 4,
+    interior_recoils_3px: 1,
+    interior_stops: 1,
+  };
+  const only = (flag) => ({
+    c_stop: false,
+    c_turns: false,
+    c_interior: false,
+    ...values,
+    [flag]: true,
+  });
+  assert.deepEqual(measureOf(only('c_stop'), 'recoils_3px'), { applies: true, value: 100 });
+  assert.deepEqual(measureOf(only('c_turns'), 'recoils_3px'), { applies: true, value: 25 });
+  assert.deepEqual(measureOf(only('c_interior'), 'recoils_3px'), { applies: true, value: 100 });
+  assert.deepEqual(
+    measureOf({ c_stop: false, c_turns: false, c_interior: false, ...values }, 'recoils_3px'),
+    NOT_APPLIED,
+  );
+});
+
+test("recoils_3px drops a false flag's terms, null or not, and is null when a counted term is null [wr261204-z1b.1]", () => {
+  const dropped = {
+    c_stop: true,
+    c_turns: false,
+    c_interior: false,
+    stop_recoil_runs_3px: 1,
+    turn_recoils_3px: 5,
+    turns: 3,
+    interior_recoils_3px: null,
+    interior_stops: null,
+  };
+  assert.deepEqual(measureOf(dropped, 'recoils_3px'), { applies: true, value: 100 });
+  const counted = { ...dropped, c_turns: true, turn_recoils_3px: null };
+  assert.deepEqual(measureOf(counted, 'recoils_3px'), { applies: true, value: null });
+  const countedTurns = { ...dropped, c_turns: true, turns: null };
+  assert.deepEqual(measureOf(countedTurns, 'recoils_3px'), { applies: true, value: null });
+});
+
+test('recoils_3px does not apply when its counted places sum to 0, and does at 1 [wr261204-z1b.1]', () => {
+  const turnsOnly = {
+    c_stop: false,
+    c_turns: true,
+    c_interior: false,
+    turn_recoils_3px: 0,
+    turns: 0,
+  };
+  assert.deepEqual(measureOf(turnsOnly, 'recoils_3px'), NOT_APPLIED);
+  const interiorOnly = {
+    c_stop: false,
+    c_turns: false,
+    c_interior: true,
+    interior_recoils_3px: 0,
+    interior_stops: 0,
+  };
+  assert.deepEqual(measureOf(interiorOnly, 'recoils_3px'), NOT_APPLIED);
+  assert.deepEqual(measureOf({ ...turnsOnly, turns: 1 }, 'recoils_3px'), {
+    applies: true,
+    value: 0,
+  });
+});
+
+test('compressed_share is flagged when a non-stall row has straight_moves null [wr261204-z1b.1]', () => {
+  assert.deepEqual(measureOf({ straight_moves: null, compressed_moves: 0 }, 'compressed_share'), {
+    applies: true,
+    value: null,
+  });
+  assert.deepEqual(
+    measureOf(
+      { row_key: 'stall:held1', straight_moves: null, compressed_moves: 0 },
+      'compressed_share',
+    ),
+    NOT_APPLIED,
+  );
+});
+
+test('withdraw_start_ms is flagged on a stall row whose withdraw_px is null [wr261204-z1b.1]', () => {
+  assert.deepEqual(
+    measureOf(
+      { row_key: 'stall:held25', withdraw_px: null, withdraw_start_ms: 1200 },
+      'withdraw_start_ms',
+    ),
+    { applies: true, value: null },
+  );
+  assert.deepEqual(
+    measureOf({ row_key: 'turn', withdraw_px: null, withdraw_start_ms: 1200 }, 'withdraw_start_ms'),
+    NOT_APPLIED,
+  );
+});
+
+test('compressed_share is compressed over straight moves when there is one, outside the stalls [wr261204-z1b.1]', () => {
+  assert.deepEqual(measureOf({ straight_moves: 16, compressed_moves: 2 }, 'compressed_share'), {
+    applies: true,
+    value: 0.125,
+  });
+  assert.deepEqual(measureOf({ straight_moves: 1, compressed_moves: 0 }, 'compressed_share'), {
+    applies: true,
+    value: 0,
+  });
+  assert.deepEqual(
+    measureOf({ straight_moves: 0, compressed_moves: 0 }, 'compressed_share'),
+    NOT_APPLIED,
+  );
+  assert.deepEqual(
+    measureOf(
+      { row_key: 'stall:held1', straight_moves: 16, compressed_moves: 2 },
+      'compressed_share',
+    ),
+    NOT_APPLIED,
+  );
+});
+
+test("off_tile always applies and is the row's off_tile [wr261204-z1b.1]", () => {
+  assert.deepEqual(measureOf({ off_tile: 3 }, 'off_tile'), { applies: true, value: 3 });
+  assert.deepEqual(measureOf({ off_tile: 0, row_key: 'press' }, 'off_tile'), {
+    applies: true,
+    value: 0,
+  });
+  assert.deepEqual(measureOf({ off_tile: 1, row_key: 'stall:rel1' }, 'off_tile'), {
+    applies: true,
+    value: 1,
+  });
+  assert.deepEqual(measureOf({ off_tile: null }, 'off_tile'), { applies: true, value: null });
+});
+
+test('lead_outside applies on none of these rows [wr261204-z1b.1]', () => {
+  for (const row_key of ['press', 'turn', 'switch', 'stall:held1']) {
+    assert.deepEqual(measureOf({ row_key, withdraw_px: 0 }, 'lead_outside'), NOT_APPLIED, row_key);
+  }
+});
+
+test("withdraw_px applies on a stall row only and is the row's withdraw_px [wr261204-z1b.1]", () => {
+  assert.deepEqual(measureOf({ row_key: 'stall:held25', withdraw_px: 5 }, 'withdraw_px'), {
+    applies: true,
+    value: 5,
+  });
+  assert.deepEqual(measureOf({ row_key: 'turn', withdraw_px: 5 }, 'withdraw_px'), NOT_APPLIED);
+  assert.deepEqual(measureOf({ row_key: 'stall:lostrel', withdraw_px: null }, 'withdraw_px'), {
+    applies: true,
+    value: null,
+  });
+});
+
+test('withdraw_start_ms applies on a stall row whose withdrawal is 3 px or more, not 2 [wr261204-z1b.1]', () => {
+  const stall = { row_key: 'stall:held25', withdraw_start_ms: 1200 };
+  assert.deepEqual(measureOf({ ...stall, withdraw_px: 3 }, 'withdraw_start_ms'), {
+    applies: true,
+    value: 1200,
+  });
+  assert.deepEqual(measureOf({ ...stall, withdraw_px: 2 }, 'withdraw_start_ms'), NOT_APPLIED);
+  assert.deepEqual(
+    measureOf({ ...stall, row_key: 'turn', withdraw_px: 5 }, 'withdraw_start_ms'),
+    NOT_APPLIED,
+  );
+  assert.deepEqual(
+    measureOf({ ...stall, withdraw_px: 3, withdraw_start_ms: null }, 'withdraw_start_ms'),
+    {
+      applies: true,
+      value: null,
+    },
+  );
+});
+
+// ---------- end to end ----------
+
+test("the three arms' rows over a few cells become records the verdict accepts [wr261204-z1b.1]", () => {
+  const cells = [
+    { row_key: 'turn', link: 'u40-120', rate_hz: 60 },
+    { row_key: 'press', link: 'local', rate_hz: 30 },
+    { row_key: 'stall:held1', link: 'local', rate_hz: 60 },
+  ];
+  const rows = [];
+  for (const c of cells) {
+    for (const arm of ['O', 'W1', 'W2']) {
+      rows.push(walkRow({ ...c, arm, walk_k: -1, warmup: true }));
+      for (let k = 0; k < 4; k += 1) {
+        rows.push(
+          walkRow({
+            ...c,
+            arm,
+            build_sha: arm === 'W1' ? 'db32b1a7' : 'head',
+            walk_k: k,
+            seed: 500 + k,
+            c_first_px: c.row_key === 'press',
+            first_px_ms: 60 + k,
+            c_stop: true,
+            stop_recoil_runs_3px: 0,
+            c_standstill: c.row_key !== 'press',
+            excess_50: arm === 'W2' ? 0 : 1,
+            straight_moves: 8,
+            compressed_moves: 0,
+            withdraw_px: k,
+            withdraw_start_ms: 400,
+          }),
+        );
+      }
+    }
+  }
+  const records = toWalkRecords(rows);
+  assert.equal(records.length, 36);
+  const out = verdict(records, familyFor(cells), cells, { seed: 7 });
+  assert.equal(typeof out.favoured, 'boolean');
+});

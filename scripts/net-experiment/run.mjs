@@ -1,7 +1,8 @@
-// The overnight runner (docs/net-experiment.md): `node run.mjs stage1|stage2|dry-run|status|stop`.
-// It builds once, starts its own SpacetimeDB host, runs the stage's cells slot by slot in pinned
-// lanes, and keeps the run directory, which is the only record.
+// The overnight runner (docs/net-experiment.md): `node run.mjs night|dry-run|status|stop`.
+// It builds each arm's commit once, starts its own SpacetimeDB host, runs the night's cells slot by slot in
+// pinned lanes, and keeps the run directory, which is the only record.
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
   appendFileSync,
   copyFileSync,
@@ -24,32 +25,26 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { estimateDiskBytes, FLOOR_TEXT, MIN_FREE_BYTES, planDiskBytes, refusal } from './disk.mjs';
 import { exportSidecar as writeSidecarExport } from './export.mjs';
-import { planWalks } from './patterns.mjs';
 import {
+  ARMS,
   breaker,
   cellDeadlineMs,
-  cellsOf,
   chooseLanes,
-  fitNight,
-  J,
-  leaveEarly,
-  leaveEarlyRate,
-  pairedCounts,
+  nightCells,
+  nightGroups,
   pendingCells,
   pinning,
   planHash,
   progressLine,
+  projectMinutes,
+  REST_WAIT_MS,
+  scheduledCells,
   slots,
-  stage1Groups,
-  stage2Groups,
-  stage2Plan,
   summariseCalibration,
-  VARIANTS,
+  WARMUPS,
 } from './plan.mjs';
-import { seedOf } from './rng.mjs';
-import { countable, parseRows, ROW_SCHEMA } from './rows.mjs';
-import { bootstrapPercentileDiff } from './stats.mjs';
-import { loadZone, RIG } from './zone-map.mjs';
+import { keyPhases, mulberry32, seedOf } from './rng.mjs';
+import { parseRows, ROW_SCHEMA } from './rows.mjs';
 
 const ROOT = resolve(import.meta.dirname, '../..');
 const CLIENT = join(ROOT, 'client');
@@ -65,30 +60,25 @@ const SLEEP_GAP_MS = 30_000;
  * Wall seconds of a walk by protocol and of a cell's setup, for projections and deadlines: the
  * dry run's means (docs/net-experiment.md, "Dry run"), rounded up.
  */
-const TIMINGS = { walkS: { mix: 3, press: 5.5, turn: 6.6, stall: 8.5 }, setupS: 25 };
+const TIMINGS = { walkS: { mix: 3, press: 5.5, turn: 7, stall: 8.5 }, setupS: 25 };
 
 const { positionals, values: flags } = parseArgs({
   allowPositionals: true,
   options: {
     'run-dir': { type: 'string' },
     lanes: { type: 'string' },
-    'max-hours': { type: 'string', default: '8.5' },
     'retry-failed': { type: 'boolean', default: false },
     'no-sidecar': { type: 'boolean', default: false },
-    // The dry run's own: the short plan, and the candidates stage 2 takes whatever the pilot says.
+    // The dry run's own: the short plan.
     dry: { type: 'boolean', default: false },
-    'force-candidates': { type: 'string' },
   },
 });
 const command = positionals[0];
-if (!(Number(flags['max-hours']) > 0)) throw new Error('--max-hours takes hours above 0');
 if (
   flags.lanes !== undefined &&
   !(Number.isInteger(Number(flags.lanes)) && Number(flags.lanes) >= 1)
 )
   throw new Error('--lanes takes a whole number of 1 or more');
-if (flags['force-candidates'] !== undefined && !flags.dry)
-  throw new Error("--force-candidates is the dry run's");
 
 const iso = () => new Date().toISOString();
 const readJson = (file, fallback = null) =>
@@ -179,7 +169,7 @@ class Night {
     this.dir = dir;
     this.stage = stage;
     this.started = Date.now();
-    this.maxHours = Number(flags['max-hours']);
+    this.builds = {};
     this.history = [];
     this.stoppedLanes = new Set();
     this.running = new Map();
@@ -236,35 +226,81 @@ class Night {
     return git('rev-parse', 'HEAD');
   }
 
+  /**
+   * Each arm's build, once: head from this checkout; another commit from a detached tree of its
+   * own under trees/, with its own cargo target and node modules. Each gets its own server module.
+   */
   build() {
     if (!existsSync(join(CLIENT, 'node_modules')))
       throw new Error('client/node_modules is missing: run npm ci in client/');
-    const run = (cmd, args) => {
-      const out = spawnSync(cmd, args, { cwd: ROOT, encoding: 'utf8', maxBuffer: 1 << 28 });
-      appendFileSync(this.path('logs', 'build.log'), `${out.stdout}${out.stderr}`);
+    const run = (cmd, args, { cwd = ROOT, env = process.env } = {}) => {
+      const out = spawnSync(cmd, args, { cwd, env, encoding: 'utf8', maxBuffer: 1 << 28 });
+      appendFileSync(
+        this.path('logs', 'build.log'),
+        `$ ${cmd} ${args.join(' ')} (in ${cwd})\n${out.stdout}${out.stderr}`,
+      );
       if (out.status !== 0)
         throw new Error(`${cmd} ${args.join(' ')} failed: see ${this.path('logs', 'build.log')}`);
     };
-    run('just', ['wasm']);
-    run('cargo', [
-      'build',
-      '-p',
-      'monster-realm-module',
-      '--release',
-      '--target',
-      'wasm32-unknown-unknown',
-      '--features',
-      'open_join',
-    ]);
-    copyFileSync(
-      join(
-        resolve(ROOT, process.env.CARGO_TARGET_DIR ?? 'target'),
-        'wasm32-unknown-unknown/release/monster_realm_module.wasm',
-      ),
-      this.path('module.wasm'),
-    );
+    const module = (tree, targetDir, file) => {
+      const env = { ...process.env, CARGO_TARGET_DIR: targetDir };
+      run('just', ['wasm'], { cwd: tree, env });
+      run(
+        'cargo',
+        [
+          'build',
+          '-p',
+          'monster-realm-module',
+          '--release',
+          '--target',
+          'wasm32-unknown-unknown',
+          '--features',
+          'open_join',
+        ],
+        { cwd: tree, env },
+      );
+      copyFileSync(
+        join(targetDir, 'wasm32-unknown-unknown/release/monster_realm_module.wasm'),
+        file,
+      );
+    };
+    const clean = (tree) =>
+      execFileSync('git', ['status', '--porcelain', '--untracked-files=no'], {
+        cwd: tree,
+        encoding: 'utf8',
+      }).trim();
+    for (const build of new Set(ARMS.map((a) => a.build))) {
+      const file = this.path(`module.${build}.wasm`);
+      if (build === 'head') {
+        module(ROOT, resolve(ROOT, process.env.CARGO_TARGET_DIR ?? 'target'), file);
+        this.builds.head = { tree: ROOT, clientDir: CLIENT, sha: this.sha, module: file };
+        continue;
+      }
+      const tree = this.path('trees', build);
+      if (!existsSync(tree)) run('git', ['worktree', 'add', '--detach', tree, build]);
+      const sha = git('-C', tree, 'rev-parse', 'HEAD');
+      if (!sha.startsWith(build)) throw new Error(`${tree} is at ${sha}, not ${build}`);
+      if (clean(tree) !== '') throw new Error(`${tree} has changes to tracked files`);
+      module(tree, this.path('trees', `${build}-target`), file);
+      // A marker written once `npm ci` has finished, so an install cut short is run again.
+      const installed = this.path('trees', `${build}.npm-ci-done`);
+      if (!existsSync(installed)) {
+        run('npm', ['ci', '--prefer-offline'], { cwd: join(tree, 'client') });
+        writeFileSync(installed, '');
+      }
+      // A build may not leave its tree changed.
+      if (clean(tree) !== '') throw new Error(`building ${build} changed tracked files in ${tree}`);
+      this.builds[build] = { tree, clientDir: join(tree, 'client'), sha, module: file };
+    }
     // A build may not leave the tree changed.
     this.tree();
+    return ARMS.map((a) => ({
+      ...a,
+      sha: this.builds[a.build].sha,
+      module_sha256: createHash('sha256')
+        .update(readFileSync(this.builds[a.build].module))
+        .digest('hex'),
+    }));
   }
 
   async startHost(cpuList) {
@@ -386,7 +422,9 @@ class Night {
     const files = [
       this.path('rows.jsonl'),
       this.path('cells.jsonl'),
-      ...readdirSync(this.path('frames')).map((f) => this.path('frames', f)),
+      ...['frames', 'ws'].flatMap((d) =>
+        existsSync(this.path(d)) ? readdirSync(this.path(d)).map((f) => this.path(d, f)) : [],
+      ),
     ];
     for (const file of files) {
       if (!existsSync(file)) continue;
@@ -508,9 +546,9 @@ class Night {
 
   /**
    * Runs slots one after another. `slotList` holds cells with their slot and lane; `cpuOf(lane)`
-   * the lane's CPUs. Answers 'done', 'stopped' or 'out-of-time'.
+   * the lane's CPUs. Answers 'done' or 'stopped'.
    */
-  async runSlots(slotList, { cpuOf, timings, before = () => {} }) {
+  async runSlots(slotList, { cpuOf, timings }) {
     const rows = this.rows();
     const ends = this.cellLines().filter((l) => l.event === 'end');
     const doneOf = (c) => new Set(this.doneKs(c.cellId, rows)).size;
@@ -520,8 +558,7 @@ class Night {
         const last = ends.filter((l) => l.cellId === cell.cellId).at(-1);
         const complete = doneOf(cell) >= cell.walks;
         const gaveUp = last !== undefined && (last.state === 'failed' || last.state === 'stalled');
-        if (complete || last?.state === 'left-early' || (gaveUp && !flags['retry-failed']))
-          skip.add(cell.cellId);
+        if (complete || (gaveUp && !flags['retry-failed'])) skip.add(cell.cellId);
       }
     }
     const pending = pendingCells(slotList, skip);
@@ -535,7 +572,7 @@ class Night {
     });
     if (bytes > 0) this.refuseUnlessFits(bytes);
     for (let i = 0; i < pending.length; i += 1) {
-      const slot = pending[i].filter((cell) => !before(cell));
+      const slot = pending[i];
       if (slot.length === 0) continue;
       const lanes = Math.max(1, ...slotList.map((s) => s.length));
       this.remainingS = secondsOf(pending.slice(i).flat()) / lanes;
@@ -544,13 +581,6 @@ class Night {
       if (sha !== this.sha) throw new Error(`the checkout moved from ${this.sha} to ${sha}`);
       if (this.freeBytes() < MIN_FREE_BYTES) {
         throw new Error(`under ${FLOOR_TEXT} free at ${this.dir}`);
-      }
-      const slotS = Math.max(...slot.map(cellS));
-      if (
-        this.stage === 's2' &&
-        Date.now() - this.started + slotS * 1000 > this.maxHours * 3_600_000
-      ) {
-        return 'out-of-time';
       }
       await this.runSlot(slot, { cpuOf, timings });
       if (
@@ -584,9 +614,10 @@ class Night {
       }
       const vitePort = VITE_PORT + cell.lane;
       if (!(await portFree(vitePort))) {
-        killNaming(`${this.dir}/vite-cache/lane-${cell.lane} `);
+        killNaming(`${this.dir}/vite-cache/lane-${cell.lane}-`);
         await sleep(500);
       }
+      const build = this.builds[cell.build];
       rmSync(this.path('barrier', `${cell.cellId}.ready`), { force: true });
       rmSync(this.path('cells', `${cell.cellId}.status.json`), { force: true });
       const specFile = this.path('specs', `${cell.cellId}.json`);
@@ -597,14 +628,16 @@ class Night {
         attempt,
         doneKs: this.doneKs(cell.cellId, allRows),
         vitePort,
-        viteCacheDir: this.path('vite-cache', `lane-${cell.lane}`),
+        viteCacheDir: this.path('vite-cache', `lane-${cell.lane}-${cell.build}`),
         hostWs: `ws://127.0.0.1:${HOST_PORT}`,
         hostHttp: `http://127.0.0.1:${HOST_PORT}`,
         db: `mrexp-${planHash([this.runId, cell.cellId]).slice(0, 12)}-a${attempt}`,
-        clientDir: CLIENT,
-        moduleWasm: this.path('module.wasm'),
+        // The arm's client is served; Playwright is head's.
+        clientDir: build.clientDir,
+        toolClientDir: CLIENT,
+        moduleWasm: build.module,
         slotKey,
-        cell,
+        cell: { ...cell, buildSha: build.sha },
       });
       const out = openSync(log, 'a');
       const child = spawn(
@@ -627,7 +660,7 @@ class Night {
         child,
         log,
         startedAt: Date.now(),
-        deadline: Date.now() + cellDeadlineMs(cell, timings),
+        deadline: Date.now() + killAfterMs(cell, timings),
         exit: null,
       };
       child.on('exit', (code) => {
@@ -681,7 +714,7 @@ class Night {
         const st = readJson(this.path('cells', `${r.cell.cellId}.status.json`), {});
         const state = stalled ? 'stalled' : r.exit === 0 ? (st.state ?? 'failed') : 'failed';
         const error = stalled
-          ? `still running at twice its planned ${Math.round(cellDeadlineMs(r.cell, timings) / 2000)} s`
+          ? `still running at ${Math.round(killAfterMs(r.cell, timings) / 1000)} s, twice its planned ${Math.round(cellDeadlineMs(r.cell, timings) / 2000)} s and B's waits for rest`
           : state === 'failed'
             ? (st.error ?? `exit ${r.exit}`)
             : null;
@@ -697,7 +730,7 @@ class Night {
         });
         if (state !== 'done')
           this.log(`cell ${r.cell.cellId} ${state}: ${error ?? 'ended at STOP'} (${r.log})`);
-        if (state !== 'stopped') this.history.push({ lane: r.cell.lane, state });
+        if (state !== 'stopped') this.history.push({ lane: r.cell.lane, arm: r.cell.arm, state });
         if (breaker(this.history, r.cell.lane) && !this.stoppedLanes.has(r.cell.lane)) {
           this.stoppedLanes.add(r.cell.lane);
           this.log(`lane ${r.cell.lane} stopped after three failures in a row`);
@@ -726,33 +759,16 @@ class Night {
 const cpuIds = () => Array.from({ length: availableParallelism() }, (_, i) => i);
 const fits = (lanes) => lanes * 3 <= availableParallelism() - 2;
 
-/** The dry run's stage 1: every kind of cell once or twice, a few walks each. */
-function dryStage1Groups() {
-  const all = stage1Groups();
+/** The dry run's rows: press on an even link, turn and switch on an uneven one, one stall. */
+function dryGroups() {
+  const all = nightGroups();
   const pick = (test, walks) => all.filter(test).map((g) => ({ ...g, walks }));
   return [
     ...pick((g) => g.part === 'press' && g.link === 'c100' && g.rateHz === 60, 3),
-    ...pick((g) => g.part === 'turn' && g.link === 'local' && g.rateHz === 30, 4),
-    ...pick((g) => g.part === 'stall' && g.rateHz === 60, 2),
-    ...pick((g) => g.part === 'switch' && g.link === 'c100' && g.rateHz === 60, 3),
-    ...pick((g) => g.part === 'pilot', 4),
-    ...pick((g) => g.part === 'agree' && g.link === 'step', 3),
+    ...pick((g) => g.part === 'turn' && g.link === 'u40-120' && g.rateHz === 30, 4),
+    ...pick((g) => g.part === 'stall' && g.stall === 'held1' && g.rateHz === 60, 2),
+    ...pick((g) => g.part === 'switch' && g.link === 'u40-120' && g.rateHz === 60, 3),
   ];
-}
-
-/** The dry run's stage 2: two links of J, one of them at both rates, and four rig cells. */
-function dryStage2Groups(candidates) {
-  const all = stage2Groups({ candidates, walksPerCell: 4 });
-  const mix = (g) =>
-    g.part === 'mix' && (g.link === 'u40-120' || (g.link === 'heavy-tail' && g.rateHz === 60));
-  const rig = (g) =>
-    (g.part === 'press' && g.link === 'c100' && g.rateHz === 60) ||
-    (g.part === 'turn' && g.link === 'local' && g.rateHz === 60) ||
-    (g.part === 'stall' && g.stall === 'held1' && g.rateHz === 30) ||
-    (g.part === 'switch' && g.link === 'u40-120' && g.rateHz === 60);
-  return all
-    .filter((g) => mix(g) || rig(g))
-    .map((g) => ({ ...g, walks: g.part === 'mix' ? 4 : 2 }));
 }
 
 async function calibrate(night, manifest, timings) {
@@ -764,7 +780,12 @@ async function calibrate(night, manifest, timings) {
   const walks = flags.dry ? 3 : CALIBRATION_WALKS;
   const cellOf = (run, lanes, lane) => ({
     id: `cal.calib.c100.60.${tag}${run}n${lanes}`,
-    cellId: `cal.calib.c100.60.${tag}${run}n${lanes}.l${lane}.P95`,
+    cellId: `cal.calib.c100.60.${tag}${run}n${lanes}.l${lane}.W2`,
+    // The calibration measures the machine on the watcher's head build.
+    arm: 'W2',
+    build: 'head',
+    watcher: 'on',
+    row_key: 'calib',
     stage: 'cal',
     part: 'calib',
     protocol: 'mix',
@@ -822,26 +843,28 @@ async function calibrate(night, manifest, timings) {
   return result;
 }
 
-async function stage1(night, manifest, timings) {
-  let lanes;
-  let lanesSource;
-  let calibrationMin = 0;
-  if (manifest.stages.s1 === undefined && !flags.dry) {
-    // Before any cell, calibration included: the plan uncut, and samples and export hours to
-    // --max-hours, the length the cuts fit the stage to, since the lanes and cuts are not known
-    // until calibration ends. The dry run, a few minutes long, is left to the check of its slots.
-    const uncut = cellsOf(stage1Groups({ cuts: [] }));
+/** The night: the calibration unless lanes are given, then every row in every arm. */
+async function runPlan(night, manifest, timings) {
+  const groups = flags.dry ? dryGroups() : nightGroups();
+  if (manifest.stages.night === undefined && !flags.dry) {
+    // Before any cell, calibration included, at one lane (or the operator's): the longest the
+    // night can run, so a night the calibration slows does not stop on disk after it. The check
+    // of the slots before they run repeats it at the lanes chosen.
+    const cells = nightCells(groups);
     const calibrating = flags.lanes === undefined && !existsSync(night.path('calibration.json'));
     const calibrationCells = calibrating ? CALIBRATION_COUNTS.reduce((s, n) => s + n, 0) : 0;
+    const fitLanes = Number(flags.lanes ?? 1);
     night.refuseUnlessFits(
       estimateDiskBytes({
-        walks: uncut.reduce((s, c) => s + c.walks, 0) + calibrationCells * CALIBRATION_WALKS,
-        cells: uncut.length + calibrationCells,
-        minutes: night.maxHours * 60,
+        walks: cells.reduce((s, c) => s + c.walks, 0) + calibrationCells * CALIBRATION_WALKS,
+        cells: cells.length + calibrationCells,
+        minutes: projectMinutes(groups, fitLanes, timings),
         sidecar: night.sidecarUp === true,
       }),
     );
   }
+  let lanes;
+  let lanesSource;
   if (flags.lanes !== undefined) {
     lanes = Number(flags.lanes);
     lanesSource = 'operator (--lanes)';
@@ -851,27 +874,13 @@ async function stage1(night, manifest, timings) {
     if (calibration === null) return 'stopped';
     lanes = calibration.decision.lanes;
     lanesSource = `calibration (${calibration.decision.reason})`;
-    calibrationMin = calibration.minutes;
   }
   if (flags.dry) {
     lanes = 2;
     lanesSource = 'the dry run takes 2 lanes whatever its three-walk calibration says';
   }
-  const stored = manifest.stages.s1;
-  const fitted = flags.dry
-    ? { cuts: [], minutes: 0 }
-    : fitNight({
-        lanes: stored?.lanes ?? lanes,
-        timings,
-        calibrationMin,
-        maxHours: night.maxHours,
-      });
-  const cuts = stored?.cuts ?? fitted.cuts;
-  const plan = {
-    lanes: stored?.lanes ?? lanes,
-    cuts,
-    groups: flags.dry ? dryStage1Groups() : stage1Groups({ cuts }),
-  };
+  const stored = manifest.stages.night;
+  const plan = { lanes: stored?.lanes ?? lanes, groups };
   const hash = planHash(plan);
   if (stored !== undefined && stored.hash !== hash) {
     throw new Error(
@@ -879,191 +888,27 @@ async function stage1(night, manifest, timings) {
     );
   }
   if (stored === undefined) {
-    manifest.stages.s1 = {
+    const minutes = projectMinutes(groups, plan.lanes, timings);
+    manifest.stages.night = {
       ...plan,
       hash,
       lanesSource,
       pinning: pinning(plan.lanes, cpuIds()),
-      projectedMinutes: fitted.minutes,
+      projectedMinutes: minutes,
+      // The verdict's cells.
+      scheduled: scheduledCells(groups),
     };
     writeJson(night.path('manifest.json'), manifest);
-    for (const cut of plan.cuts) night.log(`cut applied to fit the night: ${cut}`);
-    if (fitted.minutes > 9 * 60)
-      night.log(
-        `stage 1 is projected at ${(fitted.minutes / 60).toFixed(1)} h, over the 9 h a night allows`,
-      );
+    night.log(`the night is projected at ${(minutes / 60).toFixed(1)} h on ${plan.lanes} lanes`);
   }
-  const cells = cellsOf(plan.groups);
+  const cells = nightCells(plan.groups);
   for (const c of cells) night.planned.add(c.cellId);
   const cpu = pinning(plan.lanes, cpuIds()).lanes;
-  const outcome = await night.runSlots(slots(cells, plan.lanes), {
-    cpuOf: (lane) => cpu[lane],
-    timings,
-  });
-  if (outcome !== 'done') return outcome;
-
-  const pilot = cells.filter((c) => c.part === 'pilot');
-  const decided = stage2Plan({
-    pilotRows: night.rows().filter((r) => r.stage === 's1' && r.part === 'pilot'),
-    expectedCells: pilot.map((c) => c.cellId),
-    lanes: plan.lanes,
-    timings,
-    ...(flags.dry ? { minPilotWalks: 1 } : {}),
-  });
-  // Reported beside the rule, which does not read it: each variant's p95 first pixel less P95's,
-  // with a bootstrap interval over the walks that count in both.
-  const firstPx = new Map();
-  for (const r of night.rows()) {
-    if (
-      r.stage === 's1' &&
-      r.part === 'pilot' &&
-      !r.warmup &&
-      r.c_first_px &&
-      r.first_px_ms !== null
-    )
-      firstPx.set(`${r.link}.${r.variant}.${r.walk_k}`, r.first_px_ms);
-  }
-  const bootstrap = J.flatMap((link) =>
-    VARIANTS.filter((v) => v.name !== 'P95').map((v) => {
-      const pairs = [];
-      for (let k = 0; k < 120; k += 1) {
-        const mine = firstPx.get(`${link}.${v.name}.${k}`);
-        const base = firstPx.get(`${link}.P95.${k}`);
-        if (mine !== undefined && base !== undefined) pairs.push([mine, base]);
-      }
-      const seed = seedOf('bootstrap', link, v.name);
-      return {
-        link,
-        variant: v.name,
-        pairs: pairs.length,
-        ...(pairs.length === 0 ? {} : bootstrapPercentileDiff(pairs, { seed })),
-      };
-    }),
-  );
-  writeJson(night.path('stage2-plan.json'), {
-    at: iso(),
-    lanes: plan.lanes,
-    ...decided,
-    bootstrap,
-  });
-  night.log(decided.line);
-  return 'done';
+  return night.runSlots(slots(cells, plan.lanes), { cpuOf: (lane) => cpu[lane], timings });
 }
 
-async function stage2(night, manifest, timings) {
-  const decided = readJson(night.path('stage2-plan.json'));
-  if (decided === null)
-    throw new Error('no stage2-plan.json: stage 1 has not ended in this run directory');
-  const forced = flags['force-candidates']?.split(',');
-  if (forced === undefined && decided.decision !== 'needed') {
-    night.log(decided.line);
-    return 'done';
-  }
-  const candidates = forced ?? decided.candidates;
-  const groups = flags.dry ? dryStage2Groups(candidates) : decided.groups;
-  const lanes =
-    flags.lanes !== undefined ? Number(flags.lanes) : (manifest.stages.s2?.lanes ?? decided.lanes);
-  const hash = planHash({ lanes, groups });
-  if (manifest.stages.s2 !== undefined && manifest.stages.s2.hash !== hash) {
-    throw new Error('the stage 2 plan of this run directory is not the plan this start makes');
-  }
-  manifest.stages.s2 = { lanes, candidates, groups, hash, pinning: pinning(lanes, cpuIds()) };
-  writeJson(night.path('manifest.json'), manifest);
-  const cells = cellsOf(groups);
-  for (const c of cells) night.planned.add(c.cellId);
-
-  // What a link and split still has to walk, countable for the stop, from the seeded plan.
-  const zone = loadZone(RIG.zoneId, RIG);
-  const planned = new Map();
-  const plannedCountable = (link, split) => {
-    const key = `${link}.${split}`;
-    if (!planned.has(key)) {
-      const mine = groups.filter((g) => g.part === 'mix' && g.link === link && g.split === split);
-      planned.set(
-        key,
-        mine.reduce((sum, g) => {
-          const walks = planWalks({
-            zone,
-            seedParts: [g.link, g.rateHz, g.pass, g.split],
-            count: g.walks,
-            warmups: 0,
-          });
-          return sum + walks.filter((w) => countable(w, { offPlan: false }).c_stop).length;
-        }, 0),
-      );
-    }
-    return planned.get(key);
-  };
-  const left = new Set();
-  const judge = () => {
-    const rows = night.rows();
-    for (const variant of candidates) {
-      // The dry run's cells are too short for any bound: it applies the rule on one link only.
-      for (const link of flags.dry ? ['heavy-tail'] : J) {
-        if (left.has(`${variant}.${link}`)) continue;
-        for (const split of ['tuning', 'heldOut']) {
-          const counts = pairedCounts(rows, { link, split, variant });
-          if (counts.n === 0) continue;
-          const remaining = Math.max(0, plannedCountable(link, split) - counts.n);
-          const tilesAWalk =
-            counts.standstill.walks === 0 ? 0 : counts.standstill.tiles / counts.standstill.walks;
-          const futile =
-            leaveEarly({ ...counts.overshoot, n: counts.n, remaining }) ||
-            leaveEarly({ ...counts.recoil, n: counts.n, remaining }) ||
-            (counts.standstill.tiles > 0 &&
-              leaveEarlyRate({
-                x: counts.standstill.x,
-                y: counts.standstill.y,
-                tiles: counts.standstill.tiles,
-                remainingTiles: remaining * tilesAWalk,
-              }));
-          if (!futile) continue;
-          left.add(`${variant}.${link}`);
-          night.log(`${variant} leaves ${link} early on ${split}: ${JSON.stringify(counts)}`);
-          night.leftCounts.set(`${variant}.${link}`, { split, counts });
-        }
-      }
-    }
-  };
-  night.leftCounts = new Map();
-  const before = (cell) => {
-    if (cell.part !== 'mix') return false;
-    judge();
-    // P95's cells on a link every candidate has left pair with nothing.
-    const mine = candidates.map((c) => `${c}.${cell.link}`);
-    const key = cell.variant === 'P95' ? mine[0] : `${cell.variant}.${cell.link}`;
-    const gone = cell.variant === 'P95' ? mine.every((k) => left.has(k)) : left.has(key);
-    if (!gone) return false;
-    night.cellLine({
-      event: 'end',
-      cellId: cell.cellId,
-      lane: cell.lane,
-      slot: cell.slot,
-      state: 'left-early',
-      ...night.leftCounts.get(key),
-    });
-    return true;
-  };
-  const cpu = pinning(lanes, cpuIds()).lanes;
-  const outcome = await night.runSlots(slots(cells, lanes), {
-    cpuOf: (lane) => cpu[lane],
-    timings,
-    before,
-  });
-  if (outcome === 'out-of-time') {
-    const ends = night.cellLines().filter((l) => l.event === 'end');
-    const rows = night.rows();
-    const open = cells.filter(
-      (c) =>
-        new Set(night.doneKs(c.cellId, rows)).size < c.walks &&
-        !ends.some((l) => l.cellId === c.cellId && l.state !== 'stopped'),
-    );
-    night.log(`STAGE2 not finished: ${open.length} cells left; run the same command again`);
-  }
-  return outcome;
-}
-
-async function runNight(stage) {
+async function runNight() {
+  const stage = 'night';
   const sha = git('rev-parse', 'HEAD');
   const stamp = iso().replace(/[-:]/g, '').slice(0, 15);
   const dir =
@@ -1101,7 +946,9 @@ async function runNight(stage) {
     night.runId = manifest.runId;
     night.repair();
     night.log(`${stage} starts on ${night.sha} in ${dir}`);
-    night.build();
+    manifest.arms = night.build();
+    // Each start's builds, so a resume that built a different module is on record.
+    manifest.armsByStart = [...(manifest.armsByStart ?? []), manifest.arms];
     const hostLanes = Math.min(MAX_LANES, Math.floor((availableParallelism() - 2) / 3));
     const rest = pinning(hostLanes, cpuIds()).rest;
     // The runner keeps off the lanes' CPUs too.
@@ -1134,12 +981,8 @@ async function runNight(stage) {
         playwright: readJson(join(CLIENT, 'node_modules/@playwright/test/package.json'))?.version,
       },
     });
-    manifest.variants = VARIANTS.map((v) => ({
-      ...v,
-      build: `the page is served client/src/net/serverClock.ts with DELTA_PERCENTILE = ${v.percentile}`,
-    }));
     manifest.viteEnv = {
-      VITE_MR_REMOTE_WATCHER: 'on',
+      VITE_MR_REMOTE_WATCHER: "the arm's watcher: off in O, on in W1 and W2",
       VITE_STDB_URI: `ws://127.0.0.1:${HOST_PORT}`,
     };
     manifest.telemetry = {
@@ -1152,7 +995,7 @@ async function runNight(stage) {
     night.sample();
     await night.hostMetrics();
 
-    outcome = await (stage === 's1' ? stage1 : stage2)(night, manifest, TIMINGS);
+    outcome = await runPlan(night, manifest, TIMINGS);
     const facts = readdirSync(night.path('cells'))
       .filter((f) => f.endsWith('.facts.json'))
       .map((f) => readJson(night.path('cells', f)));
@@ -1177,9 +1020,57 @@ async function runNight(stage) {
   return { dir, outcome };
 }
 
+/** The walks whose key phases or release point differ between the arms that walked them. */
+function unpairedPhases(rows) {
+  const byWalk = new Map();
+  for (const r of rows) {
+    const key = `${r.row_key} ${r.link} ${r.rate_hz} ${r.walk_k}`;
+    const drawn = JSON.stringify([r.key_phases, r.release_phase]);
+    byWalk.set(key, [...(byWalk.get(key) ?? []), drawn]);
+  }
+  return [...byWalk].filter(([, drawn]) => new Set(drawn).size > 1).map(([key]) => key);
+}
+
 /**
- * The dry run: both stages on the short plan in 2 lanes, with one cell made to hang (it is
- * recorded as stalled and skipped) and the runner of stage 1 killed part-way and started again.
+ * When a running cell is killed: twice its planned duration, and B's two waits for the walker at
+ * rest on every walk, warm-ups included, on top, so a renderer that never settles is a finding.
+ */
+function killAfterMs(cell, timings) {
+  return cellDeadlineMs(cell, timings) + 2 * REST_WAIT_MS * (cell.walks + WARMUPS);
+}
+
+/** The dry run's bound on a key change's distance from its planned point (a 60 Hz frame is 16.7). */
+const KEY_FIRE_ERR_OK_MS = 10;
+
+/** The walks whose key phases or release point are not the ones their seeds give. */
+function unseeded(rows) {
+  return rows
+    .filter((r) => {
+      const at = { row_key: r.row_key, link: r.link, rate_hz: r.rate_hz, k: r.walk_k };
+      const phases = keyPhases(at, r.key_phases?.length ?? 0);
+      const releaseAt = mulberry32(seedOf('release', r.row_key, r.link, r.rate_hz, r.walk_k))();
+      return (
+        JSON.stringify(r.key_phases) !== JSON.stringify(phases) ||
+        (r.release_phase !== null && r.release_phase !== releaseAt)
+      );
+    })
+    .map((r) => `${r.cell}#${r.walk_k}`);
+}
+
+/** The frames of B's log, in every attempt of every cell, that did not decode. */
+function logDecodeErrors(dir) {
+  const wsDir = join(dir, 'ws');
+  if (!existsSync(wsDir)) return 0;
+  let errors = 0;
+  for (const name of readdirSync(wsDir))
+    for (const line of readFileSync(join(wsDir, name), 'utf8').split('\n'))
+      if (line.trim() !== '') errors += JSON.parse(line).decode_errors ?? 0;
+  return errors;
+}
+
+/**
+ * The dry run: the short plan in all three arms in 2 lanes, with one cell made to hang (it is
+ * recorded as stalled and skipped) and the runner killed part-way and started again.
  */
 async function dryRun() {
   const sha = git('rev-parse', 'HEAD');
@@ -1187,7 +1078,7 @@ async function dryRun() {
     flags['run-dir'] !== undefined
       ? resolve(flags['run-dir'])
       : join(HOME, `dry-${iso().replace(/[-:]/g, '').slice(0, 15)}-${sha.slice(0, 8)}`);
-  const hang = cellsOf(dryStage1Groups()).find((c) => c.part === 'agree').cellId;
+  const hang = nightCells(dryGroups()).find((c) => c.part === 'switch' && c.arm === 'W1').cellId;
   const self = (args, env = {}) =>
     spawn(
       process.execPath,
@@ -1211,25 +1102,22 @@ async function dryRun() {
       : [];
 
   console.log(`DRY RUN in ${dir}`);
-  const first = self(['stage1'], { MR_EXP_TEST_HANG: hang });
+  const first = self(['night'], { MR_EXP_TEST_HANG: hang });
   let killedAt = null;
   const exited = ended(first);
   while (first.exitCode === null && killedAt === null) {
     await sleep(1000);
-    const pilotRows = rowsNow().filter((r) => r.part === 'pilot' && !r.warmup).length;
-    if (pilotRows >= 5) {
-      killedAt = pilotRows;
+    const nightRows = rowsNow().filter((r) => r.stage === 'night' && !r.warmup).length;
+    if (nightRows >= 5) {
+      killedAt = nightRows;
       first.kill('SIGKILL');
     }
   }
   await exited;
   if (killedAt === null) throw new Error('the first runner ended before the dry run could kill it');
-  console.log(
-    `DRY RUN killed the stage-1 runner with ${killedAt} pilot rows written; starting it again`,
-  );
+  console.log(`DRY RUN killed the runner with ${killedAt} night rows written; starting it again`);
   const rowsAtKill = rowsNow().length;
-  await ended(self(['stage1'], { MR_EXP_TEST_HANG: hang }));
-  await ended(self(['stage2', '--force-candidates', 'P75']));
+  await ended(self(['night'], { MR_EXP_TEST_HANG: hang }));
 
   const rows = rowsNow();
   const cellLines = parseRows(readFileSync(join(dir, 'cells.jsonl'), 'utf8')).rows;
@@ -1237,7 +1125,8 @@ async function dryRun() {
   const counted = rows.filter((r) => !r.warmup);
   const keys = counted.map((r) => `${r.cell}#${r.walk_k}`);
   const manifest = readJson(join(dir, 'manifest.json'));
-  const expected = [...cellsOf(manifest.stages.s1.groups), ...cellsOf(manifest.stages.s2.groups)];
+  const expected = nightCells(manifest.stages.night.groups);
+  const night = counted.filter((r) => r.stage === 'night');
   const whole = expected.filter(
     (c) => counted.filter((r) => r.cell === c.cellId).length === c.walks,
   );
@@ -1270,11 +1159,37 @@ async function dryRun() {
     cellsNotWhole: expected.filter((c) => !whole.includes(c)).map((c) => c.cellId),
     stalled: ends.filter((l) => l.state === 'stalled').map((l) => l.cellId),
     failed: ends.filter((l) => l.state === 'failed').map((l) => `${l.cellId}: ${l.error}`),
-    leftEarly: ends.filter((l) => l.state === 'left-early').map((l) => l.cellId),
     rowsAtKill,
     rowsAfterRestartWithAttemptAbove1: rows.filter((r) => r.attempt > 1).length,
     offPlanRows: counted.filter((r) => r.off_plan).length,
-    stage2Line: readJson(join(dir, 'stage2-plan.json'))?.line,
+    armRows: Object.fromEntries(
+      ARMS.map(({ arm }) => [arm, night.filter((r) => r.arm === arm).length]),
+    ),
+    arms: manifest.arms,
+    rowsWithoutKeyPhases: night.filter((r) => r.key_phases === null).length,
+    keyFireErrMaxMs: Math.max(0, ...night.map((r) => r.key_fire_err_ms ?? 0)),
+    replayOk: night.filter((r) => r.delta_replay_ok === true).length,
+    replayNotOk: night
+      .filter((r) => r.delta_replay_ok !== true)
+      .map((r) => `${r.cell}#${r.walk_k}: ${r.delta_replay_err_max_ms}`),
+    stands50: {
+      dating: night.reduce((s, r) => s + (r.stands50_dating ?? 0), 0),
+      late: night.reduce((s, r) => s + (r.stands50_late ?? 0), 0),
+      unattributed: night.reduce((s, r) => s + (r.stands50_unattributed ?? 0), 0),
+    },
+    wsUpdatesMin: night.length === 0 ? 0 : Math.min(...night.map((r) => r.ws_updates ?? 0)),
+    wsDecodeErrors: logDecodeErrors(dir),
+    // A row whose stands by cause do not add up to the stands it counts.
+    standsUnreconciled: night
+      .filter(
+        (r) =>
+          r.standstills_50 !== null &&
+          r.stands50_dating + r.stands50_late + r.stands50_unattributed !== r.standstills_50,
+      )
+      .map((r) => `${r.cell}#${r.walk_k}`),
+    // A walk of one row, link, rate and k is the same walk in every arm.
+    keyPhasesUnpaired: unpairedPhases(night),
+    keyPhasesUnseeded: unseeded(night),
     calibration: readJson(join(dir, 'calibration.json'))?.decision,
     sidecar: manifest.nights.map((n) => n.sidecar.sidecar_ok),
     timings: {
@@ -1294,21 +1209,30 @@ async function dryRun() {
     report.stalled.length === 1 &&
     report.stalled[0] === hang &&
     report.failed.length === 0 &&
-    report.cellsNotWhole.length === 1 + report.leftEarly.length &&
-    report.leftEarly.length > 0 &&
-    report.rowsAfterRestartWithAttemptAbove1 > 0;
+    report.cellsNotWhole.length === 1 &&
+    report.cellsNotWhole[0] === hang &&
+    report.rowsAfterRestartWithAttemptAbove1 > 0 &&
+    ARMS.every(({ arm }) => report.armRows[arm] > 0) &&
+    report.rowsWithoutKeyPhases === 0 &&
+    report.replayNotOk.length === 0 &&
+    report.keyPhasesUnpaired.length === 0 &&
+    report.keyPhasesUnseeded.length === 0 &&
+    // A key fired at once, its phase ignored, is up to a frame interval off its planned point.
+    report.keyFireErrMaxMs < KEY_FIRE_ERR_OK_MS &&
+    report.wsDecodeErrors === 0 &&
+    report.standsUnreconciled.length === 0 &&
+    report.wsUpdatesMin > 0;
   console.log(ok ? 'DRY RUN ok' : 'DRY RUN NOT ok');
   process.exitCode = ok ? 0 : 1;
 }
 
 if (command === 'status') status();
 else if (command === 'stop') stop();
-else if (command === 'stage1') await runNight('s1');
-else if (command === 'stage2') await runNight('s2');
+else if (command === 'night') await runNight();
 else if (command === 'dry-run') await dryRun();
 else {
   console.error(
-    'usage: run.mjs stage1|stage2|dry-run|status|stop [--run-dir D] [--lanes N] [--max-hours H] [--retry-failed] [--no-sidecar]',
+    'usage: run.mjs night|dry-run|status|stop [--run-dir D] [--lanes N] [--retry-failed] [--no-sidecar]',
   );
   process.exitCode = 2;
 }

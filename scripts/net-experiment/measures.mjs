@@ -1,7 +1,7 @@
 // One walk's measures from the two pages' frame recordings, as docs/remote-timeline.md defines
 // them ("Measures on any path of the mix"). Pure: frames and fired keys in, numbers or null out.
 import { median } from './stats.mjs';
-import { STEP } from './zone-map.mjs';
+import { pathTiles, STEP } from './zone-map.mjs';
 
 const EPS = 1e-9;
 
@@ -111,8 +111,10 @@ function stands(frames, progress, total, stopAt, px) {
   const out = [];
   let runStart = -1;
   const close = (i) => {
-    if (runStart !== -1 && i - runStart >= 2)
-      out.push(frames[Math.min(i, end)][0] - frames[runStart][0]);
+    if (runStart !== -1 && i - runStart >= 2) {
+      const endT = frames[Math.min(i, end)][0];
+      out.push({ ms: endT - frames[runStart][0], endT, s: progress[runStart].s });
+    }
     runStart = -1;
   };
   for (let i = start; i <= end; i += 1) {
@@ -135,6 +137,62 @@ function stands(frames, progress, total, stopAt, px) {
 }
 
 const countFrom = (list, ms) => list.filter((v) => v >= ms - EPS).length;
+
+/** What `measureWalk` reads of a walk's keys: the first keydown, the release and the corners. */
+function keyTimes(walk, keys) {
+  const downs = keys.filter((k) => k.down.length > 0);
+  if (downs.length === 0) throw new Error('a walk needs a keydown');
+  const ups = keys.filter((k) => k.up.length > 0);
+  return {
+    t0: downs[0].t,
+    releaseT: ups.length === 0 ? null : ups[ups.length - 1].t,
+    ups,
+    // Corner j is turned by the keydown after the first; a walk with a pause has no corner.
+    turnTimes: walk.pause === null ? downs.slice(1).map((k) => k.t) : [],
+    // The interior stop of a walk with a pause, left out of its stands.
+    stopAt: walk.pause === null ? null : walk.pause.afterSteps,
+  };
+}
+
+/**
+ * B's stands that `measureWalk` counts, in time order, each with the time of the frame that ends
+ * it and the walk's tile after it (by the stand's progress along the path).
+ */
+export function standsList({ walk, keys, framesB, tilePx = 32 }) {
+  const px = 1 / tilePx;
+  const legs = legsOf(walk);
+  const { turnTimes, stopAt } = keyTimes(walk, keys);
+  const list = stands(framesB, progressOf(framesB, legs, turnTimes, px), walk.steps, stopAt, px);
+  if (list === null) return [];
+  const path = pathTiles(walk);
+  return list.map(({ ms, endT, s }) => {
+    const next = path[Math.min(path.length - 1, Math.floor(s + EPS) + 1)];
+    return { endT, ms, nextTile: [next.x, next.y] };
+  });
+}
+
+/**
+ * Whether B's final rest is 1 px or more from `end` on either axis: 1 or 0. The final rest is the
+ * position of B's last frame, drawn unchanged for at least `stepMs` after the walk's last key
+ * change up to that frame; null when B has none.
+ */
+export function offTile({ keys, framesB, end, stepMs = 200, tilePx = 32 }) {
+  if (keys.length === 0) throw new Error('a walk needs a key change');
+  const lastT = keys.reduce((m, k) => Math.max(m, k.t), Number.NEGATIVE_INFINITY);
+  const after = framesB.filter((f) => f[0] >= lastT);
+  if (after.length === 0) return null;
+  const last = after[after.length - 1];
+  let from = after.length - 1;
+  while (
+    from > 0 &&
+    Math.abs(after[from - 1][1] - last[1]) <= EPS &&
+    Math.abs(after[from - 1][2] - last[2]) <= EPS
+  )
+    from -= 1;
+  if (last[0] - after[from][0] < stepMs - EPS) return null;
+  const px = 1 / tilePx;
+  return Math.abs(last[1] - end.x) >= px - EPS || Math.abs(last[2] - end.y) >= px - EPS ? 1 : 0;
+}
 
 function frameGaps(frames, frameMs) {
   const gaps = [];
@@ -200,18 +258,12 @@ export function withdrawal({ walk, keys, framesB, fromT, tilePx = 32 }) {
 export function measureWalk({ walk, keys, framesA, framesB, stepMs = 200, tilePx = 32, frameMs }) {
   if (framesA.length === 0 || framesB.length === 0)
     throw new Error('a walk needs frames of both pages');
-  const downs = keys.filter((k) => k.down.length > 0);
-  if (downs.length === 0) throw new Error('a walk needs a keydown');
+  const { t0, releaseT, ups, turnTimes, stopAt } = keyTimes(walk, keys);
   const px = 1 / tilePx;
   const toPx = (tiles) => tiles * tilePx;
-  const t0 = downs[0].t;
-  const ups = keys.filter((k) => k.up.length > 0);
-  const releaseT = ups.length === 0 ? null : ups[ups.length - 1].t;
   const legs = legsOf(walk);
   const total = walk.steps;
   const lastLeg = legs.length - 1;
-  // Corner j is turned by the keydown after the first; a walk with a pause has no corner.
-  const turnTimes = walk.pause === null ? downs.slice(1).map((k) => k.t) : [];
   const pB = progressOf(framesB, legs, turnTimes, px).map((p, i) => ({ ...p, i }));
   const pA = progressOf(framesA, legs, turnTimes, px);
 
@@ -248,7 +300,6 @@ export function measureWalk({ walk, keys, framesA, framesB, stepMs = 200, tilePx
   }
 
   // The interior stop of a stop-go walk.
-  const stopAt = walk.pause === null ? null : walk.pause.afterSteps;
   let interiorRecoils = null;
   if (stopAt !== null) {
     const interiorRelease = ups[0]?.t ?? null;
@@ -263,8 +314,9 @@ export function measureWalk({ walk, keys, framesA, framesB, stepMs = 200, tilePx
           );
   }
 
-  const standsB = stands(framesB, pB, total, stopAt, px);
-  const standsA = stands(framesA, pA, total, stopAt, px);
+  const msOf = (list) => (list === null ? null : list.map((x) => x.ms));
+  const standsB = msOf(stands(framesB, pB, total, stopAt, px));
+  const standsA = msOf(stands(framesA, pA, total, stopAt, px));
   const stand = (list, ms) => (list === null ? null : countFrom(list, ms));
   const excess = (ms) =>
     standsB === null ? null : Math.max(0, stand(standsB, ms) - stand(standsA, ms));
@@ -333,5 +385,26 @@ export function measureWalk({ walk, keys, framesA, framesB, stepMs = 200, tilePx
     long_frames_b: gapsB.long,
     frame_median_a_ms: gapsA.median,
     frame_median_b_ms: gapsB.median,
+  };
+}
+
+/**
+ * A's own drawn time per tile of a walk: tile n's time runs from the first frame past tile n to
+ * the first frame on tile n + 1, null when A never reaches tile n + 1. A tile drawn in 0.9 of a
+ * step or less is fast. `framesA` rows are `[t, x, y]` in tiles.
+ */
+export function ownTileTimes({ walk, framesA, stepMs = 200, tilePx = 32 }) {
+  const progress = progressOf(framesA, legsOf(walk), [], 1 / tilePx);
+  const firstT = (ok) => progress.find((p) => ok(p.s))?.t ?? null;
+  const tileMs = Array.from({ length: walk.steps }, (_, n) => {
+    const leave = firstT((s) => s > n + EPS);
+    const arrive = firstT((s) => s >= n + 1 - EPS);
+    return leave === null || arrive === null ? null : arrive - leave;
+  });
+  const timed = tileMs.filter((ms) => ms !== null);
+  return {
+    tileMs,
+    fastTiles: timed.filter((ms) => ms <= 0.9 * stepMs + EPS).length,
+    minMs: timed.length === 0 ? null : Math.min(...timed),
   };
 }

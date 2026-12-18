@@ -1,4 +1,4 @@
-// A lane's vite dev server (docs/net-experiment.md, "How a stage runs"): the client's own
+// A lane's vite dev server (docs/net-experiment.md, "How a night runs"): the client's own
 // config with a cache directory of the lane's own, no hot reload and no file watcher.
 // `node vite-server.mjs <clientDir> <port> <cacheDir>`.
 import { createRequire } from 'node:module';
