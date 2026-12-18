@@ -292,6 +292,62 @@ test('messages without character rows give no changes [wr261204-z1b.3]', () => {
   assert.deepEqual(characterChanges(msgs, 10), []);
 });
 
+/** The message with its character table entry listed a second time, as two subscriptions give it. */
+function twiceListed(message) {
+  const character = message.tables.filter((t) => t.table === 'character');
+  assert.equal(character.length, 1);
+  const copy = {
+    table: 'character',
+    inserts: character[0].inserts.map((b) => Uint8Array.from(b)),
+    deletes: character[0].deletes.map((b) => Uint8Array.from(b)),
+  };
+  return { ...message, tables: [...message.tables, copy] };
+}
+
+test('a row inserted in two character entries of one message is one insert [wr261204-z1b.2]', () => {
+  const [m] = decodeServerFrame(wrap('subscribe_applied'));
+  const changes = characterChanges([twiceListed(m)], 700);
+  assert.deepEqual(changes, [
+    { recv_ms: 700, kind: 'insert', from_zone: null, row: fixture.expected_rows.character_row_r0 },
+  ]);
+});
+
+test('a delete and an insert each listed in two entries are one update [wr261204-z1b.2]', () => {
+  const [m] = decodeServerFrame(frame('tx_uncompressed'));
+  const doubled = twiceListed(m);
+  assert.equal(doubled.tables.filter((t) => t.table === 'character').length, 2);
+  const changes = characterChanges([doubled], 1000);
+  assert.deepEqual(changes, [
+    { recv_ms: 1000, kind: 'update', from_zone: 1, row: fixture.expected_rows.character_row_r1 },
+  ]);
+});
+
+test('different rows of two entities in two character entries both come through [wr261204-z1b.2]', () => {
+  const other = Uint8Array.from(rowR0());
+  other[0] = 8; // entity_id of the second entry's row
+  const m = {
+    kind: 'SubscribeApplied',
+    tables: [
+      { table: 'character', inserts: [Uint8Array.from(rowR0())], deletes: [] },
+      { table: 'character', inserts: [other], deletes: [] },
+    ],
+  };
+  const changes = characterChanges([m], 700);
+  const r0 = fixture.expected_rows.character_row_r0;
+  assert.equal(changes.length, 2);
+  assert.deepEqual(
+    changes.map((c) => [c.kind, c.row.entity_id]),
+    [
+      ['insert', '7'],
+      ['insert', '8'],
+    ],
+  );
+  assert.deepEqual(changes, [
+    { recv_ms: 700, kind: 'insert', from_zone: null, row: r0 },
+    { recv_ms: 700, kind: 'insert', from_zone: null, row: { ...r0, entity_id: '8' } },
+  ]);
+});
+
 // The replay, driven with hand-built changes.
 
 const LOCAL_BASE = 1050;
