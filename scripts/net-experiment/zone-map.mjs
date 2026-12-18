@@ -165,6 +165,33 @@ export function pathTiles(path) {
   return tiles;
 }
 
+/**
+ * The first step of a shortest route over a zone's open tiles from `from` to `to` (which may
+ * itself be closed: a door), or null when already there.
+ */
+export function firstStep(zone, from, to) {
+  if (from.x === to.x && from.y === to.y) return null;
+  const ok = (x, y) => zone.open(x, y) || (x === to.x && y === to.y);
+  const seen = new Set([`${from.x},${from.y}`]);
+  let frontier = [{ at: from, first: null }];
+  while (frontier.length > 0) {
+    const next = [];
+    for (const f of frontier) {
+      for (const dir of DIRS) {
+        const at = { x: f.at.x + STEP[dir].x, y: f.at.y + STEP[dir].y };
+        const key = `${at.x},${at.y}`;
+        if (seen.has(key) || !ok(at.x, at.y)) continue;
+        seen.add(key);
+        const first = f.first ?? dir;
+        if (at.x === to.x && at.y === to.y) return first;
+        next.push({ at, first });
+      }
+    }
+    frontier = next;
+  }
+  throw new Error(`no open route from (${from.x}, ${from.y}) to (${to.x}, ${to.y})`);
+}
+
 /** Why a path is not fit to walk; empty when it is. */
 export function pathProblems(zone, path) {
   const problems = [];

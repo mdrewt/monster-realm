@@ -1068,3 +1068,169 @@ test('offTile is null when no B frame lies at or after the last key change [wr26
   // Positive control: a key change 200 ms before the last frame leaves a rest.
   assert.equal(offOf(b, [down(1000, 'East'), up(3200, 'East')]), 0);
 });
+
+// ---------- A's frames with its predicted tile and zone ----------
+
+/** A's frames with a predicted tile and a zone appended to each row. */
+const withPrediction = (frames) =>
+  frames.map(([t, x, y]) => [t, x, y, Math.round(x), Math.round(y), 1]);
+
+test("measureWalk gives the same measures when A's frames carry a predicted tile and a zone [wr261204-z1c.1]", () => {
+  const a = track(A_STAND);
+  const b = trackB(kf(B_STAND));
+  const plain = measure({ walk: STRAIGHT, keys: K_STRAIGHT, a, b });
+  const wide = measure({ walk: STRAIGHT, keys: K_STRAIGHT, a: withPrediction(a), b });
+  assert.deepEqual(wide, plain);
+  assert.equal(plain.a_standstills_50, 1);
+});
+
+test("ownTileTimes gives the same tiles when A's frames carry a predicted tile and a zone [wr261204-z1c.1]", () => {
+  const framesA = EDGE_FRAMES;
+  assert.deepEqual(
+    ownTileTimes({ walk: TWO, framesA: withPrediction(framesA), stepMs: 200 }),
+    ownTileTimes({ walk: TWO, framesA, stepMs: 200 }),
+  );
+});
+
+// ---------- offTileAtExit (B's last frame against the exit tile) ----------
+
+const EXIT = { x: 1, y: 5 };
+const bAt = (x, y, t = 3000) => [t, x, y, 'interpolate', 220, 230, 1];
+const exitOf = (framesB, opts = {}) => measures.offTileAtExit({ framesB, exitTile: EXIT, ...opts });
+
+test('offTileAtExit: a last frame 1 px off the exit tile on either axis is 1; 0.99 px is 0 [wr261204-z1c.1]', () => {
+  assert.equal(exitOf([bAt(1, 5)]), 0);
+  assert.equal(exitOf([bAt(1, 5 + 1 / 32)]), 1);
+  assert.equal(exitOf([bAt(1, 5 - 1 / 32)]), 1);
+  assert.equal(exitOf([bAt(1 + 1 / 32, 5)]), 1);
+  assert.equal(exitOf([bAt(1, 5 + 0.99 / 32)]), 0);
+  assert.equal(exitOf([bAt(1 - 0.99 / 32, 5)]), 0);
+});
+
+test('offTileAtExit reads only the last frame [wr261204-z1c.1]', () => {
+  assert.equal(exitOf([bAt(1, 6, 2900), bAt(1, 5, 3000)]), 0);
+  assert.equal(exitOf([bAt(1, 5, 2900), bAt(1, 6, 3000)]), 1);
+});
+
+test('offTileAtExit: 1 px is 1 / tilePx tiles [wr261204-z1c.1]', () => {
+  assert.equal(exitOf([bAt(1, 5 + 1 / 32)], { tilePx: 16 }), 0);
+  assert.equal(exitOf([bAt(1, 5 + 1 / 16)], { tilePx: 16 }), 1);
+  assert.equal(exitOf([bAt(1, 5 + 1 / 64)], { tilePx: 64 }), 1);
+});
+
+test('offTileAtExit is null with no frames of B [wr261204-z1c.1]', () => {
+  assert.equal(exitOf([]), null);
+});
+
+// ---------- A's own frames around the effect step ----------
+
+/** North 5 from (1, 10): the door is step 5, (1, 6) the tile before it. */
+const DOOR_NORTH5 = mkWalk({ start: { x: 1, y: 10 }, legs: [{ dir: 'North', steps: 5 }] });
+const aRow = (t, x, y, zone = 1) => [t, x, y, Math.round(x), Math.round(y), zone];
+const pauseOf = (framesA, effectIdx = 5) =>
+  measures.ownPauseBefore({ framesA, walk: DOOR_NORTH5, effectIdx });
+
+test('ownPauseBefore runs from the first frame on the tile before the effect to the first frame off it [wr261204-z1c.1]', () => {
+  const framesA = [
+    aRow(700, 1, 6.1),
+    aRow(720, 1, 6),
+    aRow(740, 1, 6),
+    aRow(900, 1, 6),
+    aRow(920, 1, 5.95),
+    aRow(940, 1, 6),
+  ];
+  assert.equal(pauseOf(framesA), 200);
+});
+
+test('ownPauseBefore: on the tile is within 1e-9 on both axes [wr261204-z1c.1]', () => {
+  const tail = [aRow(740, 1, 6), aRow(900, 1, 6), aRow(920, 1, 5.95)];
+  assert.equal(pauseOf([aRow(720, 1, 6 + 1e-10), ...tail]), 200);
+  assert.equal(pauseOf([aRow(720, 1, 6 + 1e-6), ...tail]), 180);
+  assert.equal(pauseOf([aRow(720, 1.03125, 6), ...tail]), 180);
+});
+
+test('ownPauseBefore takes the tile before effectIdx on the path [wr261204-z1c.1]', () => {
+  // (1, 7) is the tile before step 4.
+  const framesA = [aRow(500, 1, 7), aRow(640, 1, 7), aRow(660, 1, 6.9), aRow(720, 1, 6)];
+  assert.equal(pauseOf(framesA, 4), 160);
+  assert.equal(pauseOf(framesA, 5), null);
+});
+
+test('ownPauseBefore is null when A never reaches the tile or never leaves it [wr261204-z1c.1]', () => {
+  assert.equal(pauseOf([aRow(700, 1, 6.5), aRow(720, 1, 5.5)]), null);
+  assert.equal(pauseOf([aRow(700, 1, 6.5), aRow(720, 1, 6), aRow(900, 1, 6)]), null);
+});
+
+const swapOf = (framesA, walk = DOOR_NORTH5, effectIdx = 5) =>
+  measures.slideBeforeSwap({ framesA, walk, effectIdx });
+
+test("slideBeforeSwap is how far A's last frame before the zone swap was along the effect step [wr261204-z1c.1]", () => {
+  const framesA = [aRow(900, 1, 6), aRow(920, 1, 5.5), aRow(940, 1, 5.25), aRow(960, 1, 5, 0)];
+  assert.equal(swapOf(framesA), 0.75);
+});
+
+test('slideBeforeSwap clamps to 0 behind the step and to 1 past it [wr261204-z1c.1]', () => {
+  assert.equal(swapOf([aRow(900, 1, 6.3), aRow(920, 1, 5, 0)]), 0);
+  assert.equal(swapOf([aRow(900, 1, 6), aRow(920, 1, 5, 0)]), 0);
+  assert.equal(swapOf([aRow(900, 1, 4.9), aRow(920, 1, 5, 0)]), 1);
+  assert.equal(swapOf([aRow(900, 1, 5), aRow(920, 1, 5, 0)]), 1);
+});
+
+test("slideBeforeSwap reads the step's own axis and direction [wr261204-z1c.1]", () => {
+  const east = mkWalk({ start: { x: 0, y: 0 }, legs: [{ dir: 'East', steps: 3 }] });
+  assert.equal(swapOf([aRow(0, 1, 0), aRow(20, 1.375, 0), aRow(40, 2, 0, 0)], east, 2), 0.375);
+});
+
+test("slideBeforeSwap swaps at the first frame whose zone differs from the first frame's [wr261204-z1c.1]", () => {
+  const framesA = [
+    aRow(900, 1, 5.5, 0),
+    aRow(920, 1, 5.75, 0),
+    aRow(940, 1, 5, 1),
+    aRow(960, 1, 5.25, 0),
+  ];
+  assert.equal(swapOf(framesA), 0.25);
+});
+
+test('slideBeforeSwap is null when the zone never changes [wr261204-z1c.1]', () => {
+  assert.equal(swapOf([aRow(900, 1, 6), aRow(920, 1, 5.5), aRow(940, 1, 5)]), null);
+});
+
+const TURN_START = { x: 6, y: 1 };
+const waitOf = (framesA, keys = [down(1000, 'West')], opts = {}) =>
+  measures.turnWaitMs({ framesA, keys, start: TURN_START, ...opts });
+
+test("turnWaitMs is A's first frame 1 px off the start less the first keydown; 0.99 px is not off [wr261204-z1c.1]", () => {
+  const framesA = [
+    aRow(1000, 6, 1),
+    aRow(1060, 6, 1),
+    aRow(1080, 6 - 0.99 / 32, 1),
+    aRow(1100, 6 - 1 / 32, 1),
+    aRow(1200, 5.5, 1),
+  ];
+  assert.equal(waitOf(framesA), 100);
+});
+
+test('turnWaitMs counts a move off the start on either axis [wr261204-z1c.1]', () => {
+  const framesA = [aRow(1000, 6, 1), aRow(1040, 6, 1 + 1 / 32), aRow(1100, 5.5, 1)];
+  assert.equal(waitOf(framesA), 40);
+});
+
+test("turnWaitMs reads the first keydown of the walk's keys [wr261204-z1c.1]", () => {
+  const framesA = [aRow(1000, 6, 1), aRow(1100, 6 - 1 / 32, 1)];
+  assert.equal(waitOf(framesA, [up(900, 'East'), down(1020, 'West'), down(1060, 'South')]), 80);
+});
+
+test('turnWaitMs: 1 px is 1 / tilePx tiles [wr261204-z1c.1]', () => {
+  const framesA = [aRow(1000, 6, 1), aRow(1040, 6 - 1 / 32, 1), aRow(1080, 6 - 1 / 16, 1)];
+  assert.equal(waitOf(framesA, [down(1000, 'West')], { tilePx: 16 }), 80);
+  assert.equal(waitOf(framesA, [down(1000, 'West')], { tilePx: 32 }), 40);
+});
+
+test('turnWaitMs is null when A never leaves the start or there is no keydown [wr261204-z1c.1]', () => {
+  const still = [aRow(1000, 6, 1), aRow(1200, 6 - 0.5 / 32, 1)];
+  assert.equal(waitOf(still), null);
+  const moved = [aRow(1000, 6, 1), aRow(1100, 5.5, 1)];
+  assert.equal(waitOf(moved, [up(900, 'West')]), null);
+  assert.equal(waitOf(moved, []), null);
+  assert.equal(waitOf(moved), 100);
+});

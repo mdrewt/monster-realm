@@ -39,6 +39,13 @@ function leadOutside(row) {
   return applying(lead < -60 || lead > 150 ? 1 : 0);
 }
 
+// The door and encounter kinds whose walk stalls before its effect.
+const STALL_KINDS = new Set(['after1', 'after2', 'after3', 'after6', 'turn', 'stall25']);
+const stallBearing = (rowKey) => {
+  const [part, kind] = rowKey.split(':');
+  return (part === 'door' || part === 'encounter') && STALL_KINDS.has(kind);
+};
+
 function measuresOf(row) {
   const stall = row.row_key.startsWith('stall:');
   const straight = row.straight_moves;
@@ -59,9 +66,10 @@ function measuresOf(row) {
     excess_stand: row.c_standstill ? applying(row.excess_50) : NOT_APPLIED,
     first_px_ms: row.c_first_px ? applying(row.first_px_ms) : NOT_APPLIED,
     recoils_3px: recoils(row),
-    // A stall-bearing walk's catch-up after its stall is compressed by design.
+    // A stall-bearing walk's catch-up after its stall is compressed by design: a stall row,
+    // or a door or encounter kind that stalls before its effect.
     compressed_share:
-      stall || straight === 0
+      stall || stallBearing(row.row_key) || straight === 0
         ? NOT_APPLIED
         : applying(straight === null ? null : row.compressed_moves / straight),
     off_tile: applying(row.off_tile),
