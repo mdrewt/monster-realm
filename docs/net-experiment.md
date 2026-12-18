@@ -34,7 +34,7 @@ path of the mix". This document cites them and does not restate them.
 - **Row.** What the verdict reads a measure on (`row_key`): `press`, `turn`, `switch`, or
   `stall:<kind>` for the five stall rows; the calibration's walks are `calib`.
 - **Cell.** One arm on one row, link and frame rate: a fixed number of walks by one walker
-  browser watched by one watcher browser, on one database of its own.
+  browser watched by one watcher browser, on its lane's database, its data cleared.
 - **Lane.** A set of CPU cores that runs one cell at a time: the cell's two browsers, its vite
   server and its replay timers are pinned to it (`taskset`). The SpacetimeDB host is one process
   for all lanes, pinned to cores no lane has.
@@ -346,9 +346,16 @@ its projection when the plan is fixed.
   lanes as the machine has room for (three CPUs each and two over, eight lanes at most) have
   theirs. The sidecar runs in Docker's own machine and is not pinned. One cell runs in a lane at
   a time: a child process group (the cell, its vite server, its replay link) and two browsers
-  whose profiles are under the lane's directory, with a database of its own. The host is the installed `spacetimedb-standalone`, started by the runner on port
-  3970 with its data directory and keys under the run directory; a taken port stops the start,
-  so the runner never attaches to a host it did not start. A calibration that was interrupted
+  whose profiles are under the lane's directory, on the lane's database: each cell publishes its
+  arm's module to it with the data cleared, which keeps the database's identity and starts its
+  log afresh, and leaves it running for the lane's next cell. The host reports every database it
+  has run, deleted ones too, so one database a lane keeps its metrics to the lanes' (one a cell
+  grew them by about 0.6 MB a scrape a cell). The host is the installed `spacetimedb-standalone`,
+  started by the runner on port 3970 with its data directory and keys under the run directory; a
+  taken port stops the start, so the runner never attaches to a host it did not start. The
+  runner logs in to it with an identity the host issues, in its own CLI config
+  (`cli.toml` in the run directory), so the lane databases have one owner across restarts and no
+  publish depends on the operator's `spacetime login` or the login service. A calibration that was interrupted
   is run again whole. Lane i's vite server is on port
   5470 + i.
 - **Slots.** The night's cells are listed group by group (a group is a row, a link and a
@@ -402,11 +409,12 @@ its projection when the plan is fixed.
   the export hours of those slots only; nothing left to run is not checked. Before each slot the
   runner checks for 5 GiB free and stops with a message under it. The estimate counts a walk's
   frames at about 28 KB and its line of B's message log at 6 KB (2.8 KB on average and 9.8 KB at
-  most on the dry run), the host's data directory at
-  about 11 MB a cell, a sample of the host's metrics at about 19.3 MB, one a minute (6.3 GB over 326
-  samples on the first night), and the sidecar's export at 0.6 GB an hour (its largest hour on the
-  first night was over 512 MiB). The metrics sample can grow with the number of databases, so the
-  estimate is a floor.
+  most on the dry run), the host's data directory at about 14 MB a cell (each cleared publish
+  leaves a replica), and, for each lane database (the most lanes of the plan and of the
+  calibration), 0.6 MB a sample of the host's metrics and 30 MB an hour of the sidecar's export,
+  with 2 MB an hour of the machine's series. The runner samples the host's metrics every 5
+  minutes when the sidecar is up (the sidecar keeps them every 15 s) and every minute when it is
+  not, with a sample at the start and the end.
 - **Sidecar export.** At the end the runner exports the sidecar's samples an hour at a time, each
   response streamed to its file (`scripts/net-experiment/export.mjs`), so no hour is held as one
   string. Each hour's query ends 1 ms before the next hour starts, as a range query includes both
@@ -430,9 +438,10 @@ its projection when the plan is fixed.
 | `cells.jsonl` | one line per cell start and end: state, error, duration |
 | `calibration.json` | the lane decision with its inputs |
 | `heartbeat.json`, `progress.log` | where the run is |
-| `logs/` | each cell's output, each page's console errors, the host's module log of each database whose cell ended by itself (a killed cell leaves none), the build's and the host's output |
+| `logs/` | each cell's output, each page's console errors, the host's module log of each cell that ended by itself, from its publish (a killed cell leaves none), the build's and the host's output |
 | `machine.jsonl` | load average, CPU and memory every 15 s, sampled by the runner |
-| `host-metrics.jsonl` | the host's `/v1/metrics` every 60 s, fetched by the runner |
+| `host-metrics.jsonl` | the host's `/v1/metrics` every 5 minutes with the sidecar up, else every 60 s, fetched by the runner |
+| `cli.toml` | the runner's CLI config, logged in as the host's identity |
 | `cells/`, `specs/` | each cell's last status, its page's build stamp (`<cell>.facts.json`) and the spec it was started with |
 | `trees/`, `module.<build>.wasm` | the detached tree and cargo target of each arm not at head, and each build's server module |
 | `prometheus/` | the host's series and the machine's load, memory, CPU and pressure series from Prometheus, an hour a file, exported at the end of a night when the sidecar came up |

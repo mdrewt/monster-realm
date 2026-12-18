@@ -317,8 +317,12 @@ async function startVite() {
   throw new Error('vite did not answer in 60 s');
 }
 
+// The run's own CLI config: the host's identity owns the lane's database.
 const spacetime = (...args) =>
-  execFileSync('spacetime', args, { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' });
+  execFileSync('spacetime', ['--config-path', spec.cliConfig, ...args], {
+    stdio: ['ignore', 'pipe', 'pipe'],
+    encoding: 'utf8',
+  });
 
 function plannedWalks(zone) {
   if (cell.kinds) {
@@ -1047,9 +1051,8 @@ async function main() {
         join(runDir, 'logs', `${cell.cellId}.module.log`),
         spacetime('logs', '-s', spec.hostHttp, spec.db, '-n', '1000000'),
       );
-      spacetime('delete', '-s', spec.hostHttp, '-y', spec.db);
     } catch (e) {
-      note(`module log or delete failed: ${e.message}`);
+      note(`module log failed: ${e.message}`);
     }
   }
   return result;

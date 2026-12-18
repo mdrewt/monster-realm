@@ -23,7 +23,14 @@ import { availableParallelism, cpus, homedir, loadavg, release, totalmem } from 
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
-import { estimateDiskBytes, FLOOR_TEXT, MIN_FREE_BYTES, planDiskBytes, refusal } from './disk.mjs';
+import {
+  estimateDiskBytes,
+  FLOOR_TEXT,
+  HOST_METRICS_MINUTES,
+  MIN_FREE_BYTES,
+  planDiskBytes,
+  refusal,
+} from './disk.mjs';
 import { burstEffectStep, kindCounts } from './effects.mjs';
 import { exportSidecar as writeSidecarExport } from './export.mjs';
 import {
@@ -34,6 +41,7 @@ import {
   DOOR_KINDS,
   ENCOUNTER_KINDS,
   kindWalkIndex,
+  laneDatabase,
   nightCells,
   nightGroups,
   pendingCells,
@@ -351,14 +359,47 @@ class Night {
     writeFileSync(this.path('pids', 'host.pid'), String(this.host.pid));
     for (let i = 0; i < 150; i += 1) {
       if (this.host.exitCode !== null) break;
+      let up = false;
       try {
-        if ((await get(`http://127.0.0.1:${HOST_PORT}/v1/ping`)).ok) return;
+        up = (await get(`http://127.0.0.1:${HOST_PORT}/v1/ping`)).ok;
       } catch {
         // not listening yet
       }
+      if (up) return this.login();
       await sleep(200);
     }
     throw new Error(`the host did not answer: see ${this.path('logs', 'host.log')}`);
+  }
+
+  /**
+   * The run's own CLI config, logged in as an identity the host issued: the host's keys live in
+   * the run directory, so the identity owns the lane databases across restarts, and no publish
+   * depends on the operator's login or the login service.
+   */
+  async login() {
+    if (existsSync(this.cliConfig)) return;
+    const res = await fetch(`http://127.0.0.1:${HOST_PORT}/v1/identity`, {
+      method: 'POST',
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!res.ok) throw new Error(`the host refused an identity: ${res.status}`);
+    const { token } = await res.json();
+    execFileSync('spacetime', ['--config-path', this.cliConfig, 'login', '--token', token], {
+      stdio: 'ignore',
+    });
+  }
+
+  get cliConfig() {
+    return this.path('cli.toml');
+  }
+
+  /**
+   * The lane databases the host reports: the most lanes of this call's slots or of a calibration
+   * already run, as every lane's database stays in the host's metrics.
+   */
+  databases(slotList = []) {
+    const calibrated = readJson(this.path('calibration.json'))?.runs?.map((r) => r.lanes) ?? [];
+    return Math.max(1, ...slotList.map((slot) => slot.length), ...calibrated);
   }
 
   /** The sidecar is a convenience: a run goes on without it. */
@@ -588,6 +629,7 @@ class Night {
       remaining: (c) => Math.max(0, c.walks - doneOf(c)),
       seconds: cellS,
       sidecar: this.sidecarUp === true,
+      databases: this.databases(slotList),
     });
     if (bytes > 0) this.refuseUnlessFits(bytes);
     for (let i = 0; i < pending.length; i += 1) {
@@ -650,7 +692,9 @@ class Night {
         viteCacheDir: this.path('vite-cache', `lane-${cell.lane}-${cell.build}`),
         hostWs: `ws://127.0.0.1:${HOST_PORT}`,
         hostHttp: `http://127.0.0.1:${HOST_PORT}`,
-        db: `mrexp-${planHash([this.runId, cell.cellId]).slice(0, 12)}-a${attempt}`,
+        // The lane's database, cleared by each cell's publish.
+        db: laneDatabase(this.runId, cell.lane),
+        cliConfig: this.cliConfig,
         // The arm's client is served; Playwright is head's.
         clientDir: build.clientDir,
         toolClientDir: CLIENT,
@@ -761,7 +805,10 @@ class Night {
         appendFileSync(this.path('progress.log'), `${this.heartbeat()}\n`);
         this.sample();
       }
-      if (tick % 60 === 0) await this.hostMetrics();
+      // The sidecar keeps the host's metrics every 15 s; the runner's own copy is its fallback.
+      const every =
+        this.sidecarUp === true ? HOST_METRICS_MINUTES.withSidecar : HOST_METRICS_MINUTES.alone;
+      if (tick % (60 * every) === 0) await this.hostMetrics();
     }
     this.heartbeat();
   }
@@ -889,6 +936,11 @@ async function runPlan(night, manifest, timings) {
         cells: cells.length + calibrationCells,
         minutes: projectMinutes(groups, fitLanes, timings),
         sidecar: night.sidecarUp === true,
+        databases: Math.max(
+          night.databases(),
+          fitLanes,
+          calibrating ? Math.max(...CALIBRATION_COUNTS) : 0,
+        ),
       }),
     );
   }

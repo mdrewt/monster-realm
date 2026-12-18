@@ -327,3 +327,13 @@ export function planHash(value) {
     .update(JSON.stringify(canonical(value)), 'utf8')
     .digest('hex');
 }
+
+/**
+ * The database of a run's lane: every cell of the lane publishes to it with its data cleared, so
+ * the host reports one database a lane, not one a cell.
+ */
+export function laneDatabase(runId, lane) {
+  if (!(Number.isInteger(lane) && lane >= 0))
+    throw new Error(`a lane is an integer of 0 or more, not ${lane}`);
+  return `mrexp-${planHash([runId]).slice(0, 12)}-l${lane}`;
+}
