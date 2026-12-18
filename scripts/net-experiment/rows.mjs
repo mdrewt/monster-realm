@@ -265,6 +265,78 @@ export const ROW_SCHEMA = Object.freeze([
   col('page_reloads', I, '', false, 'Reloads of either page since the cell started; must be 0.'),
   col('load1', N, '', false, "The machine's 1-minute load average at the walk's start."),
   col('wall_ms', N, 'ms', false, 'The walk from its repositioning to its row.'),
+  col(
+    'effect_kind',
+    S,
+    '',
+    true,
+    'warp or encounter when the walk took its effect; null otherwise.',
+  ),
+  col(
+    'effect_lead_ms',
+    N,
+    'ms',
+    true,
+    "The effect step's slot start less the time the door or the battle acted.",
+  ),
+  col(
+    'effect_after_stall',
+    I,
+    '',
+    true,
+    "The effect's step counted from A's predicted step at the stall; null without a stall.",
+  ),
+  col(
+    'effect_deferred',
+    B,
+    '',
+    true,
+    'The effect acted after the transaction that accepted its step.',
+  ),
+  col('own_pause_ms', N, 'ms', true, "A's own pause on the tile before the effect step."),
+  col(
+    'slide_before_swap',
+    N,
+    '',
+    true,
+    "The share of A's slide onto the door drawn before the map swapped.",
+  ),
+  col('burst_step', I, '', true, "The burst's step the effect acted on; null outside a burst."),
+  col('sends_n', I, '', true, "The scripted walker's sends; null when A's page walked."),
+  col(
+    'turn_wait_ms',
+    N,
+    'ms',
+    true,
+    "A's first keydown to its own first pixel off the start tile.",
+  ),
+  col(
+    'primed',
+    B,
+    '',
+    true,
+    'The encounter countdown was one grass step from zero before the walk.',
+  ),
+  col(
+    'refusals',
+    J,
+    '',
+    false,
+    "The walker's calls the server refused, counted by the error it named; {} when none.",
+  ),
+]);
+
+/** The labels of an encounter row's battle, read after the walk. */
+export const ENCOUNTER_LABELS = Object.freeze([
+  'none',
+  'burst',
+  'stall25',
+  'turn',
+  'after1',
+  'after2',
+  'after3',
+  'after6',
+  'other',
 ]);
 
 const TYPE_OK = {
@@ -288,6 +360,23 @@ export function countable(walk, { offPlan }) {
   };
 }
 
+/** Why a well-typed value is not one its column takes. */
+function valueProblems(name, v, row) {
+  if (name === 'refusals') {
+    if (Array.isArray(v)) return ['refusals: an array, not counts by error'];
+    return Object.entries(v)
+      .filter(([, n]) => !(Number.isSafeInteger(n) && n >= 0))
+      .map(([cause, n]) => `refusals: ${cause} is ${JSON.stringify(n) ?? String(n)}, not a count`);
+  }
+  if (name === 'encounter_kind') {
+    if (typeof row.row_key !== 'string' || !row.row_key.startsWith('encounter:')) {
+      return [`encounter_kind: ${v} on a row that is not an encounter row`];
+    }
+    if (!ENCOUNTER_LABELS.includes(v)) return [`encounter_kind: ${v} is not a label`];
+  }
+  return [];
+}
+
 /** Why a row does not fit the schema; empty when it does. */
 export function rowProblems(row) {
   const problems = [];
@@ -305,6 +394,8 @@ export function rowProblems(row) {
       if (!c.nullable) problems.push(`${c.name}: null in a column that is never null`);
     } else if (!TYPE_OK[c.type](v)) {
       problems.push(`${c.name}: ${JSON.stringify(v) ?? String(v)} is not ${c.type}`);
+    } else {
+      problems.push(...valueProblems(c.name, v, row));
     }
   }
   return problems;

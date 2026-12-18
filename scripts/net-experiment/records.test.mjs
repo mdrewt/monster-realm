@@ -417,3 +417,308 @@ test("the three arms' rows over a few cells become records the verdict accepts [
   const out = verdict(records, familyFor(cells), cells, { seed: 7 });
   assert.equal(typeof out.favoured, 'boolean');
 });
+
+// ---------- the door, encounter and burst rows ----------
+
+/** A counted row with no effect acted and no encounter label unless `over` sets them. */
+const effectRow = (over = {}) =>
+  walkRow({ effect_kind: null, encounter_kind: null, effect_lead_ms: null, ...over });
+const APPLIES = (value) => ({ applies: true, value });
+
+test('lead_outside on a door walk is 0 for a lead from -60 to 150 ms and 1 outside [wr261204-z1c.1]', () => {
+  const cases = [
+    [-61, 1],
+    [-60.5, 1],
+    [-60, 0],
+    [0, 0],
+    [150, 0],
+    [150.5, 1],
+    [151, 1],
+    [900, 1],
+  ];
+  for (const [lead, want] of cases) {
+    const row = { row_key: 'door-walk', effect_kind: 'warp', effect_lead_ms: lead };
+    assert.deepEqual(measureOf(effectRow(row), 'lead_outside'), APPLIES(want), String(lead));
+  }
+});
+
+test('lead_outside applies on door: and encounter: rows when effect_kind is set [wr261204-z1c.1]', () => {
+  const rows = [
+    { row_key: 'door:after2', effect_kind: 'warp' },
+    { row_key: 'door:turn', effect_kind: 'warp' },
+    { row_key: 'encounter:after1', effect_kind: 'encounter', encounter_kind: 'after1' },
+  ];
+  for (const r of rows) {
+    assert.deepEqual(
+      measureOf(effectRow({ ...r, effect_lead_ms: 151 }), 'lead_outside'),
+      APPLIES(1),
+      r.row_key,
+    );
+    assert.deepEqual(
+      measureOf(effectRow({ ...r, effect_lead_ms: 150 }), 'lead_outside'),
+      APPLIES(0),
+      r.row_key,
+    );
+  }
+});
+
+test('lead_outside does not apply on a door row when no effect acted [wr261204-z1c.1]', () => {
+  for (const row_key of ['door-walk', 'door:after2']) {
+    const quiet = effectRow({ row_key, effect_kind: null, effect_lead_ms: 400 });
+    assert.deepEqual(measureOf(quiet, 'lead_outside'), NOT_APPLIED, row_key);
+    const acted = { ...quiet, effect_kind: 'warp' };
+    assert.deepEqual(measureOf(acted, 'lead_outside'), APPLIES(1), `${row_key} acted`);
+  }
+});
+
+test('lead_outside applies on an encounter row labelled with a battle though effect_kind is null [wr261204-z1c.1]', () => {
+  for (const label of ['after3', 'other', 'stall25']) {
+    const row = effectRow({
+      row_key: 'encounter:after3',
+      encounter_kind: label,
+      effect_kind: null,
+      effect_lead_ms: -100,
+    });
+    assert.deepEqual(measureOf(row, 'lead_outside'), APPLIES(1), label);
+  }
+  const unlabelled = effectRow({ row_key: 'encounter:after3', effect_lead_ms: -100 });
+  assert.deepEqual(measureOf(unlabelled, 'lead_outside'), NOT_APPLIED);
+});
+
+test('lead_outside applies with value null when the effect acted and its lead is null [wr261204-z1c.1]', () => {
+  const door = effectRow({ row_key: 'door:after1', effect_kind: 'warp', effect_lead_ms: null });
+  assert.deepEqual(measureOf(door, 'lead_outside'), APPLIES(null));
+  const encounter = effectRow({ row_key: 'encounter:turn', encounter_kind: 'turn' });
+  assert.deepEqual(measureOf(encounter, 'lead_outside'), APPLIES(null));
+});
+
+test('lead_outside does not apply on press, turn, switch, stall, tap or x2.3 rows with an effect [wr261204-z1c.1]', () => {
+  for (const row_key of ['press', 'turn', 'switch', 'stall:held1', 'tap', 'x2.3']) {
+    const row = effectRow({ row_key, effect_kind: 'warp', effect_lead_ms: 500 });
+    assert.deepEqual(measureOf(row, 'lead_outside'), NOT_APPLIED, row_key);
+  }
+});
+
+/** A burst row counted for everything, with every measure source set. */
+const burstRow = (over) =>
+  effectRow({
+    c_first_px: true,
+    c_stop: true,
+    c_standstill: true,
+    c_turns: true,
+    c_interior: true,
+    first_px_ms: 70,
+    excess_50: 1,
+    stop_recoil_runs_3px: 1,
+    turn_recoils_3px: 1,
+    turns: 1,
+    interior_recoils_3px: 0,
+    interior_stops: 1,
+    straight_moves: 8,
+    compressed_moves: 2,
+    off_tile: 1,
+    withdraw_px: 5,
+    withdraw_start_ms: 300,
+    ...over,
+  });
+
+test('a burst row carries lead_outside alone, off_tile included in what does not apply [wr261204-z1c.1]', () => {
+  const rows = [
+    burstRow({ row_key: 'door:burst', effect_kind: 'warp', effect_lead_ms: 200 }),
+    burstRow({
+      row_key: 'encounter:burst',
+      encounter_kind: 'burst',
+      effect_kind: 'encounter',
+      effect_lead_ms: 200,
+    }),
+  ];
+  for (const row of rows) {
+    const [rec] = toWalkRecords([row]);
+    for (const name of MEASURE_NAMES.filter((n) => n !== 'lead_outside')) {
+      assert.deepEqual(rec.measures[name], NOT_APPLIED, `${row.row_key} ${name}`);
+    }
+    assert.deepEqual(rec.measures.lead_outside, APPLIES(1), row.row_key);
+  }
+});
+
+test('a burst row inside the lead window is 0; the same row not a burst has its other measures [wr261204-z1c.1]', () => {
+  const burst = burstRow({ row_key: 'door:burst', effect_kind: 'warp', effect_lead_ms: 20 });
+  assert.deepEqual(toWalkRecords([burst])[0].measures.lead_outside, APPLIES(0));
+  const [rec] = toWalkRecords([{ ...burst, row_key: 'door:after2' }]);
+  assert.deepEqual(rec.measures.off_tile, APPLIES(1));
+  assert.deepEqual(rec.measures.excess_stand, APPLIES(1));
+  assert.deepEqual(rec.measures.first_px_ms, APPLIES(70));
+  assert.deepEqual(rec.measures.compressed_share, APPLIES(0.25));
+  assert.deepEqual(rec.measures.lead_outside, APPLIES(0));
+});
+
+test("an encounter row with no battle has no lead_outside and its other measures as any row's [wr261204-z1c.2]", () => {
+  const over = {
+    row_key: 'encounter:after2',
+    encounter_kind: 'none',
+    effect_kind: null,
+    effect_lead_ms: 500,
+    c_standstill: true,
+    excess_50: 2,
+    c_stop: true,
+    stop_recoil_runs_3px: 1,
+    straight_moves: 16,
+    compressed_moves: 2,
+    off_tile: 0,
+  };
+  const [rec] = toWalkRecords([effectRow(over)]);
+  assert.deepEqual(rec.measures, {
+    excess_stand: APPLIES(2),
+    first_px_ms: NOT_APPLIED,
+    recoils_3px: APPLIES(100),
+    compressed_share: APPLIES(0.125),
+    off_tile: APPLIES(0),
+    lead_outside: NOT_APPLIED,
+    withdraw_px: NOT_APPLIED,
+    withdraw_start_ms: NOT_APPLIED,
+  });
+  const battle = effectRow({ ...over, encounter_kind: 'after2' });
+  assert.deepEqual(toWalkRecords([battle])[0].measures.lead_outside, APPLIES(1));
+});
+
+test("an encounter row's cell is its row_key, whatever its encounter_kind label [wr261204-z1c.2]", () => {
+  const rows = [
+    effectRow({ row_key: 'encounter:after2', encounter_kind: 'after2', walk_k: 0 }),
+    effectRow({ row_key: 'encounter:after2', encounter_kind: 'other', walk_k: 1 }),
+  ];
+  const records = toWalkRecords(rows);
+  assert.equal(records.length, 2);
+  for (const rec of records) {
+    assert.deepEqual(rec.cell, { row_key: 'encounter:after2', link: 'local', rate_hz: 60 });
+  }
+});
+
+test('two rows of one encounter kind and walk labelled differently are still duplicates [wr261204-z1c.2]', () => {
+  const rows = [
+    effectRow({ row_key: 'encounter:after2', encounter_kind: 'after2', walk_k: 3 }),
+    effectRow({ row_key: 'encounter:after2', encounter_kind: 'other', walk_k: 3 }),
+  ];
+  assert.throws(
+    () => toWalkRecords(rows),
+    (err) => err instanceof Error && err.message.includes('encounter:after2'),
+  );
+});
+
+test('compressed_share on door-walk, door and encounter rows follows the straight-move rule [wr261204-z1c.1]', () => {
+  for (const row_key of ['door-walk', 'door:after2', 'encounter:after1']) {
+    const base = { row_key, effect_kind: 'warp', effect_lead_ms: 0 };
+    assert.deepEqual(
+      measureOf(
+        effectRow({ ...base, straight_moves: 16, compressed_moves: 2 }),
+        'compressed_share',
+      ),
+      APPLIES(0.125),
+      row_key,
+    );
+    assert.deepEqual(
+      measureOf(effectRow({ ...base, straight_moves: 0, compressed_moves: 0 }), 'compressed_share'),
+      NOT_APPLIED,
+      `${row_key} no straight move`,
+    );
+    assert.deepEqual(
+      measureOf(
+        effectRow({ ...base, straight_moves: null, compressed_moves: 0 }),
+        'compressed_share',
+      ),
+      APPLIES(null),
+      `${row_key} null`,
+    );
+  }
+});
+
+test('withdraw_px and withdraw_start_ms do not apply on a door or encounter kind with a stall [wr261204-z1c.1]', () => {
+  for (const row_key of ['door:stall25', 'encounter:stall25', 'door-walk']) {
+    const row = effectRow({
+      row_key,
+      effect_kind: 'warp',
+      effect_lead_ms: 0,
+      withdraw_px: 5,
+      withdraw_start_ms: 300,
+    });
+    assert.deepEqual(measureOf(row, 'withdraw_px'), NOT_APPLIED, row_key);
+    assert.deepEqual(measureOf(row, 'withdraw_start_ms'), NOT_APPLIED, row_key);
+  }
+});
+
+test('a press row gives exactly the record it gives without the effect columns [wr261204-z1c.1]', () => {
+  const row = walkRow({
+    row_key: 'press',
+    effect_kind: 'warp',
+    effect_lead_ms: 400,
+    encounter_kind: null,
+    c_first_px: true,
+    first_px_ms: 72,
+    c_stop: true,
+    stop_recoil_runs_3px: 1,
+    c_standstill: true,
+    excess_50: 0,
+    straight_moves: 4,
+    compressed_moves: 1,
+    off_tile: 0,
+    withdraw_px: 6,
+    withdraw_start_ms: 300,
+  });
+  assert.deepEqual(toWalkRecords([row]), [
+    {
+      arm: 'W2',
+      cell: { row_key: 'press', link: 'local', rate_hz: 60 },
+      pair: 'k0',
+      cluster: 'k0',
+      seed: 11,
+      measures: {
+        excess_stand: APPLIES(0),
+        first_px_ms: APPLIES(72),
+        recoils_3px: APPLIES(100),
+        compressed_share: APPLIES(0.25),
+        off_tile: APPLIES(0),
+        lead_outside: NOT_APPLIED,
+        withdraw_px: NOT_APPLIED,
+        withdraw_start_ms: NOT_APPLIED,
+      },
+    },
+  ]);
+});
+
+test('a turn row gives exactly the record it gives without the effect columns [wr261204-z1c.1]', () => {
+  const row = walkRow({
+    row_key: 'turn',
+    walk_k: 5,
+    effect_kind: 'encounter',
+    effect_lead_ms: -200,
+    encounter_kind: null,
+    c_stop: true,
+    stop_recoil_runs_3px: 0,
+    c_turns: true,
+    turns: 3,
+    turn_recoils_3px: 1,
+    c_standstill: true,
+    excess_50: 1,
+    straight_moves: 8,
+    compressed_moves: 2,
+    off_tile: 1,
+  });
+  assert.deepEqual(toWalkRecords([row]), [
+    {
+      arm: 'W2',
+      cell: { row_key: 'turn', link: 'local', rate_hz: 60 },
+      pair: 'k5',
+      cluster: 'k5',
+      seed: 11,
+      measures: {
+        excess_stand: APPLIES(1),
+        first_px_ms: NOT_APPLIED,
+        recoils_3px: APPLIES(25),
+        compressed_share: APPLIES(0.25),
+        off_tile: APPLIES(1),
+        lead_outside: NOT_APPLIED,
+        withdraw_px: NOT_APPLIED,
+        withdraw_start_ms: NOT_APPLIED,
+      },
+    },
+  ]);
+});

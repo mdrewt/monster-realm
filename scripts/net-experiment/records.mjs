@@ -19,9 +19,42 @@ function recoils(row) {
   return applying((100 * parts.reduce((sum, [, , n]) => sum + n, 0)) / events);
 }
 
+/** Whether the walk took its door or its battle (an encounter row by its label). */
+function effectActed(row) {
+  if (row.row_key.startsWith('encounter:')) {
+    return row.encounter_kind != null && row.encounter_kind !== 'none';
+  }
+  return row.effect_kind != null;
+}
+
+/** 1 when the effect lead is outside −60 to 150 ms; on the door and encounter rows. */
+function leadOutside(row) {
+  const effectRow =
+    row.row_key === 'door-walk' ||
+    row.row_key.startsWith('door:') ||
+    row.row_key.startsWith('encounter:');
+  if (!effectRow || !effectActed(row)) return NOT_APPLIED;
+  const lead = row.effect_lead_ms;
+  if (lead == null) return applying(null);
+  return applying(lead < -60 || lead > 150 ? 1 : 0);
+}
+
 function measuresOf(row) {
   const stall = row.row_key.startsWith('stall:');
   const straight = row.straight_moves;
+  // A scripted burst has no A screen to measure: it carries its effect lead alone.
+  if (row.row_key.endsWith(':burst')) {
+    return {
+      excess_stand: NOT_APPLIED,
+      first_px_ms: NOT_APPLIED,
+      recoils_3px: NOT_APPLIED,
+      compressed_share: NOT_APPLIED,
+      off_tile: NOT_APPLIED,
+      lead_outside: leadOutside(row),
+      withdraw_px: NOT_APPLIED,
+      withdraw_start_ms: NOT_APPLIED,
+    };
+  }
   return {
     excess_stand: row.c_standstill ? applying(row.excess_50) : NOT_APPLIED,
     first_px_ms: row.c_first_px ? applying(row.first_px_ms) : NOT_APPLIED,
@@ -32,7 +65,7 @@ function measuresOf(row) {
         ? NOT_APPLIED
         : applying(straight === null ? null : row.compressed_moves / straight),
     off_tile: applying(row.off_tile),
-    lead_outside: NOT_APPLIED,
+    lead_outside: leadOutside(row),
     withdraw_px: stall ? applying(row.withdraw_px) : NOT_APPLIED,
     withdraw_start_ms:
       stall && (row.withdraw_px === null || row.withdraw_px >= 3)
