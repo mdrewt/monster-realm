@@ -582,7 +582,8 @@ export async function startScriptedWalker({
   let lastFrom = { sent: Number.POSITIVE_INFINITY, heard: Number.POSITIVE_INFINITY };
   // Resolves once every one of `calls` (the enqueue promises of the sends from `from` on) is
   // answered, its promise settled or its result heard, or after `ms`: the SDK may never settle a
-  // refused call's promise over a delayed link, though its result arrives.
+  // refused call's promise over a delayed link, though its result arrives. Resolves to the number
+  // of those sends whose result was not heard by then.
   const answered = async (calls, from, ms) => {
     let settled = 0;
     const settle = () => {
@@ -616,6 +617,8 @@ export async function startScriptedWalker({
     while (settled < calls.length && !resultsIn() && performance.now() < deadline) {
       await sleep(10);
     }
+    resultsIn();
+    return Math.max(0, calls.length - [...ids].filter((id) => heard.has(id)).length);
   };
 
   return {
@@ -742,8 +745,8 @@ export async function startScriptedWalker({
         calls.push(call);
       }
       // The record waits for the answers, so its refusals count every send.
-      await answered(calls, from, linkMaxDelayMs(link) + SETTLE_MS / 2);
-      return recordSince(from, withDir);
+      const unanswered_n = await answered(calls, from, linkMaxDelayMs(link) + SETTLE_MS / 2);
+      return { ...recordSince(from, withDir), unanswered_n };
     },
     async stop() {
       conn.disconnect();

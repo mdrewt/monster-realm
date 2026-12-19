@@ -349,9 +349,10 @@ client code (`crowdRoster`, `scripts/net-experiment/crowd.mjs`):
   the rate `too early` lets its steps through, above the 3 a second (a burst of 4) the bucket
   lets a throttled sender publish. The bucket skips events and refuses no input: the limit that
   refuses its sends is `too early` (a slot more than 550 ms ahead of the server's present). It is
-  not measured. The walk's line of `frames/` has its sends, its refusals by reason, the move
-  events the server published for it as its own subscription received them (`events_n`, and by
-  kind `events_by_kind`) and B's frames of it. The flood's record waits until every send is
+  not measured. The walk's line of `frames/` has its sends (`sends_n`: `accepted_n` answered without a
+  refusal, its refusals by reason, and `unanswered_n` whose result was not heard by the record's
+  end), the move events the server published for it as its own subscription received them
+  (`events_n`, and by kind `events_by_kind`) and B's frames of it. The flood's record waits until every send is
   answered (its call settled or its result in the walker's frames), at most the link's longest
   delay each way and 2.5 s, so its refusals count every send.
 - **Rows.** A crowd walk writes one row for each honest walker on the local link, 14 or 12, named
@@ -491,8 +492,8 @@ cut: the runner logs its projection when the plan is fixed.
   left, walks done, each lane's cell and walk) and appends a line to `progress.log`: cells done
   of total, elapsed, projected end.
 - **Restart.** A walk's frames are written first and its row second, each as one append (a
-  crowd walk's rows are one append, its frames line after them); a walk cut between the two is
-  walked again, and the later of its two frames lines is its row's. On a
+  crowd walk's frames line, then its rows in one append); a walk cut between the two is walked
+  again, and the later of its two frames lines is its row's. On a
   start with an existing run directory the runner takes the directory's lock (a second runner
   on it refuses), kills what a dead runner left running (its cells, their browsers and vite
   servers, its host), checks the commit and the plan hash, cuts a last line with no newline from the rows, the

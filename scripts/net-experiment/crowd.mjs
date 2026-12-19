@@ -185,11 +185,14 @@ export function writeCrowdWalk({ roster, recs, rowOf, encode, append }) {
 export function hostileLine({ walker, link, entity_id, flood, frames_b, missing_b }) {
   const events_by_kind = {};
   for (const e of flood.events) events_by_kind[e.kind] = (events_by_kind[e.kind] ?? 0) + 1;
+  const refused = Object.values(flood.refusals).reduce((a, b) => a + b, 0);
   return {
     walker,
     link,
     entity_id,
     sends_n: flood.sends.length,
+    accepted_n: flood.sends.length - refused - flood.unanswered_n,
+    unanswered_n: flood.unanswered_n,
     refusals: flood.refusals,
     decode_errors: flood.decode_errors,
     events_n: flood.events.length,

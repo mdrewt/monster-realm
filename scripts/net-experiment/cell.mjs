@@ -679,15 +679,6 @@ async function crowdCell({ todo, launch, viteUrl, zones }) {
           walker: r.walker,
         };
       };
-      // The walk's rows go in one write once every row is built; a resume counts a walk done only
-      // with all of them (doneWalkKs).
-      writeCrowdWalk({
-        roster,
-        recs,
-        rowOf,
-        encode: encodeRow,
-        append: (text) => appendFileSync(join(runDir, 'rows.jsonl'), text),
-      });
       const hostileId = walkers.get(hostile.walker).w.entityId;
       appendFileSync(
         join(runDir, 'frames', `${cell.cellId}.jsonl`),
@@ -711,6 +702,16 @@ async function crowdCell({ todo, launch, viteUrl, zones }) {
           loop_late_max_ms: walkLate.length === 0 ? null : Math.max(...walkLate),
         })}\n`,
       );
+      // The walk's rows go in one write after its frames line, once every row is built; a resume
+      // counts a walk done only with all of them (doneWalkKs), so a walk cut after its frames line
+      // is walked again.
+      writeCrowdWalk({
+        roster,
+        recs,
+        rowOf,
+        encode: encodeRow,
+        append: (text) => appendFileSync(join(runDir, 'rows.jsonl'), text),
+      });
       status({ state: 'walking', walk: k, of: cell.walks });
       if (b.counts.loads !== 1) throw new Error('a rig page reloaded');
     }
