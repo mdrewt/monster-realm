@@ -1,6 +1,8 @@
 // The crowd row (docs/net-experiment.md, "The crowd"): its roster of fifteen honest walkers and a
 // hostile one, their walks and key traces, a scripted walker's own send gaps and excess
-// stand-stills, and the honest walker's check against a browser. Pure: no clock, no files.
+// stand-stills, the honest walker's check against a browser, a crowd walk's rows, the hostile
+// walker's frames line and the dry run's crowd checks. Pure: no clock; a walk's rows go to the
+// writer it is handed.
 import { protocolWalk } from './patterns.mjs';
 import { mulberry32, seedOf } from './rng.mjs';
 import { percentile } from './stats.mjs';
@@ -56,7 +58,11 @@ const ROUTES = Object.freeze([
   { start: { x: 7, y: 2 }, dir: 'South', steps: 2 },
 ]);
 
-/** Where the hostile walker floods from: row 1 between the wall and a rock, off every route. */
+/**
+ * Where the hostile walker floods from: (4, 1), on the open floor of row 1 between the west wall
+ * and the rock at (9, 1). Its flood, East first, takes it back and forth between (4, 1) and
+ * (5, 1), both off every route.
+ */
 export const HOSTILE_START = Object.freeze({ x: 4, y: 1 });
 
 /**
@@ -155,5 +161,108 @@ export function compareHeldSends({ browser, walker }) {
     n_walker: w.length,
     p99_ms: p99,
     worst_ms: worst,
+  };
+}
+
+/**
+ * Writes a crowd walk's rows: one for each honest walker on the local link, in roster order,
+ * built by `rowOf(r, recs[i], i)` where `recs[i]` is the i-th honest walker's record, encoded by
+ * `encode` and handed to `append` in one write. Answers the rows.
+ */
+export function writeCrowdWalk({ roster, recs, rowOf, encode, append }) {
+  const rows = roster
+    .filter((r) => r.mode === 'honest')
+    .flatMap((r, i) => (r.link === 'local' ? [rowOf(r, recs[i], i)] : []));
+  append(rows.map(encode).join(''));
+  return rows;
+}
+
+/**
+ * The hostile walker's frames line for a walk: its flood's sends, refusals by the error the server
+ * named and frames that did not decode, the move events the server published for it, in all and
+ * by kind, and how B drew it.
+ */
+export function hostileLine({ walker, link, entity_id, flood, frames_b, missing_b }) {
+  const events_by_kind = {};
+  for (const e of flood.events) events_by_kind[e.kind] = (events_by_kind[e.kind] ?? 0) + 1;
+  return {
+    walker,
+    link,
+    entity_id,
+    sends_n: flood.sends.length,
+    refusals: flood.refusals,
+    decode_errors: flood.decode_errors,
+    events_n: flood.events.length,
+    events_by_kind,
+    frames_b,
+    missing_b,
+  };
+}
+
+/** The dry run's bound on the crowd walkers' frame lateness, p99, in ms. */
+const LOOP_LATE_OK_MS = 5;
+
+/**
+ * The dry run's crowd checks over the planned cells `cells`, the counted rows `rows`, the frames
+ * lines `lines` and each cell's facts (`factsOf(cell)`, null when it wrote none): every walker
+ * joined and B saw them all; each walk has a row from each walker on the local link, once; no
+ * walker row is off its plan or without its measures; B drew every walker, the hostile one too,
+ * on every frame; the walkers' frame lateness p99 is at most 5 ms. `ok` when no check fired.
+ */
+export function dryRunCrowdChecks({ cells, rows, lines, factsOf }) {
+  const crowdCells = cells.filter((c) => c.part === 'crowd');
+  const ids = new Set(crowdCells.map((c) => c.cellId));
+  const crowdRows = rows.filter((r) => ids.has(r.cell) && !r.warmup);
+  const crowdLines = lines.filter((l) => ids.has(l.cell) && Array.isArray(l.walkers) && !l.warmup);
+  const walkOf = (r) => `${r.cell}#${r.walk_k}`;
+  const crowdOf = (c) => factsOf(c)?.crowd ?? null;
+  const p99Of = (c) => crowdOf(c)?.loopLateP99Ms ?? null;
+  const checks = {
+    crowdJoinsOff: crowdCells
+      .filter((c) => {
+        const f = crowdOf(c);
+        return (
+          f === null ||
+          f.joins !== crowdRoster({ jittery: c.jittery }).length ||
+          f.players !== f.joins + 1
+        );
+      })
+      .map((c) => `${c.cellId}: ${JSON.stringify(crowdOf(c))}`),
+    crowdRowsOff: crowdCells.flatMap((c) => {
+      const want = CROWD_HONEST - c.jittery;
+      const own = crowdRows.filter((r) => r.cell === c.cellId);
+      return [...new Set(own.map((r) => r.walk_k))]
+        .map((k) => [k, own.filter((r) => r.walk_k === k)])
+        .filter(
+          ([, list]) => list.length !== want || new Set(list.map((r) => r.walker)).size !== want,
+        )
+        .map(([k, list]) => `${c.cellId}#${k}: ${list.length} rows`);
+    }),
+    crowdOffPlan: crowdRows.filter((r) => r.off_plan).map((r) => `${walkOf(r)}.${r.walker}`),
+    crowdExcessMissing: crowdRows
+      .filter((r) => !r.off_plan && (r.excess_50 == null || r.stop_recoil_runs_3px == null))
+      .map((r) => `${walkOf(r)}.${r.walker}`),
+    crowdWalkersMissing: crowdLines.flatMap((l) =>
+      [...l.walkers, l.hostile]
+        .filter((w) => {
+          const frames = Array.isArray(w.frames_b) ? w.frames_b.length : w.frames_b;
+          return frames === 0 || w.missing_b > 0;
+        })
+        .map((w) => `${walkOf(l)} ${w.walker}: missing ${w.missing_b}`),
+    ),
+    crowdLoopLateOff: crowdCells
+      .filter((c) => {
+        const p99 = p99Of(c);
+        return p99 === null || p99 > LOOP_LATE_OK_MS;
+      })
+      .map((c) => `${c.cellId}: ${p99Of(c)}`),
+  };
+  return {
+    ...checks,
+    crowdWalkersRecorded: crowdLines.map((l) => l.walkers.length + 1),
+    crowdLoopLateP99Ms: crowdCells.map(p99Of),
+    crowdExcessWalks: crowdRows.filter((r) => (r.excess_50 ?? 0) > 0).length,
+    crowdRecoilWalks: crowdRows.filter((r) => (r.stop_recoil_runs_3px ?? 0) > 0).length,
+    ok: Object.values(checks).every((list) => list.length === 0),
   };
 }

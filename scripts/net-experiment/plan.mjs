@@ -2,6 +2,7 @@
 // arms, rows and cells, the slots and lanes they run in, the night's length, the calibration's
 // lane choice, and the runner's watchdog figures. Pure: no clock, no files.
 import { createHash } from 'node:crypto';
+import { CROWD_HONEST } from './crowd.mjs';
 import { lateP99 } from './rows.mjs';
 import { median, percentile } from './stats.mjs';
 
@@ -227,6 +228,28 @@ export function nextWalk(walks, doneKs) {
   return null;
 }
 
+/**
+ * The counted walks of `cell` its rows (`rows`, any cells') hold whole, each once: a crowd walk
+ * with a row from each of its walkers on the local link, any other walk with one row.
+ */
+export function doneWalkKs(cell, rows) {
+  const crowd = cell.part === 'crowd' || cell.protocol === 'crowd';
+  const want = crowd ? CROWD_HONEST - cell.jittery : 1;
+  const walkersOf = new Map();
+  for (const r of rows) {
+    if (r.cell !== cell.cellId || r.warmup) continue;
+    const walkers = walkersOf.get(r.walk_k) ?? new Set();
+    walkers.add(crowd ? r.walker : null);
+    walkersOf.set(r.walk_k, walkers);
+  }
+  return [...walkersOf].filter(([, walkers]) => walkers.size >= want).map(([k]) => k);
+}
+
+/** Whether a stopped lane refuses `cell`: a solo cell runs on every lane's CPUs, not the lane's. */
+export function laneStopRefuses(cell, stoppedLanes) {
+  return cell.solo !== true && stoppedLanes.has(cell.lane);
+}
+
 /** A cell is stalled at twice its planned duration. */
 export function cellDeadlineMs(cell, timings) {
   return 2 * cellSeconds(cell, timings) * 1000;
@@ -247,10 +270,11 @@ export function progressLine({ done, failed, total, walksDone, elapsedMs, projec
 
 /**
  * Whether a lane's last three finished cells all failed or stalled, in more than one arm: a fault
- * of the lane fails every arm, and one arm's failures are that arm's finding, not the lane's.
+ * of the lane fails every arm, and one arm's failures are that arm's finding, not the lane's. A
+ * solo cell's end (`solo: true`) is left out: it ran on every lane's CPUs.
  */
 export function breaker(history, lane) {
-  const last = history.filter((h) => h.lane === lane).slice(-3);
+  const last = history.filter((h) => h.lane === lane && h.solo !== true).slice(-3);
   return (
     last.length === 3 &&
     last.every((h) => h.state !== 'done') &&

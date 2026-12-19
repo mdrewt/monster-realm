@@ -23,7 +23,9 @@ import {
   crowdWalks,
   fired,
   HOSTILE_START,
+  hostileLine,
   keyTrace,
+  writeCrowdWalk,
 } from './crowd.mjs';
 import {
   burstColumns,
@@ -63,6 +65,7 @@ import {
   attributeStands,
   characterChanges,
   checkReplay,
+  createDownlinkLog,
   decodeClientFrames,
   decodeServerFrame,
   moveCall,
@@ -364,6 +367,19 @@ function plannedWalks(zone) {
   return planWalks({ zone, seedParts: ['calib'], count: cell.walks, warmups: WARMUPS });
 }
 
+/**
+ * B's message log of this cell, appended to `ws/<cell>.jsonl` a line a walk; a frame that does not
+ * decode is noted.
+ */
+function downlinkLog() {
+  mkdirSync(join(runDir, 'ws'), { recursive: true });
+  const file = join(runDir, 'ws', `${cell.cellId}.jsonl`);
+  return createDownlinkLog({
+    append: (text) => appendFileSync(file, text),
+    onError: (e) => note(`a server frame to B did not decode: ${e.message}`),
+  });
+}
+
 /** How long before the walk's start, at the earliest, a crowd walker's first keydown goes. */
 const CROWD_LEAD_MS = 400;
 
@@ -384,7 +400,8 @@ const p99 = (list) => (list.length === 0 ? null : percentile(list, 99));
  * fifteen scripted honest walkers, 1 or 3 of them on their own 40–120 ms uplinks, and the hostile
  * walker flooding on its 20–400 ms uplink. A walk starts every honest walker at rest on its route's
  * start, facing its way, and runs each one's key trace from its own offset while the hostile
- * walker floods; it writes a row for each honest walker on the local link.
+ * walker floods; it writes a row for each honest walker on the local link, the walk's rows in one
+ * write, and B's message log, as the two-page cell does.
  */
 async function crowdCell({ todo, launch, viteUrl, zones }) {
   const roster = crowdRoster({ jittery: cell.jittery });
@@ -404,11 +421,19 @@ async function crowdCell({ todo, launch, viteUrl, zones }) {
   const frameMs = (1000 / 60) * everyN;
   const browser = await launch();
   const walkers = new Map();
+  // The walkers' frames that did not decode; B's are counted by its log.
   let decodeErrors = 0;
+  const bLog = downlinkLog();
   const loopLate = [];
   let result = 'done';
   try {
-    const b = await openPage(browser, bLink, { viteUrl, hostWs: spec.hostWs, everyN, name: 'B' });
+    const b = await openPage(browser, bLink, {
+      viteUrl,
+      hostWs: spec.hostWs,
+      everyN,
+      name: 'B',
+      onDownlink: bLog.onDownlink,
+    });
     const B = b.page;
     await atRest(B);
     for (let i = 0; i < 8 && (await B.evaluate(inPage.readState)).zone !== ZONE_ID; i += 1) {
@@ -529,8 +554,17 @@ async function crowdCell({ todo, launch, viteUrl, zones }) {
       loopLate.push(...walkLate);
       decodeErrors += flood.decode_errors + recs.reduce((n, r) => n + r.decode_errors, 0);
 
-      const lines = [];
-      for (const [i, r] of honest.entries()) {
+      bLog.decodeKept(nodeSkew);
+      bLog.writeWalk({
+        cell: cell.cellId,
+        walk_k: k,
+        attempt: spec.attempt,
+        warmup,
+        walk_from_ms: startedAt,
+      });
+
+      // Each honest walker's walk on one wall clock: its frames line, and what its row is built from.
+      const walked = honest.map((r, i) => {
         const { w } = walkers.get(r.walker);
         const rec = recs[i];
         const { walk } = plan[i];
@@ -552,7 +586,7 @@ async function crowdCell({ todo, launch, viteUrl, zones }) {
           rec.end.zoneId !== ZONE_ID ||
           endIdx !== walk.steps ||
           framesB.length === 0;
-        lines.push({
+        const line = {
           walker: r.walker,
           link: r.link,
           entity_id: id,
@@ -567,8 +601,11 @@ async function crowdCell({ todo, launch, viteUrl, zones }) {
           frame_late_p99_ms: p99(rec.frame_late_ms),
           frames_b: framesB,
           missing_b: recB.missing[id],
-        });
-        if (r.link !== 'local') continue;
+        };
+        return { walk, framesB, keydown, keys, sends, endIdx, offPlan, line };
+      });
+      const rowOf = (r, rec, i) => {
+        const { walk, framesB, keydown, keys, sends, endIdx, offPlan } = walked[i];
         const m =
           framesB.length === 0
             ? {}
@@ -581,7 +618,7 @@ async function crowdCell({ todo, launch, viteUrl, zones }) {
                 tilePx: TILE_PX,
                 frameMs,
               });
-        const row = {
+        return {
           ...nulls,
           run_id: spec.runId,
           stage: cell.stage,
@@ -641,8 +678,17 @@ async function crowdCell({ todo, launch, viteUrl, zones }) {
           refusals: rec.refusals,
           walker: r.walker,
         };
-        appendFileSync(join(runDir, 'rows.jsonl'), encodeRow(row));
-      }
+      };
+      // The walk's rows go in one write once every row is built; a resume counts a walk done only
+      // with all of them (doneWalkKs).
+      writeCrowdWalk({
+        roster,
+        recs,
+        rowOf,
+        encode: encodeRow,
+        append: (text) => appendFileSync(join(runDir, 'rows.jsonl'), text),
+      });
+      const hostileId = walkers.get(hostile.walker).w.entityId;
       appendFileSync(
         join(runDir, 'frames', `${cell.cellId}.jsonl`),
         `${JSON.stringify({
@@ -650,17 +696,15 @@ async function crowdCell({ todo, launch, viteUrl, zones }) {
           walk_k: k,
           attempt: spec.attempt,
           warmup,
-          walkers: lines,
-          hostile: {
+          walkers: walked.map((x) => x.line),
+          hostile: hostileLine({
             walker: hostile.walker,
             link: hostile.link,
-            entity_id: walkers.get(hostile.walker).w.entityId,
-            sends_n: flood.sends.length,
-            refusals: flood.refusals,
-            decode_errors: flood.decode_errors,
-            frames_b: recB.frames[walkers.get(hostile.walker).w.entityId].length,
-            missing_b: recB.missing[walkers.get(hostile.walker).w.entityId],
-          },
+            entity_id: hostileId,
+            flood,
+            frames_b: recB.frames[hostileId].length,
+            missing_b: recB.missing[hostileId],
+          }),
           // The walkers' frames that did not decode, the hostile walker's included.
           decode_errors: flood.decode_errors + recs.reduce((n, r) => n + r.decode_errors, 0),
           loop_late_p99_ms: p99(walkLate),
@@ -675,7 +719,7 @@ async function crowdCell({ todo, launch, viteUrl, zones }) {
       JSON.stringify({
         build: b.build,
         linkSeed: null,
-        wsDecodeErrors: decodeErrors,
+        wsDecodeErrors: decodeErrors + bLog.decodeErrors,
         telemetry: { otlpEndpointEnv: null, requestsOffOrigin: b.counts.offOrigin },
         crowd: {
           joins: walkers.size,
@@ -921,30 +965,11 @@ async function main() {
   try {
     const everyN = cell.rateHz === 30 ? 2 : 1;
     const opts = { viteUrl: vite.url, hostWs: spec.hostWs, everyN };
-    // B's message log: each server frame's character changes as the down lane delivers it.
-    // Kept as it is delivered and decoded after the walk, so the delivery waits for nothing; put
-    // on the wall clock with the walk's own skew, as the frames of its pages are.
-    const changes = [];
-    let frames = [];
+    // B's message log of the cell, `ws/<cell>.jsonl`; A's frames and the scripted walker's that
+    // did not decode are counted here.
+    const bLog = downlinkLog();
+    const { changes, onDownlink } = bLog;
     let decodeErrors = 0;
-    let lineDecodeErrors = 0;
-    const onDownlink = (message, atMs) => {
-      if (typeof message !== 'string') frames.push([message, atMs]);
-    };
-    const decodeFrames = (skew) => {
-      for (const [message, atMs] of frames) {
-        try {
-          changes.push(...characterChanges(decodeServerFrame(message), atMs + skew));
-        } catch (e) {
-          decodeErrors += 1;
-          lineDecodeErrors += 1;
-          note(`a server frame to B did not decode: ${e.message}`);
-        }
-      }
-      frames = [];
-    };
-    let logged = 0;
-    mkdirSync(join(runDir, 'ws'), { recursive: true });
     // A's message log: the frames A sends and is sent, kept as they pass and decoded after the
     // walk, but for the countdown hint of A's own row, which priming reads as it arrives.
     const aSent = [];
@@ -1377,7 +1402,7 @@ async function main() {
       // B's message log of the walk, B's clock replayed over it, and B's stands by cause.
       const walkFrom = startedAt;
       const walkTo = framesB.length === 0 ? walkFrom : framesB[framesB.length - 1][0];
-      decodeFrames(nodeSkew);
+      bLog.decodeKept(nodeSkew);
       const history = changes.filter(
         (c) => c.recv_ms >= walkFrom - REPLAY_HISTORY_MS && c.recv_ms <= walkTo,
       );
@@ -1424,36 +1449,13 @@ async function main() {
               ),
               steps,
             });
-      // Every change since the walk before's line: the lines together are B's log of the cell up
-      // to its last walk written.
-      appendFileSync(
-        join(runDir, 'ws', `${cell.cellId}.jsonl`),
-        `${JSON.stringify({
-          cell: cell.cellId,
-          walk_k: walk.k,
-          attempt: spec.attempt,
-          warmup: walk.warmup,
-          walk_from_ms: walkFrom,
-          decode_errors: lineDecodeErrors,
-          changes: changes
-            .slice(logged)
-            .map((c) => [
-              c.recv_ms,
-              c.kind,
-              c.from_zone,
-              c.row.entity_id,
-              c.row.zone_id,
-              c.row.tile_x,
-              c.row.tile_y,
-              c.row.action,
-              c.row.move_started_at_ms,
-              c.row.written_at_ms,
-              c.row.held,
-            ]),
-        })}\n`,
-      );
-      logged = changes.length;
-      lineDecodeErrors = 0;
+      bLog.writeWalk({
+        cell: cell.cellId,
+        walk_k: walk.k,
+        attempt: spec.attempt,
+        warmup: walk.warmup,
+        walk_from_ms: walkFrom,
+      });
       const tileTimes = ownTileTimes({
         walk: measured.walk,
         framesA,
@@ -1568,7 +1570,7 @@ async function main() {
       JSON.stringify({
         build: a.build,
         linkSeed: link.described.seed,
-        wsDecodeErrors: decodeErrors,
+        wsDecodeErrors: decodeErrors + bLog.decodeErrors,
         telemetry: {
           otlpEndpointEnv: null,
           requestsOffOrigin: a.counts.offOrigin + b.counts.offOrigin,

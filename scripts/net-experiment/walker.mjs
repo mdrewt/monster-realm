@@ -39,24 +39,39 @@ export function sendKind(call) {
   return null;
 }
 
-// game-core/src/world.rs: a step's and a turn's duration, how late a step that continues a step
-// is still dated at the previous end, and the span over which a held step's back-dating tapers.
-const STEP_MS = 200;
-const TURN_MS = 150;
-const ALLOW_MS = 50;
-const LATE_STEP_SPAN_MS = STEP_MS;
-// client/src/prediction/heldKeys.ts and client/src/shell/movement.ts: how long a direction is
-// held before the frame loop continues it, the caps on unsettled calls, and how long a press
-// that could not go is kept.
-const HOLD_COMMIT_MS = 150;
-const UNSETTLED_STEP_CAP = 2;
-const UNSETTLED_INPUT_CAP = 3;
+/**
+ * The game's and the browser client's constants the honest sender restates, the same in every
+ * arm's build. game-core/src/world.rs: a step's and a turn's duration, how late a step that
+ * continues a step is still dated at the previous end, and the span over which a held step's
+ * back-dating tapers. client/src/prediction/heldKeys.ts and client/src/shell/movement.ts: how
+ * long a direction is held before the frame loop continues it, the caps on unsettled calls, and
+ * how long a press that could not go is kept.
+ */
+export const HONEST_SENDER_CONSTANTS = Object.freeze({
+  STEP_MS: 200,
+  TURN_MS: 150,
+  ALLOW_MS: 50,
+  LATE_STEP_SPAN_MS: 200,
+  HOLD_COMMIT_MS: 150,
+  UNSETTLED_STEP_CAP: 2,
+  UNSETTLED_INPUT_CAP: 3,
+  KEPT_PRESS_TTL_MS: 2_000,
+});
+const {
+  STEP_MS,
+  TURN_MS,
+  ALLOW_MS,
+  LATE_STEP_SPAN_MS,
+  HOLD_COMMIT_MS,
+  UNSETTLED_STEP_CAP,
+  UNSETTLED_INPUT_CAP,
+  KEPT_PRESS_TTL_MS,
+} = HONEST_SENDER_CONSTANTS;
 /**
  * A page's own work in a frame before a key change that falls on the frame is handled: at least
  * 1 ms, so the change's whole-millisecond date is after the frame's start, as in a browser.
  */
 const FRAME_WORK_MS = 1;
-const KEPT_PRESS_TTL_MS = 2_000;
 /** The frame rates an honest walker runs at. */
 const HONEST_RATES = [60, 30];
 
@@ -185,6 +200,52 @@ export function createHonestSender({ arm, rate_hz, t0, facing, turnMs = TURN_MS 
 }
 
 /**
+ * Runs key trace `keys` ({ at_ms, key, down } from the first keydown) through `sender` on frames
+ * at `rate_hz` from `t0`, on the clock `now` with the timer `sleep(ms)`, and hands each list of
+ * sends the sender answers to `dispatch`. Frame n is due at t0 + n·1000/rate_hz and is dated at
+ * that time (or at the key change before it, when that was handled later), as a page's frame
+ * reads the clock once at its start. Key change i is due a frame's work after its
+ * time from the first keydown, and never within a frame's work of the frame it falls on, as a
+ * page handles a key change after the frame's work; it is dated when it is handled. A timer that
+ * wakes early is waited on again: nothing runs before it is due. Ends after the last event due a
+ * step after the last key change. Answers when each key change was handled (`keys_at`) and how
+ * late each frame ran (`frame_late_ms`).
+ */
+export async function runKeyFrames({ keys, t0, rate_hz, sender, dispatch, now, sleep: wait }) {
+  const period = 1000 / rate_hz;
+  const endAt = t0 + FRAME_WORK_MS + keys[keys.length - 1].at_ms + STEP_MS;
+  const keyDue = (atMs) => {
+    const at = t0 + FRAME_WORK_MS + atMs;
+    const frame = t0 + Math.floor((at - t0) / period + 1e-9) * period;
+    return Math.max(at, frame + FRAME_WORK_MS);
+  };
+  const frame_late_ms = [];
+  const keys_at = [];
+  let lastKeyAt = Number.NEGATIVE_INFINITY;
+  let i = 0;
+  for (let n = 0; ; ) {
+    const frameAt = t0 + n * period;
+    const keyAt = i < keys.length ? keyDue(keys[i].at_ms) : Number.POSITIVE_INFINITY;
+    const due = Math.min(frameAt, keyAt);
+    if (due > endAt) break;
+    for (let left = due - now(); left > 0; left = due - now()) await wait(left);
+    const t = now();
+    if (keyAt < frameAt) {
+      const at = Math.max(t, keyAt);
+      lastKeyAt = at;
+      keys_at.push({ at, key: keys[i].key, down: keys[i].down });
+      dispatch(sender.key(at, keys[i].key, keys[i].down));
+      i += 1;
+    } else {
+      frame_late_ms.push(t - frameAt);
+      dispatch(sender.frame(Math.max(frameAt, lastKeyAt)));
+      n += 1;
+    }
+  }
+  return { keys_at, frame_late_ms };
+}
+
+/**
  * The hostile flood from `t0` for `durationMs`: a Step every `gapMs`, its seq one above the last
  * (the seq guard refuses no higher seq), alternating East and West so every step the server takes
  * changes direction; the server's bucket and its too-early check refuse the rest.
@@ -203,6 +264,15 @@ export function hostileSchedule({ t0, durationMs, gapMs = 20 }) {
     });
   }
   return out;
+}
+
+/**
+ * The most a message waits on `link`, up and down: a drawn link's top delay each way, 0 for a
+ * link with no drawn range.
+ */
+function linkMaxDelayMs(link) {
+  const range = link.described?.kind === 'uniform' ? link.described.range : null;
+  return range === null ? 0 : 2 * range[1];
 }
 
 /**
@@ -332,20 +402,23 @@ async function openSocket({ url, nameOrAddress, wsProtocol, authToken, connectio
 /**
  * A scripted walker of arm `arm` ({ name, clientDir }) on the cell's `link`, as page `walker`.
  * Resolves once it has joined and holds its rows; `goTo(zoneId, tile)` walks it there one
- * settled step at a time and `face(dir)` turns it there; `prime({ grass, quiet, cost,
- * inputsBeforeEffect })` steps on and off a grass tile until the next grass step starts a battle.
- * In `burst` mode `burst()` sends the route's 8 steps 20 ms apart, and `stop()` disconnects and
- * resolves to the burst's sends (each timed as it entered the up lane), its refusals by the
- * error the server named, the walker's move events from the burst on, and how many of its frames
- * did not decode (`decode_errors`), which it skips. In `honest` mode `walk({ startAt })` runs the
- * key trace `keys` from `startAt` (now when not given) through its arm's client's sender
- * (`createHonestSender`) on frames at `rate_hz` from the trace's first keydown, and resolves, once
- * the walker is at rest, to the same record of the walk with each send's `dir`, `seq` and
- * `slide_end_ms`, the first keydown's time (`keydown_at`), each key change's (`keys_at`), how
- * late each frame ran (`frame_late_ms`) and where it stands (`end`); `keys` given to `walk` stand
- * in for the walker's own. In `hostile` mode `flood({ startAt })` sends
- * `hostileSchedule` for `durationMs` (or the duration given to `flood`) and resolves to the
- * flood's record.
+ * settled step at a time and `face(dir)` turns it there, each then sending the release, as a
+ * browser lets go of its key, and waiting until the server holds no direction for it;
+ * `prime({ grass, quiet, cost, inputsBeforeEffect })` steps on and off a grass tile until the
+ * next grass step starts a battle. In `burst` mode `burst()` sends the route's 8 steps 20 ms
+ * apart. In `honest` mode `walk({ startAt })` runs the key trace `keys` from `startAt` (now when
+ * not given) through its arm's client's sender (`createHonestSender`) on frames at `rate_hz` from
+ * the trace's first keydown (`runKeyFrames`), and resolves, once the walker is at rest, to the
+ * record of the walk (below) with each send's `dir`, `seq` and `slide_end_ms`, the first
+ * keydown's time (`keydown_at`), each key change's (`keys_at`), how late each frame ran
+ * (`frame_late_ms`) and where it stands (`end`); `keys` given to `walk` stand in for the walker's
+ * own. In `hostile` mode `flood({ startAt })` sends `hostileSchedule` for `durationMs` (or the
+ * duration given to `flood`) and resolves, once every send is answered or the link's longest
+ * delay and half the settle bound have passed, to the flood's record with each send's `dir` and
+ * `seq`. A record is the sends from the call on (each timed as it entered the up lane), their
+ * refusals by the error the server named, the walker's move events, and how many of its frames
+ * did not decode (`decode_errors`), which it skips. `stop()` disconnects and resolves to the
+ * record from the last `burst()`, `walk()` or `flood()` on, each send's time and kind only.
  */
 export async function startScriptedWalker({
   arm,
@@ -452,6 +525,12 @@ export async function startScriptedWalker({
       return (c?.ackedSeq ?? 0n) >= mine && c?.action.tag === 'Idle';
     }, 'a step');
   };
+  // A browser lets go of its key after a move: the walker sends the release and waits until the
+  // server holds no direction for it.
+  const release = async () => {
+    conn.reducers.releaseMove({}).catch(() => {});
+    await until(() => own()?.held !== true, 'a release');
+  };
   const at = () => {
     const c = own();
     return { zoneId: c.zoneId, x: c.tileX, y: c.tileY };
@@ -499,7 +578,45 @@ export async function startScriptedWalker({
     dir: move?.input?.dir ?? null,
     seq: move?.seq === undefined ? null : Number(move.seq),
   });
-  let burstFrom = { sent: Number.POSITIVE_INFINITY, heard: Number.POSITIVE_INFINITY };
+  // Where `stop()` records from: the last burst, walk or flood.
+  let lastFrom = { sent: Number.POSITIVE_INFINITY, heard: Number.POSITIVE_INFINITY };
+  // Resolves once every one of `calls` (the enqueue promises of the sends from `from` on) is
+  // answered, its promise settled or its result heard, or after `ms`: the SDK may never settle a
+  // refused call's promise over a delayed link, though its result arrives.
+  const answered = async (calls, from, ms) => {
+    let settled = 0;
+    const settle = () => {
+      settled += 1;
+    };
+    for (const call of calls) call.then(settle, settle);
+    const ids = new Set();
+    const heard = new Set();
+    let sentAt = from.sent;
+    let heardAt = from.heard;
+    const resultsIn = () => {
+      for (; sentAt < sent.length; sentAt += 1) {
+        try {
+          for (const m of decodeClientFrames(sent[sentAt].bytes))
+            if (m.kind === 'CallReducer' && m.reducer === 'enqueue_move') ids.add(m.request_id);
+        } catch {
+          // Counted when the record is decoded.
+        }
+      }
+      for (; heardAt < received.length; heardAt += 1) {
+        try {
+          for (const r of reducerResults(decodeServerFrame(received[heardAt].bytes)))
+            heard.add(r.request_id);
+        } catch {
+          // Counted when the record is decoded.
+        }
+      }
+      return ids.size >= calls.length && [...ids].every((id) => heard.has(id));
+    };
+    const deadline = performance.now() + ms;
+    while (settled < calls.length && !resultsIn() && performance.now() < deadline) {
+      await sleep(10);
+    }
+  };
 
   return {
     entityId: entityId.toString(),
@@ -518,7 +635,10 @@ export async function startScriptedWalker({
               : 'South'
             : firstStep(zones[here.zoneId], here, DOOR_TILE);
         } else dir = firstStep(zones[zoneId], here, tile);
-        if (dir === null) return n;
+        if (dir === null) {
+          if (n > 0) await release();
+          return n;
+        }
         await step(dir);
       }
       throw new Error(`the walker did not reach (${tile.x}, ${tile.y}) in zone ${zoneId}`);
@@ -532,6 +652,7 @@ export async function startScriptedWalker({
         const c = own();
         return (c?.ackedSeq ?? 0n) >= mine && c?.action.tag === 'Idle' && facingOf(c) === dir;
       }, 'a turn');
+      await release();
       return 1;
     },
     async prime({ grass, quiet, cost, inputsBeforeEffect }) {
@@ -545,7 +666,7 @@ export async function startScriptedWalker({
     },
     async burst() {
       const dir = path.legs[0].dir;
-      burstFrom = mark();
+      lastFrom = mark();
       const sends = burstSchedule({ t0: performance.now() + 50 }).map(async (t) => {
         await sleep(Math.max(0, t - performance.now()));
         seq += 1n;
@@ -558,6 +679,7 @@ export async function startScriptedWalker({
       const badKeys = keysRefusal(trace);
       if (badKeys !== null) throw new Error(badKeys);
       const from = mark();
+      lastFrom = from;
       const t0 = startAt ?? performance.now();
       const sender = createHonestSender({ arm: arm.name, rate_hz, t0, facing: facingOf(own()) });
       const base = seq;
@@ -577,43 +699,15 @@ export async function startScriptedWalker({
           enqueue(s.kind === 'step' ? 'Step' : 'Face', s.dir, wire).then(settle, settle);
         }
       };
-      // Frames on the rate's grid from the first keydown, each reading its own start on the
-      // clock, as a page's frame reads it once at its start. The first key change is handled a
-      // frame's work after frame 0, as a page handles one after the frame's work, and each later
-      // one at its time from it, but never within a frame's work of the frame it falls on.
-      const period = 1000 / rate_hz;
-      const endAt = t0 + FRAME_WORK_MS + trace[trace.length - 1].at_ms + STEP_MS;
-      const keyDue = (atMs) => {
-        const at = t0 + FRAME_WORK_MS + atMs;
-        const frame = t0 + Math.floor((at - t0) / period + 1e-9) * period;
-        return Math.max(at, frame + FRAME_WORK_MS);
-      };
-      const frameLate = [];
-      const keysAt = [];
-      let lastKeyAt = Number.NEGATIVE_INFINITY;
-      let i = 0;
-      for (let n = 0; ; ) {
-        const frameAt = t0 + n * period;
-        const keyAt = i < trace.length ? keyDue(trace[i].at_ms) : Number.POSITIVE_INFINITY;
-        const due = Math.min(frameAt, keyAt);
-        if (due > endAt) break;
-        const wait = due - performance.now();
-        if (wait > 0) await sleep(wait);
-        const now = performance.now();
-        if (keyAt < frameAt) {
-          // A timer can fire a fraction of a millisecond early: the key is handled no earlier
-          // than it is due, after the frame before it.
-          const at = Math.max(now, keyAt);
-          lastKeyAt = at;
-          keysAt.push({ at, key: trace[i].key, down: trace[i].down });
-          dispatch(sender.key(at, trace[i].key, trace[i].down));
-          i += 1;
-        } else {
-          frameLate.push(now - frameAt);
-          dispatch(sender.frame(Math.max(frameAt, lastKeyAt)));
-          n += 1;
-        }
-      }
+      const { keys_at: keysAt, frame_late_ms: frameLate } = await runKeyFrames({
+        keys: trace,
+        t0,
+        rate_hz,
+        sender,
+        dispatch,
+        now: () => performance.now(),
+        sleep,
+      });
       // At rest: the last slot ended and the server holds the walker idle (bounded, not refused:
       // a walker that never rests is recorded where it stands).
       const restBy = performance.now() + SETTLE_MS;
@@ -637,17 +731,23 @@ export async function startScriptedWalker({
     },
     async flood({ startAt, durationMs: ms = durationMs } = {}) {
       const from = mark();
+      lastFrom = from;
       const base = seq;
+      const calls = [];
       for (const s of hostileSchedule({ t0: startAt ?? performance.now(), durationMs: ms })) {
         await sleep(Math.max(0, s.at_ms - performance.now()));
         seq = base + BigInt(s.seq);
-        enqueue(s.input, s.dir, seq).catch(() => {});
+        const call = enqueue(s.input, s.dir, seq);
+        call.catch(() => {});
+        calls.push(call);
       }
+      // The record waits for the answers, so its refusals count every send.
+      await answered(calls, from, linkMaxDelayMs(link) + SETTLE_MS / 2);
       return recordSince(from, withDir);
     },
     async stop() {
       conn.disconnect();
-      return recordSince(burstFrom, ({ at_ms, kind }) => ({ at_ms, kind }));
+      return recordSince(lastFrom, ({ at_ms, kind }) => ({ at_ms, kind }));
     },
   };
 }

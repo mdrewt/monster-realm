@@ -2,8 +2,9 @@
 // decoded outside the page so a frozen build needs no hook; the watcher's clock replayed over
 // them; and each excess stand-still attributed to the server's dating or to late data. A's
 // message log is read the same way: its move events, its reducer results and the calls it sent.
-// Pure: bytes and times in, rows and labels out. The layout is the spacetimedb 2.16.1 client
-// protocol (BSATN, little-endian), as its TypeScript SDK writes it.
+// Pure: bytes and times in, rows and labels out, B's log lines to the writer it is handed. The
+// layout is the spacetimedb 2.16.1 client protocol (BSATN, little-endian), as its TypeScript SDK
+// writes it.
 import { brotliDecompressSync, gunzipSync } from 'node:zlib';
 
 const MESSAGE_KINDS = [
@@ -420,6 +421,75 @@ export function characterChanges(messages, recvMs) {
     }
   }
   return out;
+}
+
+/**
+ * B's message log: each server frame `onDownlink(message, atMs)` hands it (a text frame is not
+ * kept), kept as the down lane delivers it and decoded by `decodeKept(skew)` after the walk, so
+ * the delivery waits for nothing, its changes on the wall clock with the walk's own skew. A frame
+ * that does not decode is skipped, counted and handed to `onError`. `changes` holds every change
+ * decoded; `writeWalk(meta)` appends one line (`meta`, the line's decode errors and the changes
+ * decoded since the line before) to `append`, so the lines together are B's log up to the last
+ * walk written.
+ */
+export function createDownlinkLog({
+  append,
+  decode = (bytes, atMs) => characterChanges(decodeServerFrame(bytes), atMs),
+  onError = () => {},
+}) {
+  const changes = [];
+  let kept = [];
+  let logged = 0;
+  let lineErrors = 0;
+  const log = {
+    changes,
+    decodeErrors: 0,
+    onDownlink(message, atMs) {
+      if (typeof message !== 'string') kept.push([message, atMs]);
+    },
+    decodeKept(skew) {
+      for (const [message, atMs] of kept) {
+        try {
+          changes.push(...decode(message, atMs + skew));
+        } catch (e) {
+          log.decodeErrors += 1;
+          lineErrors += 1;
+          onError(e);
+        }
+      }
+      kept = [];
+    },
+    writeWalk({ cell, walk_k, attempt, warmup, walk_from_ms }) {
+      append(
+        `${JSON.stringify({
+          cell,
+          walk_k,
+          attempt,
+          warmup,
+          walk_from_ms,
+          decode_errors: lineErrors,
+          changes: changes
+            .slice(logged)
+            .map((c) => [
+              c.recv_ms,
+              c.kind,
+              c.from_zone,
+              c.row.entity_id,
+              c.row.zone_id,
+              c.row.tile_x,
+              c.row.tile_y,
+              c.row.action,
+              c.row.move_started_at_ms,
+              c.row.written_at_ms,
+              c.row.held,
+            ]),
+        })}\n`,
+      );
+      logged = changes.length;
+      lineErrors = 0;
+    },
+  };
+  return log;
 }
 
 /**

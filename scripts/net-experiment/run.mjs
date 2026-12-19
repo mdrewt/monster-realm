@@ -24,6 +24,7 @@ import { availableParallelism, cpus, homedir, loadavg, release, totalmem } from 
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
+import { dryRunCrowdChecks } from './crowd.mjs';
 import {
   estimateDiskBytes,
   FLOOR_TEXT,
@@ -40,9 +41,11 @@ import {
   cellDeadlineMs,
   chooseLanes,
   DOOR_KINDS,
+  doneWalkKs,
   ENCOUNTER_KINDS,
   kindWalkIndex,
   laneDatabase,
+  laneStopRefuses,
   nightCells,
   nightGroups,
   pendingCells,
@@ -207,7 +210,8 @@ class Night {
     this.history = [];
     this.stoppedLanes = new Set();
     this.running = new Map();
-    this.planned = new Set();
+    // The cells this start has planned, by id.
+    this.planned = new Map();
     this.host = null;
     this.remainingS = 0;
     this.lastCpu = null;
@@ -592,7 +596,11 @@ class Night {
     const done = states.filter((st) => st === 'done').length;
     const failed = states.filter((st) => st === 'failed' || st === 'stalled').length;
     const total = this.planned.size;
-    const walksDone = countedWalks(this.rows());
+    const rows = this.rows();
+    const walksDone = [...this.planned.values()].reduce(
+      (n, cell) => n + doneWalkKs(cell, rows).length,
+      0,
+    );
     const lanes = [...this.running.values()].map((r) => {
       const st = readJson(this.path('cells', `${r.cell.cellId}.status.json`), {});
       return {
@@ -638,11 +646,6 @@ class Night {
     if (refused !== null) throw new Error(`${refused} at ${this.dir}`);
   }
 
-  /** The counted walks a cell already has a row for. */
-  doneKs(cellId, rows) {
-    return rows.filter((r) => r.cell === cellId && !r.warmup).map((r) => r.walk_k);
-  }
-
   /**
    * Runs slots one after another. `slotList` holds cells with their slot and lane; `cpuOf(lane)`
    * the lane's CPUs. Answers 'done' or 'stopped'.
@@ -650,7 +653,7 @@ class Night {
   async runSlots(slotList, { cpuOf, soloCpus, timings }) {
     const rows = this.rows();
     const ends = this.cellLines().filter((l) => l.event === 'end');
-    const doneOf = (c) => new Set(this.doneKs(c.cellId, rows)).size;
+    const doneOf = (c) => doneWalkKs(c, rows).length;
     const skip = new Set();
     for (const slot of slotList) {
       for (const cell of slot) {
@@ -705,7 +708,7 @@ class Night {
     for (const cell of slot) {
       const attempt = starts.filter((l) => l.cellId === cell.cellId).length + 1;
       const log = this.path('logs', `${cell.cellId}.log`);
-      if (this.stoppedLanes.has(cell.lane)) {
+      if (laneStopRefuses(cell, this.stoppedLanes)) {
         this.cellLine({
           event: 'end',
           cellId: cell.cellId,
@@ -730,7 +733,7 @@ class Night {
         runDir: this.dir,
         runId: this.runId,
         attempt,
-        doneKs: this.doneKs(cell.cellId, allRows),
+        doneKs: doneWalkKs(cell, allRows),
         vitePort,
         viteCacheDir: this.path('vite-cache', `lane-${cell.lane}-${cell.build}`),
         hostWs: `ws://127.0.0.1:${HOST_PORT}`,
@@ -837,7 +840,14 @@ class Night {
         });
         if (state !== 'done')
           this.log(`cell ${r.cell.cellId} ${state}: ${error ?? 'ended at STOP'} (${r.log})`);
-        if (state !== 'stopped') this.history.push({ lane: r.cell.lane, arm: r.cell.arm, state });
+        if (state !== 'stopped') {
+          this.history.push({
+            lane: r.cell.lane,
+            arm: r.cell.arm,
+            state,
+            solo: r.cell.solo === true,
+          });
+        }
         if (breaker(this.history, r.cell.lane) && !this.stoppedLanes.has(r.cell.lane)) {
           this.stoppedLanes.add(r.cell.lane);
           this.log(`lane ${r.cell.lane} stopped after three failures in a row`);
@@ -929,14 +939,14 @@ async function calibrate(night, manifest, timings) {
   const runs = counts.map((lanes, run) =>
     Array.from({ length: lanes }, (_, lane) => cellOf(run, lanes, lane)),
   );
-  for (const c of runs.flat()) night.planned.add(c.cellId);
+  for (const c of runs.flat()) night.planned.set(c.cellId, c);
   const began = Date.now();
   const cpu = pinning(Math.max(...counts), cpuIds()).lanes;
   const outcome = await night.runSlots(runs, { cpuOf: (lane) => cpu[lane], timings });
   if (outcome !== 'done') return null;
   const rows = night.rows();
   const of = (cells) => rows.filter((r) => cells.some((c) => c.cellId === r.cell));
-  const whole = (cells) => cells.every((c) => new Set(night.doneKs(c.cellId, rows)).size >= walks);
+  const whole = (cells) => cells.every((c) => doneWalkKs(c, rows).length >= walks);
   const report = runs.map((cells, run) => ({
     lanes: counts[run],
     complete: whole(cells),
@@ -979,10 +989,13 @@ async function runPlan(night, manifest, timings) {
     const calibrating = flags.lanes === undefined && !existsSync(night.path('calibration.json'));
     const calibrationCells = calibrating ? CALIBRATION_COUNTS.reduce((s, n) => s + n, 0) : 0;
     const fitLanes = Number(flags.lanes ?? 1);
+    const crowd = cells.filter((c) => c.part === 'crowd');
     night.refuseUnlessFits(
       estimateDiskBytes({
         walks: cells.reduce((s, c) => s + c.walks, 0) + calibrationCells * CALIBRATION_WALKS,
         cells: cells.length + calibrationCells,
+        crowdWalks: crowd.reduce((s, c) => s + c.walks, 0),
+        crowdCells: crowd.length,
         minutes: projectMinutes(groups, fitLanes, timings),
         sidecar: night.sidecarScraping === true,
         databases: Math.max(
@@ -1032,7 +1045,7 @@ async function runPlan(night, manifest, timings) {
     night.log(`the night is projected at ${(minutes / 60).toFixed(1)} h on ${plan.lanes} lanes`);
   }
   const cells = nightCells(plan.groups);
-  for (const c of cells) night.planned.add(c.cellId);
+  for (const c of cells) night.planned.set(c.cellId, c);
   const cpu = pinning(plan.lanes, cpuIds()).lanes;
   return night.runSlots(slots(cells, plan.lanes), {
     cpuOf: (lane) => cpu[lane],
@@ -1164,11 +1177,6 @@ async function runNight() {
 /** A crowd walk writes a row per walker it records: a walk is a cell and a `walk_k`. */
 const walkKey = (r) => `${r.cell}#${r.walk_k}`;
 
-/** The counted walks of a list of rows, a crowd walk once. */
-function countedWalks(rows) {
-  return new Set(rows.filter((r) => !r.warmup).map(walkKey)).size;
-}
-
 /** The walks whose key phases or release point differ between the arms that walked them. */
 function unpairedPhases(rows) {
   const byWalk = new Map();
@@ -1285,20 +1293,24 @@ async function dryRun() {
   const isCrowd = (r) => r.row_key.startsWith('crowd:');
   const walked = night.filter((r) => !isBurst(r) && !isCrowd(r));
   const bursts = night.filter(isBurst);
-  const crowdRows = night.filter(isCrowd);
   const cellOf = new Map(expected.map((c) => [c.cellId, c]));
   // Every walk's frames line; a last line the kill cut short is left out.
   const frameLines = readdirSync(join(dir, 'frames')).flatMap(
     (name) => parseRows(readFileSync(join(dir, 'frames', name), 'utf8')).rows,
   );
   const burstLines = frameLines.filter((l) => Array.isArray(l.sends) && !l.warmup);
-  const crowdLines = frameLines.filter((l) => Array.isArray(l.walkers) && !l.warmup);
-  const crowdCells = expected.filter((c) => c.part === 'crowd');
   const factsOf = (c) => readJson(join(dir, 'cells', `${c.cellId}.facts.json`));
   const effectRows = (test) => night.filter((r) => test(r.row_key));
-  const whole = expected.filter(
-    (c) => new Set(counted.filter((r) => r.cell === c.cellId).map(walkKey)).size === c.walks,
-  );
+  // A crowd walk is whole with a row from each of its walkers on the local link.
+  const whole = expected.filter((c) => doneWalkKs(c, counted).length === c.walks);
+  // The crowd: every walker joined and seen, each counted walk a row for each walker on the local
+  // link, every walker drawn on every frame of B's, and the walkers' event loop on time.
+  const { ok: crowdOk, ...crowd } = dryRunCrowdChecks({
+    cells: expected,
+    rows: night,
+    lines: frameLines,
+    factsOf,
+  });
   const med = (list) =>
     list.length === 0 ? null : [...list].sort((a, b) => a - b)[Math.floor(list.length / 2)];
   // A walk's wall time, once a walk: a crowd walk's rows each carry its walk's.
@@ -1427,42 +1439,7 @@ async function dryRun() {
     refusalsNotObject: night
       .filter((r) => r.refusals === null || typeof r.refusals !== 'object')
       .map((r) => `${r.cell}#${r.walk_k}`),
-    // The crowd: every walker joined and seen, each counted walk a row for each walker on the
-    // local link, every walker drawn on every frame of B's, and the walkers' event loop.
-    crowdJoinsOff: crowdCells
-      .filter((c) => {
-        const f = factsOf(c)?.crowd;
-        return f === undefined || f.joins !== 16 || f.players !== 17;
-      })
-      .map((c) => `${c.cellId}: ${JSON.stringify(factsOf(c)?.crowd ?? null)}`),
-    crowdRowsOff: crowdCells.flatMap((c) => {
-      const want = c.jittery === 1 ? 14 : 12;
-      return [...new Set(crowdRows.filter((r) => r.cell === c.cellId).map((r) => r.walk_k))]
-        .map((k) => [k, crowdRows.filter((r) => r.cell === c.cellId && r.walk_k === k)])
-        .filter(
-          ([, list]) =>
-            list.length !== want ||
-            new Set(list.map((r) => r.walker)).size !== want ||
-            list.some((r) => r.link !== 'local'),
-        )
-        .map(([k, list]) => `${c.cellId}#${k}: ${list.length} rows`);
-    }),
-    crowdOffPlan: crowdRows.filter((r) => r.off_plan).map((r) => `${walkKey(r)}.${r.walker}`),
-    crowdExcessMissing: crowdRows
-      .filter((r) => !r.off_plan && (r.excess_50 === null || r.stop_recoil_runs_3px === null))
-      .map((r) => `${walkKey(r)}.${r.walker}`),
-    crowdWalkersMissing: crowdLines.flatMap((l) =>
-      [...l.walkers, l.hostile]
-        .filter((w) => {
-          const frames = Array.isArray(w.frames_b) ? w.frames_b.length : w.frames_b;
-          return frames === 0 || w.missing_b > 0;
-        })
-        .map((w) => `${l.cell}#${l.walk_k} ${w.walker}: missing ${w.missing_b}`),
-    ),
-    crowdWalkersRecorded: crowdLines.map((l) => l.walkers.length + 1),
-    crowdLoopLateP99Ms: crowdCells.map((c) => factsOf(c)?.crowd?.loopLateP99Ms ?? null),
-    crowdExcessWalks: crowdRows.filter((r) => (r.excess_50 ?? 0) > 0).length,
-    crowdRecoilWalks: crowdRows.filter((r) => (r.stop_recoil_runs_3px ?? 0) > 0).length,
+    ...crowd,
     calibration: readJson(join(dir, 'calibration.json'))?.decision,
     sidecar: manifest.nights.map((n) => n.sidecar.sidecar_ok),
     timings: {
@@ -1510,17 +1487,15 @@ async function dryRun() {
     report.burstSendsNot8.length === 0 &&
     report.burstGapsOff.length === 0 &&
     report.refusalsNotObject.length === 0 &&
-    report.crowdJoinsOff.length === 0 &&
-    report.crowdRowsOff.length === 0 &&
-    report.crowdOffPlan.length === 0 &&
-    report.crowdExcessMissing.length === 0 &&
-    report.crowdWalkersMissing.length === 0;
+    crowdOk;
   console.log(ok ? 'DRY RUN ok' : 'DRY RUN NOT ok');
   process.exitCode = ok ? 0 : 1;
 }
 
 /** Where the honest walker's check keeps its record, committed with the code it checks. */
 const HONEST_RECORD = join(import.meta.dirname, 'honest-check.record.json');
+/** The sources that shape the honest walker's sends: the record keeps each one's sha256. */
+const HONEST_SOURCES = ['walker.mjs'];
 
 /**
  * The honest walker's check (docs/net-experiment.md, "The honest walker's check"): in each arm at
@@ -1575,7 +1550,7 @@ async function honestCheck() {
         lane: 0,
       })),
     ).map((c, slot) => ({ ...c, slot }));
-    for (const c of cells) night.planned.add(c.cellId);
+    for (const c of cells) night.planned.set(c.cellId, c);
     const timings = { walkS: { 'honest-check': 60 }, setupS: 60 };
     await night.runSlots(
       cells.map((c) => [c]),
@@ -1591,6 +1566,14 @@ async function honestCheck() {
       commit: night.sha,
       arms,
       machine: { cpus: availableParallelism(), model: cpus()[0]?.model, kernel: release() },
+      sources: Object.fromEntries(
+        HONEST_SOURCES.map((name) => [
+          name,
+          createHash('sha256')
+            .update(readFileSync(join(import.meta.dirname, name)))
+            .digest('hex'),
+        ]),
+      ),
       entries: entries.map(({ result: _result, ...entry }) => entry),
     };
     writeJson(night.path('honest-check.record.json'), record);

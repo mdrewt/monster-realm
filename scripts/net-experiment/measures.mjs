@@ -437,16 +437,9 @@ export function measureScriptedWalk({
   frameMs,
 }) {
   const m = measureWalk({ walk, keys, framesA: framesB, framesB, stepMs, tilePx, frameMs });
-  const { turnTimes, stopAt } = keyTimes(walk, keys);
-  const px = 1 / tilePx;
-  const list = stands(
-    framesB,
-    progressOf(framesB, legsOf(walk), turnTimes, px),
-    walk.steps,
-    stopAt,
-    px,
-  );
-  const standsMs = list === null ? null : list.map((x) => x.ms);
+  // A walk of under 2 steps has no stands to count.
+  const standsMs =
+    walk.steps < 2 ? null : standsList({ walk, keys, framesB, tilePx }).map((x) => x.ms);
   const excess = (ms) =>
     standsMs === null ? null : scriptedExcess({ stands: standsMs, sends, ms });
   return {
