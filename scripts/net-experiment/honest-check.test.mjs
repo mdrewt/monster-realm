@@ -175,11 +175,15 @@ test("every honest-check entry has its walk's held steps on both sides and both 
 });
 
 // Beyond the spec (z1d.2 bounds each step by the browser's p99 frame interval): the recorded worst
-// gap is held to half a frame at the entry's rate, so a walker a frame off shows here.
-test("every honest-check entry's worst step gap is at most half a frame at its rate [wr261204-z1d.2]", () => {
+// gap is held to one frame plus 1.5 ms at the entry's rate. Not half a frame: 200 ms is a whole
+// number of frames, so the browser's sends sit within about 1 ms of a frame boundary and its
+// sub-millisecond jitter can move a step to the next frame. The fake-clock runKeyFrames tests in
+// walker.test.mjs catch a walker a frame off.
+const FRAME_SLACK_MS = 1.5;
+test("every honest-check entry's worst step gap is at most one frame plus 1.5 ms at its rate [wr261204-z1d.2]", () => {
   for (const e of record().entries) {
     const got = compareHeldSends({ browser: e.browser, walker: e.walker });
-    const half = 1000 / e.rate_hz / 2;
-    assert.ok(got.worst_ms <= half, `${e.arm}@${e.rate_hz}: worst ${got.worst_ms} ms > ${half}`);
+    const bound = 1000 / e.rate_hz + FRAME_SLACK_MS;
+    assert.ok(got.worst_ms <= bound, `${e.arm}@${e.rate_hz}: worst ${got.worst_ms} ms > ${bound}`);
   }
 });

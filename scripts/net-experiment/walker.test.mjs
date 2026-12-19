@@ -1378,9 +1378,11 @@ const releaseFrame = (requestId) =>
 /**
  * A fake world whose walker stands at rest on (3, 7) in zone 1 facing East. Each move call is
  * logged in `world.calls`, sent through the walker's socket as the SDK sends it and applied at
- * once (a Step moves it a tile, a Face turns it); its promise is `answer(call, world)`.
+ * once (a Step moves it a tile, a Face turns it); its promise is `answer(call, world)`. With
+ * `holdClearMs` the row has a `held` flag: true once a move is enqueued, false `holdClearMs` after
+ * the release is sent, never when `holdClearMs` is null.
  */
-function walkingWorld(t, { answer = () => Promise.resolve() } = {}) {
+function walkingWorld(t, { answer = () => Promise.resolve(), holdClearMs } = {}) {
   const me = {
     entityId: ENTITY,
     zoneId: 1,
@@ -1391,6 +1393,8 @@ function walkingWorld(t, { answer = () => Promise.resolve() } = {}) {
     ackedSeq: 0n,
     encounterHint: null,
   };
+  const holds = holdClearMs !== undefined;
+  if (holds) me.held = false;
   let requestId = 0;
   const world = fakeWorld(t, ({ applied }) => applied(), {
     characters: [me],
@@ -1412,6 +1416,7 @@ function walkingWorld(t, { answer = () => Promise.resolve() } = {}) {
         }
         me.facing = call.dir;
         me.ackedSeq = seq;
+        if (holds) me.held = true;
         return answer(call, w);
       },
       releaseMove: () => {
@@ -1419,6 +1424,11 @@ function walkingWorld(t, { answer = () => Promise.resolve() } = {}) {
         const call = { reducer: 'release_move', requestId };
         w.calls.push(call);
         w.linked.send(releaseFrame(requestId));
+        if (holds && holdClearMs !== null) {
+          setTimeout(() => {
+            me.held = false;
+          }, holdClearMs);
+        }
         return answer(call, w);
       },
     }),
@@ -1513,6 +1523,140 @@ test('goTo() sends a release after its last step, so no hold is in force after i
     assert.ok((await handle.goTo(1, { x: 4, y: 7 })) >= 1);
     assert.deepEqual(handle.at(), { zoneId: 1, x: 4, y: 7 });
     endsWithRelease(world.calls, { input: 'Step', dir: 'East' });
+  } finally {
+    await handle.stop();
+  }
+});
+
+/** walker.mjs's SETTLE_MS (not exported): the bound on a settle wait, the release's included. */
+const SETTLE_MS = 5_000;
+/** How long after the release the fake server stops holding a direction. */
+const HOLD_CLEAR_MS = 300;
+
+/** Times `fn()`: its outcome (settleWithin's) and the ms it took. */
+async function timed(fn, ms) {
+  const started = performance.now();
+  const outcome = await settleWithin(fn, ms);
+  return { outcome, elapsed: performance.now() - started };
+}
+
+test('goTo() resolves only once the server holds no direction after its release [wr261204-z1d.1]', {
+  timeout: 30_000,
+}, async (t) => {
+  const { me } = walkingWorld(t, { holdClearMs: HOLD_CLEAR_MS });
+  const handle = await startScriptedWalker(await honestFakeOptions());
+  try {
+    const { outcome, elapsed } = await timed(() => handle.goTo(1, { x: 4, y: 7 }), SETTLE_MS * 2);
+    assert.equal(outcome.status, 'resolved', String(outcome.error));
+    assert.equal(me.held, false);
+    assert.ok(elapsed >= HOLD_CLEAR_MS - 5, `resolved after ${elapsed} ms`);
+  } finally {
+    await handle.stop();
+  }
+});
+
+test('face() resolves only once the server holds no direction after its release [wr261204-z1d.1]', {
+  timeout: 30_000,
+}, async (t) => {
+  const { me } = walkingWorld(t, { holdClearMs: HOLD_CLEAR_MS });
+  const handle = await startScriptedWalker(await honestFakeOptions());
+  try {
+    const { outcome, elapsed } = await timed(() => handle.face('North'), SETTLE_MS * 2);
+    assert.equal(outcome.status, 'resolved', String(outcome.error));
+    assert.equal(outcome.value, 1);
+    assert.equal(me.held, false);
+    assert.ok(elapsed >= HOLD_CLEAR_MS - 5, `resolved after ${elapsed} ms`);
+  } finally {
+    await handle.stop();
+  }
+});
+
+test('goTo() throws "the walker waited for a release" once SETTLE_MS passes with a direction still held [wr261204-z1d.1]', {
+  timeout: 30_000,
+}, async (t) => {
+  walkingWorld(t, { holdClearMs: null });
+  const handle = await startScriptedWalker(await honestFakeOptions());
+  try {
+    const { outcome, elapsed } = await timed(() => handle.goTo(1, { x: 4, y: 7 }), SETTLE_MS * 3);
+    assert.equal(outcome.status, 'rejected');
+    assert.equal(outcome.error.message, 'the walker waited for a release');
+    assert.ok(elapsed >= SETTLE_MS, `rejected after ${elapsed} ms`);
+  } finally {
+    await handle.stop();
+  }
+});
+
+test('face() throws "the walker waited for a release" once SETTLE_MS passes with a direction still held [wr261204-z1d.1]', {
+  timeout: 30_000,
+}, async (t) => {
+  walkingWorld(t, { holdClearMs: null });
+  const handle = await startScriptedWalker(await honestFakeOptions());
+  try {
+    const { outcome, elapsed } = await timed(() => handle.face('North'), SETTLE_MS * 3);
+    assert.equal(outcome.status, 'rejected');
+    assert.equal(outcome.error.message, 'the walker waited for a release');
+    assert.ok(elapsed >= SETTLE_MS, `rejected after ${elapsed} ms`);
+  } finally {
+    await handle.stop();
+  }
+});
+
+/** How long after a flood send the fake server's refusal frame arrives. */
+const REFUSE_AFTER_MS = 300;
+/** An answer that never settles its promise; its refusal arrives as a frame, unless `skip(call)`. */
+const heardOnly =
+  (skip = () => false) =>
+  (call, w) => {
+    if (!skip(call)) {
+      setTimeout(() => {
+        w.socket.onmessage({ data: refusalFrame(call.requestId, 'refused unsettled').buffer });
+      }, REFUSE_AFTER_MS);
+    }
+    return new Promise(() => {});
+  };
+
+test("flood() resolves soon after its last refusal frame though no call's promise settles, every refusal counted [wr261204-z1d.1]", {
+  timeout: 30_000,
+}, async (t) => {
+  walkingWorld(t, { answer: heardOnly() });
+  const handle = await startScriptedWalker(hostileFakeOptions());
+  try {
+    const { outcome, elapsed } = await timed(() => handle.flood(), SETTLE_MS * 2);
+    assert.equal(outcome.status, 'resolved', String(outcome.error));
+    // The last send goes at FLOOD_MS and its refusal REFUSE_AFTER_MS later; the bound is
+    // SETTLE_MS / 2 on a direct link.
+    assert.ok(elapsed >= FLOOD_MS + REFUSE_AFTER_MS - 5, `resolved after ${elapsed} ms`);
+    assert.ok(elapsed < FLOOD_MS + REFUSE_AFTER_MS + 1_000, `resolved after ${elapsed} ms`);
+    assert.deepEqual(outcome.value.refusals, { 'refused unsettled': floodSends() });
+  } finally {
+    await handle.stop();
+  }
+});
+
+test('a flood whose every send is answered in the frames records unanswered_n 0 [wr261204-z1d.1]', {
+  timeout: 30_000,
+}, async (t) => {
+  walkingWorld(t, { answer: heardOnly() });
+  const handle = await startScriptedWalker(hostileFakeOptions());
+  try {
+    const rec = await handle.flood();
+    assert.equal(rec.unanswered_n, 0);
+  } finally {
+    await handle.stop();
+  }
+});
+
+test("a flood send with no result heard by the flood's end is counted in unanswered_n, not as a refusal [wr261204-z1d.1]", {
+  timeout: 30_000,
+}, async (t) => {
+  // The flood's second send (seq 2) is never answered: flood() waits out its bound.
+  walkingWorld(t, { answer: heardOnly((call) => call.seq === 2n) });
+  const handle = await startScriptedWalker(hostileFakeOptions());
+  try {
+    const rec = await handle.flood();
+    assert.equal(rec.sends.filter((s) => s.kind === 'step').length, floodSends());
+    assert.equal(rec.unanswered_n, 1);
+    assert.deepEqual(rec.refusals, { 'refused unsettled': floodSends() - 1 });
   } finally {
     await handle.stop();
   }

@@ -386,6 +386,7 @@ test("the hostile walker's frames line counts its published move events, in all 
     refusals: { 'too early': 2 },
     events: [ev('Move', 1), ev('Move', 2), ev('Turn', 3)],
     decode_errors: 0,
+    unanswered_n: 0,
   };
   const line = crowdModule.hostileLine({
     walker: 'h',
@@ -411,12 +412,66 @@ test('a hostile walker with no published event records 0 and no kinds [wr261204-
     walker: 'h',
     link: 'h20-400',
     entity_id: '7',
-    flood: { sends: [], refusals: {}, events: [], decode_errors: 0 },
+    flood: { sends: [], refusals: {}, events: [], decode_errors: 0, unanswered_n: 0 },
     frames_b: 0,
     missing_b: 0,
   });
   assert.equal(line.events_n, 0);
   assert.deepEqual(line.events_by_kind, {});
+});
+
+/** A hostile line over a flood of `n` steps with `refusals` and `unanswered_n` unanswered sends. */
+function floodLine({ n, refusals, unanswered_n }) {
+  const flood = {
+    sends: Array.from({ length: n }, (_, i) => ({
+      at_ms: (i + 1) * 20,
+      kind: 'step',
+      dir: i % 2 === 0 ? 'East' : 'West',
+      seq: i + 1,
+    })),
+    refusals,
+    events: [],
+    decode_errors: 0,
+    unanswered_n,
+  };
+  return crowdModule.hostileLine({
+    walker: 'h',
+    link: 'h20-400',
+    entity_id: '7',
+    flood,
+    frames_b: 40,
+    missing_b: 0,
+  });
+}
+const refusalTotal = (refusals) => Object.values(refusals).reduce((a, b) => a + b, 0);
+
+test("with every send answered, the hostile line's accepted_n is its sends less its refusals [wr261204-z1d.1]", () => {
+  const line = floodLine({
+    n: 7,
+    refusals: { 'too early': 3, 'out of tokens': 2 },
+    unanswered_n: 0,
+  });
+  assert.equal(line.sends_n, 7);
+  assert.equal(line.accepted_n, 2);
+  assert.equal(line.sends_n, line.accepted_n + refusalTotal(line.refusals));
+  assert.equal(line.unanswered_n, 0);
+});
+
+test('a hostile line with no refusal accepts every answered send [wr261204-z1d.1]', () => {
+  const line = floodLine({ n: 4, refusals: {}, unanswered_n: 0 });
+  assert.equal(line.accepted_n, 4);
+});
+
+test('an unanswered flood send counts in unanswered_n, neither accepted nor refused [wr261204-z1d.1]', () => {
+  const line = floodLine({
+    n: 7,
+    refusals: { 'too early': 3, 'out of tokens': 2 },
+    unanswered_n: 1,
+  });
+  assert.equal(line.unanswered_n, 1);
+  assert.equal(line.accepted_n, 1);
+  assert.deepEqual(line.refusals, { 'too early': 3, 'out of tokens': 2 });
+  assert.equal(line.sends_n, line.accepted_n + refusalTotal(line.refusals) + line.unanswered_n);
 });
 
 // ---------- the dry run's crowd checks ----------
