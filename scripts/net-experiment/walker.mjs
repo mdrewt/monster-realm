@@ -51,6 +51,11 @@ const LATE_STEP_SPAN_MS = STEP_MS;
 const HOLD_COMMIT_MS = 150;
 const UNSETTLED_STEP_CAP = 2;
 const UNSETTLED_INPUT_CAP = 3;
+/**
+ * A page's own work in a frame before a key change that falls on the frame is handled: at least
+ * 1 ms, so the change's whole-millisecond date is after the frame's start, as in a browser.
+ */
+const FRAME_WORK_MS = 1;
 const KEPT_PRESS_TTL_MS = 2_000;
 /** The frame rates an honest walker runs at. */
 const HONEST_RATES = [60, 30];
@@ -572,28 +577,34 @@ export async function startScriptedWalker({
           enqueue(s.kind === 'step' ? 'Step' : 'Face', s.dir, wire).then(settle, settle);
         }
       };
-      // Frames on the rate's grid from the first keydown, each key change at its own time; both
-      // run at the clock reading when the timer fires, as a page's do.
+      // Frames on the rate's grid from the first keydown, each reading its own start on the
+      // clock, as a page's frame reads it once at its start; a key change is handled when it is
+      // due, at the earliest a frame's work after the frame it falls on, at the clock reading
+      // then, as a page handles one between its frames.
       const period = 1000 / rate_hz;
       const endAt = t0 + trace[trace.length - 1].at_ms + STEP_MS;
+      const keyDue = (atMs) =>
+        Math.max(t0 + atMs, t0 + Math.floor(atMs / period + 1e-9) * period + FRAME_WORK_MS);
       const frameLate = [];
       const keysAt = [];
+      let lastKeyAt = Number.NEGATIVE_INFINITY;
       let i = 0;
       for (let n = 0; ; ) {
         const frameAt = t0 + n * period;
-        const keyAt = i < trace.length ? t0 + trace[i].at_ms : Number.POSITIVE_INFINITY;
+        const keyAt = i < trace.length ? keyDue(trace[i].at_ms) : Number.POSITIVE_INFINITY;
         const due = Math.min(frameAt, keyAt);
         if (due > endAt) break;
         const wait = due - performance.now();
         if (wait > 0) await sleep(wait);
         const now = performance.now();
-        if (keyAt <= frameAt) {
+        if (keyAt < frameAt) {
+          lastKeyAt = now;
           keysAt.push({ at: now, key: trace[i].key, down: trace[i].down });
           dispatch(sender.key(now, trace[i].key, trace[i].down));
           i += 1;
         } else {
           frameLate.push(now - frameAt);
-          dispatch(sender.frame(now));
+          dispatch(sender.frame(Math.max(frameAt, lastKeyAt)));
           n += 1;
         }
       }
