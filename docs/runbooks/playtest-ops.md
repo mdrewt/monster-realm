@@ -36,26 +36,32 @@ database it publishes. A publish to a database another identity owns fails with 
 the database and that it `has another owner`; nothing is retried or deleted. A loopback host named
 without a scheme (`STDB_SERVER=127.0.0.1:3000`, with or without a path) stops every recipe before
 any login or publish (`playtest-up` and `playtest-wipe` first run the preflight's `server ping`,
-which needs no identity): name it `local` or `http://127.0.0.1:3000`. Any other `STDB_SERVER` runs on the operator's login.
+which needs no identity): name it `local` or `http://127.0.0.1:3000`. Any other loopback spelling (another address in 127.0.0.0/8, `0.0.0.0`, `[::]`, `[::ffff:127.x.x.x]` or `localhost.`, with or without a scheme) is refused the same way, naming `http://127.0.0.1:<port>`: it would reach a local host on the operator's login. Any other `STDB_SERVER` runs on the operator's login.
+
+When the host refuses the kept token (401: a host on other keys answered on that port), the helper
+first copies the config to `cli.toml.refused-<UTC stamp>` beside it (0600, never overwritten), then
+mints a new identity, and prints one line on stderr naming the copy. Moving the copy back over
+`cli.toml` restores the old identity, and with it the databases it owns, once the host that issued
+it answers on that port again.
 
 To run a `spacetime` command of your own as the owner, log in first and hand the config to that
 one command (not exported into your shell), naming the same server:
 
 ```sh
 cfg="$(node scripts/local-host-login.mjs "${STDB_SERVER:-http://127.0.0.1:3000}")" &&
-  XDG_CONFIG_HOME="$cfg" spacetime sql -s "${STDB_SERVER:-http://127.0.0.1:3000}" \
+  ${cfg:+env "XDG_CONFIG_HOME=$cfg"} spacetime sql -s "${STDB_SERVER:-http://127.0.0.1:3000}" \
     "${MR_PLAYTEST_DB:-monster-realm-playtest}" "SELECT content_version FROM config"
 ```
 
-For a server that is not loopback the helper prints nothing, so `XDG_CONFIG_HOME` is empty and
-the CLI uses the operator's own config, as if it were unset.
+For a server that is not loopback the helper prints nothing and the `env` prefix drops out, so the
+CLI uses the operator's own config and `XDG_CONFIG_HOME`, set or not.
 
 ### Databases an earlier login owns (one time)
 
 A database published before the recipes logged in to the host is owned by the operator's cloud
 identity, and every recipe's publish to it now fails with `has another owner`. On the shared host
 on `http://127.0.0.1:3000` these are `monster-realm`, `monster-realm-playtest`,
-`monster-realm-smoke`, `monster-realm-load-zones`, and the e2e suite's `monster-realm-shard-<i>`
+`monster-realm-smoke`, `monster-realm-load`, `monster-realm-load-zones`, and the e2e suite's `monster-realm-shard-<i>`
 (one per `just e2e-shards` shard) and `<db>-signin-gate` (for each e2e database `<db>`). The
 commands below run as the operator's own login: the CLI's default config, with no
 `XDG_CONFIG_HOME` override. They work only while the host accepts that login's token. Once per
@@ -184,10 +190,10 @@ from an earlier module has to be wiped, in one step, when the consolidation merg
 1. The playtest database: `just playtest-wipe`, from a checkout of the merged commit.
 2. A local development database, as the host's identity: run
    `cfg="$(node scripts/local-host-login.mjs "${STDB_SERVER:-http://127.0.0.1:3000}")" &&
-   XDG_CONFIG_HOME="$cfg" spacetime publish -s "${STDB_SERVER:-http://127.0.0.1:3000}"
+   ${cfg:+env "XDG_CONFIG_HOME=$cfg"} spacetime publish -s "${STDB_SERVER:-http://127.0.0.1:3000}"
    --module-path server-module --build-options="--features open_join" --delete-data -y <name>`
    (the default name is `monster-realm`), then, in the same shell,
-   `XDG_CONFIG_HOME="$cfg" spacetime call -s "${STDB_SERVER:-http://127.0.0.1:3000}" <name>
+   `${cfg:+env "XDG_CONFIG_HOME=$cfg"} spacetime call -s "${STDB_SERVER:-http://127.0.0.1:3000}" <name>
    sync_content`. `just publish` keeps data, so on such a database
    it stops with "publishing would require manual migration or deletion of data".
 
@@ -229,6 +235,6 @@ table over `spacetime` SQL and prints aggregate recruit rates only
 
   ```sh
   cfg="$(node scripts/local-host-login.mjs "${STDB_SERVER:-http://127.0.0.1:3000}")" &&
-    XDG_CONFIG_HOME="$cfg" spacetime sql -s "${STDB_SERVER:-http://127.0.0.1:3000}" \
+    ${cfg:+env "XDG_CONFIG_HOME=$cfg"} spacetime sql -s "${STDB_SERVER:-http://127.0.0.1:3000}" \
       "${MR_PLAYTEST_DB:-monster-realm-playtest}" "SELECT content_version FROM config"
   ```

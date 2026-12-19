@@ -78,7 +78,8 @@ What is at stake on the host: the host's own account (its files and whatever it 
 SpacetimeDB CLI config in
 `${XDG_STATE_HOME:-~/.local/state}/monster-realm/<host>_<port>/spacetime/cli.toml` (a 0600
 file in a 0700 directory, `scripts/local-host-login.mjs`), the host-issued identity that owns the
-playtest database;
+playtest database, and any `cli.toml.refused-<stamp>` copies beside it (0600, each an earlier
+identity the helper kept when the host refused it);
 every other service that listens only on loopback or on a Unix socket; the other machines on the
 LAN; and the playtest world.
 

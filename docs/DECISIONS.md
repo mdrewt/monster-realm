@@ -3741,42 +3741,54 @@ pass count.
 
 ## Local runs own loopback databases with an identity the host issued, never the operator's cloud login
 
-**Decision.** Every local run that publishes to or reads as the owner of a loopback SpacetimeDB
-host (`local`, or an http(s) URL on 127.0.0.1, localhost or [::1]) does so as an identity that host
+**Decision.** Every local run that publishes to or reads as the owner of a loopback SpacetimeDB host
+(`local`, or an http(s) URL on 127.0.0.1, localhost or [::1]) does so as an identity that host
 issued: the `justfile` recipes, the e2e `globalSetup` and `just e2e-shards`, the account-e2e eval
 and the overnight runner log in through `scripts/local-host-login.mjs`. It keeps one CLI config per
 host and port, `${XDG_STATE_HOME:-~/.local/state}/monster-realm/<host>_<port>/spacetime/cli.toml`,
 shared by every worktree (the eval and the runner keep theirs in their run directory). It keeps a
-token the host still accepts; it mints one with `POST /v1/identity` when there is no config, or
-when the host refuses the held token (401); on any other answer it refuses, naming the `cli.toml`
-to delete to start over. A `localhost` URL is keyed and asked as 127.0.0.1, so the token and its
-config name one host. A loopback host named without a scheme (`127.0.0.1:3000`, or with a path)
-is refused with the advice to name it `local` or by URL. It stores the token with `spacetime
---config-path <part> login --token <token>`, the CLI running under umask 077, and writes the
-config whole or not at all: every config is a 0600 file, and for every caller the helper makes the config's own
-directory 0700 (the per-host directory; the eval's `spacetime-cli` directory; for the runner, its
-whole run directory) and refuses a directory another uid owns. Callers of one config take turns
-through a lock file beside it; a waiter breaks a stale lock (its holder dead, or over a minute old)
-only while holding the lock's break mutex, and only if the lock is still the one it judged stale.
-The recipes and `globalSetup` hand the config to `spacetime` as `XDG_CONFIG_HOME`, not
-`--config-path`, so every child process of a recipe sees the per-host home as its
+token the host still accepts; it mints one with `POST /v1/identity` when there is no config, or when
+the host refuses the held token (401), in which case it first copies the refused config to
+`cli.toml.refused-<UTC stamp>` beside it (0600, created exclusively, never overwritten) and prints
+one line on stderr naming the copy and that moving it back restores that identity; on any other
+answer it refuses, naming the `cli.toml` to delete to start over. A `localhost` URL is keyed and
+asked as 127.0.0.1, so the token and its config name one host. A loopback host named without a
+scheme (`127.0.0.1:3000`, or with a path) is refused with the advice to name it `local` or by URL;
+any other loopback spelling (another address in 127.0.0.0/8, `0.0.0.0`, `[::]`,
+`[::ffff:127.x.x.x]`, `localhost.`, with or without a scheme) is refused with the advice to name it
+`http://127.0.0.1:<port>`, as it would reach a local host on the operator's login. No host is
+started with a per-host config directory as its `XDG_CONFIG_HOME`: `spacetime start` (CLI 2.16.1)
+puts the host's signing keys under `$XDG_CONFIG_HOME/spacetime/` (`--jwt-key-dir`) and writes its
+own `cli.toml` there, which would sit beside, and write over, that host's login. It stores the token
+with `spacetime --config-path <part> login --token <token>`, the CLI running under umask 077, and
+writes the config whole or not at all: every config is a 0600 file, and for every caller the helper
+makes the config's own directory 0700 (the per-host directory; the eval's `spacetime-cli` directory;
+for the runner, its whole run directory) and refuses a directory another uid owns. Callers of one
+config take turns through a lock file beside it; a waiter breaks a stale lock (its holder dead, or
+over a minute old) only while holding the lock's break mutex, and only if the lock is still the one
+it judged stale. The recipes and `globalSetup` hand the config to `spacetime` as `XDG_CONFIG_HOME`,
+not `--config-path`, so every child process of a recipe sees the per-host home as its
 `XDG_CONFIG_HOME`. `globalSetup` sets it in its own process, so everything Playwright starts after
 it inherits it too: the workers, the browsers they launch and every process the specs start (the
-vite web server, which Playwright starts before `globalSetup`, does not). A publish to a database another identity
-owns fails naming the database. A non-loopback server stays on the operator's login. The operator
-ruled on 2026-12-18 that local runs must not depend on SpacetimeDB's cloud services.
+vite web server, which Playwright starts before `globalSetup`, does not). A publish to a database
+another identity owns fails naming the database. A non-loopback server stays on the operator's
+login. The operator ruled on 2026-12-18 that local runs must not depend on SpacetimeDB's cloud
+services.
 
-**Why.** That day a fresh local host refused the token `spacetime login` had saved (`Invalid
-token: InvalidSignature`): the cloud's signing keys had rotated, and every local publish under the
-default config failed. A host-issued identity depends on nothing but the host. One identity per
-host, not per worktree, because worktrees and the eight e2e shards share one host, and a database
-belongs to the identity that first published it. `XDG_CONFIG_HOME` rather than `--config-path`
-because the `spacetime` calls stay as the specs and runbooks name them, none naming a config; the
-side effect, accepted, is that a tool a recipe runs which reads a config under
-`XDG_CONFIG_HOME` (git's `git/config`, for one) does not find the operator's there. The token on
-argv is accepted: while the CLI runs (well under a second), any local account able to list
-processes can read it, and it owns the playtest database on the shared host; this is a
-single-operator development machine, and the token is a loopback host's, valid nowhere else.
+**Why.** That day a fresh local host refused the token `spacetime login` had saved (`Invalid token:
+InvalidSignature`): the cloud's signing keys had rotated, and every local publish under the default
+config failed. A host-issued identity depends on nothing but the host. One identity per host, not
+per worktree, because worktrees and the eight e2e shards share one host, and a database belongs to
+the identity that first published it. `XDG_CONFIG_HOME` rather than `--config-path` because the
+`spacetime` calls stay as the specs and runbooks name them, none naming a config; the side effect,
+accepted, is that a tool a recipe runs which reads a config under `XDG_CONFIG_HOME` (git's
+`git/config`, for one) does not find the operator's there. The token on argv is accepted: while the
+CLI runs (well under a second), any local account able to list processes can read it, and it owns
+the playtest database on the shared host; this is a single-operator development machine, and the
+token is a loopback host's, valid nowhere else. A refused token is kept, not overwritten, because a
+401 also comes from any other host briefly answering on that port (a CI step reproduced locally
+starts one on 3000), and overwriting the only copy would leave every database the shared host's
+identity owns refusing that address's recipes for good.
 
 **Rules out.** The operator's `spacetime login` (the CLI's default config) for a loopback host;
 minting a new identity and publishing again when a publish is refused as not the owner; deleting

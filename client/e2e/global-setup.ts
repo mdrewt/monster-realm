@@ -45,8 +45,9 @@ export function assertDevPublishTarget(
 // (scripts/local-host-login.mjs): XDG_CONFIG_HOME then names that host's CLI config
 // for the publish and for every spec's `spacetime` call, as Playwright starts the
 // workers with this process's environment. A loopback host named without a scheme
-// (`127.0.0.1:3000`) is refused before any command: it would otherwise publish on the
-// operator's login. The publish output streams to this process's stdout (a cargo
+// (`127.0.0.1:3000`), or by any other loopback spelling (another 127.0.0.0/8 address,
+// `0.0.0.0`, `[::]`, `[::ffff:127.x.x.x]`, `localhost.`), is refused before any command:
+// it would otherwise publish on the operator's login. The publish output streams to this process's stdout (a cargo
 // build can take minutes) and is kept in a temp file, so a publish refused because
 // another identity owns the database fails naming it, with no retry and no delete.
 export default function globalSetup(): void {
