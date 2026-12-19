@@ -17,11 +17,11 @@
 // on a rerun: it gets a `rerun-passed:` line and a `::warning` annotation, and a lower attempt
 // with no readable e2e.json gets a `rerun-unreadable:` line. A test expected on its shard's
 // highest attempt whose result there carries `setup-repeated` annotations (one per setup the test
-// repeated after its setup failed, its description the failed check) gets a `setup-repeated:`
-// line and a `::warning` annotation naming each failed setup; only the highest attempt's
-// annotations are read. When GITHUB_STEP_SUMMARY names a file, the same listings are appended to
-// it as tables, on a failing run too; the repeated-setup table only when a test is listed. GitHub
-// caps a step's annotations; the tables are the complete lists.
+// repeated after its setup failed, its description the failed check and the walk's held steps)
+// gets a `setup-repeated:` line and one `::warning` per test, naming each failed setup; only the
+// highest attempt's annotations are read. When GITHUB_STEP_SUMMARY names a file, the same listings
+// are appended to it as tables, on a failing run too; the repeated-setup table only when a test is
+// listed. GitHub caps a step's annotations; the tables are the complete lists.
 import { appendFileSync, existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
