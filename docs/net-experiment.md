@@ -27,12 +27,14 @@ path of the mix". This document cites them and does not restate them.
   - `c100`, `c150`, `c250`: that many milliseconds on every message, each way.
   - `u40-120`, `u20-140`: each message's delay drawn uniformly from the range, each way, in
     order, from a seeded generator (`createUniformLink`, `scripts/net-profiles.mjs`).
+  - `h20-400`: the crowd's hostile walker's uplink, drawn as those from 20–400 ms.
   - `heavy-tail`, `bursty`, `ramp`, `loss-stall`, `step`: the committed traces of
     "Link profiles", tuning or held-out.
 - **J**, the jittery set the first night judged `DELTA_PERCENTILE` on: `u40-120`, `u20-140`,
   `heavy-tail`, `bursty`, `ramp`, `loss-stall`.
-- **Row.** What the verdict reads a measure on (`row_key`): `press`, `turn`, `switch`, or
-  `stall:<kind>` for the five stall rows; the calibration's walks are `calib`.
+- **Row.** What the verdict reads a measure on (`row_key`): `press`, `turn`, `switch`,
+  `stall:<kind>` for the five stall rows, the door, encounter and tap rows, and `crowd:1` and
+  `crowd:3`; the calibration's walks are `calib`.
 - **Cell.** One arm on one row, link and frame rate: a fixed number of walks by one walker
   browser watched by one watcher browser, on its lane's database, its data cleared.
 - **Lane.** A set of CPU cores that runs one cell at a time: the cell's two browsers, its vite
@@ -188,8 +190,7 @@ step can be given another delay.
   drawn from the seed of its row, link, rate and walk (`releasePhase`, `patterns.mjs`).
 - **Steps taken.** `steps` is the path A took and `planned_steps` the path planned.
 
-Not run by these rows: y2.16's crowd and its hostile walker (`wr261204-z1d`), and y2.17's three
-records.
+Not run by these rows: y2.17's three records.
 
 ### The door, encounter and tap rows
 
@@ -301,13 +302,75 @@ line before, so the lines together are B's log of the cell up to its last walk w
 - **A's own tiles.** `a_tile_ms` is A's own drawn time of each tile of the walk, from leaving the
   tile before to arriving; `a_fast_tiles` counts those of 0.9 of a step or less.
 
+### The crowd
+
+| Row (`row_key`) | Protocol | Links | Rates | Walks a cell | Cells (3 arms) |
+|---|---|---|---|---|---|
+| `crowd:1`, `crowd:3` | `crowd`: fifteen scripted walkers, 1 or 3 of them on `u40-120` uplinks, and the hostile walker on an `h20-400` uplink, watched by B | `local` (B's) | 60, 30 Hz | 20 | 12 |
+
+A crowd cell has no A. B, a browser on the local link, stands at (2, 5) and records every walker
+on each of its frames (`startWatcher` with `ids`). The walkers are scripted walkers
+(`scripts/net-experiment/walker.mjs`), each a player of its own with the arm's own generated
+client code (`crowdRoster`, `scripts/net-experiment/crowd.mjs`):
+
+- **The honest walkers** `w0` to `w14` each walk a straight route of 2 to 5 steps inside B's
+  whole view (x 0–14, y 2–8), its tiles beyond its end free so no walk ends early, the routes
+  apart from each other's tiles (`ROUTES`). Before each walk a walker returns to its route's start
+  and faces its way, and B must draw it at rest there. A walk's key trace is
+  `keyTrace(protocolWalk(route, k))`: the key pressed at the walk's start, let go 100 ms after the
+  last held step's send is due. Each walker starts its trace at its own offset, drawn in
+  [0, 200) ms from the row, rate, walk and walker, so their sends interleave. The walker runs a
+  frame loop at the cell's rate and sends by its arm's own client's rule (`createHonestSender`):
+  a keydown's `Face` at once; a held step on the first frame the key has been held 150 ms and the
+  slide in progress has ended; at most 2 unsettled steps and 3 unsettled inputs, a capped press
+  kept for 2 s and sent from a later frame; the release when the last key is let go. Its server
+  slot is the arm's (`heldSlotStart`): O and W2 date a held step back by up to 50 ms of its late
+  gap, W1 (`db32b1a7`) dates every input by the step rule. Each send records the predicted end
+  of the slide in progress before it (`slide_end_ms`).
+- **Jittery walkers.** In `crowd:1` the last walker, in `crowd:3` the last three, send over their
+  own `u40-120` uplink (`createCellLink(…, { uplinkOnly: true })`, seeded by the row, rate and
+  walker) and receive undelayed.
+- **The hostile walker** `h` stands at (4, 1), off every route, and for the length of each walk
+  sends `Step` East and West in turn every 20 ms with fresh seqs over an `h20-400` uplink, so the
+  server's seq guard and its input bucket refuse most of them (`hostileSchedule`). It is not
+  measured; its sends, refusals and B's frames of it are in the walk's line of `frames/`.
+- **Rows.** A crowd walk writes one row for each honest walker on the local link, 14 or 12, named
+  by the `walker` column; a record's `pair` is `k<walk>.<walker>` and its `cluster` `k<walk>`. B's
+  frames of the walker give `standstills_50` and the recoils as on any row. `excess_50` is B's
+  stands of 50 ms or more less the walker's own late gaps of 50 ms or more (a send later than the
+  slide end it records), 0 at least (`measureScriptedWalk`, `scriptedExcess`); A's drawn tile
+  times and the key phases apply to browser walkers only. A walk is `off_plan` when a walker ends
+  off its route's end tile, B has no frame of it, or B did not draw it at rest on its start.
+- **The walk's line** in `frames/` has each walker's key trace, sends, refusals, B's frames and
+  missed frames, and how late its frames ran; the cell's `facts.json` has the joins, the players B
+  saw and the walkers' frame lateness over the cell (`crowd.loopLateP99Ms`): the scripted walkers
+  share one node event loop.
+- **A slot of its own.** Each crowd cell runs alone in its slot, in lane 0, pinned to every
+  lane's CPUs ("Slots").
+
+### The honest walker's check
+
+`node scripts/net-experiment/run.mjs --honest-check` (or `just net-experiment --honest-check`)
+checks the honest walker against each arm's browser client: in each arm at 60 and at 30 Hz, on
+the local link in one lane, A's browser walks one key trace (`HONEST_CHECK_WALK`, cell.mjs: 4
+steps East from (3, 7), a turn North, 2 more), its key changes fired at its frames. Then a
+scripted honest walker of the same arm walks the key changes A fired, each at its time from A's
+first keydown, on frames from its own first keydown. Both sides' movement calls are timed as they
+enter the uplink lane, before any delay (A's after Playwright's socket hop). An entry passes
+(`compareHeldSends`) when both send the same number of held steps and each of the walker's is
+within the browser's p99 frame interval of the browser's, both timed from the first keydown. The
+runner writes `honest-check.record.json` to its run directory and to
+`scripts/net-experiment/honest-check.record.json`, and ends `HONEST CHECK ok` or `NOT ok`;
+`honest-check.test.mjs` checks the committed record.
+
 ### Length
 
 From the dry run's timings ("Dry run"), with room added: a mix walk is taken as 3 s of wall
 time, a press 5.5 s, a walk with a turn 7 s, a stall walk 8.5 s, an x2.3 walk 5.5 s, a tap walk
 6 s, a door walk 10 s (its walk back through the door included), a door row's walk 12 s, an
-encounter row's 25 s (its priming and rejoin included), and a cell's setup (database, vite, two
-browsers, the join) 25 s. The runner uses the same figures for a cell's planned duration.
+encounter row's 25 s (its priming and rejoin included), a crowd walk 12 s, and a cell's setup
+(database, vite, two browsers, the join) 25 s. The runner uses the same figures for a cell's
+planned duration.
 
 | Row | Cells | Walks | Lane-minutes |
 |---|---|---|---|
@@ -320,12 +383,14 @@ browsers, the join) 25 s. The runner uses the same figures for a cell's planned 
 | `door-walk` | 36 | 7,200 | 1,215 |
 | `door:<kind>` | 36 | 2,304 | 476 |
 | `encounter:<kind>` | 36 | 2,016 | 855 |
-| Sum | 270 | 28,500 | 4,542 |
+| `crowd:1`, `crowd:3` | 12 | 240 | 53, each cell alone in its slot |
+| Sum | 282 | 28,740 | 4,595 |
 
-The night is the calibration's 21 minutes plus 4,542 lane-minutes divided by the lanes: 9.8 h at
-8 lanes, 13.0 h at 6, 19.3 h at 4, 38.2 h at 2, 76.0 h at 1. A slot lasts as long as its longest
-cell, so a night runs somewhat longer than the division says. Nothing is cut: the runner logs
-its projection when the plan is fixed.
+The night is the calibration's 21 minutes, plus the 4,542 lane-minutes of the cells that share
+the lanes divided by the lanes, plus the crowd's 53 minutes, which no lane count divides: 10.7 h
+at 8 lanes, 13.9 h at 6, 20.2 h at 4, 39.1 h at 2, 76.9 h at 1 (`projectMinutes`). A slot lasts
+as long as its longest cell, so a night runs somewhat longer than the division says. Nothing is
+cut: the runner logs its projection when the plan is fixed.
 
 ## How a night runs
 
@@ -351,8 +416,9 @@ its projection when the plan is fixed.
   log afresh, and leaves it running for the lane's next cell. The host reports every database it
   has run, deleted ones too: with one database a lane its metrics cover the lanes' databases
   only, where one a cell added about 0.6 MB to every scrape for every cell run. A cell whose
-  pages see more than their two players after joining fails: a process an earlier cell left
-  connected to the database. The host is the installed `spacetimedb-standalone`,
+  pages see more than their two players after joining fails (a crowd cell's B more than itself
+  before the crowd joins, or other than 17 after): a process an earlier cell left connected to
+  the database. The host is the installed `spacetimedb-standalone`,
   started by the runner on port 3970 with its data directory and keys under the run directory; a
   taken port stops the start, so the runner never attaches to a host it did not start. The
   runner logs in to it with an identity the host issues, in its own CLI config
@@ -372,7 +438,10 @@ its projection when the plan is fixed.
   resume a slot keeps only its unfinished cells, so a resumed slot can be short and its arm
   counts can differ by more. Each lane's vite server keeps a cache directory per build.
   A slot is cut every L cells whatever the groups; every slot but the night's last is full when
-  no cell is skipped, so each cell walks beside L − 1 others. `cells.jsonl` has every cell's slot, start and end, for an analysis that wants to
+  no cell is skipped, so each cell walks beside L − 1 others. A crowd cell is the exception: it
+  takes a slot of its own in lane 0, pinned to the CPUs of every lane, and a crowd group's O, W1
+  and W2 run in consecutive slots in that order, after the night's other cells; the other cells
+  are cut into slots as if it were not in the list. `cells.jsonl` has every cell's slot, start and end, for an analysis that wants to
   know what ran beside a cell.
 - **A cell that fails or stalls.** A cell has a planned duration (its walks × the timed walk,
   plus its setup). A child that exits with an error, or is still running at twice its planned
@@ -484,6 +553,7 @@ just net-experiment status                       # where the newest run is
 just net-experiment stop                         # end after the walks in progress
 just net-experiment night --run-dir <dir>        # resume it
 just net-experiment dry-run                      # all three arms, a few walks a cell, two lanes
+just net-experiment --honest-check               # the honest walker against each arm's browser
 ```
 
 `--lanes N` takes a lane count without the calibration, `--retry-failed` runs failed and
@@ -506,7 +576,8 @@ run directory of its own, and ends with `DRY RUN ok` or `DRY RUN NOT ok` and a r
   walk-with-a-turn cell on `u40-120` at 30 Hz, the `held1` stall at 60 Hz, a switch-after-join
   cell on `u40-120` at 60 Hz, an `x2.3` cell on `c100` at 60 Hz, a `tap` cell on `local` at 30 Hz
   and a door-walk cell on `u40-120` at 60 Hz (3 walks each), a door cell on `c150` at 30 Hz and an
-  encounter cell on `local` at 60 Hz (each kind once): 27 cells.
+  encounter cell on `local` at 60 Hz (each kind once), and a `crowd:3` cell at 60 Hz (3 walks, in
+  a slot of its own): 30 cells.
 - **A stalled cell.** W1's switch cell is made to hang after the barrier. It must be recorded
   as `stalled` and the run must go on.
 - **A restart.** The dry run kills the runner (SIGKILL) once five counted night rows are
@@ -518,8 +589,12 @@ run directory of its own, and ends with `DRY RUN ok` or `DRY RUN NOT ok` and a r
   release point the ones their seeds give, and every key change within 10 ms of its planned
   point; every frame of A's, B's and the scripted walker's logs decoded, and
   the walker's updates in it on every counted walk; and B's stands by cause adding up to
-  `standstills_50` on every counted row. The scripted walker's bursts are left out of those
-  checks (no A screen, key plan or B log). OK also needs every door, encounter and tap row in
+  `standstills_50` on every counted row. The scripted walker's bursts and the crowd's rows are left
+  out of those checks (no A screen, key plan or B log). OK also needs, in each crowd cell, 16
+  walkers joined and 17 players on B's page, each counted walk a row for each walker on the local
+  link and none off plan, `excess_50` and the recoils on every row, and B drawing every walker,
+  the hostile one too, on every frame of every counted walk; the report adds the walkers' frame
+  lateness p99 of each crowd cell (`crowdLoopLateP99Ms`). OK also needs every door, encounter and tap row in
   every arm; an effect lead on every door walk, door and burst row; `effect_deferred` on every
   door and encounter row of A's whose effect acted; every encounter row primed,
   with its battle on the step its kind names; each burst's effect on the step its schedule names, 8 step sends, 20 ms apart
