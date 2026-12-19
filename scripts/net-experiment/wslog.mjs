@@ -376,15 +376,27 @@ export function moveCall({ reducer, args }) {
   return { input: { tag, dir }, seq: r.u64().toString() };
 }
 
-/** The refused movement calls, counted by the error the server named. */
-export function refusalCounts({ calls, results, reducers = ['enqueue_move', 'release_move'] }) {
+const MOVE_REDUCERS = ['enqueue_move', 'release_move'];
+
+/** The results of the calls to `reducers` with the given outcome. */
+function resultsOf({ calls, results, reducers, outcome }) {
   const byRequest = new Map(calls.map((c) => [c.request_id, c.reducer]));
+  return results.filter(
+    (res) => res.outcome === outcome && reducers.includes(byRequest.get(res.request_id)),
+  );
+}
+
+/** The refused movement calls, counted by the error the server named. */
+export function refusalCounts({ calls, results, reducers = MOVE_REDUCERS }) {
   const out = {};
-  for (const res of results) {
-    if (res.outcome !== 'err' || !reducers.includes(byRequest.get(res.request_id))) continue;
+  for (const res of resultsOf({ calls, results, reducers, outcome: 'err' }))
     out[res.error] = (out[res.error] ?? 0) + 1;
-  }
   return out;
+}
+
+/** The movement calls that failed with a server's internal error, which is not a refusal. */
+export function internalCount({ calls, results, reducers = MOVE_REDUCERS }) {
+  return resultsOf({ calls, results, reducers, outcome: 'internal' }).length;
 }
 
 const hex = (bytes) => Buffer.from(bytes).toString('hex');

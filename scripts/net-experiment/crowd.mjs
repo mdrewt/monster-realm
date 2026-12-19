@@ -179,8 +179,8 @@ export function writeCrowdWalk({ roster, recs, rowOf, encode, append }) {
 
 /**
  * The hostile walker's frames line for a walk: its flood's sends, refusals by the error the server
- * named and frames that did not decode, the move events the server published for it, in all and
- * by kind, and how B drew it.
+ * named, sends that failed with a server's internal error and frames that did not decode, the move
+ * events the server published for it, in all and by kind, and how B drew it.
  */
 export function hostileLine({ walker, link, entity_id, flood, frames_b, missing_b }) {
   const events_by_kind = {};
@@ -191,9 +191,10 @@ export function hostileLine({ walker, link, entity_id, flood, frames_b, missing_
     link,
     entity_id,
     sends_n: flood.sends.length,
-    accepted_n: flood.sends.length - refused - flood.unanswered_n,
+    accepted_n: flood.sends.length - refused - flood.internal_n - flood.unanswered_n,
     unanswered_n: flood.unanswered_n,
     refusals: flood.refusals,
+    internal_n: flood.internal_n,
     decode_errors: flood.decode_errors,
     events_n: flood.events.length,
     events_by_kind,

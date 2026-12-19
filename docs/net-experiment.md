@@ -350,8 +350,8 @@ client code (`crowdRoster`, `scripts/net-experiment/crowd.mjs`):
   lets a throttled sender publish. The bucket skips events and refuses no input: the limit that
   refuses its sends is `too early` (a slot more than 550 ms ahead of the server's present). It is
   not measured. The walk's line of `frames/` has its sends (`sends_n`: `accepted_n` answered without a
-  refusal, a server's internal error included, its refusals by reason, and `unanswered_n` whose
-  result was not heard by the record's end; a send whose own frame did not decode, counted in
+  refusal or an error, its refusals by reason, `internal_n` that failed with a server's internal
+  error, and `unanswered_n` whose result was not heard by the record's end; a send whose own frame did not decode, counted in
   `decode_errors`, is left out of `sends_n` and counts as unanswered), the move events the server published for it as its own subscription received them
   (`events_n`, and by kind `events_by_kind`) and B's frames of it. The flood's record waits until every send is
   answered (its call settled or its result in the walker's frames), at most the link's longest
@@ -609,12 +609,13 @@ run directory of its own, and ends with `DRY RUN ok` or `DRY RUN NOT ok` and a r
 (`dry-run.json`).
 
 - **The plan**: a calibration of 3 walks a lane at 1, 2 and 1 lanes (its decision is recorded
-  and not used: the dry run takes 2 lanes), then in each arm a press cell on `c100` at 60 Hz, a
-  walk-with-a-turn cell on `u40-120` at 30 Hz, the `held1` stall at 60 Hz, a switch-after-join
-  cell on `u40-120` at 60 Hz, an `x2.3` cell on `c100` at 60 Hz, a `tap` cell on `local` at 30 Hz
-  and a door-walk cell on `u40-120` at 60 Hz (3 walks each), a door cell on `c150` at 30 Hz and an
-  encounter cell on `local` at 60 Hz (each kind once), and a `crowd:3` cell at 60 Hz (3 walks, in
-  a slot of its own): 30 cells.
+  and not used: the dry run takes 2 lanes), then in each arm every row of the night once: a press
+  cell on `c100` at 60 Hz (3 walks), a walk-with-a-turn cell on `u40-120` at 30 Hz (4), each of
+  the five stalls at 60 Hz (2 each), a switch-after-join cell on `u40-120` at 60 Hz, an `x2.3`
+  cell on `c100` at 60 Hz, a `tap` cell on `local` at 30 Hz and a door-walk cell on `u40-120` at
+  60 Hz (3 walks each), a door cell on `c150` at 30 Hz and an encounter cell on `local` at 60 Hz
+  (each kind once), and a `crowd:1` and a `crowd:3` cell at 60 Hz (3 walks each, each in a slot
+  of its own): 45 cells.
 - **A stalled cell.** W1's switch cell is made to hang after the barrier. It must be recorded
   as `stalled` and the run must go on.
 - **A restart.** The dry run kills the runner (SIGKILL) once five counted night rows are
