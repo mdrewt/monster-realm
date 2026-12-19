@@ -6,8 +6,10 @@
 //
 //   node scripts/local-host-login.mjs <server>
 //     A loopback server: log in to it (keep a token it accepts, else mint one) and print the
-//     config home, the value for XDG_CONFIG_HOME. Any other server: print nothing, exit 0, so the
-//     caller stays on the operator's login. A failure: exit 1 with the reason on stderr.
+//     config home, the value for XDG_CONFIG_HOME. A bare loopback host (`127.0.0.1:3000`, no
+//     scheme): exit 1, asking for `local` or an http:// URL. Any other server: print nothing,
+//     exit 0, so the caller stays on the operator's login. A failure: exit 1 with the reason on
+//     stderr.
 //   node scripts/local-host-login.mjs --owner-refusal <db> <server> < publish-output
 //     Print the "has another owner" message and exit 0 when the output holds the CLI's refusal of
 //     a publish to a database another identity owns; else exit 1.
@@ -18,6 +20,7 @@ import {
   chmodSync,
   closeSync,
   existsSync,
+  linkSync,
   mkdirSync,
   openSync,
   readFileSync,
@@ -43,6 +46,8 @@ const TOKEN_LINE = /^spacetimedb_token\s*=\s*"([^"]*)"\s*$/m;
 // The CLI's refusal of a publish (plain or `--delete-data`) by an identity that does not own the
 // database.
 const OWNER_REFUSAL = /is not authorized to perform action on database/;
+// A loopback host named without a scheme: neither the CLI's nickname nor a URL.
+const BARE_LOOPBACK = /^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?\/?$/i;
 
 function loopbackUrl(server) {
   if (server === 'local') return new URL(LOCAL_ORIGIN);
@@ -60,6 +65,18 @@ function loopbackUrl(server) {
 /** True for `local` and for an http(s) URL on 127.0.0.1, localhost or [::1] with no userinfo. */
 export function isLoopbackServer(server) {
   return typeof server === 'string' && loopbackUrl(server) !== null;
+}
+
+/**
+ * The advice for a server that names a loopback host without a scheme (`127.0.0.1`,
+ * `localhost:3000`, `[::1]/`, any case), or null for any other server.
+ */
+export function bareLoopbackAdvice(server) {
+  if (typeof server !== 'string' || !BARE_LOOPBACK.test(server)) return null;
+  return (
+    `the server '${server}' names a loopback host without a scheme; name it \`local\` or ` +
+    'by URL, e.g. http://127.0.0.1:3000, so a local run publishes as the identity that host issued'
+  );
 }
 
 function loopbackOrThrow(server) {
@@ -80,12 +97,29 @@ export function hostConfigHome(server, env = process.env) {
   const url = loopbackOrThrow(server);
   const port = url.port !== '' ? url.port : url.protocol === 'https:' ? '443' : '80';
   const host = url.hostname === '[::1]' ? '::1' : '127.0.0.1';
+  return join(stateHome(env), 'monster-realm', `${host}_${port}`);
+}
+
+// An absolute XDG_STATE_HOME, else `$HOME/.local/state`. A relative or empty HOME is refused:
+// the config would land wherever the caller happens to run.
+function stateHome(env) {
   const xdgState = env.XDG_STATE_HOME;
-  const state =
-    typeof xdgState === 'string' && isAbsolute(xdgState)
-      ? xdgState
-      : join(env.HOME || homedir(), '.local', 'state');
-  return join(state, 'monster-realm', `${host}_${port}`);
+  if (typeof xdgState === 'string' && isAbsolute(xdgState)) return xdgState;
+  const home = env.HOME === undefined ? homedir() : env.HOME;
+  if (!isAbsolute(home)) {
+    throw new Error(
+      `local-host-login: HOME ('${home}') is not an absolute path and XDG_STATE_HOME is not set to one; set either to an absolute path`,
+    );
+  }
+  return join(home, '.local', 'state');
+}
+
+// The origin the host is asked at. `localhost` is asked at 127.0.0.1, the host its config is
+// keyed by, so the token and the config that holds it always name one host.
+function requestOrigin(url) {
+  const u = new URL(url.href);
+  if (u.hostname === 'localhost') u.hostname = '127.0.0.1';
+  return u.origin;
 }
 
 /** The per-host CLI config file: `spacetime/cli.toml` under {@link hostConfigHome}. */
@@ -108,8 +142,43 @@ function pidAlive(pid) {
   }
 }
 
-// A lock file created exclusively, holding its owner's pid. One left by a dead process, or older
-// than a minute, is removed.
+// The lock file's inode when it is stale (left by a dead process, or older than a minute), else
+// null (held, released meanwhile, or still being written).
+function staleLockIno(lock) {
+  try {
+    const st = statSync(lock);
+    const pid = Number.parseInt(readFileSync(lock, 'utf8'), 10);
+    const dead = Number.isInteger(pid) && pid > 0 && !pidAlive(pid);
+    return dead || Date.now() - st.mtimeMs > LOCK_STALE_MS ? st.ino : null;
+  } catch {
+    return null;
+  }
+}
+
+// Breaks a stale lock by renaming it to a name of this process's own: of several waiters that
+// judged one lock stale, only the one whose rename succeeds took it away. A rename that took a
+// lock created since (another inode) puts it back.
+let breakSeq = 0;
+function breakStaleLock(lock, ino) {
+  breakSeq += 1;
+  const taken = `${lock}.stale.${process.pid}.${breakSeq}`;
+  try {
+    renameSync(lock, taken);
+  } catch (e) {
+    if (e.code === 'ENOENT') return;
+    throw e;
+  }
+  try {
+    if (statSync(taken).ino !== ino) linkSync(taken, lock);
+  } catch {
+    // A lock exists again: the newer holder's stands.
+  } finally {
+    rmSync(taken, { force: true });
+  }
+}
+
+// A lock file created exclusively, holding its owner's pid. A stale one is broken; a held one is
+// waited on for up to a minute.
 async function acquireLock(lock) {
   const deadline = Date.now() + LOCK_WAIT_MS;
   for (;;) {
@@ -121,17 +190,9 @@ async function acquireLock(lock) {
     } catch (e) {
       if (e.code !== 'EEXIST') throw e;
     }
-    let stale = false;
-    try {
-      const pid = Number.parseInt(readFileSync(lock, 'utf8'), 10);
-      stale =
-        (Number.isInteger(pid) && pid > 0 && !pidAlive(pid)) ||
-        Date.now() - statSync(lock).mtimeMs > LOCK_STALE_MS;
-    } catch {
-      // Released meanwhile, or still being written: try again.
-    }
-    if (stale) {
-      rmSync(lock, { force: true });
+    const ino = staleLockIno(lock);
+    if (ino !== null) {
+      breakStaleLock(lock, ino);
       continue;
     }
     if (Date.now() > deadline) {
@@ -141,13 +202,22 @@ async function acquireLock(lock) {
   }
 }
 
+// Removes the lock only while it is still this process's.
+function releaseLock(lock) {
+  try {
+    if (readFileSync(lock, 'utf8') === String(process.pid)) rmSync(lock, { force: true });
+  } catch {
+    // Already gone.
+  }
+}
+
 async function post(url, headers = {}) {
   return fetch(url, { method: 'POST', headers, signal: AbortSignal.timeout(HTTP_TIMEOUT_MS) });
 }
 
 // Whether the host still accepts `token`: 2xx yes, 401 no; any other answer is refused, as a
 // re-mint on an unclear answer would leave the databases this identity owns unreachable.
-async function tokenAccepted(origin, token) {
+async function tokenAccepted(origin, token, configPath) {
   const url = `${origin}/v1/identity/websocket-token`;
   let res;
   try {
@@ -161,7 +231,8 @@ async function tokenAccepted(origin, token) {
   if (res.ok) return true;
   if (res.status === 401) return false;
   throw new Error(
-    `local-host-login: ${url} answered HTTP ${res.status} about the held token; nothing was minted or replaced`,
+    `local-host-login: ${url} answered HTTP ${res.status} about the held token; nothing was minted or replaced. ` +
+      `To start over as a new identity, delete ${configPath}`,
   );
 }
 
@@ -190,12 +261,14 @@ async function mintToken(origin) {
   return token;
 }
 
-// Written whole or not at all: the CLI writes a `.part` file, which is renamed into place once it
-// holds the token. The token is on the CLI's argv while it runs and in no message.
+// Written whole or not at all: the CLI writes this process's own `.part` file, under umask 077
+// so it is never readable by others, which is renamed into place once it holds the token. The
+// token is on the CLI's argv while it runs and in no message.
 function storeToken(configPath, token) {
-  const part = `${configPath}.part`;
+  const part = `${configPath}.${process.pid}.part`;
   rmSync(part, { force: true });
   try {
+    const umask = process.umask(0o077);
     try {
       execFileSync('spacetime', ['--config-path', part, 'login', '--token', token], {
         stdio: ['ignore', 'pipe', 'pipe'],
@@ -208,6 +281,8 @@ function storeToken(configPath, token) {
         .join('<token>')
         .trim();
       throw new Error(`local-host-login: spacetime login failed: ${stderr || 'no output'}`);
+    } finally {
+      process.umask(umask);
     }
     if (heldToken(part) !== token) {
       throw new Error(`local-host-login: spacetime login wrote no token to ${part}`);
@@ -219,26 +294,41 @@ function storeToken(configPath, token) {
   }
 }
 
+// The config's directory, created 0700 (with any missing parents) or made 0700, and refused when
+// another uid owns it: whoever owns it could read or swap the token.
+function privateDir(dir) {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const st = statSync(dir);
+  if (typeof process.getuid === 'function' && st.uid !== process.getuid()) {
+    throw new Error(
+      `local-host-login: the config directory ${dir} is owned by uid ${st.uid}, not this user; refusing to keep a token there`,
+    );
+  }
+  if ((st.mode & 0o777) !== 0o700) chmodSync(dir, 0o700);
+}
+
 /**
  * Logs `configPath` (default: the server's per-host config) in to the loopback `server` as an
  * identity that host issued: a held token the host accepts is kept, else a new one is minted and
- * stored. Concurrent callers for one path share one identity. Refuses a non-loopback server before
- * any request. Resolves `{ configPath, minted }`.
+ * stored. The config is 0600 in a 0700 directory this user owns. Concurrent callers for one path
+ * share one identity. Refuses a non-loopback server before any request. Resolves
+ * `{ configPath, minted }`.
  */
 export async function localHostLogin({ server, configPath = hostConfigPath(server) }) {
-  const origin = loopbackOrThrow(server).origin;
-  mkdirSync(dirname(configPath), { recursive: true, mode: 0o700 });
+  const origin = requestOrigin(loopbackOrThrow(server));
+  privateDir(dirname(configPath));
   const lock = `${configPath}.lock`;
   await acquireLock(lock);
   try {
     const held = heldToken(configPath);
-    if (held !== null && (await tokenAccepted(origin, held))) {
+    if (held !== null && (await tokenAccepted(origin, held, configPath))) {
+      if ((statSync(configPath).mode & 0o777) !== 0o600) chmodSync(configPath, 0o600);
       return { configPath, minted: false };
     }
     storeToken(configPath, await mintToken(origin));
     return { configPath, minted: true };
   } finally {
-    rmSync(lock, { force: true });
+    releaseLock(lock);
   }
 }
 
@@ -248,10 +338,15 @@ export async function localHostLogin({ server, configPath = hostConfigPath(serve
  */
 export function ownerRefusal(output, db, server) {
   if (!OWNER_REFUSAL.test(String(output))) return null;
-  let who = "this host's identity";
-  if (isLoopbackServer(server)) who += ` (${hostConfigHome(server)})`;
+  if (!isLoopbackServer(server)) {
+    return (
+      `the database '${db}' on ${server} has another owner: your login did not publish it. ` +
+      'Nothing was retried or deleted. Delete it as its owner, or publish under another name.'
+    );
+  }
   return (
-    `the database '${db}' on ${server} has another owner: ${who} did not publish it. ` +
+    `the database '${db}' on ${server} has another owner: this host's identity ` +
+    `(${hostConfigHome(server)}) did not publish it. ` +
     'Nothing was retried or deleted. Delete it once as its owner, publish under another name, ' +
     'or start the host on a fresh data directory (a host on new keys can no longer verify the old owner).'
   );
@@ -277,6 +372,11 @@ async function main(argv) {
     return 2;
   }
   const [server] = argv;
+  const advice = bareLoopbackAdvice(server);
+  if (advice !== null) {
+    process.stderr.write(`local-host-login: ${advice}\n`);
+    return 1;
+  }
   if (!isLoopbackServer(server)) return 0;
   try {
     await localHostLogin({ server, configPath: hostConfigPath(server) });

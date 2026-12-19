@@ -12,3 +12,5 @@ export function localHostLogin(options: {
 }): Promise<{ configPath: string; minted: boolean }>;
 
 export function ownerRefusal(output: string, db: string, server: string): string | null;
+
+export function bareLoopbackAdvice(server: string): string | null;

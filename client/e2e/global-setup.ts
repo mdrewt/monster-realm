@@ -1,5 +1,12 @@
 import { execSync } from 'node:child_process';
-import { isLoopbackServer, ownerRefusal } from '../../scripts/local-host-login.mjs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  bareLoopbackAdvice,
+  isLoopbackServer,
+  ownerRefusal,
+} from '../../scripts/local-host-login.mjs';
 
 // A dev_reducers build may only reach a loopback server and never the playtest database: the
 // publish runs with --delete-data, and the dev reducers grant bait and expire tactical windows
@@ -37,8 +44,11 @@ export function assertDevPublishTarget(
 // A loopback server is logged in to first, as the identity that host issued
 // (scripts/local-host-login.mjs): XDG_CONFIG_HOME then names that host's CLI config
 // for the publish and for every spec's `spacetime` call, as Playwright starts the
-// workers with this process's environment. A publish refused because another
-// identity owns the database fails naming it, with no retry and no delete.
+// workers with this process's environment. A loopback host named without a scheme
+// (`127.0.0.1:3000`) is refused before any command: it would otherwise publish on the
+// operator's login. The publish output streams to this process's stdout (a cargo
+// build can take minutes) and is kept in a temp file, so a publish refused because
+// another identity owns the database fails naming it, with no retry and no delete.
 export default function globalSetup(): void {
   const server = process.env.STDB_SERVER ?? 'local';
   // Integration-runtime isolation: db name env-driven (default unchanged),
@@ -74,6 +84,8 @@ export default function globalSetup(): void {
       `MR_DEV_MODULE_WASM contains characters outside [A-Za-z0-9/._ -]: ${JSON.stringify(devWasm)}`,
     );
   }
+  const advice = bareLoopbackAdvice(server);
+  if (advice !== null) throw new Error(`STDB_SERVER: ${advice}`);
   assertDevPublishTarget(server, db, devWasm, process.env.MR_PLAYTEST_DB);
   const moduleArg = devWasm
     ? `--bin-path "${devWasm}"`
@@ -88,21 +100,29 @@ export default function globalSetup(): void {
     if (home === '') throw new Error(`the login to ${server} printed no config home`);
     process.env.XDG_CONFIG_HOME = home;
   }
+  // bash for `pipefail`: the command's status is the publish's, not tee's.
+  const captureDir = mkdtempSync(join(tmpdir(), 'mr-e2e-publish-'));
+  const capture = join(captureDir, 'publish.log');
   try {
-    const out = execSync(
-      `spacetime publish -s ${server} ${moduleArg} --delete-data -y ${db} 2>&1`,
+    execSync(
+      `set -o pipefail; spacetime publish -s ${server} ${moduleArg} --delete-data -y ${db} 2>&1 | tee "$MR_E2E_PUBLISH_LOG"`,
       {
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'inherit'],
-        maxBuffer: 64 * 1024 * 1024,
+        shell: '/bin/bash',
+        stdio: ['ignore', 'inherit', 'inherit'],
+        env: { ...process.env, MR_E2E_PUBLISH_LOG: capture },
       },
     );
-    process.stdout.write(String(out));
   } catch (e) {
-    const out = String((e as { stdout?: unknown }).stdout ?? '');
-    process.stdout.write(out);
+    let out = '';
+    try {
+      out = readFileSync(capture, 'utf8');
+    } catch {
+      // The shell failed before tee opened the file.
+    }
     const refusal = ownerRefusal(out, db, server);
     if (refusal !== null) throw new Error(refusal);
     throw e;
+  } finally {
+    rmSync(captureDir, { recursive: true, force: true });
   }
 }

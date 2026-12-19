@@ -74,9 +74,9 @@ test:
     }
     shopt -s nullglob
     door "ops node suites" 141 ops/observability/relay/*.test.mjs ops/observability/checks/stack-config-checks.test.mjs
-    door "scripts node suites" 476 scripts/*.test.mjs
+    door "scripts node suites" 510 scripts/*.test.mjs
     door "net-experiment node suites" 217 scripts/net-experiment/*.test.mjs
-    door "justfile node suite" 77 justfile.test.mjs
+    door "justfile node suite" 90 justfile.test.mjs
     guard() {
         local hook=$1 ok=$2 floor=$3 out n
         out="$(CLAUDE_PROJECT_DIR="$PWD" node "$hook" --selftest 2>&1)" || { echo "$out" >&2; exit 1; }
@@ -714,11 +714,12 @@ playtest-up: wasm
         exit 1
     fi
     server="$STDB_SERVER"
+    # The preflight needs no identity, so a stopped host gets its guidance before any login.
+    just playtest-preflight
     # A loopback server is published to as the identity that host issued (one CLI config per host,
     # scripts/local-host-login.mjs); any other server stays on the operator's login.
     cfg="$(node scripts/local-host-login.mjs "$server")"
     if [ -n "$cfg" ]; then export XDG_CONFIG_HOME="$cfg"; fi
-    just playtest-preflight
     spacetime build --module-path server-module --features open_join
     out="$(mktemp)"
     trap 'rm -f "$out"' EXIT
@@ -759,7 +760,7 @@ playtest-verify-release:
     #!/usr/bin/env bash
     set -euo pipefail
     server="${STDB_SERVER:-http://127.0.0.1:3000}"
-    # A loopback server is published to as the identity that host issued (one CLI config per host,
+    # A loopback server is read as the identity that host issued (one CLI config per host,
     # scripts/local-host-login.mjs); any other server stays on the operator's login.
     cfg="$(node scripts/local-host-login.mjs "$server")"
     if [ -n "$cfg" ]; then export XDG_CONFIG_HOME="$cfg"; fi
@@ -782,11 +783,12 @@ playtest-wipe:
         exit 1
     fi
     server="$STDB_SERVER"
+    # The preflight needs no identity, so a stopped host gets its guidance before any login.
+    just playtest-preflight
     # A loopback server is published to as the identity that host issued (one CLI config per host,
     # scripts/local-host-login.mjs); any other server stays on the operator's login.
     cfg="$(node scripts/local-host-login.mjs "$server")"
     if [ -n "$cfg" ]; then export XDG_CONFIG_HOME="$cfg"; fi
-    just playtest-preflight
     out="$(mktemp)"
     trap 'rm -f "$out"' EXIT
     if ! spacetime publish -s "$STDB_SERVER" --module-path server-module --build-options="--features open_join" --delete-data -y "$MR_PLAYTEST_DB" 2>&1 | tee "$out"; then
@@ -816,7 +818,7 @@ playtest-report:
     export STDB_SERVER="${STDB_SERVER:-http://127.0.0.1:3000}"
     export MR_PLAYTEST_DB="${MR_PLAYTEST_DB:-monster-realm-playtest}"
     server="$STDB_SERVER"
-    # A loopback server is published to as the identity that host issued (one CLI config per host,
+    # A loopback server is read as the identity that host issued (one CLI config per host,
     # scripts/local-host-login.mjs); any other server stays on the operator's login.
     cfg="$(node scripts/local-host-login.mjs "$server")"
     if [ -n "$cfg" ]; then export XDG_CONFIG_HOME="$cfg"; fi
