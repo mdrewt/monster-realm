@@ -640,6 +640,18 @@ The run of 2026-12-18 UTC (commit `f8f0e147`, a 32-thread WSL2 machine, with the
 
 "Length" takes these rounded up, with more room for a stall walk (8.5 s), an encounter row's
 walk (25 s: its priming varies with the countdown it finds) and a setup beside more lanes (25 s).
+
+The run of 2026-12-19 UTC (commit `521cd9c7`, the same machine, with the sidecar), the first with
+the `crowd:3` cell, ended `DRY RUN ok` in 25.8 minutes, its other figures as above (30 cells, 29
+whole, the hung cell the one not whole; 35 rows before the kill, 4 with `attempt` 2). Each arm's
+crowd cell ran alone in its slot (slots 13 to 15, lane 0) in 33 to 38 s: 16 walkers joined and B
+saw 17 players; every counted walk gave 12 rows, none off plan, each with `excess_50` and the
+recoils; B drew all 16 walkers, the hostile one included, on every frame of every walk; the
+walkers' frames ran late by 0.74 to 0.77 ms at p99 (2.4 ms at most) over about 3,220 frames a
+cell. B's stands of 50 ms or more of the crowd's walkers: 0 in every arm, so no excess and no
+recoil. The hostile walker sent 55 to 62 steps a walk (warm-ups included), 33 to 41 of them
+refused as `too early` and none for its seq or the input bucket. A crowd walk took 4.0 s of wall
+time; "Length" takes 6 s.
 The dry run's figures are a check of the machinery and are not results: a few walks a cell say
 nothing about an arm.
 
