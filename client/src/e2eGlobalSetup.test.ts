@@ -5,6 +5,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync }
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { bareLoopbackAdvice } from '../../scripts/local-host-login.mjs';
 import globalSetup, { assertDevPublishTarget } from '../e2e/global-setup';
 
 vi.mock('node:child_process', () => ({ execSync: vi.fn() }));
@@ -288,6 +289,19 @@ describe('globalSetup on a loopback host', () => {
     const message = refusal(() => globalSetup());
     expect(message).toMatch(/\blocal\b/);
     expect(message).toContain('http://');
+    expect(execSync).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    'http://127.0.0.2:3000',
+    'http://0.0.0.0:3000',
+  ])('[wr261204-lh1.2] refuses the loopback spelling %s with its advice, before any command', (server) => {
+    process.env.STDB_SERVER = server;
+    fakeExec();
+    const advice = bareLoopbackAdvice(server);
+    expect(advice).not.toBeNull();
+    expect(advice).toContain('http://127.0.0.1:3000');
+    expect(refusal(() => globalSetup())).toBe(`STDB_SERVER: ${advice}`);
     expect(execSync).not.toHaveBeenCalled();
   });
 

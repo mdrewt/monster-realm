@@ -9,7 +9,10 @@ export function hostConfigPath(server: string, env?: Record<string, string | und
 export function localHostLogin(options: {
   server: string;
   configPath?: string;
-}): Promise<{ configPath: string; minted: boolean }>;
+  now?: () => Date;
+  warn?: (line: string) => void;
+  lockTimes?: { pollMs?: number; staleMs?: number; waitMs?: number };
+}): Promise<{ configPath: string; minted: boolean; refusedCopy: string | null }>;
 
 export function ownerRefusal(output: string, db: string, server: string): string | null;
 

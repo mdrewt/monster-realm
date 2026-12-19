@@ -550,6 +550,7 @@ cut: the runner logs its projection when the plan is fixed.
 | `machine.jsonl` | load average, CPU and memory every 15 s, sampled by the runner |
 | `host-metrics.jsonl` | the host's `/v1/metrics` every 5 minutes while the sidecar scrapes the host (its targets read at each sample), else every 60 s, fetched by the runner |
 | `cli.toml` | the runner's CLI config, logged in as the host's identity (`scripts/local-host-login.mjs`) |
+| `cli.toml.refused-<stamp>` | a config whose token the host refused (401), kept by the helper before it minted a new identity; moving it back over `cli.toml` restores that identity |
 | `cells/`, `specs/` | each cell's last status, its page's build stamp (`<cell>.facts.json`) and the spec it was started with |
 | `honest/<cell>.json`, `honest-check.record.json` | the honest walker's check only: each entry, and the record of them all ("The honest walker's check") |
 | `trees/`, `module.<build>.wasm` | the detached tree and cargo target of each arm not at head, and each build's server module |

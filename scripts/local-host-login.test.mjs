@@ -22,11 +22,12 @@ import fsModule, {
 import { createServer } from 'node:http';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
-import { delimiter, dirname, join, relative } from 'node:path';
+import { basename, delimiter, dirname, join, relative } from 'node:path';
 import { after, before, test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
+  bareLoopbackAdvice,
   hostConfigHome,
   hostConfigPath,
   isLoopbackServer,
@@ -272,6 +273,33 @@ const partsBeside = (configPath) =>
 
 const modeOf = (path) => statSync(path).mode & 0o777;
 
+// The clock a refused-config copy is stamped by, and that stamp: YYYYMMDDTHHMMSSZ in UTC.
+const NOW = new Date(Date.UTC(2026, 11, 19, 3, 4, 5));
+const stampOf = (d) =>
+  d
+    .toISOString()
+    .replace(/\.\d{3}Z$/, 'Z')
+    .replace(/[-:]/g, '');
+const refusedPath = (configPath, d = NOW) => `${configPath}.refused-${stampOf(d)}`;
+
+// Every refused copy beside the config, by name.
+const refusedBeside = (configPath) =>
+  existsSync(dirname(configPath))
+    ? readdirSync(dirname(configPath)).filter((n) =>
+        n.startsWith(`${basename(configPath)}.refused-`),
+      )
+    : [];
+
+// A warn sink: the lines handed to it, in order.
+function warnSink() {
+  const lines = [];
+  return { lines, warn: (line) => void lines.push(line) };
+}
+
+// The one line a refused held identity prints.
+const refusedWarning = (origin, copy, configPath) =>
+  `local-host-login: ${origin} refused the held identity; minted a new one. The old config is kept at ${copy}; move it back over ${configPath} to restore that identity.`;
+
 // The pid of a process that has exited.
 async function deadPid() {
   const child = spawn(process.execPath, ['-e', ''], { stdio: 'ignore' });
@@ -430,7 +458,7 @@ test('[rb-166.1] hostConfigPath is spacetime/cli.toml under the home', () => {
 test('[rb-166.1] a fresh path mints one identity and stores it with spacetime --config-path <part> login --token', async () => {
   const { log, configPath } = fresh();
   const r = await localHostLogin({ server: url, configPath });
-  assert.deepEqual(r, { configPath, minted: true });
+  assert.deepEqual(r, { configPath, minted: true, refusedCopy: null });
   assert.equal(mints().length, 1);
   assert.deepEqual(calls(log), [
     ['--config-path', ownPart(configPath), 'login', '--token', 'tok-1'],
@@ -458,7 +486,7 @@ test('[rb-166.1] a config whose token the host accepts is kept: no mint, no logi
   const before = readFileSync(configPath);
   const loginsBefore = loginCalls(log).length;
   const r = await localHostLogin({ server: url, configPath });
-  assert.deepEqual(r, { configPath, minted: false });
+  assert.deepEqual(r, { configPath, minted: false, refusedCopy: null });
   assert.equal(mints().length, 1);
   assert.equal(loginCalls(log).length, loginsBefore);
   assert.deepEqual(readFileSync(configPath), before);
@@ -477,8 +505,8 @@ test('[rb-166.1] the kept token is the one asked about: the check carries it as 
 test('[rb-166.1] a config whose token the host refuses (401) is re-minted and replaced', async () => {
   const { log, configPath } = fresh();
   writeConfig(configPath, 'stale-token');
-  const r = await localHostLogin({ server: url, configPath });
-  assert.deepEqual(r, { configPath, minted: true });
+  const r = await localHostLogin({ server: url, configPath, now: () => NOW, warn: () => {} });
+  assert.deepEqual(r, { configPath, minted: true, refusedCopy: refusedPath(configPath) });
   assert.deepEqual(
     checks().map((c) => c.auth),
     ['Bearer stale-token'],
@@ -700,7 +728,7 @@ test('[rb-166.1] a kept config whose mode is 0644 is made 0600, still kept', asy
   await localHostLogin({ server: url, configPath });
   chmodSync(configPath, 0o644);
   const r = await localHostLogin({ server: url, configPath });
-  assert.deepEqual(r, { configPath, minted: false });
+  assert.deepEqual(r, { configPath, minted: false, refusedCopy: null });
   assert.equal(loginCalls(log).length, 1, 'no second login');
   assert.equal(modeOf(configPath), 0o600);
 });
@@ -761,7 +789,7 @@ test('[rb-166.1] a lock left by a dead process is broken and the login proceeds'
   const { configPath } = fresh();
   writeLock(`${configPath}.lock`, await deadPid());
   const r = await localHostLogin({ server: url, configPath });
-  assert.deepEqual(r, { configPath, minted: true });
+  assert.deepEqual(r, { configPath, minted: true, refusedCopy: null });
   assert.equal(mints().length, 1);
 });
 
@@ -779,14 +807,14 @@ test('[rb-166.1] a lock held by a live process for under 60 s is waited on until
   assert.equal(mints().length, 0, 'nothing was minted while the lock was held');
   rmSync(lock);
   const r = await p;
-  assert.deepEqual(r, { configPath, minted: true });
+  assert.deepEqual(r, { configPath, minted: true, refusedCopy: null });
 });
 
 test('[rb-166.1] a lock older than 60 s is broken even when its pid is alive', async () => {
   const { configPath } = fresh();
   writeLock(`${configPath}.lock`, 1, 61_000);
   const r = await localHostLogin({ server: url, configPath });
-  assert.deepEqual(r, { configPath, minted: true });
+  assert.deepEqual(r, { configPath, minted: true, refusedCopy: null });
 });
 
 // --- stale-lock takeover through the break mutex ---------------------------------------------
@@ -816,7 +844,7 @@ test('[rb-166.1] a stale lock beside a break mutex held by a live process is not
     assert.equal(textOrNull(breakFile(configPath)), '1', 'the live mutex was left in place');
     rmSync(breakFile(configPath));
     const r = await p;
-    assert.deepEqual(r, { configPath, minted: true });
+    assert.deepEqual(r, { configPath, minted: true, refusedCopy: null });
     assert.equal(mints().length, 1);
   } finally {
     rmSync(breakFile(configPath), { force: true });
@@ -836,7 +864,7 @@ for (const [label, holder] of [
     const { pid, ageMs } = await holder();
     writeLock(breakFile(configPath), pid, ageMs);
     const r = await localHostLogin({ server: url, configPath });
-    assert.deepEqual(r, { configPath, minted: true });
+    assert.deepEqual(r, { configPath, minted: true, refusedCopy: null });
     assert.equal(mints().length, 1);
     assert.equal(existsSync(breakFile(configPath)), false, 'the break mutex is gone');
     assert.equal(existsSync(lock), false, 'the lock is released');
@@ -864,7 +892,7 @@ test('[rb-166.1] a lock judged stale but taken by a live holder before the break
     assert.equal(textOrNull(lock), '1', "the live holder's lock was not broken");
     rmSync(lock);
     const r = await p;
-    assert.deepEqual(r, { configPath, minted: true });
+    assert.deepEqual(r, { configPath, minted: true, refusedCopy: null });
     assert.equal(existsSync(breakFile(configPath)), false, 'the break mutex is gone');
   } finally {
     rmSync(breakFile(configPath), { force: true });
@@ -934,7 +962,7 @@ test('[rb-166.1] a lock a live process takes over between the stale judgement an
     assert.equal(textOrNull(lock), '1', "the live holder's lock was not broken");
     rmSync(lock);
     const r = await p;
-    assert.deepEqual(r, { configPath, minted: true });
+    assert.deepEqual(r, { configPath, minted: true, refusedCopy: null });
     assert.equal(existsSync(breakFile(configPath)), false, 'the break mutex is gone');
   } finally {
     restore();
@@ -992,7 +1020,7 @@ for (const [label, change] of [
     });
     try {
       const r = await localHostLogin({ server: url, configPath });
-      assert.deepEqual(r, { configPath, minted: true });
+      assert.deepEqual(r, { configPath, minted: true, refusedCopy: null });
       assert.notEqual(changed, null, 'the lock was changed before the break');
       assert.notDeepEqual(changed, before, 'the change took effect');
       assert.deepEqual(afterBreak, changed, 'the changed lock survived the first break pass');
@@ -1008,7 +1036,7 @@ test('[rb-166.1] a break mutex held by a live process does not hold up a login w
   writeLock(breakFile(configPath), 1);
   try {
     const r = await localHostLogin({ server: url, configPath });
-    assert.deepEqual(r, { configPath, minted: true });
+    assert.deepEqual(r, { configPath, minted: true, refusedCopy: null });
     assert.equal(textOrNull(breakFile(configPath)), '1', "a live process's mutex is left in place");
   } finally {
     rmSync(breakFile(configPath), { force: true });
@@ -1169,13 +1197,12 @@ for (const [label, spell] of [
 }
 
 // Positive controls: names that only look like a loopback host stay on the operator's login.
+// (127.0.0.10 and 127.0.0.10:3000/x are other loopback spellings: refused, below.)
 for (const server of [
   'locals',
   '127.0.0.1.example.com',
   'localhost.example',
-  '127.0.0.10',
   'localhost.example/x',
-  '127.0.0.10:3000/x',
 ]) {
   test(`[rb-166.1] the CLI given ${server} prints nothing and exits 0`, {
     timeout: 30_000,
@@ -1385,4 +1412,496 @@ test("[rb-166.1] the overnight runner's login is the helper's: it hands the help
     configPath: join(runDir, 'cli.toml'),
     minted: 'the-helper-answered',
   });
+});
+
+// --- a refused held identity is kept ---------------------------------------------------------
+
+// A refused config holding lines the CLI would not write and no final newline: copied byte-for-byte.
+const REFUSED_BYTES = Buffer.from(
+  `default_server = "local"\n${tokenLine('refused-token')}\n\n[[server_configs]]\nnickname = "local"\nhost = "127.0.0.1:3000"`,
+);
+
+function writeRefusedConfig(configPath, mode = 0o600) {
+  mkdirSync(dirname(configPath), { recursive: true });
+  writeFileSync(configPath, REFUSED_BYTES, { mode });
+  chmodSync(configPath, mode);
+}
+
+test('[wr261204-lh1.1] a held token the host refuses (401) is copied byte-for-byte to <config>.refused-<UTC stamp>', async () => {
+  const { configPath } = fresh();
+  writeRefusedConfig(configPath);
+  await localHostLogin({ server: url, configPath, now: () => NOW, warn: warnSink().warn });
+  assert.deepEqual(refusedBeside(configPath), [basename(refusedPath(configPath))]);
+  assert.deepEqual(readFileSync(refusedPath(configPath)), REFUSED_BYTES);
+});
+
+test('[wr261204-lh1.1] a 401 login resolves naming the copy, and the config holds the newly minted token', async () => {
+  const { configPath } = fresh();
+  writeRefusedConfig(configPath);
+  const r = await localHostLogin({
+    server: url,
+    configPath,
+    now: () => NOW,
+    warn: warnSink().warn,
+  });
+  assert.deepEqual(r, { configPath, minted: true, refusedCopy: refusedPath(configPath) });
+  const text = readFileSync(configPath, 'utf8');
+  assert.ok(text.includes(tokenLine('tok-1')), text);
+  assert.ok(!text.includes('refused-token'), text);
+});
+
+test('[wr261204-lh1.1] the refused copy is 0600 even when the refused config was 0644 under a umask of 022', async () => {
+  const { configPath } = fresh();
+  writeRefusedConfig(configPath, 0o644);
+  const umask = process.umask(0o022);
+  try {
+    await localHostLogin({ server: url, configPath, now: () => NOW, warn: warnSink().warn });
+  } finally {
+    process.umask(umask);
+  }
+  assert.equal(modeOf(refusedPath(configPath)), 0o600);
+});
+
+test('[wr261204-lh1.1] the copy is stamped in UTC when the local date differs', async () => {
+  const { configPath } = fresh();
+  writeRefusedConfig(configPath);
+  const at = new Date(Date.UTC(2026, 11, 19, 12, 0, 0));
+  const savedTz = process.env.TZ;
+  process.env.TZ = 'Pacific/Kiritimati';
+  try {
+    assert.notEqual(at.getDate(), at.getUTCDate(), 'precondition: local and UTC dates differ');
+    const r = await localHostLogin({
+      server: url,
+      configPath,
+      now: () => at,
+      warn: warnSink().warn,
+    });
+    assert.equal(r.refusedCopy, `${configPath}.refused-20261219T120000Z`);
+  } finally {
+    if (savedTz === undefined) delete process.env.TZ;
+    else process.env.TZ = savedTz;
+  }
+});
+
+test('[wr261204-lh1.1] a 401 hands warn exactly one line naming the host, the copy and the config', async () => {
+  const { configPath } = fresh();
+  writeRefusedConfig(configPath);
+  const sink = warnSink();
+  await localHostLogin({ server: url, configPath, now: () => NOW, warn: sink.warn });
+  assert.deepEqual(sink.lines, [refusedWarning(url, refusedPath(configPath), configPath)]);
+});
+
+// The line reports a mint that happened: warn runs once, with the new config already in place.
+test('[wr261204-lh1.1] a 401 calls warn once, after the newly minted config is stored', async () => {
+  const { configPath } = fresh();
+  writeRefusedConfig(configPath);
+  const seen = [];
+  await localHostLogin({
+    server: url,
+    configPath,
+    now: () => NOW,
+    warn: (line) => void seen.push({ line, config: readFileSync(configPath, 'utf8') }),
+  });
+  assert.equal(seen.length, 1, `warn calls: ${seen.length}`);
+  assert.ok(seen[0].config.includes(tokenLine('tok-1')), `config at warn: ${seen[0].config}`);
+  assert.ok(!seen[0].config.includes('refused-token'), `config at warn: ${seen[0].config}`);
+});
+
+test('[wr261204-lh1.1] a copy name already taken gets -2, and the earlier file is not overwritten', async () => {
+  const { configPath } = fresh();
+  writeRefusedConfig(configPath);
+  writeFileSync(refusedPath(configPath), 'earlier\n', { mode: 0o600 });
+  const r = await localHostLogin({
+    server: url,
+    configPath,
+    now: () => NOW,
+    warn: warnSink().warn,
+  });
+  assert.equal(r.refusedCopy, `${refusedPath(configPath)}-2`);
+  assert.equal(readFileSync(refusedPath(configPath), 'utf8'), 'earlier\n');
+  assert.deepEqual(readFileSync(`${refusedPath(configPath)}-2`), REFUSED_BYTES);
+});
+
+test('[wr261204-lh1.1] with the copy name and its -2 both taken, the copy is -3 and neither is overwritten', async () => {
+  const { configPath } = fresh();
+  writeRefusedConfig(configPath);
+  writeFileSync(refusedPath(configPath), 'first\n', { mode: 0o600 });
+  writeFileSync(`${refusedPath(configPath)}-2`, 'second\n', { mode: 0o600 });
+  const r = await localHostLogin({
+    server: url,
+    configPath,
+    now: () => NOW,
+    warn: warnSink().warn,
+  });
+  assert.equal(r.refusedCopy, `${refusedPath(configPath)}-3`);
+  assert.equal(readFileSync(refusedPath(configPath), 'utf8'), 'first\n');
+  assert.equal(readFileSync(`${refusedPath(configPath)}-2`, 'utf8'), 'second\n');
+  assert.deepEqual(readFileSync(`${refusedPath(configPath)}-3`), REFUSED_BYTES);
+});
+
+test('[wr261204-lh1.1] a 401 followed by a mint answering 500 keeps the untouched config and the copy, warns never, and the refusal propagates', async () => {
+  const { log, configPath } = fresh();
+  writeRefusedConfig(configPath);
+  stub.mintMode = '500';
+  const sink = warnSink();
+  await assert.rejects(
+    localHostLogin({ server: url, configPath, now: () => NOW, warn: sink.warn }),
+    (e) => {
+      assert.match(e.message, /500/);
+      return true;
+    },
+  );
+  assert.deepEqual(readFileSync(configPath), REFUSED_BYTES, 'the config is untouched');
+  assert.deepEqual(readFileSync(refusedPath(configPath)), REFUSED_BYTES, 'the copy is kept');
+  assert.equal(stub.n, 0, 'no identity was issued');
+  assert.deepEqual(loginCalls(log), []);
+  assert.deepEqual(sink.lines, [], 'nothing was minted, so nothing is warned');
+});
+
+test('[wr261204-lh1.1] a 401 followed by a failing spacetime login keeps the untouched config and the copy, and warns never', async () => {
+  const { configPath } = fresh();
+  writeRefusedConfig(configPath);
+  process.env.MR_FAKE_LOGIN_FAIL = '1';
+  const sink = warnSink();
+  try {
+    await assert.rejects(
+      localHostLogin({ server: url, configPath, now: () => NOW, warn: sink.warn }),
+    );
+  } finally {
+    delete process.env.MR_FAKE_LOGIN_FAIL;
+  }
+  assert.deepEqual(readFileSync(configPath), REFUSED_BYTES, 'the config is untouched');
+  assert.deepEqual(readFileSync(refusedPath(configPath)), REFUSED_BYTES, 'the copy is kept');
+  assert.deepEqual(sink.lines, [], 'no new config was stored, so nothing is warned');
+});
+
+// Every path but a 401 on a held token: no copy, no warning, refusedCopy null.
+for (const [label, setup, rejects] of [
+  [
+    'a held token the host accepts',
+    async (configPath) => {
+      await localHostLogin({ server: url, configPath, warn: () => {} });
+    },
+    false,
+  ],
+  ['a first login with no config', async () => {}, false],
+  [
+    'a held config with no token line',
+    async (configPath) => {
+      mkdirSync(dirname(configPath), { recursive: true });
+      writeFileSync(configPath, 'default_server = "maincloud"\n', { mode: 0o600 });
+    },
+    false,
+  ],
+  [
+    'a held token whose check is answered 503',
+    async (configPath) => {
+      writeConfig(configPath, 'tok-held');
+      stub.checkStatus = 503;
+    },
+    true,
+  ],
+]) {
+  test(`[wr261204-lh1.1] ${label} writes no refused copy and calls warn never`, async () => {
+    const { configPath } = fresh();
+    await setup(configPath);
+    const sink = warnSink();
+    const p = localHostLogin({ server: url, configPath, now: () => NOW, warn: sink.warn });
+    if (rejects) {
+      await assert.rejects(p);
+    } else {
+      const r = await p;
+      assert.equal(r.refusedCopy, null);
+    }
+    assert.deepEqual(sink.lines, []);
+    assert.deepEqual(refusedBeside(configPath), []);
+  });
+}
+
+test('[wr261204-lh1.1] the CLI on a refused held token prints the one warning on stderr, keeps the copy and prints the home', {
+  timeout: 30_000,
+}, async () => {
+  const { caseDir, log } = fresh();
+  const state = join(caseDir, 'xdg-state');
+  const env = { XDG_STATE_HOME: state };
+  const configPath = hostConfigPath(url, env);
+  writeRefusedConfig(configPath);
+  const startSec = Math.floor(Date.now() / 1000) * 1000;
+  const r = await run([CLI, url], { env: cliEnv(state, log) });
+  const end = Date.now();
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.stdout.trim(), hostConfigHome(url, env));
+  const copies = refusedBeside(configPath);
+  assert.equal(copies.length, 1, `one copy: ${copies.join(', ')}`);
+  const m = /\.refused-(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z$/.exec(copies[0]);
+  assert.ok(m, copies[0]);
+  const stamped = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]);
+  assert.ok(stamped >= startSec && stamped <= end, `stamp ${copies[0]} is the run's wall clock`);
+  const copy = join(dirname(configPath), copies[0]);
+  assert.deepEqual(readFileSync(copy), REFUSED_BYTES);
+  assert.equal(r.stderr, `${refusedWarning(url, copy, configPath)}\n`);
+});
+
+// --- every other loopback spelling is refused -------------------------------------------------
+
+// Each spelling, and the port the advice names (the input's, else 3000).
+for (const [server, port] of [
+  ['127.0.0.2', '3000'],
+  ['127.0.0.10', '3000'],
+  ['127.0.0.10:3000/x', '3000'],
+  ['127.255.255.254:4000', '4000'],
+  ['http://127.0.0.2:3000', '3000'],
+  ['HTTP://127.0.0.2:3001/', '3001'],
+  ['http://127.0.0.2', '3000'],
+  ['https://127.1.2.3:3443/v1/x', '3443'],
+  ['http://user@127.0.0.2:3000', '3000'],
+  ['0.0.0.0', '3000'],
+  ['http://0.0.0.0:3000', '3000'],
+  ['[::]:5000', '5000'],
+  ['http://[::]:3000', '3000'],
+  ['http://[::ffff:127.0.0.1]:3000', '3000'],
+  ['[::ffff:127.0.0.2]:3001', '3001'],
+  ['http://[::FFFF:127.9.9.9]', '3000'],
+  ['localhost.', '3000'],
+  ['LOCALHOST.:3002/x', '3002'],
+  ['http://localhost.:3000', '3000'],
+  ['http://0x7f.0.0.2', '3000'],
+]) {
+  test(`[wr261204-lh1.2] bareLoopbackAdvice(${JSON.stringify(server)}) refuses it, naming http://127.0.0.1:${port}`, () => {
+    const advice = bareLoopbackAdvice(server);
+    assert.equal(typeof advice, 'string', `no advice for ${server}`);
+    assert.ok(advice.includes(`'${server}'`), advice);
+    assert.equal(/http:\/\/127\.0\.0\.1:(\d+)/.exec(advice)?.[1], port, advice);
+  });
+}
+
+// Positive controls: the three accepted loopback spellings stay accepted.
+for (const server of [
+  'local',
+  'http://127.0.0.1:3000',
+  'https://127.0.0.1',
+  'http://localhost:3000',
+  'http://[::1]:3001',
+]) {
+  test(`[wr261204-lh1.2] ${server} stays accepted: no advice, and loopback`, () => {
+    assert.equal(bareLoopbackAdvice(server), null);
+    assert.equal(isLoopbackServer(server), true);
+  });
+}
+
+// Positive controls: non-loopback servers, some only resembling a refused spelling, get no advice.
+for (const server of [
+  'https://maincloud.spacetimedb.com',
+  'http://10.0.0.5:3000',
+  'http://128.0.0.1',
+  'maincloud',
+  'http://127.0.0.2.example.com',
+  '1127.0.0.1',
+]) {
+  test(`[wr261204-lh1.2] ${server} is not loopback and gets no advice`, () => {
+    assert.equal(bareLoopbackAdvice(server), null);
+    assert.equal(isLoopbackServer(server), false);
+  });
+}
+
+for (const [label, spell] of [
+  ['127.0.0.10', () => '127.0.0.10'],
+  ['127.0.0.10:3000/x', () => '127.0.0.10:3000/x'],
+  ['http://127.0.0.2:<port>', (port) => `http://127.0.0.2:${port}`],
+  ['http://0.0.0.0:<port>', (port) => `http://0.0.0.0:${port}`],
+  ['http://[::ffff:127.0.0.1]:<port>', (port) => `http://[::ffff:127.0.0.1]:${port}`],
+  ['http://localhost.:<port>', (port) => `http://localhost.:${port}`],
+  ['[::]:<port>', (port) => `[::]:${port}`],
+]) {
+  test(`[wr261204-lh1.2] the CLI given ${label} exits 1 with the advice on stderr and asks no host`, {
+    timeout: 30_000,
+  }, async () => {
+    const { caseDir, log } = fresh();
+    const state = join(caseDir, 'xdg-state');
+    const server = spell(new URL(url).port);
+    const advice = bareLoopbackAdvice(server);
+    assert.equal(typeof advice, 'string', `no advice for ${server}`);
+    const r = await run([CLI, server], { env: cliEnv(state, log) });
+    assert.equal(r.code, 1, r.stderr);
+    assert.equal(r.stdout, '');
+    assert.equal(r.stderr, `local-host-login: ${advice}\n`);
+    assert.deepEqual(stub.requests, []);
+    assert.deepEqual(calls(log), []);
+    assert.deepEqual(listTree(state), []);
+  });
+}
+
+// An accepted loopback host carrying a username or password is refused, naming the plain URL.
+for (const [server, port] of [
+  ['http://user@127.0.0.1:3000', '3000'],
+  ['http://u:p@localhost:3001', '3001'],
+  ['http://user@[::1]:3002', '3002'],
+]) {
+  test(`[wr261204-lh1.2] bareLoopbackAdvice(${JSON.stringify(server)}) refuses the userinfo, naming http://127.0.0.1:${port}`, () => {
+    const advice = bareLoopbackAdvice(server);
+    assert.equal(typeof advice, 'string', `no advice for ${server}`);
+    assert.ok(advice.includes(`'${server}'`), advice);
+    assert.equal(/http:\/\/127\.0\.0\.1:(\d+)/.exec(advice)?.[1], port, advice);
+  });
+}
+
+for (const [label, spell] of [
+  ['http://user@127.0.0.1:<port>', (port) => `http://user@127.0.0.1:${port}`],
+  ['http://u:p@localhost:<port>', (port) => `http://u:p@localhost:${port}`],
+  ['http://user@[::1]:<port>', (port) => `http://user@[::1]:${port}`],
+]) {
+  test(`[wr261204-lh1.2] the CLI given ${label} exits 1 with the advice on stderr and asks no host`, {
+    timeout: 30_000,
+  }, async () => {
+    const { caseDir, log } = fresh();
+    const state = join(caseDir, 'xdg-state');
+    const server = spell(new URL(url).port);
+    const r = await run([CLI, server], { env: cliEnv(state, log) });
+    assert.equal(r.code, 1, r.stderr);
+    assert.equal(r.stdout, '');
+    const advice = bareLoopbackAdvice(server);
+    assert.equal(typeof advice, 'string', `no advice for ${server}`);
+    assert.equal(r.stderr, `local-host-login: ${advice}\n`);
+    assert.deepEqual(stub.requests, []);
+    assert.deepEqual(calls(log), []);
+    assert.deepEqual(listTree(state), []);
+  });
+}
+
+// A scheme-less input is read as http://<input> too: a loopback spelling only the parser reveals.
+for (const server of [
+  '127.1:3000',
+  '0x7f.0.0.2:3000',
+  '2130706434:3000',
+  '[0::0]:3000',
+  '127.0.0.2.:3000',
+]) {
+  test(`[wr261204-lh1.2] bareLoopbackAdvice(${JSON.stringify(server)}) refuses the scheme-less spelling, naming http://127.0.0.1:3000`, () => {
+    const advice = bareLoopbackAdvice(server);
+    assert.equal(typeof advice, 'string', `no advice for ${server}`);
+    assert.ok(advice.includes(`'${server}'`), advice);
+    assert.equal(/http:\/\/127\.0\.0\.1:(\d+)/.exec(advice)?.[1], '3000', advice);
+  });
+}
+
+// Positive controls: scheme-less names that parse to no loopback host get no advice.
+for (const server of ['local', 'maincloud', '10.0.0.5:3000', 'example.com']) {
+  test(`[wr261204-lh1.2] the scheme-less ${server} gets no advice`, () => {
+    assert.equal(bareLoopbackAdvice(server), null);
+  });
+}
+
+// The input's own port is the one named, read through the CLI.
+for (const [label, spell] of [
+  ['127.1:<port>', (port) => `127.1:${port}`],
+  ['2130706434:<port>', (port) => `2130706434:${port}`],
+]) {
+  test(`[wr261204-lh1.2] the CLI given the scheme-less ${label} exits 1 naming http://127.0.0.1:<port> and asks no host`, {
+    timeout: 30_000,
+  }, async () => {
+    const { caseDir, log } = fresh();
+    const state = join(caseDir, 'xdg-state');
+    const port = new URL(url).port;
+    const server = spell(port);
+    const r = await run([CLI, server], { env: cliEnv(state, log) });
+    assert.equal(r.code, 1, r.stderr);
+    assert.equal(r.stdout, '');
+    assert.equal(/http:\/\/127\.0\.0\.1:(\d+)/.exec(r.stderr)?.[1], port, r.stderr);
+    assert.deepEqual(stub.requests, []);
+    assert.deepEqual(calls(log), []);
+    assert.deepEqual(listTree(state), []);
+  });
+}
+
+// --- the lock wait outlasts staleness -----------------------------------------------------------
+
+// The pid of a process that stays alive until the test ends: a live lock holder.
+function liveHolder(t) {
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+    stdio: 'ignore',
+  });
+  child.unref();
+  t.after(() => {
+    child.kill('SIGKILL');
+  });
+  return child.pid;
+}
+
+test('[wr261204-lh1.3] a waiter that starts as a live holder takes the lock breaks it once it turns stale and logs in', {
+  timeout: 10_000,
+}, async (t) => {
+  const { configPath } = fresh();
+  const lock = `${configPath}.lock`;
+  const lockTimes = { pollMs: 20, staleMs: 600 };
+  t.after(() => rmSync(lock, { force: true }));
+  const start = Date.now();
+  writeLock(lock, liveHolder(t));
+  utimesSync(lock, start / 1000, start / 1000);
+  const p = localHostLogin({ server: url, configPath, lockTimes });
+  // Five polls after the waiter starts, a second live holder takes the lock over (an atomic
+  // rename, no gap), stamped then: it turns stale only after a wait of staleMs would have ended.
+  const takenAt = start + 5 * lockTimes.pollMs;
+  await sleep(5 * lockTimes.pollMs);
+  const next = `${lock}.next`;
+  writeFileSync(next, String(liveHolder(t)));
+  utimesSync(next, takenAt / 1000, takenAt / 1000);
+  renameSync(next, lock);
+  const r = await p;
+  const elapsed = Date.now() - start;
+  assert.equal(r.minted, true);
+  assert.ok(elapsed >= takenAt - start + lockTimes.staleMs, `resolved after ${elapsed} ms`);
+  assert.equal(existsSync(lock), false, "the holder's lock is gone");
+});
+
+test('[wr261204-lh1.3] a wait shorter than the stale time gives up stating the real wait', {
+  timeout: 10_000,
+}, async (t) => {
+  const { configPath } = fresh();
+  const lock = `${configPath}.lock`;
+  writeLock(lock, liveHolder(t));
+  t.after(() => rmSync(lock, { force: true }));
+  const lockTimes = { pollMs: 20, staleMs: 2000, waitMs: 300 };
+  const start = Date.now();
+  await assert.rejects(localHostLogin({ server: url, configPath, lockTimes }), (e) => {
+    assert.equal(
+      e.message,
+      `local-host-login: gave up after ${lockTimes.waitMs / 1000} s waiting for the lock ${lock}`,
+    );
+    return true;
+  });
+  assert.ok(Date.now() - start >= lockTimes.waitMs);
+  assert.equal(mints().length, 0);
+});
+
+test('[wr261204-lh1.3] with waitMs omitted, a lock a live holder keeps fresh is waited on for staleMs plus ten polls, then given up stating that wait', {
+  timeout: 10_000,
+}, async (t) => {
+  const { configPath } = fresh();
+  const lock = `${configPath}.lock`;
+  writeLock(lock, liveHolder(t));
+  // The holder keeps touching its lock, so it never turns stale.
+  const touch = setInterval(() => {
+    try {
+      const at = Date.now() / 1000;
+      utimesSync(lock, at, at);
+    } catch {
+      // Gone: the waiter broke it, which the assertions below report.
+    }
+  }, 50);
+  t.after(() => {
+    clearInterval(touch);
+    rmSync(lock, { force: true });
+  });
+  const lockTimes = { pollMs: 20, staleMs: 600 };
+  const waitMs = lockTimes.staleMs + 10 * lockTimes.pollMs;
+  const start = Date.now();
+  await assert.rejects(localHostLogin({ server: url, configPath, lockTimes }), (e) => {
+    assert.equal(
+      e.message,
+      `local-host-login: gave up after ${waitMs / 1000} s waiting for the lock ${lock}`,
+    );
+    return true;
+  });
+  assert.ok(Date.now() - start >= waitMs);
+  assert.equal(mints().length, 0);
 });
