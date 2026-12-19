@@ -350,8 +350,9 @@ client code (`crowdRoster`, `scripts/net-experiment/crowd.mjs`):
   lets a throttled sender publish. The bucket skips events and refuses no input: the limit that
   refuses its sends is `too early` (a slot more than 550 ms ahead of the server's present). It is
   not measured. The walk's line of `frames/` has its sends (`sends_n`: `accepted_n` answered without a
-  refusal, its refusals by reason, and `unanswered_n` whose result was not heard by the record's
-  end), the move events the server published for it as its own subscription received them
+  refusal, a server's internal error included, its refusals by reason, and `unanswered_n` whose
+  result was not heard by the record's end; a send whose own frame did not decode, counted in
+  `decode_errors`, is left out of `sends_n` and counts as unanswered), the move events the server published for it as its own subscription received them
   (`events_n`, and by kind `events_by_kind`) and B's frames of it. The flood's record waits until every send is
   answered (its call settled or its result in the walker's frames), at most the link's longest
   delay each way and 2.5 s, so its refusals count every send.
