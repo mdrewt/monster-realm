@@ -336,9 +336,11 @@ async function openSocket({ url, nameOrAddress, wsProtocol, authToken, connectio
  * key trace `keys` from `startAt` (now when not given) through its arm's client's sender
  * (`createHonestSender`) on frames at `rate_hz` from the trace's first keydown, and resolves, once
  * the walker is at rest, to the same record of the walk with each send's `dir`, `seq` and
- * `slide_end_ms`, the first keydown's time (`keydown_at`), how late each frame ran
- * (`frame_late_ms`) and where it stands (`end`). In `hostile` mode `flood({ startAt })` sends
- * `hostileSchedule` for `durationMs` and resolves to the flood's record.
+ * `slide_end_ms`, the first keydown's time (`keydown_at`), each key change's (`keys_at`), how
+ * late each frame ran (`frame_late_ms`) and where it stands (`end`); `keys` given to `walk` stand
+ * in for the walker's own. In `hostile` mode `flood({ startAt })` sends
+ * `hostileSchedule` for `durationMs` (or the duration given to `flood`) and resolves to the
+ * flood's record.
  */
 export async function startScriptedWalker({
   arm,
@@ -547,7 +549,9 @@ export async function startScriptedWalker({
       await Promise.all(sends);
       await sleep(SETTLE_MS / 2);
     },
-    async walk({ startAt } = {}) {
+    async walk({ startAt, keys: trace = keys } = {}) {
+      const badKeys = keysRefusal(trace);
+      if (badKeys !== null) throw new Error(badKeys);
       const from = mark();
       const t0 = startAt ?? performance.now();
       const sender = createHonestSender({ arm: arm.name, rate_hz, t0, facing: facingOf(own()) });
@@ -571,21 +575,21 @@ export async function startScriptedWalker({
       // Frames on the rate's grid from the first keydown, each key change at its own time; both
       // run at the clock reading when the timer fires, as a page's do.
       const period = 1000 / rate_hz;
-      const endAt = t0 + keys[keys.length - 1].at_ms + STEP_MS;
+      const endAt = t0 + trace[trace.length - 1].at_ms + STEP_MS;
       const frameLate = [];
-      let keydownAt = null;
+      const keysAt = [];
       let i = 0;
       for (let n = 0; ; ) {
         const frameAt = t0 + n * period;
-        const keyAt = i < keys.length ? t0 + keys[i].at_ms : Number.POSITIVE_INFINITY;
+        const keyAt = i < trace.length ? t0 + trace[i].at_ms : Number.POSITIVE_INFINITY;
         const due = Math.min(frameAt, keyAt);
         if (due > endAt) break;
         const wait = due - performance.now();
         if (wait > 0) await sleep(wait);
         const now = performance.now();
         if (keyAt <= frameAt) {
-          keydownAt ??= now;
-          dispatch(sender.key(now, keys[i].key, keys[i].down));
+          keysAt.push({ at: now, key: trace[i].key, down: trace[i].down });
+          dispatch(sender.key(now, trace[i].key, trace[i].down));
           i += 1;
         } else {
           frameLate.push(now - frameAt);
@@ -606,12 +610,18 @@ export async function startScriptedWalker({
         const s = withDir(x);
         return { ...s, slide_end_ms: s.seq === null ? null : (slideEnds.get(s.seq) ?? null) };
       });
-      return { ...record, keydown_at: keydownAt, frame_late_ms: frameLate, end: at() };
+      return {
+        ...record,
+        keydown_at: keysAt[0].at,
+        keys_at: keysAt,
+        frame_late_ms: frameLate,
+        end: at(),
+      };
     },
-    async flood({ startAt } = {}) {
+    async flood({ startAt, durationMs: ms = durationMs } = {}) {
       const from = mark();
       const base = seq;
-      for (const s of hostileSchedule({ t0: startAt ?? performance.now(), durationMs })) {
+      for (const s of hostileSchedule({ t0: startAt ?? performance.now(), durationMs: ms })) {
         await sleep(Math.max(0, s.at_ms - performance.now()));
         seq = base + BigInt(s.seq);
         enqueue(s.input, s.dir, seq).catch(() => {});

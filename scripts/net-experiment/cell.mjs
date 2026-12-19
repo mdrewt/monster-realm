@@ -17,6 +17,15 @@ import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import {
+  CROWD_HONEST,
+  compareHeldSends,
+  crowdRoster,
+  crowdWalks,
+  fired,
+  HOSTILE_START,
+  keyTrace,
+} from './crowd.mjs';
+import {
   burstColumns,
   DOOR_TILE,
   DOOR_WALK_WATCHER,
@@ -32,6 +41,7 @@ import {
 } from './effects.mjs';
 import { createCellLink, routePage } from './links.mjs';
 import {
+  measureScriptedWalk,
   measureWalk,
   offTile,
   offTileAtExit,
@@ -41,12 +51,12 @@ import {
   withdrawal,
 } from './measures.mjs';
 import * as inPage from './page.mjs';
-import { fixedWalk, keyPlan, planWalks } from './patterns.mjs';
+import { fixedWalk, keyPlan, planWalks, protocolWalk } from './patterns.mjs';
 import { kindWalkIndex, nextWalk, REST_WAIT_MS, rowKeyOf, WARMUPS } from './plan.mjs';
 import { keyPhases, mulberry32, seedOf } from './rng.mjs';
 import { countable, encodeRow, lateHistogram, ROW_SCHEMA } from './rows.mjs';
-import { median } from './stats.mjs';
-import { startScriptedWalker } from './walker.mjs';
+import { median, percentile } from './stats.mjs';
+import { sendKind, startScriptedWalker } from './walker.mjs';
 import { measuredWalk } from './walks.mjs';
 import {
   alignReplay,
@@ -67,6 +77,7 @@ import {
   firstStep,
   loadZone,
   loadZoneMap,
+  pathProblems,
   pathTiles,
   RIG,
   STEP,
@@ -353,17 +364,520 @@ function plannedWalks(zone) {
   return planWalks({ zone, seedParts: ['calib'], count: cell.walks, warmups: WARMUPS });
 }
 
+/** How long before the walk's start, at the earliest, a crowd walker's first keydown goes. */
+const CROWD_LEAD_MS = 400;
+
+/** Polls B until it draws each of `list` ({ id, x, y }) at rest on its tile; answers the rest. */
+async function notAtRest(B, list) {
+  const deadline = performance.now() + REST_WAIT_MS;
+  for (;;) {
+    const left = await B.evaluate(inPage.remotesNotAtRest, list);
+    if (left.length === 0 || performance.now() > deadline) return left;
+    await sleep(50);
+  }
+}
+
+const p99 = (list) => (list.length === 0 ? null : percentile(list, 99));
+
+/**
+ * A crowd cell (docs/net-experiment.md, "The crowd"): B, a browser, on the local link watches
+ * fifteen scripted honest walkers, 1 or 3 of them on their own 40–120 ms uplinks, and the hostile
+ * walker flooding on its 20–400 ms uplink. A walk starts every honest walker at rest on its route's
+ * start, facing its way, and runs each one's key trace from its own offset while the hostile
+ * walker floods; it writes a row for each honest walker on the local link.
+ */
+async function crowdCell({ todo, launch, viteUrl, zones }) {
+  const roster = crowdRoster({ jittery: cell.jittery });
+  const bLink = createCellLink('local', cell.split);
+  const linkOf = new Map(
+    roster.map((r) => [
+      r.walker,
+      r.link === 'local'
+        ? bLink
+        : createCellLink(r.link, cell.split, {
+            uplinkOnly: true,
+            seedParts: [cell.row_key, cell.rateHz, r.walker],
+          }),
+    ]),
+  );
+  const everyN = cell.rateHz === 30 ? 2 : 1;
+  const frameMs = (1000 / 60) * everyN;
+  const browser = await launch();
+  const walkers = new Map();
+  let decodeErrors = 0;
+  const loopLate = [];
+  let result = 'done';
+  try {
+    const b = await openPage(browser, bLink, { viteUrl, hostWs: spec.hostWs, everyN, name: 'B' });
+    const B = b.page;
+    await atRest(B);
+    for (let i = 0; i < 8 && (await B.evaluate(inPage.readState)).zone !== ZONE_ID; i += 1) {
+      await hookStep(B, 'South');
+    }
+    const st = await B.evaluate(inPage.readState);
+    if (st.zone !== ZONE_ID) throw new Error(`B did not reach zone ${ZONE_ID}`);
+    if (st.watcher !== cell.watcher)
+      throw new Error(`the page's watcher is ${st.watcher}, the arm's ${cell.watcher}`);
+    const mapProblems = wasmMapProblems(loadZoneMap(ZONE_ID), await B.evaluate(inPage.readMap));
+    if (mapProblems.length > 0)
+      throw new Error(`the wasm map differs from the content: ${mapProblems[0]}`);
+    await goTo(B, zones, WATCHER);
+    // The lane's database is cleared by the cell's publish: another player is a process an
+    // earlier cell left connected to it.
+    const alone = (await B.evaluate(inPage.readState)).players;
+    if (alone !== 1)
+      throw new Error(`the lane's database holds ${alone} players before the crowd joins`);
+
+    // The crowd joins, each walker a player of its own with its arm's own bindings.
+    const first = crowdWalks({ row_key: cell.row_key, rate_hz: cell.rateHz, k: todo[0].k });
+    const span = Math.max(...first.map((w) => w.offsetMs + w.keys.at(-1).at_ms)) + STEP_MS;
+    await Promise.all(
+      roster.map(async (r, i) => {
+        const w = await startScriptedWalker({
+          arm: { name: cell.arm, clientDir: spec.clientDir },
+          uri: spec.hostWs,
+          db: spec.db,
+          link: linkOf.get(r.walker),
+          rate_hz: cell.rateHz,
+          mode: r.mode,
+          keys: r.mode === 'honest' ? first[i].keys : undefined,
+          durationMs: r.mode === 'hostile' ? span : undefined,
+          walker: r.walker,
+        });
+        walkers.set(r.walker, { ...r, w });
+        if (r.mode === 'hostile') await w.goTo(ZONE_ID, HOSTILE_START);
+        else await w.goTo(ZONE_ID, first[i].walk.start);
+      }),
+    );
+    const players = await (async () => {
+      for (let i = 0; i < 100; i += 1) {
+        const n = (await B.evaluate(inPage.readState)).players;
+        if (n === 1 + roster.length) return n;
+        await sleep(100);
+      }
+      return (await B.evaluate(inPage.readState)).players;
+    })();
+    if (players !== 1 + roster.length)
+      throw new Error(`B sees ${players} players, not itself and the ${roster.length} walkers`);
+
+    writeFileSync(join(runDir, 'barrier', `${cell.cellId}.ready`), '');
+    status({ state: 'ready' });
+    const go = join(runDir, 'barrier', `slot-${spec.slotKey}.go`);
+    for (let i = 0; i < 900 && !existsSync(go); i += 1) await sleep(200);
+    if (!existsSync(go)) note('the slot did not start together in 180 s: walking alone');
+    if (process.env.MR_EXP_TEST_HANG === cell.cellId) await sleep(86_400_000);
+
+    const nulls = Object.fromEntries(
+      ROW_SCHEMA.filter((c) => c.nullable).map((c) => [c.name, null]),
+    );
+    const honest = roster.filter((r) => r.mode === 'honest');
+    const hostile = roster.find((r) => r.mode === 'hostile');
+    const links = [...new Set(linkOf.values())];
+    for (const { k, warmup } of todo) {
+      if (existsSync(join(runDir, 'STOP'))) {
+        result = 'stopped';
+        break;
+      }
+      const wallStart = performance.now();
+      const plan = crowdWalks({ row_key: cell.row_key, rate_hz: cell.rateHz, k });
+      // Every honest walker at rest on its start, facing its way, and drawn so on B.
+      const reposition = await Promise.all(
+        honest.map(async (r, i) => {
+          const { w } = walkers.get(r.walker);
+          const walk = plan[i].walk;
+          return (await w.goTo(ZONE_ID, walk.start)) + (await w.face(walk.startFacing));
+        }),
+      );
+      const notRested = new Set(
+        await notAtRest(
+          B,
+          honest.map((r, i) => ({ id: walkers.get(r.walker).w.entityId, ...plan[i].walk.start })),
+        ),
+      );
+      if (notRested.size > 0)
+        note(`walk ${k}: B did not draw ${notRested.size} walkers at rest on their start tiles`);
+      const skew = await B.evaluate(inPage.clockSkew);
+      const nodeSkew = Date.now() - epoch();
+      const wall = (t) => performance.timeOrigin + t + nodeSkew;
+      const started = links.map((l) => l.startWalk(k));
+      const startedAt = epoch() + nodeSkew;
+      await B.evaluate(inPage.startWatcher, {
+        ids: roster.map((r) => walkers.get(r.walker).w.entityId),
+      });
+      const t0 = performance.now() + CROWD_LEAD_MS;
+      const walkSpan = Math.max(...plan.map((w) => w.offsetMs + w.keys.at(-1).at_ms)) + STEP_MS;
+      const [flood, ...recs] = await Promise.all([
+        walkers.get(hostile.walker).w.flood({ startAt: t0, durationMs: walkSpan }),
+        ...honest.map((r, i) =>
+          walkers.get(r.walker).w.walk({ startAt: t0 + plan[i].offsetMs, keys: plan[i].keys }),
+        ),
+      ]);
+      const notRestedEnd = new Set(
+        await notAtRest(
+          B,
+          honest.map((r, i) => ({ id: walkers.get(r.walker).w.entityId, ...recs[i].end })),
+        ),
+      );
+      if (notRestedEnd.size > 0)
+        note(`walk ${k}: B did not draw ${notRestedEnd.size} walkers at rest on their end tiles`);
+      await sleep(TAIL_MS);
+      const recB = await B.evaluate(inPage.stopCrowdWatcher);
+      const skewEnd = await B.evaluate(inPage.clockSkew);
+      const stats = bLink.walkStats([]);
+      const carried = Math.max(0, ...started.map((s) => s.carriedMs));
+      const walkLate = recs.flatMap((r) => r.frame_late_ms);
+      loopLate.push(...walkLate);
+      decodeErrors += flood.decode_errors + recs.reduce((n, r) => n + r.decode_errors, 0);
+
+      const lines = [];
+      for (const [i, r] of honest.entries()) {
+        const { w } = walkers.get(r.walker);
+        const rec = recs[i];
+        const { walk } = plan[i];
+        const id = w.entityId;
+        const framesB = recB.frames[id].map(([t, ...rest]) => [t + skew, ...rest]);
+        const keydown = wall(rec.keydown_at);
+        const keys = fired(
+          rec.keys_at.map((x) => ({ ...x, at_ms: x.at - rec.keydown_at })),
+          keydown,
+        );
+        const sends = rec.sends.map((x) => ({
+          ...x,
+          at_ms: wall(x.at_ms),
+          slide_end_ms: x.slide_end_ms === null ? null : wall(x.slide_end_ms),
+        }));
+        const endIdx = pathTiles(walk).findIndex((t) => t.x === rec.end.x && t.y === rec.end.y);
+        const offPlan =
+          notRested.has(id) ||
+          rec.end.zoneId !== ZONE_ID ||
+          endIdx !== walk.steps ||
+          framesB.length === 0;
+        lines.push({
+          walker: r.walker,
+          link: r.link,
+          entity_id: id,
+          walk,
+          offset_ms: plan[i].offsetMs,
+          keys,
+          sends,
+          refusals: rec.refusals,
+          events: rec.events,
+          decode_errors: rec.decode_errors,
+          end: rec.end,
+          frame_late_p99_ms: p99(rec.frame_late_ms),
+          frames_b: framesB,
+          missing_b: recB.missing[id],
+        });
+        if (r.link !== 'local') continue;
+        const m =
+          framesB.length === 0
+            ? {}
+            : measureScriptedWalk({
+                walk,
+                keys,
+                framesB,
+                sends,
+                stepMs: STEP_MS,
+                tilePx: TILE_PX,
+                frameMs,
+              });
+        const row = {
+          ...nulls,
+          run_id: spec.runId,
+          stage: cell.stage,
+          part: cell.part,
+          slot: cell.slot,
+          lane: cell.lane,
+          cell: cell.cellId,
+          arm: cell.arm,
+          build_sha: cell.buildSha,
+          row_key: cell.row_key,
+          variant: cell.variant,
+          percentile: cell.percentile,
+          link: cell.link,
+          split: cell.split,
+          trace_sha256_up: null,
+          trace_sha256_down: null,
+          pass: cell.pass,
+          rate_hz: cell.rateHz,
+          walk_k: k,
+          seed: walk.seed,
+          attempt: spec.attempt,
+          warmup,
+          protocol: cell.protocol,
+          cls: walk.cls,
+          planned_steps: walk.steps,
+          turn_kinds: walk.turnKinds,
+          start_facing: walk.startFacing,
+          release_phase: walk.releasePhase,
+          stall: null,
+          steps: Math.max(0, endIdx),
+          off_plan: offPlan,
+          aborted: false,
+          reposition_steps: reposition[i],
+          ...countable(walk, { offPlan }),
+          keydown_epoch_ms: keydown,
+          first_key_trace_ms: keydown - startedAt,
+          stop_trace_ms: keys.at(-1).t - startedAt,
+          carried_ms: carried,
+          ...m,
+          frames_a: 0,
+          frames_b: framesB.length,
+          off_tile:
+            framesB.length === 0
+              ? null
+              : offTile({ keys, framesB, end: rec.end, stepMs: STEP_MS, tilePx: TILE_PX }),
+          late_n: stats.lateness.length,
+          late_max_ms: stats.lateness.length === 0 ? null : Math.max(...stats.lateness),
+          late_hist: lateHistogram(stats.lateness),
+          msgs: [],
+          clock_skew_a_ms: 0,
+          clock_skew_b_ms: skew,
+          clock_skew_drift_ms: Math.abs(skewEnd - skew),
+          page_reloads: b.counts.loads - 1,
+          load1: loadavg()[0],
+          wall_ms: performance.now() - wallStart,
+          sends_n: rec.sends.length,
+          refusals: rec.refusals,
+          walker: r.walker,
+        };
+        appendFileSync(join(runDir, 'rows.jsonl'), encodeRow(row));
+      }
+      appendFileSync(
+        join(runDir, 'frames', `${cell.cellId}.jsonl`),
+        `${JSON.stringify({
+          cell: cell.cellId,
+          walk_k: k,
+          attempt: spec.attempt,
+          warmup,
+          walkers: lines,
+          hostile: {
+            walker: hostile.walker,
+            link: hostile.link,
+            entity_id: walkers.get(hostile.walker).w.entityId,
+            sends_n: flood.sends.length,
+            refusals: flood.refusals,
+            decode_errors: flood.decode_errors,
+            frames_b: recB.frames[walkers.get(hostile.walker).w.entityId].length,
+            missing_b: recB.missing[walkers.get(hostile.walker).w.entityId],
+          },
+          loop_late_p99_ms: p99(walkLate),
+          loop_late_max_ms: walkLate.length === 0 ? null : Math.max(...walkLate),
+        })}\n`,
+      );
+      status({ state: 'walking', walk: k, of: cell.walks });
+      if (b.counts.loads !== 1) throw new Error('a rig page reloaded');
+    }
+    writeFileSync(
+      join(runDir, 'cells', `${cell.cellId}.facts.json`),
+      JSON.stringify({
+        build: b.build,
+        linkSeed: null,
+        wsDecodeErrors: decodeErrors,
+        telemetry: { otlpEndpointEnv: null, requestsOffOrigin: b.counts.offOrigin },
+        crowd: {
+          joins: walkers.size,
+          honest: CROWD_HONEST,
+          players,
+          loopLateP99Ms: p99(loopLate),
+          loopLateMaxMs: loopLate.length === 0 ? null : Math.max(...loopLate),
+          loopFrames: loopLate.length,
+        },
+      }),
+    );
+  } finally {
+    await Promise.all([...walkers.values()].map(({ w }) => w.stop().catch(() => {})));
+    await browser.close().catch(() => {});
+    for (const l of new Set(linkOf.values())) l.close();
+  }
+  return result;
+}
+
+/** The honest walker's check walks this route: a press that steps, held steps, a turn, more. */
+const HONEST_CHECK_WALK = protocolWalk(
+  {
+    start: { x: 3, y: 7 },
+    legs: [
+      { dir: 'East', steps: 4 },
+      { dir: 'North', steps: 2 },
+    ],
+  },
+  { k: 0 },
+);
+
+/**
+ * The honest walker's check (docs/net-experiment.md, "The honest walker's check"): A, a browser
+ * of the arm's build on the local link, walks `HONEST_CHECK_WALK`'s key trace, fired at its
+ * frames; then a scripted honest walker of the same arm walks the key changes A fired, each at
+ * its time from A's first keydown, on frames from its own. Both sides' movement calls are timed
+ * as they enter the uplink lane (A's past Playwright's socket hop). Writes the entry, with
+ * `compareHeldSends`' answer, to `honest/<cell>.json`.
+ */
+async function honestCheckCell({ launch, viteUrl, zones }) {
+  const walk = HONEST_CHECK_WALK;
+  const problems = pathProblems(zones[ZONE_ID], walk);
+  if (problems.length > 0) throw new Error(`the check's route: ${problems[0]}`);
+  const link = createCellLink('local', cell.split);
+  const everyN = cell.rateHz === 30 ? 2 : 1;
+  const browser = await launch();
+  let w = null;
+  try {
+    const aSent = [];
+    const a = await openPage(browser, link, {
+      viteUrl,
+      hostWs: spec.hostWs,
+      everyN,
+      name: 'A',
+      onUplink: (message, atMs) => {
+        if (typeof message !== 'string') aSent.push([message, atMs]);
+      },
+    });
+    const A = a.page;
+    await atRest(A);
+    for (let i = 0; i < 8 && (await A.evaluate(inPage.readState)).zone !== ZONE_ID; i += 1) {
+      await hookStep(A, 'South');
+    }
+    await goTo(A, zones, walk.start);
+    await face(A, walk.startFacing);
+    // The trace as the page's key plan: each change fired at the frame its time from the one
+    // before has passed (a down and an up at one time are one change, the down first).
+    const trace = keyTrace(walk);
+    const plan = [];
+    for (const k of trace) {
+      const last = plan.at(-1);
+      if (last !== undefined && last.at === k.at_ms) {
+        (k.down ? last.down : last.up).push(k.key);
+        continue;
+      }
+      plan.push({
+        at: k.at_ms,
+        on:
+          plan.length === 0
+            ? { type: 'start' }
+            : { type: 'after', afterMs: k.at_ms - (plan.at(-1)?.at ?? 0) },
+        down: k.down ? [k.key] : [],
+        up: k.down ? [] : [k.key],
+      });
+    }
+    const allowed = new Set();
+    for (const t of pathTiles(walk)) {
+      for (const dir of DIRS) {
+        for (const n of [0, 1, 2]) allowed.add(`${t.x + STEP[dir].x * n},${t.y + STEP[dir].y * n}`);
+      }
+    }
+    const skew = await A.evaluate(inPage.clockSkew);
+    const nodeSkew = Date.now() - epoch();
+    aSent.length = 0;
+    await A.evaluate(inPage.armWalker, {
+      plan: plan.map(({ on, down, up }) => ({ on, down, up })),
+      leadMs: LEAD_MS,
+      allowed: [...allowed],
+      signals: [],
+      timeoutMs: 12_000,
+    });
+    await A.evaluate(inPage.walkerDone);
+    await atRest(A);
+    const recA = await A.evaluate(inPage.stopWalker);
+    if (recA.aborted !== null) throw new Error(`A's walk aborted: ${recA.aborted}`);
+    // A's times on node's clock, on which its sends were timed.
+    const toNode = (t) => t + skew - nodeSkew;
+    const keydownA = toNode(recA.fired[0].t);
+    const sendsA = aSent
+      .flatMap(([bytes, atMs]) => decodeClientFrames(bytes).map((m) => ({ ...m, atMs })))
+      .filter((m) => m.kind === 'CallReducer')
+      .map((c) => {
+        const move = moveCall(c);
+        return {
+          at_ms: c.atMs,
+          kind: sendKind({ reducer: c.reducer, ...move }),
+          dir: move?.input?.dir ?? null,
+        };
+      })
+      .filter((x) => x.kind !== null);
+    const framesA = recA.frames.map((f) => f[0]).filter((t) => t >= recA.fired[0].t);
+    const gaps = framesA.slice(1).map((t, i) => t - framesA[i]);
+    // The key changes A fired, each at its time from A's first keydown.
+    const firedKeys = recA.fired.flatMap((f) => [
+      ...f.down.map((key) => ({ at_ms: f.t - recA.fired[0].t, key, down: true })),
+      ...f.up.map((key) => ({ at_ms: f.t - recA.fired[0].t, key, down: false })),
+    ]);
+    const firedEnd = (await A.evaluate(inPage.readState)).auth;
+
+    w = await startScriptedWalker({
+      arm: { name: cell.arm, clientDir: spec.clientDir },
+      uri: spec.hostWs,
+      db: spec.db,
+      link,
+      rate_hz: cell.rateHz,
+      mode: 'honest',
+      keys: firedKeys,
+      walker: 'honest-check',
+    });
+    await w.goTo(ZONE_ID, walk.start);
+    await w.face(walk.startFacing);
+    await sleep(STEP_MS);
+    const rec = await w.walk();
+    const entry = {
+      arm: cell.arm,
+      rate_hz: cell.rateHz,
+      link: 'local',
+      build_sha: cell.buildSha,
+      walk: { start: walk.start, startFacing: walk.startFacing, legs: walk.legs },
+      keys: firedKeys,
+      browser: {
+        sends: sendsA,
+        keydown_at: keydownA,
+        frame_gaps_ms: gaps,
+        end: firedEnd,
+      },
+      walker: {
+        sends: rec.sends,
+        keydown_at: rec.keydown_at,
+        frame_late_p99_ms: p99(rec.frame_late_ms),
+        end: rec.end,
+      },
+    };
+    const result = compareHeldSends({ browser: entry.browser, walker: entry.walker });
+    mkdirSync(join(runDir, 'honest'), { recursive: true });
+    writeFileSync(
+      join(runDir, 'honest', `${cell.cellId}.json`),
+      `${JSON.stringify({ ...entry, result }, null, 2)}\n`,
+    );
+    note(`honest check ${cell.arm} ${cell.rateHz} Hz: ${JSON.stringify(result)}`);
+  } finally {
+    await w?.stop().catch(() => {});
+    await browser.close().catch(() => {});
+    link.close();
+  }
+  return 'done';
+}
+
 async function main() {
   mkdirSync(join(runDir, 'cells'), { recursive: true });
   status({ state: 'setup' });
   const zone = loadZone(ZONE_ID, RIG);
   const zones = { 0: loadZone(0, ZONE0_RIG), [ZONE_ID]: zone };
-  const walks = plannedWalks(zone);
+  const crowd = cell.protocol === 'crowd';
+  const honestCheck = cell.protocol === 'honest-check';
+  // A crowd walk is all fifteen walkers' walks; its k picks them (`crowdWalks`). The honest
+  // walker's check is one walk, with no warm-up.
+  const walks = honestCheck
+    ? [{ k: 0, warmup: false }]
+    : crowd
+      ? Array.from({ length: WARMUPS + cell.walks }, (_, i) => ({
+          k: i - WARMUPS,
+          warmup: i < WARMUPS,
+        }))
+      : plannedWalks(zone);
   const done = new Set(spec.doneKs);
   const firstK = nextWalk(cell.walks, done);
   if (firstK === null) return 'done';
   const todo = walks
-    .filter((w) => (w.k >= firstK - WARMUPS && w.k < firstK) || (w.k >= firstK && !done.has(w.k)))
+    .filter(
+      (w) =>
+        (!honestCheck && w.k >= firstK - WARMUPS && w.k < firstK) ||
+        (w.k >= firstK && !done.has(w.k)),
+    )
     .map((w) => (w.k < firstK ? { ...w, warmup: true } : w));
 
   spacetime(
@@ -389,6 +903,16 @@ async function main() {
         '--disable-backgrounding-occluded-windows',
       ],
     });
+  if (crowd || honestCheck) {
+    try {
+      return crowd
+        ? await crowdCell({ todo, launch, viteUrl: vite.url, zones })
+        : await honestCheckCell({ launch, viteUrl: vite.url, zones });
+    } finally {
+      vite.child.kill('SIGTERM');
+      saveModuleLog();
+    }
+  }
   const link = createCellLink(cell.link, cell.split, { on: !cell.switchAfterJoin });
   const browsers = [await launch(), await launch()];
   let result = 'done';
@@ -1053,16 +1577,20 @@ async function main() {
     for (const browser of browsers) await browser.close().catch(() => {});
     link.close();
     vite.child.kill('SIGTERM');
-    try {
-      writeFileSync(
-        join(runDir, 'logs', `${cell.cellId}.module.log`),
-        spacetime('logs', '-s', spec.hostHttp, spec.db, '-n', '1000000'),
-      );
-    } catch (e) {
-      note(`module log failed: ${e.message}`);
-    }
+    saveModuleLog();
   }
   return result;
+}
+
+function saveModuleLog() {
+  try {
+    writeFileSync(
+      join(runDir, 'logs', `${cell.cellId}.module.log`),
+      spacetime('logs', '-s', spec.hostHttp, spec.db, '-n', '1000000'),
+    );
+  } catch (e) {
+    note(`module log failed: ${e.message}`);
+  }
 }
 
 main().then(
