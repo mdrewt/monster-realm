@@ -8,8 +8,37 @@ vi.mock('node:child_process', () => ({ execSync: vi.fn() }));
 
 const DEV_WASM = '/tmp/dev.wasm';
 const DB = 'monster-realm';
-const ENV_NAMES = ['STDB_SERVER', 'VITE_STDB_DB', 'MR_DEV_MODULE_WASM', 'MR_PLAYTEST_DB'] as const;
+const ENV_NAMES = [
+  'STDB_SERVER',
+  'VITE_STDB_DB',
+  'MR_DEV_MODULE_WASM',
+  'MR_PLAYTEST_DB',
+  'XDG_CONFIG_HOME',
+] as const;
 let saved: Record<string, string | undefined> = {};
+
+// What the login helper prints for the loopback host on :3000: that host's config home.
+const HOST_HOME = '/st/monster-realm/127.0.0.1_3000';
+const LOOPBACK = 'http://127.0.0.1:3000';
+// The CLI's refusal of a publish to a database another identity owns (spacetime 2.16.1).
+const OWNER_REFUSAL = `Error: Pre-publish check failed with status 403 Forbidden: c200${'b'.repeat(60)} is not authorized to perform action on database c200${'a'.repeat(60)}`;
+
+// The command line of each execSync call, in order.
+const commands = (): string[] => vi.mocked(execSync).mock.calls.map((c) => String(c[0]));
+
+// The login helper answers with the host's home; every other command with `other(command)`,
+// recording the XDG_CONFIG_HOME it ran under.
+function fakeExec(
+  other: (command: string) => string = () => 'published\n',
+): (string | undefined)[] {
+  const seen: (string | undefined)[] = [];
+  vi.mocked(execSync).mockImplementation(((command: string) => {
+    seen.push(process.env.XDG_CONFIG_HOME);
+    if (command.includes('local-host-login.mjs')) return `${HOST_HOME}\n`;
+    return other(command);
+  }) as unknown as typeof execSync);
+  return seen;
+}
 
 beforeEach(() => {
   saved = {};
@@ -17,7 +46,7 @@ beforeEach(() => {
     saved[name] = process.env[name];
     delete process.env[name];
   }
-  vi.mocked(execSync).mockClear();
+  vi.mocked(execSync).mockReset();
 });
 
 afterEach(() => {
@@ -159,9 +188,13 @@ describe('globalSetup', () => {
   it('rb-142 C1.1 globalSetup publishes the dev wasm to a loopback server once', () => {
     process.env.MR_DEV_MODULE_WASM = DEV_WASM;
     process.env.STDB_SERVER = 'http://127.0.0.1:3000';
+    fakeExec();
     globalSetup();
-    expect(execSync).toHaveBeenCalledTimes(1);
-    const command = String(vi.mocked(execSync).mock.calls[0]?.[0]);
+    // The login, then the one publish.
+    expect(execSync).toHaveBeenCalledTimes(2);
+    const publishes = commands().filter((c) => c.includes('spacetime publish'));
+    expect(publishes).toHaveLength(1);
+    const command = String(publishes[0]);
     expect(command).toContain(`--bin-path "${DEV_WASM}"`);
     expect(command).toContain('-s http://127.0.0.1:3000');
   });
@@ -169,10 +202,73 @@ describe('globalSetup', () => {
   it('rb-142 C1.1 globalSetup leaves the non-dev publish to any target unaffected', () => {
     process.env.STDB_SERVER = 'maincloud';
     process.env.VITE_STDB_DB = 'monster-realm-playtest';
+    fakeExec();
     globalSetup();
     expect(execSync).toHaveBeenCalledTimes(1);
     expect(String(vi.mocked(execSync).mock.calls[0]?.[0])).toContain(
       '--module-path ../server-module',
     );
+  });
+});
+
+describe('globalSetup on a loopback host', () => {
+  it.each([
+    [LOOPBACK, `node ../scripts/local-host-login.mjs ${LOOPBACK}`],
+    ['local', 'node ../scripts/local-host-login.mjs local'],
+  ])('[rb-166.3] logs in to %s before it publishes', (server, login) => {
+    process.env.STDB_SERVER = server;
+    fakeExec();
+    globalSetup();
+    expect(execSync).toHaveBeenCalledTimes(2);
+    expect(commands()[0]).toBe(login);
+    expect(commands()[1]).toContain('spacetime publish');
+    expect(commands()[1]).toContain(`-s ${server}`);
+  });
+
+  it('[rb-166.3] the publish runs under the per-host config, which the specs inherit', () => {
+    process.env.STDB_SERVER = LOOPBACK;
+    process.env.XDG_CONFIG_HOME = '/operator/xdg';
+    const seen = fakeExec();
+    globalSetup();
+    expect(seen).toEqual(['/operator/xdg', HOST_HOME]);
+    expect(process.env.XDG_CONFIG_HOME).toBe(HOST_HOME);
+    // No command names a config: the environment carries it.
+    expect(commands()[1]).not.toContain('--config-path');
+  });
+
+  it('[rb-166.3] a non-loopback server publishes once on the operator login', () => {
+    process.env.STDB_SERVER = 'maincloud';
+    process.env.XDG_CONFIG_HOME = '/operator/xdg';
+    const seen = fakeExec();
+    globalSetup();
+    expect(execSync).toHaveBeenCalledTimes(1);
+    expect(commands()[0]).toContain('spacetime publish');
+    expect(seen).toEqual(['/operator/xdg']);
+    expect(process.env.XDG_CONFIG_HOME).toBe('/operator/xdg');
+  });
+
+  it('[rb-166.5] a publish refused by the database owner fails naming the database, with no retry', () => {
+    process.env.STDB_SERVER = LOOPBACK;
+    process.env.VITE_STDB_DB = 'rb166-owned-db';
+    fakeExec(() => {
+      throw Object.assign(new Error('Command failed'), { status: 1, stdout: `${OWNER_REFUSAL}\n` });
+    });
+    const message = refusal(() => globalSetup());
+    expect(message).toContain('rb166-owned-db');
+    expect(message).toContain('has another owner');
+    expect(execSync).toHaveBeenCalledTimes(2);
+  });
+
+  it('[rb-166.5] a publish failing for another reason is not reported as another owner', () => {
+    process.env.STDB_SERVER = LOOPBACK;
+    process.env.VITE_STDB_DB = 'rb166-owned-db';
+    fakeExec(() => {
+      throw Object.assign(new Error('Command failed'), {
+        status: 1,
+        stdout: 'Error: error sending request for url (http://127.0.0.1:3000/v1/database)\n',
+      });
+    });
+    expect(refusal(() => globalSetup())).not.toContain('has another owner');
+    expect(execSync).toHaveBeenCalledTimes(2);
   });
 });
