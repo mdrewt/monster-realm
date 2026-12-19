@@ -39,8 +39,10 @@ import { type Dir, safeTile, walkPath } from './controls';
 //    advancing along the walk. The release crosses the test process, which a loaded machine
 //    can hold up past the next tick: a held walk whose stream fails a precondition is recorded
 //    (a `setup-repeated` annotation), walked back unheld to (1,1) and held again, at most three
-//    held walks in all, and the test fails with `SETUP:` when none meets them. The drawing is
-//    asserted only on the first stream that meets them, once.
+//    held walks in all, and the test fails with `SETUP:` when none meets them. The last failed
+//    setup gets no `setup-repeated` annotation, since nothing repeats it: its failed check is in
+//    the `SETUP:` message only. The drawing is asserted only on the first stream that meets them,
+//    once.
 // 2. UNHELD walk (back west). Localhost: a step on every tick, no Idle row between steps. A
 //    held key's steps can reach the server two inside one tick, published as one row two tiles
 //    on, where the store restarts the ring. So this walk asserts the order, the rest and the
@@ -144,8 +146,13 @@ let holdWalkerSends = false;
  * 200 ms edge, never toward 50 ms. Idle, at a wait of 100 ms, the arrival less the wait was
  * median 18, min 11, max 31 ms (20 runs, 100 steps, 00efc2aa, 2026-12-19). The wait is the
  * largest multiple of 5 ms that, plus that median, is at most 100 ms and, plus that min, is at
- * least 65 ms. Idle, at this wait, steps arrived median 107, min 92, max 135 ms after the tick
- * (20 runs, 100 steps, 2e164d4a, 2026-12-19).
+ * least 65 ms. The 100 ms target puts the median arrival halfway into the 200 ms step, so load
+ * has 100 ms to push it before the 200 ms edge. The 65 ms target keeps the least idle arrival
+ * 15 ms clear of the 50 ms edge, which load never moves arrivals toward, so only idle jitter
+ * must stay inside that margin. Idle, at this wait, steps arrived median 107, min 92, max 135 ms
+ * after the tick (20 runs, 100 steps, 2e164d4a, 2026-12-19): the median came out 7 ms above the
+ * 98 ms the rule predicts (80 + 18), still inside the 125 ms the median was required to stay
+ * within.
  */
 const RELEASE_DELAY_MS = 80;
 
@@ -165,8 +172,9 @@ const LATE_STEP_SPAN_MS = SERVER_STEP_MS;
  * is an arrival of `d + ALLOW_MS` for `0 < d <= LATE_STEP_SPAN_MS - ALLOW_MS`, of
  * `(d + LATE_STEP_SPAN_MS + ALLOW_MS) / 2` up to `d = LATE_STEP_SPAN_MS + ALLOW_MS`, and of
  * `d` past it. A start on that end (`d <= 0`) is an arrival at most ALLOW_MS after it, shown
- * `≤50`. A step whose Idle row no watcher frame drew shows `?`. The step off the start tile is
- * not listed: it follows no step.
+ * `≤50`: unlike every other entry, which is measured from the tick that wrote the Idle row, this
+ * one is measured from the end of the previous step's slot. A step whose Idle row no watcher
+ * frame drew shows `?`. The step off the start tile is not listed: it follows no step.
  */
 function heldStepArrivals(w: Walk): string {
   const rows: StampedRow[] = [];
