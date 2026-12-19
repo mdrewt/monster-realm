@@ -2565,13 +2565,19 @@ attempt's reports are readable, it also reads every lower attempt of the shard. 
 prints a `rerun-passed:` line and one `::warning` annotation for each such test. It also appends a
 table of them to `$GITHUB_STEP_SUMMARY`, or "No e2e test passed only on a rerun." when there are
 none, on a failing run too. A lower attempt with no readable `e2e.json` gets a `rerun-unreadable:`
-line. The listing changes no verdict: a green highest attempt still passes the job. Playwright
-`retries` is unset, so a rerun of failed jobs is the only second attempt, and a report's `flaky`
-count stays a failure. `docs/e2e-flakes.md` registers the e2e flakes whose fix has not merged. Each
-entry gives the test, the runs, the signature, every forcing recipe tried with its counts, the
-verdict (product or test) and the next step. The change that fixes a flake deletes its entry. A test
-the listing names that has neither an entry nor a residual row of its own is a new flake and gets an
-entry. A flake that its own row holds may stay a row until a study takes it.
+line. A test `expected` on its shard's highest attempt whose result there carries `setup-repeated`
+annotations (one per setup it repeated, each describing the failed check) gets a `setup-repeated:`
+line with the count of failed setups and one `::warning` annotation naming each failed setup; only
+the highest attempt's annotations are read. The script appends a second table of them to
+`$GITHUB_STEP_SUMMARY`, one row per test with its failed setups, after the rerun section, on a
+failing run too, and only when a test is listed. The listing changes no verdict: a green highest
+attempt still passes the job. Playwright `retries` is unset, so a rerun of failed jobs is the only
+second attempt, and a report's `flaky` count stays a failure. `docs/e2e-flakes.md` registers the
+e2e flakes whose fix has not merged. Each entry gives the test, the runs, the signature, every
+forcing recipe tried with its counts, the verdict (product or test) and the next step. The change
+that fixes a flake deletes its entry. A test the rerun listing names that has neither an entry nor
+a residual row of its own is a new flake and gets an entry; a test listed only for a repeated
+setup does not. A flake that its own row holds may stay a row until a study takes it.
 
 The native test host is `server-module/src/native_host_tests.rs`. A procedure runs through
 `Fixture::run_procedure`: the host's `procedure_*` functions put an aborted transaction's rows
