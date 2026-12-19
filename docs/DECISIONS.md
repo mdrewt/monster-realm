@@ -1032,7 +1032,9 @@ WebSocket log, a schema and a manifest; the repository gets derived tables only.
 separate build from its own tree and module (the first night's watcher, `db32b1a7`, from a
 detached worktree of its commit), checked by each page's build stamp and watcher switch. Cells run in parallel
 lanes, each with its own CPUs, browsers, vite server, replay link and database, at a lane count a
-calibration admits against tolerances fixed before any run. A walk is the same walk in every
+calibration admits against tolerances fixed before any run. A lane's cells run one at a time on
+the lane's database, each cell's publish clearing it, and the runner publishes as an identity its
+own host issues, in a CLI config of the run's. A walk is the same walk in every
 arm: its key phases and release point come from seeds that leave the arm out, and its stall is
 fixed by its row. The first
 night's choice of percentile is under "Remote interpolation: adaptive delay; hold, except a
@@ -1044,12 +1046,16 @@ never the record, and browser telemetry is off in rig pages. An arm from another
 whole other client and module, which no rewrite of one file reproduces, and a frozen build
 carries no hook, so what B receives is logged from the link outside the page. CPU contention
 reads as stand-stills, recoils and link jitter, and lanes sharing a database would feed each
-other's server-clock samples.
+other's server-clock samples. The host reports metrics for every database it has run, deleted
+ones too, so a database a cell grew every scrape all night (about 0.6 MB a cell, 6.3 GB of the
+first night's 8.1 GB); a cleared publish keeps the lane's database and starts its log afresh. The
+operator's login is a token of the login service, which a fresh host may reject once the
+service's keys change.
 
 **Rules out.** A `VITE_*` percentile switch or any runtime knob for it in the client; serving an
 arm by rewriting a source file; widening the ingest allowlist or recording rows through
-Prometheus or browser telemetry; running more cells at once than the calibration admits, or
-sharing a database between cells.
+Prometheus or browser telemetry; running more cells at once than the calibration admits; two
+cells on one database at once, or a database a cell; publishing with the operator's login.
 
 ## Integer pixel scaling
 

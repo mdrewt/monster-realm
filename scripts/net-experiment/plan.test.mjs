@@ -2,11 +2,15 @@
 // resume point, the calibration's lane choice and the runner's watchdog figures.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import * as planModule from './plan.mjs';
 import {
   ARMS,
   breaker,
   cellDeadlineMs,
   chooseLanes,
+  DOOR_KINDS,
+  ENCOUNTER_KINDS,
+  kindWalkIndex,
   nextWalk,
   nightCells,
   nightGroups,
@@ -15,6 +19,7 @@ import {
   planHash,
   progressLine,
   projectMinutes,
+  rowKeyOf,
   scheduledCells,
   slots,
   summariseCalibration,
@@ -50,7 +55,14 @@ const cross = (links, rates) => new Set(links.flatMap((l) => rates.map((r) => `$
 const sortedNum = (xs) => [...xs].sort((a, b) => a - b);
 const range = (n) => Array.from({ length: n }, (_, i) => i);
 const byRowKey = (groups, rowKey) => groups.filter((g) => g.row_key === rowKey);
-const stallGroups = (groups) => groups.filter((g) => g.row_key.startsWith('stall:'));
+const stallGroups = (groups) => groups.filter((g) => (g.row_key ?? '').startsWith('stall:'));
+const byPart = (groups, part) => groups.filter((g) => g.part === part);
+/** The press, turn, stall and switch groups: the night's first 42. */
+const firstGroups = () => nightGroups().slice(0, 42);
+const NEW_PARTS = ['x2.3', 'tap', 'door-walk', 'door', 'encounter'];
+const EVEN_LINKS = ['local', 'c100', 'c150'];
+/** Each link at 60 then 30 Hz, link by link. */
+const linkMajor = (links) => links.flatMap((link) => [60, 30].map((rateHz) => ({ link, rateHz })));
 /** A three-variant calibration-like group; `i` sets its rate so every cell id differs. */
 const variantGroup = (i) => ({
   id: `mix${i}`,
@@ -83,23 +95,39 @@ test('ARMS is frozen and lists O on head off, W1 on db32b1a7 on, W2 on head on [
 
 // ---------- the night's groups ----------
 
-test('nightGroups() has 42 groups, each carrying every group field and a unique id [wr261204-z1b.1]', () => {
+test('nightGroups() has 90 groups, each carrying every group field and a unique id [wr261204-z1b.1]', () => {
   const groups = nightGroups();
-  assert.equal(groups.length, 42);
+  assert.equal(groups.length, 90);
   for (const g of groups) {
     for (const f of GROUP_FIELDS) assert.ok(Object.hasOwn(g, f), `${g.id}: ${f}`);
   }
-  assert.equal(new Set(groups.map((g) => g.id)).size, 42);
+  assert.equal(new Set(groups.map((g) => g.id)).size, 90);
 });
 
-test('nightGroups() has only the press, turn, stall and switch rows, 12, 12, 10 and 8 [wr261204-z1b.1]', () => {
+test('nightGroups() has the press, turn, stall and switch rows, 12, 12, 10 and 8, and the x2.3, tap, door-walk, door and encounter parts [wr261204-z1b.1]', () => {
   const groups = nightGroups();
   assert.equal(byRowKey(groups, 'press').length, 12);
   assert.equal(byRowKey(groups, 'turn').length, 12);
   assert.equal(stallGroups(groups).length, 10);
   assert.equal(byRowKey(groups, 'switch').length, 8);
-  const known = new Set(['press', 'turn', 'switch', ...STALLS.map((k) => `stall:${k}`)]);
-  for (const g of groups) assert.ok(known.has(g.row_key), `${g.id}: row_key ${g.row_key}`);
+  assert.equal(byPart(groups, 'x2.3').length, 6);
+  assert.equal(byPart(groups, 'tap').length, 6);
+  assert.equal(byPart(groups, 'door-walk').length, 12);
+  assert.equal(byPart(groups, 'door').length, 12);
+  assert.equal(byPart(groups, 'encounter').length, 12);
+  const known = new Set([
+    'press',
+    'turn',
+    'switch',
+    'x2.3',
+    'tap',
+    'door-walk',
+    ...STALLS.map((k) => `stall:${k}`),
+  ]);
+  for (const g of groups) {
+    if (g.part === 'door' || g.part === 'encounter') assert.equal(g.row_key, null, g.id);
+    else assert.ok(known.has(g.row_key), `${g.id}: row_key ${g.row_key}`);
+  }
 });
 
 test('the press rows walk 50 on the press protocol on six links at 60 and 30 Hz [wr261204-z1b.1]', () => {
@@ -150,19 +178,191 @@ test('nightGroups() has no pilot, agreement, mix or calibration group and no mix
   }
 });
 
+// ---------- the deletion rows: x2.3, tap, door-walk, door and encounter ----------
+
+test('DOOR_KINDS and ENCOUNTER_KINDS are frozen and list the kinds in order [wr261204-z1c.1]', () => {
+  assert.ok(Object.isFrozen(DOOR_KINDS));
+  assert.ok(Object.isFrozen(ENCOUNTER_KINDS));
+  assert.deepEqual(
+    [...DOOR_KINDS],
+    ['after1', 'after2', 'after3', 'after6', 'turn', 'stall25', 'ends', 'burst'],
+  );
+  assert.deepEqual(
+    [...ENCOUNTER_KINDS],
+    ['after1', 'after2', 'after3', 'after6', 'turn', 'stall25', 'burst'],
+  );
+});
+
+test("nightGroups()' first 42 groups are press 12, turn 12, stall 10 and switch 8, in that order [wr261204-z1c.1]", () => {
+  const parts = firstGroups().map((g) => g.part);
+  assert.deepEqual(parts, [
+    ...Array(12).fill('press'),
+    ...Array(12).fill('turn'),
+    ...Array(10).fill('stall'),
+    ...Array(8).fill('switch'),
+  ]);
+});
+
+test('the 48 groups after the first 42 are x2.3, tap, door-walk, door and encounter, each link-major at 60 then 30 Hz [wr261204-z1c.1]', () => {
+  const rest = nightGroups().slice(42);
+  assert.equal(rest.length, 48);
+  const want = [
+    ...linkMajor(EVEN_LINKS).map((lr) => ({ part: 'x2.3', ...lr })),
+    ...linkMajor(EVEN_LINKS).map((lr) => ({ part: 'tap', ...lr })),
+    ...linkMajor(RIG_LINKS).map((lr) => ({ part: 'door-walk', ...lr })),
+    ...linkMajor(RIG_LINKS).map((lr) => ({ part: 'door', ...lr })),
+    ...linkMajor(RIG_LINKS).map((lr) => ({ part: 'encounter', ...lr })),
+  ];
+  assert.deepEqual(
+    rest.map((g) => ({ part: g.part, link: g.link, rateHz: g.rateHz })),
+    want,
+  );
+});
+
+test('each new part has its protocol, row_key and walk count [wr261204-z1c.1]', () => {
+  const groups = nightGroups();
+  const want = {
+    'x2.3': { protocol: 'turn-tap', row_key: 'x2.3', walks: 50 },
+    tap: { protocol: 'tap', row_key: 'tap', walks: 200 },
+    'door-walk': { protocol: 'door-walk', row_key: 'door-walk', walks: 200 },
+    door: { protocol: 'door', row_key: null, walks: 64 },
+    encounter: { protocol: 'encounter', row_key: null, walks: 56 },
+  };
+  for (const [part, w] of Object.entries(want)) {
+    const mine = byPart(groups, part);
+    assert.ok(mine.length > 0, part);
+    for (const g of mine) {
+      assert.equal(g.protocol, w.protocol, g.id);
+      assert.equal(g.row_key, w.row_key, g.id);
+      assert.equal(g.walks, w.walks, g.id);
+    }
+  }
+});
+
+test('the door and encounter groups walk 8 a kind over their kinds; no other group has kinds [wr261204-z1c.1]', () => {
+  for (const g of nightGroups()) {
+    if (g.part === 'door') {
+      assert.deepEqual([...g.kinds], [...DOOR_KINDS], g.id);
+      assert.equal(g.walks / g.kinds.length, 8, g.id);
+    } else if (g.part === 'encounter') {
+      assert.deepEqual([...g.kinds], [...ENCOUNTER_KINDS], g.id);
+      assert.equal(g.walks / g.kinds.length, 8, g.id);
+    } else {
+      assert.equal(g.kinds, undefined, g.id);
+    }
+  }
+});
+
+test('every new group is a night group with no stall, no switch, the three arms and P95 [wr261204-z1c.1]', () => {
+  const groups = nightGroups().filter((g) => NEW_PARTS.includes(g.part));
+  assert.equal(groups.length, 48);
+  for (const g of groups) {
+    assert.equal(g.stage, 'night', g.id);
+    assert.equal(g.stall, null, g.id);
+    assert.equal(g.switchAfterJoin, false, g.id);
+    assert.deepEqual(g.arms, ['O', 'W1', 'W2'], g.id);
+    assert.deepEqual(g.variants, ['P95'], g.id);
+  }
+});
+
+test("the night's cells walk 28,500 walks, 16,020 of them in the new groups [wr261204-z1c.1]", () => {
+  const cells = nightCells(nightGroups());
+  const walks = (cs) => cs.reduce((n, c) => n + c.walks, 0);
+  assert.equal(walks(cells), 28500);
+  assert.equal(walks(cells.filter((c) => NEW_PARTS.includes(c.part))), 16020);
+});
+
+test('rowKeyOf gives a group without kinds its row_key for every walk, warm-ups included [wr261204-z1c.1]', () => {
+  const groups = nightGroups();
+  const tap = byPart(groups, 'tap')[0];
+  const turn = byRowKey(groups, 'turn')[0];
+  const stall = stallGroups(groups)[0];
+  for (const k of [-3, -1, 0, 1, 7, 199]) {
+    assert.equal(rowKeyOf(tap, k), 'tap', `k ${k}`);
+    assert.equal(rowKeyOf(turn, k), 'turn', `k ${k}`);
+    assert.equal(rowKeyOf(stall, k), stall.row_key, `k ${k}`);
+  }
+});
+
+test('rowKeyOf cycles a door group through its eight kinds, k = -1 the last [wr261204-z1c.1]', () => {
+  const door = byPart(nightGroups(), 'door')[0];
+  const cases = [
+    [0, 'door:after1'],
+    [1, 'door:after2'],
+    [3, 'door:after6'],
+    [4, 'door:turn'],
+    [6, 'door:ends'],
+    [7, 'door:burst'],
+    [8, 'door:after1'],
+    [63, 'door:burst'],
+    [-1, 'door:burst'],
+    [-2, 'door:ends'],
+    [-3, 'door:stall25'],
+  ];
+  for (const [k, want] of cases) assert.equal(rowKeyOf(door, k), want, `k ${k}`);
+});
+
+test('rowKeyOf cycles an encounter group through its seven kinds, k = -1 the last [wr261204-z1c.1]', () => {
+  const enc = byPart(nightGroups(), 'encounter')[0];
+  const cases = [
+    [0, 'encounter:after1'],
+    [5, 'encounter:stall25'],
+    [6, 'encounter:burst'],
+    [7, 'encounter:after1'],
+    [55, 'encounter:burst'],
+    [-1, 'encounter:burst'],
+    [-3, 'encounter:turn'],
+  ];
+  for (const [k, want] of cases) assert.equal(rowKeyOf(enc, k), want, `k ${k}`);
+});
+
+test('kindWalkIndex is the walk number within its kind: floor(k / kinds) [wr261204-z1c.1]', () => {
+  const groups = nightGroups();
+  const door = byPart(groups, 'door')[0];
+  const enc = byPart(groups, 'encounter')[0];
+  const doorCases = [
+    [0, 0],
+    [7, 0],
+    [8, 1],
+    [15, 1],
+    [16, 2],
+    [63, 7],
+  ];
+  for (const [k, want] of doorCases) assert.equal(kindWalkIndex(door, k), want, `door k ${k}`);
+  const encCases = [
+    [0, 0],
+    [6, 0],
+    [7, 1],
+    [13, 1],
+    [14, 2],
+    [55, 7],
+  ];
+  for (const [k, want] of encCases) assert.equal(kindWalkIndex(enc, k), want, `encounter k ${k}`);
+});
+
+test('kindWalkIndex refuses a warm-up walk and a group without kinds [wr261204-z1c.1]', () => {
+  const groups = nightGroups();
+  const door = byPart(groups, 'door')[0];
+  assert.throws(() => kindWalkIndex(door, -1));
+  assert.throws(() => kindWalkIndex(door, -8));
+  assert.equal(kindWalkIndex(door, 0), 0);
+  assert.throws(() => kindWalkIndex(byPart(groups, 'tap')[0], 0));
+  assert.throws(() => kindWalkIndex(byRowKey(groups, 'press')[0], 3));
+});
+
 // ---------- the night's cells ----------
 
-test('nightCells(nightGroups()) is 126 cells with unique ids [wr261204-z1b.1]', () => {
+test('nightCells(nightGroups()) is 270 cells with unique ids [wr261204-z1b.1]', () => {
   const cells = nightCells(nightGroups());
-  assert.equal(cells.length, 126);
-  assert.equal(new Set(cells.map((c) => c.cellId)).size, 126);
+  assert.equal(cells.length, 270);
+  assert.equal(new Set(cells.map((c) => c.cellId)).size, 270);
 });
 
 test("a night cell id is safe characters, its group's id, a dot and its arm [wr261204-z1b.1]", () => {
   const groups = nightGroups();
   const cells = nightCells(groups);
-  assert.equal(cells.length, 126);
-  assert.equal(new Set(cells.map((c) => c.cellId)).size, 126);
+  assert.equal(cells.length, 270);
+  assert.equal(new Set(cells.map((c) => c.cellId)).size, 270);
   for (const [n, c] of cells.entries()) {
     assert.match(c.cellId, /^[A-Za-z0-9._-]+$/);
     const groupPart = c.cellId.slice(0, c.cellId.lastIndexOf('.'));
@@ -175,7 +375,7 @@ test("a night cell id is safe characters, its group's id, a dot and its arm [wr2
       .map((c) => c.cellId.slice(0, c.cellId.lastIndexOf('.')));
     assert.equal(new Set(parts).size, 1, `group ${i}`);
   }
-  assert.equal(new Set(groups.map((g) => g.id)).size, 42);
+  assert.equal(new Set(groups.map((g) => g.id)).size, 90);
 });
 
 test('every group runs its three cells in ARMS order, O, W1, W2, group by group [wr261204-z1b.1]', () => {
@@ -211,11 +411,12 @@ test("a cell is its group's fields with its arm, build, watcher and the P95 vari
 test('each row, link and rate is run exactly once in every arm [wr261204-z1b.1]', () => {
   const cells = nightCells(nightGroups());
   for (const arm of ARM_NAMES) {
+    // A door or encounter group has no single row_key: its part names its rows.
     const mine = cells
       .filter((c) => c.arm === arm)
-      .map((c) => `${c.row_key}|${c.link}|${c.rateHz}`);
-    assert.equal(mine.length, 42, arm);
-    assert.equal(new Set(mine).size, 42, arm);
+      .map((c) => `${c.row_key ?? c.part}|${c.link}|${c.rateHz}`);
+    assert.equal(mine.length, 90, arm);
+    assert.equal(new Set(mine).size, 90, arm);
   }
 });
 
@@ -224,7 +425,7 @@ function assertArmBalanced(lanes) {
   const cells = nightCells(nightGroups());
   const got = slots(cells, lanes);
   const placed = got.flat().map((c) => c.cellId);
-  assert.equal(placed.length, 126, `lanes ${lanes}`);
+  assert.equal(placed.length, 270, `lanes ${lanes}`);
   assert.deepEqual(new Set(placed), new Set(cells.map((c) => c.cellId)), `lanes ${lanes}`);
   for (const [s, slot] of got.entries()) {
     const counts = ARM_NAMES.map((a) => slot.filter((c) => c.arm === a).length);
@@ -245,15 +446,60 @@ test("slots of the night's cells at 4 lanes keep every slot's arms within one [w
 
 // ---------- the scheduled cells ----------
 
-test('scheduledCells gives one row_key, link and rate_hz per group, 42 unique [wr261204-z1b.1]', () => {
+test('scheduledCells gives one row_key, link and rate_hz per group and kind, 246 unique [wr261204-z1b.1]', () => {
   const groups = nightGroups();
   const got = scheduledCells(groups);
-  assert.equal(got.length, 42);
+  assert.equal(got.length, 246);
   for (const c of got) assert.deepEqual(Object.keys(c).sort(), ['link', 'rate_hz', 'row_key']);
   const keyOf = (c) => `${c.row_key}|${c.link}|${c.rate_hz}`;
-  const want = new Set(groups.map((g) => `${g.row_key}|${g.link}|${g.rateHz}`));
-  assert.equal(new Set(got.map(keyOf)).size, 42);
+  const want = new Set(
+    groups.flatMap((g) =>
+      (g.kinds === undefined ? [g.row_key] : g.kinds.map((kind) => `${g.part}:${kind}`)).map(
+        (rowKey) => `${rowKey}|${g.link}|${g.rateHz}`,
+      ),
+    ),
+  );
+  assert.equal(new Set(got.map(keyOf)).size, 246);
   assert.deepEqual(new Set(got.map(keyOf)), want);
+});
+
+test("scheduledCells' first 42 cells are the press, turn, stall and switch groups' own, in order [wr261204-z1c.1]", () => {
+  const got = scheduledCells(nightGroups()).slice(0, 42);
+  assert.deepEqual(
+    got,
+    firstGroups().map((g) => ({ row_key: g.row_key, link: g.link, rate_hz: g.rateHz })),
+  );
+});
+
+test('scheduledCells gives a kinds group one cell per kind in kinds order, keyed part:kind [wr261204-z1c.1]', () => {
+  const groups = nightGroups();
+  const door = byPart(groups, 'door').find((g) => g.link === 'c250' && g.rateHz === 30);
+  assert.deepEqual(scheduledCells([door]), [
+    { row_key: 'door:after1', link: 'c250', rate_hz: 30 },
+    { row_key: 'door:after2', link: 'c250', rate_hz: 30 },
+    { row_key: 'door:after3', link: 'c250', rate_hz: 30 },
+    { row_key: 'door:after6', link: 'c250', rate_hz: 30 },
+    { row_key: 'door:turn', link: 'c250', rate_hz: 30 },
+    { row_key: 'door:stall25', link: 'c250', rate_hz: 30 },
+    { row_key: 'door:ends', link: 'c250', rate_hz: 30 },
+    { row_key: 'door:burst', link: 'c250', rate_hz: 30 },
+  ]);
+  const enc = byPart(groups, 'encounter').find((g) => g.link === 'local' && g.rateHz === 60);
+  assert.deepEqual(
+    scheduledCells([enc]).map((c) => c.row_key),
+    [
+      'encounter:after1',
+      'encounter:after2',
+      'encounter:after3',
+      'encounter:after6',
+      'encounter:turn',
+      'encounter:stall25',
+      'encounter:burst',
+    ],
+  );
+  // A group without kinds still gives one cell.
+  const tap = byPart(groups, 'tap').find((g) => g.link === 'c100' && g.rateHz === 60);
+  assert.deepEqual(scheduledCells([tap]), [{ row_key: 'tap', link: 'c100', rate_hz: 60 }]);
 });
 
 test("the night's scheduled cells feed verdict's familyFor without a throw [wr261204-z1b.1]", () => {
@@ -416,12 +662,46 @@ test('wr261204-y4.2: planHash is a SHA-256 hex that ignores key order and nothin
   assert.notEqual(planHash(a), planHash({ ...a, cells: [{ id: 'x', walks: 121 }] }));
 });
 
+// ---------- the lane's database ----------
+
+const RUN_ID = '2026-12-18T01-00-00Z-night';
+const laneDatabase = (...args) => planModule.laneDatabase(...args);
+
+test("laneDatabase names the lane's database from the run id's hash and the lane [wr261204-z1c.3]", () => {
+  const hash12 = planHash([RUN_ID]).slice(0, 12);
+  assert.equal(laneDatabase(RUN_ID, 0), `mrexp-${hash12}-l0`);
+  assert.equal(laneDatabase(RUN_ID, 7), `mrexp-${hash12}-l7`);
+});
+
+test('laneDatabase is the same for the same run and lane and differs by lane and by run [wr261204-z1c.3]', () => {
+  assert.equal(laneDatabase(RUN_ID, 3), laneDatabase(RUN_ID, 3));
+  assert.notEqual(laneDatabase(RUN_ID, 3), laneDatabase(RUN_ID, 4));
+  assert.notEqual(laneDatabase(RUN_ID, 3), laneDatabase(`${RUN_ID}-2`, 3));
+});
+
+test("laneDatabase's names keep SpacetimeDB's database-name rule for lanes 0 to 15 [wr261204-z1c.3]", () => {
+  for (let lane = 0; lane <= 15; lane += 1) {
+    assert.match(laneDatabase(RUN_ID, lane), /^[a-z0-9]+(-[a-z0-9]+)*$/, String(lane));
+  }
+});
+
+test('laneDatabase takes no cell: a third argument leaves the name as it was [wr261204-z1c.3]', () => {
+  assert.equal(laneDatabase(RUN_ID, 2, 'night:press:O:P95'), laneDatabase(RUN_ID, 2));
+});
+
+test('laneDatabase throws unless the lane is an integer of 0 or more [wr261204-z1c.3]', () => {
+  for (const lane of [-1, 1.5, '0']) {
+    assert.throws(() => laneDatabase(RUN_ID, lane), Error, String(lane));
+  }
+  assert.equal(typeof laneDatabase(RUN_ID, 0), 'string');
+});
+
 // ---------- the night's length ----------
 
-/** The night's groups without their arms, each run on the one variant P95. */
-const onP95 = () => nightGroups().map(({ arms: _arms, ...g }) => ({ ...g, variants: ['P95'] }));
+/** The press, turn, stall and switch groups without their arms, each run on the one variant P95. */
+const onP95 = () => firstGroups().map(({ arms: _arms, ...g }) => ({ ...g, variants: ['P95'] }));
 
-test("wr261204-y4.2: projectMinutes of the night's groups on one variant is 640.667 lane-minutes, part by part", () => {
+test("wr261204-y4.2: projectMinutes of the night's press, turn, stall and switch groups on one variant is 640.667 lane-minutes, part by part", () => {
   const groups = onP95();
   near(projectMinutes(groups, 1, TIMINGS), 640.667, 0.01, 'night');
   near(projectMinutes(byRowKey(groups, 'press'), 1, TIMINGS), 58, 0.01, 'press');
@@ -431,8 +711,8 @@ test("wr261204-y4.2: projectMinutes of the night's groups on one variant is 640.
   near(projectMinutes(groups, 4, TIMINGS), projectMinutes(groups, 1, TIMINGS) / 4, 1e-9, '4 lanes');
 });
 
-test("projectMinutes of the night's groups on their three arms is 1922 lane-minutes, a quarter of that on 4 lanes [wr261204-z1b.1]", () => {
-  const groups = nightGroups();
+test("projectMinutes of the night's press, turn, stall and switch groups on their three arms is 1922 lane-minutes, a quarter of that on 4 lanes [wr261204-z1b.1]", () => {
+  const groups = firstGroups();
   near(projectMinutes(groups, 1, TIMINGS), 1922, 0.01, 'night');
   near(projectMinutes(groups, 4, TIMINGS), 1922 / 4, 0.01, '4 lanes');
 });
@@ -467,6 +747,65 @@ test('wr261204-y4.2: projectMinutes times a stall group by the stall walk, whate
   const stall = { ...stallGroups(onP95())[0], walks: 10 };
   assert.equal(stall.protocol, 'turn');
   near(projectMinutes([stall], 1, TIMINGS), (10 * 10.5 + 90) / 60, 1e-9, 'stall');
+});
+
+/** An Error whose message names `word`. */
+const naming = (word) => (err) => err instanceof Error && err.message.includes(word);
+const BAD_WALK_SECONDS = [undefined, 0, -4, Number.NaN, Number.POSITIVE_INFINITY, null];
+
+test('projectMinutes throws naming the protocol when walkS has no finite positive entry for it [wr261204-z1c.1]', () => {
+  const doorWalk = byPart(nightGroups(), 'door-walk')[0];
+  assert.equal(doorWalk.protocol, 'door-walk');
+  for (const bad of BAD_WALK_SECONDS) {
+    const timings = { ...TIMINGS, walkS: { ...TIMINGS.walkS, 'door-walk': bad } };
+    assert.throws(() => projectMinutes([doorWalk], 1, timings), naming('door-walk'), String(bad));
+  }
+  const good = { ...TIMINGS, walkS: { ...TIMINGS.walkS, 'door-walk': 6 } };
+  near(projectMinutes([doorWalk], 1, good), (3 * (200 * 6 + 90)) / 60, 1e-9, 'door-walk at 6 s');
+  near(
+    projectMinutes([doorWalk], 1, { ...TIMINGS, walkS: { 'door-walk': 0.001 } }),
+    (3 * (200 * 0.001 + 90)) / 60,
+    1e-9,
+    'door-walk at 0.001 s',
+  );
+});
+
+test('projectMinutes throws naming the stall key for a stall group without a stall walk time [wr261204-z1c.1]', () => {
+  const stall = stallGroups(nightGroups())[0];
+  const { stall: _stall, ...noStall } = TIMINGS.walkS;
+  assert.throws(() => projectMinutes([stall], 1, { ...TIMINGS, walkS: noStall }), naming('stall'));
+  // The group's own protocol has a time; the stall key decides.
+  assert.equal(stall.protocol, 'turn');
+  assert.ok(Number.isFinite(noStall.turn));
+  assert.ok(Number.isFinite(projectMinutes([stall], 1, TIMINGS)));
+});
+
+test("projectMinutes throws for the night's groups on timings without the new parts' protocols [wr261204-z1c.1]", () => {
+  assert.throws(() => projectMinutes(nightGroups(), 1, TIMINGS), Error);
+  // The first 42 groups have every time they need.
+  near(projectMinutes(firstGroups(), 1, TIMINGS), 1922, 0.01, 'first 42');
+});
+
+test('cellDeadlineMs throws naming the protocol when walkS has no finite positive entry for it [wr261204-z1c.1]', () => {
+  const cells = nightCells(nightGroups());
+  for (const protocol of ['door-walk', 'door', 'encounter', 'tap', 'turn-tap']) {
+    const cell = cells.find((c) => c.protocol === protocol && !c.stall);
+    assert.ok(cell, protocol);
+    assert.throws(() => cellDeadlineMs(cell, TIMINGS), naming(protocol), protocol);
+    for (const bad of BAD_WALK_SECONDS) {
+      const timings = { ...TIMINGS, walkS: { ...TIMINGS.walkS, [protocol]: bad } };
+      assert.throws(() => cellDeadlineMs(cell, timings), naming(protocol), `${protocol} ${bad}`);
+    }
+    const timings = { ...TIMINGS, walkS: { ...TIMINGS.walkS, [protocol]: 2 } };
+    assert.equal(cellDeadlineMs(cell, timings), 2 * (cell.walks * 2 + 90) * 1000, protocol);
+  }
+});
+
+test('cellDeadlineMs throws naming the stall key for a stall cell without a stall walk time [wr261204-z1c.1]', () => {
+  const cell = nightCells(nightGroups()).find((c) => c.row_key.startsWith('stall:'));
+  const { stall: _stall, ...noStall } = TIMINGS.walkS;
+  assert.throws(() => cellDeadlineMs(cell, { ...TIMINGS, walkS: noStall }), naming('stall'));
+  assert.equal(cellDeadlineMs(cell, TIMINGS), 2280000);
 });
 
 // ---------- the calibration (y4.3) ----------

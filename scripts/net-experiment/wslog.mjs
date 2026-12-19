@@ -1,6 +1,7 @@
 // B's message log (docs/net-experiment.md, "B's message log"): the server's frames to B's page,
 // decoded outside the page so a frozen build needs no hook; the watcher's clock replayed over
-// them; and each excess stand-still attributed to the server's dating or to late data.
+// them; and each excess stand-still attributed to the server's dating or to late data. A's
+// message log is read the same way: its move events, its reducer results and the calls it sent.
 // Pure: bytes and times in, rows and labels out. The layout is the spacetimedb 2.16.1 client
 // protocol (BSATN, little-endian), as its TypeScript SDK writes it.
 import { brotliDecompressSync, gunzipSync } from 'node:zlib';
@@ -19,6 +20,25 @@ const MESSAGE_KINDS = [
 const DIRECTIONS = ['North', 'South', 'East', 'West'];
 const ACTIONS = ['Idle', 'Walking', 'Jumping'];
 const MOVE_INPUTS = ['Step', 'Jump', 'Face'];
+const MOVE_EVENT_KINDS = [
+  'Move',
+  'Turn',
+  'Bump',
+  'Jump',
+  'StopReleased',
+  'StopLock',
+  'StopWarp',
+  'StopEncounter',
+];
+const REDUCER_OUTCOMES = { Ok: 'ok', OkEmpty: 'ok', Err: 'err', InternalError: 'internal' };
+const CLIENT_KINDS = [
+  'Subscribe',
+  'Unsubscribe',
+  'OneOffQuery',
+  'CallReducer',
+  'CallProcedure',
+  'SubscribeBatch',
+];
 
 class Reader {
   constructor(bytes) {
@@ -124,6 +144,18 @@ function transactionUpdate(r) {
     .flat();
 }
 
+/**
+ * A reducer's Err as the SDK reads it: a BSATN string inside the error's bytes. Bytes that are
+ * not one string are read as UTF-8 text.
+ */
+function errorText(bytes) {
+  const inner = new Reader(bytes);
+  if (inner.remaining >= 4 && inner.view.getUint32(0, true) === inner.remaining - 4) {
+    return inner.string();
+  }
+  return new TextDecoder().decode(bytes);
+}
+
 function message(r) {
   const kind = r.tag(MESSAGE_KINDS, 'server message');
   switch (kind) {
@@ -161,16 +193,17 @@ function message(r) {
       return { kind, tables: [] };
     }
     case 'ReducerResult': {
-      r.u32();
-      r.i64();
-      const outcome = r.tag(['Ok', 'OkEmpty', 'Err', 'InternalError'], 'reducer outcome');
-      if (outcome === 'Ok') {
+      const request_id = r.u32();
+      const timestamp_ms = Number(r.i64()) / 1000;
+      const tag = r.tag(Object.keys(REDUCER_OUTCOMES), 'reducer outcome');
+      const result = { request_id, timestamp_ms, outcome: REDUCER_OUTCOMES[tag], error: null };
+      if (tag === 'Ok') {
         r.byteArray();
-        return { kind, tables: transactionUpdate(r) };
+        return { kind, result, tables: transactionUpdate(r) };
       }
-      if (outcome === 'Err') r.byteArray();
-      if (outcome === 'InternalError') r.string();
-      return { kind, tables: [] };
+      if (tag === 'Err') result.error = errorText(r.byteArray());
+      if (tag === 'InternalError') result.error = r.string();
+      return { kind, result, tables: [] };
     }
     case 'ProcedureResult': {
       const status = r.tag(['Returned', 'InternalError'], 'procedure status');
@@ -241,6 +274,116 @@ export function decodeCharacter(rowBytes) {
   };
   if (r.remaining !== 0) throw new Error(`${r.remaining} bytes left after a character row`);
   return row;
+}
+
+/** A `move_event` row's columns, in the order the module declares them. */
+export function decodeMoveEvent(rowBytes) {
+  const r = new Reader(rowBytes);
+  const row = {
+    entity_id: r.u64().toString(),
+    zone_id: r.u32(),
+    seq: r.u64().toString(),
+    kind: r.tag(MOVE_EVENT_KINDS, 'move event kind'),
+    dir: r.tag(DIRECTIONS, 'direction'),
+    from_x: r.i32(),
+    from_y: r.i32(),
+    from_slot_ms: Number(r.i64()),
+    prev_dir: r.tag(DIRECTIONS, 'direction'),
+    accepted_at_ms: Number(r.i64()),
+  };
+  if (r.remaining !== 0) throw new Error(`${r.remaining} bytes left after a move_event row`);
+  return row;
+}
+
+/** The `move_event` rows the messages insert, in order, each with the time they arrived. */
+export function moveEvents(messages, recvMs) {
+  return messages.flatMap((m) =>
+    m.tables
+      .filter((t) => t.table === 'move_event')
+      .flatMap((t) => t.inserts)
+      .map((b) => ({ ...decodeMoveEvent(b), recv_ms: recvMs })),
+  );
+}
+
+/** The reducer results among the messages, in order: request, time, outcome and error. */
+export function reducerResults(messages) {
+  return messages.filter((m) => m.kind === 'ReducerResult').map((m) => ({ ...m.result }));
+}
+
+function clientMessage(r) {
+  const kind = r.tag(CLIENT_KINDS, 'client message');
+  switch (kind) {
+    case 'CallReducer':
+    case 'CallProcedure': {
+      const request_id = r.u32();
+      const flags = r.u8();
+      const name = r.string();
+      const args = r.byteArray();
+      return kind === 'CallReducer' ? { kind, request_id, flags, reducer: name, args } : { kind };
+    }
+    case 'Subscribe':
+      r.u32();
+      r.u32();
+      r.array(() => r.string());
+      return { kind };
+    case 'Unsubscribe':
+      r.u32();
+      r.u32();
+      r.tag(['Default', 'SendDroppedRows'], 'unsubscribe flags');
+      return { kind };
+    case 'OneOffQuery':
+      r.u32();
+      r.string();
+      return { kind };
+    default:
+      r.u32();
+      r.array(() => {
+        r.u32();
+        r.array(() => r.string());
+      });
+      return { kind };
+  }
+}
+
+/** The messages of one client frame, in order: one or more back to back, uncompressed. */
+export function decodeClientFrames(bytes) {
+  // A plain byte view, so the argument bytes a message carries are one too.
+  const view = ArrayBuffer.isView(bytes)
+    ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+    : new Uint8Array(bytes);
+  const r = new Reader(view);
+  if (r.remaining === 0) throw new Error('a client frame with no message');
+  const out = [];
+  while (r.remaining > 0) out.push(clientMessage(r));
+  return out;
+}
+
+/** A client frame of one message: a reducer call's request, flags, name and argument bytes. */
+export function decodeClientFrame(bytes) {
+  const messages = decodeClientFrames(bytes);
+  if (messages.length !== 1) throw new Error(`a frame of ${messages.length} client messages`);
+  return messages[0];
+}
+
+/** A movement call's arguments: `enqueue_move`'s input and seq, `release_move`'s none. */
+export function moveCall({ reducer, args }) {
+  if (reducer === 'release_move') return {};
+  if (reducer !== 'enqueue_move') return null;
+  const r = new Reader(args);
+  const tag = r.tag(MOVE_INPUTS, 'move input');
+  const dir = tag === 'Jump' ? null : r.tag(DIRECTIONS, 'direction');
+  return { input: { tag, dir }, seq: r.u64().toString() };
+}
+
+/** The refused movement calls, counted by the error the server named. */
+export function refusalCounts({ calls, results, reducers = ['enqueue_move', 'release_move'] }) {
+  const byRequest = new Map(calls.map((c) => [c.request_id, c.reducer]));
+  const out = {};
+  for (const res of results) {
+    if (res.outcome !== 'err' || !reducers.includes(byRequest.get(res.request_id))) continue;
+    out[res.error] = (out[res.error] ?? 0) + 1;
+  }
+  return out;
 }
 
 const hex = (bytes) => Buffer.from(bytes).toString('hex');

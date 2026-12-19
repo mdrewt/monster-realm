@@ -15,6 +15,22 @@ const RIG_LINKS = ['local', 'c100', 'c150', 'c250', 'u40-120', 'u20-140'];
 const SWITCH_LINKS = ['c100', 'c150', 'u40-120', 'u20-140'];
 const STALLS = ['held1', 'rel1', 'turn1', 'held25', 'lostrel'];
 const RATES = [60, 30];
+const EVEN_LINKS = ['local', 'c100', 'c150'];
+
+/** The kinds of the door rows, each walk k of a door cell the kind at k mod 8. */
+export const DOOR_KINDS = Object.freeze([
+  'after1',
+  'after2',
+  'after3',
+  'after6',
+  'turn',
+  'stall25',
+  'ends',
+  'burst',
+]);
+
+/** The kinds of the encounter rows: the door's but the walk that ends on the door. */
+export const ENCOUNTER_KINDS = Object.freeze(DOOR_KINDS.filter((kind) => kind !== 'ends'));
 
 function group(stage, part, protocol, link, rateHz, walks, variants, extra = {}) {
   const g = {
@@ -48,8 +64,11 @@ export const ARMS = Object.freeze(
 const ARM_NAMES = ARMS.map((a) => a.arm);
 
 /**
- * The night's rows on their own protocols, each run in every arm: press and turn on the six rig
- * links, the five stalls on local, the switch on four links, each at 60 and 30 Hz.
+ * The night's rows on their own protocols, each run in every arm, at 60 and 30 Hz: press and
+ * turn on the six rig links, the five stalls on local, the switch on four links; then the tap
+ * that turns and the tap-to-tap walk on the even links, and the held walk through a door, the
+ * door rows and the encounter rows on the six rig links. A door or encounter cell walks its
+ * kinds in turn, 8 walks a kind.
  */
 export function nightGroups() {
   const each = (links, make) => links.flatMap((link) => RATES.map((rate) => make(link, rate)));
@@ -68,7 +87,35 @@ export function nightGroups() {
     ...each(SWITCH_LINKS, (link, rate) =>
       night('switch', 'turn', 'switch', link, rate, 20, { switchAfterJoin: true }),
     ),
+    ...each(EVEN_LINKS, (link, rate) => night('x2.3', 'turn-tap', 'x2.3', link, rate, 50)),
+    ...each(EVEN_LINKS, (link, rate) => night('tap', 'tap', 'tap', link, rate, 200)),
+    ...each(RIG_LINKS, (link, rate) =>
+      night('door-walk', 'door-walk', 'door-walk', link, rate, 200),
+    ),
+    ...each(RIG_LINKS, (link, rate) =>
+      night('door', 'door', null, link, rate, 8 * DOOR_KINDS.length, { kinds: DOOR_KINDS }),
+    ),
+    ...each(RIG_LINKS, (link, rate) =>
+      night('encounter', 'encounter', null, link, rate, 8 * ENCOUNTER_KINDS.length, {
+        kinds: ENCOUNTER_KINDS,
+      }),
+    ),
   ];
+}
+
+const kindAt = (kinds, k) => kinds[((k % kinds.length) + kinds.length) % kinds.length];
+
+/** Walk k's row: the group's own, or in a group of kinds `<part>:<kind>` of the kind at k mod n. */
+export function rowKeyOf(group, k) {
+  return group.kinds ? `${group.part}:${kindAt(group.kinds, k)}` : group.row_key;
+}
+
+/** Walk k's place among its kind's walks in a group of kinds (k ≥ 0). */
+export function kindWalkIndex(group, k) {
+  if (!group.kinds) throw new Error(`the ${group.part} group has no kinds`);
+  if (!(Number.isInteger(k) && k >= 0))
+    throw new Error(`a counted walk's k is 0 or more, not ${k}`);
+  return Math.floor(k / group.kinds.length);
 }
 
 /** The night's cells: each group's three arms next to each other, in the order of ARMS. */
@@ -86,9 +133,15 @@ export function nightCells(groups) {
   );
 }
 
-/** The verdict's cells: one per group, by its row, link and frame rate. */
+/** The verdict's cells: one per group, or per kind of a group of kinds, by row, link and rate. */
 export function scheduledCells(groups) {
-  return groups.map((g) => ({ row_key: g.row_key, link: g.link, rate_hz: g.rateHz }));
+  return groups.flatMap((g) =>
+    (g.kinds ? g.kinds.map((kind) => `${g.part}:${kind}`) : [g.row_key]).map((row_key) => ({
+      row_key,
+      link: g.link,
+      rate_hz: g.rateHz,
+    })),
+  );
 }
 
 /** Slot s is the next `lanes` cells; the cell at place p of slot s runs in lane (p + s) mod lanes. */
@@ -106,7 +159,15 @@ export function slots(cells, lanes) {
   return out;
 }
 
-const walkSeconds = (g, timings) => timings.walkS[g.stall ? 'stall' : g.protocol];
+/** A group's walk time; a protocol without a finite positive one is refused, never NaN. */
+function walkSeconds(g, timings) {
+  const key = g.stall ? 'stall' : g.protocol;
+  const s = timings.walkS[key];
+  if (!(typeof s === 'number' && Number.isFinite(s) && s > 0)) {
+    throw new Error(`no walk time for ${key}: ${String(s)}`);
+  }
+  return s;
+}
 const cellSeconds = (g, timings) => g.walks * walkSeconds(g, timings) + timings.setupS;
 
 /** The wall minutes a list of groups takes at a lane count: a group runs once per arm or variant. */
@@ -265,4 +326,14 @@ export function planHash(value) {
   return createHash('sha256')
     .update(JSON.stringify(canonical(value)), 'utf8')
     .digest('hex');
+}
+
+/**
+ * The database of a run's lane: every cell of the lane publishes to it with its data cleared, so
+ * the host reports one database a lane, not one a cell.
+ */
+export function laneDatabase(runId, lane) {
+  if (!(Number.isInteger(lane) && lane >= 0))
+    throw new Error(`a lane is an integer of 0 or more, not ${lane}`);
+  return `mrexp-${planHash([runId]).slice(0, 12)}-l${lane}`;
 }

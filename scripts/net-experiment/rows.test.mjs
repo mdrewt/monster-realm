@@ -96,8 +96,16 @@ const MEASURE_KEYS = [
 const FLAGS = ['c_first_px', 'c_stop', 'c_standstill', 'c_turns', 'c_interior'];
 
 const SAMPLE = { string: 'x', integer: 3, number: 2.5, boolean: false, json: [1, 2] };
-/** A row with a well-typed, non-null value in every column of the schema. */
-const validRow = () => Object.fromEntries(ROW_SCHEMA.map((c) => [c.name, SAMPLE[c.type]]));
+/** Columns whose sample value is held to a rule beyond its type. */
+const VALID_VALUES = { encounter_kind: null, effect_kind: 'warp', refusals: {} };
+/** A row with a well-typed value in every column of the schema, non-null outside VALID_VALUES. */
+const validRow = () =>
+  Object.fromEntries(
+    ROW_SCHEMA.map((c) => [
+      c.name,
+      Object.hasOwn(VALID_VALUES, c.name) ? VALID_VALUES[c.name] : SAMPLE[c.type],
+    ]),
+  );
 const column = (pred, what) => {
   const c = ROW_SCHEMA.find(pred);
   assert.ok(c, `the schema has ${what}`);
@@ -541,4 +549,142 @@ test('wr261204-y4.2: lateP99 ranks at ceil(0.99 x total): of 150, message 149', 
   h[0] = 148;
   h[3] = 2;
   assert.equal(lateP99(h), LATE_EDGES_MS[3]);
+});
+
+// ---------- the effect, pause, burst and refusal columns ----------
+
+/** [name, type, nullable] of the columns appended for the door, encounter and burst rows, in order. */
+const EFFECT_COLUMNS = [
+  ['effect_kind', 'string', true],
+  ['effect_lead_ms', 'number', true],
+  ['effect_after_stall', 'integer', true],
+  ['effect_deferred', 'boolean', true],
+  ['own_pause_ms', 'number', true],
+  ['slide_before_swap', 'number', true],
+  ['burst_step', 'integer', true],
+  ['sends_n', 'integer', true],
+  ['turn_wait_ms', 'number', true],
+  ['primed', 'boolean', true],
+  ['refusals', 'json', false],
+];
+const NULLABLE_EFFECT_COLUMNS = EFFECT_COLUMNS.filter(([, , nullable]) => nullable);
+const ENCOUNTER_LABELS = [
+  'none',
+  'burst',
+  'stall25',
+  'turn',
+  'after1',
+  'after2',
+  'after3',
+  'after6',
+  'other',
+];
+const encounterRow = (label) => ({
+  ...validRow(),
+  row_key: 'encounter:after2',
+  encounter_kind: label,
+});
+
+test('the schema ends with the eleven effect columns in order, typed, refusals never null [wr261204-z1c.1]', () => {
+  assertSchemaHas(EFFECT_COLUMNS);
+  const names = ROW_SCHEMA.map((c) => c.name);
+  assert.deepEqual(
+    names.slice(-11),
+    EFFECT_COLUMNS.map(([name]) => name),
+  );
+  for (const [name] of EFFECT_COLUMNS) {
+    const c = ROW_SCHEMA.find((x) => x.name === name);
+    assert.ok(c.meaning.trim().length > 0, `${name}: meaning`);
+  }
+});
+
+test('the columns before the effect columns keep their order: run_id first, wall_ms last [wr261204-z1c.1]', () => {
+  const names = ROW_SCHEMA.map((c) => c.name);
+  assert.equal(names[0], 'run_id');
+  assert.equal(names.at(-12), 'wall_ms');
+  // 109 columns before the effect columns, then the eleven of them.
+  assert.equal(names.length, 120);
+});
+
+test('a row missing any effect column is flagged missing [wr261204-z1c.1]', () => {
+  assertMissingFlagged(EFFECT_COLUMNS);
+});
+
+test('a null in a nullable effect column is no problem and a wrong type is one [wr261204-z1c.1]', () => {
+  assertNullAndTypeChecked(NULLABLE_EFFECT_COLUMNS);
+});
+
+test('a row with every nullable effect column null and refusals {} has no problem [wr261204-z1c.1]', () => {
+  const row = validRow();
+  for (const [name] of NULLABLE_EFFECT_COLUMNS) row[name] = null;
+  row.refusals = {};
+  assert.deepEqual(rowProblems(row), []);
+});
+
+test('refusals null, an array or a string is a problem; an object of counts is not [wr261204-z1c.1]', () => {
+  for (const bad of [null, [], [1, 2], 'x', 3]) {
+    assert.ok(problemsOf(withValue('refusals', bad), 'refusals').length > 0, JSON.stringify(bad));
+  }
+  assert.deepEqual(rowProblems(withValue('refusals', {})), []);
+  assert.deepEqual(rowProblems(withValue('refusals', { stale_step: 0, too_far: 4 })), []);
+});
+
+test('a refusals count that is negative, fractional, a string or null is a problem; 0 and 1 are not [wr261204-z1c.1]', () => {
+  for (const bad of [-1, 1.5, '2', null, Number.NaN, 2 ** 53]) {
+    const row = withValue('refusals', { stale_step: 1, other: bad });
+    assert.ok(problemsOf(row, 'refusals').length > 0, String(bad));
+  }
+  for (const ok of [0, 1, Number.MAX_SAFE_INTEGER]) {
+    assert.deepEqual(rowProblems(withValue('refusals', { stale_step: ok })), [], String(ok));
+  }
+});
+
+test('encodeRow and parseRows round-trip a row with every effect column set [wr261204-z1c.1]', () => {
+  const row = {
+    ...validRow(),
+    row_key: 'encounter:after6',
+    encounter_kind: 'after6',
+    effect_kind: 'encounter',
+    effect_lead_ms: -12.5,
+    effect_after_stall: 6,
+    effect_deferred: true,
+    own_pause_ms: 40.5,
+    slide_before_swap: 0.5,
+    burst_step: 3,
+    sends_n: 8,
+    turn_wait_ms: 120,
+    primed: true,
+    refusals: { stale_step: 2, too_far: 0 },
+  };
+  const back = parseRows(encodeRow(row));
+  assert.deepEqual(back, { rows: [row], tail: '' });
+  const door = { ...row, row_key: 'door:after2', encounter_kind: null, effect_kind: 'warp' };
+  assert.deepEqual(parseRows(encodeRow(door)).rows, [door]);
+});
+
+test('every encounter label on an encounter row is no problem [wr261204-z1c.1]', () => {
+  for (const label of ENCOUNTER_LABELS) {
+    assert.deepEqual(rowProblems(encounterRow(label)), [], label);
+  }
+});
+
+test('an encounter_kind outside the nine labels is a problem on an encounter row [wr261204-z1c.1]', () => {
+  for (const bad of ['after4', 'after5', 'stall', 'None', 'encounter:after2', '', 'x']) {
+    assert.ok(rowProblems(encounterRow(bad)).length > 0, JSON.stringify(bad));
+  }
+});
+
+test('a non-null encounter_kind on a row whose row_key does not start encounter: is a problem [wr261204-z1c.1]', () => {
+  for (const rowKey of [
+    'door:after2',
+    'door-walk',
+    'press',
+    'stall:held1',
+    'encounter',
+    'xencounter:after2',
+  ]) {
+    const labelled = { ...validRow(), row_key: rowKey, encounter_kind: 'after2' };
+    assert.ok(rowProblems(labelled).length > 0, rowKey);
+    assert.deepEqual(rowProblems({ ...labelled, encounter_kind: null }), [], `${rowKey} null`);
+  }
 });

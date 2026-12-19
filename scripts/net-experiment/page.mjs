@@ -86,6 +86,9 @@ export function installRig({ everyN }) {
         }
       }
     }
+    // An encounter walk ends at its battle (a wild battle deploys with the world on screen);
+    // any other walk is aborted by a context.
+    if (walk.endOnBattle && g.ongoingBattle !== null) return finish(walk, null);
     if (g.stack.length > 1) return finish(walk, 'a context opened over the world');
     if (pred !== null && !walk.allowed.has(`${pred.x},${pred.y}`)) {
       return finish(walk, `predicted tile (${pred.x}, ${pred.y}) is off the planned path`);
@@ -132,7 +135,14 @@ export function installRig({ everyN }) {
       const drawn = g.rendered.find((e) => e.entityId === g.ownEntityId);
       const pred = g.ownPredictedTile;
       if (drawn !== undefined)
-        rig.recA.frames.push([t, drawn.x, drawn.y, pred?.x ?? null, pred?.y ?? null]);
+        rig.recA.frames.push([
+          t,
+          drawn.x,
+          drawn.y,
+          pred?.x ?? null,
+          pred?.y ?? null,
+          g.map.zone_id,
+        ]);
       if (rig.walk !== null && !rig.walk.done) runPlan(g, rig.walk);
     }
     if (rig.recB !== null) {
@@ -216,8 +226,10 @@ export function readState() {
     pred: g.ownPredictedTile,
     facing,
     stack: g.stack.length,
+    battle: g.ongoingBattle !== null,
     ownId: g.ownEntityId,
     watcher: clock.watcher,
+    players: g.presenceCount,
   };
 }
 
@@ -232,6 +244,14 @@ export function readMap() {
     grass: Array.from(m.grass),
     terrain: m.terrain === undefined ? undefined : Array.from(m.terrain),
   };
+}
+
+/** The page's own server tile is its predicted tile. */
+export function ownTileConfirmed() {
+  const g = window.__game();
+  const a = g.ownAuthTile;
+  const q = g.ownPredictedTile;
+  return a !== null && q !== null && a.x === q.x && a.y === q.y;
 }
 
 /** At rest: predicted and authoritative tiles equal, drawn on the tile, Idle, nothing queued. */
@@ -308,11 +328,12 @@ export function stopWatcher({ sinceSeq }) {
  * promise settles when the plan has run, or the page has let go of every key (off the planned
  * path, a context over the world, or the timeout).
  */
-export function armWalker({ plan, leadMs, allowed, signals, timeoutMs }) {
+export function armWalker({ plan, leadMs, allowed, signals, timeoutMs, endOnBattle = false }) {
   const rig = window.__rig;
   rig.recA = { frames: [] };
   const walk = {
     plan,
+    endOnBattle,
     t0: performance.now() + leadMs,
     timeoutMs,
     allowed: new Set(allowed),

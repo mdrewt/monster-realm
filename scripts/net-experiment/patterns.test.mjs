@@ -565,3 +565,153 @@ test('keyPlan: a turn walk with a drawn release phase fires its release that fra
     assert.ok(Math.abs(last.on.afterMs - w.releasePhase * 200) < 1e-6, `walk ${k}`);
   }
 });
+
+// ---------- the deletion rows' walks: turn-tap, tap and door-walk ----------
+
+const DOOR_PARTS = ['c150', 30, 'door-walk'];
+
+test("fixedWalk('turn-tap') on even k faces West at (2, 7) and taps one step East [wr261204-z1c.1]", () => {
+  for (const k of [0, 2, 48]) {
+    const w = fixedWalk('turn-tap', { zone, k });
+    assert.equal(w.cls, 'protocol');
+    assert.equal(w.k, k);
+    assert.deepEqual(w.start, { x: 2, y: 7 });
+    assert.equal(w.startFacing, 'West');
+    assert.deepEqual(w.legs, [{ dir: 'East', steps: 1 }]);
+    assert.deepEqual(w.end, { x: 3, y: 7 });
+    assert.equal(w.steps, 1);
+    assert.equal(w.turnTap, true);
+    assert.equal(w.tapMs, 60);
+    assert.equal(w.releasePhase, null);
+  }
+});
+
+test("fixedWalk('turn-tap') on odd k faces East at (3, 7) and taps one step West [wr261204-z1c.1]", () => {
+  for (const k of [1, 3, 49]) {
+    const w = fixedWalk('turn-tap', { zone, k });
+    assert.equal(w.cls, 'protocol');
+    assert.deepEqual(w.start, { x: 3, y: 7 });
+    assert.equal(w.startFacing, 'East');
+    assert.deepEqual(w.legs, [{ dir: 'West', steps: 1 }]);
+    assert.deepEqual(w.end, { x: 2, y: 7 });
+    assert.equal(w.turnTap, true);
+    assert.equal(w.tapMs, 60);
+    assert.equal(w.releasePhase, null);
+  }
+});
+
+test("fixedWalk('turn-tap') has no release phase with seedParts either [wr261204-z1c.1]", () => {
+  for (const k of [0, 1]) {
+    const w = fixedWalk('turn-tap', { zone, k, seedParts: RELEASE_PARTS });
+    assert.equal(w.releasePhase, null, `walk ${k}`);
+    assert.equal(w.tapMs, 60, `walk ${k}`);
+  }
+});
+
+test('keyPlan of a turn-tap walk is a tap, then a tap at once: down, up 60 ms later, down 0 ms later, up 60 ms later [wr261204-z1c.1]', () => {
+  assert.deepEqual(keyPlan(fixedWalk('turn-tap', { zone, k: 0 }), { stepMs: 200 }), [
+    { on: { type: 'start' }, down: ['East'], up: [], phase: null },
+    { on: { type: 'after', afterMs: 60 }, down: [], up: ['East'], phase: null },
+    { on: { type: 'after', afterMs: 0 }, down: ['East'], up: [], phase: null },
+    { on: { type: 'after', afterMs: 60 }, down: [], up: ['East'], phase: null },
+  ]);
+  assert.deepEqual(keyPlan(fixedWalk('turn-tap', { zone, k: 1 }), { stepMs: 200 }), [
+    { on: { type: 'start' }, down: ['West'], up: [], phase: null },
+    { on: { type: 'after', afterMs: 60 }, down: [], up: ['West'], phase: null },
+    { on: { type: 'after', afterMs: 0 }, down: ['West'], up: [], phase: null },
+    { on: { type: 'after', afterMs: 60 }, down: [], up: ['West'], phase: null },
+  ]);
+});
+
+test('keyPlan of a turn-tap walk needs 4 phases and refuses 3 [wr261204-z1c.1]', () => {
+  const w = fixedWalk('turn-tap', { zone, k: 0 });
+  const plan = keyPlan(w, { stepMs: 200, phases: [0.1, 0.2, 0.3, 0.4] });
+  assert.deepEqual(
+    plan.map((a) => a.phase),
+    [0.1, 0.2, 0.3, 0.4],
+  );
+  assert.throws(() => keyPlan(w, { stepMs: 200, phases: [0.1, 0.2, 0.3] }));
+});
+
+test("fixedWalk('tap') on even k is 8 taps East from (2, 7); on odd k 8 taps West from (10, 7) [wr261204-z1c.1]", () => {
+  for (const k of [0, 4, 198]) {
+    const w = fixedWalk('tap', { zone, k });
+    assert.equal(w.cls, 'protocol');
+    assert.deepEqual(w.start, { x: 2, y: 7 });
+    assert.deepEqual(w.legs, [{ dir: 'East', steps: 8 }]);
+    assert.equal(w.startFacing, 'East');
+    assert.deepEqual(w.end, { x: 10, y: 7 });
+    assert.equal(w.taps, 8);
+    assert.equal(w.tapMs, 60);
+    assert.equal(w.releasePhase, null);
+  }
+  for (const k of [1, 5, 199]) {
+    const w = fixedWalk('tap', { zone, k });
+    assert.deepEqual(w.start, { x: 10, y: 7 });
+    assert.deepEqual(w.legs, [{ dir: 'West', steps: 8 }]);
+    assert.equal(w.startFacing, 'West');
+    assert.deepEqual(w.end, { x: 2, y: 7 });
+    assert.equal(w.taps, 8);
+    assert.equal(w.tapMs, 60);
+    assert.equal(w.releasePhase, null);
+  }
+});
+
+/** The key plan of n taps along a straight path: tap i presses on path tile i, 200 ms after it. */
+function tapScript(start, dir, n) {
+  const out = [];
+  for (let i = 0; i < n; i += 1) {
+    const on =
+      i === 0 ? { type: 'start' } : { type: 'tile', ...along(start, dir, i), afterMs: 200 };
+    out.push({ on, down: [dir], up: [], phase: null });
+    out.push({ on: { type: 'after', afterMs: 60 }, down: [], up: [dir], phase: null });
+  }
+  return out;
+}
+
+test('keyPlan of a tap walk presses tap i on path tile i a step after it, each release 60 ms after its press [wr261204-z1c.1]', () => {
+  const east = keyPlan(fixedWalk('tap', { zone, k: 0 }), { stepMs: 200 });
+  assert.equal(east.length, 16);
+  assert.deepEqual(east, tapScript({ x: 2, y: 7 }, 'East', 8));
+  assert.deepEqual(east[2].on, { type: 'tile', x: 3, y: 7, afterMs: 200 });
+  assert.deepEqual(east[14].on, { type: 'tile', x: 9, y: 7, afterMs: 200 });
+  const west = keyPlan(fixedWalk('tap', { zone, k: 1 }), { stepMs: 200 });
+  assert.deepEqual(west, tapScript({ x: 10, y: 7 }, 'West', 8));
+  assert.deepEqual(west[14].on, { type: 'tile', x: 3, y: 7, afterMs: 200 });
+  assert.equal(heldAfter(east).size, 0);
+});
+
+test('keyPlan of a tap walk needs 16 phases and refuses 15 [wr261204-z1c.1]', () => {
+  const w = fixedWalk('tap', { zone, k: 0 });
+  const phases = Array.from({ length: 16 }, (_, i) => i / 16);
+  assert.deepEqual(
+    keyPlan(w, { stepMs: 200, phases }).map((a) => a.phase),
+    phases,
+  );
+  assert.throws(() => keyPlan(w, { stepMs: 200, phases: phases.slice(0, 15) }));
+});
+
+test("fixedWalk('door-walk') walks 10 North from (1, 12) on every k, the door step at path index 7 [wr261204-z1c.1]", () => {
+  for (const k of [0, 1, 7, 199]) {
+    const w = fixedWalk('door-walk', { zone, k });
+    assert.equal(w.cls, 'protocol');
+    assert.deepEqual(w.start, { x: 1, y: 12 });
+    assert.deepEqual(w.legs, [{ dir: 'North', steps: 10 }]);
+    assert.equal(w.startFacing, 'North');
+    assert.equal(w.effectIndex, 7);
+    assert.deepEqual(pathTiles(w)[7], { x: 1, y: 5 });
+    assert.deepEqual(w.end, { x: 1, y: 2 });
+  }
+});
+
+test("fixedWalk('door-walk') draws its release phase from seedParts as the turn walk does, 0 without [wr261204-z1c.1]", () => {
+  for (const k of [0, 1, 3]) {
+    const w = fixedWalk('door-walk', { zone, k, seedParts: DOOR_PARTS });
+    assert.equal(w.releasePhase, releaseDraw(DOOR_PARTS, k), `walk ${k}`);
+    assert.equal(fixedWalk('door-walk', { zone, k }).releasePhase, 0, `walk ${k}`);
+  }
+  assert.notEqual(
+    fixedWalk('door-walk', { zone, k: 0, seedParts: DOOR_PARTS }).releasePhase,
+    fixedWalk('door-walk', { zone, k: 1, seedParts: DOOR_PARTS }).releasePhase,
+  );
+});

@@ -23,13 +23,25 @@ import { availableParallelism, cpus, homedir, loadavg, release, totalmem } from 
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
-import { estimateDiskBytes, FLOOR_TEXT, MIN_FREE_BYTES, planDiskBytes, refusal } from './disk.mjs';
+import {
+  estimateDiskBytes,
+  FLOOR_TEXT,
+  HOST_METRICS_MINUTES,
+  MIN_FREE_BYTES,
+  planDiskBytes,
+  refusal,
+} from './disk.mjs';
+import { burstEffectStep, kindCounts } from './effects.mjs';
 import { exportSidecar as writeSidecarExport } from './export.mjs';
 import {
   ARMS,
   breaker,
   cellDeadlineMs,
   chooseLanes,
+  DOOR_KINDS,
+  ENCOUNTER_KINDS,
+  kindWalkIndex,
+  laneDatabase,
   nightCells,
   nightGroups,
   pendingCells,
@@ -38,6 +50,7 @@ import {
   progressLine,
   projectMinutes,
   REST_WAIT_MS,
+  rowKeyOf,
   scheduledCells,
   slots,
   summariseCalibration,
@@ -58,9 +71,23 @@ const CALIBRATION_WALKS = 60;
 const SLEEP_GAP_MS = 30_000;
 /**
  * Wall seconds of a walk by protocol and of a cell's setup, for projections and deadlines: the
- * dry run's means (docs/net-experiment.md, "Dry run"), rounded up.
+ * dry run's means (docs/net-experiment.md, "Dry run"), rounded up. An encounter walk's includes
+ * the priming of its countdown, and a door or encounter burst's its scripted walker's join.
  */
-const TIMINGS = { walkS: { mix: 3, press: 5.5, turn: 7, stall: 8.5 }, setupS: 25 };
+const TIMINGS = {
+  walkS: {
+    mix: 3,
+    press: 5.5,
+    turn: 7,
+    stall: 8.5,
+    'turn-tap': 5.5,
+    tap: 6,
+    'door-walk': 10,
+    door: 12,
+    encounter: 25,
+  },
+  setupS: 25,
+};
 
 const { positionals, values: flags } = parseArgs({
   allowPositionals: true,
@@ -81,6 +108,9 @@ if (
   throw new Error('--lanes takes a whole number of 1 or more');
 
 const iso = () => new Date().toISOString();
+/** Prometheus scrapes the host only with at least one target and every target up. */
+const scraping = (services) => services.length > 0 && services.every((s) => s.health === 'up');
+
 const readJson = (file, fallback = null) =>
   existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : fallback;
 /** Written whole or not at all: a reader never finds half a file. */
@@ -177,6 +207,9 @@ class Night {
     this.host = null;
     this.remainingS = 0;
     this.lastCpu = null;
+    // The last host-metrics sample, and whether the sidecar is scraping the host.
+    this.hostMetricsAt = 0;
+    this.sidecarScraping = false;
   }
 
   path(...parts) {
@@ -332,14 +365,73 @@ class Night {
     writeFileSync(this.path('pids', 'host.pid'), String(this.host.pid));
     for (let i = 0; i < 150; i += 1) {
       if (this.host.exitCode !== null) break;
+      let up = false;
       try {
-        if ((await get(`http://127.0.0.1:${HOST_PORT}/v1/ping`)).ok) return;
+        up = (await get(`http://127.0.0.1:${HOST_PORT}/v1/ping`)).ok;
       } catch {
         // not listening yet
       }
+      if (up) return this.login();
       await sleep(200);
     }
     throw new Error(`the host did not answer: see ${this.path('logs', 'host.log')}`);
+  }
+
+  /**
+   * The run's own CLI config, logged in as an identity the host issued: the host's keys live in
+   * the run directory, so the identity owns the lane databases across restarts, and no publish
+   * depends on the operator's login or the login service.
+   */
+  async login() {
+    if (existsSync(this.cliConfig)) return;
+    const res = await fetch(`http://127.0.0.1:${HOST_PORT}/v1/identity`, {
+      method: 'POST',
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!res.ok) throw new Error(`the host refused an identity: ${res.status}`);
+    const { token } = await res.json();
+    if (typeof token !== 'string' || token === '') throw new Error('the host issued no token');
+    // Written whole or not at all: a login the kill cuts short leaves no config to trust. The
+    // token is the throwaway host's, on its argv for the CLI's lifetime and never in a message.
+    const part = `${this.cliConfig}.part`;
+    rmSync(part, { force: true });
+    try {
+      execFileSync('spacetime', ['--config-path', part, 'login', '--token', token], {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        encoding: 'utf8',
+        timeout: 30_000,
+      });
+    } catch (e) {
+      throw new Error(`spacetime login failed: ${String(e.stderr ?? '').trim() || 'no output'}`);
+    }
+    renameSync(part, this.cliConfig);
+  }
+
+  get cliConfig() {
+    return this.path('cli.toml');
+  }
+
+  /**
+   * The lane databases the host reports: the most lanes of this call's slots or of any cell this
+   * run has started (a cut-short calibration included), as every lane's database stays in the
+   * host's metrics.
+   */
+  databases(slotList = []) {
+    const file = this.path('cells.jsonl');
+    const started = existsSync(file)
+      ? readFileSync(file, 'utf8')
+          .split('\n')
+          .filter((l) => l.includes('"event":"start"'))
+          .map((l) => {
+            try {
+              return JSON.parse(l).lane + 1;
+            } catch {
+              return 0;
+            }
+          })
+          .filter(Number.isInteger)
+      : [];
+    return Math.max(1, ...slotList.map((slot) => slot.length), ...started);
   }
 
   /** The sidecar is a convenience: a run goes on without it. */
@@ -469,6 +561,9 @@ class Night {
   }
 
   async hostMetrics() {
+    this.hostMetricsAt = Date.now();
+    // A sidecar that stops scraping mid-night puts the runner back on a sample a minute.
+    if (this.sidecarScraping) this.sidecarScraping = scraping(await this.sidecarTargets());
     try {
       const res = await get(`http://127.0.0.1:${HOST_PORT}/v1/metrics`);
       appendFileSync(
@@ -568,7 +663,8 @@ class Night {
       slots: pending,
       remaining: (c) => Math.max(0, c.walks - doneOf(c)),
       seconds: cellS,
-      sidecar: this.sidecarUp === true,
+      sidecar: this.sidecarScraping === true,
+      databases: this.databases(slotList),
     });
     if (bytes > 0) this.refuseUnlessFits(bytes);
     for (let i = 0; i < pending.length; i += 1) {
@@ -631,7 +727,9 @@ class Night {
         viteCacheDir: this.path('vite-cache', `lane-${cell.lane}-${cell.build}`),
         hostWs: `ws://127.0.0.1:${HOST_PORT}`,
         hostHttp: `http://127.0.0.1:${HOST_PORT}`,
-        db: `mrexp-${planHash([this.runId, cell.cellId]).slice(0, 12)}-a${attempt}`,
+        // The lane's database, cleared by each cell's publish.
+        db: laneDatabase(this.runId, cell.lane),
+        cliConfig: this.cliConfig,
         // The arm's client is served; Playwright is head's.
         clientDir: build.clientDir,
         toolClientDir: CLIENT,
@@ -742,7 +840,13 @@ class Night {
         appendFileSync(this.path('progress.log'), `${this.heartbeat()}\n`);
         this.sample();
       }
-      if (tick % 60 === 0) await this.hostMetrics();
+      // A scraping sidecar keeps the host's metrics every 15 s; the runner's own copy is its
+      // fallback. The interval runs across slots.
+      const every =
+        this.sidecarScraping === true
+          ? HOST_METRICS_MINUTES.withSidecar
+          : HOST_METRICS_MINUTES.alone;
+      if (now - this.hostMetricsAt >= every * 60_000) await this.hostMetrics();
     }
     this.heartbeat();
   }
@@ -759,15 +863,25 @@ class Night {
 const cpuIds = () => Array.from({ length: availableParallelism() }, (_, i) => i);
 const fits = (lanes) => lanes * 3 <= availableParallelism() - 2;
 
-/** The dry run's rows: press on an even link, turn and switch on an uneven one, one stall. */
+/**
+ * The dry run's rows: press on an even link, turn and switch on an uneven one, one stall, and
+ * each door, encounter and tap row, a door or encounter cell walking each of its kinds once.
+ */
 function dryGroups() {
   const all = nightGroups();
   const pick = (test, walks) => all.filter(test).map((g) => ({ ...g, walks }));
+  const at = (part, link, rateHz) => (g) =>
+    g.part === part && g.link === link && g.rateHz === rateHz;
   return [
-    ...pick((g) => g.part === 'press' && g.link === 'c100' && g.rateHz === 60, 3),
-    ...pick((g) => g.part === 'turn' && g.link === 'u40-120' && g.rateHz === 30, 4),
+    ...pick(at('press', 'c100', 60), 3),
+    ...pick(at('turn', 'u40-120', 30), 4),
     ...pick((g) => g.part === 'stall' && g.stall === 'held1' && g.rateHz === 60, 2),
-    ...pick((g) => g.part === 'switch' && g.link === 'u40-120' && g.rateHz === 60, 3),
+    ...pick(at('switch', 'u40-120', 60), 3),
+    ...pick(at('x2.3', 'c100', 60), 3),
+    ...pick(at('tap', 'local', 30), 3),
+    ...pick(at('door-walk', 'u40-120', 60), 3),
+    ...pick(at('door', 'c150', 30), DOOR_KINDS.length),
+    ...pick(at('encounter', 'local', 60), ENCOUNTER_KINDS.length),
   ];
 }
 
@@ -859,7 +973,12 @@ async function runPlan(night, manifest, timings) {
         walks: cells.reduce((s, c) => s + c.walks, 0) + calibrationCells * CALIBRATION_WALKS,
         cells: cells.length + calibrationCells,
         minutes: projectMinutes(groups, fitLanes, timings),
-        sidecar: night.sidecarUp === true,
+        sidecar: night.sidecarScraping === true,
+        databases: Math.max(
+          night.databases(),
+          fitLanes,
+          calibrating ? Math.max(0, ...CALIBRATION_COUNTS.filter(fits)) : 0,
+        ),
       }),
     );
   }
@@ -958,8 +1077,9 @@ async function runNight() {
     if (sidecar.sidecar_ok) {
       await sleep(20_000);
       sidecar.services = await night.sidecarTargets();
-      sidecar.sidecar_ok = sidecar.services.every((s) => s.health === 'up');
+      sidecar.sidecar_ok = scraping(sidecar.services);
     }
+    night.sidecarScraping = sidecar.sidecar_ok;
     night.log(
       `sidecar_ok ${sidecar.sidecar_ok}${sidecar.reason === undefined ? '' : `: ${sidecar.reason}`}`,
     );
@@ -987,7 +1107,7 @@ async function runNight() {
     };
     manifest.telemetry = {
       enabled: false,
-      why: "a rig page is served with no VITE_* variable but the host, the database, the watcher switch and the OIDC placeholders, so the client resolves its telemetry as disabled; each cell counts its pages' requests off the vite origin in cells/<cell>.facts.json",
+      why: "a rig page is served with no VITE_* variable but the host, the database, the watcher switch and the OIDC placeholders, so the client resolves its telemetry as disabled; each cell counts its pages' requests to neither the vite origin nor the game's host in cells/<cell>.facts.json",
     };
     manifest.timings = TIMINGS;
     writeJson(night.path('manifest.json'), manifest);
@@ -1001,10 +1121,16 @@ async function runNight() {
       .map((f) => readJson(night.path('cells', f)));
     const offOrigin = facts.reduce((n, f) => n + f.telemetry.requestsOffOrigin, 0);
     if (offOrigin > 0)
-      night.log(`${offOrigin} page requests left the vite origin: telemetry may not be off`);
+      night.log(
+        `${offOrigin} page requests went to neither the vite origin nor the game's host: telemetry may not be off`,
+      );
     manifest.nights.at(-1).endedAt = iso();
     manifest.nights.at(-1).outcome = outcome;
     manifest.nights.at(-1).requestsOffOrigin = offOrigin;
+    // Each encounter row key's battles by the kind they were labelled, as found.
+    manifest.nights.at(-1).encounterKinds = Object.fromEntries(
+      ARMS.map(({ arm }) => [arm, kindCounts(night.rows().filter((r) => r.arm === arm))]),
+    );
     writeJson(night.path('manifest.json'), manifest);
     night.heartbeat({ ended: outcome });
     await night.hostMetrics();
@@ -1127,6 +1253,17 @@ async function dryRun() {
   const manifest = readJson(join(dir, 'manifest.json'));
   const expected = nightCells(manifest.stages.night.groups);
   const night = counted.filter((r) => r.stage === 'night');
+  // The scripted walker's bursts have no A screen, key plan or watcher log to check.
+  const isBurst = (r) => r.row_key.endsWith(':burst');
+  const walked = night.filter((r) => !isBurst(r));
+  const bursts = night.filter(isBurst);
+  const cellOf = new Map(expected.map((c) => [c.cellId, c]));
+  // Every walk's frames line; a last line the kill cut short is left out.
+  const frameLines = readdirSync(join(dir, 'frames')).flatMap(
+    (name) => parseRows(readFileSync(join(dir, 'frames', name), 'utf8')).rows,
+  );
+  const burstLines = frameLines.filter((l) => Array.isArray(l.sends) && !l.warmup);
+  const effectRows = (test) => night.filter((r) => test(r.row_key));
   const whole = expected.filter(
     (c) => counted.filter((r) => r.cell === c.cellId).length === c.walks,
   );
@@ -1166,10 +1303,10 @@ async function dryRun() {
       ARMS.map(({ arm }) => [arm, night.filter((r) => r.arm === arm).length]),
     ),
     arms: manifest.arms,
-    rowsWithoutKeyPhases: night.filter((r) => r.key_phases === null).length,
-    keyFireErrMaxMs: Math.max(0, ...night.map((r) => r.key_fire_err_ms ?? 0)),
-    replayOk: night.filter((r) => r.delta_replay_ok === true).length,
-    replayNotOk: night
+    rowsWithoutKeyPhases: walked.filter((r) => r.key_phases === null).length,
+    keyFireErrMaxMs: Math.max(0, ...walked.map((r) => r.key_fire_err_ms ?? 0)),
+    replayOk: walked.filter((r) => r.delta_replay_ok === true).length,
+    replayNotOk: walked
       .filter((r) => r.delta_replay_ok !== true)
       .map((r) => `${r.cell}#${r.walk_k}: ${r.delta_replay_err_max_ms}`),
     stands50: {
@@ -1177,10 +1314,13 @@ async function dryRun() {
       late: night.reduce((s, r) => s + (r.stands50_late ?? 0), 0),
       unattributed: night.reduce((s, r) => s + (r.stands50_unattributed ?? 0), 0),
     },
-    wsUpdatesMin: night.length === 0 ? 0 : Math.min(...night.map((r) => r.ws_updates ?? 0)),
-    wsDecodeErrors: logDecodeErrors(dir),
+    wsUpdatesMin: walked.length === 0 ? 0 : Math.min(...walked.map((r) => r.ws_updates ?? 0)),
+    // B's frames, A's and the scripted walker's that did not decode.
+    wsDecodeErrors:
+      logDecodeErrors(dir) +
+      frameLines.reduce((sum, l) => sum + (l.a_decode_errors ?? 0) + (l.decode_errors ?? 0), 0),
     // A row whose stands by cause do not add up to the stands it counts.
-    standsUnreconciled: night
+    standsUnreconciled: walked
       .filter(
         (r) =>
           r.standstills_50 !== null &&
@@ -1188,8 +1328,67 @@ async function dryRun() {
       )
       .map((r) => `${r.cell}#${r.walk_k}`),
     // A walk of one row, link, rate and k is the same walk in every arm.
-    keyPhasesUnpaired: unpairedPhases(night),
-    keyPhasesUnseeded: unseeded(night),
+    keyPhasesUnpaired: unpairedPhases(walked),
+    keyPhasesUnseeded: unseeded(walked),
+    // Every door, encounter and tap row in every arm.
+    rowKeysMissing: ARMS.flatMap(({ arm }) =>
+      [
+        'x2.3',
+        'tap',
+        'door-walk',
+        ...DOOR_KINDS.map((k) => `door:${k}`),
+        ...ENCOUNTER_KINDS.map((k) => `encounter:${k}`),
+      ]
+        .filter((key) => !night.some((r) => r.arm === arm && r.row_key === key))
+        .map((key) => `${arm} ${key}`),
+    ),
+    effectLeadMissing: effectRows(
+      (key) => key === 'door-walk' || key.startsWith('door:') || key.endsWith(':burst'),
+    )
+      .filter((r) => r.effect_lead_ms === null)
+      .map((r) => `${r.cell}#${r.walk_k}`),
+    // A door or encounter row of A's whose effect acted, without whether it waited past its step.
+    effectDeferredMissing: effectRows(
+      (key) => (key.startsWith('door:') || key.startsWith('encounter:')) && !key.endsWith(':burst'),
+    )
+      .filter((r) => r.effect_kind !== null && r.effect_deferred === null)
+      .map((r) => `${r.cell}#${r.walk_k}`),
+    // An encounter row whose battle is not on the step its kind names, or did not fire.
+    encounterOffKind: effectRows((key) => key.startsWith('encounter:'))
+      .filter((r) => r.encounter_kind !== r.row_key.slice('encounter:'.length))
+      .map((r) => `${r.cell}#${r.walk_k}: ${r.encounter_kind}`),
+    encounterLabels: Object.fromEntries(
+      ARMS.map(({ arm }) => [
+        arm,
+        Object.fromEntries(
+          effectRows((key) => key.startsWith('encounter:'))
+            .filter((r) => r.arm === arm)
+            .map((r) => [r.row_key, r.encounter_kind]),
+        ),
+      ]),
+    ),
+    primedNot: night.filter((r) => r.primed === false).map((r) => `${r.cell}#${r.walk_k}`),
+    burstOffSchedule: bursts
+      .filter((r) => {
+        const c = cellOf.get(r.cell);
+        return (
+          c === undefined ||
+          rowKeyOf(c, r.walk_k) !== r.row_key ||
+          r.burst_step !== burstEffectStep(kindWalkIndex(c, r.walk_k))
+        );
+      })
+      .map((r) => `${r.cell}#${r.walk_k}: step ${r.burst_step}`),
+    burstSendsNot8: bursts.filter((r) => r.sends_n !== 8).map((r) => `${r.cell}#${r.walk_k}`),
+    // The burst's step sends 20 ms apart, give or take 5.
+    burstGapsOff: burstLines
+      .filter((l) => {
+        const steps = l.sends.filter((x) => x.kind === 'step').map((x) => x.at_ms);
+        return steps.slice(1).some((t, i) => Math.abs(t - steps[i] - 20) > 5);
+      })
+      .map((l) => `${l.cell}#${l.walk_k}`),
+    refusalsNotObject: night
+      .filter((r) => r.refusals === null || typeof r.refusals !== 'object')
+      .map((r) => `${r.cell}#${r.walk_k}`),
     calibration: readJson(join(dir, 'calibration.json'))?.decision,
     sidecar: manifest.nights.map((n) => n.sidecar.sidecar_ok),
     timings: {
@@ -1198,6 +1397,11 @@ async function dryRun() {
         press: walkS((r) => r.protocol === 'press'),
         turn: walkS((r) => r.protocol === 'turn' && r.stall === null),
         stall: walkS((r) => r.stall !== null),
+        'turn-tap': walkS((r) => r.protocol === 'turn-tap'),
+        tap: walkS((r) => r.protocol === 'tap'),
+        'door-walk': walkS((r) => r.protocol === 'door-walk'),
+        door: walkS((r) => r.protocol === 'door'),
+        encounter: walkS((r) => r.protocol === 'encounter'),
       },
       setupS: med(setups),
     },
@@ -1221,7 +1425,16 @@ async function dryRun() {
     report.keyFireErrMaxMs < KEY_FIRE_ERR_OK_MS &&
     report.wsDecodeErrors === 0 &&
     report.standsUnreconciled.length === 0 &&
-    report.wsUpdatesMin > 0;
+    report.wsUpdatesMin > 0 &&
+    report.rowKeysMissing.length === 0 &&
+    report.effectLeadMissing.length === 0 &&
+    report.encounterOffKind.length === 0 &&
+    report.effectDeferredMissing.length === 0 &&
+    report.primedNot.length === 0 &&
+    report.burstOffSchedule.length === 0 &&
+    report.burstSendsNot8.length === 0 &&
+    report.burstGapsOff.length === 0 &&
+    report.refusalsNotObject.length === 0;
   console.log(ok ? 'DRY RUN ok' : 'DRY RUN NOT ok');
   process.exitCode = ok ? 0 : 1;
 }

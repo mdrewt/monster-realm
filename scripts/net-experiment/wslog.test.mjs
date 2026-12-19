@@ -1,11 +1,14 @@
 // wslog.mjs: decodes B's logged WebSocket frames, turns their character rows into changes,
 // replays the page's Delta offline through ServerClock, checks the replay against the page's
 // recorded Delta, aligns the replay to the drawn frames, builds B's steps from its own updates
-// and attributes B's stand-stills.
+// and attributes B's stand-stills; decodes A's move_event rows, reducer results, client frames and
+// move calls, and counts A's refused moves.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { brotliCompressSync } from 'node:zlib';
+import { BinaryWriter, Timestamp, t } from '../../client/node_modules/spacetimedb/dist/index.mjs';
+import { MoveEvent, MoveInput } from '../../client/src/module_bindings/types.ts';
 import { ServerClock } from '../../client/src/net/serverClock.ts';
 import * as wslog from './wslog.mjs';
 import {
@@ -879,4 +882,659 @@ test('alignReplay compares each frame with the original read before, not the ali
 
 test('alignReplay of no reads is empty [wr261204-z1b.3]', () => {
   assert.deepEqual(wslog.alignReplay([], []), []);
+});
+
+// Decoding A's messages: frames and rows written here by the spacetimedb SDK's own serializer.
+
+/** A value's BSATN bytes, as the SDK writes them for the given type. */
+function bsatn(type, value) {
+  const w = new BinaryWriter(64);
+  type.serialize(w, value);
+  return w.getBuffer().slice();
+}
+
+// The SDK's websocket message types (spacetimedb 2.16.1 client_api), variants in its order.
+const QuerySetId = t.object('QuerySetId', { id: t.u32() });
+const RowSizeHint = t.enum('RowSizeHint', { FixedSize: t.u16(), RowOffsets: t.array(t.u64()) });
+const BsatnRowList = t.object('BsatnRowList', { sizeHint: RowSizeHint, rowsData: t.byteArray() });
+const SingleTableRows = t.object('SingleTableRows', { table: t.string(), rows: BsatnRowList });
+const QueryRows = t.object('QueryRows', { tables: t.array(SingleTableRows) });
+const PersistentTableRows = t.object('PersistentTableRows', {
+  inserts: BsatnRowList,
+  deletes: BsatnRowList,
+});
+const EventTableRows = t.object('EventTableRows', { events: BsatnRowList });
+const TableUpdateRows = t.enum('TableUpdateRows', {
+  PersistentTable: PersistentTableRows,
+  EventTable: EventTableRows,
+});
+const TableUpdate = t.object('TableUpdate', {
+  tableName: t.string(),
+  rows: t.array(TableUpdateRows),
+});
+const QuerySetUpdate = t.object('QuerySetUpdate', {
+  querySetId: QuerySetId,
+  tables: t.array(TableUpdate),
+});
+const TransactionUpdate = t.object('TransactionUpdate', { querySets: t.array(QuerySetUpdate) });
+const ReducerOk = t.object('ReducerOk', {
+  retValue: t.byteArray(),
+  transactionUpdate: TransactionUpdate,
+});
+const ReducerOutcome = t.enum('ReducerOutcome', {
+  Ok: ReducerOk,
+  OkEmpty: t.unit(),
+  Err: t.byteArray(),
+  InternalError: t.string(),
+});
+const ServerMessage = t.enum('ServerMessage', {
+  InitialConnection: t.object('InitialConnection', {
+    identity: t.identity(),
+    connectionId: t.connectionId(),
+    token: t.string(),
+  }),
+  SubscribeApplied: t.object('SubscribeApplied', {
+    requestId: t.u32(),
+    querySetId: QuerySetId,
+    rows: QueryRows,
+  }),
+  UnsubscribeApplied: t.object('UnsubscribeApplied', {
+    requestId: t.u32(),
+    querySetId: QuerySetId,
+    rows: t.option(QueryRows),
+  }),
+  SubscriptionError: t.object('SubscriptionError', {
+    requestId: t.option(t.u32()),
+    querySetId: QuerySetId,
+    error: t.string(),
+  }),
+  TransactionUpdate,
+  OneOffQueryResult: t.object('OneOffQueryResult', {
+    requestId: t.u32(),
+    result: t.result(QueryRows, t.string()),
+  }),
+  ReducerResult: t.object('ReducerResult', {
+    requestId: t.u32(),
+    timestamp: t.timestamp(),
+    result: ReducerOutcome,
+  }),
+});
+const ClientMessage = t.enum('ClientMessage', {
+  Subscribe: t.object('Subscribe', {
+    requestId: t.u32(),
+    querySetId: QuerySetId,
+    queryStrings: t.array(t.string()),
+  }),
+  Unsubscribe: t.object('Unsubscribe', {
+    requestId: t.u32(),
+    querySetId: QuerySetId,
+    flags: t.enum('UnsubscribeFlags', { Default: t.unit(), SendDroppedRows: t.unit() }),
+  }),
+  OneOffQuery: t.object('OneOffQuery', { requestId: t.u32(), queryString: t.string() }),
+  CallReducer: t.object('CallReducer', {
+    requestId: t.u32(),
+    flags: t.u8(),
+    reducer: t.string(),
+    args: t.byteArray(),
+  }),
+  CallProcedure: t.object('CallProcedure', {
+    requestId: t.u32(),
+    flags: t.u8(),
+    procedure: t.string(),
+    args: t.byteArray(),
+  }),
+  SubscribeBatch: t.object('SubscribeBatch', {
+    requestId: t.u32(),
+    sets: t.array(
+      t.object('SubscribeSet', { querySetId: QuerySetId, queryStrings: t.array(t.string()) }),
+    ),
+  }),
+});
+/** enqueue_move's arguments, in the module's parameter order. */
+const EnqueueMoveArgs = t.object('EnqueueMoveArgs', { input: MoveInput, seq: t.u64() });
+
+/** Rows of one size as a fixed-size row list. */
+const fixedRows = (rows) => ({
+  sizeHint: { tag: 'FixedSize', value: rows.length === 0 ? 0 : rows[0].length },
+  rowsData: rows.length === 0 ? new Uint8Array(0) : Buffer.concat(rows),
+});
+const eventRows = (tableName, rows) => ({
+  tableName,
+  rows: [{ tag: 'EventTable', value: { events: fixedRows(rows) } }],
+});
+const persistentRows = (tableName, inserts, deletes) => ({
+  tableName,
+  rows: [
+    {
+      tag: 'PersistentTable',
+      value: { inserts: fixedRows(inserts), deletes: fixedRows(deletes) },
+    },
+  ],
+});
+const txMessage = (tables) => ({
+  tag: 'TransactionUpdate',
+  value: { querySets: [{ querySetId: { id: 1 }, tables }] },
+});
+const reducerResultMessage = (requestId, micros, result) => ({
+  tag: 'ReducerResult',
+  value: { requestId, timestamp: new Timestamp(micros), result },
+});
+/** An uncompressed server frame of the given messages back to back. */
+const sdkFrame = (...messages) =>
+  Buffer.concat([Buffer.from([0]), ...messages.map((m) => bsatn(ServerMessage, m))]);
+/** A four-byte row of some other table. */
+const otherRow = (k) => Uint8Array.from([k, 0, 0, 0]);
+
+/** A move_event value as the SDK's generated row type takes it. */
+const moveEventValue = (over = {}) => ({
+  entityId: 7n,
+  zoneId: 1,
+  seq: 41n,
+  kind: { tag: 'Move' },
+  dir: { tag: 'East' },
+  fromX: 4,
+  fromY: 3,
+  fromSlotMs: 1765000000000n,
+  prevDir: { tag: 'North' },
+  acceptedAtMs: 1765000000050n,
+  ...over,
+});
+const moveRow = (over) => bsatn(MoveEvent, moveEventValue(over));
+/** The row moveEventValue(over) gives, in decodeMoveEvent's shape. */
+function decodedMove(over) {
+  const v = moveEventValue(over);
+  return {
+    entity_id: v.entityId.toString(),
+    zone_id: v.zoneId,
+    seq: v.seq.toString(),
+    kind: v.kind.tag,
+    dir: v.dir.tag,
+    from_x: v.fromX,
+    from_y: v.fromY,
+    from_slot_ms: Number(v.fromSlotMs),
+    prev_dir: v.prevDir.tag,
+    accepted_at_ms: Number(v.acceptedAtMs),
+  };
+}
+// Byte offsets in a move_event row: entity_id u64, zone_id u32, seq u64, then the kind and dir
+// tags, from_x i32, from_y i32, from_slot_ms i64, the prev_dir tag, accepted_at_ms i64.
+const KIND_AT = 20;
+const DIR_AT = 21;
+const PREV_DIR_AT = 38;
+const MOVE_KINDS = [
+  'Move',
+  'Turn',
+  'Bump',
+  'Jump',
+  'StopReleased',
+  'StopLock',
+  'StopWarp',
+  'StopEncounter',
+];
+const DIRECTION_NAMES = ['North', 'South', 'East', 'West'];
+
+test('decodeMoveEvent reads every field of a move_event row the SDK wrote [wr261204-z1c.1]', () => {
+  const row = moveRow({
+    entityId: 9007199254740993n,
+    zoneId: 4000000000,
+    seq: 4294967301n,
+    kind: { tag: 'StopEncounter' },
+    dir: { tag: 'West' },
+    fromX: -12,
+    fromY: -2147483648,
+    fromSlotMs: 1765000000123n,
+    prevDir: { tag: 'South' },
+    acceptedAtMs: 1765000000150n,
+  });
+  assert.deepEqual(wslog.decodeMoveEvent(row), {
+    entity_id: '9007199254740993',
+    zone_id: 4000000000,
+    seq: '4294967301',
+    kind: 'StopEncounter',
+    dir: 'West',
+    from_x: -12,
+    from_y: -2147483648,
+    from_slot_ms: 1765000000123,
+    prev_dir: 'South',
+    accepted_at_ms: 1765000000150,
+  });
+});
+
+test('decodeMoveEvent names the eight kinds in MoveEventKind order [wr261204-z1c.1]', () => {
+  for (const [i, name] of MOVE_KINDS.entries()) {
+    const row = moveRow({ kind: { tag: name } });
+    assert.equal(row[KIND_AT], i, `the SDK's tag for ${name}`);
+    assert.deepEqual(wslog.decodeMoveEvent(row), decodedMove({ kind: { tag: name } }), name);
+  }
+});
+
+test('decodeMoveEvent names the four directions in Direction order for dir and prev_dir [wr261204-z1c.1]', () => {
+  for (const [i, name] of DIRECTION_NAMES.entries()) {
+    const prev = DIRECTION_NAMES[(i + 1) % 4];
+    const over = { dir: { tag: name }, prevDir: { tag: prev } };
+    const row = moveRow(over);
+    assert.equal(row[DIR_AT], i, `the SDK's tag for ${name}`);
+    const got = wslog.decodeMoveEvent(row);
+    assert.equal(got.dir, name);
+    assert.equal(got.prev_dir, prev);
+    assert.deepEqual(got, decodedMove(over));
+  }
+});
+
+test('decodeMoveEvent reads a kind tag of 7 and throws on a kind tag of 8 [wr261204-z1c.1]', () => {
+  const row = moveRow({ kind: { tag: 'StopEncounter' } });
+  assert.equal(row[KIND_AT], 7);
+  assert.equal(wslog.decodeMoveEvent(row).kind, 'StopEncounter');
+  const bad = Uint8Array.from(row);
+  bad[KIND_AT] = 8;
+  assert.throws(() => wslog.decodeMoveEvent(bad));
+});
+
+test('decodeMoveEvent reads a direction tag of 3 and throws on 4 in dir or prev_dir [wr261204-z1c.1]', () => {
+  const row = moveRow({ dir: { tag: 'West' }, prevDir: { tag: 'West' } });
+  assert.equal(row[DIR_AT], 3);
+  assert.equal(row[PREV_DIR_AT], 3);
+  const got = wslog.decodeMoveEvent(row);
+  assert.equal(got.dir, 'West');
+  assert.equal(got.prev_dir, 'West');
+  for (const at of [DIR_AT, PREV_DIR_AT]) {
+    const bad = Uint8Array.from(row);
+    bad[at] = 4;
+    assert.throws(() => wslog.decodeMoveEvent(bad), `a tag of 4 at byte ${at}`);
+  }
+});
+
+test('decodeMoveEvent throws on a byte left over after the row [wr261204-z1c.1]', () => {
+  const row = moveRow();
+  assert.deepEqual(wslog.decodeMoveEvent(row), decodedMove());
+  assert.throws(() => wslog.decodeMoveEvent(Buffer.concat([row, Buffer.from([0])])));
+});
+
+test('moveEvents gives the move_event rows of a transaction in row order with the receive time [wr261204-z1c.1]', () => {
+  const a = { seq: 41n, fromX: 4 };
+  const b = { seq: 42n, fromX: 5, kind: { tag: 'Turn' } };
+  const msgs = decodeServerFrame(
+    sdkFrame(
+      txMessage([
+        persistentRows('player', [otherRow(1), otherRow(2)], []),
+        eventRows('move_event', [moveRow(a), moveRow(b)]),
+      ]),
+    ),
+  );
+  assert.deepEqual(wslog.moveEvents(msgs, 1234), [
+    { ...decodedMove(a), recv_ms: 1234 },
+    { ...decodedMove(b), recv_ms: 1234 },
+  ]);
+});
+
+test('moveEvents gives the rows of several messages in message order [wr261204-z1c.1]', () => {
+  const [a, b, c] = [41n, 42n, 43n].map((seq) => ({ seq }));
+  const msgs = decodeServerFrame(
+    sdkFrame(
+      txMessage([eventRows('move_event', [moveRow(a)])]),
+      txMessage([eventRows('move_event', [moveRow(b), moveRow(c)])]),
+    ),
+  );
+  assert.deepEqual(
+    wslog.moveEvents(msgs, 500).map((e) => e.seq),
+    ['41', '42', '43'],
+  );
+});
+
+test('moveEvents reads the move_event rows of an initial subscription [wr261204-z1c.1]', () => {
+  const a = { entityId: 8n, zoneId: 2 };
+  const msgs = decodeServerFrame(
+    sdkFrame({
+      tag: 'SubscribeApplied',
+      value: {
+        requestId: 1,
+        querySetId: { id: 1 },
+        rows: { tables: [{ table: 'move_event', rows: fixedRows([moveRow(a)]) }] },
+      },
+    }),
+  );
+  assert.deepEqual(wslog.moveEvents(msgs, 90), [{ ...decodedMove(a), recv_ms: 90 }]);
+});
+
+test('moveEvents reads the move_event rows a ReducerResult Ok carries [wr261204-z1c.1]', () => {
+  const a = { seq: 77n };
+  const msgs = decodeServerFrame(
+    sdkFrame(
+      reducerResultMessage(5, 1765000000123000n, {
+        tag: 'Ok',
+        value: {
+          retValue: new Uint8Array(0),
+          transactionUpdate: {
+            querySets: [{ querySetId: { id: 1 }, tables: [eventRows('move_event', [moveRow(a)])] }],
+          },
+        },
+      }),
+    ),
+  );
+  assert.deepEqual(wslog.moveEvents(msgs, 300), [{ ...decodedMove(a), recv_ms: 300 }]);
+});
+
+test('moveEvents leaves out deleted move_event rows and rows of other tables [wr261204-z1c.1]', () => {
+  const kept = { seq: 41n };
+  const deleted = { seq: 42n };
+  const elsewhere = { seq: 43n };
+  const msgs = decodeServerFrame(
+    sdkFrame(
+      txMessage([
+        persistentRows('move_event', [moveRow(kept)], [moveRow(deleted)]),
+        eventRows('character', [moveRow(elsewhere)]),
+      ]),
+    ),
+  );
+  assert.deepEqual(wslog.moveEvents(msgs, 10), [{ ...decodedMove(kept), recv_ms: 10 }]);
+});
+
+test('moveEvents of messages without move_event rows is empty [wr261204-z1c.1]', () => {
+  const msgs = decodeServerFrame(
+    sdkFrame(
+      txMessage([persistentRows('player', [otherRow(1)], [otherRow(2)])]),
+      reducerResultMessage(1, 1765000000000000n, { tag: 'OkEmpty' }),
+    ),
+  );
+  assert.deepEqual(wslog.moveEvents(msgs, 10), []);
+  assert.deepEqual(wslog.moveEvents([], 10), []);
+});
+
+/** An Err payload: the error string as BSATN, as the SDK reads it back. */
+const errPayload = (text) => bsatn(t.string(), text);
+const okResult = {
+  tag: 'Ok',
+  value: { retValue: new Uint8Array(0), transactionUpdate: { querySets: [] } },
+};
+
+test('reducerResults gives one entry per ReducerResult in message order [wr261204-z1c.1]', () => {
+  const msgs = decodeServerFrame(
+    sdkFrame(
+      reducerResultMessage(70000, 1765000000123000n, okResult),
+      txMessage([eventRows('move_event', [moveRow()])]),
+      reducerResultMessage(2, 1765000000124000n, { tag: 'OkEmpty' }),
+      reducerResultMessage(3, 1765000000125000n, { tag: 'Err', value: errPayload('blocked') }),
+      reducerResultMessage(4, 1765000000126000n, { tag: 'InternalError', value: 'panic' }),
+    ),
+  );
+  const got = wslog.reducerResults(msgs);
+  assert.deepEqual(
+    got.map((r) => r.request_id),
+    [70000, 2, 3, 4],
+  );
+});
+
+test('reducerResults gives the result time in ms, its microseconds divided by 1000 [wr261204-z1c.1]', () => {
+  const msgs = decodeServerFrame(
+    sdkFrame(
+      reducerResultMessage(1, 1765000000123000n, { tag: 'OkEmpty' }),
+      reducerResultMessage(2, 1765000004321000n, { tag: 'OkEmpty' }),
+    ),
+  );
+  assert.deepEqual(
+    wslog.reducerResults(msgs).map((r) => r.timestamp_ms),
+    [1765000000123, 1765000004321],
+  );
+});
+
+test('reducerResults names Ok and OkEmpty ok, Err err and InternalError internal [wr261204-z1c.1]', () => {
+  const msgs = decodeServerFrame(
+    sdkFrame(
+      reducerResultMessage(1, 1765000000000000n, okResult),
+      reducerResultMessage(2, 1765000000000000n, { tag: 'OkEmpty' }),
+      reducerResultMessage(3, 1765000000000000n, { tag: 'Err', value: errPayload('blocked') }),
+      reducerResultMessage(4, 1765000000000000n, { tag: 'InternalError', value: 'panic' }),
+    ),
+  );
+  assert.deepEqual(
+    wslog.reducerResults(msgs).map((r) => r.outcome),
+    ['ok', 'ok', 'err', 'internal'],
+  );
+});
+
+test('reducerResults gives the Err string as the error and null for an ok [wr261204-z1c.1]', () => {
+  const msgs = decodeServerFrame(
+    sdkFrame(
+      reducerResultMessage(1, 1765000000123000n, okResult),
+      reducerResultMessage(2, 1765000000124000n, { tag: 'OkEmpty' }),
+      reducerResultMessage(3, 1765000000125000n, {
+        tag: 'Err',
+        value: errPayload('stale seq'),
+      }),
+    ),
+  );
+  assert.deepEqual(wslog.reducerResults(msgs), [
+    { request_id: 1, timestamp_ms: 1765000000123, outcome: 'ok', error: null },
+    { request_id: 2, timestamp_ms: 1765000000124, outcome: 'ok', error: null },
+    { request_id: 3, timestamp_ms: 1765000000125, outcome: 'err', error: 'stale seq' },
+  ]);
+});
+
+test('reducerResults of messages without a ReducerResult is empty [wr261204-z1c.1]', () => {
+  const msgs = decodeServerFrame(sdkFrame(txMessage([eventRows('move_event', [moveRow()])])));
+  assert.deepEqual(wslog.reducerResults(msgs), []);
+  assert.deepEqual(wslog.reducerResults([]), []);
+});
+
+/** A client frame of one message, as the SDK writes it: no compression byte. */
+const clientFrame = (message) => bsatn(ClientMessage, message);
+const callReducer = (requestId, flags, reducer, args) =>
+  clientFrame({ tag: 'CallReducer', value: { requestId, flags, reducer, args } });
+const enqueueArgs = (input, seq) => bsatn(EnqueueMoveArgs, { input, seq });
+
+test('decodeClientFrame reads a CallReducer the SDK wrote [wr261204-z1c.3]', () => {
+  const args = enqueueArgs({ tag: 'Step', value: { tag: 'East' } }, 12n);
+  const got = wslog.decodeClientFrame(callReducer(70000, 0, 'enqueue_move', args));
+  assert.equal(got.kind, 'CallReducer');
+  assert.equal(got.request_id, 70000);
+  assert.equal(got.flags, 0);
+  assert.equal(got.reducer, 'enqueue_move');
+  assert.ok(got.args instanceof Uint8Array);
+  assert.deepEqual(Array.from(got.args), Array.from(args));
+  assert.deepEqual(Object.keys(got).sort(), ['args', 'flags', 'kind', 'reducer', 'request_id']);
+});
+
+test('decodeClientFrame reads the flags byte and an empty args list [wr261204-z1c.3]', () => {
+  const got = wslog.decodeClientFrame(callReducer(3, 1, 'release_move', new Uint8Array(0)));
+  assert.equal(got.kind, 'CallReducer');
+  assert.equal(got.request_id, 3);
+  assert.equal(got.flags, 1);
+  assert.equal(got.reducer, 'release_move');
+  assert.deepEqual(Array.from(got.args), []);
+});
+
+test('decodeClientFrame names the other client messages by kind alone [wr261204-z1c.3]', () => {
+  const others = [
+    {
+      tag: 'Subscribe',
+      value: {
+        requestId: 1,
+        querySetId: { id: 1 },
+        queryStrings: ['SELECT * FROM character'],
+      },
+    },
+    {
+      tag: 'Unsubscribe',
+      value: { requestId: 2, querySetId: { id: 1 }, flags: { tag: 'Default' } },
+    },
+    { tag: 'OneOffQuery', value: { requestId: 3, queryString: 'SELECT * FROM player' } },
+    {
+      tag: 'CallProcedure',
+      value: { requestId: 4, flags: 0, procedure: 'ping', args: new Uint8Array(0) },
+    },
+    {
+      tag: 'SubscribeBatch',
+      value: {
+        requestId: 5,
+        sets: [{ querySetId: { id: 2 }, queryStrings: ['SELECT * FROM move_event'] }],
+      },
+    },
+  ];
+  for (const m of others) {
+    assert.deepEqual(wslog.decodeClientFrame(clientFrame(m)), { kind: m.tag }, m.tag);
+  }
+});
+
+test('moveCall reads an enqueue_move Step in each direction and its seq [wr261204-z1c.3]', () => {
+  for (const dir of DIRECTION_NAMES) {
+    const args = enqueueArgs({ tag: 'Step', value: { tag: dir } }, 9007199254740993n);
+    assert.deepEqual(
+      wslog.moveCall({ reducer: 'enqueue_move', args }),
+      { input: { tag: 'Step', dir }, seq: '9007199254740993' },
+      dir,
+    );
+  }
+});
+
+test('moveCall reads an enqueue_move Face press [wr261204-z1c.3]', () => {
+  const args = enqueueArgs({ tag: 'Face', value: { tag: 'West' } }, 5n);
+  assert.deepEqual(wslog.moveCall({ reducer: 'enqueue_move', args }), {
+    input: { tag: 'Face', dir: 'West' },
+    seq: '5',
+  });
+});
+
+test('moveCall reads an enqueue_move Jump with a null dir [wr261204-z1c.3]', () => {
+  const args = enqueueArgs({ tag: 'Jump' }, 6n);
+  assert.deepEqual(wslog.moveCall({ reducer: 'enqueue_move', args }), {
+    input: { tag: 'Jump', dir: null },
+    seq: '6',
+  });
+});
+
+test('moveCall of release_move is an empty object [wr261204-z1c.3]', () => {
+  assert.deepEqual(wslog.moveCall({ reducer: 'release_move', args: new Uint8Array(0) }), {});
+});
+
+test('moveCall of any other reducer is null [wr261204-z1c.3]', () => {
+  const args = enqueueArgs({ tag: 'Step', value: { tag: 'North' } }, 1n);
+  for (const reducer of ['talk', 'set_move', 'join_game']) {
+    assert.equal(wslog.moveCall({ reducer, args }), null, reducer);
+  }
+});
+
+/** A CallReducer as decodeClientFrame gives it. */
+const decodedCall = (request_id, reducer) => ({
+  kind: 'CallReducer',
+  request_id,
+  flags: 0,
+  reducer,
+  args: new Uint8Array(0),
+});
+/** A reducer result as reducerResults gives it. */
+const decodedResult = (request_id, outcome, error) => ({
+  request_id,
+  timestamp_ms: 1765000000000 + request_id,
+  outcome,
+  error,
+});
+
+test('refusalCounts counts err results of enqueue_move and release_move calls by error [wr261204-z1c.3]', () => {
+  const calls = [
+    decodedCall(1, 'enqueue_move'),
+    decodedCall(2, 'enqueue_move'),
+    decodedCall(3, 'release_move'),
+    decodedCall(4, 'talk'),
+  ];
+  const results = [
+    decodedResult(1, 'err', 'blocked'),
+    decodedResult(2, 'err', 'blocked'),
+    decodedResult(3, 'err', 'stale seq'),
+    decodedResult(4, 'err', 'blocked'),
+  ];
+  assert.deepEqual(wslog.refusalCounts({ calls, results }), { blocked: 2, 'stale seq': 1 });
+});
+
+test('refusalCounts leaves out ok and internal results [wr261204-z1c.3]', () => {
+  const calls = [1, 2, 3].map((id) => decodedCall(id, 'enqueue_move'));
+  const results = [
+    decodedResult(1, 'ok', null),
+    decodedResult(2, 'internal', 'blocked'),
+    decodedResult(3, 'err', 'blocked'),
+  ];
+  assert.deepEqual(wslog.refusalCounts({ calls, results }), { blocked: 1 });
+});
+
+test('refusalCounts leaves out a result with no matching call [wr261204-z1c.3]', () => {
+  const calls = [decodedCall(1, 'enqueue_move')];
+  const results = [decodedResult(9, 'err', 'blocked'), decodedResult(1, 'err', 'stale seq')];
+  assert.deepEqual(wslog.refusalCounts({ calls, results }), { 'stale seq': 1 });
+});
+
+test('refusalCounts counts only the reducers it is given [wr261204-z1c.3]', () => {
+  const calls = [decodedCall(1, 'enqueue_move'), decodedCall(2, 'talk')];
+  const results = [decodedResult(1, 'err', 'blocked'), decodedResult(2, 'err', 'too far')];
+  assert.deepEqual(wslog.refusalCounts({ calls, results, reducers: ['talk'] }), {
+    'too far': 1,
+  });
+});
+
+/** A client frame of several messages back to back, as the SDK's v3 protocol writes them. */
+const joinedFrame = (...frames) => Buffer.concat(frames.map((f) => Buffer.from(f)));
+const subscribeFrame = () =>
+  clientFrame({
+    tag: 'Subscribe',
+    value: { requestId: 9, querySetId: { id: 1 }, queryStrings: ['SELECT * FROM character'] },
+  });
+
+test('decodeClientFrames gives two CallReducers and a Subscribe of one frame in order [wr261204-z1c.3]', () => {
+  const stepArgs = enqueueArgs({ tag: 'Step', value: { tag: 'North' } }, 41n);
+  const first = callReducer(11, 0, 'enqueue_move', stepArgs);
+  const second = callReducer(12, 1, 'release_move', new Uint8Array(0));
+  const third = subscribeFrame();
+  const got = wslog.decodeClientFrames(joinedFrame(first, second, third));
+  assert.equal(got.length, 3);
+  assert.deepEqual(
+    got.map((m) => m.kind),
+    ['CallReducer', 'CallReducer', 'Subscribe'],
+  );
+  assert.deepEqual(got[0], wslog.decodeClientFrame(first));
+  assert.deepEqual(got[1], wslog.decodeClientFrame(second));
+  assert.deepEqual(got[2], wslog.decodeClientFrame(third));
+  assert.equal(got[0].request_id, 11);
+  assert.equal(got[0].reducer, 'enqueue_move');
+  assert.deepEqual(Array.from(got[0].args), Array.from(stepArgs));
+  assert.equal(got[1].request_id, 12);
+  assert.equal(got[1].flags, 1);
+  assert.equal(got[1].reducer, 'release_move');
+  assert.deepEqual(got[2], { kind: 'Subscribe' });
+});
+
+test('decodeClientFrames of a frame of one message gives that one entry [wr261204-z1c.3]', () => {
+  const one = callReducer(5, 0, 'release_move', new Uint8Array(0));
+  const got = wslog.decodeClientFrames(one);
+  assert.equal(got.length, 1);
+  assert.deepEqual(got[0], wslog.decodeClientFrame(one));
+});
+
+test('decodeClientFrames throws for an empty frame [wr261204-z1c.3]', () => {
+  assert.throws(() => wslog.decodeClientFrames(new Uint8Array(0)));
+  assert.throws(() => wslog.decodeClientFrames(Buffer.alloc(0)));
+});
+
+test('decodeClientFrames throws for a frame cut one byte short [wr261204-z1c.3]', () => {
+  const two = joinedFrame(
+    callReducer(1, 0, 'release_move', new Uint8Array(0)),
+    callReducer(2, 0, 'release_move', new Uint8Array(0)),
+  );
+  assert.equal(wslog.decodeClientFrames(two).length, 2);
+  assert.throws(() => wslog.decodeClientFrames(two.subarray(0, two.length - 1)));
+});
+
+test('decodeClientFrame throws for a frame of two messages and reads a frame of one [wr261204-z1c.3]', () => {
+  const one = callReducer(1, 0, 'release_move', new Uint8Array(0));
+  const two = joinedFrame(one, subscribeFrame());
+  assert.throws(() => wslog.decodeClientFrame(two));
+  assert.equal(wslog.decodeClientFrame(one).request_id, 1);
+});
+
+test('refusalCounts with nothing to count is an empty object [wr261204-z1c.3]', () => {
+  assert.deepEqual(wslog.refusalCounts({ calls: [], results: [] }), {});
+  assert.deepEqual(
+    wslog.refusalCounts({
+      calls: [decodedCall(1, 'enqueue_move')],
+      results: [decodedResult(1, 'ok', null)],
+    }),
+    {},
+  );
 });

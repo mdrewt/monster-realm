@@ -408,3 +408,66 @@ export function ownTileTimes({ walk, framesA, stepMs = 200, tilePx = 32 }) {
     minMs: timed.length === 0 ? null : Math.min(...timed),
   };
 }
+
+const ON_TILE = 1e-9;
+const onTile = (row, tile) =>
+  Math.abs(row[1] - tile.x) <= ON_TILE && Math.abs(row[2] - tile.y) <= ON_TILE;
+
+/** 1 when B's last frame is drawn a pixel or more off `exitTile`; null with no frames of B. */
+export function offTileAtExit({ framesB, exitTile, tilePx = 32 }) {
+  if (framesB.length === 0) return null;
+  const [, x, y] = framesB[framesB.length - 1];
+  const px = 1 / tilePx;
+  return Math.abs(x - exitTile.x) >= px || Math.abs(y - exitTile.y) >= px ? 1 : 0;
+}
+
+/**
+ * A's own pause on the tile before the effect step: from its first frame drawn on that tile
+ * to its first later frame drawn elsewhere; 0 when A is never drawn on it but slides past it
+ * toward the effect, or leaves its zone; null when it never reaches the tile or never leaves it.
+ */
+export function ownPauseBefore({ framesA, walk, effectIdx }) {
+  const tiles = pathTiles(walk);
+  const tile = tiles[effectIdx - 1];
+  const on = framesA.findIndex((row) => onTile(row, tile));
+  if (on < 0) {
+    // Never drawn on it: 0 when A slid past it toward the effect, or left its zone.
+    const next = tiles[effectIdx];
+    const zone = framesA[0]?.[5];
+    const past = framesA.some(
+      (row) =>
+        row[5] !== zone ||
+        (row[1] - tile.x) * (next.x - tile.x) + (row[2] - tile.y) * (next.y - tile.y) > ON_TILE,
+    );
+    return past ? 0 : null;
+  }
+  const off = framesA.findIndex((row, i) => i > on && !onTile(row, tile));
+  return off < 0 ? null : framesA[off][0] - framesA[on][0];
+}
+
+/**
+ * How much of A's slide onto the effect tile was drawn before the map swapped: A's last frame
+ * before its first frame in another zone, as a share (0 to 1) of the effect step along its
+ * axis; null when A's zone never changes.
+ */
+export function slideBeforeSwap({ framesA, walk, effectIdx }) {
+  const zone = framesA[0]?.[5];
+  const swap = framesA.findIndex((row) => row[5] !== zone);
+  if (swap < 1) return null;
+  const tiles = pathTiles(walk);
+  const from = tiles[effectIdx - 1];
+  const to = tiles[effectIdx];
+  const [, x, y] = framesA[swap - 1];
+  const share = to.x !== from.x ? (x - from.x) / (to.x - from.x) : (y - from.y) / (to.y - from.y);
+  return Math.min(1, Math.max(0, share));
+}
+
+/** A's first keydown to its first frame drawn a pixel or more off `start`; null without either. */
+export function turnWaitMs({ framesA, keys, start, tilePx = 32 }) {
+  const press = keys.find((k) => k.down.length > 0);
+  const px = 1 / tilePx;
+  const off = framesA.find(
+    ([, x, y]) => Math.abs(x - start.x) >= px || Math.abs(y - start.y) >= px,
+  );
+  return press === undefined || off === undefined ? null : off[0] - press.t;
+}

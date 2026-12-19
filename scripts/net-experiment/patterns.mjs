@@ -223,37 +223,77 @@ const PROTOCOL = {
           ],
           releasePhase: 0,
         },
+  'turn-tap': (k) =>
+    k % 2 === 0
+      ? {
+          start: { x: 2, y: 7 },
+          startFacing: 'West',
+          legs: [{ dir: 'East', steps: 1 }],
+          turnTap: true,
+          tapMs: 60,
+        }
+      : {
+          start: { x: 3, y: 7 },
+          startFacing: 'East',
+          legs: [{ dir: 'West', steps: 1 }],
+          turnTap: true,
+          tapMs: 60,
+        },
+  tap: (k) =>
+    k % 2 === 0
+      ? { start: { x: 2, y: 7 }, legs: [{ dir: 'East', steps: 8 }], taps: 8, tapMs: 60 }
+      : { start: { x: 10, y: 7 }, legs: [{ dir: 'West', steps: 8 }], taps: 8, tapMs: 60 },
+  'door-walk': () => ({
+    start: { x: 1, y: 12 },
+    legs: [{ dir: 'North', steps: 10 }],
+    effectIndex: 7,
+    releasePhase: 0,
+  }),
 };
 
 /**
  * Walk k of a rig row's own protocol (docs/remote-timeline.md, "The rig", "A walk with a
- * turn"): 'press', the 650 ms press from rest, or 'turn', the 20-step walk with a turn, out on
- * even k and back on odd k. These are the rig's routes and are not held to `pathProblems`.
- * Given `seedParts`, a turn walk releases at a uniformly drawn phase of its last step; without
- * them, at the step's start.
+ * turn"; docs/net-experiment.md, "The rows"): 'press', the 650 ms press from rest; 'turn', the
+ * 20-step walk with a turn; 'turn-tap', a tap that turns the walker and a tap at once;
+ * 'tap', 8 taps along a row; 'door-walk', a held walk through the door, its door step at
+ * `effectIndex`. Out on even k and back on odd k, but the door walk. These are the rig's routes
+ * and are not held to `pathProblems`. Given `seedParts`, a held walk releases at a uniformly
+ * drawn phase of its last step; without them, at the step's start.
  */
 export function fixedWalk(name, { k, seedParts }) {
   if (!Object.hasOwn(PROTOCOL, name)) throw new Error(`unknown protocol ${String(name)}`);
-  const shape = PROTOCOL[name](k);
-  if (seedParts !== undefined && shape.releasePhase !== undefined) {
-    shape.releasePhase = mulberry32(seedOf('release', ...seedParts, k))();
-  }
+  return protocolWalk(PROTOCOL[name](k), { k, seedParts });
+}
+
+/**
+ * Walk k of a fixed route `shape` ({ start, legs, startFacing?, tapMs?, releasePhase?, … }) as
+ * the runner walks it. Given `seedParts`, a shape with a `releasePhase` releases at a uniformly
+ * drawn phase of its last step.
+ */
+export function protocolWalk(shape, { k, seedParts }) {
+  const releasePhase =
+    seedParts !== undefined && shape.releasePhase !== undefined
+      ? mulberry32(seedOf('release', ...seedParts, k))()
+      : shape.releasePhase;
   return finished({
     k,
     warmup: k < 0,
     seed: 0,
     cls: 'protocol',
     start: shape.start,
-    startFacing: shape.legs[0].dir,
+    startFacing: shape.startFacing ?? shape.legs[0].dir,
     legs: shape.legs,
     turnKinds: shape.legs.slice(1).map(() => 90),
     bump: false,
     tapMs: shape.tapMs ?? null,
     pause: null,
-    releasePhase: shape.releasePhase ?? null,
+    releasePhase: releasePhase ?? null,
     bumpHoldMs: null,
     restOffsetMs: restOffsetMs(k),
     reposition: null,
+    ...(shape.turnTap ? { turnTap: true } : {}),
+    ...(shape.taps ? { taps: shape.taps } : {}),
+    ...(shape.effectIndex === undefined ? {} : { effectIndex: shape.effectIndex }),
   });
 }
 
@@ -279,6 +319,21 @@ function actionsOf(walk, stepMs) {
   const last = walk.legs[walk.legs.length - 1].dir;
   const plan = [{ on: { type: 'start' }, down: [first], up: [] }];
   const onTile = (tile, afterMs) => ({ type: 'tile', x: tile.x, y: tile.y, afterMs });
+  if (walk.turnTap) {
+    plan.push({ on: { type: 'after', afterMs: walk.tapMs }, down: [], up: [first] });
+    plan.push({ on: { type: 'after', afterMs: 0 }, down: [first], up: [] });
+    plan.push({ on: { type: 'after', afterMs: walk.tapMs }, down: [], up: [first] });
+    return plan;
+  }
+  if (walk.taps) {
+    const tiles = pathTiles(walk);
+    plan.push({ on: { type: 'after', afterMs: walk.tapMs }, down: [], up: [first] });
+    for (let i = 1; i < walk.taps; i += 1) {
+      plan.push({ on: onTile(tiles[i], stepMs), down: [first], up: [] });
+      plan.push({ on: { type: 'after', afterMs: walk.tapMs }, down: [], up: [first] });
+    }
+    return plan;
+  }
   if (walk.tapMs !== null) {
     plan.push({ on: { type: 'after', afterMs: walk.tapMs }, down: [], up: [first] });
     return plan;

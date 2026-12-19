@@ -34,7 +34,7 @@ path of the mix". This document cites them and does not restate them.
 - **Row.** What the verdict reads a measure on (`row_key`): `press`, `turn`, `switch`, or
   `stall:<kind>` for the five stall rows; the calibration's walks are `calib`.
 - **Cell.** One arm on one row, link and frame rate: a fixed number of walks by one walker
-  browser watched by one watcher browser, on one database of its own.
+  browser watched by one watcher browser, on its lane's database, its data cleared.
 - **Lane.** A set of CPU cores that runs one cell at a time: the cell's two browsers, its vite
   server and its replay timers are pinned to it (`taskset`). The SpacetimeDB host is one process
   for all lanes, pinned to cores no lane has.
@@ -188,8 +188,77 @@ step can be given another delay.
   drawn from the seed of its row, link, rate and walk (`releasePhase`, `patterns.mjs`).
 - **Steps taken.** `steps` is the path A took and `planned_steps` the path planned.
 
-Not run by these rows: y2.16's crowd and its hostile walker (`wr261204-z1d`), the door,
-encounter and tap rows (`wr261204-z1c`), and y2.17's three records.
+Not run by these rows: y2.16's crowd and its hostile walker (`wr261204-z1d`), and y2.17's three
+records.
+
+### The door, encounter and tap rows
+
+| Row (`row_key`) | Protocol | Links | Rates | Walks a cell | Cells (3 arms) |
+|---|---|---|---|---|---|
+| `x2.3` | `turn-tap`: a tap that turns the walker, then a tap that steps it | `local`, `c100`, `c150` | 60, 30 Hz | 50 | 18 |
+| `tap` | `tap`: 8 taps along a row, each from the tile the last one reached | `local`, `c100`, `c150` | 60, 30 Hz | 200 | 18 |
+| `door-walk` | a held walk North from (1, 12) through the door at (1, 5) into zone 0; B stands in zone 0 at (3, 3) | the six | 60, 30 Hz | 200 | 36 |
+| `door:<kind>` | a walk into the door, by kind | the six | 60, 30 Hz | 64, 8 a kind | 36 |
+| `encounter:<kind>` | a walk onto the grass at (4, 9) with its countdown primed, by kind | the six | 60, 30 Hz | 56, 8 a kind | 36 |
+
+A door or encounter cell walks its kinds in turn: walk `k` is kind `k mod n` of the list
+below, and its row is `door:<kind>` or `encounter:<kind>` (`rowKeyOf`, `plan.mjs`; the routes are
+`effectWalk`'s, `scripts/net-experiment/effects.mjs`).
+
+- **Kinds.** `after1`, `after2`, `after3`, `after6`: a 1 s stall, and the door or the grass on the
+  1st, 2nd, 3rd or 6th step after it. `turn`: a 1 s stall, then a turn, and the effect after it;
+  at a door it is the 4th step after the turn, since no corner near either door has a longer
+  lead-in. `stall25`: a 2.5 s stall. `ends`: the walk ends on the door (doors only). `burst`: the
+  hostile burst, below.
+- **Priming.** A wild battle starts when a hidden countdown runs out, so before an encounter walk
+  A steps between the grass at (5, 10) and the floor at (6, 10), at most 60 times, until its own
+  row's countdown hint says the walk's grass step will start the battle (`primed`). The battle's
+  kind is still read after the walk, from the step it started on (`encounter_kind`): a battle on
+  another step is `other`, and a walk with none is `none`.
+- **A battle ends the walk.** A wild battle deploys with the world still on A's screen, so the
+  page ends an encounter walk when its battle begins (`ongoingBattle`). After the row is written
+  the cell drops A's connection, which closes a battle still deploying, and waits for the page to
+  rejoin as a new character.
+- **The burst.** A scripted walker (`scripts/net-experiment/walker.mjs`), a player of its own
+  joined for the walk over the cell's link with the arm's own generated client code, sends 8
+  steps 20 ms apart; the effect is on its 2nd, 3rd or 4th step, in turn over the cell's bursts.
+  Each burst is a fresh walker, since a dropped connection deletes its character. Its row has no
+  A screen: it records the effect, the step of its path it acted on (`burst_step`: the tile, not
+  the send, so a refused send moves no step), the tiles it moved (`steps`: to its effect's tile,
+  or along its path when none acted), the steps sent (`sends_n`) and the refusals by the reason
+  the server gave (`refusals`). A burst's sends keep v.6's 20 ms schedule, not a frame clock, so
+  a burst reads no frame rate (`rate_hz`). The walker copies each
+  message as it is sent (the SDK reuses the buffer it hands the socket), and waits on the rows,
+  not on a reducer's answer, which over a delayed link the SDK may never settle for a refused
+  call; the answers are read from its frames.
+- **A's message log.** The cell keeps the frames A's page sends and is sent (`onUplink`,
+  `onDownlink`), as they pass, and decodes them after the walk, so A's delivery waits for nothing
+  (between walks, A's encounter hint is read from them for priming). It reads A's move events,
+  its `enqueue_move` calls and their results from them: the effect's lead (`effect_lead_ms`),
+  whether it acted after the transaction that accepted its step (`effect_deferred`: the step is
+  the `fire_idx`-th of A's accepted calls that moved it, a `Step` or a `Face` toward the way A
+  faced, counted from the walk's start facing; an effect that a later input took, or that came
+  after a release, acted after it), its step counted from the stall (`effect_after_stall`), A's own pause before
+  it (`own_pause_ms`: 0 when A slides through the tile before the effect without stopping on it)
+  and, at a door, how much of a tile A slid before the zone changed
+  (`slide_before_swap`). `refusals` counts A's refused calls by reason on every walked row.
+- **An effect after a release.** The effect is found by its stop event (`StopWarp`,
+  `StopEncounter`). When A lets go of the key during its last step and the release reaches the
+  server before a warp or battle that waits for its step's slot, the server publishes the walk's
+  stop as `StopReleased` and the warp or battle that follows publishes none. The effect is then
+  read from A's own rows (`effectActedAt`): the write of A's row in another zone for a door, and
+  A's row written in the message that brings its battle for an encounter. That write's time is the
+  time the effect acted, and the release's stop gives its tile, slot and seq (`effectEvent`). The
+  walk's frames line says which it was (`effect_source`: `event` or `release`). An effect A's
+  rows show that no stop names is not imputed: the cell logs it, its frames line says
+  `rows only`, and the walk is off plan. The night's manifest records, by arm, each encounter row
+  key's battles by the kind they were labelled (`encounterKinds`).
+- **The door rows.** B stands in zone 1, and the walker leaves its zone at the door: `off_tile`
+  reads B's last frame of it against the door tile (`offTileAtExit`).
+- **The encounter rows' end.** A walk ends at its battle. The battle can start as its step is
+  accepted, before the step's slot starts and A's row takes that tile, so the cell waits for A's
+  server tile to reach its predicted tile before it reads the walk's end tile for B and
+  `off_tile`.
 
 ### B's message log
 
@@ -200,14 +269,16 @@ no build's page needs a hook of its own. A delete and an insert of one character
 are an update. Frames are kept as delivered, on the runner's clock, and decoded after the walk,
 so the delivery waits for nothing; their times are put on the wall clock with the walk's own
 skew, as its pages' frames are; a frame that does not decode is counted in its line (`decode_errors`) and in the
-cell's facts (`wsDecodeErrors`), and fails a dry run. `ws/<cell>.jsonl` holds one line per walk
+cell's facts (`wsDecodeErrors`), and fails a dry run, as one of A's (its frames line's
+`a_decode_errors`) or the scripted walker's (its frames line's `decode_errors`) does. `ws/<cell>.jsonl` holds one line per walk
 (keyed like its row by `walk_k`, `attempt` and `warmup`) with every change received since the
 line before, so the lines together are B's log of the cell up to its last walk written, and
 `walk_from_ms`, where the walk's own changes begin.
 
 - **`Delta` before its floor.** The runner replays B's clock (`ServerClock` from the arm's own
   `client/src/net/serverClock.ts`) over the changes received from 60 s before the walk up to each
-  of B's frames, as the page's connection offers them, and reads `Delta` with no floor (it is
+  of B's frames, as the page's connection offers them (the rows of the zone B stands in: zone 0
+  in the door walks, zone 1 otherwise), and reads `Delta` with no floor (it is
   still capped at a step, 200 ms, as `deltaMs` caps it)
   (`delta_raw_keydown_ms` at the first keydown, `delta_raw_median_ms` over B's frames). The
   replay is checked against the `Delta` B's page drew with at each frame: `delta_replay_ok` when
@@ -233,9 +304,10 @@ line before, so the lines together are B's log of the cell up to its last walk w
 ### Length
 
 From the dry run's timings ("Dry run"), with room added: a mix walk is taken as 3 s of wall
-time, a press 5.5 s, a walk with a turn 7 s, a stall walk 8.5 s, and a cell's setup
-(database, vite, two browsers, the join) 25 s. The runner uses the same figures for a cell's
-planned duration.
+time, a press 5.5 s, a walk with a turn 7 s, a stall walk 8.5 s, an x2.3 walk 5.5 s, a tap walk
+6 s, a door walk 10 s (its walk back through the door included), a door row's walk 12 s, an
+encounter row's 25 s (its priming and rejoin included), and a cell's setup (database, vite, two
+browsers, the join) 25 s. The runner uses the same figures for a cell's planned duration.
 
 | Row | Cells | Walks | Lane-minutes |
 |---|---|---|---|
@@ -243,10 +315,15 @@ planned duration.
 | `turn` | 36 | 7,200 | 855 |
 | `stall:<kind>` | 30 | 3,000 | 438 |
 | `switch` | 24 | 480 | 66 |
-| Sum | 126 | 12,480 | 1,539 |
+| `x2.3` | 18 | 900 | 90 |
+| `tap` | 18 | 3,600 | 368 |
+| `door-walk` | 36 | 7,200 | 1,215 |
+| `door:<kind>` | 36 | 2,304 | 476 |
+| `encounter:<kind>` | 36 | 2,016 | 855 |
+| Sum | 270 | 28,500 | 4,542 |
 
-The night is the calibration's 21 minutes plus 1,539 lane-minutes divided by the lanes: 3.6 h at
-8 lanes, 4.6 h at 6, 6.8 h at 4, 13.2 h at 2, 26.0 h at 1. A slot lasts as long as its longest
+The night is the calibration's 21 minutes plus 4,542 lane-minutes divided by the lanes: 9.8 h at
+8 lanes, 13.0 h at 6, 19.3 h at 4, 38.2 h at 2, 76.0 h at 1. A slot lasts as long as its longest
 cell, so a night runs somewhat longer than the division says. Nothing is cut: the runner logs
 its projection when the plan is fixed.
 
@@ -269,9 +346,19 @@ its projection when the plan is fixed.
   lanes as the machine has room for (three CPUs each and two over, eight lanes at most) have
   theirs. The sidecar runs in Docker's own machine and is not pinned. One cell runs in a lane at
   a time: a child process group (the cell, its vite server, its replay link) and two browsers
-  whose profiles are under the lane's directory, with a database of its own. The host is the installed `spacetimedb-standalone`, started by the runner on port
-  3970 with its data directory and keys under the run directory; a taken port stops the start,
-  so the runner never attaches to a host it did not start. A calibration that was interrupted
+  whose profiles are under the lane's directory, on the lane's database: each cell publishes its
+  arm's module to it with the data cleared, which keeps the database's identity and starts its
+  log afresh, and leaves it running for the lane's next cell. The host reports every database it
+  has run, deleted ones too: with one database a lane its metrics cover the lanes' databases
+  only, where one a cell added about 0.6 MB to every scrape for every cell run. A cell whose
+  pages see more than their two players after joining fails: a process an earlier cell left
+  connected to the database. The host is the installed `spacetimedb-standalone`,
+  started by the runner on port 3970 with its data directory and keys under the run directory; a
+  taken port stops the start, so the runner never attaches to a host it did not start. The
+  runner logs in to it with an identity the host issues, in its own CLI config
+  (`cli.toml` in the run directory), so the lane databases have one owner across restarts and no
+  publish depends on the operator's `spacetime login` or the login service. The login is written
+  whole or not at all, and the token is on the CLI's command line only while it runs. A calibration that was interrupted
   is run again whole. Lane i's vite server is on port
   5470 + i.
 - **Slots.** The night's cells are listed group by group (a group is a row, a link and a
@@ -325,11 +412,13 @@ its projection when the plan is fixed.
   the export hours of those slots only; nothing left to run is not checked. Before each slot the
   runner checks for 5 GiB free and stops with a message under it. The estimate counts a walk's
   frames at about 28 KB and its line of B's message log at 6 KB (2.8 KB on average and 9.8 KB at
-  most on the dry run), the host's data directory at
-  about 11 MB a cell, a sample of the host's metrics at about 19.3 MB, one a minute (6.3 GB over 326
-  samples on the first night), and the sidecar's export at 0.6 GB an hour (its largest hour on the
-  first night was over 512 MiB). The metrics sample can grow with the number of databases, so the
-  estimate is a floor.
+  most on the dry run), the host's data directory at about 14 MB a cell (each cleared publish
+  leaves a replica), and, for each lane database (the most lanes of the plan and of the
+  calibration lanes this machine runs), 0.8 MB a sample of the host's metrics (0.70 MB on the
+  dry run) and 30 MB an hour of the sidecar's export (20 MB), with 2 MB an hour of the machine's
+  series (1.5 MB). The runner samples the host's metrics every 5 minutes while the sidecar
+  scrapes the host (it keeps them every 15 s) and every minute when it does not, with a sample
+  at the start and the end.
 - **Sidecar export.** At the end the runner exports the sidecar's samples an hour at a time, each
   response streamed to its file (`scripts/net-experiment/export.mjs`), so no hour is held as one
   string. Each hour's query ends 1 ms before the next hour starts, as a range query includes both
@@ -345,7 +434,7 @@ its projection when the plan is fixed.
 
 | File | Holds |
 |---|---|
-| `manifest.json` | git SHA, each arm's build, commit, watcher and module SHA-256 (and every start's, `armsByStart`), the plan, its hash and the verdict's cells, lane count and pinning, start and end times, machine facts, the client's resolved telemetry config (which must be disabled), the sidecar's services |
+| `manifest.json` | git SHA, each arm's build, commit, watcher and module SHA-256 (and every start's, `armsByStart`), the plan, its hash and the verdict's cells, lane count and pinning, start and end times, machine facts, the client's resolved telemetry config (which must be disabled), the sidecar's services, each night's encounter battles by kind (`encounterKinds`) |
 | `schema.json` | every column of `rows.jsonl`: name, type, unit, meaning |
 | `rows.jsonl` | one line per walk, append-only |
 | `frames/<cell>.jsonl` | the two pages' per-frame recordings of each walk, so a measure can be recomputed |
@@ -353,9 +442,10 @@ its projection when the plan is fixed.
 | `cells.jsonl` | one line per cell start and end: state, error, duration |
 | `calibration.json` | the lane decision with its inputs |
 | `heartbeat.json`, `progress.log` | where the run is |
-| `logs/` | each cell's output, each page's console errors, the host's module log of each database whose cell ended by itself (a killed cell leaves none), the build's and the host's output |
+| `logs/` | each cell's output, each page's console errors, the host's module log of each cell that ended by itself, from its publish (a killed cell leaves none), the build's and the host's output |
 | `machine.jsonl` | load average, CPU and memory every 15 s, sampled by the runner |
-| `host-metrics.jsonl` | the host's `/v1/metrics` every 60 s, fetched by the runner |
+| `host-metrics.jsonl` | the host's `/v1/metrics` every 5 minutes while the sidecar scrapes the host (its targets read at each sample), else every 60 s, fetched by the runner |
+| `cli.toml` | the runner's CLI config, logged in as the host's identity |
 | `cells/`, `specs/` | each cell's last status, its page's build stamp (`<cell>.facts.json`) and the spec it was started with |
 | `trees/`, `module.<build>.wasm` | the detached tree and cargo target of each arm not at head, and each build's server module |
 | `prometheus/` | the host's series and the machine's load, memory, CPU and pressure series from Prometheus, an hour a file, exported at the end of a night when the sidecar came up |
@@ -413,8 +503,10 @@ run directory of its own, and ends with `DRY RUN ok` or `DRY RUN NOT ok` and a r
 
 - **The plan**: a calibration of 3 walks a lane at 1, 2 and 1 lanes (its decision is recorded
   and not used: the dry run takes 2 lanes), then in each arm a press cell on `c100` at 60 Hz, a
-  walk-with-a-turn cell on `u40-120` at 30 Hz, the `held1` stall at 60 Hz and a switch-after-join
-  cell on `u40-120` at 60 Hz: two even links and one uneven, 12 cells.
+  walk-with-a-turn cell on `u40-120` at 30 Hz, the `held1` stall at 60 Hz, a switch-after-join
+  cell on `u40-120` at 60 Hz, an `x2.3` cell on `c100` at 60 Hz, a `tap` cell on `local` at 30 Hz
+  and a door-walk cell on `u40-120` at 60 Hz (3 walks each), a door cell on `c150` at 30 Hz and an
+  encounter cell on `local` at 60 Hz (each kind once): 27 cells.
 - **A stalled cell.** W1's switch cell is made to hang after the barrier. It must be recorded
   as `stalled` and the run must go on.
 - **A restart.** The dry run kills the runner (SIGKILL) once five counted night rows are
@@ -424,36 +516,54 @@ run directory of its own, and ends with `DRY RUN ok` or `DRY RUN NOT ok` and a r
   phases and release point in every arm's walk of one row, link, rate and `walk_k`; the `Delta`
   replay within one frame interval on every counted walk; every counted walk's key phases and
   release point the ones their seeds give, and every key change within 10 ms of its planned
-  point; every frame of B's log decoded, and
+  point; every frame of A's, B's and the scripted walker's logs decoded, and
   the walker's updates in it on every counted walk; and B's stands by cause adding up to
-  `standstills_50` on every counted row.
+  `standstills_50` on every counted row. The scripted walker's bursts are left out of those
+  checks (no A screen, key plan or B log). OK also needs every door, encounter and tap row in
+  every arm; an effect lead on every door walk, door and burst row; `effect_deferred` on every
+  door and encounter row of A's whose effect acted; every encounter row primed,
+  with its battle on the step its kind names; each burst's effect on the step its schedule names, 8 step sends, 20 ms apart
+  to within 5 ms; and a `refusals` object on every row. A door or encounter cell has one counted
+  burst, its effect on step 2. Bursts with the effect on steps 3 and 4 were run apart from the dry
+  run on `u20-140` (2026-12-18, a W2 door cell at 30 Hz and an encounter cell at 60 Hz): each
+  acted on its step, with 8 sends; the door's step-4 burst had 2 sends refused `too early` and 2
+  `effect pending`, the others 4 or 5 `effect pending`.
 
-The run of 2026-12-18 UTC (commit `209c4523`, a 32-thread WSL2 machine, with the sidecar) ended
-`DRY RUN ok` in 11.7 minutes, both builds included:
+The run of 2026-12-18 UTC (commit `f8f0e147`, a 32-thread WSL2 machine, with the sidecar) ended
+`DRY RUN ok` in 23.6 minutes, both builds included:
 
 | | |
 |---|---|
-| Cells planned, whole | 12, 11 |
+| Cells planned, whole | 27, 26 |
 | Not whole | the hung cell, W1's switch cell (`stalled`) |
 | Failed cells | 0 |
-| Rows, counted rows (calibration included) | 93, 45 |
-| Counted night rows by arm | O 12, W1 9, W2 12 |
+| Rows, counted rows (calibration included) | 210, 117 |
+| Counted night rows by arm | O 36, W1 33, W2 36 |
 | Counted walks with two rows | 0 |
 | Rows written before the kill, rows with `attempt` 2 | 35, 4 |
 | Walks off plan or aborted | 0 |
 | Builds | head and `db32b1a7`, each with its own module, recorded for both starts; every page's build stamp and watcher switch were its arm's |
-| Key phases | on every counted row, the ones their seeds give, and with the release point the same in every arm's walk; the largest distance of a key change from its planned point 3.7 ms |
-| `Delta` replay | within one frame interval on all 33 counted night walks |
-| B's stands of 50 ms or more | 10 from the server's dating, 34 from late data, 0 unattributed; on every row they add up to `standstills_50` |
-| B's message log | every frame decoded; at least 5 updates of the walker a walk |
-| `off_tile` | 0 on all 33 counted night walks |
-| Calibration (3 walks a lane, not used) | 2 lanes did not pass |
-| Mean wall time of a walk | mix 2.7 s, press 5.5 s, walk with a turn 6.9 s, stall 7.2 s |
-| A cell's setup, median | 20.4 s |
+| Key phases | on every counted row, the ones their seeds give, and with the release point the same in every arm's walk; the largest distance of a key change from its planned point 6.8 ms |
+| `Delta` replay | within one frame interval on all 99 counted walks of A's page |
+| B's stands of 50 ms or more | 30 from the server's dating, 96 from late data, 6 unattributed; on every row they add up to `standstills_50` |
+| Message logs | every frame of A's, B's and the walker's decoded; at least 3 updates of the walker a walk in B's |
+| `off_tile` | 19 of the 21 door rows, in every arm: B's last frame of the walker is one or two tiles short of the door, as the warp acts 150 ms before the door step's slot; 0 on the other 78 walks |
+| Door and encounter effects | on every door walk, door and encounter row, each with its lead; 6 (each arm's `door:after2` and `encounter:after2`) after A's release, read from A's rows; `effect_deferred` on all 39 door and encounter rows of A's, true on each arm's 2 `after2` rows |
+| Encounter labels | every encounter row primed, its battle on the step its kind names; `encounterKinds` by arm in the manifest |
+| A door walk's way back | 11 steps on every walk |
+| Bursts | each burst's effect on its scheduled step, 8 step sends 20 ms apart to within 5 ms |
+| Page requests to neither the vite origin nor the game's host | 0 |
+| Sidecar | up and scraping the host at both starts |
+| Lane databases | 2, one a lane, every cell's publish clearing its lane's; the module's `init` in all 30 cells' module logs; no page saw a third player; the runner published as its host's identity (`cli.toml`) |
+| Disk | 1.2 GB in all: `trees/` 0.75 GB, `stdb/` 0.47 GB, `prometheus/` 16 MB, `host-metrics.jsonl` 5.7 MB (6 samples, 5 minutes apart), `frames/` 4.8 MB, `ws/` 0.6 MB |
+| Calibration (3 walks a lane, not used) | 2 lanes failed; it chose 1, its baseline unstable |
+| Mean wall time of a walk | mix 2.7 s, press 5.5 s, walk with a turn 6.9 s, stall 7.3 s, x2.3 2.2 s, tap 4.5 s, door walk 8.7 s, door row 9.3 s, encounter row 10.7 s |
+| A cell's setup, median | 17.8 s |
 
-"Length" takes these rounded up, with more room for a stall walk (8.5 s) and for a setup beside
-more lanes (25 s). The dry run's figures are a check of the machinery and are not results: a few
-walks a cell say nothing about an arm.
+"Length" takes these rounded up, with more room for a stall walk (8.5 s), an encounter row's
+walk (25 s: its priming varies with the countdown it finds) and a setup beside more lanes (25 s).
+The dry run's figures are a check of the machinery and are not results: a few walks a cell say
+nothing about an arm.
 
 ## The three-arm verdict
 

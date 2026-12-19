@@ -128,9 +128,15 @@ export function createCellLink(name, split, { on = true } = {}) {
 /**
  * Routes every WebSocket of `page` to the SpacetimeDB host through the page's lane pair, and
  * answers the vite client's own socket with one that never speaks, so no hot reload reaches a
- * rig page. `onDownlink`, when given, sees each server message as the page is sent it.
+ * rig page. `onDownlink`, when given, sees each server message as the page is sent it,
+ * `onUplink` each page message as the page sends it, and `onSocket` a function that drops each
+ * socket (client/e2e/netProfiles.ts).
  */
-export async function routePage(page, link, { hostWs, viteWs, onDownlink }) {
+export async function routePage(page, link, { hostWs, viteWs, onDownlink, onUplink, onSocket }) {
   await page.routeWebSocket(`${viteWs}/**`, () => {});
-  await routeThroughLink(page, { lanes: () => link.lanes(page) }, `${hostWs}/**`, { onDownlink });
+  await routeThroughLink(page, { lanes: () => link.lanes(page) }, `${hostWs}/**`, {
+    onDownlink,
+    onUplink,
+    onSocket,
+  });
 }
