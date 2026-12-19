@@ -1,6 +1,7 @@
 // The honest walker's check (z1d.2): its held-step sends against the browser client's on one key
 // trace, judged by compareHeldSends, and the committed record of that check in every arm and rate.
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { compareHeldSends } from './crowd.mjs';
@@ -130,5 +131,55 @@ test("every honest-check entry's walker matches its browser with at least 2 held
     assert.equal(got.ok, true, name);
     assert.ok(got.n_browser >= 2, name);
     assert.ok(got.n_walker >= 2, name);
+  }
+});
+
+const sha256Of = (name) =>
+  createHash('sha256')
+    .update(readFileSync(new URL(`./${name}`, import.meta.url)))
+    .digest('hex');
+
+test("the honest-check record carries walker.mjs's sha256 and every listed source matches the file as it is [wr261204-z1d.2]", () => {
+  const { sources } = record();
+  assert.ok(sources !== null && typeof sources === 'object', 'the record lists its sources');
+  assert.ok(Object.hasOwn(sources, 'walker.mjs'), Object.keys(sources).join(', '));
+  for (const [name, sha] of Object.entries(sources))
+    assert.equal(sha, sha256Of(name), `${name}: the record predates the file`);
+});
+
+/** The held steps a walk takes from its start facing: a leg whose press steps holds one fewer. */
+function heldStepsOf(walk) {
+  let facing = walk.startFacing;
+  let held = 0;
+  for (const leg of walk.legs) {
+    held += leg.dir === facing ? leg.steps - 1 : leg.steps;
+    facing = leg.dir;
+  }
+  return held;
+}
+
+test("every honest-check entry has its walk's held steps on both sides and both end on one tile [wr261204-z1d.2]", () => {
+  for (const e of record().entries) {
+    const name = `${e.arm}@${e.rate_hz}`;
+    const held = heldStepsOf(e.walk);
+    assert.equal(held, 5, `${name}: the check's walk`);
+    const got = compareHeldSends({ browser: e.browser, walker: e.walker });
+    assert.equal(got.n_browser, held, name);
+    assert.equal(got.n_walker, held, name);
+    assert.deepEqual(
+      { x: e.walker.end.x, y: e.walker.end.y },
+      { x: e.browser.end.x, y: e.browser.end.y },
+      name,
+    );
+  }
+});
+
+// Beyond the spec (z1d.2 bounds each step by the browser's p99 frame interval): the recorded worst
+// gap is held to half a frame at the entry's rate, so a walker a frame off shows here.
+test("every honest-check entry's worst step gap is at most half a frame at its rate [wr261204-z1d.2]", () => {
+  for (const e of record().entries) {
+    const got = compareHeldSends({ browser: e.browser, walker: e.walker });
+    const half = 1000 / e.rate_hz / 2;
+    assert.ok(got.worst_ms <= half, `${e.arm}@${e.rate_hz}: worst ${got.worst_ms} ms > ${half}`);
   }
 });

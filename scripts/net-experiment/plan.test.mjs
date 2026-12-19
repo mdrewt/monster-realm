@@ -2,6 +2,7 @@
 // resume point, the calibration's lane choice and the runner's watchdog figures.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { CROWD_HONEST } from './crowd.mjs';
 import * as planModule from './plan.mjs';
 import {
   ARMS,
@@ -611,6 +612,62 @@ test('wr261204-y4.2: nextWalk is the first counted walk without a row, null when
   assert.equal(nextWalk(3, new Set([0, 1, 2])), null);
   assert.equal(nextWalk(3, new Set([0, 1, 2, 3, 4])), null);
   assert.equal(nextWalk(120, new Set(range(119))), 119);
+});
+
+/** The night's crowd cell of `jittery` jittery walkers at 60 Hz in arm `arm`. */
+const crowdCellOf = (jittery, arm = 'W2') =>
+  nightCells(nightGroups()).find(
+    (c) => c.part === 'crowd' && c.jittery === jittery && c.rateHz === 60 && c.arm === arm,
+  );
+/** Counted rows of cell `cellId`'s walk k, one for each named walker. */
+const walkRows = (cellId, k, walkers, { warmup = false } = {}) =>
+  walkers.map((walker) => ({ cell: cellId, walk_k: k, warmup, walker }));
+const walkerNames = (n) => range(n).map((i) => `w${i}`);
+const doneSet = (cell, rows) => new Set(planModule.doneWalkKs(cell, rows));
+
+test('a crowd walk counts as done only with a row for each of its local walkers [wr261204-z1d.1]', () => {
+  for (const jittery of [1, 3]) {
+    const cell = crowdCellOf(jittery);
+    const want = CROWD_HONEST - jittery;
+    const rows = [
+      ...walkRows(cell.cellId, 0, walkerNames(want)),
+      ...walkRows(cell.cellId, 1, walkerNames(want - 1)),
+    ];
+    assert.deepEqual(doneSet(cell, rows), new Set([0]), `jittery ${jittery}`);
+  }
+});
+
+test('a crowd walk with a walker named twice and one missing is not done [wr261204-z1d.1]', () => {
+  const cell = crowdCellOf(1);
+  const want = CROWD_HONEST - 1;
+  const names = walkerNames(want);
+  const twice = [names[0], ...names.slice(0, want - 1)];
+  assert.equal(twice.length, want);
+  const rows = [...walkRows(cell.cellId, 0, twice), ...walkRows(cell.cellId, 1, names)];
+  assert.deepEqual(doneSet(cell, rows), new Set([1]));
+});
+
+test("a crowd walk's warm-up rows and another cell's rows do not make it done [wr261204-z1d.1]", () => {
+  const cell = crowdCellOf(1);
+  const other = crowdCellOf(1, 'O');
+  const names = walkerNames(CROWD_HONEST - 1);
+  const rows = [
+    ...walkRows(cell.cellId, 0, names, { warmup: true }),
+    ...walkRows(other.cellId, 1, names),
+    ...walkRows(cell.cellId, 2, names),
+  ];
+  assert.deepEqual(doneSet(cell, rows), new Set([2]));
+});
+
+test("a walk of a cell that is not a crowd's counts as done with one counted row [wr261204-z1d.1]", () => {
+  const cell = nightCells(nightGroups()).find((c) => c.part === 'press' && c.arm === 'W2');
+  const rows = [
+    { cell: cell.cellId, walk_k: 0, warmup: false, walker: null },
+    { cell: cell.cellId, walk_k: 2, warmup: false, walker: null },
+    { cell: cell.cellId, walk_k: 3, warmup: true, walker: null },
+    { cell: 'another', walk_k: 4, warmup: false, walker: null },
+  ];
+  assert.deepEqual(doneSet(cell, rows), new Set([0, 2]));
 });
 
 // ---------- pinning and the plan hash ----------
@@ -1330,4 +1387,48 @@ test("breaker never counts another lane's entries or arms [wr261204-z1b.1]", () 
   );
   assert.equal(breaker(otherLaneFails, 1), true);
   assert.equal(breaker(otherLaneFails, 0), false);
+});
+
+/** A breaker history from [lane, state, arm, solo] entries. */
+const soloHistory = (...xs) =>
+  xs.map(([lane, state, arm, solo = false]) => ({ lane, arm, state, solo }));
+
+test("a solo cell's failures do not trip the breaker of the lane it ran in [wr261204-z1d.3]", () => {
+  const h = soloHistory;
+  assert.equal(
+    breaker(h([0, 'failed', 'O', true], [0, 'failed', 'W1', true], [0, 'failed', 'W2', true]), 0),
+    false,
+  );
+  // The same three failures of lane cells trip it.
+  assert.equal(breaker(h([0, 'failed', 'O'], [0, 'failed', 'W1'], [0, 'failed', 'W2']), 0), true);
+});
+
+test("a solo cell's end is left out of the lane's last three, done or failed [wr261204-z1d.3]", () => {
+  const h = soloHistory;
+  // A solo done between lane failures does not break the run of three.
+  assert.equal(
+    breaker(
+      h([0, 'failed', 'O'], [0, 'failed', 'W1'], [0, 'done', 'W2', true], [0, 'failed', 'W2']),
+      0,
+    ),
+    true,
+  );
+  // A solo failure does not make two lane failures three.
+  assert.equal(
+    breaker(h([0, 'failed', 'O'], [0, 'failed', 'W1'], [0, 'failed', 'W2', true]), 0),
+    false,
+  );
+});
+
+test('a stopped lane refuses its lane cells but not a solo cell placed in it [wr261204-z1d.3]', () => {
+  const crowd = slots(nightCells(nightGroups()), 2)
+    .flat()
+    .find((c) => c.solo === true);
+  const laneCell = slots(nightCells(nightGroups()), 2)
+    .flat()
+    .find((c) => c.solo !== true && c.lane === crowd.lane);
+  const stopped = new Set([crowd.lane]);
+  assert.equal(planModule.laneStopRefuses(crowd, stopped), false);
+  assert.equal(planModule.laneStopRefuses(laneCell, stopped), true);
+  assert.equal(planModule.laneStopRefuses(laneCell, new Set()), false);
 });

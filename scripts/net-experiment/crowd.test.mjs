@@ -1,7 +1,9 @@
 // crowd.mjs: the crowd row's roster, its fifteen honest walks and their key traces, a scripted
-// walker's own send gaps and its excess stand-stills.
+// walker's own send gaps and its excess stand-stills, a crowd walk's rows, the hostile walker's
+// frames line and the dry run's crowd checks.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import * as crowdModule from './crowd.mjs';
 import {
   CROWD_HONEST,
   crowdRoster,
@@ -329,4 +331,216 @@ test('scriptedExcess takes its threshold from the caller [wr261204-z1d.1]', () =
   assert.equal(scriptedExcess({ stands, sends: [], ms: 100 }), 1);
   assert.equal(scriptedExcess({ stands, sends: [send('step', 310, 200)], ms: 100 }), 0);
   assert.equal(scriptedExcess({ stands, sends: [send('step', 290, 200)], ms: 100 }), 1);
+});
+
+// ---------- a crowd walk's rows ----------
+
+/** One crowd walk written by writeCrowdWalk with stand-in rows, its writes kept. */
+function writtenWalk(jittery) {
+  const roster = crowdRoster({ jittery });
+  const honest = roster.filter((r) => r.mode === 'honest');
+  const recs = honest.map((r) => ({ of: r.walker }));
+  const writes = [];
+  const encode = (row) => `${JSON.stringify(row)}\n`;
+  const rows = crowdModule.writeCrowdWalk({
+    roster,
+    recs,
+    rowOf: (r, rec, i) => ({ walker: r.walker, rec: rec.of, i }),
+    encode,
+    append: (text) => writes.push(text),
+  });
+  return { rows, writes, encode };
+}
+
+test('a crowd walk writes a row for each local honest walker and none for a jittery or the hostile walker [wr261204-z1d.1]', () => {
+  for (const jittery of [1, 3]) {
+    const { rows } = writtenWalk(jittery);
+    const local = HONEST_NAMES.slice(0, CROWD_HONEST - jittery);
+    assert.deepEqual(
+      rows.map((r) => r.walker),
+      local,
+      `jittery ${jittery}`,
+    );
+    // Each row is built from its own walker's record and place among the honest walkers.
+    for (const [i, r] of rows.entries()) {
+      assert.equal(r.rec, r.walker, `jittery ${jittery}`);
+      assert.equal(r.i, i, `jittery ${jittery}`);
+    }
+  }
+});
+
+test("a crowd walk's rows go to the file in one write [wr261204-z1d.1]", () => {
+  for (const jittery of [1, 3]) {
+    const { rows, writes, encode } = writtenWalk(jittery);
+    assert.equal(writes.length, 1, `jittery ${jittery}`);
+    assert.equal(writes[0], rows.map(encode).join(''), `jittery ${jittery}`);
+  }
+});
+
+// ---------- the hostile walker's line ----------
+
+test("the hostile walker's frames line counts its published move events, in all and by kind [wr261204-z1d.1]", () => {
+  const ev = (kind, seq) => ({ entity_id: '7', kind, seq: String(seq) });
+  const flood = {
+    sends: [1, 2, 3, 4, 5].map((seq) => ({ at_ms: seq * 20, kind: 'step', dir: 'East', seq })),
+    refusals: { 'too early': 2 },
+    events: [ev('Move', 1), ev('Move', 2), ev('Turn', 3)],
+    decode_errors: 0,
+  };
+  const line = crowdModule.hostileLine({
+    walker: 'h',
+    link: 'h20-400',
+    entity_id: '7',
+    flood,
+    frames_b: 40,
+    missing_b: 0,
+  });
+  assert.equal(line.events_n, 3);
+  assert.deepEqual(line.events_by_kind, { Move: 2, Turn: 1 });
+  assert.equal(line.sends_n, 5);
+  assert.deepEqual(line.refusals, { 'too early': 2 });
+  assert.equal(line.walker, 'h');
+  assert.equal(line.link, 'h20-400');
+  assert.equal(line.entity_id, '7');
+  assert.equal(line.frames_b, 40);
+  assert.equal(line.missing_b, 0);
+});
+
+test('a hostile walker with no published event records 0 and no kinds [wr261204-z1d.1]', () => {
+  const line = crowdModule.hostileLine({
+    walker: 'h',
+    link: 'h20-400',
+    entity_id: '7',
+    flood: { sends: [], refusals: {}, events: [], decode_errors: 0 },
+    frames_b: 0,
+    missing_b: 0,
+  });
+  assert.equal(line.events_n, 0);
+  assert.deepEqual(line.events_by_kind, {});
+});
+
+// ---------- the dry run's crowd checks ----------
+
+const DRY_CELL = 'night.crowd.local.60.p1.tuning.nostall.j1.W2';
+
+/** A whole crowd cell of 1 jittery walker with two counted walks: every check passes. */
+function dryFixture() {
+  const roster = crowdRoster({ jittery: 1 });
+  const local = HONEST_NAMES.slice(0, CROWD_HONEST - 1);
+  const cell = { cellId: DRY_CELL, part: 'crowd', jittery: 1 };
+  const rows = [0, 1].flatMap((k) =>
+    local.map((walker) => ({
+      cell: DRY_CELL,
+      walk_k: k,
+      walker,
+      link: 'local',
+      off_plan: false,
+      excess_50: 0,
+      stop_recoil_runs_3px: 0,
+    })),
+  );
+  const lines = [0, 1].map((k) => ({
+    cell: DRY_CELL,
+    walk_k: k,
+    walkers: HONEST_NAMES.map((walker) => ({ walker, frames_b: [[1, 2, 3]], missing_b: 0 })),
+    hostile: { walker: 'h', frames_b: 30, missing_b: 0 },
+  }));
+  const facts = {
+    crowd: { joins: roster.length, players: roster.length + 1, loopLateP99Ms: 2 },
+  };
+  return { cells: [cell], rows, lines, facts };
+}
+
+const dryChecks = ({ cells, rows, lines, facts }) =>
+  crowdModule.dryRunCrowdChecks({
+    cells,
+    rows,
+    lines,
+    factsOf: (c) => (c.cellId === DRY_CELL ? facts : null),
+  });
+
+const CHECK_LISTS = [
+  'crowdJoinsOff',
+  'crowdRowsOff',
+  'crowdOffPlan',
+  'crowdExcessMissing',
+  'crowdWalkersMissing',
+  'crowdLoopLateOff',
+];
+
+test('a whole crowd cell passes every dry-run crowd check [wr261204-z1d.1]', () => {
+  const got = dryChecks(dryFixture());
+  for (const name of CHECK_LISTS) assert.deepEqual(got[name], [], name);
+  assert.equal(got.ok, true);
+});
+
+/** Asserts that check `name` fires on `f` and fails the dry run; with `alone`, no other check fires. */
+function onlyFires(f, name, { alone = true } = {}) {
+  const got = dryChecks(f);
+  assert.ok(Array.isArray(got[name]) && got[name].length > 0, `${name}: ${JSON.stringify(got)}`);
+  assert.equal(got.ok, false, name);
+  if (!alone) return;
+  for (const other of CHECK_LISTS.filter((n) => n !== name))
+    assert.deepEqual(got[other], [], `${name} fired ${other}`);
+}
+
+test('crowdJoinsOff fires when a walker did not join or B saw another count of players [wr261204-z1d.1]', () => {
+  const joins = dryFixture();
+  joins.facts.crowd.joins -= 1;
+  onlyFires(joins, 'crowdJoinsOff');
+  const players = dryFixture();
+  players.facts.crowd.players -= 1;
+  onlyFires(players, 'crowdJoinsOff');
+  const none = dryFixture();
+  none.facts = null;
+  onlyFires(none, 'crowdJoinsOff', { alone: false });
+});
+
+test("crowdRowsOff fires on a walk short a walker's row or with a walker's row twice [wr261204-z1d.1]", () => {
+  const short = dryFixture();
+  short.rows = short.rows.filter((r) => !(r.walk_k === 1 && r.walker === 'w5'));
+  onlyFires(short, 'crowdRowsOff');
+  const twice = dryFixture();
+  twice.rows = twice.rows.map((r) =>
+    r.walk_k === 0 && r.walker === 'w5' ? { ...r, walker: 'w4' } : r,
+  );
+  onlyFires(twice, 'crowdRowsOff');
+});
+
+test('crowdOffPlan fires on a walker row off its plan [wr261204-z1d.1]', () => {
+  const f = dryFixture();
+  f.rows[3] = { ...f.rows[3], off_plan: true };
+  onlyFires(f, 'crowdOffPlan');
+});
+
+test('crowdExcessMissing fires on a row on plan without excess_50 or stop_recoil_runs_3px [wr261204-z1d.1]', () => {
+  const excess = dryFixture();
+  excess.rows[2] = { ...excess.rows[2], excess_50: null };
+  onlyFires(excess, 'crowdExcessMissing');
+  const recoil = dryFixture();
+  recoil.rows[2] = { ...recoil.rows[2], stop_recoil_runs_3px: null };
+  onlyFires(recoil, 'crowdExcessMissing');
+});
+
+test('crowdWalkersMissing fires on a walker B never drew or drew with missing frames, the hostile one included [wr261204-z1d.1]', () => {
+  const undrawn = dryFixture();
+  undrawn.lines[0].walkers[14] = { walker: 'w14', frames_b: [], missing_b: 0 };
+  onlyFires(undrawn, 'crowdWalkersMissing');
+  const missing = dryFixture();
+  missing.lines[1].walkers[0] = { walker: 'w0', frames_b: [[1, 2, 3]], missing_b: 2 };
+  onlyFires(missing, 'crowdWalkersMissing');
+  const hostile = dryFixture();
+  hostile.lines[0].hostile = { walker: 'h', frames_b: 0, missing_b: 0 };
+  onlyFires(hostile, 'crowdWalkersMissing');
+});
+
+test("crowdLoopLateOff fires when the walkers' frame lateness p99 is above 5 ms, not at 5 [wr261204-z1d.1]", () => {
+  const late = dryFixture();
+  late.facts.crowd.loopLateP99Ms = 5.01;
+  onlyFires(late, 'crowdLoopLateOff');
+  const edge = dryFixture();
+  edge.facts.crowd.loopLateP99Ms = 5;
+  const got = dryChecks(edge);
+  assert.deepEqual(got.crowdLoopLateOff, []);
+  assert.equal(got.ok, true);
 });
