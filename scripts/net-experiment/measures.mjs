@@ -1,5 +1,6 @@
 // One walk's measures from the two pages' frame recordings, as docs/remote-timeline.md defines
 // them ("Measures on any path of the mix"). Pure: frames and fired keys in, numbers or null out.
+import { scriptedExcess } from './crowd.mjs';
 import { median } from './stats.mjs';
 import { pathTiles, STEP } from './zone-map.mjs';
 
@@ -385,6 +386,73 @@ export function measureWalk({ walk, keys, framesA, framesB, stepMs = 200, tilePx
     long_frames_b: gapsB.long,
     frame_median_a_ms: gapsA.median,
     frame_median_b_ms: gapsB.median,
+  };
+}
+
+/** `measureWalk`'s keys read from B's frames alone, which a scripted walk with no A page keeps. */
+const B_ONLY_KEYS = [
+  'first_px_ms',
+  'overshoot_px',
+  'stop_recoil_runs_3px',
+  'stop_recoil_runs_8px',
+  'stop_recoil_max_px',
+  'settle_back_px',
+  'release_to_rest_ms',
+  'turns',
+  'turn_overshoots',
+  'turn_overshoot_max_px',
+  'turn_recoils_3px',
+  'turn_recoils_8px',
+  'interior_stops',
+  'interior_recoils_3px',
+  'standstills_50',
+  'standstills_100',
+  'standstill_max_ms',
+  'window_tiles',
+  'slews',
+  'places',
+  'straight_moves',
+  'compressed_moves',
+  'delta_keydown_ms',
+  'delta_median_ms',
+  'clock_err_max_ms',
+  'long_frames_b',
+  'frame_median_b_ms',
+];
+
+/**
+ * A scripted walker's walk on B (the crowd row): `measureWalk`'s measures of B's frames, and the
+ * excess stand-stills (`excess_50`, `excess_100`) as B's stands less the walker's own gaps
+ * between its predicted slide end and its next step send, read from its send log `sends`
+ * (`scriptedExcess`, crowd.mjs), in place of A's stands. `keys` are its key changes in
+ * `measureWalk`'s form.
+ */
+export function measureScriptedWalk({
+  walk,
+  keys,
+  framesB,
+  sends,
+  stepMs = 200,
+  tilePx = 32,
+  frameMs,
+}) {
+  const m = measureWalk({ walk, keys, framesA: framesB, framesB, stepMs, tilePx, frameMs });
+  const { turnTimes, stopAt } = keyTimes(walk, keys);
+  const px = 1 / tilePx;
+  const list = stands(
+    framesB,
+    progressOf(framesB, legsOf(walk), turnTimes, px),
+    walk.steps,
+    stopAt,
+    px,
+  );
+  const standsMs = list === null ? null : list.map((x) => x.ms);
+  const excess = (ms) =>
+    standsMs === null ? null : scriptedExcess({ stands: standsMs, sends, ms });
+  return {
+    ...Object.fromEntries(B_ONLY_KEYS.map((key) => [key, m[key]])),
+    excess_50: excess(50),
+    excess_100: excess(100),
   };
 }
 

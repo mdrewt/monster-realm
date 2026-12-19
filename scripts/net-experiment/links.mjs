@@ -7,16 +7,25 @@ import { createProfileLink, createUniformLink, loadProfile } from '../net-profil
 import { seedOf } from './rng.mjs';
 
 const CONSTANT = { c100: 100, c150: 150, c250: 250 };
-const UNIFORM = { 'u40-120': [40, 120], 'u20-140': [20, 140] };
+// h20-400 is the crowd's hostile walker's uplink.
+const UNIFORM = { 'u40-120': [40, 120], 'u20-140': [20, 140], 'h20-400': [20, 400] };
 /** The trace offsets repeat every 120 walks; a warm-up walk reads the cycle's last stretches. */
 const OFFSETS = 120;
 
-/** What a link name stands for: its kind, its trace hashes and the seed of its draws. */
-function describeLink(name, split) {
+/**
+ * What a link name stands for: its kind, its trace hashes and the seed of its draws, which
+ * `seedParts`, when given, set apart from every other link of the name (the crowd's walkers).
+ */
+function describeLink(name, split, seedParts = []) {
   if (name === 'local') return { kind: 'none', sha256: { up: null, down: null }, seed: null };
   const range = Object.hasOwn(CONSTANT, name) ? [CONSTANT[name], CONSTANT[name]] : UNIFORM[name];
   if (range !== undefined) {
-    return { kind: 'uniform', range, sha256: { up: null, down: null }, seed: seedOf(name, split) };
+    return {
+      kind: 'uniform',
+      range,
+      sha256: { up: null, down: null },
+      seed: seedOf(name, split, ...seedParts),
+    };
   }
   const profile = loadProfile(name, split);
   return { kind: 'trace', profile, sha256: profile.sha256, seed: null };
@@ -38,9 +47,11 @@ function innerLink(described) {
  * One cell's link. `lanes(page)` gives a page its pair; `startWalk(k)` restarts every lane and
  * clears the walk's counters; `holdUplink(page, ms)` keeps what that page sends for `ms` and
  * then sends it on in order; `switchOn()` starts the delay of a link created with `on: false`.
+ * With `uplinkOnly` the down lane delivers at once; `seedParts` seed a drawn link's delays apart
+ * from another of the same name (each crowd walker's own link).
  */
-export function createCellLink(name, split, { on = true } = {}) {
-  const described = describeLink(name, split);
+export function createCellLink(name, split, { on = true, uplinkOnly = false, seedParts } = {}) {
+  const described = describeLink(name, split, seedParts);
   const inner = innerLink(described);
   const pages = new Map();
   let delayed = on;
@@ -89,7 +100,7 @@ export function createCellLink(name, split, { on = true } = {}) {
     described,
     lanes(page) {
       const pair = inner === null ? { up: null, down: null } : inner.lanes();
-      const wrapped = { up: lane(pair.up), down: lane(pair.down) };
+      const wrapped = { up: lane(pair.up), down: lane(uplinkOnly ? null : pair.down) };
       pages.set(page, wrapped);
       return wrapped;
     },

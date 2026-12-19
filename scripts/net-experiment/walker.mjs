@@ -1,7 +1,8 @@
-// The scripted walker (docs/net-experiment.md, "The door, encounter and tap rows"): a player with no page,
-// in node, that connects with a build's own generated bindings and SDK, reaches a route's
-// start, and sends the hostile burst over the cell's link. Its sends, the server's answers and
-// its move events are kept from the frames it sends and is sent.
+// The scripted walker (docs/net-experiment.md, "The door, encounter and tap rows" and "The crowd"): a
+// player with no page, in node, that connects with a build's own generated bindings and SDK,
+// reaches a route's start, and sends the hostile burst, an honest walk from a key trace by its
+// arm's own client's held-step rule, or the hostile flood, over the cell's link. Its sends, the
+// server's answers and its move events are kept from the frames it sends and is sent.
 import { register } from 'node:module';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
@@ -15,7 +16,7 @@ import {
   reducerResults,
   refusalCounts,
 } from './wslog.mjs';
-import { firstStep, loadZone, RIG } from './zone-map.mjs';
+import { DIRS, firstStep, loadZone, RIG } from './zone-map.mjs';
 
 const ARM_NAMES = ARMS.map((a) => a.arm);
 const BURST_STEPS = 8;
@@ -36,6 +37,167 @@ export function sendKind(call) {
   if (call.input?.tag === 'Step') return 'step';
   if (call.input?.tag === 'Face') return 'turn';
   return null;
+}
+
+// game-core/src/world.rs: a step's and a turn's duration, how late a step that continues a step
+// is still dated at the previous end, and the span over which a held step's back-dating tapers.
+const STEP_MS = 200;
+const TURN_MS = 150;
+const ALLOW_MS = 50;
+const LATE_STEP_SPAN_MS = STEP_MS;
+// client/src/prediction/heldKeys.ts and client/src/shell/movement.ts: how long a direction is
+// held before the frame loop continues it, the caps on unsettled calls, and how long a press
+// that could not go is kept.
+const HOLD_COMMIT_MS = 150;
+const UNSETTLED_STEP_CAP = 2;
+const UNSETTLED_INPUT_CAP = 3;
+const KEPT_PRESS_TTL_MS = 2_000;
+/** The frame rates an honest walker runs at. */
+const HONEST_RATES = [60, 30];
+
+/**
+ * The start, in ms, of the slot the server gives a move of kind `kind` ({ tag, dir }) sent as
+ * input `input` ('Step' or 'Face') at `nowMs` after slot `prev` ({ start_ms, dur_ms, kind }, or
+ * null): game-core's `next_held_slot` for a held step on head (O and W2), its `next_slot` for
+ * every other input and for every input on W1's build, which dates no held step apart.
+ */
+export function heldSlotStart({ arm, prev, input, kind, nowMs }) {
+  if (prev === null || prev === undefined) return nowMs;
+  const end = prev.start_ms + prev.dur_ms;
+  const continues = prev.kind.tag === 'Step' && kind.tag === 'Step' && prev.kind.dir === kind.dir;
+  if (input === 'Step' && arm !== 'W1') {
+    const late = nowMs - end;
+    const back = continues
+      ? Math.max(0, Math.min(late, ALLOW_MS, LATE_STEP_SPAN_MS + ALLOW_MS - late))
+      : 0;
+    return Math.max(end, nowMs - back);
+  }
+  if (continues && nowMs <= end + ALLOW_MS) return end;
+  return Math.max(end, nowMs);
+}
+
+/**
+ * The browser client's cadence sender for one walker of arm `arm` at `rate_hz`, as a model fed
+ * key changes and frames (client/src/shell/input.ts and movement.ts): a keydown sends a Face at
+ * once; a direction held for 150 ms sends one Step on the first frame at or after the end of the
+ * latest predicted slot; at most 2 steps and 3 inputs are unsettled at once, and a press the caps
+ * hold is kept and sent from a later frame; letting go of the last direction sends the release.
+ * The walker faces `facing` at `t0`, on open floor: a Face it faces steps it, any other turns it.
+ * `key(at, key, down)` and `frame(now)` answer the sends they make, `{ at_ms, kind, dir, seq,
+ * slide_end_ms }`, where `slide_end_ms` is the predicted end of the last slide (a step's slot)
+ * before the send, null with none; `settled(seq)` is a call's answer, either way. Not modelled:
+ * the waits on the estimated lead, a warp or a zone switch, and the encounter countdown, none of
+ * which a crowd walk on open floor meets.
+ */
+export function createHonestSender({ arm, rate_hz, t0, facing, turnMs = TURN_MS }) {
+  if (!ARM_NAMES.includes(arm)) throw new Error(`an arm named ${String(arm)}`);
+  if (!HONEST_RATES.includes(rate_hz)) throw new Error(`an honest walker at ${rate_hz} Hz`);
+  if (!DIRS.includes(facing)) throw new Error(`a walker facing ${String(facing)}`);
+  let head = facing;
+  let slot = null;
+  let slideEnd = null;
+  let seq = 0;
+  let kept = null;
+  let releaseOwed = false;
+  let lastAt = t0;
+  // The held directions, most recent last, each with its press time.
+  let held = [];
+  const unsettled = new Map();
+  const steps = () => [...unsettled.values()].filter((isStep) => isStep).length;
+
+  const sendDated = (input, dir, now, replay) => {
+    const isStep = input === 'Step';
+    const press = !replay && !isStep;
+    const capped =
+      unsettled.size >= UNSETTLED_INPUT_CAP || (isStep && steps() >= UNSETTLED_STEP_CAP);
+    if (press) kept = capped ? { dir, at: now } : null;
+    if (capped) return null;
+    const kind = { tag: isStep || head === dir ? 'Step' : 'Turn', dir };
+    const start = heldSlotStart({ arm, prev: slot, input, kind, nowMs: Math.floor(now) });
+    const send = {
+      at_ms: now,
+      kind: isStep ? 'step' : 'turn',
+      dir,
+      seq: seq + 1,
+      slide_end_ms: slideEnd,
+    };
+    seq += 1;
+    slot = { start_ms: start, dur_ms: kind.tag === 'Step' ? STEP_MS : turnMs, kind };
+    if (kind.tag === 'Step') slideEnd = start + STEP_MS;
+    head = dir;
+    releaseOwed = true;
+    unsettled.set(send.seq, isStep);
+    return send;
+  };
+  const releaseIfLetGo = (now) => {
+    if (!releaseOwed || held.length > 0) return [];
+    releaseOwed = false;
+    return [{ at_ms: now, kind: 'release', dir: null, seq: null, slide_end_ms: slideEnd }];
+  };
+  const advance = (now) => {
+    if (now < lastAt) throw new Error(`the sender's clock went back from ${lastAt} to ${now}`);
+    lastAt = now;
+  };
+  return {
+    key(at, key, down) {
+      if (!DIRS.includes(key)) throw new Error(`a key ${String(key)}`);
+      advance(at);
+      if (down) {
+        if (held.some((h) => h.dir === key)) return [];
+        const sent = sendDated('Face', key, at, false);
+        held.push({ dir: key, at });
+        return sent === null ? [] : [sent];
+      }
+      held = held.filter((h) => h.dir !== key);
+      return releaseIfLetGo(at);
+    },
+    frame(now) {
+      advance(now);
+      const out = releaseIfLetGo(now);
+      if (kept !== null) {
+        if (now - kept.at > KEPT_PRESS_TTL_MS) kept = null;
+        else {
+          const sent = sendDated('Face', kept.dir, now, true);
+          if (sent !== null) {
+            kept = null;
+            out.push(sent);
+          }
+        }
+        return out;
+      }
+      const top = held.at(-1);
+      const chainEnd = slot === null ? Number.NEGATIVE_INFINITY : slot.start_ms + slot.dur_ms;
+      if (top !== undefined && now - top.at >= HOLD_COMMIT_MS && now >= chainEnd) {
+        const sent = sendDated('Step', top.dir, now, false);
+        if (sent !== null) out.push(sent);
+      }
+      return out;
+    },
+    settled(n) {
+      unsettled.delete(n);
+    },
+  };
+}
+
+/**
+ * The hostile flood from `t0` for `durationMs`: a Step every `gapMs`, its seq one above the last
+ * (the seq guard refuses no higher seq), alternating East and West so every step the server takes
+ * changes direction; the server's bucket and its too-early check refuse the rest.
+ */
+export function hostileSchedule({ t0, durationMs, gapMs = 20 }) {
+  if (!(Number.isFinite(durationMs) && durationMs >= 0))
+    throw new Error(`a flood of ${durationMs} ms`);
+  if (!(gapMs > 0)) throw new Error(`a flood gap of ${gapMs} ms`);
+  const out = [];
+  for (let i = 0; i * gapMs <= durationMs; i += 1) {
+    out.push({
+      at_ms: t0 + i * gapMs,
+      seq: i + 1,
+      input: 'Step',
+      dir: i % 2 === 0 ? 'East' : 'West',
+    });
+  }
+  return out;
 }
 
 /**
@@ -105,10 +267,33 @@ export async function loadBindings(clientDir) {
   return bindings.get(clientDir);
 }
 
-function refusal({ arm, mode, path }) {
-  if (mode !== 'burst') return `the scripted walker sends a burst, not ${String(mode)}`;
+/** Why a key trace ({ at_ms, key, down } in time order, the first a keydown at 0) is refused. */
+function keysRefusal(keys) {
+  if (!Array.isArray(keys) || keys.length === 0) return 'an honest walker needs key changes';
+  if (keys[0].at_ms !== 0 || keys[0].down !== true) return 'a key trace starts with a keydown at 0';
+  for (const [i, k] of keys.entries()) {
+    if (!DIRS.includes(k.key)) return `key change ${i}: a key ${String(k.key)}`;
+    if (typeof k.down !== 'boolean') return `key change ${i}: down is not a boolean`;
+    if (!(Number.isFinite(k.at_ms) && k.at_ms >= 0)) return `key change ${i}: at ${k.at_ms} ms`;
+    if (i > 0 && k.at_ms < keys[i - 1].at_ms) return `key change ${i}: out of time order`;
+  }
+  return null;
+}
+
+function refusal({ arm, mode, path, keys, rate_hz, durationMs }) {
+  if (!['burst', 'honest', 'hostile'].includes(mode))
+    return `the scripted walker sends a burst, an honest walk or a hostile flood, not ${String(mode)}`;
   if (!ARM_NAMES.includes(arm?.name)) return `an arm named ${String(arm?.name)}`;
   if (typeof arm.clientDir !== 'string') return 'an arm with no client directory';
+  if (mode === 'honest') {
+    if (!HONEST_RATES.includes(rate_hz)) return `an honest walker at ${String(rate_hz)} Hz`;
+    return keysRefusal(keys);
+  }
+  if (mode === 'hostile') {
+    return Number.isFinite(durationMs) && durationMs > 0
+      ? null
+      : `a hostile walker floods for a duration, not ${String(durationMs)}`;
+  }
   const legs = path?.legs;
   if (!Array.isArray(legs) || legs.length !== 1 || legs[0].steps !== BURST_STEPS) {
     return `a burst walks one leg of ${BURST_STEPS} steps`;
@@ -142,21 +327,37 @@ async function openSocket({ url, nameOrAddress, wsProtocol, authToken, connectio
 /**
  * A scripted walker of arm `arm` ({ name, clientDir }) on the cell's `link`, as page `walker`.
  * Resolves once it has joined and holds its rows; `goTo(zoneId, tile)` walks it there one
- * settled step at a time; `prime({ grass, quiet, cost, inputsBeforeEffect })` steps on and off
- * a grass tile until the next grass step starts a battle; `burst()` sends the route's 8 steps
- * 20 ms apart; `stop()` disconnects and resolves to the burst's sends (each timed as it entered
- * the up lane), its refusals by the error the server named, the walker's move events from the burst
- * on, and how many of its frames did not decode (`decode_errors`), which it skips.
+ * settled step at a time and `face(dir)` turns it there; `prime({ grass, quiet, cost,
+ * inputsBeforeEffect })` steps on and off a grass tile until the next grass step starts a battle.
+ * In `burst` mode `burst()` sends the route's 8 steps 20 ms apart, and `stop()` disconnects and
+ * resolves to the burst's sends (each timed as it entered the up lane), its refusals by the
+ * error the server named, the walker's move events from the burst on, and how many of its frames
+ * did not decode (`decode_errors`), which it skips. In `honest` mode `walk({ startAt })` runs the
+ * key trace `keys` from `startAt` (now when not given) through its arm's client's sender
+ * (`createHonestSender`) on frames at `rate_hz` from the trace's first keydown, and resolves, once
+ * the walker is at rest, to the same record of the walk with each send's `dir`, `seq` and
+ * `slide_end_ms`, the first keydown's time (`keydown_at`), how late each frame ran
+ * (`frame_late_ms`) and where it stands (`end`). In `hostile` mode `flood({ startAt })` sends
+ * `hostileSchedule` for `durationMs` and resolves to the flood's record.
  */
-export async function startScriptedWalker({ arm, uri, db, link, mode, path, walker }) {
-  const refused = refusal({ arm, mode, path });
+export async function startScriptedWalker({
+  arm,
+  uri,
+  db,
+  link,
+  rate_hz,
+  mode,
+  path,
+  walker,
+  keys,
+  durationMs,
+}) {
+  const refused = refusal({ arm, mode, path, keys, rate_hz, durationMs });
   if (refused !== null) throw new Error(refused);
   const { DbConnection } = await loadBindings(arm.clientDir);
   const lanes = link.lanes(walker);
   const sent = [];
   const received = [];
-  let burstFrom = Number.POSITIVE_INFINITY;
-  let heardFrom = Number.POSITIVE_INFINITY;
   const factory = async (options) =>
     linkedSocket({
       socket: await openSocket(options),
@@ -224,6 +425,7 @@ export async function startScriptedWalker({ arm, uri, db, link, mode, path, walk
   const own = () => [...conn.db.character.iter()].find((c) => c.entityId === entityId);
   const zones = { 0: loadZone(0, ZONE0_RIG), 1: loadZone(1, RIG) };
   let seq = 0n;
+  const facingOf = (c) => (typeof c?.facing === 'string' ? c.facing : (c?.facing?.tag ?? null));
 
   const until = async (test, what) => {
     const deadline = performance.now() + SETTLE_MS;
@@ -232,12 +434,12 @@ export async function startScriptedWalker({ arm, uri, db, link, mode, path, walk
       await sleep(10);
     }
   };
+  const enqueue = (tag, dir, n) =>
+    conn.reducers.enqueueMove({ input: { tag, value: { tag: dir } }, seq: n });
   const step = async (dir) => {
     seq += 1n;
     const mine = seq;
-    conn.reducers
-      .enqueueMove({ input: { tag: 'Step', value: { tag: dir } }, seq: mine })
-      .catch(() => {});
+    enqueue('Step', dir, mine).catch(() => {});
     await until(() => {
       const c = own();
       return (c?.ackedSeq ?? 0n) >= mine && c?.action.tag === 'Idle';
@@ -247,10 +449,55 @@ export async function startScriptedWalker({ arm, uri, db, link, mode, path, walk
     const c = own();
     return { zoneId: c.zoneId, x: c.tileX, y: c.tileY };
   };
+  // The frames sent and received from a mark on, decoded; a frame that does not decode is skipped
+  // and counted.
+  const mark = () => ({ sent: sent.length, heard: received.length });
+  const recordSince = (from, sendOf) => {
+    let decodeErrors = 0;
+    const decoded = (decode, bytes) => {
+      try {
+        return decode(bytes);
+      } catch {
+        decodeErrors += 1;
+        return [];
+      }
+    };
+    const calls = sent
+      .slice(from.sent)
+      .flatMap(({ t, bytes }) =>
+        decoded(decodeClientFrames, bytes).map((m) => ({ ...m, at_ms: t })),
+      )
+      .filter((m) => m.kind === 'CallReducer');
+    const messages = received
+      .slice(from.heard)
+      .map(({ t, bytes }) => ({ t, messages: decoded(decodeServerFrame, bytes) }));
+    const results = messages.flatMap((m) => reducerResults(m.messages));
+    return {
+      sends: calls
+        .map((c) => {
+          const move = moveCall(c);
+          return sendOf({ at_ms: c.at_ms, kind: sendKind({ reducer: c.reducer, ...move }), move });
+        })
+        .filter((x) => x.kind !== null),
+      refusals: refusalCounts({ calls, results }),
+      events: messages
+        .flatMap((m) => moveEvents(m.messages, m.t))
+        .filter((e) => e.entity_id === entityId.toString()),
+      decode_errors: decodeErrors,
+    };
+  };
+  const withDir = ({ at_ms, kind, move }) => ({
+    at_ms,
+    kind,
+    dir: move?.input?.dir ?? null,
+    seq: move?.seq === undefined ? null : Number(move.seq),
+  });
+  let burstFrom = { sent: Number.POSITIVE_INFINITY, heard: Number.POSITIVE_INFINITY };
 
   return {
     entityId: entityId.toString(),
     at,
+    facing: () => facingOf(own()),
     async goTo(zoneId, tile) {
       for (let n = 0; n < 200; n += 1) {
         const here = at();
@@ -269,6 +516,17 @@ export async function startScriptedWalker({ arm, uri, db, link, mode, path, walk
       }
       throw new Error(`the walker did not reach (${tile.x}, ${tile.y}) in zone ${zoneId}`);
     },
+    async face(dir) {
+      if (facingOf(own()) === dir) return 0;
+      seq += 1n;
+      const mine = seq;
+      enqueue('Face', dir, mine).catch(() => {});
+      await until(() => {
+        const c = own();
+        return (c?.ackedSeq ?? 0n) >= mine && c?.action.tag === 'Idle' && facingOf(c) === dir;
+      }, 'a turn');
+      return 1;
+    },
     async prime({ grass, quiet, cost, inputsBeforeEffect }) {
       for (let n = 0; n < 400; n += 1) {
         await this.goTo(1, quiet);
@@ -280,50 +538,89 @@ export async function startScriptedWalker({ arm, uri, db, link, mode, path, walk
     },
     async burst() {
       const dir = path.legs[0].dir;
-      burstFrom = sent.length;
-      heardFrom = received.length;
+      burstFrom = mark();
       const sends = burstSchedule({ t0: performance.now() + 50 }).map(async (t) => {
         await sleep(Math.max(0, t - performance.now()));
         seq += 1n;
-        conn.reducers
-          .enqueueMove({ input: { tag: 'Step', value: { tag: dir } }, seq })
-          .catch(() => {});
+        enqueue('Step', dir, seq).catch(() => {});
       });
       await Promise.all(sends);
       await sleep(SETTLE_MS / 2);
     },
-    async stop() {
-      conn.disconnect();
-      // A frame that does not decode is skipped and counted.
-      let decodeErrors = 0;
-      const decoded = (decode, bytes) => {
-        try {
-          return decode(bytes);
-        } catch {
-          decodeErrors += 1;
-          return [];
+    async walk({ startAt } = {}) {
+      const from = mark();
+      const t0 = startAt ?? performance.now();
+      const sender = createHonestSender({ arm: arm.name, rate_hz, t0, facing: facingOf(own()) });
+      const base = seq;
+      const slideEnds = new Map();
+      let lastSendAt = t0;
+      const dispatch = (list) => {
+        for (const s of list) {
+          lastSendAt = s.at_ms;
+          if (s.kind === 'release') {
+            conn.reducers.releaseMove({}).catch(() => {});
+            continue;
+          }
+          const wire = base + BigInt(s.seq);
+          seq = wire;
+          slideEnds.set(Number(wire), s.slide_end_ms);
+          const settle = () => sender.settled(s.seq);
+          enqueue(s.kind === 'step' ? 'Step' : 'Face', s.dir, wire).then(settle, settle);
         }
       };
-      const calls = sent
-        .slice(burstFrom)
-        .flatMap(({ t, bytes }) =>
-          decoded(decodeClientFrames, bytes).map((m) => ({ ...m, at_ms: t })),
-        )
-        .filter((m) => m.kind === 'CallReducer');
-      const messages = received
-        .slice(heardFrom)
-        .map(({ t, bytes }) => ({ t, messages: decoded(decodeServerFrame, bytes) }));
-      const results = messages.flatMap((m) => reducerResults(m.messages));
-      return {
-        sends: calls
-          .map((c) => ({ at_ms: c.at_ms, kind: sendKind({ reducer: c.reducer, ...moveCall(c) }) }))
-          .filter((s) => s.kind !== null),
-        refusals: refusalCounts({ calls, results }),
-        events: messages
-          .flatMap((m) => moveEvents(m.messages, m.t))
-          .filter((e) => e.entity_id === entityId.toString()),
-        decode_errors: decodeErrors,
-      };
+      // Frames on the rate's grid from the first keydown, each key change at its own time; both
+      // run at the clock reading when the timer fires, as a page's do.
+      const period = 1000 / rate_hz;
+      const endAt = t0 + keys[keys.length - 1].at_ms + STEP_MS;
+      const frameLate = [];
+      let keydownAt = null;
+      let i = 0;
+      for (let n = 0; ; ) {
+        const frameAt = t0 + n * period;
+        const keyAt = i < keys.length ? t0 + keys[i].at_ms : Number.POSITIVE_INFINITY;
+        const due = Math.min(frameAt, keyAt);
+        if (due > endAt) break;
+        const wait = due - performance.now();
+        if (wait > 0) await sleep(wait);
+        const now = performance.now();
+        if (keyAt <= frameAt) {
+          keydownAt ??= now;
+          dispatch(sender.key(now, keys[i].key, keys[i].down));
+          i += 1;
+        } else {
+          frameLate.push(now - frameAt);
+          dispatch(sender.frame(now));
+          n += 1;
+        }
+      }
+      // At rest: the last slot ended and the server holds the walker idle (bounded, not refused:
+      // a walker that never rests is recorded where it stands).
+      const restBy = performance.now() + SETTLE_MS;
+      while (
+        performance.now() < restBy &&
+        (performance.now() < lastSendAt + 2 * STEP_MS || own()?.action.tag !== 'Idle')
+      ) {
+        await sleep(10);
+      }
+      const record = recordSince(from, (x) => {
+        const s = withDir(x);
+        return { ...s, slide_end_ms: s.seq === null ? null : (slideEnds.get(s.seq) ?? null) };
+      });
+      return { ...record, keydown_at: keydownAt, frame_late_ms: frameLate, end: at() };
+    },
+    async flood({ startAt } = {}) {
+      const from = mark();
+      const base = seq;
+      for (const s of hostileSchedule({ t0: startAt ?? performance.now(), durationMs })) {
+        await sleep(Math.max(0, s.at_ms - performance.now()));
+        seq = base + BigInt(s.seq);
+        enqueue(s.input, s.dir, seq).catch(() => {});
+      }
+      return recordSince(from, withDir);
+    },
+    async stop() {
+      conn.disconnect();
+      return recordSince(burstFrom, ({ at_ms, kind }) => ({ at_ms, kind }));
     },
   };
 }

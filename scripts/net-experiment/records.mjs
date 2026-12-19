@@ -46,9 +46,25 @@ const stallBearing = (rowKey) => {
   return (part === 'door' || part === 'encounter') && STALL_KINDS.has(kind);
 };
 
+const isCrowd = (row) => row.row_key.startsWith('crowd:');
+
 function measuresOf(row) {
   const stall = row.row_key.startsWith('stall:');
   const straight = row.straight_moves;
+  // A crowd walker has no A screen: B's excess stand-stills over its own send gaps, and its
+  // recoils, are y2.16's two measures.
+  if (isCrowd(row)) {
+    return {
+      excess_stand: row.c_standstill ? applying(row.excess_50) : NOT_APPLIED,
+      first_px_ms: NOT_APPLIED,
+      recoils_3px: recoils(row),
+      compressed_share: NOT_APPLIED,
+      off_tile: NOT_APPLIED,
+      lead_outside: NOT_APPLIED,
+      withdraw_px: NOT_APPLIED,
+      withdraw_start_ms: NOT_APPLIED,
+    };
+  }
   // A scripted burst has no A screen to measure: it carries its effect lead alone.
   if (row.row_key.endsWith(':burst')) {
     return {
@@ -85,26 +101,36 @@ function measuresOf(row) {
 /**
  * The verdict's records of the night's rows (the caller passes rows of `stage` `night` only; the
  * calibration's cells are not the plan's): warm-ups and walks off plan left out, one record per
- * counted walk, paired across arms by its trace position (`k<walk_k>`), its own cluster.
+ * counted walk, paired across arms by its trace position (`k<walk_k>`), its own cluster; a crowd
+ * walk gives one record per walker it records, paired by walk and walker (`k<walk_k>.<walker>`)
+ * and clustered by walk.
  */
 export function toWalkRecords(rows) {
   const seen = new Set();
   const out = [];
   for (const row of rows) {
     if (row.warmup || row.off_plan) continue;
-    const key = [row.arm, row.row_key, row.link, row.rate_hz, row.walk_k].join('|');
+    const crowd = isCrowd(row);
+    const key = [
+      row.arm,
+      row.row_key,
+      row.link,
+      row.rate_hz,
+      row.walk_k,
+      crowd ? row.walker : '',
+    ].join('|');
     if (seen.has(key)) {
       throw new Error(
-        `two rows of ${row.arm} ${row.row_key} ${row.link} ${row.rate_hz} Hz walk ${row.walk_k}`,
+        `two rows of ${row.arm} ${row.row_key} ${row.link} ${row.rate_hz} Hz walk ${row.walk_k}${crowd ? ` walker ${row.walker}` : ''}`,
       );
     }
     seen.add(key);
-    const pair = `k${row.walk_k}`;
+    const cluster = `k${row.walk_k}`;
     out.push({
       arm: row.arm,
       cell: { row_key: row.row_key, link: row.link, rate_hz: row.rate_hz },
-      pair,
-      cluster: pair,
+      pair: crowd ? `${cluster}.${row.walker}` : cluster,
+      cluster,
       seed: row.seed,
       measures: measuresOf(row),
     });
