@@ -2691,15 +2691,22 @@ hold it: `ARCHITECTURE.md` "Client", Connection and store.
 ## The e2e job lists the tests that passed only on a rerun; a flake stays in `docs/e2e-flakes.md` until its fix merges
 
 **Decision.** The CI `e2e` job judges each shard by its highest attempt and lists every test that
-passed only on a rerun: `unexpected` on a lower attempt and `expected` on the highest. The list goes
-to a table in the run's step summary, complete and on a failing run too, and to one annotation per
-test. The listing changes no verdict: a green highest attempt still passes the job. Playwright
-`retries` is unset, so a rerun of failed jobs is the only second attempt, and a report's `flaky`
-count stays a failure. `docs/e2e-flakes.md` registers the e2e flakes whose fix has not merged, each
-with its evidence, its verdict (product or test) and its next step. The change that fixes a flake
-deletes its entry. A test the listing names that has neither an entry nor a residual row of its own
-is a new flake and gets an entry. A flake that its own row holds may stay a row until a study takes
-it.
+passed only on a rerun: `unexpected` on a lower attempt and `expected` on the highest. Beside them
+it lists every test that passed on its highest attempt after repeating its setup there. One test
+repeats its setup: np-a.9's held walk (the remote-walk test with a step every other tick) repeats
+its setup at most three times, never its assertions. When a held walk's stream fails one of its
+stream checks (`PRECONDITION:` or `INCONCLUSIVE:`), the test records the failed check, walks the
+walker back unheld and holds a new walk; when three held walks fail, it fails with a message that
+begins `SETUP:`. The drawing and FIXTURE checks run once, on the first stream that meets every
+check, and a failure there fails the test at once. Each list goes to a table in the run's step
+summary, complete and on a failing run too, and to one annotation per test. The listing changes no
+verdict: a green highest attempt still passes the job. Playwright `retries` is unset, so a rerun of
+failed jobs is the only second attempt of a test, and a report's `flaky` count stays a failure.
+`docs/e2e-flakes.md` registers the e2e flakes whose fix has not merged, each with its evidence, its
+verdict (product or test) and its next step. The change that fixes a flake deletes its entry. A
+test the rerun listing names that has neither an entry nor a residual row of its own is a new flake
+and gets an entry; a test listed only for a repeated setup does not. A flake that its own row holds
+may stay a row until a study takes it.
 
 **Why.** Before the listing, a test that failed and then passed on a rerun left no mark on the run.
 The only way to find one was to read the attempt-1 jobs of every rerun run by hand. Failing a run
@@ -2707,10 +2714,16 @@ that needed a rerun would instead turn every flake into a red `master` and push 
 slices. GitHub caps a step's annotations, so the summary table is the complete list. Up to that
 cap, the annotations let a later tool count rerun-passed tests per run through the check-runs API
 without reading logs. A single register keeps a flake's evidence in one place until a merged fix
-makes it history.
+makes it history. np-a.9's stream needs each held step to reach the server inside one 200 ms tick
+after a release that crosses the browser and the Playwright process, and a loaded shared CI runner
+now and then delays that path past the tick, a delay no player's client has. Repeating only the
+setup keeps that runner delay from failing a run, while the drawing is asserted once, so a product
+fault in what the watcher draws stays red, and every repeat stays visible beside the rerun-passed
+tests.
 
-**Rules out.** Failing the `e2e` job for a test that passed on a rerun; a flake entry that outlives
-its merged fix; a second flake list beside the register.
+**Rules out.** Failing the `e2e` job for a test that passed on a rerun; a silent repeat of any
+assertion, or of a setup the job does not list; a flake entry that outlives its merged fix; a second
+flake list beside the register.
 
 The script, its output lines and what a register entry holds: `ARCHITECTURE.md` "Verification
 layout".
