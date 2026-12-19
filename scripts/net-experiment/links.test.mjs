@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { routeThroughLink } from '../../client/e2e/netProfiles.ts';
+import { createCellLink } from './links.mjs';
 
 /** A lane that queues each sent function for the test to run. */
 function fakeLane() {
@@ -182,4 +183,88 @@ test('without the fourth argument messages route both ways as before [wr261204-z
   link.up.deliverNext();
   assert.deepEqual(ws.sent, ['down-msg']);
   assert.deepEqual(server.sent, ['up-msg']);
+});
+
+// ---------- createCellLink: the crowd's hostile link, uplink-only lanes and per-walker seeds ----------
+
+/** A hand-set performance clock for the test. */
+function useClock(t) {
+  const clock = { t: 10_000 };
+  t.mock.method(performance, 'now', () => clock.t);
+  return clock;
+}
+
+/** A cell link closed when the test ends, at walk `k`, with page `page`'s lanes. */
+function cellLanes(t, name, opts, { k = 0, page = 'w0' } = {}) {
+  const link = createCellLink(name, 'tuning', opts);
+  t.after(() => link.close());
+  link.startWalk(k);
+  return link.lanes(page);
+}
+
+/** The delays of `n` messages sent on `lane` a second apart, so none waits behind another. */
+function delays(clock, lane, n) {
+  const out = [];
+  for (let i = 0; i < n; i += 1) {
+    clock.t += 1000;
+    out.push(lane.send(() => {}) - clock.t);
+  }
+  return out;
+}
+
+const HOSTILE_PARTS = ['crowd:1', 60, 'h'];
+
+test('h20-400 delays each uplink message by 20 to 400 ms, across the range [wr261204-z1d.1]', (t) => {
+  const clock = useClock(t);
+  const lanes = cellLanes(t, 'h20-400', { seedParts: HOSTILE_PARTS });
+  const got = delays(clock, lanes.up, 300);
+  for (const d of got) assert.ok(d >= 20 - 1e-9 && d <= 400 + 1e-9, `delay ${d}`);
+  assert.ok(Math.min(...got) < 60, `shortest ${Math.min(...got)}`);
+  assert.ok(Math.max(...got) > 360, `longest ${Math.max(...got)}`);
+});
+
+test('with uplinkOnly the down lane delivers at once and the up lane still delays [wr261204-z1d.1]', (t) => {
+  const clock = useClock(t);
+  for (const name of ['h20-400', 'u40-120']) {
+    const lanes = cellLanes(t, name, { uplinkOnly: true, seedParts: HOSTILE_PARTS });
+    let down = 0;
+    lanes.down.send(() => {
+      down += 1;
+    });
+    assert.equal(down, 1, `${name}: down delivered at once`);
+    let up = 0;
+    clock.t += 1000;
+    const due = lanes.up.send(() => {
+      up += 1;
+    });
+    assert.equal(up, 0, `${name}: up not delivered at once`);
+    assert.ok(due - clock.t >= 20, `${name}: up delayed ${due - clock.t} ms`);
+  }
+});
+
+test('different seedParts draw different delays on the same link and walk [wr261204-z1d.1]', (t) => {
+  const clock = useClock(t);
+  for (const name of ['h20-400', 'u40-120']) {
+    const a = delays(
+      clock,
+      cellLanes(t, name, { seedParts: ['crowd:3', 60, 'w13'] }, { k: 3 }).up,
+      20,
+    );
+    const b = delays(
+      clock,
+      cellLanes(t, name, { seedParts: ['crowd:3', 60, 'w14'] }, { k: 3 }).up,
+      20,
+    );
+    assert.notDeepEqual(a, b, name);
+  }
+});
+
+test('the same seedParts and walk draw the same delays [wr261204-z1d.1]', (t) => {
+  const clock = useClock(t);
+  for (const name of ['h20-400', 'u40-120']) {
+    const parts = ['crowd:3', 30, 'w12'];
+    const a = delays(clock, cellLanes(t, name, { seedParts: parts }, { k: 5 }).up, 20);
+    const b = delays(clock, cellLanes(t, name, { seedParts: parts }, { k: 5 }).up, 20);
+    assert.deepEqual(a, b, name);
+  }
 });

@@ -97,7 +97,7 @@ const FLAGS = ['c_first_px', 'c_stop', 'c_standstill', 'c_turns', 'c_interior'];
 
 const SAMPLE = { string: 'x', integer: 3, number: 2.5, boolean: false, json: [1, 2] };
 /** Columns whose sample value is held to a rule beyond its type. */
-const VALID_VALUES = { encounter_kind: null, effect_kind: 'warp', refusals: {} };
+const VALID_VALUES = { encounter_kind: null, effect_kind: 'warp', refusals: {}, walker: null };
 /** A row with a well-typed value in every column of the schema, non-null outside VALID_VALUES. */
 const validRow = () =>
   Object.fromEntries(
@@ -585,11 +585,12 @@ const encounterRow = (label) => ({
   encounter_kind: label,
 });
 
-test('the schema ends with the eleven effect columns in order, typed, refusals never null [wr261204-z1c.1]', () => {
+test('the schema ends with the eleven effect columns in order, then the crowd walker, typed, refusals never null [wr261204-z1c.1]', () => {
   assertSchemaHas(EFFECT_COLUMNS);
   const names = ROW_SCHEMA.map((c) => c.name);
+  // wr261204-z1d.1 appends the crowd's walker column after them.
   assert.deepEqual(
-    names.slice(-11),
+    names.slice(-12, -1),
     EFFECT_COLUMNS.map(([name]) => name),
   );
   for (const [name] of EFFECT_COLUMNS) {
@@ -601,9 +602,9 @@ test('the schema ends with the eleven effect columns in order, typed, refusals n
 test('the columns before the effect columns keep their order: run_id first, wall_ms last [wr261204-z1c.1]', () => {
   const names = ROW_SCHEMA.map((c) => c.name);
   assert.equal(names[0], 'run_id');
-  assert.equal(names.at(-12), 'wall_ms');
-  // 109 columns before the effect columns, then the eleven of them.
-  assert.equal(names.length, 120);
+  assert.equal(names.at(-13), 'wall_ms');
+  // 109 columns before the effect columns, the eleven of them, then wr261204-z1d.1's walker.
+  assert.equal(names.length, 121);
 });
 
 test('a row missing any effect column is flagged missing [wr261204-z1c.1]', () => {
@@ -687,4 +688,46 @@ test('a non-null encounter_kind on a row whose row_key does not start encounter:
     assert.ok(rowProblems(labelled).length > 0, rowKey);
     assert.deepEqual(rowProblems({ ...labelled, encounter_kind: null }), [], `${rowKey} null`);
   }
+});
+
+// ---------- the crowd's walker column ----------
+
+const crowdRow = (row_key, walker) => ({ ...validRow(), row_key, link: 'local', walker });
+
+test('the schema has a nullable string column walker, last [wr261204-z1d.1]', () => {
+  assertSchemaHas([['walker', 'string', true]]);
+  assert.equal(ROW_SCHEMA.at(-1).name, 'walker');
+});
+
+test('a row missing walker is flagged missing [wr261204-z1d.1]', () => {
+  assertMissingFlagged([['walker', 'string', true]]);
+});
+
+test('a row outside the crowd with walker null has no problem; a wrong type is one [wr261204-z1d.1]', () => {
+  for (const row_key of ['press', 'turn', 'stall:held1', 'door:after2']) {
+    assert.deepEqual(rowProblems({ ...validRow(), row_key, walker: null }), [], row_key);
+  }
+  assert.equal(problemsOf(withValue('walker', 4), 'walker').length, 1);
+});
+
+test('a crowd:1 or crowd:3 row on the local link naming its walker has no problem [wr261204-z1d.1]', () => {
+  for (const row_key of ['crowd:1', 'crowd:3']) {
+    for (const walker of ['w0', 'w4', 'w14']) {
+      assert.deepEqual(rowProblems(crowdRow(row_key, walker)), [], `${row_key} ${walker}`);
+    }
+  }
+});
+
+test('a crowd row with walker null is a problem of its walker column [wr261204-z1d.1]', () => {
+  for (const row_key of ['crowd:1', 'crowd:3']) {
+    assert.ok(problemsOf(crowdRow(row_key, null), 'walker').length > 0, row_key);
+    assert.throws(() => encodeRow(crowdRow(row_key, null)), row_key);
+    // The control: the same row naming a walker has none.
+    assert.deepEqual(rowProblems(crowdRow(row_key, 'w0')), [], `${row_key} w0`);
+  }
+});
+
+test('encodeRow and parseRows round-trip a crowd row with its walker [wr261204-z1d.1]', () => {
+  const row = crowdRow('crowd:3', 'w7');
+  assert.deepEqual(parseRows(encodeRow(row)), { rows: [row], tail: '' });
 });

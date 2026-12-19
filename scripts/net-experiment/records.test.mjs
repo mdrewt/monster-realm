@@ -51,6 +51,7 @@ const walkRow = (over = {}) => ({
   off_tile: 0,
   withdraw_px: null,
   withdraw_start_ms: null,
+  walker: null,
   ...over,
 });
 /** The one measure of the one record of a row. */
@@ -801,4 +802,96 @@ test("an encounter row labelled 'none' has no lead_outside though effect_kind is
     measureOf(effectRow({ ...over, encounter_kind: 'after1' }), 'lead_outside'),
     APPLIES(1),
   );
+});
+
+// ---------- the crowd rows ----------
+
+/** A counted crowd row of walker `walker` in walk `walk_k`, counted for everything. */
+const crowdRow = (over = {}) =>
+  effectRow({
+    row_key: 'crowd:1',
+    link: 'local',
+    walker: 'w4',
+    walk_k: 3,
+    c_first_px: true,
+    c_stop: true,
+    c_standstill: true,
+    c_turns: false,
+    c_interior: false,
+    first_px_ms: 70,
+    excess_50: 2,
+    stop_recoil_runs_3px: 1,
+    straight_moves: 8,
+    compressed_moves: 2,
+    off_tile: 1,
+    withdraw_px: 5,
+    withdraw_start_ms: 300,
+    ...over,
+  });
+
+test('a crowd record pairs on its walk and walker and clusters on its walk [wr261204-z1d.1]', () => {
+  for (const row_key of ['crowd:1', 'crowd:3']) {
+    const [rec] = toWalkRecords([crowdRow({ row_key })]);
+    assert.equal(rec.pair, 'k3.w4', row_key);
+    assert.equal(rec.cluster, 'k3', row_key);
+    assert.deepEqual(rec.cell, { row_key, link: 'local', rate_hz: 60 }, row_key);
+  }
+});
+
+test('a crowd record carries excess_stand and recoils_3px alone [wr261204-z1d.1]', () => {
+  const [rec] = toWalkRecords([crowdRow()]);
+  assert.deepEqual(rec.measures, {
+    excess_stand: APPLIES(2),
+    first_px_ms: NOT_APPLIED,
+    recoils_3px: APPLIES(100),
+    compressed_share: NOT_APPLIED,
+    off_tile: NOT_APPLIED,
+    lead_outside: NOT_APPLIED,
+    withdraw_px: NOT_APPLIED,
+    withdraw_start_ms: NOT_APPLIED,
+  });
+});
+
+test('the same walker twice in one crowd walk throws; another walker or walk does not [wr261204-z1d.1]', () => {
+  assert.throws(
+    () => toWalkRecords([crowdRow(), crowdRow({ seed: 12 })]),
+    (err) => err instanceof Error && err.message.includes('crowd:1'),
+  );
+  const fine = [crowdRow(), crowdRow({ walker: 'w5' }), crowdRow({ walk_k: 4 })];
+  assert.deepEqual(
+    toWalkRecords(fine).map((r) => r.pair),
+    ['k3.w4', 'k3.w5', 'k4.w4'],
+  );
+});
+
+test("the three arms' crowd records for crowd:1 and crowd:3 are records the verdict accepts [wr261204-z1d.1]", () => {
+  const cells = [
+    { row_key: 'crowd:1', link: 'local', rate_hz: 60 },
+    { row_key: 'crowd:3', link: 'local', rate_hz: 30 },
+  ];
+  const rows = [];
+  for (const c of cells) {
+    for (const arm of ['O', 'W1', 'W2']) {
+      for (let k = 0; k < 4; k += 1) {
+        for (const walker of ['w0', 'w1', 'w2', 'w3']) {
+          rows.push(
+            crowdRow({
+              ...c,
+              arm,
+              build_sha: arm === 'W1' ? 'db32b1a7' : 'head',
+              walk_k: k,
+              walker,
+              seed: 500 + k,
+              excess_50: arm === 'W2' ? 0 : 1,
+              stop_recoil_runs_3px: 0,
+            }),
+          );
+        }
+      }
+    }
+  }
+  const records = toWalkRecords(rows);
+  assert.equal(records.length, 96);
+  const out = verdict(records, familyFor(cells), cells, { seed: 7 });
+  assert.equal(typeof out.favoured, 'boolean');
 });

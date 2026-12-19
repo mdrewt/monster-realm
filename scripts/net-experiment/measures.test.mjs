@@ -1269,3 +1269,69 @@ test('turnWaitMs is null when A never leaves the start or there is no keydown [w
   assert.equal(waitOf(moved, []), null);
   assert.equal(waitOf(moved), 100);
 });
+
+// ---------- measureScriptedWalk: a scripted crowd walker on B, against its own send log ----------
+
+/** A step send whose predicted slide had ended `gapMs` before it went. */
+const ownStep = (at_ms, gapMs) => ({
+  at_ms,
+  kind: 'step',
+  dir: 'East',
+  seq: 1,
+  slide_end_ms: at_ms - gapMs,
+});
+const scripted = (b, sends) =>
+  measures.measureScriptedWalk({
+    walk: STRAIGHT,
+    keys: K_STRAIGHT,
+    framesB: trackB(kf(b)),
+    sends,
+    stepMs: 200,
+    tilePx: 32,
+    frameMs: FRAME,
+  });
+
+test('a stand on B with no own gap is one stand-still and one excess, with no A frames [wr261204-z1d.1]', () => {
+  const r = scripted(B_STAND, [ownStep(1200, 0), ownStep(1400, 0), ownStep(1600, 0)]);
+  assert.equal(r.standstills_50, 1);
+  assert.equal(r.excess_50, 1);
+});
+
+test('an own gap of 50 ms or more takes a stand off the excess; 49.9 ms does not [wr261204-z1d.1]', () => {
+  assert.equal(scripted(B_STAND, [ownStep(1600, 60)]).excess_50, 0);
+  assert.equal(scripted(B_STAND, [ownStep(1600, 50)]).excess_50, 0);
+  const short = scripted(B_STAND, [ownStep(1600, 49.9)]);
+  assert.equal(short.excess_50, 1);
+  assert.equal(short.standstills_50, 1);
+});
+
+test('own gaps with no stand on B leave the excess at 0, never negative [wr261204-z1d.1]', () => {
+  const r = scripted(B_STRAIGHT, [ownStep(1400, 100), ownStep(1800, 70)]);
+  assert.equal(r.standstills_50, 0);
+  assert.equal(r.excess_50, 0);
+});
+
+test("a turn's or release's gap is not an own gap [wr261204-z1d.1]", () => {
+  const sends = [
+    { at_ms: 1500, kind: 'turn', dir: 'East', seq: 1, slide_end_ms: 1000 },
+    { at_ms: 1900, kind: 'release', dir: 'East', seq: 2, slide_end_ms: 1000 },
+  ];
+  assert.equal(scripted(B_STAND, sends).excess_50, 1);
+});
+
+test("measureScriptedWalk's recoil counts are measureWalk's on the same B frames [wr261204-z1d.1]", () => {
+  const recoilKeys = [
+    'stop_recoil_runs_3px',
+    'stop_recoil_runs_8px',
+    'stop_recoil_max_px',
+    'turn_recoils_3px',
+    'turn_recoils_8px',
+    'interior_recoils_3px',
+  ];
+  for (const b of [`${B_STRAIGHT}, 2280 10.5 7, 2480 10 7`, B_STRAIGHT]) {
+    const walked = straightWith(b);
+    const r = scripted(b, []);
+    for (const key of recoilKeys) assert.deepEqual(r[key], walked[key], `${b}: ${key}`);
+  }
+  assert.equal(scripted(`${B_STRAIGHT}, 2280 10.5 7, 2480 10 7`, []).stop_recoil_runs_3px, 1);
+});
