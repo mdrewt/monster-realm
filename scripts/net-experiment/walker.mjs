@@ -598,9 +598,12 @@ export async function startScriptedWalker({
         if (wait > 0) await sleep(wait);
         const now = performance.now();
         if (keyAt < frameAt) {
-          lastKeyAt = now;
-          keysAt.push({ at: now, key: trace[i].key, down: trace[i].down });
-          dispatch(sender.key(now, trace[i].key, trace[i].down));
+          // A timer can fire a fraction of a millisecond early: the key is handled no earlier
+          // than it is due, after the frame before it.
+          const at = Math.max(now, keyAt);
+          lastKeyAt = at;
+          keysAt.push({ at, key: trace[i].key, down: trace[i].down });
+          dispatch(sender.key(at, trace[i].key, trace[i].down));
           i += 1;
         } else {
           frameLate.push(now - frameAt);

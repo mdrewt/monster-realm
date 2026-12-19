@@ -86,7 +86,7 @@ const TIMINGS = {
     'door-walk': 10,
     door: 12,
     encounter: 25,
-    crowd: 12,
+    crowd: 6,
   },
   setupS: 25,
 };

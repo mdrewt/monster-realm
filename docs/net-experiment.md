@@ -370,7 +370,7 @@ runner writes `honest-check.record.json` to its run directory and to
 From the dry run's timings ("Dry run"), with room added: a mix walk is taken as 3 s of wall
 time, a press 5.5 s, a walk with a turn 7 s, a stall walk 8.5 s, an x2.3 walk 5.5 s, a tap walk
 6 s, a door walk 10 s (its walk back through the door included), a door row's walk 12 s, an
-encounter row's 25 s (its priming and rejoin included), a crowd walk 12 s, and a cell's setup
+encounter row's 25 s (its priming and rejoin included), a crowd walk 6 s, and a cell's setup
 (database, vite, two browsers, the join) 25 s. The runner uses the same figures for a cell's
 planned duration.
 
@@ -385,12 +385,12 @@ planned duration.
 | `door-walk` | 36 | 7,200 | 1,215 |
 | `door:<kind>` | 36 | 2,304 | 476 |
 | `encounter:<kind>` | 36 | 2,016 | 855 |
-| `crowd:1`, `crowd:3` | 12 | 240 | 53, each cell alone in its slot |
-| Sum | 282 | 28,740 | 4,595 |
+| `crowd:1`, `crowd:3` | 12 | 240 | 29, each cell alone in its slot |
+| Sum | 282 | 28,740 | 4,571 |
 
 The night is the calibration's 21 minutes, plus the 4,542 lane-minutes of the cells that share
-the lanes divided by the lanes, plus the crowd's 53 minutes, which no lane count divides: 10.7 h
-at 8 lanes, 13.9 h at 6, 20.2 h at 4, 39.1 h at 2, 76.9 h at 1 (`projectMinutes`). A slot lasts
+the lanes divided by the lanes, plus the crowd's 29 minutes, which no lane count divides: 10.3 h
+at 8 lanes, 13.5 h at 6, 19.8 h at 4, 38.7 h at 2, 76.5 h at 1 (`projectMinutes`). A slot lasts
 as long as its longest cell, so a night runs somewhat longer than the division says. Nothing is
 cut: the runner logs its projection when the plan is fixed.
 
@@ -441,9 +441,10 @@ cut: the runner logs its projection when the plan is fixed.
   counts can differ by more. Each lane's vite server keeps a cache directory per build.
   A slot is cut every L cells whatever the groups; every slot but the night's last is full when
   no cell is skipped, so each cell walks beside L − 1 others. A crowd cell is the exception: it
-  takes a slot of its own in lane 0, pinned to the CPUs of every lane, and a crowd group's O, W1
-  and W2 run in consecutive slots in that order, after the night's other cells; the other cells
-  are cut into slots as if it were not in the list. `cells.jsonl` has every cell's slot, start and end, for an analysis that wants to
+  takes a slot of its own in lane 0, pinned to the CPUs of every lane, where the list reaches it,
+  and a crowd group's O, W1 and W2 run in consecutive slots in that order; the other cells are cut
+  into slots as if it were not in the list, so a slot of them left short when the list reaches the
+  crowd runs after it. `cells.jsonl` has every cell's slot, start and end, for an analysis that wants to
   know what ran beside a cell.
 - **A cell that fails or stalls.** A cell has a planned duration (its walks × the timed walk,
   plus its setup). A child that exits with an error, or is still running at twice its planned
