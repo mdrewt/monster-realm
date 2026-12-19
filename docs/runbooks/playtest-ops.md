@@ -41,7 +41,7 @@ which needs no identity): name it `local` or `http://127.0.0.1:3000`. Any other 
 When the host refuses the kept token (401: a host on other keys answered on that port), the helper
 first copies the config to `cli.toml.refused-<UTC stamp>` beside it (0600, never overwritten), then
 mints a new identity, and prints one line on stderr naming the copy. Moving the copy back over
-`cli.toml` restores the old identity, and with it the databases it owns, once the host that issued
+`cli.toml` restores the earlier identity, and with it the databases it owns, once the host that issued
 it answers on that port again. After several refusals the oldest copy holds the earliest identity:
 the one the shared host issued, when another host answered on its port in between.
 
