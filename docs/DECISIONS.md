@@ -2693,47 +2693,49 @@ hold it: `ARCHITECTURE.md` "Client", Connection and store.
 **Decision.** The CI `e2e` job judges each shard by its highest attempt and lists every test that
 passed only on a rerun: `unexpected` on a lower attempt and `expected` on the highest. Beside them
 it lists every test that passed on its highest attempt after repeating its setup there, each
-repeated setup listed with its failed check and the walk's held steps as the server dated them.
-One test repeats its setup: np-a.9's held walk (the remote-walk test with a step every other tick)
-sets up its held walk at most three times in all (at most two repeats), never its assertions. When
-a held walk's stream fails one of its stream checks (`PRECONDITION:` or `INCONCLUSIVE:`), the test
-repeats the setup only if a held step reached the server late: 200 ms or more after the tick that
-wrote the walker's Idle row, or with its lateness not measured (`≤50`, `?`). For the checks that
-name the gap they fail on (a step that missed two ticks, two changes on consecutive ticks), the
-late step must be on a tile that check names; for the checks that name none (the Idle-row count,
-the two median checks, the inconclusive check), anywhere in the walk. It then records the failed
-check with the held steps, walks the walker back unheld and holds a new walk; when three held walks
-fail, it fails with a message that begins `SETUP:`. A failed check that no late step explains fails
-the test at once with a message that begins `STREAM:`, with the held steps and the records of any
-earlier repeated setups. The rule's limit: under load a late step on the named tiles, or anywhere
-for a check that names none, still excuses a check, so a fault that coincides with one is
-repeated. The FIXTURE checks run on every held walk and every walk back; the drawing checks run
-once, on the first stream that meets every stream check. A failure of either fails the test at
-once. Each list goes to a table in the run's step summary, complete and on a failing run
-too, and to one annotation per test. The listing changes no verdict: a green highest attempt still
-passes the job. Playwright `retries` is unset, so a rerun of failed jobs is the only second attempt
-of a test, and a report's `flaky` count stays a failure. `docs/e2e-flakes.md` registers the e2e
-flakes whose fix has not merged, each with its evidence, its verdict (product or test) and its next
-step. The change that fixes a flake deletes its entry. A test the rerun listing names that has
-neither an entry nor a residual row of its own is a new flake and gets an entry; a test listed only
-for a repeated setup does not. A flake that its own row holds may stay a row until a study takes it.
+repeated setup listed with its failed check and the walk's held steps as the server dated them. One
+test repeats its setup: np-a.9's held walk (the remote-walk test with a step every other tick) sets
+up its held walk at most three times in all (at most two repeats), never its assertions. When a held
+walk's stream fails one of its stream checks (`PRECONDITION:` or `INCONCLUSIVE:`), the test repeats
+the setup only if a held step reached the server late: 200 ms or more after the tick that wrote the
+walker's Idle row, or with its lateness not measured from that tick (`≤50`, `?`). For the checks
+that name the gap they fail on (a step that missed two ticks, two changes on consecutive ticks), the
+late step must be on a tile that check names; for the checks that name none (the Idle-row count, the
+two median checks, the inconclusive check), anywhere in the walk. It then records the failed check
+with the held steps, walks the walker back unheld and holds a new walk; when three held walks fail,
+it fails with a message that begins `SETUP:`. A failed check that no late step explains fails the
+test at once with a message that begins `STREAM:`, with the held steps and the records of any
+earlier repeated setups. The rule's limits: under load a late step on the named tiles, or anywhere
+for a check that names none, still excuses a check, so a fault that coincides with one is repeated;
+and a check broken on the watcher's side (a frame stall of about 100 ms or more) with every held
+step on time fails at once, a false red the rule accepts to catch a fault that leaves the server's
+dating on time. The FIXTURE checks run on every held walk and every walk back; the drawing checks
+run once, on the first stream that meets every stream check. A failure of either fails the test at
+once. Each list goes to a table in the run's step summary, complete and on a failing run too, and to
+one annotation per test. The listing changes no verdict: a green highest attempt still passes the
+job. Playwright `retries` is unset, so a rerun of failed jobs is the only second attempt of a test,
+and a report's `flaky` count stays a failure. `docs/e2e-flakes.md` registers the e2e flakes whose
+fix has not merged, each with its evidence, its verdict (product or test) and its next step. The
+change that fixes a flake deletes its entry. A test the rerun listing names that has neither an
+entry nor a residual row of its own is a new flake and gets an entry; a test listed only for a
+repeated setup does not. A flake that its own row holds may stay a row until a study takes it.
 
 **Why.** Before the listing, a test that failed and then passed on a rerun left no mark on the run.
 The only way to find one was to read the attempt-1 jobs of every rerun run by hand. Failing a run
 that needed a rerun would instead turn every flake into a red `master` and push reruns into fix
-slices. GitHub caps a step's annotations, so the summary table is the complete list. Up to that
-cap, the annotations let a later tool count rerun-passed tests per run through the check-runs API
-without reading logs. A single register keeps a flake's evidence in one place until a merged fix
-makes it history. np-a.9's stream needs each held step to reach the server inside one 200 ms tick
-after a release that crosses the browser and the Playwright process, and a loaded shared CI runner
-now and then delays that path past the tick, a delay no player's client has. Repeating only the
-setup keeps that runner delay from failing a run, while the drawing is asserted once, so a product
-fault in what the watcher draws stays red, and every repeat stays visible beside the rerun-passed
-tests. Every recorded stream failure had a held step that reached the server more than 200 ms
-after its tick, and in each of the 8 recorded failures of a step missing two ticks the late step was on
-the tile that ended the failing gap. Passing runs under load had late steps too, so a repeat needs
-a late step where the failed check looks: an intermittent server- or store-side fault with every
-held step on time fails at once rather than passing as runner noise.
+slices. GitHub caps a step's annotations, so the summary table is the complete list. Up to that cap,
+the annotations let a later tool count rerun-passed tests per run through the check-runs API without
+reading logs. A single register keeps a flake's evidence in one place until a merged fix makes it
+history. np-a.9's stream needs each held step to reach the server inside one 200 ms tick after a
+release that crosses the browser and the Playwright process, and a loaded shared CI runner now and
+then delays that path past the tick, a delay no player's client has. Repeating only the setup keeps
+that runner delay on the release path from failing a run, while the drawing is asserted once, so a
+product fault in what the watcher draws stays red, and every repeat stays visible beside the
+rerun-passed tests. Every recorded stream failure had a held step that reached the server more than
+200 ms after its tick, and in each of the 8 recorded failures of a step missing two ticks the late
+step was on the tile that ended the failing gap. Passing runs under load had late steps too, so a
+repeat needs a late step where the failed check looks: an intermittent server- or store-side fault
+with every held step on time fails at once rather than passing as runner noise.
 
 **Rules out.** Failing the `e2e` job for a test that passed on a rerun; a silent repeat of any
 assertion, or of a setup the job does not list; a flake entry that outlives its merged fix; a second
