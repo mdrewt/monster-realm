@@ -96,7 +96,7 @@ export function formatHeldSteps(steps: readonly HeldStep[]): string {
 }
 
 /** Whether a held step can explain a failed stream check: it reached the server SERVER_STEP_MS or
- *  more after its tick, or its lateness is not measured (`onEnd`, `unknown`). */
+ *  more after its tick, or its lateness is not measured from that tick (`onEnd`, `unknown`). */
 export function isLateStep(step: HeldStep): boolean {
   return step.kind !== 'ms' || step.lateMs >= SERVER_STEP_MS;
 }

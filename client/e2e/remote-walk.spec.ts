@@ -142,9 +142,9 @@ let holdWalkerSends = false;
  * plus the observer's frame and the release's trip to the server, lands it between the two.
  *
  * The wait is set from a measurement. The instrument is `heldStepsOf` (`heldSteps` in
- * heldStream.ts), which the test
- * records as each held walk's `held-step-arrivals` annotation; its clock is the server's, read
- * from the stamps on the walker's rows the watcher drew (`moveStartedAtMs`, `writtenAtMs`). Load
+ * heldStream.ts), whose log (`formatHeldSteps`) the test records as each held walk's
+ * `held-step-arrivals` annotation; its clock is the server's, read from the stamps on the
+ * walker's rows the watcher drew (`moveStartedAtMs`, `writtenAtMs`). Load
  * only adds to the observer's frame and the release's trip, so it moves arrivals toward the
  * 200 ms edge, never toward 50 ms. Idle, at a wait of 100 ms, the arrival less the wait was
  * median 18, min 11, max 31 ms (20 runs, 100 steps, 00efc2aa, 2026-12-19). The wait is the
