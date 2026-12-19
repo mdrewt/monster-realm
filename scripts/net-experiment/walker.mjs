@@ -578,13 +578,16 @@ export async function startScriptedWalker({
         }
       };
       // Frames on the rate's grid from the first keydown, each reading its own start on the
-      // clock, as a page's frame reads it once at its start; a key change is handled when it is
-      // due, at the earliest a frame's work after the frame it falls on, at the clock reading
-      // then, as a page handles one between its frames.
+      // clock, as a page's frame reads it once at its start. The first key change is handled a
+      // frame's work after frame 0, as a page handles one after the frame's work, and each later
+      // one at its time from it, but never within a frame's work of the frame it falls on.
       const period = 1000 / rate_hz;
-      const endAt = t0 + trace[trace.length - 1].at_ms + STEP_MS;
-      const keyDue = (atMs) =>
-        Math.max(t0 + atMs, t0 + Math.floor(atMs / period + 1e-9) * period + FRAME_WORK_MS);
+      const endAt = t0 + FRAME_WORK_MS + trace[trace.length - 1].at_ms + STEP_MS;
+      const keyDue = (atMs) => {
+        const at = t0 + FRAME_WORK_MS + atMs;
+        const frame = t0 + Math.floor((at - t0) / period + 1e-9) * period;
+        return Math.max(at, frame + FRAME_WORK_MS);
+      };
       const frameLate = [];
       const keysAt = [];
       let lastKeyAt = Number.NEGATIVE_INFINITY;

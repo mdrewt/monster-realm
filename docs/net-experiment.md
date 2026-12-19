@@ -321,8 +321,9 @@ client code (`crowdRoster`, `scripts/net-experiment/crowd.mjs`):
   last held step's send is due. Each walker starts its trace at its own offset, drawn in
   [0, 200) ms from the row, rate, walk and walker, so their sends interleave. The walker runs a
   frame loop at the cell's rate from its first keydown, each frame reading its own start on the
-  clock as a page's does, and handles a key change that falls on a frame 1 ms after it, as a page
-  handles one after the frame's work. It sends by its arm's own client's rule (`createHonestSender`):
+  clock as a page's does; it handles the first key change 1 ms after frame 0, as a page handles
+  one after the frame's work, each later one at its time from the first, and none within 1 ms of
+  the frame it falls on. It sends by its arm's own client's rule (`createHonestSender`):
   a keydown's `Face` at once; a held step on the first frame the key has been held 150 ms and the
   slide in progress has ended; at most 2 unsettled steps and 3 unsettled inputs, a capped press
   kept for 2 s and sent from a later frame; the release when the last key is let go. Its server
