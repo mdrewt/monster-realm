@@ -137,15 +137,15 @@ let holdWalkerSends = false;
  * walking, and less than one step (200 ms) after it for the next tick to publish it. This wait,
  * plus the observer's frame and the release's trip to the server, lands it between the two.
  *
- * Measured, not estimated. The instrument is `heldStepArrivals`, which the test records as each
- * held walk's `held-step-arrivals` annotation; its clock is the server's, read from the stamps
- * on the walker's rows the watcher drew (`moveStartedAtMs`, `writtenAtMs`). Load only adds to
- * the observer's frame and the release's trip, so it moves arrivals toward the 200 ms edge,
- * never toward 50 ms. Idle, at a wait of 100 ms, the overhead was median 18, min 11, max 31 ms
- * (20 runs, 100 steps, 00efc2aa, 2026-12-19). The wait is the largest multiple of 5 ms that puts
- * the median arrival at most 100 ms and the least at 65 ms or more after the tick. Idle, at this
- * wait: median RB167_MEDIAN, min RB167_MIN, max RB167_MAX ms after the tick (20 runs, RB167_N steps, RB167_SHA,
- * 2026-12-19).
+ * The wait is set from a measurement. The instrument is `heldStepArrivals`, which the test
+ * records as each held walk's `held-step-arrivals` annotation; its clock is the server's, read
+ * from the stamps on the walker's rows the watcher drew (`moveStartedAtMs`, `writtenAtMs`). Load
+ * only adds to the observer's frame and the release's trip, so it moves arrivals toward the
+ * 200 ms edge, never toward 50 ms. Idle, at a wait of 100 ms, the arrival less the wait was
+ * median 18, min 11, max 31 ms (20 runs, 100 steps, 00efc2aa, 2026-12-19). The wait is the
+ * largest multiple of 5 ms that, plus that median, is at most 100 ms and, plus that min, is at
+ * least 65 ms. Idle, at this wait, steps arrived median 107, min 92, max 135 ms after the tick
+ * (20 runs, 100 steps, 2e164d4a, 2026-12-19).
  */
 const RELEASE_DELAY_MS = 80;
 
