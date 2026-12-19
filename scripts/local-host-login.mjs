@@ -20,9 +20,9 @@ import {
   chmodSync,
   closeSync,
   existsSync,
-  linkSync,
   mkdirSync,
   openSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   renameSync,
@@ -31,7 +31,7 @@ import {
   writeSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, isAbsolute, join } from 'node:path';
+import { basename, dirname, isAbsolute, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
@@ -46,8 +46,9 @@ const TOKEN_LINE = /^spacetimedb_token\s*=\s*"([^"]*)"\s*$/m;
 // The CLI's refusal of a publish (plain or `--delete-data`) by an identity that does not own the
 // database.
 const OWNER_REFUSAL = /is not authorized to perform action on database/;
-// A loopback host named without a scheme: neither the CLI's nickname nor a URL.
-const BARE_LOOPBACK = /^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?\/?$/i;
+// A loopback host named without a scheme, with any port and path: neither the CLI's nickname nor
+// a URL.
+const BARE_LOOPBACK = /^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/.*)?$/i;
 
 function loopbackUrl(server) {
   if (server === 'local') return new URL(LOCAL_ORIGIN);
@@ -69,7 +70,7 @@ export function isLoopbackServer(server) {
 
 /**
  * The advice for a server that names a loopback host without a scheme (`127.0.0.1`,
- * `localhost:3000`, `[::1]/`, any case), or null for any other server.
+ * `localhost:3000`, `[::1]/`, `127.0.0.1:3000/x`, any case), or null for any other server.
  */
 export function bareLoopbackAdvice(server) {
   if (typeof server !== 'string' || !BARE_LOOPBACK.test(server)) return null;
@@ -142,72 +143,108 @@ function pidAlive(pid) {
   }
 }
 
-// The lock file's inode when it is stale (left by a dead process, or older than a minute), else
-// null (held, released meanwhile, or still being written).
-function staleLockIno(lock) {
+// Creates `path` exclusively holding this process's pid: true when created, false when it exists.
+function createPidFile(path) {
   try {
-    const st = statSync(lock);
-    const pid = Number.parseInt(readFileSync(lock, 'utf8'), 10);
-    const dead = Number.isInteger(pid) && pid > 0 && !pidAlive(pid);
-    return dead || Date.now() - st.mtimeMs > LOCK_STALE_MS ? st.ino : null;
+    const fd = openSync(path, 'wx', 0o600);
+    writeSync(fd, String(process.pid));
+    closeSync(fd);
+    return true;
+  } catch (e) {
+    if (e.code !== 'EEXIST') throw e;
+    return false;
+  }
+}
+
+// What a pid file is judged by: its inode, mtime and text.
+function pidFileState(path) {
+  const st = statSync(path);
+  return { ino: st.ino, mtimeMs: st.mtimeMs, text: readFileSync(path, 'utf8') };
+}
+
+// A pid file's state when it is stale (its pid is dead, or it is older than a minute), else null
+// (held, gone, or still being written).
+function stalePidFile(path) {
+  let state;
+  try {
+    state = pidFileState(path);
   } catch {
     return null;
   }
+  const pid = Number.parseInt(state.text, 10);
+  const dead = Number.isInteger(pid) && pid > 0 && !pidAlive(pid);
+  return dead || Date.now() - state.mtimeMs > LOCK_STALE_MS ? state : null;
 }
 
-// Breaks a stale lock by renaming it to a name of this process's own: of several waiters that
-// judged one lock stale, only the one whose rename succeeds took it away. A rename that took a
-// lock created since (another inode) puts it back.
-let breakSeq = 0;
-function breakStaleLock(lock, ino) {
-  breakSeq += 1;
-  const taken = `${lock}.stale.${process.pid}.${breakSeq}`;
+// Removes `path` only while it is still the file judged stale: same inode, mtime and text.
+function removeIfUnchanged(path, judged) {
+  let now;
   try {
-    renameSync(lock, taken);
-  } catch (e) {
-    if (e.code === 'ENOENT') return;
-    throw e;
-  }
-  try {
-    if (statSync(taken).ino !== ino) linkSync(taken, lock);
+    now = pidFileState(path);
   } catch {
-    // A lock exists again: the newer holder's stands.
-  } finally {
-    rmSync(taken, { force: true });
+    return;
+  }
+  if (now.ino === judged.ino && now.mtimeMs === judged.mtimeMs && now.text === judged.text) {
+    rmSync(path, { force: true });
   }
 }
 
-// A lock file created exclusively, holding its owner's pid. A stale one is broken; a held one is
-// waited on for up to a minute.
+// Removes a pid file only while it still holds this process's pid.
+function removeIfMine(path) {
+  try {
+    if (readFileSync(path, 'utf8') === String(process.pid)) rmSync(path, { force: true });
+  } catch {
+    // Already gone.
+  }
+}
+
+// A lock file created exclusively, holding its owner's pid. A held lock is waited on for up to a
+// minute. A stale one is broken only by the waiter holding the break mutex (`<lock>.break`, its
+// holder's pid, created exclusively), which removes the lock only if it is still the one judged
+// stale; other waiters wait meanwhile. A stale break mutex is removed by the next waiter.
 async function acquireLock(lock) {
+  const breakMutex = `${lock}.break`;
   const deadline = Date.now() + LOCK_WAIT_MS;
   for (;;) {
-    try {
-      const fd = openSync(lock, 'wx', 0o600);
-      writeSync(fd, String(process.pid));
-      closeSync(fd);
-      return;
-    } catch (e) {
-      if (e.code !== 'EEXIST') throw e;
-    }
-    const ino = staleLockIno(lock);
-    if (ino !== null) {
-      breakStaleLock(lock, ino);
-      continue;
+    if (createPidFile(lock)) return;
+    let blockedOnBreak = false;
+    const judged = stalePidFile(lock);
+    if (judged !== null) {
+      if (createPidFile(breakMutex)) {
+        try {
+          removeIfUnchanged(lock, judged);
+        } finally {
+          removeIfMine(breakMutex);
+        }
+        continue;
+      }
+      const staleBreak = stalePidFile(breakMutex);
+      if (staleBreak !== null) {
+        removeIfUnchanged(breakMutex, staleBreak);
+        continue;
+      }
+      blockedOnBreak = existsSync(breakMutex);
     }
     if (Date.now() > deadline) {
-      throw new Error(`local-host-login: gave up after 60 s waiting for the lock ${lock}`);
+      const why = blockedOnBreak
+        ? `; it is stale, but the break mutex ${breakMutex} is held by a live process`
+        : '';
+      throw new Error(`local-host-login: gave up after 60 s waiting for the lock ${lock}${why}`);
     }
     await sleep(LOCK_POLL_MS);
   }
 }
 
-// Removes the lock only while it is still this process's.
-function releaseLock(lock) {
-  try {
-    if (readFileSync(lock, 'utf8') === String(process.pid)) rmSync(lock, { force: true });
-  } catch {
-    // Already gone.
+// Removes the part files (`<config>.<pid>.part`) left beside the config by processes that are
+// gone. A live process's part file may still be in use and is left.
+function sweepDeadParts(configPath) {
+  const dir = dirname(configPath);
+  const prefix = `${basename(configPath)}.`;
+  for (const name of readdirSync(dir)) {
+    if (!name.startsWith(prefix) || !name.endsWith('.part')) continue;
+    const pidText = name.slice(prefix.length, -'.part'.length);
+    if (!/^\d+$/.test(pidText)) continue;
+    if (!pidAlive(Number(pidText))) rmSync(join(dir, name), { force: true });
   }
 }
 
@@ -320,6 +357,7 @@ export async function localHostLogin({ server, configPath = hostConfigPath(serve
   const lock = `${configPath}.lock`;
   await acquireLock(lock);
   try {
+    sweepDeadParts(configPath);
     const held = heldToken(configPath);
     if (held !== null && (await tokenAccepted(origin, held, configPath))) {
       if ((statSync(configPath).mode & 0o777) !== 0o600) chmodSync(configPath, 0o600);
@@ -328,7 +366,7 @@ export async function localHostLogin({ server, configPath = hostConfigPath(serve
     storeToken(configPath, await mintToken(origin));
     return { configPath, minted: true };
   } finally {
-    releaseLock(lock);
+    removeIfMine(lock);
   }
 }
 
