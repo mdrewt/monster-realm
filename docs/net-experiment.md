@@ -320,7 +320,9 @@ client code (`crowdRoster`, `scripts/net-experiment/crowd.mjs`):
   `keyTrace(protocolWalk(route, k))`: the key pressed at the walk's start, let go 100 ms after the
   last held step's send is due. Each walker starts its trace at its own offset, drawn in
   [0, 200) ms from the row, rate, walk and walker, so their sends interleave. The walker runs a
-  frame loop at the cell's rate and sends by its arm's own client's rule (`createHonestSender`):
+  frame loop at the cell's rate from its first keydown, each frame reading its own start on the
+  clock as a page's does, and handles a key change that falls on a frame 1 ms after it, as a page
+  handles one after the frame's work. It sends by its arm's own client's rule (`createHonestSender`):
   a keydown's `Face` at once; a held step on the first frame the key has been held 150 ms and the
   slide in progress has ended; at most 2 unsettled steps and 3 unsettled inputs, a capped press
   kept for 2 s and sent from a later frame; the release when the last key is let go. Its server
