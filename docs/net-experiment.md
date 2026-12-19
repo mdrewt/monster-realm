@@ -511,8 +511,8 @@ cut: the runner logs its projection when the plan is fixed.
   the export hours of those slots only; nothing left to run is not checked. Before each slot the
   runner checks for 5 GiB free and stops with a message under it. The estimate counts a walk's
   frames at about 28 KB and its line of B's message log at 6 KB (2.8 KB on average and 9.8 KB at
-  most on the dry run), a crowd walk's frames line at 220 KB (189 to 206 KB on the dry run) and
-  its line of B's log at 50 KB, the host's data directory at about 14 MB a cell (each cleared publish
+  most on the dry run), a crowd walk's frames line at 220 KB (194 to 216 KB on the dry run) and
+  its line of B's log at 50 KB (13 to 15 KB, and 39 to 48 KB on a cell's first line), the host's data directory at about 14 MB a cell (each cleared publish
   leaves a replica), and, for each lane database (the most lanes of the plan and of the
   calibration lanes this machine runs), 0.8 MB a sample of the host's metrics (0.70 MB on the
   dry run) and 30 MB an hour of the sidecar's export (20 MB), with 2 MB an hour of the machine's
@@ -673,16 +673,19 @@ The run of 2026-12-18 UTC (commit `f8f0e147`, a 32-thread WSL2 machine, with the
 "Length" takes these rounded up, with more room for a stall walk (8.5 s), an encounter row's
 walk (25 s: its priming varies with the countdown it finds) and a setup beside more lanes (25 s).
 
-The run of 2026-12-19 UTC (commit `521cd9c7`, the same machine, with the sidecar), the first with
-the `crowd:3` cell, ended `DRY RUN ok` in 25.8 minutes, its other figures as above (30 cells, 29
-whole, the hung cell the one not whole; 35 rows before the kill, 4 with `attempt` 2). Each arm's
-crowd cell ran alone in its slot (slots 13 to 15, lane 0) in 33 to 38 s: 16 walkers joined and B
-saw 17 players; every counted walk gave 12 rows, none off plan, each with `excess_50` and the
-recoils; B drew all 16 walkers, the hostile one included, on every frame of every walk; the
-walkers' frames ran late by 0.74 to 0.77 ms at p99 (2.4 ms at most) over about 3,220 frames a
-cell. B's stands of 50 ms or more of the crowd's walkers: 0 in every arm, so no excess and no
-recoil. The hostile walker sent 55 to 62 steps a walk (warm-ups included), 33 to 41 of them
-refused as `too early` and none for its seq or the input bucket. A crowd walk took 4.0 s of wall
+The run of 2026-12-19 UTC (commit `aa05a979`, the same machine, with the sidecar), with the
+`crowd:3` cell, ended `DRY RUN ok` in 26.0 minutes, its other figures as above (30 cells, 29
+whole, the hung cell the one not whole; 35 rows before the kill, 4 with `attempt` 2; no walk off
+plan). Each arm's crowd cell ran alone in its slot (slots 13 to 15, lane 0) in 35 to 42 s: 16
+walkers joined and B saw 17 players; every counted walk gave 12 rows, none off plan, each with
+`excess_50` and the recoils; B drew all 16 walkers, the hostile one included, on every frame of
+every walk; the walkers' frames ran late by 1.39 to 1.45 ms at p99 (3.2 ms at most) over 3,222
+frames a cell. B's stands of 50 ms or more of the crowd's walkers: 0 in every arm, so no excess
+and no recoil. The hostile walker sent 56 to 63 steps a walk (warm-ups included), 46 to 53 of
+them refused, every one `too early`; the server published 5 to 10 move events a walk for it
+(`Move`, and one `Bump` on one warm-up walk in each arm), over a flood of about 1.2 s. B's log of
+a crowd walk was 13 to 15 KB a line, 39 to 48 KB on the cell's first line, which holds its setup,
+every frame decoded; a crowd walk's frames line was 194 to 216 KB. A crowd walk took 4.6 s of wall
 time; "Length" takes 6 s.
 The dry run's figures are a check of the machinery and are not results: a few walks a cell say
 nothing about an arm.

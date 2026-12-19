@@ -7,11 +7,14 @@ export const FRAME_BYTES_PER_WALK = 28_000;
 /** A walk's line of B's message log: 2.8 KB on average and 9.8 KB at most on the dry run. */
 export const WS_BYTES_PER_WALK = 6_000;
 /**
- * A crowd walk's frames line, sixteen walkers' sends and B's frames of each: 189 to 206 KB on the
+ * A crowd walk's frames line, sixteen walkers' sends and B's frames of each: 194 to 216 KB on the
  * dry run.
  */
 export const CROWD_FRAME_BYTES_PER_WALK = 220_000;
-/** A crowd walk's line of B's message log: the two-page line's, for seventeen players. */
+/**
+ * A crowd walk's line of B's message log: 13 to 15 KB on the dry run, and 39 to 48 KB on a cell's
+ * first line, which holds its setup.
+ */
 export const CROWD_WS_BYTES_PER_WALK = 50_000;
 /** The host's data directory, per cell: each cell's clear publish leaves a replica of about 14 MB. */
 export const STDB_BYTES_PER_CELL = 14_000_000;
