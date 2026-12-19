@@ -45,16 +45,16 @@ shared one on :3000: `monster-realm`, `monster-realm-playtest`, `monster-realm-s
 `monster-realm-load-zones`) is owned by the operator's cloud identity, and every recipe's publish
 to it now fails with `has another owner`. Once per such database:
 
-1. For the playtest database, keep its playtest data first: run the report as the old owner,
-   with no `XDG_CONFIG_HOME` override, `STDB_SERVER=http://127.0.0.1:3000
+1. For the playtest database, keep its playtest data first: run the report as the operator's
+   login, its owner, with no `XDG_CONFIG_HOME` override: `STDB_SERVER=http://127.0.0.1:3000
    MR_PLAYTEST_DB=monster-realm-playtest node scripts/playtest-report.mjs > playtest-report.txt`.
-2. Delete the database as its old owner: `spacetime delete -s local <db>`, run with the
-   operator's own config (no `XDG_CONFIG_HOME` override). This works only while the host still
-   accepts that login's token.
-3. If the host no longer accepts it (`Invalid token: InvalidSignature`, as after the cloud's keys
-   rotated), nobody can delete the database: stop the host and start it on a fresh data
-   directory (`spacetime start --data-dir <new dir> --listen-addr 127.0.0.1:3000`). Every database
-   on the old data directory is left behind.
+2. Delete the database as that owner: `spacetime delete -s local <db>`, with the operator's own
+   config (no `XDG_CONFIG_HOME` override). Steps 1 and 2 work only while the host accepts that
+   login's token.
+3. If the host refuses it (`Invalid token: InvalidSignature`, as when the cloud's signing keys
+   rotate), nobody can delete the database: stop the host and start it on a fresh data directory
+   (`spacetime start --data-dir <new dir> --listen-addr 127.0.0.1:3000`). The databases of the
+   data directory it stopped on stay there, unserved.
 4. Run the recipe again (`just playtest-up`, `just publish`, …): it publishes the database anew as
    the host's identity.
 
