@@ -19,7 +19,9 @@ import { execFileSync } from 'node:child_process';
 import {
   chmodSync,
   closeSync,
+  copyFileSync,
   existsSync,
+  constants as fsConstants,
   mkdirSync,
   openSync,
   readdirSync,
@@ -40,7 +42,9 @@ const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
 const LOCAL_ORIGIN = 'http://127.0.0.1:3000';
 const LOCK_POLL_MS = 100;
 const LOCK_STALE_MS = 60_000;
-const LOCK_WAIT_MS = 60_000;
+// A waiter outlasts a lock's turning stale by ten polls, so a holder that took the lock just
+// before the waiter started is broken once stale rather than given up on.
+const LOCK_WAIT_STALE_POLLS = 10;
 const HTTP_TIMEOUT_MS = 10_000;
 const TOKEN_LINE = /^spacetimedb_token\s*=\s*"([^"]*)"\s*$/m;
 // The CLI's refusal of a publish (plain or `--delete-data`) by an identity that does not own the
@@ -49,6 +53,14 @@ const OWNER_REFUSAL = /is not authorized to perform action on database/;
 // A loopback host named without a scheme, with any port and path: neither the CLI's nickname nor
 // a URL.
 const BARE_LOOPBACK = /^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/.*)?$/i;
+// A server's host as written: after an optional scheme and userinfo, up to a port, path or the
+// end, an IPv6 address in brackets. Its port, when it names one.
+const RAW_HOST = /^(?:[a-z][a-z0-9+.-]*:\/\/)?(?:[^@/]*@)?(\[[^\]]*\]|[^:/]*)(?::(\d+))?/;
+const IPV4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
+// An IPv4-mapped IPv6 address, dotted (`[::ffff:127.0.0.2]`) or as the WHATWG parser writes it
+// (`[::ffff:7f00:2]`).
+const MAPPED_DOTTED = /^\[::ffff:(\d{1,3}(?:\.\d{1,3}){3})\]$/;
+const MAPPED_HEX = /^\[::ffff:([0-9a-f]{1,4}):[0-9a-f]{1,4}\]$/;
 
 function loopbackUrl(server) {
   if (server === 'local') return new URL(LOCAL_ORIGIN);
@@ -68,15 +80,55 @@ export function isLoopbackServer(server) {
   return typeof server === 'string' && loopbackUrl(server) !== null;
 }
 
+// True for an IPv4 address in 127.0.0.0/8 other than 127.0.0.1.
+function otherLoopbackV4(host) {
+  const m = IPV4.exec(host);
+  if (m === null || m.slice(1).some((o) => Number(o) > 255)) return false;
+  return Number(m[1]) === 127 && host !== '127.0.0.1';
+}
+
+// True for a host that reaches this machine but that a local run does not log in to: another
+// address in 127.0.0.0/8, `0.0.0.0`, `[::]`, an IPv4-mapped 127.0.0.0/8 address, `localhost.`.
+function otherLoopbackHost(host) {
+  if (host === '0.0.0.0' || host === '[::]' || host === 'localhost.') return true;
+  if (otherLoopbackV4(host)) return true;
+  const dotted = MAPPED_DOTTED.exec(host);
+  if (dotted !== null) return IPV4.test(dotted[1]) && Number(dotted[1].split('.')[0]) === 127;
+  const hex = MAPPED_HEX.exec(host);
+  return hex !== null && Number.parseInt(hex[1], 16) >> 8 === 127;
+}
+
 /**
- * The advice for a server that names a loopback host without a scheme (`127.0.0.1`,
- * `localhost:3000`, `[::1]/`, `127.0.0.1:3000/x`, any case), or null for any other server.
+ * The advice for a server that names a loopback host a local run does not log in to, or null for
+ * any other server: a loopback host named without a scheme (`127.0.0.1`, `localhost:3000`,
+ * `[::1]/`, `127.0.0.1:3000/x`, any case), or by any other loopback spelling, with or without a
+ * scheme (another address in 127.0.0.0/8, `0.0.0.0`, `[::]`, `[::ffff:127.0.0.2]`,
+ * `localhost.`). The host is read from the raw input lowercased and, for an http(s) URL, as
+ * parsed too, so `http://0x7f.0.0.2` is refused as 127.0.0.2.
  */
 export function bareLoopbackAdvice(server) {
-  if (typeof server !== 'string' || !BARE_LOOPBACK.test(server)) return null;
+  if (typeof server !== 'string') return null;
+  if (BARE_LOOPBACK.test(server)) {
+    return (
+      `the server '${server}' names a loopback host without a scheme; name it \`local\` or ` +
+      'by URL, e.g. http://127.0.0.1:3000, so a local run publishes as the identity that host issued'
+    );
+  }
+  const raw = RAW_HOST.exec(server.toLowerCase());
+  let parsed = null;
+  if (/^https?:\/\//i.test(server)) {
+    try {
+      parsed = new URL(server).hostname;
+    } catch {
+      parsed = null;
+    }
+  }
+  const host = raw?.[1] ?? '';
+  if (!otherLoopbackHost(host) && (parsed === null || !otherLoopbackHost(parsed))) return null;
+  const port = raw?.[2] ?? '3000';
   return (
-    `the server '${server}' names a loopback host without a scheme; name it \`local\` or ` +
-    'by URL, e.g. http://127.0.0.1:3000, so a local run publishes as the identity that host issued'
+    `the server '${server}' names a loopback host by a spelling a local run does not log in to; ` +
+    `name it http://127.0.0.1:${port} so a local run publishes as the identity that host issued`
   );
 }
 
@@ -162,9 +214,9 @@ function pidFileState(path) {
   return { ino: st.ino, mtimeMs: st.mtimeMs, text: readFileSync(path, 'utf8') };
 }
 
-// A pid file's state when it is stale (its pid is dead, or it is older than a minute), else null
+// A pid file's state when it is stale (its pid is dead, or it is older than `staleMs`), else null
 // (held, gone, or still being written).
-function stalePidFile(path) {
+function stalePidFile(path, staleMs) {
   let state;
   try {
     state = pidFileState(path);
@@ -173,7 +225,7 @@ function stalePidFile(path) {
   }
   const pid = Number.parseInt(state.text, 10);
   const dead = Number.isInteger(pid) && pid > 0 && !pidAlive(pid);
-  return dead || Date.now() - state.mtimeMs > LOCK_STALE_MS ? state : null;
+  return dead || Date.now() - state.mtimeMs > staleMs ? state : null;
 }
 
 // Removes `path` only while it is still the file judged stale: same inode, mtime and text.
@@ -198,17 +250,17 @@ function removeIfMine(path) {
   }
 }
 
-// A lock file created exclusively, holding its owner's pid. A held lock is waited on for up to a
-// minute. A stale one is broken only by the waiter holding the break mutex (`<lock>.break`, its
+// A lock file created exclusively, holding its owner's pid. A held lock is waited on for
+// `waitMs`, by default ten polls longer than it takes to turn stale. A stale one is broken only by the waiter holding the break mutex (`<lock>.break`, its
 // holder's pid, created exclusively), which removes the lock only if it is still the one judged
 // stale; other waiters wait meanwhile. A stale break mutex is removed by the next waiter.
-async function acquireLock(lock) {
+async function acquireLock(lock, { pollMs, staleMs, waitMs }) {
   const breakMutex = `${lock}.break`;
-  const deadline = Date.now() + LOCK_WAIT_MS;
+  const deadline = Date.now() + waitMs;
   for (;;) {
     if (createPidFile(lock)) return;
     let blockedOnBreak = false;
-    const judged = stalePidFile(lock);
+    const judged = stalePidFile(lock, staleMs);
     if (judged !== null) {
       if (createPidFile(breakMutex)) {
         try {
@@ -218,7 +270,7 @@ async function acquireLock(lock) {
         }
         continue;
       }
-      const staleBreak = stalePidFile(breakMutex);
+      const staleBreak = stalePidFile(breakMutex, staleMs);
       if (staleBreak !== null) {
         removeIfUnchanged(breakMutex, staleBreak);
         continue;
@@ -229,9 +281,11 @@ async function acquireLock(lock) {
       const why = blockedOnBreak
         ? `; it is stale, but the break mutex ${breakMutex} is held by a live process`
         : '';
-      throw new Error(`local-host-login: gave up after 60 s waiting for the lock ${lock}${why}`);
+      throw new Error(
+        `local-host-login: gave up after ${waitMs / 1000} s waiting for the lock ${lock}${why}`,
+      );
     }
-    await sleep(LOCK_POLL_MS);
+    await sleep(pollMs);
   }
 }
 
@@ -245,6 +299,37 @@ function sweepDeadParts(configPath) {
     const pidText = name.slice(prefix.length, -'.part'.length);
     if (!/^\d+$/.test(pidText)) continue;
     if (!pidAlive(Number(pidText))) rmSync(join(dir, name), { force: true });
+  }
+}
+
+// The lock's times: any of `pollMs`, `staleMs` and `waitMs` given, the rest by default.
+function lockTimesOf({ pollMs = LOCK_POLL_MS, staleMs = LOCK_STALE_MS, waitMs } = {}) {
+  return { pollMs, staleMs, waitMs: waitMs ?? staleMs + LOCK_WAIT_STALE_POLLS * pollMs };
+}
+
+// `20261219T030405Z`: a moment in UTC, to the second.
+function utcStamp(date) {
+  return date
+    .toISOString()
+    .replace(/\.\d{3}Z$/, 'Z')
+    .replace(/[-:]/g, '');
+}
+
+// Copies the refused config, byte for byte, to `<config>.refused-<UTC stamp>` beside it, created
+// exclusively and 0600; a name already taken gets `-2`, `-3`, ..., never an overwrite. Returns
+// the copy's path.
+function keepRefused(configPath, date) {
+  const base = `${configPath}.refused-${utcStamp(date)}`;
+  for (let n = 1; ; n += 1) {
+    const copy = n === 1 ? base : `${base}-${n}`;
+    try {
+      copyFileSync(configPath, copy, fsConstants.COPYFILE_EXCL);
+    } catch (e) {
+      if (e.code === 'EEXIST') continue;
+      throw e;
+    }
+    chmodSync(copy, 0o600);
+    return copy;
   }
 }
 
@@ -347,24 +432,40 @@ function privateDir(dir) {
 /**
  * Logs `configPath` (default: the server's per-host config) in to the loopback `server` as an
  * identity that host issued: a held token the host accepts is kept, else a new one is minted and
- * stored. The config is 0600 in a 0700 directory this user owns. Concurrent callers for one path
- * share one identity. Refuses a non-loopback server before any request. Resolves
- * `{ configPath, minted }`.
+ * stored. A held token the host refuses (401) is first kept: the config is copied to
+ * `<config>.refused-<UTC stamp>` and one line naming the copy goes to `warn`; the config itself
+ * stays until the new one is renamed over it. The config is 0600 in a 0700 directory this user
+ * owns. Concurrent callers for one path share one identity. Refuses a non-loopback server before
+ * any request. `now` and `lockTimes` (`{ pollMs, staleMs, waitMs }`) may be injected. Resolves
+ * `{ configPath, minted, refusedCopy }`, `refusedCopy` null unless a refused config was kept.
  */
-export async function localHostLogin({ server, configPath = hostConfigPath(server) }) {
+export async function localHostLogin({
+  server,
+  configPath = hostConfigPath(server),
+  now = () => new Date(),
+  warn = (line) => process.stderr.write(`${line}\n`),
+  lockTimes,
+}) {
   const origin = requestOrigin(loopbackOrThrow(server));
   privateDir(dirname(configPath));
   const lock = `${configPath}.lock`;
-  await acquireLock(lock);
+  await acquireLock(lock, lockTimesOf(lockTimes));
   try {
     sweepDeadParts(configPath);
     const held = heldToken(configPath);
-    if (held !== null && (await tokenAccepted(origin, held, configPath))) {
-      if ((statSync(configPath).mode & 0o777) !== 0o600) chmodSync(configPath, 0o600);
-      return { configPath, minted: false };
+    let refusedCopy = null;
+    if (held !== null) {
+      if (await tokenAccepted(origin, held, configPath)) {
+        if ((statSync(configPath).mode & 0o777) !== 0o600) chmodSync(configPath, 0o600);
+        return { configPath, minted: false, refusedCopy };
+      }
+      refusedCopy = keepRefused(configPath, now());
+      warn(
+        `local-host-login: ${origin} refused the held identity; minting a new one. The old config is kept at ${refusedCopy}; move it back over ${configPath} to restore that identity.`,
+      );
     }
     storeToken(configPath, await mintToken(origin));
-    return { configPath, minted: true };
+    return { configPath, minted: true, refusedCopy };
   } finally {
     removeIfMine(lock);
   }
@@ -386,7 +487,9 @@ export function ownerRefusal(output, db, server) {
     `the database '${db}' on ${server} has another owner: this host's identity ` +
     `(${hostConfigHome(server)}) did not publish it. ` +
     'Nothing was retried or deleted. Delete it once as its owner, publish under another name, ' +
-    'or start the host on a fresh data directory (a host on new keys can no longer verify the old owner).'
+    'or start the host on a fresh data directory (a host on new keys can no longer verify the old owner). ' +
+    'If this host refused an earlier identity, the helper kept it as `cli.toml.refused-<stamp>` beside ' +
+    'the config: moving that copy back over `cli.toml` publishes as that identity again.'
   );
 }
 
