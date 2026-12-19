@@ -117,16 +117,23 @@ A publish over an existing database keeps its data and runs nothing in the modul
 content and updates the protocol numbers in `module_info`. Other callers are refused,
 and the recipe then fails.
 
-On a loopback server (`local`, or an http(s) URL on 127.0.0.1, localhost or [::1]) the
-publishing identity is one the host itself issued, never your `spacetime login`: the recipes,
-the e2e suite and the evals log in through `scripts/local-host-login.mjs`, which keeps one CLI
-config per host and port in
+On a loopback server (`local`, or an http(s) URL on 127.0.0.1, localhost or [::1]; the e2e suite
+takes `local`, 127.0.0.1 or localhost) the publishing identity is one the host itself issued, never
+your `spacetime login`. The recipes and the e2e suite log in through `scripts/local-host-login.mjs`,
+which keeps one CLI config per host and port in
 `${XDG_STATE_HOME:-~/.local/state}/monster-realm/<host>_<port>/spacetime/cli.toml`, shared by
-every worktree. A publish to a database another identity owns fails naming the database, and
-nothing is retried or deleted (`docs/runbooks/playtest-ops.md`, "Databases an earlier login
-owns"). To run a `spacetime` command of your own as that identity, prefix it with
-`XDG_CONFIG_HOME="$(node scripts/local-host-login.mjs local)"`, for example
-`XDG_CONFIG_HOME="$(node scripts/local-host-login.mjs local)" spacetime sql -s local monster-realm "SELECT * FROM config"`.
+every worktree. Of the evals, only the account-e2e eval logs in, and it keeps its config in its own
+run directory. A loopback host named without a scheme (`STDB_SERVER=127.0.0.1:3000`) is refused
+before any `spacetime` call: name it `local` or `http://127.0.0.1:3000`. A publish to a database
+another identity owns fails naming the database, and nothing is retried or deleted
+(`docs/runbooks/playtest-ops.md`, "Databases an earlier login owns"). To run a `spacetime` command
+of your own as that identity, log in first and hand the config to that one command, naming the same
+server:
+
+```sh
+cfg="$(node scripts/local-host-login.mjs "${STDB_SERVER:-http://127.0.0.1:3000}")" &&
+  XDG_CONFIG_HOME="$cfg" spacetime sql -s "${STDB_SERVER:-http://127.0.0.1:3000}" monster-realm "SELECT * FROM config"
+```
 
 | Command                                                                                                   | What it does                                                                                                                                                                                                       |
 | --------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |

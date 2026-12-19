@@ -75,7 +75,8 @@ The parties:
 | The holder of a stolen invite | A copy of the second player's private key file: in this route that is the invite |
 
 What is at stake on the host: the host's own account (its files and whatever it may run); the
-SpacetimeDB CLI config in `~/.local/state/monster-realm/<host>_<port>/spacetime/cli.toml` (a 0600
+SpacetimeDB CLI config in
+`${XDG_STATE_HOME:-~/.local/state}/monster-realm/<host>_<port>/spacetime/cli.toml` (a 0600
 file in a 0700 directory, `scripts/local-host-login.mjs`), the host-issued identity that owns the
 playtest database;
 every other service that listens only on loopback or on a Unix socket; the other machines on the
