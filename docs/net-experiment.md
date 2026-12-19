@@ -350,8 +350,8 @@ client code (`crowdRoster`, `scripts/net-experiment/crowd.mjs`):
   lets a throttled sender publish. The bucket skips events and refuses no input: the limit that
   refuses its sends is `too early` (a slot more than 550 ms ahead of the server's present). It is
   not measured. The walk's line of `frames/` has its sends (`sends_n`: `accepted_n` answered without a
-  refusal, a server's internal error included, its refusals by reason, and `unanswered_n` whose
-  result was not heard by the record's end; a send whose own frame did not decode, counted in
+  refusal or a server's internal error, its refusals by reason, `internal_n` that failed with a
+  server's internal error, and `unanswered_n` whose result was not heard by the record's end; a send whose own frame did not decode, counted in
   `decode_errors`, is left out of `sends_n` and counts as unanswered), the move events the server published for it as its own subscription received them
   (`events_n`, and by kind `events_by_kind`) and B's frames of it. The flood's record waits until every send is
   answered (its call settled or its result in the walker's frames), at most the link's longest
@@ -609,12 +609,13 @@ run directory of its own, and ends with `DRY RUN ok` or `DRY RUN NOT ok` and a r
 (`dry-run.json`).
 
 - **The plan**: a calibration of 3 walks a lane at 1, 2 and 1 lanes (its decision is recorded
-  and not used: the dry run takes 2 lanes), then in each arm a press cell on `c100` at 60 Hz, a
-  walk-with-a-turn cell on `u40-120` at 30 Hz, the `held1` stall at 60 Hz, a switch-after-join
-  cell on `u40-120` at 60 Hz, an `x2.3` cell on `c100` at 60 Hz, a `tap` cell on `local` at 30 Hz
-  and a door-walk cell on `u40-120` at 60 Hz (3 walks each), a door cell on `c150` at 30 Hz and an
-  encounter cell on `local` at 60 Hz (each kind once), and a `crowd:3` cell at 60 Hz (3 walks, in
-  a slot of its own): 30 cells.
+  and not used: the dry run takes 2 lanes), then in each arm every row of the night once: a press
+  cell on `c100` at 60 Hz (3 walks), a walk-with-a-turn cell on `u40-120` at 30 Hz (4), each of
+  the five stalls at 60 Hz (2 each), a switch-after-join cell on `u40-120` at 60 Hz, an `x2.3`
+  cell on `c100` at 60 Hz, a `tap` cell on `local` at 30 Hz and a door-walk cell on `u40-120` at
+  60 Hz (3 walks each), a door cell on `c150` at 30 Hz and an encounter cell on `local` at 60 Hz
+  (each kind once), and a `crowd:1` and a `crowd:3` cell at 60 Hz (3 walks each, each in a slot
+  of its own): 45 cells.
 - **A stalled cell.** W1's switch cell is made to hang after the barrier. It must be recorded
   as `stalled` and the run must go on.
 - **A restart.** The dry run kills the runner (SIGKILL) once five counted night rows are
@@ -692,6 +693,20 @@ them refused, every one `too early`; the server published 5 to 10 move events a 
 a crowd walk was 13 to 15 KB a line, 39 to 48 KB on the cell's first line, which holds its setup,
 every frame decoded; a crowd walk's frames line was 194 to 216 KB. A crowd walk took 4.6 s of wall
 time; "Length" takes 6 s.
+
+The run of 2026-12-19 UTC on commit `d0d652d7` (the same machine, with the sidecar), with every
+row of the night, the five stalls and both crowd rows included, ended `DRY RUN ok` in 35 minutes:
+45 cells, 44 whole (the hung cell the one not whole), no failed cell, no walk off plan, 35 rows
+before the kill and 4 with `attempt` 2; counted night rows O 122, W1 119, W2 122. Each stall gave
+its 2 walks in every arm. Each `crowd:1` walk gave 14 rows (12 for `crowd:3`), with no excess
+stand-still and no recoil in any arm. The `Delta` replay was within one frame interval on all 123
+counted walks of A's page (at most 5.4 ms, on a door walk). The first run on that commit ended
+`DRY RUN NOT ok` on one check alone: in W2's encounter cell, alone in its slot with the machine
+6 % busy, both pages' frames slowed from the second counted walk on (the longest gap 25 to 40 ms,
+18 to 22 ms in every other encounter cell), and B's page took the walker's rows later than the
+runner's log of its socket shows. Its `Delta` rose to 31.5 to 35 ms while the replay stayed at
+17.4 ms, a difference of 17.6 ms, over the frame interval; the walk's `delta_replay_ok` is false.
+No game code changed between the two runs, and the same cell replayed within 0.6 ms on the second.
 The dry run's figures are a check of the machinery and are not results: a few walks a cell say
 nothing about an arm.
 

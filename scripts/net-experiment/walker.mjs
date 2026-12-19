@@ -11,6 +11,7 @@ import { ARMS } from './plan.mjs';
 import {
   decodeClientFrames,
   decodeServerFrame,
+  internalCount,
   moveCall,
   moveEvents,
   reducerResults,
@@ -416,7 +417,8 @@ async function openSocket({ url, nameOrAddress, wsProtocol, authToken, connectio
  * duration given to `flood`) and resolves, once every send is answered or the link's longest
  * delay and half the settle bound have passed, to the flood's record with each send's `dir` and
  * `seq`. A record is the sends from the call on (each timed as it entered the up lane), their
- * refusals by the error the server named, the walker's move events, and how many of its frames
+ * refusals by the error the server named, how many failed with a server's internal error
+ * (`internal_n`, not a refusal), the walker's move events, and how many of its frames
  * did not decode (`decode_errors`), which it skips. `stop()` disconnects and resolves to the
  * record from the last `burst()`, `walk()` or `flood()` on, each send's time and kind only.
  */
@@ -566,6 +568,7 @@ export async function startScriptedWalker({
         })
         .filter((x) => x.kind !== null),
       refusals: refusalCounts({ calls, results }),
+      internal_n: internalCount({ calls, results }),
       events: messages
         .flatMap((m) => moveEvents(m.messages, m.t))
         .filter((e) => e.entity_id === entityId.toString()),

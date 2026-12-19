@@ -702,6 +702,19 @@ const refusalFrame = (requestId, error) =>
     ...byteArray(bsatnString(error)),
   ]);
 
+/** wslog.mjs's REDUCER_OUTCOMES order: Ok, OkEmpty, Err, InternalError. */
+const OUTCOME_INTERNAL = 3;
+/** A server frame (no compression) of one reducer result failing `requestId` with an InternalError. */
+const internalErrorFrame = (requestId, error) =>
+  new Uint8Array([
+    0,
+    REDUCER_RESULT,
+    ...u32(requestId),
+    ...i64(1_000_000),
+    OUTCOME_INTERNAL,
+    ...bsatnString(error),
+  ]);
+
 /** A server frame (no compression) of one transaction inserting a Move East event of `entity`. */
 function moveEventFrame({ entity, seq }) {
   const row = [
@@ -853,6 +866,7 @@ test('stop() counts an undecodable sent frame and an undecodable received frame 
   assert.deepEqual(result, {
     sends: [{ at_ms: 1_000, kind: 'step' }],
     refusals: { 'a step is queued': 1 },
+    internal_n: 0,
     events: [ownMoveEvent(1, 1_120)],
     decode_errors: 2,
   });
@@ -873,9 +887,23 @@ test('stop() with every frame decodable reports its sends, refusals and events a
       { at_ms: 1_020, kind: 'step' },
     ],
     refusals: { 'a step is queued': 1 },
+    internal_n: 0,
     events: [ownMoveEvent(1, 1_120)],
     decode_errors: 0,
   });
+});
+
+test('stop() after a burst counts an InternalError result in internal_n, not as a refusal [wr261204-z1.1]', {
+  timeout: 20_000,
+}, async (t) => {
+  const { handle, send, hear } = await burstWalker(t);
+  send(1_000, moveCallFrame(7, INPUT_STEP, 1));
+  send(1_020, moveCallFrame(8, INPUT_STEP, 2));
+  hear(1_100, refusalFrame(7, 'a step is queued'));
+  hear(1_110, internalErrorFrame(8, 'a step is queued'));
+  const result = await handle.stop();
+  assert.equal(result.internal_n, 1);
+  assert.deepEqual(result.refusals, { 'a step is queued': 1 });
 });
 
 // ---------- the crowd's honest and hostile walkers ----------
@@ -1656,6 +1684,50 @@ test("a flood send with no result heard by the flood's end is counted in unanswe
     const rec = await handle.flood();
     assert.equal(rec.sends.filter((s) => s.kind === 'step').length, floodSends());
     assert.equal(rec.unanswered_n, 1);
+    assert.deepEqual(rec.refusals, { 'refused unsettled': floodSends() - 1 });
+  } finally {
+    await handle.stop();
+  }
+});
+
+/** An answer that never settles its promise; `frameOf(call)` arrives REFUSE_AFTER_MS later. */
+const heardAs = (frameOf) => (call, w) => {
+  setTimeout(() => {
+    w.socket.onmessage({ data: frameOf(call).buffer });
+  }, REFUSE_AFTER_MS);
+  return new Promise(() => {});
+};
+
+test('a flood whose every send is refused records internal_n 0 [wr261204-z1.1]', {
+  timeout: 30_000,
+}, async (t) => {
+  walkingWorld(t, { answer: heardOnly() });
+  const handle = await startScriptedWalker(hostileFakeOptions());
+  try {
+    const rec = await handle.flood();
+    assert.equal(rec.internal_n, 0);
+  } finally {
+    await handle.stop();
+  }
+});
+
+test('a flood send answered with an InternalError counts in internal_n, neither refused nor unanswered [wr261204-z1.1]', {
+  timeout: 30_000,
+}, async (t) => {
+  // The flood's second send (seq 2) fails with an InternalError; every other send is refused.
+  walkingWorld(t, {
+    answer: heardAs((call) =>
+      call.seq === 2n
+        ? internalErrorFrame(call.requestId, 'refused unsettled')
+        : refusalFrame(call.requestId, 'refused unsettled'),
+    ),
+  });
+  const handle = await startScriptedWalker(hostileFakeOptions());
+  try {
+    const rec = await handle.flood();
+    assert.equal(rec.sends.filter((s) => s.kind === 'step').length, floodSends());
+    assert.equal(rec.internal_n, 1);
+    assert.equal(rec.unanswered_n, 0);
     assert.deepEqual(rec.refusals, { 'refused unsettled': floodSends() - 1 });
   } finally {
     await handle.stop();

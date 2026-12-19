@@ -387,6 +387,7 @@ test("the hostile walker's frames line counts its published move events, in all 
     events: [ev('Move', 1), ev('Move', 2), ev('Turn', 3)],
     decode_errors: 0,
     unanswered_n: 0,
+    internal_n: 0,
   };
   const line = crowdModule.hostileLine({
     walker: 'h',
@@ -412,7 +413,14 @@ test('a hostile walker with no published event records 0 and no kinds [wr261204-
     walker: 'h',
     link: 'h20-400',
     entity_id: '7',
-    flood: { sends: [], refusals: {}, events: [], decode_errors: 0, unanswered_n: 0 },
+    flood: {
+      sends: [],
+      refusals: {},
+      events: [],
+      decode_errors: 0,
+      unanswered_n: 0,
+      internal_n: 0,
+    },
     frames_b: 0,
     missing_b: 0,
   });
@@ -420,8 +428,11 @@ test('a hostile walker with no published event records 0 and no kinds [wr261204-
   assert.deepEqual(line.events_by_kind, {});
 });
 
-/** A hostile line over a flood of `n` steps with `refusals` and `unanswered_n` unanswered sends. */
-function floodLine({ n, refusals, unanswered_n }) {
+/**
+ * A hostile line over a flood of `n` steps with `refusals`, `unanswered_n` unanswered sends and
+ * `internal_n` sends that failed with a server's internal error.
+ */
+function floodLine({ n, refusals, unanswered_n, internal_n = 0 }) {
   const flood = {
     sends: Array.from({ length: n }, (_, i) => ({
       at_ms: (i + 1) * 20,
@@ -433,6 +444,7 @@ function floodLine({ n, refusals, unanswered_n }) {
     events: [],
     decode_errors: 0,
     unanswered_n,
+    internal_n,
   };
   return crowdModule.hostileLine({
     walker: 'h',
@@ -472,6 +484,40 @@ test('an unanswered flood send counts in unanswered_n, neither accepted nor refu
   assert.equal(line.accepted_n, 1);
   assert.deepEqual(line.refusals, { 'too early': 3, 'out of tokens': 2 });
   assert.equal(line.sends_n, line.accepted_n + refusalTotal(line.refusals) + line.unanswered_n);
+});
+
+test('a hostile line carries its flood internal_n, 0 when no send failed internally [wr261204-z1.1]', () => {
+  const line = floodLine({ n: 4, refusals: {}, unanswered_n: 0, internal_n: 0 });
+  assert.equal(line.internal_n, 0);
+  assert.equal(line.accepted_n, 4);
+});
+
+test('a flood send that failed with an internal error counts in internal_n, neither accepted nor refused [wr261204-z1.1]', () => {
+  const line = floodLine({
+    n: 7,
+    refusals: { 'too early': 3, 'out of tokens': 2 },
+    unanswered_n: 0,
+    internal_n: 1,
+  });
+  assert.equal(line.internal_n, 1);
+  assert.equal(line.accepted_n, 1);
+  assert.deepEqual(line.refusals, { 'too early': 3, 'out of tokens': 2 });
+  assert.equal(
+    line.sends_n,
+    line.accepted_n + refusalTotal(line.refusals) + line.internal_n + line.unanswered_n,
+  );
+});
+
+test("a hostile line's sends are its accepted, refused, internal and unanswered sends [wr261204-z1.1]", () => {
+  const line = floodLine({ n: 9, refusals: { 'too early': 2 }, unanswered_n: 1, internal_n: 3 });
+  assert.equal(line.sends_n, 9);
+  assert.equal(line.internal_n, 3);
+  assert.equal(line.unanswered_n, 1);
+  assert.equal(line.accepted_n, 3);
+  assert.equal(
+    line.sends_n,
+    line.accepted_n + refusalTotal(line.refusals) + line.internal_n + line.unanswered_n,
+  );
 });
 
 // ---------- the dry run's crowd checks ----------

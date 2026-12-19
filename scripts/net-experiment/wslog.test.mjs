@@ -1539,6 +1539,74 @@ test('refusalCounts with nothing to count is an empty object [wr261204-z1c.3]', 
   );
 });
 
+test('internalCount counts internal results of enqueue_move and release_move calls [wr261204-z1.1]', () => {
+  const calls = [
+    decodedCall(1, 'enqueue_move'),
+    decodedCall(2, 'enqueue_move'),
+    decodedCall(3, 'release_move'),
+    decodedCall(4, 'talk'),
+  ];
+  const results = [
+    decodedResult(1, 'internal', 'a fault'),
+    decodedResult(2, 'internal', 'another fault'),
+    decodedResult(3, 'internal', 'a fault'),
+    decodedResult(4, 'internal', 'a fault'),
+  ];
+  assert.equal(wslog.internalCount({ calls, results }), 3);
+});
+
+test('internalCount leaves out ok and err results [wr261204-z1.1]', () => {
+  const calls = [1, 2, 3].map((id) => decodedCall(id, 'enqueue_move'));
+  const results = [
+    decodedResult(1, 'ok', null),
+    decodedResult(2, 'err', 'blocked'),
+    decodedResult(3, 'internal', 'a fault'),
+  ];
+  assert.equal(wslog.internalCount({ calls, results }), 1);
+});
+
+test('internalCount leaves out an internal result with no matching call [wr261204-z1.1]', () => {
+  const calls = [decodedCall(1, 'enqueue_move')];
+  const results = [
+    decodedResult(9, 'internal', 'a fault'),
+    decodedResult(1, 'internal', 'a fault'),
+  ];
+  assert.equal(wslog.internalCount({ calls, results }), 1);
+});
+
+test('internalCount counts only the reducers it is given [wr261204-z1.1]', () => {
+  const calls = [decodedCall(1, 'enqueue_move'), decodedCall(2, 'talk'), decodedCall(3, 'talk')];
+  const results = [
+    decodedResult(1, 'internal', 'a fault'),
+    decodedResult(2, 'internal', 'a fault'),
+    decodedResult(3, 'internal', 'a fault'),
+  ];
+  assert.equal(wslog.internalCount({ calls, results, reducers: ['talk'] }), 2);
+});
+
+test('internalCount with nothing to count is 0 [wr261204-z1.1]', () => {
+  assert.equal(wslog.internalCount({ calls: [], results: [] }), 0);
+  assert.equal(
+    wslog.internalCount({
+      calls: [decodedCall(1, 'enqueue_move'), decodedCall(2, 'enqueue_move')],
+      results: [decodedResult(1, 'ok', null), decodedResult(2, 'err', 'blocked')],
+    }),
+    0,
+  );
+});
+
+test('refusalCounts and internalCount split one input: err by error, internal apart [wr261204-z1.1]', () => {
+  const calls = [1, 2, 3, 4].map((id) => decodedCall(id, 'enqueue_move'));
+  const results = [
+    decodedResult(1, 'err', 'blocked'),
+    decodedResult(2, 'internal', 'blocked'),
+    decodedResult(3, 'internal', 'a fault'),
+    decodedResult(4, 'ok', null),
+  ];
+  assert.deepEqual(wslog.refusalCounts({ calls, results }), { blocked: 1 });
+  assert.equal(wslog.internalCount({ calls, results }), 2);
+});
+
 // ---------- B's downlink log, kept by the crowd cell as by the two-page cell ----------
 
 /** A character change as characterChanges gives it, of entity `id` on tile (x, 5). */

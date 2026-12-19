@@ -864,9 +864,10 @@ const cpuIds = () => Array.from({ length: availableParallelism() }, (_, i) => i)
 const fits = (lanes) => lanes * 3 <= availableParallelism() - 2;
 
 /**
- * The dry run's rows: press on an even link, turn and switch on an uneven one, one stall, each
- * door, encounter and tap row, a door or encounter cell walking each of its kinds once, and the
- * crowd with 3 jittery walkers.
+ * The dry run's rows: press on an even link, turn and switch on an uneven one, each stall at
+ * 60 Hz, each door, encounter and tap row, a door or encounter cell walking each of its kinds once,
+ * and the crowd with 1 and with 3 jittery walkers at 60 Hz: every row of the night (keep in step
+ * with nightGroups()).
  */
 function dryGroups() {
   const all = nightGroups();
@@ -876,14 +877,14 @@ function dryGroups() {
   return [
     ...pick(at('press', 'c100', 60), 3),
     ...pick(at('turn', 'u40-120', 30), 4),
-    ...pick((g) => g.part === 'stall' && g.stall === 'held1' && g.rateHz === 60, 2),
+    ...pick((g) => g.part === 'stall' && g.rateHz === 60, 2),
     ...pick(at('switch', 'u40-120', 60), 3),
     ...pick(at('x2.3', 'c100', 60), 3),
     ...pick(at('tap', 'local', 30), 3),
     ...pick(at('door-walk', 'u40-120', 60), 3),
     ...pick(at('door', 'c150', 30), DOOR_KINDS.length),
     ...pick(at('encounter', 'local', 60), ENCOUNTER_KINDS.length),
-    ...pick((g) => g.part === 'crowd' && g.jittery === 3 && g.rateHz === 60, 3),
+    ...pick((g) => g.part === 'crowd' && g.rateHz === 60, 3),
   ];
 }
 
