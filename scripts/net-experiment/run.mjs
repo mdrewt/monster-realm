@@ -108,6 +108,9 @@ if (
   throw new Error('--lanes takes a whole number of 1 or more');
 
 const iso = () => new Date().toISOString();
+/** Prometheus scrapes the host only with at least one target and every target up. */
+const scraping = (services) => services.length > 0 && services.every((s) => s.health === 'up');
+
 const readJson = (file, fallback = null) =>
   existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : fallback;
 /** Written whole or not at all: a reader never finds half a file. */
@@ -391,6 +394,7 @@ class Night {
     // Written whole or not at all: a login the kill cuts short leaves no config to trust. The
     // token is the throwaway host's, on its argv for the CLI's lifetime and never in a message.
     const part = `${this.cliConfig}.part`;
+    rmSync(part, { force: true });
     try {
       execFileSync('spacetime', ['--config-path', part, 'login', '--token', token], {
         stdio: ['ignore', 'pipe', 'pipe'],
@@ -408,12 +412,26 @@ class Night {
   }
 
   /**
-   * The lane databases the host reports: the most lanes of this call's slots or of a calibration
-   * already run, as every lane's database stays in the host's metrics.
+   * The lane databases the host reports: the most lanes of this call's slots or of any cell this
+   * run has started (a cut-short calibration included), as every lane's database stays in the
+   * host's metrics.
    */
   databases(slotList = []) {
-    const calibrated = readJson(this.path('calibration.json'))?.runs?.map((r) => r.lanes) ?? [];
-    return Math.max(1, ...slotList.map((slot) => slot.length), ...calibrated);
+    const file = this.path('cells.jsonl');
+    const started = existsSync(file)
+      ? readFileSync(file, 'utf8')
+          .split('\n')
+          .filter((l) => l.includes('"event":"start"'))
+          .map((l) => {
+            try {
+              return JSON.parse(l).lane + 1;
+            } catch {
+              return 0;
+            }
+          })
+          .filter(Number.isInteger)
+      : [];
+    return Math.max(1, ...slotList.map((slot) => slot.length), ...started);
   }
 
   /** The sidecar is a convenience: a run goes on without it. */
@@ -544,6 +562,8 @@ class Night {
 
   async hostMetrics() {
     this.hostMetricsAt = Date.now();
+    // A sidecar that stops scraping mid-night puts the runner back on a sample a minute.
+    if (this.sidecarScraping) this.sidecarScraping = scraping(await this.sidecarTargets());
     try {
       const res = await get(`http://127.0.0.1:${HOST_PORT}/v1/metrics`);
       appendFileSync(
@@ -1057,7 +1077,7 @@ async function runNight() {
     if (sidecar.sidecar_ok) {
       await sleep(20_000);
       sidecar.services = await night.sidecarTargets();
-      sidecar.sidecar_ok = sidecar.services.every((s) => s.health === 'up');
+      sidecar.sidecar_ok = scraping(sidecar.services);
     }
     night.sidecarScraping = sidecar.sidecar_ok;
     night.log(

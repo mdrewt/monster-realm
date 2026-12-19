@@ -444,7 +444,7 @@ its projection when the plan is fixed.
 | `heartbeat.json`, `progress.log` | where the run is |
 | `logs/` | each cell's output, each page's console errors, the host's module log of each cell that ended by itself, from its publish (a killed cell leaves none), the build's and the host's output |
 | `machine.jsonl` | load average, CPU and memory every 15 s, sampled by the runner |
-| `host-metrics.jsonl` | the host's `/v1/metrics` every 5 minutes while the sidecar scrapes the host, else every 60 s, fetched by the runner |
+| `host-metrics.jsonl` | the host's `/v1/metrics` every 5 minutes while the sidecar scrapes the host (its targets read at each sample), else every 60 s, fetched by the runner |
 | `cli.toml` | the runner's CLI config, logged in as the host's identity |
 | `cells/`, `specs/` | each cell's last status, its page's build stamp (`<cell>.facts.json`) and the spec it was started with |
 | `trees/`, `module.<build>.wasm` | the detached tree and cargo target of each arm not at head, and each build's server module |

@@ -485,6 +485,7 @@ async function main() {
     // earlier cell left connected to it.
     for (const page of [A, B]) {
       const { players } = await page.evaluate(inPage.readState);
+      if (!Number.isInteger(players)) throw new Error('the page reports no player count');
       if (players > 2) throw new Error(`the lane's database holds ${players} players`);
     }
 
