@@ -866,7 +866,8 @@ const fits = (lanes) => lanes * 3 <= availableParallelism() - 2;
 /**
  * The dry run's rows: press on an even link, turn and switch on an uneven one, each stall at
  * 60 Hz, each door, encounter and tap row, a door or encounter cell walking each of its kinds once,
- * and the crowd with 1 and with 3 jittery walkers at 60 Hz: every row of the night.
+ * and the crowd with 1 and with 3 jittery walkers at 60 Hz: every row of the night (keep in step
+ * with nightGroups()).
  */
 function dryGroups() {
   const all = nightGroups();
