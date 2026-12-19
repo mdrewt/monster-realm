@@ -74,9 +74,9 @@ test:
     }
     shopt -s nullglob
     door "ops node suites" 141 ops/observability/relay/*.test.mjs ops/observability/checks/stack-config-checks.test.mjs
-    door "scripts node suites" 413 scripts/*.test.mjs
+    door "scripts node suites" 531 scripts/*.test.mjs
     door "net-experiment node suites" 217 scripts/net-experiment/*.test.mjs
-    door "justfile node suite" 59 justfile.test.mjs
+    door "justfile node suite" 90 justfile.test.mjs
     guard() {
         local hook=$1 ok=$2 floor=$3 out n
         out="$(CLAUDE_PROJECT_DIR="$PWD" node "$hook" --selftest 2>&1)" || { echo "$out" >&2; exit 1; }
@@ -369,10 +369,25 @@ module-definition:
 # numbers of an existing one in line with the module just published. It refuses every caller but
 # the identity that first published the database, and the recipe then exits non-zero.
 # The build is the `open_join` build: `--build-options` hands cargo the feature on a
-# `--module-path` publish.
+# `--module-path` publish. STDB_SERVER (default `local`) names the server on both calls: a loopback
+# one is published to as the identity that host issued, and a database another identity owns is
+# refused naming it, with no retry and no delete.
 publish:
-    spacetime publish --module-path server-module --build-options="--features open_join" {{db}}
-    spacetime call {{db}} sync_content
+    #!/usr/bin/env bash
+    set -euo pipefail
+    server="${STDB_SERVER:-local}"
+    db="{{db}}"
+    # A loopback server is published to as the identity that host issued (one CLI config per host,
+    # scripts/local-host-login.mjs); any other server stays on the operator's login.
+    cfg="$(node scripts/local-host-login.mjs "$server")"
+    if [ -n "$cfg" ]; then export XDG_CONFIG_HOME="$cfg"; fi
+    out="$(mktemp)"
+    trap 'rm -f "$out"' EXIT
+    if ! spacetime publish -s "$server" --module-path server-module --build-options="--features open_join" "$db" 2>&1 | tee "$out"; then
+        node scripts/local-host-login.mjs --owner-refusal "$db" "$server" < "$out" >&2 || true
+        exit 1
+    fi
+    spacetime call -s "$server" "$db" sync_content
 
 # Playwright multi-client e2e (both projects) against a running spacetime. `args` go to
 # Playwright: each of CI's e2e-shard jobs runs one `--shard=i/N`.
@@ -387,7 +402,8 @@ e2e *args: wasm
 # every spec that calls a dev reducer. Exits non-zero naming each failed shard and its log; a
 # shard that passed no test counts as failed, because `--shard` lets an empty shard exit 0.
 # MR_E2E_SHARDS defaults to 8; README "Running the e2e suite locally" has the measurements and
-# the budget rule.
+# the budget rule. A loopback server is logged in to once, before the shards start, so the
+# shards' globalSetups find the host's identity already in its per-host config.
 e2e-shards: wasm
     #!/usr/bin/env bash
     set -euo pipefail
@@ -397,6 +413,11 @@ e2e-shards: wasm
     cargo build -p monster-realm-module --release --target wasm32-unknown-unknown --features dev_reducers
     MR_DEV_MODULE_WASM="$(realpath "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release/monster_realm_module.wasm")"
     export MR_DEV_MODULE_WASM
+    server="${STDB_SERVER:-local}"
+    # A loopback server is published to as the identity that host issued (one CLI config per host,
+    # scripts/local-host-login.mjs); any other server stays on the operator's login.
+    cfg="$(node scripts/local-host-login.mjs "$server")"
+    if [ -n "$cfg" ]; then export XDG_CONFIG_HOME="$cfg"; fi
     cd client
     out=test-results/shards
     mkdir -p "$out"
@@ -592,9 +613,23 @@ mutate-server shard="":
     cat mutants.out/missed.txt
 
 # Republish over live data with a bumped CONTENT_VERSION and assert data survives + re-seeds.
-# Needs a running SpacetimeDB; isolated DB name.
+# Needs a running SpacetimeDB; isolated DB name. A database another identity owns is refused
+# naming it.
 smoke-republish:
-    bash scripts/smoke-republish.sh "${STDB_SERVER:-http://127.0.0.1:3000}" "${MR_SMOKE_DB:-monster-realm-smoke}"
+    #!/usr/bin/env bash
+    set -euo pipefail
+    server="${STDB_SERVER:-http://127.0.0.1:3000}"
+    db="${MR_SMOKE_DB:-monster-realm-smoke}"
+    # A loopback server is published to as the identity that host issued (one CLI config per host,
+    # scripts/local-host-login.mjs); any other server stays on the operator's login.
+    cfg="$(node scripts/local-host-login.mjs "$server")"
+    if [ -n "$cfg" ]; then export XDG_CONFIG_HOME="$cfg"; fi
+    out="$(mktemp)"
+    trap 'rm -f "$out"' EXIT
+    if ! bash scripts/smoke-republish.sh "$server" "$db" 2>&1 | tee "$out"; then
+        node scripts/local-host-login.mjs --owner-refusal "$db" "$server" < "$out" >&2 || true
+        exit 1
+    fi
 
 # The load driver for a few seconds: one level of 20 bots against the database MR_LOAD_DB (default
 # monster-realm-load, kept apart from the dev database), which must already hold a published
@@ -633,12 +668,23 @@ load-host:
         127.0.0.1|localhost|\[::1\]) ;;
         *) if [ "${MR_LOAD_ALLOW_REMOTE:-}" != "1" ]; then echo "load-host: refusing to publish a dev build to non-loopback '$server' (set MR_LOAD_ALLOW_REMOTE=1 to allow)" >&2; exit 1; fi ;;
     esac
+    # A loopback server is published to as the identity that host issued (one CLI config per host,
+    # scripts/local-host-login.mjs); any other server stays on the operator's login.
+    cfg="$(node scripts/local-host-login.mjs "$server")"
+    if [ -n "$cfg" ]; then export XDG_CONFIG_HOME="$cfg"; fi
     target_dir="${CARGO_TARGET_DIR:-target}/load-host"
     cargo build -p monster-realm-module --release --target wasm32-unknown-unknown --features load_test_zones --target-dir "$target_dir"
-    spacetime publish -s "$server" --bin-path "$target_dir/wasm32-unknown-unknown/release/monster_realm_module.wasm" --delete-data -y "$db"
+    out="$(mktemp)"
+    trap 'rm -f "$out"' EXIT
+    if ! spacetime publish -s "$server" --bin-path "$target_dir/wasm32-unknown-unknown/release/monster_realm_module.wasm" --delete-data -y "$db" 2>&1 | tee "$out"; then
+        node scripts/local-host-login.mjs --owner-refusal "$db" "$server" < "$out" >&2 || true
+        exit 1
+    fi
 
 # ---- local playtest ops (need a live SpacetimeDB; docs/runbooks/playtest-ops.md) ----
 # Env: STDB_SERVER (default http://127.0.0.1:3000), MR_PLAYTEST_DB (default monster-realm-playtest).
+# On a loopback server each recipe runs as the identity that host issued, kept in one CLI config
+# per host (scripts/local-host-login.mjs); the playtest database's owner is that identity.
 
 # Fail fast when no SpacetimeDB answers. `server ping` resolves nicknames the same way
 # `publish -s` does but exits 0 on any HTTP reply, so match its "Server is online" line;
@@ -667,9 +713,20 @@ playtest-up: wasm
         echo "playtest-up: refusing to publish to the dev-default DB 'monster-realm' — set MR_PLAYTEST_DB to an isolated name" >&2
         exit 1
     fi
+    server="$STDB_SERVER"
+    # The preflight needs no identity, so a stopped host gets its guidance before any login.
     just playtest-preflight
+    # A loopback server is published to as the identity that host issued (one CLI config per host,
+    # scripts/local-host-login.mjs); any other server stays on the operator's login.
+    cfg="$(node scripts/local-host-login.mjs "$server")"
+    if [ -n "$cfg" ]; then export XDG_CONFIG_HOME="$cfg"; fi
     spacetime build --module-path server-module --features open_join
-    spacetime publish -s "$STDB_SERVER" --module-path server-module --build-options="--features open_join" -y "$MR_PLAYTEST_DB"
+    out="$(mktemp)"
+    trap 'rm -f "$out"' EXIT
+    if ! spacetime publish -s "$STDB_SERVER" --module-path server-module --build-options="--features open_join" -y "$MR_PLAYTEST_DB" 2>&1 | tee "$out"; then
+        node scripts/local-host-login.mjs --owner-refusal "$MR_PLAYTEST_DB" "$STDB_SERVER" < "$out" >&2 || true
+        exit 1
+    fi
     if ! SYNC_OUT=$(spacetime call -s "$STDB_SERVER" "$MR_PLAYTEST_DB" sync_content 2>&1); then
         echo "playtest-up: sync_content call exited non-zero: $SYNC_OUT" >&2
         exit 1
@@ -700,6 +757,13 @@ playtest-down:
 
 # Prove the published playtest module exposes no dev reducers (describe --json).
 playtest-verify-release:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    server="${STDB_SERVER:-http://127.0.0.1:3000}"
+    # A loopback server is read as the identity that host issued (one CLI config per host,
+    # scripts/local-host-login.mjs); any other server stays on the operator's login.
+    cfg="$(node scripts/local-host-login.mjs "$server")"
+    if [ -n "$cfg" ]; then export XDG_CONFIG_HOME="$cfg"; fi
     node scripts/verify-release-reducers.mjs
 
 # Prove the built client/dist carries no DEV debug hooks and that its shell-config.js, and no
@@ -718,8 +782,19 @@ playtest-wipe:
         echo "playtest-wipe: refusing to wipe the dev-default DB 'monster-realm' — set MR_PLAYTEST_DB to an isolated name" >&2
         exit 1
     fi
+    server="$STDB_SERVER"
+    # The preflight needs no identity, so a stopped host gets its guidance before any login.
     just playtest-preflight
-    spacetime publish -s "$STDB_SERVER" --module-path server-module --build-options="--features open_join" --delete-data -y "$MR_PLAYTEST_DB"
+    # A loopback server is published to as the identity that host issued (one CLI config per host,
+    # scripts/local-host-login.mjs); any other server stays on the operator's login.
+    cfg="$(node scripts/local-host-login.mjs "$server")"
+    if [ -n "$cfg" ]; then export XDG_CONFIG_HOME="$cfg"; fi
+    out="$(mktemp)"
+    trap 'rm -f "$out"' EXIT
+    if ! spacetime publish -s "$STDB_SERVER" --module-path server-module --build-options="--features open_join" --delete-data -y "$MR_PLAYTEST_DB" 2>&1 | tee "$out"; then
+        node scripts/local-host-login.mjs --owner-refusal "$MR_PLAYTEST_DB" "$STDB_SERVER" < "$out" >&2 || true
+        exit 1
+    fi
     if ! SYNC_OUT=$(spacetime call -s "$STDB_SERVER" "$MR_PLAYTEST_DB" sync_content 2>&1); then
         echo "playtest-wipe: sync_content call exited non-zero: $SYNC_OUT" >&2
         exit 1
@@ -742,4 +817,9 @@ playtest-report:
     set -euo pipefail
     export STDB_SERVER="${STDB_SERVER:-http://127.0.0.1:3000}"
     export MR_PLAYTEST_DB="${MR_PLAYTEST_DB:-monster-realm-playtest}"
+    server="$STDB_SERVER"
+    # A loopback server is read as the identity that host issued (one CLI config per host,
+    # scripts/local-host-login.mjs); any other server stays on the operator's login.
+    cfg="$(node scripts/local-host-login.mjs "$server")"
+    if [ -n "$cfg" ]; then export XDG_CONFIG_HOME="$cfg"; fi
     node scripts/playtest-report.mjs

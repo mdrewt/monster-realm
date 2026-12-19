@@ -357,8 +357,10 @@ its projection when the plan is fixed.
   taken port stops the start, so the runner never attaches to a host it did not start. The
   runner logs in to it with an identity the host issues, in its own CLI config
   (`cli.toml` in the run directory), so the lane databases have one owner across restarts and no
-  publish depends on the operator's `spacetime login` or the login service. The login is written
-  whole or not at all, and the token is on the CLI's command line only while it runs. A calibration that was interrupted
+  publish depends on the operator's `spacetime login` or the login service. It logs in through
+  the shared helper `scripts/local-host-login.mjs`: a held token the host still accepts is kept,
+  the login is written whole or not at all, and the token is on the CLI's command line only while
+  it runs. A calibration that was interrupted
   is run again whole. Lane i's vite server is on port
   5470 + i.
 - **Slots.** The night's cells are listed group by group (a group is a row, a link and a
@@ -445,7 +447,7 @@ its projection when the plan is fixed.
 | `logs/` | each cell's output, each page's console errors, the host's module log of each cell that ended by itself, from its publish (a killed cell leaves none), the build's and the host's output |
 | `machine.jsonl` | load average, CPU and memory every 15 s, sampled by the runner |
 | `host-metrics.jsonl` | the host's `/v1/metrics` every 5 minutes while the sidecar scrapes the host (its targets read at each sample), else every 60 s, fetched by the runner |
-| `cli.toml` | the runner's CLI config, logged in as the host's identity |
+| `cli.toml` | the runner's CLI config, logged in as the host's identity (`scripts/local-host-login.mjs`) |
 | `cells/`, `specs/` | each cell's last status, its page's build stamp (`<cell>.facts.json`) and the spec it was started with |
 | `trees/`, `module.<build>.wasm` | the detached tree and cargo target of each arm not at head, and each build's server module |
 | `prometheus/` | the host's series and the machine's load, memory, CPU and pressure series from Prometheus, an hour a file, exported at the end of a night when the sidecar came up |

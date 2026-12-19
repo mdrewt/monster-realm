@@ -3709,3 +3709,49 @@ one 55-test file left out, above a floor of 251), so a floor tracks the count.
 
 **Rules out.** An exact or minimum count of test files per door; a floor left below the suite's
 pass count.
+
+## Local runs own loopback databases with an identity the host issued, never the operator's cloud login
+
+**Decision.** Every local run that publishes to or reads as the owner of a loopback SpacetimeDB
+host (`local`, or an http(s) URL on 127.0.0.1, localhost or [::1]) does so as an identity that host
+issued: the `justfile` recipes, the e2e `globalSetup` and `just e2e-shards`, the account-e2e eval
+and the overnight runner log in through `scripts/local-host-login.mjs`. It keeps one CLI config per
+host and port, `${XDG_STATE_HOME:-~/.local/state}/monster-realm/<host>_<port>/spacetime/cli.toml`,
+shared by every worktree (the eval and the runner keep theirs in their run directory). It keeps a
+token the host still accepts; it mints one with `POST /v1/identity` when there is no config, or
+when the host refuses the held token (401); on any other answer it refuses, naming the `cli.toml`
+to delete to start over. A `localhost` URL is keyed and asked as 127.0.0.1, so the token and its
+config name one host. A loopback host named without a scheme (`127.0.0.1:3000`, or with a path)
+is refused with the advice to name it `local` or by URL. It stores the token with `spacetime
+--config-path <part> login --token <token>`, the CLI running under umask 077, and writes the
+config whole or not at all: every config is a 0600 file, and for every caller the helper makes the config's own
+directory 0700 (the per-host directory; the eval's `spacetime-cli` directory; for the runner, its
+whole run directory) and refuses a directory another uid owns. Callers of one config take turns
+through a lock file beside it; a waiter breaks a stale lock (its holder dead, or over a minute old)
+only while holding the lock's break mutex, and only if the lock is still the one it judged stale.
+The recipes and `globalSetup` hand the config to `spacetime` as `XDG_CONFIG_HOME`, not
+`--config-path`, so every child process of a recipe sees the per-host home as its
+`XDG_CONFIG_HOME`. `globalSetup` sets it in its own process, so everything Playwright starts after
+it inherits it too: the workers, the browsers they launch and every process the specs start (the
+vite web server, which Playwright starts before `globalSetup`, does not). A publish to a database another identity
+owns fails naming the database. A non-loopback server stays on the operator's login. The operator
+ruled on 2026-12-18 that local runs must not depend on SpacetimeDB's cloud services.
+
+**Why.** That day a fresh local host refused the token `spacetime login` had saved (`Invalid
+token: InvalidSignature`): the cloud's signing keys had rotated, and every local publish under the
+default config failed. A host-issued identity depends on nothing but the host. One identity per
+host, not per worktree, because worktrees and the eight e2e shards share one host, and a database
+belongs to the identity that first published it. `XDG_CONFIG_HOME` rather than `--config-path`
+because the `spacetime` calls stay as the specs and runbooks name them, none naming a config; the
+side effect, accepted, is that a tool a recipe runs which reads a config under
+`XDG_CONFIG_HOME` (git's `git/config`, for one) does not find the operator's there. The token on
+argv is accepted: while the CLI runs (well under a second), any local account able to list
+processes can read it, and it owns the playtest database on the shared host; this is a
+single-operator development machine, and the token is a loopback host's, valid nowhere else.
+
+**Rules out.** The operator's `spacetime login` (the CLI's default config) for a loopback host;
+minting a new identity and publishing again when a publish is refused as not the owner; deleting
+a database's data to recover from that refusal; re-minting on an unclear answer to the token check;
+the CLI's `login --server-issued-login <server>` (CLI 2.16.1), which mints from the host itself
+with no token on argv, because its `--help` does not list it, and an option the CLI does not
+document is not an interface to build on.
