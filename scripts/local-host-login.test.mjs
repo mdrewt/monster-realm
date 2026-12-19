@@ -4,7 +4,7 @@
 // Everything runs against an in-process stub host and a recording `spacetime` stand-in on PATH.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import {
+import fsModule, {
   accessSync,
   chmodSync,
   existsSync,
@@ -13,12 +13,14 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { createServer } from 'node:http';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join, relative } from 'node:path';
 import { after, before, test } from 'node:test';
@@ -870,6 +872,135 @@ test('[rb-166.1] a lock judged stale but taken by a live holder before the break
     await p.catch(() => {});
   }
 });
+
+// Wraps node:fs `openSync` and `rmSync` (live in the helper's named imports after
+// syncBuiltinESMExports): `onBreakCreate` runs once, just before the break mutex is created
+// exclusively; `onBreakRemove` once, just before it is first removed. Returns the restorer.
+function hookBreakMutex(configPath, { onBreakCreate = () => {}, onBreakRemove = () => {} }) {
+  const realOpen = fsModule.openSync;
+  const realRm = fsModule.rmSync;
+  const mutex = breakFile(configPath);
+  let created = false;
+  let removed = false;
+  fsModule.openSync = (path, flags, ...rest) => {
+    if (!created && path === mutex && flags === 'wx') {
+      created = true;
+      onBreakCreate();
+    }
+    return realOpen(path, flags, ...rest);
+  };
+  fsModule.rmSync = (path, ...rest) => {
+    if (!removed && path === mutex) {
+      removed = true;
+      onBreakRemove();
+    }
+    return realRm(path, ...rest);
+  };
+  syncBuiltinESMExports();
+  return () => {
+    fsModule.openSync = realOpen;
+    fsModule.rmSync = realRm;
+    syncBuiltinESMExports();
+  };
+}
+
+const lockState = (lock) => {
+  if (!existsSync(lock)) return null;
+  const st = statSync(lock);
+  return { ino: st.ino, mtimeMs: st.mtimeMs, text: readFileSync(lock, 'utf8') };
+};
+
+test('[rb-166.1] a lock a live process takes over between the stale judgement and the break is not removed by the break', async () => {
+  const { configPath } = fresh();
+  const lock = `${configPath}.lock`;
+  writeLock(lock, await deadPid());
+  // Inside the window with no await: pid 1 (always alive) rewrites the lock in place, newer mtime.
+  const restore = hookBreakMutex(configPath, {
+    onBreakCreate: () => {
+      writeLock(lock, 1);
+      const at = Date.now() / 1000 + 10;
+      utimesSync(lock, at, at);
+    },
+  });
+  let settled = false;
+  let p;
+  try {
+    p = localHostLogin({ server: url, configPath }).finally(() => {
+      settled = true;
+    });
+    await sleep(500);
+    assert.equal(settled, false, 'the login waited on the live holder');
+    assert.equal(mints().length, 0, 'nothing was minted while the live holder held the lock');
+    assert.equal(textOrNull(lock), '1', "the live holder's lock was not broken");
+    rmSync(lock);
+    const r = await p;
+    assert.deepEqual(r, { configPath, minted: true });
+    assert.equal(existsSync(breakFile(configPath)), false, 'the break mutex is gone');
+  } finally {
+    restore();
+    rmSync(lock, { force: true });
+    await p?.catch(() => {});
+  }
+});
+
+// Each part of the judged state alone: the lock stays stale, so only that break pass must spare it.
+for (const [label, change] of [
+  [
+    'inode (replaced by a copy)',
+    ({ lock, text, at }) => {
+      const copy = `${lock}.copy`;
+      writeFileSync(copy, text);
+      utimesSync(copy, at, at);
+      renameSync(copy, lock);
+    },
+  ],
+  [
+    'mtime',
+    ({ lock, at }) => {
+      utimesSync(lock, at + 5, at + 5);
+    },
+  ],
+  [
+    'text (another dead pid)',
+    ({ lock, at, otherDead }) => {
+      writeFileSync(lock, String(otherDead));
+      utimesSync(lock, at, at);
+    },
+  ],
+]) {
+  test(`[rb-166.1] a stale lock whose ${label} alone changes between the stale judgement and the break survives that break`, async () => {
+    const { configPath } = fresh();
+    const lock = `${configPath}.lock`;
+    const dead = await deadPid();
+    const otherDead = await deadPid();
+    assert.notEqual(otherDead, dead);
+    // Whole seconds, so a restored mtime is exact.
+    const at = Math.floor(Date.now() / 1000) - 5;
+    writeLock(lock, dead);
+    utimesSync(lock, at, at);
+    const before = lockState(lock);
+    let changed = null;
+    let afterBreak;
+    const restore = hookBreakMutex(configPath, {
+      onBreakCreate: () => {
+        change({ lock, text: String(dead), at, otherDead });
+        changed = lockState(lock);
+      },
+      onBreakRemove: () => {
+        afterBreak = lockState(lock);
+      },
+    });
+    try {
+      const r = await localHostLogin({ server: url, configPath });
+      assert.deepEqual(r, { configPath, minted: true });
+      assert.notEqual(changed, null, 'the lock was changed before the break');
+      assert.notDeepEqual(changed, before, 'the change took effect');
+      assert.deepEqual(afterBreak, changed, 'the changed lock survived the first break pass');
+    } finally {
+      restore();
+    }
+  });
+}
 
 // Positive control: the mutex only guards breaking a stale lock; a free lock is taken at once.
 test('[rb-166.1] a break mutex held by a live process does not hold up a login when no lock exists', async () => {
