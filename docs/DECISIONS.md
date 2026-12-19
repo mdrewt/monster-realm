@@ -2693,12 +2693,21 @@ hold it: `ARCHITECTURE.md` "Client", Connection and store.
 **Decision.** The CI `e2e` job judges each shard by its highest attempt and lists every test that
 passed only on a rerun: `unexpected` on a lower attempt and `expected` on the highest. Beside them
 it lists every test that passed on its highest attempt after repeating its setup there, each
-repeated setup listed with its failed check. One test repeats its setup: np-a.9's held walk (the
-remote-walk test with a step every other tick) sets up its held walk at most three times in all (at
-most two repeats), never its assertions. When a held walk's stream fails one of its stream checks
-(`PRECONDITION:` or `INCONCLUSIVE:`), the test records the failed check, walks the walker back
-unheld and holds a new walk; when three held walks fail, it fails with a message that begins
-`SETUP:`. The FIXTURE checks run on every held walk and every walk back; the drawing checks run
+repeated setup listed with its failed check and the walk's held steps as the server dated them.
+One test repeats its setup: np-a.9's held walk (the remote-walk test with a step every other tick)
+sets up its held walk at most three times in all (at most two repeats), never its assertions. When
+a held walk's stream fails one of its stream checks (`PRECONDITION:` or `INCONCLUSIVE:`), the test
+repeats the setup only if a held step reached the server late: 200 ms or more after the tick that
+wrote the walker's Idle row, or with its lateness not measured (`≤50`, `?`). For the checks that
+name the gap they fail on (a step that missed two ticks, two changes on consecutive ticks), the
+late step must be on a tile that check names; for the checks that name none (the Idle-row count,
+the two median checks, the inconclusive check), anywhere in the walk. It then records the failed
+check with the held steps, walks the walker back unheld and holds a new walk; when three held walks
+fail, it fails with a message that begins `SETUP:`. A failed check that no late step explains fails
+the test at once with a message that begins `STREAM:`, with the held steps and the records of any
+earlier repeated setups. The rule's limit: under load a late step on the named tiles, or anywhere
+for a check that names none, still excuses a check, so a fault that coincides with one is
+repeated. The FIXTURE checks run on every held walk and every walk back; the drawing checks run
 once, on the first stream that meets every stream check. A failure of either fails the test at
 once. Each list goes to a table in the run's step summary, complete and on a failing run
 too, and to one annotation per test. The listing changes no verdict: a green highest attempt still
@@ -2720,7 +2729,11 @@ after a release that crosses the browser and the Playwright process, and a loade
 now and then delays that path past the tick, a delay no player's client has. Repeating only the
 setup keeps that runner delay from failing a run, while the drawing is asserted once, so a product
 fault in what the watcher draws stays red, and every repeat stays visible beside the rerun-passed
-tests.
+tests. Every recorded stream failure had a held step that reached the server more than 200 ms
+after its tick, and in each of the 8 recorded failures of a step missing two ticks the late step was on
+the tile that ended the failing gap. Passing runs under load had late steps too, so a repeat needs
+a late step where the failed check looks: an intermittent server- or store-side fault with every
+held step on time fails at once rather than passing as runner noise.
 
 **Rules out.** Failing the `e2e` job for a test that passed on a rerun; a silent repeat of any
 assertion, or of a setup the job does not list; a flake entry that outlives its merged fix; a second

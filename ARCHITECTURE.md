@@ -2566,8 +2566,9 @@ prints a `rerun-passed:` line and one `::warning` annotation for each such test.
 table of them to `$GITHUB_STEP_SUMMARY`, or "No e2e test passed only on a rerun." when there are
 none, on a failing run too. A lower attempt with no readable `e2e.json` gets a `rerun-unreadable:`
 line. A test `expected` on its shard's highest attempt whose result there carries `setup-repeated`
-annotations (one per setup it repeated, each describing the failed check) gets a `setup-repeated:`
-line with the count of failed setups and one `::warning` annotation naming each failed setup; only
+annotations (one per setup it repeated, each describing the failed check and the walk's held steps)
+gets a `setup-repeated:` line with the count of failed setups and one `::warning` per test, naming
+each failed setup; only
 the highest attempt's annotations are read. The script appends a second table of them to
 `$GITHUB_STEP_SUMMARY`, one row per test with its failed setups, after the rerun section, on a
 failing run too, and only when a test is listed. The listing changes no verdict: a green highest
