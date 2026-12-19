@@ -1,6 +1,9 @@
 // The e2e global setup refuses a dev_reducers publish to a non-loopback server or
 // to the playtest database, before any `spacetime publish` runs.
 import { execSync } from 'node:child_process';
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { delimiter, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import globalSetup, { assertDevPublishTarget } from '../e2e/global-setup';
 
@@ -247,12 +250,135 @@ describe('globalSetup on a loopback host', () => {
     expect(process.env.XDG_CONFIG_HOME).toBe('/operator/xdg');
   });
 
-  it('[rb-166.5] a publish refused by the database owner fails naming the database, with no retry', () => {
+  it.each([
+    '127.0.0.1',
+    '127.0.0.1:3000',
+    'LOCALHOST',
+    'localhost:3000/',
+  ])('[rb-166.3] refuses the bare loopback server %s with the advice to name it local or by URL, before any command', (server) => {
+    process.env.MR_DEV_MODULE_WASM = DEV_WASM;
+    process.env.STDB_SERVER = server;
+    fakeExec();
+    const message = refusal(() => globalSetup());
+    expect(message).toMatch(/\blocal\b/);
+    expect(message).toContain('http://');
+    expect(execSync).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    '127.0.0.1:3000',
+    'LOCALHOST',
+    '127.0.0.1',
+    'localhost:3000/',
+  ])('[rb-166.3] refuses the bare loopback server %s for a non-dev publish too, before any command', (server) => {
+    process.env.STDB_SERVER = server;
+    fakeExec();
+    const message = refusal(() => globalSetup());
+    expect(message).toMatch(/\blocal\b/);
+    expect(message).toContain('http://');
+    expect(execSync).not.toHaveBeenCalled();
+  });
+
+  it('[rb-166.3] an empty answer from the login helper is refused before any publish', () => {
+    process.env.STDB_SERVER = LOOPBACK;
+    vi.mocked(execSync).mockImplementation(((command: string) =>
+      command.includes('local-host-login.mjs')
+        ? '\n'
+        : 'published\n') as unknown as typeof execSync);
+    refusal(() => globalSetup());
+    expect(execSync).toHaveBeenCalledTimes(1);
+    expect(commands().filter((c) => c.includes('spacetime publish'))).toEqual([]);
+  });
+
+  it('[rb-166.3] a published module output reaches stdout once', () => {
+    process.env.STDB_SERVER = LOOPBACK;
+    const mark = 'rb166-publish-output-mark';
+    // A child's stdout: inherited, it reaches this process's stdout; piped, it is returned.
+    fakeExec((command) => {
+      const options = vi.mocked(execSync).mock.calls.find((c) => String(c[0]) === command)?.[1];
+      if (stdoutOf(options) === 'inherit') {
+        process.stdout.write(`${mark}\n`);
+        return null as unknown as string;
+      }
+      return `${mark}\n`;
+    });
+    const written: string[] = [];
+    const spy = vi.spyOn(process.stdout, 'write').mockImplementation(((chunk: unknown) => {
+      written.push(String(chunk));
+      return true;
+    }) as typeof process.stdout.write);
+    try {
+      globalSetup();
+    } finally {
+      spy.mockRestore();
+    }
+    expect(written.join('').split(mark).length - 1).toBe(1);
+  });
+});
+
+// What a child's stdout is under these execSync options: `inherit`, `pipe` (the default), ...
+function stdoutOf(options: unknown): unknown {
+  const stdio = (options as { stdio?: unknown } | undefined)?.stdio ?? 'pipe';
+  return Array.isArray(stdio) ? (stdio[1] ?? 'pipe') : stdio;
+}
+
+// The publish runs for real against a stand-in `spacetime` first on PATH, which prints
+// $MR_FAKE_PUBLISH_OUT on stderr and exits $MR_FAKE_PUBLISH_EXIT; the login helper is answered
+// with the host's home. TMPDIR is a scratch directory.
+describe('globalSetup publishing through a stand-in spacetime', () => {
+  const SAVED = ['PATH', 'TMPDIR', 'MR_FAKE_PUBLISH_OUT', 'MR_FAKE_PUBLISH_EXIT'] as const;
+  let kept: Record<string, string | undefined> = {};
+  let scratch = '';
+  let tmp = '';
+
+  beforeEach(async () => {
+    kept = {};
+    for (const name of SAVED) kept[name] = process.env[name];
+    scratch = mkdtempSync(join(tmpdir(), 'rb166-setup-'));
+    const bin = join(scratch, 'bin');
+    tmp = join(scratch, 'tmp');
+    mkdirSync(bin);
+    mkdirSync(tmp);
+    const fake = join(bin, 'spacetime');
+    writeFileSync(
+      fake,
+      '#!/bin/sh\nprintf \'%s\\n\' "$MR_FAKE_PUBLISH_OUT" >&2\nexit "${MR_FAKE_PUBLISH_EXIT:-0}"\n',
+    );
+    chmodSync(fake, 0o755);
+    process.env.PATH = `${bin}${delimiter}${process.env.PATH ?? ''}`;
+    process.env.TMPDIR = tmp;
     process.env.STDB_SERVER = LOOPBACK;
     process.env.VITE_STDB_DB = 'rb166-owned-db';
-    fakeExec(() => {
-      throw Object.assign(new Error('Command failed'), { status: 1, stdout: `${OWNER_REFUSAL}\n` });
-    });
+    const actual = await vi.importActual<typeof import('node:child_process')>('node:child_process');
+    type Options = Parameters<typeof actual.execSync>[1];
+    vi.mocked(execSync).mockImplementation(((command: string, options?: Options) =>
+      command.includes('local-host-login.mjs')
+        ? `${HOST_HOME}\n`
+        : actual.execSync(command, options)) as unknown as typeof execSync);
+  });
+
+  afterEach(() => {
+    for (const name of SAVED) {
+      const value = kept[name];
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    rmSync(scratch, { recursive: true, force: true });
+  });
+
+  const publishOptions = (): unknown =>
+    vi.mocked(execSync).mock.calls.find((c) => !String(c[0]).includes('local-host-login.mjs'))?.[1];
+
+  it('[rb-166.3] streams the publish output: the publish child writes to the inherited stdout', () => {
+    process.env.MR_FAKE_PUBLISH_OUT = 'Build finished.';
+    process.env.MR_FAKE_PUBLISH_EXIT = '0';
+    globalSetup();
+    expect(stdoutOf(publishOptions())).toBe('inherit');
+  });
+
+  it('[rb-166.5] a publish refused by the database owner fails naming the database, with no retry', () => {
+    process.env.MR_FAKE_PUBLISH_OUT = OWNER_REFUSAL;
+    process.env.MR_FAKE_PUBLISH_EXIT = '1';
     const message = refusal(() => globalSetup());
     expect(message).toContain('rb166-owned-db');
     expect(message).toContain('has another owner');
@@ -260,15 +386,21 @@ describe('globalSetup on a loopback host', () => {
   });
 
   it('[rb-166.5] a publish failing for another reason is not reported as another owner', () => {
-    process.env.STDB_SERVER = LOOPBACK;
-    process.env.VITE_STDB_DB = 'rb166-owned-db';
-    fakeExec(() => {
-      throw Object.assign(new Error('Command failed'), {
-        status: 1,
-        stdout: 'Error: error sending request for url (http://127.0.0.1:3000/v1/database)\n',
-      });
-    });
+    process.env.MR_FAKE_PUBLISH_OUT =
+      'Error: error sending request for url (http://127.0.0.1:3000/v1/database)';
+    process.env.MR_FAKE_PUBLISH_EXIT = '1';
     expect(refusal(() => globalSetup())).not.toContain('has another owner');
     expect(execSync).toHaveBeenCalledTimes(2);
+  });
+
+  it('[rb-166.3] the captured publish output leaves no file behind, published or refused', () => {
+    process.env.MR_FAKE_PUBLISH_OUT = 'Build finished.';
+    process.env.MR_FAKE_PUBLISH_EXIT = '0';
+    globalSetup();
+    expect(readdirSync(tmp)).toEqual([]);
+    process.env.MR_FAKE_PUBLISH_OUT = OWNER_REFUSAL;
+    process.env.MR_FAKE_PUBLISH_EXIT = '1';
+    refusal(() => globalSetup());
+    expect(readdirSync(tmp)).toEqual([]);
   });
 });

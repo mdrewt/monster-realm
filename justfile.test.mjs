@@ -38,6 +38,11 @@ const LOAD_DB = 'monster-realm-load-zones-rb166';
 const SMOKE_DB = 'rb166-smoke-sentinel';
 const OWNER_WORDS = 'has another owner';
 
+// The per-process part file a login writes, `<config>.<pid>.part`, with its pid read as PID: the
+// helper is a child process whose pid the test cannot know.
+const PID = 'PID';
+const partOf = (arg) => arg.replace(/(cli\.toml)\.[1-9][0-9]*\.part$/, `$1.${PID}.part`);
+
 // One record per invocation in $MR_FAKE_LOG: the tool, `cfg=<XDG_CONFIG_HOME>`, then each
 // argument, tab-separated.
 const recordLine = (tool) => [
@@ -50,7 +55,8 @@ const recordLine = (tool) => [
 // The `spacetime` stand-in. It dispatches past a leading `--config-path X`; `login --token T`
 // writes the token line to that path (else under $XDG_CONFIG_HOME); `publish` refuses as the CLI
 // does for a database another identity owns when MR_FAKE_PUBLISH_REFUSE=1, else exits
-// $MR_FAKE_PUBLISH_EXIT; `server ping` answers online; a refused `call` prints the CLI's refusal;
+// $MR_FAKE_PUBLISH_EXIT; `server ping` answers online (unreachable when MR_FAKE_PING_DOWN=1); a
+// refused `call` prints the CLI's refusal;
 // `describe`/`sql` exit $MR_FAKE_DESCRIBE_EXIT (default 1, which ends the playtest recipes there).
 const STAND_IN = [
   '#!/bin/sh',
@@ -73,6 +79,9 @@ const STAND_IN = [
   '    exit "${MR_FAKE_PUBLISH_EXIT:-0}" ;;',
   '  build) exit 0 ;;',
   '  server)',
+  '    if [ "$2" = ping ] && [ "${MR_FAKE_PING_DOWN:-0}" = 1 ]; then',
+  '      echo "Error: error sending request: connection refused" >&2; exit 1',
+  '    fi',
   '    if [ "$2" = ping ]; then echo "Server is online: $3"; exit 0; fi',
   '    exit 97 ;;',
   '  call)',
@@ -96,14 +105,20 @@ const RECORDERS = {
 };
 
 // The identity host: `POST /v1/identity` mints `tok-<n>`; `POST /v1/identity/websocket-token`
-// answers 200 for a Bearer token it minted and 401 otherwise. Records every request.
-async function startStub() {
+// answers 200 for a Bearer token it minted and 401 otherwise. Records every request. A
+// `mintStatus` other than 200 refuses every mint with that status.
+async function startStub({ mintStatus = 200 } = {}) {
   const minted = new Set();
   const requests = [];
   const server = createServer((req, res) => {
     req.resume();
     req.on('end', () => {
       requests.push(`${req.method} ${req.url}`);
+      if (req.method === 'POST' && req.url === '/v1/identity' && mintStatus !== 200) {
+        res.writeHead(mintStatus);
+        res.end('refused');
+        return;
+      }
       if (req.method === 'POST' && req.url === '/v1/identity') {
         const token = `tok-${minted.size + 1}`;
         minted.add(token);
@@ -141,8 +156,8 @@ async function startStub() {
   };
 }
 
-async function withStub(body) {
-  const stub = await startStub();
+async function withStub(body, options = {}) {
+  const stub = await startStub(options);
   try {
     return await body(stub);
   } finally {
@@ -262,7 +277,7 @@ async function runRecipe(
       ? readFileSync(log, 'utf8')
           .split('\n')
           .filter((line) => line !== '')
-          .map((line) => line.split('\t'))
+          .map((line) => line.split('\t').map(partOf))
       : [];
     const home = join(stateHome, 'monster-realm', `127.0.0.1_${stub.port}`);
     const hostConfig = join(home, 'spacetime', 'cli.toml');
@@ -283,11 +298,12 @@ async function runRecipe(
 }
 
 // The first login to a host: the token the host minted, stored into the per-host config's
-// `.part` file, run under the operator's (scratch) XDG_CONFIG_HOME.
+// per-process `.part` file (`cli.toml.<pid>.part`, the helper's pid read as PID), run under the
+// operator's (scratch) XDG_CONFIG_HOME.
 const loginRecord = (run, token = 'tok-1') => [
   `cfg=${run.xdg}`,
   '--config-path',
-  join(run.home, 'spacetime', 'cli.toml.part'),
+  join(run.home, 'spacetime', `cli.toml.${PID}.part`),
   'login',
   '--token',
   token,
@@ -374,7 +390,7 @@ test('a failed publish is not followed by a sync_content call', async () => {
 });
 
 // ---------------------------------------------------------------------------
-// rb-166: a loopback server is published to with the identity that host issued, kept in one CLI
+// A loopback server is published to with the identity that host issued, kept in one CLI
 // config per host under $XDG_STATE_HOME/monster-realm/; a non-loopback server keeps the
 // operator's login.
 // ---------------------------------------------------------------------------
@@ -484,6 +500,9 @@ const playtestPublish = (run, ...dataFlags) => [
 
 const playtestCall = (run) => [cfgOf(run), 'call', '-s', run.server, PLAYTEST_DB, 'sync_content'];
 
+// The preflight needs no identity: it pings on the operator's config, before the login.
+const preflightPing = (run) => [cfgOf(run, false), 'server', 'ping', run.server];
+
 // The stand-in's `describe` exits 1, so each playtest recipe ends at its release check.
 test('[rb-166.2] just playtest-up runs preflight, build, publish, call and the release check under one login', async () => {
   await withStub(async (stub) => {
@@ -493,8 +512,8 @@ test('[rb-166.2] just playtest-up runs preflight, build, publish, call and the r
       env: { MR_PLAYTEST_DB: PLAYTEST_DB },
     });
     assert.deepEqual(run.spacetime, [
+      preflightPing(run),
       loginRecord(run),
-      [cfgOf(run), 'server', 'ping', run.server],
       [cfgOf(run), 'build', '--module-path', 'server-module', '--features', 'open_join'],
       playtestPublish(run),
       playtestCall(run),
@@ -512,8 +531,8 @@ test('[rb-166.2] just playtest-wipe runs preflight, publish, call and the releas
       env: { MR_PLAYTEST_DB: PLAYTEST_DB },
     });
     assert.deepEqual(run.spacetime, [
+      preflightPing(run),
       loginRecord(run),
-      [cfgOf(run), 'server', 'ping', run.server],
       playtestPublish(run, '--delete-data'),
       playtestCall(run),
       describeRecord(run),
@@ -613,8 +632,80 @@ test('[rb-166.3] just e2e-shards logs in once before it starts the shards, and e
   });
 });
 
-// rb-166.5: a publish another identity owns fails naming the database, with no new identity, no
-// retry and no delete.
+// A bare loopback spelling is neither a nickname nor a URL: the helper refuses it, so the recipe
+// never falls through to the operator's login.
+test('[rb-166.2] just publish to a bare loopback host:port stops before any spacetime call', async () => {
+  await withStub(async (stub) => {
+    const run = await runRecipe('publish', { stub, server: `127.0.0.1:${stub.port}` });
+    assert.notEqual(run.status, 0, 'a bare loopback server fails the recipe');
+    assert.deepEqual(run.spacetime, [], 'no spacetime call ran');
+    assert.deepEqual(stub.requests, [], 'no identity host was asked');
+  });
+});
+
+// A login refused by the host (mint answered 500) ends the recipe before any spacetime call.
+for (const [recipe, env, cwd] of [
+  ['publish', {}, 'scratch'],
+  ['load-host', { MR_LOAD_HOST_DB: LOAD_DB }, 'scratch'],
+  ['smoke-republish', { MR_SMOKE_DB: SMOKE_DB }, 'scratch'],
+  ['playtest-verify-release', { MR_PLAYTEST_DB: PLAYTEST_DB }, 'root'],
+  ['playtest-report', { MR_PLAYTEST_DB: PLAYTEST_DB }, 'root'],
+  ['e2e-shards', { MR_E2E_SHARDS: '2' }, 'scratch'],
+]) {
+  test(`[rb-166.2] just ${recipe} whose login fails runs no spacetime call`, async () => {
+    await withStub(
+      async (stub) => {
+        const run = await runRecipe(recipe, { stub, cwd, env });
+        assert.notEqual(run.status, 0, 'a failed login fails the recipe');
+        assert.ok(stub.requests.includes('POST /v1/identity'), 'the login asked the host');
+        assert.deepEqual(run.spacetime, [], 'no spacetime call ran');
+        assert.deepEqual(
+          run.records.filter((r) => r[0] === 'npm'),
+          [],
+          'no e2e shard started',
+        );
+      },
+      { mintStatus: 500 },
+    );
+  });
+}
+
+for (const recipe of ['playtest-up', 'playtest-wipe']) {
+  // The preflight runs first, so only its ping precedes the failed login.
+  test(`[rb-166.2] just ${recipe} whose login fails has run only the preflight ping`, async () => {
+    await withStub(
+      async (stub) => {
+        const run = await runRecipe(recipe, {
+          stub,
+          cwd: 'root',
+          env: { MR_PLAYTEST_DB: PLAYTEST_DB },
+        });
+        assert.notEqual(run.status, 0, 'a failed login fails the recipe');
+        assert.ok(stub.requests.includes('POST /v1/identity'), 'the login asked the host');
+        assert.deepEqual(run.spacetime, [preflightPing(run)]);
+      },
+      { mintStatus: 500 },
+    );
+  });
+
+  // A stopped host gets the preflight's own guidance, and no login is tried.
+  test(`[rb-166.2] just ${recipe} on a host that does not answer fails in the preflight, before any login`, async () => {
+    await withStub(async (stub) => {
+      const run = await runRecipe(recipe, {
+        stub,
+        cwd: 'root',
+        env: { MR_PLAYTEST_DB: PLAYTEST_DB, MR_FAKE_PING_DOWN: '1' },
+      });
+      assert.notEqual(run.status, 0, 'an unanswered ping fails the recipe');
+      assert.ok(run.stderr.includes('playtest-preflight'), run.stderr);
+      assert.deepEqual(run.spacetime, [preflightPing(run)], 'the ping, and no login');
+      assert.deepEqual(stub.requests, [], 'no identity host was asked');
+    });
+  });
+}
+
+// A publish another identity owns fails naming the database, with no new identity, no retry and
+// no delete.
 const OWNER_CASES = [
   ['publish', {}, DB, 'scratch'],
   ['load-host', { MR_LOAD_HOST_DB: LOAD_DB }, LOAD_DB, 'scratch'],
@@ -648,6 +739,36 @@ test('[rb-166.5] a publish failing for another reason is not reported as another
   const run = await runPublish({ publishExit: 1 });
   assert.notEqual(run.status, 0);
   assert.ok(!`${run.stdout}\n${run.stderr}`.includes(OWNER_WORDS), run.stderr);
+});
+
+const NOT_YOUR_LOGIN = 'your login did not publish it';
+const FRESH_DATA_DIR = 'fresh data directory';
+
+// On a non-loopback server the publisher is the operator's login, and no host data directory is
+// theirs to reset.
+test('[rb-166.5] a non-loopback publish refused by the owner says your login did not publish it, without the fresh-data-directory advice', async () => {
+  await withStub(async (stub) => {
+    const run = await runRecipe('publish', { stub, server: 'maincloud', publishRefuse: true });
+    assert.notEqual(run.status, 0, 'the refusal fails the recipe');
+    const out = `${run.stdout}\n${run.stderr}`;
+    assert.ok(
+      out.split('\n').some((l) => l.includes(OWNER_WORDS) && l.includes(DB)),
+      `a line names ${DB} and that it ${OWNER_WORDS}:\n${out}`,
+    );
+    assert.ok(out.includes(NOT_YOUR_LOGIN), out);
+    assert.ok(!out.includes(FRESH_DATA_DIR), out);
+  });
+});
+
+// Positive control: on a loopback host the refusal keeps the fresh-data-directory advice.
+test('[rb-166.5] a loopback publish refused by the owner still names the fresh data directory', async () => {
+  await withStub(async (stub) => {
+    const run = await runRecipe('publish', { stub, publishRefuse: true });
+    assert.notEqual(run.status, 0);
+    const out = `${run.stdout}\n${run.stderr}`;
+    assert.ok(out.includes(OWNER_WORDS), out);
+    assert.ok(out.includes(FRESH_DATA_DIR), out);
+  });
 });
 
 // ---------------------------------------------------------------------------

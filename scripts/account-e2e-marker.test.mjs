@@ -8,7 +8,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-// A namespace import, so a missing rb-166 export reds only its own tests.
+// A namespace import, so a missing export reds only its own tests.
 import * as acctEval from '../evals/account-e2e.eval.mjs';
 import {
   accountE2eMarkerPath,
@@ -133,7 +133,7 @@ test('C1.2 the started host gets a --data-dir under the run temp dir, never the 
   for (const a of argv) assert.ok(!a.includes('.local/share/spacetime'), a);
 });
 
-// --- rb-166.4 the eval's own CLI config inside its run directory ----------------------------
+// --- the eval's own CLI config inside its run directory -------------------------------------
 
 test('[rb-166.4] cliConfigPath is strictly inside the run temp dir', () => {
   const c = acctEval.cliConfigPath(RUN_TMP);

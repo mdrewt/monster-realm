@@ -5,14 +5,17 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import {
+  accessSync,
   chmodSync,
   existsSync,
+  constants as fsConstants,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
   rmSync,
   statSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { createServer } from 'node:http';
@@ -37,8 +40,10 @@ const REFUSAL_PREPUBLISH = `Error: Pre-publish check failed with status 403 Forb
 const REFUSAL_RESET = `Error: c200${'b'.repeat(60)} is not authorized to perform action on database c200${'a'.repeat(60)}: reset database (403 Forbidden)`;
 
 // The stand-in CLI: logs its argv tab-joined; `login --token T` writes the real CLI's line form
-// to --config-path (else to $XDG_CONFIG_HOME/spacetime/cli.toml, as the real CLI does), 0644.
-const FAKE_JS = `import { appendFileSync, chmodSync, mkdirSync, writeFileSync } from 'node:fs';
+// to --config-path (else to $XDG_CONFIG_HOME/spacetime/cli.toml, as the real CLI does) with the
+// mode its umask gives, and appends that mode (octal) to $MR_FAKE_MODE_LOG when set. With
+// $MR_FAKE_LOCK_OVERWRITE set, it first overwrites that file with pid 1 (another live process).
+const FAKE_JS = `import { appendFileSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 const argv = process.argv.slice(2);
 appendFileSync(process.env.MR_FAKE_SPACETIME_LOG, argv.join('\\t') + '\\n');
@@ -52,13 +57,16 @@ if (argv[0] === '--config-path') {
 }
 if (rest[0] === 'login' && rest[1] === '--token' && cfg) {
   mkdirSync(dirname(cfg), { recursive: true });
+  if (process.env.MR_FAKE_LOCK_OVERWRITE) writeFileSync(process.env.MR_FAKE_LOCK_OVERWRITE, '1');
   if (process.env.MR_FAKE_LOGIN_FAIL === '1') {
     writeFileSync(cfg, 'default_server = "maincloud"\\n');
     process.stderr.write('Error: could not save the config\\n');
     process.exit(1);
   }
   writeFileSync(cfg, 'default_server = "maincloud"\\nspacetimedb_token = "' + rest[2] + '"\\n');
-  chmodSync(cfg, 0o644);
+  if (process.env.MR_FAKE_MODE_LOG) {
+    appendFileSync(process.env.MR_FAKE_MODE_LOG, (statSync(cfg).mode & 0o777).toString(8) + '\\n');
+  }
   process.stdout.write('Logged in with identity ${IDENTITY}\\n');
   process.exit(0);
 }
@@ -128,6 +136,7 @@ function handle(req, res) {
       method: req.method,
       url: req.url,
       auth: req.headers.authorization ?? null,
+      host: req.headers.host ?? null,
     });
     if (req.method === 'POST' && req.url === '/v1/identity') {
       if (stub.mintDelayMs > 0) await sleep(stub.mintDelayMs);
@@ -185,6 +194,8 @@ before(async () => {
     'XDG_STATE_HOME',
     'MR_FAKE_SPACETIME_LOG',
     'MR_FAKE_LOGIN_FAIL',
+    'MR_FAKE_MODE_LOG',
+    'MR_FAKE_LOCK_OVERWRITE',
   ]) {
     savedEnv[k] = process.env[k];
   }
@@ -217,6 +228,8 @@ function fresh() {
   const log = join(caseDir, 'spacetime.log');
   process.env.MR_FAKE_SPACETIME_LOG = log;
   delete process.env.MR_FAKE_LOGIN_FAIL;
+  delete process.env.MR_FAKE_MODE_LOG;
+  delete process.env.MR_FAKE_LOCK_OVERWRITE;
   return {
     caseDir,
     log,
@@ -244,6 +257,34 @@ function writeConfig(configPath, token) {
 function listTree(root) {
   if (!existsSync(root)) return [];
   return readdirSync(root, { recursive: true });
+}
+
+// The part file this process's login writes: per process, `<configPath>.<pid>.part`.
+const ownPart = (configPath) => `${configPath}.${process.pid}.part`;
+
+// Every `.part` file beside the config, whatever its name.
+const partsBeside = (configPath) =>
+  existsSync(dirname(configPath))
+    ? readdirSync(dirname(configPath)).filter((n) => n.endsWith('.part'))
+    : [];
+
+const modeOf = (path) => statSync(path).mode & 0o777;
+
+// The pid of a process that has exited.
+async function deadPid() {
+  const child = spawn(process.execPath, ['-e', ''], { stdio: 'ignore' });
+  await new Promise((r) => child.on('exit', r));
+  return child.pid;
+}
+
+// A lock file at `lock` holding `pid`, last modified `ageMs` ago.
+function writeLock(lock, pid, ageMs = 0) {
+  mkdirSync(dirname(lock), { recursive: true });
+  writeFileSync(lock, String(pid));
+  if (ageMs > 0) {
+    const at = (Date.now() - ageMs) / 1000;
+    utimesSync(lock, at, at);
+  }
 }
 
 // Resolves { code, signal, stdout, stderr } once the child exits.
@@ -285,6 +326,10 @@ for (const server of [
   'maincloud',
   'locals',
   '127.0.0.1',
+  'localhost',
+  '[::1]',
+  'LOCALHOST:3000',
+  '127.0.0.1:3000/',
   'http://127.0.0.1.example.com',
   'http://user@127.0.0.1:3000',
   'ftp://127.0.0.1',
@@ -334,6 +379,32 @@ test('[rb-166.1] hostConfigHome ignores a relative XDG_STATE_HOME', () => {
   );
 });
 
+for (const [label, env] of [
+  ['a relative HOME, XDG_STATE_HOME unset', { HOME: 'rel/home' }],
+  ['a relative HOME, XDG_STATE_HOME relative', { XDG_STATE_HOME: 'rel/state', HOME: 'rel/home' }],
+  ['an empty HOME, XDG_STATE_HOME unset', { HOME: '' }],
+  ['an empty HOME, XDG_STATE_HOME empty', { XDG_STATE_HOME: '', HOME: '' }],
+]) {
+  test(`[rb-166.1] hostConfigHome refuses ${label}, naming HOME`, () => {
+    assert.throws(
+      () => hostConfigHome('local', env),
+      (e) => {
+        // HOME itself, not only XDG_STATE_HOME.
+        assert.match(e.message, /(?<![A-Z_])HOME\b/);
+        return true;
+      },
+    );
+  });
+}
+
+// Positive control: a usable XDG_STATE_HOME makes HOME irrelevant.
+test('[rb-166.1] hostConfigHome takes an absolute XDG_STATE_HOME even beside a relative HOME', () => {
+  assert.equal(
+    hostConfigHome('local', { XDG_STATE_HOME: '/st', HOME: 'rel/home' }),
+    join('/st', 'monster-realm', '127.0.0.1_3000'),
+  );
+});
+
 test('[rb-166.1] hostConfigHome gives two ports on one host two homes', () => {
   assert.notEqual(
     hostConfigHome('http://127.0.0.1:3000', ST),
@@ -360,7 +431,7 @@ test('[rb-166.1] a fresh path mints one identity and stores it with spacetime --
   assert.deepEqual(r, { configPath, minted: true });
   assert.equal(mints().length, 1);
   assert.deepEqual(calls(log), [
-    ['--config-path', `${configPath}.part`, 'login', '--token', 'tok-1'],
+    ['--config-path', ownPart(configPath), 'login', '--token', 'tok-1'],
   ]);
 });
 
@@ -369,7 +440,7 @@ test('[rb-166.1] a fresh login renames the config into place holding the minted 
   await localHostLogin({ server: url, configPath });
   assert.ok(readFileSync(configPath, 'utf8').includes(tokenLine('tok-1')));
   assert.equal(statSync(configPath).mode & 0o777, 0o600);
-  assert.equal(existsSync(`${configPath}.part`), false);
+  assert.deepEqual(partsBeside(configPath), []);
 });
 
 test("[rb-166.1] a login leaves the CLI's default config (XDG_CONFIG_HOME) untouched", async () => {
@@ -412,7 +483,7 @@ test('[rb-166.1] a config whose token the host refuses (401) is re-minted and re
   );
   assert.equal(mints().length, 1);
   assert.deepEqual(loginCalls(log), [
-    ['--config-path', `${configPath}.part`, 'login', '--token', 'tok-1'],
+    ['--config-path', ownPart(configPath), 'login', '--token', 'tok-1'],
   ]);
   const text = readFileSync(configPath, 'utf8');
   assert.ok(text.includes(tokenLine('tok-1')), text);
@@ -515,6 +586,199 @@ test('[rb-166.1] two concurrent calls for one path mint one identity and leave o
   assert.ok(readFileSync(configPath, 'utf8').includes(tokenLine('tok-1')));
 });
 
+// --- one host, one name (localhost) --------------------------------------------------------
+
+test('[rb-166.1] a localhost server is asked at 127.0.0.1: the mint and the check name the host the key names', async () => {
+  const { configPath } = fresh();
+  const port = new URL(url).port;
+  await localHostLogin({ server: `http://localhost:${port}`, configPath });
+  await localHostLogin({ server: `http://localhost:${port}`, configPath });
+  assert.equal(mints().length, 1, 'one mint');
+  assert.equal(checks().length, 1, 'one check');
+  assert.deepEqual(
+    stub.requests.map((r) => r.host),
+    [`127.0.0.1:${port}`, `127.0.0.1:${port}`],
+  );
+});
+
+// --- no world-readable token -----------------------------------------------------------------
+
+test('[rb-166.1] the spacetime login child writes its part file 0600 under a caller umask of 022', async () => {
+  const { caseDir, configPath } = fresh();
+  const modeLog = join(caseDir, 'modes.log');
+  process.env.MR_FAKE_MODE_LOG = modeLog;
+  const umask = process.umask(0o022);
+  try {
+    await localHostLogin({ server: url, configPath });
+  } finally {
+    process.umask(umask);
+    delete process.env.MR_FAKE_MODE_LOG;
+  }
+  assert.deepEqual(readFileSync(modeLog, 'utf8').split('\n').filter(Boolean), ['600']);
+});
+
+test('[rb-166.1] a config directory that already exists with mode 0755 is made 0700', async () => {
+  const { configPath } = fresh();
+  mkdirSync(dirname(configPath), { recursive: true });
+  chmodSync(dirname(configPath), 0o755);
+  await localHostLogin({ server: url, configPath });
+  assert.equal(modeOf(dirname(configPath)), 0o700);
+});
+
+// A directory this uid can write to but does not own (a shared temp dir), if the machine has one.
+function foreignWritableDir() {
+  for (const d of [tmpdir(), '/tmp', '/var/tmp', '/dev/shm']) {
+    try {
+      accessSync(d, fsConstants.W_OK);
+      if (statSync(d).uid !== process.getuid()) return d;
+    } catch {
+      // not there, or not writable
+    }
+  }
+  return null;
+}
+
+test('[rb-166.1] a config directory owned by another uid is refused naming it, before any request', async (t) => {
+  const foreign = foreignWritableDir();
+  if (foreign === null) {
+    t.skip('no writable directory owned by another uid on this machine');
+    return;
+  }
+  const { log } = fresh();
+  const base = `rb166-foreign-${process.pid}-${seq}-cli.toml`;
+  const configPath = join(foreign, base);
+  try {
+    await assert.rejects(localHostLogin({ server: url, configPath }), (e) => {
+      assert.ok(e.message.includes(foreign), e.message);
+      return true;
+    });
+    assert.deepEqual(stub.requests, [], 'no host was asked');
+    assert.deepEqual(calls(log), [], 'no CLI call');
+    assert.deepEqual(
+      readdirSync(foreign).filter((n) => n.startsWith(base)),
+      [],
+      'nothing written into the directory',
+    );
+  } finally {
+    for (const n of readdirSync(foreign).filter((f) => f.startsWith(base))) {
+      rmSync(join(foreign, n), { force: true });
+    }
+  }
+});
+
+test('[rb-166.1] a kept config whose mode is 0644 is made 0600, still kept', async () => {
+  const { log, configPath } = fresh();
+  await localHostLogin({ server: url, configPath });
+  chmodSync(configPath, 0o644);
+  const r = await localHostLogin({ server: url, configPath });
+  assert.deepEqual(r, { configPath, minted: false });
+  assert.equal(loginCalls(log).length, 1, 'no second login');
+  assert.equal(modeOf(configPath), 0o600);
+});
+
+test('[rb-166.1] a re-mint replacing a 0644 config leaves it 0600', async () => {
+  const { configPath } = fresh();
+  writeConfig(configPath, 'stale-token');
+  chmodSync(configPath, 0o644);
+  const r = await localHostLogin({ server: url, configPath });
+  assert.equal(r.minted, true);
+  assert.equal(modeOf(configPath), 0o600);
+});
+
+// --- part file and lock ----------------------------------------------------------------------
+
+test('[rb-166.1] a leftover part file of this process is gone after a successful login', async () => {
+  const { configPath } = fresh();
+  mkdirSync(dirname(configPath), { recursive: true });
+  writeFileSync(ownPart(configPath), 'leftover\n');
+  await localHostLogin({ server: url, configPath });
+  assert.deepEqual(partsBeside(configPath), []);
+  assert.ok(readFileSync(configPath, 'utf8').includes(tokenLine('tok-1')));
+});
+
+test('[rb-166.1] a failed spacetime login leaves no part file and no config', async () => {
+  const { configPath } = fresh();
+  process.env.MR_FAKE_LOGIN_FAIL = '1';
+  try {
+    await assert.rejects(localHostLogin({ server: url, configPath }));
+  } finally {
+    delete process.env.MR_FAKE_LOGIN_FAIL;
+  }
+  assert.deepEqual(partsBeside(configPath), []);
+  assert.equal(existsSync(configPath), false);
+});
+
+test('[rb-166.1] a lock that another process holds when the login ends is left in place', async () => {
+  const { configPath } = fresh();
+  const lock = `${configPath}.lock`;
+  process.env.MR_FAKE_LOCK_OVERWRITE = lock;
+  try {
+    await localHostLogin({ server: url, configPath });
+  } finally {
+    delete process.env.MR_FAKE_LOCK_OVERWRITE;
+  }
+  assert.equal(existsSync(lock) ? readFileSync(lock, 'utf8') : null, '1');
+  rmSync(lock, { force: true });
+});
+
+// Positive control: the login's own lock is released.
+test('[rb-166.1] the login releases its own lock', async () => {
+  const { configPath } = fresh();
+  await localHostLogin({ server: url, configPath });
+  assert.equal(existsSync(`${configPath}.lock`), false);
+});
+
+test('[rb-166.1] a lock left by a dead process is broken and the login proceeds', async () => {
+  const { configPath } = fresh();
+  writeLock(`${configPath}.lock`, await deadPid());
+  const r = await localHostLogin({ server: url, configPath });
+  assert.deepEqual(r, { configPath, minted: true });
+  assert.equal(mints().length, 1);
+});
+
+test('[rb-166.1] a lock held by a live process for under 60 s is waited on until it is removed', async () => {
+  const { configPath } = fresh();
+  const lock = `${configPath}.lock`;
+  // pid 1 is always alive.
+  writeLock(lock, 1);
+  let settled = false;
+  const p = localHostLogin({ server: url, configPath }).finally(() => {
+    settled = true;
+  });
+  await sleep(500);
+  assert.equal(settled, false, 'the login waited on the held lock');
+  assert.equal(mints().length, 0, 'nothing was minted while the lock was held');
+  rmSync(lock);
+  const r = await p;
+  assert.deepEqual(r, { configPath, minted: true });
+});
+
+test('[rb-166.1] a lock older than 60 s is broken even when its pid is alive', async () => {
+  const { configPath } = fresh();
+  writeLock(`${configPath}.lock`, 1, 61_000);
+  const r = await localHostLogin({ server: url, configPath });
+  assert.deepEqual(r, { configPath, minted: true });
+});
+
+// --- an unclear answer to the token check ----------------------------------------------------
+
+for (const status of [403, 500]) {
+  test(`[rb-166.1] a token check answered ${status} is refused naming the cli.toml to delete, without a mint`, async () => {
+    const { log, configPath } = fresh();
+    writeConfig(configPath, 'tok-held');
+    const before = readFileSync(configPath);
+    stub.checkStatus = status;
+    await assert.rejects(localHostLogin({ server: url, configPath }), (e) => {
+      assert.ok(e.message.includes(String(status)), e.message);
+      assert.ok(e.message.includes(configPath), e.message);
+      return true;
+    });
+    assert.equal(mints().length, 0);
+    assert.deepEqual(loginCalls(log), []);
+    assert.deepEqual(readFileSync(configPath), before);
+  });
+}
+
 // --- CLI -----------------------------------------------------------------------------------
 
 test('[rb-166.1] the CLI given a loopback server logs in to its per-host config and prints the home', {
@@ -563,6 +827,67 @@ test('[rb-166.1] the CLI given a non-loopback server prints nothing, exits 0 and
   assert.deepEqual(stub.requests, []);
   assert.deepEqual(calls(log), []);
   assert.deepEqual(listTree(state), []);
+});
+
+// A bare loopback host is neither a nickname nor a URL: refused with the advice to name the
+// server `local` or `http://<host>:<port>`. Ports are the stub's, so a stray request is recorded.
+for (const [label, spell] of [
+  ['127.0.0.1', () => '127.0.0.1'],
+  ['localhost', () => 'localhost'],
+  ['[::1]', () => '[::1]'],
+  ['LOCALHOST:<port>', (port) => `LOCALHOST:${port}`],
+  ['127.0.0.1:<port>/', (port) => `127.0.0.1:${port}/`],
+  ['[::1]:<port>', (port) => `[::1]:${port}`],
+  ['LocalHost/', () => 'LocalHost/'],
+]) {
+  test(`[rb-166.1] the CLI given the bare loopback ${label} exits 1 with the advice on stderr, prints nothing and asks no host`, {
+    timeout: 30_000,
+  }, async () => {
+    const { caseDir, log } = fresh();
+    const state = join(caseDir, 'xdg-state');
+    const r = await run([CLI, spell(new URL(url).port)], { env: cliEnv(state, log) });
+    assert.equal(r.code, 1, r.stderr);
+    assert.equal(r.stdout, '');
+    assert.match(r.stderr, /\blocal\b/, 'the advice names `local`');
+    assert.match(r.stderr, /http:\/\//, 'the advice names an http:// URL');
+    assert.deepEqual(stub.requests, []);
+    assert.deepEqual(calls(log), []);
+    assert.deepEqual(listTree(state), []);
+  });
+}
+
+// Positive controls: names that only look like a loopback host stay on the operator's login.
+for (const server of ['locals', '127.0.0.1.example.com']) {
+  test(`[rb-166.1] the CLI given ${server} prints nothing and exits 0`, {
+    timeout: 30_000,
+  }, async () => {
+    const { caseDir, log } = fresh();
+    const state = join(caseDir, 'xdg-state');
+    const r = await run([CLI, server], { env: cliEnv(state, log) });
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(r.stdout, '');
+    assert.deepEqual(stub.requests, []);
+  });
+}
+
+test('[rb-166.1] two CLI children waiting on one stale lock mint once and both print the home', {
+  timeout: 30_000,
+}, async () => {
+  const { caseDir, log } = fresh();
+  const state = join(caseDir, 'xdg-state');
+  const lock = `${hostConfigPath(url, { XDG_STATE_HOME: state })}.lock`;
+  writeLock(lock, await deadPid());
+  stub.mintDelayMs = 300;
+  const env = cliEnv(state, log);
+  const [a, b] = await Promise.all([run([CLI, url], { env }), run([CLI, url], { env })]);
+  assert.equal(a.code, 0, a.stderr);
+  assert.equal(b.code, 0, b.stderr);
+  const home = hostConfigHome(url, { XDG_STATE_HOME: state });
+  assert.equal(a.stdout.trim(), home);
+  assert.equal(b.stdout.trim(), home);
+  assert.equal(mints().length, 1);
+  assert.equal(loginCalls(log).length, 1);
+  assert.equal(existsSync(lock), false, 'the lock is released');
 });
 
 test('[rb-166.1] the CLI exits 1 with the refusal on stderr and nothing on stdout when the host refuses an identity', {
@@ -645,4 +970,100 @@ test('[rb-166.1] the overnight runner loads scripts/local-host-login.mjs', {
     urls.includes(pathToFileURL(CLI).href),
     `run.mjs does not load scripts/local-host-login.mjs; loaded: ${urls.map((u) => relative(ROOT, u.replace(/^file:\/\//, ''))).join(', ')}`,
   );
+});
+
+// Loader hooks for the runner's login seam: run.mjs's import of the helper resolves to a
+// recording stand-in, and run.mjs's source gains an export of its Night class under an alias.
+const SEAM_HOOK_JS = `import * as mod from 'node:module';
+const d = {
+  runner: process.env.MR_RUNNER_URL,
+  helper: process.env.MR_HELPER_URL,
+  fake: process.env.MR_FAKE_HELPER_URL,
+};
+const SEAM = '\\nexport { Night as __seamNight };\\n';
+if (typeof mod.registerHooks === 'function') {
+  mod.registerHooks({
+    resolve(specifier, context, next) {
+      const r = next(specifier, context);
+      return r.url === d.helper && context.parentURL === d.runner ? { ...r, url: d.fake } : r;
+    },
+    load(url, context, next) {
+      const r = next(url, context);
+      return url === d.runner ? { ...r, source: String(r.source) + SEAM } : r;
+    },
+  });
+} else {
+  mod.register(new URL('./seam-async.mjs', import.meta.url), { data: d });
+}
+`;
+const SEAM_ASYNC_JS = `let d;
+const SEAM = '\\nexport { Night as __seamNight };\\n';
+export function initialize(data) {
+  d = data;
+}
+export async function resolve(specifier, context, next) {
+  const r = await next(specifier, context);
+  return r.url === d.helper && context.parentURL === d.runner ? { ...r, url: d.fake } : r;
+}
+export async function load(url, context, next) {
+  const r = await next(url, context);
+  return url === d.runner ? { ...r, source: String(r.source) + SEAM } : r;
+}
+`;
+// The helper as run.mjs sees it: localHostLogin records its argument and answers; every other
+// export is the real helper's.
+const fakeHelperJs = (realUrl) => `import { appendFileSync } from 'node:fs';
+export * from ${JSON.stringify(realUrl)};
+export async function localHostLogin(args) {
+  appendFileSync(process.env.MR_FAKE_HELPER_LOG, JSON.stringify(args) + '\\n');
+  return { configPath: args.configPath, minted: 'the-helper-answered' };
+}
+`;
+const SEAM_DRIVER_JS = `import { writeFileSync } from 'node:fs';
+const { __seamNight: Night } = await import(process.env.MR_RUNNER_URL);
+// Importing run.mjs with no command prints its usage and sets exit code 2.
+process.exitCode = 0;
+const result = await new Night(process.env.MR_RUN_DIR, 'night').login();
+writeFileSync(process.env.MR_RESULT, JSON.stringify(result));
+`;
+
+test("[rb-166.1] the overnight runner's login is the helper's: it hands the helper its loopback host and run config, and returns the helper's answer", {
+  timeout: 60_000,
+}, async () => {
+  const { caseDir } = fresh();
+  writeFileSync(join(caseDir, 'seam.mjs'), SEAM_HOOK_JS);
+  writeFileSync(join(caseDir, 'seam-async.mjs'), SEAM_ASYNC_JS);
+  const fakeHelper = join(caseDir, 'fake-helper.mjs');
+  writeFileSync(fakeHelper, fakeHelperJs(pathToFileURL(CLI).href));
+  const driver = join(caseDir, 'driver.mjs');
+  writeFileSync(driver, SEAM_DRIVER_JS);
+  const runDir = join(caseDir, 'run');
+  mkdirSync(runDir);
+  const helperLog = join(caseDir, 'helper.log');
+  const result = join(caseDir, 'result.json');
+  const r = await run(['--import', pathToFileURL(join(caseDir, 'seam.mjs')).href, driver], {
+    env: {
+      ...process.env,
+      MR_RUNNER_URL: pathToFileURL(RUNNER).href,
+      MR_HELPER_URL: pathToFileURL(CLI).href,
+      MR_FAKE_HELPER_URL: pathToFileURL(fakeHelper).href,
+      MR_FAKE_HELPER_LOG: helperLog,
+      MR_RUN_DIR: runDir,
+      MR_RESULT: result,
+    },
+  });
+  assert.equal(r.code, 0, r.stderr);
+  const handed = existsSync(helperLog)
+    ? readFileSync(helperLog, 'utf8')
+        .split('\n')
+        .filter(Boolean)
+        .map((l) => JSON.parse(l))
+    : [];
+  assert.equal(handed.length, 1, `the helper was called once: ${JSON.stringify(handed)}`);
+  assert.equal(isLoopbackServer(handed[0].server), true, handed[0].server);
+  assert.equal(handed[0].configPath, join(runDir, 'cli.toml'));
+  assert.deepEqual(JSON.parse(readFileSync(result, 'utf8')), {
+    configPath: join(runDir, 'cli.toml'),
+    minted: 'the-helper-answered',
+  });
 });
