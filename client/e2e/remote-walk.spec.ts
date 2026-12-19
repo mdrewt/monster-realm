@@ -82,6 +82,17 @@ interface Snap {
   rendered: { entityId: string; x: number; y: number }[];
 }
 
+/** The walker's `character` row as the watcher's frame drew it, with the server's stamps
+ *  (`__game().why(id).row`): ms since the epoch, as decimal strings. */
+interface StampedRow {
+  tileX: number;
+  action: string;
+  /** The start of the slot of the walker's latest move; an Idle row keeps its step's. */
+  moveStartedAtMs: string;
+  /** The time of the transaction that wrote the row: for a tick's row, that tick. */
+  writtenAtMs: string;
+}
+
 /** One animation frame of the watcher: where it holds and draws the walker. */
 interface Frame {
   t: number;
@@ -89,6 +100,8 @@ interface Frame {
   action: string;
   history: Tile[];
   drawn: Tile;
+  /** Null when the frame has no account of the walker. */
+  row: StampedRow | null;
 }
 
 const CORRIDOR_Y = 1;
@@ -121,6 +134,61 @@ let holdWalkerSends = false;
  * plus the observer's frame and the release's trip to the server, lands it between the two.
  */
 const RELEASE_DELAY_MS = 100;
+
+/** The server's step and tick, in ms: STEP_MS (game-core world.rs). */
+const SERVER_STEP_MS = 200;
+/** The most a held step is dated before its arrival, in ms: ALLOW_MS (game-core world.rs). */
+const ALLOW_MS = 50;
+/** How late after the previous step's end a held step is still dated ALLOW_MS before its
+ *  arrival, in ms: LATE_STEP_SPAN_MS (game-core world.rs). */
+const LATE_STEP_SPAN_MS = SERVER_STEP_MS;
+
+/**
+ * How long after the tick that wrote the walker's Idle row each later step of a held walk reached
+ * the server, read from the server's stamps on the rows the watcher drew: `<tile>@<ms>` per
+ * step, in walk order. The step's slot start is `next_held_slot` (game-core world.rs) of its
+ * arrival L ms after the previous step's end, which this inverts: a start `d` ms after that end
+ * is an arrival of `d + ALLOW_MS` for `0 < d <= LATE_STEP_SPAN_MS - ALLOW_MS`, of
+ * `(d + LATE_STEP_SPAN_MS + ALLOW_MS) / 2` up to `d = LATE_STEP_SPAN_MS + ALLOW_MS`, and of
+ * `d` past it. A start on that end (`d <= 0`) is an arrival at most ALLOW_MS after it, shown
+ * `≤50`. A step whose Idle row no watcher frame drew shows `?`. The step off the start tile is
+ * not listed: it follows no step.
+ */
+function heldStepArrivals(w: Walk): string {
+  const rows: StampedRow[] = [];
+  for (const f of w.frames) {
+    if (f.row !== null && rows[rows.length - 1]?.writtenAtMs !== f.row.writtenAtMs) {
+      rows.push(f.row);
+    }
+  }
+  const out: string[] = [];
+  /** The first Idle row on the current tile, once the watcher drew one. */
+  let idle: StampedRow | undefined;
+  for (let k = 1; k < rows.length; k += 1) {
+    const row = rows[k] as StampedRow;
+    const from = (rows[k - 1] as StampedRow).tileX;
+    if (row.tileX === from) {
+      if (idle === undefined && row.action === 'Idle') idle = row;
+      continue;
+    }
+    if (from !== w.start.x) {
+      if (idle === undefined) out.push(`${row.tileX}@?`);
+      else {
+        const prevEnd = Number(idle.moveStartedAtMs) + SERVER_STEP_MS;
+        const d = Number(row.moveStartedAtMs) - prevEnd;
+        const span = LATE_STEP_SPAN_MS + ALLOW_MS;
+        if (d <= 0) out.push(`${row.tileX}@≤${ALLOW_MS}`);
+        else {
+          const late =
+            d <= LATE_STEP_SPAN_MS - ALLOW_MS ? d + ALLOW_MS : d < span ? (d + span) / 2 : d;
+          out.push(`${row.tileX}@${Math.round(prevEnd + late - Number(idle.writtenAtMs))}`);
+        }
+      }
+    }
+    idle = row.action === 'Idle' ? row : undefined;
+  }
+  return out.join(' ');
+}
 
 /** The reducer a step calls. The SDK's CallReducer frame carries the name as text. */
 const STEP_REDUCER = 'enqueue_move';
@@ -310,7 +378,10 @@ test.describe
      */
     async function startFrames(walkerId: string): Promise<void> {
       await watcher.evaluate((id: string) => {
-        const w = window as unknown as { __game: () => Snap; __remoteFrames: Frame[] };
+        const w = window as unknown as {
+          __game: () => Snap & { why: (entityId: string) => { row: StampedRow } | null };
+          __remoteFrames: Frame[];
+        };
         const frames: Frame[] = [];
         w.__remoteFrames = frames;
         const sample = (t: number): void => {
@@ -318,6 +389,7 @@ test.describe
           const g = w.__game();
           const c = g.characters.find((x) => x.entityId === id);
           const r = g.rendered.find((x) => x.entityId === id);
+          const why = g.why(id);
           if (c !== undefined && r !== undefined) {
             frames.push({
               t,
@@ -325,6 +397,15 @@ test.describe
               action: c.action,
               history: c.history,
               drawn: { x: r.x, y: r.y },
+              row:
+                why === null
+                  ? null
+                  : {
+                      tileX: why.row.tileX,
+                      action: why.row.action,
+                      moveStartedAtMs: why.row.moveStartedAtMs,
+                      writtenAtMs: why.row.writtenAtMs,
+                    },
             });
           }
           requestAnimationFrame(sample);
@@ -620,6 +701,10 @@ test.describe
           })
           .catch(() => {});
       }
+      test.info().annotations.push({
+        type: 'held-step-arrivals',
+        description: `setup 1: ${heldStepArrivals(w)}`,
+      });
       // FIXTURE: the route holds only what it recognises as a step. A step it did not recognise
       // reaches the server unheld, and the stream is then not the held one.
       const sentDuring = (await stepsSent()) - sentBefore;
