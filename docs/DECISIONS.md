@@ -3721,13 +3721,19 @@ shared by every worktree (the eval and the runner keep theirs in their run direc
 token the host still accepts; it mints one with `POST /v1/identity` when there is no config, or
 when the host refuses the held token (401); on any other answer it refuses, naming the `cli.toml`
 to delete to start over. A `localhost` URL is keyed and asked as 127.0.0.1, so the token and its
-config name one host. A loopback host named without a scheme (`127.0.0.1:3000`) is refused with
-the advice to name it `local` or by URL. It stores the token with `spacetime --config-path <part>
-login --token <token>`, the CLI running under umask 077, and writes the config whole or not at
-all: the per-host config is 0600 in a 0700 directory the user owns (a directory another uid owns
-is refused), the eval's and the runner's are 0600 files. The recipes and `globalSetup` hand the
-config to `spacetime` as `XDG_CONFIG_HOME`, not `--config-path`, so every child process of a
-recipe sees the per-host home as its `XDG_CONFIG_HOME`. A publish to a database another identity
+config name one host. A loopback host named without a scheme (`127.0.0.1:3000`, or with a path)
+is refused with the advice to name it `local` or by URL. It stores the token with `spacetime
+--config-path <part> login --token <token>`, the CLI running under umask 077, and writes the
+config whole or not at all: every config is a 0600 file, and for every caller the helper makes the config's own
+directory 0700 (the per-host directory; the eval's `spacetime-cli` directory; for the runner, its
+whole run directory) and refuses a directory another uid owns. Callers of one config take turns
+through a lock file beside it; a waiter breaks a stale lock (its holder dead, or over a minute old)
+only while holding the lock's break mutex, and only if the lock is still the one it judged stale.
+The recipes and `globalSetup` hand the config to `spacetime` as `XDG_CONFIG_HOME`, not
+`--config-path`, so every child process of a recipe sees the per-host home as its
+`XDG_CONFIG_HOME`. `globalSetup` sets it in its own process, so everything Playwright starts after
+it inherits it too: the workers, the browsers they launch and every process the specs start (the
+vite web server, which Playwright starts before `globalSetup`, does not). A publish to a database another identity
 owns fails naming the database. A non-loopback server stays on the operator's login. The operator
 ruled on 2026-12-18 that local runs must not depend on SpacetimeDB's cloud services.
 

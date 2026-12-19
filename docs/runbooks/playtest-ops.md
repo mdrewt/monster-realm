@@ -34,8 +34,9 @@ keys refuses it, and the next recipe mints a new identity. Any other answer to t
 recipe, naming the `cli.toml` to delete to start over as a new identity. That identity owns every
 database it publishes. A publish to a database another identity owns fails with one line naming
 the database and that it `has another owner`; nothing is retried or deleted. A loopback host named
-without a scheme (`STDB_SERVER=127.0.0.1:3000`) stops the recipe before any `spacetime` call: name
-it `local` or `http://127.0.0.1:3000`. Any other `STDB_SERVER` runs on the operator's login.
+without a scheme (`STDB_SERVER=127.0.0.1:3000`, with or without a path) stops every recipe before
+any login or publish (`playtest-up` and `playtest-wipe` first run the preflight's `server ping`,
+which needs no identity): name it `local` or `http://127.0.0.1:3000`. Any other `STDB_SERVER` runs on the operator's login.
 
 To run a `spacetime` command of your own as the owner, log in first and hand the config to that
 one command (not exported into your shell), naming the same server:
@@ -45,6 +46,9 @@ cfg="$(node scripts/local-host-login.mjs "${STDB_SERVER:-http://127.0.0.1:3000}"
   XDG_CONFIG_HOME="$cfg" spacetime sql -s "${STDB_SERVER:-http://127.0.0.1:3000}" \
     "${MR_PLAYTEST_DB:-monster-realm-playtest}" "SELECT content_version FROM config"
 ```
+
+For a server that is not loopback the helper prints nothing, so `XDG_CONFIG_HOME` is empty and
+the CLI uses the operator's own config, as if it were unset.
 
 ### Databases an earlier login owns (one time)
 
