@@ -6,6 +6,16 @@
 export const FRAME_BYTES_PER_WALK = 28_000;
 /** A walk's line of B's message log: 2.8 KB on average and 9.8 KB at most on the dry run. */
 export const WS_BYTES_PER_WALK = 6_000;
+/**
+ * A crowd walk's frames line, sixteen walkers' sends and B's frames of each: 194 to 216 KB on the
+ * dry run.
+ */
+export const CROWD_FRAME_BYTES_PER_WALK = 220_000;
+/**
+ * A crowd walk's line of B's message log: 13 to 15 KB on the dry run, and 39 to 48 KB on a cell's
+ * first line, which holds its setup.
+ */
+export const CROWD_WS_BYTES_PER_WALK = 50_000;
 /** The host's data directory, per cell: each cell's clear publish leaves a replica of about 14 MB. */
 export const STDB_BYTES_PER_CELL = 14_000_000;
 /**
@@ -27,14 +37,26 @@ export const FLOOR_TEXT = `${MIN_FREE_BYTES / 1024 ** 3} GiB`;
 export const WARMUPS_PER_CELL = 3;
 
 /**
- * Bytes a stage writes: the frames and B's message log of its counted and warm-up walks, each
- * cell's replica, the host-metrics samples (one every 5 minutes with the sidecar, else every
+ * Bytes a stage writes: the frames and B's message log of its counted and warm-up walks (of which
+ * `crowdWalks` counted walks and `crowdCells` cells are the crowd's, at a crowd walk's sizes),
+ * each cell's replica, the host-metrics samples (one every 5 minutes with the sidecar, else every
  * minute, plus the start and end samples) of `databases` lane databases, and the sidecar's hours.
  */
-export function estimateDiskBytes({ walks, cells, minutes, sidecar, databases }) {
+export function estimateDiskBytes({
+  walks,
+  cells,
+  crowdWalks = 0,
+  crowdCells = 0,
+  minutes,
+  sidecar,
+  databases,
+}) {
   if (!(Number.isInteger(databases) && databases >= 1))
     throw new Error(`the estimate needs 1 or more lane databases, not ${databases}`);
-  const frames = (walks + WARMUPS_PER_CELL * cells) * (FRAME_BYTES_PER_WALK + WS_BYTES_PER_WALK);
+  const crowd = crowdWalks + WARMUPS_PER_CELL * crowdCells;
+  const frames =
+    (walks + WARMUPS_PER_CELL * cells - crowd) * (FRAME_BYTES_PER_WALK + WS_BYTES_PER_WALK) +
+    crowd * (CROWD_FRAME_BYTES_PER_WALK + CROWD_WS_BYTES_PER_WALK);
   const stdb = cells * STDB_BYTES_PER_CELL;
   const every = sidecar ? HOST_METRICS_MINUTES.withSidecar : HOST_METRICS_MINUTES.alone;
   const host = (Math.ceil(minutes / every) + 2) * databases * HOST_METRICS_BYTES_PER_DATABASE;
@@ -60,6 +82,7 @@ export function refusal({ freeBytes, estimateBytes }) {
 export function planDiskBytes({ slots, remaining, seconds, sidecar, databases }) {
   const cells = slots.flat();
   const walks = cells.reduce((s, c) => s + remaining(c), 0);
+  const crowd = cells.filter((c) => c.part === 'crowd');
   const minutes =
     slots
       .filter((slot) => slot.length > 0)
@@ -67,6 +90,14 @@ export function planDiskBytes({ slots, remaining, seconds, sidecar, databases })
   const bytes =
     cells.length === 0
       ? 0
-      : estimateDiskBytes({ walks, cells: cells.length, minutes, sidecar, databases });
+      : estimateDiskBytes({
+          walks,
+          cells: cells.length,
+          crowdWalks: crowd.reduce((s, c) => s + remaining(c), 0),
+          crowdCells: crowd.length,
+          minutes,
+          sidecar,
+          databases,
+        });
   return { walks, cells: cells.length, minutes, bytes };
 }

@@ -1,13 +1,14 @@
 // walker.mjs and ts-resolve.mjs: the scripted walker's burst times, its send kinds, the socket it
 // hands the SDK (fake socket, fake lanes run by hand), the bindings loader and the start refusals.
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { resolve } from './ts-resolve.mjs';
+import * as walkerModule from './walker.mjs';
 import {
   burstSchedule,
   linkedSocket,
@@ -547,17 +548,23 @@ after(() => {
 /**
  * A fake server world for one test: the connection the fake builder hands the walker (its
  * subscription settled by `subscribe({ applied, error })`), the walker's linked socket and the
- * fake WebSocket under it. Restored when the test ends.
+ * fake WebSocket under it. Restored when the test ends. `characters` are the character rows it
+ * holds; `reducers(world)` gives reducers that stand in for the default no-ops.
  */
-function fakeWorld(t, subscribe) {
-  const world = { disconnects: 0, linked: null, socket: null };
+function fakeWorld(t, subscribe, { characters = [], reducers = () => ({}) } = {}) {
+  const world = { disconnects: 0, linked: null, socket: null, calls: [] };
   const conn = {
     identity: { toHexString: () => 'aa' },
     db: {
       player: { iter: () => [{ identity: { toHexString: () => 'aa' }, entityId: ENTITY }] },
-      character: { iter: () => [] },
+      character: { iter: () => characters },
     },
-    reducers: { joinGame: async () => {}, enqueueMove: async () => {} },
+    reducers: {
+      joinGame: async () => {},
+      enqueueMove: async () => {},
+      releaseMove: async () => {},
+      ...reducers(world),
+    },
     subscriptionBuilder() {
       const handlers = {};
       const sub = {
@@ -869,4 +876,945 @@ test('stop() with every frame decodable reports its sends, refusals and events a
     events: [ownMoveEvent(1, 1_120)],
     decode_errors: 0,
   });
+});
+
+// ---------- the crowd's honest and hostile walkers ----------
+
+// heldSlotStart, dated from game-core/src/world.rs: STEP_MS = 200 (:14), TURN_MS = 150 (:260),
+// ALLOW_MS = 50 (:265), LATE_STEP_SPAN_MS = STEP_MS (:270). next_slot (:474-483): a step that
+// continues a step (same direction, :513-515) and arrives at most ALLOW_MS after the previous
+// end starts at that end, any other move at max(end, now). next_held_slot (:496-510): back =
+// max(0, min(late, ALLOW_MS, LATE_STEP_SPAN_MS + ALLOW_MS - late)) for a continuing step, else 0;
+// start = max(end, now - back).
+const PREV_STEP_EAST = { start_ms: 1000, dur_ms: 200, kind: { tag: 'Step', dir: 'East' } };
+const PREV_END = 1200;
+const STEP_EAST = { tag: 'Step', dir: 'East' };
+/** [lateness L, next_slot's start, next_held_slot's start] of a Step East after PREV_STEP_EAST. */
+const DATING = [
+  [-100, 1200, 1200],
+  [0, 1200, 1200],
+  [50, 1200, 1200],
+  [51, 1251, 1201],
+  [120, 1320, 1270],
+  [199, 1399, 1349],
+  [200, 1400, 1350],
+  [201, 1401, 1352],
+  [225, 1425, 1400],
+  [249, 1449, 1448],
+  [250, 1450, 1450],
+  [251, 1451, 1451],
+];
+const ARM_LIST = ['O', 'W1', 'W2'];
+
+test('W1 dates a held Step by next_slot at every lateness [wr261204-z1d.1]', () => {
+  for (const [late, nextSlot] of DATING) {
+    const got = walkerModule.heldSlotStart({
+      arm: 'W1',
+      prev: PREV_STEP_EAST,
+      input: 'Step',
+      kind: STEP_EAST,
+      nowMs: PREV_END + late,
+    });
+    assert.equal(got, nextSlot, `L = ${late}`);
+  }
+});
+
+test('O and W2 date a held Step by next_held_slot, its taper after 200 ms late included [wr261204-z1d.1]', () => {
+  for (const arm of ['O', 'W2']) {
+    for (const [late, , held] of DATING) {
+      const got = walkerModule.heldSlotStart({
+        arm,
+        prev: PREV_STEP_EAST,
+        input: 'Step',
+        kind: STEP_EAST,
+        nowMs: PREV_END + late,
+      });
+      assert.equal(got, held, `${arm} L = ${late}`);
+    }
+  }
+});
+
+test('every arm dates a Face that steps the walker by next_slot [wr261204-z1d.1]', () => {
+  for (const arm of ARM_LIST) {
+    for (const [late, nextSlot] of DATING) {
+      const got = walkerModule.heldSlotStart({
+        arm,
+        prev: PREV_STEP_EAST,
+        input: 'Face',
+        kind: STEP_EAST,
+        nowMs: PREV_END + late,
+      });
+      assert.equal(got, nextSlot, `${arm} L = ${late}`);
+    }
+  }
+});
+
+test('a move after a Turn, a Bump or a step the other way starts at the later of its end and now [wr261204-z1d.1]', () => {
+  const prevs = [
+    { start_ms: 1000, dur_ms: 150, kind: { tag: 'Turn', dir: 'East' } },
+    { start_ms: 1000, dur_ms: 200, kind: { tag: 'Bump', dir: 'East' } },
+    { start_ms: 1000, dur_ms: 200, kind: { tag: 'Step', dir: 'West' } },
+  ];
+  for (const arm of ARM_LIST) {
+    for (const prev of prevs) {
+      const end = prev.start_ms + prev.dur_ms;
+      for (const input of ['Step', 'Face']) {
+        for (const late of [-100, 30, 120]) {
+          const got = walkerModule.heldSlotStart({
+            arm,
+            prev,
+            input,
+            kind: STEP_EAST,
+            nowMs: end + late,
+          });
+          assert.equal(
+            got,
+            Math.max(end, end + late),
+            `${arm} ${prev.kind.tag} ${input} L = ${late}`,
+          );
+        }
+      }
+    }
+  }
+});
+
+test('with no previous slot a move starts now [wr261204-z1d.1]', () => {
+  for (const arm of ARM_LIST) {
+    for (const input of ['Step', 'Face']) {
+      const got = walkerModule.heldSlotStart({
+        arm,
+        prev: null,
+        input,
+        kind: STEP_EAST,
+        nowMs: 4321,
+      });
+      assert.equal(got, 4321, `${arm} ${input}`);
+    }
+  }
+});
+
+// createHonestSender, driven by hand: key changes at their times, frames on the rate's grid.
+
+/** The key the crowd's key traces press for East (the trace's own key name). */
+async function eastKey() {
+  const { keyTrace } = await import('./crowd.mjs');
+  const { protocolWalk } = await import('./patterns.mjs');
+  const walk = protocolWalk({ start: { x: 3, y: 7 }, legs: [{ dir: 'East', steps: 2 }] }, { k: 0 });
+  return keyTrace(walk)[0].key;
+}
+
+/**
+ * Runs `sender` from `t0` to `until`: `keys` ({ at_ms, key, down }) and `settles` ({ at, seq })
+ * at their times, before a frame at the same time; a frame at t0 + n·1000/rate_hz unless
+ * `skip(t)`. With `settleAll` every turn and step is settled as it is sent.
+ */
+function drive(
+  sender,
+  { t0 = 0, rate_hz, keys = [], settles = [], until, skip = () => false, settleAll = true },
+) {
+  const sends = [];
+  const take = (list) => {
+    assert.ok(Array.isArray(list), 'a sender call returns a list of sends');
+    for (const s of list) {
+      sends.push(s);
+      if (settleAll && s.kind !== 'release') sender.settled(s.seq);
+    }
+  };
+  const events = [
+    ...keys.map((k) => ({ at: k.at_ms, run: () => take(sender.key(k.at_ms, k.key, k.down)) })),
+    ...settles.map((s) => ({ at: s.at, run: () => sender.settled(s.seq) })),
+  ].sort((a, b) => a.at - b.at);
+  let i = 0;
+  for (let n = 0; ; n += 1) {
+    const t = t0 + (n * 1000) / rate_hz;
+    if (t > until) break;
+    while (i < events.length && events[i].at <= t) {
+      events[i].run();
+      i += 1;
+    }
+    if (!skip(t)) take(sender.frame(t));
+  }
+  return sends;
+}
+
+const stepsOf = (sends) => sends.filter((s) => s.kind === 'step');
+const nearMs = (actual, want, label) =>
+  assert.ok(Math.abs(actual - want) < 1e-6, `${label}: ${actual}, want ${want}`);
+const onGrid = (at, t0, rate_hz) => {
+  const n = ((at - t0) * rate_hz) / 1000;
+  return Math.abs(n - Math.round(n)) < 1e-6;
+};
+
+test('a key held 100 ms sends its press and a release, and no Step [wr261204-z1d.1]', async () => {
+  const key = await eastKey();
+  for (const arm of ARM_LIST) {
+    const sender = walkerModule.createHonestSender({ arm, rate_hz: 60, t0: 0, facing: 'East' });
+    const sends = drive(sender, {
+      rate_hz: 60,
+      keys: [
+        { at_ms: 0, key, down: true },
+        { at_ms: 100, key, down: false },
+      ],
+      until: 1000,
+    });
+    assert.deepEqual(stepsOf(sends), [], arm);
+    const turns = sends.filter((s) => s.kind === 'turn');
+    assert.equal(turns.length, 1, arm);
+    assert.equal(turns[0].at_ms, 0, arm);
+    assert.equal(turns[0].dir, 'East', arm);
+    const releases = sends.filter((s) => s.kind === 'release');
+    assert.equal(releases.length, 1, arm);
+    assert.equal(releases[0].at_ms, 100, arm);
+  }
+});
+
+test('no Step goes before the key has been held 150 ms, though the turn ended at 50 ms [wr261204-z1d.1]', async () => {
+  const key = await eastKey();
+  for (const arm of ARM_LIST) {
+    const sender = walkerModule.createHonestSender({
+      arm,
+      rate_hz: 60,
+      t0: 0,
+      facing: 'West',
+      turnMs: 50,
+    });
+    const sends = drive(sender, { rate_hz: 60, keys: [{ at_ms: 0, key, down: true }], until: 400 });
+    const steps = stepsOf(sends);
+    assert.ok(steps.length >= 1, `${arm}: a held key steps`);
+    // Frame 9 is the first at or after 150 ms of hold (>= HOLD_COMMIT_MS, heldKeys.ts:109).
+    nearMs(steps[0].at_ms, 150, `${arm} first step`);
+    assert.equal(steps[0].dir, 'East', arm);
+  }
+});
+
+test('held Steps go on the first 60 Hz frame at or after the chain end, on the frame grid [wr261204-z1d.1]', async () => {
+  const key = await eastKey();
+  const t0 = 1000;
+  for (const arm of ARM_LIST) {
+    const sender = walkerModule.createHonestSender({ arm, rate_hz: 60, t0, facing: 'East' });
+    // Pressed between frames: the press steps the walker from t0 + 5 to t0 + 205.
+    const sends = drive(sender, {
+      t0,
+      rate_hz: 60,
+      keys: [
+        { at_ms: t0 + 5, key, down: true },
+        { at_ms: t0 + 1300, key, down: false },
+      ],
+      until: t0 + 1500,
+    });
+    const steps = stepsOf(sends);
+    assert.equal(steps.length, 6, `${arm}: ${steps.map((s) => s.at_ms)}`);
+    for (const s of steps) assert.ok(onGrid(s.at_ms, t0, 60), `${arm}: ${s.at_ms} on the grid`);
+    nearMs(steps[0].at_ms, t0 + 13 * (1000 / 60), `${arm} first step`);
+  }
+});
+
+test('held Steps go on the first 30 Hz frame at or after the chain end, on the frame grid [wr261204-z1d.1]', async () => {
+  const key = await eastKey();
+  const t0 = 1000;
+  for (const arm of ARM_LIST) {
+    const sender = walkerModule.createHonestSender({ arm, rate_hz: 30, t0, facing: 'East' });
+    const sends = drive(sender, {
+      t0,
+      rate_hz: 30,
+      keys: [
+        { at_ms: t0 + 5, key, down: true },
+        { at_ms: t0 + 1300, key, down: false },
+      ],
+      until: t0 + 1500,
+    });
+    const steps = stepsOf(sends);
+    assert.equal(steps.length, 6, `${arm}: ${steps.map((s) => s.at_ms)}`);
+    for (const s of steps) assert.ok(onGrid(s.at_ms, t0, 30), `${arm}: ${s.at_ms} on the grid`);
+    nearMs(steps[0].at_ms, t0 + 7 * (1000 / 30), `${arm} first step`);
+  }
+});
+
+test('the unanswered caps hold a third step until a step is settled, not the press alone [wr261204-z1d.1]', async () => {
+  const key = await eastKey();
+  for (const arm of ARM_LIST) {
+    const sender = walkerModule.createHonestSender({ arm, rate_hz: 60, t0: 0, facing: 'East' });
+    const sends = drive(sender, {
+      rate_hz: 60,
+      keys: [{ at_ms: 0, key, down: true }],
+      settles: [
+        { at: 650, seq: 1 },
+        { at: 710, seq: 2 },
+      ],
+      until: 1000,
+      settleAll: false,
+    });
+    const times = stepsOf(sends).map((s) => s.at_ms);
+    assert.equal(times.length, 3, `${arm}: ${times}`);
+    nearMs(times[0], 200, `${arm} step 1`);
+    nearMs(times[1], 400, `${arm} step 2`);
+    // The first frame after the step of seq 2 settles at 710 ms: frame 43.
+    nearMs(times[2], 43 * (1000 / 60), `${arm} step 3`);
+  }
+});
+
+test("a sender's turn and step seqs increase strictly from 1 [wr261204-z1d.1]", async () => {
+  const key = await eastKey();
+  for (const arm of ARM_LIST) {
+    const sender = walkerModule.createHonestSender({ arm, rate_hz: 60, t0: 0, facing: 'West' });
+    const sends = drive(sender, {
+      rate_hz: 60,
+      keys: [
+        { at_ms: 0, key, down: true },
+        { at_ms: 1100, key, down: false },
+      ],
+      until: 1300,
+    });
+    const seqs = sends.filter((s) => s.kind !== 'release').map((s) => s.seq);
+    assert.ok(seqs.length >= 4, `${arm}: ${seqs}`);
+    assert.equal(seqs[0], 1, arm);
+    for (let i = 1; i < seqs.length; i += 1) assert.ok(seqs[i] > seqs[i - 1], `${arm}: ${seqs}`);
+  }
+});
+
+/** One held East walk at 60 Hz from facing East, frames from 190 to 310 ms skipped when `stall`. */
+async function stallRun(arm, stall) {
+  const key = await eastKey();
+  const sender = walkerModule.createHonestSender({ arm, rate_hz: 60, t0: 0, facing: 'East' });
+  return drive(sender, {
+    rate_hz: 60,
+    keys: [
+      { at_ms: 0, key, down: true },
+      { at_ms: 1500, key, down: false },
+    ],
+    until: 1700,
+    skip: (t) => stall && t > 190 && t < 310,
+  });
+}
+
+test('with no frame stall W1 and W2 send the same steps at the same times [wr261204-z1d.1]', async () => {
+  const w1 = await stallRun('W1', false);
+  const w2 = await stallRun('W2', false);
+  assert.ok(stepsOf(w2).length >= 5);
+  assert.deepEqual(w1, w2);
+  assert.deepEqual(await stallRun('O', false), w2);
+});
+
+test('after a 120 ms frame stall W2 and O date the late step back 50 ms and W1 does not [wr261204-z1d.1]', async () => {
+  const w1 = stepsOf(await stallRun('W1', true));
+  const w2 = stepsOf(await stallRun('W2', true));
+  const o = stepsOf(await stallRun('O', true));
+  // The step that waited out the stall goes on frame 19 in every arm.
+  for (const steps of [w1, w2, o]) nearMs(steps[0].at_ms, 19 * (1000 / 60), 'the late step');
+  // Its slot ends at 516.7 ms in W1 (next_slot: now) and 466.7 ms in W2 (next_held_slot: now − 50).
+  const gap = w1[1].at_ms - w2[1].at_ms;
+  assert.ok(gap > 30 && gap < 70, `W1 ${w1[1].at_ms}, W2 ${w2[1].at_ms}`);
+  assert.deepEqual(o, w2);
+});
+
+test("a late step's send carries the slide end it waited for, its own gap [wr261204-z1d.1]", async () => {
+  const { ownSendGaps } = await import('./crowd.mjs');
+  for (const arm of ARM_LIST) {
+    const steps = stepsOf(await stallRun(arm, true));
+    assert.equal(steps[0].slide_end_ms, 200, arm);
+    const big = ownSendGaps(steps).filter((g) => g >= 50);
+    assert.equal(big.length, 1, `${arm}: ${big}`);
+    nearMs(big[0], 19 * (1000 / 60) - 200, arm);
+  }
+});
+
+// hostileSchedule
+
+test('the hostile schedule is a Step every 20 ms, seq 1, 2, 3, …, alternating East and West [wr261204-z1d.1]', () => {
+  const got = walkerModule.hostileSchedule({ t0: 1000, durationMs: 110 });
+  assert.deepEqual(
+    got.map((s) => s.at_ms),
+    [1000, 1020, 1040, 1060, 1080, 1100],
+  );
+  assert.deepEqual(
+    got.map((s) => s.seq),
+    [1, 2, 3, 4, 5, 6],
+  );
+  for (const s of got) assert.equal(s.input, 'Step');
+  for (const s of got) assert.ok(['East', 'West'].includes(s.dir), s.dir);
+  for (let i = 1; i < got.length; i += 1) assert.notEqual(got[i].dir, got[i - 1].dir);
+});
+
+test('the hostile schedule takes its gap from the caller [wr261204-z1d.1]', () => {
+  const got = walkerModule.hostileSchedule({ t0: 0, durationMs: 130, gapMs: 50 });
+  assert.deepEqual(
+    got.map((s) => s.at_ms),
+    [0, 50, 100],
+  );
+  assert.deepEqual(
+    got.map((s) => s.seq),
+    [1, 2, 3],
+  );
+});
+
+// startScriptedWalker in honest and hostile mode
+
+/** An honest walker's options: a two-step walk East and its own key trace. */
+async function honestOptions(port) {
+  const { keyTrace } = await import('./crowd.mjs');
+  const { protocolWalk } = await import('./patterns.mjs');
+  const path = protocolWalk({ start: { x: 3, y: 7 }, legs: [{ dir: 'East', steps: 2 }] }, { k: 0 });
+  return { ...validOptions(port), mode: 'honest', path, keys: keyTrace(path) };
+}
+
+test('startScriptedWalker refuses an honest walker with no keys, bad keys or a rate other than 60 or 30, and a hostile one with no duration, before it connects [wr261204-z1d.1]', async () => {
+  const server = await countingServer();
+  try {
+    const { port } = server.address();
+    const honest = await honestOptions(port);
+    const press = honest.keys[0];
+    const release = { ...press, down: false };
+    const refused = [
+      ['honest with no keys', { ...honest, keys: undefined }],
+      ['honest with no key changes', { ...honest, keys: [] }],
+      ['honest at 50 Hz', { ...honest, rate_hz: 50 }],
+      ['honest at 120 Hz', { ...honest, rate_hz: 120 }],
+      ['honest with no rate', { ...honest, rate_hz: undefined }],
+      [
+        'keys out of time order',
+        {
+          ...honest,
+          keys: [
+            { ...press, at_ms: 0 },
+            { ...release, at_ms: 400 },
+            { ...press, at_ms: 200 },
+            { ...release, at_ms: 500 },
+          ],
+        },
+      ],
+      [
+        'keys starting with a keyup',
+        {
+          ...honest,
+          keys: [
+            { ...release, at_ms: 0 },
+            { ...press, at_ms: 10 },
+            { ...release, at_ms: 400 },
+          ],
+        },
+      ],
+      [
+        'keys starting with a keydown at 5 ms',
+        {
+          ...honest,
+          keys: [
+            { ...press, at_ms: 5 },
+            { ...release, at_ms: 400 },
+          ],
+        },
+      ],
+      ['hostile with no duration', { ...validOptions(port), mode: 'hostile' }],
+    ];
+    for (const [label, options] of refused) {
+      const outcome = await settleWithin(() => startScriptedWalker(options), 15_000);
+      assert.equal(outcome.status, 'rejected', label);
+      await flush();
+      assert.equal(server.connections, 0, label);
+    }
+  } finally {
+    server.close();
+  }
+});
+
+test('startScriptedWalker connects an honest walker at 60 and 30 Hz and a hostile one with a duration [wr261204-z1d.1]', {
+  timeout: 90_000,
+}, async () => {
+  const cases = [
+    ['honest 60 Hz', (_port, honest) => honest],
+    ['honest 30 Hz', (_port, honest) => ({ ...honest, rate_hz: 30 })],
+    ['hostile', (port) => ({ ...validOptions(port), mode: 'hostile', durationMs: 2_000 })],
+  ];
+  for (const [label, make] of cases) {
+    const server = await countingServer();
+    try {
+      const port = server.address().port;
+      const options = make(port, await honestOptions(port));
+      let started;
+      try {
+        started = Promise.resolve(startScriptedWalker(options));
+      } catch (error) {
+        assert.fail(`${label} refused: ${error.message}`);
+      }
+      started.then(
+        (handle) => Promise.resolve(handle?.stop?.()).catch(() => {}),
+        () => {},
+      );
+      const deadline = Date.now() + 15_000;
+      while (server.connections === 0 && Date.now() < deadline) {
+        await new Promise((done) => setTimeout(done, 20));
+      }
+      assert.ok(server.connections >= 1, `${label} connects`);
+    } finally {
+      server.close();
+    }
+  }
+});
+
+// ---------- the crowd's walkers over fake bindings: flood(), stop() and the release ----------
+
+const DIR_TAGS = { North: 0, South: 1, East: 2, West: 3 };
+const INPUT_TAGS = { Step: INPUT_STEP, Face: INPUT_FACE };
+const DELTA = { North: [0, -1], South: [0, 1], East: [1, 0], West: [-1, 0] };
+
+/** A client frame of one enqueue_move call of input Step or Face. */
+const enqueueFrame = (requestId, input, dir, seq) =>
+  new Uint8Array([
+    CALL_REDUCER,
+    ...u32(requestId),
+    0,
+    ...bsatnString('enqueue_move'),
+    ...byteArray([INPUT_TAGS[input], DIR_TAGS[dir], ...u64(seq)]),
+  ]);
+/** A client frame of one release_move call. */
+const releaseFrame = (requestId) =>
+  new Uint8Array([
+    CALL_REDUCER,
+    ...u32(requestId),
+    0,
+    ...bsatnString('release_move'),
+    ...byteArray([]),
+  ]);
+
+/**
+ * A fake world whose walker stands at rest on (3, 7) in zone 1 facing East. Each move call is
+ * logged in `world.calls`, sent through the walker's socket as the SDK sends it and applied at
+ * once (a Step moves it a tile, a Face turns it); its promise is `answer(call, world)`. With
+ * `holdClearMs` the row has a `held` flag: true once a move is enqueued, false `holdClearMs` after
+ * the release is sent, never when `holdClearMs` is null.
+ */
+function walkingWorld(t, { answer = () => Promise.resolve(), holdClearMs } = {}) {
+  const me = {
+    entityId: ENTITY,
+    zoneId: 1,
+    tileX: 3,
+    tileY: 7,
+    facing: 'East',
+    action: { tag: 'Idle' },
+    ackedSeq: 0n,
+    encounterHint: null,
+  };
+  const holds = holdClearMs !== undefined;
+  if (holds) me.held = false;
+  let requestId = 0;
+  const world = fakeWorld(t, ({ applied }) => applied(), {
+    characters: [me],
+    reducers: (w) => ({
+      enqueueMove: ({ input, seq }) => {
+        requestId += 1;
+        const call = {
+          reducer: 'enqueue_move',
+          requestId,
+          input: input.tag,
+          dir: input.value.tag,
+          seq,
+        };
+        w.calls.push(call);
+        w.linked.send(enqueueFrame(requestId, call.input, call.dir, seq));
+        if (call.input === 'Step') {
+          me.tileX += DELTA[call.dir][0];
+          me.tileY += DELTA[call.dir][1];
+        }
+        me.facing = call.dir;
+        me.ackedSeq = seq;
+        if (holds) me.held = true;
+        return answer(call, w);
+      },
+      releaseMove: () => {
+        requestId += 1;
+        const call = { reducer: 'release_move', requestId };
+        w.calls.push(call);
+        w.linked.send(releaseFrame(requestId));
+        if (holds && holdClearMs !== null) {
+          setTimeout(() => {
+            me.held = false;
+          }, holdClearMs);
+        }
+        return answer(call, w);
+      },
+    }),
+  });
+  return { world, me };
+}
+
+const FLOOD_MS = 40;
+const floodSends = () => walkerModule.hostileSchedule({ t0: 0, durationMs: FLOOD_MS }).length;
+const hostileFakeOptions = () => ({ ...fakeOptions(), mode: 'hostile', durationMs: FLOOD_MS });
+const honestFakeOptions = async () => ({
+  ...(await honestOptions(1)),
+  arm: { name: 'O', clientDir: fakeBindingsDir() },
+});
+const sendTimes = (sends) => sends.map(({ at_ms, kind }) => ({ at_ms, kind }));
+
+test("flood() resolves after its sends' answers, every late refusal counted [wr261204-z1d.1]", {
+  timeout: 30_000,
+}, async (t) => {
+  // Each send is refused 300 ms after it goes, after the flood's last send.
+  const late = (call, w) =>
+    new Promise((_, reject) => {
+      setTimeout(() => {
+        w.socket.onmessage({ data: refusalFrame(call.requestId, 'refused late').buffer });
+        reject(new Error('refused late'));
+      }, 300);
+    });
+  walkingWorld(t, { answer: late });
+  const handle = await startScriptedWalker(hostileFakeOptions());
+  try {
+    const rec = await handle.flood();
+    assert.equal(rec.sends.filter((s) => s.kind === 'step').length, floodSends());
+    assert.deepEqual(rec.refusals, { 'refused late': floodSends() });
+  } finally {
+    await handle.stop();
+  }
+});
+
+test("stop() after a flood resolves the flood's sends, not the ones before it [wr261204-z1d.1]", {
+  timeout: 30_000,
+}, async (t) => {
+  walkingWorld(t);
+  const handle = await startScriptedWalker(hostileFakeOptions());
+  await handle.face('North');
+  const rec = await handle.flood();
+  const got = await handle.stop();
+  assert.equal(rec.sends.length, floodSends());
+  assert.deepEqual(got.sends, sendTimes(rec.sends));
+});
+
+test("stop() after an honest walk resolves the walk's sends, not the ones before it [wr261204-z1d.1]", {
+  timeout: 30_000,
+}, async (t) => {
+  walkingWorld(t);
+  const handle = await startScriptedWalker(await honestFakeOptions());
+  await handle.face('North');
+  const rec = await handle.walk();
+  const got = await handle.stop();
+  assert.ok(stepsOf(rec.sends).length >= 1, JSON.stringify(rec.sends));
+  assert.deepEqual(got.sends, sendTimes(rec.sends));
+});
+
+/** Asserts the last call is a release sent after the last enqueue_move, which is `last`. */
+function endsWithRelease(calls, last) {
+  const names = calls.map((c) => c.reducer);
+  assert.equal(names.at(-1), 'release_move', names.join(', '));
+  const enqueued = names.lastIndexOf('enqueue_move');
+  assert.ok(enqueued >= 0 && enqueued < names.length - 1, names.join(', '));
+  assert.equal(calls[enqueued].input, last.input);
+  assert.equal(calls[enqueued].dir, last.dir);
+}
+
+test('face() sends a release after the turn, so no hold is in force after it [wr261204-z1d.1]', {
+  timeout: 30_000,
+}, async (t) => {
+  const { world } = walkingWorld(t);
+  const handle = await startScriptedWalker(await honestFakeOptions());
+  try {
+    assert.equal(await handle.face('North'), 1);
+    endsWithRelease(world.calls, { input: 'Face', dir: 'North' });
+  } finally {
+    await handle.stop();
+  }
+});
+
+test('goTo() sends a release after its last step, so no hold is in force after it [wr261204-z1d.1]', {
+  timeout: 30_000,
+}, async (t) => {
+  const { world } = walkingWorld(t);
+  const handle = await startScriptedWalker(await honestFakeOptions());
+  try {
+    assert.ok((await handle.goTo(1, { x: 4, y: 7 })) >= 1);
+    assert.deepEqual(handle.at(), { zoneId: 1, x: 4, y: 7 });
+    endsWithRelease(world.calls, { input: 'Step', dir: 'East' });
+  } finally {
+    await handle.stop();
+  }
+});
+
+/** walker.mjs's SETTLE_MS (not exported): the bound on a settle wait, the release's included. */
+const SETTLE_MS = 5_000;
+/** How long after the release the fake server stops holding a direction. */
+const HOLD_CLEAR_MS = 300;
+
+/** Times `fn()`: its outcome (settleWithin's) and the ms it took. */
+async function timed(fn, ms) {
+  const started = performance.now();
+  const outcome = await settleWithin(fn, ms);
+  return { outcome, elapsed: performance.now() - started };
+}
+
+test('goTo() resolves only once the server holds no direction after its release [wr261204-z1d.1]', {
+  timeout: 30_000,
+}, async (t) => {
+  const { me } = walkingWorld(t, { holdClearMs: HOLD_CLEAR_MS });
+  const handle = await startScriptedWalker(await honestFakeOptions());
+  try {
+    const { outcome, elapsed } = await timed(() => handle.goTo(1, { x: 4, y: 7 }), SETTLE_MS * 2);
+    assert.equal(outcome.status, 'resolved', String(outcome.error));
+    assert.equal(me.held, false);
+    assert.ok(elapsed >= HOLD_CLEAR_MS - 5, `resolved after ${elapsed} ms`);
+  } finally {
+    await handle.stop();
+  }
+});
+
+test('face() resolves only once the server holds no direction after its release [wr261204-z1d.1]', {
+  timeout: 30_000,
+}, async (t) => {
+  const { me } = walkingWorld(t, { holdClearMs: HOLD_CLEAR_MS });
+  const handle = await startScriptedWalker(await honestFakeOptions());
+  try {
+    const { outcome, elapsed } = await timed(() => handle.face('North'), SETTLE_MS * 2);
+    assert.equal(outcome.status, 'resolved', String(outcome.error));
+    assert.equal(outcome.value, 1);
+    assert.equal(me.held, false);
+    assert.ok(elapsed >= HOLD_CLEAR_MS - 5, `resolved after ${elapsed} ms`);
+  } finally {
+    await handle.stop();
+  }
+});
+
+test('goTo() throws "the walker waited for a release" once SETTLE_MS passes with a direction still held [wr261204-z1d.1]', {
+  timeout: 30_000,
+}, async (t) => {
+  walkingWorld(t, { holdClearMs: null });
+  const handle = await startScriptedWalker(await honestFakeOptions());
+  try {
+    const { outcome, elapsed } = await timed(() => handle.goTo(1, { x: 4, y: 7 }), SETTLE_MS * 3);
+    assert.equal(outcome.status, 'rejected');
+    assert.equal(outcome.error.message, 'the walker waited for a release');
+    assert.ok(elapsed >= SETTLE_MS, `rejected after ${elapsed} ms`);
+  } finally {
+    await handle.stop();
+  }
+});
+
+test('face() throws "the walker waited for a release" once SETTLE_MS passes with a direction still held [wr261204-z1d.1]', {
+  timeout: 30_000,
+}, async (t) => {
+  walkingWorld(t, { holdClearMs: null });
+  const handle = await startScriptedWalker(await honestFakeOptions());
+  try {
+    const { outcome, elapsed } = await timed(() => handle.face('North'), SETTLE_MS * 3);
+    assert.equal(outcome.status, 'rejected');
+    assert.equal(outcome.error.message, 'the walker waited for a release');
+    assert.ok(elapsed >= SETTLE_MS, `rejected after ${elapsed} ms`);
+  } finally {
+    await handle.stop();
+  }
+});
+
+/** How long after a flood send the fake server's refusal frame arrives. */
+const REFUSE_AFTER_MS = 300;
+/** An answer that never settles its promise; its refusal arrives as a frame, unless `skip(call)`. */
+const heardOnly =
+  (skip = () => false) =>
+  (call, w) => {
+    if (!skip(call)) {
+      setTimeout(() => {
+        w.socket.onmessage({ data: refusalFrame(call.requestId, 'refused unsettled').buffer });
+      }, REFUSE_AFTER_MS);
+    }
+    return new Promise(() => {});
+  };
+
+test("flood() resolves soon after its last refusal frame though no call's promise settles, every refusal counted [wr261204-z1d.1]", {
+  timeout: 30_000,
+}, async (t) => {
+  walkingWorld(t, { answer: heardOnly() });
+  const handle = await startScriptedWalker(hostileFakeOptions());
+  try {
+    const { outcome, elapsed } = await timed(() => handle.flood(), SETTLE_MS * 2);
+    assert.equal(outcome.status, 'resolved', String(outcome.error));
+    // The last send goes at FLOOD_MS and its refusal REFUSE_AFTER_MS later; the bound is
+    // SETTLE_MS / 2 on a direct link.
+    assert.ok(elapsed >= FLOOD_MS + REFUSE_AFTER_MS - 5, `resolved after ${elapsed} ms`);
+    assert.ok(elapsed < FLOOD_MS + REFUSE_AFTER_MS + 1_000, `resolved after ${elapsed} ms`);
+    assert.deepEqual(outcome.value.refusals, { 'refused unsettled': floodSends() });
+  } finally {
+    await handle.stop();
+  }
+});
+
+test('a flood whose every send is answered in the frames records unanswered_n 0 [wr261204-z1d.1]', {
+  timeout: 30_000,
+}, async (t) => {
+  walkingWorld(t, { answer: heardOnly() });
+  const handle = await startScriptedWalker(hostileFakeOptions());
+  try {
+    const rec = await handle.flood();
+    assert.equal(rec.unanswered_n, 0);
+  } finally {
+    await handle.stop();
+  }
+});
+
+test("a flood send with no result heard by the flood's end is counted in unanswered_n, not as a refusal [wr261204-z1d.1]", {
+  timeout: 30_000,
+}, async (t) => {
+  // The flood's second send (seq 2) is never answered: flood() waits out its bound.
+  walkingWorld(t, { answer: heardOnly((call) => call.seq === 2n) });
+  const handle = await startScriptedWalker(hostileFakeOptions());
+  try {
+    const rec = await handle.flood();
+    assert.equal(rec.sends.filter((s) => s.kind === 'step').length, floodSends());
+    assert.equal(rec.unanswered_n, 1);
+    assert.deepEqual(rec.refusals, { 'refused unsettled': floodSends() - 1 });
+  } finally {
+    await handle.stop();
+  }
+});
+
+// ---------- walk()'s key and frame loop on a fake clock ----------
+
+const LOOP_T0 = 1000;
+
+/**
+ * runKeyFrames over a fake clock, driving an honest sender of `arm` at `rate_hz` from LOOP_T0
+ * facing East, each send settled as it goes: a sleep of over 1 ms wakes `earlyMs` early, as a
+ * timer can. Every sender call is logged with the clock when it was made.
+ */
+async function keyFrameRun({ keys, rate_hz = 60, earlyMs = 0, arm = 'O' }) {
+  const clock = { t: LOOP_T0 };
+  const real = walkerModule.createHonestSender({ arm, rate_hz, t0: LOOP_T0, facing: 'East' });
+  const keyCalls = [];
+  const frameCalls = [];
+  const sender = {
+    key(at, key, down) {
+      keyCalls.push({ at, now: clock.t, key, down });
+      return real.key(at, key, down);
+    },
+    frame(at) {
+      frameCalls.push({ at, now: clock.t });
+      return real.frame(at);
+    },
+    settled: (n) => real.settled(n),
+  };
+  const sends = [];
+  const dispatch = (list) => {
+    for (const s of list) {
+      sends.push(s);
+      if (s.kind !== 'release') real.settled(s.seq);
+    }
+  };
+  const out = await walkerModule.runKeyFrames({
+    keys,
+    t0: LOOP_T0,
+    rate_hz,
+    sender,
+    dispatch,
+    now: () => clock.t,
+    sleep: async (ms) => {
+      clock.t += ms > 1 ? ms - earlyMs : Math.max(0, ms);
+    },
+  });
+  return { out, sends, keyCalls, frameCalls };
+}
+
+/** The honest-check record's O@60 key trace: a press that steps, a turn, a release. */
+const LOOP_KEYS = [
+  { at_ms: 0, key: 'East', down: true },
+  { at_ms: 699.3, key: 'North', down: true },
+  { at_ms: 699.3, key: 'East', down: false },
+  { at_ms: 1265.5, key: 'North', down: false },
+];
+
+test("a held step goes on the first frame at or after the end of the slot a press began a frame's work after frame 0 [wr261204-z1d.2]", async () => {
+  const key = await eastKey();
+  // The press steps the walker from t0 + 1 to t0 + 201: frame 13 at 60 Hz, 7 at 30 Hz.
+  for (const [rate_hz, frame] of [
+    [60, 13],
+    [30, 7],
+  ]) {
+    const { sends } = await keyFrameRun({
+      rate_hz,
+      keys: [
+        { at_ms: 0, key, down: true },
+        { at_ms: 1000, key, down: false },
+      ],
+    });
+    const steps = stepsOf(sends);
+    assert.ok(steps.length >= 1, `${rate_hz} Hz`);
+    nearMs(steps[0].at_ms, LOOP_T0 + frame * (1000 / rate_hz), `${rate_hz} Hz first step`);
+  }
+});
+
+test('a key change is never handled before it is due, though the timer wakes early [wr261204-z1d.2]', async () => {
+  const { out, keyCalls } = await keyFrameRun({ keys: LOOP_KEYS, earlyMs: 0.4 });
+  assert.equal(keyCalls.length, LOOP_KEYS.length);
+  // Due a frame's work (walker.mjs: at least 1 ms) after its time from the first keydown.
+  for (const [i, k] of LOOP_KEYS.entries()) {
+    assert.equal(keyCalls[i].key, k.key);
+    assert.equal(keyCalls[i].down, k.down);
+    assert.ok(
+      keyCalls[i].at >= LOOP_T0 + 1 + k.at_ms - 1e-9,
+      `key change ${i} at ${keyCalls[i].at}, due ${LOOP_T0 + 1 + k.at_ms}`,
+    );
+  }
+  assert.deepEqual(
+    out.keys_at.map((k) => k.at),
+    keyCalls.map((c) => c.at),
+  );
+});
+
+test('a frame runs no earlier than its time on the grid, though the timer wakes early [wr261204-z1d.2]', async () => {
+  for (const rate_hz of [60, 30]) {
+    const period = 1000 / rate_hz;
+    const { out, frameCalls } = await keyFrameRun({ keys: LOOP_KEYS, rate_hz, earlyMs: 0.4 });
+    assert.ok(frameCalls.length > 0, `${rate_hz} Hz`);
+    for (const [n, f] of frameCalls.entries()) {
+      const due = LOOP_T0 + n * period;
+      assert.ok(f.now >= due - 1e-9, `${rate_hz} Hz frame ${n} ran at ${f.now}, due ${due}`);
+      assert.ok(f.at >= due - 1e-9, `${rate_hz} Hz frame ${n} dated ${f.at}, due ${due}`);
+    }
+    assert.equal(out.frame_late_ms.length, frameCalls.length, `${rate_hz} Hz`);
+    for (const late of out.frame_late_ms) assert.ok(late >= -1e-9, `${rate_hz} Hz: ${late}`);
+  }
+});
+
+// ---------- the honest sender's constants against their sources ----------
+
+const source = (rel) => readFileSync(new URL(rel, import.meta.url), 'utf8');
+
+/** A Rust `pub const NAME: i64 = …;` of world.rs, a number or another such constant. */
+function rustConst(src, name) {
+  const m = new RegExp(`pub const ${name}: i64 = ([A-Za-z0-9_]+);`).exec(src);
+  assert.ok(m, `${name} in world.rs`);
+  return /^[0-9_]+$/.test(m[1]) ? Number(m[1].replaceAll('_', '')) : rustConst(src, m[1]);
+}
+/** A TypeScript `const NAME = n;`, exported or not. */
+function tsConst(src, name) {
+  const m = new RegExp(`(?:export )?const ${name} = ([0-9_]+);`).exec(src);
+  assert.ok(m, name);
+  return Number(m[1].replaceAll('_', ''));
+}
+
+test("the honest sender's constants are game-core's and the client's as they are [wr261204-z1d.1]", () => {
+  const c = walkerModule.HONEST_SENDER_CONSTANTS;
+  assert.ok(c, 'walker.mjs exports HONEST_SENDER_CONSTANTS');
+  const world = source('../../game-core/src/world.rs');
+  for (const name of ['STEP_MS', 'TURN_MS', 'ALLOW_MS', 'LATE_STEP_SPAN_MS'])
+    assert.equal(c[name], rustConst(world, name), name);
+  const heldKeys = source('../../client/src/prediction/heldKeys.ts');
+  assert.equal(c.HOLD_COMMIT_MS, tsConst(heldKeys, 'HOLD_COMMIT_MS'), 'HOLD_COMMIT_MS');
+  const movement = source('../../client/src/shell/movement.ts');
+  for (const name of ['UNSETTLED_STEP_CAP', 'UNSETTLED_INPUT_CAP', 'KEPT_PRESS_TTL_MS'])
+    assert.equal(c[name], tsConst(movement, name), name);
+});
+
+// W1's build, db32b1a7, read from its tree: game-core/src/world.rs STEP_MS 200 (:14), TURN_MS
+// 150 (:260), ALLOW_MS 50 (:264), no LATE_STEP_SPAN_MS (it dates no held step apart);
+// client/src/prediction/heldKeys.ts HOLD_COMMIT_MS 150 (:36); client/src/shell/movement.ts
+// UNSETTLED_STEP_CAP 2, UNSETTLED_INPUT_CAP 3 (:295-296), KEPT_PRESS_TTL_MS 2_000 (:304).
+const W1_DB32B1A7 = Object.freeze({
+  STEP_MS: 200,
+  TURN_MS: 150,
+  ALLOW_MS: 50,
+  HOLD_COMMIT_MS: 150,
+  UNSETTLED_STEP_CAP: 2,
+  UNSETTLED_INPUT_CAP: 3,
+  KEPT_PRESS_TTL_MS: 2_000,
+});
+
+test("W1's honest sender runs on db32b1a7's client constants [wr261204-z1d.1]", () => {
+  const c = walkerModule.HONEST_SENDER_CONSTANTS;
+  assert.ok(c, 'walker.mjs exports HONEST_SENDER_CONSTANTS');
+  for (const [name, value] of Object.entries(W1_DB32B1A7)) assert.equal(c[name], value, name);
 });

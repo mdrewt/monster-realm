@@ -146,21 +146,22 @@ export function installRig({ everyN }) {
       if (rig.walk !== null && !rig.walk.done) runPlan(g, rig.walk);
     }
     if (rig.recB !== null) {
-      const id = rig.recB.id;
-      const drawn = g.rendered.find((e) => e.entityId === id);
-      if (drawn === undefined) rig.recB.missing += 1;
-      else {
-        const why = g.why(id);
-        const clock = g.clock();
-        rig.recB.frames.push([
-          t,
-          drawn.x,
-          drawn.y,
-          why?.branch ?? null,
-          why?.delayMs ?? null,
-          why?.watcher?.deltaMs ?? clock.deltaMs,
-          clock.offsetMs - (Date.now() - performance.now()),
-        ]);
+      const clock = g.clock();
+      for (const id of rig.recB.ids) {
+        const drawn = g.rendered.find((e) => e.entityId === id);
+        if (drawn === undefined) rig.recB.missing[id] += 1;
+        else {
+          const why = g.why(id);
+          rig.recB.frames[id].push([
+            t,
+            drawn.x,
+            drawn.y,
+            why?.branch ?? null,
+            why?.delayMs ?? null,
+            why?.watcher?.deltaMs ?? clock.deltaMs,
+            clock.offsetMs - (Date.now() - performance.now()),
+          ]);
+        }
       }
     }
   };
@@ -302,25 +303,63 @@ export function clockSkew() {
   return Date.now() - (performance.timeOrigin + performance.now());
 }
 
-/** Starts the watcher's recorder for character `id`; answers the newest move-event seq it holds. */
-export function startWatcher({ id }) {
+/**
+ * Starts the watcher's recorder for character `id`, or for each of `ids` (the crowd's walkers);
+ * answers the newest move-event seq it holds of `id`.
+ */
+export function startWatcher({ id, ids }) {
   const rig = window.__rig;
-  rig.recB = { id, frames: [], missing: 0 };
+  const list = ids ?? [id];
+  rig.recB = {
+    ids: list,
+    frames: Object.fromEntries(list.map((x) => [x, []])),
+    missing: Object.fromEntries(list.map((x) => [x, 0])),
+  };
   rig.kick();
+  if (id === undefined) return '0';
   const events = window.__game().moveEvents(id);
   return events.length === 0 ? '0' : events[events.length - 1].seq;
 }
 
+/** Stops the watcher's recorder: B's frames of `id` and its move events after `sinceSeq`. */
 export function stopWatcher({ sinceSeq }) {
   const rig = window.__rig;
   const rec = rig.recB;
   rig.recB = null;
+  const id = rec.ids[0];
   const events = window
     .__game()
-    .moveEvents(rec.id)
+    .moveEvents(id)
     .filter((e) => BigInt(e.seq) > BigInt(sinceSeq))
     .map((e) => ({ seq: e.seq, kind: typeof e.kind === 'string' ? e.kind : e.kind?.tag }));
-  return { frames: rec.frames, missing: rec.missing, events };
+  return { frames: rec.frames[id], missing: rec.missing[id], events };
+}
+
+/** Stops the watcher's recorder of several characters: B's frames and missed frames of each. */
+export function stopCrowdWatcher() {
+  const rig = window.__rig;
+  const rec = rig.recB;
+  rig.recB = null;
+  return { frames: rec.frames, missing: rec.missing };
+}
+
+/** The characters of `list` ({ id, x, y }) the watcher does not hold and draw on their tile. */
+export function remotesNotAtRest(list) {
+  const g = window.__game();
+  return list
+    .filter(({ id, x, y }) => {
+      const c = g.characters.find((d) => d.entityId === id);
+      const drawn = g.rendered.find((d) => d.entityId === id);
+      return !(
+        c !== undefined &&
+        drawn !== undefined &&
+        c.tileX === x &&
+        c.tileY === y &&
+        Math.abs(drawn.x - x) < 1e-9 &&
+        Math.abs(drawn.y - y) < 1e-9
+      );
+    })
+    .map(({ id }) => id);
 }
 
 /**

@@ -1538,3 +1538,100 @@ test('refusalCounts with nothing to count is an empty object [wr261204-z1c.3]', 
     {},
   );
 });
+
+// ---------- B's downlink log, kept by the crowd cell as by the two-page cell ----------
+
+/** A character change as characterChanges gives it, of entity `id` on tile (x, 5). */
+const logChange = (recvMs, id, x) => ({
+  recv_ms: recvMs,
+  kind: 'update',
+  from_zone: 1,
+  row: {
+    entity_id: id,
+    zone_id: 1,
+    tile_x: x,
+    tile_y: 5,
+    action: 'Walking',
+    move_started_at_ms: 900,
+    written_at_ms: 950,
+    held: true,
+  },
+});
+const loggedChange = (c) => [
+  c.recv_ms,
+  c.kind,
+  c.from_zone,
+  c.row.entity_id,
+  c.row.zone_id,
+  c.row.tile_x,
+  c.row.tile_y,
+  c.row.action,
+  c.row.move_started_at_ms,
+  c.row.written_at_ms,
+  c.row.held,
+];
+
+/**
+ * A downlink log whose stand-in decoder reads a message `[id, x]` as one change of entity `id`
+ * on tile x, and throws on a message of one byte.
+ */
+function standInLog() {
+  const writes = [];
+  const errors = [];
+  const log = wslog.createDownlinkLog({
+    append: (text) => writes.push(text),
+    decode: (bytes, atMs) => {
+      if (bytes.length === 1) throw new Error('a stand-in frame that does not decode');
+      return [logChange(atMs, String(bytes[0]), bytes[1])];
+    },
+    onError: (e) => errors.push(e),
+  });
+  return { log, writes, errors };
+}
+
+test("B's log writes one line a walk of the changes since the last line, on the walk's skew [wr261204-z1d.1]", () => {
+  const { log, writes } = standInLog();
+  log.onDownlink(new Uint8Array([7, 3]), 100);
+  log.onDownlink('a text frame', 105);
+  log.onDownlink(new Uint8Array([8, 4]), 110);
+  log.decodeKept(1_000);
+  const meta = { cell: 'c', walk_k: 0, attempt: 1, warmup: false, walk_from_ms: 1_050 };
+  log.writeWalk(meta);
+  log.onDownlink(new Uint8Array([7, 5]), 200);
+  log.decodeKept(2_000);
+  log.writeWalk({ ...meta, walk_k: 1, walk_from_ms: 2_150 });
+  assert.equal(writes.length, 2);
+  assert.ok(writes.every((w) => w.endsWith('\n') && w.indexOf('\n') === w.length - 1));
+  const [first, second] = writes.map((w) => JSON.parse(w));
+  assert.deepEqual(first, {
+    ...meta,
+    decode_errors: 0,
+    changes: [logChange(1_100, '7', 3), logChange(1_110, '8', 4)].map(loggedChange),
+  });
+  assert.deepEqual(second, {
+    ...meta,
+    walk_k: 1,
+    walk_from_ms: 2_150,
+    decode_errors: 0,
+    changes: [logChange(2_200, '7', 5)].map(loggedChange),
+  });
+  // Every change stays readable for the replay, the first walk's included.
+  assert.equal(log.changes.length, 3);
+});
+
+test("a frame of B's that does not decode is skipped and counted in its walk's line only [wr261204-z1d.1]", () => {
+  const { log, writes, errors } = standInLog();
+  log.onDownlink(new Uint8Array([9]), 100);
+  log.onDownlink(new Uint8Array([7, 3]), 110);
+  log.decodeKept(0);
+  log.writeWalk({ cell: 'c', walk_k: 0, attempt: 1, warmup: true, walk_from_ms: 0 });
+  log.onDownlink(new Uint8Array([7, 4]), 210);
+  log.decodeKept(0);
+  log.writeWalk({ cell: 'c', walk_k: 1, attempt: 1, warmup: false, walk_from_ms: 200 });
+  const [first, second] = writes.map((w) => JSON.parse(w));
+  assert.equal(first.decode_errors, 1);
+  assert.deepEqual(first.changes, [loggedChange(logChange(110, '7', 3))]);
+  assert.equal(second.decode_errors, 0);
+  assert.equal(errors.length, 1);
+  assert.equal(log.decodeErrors, 1);
+});

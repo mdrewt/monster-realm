@@ -14,7 +14,13 @@ const J = 'json';
 export const ROW_SCHEMA = Object.freeze([
   col('run_id', S, '', false, 'The run directory the row belongs to.'),
   col('stage', S, '', false, 'night, or cal for the calibration.'),
-  col('part', S, '', false, 'The part of the stage: calib, press, turn, stall or switch.'),
+  col(
+    'part',
+    S,
+    '',
+    false,
+    'The part of the stage: calib, press, turn, stall, switch, x2.3, tap, door-walk, door, encounter or crowd.',
+  ),
   col('slot', I, '', false, 'The slot the cell ran in.'),
   col('lane', I, '', false, 'The lane the cell ran in.'),
   col('cell', S, '', false, 'The cell id.'),
@@ -31,7 +37,7 @@ export const ROW_SCHEMA = Object.freeze([
     S,
     '',
     false,
-    'The row of the verdict: press, turn, switch or stall:<kind>; calib for the calibration.',
+    'The row of the verdict: press, turn, switch, stall:<kind>, x2.3, tap, door-walk, door:<kind>, encounter:<kind> or crowd:<jittery walkers>; calib for the calibration.',
   ),
   col('encounter_kind', S, '', true, "The encounter row's kind; null outside the encounter rows."),
   col('variant', S, '', false, 'The percentile variant, written by the plan: P95.'),
@@ -336,6 +342,13 @@ export const ROW_SCHEMA = Object.freeze([
     false,
     "The walker's calls the server refused, counted by the error it named; {} when none.",
   ),
+  col(
+    'walker',
+    S,
+    '',
+    true,
+    "The crowd row's scripted walker the row records (w0 to w14); null outside the crowd rows.",
+  ),
 ]);
 
 /** The labels of an encounter row's battle, read after the walk. */
@@ -372,6 +385,8 @@ export function countable(walk, { offPlan }) {
   };
 }
 
+const isCrowd = (row) => typeof row.row_key === 'string' && row.row_key.startsWith('crowd:');
+
 /** Why a well-typed value is not one its column takes. */
 function valueProblems(name, v, row) {
   if (name === 'refusals') {
@@ -379,6 +394,9 @@ function valueProblems(name, v, row) {
     return Object.entries(v)
       .filter(([, n]) => !(Number.isSafeInteger(n) && n >= 0))
       .map(([cause, n]) => `refusals: ${cause} is ${JSON.stringify(n) ?? String(n)}, not a count`);
+  }
+  if (name === 'walker' && !isCrowd(row)) {
+    return [`walker: ${v} on a row that is not a crowd row`];
   }
   if (name === 'encounter_kind') {
     if (typeof row.row_key !== 'string' || !row.row_key.startsWith('encounter:')) {
@@ -404,6 +422,7 @@ export function rowProblems(row) {
     const v = row[c.name];
     if (v === null) {
       if (!c.nullable) problems.push(`${c.name}: null in a column that is never null`);
+      else if (c.name === 'walker' && isCrowd(row)) problems.push('walker: null on a crowd row');
     } else if (!TYPE_OK[c.type](v)) {
       problems.push(`${c.name}: ${JSON.stringify(v) ?? String(v)} is not ${c.type}`);
     } else {

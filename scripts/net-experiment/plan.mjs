@@ -2,6 +2,7 @@
 // arms, rows and cells, the slots and lanes they run in, the night's length, the calibration's
 // lane choice, and the runner's watchdog figures. Pure: no clock, no files.
 import { createHash } from 'node:crypto';
+import { CROWD_HONEST } from './crowd.mjs';
 import { lateP99 } from './rows.mjs';
 import { median, percentile } from './stats.mjs';
 
@@ -16,6 +17,8 @@ const SWITCH_LINKS = ['c100', 'c150', 'u40-120', 'u20-140'];
 const STALLS = ['held1', 'rel1', 'turn1', 'held25', 'lostrel'];
 const RATES = [60, 30];
 const EVEN_LINKS = ['local', 'c100', 'c150'];
+/** The crowd's rows: 1 and 3 of its fifteen honest walkers on jittery uplinks. */
+const CROWD_JITTERY = [1, 3];
 
 /** The kinds of the door rows, each walk k of a door cell the kind at k mod 8. */
 export const DOOR_KINDS = Object.freeze([
@@ -50,8 +53,18 @@ function group(stage, part, protocol, link, rateHz, walks, variants, extra = {})
   return { id: idOf(g), ...g };
 }
 
+// A crowd group's id names its jittery walkers: its two rows share every other field.
 const idOf = (g) =>
-  [g.stage, g.part, g.link, g.rateHz, `p${g.pass}`, g.split, g.stall ?? 'nostall'].join('.');
+  [
+    g.stage,
+    g.part,
+    g.link,
+    g.rateHz,
+    `p${g.pass}`,
+    g.split,
+    g.stall ?? 'nostall',
+    ...(g.jittery === undefined ? [] : [`j${g.jittery}`]),
+  ].join('.');
 
 /** The night's arms: each row runs once on each build, the watcher off on head in O. */
 export const ARMS = Object.freeze(
@@ -68,7 +81,8 @@ const ARM_NAMES = ARMS.map((a) => a.arm);
  * turn on the six rig links, the five stalls on local, the switch on four links; then the tap
  * that turns and the tap-to-tap walk on the even links, and the held walk through a door, the
  * door rows and the encounter rows on the six rig links. A door or encounter cell walks its
- * kinds in turn, 8 walks a kind.
+ * kinds in turn, 8 walks a kind. Last, the crowd with 1 and with 3 jittery walkers on the local
+ * link, each cell alone in its slot (`solo`).
  */
 export function nightGroups() {
   const each = (links, make) => links.flatMap((link) => RATES.map((rate) => make(link, rate)));
@@ -99,6 +113,11 @@ export function nightGroups() {
       night('encounter', 'encounter', null, link, rate, 8 * ENCOUNTER_KINDS.length, {
         kinds: ENCOUNTER_KINDS,
       }),
+    ),
+    ...CROWD_JITTERY.flatMap((jittery) =>
+      RATES.map((rate) =>
+        night('crowd', 'crowd', `crowd:${jittery}`, 'local', rate, 20, { solo: true, jittery }),
+      ),
     ),
   ];
 }
@@ -144,18 +163,31 @@ export function scheduledCells(groups) {
   );
 }
 
-/** Slot s is the next `lanes` cells; the cell at place p of slot s runs in lane (p + s) mod lanes. */
+/**
+ * The cells in slots. A solo cell is a slot of its own, in lane 0, in the cells' order, placed as
+ * it is reached; the other cells fill slots of `lanes`, the n-th of which puts the cell at its
+ * place p in lane (p + n) mod lanes, as they would with no solo cell among them.
+ */
 export function slots(cells, lanes) {
   if (!(Number.isInteger(lanes) && lanes >= 1))
     throw new Error('a lane count is an integer of 1 or more');
   const out = [];
-  for (let s = 0; s * lanes < cells.length; s += 1) {
-    out.push(
-      cells
-        .slice(s * lanes, (s + 1) * lanes)
-        .map((cell, p) => ({ ...cell, slot: s, lane: (p + s) % lanes })),
-    );
+  let packed = 0;
+  let pending = [];
+  const emit = (slot) => out.push(slot.map((cell) => ({ ...cell, slot: out.length })));
+  const flush = () => {
+    emit(pending.map((cell, p) => ({ ...cell, lane: (p + packed) % lanes })));
+    packed += 1;
+    pending = [];
+  };
+  for (const cell of cells) {
+    if (cell.solo === true) emit([{ ...cell, lane: 0 }]);
+    else {
+      pending.push(cell);
+      if (pending.length === lanes) flush();
+    }
   }
+  if (pending.length > 0) flush();
   return out;
 }
 
@@ -170,13 +202,17 @@ function walkSeconds(g, timings) {
 }
 const cellSeconds = (g, timings) => g.walks * walkSeconds(g, timings) + timings.setupS;
 
-/** The wall minutes a list of groups takes at a lane count: a group runs once per arm or variant. */
+/**
+ * The wall minutes a list of groups takes at a lane count: a group runs once per arm or variant,
+ * its cells shared among the lanes, or each alone in its slot for a solo group.
+ */
 export function projectMinutes(groups, lanes, timings) {
-  const seconds = groups.reduce(
-    (sum, g) => sum + (g.arms ?? g.variants).length * cellSeconds(g, timings),
-    0,
+  const seconds = (g) => (g.arms ?? g.variants).length * cellSeconds(g, timings);
+  const sum = (list) => list.reduce((s, g) => s + seconds(g), 0);
+  return (
+    sum(groups.filter((g) => g.solo !== true)) / 60 / lanes +
+    sum(groups.filter((g) => g.solo === true)) / 60
   );
-  return seconds / 60 / lanes;
 }
 
 /** The slots still to run: finished cells removed, empty slots dropped. */
@@ -190,6 +226,28 @@ export function pendingCells(slotsList, finished) {
 export function nextWalk(walks, doneKs) {
   for (let k = 0; k < walks; k += 1) if (!doneKs.has(k)) return k;
   return null;
+}
+
+/**
+ * The counted walks of `cell` its rows (`rows`, any cells') hold whole, each once: a crowd walk
+ * with a row from each of its walkers on the local link, any other walk with one row.
+ */
+export function doneWalkKs(cell, rows) {
+  const crowd = cell.part === 'crowd' || cell.protocol === 'crowd';
+  const want = crowd ? CROWD_HONEST - cell.jittery : 1;
+  const walkersOf = new Map();
+  for (const r of rows) {
+    if (r.cell !== cell.cellId || r.warmup) continue;
+    const walkers = walkersOf.get(r.walk_k) ?? new Set();
+    walkers.add(crowd ? r.walker : null);
+    walkersOf.set(r.walk_k, walkers);
+  }
+  return [...walkersOf].filter(([, walkers]) => walkers.size >= want).map(([k]) => k);
+}
+
+/** Whether a stopped lane refuses `cell`: a solo cell runs on every lane's CPUs, not the lane's. */
+export function laneStopRefuses(cell, stoppedLanes) {
+  return cell.solo !== true && stoppedLanes.has(cell.lane);
 }
 
 /** A cell is stalled at twice its planned duration. */
@@ -212,10 +270,11 @@ export function progressLine({ done, failed, total, walksDone, elapsedMs, projec
 
 /**
  * Whether a lane's last three finished cells all failed or stalled, in more than one arm: a fault
- * of the lane fails every arm, and one arm's failures are that arm's finding, not the lane's.
+ * of the lane fails every arm, and one arm's failures are that arm's finding, not the lane's. A
+ * solo cell's end (`solo: true`) is left out: it ran on every lane's CPUs.
  */
 export function breaker(history, lane) {
-  const last = history.filter((h) => h.lane === lane).slice(-3);
+  const last = history.filter((h) => h.lane === lane && h.solo !== true).slice(-3);
   return (
     last.length === 3 &&
     last.every((h) => h.state !== 'done') &&
