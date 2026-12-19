@@ -1,4 +1,5 @@
 import { execSync } from 'node:child_process';
+import { isLoopbackServer, ownerRefusal } from '../../scripts/local-host-login.mjs';
 
 // A dev_reducers build may only reach a loopback server and never the playtest database: the
 // publish runs with --delete-data, and the dev reducers grant bait and expire tactical windows
@@ -33,6 +34,11 @@ export function assertDevPublishTarget(
 // M5 e2e preconditions: republish the module with --delete-data so each
 // suite run starts from a KNOWN world (zero players). Server is `local` by default;
 // CI points STDB_SERVER at the containerized spacetime (M5b). Runs from client/.
+// A loopback server is logged in to first, as the identity that host issued
+// (scripts/local-host-login.mjs): XDG_CONFIG_HOME then names that host's CLI config
+// for the publish and for every spec's `spacetime` call, as Playwright starts the
+// workers with this process's environment. A publish refused because another
+// identity owns the database fails naming it, with no retry and no delete.
 export default function globalSetup(): void {
   const server = process.env.STDB_SERVER ?? 'local';
   // Integration-runtime isolation: db name env-driven (default unchanged),
@@ -72,7 +78,31 @@ export default function globalSetup(): void {
   const moduleArg = devWasm
     ? `--bin-path "${devWasm}"`
     : '--module-path ../server-module --build-options="--features open_join"';
-  execSync(`spacetime publish -s ${server} ${moduleArg} --delete-data -y ${db}`, {
-    stdio: 'inherit',
-  });
+  if (isLoopbackServer(server)) {
+    const home = String(
+      execSync(`node ../scripts/local-host-login.mjs ${server}`, {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'inherit'],
+      }),
+    ).trim();
+    if (home === '') throw new Error(`the login to ${server} printed no config home`);
+    process.env.XDG_CONFIG_HOME = home;
+  }
+  try {
+    const out = execSync(
+      `spacetime publish -s ${server} ${moduleArg} --delete-data -y ${db} 2>&1`,
+      {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'inherit'],
+        maxBuffer: 64 * 1024 * 1024,
+      },
+    );
+    process.stdout.write(String(out));
+  } catch (e) {
+    const out = String((e as { stdout?: unknown }).stdout ?? '');
+    process.stdout.write(out);
+    const refusal = ownerRefusal(out, db, server);
+    if (refusal !== null) throw new Error(refusal);
+    throw e;
+  }
 }
