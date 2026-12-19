@@ -97,29 +97,36 @@ There are two separate local setups; do not mix them up:
 
 ```sh
 spacetime start --listen-addr 127.0.0.1:3000   # local server
-spacetime publish -s local --module-path server-module --build-options="--features open_join" -y monster-realm
+just publish                                    # publish to `local` and re-seed content
 cd client && npm run dev                        # Vite dev server on http://localhost:5290
 ```
 
-`--build-options="--features open_join"` builds the module for anonymous play. A publish that
+`just publish` builds the module with `--features open_join`, for anonymous play. A publish that
 names no feature builds a module that enforces game ownership and trusts no login issuer, so it
 refuses every join with `ownership required`. `just publish` and `just build` name the feature
 themselves.
 
 The dev server serves `/shell-config.js`, which names `ws://127.0.0.1:3000` and database
 `monster-realm` unless `VITE_STDB_URI`/`VITE_STDB_DB` say otherwise; the client reads it
-when the page loads. **`just publish` passes no `-s`**, so it
-publishes to the spacetime CLI's _default_ server, whatever that is. Check it with
-`spacetime server list` (the default is starred; a stale default made `just publish`
-fail on a connection error while a local server was running) and set it with
-`spacetime server set-default local`, or use the explicit command above.
+when the page loads. `just publish` publishes to `STDB_SERVER` (default `local`, the CLI's
+name for `127.0.0.1:3000`) and names it with `-s` on every call.
 `VITE_STDB_DB` changes the database name `just publish` targets. A first publish runs
 `init`, which seeds content and records the publishing identity as the module owner.
 A publish over an existing database keeps its data and runs nothing in the module, so
 `just publish` then calls `sync_content` as that same identity: it reseeds changed
 content and updates the protocol numbers in `module_info`. Other callers are refused,
-and the recipe then fails. After the explicit `spacetime publish` above, make the call
-yourself: `spacetime call -s local monster-realm sync_content`.
+and the recipe then fails.
+
+On a loopback server (`local`, or an http(s) URL on 127.0.0.1, localhost or [::1]) the
+publishing identity is one the host itself issued, never your `spacetime login`: the recipes,
+the e2e suite and the evals log in through `scripts/local-host-login.mjs`, which keeps one CLI
+config per host and port in
+`${XDG_STATE_HOME:-~/.local/state}/monster-realm/<host>_<port>/spacetime/cli.toml`, shared by
+every worktree. A publish to a database another identity owns fails naming the database, and
+nothing is retried or deleted (`docs/runbooks/playtest-ops.md`, "Databases an earlier login
+owns"). To run a `spacetime` command of your own as that identity, prefix it with
+`XDG_CONFIG_HOME="$(node scripts/local-host-login.mjs local)"`, for example
+`XDG_CONFIG_HOME="$(node scripts/local-host-login.mjs local)" spacetime sql -s local monster-realm "SELECT * FROM config"`.
 
 | Command                                                                                                   | What it does                                                                                                                                                                                                       |
 | --------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |

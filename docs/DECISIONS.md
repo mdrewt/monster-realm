@@ -3709,3 +3709,30 @@ one 55-test file left out, above a floor of 251), so a floor tracks the count.
 
 **Rules out.** An exact or minimum count of test files per door; a floor left below the suite's
 pass count.
+
+## Local runs own loopback databases with an identity the host issued, never the operator's cloud login
+
+**Decision.** Every local run that publishes to or reads as the owner of a loopback SpacetimeDB
+host (`local`, or an http(s) URL on 127.0.0.1, localhost or [::1]) does so as an identity that host
+issued: the `justfile` recipes, the e2e `globalSetup` and `just e2e-shards`, the account-e2e eval
+and the overnight runner log in through `scripts/local-host-login.mjs`. It keeps one CLI config per
+host and port, `${XDG_STATE_HOME:-~/.local/state}/monster-realm/<host>_<port>/spacetime/cli.toml`,
+shared by every worktree (the eval and the runner keep theirs in their run directory); it keeps a
+token the host still accepts, mints one with `POST /v1/identity` when the host refuses it (401),
+and refuses on any other answer. It stores the token with `spacetime --config-path <part> login
+--token <token>`, so the token is on that CLI's argv while it runs, and writes the config whole
+(0600, in a 0700 directory) or not at all. A publish to a database another identity owns fails
+naming the database. A non-loopback server stays on the operator's login. The operator ruled on
+2026-12-18 that local runs must not depend on SpacetimeDB's cloud services.
+
+**Why.** That day a fresh local host refused the token `spacetime login` had saved (`Invalid
+token: InvalidSignature`): the cloud's signing keys had rotated, and every local publish under the
+default config failed. A host-issued identity depends on nothing but the host. One identity per
+host, not per worktree, because worktrees and the eight e2e shards share one host, and a database
+belongs to the identity that first published it. The token on argv is accepted: `spacetime login`
+takes a token only on argv or through the browser flow, the token is a loopback development
+host's, and it is on the argv only for that CLI's lifetime and in no message.
+
+**Rules out.** The operator's `spacetime login` (the CLI's default config) for a loopback host;
+minting a new identity and publishing again when a publish is refused as not the owner; deleting
+a database's data to recover from that refusal; re-minting on an unclear answer to the token check.
