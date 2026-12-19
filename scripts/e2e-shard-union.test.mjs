@@ -957,3 +957,68 @@ test('[rb-167.2] setup-repeated lines and rows are ordered by shard, then file, 
     ['| r', '| q', '| p', '| s'],
   );
 });
+
+test('[rb-167.2] a setup record with no description or an empty one is shown as (no record)', () => {
+  const r = run(
+    [
+      ['e2e-timings-1-1', [X('expected')]],
+      [
+        'e2e-timings-1-2',
+        [X('expected', { annotations: [{ type: 'setup-repeated' }, repeat('')] })],
+      ],
+    ],
+    { summary: '' },
+  );
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.deepEqual(r.repeated, [
+    'setup-repeated: client/e2e/a.spec.ts:12 shard 1 attempt 2 failed setups 2: does x',
+  ]);
+  assert.deepEqual(r.warnings, [
+    '::warning file=client/e2e/a.spec.ts,line=12,title=Repeated its setup::does x (shard 1, attempt 2, failed setups: (no record) | (no record))',
+  ]);
+  assert.equal(
+    r.summary,
+    `${[
+      HEADING,
+      '',
+      NONE_LINE,
+      '',
+      REPEAT_HEADING,
+      '',
+      REPEAT_TABLE_HEAD,
+      '| does x | `client/e2e/a.spec.ts:12` | 1 | 2 | (no record)<br>(no record) |',
+    ].join('\n')}\n`,
+  );
+});
+
+test('[rb-167.2] an unreadable lower attempt is named before the setup-repeated line and its Unreadable line precedes the repeat table', () => {
+  const r = run(
+    [
+      ['e2e-timings-1-1', 'omit'],
+      ['e2e-timings-1-2', [X('expected', { annotations: [repeat(D1)] })]],
+    ],
+    { summary: '' },
+  );
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const unreadableLine = 'rerun-unreadable: e2e-timings-1-1: no readable e2e.json';
+  const repeatedLine =
+    'setup-repeated: client/e2e/a.spec.ts:12 shard 1 attempt 2 failed setups 1: does x';
+  assert.deepEqual(r.unreadable, [unreadableLine]);
+  assert.deepEqual(r.repeated, [repeatedLine]);
+  assert.ok(r.lines.indexOf(unreadableLine) < r.lines.indexOf(repeatedLine), r.stdout);
+  assert.equal(
+    r.summary,
+    `${[
+      HEADING,
+      '',
+      NONE_LINE,
+      '',
+      'Unreadable: e2e-timings-1-1 had no readable e2e.json.',
+      '',
+      REPEAT_HEADING,
+      '',
+      REPEAT_TABLE_HEAD,
+      `| does x | \`client/e2e/a.spec.ts:12\` | 1 | 2 | ${D1} |`,
+    ].join('\n')}\n`,
+  );
+});
