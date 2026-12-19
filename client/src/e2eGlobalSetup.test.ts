@@ -279,6 +279,18 @@ describe('globalSetup on a loopback host', () => {
     expect(execSync).not.toHaveBeenCalled();
   });
 
+  it.each([
+    '127.0.0.1:3000/x',
+    'localhost/anything',
+  ])('[rb-166.3] refuses the bare loopback server with a path %s with the advice to name it local or by URL, before any command', (server) => {
+    process.env.STDB_SERVER = server;
+    fakeExec();
+    const message = refusal(() => globalSetup());
+    expect(message).toMatch(/\blocal\b/);
+    expect(message).toContain('http://');
+    expect(execSync).not.toHaveBeenCalled();
+  });
+
   it('[rb-166.3] an empty answer from the login helper is refused before any publish', () => {
     process.env.STDB_SERVER = LOOPBACK;
     vi.mocked(execSync).mockImplementation(((command: string) =>

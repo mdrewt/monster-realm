@@ -617,6 +617,31 @@ test('[rb-166.1] the spacetime login child writes its part file 0600 under a cal
   assert.deepEqual(readFileSync(modeLog, 'utf8').split('\n').filter(Boolean), ['600']);
 });
 
+// The helper narrows the umask for the CLI child only: the caller's umask is back afterwards.
+for (const [label, fail] of [
+  ['succeeds', false],
+  ['fails', true],
+]) {
+  test(`[rb-166.1] the caller's umask of 022 is restored after a spacetime login that ${label}`, async () => {
+    const { log, configPath } = fresh();
+    if (fail) process.env.MR_FAKE_LOGIN_FAIL = '1';
+    const umask = process.umask(0o022);
+    let after;
+    try {
+      const p = localHostLogin({ server: url, configPath });
+      if (fail) await assert.rejects(p);
+      else await p;
+      // Reading the umask by setting it: the value it returns is the one in force.
+      after = process.umask(0o022);
+    } finally {
+      process.umask(umask);
+      delete process.env.MR_FAKE_LOGIN_FAIL;
+    }
+    assert.equal(loginCalls(log).length, 1, 'precondition: spacetime login ran');
+    assert.equal(after, 0o022);
+  });
+}
+
 test('[rb-166.1] a config directory that already exists with mode 0755 is made 0700', async () => {
   const { configPath } = fresh();
   mkdirSync(dirname(configPath), { recursive: true });
@@ -650,6 +675,8 @@ test('[rb-166.1] a config directory owned by another uid is refused naming it, b
   try {
     await assert.rejects(localHostLogin({ server: url, configPath }), (e) => {
       assert.ok(e.message.includes(foreign), e.message);
+      // The refusal is the ownership check's, not a chmod failure naming the directory.
+      assert.match(e.message, /owned by uid \d+/);
       return true;
     });
     assert.deepEqual(stub.requests, [], 'no host was asked');
@@ -760,6 +787,138 @@ test('[rb-166.1] a lock older than 60 s is broken even when its pid is alive', a
   assert.deepEqual(r, { configPath, minted: true });
 });
 
+// --- stale-lock takeover through the break mutex ---------------------------------------------
+
+// The break mutex a waiter holds while it breaks a stale lock: `<configPath>.lock.break`,
+// holding its owner's pid.
+const breakFile = (configPath) => `${configPath}.lock.break`;
+
+const textOrNull = (path) => (existsSync(path) ? readFileSync(path, 'utf8') : null);
+
+test('[rb-166.1] a stale lock beside a break mutex held by a live process is not broken, and the login waits until the mutex is removed', async () => {
+  const { configPath } = fresh();
+  const lock = `${configPath}.lock`;
+  const dead = await deadPid();
+  writeLock(lock, dead);
+  // pid 1 is always alive.
+  writeLock(breakFile(configPath), 1);
+  let settled = false;
+  const p = localHostLogin({ server: url, configPath }).finally(() => {
+    settled = true;
+  });
+  try {
+    await sleep(500);
+    assert.equal(settled, false, 'the login waited on the held break mutex');
+    assert.equal(mints().length, 0, 'nothing was minted while the mutex was held');
+    assert.equal(textOrNull(lock), String(dead), 'the stale lock was left in place');
+    assert.equal(textOrNull(breakFile(configPath)), '1', 'the live mutex was left in place');
+    rmSync(breakFile(configPath));
+    const r = await p;
+    assert.deepEqual(r, { configPath, minted: true });
+    assert.equal(mints().length, 1);
+  } finally {
+    rmSync(breakFile(configPath), { force: true });
+    rmSync(lock, { force: true });
+    await p.catch(() => {});
+  }
+});
+
+for (const [label, holder] of [
+  ['a dead process', async () => ({ pid: await deadPid(), ageMs: 0 })],
+  ['a live process over 60 s ago', async () => ({ pid: 1, ageMs: 61_000 })],
+]) {
+  test(`[rb-166.1] a stale lock beside a break mutex left by ${label} is cleared with the mutex, and the login proceeds`, async () => {
+    const { configPath } = fresh();
+    const lock = `${configPath}.lock`;
+    writeLock(lock, await deadPid());
+    const { pid, ageMs } = await holder();
+    writeLock(breakFile(configPath), pid, ageMs);
+    const r = await localHostLogin({ server: url, configPath });
+    assert.deepEqual(r, { configPath, minted: true });
+    assert.equal(mints().length, 1);
+    assert.equal(existsSync(breakFile(configPath)), false, 'the break mutex is gone');
+    assert.equal(existsSync(lock), false, 'the lock is released');
+  });
+}
+
+test('[rb-166.1] a lock judged stale but taken by a live holder before the break mutex frees is not broken', async () => {
+  const { configPath } = fresh();
+  const lock = `${configPath}.lock`;
+  writeLock(lock, await deadPid());
+  writeLock(breakFile(configPath), 1);
+  let settled = false;
+  // The call judges the dead-pid lock stale and meets the held mutex before it first waits.
+  const p = localHostLogin({ server: url, configPath }).finally(() => {
+    settled = true;
+  });
+  try {
+    // A live process takes the lock over (rewritten in place: same inode, new pid and mtime),
+    // then the mutex frees.
+    writeLock(lock, 1);
+    rmSync(breakFile(configPath));
+    await sleep(500);
+    assert.equal(settled, false, 'the login waited on the live holder');
+    assert.equal(mints().length, 0, 'nothing was minted while the live holder held the lock');
+    assert.equal(textOrNull(lock), '1', "the live holder's lock was not broken");
+    rmSync(lock);
+    const r = await p;
+    assert.deepEqual(r, { configPath, minted: true });
+    assert.equal(existsSync(breakFile(configPath)), false, 'the break mutex is gone');
+  } finally {
+    rmSync(breakFile(configPath), { force: true });
+    rmSync(lock, { force: true });
+    await p.catch(() => {});
+  }
+});
+
+// Positive control: the mutex only guards breaking a stale lock; a free lock is taken at once.
+test('[rb-166.1] a break mutex held by a live process does not hold up a login when no lock exists', async () => {
+  const { configPath } = fresh();
+  writeLock(breakFile(configPath), 1);
+  try {
+    const r = await localHostLogin({ server: url, configPath });
+    assert.deepEqual(r, { configPath, minted: true });
+    assert.equal(textOrNull(breakFile(configPath)), '1', "a live process's mutex is left in place");
+  } finally {
+    rmSync(breakFile(configPath), { force: true });
+  }
+});
+
+// --- part files of dead processes ------------------------------------------------------------
+
+const partOf = (configPath, pid) => `${configPath}.${pid}.part`;
+
+test('[rb-166.1] a part file left by a dead process is gone after a login that mints', async () => {
+  const { configPath } = fresh();
+  const part = partOf(configPath, await deadPid());
+  mkdirSync(dirname(configPath), { recursive: true });
+  writeFileSync(part, 'leftover\n');
+  const r = await localHostLogin({ server: url, configPath });
+  assert.equal(r.minted, true);
+  assert.equal(existsSync(part), false);
+});
+
+test('[rb-166.1] a part file left by a dead process is gone after a login that keeps the token', async () => {
+  const { configPath } = fresh();
+  await localHostLogin({ server: url, configPath });
+  const part = partOf(configPath, await deadPid());
+  writeFileSync(part, 'leftover\n');
+  const r = await localHostLogin({ server: url, configPath });
+  assert.equal(r.minted, false);
+  assert.equal(existsSync(part), false);
+});
+
+// Positive control: a live process's part file may still be written; it is never removed.
+test('[rb-166.1] a part file of a live process is left in place by a login', async () => {
+  const { configPath } = fresh();
+  // pid 1 is always alive.
+  const part = partOf(configPath, 1);
+  mkdirSync(dirname(configPath), { recursive: true });
+  writeFileSync(part, 'in progress\n');
+  await localHostLogin({ server: url, configPath });
+  assert.equal(textOrNull(part), 'in progress\n');
+});
+
 // --- an unclear answer to the token check ----------------------------------------------------
 
 for (const status of [403, 500]) {
@@ -856,8 +1015,37 @@ for (const [label, spell] of [
   });
 }
 
+// A bare loopback host followed by any path is refused the same way.
+for (const [label, spell] of [
+  ['127.0.0.1:<port>/x', (port) => `127.0.0.1:${port}/x`],
+  ['localhost/anything', () => 'localhost/anything'],
+  ['[::1]:<port>/v1/x', (port) => `[::1]:${port}/v1/x`],
+]) {
+  test(`[rb-166.1] the CLI given the bare loopback host with a path ${label} exits 1 with the advice on stderr, prints nothing and asks no host`, {
+    timeout: 30_000,
+  }, async () => {
+    const { caseDir, log } = fresh();
+    const state = join(caseDir, 'xdg-state');
+    const r = await run([CLI, spell(new URL(url).port)], { env: cliEnv(state, log) });
+    assert.equal(r.code, 1, r.stderr);
+    assert.equal(r.stdout, '');
+    assert.match(r.stderr, /\blocal\b/, 'the advice names `local`');
+    assert.match(r.stderr, /http:\/\//, 'the advice names an http:// URL');
+    assert.deepEqual(stub.requests, []);
+    assert.deepEqual(calls(log), []);
+    assert.deepEqual(listTree(state), []);
+  });
+}
+
 // Positive controls: names that only look like a loopback host stay on the operator's login.
-for (const server of ['locals', '127.0.0.1.example.com']) {
+for (const server of [
+  'locals',
+  '127.0.0.1.example.com',
+  'localhost.example',
+  '127.0.0.10',
+  'localhost.example/x',
+  '127.0.0.10:3000/x',
+]) {
   test(`[rb-166.1] the CLI given ${server} prints nothing and exits 0`, {
     timeout: 30_000,
   }, async () => {
