@@ -36,7 +36,13 @@ import { type Dir, safeTile, walkPath } from './controls';
 //    are drained on consecutive ticks. Asserted as a precondition, so a run where the hold did
 //    not shape the stream, where a step missed two ticks, or where two steps came on
 //    consecutive ticks, cannot pass. Each row is one tile on, so the ring reaches four tiles
-//    advancing along the walk.
+//    advancing along the walk. The release crosses the test process, which a loaded machine
+//    can hold up past the next tick: a held walk whose stream fails a precondition is recorded
+//    (a `setup-repeated` annotation), walked back unheld to (1,1) and held again, at most three
+//    held walks in all, and the test fails with `SETUP:` when none meets them. The last failed
+//    setup gets no `setup-repeated` annotation, since nothing repeats it: its failed check is in
+//    the `SETUP:` message only. The drawing is asserted only on the first stream that meets them,
+//    once.
 // 2. UNHELD walk (back west). Localhost: a step on every tick, no Idle row between steps. A
 //    held key's steps can reach the server two inside one tick, published as one row two tiles
 //    on, where the store restarts the ring. So this walk asserts the order, the rest and the
@@ -82,6 +88,17 @@ interface Snap {
   rendered: { entityId: string; x: number; y: number }[];
 }
 
+/** The walker's `character` row as the watcher's frame drew it, with the server's stamps
+ *  (`__game().why(id).row`): ms since the epoch, as decimal strings. */
+interface StampedRow {
+  tileX: number;
+  action: string;
+  /** The start of the slot of the walker's latest move; an Idle row keeps its step's. */
+  moveStartedAtMs: string;
+  /** The time of the transaction that wrote the row: for a tick's row, that tick. */
+  writtenAtMs: string;
+}
+
 /** One animation frame of the watcher: where it holds and draws the walker. */
 interface Frame {
   t: number;
@@ -89,6 +106,8 @@ interface Frame {
   action: string;
   history: Tile[];
   drawn: Tile;
+  /** Null when the frame has no account of the walker. */
+  row: StampedRow | null;
 }
 
 const CORRIDOR_Y = 1;
@@ -119,8 +138,83 @@ let holdWalkerSends = false;
  * must arrive more than 50 ms after that tick for the tick that publishes it to still find it
  * walking, and less than one step (200 ms) after it for the next tick to publish it. This wait,
  * plus the observer's frame and the release's trip to the server, lands it between the two.
+ *
+ * The wait is set from a measurement. The instrument is `heldStepArrivals`, which the test
+ * records as each held walk's `held-step-arrivals` annotation; its clock is the server's, read
+ * from the stamps on the walker's rows the watcher drew (`moveStartedAtMs`, `writtenAtMs`). Load
+ * only adds to the observer's frame and the release's trip, so it moves arrivals toward the
+ * 200 ms edge, never toward 50 ms. Idle, at a wait of 100 ms, the arrival less the wait was
+ * median 18, min 11, max 31 ms (20 runs, 100 steps, 00efc2aa, 2026-12-19). The wait is the
+ * largest multiple of 5 ms that, plus that median, is at most 100 ms and, plus that min, is at
+ * least 65 ms. The 100 ms target puts the median arrival halfway into the 200 ms step, so load
+ * has 100 ms to push it before the 200 ms edge. The 65 ms target keeps the least idle arrival
+ * 15 ms clear of the 50 ms edge, which load never moves arrivals toward, so only idle jitter
+ * must stay inside that margin. Idle, at this wait, steps arrived median 107, min 92, max 135 ms
+ * after the tick (20 runs, 100 steps, 2e164d4a, 2026-12-19): the median came out 7 ms above the
+ * 98 ms the rule predicts (80 + 18), still inside the 125 ms the median was required to stay
+ * within.
  */
-const RELEASE_DELAY_MS = 100;
+const RELEASE_DELAY_MS = 80;
+
+/** The server's step and tick, in ms: STEP_MS (game-core world.rs). */
+const SERVER_STEP_MS = 200;
+/** The most a held step is dated before its arrival, in ms: ALLOW_MS (game-core world.rs). */
+const ALLOW_MS = 50;
+/** How late after the previous step's end a held step is still dated ALLOW_MS before its
+ *  arrival, in ms: LATE_STEP_SPAN_MS (game-core world.rs). */
+const LATE_STEP_SPAN_MS = SERVER_STEP_MS;
+
+/**
+ * How long after the tick that wrote the walker's Idle row each later step of a held walk reached
+ * the server, read from the server's stamps on the rows the watcher drew: `<tile>@<ms>` per
+ * step, in walk order. The step's slot start is `next_held_slot` (game-core world.rs) of its
+ * arrival L ms after the previous step's end, which this inverts: a start `d` ms after that end
+ * is an arrival of `d + ALLOW_MS` for `0 < d <= LATE_STEP_SPAN_MS - ALLOW_MS`, of
+ * `(d + LATE_STEP_SPAN_MS + ALLOW_MS) / 2` up to `d = LATE_STEP_SPAN_MS + ALLOW_MS`, and of
+ * `d` past it. A start on that end (`d <= 0`) is an arrival at most ALLOW_MS after it, shown
+ * `≤50`: unlike every other entry, which is measured from the tick that wrote the Idle row, this
+ * one is measured from the end of the previous step's slot. A step whose Idle row no watcher
+ * frame drew shows `?`. The step off the start tile is not listed: it follows no step.
+ */
+function heldStepArrivals(w: Walk): string {
+  const rows: StampedRow[] = [];
+  for (const f of w.frames) {
+    if (f.row !== null && rows[rows.length - 1]?.writtenAtMs !== f.row.writtenAtMs) {
+      rows.push(f.row);
+    }
+  }
+  const out: string[] = [];
+  /** The first Idle row on the current tile, once the watcher drew one. */
+  let idle: StampedRow | undefined;
+  for (let k = 1; k < rows.length; k += 1) {
+    const row = rows[k] as StampedRow;
+    const from = (rows[k - 1] as StampedRow).tileX;
+    if (row.tileX === from) {
+      if (idle === undefined && row.action === 'Idle') idle = row;
+      continue;
+    }
+    if (from !== w.start.x) {
+      if (idle === undefined) out.push(`${row.tileX}@?`);
+      else {
+        const prevEnd = Number(idle.moveStartedAtMs) + SERVER_STEP_MS;
+        const d = Number(row.moveStartedAtMs) - prevEnd;
+        const span = LATE_STEP_SPAN_MS + ALLOW_MS;
+        if (d <= 0) out.push(`${row.tileX}@≤${ALLOW_MS}`);
+        else {
+          const late =
+            d <= LATE_STEP_SPAN_MS - ALLOW_MS ? d + ALLOW_MS : d < span ? (d + span) / 2 : d;
+          out.push(`${row.tileX}@${Math.round(prevEnd + late - Number(idle.writtenAtMs))}`);
+        }
+      }
+    }
+    idle = row.action === 'Idle' ? row : undefined;
+  }
+  return out.join(' ');
+}
+
+/** The held walks the test with a step every other tick sets up at most: one, and a repeat for
+ *  each of the first two whose stream fails a stream check. */
+const MAX_SETUPS = 3;
 
 /** The reducer a step calls. The SDK's CallReducer frame carries the name as text. */
 const STEP_REDUCER = 'enqueue_move';
@@ -310,7 +404,10 @@ test.describe
      */
     async function startFrames(walkerId: string): Promise<void> {
       await watcher.evaluate((id: string) => {
-        const w = window as unknown as { __game: () => Snap; __remoteFrames: Frame[] };
+        const w = window as unknown as {
+          __game: () => Snap & { why: (entityId: string) => { row: StampedRow } | null };
+          __remoteFrames: Frame[];
+        };
         const frames: Frame[] = [];
         w.__remoteFrames = frames;
         const sample = (t: number): void => {
@@ -318,6 +415,7 @@ test.describe
           const g = w.__game();
           const c = g.characters.find((x) => x.entityId === id);
           const r = g.rendered.find((x) => x.entityId === id);
+          const why = g.why(id);
           if (c !== undefined && r !== undefined) {
             frames.push({
               t,
@@ -325,6 +423,15 @@ test.describe
               action: c.action,
               history: c.history,
               drawn: { x: r.x, y: r.y },
+              row:
+                why === null
+                  ? null
+                  : {
+                      tileX: why.row.tileX,
+                      action: why.row.action,
+                      moveStartedAtMs: why.row.moveStartedAtMs,
+                      writtenAtMs: why.row.writtenAtMs,
+                    },
             });
           }
           requestAnimationFrame(sample);
@@ -532,7 +639,11 @@ test.describe
       ).toEqual([]);
     }
 
-    test('with a step every other tick and an Idle row between steps, the remote is drawn on the walk`s tiles in order and comes to rest on the last tile [np-a.9]', async () => {
+    /**
+     * One held walk east from (1,1) to (7,1), from rest; returns the watcher's frames. The walker's
+     * sends are unheld again when it returns or throws.
+     */
+    async function heldWalk(): Promise<Walk> {
       // The walker's steps are held for the whole walk. Once per walker frame the observer
       // decides to release one step, while the walker has sent a step it has not released and
       // the walker's own row is an Idle row that no release has used, and releases it
@@ -628,88 +739,175 @@ test.describe
         `FIXTURE: the route recognised ${walkerStepsRouted} of the ${sentDuring} steps the ` +
           `walker sent as ${STEP_REDUCER} calls`,
       ).toBe(sentDuring);
+      return w;
+    }
+
+    /**
+     * The first stream check the held walk `w` fails, as the first line of its message (the check
+     * and the walk's arrival log), or null when its stream meets every check. A failure of any
+     * other check is thrown.
+     */
+    function streamFault(w: Walk): string | null {
       const { frames, releaseAt, stepMs } = w;
       const { tiles, arrivals, log } = arrivalsOf(w);
+      try {
+        // PRECONDITION — the hold shaped the stream: the watcher received the reported stream.
+        // Between consecutive position changes it saw a same-tile Idle row, and the changes came
+        // about two steps apart, not three, and no step inside the checked span missed two ticks.
+        // Without it this test would only repeat the unheld one, or test a stream where a step
+        // misses two ticks.
+        let withIdle = 0;
+        const gaps: number[] = [];
+        for (let k = 2; k < arrivals.length; k += 1) {
+          const from = arrivals[k - 1] as number;
+          const to = arrivals[k] as number;
+          gaps.push(to - from);
+          if (
+            frames.some(
+              (f) => f.t > from && f.t < to && f.tile.x === tiles[k - 1] && f.action === 'Idle',
+            )
+          ) {
+            withIdle += 1;
+          }
+        }
+        gaps.sort((a, b) => a - b);
+        const median = gaps[Math.floor(gaps.length / 2)] ?? 0;
+        expect(
+          withIdle,
+          `PRECONDITION: an Idle row on the same tile between most position changes ` +
+            `(${withIdle} of ${gaps.length}; arrivals ${log})`,
+        ).toBeGreaterThanOrEqual(Math.ceil(gaps.length / 2));
+        expect(
+          median,
+          `PRECONDITION: position changes about two steps apart (arrivals ${log})`,
+        ).toBeGreaterThanOrEqual(1.5 * stepMs);
+        // 2.5 steps: midway between the two-step stream and the three-step stream of a step that
+        // missed two ticks.
+        expect(
+          median,
+          `PRECONDITION: position changes about two steps apart, not three (arrivals ${log})`,
+        ).toBeLessThan(2.5 * stepMs);
+        // Every gap inside the checked span [arrivals[2], releaseAt]: k = 2 ends at the second
+        // change, before the span. Read from `arrivals`, since `gaps` is sorted above.
+        const missedTwo: string[] = [];
+        for (let k = 3; k < arrivals.length; k += 1) {
+          const at = arrivals[k] as number;
+          const gap = at - (arrivals[k - 1] as number);
+          if (at <= releaseAt && gap >= 2.5 * stepMs) {
+            missedTwo.push(`${Math.round(gap)} ms ending at ${tiles[k]}@${Math.round(at)}`);
+          }
+        }
+        expect(
+          missedTwo,
+          `PRECONDITION: a step missed two ticks inside the checked span (gaps ` +
+            `${missedTwo.join(', ')}; arrivals ${log})`,
+        ).toEqual([]);
+        // The held walk shows at least two whole gaps between changes only if the third change
+        // reaches the watcher at or before the key release.
+        const thirdChange = arrivals[3];
+        expect(
+          thirdChange ?? Number.POSITIVE_INFINITY,
+          `INCONCLUSIVE: the key was released before the third position change (release ` +
+            `${Math.round(releaseAt)}; arrivals ${log})`,
+        ).toBeLessThanOrEqual(releaseAt);
+        // Two changes on consecutive ticks are not this stream. Every gap between two changes
+        // ending by the release is checked.
+        const consecutiveTicks: string[] = [];
+        for (let k = 2; k < arrivals.length; k += 1) {
+          const at = arrivals[k] as number;
+          const gap = at - (arrivals[k - 1] as number);
+          if (at <= releaseAt && gap < 1.5 * stepMs) {
+            consecutiveTicks.push(`${Math.round(gap)} ms ending at ${tiles[k]}@${Math.round(at)}`);
+          }
+        }
+        expect(
+          consecutiveTicks,
+          `PRECONDITION: two position changes on consecutive ticks at or before the release ` +
+            `(gaps ${consecutiveTicks.join(', ')}; arrivals ${log})`,
+        ).toEqual([]);
+        return null;
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        if (!/^(PRECONDITION|INCONCLUSIVE): /.test(message)) throw err;
+        return message.split(/\r\n|\r|\n/)[0] as string;
+      }
+    }
 
-      // PRECONDITION — the hold shaped the stream: the watcher received the reported stream.
-      // Between consecutive position changes it saw a same-tile Idle row, and the changes came
-      // about two steps apart, not three, and no step inside the checked span missed two ticks.
-      // Without it this test would only repeat the unheld one, or test a stream where a step
-      // misses two ticks.
-      let withIdle = 0;
-      const gaps: number[] = [];
-      for (let k = 2; k < arrivals.length; k += 1) {
-        const from = arrivals[k - 1] as number;
-        const to = arrivals[k] as number;
-        gaps.push(to - from);
-        if (
-          frames.some(
-            (f) => f.t > from && f.t < to && f.tile.x === tiles[k - 1] && f.action === 'Idle',
-          )
-        ) {
-          withIdle += 1;
-        }
+    /**
+     * Walks the walker back west, unheld, to the start tile (1,1) by a held key: the key goes up
+     * once the walker's predicted tile is on the corridor's west end, and the walk ends once its
+     * authoritative tile is there too. (0,1), west of the corridor, is a wall, so the walk ends
+     * there.
+     */
+    async function walkBackToStart(): Promise<void> {
+      const w0 = await snap(walker);
+      const wall: Tile = { x: CORRIDOR_MIN_X - 1, y: CORRIDOR_Y };
+      if (w0.map.walkable[wall.y * w0.map.width + wall.x] === true) {
+        throw new Error(`FIXTURE: (${wall.x},${wall.y}), west of the corridor, is walkable`);
       }
-      gaps.sort((a, b) => a - b);
-      const median = gaps[Math.floor(gaps.length / 2)] ?? 0;
-      expect(
-        withIdle,
-        `PRECONDITION: an Idle row on the same tile between most position changes ` +
-          `(${withIdle} of ${gaps.length}; arrivals ${log})`,
-      ).toBeGreaterThanOrEqual(Math.ceil(gaps.length / 2));
-      expect(
-        median,
-        `PRECONDITION: position changes about two steps apart (arrivals ${log})`,
-      ).toBeGreaterThanOrEqual(1.5 * stepMs);
-      // 2.5 steps: midway between the two-step stream and the three-step stream of a step that
-      // missed two ticks.
-      expect(
-        median,
-        `PRECONDITION: position changes about two steps apart, not three (arrivals ${log})`,
-      ).toBeLessThan(2.5 * stepMs);
-      // Every gap inside the checked span [arrivals[2], releaseAt]: k = 2 ends at the second
-      // change, before the span. Read from `arrivals`, since `gaps` is sorted above.
-      const missedTwo: string[] = [];
-      for (let k = 3; k < arrivals.length; k += 1) {
-        const at = arrivals[k] as number;
-        const gap = at - (arrivals[k - 1] as number);
-        if (at <= releaseAt && gap >= 2.5 * stepMs) {
-          missedTwo.push(`${Math.round(gap)} ms ending at ${tiles[k]}@${Math.round(at)}`);
-        }
+      // The walker's window holds keyboard focus for the whole hold: a blur releases held keys.
+      await walker.bringToFront();
+      await walker.keyboard.down('ArrowLeft');
+      try {
+        await walker.waitForFunction(
+          (x: number) =>
+            (window as unknown as { __game: () => Snap }).__game().ownPredictedTile?.x === x,
+          CORRIDOR_MIN_X,
+          { timeout: 20_000 },
+        );
+      } finally {
+        await walker.keyboard.up('ArrowLeft');
       }
-      expect(
-        missedTwo,
-        `PRECONDITION: a step missed two ticks inside the checked span (gaps ` +
-          `${missedTwo.join(', ')}; arrivals ${log})`,
-      ).toEqual([]);
-      // The held walk shows at least two whole gaps between changes only if the third change
-      // reaches the watcher at or before the key release.
-      const thirdChange = arrivals[3];
-      expect(
-        thirdChange ?? Number.POSITIVE_INFINITY,
-        `INCONCLUSIVE: the key was released before the third position change (release ` +
-          `${Math.round(releaseAt)}; arrivals ${log})`,
-      ).toBeLessThanOrEqual(releaseAt);
-      // Two changes on consecutive ticks are not this stream. Every gap between two changes
-      // ending by the release is checked.
-      const consecutiveTicks: string[] = [];
-      for (let k = 2; k < arrivals.length; k += 1) {
-        const at = arrivals[k] as number;
-        const gap = at - (arrivals[k - 1] as number);
-        if (at <= releaseAt && gap < 1.5 * stepMs) {
-          consecutiveTicks.push(`${Math.round(gap)} ms ending at ${tiles[k]}@${Math.round(at)}`);
-        }
+      await walker.waitForFunction(
+        () => {
+          const g = (window as unknown as { __game: () => Snap }).__game();
+          const a = g.ownAuthTile;
+          const q = g.ownPredictedTile;
+          return a !== null && q !== null && a.x === q.x && a.y === q.y;
+        },
+        null,
+        { timeout: 10_000 },
+      );
+      const end = (await snap(walker)).ownAuthTile;
+      if (end === null || end.x !== CORRIDOR_MIN_X || end.y !== CORRIDOR_Y) {
+        throw new Error(
+          `FIXTURE: the walk back ended on ${end === null ? 'no tile' : `(${end.x},${end.y})`}, ` +
+            `not (${CORRIDOR_MIN_X},${CORRIDOR_Y})`,
+        );
       }
-      expect(
-        consecutiveTicks,
-        `PRECONDITION: two position changes on consecutive ticks at or before the release ` +
-          `(gaps ${consecutiveTicks.join(', ')}; arrivals ${log})`,
-      ).toEqual([]);
+    }
 
-      checkWalk(w, 6);
-      // The route lets one step through per unused Idle row, so at most one step reaches the
-      // server every two ticks: each row is one tile on, and the ring reaches four tiles.
-      expectFourDeepRing(w.frames, w.dir);
+    test('with a step every other tick and an Idle row between steps, the remote is drawn on the walk`s tiles in order and comes to rest on the last tile [np-a.9]', async () => {
+      // A held walk whose stream fails a stream check is not the stream this test draws: it is
+      // recorded, the walker walks back, and the walk is held again, MAX_SETUPS held walks in
+      // all. The drawing is asserted once, on the first stream that meets every check, so a
+      // drawing or FIXTURE failure fails the test at once.
+      test.setTimeout(MAX_SETUPS * 45_000);
+      const failed: string[] = [];
+      for (let setup = 1; setup <= MAX_SETUPS; setup += 1) {
+        if (setup > 1) await walkBackToStart();
+        const w = await heldWalk();
+        test.info().annotations.push({
+          type: 'held-step-arrivals',
+          description: `setup ${setup}: ${heldStepArrivals(w)}`,
+        });
+        const fault = streamFault(w);
+        if (fault === null) {
+          checkWalk(w, 6);
+          // The route lets one step through per unused Idle row, so at most one step reaches the
+          // server every two ticks: each row is one tile on, and the ring reaches four tiles.
+          expectFourDeepRing(w.frames, w.dir);
+          return;
+        }
+        failed.push(`setup ${setup}: ${fault}`);
+        // CI's e2e job lists a passing test's repeated setups (scripts/e2e-shard-union.mjs).
+        if (setup < MAX_SETUPS) {
+          test.info().annotations.push({ type: 'setup-repeated', description: failed[setup - 1] });
+        }
+      }
+      throw new Error(
+        `SETUP: ${MAX_SETUPS} held walks failed a stream check; ${failed.join('; ')}`,
+      );
     });
 
     test('with a step every tick, the remote is drawn on the walk`s tiles in order and comes to rest on the last tile, and on a leg of acknowledged steps the ring holds four tiles in walk order [np-a.9]', async () => {

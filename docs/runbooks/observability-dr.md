@@ -171,9 +171,13 @@ this one:
   call), its row is consumed and not replaced, and bundles then stay until the next
   export request, purge, `init` or `sync_content` re-arms it, which on a quiet server
   can be past the 7 days. To check, compare the two private tables as the owner:
-  `spacetime sql <db> "SELECT COUNT(*) AS n FROM export_bundle"` non-zero with
+  `cfg="$(node scripts/local-host-login.mjs "${STDB_SERVER:-http://127.0.0.1:3000}")" &&
+  XDG_CONFIG_HOME="$cfg" spacetime sql -s "${STDB_SERVER:-http://127.0.0.1:3000}" <db> "SELECT
+  COUNT(*) AS n FROM export_bundle"` non-zero with
   `SELECT COUNT(*) AS n FROM export_bundle_reaper_schedule` zero means bundles are waiting
-  with no run armed; call `sync_content` as the owner to re-arm it (the run follows
+  with no run armed; call `sync_content` as the owner to re-arm it, in the same shell:
+  `XDG_CONFIG_HOME="$cfg" spacetime call -s "${STDB_SERVER:-http://127.0.0.1:3000}" <db>
+  sync_content` (the run follows
   an hour later when a bundle has already expired). `playtest_event` and `playtest_reaper_schedule` behave the same
   way, with a 5-minute delay and the next recruit attempt as the write that re-arms. Bundles in a backup live as long as the
   backup does.

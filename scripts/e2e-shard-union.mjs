@@ -15,15 +15,23 @@
 // The lower attempts change no verdict; they are read only for a shard whose highest attempt
 // is readable. A test unexpected on one of them and expected on the highest attempt passed only
 // on a rerun: it gets a `rerun-passed:` line and a `::warning` annotation, and a lower attempt
-// with no readable e2e.json gets a `rerun-unreadable:` line. When GITHUB_STEP_SUMMARY names a
-// file, the same listing is appended to it as a table, on a failing run too. GitHub caps a
-// step's annotations; the table is the complete list.
+// with no readable e2e.json gets a `rerun-unreadable:` line. A test expected on its shard's
+// highest attempt whose result there carries `setup-repeated` annotations (one per setup the test
+// repeated after its setup failed, its description the failed check) gets a `setup-repeated:`
+// line and a `::warning` annotation naming each failed setup; only the highest attempt's
+// annotations are read. When GITHUB_STEP_SUMMARY names a file, the same listings are appended to
+// it as tables, on a failing run too; the repeated-setup table only when a test is listed. GitHub
+// caps a step's annotations; the tables are the complete lists.
 import { appendFileSync, existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+/** The annotation type a test adds for each setup it repeated. */
+const REPEAT_ANNOTATION = 'setup-repeated';
+
 /**
  * Every test of a Playwright JSON report: `tests` as "<spec id>/<project>  <file>:<line>", and
- * `byId` from "<spec id>/<project>" to its status, file, line and title.
+ * `byId` from "<spec id>/<project>" to its status, file, line, title and the descriptions of its
+ * REPEAT_ANNOTATION annotations (`repeats`, in the report's order).
  */
 function testsOf(path) {
   const report = JSON.parse(readFileSync(path, 'utf8'));
@@ -40,6 +48,9 @@ function testsOf(path) {
           file: spec.file,
           line: spec.line,
           title,
+          repeats: (t.annotations ?? [])
+            .filter((a) => a?.type === REPEAT_ANNOTATION)
+            .map((a) => a.description),
         });
       }
     }
@@ -95,6 +106,8 @@ const shards = attemptsByShard(existsSync(dir) ? readdirSync(dir) : []);
 if (shards.length === 0) problems.push(`no shard artifacts in ${dir}`);
 const rerunPassed = [];
 const unreadable = [];
+/** Tests expected on their shard's highest attempt that repeated their setup there. */
+const repeatedSetup = [];
 for (const { shard, attempts } of shards) {
   const highest = attempts[attempts.length - 1];
   const name = highest.name;
@@ -139,7 +152,20 @@ for (const { shard, attempts } of shards) {
   }
   listing.sort((x, y) => x.file.localeCompare(y.file) || x.line - y.line);
   rerunPassed.push(...listing);
+
+  const repeats = [];
+  for (const t of byId.values()) {
+    if (t.status === 'expected' && t.repeats.length > 0) {
+      repeats.push({ ...t, shard, attempt: highest.attempt });
+    }
+  }
+  repeats.sort((x, y) => x.file.localeCompare(y.file) || x.line - y.line);
+  repeatedSetup.push(...repeats);
 }
+
+/** A setup record as one line: `(no record)` when the annotation has no description. */
+const setupRecord = (d) =>
+  typeof d === 'string' && d !== '' ? d.replace(/\r\n|\r|\n/g, ' ') : '(no record)';
 
 for (const t of rerunPassed) {
   const path = `client/e2e/${t.file}`;
@@ -153,6 +179,17 @@ for (const t of rerunPassed) {
   );
 }
 for (const name of unreadable) console.log(`rerun-unreadable: ${name}: no readable e2e.json`);
+for (const t of repeatedSetup) {
+  const path = `client/e2e/${t.file}`;
+  console.log(
+    `setup-repeated: ${path}:${t.line} shard ${t.shard} attempt ${t.attempt} failed setups ${t.repeats.length}: ${t.title}`,
+  );
+  const setups = t.repeats.map(setupRecord).join(' | ');
+  const message = `${t.title} (shard ${t.shard}, attempt ${t.attempt}, failed setups: ${setups})`;
+  console.log(
+    `::warning file=${escapeProperty(path)},line=${t.line},title=Repeated its setup::${escapeData(message)}`,
+  );
+}
 
 const summaryPath = process.env.GITHUB_STEP_SUMMARY;
 if (summaryPath) {
@@ -171,6 +208,18 @@ if (summaryPath) {
   }
   if (unreadable.length > 0) out.push('');
   for (const name of unreadable) out.push(`Unreadable: ${name} had no readable e2e.json.`);
+  if (repeatedSetup.length > 0) {
+    out.push('', '## e2e tests that repeated their setup', '');
+    out.push('| Test | File | Shard | Attempt | Failed setups |');
+    out.push('| --- | --- | --- | --- | --- |');
+    const cell = (s) => s.replace(/\|/g, '\\|');
+    for (const t of repeatedSetup) {
+      const setups = t.repeats.map((d) => cell(setupRecord(d))).join('<br>');
+      out.push(
+        `| ${cell(t.title)} | \`client/e2e/${t.file}:${t.line}\` | ${t.shard} | ${t.attempt} | ${setups} |`,
+      );
+    }
+  }
   // The summary is a report, not a rule: a failed write is named and changes no verdict.
   try {
     appendFileSync(summaryPath, `${out.join('\n')}\n`);

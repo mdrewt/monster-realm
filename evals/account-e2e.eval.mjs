@@ -46,6 +46,7 @@ import { StringDecoder } from 'node:string_decoder';
 // decoder already exists, is exported, main-guarded, and adversarially
 // teeth-tested by evals/playtest-report.eval.mjs (DRIVER-1/2 + malformed-envelope
 // cases) — S9 reuses it rather than reimplementing a second JSON-table parser.
+import { localHostLogin } from '../scripts/local-host-login.mjs';
 import { decodeSqlJson } from '../scripts/playtest-report.mjs';
 
 // ---------------------------------------------------------------------------
@@ -1984,6 +1985,17 @@ export function stdbStartArgs(port, dataDir) {
   return ['start', '--in-memory', '--data-dir', dataDir, '--listen-addr', '127.0.0.1:' + port];
 }
 
+// The run's own CLI config, inside its temp dir: every `spacetime` call but `start` runs as the
+// identity the run's host issued, never the operator's login (scripts/local-host-login.mjs).
+export function cliConfigPath(tmp) {
+  return path.join(tmp, 'spacetime-cli', 'cli.toml');
+}
+
+// The argv of a `spacetime` call against the run's CLI config.
+export function spacetimeArgs(cliConfig, args) {
+  return ['--config-path', cliConfig, ...args];
+}
+
 // `pid` is the runner (`node evals/run.mjs`, which imports this eval in-process); `hostPid` is the
 // `spacetime start` child, null until it has been spawned.
 export function formatMarker(m) {
@@ -2730,8 +2742,10 @@ async function waitForHost(url, tries, intervalMs) {
 // The CLI prints an UNSTABLE banner on stderr; only stdout is parsed. Every
 // query's raw output is recorded into `rawSink` so a server-truth failure can be
 // told apart from a table-format surprise without re-running the whole rig.
-function sqlTable(dbUrl, query, rawSink) {
-  const res = run('spacetime', ['sql', '-s', dbUrl, DB_NAME, query], { timeout: 60_000 });
+function sqlTable(cliConfig, dbUrl, query, rawSink) {
+  const res = run('spacetime', spacetimeArgs(cliConfig, ['sql', '-s', dbUrl, DB_NAME, query]), {
+    timeout: 60_000,
+  });
   if (!res.ok) throw new Error(`sql failed (${query}): ${res.stderr}`);
   rawSink.push(`${query} => ${res.stdout.trim().replace(/\s+/g, ' ').slice(0, 240)}`);
   return parseSqlOutput(res.stdout).rows;
@@ -2739,11 +2753,13 @@ function sqlTable(dbUrl, query, rawSink) {
 
 // The row count of `table` on database `db`, read as the owner. Awaited, so the
 // issuer stub in this process keeps serving the host meanwhile.
-async function sqlCountIn(dbUrl, db, table) {
+async function sqlCountIn(cliConfig, dbUrl, db, table) {
   const query = 'SELECT COUNT(*) AS n FROM ' + table;
-  const res = await runAsync('spacetime', ['sql', '--format', 'json', '-s', dbUrl, db, query], {
-    timeout: 150_000,
-  });
+  const res = await runAsync(
+    'spacetime',
+    spacetimeArgs(cliConfig, ['sql', '--format', 'json', '-s', dbUrl, db, query]),
+    { timeout: 150_000 },
+  );
   if (!res.ok) throw new Error(`sql failed on ${db} (${query}): ${res.stderr}`);
   return countFromRows(decodeSqlJson(res.stdout));
 }
@@ -2808,7 +2824,7 @@ function requireArtefactProfile(repoRoot, wasmPath, label, want) {
 // database of its own, refuses the anonymous and the entitled stub token at the
 // join and refuses a bind nonce because it holds no attestation key. Returns the
 // ownership tokens the pass detail begins with, then the no-feature token.
-async function runOwnershipPhase({ repoRoot, tmp, targetDir, wasm, dbUrl, stub }) {
+async function runOwnershipPhase({ repoRoot, tmp, targetDir, wasm, dbUrl, stub, cliConfig }) {
   // a. The dev-enforcing build overwrites the wasm the first publish used.
   const enforcingBuild = run(
     'cargo',
@@ -2840,7 +2856,16 @@ async function runOwnershipPhase({ repoRoot, tmp, targetDir, wasm, dbUrl, stub }
   });
   const enforcingPublish = run(
     'spacetime',
-    ['publish', '-s', dbUrl, '--bin-path', wasm, '--delete-data', '-y', ENFORCING_DB_NAME],
+    spacetimeArgs(cliConfig, [
+      'publish',
+      '-s',
+      dbUrl,
+      '--bin-path',
+      wasm,
+      '--delete-data',
+      '-y',
+      ENFORCING_DB_NAME,
+    ]),
     { timeout: 300_000 },
   );
   if (!enforcingPublish.ok) {
@@ -2866,13 +2891,13 @@ async function runOwnershipPhase({ repoRoot, tmp, targetDir, wasm, dbUrl, stub }
   enforcing.noClaim = await callJoinGame(dbUrl, ENFORCING_DB_NAME, noClaim);
   enforcing.otherClaim = await callJoinGame(dbUrl, ENFORCING_DB_NAME, otherClaim);
   enforcing.countsBefore = {
-    monster: await sqlCountIn(dbUrl, ENFORCING_DB_NAME, 'monster'),
-    player_handle: await sqlCountIn(dbUrl, ENFORCING_DB_NAME, 'player_handle'),
+    monster: await sqlCountIn(cliConfig, dbUrl, ENFORCING_DB_NAME, 'monster'),
+    player_handle: await sqlCountIn(cliConfig, dbUrl, ENFORCING_DB_NAME, 'player_handle'),
   };
   enforcing.entitled = await callJoinGame(dbUrl, ENFORCING_DB_NAME, entitled);
   enforcing.countsAfter = {
-    monster: await sqlCountIn(dbUrl, ENFORCING_DB_NAME, 'monster'),
-    player_handle: await sqlCountIn(dbUrl, ENFORCING_DB_NAME, 'player_handle'),
+    monster: await sqlCountIn(cliConfig, dbUrl, ENFORCING_DB_NAME, 'monster'),
+    player_handle: await sqlCountIn(cliConfig, dbUrl, ENFORCING_DB_NAME, 'player_handle'),
   };
 
   // e. The official artefact, through the recipe that ships modules.
@@ -2910,7 +2935,16 @@ async function runOwnershipPhase({ repoRoot, tmp, targetDir, wasm, dbUrl, stub }
   // f. The official database.
   const officialPublish = run(
     'spacetime',
-    ['publish', '-s', dbUrl, '--bin-path', line.path, '--delete-data', '-y', OFFICIAL_DB_NAME],
+    spacetimeArgs(cliConfig, [
+      'publish',
+      '-s',
+      dbUrl,
+      '--bin-path',
+      line.path,
+      '--delete-data',
+      '-y',
+      OFFICIAL_DB_NAME,
+    ]),
     { timeout: 300_000 },
   );
   if (!officialPublish.ok) {
@@ -2920,9 +2954,9 @@ async function runOwnershipPhase({ repoRoot, tmp, targetDir, wasm, dbUrl, stub }
   official.anon = await callJoinGame(dbUrl, OFFICIAL_DB_NAME, anon);
   official.entitled = await callJoinGame(dbUrl, OFFICIAL_DB_NAME, entitled);
   official.counts = {
-    monster: await sqlCountIn(dbUrl, OFFICIAL_DB_NAME, 'monster'),
-    player_handle: await sqlCountIn(dbUrl, OFFICIAL_DB_NAME, 'player_handle'),
-    account: await sqlCountIn(dbUrl, OFFICIAL_DB_NAME, 'account'),
+    monster: await sqlCountIn(cliConfig, dbUrl, OFFICIAL_DB_NAME, 'monster'),
+    player_handle: await sqlCountIn(cliConfig, dbUrl, OFFICIAL_DB_NAME, 'player_handle'),
+    account: await sqlCountIn(cliConfig, dbUrl, OFFICIAL_DB_NAME, 'account'),
   };
 
   // The build that names no feature, after every other publish of the copy's
@@ -2946,7 +2980,16 @@ async function runOwnershipPhase({ repoRoot, tmp, targetDir, wasm, dbUrl, stub }
   });
   const noFeaturePublish = run(
     'spacetime',
-    ['publish', '-s', dbUrl, '--bin-path', wasm, '--delete-data', '-y', NO_FEATURE_DB_NAME],
+    spacetimeArgs(cliConfig, [
+      'publish',
+      '-s',
+      dbUrl,
+      '--bin-path',
+      wasm,
+      '--delete-data',
+      '-y',
+      NO_FEATURE_DB_NAME,
+    ]),
     { timeout: 300_000 },
   );
   if (!noFeaturePublish.ok) {
@@ -3137,15 +3180,34 @@ async function runLivePhase() {
     if (!(await waitForHost(dbUrl, 120, 500))) {
       throw new Error(`spacetime did not become ready on ${stdbPort}; log tail: ${stdbLog}`);
     }
+    const cliConfig = cliConfigPath(tmp);
+    await localHostLogin({ server: dbUrl, configPath: cliConfig });
     const published = run(
       'spacetime',
-      ['publish', '-s', dbUrl, '--bin-path', wasm, '--delete-data', '-y', DB_NAME],
+      spacetimeArgs(cliConfig, [
+        'publish',
+        '-s',
+        dbUrl,
+        '--bin-path',
+        wasm,
+        '--delete-data',
+        '-y',
+        DB_NAME,
+      ]),
       { timeout: 300_000 },
     );
     if (!published.ok) throw new Error(`publish failed: ${published.stderr}`);
 
     // --- the enforcing side (two more databases), before the driver starts ---
-    const acs6Tokens = await runOwnershipPhase({ repoRoot, tmp, targetDir, wasm, dbUrl, stub });
+    const acs6Tokens = await runOwnershipPhase({
+      repoRoot,
+      tmp,
+      targetDir,
+      wasm,
+      dbUrl,
+      stub,
+      cliConfig,
+    });
 
     // --- driver ---
     const tsresolvePath = path.join(tmp, 'tsresolve.mjs');
@@ -3208,7 +3270,7 @@ async function runLivePhase() {
     const sqlJsonRows = async (query) => {
       const res = await runAsync(
         'spacetime',
-        ['sql', '--format', 'json', '-s', dbUrl, DB_NAME, query],
+        spacetimeArgs(cliConfig, ['sql', '--format', 'json', '-s', dbUrl, DB_NAME, query]),
         {
           timeout: SQL_CALL_TIMEOUT_MS,
         },
@@ -3244,9 +3306,13 @@ async function runLivePhase() {
       return decodeSqlJson(res.stdout);
     };
     const sqlDml = async (stmt) => {
-      const res = await runAsync('spacetime', ['sql', '-s', dbUrl, DB_NAME, stmt], {
-        timeout: SQL_CALL_TIMEOUT_MS,
-      });
+      const res = await runAsync(
+        'spacetime',
+        spacetimeArgs(cliConfig, ['sql', '-s', dbUrl, DB_NAME, stmt]),
+        {
+          timeout: SQL_CALL_TIMEOUT_MS,
+        },
+      );
       if (!res.ok) throw new Error('sql-dml failed (' + stmt.slice(0, 120) + '): ' + res.stderr);
     };
     const cnt = async (q) => countFromRows(await sqlJsonRows(q));
@@ -3531,12 +3597,18 @@ async function runLivePhase() {
         // reason. Captured with the same text-table reader G22 always used.
         s9.g22Tables = {
           account: sqlTable(
+            cliConfig,
             dbUrl,
             'SELECT identity, claimed_from, claimed_at_ms FROM account',
             s9G22Raw,
           ),
-          guestClaim: sqlTable(dbUrl, 'SELECT guest_identity, code FROM guest_claim', s9G22Raw),
-          monster: sqlTable(dbUrl, 'SELECT owner_identity FROM monster', s9G22Raw),
+          guestClaim: sqlTable(
+            cliConfig,
+            dbUrl,
+            'SELECT guest_identity, code FROM guest_claim',
+            s9G22Raw,
+          ),
+          monster: sqlTable(cliConfig, dbUrl, 'SELECT owner_identity FROM monster', s9G22Raw),
         };
         for (const stmt of buildSeedStatements(
           s9.refs.aHex,
@@ -3554,7 +3626,7 @@ async function runLivePhase() {
         // row's key is updated to the subject.
         const seedJoin = await runAsync(
           'spacetime',
-          ['call', '-s', dbUrl, DB_NAME, 'join_game', '"s9 seed"'],
+          spacetimeArgs(cliConfig, ['call', '-s', dbUrl, DB_NAME, 'join_game', '"s9 seed"']),
           { timeout: SQL_CALL_TIMEOUT_MS },
         );
         if (!seedJoin.ok) throw new Error('[s9/seed-position] join_game: ' + seedJoin.stderr);

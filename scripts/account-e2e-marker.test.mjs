@@ -8,6 +8,8 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+// A namespace import, so a missing export reds only its own tests.
+import * as acctEval from '../evals/account-e2e.eval.mjs';
 import {
   accountE2eMarkerPath,
   decideOrphanSweep,
@@ -129,6 +131,37 @@ test('C1.2 the started host gets a --data-dir under the run temp dir, never the 
   assert.ok(i >= 0);
   assert.ok(argv[i + 1].startsWith(RUN_TMP + path.sep), argv[i + 1]);
   for (const a of argv) assert.ok(!a.includes('.local/share/spacetime'), a);
+});
+
+// --- the eval's own CLI config inside its run directory -------------------------------------
+
+test('[rb-166.4] cliConfigPath is strictly inside the run temp dir', () => {
+  const c = acctEval.cliConfigPath(RUN_TMP);
+  assert.equal(typeof c, 'string');
+  const rel = path.relative(RUN_TMP, c);
+  assert.ok(rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel), c);
+});
+
+test('[rb-166.4] cliConfigPath follows the run temp dir it is given', () => {
+  const other = '/tmp/mr-acct-e2e-other';
+  const rel = path.relative(other, acctEval.cliConfigPath(other));
+  assert.ok(rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel), rel);
+});
+
+const CLI_CFG = '/tmp/mr-acct-e2e-abc/cli.toml';
+const URL_LOCAL = 'http://127.0.0.1:39417';
+for (const [label, args] of [
+  ['publish', ['publish', '-s', URL_LOCAL, '--bin-path', '/tmp/m.wasm', '-y', 'mr-acct-e2e']],
+  ['sql', ['sql', '-s', URL_LOCAL, 'mr-acct-e2e', 'SELECT * FROM player']],
+  ['call', ['call', '-s', URL_LOCAL, 'mr-acct-e2e', 'join_game']],
+]) {
+  test(`[rb-166.4] spacetimeArgs puts --config-path <cfg> before the ${label} argv`, () => {
+    assert.deepEqual(acctEval.spacetimeArgs(CLI_CFG, args), ['--config-path', CLI_CFG, ...args]);
+  });
+}
+
+test('[rb-166.4] stdbStartArgs carries no --config-path: the host start is not a CLI-config call', () => {
+  assert.ok(!stdbStartArgs(39417, DATA_DIR).includes('--config-path'));
 });
 
 // --- C1.3 marker format and sweep branches -------------------------------------------------

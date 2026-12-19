@@ -114,9 +114,12 @@ function rich(tests) {
       }
       suite = child;
     }
+    // A test's annotations are written only when the definition gives them.
+    const entry = { projectId: t.projectId, status: t.status };
+    if (t.annotations !== undefined) entry.annotations = t.annotations;
     const same = suite.specs.find((s) => s.id === t.id);
     if (same) {
-      same.tests.push({ projectId: t.projectId, status: t.status });
+      same.tests.push(entry);
       continue;
     }
     suite.specs.push({
@@ -124,7 +127,7 @@ function rich(tests) {
       title: t.title,
       file: t.file,
       line: t.line,
-      tests: [{ projectId: t.projectId, status: t.status }],
+      tests: [entry],
     });
   }
   const count = (s) => tests.filter((t) => t.status === s).length;
@@ -146,7 +149,8 @@ function run(attempts, { summary, summaryPathOverride } = {}) {
   const seen = new Map();
   for (const [, tests] of attempts) {
     if (Array.isArray(tests))
-      for (const t of tests) seen.set(`${t.id}/${t.projectId}`, { ...t, status: 'expected' });
+      for (const t of tests)
+        seen.set(`${t.id}/${t.projectId}`, { ...t, status: 'expected', annotations: undefined });
   }
   const suite = rich([...seen.values()]);
   for (const [name, tests] of attempts) {
@@ -178,6 +182,7 @@ function run(attempts, { summary, summaryPathOverride } = {}) {
     passed: lines.filter((l) => l.startsWith('rerun-passed:')),
     warnings: lines.filter((l) => l.startsWith('::warning')),
     unreadable: lines.filter((l) => l.startsWith('rerun-unreadable:')),
+    repeated: lines.filter((l) => l.startsWith('setup-repeated:')),
     summary: summaryPath ? readFileSync(summaryPath, 'utf8') : undefined,
     dirChanged: before !== readdirSync(dir).sort().join(','),
     cwdEntries: readdirSync(cwd),
@@ -683,4 +688,337 @@ test('th-3.5: unreadable lower attempts are named ascending by shard then attemp
     'rerun-unreadable: e2e-timings-1-3: no readable e2e.json',
     'rerun-unreadable: e2e-timings-2-2: no readable e2e.json',
   ]);
+});
+
+// ---- tests that repeated their setup ----
+
+const REPEAT_HEADING = '## e2e tests that repeated their setup';
+const REPEAT_TABLE_HEAD =
+  '| Test | File | Shard | Attempt | Failed setups |\n| --- | --- | --- | --- | --- |';
+const repeat = (description) => ({ type: 'setup-repeated', description });
+const D1 = 'setup 1: PRECONDITION: a step missed its tick; arrivals 2@112 3@260';
+const D2 = 'setup 2: INCONCLUSIVE: too few steps, 2 of 6; arrivals 2@118';
+/** x passed on shard 2's attempt 3 after two repeated setups; shard 1 and y are plain. */
+const TWO_REPEATS = () => [
+  ['e2e-timings-1-1', [Z()]],
+  ['e2e-timings-2-1', [X('expected'), Y()]],
+  ['e2e-timings-2-3', [X('expected', { annotations: [repeat(D1), repeat(D2)] }), Y()]],
+];
+const REPEAT_LINE_X =
+  'setup-repeated: client/e2e/a.spec.ts:12 shard 2 attempt 3 failed setups 2: does x';
+
+test('[rb-167.2] a passing test with two repeated setups gets one setup-repeated line with its count, shard and attempt', () => {
+  const r = run(TWO_REPEATS());
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.deepEqual(r.repeated, [REPEAT_LINE_X]);
+  assert.deepEqual(r.passed, []);
+});
+
+test('[rb-167.2] the repeated-setup warning names the file, line, title and each setup in order', () => {
+  const r = run(TWO_REPEATS());
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.deepEqual(r.warnings, [
+    `::warning file=client/e2e/a.spec.ts,line=12,title=Repeated its setup::does x (shard 2, attempt 3, failed setups: ${D1} | ${D2})`,
+  ]);
+});
+
+test('[rb-167.2] line breaks in a setup record become one space and percent is escaped in the warning', () => {
+  const r = run([
+    [
+      'e2e-timings-1-1',
+      [
+        X('expected', {
+          annotations: [repeat('setup 1: 100% late\r\narrivals 2@112'), repeat('setup 2: x\ny')],
+        }),
+      ],
+    ],
+  ]);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.deepEqual(r.warnings, [
+    '::warning file=client/e2e/a.spec.ts,line=12,title=Repeated its setup::does x (shard 1, attempt 1, failed setups: setup 1: 100%25 late arrivals 2@112 | setup 2: x y)',
+  ]);
+  assert.doesNotMatch(r.stdout, /%0[AD]/);
+});
+
+test('[rb-167.2] a file name with a comma, colon and percent is escaped in file= and raw in the setup-repeated line', () => {
+  const file = 'a,b:c%d.spec.ts';
+  const r = run([['e2e-timings-1-1', [X('expected', { file, annotations: [repeat(D1)] })]]]);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.deepEqual(r.repeated, [
+    'setup-repeated: client/e2e/a,b:c%d.spec.ts:12 shard 1 attempt 1 failed setups 1: does x',
+  ]);
+  assert.deepEqual(r.warnings, [
+    `::warning file=client/e2e/a%2Cb%3Ac%25d.spec.ts,line=12,title=Repeated its setup::does x (shard 1, attempt 1, failed setups: ${D1})`,
+  ]);
+});
+
+test('[rb-167.2] a nested describe title is joined in the setup-repeated line', () => {
+  const r = run([
+    [
+      'e2e-timings-1-1',
+      [X('expected', { describes: ['outer', 'inner'], annotations: [repeat(D1)] })],
+    ],
+  ]);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.deepEqual(r.repeated, [
+    'setup-repeated: client/e2e/a.spec.ts:12 shard 1 attempt 1 failed setups 1: outer › inner › does x',
+  ]);
+});
+
+test('[rb-167.2] the summary gets the repeated-setup table after the rerun section, setups joined by <br>', () => {
+  const r = run(TWO_REPEATS(), { summary: 'seed\n' });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.ok(r.summary.startsWith('seed\n'), r.summary);
+  assert.equal(
+    r.summary.slice('seed\n'.length).trim(),
+    [
+      HEADING,
+      '',
+      NONE_LINE,
+      '',
+      REPEAT_HEADING,
+      '',
+      REPEAT_TABLE_HEAD,
+      `| does x | \`client/e2e/a.spec.ts:12\` | 2 | 3 | ${D1}<br>${D2} |`,
+    ].join('\n'),
+  );
+});
+
+test('[rb-167.2] a pipe in the title and in a setup record is escaped in the summary row', () => {
+  const r = run(
+    [
+      [
+        'e2e-timings-1-1',
+        [X('expected', { title: 'a | b', annotations: [repeat('setup 1: x | y'), repeat(D2)] })],
+      ],
+    ],
+    { summary: '' },
+  );
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.ok(
+    r.summary
+      .split('\n')
+      .includes(`| a \\| b | \`client/e2e/a.spec.ts:12\` | 1 | 1 | setup 1: x \\| y<br>${D2} |`),
+    r.summary,
+  );
+});
+
+test('[rb-167.2] other annotation types list nothing and leave stdout and the summary as without annotations', () => {
+  const others = [
+    { type: 'held-step-arrivals', description: 'setup 1: 2@112 3@118' },
+    { type: 'two-tile row', description: 'a row spanned two tiles' },
+  ];
+  const annotated = TWO_FAILS().map(([name, tests]) => [
+    name,
+    tests.map((t) => ({ ...t, annotations: others })),
+  ]);
+  const plain = run(TWO_FAILS(), { summary: 'seed\n' });
+  const r = run(annotated, { summary: 'seed\n' });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.deepEqual(r.repeated, []);
+  assert.equal(r.stdout, plain.stdout);
+  assert.equal(r.summary, plain.summary);
+  assert.equal(r.summary.slice('seed\n'.length).trim(), `${HEADING}\n\n${TABLE_HEAD}\n${ROW_X}`);
+});
+
+test('[rb-167.2] a test unexpected on its highest attempt is not listed for repeats; a passing sibling is', () => {
+  const r = run(
+    [
+      [
+        'e2e-timings-1-1',
+        [
+          X('unexpected', { annotations: [repeat(D1)] }),
+          T('y', 'expected', {
+            file: 'y.spec.ts',
+            line: 2,
+            title: 'does y',
+            annotations: [repeat(D2)],
+          }),
+        ],
+      ],
+    ],
+    { summary: '' },
+  );
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.deepEqual(r.repeated, [
+    'setup-repeated: client/e2e/y.spec.ts:2 shard 1 attempt 1 failed setups 1: does y',
+  ]);
+  assert.equal(r.warnings.length, 1);
+  assert.doesNotMatch(r.warnings[0], /does x/);
+  assert.ok(!r.summary.includes('does x'), r.summary);
+});
+
+test('[rb-167.2] a test flaky on its highest attempt is not listed for repeats; a passing sibling is', () => {
+  const r = run([
+    [
+      'e2e-timings-1-1',
+      [
+        X('flaky', { annotations: [repeat(D1)] }),
+        T('y', 'expected', {
+          file: 'y.spec.ts',
+          line: 2,
+          title: 'does y',
+          annotations: [repeat(D2)],
+        }),
+      ],
+    ],
+  ]);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.deepEqual(r.repeated, [
+    'setup-repeated: client/e2e/y.spec.ts:2 shard 1 attempt 1 failed setups 1: does y',
+  ]);
+});
+
+test('[rb-167.2] repeats on a lower attempt are not listed; a repeat on the highest attempt is', () => {
+  const Yr = (annotations) =>
+    T('y', 'expected', { file: 'y.spec.ts', line: 2, title: 'does y', annotations });
+  const r = run([
+    ['e2e-timings-1-1', [X('expected', { annotations: [repeat(D1)] }), Yr(undefined)]],
+    ['e2e-timings-1-2', [X('expected'), Yr([repeat(D2)])]],
+  ]);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.deepEqual(r.repeated, [
+    'setup-repeated: client/e2e/y.spec.ts:2 shard 1 attempt 2 failed setups 1: does y',
+  ]);
+});
+
+test("[rb-167.2] only the highest attempt's setup records are counted and shown", () => {
+  const r = run([
+    ['e2e-timings-1-1', [X('expected', { annotations: [repeat(D1), repeat(D2)] })]],
+    ['e2e-timings-1-2', [X('expected', { annotations: [repeat(D2)] })]],
+  ]);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.deepEqual(r.repeated, [
+    'setup-repeated: client/e2e/a.spec.ts:12 shard 1 attempt 2 failed setups 1: does x',
+  ]);
+  assert.deepEqual(r.warnings, [
+    `::warning file=client/e2e/a.spec.ts,line=12,title=Repeated its setup::does x (shard 1, attempt 2, failed setups: ${D2})`,
+  ]);
+});
+
+test('[rb-167.2] a rerun-passed test that also repeated its setup is in both listings', () => {
+  const r = run(
+    [
+      ['e2e-timings-1-1', [X('unexpected')]],
+      ['e2e-timings-1-2', [X('expected', { annotations: [repeat(D1)] })]],
+    ],
+    { summary: '' },
+  );
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.deepEqual(r.passed, [
+    'rerun-passed: client/e2e/a.spec.ts:12 shard 1 failed on attempt 1 passed on attempt 2: does x',
+  ]);
+  assert.deepEqual(r.repeated, [
+    'setup-repeated: client/e2e/a.spec.ts:12 shard 1 attempt 2 failed setups 1: does x',
+  ]);
+  assert.deepEqual(r.warnings, [
+    '::warning file=client/e2e/a.spec.ts,line=12,title=Passed only on a rerun::does x (shard 1, failed on attempt 1, passed on attempt 2)',
+    `::warning file=client/e2e/a.spec.ts,line=12,title=Repeated its setup::does x (shard 1, attempt 2, failed setups: ${D1})`,
+  ]);
+  assert.equal(
+    r.summary.trim(),
+    [
+      HEADING,
+      '',
+      TABLE_HEAD,
+      '| does x | `client/e2e/a.spec.ts:12` | 1 | 1 | 2 |',
+      '',
+      REPEAT_HEADING,
+      '',
+      REPEAT_TABLE_HEAD,
+      `| does x | \`client/e2e/a.spec.ts:12\` | 1 | 2 | ${D1} |`,
+    ].join('\n'),
+  );
+});
+
+test('[rb-167.2] setup-repeated lines and rows are ordered by shard, then file, then numeric line', () => {
+  const at = (id, file, line) =>
+    T(id, 'expected', { file, line, title: id, annotations: [repeat(D1)] });
+  const r = run(
+    [
+      ['e2e-timings-10-1', [at('s', 'a.spec.ts', 1)]],
+      [
+        'e2e-timings-2-1',
+        [at('p', 'b.spec.ts', 5), at('q', 'a.spec.ts', 30), at('r', 'a.spec.ts', 4)],
+      ],
+    ],
+    { summary: '' },
+  );
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.deepEqual(r.repeated, [
+    'setup-repeated: client/e2e/a.spec.ts:4 shard 2 attempt 1 failed setups 1: r',
+    'setup-repeated: client/e2e/a.spec.ts:30 shard 2 attempt 1 failed setups 1: q',
+    'setup-repeated: client/e2e/b.spec.ts:5 shard 2 attempt 1 failed setups 1: p',
+    'setup-repeated: client/e2e/a.spec.ts:1 shard 10 attempt 1 failed setups 1: s',
+  ]);
+  const rows = r.summary.split('\n').filter((l) => l.endsWith(`| ${D1} |`));
+  assert.deepEqual(
+    rows.map((l) => l.split(' | ')[0]),
+    ['| r', '| q', '| p', '| s'],
+  );
+});
+
+test('[rb-167.2] a setup record with no description or an empty one is shown as (no record)', () => {
+  const r = run(
+    [
+      ['e2e-timings-1-1', [X('expected')]],
+      [
+        'e2e-timings-1-2',
+        [X('expected', { annotations: [{ type: 'setup-repeated' }, repeat('')] })],
+      ],
+    ],
+    { summary: '' },
+  );
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.deepEqual(r.repeated, [
+    'setup-repeated: client/e2e/a.spec.ts:12 shard 1 attempt 2 failed setups 2: does x',
+  ]);
+  assert.deepEqual(r.warnings, [
+    '::warning file=client/e2e/a.spec.ts,line=12,title=Repeated its setup::does x (shard 1, attempt 2, failed setups: (no record) | (no record))',
+  ]);
+  assert.equal(
+    r.summary,
+    `${[
+      HEADING,
+      '',
+      NONE_LINE,
+      '',
+      REPEAT_HEADING,
+      '',
+      REPEAT_TABLE_HEAD,
+      '| does x | `client/e2e/a.spec.ts:12` | 1 | 2 | (no record)<br>(no record) |',
+    ].join('\n')}\n`,
+  );
+});
+
+test('[rb-167.2] an unreadable lower attempt is named before the setup-repeated line and its Unreadable line precedes the repeat table', () => {
+  const r = run(
+    [
+      ['e2e-timings-1-1', 'omit'],
+      ['e2e-timings-1-2', [X('expected', { annotations: [repeat(D1)] })]],
+    ],
+    { summary: '' },
+  );
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const unreadableLine = 'rerun-unreadable: e2e-timings-1-1: no readable e2e.json';
+  const repeatedLine =
+    'setup-repeated: client/e2e/a.spec.ts:12 shard 1 attempt 2 failed setups 1: does x';
+  assert.deepEqual(r.unreadable, [unreadableLine]);
+  assert.deepEqual(r.repeated, [repeatedLine]);
+  assert.ok(r.lines.indexOf(unreadableLine) < r.lines.indexOf(repeatedLine), r.stdout);
+  assert.equal(
+    r.summary,
+    `${[
+      HEADING,
+      '',
+      NONE_LINE,
+      '',
+      'Unreadable: e2e-timings-1-1 had no readable e2e.json.',
+      '',
+      REPEAT_HEADING,
+      '',
+      REPEAT_TABLE_HEAD,
+      `| does x | \`client/e2e/a.spec.ts:12\` | 1 | 2 | ${D1} |`,
+    ].join('\n')}\n`,
+  );
 });

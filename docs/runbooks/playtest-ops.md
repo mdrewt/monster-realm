@@ -21,25 +21,83 @@ Environment overrides:
 | `STDB_SERVER` | `http://127.0.0.1:3000` | Server URL for every recipe below |
 | `MR_PLAYTEST_DB` | `monster-realm-playtest` | Database name; the recipes refuse `monster-realm` (the dev database), in any letter case |
 
+## The owner identity
+
+On a loopback `STDB_SERVER` (`local`, or an http(s) URL on 127.0.0.1, localhost or [::1]) every
+recipe here first logs in to that host through `scripts/local-host-login.mjs` and runs each
+`spacetime` call as the identity the host issued, never the operator's `spacetime login`. The
+identity's CLI config is
+`${XDG_STATE_HOME:-~/.local/state}/monster-realm/<host>_<port>/spacetime/cli.toml` (mode 0600,
+in a 0700 directory), one per host and port, shared by every worktree; the recipes export its
+directory as `XDG_CONFIG_HOME`. A token the host still accepts is kept; a host restarted on new
+keys refuses it, and the next recipe mints a new identity. Any other answer to that check stops the
+recipe, naming the `cli.toml` to delete to start over as a new identity. That identity owns every
+database it publishes. A publish to a database another identity owns fails with one line naming
+the database and that it `has another owner`; nothing is retried or deleted. A loopback host named
+without a scheme (`STDB_SERVER=127.0.0.1:3000`, with or without a path) stops every recipe before
+any login or publish (`playtest-up` and `playtest-wipe` first run the preflight's `server ping`,
+which needs no identity): name it `local` or `http://127.0.0.1:3000`. Any other `STDB_SERVER` runs on the operator's login.
+
+To run a `spacetime` command of your own as the owner, log in first and hand the config to that
+one command (not exported into your shell), naming the same server:
+
+```sh
+cfg="$(node scripts/local-host-login.mjs "${STDB_SERVER:-http://127.0.0.1:3000}")" &&
+  XDG_CONFIG_HOME="$cfg" spacetime sql -s "${STDB_SERVER:-http://127.0.0.1:3000}" \
+    "${MR_PLAYTEST_DB:-monster-realm-playtest}" "SELECT content_version FROM config"
+```
+
+For a server that is not loopback the helper prints nothing, so `XDG_CONFIG_HOME` is empty and
+the CLI uses the operator's own config, as if it were unset.
+
+### Databases an earlier login owns (one time)
+
+A database published before the recipes logged in to the host is owned by the operator's cloud
+identity, and every recipe's publish to it now fails with `has another owner`. On the shared host
+on `http://127.0.0.1:3000` these are `monster-realm`, `monster-realm-playtest`,
+`monster-realm-smoke`, `monster-realm-load-zones`, and the e2e suite's `monster-realm-shard-<i>`
+(one per `just e2e-shards` shard) and `<db>-signin-gate` (for each e2e database `<db>`). The
+commands below run as the operator's own login: the CLI's default config, with no
+`XDG_CONFIG_HOME` override. They work only while the host accepts that login's token. Once per
+such database:
+
+1. For the playtest database, keep its playtest data first. The report keeps only the aggregate
+   rates: `STDB_SERVER=http://127.0.0.1:3000 MR_PLAYTEST_DB=monster-realm-playtest node
+   scripts/playtest-report.mjs > playtest-report.txt`. The raw rows need an export of their own:
+   `spacetime sql --format json -s http://127.0.0.1:3000 monster-realm-playtest "SELECT * FROM
+   playtest_event" > playtest_event.json`.
+2. Delete the database as that owner: `spacetime delete -s http://127.0.0.1:3000 <db>`.
+3. Run the recipe again (`just playtest-up`, `just publish`, …): it publishes the database anew as
+   the host's identity.
+
+The recipes cannot delete such a database: they never run as the operator's login. If the host
+refuses that login's token (`Invalid token: InvalidSignature`, as when the cloud's signing keys
+rotate), a fresh `spacetime login` of the same account may be accepted again (not verified); try
+steps 1 and 2 after it. The last resort acts on the WHOLE host, not on one database: stop the host
+and start it on a fresh data directory (`spacetime start --data-dir <new dir> --listen-addr
+127.0.0.1:3000`). Every database of the data directory it stopped on, whoever owns it, stays
+there unserved; export what you need from them first.
+
 ## `just playtest-preflight`
 
 Checks that the `spacetime` CLI and `timeout` exist, then runs
 `timeout 10 spacetime server ping "$STDB_SERVER"` and requires its `Server is online`
 line. It exits 1 with a one-line pointer to `spacetime start` when no server answers.
-`playtest-up` and `playtest-wipe` run it first; `playtest-verify-release` and
-`playtest-report` do not.
+`playtest-up` and `playtest-wipe` run it first, before the login above, so a stopped host gets
+this guidance and no login is tried; `playtest-verify-release` and `playtest-report` do not run
+it.
 
 ## `just playtest-up`
 
-1. Refuses a dev-default `MR_PLAYTEST_DB`, then runs the preflight.
+1. Refuses a dev-default `MR_PLAYTEST_DB`, runs the preflight, then logs in to the host.
 2. `spacetime build --module-path server-module --features open_join`.
 3. `spacetime publish -s "$STDB_SERVER" --module-path server-module
    --build-options="--features open_join" -y "$MR_PLAYTEST_DB"`, with no `--delete-data`, so
    existing data survives. Both steps name `open_join` because a playtester has no account, and a
    build that names no feature admits nobody.
 4. `spacetime call ... sync_content`, failing if the output says rejected or
-   unauthorized. Only the identity that first published the database (its owner) may
-   call it.
+   unauthorized. Only the identity that first published the database (its owner, the host's
+   identity above) may call it.
 5. `just playtest-verify-release`, then the production client build with
    `VITE_STDB_DB="$MR_PLAYTEST_DB"` (the build writes `client/dist/shell-config.js`, the
    shell document naming the playtest database), then `just playtest-verify-build`.
@@ -105,10 +163,12 @@ used. Success prints `verify-build-hooks: OK — …`.
 
 ## `just playtest-wipe` (destructive)
 
-Refuses the dev database, runs the preflight, republishes with `--delete-data -y`
+Refuses the dev database, runs the preflight, logs in to the host, republishes with
+`--delete-data -y`
 (every row in `$MR_PLAYTEST_DB` is lost), calls `sync_content`, and re-runs
-`playtest-verify-release`. `--delete-data` re-runs `init`, which makes the publishing
-identity the owner again, so run it as the identity that should own the database.
+`playtest-verify-release`. `--delete-data` re-runs `init`, which makes the publishing identity
+the owner again; the host refuses the publish unless that identity, the host's identity above,
+already owns the database.
 
 The browser's stored token is issued by the server, not by the database, so after a
 wipe the client reconnects as the same identity into the empty database, and
@@ -121,12 +181,14 @@ A consolidation is a module change the automatic migration refuses: it drops tab
 columns (`docs/DECISIONS.md`, "Schema changes are additive"). Every database published
 from an earlier module has to be wiped, in one step, when the consolidation merges:
 
-1. The playtest database: `just playtest-wipe`, from a checkout of the merged commit, as
-   the identity that owns the database.
-2. A local development database: `spacetime publish --module-path server-module
-   --build-options="--features open_join" --delete-data -y <name>` (the default name is
-   `monster-realm`), then
-   `spacetime call <name> sync_content`. `just publish` keeps data, so on such a database
+1. The playtest database: `just playtest-wipe`, from a checkout of the merged commit.
+2. A local development database, as the host's identity: run
+   `cfg="$(node scripts/local-host-login.mjs "${STDB_SERVER:-http://127.0.0.1:3000}")" &&
+   XDG_CONFIG_HOME="$cfg" spacetime publish -s "${STDB_SERVER:-http://127.0.0.1:3000}"
+   --module-path server-module --build-options="--features open_join" --delete-data -y <name>`
+   (the default name is `monster-realm`), then, in the same shell,
+   `XDG_CONFIG_HOME="$cfg" spacetime call -s "${STDB_SERVER:-http://127.0.0.1:3000}" <name>
+   sync_content`. `just publish` keeps data, so on such a database
    it stops with "publishing would require manual migration or deletion of data".
 
 Serve the client build of the same commit: the consolidation raises the oldest protocol
@@ -166,5 +228,7 @@ table over `spacetime` SQL and prints aggregate recruit rates only
 - Database and content version:
 
   ```sh
-  spacetime sql -s "$STDB_SERVER" "$MR_PLAYTEST_DB" "SELECT content_version FROM config"
+  cfg="$(node scripts/local-host-login.mjs "${STDB_SERVER:-http://127.0.0.1:3000}")" &&
+    XDG_CONFIG_HOME="$cfg" spacetime sql -s "${STDB_SERVER:-http://127.0.0.1:3000}" \
+      "${MR_PLAYTEST_DB:-monster-realm-playtest}" "SELECT content_version FROM config"
   ```

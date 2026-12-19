@@ -24,6 +24,7 @@ import { availableParallelism, cpus, homedir, loadavg, release, totalmem } from 
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
+import { localHostLogin } from '../local-host-login.mjs';
 import { dryRunCrowdChecks } from './crowd.mjs';
 import {
   estimateDiskBytes,
@@ -388,31 +389,11 @@ class Night {
   /**
    * The run's own CLI config, logged in as an identity the host issued: the host's keys live in
    * the run directory, so the identity owns the lane databases across restarts, and no publish
-   * depends on the operator's login or the login service.
+   * depends on the operator's login or the login service. A held token the host still accepts is
+   * kept (scripts/local-host-login.mjs).
    */
-  async login() {
-    if (existsSync(this.cliConfig)) return;
-    const res = await fetch(`http://127.0.0.1:${HOST_PORT}/v1/identity`, {
-      method: 'POST',
-      signal: AbortSignal.timeout(5000),
-    });
-    if (!res.ok) throw new Error(`the host refused an identity: ${res.status}`);
-    const { token } = await res.json();
-    if (typeof token !== 'string' || token === '') throw new Error('the host issued no token');
-    // Written whole or not at all: a login the kill cuts short leaves no config to trust. The
-    // token is the throwaway host's, on its argv for the CLI's lifetime and never in a message.
-    const part = `${this.cliConfig}.part`;
-    rmSync(part, { force: true });
-    try {
-      execFileSync('spacetime', ['--config-path', part, 'login', '--token', token], {
-        stdio: ['ignore', 'pipe', 'pipe'],
-        encoding: 'utf8',
-        timeout: 30_000,
-      });
-    } catch (e) {
-      throw new Error(`spacetime login failed: ${String(e.stderr ?? '').trim() || 'no output'}`);
-    }
-    renameSync(part, this.cliConfig);
+  login() {
+    return localHostLogin({ server: `http://127.0.0.1:${HOST_PORT}`, configPath: this.cliConfig });
   }
 
   get cliConfig() {
