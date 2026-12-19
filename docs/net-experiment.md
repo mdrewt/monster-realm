@@ -693,6 +693,20 @@ them refused, every one `too early`; the server published 5 to 10 move events a 
 a crowd walk was 13 to 15 KB a line, 39 to 48 KB on the cell's first line, which holds its setup,
 every frame decoded; a crowd walk's frames line was 194 to 216 KB. A crowd walk took 4.6 s of wall
 time; "Length" takes 6 s.
+
+The run of 2026-12-19 UTC on commit `d0d652d7` (the same machine, with the sidecar), with every
+row of the night, the five stalls and both crowd rows included, ended `DRY RUN ok` in 35 minutes:
+45 cells, 44 whole (the hung cell the one not whole), no failed cell, no walk off plan, 35 rows
+before the kill and 4 with `attempt` 2; counted night rows O 122, W1 119, W2 122. Each stall gave
+its 2 walks in every arm. Each `crowd:1` walk gave 14 rows (12 for `crowd:3`), with no excess
+stand-still and no recoil in any arm. The `Delta` replay was within one frame interval on all 123
+counted walks of A's page (at most 5.4 ms, on a door walk). The first run on that commit ended
+`DRY RUN NOT ok` on one check alone: in W2's encounter cell, alone in its slot with the machine
+6 % busy, both pages' frames slowed from the second counted walk on (the longest gap 25 to 40 ms,
+18 to 22 ms in every other encounter cell), and B's page took the walker's rows later than the
+runner's log of its socket shows. Its `Delta` rose to 31.5 to 35 ms while the replay stayed at
+17.4 ms, a difference of 17.6 ms, over the frame interval; the walk's `delta_replay_ok` is false.
+No game code changed between the two runs, and the same cell replayed within 0.6 ms on the second.
 The dry run's figures are a check of the machinery and are not results: a few walks a cell say
 nothing about an arm.
 
