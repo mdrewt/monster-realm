@@ -661,6 +661,8 @@ async function crowdCell({ todo, launch, viteUrl, zones }) {
             frames_b: recB.frames[walkers.get(hostile.walker).w.entityId].length,
             missing_b: recB.missing[walkers.get(hostile.walker).w.entityId],
           },
+          // The walkers' frames that did not decode, the hostile walker's included.
+          decode_errors: flood.decode_errors + recs.reduce((n, r) => n + r.decode_errors, 0),
           loop_late_p99_ms: p99(walkLate),
           loop_late_max_ms: walkLate.length === 0 ? null : Math.max(...walkLate),
         })}\n`,
