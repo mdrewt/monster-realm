@@ -36,13 +36,14 @@ database it publishes. A publish to a database another identity owns fails with 
 the database and that it `has another owner`; nothing is retried or deleted. A loopback host named
 without a scheme (`STDB_SERVER=127.0.0.1:3000`, with or without a path) stops every recipe before
 any login or publish (`playtest-up` and `playtest-wipe` first run the preflight's `server ping`,
-which needs no identity): name it `local` or `http://127.0.0.1:3000`. Any other loopback spelling (another address in 127.0.0.0/8, `0.0.0.0`, `[::]`, `[::ffff:127.x.x.x]` or `localhost.`, with or without a scheme) is refused the same way, naming `http://127.0.0.1:<port>`: it would reach a local host on the operator's login. Any other `STDB_SERVER` runs on the operator's login.
+which needs no identity): name it `local` or `http://127.0.0.1:3000`. Any other loopback spelling (another address in 127.0.0.0/8, `0.0.0.0`, `[::]`, `[::ffff:127.x.x.x]` or `localhost.`, with or without a scheme; a loopback URL with a user name or password; a scheme-less form such as `127.1:3000`) is refused the same way, naming `http://127.0.0.1:<port>`: it would reach a local host on the operator's login. Any other `STDB_SERVER` runs on the operator's login.
 
 When the host refuses the kept token (401: a host on other keys answered on that port), the helper
 first copies the config to `cli.toml.refused-<UTC stamp>` beside it (0600, never overwritten), then
 mints a new identity, and prints one line on stderr naming the copy. Moving the copy back over
 `cli.toml` restores the old identity, and with it the databases it owns, once the host that issued
-it answers on that port again.
+it answers on that port again. After several refusals the oldest copy holds the earliest identity:
+the one the shared host issued, when another host answered on its port in between.
 
 To run a `spacetime` command of your own as the owner, log in first and hand the config to that
 one command (not exported into your shell), naming the same server:

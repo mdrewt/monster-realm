@@ -6,10 +6,11 @@
 //
 //   node scripts/local-host-login.mjs <server>
 //     A loopback server: log in to it (keep a token it accepts, else mint one) and print the
-//     config home, the value for XDG_CONFIG_HOME. A bare loopback host (`127.0.0.1:3000`, no
-//     scheme): exit 1, asking for `local` or an http:// URL. Any other server: print nothing,
-//     exit 0, so the caller stays on the operator's login. A failure: exit 1 with the reason on
-//     stderr.
+//     config home, the value for XDG_CONFIG_HOME. A loopback host it does not log in to (one
+//     named without a scheme, as `127.0.0.1:3000`, or by any other loopback spelling, as
+//     `http://127.0.0.2:3000`): exit 1, naming the spelling to use. Any other server: print
+//     nothing, exit 0, so the caller stays on the operator's login. A failure: exit 1 with the
+//     reason on stderr.
 //   node scripts/local-host-login.mjs --owner-refusal <db> <server> < publish-output
 //     Print the "has another owner" message and exit 0 when the output holds the CLI's refusal of
 //     a publish to a database another identity owns; else exit 1.
@@ -103,8 +104,9 @@ function otherLoopbackHost(host) {
  * any other server: a loopback host named without a scheme (`127.0.0.1`, `localhost:3000`,
  * `[::1]/`, `127.0.0.1:3000/x`, any case), or by any other loopback spelling, with or without a
  * scheme (another address in 127.0.0.0/8, `0.0.0.0`, `[::]`, `[::ffff:127.0.0.2]`,
- * `localhost.`). The host is read from the raw input lowercased and, for an http(s) URL, as
- * parsed too, so `http://0x7f.0.0.2` is refused as 127.0.0.2.
+ * `localhost.`, userinfo on a loopback host, a scheme-less spelling that parses to one, as
+ * `127.1:3000`). The host is read from the raw input lowercased and as parsed (a scheme-less
+ * input as `http://<input>`), so `http://0x7f.0.0.2` is refused as 127.0.0.2.
  */
 export function bareLoopbackAdvice(server) {
   if (typeof server !== 'string') return null;
@@ -115,16 +117,26 @@ export function bareLoopbackAdvice(server) {
     );
   }
   const raw = RAW_HOST.exec(server.toLowerCase());
+  const http = /^https?:\/\//i.test(server);
+  const schemeLess = !/^[a-z][a-z0-9+.-]*:\/\//i.test(server);
   let parsed = null;
-  if (/^https?:\/\//i.test(server)) {
+  if (http || schemeLess) {
     try {
-      parsed = new URL(server).hostname;
+      parsed = new URL(http ? server : `http://${server}`);
     } catch {
       parsed = null;
     }
   }
-  const host = raw?.[1] ?? '';
-  if (!otherLoopbackHost(host) && (parsed === null || !otherLoopbackHost(parsed))) return null;
+  // An accepted host is refused when written with userinfo, or without a scheme.
+  const acceptedButMisspelled =
+    parsed !== null &&
+    LOOPBACK_HOSTS.has(parsed.hostname) &&
+    (parsed.username !== '' || parsed.password !== '' || schemeLess);
+  const refused =
+    otherLoopbackHost(raw?.[1] ?? '') ||
+    (parsed !== null && otherLoopbackHost(parsed.hostname)) ||
+    acceptedButMisspelled;
+  if (!refused) return null;
   const port = raw?.[2] ?? '3000';
   return (
     `the server '${server}' names a loopback host by a spelling a local run does not log in to; ` +
@@ -326,7 +338,9 @@ function keepRefused(configPath, date) {
       copyFileSync(configPath, copy, fsConstants.COPYFILE_EXCL);
     } catch (e) {
       if (e.code === 'EEXIST') continue;
-      throw e;
+      throw new Error(
+        `local-host-login: could not keep the refused config ${configPath} at ${copy}: ${e.message}; nothing was minted or replaced`,
+      );
     }
     chmodSync(copy, 0o600);
     return copy;
@@ -433,8 +447,8 @@ function privateDir(dir) {
  * Logs `configPath` (default: the server's per-host config) in to the loopback `server` as an
  * identity that host issued: a held token the host accepts is kept, else a new one is minted and
  * stored. A held token the host refuses (401) is first kept: the config is copied to
- * `<config>.refused-<UTC stamp>` and one line naming the copy goes to `warn`; the config itself
- * stays until the new one is renamed over it. The config is 0600 in a 0700 directory this user
+ * `<config>.refused-<UTC stamp>`, and stays itself until the new one is renamed over it; once the
+ * new config is stored, one line naming the copy goes to `warn`. The config is 0600 in a 0700 directory this user
  * owns. Concurrent callers for one path share one identity. Refuses a non-loopback server before
  * any request. `now` and `lockTimes` (`{ pollMs, staleMs, waitMs }`) may be injected. Resolves
  * `{ configPath, minted, refusedCopy }`, `refusedCopy` null unless a refused config was kept.
@@ -460,11 +474,13 @@ export async function localHostLogin({
         return { configPath, minted: false, refusedCopy };
       }
       refusedCopy = keepRefused(configPath, now());
-      warn(
-        `local-host-login: ${origin} refused the held identity; minting a new one. The old config is kept at ${refusedCopy}; move it back over ${configPath} to restore that identity.`,
-      );
     }
     storeToken(configPath, await mintToken(origin));
+    if (refusedCopy !== null) {
+      warn(
+        `local-host-login: ${origin} refused the held identity; minted a new one. The old config is kept at ${refusedCopy}; move it back over ${configPath} to restore that identity.`,
+      );
+    }
     return { configPath, minted: true, refusedCopy };
   } finally {
     removeIfMine(lock);
@@ -485,11 +501,12 @@ export function ownerRefusal(output, db, server) {
   }
   return (
     `the database '${db}' on ${server} has another owner: this host's identity ` +
-    `(${hostConfigHome(server)}) did not publish it. ` +
+    `(${hostConfigPath(server)}) did not publish it. ` +
     'Nothing was retried or deleted. Delete it once as its owner, publish under another name, ' +
     'or start the host on a fresh data directory (a host on new keys can no longer verify the old owner). ' +
-    'If this host refused an earlier identity, the helper kept it as `cli.toml.refused-<stamp>` beside ' +
-    'the config: moving that copy back over `cli.toml` publishes as that identity again.'
+    'If this host refused an earlier identity, the helper kept it beside that file as ' +
+    '`cli.toml.refused-<UTC stamp>`, the oldest copy the earliest identity: moving one back over ' +
+    '`cli.toml` publishes as that identity again.'
   );
 }
 

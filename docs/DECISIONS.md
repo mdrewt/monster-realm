@@ -3755,11 +3755,12 @@ answer it refuses, naming the `cli.toml` to delete to start over. A `localhost` 
 asked as 127.0.0.1, so the token and its config name one host. A loopback host named without a
 scheme (`127.0.0.1:3000`, or with a path) is refused with the advice to name it `local` or by URL;
 any other loopback spelling (another address in 127.0.0.0/8, `0.0.0.0`, `[::]`,
-`[::ffff:127.x.x.x]`, `localhost.`, with or without a scheme) is refused with the advice to name it
+`[::ffff:127.x.x.x]`, `localhost.`, with or without a scheme; a loopback URL with a user name or
+password; a scheme-less form such as `127.1:3000`) is refused with the advice to name it
 `http://127.0.0.1:<port>`, as it would reach a local host on the operator's login. No host is
 started with a per-host config directory as its `XDG_CONFIG_HOME`: `spacetime start` (CLI 2.16.1)
-puts the host's signing keys under `$XDG_CONFIG_HOME/spacetime/` (`--jwt-key-dir`) and writes its
-own `cli.toml` there, which would sit beside, and write over, that host's login. It stores the token
+puts the host's signing keys under `$XDG_CONFIG_HOME/spacetime/` (`--jwt-key-dir`) and saves its CLI
+config to `$XDG_CONFIG_HOME/spacetime/cli.toml`, the path of that host's login. It stores the token
 with `spacetime --config-path <part> login --token <token>`, the CLI running under umask 077, and
 writes the config whole or not at all: every config is a 0600 file, and for every caller the helper
 makes the config's own directory 0700 (the per-host directory; the eval's `spacetime-cli` directory;

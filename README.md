@@ -126,7 +126,7 @@ every worktree. Of the evals, only the account-e2e eval logs in, and it keeps it
 run directory. A loopback host named without a scheme (`STDB_SERVER=127.0.0.1:3000`, with or
 without a path) stops every recipe and the e2e suite before any login or publish (`playtest-up`
 and `playtest-wipe` first run the preflight's `server ping`, which needs no identity): name it
-`local` or `http://127.0.0.1:3000`. Any other loopback spelling (another address in 127.0.0.0/8, `0.0.0.0`, `[::]`, `[::ffff:127.x.x.x]` or `localhost.`, with or without a scheme) is refused the same way, naming `http://127.0.0.1:<port>`: it would reach a local host on the operator's login. A publish to a database
+`local` or `http://127.0.0.1:3000`. Any other loopback spelling (another address in 127.0.0.0/8, `0.0.0.0`, `[::]`, `[::ffff:127.x.x.x]` or `localhost.`, with or without a scheme; a loopback URL with a user name or password; a scheme-less form such as `127.1:3000`) is refused the same way, naming `http://127.0.0.1:<port>`: it would reach a local host on the operator's login. A publish to a database
 another identity owns fails naming the database, and nothing is retried or deleted
 (`docs/runbooks/playtest-ops.md`, "Databases an earlier login owns"). To run a `spacetime` command
 of your own as that identity, log in first and hand the config to that one command, naming the same
