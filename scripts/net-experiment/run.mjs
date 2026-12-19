@@ -1254,8 +1254,10 @@ async function dryRun() {
   const first = self(['night'], { MR_EXP_TEST_HANG: hang });
   let killedAt = null;
   const exited = ended(first);
+  // Read often: a slot's cells can write their last counted rows within a second of each other,
+  // and a kill after every cell of the slot is whole resumes none.
   while (first.exitCode === null && killedAt === null) {
-    await sleep(1000);
+    await sleep(100);
     const nightRows = rowsNow().filter((r) => r.stage === 'night' && !r.warmup).length;
     if (nightRows >= 5) {
       killedAt = nightRows;
