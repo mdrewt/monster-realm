@@ -289,7 +289,7 @@ export function breaker(history, lane) {
 export function pinning(lanes, cpus, { perLane = 3 } = {}) {
   if (!(Number.isInteger(lanes) && lanes >= 1))
     throw new Error('a lane count is an integer of 1 or more');
-  if (lanes * perLane > cpus.length - 2) {
+  if (laneCountsThatFit([lanes], cpus.length, { perLane }).length === 0) {
     throw new Error(
       `${lanes} lanes of ${perLane} CPUs do not leave 2 of ${cpus.length} for the rest`,
     );
@@ -301,6 +301,35 @@ export function pinning(lanes, cpus, { perLane = 3 } = {}) {
     ),
     rest: top.slice(lanes * perLane).sort((a, b) => a - b),
   };
+}
+
+/**
+ * The CPUs of a Linux CPU list (`/proc/self/status`'s `Cpus_allowed_list`, e.g. `0-7,16-23`),
+ * ascending, each once.
+ */
+export function parseCpuList(text) {
+  const parts = String(text).trim().split(',');
+  const cpus = new Set();
+  for (const part of parts) {
+    const m = /^(\d+)(?:-(\d+))?$/.exec(part);
+    if (m === null) throw new Error(`not a CPU list: ${JSON.stringify(text)}`);
+    const from = Number(m[1]);
+    const to = m[2] === undefined ? from : Number(m[2]);
+    if (to < from) throw new Error(`a descending CPU range in ${JSON.stringify(text)}`);
+    for (let cpu = from; cpu <= to; cpu += 1) cpus.add(cpu);
+  }
+  return [...cpus].sort((a, b) => a - b);
+}
+
+/** The lane counts, in their order, that `pinning` can place on `cpuCount` CPUs. */
+export function laneCountsThatFit(counts, cpuCount, { perLane = 3 } = {}) {
+  return counts.filter((lanes) => lanes * perLane <= cpuCount - 2);
+}
+
+/** The CPUs, ascending and each once, that a lane and the host's CPUs share. */
+export function cpuOverlap(laneCpus, hostCpus) {
+  const host = new Set(hostCpus);
+  return [...new Set(laneCpus.flat().filter((cpu) => host.has(cpu)))].sort((a, b) => a - b);
 }
 
 const sumHists = (rows) =>
