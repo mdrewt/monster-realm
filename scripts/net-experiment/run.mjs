@@ -20,7 +20,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { createServer } from 'node:net';
-import { availableParallelism, cpus, homedir, loadavg, release, totalmem } from 'node:os';
+import { cpus, homedir, loadavg, release, totalmem } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
@@ -41,14 +41,17 @@ import {
   breaker,
   cellDeadlineMs,
   chooseLanes,
+  cpuOverlap,
   DOOR_KINDS,
   doneWalkKs,
   ENCOUNTER_KINDS,
   kindWalkIndex,
+  laneCountsThatFit,
   laneDatabase,
   laneStopRefuses,
   nightCells,
   nightGroups,
+  parseCpuList,
   pendingCells,
   pinning,
   planHash,
@@ -860,8 +863,13 @@ class Night {
   }
 }
 
-const cpuIds = () => Array.from({ length: availableParallelism() }, (_, i) => i);
-const fits = (lanes) => lanes * 3 <= availableParallelism() - 2;
+// The CPUs this process may use, read once at load: the runner later pins itself to the host's
+// CPUs, and the lanes, the host and `machine.cpus` all come from this list.
+const MACHINE_CPUS = parseCpuList(
+  /^Cpus_allowed_list:\s*(.*)$/m.exec(readFileSync('/proc/self/status', 'utf8'))?.[1] ?? '',
+);
+const cpuIds = () => [...MACHINE_CPUS];
+const fits = (lanes) => laneCountsThatFit([lanes], MACHINE_CPUS.length).length === 1;
 
 /**
  * The dry run's rows: press on an even link, turn and switch on an uneven one, each stall at
@@ -893,7 +901,7 @@ async function calibrate(night, manifest, timings) {
   manifest.calibrations = (manifest.calibrations ?? 0) + 1;
   writeJson(night.path('manifest.json'), manifest);
   const tag = `a${manifest.calibrations}r`;
-  const counts = (flags.dry ? [1, 2, 1] : CALIBRATION_COUNTS).filter(fits);
+  const counts = laneCountsThatFit(flags.dry ? [1, 2, 1] : CALIBRATION_COUNTS, MACHINE_CPUS.length);
   const walks = flags.dry ? 3 : CALIBRATION_WALKS;
   const cellOf = (run, lanes, lane) => ({
     id: `cal.calib.c100.60.${tag}${run}n${lanes}`,
@@ -1052,6 +1060,7 @@ async function runNight() {
   night.lock();
   let outcome = 'failed';
   const onSignal = () => {
+    night.stopSidecar();
     night.close();
     process.exit(130);
   };
@@ -1078,7 +1087,7 @@ async function runNight() {
     manifest.arms = night.build();
     // Each start's builds, so a resume that built a different module is on record.
     manifest.armsByStart = [...(manifest.armsByStart ?? []), manifest.arms];
-    const hostLanes = Math.min(MAX_LANES, Math.floor((availableParallelism() - 2) / 3));
+    const hostLanes = Math.min(MAX_LANES, Math.floor((MACHINE_CPUS.length - 2) / 3));
     const rest = pinning(hostLanes, cpuIds()).rest;
     // The runner keeps off the lanes' CPUs too.
     spawnSync('taskset', ['-cp', rest.join(','), String(process.pid)]);
@@ -1098,8 +1107,10 @@ async function runNight() {
       startedAt: iso(),
       argv: process.argv.slice(2),
       sidecar,
+      // The CPUs the host and the runner are pinned to.
+      hostCpus: rest,
       machine: {
-        cpus: availableParallelism(),
+        cpus: MACHINE_CPUS.length,
         model: cpus()[0]?.model,
         memBytes: totalmem(),
         kernel: release(),
@@ -1149,9 +1160,13 @@ async function runNight() {
     night.log(`${stage} stopped: ${error.message}`);
     process.exitCode = 1;
   } finally {
-    await night.exportSidecar();
-    night.stopSidecar();
-    night.close();
+    // The sidecar stops and the lanes end even when the export throws.
+    try {
+      await night.exportSidecar();
+    } finally {
+      night.stopSidecar();
+      night.close();
+    }
   }
   return { dir, outcome };
 }
@@ -1362,6 +1377,11 @@ async function dryRun() {
     // A walk of one row, link, rate and k is the same walk in every arm.
     keyPhasesUnpaired: unpairedPhases(walked),
     keyPhasesUnseeded: unseeded(walked),
+    // The night's lane CPUs the host and the runner are also pinned to.
+    lanesOnHostCpus: cpuOverlap(
+      manifest.stages.night.pinning.lanes,
+      manifest.nights.at(-1).hostCpus,
+    ),
     // Every door, encounter and tap row in every arm.
     rowKeysMissing: ARMS.flatMap(({ arm }) =>
       [
@@ -1455,6 +1475,7 @@ async function dryRun() {
     report.replayNotOk.length === 0 &&
     report.keyPhasesUnpaired.length === 0 &&
     report.keyPhasesUnseeded.length === 0 &&
+    report.lanesOnHostCpus.length === 0 &&
     // A key fired at once, its phase ignored, is up to a frame interval off its planned point.
     report.keyFireErrMaxMs < KEY_FIRE_ERR_OK_MS &&
     report.wsDecodeErrors === 0 &&
@@ -1547,7 +1568,7 @@ async function honestCheck() {
       at: iso(),
       commit: night.sha,
       arms,
-      machine: { cpus: availableParallelism(), model: cpus()[0]?.model, kernel: release() },
+      machine: { cpus: MACHINE_CPUS.length, model: cpus()[0]?.model, kernel: release() },
       sources: Object.fromEntries(
         HONEST_SOURCES.map((name) => [
           name,

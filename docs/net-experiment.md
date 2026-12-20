@@ -140,7 +140,8 @@ A lane is three logical CPUs at every lane count. Arm W2 walks the mix on `c100`
 60 Hz with the sidecar running, 60 counted walks a lane, every lane the same 60 (one seed): in
 1 lane, then at each of 2, 4, 6 and 8 lanes that fits the machine, then in 1 lane again. A count
 fits when three CPUs a lane and two more, for the host and the runner, are within the logical
-CPUs the runner sees; a count that does not fit is not run. On a machine that fits all four that
+CPUs the runner may use, read once when it starts (`Cpus_allowed_list`), before it pins itself to
+the host's; a count that does not fit is not run. On a machine that fits all four that
 is six runs of about 3.4 minutes with their setup: 21 minutes. The
 two 1-lane runs pooled are the baseline. Each count's pooled walks are compared with it:
 
@@ -439,7 +440,8 @@ cut: the runner logs its projection when the plan is fixed.
 - **Lanes.** A lane is three logical CPUs, the same ones at every lane count. The runner pins
   lane i's cell to them, and the SpacetimeDB host and itself to the CPUs left when as many
   lanes as the machine has room for (three CPUs each and two over, eight lanes at most) have
-  theirs. The sidecar runs in Docker's own machine and is not pinned. One cell runs in a lane at
+  theirs. Every CPU figure comes from the list of CPUs the runner may use, read once when it
+  starts. The sidecar runs in Docker's own machine and is not pinned. One cell runs in a lane at
   a time: a child process group (the cell, its vite server, its replay link) and two browsers
   whose profiles are under the lane's directory, on the lane's database: each cell publishes its
   arm's module to it with the data cleared, which keeps the database's identity and starts its
@@ -538,7 +540,7 @@ cut: the runner logs its projection when the plan is fixed.
 
 | File | Holds |
 |---|---|
-| `manifest.json` | git SHA, each arm's build, commit, watcher and module SHA-256 (and every start's, `armsByStart`), the plan, its hash and the verdict's cells, lane count and pinning, start and end times, machine facts, the client's resolved telemetry config (which must be disabled), the sidecar's services, each night's encounter battles by kind (`encounterKinds`) |
+| `manifest.json` | git SHA, each arm's build, commit, watcher and module SHA-256 (and every start's, `armsByStart`), the plan, its hash and the verdict's cells, lane count and pinning, start and end times, the CPUs the host and the runner are pinned to (`hostCpus`), machine facts, the client's resolved telemetry config (which must be disabled), the sidecar's services, each night's encounter battles by kind (`encounterKinds`) |
 | `schema.json` | every column of `rows.jsonl`: name, type, unit, meaning |
 | `rows.jsonl` | one line per walk (a crowd walk: one per honest walker on the local link), append-only |
 | `frames/<cell>.jsonl` | the two pages' per-frame recordings of each walk (a crowd walk: each walker's sends and B's frames of it, and the hostile walker's line), so a measure can be recomputed |
@@ -622,7 +624,8 @@ run directory of its own, and ends with `DRY RUN ok` or `DRY RUN NOT ok` and a r
   written, and starts it again on the same directory. No counted walk may have two rows, and
   rows after the restart carry `attempt` 2.
 - **OK** also needs counted rows in every arm; key phases on every counted row, and the same key
-  phases and release point in every arm's walk of one row, link, rate and `walk_k`; the `Delta`
+  phases and release point in every arm's walk of one row, link, rate and `walk_k`; no lane CPU
+  of the night's pinning among the host's and the runner's (`lanesOnHostCpus`); the `Delta`
   replay within one frame interval on every counted walk; every counted walk's key phases and
   release point the ones their seeds give, and every key change within 10 ms of its planned
   point; every frame of A's, B's and the scripted walker's logs decoded, and
