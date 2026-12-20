@@ -715,6 +715,125 @@ test("wr261204-y4.2: pinning lists each lane's CPUs and the rest in ascending or
   assert.deepEqual(got.rest, [0, 1, 2, 3]);
 });
 
+// ---------- the allowed CPU list, the counts that fit, lane and host overlap ----------
+
+const parseCpuList = (...args) => planModule.parseCpuList(...args);
+const laneCountsThatFit = (...args) => planModule.laneCountsThatFit(...args);
+const cpuOverlap = (...args) => planModule.cpuOverlap(...args);
+const CALIBRATION = [1, 2, 4, 6, 8, 1];
+
+test('parseCpuList reads a single range as every CPU in it [wr261204-z1.4]', () => {
+  assert.deepEqual(parseCpuList('0-31'), range(32));
+});
+
+test('parseCpuList reads a single CPU [wr261204-z1.4]', () => {
+  assert.deepEqual(parseCpuList('3'), [3]);
+});
+
+test('parseCpuList reads several ranges and single CPUs [wr261204-z1.4]', () => {
+  assert.deepEqual(parseCpuList('0-7,16-23'), [...range(8), ...range(8).map((i) => i + 16)]);
+  assert.deepEqual(parseCpuList('0,2,4-6'), [0, 2, 4, 5, 6]);
+});
+
+test('parseCpuList ignores surrounding whitespace, a trailing newline included [wr261204-z1.4]', () => {
+  assert.deepEqual(parseCpuList('  0-3\n'), [0, 1, 2, 3]);
+});
+
+test('parseCpuList returns the CPUs ascending and each once [wr261204-z1.4]', () => {
+  assert.deepEqual(parseCpuList('8-9,0,4-6,5'), [0, 4, 5, 6, 8, 9]);
+});
+
+test('parseCpuList throws for an empty, non-numeric, descending, empty-element or negative list [wr261204-z1.4]', () => {
+  for (const bad of ['', 'a', '1-b', '7-3', '1,,2', '1,', '-1', '0,-2']) {
+    assert.throws(() => parseCpuList(bad), Error, `parseCpuList(${JSON.stringify(bad)})`);
+  }
+  // Positive control: the same shapes, well formed, parse.
+  assert.deepEqual(parseCpuList('3-7'), [3, 4, 5, 6, 7]);
+  assert.deepEqual(parseCpuList('1,2'), [1, 2]);
+});
+
+test('laneCountsThatFit keeps every calibration count on 32 CPUs [wr261204-z1.4]', () => {
+  assert.deepEqual(laneCountsThatFit(CALIBRATION, 32), CALIBRATION);
+});
+
+test('laneCountsThatFit keeps only 1, 2 and 1 on 8 CPUs [wr261204-z1.4]', () => {
+  assert.deepEqual(laneCountsThatFit(CALIBRATION, 8), [1, 2, 1]);
+});
+
+test('laneCountsThatFit drops 8 on 20 CPUs and keeps the rest in order [wr261204-z1.4]', () => {
+  assert.deepEqual(laneCountsThatFit(CALIBRATION, 20), [1, 2, 4, 6, 1]);
+});
+
+test('laneCountsThatFit keeps 8 lanes at 26 CPUs and drops it at 25: two left for the rest [wr261204-z1.4]', () => {
+  assert.deepEqual(laneCountsThatFit(CALIBRATION, 26), CALIBRATION);
+  assert.deepEqual(laneCountsThatFit(CALIBRATION, 25), [1, 2, 4, 6, 1]);
+});
+
+test('laneCountsThatFit keeps the given order and duplicates [wr261204-z1.4]', () => {
+  assert.deepEqual(laneCountsThatFit([8, 1, 4, 1], 32), [8, 1, 4, 1]);
+  assert.deepEqual(laneCountsThatFit([6, 1, 2, 1], 8), [1, 2, 1]);
+});
+
+test('laneCountsThatFit uses the perLane it is given [wr261204-z1.4]', () => {
+  assert.deepEqual(laneCountsThatFit([1, 2, 3, 4], 8, { perLane: 2 }), [1, 2, 3]);
+  assert.deepEqual(laneCountsThatFit([1, 2, 3, 4], 8), [1, 2]);
+});
+
+test('laneCountsThatFit keeps exactly the counts pinning accepts on that many CPUs [wr261204-z1.4]', () => {
+  const counts = range(12).map((i) => i + 1);
+  for (const perLane of [2, 3]) {
+    for (let cpuCount = 0; cpuCount <= 40; cpuCount++) {
+      const kept = laneCountsThatFit(counts, cpuCount, { perLane });
+      const accepted = counts.filter((n) => {
+        try {
+          pinning(n, range(cpuCount), { perLane });
+          return true;
+        } catch {
+          return false;
+        }
+      });
+      assert.deepEqual(kept, accepted, `${cpuCount} CPUs, ${perLane} a lane`);
+    }
+  }
+});
+
+test("cpuOverlap finds the bug's lanes on the host's CPUs: 2 to 7 [wr261204-z1.4]", () => {
+  assert.deepEqual(
+    cpuOverlap(
+      [
+        [5, 6, 7],
+        [2, 3, 4],
+      ],
+      range(8),
+    ),
+    [2, 3, 4, 5, 6, 7],
+  );
+});
+
+test("cpuOverlap of pinning's lanes and its own rest is empty [wr261204-z1.4]", () => {
+  const { lanes, rest } = pinning(8, range(32));
+  assert.deepEqual(cpuOverlap(lanes, rest), []);
+});
+
+test('cpuOverlap lists only the shared CPUs, ascending and each once [wr261204-z1.4]', () => {
+  assert.deepEqual(cpuOverlap([[10, 11, 12]], [0, 1, 11]), [11]);
+  assert.deepEqual(
+    cpuOverlap(
+      [
+        [9, 3],
+        [3, 1, 20],
+      ],
+      [9, 3, 1, 1, 0],
+    ),
+    [1, 3, 9],
+  );
+});
+
+test('cpuOverlap of no lanes or no host CPUs is empty [wr261204-z1.4]', () => {
+  assert.deepEqual(cpuOverlap([], range(8)), []);
+  assert.deepEqual(cpuOverlap([[5, 6, 7]], []), []);
+});
+
 test('wr261204-y4.2: planHash is a SHA-256 hex that ignores key order and nothing else', () => {
   const a = { cells: [{ id: 'x', walks: 120 }], lanes: 4, meta: { b: 1, a: [1, 2] } };
   const b = { meta: { a: [1, 2], b: 1 }, lanes: 4, cells: [{ walks: 120, id: 'x' }] };
