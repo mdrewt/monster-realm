@@ -540,7 +540,7 @@ cut: the runner logs its projection when the plan is fixed.
 
 | File | Holds |
 |---|---|
-| `manifest.json` | git SHA, each arm's build, commit, watcher and module SHA-256 (and every start's, `armsByStart`), the plan, its hash and the verdict's cells, lane count and pinning, start and end times, the CPUs the host and the runner are pinned to (`hostCpus`), machine facts, the client's resolved telemetry config (which must be disabled), the sidecar's services, each night's encounter battles by kind (`encounterKinds`) |
+| `manifest.json` | git SHA, each arm's build, commit, watcher and module SHA-256 (and every start's, `armsByStart`), the plan, its hash and the verdict's cells, lane count and pinning, start and end times, each start's CPUs of the host and the runner (`hostCpus`) and of its lanes (`laneCpus`), machine facts, the client's resolved telemetry config (which must be disabled), the sidecar's services, each night's encounter battles by kind (`encounterKinds`) |
 | `schema.json` | every column of `rows.jsonl`: name, type, unit, meaning |
 | `rows.jsonl` | one line per walk (a crowd walk: one per honest walker on the local link), append-only |
 | `frames/<cell>.jsonl` | the two pages' per-frame recordings of each walk (a crowd walk: each walker's sends and B's frames of it, and the hostile walker's line), so a measure can be recomputed |
@@ -582,7 +582,8 @@ node_exporter reports Docker's virtual machine, not the WSL machine the rig runs
 `machine.jsonl` is the machine's record. `--no-sidecar` starts none. Alloy, Loki, Tempo and the browser's OTLP path do not run, and `ops/observability/`
 is unchanged. Browser telemetry is off in every rig page. A sidecar that does not come up does
 not stop the run: the manifest records `sidecar_ok` and each service's state, and the runner's
-own samples of the machine and of the host's metrics are the record either way.
+own samples of the machine and of the host's metrics are the record either way. The runner stops
+the sidecar when the night ends and when a signal ends it, after the lanes and the host.
 
 ## Commands
 
@@ -625,7 +626,7 @@ run directory of its own, and ends with `DRY RUN ok` or `DRY RUN NOT ok` and a r
   rows after the restart carry `attempt` 2.
 - **OK** also needs counted rows in every arm; key phases on every counted row, and the same key
   phases and release point in every arm's walk of one row, link, rate and `walk_k`; no lane CPU
-  of the night's pinning among the host's and the runner's (`lanesOnHostCpus`); the `Delta`
+  of the last start's among the host's and the runner's (`lanesOnHostCpus`); the `Delta`
   replay within one frame interval on every counted walk; every counted walk's key phases and
   release point the ones their seeds give, and every key change within 10 ms of its planned
   point; every frame of A's, B's and the scripted walker's logs decoded, and

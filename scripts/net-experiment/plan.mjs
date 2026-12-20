@@ -289,7 +289,7 @@ export function breaker(history, lane) {
 export function pinning(lanes, cpus, { perLane = 3 } = {}) {
   if (!(Number.isInteger(lanes) && lanes >= 1))
     throw new Error('a lane count is an integer of 1 or more');
-  if (lanes * perLane > cpus.length - 2) {
+  if (laneCountsThatFit([lanes], cpus.length, { perLane }).length === 0) {
     throw new Error(
       `${lanes} lanes of ${perLane} CPUs do not leave 2 of ${cpus.length} for the rest`,
     );

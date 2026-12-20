@@ -465,9 +465,9 @@ class Night {
   /** The night's Prometheus series of the host and of the machine's load, an hour a file. */
   async exportSidecar() {
     if (!this.sidecarUp) return;
-    mkdirSync(this.path('prometheus'), { recursive: true });
     const file = (stamp, name) => this.path('prometheus', `${stamp}.${name}.json`);
     try {
+      mkdirSync(this.path('prometheus'), { recursive: true });
       await writeSidecarExport({
         // The timeout covers the whole streamed body of an hour, over 512 MiB on a busy night.
         get: (url) => get(url, 600_000),
@@ -869,7 +869,6 @@ const MACHINE_CPUS = parseCpuList(
   /^Cpus_allowed_list:\s*(.*)$/m.exec(readFileSync('/proc/self/status', 'utf8'))?.[1] ?? '',
 );
 const cpuIds = () => [...MACHINE_CPUS];
-const fits = (lanes) => laneCountsThatFit([lanes], MACHINE_CPUS.length).length === 1;
 
 /**
  * The dry run's rows: press on an even link, turn and switch on an uneven one, each stall at
@@ -991,7 +990,9 @@ async function runPlan(night, manifest, timings) {
         databases: Math.max(
           night.databases(),
           fitLanes,
-          calibrating ? Math.max(0, ...CALIBRATION_COUNTS.filter(fits)) : 0,
+          calibrating
+            ? Math.max(0, ...laneCountsThatFit(CALIBRATION_COUNTS, MACHINE_CPUS.length))
+            : 0,
         ),
       }),
     );
@@ -1037,6 +1038,9 @@ async function runPlan(night, manifest, timings) {
   const cells = nightCells(plan.groups);
   for (const c of cells) night.planned.set(c.cellId, c);
   const cpu = pinning(plan.lanes, cpuIds()).lanes;
+  // This start's lane CPUs: a resume on another CPU list pins its lanes afresh.
+  manifest.nights.at(-1).laneCpus = cpu;
+  writeJson(night.path('manifest.json'), manifest);
   return night.runSlots(slots(cells, plan.lanes), {
     cpuOf: (lane) => cpu[lane],
     soloCpus: cpu.flat().sort((a, b) => a - b),
@@ -1060,8 +1064,9 @@ async function runNight() {
   night.lock();
   let outcome = 'failed';
   const onSignal = () => {
-    night.stopSidecar();
+    // The lanes and the host end first: stopping the sidecar can take up to two minutes.
     night.close();
+    night.stopSidecar();
     process.exit(130);
   };
   for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, onSignal);
@@ -1087,7 +1092,13 @@ async function runNight() {
     manifest.arms = night.build();
     // Each start's builds, so a resume that built a different module is on record.
     manifest.armsByStart = [...(manifest.armsByStart ?? []), manifest.arms];
-    const hostLanes = Math.min(MAX_LANES, Math.floor((MACHINE_CPUS.length - 2) / 3));
+    const hostLanes = Math.max(
+      0,
+      ...laneCountsThatFit(
+        Array.from({ length: MAX_LANES }, (_, i) => i + 1),
+        MACHINE_CPUS.length,
+      ),
+    );
     const rest = pinning(hostLanes, cpuIds()).rest;
     // The runner keeps off the lanes' CPUs too.
     spawnSync('taskset', ['-cp', rest.join(','), String(process.pid)]);
@@ -1164,8 +1175,8 @@ async function runNight() {
     try {
       await night.exportSidecar();
     } finally {
-      night.stopSidecar();
       night.close();
+      night.stopSidecar();
     }
   }
   return { dir, outcome };
@@ -1377,11 +1388,12 @@ async function dryRun() {
     // A walk of one row, link, rate and k is the same walk in every arm.
     keyPhasesUnpaired: unpairedPhases(walked),
     keyPhasesUnseeded: unseeded(walked),
-    // The night's lane CPUs the host and the runner are also pinned to.
-    lanesOnHostCpus: cpuOverlap(
-      manifest.stages.night.pinning.lanes,
-      manifest.nights.at(-1).hostCpus,
-    ),
+    // The last start's lane CPUs the host and the runner are also pinned to; a start that did not
+    // record both lists fails.
+    lanesOnHostCpus: ((n) =>
+      Array.isArray(n.laneCpus) && Array.isArray(n.hostCpus) && n.hostCpus.length > 0
+        ? cpuOverlap(n.laneCpus, n.hostCpus)
+        : ['not recorded'])(manifest.nights.at(-1)),
     // Every door, encounter and tap row in every arm.
     rowKeysMissing: ARMS.flatMap(({ arm }) =>
       [
