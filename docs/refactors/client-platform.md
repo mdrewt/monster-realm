@@ -337,7 +337,7 @@ finding below was checked against the code again before it was written down.
 | D4 | the keep-set reconcile loop, written once and called by the twelve keyed view reconciles | `net/store.ts` (`#reconcileKeyed`; monsters, inventory and export chunks pass `shallowRowEq`, battles, trade sessions, quests and the six tactical views `deepRowEq`) | built: `#reconcileKeyed` takes the equality as a parameter |
 | D5 | the insert, update and delete registration of a table, written once and called by twelve tables | `net/connection.ts` (`wireRows`, local to `wireTables`) | built: `wireRows` registers the three in that order |
 | D6 | the battle panels' element helper, root and title, and countdown line, each written once | `tactics/panelParts.ts` (`el`, `battleRoot`, `CountdownLine`), imported by `tactics/clock.ts`, `tactics/hud.ts`, `tactics/deployPanel.ts`, `tactics/results.ts`, `tactics/tacticsBattle.ts` | built: `tactics/panelParts.ts`; each panel names its own class, and the tag and parent of its countdown line |
-| D7 | store-to-view-model mappers in the wasm port's file | `tactics/wasm.ts` (`shellKind`, `activeUnitOf`, `statusTagOf`, `intentKind`, `overlaySets`, `unitRowOf`) | extraction 22: `tactics/storeMap.ts` |
+| D7 | store-to-view-model mappers kept apart from the wasm port | `tactics/storeMap.ts` (`shellKind`, `activeUnitOf`, `statusTagOf`, `intentKind`, `overlaySets`, `unitRowOf`), beside the wasm port `tactics/wasm.ts` whose types they read | built: `tactics/storeMap.ts` |
 | D8 | the Blob, object URL and hidden anchor of a download, twice | `platform/handoff.ts` (`saveFile`, which the export calls), `shell/bugReport.ts` (`downloadBugBundle`) | `saveFile` in `platform/handoff.ts` holds the export's steps; the bug bundle differs in its cleanup on a failure and joins through finding F3 |
 | D9 | `globalThis` handed as the host at ten call sites | `net/connection.ts` (`connect`) | not worth moving: one local alias saves ten identical words and changes no dependency; `connect` takes a host option when a shell supplies a credential |
 | D10 | "if the view is open, refresh it" batch listeners with the same inner `try` | `shell/screens.ts` (quest log, heal, shop, leaderboard, challenges) | not worth moving: their guards and log tags differ, and a helper saves under thirty lines |
@@ -368,23 +368,9 @@ relocates whole top-level symbols and is `tier: routine`; an **interface** chang
 a signature, a port or an owner function and is `tier: hard`. No row does both. Every row adds no
 feature and removes none: behaviour, public signatures outside the named symbols, registration
 order and every asserted value stay as they are, and a defect met on the way is reported, never
-fixed in the slice. The slice for a row deletes that row. The symbol lists are measured at
-`192b8b3d`; the section written for a slice measures them again at its base.
+fixed in the slice. The slice for a row deletes that row.
 
-| # | Module | Kind | Tier | Creates | Covering tests | Feature change |
-|---|---|---|---|---|---|---|
-| 22 | tactics store map | move | routine | `client/src/tactics/storeMap.ts` | `client/src/tactics/wasm.test.ts`, `client/src/net/rowConvert.test.ts` | none added, none removed |
-
-What each row takes, and the files it touches.
-
-22. `client/src/tactics/storeMap.ts` is created and takes `shellKind`, `activeUnitOf`,
-    `statusTagOf`, `intentKind`, `overlaySets` and `unitRowOf` from `client/src/tactics/wasm.ts`,
-    with `copyTiles`, the private helper only `overlaySets` calls. Their importers are re-pointed:
-    `client/src/shell/battleFrame.ts` (`shellKind`, `activeUnitOf`, `statusTagOf`),
-    `client/src/shell/devHooks.ts` (`activeUnitOf`, for the DEV tactics hook),
-    `client/src/net/rowConvert.ts` (`unitRowOf`), `client/src/tactics/tacticsBattle.ts`
-    (`overlaySets`), `client/src/tactics/wasm.test.ts` and `client/src/net/rowConvert.test.ts`.
-    Touches: those files and the two it moves between.
+Every extraction this plan listed is made: no row is left.
 
 ## 5. Findings for follow-up
 
