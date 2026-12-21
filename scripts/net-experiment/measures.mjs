@@ -250,6 +250,10 @@ export function withdrawal({ walk, keys, framesB, fromT, tilePx = 32 }) {
   return { maxPx, startMs };
 }
 
+const ON_TILE = 1e-9;
+const onTile = (row, tile) =>
+  Math.abs(row[1] - tile.x) <= ON_TILE && Math.abs(row[2] - tile.y) <= ON_TILE;
+
 /**
  * A page's stand on `tile`, in ms: from its first frame drawn on the tile to its first later
  * frame drawn elsewhere; 0 when it draws none on the tile but one past path index `index`; null
@@ -514,10 +518,6 @@ export function ownTileTimes({ walk, framesA, stepMs = 200, tilePx = 32 }) {
     minMs: timed.length === 0 ? null : Math.min(...timed),
   };
 }
-
-const ON_TILE = 1e-9;
-const onTile = (row, tile) =>
-  Math.abs(row[1] - tile.x) <= ON_TILE && Math.abs(row[2] - tile.y) <= ON_TILE;
 
 /** 1 when B's last frame is drawn a pixel or more off `exitTile`; null with no frames of B. */
 export function offTileAtExit({ framesB, exitTile, tilePx = 32 }) {

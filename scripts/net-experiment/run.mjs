@@ -192,8 +192,12 @@ const rowsOf = (dir) =>
  */
 function againstOf(text) {
   const { dir, arm } = parseAgainst(text, isRunDir);
-  return { dir: resolve(dir), ...againstNight(readJson(join(resolve(dir), 'manifest.json')), arm) };
+  return nightAt(resolve(dir), arm);
 }
+const nightAt = (dir, arm) => ({
+  dir,
+  ...againstNight(readJson(join(dir, 'manifest.json')), arm),
+});
 
 /** A night's rows with the current measures of its recorded frames, a cell's file at a time. */
 function rescored(dir, rows) {
@@ -210,14 +214,26 @@ function rescored(dir, rows) {
 }
 
 /**
- * Writes a night's record (docs/net-experiment.md, "The record") to `out`: the night of `dir`
- * (of `arm`, when it ran arms) beside its bounds and the model's figures, and compared with the
- * night `against` ({ dir, arm, runId, sha }) re-scored from its frames, when there is one.
+ * Writes a night's record (docs/net-experiment.md, "The record") to `out`: the rows of the night
+ * of `dir` (of `arm`, when it ran arms) as they were recorded, beside their bounds and the model's
+ * figures, and compared with the night `against` ({ dir, arm, runId, sha }), when there is one,
+ * measured again from its frames with this checkout's measures.
  */
 function writeRecord({ dir, arm = null, against = null, seed, out }) {
   const manifest = readJson(join(dir, 'manifest.json'));
   if (manifest === null) throw new Error(`${dir} is not a run directory`);
   againstNight(manifest, arm);
+  const cells = manifest.stages.night.scheduled;
+  // The earlier night's walks of the scheduled cells, measured again from their frames.
+  let earlier = null;
+  if (against !== null) {
+    const key = (x) => `${x.row_key}|${x.link}|${x.rate_hz}`;
+    const scheduled = new Set(cells.map(key));
+    const rows = nightRows(rowsOf(against.dir), against.arm).filter((r) => scheduled.has(key(r)));
+    if (rows.length === 0)
+      throw new Error(`${against.dir} has no night rows of the scheduled cells to compare with`);
+    earlier = { rows: rescored(against.dir, rows) };
+  }
   // The comparison's resampling is seeded by the run's id unless a seed is given.
   const seedUsed = seed ?? manifest.runId;
   const record = {
@@ -225,15 +241,14 @@ function writeRecord({ dir, arm = null, against = null, seed, out }) {
     run_id: manifest.runId,
     sha: manifest.sha,
     arm,
+    // The commit whose measures scored the earlier night; the night's own rows are as recorded.
+    scored_sha: git('rev-parse', 'HEAD'),
     seed: seedUsed,
     ...nightRecord({
       rows: nightRows(rowsOf(dir), arm),
-      cells: manifest.stages.night.scheduled,
+      cells,
       seed: seedUsed,
-      against:
-        against === null
-          ? null
-          : { rows: rescored(against.dir, nightRows(rowsOf(against.dir), against.arm)) },
+      against: earlier,
     }),
   };
   if (against !== null) {
@@ -244,23 +259,34 @@ function writeRecord({ dir, arm = null, against = null, seed, out }) {
   return record;
 }
 
-/** `record`: a run directory's record written again, with this checkout's measures. */
+/** `record`: a run directory's record written again from its rows. */
 function recordCommand() {
   const named = flags['run-dir'];
-  const { dir, arm } =
-    named === undefined ? { dir: newestRun(), arm: null } : parseAgainst(named, isRunDir);
+  let target = { dir: newestRun(), arm: null };
+  if (named !== undefined) {
+    try {
+      target = parseAgainst(named, isRunDir);
+    } catch {
+      throw new Error(`--run-dir names no run directory: ${named}`);
+    }
+  }
+  const { dir, arm } = target;
   if (dir === null) throw new Error('no run directory');
   const runDir = resolve(dir);
+  const manifest = readJson(join(runDir, 'manifest.json'));
   const against =
-    flags.against !== undefined
-      ? againstOf(flags.against)
-      : (readJson(join(runDir, 'manifest.json'))?.against ?? null);
+    flags.against !== undefined ? againstOf(flags.against) : (manifest?.against ?? null);
   const out = resolve(flags.out ?? join(runDir, 'record.json'));
   const record = writeRecord({ dir: runDir, arm, against, seed: flags.seed, out });
   const unmet = record.bounds.filter((b) => b.met === false);
   console.log(
-    `${out}: ${record.bounds.length} bound checks, ${unmet.length} not met, ${record.bounds.filter((b) => b.met === null).length} with no walk; ${record.missing.length} cells with no walk`,
+    `${out}: ${record.bounds.length} bound checks, ${unmet.length} not met, ${record.bounds.filter((b) => b.met === null).length} with no value; ${record.missing.length} cells with no walk`,
   );
+  if (record.against !== null && record.scored_sha !== record.sha) {
+    console.log(
+      `the night's rows are as commit ${record.sha.slice(0, 8)} recorded them; the earlier night is measured by ${record.scored_sha.slice(0, 8)}: a measure the two commits define differently differs by its definition`,
+    );
+  }
   for (const b of unmet) {
     console.log(
       `${b.check} ${b.measure} ${b.cell.row_key} ${b.cell.link} ${b.cell.rate_hz} Hz: ${b.value} over ${b.bound} (n ${b.n})`,
@@ -565,9 +591,7 @@ class Night {
   }
 
   rows() {
-    const file = this.path('rows.jsonl');
-    if (!existsSync(file)) return [];
-    return parseRows(readFileSync(file, 'utf8')).rows;
+    return rowsOf(this.dir);
   }
 
   /** A write cut short leaves a last line with no newline: it is cut, every whole line is kept. */
@@ -1175,11 +1199,9 @@ async function runNight() {
         `this run directory was started ${stored === null ? 'with no --against' : `against ${stored.dir}${stored.arm === null ? '' : `:${stored.arm}`}`}: start a new run`,
       );
     }
-    const planGroups =
-      stored === null
-        ? null
-        : (named ?? againstOf(`${stored.dir}${stored.arm === null ? '' : `:${stored.arm}`}`))
-            .groups;
+    if (stored !== null && !isRunDir(stored.dir))
+      throw new Error(`the night this run was started against is not at ${stored.dir}`);
+    const planGroups = stored === null ? null : (named ?? nightAt(stored.dir, stored.arm)).groups;
     if (planGroups !== null && planHash(planGroups) !== stored.hash)
       throw new Error(`the plan of ${stored.dir} is not the one this run was started against`);
     night.runId = manifest.runId;
@@ -1256,8 +1278,14 @@ async function runNight() {
     manifest.nights.at(-1).encounterKinds = kindCounts(night.rows());
     writeJson(night.path('manifest.json'), manifest);
     if (outcome === 'done') {
-      writeRecord({ dir, against: stored, out: night.path('record.json') });
-      night.log(`the record is ${night.path('record.json')}`);
+      // The night is whole either way: a record that cannot be written is said, not thrown.
+      try {
+        writeRecord({ dir, against: stored, out: night.path('record.json') });
+        night.log(`the record is ${night.path('record.json')}`);
+      } catch (error) {
+        night.log(`the record was not written (${error.message}): run record --run-dir ${dir}`);
+        process.exitCode = 1;
+      }
     }
     night.heartbeat({ ended: outcome });
     await night.hostMetrics();
@@ -1431,16 +1459,26 @@ async function dryRun() {
           wallOf(rows.filter((r) => r.cell === l.cellId)).reduce((s, ms) => s + ms, 0)) /
         1000,
     );
-  // The record the night wrote at its end: every bound check, the hung cell alone with no walk,
-  // and, against an earlier night, at least one comparison with a pair.
+  // The record the night wrote at its end: this run's and this commit's, a bound check with a
+  // value, the hung cell alone with no walk, and, against an earlier night, that night's own and
+  // a pair in every scheduled cell but the hung one.
   const record = readJson(join(dir, 'record.json'));
+  const cellName = (c) => `${c.row_key} ${c.link} ${c.rate_hz}`;
+  const pairedCells =
+    record?.against == null
+      ? new Set()
+      : new Set(
+          record.against.per_cell_paired.filter((x) => x.n_pairs > 0).map((x) => cellName(x.cell)),
+        );
   const recordSummary =
     record === null
       ? null
       : {
+          run_id: record.run_id,
+          sha: record.sha,
           bounds: record.bounds.length,
           boundsRead: record.bounds.filter((b) => b.n > 0).length,
-          missing: record.missing.map((c) => `${c.row_key} ${c.link} ${c.rate_hz}`),
+          missing: record.missing.map(cellName),
           against:
             record.against === null
               ? null
@@ -1450,8 +1488,13 @@ async function dryRun() {
                   comparisonsWithPairs: record.against.comparisons.filter((c) => c.n_pairs > 0)
                     .length,
                   pairs: record.against.per_cell_paired.reduce((n, x) => n + x.n_pairs, 0),
+                  cellsUnpaired: manifest.stages.night.scheduled
+                    .map(cellName)
+                    .filter((name) => !pairedCells.has(name)),
                 },
         };
+  const hangName = `${hangCell.row_key} ${hangCell.link} ${hangCell.rateHz}`;
+  const walkedCells = new Set(night.map(cellName));
   const report = {
     dir,
     sha,
@@ -1501,18 +1544,8 @@ async function dryRun() {
         : ['not recorded'])(manifest.nights.at(-1)),
     // Every scheduled row, link and rate but the hung cell's has a counted walk.
     rowKeysMissing: manifest.stages.night.scheduled
-      .filter(
-        (c) =>
-          !(
-            c.row_key === hangCell.row_key &&
-            c.link === hangCell.link &&
-            c.rate_hz === hangCell.rateHz
-          ) &&
-          !night.some(
-            (r) => r.row_key === c.row_key && r.link === c.link && r.rate_hz === c.rate_hz,
-          ),
-      )
-      .map((c) => `${c.row_key} ${c.link} ${c.rate_hz}`),
+      .map(cellName)
+      .filter((name) => name !== hangName && !walkedCells.has(name)),
     effectLeadMissing: effectRows(
       (key) => key === 'door-walk' || key.startsWith('door:') || key.endsWith(':burst'),
     )
@@ -1585,11 +1618,17 @@ async function dryRun() {
     report.rowsAfterRestartWithAttemptAbove1 > 0 &&
     report.nightRows > 0 &&
     recordSummary !== null &&
+    recordSummary.run_id === manifest.runId &&
+    recordSummary.sha === sha &&
     recordSummary.boundsRead > 0 &&
     recordSummary.missing.length === 1 &&
-    recordSummary.missing[0] === `${hangCell.row_key} ${hangCell.link} ${hangCell.rateHz}` &&
+    recordSummary.missing[0] === hangName &&
     (flags.against === undefined ||
-      (recordSummary.against !== null && recordSummary.against.comparisonsWithPairs > 0)) &&
+      (recordSummary.against !== null &&
+        recordSummary.against.run_id === manifest.against?.runId &&
+        recordSummary.against.comparisonsWithPairs > 0 &&
+        recordSummary.against.cellsUnpaired.length === 1 &&
+        recordSummary.against.cellsUnpaired[0] === hangName)) &&
     report.rowsWithoutKeyPhases === 0 &&
     report.replayNotOk.length === 0 &&
     report.keyPhasesUnseeded.length === 0 &&

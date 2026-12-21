@@ -96,7 +96,7 @@ export function rescoreRow(row, line) {
       entersAt: doorWalk ? line.walk.effectIndex : null,
     }),
   };
-  if (row.stall_start_ms !== null) {
+  if (Number.isFinite(row.stall_start_ms)) {
     const fromT = row.keydown_epoch_ms + row.stall_start_ms;
     const withdrawn = withdrawal({ walk, keys, framesB, fromT, tilePx: TILE_PX });
     out.withdraw_px = withdrawn.maxPx;
@@ -104,7 +104,7 @@ export function rescoreRow(row, line) {
   }
   if (row.protocol === 'door') {
     out.off_tile = offTileAtExit({ framesB, exitTile: line.walk.effectTile, tilePx: TILE_PX });
-  } else if (typeof line.end === 'object' && line.end !== null) {
+  } else if (Number.isFinite(line.end?.x) && Number.isFinite(line.end?.y)) {
     out.off_tile = offTile({ keys, framesB, end: line.end, stepMs: STEP_MS, tilePx: TILE_PX });
   }
   return out;

@@ -547,7 +547,7 @@ cut: the runner logs its projection when the plan is fixed.
 | `schema.json` | every column of `rows.jsonl`: name, type, unit, meaning |
 | `rows.jsonl` | one line per walk (a crowd walk: one per honest walker on the local link), append-only |
 | `frames/<cell>.jsonl` | the two pages' per-frame recordings of each walk, with its planned path, its fired keys and the tile A ended on (`end`) (a crowd walk: each walker's sends and B's frames of it, and the hostile walker's line), so a measure can be recomputed |
-| `record.json` | the night's record ("The record"), written when the night ends whole and by `just net-experiment record` |
+| `record.json` | the night's record ("The record"), written when the night runs to its end and by `just net-experiment record` |
 | `ws/<cell>.jsonl` | B's message log: per walk, the `character` changes B received since the line before, where the walk began and the frames that did not decode |
 | `cells.jsonl` | one line per cell start and end: state, error, duration |
 | `calibration.json` | the lane decision with its inputs |
@@ -630,9 +630,10 @@ its own, and ends with `DRY RUN ok` or `DRY RUN NOT ok` and a report (`dry-run.j
 - **A restart.** The dry run kills the runner (SIGKILL) once five counted night rows are
   written, and starts it again on the same directory. No counted walk may have two rows, and
   rows after the restart carry `attempt` 2.
-- **The record.** The night must end with its `record.json`: at least one bound check with a
-  walk, the hung cell the only scheduled cell with none, and, with `--against`, at least one
-  comparison with a pair.
+- **The record.** The night must end with its `record.json`, of this run and commit: at least
+  one bound check with a value, the hung cell the only scheduled cell with no walk, and, with
+  `--against`, that night's id on it, at least one comparison with a pair, and a pair in every
+  scheduled cell but the hung one.
 - **OK** also needs counted night rows; key phases on every counted row; no lane CPU
   of the last start's among the host's and the runner's (`lanesOnHostCpus`); the `Delta`
   replay within one frame interval on every counted walk; every counted walk's key phases and
@@ -677,7 +678,7 @@ The run of 2026-12-21 UTC (commit `1af3f106`, a 32-thread WSL2 machine, with the
 | Encounter labels | every encounter row primed, its battle on the step its kind names |
 | Bursts | each burst's effect on its scheduled step, 8 step sends 20 ms apart to within 5 ms |
 | The crowd | 16 walkers recorded on every counted walk; no excess stand-still and no recoil; the walkers' frames late by 1.34 and 1.42 ms at p99 |
-| The record | 16 bound checks, 13 with a walk; the hung cell the only cell with none; against the A/B night's W2, 370 pairs over 133 cell measures and 25 comparisons with a pair, every pair the same walk in both nights |
+| The record | 16 bound checks, 13 with a value; the hung cell the only cell with none; against the A/B night's W2, 370 pairs over 133 cell measures and 25 comparisons with a pair, every pair the same walk in both nights |
 | The door walk | `arrival_stand_ms` 16.7 ms at the median, under 50 ms in 3 of 3 walks |
 | Sidecar | up and scraping the host at both starts |
 | Disk | 261 MB in all |
@@ -698,9 +699,11 @@ others 4 or 5 `effect pending`.
 ## The record
 
 `record.json` is a night's record: what the build it runs on measured, each figure beside its
-bound and the model's. The runner writes it when a night ends whole, and
-`just net-experiment record [--run-dir <dir>]` writes it again from the run directory's rows
-with the checkout's code (`--out <file>` writes elsewhere and leaves the directory as it is).
+bound and the model's. The runner writes it when a night runs to its end, failed and stalled
+cells included (not after a stop or an error; a record that cannot be written is logged, and
+the night's exit code is 1), and `just net-experiment record [--run-dir <dir>]` writes it again
+from the run directory's rows as they were recorded (`--out <file>` writes elsewhere and leaves
+the directory as it is).
 `scripts/net-experiment/record.mjs` assembles it from walk records
 (`scripts/net-experiment/records.mjs`): a record is one counted walk,
 `{ cell, pair, cluster, walk, measures }`, and each of its eight measures is in one of three
@@ -710,7 +713,7 @@ is its row of the highest `attempt`.
 
 | Key | Holds |
 |---|---|
-| `at`, `run_id`, `sha`, `arm`, `seed` | when it was written, the run and its commit, the arm read (null for a night of one build) and the comparison's seed |
+| `at`, `run_id`, `sha`, `arm`, `scored_sha`, `seed` | when it was written, the run and its commit, the arm read (null for a night of one build), the commit of the checkout that wrote it, whose measures scored the earlier night, and the comparison's seed |
 | `bounds` | "The bound checks": one entry for each scheduled cell a check reads, `{ check, measure, cell, n, value, bound, met }` |
 | `per_cell` | each scheduled cell's mean of each measure over its walks with a value, with the model's figure and the rig against it: `{ cell, measure, n, mean, model, vs_model }` ("The model figures") |
 | `arrival_stand` | each door-walk cell's `arrival_stand_ms`: `{ cell, n, under_50, median_ms }`, `under_50` the walks below 50 ms |
@@ -781,7 +784,12 @@ The record then compares the two (`compareNights`, `verdict.mjs`):
   `scripts/net-experiment/against.mjs`), so a change of a measure's definition is not read as a
   change of the build. What the frames do not hold stays the row's own: the effect columns
   (`lead_outside`), a burst row whole, and `off_tile` on a night whose frames lines have no
-  `end` (the A/B night's). The night's own rows are read as they were recorded.
+  `end` (the A/B night's), and a crowd walker B has no frame of. The night's own rows are read
+  as they were recorded, so the two nights are on one definition when the record is written by
+  the commit the night ran on, as the runner does at the night's end; `record` on another
+  checkout says so (`scored_sha` is not `sha`), and a measure the two commits define differently
+  then differs by its definition. Only the scheduled cells' walks are measured again; an earlier
+  night with none of them is refused.
 - **Pairs.** A walk pairs with the earlier night's walk of the same row, link, rate and trace
   position (`k<walk_k>`; a crowd record `k<walk_k>.<walker>`). The two must be the same walk:
   the same seed, traces, class, planned steps, start facing, key phases and release point, or

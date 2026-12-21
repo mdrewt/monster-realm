@@ -1072,9 +1072,11 @@ bounded continued walk".
 
 **Why.** Per-walk rows and exact paired counts do not fit the observability stack, whose ingest
 keeps allow-listed attributes under a cardinality budget; Prometheus is the machine's context,
-never the record, and browser telemetry is off in rig pages. An arm from another commit is a
-whole other client and module, which no rewrite of one file reproduces, and a frozen build
-carries no hook, so what B receives is logged from the link outside the page. CPU contention
+never the record, and browser telemetry is off in rig pages. Another commit is a whole other
+client and module, which no rewrite of one file reproduces, so a night measures one build and
+two builds are two nights; the earlier night's frames are measured again so that a change to a
+measure is not read as a change of the build. A build carries no hook for the rig, so what B
+receives is logged from the link outside the page. CPU contention
 reads as stand-stills, recoils and link jitter, and lanes sharing a database would feed each
 other's server-clock samples. The host reports metrics for every database it has run, deleted
 ones too, so a database a cell grew every scrape all night (about 0.6 MB a cell, 6.3 GB of the
@@ -1082,8 +1084,8 @@ first night's 8.1 GB); a cleared publish keeps the lane's database and starts it
 operator's login is a token of the login service, which a fresh host may reject once the
 service's keys change.
 
-**Rules out.** A `VITE_*` percentile switch or any runtime knob for it in the client; serving an
-arm by rewriting a source file; widening the ingest allowlist or recording rows through
+**Rules out.** A `VITE_*` percentile switch or any runtime knob for it in the client; serving
+another build by rewriting a source file; widening the ingest allowlist or recording rows through
 Prometheus or browser telemetry; running more cells at once than the calibration admits; two
 cells on one database at once, or a database a cell; publishing with the operator's login.
 

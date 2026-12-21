@@ -6,8 +6,8 @@ import { countedRows, toWalkRecords } from './records.mjs';
 import { median } from './stats.mjs';
 import { boundChecks, cellMeans, compareNights, MEASURES } from './verdict.mjs';
 
-const keyOf = (c) => `${c.row_key}|${c.link}|${c.rate_hz}`;
-const cellKeyOfRow = (r) => `${r.row_key}|${r.link}|${r.rate_hz}`;
+/** The cell of a scheduled cell or of a row, as one string. */
+const keyOf = (x) => `${x.row_key}|${x.link}|${x.rate_hz}`;
 
 /** One night's own figures over its scheduled cells. */
 function figures(rows, records, cells) {
@@ -25,7 +25,7 @@ function figures(rows, records, cells) {
       .filter((c) => c.row_key === 'door-walk')
       .map((cell) => {
         const values = counted
-          .filter((r) => cellKeyOfRow(r) === keyOf(cell) && Number.isFinite(r.arrival_stand_ms))
+          .filter((r) => keyOf(r) === keyOf(cell) && Number.isFinite(r.arrival_stand_ms))
           .map((r) => r.arrival_stand_ms);
         return {
           cell,

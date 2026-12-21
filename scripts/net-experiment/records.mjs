@@ -117,16 +117,19 @@ const walkOf = (row) =>
  */
 export function countedRows(rows) {
   const latest = new Map();
+  const seen = new Set();
   for (const row of rows) {
     if (row.warmup || row.off_plan) continue;
     const crowd = isCrowd(row);
     const key = [row.row_key, row.link, row.rate_hz, row.walk_k, crowd ? row.walker : ''].join('|');
     const held = latest.get(key);
-    if (held !== undefined && held.attempt === row.attempt) {
+    const attempt = `${key}|${row.attempt}`;
+    if (seen.has(attempt)) {
       throw new Error(
         `two rows of ${row.row_key} ${row.link} ${row.rate_hz} Hz walk ${row.walk_k}${crowd ? ` walker ${row.walker}` : ''} attempt ${row.attempt}`,
       );
     }
+    seen.add(attempt);
     if (held === undefined || row.attempt > held.attempt) latest.set(key, row);
   }
   return [...latest.values()];

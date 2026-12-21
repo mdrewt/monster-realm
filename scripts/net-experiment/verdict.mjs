@@ -241,6 +241,9 @@ export function compareNights(current, baseline, cells, { seed }) {
       if (other !== undefined && other.walk !== r.walk) {
         throw new Error(`pair ${pair} of cell ${k} is not the same walk in the two nights`);
       }
+      if (other !== undefined && other.cluster !== r.cluster) {
+        throw new Error(`pair ${pair} of cell ${k} is in another cluster in each night`);
+      }
     }
   }
   /** The pairs of one cell with a value in both nights, in the current night's order. */

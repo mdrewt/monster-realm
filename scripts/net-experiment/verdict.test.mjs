@@ -1224,6 +1224,16 @@ test('two records of one night sharing a cell and pair throw, in either night [w
   );
 });
 
+test('a crowd pair in a different cluster in the two nights throws; the same cluster does not [wr261204-y10.1]', () => {
+  const night = (cluster) =>
+    build([CROWD1], { n: 1 }).map((r) => ({ ...r, pair: 'k0.w3', cluster, walk: 'walk-k0' }));
+  assert.throws(
+    () => compareNights(night('k0'), night('k1'), [CROWD1], { seed: SEED }),
+    refusedNaming(/cluster/),
+  );
+  assert.doesNotThrow(() => compareNights(night('k0'), night('k0'), [CROWD1], { seed: SEED }));
+});
+
 // ---------- compareNights: per_cell ----------
 
 test('per_cell counts the pairs, those differing by more than 1e-9, and walks with a value in one night only [wr261204-y10.1]', () => {

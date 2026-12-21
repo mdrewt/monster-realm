@@ -222,6 +222,24 @@ test("the row with the higher attempt is the walk's record, in either order [wr2
   });
 });
 
+test('a repeated attempt throws wherever it comes: attempt 1, 2, 1 as attempt 1, 1 [wr261204-y10.1]', () => {
+  const key = { row_key: 'stall:held25', link: 'c150', rate_hz: 30, walk_k: 7 };
+  const one = walkRow({ ...key, attempt: 1, c_standstill: true, excess_50: 3 });
+  const two = walkRow({ ...key, attempt: 2, c_standstill: true, excess_50: 0 });
+  const naming = (err) =>
+    err instanceof Error &&
+    err.message.includes('stall:held25') &&
+    err.message.includes('c150') &&
+    err.message.includes('30') &&
+    err.message.includes('7');
+  assert.throws(() => toWalkRecords([one, two, { ...one, excess_50: 4 }]), naming, '1, 2, 1');
+  assert.throws(() => toWalkRecords([one, { ...one, excess_50: 4 }]), naming, '1, 1');
+  // Positive controls: 1, 2 and 2, 1 give the attempt-2 row's record.
+  const want = toWalkRecords([two]);
+  assert.deepEqual(toWalkRecords([one, two]), want, '1, 2');
+  assert.deepEqual(toWalkRecords([two, one]), want, '2, 1');
+});
+
 test("a crowd walker's row with the higher attempt is its record; the same attempt twice throws [wr261204-y10.1]", () => {
   const crowd = (over) =>
     walkRow({ row_key: 'crowd:1', walker: 'w4', walk_k: 3, c_standstill: true, ...over });

@@ -353,6 +353,86 @@ test("a line with an end re-scores off_tile from it; a line without keeps the ro
   }
 });
 
+/** The measure columns a re-score must recompute, not copy from the row. */
+const RECOMPUTED = [
+  'first_px_ms',
+  'stop_recoil_runs_3px',
+  'turn_recoils_3px',
+  'interior_recoils_3px',
+  'turns',
+  'interior_stops',
+  'overshoot_px',
+  'standstills_50',
+  'excess_50',
+  'straight_moves',
+  'compressed_moves',
+];
+
+for (const [name, walk] of [
+  ['press', WALKS[12]],
+  ['turn', WALKS[13]],
+]) {
+  test(`rescoreRow recomputes every measure column of the ${name} walk from its frames, not the row [wr261204-y10.1]`, () => {
+    const { row, line } = walk;
+    const doctored = { ...row };
+    for (const key of RECOMPUTED) {
+      doctored[key] = typeof row[key] === 'number' ? row[key] + 7 : 999;
+    }
+    const out = rescoreRow(doctored, line);
+    for (const key of RECOMPUTED) {
+      assert.ok(
+        near(out[key], row[key]),
+        `${labelOf(row)} ${key}: ${out[key]}, recorded ${row[key]}`,
+      );
+    }
+  });
+}
+
+test("rescoreRow's first_px_ms follows the frames: B's frames 40 ms later give 40 ms more [wr261204-y10.1]", () => {
+  const { row, line } = PRESS;
+  assert.ok(Number.isFinite(row.first_px_ms), `recorded ${row.first_px_ms}`);
+  const later = { ...line, framesB: line.framesB.map((f) => [f[0] + 40, ...f.slice(1)]) };
+  const out = rescoreRow(row, later);
+  assert.ok(
+    Math.abs(out.first_px_ms - (row.first_px_ms + 40)) <= 1e-6,
+    `${out.first_px_ms}, recorded ${row.first_px_ms}`,
+  );
+});
+
+test("a line whose end is not a tile keeps the row's own off_tile; a tile end recomputes it [wr261204-y10.1]", () => {
+  const { row, line } = PRESS;
+  const last = line.framesB.at(-1);
+  const tileEnd = { x: last[1], y: last[2] };
+  const want = offTile({
+    keys: line.fired,
+    framesB: line.framesB,
+    end: tileEnd,
+    stepMs: 200,
+    tilePx: 32,
+  });
+  assert.notEqual(want, 1);
+  assert.equal(rescoreRow({ ...row, off_tile: 1 }, { ...line, end: tileEnd }).off_tile, want);
+  for (const end of [{}, [], { x: 3 }]) {
+    const out = rescoreRow({ ...row, off_tile: 1 }, { ...line, end });
+    assert.equal(out.off_tile, 1, JSON.stringify(end));
+  }
+});
+
+test('a row with stall_start_ms absent or null keeps its own withdraw_px and withdraw_start_ms [wr261204-y10.1]', () => {
+  const { row, line } = STALL;
+  const absent = { ...row, withdraw_px: 5, withdraw_start_ms: 1 };
+  delete absent.stall_start_ms;
+  const nulled = { ...row, stall_start_ms: null, withdraw_px: 5, withdraw_start_ms: 1 };
+  for (const [label, doctored] of [
+    ['absent', absent],
+    ['null', nulled],
+  ]) {
+    const out = rescoreRow(doctored, line);
+    assert.equal(out.withdraw_px, 5, label);
+    assert.equal(out.withdraw_start_ms, 1, label);
+  }
+});
+
 test('a door-walk row whose line has no integer effectIndex is refused [wr261204-y10.1]', () => {
   const { row, line } = DOOR_WALKS[0];
   for (const effectIndex of ['deleted', null, 7.5, '7']) {
