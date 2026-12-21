@@ -2563,20 +2563,21 @@ coverage carries over. Electron ships Chromium, the only engine family the suite
 WebView2 on Windows but in WKWebView on macOS and WebKitGTK on Linux and the Steam Deck. Early access
 is the Steam build, and the Steam overlay must work in it. On Windows the overlay draws over an Electron
 window, opens on Shift+Tab and takes a click with that one call. Over a Tauri window no WebView2 argument
-tried gave an overlay that Shift+Tab opens; the one route found is a transparent Direct3D window that
-the Tauri process keeps over the page, opens the overlay for when the page relays Shift+Tab, and hands
-the keyboard to while it is open. A launcher that opens the system browser has no window to draw it
-over. Weighting the engine and Steam highest, a judge ranked Electron first of the three; unweighted the
-launcher leads by a point, and what Electron pays is size.
+tried gave an overlay that Shift+Tab opens or closes; the one route found is a transparent Direct3D
+window that the Tauri process keeps over the page, opens the overlay for when the page relays Shift+Tab,
+and hands the keyboard to while it is open. A launcher that opens the system browser has no window to draw
+it over. Weighting the engine and Steam highest, and scoring the overlay from documentation, a judge ranked
+Electron first of the three; unweighted the launcher leads by a point. What Electron pays is size, and what
+its `--in-process-gpu` costs is not measured.
 
 **Rules out.** A system-webview shell (Tauri) while the e2e suite runs Chromium only; shipping the Steam
 build as a launcher plus the player's own browser; delivering the shell document in the desktop build by
 a fetch, by editing the bundle's `index.html`, or with context isolation off; Steamworks or Node APIs
-in the page; an Electron shell that starts without both switches that call sets (`--in-process-gpu`,
-`--disable-direct-composition`): in the starts measured no other combination gave an overlay that Shift+Tab
-opens, and `--in-process-gpu` alone left the window empty. On Windows the overlay does not rule Tauri
-out. A like-for-like comparison of the two shells that also measures the Steam Deck can reverse this entry;
-the shell is Electron until one does.
+in the page; an Electron shell that starts without both switches `electronEnableSteamOverlay()` sets
+(`--in-process-gpu`, `--disable-direct-composition`): in the starts measured no other combination gave an
+overlay that Shift+Tab opens, and `--in-process-gpu` alone left the window empty. On Windows the overlay
+does not rule Tauri out. A like-for-like comparison of the two shells that also measures the Steam Deck can
+reverse this entry; the shell is Electron until one does.
 
 The judge's scores, the measurements and their conditions: `docs/local-play.md` section 2.
 
