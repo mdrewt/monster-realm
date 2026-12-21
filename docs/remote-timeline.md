@@ -85,6 +85,11 @@ input.
   fixed phase of the frame, and 16 to 55 ms over on the uneven links; excess stand-stills are over
   their bound in nine of the ten walk-with-a-turn cells that have one. The watcher is off by
   default.
+- The A/B night ("The A/B night: three renderers on the rig's rows") ran every rig row with the watcher off, the first night's watcher and the
+  watcher at head. Its verdict does not favour the watcher at head: a remote's start is 9.5 to
+  13.5 ms later than the first night's watcher's. On walk-backs and pauses it is level with or
+  better than both on the links up to 150 ms each way and the uneven links, and the operator ruled
+  it on (movement design ruling M11). Every arm draws a remote's door crossing early.
 - `DELTA_PERCENTILE` is kept at 95 by that night's pilot: P75 and P90 lower the 95th-percentile
   first pixel by 10 ms or more on four and on two of the six jittery links, and the rule asks for
   all six.
@@ -1524,10 +1529,10 @@ and whether the hint a walker's page holds names the input a battle starts on, a
 
 ### Not run on the pair
 
-- **A door.** The rig has no door row: the effect lead at a door, a door step after a stall, a
-  walk that ends on a door tile, and the share of the own slide drawn before the map swaps are
-  held by the unit tests of `client/src/shell/movement.test.ts` and
-  `server-module/src/movement.rs` alone.
+- **A door.** No door row ran on the pair: the effect lead at a door, a door step after a stall,
+  a walk that ends on a door tile, and the share of the own slide drawn before the map swaps are
+  held there by the unit tests of `client/src/shell/movement.test.ts` and
+  `server-module/src/movement.rs` alone. The rig's door rows are in "The A/B night: three renderers on the rig's rows".
 - **A tap that turns, followed at once by a tap.** The held form is in
   `docs/send-pipeline-depth.md`: a press of a direction the character does not face draws its
   step a median of 174 to 175 ms after the keydown at 60 Hz and 197 to 200 ms at 30 Hz.
@@ -1817,8 +1822,8 @@ even link, and leaves the reversing walkers over the budget. It is not built.
 `client/src/render/remoteTimeline.ts` draws a remote character from its dated moves. It is built
 and proved on an injected clock, and it is off: a build draws remotes with it only when
 `VITE_MR_REMOTE_WATCHER=on` (`client/src/render/config.ts`). No number in this section is a
-measurement on a link; those are in "The overnight run" and "The A/B night", with the rows
-that are over their bounds there. The rule that keeps it off is in `docs/DECISIONS.md`, "The watcher: remotes drawn
+measurement on a link; those are in "The overnight run" and "The A/B night: three renderers on the rig's rows",
+with the rows that are over their bounds there. The rule that keeps it off is in `docs/DECISIONS.md`, "The watcher: remotes drawn
 from dated moves, behind a flag"; the rows the rig has not run are in "Not measured".
 
 What it reads. The server dates every accepted input; the slot start of a character's newest move
@@ -1919,7 +1924,7 @@ through client-wasm) and sends no moving input past the input a battle starts on
 bound from the same countdown (`game_core::taming::rules::stop_bound`) and starts no continued
 step from that tile; it is in use only where the watcher is (`VITE_MR_REMOTE_WATCHER=on`).
 
-None of this section is a rig run. The rig's encounter rows are in "The A/B night".
+None of this section is a rig run. The rig's encounter rows are in "The A/B night: three renderers on the rig's rows".
 
 **Simulation** (`client/src/shell/movement.encounterSim.test.ts`). The client is the real module
 registry, wasm included, on an injected clock: `shell/movement.ts` with the cadence sender, the
@@ -2655,14 +2660,17 @@ given with each table), and beside the movement design's model figure where it h
 - **The three-arm verdict does not favour W2.** The verdict's four rules, as `verdict.mjs`
   computes them from the rows: (a) fails, (b) fails, (c) holds, (d) fails. Each failure is
   listed under "The verdict" below.
-- **The operator switched the watcher on regardless** (movement design ruling M11, 2026-12-21),
-  ranking walk-backs, pauses and the player's own response above a remote's start delay. Two of
-  the failures are the door walk's measures, not its drawing ("The door walk" below). W2's
-  remaining costs are a remote's start 9.5 to 13.5 ms later than W1's, and the second tile of
-  some 60 Hz presses drawn in 10 frames, which W1 has too.
-- **On walk-backs and pauses W2 is level with or better than both other arms on every link.** On
-  the uneven links it has 0.58 to 0.64 fewer excess stand-stills a walk than O and 0.13 to 0.16
-  fewer than W1, and on the even links no stop recoil and no overshoot.
+- **The operator ruled the watcher on regardless** (movement design ruling M11, 2026-12-21;
+  harness slice `wr261204-y8` switches it), ranking walk-backs, pauses and the player's own
+  response above a remote's start delay. Most of the door walk's failures are how the runner
+  counts it ("The door walk" below). W2's remaining costs are a remote's start 9.5 to 13.5 ms
+  later than W1's, and moves drawn a little fast: the second tile of some 60 Hz presses drawn in
+  10 frames, which W1 has too, and 2.4 to 2.6 % of the door walk's drawn moves at 60 Hz.
+- **On walk-backs and pauses W2 is level with or better than both other arms on the links up to
+  150 ms each way and the uneven links.** On the uneven links it has 0.58 to 0.64 fewer excess
+  stand-stills a walk than O and 0.13 to 0.16 fewer than W1, and on the even links no stop recoil
+  and no overshoot. With 250 ms each way it recoils more than O, which never draws a remote past
+  half a tile beyond its newest one: 48 and 50 against 32 and 34 per 100 stops of a press.
 - **A remote's zone change is drawn early in every arm** ("A door crossing on a watcher's screen"
   below). That needs a change in how the watcher handles a zone change, not a value, and is
   harness slice `wr261204-y9`'s.
@@ -2683,20 +2691,27 @@ module and client.
 - **Lanes.** 4, by the operator's ruling of 2026-12-20 (`lanesSource`: `operator (--lanes)`).
   The run this one replaced chose 2 lanes by its calibration, which projected 38 h. Its
   calibration measured walks with a long frame in B at 0 % on 1 lane, 0.83 % on 2, 1.25 % on 4
-  (over the 1-point limit by 0.25), 12.8 % on 6 and 99.6 % on 8; at 4 lanes first pixel and frame
-  lateness were within half a millisecond of 2 lanes'. That run's directory was deleted; the
-  figures are the ones the ruling records. On this night 5 walks of O, 5 of W1 and 7 of W2 had a
-  long frame in B.
+  (over the 1-point limit by 0.25), 12.78 % on 6 and 99.58 % on 8. At 4 lanes the first pixel's
+  median and p95 were 258.7 and 268.5 ms against 2 lanes' 259.7 and 268.2 ms, and frame lateness
+  1.5 ms at p99 on both. That run's directory was deleted; the figures are the ones the ruling
+  records (harness spec `wr261204-z1`). On this night 5 walks of O, 5 of W1 and 7 of W2 had a
+  long frame in B. A long frame can add a stand-still or a compressed move; those rows below are
+  read with these figures.
 - **Pinning.** The lanes ran on CPUs 20 to 31, three a lane; the server and runner on CPUs 0
   to 19.
 - **Nothing lost.** No cell failed, was rerun or stalled, no walk was aborted, and no page
-  reloaded. Every counted walk's `Delta` replayed from B's message log within the runner's
-  tolerance (`delta_replay_ok`). No walk had a flagged measure, so no cell lacks in any arm.
+  reloaded. Every counted walk that has a `Delta` in B replayed it from B's message log within
+  the runner's tolerance (`delta_replay_ok`); the crowd's and the bursts' walks have none. No walk
+  had a flagged measure, so no cell lacks in any arm.
+- **The progress log** counts 282 runs (94 cell groups in each of three arms) and 28,740 walks,
+  warm-ups included and a crowd walk once; the figures below count walks without warm-ups, and a
+  crowd walk once for each walker it records.
 - **Keys.** Every key change fired at a seeded random phase of the walker's frame, the same phase
   for a walk in every arm.
 - **The verdict's seed.** The night's request (monster-realm#1052) named no resampling seed; the
-  verdict used the run id, `20261220T032515-c3986e99`. No interval below is near enough to its
-  limit for the seed to change a result.
+  verdict used the run id, `20261220T032515-c3986e99`. One interval is near its limit: (b)
+  against W1 on the even pool at 30 Hz, whose lower end is 9.9 ms against 10 ms. Every other
+  failure is far enough from its limit that no seed would change it.
 - **The load.** The sidecar's export succeeded. Host metrics are in the run directory's
   `machine.jsonl` and `host-metrics.jsonl`.
 
@@ -2733,8 +2748,9 @@ What each row counted, each arm alike but `x2.3`. Warm-ups and walks off plan ar
 | turn | 12 | 200 | 36 / 36 / 36 | 0 |
 | x2.3 | 6 | 39–50 (O 283, W1 287, W2 275 in all) | 35 / 31 / 43 | 0 |
 
-- `x2.3` left 35 pairs of O, 31 of W1 and 43 of W2 off plan, whose predicted tiles differed from
-  the planned path's (`docs/net-experiment.md`, "What counts"); 39 to 50 pairs a cell count.
+- Besides 18 warm-ups in each arm, `x2.3` left 17 pairs of O, 13 of W1 and 25 of W2 off plan,
+  whose predicted tiles differed from the planned path's (`docs/net-experiment.md`, "What
+  counts"); 39 to 50 pairs a cell count, against the 50 the criterion asks for.
 - Every encounter walk fought a battle on the step its kind schedules: the countdown was primed
   one grass step from zero before each walk ("The door, encounter and tap rows" in
   `docs/net-experiment.md`). So the labelled counts are even, 8 a kind a cell, and no kind fell
@@ -2837,7 +2853,7 @@ also holds only if its bound checks (the next table) are met.
 - **(a)** holds on its comparisons and fails on two bound checks: B1 on the door walk at 60 Hz,
   on the local and 100 ms links.
 - **(b)** fails on W1: W2's first pixel is 12.1 to 13.5 ms later on the even pool, and 9.5 to
-  12.1 ms later on the uneven pool, the 20 ms buffer's 10 ms and 1 to 4 ms more. The server
+  12.1 ms later on the uneven pool, against the 10 ms the buffer's raise adds. The server
   dates a step the same in W1 and W2 on these walks and `Delta` is the same, so the rest is in
   the drawing; what it is has not been measured.
 - **(c)** holds in all 40 comparisons.
@@ -2933,29 +2949,36 @@ B stands (`docs/net-experiment.md`, "The door, encounter and tap rows"). Its two
 how the runner counts it, and every arm has them:
 
 - **Excess stand-stills (B1).** In every walk of every arm, B draws one stand on the door's
-  arrival tile: B places the walker there about 200 ms before the walker's own screen swaps zones,
-  and draws it still until its next step. The excess subtracts A's own stand on that tile, and A's
+  arrival tile: B places the walker there before the walker's own screen swaps zones (about
+  200 ms before it on the local link at 60 Hz, 17 to 52 ms on the 100 ms and uneven links), and
+  draws it still until its next step. The excess subtracts A's own stand on that tile, and A's
   own stand there is 49 to 50 ms at 60 Hz on the local, 100 ms and uneven links, at the 50 ms
-  threshold. So whether a walk counts an excess is the threshold's noise: O has 44 to 57 % of walks
-  with one, W1 47 to 48 % and W2 43 to 49 %. At 30 Hz and on the slower links A's own stand is
-  65 ms or more and cancels B's.
-- **Compressed moves (B6).** The share counts all eight straight moves of the path, and five are
-  before the door, which B never draws: B's first frame of each is both its start and its end, so
-  each counts as drawn in no time. Five of eight is 62.5 %, the figure in every arm. Over the moves
+  threshold. So whether a walk counts an excess is the threshold's noise: at 60 Hz on the local
+  and 100 ms links O has 44 and 56 % of walks with one, W1 47 and 48 %, W2 43 and 49 %, and on
+  40 to 120 ms every arm has 0.43 to 0.44 a walk. At 30 Hz and on the slower links A's own stand
+  is 65 ms or more and cancels B's.
+- **Compressed moves (B6).** The share counts every straight move of the path (eight in most
+  walks, nine in 912 of 7,200), and five are before the door, which B never draws: B's first frame
+  of each is both its start and its end, so each counts as drawn in no time. Five of eight is
+  62.5 %, about the figure in every arm (61.4 to 65.4 % a cell). Over the moves
   B draws, the share at 60 Hz is 0.3 % (O), 18.2 % (W1) and 2.4 % (W2) on the local link,
   1.1 %, 17.3 % and 1.9 % at 100 ms, and 0.3 %, 3.2 % and 2.6 % at 150 ms; at 30 Hz 0.3 to 2.2 %
   in every arm.
-- With both measures counted over what B draws, rules (a) and (c) hold, and (d) fails on the
-  press at 60 Hz alone.
+- With the compressed share counted over what B draws, W2's door walk is still over B6's 2 % at
+  60 Hz on the local and 150 ms links (2.4 and 2.6 %), so rule (d) still fails, on the press and
+  on those two door-walk cells.
 - **What a player sees at the door.** B's stand on the arrival tile, median: 282 ms in W2 against
   350 ms in O on the local link at 60 Hz, 283 against 450 ms at 100 ms, 367 against 633 ms at
-  150 ms. A second stand later in the walk: 0.8 % of W2's walks, 3.3 % of W1's, 6.2 % of O's.
+  150 ms. A second stand later in the walk, over every link and rate: 0.8 % of W2's walks, 3.3 %
+  of W1's, 6.2 % of O's.
 
 ### A door crossing on a watcher's screen
 
 - **The zone left.** A watcher in the walker's starting zone sees it vanish 1.1 to 1.6 tiles
-  before the door in W2 and 1 to 3 tiles before it in O, on every door kind but `after1`, about
-  220 ms before the walker's own screen swaps zones on the local link.
+  before the door in W2 and 1 to 2.7 tiles before it in O, about 220 ms before the walker's own
+  screen swaps zones, on the local link at 60 Hz in the door kinds whose last steps are walked
+  (`after3`, `after6`, `turn`, `ends`). Where the stall ends just before the door (`after2`,
+  `stall25`) B draws the walker to within 17 ms of the swap.
 - **The zone entered.** A watcher there sees it appear on the door's arrival tile early and stand
   until its next step (the door walk above).
 - **Why.** The server moves the walker's row into the door's zone when it accepts the door step,
@@ -2984,7 +3007,7 @@ links with a p95 of at most 275 ms and 305 ms, each bound 20 ms higher at 30 Hz"
 | 20 to 140 ms | 60 Hz | 559.6, 664.1 ms | 248.8, 296.2 ms | 260.8, 311.7 ms | mean ≤ 220 ms, p95 ≤ 305 ms | **missed** |
 | 20 to 140 ms | 30 Hz | 555.1, 673.9 ms | 257.0, 311.1 ms | 265.2, 321.0 ms | mean ≤ 240 ms, p95 ≤ 325 ms | **missed** |
 
-- W2 meets y2.8 on the even links and misses it on both uneven links at both rates. On the mean
+- W2 is within the bound on the even links and over it on both uneven links at both rates. On the mean
   it is over by 17.6 and 4.2 ms at 60 Hz and 30 Hz on 40 to 120 ms, and by 40.8 and 25.2 ms on
   20 to 140 ms; on the p95 by 0.2 ms on 40 to 120 ms and 6.7 ms on 20 to 140 ms at 60 Hz, and
   within it at 30 Hz. W1 is over on the mean in three of those cells (all but 40 to 120 ms at
@@ -2995,20 +3018,20 @@ links with a p95 of at most 275 ms and 305 ms, each bound 20 ms higher at 30 Hz"
 The press's other measures. The model's figure, where the movement design has one, is in
 parentheses beside W2's.
 
-| Link | Rate | Walks | Excess stand-stills a walk: O / W1 / W2 (model) | Walks with an excess: O / W1 / W2 | Recoils of 3 px or more per 100 events: O / W1 / W2 (model) | Compressed share: O / W1 / W2 | Drawn past the stop: O / W1 / W2 | Ending off the walker's tile: O / W1 / W2 |
+| Link | Rate | Walks | Excess stand-stills a walk: O / W1 / W2 (model; — not modelled) | Walks with an excess: O / W1 / W2 | Recoils of 3 px or more per 100 events: O / W1 / W2 (model; — not modelled) | Compressed share: O / W1 / W2 | Drawn past the stop: O / W1 / W2 | Ending off the walker's tile: O / W1 / W2 |
 |---|---|---|---|---|---|---|---|---|
-| none | 60 Hz | 50 | 0.020 / 0.000 / 0.000 | 2 % / 0 % / 0 % | 0.0 / 0.0 / 0.0 (0.0) | 1.0 % / 5.0 % / 4.0 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
-| none | 30 Hz | 50 | 0.000 / 0.000 / 0.000 | 0 % / 0 % / 0 % | 0.0 / 0.0 / 0.0 (0.0) | 8.0 % / 1.0 % / 1.0 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
-| 100 ms | 60 Hz | 50 | 0.000 / 0.000 / 0.000 | 0 % / 0 % / 0 % | 0.0 / 0.0 / 0.0 (0.0) | 0.0 % / 5.0 % / 5.0 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
-| 100 ms | 30 Hz | 50 | 0.000 / 0.000 / 0.000 | 0 % / 0 % / 0 % | 0.0 / 0.0 / 0.0 (0.0) | 1.0 % / 1.0 % / 1.0 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
-| 150 ms | 60 Hz | 50 | 0.000 / 0.000 / 0.000 | 0 % / 0 % / 0 % | 0.0 / 0.0 / 0.0 (0.0) | 0.0 % / 1.0 % / 5.0 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
-| 150 ms | 30 Hz | 50 | 0.000 / 0.000 / 0.000 | 0 % / 0 % / 0 % | 0.0 / 0.0 / 0.0 (0.0) | 1.0 % / 1.0 % / 1.0 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
-| 250 ms | 60 Hz | 50 | 0.000 / 0.000 / 0.000 | 0 % / 0 % / 0 % | 32.0 / 96.0 / 48.0 (38.0) | 0.0 % / 4.0 % / 6.0 % | 32 % / 100 % / 100 % | 0 % / 0 % / 0 % |
-| 250 ms | 30 Hz | 50 | 0.000 / 0.000 / 0.000 | 0 % / 0 % / 0 % | 34.0 / 66.0 / 50.0 (38.0) | 2.0 % / 0.0 % / 0.0 % | 34 % / 86 % / 78 % | 0 % / 0 % / 0 % |
-| 40 to 120 ms | 60 Hz | 50 | 0.060 / 0.040 / 0.000 | 6 % / 4 % / 0 % | 0.0 / 0.0 / 0.0 (2.0) | 7.0 % / 1.0 % / 6.0 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
-| 40 to 120 ms | 30 Hz | 50 | 0.120 / 0.100 / 0.020 | 12 % / 10 % / 2 % | 0.0 / 0.0 / 0.0 (2.0) | 10.0 % / 7.0 % / 6.0 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
-| 20 to 140 ms | 60 Hz | 50 | 0.260 / 0.080 / 0.020 | 26 % / 8 % / 2 % | 0.0 / 0.0 / 0.0 | 21.0 % / 0.0 % / 0.0 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
-| 20 to 140 ms | 30 Hz | 50 | 0.220 / 0.280 / 0.020 | 22 % / 28 % / 2 % | 0.0 / 0.0 / 0.0 | 20.0 % / 10.0 % / 13.0 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
+| none | 60 Hz | 50 | 0.020 / 0.000 / 0.000 (—) | 2 % / 0 % / 0 % | 0.0 / 0.0 / 0.0 (0.0) | 1.0 % / 5.0 % / 4.0 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
+| none | 30 Hz | 50 | 0.000 / 0.000 / 0.000 (—) | 0 % / 0 % / 0 % | 0.0 / 0.0 / 0.0 (0.0) | 8.0 % / 1.0 % / 1.0 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
+| 100 ms | 60 Hz | 50 | 0.000 / 0.000 / 0.000 (—) | 0 % / 0 % / 0 % | 0.0 / 0.0 / 0.0 (0.0) | 0.0 % / 5.0 % / 5.0 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
+| 100 ms | 30 Hz | 50 | 0.000 / 0.000 / 0.000 (—) | 0 % / 0 % / 0 % | 0.0 / 0.0 / 0.0 (0.0) | 1.0 % / 1.0 % / 1.0 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
+| 150 ms | 60 Hz | 50 | 0.000 / 0.000 / 0.000 (—) | 0 % / 0 % / 0 % | 0.0 / 0.0 / 0.0 (0.0) | 0.0 % / 1.0 % / 5.0 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
+| 150 ms | 30 Hz | 50 | 0.000 / 0.000 / 0.000 (—) | 0 % / 0 % / 0 % | 0.0 / 0.0 / 0.0 (0.0) | 1.0 % / 1.0 % / 1.0 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
+| 250 ms | 60 Hz | 50 | 0.000 / 0.000 / 0.000 (—) | 0 % / 0 % / 0 % | 32.0 / 96.0 / 48.0 (38.0) | 0.0 % / 4.0 % / 6.0 % | 32 % / 100 % / 100 % | 0 % / 0 % / 0 % |
+| 250 ms | 30 Hz | 50 | 0.000 / 0.000 / 0.000 (—) | 0 % / 0 % / 0 % | 34.0 / 66.0 / 50.0 (38.0) | 2.0 % / 0.0 % / 0.0 % | 34 % / 86 % / 78 % | 0 % / 0 % / 0 % |
+| 40 to 120 ms | 60 Hz | 50 | 0.060 / 0.040 / 0.000 (—) | 6 % / 4 % / 0 % | 0.0 / 0.0 / 0.0 (2.0) | 7.0 % / 1.0 % / 6.0 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
+| 40 to 120 ms | 30 Hz | 50 | 0.120 / 0.100 / 0.020 (—) | 12 % / 10 % / 2 % | 0.0 / 0.0 / 0.0 (2.0) | 10.0 % / 7.0 % / 6.0 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
+| 20 to 140 ms | 60 Hz | 50 | 0.260 / 0.080 / 0.020 (—) | 26 % / 8 % / 2 % | 0.0 / 0.0 / 0.0 (—) | 21.0 % / 0.0 % / 0.0 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
+| 20 to 140 ms | 30 Hz | 50 | 0.220 / 0.280 / 0.020 (—) | 22 % / 28 % / 2 % | 0.0 / 0.0 / 0.0 (—) | 20.0 % / 10.0 % / 13.0 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
 
 - With 250 ms each way W2 draws 100 % of presses past the stop at 60 Hz and 78 % at 30 Hz, and
   48 and 50 recoils per 100 stops: the walker has stopped before B learns of it. O draws 32 and
@@ -3025,30 +3048,34 @@ links; at most 4 on the 40–120 ms link and 5 on the 20–140 ms link at 3 px o
 2 at a quarter tile or more". y2.12: "at most 45% of moves compressed on the 40–120 ms and
 20–140 ms links, and on the even links at most 2 % at 60 Hz and 4 % at 30 Hz".
 
-| Link | Rate | Walks | Excess stand-stills a walk: O / W1 / W2 (model) | Walks with an excess: O / W1 / W2 | Recoils of 3 px or more per 100 events: O / W1 / W2 (model) | Compressed share: O / W1 / W2 | Drawn past the stop: O / W1 / W2 | Ending off the walker's tile: O / W1 / W2 |
+| Link | Rate | Walks | Excess stand-stills a walk: O / W1 / W2 (model; — not modelled) | Walks with an excess: O / W1 / W2 | Recoils of 3 px or more per 100 events: O / W1 / W2 (model; — not modelled) | Compressed share: O / W1 / W2 | Drawn past the stop: O / W1 / W2 | Ending off the walker's tile: O / W1 / W2 |
 |---|---|---|---|---|---|---|---|---|
-| none | 60 Hz | 200 | 0.100 / 0.000 / 0.000 (0.00) | 4 % / 0 % / 0 % | 0.0 / 0.0 / 0.0 | 0.8 % / 1.2 % / 1.2 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
-| none | 30 Hz | 200 | 0.155 / 0.000 / 0.000 (0.00) | 6 % / 0 % / 0 % | 0.0 / 0.0 / 0.0 | 1.2 % / 1.1 % / 1.7 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
-| 100 ms | 60 Hz | 200 | 0.105 / 0.000 / 0.000 (0.00) | 5 % / 0 % / 0 % | 0.0 / 0.0 / 0.0 | 0.9 % / 1.2 % / 1.0 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
-| 100 ms | 30 Hz | 200 | 0.120 / 0.000 / 0.000 (0.00) | 5 % / 0 % / 0 % | 0.3 / 0.0 / 0.0 | 0.8 % / 1.6 % / 1.6 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
-| 150 ms | 60 Hz | 200 | 0.120 / 0.000 / 0.000 (0.00) | 6 % / 0 % / 0 % | 0.0 / 0.0 / 0.0 | 0.7 % / 1.2 % / 1.2 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
-| 150 ms | 30 Hz | 200 | 0.050 / 0.000 / 0.000 (0.00) | 2 % / 0 % / 0 % | 0.0 / 0.0 / 0.0 | 0.7 % / 0.5 % / 0.8 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
-| 250 ms | 60 Hz | 200 | 0.000 / 0.000 / 0.000 | 0 % / 0 % / 0 % | 7.5 / 10.0 / 9.0 | 0.6 % / 0.4 % / 0.4 % | 0 % / 29 % / 28 % | 0 % / 0 % / 0 % |
-| 250 ms | 30 Hz | 200 | 0.000 / 0.000 / 0.000 | 0 % / 0 % / 0 % | 2.5 / 7.8 / 6.0 | 0.6 % / 13.5 % / 13.0 % | 0 % / 17 % / 12 % | 0 % / 0 % / 0 % |
-| 40 to 120 ms | 60 Hz | 200 | 1.130 / 0.200 / 0.000 (0.12) | 44 % / 20 % / 0 % | 0.5 / 0.0 / 0.0 | 9.9 % / 3.0 % / 3.2 % | 0 % / 1 % / 0 % | 0 % / 0 % / 0 % |
-| 40 to 120 ms | 30 Hz | 200 | 1.175 / 0.295 / 0.050 (0.12) | 47 % / 28 % / 5 % | 0.3 / 0.0 / 0.0 | 9.4 % / 9.0 % / 9.2 % | 0 % / 0 % / 1 % | 0 % / 0 % / 0 % |
-| 20 to 140 ms | 60 Hz | 200 | 1.405 / 0.405 / 0.115 (0.27) | 50 % / 40 % / 12 % | 0.3 / 0.0 / 0.0 | 14.4 % / 2.6 % / 3.5 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
-| 20 to 140 ms | 30 Hz | 200 | 1.200 / 0.480 / 0.160 (0.27) | 50 % / 45 % / 16 % | 0.5 / 0.0 / 0.0 | 13.5 % / 10.4 % / 10.0 % | 1 % / 0 % / 0 % | 0 % / 0 % / 0 % |
+| none | 60 Hz | 200 | 0.100 / 0.000 / 0.000 (0.00) | 4 % / 0 % / 0 % | 0.0 / 0.0 / 0.0 (—) | 0.8 % / 1.2 % / 1.2 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
+| none | 30 Hz | 200 | 0.155 / 0.000 / 0.000 (0.00) | 6 % / 0 % / 0 % | 0.0 / 0.0 / 0.0 (—) | 1.2 % / 1.1 % / 1.7 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
+| 100 ms | 60 Hz | 200 | 0.105 / 0.000 / 0.000 (0.00) | 5 % / 0 % / 0 % | 0.0 / 0.0 / 0.0 (—) | 0.9 % / 1.2 % / 1.0 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
+| 100 ms | 30 Hz | 200 | 0.120 / 0.000 / 0.000 (0.00) | 5 % / 0 % / 0 % | 0.3 / 0.0 / 0.0 (—) | 0.8 % / 1.6 % / 1.6 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
+| 150 ms | 60 Hz | 200 | 0.120 / 0.000 / 0.000 (0.00) | 6 % / 0 % / 0 % | 0.0 / 0.0 / 0.0 (—) | 0.7 % / 1.2 % / 1.2 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
+| 150 ms | 30 Hz | 200 | 0.050 / 0.000 / 0.000 (0.00) | 2 % / 0 % / 0 % | 0.0 / 0.0 / 0.0 (—) | 0.7 % / 0.5 % / 0.8 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
+| 250 ms | 60 Hz | 200 | 0.000 / 0.000 / 0.000 (—) | 0 % / 0 % / 0 % | 7.5 / 10.0 / 9.0 (—) | 0.6 % / 0.4 % / 0.4 % | 0 % / 29 % / 28 % | 0 % / 0 % / 0 % |
+| 250 ms | 30 Hz | 200 | 0.000 / 0.000 / 0.000 (—) | 0 % / 0 % / 0 % | 2.5 / 7.8 / 6.0 (—) | 0.6 % / 13.5 % / 13.0 % | 0 % / 17 % / 12 % | 0 % / 0 % / 0 % |
+| 40 to 120 ms | 60 Hz | 200 | 1.130 / 0.200 / 0.000 (0.12) | 44 % / 20 % / 0 % | 0.5 / 0.0 / 0.0 (—) | 9.9 % / 3.0 % / 3.2 % | 0 % / 1 % / 0 % | 0 % / 0 % / 0 % |
+| 40 to 120 ms | 30 Hz | 200 | 1.175 / 0.295 / 0.050 (0.12) | 47 % / 28 % / 5 % | 0.3 / 0.0 / 0.0 (—) | 9.4 % / 9.0 % / 9.2 % | 0 % / 0 % / 1 % | 0 % / 0 % / 0 % |
+| 20 to 140 ms | 60 Hz | 200 | 1.405 / 0.405 / 0.115 (0.27) | 50 % / 40 % / 12 % | 0.3 / 0.0 / 0.0 (—) | 14.4 % / 2.6 % / 3.5 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
+| 20 to 140 ms | 30 Hz | 200 | 1.200 / 0.480 / 0.160 (0.27) | 50 % / 45 % / 16 % | 0.5 / 0.0 / 0.0 (—) | 13.5 % / 10.4 % / 10.0 % | 1 % / 0 % / 0 % | 0 % / 0 % / 0 % |
 
-- W2 meets y2.9, y2.10 and y2.12 in every cell with a bound. On 20 to 140 ms its 0.115 and 0.160
+- W2 is within the stand-still, recoil and compressed-move bounds (y2.9, y2.10, y2.12) in every
+  cell with a bound. On 20 to 140 ms its 0.115 and 0.160
   excess stand-stills a walk are under 0.5; on 40 to 120 ms 0.000 and 0.050 are under 0.2.
-- A's own screen stands once a walk on the corner in every arm, as the first night recorded, so
-  x2.10's "no more own stand-stills of 50 ms per walk than `wr261204-x` recorded" holds (1.00 a
-  walk on both uneven links).
+- A's own screen stands once a walk, on the corner, in every arm: 1.00 a walk on both uneven
+  links. x2.10 bounds it at "no more own stand-stills of 50 ms per walk than `wr261204-x`
+  recorded"; that build (`d2573ed1`) recorded 5.13 to 7.60 a walk there ("The cadence sender",
+  "What a watcher is shown stands still more often"). Within the bound.
 
-Recoils of a quarter tile (8 px) or more, and the longest backward run at the stop (y2.10: none
-over half a tile, 16 px, outside the 2.5 s stall and lost-release rows; 250 ms each way has no
-bound):
+Recoils of a quarter tile (8 px) or more, and the longest backward run at the stop (y2.10: "at
+most 1 and 2 at a quarter tile or more; and none over half a tile outside the 2.5 s stall and
+lost-release rows"). y2.10 names no 250 ms bound; read with y2.14 ("Recorded, not gated" in the
+first night's table), 250 ms each way is recorded only; W2's longest run there is 18.7 px, at the
+stop of a walk with a turn:
 
 | Row | Link | Rate | Recoils of 8 px or more per 100 events: O / W1 / W2 | Longest backward run at the stop: O / W1 / W2 |
 |---|---|---|---|---|
@@ -3079,32 +3106,42 @@ bound):
 
 ### The tap walk, the tap-turn and the switch
 
-| Link | Rate | Walks | Excess stand-stills a walk: O / W1 / W2 (model) | Walks with an excess: O / W1 / W2 | Recoils of 3 px or more per 100 events: O / W1 / W2 (model) | Compressed share: O / W1 / W2 | Drawn past the stop: O / W1 / W2 | Ending off the walker's tile: O / W1 / W2 |
-|---|---|---|---|---|---|---|---|---|
-| none | 60 Hz | 200 | 0.000 / 0.000 / 0.000 | 0 % / 0 % / 0 % | 0.0 / 0.0 / 0.0 | 0.0 % / 0.0 % / 0.0 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
-| none | 30 Hz | 200 | 0.000 / 0.000 / 0.000 | 0 % / 0 % / 0 % | 0.0 / 0.0 / 0.0 | 0.0 % / 0.0 % / 0.0 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
-| 100 ms | 60 Hz | 200 | 0.000 / 0.000 / 0.000 | 0 % / 0 % / 0 % | 0.0 / 0.0 / 0.0 | 0.0 % / 0.0 % / 0.0 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
-| 100 ms | 30 Hz | 200 | 0.000 / 0.000 / 0.000 | 0 % / 0 % / 0 % | 0.0 / 0.0 / 0.0 | 0.0 % / 0.0 % / 0.0 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
-| 150 ms | 60 Hz | 200 | 0.000 / 0.000 / 0.000 | 0 % / 0 % / 0 % | 0.0 / 0.0 / 0.0 | 0.0 % / 0.0 % / 0.0 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
-| 150 ms | 30 Hz | 200 | 0.000 / 0.000 / 0.000 | 0 % / 0 % / 0 % | 0.0 / 0.0 / 0.0 | 0.0 % / 0.0 % / 0.0 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
+The tap walk runs on the even links and the switch (a delay switched on after the join) on 100 ms,
+150 ms and the uneven links. Their bounds are the walk with a turn's: on the even links at most
+3 walks in 100 with an excess stand-still (y2.9; B1), no recoil of 3 px or more (y2.10) and at
+most 2 % compressed at 60 Hz and 4 % at 30 Hz (y2.12; B6); on the uneven links at most 0.2 and
+0.5 excess stand-stills a walk and 45 % compressed.
 
-| Link | Rate | Walks | Excess stand-stills a walk: O / W1 / W2 (model) | Walks with an excess: O / W1 / W2 | Recoils of 3 px or more per 100 events: O / W1 / W2 (model) | Compressed share: O / W1 / W2 | Drawn past the stop: O / W1 / W2 | Ending off the walker's tile: O / W1 / W2 |
+| Link | Rate | Walks | Excess stand-stills a walk: O / W1 / W2 (model; — not modelled) | Walks with an excess: O / W1 / W2 | Recoils of 3 px or more per 100 events: O / W1 / W2 (model; — not modelled) | Compressed share: O / W1 / W2 | Drawn past the stop: O / W1 / W2 | Ending off the walker's tile: O / W1 / W2 |
 |---|---|---|---|---|---|---|---|---|
-| 100 ms | 60 Hz | 20 | 0.000 / 0.000 / 0.000 (0.00) | 0 % / 0 % / 0 % | 0.0 / 0.0 / 0.0 | 0.0 % / 1.2 % / 1.2 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
-| 100 ms | 30 Hz | 20 | 0.150 / 0.000 / 0.000 (0.00) | 5 % / 0 % / 0 % | 0.0 / 0.0 / 0.0 | 2.8 % / 0.0 % / 0.9 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
-| 150 ms | 60 Hz | 20 | 0.050 / 0.000 / 0.000 (0.00) | 5 % / 0 % / 0 % | 0.0 / 0.0 / 0.0 | 0.6 % / 1.6 % / 1.3 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
-| 150 ms | 30 Hz | 20 | 0.000 / 0.000 / 0.000 (0.00) | 0 % / 0 % / 0 % | 0.0 / 0.0 / 0.0 | 0.0 % / 0.9 % / 1.9 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
-| 40 to 120 ms | 60 Hz | 20 | 0.800 / 0.150 / 0.000 (0.12) | 35 % / 15 % / 0 % | 0.0 / 0.0 / 0.0 | 7.8 % / 3.4 % / 2.5 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
-| 40 to 120 ms | 30 Hz | 20 | 1.100 / 0.350 / 0.050 (0.12) | 40 % / 35 % / 5 % | 0.0 / 0.0 / 0.0 | 7.7 % / 7.6 % / 10.5 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
-| 20 to 140 ms | 60 Hz | 20 | 0.850 / 0.500 / 0.100 (0.27) | 35 % / 50 % / 10 % | 2.5 / 0.0 / 0.0 | 8.4 % / 4.0 % / 1.9 % | 5 % / 0 % / 0 % | 0 % / 0 % / 0 % |
-| 20 to 140 ms | 30 Hz | 20 | 1.050 / 0.550 / 0.000 (0.27) | 45 % / 55 % / 0 % | 0.0 / 0.0 / 0.0 | 14.2 % / 11.4 % / 10.1 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
+| none | 60 Hz | 200 | 0.000 / 0.000 / 0.000 (—) | 0 % / 0 % / 0 % | 0.0 / 0.0 / 0.0 (—) | 0.0 % / 0.0 % / 0.0 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
+| none | 30 Hz | 200 | 0.000 / 0.000 / 0.000 (—) | 0 % / 0 % / 0 % | 0.0 / 0.0 / 0.0 (—) | 0.0 % / 0.0 % / 0.0 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
+| 100 ms | 60 Hz | 200 | 0.000 / 0.000 / 0.000 (—) | 0 % / 0 % / 0 % | 0.0 / 0.0 / 0.0 (—) | 0.0 % / 0.0 % / 0.0 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
+| 100 ms | 30 Hz | 200 | 0.000 / 0.000 / 0.000 (—) | 0 % / 0 % / 0 % | 0.0 / 0.0 / 0.0 (—) | 0.0 % / 0.0 % / 0.0 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
+| 150 ms | 60 Hz | 200 | 0.000 / 0.000 / 0.000 (—) | 0 % / 0 % / 0 % | 0.0 / 0.0 / 0.0 (—) | 0.0 % / 0.0 % / 0.0 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
+| 150 ms | 30 Hz | 200 | 0.000 / 0.000 / 0.000 (—) | 0 % / 0 % / 0 % | 0.0 / 0.0 / 0.0 (—) | 0.0 % / 0.0 % / 0.0 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
+
+| Link | Rate | Walks | Excess stand-stills a walk: O / W1 / W2 (model; — not modelled) | Walks with an excess: O / W1 / W2 | Recoils of 3 px or more per 100 events: O / W1 / W2 (model; — not modelled) | Compressed share: O / W1 / W2 | Drawn past the stop: O / W1 / W2 | Ending off the walker's tile: O / W1 / W2 |
+|---|---|---|---|---|---|---|---|---|
+| 100 ms | 60 Hz | 20 | 0.000 / 0.000 / 0.000 (0.00) | 0 % / 0 % / 0 % | 0.0 / 0.0 / 0.0 (—) | 0.0 % / 1.2 % / 1.2 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
+| 100 ms | 30 Hz | 20 | 0.150 / 0.000 / 0.000 (0.00) | 5 % / 0 % / 0 % | 0.0 / 0.0 / 0.0 (—) | 2.8 % / 0.0 % / 0.9 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
+| 150 ms | 60 Hz | 20 | 0.050 / 0.000 / 0.000 (0.00) | 5 % / 0 % / 0 % | 0.0 / 0.0 / 0.0 (—) | 0.6 % / 1.6 % / 1.3 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
+| 150 ms | 30 Hz | 20 | 0.000 / 0.000 / 0.000 (0.00) | 0 % / 0 % / 0 % | 0.0 / 0.0 / 0.0 (—) | 0.0 % / 0.9 % / 1.9 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
+| 40 to 120 ms | 60 Hz | 20 | 0.800 / 0.150 / 0.000 (0.12) | 35 % / 15 % / 0 % | 0.0 / 0.0 / 0.0 (—) | 7.8 % / 3.4 % / 2.5 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
+| 40 to 120 ms | 30 Hz | 20 | 1.100 / 0.350 / 0.050 (0.12) | 40 % / 35 % / 5 % | 0.0 / 0.0 / 0.0 (—) | 7.7 % / 7.6 % / 10.5 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
+| 20 to 140 ms | 60 Hz | 20 | 0.850 / 0.500 / 0.100 (0.27) | 35 % / 50 % / 10 % | 2.5 / 0.0 / 0.0 (—) | 8.4 % / 4.0 % / 1.9 % | 5 % / 0 % / 0 % | 0 % / 0 % / 0 % |
+| 20 to 140 ms | 30 Hz | 20 | 1.050 / 0.550 / 0.000 (0.27) | 45 % / 55 % / 0 % | 0.0 / 0.0 / 0.0 (—) | 14.2 % / 11.4 % / 10.1 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
+
+- W2 is within every one of those bounds in both rows.
 
 The tap-turn followed at once by a tap (x2.3: "start the step on the own screen at most `TURN_MS`
 plus one frame after the turn began (167 ms at 60 Hz, 184 ms at 30 Hz"). The figure is the
-longest pair of the cell, measured from the tap-turn's keydown, which the rig fires at a random
-phase of the walker's frame:
+longest pair of the cell. "After the turn began" is read as the tap-turn's keydown, which the
+rig fires at a random phase of the walker's frame, so the figure can include up to a frame before
+the frame that draws the turn. x2.3 asks for "50 pairs a cell on the local, 100 ms and 150 ms
+links"; three 60 Hz cells have fewer (39, 45, 41):
 
-| Link | Rate | Pairs | Keydown to A's first pixel off the start tile: O / W1 / W2, most | x2.3 | Result (W2) |
+| Link | Rate | Pairs (W2) | Keydown to A's first pixel off the start tile: O / W1 / W2, most | x2.3 | Result (W2) |
 |---|---|---|---|---|---|
 | none | 60 Hz | 39 | 181.4 ms / 181.1 ms / 180.6 ms | ≤ 167 ms | **missed** |
 | none | 30 Hz | 50 | 215.2 ms / 215.1 ms / 215.1 ms | ≤ 184 ms | **missed** |
@@ -3113,18 +3150,18 @@ phase of the walker's frame:
 | 150 ms | 60 Hz | 41 | 180.1 ms / 181.1 ms / 181.5 ms | ≤ 167 ms | **missed** |
 | 150 ms | 30 Hz | 50 | 224.9 ms / 225.1 ms / 225.1 ms | ≤ 184 ms | **missed** |
 
-- Every arm misses x2.3 in every cell, by 13 to 15 ms at 60 Hz and 31 to 41 ms at 30 Hz, and the
+- Every arm is over x2.3's bound in every cell, by 13 to 15 ms at 60 Hz and 31 to 41 ms at 30 Hz, and the
   three arms agree within 1.4 ms. x2.3 is the walker's own screen, which the watcher does not
   draw; the figure is recorded as the baseline z.4 is held to.
 
-| Link | Rate | Walks | Excess stand-stills a walk: O / W1 / W2 (model) | Walks with an excess: O / W1 / W2 | Recoils of 3 px or more per 100 events: O / W1 / W2 (model) | Compressed share: O / W1 / W2 | Drawn past the stop: O / W1 / W2 | Ending off the walker's tile: O / W1 / W2 |
+| Link | Rate | Walks | Excess stand-stills a walk: O / W1 / W2 (model; — not modelled) | Walks with an excess: O / W1 / W2 | Recoils of 3 px or more per 100 events: O / W1 / W2 (model; — not modelled) | Compressed share: O / W1 / W2 | Drawn past the stop: O / W1 / W2 | Ending off the walker's tile: O / W1 / W2 |
 |---|---|---|---|---|---|---|---|---|
-| none | 60 Hz | 39 | — / — / — | — / — / — | 0.0 / 0.0 / 0.0 | — / — / — | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
-| none | 30 Hz | 50 | — / — / — | — / — / — | 0.0 / 0.0 / 0.0 | — / — / — | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
-| 100 ms | 60 Hz | 45 | — / — / — | — / — / — | 0.0 / 0.0 / 0.0 | — / — / — | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
-| 100 ms | 30 Hz | 50 | — / — / — | — / — / — | 0.0 / 0.0 / 0.0 | — / — / — | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
-| 150 ms | 60 Hz | 41 | — / — / — | — / — / — | 0.0 / 0.0 / 0.0 | — / — / — | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
-| 150 ms | 30 Hz | 50 | — / — / — | — / — / — | 0.0 / 0.0 / 0.0 | — / — / — | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
+| none | 60 Hz | 39 | — / — / — (—) | — / — / — | 0.0 / 0.0 / 0.0 (—) | — / — / — | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
+| none | 30 Hz | 50 | — / — / — (—) | — / — / — | 0.0 / 0.0 / 0.0 (—) | — / — / — | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
+| 100 ms | 60 Hz | 45 | — / — / — (—) | — / — / — | 0.0 / 0.0 / 0.0 (—) | — / — / — | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
+| 100 ms | 30 Hz | 50 | — / — / — (—) | — / — / — | 0.0 / 0.0 / 0.0 (—) | — / — / — | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
+| 150 ms | 60 Hz | 41 | — / — / — (—) | — / — / — | 0.0 / 0.0 / 0.0 (—) | — / — / — | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
+| 150 ms | 30 Hz | 50 | — / — / — (—) | — / — / — | 0.0 / 0.0 / 0.0 (—) | — / — / — | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
 
 ### The stall rows (y2.11)
 
@@ -3166,7 +3203,10 @@ slot start, AND in the hostile burst no more than 150 ms before it". m.4: "a rec
 more in 0 of 100 encounter stops per link". m.6: "refuse 0 inputs `"effect pending"` in the honest
 rows, defer at most 2% of firing steps other than the second step sent before the stall, and pause
 the own avatar before the firing step for at most 300 ms". Figures are over the 12 cells of each
-kind; a lead is the effect step's slot start less the time the door or battle acted.
+kind; a lead is the effect step's slot start less the time the door or battle acted. An accepted
+step takes its warp and counts its encounter cost at once when its slot starts within the effect
+lead (150 ms), and otherwise by the first tick or input that close to it
+(`server-module/src/movement.rs`).
 
 | Row | Walks, all cells (W2) | Effect acted: O / W1 / W2 | Lead outside −60 to 150 ms: O / W1 / W2 | Lead, W2: least to most | Deferred effect steps: O / W1 / W2 | "effect pending" refusals: O / W1 / W2 | A's own pause before the effect step, W2: p95, most | Recoils of 3 px or more at B's stop, W2 | Slide before the swap, W2: least |
 |---|---|---|---|---|---|---|---|---|---|
@@ -3187,22 +3227,31 @@ kind; a lead is the effect step's slot start less the time the door or battle ac
 | encounter:stall25 | 96 | 96 / 96 / 96 | 0 / 0 / 0 | 0 to 0 ms | 0 / 0 / 0 | 0 / 0 / 0 | 66, 100 ms | 96 of 96 stops | — |
 | encounter:turn | 96 | 96 / 96 / 96 | 0 / 0 / 0 | 0 to 135 ms | 3 / 2 / 4 | 0 / 0 / 0 | 1134, 1234 ms | 0 of 96 stops | — |
 
-- **The lead.** Within −60 to 150 ms in every walk of every arm: x2.9 and l.8 are met, the bursts
-  included.
+- **The lead.** Within −60 to 150 ms in every walk of every arm, the bursts included: the door's
+  and the battle's lead bounds (x2.9, l.8) are met.
 - **Refusals.** None in the honest rows. The bursts' refusals are the hostile walker's sends at
   the limits, which the criteria do not bound.
-- **Deferred steps.** Read as x2.9 and m.6 word it, the `after2` kinds are the second step sent
-  before the stall and are excepted. Pooled over the other honest door walks, W2 deferred 16 of
-  2,976 door steps (0.5 %), and 26 of 480 firing steps on the encounter rows (5.4 %), 22 of them
-  `after3`'s. Every arm's count on each kind is within 5 of W2's. So x2.9 is met, and m.6's 2 %
-  is missed in every arm: the server defers the step, and the arms share the server's rule.
-- **The own pause.** Read as the step after a 1 s stall (`after1`), the pause is at most 100 ms
-  (door) and 83 ms (encounter): x2.10 and m.6 met. A walk whose effect step comes later after the
-  stall pauses longer, as the own screen waits out the stall on the tile before (up to 1,033 ms on
-  `door:after3`).
-- **The slide before the swap.** 1.00 in every door walk: x2.12 met.
-- **m.4.** 0 recoils at B's encounter stop in every kind but the 2.5 s stall, whose 96 are the
-  one-tile withdrawal y2.11 allows: met.
+- **Deferred steps.** Read: the `after2` kinds are "the second step sent before the stall" and
+  are excepted, and the bursts are not honest rows. Over the other door kinds of `wr261204-v.6`
+  (576 door steps a arm, all links pooled), O deferred 21 (3.6 %), W1 12 (2.1 %) and W2 16
+  (2.8 %), 16 of W2's on `after3`: over the door's 2 % (x2.9) in every arm. With the door walk's
+  2,400 steps pooled in, W2's share is 0.5 %. Over the encounter kinds (480 firing steps), O
+  deferred 21 (4.4 %), W1 20 (4.2 %) and W2 26 (5.4 %), 22 of W2's on `after3`: over the firing
+  steps' 2 % (m.6) in every arm. The server defers the step, and the arms share its rule.
+- **The own pause.** x2.10 bounds the pause before a door step that "follows a 1 s stall", read
+  as `after1`: at most 100 ms, within 300 ms. m.6 bounds the pause before every firing step: W2's
+  is over 300 ms on `encounter:after3` (1,100 ms), `after6` (334 ms) and `turn` (1,234 ms), where
+  the own screen waits out the stall on the tile before the firing step. The own screen is the
+  same in every arm.
+- **The slide before the swap.** At least 0.998 in every honest door walk (the bursts have no
+  own slide): within x2.12's 0.9.
+- **Recoils at B's encounter stop (m.4).** m.4 asks for 100 encounter stops a link; each link has
+  96 (six honest kinds, 8 walks a kind at each rate), a shortfall of 4. W2 recoils at none of them
+  but the 2.5 s stall's 16 a link, all of which withdraw one tile (W1 the same; O 84 of its 96
+  over all links). m.4
+  has no exception for the stall; y2.11 allows the withdrawal there. Read literally, m.4 is over
+  in W1 and W2 on that kind; with y2.11's allowance, within it.
+- The door walk's 65 recoiling stops are all with 250 ms each way (its table below).
 
 ### The crowd (y2.16)
 
@@ -3210,40 +3259,41 @@ y2.16: "draw the undelayed walkers on the local watcher with at most 3 walks in 
 stand-still (ruling M10, which replaced none) and no recoil of 3 px or more". One record a walk
 for each undelayed walker.
 
-| Link | Rate | Walks | Excess stand-stills a walk: O / W1 / W2 (model) | Walks with an excess: O / W1 / W2 | Recoils of 3 px or more per 100 events: O / W1 / W2 (model) | Compressed share: O / W1 / W2 | Drawn past the stop: O / W1 / W2 | Ending off the walker's tile: O / W1 / W2 |
+| Link | Rate | Records (one a walker a walk) | Excess stand-stills a walk: O / W1 / W2 (model; — not modelled) | Walks with an excess: O / W1 / W2 | Recoils of 3 px or more per 100 events: O / W1 / W2 (model; — not modelled) | Compressed share: O / W1 / W2 | Drawn past the stop: O / W1 / W2 | Ending off the walker's tile: O / W1 / W2 |
 |---|---|---|---|---|---|---|---|---|
-| none | 60 Hz | 280 | 0.000 / 0.000 / 0.000 | 0 % / 0 % / 0 % | 0.0 / 0.0 / 0.0 | 0.0 % / 9.6 % / 10.4 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
-| none | 30 Hz | 280 | 0.000 / 0.000 / 0.000 | 0 % / 0 % / 0 % | 0.0 / 0.0 / 0.0 | 0.0 % / 0.0 % / 0.0 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
+| none | 60 Hz | 280 | 0.000 / 0.000 / 0.000 (—) | 0 % / 0 % / 0 % | 0.0 / 0.0 / 0.0 (—) | 0.0 % / 9.6 % / 10.4 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
+| none | 30 Hz | 280 | 0.000 / 0.000 / 0.000 (—) | 0 % / 0 % / 0 % | 0.0 / 0.0 / 0.0 (—) | 0.0 % / 0.0 % / 0.0 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
 
-| Link | Rate | Walks | Excess stand-stills a walk: O / W1 / W2 (model) | Walks with an excess: O / W1 / W2 | Recoils of 3 px or more per 100 events: O / W1 / W2 (model) | Compressed share: O / W1 / W2 | Drawn past the stop: O / W1 / W2 | Ending off the walker's tile: O / W1 / W2 |
+| Link | Rate | Records (one a walker a walk) | Excess stand-stills a walk: O / W1 / W2 (model; — not modelled) | Walks with an excess: O / W1 / W2 | Recoils of 3 px or more per 100 events: O / W1 / W2 (model; — not modelled) | Compressed share: O / W1 / W2 | Drawn past the stop: O / W1 / W2 | Ending off the walker's tile: O / W1 / W2 |
 |---|---|---|---|---|---|---|---|---|
-| none | 60 Hz | 240 | 0.000 / 0.000 / 0.000 | 0 % / 0 % / 0 % | 0.0 / 0.0 / 0.0 | 1.3 % / 7.1 % / 5.0 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
-| none | 30 Hz | 240 | 0.000 / 0.000 / 0.000 | 0 % / 0 % / 0 % | 0.0 / 0.0 / 0.0 | 0.4 % / 0.0 % / 0.0 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
+| none | 60 Hz | 240 | 0.000 / 0.000 / 0.000 (—) | 0 % / 0 % / 0 % | 0.0 / 0.0 / 0.0 (—) | 1.3 % / 7.1 % / 5.0 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
+| none | 30 Hz | 240 | 0.000 / 0.000 / 0.000 (—) | 0 % / 0 % / 0 % | 0.0 / 0.0 / 0.0 (—) | 0.4 % / 0.0 % / 0.0 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
 
-- No excess stand-still and no recoil in any arm: y2.16 met (B7, B8). The hostile walker's
-  bursts are the door and encounter rows' `burst` kinds above.
+- No excess stand-still and no recoil in any arm: within y2.16 (B7, B8).
+- The crowd's compressed share at 60 Hz, 10.4 and 5.0 % in W2, is over y2.12's even-link 2 %
+  read onto it; B6 leaves the crowd out, as y2.16 bounds only stand-stills and recoils.
 
 ### The door walk's other measures
 
-| Link | Rate | Walks | Excess stand-stills a walk: O / W1 / W2 (model) | Walks with an excess: O / W1 / W2 | Recoils of 3 px or more per 100 events: O / W1 / W2 (model) | Compressed share: O / W1 / W2 | Drawn past the stop: O / W1 / W2 | Ending off the walker's tile: O / W1 / W2 |
+| Link | Rate | Walks | Excess stand-stills a walk: O / W1 / W2 (model; — not modelled) | Walks with an excess: O / W1 / W2 | Recoils of 3 px or more per 100 events: O / W1 / W2 (model; — not modelled) | Compressed share: O / W1 / W2 | Drawn past the stop: O / W1 / W2 | Ending off the walker's tile: O / W1 / W2 |
 |---|---|---|---|---|---|---|---|---|
-| none | 60 Hz | 200 | 0.445 / 0.475 / 0.430 | 44 % / 48 % / 43 % | 0.0 / 0.0 / 0.0 | 62.2 % / 69.0 % / 62.9 % | 0 % / 1 % / 0 % | 0 % / 0 % / 0 % |
-| none | 30 Hz | 200 | 0.020 / 0.000 / 0.000 | 2 % / 0 % / 0 % | 0.0 / 0.0 / 0.0 | 62.4 % / 61.8 % / 62.3 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
-| 100 ms | 60 Hz | 200 | 0.570 / 0.470 / 0.490 | 56 % / 47 % / 49 % | 0.0 / 0.0 / 0.0 | 62.3 % / 68.5 % / 62.6 % | 0 % / 2 % / 0 % | 0 % / 0 % / 0 % |
-| 100 ms | 30 Hz | 200 | 0.005 / 0.000 / 0.000 | 1 % / 0 % / 0 % | 0.0 / 0.0 / 0.0 | 61.5 % / 61.6 % / 61.6 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
-| 150 ms | 60 Hz | 200 | 0.000 / 0.000 / 0.000 | 0 % / 0 % / 0 % | 0.0 / 0.0 / 0.0 | 62.0 % / 63.1 % / 62.9 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
-| 150 ms | 30 Hz | 200 | 0.005 / 0.000 / 0.000 | 1 % / 0 % / 0 % | 0.0 / 0.0 / 0.0 | 61.4 % / 61.5 % / 61.7 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
-| 250 ms | 60 Hz | 200 | 0.000 / 0.000 / 0.000 | 0 % / 0 % / 0 % | 0.0 / 16.0 / 13.5 | 61.9 % / 62.7 % / 62.6 % | 0 % / 22 % / 18 % | 0 % / 0 % / 0 % |
-| 250 ms | 30 Hz | 200 | 0.000 / 0.000 / 0.000 | 0 % / 0 % / 0 % | 0.0 / 18.0 / 19.0 | 62.0 % / 63.4 % / 63.7 % | 1 % / 24 % / 19 % | 0 % / 0 % / 0 % |
-| 40 to 120 ms | 60 Hz | 200 | 0.435 / 0.430 / 0.435 | 43 % / 42 % / 44 % | 0.0 / 0.5 / 0.0 | 64.1 % / 64.3 % / 62.9 % | 0 % / 2 % / 1 % | 0 % / 0 % / 0 % |
-| 40 to 120 ms | 30 Hz | 200 | 0.040 / 0.025 / 0.005 | 4 % / 3 % / 1 % | 0.0 / 1.0 / 0.0 | 63.1 % / 65.0 % / 62.8 % | 0 % / 1 % / 1 % | 0 % / 0 % / 0 % |
-| 20 to 140 ms | 60 Hz | 200 | 0.255 / 0.150 / 0.150 | 22 % / 13 % / 15 % | 0.0 / 1.0 / 0.0 | 65.3 % / 63.5 % / 62.4 % | 0 % / 2 % / 1 % | 0 % / 0 % / 0 % |
-| 20 to 140 ms | 30 Hz | 200 | 0.055 / 0.025 / 0.020 | 6 % / 3 % / 2 % | 0.0 / 0.5 / 0.0 | 65.4 % / 64.4 % / 63.8 % | 0 % / 1 % / 0 % | 0 % / 0 % / 0 % |
+| none | 60 Hz | 200 | 0.445 / 0.475 / 0.430 (—) | 44 % / 48 % / 43 % | 0.0 / 0.0 / 0.0 (—) | 62.2 % / 69.0 % / 62.9 % | 0 % / 1 % / 0 % | 0 % / 0 % / 0 % |
+| none | 30 Hz | 200 | 0.020 / 0.000 / 0.000 (—) | 2 % / 0 % / 0 % | 0.0 / 0.0 / 0.0 (—) | 62.4 % / 61.8 % / 62.3 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
+| 100 ms | 60 Hz | 200 | 0.570 / 0.470 / 0.490 (—) | 56 % / 47 % / 49 % | 0.0 / 0.0 / 0.0 (—) | 62.3 % / 68.5 % / 62.6 % | 0 % / 2 % / 0 % | 0 % / 0 % / 0 % |
+| 100 ms | 30 Hz | 200 | 0.005 / 0.000 / 0.000 (—) | 1 % / 0 % / 0 % | 0.0 / 0.0 / 0.0 (—) | 61.5 % / 61.6 % / 61.6 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
+| 150 ms | 60 Hz | 200 | 0.000 / 0.000 / 0.000 (—) | 0 % / 0 % / 0 % | 0.0 / 0.0 / 0.0 (—) | 62.0 % / 63.1 % / 62.9 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
+| 150 ms | 30 Hz | 200 | 0.005 / 0.000 / 0.000 (—) | 1 % / 0 % / 0 % | 0.0 / 0.0 / 0.0 (—) | 61.4 % / 61.5 % / 61.7 % | 0 % / 0 % / 0 % | 0 % / 0 % / 0 % |
+| 250 ms | 60 Hz | 200 | 0.000 / 0.000 / 0.000 (—) | 0 % / 0 % / 0 % | 0.0 / 16.0 / 13.5 (—) | 61.9 % / 62.7 % / 62.6 % | 0 % / 22 % / 18 % | 0 % / 0 % / 0 % |
+| 250 ms | 30 Hz | 200 | 0.000 / 0.000 / 0.000 (—) | 0 % / 0 % / 0 % | 0.0 / 18.0 / 19.0 (—) | 62.0 % / 63.4 % / 63.7 % | 1 % / 24 % / 19 % | 0 % / 0 % / 0 % |
+| 40 to 120 ms | 60 Hz | 200 | 0.435 / 0.430 / 0.435 (—) | 43 % / 42 % / 44 % | 0.0 / 0.5 / 0.0 (—) | 64.1 % / 64.3 % / 62.9 % | 0 % / 2 % / 1 % | 0 % / 0 % / 0 % |
+| 40 to 120 ms | 30 Hz | 200 | 0.040 / 0.025 / 0.005 (—) | 4 % / 3 % / 1 % | 0.0 / 1.0 / 0.0 (—) | 63.1 % / 65.0 % / 62.8 % | 0 % / 1 % / 1 % | 0 % / 0 % / 0 % |
+| 20 to 140 ms | 60 Hz | 200 | 0.255 / 0.150 / 0.150 (—) | 22 % / 13 % / 15 % | 0.0 / 1.0 / 0.0 (—) | 65.3 % / 63.5 % / 62.4 % | 0 % / 2 % / 1 % | 0 % / 0 % / 0 % |
+| 20 to 140 ms | 30 Hz | 200 | 0.055 / 0.025 / 0.020 (—) | 6 % / 3 % / 2 % | 0.0 / 0.5 / 0.0 (—) | 65.4 % / 64.4 % / 63.8 % | 0 % / 1 % / 0 % | 0 % / 0 % / 0 % |
 
 ### Beside the model
 
 W2's figure beside the movement design's model figure for each row the model covers
-(`scripts/net-experiment/model.mjs`). A ratio is the rig over the model, a difference the rig less
+(`scripts/net-experiment/model.mjs`); a row it does not cover is marked — in the tables above. A ratio is the rig over the model, a difference the rig less
 the model.
 
 | Row | Link | Rate | Measure | W2 | Model | Rig against model |
@@ -3357,18 +3407,26 @@ the model.
 
 ### W2's rows over their bounds
 
-The baseline `wr261204-z`'s z.4 is held to, as harness spec `wr261204-z1.3` requires:
+The baseline the deletion's rerun (harness slice `wr261204-z`, z.4) is held to (harness spec
+`wr261204-z1.3`):
 
-- **y2.8**, a press's first pixel on both uneven links at both rates (W1 misses the same cells).
-- **y2.12 (B6)**, the press at 60 Hz on the local, 100 ms and 150 ms links (4, 5 and 5 %; W1 has
-  5, 5 and 1 %), and the door walk on every even cell, which is the runner's count.
-- **y2.9 (B1)**, the door walk at 60 Hz on the local and 100 ms links, the runner's count.
-- **x2.3**, every cell, in every arm.
-- **m.6**'s deferred firing steps, 5.4 % in W2, and over 2 % in every arm.
+- **A press's first pixel (y2.8)** on both uneven links at both rates. W1 is over in three of the
+  four.
+- **Compressed moves (y2.12, B6):** the press at 60 Hz on the local, 100 ms and 150 ms links (4, 5
+  and 5 %; W1 5, 5 and 1 %); the door walk on every even cell as the runner counts it, and at
+  60 Hz on the local and 150 ms links counted over the moves B draws (2.4 and 2.6 %); the crowd
+  at 60 Hz if y2.12 is read onto it.
+- **Excess stand-stills (y2.9, B1):** the door walk at 60 Hz on the local and 100 ms links, and on
+  40 to 120 ms (0.435 a walk against 0.2), as the runner counts it.
+- **The tap-turn followed by a tap (x2.3):** every cell, in every arm.
+- **Deferred steps:** the door's (x2.9, 2.8 % in W2) and the firing steps' (m.6, 5.4 % in W2),
+  over 2 % in every arm.
+- **The own pause before a firing step (m.6):** `encounter:after3`, `after6` and `turn`, in every
+  arm.
+- **Recoils at B's encounter stop (m.4)** on the 2.5 s stall, read without y2.11's allowance.
 
 Not run: the jittery walker's delay on one direction or in another zone, the lateness of event
-stamps and the staircase (y2.17), and the encounter stop with the walker's link delayed both ways
-beyond the rows above.
+stamps and the staircase (y2.17); "Not measured" lists them.
 
 ## How to repeat
 
@@ -3596,13 +3654,12 @@ bundled against the slice's `client/src/module_bindings`.
 - **A bump, a jump and a turn in place on their own.** The walk with a turn has straight steps,
   one turn made at a walk, and a stop. The drawn duration of no other move is taken, and a
   walk's first and last steps are not in the step durations.
-- **A stall of 1 s or more on a link with delay**, a stalled downlink, and a stall of the
-  watcher's own link. The stall rows freeze the walker's uplink on a local link. The pilot's
-  `loss-stall` profile holds both pages' uplinks for 200 to 400 ms on a 40 ms link.
+- **A stalled downlink, and a stall of the watcher's own link.** Every stall the rig runs freezes
+  the walker's uplink: the stall rows on a local link, and the door and encounter rows' stall kinds
+  on every link ("The A/B night: three renderers on the rig's rows"). The pilot's `loss-stall` profile holds both pages' uplinks for 200 to
+  400 ms on a 40 ms link.
 - **Which rows raise B's jitter estimate.** The delay in use is logged at every frame; the
   estimate's inputs are not.
-- **Fifteen walkers at 60 Hz, and walkers that are not browsers.** The fifteen draw two frames
-  a second, and the Node bot of "The bot" was not run against them.
 - **The walk with a turn on a quiet machine.** The load average is in the sections; the walks
   with a long frame are counted, not removed.
 - **Why one walker's uneven uplink makes a whole tick's rows arrive less evenly**, and what
