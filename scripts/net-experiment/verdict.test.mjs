@@ -623,6 +623,21 @@ test('records in unscheduled cells are left out of the bound checks [wr261204-y1
   assert.equal(b1.value, 0);
 });
 
+/** An unscheduled cell's records with its first record repeated: same cell, pair and cluster. */
+const strayTwins = (options) => {
+  const records = build([STRAY], options);
+  return [...records, structuredClone(records[0])];
+};
+
+test('two records sharing a pair in an unscheduled cell are left out of boundChecks and cellMeans [wr261204-y10.1]', () => {
+  const set = (_key, i, m) => (m === 'excess_stand' ? i % 2 : KEEP);
+  const scheduled = build([TURN_L60], { set });
+  const records = [...scheduled, ...strayTwins()];
+  assert.deepEqual(boundChecks(records, [TURN_L60]), boundChecks(scheduled, [TURN_L60]));
+  assert.deepEqual(cellMeans(records, [TURN_L60]), cellMeans(scheduled, [TURN_L60]));
+  assert.equal(boundFor(boundChecks(records, [TURN_L60]), 'B1', TURN_L60).value, 0.5);
+});
+
 test('a record whose unscheduled cell has an unknown row, link and rate is left out [wr261204-y10.1]', () => {
   const records = build([TURN_L60]);
   const stray = structuredClone(records[0]);
@@ -1331,6 +1346,44 @@ test('records in unscheduled cells are left out of the comparisons and per_cell 
   assert.equal(got.n_pairs, 4);
   assert.equal(got.diff, 0);
   assert.ok(out.per_cell.every((p) => cellKey(p.cell) === cellKey(TURN_U60)));
+});
+
+/** Two nights of TURN_U60 whose excess_stand differs walk by walk. */
+const unevenCurrent = () =>
+  build([TURN_U60], { set: (_key, i, m) => (m === 'excess_stand' ? i + 1 : KEEP) });
+const unevenBaseline = () =>
+  build([TURN_U60], { set: (_key, _i, m) => (m === 'excess_stand' ? 0 : KEEP) });
+
+test('two records sharing a pair in an unscheduled cell of both nights are left out of compareNights [wr261204-y10.1]', () => {
+  const strays = (v) => strayTwins({ set: (_key, _i, m) => (m === 'recoils_3px' ? v : KEEP) });
+  const out = compareNights(
+    [...unevenCurrent(), ...strays(10)],
+    [...unevenBaseline(), ...strays(0)],
+    [TURN_U60],
+    { seed: SEED },
+  );
+  assert.deepEqual(
+    out,
+    compareNights(unevenCurrent(), unevenBaseline(), [TURN_U60], { seed: SEED }),
+  );
+  assert.equal(comparisonFor(out, 'excess_stand', 'uneven', 60).diff, 2.5);
+});
+
+test("an unscheduled cell's records in only one night are left out of compareNights, either night [wr261204-y10.1]", () => {
+  const strays = build([STRAY], { set: (_key, _i, m) => (m === 'recoils_3px' ? 10 : KEEP) });
+  const without = compareNights(unevenCurrent(), unevenBaseline(), [TURN_U60], { seed: SEED });
+  assert.equal(comparisonFor(without, 'excess_stand', 'uneven', 60).diff, 2.5);
+  const onlyCurrent = compareNights([...unevenCurrent(), ...strays], unevenBaseline(), [TURN_U60], {
+    seed: SEED,
+  });
+  assert.deepEqual(onlyCurrent, without);
+  const onlyBaseline = compareNights(
+    unevenCurrent(),
+    [...unevenBaseline(), ...structuredClone(strays)],
+    [TURN_U60],
+    { seed: SEED },
+  );
+  assert.deepEqual(onlyBaseline, without);
 });
 
 // ---------- a night compared with itself ----------
