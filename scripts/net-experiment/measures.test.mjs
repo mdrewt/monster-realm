@@ -1,9 +1,11 @@
 // measures.mjs: the per-walk measures of docs/remote-timeline.md "Measures on any path of the
 // mix", on synthetic frame streams of A's own avatar and B's drawing of the walker.
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import * as measures from './measures.mjs';
 import { measureWalk, ownTileTimes, withdrawal } from './measures.mjs';
+import { measuredWalk } from './walks.mjs';
 import { pathTiles } from './zone-map.mjs';
 
 // Synthetic frames every 20 ms (passed as frameMs). Tolerances: one frame for times, 0.5 px for
@@ -1334,4 +1336,312 @@ test("measureScriptedWalk's recoil counts are measureWalk's on the same B frames
     for (const key of recoilKeys) assert.deepEqual(r[key], walked[key], `${b}: ${key}`);
   }
   assert.equal(scripted(`${B_STRAIGHT}, 2280 10.5 7, 2480 10 7`, []).stop_recoil_runs_3px, 1);
+});
+
+// ---------- the door walk: counted from B's first frame of the walker (y10.2) ----------
+
+// East 8 from (0, 0); the walker enters B's zone on path index 3, the tile (3, 0).
+const W8 = mkWalk({ start: { x: 0, y: 0 }, legs: [{ dir: 'East', steps: 8 }] });
+const K8 = [down(1000, 'East'), up(2400, 'East')];
+const ENTERS = 3;
+const door = ({ a, b, entersAt = ENTERS, walk = W8, keys = K8 }) =>
+  measureWalk({
+    walk,
+    keys,
+    framesA: a,
+    framesB: b,
+    stepMs: 200,
+    tilePx: 32,
+    frameMs: FRAME,
+    entersAt,
+  });
+// A walks the path at 200 ms a tile, never drawn exactly on (3, 0): 1600 is 2.975, 1620 3.075.
+const A_PASS = track(kf('1005 0 0, 2605 8 0'));
+// A drawn on (3, 0) from 1600 to 1700, off it at 1720: a stand of 120 ms on the arrival tile.
+const A_ON_ARRIVAL = track(kf('1000 0 0, 1600 3 0, 1700 3 0, 2700 8 0'));
+// B's first frame (1600) on (3, 0), drawn there to 2200 and off it at 2220: a stand of 620 ms.
+const B_ARRIVAL_STAND = trackB(kf('1600 3 0, 2200 3 0, 3200 8 0'), { from: 1600 });
+
+test("a door walk leaves B's stand on the arrival tile out of the excess; without entersAt it counts [wr261204-y10.2]", () => {
+  const r = door({ a: A_PASS, b: B_ARRIVAL_STAND });
+  assert.equal(r.excess_50, 0);
+  assert.equal(r.excess_100, 0);
+  // The raw counts are each page's own, unchanged.
+  assert.equal(r.standstills_50, 1);
+  assert.equal(r.a_standstills_50, 0);
+  // The control: the same frames scored with no entersAt count the stand as an excess.
+  const plain = door({ a: A_PASS, b: B_ARRIVAL_STAND, entersAt: null });
+  assert.equal(plain.excess_50, 1);
+  assert.equal(plain.excess_100, 1);
+});
+
+test("arrival_stand_ms is B's stand on the arrival tile when A is drawn past it but never on it [wr261204-y10.2]", () => {
+  const r = door({ a: A_PASS, b: B_ARRIVAL_STAND });
+  near(r.arrival_stand_ms, 620, 1e-9, 'arrival_stand_ms');
+});
+
+test("arrival_stand_ms is B's stand on the arrival tile less A's own stand on it [wr261204-y10.2]", () => {
+  const r = door({ a: A_ON_ARRIVAL, b: B_ARRIVAL_STAND });
+  near(r.arrival_stand_ms, 620 - 120, 1e-9, 'arrival_stand_ms');
+  assert.equal(r.excess_50, 0);
+});
+
+test('a second stand of B two tiles past the arrival, with none on A, is one excess [wr261204-y10.2]', () => {
+  // B also stands on (5, 0) from 2600 to 2820: 220 ms.
+  const b = trackB(kf('1600 3 0, 2200 3 0, 2600 5 0, 2800 5 0, 3400 8 0'), {
+    from: 1600,
+    to: 3600,
+  });
+  const r = door({ a: A_PASS, b });
+  assert.equal(r.standstills_50, 2);
+  assert.equal(r.excess_50, 1);
+  assert.equal(r.excess_100, 1);
+});
+
+test("A's stand on a tile before the arrival does not cancel B's later stand [wr261204-y10.2]", () => {
+  // B is on (3, 0) for one frame only, then stands on (5, 0) from 2000 to 2220.
+  const b = trackB(kf('1600 3 0, 2000 5 0, 2200 5 0, 2800 8 0'), { from: 1600 });
+  // A stands on (2, 0) from 1400 to 1620, a tile before B can draw the walker.
+  const a = track(kf('1000 0 0, 1400 2 0, 1600 2 0, 1800 3 0, 2800 8 0'));
+  const r = door({ a, b });
+  assert.equal(r.standstills_50, 1);
+  assert.equal(r.a_standstills_50, 1);
+  assert.equal(r.excess_50, 1);
+  // The control: with no entersAt A's stand cancels B's.
+  assert.equal(door({ a, b, entersAt: null }).excess_50, 0);
+});
+
+test('a stand of B exactly one pixel past the arrival is left out; two pixels past is counted [wr261204-y10.2]', () => {
+  // B is on (3, 0) at 1600 and stands 200 ms at 1 px (or 2 px) past it from 1620.
+  const standAt = (x) => trackB(kf(`1600 3 0, 1610 ${x} 0, 1810 ${x} 0, 2810 8 0`), { from: 1600 });
+  assert.equal(door({ a: A_PASS, b: standAt(3 + 1 / 32) }).excess_50, 0);
+  assert.equal(door({ a: A_PASS, b: standAt(3 + 2 / 32) }).excess_50, 1);
+});
+
+// B's first frame (1600) at x 3.4, mid-move past the arrival tile: B is never drawn on (3, 0).
+const B_PAST_ARRIVAL = trackB(kf('1610 3.4 0, 2530 8 0'), { from: 1600 });
+
+test("B's first frame past the arrival tile: B's stand on it is 0, so arrival_stand_ms is minus A's stand [wr261204-y10.2]", () => {
+  const r = door({ a: A_ON_ARRIVAL, b: B_PAST_ARRIVAL });
+  near(r.arrival_stand_ms, -120, 1e-9, 'arrival_stand_ms');
+});
+
+test("B's first frame at entersAt + 0.4: the moves start at the next whole tile [wr261204-y10.2]", () => {
+  // Moves 4, 5 and 6 (of n < steps - 1), each drawn in 200 ms.
+  const r = door({ a: A_ON_ARRIVAL, b: B_PAST_ARRIVAL });
+  assert.equal(r.straight_moves, 3);
+  assert.equal(r.compressed_moves, 0);
+  // The control: with no entersAt the moves before B's first frame are counted, compressed.
+  const plain = door({ a: A_ON_ARRIVAL, b: B_PAST_ARRIVAL, entersAt: null });
+  assert.equal(plain.straight_moves, 6);
+});
+
+test("B's first frame on the arrival tile: the moves from entersAt on are counted [wr261204-y10.2]", () => {
+  // Moves 3 to 6, each drawn in 200 ms.
+  const r = door({ a: A_PASS, b: B_ARRIVAL_STAND });
+  assert.equal(r.straight_moves, 4);
+  assert.equal(r.compressed_moves, 0);
+});
+
+test('arrival_stand_ms is null when B is on the arrival tile in its last frame [wr261204-y10.2]', () => {
+  const b = trackB(kf('1600 3 0'), { from: 1600, to: 2000 });
+  assert.equal(door({ a: A_PASS, b }).arrival_stand_ms, null);
+});
+
+test('arrival_stand_ms is null when A is on the arrival tile in its last frame [wr261204-y10.2]', () => {
+  const a = track(kf('1000 0 0, 1600 3 0'), { to: 2000 });
+  assert.equal(door({ a, b: B_ARRIVAL_STAND }).arrival_stand_ms, null);
+});
+
+test('arrival_stand_ms is null when A never reaches the arrival tile [wr261204-y10.2]', () => {
+  const a = track(kf('1000 0 0, 1400 2 0'), { to: 2000 });
+  assert.equal(door({ a, b: B_ARRIVAL_STAND }).arrival_stand_ms, null);
+});
+
+test('measureWalk refuses an entersAt that is not a non-negative integer [wr261204-y10.2]', () => {
+  for (const bad of [2.5, -1, '3', Number.NaN, Number.POSITIVE_INFINITY, true]) {
+    assert.throws(() => door({ a: A_PASS, b: B_ARRIVAL_STAND, entersAt: bad }), String(bad));
+  }
+  // The control: null, 0 and a path index are taken.
+  for (const ok of [null, 0, ENTERS]) {
+    assert.doesNotThrow(() => door({ a: A_PASS, b: B_ARRIVAL_STAND, entersAt: ok }), String(ok));
+  }
+});
+
+test("B's first frame 1e-12 tiles past the arrival tile still counts move entersAt [wr261204-y10.2]", () => {
+  // B's first frame at 1600 is (3 + 1e-12, 0); it crosses each tile 10 ms before a frame.
+  const b = trackB(kf('1610 3 0, 2610 8 0'), { from: 1600 }).map((f, i) =>
+    i === 0 ? [f[0], 3 + 1e-12, ...f.slice(2)] : f,
+  );
+  const r = door({ a: A_PASS, b });
+  assert.equal(r.straight_moves, 4);
+});
+
+test('a door walk with no move left to count has straight_moves 0 and compressed_moves null [wr261204-y10.2]', () => {
+  // B's first frame is on path index 7 of 8: no move n >= 7 with n < 7.
+  const b = trackB(kf('1610 7 0, 1810 8 0'), { from: 1600 });
+  const r = door({ a: A_PASS, b, entersAt: 7 });
+  assert.equal(r.straight_moves, 0);
+  assert.equal(r.compressed_moves, null);
+});
+
+test('a compressed move drawn after the arrival is counted: 1 of 2 [wr261204-y10.2]', () => {
+  // East 5, arrival on path index 2: moves 2 (200 ms) and 3 (160 ms).
+  const w5 = mkWalk({ start: { x: 0, y: 0 }, legs: [{ dir: 'East', steps: 5 }] });
+  const b = trackB(kf('1610 2 0, 1810 3 0, 1970 4 0, 2170 5 0'), { from: 1600 });
+  const r = door({
+    walk: w5,
+    keys: [down(1000, 'East'), up(1900, 'East')],
+    a: track(kf('1005 0 0, 2005 5 0')),
+    b,
+    entersAt: 2,
+  });
+  assert.equal(r.straight_moves, 2);
+  assert.equal(r.compressed_moves, 1);
+});
+
+test('measureWalk without entersAt has arrival_stand_ms null [wr261204-y10.2]', () => {
+  const r = straightWith(B_STAND);
+  assert.ok(Object.hasOwn(r, 'arrival_stand_ms'), 'the result has arrival_stand_ms');
+  assert.equal(r.arrival_stand_ms, null);
+});
+
+test('measureScriptedWalk has no arrival_stand_ms [wr261204-y10.2]', () => {
+  const r = scripted(B_STAND, []);
+  assert.ok(!Object.hasOwn(r, 'arrival_stand_ms'));
+  assert.equal(r.standstills_50, 1);
+});
+
+// ---------- the door walk on the night's recorded frames (y10.2) ----------
+
+const NIGHT = JSON.parse(
+  readFileSync(new URL('./night-excerpt.fixture.json', import.meta.url), 'utf8'),
+);
+/** Walk 0 of the twelve door-walk cells: local, c100, c150, c250, u40-120, u20-140, 60 then 30 Hz. */
+const DOOR_WALKS = NIGHT.walks.slice(0, 12);
+/** The even links' six: local, c100 and c150. */
+const EVEN_DOOR_WALKS = DOOR_WALKS.slice(0, 6);
+/** The keys a door walk's new count may change from the recorded row. */
+const DOOR_CHANGED = new Set([
+  'straight_moves',
+  'compressed_moves',
+  'excess_50',
+  'excess_100',
+  'arrival_stand_ms',
+]);
+
+/** A fixture walk re-scored as its cell scored it, with `entersAt` when it is given. */
+function rescored({ row, line }, entersAt) {
+  const frameMs = (1000 / 60) * (row.rate_hz === 30 ? 2 : 1);
+  const measured = measuredWalk(line.walk, line.tiles, line.aborted);
+  return measureWalk({
+    walk: measured.walk,
+    keys: line.fired,
+    framesA: line.framesA,
+    framesB: line.framesB,
+    stepMs: 200,
+    tilePx: 32,
+    frameMs,
+    ...(entersAt === undefined ? {} : { entersAt }),
+  });
+}
+const doorScored = (w) => rescored(w, w.line.walk.effectIndex);
+const labelOf = ({ row }) => `${row.row_key} ${row.link} ${row.rate_hz} Hz`;
+function sameValue(got, want, label) {
+  if (typeof got === 'number' && typeof want === 'number')
+    assert.ok(Math.abs(got - want) <= 1e-9, `${label}: ${got}, recorded ${want}`);
+  else assert.deepEqual(got, want, label);
+}
+const sum = (xs) => xs.reduce((s, x) => s + x, 0);
+
+test("the fixture holds the twelve door walks, each entering B's zone on path index 7 [wr261204-y10.2]", () => {
+  assert.equal(NIGHT.walks.length, 16);
+  for (const w of DOOR_WALKS) {
+    assert.equal(w.row.row_key, 'door-walk', labelOf(w));
+    assert.equal(w.row.protocol, 'door-walk', labelOf(w));
+    assert.equal(w.line.walk.effectIndex, 7, labelOf(w));
+  }
+  assert.deepEqual(
+    EVEN_DOOR_WALKS.map((w) => w.row.link),
+    ['local', 'local', 'c100', 'c100', 'c150', 'c150'],
+  );
+});
+
+test('every fixture walk scored with no entersAt gives its recorded row and arrival_stand_ms null [wr261204-y10.2]', () => {
+  for (const w of NIGHT.walks) {
+    const m = rescored(w);
+    assert.ok(Object.hasOwn(m, 'arrival_stand_ms'), `${labelOf(w)}: arrival_stand_ms`);
+    assert.equal(m.arrival_stand_ms, null, labelOf(w));
+    for (const key of Object.keys(m)) {
+      if (Object.hasOwn(w.row, key)) sameValue(m[key], w.row[key], `${labelOf(w)}: ${key}`);
+    }
+  }
+});
+
+test('each recorded door walk re-scored counts 2 straight moves, the moves from the arrival tile on [wr261204-y10.2]', () => {
+  for (const w of DOOR_WALKS) {
+    assert.equal(w.row.straight_moves, 8, `${labelOf(w)}: recorded`);
+    assert.equal(doorScored(w).straight_moves, 2, labelOf(w));
+  }
+});
+
+test("the recorded door walks' compressed share re-scored is under 10 %, where the old count gave 61 of 96 [wr261204-y10.2]", () => {
+  // The old count, from the recorded rows.
+  assert.equal(sum(DOOR_WALKS.map((w) => w.row.compressed_moves)), 61);
+  assert.equal(sum(DOOR_WALKS.map((w) => w.row.straight_moves)), 96);
+  const scored = DOOR_WALKS.map(doorScored);
+  const share =
+    sum(scored.map((m) => m.compressed_moves)) / sum(scored.map((m) => m.straight_moves));
+  assert.ok(share < 0.1, `pooled share ${share}`);
+  const mean = sum(scored.map((m) => m.compressed_moves / m.straight_moves)) / scored.length;
+  assert.ok(mean < 0.1, `mean share ${mean}`);
+});
+
+test("the even links' recorded door walks re-scored are under 10 %, where each recorded walk gave 62-63 % [wr261204-y10.2]", () => {
+  const rows = EVEN_DOOR_WALKS.map((w) => w.row);
+  assert.equal(
+    sum(rows.map((r) => r.compressed_moves)) / sum(rows.map((r) => r.straight_moves)),
+    0.625,
+  );
+  for (const r of rows) {
+    const old = r.compressed_moves / r.straight_moves;
+    assert.ok(old >= 0.62 && old <= 0.63, `${r.link} ${r.rate_hz} Hz recorded ${old}`);
+  }
+  const scored = EVEN_DOOR_WALKS.map(doorScored);
+  const share =
+    sum(scored.map((m) => m.compressed_moves)) / sum(scored.map((m) => m.straight_moves));
+  assert.ok(share < 0.1, `even-link share ${share}`);
+});
+
+test('the recorded door walks re-scored have excess_50 0, though two recorded rows have 1 [wr261204-y10.2]', () => {
+  assert.equal(DOOR_WALKS.filter((w) => w.row.excess_50 === 1).length, 2);
+  for (const w of DOOR_WALKS) assert.equal(doorScored(w).excess_50, 0, labelOf(w));
+});
+
+test("the recorded door walks' arrival_stand_ms is 200-300 ms on the even links and positive on all twelve [wr261204-y10.2]", () => {
+  for (const [i, w] of DOOR_WALKS.entries()) {
+    const v = doorScored(w).arrival_stand_ms;
+    assert.equal(typeof v, 'number', `${labelOf(w)}: ${v}`);
+    assert.ok(Number.isFinite(v) && v > 0, `${labelOf(w)}: ${v}`);
+    if (i < 6) assert.ok(v >= 200 && v <= 300, `${labelOf(w)}: ${v}`);
+  }
+});
+
+test("the recorded door walks re-scored keep each page's raw stand-still counts [wr261204-y10.2]", () => {
+  for (const w of DOOR_WALKS) {
+    const m = doorScored(w);
+    assert.equal(m.standstills_50, w.row.standstills_50, labelOf(w));
+    assert.equal(m.a_standstills_50, w.row.a_standstills_50, labelOf(w));
+  }
+});
+
+test('the recorded door walks re-scored differ from their rows only in the moves, the excess and arrival_stand_ms [wr261204-y10.2]', () => {
+  for (const w of DOOR_WALKS) {
+    const m = doorScored(w);
+    for (const key of Object.keys(m)) {
+      if (DOOR_CHANGED.has(key)) continue;
+      assert.ok(Object.hasOwn(w.row, key), `${labelOf(w)}: the row has ${key}`);
+      sameValue(m[key], w.row[key], `${labelOf(w)}: ${key}`);
+    }
+  }
 });

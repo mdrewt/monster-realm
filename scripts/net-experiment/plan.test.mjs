@@ -1,11 +1,11 @@
-// plan.mjs: the night's three arms, groups and interleaved cells, the lane rotation, pinning, the
-// resume point, the calibration's lane choice and the runner's watchdog figures.
+// plan.mjs: the night's groups and cells (one a group, on the checkout's own build), the lane
+// rotation, pinning, the resume point, the calibration's lane choice and the runner's watchdog
+// figures.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { CROWD_HONEST } from './crowd.mjs';
 import * as planModule from './plan.mjs';
 import {
-  ARMS,
   breaker,
   cellDeadlineMs,
   chooseLanes,
@@ -25,18 +25,29 @@ import {
   slots,
   summariseCalibration,
 } from './plan.mjs';
-import { familyFor } from './verdict.mjs';
 
 const TIMINGS = { walkS: { mix: 5, press: 4, turn: 8.5, stall: 10.5 }, setupS: 90 };
+/** The runner's own timings (run.mjs), restated: the night's length is checked against them. */
+const RUN_TIMINGS = {
+  walkS: {
+    mix: 3,
+    press: 5.5,
+    turn: 7,
+    stall: 8.5,
+    'turn-tap': 5.5,
+    tap: 6,
+    'door-walk': 10,
+    door: 12,
+    encounter: 25,
+    crowd: 6,
+  },
+  setupS: 25,
+};
 const RIG_LINKS = ['local', 'c100', 'c150', 'c250', 'u40-120', 'u20-140'];
 const STALLS = ['held1', 'rel1', 'turn1', 'held25', 'lostrel'];
 const SWITCH_LINKS = ['c100', 'c150', 'u40-120', 'u20-140'];
-const ARM_LIST = [
-  { arm: 'O', build: 'head', watcher: 'off' },
-  { arm: 'W1', build: 'db32b1a7', watcher: 'on' },
-  { arm: 'W2', build: 'head', watcher: 'on' },
-];
-const ARM_NAMES = ['O', 'W1', 'W2'];
+/** An older three-arm manifest's arms, as its groups carried them. */
+const OLD_ARMS = ['O', 'W1', 'W2'];
 const GROUP_FIELDS = [
   'row_key',
   'link',
@@ -87,11 +98,47 @@ const variantCells = (groups) =>
     g.variants.map((variant) => ({ ...g, variant, cellId: `${g.id}.${variant}` })),
   );
 
-// ---------- the arms ----------
+// ---------- the one build ----------
 
-test('ARMS is frozen and lists O on head off, W1 on db32b1a7 on, W2 on head on [wr261204-z1b.1]', () => {
-  assert.ok(Object.isFrozen(ARMS));
-  assert.deepEqual(ARMS, ARM_LIST);
+test('plan.mjs exports no ARMS [wr261204-y10.1]', () => {
+  assert.equal(Object.hasOwn(planModule, 'ARMS'), false);
+});
+
+/** The night's groups as an older three-arm manifest stored them: each with its arms. */
+const oldManifestGroups = () => nightGroups().map((g) => ({ ...g, arms: [...OLD_ARMS] }));
+
+test("planOf gives an older manifest's groups without their arms, every other key kept [wr261204-y10.1]", () => {
+  const old = oldManifestGroups();
+  const got = planModule.planOf(old);
+  assert.equal(got.length, old.length);
+  for (const [i, g] of got.entries()) {
+    assert.equal(Object.hasOwn(g, 'arms'), false, g.id);
+    const { arms: _arms, ...rest } = old[i];
+    assert.deepEqual(g, rest, old[i].id);
+  }
+  assert.deepEqual(got, nightGroups());
+});
+
+test('planOf keeps each group id and order [wr261204-y10.1]', () => {
+  const old = oldManifestGroups();
+  assert.deepEqual(
+    planModule.planOf(old).map((g) => g.id),
+    old.map((g) => g.id),
+  );
+});
+
+test('planOf passes groups without arms through as they are [wr261204-y10.1]', () => {
+  const groups = nightGroups();
+  assert.deepEqual(planModule.planOf(groups), groups);
+  const mixed = [{ ...groups[0], arms: [...OLD_ARMS] }, groups[1]];
+  assert.deepEqual(planModule.planOf(mixed), [groups[0], groups[1]]);
+});
+
+test('planOf returns a new list and leaves the manifest it reads unchanged [wr261204-y10.1]', () => {
+  const old = oldManifestGroups();
+  const got = planModule.planOf(old);
+  assert.notEqual(got, old);
+  for (const g of old) assert.deepEqual(g.arms, OLD_ARMS, g.id);
 });
 
 // ---------- the night's groups ----------
@@ -259,24 +306,24 @@ test('the door and encounter groups walk 8 a kind over their kinds; no other gro
   }
 });
 
-test('every new group is a night group with no stall, no switch, the three arms and P95 [wr261204-z1c.1]', () => {
+test('every new group is a night group with no stall, no switch, no arms and P95 [wr261204-y10.1]', () => {
   const groups = nightGroups().filter((g) => NEW_PARTS.includes(g.part));
   assert.equal(groups.length, 48);
   for (const g of groups) {
     assert.equal(g.stage, 'night', g.id);
     assert.equal(g.stall, null, g.id);
     assert.equal(g.switchAfterJoin, false, g.id);
-    assert.deepEqual(g.arms, ['O', 'W1', 'W2'], g.id);
+    assert.equal(Object.hasOwn(g, 'arms'), false, g.id);
     assert.deepEqual(g.variants, ['P95'], g.id);
   }
 });
 
-test("the night's cells walk 28,740 walks, 16,020 of them in the new groups [wr261204-z1c.1]", () => {
+test("the night's cells walk 9,580 walks, 5,340 of them in the new groups [wr261204-y10.1]", () => {
   const cells = nightCells(nightGroups());
   const walks = (cs) => cs.reduce((n, c) => n + c.walks, 0);
-  // 28,500 before z1d, plus 12 crowd cells of 20 walks.
-  assert.equal(walks(cells), 28740);
-  assert.equal(walks(cells.filter((c) => NEW_PARTS.includes(c.part))), 16020);
+  // 9,500 before z1d, plus 4 crowd cells of 20 walks.
+  assert.equal(walks(cells), 9580);
+  assert.equal(walks(cells.filter((c) => NEW_PARTS.includes(c.part))), 5340);
 });
 
 test('rowKeyOf gives a group without kinds its row_key for every walk, warm-ups included [wr261204-z1c.1]', () => {
@@ -359,96 +406,66 @@ test('kindWalkIndex refuses a warm-up walk and a group without kinds [wr261204-z
 
 // ---------- the night's cells ----------
 
-test('nightCells(nightGroups()) is 282 cells with unique ids [wr261204-z1b.1]', () => {
+test('nightCells(nightGroups()) is 94 cells with unique ids, 4 of them solo [wr261204-y10.1]', () => {
   const cells = nightCells(nightGroups());
-  assert.equal(cells.length, 282);
-  assert.equal(new Set(cells.map((c) => c.cellId)).size, 282);
+  assert.equal(cells.length, 94);
+  assert.equal(new Set(cells.map((c) => c.cellId)).size, 94);
+  assert.equal(cells.filter((c) => c.solo === true).length, 4);
 });
 
-test("a night cell id is safe characters, its group's id, a dot and its arm [wr261204-z1b.1]", () => {
+test("a night cell id is safe characters and its group's id [wr261204-y10.1]", () => {
   const groups = nightGroups();
   const cells = nightCells(groups);
-  assert.equal(cells.length, 282);
-  assert.equal(new Set(cells.map((c) => c.cellId)).size, 282);
+  assert.equal(cells.length, groups.length);
   for (const [n, c] of cells.entries()) {
     assert.match(c.cellId, /^[A-Za-z0-9._-]+$/);
-    const groupPart = c.cellId.slice(0, c.cellId.lastIndexOf('.'));
-    assert.equal(c.cellId, `${groupPart}.${c.arm}`, c.cellId);
-    assert.equal(groupPart, groups[Math.floor(n / 3)].id, c.cellId);
+    assert.equal(c.cellId, groups[n].id, c.cellId);
   }
-  for (const i of range(groups.length)) {
-    const parts = cells
-      .slice(3 * i, 3 * i + 3)
-      .map((c) => c.cellId.slice(0, c.cellId.lastIndexOf('.')));
-    assert.equal(new Set(parts).size, 1, `group ${i}`);
-  }
-  assert.equal(new Set(groups.map((g) => g.id)).size, 94);
 });
 
-test('every group runs its three cells in ARMS order, O, W1, W2, group by group [wr261204-z1b.1]', () => {
+test("nightGroups' groups carry no arms [wr261204-y10.1]", () => {
+  for (const g of nightGroups()) assert.equal(Object.hasOwn(g, 'arms'), false, g.id);
+});
+
+test("a cell is its group's fields, the P95 variant and its group's id, in the groups' order, with no arm, build or watcher [wr261204-y10.1]", () => {
   const groups = nightGroups();
   const cells = nightCells(groups);
-  const arms = (i) => cells.slice(3 * i, 3 * i + 3).map((c) => c.arm);
-  for (const i of range(groups.length)) {
-    assert.deepEqual(arms(i), ['O', 'W1', 'W2'], `group ${i}`);
-    for (const c of cells.slice(3 * i, 3 * i + 3)) assert.equal(c.id, groups[i].id, `group ${i}`);
-  }
-});
-
-test("nightGroups' groups each carry the arms O, W1 and W2 [wr261204-z1b.1]", () => {
-  for (const g of nightGroups()) assert.deepEqual(g.arms, ['O', 'W1', 'W2'], g.id);
-});
-
-test("a cell is its group's fields with its arm, build, watcher and the P95 variant [wr261204-z1b.1]", () => {
-  const groups = nightGroups();
-  const cells = nightCells(groups);
+  assert.equal(cells.length, groups.length);
   for (const [n, c] of cells.entries()) {
-    const g = groups[Math.floor(n / 3)];
-    for (const [k, v] of Object.entries(g)) assert.deepEqual(c[k], v, `${c.cellId}: ${k}`);
-    const arm = ARM_LIST.find((a) => a.arm === c.arm);
-    assert.ok(arm, `${c.cellId}: arm ${c.arm}`);
-    assert.equal(c.build, arm.build, c.cellId);
-    assert.equal(c.watcher, arm.watcher, c.cellId);
-    assert.equal(c.variant, 'P95', c.cellId);
-    assert.equal(c.percentile, 95, c.cellId);
-    assert.ok(c.cellId.endsWith(`.${c.arm}`), c.cellId);
+    const g = groups[n];
+    assert.deepEqual(c, { ...g, variant: 'P95', percentile: 95, cellId: g.id }, g.id);
+    for (const k of ['arm', 'build', 'watcher'])
+      assert.equal(Object.hasOwn(c, k), false, `${g.id}: ${k}`);
   }
 });
 
-test('each row, link and rate is run exactly once in every arm [wr261204-z1b.1]', () => {
+test('nightCells gives one cell a group for any groups, in their order [wr261204-y10.1]', () => {
+  const groups = byRowKey(nightGroups(), 'press').slice(0, 3).reverse();
+  assert.deepEqual(
+    nightCells(groups).map((c) => c.cellId),
+    groups.map((g) => g.id),
+  );
+  assert.deepEqual(nightCells([]), []);
+});
+
+test('each row, link and rate is run exactly once [wr261204-y10.1]', () => {
+  // A door or encounter group has no single row_key: its part names its rows.
+  const mine = nightCells(nightGroups()).map((c) => `${c.row_key ?? c.part}|${c.link}|${c.rateHz}`);
+  assert.equal(mine.length, 94);
+  assert.equal(new Set(mine).size, 94);
+});
+
+test("slots of the night's cells place each cell once: ceil(90 / L) packed slots and 4 solo slots [wr261204-y10.1]", () => {
   const cells = nightCells(nightGroups());
-  for (const arm of ARM_NAMES) {
-    // A door or encounter group has no single row_key: its part names its rows.
-    const mine = cells
-      .filter((c) => c.arm === arm)
-      .map((c) => `${c.row_key ?? c.part}|${c.link}|${c.rateHz}`);
-    assert.equal(mine.length, 94, arm);
-    assert.equal(new Set(mine).size, 94, arm);
+  for (const lanes of [1, 2, 3, 4, 8]) {
+    const got = slots(cells, lanes);
+    const placed = got.flat().map((c) => c.cellId);
+    assert.equal(placed.length, 94, `lanes ${lanes}`);
+    assert.deepEqual(new Set(placed), new Set(cells.map((c) => c.cellId)), `lanes ${lanes}`);
+    const solo = got.filter((s) => s.some((c) => c.solo === true));
+    assert.equal(solo.length, 4, `lanes ${lanes}`);
+    assert.equal(got.length - solo.length, Math.ceil(90 / lanes), `lanes ${lanes}`);
   }
-});
-
-/** Every night cell appears once in the slots, and every slot's arm counts differ by at most 1. */
-function assertArmBalanced(lanes) {
-  const cells = nightCells(nightGroups());
-  const got = slots(cells, lanes);
-  const placed = got.flat().map((c) => c.cellId);
-  assert.equal(placed.length, 282, `lanes ${lanes}`);
-  assert.deepEqual(new Set(placed), new Set(cells.map((c) => c.cellId)), `lanes ${lanes}`);
-  for (const [s, slot] of got.entries()) {
-    const counts = ARM_NAMES.map((a) => slot.filter((c) => c.arm === a).length);
-    assert.ok(
-      Math.max(...counts) - Math.min(...counts) <= 1,
-      `lanes ${lanes} slot ${s}: ${counts}`,
-    );
-  }
-}
-
-test("slots of the night's cells at 2, 3 and 8 lanes keep every slot's arms within one [wr261204-z1b.1]", () => {
-  for (const lanes of [2, 3, 8]) assertArmBalanced(lanes);
-});
-
-test("slots of the night's cells at 4 lanes keep every slot's arms within one [wr261204-z1b.1]", () => {
-  assertArmBalanced(4);
 });
 
 // ---------- the scheduled cells ----------
@@ -507,12 +524,6 @@ test('scheduledCells gives a kinds group one cell per kind in kinds order, keyed
   // A group without kinds still gives one cell.
   const tap = byPart(groups, 'tap').find((g) => g.link === 'c100' && g.rateHz === 60);
   assert.deepEqual(scheduledCells([tap]), [{ row_key: 'tap', link: 'c100', rate_hz: 60 }]);
-});
-
-test("the night's scheduled cells feed verdict's familyFor without a throw [wr261204-z1b.1]", () => {
-  const family = familyFor(scheduledCells(nightGroups()));
-  assert.ok(Array.isArray(family));
-  assert.ok(family.length > 0);
 });
 
 // ---------- slots and lane rotation ----------
@@ -614,10 +625,10 @@ test('wr261204-y4.2: nextWalk is the first counted walk without a row, null when
   assert.equal(nextWalk(120, new Set(range(119))), 119);
 });
 
-/** The night's crowd cell of `jittery` jittery walkers at 60 Hz in arm `arm`. */
-const crowdCellOf = (jittery, arm = 'W2') =>
+/** The night's crowd cell of `jittery` jittery walkers at `rateHz`. */
+const crowdCellOf = (jittery, rateHz = 60) =>
   nightCells(nightGroups()).find(
-    (c) => c.part === 'crowd' && c.jittery === jittery && c.rateHz === 60 && c.arm === arm,
+    (c) => c.part === 'crowd' && c.jittery === jittery && c.rateHz === rateHz,
   );
 /** Counted rows of cell `cellId`'s walk k, one for each named walker. */
 const walkRows = (cellId, k, walkers, { warmup = false } = {}) =>
@@ -647,9 +658,10 @@ test('a crowd walk with a walker named twice and one missing is not done [wr2612
   assert.deepEqual(doneSet(cell, rows), new Set([1]));
 });
 
-test("a crowd walk's warm-up rows and another cell's rows do not make it done [wr261204-z1d.1]", () => {
+test("a crowd walk's warm-up rows and another cell's rows do not make it done [wr261204-y10.1]", () => {
   const cell = crowdCellOf(1);
-  const other = crowdCellOf(1, 'O');
+  const other = crowdCellOf(1, 30);
+  assert.notEqual(other.cellId, cell.cellId);
   const names = walkerNames(CROWD_HONEST - 1);
   const rows = [
     ...walkRows(cell.cellId, 0, names, { warmup: true }),
@@ -659,8 +671,8 @@ test("a crowd walk's warm-up rows and another cell's rows do not make it done [w
   assert.deepEqual(doneSet(cell, rows), new Set([2]));
 });
 
-test("a walk of a cell that is not a crowd's counts as done with one counted row [wr261204-z1d.1]", () => {
-  const cell = nightCells(nightGroups()).find((c) => c.part === 'press' && c.arm === 'W2');
+test("a walk of a cell that is not a crowd's counts as done with one counted row [wr261204-y10.1]", () => {
+  const cell = nightCells(nightGroups()).find((c) => c.part === 'press');
   const rows = [
     { cell: cell.cellId, walk_k: 0, warmup: false, walker: null },
     { cell: cell.cellId, walk_k: 2, warmup: false, walker: null },
@@ -893,39 +905,89 @@ test("wr261204-y4.2: projectMinutes of the night's press, turn, stall and switch
   near(projectMinutes(groups, 4, TIMINGS), projectMinutes(groups, 1, TIMINGS) / 4, 1e-9, '4 lanes');
 });
 
-test("projectMinutes of the night's press, turn, stall and switch groups on their three arms is 1922 lane-minutes, a quarter of that on 4 lanes [wr261204-z1b.1]", () => {
+test("projectMinutes of the night's press, turn, stall and switch groups on the one build is 640.667 lane-minutes, a quarter of that on 4 lanes [wr261204-y10.1]", () => {
   const groups = firstGroups();
-  near(projectMinutes(groups, 1, TIMINGS), 1922, 0.01, 'night');
-  near(projectMinutes(groups, 4, TIMINGS), 1922 / 4, 0.01, '4 lanes');
+  near(projectMinutes(groups, 1, TIMINGS), 640.667, 0.01, 'night');
+  near(projectMinutes(groups, 4, TIMINGS), 640.667 / 4, 0.01, '4 lanes');
 });
 
-test('projectMinutes counts a group once per arm when it has arms, whatever its variants [wr261204-z1b.1]', () => {
+test('projectMinutes counts each group once, whatever its arms or variants [wr261204-y10.1]', () => {
   const base = { ...stallGroups(nightGroups())[0], walks: 10 };
   const once = (10 * 10.5 + 90) / 60;
   near(
-    projectMinutes([{ ...base, arms: ['O', 'W1', 'W2'], variants: ['P95'] }], 1, TIMINGS),
-    3 * once,
+    projectMinutes([{ ...base, arms: [...OLD_ARMS], variants: ['P95'] }], 1, TIMINGS),
+    once,
     1e-9,
     'three arms',
   );
   near(
     projectMinutes([{ ...base, arms: ['O', 'W1'], variants: ['P75', 'P90', 'P95'] }], 1, TIMINGS),
-    2 * once,
+    once,
     1e-9,
     'two arms',
   );
   const { arms: _arms, ...noArms } = base;
   near(
     projectMinutes([{ ...noArms, variants: ['P75', 'P90', 'P95'] }], 1, TIMINGS),
-    3 * once,
+    once,
     1e-9,
     'no arms',
   );
 });
 
-test('wr261204-y4.2: projectMinutes times a stall group by the stall walk, whatever its protocol', () => {
+// The runner's night: the 90 non-solo groups' cell seconds and the 4 crowd groups', each once.
+const NIGHT_LANE_SECONDS =
+  12 * (50 * 5.5 + 25) + // press
+  12 * (200 * 7 + 25) + // turn
+  10 * (100 * 8.5 + 25) + // stall
+  8 * (20 * 7 + 25) + // switch
+  6 * (50 * 5.5 + 25) + // x2.3
+  6 * (200 * 6 + 25) + // tap
+  12 * (200 * 10 + 25) + // door-walk
+  12 * (64 * 12 + 25) + // door
+  12 * (56 * 25 + 25); // encounter
+const NIGHT_SOLO_SECONDS = 4 * (20 * 6 + 25);
+
+test("projectMinutes of the one-build night is 1513.93 lane-minutes and the crowd's 9.67 minutes, at the runner's timings [wr261204-y10.1]", () => {
+  assert.equal(NIGHT_LANE_SECONDS, 90836);
+  assert.equal(NIGHT_SOLO_SECONDS, 580);
+  const groups = nightGroups();
+  const rest = groups.filter((g) => g.solo !== true);
+  assert.equal(rest.length, 90);
+  near(projectMinutes(rest, 1, RUN_TIMINGS), 1513.9333, 1e-3, 'lane-minutes');
+  near(projectMinutes(rest, 1, RUN_TIMINGS), 4541.8 / 3, 1e-6, 'a third of the three-arm plan');
+  for (const lanes of [1, 3, 8]) {
+    const crowd = byPart(groups, 'crowd');
+    near(projectMinutes(crowd, lanes, RUN_TIMINGS), 9.6667, 1e-3, `crowd at ${lanes}`);
+    near(
+      projectMinutes(groups, lanes, RUN_TIMINGS),
+      NIGHT_LANE_SECONDS / 60 / lanes + NIGHT_SOLO_SECONDS / 60,
+      1e-6,
+      `night at ${lanes}`,
+    );
+  }
+});
+
+test("projectMinutes of an older manifest's groups through planOf is the one-build night's [wr261204-y10.1]", () => {
+  const old = nightGroups().map((g) => ({ ...g, arms: [...OLD_ARMS] }));
+  near(
+    projectMinutes(planModule.planOf(old), 4, RUN_TIMINGS),
+    NIGHT_LANE_SECONDS / 60 / 4 + NIGHT_SOLO_SECONDS / 60,
+    1e-6,
+  );
+});
+
+test('projectMinutes still throws for a night group without a walk time [wr261204-y10.1]', () => {
+  const { encounter: _encounter, ...noEncounter } = RUN_TIMINGS.walkS;
+  assert.throws(
+    () => projectMinutes(nightGroups(), 1, { ...RUN_TIMINGS, walkS: noEncounter }),
+    (err) => err instanceof Error && err.message.includes('encounter'),
+  );
+});
+
+test('projectMinutes times a stall group by the stall walk, whatever its protocol, and a group of two variants once [wr261204-y10.1]', () => {
   const mix = { ...variantGroup(0), walks: 10, variants: ['P75', 'P95'] };
-  near(projectMinutes([mix], 1, TIMINGS), (2 * (10 * 5 + 90)) / 60, 1e-9, 'mix');
+  near(projectMinutes([mix], 1, TIMINGS), (10 * 5 + 90) / 60, 1e-9, 'mix');
   const stall = { ...stallGroups(onP95())[0], walks: 10 };
   assert.equal(stall.protocol, 'turn');
   near(projectMinutes([stall], 1, TIMINGS), (10 * 10.5 + 90) / 60, 1e-9, 'stall');
@@ -935,18 +997,19 @@ test('wr261204-y4.2: projectMinutes times a stall group by the stall walk, whate
 const naming = (word) => (err) => err instanceof Error && err.message.includes(word);
 const BAD_WALK_SECONDS = [undefined, 0, -4, Number.NaN, Number.POSITIVE_INFINITY, null];
 
-test('projectMinutes throws naming the protocol when walkS has no finite positive entry for it [wr261204-z1c.1]', () => {
+test('projectMinutes throws naming the protocol when walkS has no finite positive entry for it, and times the group once when it has [wr261204-y10.1]', () => {
   const doorWalk = byPart(nightGroups(), 'door-walk')[0];
   assert.equal(doorWalk.protocol, 'door-walk');
   for (const bad of BAD_WALK_SECONDS) {
     const timings = { ...TIMINGS, walkS: { ...TIMINGS.walkS, 'door-walk': bad } };
     assert.throws(() => projectMinutes([doorWalk], 1, timings), naming('door-walk'), String(bad));
   }
+  // y10.1: the group counts once.
   const good = { ...TIMINGS, walkS: { ...TIMINGS.walkS, 'door-walk': 6 } };
-  near(projectMinutes([doorWalk], 1, good), (3 * (200 * 6 + 90)) / 60, 1e-9, 'door-walk at 6 s');
+  near(projectMinutes([doorWalk], 1, good), (200 * 6 + 90) / 60, 1e-9, 'door-walk at 6 s');
   near(
     projectMinutes([doorWalk], 1, { ...TIMINGS, walkS: { 'door-walk': 0.001 } }),
-    (3 * (200 * 0.001 + 90)) / 60,
+    (200 * 0.001 + 90) / 60,
     1e-9,
     'door-walk at 0.001 s',
   );
@@ -962,10 +1025,10 @@ test('projectMinutes throws naming the stall key for a stall group without a sta
   assert.ok(Number.isFinite(projectMinutes([stall], 1, TIMINGS)));
 });
 
-test("projectMinutes throws for the night's groups on timings without the new parts' protocols [wr261204-z1c.1]", () => {
+test("projectMinutes throws for the night's groups on timings without the new parts' protocols [wr261204-y10.1]", () => {
   assert.throws(() => projectMinutes(nightGroups(), 1, TIMINGS), Error);
-  // The first 42 groups have every time they need.
-  near(projectMinutes(firstGroups(), 1, TIMINGS), 1922, 0.01, 'first 42');
+  // The first 42 groups have every time they need (y10.1: each group once).
+  near(projectMinutes(firstGroups(), 1, TIMINGS), 640.667, 0.01, 'first 42');
 });
 
 test('cellDeadlineMs throws naming the protocol when walkS has no finite positive entry for it [wr261204-z1c.1]', () => {
@@ -1005,7 +1068,7 @@ test('nightGroups() has the crowd rows crowd:1 and crowd:3 on the local link at 
   );
 });
 
-test('each crowd group is a solo night group on the crowd protocol, 20 walks in the three arms, its jittery count in its row; no other group is solo [wr261204-z1d.3]', () => {
+test('each crowd group is a solo night group on the crowd protocol, 20 walks, no arms, its jittery count in its row; no other group is solo [wr261204-y10.1]', () => {
   const groups = nightGroups();
   const crowd = byPart(groups, 'crowd');
   assert.equal(crowd.length, 4);
@@ -1015,7 +1078,7 @@ test('each crowd group is a solo night group on the crowd protocol, 20 walks in 
     assert.equal(g.protocol, 'crowd', g.id);
     assert.equal(g.solo, true, g.id);
     assert.equal(g.walks, 20, g.id);
-    assert.deepEqual(g.arms, ARM_NAMES, g.id);
+    assert.equal(Object.hasOwn(g, 'arms'), false, g.id);
     assert.deepEqual(g.variants, ['P95'], g.id);
     assert.ok([1, 3].includes(g.jittery), `${g.id}: jittery ${g.jittery}`);
     assert.equal(g.row_key, `crowd:${g.jittery}`, g.id);
@@ -1025,17 +1088,13 @@ test('each crowd group is a solo night group on the crowd protocol, 20 walks in 
   }
 });
 
-test('nightCells gives the crowd 12 solo cells, its two rows at 60 and 30 Hz in each arm [wr261204-z1d.3]', () => {
+test('nightCells gives the crowd 4 solo cells, its two rows at 60 and 30 Hz [wr261204-y10.1]', () => {
   const crowd = nightCells(nightGroups()).filter(isCrowd);
-  assert.equal(crowd.length, 12);
-  for (const arm of ARM_NAMES) {
-    const mine = crowd.filter((c) => c.arm === arm);
-    assert.deepEqual(
-      new Set(mine.map((c) => `${c.row_key}|${c.link}|${c.rateHz}`)),
-      new Set(CROWD_ROWS.flatMap((row) => [60, 30].map((rate) => `${row}|local|${rate}`))),
-      arm,
-    );
-  }
+  assert.equal(crowd.length, 4);
+  assert.deepEqual(
+    new Set(crowd.map((c) => `${c.row_key}|${c.link}|${c.rateHz}`)),
+    new Set(CROWD_ROWS.flatMap((row) => [60, 30].map((rate) => `${row}|local|${rate}`))),
+  );
   for (const c of crowd) assert.equal(c.solo, true, c.cellId);
 });
 
@@ -1048,9 +1107,10 @@ test("the night's scheduled cells hold the crowd's two rows at 60 and 30 Hz on t
   assert.equal(crowd.length, 4);
 });
 
-/** Three solo cells, one per arm in ARMS order, set among 12 non-solo cells after the fifth. */
+/** Three solo cells, in the order a, b, c, set among 12 non-solo cells after the fifth. */
+const SOLO_NAMES = ['a', 'b', 'c'];
 const soloCells = () =>
-  ARM_NAMES.map((arm) => ({ ...variantGroup(99), solo: true, arm, cellId: `solo.${arm}` }));
+  SOLO_NAMES.map((name) => ({ ...variantGroup(99), solo: true, cellId: `solo.${name}` }));
 const withSolos = () => {
   const plain = variantCells(manyGroups(4));
   return { plain, cells: [...plain.slice(0, 5), ...soloCells(), ...plain.slice(5)] };
@@ -1087,21 +1147,21 @@ test('slots packs the non-solo cells as it would without the solo cells [wr26120
   }
 });
 
-test('slots runs the solo cells one after another in their arms order [wr261204-z1d.3]', () => {
+test('slots runs the solo cells one after another in their order [wr261204-y10.1]', () => {
   const { cells } = withSolos();
   for (let lanes = 1; lanes <= 8; lanes += 1) {
     const got = slots(cells, lanes);
     const at = got.flatMap((s, i) => (s.some((c) => c.solo) ? [i] : []));
     assert.deepEqual(at, [at[0], at[0] + 1, at[0] + 2], `lanes ${lanes}`);
     assert.deepEqual(
-      at.map((i) => got[i][0].arm),
-      ARM_NAMES,
+      at.map((i) => got[i][0].cellId),
+      SOLO_NAMES.map((name) => `solo.${name}`),
       `lanes ${lanes}`,
     );
   }
 });
 
-test("slots of the night's cells give the 12 crowd cells 12 solo slots, each group's arms one after another [wr261204-z1d.3]", () => {
+test("slots of the night's cells give the 4 crowd cells 4 solo slots, in nightCells' order, one after another [wr261204-y10.1]", () => {
   const cells = nightCells(nightGroups());
   for (const lanes of [2, 4, 8]) {
     const got = slots(cells, lanes);
@@ -1114,32 +1174,30 @@ test("slots of the night's cells give the 12 crowd cells 12 solo slots, each gro
       `lanes ${lanes}`,
     );
     const solo = got.filter((s) => s.some(isCrowd));
-    assert.equal(solo.length, 12, `lanes ${lanes}`);
+    assert.equal(solo.length, 4, `lanes ${lanes}`);
     for (const s of solo) {
       assert.equal(s.length, 1, `lanes ${lanes}: ${ids(s)}`);
       assert.equal(s[0].lane, 0, `lanes ${lanes}: ${ids(s)}`);
     }
-    // The crowd cells keep nightCells' order: each group's O, W1 and W2 in consecutive slots.
+    // The crowd cells keep nightCells' order, in consecutive slots (they are the night's last).
     const order = got.flatMap((s, i) => (s.some(isCrowd) ? [[i, s[0].cellId]] : []));
     assert.deepEqual(
       order.map(([, id]) => id),
       ids(cells.filter(isCrowd)),
       `lanes ${lanes}`,
     );
-    for (let g = 0; g < 4; g += 1) {
-      const [a, b, c] = order.slice(3 * g, 3 * g + 3).map(([i]) => i);
-      assert.deepEqual([b - a, c - b], [1, 1], `lanes ${lanes} crowd group ${g}`);
-    }
+    const at = order.map(([i]) => i);
+    assert.deepEqual(at, [at[0], at[0] + 1, at[0] + 2, at[0] + 3], `lanes ${lanes}`);
   }
 });
 
 /** Small synthetic timings: a press walk of 4 s, a crowd walk of 12 s, 40 s of setup a cell. */
 const CROWD_TIMINGS = { walkS: { press: 4, crowd: 12 }, setupS: 40 };
-// A press group: 3 arms × (50 × 4 + 40) = 720 s; a crowd group: 3 arms × (20 × 12 + 40) = 840 s.
-const PRESS_S = 720;
-const CROWD_S = 840;
+// A press group once: 50 × 4 + 40 = 240 s; a crowd group once: 20 × 12 + 40 = 280 s.
+const PRESS_S = 240;
+const CROWD_S = 280;
 
-test('projectMinutes divides the non-solo seconds by the lanes and adds the solo seconds whole [wr261204-z1d.3]', () => {
+test('projectMinutes divides the non-solo seconds by the lanes and adds the solo seconds whole, each group once [wr261204-y10.1]', () => {
   const press = byRowKey(nightGroups(), 'press')[0];
   const crowd = crowdGroups()[0];
   for (const lanes of [1, 2, 4, 8]) {
@@ -1152,13 +1210,13 @@ test('projectMinutes divides the non-solo seconds by the lanes and adds the solo
   }
 });
 
-test("projectMinutes of the night's four crowd groups is 12 solo cells whatever the lanes [wr261204-z1d.3]", () => {
+test("projectMinutes of the night's four crowd groups is 4 solo cells whatever the lanes [wr261204-y10.1]", () => {
   for (const lanes of [1, 3, 8]) {
     near(projectMinutes(crowdGroups(), lanes, CROWD_TIMINGS), (4 * CROWD_S) / 60, 1e-9, `${lanes}`);
   }
 });
 
-test("projectMinutes of the whole night adds the crowd's 12 solo cells to the rest's lane share [wr261204-z1d.3]", () => {
+test("projectMinutes of the whole night adds the crowd's 4 solo cells to the rest's lane share [wr261204-y10.1]", () => {
   const timings = {
     walkS: {
       press: 4,
@@ -1182,7 +1240,7 @@ test("projectMinutes of the whole night adds the crowd's 12 solo cells to the re
   );
 });
 
-test('projectMinutes throws naming crowd when walkS has no crowd walk time [wr261204-z1d.3]', () => {
+test('projectMinutes throws naming crowd when walkS has no crowd walk time, and times a crowd group once [wr261204-y10.1]', () => {
   const crowd = crowdGroups()[0];
   assert.throws(
     () => projectMinutes([crowd], 1, { ...CROWD_TIMINGS, walkS: { press: 4 } }),
@@ -1392,149 +1450,202 @@ test('wr261204-y4.5: progressLine pads minutes and lets hours grow', () => {
   assert.match(progressLine({ ...base, elapsedMs: (10 * 60 + 3) * 60000 }), /(^|\D)10:03(\D|$)/);
 });
 
-/** A breaker history from [lane, state, arm] triples. */
-const laneHistory = (...xs) => xs.map(([lane, state, arm]) => ({ lane, arm, state }));
+/** A breaker history from [lane, state, part, solo] entries: `{ lane, part, state, solo }`. */
+const laneHistory = (...xs) =>
+  xs.map(([lane, state, part, solo = false]) => ({ lane, part, state, solo }));
 
-test("wr261204-y4.5: breaker trips on a lane's last three cells failed or stalled, and only that lane", () => {
+test("breaker trips on a lane's last three cells failed or stalled in more than one part, and only that lane [wr261204-y10.1]", () => {
   const h = laneHistory;
   const tripped = h(
-    [0, 'failed', 'O'],
-    [1, 'done', 'O'],
-    [0, 'stalled', 'W1'],
-    [1, 'failed', 'W1'],
-    [0, 'failed', 'W2'],
+    [0, 'failed', 'press'],
+    [1, 'done', 'press'],
+    [0, 'stalled', 'turn'],
+    [1, 'failed', 'turn'],
+    [0, 'failed', 'door'],
   );
   assert.equal(breaker(tripped, 0), true);
   assert.equal(breaker(tripped, 1), false);
   assert.equal(
-    breaker(h([0, 'failed', 'O'], [0, 'done', 'W1'], [0, 'failed', 'W2'], [0, 'failed', 'O']), 0),
+    breaker(
+      h([0, 'failed', 'press'], [0, 'done', 'turn'], [0, 'failed', 'door'], [0, 'failed', 'press']),
+      0,
+    ),
     false,
   );
-  assert.equal(breaker(h([0, 'failed', 'O'], [0, 'stalled', 'W1']), 0), false);
+  assert.equal(breaker(h([0, 'failed', 'press'], [0, 'stalled', 'turn']), 0), false);
   assert.equal(
-    breaker(h([0, 'failed', 'O'], [1, 'failed', 'W1'], [0, 'failed', 'W2'], [1, 'failed', 'O']), 0),
+    breaker(
+      h(
+        [0, 'failed', 'press'],
+        [1, 'failed', 'turn'],
+        [0, 'failed', 'door'],
+        [1, 'failed', 'press'],
+      ),
+      0,
+    ),
     false,
   );
   assert.equal(breaker([], 0), false);
 });
 
-test('breaker does not trip on three failures of one arm in a lane [wr261204-z1b.1]', () => {
+test('breaker does not trip on three failures of one part in a lane [wr261204-y10.1]', () => {
   const h = laneHistory;
-  for (const arm of ARM_NAMES) {
+  for (const part of ['press', 'turn', 'door-walk', 'encounter']) {
     assert.equal(
-      breaker(h([0, 'failed', arm], [0, 'stalled', arm], [0, 'failed', arm]), 0),
+      breaker(h([0, 'failed', part], [0, 'stalled', part], [0, 'failed', part]), 0),
       false,
-      arm,
+      part,
     );
   }
 });
 
-test('breaker trips when a failure of another arm follows three of one arm [wr261204-z1b.1]', () => {
+test('breaker trips when a failure of another part follows three of one part [wr261204-y10.1]', () => {
   const h = laneHistory;
   const three = [
-    [2, 'failed', 'W1'],
-    [2, 'failed', 'W1'],
-    [2, 'failed', 'W1'],
+    [2, 'failed', 'turn'],
+    [2, 'failed', 'turn'],
+    [2, 'failed', 'turn'],
   ];
   assert.equal(breaker(h(...three), 2), false);
-  assert.equal(breaker(h(...three, [2, 'stalled', 'W2']), 2), true);
-  assert.equal(breaker(h(...three, [2, 'failed', 'O']), 2), true);
+  assert.equal(breaker(h(...three, [2, 'stalled', 'door']), 2), true);
+  assert.equal(breaker(h(...three, [2, 'failed', 'press']), 2), true);
 });
 
-test('breaker looks at the arms of only the last three finished cells of the lane [wr261204-z1b.1]', () => {
+test('breaker looks at the parts of only the last three ended cells of the lane [wr261204-y10.1]', () => {
   const h = laneHistory;
-  // An older failure of another arm before three of one arm leaves the last three one arm.
+  // An older failure of another part before three of one part leaves the last three one part.
   assert.equal(
-    breaker(h([0, 'failed', 'W2'], [0, 'failed', 'O'], [0, 'failed', 'O'], [0, 'failed', 'O']), 0),
+    breaker(
+      h(
+        [0, 'failed', 'door'],
+        [0, 'failed', 'press'],
+        [0, 'failed', 'press'],
+        [0, 'failed', 'press'],
+      ),
+      0,
+    ),
     false,
   );
-  // An older done before three failures of three arms does not count.
+  // An older done before three failures of three parts does not count.
   assert.equal(
-    breaker(h([0, 'done', 'O'], [0, 'failed', 'O'], [0, 'failed', 'W1'], [0, 'failed', 'W2']), 0),
+    breaker(
+      h([0, 'done', 'press'], [0, 'failed', 'press'], [0, 'failed', 'turn'], [0, 'failed', 'door']),
+      0,
+    ),
     true,
   );
 });
 
-test('breaker trips on three failures of three arms and of two arms [wr261204-z1b.1]', () => {
+test('breaker trips on three failures of three parts and of two parts [wr261204-y10.1]', () => {
   const h = laneHistory;
-  assert.equal(breaker(h([1, 'failed', 'O'], [1, 'failed', 'W1'], [1, 'failed', 'W2']), 1), true);
-  assert.equal(breaker(h([1, 'failed', 'O'], [1, 'stalled', 'O'], [1, 'failed', 'W1']), 1), true);
-  assert.equal(breaker(h([1, 'stalled', 'W2'], [1, 'failed', 'O'], [1, 'failed', 'O']), 1), true);
-  assert.equal(breaker(h([1, 'failed', 'W1'], [1, 'failed', 'W2'], [1, 'failed', 'W1']), 1), true);
+  assert.equal(
+    breaker(h([1, 'failed', 'press'], [1, 'failed', 'turn'], [1, 'failed', 'door']), 1),
+    true,
+  );
+  assert.equal(
+    breaker(h([1, 'failed', 'press'], [1, 'stalled', 'press'], [1, 'failed', 'turn']), 1),
+    true,
+  );
+  assert.equal(
+    breaker(h([1, 'stalled', 'door'], [1, 'failed', 'press'], [1, 'failed', 'press']), 1),
+    true,
+  );
+  assert.equal(
+    breaker(h([1, 'failed', 'turn'], [1, 'failed', 'door'], [1, 'failed', 'turn']), 1),
+    true,
+  );
 });
 
-test('breaker does not trip with a done among the last three, mixed arms or not [wr261204-z1b.1]', () => {
+test('breaker does not trip with a done among the last three, mixed parts or not [wr261204-y10.1]', () => {
   const h = laneHistory;
   for (const at of [0, 1, 2]) {
     const entries = [
-      [0, 'failed', 'O'],
-      [0, 'failed', 'W1'],
-      [0, 'failed', 'W2'],
+      [0, 'failed', 'press'],
+      [0, 'failed', 'turn'],
+      [0, 'failed', 'door'],
     ];
     entries[at] = [0, 'done', entries[at][2]];
     assert.equal(breaker(h(...entries), 0), false, `done at ${at}`);
   }
 });
 
-test('breaker does not trip on fewer than three entries of the lane [wr261204-z1b.1]', () => {
+test('breaker does not trip on fewer than three entries of the lane [wr261204-y10.1]', () => {
   const h = laneHistory;
-  assert.equal(breaker(h([3, 'failed', 'O'], [3, 'failed', 'W1']), 3), false);
-  assert.equal(breaker(h([3, 'failed', 'O']), 3), false);
+  assert.equal(breaker(h([3, 'failed', 'press'], [3, 'failed', 'turn']), 3), false);
+  assert.equal(breaker(h([3, 'failed', 'press']), 3), false);
   assert.equal(breaker([], 3), false);
 });
 
-test("breaker never counts another lane's entries or arms [wr261204-z1b.1]", () => {
+test("breaker never counts another lane's entries or parts [wr261204-y10.1]", () => {
   const h = laneHistory;
-  // Lane 0 failed three times on arm O; lane 1's failures of other arms sit between them.
-  const oneArmHere = h(
-    [0, 'failed', 'O'],
-    [1, 'failed', 'W1'],
-    [0, 'failed', 'O'],
-    [1, 'failed', 'W2'],
-    [0, 'failed', 'O'],
+  // Lane 0 failed three times on press; lane 1's failures of other parts sit between them.
+  const onePartHere = h(
+    [0, 'failed', 'press'],
+    [1, 'failed', 'turn'],
+    [0, 'failed', 'press'],
+    [1, 'failed', 'door'],
+    [0, 'failed', 'press'],
   );
-  assert.equal(breaker(oneArmHere, 0), false);
-  assert.equal(breaker(oneArmHere, 1), false);
-  // Lane 1's failures of three arms trip lane 1 and not lane 0, whose last cell is done.
+  assert.equal(breaker(onePartHere, 0), false);
+  assert.equal(breaker(onePartHere, 1), false);
+  // Lane 1's failures of three parts trip lane 1 and not lane 0, whose last cell is done.
   const otherLaneFails = h(
-    [1, 'failed', 'O'],
-    [0, 'failed', 'O'],
-    [1, 'failed', 'W1'],
-    [0, 'failed', 'W1'],
-    [1, 'failed', 'W2'],
-    [0, 'done', 'W2'],
+    [1, 'failed', 'press'],
+    [0, 'failed', 'press'],
+    [1, 'failed', 'turn'],
+    [0, 'failed', 'turn'],
+    [1, 'failed', 'door'],
+    [0, 'done', 'door'],
   );
   assert.equal(breaker(otherLaneFails, 1), true);
   assert.equal(breaker(otherLaneFails, 0), false);
 });
 
-/** A breaker history from [lane, state, arm, solo] entries. */
-const soloHistory = (...xs) =>
-  xs.map(([lane, state, arm, solo = false]) => ({ lane, arm, state, solo }));
+test('breaker reads no arm: entries of one part trip nothing whatever arm they carry [wr261204-y10.1]', () => {
+  const armed = [
+    { lane: 0, part: 'press', state: 'failed', solo: false, arm: 'O' },
+    { lane: 0, part: 'press', state: 'failed', solo: false, arm: 'W1' },
+    { lane: 0, part: 'press', state: 'failed', solo: false, arm: 'W2' },
+  ];
+  assert.equal(breaker(armed, 0), false);
+  // The control: the same entries of two parts trip it.
+  assert.equal(breaker([...armed.slice(0, 2), { ...armed[2], part: 'turn' }], 0), true);
+});
 
-test("a solo cell's failures do not trip the breaker of the lane it ran in [wr261204-z1d.3]", () => {
-  const h = soloHistory;
+test("a solo cell's failures do not trip the breaker of the lane it ran in [wr261204-y10.1]", () => {
+  const h = laneHistory;
   assert.equal(
-    breaker(h([0, 'failed', 'O', true], [0, 'failed', 'W1', true], [0, 'failed', 'W2', true]), 0),
+    breaker(
+      h([0, 'failed', 'crowd', true], [0, 'failed', 'press', true], [0, 'failed', 'turn', true]),
+      0,
+    ),
     false,
   );
   // The same three failures of lane cells trip it.
-  assert.equal(breaker(h([0, 'failed', 'O'], [0, 'failed', 'W1'], [0, 'failed', 'W2']), 0), true);
+  assert.equal(
+    breaker(h([0, 'failed', 'crowd'], [0, 'failed', 'press'], [0, 'failed', 'turn']), 0),
+    true,
+  );
 });
 
-test("a solo cell's end is left out of the lane's last three, done or failed [wr261204-z1d.3]", () => {
-  const h = soloHistory;
+test("a solo cell's end is left out of the lane's last three, done or failed [wr261204-y10.1]", () => {
+  const h = laneHistory;
   // A solo done between lane failures does not break the run of three.
   assert.equal(
     breaker(
-      h([0, 'failed', 'O'], [0, 'failed', 'W1'], [0, 'done', 'W2', true], [0, 'failed', 'W2']),
+      h(
+        [0, 'failed', 'press'],
+        [0, 'failed', 'turn'],
+        [0, 'done', 'crowd', true],
+        [0, 'failed', 'door'],
+      ),
       0,
     ),
     true,
   );
   // A solo failure does not make two lane failures three.
   assert.equal(
-    breaker(h([0, 'failed', 'O'], [0, 'failed', 'W1'], [0, 'failed', 'W2', true]), 0),
+    breaker(h([0, 'failed', 'press'], [0, 'failed', 'turn'], [0, 'failed', 'crowd', true]), 0),
     false,
   );
 });

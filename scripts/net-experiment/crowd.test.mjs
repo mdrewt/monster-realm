@@ -20,7 +20,6 @@ import { loadZone, loadZoneMap, pathProblems, pathTiles, RIG, STEP } from './zon
 const HONEST_NAMES = Array.from({ length: 15 }, (_, i) => `w${i}`);
 const ROWS = ['crowd:1', 'crowd:3'];
 const RATES = [60, 30];
-const ARMS = ['O', 'W1', 'W2'];
 
 // ---------- the roster ----------
 
@@ -203,13 +202,13 @@ test('a key trace starts with a keydown at 0 and runs in time order [wr261204-z1
 });
 
 /**
- * The tiles a walker visits when `keys` drive an honest sender of `arm` at `rate_hz`, every call
+ * The tiles a walker visits when `keys` drive an honest sender at `rate_hz`, every call
  * settled as it is sent: a turn steps a walker facing its direction and turns any other, a step
  * moves it, a release does nothing.
  */
-function replayTiles(walk, keys, { arm, rate_hz }) {
+function replayTiles(walk, keys, { rate_hz }) {
   const facing0 = walk.startFacing ?? walk.legs[0].dir;
-  const sender = walkerModule.createHonestSender({ arm, rate_hz, t0: 0, facing: facing0 });
+  const sender = walkerModule.createHonestSender({ rate_hz, t0: 0, facing: facing0 });
   const sends = [];
   const take = (list) => {
     for (const s of list) {
@@ -247,31 +246,27 @@ function replayTiles(walk, keys, { arm, rate_hz }) {
   return tiles;
 }
 
-test("a handmade walk's key trace, replayed through the honest sender, visits exactly its tiles [wr261204-z1d.1]", () => {
+test("a handmade walk's key trace, replayed through the honest sender with no arm, visits exactly its tiles [wr261204-y10.1]", () => {
   for (const walk of HANDMADE) {
-    for (const arm of ARMS) {
-      for (const rate_hz of RATES) {
-        assert.deepEqual(
-          replayTiles(walk, keyTrace(walk), { arm, rate_hz }),
-          pathTiles(walk),
-          `${JSON.stringify(walk.legs)} from ${walk.startFacing} ${arm} ${rate_hz} Hz`,
-        );
-      }
+    for (const rate_hz of RATES) {
+      assert.deepEqual(
+        replayTiles(walk, keyTrace(walk), { rate_hz }),
+        pathTiles(walk),
+        `${JSON.stringify(walk.legs)} from ${walk.startFacing} ${rate_hz} Hz`,
+      );
     }
   }
 });
 
-test("every crowd walker's keys, replayed through the honest sender, visit exactly its path [wr261204-z1d.1]", () => {
+test("every crowd walker's keys, replayed through the honest sender with no arm, visit exactly its path [wr261204-y10.1]", () => {
   for (const row_key of ROWS) {
     for (const rate_hz of RATES) {
       for (const { walker, walk, keys } of crowdWalks({ row_key, rate_hz, k: 0 })) {
-        for (const arm of ARMS) {
-          assert.deepEqual(
-            replayTiles(walk, keys, { arm, rate_hz }),
-            pathTiles(walk),
-            `${row_key} ${rate_hz} Hz ${walker} ${arm}`,
-          );
-        }
+        assert.deepEqual(
+          replayTiles(walk, keys, { rate_hz }),
+          pathTiles(walk),
+          `${row_key} ${rate_hz} Hz ${walker}`,
+        );
       }
     }
   }
@@ -522,7 +517,7 @@ test("a hostile line's sends are its accepted, refused, internal and unanswered 
 
 // ---------- the dry run's crowd checks ----------
 
-const DRY_CELL = 'night.crowd.local.60.p1.tuning.nostall.j1.W2';
+const DRY_CELL = 'night.crowd.local.60.p1.tuning.nostall.j1';
 
 /** A whole crowd cell of 1 jittery walker with two counted walks: every check passes. */
 function dryFixture() {
