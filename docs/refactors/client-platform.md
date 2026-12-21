@@ -218,8 +218,8 @@ this per verb, for example a bridge for the file save and its own handler for li
 
 - Whether `blur`, `visibilitychange` and `pagehide` fire in each shell's webview when its window
   is minimised, hidden or loses the focus. (On Windows the Steam overlay opening fires none of them
-  in Electron, and in Tauri's WebView2 `blur` alone, with `focus` when it closes:
-  `docs/local-play.md` section 2.)
+  in Electron; in Tauri's WebView2, measured only with the overlay surface the probe adds, it fires
+  `blur` alone, with `focus` when it closes: `docs/local-play.md` section 2.)
 - Whether a blob download and `window.open` behave in Electron and in each Tauri webview when the
   shell handles them; whether Web Storage persists across launches under Tauri's origin.
 - How a Tauri initialization script reaches `invoke` without turning on `withGlobalTauri`, which

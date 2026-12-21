@@ -208,7 +208,7 @@ a third time. "Opened" and "closed" are the mean difference per colour channel (
 the first capture and the second, and the first and the third. With no overlay drawn both are 0.03
 to 0.20 (the game's own animation); after an overlay has been open and closed, "closed" is 0.05 to
 1.06; 0 is a window whose picture did not change at all. With the overlay drawn "opened" is 53 to
-59, but Steam's own desktop window in front of the probe gives 52 to 57 too, so a second figure
+59, but Steam's own desktop window in front of the probe gives 51.9 to 56.7, so a second figure
 decides: how far the second capture is from a capture of the drawn overlay that was read by eye
 (e01's for Electron, t04's for Tauri). The rows counted as drawn are at most 11.05 from it; the two
 empty windows (e08, e15) are 20.7 and 20.4 from it, and every other row is 28.2 or more. Read by
@@ -238,8 +238,8 @@ main process before the window exists unless the row says otherwise.
 | e10 | The call left out; both switches | Main process | 58.03 | 1.06 (Shift+Tab) | Draws, opens and closes |
 | e11 | As e01 | Main process | 58.03 | 0.13 (Shift+Tab) | Draws, opens and closes |
 | e12 | As e02 | Main process | 0.14 | 0.19 | No overlay |
-| e13 | As e06 | Main process | 58.02 | 0.52 (Shift+Tab) | Draws; the page saw the same events as in e06 |
-| e14 | As e07 | Main process | 58.02 | 0.51 (click) | Draws; the page saw the same events as in e07 |
+| e13 | As e06 | Main process | 58.02 | 0.52 (Shift+Tab) | Draws; until the window closed the page saw the same events as in e06 |
+| e14 | As e07 | Main process | 58.02 | 0.51 (click) | Draws; until the window closed the page saw the same events as in e07 |
 | e15 | The call left out, Steam not initialised; `--in-process-gpu` alone | Nothing | 0 | 0 | The window is empty |
 | e16 | The call left out; `--disable-gpu-sandbox` alone | Electron's GPU process | 0.14 | 0.18 | No overlay |
 | e17 | The call left out; `--disable-gpu-sandbox --disable-direct-composition` | GPU process | 0.14 | 0.14 | No overlay |
@@ -352,9 +352,9 @@ arrow's `keyup`. An overlay opened through the API was not measured this way.
 - Electron (e06 and e07, again in e13 and e14): the page receives `keydown` for the arrow and for
   Shift and then nothing while the overlay is open: no `blur`, and the next events it receives
   report `document.hasFocus()` true. Closed with Shift+Tab, the page then receives the `keyup` of
-  that second Tab and Shift; closed with a click, it receives nothing, and is left with the arrow
-  and Shift held. `steamworks.js` 0.4.0 has no callback for the overlay opening (its
-  `SteamCallback` enum has ten members, none of them the overlay's).
+  that second Tab and Shift; closed with a click, it receives nothing until the window itself
+  closes, and is left with the arrow and Shift held. `steamworks.js` 0.4.0 has no callback for the
+  overlay opening (its `SteamCallback` enum has ten members, none of them the overlay's).
 - Tauri with the surface (t25): the page receives `keydown` for the arrow, Shift and Tab, then
   `blur` when the overlay opens, `focus` when it closes, and then the `keyup` of the second Tab and
   Shift. The Rust process receives `GameOverlayActivated` at both.
@@ -2075,9 +2075,9 @@ session.
 
 _What changed between starts._ The files on the host are the last versions, and each option is off
 unless a row names it. The Tauri binary gained the Direct3D surface before t20. Both probes gained
-the page's event report, and the script the held key, before e05 and t25. From e08 and t26 on the
-script asks the window to close before it stops the processes, and each Electron start has a
-user-data directory of its own; e01 to e07 shared one and were stopped by ending the process.
+the page's event report, and the script the held key, before e05 and t25. In e08 to e18 and t26 to
+t29 the script asks the window to close before it stops the processes, and each Electron start has
+a user-data directory of its own; e01 to e07 shared one and were stopped by ending the process.
 Docker Desktop ran on the host during e01 to e04 and from t01 to the Shift+Tab start of t12, and
 during no later start: the script lists a start's processes by parent process id, Windows had given
 that start's shell an id that Docker Desktop's processes still named as their parent, and the script
