@@ -132,10 +132,12 @@ heaviest criteria and loses on size.
   Firefox 151 (no WebGL2 context in headless mode). That is one boot and join per engine with
   software rendering, not the e2e suite, and the WebKit build is Playwright's, not WebKitGTK as a
   distribution ships it.
-- _Page global before module scripts._ Electron: measured (below). Tauri: documented, not run
+- _Page global before module scripts._ Electron: measured (below). Tauri: documented
   (`WebviewBuilder::initialization_script` adds a script "run after the global object has been
   created, but before the HTML document has been parsed and before any other script included by
-  the HTML document is run", on every top-level navigation). Launcher: it serves
+  the HTML document is run", on every top-level navigation); the overlay probe's initialization
+  script set the global and the page held that document eight seconds after loading, but its order
+  against the page's own scripts was not checked. Launcher: it serves
   `/shell-config.js` itself, the browser build's own delivery.
 - _Starts and stops a child server._ Electron and Tauri both spawn a native child and must kill it
   on quit; neither documents what happens to the child when the shell is killed. The launcher
@@ -172,9 +174,9 @@ under this shell the preload is the only source of the document, whatever answer
 With `contextIsolation: false` a preload that assigns the global directly has the same timing and
 an ordinary writable property; the isolated form is the one to use.
 
-**What the choice rested on.** The judge named the Steam overlay over an Electron window on Windows
-as the one unknown that turns the result: without an overlay Electron scores 44, level with the
-launcher and one above Tauri. The overlay is measured below: it draws over the Electron window.
+**The unknown the judge named.** The Steam overlay over an Electron window on Windows turns the
+result: without an overlay Electron scores 44, level with the launcher and one above Tauri. It is
+measured below: the overlay draws over the Electron window.
 
 ### The Steam overlay over each shell's window
 
@@ -182,12 +184,13 @@ Measured on 2026-12-21 on the Windows host of the machine in section 7, under a 
 client, with app id 480 (Spacewar, Valve's development app) in each probe's `steam_appid.txt`. Each
 probe loads the same client bundle, unchanged, from a custom protocol, and its page joins a live
 server and draws the player's character. The probes, the method and the machine are in section 7
-("Overlay probes").
+("Overlay probes"). Everything here is Windows: no other system was measured for either shell.
 
-| Shell | Overlay draws over the game window | Opens with Shift+Tab | Takes clicks, closes with Shift+Tab | What the shell must do |
-| --- | --- | --- | --- | --- |
-| Electron | Yes, at the first attempt | Yes | Yes | Call the binding's `electronEnableSteamOverlay()` before the app is ready |
-| Tauri (WebView2) | Yes, into a Direct3D surface the Tauri process owns; with WebView2 arguments alone it draws only when asked through the API and then takes no input | Only when the page reports the keys to the shell, which asks Steam to open it | Yes, with that surface | Keep a transparent Direct3D window of its own over the page, open the overlay itself, and move keyboard focus to that window while the overlay is open |
+| Shell | Overlay draws over the game window | Opens with Shift+Tab | Takes a click, closes with Shift+Tab | Is the page told the overlay opened | What the shell must do |
+| --- | --- | --- | --- | --- | --- |
+| Electron | Yes, at the first attempt (e01) | Yes | Yes (e04, e01) | No: no `blur`, and the binding has no callback for it | Call the binding's `electronEnableSteamOverlay()` before the app is ready |
+| Tauri, WebView2 arguments alone | Only when the shell asks Steam through the API; it then takes neither the click nor Shift+Tab | No | No | Not measured | No argument set tried gives a working overlay |
+| Tauri, with a Direct3D surface the Tauri process owns | Yes (t21, t22, t25) | Only when the page reports the keys to the shell, which asks Steam to open it | Yes (t22, t21) | Yes: `blur`, and the shell gets `GameOverlayActivated` | Keep a transparent Direct3D window of its own over the page, open the overlay itself, and move the keyboard focus to that window while the overlay is open |
 
 Versions:
 
@@ -199,21 +202,25 @@ Versions:
 Both ran with app id 480 under Steam client package 1797451042 (`GameOverlayRenderer64.dll`
 11.34.72.15) on Windows 11 Pro build 26300.
 
-**How an attempt reads.** The script captures the shell's window, asks for the overlay, captures
-again, closes the overlay and captures a third time. "Opened" and "closed" are the mean difference
-per colour channel (0 to 255) between the first capture and the second, and the first and the
-third. Without an overlay the game's own animation gives 0.03 to 1.03; with the overlay drawn the
-figure is 53 to 59. "Attached to" is the process Steam started its overlay interface for
-(`gameoverlayui64.exe -pid <pid>`). The captures of e01, t03, t04, t09 (API), t10, t12 (API),
-t13 (API), t20 and t21 were also read by eye. Those of e01, t04, t12 and t21 show Steam's overlay
-panels over the dimmed game; those of t09 and t13 show Steam's own desktop window in front of the
-probe, which is what their figures above 50 measure. Every second capture counted as the overlay
-drawn differs by at most 11.05 from one read by eye (e01's for Electron, t04's for Tauri), and
-every other second capture by 28.2 or more.
+**How an attempt reads.** Each row of the two tables below is one start of the shell. The script
+captures the shell's window, asks for the overlay, captures again, closes the overlay and captures
+a third time. "Opened" and "closed" are the mean difference per colour channel (0 to 255) between
+the first capture and the second, and the first and the third. With no overlay drawn both are 0.03
+to 0.20 (the game's own animation); after an overlay has been open and closed, "closed" is 0.05 to
+1.06; 0 is a window whose picture did not change at all. With the overlay drawn "opened" is 53 to
+59, but Steam's own desktop window in front of the probe gives 52 to 57 too, so a second figure
+decides: how far the second capture is from a capture of the drawn overlay that was read by eye
+(e01's for Electron, t04's for Tauri). The rows counted as drawn are at most 11.05 from it and every
+other row is 20.44 or more. Read by eye: e01, t04, t12 (API) and t21 show Steam's overlay panels
+over the dimmed game; t03 and t20 show the game alone; t10 shows the game, still; e08 shows an
+empty window; t09 (API) and t13 (API) show Steam's desktop window. "Attached to" is the process
+Steam started its overlay interface for (`gameoverlayui64.exe -pid <pid>`). It does not show that
+the overlay can draw: the same configuration gave "nothing" in one start and a process in another
+(e02 and e12; t01 and t26). The ids t17 to t19 were not used.
 
 **Electron.** The window has lpw-11's flags (`contextIsolation: true`, `sandbox: true`,
 `nodeIntegration: false`, `webSecurity: true`, `webviewTag: false`); Steam is initialised in the
-main process before the window exists.
+main process before the window exists unless the row says otherwise.
 
 | Attempt | What differed | Attached to | Opened | Closed | Result |
 | --- | --- | --- | --- | --- | --- |
@@ -224,107 +231,133 @@ main process before the window exists.
 | e05 | As e01 with the right arrow held; keyboard focus on the window's menu bar | Main process | 58.01 | 0.11 (Shift+Tab) | Draws; the page saw no arrow key |
 | e06 | As e05 with keyboard focus in the page | Main process | 58.01 | 0.51 (Shift+Tab) | Draws; held-key result below |
 | e07 | As e06, closed by a click | Main process | 58.02 | 0.50 (click) | Draws; held-key result below |
+| e08 | The call left out; `--in-process-gpu` alone | Main process | 0 | 0 | No overlay; the window is empty |
+| e09 | The call left out; `--disable-direct-composition` alone | Main process | 0.14 | 0.18 | No overlay |
+| e10 | The call left out; both switches | Main process | 58.03 | 1.06 (Shift+Tab) | Draws, opens and closes |
+| e11 | As e01 | Main process | 58.03 | 0.13 (Shift+Tab) | Draws, opens and closes |
+| e12 | As e02 | Main process | 0.14 | 0.19 | No overlay |
+| e13 | As e06 | Main process | 58.02 | 0.52 (Shift+Tab) | Draws; the page saw the same events as in e06 |
+| e14 | As e07 | Main process | 58.02 | 0.51 (click) | Draws; the page saw the same events as in e07 |
+| e15 | The call left out, Steam not initialised; `--in-process-gpu` alone | Nothing | 0 | 0 | The window is empty |
 
 `electronEnableSteamOverlay()` appends the Chromium switches `--in-process-gpu` and
-`--disable-direct-composition` and, unless called with `true`, invalidates each window 60 times a
-second. With the call, Steam's overlay module (`GameOverlayRenderer64.dll`) and Direct3D are in one
-process, the main process, which also owns the window. Without it (e02) Direct3D is in a separate
-GPU process that does not hold the module, and Steam starts no overlay interface. The game repaints
-every frame itself, so the invalidation is not what makes the overlay draw (e03).
+`--disable-direct-composition` and, unless called with `true`, invalidates 60 times a second each
+window that is not already painting. The two switches without the call give the same overlay
+(e10), and neither alone does. With the call or both switches, Steam's overlay module
+(`GameOverlayRenderer64.dll`) and Direct3D are in one process, the main process, which also owns
+the window. Without `--in-process-gpu` (e02, e09, e12) Direct3D is in a separate GPU process that
+does not hold the module. With `--in-process-gpu` alone the window is empty, with or without Steam
+(e08, e15), while the page still runs 145 animation frames a second. In e03 the overlay drew with
+the invalidation off; the game was repainting every frame.
 
 **Tauri.** Steam is initialised in the Rust process before the window exists unless the row says
 otherwise. "API" means the Rust process asks Steam to open the overlay
-(`Friends::activate_game_overlay("Friends")`) and no key is sent.
+(`Friends::activate_game_overlay("Friends")`) and no key is sent to open it.
 
 | Attempt | What differed | Asked by | Attached to | Opened | Closed | Result |
 | --- | --- | --- | --- | --- | --- | --- |
 | t01 | Nothing: no WebView2 argument | Shift+Tab | Nothing | 0.13 | 0.12 | No overlay |
 | t02 | `--in-process-gpu --disable-direct-composition` | Shift+Tab | WebView2 browser process | 0.13 | 0.19 | No overlay |
 | t03 | As t02, after a click in the page | Shift+Tab | WebView2 browser process | 0.11 | 0.20 | No overlay |
-| t04 | As t02 | API | WebView2 browser process | 59.09 | 59.09 (Shift+Tab) | Draws; Shift+Tab does not close it |
-| t05 | As t02 | API | WebView2 browser process | 59.09 | 59.10 (click) | Draws; a click on "Back to Game" does not close it |
-| t06 | As t02 | API | WebView2 browser process | 59.08 | 59.08 (a click on the overlay, then Shift+Tab) | Draws; does not close |
+| t04 | As t02 | API | WebView2 browser process | 59.09 | 59.09 (Shift+Tab) | Draws; still open after Shift+Tab |
+| t05 | As t02 | API | WebView2 browser process | 59.09 | 59.10 (click) | Draws; still open after a click on "Back to Game" |
+| t06 | As t02 | API | WebView2 browser process | 59.08 | 59.08 (a click on the dimmed game, then Shift+Tab) | Draws; still open |
 | t07 keys | `--disable-gpu-sandbox --disable-direct-composition`, after a click in the page | Shift+Tab | WebView2 GPU process | 0.16 | 0.17 | No overlay |
-| t07 API | The same arguments | API | WebView2 GPU process | 59.11 | 59.11 (click) | Draws; does not close |
+| t07 API | The same arguments | API | WebView2 GPU process | 59.11 | 59.11 (click) | Draws; still open after the click |
 | t08 keys | `--in-process-gpu` alone, after a click in the page | Shift+Tab | WebView2 browser process | 0.15 | 0.08 | No overlay |
-| t08 API | The same argument | API | WebView2 browser process | 59.15 | 59.15 (click) | Draws; does not close |
+| t08 API | The same argument | API | WebView2 browser process | 59.15 | 59.15 (click) | Draws; still open after the click |
 | t09 keys | `--disable-direct-composition` alone, after a click in the page | Shift+Tab | Tauri process | 0.16 | 0.18 | No overlay |
 | t09 API | The same argument | API | Tauri process | 56.56 | 52.03 (click) | No overlay: Steam's own desktop window comes to the front |
-| t10 | As t02, with the WebView2 window made a top-level window (below) | Shift+Tab | WebView2 browser process | 0 | 0 | Steam reports the overlay open; the window shows a still frame and no overlay |
+| t10 | As t02, with the WebView2 window made a top-level window (below) | Shift+Tab | WebView2 browser process | 0 | 0 | Steam reports the overlay open; the captures show the game, unchanging, and no overlay |
 | t11 keys | Hardware acceleration off: `--disable-gpu --in-process-gpu`, after a click in the page | Shift+Tab | WebView2 browser process | 0.15 | 0.11 | No overlay |
 | t11 API | The same arguments | API | WebView2 browser process | 0.13 | 0.13 (click) | Steam reports the overlay open; nothing is drawn |
 | t12 keys | As t02 in a transparent window without decorations, after a click in the page | Shift+Tab | WebView2 browser process | 0.18 | 0.18 | No overlay |
-| t12 API | The same | API | WebView2 browser process | 58.29 | 58.28 (click) | Draws; does not close |
+| t12 API | The same | API | WebView2 browser process | 58.29 | 58.28 (click) | Draws; still open after the click |
 | t13 keys | As t02 with Steam initialised after the window, after a click in the page | Shift+Tab | Tauri process | 0.15 | 0.19 | No overlay |
 | t13 API | The same | API | Tauri process | 51.89 | 56.65 (click) | No overlay: Steam's own desktop window comes to the front |
-| t14 | `--in-process-gpu` alone, with the WebView2 window made top-level | Shift+Tab | WebView2 browser process | 0 | 0 | Steam reports the overlay open; still frame, no overlay |
-| t15 | As t10 | API | WebView2 browser process | 0 | 0 (click) | Steam reports the overlay open; still frame, no overlay |
-| t16 | As t10, the detached window resized by 16 pixels and back | Shift+Tab | WebView2 browser process | 0 | 0 | Not reported open; still frame |
+| t14 | `--in-process-gpu` alone, with the WebView2 window made top-level | Shift+Tab | WebView2 browser process | 0 | 0 | Steam reports the overlay open; unchanging captures, no overlay |
+| t15 | As t10 | API | WebView2 browser process | 0 | 0 (click) | Steam reports the overlay open; unchanging captures, no overlay |
+| t16 | As t10, the detached window resized by 16 pixels and back | Shift+Tab | WebView2 browser process | 0 | 0 | Not reported open; unchanging captures |
 | t20 | No WebView2 argument; an opaque Direct3D child window of the shell's window, above the page | Shift+Tab | Tauri process | 0.13 | 0.19 | No overlay; the child window is not visible: the page is drawn over it |
 | t21 | No WebView2 argument; the transparent surface (below); the page reports Shift+Tab | Shift+Tab, relayed by the page | Tauri process | 53.41 | 0.30 (Shift+Tab) | The overlay draws, opens and closes |
 | t22 | As t21 | Shift+Tab, relayed by the page | Tauri process | 53.46 | 0.38 (click) | Draws, takes the click, and a second Shift+Tab opens it again (53.46) |
 | t23 | As t21 without the page's report | Shift+Tab | Tauri process | 0.17 | 0.17 | No overlay |
-| t24 | No WebView2 argument; a Direct3D child window that is 1 by 1 pixel until Steam reports the overlay open; the page reports Shift+Tab | Shift+Tab, relayed by the page | Tauri process | 0.03 | 0.11 | Steam reports the overlay open and closed, twice; nothing is visible |
+| t24 | No WebView2 argument; a Direct3D child window that is 1 by 1 pixel until Steam reports the overlay open; the page reports Shift+Tab | Shift+Tab, relayed by the page | Tauri process | 0.03 | 0.11 | Steam reports the overlay open and closed, twice (the second opening from Steam's own Shift+Tab, the keyboard focus still on the child window); nothing is visible |
 | t25 | As t21 with the right arrow held | Shift+Tab, relayed by the page | Tauri process | 53.41 | 0.38 (Shift+Tab) | Draws; held-key result below |
+| t26 | As t01 | API | Tauri process | 56.12 | 51.95 (click) | No overlay: Steam's own desktop window comes to the front |
+| t27 | `--disable-gpu-sandbox` alone | API | WebView2 GPU process | 59.12 | 59.12 (click) | Draws; still open after the click |
+| t28 | As t23 | Shift+Tab | Tauri process | 0.15 | 0.17 | No overlay |
+| t29 | `--disable-gpu-sandbox` alone, after a click in the page | Shift+Tab | WebView2 GPU process | 0.16 | 0.17 | No overlay |
 
 What the rows show:
 
 - **Where the overlay can draw.** Steam's overlay module is loaded in the process that initialises
   Steamworks and in two of the processes that one starts afterwards, the WebView2 browser process
   and one utility process (t13: no WebView2 process holds it when Steam is initialised after the
-  window), but not in a renderer or a sandboxed GPU process. The
-  page is presented by `msedgewebview2.exe`, never by the Tauri process. With Direct3D in a
-  WebView2 process that holds the module (the browser process under `--in-process-gpu`, or the GPU
-  process under `--disable-gpu-sandbox`), the overlay draws over the page when the API asks for
-  it. `--disable-direct-composition` is not needed for that (t08) and does nothing alone (t09).
-  With hardware acceleration off there is nothing for it to draw into (t11).
-- **Why WebView2 arguments are not enough.** In every such row the overlay ignores Shift+Tab, and
-  once open it ignores Shift+Tab and a click on its own close button, so it stays open until the
-  shell exits. `Utils::is_overlay_enabled()` in the Rust process stays false throughout. The window
-  in front belongs to the Tauri process and the overlay is drawing in another one. Making the
-  WebView2 window a top-level window that the WebView2 browser process owns (t10, t14: the script
-  reparents the `Chrome_WidgetWin_1` window with `SetParent`) is consistent with that being the
-  cause: Steam then reports the overlay open on Shift+Tab, but the page stops repainting, and the
-  route depends on WebView2's internal window tree.
-- **The route that works.** The Tauri process owns a second window over the page's client area: a
+  window), but not in a renderer or a sandboxed GPU process. The page is presented by
+  `msedgewebview2.exe`, never by the Tauri process. With Direct3D in a WebView2 process that holds
+  the module (the browser process under `--in-process-gpu`, or the GPU process under
+  `--disable-gpu-sandbox`), the overlay draws over the page when the API asks for it.
+  `--disable-direct-composition` is not needed for that (t08, t27), and alone it does not make the
+  overlay draw (t09). With hardware acceleration off Steam reports the overlay open and nothing is
+  drawn (t11).
+- **WebView2 arguments alone.** Six argument sets were tried: the two switches Electron needs, each
+  of them alone, `--disable-gpu-sandbox` with and without `--disable-direct-composition`, and
+  hardware acceleration off. Under none of them does Shift+Tab open the overlay. Opened through the
+  API, it was still open at the third capture after Shift+Tab (t04, t06) and after a click on its
+  "Back to Game" button (t05, t07, t08, t12, t27), the click that closes it in Electron (e04) and
+  on the surface (t22); no other input was tried on it. `Utils::is_overlay_enabled()` in the Rust
+  process stays false throughout. The window in front belongs to the Tauri process while the
+  overlay draws in a WebView2 process; whether that is why it reads no input is not established.
+  One observation fits it: with the WebView2 window detached into a top-level window (t10, t14: the
+  script calls `SetParent` on the `Chrome_WidgetWin_1` window, which the browser process created,
+  and makes the shell's window its owner), Steam reports the overlay open on Shift+Tab. The
+  captures of those starts do not change at all afterwards, so no overlay is seen, and the route
+  depends on WebView2's internal window tree.
+- **The one route found.** The Tauri process owns a second window over the page's client area: a
   `WS_POPUP` window owned by the shell's window, with the extended styles `WS_EX_LAYERED`,
   `WS_EX_TRANSPARENT` and `WS_EX_NOACTIVATE`, `SetLayeredWindowAttributes` at alpha 255 and
   `DwmExtendFrameIntoClientArea` with margins of -1; and on it a Direct3D 11 swap chain
   (`DXGI_FORMAT_B8G8R8A8_UNORM`, one buffer, `DXGI_SWAP_EFFECT_DISCARD`) that a thread clears to
-  transparent and presents every vertical sync. The page shows through it, and the page's frame
-  rate is unchanged (144 or 145 animation frames a second without it, 145 with it). Steam attaches its
-  overlay to the Tauri process and `is_overlay_enabled()` is true within two seconds. Steam's own
-  Shift+Tab does not fire while the page holds the keyboard (t23), so the page's `keydown` listener
-  reports Shift+Tab to the shell, which calls `activate_game_overlay`. On
-  `GameOverlayActivated { active: true }` the shell removes `WS_EX_TRANSPARENT` and
-  `WS_EX_NOACTIVATE` from the surface and gives it the foreground and the keyboard focus; the
-  overlay then takes clicks and closes on Shift+Tab. On `active: false` the shell restores the two
-  styles and gives the foreground back to its own window, and the page has the keyboard again
-  (t22). A child window cannot be that surface: WebView2 draws over it (t20, t24).
+  transparent and presents every vertical sync. The page shows through it and still runs 145
+  animation frames a second. Steam attaches its overlay to the Tauri process and
+  `is_overlay_enabled()` is true at its first reading, two seconds after Steam is initialised.
+  Steam's own Shift+Tab does not open the overlay while the page holds the keyboard (t23, t28), so
+  the page's `keydown` listener reports Shift+Tab to the shell, which calls
+  `activate_game_overlay`. On `GameOverlayActivated { active: true }` the shell removes
+  `WS_EX_TRANSPARENT` and `WS_EX_NOACTIVATE` from the surface and gives it the foreground and the
+  keyboard focus; the overlay then takes the click and closes on Shift+Tab. On `active: false` the
+  shell restores the two styles and gives the foreground back to its own window, and the page has
+  the keyboard again (t22). A child window is not such a surface: the page is drawn over it (t20,
+  t24).
 - **What the probe's surface leaves open.** It is sized once and does not follow the shell's window
-  when it moves or resizes; the shell's title bar is drawn inactive while the overlay is open; and
-  nothing was measured of what the second swap chain costs, of Steam's notifications while the
-  overlay is closed, or of the surface on a display that is not at 100% scaling.
+  when it moves or resizes, and the shell's title bar is drawn inactive while the overlay is open.
+  Beyond the page's frame rate, what the second swap chain costs was not measured.
 
 **What the page sees when the overlay opens.** The right arrow is pressed, the overlay is opened
 with Shift+Tab, the arrow is released while it is open, and the overlay is closed. Neither shell's
-page receives `visibilitychange` or `pagehide`, and neither receives the arrow's `keyup`.
+page receives `visibilitychange` or `pagehide` while the overlay is open, and neither receives the
+arrow's `keyup`. An overlay opened through the API was not measured this way.
 
-- Electron (e06, e07): the page receives `keydown` for the arrow and for Shift and then nothing
-  while the overlay is open: no `blur`, and the next events it receives report
-  `document.hasFocus()` true. Closed with Shift+Tab, the page then receives `keyup` for Tab and
-  Shift; closed with a click, it receives nothing, and is left with the arrow and Shift held.
-  `steamworks.js` 0.4.0 has no callback for the overlay opening (its `SteamCallback` enum has ten
-  members, none of them the overlay's).
+- Electron (e06 and e07, again in e13 and e14): the page receives `keydown` for the arrow and for
+  Shift and then nothing while the overlay is open: no `blur`, and the next events it receives
+  report `document.hasFocus()` true. Closed with Shift+Tab, the page then receives the `keyup` of
+  that second Tab and Shift; closed with a click, it receives nothing, and is left with the arrow
+  and Shift held. `steamworks.js` 0.4.0 has no callback for the overlay opening (its
+  `SteamCallback` enum has ten members, none of them the overlay's).
 - Tauri with the surface (t25): the page receives `keydown` for the arrow, Shift and Tab, then
-  `blur` when the overlay opens, `focus` when it closes, and then `keyup` for Tab and Shift. The
-  Rust process receives `GameOverlayActivated` at both.
+  `blur` when the overlay opens, `focus` when it closes, and then the `keyup` of the second Tab and
+  Shift. The Rust process receives `GameOverlayActivated` at both.
 
-**Not measured.** Either probe started from the Steam library (both were started outside Steam,
-beside a `steam_appid.txt`); a packaged build; Steam Input; an overlay notification; what
-`--in-process-gpu` costs Electron in frame time or when the GPU code crashes; fullscreen; a second
-display or a scaling other than 100%; a GPU from another vendor; and macOS, Linux and the Steam
-Deck, where Tauri renders in WebKit.
+**Not measured.** A physical keyboard, mouse or controller: every key and click was synthesized
+with `SendInput`, and a held key was one key-down with no repeats. Either probe started from the
+Steam library (both were started outside Steam, beside a `steam_appid.txt`); a packaged build;
+Steam Input; an overlay notification; what `--in-process-gpu` costs Electron in frame time or when
+the GPU code crashes; fullscreen; a second display or a scaling other than 100%; a GPU from another
+vendor; a WebView2 hosting mode other than the windowed one `wry` uses; and macOS, Linux and the
+Steam Deck for either shell (Tauri renders in WebKit there). Most rows are one start: e01's
+configuration ran five more times (e04 to e07, e11), and e02, e06, e07 and t23 were each repeated
+once (e12, e13, e14, t28).
 
 ## 3. Sign-in
 
@@ -1993,8 +2026,8 @@ differ by port and share a site, and nothing was run over TLS, in Firefox or in 
 
 **Overlay probes (section 2).** Measured on 2026-12-21 on the same machine's Windows host: Windows
 11 Pro build 26300, an NVIDIA GeForce RTX 5080 (driver 32.0.16.1714), one display of 3440 by 1440
-at 144 Hz and 100% scaling, Node 24.22.3 and rustc 1.99.0. The run drove it from WSL2 through
-`powershell.exe`. It started the Steam client (`steam.exe -silent`), which signed in from its saved
+at 144 Hz and 100% scaling, Node 24.22.3 and rustc 1.99.0, driven from WSL2 through
+`powershell.exe`. The Steam client, started with `steam.exe -silent`, signs in from its saved
 login. Both probes and the scripts are in `C:\dev\mr-overlay-probe` on that host; none of them is
 in this repository.
 
@@ -2003,20 +2036,21 @@ copied unchanged. The page joins `spacetimedb-standalone` 2.16.1 running in WSL2
 `127.0.0.1:3961`, which Windows reaches on the same address, with the module built at the same
 commit with `--features open_join` and published over the HTTP API as in the commands above. In
 both shells the page drew the player's own character on a canvas of 1280 by 720 and ran 144 or
-145 animation frames a second.
+145 animation frames a second. The page's WebGL renderer, read in e08 to e15 and in every Tauri
+start, is ANGLE over Direct3D 11 on the NVIDIA GPU, and the Microsoft Basic Render Driver in t11.
 
 _The Electron probe._ A main script and a preload. The main process registers the scheme `mr` as
 standard and secure and serves the bundle with `protocol.handle`; the window loads
 `mr://app/index.html`. The preload sets the shell document with
 `contextBridge.exposeInMainWorld`. `steamworks.js` is initialised with app id 480 in the main
-process.
+process. A row's switches are appended with `app.commandLine.appendSwitch` before the app is ready.
 
 _The Tauri probe._ One Rust binary. `register_uri_scheme_protocol("mr", …)` serves the bundle, which
 WebView2 loads as `http://mr.localhost/index.html` (a secure context); an initialization script
-defines `__MR_SHELL_CONFIG__` as a frozen, non-writable own property before any page script. The
-`steamworks` crate is initialised with app id 480 in that process, which also runs its callbacks
-every 16 ms. WebView2 arguments go through `additional_browser_args`. The page reports Shift+Tab and
-its focus and key events with requests to the same scheme, which the shell answers itself.
+defines `__MR_SHELL_CONFIG__` as a frozen, non-writable own property. The `steamworks` crate is
+initialised with app id 480 in that process, which also runs its callbacks every 16 ms. WebView2
+arguments go through `additional_browser_args`. The page reports Shift+Tab and its focus and key
+events with requests to the same scheme, which the shell answers itself.
 
 _One attempt._ A PowerShell script starts the shell, waits 12 seconds, lists the Steam modules
 loaded in each of the shell's processes and Steam's overlay interface processes, brings the window
@@ -2025,9 +2059,15 @@ the screen (`Graphics.CopyFromScreen`, scaled to 960 pixels wide). It sends Shif
 `SendInput` events (Shift down, Tab down, Tab up, Shift up, 60 ms apart) or waits for the probe's
 API call, captures again 4 seconds later (9 for an API call), sends Shift+Tab again or clicks the
 overlay's "Back to Game" button, and captures a third time 2 seconds later. The difference between
-two captures is the mean absolute difference per colour channel over a 96 by 54 grid of samples.
-Each row of section 2's tables is one start of the shell: 7 of Electron and 28 of Tauri, the
-Tauri ones within 24 minutes.
+two captures is the mean absolute difference per colour channel after both are scaled to 96 by 54
+pixels. The two attempts tables hold every start: 15 of Electron and 32 of Tauri, in one Steam
+session.
+
+_What changed between starts._ The files on the host are the last versions, and each option is off
+unless a row names it. The Tauri binary gained the Direct3D surface before t20. Both probes gained
+the page's event report, and the script the held key, before e05 and t25. From e08 and t26 on the
+script asks the window to close before it stops the processes, and each Electron start has a
+user-data directory of its own; e01 to e07 shared one and were stopped by ending the process.
 
 **What was not measured.** A battle, a trade or any load but walking; more than eight players; a
 session longer than an hour, so growth of the world's own tables with play and anything a later
