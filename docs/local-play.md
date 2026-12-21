@@ -220,7 +220,7 @@ Steam started its overlay interface for (`gameoverlayui64.exe -pid <pid>`). It d
 the overlay can draw: the same configuration gave "nothing" in one start and a process in another
 (e02 and e12; t01 and t26). The ids t17 to t19 were not used.
 
-**Electron.** The window has lpw-11's flags (`contextIsolation: true`, `sandbox: true`,
+**Electron.** The window has the flags the shell is to ship with (`contextIsolation: true`, `sandbox: true`,
 `nodeIntegration: false`, `webSecurity: true`, `webviewTag: false`); Steam is initialised in the
 main process before the window exists unless the row says otherwise.
 
