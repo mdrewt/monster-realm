@@ -103,6 +103,10 @@ export type FeedItem =
 /** How many feed items the store keeps per character, newest last. */
 export const FEED_KEPT = 32;
 
+/** How many feeds the store keeps of characters it no longer holds, the earliest departure
+ *  dropped first. */
+export const DEPARTED_FEEDS_KEPT = 64;
+
 /** A player row, normalized (identity as its hex key string). */
 export interface StorePlayer {
   readonly identity: string;
@@ -624,8 +628,13 @@ export class AuthoritativeStore {
   readonly #chars = new Map<bigint, StoredCharacter>();
   /** The newest `MOVE_EVENTS_KEPT` move events of each held character, oldest first. */
   readonly #moveEvents = new Map<bigint, readonly StoredMoveEvent[]>();
-  /** The newest `FEED_KEPT` rows and move events of each held character, in arrival order. */
+  /** The newest `FEED_KEPT` rows and move events of each held character, in arrival order, and
+   *  of each character in `#departed`. */
   readonly #feeds = new Map<bigint, readonly FeedItem[]>();
+  /** The characters removed whose feed is still kept, earliest departure first: a watcher draws a
+   *  remote that left to the end of its known moves, and the events of the transaction that
+   *  removed it can arrive after the removal. */
+  readonly #departed = new Set<bigint>();
   /** The `n` of each character's last feed item. Never cleared: a character that leaves and
    *  comes back numbers on, so a reader holding an old `n` sees that it missed items. */
   readonly #feedCount = new Map<bigint, number>();
@@ -716,6 +725,7 @@ export class AuthoritativeStore {
 
   upsertCharacter(row: StoreCharacter, now: number): void {
     const existing = this.#chars.get(row.entityId);
+    this.#departed.delete(row.entityId);
     this.#feed(row.entityId, (n) => ({ n, kind: 'row', row }));
 
     // Snap (drop prev) on zone change or large tile delta: interpolating
@@ -859,28 +869,42 @@ export class AuthoritativeStore {
     this.#feeds.set(entityId, [...(this.#feeds.get(entityId) ?? []), item(n)].slice(-FEED_KEPT));
   }
 
+  /** Drop a character's row and move events. Its feed is kept as a departed feed, the newest
+   *  `DEPARTED_FEEDS_KEPT` departures' only. */
   removeCharacter(entityId: bigint): void {
     this.#moveEvents.delete(entityId);
-    this.#feeds.delete(entityId);
-    if (this.#chars.delete(entityId)) this.#dirty = true;
+    if (!this.#chars.delete(entityId)) return;
+    this.#dirty = true;
+    this.#departed.add(entityId);
+    if (this.#departed.size > DEPARTED_FEEDS_KEPT) {
+      const [earliest] = this.#departed;
+      if (earliest !== undefined) {
+        this.#departed.delete(earliest);
+        this.#feeds.delete(earliest);
+      }
+    }
   }
 
-  /** Keep one move event of a held character. An event for a character with no row is dropped:
-   *  its zone's rows have not arrived, or the character has left. A kept event joins the
-   *  character's feed; it changes no other state and raises no batch signal (the watcher, when
-   *  its flag is on, reads the feed every frame). */
+  /** Keep one move event. For a held character it joins the kept events and the feed. For a
+   *  character that left and whose feed is kept, it joins the feed alone: the events of the
+   *  transaction that removed a character can arrive after its removal. For any other character
+   *  it is dropped: its zone's rows have not arrived. It changes no other state and raises no
+   *  batch signal (the watcher, when its flag is on, reads the feed every frame). */
   addMoveEvent(event: StoreMoveEvent, arrivalMs: number): void {
-    if (!this.#chars.has(event.entityId)) return;
+    const held = this.#chars.has(event.entityId);
+    if (!held && !this.#departed.has(event.entityId)) return;
     const stored: StoredMoveEvent = { ...event, arrivalMs };
-    const kept = this.#moveEvents.get(event.entityId) ?? [];
-    this.#moveEvents.set(event.entityId, [...kept, stored].slice(-MOVE_EVENTS_KEPT));
+    if (held) {
+      const kept = this.#moveEvents.get(event.entityId) ?? [];
+      this.#moveEvents.set(event.entityId, [...kept, stored].slice(-MOVE_EVENTS_KEPT));
+    }
     this.#feed(event.entityId, (n) => ({ n, kind: 'event', event: stored }));
   }
 
   /** One character's rows and move events in arrival order, oldest first: the newest `FEED_KEPT`.
    *  `n` counts the character's items from 1 with no gaps for as long as this store lives, so a
    *  reader that remembers the last `n` it read knows whether it missed one. Empty for a
-   *  character the store does not hold. */
+   *  character the store neither holds nor keeps a departed feed of. */
   feed(entityId: bigint): readonly FeedItem[] {
     return this.#feeds.get(entityId) ?? [];
   }
@@ -1076,6 +1100,7 @@ export class AuthoritativeStore {
     this.#chars.clear();
     this.#moveEvents.clear();
     this.#feeds.clear();
+    this.#departed.clear();
     this.#players.clear();
     this.#monsters.clear();
     this.#species.clear();

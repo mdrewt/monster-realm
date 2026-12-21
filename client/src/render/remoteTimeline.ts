@@ -18,9 +18,16 @@
 //   implied tile on that path or withdraws one that is not on it, and then adds the change itself. A row
 //   ahead of the known tile along a straight walk does the same from the row's slot.
 // - Withdrawal walks the remote back to the known tile at walking speed.
-// - Placing. A first row, a row no straight walk reaches, a zone change, an event whose `from` is
+// - Placing. A first row, a row no straight walk reaches, an event whose `from` is
 //   REMOTE_SNAP_TILES or more from the drawn position, and a remote that many tiles behind where
 //   its slots say it is due are drawn on the tile at once.
+// - Entering. A watcher built `entering` draws nothing before the render time its first row takes
+//   effect (`arrivalMs`): a remote that arrives through a warp is first drawn when its door step
+//   ends, on the arrival tile, and its known moves are walked from there.
+// - Leaving. A row of another zone than the watcher's first row's, or `leave`, dates the remote's
+//   departure. Its known moves are drawn on, no implied step starts, and it is gone once the
+//   render time reaches the date: after a frame has drawn it at rest on the warp tile when its
+//   known moves end on one, and LEAVE_WAIT_MAX_STEPS steps after the leave at the latest.
 //
 // `RenderClock` is the render time: the server's present less Delta and a flat buffer, never
 // decreasing, moved toward that target at 0.9 to 1/0.9 of wall time.
@@ -40,6 +47,11 @@ export const CONTINUE_TILES = 1;
  *  row is placed. */
 export const ROW_WALK_MAX_TILES = 3;
 
+/** Most steps past its write stamp that an entering remote waits to be drawn. */
+export const ARRIVAL_WAIT_MAX_STEPS = 2;
+/** Most steps of render time a remote that left is still drawn for. */
+export const LEAVE_WAIT_MAX_STEPS = 4;
+
 /** Finished moves kept for `why`. */
 const FINISHED_KEPT = 4;
 
@@ -50,6 +62,14 @@ export function renderTarget(
   bufferMs: number = INTERP_FLAT_BUFFER_MS,
 ): number {
   return serverNowMs - deltaMs - bufferMs;
+}
+
+/** The render time a row that enters or leaves a zone takes effect: the end of the slot it
+ *  carries when that is after its write (a warp is written before its door step ends), else its
+ *  write; never more than ARRIVAL_WAIT_MAX_STEPS steps after the write. */
+export function arrivalMs(row: Pick<WatcherRow, 'slotMs' | 'writtenAtMs'>, stepMs: number): number {
+  const latest = row.writtenAtMs + ARRIVAL_WAIT_MAX_STEPS * stepMs;
+  return Math.max(row.writtenAtMs, Math.min(row.slotMs + stepMs, latest));
 }
 
 /** One frame's reading of the clocks: the local clock, the server-time estimate at it, Delta. */
@@ -174,13 +194,18 @@ export interface WatcherWhy {
   readonly branch: WatcherBranch;
 }
 
+/** Whether a frame draws the remote: not yet (`entering`, before its first row takes effect), yes
+ *  (`present`), or no longer (`gone`, from the frame its departure takes effect). */
+export type WatcherPhase = 'entering' | 'present' | 'gone';
+
 export interface WatcherDraw {
-  /** Fractional tile units. */
+  /** Fractional tile units; the known tile on a frame that does not draw the remote. */
   readonly x: number;
   readonly y: number;
   readonly facing: WasmDirection;
   /** A step or a withdraw is in progress at this frame. */
   readonly moving: boolean;
+  readonly phase: WatcherPhase;
   readonly why: WatcherWhy;
 }
 
@@ -257,15 +282,59 @@ export class RemoteWatcher {
   /** A placing the next frame reports. */
   #placed = false;
   #walkable: WatcherFrame['walkable'] | undefined;
+  readonly #entering: boolean;
+  /** The zone of the first row. */
+  #zoneId: number | undefined;
+  /** The render time the remote is first drawn at; undefined when it is drawn at once. */
+  #visibleFromMs: number | undefined;
+  /** A frame has drawn the remote. */
+  #shown = false;
+  /** The last frame drew the remote at rest, every move finished. */
+  #rested = false;
+  /** The departure: its date, the row of another zone that told of it, the render time of the
+   *  first frame after it, and whether that frame has looked for the row's door step. */
+  #leave:
+    | { readonly atMs: number; readonly by: WatcherRow | undefined; firstT: number | undefined }
+    | undefined;
+  #gone = false;
 
-  constructor(opts: { readonly stepMs: number; readonly turnMs: number }) {
+  constructor(opts: {
+    readonly stepMs: number;
+    readonly turnMs: number;
+    /** Draw nothing before the first row takes effect (`arrivalMs`). */
+    readonly entering?: boolean;
+  }) {
     this.#stepMs = opts.stepMs;
     this.#turnMs = opts.turnMs;
+    this.#entering = opts.entering === true;
   }
 
-  /** One `character` row, in arrival order. */
+  /** One `character` row, in arrival order. A row of another zone than the first row's is the
+   *  remote's departure, dated `arrivalMs`; a row of the first row's zone after a departure
+   *  starts the watcher over, entering on that row. */
   row(row: WatcherRow): void {
     const before = this.#row;
+    if (before === undefined) {
+      this.#zoneId = row.zoneId;
+      if (this.#entering) this.#visibleFromMs = arrivalMs(row, this.#stepMs);
+    } else if (row.zoneId !== this.#zoneId) {
+      this.#leave ??= { atMs: arrivalMs(row, this.#stepMs), by: row, firstT: undefined };
+      return;
+    } else if (this.#leave !== undefined) {
+      this.#leave = undefined;
+      this.#gone = false;
+      this.#shown = false;
+      this.#last = undefined;
+      this.#visibleFromMs = arrivalMs(row, this.#stepMs);
+      this.#newestSlotMs = Number.NEGATIVE_INFINITY;
+      this.#newestSlotEndMs = Number.NEGATIVE_INFINITY;
+      this.#row = row;
+      this.#held = row.held;
+      this.#heldSetBy = 'row';
+      this.#place(row.tileX, row.tileY, row.facing);
+      this.#noteSlot(row.slotMs, this.#stepMs);
+      return;
+    }
     this.#row = row;
     this.#held = row.held;
     this.#heldSetBy = 'row';
@@ -273,12 +342,7 @@ export class RemoteWatcher {
     const dy = row.tileY - this.#ky;
     const k = Math.abs(dx) + Math.abs(dy);
     const along = axisDir(dx, dy);
-    if (
-      before === undefined ||
-      before.zoneId !== row.zoneId ||
-      (k > 0 && along === undefined) ||
-      k > ROW_WALK_MAX_TILES
-    ) {
+    if (before === undefined || (k > 0 && along === undefined) || k > ROW_WALK_MAX_TILES) {
       this.#place(row.tileX, row.tileY, row.facing);
       this.#noteSlot(row.slotMs, this.#stepMs);
       return;
@@ -297,6 +361,18 @@ export class RemoteWatcher {
     const lastStepSlot = turnsAfter ? row.slotMs - this.#stepMs : row.slotMs;
     this.#walkTo(k, along, lastStepSlot);
     if (turnsAfter) this.#push('turn', row.facing, row.slotMs);
+  }
+
+  /** The remote's row is gone from the store: a departure dated `atMs` on the server timeline.
+   *  Ignored before the first row and after a departure. */
+  leave(atMs: number): void {
+    if (this.#row === undefined) return;
+    this.#leave ??= { atMs, by: undefined, firstT: undefined };
+  }
+
+  /** Whether the remote has departed (`leave`, or a row of another zone). */
+  left(): boolean {
+    return this.#leave !== undefined;
   }
 
   /** One move event, in arrival order. Ignored before the first row. */
@@ -357,9 +433,11 @@ export class RemoteWatcher {
     const row = this.#row;
     if (row === undefined) throw new Error('RemoteWatcher.draw: no row yet');
     this.#walkable = frame.walkable;
+    if (this.#gone) return this.#undrawn('gone', frame.renderTimeMs);
     if (frame.reduceMotion === true) {
       this.#place(row.tileX, row.tileY, row.facing);
       this.#last = { x: row.tileX, y: row.tileY, t: frame.renderTimeMs };
+      this.#shown = true;
       return this.#account(
         row.tileX,
         row.tileY,
@@ -371,6 +449,27 @@ export class RemoteWatcher {
     }
     const before = this.#last;
     const t = before === undefined ? frame.renderTimeMs : Math.max(before.t, frame.renderTimeMs);
+    const leave = this.#leave;
+    if (!this.#shown) {
+      if (leave !== undefined) return this.#depart(t);
+      if (this.#visibleFromMs !== undefined && t < this.#visibleFromMs)
+        return this.#undrawn('entering', t);
+    }
+    if (leave !== undefined) {
+      if (leave.firstT === undefined) {
+        leave.firstT = t;
+        this.#doorStep(leave.by, frame);
+      }
+      // On a warp tile the remote is drawn at rest before it goes: the frame before drew it
+      // there, and no move has become known since.
+      const rested =
+        this.#rested &&
+        before?.x === this.#kx &&
+        before.y === this.#ky &&
+        this.#moves.every((m) => m.startMs !== null);
+      const due = t >= leave.atMs && (frame.isWarp?.(this.#kx, this.#ky) !== true || rested);
+      if (due || t - leave.firstT >= LEAVE_WAIT_MAX_STEPS * this.#stepMs) return this.#depart(t);
+    }
     this.#placeWhereDue(t);
     this.#schedule(t);
     this.#imply(frame, t, before?.t);
@@ -391,8 +490,10 @@ export class RemoteWatcher {
       y = m.fromY + (m.toY - m.fromY) * a;
       break;
     }
+    this.#rested = active === undefined && this.#moves.every((m) => endOf(m) <= t);
     this.#prune(t);
     this.#last = { x, y, t };
+    this.#shown = true;
 
     let branch: WatcherBranch;
     if (this.#placed) branch = 'place';
@@ -405,6 +506,28 @@ export class RemoteWatcher {
     return this.#account(x, y, facing, moving, branch, t);
   }
 
+  /** The remote is gone from this frame on. */
+  #depart(t: number): WatcherDraw {
+    this.#gone = true;
+    return this.#undrawn('gone', t);
+  }
+
+  /** A frame that does not draw the remote: the known tile, at rest. */
+  #undrawn(phase: 'entering' | 'gone', t: number): WatcherDraw {
+    return this.#account(this.#kx, this.#ky, this.#facing, false, 'stand', t, phase);
+  }
+
+  /** The door step a departure's row tells of: a row written while its slot is open, one step
+   *  along its facing from the known tile onto a warp tile, makes that step known. */
+  #doorStep(by: WatcherRow | undefined, frame: WatcherFrame): void {
+    if (by === undefined || frame.isWarp === undefined) return;
+    if (by.slotMs + this.#stepMs <= by.writtenAtMs) return;
+    if (!Object.hasOwn(FACING_STEP, by.facing)) return;
+    const [sx, sy] = FACING_STEP[by.facing];
+    if (frame.isWarp(this.#kx, this.#ky) || !frame.isWarp(this.#kx + sx, this.#ky + sy)) return;
+    this.#walkTo(1, by.facing, by.slotMs);
+  }
+
   #account(
     x: number,
     y: number,
@@ -412,6 +535,7 @@ export class RemoteWatcher {
     moving: boolean,
     branch: WatcherBranch,
     renderTimeMs: number,
+    phase: WatcherPhase = 'present',
   ): WatcherDraw {
     const row = this.#row as WatcherRow;
     const implied = this.#implied;
@@ -420,6 +544,7 @@ export class RemoteWatcher {
       y,
       facing,
       moving,
+      phase,
       why: {
         knownMoves: this.#moves.map(
           ({
@@ -566,6 +691,7 @@ export class RemoteWatcher {
     this.#impliedSpent = false;
     this.#arrived = undefined;
     this.#placed = true;
+    this.#rested = false;
     // The placed tile is where the remote is from here on, before a frame draws it there.
     if (this.#last !== undefined) this.#last = { x, y, t: this.#last.t };
   }
@@ -614,6 +740,7 @@ export class RemoteWatcher {
    *  frame before. */
   #imply(frame: WatcherFrame, t: number, lastT: number | undefined): void {
     if (this.#implied !== undefined || this.#impliedSpent || !this.#held) return;
+    if (this.#leave !== undefined) return;
     const last = this.#moves[this.#moves.length - 1];
     if (last !== undefined && last.kind !== 'step') return;
     const step = last === undefined ? this.#arrived : { dir: last.dir, endMs: endOf(last) };
@@ -681,13 +808,21 @@ export type WatcherInput =
   | { readonly type: 'event'; readonly event: WatcherEvent }
   | { readonly type: 'frame'; readonly frame: ReplayFrame };
 
+/** What `replay` is fed: a watcher's inputs, and `leave` (the remote's row gone from the store). */
+export type ReplayInput = WatcherInput | { readonly type: 'leave'; readonly atMs: number };
+
 /** One fresh clock and watcher fed `inputs` in order; one draw per frame input, with the target
  *  the clock aimed at. It reproduces what the resolver draws for one remote from the same rows,
  *  events and frames, while no other remote of the frame is compressing and the remote's
  *  watcher is not restarted. */
 export function replay(
-  opts: { readonly stepMs: number; readonly turnMs: number; readonly bufferMs?: number },
-  inputs: readonly WatcherInput[],
+  opts: {
+    readonly stepMs: number;
+    readonly turnMs: number;
+    readonly bufferMs?: number;
+    readonly entering?: boolean;
+  },
+  inputs: readonly ReplayInput[],
 ): (WatcherDraw & { readonly targetMs: number })[] {
   const clock = new RenderClock(opts);
   const watcher = new RemoteWatcher(opts);
@@ -695,6 +830,7 @@ export function replay(
   for (const input of inputs) {
     if (input.type === 'row') watcher.row(input.row);
     else if (input.type === 'event') watcher.event(input.event);
+    else if (input.type === 'leave') watcher.leave(input.atMs);
     else {
       const { renderTimeMs, targetMs } = clock.advance(input.frame, !watcher.compressing());
       out.push({ ...watcher.draw({ ...input.frame, renderTimeMs }), targetMs });
