@@ -355,9 +355,7 @@ export function measureWalk({
   const standsA = msOf(allA);
   const stand = (list, ms) => (list === null ? null : countFrom(list, ms));
   const excess = (ms) =>
-    allB === null
-      ? null
-      : Math.max(0, stand(msOf(drawn(allB)), ms) - stand(msOf(drawn(allA)), ms));
+    allB === null ? null : Math.max(0, stand(msOf(drawn(allB)), ms) - stand(msOf(drawn(allA)), ms));
 
   let arrivalStand = null;
   const arrivalTile = entersAt === null ? undefined : pathTiles(walk)[entersAt];

@@ -141,7 +141,9 @@ function checkRecord(r) {
     throw new Error(`a record of pair ${r.pair} has no cluster`);
   }
   if (!r.cell.row_key.startsWith('crowd:') && r.cluster !== r.pair) {
-    throw new Error(`a record of pair ${r.pair} outside the crowd has a cluster other than its pair`);
+    throw new Error(
+      `a record of pair ${r.pair} outside the crowd has a cluster other than its pair`,
+    );
   }
   const names = Object.keys(r.measures);
   if (names.length !== MEASURES.length || MEASURES.some((m) => !names.includes(m))) {
@@ -269,7 +271,8 @@ export function compareNights(current, baseline, cells, { seed }) {
             if (!clusters.has(p.cluster)) clusters.set(p.cluster, []);
             clusters.get(p.cluster).push(p.diff);
           }
-          if (clusters.size > 0) strata.push([...clusters.keys()].sort().map((c) => clusters.get(c)));
+          if (clusters.size > 0)
+            strata.push([...clusters.keys()].sort().map((c) => clusters.get(c)));
         }
         const boot = clusterBootstrap(strata, {
           resamples: RESAMPLES,

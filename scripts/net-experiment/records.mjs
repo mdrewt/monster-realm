@@ -111,14 +111,11 @@ const walkOf = (row) =>
   ]);
 
 /**
- * The records of a night's rows (the caller passes rows of `stage` `night` only; the
- * calibration's cells are not the plan's): warm-ups and walks off plan left out, one record per
- * counted walk, paired between nights by its trace position (`k<walk_k>`), its own cluster; a
- * crowd walk gives one record per walker it records, paired by walk and walker
- * (`k<walk_k>.<walker>`) and clustered by walk. A walk walked again after a restart is its row of
- * the highest `attempt`; two rows of one walk and attempt are refused.
+ * A night's counted rows, one a walk (a crowd walk: one a walker): warm-ups and walks off plan
+ * left out; a walk walked again after a restart is its row of the highest `attempt`, and two rows
+ * of one walk and attempt are refused.
  */
-export function toWalkRecords(rows) {
+export function countedRows(rows) {
   const latest = new Map();
   for (const row of rows) {
     if (row.warmup || row.off_plan) continue;
@@ -132,7 +129,17 @@ export function toWalkRecords(rows) {
     }
     if (held === undefined || row.attempt > held.attempt) latest.set(key, row);
   }
-  return [...latest.values()].map((row) => {
+  return [...latest.values()];
+}
+
+/**
+ * The records of a night's rows (the caller passes rows of `stage` `night` only; the
+ * calibration's cells are not the plan's): one per counted walk (`countedRows`), paired between
+ * nights by its trace position (`k<walk_k>`), its own cluster; a crowd walk gives one record per
+ * walker it records, paired by walk and walker (`k<walk_k>.<walker>`) and clustered by walk.
+ */
+export function toWalkRecords(rows) {
+  return countedRows(rows).map((row) => {
     const cluster = `k${row.walk_k}`;
     return {
       cell: { row_key: row.row_key, link: row.link, rate_hz: row.rate_hz },

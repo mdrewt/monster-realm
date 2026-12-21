@@ -1,7 +1,7 @@
-// The overnight runner (docs/net-experiment.md): `node run.mjs night|dry-run|status|stop`, and
-// `node run.mjs --honest-check`.
-// It builds each arm's commit once, starts its own SpacetimeDB host, runs the night's cells slot by slot in
-// pinned lanes, and keeps the run directory, which is the only record.
+// The overnight runner (docs/net-experiment.md): `node run.mjs night|dry-run|record|status|stop`,
+// and `node run.mjs --honest-check`.
+// It builds the checkout's commit once, starts its own SpacetimeDB host, runs the night's cells
+// slot by slot in pinned lanes, and keeps the run directory, which is the only record.
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
@@ -25,6 +25,7 @@ import { dirname, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { localHostLogin } from '../local-host-login.mjs';
+import { againstNight, nightRows, parseAgainst, rescoreRows } from './against.mjs';
 import { dryRunCrowdChecks } from './crowd.mjs';
 import {
   estimateDiskBytes,
@@ -37,7 +38,6 @@ import {
 import { burstEffectStep, kindCounts } from './effects.mjs';
 import { exportSidecar as writeSidecarExport } from './export.mjs';
 import {
-  ARMS,
   breaker,
   cellDeadlineMs,
   chooseLanes,
@@ -64,6 +64,7 @@ import {
   summariseCalibration,
   WARMUPS,
 } from './plan.mjs';
+import { nightRecord } from './record.mjs';
 import { keyPhases, mulberry32, seedOf } from './rng.mjs';
 import { parseRows, ROW_SCHEMA } from './rows.mjs';
 
@@ -107,8 +108,13 @@ const { positionals, values: flags } = parseArgs({
     'no-sidecar': { type: 'boolean', default: false },
     // The dry run's own: the short plan.
     dry: { type: 'boolean', default: false },
-    // The honest walker's check against each arm's browser client.
+    // The honest walker's check against the build's browser client.
     'honest-check': { type: 'boolean', default: false },
+    // An earlier night to walk the plans of and compare with: <run-dir>, or <run-dir>:<arm>.
+    against: { type: 'string' },
+    // `record`'s own: the comparison's seed (the run's id when not given) and where to write.
+    seed: { type: 'string' },
+    out: { type: 'string' },
   },
 });
 const command = positionals[0];
@@ -174,6 +180,102 @@ const portFree = (port) =>
     probe.listen(port, '127.0.0.1', () => probe.close(() => done(true)));
   });
 
+const isRunDir = (dir) => existsSync(join(resolve(dir), 'manifest.json'));
+const rowsOf = (dir) =>
+  existsSync(join(dir, 'rows.jsonl'))
+    ? parseRows(readFileSync(join(dir, 'rows.jsonl'), 'utf8')).rows
+    : [];
+
+/**
+ * The night `--against` names (`<run-dir>`, or `<run-dir>:<arm>` for a night that ran arms): its
+ * directory, arm, run id, commit and plan.
+ */
+function againstOf(text) {
+  const { dir, arm } = parseAgainst(text, isRunDir);
+  return { dir: resolve(dir), ...againstNight(readJson(join(resolve(dir), 'manifest.json')), arm) };
+}
+
+/** A night's rows with the current measures of its recorded frames, a cell's file at a time. */
+function rescored(dir, rows) {
+  const byCell = new Map();
+  for (const row of rows) byCell.set(row.cell, [...(byCell.get(row.cell) ?? []), row]);
+  const out = new Map();
+  for (const [cellId, cellRows] of byCell) {
+    const file = join(dir, 'frames', `${cellId}.jsonl`);
+    const lines = existsSync(file) ? parseRows(readFileSync(file, 'utf8')).rows : [];
+    const again = rescoreRows(cellRows, () => lines);
+    for (const [i, row] of cellRows.entries()) out.set(row, again[i]);
+  }
+  return rows.map((row) => out.get(row));
+}
+
+/**
+ * Writes a night's record (docs/net-experiment.md, "The record") to `out`: the night of `dir`
+ * (of `arm`, when it ran arms) beside its bounds and the model's figures, and compared with the
+ * night `against` ({ dir, arm, runId, sha }) re-scored from its frames, when there is one.
+ */
+function writeRecord({ dir, arm = null, against = null, seed, out }) {
+  const manifest = readJson(join(dir, 'manifest.json'));
+  if (manifest === null) throw new Error(`${dir} is not a run directory`);
+  againstNight(manifest, arm);
+  // The comparison's resampling is seeded by the run's id unless a seed is given.
+  const seedUsed = seed ?? manifest.runId;
+  const record = {
+    at: iso(),
+    run_id: manifest.runId,
+    sha: manifest.sha,
+    arm,
+    seed: seedUsed,
+    ...nightRecord({
+      rows: nightRows(rowsOf(dir), arm),
+      cells: manifest.stages.night.scheduled,
+      seed: seedUsed,
+      against:
+        against === null
+          ? null
+          : { rows: rescored(against.dir, nightRows(rowsOf(against.dir), against.arm)) },
+    }),
+  };
+  if (against !== null) {
+    const { dir: againstDir, arm: againstArm, runId, sha } = against;
+    record.against = { dir: againstDir, arm: againstArm, run_id: runId, sha, ...record.against };
+  }
+  writeJson(out, record);
+  return record;
+}
+
+/** `record`: a run directory's record written again, with this checkout's measures. */
+function recordCommand() {
+  const named = flags['run-dir'];
+  const { dir, arm } =
+    named === undefined ? { dir: newestRun(), arm: null } : parseAgainst(named, isRunDir);
+  if (dir === null) throw new Error('no run directory');
+  const runDir = resolve(dir);
+  const against =
+    flags.against !== undefined
+      ? againstOf(flags.against)
+      : (readJson(join(runDir, 'manifest.json'))?.against ?? null);
+  const out = resolve(flags.out ?? join(runDir, 'record.json'));
+  const record = writeRecord({ dir: runDir, arm, against, seed: flags.seed, out });
+  const unmet = record.bounds.filter((b) => b.met === false);
+  console.log(
+    `${out}: ${record.bounds.length} bound checks, ${unmet.length} not met, ${record.bounds.filter((b) => b.met === null).length} with no walk; ${record.missing.length} cells with no walk`,
+  );
+  for (const b of unmet) {
+    console.log(
+      `${b.check} ${b.measure} ${b.cell.row_key} ${b.cell.link} ${b.cell.rate_hz} Hz: ${b.value} over ${b.bound} (n ${b.n})`,
+    );
+  }
+  if (record.against !== null) {
+    const differing = record.against.per_cell_paired.filter(
+      (x) => x.differing > 0 || x.only_current > 0 || x.only_baseline > 0,
+    );
+    console.log(
+      `against ${record.against.run_id}${record.against.arm === null ? '' : `:${record.against.arm}`}: ${record.against.comparisons.filter((c) => c.n_pairs > 0).length} comparisons with a pair; ${differing.length} cell measures differ or are in one night only`,
+    );
+  }
+}
+
 /** The run directory named, or the one whose progress log was written last. */
 function newestRun() {
   if (flags['run-dir'] !== undefined) return resolve(flags['run-dir']);
@@ -210,7 +312,7 @@ class Night {
     this.dir = dir;
     this.stage = stage;
     this.started = Date.now();
-    this.builds = {};
+    this.built = null;
     this.history = [];
     this.stoppedLanes = new Set();
     this.running = new Map();
@@ -272,80 +374,47 @@ class Night {
   }
 
   /**
-   * Each arm's build, once: head from this checkout; another commit from a detached tree of its
-   * own under trees/, with its own cargo target and node modules. Each gets its own server module.
+   * The checkout's build: its wasm, and its server module copied into the run directory. Answers
+   * the commit and the module's hash.
    */
   build() {
     if (!existsSync(join(CLIENT, 'node_modules')))
       throw new Error('client/node_modules is missing: run npm ci in client/');
-    const run = (cmd, args, { cwd = ROOT, env = process.env } = {}) => {
-      const out = spawnSync(cmd, args, { cwd, env, encoding: 'utf8', maxBuffer: 1 << 28 });
+    const run = (cmd, args) => {
+      const out = spawnSync(cmd, args, { cwd: ROOT, encoding: 'utf8', maxBuffer: 1 << 28 });
       appendFileSync(
         this.path('logs', 'build.log'),
-        `$ ${cmd} ${args.join(' ')} (in ${cwd})\n${out.stdout}${out.stderr}`,
+        `$ ${cmd} ${args.join(' ')} (in ${ROOT})\n${out.stdout}${out.stderr}`,
       );
       if (out.status !== 0)
         throw new Error(`${cmd} ${args.join(' ')} failed: see ${this.path('logs', 'build.log')}`);
     };
-    const module = (tree, targetDir, file) => {
-      const env = { ...process.env, CARGO_TARGET_DIR: targetDir };
-      run('just', ['wasm'], { cwd: tree, env });
-      run(
-        'cargo',
-        [
-          'build',
-          '-p',
-          'monster-realm-module',
-          '--release',
-          '--target',
-          'wasm32-unknown-unknown',
-          '--features',
-          'open_join',
-        ],
-        { cwd: tree, env },
-      );
-      copyFileSync(
-        join(targetDir, 'wasm32-unknown-unknown/release/monster_realm_module.wasm'),
-        file,
-      );
-    };
-    const clean = (tree) =>
-      execFileSync('git', ['status', '--porcelain', '--untracked-files=no'], {
-        cwd: tree,
-        encoding: 'utf8',
-      }).trim();
-    for (const build of new Set(ARMS.map((a) => a.build))) {
-      const file = this.path(`module.${build}.wasm`);
-      if (build === 'head') {
-        module(ROOT, resolve(ROOT, process.env.CARGO_TARGET_DIR ?? 'target'), file);
-        this.builds.head = { tree: ROOT, clientDir: CLIENT, sha: this.sha, module: file };
-        continue;
-      }
-      const tree = this.path('trees', build);
-      if (!existsSync(tree)) run('git', ['worktree', 'add', '--detach', tree, build]);
-      const sha = git('-C', tree, 'rev-parse', 'HEAD');
-      if (!sha.startsWith(build)) throw new Error(`${tree} is at ${sha}, not ${build}`);
-      if (clean(tree) !== '') throw new Error(`${tree} has changes to tracked files`);
-      module(tree, this.path('trees', `${build}-target`), file);
-      // A marker written once `npm ci` has finished, so an install cut short is run again.
-      const installed = this.path('trees', `${build}.npm-ci-done`);
-      if (!existsSync(installed)) {
-        run('npm', ['ci', '--prefer-offline'], { cwd: join(tree, 'client') });
-        writeFileSync(installed, '');
-      }
-      // A build may not leave its tree changed.
-      if (clean(tree) !== '') throw new Error(`building ${build} changed tracked files in ${tree}`);
-      this.builds[build] = { tree, clientDir: join(tree, 'client'), sha, module: file };
-    }
+    run('just', ['wasm']);
+    run('cargo', [
+      'build',
+      '-p',
+      'monster-realm-module',
+      '--release',
+      '--target',
+      'wasm32-unknown-unknown',
+      '--features',
+      'open_join',
+    ]);
+    const module = this.path('module.wasm');
+    copyFileSync(
+      join(
+        resolve(ROOT, process.env.CARGO_TARGET_DIR ?? 'target'),
+        'wasm32-unknown-unknown/release/monster_realm_module.wasm',
+      ),
+      module,
+    );
     // A build may not leave the tree changed.
     this.tree();
-    return ARMS.map((a) => ({
-      ...a,
-      sha: this.builds[a.build].sha,
-      module_sha256: createHash('sha256')
-        .update(readFileSync(this.builds[a.build].module))
-        .digest('hex'),
-    }));
+    this.built = { clientDir: CLIENT, sha: this.sha, module };
+    return {
+      sha: this.sha,
+      module_sha256: createHash('sha256').update(readFileSync(module)).digest('hex'),
+    };
   }
 
   async startHost(cpuList) {
@@ -708,7 +777,6 @@ class Night {
         killNaming(`${this.dir}/vite-cache/lane-${cell.lane}-`);
         await sleep(500);
       }
-      const build = this.builds[cell.build];
       rmSync(this.path('barrier', `${cell.cellId}.ready`), { force: true });
       rmSync(this.path('cells', `${cell.cellId}.status.json`), { force: true });
       const specFile = this.path('specs', `${cell.cellId}.json`);
@@ -719,18 +787,17 @@ class Night {
         attempt,
         doneKs: doneWalkKs(cell, allRows),
         vitePort,
-        viteCacheDir: this.path('vite-cache', `lane-${cell.lane}-${cell.build}`),
+        viteCacheDir: this.path('vite-cache', `lane-${cell.lane}-cache`),
         hostWs: `ws://127.0.0.1:${HOST_PORT}`,
         hostHttp: `http://127.0.0.1:${HOST_PORT}`,
         // The lane's database, cleared by each cell's publish.
         db: laneDatabase(this.runId, cell.lane),
         cliConfig: this.cliConfig,
-        // The arm's client is served; Playwright is head's.
-        clientDir: build.clientDir,
+        clientDir: this.built.clientDir,
         toolClientDir: CLIENT,
-        moduleWasm: build.module,
+        moduleWasm: this.built.module,
         slotKey,
-        cell: { ...cell, buildSha: build.sha },
+        cell: { ...cell, buildSha: this.built.sha },
       });
       const out = openSync(log, 'a');
       const child = spawn(
@@ -827,7 +894,7 @@ class Night {
         if (state !== 'stopped') {
           this.history.push({
             lane: r.cell.lane,
-            arm: r.cell.arm,
+            part: r.cell.part,
             state,
             solo: r.cell.solo === true,
           });
@@ -870,14 +937,17 @@ const MACHINE_CPUS = parseCpuList(
 );
 const cpuIds = () => [...MACHINE_CPUS];
 
+/** The dry run's cell that hangs: a second switch cell, so every row is still walked. */
+const DRY_HANG = { part: 'switch', link: 'c100', rateHz: 30 };
+
 /**
- * The dry run's rows: press on an even link, turn and switch on an uneven one, each stall at
- * 60 Hz, each door, encounter and tap row, a door or encounter cell walking each of its kinds once,
- * and the crowd with 1 and with 3 jittery walkers at 60 Hz: every row of the night (keep in step
- * with nightGroups()).
+ * The dry run's rows, picked from the night's groups `all`: press on an even link, turn and
+ * switch on an uneven one, each stall at 60 Hz, each door, encounter and tap row, a door or
+ * encounter cell walking each of its kinds once, and the crowd with 1 and with 3 jittery walkers
+ * at 60 Hz: every row of the night (keep in step with nightGroups()). One more switch cell, on
+ * `DRY_HANG`'s link and rate, is the one the dry run makes hang.
  */
-function dryGroups() {
-  const all = nightGroups();
+function dryGroups(all) {
   const pick = (test, walks) => all.filter(test).map((g) => ({ ...g, walks }));
   const at = (part, link, rateHz) => (g) =>
     g.part === part && g.link === link && g.rateHz === rateHz;
@@ -886,6 +956,7 @@ function dryGroups() {
     ...pick(at('turn', 'u40-120', 30), 4),
     ...pick((g) => g.part === 'stall' && g.rateHz === 60, 2),
     ...pick(at('switch', 'u40-120', 60), 3),
+    ...pick(at(DRY_HANG.part, DRY_HANG.link, DRY_HANG.rateHz), 3),
     ...pick(at('x2.3', 'c100', 60), 3),
     ...pick(at('tap', 'local', 30), 3),
     ...pick(at('door-walk', 'u40-120', 60), 3),
@@ -894,7 +965,6 @@ function dryGroups() {
     ...pick((g) => g.part === 'crowd' && g.rateHz === 60, 3),
   ];
 }
-
 async function calibrate(night, manifest, timings) {
   // An interrupted calibration is run again whole: its cells take the attempt's number.
   manifest.calibrations = (manifest.calibrations ?? 0) + 1;
@@ -904,11 +974,7 @@ async function calibrate(night, manifest, timings) {
   const walks = flags.dry ? 3 : CALIBRATION_WALKS;
   const cellOf = (run, lanes, lane) => ({
     id: `cal.calib.c100.60.${tag}${run}n${lanes}`,
-    cellId: `cal.calib.c100.60.${tag}${run}n${lanes}.l${lane}.W2`,
-    // The calibration measures the machine on the watcher's head build.
-    arm: 'W2',
-    build: 'head',
-    watcher: 'on',
+    cellId: `cal.calib.c100.60.${tag}${run}n${lanes}.l${lane}`,
     row_key: 'calib',
     stage: 'cal',
     part: 'calib',
@@ -967,9 +1033,13 @@ async function calibrate(night, manifest, timings) {
   return result;
 }
 
-/** The night: the calibration unless lanes are given, then every row in every arm. */
-async function runPlan(night, manifest, timings) {
-  const groups = flags.dry ? dryGroups() : nightGroups();
+/**
+ * The night: the calibration unless lanes are given, then every row once. `planGroups` is the
+ * plan of the night `--against` names, or null for this checkout's own.
+ */
+async function runPlan(night, manifest, timings, planGroups) {
+  const all = planGroups ?? nightGroups();
+  const groups = flags.dry ? dryGroups(all) : all;
   if (manifest.stages.night === undefined && !flags.dry) {
     // Before any cell, calibration included, at one lane (or the operator's): the longest the
     // night can run, so a night the calibration slows does not stop on disk after it. The check
@@ -1029,7 +1099,7 @@ async function runPlan(night, manifest, timings) {
       lanesSource,
       pinning: pinning(plan.lanes, cpuIds()),
       projectedMinutes: minutes,
-      // The verdict's cells.
+      // The record's cells.
       scheduled: scheduledCells(groups),
     };
     writeJson(night.path('manifest.json'), manifest);
@@ -1076,9 +1146,21 @@ async function runNight() {
     await sleep(1000);
     rmSync(night.path('STOP'), { force: true });
     night.sha = night.tree();
+    const named = flags.against === undefined ? null : againstOf(flags.against);
+    const against =
+      named === null
+        ? null
+        : {
+            dir: named.dir,
+            arm: named.arm,
+            runId: named.runId,
+            sha: named.sha,
+            hash: planHash(named.groups),
+          };
     const manifest = readJson(night.path('manifest.json')) ?? {
       runId: dir.split('/').at(-1),
       sha: night.sha,
+      against,
       stages: {},
       nights: [],
     };
@@ -1086,12 +1168,26 @@ async function runNight() {
       throw new Error(
         `this run directory is of commit ${manifest.sha}; the checkout is at ${night.sha}`,
       );
+    // A run keeps the night it was started against: a resume names the same one, or none.
+    const stored = manifest.against ?? null;
+    if (against !== null && JSON.stringify(against) !== JSON.stringify(stored)) {
+      throw new Error(
+        `this run directory was started ${stored === null ? 'with no --against' : `against ${stored.dir}${stored.arm === null ? '' : `:${stored.arm}`}`}: start a new run`,
+      );
+    }
+    const planGroups =
+      stored === null
+        ? null
+        : (named ?? againstOf(`${stored.dir}${stored.arm === null ? '' : `:${stored.arm}`}`))
+            .groups;
+    if (planGroups !== null && planHash(planGroups) !== stored.hash)
+      throw new Error(`the plan of ${stored.dir} is not the one this run was started against`);
     night.runId = manifest.runId;
     night.repair();
     night.log(`${stage} starts on ${night.sha} in ${dir}`);
-    manifest.arms = night.build();
-    // Each start's builds, so a resume that built a different module is on record.
-    manifest.armsByStart = [...(manifest.armsByStart ?? []), manifest.arms];
+    manifest.build = night.build();
+    // Each start's build, so a resume that built a different module is on record.
+    manifest.buildsByStart = [...(manifest.buildsByStart ?? []), manifest.build];
     const hostLanes = Math.max(
       0,
       ...laneCountsThatFit(
@@ -1133,13 +1229,10 @@ async function runNight() {
         playwright: readJson(join(CLIENT, 'node_modules/@playwright/test/package.json'))?.version,
       },
     });
-    manifest.viteEnv = {
-      VITE_MR_REMOTE_WATCHER: "the arm's watcher: off in O, on in W1 and W2",
-      VITE_STDB_URI: `ws://127.0.0.1:${HOST_PORT}`,
-    };
+    manifest.viteEnv = { VITE_STDB_URI: `ws://127.0.0.1:${HOST_PORT}` };
     manifest.telemetry = {
       enabled: false,
-      why: "a rig page is served with no VITE_* variable but the host, the database, the watcher switch and the OIDC placeholders, so the client resolves its telemetry as disabled; each cell counts its pages' requests to neither the vite origin nor the game's host in cells/<cell>.facts.json",
+      why: "a rig page is served with no VITE_* variable but the host, the database and the OIDC placeholders, so the client resolves its telemetry as disabled; each cell counts its pages' requests to neither the vite origin nor the game's host in cells/<cell>.facts.json",
     };
     manifest.timings = TIMINGS;
     writeJson(night.path('manifest.json'), manifest);
@@ -1147,7 +1240,7 @@ async function runNight() {
     night.sample();
     await night.hostMetrics();
 
-    outcome = await runPlan(night, manifest, TIMINGS);
+    outcome = await runPlan(night, manifest, TIMINGS, planGroups);
     const facts = readdirSync(night.path('cells'))
       .filter((f) => f.endsWith('.facts.json'))
       .map((f) => readJson(night.path('cells', f)));
@@ -1160,10 +1253,12 @@ async function runNight() {
     manifest.nights.at(-1).outcome = outcome;
     manifest.nights.at(-1).requestsOffOrigin = offOrigin;
     // Each encounter row key's battles by the kind they were labelled, as found.
-    manifest.nights.at(-1).encounterKinds = Object.fromEntries(
-      ARMS.map(({ arm }) => [arm, kindCounts(night.rows().filter((r) => r.arm === arm))]),
-    );
+    manifest.nights.at(-1).encounterKinds = kindCounts(night.rows());
     writeJson(night.path('manifest.json'), manifest);
+    if (outcome === 'done') {
+      writeRecord({ dir, against: stored, out: night.path('record.json') });
+      night.log(`the record is ${night.path('record.json')}`);
+    }
     night.heartbeat({ ended: outcome });
     await night.hostMetrics();
     night.log(`${stage} ${outcome}`);
@@ -1184,17 +1279,6 @@ async function runNight() {
 
 /** A crowd walk writes a row per walker it records: a walk is a cell and a `walk_k`. */
 const walkKey = (r) => `${r.cell}#${r.walk_k}`;
-
-/** The walks whose key phases or release point differ between the arms that walked them. */
-function unpairedPhases(rows) {
-  const byWalk = new Map();
-  for (const r of rows) {
-    const key = `${r.row_key} ${r.link} ${r.rate_hz} ${r.walk_k}`;
-    const drawn = JSON.stringify([r.key_phases, r.release_phase]);
-    byWalk.set(key, [...(byWalk.get(key) ?? []), drawn]);
-  }
-  return [...byWalk].filter(([, drawn]) => new Set(drawn).size > 1).map(([key]) => key);
-}
 
 /**
  * When a running cell is killed: twice its planned duration, and B's two waits for the walker at
@@ -1234,8 +1318,9 @@ function logDecodeErrors(dir) {
 }
 
 /**
- * The dry run: the short plan in all three arms in 2 lanes, with one cell made to hang (it is
- * recorded as stalled and skipped) and the runner killed part-way and started again.
+ * The dry run: the short plan in 2 lanes, with one cell made to hang (it is recorded as stalled
+ * and skipped) and the runner killed part-way and started again; then the run's record, compared
+ * with the night `--against` names when one is given.
  */
 async function dryRun() {
   const sha = git('rev-parse', 'HEAD');
@@ -1243,7 +1328,12 @@ async function dryRun() {
     flags['run-dir'] !== undefined
       ? resolve(flags['run-dir'])
       : join(HOME, `dry-${iso().replace(/[-:]/g, '').slice(0, 15)}-${sha.slice(0, 8)}`);
-  const hang = nightCells(dryGroups()).find((c) => c.part === 'switch' && c.arm === 'W1').cellId;
+  const planGroups = flags.against === undefined ? null : againstOf(flags.against).groups;
+  const hangCell = nightCells(dryGroups(planGroups ?? nightGroups())).find(
+    (c) => c.part === DRY_HANG.part && c.link === DRY_HANG.link && c.rateHz === DRY_HANG.rateHz,
+  );
+  if (hangCell === undefined) throw new Error('the plan has no cell for the dry run to hang');
+  const hang = hangCell.cellId;
   const self = (args, env = {}) =>
     spawn(
       process.execPath,
@@ -1254,6 +1344,7 @@ async function dryRun() {
         '--run-dir',
         dir,
         ...(flags['no-sidecar'] ? ['--no-sidecar'] : []),
+        ...(flags.against === undefined ? [] : ['--against', flags.against]),
       ],
       {
         stdio: 'inherit',
@@ -1261,10 +1352,7 @@ async function dryRun() {
       },
     );
   const ended = (child) => new Promise((done) => child.on('exit', done));
-  const rowsNow = () =>
-    existsSync(join(dir, 'rows.jsonl'))
-      ? parseRows(readFileSync(join(dir, 'rows.jsonl'), 'utf8')).rows
-      : [];
+  const rowsNow = () => rowsOf(dir);
 
   console.log(`DRY RUN in ${dir}`);
   const first = self(['night'], { MR_EXP_TEST_HANG: hang });
@@ -1343,6 +1431,27 @@ async function dryRun() {
           wallOf(rows.filter((r) => r.cell === l.cellId)).reduce((s, ms) => s + ms, 0)) /
         1000,
     );
+  // The record the night wrote at its end: every bound check, the hung cell alone with no walk,
+  // and, against an earlier night, at least one comparison with a pair.
+  const record = readJson(join(dir, 'record.json'));
+  const recordSummary =
+    record === null
+      ? null
+      : {
+          bounds: record.bounds.length,
+          boundsRead: record.bounds.filter((b) => b.n > 0).length,
+          missing: record.missing.map((c) => `${c.row_key} ${c.link} ${c.rate_hz}`),
+          against:
+            record.against === null
+              ? null
+              : {
+                  run_id: record.against.run_id,
+                  arm: record.against.arm,
+                  comparisonsWithPairs: record.against.comparisons.filter((c) => c.n_pairs > 0)
+                    .length,
+                  pairs: record.against.per_cell_paired.reduce((n, x) => n + x.n_pairs, 0),
+                },
+        };
   const report = {
     dir,
     sha,
@@ -1357,10 +1466,8 @@ async function dryRun() {
     rowsAtKill,
     rowsAfterRestartWithAttemptAbove1: rows.filter((r) => r.attempt > 1).length,
     offPlanRows: counted.filter((r) => r.off_plan).length,
-    armRows: Object.fromEntries(
-      ARMS.map(({ arm }) => [arm, night.filter((r) => r.arm === arm).length]),
-    ),
-    arms: manifest.arms,
+    nightRows: night.length,
+    build: manifest.build,
     rowsWithoutKeyPhases: walked.filter((r) => r.key_phases === null).length,
     keyFireErrMaxMs: Math.max(0, ...walked.map((r) => r.key_fire_err_ms ?? 0)),
     replayOk: walked.filter((r) => r.delta_replay_ok === true).length,
@@ -1385,8 +1492,6 @@ async function dryRun() {
           r.stands50_dating + r.stands50_late + r.stands50_unattributed !== r.standstills_50,
       )
       .map((r) => `${r.cell}#${r.walk_k}`),
-    // A walk of one row, link, rate and k is the same walk in every arm.
-    keyPhasesUnpaired: unpairedPhases(walked),
     keyPhasesUnseeded: unseeded(walked),
     // The last start's lane CPUs the host and the runner are also pinned to; a start that did not
     // record both lists fails.
@@ -1394,18 +1499,20 @@ async function dryRun() {
       Array.isArray(n.laneCpus) && Array.isArray(n.hostCpus) && n.hostCpus.length > 0
         ? cpuOverlap(n.laneCpus, n.hostCpus)
         : ['not recorded'])(manifest.nights.at(-1)),
-    // Every door, encounter and tap row in every arm.
-    rowKeysMissing: ARMS.flatMap(({ arm }) =>
-      [
-        'x2.3',
-        'tap',
-        'door-walk',
-        ...DOOR_KINDS.map((k) => `door:${k}`),
-        ...ENCOUNTER_KINDS.map((k) => `encounter:${k}`),
-      ]
-        .filter((key) => !night.some((r) => r.arm === arm && r.row_key === key))
-        .map((key) => `${arm} ${key}`),
-    ),
+    // Every scheduled row, link and rate but the hung cell's has a counted walk.
+    rowKeysMissing: manifest.stages.night.scheduled
+      .filter(
+        (c) =>
+          !(
+            c.row_key === hangCell.row_key &&
+            c.link === hangCell.link &&
+            c.rate_hz === hangCell.rateHz
+          ) &&
+          !night.some(
+            (r) => r.row_key === c.row_key && r.link === c.link && r.rate_hz === c.rate_hz,
+          ),
+      )
+      .map((c) => `${c.row_key} ${c.link} ${c.rate_hz}`),
     effectLeadMissing: effectRows(
       (key) => key === 'door-walk' || key.startsWith('door:') || key.endsWith(':burst'),
     )
@@ -1422,14 +1529,7 @@ async function dryRun() {
       .filter((r) => r.encounter_kind !== r.row_key.slice('encounter:'.length))
       .map((r) => `${r.cell}#${r.walk_k}: ${r.encounter_kind}`),
     encounterLabels: Object.fromEntries(
-      ARMS.map(({ arm }) => [
-        arm,
-        Object.fromEntries(
-          effectRows((key) => key.startsWith('encounter:'))
-            .filter((r) => r.arm === arm)
-            .map((r) => [r.row_key, r.encounter_kind]),
-        ),
-      ]),
+      effectRows((key) => key.startsWith('encounter:')).map((r) => [r.row_key, r.encounter_kind]),
     ),
     primedNot: night.filter((r) => r.primed === false).map((r) => `${r.cell}#${r.walk_k}`),
     burstOffSchedule: bursts
@@ -1454,6 +1554,7 @@ async function dryRun() {
       .filter((r) => r.refusals === null || typeof r.refusals !== 'object')
       .map((r) => `${r.cell}#${r.walk_k}`),
     ...crowd,
+    record: recordSummary,
     calibration: readJson(join(dir, 'calibration.json'))?.decision,
     sidecar: manifest.nights.map((n) => n.sidecar.sidecar_ok),
     timings: {
@@ -1482,10 +1583,15 @@ async function dryRun() {
     report.cellsNotWhole.length === 1 &&
     report.cellsNotWhole[0] === hang &&
     report.rowsAfterRestartWithAttemptAbove1 > 0 &&
-    ARMS.every(({ arm }) => report.armRows[arm] > 0) &&
+    report.nightRows > 0 &&
+    recordSummary !== null &&
+    recordSummary.boundsRead > 0 &&
+    recordSummary.missing.length === 1 &&
+    recordSummary.missing[0] === `${hangCell.row_key} ${hangCell.link} ${hangCell.rateHz}` &&
+    (flags.against === undefined ||
+      (recordSummary.against !== null && recordSummary.against.comparisonsWithPairs > 0)) &&
     report.rowsWithoutKeyPhases === 0 &&
     report.replayNotOk.length === 0 &&
-    report.keyPhasesUnpaired.length === 0 &&
     report.keyPhasesUnseeded.length === 0 &&
     report.lanesOnHostCpus.length === 0 &&
     // A key fired at once, its phase ignored, is up to a frame interval off its planned point.
@@ -1513,9 +1619,9 @@ const HONEST_RECORD = join(import.meta.dirname, 'honest-check.record.json');
 const HONEST_SOURCES = ['walker.mjs'];
 
 /**
- * The honest walker's check (docs/net-experiment.md, "The honest walker's check"): in each arm at
- * 60 and 30 Hz on the local link, one lane, A's browser walks a key trace and a scripted honest
- * walker walks the key changes A fired. Writes `honest-check.record.json` to the run directory
+ * The honest walker's check (docs/net-experiment.md, "The honest walker's check"): at 60 and at
+ * 30 Hz on the local link, one lane, A's browser walks a key trace and a scripted honest walker
+ * of the same build walks the key changes A fired. Writes `honest-check.record.json` to the run directory
  * and next to this script, and fails unless every entry passes `compareHeldSends`.
  */
 async function honestCheck() {
@@ -1538,33 +1644,29 @@ async function honestCheck() {
     night.sha = night.tree();
     night.runId = dir.split('/').at(-1);
     night.log(`the honest walker's check starts on ${night.sha} in ${dir}`);
-    const arms = night.build();
+    const build = night.build();
     const { lanes, rest } = pinning(1, cpuIds());
     spawnSync('taskset', ['-cp', rest.join(','), String(process.pid)]);
     await night.startHost(rest);
-    const cells = ARMS.flatMap(({ arm, build, watcher }) =>
-      [60, 30].map((rateHz) => ({
-        id: `honest.${arm}.${rateHz}`,
-        cellId: `honest.${arm}.${rateHz}`,
-        stage: 'honest',
-        part: 'honest-check',
-        protocol: 'honest-check',
-        row_key: 'honest-check',
-        arm,
-        build,
-        watcher,
-        link: 'local',
-        rateHz,
-        pass: 1,
-        split: 'tuning',
-        stall: null,
-        switchAfterJoin: false,
-        walks: 1,
-        variant: 'P95',
-        percentile: 95,
-        lane: 0,
-      })),
-    ).map((c, slot) => ({ ...c, slot }));
+    const cells = [60, 30].map((rateHz, slot) => ({
+      id: `honest.${rateHz}`,
+      cellId: `honest.${rateHz}`,
+      stage: 'honest',
+      part: 'honest-check',
+      protocol: 'honest-check',
+      row_key: 'honest-check',
+      link: 'local',
+      rateHz,
+      pass: 1,
+      split: 'tuning',
+      stall: null,
+      switchAfterJoin: false,
+      walks: 1,
+      variant: 'P95',
+      percentile: 95,
+      lane: 0,
+      slot,
+    }));
     for (const c of cells) night.planned.set(c.cellId, c);
     const timings = { walkS: { 'honest-check': 60 }, setupS: 60 };
     await night.runSlots(
@@ -1579,7 +1681,7 @@ async function honestCheck() {
     const record = {
       at: iso(),
       commit: night.sha,
-      arms,
+      build,
       machine: { cpus: MACHINE_CPUS.length, model: cpus()[0]?.model, kernel: release() },
       sources: Object.fromEntries(
         HONEST_SOURCES.map((name) => [
@@ -1595,7 +1697,7 @@ async function honestCheck() {
     writeJson(HONEST_RECORD, record);
     const lines = entries.map(
       (e) =>
-        `${e.arm}@${e.rate_hz}: ${e.result.ok ? 'ok' : 'NOT ok'} (held steps ${e.result.n_browser} browser, ${e.result.n_walker} walker; worst ${e.result.worst_ms.toFixed(1)} ms, p99 frame ${e.result.p99_ms.toFixed(1)} ms)`,
+        `${e.rate_hz} Hz: ${e.result.ok ? 'ok' : 'NOT ok'} (held steps ${e.result.n_browser} browser, ${e.result.n_walker} walker; worst ${e.result.worst_ms.toFixed(1)} ms, p99 frame ${e.result.p99_ms.toFixed(1)} ms)`,
     );
     for (const line of lines) night.log(line);
     const ok = entries.every((e) => e.result.ok && e.result.n_browser >= 2);
@@ -1614,9 +1716,10 @@ else if (command === 'status') status();
 else if (command === 'stop') stop();
 else if (command === 'night') await runNight();
 else if (command === 'dry-run') await dryRun();
+else if (command === 'record') recordCommand();
 else {
   console.error(
-    'usage: run.mjs night|dry-run|status|stop [--run-dir D] [--lanes N] [--retry-failed] [--no-sidecar], or run.mjs --honest-check [--run-dir D]',
+    'usage: run.mjs night|dry-run [--against R[:arm]] [--run-dir D] [--lanes N] [--retry-failed] [--no-sidecar], run.mjs record [--run-dir D[:arm]] [--against R[:arm]] [--seed S] [--out F], run.mjs status|stop [--run-dir D], or run.mjs --honest-check [--run-dir D]',
   );
   process.exitCode = 2;
 }

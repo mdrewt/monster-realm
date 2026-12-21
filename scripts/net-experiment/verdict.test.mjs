@@ -628,6 +628,7 @@ test('a record whose unscheduled cell has an unknown row, link and rate is left 
   const stray = structuredClone(records[0]);
   stray.cell = { row_key: 'walk', link: 'c999', rate_hz: 45 };
   stray.pair = 'w9';
+  stray.cluster = 'w9';
   const out = boundChecks([...records, stray], [TURN_L60]);
   assert.equal(boundFor(out, 'B1', TURN_L60).n, 4);
 });
