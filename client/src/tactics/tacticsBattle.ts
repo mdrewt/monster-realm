@@ -76,6 +76,7 @@ import { battleRoot, CountdownLine, el } from './panelParts';
 import { Playback, planBeats, showsTurnBanner } from './presentation';
 import { type PlanInput, project } from './provisionalBoard';
 import { type Badge, type StripVM, stripVM } from './queueStrip';
+import { overlaySets } from './storeMap';
 import * as s from './strings';
 import { Ticker, type TickerNames, tickerLine } from './ticker';
 import { renderTurnBar, type TurnBarVM, turnBarVM } from './turnBar';
@@ -85,7 +86,6 @@ import {
   isBlocked,
   type OverlayQuery,
   type OverlaysOut,
-  overlaySets,
   type QueuedActionRule,
   type RulesBoard,
   type RulesUnit,

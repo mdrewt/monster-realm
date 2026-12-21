@@ -20,8 +20,8 @@ import type {
   PlayerFormation,
   QueuedAction,
 } from '../module_bindings/types';
+import { unitRowOf } from '../tactics/storeMap';
 import type { ActionTarget as ActionTargetRule, QueuedActionRule, RuleSide } from '../tactics/wasm';
-import { unitRowOf } from '../tactics/wasm';
 import type {
   MoveEventKind,
   StoreAccount,
