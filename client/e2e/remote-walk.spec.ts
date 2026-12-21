@@ -1016,7 +1016,7 @@ async function skipUnlessWatcher(p: Page): Promise<void> {
   expect(['on', 'off'], 'the hook reports which renderer draws remotes').toContain(flag);
   test.skip(
     flag !== 'on',
-    'the watcher draws remotes only in a build started with VITE_MR_REMOTE_WATCHER=on',
+    'the test needs the watcher, which a build started with VITE_MR_REMOTE_WATCHER=off turns off',
   );
 }
 

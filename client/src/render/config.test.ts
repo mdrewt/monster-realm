@@ -17,12 +17,11 @@ describe('remote watcher flag', () => {
   it.each([
     undefined,
     '',
-    'off',
-  ] as const)('the value %j resolves to off in dev and production and warns nothing', async (raw) => {
+  ] as const)('the value %j resolves to on (the default) in dev and production and warns nothing [wr261204-y8.1]', async (raw) => {
     const { resolveRemoteWatcher } = await loadConfig();
     const warn = vi.fn<(msg: string) => void>();
-    expect(resolveRemoteWatcher(raw, true, warn), 'dev').toBe('off');
-    expect(resolveRemoteWatcher(raw, false, warn), 'production').toBe('off');
+    expect(resolveRemoteWatcher(raw, true, warn), 'dev').toBe('on');
+    expect(resolveRemoteWatcher(raw, false, warn), 'production').toBe('on');
     expect(warn).not.toHaveBeenCalled();
   });
 
@@ -34,17 +33,11 @@ describe('remote watcher flag', () => {
     expect(warn).not.toHaveBeenCalled();
   });
 
-  it.each([
-    'On',
-    'OFF',
-    'true',
-    '1',
-    ' on',
-    'clock',
-  ])('a dev build throws on %j and warns nothing', async (raw) => {
+  it('the value off resolves to off in dev and production and warns nothing [wr261204-y8.1]', async () => {
     const { resolveRemoteWatcher } = await loadConfig();
     const warn = vi.fn<(msg: string) => void>();
-    expect(() => resolveRemoteWatcher(raw, true, warn)).toThrow(Error);
+    expect(resolveRemoteWatcher('off', true, warn), 'dev').toBe('off');
+    expect(resolveRemoteWatcher('off', false, warn), 'production').toBe('off');
     expect(warn).not.toHaveBeenCalled();
   });
 
@@ -55,22 +48,50 @@ describe('remote watcher flag', () => {
     '1',
     ' on',
     'clock',
-  ])('a production build warns once on %j and reads it as off', async (raw) => {
+  ])('a dev build throws on %j, naming the variable, and warns nothing', async (raw) => {
     const { resolveRemoteWatcher } = await loadConfig();
     const warn = vi.fn<(msg: string) => void>();
-    expect(resolveRemoteWatcher(raw, false, warn)).toBe('off');
-    expect(warn).toHaveBeenCalledTimes(1);
+    expect(() => resolveRemoteWatcher(raw, true, warn)).toThrow(/VITE_MR_REMOTE_WATCHER/);
+    expect(warn).not.toHaveBeenCalled();
   });
 
-  it('REMOTE_WATCHER is off with the variable unset', async () => {
+  it.each([
+    'On',
+    'OFF',
+    'true',
+    '1',
+    ' on',
+    'clock',
+  ])('a production build warns once on %j with the dev error and reads it as on (the default) [wr261204-y8.1]', async (raw) => {
+    const { resolveRemoteWatcher } = await loadConfig();
+    let devMessage = '';
+    try {
+      resolveRemoteWatcher(raw, true, () => {});
+    } catch (e) {
+      devMessage = (e as Error).message;
+    }
+    expect(devMessage, 'the dev build names the variable').toMatch(/VITE_MR_REMOTE_WATCHER/);
+    const warn = vi.fn<(msg: string) => void>();
+    expect(resolveRemoteWatcher(raw, false, warn)).toBe('on');
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(devMessage);
+  });
+
+  it('REMOTE_WATCHER is on with the variable unset [wr261204-y8.1]', async () => {
     expect(import.meta.env.VITE_MR_REMOTE_WATCHER, 'the variable is unset').toBeUndefined();
     const { REMOTE_WATCHER } = await loadConfig();
-    expect(REMOTE_WATCHER).toBe('off');
+    expect(REMOTE_WATCHER).toBe('on');
   });
 
   it('REMOTE_WATCHER is on with VITE_MR_REMOTE_WATCHER=on', async () => {
     vi.stubEnv('VITE_MR_REMOTE_WATCHER', 'on');
     const { REMOTE_WATCHER } = await loadConfig();
     expect(REMOTE_WATCHER).toBe('on');
+  });
+
+  it('REMOTE_WATCHER is off with VITE_MR_REMOTE_WATCHER=off [wr261204-y8.1]', async () => {
+    vi.stubEnv('VITE_MR_REMOTE_WATCHER', 'off');
+    const { REMOTE_WATCHER } = await loadConfig();
+    expect(REMOTE_WATCHER).toBe('off');
   });
 });

@@ -856,8 +856,10 @@ describe('shell/movement', () => {
 
     // kills: a fractional-motion latch that reads any entity, not only the own one
     it('does not latch for a remote drawn between tiles', async () => {
-      // The adaptive playback draws the remote between tiles at an arrival-time frame.
+      // The adaptive playback, with the watcher off, draws the remote between tiles at an
+      // arrival-time frame.
       vi.stubEnv('VITE_MR_REMOTE_PLAYBACK', 'adaptive');
+      vi.stubEnv('VITE_MR_REMOTE_WATCHER', 'off');
       const m = await fresh();
       join(m);
       const stepMs = m.config.STEP_MS;
@@ -872,8 +874,10 @@ describe('shell/movement', () => {
 
     // kills: a fractional-motion latch that counts the own entity drawn without a predicted state
     it('does not latch for the own entity drawn between tiles before the predictor holds a state', async () => {
-      // The adaptive playback draws the unpredicted own entity between tiles at an arrival-time frame.
+      // The adaptive playback, with the watcher off, draws the unpredicted own entity between
+      // tiles at an arrival-time frame.
       vi.stubEnv('VITE_MR_REMOTE_PLAYBACK', 'adaptive');
+      vi.stubEnv('VITE_MR_REMOTE_WATCHER', 'off');
       const m = await fresh();
       connect(m);
       const stepMs = m.config.STEP_MS;
@@ -940,8 +944,9 @@ describe('shell/movement', () => {
 
     // kills: an interpolation gap recorded without an own entity, or not recorded with one
     it("on a completed window records no interpolation gap without an own entity, and the remotes' gap with one", async () => {
-      // The adaptive playback records the remotes' arrival gap.
+      // The adaptive playback, with the watcher off, records the remotes' arrival gap.
       vi.stubEnv('VITE_MR_REMOTE_PLAYBACK', 'adaptive');
+      vi.stubEnv('VITE_MR_REMOTE_WATCHER', 'off');
       const m = await fresh();
       const t = fakeTelemetry();
       m.mv.adoptTelemetry(t.telemetry);
@@ -1129,8 +1134,10 @@ describe('shell/movement', () => {
     /** A server epoch instant no seeded field equals. */
     const S = 1_700_000_000_000;
 
+    /** A fresh registry on `playback`, with the watcher off (it would draw remotes instead). */
     async function load(playback: 'clock' | 'adaptive') {
       vi.stubEnv('VITE_MR_REMOTE_PLAYBACK', playback);
+      vi.stubEnv('VITE_MR_REMOTE_WATCHER', 'off');
       const m = await fresh();
       const bf = await import('./battleFrame');
       const rr = await import('../render/renderResolver');
@@ -1209,10 +1216,11 @@ describe('shell/movement', () => {
       );
     });
 
-    // The default build: no timeline reaches resolve though the clock has samples; the remote is
-    // drawn exactly as an adaptive-delay resolver fed the same store draws it.
+    // The playback variable unset and the watcher off: no timeline reaches resolve though the clock
+    // has samples; the remote is drawn exactly as an adaptive-delay resolver fed the same store draws it.
     it('with the variable unset the world step passes no timeline though the clock has write samples, and draws a remote as an adaptive resolver does [wr261204-p.8]', async () => {
       expect(import.meta.env.VITE_MR_REMOTE_PLAYBACK, 'the variable is unset').toBeUndefined();
+      vi.stubEnv('VITE_MR_REMOTE_WATCHER', 'off');
       const m = await fresh();
       const bf = await import('./battleFrame');
       const rr = await import('../render/renderResolver');
@@ -1455,6 +1463,39 @@ describe('shell/movement', () => {
       expect(typeof input?.isWarp).toBe('function');
       expect(input?.isWarp?.(1, 5), 'zone 0`s warp tile').toBe(true);
       expect(input?.isWarp?.(2, 5)).toBe(false);
+    });
+
+    // The default build (both variables unset) draws a remote through the watcher on a clock reading.
+    it('with both the watcher and the playback variables unset, the world frame draws a remote through the watcher on a clock reading [wr261204-y8.1]', async () => {
+      expect(
+        import.meta.env.VITE_MR_REMOTE_WATCHER,
+        'the watcher variable is unset',
+      ).toBeUndefined();
+      expect(
+        import.meta.env.VITE_MR_REMOTE_PLAYBACK,
+        'the playback variable is unset',
+      ).toBeUndefined();
+      const m = await fresh();
+      const bf = await import('./battleFrame');
+      const rr = await import('../render/renderResolver');
+      expect(m.config.REMOTE_PLAYBACK, 'fixture: the playback flag is the default').toBe(
+        'adaptive',
+      );
+      sampleClock(bf, 0);
+      const resolve = vi.spyOn(rr.RenderResolver.prototype, 'resolve');
+      heldWalk(m, 0, { x: 5, y: 5 }, { x: 6, y: 5 }, 'East', T0 + 400);
+      const drawn = entity(m.mv.lastRendered, REMOTE);
+      expect(drawn, 'the remote is drawn').toBeDefined();
+      const why = rr.whyRemote(drawn!);
+      expect(why?.watcher, 'a watcher account').toBeDefined();
+      expect(WATCHER_BRANCHES).toContain(why?.branch);
+      expect(why?.watcher?.stamps.rowSlotMs).toBe(T0 + 200);
+      expect(why?.watcher?.stamps.rowWrittenAtMs).toBe(T0 + 250);
+      const input = resolve.mock.calls.at(-1)?.[0];
+      expect(input?.timeline, 'a clock reading reaches resolve').toEqual({
+        serverNowMs: T0 + 400,
+        deltaMs: m.mv.frameMs(),
+      });
     });
 
     // kills: isWarp not passed to resolve, or read from another zone's map

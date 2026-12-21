@@ -546,6 +546,10 @@ describe('shell/devHooks: the roster and inertness', () => {
 // --- snapshot ----------------------------------------------------------------------------------
 
 describe('shell/devHooks: snapshot()', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
   it('reports the step interval and the queue cap of the config', async () => {
     const m = await fresh();
     const snap = m.hooks.snapshot();
@@ -608,6 +612,7 @@ describe('shell/devHooks: snapshot()', () => {
   });
 
   it('clock() answers exactly the offset, a null Delta before a write sample, the write-sample count and the default adaptive playback [wr261204-p.8]', async () => {
+    vi.stubEnv('VITE_MR_REMOTE_WATCHER', 'off');
     const m = await fresh();
     expect(m.hooks.snapshot().clock()).toStrictEqual({
       offsetMs: performance.timeOrigin,
@@ -619,6 +624,7 @@ describe('shell/devHooks: snapshot()', () => {
   });
 
   it('clock() reads the server clock live: a write sample shows in the next answer, Delta at the frame length', async () => {
+    vi.stubEnv('VITE_MR_REMOTE_WATCHER', 'off');
     const m = await fresh();
     const { serverClock } = await import('./battleFrame');
     const drawn = m.movement.rawMap.zone_id;
@@ -1508,9 +1514,10 @@ function bigintsIn(v: unknown): number {
 
 describe('shell/devHooks: snapshot().why', () => {
   // The branch and delay accounts below are the adaptive playback's (arrival-time placement): the
-  // hook reports whichever account the resolver kept.
+  // hook reports whichever account the resolver kept. The watcher would draw remotes instead.
   beforeEach(() => {
     vi.stubEnv('VITE_MR_REMOTE_PLAYBACK', 'adaptive');
+    vi.stubEnv('VITE_MR_REMOTE_WATCHER', 'off');
   });
   afterEach(() => {
     vi.unstubAllGlobals();
@@ -2047,6 +2054,7 @@ describe('shell/devHooks: snapshot().why under the remote watcher', () => {
 
   it('with the watcher flag off, watcher is null for a remote drawn on the clock playback [wr261204-y2.7]', async () => {
     vi.stubEnv('VITE_MR_REMOTE_PLAYBACK', 'clock');
+    vi.stubEnv('VITE_MR_REMOTE_WATCHER', 'off');
     const m = await fresh();
     await sampleClock(m);
     walkAndStop(m, 1_500);
@@ -2191,6 +2199,7 @@ describe('shell/devHooks: snapshot().why under the remote watcher', () => {
 
   // With the watcher off, a remote is reported with its row's facing; a bystander keeps its own.
   it('with the watcher off, a remote is reported with its row`s facing [wr261204-y2.7]', async () => {
+    vi.stubEnv('VITE_MR_REMOTE_WATCHER', 'off');
     const m = await fresh();
     expect(m.hooks.snapshot().clock().watcher, 'fixture: the watcher flag is off').toBe('off');
     m.session.store.upsertCharacter(whyRow(BIG_A, 3, 4, { facing: 'West' }), 1_000);
@@ -2201,12 +2210,12 @@ describe('shell/devHooks: snapshot().why under the remote watcher', () => {
     expect(renderedFacing(m, BIG_B)).toBe('North');
   });
 
-  it('clock() reports the watcher flag: off by default, on with VITE_MR_REMOTE_WATCHER=on [wr261204-y2.7]', async () => {
-    const off = await fresh();
-    expect(off.hooks.snapshot().clock().watcher).toBe('off');
-    vi.stubEnv('VITE_MR_REMOTE_WATCHER', 'on');
+  it('clock() reports the watcher flag: on by default, off with VITE_MR_REMOTE_WATCHER=off [wr261204-y8.1]', async () => {
     const on = await fresh();
     expect(on.hooks.snapshot().clock().watcher).toBe('on');
+    vi.stubEnv('VITE_MR_REMOTE_WATCHER', 'off');
+    const off = await fresh();
+    expect(off.hooks.snapshot().clock().watcher).toBe('off');
   });
 });
 
