@@ -1859,8 +1859,7 @@ What it draws, at one render time for every remote:
   not the implied step (a stop, a turn, a bump, a jump, a move in another direction), withdraw
   the implied step: the remote is walked back to the known tile at walking speed from where it
   was drawn.
-- **Placing.** The remote is drawn on a tile at once on its first row, a row in another zone, a
-  row no straight walk of three tiles reaches, an event whose `from` is two tiles or more from
+- **Placing.** The remote is drawn on a tile at once on its first row, a row no straight walk of three tiles reaches, an event whose `from` is two tiles or more from
   the drawn position or not ahead of the known tile along `prev_dir`, and when its slots say it has reached a tile two
   or more from where it is drawn. The moves a placing skips are not drawn and not reported; a
   held walk placed on its newest tile goes on with its implied step from that frame.
@@ -1876,6 +1875,33 @@ the render time; `__game().clock().watcher` reports the flag. `replay` in the mo
 remote's rows, events and frames through a fresh clock and watcher: it draws what the resolver
 draws for that remote while no other remote on screen is compressing and its watcher is not
 restarted.
+
+### A zone change
+
+A remote's zone change is drawn on this timeline, not on receipt (`docs/DECISIONS.md`, "The
+watcher: remotes drawn from dated moves, on by default", has the reason).
+
+- **Entering.** A remote that appears in a zone the watchers were already drawing gets a watcher
+  that draws nothing before `arrivalMs` of its row: the later of the row's write stamp and the
+  end of the slot it carries, at most 2 steps after the write. A warp's arriving row carries the
+  door step's slot, so the remote is first drawn on the arrival tile when its door step ends,
+  and its known moves are walked from there. The watcher starts on the oldest row of the stay
+  that had not taken effect when the frame before was drawn. A view's first frame, and the frame
+  after the watcher's own zone change, hide nobody.
+- **Leaving.** A row of another zone (the client holds both zones) dates the departure at its
+  `arrivalMs`; a remote gone from the store (the client holds only the zone left) is dated at
+  the server-time estimate of the first frame that misses it, since a delete carries no server
+  stamp. The store keeps the feed of a character it no longer holds (the newest 64
+  departures), and a move event for it joins that feed. The departed remote's known moves are
+  drawn on and no implied step starts; a row written while its slot is open, one step along its
+  facing from the known tile onto a warp tile, makes that door step known. It is gone once the
+  render time reaches the date, when its known moves end on a warp tile only after a frame has
+  drawn it at rest there, and at the latest 4 steps of render time after the leave. Rows after
+  a leave are ignored by that watcher; a row back in the drawn zone (a door bounce) starts a new
+  entering watcher while the departing one is drawn until gone, one entity per remote per
+  frame.
+- A change of the drawn zone drops every watcher. The adaptive-delay, tiles and reduced-motion
+  arms still draw by the row's zone on receipt.
 
 ### A held walk whose rows arrive in bursts, on an injected clock
 
@@ -1913,9 +1939,15 @@ never drawn backward in these streams and passes every tile in order.
 - A jump is drawn as a step when the tile ahead is walkable on the watcher's map and as a bump
   otherwise; the next row corrects a wrong guess.
 - A watcher starts over on the newest row, placed, when the last item it read is not among
-  the 32 the store keeps: 32 or more arrived between two frames, or the character left the
-  store and came back. Events that arrived after that row are not drawn.
-- A remote that leaves the zone disappears with its row; no walk-off is drawn.
+  the 32 the store keeps: 32 or more arrived between two frames, or the character's departed
+  feed was dropped (more than 64 later departures). Events that arrived after that row are not
+  drawn.
+- A departure that reaches the client only as a delete and is not a warp (a whiteout's return, a
+  reconnect elsewhere, a sign-out seen from the zone left) has no server date: it is dated at
+  the server-time estimate of the first frame that misses the remote. Dating it exactly needs a
+  server-published leave event, a schema and wire change that is not made. More than 32 later
+  events, or more than 64 later departures, before the next frame lose a departed remote's walk
+  to the door: it is then dropped at the server time.
 - With no clock sample yet a remote is drawn on its newest tile, and its watcher starts on the
   first frame with a clock reading, on the newest row: moves before that frame are not replayed.
 
@@ -2997,6 +3029,15 @@ are in how the runner counts it, in every arm; what remains is below:
   about 150 ms before that step's slot. Every arm stops drawing a character whose zone is not the
   drawn zone (`client/src/render/renderResolver.ts`) and places it at once on a zone change
   (`client/src/render/remoteTimeline.ts`), while it draws the walk about a step behind.
+
+Measured 2026-12-21 on the local link by `client/e2e/remote-door.spec.ts` (headless Chromium, the
+dev build, a private host; not the rig). With the row placed or dropped on receipt, the walker's
+last drawn frame was 1.15 and 1.18 tiles short of the warp tile (2 runs), and the watcher's
+doorway stand exceeded the walker's own by 216.7 ms (3 runs: 266.7-283.3 ms against
+50.0-66.6 ms). With the zone change on the timeline, the last drawn frame is on the warp tile
+for a watcher that holds both zones and for one that holds only the zone left, and the doorway
+stand exceeds the walker's own by -0.1 to 0.1 ms (3 runs: 66.6-66.7 ms against 66.6-66.7 ms).
+The rig's door rows on the other links are not measured yet.
 
 ### A press from rest (y2.8)
 

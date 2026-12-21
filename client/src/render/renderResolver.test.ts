@@ -4796,19 +4796,21 @@ describe('watcher mode: remotes drawn by their watchers from the store feed', ()
     expect(whyRemote(out.find((d) => d.entityId === OWN)!)?.watcher).toBeDefined();
   });
 
-  it('a remote in another zone is not drawn and its feed is not read; back in the zone its first frame is a first-frame place', () => {
+  it('a remote whose row moves to another zone at a date the render time has passed is not drawn and its feed is not read again; back in the zone its first frame is a first-frame place [wr261204-y9.3]', () => {
     const r = recordingResolver();
     const zone1 = { currentZoneId: 1 };
-    r.store.upsertCharacter(wrow(0, 0, 900, 1000), 1020);
+    // Every row here was written before the render time of the frame it reaches.
+    r.store.upsertCharacter(wrow(0, 0, 0, 100), 1020);
     r.at(1020, zone1);
     r.at(1030, zone1);
     expect(r.reads, 'read while in the zone').toContain(ID);
-    r.store.upsertCharacter({ ...wrow(1, 0, 1100, 1110), zoneId: 2 }, 1040);
-    const readsBefore = r.reads.length;
+    r.store.upsertCharacter({ ...wrow(1, 0, 0, 900), zoneId: 2 }, 1040);
     const away = r.at(1050, zone1);
     expect(away.find((d) => d.entityId === ID)).toBeUndefined();
+    const readsBefore = r.reads.length;
+    r.at(1060, zone1);
     expect(r.reads.slice(readsBefore)).not.toContain(ID);
-    r.store.upsertCharacter(wrow(1, 0, 1200, 1210), 1060);
+    r.store.upsertCharacter(wrow(1, 0, 0, 1000), 1065);
     const back = r.at(1070, zone1).find((d) => d.entityId === ID)!;
     const w = whyRemote(back)!;
     expect(w.branch).toBe('place');
@@ -4886,18 +4888,20 @@ describe('watcher mode: remotes drawn by their watchers from the store feed', ()
 
   it.each([
     1, 2, 3,
-  ])('a remote removed and re-added between two frames, %i tile(s) on along its line, gets a fresh watcher placed on the new row`s tile', (k) => {
-    const h = harness(REST);
+  ])('a remote removed and re-added between two frames, %i tile(s) on along its line, reads on in its kept feed: walked from where it was drawn, not placed [wr261204-y9.3]', (k) => {
+    // REST with its first row written before the render time of its first frame.
+    const h = harness([{ at: 1020, row: wrow(0, 0, 700, 900, false) }, REST[1]!]);
     const before = h.run(1020, 1600);
     const rest = before[before.length - 1]!;
     expect([rest.e.x, rest.e.y]).toEqual([1, 0]);
     h.store.removeCharacter(ID);
     h.store.upsertCharacter(wrow(1 + k, 0, 1600, 1600, false), 1605);
-    // The feed is the new row alone, numbered on from the old items.
-    expect(h.store.feed(ID).map((i) => i.n)).toEqual([3]);
+    // The kept feed goes on: the two old items, then the new row.
+    expect(h.store.feed(ID).map((i) => i.n)).toEqual([1, 2, 3]);
     const { e, w } = h.frame(1610);
-    expect(w.branch).toBe('place');
-    expect([e.x, e.y]).toEqual([1 + k, 0]);
+    expect(w.branch).not.toBe('place');
+    expect([e.x, e.y]).toEqual([1, 0]);
+    expect(h.frame(2600).e.x).toBe(1 + k);
   });
 
   it('with exactly FEED_KEPT items since the last frame the watcher restarts on the newest row; with FEED_KEPT - 1 it reads on', () => {
@@ -5081,5 +5085,527 @@ describe('watcher mode: the stop bound of a remote`s rows', () => {
     expect(bound).toHaveBeenLastCalledWith(arrivals[4]?.row);
     expect(maxX(freed), 'the implied step from the later row is drawn').toBeGreaterThan(3 + 0.5);
     expect(freed[freed.length - 1]?.w.watcher?.impliedTile).toEqual({ x: 4, y: 0 });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Watcher mode, zone changes: a remote leaving the drawn zone is drawn on to its warp tile or to
+// its date; one entering is drawn from its arrival. Rows, events and deletes go through a real
+// AuthoritativeStore; server time equals local time and Delta is 40 ms, so a frame's render time
+// is renderTarget(now, 40).
+// ---------------------------------------------------------------------------
+import { arrivalMs, LEAVE_WAIT_MAX_STEPS, renderTarget } from './remoteTimeline';
+
+describe('watcher mode: a remote whose zone changes', () => {
+  const ID = 31n;
+  const BYSTANDER = 32n;
+  const DELTA = 40;
+  const ZONE = 1;
+  const AWAY = 2;
+  const EPS = 1e-9;
+  const OPEN = (): boolean => true;
+  /** The drawn zone's warp tile, one East of (2,0). */
+  const onDoor = (x: number, y: number): boolean => x === 3 && y === 0;
+  type Drawn = ReturnType<RenderResolver['resolve']>[number];
+
+  const zrow = (
+    x: number,
+    y: number,
+    slot: number,
+    written: number,
+    o: Partial<StoreCharacter> = {},
+  ): StoreCharacter => ({
+    entityId: ID,
+    zoneId: ZONE,
+    tileX: x,
+    tileY: y,
+    facing: 'East',
+    action: 'Walking',
+    moveStartedAtMs: BigInt(slot),
+    moveQueue: [],
+    ackedSeq: 0n,
+    writtenAtMs: BigInt(written),
+    held: false,
+    ...o,
+  });
+  /** The StopWarp of the drawn zone: from the warp tile, dated at the end of the door step. */
+  const stopWarp = (): StoreMoveEvent => ({
+    entityId: ID,
+    zoneId: ZONE,
+    seq: 7n,
+    kind: 'StopWarp',
+    dir: 'East',
+    fromX: 3,
+    fromY: 0,
+    fromSlotMs: 1600n,
+    prevDir: 'East',
+    acceptedAtMs: 1350n,
+  });
+
+  interface Arrival {
+    readonly at: number;
+    readonly row?: StoreCharacter;
+    readonly event?: StoreMoveEvent;
+    readonly remove?: bigint;
+    readonly reset?: true;
+  }
+
+  /** Placed on (0,0) by an old row, then steps to (1,0) and (2,0) slotted 1000 and 1200, each
+   *  drawn from its row's first frame (1010–1190, 1210–1390). */
+  const TO_DOOR: readonly Arrival[] = [
+    { at: 1000, row: zrow(0, 0, 0, 100) },
+    { at: 1070, row: zrow(1, 0, 1000, 1050) },
+    { at: 1270, row: zrow(2, 0, 1200, 1250) },
+  ];
+  /** The warp: the other zone's row (the door step slotted 1400, written 1350) and the StopWarp,
+   *  or the delete of a client that holds only the zone left; all reach the store at 1370. */
+  const WARP_ROW: Arrival = { at: 1370, row: zrow(7, 7, 1400, 1350, { zoneId: AWAY }) };
+  const STOP: Arrival = { at: 1370, event: stopWarp() };
+  const REMOVE: Arrival = { at: 1370, remove: ID };
+  /** The door step's end: slot 1400 plus a step. */
+  const DOOR_STEP_END = 1400 + STEP_MS;
+
+  const renderAt = (now: number): number => renderTarget(now, DELTA, INTERP_FLAT_BUFFER_MS);
+  /** The first frame (every 10 ms from 1000) whose render time is at or past `ms`. */
+  const firstFrameAt = (ms: number): number => {
+    let now = 1000;
+    while (renderAt(now) < ms) now += 10;
+    return now;
+  };
+
+  function harness(arrivals: readonly Arrival[]) {
+    const store = new AuthoritativeStore(STEP_MS);
+    const resolver = new RenderResolver(STEP_MS, { turnMs: 150, feed: (id) => store.feed(id) });
+    const queue = [...arrivals].sort((a, b) => a.at - b.at);
+    const deliver = (now: number): void => {
+      while (queue.length > 0 && queue[0]!.at <= now) {
+        const a = queue.shift()!;
+        if (a.row !== undefined) store.upsertCharacter(a.row, a.at);
+        if (a.event !== undefined) store.addMoveEvent(a.event, a.at);
+        if (a.remove !== undefined) store.removeCharacter(a.remove);
+        if (a.reset === true) store.reset();
+      }
+    };
+    const frame = (now: number, extra: Partial<ResolveInput> = {}): Drawn[] => {
+      deliver(now);
+      return resolver.resolve(
+        makeInput({
+          characters: [...store.characters()],
+          now,
+          walkable: OPEN,
+          isWarp: onDoor,
+          timeline: { serverNowMs: now, deltaMs: DELTA },
+          currentZoneId: ZONE,
+          ...extra,
+        }),
+      );
+    };
+    const of = (out: readonly Drawn[], id = ID): Drawn[] => out.filter((d) => d.entityId === id);
+    const run = (from: number, to: number): { now: number; mine: Drawn[] }[] => {
+      const seen: { now: number; mine: Drawn[] }[] = [];
+      for (let now = from; now <= to; now += 10) seen.push({ now, mine: of(frame(now)) });
+      return seen;
+    };
+    /** The one entity of the remote on the frame at `now`. */
+    const one = (now: number): Drawn => {
+      const mine = of(frame(now));
+      expect(mine, `the remote drawn once at ${now}`).toHaveLength(1);
+      return mine[0]!;
+    };
+    return { store, frame, of, run, one };
+  }
+
+  /** Drawn on every frame up to the one at rest on the warp tile, along its walk, then never. */
+  function expectDrawnOntoTheDoor(seen: readonly { now: number; mine: Drawn[] }[]): void {
+    const lastDrawn = firstFrameAt(DOOR_STEP_END);
+    for (const s of seen) {
+      if (s.now <= lastDrawn) {
+        expect(s.mine, `drawn once at ${s.now}`).toHaveLength(1);
+        expect(s.mine[0]!.x, `never past the warp tile at ${s.now}`).toBeLessThanOrEqual(3 + EPS);
+        expect(s.mine[0]!.y, `y at ${s.now}`).toBe(0);
+      } else expect(s.mine, `not drawn at ${s.now}`).toHaveLength(0);
+    }
+    const at = (now: number): Drawn => seen.find((s) => s.now === now)!.mine[0]!;
+    expect(at(firstFrameAt(1500)).x, 'half way along the door step').toBeCloseTo(2.5, 9);
+    expect([at(lastDrawn).x, at(lastDrawn).y]).toEqual([3, 0]);
+  }
+
+  it.each<[string, readonly Arrival[]]>([
+    ['the StopWarp after the row', [WARP_ROW, STOP]],
+    ['the StopWarp before the row', [STOP, WARP_ROW]],
+  ])('a remote whose row moves to another zone (%s) is drawn along its walk onto the warp tile, then not drawn and given no new watcher [wr261204-y9.1]', (_name, burst) => {
+    const h = harness([...TO_DOOR, ...burst]);
+    expectDrawnOntoTheDoor(h.run(1000, 2400));
+    expect(h.store.character(ID)?.row.zoneId, 'its row stays in the store').toBe(AWAY);
+  });
+
+  it.each<[string, readonly Arrival[]]>([
+    ['the StopWarp before the delete', [STOP, REMOVE]],
+    ['the StopWarp after the delete', [REMOVE, STOP]],
+  ])('a remote deleted from the store with its StopWarp (%s) is drawn along its walk onto the warp tile, then not drawn [wr261204-y9.1]', (_name, burst) => {
+    const h = harness([...TO_DOOR, ...burst]);
+    expectDrawnOntoTheDoor(h.run(1000, 2400));
+  });
+
+  it('a remote kept after its row left has the watcher`s position and facing, Walking while it moves, its row`s resting action at rest, and an account naming the last StoredCharacter of the drawn zone [wr261204-y9.1]', () => {
+    const h = harness([...TO_DOOR, WARP_ROW, STOP]);
+    h.run(1000, 1360);
+    const lastInZone = h.store.character(ID);
+    expect(lastInZone?.row.zoneId).toBe(ZONE);
+    h.run(1370, firstFrameAt(1500) - 10);
+    const moving = h.one(firstFrameAt(1500));
+    expect([moving.x, moving.y, moving.facing, moving.action]).toEqual([2.5, 0, 'East', 'Walking']);
+    expect(whyRemote(moving)?.character).toBe(lastInZone);
+    h.run(firstFrameAt(1500) + 10, firstFrameAt(DOOR_STEP_END) - 10);
+    const rest = h.one(firstFrameAt(DOOR_STEP_END));
+    expect([rest.x, rest.y, rest.action]).toEqual([3, 0, 'Idle']);
+    expect(whyRemote(rest)?.character).toBe(lastInZone);
+  });
+
+  it('a remote deleted with no event is drawn until the render time reaches the server time of the frame that first missed it, and not after [wr261204-y9.3]', () => {
+    const DELETED_AT = 1500;
+    const h = harness([
+      { at: 1000, row: zrow(5, 5, 0, 100) },
+      { at: DELETED_AT, remove: ID },
+    ]);
+    // The frame at DELETED_AT is the first without the row: its server time dates the change.
+    const goneFrom = firstFrameAt(DELETED_AT);
+    expect(goneFrom, 'the change takes effect after the frame that received it').toBeGreaterThan(
+      DELETED_AT,
+    );
+    for (const s of h.run(1000, 2400)) {
+      if (s.now < goneFrom) {
+        expect(s.mine, `drawn at ${s.now}`).toHaveLength(1);
+        expect([s.mine[0]!.x, s.mine[0]!.y]).toEqual([5, 5]);
+      } else expect(s.mine, `not drawn at ${s.now}`).toHaveLength(0);
+    }
+  });
+
+  it('an arriving remote is not drawn before the render time reaches its warp step`s end and is drawn on its row`s tile from then, walking its known move; a restarted remote beside it is drawn on every frame [wr261204-y9.2]', () => {
+    // The bystander's watcher restarts at 1370: more than FEED_KEPT items arrive after 1360.
+    const gap: Arrival[] = [];
+    for (let i = 0; i < FEED_KEPT + 8; i += 1)
+      gap.push({ at: 1360 + (i + 1) / 100, row: zrow(0, 9, 0, 100 + i, { entityId: BYSTANDER }) });
+    gap.push({ at: 1369, row: zrow(1, 9, 1350, 1360, { entityId: BYSTANDER }) });
+    const h = harness([
+      { at: 1000, row: zrow(0, 9, 0, 100, { entityId: BYSTANDER }) },
+      ...gap,
+      { at: 1370, row: zrow(5, 5, 1400, 1350) },
+      {
+        at: 1610,
+        event: {
+          ...stopWarp(),
+          kind: 'Move',
+          fromX: 5,
+          fromY: 5,
+          fromSlotMs: 1600n,
+          acceptedAtMs: 1590n,
+        },
+      },
+    ]);
+    const firstDrawn = firstFrameAt(1400 + STEP_MS);
+    for (let now = 1000; now <= 1900; now += 10) {
+      const out = h.frame(now);
+      expect(h.of(out, BYSTANDER), `the bystander drawn at ${now}`).toHaveLength(1);
+      const mine = h.of(out);
+      if (now < firstDrawn) expect(mine, `not drawn at ${now}`).toHaveLength(0);
+      else expect(mine, `drawn at ${now}`).toHaveLength(1);
+      if (now === firstDrawn) expect([mine[0]?.x, mine[0]?.y]).toEqual([5, 5]);
+      if (now === firstDrawn + 100)
+        expect(mine[0]?.x, 'half way along its move').toBeCloseTo(5.5, 9);
+    }
+  });
+
+  it('on the frame currentZoneId changes, a departing remote kept on the frame before and a remote of the zone left are not drawn, though their rows stay in the store [wr261204-y9.3]', () => {
+    const h = harness([
+      ...TO_DOOR,
+      { at: 1000, row: zrow(0, 9, 0, 100, { entityId: BYSTANDER }) },
+      WARP_ROW,
+      STOP,
+    ]);
+    h.run(1000, 1390);
+    const before = h.frame(1400);
+    expect(h.of(before), 'the departing remote is kept on the frame before').toHaveLength(1);
+    expect(h.of(before, BYSTANDER)).toHaveLength(1);
+    const moved = h.frame(1410, { currentZoneId: 3 });
+    expect(h.of(moved)).toHaveLength(0);
+    expect(h.of(moved, BYSTANDER)).toHaveLength(0);
+    expect(h.store.character(ID)).toBeDefined();
+    expect(h.store.character(BYSTANDER)).toBeDefined();
+  });
+
+  it('a door bounce: the departing remote is drawn until gone, never two entities for its id on a frame, then drawn on its new row`s tile from that row`s arrival [wr261204-y9.1]', () => {
+    const BACK = zrow(4, 0, 1480, 1470, { facing: 'West' });
+    const h = harness([...TO_DOOR, WARP_ROW, STOP, { at: 1500, row: BACK }]);
+    const lastDeparting = firstFrameAt(DOOR_STEP_END);
+    const backFrom = firstFrameAt(1480 + STEP_MS);
+    expect(backFrom).toBeGreaterThan(lastDeparting + 10);
+    for (const s of h.run(1000, 2000)) {
+      expect(s.mine.length, `at most one entity at ${s.now}`).toBeLessThanOrEqual(1);
+      if (s.now >= 1370 && s.now <= lastDeparting) {
+        expect(s.mine, `the departing remote at ${s.now}`).toHaveLength(1);
+        expect(s.mine[0]!.x, `never past the warp tile at ${s.now}`).toBeLessThanOrEqual(3 + EPS);
+        expect(s.mine[0]!.y).toBe(0);
+        if (s.now === lastDeparting) expect(s.mine[0]!.x).toBe(3);
+      } else if (s.now > lastDeparting && s.now < backFrom) {
+        expect(s.mine, `not drawn at ${s.now}`).toHaveLength(0);
+      } else if (s.now >= backFrom) {
+        expect(s.mine, `back at ${s.now}`).toHaveLength(1);
+        expect([s.mine[0]!.x, s.mine[0]!.y], `back at ${s.now}`).toEqual([4, 0]);
+      }
+    }
+  });
+
+  it('a watched remote whose feed is emptied by store.reset() is drawn until the render time reaches that frame`s server time and is gone within LEAVE_WAIT_MAX_STEPS steps [wr261204-y9.3]', () => {
+    const RESET_AT = 1500;
+    const h = harness([
+      { at: 1000, row: zrow(5, 5, 0, 100) },
+      { at: RESET_AT, reset: true },
+    ]);
+    const goneFrom = firstFrameAt(RESET_AT);
+    const bound = renderAt(RESET_AT) + LEAVE_WAIT_MAX_STEPS * STEP_MS;
+    for (const s of h.run(1000, 2400)) {
+      if (renderAt(s.now) >= bound) expect(s.mine, `no ghost at ${s.now}`).toHaveLength(0);
+      if (s.now < goneFrom) {
+        expect(s.mine, `drawn at ${s.now}`).toHaveLength(1);
+        expect([s.mine[0]!.x, s.mine[0]!.y]).toEqual([5, 5]);
+      } else expect(s.mine, `not drawn at ${s.now}`).toHaveLength(0);
+    }
+  });
+
+  it.each<[string, Partial<ResolveInput>]>([
+    ['reduced-motion', { reduceMotion: true }],
+    ['no-clock-reading', { timeline: null }],
+  ])('on a %s frame a remote whose row is in another zone is not drawn, though its watcher kept it on the frame before [wr261204-y9.3]', (_name, extra) => {
+    const h = harness([...TO_DOOR, WARP_ROW, STOP]);
+    h.run(1000, 1380);
+    expect(h.of(h.frame(1390)), 'kept by its watcher').toHaveLength(1);
+    expect(h.of(h.frame(1400, extra))).toHaveLength(0);
+  });
+
+  /** The render time a store row takes effect when it enters or leaves a zone. */
+  const arrival = (r: StoreCharacter): number =>
+    arrivalMs({ slotMs: Number(r.moveStartedAtMs), writtenAtMs: Number(r.writtenAtMs) }, STEP_MS);
+
+  it('a remote whose arrival row and next step reach the store in one frame gap is first drawn on the arrival row`s tile from that row`s arrival, then walks to the next tile [wr261204-y9.2]', () => {
+    const ARRIVE = zrow(5, 5, 1400, 1300);
+    const NEXT = zrow(6, 5, 1600, 1400);
+    const h = harness([
+      { at: 1000, row: zrow(0, 9, 0, 100, { entityId: BYSTANDER }) },
+      { at: 1405, row: ARRIVE },
+      { at: 1406, row: NEXT },
+    ]);
+    const firstDrawn = firstFrameAt(arrival(ARRIVE));
+    const halfWay = firstFrameAt(arrival(ARRIVE) + STEP_MS / 2);
+    for (let now = 1000; now <= 2000; now += 10) {
+      const out = h.frame(now);
+      expect(h.of(out, BYSTANDER), `the bystander drawn at ${now}`).toHaveLength(1);
+      const mine = h.of(out);
+      if (now < firstDrawn) expect(mine, `not drawn at ${now}`).toHaveLength(0);
+      else expect(mine, `drawn at ${now}`).toHaveLength(1);
+      if (now === firstDrawn)
+        expect([mine[0]?.x, mine[0]?.y], 'first drawn on the arrival tile').toEqual([5, 5]);
+      if (now === halfWay) {
+        expect(mine[0]?.y).toBe(5);
+        expect(mine[0]?.x, 'half way to the next tile').toBeCloseTo(5.5, 9);
+      }
+    }
+  });
+
+  it('a remote back in the zone after it was removed and gone starts on its new row, not on an old row of the zone still in its kept feed [wr261204-y9.2]', () => {
+    const NEW = zrow(5, 5, 1600, 1500);
+    const h = harness([
+      { at: 1000, row: zrow(0, 0, 0, 100) },
+      { at: 1100, remove: ID },
+      { at: 1500, row: NEW },
+    ]);
+    const firstDrawn = firstFrameAt(arrival(NEW));
+    const seen = h.run(1000, 2200);
+    expect(
+      h.store.feed(ID).map((i) => i.kind),
+      'the old row is still in the feed',
+    ).toEqual(['row', 'row']);
+    expect(seen.find((s) => s.now === 1490)?.mine, 'gone after its removal').toHaveLength(0);
+    for (const s of seen)
+      if (s.now >= 1500 && s.now < firstDrawn)
+        expect(s.mine, `not drawn before its new row takes effect, at ${s.now}`).toHaveLength(0);
+    const back = seen.find((s) => s.now === firstDrawn)?.mine ?? [];
+    expect(back.map((e) => [e.x, e.y])).toEqual([[5, 5]]);
+  });
+
+  it('a door bounce: the departing remote rests on the last row of the stay it left and its account names that StoredCharacter; after the hand-over, the new row`s [wr261204-y9.1]', () => {
+    const BACK = zrow(4, 0, 1480, 1470, { facing: 'West', action: 'Jumping' });
+    const h = harness([...TO_DOOR, WARP_ROW, STOP, { at: 1500, row: BACK }]);
+    h.run(1000, 1360);
+    const lastInZone = h.store.character(ID);
+    expect(lastInZone?.row.action).toBe('Walking');
+    h.run(1370, 1490);
+    const lastDeparting = firstFrameAt(DOOR_STEP_END);
+    for (let now = 1500; now < lastDeparting; now += 10)
+      expect(whyRemote(h.one(now))?.character, `the stay's row at ${now}`).toBe(lastInZone);
+    const rest = h.one(lastDeparting);
+    expect([rest.x, rest.y, rest.action]).toEqual([3, 0, 'Idle']);
+    expect(whyRemote(rest)?.character).toBe(lastInZone);
+    const backFrom = firstFrameAt(arrival(BACK));
+    h.run(lastDeparting + 10, backFrom - 10);
+    const back = h.one(backFrom);
+    expect([back.x, back.y, back.action]).toEqual([4, 0, 'Jumping']);
+    expect(whyRemote(back)?.character).toBe(h.store.character(ID));
+  });
+
+  it('a departed remote whose kept feed loses the items its watcher read to a burst of events is never drawn off its route and is gone within LEAVE_WAIT_MAX_STEPS steps [wr261204-y9.3]', () => {
+    const burst: Arrival[] = [];
+    for (let i = 0; i < FEED_KEPT + 8; i += 1)
+      burst.push({
+        at: 1370,
+        event: {
+          ...stopWarp(),
+          kind: 'Move',
+          seq: BigInt(100 + i),
+          fromX: 9,
+          fromY: 9,
+          fromSlotMs: BigInt(1400 + i),
+        },
+      });
+    const h = harness([...TO_DOOR, REMOVE, ...burst]);
+    const bound = renderAt(1370) + LEAVE_WAIT_MAX_STEPS * STEP_MS;
+    for (const s of h.run(1000, 2400)) {
+      expect(s.mine.length, `at most one entity at ${s.now}`).toBeLessThanOrEqual(1);
+      for (const e of s.mine) {
+        expect(e.y, `on its route at ${s.now}`).toBe(0);
+        expect(e.x, `on its route at ${s.now}`).toBeGreaterThanOrEqual(0);
+        expect(e.x, `on its route at ${s.now}`).toBeLessThanOrEqual(3 + EPS);
+      }
+      if (renderAt(s.now) >= bound) expect(s.mine, `no ghost at ${s.now}`).toHaveLength(0);
+    }
+    expect(h.store.feed(ID)[0]?.n, 'the feed lost the rows the watcher read').toBeGreaterThan(
+      TO_DOOR.length + 1,
+    );
+  });
+
+  it('a remote that bounces twice keeps its first departing watcher: drawn onto the warp tile before anything else of it is drawn [wr261204-y9.1]', () => {
+    const h = harness([
+      ...TO_DOOR,
+      WARP_ROW,
+      { at: 1380, row: zrow(2, 0, 1180, 1380) },
+      { at: 1390, row: zrow(7, 7, 1190, 1390, { zoneId: AWAY }) },
+      { at: 1400, row: zrow(1, 0, 1200, 1400, { facing: 'West' }) },
+    ]);
+    h.run(1000, 1360);
+    let prevX = Number.NEGATIVE_INFINITY;
+    let reached = false;
+    for (let now = 1370; now <= 2000 && !reached; now += 10) {
+      const e = h.one(now);
+      expect(e.y, `y at ${now}`).toBe(0);
+      expect(e.x, `walking on toward the warp tile at ${now}`).toBeGreaterThanOrEqual(prevX);
+      expect(e.x, `never past the warp tile at ${now}`).toBeLessThanOrEqual(3 + EPS);
+      prevX = e.x;
+      reached = e.x === 3;
+    }
+    expect(reached, 'drawn on the warp tile').toBe(true);
+  });
+
+  it('a move event of another zone for a remote kept after its row left is not fed to its watcher: drawn onto the warp tile, never on that event`s tile [wr261204-y9.1]', () => {
+    const away: Arrival = {
+      at: 1380,
+      event: {
+        ...stopWarp(),
+        zoneId: AWAY,
+        kind: 'Move',
+        seq: 8n,
+        fromX: 9,
+        fromY: 9,
+        fromSlotMs: 1500n,
+        acceptedAtMs: 1380n,
+      },
+    };
+    const h = harness([...TO_DOOR, WARP_ROW, STOP, away]);
+    expectDrawnOntoTheDoor(h.run(1000, 2400));
+  });
+
+  it('a door bounce whose new row takes effect before the departing remote goes is drawn on every frame across the hand-over [wr261204-y9.1]', () => {
+    // BACK's slot ended before its write, so it takes effect at its write (1500): before the
+    // render time of the frame the departing remote goes (the one after it rests on the warp
+    // tile, at DOOR_STEP_END or later), so the new watcher is drawable on that very frame.
+    const BACK = zrow(4, 0, 1280, 1500, { facing: 'West' });
+    expect(arrival(BACK)).toBeLessThan(DOOR_STEP_END);
+    const h = harness([...TO_DOOR, WARP_ROW, STOP, { at: 1510, row: BACK }]);
+    const seen = h.run(1000, 2000);
+    for (const s of seen) expect(s.mine, `one entity at ${s.now}`).toHaveLength(1);
+    const handedOver = seen.find((s) => s.now > firstFrameAt(DOOR_STEP_END));
+    expect([handedOver?.mine[0]?.x, handedOver?.mine[0]?.y], 'the new row`s tile').toEqual([4, 0]);
+  });
+
+  it('a remote held in another zone and never drawn is first drawn when its row of the drawn zone takes effect, not on receipt [wr261204-y9.2]', () => {
+    const HERE = zrow(4, 4, 1000, 1350);
+    const h = harness([
+      { at: 1000, row: zrow(7, 7, 0, 100, { zoneId: AWAY }) },
+      { at: 1400, row: HERE },
+    ]);
+    const firstDrawn = firstFrameAt(arrival(HERE));
+    expect(firstDrawn, 'it takes effect after the frame that receives it').toBeGreaterThan(1400);
+    for (const s of h.run(1000, 1700)) {
+      if (s.now < firstDrawn) expect(s.mine, `not drawn at ${s.now}`).toHaveLength(0);
+      else {
+        expect(s.mine, `drawn at ${s.now}`).toHaveLength(1);
+        expect([s.mine[0]?.x, s.mine[0]?.y]).toEqual([4, 4]);
+      }
+    }
+  });
+
+  it('the stop bound is never asked of a row of another zone [wr261204-y9.1]', () => {
+    const store = new AuthoritativeStore(STEP_MS);
+    const stopBound = vi.fn((_row: StoreCharacter): undefined => undefined);
+    const resolver = new RenderResolver(STEP_MS, {
+      turnMs: 150,
+      feed: (id) => store.feed(id),
+      stopBound,
+    });
+    const BACK = zrow(4, 0, 1480, 1470, { facing: 'West' });
+    const queue: Arrival[] = [...TO_DOOR, WARP_ROW, STOP, { at: 1500, row: BACK }];
+    for (let now = 1000; now <= 2000; now += 10) {
+      while (queue.length > 0 && queue[0]!.at <= now) {
+        const a = queue.shift()!;
+        if (a.row !== undefined) store.upsertCharacter(a.row, a.at);
+        if (a.event !== undefined) store.addMoveEvent(a.event, a.at);
+      }
+      resolver.resolve(
+        makeInput({
+          characters: [...store.characters()],
+          now,
+          walkable: OPEN,
+          isWarp: onDoor,
+          timeline: { serverNowMs: now, deltaMs: DELTA },
+          currentZoneId: ZONE,
+        }),
+      );
+    }
+    expect(stopBound, 'asked of the bounce`s new row').toHaveBeenCalledWith(BACK);
+    for (const [r] of stopBound.mock.calls) expect(r.zoneId, 'a row of the drawn zone').toBe(ZONE);
+  });
+
+  it('a bounce whose departing remote walks a compressed door step holds the render time at wall speed while its target is ahead [wr261204-y9.1]', () => {
+    // The warp row reaches the store late, at render time 1440: the door step it tells of starts
+    // on that frame, after its slot 1400, and is drawn compressed.
+    const BACK = zrow(4, 0, 1380, 1495, { facing: 'West' });
+    const h = harness([...TO_DOOR, { ...WARP_ROW, at: 1500 }, { at: 1500, row: BACK }]);
+    h.run(1000, 1490);
+    const door = whyRemote(h.one(1500))?.watcher?.knownMoves.find((m) => m.toX === 3);
+    expect([door?.compressed, door?.startMs], 'a compressed door step').toEqual([
+      true,
+      renderAt(1500),
+    ]);
+    const AHEAD = 100;
+    const aheadAt = (now: number) => {
+      const mine = h.of(h.frame(now, { timeline: { serverNowMs: now + AHEAD, deltaMs: DELTA } }));
+      expect(mine, `drawn once at ${now}`).toHaveLength(1);
+      return whyRemote(mine[0]!)!.watcher!;
+    };
+    const a = aheadAt(1510);
+    const b = aheadAt(1520);
+    expect(b.targetMs, 'the target is ahead of the render time').toBeGreaterThan(
+      b.renderTimeMs + 50,
+    );
+    expect(b.renderTimeMs - a.renderTimeMs, 'wall speed').toBeCloseTo(10, 9);
   });
 });

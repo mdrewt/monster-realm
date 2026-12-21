@@ -1752,8 +1752,12 @@ newest eight of each character it holds a row for, each with the `performance.no
 arrival (`AuthoritativeStore.addMoveEvent`, `moveEvents`), drops them with the character's row, and
 raises no batch signal for one. It also keeps each held character's newest 32 rows and events
 in arrival order (`feed`), numbered per character without gaps for as long as the store lives,
-so a reader knows when it missed one. Only the watcher reads the feed (Rendering); with its flag
-off, the default, nothing drawn reads an event. `__game().worldScope` reports the
+so a reader knows when it missed one. `removeCharacter` keeps the feed of a character it no
+longer holds (the newest `DEPARTED_FEEDS_KEPT`, 64, departures; the earliest is dropped first),
+and a move event for such a character joins that feed alone, since the events of the transaction
+that removed it can arrive after the removal; a new row for the character ends its departed
+state. Only the watcher reads the feed (Rendering); with its flag off, nothing drawn reads an
+event. `__game().worldScope` reports the
 sets and, as `moveEvents`, the rows in the cache and the rows delivered. The SDK fires per-row
 callbacks.
 `net/batch.ts` coalesces a transaction's callbacks within one microtask so the store
@@ -2059,8 +2063,26 @@ snapshot holds the own player row it sends one `release_move`, unless a press ha
   `RenderClock` and draws every remote from its watcher, passing the zone's walkability and its
   warp tiles (`warpIn`). A frame with no clock sample, a reduced-motion frame and `reset()` drop
   the watchers, and a remote whose feed does not hold the last item its watcher read (32 or
-  more arrived since, or the character left the store and came back) starts a new one on its
-  newest row.
+  more arrived since, or its departed feed was dropped) starts a new one on its newest row.
+  A zone change is drawn on the watcher's timeline, not on receipt. Entering: a remote that
+  appears in the zone the watchers were already drawing (the frame before was a watcher frame
+  of the same drawn zone and returned no entity for it) gets a watcher that draws nothing
+  before `arrivalMs` of its row, the later of the row's write stamp and the end of the slot it
+  carries, at most `ARRIVAL_WAIT_MAX_STEPS` (2) steps after the write; a warp's arriving row
+  carries the door step's slot, so the remote is first drawn on the arrival tile when the door
+  step ends. The watcher starts on the oldest row of the stay that had not taken effect when
+  the frame before was drawn. A view's first frame and the frame after the watcher's own zone
+  change hide nobody. Leaving: a row of another zone dates the departure at its `arrivalMs`;
+  a remote gone from the store is dated at the server-time estimate of the first frame that
+  misses it (a delete carries no server stamp). The departed remote's known moves are drawn on
+  and no implied step starts; a row written while its slot is open, one step along its facing
+  from the known tile onto a warp tile, makes that door step known. It is gone once the render
+  time reaches the date, and, when its known moves end on a warp tile, only after a frame has
+  drawn it at rest there, and at the latest `LEAVE_WAIT_MAX_STEPS` (4) steps of render time
+  after the leave. Rows after a leave are ignored by that watcher; a row back in the drawn zone
+  starts a new entering watcher while the departing one is drawn until gone, one entity per
+  remote per frame. A change of the drawn zone drops every watcher. The adaptive-delay,
+  tiles and reduced-motion arms still draw by the row's zone on receipt.
   A build with the flag `off` draws remotes with the arm `VITE_MR_REMOTE_PLAYBACK` picks above. The rules:
   `docs/remote-timeline.md`, "The watcher". Its rows on the rig's links, and the ones over their
   bounds: "The overnight run" and "The A/B night: three renderers on the rig's rows".

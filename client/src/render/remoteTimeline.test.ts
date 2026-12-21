@@ -7,6 +7,9 @@ import type { WasmDirection } from '../convert/convert';
 import type { MoveEventKind } from '../net/store';
 import { INTERP_FLAT_BUFFER_MS } from './config';
 import {
+  ARRIVAL_WAIT_MAX_STEPS,
+  arrivalMs,
+  LEAVE_WAIT_MAX_STEPS,
   RemoteWatcher,
   RenderClock,
   type ReplayFrame,
@@ -1367,7 +1370,6 @@ describe('RemoteWatcher: rows ahead of the known tile', () => {
   it.each<[string, WatcherRow]>([
     ['off the walk (diagonal)', row(1, 2, { facing: 'South', slotMs: 5000, writtenAtMs: 900 })],
     ['4 tiles ahead', row(4, 1, { facing: 'South', slotMs: 5000, writtenAtMs: 900 })],
-    ['in another zone', row(1, 1, { zoneId: 2, facing: 'South', slotMs: 5000, writtenAtMs: 900 })],
   ])('a row %s places the remote on its tile [wr261204-y2.19]', (_name, r) => {
     const w = new RemoteWatcher(OPTS);
     w.row(row(0, 1, { held: false, slotMs: 0 }));
@@ -1894,5 +1896,587 @@ describe('replay: an NPC wander stream (not held, slot at the write, a step a se
     expect(notHeld.some((f) => f.d.why.branch === 'implied')).toBe(false);
     expect(last(notHeld).d.why.impliedTile).toBeNull();
     expect(last(notHeld).d.x).toBe(1);
+  });
+});
+
+// ============================================================================================
+// Zone changes: a remote entering the watcher's zone, and one leaving it by a warp tile, by a
+// row of another zone or by `leave`.
+
+/** The warp tile of the zone the walker leaves: one East of (2,1). */
+const DOOR = { x: 3, y: 1 } as const;
+const onDoor = (x: number, y: number): boolean => x === DOOR.x && y === DOOR.y;
+const AT_DOOR: FrameExtra = { isWarp: onDoor };
+const OTHER_ZONE = 2;
+const ENTERING = { ...OPTS, entering: true } as const;
+
+/** The server's warp row: the arrival tile of the other zone, the door step's slot 1400, written
+ *  50 ms before it. */
+const warpRow = (o: Partial<WatcherRow> = {}): WatcherRow =>
+  row(7, 7, { zoneId: OTHER_ZONE, held: false, slotMs: 1400, writtenAtMs: 1350, ...o });
+/** The StopWarp of the zone left: from the warp tile, dated at the end of the door step's slot. */
+const stopWarp = (fromSlotMs = 1600): WatcherEvent =>
+  ev('StopWarp', DOOR.x, DOOR.y, fromSlotMs, { acceptedAtMs: 1350 });
+/** A zone change with no warp: the other zone's row, its slot ended before its write. */
+const otherZoneRow = (writtenAtMs: number): WatcherRow =>
+  row(7, 7, { zoneId: OTHER_ZONE, held: false, slotMs: 1000, writtenAtMs });
+
+/** A remote placed on (0,1), then rows one and two tiles East: steps drawn 1000–1200 and
+ *  1200–1400, both scheduled on their slots by a frame at 950. */
+function walkerToDoor(held = false): RemoteWatcher {
+  const w = new RemoteWatcher(OPTS);
+  w.row(row(0, 1, { held: false, slotMs: 0, writtenAtMs: 0 }));
+  drawAt(w, 900, AT_DOOR);
+  w.row(row(1, 1, { held, slotMs: 1000, writtenAtMs: 1050 }));
+  w.row(row(2, 1, { held, slotMs: 1200, writtenAtMs: 1250 }));
+  drawAt(w, 950, AT_DOOR);
+  return w;
+}
+
+/** A remote standing on (2,1), off the warp tile, drawn last at 1250. */
+function standingOffDoor(): RemoteWatcher {
+  const w = new RemoteWatcher(OPTS);
+  w.row(row(2, 1, { held: false, slotMs: 0, writtenAtMs: 0 }));
+  drawAt(w, 900, AT_DOOR);
+  drawAt(w, 1250, AT_DOOR);
+  return w;
+}
+
+type BurstOrder = 'the row first' | 'the StopWarp first';
+const BURST_ORDERS: readonly BurstOrder[] = ['the row first', 'the StopWarp first'];
+function warpBurst(w: RemoteWatcher, order: BurstOrder): void {
+  if (order === 'the row first') {
+    w.row(warpRow());
+    w.event(stopWarp());
+  } else {
+    w.event(stopWarp());
+    w.row(warpRow());
+  }
+}
+
+/** A remote seen first on (5,1) by a row whose warp step ends at 1200. */
+function arriving(): RemoteWatcher {
+  const w = new RemoteWatcher(ENTERING);
+  w.row(row(5, 1, { held: false, slotMs: 1000, writtenAtMs: 1050 }));
+  return w;
+}
+const ARRIVES = 1000 + STEP_MS;
+
+describe('arrivalMs: the render time a row that enters or leaves a zone takes effect', () => {
+  const CAP = ARRIVAL_WAIT_MAX_STEPS * STEP_MS;
+  it.each<[string, number, number, number]>([
+    ['a warp row: its slot plus a step', 1000, 1050, 1000 + STEP_MS],
+    ['a slot that ended before the write: the write', 1000, 1300, 1300],
+    ['a slot that ends exactly at the write: the write', 1100, 1300, 1300],
+    ['a slot that ends 1 ms after the write: its end', 1101, 1300, 1301],
+    ['a far-future slot: the write plus ARRIVAL_WAIT_MAX_STEPS steps', 5000, 1000, 1000 + CAP],
+    ['a slot that ends exactly at the cap: the cap', 1000 + CAP - STEP_MS, 1000, 1000 + CAP],
+    ['a slot that ends 1 ms before the cap: its end', 999 + CAP - STEP_MS, 1000, 999 + CAP],
+    ['a slot that ends 1 ms past the cap: the cap', 1001 + CAP - STEP_MS, 1000, 1000 + CAP],
+  ])('%s [wr261204-y9.2]', (_name, slotMs, writtenAtMs, want) => {
+    expect(arrivalMs({ slotMs, writtenAtMs }, STEP_MS)).toBe(want);
+  });
+
+  it('reads the step it is given [wr261204-y9.2]', () => {
+    expect(arrivalMs({ slotMs: 1000, writtenAtMs: 1050 }, 100)).toBe(1100);
+  });
+});
+
+describe('RemoteWatcher: entering the zone', () => {
+  it('is entering on every frame before arrivalMs and drawn at rest on its first row`s tile from the first frame at or after it [wr261204-y9.2]', () => {
+    const w = arriving();
+    const hidden = [...drawFrames(w, 1060, ARRIVES - 1), { t: 1199.5, d: drawAt(w, 1199.5) }];
+    for (const f of hidden) {
+      expect([f.d.phase, f.d.x, f.d.y, f.d.moving], `at ${f.t}`).toEqual(['entering', 5, 1, false]);
+    }
+    const first = drawAt(w, ARRIVES);
+    expect([first.phase, first.x, first.y, first.moving]).toEqual(['present', 5, 1, false]);
+    expect(drawAt(w, 1500).phase).toBe('present');
+  });
+
+  it('a move known while entering, slotted before the first drawn frame, starts on that frame from the first row`s tile [wr261204-y9.2]', () => {
+    const w = arriving();
+    drawAt(w, 1100);
+    w.event(ev('Move', 5, 1, 1150, { acceptedAtMs: 1100 }));
+    expect(drawAt(w, 1150).phase).toBe('entering');
+    const first = drawAt(w, 1210);
+    expect([first.phase, first.x, first.y]).toEqual(['present', 5, 1]);
+    expect(moveIn(first, (m) => isStep(m, 5, 6), 'step 5 to 6').startMs).toBe(1210);
+    expect(drawAt(w, 1300).x).toBeCloseTo(5.5, 9);
+  });
+
+  it('a move known while entering, slotted after the first drawn frame, is walked on its slot over a full step [wr261204-y9.2]', () => {
+    const w = arriving();
+    drawAt(w, 1100);
+    w.event(ev('Move', 5, 1, 1300, { acceptedAtMs: 1100 }));
+    const first = drawAt(w, ARRIVES);
+    expect([first.phase, first.x, first.y]).toEqual(['present', 5, 1]);
+    const step = moveIn(first, (m) => isStep(m, 5, 6), 'step 5 to 6');
+    expect([step.startMs, step.durationMs, step.compressed]).toEqual([1300, 200, false]);
+    expect(drawAt(w, 1400).x).toBeCloseTo(5.5, 9);
+  });
+
+  it('without the entering option the first frame draws the remote at once [wr261204-y9.2]', () => {
+    const w = new RemoteWatcher(OPTS);
+    w.row(row(5, 1, { held: false, slotMs: 1000, writtenAtMs: 1050 }));
+    const d = drawAt(w, 1100);
+    expect([d.phase, d.x, d.y]).toEqual(['present', 5, 1]);
+  });
+
+  it('schedules nothing and reports compressing() false while entering; a late move compresses from the first drawn frame [wr261204-y9.2]', () => {
+    const w = arriving();
+    w.event(ev('Move', 5, 1, 1000, { acceptedAtMs: 990 }));
+    const d = drawAt(w, 1100);
+    expect([d.phase, d.moving]).toEqual(['entering', false]);
+    expect(d.why.knownMoves.every((m) => m.startMs === null)).toBe(true);
+    expect(w.compressing()).toBe(false);
+    expect(drawAt(w, ARRIVES).phase).toBe('present');
+    expect(w.compressing()).toBe(true);
+  });
+
+  it('a remote that leaves while entering is gone at once and never drawn [wr261204-y9.2]', () => {
+    for (const leave of [
+      (w: RemoteWatcher) => w.leave(5000),
+      (w: RemoteWatcher) => w.row(warpRow()),
+    ]) {
+      const w = arriving();
+      expect(drawAt(w, 1100).phase).toBe('entering');
+      leave(w);
+      for (const t of [1110, ARRIVES, 1300, 3000]) {
+        const d = drawAt(w, t);
+        expect([d.phase, d.moving], `at ${t}`).toEqual(['gone', false]);
+      }
+    }
+  });
+
+  it('a row of its own zone after a leave is ignored: still left, not moved, stamps, facing and held unchanged, gone at the leave`s date [wr261204-y9.3]', () => {
+    const w = standingOffDoor();
+    w.leave(1500);
+    expect(drawAt(w, 1300, AT_DOOR).phase).toBe('present');
+    w.row(row(5, 5, { facing: 'North', held: true, slotMs: 1400, writtenAtMs: 1450 }));
+    expect(w.left()).toBe(true);
+    for (const t of [1400, 1450, 1499.5]) {
+      const d = drawAt(w, t, AT_DOOR);
+      expect([d.phase, d.x, d.y, d.facing, d.why.held], `at ${t}`).toEqual([
+        'present',
+        2,
+        1,
+        'East',
+        false,
+      ]);
+      expect([d.why.stamps.rowSlotMs, d.why.stamps.rowWrittenAtMs], `stamps at ${t}`).toEqual([
+        0, 0,
+      ]);
+    }
+    expect(drawAt(w, 1500, AT_DOOR).phase).toBe('gone');
+    expect(drawAt(w, 3000, AT_DOOR).phase).toBe('gone');
+  });
+
+  it('replay passes entering to its watcher, takes a leave input and reports each draw`s phase [wr261204-y9.2]', () => {
+    const at = (ms: number): WatcherInput => ({
+      type: 'frame',
+      frame: { wallMs: ms, serverNowMs: ms, deltaMs: 0, walkable: always },
+    });
+    const out = replay({ ...ENTERING, bufferMs: 0 }, [
+      rowIn(row(5, 1, { held: false, slotMs: 1000, writtenAtMs: 1050 })),
+      at(1100),
+      at(1200),
+      at(1250),
+      { type: 'leave', atMs: 1300 },
+      at(1290),
+      at(1300),
+      at(1400),
+    ]);
+    expect(out.map((d) => d.phase)).toEqual([
+      'entering',
+      'present',
+      'present',
+      'present',
+      'gone',
+      'gone',
+    ]);
+  });
+});
+
+describe('RemoteWatcher: leaving through a warp tile', () => {
+  it.each(
+    BURST_ORDERS,
+  )('with %s: drawn along its known moves onto the warp tile after its row left, and gone from the frame after it is drawn at rest there [wr261204-y9.1]', (order) => {
+    const w = walkerToDoor();
+    expect(drawAt(w, 1300, AT_DOOR).x).toBeCloseTo(1.5, 9);
+    warpBurst(w, order);
+    for (const [t, x] of [
+      [1400, 2],
+      [1500, 2.5],
+      [1599, 2.995],
+    ] as const) {
+      const d = drawAt(w, t, AT_DOOR);
+      expect([d.phase, d.y], `at ${t}`).toEqual(['present', 1]);
+      expect(d.x, `x at ${t}`).toBeCloseTo(x, 9);
+      expect(d.why.stamps.rowWrittenAtMs, `the zone's row is the newest at ${t}`).toBe(1250);
+    }
+    const rest = drawAt(w, 1600, AT_DOOR);
+    expect([rest.phase, rest.x, rest.y, rest.moving]).toEqual(['present', 3, 1, false]);
+    for (const t of [1610, 1700, 3000]) {
+      const d = drawAt(w, t, AT_DOOR);
+      expect([d.phase, d.moving], `at ${t}`).toEqual(['gone', false]);
+    }
+  });
+
+  it.each(
+    BURST_ORDERS,
+  )('with %s, at 60 Hz: never gone while short of the warp tile, drawn at rest on it before gone, and gone stays gone [wr261204-y9.1]', (order) => {
+    const w = walkerToDoor();
+    drawAt(w, 1300, AT_DOOR);
+    warpBurst(w, order);
+    const frames = drawFrames(w, 1310, 2500, AT_DOOR);
+    const firstGone = frames.findIndex((f) => f.d.phase === 'gone');
+    expect(firstGone, 'gone within the run').toBeGreaterThan(0);
+    const drawn = frames.slice(0, firstGone);
+    for (const f of drawn) {
+      expect([f.d.phase, f.d.y], `at ${f.t}`).toEqual(['present', 1]);
+      expect(f.d.x, `never past the warp tile at ${f.t}`).toBeLessThanOrEqual(DOOR.x + EPS);
+    }
+    // 1 px at 32 px a tile: the last drawn frame is on the tile, not 1/32 short of it.
+    expect(DOOR.x - last(drawn).d.x).toBeLessThan(1 / 32);
+    expect([last(drawn).d.x, last(drawn).d.moving]).toEqual([DOOR.x, false]);
+    expect(frames[firstGone]?.t).toBeGreaterThanOrEqual(1600);
+    for (const f of frames.slice(firstGone)) expect(f.d.phase, `gone at ${f.t}`).toBe('gone');
+  });
+
+  it('with frames that skip the door step`s end, it is drawn at rest on the warp tile on one frame before it is gone [wr261204-y9.1]', () => {
+    const w = walkerToDoor();
+    drawAt(w, 1300, AT_DOOR);
+    warpBurst(w, 'the row first');
+    drawAt(w, 1310, AT_DOOR);
+    const short = drawAt(w, 1590, AT_DOOR);
+    expect(short.phase).toBe('present');
+    expect(short.x).toBeCloseTo(2.95, 9);
+    const rest = drawAt(w, 1620, AT_DOOR);
+    expect([rest.phase, rest.x, rest.y, rest.moving]).toEqual(['present', 3, 1, false]);
+    expect(drawAt(w, 1640, AT_DOOR).phase).toBe('gone');
+  });
+
+  it.each([
+    ['no implied step', false],
+    ['an implied step in flight', true],
+  ] as const)('a row alone into another zone, its slot open at its write, next to a warp tile: the door step becomes known (%s) and is walked onto it [wr261204-y9.1]', (_name, held) => {
+    const w = walkerToDoor(held);
+    drawAt(w, 1300, AT_DOOR);
+    if (held) {
+      drawAt(w, 1400, AT_DOOR);
+      const mid = drawAt(w, 1450, AT_DOOR);
+      expect(mid.why.branch, 'the implied step is drawn').toBe('implied');
+      expect(mid.x).toBeCloseTo(2.25, 9);
+      w.row(warpRow());
+    } else {
+      w.row(warpRow());
+      expect(drawAt(w, 1310, AT_DOOR).x).toBeCloseTo(1.55, 9);
+    }
+    const d = drawAt(w, 1500, AT_DOOR);
+    expect(d.phase).toBe('present');
+    expect(d.x).toBeCloseTo(2.5, 9);
+    const door = moveIn(d, (m) => isStep(m, 2, 3), 'the door step');
+    expect([door.implied, door.slotMs, door.startMs]).toEqual([false, 1400, 1400]);
+    const rest = drawAt(w, 1600, AT_DOOR);
+    expect([rest.phase, rest.x, rest.y, rest.moving]).toEqual(['present', 3, 1, false]);
+    expect(drawAt(w, 1610, AT_DOOR).phase).toBe('gone');
+  });
+
+  it.each<[string, WatcherRow, FrameExtra]>([
+    ['its slot ended before its write', otherZoneRow(1350), AT_DOOR],
+    ['no isWarp is given', warpRow(), {}],
+    ['the tile along its facing is not a warp tile', warpRow({ facing: 'North' }), AT_DOOR],
+  ])('a row alone into another zone makes no door step known when %s [wr261204-y9.1]', (_name, r, extra) => {
+    const w = walkerToDoor();
+    drawAt(w, 1300, extra);
+    w.row(r);
+    for (const f of drawFrames(w, 1310, 2500, extra)) {
+      expect(
+        f.d.why.knownMoves.some((m) => m.toX === DOOR.x),
+        `no step onto the warp tile at ${f.t}`,
+      ).toBe(false);
+      if (f.d.phase !== 'gone')
+        expect(f.d.x, `short of the warp tile at ${f.t}`).toBeLessThanOrEqual(2 + EPS);
+    }
+  });
+
+  it.each<[string, (w: RemoteWatcher) => void]>([
+    ['leave(atMs)', (w) => w.leave(1600)],
+    ['a warp row', (w) => w.row(warpRow())],
+  ])('a remote at rest on a warp tile that leaves by %s is drawn there until the leave`s date [wr261204-y9.1]', (_name, leave) => {
+    const w = new RemoteWatcher(OPTS);
+    w.row(row(DOOR.x, DOOR.y, { held: false, slotMs: 0, writtenAtMs: 0 }));
+    drawAt(w, 900, AT_DOOR);
+    drawAt(w, 1300, AT_DOOR);
+    leave(w);
+    for (const f of drawFrames(w, 1300, 1599.5, AT_DOOR)) {
+      expect([f.d.phase, f.d.x, f.d.y], `at ${f.t}`).toEqual(['present', DOOR.x, DOOR.y]);
+    }
+    expect(drawAt(w, 1600, AT_DOOR).phase).toBe('gone');
+  });
+
+  it('a far-future StopWarp slot keeps the remote no longer than LEAVE_WAIT_MAX_STEPS steps past the first frame after the leave [wr261204-y9.1]', () => {
+    const w = walkerToDoor();
+    drawAt(w, 1450, AT_DOOR);
+    w.event(stopWarp(1_000_000));
+    w.row(warpRow({ slotMs: 1_000_000 - STEP_MS }));
+    const deadline = 1500 + LEAVE_WAIT_MAX_STEPS * STEP_MS;
+    const first = drawAt(w, 1500, AT_DOOR);
+    expect([first.phase, first.x, first.y]).toEqual(['present', 2, 1]);
+    const lastIn = drawAt(w, deadline - 1, AT_DOOR);
+    expect([lastIn.phase, lastIn.x]).toEqual(['present', 2]);
+    expect(drawAt(w, deadline, AT_DOOR).phase).toBe('gone');
+  });
+});
+
+describe('RemoteWatcher: leaving other than by a warp tile', () => {
+  it.each<[string, (w: RemoteWatcher) => void]>([
+    ['leave(atMs)', (w) => w.leave(1350)],
+    ['an other-zone row whose slot ended before its write', (w) => w.row(otherZoneRow(1350))],
+  ])('by %s: drawn until the render time reaches its date, not gone on receipt, and gone from the first frame at or after it, mid-step too [wr261204-y9.3]', (_name, leave) => {
+    const w = walkerToDoor();
+    expect(drawAt(w, 1250, AT_DOOR).x).toBeCloseTo(1.25, 9);
+    leave(w);
+    const onReceipt = drawAt(w, 1250, AT_DOOR);
+    expect([onReceipt.phase, onReceipt.y]).toEqual(['present', 1]);
+    expect(onReceipt.x).toBeCloseTo(1.25, 9);
+    for (const f of drawFrames(w, 1260, 1349.5, AT_DOOR)) {
+      expect(f.d.phase, `present at ${f.t}`).toBe('present');
+      expect(f.d.x, `x at ${f.t}`).toBeCloseTo(1 + (f.t - 1200) / 200, 9);
+    }
+    const gone = drawAt(w, 1350, AT_DOOR);
+    expect([gone.phase, gone.moving]).toEqual(['gone', false]);
+    for (const t of [1400, 2000, 5000]) expect(drawAt(w, t, AT_DOOR).phase, `at ${t}`).toBe('gone');
+  });
+
+  it.each<[string, (w: RemoteWatcher) => void, number]>([
+    [
+      'a later leave(atMs) dated earlier',
+      (w) => {
+        w.leave(1500);
+        w.leave(1300);
+      },
+      1500,
+    ],
+    [
+      'a later leave(atMs) dated later',
+      (w) => {
+        w.leave(1300);
+        w.leave(2000);
+      },
+      1300,
+    ],
+    [
+      'a later other-zone row dated earlier',
+      (w) => {
+        w.leave(1500);
+        w.row(otherZoneRow(1300));
+      },
+      1500,
+    ],
+  ])('the first leave wins over %s: the remote is not moved and is gone from the first leave`s date [wr261204-y9.3]', (_name, leaves, goneAt) => {
+    const w = standingOffDoor();
+    leaves(w);
+    for (const f of drawFrames(w, 1250, goneAt - 0.5, AT_DOOR)) {
+      expect([f.d.phase, f.d.x, f.d.y], `at ${f.t}`).toEqual(['present', 2, 1]);
+    }
+    expect(drawAt(w, goneAt, AT_DOOR).phase).toBe('gone');
+  });
+
+  it('no implied step starts after a leave [wr261204-y9.3]', () => {
+    const control = walkerToDoor(true);
+    drawAt(control, 1300);
+    expect(drawAt(control, 1500).x, 'control: the implied step is drawn').toBeCloseTo(2.5, 9);
+
+    const w = walkerToDoor(true);
+    drawAt(w, 1300);
+    w.leave(5000);
+    for (const t of [1400, 1500, 1700]) {
+      const d = drawAt(w, t);
+      expect([d.phase, d.x, d.y], `at ${t}`).toEqual(['present', 2, 1]);
+      expect(d.why.impliedTile, `no implied tile at ${t}`).toBeNull();
+    }
+  });
+
+  it('an implied step in flight when the remote leaves is drawn to its end [wr261204-y9.3]', () => {
+    const w = walkerToDoor(true);
+    drawAt(w, 1300);
+    drawAt(w, 1400);
+    expect(drawAt(w, 1450).why.branch).toBe('implied');
+    w.leave(5000);
+    const mid = drawAt(w, 1500);
+    expect([mid.phase, mid.moving]).toEqual(['present', true]);
+    expect(mid.x).toBeCloseTo(2.5, 9);
+    expect(drawAt(w, 1600).x).toBe(3);
+    const after = drawAt(w, 1800);
+    expect([after.phase, after.x, after.moving]).toEqual(['present', 3, false]);
+  });
+
+  it('a far-future leave date keeps the remote no longer than LEAVE_WAIT_MAX_STEPS steps past the first frame after the leave [wr261204-y9.3]', () => {
+    const w = walkerToDoor();
+    drawAt(w, 1450, AT_DOOR);
+    w.leave(1_000_000);
+    const deadline = 1500 + LEAVE_WAIT_MAX_STEPS * STEP_MS;
+    const first = drawAt(w, 1500, AT_DOOR);
+    expect([first.phase, first.x, first.y]).toEqual(['present', 2, 1]);
+    const lastIn = drawAt(w, deadline - 1, AT_DOOR);
+    expect([lastIn.phase, lastIn.x]).toEqual(['present', 2]);
+    expect(drawAt(w, deadline, AT_DOOR).phase).toBe('gone');
+  });
+
+  it.each<[string, (w: RemoteWatcher) => void]>([
+    ['leave(atMs)', (w) => w.leave(1500)],
+    ['an other-zone row with no warp', (w) => w.row(otherZoneRow(1300))],
+    ['a warp row', (w) => w.row(warpRow())],
+  ])('left() is false before a leave and true after one by %s [wr261204-y9.3]', (_name, leave) => {
+    const w = standingOffDoor();
+    w.row(row(2, 1, { held: false, slotMs: 0, writtenAtMs: 1200 }));
+    expect(w.left(), 'a row of its own zone is no leave').toBe(false);
+    leave(w);
+    expect(w.left()).toBe(true);
+  });
+});
+
+/** A remote placed at rest on the warp tile, drawn at 900 and 1300. */
+function restingOnDoor(extra: FrameExtra = AT_DOOR): RemoteWatcher {
+  const w = new RemoteWatcher(OPTS);
+  w.row(row(DOOR.x, DOOR.y, { held: false, slotMs: 0, writtenAtMs: 0 }));
+  drawAt(w, 900, extra);
+  drawAt(w, 1300, extra);
+  return w;
+}
+
+describe('RemoteWatcher: reduced motion, a leave before the first row, and once gone', () => {
+  it('a remote that has left is gone on a reduced-motion frame, and stays gone on later frames of either kind [wr261204-y9.3]', () => {
+    const w = walkerToDoor();
+    expect(drawAt(w, 1300, AT_DOOR).x).toBeCloseTo(1.5, 9);
+    w.leave(5000);
+    const reduced = drawAt(w, 1310, { ...AT_DOOR, reduceMotion: true });
+    expect([reduced.phase, reduced.moving]).toEqual(['gone', false]);
+    expect(drawAt(w, 1320, AT_DOOR).phase).toBe('gone');
+    expect(drawAt(w, 1330, { ...AT_DOOR, reduceMotion: true }).phase).toBe('gone');
+  });
+
+  it('control: a remote that has not left is drawn on its newest row`s tile on a reduced-motion frame [wr261204-y9.3]', () => {
+    const w = walkerToDoor();
+    drawAt(w, 1300, AT_DOOR);
+    const d = drawAt(w, 1310, { ...AT_DOOR, reduceMotion: true });
+    expect([d.phase, d.x, d.y]).toEqual(['present', 2, 1]);
+  });
+
+  it('an entering remote is drawn at once on its newest row`s tile on a reduced-motion frame [wr261204-y9.2]', () => {
+    const w = arriving();
+    const d = drawAt(w, 1100, { reduceMotion: true });
+    expect([d.phase, d.x, d.y]).toEqual(['present', 5, 1]);
+  });
+
+  it('once gone, a reduced-motion frame is still gone [wr261204-y9.3]', () => {
+    const w = walkerToDoor();
+    drawAt(w, 1250, AT_DOOR);
+    w.leave(1350);
+    expect(drawAt(w, 1350, AT_DOOR).phase).toBe('gone');
+    expect(drawAt(w, 1400, { ...AT_DOOR, reduceMotion: true }).phase).toBe('gone');
+  });
+
+  it('once gone, an event that places the remote on another warp tile leaves it gone [wr261204-y9.3]', () => {
+    const twoDoors: FrameExtra = { isWarp: (x, y) => y === 1 && (x === DOOR.x || x === 9) };
+    const w = restingOnDoor(twoDoors);
+    w.leave(1300);
+    expect(drawAt(w, 1310, twoDoors).phase).toBe('gone');
+    w.event(ev('StopWarp', 9, 1, 2000, { acceptedAtMs: 1300 }));
+    for (const t of [1320, 1400, 1600])
+      expect(drawAt(w, t, twoDoors).phase, `at ${t}`).toBe('gone');
+  });
+
+  it('a leave before the first row is ignored: left() stays false and the first draw after a row is present [wr261204-y9.3]', () => {
+    const w = new RemoteWatcher(OPTS);
+    w.leave(100);
+    expect(w.left()).toBe(false);
+    w.row(row(4, 1, { held: false, slotMs: 0, writtenAtMs: 0 }));
+    expect(w.left()).toBe(false);
+    const d = drawAt(w, 200);
+    expect([d.phase, d.x, d.y]).toEqual(['present', 4, 1]);
+    expect(drawAt(w, 5000).phase).toBe('present');
+  });
+});
+
+describe('RemoteWatcher: leaving, at the edges a mutation run found', () => {
+  it('at rest on the warp tile, a turn known after the leave and slotted on the next frame keeps the remote drawn mid-turn [wr261204-y9.1]', () => {
+    const w = restingOnDoor();
+    w.leave(1300);
+    w.event(ev('Turn', DOOR.x, DOOR.y, 1400, { dir: 'North', acceptedAtMs: 1300 }));
+    for (const t of [1400, 1450]) {
+      const d = drawAt(w, t, AT_DOOR);
+      expect([d.phase, d.x, d.y], `at ${t}`).toEqual(['present', DOOR.x, DOOR.y]);
+    }
+  });
+
+  it('at rest on the warp tile, a turn known after the leave and slotted later keeps the remote drawn until it is done [wr261204-y9.1]', () => {
+    const w = restingOnDoor();
+    w.leave(1300);
+    w.event(ev('Turn', DOOR.x, DOOR.y, 2000, { dir: 'North', acceptedAtMs: 1300 }));
+    for (const t of [1320, 1330]) {
+      const d = drawAt(w, t, AT_DOOR);
+      expect([d.phase, d.x, d.y], `at ${t}`).toEqual(['present', DOOR.x, DOOR.y]);
+    }
+  });
+
+  it('a door row whose slot ends exactly at its write makes no door step known [wr261204-y9.1]', () => {
+    const w = walkerToDoor();
+    drawAt(w, 1300, AT_DOOR);
+    w.row(warpRow({ slotMs: 1400, writtenAtMs: 1400 + STEP_MS }));
+    for (const t of [1600, 1700, 1800]) {
+      const d = drawAt(w, t, AT_DOOR);
+      expect(
+        d.why.knownMoves.some((m) => m.toX === DOOR.x),
+        `no step onto the warp tile at ${t}`,
+      ).toBe(false);
+    }
+  });
+
+  it('a door row facing a direction the page does not know: draw does not throw and no move becomes known [wr261204-y9.1]', () => {
+    const w = walkerToDoor();
+    drawAt(w, 1300, AT_DOOR);
+    w.row(warpRow({ facing: 'toString' as WasmDirection }));
+    expect(() => drawAt(w, 1310, AT_DOOR)).not.toThrow();
+    for (const t of [1500, 1700]) {
+      const d = drawAt(w, t, AT_DOOR);
+      expect(
+        d.why.knownMoves.some((m) => m.toX === DOOR.x),
+        `no step onto the warp tile at ${t}`,
+      ).toBe(false);
+    }
+  });
+
+  it('a remote on a warp tile whose door row faces another warp tile gets no door step [wr261204-y9.1]', () => {
+    const doorAndNext: FrameExtra = {
+      isWarp: (x, y) => y === 1 && (x === DOOR.x || x === DOOR.x + 1),
+    };
+    const w = restingOnDoor(doorAndNext);
+    w.row(warpRow());
+    const d = drawAt(w, 1310, doorAndNext);
+    expect([d.phase, d.x, d.y]).toEqual(['present', DOOR.x, DOOR.y]);
+    expect(d.why.knownMoves).toEqual([]);
+  });
+
+  it('a door row facing North where the tile to the north is no warp tile makes no move known [wr261204-y9.1]', () => {
+    const w = standingOffDoor();
+    w.row(warpRow({ facing: 'North' }));
+    for (const f of drawFrames(w, 1260, 1700, AT_DOOR)) {
+      expect(f.d.why.knownMoves, `no known move at ${f.t}`).toEqual([]);
+    }
+  });
+
+  it('a remote at rest off the warp tile placed on it by a StopWarp after a leave is drawn there on the next frame, and gone only after [wr261204-y9.1]', () => {
+    const w = new RemoteWatcher(OPTS);
+    w.row(row(0, 1, { held: false, slotMs: 0, writtenAtMs: 0 }));
+    drawAt(w, 900, AT_DOOR);
+    drawAt(w, 1300, AT_DOOR);
+    w.leave(1300);
+    w.event(stopWarp(1600));
+    const placed = drawAt(w, 1310, AT_DOOR);
+    expect([placed.phase, placed.x, placed.y]).toEqual(['present', DOOR.x, DOOR.y]);
+    expect(drawAt(w, 1320, AT_DOOR).phase).toBe('gone');
   });
 });
