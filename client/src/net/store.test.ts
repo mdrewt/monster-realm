@@ -16,6 +16,7 @@ import { BURST_EPSILON_MS, JITTER_IDLE_GAP_STEPS } from '../shared/interpConfig'
 import { healLocationRowToStore, npcRowToStore } from './rowConvert';
 import {
   AuthoritativeStore,
+  DEPARTED_FEEDS_KEPT,
   type EssenceByAffinity,
   FEED_KEPT,
   type FeedItem,
@@ -7167,18 +7168,6 @@ describe('AuthoritativeStore: the per-character feed of rows and move events', (
     expect(s.feed(1n)[0]?.n).toBe(10);
   });
 
-  it('removeCharacter empties the feed and a re-added character numbers on above the old values', () => {
-    const s = new AuthoritativeStore();
-    s.upsertCharacter(char(1n, 0, 0), 100);
-    s.addMoveEvent(feedEvent(1n, 1n), 110);
-    s.upsertCharacter(char(1n, 1, 0), 120);
-    s.removeCharacter(1n);
-    expect(s.feed(1n)).toEqual([]);
-    const back = char(1n, 4, 4);
-    s.upsertCharacter(back, 200);
-    expect(s.feed(1n)).toEqual([{ n: 4, kind: 'row', row: back }]);
-  });
-
   it('the store reset empties every feed and a re-added character numbers on above the old values', () => {
     const s = new AuthoritativeStore();
     s.upsertCharacter(char(1n, 0, 0), 100);
@@ -7230,5 +7219,130 @@ describe('AuthoritativeStore: the per-character feed of rows and move events', (
     s.removeCharacter(1n);
     s.upsertCharacter(char(1n, 0, 0), 500);
     expect(s.moveEvents(1n)).toEqual([]);
+  });
+});
+
+describe('AuthoritativeStore: the feed of a character that left the store', () => {
+  function leaveEvent(
+    entityId: bigint,
+    seq: bigint,
+    kind: StoreMoveEvent['kind'] = 'StopWarp',
+  ): StoreMoveEvent {
+    return {
+      entityId,
+      zoneId: 0,
+      seq,
+      kind,
+      dir: 'East',
+      fromX: 3,
+      fromY: 0,
+      fromSlotMs: 1_600n + seq,
+      prevDir: 'East',
+      acceptedAtMs: 1_350n + seq,
+    };
+  }
+  const ns = (items: readonly FeedItem[]): number[] => items.map((i) => i.n);
+  /** Upserts and removes the characters `from`..`to`, each on tile (id, 0). */
+  function depart(s: AuthoritativeStore, from: number, to: number): void {
+    for (let i = from; i <= to; i += 1) {
+      s.upsertCharacter(char(BigInt(i), i, 0), 100 + i);
+      s.removeCharacter(BigInt(i));
+    }
+  }
+
+  it('removeCharacter keeps the character`s feed unchanged while its row and move events go [wr261204-y9.1]', () => {
+    const s = new AuthoritativeStore();
+    const r1 = char(1n, 0, 0);
+    const r2 = char(1n, 1, 0);
+    s.upsertCharacter(r1, 100);
+    s.addMoveEvent(leaveEvent(1n, 1n, 'Move'), 110);
+    s.upsertCharacter(r2, 120);
+    s.removeCharacter(1n);
+    expect(s.feed(1n)).toEqual([
+      { n: 1, kind: 'row', row: r1 },
+      { n: 2, kind: 'event', event: { ...leaveEvent(1n, 1n, 'Move'), arrivalMs: 110 } },
+      { n: 3, kind: 'row', row: r2 },
+    ]);
+    expect(s.character(1n)).toBeUndefined();
+    expect(s.moveEvents(1n)).toEqual([]);
+  });
+
+  it('an event after the removal joins the departed feed numbered on, moveEvents stays empty, and an event for an id never held is still dropped [wr261204-y9.1]', () => {
+    const s = new AuthoritativeStore();
+    const r1 = char(1n, 2, 0);
+    s.upsertCharacter(r1, 100);
+    s.removeCharacter(1n);
+    s.addMoveEvent(leaveEvent(1n, 2n), 105);
+    expect(s.feed(1n)).toEqual([
+      { n: 1, kind: 'row', row: r1 },
+      { n: 2, kind: 'event', event: { ...leaveEvent(1n, 2n), arrivalMs: 105 } },
+    ]);
+    expect(s.moveEvents(1n)).toEqual([]);
+    expect(s.character(1n)).toBeUndefined();
+    s.addMoveEvent(leaveEvent(5n, 1n), 106);
+    expect(s.feed(5n)).toEqual([]);
+    expect(s.moveEvents(5n)).toEqual([]);
+  });
+
+  it('events joining a departed feed are capped at FEED_KEPT and number on [wr261204-y9.1]', () => {
+    const s = new AuthoritativeStore();
+    s.upsertCharacter(char(1n, 0, 0), 100);
+    s.removeCharacter(1n);
+    for (let i = 1; i <= FEED_KEPT + 8; i += 1) s.addMoveEvent(leaveEvent(1n, BigInt(i)), 100 + i);
+    const items = s.feed(1n);
+    expect(items).toHaveLength(FEED_KEPT);
+    // One row and FEED_KEPT + 8 events: the newest FEED_KEPT of n = 1 .. FEED_KEPT + 9.
+    expect(ns(items)).toEqual(Array.from({ length: FEED_KEPT }, (_, i) => 10 + i));
+  });
+
+  it('a departed character upserted again numbers on in the same feed and no longer counts as departed [wr261204-y9.3]', () => {
+    const s = new AuthoritativeStore();
+    const r1 = char(1n, 0, 0);
+    s.upsertCharacter(r1, 100);
+    s.removeCharacter(1n);
+    const back = char(1n, 4, 4);
+    s.upsertCharacter(back, 200);
+    expect(s.feed(1n)).toEqual([
+      { n: 1, kind: 'row', row: r1 },
+      { n: 2, kind: 'row', row: back },
+    ]);
+    depart(s, 2, DEPARTED_FEEDS_KEPT + 1);
+    expect(ns(s.feed(1n)), 'a held character`s feed is not dropped by the bound').toEqual([1, 2]);
+  });
+
+  it('keeps at most DEPARTED_FEEDS_KEPT departed feeds: one more departure drops the earliest one`s first [wr261204-y9.3]', () => {
+    expect(DEPARTED_FEEDS_KEPT).toBe(64);
+    const s = new AuthoritativeStore();
+    const count = DEPARTED_FEEDS_KEPT + 1;
+    depart(s, 1, count);
+    expect(s.feed(1n), 'the earliest departure').toEqual([]);
+    for (let i = 2; i <= count; i += 1) {
+      expect(s.feed(BigInt(i)), `departure ${i}`).toEqual([
+        { n: 1, kind: 'row', row: char(BigInt(i), i, 0) },
+      ]);
+    }
+    s.addMoveEvent(leaveEvent(1n, 1n), 500);
+    expect(s.feed(1n), 'an event for the dropped feed is dropped').toEqual([]);
+  });
+
+  it('reset() drops departed feeds: kept before it, empty after it, and a later event is dropped [wr261204-y9.3]', () => {
+    const s = new AuthoritativeStore();
+    s.upsertCharacter(char(1n, 0, 0), 100);
+    s.removeCharacter(1n);
+    expect(ns(s.feed(1n)), 'kept before the reset').toEqual([1]);
+    s.reset();
+    expect(s.feed(1n)).toEqual([]);
+    s.addMoveEvent(leaveEvent(1n, 1n), 200);
+    expect(s.feed(1n)).toEqual([]);
+  });
+
+  it('removing an id the store does not hold changes nothing: no feed, and no departure counted [wr261204-y9.3]', () => {
+    const s = new AuthoritativeStore();
+    depart(s, 1, DEPARTED_FEEDS_KEPT);
+    s.removeCharacter(999n);
+    expect(s.feed(999n)).toEqual([]);
+    expect(ns(s.feed(1n)), 'the earliest departure is still kept').toEqual([1]);
+    s.addMoveEvent(leaveEvent(999n, 1n), 300);
+    expect(s.feed(999n)).toEqual([]);
   });
 });
