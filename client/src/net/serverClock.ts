@@ -7,34 +7,47 @@
 // time. A sample is an UPDATE of a character row of the zone the watcher draws, in that zone before
 // and after the update, whose stamp is newer than the last one sampled: one sample per stamp,
 // because a zone tick writes every character of the zone with one stamp and its rows arrive
-// together. A subscription insert is never a sample (the row may be older than the subscription),
-// nor is a zone-changing update, a row of another zone (a prefetched or lingering one: another
-// zone's tick, delivered with its own sets) or an older stamp; such a row changes nothing here.
-// `move_started_at_ms` is never read: it can lead its write.
+// together; an older or equal stamp of such a row changes nothing here. Any other update (a row of
+// a zone not drawn, a prefetched or lingering one; a zone-changing update; the drawn zone's row
+// while another zone is drawn) is an offset observation: its stamp − arrival bounds the offset as
+// a sample's does, and it is no sample (the count, the last sampled stamp, the lateness ring and
+// the reset run are the samples' alone). A subscription insert is neither (the row may be older
+// than the subscription). `move_started_at_ms` is never read: it can lead its write.
 //
-// offset = the largest (stamp − arrival) among the samples that arrived in the last
-// OFFSET_WINDOW_MS. It is a receive-only estimate, so it reads behind the true offset by the link's
-// smallest one-way delay; that bias is the same for every row and cancels in playback.
+// offset. A stamp − arrival is never above the true offset less the link's smallest one-way delay,
+// so the estimate is built from the largest ones: m, the largest among the samples and observations
+// that arrived in the last OFFSET_WINDOW_MS, and M, the largest in the last OFFSET_HOLD_WINDOW_MS.
+// With g = M − m, offset = m + min(g, max(0, 2·OFFSET_HOLD_GAP_MS − g)) / 2: the midpoint of the
+// two up to a gap of OFFSET_HOLD_GAP_MS, falling to m at twice that. A gap means either that the
+// link's smallest delay rose by g (a delay switch) or that the recent window holds no arrival
+// within g of it (few rows, or a link whose delay varies), and inside OFFSET_HOLD_GAP_MS the two
+// cannot be told apart, so the estimate takes the middle, at most half the gap from either. A
+// larger rise is followed once the recent window has dropped the rows from before it. The estimate
+// is receive-only, so it reads behind the true offset by the link's smallest one-way delay; that
+// bias is the same for every row and cancels in playback.
 // lateness = arrival + offset − stamp. Delta = the nearest-rank DELTA_PERCENTILE of the lateness of
 // the last DELTA_SAMPLES samples: it rises at once and falls by 1/DELTA_FALL_DIVISOR of the gap per sample,
-// and a reading is floored at one frame and capped at STEP_MS. A sample that raises the offset by
-// more than RESET_BOUND_MS (a forward clock step, a sleep) empties the lateness ring, which was
-// measured against the offset before it. RESET_RUN consecutive updates beyond the bound (later than
-// RESET_BOUND_MS, or a stamp that much older than the last sampled one: a clock stepped back, a
-// long stall) arriving over at least RESET_SPAN_MS restart the estimate from the last of them; a
-// backlog delivered at once never spans that, so it never restarts it.
+// and a reading is floored at one frame and capped at STEP_MS. An observation that raises the
+// offset raises Delta to that percentile against it at once, and never lowers it. A sample or an
+// observation that raises the offset by more than RESET_BOUND_MS (a forward clock step, a sleep)
+// empties the lateness ring, which was measured against the offset before it. RESET_RUN
+// consecutive drawn-zone updates beyond the bound (later than m by more than RESET_BOUND_MS, or a
+// stamp that much older than the last sampled one: a clock stepped back, a long stall) arriving
+// over at least RESET_SPAN_MS restart the estimate from the last of them; a backlog delivered at
+// once never spans that, so it never restarts it.
 //
-// Battle windows. Before the first write sample, the estimate is the battle clock rows'
-// `windowOpenMs`, and only a window this client watched OPEN carries "now" on the server: a row
+// Battle windows. Before the first write sample or observation, the estimate is the battle clock
+// rows' `windowOpenMs`, and only a window this client watched OPEN carries "now" on the server: a row
 // first seen in a snapshot or after a reconnect may have opened minutes ago. So a clock id is
 // remembered on its first sighting, and only a later change of its `windowOpenMs` to a new value is
 // a sample. `windowOpenMs` is the server's write instant plus the presentation pad (game-core
 // `clock::open_window`, at most the tuning's `pad_cap_ms`), and the sample is taken when the batch
 // is applied, after its delivery delay: that estimate is off by the pad minus that delay, either
-// way. Before any sample at all, the offset is the constructor's `fallbackOffsetMs`
+// way. Before any sample or observation at all, the offset is the constructor's `fallbackOffsetMs`
 // (`shell/battleFrame.ts` passes `performance.timeOrigin`, so the estimate is the device clock).
 // `forgetWrites` (a reconnect) keeps the write estimate it drops as the latest battle-window-level
-// sample, so the countdowns keep a server time until the new connection's first write sample.
+// sample, so the countdowns keep a server time until the new connection's first write sample or
+// observation.
 //
 // Pure: no clock of its own — every local time is an argument, on `performance.now()`.
 
@@ -57,8 +70,13 @@ export type RowOffer =
   | { readonly kind: 'insert' }
   | { readonly kind: 'update'; readonly fromZoneId: number };
 
-/** The offset's window, in local (arrival) time. */
-export const OFFSET_WINDOW_MS = 15_000;
+/** The offset's recent window, in local (arrival) time. */
+export const OFFSET_WINDOW_MS = 17_000;
+/** The offset's hold window, in local (arrival) time. */
+export const OFFSET_HOLD_WINDOW_MS = 60_000;
+/** The hold window's largest stamp − arrival lifts the offset by half its gap above the recent
+ *  window's up to this gap, and by less beyond it, down to nothing at twice this. */
+export const OFFSET_HOLD_GAP_MS = 32;
 /** The lateness ring Delta is a percentile of. */
 export const DELTA_SAMPLES = 64;
 /** The nearest-rank percentile of the ring's lateness Delta is read at. */
@@ -73,10 +91,19 @@ export const RESET_RUN = 8;
 /** ... arriving over at least this much local time restart the estimate. */
 export const RESET_SPAN_MS = 1_000;
 
-/** One write sample: its local arrival time and stamp − arrival. */
+/** One sample or observation: its local arrival time and stamp − arrival. */
 interface WriteSample {
   readonly arrivalMs: number;
   readonly v: number;
+}
+
+/** Enters `entry` in a window of `spanMs` of arrival time kept oldest first with `v` strictly
+ *  decreasing, so its head is its largest `v`. */
+function enter(window: WriteSample[], spanMs: number, entry: WriteSample): void {
+  while (window.length > 0 && (window[0] as WriteSample).arrivalMs < entry.arrivalMs - spanMs)
+    window.shift();
+  while (window.length > 0 && (window[window.length - 1] as WriteSample).v <= entry.v) window.pop();
+  window.push(entry);
 }
 
 export class ServerClock {
@@ -87,8 +114,10 @@ export class ServerClock {
   #windowOffsetMs: number | undefined;
   /** Each clock id's last `windowOpenMs` seen (null kept: null → a value is a new window). */
   readonly #seen = new Map<bigint, bigint | null>();
-  /** The offset window, oldest first, `v` strictly decreasing: its head is the offset. */
-  #window: WriteSample[] = [];
+  /** The recent window (OFFSET_WINDOW_MS): its head is m. */
+  #recent: WriteSample[] = [];
+  /** The hold window (OFFSET_HOLD_WINDOW_MS): its head is M. */
+  #hold: WriteSample[] = [];
   /** `v` of the last DELTA_SAMPLES samples, oldest first. */
   #ring: number[] = [];
   /** Delta before the frame floor, in [0, stepMs]. */
@@ -115,14 +144,17 @@ export class ServerClock {
    *  draws zone `drawnZoneId`. */
   offerRow(offer: RowOffer, row: WriteStampRow, arrivalMs: number, drawnZoneId: number): void {
     if (offer.kind !== 'update') return;
-    if (offer.fromZoneId !== row.zoneId || row.zoneId !== drawnZoneId) return;
     const stamp = Number(row.writtenAtMs);
     if (!Number.isFinite(stamp) || !Number.isFinite(arrivalMs)) return;
+    if (offer.fromZoneId !== row.zoneId || row.zoneId !== drawnZoneId) {
+      this.#observation(stamp, arrivalMs);
+      return;
+    }
     const last = this.#lastStamp;
     const older = last !== undefined && stamp <= last;
     // The rest of a transaction's rows: one stamp is one measurement.
     if (older && stamp === last) return;
-    const head = this.#window[0];
+    const head = this.#recent[0];
     const beyond = older
       ? last - stamp > RESET_BOUND_MS
       : head !== undefined && head.v - (stamp - arrivalMs) > RESET_BOUND_MS;
@@ -130,7 +162,8 @@ export class ServerClock {
       if (this.#run === 0) this.#runFromMs = arrivalMs;
       this.#run += 1;
       if (this.#run >= RESET_RUN && arrivalMs - this.#runFromMs >= RESET_SPAN_MS) {
-        this.#window = [];
+        this.#recent = [];
+        this.#hold = [];
         this.#ring = [];
         this.#raw = 0;
         this.#run = 0;
@@ -146,35 +179,60 @@ export class ServerClock {
     this.#sample(stamp, arrivalMs);
   }
 
-  #sample(stamp: number, arrivalMs: number): void {
-    const v = stamp - arrivalMs;
-    const before = this.#window[0]?.v;
-    const window = this.#window;
-    while (window.length > 0 && (window[0] as WriteSample).arrivalMs < arrivalMs - OFFSET_WINDOW_MS)
-      window.shift();
-    while (window.length > 0 && (window[window.length - 1] as WriteSample).v <= v) window.pop();
-    window.push({ arrivalMs, v });
-    const offset = (window[0] as WriteSample).v;
-    if (before !== undefined && offset - before > RESET_BOUND_MS) this.#ring = [];
-    this.#ring.push(v);
-    if (this.#ring.length > DELTA_SAMPLES) this.#ring.shift();
+  /** The write-stamp estimate: undefined while both windows are empty. */
+  #estimate(): number | undefined {
+    const m = this.#recent[0]?.v;
+    const M = this.#hold[0]?.v;
+    if (m === undefined || M === undefined) return undefined;
+    const gap = M - m;
+    return m + Math.min(gap, Math.max(0, 2 * OFFSET_HOLD_GAP_MS - gap)) / 2;
+  }
+
+  /** Enters one stamp − arrival in both windows, and empties the lateness ring when that raised
+   *  the offset by more than the bound. Returns whether the offset rose. */
+  #enter(stamp: number, arrivalMs: number): boolean {
+    const before = this.#estimate();
+    const entry = { arrivalMs, v: stamp - arrivalMs };
+    enter(this.#recent, OFFSET_WINDOW_MS, entry);
+    enter(this.#hold, OFFSET_HOLD_WINDOW_MS, entry);
+    if (before === undefined) return false;
+    const rise = (this.#estimate() as number) - before;
+    if (rise > RESET_BOUND_MS) this.#ring = [];
+    return rise > 0;
+  }
+
+  /** The percentile of the ring's lateness against the offset, capped at the step. */
+  #lateness(): number {
+    const offset = this.#estimate() as number;
     const lateness = this.#ring.map((x) => Math.max(0, offset - x)).sort((a, b) => a - b);
     const rank = Math.ceil((this.#deltaPercentile * lateness.length) / 100);
-    const p = Math.min(this.#stepMs, lateness[rank - 1] ?? 0);
+    return Math.min(this.#stepMs, lateness[rank - 1] ?? 0);
+  }
+
+  #observation(stamp: number, arrivalMs: number): void {
+    if (this.#enter(stamp, arrivalMs)) this.#raw = Math.max(this.#raw, this.#lateness());
+  }
+
+  #sample(stamp: number, arrivalMs: number): void {
+    this.#enter(stamp, arrivalMs);
+    this.#ring.push(stamp - arrivalMs);
+    if (this.#ring.length > DELTA_SAMPLES) this.#ring.shift();
+    const p = this.#lateness();
     this.#raw = p >= this.#raw ? p : this.#raw + (p - this.#raw) / DELTA_FALL_DIVISOR;
     this.#lastStamp = stamp;
     this.#count += 1;
   }
 
-  /** Server time minus local time: the write-stamp estimate once one is sampled, else the
-   *  latest battle-window sample, else the constructor's `fallbackOffsetMs`. */
+  /** Server time minus local time: the write-stamp estimate once a sample or an observation is
+   *  taken, else the latest battle-window sample, else the constructor's `fallbackOffsetMs`. */
   offsetMs(): number {
-    return this.#window[0]?.v ?? this.#windowOffsetMs ?? this.#fallbackOffsetMs;
+    return this.#estimate() ?? this.#windowOffsetMs ?? this.#fallbackOffsetMs;
   }
 
-  /** Delta read at a frame of `frameMs`: undefined before the first write sample. */
+  /** Delta read at a frame of `frameMs`: undefined before the first write sample, whatever the
+   *  observations taken. */
   deltaMs(frameMs: number): number | undefined {
-    if (this.#window.length === 0) return undefined;
+    if (this.#count === 0) return undefined;
     return Math.min(this.#stepMs, Math.max(frameMs, this.#raw));
   }
 
@@ -183,11 +241,13 @@ export class ServerClock {
     return this.#count;
   }
 
-  /** Forget the write samples (a new connection): the next update starts the estimate over. The
-   *  offset they gave stays the estimate until a write or battle-window sample replaces it. */
+  /** Forget the write samples and observations (a new connection): the next update starts the
+   *  estimate over. The offset they gave stays the estimate until a write sample, an observation
+   *  or a battle-window sample replaces it. */
   forgetWrites(): void {
-    this.#windowOffsetMs = this.#window[0]?.v ?? this.#windowOffsetMs;
-    this.#window = [];
+    this.#windowOffsetMs = this.#estimate() ?? this.#windowOffsetMs;
+    this.#recent = [];
+    this.#hold = [];
     this.#ring = [];
     this.#raw = 0;
     this.#lastStamp = undefined;
