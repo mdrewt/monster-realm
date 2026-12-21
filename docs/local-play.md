@@ -2078,6 +2078,14 @@ unless a row names it. The Tauri binary gained the Direct3D surface before t20. 
 the page's event report, and the script the held key, before e05 and t25. From e08 and t26 on the
 script asks the window to close before it stops the processes, and each Electron start has a
 user-data directory of its own; e01 to e07 shared one and were stopped by ending the process.
+Docker Desktop ran on the host during e01 to e04 and from t01 to the Shift+Tab start of t12, and
+during no later start: the script lists a start's processes by parent process id, Windows had given
+that start's shell an id that Docker Desktop's processes still named as their parent, and the script
+stopped them with the shell (the start's saved process list names them, and Docker Desktop's own log
+ends in the same ten seconds). No row uses those processes. The script on the host now counts a
+process as a child only when it started no earlier than its parent, and a check beside it
+(`tools\tree-selfcheck.ps1`) found no older process listed under any of the 392 processes then
+running.
 
 **What was not measured.** A battle, a trade or any load but walking; more than eight players; a
 session longer than an hour, so growth of the world's own tables with play and anything a later
