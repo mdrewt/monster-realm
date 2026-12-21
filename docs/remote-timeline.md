@@ -3043,10 +3043,10 @@ walks with frames came out as recorded):
 - The excess at the 50 ms threshold is gone: B1 reads 0 % of walks with an excess on all six even
   cells, where it read 43 and 49 % at 60 Hz on the local and 100 ms links.
 - The compressed share is 0.8 to 3.9 % on the even links, where the count over the whole path
-  gave 61.6 to 62.9 %. It is over B6's 2 % at 60 Hz on all three (3.6, 2.8 and 3.9 %) and within its 4 % at
-  30 Hz. The share is over two moves a walk; "Over the moves B draws" above counted a third, the
-  walker's stand on the arrival tile until its next step, which is never compressed, so its 2.4,
-  1.9 and 2.6 % are two thirds of these.
+  gave 61.6 to 62.9 %. It is over B6's 2 % at 60 Hz on all three (3.6, 2.8 and 3.9 %) and within
+  its 4 % at 30 Hz. The share is over two moves a walk; "Over the moves B draws" above counted a
+  third, the walker's stand on the arrival tile until its next step, which is never compressed,
+  so its 2.4, 1.9 and 2.6 % are two thirds of these.
 - B's stand on the arrival tile exceeds A's own by 217 to 251 ms at the median, and by 50 ms or
   more in every walk: the door crossing drawn early ("A door crossing on a watcher's screen").
 
