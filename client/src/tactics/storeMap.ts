@@ -1,4 +1,4 @@
-// tactics/storeMap.ts — the store → shell view-model mappers (bt-12, BT12.1): pure functions that turn
+// tactics/storeMap.ts — the store → shell view-model mappers: pure functions that turn
 // store and binding rows into the shapes the battle shell and board read (`shell/battleFrame.ts`
 // assembles the VM). The rules port they map for, and the rules types they read, are `tactics/wasm.ts`.
 import type { BattleUnit } from '../module_bindings/types';
