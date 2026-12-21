@@ -2687,8 +2687,8 @@ On the even links `Delta` is one frame under every variant and the three medians
 `c3986e99`, which built three arms and gave a verdict between them (`docs/net-experiment.md`
 describes the runner, which measures one build a night): every rig row in three arms on the same
 plan, seeds, link traces and lanes. O is the build the night ran on with the watcher off, which
-draws remotes with the adaptive delay. W1 is the first night's watcher (`db32b1a7`). W2 is the build the night ran on
-with the watcher on: W1 with the server's back-dating of a late held step (harness slice
+draws remotes with the adaptive delay. W1 is the first night's watcher (`db32b1a7`). W2 is the
+build the night ran on with the watcher on: W1 with the server's back-dating of a late held step (harness slice
 `wr261204-y6`) and the 20 ms flat buffer (`wr261204-y7`). Each row's figures stand beside the
 bound its criterion sets (harness spec `M-weekly-review-2026-12-04`; the criterion's number is
 given with each table), and beside the movement design's model figure where it has one.
@@ -2696,8 +2696,8 @@ given with each table), and beside the movement design's model figure where it h
 **Verdicts.**
 
 - **The three-arm verdict does not favour W2.** The verdict's four rules, as that night's
-  `verdict.mjs` computed them from the rows: (a) fails, (b) fails, (c) holds, (d) fails. Each failure is
-  listed under "The verdict" below.
+  `verdict.mjs` computed them from the rows: (a) fails, (b) fails, (c) holds, (d) fails. Each
+  failure is listed under "The verdict" below.
 - **The operator ruled the watcher on regardless** (movement design ruling M11, 2026-12-20 and
   2026-12-21;
   harness slice `wr261204-y8` switches it), ranking walk-backs, pauses and the player's own
@@ -2818,9 +2818,9 @@ What each row counted, each arm alike but `x2.3`. Warm-ups and walks off plan ar
 Each comparison pairs W2's walks with its comparator's by seed and trace position. "Even" pools
 the local, 100 ms and 150 ms links; "uneven" the 40 to 120 ms and 20 to 140 ms links; "local" in
 (d) is the stall rows' link. The rules, as that night's runner computed them (`verdict.mjs` at
-commit `c3986e99`): (a) W2 has fewer excess stand-stills than O and W1 on the uneven pool (the interval's
-upper end below 0); (b) W2's first pixel is earlier than O's, and not shown to be more than 10 ms
-later than W1's (the interval's lower end at most 10 ms); (c) W2 is worse than neither O nor W1
+commit `c3986e99`): (a) W2 has fewer excess stand-stills than O and W1 on the uneven pool (the
+interval's upper end below 0); (b) W2's first pixel is earlier than O's, and not shown to be more
+than 10 ms later than W1's (the interval's lower end at most 10 ms); (c) W2 is worse than neither O nor W1
 on recoils, compressed moves, ending off the walker's tile and the effect lead (Holm-adjusted p of
 0.05 or more); (d) W2 is worse than W1 on none of the stall rows' and crowd's measures. Each rule
 also holds only if its bound checks (the next table) are met.

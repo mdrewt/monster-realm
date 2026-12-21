@@ -491,9 +491,10 @@ cut: the runner logs its projection when the plan is fixed.
   free, and kills what a dead cell of this run left on it. Three failures or stalls in a row in
   one lane, of more than one row part (`press`, `turn`, `stall`, …), stop that lane and raise
   `lane_stopped` in the heartbeat: a fault of the lane fails every row, and one row's failures
-  are that row's finding, so its cells are recorded and the lane goes on (`breaker`, `plan.mjs`). A crowd cell runs on every lane's CPUs: its end is left out
-  of lane 0's run of three, and a stopped lane 0 does not skip it. `--retry-failed` on a later
-  start runs failed cells again.
+  are that row's finding, so its cells are recorded and the lane goes on (`breaker`,
+  `plan.mjs`). A crowd cell runs on every lane's CPUs: its end is left out of lane 0's run of
+  three, and a stopped lane 0 does not skip it. `--retry-failed` on a later start runs failed
+  cells again.
 - **Time that did not pass.** The runner ticks once a second. A gap of more than 30 s between
   ticks (the machine slept) is added to every deadline and written to `progress.log`.
 - **Heartbeat.** Every 15 s while a slot runs the runner rewrites `heartbeat.json` (time, cells done, failed and
@@ -504,8 +505,9 @@ cut: the runner logs its projection when the plan is fixed.
   again, and the later of its two frames lines is its row's. On a
   start with an existing run directory the runner takes the directory's lock (a second runner
   on it refuses), kills what a dead runner left running (its cells, their browsers and vite
-  servers, its host), checks the commit, the night it was started against and the plan hash, cuts a last line with no newline from the rows, the
-  cells, the frames and B's message log, keeps every row,
+  servers, its host), checks the commit, the night it was started against and the plan hash, cuts
+  a last line with no newline from the rows, the cells, the frames and B's message log, keeps
+  every row,
   skips finished cells and resumes an unfinished cell at its first walk without a row (a crowd
   walk: without a row from each of its walkers on the local link), after three warm-up walks. Rows written after a restart carry `attempt` above 1.
 - **Stop.** `just net-experiment stop` creates `STOP` in the run directory; each lane ends its
@@ -605,11 +607,11 @@ just net-experiment --honest-check               # the honest walker against the
 `--lanes N` takes a lane count without the calibration, `--retry-failed` runs failed and
 stalled cells again, and `--no-sidecar` starts no sidecar. `--against`, `--seed` and `--out` are
 "Against an earlier night"'s and "The record"'s. A night needs `client/node_modules`
-(`npm ci` in `client/`), a committed tree, ports 3970, 5470 to 5477 and 9470 free, and the machine left alone: no builds, no
-other runs, no sleep. Start it where closing the terminal does not end it (`tmux`, or `setsid
-nohup`): the runner ends its children when it is told to end, and a later start on the same
-run directory kills what a runner that died left behind. It kills only processes started with
-a path under that directory's `specs/`, `tmp/`, `vite-cache/` or `stdb`.
+(`npm ci` in `client/`), a committed tree, ports 3970, 5470 to 5477 and 9470 free, and the
+machine left alone: no builds, no other runs, no sleep. Start it where closing the terminal does
+not end it (`tmux`, or `setsid nohup`): the runner ends its children when it is told to end, and
+a later start on the same run directory kills what a runner that died left behind. It kills only
+processes started with a path under that directory's `specs/`, `tmp/`, `vite-cache/` or `stdb`.
 
 ## Dry run
 
@@ -821,9 +823,9 @@ stand-stills and recoils where the figure is above 0; every other figure gives a
 range is compared against both ends. The figures are in the design's units, which a cell's mean
 of each measure already is: `excess_stand` is extra stand-stills a walk, `recoils_3px` is per 100
 stops and turns (each walk's value is 100 × its recoils over its counted stops and turns),
-`compressed_share` is a share of steps, and the pixels and milliseconds are as measured. The record's `per_cell` carries the figure
-(`model`) and the rig against it (`vs_model`: the ratio or the difference, both ends of a range,
-null where the design gives none).
+`compressed_share` is a share of steps, and the pixels and milliseconds are as measured. The
+record's `per_cell` carries the figure (`model`) and the rig against it (`vs_model`: the ratio or
+the difference, both ends of a range, null where the design gives none).
 
 | Measure | Rows | Link | 60 Hz | 30 Hz | Kind | Source |
 |---|---|---|---|---|---|---|

@@ -71,8 +71,8 @@ the held-key stack.
 ## Measuring a change on the rig
 
 `scripts/net-experiment/` (`docs/net-experiment.md`) walks every rig row overnight on
-the build it runs on and writes `record.json`: each row's figures beside its bound (B1–B8) and the movement
-design's model figure. A change to how remotes are drawn or moves are dated is measured by
+the build it runs on and writes `record.json`: each row's figures beside its bound (B1–B8) and
+the movement design's model figure. A change to how remotes are drawn or moves are dated is measured by
 running a night on it with `just net-experiment night --against <earlier run dir>` (`:W2` after
 the directory for the A/B night): the same walk plans, the earlier night's walks measured again
 from their recorded frames with the current measures, and per pool of links and frame rate the
