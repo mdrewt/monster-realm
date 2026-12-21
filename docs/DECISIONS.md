@@ -2560,23 +2560,31 @@ script and before its module script run, on first load and after a reload, from 
 protocol; the page sees a frozen copy, and the page's own `/shell-config.js` script cannot replace it
 (the property is not writable). Where the licence terms cover bundling, the shell starts the server
 as a child of Electron's main process and stops it when the app quits; otherwise it starts nothing and
-connects to a server the player installed. Steamworks calls stay in the main process. The evidence, the
-judge's scores and the measurements are in `docs/local-play.md`.
+connects to a server the player installed. Steamworks calls stay in the main process, which calls
+`steamworks.js`'s `electronEnableSteamOverlay()` before the app is ready, so the Steam overlay draws over
+the game window. The evidence, the judge's scores and the measurements are in `docs/local-play.md`.
 
 **Why.** The shell must not fork the client, and the engine it renders in decides whether the e2e suite's
 coverage carries over. Electron ships Chromium, the only engine family the suite runs; Tauri renders in
-WebView2 on Windows but in WKWebView on macOS and WebKitGTK on Linux and the Steam Deck. Early access is the Steam build: Electron has
-a documented route to the Steam overlay, Tauri's request for one is closed as not planned, and a launcher
-that opens the system browser has no window to draw it over. A judge scored the three from one dossier:
+WebView2 on Windows but in WKWebView on macOS and WebKitGTK on Linux and the Steam Deck. Early access is the Steam build,
+and the Steam overlay must work in it. Measured on Windows under Steam's development app id: over an
+Electron window the overlay draws, opens on Shift+Tab and takes clicks at the first attempt, with that one
+call. Over a Tauri window no WebView2 argument gives an overlay that takes input, because the page is
+presented by another process than the one that owns the window; it works only when the Tauri process keeps
+a transparent Direct3D window of its own over the page, opens the overlay itself when the page reports
+Shift+Tab, and takes the keyboard focus while the overlay is open. A launcher that opens the system browser
+has no window to draw it over. A judge scored the three from one dossier, before the overlay was measured:
 Electron 50, the launcher 44, Tauri 43 of 65 weighted. Unweighted the launcher leads by a point (27, 26,
 26); what Electron pays is size, a 151 MiB archive on Windows beside the 127 MiB server.
 
 **Rules out.** A system-webview shell (Tauri) while the e2e suite runs Chromium only; shipping the Steam
 build as a launcher plus the player's own browser; delivering the shell document in the desktop build by a
 fetch, by editing the bundle's `index.html`, or with context isolation off; Steamworks or Node APIs in the
-page. The choice stands on one thing nobody has measured: the Steam overlay drawing over an Electron window
-on Windows. That is proved before anything else is built on the shell, and if the overlay cannot be made to
-draw, this entry is rewritten, not worked around.
+page; an Electron shell that leaves out the overlay call (no overlay draws: its two Chromium switches,
+`--in-process-gpu` and `--disable-direct-composition`, put Direct3D in the process Steam hooks). The overlay
+does not rule Tauri out: it has a measured route there, at the price of native window code the shell would
+own. Whether Tauri's smaller download is worth that code and a second rendering engine has not been
+compared.
 
 ## The client reaches its host through ports cut where a second host needs one; a shell supplies them through one page global
 
@@ -2591,8 +2599,8 @@ browser's code. Every shell implements the same bridge, so one bundle runs in a 
 in Tauri. The first port is the hand-off to the operating system: open an address outside the game,
 save a file the client made.
 
-**Why.** The recorded shell is Electron, and that choice rests on an overlay nobody has measured: the
-measurement runs a Tauri window beside it with the same bundle and may reverse the choice. A desktop
+**Why.** The recorded shell is Electron, and the Steam overlay has a measured route in Tauri too
+(`docs/local-play.md` section 2), so a comparison of the two shells may still reverse the choice. A desktop
 shell refuses `window.open` and navigation off its own origin, a blob download is not known to work in
 every webview, and Steam's calls have no web API, so some capabilities cannot be reached through the web
 platform alone. Storage, input, size and visibility are the same API in all three hosts: a wrapper

@@ -115,7 +115,7 @@ about a shell comes from its documentation unless it says "unverified"; none was
 | frame clock | `main.ts` (`main`); no port | `requestAnimationFrame` | same web API | same web API |
 | debug hooks | `main.ts`, no port: the four hooks are assigned only in a development build | properties of `window` | same web API | same web API |
 | network and page policy | the SDK, the exporter, Pixi and the wasm loader, which open their own connections; no port | the page's origin and the configured addresses, with no content security policy | the app protocol serves the bundle, its art and the wasm module; the shell's content security policy must name the world's server in `connect-src` and allow wasm compilation, the `style` attributes of `index.html` and, while a download uses one, `blob:` addresses (unverified against a strict policy) | the same, through Tauri's protocol and its content security policy |
-| rendering | `WorldRenderer` in `client/src/render/world.ts`, through Pixi; no port | the browser's WebGL or WebGPU | Chromium's; the Steam overlay may need GPU flags, which the overlay probe measures | the webview's: a WebKit build drew the client with WebGL2 and no `navigator.gpu` (`docs/local-play.md` section 2) |
+| rendering | `WorldRenderer` in `client/src/render/world.ts`, through Pixi; no port | the browser's WebGL or WebGPU | Chromium's; the Steam overlay needs `--in-process-gpu` and `--disable-direct-composition`, which `electronEnableSteamOverlay()` sets (`docs/local-play.md` section 2) | the webview's: a WebKit build drew the client with WebGL2 and no `navigator.gpu` (`docs/local-play.md` section 2) |
 
 ### 1.4 Ports with no call site today
 
@@ -127,7 +127,7 @@ browser adapter as its default.
 |---|---|---|---|---|
 | a credential the shell supplies | the Steam sign-in slice of M-account-service: one more `ConnectCredential` source for `connect` | none: the OIDC flow | the bridge hands an ID token; the Steam ticket stays in the main process (`auth.getAuthTicketForWebApi`) | the bridge hands an ID token (`User::authentication_session_ticket_for_webapi` in the Rust process) |
 | achievements | M-steam-features | a no-op | `achievement.activate(name)` behind a bridge function | `UserStats::achievement(name)` and `store_stats` behind a bridge function |
-| the overlay opened | the Steamworks slice, if the overlay probe shows held input survives the overlay | none | `steamworks.js` exposes no such callback (unverified whether `blur` fires) | `GameOverlayActivated { active }` in the Rust crate |
+| the overlay opened | the Steamworks slice: a key held when the overlay opens stays held for the page, which gets no `keyup` for it in either shell (`docs/local-play.md` section 2) | none | `steamworks.js` 0.4.0 exposes no such callback, and the page gets no `blur` | `GameOverlayActivated { active }` in the Rust crate; the page gets `blur` when the shell's overlay surface takes the focus |
 | a pad the Gamepad API does not show (Steam Input, or a webview without the API) | the Steamworks slice, which makes `getPads` in `client/src/shell/inputState.ts` take a read function from the bridge | none: `navigator.getGamepads` | by default Steam presents the controller as an Xbox pad, which the gamepad concern reads if the webview's Gamepad API sees it (unverified); else a read function over `input.getDigitalAction` | the same, over `Input::get_digital_action_data` |
 | fullscreen | whichever slice adds a fullscreen control | `requestFullscreen` | `BrowserWindow.setFullScreen` | the window's `setFullscreen` (unverified) |
 
@@ -216,8 +216,9 @@ this per verb, for example a bridge for the file save and its own handler for li
 
 ### 1.7 What is not measured
 
-- Whether `blur`, `visibilitychange` and `pagehide` fire in each shell's webview, and whether the
-  Steam overlay opening fires any of them.
+- Whether `blur`, `visibilitychange` and `pagehide` fire in each shell's webview when its window
+  is minimised, hidden or loses the focus. (The Steam overlay opening fires none of them in
+  Electron and `blur` alone in Tauri's WebView2: `docs/local-play.md` section 2.)
 - Whether a blob download and `window.open` behave in Electron and in each Tauri webview when the
   shell handles them; whether Web Storage persists across launches under Tauri's origin.
 - How a Tauri initialization script reaches `invoke` without turning on `withGlobalTauri`, which
