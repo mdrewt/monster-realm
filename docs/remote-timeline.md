@@ -92,6 +92,9 @@ input.
   remotes by default. Every arm draws a remote's door crossing early, and every arm's clock is more
   than a frame behind in some walks on the uneven links, which the operator accepted until it is
   fixed.
+- The clock's offset takes every update's write stamp and holds the best of 60 s ("The clock's
+  offset: every update's stamp, and the 60 s best"). Replayed over the A/B night's message logs it
+  is within a frame in every frame of every walk of every arm; no rig night has run on it.
 - `DELTA_PERCENTILE` is kept at 95 by that night's pilot: P75 and P90 lower the 95th-percentile
   first pixel by 10 ms or more on four and on two of the six jittery links, and the rule asks for
   all six.
@@ -902,7 +905,9 @@ walkers was not found.
 (`client/src/net/serverClock.ts`). Each write of a `character` row stamps `written_at_ms` with the
 writing transaction's time. The client samples the stamps of the row updates of the zone it draws,
 one per stamp, into an offset (the largest stamp − arrival over 15 s) and `Delta` (the p95 of the
-lateness of the last 64 samples, floored at one frame and capped at `STEP_MS`). The battle
+lateness of the last 64 samples, floored at one frame and capped at `STEP_MS`). That is the
+offset this section's runs measured; the offset the client builds is in "The clock's offset: every
+update's stamp, and the 60 s best". The battle
 countdowns read the estimate. Remote playback reads it only on the client flag's `clock` value
 (`VITE_MR_REMOTE_PLAYBACK=clock`), which places a remote's rows on the server timeline at their
 stamps and reads that timeline at `serverNow − Delta − STEP_MS`. The flag's default, `adaptive`,
@@ -1865,7 +1870,8 @@ What it draws, at one render time for every remote:
   held walk placed on its newest tile goes on with its implied step from that frame.
 - **Reduced motion** draws the newest row's tile and nothing else.
 
-The clock is sampled from row write stamps only. An event's `accepted_at_ms` is never a sample:
+The clock is sampled from row write stamps only ("The clock's offset: every update's stamp, and
+the 60 s best"). An event's `accepted_at_ms` is never a sample:
 the lateness of event stamps beside the tick rows' has not been measured, and until it is, one
 late event could move every remote's render time.
 
@@ -1890,8 +1896,10 @@ watcher: remotes drawn from dated moves, on by default", has the reason).
   after the watcher's own zone change, hide nobody.
 - **Leaving.** A row of another zone (the client holds both zones) dates the departure at its
   `arrivalMs`; a remote gone from the store (the client holds only the zone left) is dated at
-  the server-time estimate of the first frame that misses it, since a delete carries no server
-  stamp. The store keeps the feed of a character it no longer holds (the newest 64
+  the server-time estimate of the first frame that misses it, never on receipt of the delete
+  and never earlier than the change, since a delete carries no server stamp and the server
+  publishes no leave event (decision issue
+  <https://github.com/mdrewt/monster-realm/issues/1056>, its default taken while it is open). The store keeps the feed of a character it no longer holds (the newest 64
   departures), and a move event for it joins that feed. The departed remote's known moves are
   drawn on and no implied step starts; a row written while its slot is open, one step along its
   facing from the known tile onto a warp tile, makes that door step known. It is gone once the
@@ -3593,6 +3601,151 @@ The baseline the deletion's rerun (harness slice `wr261204-z`, z.4) is held to (
 
 Not run: the jittery walker's delay on one direction or in another zone, the lateness of event
 stamps and the staircase (y2.17); "Not measured" lists them.
+
+## The clock's offset: every update's stamp, and the 60 s best
+
+`client/src/net/serverClock.ts` builds its offset from two windows of stamp − arrival, and takes
+the write stamp of every `character` update it is offered, whatever its zone (harness slice
+`wr261204-y11`, y11.1). The rule:
+
+- **A sample** is an update of a row that stays in the drawn zone with a stamp newer than the last
+  one sampled, as before (y2.6: `from_slot_ms`, `move_started_at_ms` and an event's
+  `accepted_at_ms` are never read). The sample count, the last sampled stamp, the lateness ring
+  `Delta` is read from and the reset run are the samples' alone.
+- **An offset observation** is any other update: a row of a zone that is held and not drawn (a
+  prefetched or lingering one), a zone-changing update, the drawn zone's row while another zone
+  is drawn. Its stamp − arrival enters the offset's windows and nothing else. A stamp is the
+  writing transaction's time, so a stamp − arrival is never above the true offset less the link's
+  smallest one-way delay, in any zone. A subscription insert is neither.
+- **The offset.** `m` is the largest stamp − arrival of the last `OFFSET_WINDOW_MS` (17 s) and `M`
+  the largest of the last `OFFSET_HOLD_WINDOW_MS` (60 s). With `g = M − m`, the offset is
+  `m + min(g, max(0, 2 × OFFSET_HOLD_GAP_MS − g)) / 2`, `OFFSET_HOLD_GAP_MS` being 32 ms: the
+  midpoint of the two up to a gap of 32 ms, then less, down to `m` at 64 ms.
+- **`Delta`** is the percentile of the samples' lateness against that offset. An observation that
+  raises the offset raises `Delta` to that percentile at once and never lowers it, so the render
+  time (`now − Delta` less a step and the buffer) does not run ahead of the rows between samples.
+
+Why two windows. A gap `g` between the 60 s best and the 17 s best has two causes the clock
+cannot tell apart from the stamps: the link's smallest delay rose by up to `g` (a delay switch),
+or no row of the last 17 s arrived within `g` of it. The midpoint is half the gap from either, at
+most 16 ms at a gap of 32 ms, when the other window's own best is at the link's floor; what
+either window is itself short of the floor adds to it. A rise of more than 64 ms is followed as
+soon as the 17 s window has dropped the rows from before it, 17.0 to 17.1 s after the switch in
+the replay below, inside y9.10's 20 s.
+
+Why y2.6's "only the drawn zone" cannot stand for the offset. It stands for the samples. For the
+offset it left the door walk's watcher, which stands beside the door in the zone the walk ends
+in, with the few updates of its own zone: 32 of the 46 walks the pages recorded more than a frame
+behind on 20 to 140 ms at 60 Hz in night `20261220T032515-c3986e99` are door walks, while that
+watcher was delivered the walker's rows of the other zone all along.
+
+### The night's logs replayed
+
+Not a rig run: B's message log of night `20261220T032515-c3986e99` (every `character` change B's
+socket was delivered, with its arrival time) offered to `ServerClock` in arrival order, one clock
+a cell, read at each of B's frames of the counted walks once the clock holds 64 samples. "The
+15 s rule" is the clock of that night (`fa12231c`): the largest stamp − arrival of the drawn
+zone's samples over 15 s. The error is the offset less the true offset plus the link's fixed
+one-way delay, as in "`Delta` and the clock (y2.15, y2.20)". The replay's arrival time is the
+socket's; the page takes it when the row is applied, 0.3 to 1.1 ms later at the median and 1.4 to
+4.9 ms at the 95th percentile (the 15 s rule's replayed offset less the page's recorded one,
+per frame), so the replay of the 15 s rule finds 88 walks beyond a frame over the three arms
+where the pages recorded 164. Every row but the crowd; 84 cells an arm; "all arms" sums W2, W1
+and O, whose clocks are one file.
+
+| Added delay each way | Rate | W2: walks | W2: frames | Recorded by the pages: W2 walks beyond a frame | Replay, the 15 s rule: least | W2 walks beyond | all arms | Replay, this rule: least | most | Bound | W2 walks beyond | all arms | `Delta`: largest, the 15 s rule | this rule |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| none | 60 Hz | 1251 | 387,651 | 0 | −4.7 ms | 0 | 0 | −2.2 ms | 2.4 ms | ±16.7 ms | 0 | 0 | 16.7 ms | 16.7 ms |
+| none | 30 Hz | 1251 | 197,212 | 0 | −4.3 ms | 0 | 0 | −2.3 ms | 3.0 ms | ±33.3 ms | 0 | 0 | 33.3 ms | 33.3 ms |
+| 100 ms | 60 Hz | 752 | 172,246 | 0 | −4.5 ms | 0 | 0 | −2.3 ms | 2.5 ms | ±16.7 ms | 0 | 0 | 16.7 ms | 16.7 ms |
+| 100 ms | 30 Hz | 754 | 88,993 | 0 | −4.7 ms | 0 | 0 | −2.6 ms | 2.3 ms | ±33.3 ms | 0 | 0 | 33.3 ms | 33.3 ms |
+| 150 ms | 60 Hz | 752 | 177,059 | 0 | −4.6 ms | 0 | 0 | −2.5 ms | 2.3 ms | ±16.7 ms | 0 | 0 | 16.7 ms | 16.7 ms |
+| 150 ms | 30 Hz | 752 | 91,093 | 0 | −5.0 ms | 0 | 0 | −3.0 ms | 2.4 ms | ±33.3 ms | 0 | 0 | 33.3 ms | 33.3 ms |
+| 250 ms | 60 Hz | 552 | 144,996 | 0 | −4.5 ms | 0 | 0 | −2.4 ms | 2.2 ms | ±16.7 ms | 0 | 0 | 16.7 ms | 16.7 ms |
+| 250 ms | 30 Hz | 552 | 74,519 | 0 | −5.5 ms | 0 | 0 | −2.4 ms | 2.3 ms | ±33.3 ms | 0 | 0 | 33.3 ms | 33.3 ms |
+| 40 to 120 ms | 60 Hz | 554 | 122,383 | 11 | −19.9 ms | 5 | 7 | −9.9 ms | 0.8 ms | ±16.7 ms | 0 | 0 | 81.3 ms | 83.3 ms |
+| 40 to 120 ms | 30 Hz | 553 | 61,924 | 0 | −21.5 ms | 0 | 0 | −9.8 ms | 1.0 ms | ±33.3 ms | 0 | 0 | 81.9 ms | 83.1 ms |
+| 20 to 140 ms | 60 Hz | 554 | 122,771 | 46 | −30.7 ms | 26 | 80 | −13.2 ms | 0.8 ms | ±16.7 ms | 0 | 0 | 121.7 ms | 122.6 ms |
+| 20 to 140 ms | 30 Hz | 554 | 62,274 | 1 | −35.6 ms | 0 | 1 | −13.4 ms | 1.3 ms | ±33.3 ms | 0 | 0 | 120.4 ms | 121.9 ms |
+
+After a switch (the delay on from the first counted walk; "within a frame from" is the time
+after the switch from which every later frame is within the bound):
+
+| Added delay each way | Rate | Arm | Frames from 20 s | Within a frame from | Least from 20 s | Most from 20 s | Bound | The 15 s rule: least | `Delta`: largest from 35 s, the 15 s rule | this rule |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 100 ms | 60 Hz | W2 | 6,163 | 17.1 s | −1.5 ms | −0.8 ms | ±16.7 ms | −2.0 ms | 16.7 ms | 16.7 ms |
+| 100 ms | 60 Hz | W1 | 6,184 | 17.1 s | −1.5 ms | −0.7 ms | ±16.7 ms | −2.1 ms | 16.7 ms | 16.7 ms |
+| 100 ms | 60 Hz | O | 6,236 | 17.1 s | −1.3 ms | −0.6 ms | ±16.7 ms | −2.0 ms | 16.7 ms | 16.7 ms |
+| 100 ms | 30 Hz | W2 | 3,103 | 17.0 s | −1.6 ms | −0.6 ms | ±33.3 ms | −1.6 ms | 33.3 ms | 33.3 ms |
+| 100 ms | 30 Hz | W1 | 3,087 | 17.1 s | −1.6 ms | −0.8 ms | ±33.3 ms | −1.8 ms | 33.3 ms | 33.3 ms |
+| 100 ms | 30 Hz | O | 3,124 | 17.0 s | −1.2 ms | −0.6 ms | ±33.3 ms | −1.5 ms | 33.3 ms | 33.3 ms |
+| 150 ms | 60 Hz | W2 | 6,309 | 17.1 s | −1.3 ms | −0.5 ms | ±16.7 ms | −1.6 ms | 16.7 ms | 16.7 ms |
+| 150 ms | 60 Hz | W1 | 6,300 | 17.1 s | −1.7 ms | −0.7 ms | ±16.7 ms | −1.9 ms | 16.7 ms | 16.7 ms |
+| 150 ms | 60 Hz | O | 6,367 | 17.1 s | −2.6 ms | −0.6 ms | ±16.7 ms | −2.6 ms | 16.7 ms | 16.7 ms |
+| 150 ms | 30 Hz | W2 | 3,177 | 17.1 s | −1.1 ms | −0.6 ms | ±33.3 ms | −1.4 ms | 33.3 ms | 33.3 ms |
+| 150 ms | 30 Hz | W1 | 3,168 | 17.1 s | −1.5 ms | −0.5 ms | ±33.3 ms | −1.5 ms | 33.3 ms | 33.3 ms |
+| 150 ms | 30 Hz | O | 3,218 | 17.1 s | −1.4 ms | 0.3 ms | ±33.3 ms | −1.4 ms | 33.3 ms | 33.3 ms |
+| 40 to 120 ms | 60 Hz | W2 | 6,116 | 17.1 s | −5.9 ms | 8.3 ms | ±16.7 ms | −9.2 ms | 78.8 ms | 88.1 ms |
+| 40 to 120 ms | 60 Hz | W1 | 6,146 | 17.0 s | −5.5 ms | 8.8 ms | ±16.7 ms | −8.5 ms | 78.3 ms | 88.9 ms |
+| 40 to 120 ms | 60 Hz | O | 6,280 | 17.1 s | −7.4 ms | 8.5 ms | ±16.7 ms | −12.1 ms | 79.1 ms | 88.8 ms |
+| 40 to 120 ms | 30 Hz | W2 | 3,087 | 17.0 s | −5.0 ms | 8.9 ms | ±33.3 ms | −7.7 ms | 77.9 ms | 83.7 ms |
+| 40 to 120 ms | 30 Hz | W1 | 3,088 | 17.0 s | −5.4 ms | 9.0 ms | ±33.3 ms | −8.2 ms | 78.0 ms | 84.2 ms |
+| 40 to 120 ms | 30 Hz | O | 3,150 | 17.1 s | −5.2 ms | 10.2 ms | ±33.3 ms | −8.7 ms | 77.0 ms | 84.7 ms |
+| 20 to 140 ms | 60 Hz | W2 | 6,150 | 17.1 s | −5.1 ms | 8.7 ms | ±16.7 ms | −8.0 ms | 115.6 ms | 125.9 ms |
+| 20 to 140 ms | 60 Hz | W1 | 6,167 | 17.1 s | −8.2 ms | 8.4 ms | ±16.7 ms | −12.4 ms | 116.6 ms | 125.4 ms |
+| 20 to 140 ms | 60 Hz | O | 6,326 | 17.1 s | −5.2 ms | 8.0 ms | ±16.7 ms | −16.0 ms | 116.8 ms | 126.7 ms |
+| 20 to 140 ms | 30 Hz | W2 | 3,097 | 0.0 s | −4.8 ms | 7.8 ms | ±33.3 ms | −10.2 ms | 115.4 ms | 124.8 ms |
+| 20 to 140 ms | 30 Hz | W1 | 3,101 | 0.0 s | −4.8 ms | 7.4 ms | ±33.3 ms | −10.5 ms | 115.0 ms | 123.7 ms |
+| 20 to 140 ms | 30 Hz | O | 3,174 | 0.0 s | −4.8 ms | 7.7 ms | ±33.3 ms | −12.3 ms | 115.3 ms | 121.0 ms |
+
+- No walk is beyond a frame under this rule, in any arm: 26,913 walks, 5,284,781 frames read. The
+  least error is −13.4 ms (20 to 140 ms, 30 Hz) and −13.2 ms at 60 Hz, 3.5 ms inside the 60 Hz
+  bound; the page's later arrival time is not in that figure.
+- After a switch onto an uneven link the offset reads ahead, by up to 10.2 ms, for up to 60 s:
+  the 60 s best is from before the switch and within 64 ms of the 17 s best. `Delta` rises with
+  it, to 126.7 ms at most on 20 to 140 ms and 88.9 ms on 40 to 120 ms from 35 s after the switch
+  (y2.15's bounds are 130 and 90 ms); the render time, which subtracts one from the other, is
+  not moved by it.
+- Each part alone, and each value moved, on the uneven links and the switch cells of the three
+  arms (walks beyond a frame at 60 Hz; the least error at 60 Hz; the switch cells' latest return):
+
+| The rule | Walks beyond a frame, uneven links at 60 Hz | Least | Switch cells: walks beyond from 20 s | Latest return |
+|---|---|---|---|---|
+| The 15 s rule | 87 | −30.7 ms | 0 | not read |
+| Observations, no hold (`OFFSET_HOLD_GAP_MS` 0) | 9 | −23.0 ms | 0 | 17.1 s |
+| The hold, no observations | 2 | −17.4 ms | 0 | 17.1 s |
+| This rule (17 s, 60 s, 32 ms) | 0 | −13.2 ms | 0 | 17.1 s |
+| `OFFSET_WINDOW_MS` 15 s | 0 | −15.3 ms | 0 | 15.3 s |
+| `OFFSET_WINDOW_MS` 19 s | 0 | −13.1 ms | 0 | 19.3 s |
+| `OFFSET_HOLD_WINDOW_MS` 45 s | 1 | −16.8 ms | 0 | 17.1 s |
+| `OFFSET_HOLD_WINDOW_MS` 90 s | 0 | −13.2 ms | 0 | 17.1 s |
+| `OFFSET_HOLD_GAP_MS` 24 ms | 0 | −13.2 ms | 0 | 17.1 s |
+| `OFFSET_HOLD_GAP_MS` 40 ms | 0 | −13.2 ms | 1 (most 17.7 ms) | 26.9 s |
+
+`client/src/net/serverClock.fixture.json` is an excerpt of those logs, the unit tests' input
+(`client/src/net/serverClock.test.ts`): six walks the pages recorded beyond a frame (two door
+walks, a walk with a turn, an encounter and a press on 20 to 140 ms and a door walk on 40 to
+120 ms, all at 60 Hz, each with the 95 s of changes before it or more, back to 70 samples) and
+the three switch cells on 20 to 140 ms, 40 to 120 ms and 100 ms at 60 Hz, whole. A change is
+`[arrival, update or insert, the zone before, the zone, written_at_ms]`, in ms from the stream's
+start on the page's wall clock, so the true offset is 0.
+
+### Limits on record
+
+- The values (17 s, 60 s, 32 ms) were chosen on the night they are scored on above; no other
+  night's logs exist to hold out. The table's last six rows are what moving each one costs.
+- The bound needs rows. A model of Poisson arrivals on a 20 to 140 ms link (40 seeds, not a run)
+  has no read beyond a 60 Hz frame at two updates a second or more over the zones the client
+  holds, 1 % of reads beyond it at one a second (12 % under the 15 s rule) and 12 % at one every
+  two seconds (30 %).
+- A recent window more than 64 ms short of the 60 s best reads `m`, as the 15 s rule did.
+- When the 60 s best leaves its window, or the 17 s best its own, the offset falls in one read,
+  by up to 16 ms for the first; `Delta` falls by a sixth of the gap per sample, so the render
+  target steps back by that much and the render time, which never decreases, waits for it.
+- At a frame shorter than 16 ms (120 Hz) the midpoint's error can exceed a frame; the rig runs
+  60 and 30 Hz.
+- `scripts/net-experiment/cell.mjs` replays the clock over the 60 s of changes before each walk,
+  which covers the 60 s window for every read of the walk.
 
 ## How to repeat
 

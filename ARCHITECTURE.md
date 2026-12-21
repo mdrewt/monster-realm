@@ -2016,8 +2016,13 @@ snapshot holds the own player row it sends one `release_move`, unless a press ha
   `character` row with how it came (an insert, or an update with the zone the row was in before)
   and the arrival time the store got, and `main.ts` adds the zone the frame loop draws
   (`rawMap.zone_id`). An update that stays in that zone and whose `written_at_ms` is newer than the
-  last sampled stamp is a sample, one per stamp; any other row changes nothing. Its offset
-  is the largest stamp − arrival over `OFFSET_WINDOW_MS` (15 s) and `Delta` the nearest-rank
+  last sampled stamp is a sample, one per stamp; any other update (another zone's row, a
+  zone-changing one) is an offset observation, which bounds the offset and is no sample; an
+  insert changes nothing. Its offset is built from the largest stamp − arrival of the samples and
+  observations over `OFFSET_WINDOW_MS` (17 s), `m`, and over `OFFSET_HOLD_WINDOW_MS` (60 s), `M`:
+  their midpoint up to a gap of `OFFSET_HOLD_GAP_MS` (32 ms), falling to `m` at twice that
+  (`docs/remote-timeline.md`, "The clock's offset: every update's stamp, and the 60 s best").
+  `Delta` is the nearest-rank
   `DELTA_PERCENTILE` (95) of the lateness of the last `DELTA_SAMPLES` (64), rising at once, falling by `1/DELTA_FALL_DIVISOR` (6) of the gap
   per sample, floored at one frame and capped at `STEP_MS`. The percentile is 95 by the
   overnight experiment's pilot (run `20261214T002101-ca510a9d`): P75 lowers the 95th-percentile
@@ -2026,8 +2031,9 @@ snapshot holds the own player row it sends one `release_move`, unless a press ha
   run"). A run of `RESET_RUN` (8) updates
   beyond `RESET_BOUND_MS` (1 s) over at least `RESET_SPAN_MS` (1 s) restarts it. The battle
   countdowns read the same estimate (`serverClock.now(performance.now())`); before its first write
-  sample it is the battle clock windows' estimate, then the device clock, and a reconnect
-  (`forgetWrites`) keeps the offset it had until the new connection's first write sample.
+  sample or observation it is the battle clock windows' estimate, then the device clock, and a
+  reconnect (`forgetWrites`) keeps the offset it had until the new connection's first write sample
+  or observation.
 - `renderResolver.ts` sends each character to the slide clock or the interpolation and snaps
   the own character when the authoritative target is more than one tile away. The client flag
   `VITE_MR_REMOTE_PLAYBACK` (`shell/config.ts`) picks how remotes play back, and

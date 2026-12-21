@@ -918,7 +918,10 @@ countdowns read it. Every write of a `character` row stamps `written_at_ms` with
 transaction's time. The clock samples the stamps of row updates that stay in the zone the frame
 loop draws, one sample per stamp: a subscription insert, a zone-changing update, a row of another
 zone and a stamp older than the last one sampled are no samples, and `move_started_at_ms` is never
-read. Its offset is the largest stamp − arrival among the samples of the last 15 s. `Delta` is the
+read. An update that is no sample because of its zone (another zone's row, a zone-changing one) is
+an offset observation: its stamp − arrival bounds the offset and enters nothing else. The offset
+is built from the largest stamp − arrival of the samples and observations of the last 17 s, `m`,
+and of the last 60 s, `M`: their midpoint up to a gap of 32 ms, falling to `m` at 64 ms. `Delta` is the
 nearest-rank percentile `DELTA_PERCENTILE` (95) of the lateness (arrival + offset − stamp) of the
 last 64 samples; it rises at once, falls by a sixth of the gap per sample, and is read floored at
 one frame and capped at `STEP_MS`. The
@@ -945,10 +948,19 @@ The battle countdowns need the server's time, and the write stamps give it on ev
 that sees a walker. Write stamps, not `move_started_at_ms`: that column can lead its write (a slot
 time, up to 550 ms), so one walker could push every watcher's clock. One sample per stamp: a zone
 tick writes every character with one stamp and its rows arrive together, so counting each row
-would let one late frame of a busy zone fill the ring. Only the drawn zone's updates: an insert
-can be older than the subscription, and a prefetched or lingering zone's rows come from another
-zone's tick. The offset is a receive-only estimate that reads behind the true offset by the
-link's smallest one-way delay; that bias is the same for every row. The `clock` playback stays
+would let one late frame of a busy zone fill the ring. Only the drawn zone's updates are samples:
+an insert can be older than the subscription, and a prefetched or lingering zone's rows come from
+another zone's tick, whose lateness is not the drawn zone's. The offset takes the other zones'
+updates too, because a stamp − arrival is never above the true offset less the link's smallest
+delay whatever the zone, and a watcher beside a door has few updates of its own zone: on the A/B
+night the clock was more than a frame behind in 46 of 554 walks on the 20 to 140 ms link at
+60 Hz, 32 of them door walks. It holds the best of 60 s because 17 s of in-order rows on such a
+link sometimes hold none within a frame of the link's floor, and takes the midpoint because a
+gap between the two can as well be a delay that rose; a rise of more than 64 ms is followed
+within the 17 s (`docs/remote-timeline.md`, "The clock's offset: every update's stamp, and the
+60 s best", has the night's logs replayed and what each value costs). The offset is a receive-only
+estimate that reads behind the true offset by the link's smallest one-way delay; that bias is the
+same for every row. The `clock` playback stays
 off by default because, measured with tick-era rows, it stood still 2.80 to 3.50 times a walk on
 the uneven links against 0.62 to 1.44 for the adaptive delay (`docs/remote-timeline.md`, "One
 server clock on write stamps"); the operator ruled on decision issue
@@ -962,7 +974,8 @@ step (a tap, an NPC's wander); appending a same-tile row to the snapshot ring; a
 for the adaptive delay (the flag's `clock` value reads one and is off by default; the watcher's one
 render time is its own decision, below); sampling a
 subscription insert, a zone-changing update, another zone's row, an older stamp or
-`move_started_at_ms`.
+`move_started_at_ms`; reading `Delta` from an offset observation's lateness; an offset from one
+window alone.
 
 The interpolation core, the clock and the resolver's arms: `ARCHITECTURE.md` "Rendering"; the
 measurements: `docs/remote-timeline.md` "One server clock on write stamps".
@@ -989,7 +1002,9 @@ the row's write stamp and the end of the slot it carries, at most 2 steps after 
 first drawn on the arrival tile when its door step ends and its known moves are walked from
 there. A remote that leaves is dated at `arrivalMs` of a row of another zone (the client holds
 both zones), or at the server-time estimate of the first frame that misses it when its row is
-gone from the store (the client holds only the zone left); its known moves are drawn on, no
+gone from the store (the client holds only the zone left: a whiteout's return, a reconnect
+elsewhere or a sign-out, seen with no row of the zone entered), never on receipt of the delete
+and never earlier than the change; its known moves are drawn on, no
 implied step starts, and it is gone once the render time reaches the date, after a frame has
 drawn it at rest when its moves end on a warp tile, and at the latest 4 steps of render time
 after the leave (`LEAVE_WAIT_MAX_STEPS`). The store keeps the feed of a character it no longer
@@ -1023,7 +1038,11 @@ both on the links up to 150 ms each way and the uneven links (on the uneven link
 fewer excess stand-stills a walk than the adaptive delay), and the best of the three at doors; the
 exceptions are named there. Its clock is more than a frame behind in some walks on the uneven
 links, as the other two arms' is; the operator accepted that too ("Switch it on first, then fix
-the clock", harness spec `wr261204-y8`, amended 2026-12-21). The rig differs from the design's
+the clock", harness spec `wr261204-y8`, amended 2026-12-21). The clock's fix is the offset of
+"Remote interpolation: adaptive delay; hold, except a bounded continued walk": every update's write stamp bounds it, and it holds the best of
+`OFFSET_HOLD_WINDOW_MS` (60 s) at the midpoint with the best of 17 s. Replayed over that night's
+message logs it is within a frame in every frame of every walk
+(`docs/remote-timeline.md`, "The clock's offset: every update's stamp, and the 60 s best"). The rig differs from the design's
 modelled figures on stand-stills and recoils by at most 1.32 times. Event stamps are no clock samples because their lateness
 beside the tick rows' is unmeasured, and one late event would move every remote.
 
@@ -1037,7 +1056,9 @@ screen").
 **Consequences.** A departure that reaches the client only as a delete and is not a warp (a
 whiteout's return, a reconnect elsewhere, a sign-out seen from the zone left) has no server date;
 dating it exactly needs a server-published leave event, a schema and wire change that is not
-made. More than 32 later events, or more than 64 later departures, before the next frame lose a
+made: no server leave event is published (decision issue
+<https://github.com/mdrewt/monster-realm/issues/1056>, its default, which the operator may
+overrule). More than 32 later events, or more than 64 later departures, before the next frame lose a
 departed remote's walk to the door: it is then dropped at the server time. The three constants (2
 steps, 4 steps, 64 feeds) are bounds against a wrong stamp or an unbounded store, not tuned
 values.
