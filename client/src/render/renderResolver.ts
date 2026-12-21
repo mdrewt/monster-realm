@@ -50,6 +50,7 @@ import {
   walkOf,
 } from './interpolation';
 import {
+  arrivalMs,
   RemoteWatcher,
   RenderClock,
   type WatcherDraw,
@@ -236,11 +237,13 @@ export interface RemoteWhy {
 /** A remote's watcher, the `n` of the last feed item it was given, what it was fed for the
  *  current frame, the stop bound of the newest row of the drawn zone it was given, and the last
  *  store entry of the drawn zone the resolver was handed for the remote. `departing` is the
- *  watcher of a stay the remote left and came back from: it is drawn until it is gone, and
- *  `watcher` only after. */
+ *  watcher, and the last store entry, of a stay the remote left and came back from: it is drawn
+ *  until it is gone, and `watcher` only after. */
 interface Watched {
   readonly watcher: RemoteWatcher;
-  readonly departing: RemoteWatcher | undefined;
+  readonly departing:
+    | { readonly watcher: RemoteWatcher; readonly character: StoredCharacter }
+    | undefined;
   readonly lastN: number;
   readonly fed: 'event' | 'row' | undefined;
   readonly stopBound: StopBound | undefined;
@@ -260,6 +263,8 @@ interface WatcherFeed {
   readonly source: WatcherSource;
   readonly zoneId: number | undefined;
   readonly serverNowMs: number;
+  /** The render time the frame before drew its watchers at; undefined when it drew none. */
+  readonly drawnToMs: number | undefined;
 }
 
 const NOWHERE = (): boolean => false;
@@ -321,8 +326,9 @@ export class RenderResolver {
   #clockT: number | undefined;
   /** Set when remotes are drawn by their watchers on a frame with a clock reading. */
   readonly #source: WatcherSource | undefined;
-  /** The watcher of each remote the last frame held one for. Rebuilt every such frame, and empty
-   *  after any other: a remote not drawn by its watcher on a frame starts a new one. */
+  /** The watcher of each remote the last frame held one for: the remotes it drew, and those still
+   *  entering. Rebuilt every such frame, less the ones that frame found gone, and empty after any
+   *  other: a remote with no watcher starts a new one. */
   #watched: ReadonlyMap<bigint, Watched> = new Map();
   /** Every character the last frame returned an entity for, the own one included. */
   #returned: ReadonlySet<bigint> = new Set();
@@ -330,6 +336,8 @@ export class RenderResolver {
   #watchedView: { readonly zoneId: number | undefined } | undefined;
   /** The render time of the watchers; undefined after a frame they did not draw. */
   #renderClock: RenderClock | undefined;
+  /** The render time the last frame's watchers drew at; undefined after a frame they did not. */
+  #renderT: number | undefined;
 
   constructor(stepMs: number, watcher?: WatcherSource) {
     this.#stepMs = stepMs;
@@ -364,6 +372,7 @@ export class RenderResolver {
         source,
         zoneId: currentZoneId,
         serverNowMs: timeline.serverNowMs,
+        drawnToMs: this.#renderT,
       };
       const watched = new Map<bigint, Watched>();
       const held = new Set<bigint>();
@@ -384,16 +393,18 @@ export class RenderResolver {
         if (!held.has(id)) watched.set(id, this.#feedWatcher(id, undefined, was, false, feed));
       let fast = true;
       for (const w of watched.values())
-        if (w.watcher.compressing() || w.departing?.compressing() === true) fast = false;
+        if (w.watcher.compressing() || w.departing?.watcher.compressing() === true) fast = false;
       this.#renderClock ??= new RenderClock({ stepMs: this.#stepMs });
       const frame = { wallMs: now, serverNowMs: timeline.serverNowMs, deltaMs: timeline.deltaMs };
       watching = { ...this.#renderClock.advance(frame, fast), timeline, watched };
+      this.#renderT = watching.renderTimeMs;
       this.#watched = watched;
       this.#watchedView = { zoneId: currentZoneId };
     } else if (source !== undefined) {
       this.#watched = new Map();
       this.#watchedView = undefined;
       this.#renderClock = undefined;
+      this.#renderT = undefined;
     }
     // Clock playback reads every remote at one render time, serverNow − Delta. A Delta that rises
     // by up to a step holds the render time where it was instead of moving it back.
@@ -414,19 +425,24 @@ export class RenderResolver {
     const drawn = new Map<bigint, RemoteRender>();
     const whys = new Map<bigint, RemoteWhy>();
 
-    /** Draw one remote by its watcher: none while it is entering, none once it is gone. */
+    const visited = new Set<bigint>();
+    /** Draw one remote by its watcher, once a frame: none while it is entering, none once it is
+     *  gone. */
     const drawWatched = (id: bigint, state: WatcherFrameState): void => {
       let watched = state.watched.get(id);
-      if (watched === undefined) return;
+      if (watched === undefined || visited.has(id)) return;
+      visited.add(id);
       const at = {
         renderTimeMs: state.renderTimeMs,
         walkable: walkable ?? NOWHERE,
         ...(input.isWarp === undefined ? {} : { isWarp: input.isWarp }),
       };
       let d: WatcherDraw | undefined;
+      let c = watched.character;
       if (watched.departing !== undefined) {
-        d = watched.departing.draw(at);
-        if (d.phase === 'gone') {
+        d = watched.departing.watcher.draw(at);
+        if (d.phase !== 'gone') c = watched.departing.character;
+        else {
           d = undefined;
           watched = { ...watched, departing: undefined };
           state.watched.set(id, watched);
@@ -438,7 +454,6 @@ export class RenderResolver {
       });
       if (d.phase === 'gone') state.watched.delete(id);
       if (d.phase !== 'present') return;
-      const c = watched.character;
       drawn.set(id, { x: d.x, y: d.y, at: now });
       // A row's `Walking` says a tick found a move in progress; the watcher says whether one is
       // drawn.
@@ -539,7 +554,7 @@ export class RenderResolver {
 
     // The remotes the store no longer holds that a watcher still draws.
     if (watching !== undefined)
-      for (const id of [...watching.watched.keys()]) if (!drawn.has(id)) drawWatched(id, watching);
+      for (const id of [...watching.watched.keys()]) drawWatched(id, watching);
 
     this.#remotes = drawn;
     this.#whys = whys;
@@ -569,7 +584,22 @@ export class RenderResolver {
     const lost = before === undefined || (oldest !== undefined && oldest.n > before.lastN);
     if (c !== undefined && lost) {
       const watcher = new RemoteWatcher({ ...opts, entering });
-      watcher.row(watcherRow(c.row));
+      // An entering remote starts on the row it entered by: the oldest row of this stay that
+      // had not taken effect when the frame before was drawn. The items after it are fed on.
+      let from = items.length;
+      if (entering && feed.drawnToMs !== undefined) {
+        for (let i = items.length - 1; i >= 0; i--) {
+          const item = items[i] as FeedItem;
+          if (item.kind !== 'row') continue;
+          const r = watcherRow(item.row);
+          const here = zoneId === undefined || r.zoneId === zoneId;
+          if (!here || arrivalMs(r, this.#stepMs) <= feed.drawnToMs) break;
+          from = i;
+        }
+      }
+      const first = items[from];
+      watcher.row(watcherRow(first?.kind === 'row' ? first.row : c.row));
+      for (const item of items.slice(from + 1)) this.#feedItem(watcher, item, zoneId);
       return {
         watcher,
         departing: undefined,
@@ -588,25 +618,15 @@ export class RenderResolver {
       if (item.kind === 'row') {
         const here = zoneId === undefined || item.row.zoneId === zoneId;
         if (here && watcher.left()) {
-          departing ??= watcher;
+          departing ??= { watcher, character: was.character };
           watcher = new RemoteWatcher({ ...opts, entering: true });
         }
-        watcher.row(watcherRow(item.row));
         if (here) stopBound = source.stopBound?.(item.row);
         fed ??= 'row';
       } else if (zoneId === undefined || item.event.zoneId === zoneId) {
-        const { kind, dir, prevDir, fromX, fromY, fromSlotMs, acceptedAtMs } = item.event;
-        watcher.event({
-          kind,
-          dir,
-          prevDir,
-          fromX,
-          fromY,
-          fromSlotMs: Number(fromSlotMs),
-          acceptedAtMs: Number(acceptedAtMs),
-        });
         fed = 'event';
       }
+      this.#feedItem(watcher, item, zoneId);
     }
     if (c === undefined && !watcher.left()) watcher.leave(feed.serverNowMs);
     return {
@@ -617,6 +637,25 @@ export class RenderResolver {
       stopBound,
       character: c ?? was.character,
     };
+  }
+
+  /** Give a watcher one feed item: a row, or a move event of the drawn zone. */
+  #feedItem(watcher: RemoteWatcher, item: FeedItem, zoneId: number | undefined): void {
+    if (item.kind === 'row') {
+      watcher.row(watcherRow(item.row));
+      return;
+    }
+    if (zoneId !== undefined && item.event.zoneId !== zoneId) return;
+    const { kind, dir, prevDir, fromX, fromY, fromSlotMs, acceptedAtMs } = item.event;
+    watcher.event({
+      kind,
+      dir,
+      prevDir,
+      fromX,
+      fromY,
+      fromSlotMs: Number(fromSlotMs),
+      acceptedAtMs: Number(acceptedAtMs),
+    });
   }
 
   /** One remote's account of this frame: the branch and delay it was drawn with, and its newest
@@ -780,6 +819,7 @@ export class RenderResolver {
     this.#watched = new Map();
     this.#watchedView = undefined;
     this.#renderClock = undefined;
+    this.#renderT = undefined;
   }
 }
 

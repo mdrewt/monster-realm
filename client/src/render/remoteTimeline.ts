@@ -47,7 +47,7 @@ export const CONTINUE_TILES = 1;
  *  row is placed. */
 export const ROW_WALK_MAX_TILES = 3;
 
-/** Most steps past its write stamp that an entering remote waits to be drawn. */
+/** Most steps past a row's write stamp that the row's zone change takes effect (`arrivalMs`). */
 export const ARRIVAL_WAIT_MAX_STEPS = 2;
 /** Most steps of render time a remote that left is still drawn for. */
 export const LEAVE_WAIT_MAX_STEPS = 4;
@@ -291,8 +291,8 @@ export class RemoteWatcher {
   #shown = false;
   /** The last frame drew the remote at rest, every move finished. */
   #rested = false;
-  /** The departure: its date, the row of another zone that told of it, the render time of the
-   *  first frame after it, and whether that frame has looked for the row's door step. */
+  /** The departure: its date, the row of another zone that told of it, and the render time of
+   *  the first frame after it (which looks for the row's door step). */
   #leave:
     | { readonly atMs: number; readonly by: WatcherRow | undefined; firstT: number | undefined }
     | undefined;
@@ -310,8 +310,7 @@ export class RemoteWatcher {
   }
 
   /** One `character` row, in arrival order. A row of another zone than the first row's is the
-   *  remote's departure, dated `arrivalMs`; a row of the first row's zone after a departure
-   *  starts the watcher over, entering on that row. */
+   *  remote's departure, dated `arrivalMs`; every row after a departure is ignored. */
   row(row: WatcherRow): void {
     const before = this.#row;
     if (before === undefined) {
@@ -321,18 +320,6 @@ export class RemoteWatcher {
       this.#leave ??= { atMs: arrivalMs(row, this.#stepMs), by: row, firstT: undefined };
       return;
     } else if (this.#leave !== undefined) {
-      this.#leave = undefined;
-      this.#gone = false;
-      this.#shown = false;
-      this.#last = undefined;
-      this.#visibleFromMs = arrivalMs(row, this.#stepMs);
-      this.#newestSlotMs = Number.NEGATIVE_INFINITY;
-      this.#newestSlotEndMs = Number.NEGATIVE_INFINITY;
-      this.#row = row;
-      this.#held = row.held;
-      this.#heldSetBy = 'row';
-      this.#place(row.tileX, row.tileY, row.facing);
-      this.#noteSlot(row.slotMs, this.#stepMs);
       return;
     }
     this.#row = row;
@@ -435,6 +422,7 @@ export class RemoteWatcher {
     this.#walkable = frame.walkable;
     if (this.#gone) return this.#undrawn('gone', frame.renderTimeMs);
     if (frame.reduceMotion === true) {
+      if (this.#leave !== undefined) return this.#depart(frame.renderTimeMs);
       this.#place(row.tileX, row.tileY, row.facing);
       this.#last = { x: row.tileX, y: row.tileY, t: frame.renderTimeMs };
       this.#shown = true;
