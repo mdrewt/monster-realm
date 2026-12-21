@@ -83,14 +83,15 @@ input.
   and holds `Delta` under its bound. B's first pixel is the link's two delays and 50 ms after the
   keydown on an even link at 60 Hz, 5 to 10 ms over the bound set for it with the key fired at a
   fixed phase of the frame, and 16 to 55 ms over on the uneven links; excess stand-stills are over
-  their bound in nine of the ten walk-with-a-turn cells that have one. The watcher is off by
-  default.
+  their bound in nine of the ten walk-with-a-turn cells that have one.
 - The A/B night ("The A/B night: three renderers on the rig's rows") ran every rig row with the watcher off, the first night's watcher and the
   watcher at head. Its verdict does not favour the watcher at head: a remote's start is 9.5 to
   13.5 ms later than the first night's watcher's. On walk-backs and pauses it is level with or
   better than both on the links up to 150 ms each way and the uneven links, outside the exceptions
-  that section names, and the operator ruled it on (movement design ruling M11). Every arm draws a
-  remote's door crossing early.
+  that section names, and the operator ruled it on (movement design ruling M11): the watcher draws
+  remotes by default. Every arm draws a remote's door crossing early, and every arm's clock is more
+  than a frame behind in some walks on the uneven links, which the operator accepted until it is
+  fixed.
 - `DELTA_PERCENTILE` is kept at 95 by that night's pilot: P75 and P90 lower the 95th-percentile
   first pixel by 10 ms or more on four and on two of the six jittery links, and the rule asks for
   all six.
@@ -1672,8 +1673,8 @@ direction, a turn, the first bump of a run, a jump and a stop. A steady step and
 publish nothing (`ARCHITECTURE.md`, "Movement"; `game-core/src/move_event.rs`). Rows are
 published only where an input is applied when it is accepted (`MOVE_APPLY = Accept`). The build
 runs `Accept`, so it publishes them; the client subscribes each wanted zone's events beside its
-rows and keeps the newest eight a character; it draws from them only with the watcher flag on
-("The watcher: built, not in use"). This section is the
+rows and keeps the newest eight a character; the watcher draws from them ("The watcher"), in every
+build that does not set `VITE_MR_REMOTE_WATCHER=off`. This section is the
 run on a scratch build of the slice's module with `MOVE_APPLY` set to `Accept` ("How to
 repeat"), 2026-12-11, the module at commit `ae744f0b`. The rule changed after it in two cases
 none of these runs reaches (a hold that has lapsed publishes no stop; the debt's time never
@@ -1818,14 +1819,16 @@ implied step without a `held` row", and a tap-turn then a release is the case "n
 alternative would trade the tap-walkers' bytes for a stand at the start of most held walks on an
 even link, and leaves the reversing walkers over the budget. It is not built.
 
-## The watcher: built, not in use
+## The watcher
 
-`client/src/render/remoteTimeline.ts` draws a remote character from its dated moves. It is built
-and proved on an injected clock, and it is off: a build draws remotes with it only when
-`VITE_MR_REMOTE_WATCHER=on` (`client/src/render/config.ts`). No number in this section is a
-measurement on a link; those are in "The overnight run" and "The A/B night: three renderers on the rig's rows",
-with the rows that are over their bounds there. The rule that keeps it off is in `docs/DECISIONS.md`, "The watcher: remotes drawn
-from dated moves, behind a flag"; the rows the rig has not run are in "Not measured".
+`client/src/render/remoteTimeline.ts` draws a remote character from its dated moves, and it draws
+every remote by default: a build draws remotes with the adaptive delay instead only when it sets
+`VITE_MR_REMOTE_WATCHER=off` (`client/src/render/config.ts`). It is on by the operator's ruling M11
+(the movement design, 2026-12-20 and 2026-12-21), made on the A/B night's figures after its
+verdict did not favour it, and weighted by "Keep in mind that while optimizing all the metrics is important, the walkbacks, pauses, and locasl response times are slightly more noticable to players than the remote player's response times, and are more likely to be disruptive to a player's experience with the game. The highest priority is the overall player experience." No number in this section is a measurement on a
+link; those are in "The overnight run" and "The A/B night: three renderers on the rig's rows", with the rows that are over their bounds there.
+The decision is in `docs/DECISIONS.md`, "The watcher: remotes drawn from dated moves, on by
+default"; the rows the rig has not run are in "Not measured".
 
 What it reads. The server dates every accepted input; the slot start of a character's newest move
 is the row's `move_started_at_ms`. A `move_event` row carries a change of input with the tile and
@@ -1923,7 +1926,8 @@ client folds the inputs it has sent past its newest own row over it (`game_core:
 through client-wasm) and sends no moving input past the input a battle starts on (`docs/DECISIONS.md`,
 "Held keys: commit threshold and warp continuity"). Both senders do it. The watcher takes a stop
 bound from the same countdown (`game_core::taming::rules::stop_bound`) and starts no continued
-step from that tile; it is in use only where the watcher is (`VITE_MR_REMOTE_WATCHER=on`).
+step from that tile; it is in use wherever the watcher draws remotes (every build that does not set
+`VITE_MR_REMOTE_WATCHER=off`).
 
 None of this section is a rig run. The rig's encounter rows are in "The A/B night: three renderers on the rig's rows".
 
@@ -2649,8 +2653,8 @@ On the even links `Delta` is one frame under every variant and the three medians
 
 **What this records.** The second night of the overnight experiment (`docs/net-experiment.md`,
 "The three-arm verdict"): every rig row in three arms on the same plan, seeds, link traces and
-lanes. O is the build the night ran on with the watcher off, which draws remotes as players see
-them by default. W1 is the first night's watcher (`db32b1a7`). W2 is the build the night ran on
+lanes. O is the build the night ran on with the watcher off, which draws remotes with the adaptive
+delay. W1 is the first night's watcher (`db32b1a7`). W2 is the build the night ran on
 with the watcher on: W1 with the server's back-dating of a late held step (harness slice
 `wr261204-y6`) and the 20 ms flat buffer (`wr261204-y7`). Each row's figures stand beside the
 bound its criterion sets (harness spec `M-weekly-review-2026-12-04`; the criterion's number is
@@ -3415,6 +3419,76 @@ the model.
 
 - No ratio is over 2×: the largest is 1.32, the press's recoils with 250 ms each way at 30 Hz.
 
+### `Delta` and the clock (y2.15, y2.20)
+
+From B's frames of every counted walk of every row but the crowd, warm-ups left out. The clock's
+error is its offset less the true offset (`Date.now() − performance.now()`, read in the same frame)
+plus the link's fixed one-way delay, as in "The overnight run". y2.15 bounds `Delta` at one frame
+plus 5 ms on the local, 100 ms and 150 ms links, 90 ms on 40 to 120 ms and 130 ms on 20 to 140 ms;
+y2.20 bounds the clock at one frame of the true offset less the fixed delay, "after 64 samples
+(delay on before join) and from 20 s after the switch (delay on after join)". The walks counted
+here follow at least three warm-up walks in their cell, and none of the walks beyond the bound is
+among a cell's first five, so they are read as after 64 samples. The first table's walk counts are
+the walks with at least one frame beyond the bound, of 554 a cell.
+
+| Added delay each way | Rate | W2: frames | Clock: least | most | Bound | W2: frames beyond it | W2: walks | W1: walks | O: walks | y2.20 | `Delta`: median | p95 | largest | y2.15's bound | y2.15 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| none | 60 Hz | 394,056 | −5.3 ms | 2.4 ms | ±16.7 ms | 0 | 0 of 554 | 0 | 0 | met | 16.7 ms | 16.8 ms | 17.5 ms | ≤ 21.7 ms | met |
+| none | 30 Hz | 200,453 | −5.4 ms | 2.6 ms | ±33.3 ms | 0 | 0 of 554 | 0 | 0 | met | 33.3 ms | 33.4 ms | 33.8 ms | ≤ 38.3 ms | met |
+| 100 ms | 60 Hz | 179,154 | −6.5 ms | 2.3 ms | ±16.7 ms | 0 | 0 of 554 | 0 | 0 | met | 16.7 ms | 16.8 ms | 17.1 ms | ≤ 21.7 ms | met |
+| 100 ms | 30 Hz | 92,372 | −7.5 ms | 2.2 ms | ±33.3 ms | 0 | 0 of 554 | 0 | 0 | met | 33.3 ms | 33.4 ms | 33.7 ms | ≤ 38.3 ms | met |
+| 150 ms | 60 Hz | 183,980 | −5.9 ms | 2.2 ms | ±16.7 ms | 0 | 0 of 554 | 0 | 0 | met | 16.7 ms | 16.7 ms | 17.3 ms | ≤ 21.7 ms | met |
+| 150 ms | 30 Hz | 94,733 | −6.2 ms | 1.8 ms | ±33.3 ms | 0 | 0 of 554 | 0 | 0 | met | 33.3 ms | 33.4 ms | 33.8 ms | ≤ 38.3 ms | met |
+| 250 ms | 60 Hz | 145,452 | −6.5 ms | 2.3 ms | ±16.7 ms | 0 | 0 of 554 | 0 | 0 | — | 16.7 ms | 16.7 ms | 17.1 ms | reported | — |
+| 250 ms | 30 Hz | 74,749 | −5.5 ms | 2.0 ms | ±33.3 ms | 0 | 0 of 554 | 0 | 0 | — | 33.3 ms | 33.4 ms | 33.6 ms | reported | — |
+| 40 to 120 ms | 60 Hz | 122,445 | −21.6 ms | −0.2 ms | ±16.7 ms | 580 | 11 of 554, 10 door walks | 5 | 6 | missed | 73.5 ms | 79.1 ms | 82.3 ms | ≤ 90.0 ms | met |
+| 40 to 120 ms | 30 Hz | 62,001 | −22.9 ms | 0.4 ms | ±33.3 ms | 0 | 0 of 554 | 0 | 0 | met | 73.7 ms | 78.7 ms | 82.8 ms | ≤ 90.0 ms | met |
+| 20 to 140 ms | 60 Hz | 122,855 | −30.9 ms | 0.0 ms | ±16.7 ms | 3,555 | 46 of 554, 32 door walks | 38 | 56 | missed | 111.0 ms | 117.0 ms | 122.7 ms | ≤ 130.0 ms | met |
+| 20 to 140 ms | 30 Hz | 62,329 | −34.1 ms | 0.7 ms | ±33.3 ms | 13 | 1 of 554, 1 door walks | 0 | 1 | missed | 110.9 ms | 117.0 ms | 122.7 ms | ≤ 130.0 ms | met |
+
+After the switch (the delay on from the first counted walk; the clock from 20 s and `Delta` from
+35 s after it; "from" gives the time after which every frame is within the bound, 0.0 s for a cell
+that never left it):
+
+| Added delay each way | Rate | Arm | Clock within a frame from | Frames from 20 s | Least from 20 s | Most from 20 s | Bound | y2.20 | `Delta` within y2.15's bound from | `Delta`: largest from 35 s | y2.15's bound | y2.15 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 100 ms | 60 Hz | W2 | 15.1 s | 6,163 | −3.6 ms | 1.7 ms | ±16.7 ms | met | 16.7 s | 17.0 ms | ≤ 21.7 ms | met |
+| 100 ms | 60 Hz | W1 | 15.3 s | 6,183 | −4.6 ms | 0.3 ms | ±16.7 ms | met | 17.1 s | 16.9 ms | ≤ 21.7 ms | met |
+| 100 ms | 60 Hz | O | 15.5 s | 6,235 | −4.4 ms | 0.6 ms | ±16.7 ms | met | 17.3 s | 16.9 ms | ≤ 21.7 ms | met |
+| 100 ms | 30 Hz | W2 | 15.2 s | 3,102 | −2.9 ms | 1.6 ms | ±33.3 ms | met | 16.2 s | 33.5 ms | ≤ 38.3 ms | met |
+| 100 ms | 30 Hz | W1 | 15.0 s | 3,087 | −2.7 ms | 1.5 ms | ±33.3 ms | met | 16.0 s | 33.6 ms | ≤ 38.3 ms | met |
+| 100 ms | 30 Hz | O | 15.2 s | 3,123 | −2.7 ms | 2.4 ms | ±33.3 ms | met | 16.2 s | 33.5 ms | ≤ 38.3 ms | met |
+| 150 ms | 60 Hz | W2 | 15.7 s | 6,308 | −5.3 ms | 0.8 ms | ±16.7 ms | met | 17.9 s | 17.1 ms | ≤ 21.7 ms | met |
+| 150 ms | 60 Hz | W1 | 15.7 s | 6,299 | −4.9 ms | 0.8 ms | ±16.7 ms | met | 17.9 s | 17.0 ms | ≤ 21.7 ms | met |
+| 150 ms | 60 Hz | O | 15.9 s | 6,366 | −4.3 ms | 0.9 ms | ±16.7 ms | met | 18.5 s | 17.3 ms | ≤ 21.7 ms | met |
+| 150 ms | 30 Hz | W2 | 16.1 s | 3,177 | −3.0 ms | 1.0 ms | ±33.3 ms | met | 17.7 s | 33.5 ms | ≤ 38.3 ms | met |
+| 150 ms | 30 Hz | W1 | 16.1 s | 3,167 | −3.2 ms | 1.3 ms | ±33.3 ms | met | 17.7 s | 33.6 ms | ≤ 38.3 ms | met |
+| 150 ms | 30 Hz | O | 16.1 s | 3,217 | −4.9 ms | 0.9 ms | ±33.3 ms | met | 17.7 s | 33.5 ms | ≤ 38.3 ms | met |
+| 40 to 120 ms | 60 Hz | W2 | 15.1 s | 6,116 | −12.3 ms | −0.3 ms | ±16.7 ms | met | 15.9 s | 79.3 ms | ≤ 90.0 ms | met |
+| 40 to 120 ms | 60 Hz | W1 | 15.1 s | 6,146 | −13.2 ms | −0.8 ms | ±16.7 ms | met | 15.9 s | 78.7 ms | ≤ 90.0 ms | met |
+| 40 to 120 ms | 60 Hz | O | 15.3 s | 6,279 | −14.4 ms | −0.5 ms | ±16.7 ms | met | 16.4 s | 80.7 ms | ≤ 90.0 ms | met |
+| 40 to 120 ms | 30 Hz | W2 | 15.0 s | 3,086 | −12.3 ms | −0.9 ms | ±33.3 ms | met | 15.8 s | 77.5 ms | ≤ 90.0 ms | met |
+| 40 to 120 ms | 30 Hz | W1 | 15.0 s | 3,087 | −12.0 ms | −0.2 ms | ±33.3 ms | met | 16.4 s | 78.2 ms | ≤ 90.0 ms | met |
+| 40 to 120 ms | 30 Hz | O | 15.1 s | 3,150 | −9.8 ms | −1.0 ms | ±33.3 ms | met | 16.7 s | 74.6 ms | ≤ 90.0 ms | met |
+| 20 to 140 ms | 60 Hz | W2 | 14.8 s | 6,150 | −10.1 ms | −2.7 ms | ±16.7 ms | met | 0.0 s | 117.8 ms | ≤ 130.0 ms | met |
+| 20 to 140 ms | 60 Hz | W1 | 15.1 s | 6,167 | −14.4 ms | −2.0 ms | ±16.7 ms | met | 0.0 s | 116.5 ms | ≤ 130.0 ms | met |
+| 20 to 140 ms | 60 Hz | O | 59.6 s | 6,325 | −20.8 ms | −2.5 ms | ±16.7 ms | missed | 0.0 s | 117.1 ms | ≤ 130.0 ms | met |
+| 20 to 140 ms | 30 Hz | W2 | 0.0 s | 3,096 | −12.2 ms | −1.7 ms | ±33.3 ms | met | 0.0 s | 115.8 ms | ≤ 130.0 ms | met |
+| 20 to 140 ms | 30 Hz | W1 | 0.0 s | 3,101 | −11.8 ms | −1.0 ms | ±33.3 ms | met | 0.0 s | 115.1 ms | ≤ 130.0 ms | met |
+| 20 to 140 ms | 30 Hz | O | 0.0 s | 3,174 | −13.8 ms | −1.6 ms | ±33.3 ms | met | 14.8 s | 115.2 ms | ≤ 130.0 ms | met |
+
+- `Delta` (W2's in the first table) is within y2.15's bound in every frame of every cell, in every
+  arm, and after the switch by 18.5 s at the latest.
+- The clock is within a frame on the even links and after W2's and W1's switches. It is more than
+  a frame behind on the uneven links in every arm: in W2 in 46 walks on 20 to 140 ms at 60 Hz, 11
+  on 40 to 120 ms at 60 Hz and one on 20 to 140 ms at 30 Hz (by 0.8 ms), 43 of the 58 walks door
+  walks;
+  O's clock also misses from 20 s after the switch on 20 to 140 ms at 60 Hz.
+  `client/src/net/serverClock.ts` is the same in every arm, so W2's figures in the tables above
+  already include it. The operator accepted the miss with the watcher switched on: "Switch it on
+  first, then fix the clock" (harness spec `wr261204-y8`, amended 2026-12-21); harness slice
+  `wr261204-y9` is to hold the clock within a frame on its confirmation night (y9.10).
+
 ### W2's rows over their bounds
 
 The baseline the deletion's rerun (harness slice `wr261204-z`, z.4) is held to (harness spec
@@ -3436,6 +3510,8 @@ The baseline the deletion's rerun (harness slice `wr261204-z`, z.4) is held to (
   arm.
 - **Recoils at B's encounter stop (m.4)** on the 2.5 s stall, read without y2.11's allowance, in
   every arm.
+- **The clock (y2.20):** on the uneven links at 60 Hz, and in one walk on 20 to 140 ms at 30 Hz, in
+  every arm (accepted by the operator; "`Delta` and the clock").
 
 Not run: the jittery walker's delay on one direction or in another zone, the lateness of event
 stamps and the staircase (y2.17); "Not measured" lists them.

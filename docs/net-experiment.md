@@ -1,7 +1,7 @@
-# The overnight experiment: the renderer in use, the first night's watcher and the watcher at head
+# The overnight experiment: the adaptive delay, the first night's watcher and the watcher at head
 
 **What this records.** The plan of the night that compares three builds of the client on the
-same walks (`wr261204-z1`): the renderer players have today, the watcher as the first night
+same walks (`wr261204-z1`): the adaptive delay (the watcher off), the watcher as the first night
 measured it, and the watcher at head (`client/src/render/remoteTimeline.ts`); the runner that
 carries it out unattended (`scripts/net-experiment/`); and the verdict read from its rows. The
 runner spends no model tokens: node and shell drive the two-browser rig of
@@ -15,7 +15,7 @@ path of the mix". This document cites them and does not restate them.
 ## Terms
 
 - **Arm.** A build of the client and the server module, served with the watcher on or off:
-  - `O`: head, `VITE_MR_REMOTE_WATCHER=off` (the renderer players have today).
+  - `O`: head, `VITE_MR_REMOTE_WATCHER=off` (the adaptive delay).
   - `W1`: commit `db32b1a7` (the first night's watcher, the parent of `wr261204-y6`), watcher on.
   - `W2`: head, watcher on.
 
