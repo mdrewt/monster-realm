@@ -88,8 +88,9 @@ input.
 - The A/B night ("The A/B night: three renderers on the rig's rows") ran every rig row with the watcher off, the first night's watcher and the
   watcher at head. Its verdict does not favour the watcher at head: a remote's start is 9.5 to
   13.5 ms later than the first night's watcher's. On walk-backs and pauses it is level with or
-  better than both on the links up to 150 ms each way and the uneven links, and the operator ruled
-  it on (movement design ruling M11). Every arm draws a remote's door crossing early.
+  better than both on the links up to 150 ms each way and the uneven links, outside the exceptions
+  that section names, and the operator ruled it on (movement design ruling M11). Every arm draws a
+  remote's door crossing early.
 - `DELTA_PERCENTILE` is kept at 95 by that night's pilot: P75 and P90 lower the 95th-percentile
   first pixel by 10 ms or more on four and on two of the six jittery links, and the rule asks for
   all six.
@@ -2660,17 +2661,22 @@ given with each table), and beside the movement design's model figure where it h
 - **The three-arm verdict does not favour W2.** The verdict's four rules, as `verdict.mjs`
   computes them from the rows: (a) fails, (b) fails, (c) holds, (d) fails. Each failure is
   listed under "The verdict" below.
-- **The operator ruled the watcher on regardless** (movement design ruling M11, 2026-12-21;
+- **The operator ruled the watcher on regardless** (movement design ruling M11, 2026-12-20 and
+  2026-12-21;
   harness slice `wr261204-y8` switches it), ranking walk-backs, pauses and the player's own
   response above a remote's start delay. Most of the door walk's failures are how the runner
   counts it ("The door walk" below). W2's remaining costs are a remote's start 9.5 to 13.5 ms
   later than W1's, and moves drawn a little fast: the second tile of some 60 Hz presses drawn in
-  10 frames, which W1 has too, and 2.4 to 2.6 % of the door walk's drawn moves at 60 Hz.
+  10 frames, which W1 has too; 2.4 and 2.6 % of the door walk's drawn moves at 60 Hz on the local
+  and 150 ms links; and 10.4 and 5.0 % of the crowd's at 60 Hz (W1 9.6 and 7.1 %).
 - **On walk-backs and pauses W2 is level with or better than both other arms on the links up to
   150 ms each way and the uneven links.** On the uneven links it has 0.58 to 0.64 fewer excess
   stand-stills a walk than O and 0.13 to 0.16 fewer than W1, and on the even links no stop recoil
-  and no overshoot. With 250 ms each way it recoils more than O, which never draws a remote past
-  half a tile beyond its newest one: 48 and 50 against 32 and 34 per 100 stops of a press.
+  and no overshoot. The exceptions: with 250 ms each way it recoils more than O, which never draws
+  a remote past half a tile beyond its newest one (48 and 50 against 32 and 34 per 100 stops of a
+  press); in the 2.5 s stall and the lost release it walks back the one tile y2.11 allows where O
+  walks back half a tile; and the door walk's threshold stand counts slightly more in W2 than in
+  W1 on two cells (0.490 against 0.470, 0.435 against 0.430).
 - **A remote's zone change is drawn early in every arm** ("A door crossing on a watcher's screen"
   below). That needs a change in how the watcher handles a zone change, not a value, and is
   harness slice `wr261204-y9`'s.
@@ -2695,8 +2701,8 @@ module and client.
   median and p95 were 258.7 and 268.5 ms against 2 lanes' 259.7 and 268.2 ms, and frame lateness
   1.5 ms at p99 on both. That run's directory was deleted; the figures are the ones the ruling
   records (harness spec `wr261204-z1`). On this night 5 walks of O, 5 of W1 and 7 of W2 had a
-  long frame in B. A long frame can add a stand-still or a compressed move; those rows below are
-  read with these figures.
+  long frame in B. A long frame can add a stand-still or a compressed move; those walks are
+  counted, not removed.
 - **Pinning.** The lanes ran on CPUs 20 to 31, three a lane; the server and runner on CPUs 0
   to 19.
 - **Nothing lost.** No cell failed, was rerun or stalled, no walk was aborted, and no page
@@ -2710,8 +2716,9 @@ module and client.
   for a walk in every arm.
 - **The verdict's seed.** The night's request (monster-realm#1052) named no resampling seed; the
   verdict used the run id, `20261220T032515-c3986e99`. One interval is near its limit: (b)
-  against W1 on the even pool at 30 Hz, whose lower end is 9.9 ms against 10 ms. Every other
-  failure is far enough from its limit that no seed would change it.
+  against W1 on the even pool at 30 Hz, whose lower end is 9.9 ms against 10 ms. It holds; another
+  seed could fail it. Every failing interval is at least 0.6 ms from its limit (W1, uneven pool,
+  60 Hz: 10.6 ms).
 - **The load.** The sidecar's export succeeded. Host metrics are in the run directory's
   `machine.jsonl` and `host-metrics.jsonl`.
 
@@ -2945,18 +2952,19 @@ bound): 65 of 76 met.
 ### The door walk
 
 The door walk starts in the walker's zone, walks north through a door and on into the zone where
-B stands (`docs/net-experiment.md`, "The door, encounter and tap rows"). Its two failures are in
-how the runner counts it, and every arm has them:
+B stands (`docs/net-experiment.md`, "The door, encounter and tap rows"). Most of its two failures
+are in how the runner counts it, in every arm; what remains is below:
 
 - **Excess stand-stills (B1).** In every walk of every arm, B draws one stand on the door's
   arrival tile: B places the walker there before the walker's own screen swaps zones (about
-  200 ms before it on the local link at 60 Hz, 17 to 52 ms on the 100 ms and uneven links), and
+  200 ms before it on the local link at 60 Hz, 17 to 52 ms on the 100 ms and uneven links at
+  60 Hz), and
   draws it still until its next step. The excess subtracts A's own stand on that tile, and A's
   own stand there is 49 to 50 ms at 60 Hz on the local, 100 ms and uneven links, at the 50 ms
   threshold. So whether a walk counts an excess is the threshold's noise: at 60 Hz on the local
   and 100 ms links O has 44 and 56 % of walks with one, W1 47 and 48 %, W2 43 and 49 %, and on
-  40 to 120 ms every arm has 0.43 to 0.44 a walk. At 30 Hz and on the slower links A's own stand
-  is 65 ms or more and cancels B's.
+  40 to 120 ms every arm has 0.43 to 0.44 a walk, over y2.9's 0.2. At 30 Hz and on the slower
+  links A's own stand is 65 ms or more and cancels B's.
 - **Compressed moves (B6).** The share counts every straight move of the path (eight in most
   walks, nine in 912 of 7,200), and five are before the door, which B never draws: B's first frame
   of each is both its start and its end, so each counts as drawn in no time. Five of eight is
@@ -3068,8 +3076,10 @@ links; at most 4 on the 40–120 ms link and 5 on the 20–140 ms link at 3 px o
   excess stand-stills a walk are under 0.5; on 40 to 120 ms 0.000 and 0.050 are under 0.2.
 - A's own screen stands once a walk, on the corner, in every arm: 1.00 a walk on both uneven
   links. x2.10 bounds it at "no more own stand-stills of 50 ms per walk than `wr261204-x`
-  recorded"; that build (`d2573ed1`) recorded 5.13 to 7.60 a walk there ("The cadence sender",
-  "What a watcher is shown stands still more often"). Within the bound.
+  recorded". `wr261204-x`'s own run ("Applied at accept") did not run the uneven links; read
+  instead from the run of "The cadence sender" ("What a watcher is shown stands still more often"),
+  its base `d2573ed1` recorded 5.13 to 7.60 a walk there and its pair 1.00. Within the bound by
+  either.
 
 Recoils of a quarter tile (8 px) or more, and the longest backward run at the stop (y2.10: "at
 most 1 and 2 at a quarter tile or more; and none over half a tile outside the 2.5 s stall and
@@ -3110,7 +3120,8 @@ The tap walk runs on the even links and the switch (a delay switched on after th
 150 ms and the uneven links. Their bounds are the walk with a turn's: on the even links at most
 3 walks in 100 with an excess stand-still (y2.9; B1), no recoil of 3 px or more (y2.10) and at
 most 2 % compressed at 60 Hz and 4 % at 30 Hz (y2.12; B6); on the uneven links at most 0.2 and
-0.5 excess stand-stills a walk and 45 % compressed.
+0.5 excess stand-stills a walk, 4 and 5 recoils of 3 px or more per 100, and 45 % compressed. The
+criteria's words are quoted under "The walk with a turn" below.
 
 | Link | Rate | Walks | Excess stand-stills a walk: O / W1 / W2 (model; — not modelled) | Walks with an excess: O / W1 / W2 | Recoils of 3 px or more per 100 events: O / W1 / W2 (model; — not modelled) | Compressed share: O / W1 / W2 | Drawn past the stop: O / W1 / W2 | Ending off the walker's tile: O / W1 / W2 |
 |---|---|---|---|---|---|---|---|---|
@@ -3233,7 +3244,7 @@ lead (150 ms), and otherwise by the first tick or input that close to it
   the limits, which the criteria do not bound.
 - **Deferred steps.** Read: the `after2` kinds are "the second step sent before the stall" and
   are excepted, and the bursts are not honest rows. Over the other door kinds of `wr261204-v.6`
-  (576 door steps a arm, all links pooled), O deferred 21 (3.6 %), W1 12 (2.1 %) and W2 16
+  (576 door steps an arm, all links pooled), O deferred 21 (3.6 %), W1 12 (2.1 %) and W2 16
   (2.8 %), 16 of W2's on `after3`: over the door's 2 % (x2.9) in every arm. With the door walk's
   2,400 steps pooled in, W2's share is 0.5 %. Over the encounter kinds (480 firing steps), O
   deferred 21 (4.4 %), W1 20 (4.2 %) and W2 26 (5.4 %), 22 of W2's on `after3`: over the firing
@@ -3248,9 +3259,8 @@ lead (150 ms), and otherwise by the first tick or input that close to it
 - **Recoils at B's encounter stop (m.4).** m.4 asks for 100 encounter stops a link; each link has
   96 (six honest kinds, 8 walks a kind at each rate), a shortfall of 4. W2 recoils at none of them
   but the 2.5 s stall's 16 a link, all of which withdraw one tile (W1 the same; O 84 of its 96
-  over all links). m.4
-  has no exception for the stall; y2.11 allows the withdrawal there. Read literally, m.4 is over
-  in W1 and W2 on that kind; with y2.11's allowance, within it.
+  over all links). m.4 has no exception for the stall; y2.11 allows the withdrawal there. Read
+  literally, m.4 is over on that kind in every arm; with y2.11's allowance, within it.
 - The door walk's 65 recoiling stops are all with 250 ms each way (its table below).
 
 ### The crowd (y2.16)
@@ -3414,8 +3424,9 @@ The baseline the deletion's rerun (harness slice `wr261204-z`, z.4) is held to (
   four.
 - **Compressed moves (y2.12, B6):** the press at 60 Hz on the local, 100 ms and 150 ms links (4, 5
   and 5 %; W1 5, 5 and 1 %); the door walk on every even cell as the runner counts it, and at
-  60 Hz on the local and 150 ms links counted over the moves B draws (2.4 and 2.6 %); the crowd
-  at 60 Hz if y2.12 is read onto it.
+  60 Hz on the local and 150 ms links counted over the moves B draws (2.4 and 2.6 %), and on
+  every uneven cell as the runner counts it (62.4 to 63.8 % against 45 %); the crowd at 60 Hz if
+  y2.12 is read onto it.
 - **Excess stand-stills (y2.9, B1):** the door walk at 60 Hz on the local and 100 ms links, and on
   40 to 120 ms (0.435 a walk against 0.2), as the runner counts it.
 - **The tap-turn followed by a tap (x2.3):** every cell, in every arm.
@@ -3423,7 +3434,8 @@ The baseline the deletion's rerun (harness slice `wr261204-z`, z.4) is held to (
   over 2 % in every arm.
 - **The own pause before a firing step (m.6):** `encounter:after3`, `after6` and `turn`, in every
   arm.
-- **Recoils at B's encounter stop (m.4)** on the 2.5 s stall, read without y2.11's allowance.
+- **Recoils at B's encounter stop (m.4)** on the 2.5 s stall, read without y2.11's allowance, in
+  every arm.
 
 Not run: the jittery walker's delay on one direction or in another zone, the lateness of event
 stamps and the staircase (y2.17); "Not measured" lists them.
