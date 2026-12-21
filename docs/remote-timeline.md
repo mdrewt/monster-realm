@@ -1897,8 +1897,9 @@ watcher: remotes drawn from dated moves, on by default", has the reason).
 - **Leaving.** A row of another zone (the client holds both zones) dates the departure at its
   `arrivalMs`; a remote gone from the store (the client holds only the zone left) is dated at
   the server-time estimate of the first frame that misses it, never on receipt of the delete
-  and never earlier than the change, since a delete carries no server stamp and the server
-  publishes no leave event (decision issue
+  and not earlier than the change by more than the clock reads behind (a frame, y9.10's
+  bound), since a delete carries no server stamp and the server publishes no leave event
+  (decision issue
   <https://github.com/mdrewt/monster-realm/issues/1056>, its default taken while it is open).
   The store keeps the feed of a character gone from it (the newest 64 departures), and a move
   event for it joins that feed. The departed remote's known moves are
@@ -3610,12 +3611,12 @@ the write stamp of every `character` update it is offered, whatever its zone (ha
 `wr261204-y11`, y11.1). The rule:
 
 - **A sample** is an update of a row that stays in the drawn zone with a stamp newer than the last
-  one sampled, as before (y2.6: `from_slot_ms`, `move_started_at_ms` and an event's
-  `accepted_at_ms` are never read). The sample count, the last sampled stamp, the lateness ring
+  one sampled (y2.6: `from_slot_ms`, `move_started_at_ms` and an event's `accepted_at_ms` are
+  never read); an older or equal stamp of such a row changes nothing. The sample count, the last sampled stamp, the lateness ring
   `Delta` is read from and the reset run are the samples' alone.
-- **An offset observation** is any other update: a row of a zone that is held and not drawn (a
-  prefetched or lingering one), a zone-changing update, the drawn zone's row while another zone
-  is drawn. Its stamp − arrival enters the offset's windows and nothing else. A stamp is the
+- **An offset observation** is an update that is no sample because of its zone: a row of a zone
+  that is held and not drawn (a prefetched or lingering one), a zone-changing update, the drawn
+  zone's row while another zone is drawn. Its stamp − arrival enters the offset's windows and nothing else. A stamp is the
   writing transaction's time, so a stamp − arrival is never above the true offset less the link's
   smallest one-way delay, in any zone. A subscription insert is neither.
 - **The offset.** `m` is the largest stamp − arrival of the last `OFFSET_WINDOW_MS` (17 s) and `M`
@@ -3630,7 +3631,10 @@ Why two windows. A gap `g` between the 60 s best and the 17 s best has two cause
 cannot tell apart from the stamps: the link's smallest delay rose by up to `g` (a delay switch),
 or no row of the last 17 s arrived within `g` of it. The midpoint is half the gap from either, at
 most 16 ms at a gap of 32 ms, when the other window's own best is at the link's floor; what
-either window is itself short of the floor adds to it. A rise of more than 64 ms is followed as
+either window is itself short of the floor adds to it. Between 32 and 64 ms the lift shrinks from
+16 ms to nothing, so a delay that rose by that much is read at most 16 ms ahead, and a recent
+window that far short of the floor is read `(3g − 64) / 2` behind the 60 s best: 17.5 ms at a gap
+of 33 ms, 40 ms at 48 ms. A rise of 64 ms or more is followed as
 soon as the 17 s window has dropped the rows from before it, 17.0 to 17.1 s after the switch in
 the replay below, inside y9.10's 20 s.
 
@@ -3739,10 +3743,13 @@ start on the page's wall clock, so the true offset is 0.
   has no read beyond a 60 Hz frame at two updates a second or more over the zones the client
   holds, 1 % of reads beyond it at one a second (12 % under the 15 s rule) and 12 % at one every
   two seconds (30 %).
-- A recent window more than 64 ms short of the 60 s best reads `m`, as the 15 s rule did.
-- When the 60 s best leaves its window, or the 17 s best its own, the offset falls in one read,
-  by up to 16 ms for the first; `Delta` falls by a sixth of the gap per sample, so the render
-  target steps back by that much and the render time, which never decreases, waits for it.
+- A recent window more than 32 ms short of the 60 s best is beyond a 60 Hz frame behind it
+  (17.5 ms at 33 ms), and one 64 ms short or more reads `m`, as the 15 s rule did. No window of
+  the night's logs is that short.
+- The offset moves when a row is offered, not between rows. When the 17 s best leaves its window
+  the offset falls; when the 60 s best leaves its own it moves by up to 16 ms, down where the gap
+  was 32 ms or less. After a fall `Delta` falls by a sixth of the gap per sample, so the render
+  target steps back by the fall and the render time, which never decreases, waits for it.
 - At a frame shorter than 16 ms (120 Hz) the midpoint's error can exceed a frame; the rig runs
   60 and 30 Hz.
 - `scripts/net-experiment/cell.mjs` replays the clock over the 60 s of changes before each walk,

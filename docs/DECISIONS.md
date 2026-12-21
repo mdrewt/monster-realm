@@ -1004,7 +1004,8 @@ there. A remote that leaves is dated at `arrivalMs` of a row of another zone (th
 both zones), or at the server-time estimate of the first frame that misses it when its row is
 gone from the store (the client holds only the zone left: a whiteout's return, a reconnect
 elsewhere or a sign-out, seen with no row of the zone entered), never on receipt of the delete
-and never earlier than the change; its known moves are drawn on, no
+and not earlier than the change by more than the clock reads behind; its known moves are drawn
+on, no
 implied step starts, and it is gone once the render time reaches the date, after a frame has
 drawn it at rest when its moves end on a warp tile, and at the latest 4 steps of render time
 after the leave (`LEAVE_WAIT_MAX_STEPS`). The store keeps the feed of a character it no longer
@@ -1036,13 +1037,14 @@ link but 250 ms each way), and on the even links at
 60 Hz draws more moves a little fast than the adaptive delay, as the first night's watcher does. On walk-backs and pauses it is level with or better than
 both on the links up to 150 ms each way and the uneven links (on the uneven links 0.58 to 0.64
 fewer excess stand-stills a walk than the adaptive delay), and the best of the three at doors; the
-exceptions are named there. Its clock is more than a frame behind in some walks on the uneven
-links, as the other two arms' is; the operator accepted that too ("Switch it on first, then fix
-the clock", harness spec `wr261204-y8`, amended 2026-12-21). The clock's fix is the offset of
-"Remote interpolation: adaptive delay; hold, except a bounded continued walk": every update's write stamp bounds it, and it holds the best of
-`OFFSET_HOLD_WINDOW_MS` (60 s) at the midpoint with the best of 17 s. Replayed over that night's
-message logs it is within a frame in every frame of every walk
-(`docs/remote-timeline.md`, "The clock's offset: every update's stamp, and the 60 s best"). The rig differs from the design's
+exceptions are named there. On that night its clock was more than a frame behind in some walks on
+the uneven links, as the other two arms' was; the operator accepted that too ("Switch it on
+first, then fix the clock", harness spec `wr261204-y8`, amended 2026-12-21). The clock's fix is
+the offset of "Remote interpolation: adaptive delay; hold, except a bounded continued walk":
+every update's write stamp bounds it, and it holds the best of `OFFSET_HOLD_WINDOW_MS` (60 s) at
+the midpoint with the best of 17 s. Replayed over that night's message logs it is within a frame
+in every frame of every walk (`docs/remote-timeline.md`, "The clock's offset: every update's
+stamp, and the 60 s best"). The rig differs from the design's
 modelled figures on stand-stills and recoils by at most 1.32 times. Event stamps are no clock samples because their lateness
 beside the tick rows' is unmeasured, and one late event would move every remote.
 

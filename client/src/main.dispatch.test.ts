@@ -9998,10 +9998,12 @@ describe('ts-6b-7: the server-time estimate and the results drain', { sequential
     expect(mv.rawMap.zone_id, 'fixture: the frame loop draws zone 0').toBe(0);
     const onRow = must(opts.onCharacterRow, 'onCharacterRow');
     const S = 1_750_000_002_000n;
-    // S arriving at 2_000 (and S + 1_000 at 3_000) reads this offset.
+    // S arriving at 2_000 reads this stamp − arrival; each later row reads its own, 5 ms apart.
+    // All arrive within 17 s and each is the largest yet in both windows (g 0), so the offset after
+    // it is its own stamp − arrival, until the last row (5 ms below the max).
     const OBSERVED = 1_750_000_000_000;
     expect(bf.serverClock.offsetMs(), 'fixture: the page origin before any row').toBe(CLOCK_ORIGIN);
-    onRow({ kind: 'insert' }, stampedRow(S, 0), 2_000);
+    onRow({ kind: 'insert' }, stampedRow(S + 50n, 0), 2_000);
     expect(bf.serverClock.sampleCount(), 'an insert of the drawn zone').toBe(0);
     expect(bf.serverClock.offsetMs(), 'an insert is no observation').toBe(CLOCK_ORIGIN);
     expect(bf.serverClock.deltaMs(16.7), 'an insert').toBeUndefined();
@@ -10009,29 +10011,31 @@ describe('ts-6b-7: the server-time estimate and the results drain', { sequential
     expect(bf.serverClock.sampleCount(), 'an update of zone 1, not drawn').toBe(0);
     expect(bf.serverClock.offsetMs(), 'an update of zone 1 is an observation').toBe(OBSERVED);
     expect(bf.serverClock.deltaMs(16.7), 'an update of zone 1').toBeUndefined();
-    onRow({ kind: 'update', fromZoneId: 1 }, stampedRow(S, 0), 2_000);
+    onRow({ kind: 'update', fromZoneId: 1 }, stampedRow(S + 5n, 0), 2_000);
     expect(bf.serverClock.sampleCount(), 'a zone change into the drawn zone').toBe(0);
-    expect(bf.serverClock.offsetMs(), 'a zone change into the drawn zone').toBe(OBSERVED);
+    expect(bf.serverClock.offsetMs(), 'a zone change into the drawn zone').toBe(OBSERVED + 5);
     expect(bf.serverClock.deltaMs(16.7), 'a zone change into the drawn zone').toBeUndefined();
-    onRow({ kind: 'update', fromZoneId: 0 }, stampedRow(S, 1), 2_000);
+    onRow({ kind: 'update', fromZoneId: 0 }, stampedRow(S + 10n, 1), 2_000);
     expect(bf.serverClock.sampleCount(), 'a zone change out of the drawn zone').toBe(0);
-    expect(bf.serverClock.offsetMs(), 'a zone change out of the drawn zone').toBe(OBSERVED);
+    expect(bf.serverClock.offsetMs(), 'a zone change out of the drawn zone').toBe(OBSERVED + 10);
     expect(bf.serverClock.deltaMs(16.7), 'a zone change out of the drawn zone').toBeUndefined();
-    // Positive control: the same stamp as a same-zone update of the drawn zone.
-    onRow({ kind: 'update', fromZoneId: 0 }, stampedRow(S, 0), 2_000);
+    // Positive control: a same-zone update of the drawn zone.
+    onRow({ kind: 'update', fromZoneId: 0 }, stampedRow(S + 15n, 0), 2_000);
     expect(bf.serverClock.sampleCount(), 'an update of the drawn zone').toBe(1);
-    expect(bf.serverClock.offsetMs()).toBe(OBSERVED);
+    expect(bf.serverClock.offsetMs()).toBe(OBSERVED + 15);
     expect(bf.serverClock.deltaMs(16.7), 'one sample, no lateness: the frame floor').toBe(16.7);
 
     mv.setRawMapZoneForTest(1);
     expect(mv.rawMap.zone_id, 'fixture: the frame loop now draws zone 1').toBe(1);
-    onRow({ kind: 'update', fromZoneId: 0 }, stampedRow(S + 1_000n, 0), 3_000);
+    // S + 1_025 at 3_000: stamp − arrival OBSERVED + 25.
+    onRow({ kind: 'update', fromZoneId: 0 }, stampedRow(S + 1_025n, 0), 3_000);
     expect(bf.serverClock.sampleCount(), 'an update of zone 0, not drawn').toBe(1);
-    expect(bf.serverClock.offsetMs(), 'an update of zone 0, not drawn').toBe(OBSERVED);
-    // The observation of S + 1_000 leaves it newer than the last sampled stamp.
-    onRow({ kind: 'update', fromZoneId: 1 }, stampedRow(S + 1_000n, 1), 3_000);
+    expect(bf.serverClock.offsetMs(), 'an update of zone 0, not drawn').toBe(OBSERVED + 25);
+    // The same stamp is still newer than the last sampled one (S + 15): the observation did not
+    // move it. At 3_005 it reads OBSERVED + 20, below the max: the offset stays OBSERVED + 25.
+    onRow({ kind: 'update', fromZoneId: 1 }, stampedRow(S + 1_025n, 1), 3_005);
     expect(bf.serverClock.sampleCount(), 'an update of zone 1, the drawn zone').toBe(2);
-    expect(bf.serverClock.offsetMs(), 'an update of zone 1, the drawn zone').toBe(OBSERVED);
+    expect(bf.serverClock.offsetMs(), 'an update of zone 1, the drawn zone').toBe(OBSERVED + 25);
   });
 
   // kills: a reconnect that keeps the dropped connection's write window and lateness ring, or one that drops the offset to the device clock

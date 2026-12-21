@@ -472,7 +472,7 @@ describe('wr261204-p: the write-stamp clock', () => {
   it.each(
     ZONE_CHANGES,
   )('%s, older within the bound, offset-raising or newer, is an offset observation only: the samples are the drawn zone`s updates alone [wr261204-p.2] [wr261204-y11.1]', (_name, noise) => {
-    const fed = runCounted([
+    const events: TwinEvent[] = [
       both(upd(100_000, 10_002)),
       both(upd(100_100, 10_101)),
       both(upd(100_200, 10_201)),
@@ -486,7 +486,15 @@ describe('wr261204-p: the write-stamp clock', () => {
       // Below both newer noise stamps, above the last drawn one: a sample.
       both(upd(100_250, 10_251)),
       ...probe(100_350, 10_351),
-    ]);
+    ];
+    // kills: an observation stamped at or below the last sampled stamp dropped.
+    // The samples' v are 89_998, 89_999, 89_999 (m = M = 89_999, raw 1: lateness 1, 0, 0); the
+    // older noise row's v 90_010 is a new max of both windows: g 0, offset 90_010. Ring lateness
+    // against it 12, 11, 11: p95 of three (rank 3) is 12 > raw 1, so raw rises to 12.
+    const older = runCounted(events.slice(0, 4));
+    expect(older.offsetMs(), 'the older noise row is taken').toBe(90_010);
+    expect(older.deltaMs(0), 'raw re-read against it').toBe(12);
+    const fed = runCounted(events);
     // The offset is the largest v, 90_064, an observation's; the drawn rows' lateness against it
     // is 65 or 66, and the p95 of seven is 66.
     expect(state(fed)).toEqual({ offset: 90_064, delta60: 66, delta30: 66, samples: 7 });
@@ -1465,5 +1473,86 @@ describe('wr261204-y11.1: the clock holds within a frame', () => {
       samples: 0,
     });
     expect(clock.now(30_000)).toBe(120_010);
+  });
+
+  // kills: forgetWrites keeping raw (the next sample falls from it: 100 + (0 - 100) / 6 = 83.3)
+  it('forgetWrites drops raw: the first sample after it reads Delta from its own lateness alone [wr261204-y11.1]', () => {
+    const clock = new ServerClock({ stepMs: 200 });
+    // Sample k arrives at 200·k with v 1000 (k even) or 900 (k odd): stamps rise, offset 1000,
+    // lateness 0 or 100; p95 of n ≥ 2 entries (rank ceil(0.95·n) > n − floor(n/2)) is 100.
+    for (let k = 0; k < 64; k++) offer(clock, upd(200 * k + (k % 2 === 0 ? 1_000 : 900), 200 * k));
+    expect(clock.deltaMs(1), 'fixture: raw 100').toBe(100);
+    clock.forgetWrites();
+    offer(clock, upd(13_800, 12_800)); // v 1000: ring [1000], offset 1000, p 0 >= raw 0
+    expect(clock.sampleCount()).toBe(1);
+    expect(clock.deltaMs(1), 'raw 0, floored at the 1 ms frame').toBe(1);
+  });
+
+  // kills: forgetWrites keeping the reset run (the next beyond-bound update is the 8th, over 10.5 s)
+  it('forgetWrites ends the reset run: seven beyond-bound updates before it and one after restart nothing [wr261204-y11.1]', () => {
+    const clock = steadyClock(); // 90_000, arrivals 10_000..10_900
+    // v 85_000, 5 s below m 90_000, arrivals 16_000..25_000: the steady rows stay in the 17 s window.
+    for (let i = 0; i < 7; i++) offer(clock, upd(101_000 + 1_500 * i, 16_000 + 1_500 * i));
+    expect(clock.offsetMs(), 'fixture: seven of eight, no restart').toBe(90_000);
+    expect(clock.sampleCount()).toBe(17);
+    clock.forgetWrites();
+    offer(clock, obs(116_000, 26_000)); // v 90_000: m = M = 90_000
+    offer(clock, upd(111_500, 26_500)); // v 85_000: beyond m, run 1: a sample, m and M stay 90_000
+    expect(clock.offsetMs(), 'not restarted: g 0, offset m').toBe(90_000);
+    expect(clock.sampleCount()).toBe(1);
+  });
+
+  // kills: the older-stamp test `last - stamp >= RESET_BOUND_MS` (a run of eight at exactly 1000 restarts)
+  it('eight drawn updates stamped exactly 1000 below the last sampled stamp over 1050 ms restart nothing [wr261204-y11.1]', () => {
+    const clock = steadyClock(); // last sampled stamp 100_900, offset 90_000, 10 samples
+    for (let i = 0; i < 8; i++) offer(clock, upd(99_900, 11_000 + 150 * i));
+    expect(clock.offsetMs(), 'not restarted').toBe(90_000);
+    expect(clock.sampleCount()).toBe(10);
+  });
+
+  // kills: the older-stamp test never counting toward the run (positive control of the test above)
+  it('eight drawn updates stamped 1001 below the last sampled stamp over 1050 ms restart on the last [wr261204-y11.1]', () => {
+    const clock = steadyClock();
+    for (let i = 0; i < 8; i++) offer(clock, upd(99_899, 11_000 + 150 * i));
+    // The 8th arrives at 11_000 + 1_050 = 12_050: offset 99_899 − 12_050.
+    expect(clock.offsetMs()).toBe(87_849);
+    expect(clock.sampleCount()).toBe(11);
+  });
+
+  // kills: the sample's v pushed onto the ring before the windows take it (the emptying drops it: p 0)
+  it('a sample raising the offset by more than 1000 empties the ring before entering its own v [wr261204-y11.1]', () => {
+    const clock = new ServerClock({ stepMs: 200 });
+    offer(clock, upd(5_000, 0)); // v 5_000: offset 5_000, raw 0
+    offer(clock, upd(18_000, 18_000)); // v 0: recent [0] (m 0), hold [5_000, 0] (M 5_000)
+    // g 5_000 >= 64: offset m = 0; lateness max(0, 0 − 5_000) = 0 and 0: raw 0.
+    expect(clock.offsetMs()).toBe(0);
+    expect(clock.deltaMs(0)).toBe(0);
+    offer(clock, upd(23_090, 18_100)); // v 4_990: m 4_990, M 5_000, g 10
+    // offset 4_990 + 10 / 2 = 4_995, +4_995 > 1000: the ring empties, then holds [4_990]:
+    // lateness 5, p 5 >= raw 0. (Ring kept whole: p95 rank 3 of [0, 5, 4_995] → capped 200.)
+    expect(clock.offsetMs()).toBe(4_995);
+    expect(clock.sampleCount()).toBe(3);
+    expect(clock.deltaMs(0)).toBe(5);
+  });
+
+  // kills: lateness not clamped at 0 (p95 of the sample's ring reads −1000: raw 100 − 1100 / 6 < 0)
+  it('a ring entry above a fallen offset is 0 late, not negative [wr261204-y11.1]', () => {
+    const clock = new ServerClock({ stepMs: 200 });
+    // Twenty samples v 1000 arriving at 0..1900, then an observation v 1100 at 2000: lateness 100.
+    for (let k = 0; k < 20; k++) offer(clock, upd(100 * k + 1_000, 100 * k));
+    offer(clock, obs(3_100, 2_000));
+    expect(clock.offsetMs()).toBe(1_100);
+    expect(clock.deltaMs(0), 'fixture: raw 100').toBe(100);
+    // 60_001 after the observation both windows drop every earlier entry: offset 0; raw never falls
+    // on an observation.
+    offer(clock, obs(62_001, 62_001)); // v 0
+    expect(clock.offsetMs()).toBe(0);
+    expect(clock.deltaMs(0)).toBe(100);
+    // Ring: twenty 1000s and one 0, all 0 late against offset 0; p95 rank 20 of 21 is 0:
+    // raw 100 + (0 − 100) / 6 = 250 / 3.
+    offer(clock, upd(62_100, 62_100)); // v 0
+    expect(clock.offsetMs()).toBe(0);
+    expect(clock.sampleCount()).toBe(21);
+    expect(clock.deltaMs(0)).toBeCloseTo(250 / 3, 9);
   });
 });

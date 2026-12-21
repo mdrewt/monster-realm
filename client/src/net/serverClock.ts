@@ -189,16 +189,14 @@ export class ServerClock {
   }
 
   /** Enters one stamp − arrival in both windows, and empties the lateness ring when that raised
-   *  the offset by more than the bound. Returns whether the offset rose. */
-  #enter(stamp: number, arrivalMs: number): boolean {
+   *  the offset by more than the bound. */
+  #enter(stamp: number, arrivalMs: number): void {
     const before = this.#estimate();
     const entry = { arrivalMs, v: stamp - arrivalMs };
     enter(this.#recent, OFFSET_WINDOW_MS, entry);
     enter(this.#hold, OFFSET_HOLD_WINDOW_MS, entry);
-    if (before === undefined) return false;
-    const rise = (this.#estimate() as number) - before;
-    if (rise > RESET_BOUND_MS) this.#ring = [];
-    return rise > 0;
+    if (before !== undefined && (this.#estimate() as number) - before > RESET_BOUND_MS)
+      this.#ring = [];
   }
 
   /** The percentile of the ring's lateness against the offset, capped at the step. */
@@ -210,7 +208,8 @@ export class ServerClock {
   }
 
   #observation(stamp: number, arrivalMs: number): void {
-    if (this.#enter(stamp, arrivalMs)) this.#raw = Math.max(this.#raw, this.#lateness());
+    this.#enter(stamp, arrivalMs);
+    this.#raw = Math.max(this.#raw, this.#lateness());
   }
 
   #sample(stamp: number, arrivalMs: number): void {

@@ -2016,9 +2016,9 @@ snapshot holds the own player row it sends one `release_move`, unless a press ha
   `character` row with how it came (an insert, or an update with the zone the row was in before)
   and the arrival time the store got, and `main.ts` adds the zone the frame loop draws
   (`rawMap.zone_id`). An update that stays in that zone and whose `written_at_ms` is newer than the
-  last sampled stamp is a sample, one per stamp; any other update (another zone's row, a
-  zone-changing one) is an offset observation, which bounds the offset and is no sample; an
-  insert changes nothing. Its offset is built from the largest stamp − arrival of the samples and
+  last sampled stamp is a sample, one per stamp; an update that is no sample because of its zone
+  (another zone's row, a zone-changing one) is an offset observation, which bounds the offset and
+  is no sample; an insert, and an older or equal stamp of the drawn zone, change nothing. Its offset is built from the largest stamp − arrival of the samples and
   observations over `OFFSET_WINDOW_MS` (17 s), `m`, and over `OFFSET_HOLD_WINDOW_MS` (60 s), `M`:
   their midpoint up to a gap of `OFFSET_HOLD_GAP_MS` (32 ms), falling to `m` at twice that
   (`docs/remote-timeline.md`, "The clock's offset: every update's stamp, and the 60 s best").
