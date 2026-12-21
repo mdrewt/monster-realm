@@ -288,10 +288,10 @@ async function openPage(
   });
   await page.goto(viteUrl);
   await page.waitForFunction(inPage.isReady, null, { timeout: 90_000 });
-  // The page is the arm's build: its stamp is the arm's commit.
+  // The page is the run's build: its stamp is the run's commit.
   const build = await page.evaluate(() => window.__mrBuild ?? null);
   if (build === null || typeof build.sha !== 'string' || !cell.buildSha.startsWith(build.sha))
-    throw new Error(`the page is build ${build?.sha ?? 'unknown'}, not the arm's ${cell.buildSha}`);
+    throw new Error(`the page is build ${build?.sha ?? 'unknown'}, not the run's ${cell.buildSha}`);
   return { page, counts, build };
 }
 
@@ -304,7 +304,6 @@ async function startVite() {
     MR_E2E_PORT: String(spec.vitePort),
     VITE_STDB_URI: spec.hostWs,
     VITE_STDB_DB: spec.db,
-    VITE_MR_REMOTE_WATCHER: cell.watcher,
     VITE_MR_OIDC_ISSUER: 'https://auth.monster-realm.invalid/',
     VITE_MR_OIDC_PROVIDER_NAME: 'Placeholder ID',
   });
@@ -441,8 +440,7 @@ async function crowdCell({ todo, launch, viteUrl, zones }) {
     }
     const st = await B.evaluate(inPage.readState);
     if (st.zone !== ZONE_ID) throw new Error(`B did not reach zone ${ZONE_ID}`);
-    if (st.watcher !== cell.watcher)
-      throw new Error(`the page's watcher is ${st.watcher}, the arm's ${cell.watcher}`);
+    const watcher = st.watcher;
     const mapProblems = wasmMapProblems(loadZoneMap(ZONE_ID), await B.evaluate(inPage.readMap));
     if (mapProblems.length > 0)
       throw new Error(`the wasm map differs from the content: ${mapProblems[0]}`);
@@ -453,13 +451,13 @@ async function crowdCell({ todo, launch, viteUrl, zones }) {
     if (alone !== 1)
       throw new Error(`the lane's database holds ${alone} players before the crowd joins`);
 
-    // The crowd joins, each walker a player of its own with its arm's own bindings.
+    // The crowd joins, each walker a player of its own with the build's own bindings.
     const first = crowdWalks({ row_key: cell.row_key, rate_hz: cell.rateHz, k: todo[0].k });
     const span = Math.max(...first.map((w) => w.offsetMs + w.keys.at(-1).at_ms)) + STEP_MS;
     await Promise.all(
       roster.map(async (r, i) => {
         const w = await startScriptedWalker({
-          arm: { name: cell.arm, clientDir: spec.clientDir },
+          clientDir: spec.clientDir,
           uri: spec.hostWs,
           db: spec.db,
           link: linkOf.get(r.walker),
@@ -626,7 +624,6 @@ async function crowdCell({ todo, launch, viteUrl, zones }) {
           slot: cell.slot,
           lane: cell.lane,
           cell: cell.cellId,
-          arm: cell.arm,
           build_sha: cell.buildSha,
           row_key: cell.row_key,
           variant: cell.variant,
@@ -719,6 +716,7 @@ async function crowdCell({ todo, launch, viteUrl, zones }) {
       join(runDir, 'cells', `${cell.cellId}.facts.json`),
       JSON.stringify({
         build: b.build,
+        watcher,
         linkSeed: null,
         wsDecodeErrors: decodeErrors + bLog.decodeErrors,
         telemetry: { otlpEndpointEnv: null, requestsOffOrigin: b.counts.offOrigin },
@@ -754,8 +752,8 @@ const HONEST_CHECK_WALK = protocolWalk(
 
 /**
  * The honest walker's check (docs/net-experiment.md, "The honest walker's check"): A, a browser
- * of the arm's build on the local link, walks `HONEST_CHECK_WALK`'s key trace, fired at its
- * frames; then a scripted honest walker of the same arm walks the key changes A fired, each at
+ * of the run's build on the local link, walks `HONEST_CHECK_WALK`'s key trace, fired at its
+ * frames; then a scripted honest walker of the same build walks the key changes A fired, each at
  * its time from A's first keydown, on frames from its own. Both sides' movement calls are timed
  * as they enter the uplink lane (A's past Playwright's socket hop). Writes the entry, with
  * `compareHeldSends`' answer, to `honest/<cell>.json`.
@@ -851,7 +849,7 @@ async function honestCheckCell({ launch, viteUrl, zones }) {
     const firedEnd = (await A.evaluate(inPage.readState)).auth;
 
     w = await startScriptedWalker({
-      arm: { name: cell.arm, clientDir: spec.clientDir },
+      clientDir: spec.clientDir,
       uri: spec.hostWs,
       db: spec.db,
       link,
@@ -865,7 +863,6 @@ async function honestCheckCell({ launch, viteUrl, zones }) {
     await sleep(STEP_MS);
     const rec = await w.walk();
     const entry = {
-      arm: cell.arm,
       rate_hz: cell.rateHz,
       link: 'local',
       build_sha: cell.buildSha,
@@ -890,7 +887,7 @@ async function honestCheckCell({ launch, viteUrl, zones }) {
       join(runDir, 'honest', `${cell.cellId}.json`),
       `${JSON.stringify({ ...entry, result }, null, 2)}\n`,
     );
-    note(`honest check ${cell.arm} ${cell.rateHz} Hz: ${JSON.stringify(result)}`);
+    note(`honest check ${cell.rateHz} Hz: ${JSON.stringify(result)}`);
   } finally {
     await w?.stop().catch(() => {});
     await browser.close().catch(() => {});
@@ -1012,6 +1009,7 @@ async function main() {
     });
     const A = a.page;
     const B = b.page;
+    let watcher = null;
     for (const page of [B, A]) {
       await atRest(page);
       for (let i = 0; i < 8 && (await page.evaluate(inPage.readState)).zone !== ZONE_ID; i += 1) {
@@ -1019,8 +1017,7 @@ async function main() {
       }
       const st = await page.evaluate(inPage.readState);
       if (st.zone !== ZONE_ID) throw new Error(`a page did not reach zone ${ZONE_ID}`);
-      if (st.watcher !== cell.watcher)
-        throw new Error(`the page's watcher is ${st.watcher}, the arm's ${cell.watcher}`);
+      if (page === B) watcher = st.watcher;
     }
     const mapProblems = wasmMapProblems(loadZoneMap(ZONE_ID), await A.evaluate(inPage.readMap));
     if (mapProblems.length > 0)
@@ -1065,7 +1062,6 @@ async function main() {
       slot: cell.slot,
       lane: cell.lane,
       cell: cell.cellId,
-      arm: cell.arm,
       build_sha: cell.buildSha,
       row_key: rowKey,
       variant: cell.variant,
@@ -1093,7 +1089,7 @@ async function main() {
     const burstRow = async (walk, rowKey) => {
       const wallStart = performance.now();
       const w = await startScriptedWalker({
-        arm: { name: cell.arm, clientDir: spec.clientDir },
+        clientDir: spec.clientDir,
         uri: spec.hostWs,
         db: spec.db,
         link,
@@ -1389,6 +1385,8 @@ async function main() {
               stepMs: STEP_MS,
               tilePx: TILE_PX,
               frameMs,
+              // B, in the zone the door walk ends in, draws the walker from its door tile on.
+              entersAt: cell.protocol === 'door-walk' ? walk.effectIndex : null,
             })
           : null;
       if (m === null)
@@ -1546,6 +1544,7 @@ async function main() {
           fired: keys,
           tiles: recA.tiles,
           aborted: recA.aborted,
+          end,
           events: recB.events,
           effect_source: effectSource({ effect, actedAtMs }),
           missing_b: recB.missing,
@@ -1570,6 +1569,7 @@ async function main() {
       join(runDir, 'cells', `${cell.cellId}.facts.json`),
       JSON.stringify({
         build: a.build,
+        watcher,
         linkSeed: link.described.seed,
         wsDecodeErrors: decodeErrors + bLog.decodeErrors,
         telemetry: {

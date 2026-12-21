@@ -1,6 +1,6 @@
 // The plan of the overnight experiment as data and rules (docs/net-experiment.md): the night's
-// arms, rows and cells, the slots and lanes they run in, the night's length, the calibration's
-// lane choice, and the runner's watchdog figures. Pure: no clock, no files.
+// rows and cells, the slots and lanes they run in, the night's length, the calibration's lane
+// choice, and the runner's watchdog figures. Pure: no clock, no files.
 import { createHash } from 'node:crypto';
 import { CROWD_HONEST } from './crowd.mjs';
 import { lateP99 } from './rows.mjs';
@@ -66,18 +66,8 @@ const idOf = (g) =>
     ...(g.jittery === undefined ? [] : [`j${g.jittery}`]),
   ].join('.');
 
-/** The night's arms: each row runs once on each build, the watcher off on head in O. */
-export const ARMS = Object.freeze(
-  [
-    { arm: 'O', build: 'head', watcher: 'off' },
-    { arm: 'W1', build: 'db32b1a7', watcher: 'on' },
-    { arm: 'W2', build: 'head', watcher: 'on' },
-  ].map((a) => Object.freeze(a)),
-);
-const ARM_NAMES = ARMS.map((a) => a.arm);
-
 /**
- * The night's rows on their own protocols, each run in every arm, at 60 and 30 Hz: press and
+ * The night's rows on their own protocols, each run once at 60 and at 30 Hz: press and
  * turn on the six rig links, the five stalls on local, the switch on four links; then the tap
  * that turns and the tap-to-tap walk on the even links, and the held walk through a door, the
  * door rows and the encounter rows on the six rig links. A door or encounter cell walks its
@@ -89,7 +79,6 @@ export function nightGroups() {
   const night = (part, protocol, rowKey, link, rate, walks, extra = {}) =>
     group('night', part, protocol, link, rate, walks, ['P95'], {
       row_key: rowKey,
-      arms: ARM_NAMES,
       ...extra,
     });
   return [
@@ -137,22 +126,20 @@ export function kindWalkIndex(group, k) {
   return Math.floor(k / group.kinds.length);
 }
 
-/** The night's cells: each group's three arms next to each other, in the order of ARMS. */
-export function nightCells(groups) {
-  return groups.flatMap((g) =>
-    ARMS.map(({ arm, build, watcher }) => ({
-      ...g,
-      arm,
-      build,
-      watcher,
-      variant: 'P95',
-      percentile: 95,
-      cellId: `${idOf(g)}.${arm}`,
-    })),
-  );
+/**
+ * An earlier night's groups as this runner's plan: each without the `arms` a three-arm night's
+ * manifest lists on it, its id and every other field kept.
+ */
+export function planOf(groups) {
+  return groups.map(({ arms: _arms, ...g }) => g);
 }
 
-/** The verdict's cells: one per group, or per kind of a group of kinds, by row, link and rate. */
+/** The night's cells: one a group, named by the group's id. */
+export function nightCells(groups) {
+  return groups.map((g) => ({ ...g, variant: 'P95', percentile: 95, cellId: g.id }));
+}
+
+/** The record's cells: one per group, or per kind of a group of kinds, by row, link and rate. */
 export function scheduledCells(groups) {
   return groups.flatMap((g) =>
     (g.kinds ? g.kinds.map((kind) => `${g.part}:${kind}`) : [g.row_key]).map((row_key) => ({
@@ -203,12 +190,11 @@ function walkSeconds(g, timings) {
 const cellSeconds = (g, timings) => g.walks * walkSeconds(g, timings) + timings.setupS;
 
 /**
- * The wall minutes a list of groups takes at a lane count: a group runs once per arm or variant,
- * its cells shared among the lanes, or each alone in its slot for a solo group.
+ * The wall minutes a list of groups takes at a lane count: each group runs once, the cells shared
+ * among the lanes, or each alone in its slot for a solo group.
  */
 export function projectMinutes(groups, lanes, timings) {
-  const seconds = (g) => (g.arms ?? g.variants).length * cellSeconds(g, timings);
-  const sum = (list) => list.reduce((s, g) => s + seconds(g), 0);
+  const sum = (list) => list.reduce((s, g) => s + cellSeconds(g, timings), 0);
   return (
     sum(groups.filter((g) => g.solo !== true)) / 60 / lanes +
     sum(groups.filter((g) => g.solo === true)) / 60
@@ -269,16 +255,16 @@ export function progressLine({ done, failed, total, walksDone, elapsedMs, projec
 }
 
 /**
- * Whether a lane's last three finished cells all failed or stalled, in more than one arm: a fault
- * of the lane fails every arm, and one arm's failures are that arm's finding, not the lane's. A
- * solo cell's end (`solo: true`) is left out: it ran on every lane's CPUs.
+ * Whether a lane's last three finished cells all failed or stalled, in more than one row part: a
+ * fault of the lane fails every row, and one row's failures are that row's finding, not the
+ * lane's. A solo cell's end (`solo: true`) is left out: it ran on every lane's CPUs.
  */
 export function breaker(history, lane) {
   const last = history.filter((h) => h.lane === lane && h.solo !== true).slice(-3);
   return (
     last.length === 3 &&
     last.every((h) => h.state !== 'done') &&
-    new Set(last.map((h) => h.arm)).size > 1
+    new Set(last.map((h) => h.part)).size > 1
   );
 }
 

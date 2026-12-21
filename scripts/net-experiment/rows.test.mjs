@@ -160,11 +160,10 @@ test('wr261204-y4.2: the countable flags are booleans and the walk index an inte
   assert.equal(byName.get('walk_k').type, 'integer');
 });
 
-// ---------- the three-arm runner's columns ----------
+// ---------- the runner's columns ----------
 
-/** [name, type, nullable] of the columns that name a walk's arm, build, row and tile. */
+/** [name, type, nullable] of the columns that name a walk's build, row and tile. */
 const RUN_COLUMNS = [
-  ['arm', 'string', false],
   ['build_sha', 'string', false],
   ['row_key', 'string', false],
   ['encounter_kind', 'string', true],
@@ -224,37 +223,58 @@ function assertNullAndTypeChecked(columns) {
   }
 }
 
-test('the schema has arm, build_sha and row_key never null, encounter_kind and off_tile nullable [wr261204-z1b.1]', () => {
+test('the schema has build_sha and row_key never null, encounter_kind and off_tile nullable, and no arm [wr261204-y10.1]', () => {
   assertSchemaHas(RUN_COLUMNS);
   assertSchemaHas([
     ['variant', 'string', false],
     ['percentile', 'integer', false],
   ]);
+  assert.ok(!ROW_SCHEMA.some((c) => c.name === 'arm'), 'the schema has no arm column');
 });
 
-test('a row missing arm, build_sha, row_key, encounter_kind or off_tile is flagged missing [wr261204-z1b.1]', () => {
+test('a row missing build_sha, row_key, encounter_kind or off_tile is flagged missing [wr261204-y10.1]', () => {
   assertMissingFlagged(RUN_COLUMNS);
 });
 
-test('a null arm, build_sha or row_key and a wrong type in any run column are flagged [wr261204-z1b.1]', () => {
+test('a null build_sha or row_key and a wrong type in any run column are flagged [wr261204-y10.1]', () => {
   assertNullAndTypeChecked(RUN_COLUMNS);
 });
 
-test('encodeRow writes the arm, build, row and tile of a walk and parses back [wr261204-z1b.1]', () => {
+test('encodeRow writes the build, row and tile of a walk and parses back [wr261204-y10.1]', () => {
   const row = {
     ...validRow(),
-    arm: 'W1',
-    build_sha: 'db32b1a7',
+    build_sha: 'c3986e99',
     row_key: 'stall:held1',
     encounter_kind: null,
     off_tile: 0,
   };
   const back = JSON.parse(encodeRow(row));
-  assert.equal(back.arm, 'W1');
-  assert.equal(back.build_sha, 'db32b1a7');
+  assert.equal(back.build_sha, 'c3986e99');
   assert.equal(back.row_key, 'stall:held1');
   assert.equal(back.encounter_kind, null);
   assert.equal(back.off_tile, 0);
+  assert.ok(!Object.hasOwn(back, 'arm'), 'the line has no arm');
+});
+
+test('a row carrying arm has arm as a column not of the schema, and encodeRow refuses it [wr261204-y10.1]', () => {
+  const withArm = { ...validRow(), arm: 'W2' };
+  assert.deepEqual(rowProblems(withArm), ['arm: not a column of the schema']);
+  assert.throws(() => encodeRow(withArm), /arm/);
+  // The control: the same row without arm is no problem.
+  assert.deepEqual(rowProblems(validRow()), []);
+});
+
+test('the schema has arrival_stand_ms: a nullable number in ms with a meaning [wr261204-y10.2]', () => {
+  assertSchemaHas([['arrival_stand_ms', 'number', true]]);
+  const c = ROW_SCHEMA.find((x) => x.name === 'arrival_stand_ms');
+  assert.equal(c.unit, 'ms');
+});
+
+test('a row missing arrival_stand_ms is flagged missing; null and a negative number are no problem; a string is one [wr261204-y10.2]', () => {
+  assertMissingFlagged([['arrival_stand_ms', 'number', true]]);
+  assertNullAndTypeChecked([['arrival_stand_ms', 'number', true]]);
+  assert.deepEqual(rowProblems(withValue('arrival_stand_ms', -33.3)), []);
+  assert.deepEqual(rowProblems(withValue('arrival_stand_ms', 250)), []);
 });
 
 test('the schema has planned_steps never null and key_phases and key_fire_err_ms nullable [wr261204-z1b.2]', () => {

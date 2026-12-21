@@ -2683,25 +2683,26 @@ On the even links `Delta` is one frame under every variant and the three medians
 
 ## The A/B night: three renderers on the rig's rows
 
-**What this records.** The second night of the overnight experiment (`docs/net-experiment.md`,
-"The three-arm verdict"): every rig row in three arms on the same plan, seeds, link traces and
-lanes. O is the build the night ran on with the watcher off, which draws remotes with the adaptive
-delay. W1 is the first night's watcher (`db32b1a7`). W2 is the build the night ran on
-with the watcher on: W1 with the server's back-dating of a late held step (harness slice
+**What this records.** The second night of the overnight experiment, run by the runner of commit
+`c3986e99`, which built three arms and gave a verdict between them (`docs/net-experiment.md`
+describes the runner, which measures one build a night): every rig row in three arms on the same
+plan, seeds, link traces and lanes. O is the build the night ran on with the watcher off, which
+draws remotes with the adaptive delay. W1 is the first night's watcher (`db32b1a7`). W2 is the
+build the night ran on with the watcher on: W1 with the server's back-dating of a late held step (harness slice
 `wr261204-y6`) and the 20 ms flat buffer (`wr261204-y7`). Each row's figures stand beside the
 bound its criterion sets (harness spec `M-weekly-review-2026-12-04`; the criterion's number is
 given with each table), and beside the movement design's model figure where it has one.
 
 **Verdicts.**
 
-- **The three-arm verdict does not favour W2.** The verdict's four rules, as `verdict.mjs`
-  computes them from the rows: (a) fails, (b) fails, (c) holds, (d) fails. Each failure is
-  listed under "The verdict" below.
+- **The three-arm verdict does not favour W2.** The verdict's four rules, as that night's
+  `verdict.mjs` computed them from the rows: (a) fails, (b) fails, (c) holds, (d) fails. Each
+  failure is listed under "The verdict" below.
 - **The operator ruled the watcher on regardless** (movement design ruling M11, 2026-12-20 and
   2026-12-21;
   harness slice `wr261204-y8` switches it), ranking walk-backs, pauses and the player's own
-  response above a remote's start delay. Most of the door walk's failures are how the runner
-  counts it ("The door walk" below). W2's remaining costs are a remote's start 9.5 to 13.5 ms
+  response above a remote's start delay. Most of the door walk's failures are how that night's
+  runner counted it ("The door walk" below). W2's remaining costs are a remote's start 9.5 to 13.5 ms
   later than W1's, and moves drawn a little fast: the second tile of some 60 Hz presses drawn in
   10 frames, which W1 has too; 2.4 and 2.6 % of the door walk's drawn moves at 60 Hz on the local
   and 150 ms links; and 10.4 and 5.0 % of the crowd's at 60 Hz (W1 9.6 and 7.1 %).
@@ -2816,10 +2817,10 @@ What each row counted, each arm alike but `x2.3`. Warm-ups and walks off plan ar
 
 Each comparison pairs W2's walks with its comparator's by seed and trace position. "Even" pools
 the local, 100 ms and 150 ms links; "uneven" the 40 to 120 ms and 20 to 140 ms links; "local" in
-(d) is the stall rows' link. The rules, as `docs/net-experiment.md`, "The three-arm verdict",
-states them: (a) W2 has fewer excess stand-stills than O and W1 on the uneven pool (the interval's
-upper end below 0); (b) W2's first pixel is earlier than O's, and not shown to be more than 10 ms
-later than W1's (the interval's lower end at most 10 ms); (c) W2 is worse than neither O nor W1
+(d) is the stall rows' link. The rules, as that night's runner computed them (`verdict.mjs` at
+commit `c3986e99`): (a) W2 has fewer excess stand-stills than O and W1 on the uneven pool (the
+interval's upper end below 0); (b) W2's first pixel is earlier than O's, and not shown to be more
+than 10 ms later than W1's (the interval's lower end at most 10 ms); (c) W2 is worse than neither O nor W1
 on recoils, compressed moves, ending off the walker's tile and the effect lead (Holm-adjusted p of
 0.05 or more); (d) W2 is worse than W1 on none of the stall rows' and crowd's measures. Each rule
 also holds only if its bound checks (the next table) are met.
@@ -2989,7 +2990,7 @@ bound): 65 of 76 met.
 
 The door walk starts in the walker's zone, walks north through a door and on into the zone where
 B stands (`docs/net-experiment.md`, "The door, encounter and tap rows"). Most of its two failures
-are in how the runner counts it, in every arm; what remains is below:
+are in how that night's runner counted it, in every arm; what remains is below:
 
 - **Excess stand-stills (B1).** In every walk of every arm, B draws one stand on the door's
   arrival tile: B places the walker there before the walker's own screen swaps zones (about
@@ -3015,6 +3016,39 @@ are in how the runner counts it, in every arm; what remains is below:
   350 ms in O on the local link at 60 Hz, 283 against 450 ms at 100 ms, 367 against 633 ms at
   150 ms. A second stand later in the walk, over every link and rate: 0.8 % of W2's walks, 3.3 %
   of W1's, 6.2 % of O's.
+
+**Counted over what B can draw.** The runner counts the door walk from the tile B first draws
+the walker on (`docs/net-experiment.md`, "The door, encounter and tap rows": the excess from
+stands past the arrival tile, the compressed share over the two moves after it, and B's stand on
+the arrival tile less A's own as `arrival_stand_ms`). W2's 2,400 door walks of this night, as
+recorded and measured again from their recorded frames (`just net-experiment record --run-dir
+<night>:W2 --against <night>:W2`, 2026-12-21; every other measure of every cell of W2's 10,750
+walks with frames came out as recorded):
+
+| Delay each way | Rate | Walks | Excess stand-stills a walk, recorded | counted again | Compressed share, recorded | counted again | B6's bound | Arrival stand less A's, median | Walks under 50 ms |
+|---|---|---|---|---|---|---|---|---|---|
+| none | 60 Hz | 200 | 0.430 | 0.000 | 62.9 % | 3.6 % | ≤ 2 % | 216.9 ms | 0 of 200 |
+| none | 30 Hz | 200 | 0.000 | 0.000 | 62.3 % | 2.4 % | ≤ 4 % | 233.6 ms | 0 of 200 |
+| 100 ms | 60 Hz | 200 | 0.490 | 0.000 | 62.6 % | 2.8 % | ≤ 2 % | 217.0 ms | 0 of 200 |
+| 100 ms | 30 Hz | 200 | 0.000 | 0.000 | 61.6 % | 0.8 % | ≤ 4 % | 233.6 ms | 0 of 200 |
+| 150 ms | 60 Hz | 200 | 0.000 | 0.000 | 62.9 % | 3.9 % | ≤ 2 % | 217.2 ms | 0 of 200 |
+| 150 ms | 30 Hz | 200 | 0.000 | 0.000 | 61.7 % | 1.7 % | ≤ 4 % | 233.6 ms | 0 of 200 |
+| 250 ms | 60 Hz | 200 | 0.000 | 0.000 | 62.6 % | 3.2 % | none | 217.0 ms | 0 of 200 |
+| 250 ms | 30 Hz | 200 | 0.000 | 0.000 | 63.7 % | 8.8 % | none | 233.6 ms | 0 of 200 |
+| 40 to 120 ms | 60 Hz | 200 | 0.435 | 0.000 | 62.9 % | 4.0 % | none | 249.6 ms | 0 of 200 |
+| 40 to 120 ms | 30 Hz | 200 | 0.005 | 0.005 | 62.8 % | 5.2 % | none | 233.4 ms | 0 of 200 |
+| 20 to 140 ms | 60 Hz | 200 | 0.150 | 0.015 | 62.4 % | 1.6 % | none | 250.6 ms | 0 of 200 |
+| 20 to 140 ms | 30 Hz | 200 | 0.020 | 0.025 | 63.8 % | 10.1 % | none | 233.5 ms | 0 of 200 |
+
+- The excess at the 50 ms threshold is gone: B1 reads 0 % of walks with an excess on all six even
+  cells, where it read 43 and 49 % at 60 Hz on the local and 100 ms links.
+- The compressed share is 0.8 to 3.9 % on the even links, where the count over the whole path
+  gave 61.6 to 62.9 %. It is over B6's 2 % at 60 Hz on all three (3.6, 2.8 and 3.9 %) and within
+  its 4 % at 30 Hz. The share is over two moves a walk; "Over the moves B draws" above counted a
+  third, the walker's stand on the arrival tile until its next step, which is never compressed,
+  so its 2.4, 1.9 and 2.6 % are two thirds of these.
+- B's stand on the arrival tile exceeds A's own by 217 to 251 ms at the median, and by 50 ms or
+  more in every walk: the door crossing drawn early ("A door crossing on a watcher's screen").
 
 ### A door crossing on a watcher's screen
 
@@ -3538,12 +3572,15 @@ The baseline the deletion's rerun (harness slice `wr261204-z`, z.4) is held to (
 - **A press's first pixel (y2.8)** on both uneven links at both rates. W1 is over in three of the
   four.
 - **Compressed moves (y2.12, B6):** the press at 60 Hz on the local, 100 ms and 150 ms links (4, 5
-  and 5 %; W1 5, 5 and 1 %); the door walk on every even cell as the runner counts it, and at
+  and 5 %; W1 5, 5 and 1 %); the door walk on every even cell as that night's runner counted it, and at
   60 Hz on the local and 150 ms links counted over the moves B draws (2.4 and 2.6 %), and on
-  every uneven cell as the runner counts it (62.4 to 63.8 % against 45 %); the crowd at 60 Hz if
+  every uneven cell as that night's runner counted it (62.4 to 63.8 % against 45 %); the crowd at 60 Hz if
   y2.12 is read onto it.
 - **Excess stand-stills (y2.9, B1):** the door walk at 60 Hz on the local and 100 ms links, and on
-  40 to 120 ms (0.435 a walk against 0.2), as the runner counts it.
+  40 to 120 ms (0.435 a walk against 0.2), as the runner counted it that night. Counted over what
+  B can draw ("The door walk"), no door-walk cell is over, the compressed share is over B6 at
+  60 Hz on the local, 100 ms and 150 ms links (3.6, 2.8 and 3.9 %), and the arrival stand exceeds
+  A's own by 217 to 251 ms at the median.
 - **The tap-turn followed by a tap (x2.3):** every cell, in every arm.
 - **Deferred steps:** the door's (x2.9, 2.8 % in W2) and the firing steps' (m.6, 5.4 % in W2),
   over 2 % in every arm.

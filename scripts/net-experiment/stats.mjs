@@ -1,5 +1,5 @@
-// The statistics of the overnight experiment (docs/net-experiment.md, "The three-arm
-// verdict"): nearest-rank percentiles, exact one-sided bounds for a count, the upper end of a
+// The statistics of the overnight experiment (docs/net-experiment.md, "The record"):
+// nearest-rank percentiles, exact one-sided bounds for a count, the upper end of a
 // paired difference, Holm's adjustment and the paired cluster bootstrap.
 import { mulberry32 } from './rng.mjs';
 

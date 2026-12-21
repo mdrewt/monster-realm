@@ -35,8 +35,8 @@ export function seedOf(...parts) {
 
 /**
  * The frame phases, each in [0, 1), at which a walk's key changes fire: the first `n` draws of
- * the walk's own stream. The arm is not an input, so a paired walk fires at the same phases in
- * every arm.
+ * the walk's own stream. The build is not an input, so a paired walk fires at the same phases on
+ * every night.
  */
 export function keyPhases({ row_key, link, rate_hz, k }, n) {
   const rnd = mulberry32(seedOf('phase', row_key, link, rate_hz, k));

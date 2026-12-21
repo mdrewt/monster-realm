@@ -68,7 +68,7 @@ export const HOSTILE_START = Object.freeze({ x: 4, y: 1 });
 /**
  * Walk k of the crowd row `row_key` at `rate_hz`: each honest walker's walk (its route, facing
  * its way), its key trace, and the offset of its first keydown from the walk's start, uniform
- * in one step and drawn from the row, rate, walk and walker, never the arm.
+ * in one step and drawn from the row, rate, walk and walker.
  */
 export function crowdWalks({ row_key, rate_hz, k }) {
   return ROUTES.map((route, i) => {

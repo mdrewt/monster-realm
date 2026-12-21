@@ -1,9 +1,8 @@
-// The three-arm verdict (docs/net-experiment.md, "The three-arm verdict"): whether the night's
-// walk records favour W2 (head, watcher on) over O (head, watcher off) and W1 (the first night's
-// watcher), by rules (a)–(d), the bound checks B1–B8 and Holm's correction over the (c) and (d)
-// comparisons. Pure: records in, verdict out.
+// The one build's record (docs/net-experiment.md, "The record"): each scheduled cell's figure
+// beside its bound (B1–B8), each cell's mean of every measure, and the paired comparison of a
+// night with an earlier one walked on the same plans. Pure: records in, figures out.
 import { seedOf } from './rng.mjs';
-import { clusterBootstrap, holm, percentile, ROUNDING } from './stats.mjs';
+import { clusterBootstrap, holm, ROUNDING } from './stats.mjs';
 
 export const MEASURES = [
   'excess_stand',
@@ -21,64 +20,33 @@ export const POOLS = {
   uneven: ['u40-120', 'u20-140'],
   c250: ['c250'],
 };
+/** The measures whose comparisons with an earlier night share one Holm adjustment. */
+export const HOLM_MEASURES = ['excess_stand', 'recoils_3px'];
 
-const ARMS = ['O', 'W1', 'W2'];
 const LINKS = ['local', 'c100', 'c150', 'u40-120', 'u20-140', 'c250'];
 const ROW_KEY =
   /^(press|turn|switch|tap|door-walk|x2\.3|stall:(held1|rel1|turn1|held25|lostrel)|door:.+|encounter:.+|crowd:[13])$/;
-/** The arms a rule compares: a gap in any of them, in a cell the rule reads, fails the rule. */
-const armsCompared = (rule) => (rule === 'd' ? ['W1', 'W2'] : ARMS);
 const EVEN = POOLS.even;
-const POOL_ORDER = ['even', 'uneven', 'c250', 'local', 'c100', 'c150'];
-const POOL_LINKS = { ...POOLS, local: ['local'], c100: ['c100'], c150: ['c150'] };
-const WORSE_P = 0.05;
-/** Room for floating-point rounding at a bound, at zero and at the 10 ms of (b). */
+/** Room for floating-point rounding at a bound and between two nights' values. */
 const EPS = ROUNDING;
 const RATES = [60, 30];
-const W1_SLOWER_MS = 10;
 
 const MOVES = ['press', 'turn', 'switch', 'tap', 'door-walk', 'x2.3'];
-const SHARED = [...MOVES, 'door:', 'encounter:'];
 const STEPS = ['turn', 'switch', 'tap', 'door-walk'];
 
 /** A row list entry ending in ':' matches every row_key it begins. */
 const rowIn = (rows, row_key) =>
   rows.some((r) => (r.endsWith(':') ? row_key.startsWith(r) : row_key === r));
 
-/** The comparisons of rules (a) and (b), against O and W1; (a) also has bound B1. */
-const BELOW = [
-  { rule: 'a', measure: 'excess_stand', rows: STEPS, pools: ['uneven'] },
-  { rule: 'b', measure: 'first_px_ms', rows: ['press'], pools: ['even', 'uneven'] },
-];
-
-/** Rules (c) and (d): the Holm family. (d) compares W2 with W1 only. */
-const FAMILY_SPECS = [
-  { rule: 'c', measure: 'recoils_3px', rows: SHARED, pools: ['even', 'uneven', 'c250'] },
-  { rule: 'c', measure: 'compressed_share', rows: MOVES, pools: ['uneven'] },
-  { rule: 'c', measure: 'off_tile', rows: SHARED, pools: ['even', 'uneven', 'c250'] },
-  {
-    rule: 'c',
-    measure: 'lead_outside',
-    rows: ['door-walk', 'door:', 'encounter:'],
-    pools: ['even', 'uneven', 'c250'],
-  },
-  { rule: 'd', measure: 'excess_stand', rows: ['crowd:'], pools: ['local'] },
-  { rule: 'd', measure: 'recoils_3px', rows: ['crowd:'], pools: ['local'] },
-  { rule: 'd', measure: 'compressed_share', rows: MOVES, pools: ['local', 'c100', 'c150'] },
-  { rule: 'd', measure: 'withdraw_px', rows: ['stall:'], pools: ['local'] },
-  { rule: 'd', measure: 'withdraw_start_ms', rows: ['stall:'], pools: ['local'] },
-];
-const comparatorsOf = (rule) => (rule === 'd' ? ['W1'] : ['O', 'W1']);
-
 const mean = (vs) => vs.reduce((s, v) => s + v, 0) / vs.length;
 const share = (test) => (vs) => vs.filter(test).length / vs.length;
 const count = (test) => (vs) => vs.filter(test).length;
 const max = (vs) => vs.reduce((m, v) => (v > m ? v : m), -Infinity);
 
-/** B1–B8: each reads every W2 value of one cell; `met` compares the statistic with the bound. */
+/** B1–B8: each reads every value of one cell; `met` compares the statistic with the bound. */
 const BOUNDS = [
   {
-    rule: 'a',
+    check: 'B1',
     measure: 'excess_stand',
     rows: STEPS,
     links: EVEN,
@@ -86,7 +54,7 @@ const BOUNDS = [
     bound: () => 0.03,
   },
   {
-    rule: 'd',
+    check: 'B2',
     measure: 'excess_stand',
     rows: ['stall:held1'],
     links: ['local'],
@@ -94,7 +62,7 @@ const BOUNDS = [
     bound: () => 0.3,
   },
   {
-    rule: 'd',
+    check: 'B3',
     measure: 'withdraw_px',
     rows: ['stall:held1'],
     links: ['local'],
@@ -102,7 +70,7 @@ const BOUNDS = [
     bound: () => 0,
   },
   {
-    rule: 'd',
+    check: 'B4',
     measure: 'withdraw_px',
     rows: ['stall:held25', 'stall:lostrel'],
     links: ['local'],
@@ -110,7 +78,7 @@ const BOUNDS = [
     bound: () => 32,
   },
   {
-    rule: 'd',
+    check: 'B5',
     measure: 'withdraw_start_ms',
     rows: ['stall:held25', 'stall:lostrel'],
     links: ['local'],
@@ -118,7 +86,7 @@ const BOUNDS = [
     bound: () => 2300,
   },
   {
-    rule: 'd',
+    check: 'B6',
     measure: 'compressed_share',
     rows: MOVES,
     links: EVEN,
@@ -126,7 +94,7 @@ const BOUNDS = [
     bound: (rate) => (rate <= 30 ? 0.04 : 0.02),
   },
   {
-    rule: 'd',
+    check: 'B7',
     measure: 'excess_stand',
     rows: ['crowd:'],
     links: ['local'],
@@ -134,7 +102,7 @@ const BOUNDS = [
     bound: () => 0.03,
   },
   {
-    rule: 'd',
+    check: 'B8',
     measure: 'recoils_3px',
     rows: ['crowd:'],
     links: ['local'],
@@ -144,358 +112,213 @@ const BOUNDS = [
 ];
 
 const keyOf = (c) => `${c.row_key}|${c.link}|${c.rate_hz}`;
-const entryKey = (e) => `${e.rule}|${e.measure}|${e.comparator}|${e.pool}|${e.rate_hz}`;
-const ratesOf = (cells) => [...new Set(cells.map((c) => c.rate_hz))].sort((x, y) => y - x);
-
-/** The scheduled cells a spec reads in one pool at one rate. */
-const cellsFor = (cells, spec, pool, rate_hz) =>
-  cells.filter(
-    (c) =>
-      c.rate_hz === rate_hz && POOL_LINKS[pool].includes(c.link) && rowIn(spec.rows, c.row_key),
-  );
-
-/** Every (c) and (d) comparison the cells feed, in family order. */
-export function familyFor(cells) {
-  const out = [];
-  for (const rule of ['c', 'd']) {
-    for (const measure of MEASURES) {
-      const spec = FAMILY_SPECS.find((s) => s.rule === rule && s.measure === measure);
-      if (!spec) continue;
-      for (const comparator of comparatorsOf(rule)) {
-        for (const pool of POOL_ORDER.filter((p) => spec.pools.includes(p))) {
-          for (const rate_hz of ratesOf(cells)) {
-            if (cellsFor(cells, spec, pool, rate_hz).length > 0) {
-              out.push({ rule, measure, comparator, pool, rate_hz });
-            }
-          }
-        }
-      }
-    }
-  }
-  return out;
-}
 
 const valueIn = (record, measure) => {
   const m = record.measures[measure];
-  return m?.applies === true && Number.isFinite(m.value) ? m.value : undefined;
-};
-const isFlagged = (record, measure) => {
-  const m = record.measures[measure];
-  return m?.applies === true && m.value === null;
+  return m.applies === true && Number.isFinite(m.value) ? m.value : undefined;
 };
 
-/** The verdict over the night's walk records; throws on a family or records it cannot trust. */
-export function verdict(records, family, cells, { seed }) {
-  const scheduled = new Map(cells.map((c) => [keyOf(c), c]));
-  if (scheduled.size !== cells.length) throw new Error('a cell is listed twice in the cells');
+function checkCells(cells) {
+  if (new Set(cells.map(keyOf)).size !== cells.length)
+    throw new Error('a cell is listed twice in the cells');
   for (const c of cells) {
     if (!ROW_KEY.test(c.row_key)) throw new Error(`a cell's row_key ${c.row_key} is not a row`);
     if (!LINKS.includes(c.link)) throw new Error(`a cell's link ${c.link} is not one of the six`);
     if (!RATES.includes(c.rate_hz)) throw new Error(`a cell's rate ${c.rate_hz} is not 60 or 30`);
   }
-  for (const r of records) {
-    if (!ARMS.includes(r.arm)) throw new Error(`a record's arm ${r.arm} is not O, W1 or W2`);
-    if (typeof r.cell?.row_key !== 'string') {
-      throw new Error(`a ${r.arm} record has no cell with a row_key`);
-    }
-    if (typeof r.measures !== 'object' || r.measures === null || Array.isArray(r.measures)) {
-      throw new Error(`a ${r.arm} record's measures are not an object`);
-    }
-    if (typeof r.pair !== 'string') throw new Error(`a ${r.arm} record's pair is not a string`);
-    if (r.cluster === undefined || r.cluster === null) {
-      throw new Error(`a ${r.arm} record of pair ${r.pair} has no cluster`);
-    }
-    if (!r.cell.row_key.startsWith('crowd:') && r.cluster !== r.pair) {
-      throw new Error(
-        `a ${r.arm} record of pair ${r.pair} outside the crowd has a cluster other than its pair`,
-      );
-    }
-    const names = Object.keys(r.measures);
-    if (names.length !== MEASURES.length || MEASURES.some((m) => !names.includes(m))) {
-      throw new Error(`a ${r.arm} record's measures are not exactly ${MEASURES.join(', ')}`);
-    }
-    if (r.cell.row_key.startsWith('stall:') && r.measures.withdraw_px?.applies !== true) {
-      throw new Error(`a ${r.arm} stall record's withdraw_px does not apply`);
-    }
-    for (const [name, m] of Object.entries(r.measures)) {
-      if (typeof m?.applies !== 'boolean') {
-        throw new Error(`measure ${name} of a ${r.arm} record has no boolean applies`);
-      }
-      if (m.applies && m.value !== null && !Number.isFinite(m.value)) {
-        throw new Error(
-          `measure ${name} of a ${r.arm} record applies with a value neither finite nor null`,
-        );
-      }
-    }
-  }
-  const expected = familyFor(cells);
-  const given = new Set(family.map(entryKey));
-  if (
-    given.size !== family.length ||
-    given.size !== expected.length ||
-    expected.some((e) => !given.has(entryKey(e)))
-  ) {
-    throw new Error('the family is not the one the scheduled cells feed');
-  }
+}
 
-  // Records by cell and arm, each pair once, and a pair's seed the same in every arm.
-  const byCell = new Map([...scheduled.keys()].map((k) => [k, { O: [], W1: [], W2: [] }]));
-  const seen = new Set();
-  const seedOfPair = new Map();
+function checkRecord(r) {
+  if (typeof r.cell?.row_key !== 'string') throw new Error('a record has no cell with a row_key');
+  if (typeof r.measures !== 'object' || r.measures === null || Array.isArray(r.measures)) {
+    throw new Error("a record's measures are not an object");
+  }
+  if (typeof r.pair !== 'string') throw new Error("a record's pair is not a string");
+  if (typeof r.walk !== 'string') {
+    throw new Error(`the walk of a record of pair ${r.pair} is not a string`);
+  }
+  if (r.cluster === undefined || r.cluster === null) {
+    throw new Error(`a record of pair ${r.pair} has no cluster`);
+  }
+  if (!r.cell.row_key.startsWith('crowd:') && r.cluster !== r.pair) {
+    throw new Error(
+      `a record of pair ${r.pair} outside the crowd has a cluster other than its pair`,
+    );
+  }
+  const names = Object.keys(r.measures);
+  if (names.length !== MEASURES.length || MEASURES.some((m) => !names.includes(m))) {
+    throw new Error(`a record's measures are not exactly ${MEASURES.join(', ')}`);
+  }
+  if (r.cell.row_key.startsWith('stall:') && r.measures.withdraw_px?.applies !== true) {
+    throw new Error("a stall record's withdraw_px does not apply");
+  }
+  for (const [name, m] of Object.entries(r.measures)) {
+    if (typeof m?.applies !== 'boolean') {
+      throw new Error(`measure ${name} of a record has no boolean applies`);
+    }
+    if (m.applies && m.value !== null && !Number.isFinite(m.value)) {
+      throw new Error(`measure ${name} of a record applies with a value neither finite nor null`);
+    }
+  }
+}
+
+/**
+ * One night's records by scheduled cell, each pair once; throws on cells or records it cannot
+ * trust. A record of a cell that is not scheduled is left out.
+ */
+function byCellOf(records, cells) {
+  checkCells(cells);
+  const byCell = new Map(cells.map((c) => [keyOf(c), new Map()]));
   for (const r of records) {
+    checkRecord(r);
     const k = keyOf(r.cell);
-    if (!scheduled.has(k)) continue;
-    const id = `${r.arm}|${k}|${r.pair}`;
-    if (seen.has(id))
-      throw new Error(`two records of arm ${r.arm} share cell ${k} and pair ${r.pair}`);
-    seen.add(id);
-    const pairId = `${k}|${r.pair}`;
-    if (seedOfPair.has(pairId) && seedOfPair.get(pairId) !== r.seed) {
-      throw new Error(`pair ${r.pair} of cell ${k} carries different seeds across arms`);
-    }
-    seedOfPair.set(pairId, r.seed);
-    byCell.get(k)[r.arm].push(r);
+    const pairs = byCell.get(k);
+    if (pairs === undefined) continue;
+    if (pairs.has(r.pair)) throw new Error(`two records share cell ${k} and pair ${r.pair}`);
+    pairs.set(r.pair, r);
   }
+  return byCell;
+}
 
-  /** The pairs of one cell with a value in both W2 and the comparator, sorted by pair. */
-  const pairsIn = (k, measure, comparator) => {
-    const other = new Map();
-    for (const r of byCell.get(k)[comparator]) {
-      const v = valueIn(r, measure);
-      if (v !== undefined) other.set(r.pair, v);
+const valuesOf = (pairs, measure) =>
+  [...pairs.values()].map((r) => valueIn(r, measure)).filter((v) => v !== undefined);
+
+/**
+ * The bound checks: one entry for each scheduled cell a check reads, in the cells' order and B1
+ * to B8 within a cell. `n` is the cell's walks with a value; with none, `value` and `met` are null.
+ */
+export function boundChecks(records, cells) {
+  const byCell = byCellOf(records, cells);
+  const out = [];
+  for (const c of cells) {
+    for (const b of BOUNDS) {
+      if (!b.links.includes(c.link) || !rowIn(b.rows, c.row_key)) continue;
+      const values = valuesOf(byCell.get(keyOf(c)), b.measure);
+      const bound = b.bound(c.rate_hz);
+      const value = values.length === 0 ? null : b.stat(values);
+      out.push({
+        check: b.check,
+        measure: b.measure,
+        cell: c,
+        n: values.length,
+        value,
+        bound,
+        met: value === null ? null : value <= bound + EPS,
+      });
     }
-    const out = [];
-    for (const r of byCell.get(k).W2) {
-      const v = valueIn(r, measure);
-      if (v !== undefined && other.has(r.pair)) {
-        out.push({ pair: r.pair, cluster: r.cluster, w2: v, other: other.get(r.pair) });
+  }
+  return out;
+}
+
+/** Each scheduled cell's mean of each measure over its walks with a value, where it has one. */
+export function cellMeans(records, cells) {
+  const byCell = byCellOf(records, cells);
+  const out = [];
+  for (const c of cells) {
+    for (const measure of MEASURES) {
+      const values = valuesOf(byCell.get(keyOf(c)), measure);
+      if (values.length > 0) out.push({ cell: c, measure, n: values.length, mean: mean(values) });
+    }
+  }
+  return out;
+}
+
+/**
+ * Two nights walked on the same plans, measure by measure: `current`'s walks paired with
+ * `baseline`'s of the same cell and trace position. `comparisons` gives, per measure, pool of
+ * links and frame rate, the mean paired difference (current − baseline), its 95 % interval and
+ * the one-sided p (the share of resamples at or below zero) from the cluster bootstrap stratified
+ * by cell, and `p_holm`, Holm's adjustment over the `HOLM_MEASURES` comparisons that have a pair.
+ * `per_cell` gives each cell's mean paired difference, how many pairs differ, and the walks with a
+ * value in one night only. Throws when a pair's two walks are not the same walk.
+ */
+export function compareNights(current, baseline, cells, { seed }) {
+  const cur = byCellOf(current, cells);
+  const base = byCellOf(baseline, cells);
+  for (const [k, pairs] of cur) {
+    for (const [pair, r] of pairs) {
+      const other = base.get(k).get(pair);
+      if (other !== undefined && other.walk !== r.walk) {
+        throw new Error(`pair ${pair} of cell ${k} is not the same walk in the two nights`);
       }
+      if (other !== undefined && other.cluster !== r.cluster) {
+        throw new Error(`pair ${pair} of cell ${k} is in another cluster in each night`);
+      }
+    }
+  }
+  /** The pairs of one cell with a value in both nights, in the current night's order. */
+  const pairsIn = (k, measure) => {
+    const out = [];
+    for (const [pair, r] of cur.get(k)) {
+      const other = base.get(k).get(pair);
+      const v = valueIn(r, measure);
+      const w = other === undefined ? undefined : valueIn(other, measure);
+      if (v !== undefined && w !== undefined) out.push({ cluster: r.cluster, diff: v - w });
     }
     return out;
   };
 
-  const compare = (spec, comparator, pool, rate_hz) => {
-    const { rule, measure } = spec;
-    const keys = cellsFor(cells, spec, pool, rate_hz).map(keyOf).sort();
-    const strata = [];
-    const paired = [];
-    for (const k of keys) {
-      const pairs = pairsIn(k, measure, comparator);
-      for (const p of pairs) paired.push(p);
-      const clusters = new Map();
-      for (const p of pairs) {
-        if (!clusters.has(p.cluster)) clusters.set(p.cluster, []);
-        clusters.get(p.cluster).push(p.w2 - p.other);
-      }
-      const sorted = [...clusters.keys()].sort().map((c) => clusters.get(c));
-      if (sorted.length > 0) strata.push(sorted);
-    }
-    const boot = clusterBootstrap(strata, {
-      resamples: RESAMPLES,
-      seed: seedOf(seed, rule, measure, comparator, pool, rate_hz),
-    });
-    const out = { rule, measure, comparator, pool, rate_hz, n_pairs: boot.n, diff: boot.diff };
-    if (rule === 'a' || rule === 'b') out.interval = boot.n === 0 ? null : [boot.lo, boot.hi];
-    if (rule === 'b') {
-      out.p95 =
-        paired.length === 0
-          ? null
-          : {
-              W2: percentile(
-                paired.map((p) => p.w2),
-                95,
-              ),
-              comparator: percentile(
-                paired.map((p) => p.other),
-                95,
-              ),
-            };
-    }
-    return { out, p: boot.p, keys };
-  };
-
-  // Comparisons: (a) and (b), then the family in family order.
   const comparisons = [];
-  const reads = []; // [rule, measure, cell key, comparator] a comparison reads
-  for (const spec of BELOW) {
-    for (const comparator of ['O', 'W1']) {
-      for (const pool of spec.pools) {
-        for (const rate_hz of ratesOf(cells)) {
-          if (cellsFor(cells, spec, pool, rate_hz).length === 0) continue;
-          const { out, keys } = compare(spec, comparator, pool, rate_hz);
-          comparisons.push(out);
-          for (const k of keys) reads.push([spec.rule, spec.measure, k, comparator]);
+  for (const measure of MEASURES) {
+    for (const [pool, links] of Object.entries(POOLS)) {
+      for (const rate_hz of RATES) {
+        const keys = cells
+          .filter((c) => c.rate_hz === rate_hz && links.includes(c.link))
+          .map(keyOf)
+          .sort();
+        if (keys.length === 0) continue;
+        const strata = [];
+        for (const k of keys) {
+          const clusters = new Map();
+          for (const p of pairsIn(k, measure)) {
+            if (!clusters.has(p.cluster)) clusters.set(p.cluster, []);
+            clusters.get(p.cluster).push(p.diff);
+          }
+          if (clusters.size > 0)
+            strata.push([...clusters.keys()].sort().map((c) => clusters.get(c)));
         }
+        const boot = clusterBootstrap(strata, {
+          resamples: RESAMPLES,
+          seed: seedOf(seed, measure, pool, rate_hz),
+        });
+        const paired = boot.n > 0;
+        comparisons.push({
+          measure,
+          pool,
+          rate_hz,
+          n_pairs: boot.n,
+          diff: paired ? boot.diff : null,
+          interval: paired ? [boot.lo, boot.hi] : null,
+          p: paired ? boot.p : null,
+          p_holm: null,
+        });
       }
     }
   }
-  const familyResults = expected.map((e) => {
-    const spec = FAMILY_SPECS.find((s) => s.rule === e.rule && s.measure === e.measure);
-    const res = compare(spec, e.comparator, e.pool, e.rate_hz);
-    for (const k of res.keys) reads.push([e.rule, e.measure, k, e.comparator]);
-    return res;
-  });
-  const adjusted = holm(familyResults.map((r) => r.p));
-  familyResults.forEach((r, i) => {
-    r.out.p_adj = adjusted[i];
-    r.out.worse = adjusted[i] < WORSE_P;
-    comparisons.push(r.out);
+  const family = comparisons.filter((x) => HOLM_MEASURES.includes(x.measure) && x.n_pairs > 0);
+  const adjusted = holm(family.map((x) => x.p));
+  family.forEach((x, i) => {
+    x.p_holm = adjusted[i];
   });
 
-  // Bounds: one entry per scheduled cell of each check.
-  const bounds = [];
-  const boundReads = []; // [rule, measure, cell key]
-  for (const c of cells) {
-    for (const b of BOUNDS) {
-      if (!b.links.includes(c.link) || !rowIn(b.rows, c.row_key)) continue;
-      const values = byCell
-        .get(keyOf(c))
-        .W2.map((r) => valueIn(r, b.measure))
-        .filter((v) => v !== undefined);
-      const bound = b.bound(c.rate_hz);
-      const value = values.length === 0 ? null : b.stat(values);
-      bounds.push({
-        rule: b.rule,
-        measure: b.measure,
-        cell: c,
-        value,
-        bound,
-        met: value === null || value <= bound + EPS,
-      });
-      boundReads.push([b.rule, b.measure, keyOf(c)]);
-    }
-  }
-
-  // Flagged walks per arm and measure.
-  const flagged = Object.fromEntries(
-    ARMS.map((a) => [a, Object.fromEntries(MEASURES.map((m) => [m, 0]))]),
-  );
-  for (const arms of byCell.values()) {
-    for (const a of ARMS) {
-      for (const r of arms[a]) {
-        for (const m of MEASURES) if (isFlagged(r, m)) flagged[a][m] += 1;
-      }
-    }
-  }
-
-  // Lacking: a whole cell missing in an arm; a measure a rule reads flagged in every walk of an
-  // arm it applies to; or a measure a comparator's walks apply that none of W2's do (save
-  // withdraw_start_ms).
-  const lacking = [];
-  const applies = (r, m) => r.measures[m].applies === true;
-  for (const c of cells) {
-    const k = keyOf(c);
-    const arms = byCell.get(k);
-    const missing = ARMS.filter((a) => arms[a].length === 0);
-    if (missing.length > 0) lacking.push({ cell: c, measure: null, arms: missing });
-    const measuresRead = new Set(
-      [...reads, ...boundReads].filter((x) => x[2] === k).map(([, measure]) => measure),
-    );
-    for (const m of MEASURES.filter((x) => measuresRead.has(x))) {
-      const comparators = new Set(reads.filter((x) => x[2] === k && x[1] === m).map((x) => x[3]));
-      // The withdrawal's start is left out: its absence (no withdrawal to time) is the good outcome.
-      const w2Absent =
-        m !== 'withdraw_start_ms' &&
-        arms.W2.length > 0 &&
-        !arms.W2.some((r) => applies(r, m)) &&
-        [...comparators].some((cmp) => arms[cmp].some((r) => applies(r, m)));
-      const lackingArms = ARMS.filter((a) => {
-        if (a === 'W2' && w2Absent) return true;
-        const applying = arms[a].filter((r) => applies(r, m));
-        return applying.length > 0 && applying.every((r) => isFlagged(r, m));
-      });
-      if (lackingArms.length > 0) lacking.push({ cell: c, measure: m, arms: lackingArms });
-    }
-  }
-  /** Whether a rule reads a cell (and, for a measure, that measure there). */
-  const ruleReads = (rule, k, measure) =>
-    [...reads, ...boundReads].some(
-      (x) => x[0] === rule && x[2] === k && (measure === null || x[1] === measure),
-    );
-  const failsByLacking = (rule) =>
-    lacking.some(
-      (l) =>
-        ruleReads(rule, keyOf(l.cell), l.measure) &&
-        l.arms.some((a) => armsCompared(rule).includes(a)),
-    );
-
-  // Unpaired: a cell and measure a comparison reads with no pair against one of its comparators.
-  const unpaired = [];
-  for (const c of cells) {
-    const k = keyOf(c);
-    for (const m of MEASURES) {
-      const comparators = [
-        ...new Set(reads.filter((x) => x[2] === k && x[1] === m).map((x) => x[3])),
-      ];
-      if (comparators.length === 0) continue;
-      const used = new Set(['W2', ...comparators]);
-      const hidden = lacking.some(
-        (l) =>
-          keyOf(l.cell) === k &&
-          (l.measure === null || l.measure === m) &&
-          l.arms.some((a) => used.has(a)),
-      );
-      if (hidden) continue;
-      if (comparators.some((cmp) => pairsIn(k, m, cmp).length === 0))
-        unpaired.push({ cell: c, measure: m });
-    }
-  }
-
-  // Each arm's mean per cell and measure, over walks with a value.
   const per_cell = [];
   for (const c of cells) {
-    for (const m of MEASURES) {
-      for (const a of ARMS) {
-        const values = byCell
-          .get(keyOf(c))
-          [a].map((r) => valueIn(r, m))
-          .filter((v) => v !== undefined);
-        if (values.length > 0)
-          per_cell.push({ cell: c, measure: m, arm: a, n: values.length, mean: mean(values) });
-      }
+    const k = keyOf(c);
+    for (const measure of MEASURES) {
+      const inCur = valuesOf(cur.get(k), measure).length;
+      const inBase = valuesOf(base.get(k), measure).length;
+      if (inCur === 0 && inBase === 0) continue;
+      const diffs = pairsIn(k, measure).map((p) => p.diff);
+      per_cell.push({
+        cell: c,
+        measure,
+        n_pairs: diffs.length,
+        diff: diffs.length === 0 ? null : mean(diffs),
+        differing: diffs.filter((d) => Math.abs(d) > EPS).length,
+        only_current: inCur - diffs.length,
+        only_baseline: inBase - diffs.length,
+      });
     }
   }
-
-  const of = (rule) => comparisons.filter((x) => x.rule === rule);
-  const boundsMet = (rule) => bounds.filter((b) => b.rule === rule).every((b) => b.met);
-  const rules = {
-    a:
-      of('a').every((x) => x.interval !== null && x.interval[1] < -EPS) &&
-      boundsMet('a') &&
-      !failsByLacking('a'),
-    b:
-      of('b').every((x) =>
-        x.comparator === 'O'
-          ? x.interval !== null && x.interval[1] < -EPS
-          : x.interval === null || x.interval[0] <= W1_SLOWER_MS + EPS,
-      ) && !failsByLacking('b'),
-    c: of('c').every((x) => !x.worse) && !failsByLacking('c'),
-    d: of('d').every((x) => !x.worse) && boundsMet('d') && !failsByLacking('d'),
-  };
-  // A rule and rate with nothing to read: W2 is favoured only when every rule reads both rates.
-  const uncovered = [];
-  for (const rule of ['a', 'b', 'c', 'd']) {
-    for (const rate_hz of RATES) {
-      const read =
-        comparisons.some((x) => x.rule === rule && x.rate_hz === rate_hz && x.n_pairs > 0) ||
-        bounds.some((b) => b.rule === rule && b.cell.rate_hz === rate_hz && b.value !== null);
-      if (!read) uncovered.push({ rule, rate_hz });
-    }
-  }
-  // A scheduled cell no comparison and no bound reads: W2 is favoured only when there is none.
-  const readCells = new Set([...reads, ...boundReads].map((x) => x[2]));
-  const unread = cells.filter((c) => !readCells.has(keyOf(c)));
-  return {
-    favoured:
-      rules.a && rules.b && rules.c && rules.d && uncovered.length === 0 && unread.length === 0,
-    rules,
-    uncovered,
-    unread,
-    comparisons,
-    bounds,
-    per_cell,
-    flagged,
-    lacking,
-    unpaired,
-  };
+  return { comparisons, per_cell };
 }

@@ -1,6 +1,5 @@
-// The night's rows as the three-arm verdict's walk records (docs/net-experiment.md, "The
-// three-arm verdict"): each counted walk's eight measures, whether each applies and its value.
-// Pure: rows in, records out.
+// A night's rows as the record's walk records (docs/net-experiment.md, "The record"): each
+// counted walk's eight measures, whether each applies and its value. Pure: rows in, records out.
 
 import { leadOutside } from './effects.mjs';
 
@@ -98,42 +97,59 @@ function measuresOf(row) {
   };
 }
 
+/** A walk's identity: what two nights share when they walked the same walk at a trace position. */
+const walkOf = (row) =>
+  JSON.stringify([
+    row.seed,
+    row.trace_sha256_up,
+    row.trace_sha256_down,
+    row.cls,
+    row.planned_steps,
+    row.start_facing,
+    row.key_phases,
+    row.release_phase,
+  ]);
+
 /**
- * The verdict's records of the night's rows (the caller passes rows of `stage` `night` only; the
- * calibration's cells are not the plan's): warm-ups and walks off plan left out, one record per
- * counted walk, paired across arms by its trace position (`k<walk_k>`), its own cluster; a crowd
- * walk gives one record per walker it records, paired by walk and walker (`k<walk_k>.<walker>`)
- * and clustered by walk.
+ * A night's counted rows, one a walk (a crowd walk: one a walker): warm-ups and walks off plan
+ * left out; a walk walked again after a restart is its row of the highest `attempt`, and two rows
+ * of one walk and attempt are refused.
  */
-export function toWalkRecords(rows) {
+export function countedRows(rows) {
+  const latest = new Map();
   const seen = new Set();
-  const out = [];
   for (const row of rows) {
     if (row.warmup || row.off_plan) continue;
     const crowd = isCrowd(row);
-    const key = [
-      row.arm,
-      row.row_key,
-      row.link,
-      row.rate_hz,
-      row.walk_k,
-      crowd ? row.walker : '',
-    ].join('|');
-    if (seen.has(key)) {
+    const key = [row.row_key, row.link, row.rate_hz, row.walk_k, crowd ? row.walker : ''].join('|');
+    const held = latest.get(key);
+    const attempt = `${key}|${row.attempt}`;
+    if (seen.has(attempt)) {
       throw new Error(
-        `two rows of ${row.arm} ${row.row_key} ${row.link} ${row.rate_hz} Hz walk ${row.walk_k}${crowd ? ` walker ${row.walker}` : ''}`,
+        `two rows of ${row.row_key} ${row.link} ${row.rate_hz} Hz walk ${row.walk_k}${crowd ? ` walker ${row.walker}` : ''} attempt ${row.attempt}`,
       );
     }
-    seen.add(key);
-    const cluster = `k${row.walk_k}`;
-    out.push({
-      arm: row.arm,
-      cell: { row_key: row.row_key, link: row.link, rate_hz: row.rate_hz },
-      pair: crowd ? `${cluster}.${row.walker}` : cluster,
-      cluster,
-      seed: row.seed,
-      measures: measuresOf(row),
-    });
+    seen.add(attempt);
+    if (held === undefined || row.attempt > held.attempt) latest.set(key, row);
   }
-  return out;
+  return [...latest.values()];
+}
+
+/**
+ * The records of a night's rows (the caller passes rows of `stage` `night` only; the
+ * calibration's cells are not the plan's): one per counted walk (`countedRows`), paired between
+ * nights by its trace position (`k<walk_k>`), its own cluster; a crowd walk gives one record per
+ * walker it records, paired by walk and walker (`k<walk_k>.<walker>`) and clustered by walk.
+ */
+export function toWalkRecords(rows) {
+  return countedRows(rows).map((row) => {
+    const cluster = `k${row.walk_k}`;
+    return {
+      cell: { row_key: row.row_key, link: row.link, rate_hz: row.rate_hz },
+      pair: isCrowd(row) ? `${cluster}.${row.walker}` : cluster,
+      cluster,
+      walk: walkOf(row),
+      measures: measuresOf(row),
+    };
+  });
 }
