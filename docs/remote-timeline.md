@@ -1899,8 +1899,9 @@ watcher: remotes drawn from dated moves, on by default", has the reason).
   the server-time estimate of the first frame that misses it, never on receipt of the delete
   and never earlier than the change, since a delete carries no server stamp and the server
   publishes no leave event (decision issue
-  <https://github.com/mdrewt/monster-realm/issues/1056>, its default taken while it is open). The store keeps the feed of a character it no longer holds (the newest 64
-  departures), and a move event for it joins that feed. The departed remote's known moves are
+  <https://github.com/mdrewt/monster-realm/issues/1056>, its default taken while it is open).
+  The store keeps the feed of a character gone from it (the newest 64 departures), and a move
+  event for it joins that feed. The departed remote's known moves are
   drawn on and no implied step starts; a row written while its slot is open, one step along its
   facing from the known tile onto a warp tile, makes that door step known. It is gone once the
   render time reaches the date, when its known moves end on a warp tile only after a frame has
