@@ -5,7 +5,8 @@ import { describe, expect, it, vi } from 'vitest';
 // bt-12 (BT12.1): the queue converter is the exact inverse of the draft's wire form, and the unit
 // converter reuses the ONE bt-11 binding-row mapper — both are proven against the real functions.
 import { toWire } from '../tactics/draft';
-import { type QueuedActionRule, unitRowOf } from '../tactics/wasm';
+import { unitRowOf } from '../tactics/storeMap';
+import type { QueuedActionRule } from '../tactics/wasm';
 // EG4-5 (contract §B "Deleted: … SdkFusionRow, fusionRowToStore …"): the namespace
 // import is what lets the deletion tooth at the foot of the fusion section PROVE the
 // export is gone at runtime. A named `import { fusionRowToStore }` cannot express
