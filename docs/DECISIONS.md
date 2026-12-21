@@ -1057,15 +1057,16 @@ run" and "The A/B night: three renderers on the rig's rows"; what is not measure
 
 **Decision.** `scripts/net-experiment/` runs the experiment unattended (`docs/net-experiment.md`).
 Its record is `~/mr-experiments/<run-id>/`: per-walk rows, per-frame recordings, B's decoded
-WebSocket log, a schema and a manifest; the repository gets derived tables only. Each arm is a
-separate build from its own tree and module (the first night's watcher, `db32b1a7`, from a
-detached worktree of its commit), checked by each page's build stamp and watcher switch. Cells run in parallel
+WebSocket log, a schema, a manifest and the night's record of its figures beside their bounds; the
+repository gets derived tables only. A night measures the one build it runs on, the checkout's,
+checked by each page's build stamp, and is compared with an earlier night by walking that night's
+plans and measuring its recorded frames again (`--against`). Cells run in parallel
 lanes, each with its own CPUs, browsers, vite server, replay link and database, at a lane count a
 calibration admits against tolerances fixed before any run. A lane's cells run one at a time on
 the lane's database, each cell's publish clearing it, and the runner publishes as an identity its
-own host issues, in a CLI config of the run's. A walk is the same walk in every
-arm: its key phases and release point come from seeds that leave the arm out, and its stall is
-fixed by its row. The first
+own host issues, in a CLI config of the run's. A walk is the same walk on every
+night: its key phases and release point come from seeds of its row, link, rate and index, and its
+stall is fixed by its row. The first
 night's choice of percentile is under "Remote interpolation: adaptive delay; hold, except a
 bounded continued walk".
 

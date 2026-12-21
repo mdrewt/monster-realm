@@ -1,4 +1,4 @@
-// The movement design's model figure beside each of arm W2's figures (docs/net-experiment.md,
+// The movement design's model figure beside each of a night's figures (docs/net-experiment.md,
 // "The model figures"; harness specs/monster-realm-v2/movement-design.md §9 and §10). The
 // stand-stills and recoils are the design's own model, the first pixel carries the 20 ms flat
 // buffer, and at 30 Hz every figure is the 60 Hz one except the first pixel, 16–18 ms later.
