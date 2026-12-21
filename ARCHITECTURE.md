@@ -2027,7 +2027,9 @@ snapshot holds the own player row it sends one `release_move`, unless a press ha
 - `renderResolver.ts` sends each character to the slide clock or the interpolation and snaps
   the own character when the authoritative target is more than one tile away. The client flag
   `VITE_MR_REMOTE_PLAYBACK` (`shell/config.ts`) picks how remotes play back, and
-  `remoteTimeline` turns it into the frame's `timeline`. Its default, `adaptive`, passes none:
+  `remoteTimeline` turns it into the frame's `timeline`; with the watcher on (the default build),
+  `shell/movement.ts` reads it as `clock` whatever it says. With the watcher off, its default,
+  `adaptive`, passes none:
   each remote is read at `now − delay` against its rows' arrival times. `clock` passes the frame's
   clock reading, the server time now and `Delta` read at one frame (`shell/movement.ts`
   `frameMs()`, the median of the last eight frame intervals): a remote's snapshots are placed at
@@ -2059,7 +2061,7 @@ snapshot holds the own player row it sends one `release_move`, unless a press ha
   the watchers, and a remote whose feed does not hold the last item its watcher read (32 or
   more arrived since, or the character left the store and came back) starts a new one on its
   newest row.
-  A build with the flag `off` draws remotes with the adaptive arm above. The rules:
+  A build with the flag `off` draws remotes with the arm `VITE_MR_REMOTE_PLAYBACK` picks above. The rules:
   `docs/remote-timeline.md`, "The watcher". Its rows on the rig's links, and the ones over their
   bounds: "The overnight run" and "The A/B night: three renderers on the rig's rows".
 - `map.ts` parses the tile map once from the wasm `zone_map()` value; `camera.ts`

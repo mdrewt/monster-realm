@@ -925,8 +925,8 @@ one frame and capped at `STEP_MS`. The
 renderer draws on the adaptive delay by default; the client flag `VITE_MR_REMOTE_PLAYBACK=clock`
 instead places each row at its stamp and reads every remote at `serverNow − Delta − STEP_MS`.
 A third renderer, the watcher, draws remotes from their dated moves on that clock, and it draws
-them by default ("The watcher: remotes drawn from dated moves, on by default"); the adaptive delay
-draws them in a build that sets `VITE_MR_REMOTE_WATCHER=off`.
+them by default ("The watcher: remotes drawn from dated moves, on by default"); a build that sets
+`VITE_MR_REMOTE_WATCHER=off` draws them as the playback flag picks.
 
 **Why.** Snapshots arrive in bursts: a fixed delay either pops under jitter or lags all the time,
 and treating a pause as jitter would inflate the delay after every stop. The own client sends one
@@ -948,7 +948,7 @@ tick writes every character with one stamp and its rows arrive together, so coun
 would let one late frame of a busy zone fill the ring. Only the drawn zone's updates: an insert
 can be older than the subscription, and a prefetched or lingering zone's rows come from another
 zone's tick. The offset is a receive-only estimate that reads behind the true offset by the
-link's smallest one-way delay; that bias is the same for every row. Drawing on the clock stays
+link's smallest one-way delay; that bias is the same for every row. The `clock` playback stays
 off by default because, measured with tick-era rows, it stood still 2.80 to 3.50 times a walk on
 the uneven links against 0.62 to 1.44 for the adaptive delay (`docs/remote-timeline.md`, "One
 server clock on write stamps"); the operator ruled on decision issue
@@ -984,7 +984,8 @@ more from an event's `from`, or that far behind the tile its slots say it has re
 
 The module is wired into `RenderResolver` and is on by default: a frame with a clock reading draws
 every remote through it whatever `VITE_MR_REMOTE_PLAYBACK` says, and a build that sets
-`VITE_MR_REMOTE_WATCHER=off` (`render/config.ts`) draws remotes with the adaptive delay. The clock is
+`VITE_MR_REMOTE_WATCHER=off` (`render/config.ts`) draws remotes as `VITE_MR_REMOTE_PLAYBACK` picks
+(the adaptive delay by default). The clock is
 sampled from row write stamps only; a move event's `accepted_at_ms` is never a sample.
 
 **Why.** The adaptive delay infers a walk from rows that arrive a tick apart and continues it by
@@ -999,14 +1000,15 @@ operator's ruling (the movement design's ruling M11, 2026-12-20 and 2026-12-21),
 "Keep in mind that while optimizing all the metrics is important, the walkbacks, pauses, and locasl response times are slightly more noticable to players than the remote player's response times, and are more likely to be disruptive to a player's experience with the game. The highest priority is the overall player experience." The A/B night (`docs/remote-timeline.md`, "The A/B night: three renderers on the rig's
 rows") ran the watcher at head beside the adaptive delay and the first night's watcher, and its
 verdict as computed does not favour it: the watcher starts a remote 9.5 to 13.5 ms later than the
-first night's watcher (and 170 ms or more sooner than the adaptive delay), and on the even links at
+first night's watcher (and 85 ms or more sooner than the adaptive delay, 171 ms or more on every
+link but 250 ms each way), and on the even links at
 60 Hz draws more moves a little fast than the adaptive delay, as the first night's watcher does. On walk-backs and pauses it is level with or better than
 both on the links up to 150 ms each way and the uneven links (on the uneven links 0.58 to 0.64
 fewer excess stand-stills a walk than the adaptive delay), and the best of the three at doors; the
 exceptions are named there. Its clock is more than a frame behind in some walks on the uneven
 links, as the other two arms' is; the operator accepted that too ("Switch it on first, then fix
 the clock", harness spec `wr261204-y8`, amended 2026-12-21). The rig differs from the design's
-modelled figures by at most 1.32 times. Event stamps are no clock samples because their lateness
+modelled figures on stand-stills and recoils by at most 1.32 times. Event stamps are no clock samples because their lateness
 beside the tick rows' is unmeasured, and one late event would move every remote.
 
 **Rules out.** A second implied tile; drawing an implied step from a row that is not held, after a

@@ -3477,16 +3477,17 @@ that never left it):
 | 20 to 140 ms | 30 Hz | W1 | 0.0 s | 3,101 | −11.8 ms | −1.0 ms | ±33.3 ms | met | 0.0 s | 115.1 ms | ≤ 130.0 ms | met |
 | 20 to 140 ms | 30 Hz | O | 0.0 s | 3,174 | −13.8 ms | −1.6 ms | ±33.3 ms | met | 14.8 s | 115.2 ms | ≤ 130.0 ms | met |
 
-- `Delta` is within y2.15's bound in every frame of every cell in every arm, and after the switch
-  by 18.5 s at the latest.
+- `Delta` (W2's in the first table) is within y2.15's bound in every frame of every cell, in every
+  arm, and after the switch by 18.5 s at the latest.
 - The clock is within a frame on the even links and after W2's and W1's switches. It is more than
   a frame behind on the uneven links in every arm: in W2 in 46 walks on 20 to 140 ms at 60 Hz, 11
-  on 40 to 120 ms at 60 Hz and one on 20 to 140 ms at 30 Hz (by 0.8 ms), 43 of the 58 door walks;
+  on 40 to 120 ms at 60 Hz and one on 20 to 140 ms at 30 Hz (by 0.8 ms), 43 of the 58 walks door
+  walks;
   O's clock also misses from 20 s after the switch on 20 to 140 ms at 60 Hz.
   `client/src/net/serverClock.ts` is the same in every arm, so W2's figures in the tables above
   already include it. The operator accepted the miss with the watcher switched on: "Switch it on
   first, then fix the clock" (harness spec `wr261204-y8`, amended 2026-12-21); harness slice
-  `wr261204-y9` holds the clock within a frame on its confirmation night.
+  `wr261204-y9` is to hold the clock within a frame on its confirmation night (y9.10).
 
 ### W2's rows over their bounds
 

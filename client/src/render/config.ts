@@ -191,11 +191,11 @@ const buildEnv = import.meta.env as ImportMetaEnv | undefined;
 
 /** Whether remote characters are drawn by the watcher (`remoteTimeline.ts`) on the server clock.
  *  WHAT: 'on' replaces the remote arm of `RenderResolver` for a frame with a clock reading; 'off'
- *  draws remotes with the adaptive delay.
+ *  draws remotes with the arm `VITE_MR_REMOTE_PLAYBACK` picks.
  *  WHY 'on': the game owner ruled it on after the A/B night, ranking walk-backs, pauses and the
- *  player's own response above a remote's start delay; it has fewer excess stand-stills than the
- *  adaptive delay on the uneven links and starts a remote 170 ms or more sooner
- *  (docs/remote-timeline.md, "The A/B night: three renderers on the rig's rows"). */
+ *  player's own response above a remote's start delay; on the uneven links it has fewer excess
+ *  stand-stills than the adaptive delay, and it starts a remote sooner on every link
+ *  (docs/DECISIONS.md, "The watcher: remotes drawn from dated moves, on by default"). */
 export const REMOTE_WATCHER: RemoteWatcherFlag = resolveRemoteWatcher(
   buildEnv?.VITE_MR_REMOTE_WATCHER as string | undefined,
   buildEnv?.DEV === true,
