@@ -164,24 +164,25 @@ export const TERRAIN_CHUNK_TILES = 16;
 export const MAX_BATCH_TEXTURES = 4;
 
 // ---------------------------------------------------------------------------
-// The watcher — `remoteTimeline.ts` drawing remotes from their dated moves, behind a build flag.
+// The watcher — `remoteTimeline.ts` drawing remotes from their dated moves, on unless the build
+// turns it off.
 // ---------------------------------------------------------------------------
 
 export type RemoteWatcherFlag = 'on' | 'off';
 
-/** VITE_MR_REMOTE_WATCHER: unset, empty or 'off' → 'off'; 'on' → 'on'. Any other value throws in
- *  a dev build and, in a production build, is reported through `warn` and read as 'off'. */
+/** VITE_MR_REMOTE_WATCHER: unset, empty or 'on' → 'on'; 'off' → 'off'. Any other value throws in
+ *  a dev build and, in a production build, is reported through `warn` and read as 'on'. */
 export function resolveRemoteWatcher(
   raw: string | undefined,
   isDev: boolean,
   warn: (message: string) => void,
 ): RemoteWatcherFlag {
-  if (raw === undefined || raw === '' || raw === 'off') return 'off';
-  if (raw === 'on') return 'on';
+  if (raw === undefined || raw === '' || raw === 'on') return 'on';
+  if (raw === 'off') return 'off';
   const message = `VITE_MR_REMOTE_WATCHER must be 'on' or 'off', got ${JSON.stringify(raw)}`;
   if (isDev) throw new Error(message);
   warn(message);
-  return 'off';
+  return 'on';
 }
 
 /** The build's variables. Undefined where no Vite build defines them: the e2e specs import this
@@ -189,10 +190,12 @@ export function resolveRemoteWatcher(
 const buildEnv = import.meta.env as ImportMetaEnv | undefined;
 
 /** Whether remote characters are drawn by the watcher (`remoteTimeline.ts`) on the server clock.
- *  WHAT: 'on' replaces the remote arm of `RenderResolver` for a frame with a clock reading.
- *  WHY 'off': on the rig's links it is over the bounds set for its first pixel and its excess
- *  stand-stills, and its fifteen-walker rows are not run (docs/remote-timeline.md, "The overnight
- *  run"). */
+ *  WHAT: 'on' replaces the remote arm of `RenderResolver` for a frame with a clock reading; 'off'
+ *  draws remotes with the adaptive delay.
+ *  WHY 'on': the game owner ruled it on after the A/B night, ranking walk-backs, pauses and the
+ *  player's own response above a remote's start delay; it has fewer excess stand-stills than the
+ *  adaptive delay on the uneven links and starts a remote 170 ms or more sooner
+ *  (docs/remote-timeline.md, "The A/B night: three renderers on the rig's rows"). */
 export const REMOTE_WATCHER: RemoteWatcherFlag = resolveRemoteWatcher(
   buildEnv?.VITE_MR_REMOTE_WATCHER as string | undefined,
   buildEnv?.DEV === true,

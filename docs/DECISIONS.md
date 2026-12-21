@@ -924,8 +924,9 @@ last 64 samples; it rises at once, falls by a sixth of the gap per sample, and i
 one frame and capped at `STEP_MS`. The
 renderer draws on the adaptive delay by default; the client flag `VITE_MR_REMOTE_PLAYBACK=clock`
 instead places each row at its stamp and reads every remote at `serverNow − Delta − STEP_MS`.
-A third renderer, off by default, draws remotes from their dated moves on that clock ("The
-watcher: remotes drawn from dated moves, behind a flag").
+A third renderer, the watcher, draws remotes from their dated moves on that clock, and it draws
+them by default ("The watcher: remotes drawn from dated moves, on by default"); the adaptive delay
+draws them in a build that sets `VITE_MR_REMOTE_WATCHER=off`.
 
 **Why.** Snapshots arrive in bursts: a fixed delay either pops under jitter or lags all the time,
 and treating a pause as jitter would inflate the delay after every stop. The own client sends one
@@ -958,14 +959,15 @@ default.
 farther than half a tile, past the window, or toward a tile that is not walkable; drawing a
 remote whose newest row is not held past that row's tile on any frame; continuing from a single
 step (a tap, an NPC's wander); appending a same-tile row to the snapshot ring; a single global interpolation delay
-as the default (the flag's `clock` value and the watcher read one, and both are off by default); sampling a
+for the adaptive delay (the flag's `clock` value reads one and is off by default; the watcher's one
+render time is its own decision, below); sampling a
 subscription insert, a zone-changing update, another zone's row, an older stamp or
 `move_started_at_ms`.
 
 The interpolation core, the clock and the resolver's arms: `ARCHITECTURE.md` "Rendering"; the
 measurements: `docs/remote-timeline.md` "One server clock on write stamps".
 
-## The watcher: remotes drawn from dated moves, behind a flag
+## The watcher: remotes drawn from dated moves, on by default
 
 **Decision.** `client/src/render/remoteTimeline.ts` is a pure module that draws a remote
 character from the server's dated moves: the slot start in each `character` row
@@ -980,48 +982,41 @@ never off a warp tile; a stop, any other change event that is not that step, or 
 contradicts it walks the remote back at walking speed. A change event dates the steps before its `from` back from its slot. A remote two tiles or
 more from an event's `from`, or that far behind the tile its slots say it has reached, is placed.
 
-The module is wired into `RenderResolver` and ships off: the build flag
-`VITE_MR_REMOTE_WATCHER=on` (`render/config.ts`) turns it on, and then a frame with a clock
-reading draws every remote through it whatever `VITE_MR_REMOTE_PLAYBACK` says. The clock is
+The module is wired into `RenderResolver` and is on by default: a frame with a clock reading draws
+every remote through it whatever `VITE_MR_REMOTE_PLAYBACK` says, and a build that sets
+`VITE_MR_REMOTE_WATCHER=off` (`render/config.ts`) draws remotes with the adaptive delay. The clock is
 sampled from row write stamps only; a move event's `accepted_at_ms` is never a sample.
 
 **Why.** The adaptive delay infers a walk from rows that arrive a tick apart and continues it by
 guessing; the server already states when each move starts and when the input changes. Drawing
 those moves on the server's timeline removes the guess for every move the watcher is told of, and
 one implied step is the least continuation that keeps a held walk moving between ticks: its cost
-when wrong is one tile walked back (`docs/remote-timeline.md`, "The watcher: built, not in use",
+when wrong is one tile walked back (`docs/remote-timeline.md`, "The watcher",
 has the four recorded CI row streams replayed through it). Pure, with the clock and the feed
 injected, so its millisecond bounds are proved on an injected clock and the two-browser tests
-assert only the flow (harness `standards/testing-tdd.md`, Determinism). Off by default because
-the rig rows set for it are not all met and not all run. Measured on the rig's links
-(`docs/remote-timeline.md`, "The overnight run", "The rows against their bounds") it is within
-its bound on recoils, the stall rows (the 2.5 s stall by 0.1 ms, on one reading of where its
-withdrawal begins) and `Delta`, and as recorded it is over on the first pixel
-(on the even links by less than a frame, with the first night's rig's key at a fixed phase of
-the frame), on
-excess stand-stills, on compressed moves on the even links at 60 Hz (read from frames, not from
-`why()`) and on the clock on the 20 to 140 ms link at 60 Hz. The fifteen-walker rows have not
-been run, and the tick-era clock playback measured worse than the adaptive delay when it was
-first drawn. The bounds came with a rule (harness spec `wr261204-y2`, its kill criterion): a
-miss on the first pixel, excess stand-stills, recoils, the stall rows, compressed moves, the
-stops at a wall, a turn, a warp or a lock, or the fifteen walkers keeps the flag off until the
-movement design is planned again, and so does the rig differing from the design's modelled
-figures by more than twice on stand-stills or recoils, a comparison that has not been made; a
-miss on `Delta` or on the clock alone goes back to the game
-owner (decision issue <https://github.com/mdrewt/monster-realm/issues/964> accepted the clock's
-miss on the jittery link at 60 Hz only while no playback read the clock). Event stamps are no clock samples because
-their lateness beside the tick rows' is unmeasured, and one late event would move every remote.
+assert only the flow (harness `standards/testing-tdd.md`, Determinism). On by default by the
+operator's ruling (the movement design's ruling M11, 2026-12-20 and 2026-12-21), weighted by
+"Keep in mind that while optimizing all the metrics is important, the walkbacks, pauses, and locasl response times are slightly more noticable to players than the remote player's response times, and are more likely to be disruptive to a player's experience with the game. The highest priority is the overall player experience." The A/B night (`docs/remote-timeline.md`, "The A/B night: three renderers on the rig's
+rows") ran the watcher at head beside the adaptive delay and the first night's watcher, and its
+verdict as computed does not favour it: the watcher starts a remote 9.5 to 13.5 ms later than the
+first night's watcher (and 170 ms or more sooner than the adaptive delay), and on the even links at
+60 Hz draws more moves a little fast than the adaptive delay, as the first night's watcher does. On walk-backs and pauses it is level with or better than
+both on the links up to 150 ms each way and the uneven links (on the uneven links 0.58 to 0.64
+fewer excess stand-stills a walk than the adaptive delay), and the best of the three at doors; the
+exceptions are named there. Its clock is more than a frame behind in some walks on the uneven
+links, as the other two arms' is; the operator accepted that too ("Switch it on first, then fix
+the clock", harness spec `wr261204-y8`, amended 2026-12-21). The rig differs from the design's
+modelled figures by at most 1.32 times. Event stamps are no clock samples because their lateness
+beside the tick rows' is unmeasured, and one late event would move every remote.
 
-**Rules out.** Turning the flag on by default before the rig's rows for it are recorded, or
-while one of the rows that rule names is over its bound or not run (as recorded, the first pixel,
-excess stand-stills and compressed moves are over theirs; the fifteen walkers are not run); a
-second implied tile; drawing an implied step from a row that is not held, after a turn, off a
-warp tile or onto a tile that is not walkable; sampling the clock from `move_event` stamps;
-reading a wall clock or the store inside `remoteTimeline.ts`; a millisecond bound on drawn
-motion asserted in a browser test.
+**Rules out.** A second implied tile; drawing an implied step from a row that is not held, after a
+turn, off a warp tile or onto a tile that is not walkable; sampling the clock from `move_event`
+stamps; reading a wall clock or the store inside `remoteTimeline.ts`; a millisecond bound on drawn
+motion asserted in a browser test; deleting the adaptive delay before harness slice `wr261204-z`
+reruns its rows on the watcher's build.
 
-The module's rules: `docs/remote-timeline.md` "The watcher: built, not in use"; its rows on a
-link: "The overnight run"; what is not measured: "Not measured"; the wiring: `ARCHITECTURE.md`
+The module's rules: `docs/remote-timeline.md` "The watcher"; its rows on a link: "The overnight
+run" and "The A/B night: three renderers on the rig's rows"; what is not measured: "Not measured"; the wiring: `ARCHITECTURE.md`
 "Rendering".
 
 ## The overnight experiment's only record is a run directory outside the repository

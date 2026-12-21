@@ -2049,8 +2049,9 @@ snapshot holds the own player row it sends one `release_move`, unless a press ha
   after as the frame and the move before allow, a late one over `COMPRESS` (0.9) of its
   duration; one implied step (`CONTINUE_TILES`) is drawn past the last known step while the row
   is `held`, and withdrawn at walking speed when a stop, any other change event that is not
-  that step, or a contradicting row arrives. The
-  build flag `VITE_MR_REMOTE_WATCHER` (`render/config.ts`, off by default) builds the resolver
+  that step, or a contradicting row arrives. It draws remotes by default (ruling M11 in the
+  movement design, made on the A/B night's figures: `docs/DECISIONS.md`, "The watcher"): the build
+  flag `VITE_MR_REMOTE_WATCHER` (`render/config.ts`, on unless set to `off`) builds the resolver
   with the store's feed and `TURN_MS` (`shell/movement.ts`): a frame with a clock reading then
   feeds each remote's watcher the items that arrived since the frame before, advances the one
   `RenderClock` and draws every remote from its watcher, passing the zone's walkability and its
@@ -2058,8 +2059,9 @@ snapshot holds the own player row it sends one `release_move`, unless a press ha
   the watchers, and a remote whose feed does not hold the last item its watcher read (32 or
   more arrived since, or the character left the store and came back) starts a new one on its
   newest row.
-  The rules: `docs/remote-timeline.md`, "The watcher: built, not in use". Its rows on the
-  rig's links, and the ones over their bounds that keep the flag off: "The overnight run".
+  A build with the flag `off` draws remotes with the adaptive arm above. The rules:
+  `docs/remote-timeline.md`, "The watcher". Its rows on the rig's links, and the ones over their
+  bounds: "The overnight run" and "The A/B night: three renderers on the rig's rows".
 - `map.ts` parses the tile map once from the wasm `zone_map()` value; `camera.ts`
   follows the player and centres maps smaller than the viewport; `viewport.ts` picks
   an integer device scale aimed at `TARGET_VISIBLE_TILES` (11) on the shorter axis, never more
