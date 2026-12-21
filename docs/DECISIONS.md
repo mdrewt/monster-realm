@@ -982,6 +982,22 @@ never off a warp tile; a stop, any other change event that is not that step, or 
 contradicts it walks the remote back at walking speed. A change event dates the steps before its `from` back from its slot. A remote two tiles or
 more from an event's `from`, or that far behind the tile its slots say it has reached, is placed.
 
+A remote's zone change is drawn on the same timeline, never on receipt. A remote that appears in
+a zone the watchers were already drawing is first drawn at `arrivalMs` of its row: the later of
+the row's write stamp and the end of the slot it carries, at most 2 steps after the write
+(`ARRIVAL_WAIT_MAX_STEPS`). A warp's arriving row carries the door step's slot, so the remote is
+first drawn on the arrival tile when its door step ends and its known moves are walked from
+there. A remote that leaves is dated at `arrivalMs` of a row of another zone (the client holds
+both zones), or at the server-time estimate of the first frame that misses it when its row is
+gone from the store (the client holds only the zone left); its known moves are drawn on, no
+implied step starts, and it is gone once the render time reaches the date, after a frame has
+drawn it at rest when its moves end on a warp tile, and at the latest 4 steps of render time
+after the leave (`LEAVE_WAIT_MAX_STEPS`). The store keeps the feed of a character it no longer
+holds, the newest 64 departures (`DEPARTED_FEEDS_KEPT`), and a move event for such a character
+joins that feed, because the events of the transaction that removed it can arrive after the
+removal. A change of the drawn zone drops every watcher. The adaptive-delay, tiles and
+reduced-motion arms still draw by the row's zone on receipt.
+
 The module is wired into `RenderResolver` and is on by default: a frame with a clock reading draws
 every remote through it whatever `VITE_MR_REMOTE_PLAYBACK` says, and a build that sets
 `VITE_MR_REMOTE_WATCHER=off` (`render/config.ts`) draws remotes as `VITE_MR_REMOTE_PLAYBACK` picks
@@ -1011,7 +1027,23 @@ the clock", harness spec `wr261204-y8`, amended 2026-12-21). The rig differs fro
 modelled figures on stand-stills and recoils by at most 1.32 times. Event stamps are no clock samples because their lateness
 beside the tick rows' is unmeasured, and one late event would move every remote.
 
-**Rules out.** A second implied tile; drawing an implied step from a row that is not held, after a
+The zone change is on the timeline because the server moves a walker's row into the door's zone
+when it accepts the door step, up to 150 ms before the step's slot starts and a step more before
+it ends, while the watcher draws about a step behind. A remote placed or dropped on receipt
+vanishes more than a tile before the door and appears at the doorway early and waits; ruling M11
+ranks walk-backs and pauses first (`docs/remote-timeline.md`, "A door crossing on a watcher's
+screen").
+
+**Consequences.** A departure that reaches the client only as a delete and is not a warp (a
+whiteout's return, a reconnect elsewhere, a sign-out seen from the zone left) has no server date;
+dating it exactly needs a server-published leave event, a schema and wire change that is not
+made. More than 32 later events, or more than 64 later departures, before the next frame lose a
+departed remote's walk to the door: it is then dropped at the server time. The three constants (2
+steps, 4 steps, 64 feeds) are bounds against a wrong stamp or an unbounded store, not tuned
+values.
+
+**Rules out.** A second implied tile; placing or dropping a watched remote on receipt of its zone
+change; drawing an implied step from a row that is not held, after a
 turn, off a warp tile or onto a tile that is not walkable; sampling the clock from `move_event`
 stamps; reading a wall clock or the store inside `remoteTimeline.ts`; a millisecond bound on drawn
 motion asserted in a browser test; deleting the adaptive delay before harness slice `wr261204-z`

@@ -39,7 +39,10 @@ description: Working on client prediction, reconciliation, movement, or renderin
    when the tile changes, so the `Idle` row the server writes on an empty tick between
    steps is not drawn as a stop. A remote's drawn position moves toward its target at
    no more than one tile per step, and is drawn at the target once that is two tiles or
-   more away.
+   more away. By default `render/remoteTimeline.ts` (the watcher) draws remotes from dated
+   moves instead, and a remote's zone change is drawn on its timeline: never place or drop
+   a remote on receipt of a zone change (the store keeps a departed character's feed for
+   this). `docs/DECISIONS.md`, "The watcher".
 4. **Divergence blowups ← unbounded prediction.** The predictor refuses enqueues past
    `MOVE_QUEUE_CAP` and backs off at 16 unacknowledged ops. A long frame gap reports
    `snapped`, and a correction of more than one tile snaps instead of gliding
@@ -69,7 +72,8 @@ the held-key stack.
 
 Reconciling outside the per-transaction flush · per-tick position snapping on the local
 avatar · rendering remotes at the head · drawing a remote past its newest tile without
-the half-tile, window and walkability bounds · appending same-tile rows to the snapshot
+the half-tile, window and walkability bounds · placing or dropping a remote on receipt of its
+zone change · appending same-tile rows to the snapshot
 ring ·
 predicting battle outcomes · unbounded prediction · reading a wall clock or unseeded
 RNG in a rule · letting key-repeat enqueue moves.

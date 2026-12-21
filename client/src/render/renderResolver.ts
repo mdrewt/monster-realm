@@ -628,7 +628,7 @@ export class RenderResolver {
       }
       this.#feedItem(watcher, item, zoneId);
     }
-    if (c === undefined && !watcher.left()) watcher.leave(feed.serverNowMs);
+    if (c === undefined) watcher.leave(feed.serverNowMs);
     return {
       watcher,
       departing,

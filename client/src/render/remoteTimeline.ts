@@ -283,8 +283,6 @@ export class RemoteWatcher {
   #placed = false;
   #walkable: WatcherFrame['walkable'] | undefined;
   readonly #entering: boolean;
-  /** The zone of the first row. */
-  #zoneId: number | undefined;
   /** The render time the remote is first drawn at; undefined when it is drawn at once. */
   #visibleFromMs: number | undefined;
   /** A frame has drawn the remote. */
@@ -314,9 +312,8 @@ export class RemoteWatcher {
   row(row: WatcherRow): void {
     const before = this.#row;
     if (before === undefined) {
-      this.#zoneId = row.zoneId;
       if (this.#entering) this.#visibleFromMs = arrivalMs(row, this.#stepMs);
-    } else if (row.zoneId !== this.#zoneId) {
+    } else if (row.zoneId !== before.zoneId) {
       this.#leave ??= { atMs: arrivalMs(row, this.#stepMs), by: row, firstT: undefined };
       return;
     } else if (this.#leave !== undefined) {
@@ -450,11 +447,7 @@ export class RemoteWatcher {
       }
       // On a warp tile the remote is drawn at rest before it goes: the frame before drew it
       // there, and no move has become known since.
-      const rested =
-        this.#rested &&
-        before?.x === this.#kx &&
-        before.y === this.#ky &&
-        this.#moves.every((m) => m.startMs !== null);
+      const rested = this.#rested && this.#moves.every((m) => m.startMs !== null);
       const due = t >= leave.atMs && (frame.isWarp?.(this.#kx, this.#ky) !== true || rested);
       if (due || t - leave.firstT >= LEAVE_WAIT_MAX_STEPS * this.#stepMs) return this.#depart(t);
     }
@@ -478,7 +471,7 @@ export class RemoteWatcher {
       y = m.fromY + (m.toY - m.fromY) * a;
       break;
     }
-    this.#rested = active === undefined && this.#moves.every((m) => endOf(m) <= t);
+    this.#rested = this.#moves.every((m) => endOf(m) <= t);
     this.#prune(t);
     this.#last = { x, y, t };
     this.#shown = true;
