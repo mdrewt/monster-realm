@@ -137,6 +137,13 @@ const writeJson = (file, value) => {
 };
 const get = (url, ms = 5000) => fetch(url, { signal: AbortSignal.timeout(ms) });
 const git = (...args) => execFileSync('git', args, { cwd: ROOT, encoding: 'utf8' }).trim();
+/** The checkout's commit as the one whose code measures: `<sha>-dirty` with uncommitted edits. */
+const scoringSha = () => {
+  const sha = git('rev-parse', 'HEAD');
+  return git('status', '--porcelain', '--untracked-files=no') === '' ? sha : `${sha}-dirty`;
+};
+/** A commit as its first 8 characters, a `-dirty` mark kept. */
+const shortSha = (sha) => sha.replace(/^([0-9a-f]{8})[0-9a-f]*/, '$1');
 const alive = (pid) => {
   try {
     process.kill(pid, 0);
@@ -217,9 +224,9 @@ function rescored(dir, rows) {
  * Writes a night's record (docs/net-experiment.md, "The record") to `out`: the rows of the night
  * of `dir` (of `arm`, when it ran arms) as they were recorded, beside their bounds and the model's
  * figures, and compared with the night `against` ({ dir, arm, runId, sha }), when there is one,
- * measured again from its frames with this checkout's measures.
+ * measured again from its frames by this process, the code of `scoredSha`.
  */
-function writeRecord({ dir, arm = null, against = null, seed, out }) {
+function writeRecord({ dir, arm = null, against = null, seed, scoredSha, out }) {
   const manifest = readJson(join(dir, 'manifest.json'));
   if (manifest === null) throw new Error(`${dir} is not a run directory`);
   againstNight(manifest, arm);
@@ -227,6 +234,8 @@ function writeRecord({ dir, arm = null, against = null, seed, out }) {
   // The earlier night's walks of the scheduled cells, measured again from their frames.
   let earlier = null;
   if (against !== null) {
+    if (!isRunDir(against.dir))
+      throw new Error(`the night to compare with is not at ${against.dir}`);
     const key = (x) => `${x.row_key}|${x.link}|${x.rate_hz}`;
     const scheduled = new Set(cells.map(key));
     const rows = nightRows(rowsOf(against.dir), against.arm).filter((r) => scheduled.has(key(r)));
@@ -242,7 +251,7 @@ function writeRecord({ dir, arm = null, against = null, seed, out }) {
     sha: manifest.sha,
     arm,
     // The commit whose measures scored the earlier night; the night's own rows are as recorded.
-    scored_sha: git('rev-parse', 'HEAD'),
+    scored_sha: scoredSha,
     seed: seedUsed,
     ...nightRecord({
       rows: nightRows(rowsOf(dir), arm),
@@ -261,6 +270,7 @@ function writeRecord({ dir, arm = null, against = null, seed, out }) {
 
 /** `record`: a run directory's record written again from its rows. */
 function recordCommand() {
+  const scoredSha = scoringSha();
   const named = flags['run-dir'];
   let target = { dir: newestRun(), arm: null };
   if (named !== undefined) {
@@ -277,14 +287,14 @@ function recordCommand() {
   const against =
     flags.against !== undefined ? againstOf(flags.against) : (manifest?.against ?? null);
   const out = resolve(flags.out ?? join(runDir, 'record.json'));
-  const record = writeRecord({ dir: runDir, arm, against, seed: flags.seed, out });
+  const record = writeRecord({ dir: runDir, arm, against, seed: flags.seed, scoredSha, out });
   const unmet = record.bounds.filter((b) => b.met === false);
   console.log(
     `${out}: ${record.bounds.length} bound checks, ${unmet.length} not met, ${record.bounds.filter((b) => b.met === null).length} with no value; ${record.missing.length} cells with no walk`,
   );
   if (record.against !== null && record.scored_sha !== record.sha) {
     console.log(
-      `the night's rows are as commit ${record.sha.slice(0, 8)} recorded them; the earlier night is measured by ${record.scored_sha.slice(0, 8)}: a measure the two commits define differently differs by its definition`,
+      `the night's rows are as commit ${shortSha(record.sha)} recorded them; the earlier night is measured by ${shortSha(record.scored_sha)}: a measure the two commits define differently differs by its definition`,
     );
   }
   for (const b of unmet) {
@@ -1278,9 +1288,12 @@ async function runNight() {
     manifest.nights.at(-1).encounterKinds = kindCounts(night.rows());
     writeJson(night.path('manifest.json'), manifest);
     if (outcome === 'done') {
-      // The night is whole either way: a record that cannot be written is said, not thrown.
+      // The night is whole either way: a record that cannot be written is said, not thrown, and
+      // no record of fewer rows is left in its place.
+      rmSync(night.path('record.json'), { force: true });
       try {
-        writeRecord({ dir, against: stored, out: night.path('record.json') });
+        const scoredSha = night.sha;
+        writeRecord({ dir, against: stored, scoredSha, out: night.path('record.json') });
         night.log(`the record is ${night.path('record.json')}`);
       } catch (error) {
         night.log(`the record was not written (${error.message}): run record --run-dir ${dir}`);
@@ -1356,8 +1369,8 @@ async function dryRun() {
     flags['run-dir'] !== undefined
       ? resolve(flags['run-dir'])
       : join(HOME, `dry-${iso().replace(/[-:]/g, '').slice(0, 15)}-${sha.slice(0, 8)}`);
-  const planGroups = flags.against === undefined ? null : againstOf(flags.against).groups;
-  const hangCell = nightCells(dryGroups(planGroups ?? nightGroups())).find(
+  const named = flags.against === undefined ? null : againstOf(flags.against);
+  const hangCell = nightCells(dryGroups(named?.groups ?? nightGroups())).find(
     (c) => c.part === DRY_HANG.part && c.link === DRY_HANG.link && c.rateHz === DRY_HANG.rateHz,
   );
   if (hangCell === undefined) throw new Error('the plan has no cell for the dry run to hang');
@@ -1476,6 +1489,7 @@ async function dryRun() {
       : {
           run_id: record.run_id,
           sha: record.sha,
+          scored_sha: record.scored_sha,
           bounds: record.bounds.length,
           boundsRead: record.bounds.filter((b) => b.n > 0).length,
           missing: record.missing.map(cellName),
@@ -1620,12 +1634,13 @@ async function dryRun() {
     recordSummary !== null &&
     recordSummary.run_id === manifest.runId &&
     recordSummary.sha === sha &&
+    recordSummary.scored_sha === sha &&
     recordSummary.boundsRead > 0 &&
     recordSummary.missing.length === 1 &&
     recordSummary.missing[0] === hangName &&
     (flags.against === undefined ||
       (recordSummary.against !== null &&
-        recordSummary.against.run_id === manifest.against?.runId &&
+        recordSummary.against.run_id === named.runId &&
         recordSummary.against.comparisonsWithPairs > 0 &&
         recordSummary.against.cellsUnpaired.length === 1 &&
         recordSummary.against.cellsUnpaired[0] === hangName)) &&

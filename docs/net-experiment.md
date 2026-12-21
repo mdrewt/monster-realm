@@ -702,8 +702,9 @@ others 4 or 5 `effect pending`.
 
 `record.json` is a night's record: what the build it runs on measured, each figure beside its
 bound and the model's. The runner writes it when a night runs to its end, failed and stalled
-cells included (not after a stop or an error; a record that cannot be written is logged, and
-the night's exit code is 1), and `just net-experiment record [--run-dir <dir>]` writes it again
+cells included (not after a stop or an error; a record that cannot be written is logged, the
+directory is left with no `record.json`, and the night's exit code is 1), and
+`just net-experiment record [--run-dir <dir>]` writes it again
 from the run directory's rows as they were recorded (`--out <file>` writes elsewhere and leaves
 the directory as it is).
 `scripts/net-experiment/record.mjs` assembles it from walk records
@@ -789,9 +790,10 @@ The record then compares the two (`compareNights`, `verdict.mjs`):
   `end` (the A/B night's), and a crowd walker B has no frame of. The night's own rows are read
   as they were recorded, so the two nights are on one definition when the record is written by
   the commit the night ran on, as the runner does at the night's end; `record` on another
-  checkout says so (`scored_sha` is not `sha`), and a measure the two commits define differently
-  then differs by its definition. Only the scheduled cells' walks are measured again; an earlier
-  night with none of them is refused.
+  checkout, or on one with uncommitted changes to tracked files (`scored_sha` then ends in
+  `-dirty`), says so (`scored_sha` is not `sha`), and a measure the two define differently then
+  differs by its definition. Only the scheduled cells' walks are measured again; an earlier
+  night with none of them, or one that is not at its directory, is refused.
 - **Pairs.** A walk pairs with the earlier night's walk of the same row, link, rate and trace
   position (`k<walk_k>`; a crowd record `k<walk_k>.<walker>`). The two must be the same walk:
   the same seed, traces, class, planned steps, start facing, key phases and release point, or

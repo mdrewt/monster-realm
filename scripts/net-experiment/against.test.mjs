@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { againstNight, nightRows, parseAgainst, rescoreRow, rescoreRows } from './against.mjs';
-import { measureScriptedWalk, measureWalk, offTile } from './measures.mjs';
+import { measureScriptedWalk, measureWalk, offTile, withdrawal } from './measures.mjs';
 import { toWalkRecords } from './records.mjs';
 import { compareNights } from './verdict.mjs';
 import { measuredWalk } from './walks.mjs';
@@ -418,6 +418,18 @@ test("a line whose end is not a tile keeps the row's own off_tile; a tile end re
   }
 });
 
+test("a line whose end has one finite coordinate keeps the row's own off_tile [wr261204-y10.1]", () => {
+  const { row, line } = PRESS;
+  // off_tile is 0, 1 or null from the frames: 7 is the row's own.
+  const last = line.framesB.at(-1);
+  const tileEnd = { x: last[1], y: last[2] };
+  assert.notEqual(rescoreRow({ ...row, off_tile: 7 }, { ...line, end: tileEnd }).off_tile, 7);
+  for (const end of [{ x: 1 }, { y: 1 }, { x: 1, y: null }, { x: Number.NaN, y: 1 }]) {
+    const out = rescoreRow({ ...row, off_tile: 7 }, { ...line, end });
+    assert.equal(out.off_tile, 7, String([end.x, end.y]));
+  }
+});
+
 test('a row with stall_start_ms absent or null keeps its own withdraw_px and withdraw_start_ms [wr261204-y10.1]', () => {
   const { row, line } = STALL;
   const absent = { ...row, withdraw_px: 5, withdraw_start_ms: 1 };
@@ -431,6 +443,32 @@ test('a row with stall_start_ms absent or null keeps its own withdraw_px and wit
     assert.equal(out.withdraw_px, 5, label);
     assert.equal(out.withdraw_start_ms, 1, label);
   }
+});
+
+test('a row whose stall starts at its keydown has its withdrawal measured from the keydown [wr261204-y10.1]', () => {
+  const { row, line } = STALL;
+  // From the stall start the frames give a 32 px run starting 2109.8 ms in.
+  assert.equal(row.withdraw_px, 32);
+  assert.ok(row.stall_start_ms > 0, `recorded stall_start_ms ${row.stall_start_ms}`);
+  const atKeydown = { ...row, stall_start_ms: 0, withdraw_px: 5, withdraw_start_ms: 1 };
+  const out = rescoreRow(atKeydown, line);
+  // The window from the keydown holds the stall's window, so its longest run is at least 32 px
+  // and its first 3 px run starts no later than that run, measured from the keydown.
+  assert.ok(out.withdraw_px >= 32, `withdraw_px ${out.withdraw_px}`);
+  assert.ok(Number.isFinite(out.withdraw_start_ms), `withdraw_start_ms ${out.withdraw_start_ms}`);
+  assert.ok(
+    out.withdraw_start_ms <= row.stall_start_ms + row.withdraw_start_ms + 1e-6,
+    `withdraw_start_ms ${out.withdraw_start_ms}`,
+  );
+  const want = withdrawal({
+    walk: measuredWalk(line.walk, line.tiles, line.aborted).walk,
+    keys: line.fired,
+    framesB: line.framesB,
+    fromT: row.keydown_epoch_ms,
+    tilePx: 32,
+  });
+  assert.notDeepEqual([want.maxPx, want.startMs], [5, 1]);
+  assert.deepEqual([out.withdraw_px, out.withdraw_start_ms], [want.maxPx, want.startMs]);
 });
 
 test('a door-walk row whose line has no integer effectIndex is refused [wr261204-y10.1]', () => {
