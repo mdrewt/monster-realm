@@ -1,13 +1,12 @@
 // The scripted walker (docs/net-experiment.md, "The door, encounter and tap rows" and "The crowd"): a
 // player with no page, in node, that connects with a build's own generated bindings and SDK,
-// reaches a route's start, and sends the hostile burst, an honest walk from a key trace by its
-// arm's own client's held-step rule, or the hostile flood, over the cell's link. Its sends, the
+// reaches a route's start, and sends the hostile burst, an honest walk from a key trace by the
+// build's client's held-step rule, or the hostile flood, over the cell's link. Its sends, the
 // server's answers and its move events are kept from the frames it sends and is sent.
 import { register } from 'node:module';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { DOOR_TILE, primeDone, ZONE0_RIG } from './effects.mjs';
-import { ARMS } from './plan.mjs';
 import {
   decodeClientFrames,
   decodeServerFrame,
@@ -19,7 +18,6 @@ import {
 } from './wslog.mjs';
 import { DIRS, firstStep, loadZone, RIG } from './zone-map.mjs';
 
-const ARM_NAMES = ARMS.map((a) => a.arm);
 const BURST_STEPS = 8;
 const CONNECT_MS = 15_000;
 const SETTLE_MS = 5_000;
@@ -41,8 +39,8 @@ export function sendKind(call) {
 }
 
 /**
- * The game's and the browser client's constants the honest sender restates, the same in every
- * arm's build. game-core/src/world.rs: a step's and a turn's duration, how late a step that
+ * The game's and the browser client's constants the honest sender restates.
+ * game-core/src/world.rs: a step's and a turn's duration, how late a step that
  * continues a step is still dated at the previous end, and the span over which a held step's
  * back-dating tapers. client/src/prediction/heldKeys.ts and client/src/shell/movement.ts: how
  * long a direction is held before the frame loop continues it, the caps on unsettled calls, and
@@ -79,14 +77,13 @@ const HONEST_RATES = [60, 30];
 /**
  * The start, in ms, of the slot the server gives a move of kind `kind` ({ tag, dir }) sent as
  * input `input` ('Step' or 'Face') at `nowMs` after slot `prev` ({ start_ms, dur_ms, kind }, or
- * null): game-core's `next_held_slot` for a held step on head (O and W2), its `next_slot` for
- * every other input and for every input on W1's build, which dates no held step apart.
+ * null): game-core's `next_held_slot` for a held step, its `next_slot` for every other input.
  */
-export function heldSlotStart({ arm, prev, input, kind, nowMs }) {
+export function heldSlotStart({ prev, input, kind, nowMs }) {
   if (prev === null || prev === undefined) return nowMs;
   const end = prev.start_ms + prev.dur_ms;
   const continues = prev.kind.tag === 'Step' && kind.tag === 'Step' && prev.kind.dir === kind.dir;
-  if (input === 'Step' && arm !== 'W1') {
+  if (input === 'Step') {
     const late = nowMs - end;
     const back = continues
       ? Math.max(0, Math.min(late, ALLOW_MS, LATE_STEP_SPAN_MS + ALLOW_MS - late))
@@ -98,7 +95,7 @@ export function heldSlotStart({ arm, prev, input, kind, nowMs }) {
 }
 
 /**
- * The browser client's cadence sender for one walker of arm `arm` at `rate_hz`, as a model fed
+ * The browser client's cadence sender for one walker at `rate_hz`, as a model fed
  * key changes and frames (client/src/shell/input.ts and movement.ts): a keydown sends a Face at
  * once; a direction held for 150 ms sends one Step on the first frame at or after the end of the
  * latest predicted slot; at most 2 steps and 3 inputs are unsettled at once, and a press the caps
@@ -110,8 +107,7 @@ export function heldSlotStart({ arm, prev, input, kind, nowMs }) {
  * the waits on the estimated lead, a warp or a zone switch, and the encounter countdown, none of
  * which a crowd walk on open floor meets.
  */
-export function createHonestSender({ arm, rate_hz, t0, facing, turnMs = TURN_MS }) {
-  if (!ARM_NAMES.includes(arm)) throw new Error(`an arm named ${String(arm)}`);
+export function createHonestSender({ rate_hz, t0, facing, turnMs = TURN_MS }) {
   if (!HONEST_RATES.includes(rate_hz)) throw new Error(`an honest walker at ${rate_hz} Hz`);
   if (!DIRS.includes(facing)) throw new Error(`a walker facing ${String(facing)}`);
   let head = facing;
@@ -134,7 +130,7 @@ export function createHonestSender({ arm, rate_hz, t0, facing, turnMs = TURN_MS 
     if (press) kept = capped ? { dir, at: now } : null;
     if (capped) return null;
     const kind = { tag: isStep || head === dir ? 'Step' : 'Turn', dir };
-    const start = heldSlotStart({ arm, prev: slot, input, kind, nowMs: Math.floor(now) });
+    const start = heldSlotStart({ prev: slot, input, kind, nowMs: Math.floor(now) });
     const send = {
       at_ms: now,
       kind: isStep ? 'step' : 'turn',
@@ -356,11 +352,10 @@ function keysRefusal(keys) {
   return null;
 }
 
-function refusal({ arm, mode, path, keys, rate_hz, durationMs }) {
+function refusal({ clientDir, mode, path, keys, rate_hz, durationMs }) {
   if (!['burst', 'honest', 'hostile'].includes(mode))
     return `the scripted walker sends a burst, an honest walk or a hostile flood, not ${String(mode)}`;
-  if (!ARM_NAMES.includes(arm?.name)) return `an arm named ${String(arm?.name)}`;
-  if (typeof arm.clientDir !== 'string') return 'an arm with no client directory';
+  if (typeof clientDir !== 'string') return `no client directory: ${String(clientDir)}`;
   if (mode === 'honest') {
     if (!HONEST_RATES.includes(rate_hz)) return `an honest walker at ${String(rate_hz)} Hz`;
     return keysRefusal(keys);
@@ -401,14 +396,15 @@ async function openSocket({ url, nameOrAddress, wsProtocol, authToken, connectio
 }
 
 /**
- * A scripted walker of arm `arm` ({ name, clientDir }) on the cell's `link`, as page `walker`.
+ * A scripted walker of the build whose `client` directory is `clientDir`, on the cell's `link`,
+ * as page `walker`.
  * Resolves once it has joined and holds its rows; `goTo(zoneId, tile)` walks it there one
  * settled step at a time and `face(dir)` turns it there, each then sending the release, as a
  * browser lets go of its key, and waiting until the server holds no direction for it;
  * `prime({ grass, quiet, cost, inputsBeforeEffect })` steps on and off a grass tile until the
  * next grass step starts a battle. In `burst` mode `burst()` sends the route's 8 steps 20 ms
  * apart. In `honest` mode `walk({ startAt })` runs the key trace `keys` from `startAt` (now when
- * not given) through its arm's client's sender (`createHonestSender`) on frames at `rate_hz` from
+ * not given) through the client's sender (`createHonestSender`) on frames at `rate_hz` from
  * the trace's first keydown (`runKeyFrames`), and resolves, once the walker is at rest, to the
  * record of the walk (below) with each send's `dir`, `seq` and `slide_end_ms`, the first
  * keydown's time (`keydown_at`), each key change's (`keys_at`), how late each frame ran
@@ -423,7 +419,7 @@ async function openSocket({ url, nameOrAddress, wsProtocol, authToken, connectio
  * record from the last `burst()`, `walk()` or `flood()` on, each send's time and kind only.
  */
 export async function startScriptedWalker({
-  arm,
+  clientDir,
   uri,
   db,
   link,
@@ -434,9 +430,9 @@ export async function startScriptedWalker({
   keys,
   durationMs,
 }) {
-  const refused = refusal({ arm, mode, path, keys, rate_hz, durationMs });
+  const refused = refusal({ clientDir, mode, path, keys, rate_hz, durationMs });
   if (refused !== null) throw new Error(refused);
-  const { DbConnection } = await loadBindings(arm.clientDir);
+  const { DbConnection } = await loadBindings(clientDir);
   const lanes = link.lanes(walker);
   const sent = [];
   const received = [];
@@ -687,7 +683,7 @@ export async function startScriptedWalker({
       const from = mark();
       lastFrom = from;
       const t0 = startAt ?? performance.now();
-      const sender = createHonestSender({ arm: arm.name, rate_hz, t0, facing: facingOf(own()) });
+      const sender = createHonestSender({ rate_hz, t0, facing: facingOf(own()) });
       const base = seq;
       const slideEnds = new Map();
       let lastSendAt = t0;

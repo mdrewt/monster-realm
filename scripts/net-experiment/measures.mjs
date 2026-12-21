@@ -251,14 +251,42 @@ export function withdrawal({ walk, keys, framesB, fromT, tilePx = 32 }) {
 }
 
 /**
+ * A page's stand on `tile`, in ms: from its first frame drawn on the tile to its first later
+ * frame drawn elsewhere; 0 when it draws none on the tile but one past path index `index`; null
+ * when it never reaches the tile, or is on it in its last frame.
+ */
+function standOn(frames, progress, tile, index) {
+  const on = frames.findIndex((f) => onTile(f, tile));
+  if (on === -1) return progress.some((p) => p.s > index + EPS) ? 0 : null;
+  const off = frames.findIndex((f, i) => i > on && !onTile(f, tile));
+  return off === -1 ? null : frames[off][0] - frames[on][0];
+}
+
+/**
  * `walk` is the planned path; `keys` the fired key changes `{t, down, up}` in time order;
  * `framesA` rows of `[t, x, y]` (A's own avatar, in tiles); `framesB` rows of
  * `[t, x, y, branch, delayMs, deltaMs, clockErrMs]` (B's drawing of the walker). Every key of
  * the result is a number, or null where the measure does not apply.
+ *
+ * `entersAt` is null, or the path index of the tile on which the walker enters B's zone (the door
+ * walk): B draws nothing of the walk before it. The excess stand-stills then count, on both
+ * pages, only stands more than a pixel past the later of that tile and B's first frame, and the
+ * moves only those from there on; B's stand on that tile less A's own is `arrival_stand_ms`.
  */
-export function measureWalk({ walk, keys, framesA, framesB, stepMs = 200, tilePx = 32, frameMs }) {
+export function measureWalk({
+  walk,
+  keys,
+  framesA,
+  framesB,
+  stepMs = 200,
+  tilePx = 32,
+  frameMs,
+  entersAt = null,
+}) {
   if (framesA.length === 0 || framesB.length === 0)
     throw new Error('a walk needs frames of both pages');
+  if (entersAt !== null && !(Number.isInteger(entersAt) && entersAt >= 0))
+    throw new Error(`the tile a walker enters on is a path index or null, not ${String(entersAt)}`);
   const { t0, releaseT, ups, turnTimes, stopAt } = keyTimes(walk, keys);
   const px = 1 / tilePx;
   const toPx = (tiles) => tiles * tilePx;
@@ -315,12 +343,29 @@ export function measureWalk({ walk, keys, framesA, framesB, stepMs = 200, tilePx
           );
   }
 
+  // What B can draw of the walk starts at `drawnFrom` tiles: the whole walk, or from the later of
+  // the tile the walker enters on and B's first frame.
+  const drawnFrom = entersAt === null ? null : Math.max(entersAt, pB[0].s);
   const msOf = (list) => (list === null ? null : list.map((x) => x.ms));
-  const standsB = msOf(stands(framesB, pB, total, stopAt, px));
-  const standsA = msOf(stands(framesA, pA, total, stopAt, px));
+  const drawn = (list) =>
+    list === null || drawnFrom === null ? list : list.filter((x) => x.s > drawnFrom + px + EPS);
+  const allB = stands(framesB, pB, total, stopAt, px);
+  const allA = stands(framesA, pA, total, stopAt, px);
+  const standsB = msOf(allB);
+  const standsA = msOf(allA);
   const stand = (list, ms) => (list === null ? null : countFrom(list, ms));
   const excess = (ms) =>
-    standsB === null ? null : Math.max(0, stand(standsB, ms) - stand(standsA, ms));
+    allB === null
+      ? null
+      : Math.max(0, stand(msOf(drawn(allB)), ms) - stand(msOf(drawn(allA)), ms));
+
+  let arrivalStand = null;
+  const arrivalTile = entersAt === null ? undefined : pathTiles(walk)[entersAt];
+  if (arrivalTile !== undefined) {
+    const onB = standOn(framesB, pB, arrivalTile, entersAt);
+    const onA = standOn(framesA, pA, arrivalTile, entersAt);
+    arrivalStand = onA === null || onB === null ? null : onB - onA;
+  }
 
   // Drawn moves: move n runs from the first frame above n tiles to the first above n + 1.
   const firstAbove = (n) => pB.find((p) => p.s > n + EPS)?.t;
@@ -328,7 +373,8 @@ export function measureWalk({ walk, keys, framesA, framesB, stepMs = 200, tilePx
   if (stopAt !== null) special.add(stopAt);
   let straight = 0;
   let compressed = 0;
-  for (let n = 1; n < total - 1; n += 1) {
+  const firstMove = drawnFrom === null ? 1 : Math.max(1, Math.ceil(drawnFrom - EPS));
+  for (let n = firstMove; n < total - 1; n += 1) {
     if (special.has(n) || special.has(n + 1)) continue;
     const from = firstAbove(n);
     const to = firstAbove(n + 1);
@@ -373,6 +419,7 @@ export function measureWalk({ walk, keys, framesA, framesB, stepMs = 200, tilePx
     a_standstills_100: stand(standsA, 100),
     excess_50: excess(50),
     excess_100: excess(100),
+    arrival_stand_ms: arrivalStand,
     standstill_max_ms: standsB === null ? null : standsB.reduce((m, v) => Math.max(m, v), 0),
     window_tiles: total < 2 ? null : total - 1,
     slews: changesTo('slew'),
