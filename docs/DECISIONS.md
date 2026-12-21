@@ -2562,7 +2562,8 @@ protocol; the page sees a frozen copy, and the page's own `/shell-config.js` scr
 as a child of Electron's main process and stops it when the app quits; otherwise it starts nothing and
 connects to a server the player installed. Steamworks calls stay in the main process, which calls
 `steamworks.js`'s `electronEnableSteamOverlay()` before the app is ready: on Windows the Steam overlay
-draws only with the two Chromium switches that call sets. The evidence, the judge's scores and the measurements are in `docs/local-play.md`.
+draws only with the two Chromium switches that call sets. The evidence, the judge's scores and the
+measurements are in `docs/local-play.md`.
 
 **Why.** The shell must not fork the client, and the engine it renders in decides whether the e2e suite's
 coverage carries over. Electron ships Chromium, the only engine family the suite runs; Tauri renders in
@@ -2572,15 +2573,17 @@ Electron window the overlay draws, opens on Shift+Tab and takes a click with tha
 window none of the WebView2 arguments tried gave an overlay that takes input; the one route found is a
 transparent Direct3D window that the Tauri process keeps over the page and hands the keyboard to while the
 overlay is open. A launcher that opens the system browser has no window to draw it over. A judge scored the
-three from one dossier, the overlay from documentation: Electron 50, the launcher 44, Tauri 43 of 65 weighted. Unweighted the launcher leads by a point (27, 26,
-26); what Electron pays is size, a 151 MiB archive on Windows beside the 127 MiB server.
+three from one dossier, the overlay from documentation: Electron 50, the launcher 44, Tauri 43 of 65
+weighted. Unweighted the launcher leads by a point (27, 26, 26); what Electron pays is size, a 151 MiB
+archive on Windows beside the 127 MiB server.
 
 **Rules out.** A system-webview shell (Tauri) while the e2e suite runs Chromium only; shipping the Steam
 build as a launcher plus the player's own browser; delivering the shell document in the desktop build by a
 fetch, by editing the bundle's `index.html`, or with context isolation off; Steamworks or Node APIs in the
 page; an Electron shell that starts without both of those switches (`--in-process-gpu`,
-`--disable-direct-composition`): no overlay draws, and with the first alone the window is empty. On Windows the overlay does not rule Tauri out. A like-for-like comparison of the
-two shells that also measures the Steam Deck can reverse this entry; the shell is Electron until one does.
+`--disable-direct-composition`): no overlay draws, and with the first alone the window is empty. On Windows
+the overlay does not rule Tauri out. A like-for-like comparison of the two shells that also measures the
+Steam Deck can reverse this entry; the shell is Electron until one does.
 
 ## The client reaches its host through ports cut where a second host needs one; a shell supplies them through one page global
 
