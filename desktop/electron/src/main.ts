@@ -150,8 +150,8 @@ function main(): void {
   app.on('before-quit', () => {
     quitting = true;
   });
-  // A closed game window opens the launcher from its `closed` handler, which runs before this:
-  // no window left here means the player closed the launcher with no world open.
+  // A closed game window has opened the launcher from its own `closed` handler by now, so no
+  // window left means the player closed the launcher with no world open.
   app.on('window-all-closed', () => {
     if (launcherWindow === undefined && gameWindow === undefined) app.quit();
   });
