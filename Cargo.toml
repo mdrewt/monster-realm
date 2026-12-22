@@ -9,8 +9,9 @@ members = [
     "server-module",
     "sim-harness",
     "evals/release-overflow-teeth",
-    "desktop/shell-core",
-    "desktop/shell-core-wasm",
+    # The desktop shells' rules crate and its wasm build (desktop/shell-core, desktop/shell-core-wasm).
+    # A pattern, which a copy of the workspace without desktop/ still loads under.
+    "desktop/shell-core*",
 ]
 
 [workspace.package]
