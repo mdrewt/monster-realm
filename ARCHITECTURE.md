@@ -2063,8 +2063,11 @@ snapshot holds the own player row it sends one `release_move`, unless a press ha
   `INTERP_FLAT_BUFFER_MS`, never decreasing, at 0.9 to 1/0.9 of wall time); `replay` runs a
   recorded list of rows, events and frames through both. A move starts at its slot or as soon
   after as the frame and the move before allow, a late one over `COMPRESS` (0.9) of its
-  duration; one implied step (`CONTINUE_TILES`) is drawn past the last known step while the row
-  is `held`, and withdrawn at walking speed when a stop, any other change event that is not
+  duration. The buffer and that share are `WATCHER_VALUES`; a clock, a watcher and the resolver
+  (`WatcherSource.values`) take others when built, and the game builds none with others: it is how
+  `just net-replay` draws a recorded night at candidate values (`docs/net-experiment.md`,
+  "Replaying a night"). One implied step (`CONTINUE_TILES`) is drawn past the last known step
+  while the row is `held`, and withdrawn at walking speed when a stop, any other change event that is not
   that step, or a contradicting row arrives. It draws remotes by default (ruling M11 in the
   movement design, made on the A/B night's figures: `docs/DECISIONS.md`, "The watcher"): the build
   flag `VITE_MR_REMOTE_WATCHER` (`render/config.ts`, on unless set to `off`) builds the resolver

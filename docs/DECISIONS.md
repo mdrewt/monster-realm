@@ -1084,7 +1084,21 @@ departed remote's walk to the door: it is then dropped at the server time. The t
 steps, 4 steps, 64 feeds) are bounds against a wrong stamp or an unbounded store, not tuned
 values.
 
-**Rules out.** A second implied tile; placing or dropping a watched remote on receipt of its zone
+**Its values.** The watcher draws with a 20 ms flat buffer and `compress` 0.9 (`WATCHER_VALUES`:
+the share of its duration a late move is drawn over, and the bounds of the render clock's rate).
+A candidate value is scored by replaying a recorded night through the watcher (`just net-replay`)
+and ranked by ruling M11; one above the night's values on walk-backs or excess stand-stills in any
+pool of links, by any amount, is refused. On both recorded nights a buffer of 80 to 160 ms is not refused
+and 40 and 60 ms are; 100 ms is the first of them on the confirmation night: the c250
+link's recoils fall to about a third or less and its overshoot share to half or less, for a
+remote that starts about 79 ms later on every link. The values stay as the nights ran them: the later start is the operator's to rule on, and a
+build with another buffer is measured by a night against `20261221T172813-adf269f2` before it
+merges. No `compress` candidate is taken from a replay: at 1 the render clock has no rate left to
+close a gap to its target with, and a replay starts a clock at each walk
+(`docs/remote-timeline.md`, "The replay and the candidate values").
+
+**Rules out.** A value of `WATCHER_VALUES` changed without the replay's ranking on a recorded
+night and a night on the build after it; a second implied tile; placing or dropping a watched remote on receipt of its zone
 change; drawing an implied step from a row that is not held, after a
 turn, off a warp tile or onto a tile that is not walkable; sampling the clock from `move_event`
 stamps; reading a wall clock or the store inside `remoteTimeline.ts`; a millisecond bound on drawn
@@ -1092,7 +1106,7 @@ motion asserted in a browser test; deleting the adaptive delay before harness sl
 reruns its rows on the watcher's build.
 
 The module's rules: `docs/remote-timeline.md` "The watcher"; its rows on a link: "The overnight
-run", "The A/B night: three renderers on the rig's rows" and "The confirmation night"; what is not measured: "Not measured"; the wiring: `ARCHITECTURE.md`
+run", "The A/B night: three renderers on the rig's rows" and "The confirmation night"; its values: "The replay and the candidate values"; what is not measured: "Not measured"; the wiring: `ARCHITECTURE.md`
 "Rendering".
 
 ## The overnight experiment's only record is a run directory outside the repository

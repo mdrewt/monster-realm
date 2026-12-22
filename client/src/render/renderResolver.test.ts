@@ -16,7 +16,7 @@ import { CONTINUE_MAX_TILES, INTERP_FLAT_BUFFER_MS } from './config';
 import { adaptiveInterpDelayMs, interpolateHistory } from './interpolation';
 import { TileMap } from './map';
 // Type-only: erased, so a missing module reds only the test that loads it.
-import type { WatcherEvent, WatcherInput, WatcherRow } from './remoteTimeline';
+import type { WatcherEvent, WatcherInput, WatcherRow, WatcherValues } from './remoteTimeline';
 import {
   type RemoteBranch,
   type RemoteWhy,
@@ -5607,5 +5607,130 @@ describe('watcher mode: a remote whose zone changes', () => {
       b.renderTimeMs + 50,
     );
     expect(b.renderTimeMs - a.renderTimeMs, 'wall speed').toBeCloseTo(10, 9);
+  });
+});
+
+describe('watcher mode: the watcher values a resolver is built with', () => {
+  const ID = 21n;
+  const DELTA = 40;
+  const OPEN = (): boolean => true;
+  type Drawn = ReturnType<RenderResolver['resolve']>[number];
+  interface Arrival {
+    readonly at: number;
+    readonly row: StoreCharacter;
+  }
+
+  const walkRow = (x: number, slot: number, written: number): StoreCharacter => ({
+    entityId: ID,
+    zoneId: 1,
+    tileX: x,
+    tileY: 0,
+    facing: 'East',
+    action: 'Walking',
+    moveStartedAtMs: BigInt(slot),
+    moveQueue: [],
+    ackedSeq: 0n,
+    writtenAtMs: BigInt(written),
+    held: true,
+  });
+
+  /** A held East walk whose rows arrive 20 ms into their slots: every step is known before its
+   *  slot at a buffer of 20 ms or 60 ms, so none starts late. */
+  const ON_TIME: readonly Arrival[] = [
+    { at: 820, row: walkRow(0, 800, 810) },
+    ...[1, 2, 3, 4, 5, 6].map((i) => {
+      const slot = 800 + 200 * i;
+      return { at: slot + 20, row: walkRow(i, slot, slot + 10) };
+    }),
+  ];
+  /** A held East walk whose second row arrives 70 ms into its slot: at the 20 ms buffer the step
+   *  slotted at 1200 starts late, at render time 1210. */
+  const LATE: readonly Arrival[] = [
+    { at: 1020, row: walkRow(0, 900, 1000) },
+    { at: 1270, row: walkRow(1, 1200, 1250) },
+  ];
+
+  /** The remote drawn every 10 ms from `from` to `to` on a steady clock: server time is wall
+   *  time and Delta 40 ms. */
+  function drawRun(
+    arrivals: readonly Arrival[],
+    values: Partial<WatcherValues> | undefined,
+    from: number,
+    to: number,
+  ): Map<number, Drawn> {
+    const store = new AuthoritativeStore(STEP_MS);
+    const source = { turnMs: 150, feed: (id: bigint) => store.feed(id) };
+    const resolver = new RenderResolver(
+      STEP_MS,
+      values === undefined ? source : { ...source, values },
+    );
+    const queue = [...arrivals].sort((a, b) => a.at - b.at);
+    const out = new Map<number, Drawn>();
+    for (let now = from; now <= to; now += 10) {
+      while (queue.length > 0 && queue[0]!.at <= now) {
+        const a = queue.shift()!;
+        store.upsertCharacter(a.row, a.at);
+      }
+      const drawn = resolver.resolve(
+        makeInput({
+          characters: [...store.characters()],
+          now,
+          walkable: OPEN,
+          timeline: { serverNowMs: now, deltaMs: DELTA },
+        }),
+      );
+      const e = drawn.find((d) => d.entityId === ID);
+      if (e !== undefined) out.set(now, e);
+    }
+    return out;
+  }
+
+  it('a resolver with bufferMs 60 draws a remote as one without values draws it 40 ms of wall time earlier [wr261204-y12.1]', () => {
+    const plain = drawRun(ON_TIME, undefined, 820, 2200);
+    const later = drawRun(ON_TIME, { bufferMs: 60 }, 820, 2200);
+    const xs = new Set<number>();
+    for (let now = 1100; now <= 2100; now += 10) {
+      const a = plain.get(now);
+      const b = later.get(now + 40);
+      expect(a, `drawn at ${now}`).toBeDefined();
+      expect(b, `drawn at ${now + 40}`).toBeDefined();
+      expect(b!.x, `x at ${now} and ${now + 40}`).toBeCloseTo(a!.x, 9);
+      expect(b!.y).toBe(a!.y);
+      expect(whyRemote(b!)?.watcher?.renderTimeMs).toBeCloseTo(
+        whyRemote(a!)?.watcher?.renderTimeMs ?? Number.NaN,
+        9,
+      );
+      xs.add(a!.x);
+    }
+    expect(xs.size, 'the comparison covers a walk').toBeGreaterThan(20);
+  });
+
+  it('a resolver with bufferMs 60 draws a walking remote 40 ms of render time behind one without values at the same frame [wr261204-y12.1]', () => {
+    const plain = drawRun(ON_TIME, undefined, 820, 1300).get(1300);
+    const later = drawRun(ON_TIME, { bufferMs: 60 }, 820, 1300).get(1300);
+    // Render time 1240 is 40 ms into the step slotted at 1200; render time 1200 is its start.
+    expect(whyRemote(plain!)?.watcher?.renderTimeMs).toBe(1240);
+    expect(whyRemote(later!)?.watcher?.renderTimeMs).toBe(1200);
+    expect(plain!.x).toBeCloseTo(1 + 40 / 200, 9);
+    expect(later!.x).toBeCloseTo(1, 9);
+  });
+
+  it('a resolver with compress 1 draws a late step over a full 200 ms step, one without values over 180 ms [wr261204-y12.1]', () => {
+    const stepOf = (values: Partial<WatcherValues> | undefined) => {
+      const e = drawRun(LATE, values, 1020, 1300).get(1300);
+      const step = whyRemote(e!)?.watcher?.knownMoves.find(
+        (m) => m.kind === 'step' && m.fromX === 0 && m.toX === 1,
+      );
+      expect(step, 'the late step').toBeDefined();
+      return { e: e!, step: step! };
+    };
+    const full = stepOf({ compress: 1 });
+    expect(full.step.startMs).toBe(1210);
+    expect(full.step.durationMs).toBeCloseTo(200, 9);
+    expect(full.e.x).toBeCloseTo(30 / 200, 9);
+    const plain = stepOf(undefined);
+    expect(plain.step.startMs).toBe(1210);
+    expect(plain.step.durationMs).toBeCloseTo(0.9 * 200, 9);
+    expect(plain.e.x).toBeCloseTo(30 / (0.9 * 200), 9);
   });
 });

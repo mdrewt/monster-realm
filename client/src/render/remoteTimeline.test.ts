@@ -15,12 +15,14 @@ import {
   type ReplayFrame,
   renderTarget,
   replay,
+  WATCHER_VALUES,
   type WatcherDraw,
   type WatcherEvent,
   type WatcherFrame,
   type WatcherInput,
   type WatcherMove,
   type WatcherRow,
+  watcherValues,
 } from './remoteTimeline';
 
 const STEP_MS = 200;
@@ -2478,5 +2480,150 @@ describe('RemoteWatcher: leaving, at the edges a mutation run found', () => {
     const placed = drawAt(w, 1310, AT_DOOR);
     expect([placed.phase, placed.x, placed.y]).toEqual(['present', DOOR.x, DOOR.y]);
     expect(drawAt(w, 1320, AT_DOOR).phase).toBe('gone');
+  });
+});
+
+// ============================================================================================
+
+/** A remote standing on (0,1), drawn at 100 and 950, then a step slotted at 900 known at 1000:
+ *  the step starts late, at render time 1000. */
+function lateStep(opts: { readonly compress?: number } = {}): {
+  readonly w: RemoteWatcher;
+  readonly step: WatcherMove;
+} {
+  const w = new RemoteWatcher({ ...OPTS, ...opts });
+  w.row(row(0, 1, { held: false, slotMs: 0 }));
+  w.draw({ renderTimeMs: 100, walkable: always });
+  w.draw({ renderTimeMs: 950, walkable: always });
+  w.row(row(1, 1, { slotMs: 900, writtenAtMs: 890 }));
+  const d = w.draw({ renderTimeMs: 1000, walkable: always });
+  return { w, step: moveIn(d, (m) => isStep(m, 0, 1), 'late step') };
+}
+
+/** The inputs of lateStep fed to replay with no buffer and Delta 0: render time = wall time. */
+const LATE_STEP_INPUTS: readonly WatcherInput[] = [
+  rowIn(row(0, 1, { held: false, slotMs: 0 })),
+  { type: 'frame', frame: { wallMs: 100, serverNowMs: 100, deltaMs: 0, walkable: always } },
+  { type: 'frame', frame: { wallMs: 950, serverNowMs: 950, deltaMs: 0, walkable: always } },
+  rowIn(row(1, 1, { slotMs: 900, writtenAtMs: 890 })),
+  { type: 'frame', frame: { wallMs: 1000, serverNowMs: 1000, deltaMs: 0, walkable: always } },
+];
+
+describe('the watcher values: the flat buffer and the compression', () => {
+  it('WATCHER_VALUES is frozen at a 20 ms buffer and compression 0.9 [wr261204-y12.1]', () => {
+    expect(WATCHER_VALUES).toEqual({ bufferMs: 20, compress: 0.9 });
+    expect(Object.isFrozen(WATCHER_VALUES)).toBe(true);
+  });
+
+  it('watcherValues applies its overrides to WATCHER_VALUES [wr261204-y12.1]', () => {
+    expect(watcherValues()).toEqual({ bufferMs: 20, compress: 0.9 });
+    expect(watcherValues({ bufferMs: 40 })).toEqual({ bufferMs: 40, compress: 0.9 });
+    expect(watcherValues({ compress: 1 })).toEqual({ bufferMs: 20, compress: 1 });
+    expect(watcherValues({ bufferMs: 0, compress: 0.5 })).toEqual({ bufferMs: 0, compress: 0.5 });
+    expect(WATCHER_VALUES).toEqual({ bufferMs: 20, compress: 0.9 });
+  });
+
+  it('watcherValues refuses a buffer that is negative or not finite and a compression outside (0, 1] with a RangeError [wr261204-y12.1]', () => {
+    for (const over of [
+      { bufferMs: -1 },
+      { bufferMs: Number.NaN },
+      { bufferMs: Number.POSITIVE_INFINITY },
+      { compress: 0 },
+      { compress: -0.5 },
+      { compress: 1.01 },
+      { compress: Number.NaN },
+    ]) {
+      expect(() => watcherValues(over), JSON.stringify(over)).toThrow(RangeError);
+    }
+    expect(() => watcherValues({ bufferMs: 0, compress: 1 })).not.toThrow();
+  });
+
+  it('a RenderClock with compress 0.8 runs at 0.8 of wall time while ahead and 1/0.8 while behind [wr261204-y12.1]', () => {
+    const ahead = new RenderClock({ stepMs: STEP_MS, compress: 0.8 });
+    ahead.advance({ wallMs: 0, serverNowMs: 10_000, deltaMs: 50 }, true);
+    const a = ahead.advance({ wallMs: 100, serverNowMs: 10_100, deltaMs: 150 }, true);
+    expect(a.targetMs).toBe(9930);
+    expect(a.renderTimeMs).toBeCloseTo(9930 + 0.8 * 100, 9);
+
+    const behind = new RenderClock({ stepMs: STEP_MS, compress: 0.8 });
+    behind.advance({ wallMs: 0, serverNowMs: 10_000, deltaMs: 50 }, true);
+    const b = behind.advance({ wallMs: 100, serverNowMs: 10_300, deltaMs: 50 }, true);
+    expect(b.targetMs).toBe(10_230);
+    expect(b.renderTimeMs).toBeCloseTo(9930 + 100 / 0.8, 9);
+  });
+
+  it('a RenderClock with compress 1 runs at wall time ahead and behind, and fast false holds wall speed at 0.8 [wr261204-y12.1]', () => {
+    const ahead = new RenderClock({ stepMs: STEP_MS, compress: 1 });
+    ahead.advance({ wallMs: 0, serverNowMs: 10_000, deltaMs: 50 }, true);
+    expect(
+      ahead.advance({ wallMs: 100, serverNowMs: 10_100, deltaMs: 150 }, true).renderTimeMs,
+    ).toBeCloseTo(9930 + 100, 9);
+
+    const behind = new RenderClock({ stepMs: STEP_MS, compress: 1 });
+    behind.advance({ wallMs: 0, serverNowMs: 10_000, deltaMs: 50 }, true);
+    expect(
+      behind.advance({ wallMs: 100, serverNowMs: 10_300, deltaMs: 50 }, true).renderTimeMs,
+    ).toBeCloseTo(9930 + 100, 9);
+
+    const held = new RenderClock({ stepMs: STEP_MS, compress: 0.8 });
+    held.advance({ wallMs: 0, serverNowMs: 10_000, deltaMs: 50 }, true);
+    expect(
+      held.advance({ wallMs: 100, serverNowMs: 10_300, deltaMs: 50 }, false).renderTimeMs,
+    ).toBeCloseTo(9930 + 100, 9);
+  });
+
+  it('a RemoteWatcher with compress 0.8 draws a late step over 160 ms [wr261204-y12.1]', () => {
+    const { w, step } = lateStep({ compress: 0.8 });
+    expect(step.startMs).toBe(1000);
+    expect(step.durationMs).toBeCloseTo(0.8 * 200, 9);
+    expect(w.draw({ renderTimeMs: 1090, walkable: always }).x).toBeCloseTo(90 / 160, 9);
+  });
+
+  it('a RemoteWatcher with compress 1 draws a late step over its full 200 ms [wr261204-y12.1]', () => {
+    const { w, step } = lateStep({ compress: 1 });
+    expect(step.startMs).toBe(1000);
+    expect(step.durationMs).toBeCloseTo(200, 9);
+    expect(w.draw({ renderTimeMs: 1090, walkable: always }).x).toBeCloseTo(90 / 200, 9);
+  });
+
+  it('a RemoteWatcher without compress draws a late step over 180 ms [wr261204-y12.1]', () => {
+    const { step } = lateStep();
+    expect(step.durationMs).toBeCloseTo(0.9 * 200, 9);
+  });
+
+  it('a RemoteWatcher with compress 0.8 draws a step known before its slot over the full 200 ms [wr261204-y12.1]', () => {
+    const { w } = lateStep({ compress: 0.8 });
+    w.draw({ renderTimeMs: 1090, walkable: always });
+    w.row(row(2, 1, { slotMs: 1200, writtenAtMs: 1100 }));
+    const d = w.draw({ renderTimeMs: 1100, walkable: always });
+    const next = moveIn(d, (m) => isStep(m, 1, 2), 'on-time step');
+    expect(next.startMs).toBe(1200);
+    expect(next.durationMs).toBe(200);
+  });
+
+  it('replay hands compress to its clock: 0.8 of wall time while ahead [wr261204-y12.1]', () => {
+    const inputs: WatcherInput[] = [
+      rowIn(row(0, 1, { held: false })),
+      { type: 'frame', frame: { wallMs: 0, serverNowMs: 10_000, deltaMs: 50, walkable: always } },
+      {
+        type: 'frame',
+        frame: { wallMs: 100, serverNowMs: 10_100, deltaMs: 150, walkable: always },
+      },
+    ];
+    const slow = replay({ ...OPTS, compress: 0.8 }, inputs);
+    expect(last(slow).why.renderTimeMs).toBeCloseTo(9930 + 0.8 * 100, 9);
+    expect(last(replay(OPTS, inputs)).why.renderTimeMs).toBeCloseTo(9930 + 0.9 * 100, 9);
+  });
+
+  it('replay hands compress to its watcher: a late step over 200 ms at 1, 160 ms at 0.8, 180 ms without [wr261204-y12.1]', () => {
+    const durationAt = (compress?: number): number | null => {
+      const opts =
+        compress === undefined ? { ...OPTS, bufferMs: 0 } : { ...OPTS, bufferMs: 0, compress };
+      const d = last(replay(opts, LATE_STEP_INPUTS));
+      return moveIn(d, (m) => isStep(m, 0, 1), 'late step').durationMs;
+    };
+    expect(durationAt(1)).toBeCloseTo(200, 9);
+    expect(durationAt(0.8)).toBeCloseTo(160, 9);
+    expect(durationAt()).toBeCloseTo(180, 9);
   });
 });

@@ -9,7 +9,8 @@
 //
 // - Schedule. A known move starts at the latest of its slot, the end of the move before it and
 //   the render time of the frame that first draws after it became known, so no move begins
-//   part-way along its tile. A move that starts late is drawn over COMPRESS of its duration.
+//   part-way along its tile. A move that starts late is drawn over the watcher's `compress` share
+//   of its duration (COMPRESS unless the watcher is built with another).
 // - Continuation. While the row is `held` and the last known move is a step in the faced
 //   direction, one implied step is drawn past it at cadence: onto a walkable tile only, never off
 //   a warp tile or a stop bound, never a second one, and not again after one was withdrawn until
@@ -30,7 +31,11 @@
 //   known moves end on one, and LEAVE_WAIT_MAX_STEPS steps after the leave at the latest.
 //
 // `RenderClock` is the render time: the server's present less Delta and a flat buffer, never
-// decreasing, moved toward that target at 0.9 to 1/0.9 of wall time.
+// decreasing, moved toward that target at `compress` to 1/`compress` of wall time.
+//
+// The flat buffer and `compress` are the watcher's values (`WATCHER_VALUES`); a clock, a watcher
+// and the resolver take others when built, which is how a recorded night is replayed at
+// candidate values (scripts/net-experiment/replay.mjs).
 
 import type { WasmDirection } from '../convert/convert';
 import { FACING_STEP, type MoveEventKind } from '../net/store';
@@ -38,6 +43,31 @@ import { INTERP_FLAT_BUFFER_MS, REMOTE_SNAP_TILES } from './config';
 
 /** A move that starts late is drawn over this share of its duration. */
 export const COMPRESS = 0.9;
+
+/** The values a clock and a watcher draw by: the flat buffer the render time stays behind the
+ *  server's present less Delta, in ms, and the share of its duration a late move is drawn over. */
+export interface WatcherValues {
+  readonly bufferMs: number;
+  readonly compress: number;
+}
+
+/** The values the client draws remotes with. */
+export const WATCHER_VALUES: WatcherValues = Object.freeze({
+  bufferMs: INTERP_FLAT_BUFFER_MS,
+  compress: COMPRESS,
+});
+
+/** `WATCHER_VALUES` with `over` applied. A buffer below 0 or not finite, or a `compress` outside
+ *  (0, 1], is a RangeError. */
+export function watcherValues(over: Partial<WatcherValues> = {}): WatcherValues {
+  const bufferMs = over.bufferMs ?? WATCHER_VALUES.bufferMs;
+  const compress = over.compress ?? WATCHER_VALUES.compress;
+  if (!Number.isFinite(bufferMs) || bufferMs < 0)
+    throw new RangeError(`bufferMs ${bufferMs}: a finite number of ms, 0 or more`);
+  if (!Number.isFinite(compress) || compress <= 0 || compress > 1)
+    throw new RangeError(`compress ${compress}: a number above 0, at most 1`);
+  return { bufferMs, compress };
+}
 /** Implied tiles drawn past the newest known move. The watcher draws exactly one implied step:
  *  its schedule, its confirmation and its withdrawal are written for one tile. */
 export const CONTINUE_TILES = 1;
@@ -83,16 +113,18 @@ export interface ClockFrame {
 export class RenderClock {
   readonly #stepMs: number;
   readonly #bufferMs: number;
+  readonly #compress: number;
   #t: number | undefined;
   #wallMs = 0;
 
-  constructor(opts: { readonly stepMs: number; readonly bufferMs?: number }) {
+  constructor(opts: { readonly stepMs: number } & Partial<WatcherValues>) {
     this.#stepMs = opts.stepMs;
-    this.#bufferMs = opts.bufferMs ?? INTERP_FLAT_BUFFER_MS;
+    this.#bufferMs = opts.bufferMs ?? WATCHER_VALUES.bufferMs;
+    this.#compress = opts.compress ?? WATCHER_VALUES.compress;
   }
 
-  /** Advance to a frame. The render time never decreases: it runs at 0.9 of wall time while
-   *  ahead of its target and at 1/0.9 while behind, never crossing it; `fast` false holds the
+  /** Advance to a frame. The render time never decreases: it runs at `compress` of wall time while
+   *  ahead of its target and at 1/`compress` while behind, never crossing it; `fast` false holds the
    *  upper rate at wall speed (a compressed move is on screen, and the two speed-ups never
    *  stack). A target more than a step ahead is taken at once. */
   advance(
@@ -107,8 +139,8 @@ export class RenderClock {
       const dw = Math.max(0, frame.wallMs - this.#wallMs);
       if (targetMs - (before + dw) > this.#stepMs) this.#t = targetMs;
       else {
-        const upper = before + (fast ? dw / COMPRESS : dw);
-        this.#t = Math.min(Math.max(targetMs, before + COMPRESS * dw), upper);
+        const upper = before + (fast ? dw / this.#compress : dw);
+        this.#t = Math.min(Math.max(targetMs, before + this.#compress * dw), upper);
       }
     }
     this.#wallMs = frame.wallMs;
@@ -254,6 +286,7 @@ function endOf(m: Move): number {
 export class RemoteWatcher {
   readonly #stepMs: number;
   readonly #turnMs: number;
+  readonly #compress: number;
   /** The newest row; undefined before the first. */
   #row: WatcherRow | undefined;
   #eventFromSlotMs: number | null = null;
@@ -301,9 +334,12 @@ export class RemoteWatcher {
     readonly turnMs: number;
     /** Draw nothing before the first row takes effect (`arrivalMs`). */
     readonly entering?: boolean;
+    /** The share of its duration a late move is drawn over (`WATCHER_VALUES.compress`). */
+    readonly compress?: number;
   }) {
     this.#stepMs = opts.stepMs;
     this.#turnMs = opts.turnMs;
+    this.#compress = opts.compress ?? WATCHER_VALUES.compress;
     this.#entering = opts.entering === true;
   }
 
@@ -709,7 +745,7 @@ export class RemoteWatcher {
         const startMs = Math.max(m.slotMs, prevEnd, t);
         const late = m.kind !== 'withdraw' && startMs > m.slotMs;
         m.startMs = startMs;
-        m.durationMs = late ? COMPRESS * m.nominalMs : m.nominalMs;
+        m.durationMs = late ? this.#compress * m.nominalMs : m.nominalMs;
         m.compressed = late;
         if (m.kind === 'withdraw') m.slotMs = startMs;
       }
@@ -800,9 +836,8 @@ export function replay(
   opts: {
     readonly stepMs: number;
     readonly turnMs: number;
-    readonly bufferMs?: number;
     readonly entering?: boolean;
-  },
+  } & Partial<WatcherValues>,
   inputs: readonly ReplayInput[],
 ): (WatcherDraw & { readonly targetMs: number })[] {
   const clock = new RenderClock(opts);
