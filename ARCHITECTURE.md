@@ -1873,8 +1873,9 @@ hold no state: one named method of one storage area, bound to it; the keys one s
 holds, listed without reading a value; random bytes from the host's
 `crypto`, or none (no other source is tried); a lowercase hex encoder; and a target's storage
 key, `<prefix>|<uri>|<db>` with the URI and the database percent-encoded. Each of the three
-modules keeps its own key prefix, its own `try` around every storage call, and its own answer
-when the host fails: an anonymous connect, no claim code, a transient sign-in error.
+modules keeps its own key prefix, its own `try` around every storage call (the key listing
+excepted: `storageKeys` answers no list when any read throws), and its own answer when the host
+fails: an anonymous connect, no claim code, a transient sign-in error.
 
 A server that admits only players who own the game refuses `join_game` with
 `ownership required`. `connect` sends no `join_game` from an anonymous connection once

@@ -4,8 +4,9 @@
 // global) and each fails in its own direction: an anonymous connect, no claim code, a transient
 // sign-in error. What they have in common is here because it carries none of that. Every
 // function below holds no state, imports nothing, reaches no ambient host surface (the host is
-// a parameter), and answers a bound method, bytes, a string or nothing. The `try` around a
-// storage call and the answer on failure stay with each caller.
+// a parameter), and answers a bound method, a list of keys, bytes, a string or nothing. The `try`
+// around a storage call and the answer on failure stay with each caller, except for the key
+// listing: `storageKeys` answers no list when any read throws.
 
 /**
  * The `name` method of the host's storage `area`, bound to that area, or `undefined` when the
