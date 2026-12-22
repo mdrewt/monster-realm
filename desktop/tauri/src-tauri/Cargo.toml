@@ -1,0 +1,42 @@
+# The Tauri desktop app (docs/refactors/desktop-shells.md). A Cargo workspace of its own, which the
+# root workspace excludes: it links the system webview's libraries, which `just ci` must not need.
+# Its lock file is audited beside the root one.
+[package]
+name = "monster-realm-desktop"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "Monster Realm's desktop app: the web client in the system's webview."
+
+[workspace]
+
+[lib]
+name = "monster_realm_desktop"
+
+[build-dependencies]
+tauri-build = "=2.8.1"
+# The bundle-name check: a file the schemes could never serve stops the build.
+shell-core = { path = "../../shell-core" }
+
+[dependencies]
+tauri = "=2.13.1"
+# Every rule the app enforces in its own process.
+shell-core = { path = "../../shell-core" }
+serde = { version = "1", features = ["derive"] }
+# The system browser, for the bridge's `openExternal`.
+open = "=5.4.5"
+# The save dialog, for the bridge's `saveFile`.
+rfd = { version = "=0.18.0", default-features = false, features = ["gtk3"] }
+
+# What Tauri's builder does not reach on WebKitGTK: the view's settings and signals.
+[target.'cfg(target_os = "linux")'.dependencies]
+webkit2gtk = { version = "=3.1.0", features = ["v2_40"] }
+gtk = "=0.19.0"
+
+[dev-dependencies]
+serde_json = "1"
+proptest = "1"
+
+[profile.release]
+overflow-checks = true

@@ -3,9 +3,13 @@
 // a check.
 
 import { electronDriver } from './electronDriver';
+import { tauriDriver } from './tauriDriver';
 
-/** A window by the page it holds: the launcher (`mr-shell://app/…`) or the game (`mr://app/…`). */
+/** A window by the page it holds: the launcher or the game. */
 export type WindowKind = 'launcher' | 'game';
+
+/** A shell the spec runs under. */
+export type ShellName = 'electron' | 'tauri';
 
 export interface ShellWindow {
   /** Evaluate a JavaScript expression (it may be a promise) in the page and answer its value
@@ -36,6 +40,10 @@ export interface ShellApp {
 }
 
 export interface ShellDriver {
+  /** Which shell this driver starts. */
+  readonly shell: ShellName;
+  /** The origin of each window's page under this shell on this system. */
+  readonly origins: Readonly<Record<WindowKind, string>>;
   /** Start the app over `userDataDir`. */
   start(userDataDir: string): Promise<ShellApp>;
 }
@@ -44,5 +52,6 @@ export interface ShellDriver {
 export function shellDriver(): ShellDriver {
   const shell = process.env.MR_SHELL ?? 'electron';
   if (shell === 'electron') return electronDriver();
+  if (shell === 'tauri') return tauriDriver();
   throw new Error(`no desktop e2e driver for the shell ${JSON.stringify(shell)}`);
 }

@@ -10,7 +10,10 @@ import type { ShellApp, ShellDriver, ShellWindow, WindowKind } from './driver';
 
 const MAIN = fileURLToPath(new URL('../electron/dist/main.cjs', import.meta.url));
 
-const PREFIX: Record<WindowKind, string> = { launcher: 'mr-shell://app/', game: 'mr://app/' };
+const ORIGINS: Readonly<Record<WindowKind, string>> = {
+  launcher: 'mr-shell://app',
+  game: 'mr://app',
+};
 
 function shellWindow(page: Page): ShellWindow {
   return {
@@ -42,7 +45,7 @@ function shellApp(app: ElectronApplication, downloadDirs: readonly string[]): Sh
     });
   });
   const pages = (kind: WindowKind): Page[] =>
-    app.windows().filter((page) => !page.isClosed() && page.url().startsWith(PREFIX[kind]));
+    app.windows().filter((page) => !page.isClosed() && page.url().startsWith(`${ORIGINS[kind]}/`));
   return {
     downloadDirs,
     window: async (kind, timeoutMs = 30_000) => {
@@ -88,6 +91,8 @@ function shellApp(app: ElectronApplication, downloadDirs: readonly string[]): Sh
 
 export function electronDriver(): ShellDriver {
   return {
+    shell: 'electron',
+    origins: ORIGINS,
     start: async (userDataDir) => {
       const app = await _electron.launch({ args: [MAIN, `--user-data-dir=${userDataDir}`] });
       // A directory of the run's own, so a download that got through would be seen and the
