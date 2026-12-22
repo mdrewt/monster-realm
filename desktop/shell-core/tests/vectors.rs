@@ -3,6 +3,10 @@
 
 use serde_json::Value;
 use shell_core::{
+    answer_request, bundle_file_refusal, document_script, external_open_allowed, Site,
+    OPEN_EXTERNAL_GAP_MS,
+};
+use shell_core::{
     content_security_policy, content_type, external_allowed, launcher_policy, permissions_policy,
     private_document, saved_file_refusal, served_file, world_origin,
 };
@@ -187,4 +191,108 @@ fn lpw_11_2_permissions_policy_denies_device_features() {
             "{spared} must stay allowed: {policy:?}"
         );
     }
+}
+
+/// A field that is JSON null or a string; anything else is a malformed case.
+fn nullable_text<'a>(value: &'a Value, key: &str) -> Result<Option<&'a str>, String> {
+    match &value[key] {
+        Value::Null => Ok(None),
+        Value::String(s) => Ok(Some(s.as_str())),
+        other => Err(format!("malformed {key} {other}")),
+    }
+}
+
+/// The document script is the fixed wrapper around the escaped JSON string literal, byte for byte.
+#[test]
+fn lpw_45_1_document_script_vectors() {
+    check_all(include_str!("../vectors/document_script.json"), |case| {
+        compare(
+            text(case, "expect")?,
+            document_script(text(case, "json")?).as_str(),
+        )
+    });
+}
+
+/// A scheme answers only a GET on its own scheme and host with a listed file, and every answer
+/// carries the policy headers in order, plus the file's type when it is served.
+#[test]
+fn lpw_45_1_answer_request_vectors() {
+    check_all(include_str!("../vectors/answer_request.json"), |case| {
+        let files = case["files"]
+            .as_array()
+            .ok_or("the case has no files")?
+            .iter()
+            .map(|f| f.as_str().ok_or("a file name is not text"))
+            .collect::<Result<Vec<&str>, _>>()?;
+        let site = Site {
+            scheme: text(case, "scheme")?,
+            host: text(case, "host")?,
+            files: files.as_slice(),
+            policy: nullable_text(case, "policy")?,
+        };
+        let answer = answer_request(text(case, "method")?, text(case, "url")?, &site);
+        let expect = &case["expect"];
+        let status = expect["status"]
+            .as_u64()
+            .and_then(|s| u16::try_from(s).ok())
+            .ok_or_else(|| format!("malformed status {}", expect["status"]))?;
+        let csp = expect["csp"].as_str().ok_or("the case has no csp")?;
+        compare(status, answer.status).map_err(|why| format!("status: {why}"))?;
+        let served = match answer.file {
+            None => None,
+            Some(i) => Some(
+                files
+                    .get(i)
+                    .copied()
+                    .ok_or_else(|| format!("file index {i} is outside {files:?}"))?,
+            ),
+        };
+        compare(nullable_text(expect, "file")?, served).map_err(|why| format!("file: {why}"))?;
+        let mut headers: Vec<(&'static str, String)> = vec![
+            ("Content-Security-Policy", csp.to_owned()),
+            ("X-Content-Type-Options", "nosniff".to_owned()),
+            ("Permissions-Policy", permissions_policy().to_owned()),
+        ];
+        if let Some(content_type) = nullable_text(expect, "content_type")? {
+            headers.push(("Content-Type", content_type.to_owned()));
+        }
+        compare(headers, answer.headers.clone()).map_err(|why| format!("headers: {why}"))
+    });
+}
+
+/// openExternal hands over only an allow-listed address, and none within a second of the last.
+#[test]
+fn lpw_45_1_external_open_vectors() {
+    check_all(include_str!("../vectors/external_open.json"), |case| {
+        let since_last_ms = match &case["since_last_ms"] {
+            Value::Null => None,
+            other => Some(
+                other
+                    .as_u64()
+                    .ok_or_else(|| format!("malformed since_last_ms {other}"))?,
+            ),
+        };
+        let expected = case["expect"].as_bool().ok_or("malformed expect")?;
+        compare(
+            expected,
+            external_open_allowed(text(case, "url")?, since_last_ms),
+        )
+    });
+}
+
+/// The gap between two handed-over addresses is the Electron shell's one second.
+#[test]
+fn lpw_45_1_open_external_gap_is_one_second() {
+    assert_eq!(OPEN_EXTERNAL_GAP_MS, 1000);
+}
+
+/// A bundle file stops the shell when its name is outside the served charset, then when it has no type.
+#[test]
+fn lpw_45_1_bundle_file_vectors() {
+    check_all(include_str!("../vectors/bundle_file.json"), |case| {
+        compare(
+            optional_text(case)?,
+            bundle_file_refusal(text(case, "file")?).map(|r| r.reason()),
+        )
+    });
 }

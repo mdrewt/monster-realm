@@ -1,0 +1,18 @@
+[
+  { "name": "the store page, none opened yet", "url": "https://store.steampowered.com/", "since_last_ms": null, "expect": true },
+  { "name": "the store page, one opened just now", "url": "https://store.steampowered.com/", "since_last_ms": 0, "expect": false },
+  { "name": "the store page, 999 ms after the last", "url": "https://store.steampowered.com/", "since_last_ms": 999, "expect": false },
+  { "name": "the store page, 1000 ms after the last", "url": "https://store.steampowered.com/", "since_last_ms": 1000, "expect": true },
+  { "name": "the store page, 1001 ms after the last", "url": "https://store.steampowered.com/", "since_last_ms": 1001, "expect": true },
+  { "name": "the store page, the largest safe integer after the last", "url": "https://store.steampowered.com/", "since_last_ms": 9007199254740991, "expect": true },
+  { "name": "the store page, u64 max after the last", "url": "https://store.steampowered.com/", "since_last_ms": 18446744073709551615, "expect": true },
+  { "name": "an off-list address, none opened yet", "url": "https://evil.example/", "since_last_ms": null, "expect": false },
+  { "name": "an off-list address, one opened just now", "url": "https://evil.example/", "since_last_ms": 0, "expect": false },
+  { "name": "an off-list address, 999 ms after the last", "url": "https://evil.example/", "since_last_ms": 999, "expect": false },
+  { "name": "an off-list address, 1000 ms after the last", "url": "https://evil.example/", "since_last_ms": 1000, "expect": false },
+  { "name": "an off-list address, 1001 ms after the last", "url": "https://evil.example/", "since_last_ms": 1001, "expect": false },
+  { "name": "an off-list address, u64 max after the last", "url": "https://evil.example/", "since_last_ms": 18446744073709551615, "expect": false },
+  { "name": "the store page without its slash, none opened yet", "url": "https://store.steampowered.com", "since_last_ms": null, "expect": false },
+  { "name": "the store page without its slash, 1000 ms after the last", "url": "https://store.steampowered.com", "since_last_ms": 1000, "expect": false },
+  { "name": "empty, none opened yet", "url": "", "since_last_ms": null, "expect": false }
+]
