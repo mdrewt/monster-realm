@@ -29,7 +29,7 @@ import type { SessionState } from '../ui/sessionModel';
 import { subscriptionErrorMessage } from '../ui/statusModel';
 import {
   createAuthTokenGate,
-  forgetDeviceToken,
+  forgetDeviceTokens,
   tokenPersistenceFor,
   wasEverAuthenticated,
   writeAuthKind,
@@ -317,9 +317,9 @@ export function connect(opts: ConnectionOptions): Connection {
   const tokenPersistence = tokenPersistenceFor(opts.targetKind, opts.desktop === true);
   // A single-player world or a friends server: it checks the player's account itself.
   const isWorld = opts.targetKind === 'local' || opts.targetKind === 'private';
-  // A browser keeps such a world's token per tab, and a token a page left on the device goes
-  // before any build could supply it.
-  if (isWorld && tokenPersistence === 'tab') forgetDeviceToken(globalThis, opts.uri, opts.db);
+  // A browser keeps such a world's token per tab, and every token a page left on the device
+  // (this world's or another's) goes before any build could supply it.
+  if (isWorld && tokenPersistence === 'tab') forgetDeviceTokens(globalThis);
   const auth = createAuthTokenGate(opts.uri, opts.db, globalThis, tokenPersistence);
   const world = isWorld ? opts.world : undefined;
   // Whether this page has already run a first contact nobody asked for. One can cost the

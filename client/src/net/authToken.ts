@@ -28,7 +28,7 @@
 // A non-auth failure (an unreachable or flaky host) never advances the counter at all, so
 // an outage can never cost the player their identity.
 
-import { storageMethod, targetKey } from './hostAccess';
+import { storageKeys, storageMethod, targetKey } from './hostAccess';
 import type { TargetKind } from './shellDocument';
 
 /**
@@ -141,21 +141,25 @@ export function tokenPersistenceFor(kind: TargetKind, desktop: boolean): TokenPe
 }
 
 /**
- * Remove this target's reconnect token from the origin's `localStorage`, where a page that kept
- * it on the device left it. It removes that one key and nothing else, never reads the token, and
- * returns quietly when the area is blocked or missing.
+ * Remove every reconnect token from the origin's `localStorage`: each key under `KEY_PREFIX|`,
+ * whatever target it names (another world on this origin, another spelling of this uri), where a
+ * page that kept tokens on the device left them. It removes no other key (the kind marker's
+ * `mr.authKind.v1` prefix included), never reads a value, and returns quietly when the area is
+ * blocked or missing. A key whose removal throws does not stop the rest.
  */
-export function forgetDeviceToken(
-  host: TokenStorageHost | undefined,
-  uri: string,
-  db: string,
-): void {
+export function forgetDeviceTokens(host: TokenStorageHost | undefined): void {
+  const keys = storageKeys(host, 'localStorage');
+  if (keys === undefined) return;
+  const tokenKeys = keys.filter((k) => k.startsWith(`${KEY_PREFIX}|`));
+  if (tokenKeys.length === 0) return;
   const removeItem = storageMethod(host, 'localStorage', 'removeItem');
   if (removeItem === undefined) return;
-  try {
-    removeItem(storageKey(uri, db));
-  } catch {
-    // A blocked area holds nothing this page could have read either.
+  for (const k of tokenKeys) {
+    try {
+      removeItem(k);
+    } catch {
+      // A blocked area holds nothing this page could have read either.
+    }
   }
 }
 
