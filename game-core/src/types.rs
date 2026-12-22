@@ -116,6 +116,9 @@ pub enum MoveEventKind {
     StopWarp,
     /// A step started a wild battle.
     StopEncounter,
+    /// The character left its zone other than through a door: it was relocated into another
+    /// zone, or its row was removed.
+    Leave,
 }
 
 /// What kind of wild encounter a map tile can start: the encounter column of the

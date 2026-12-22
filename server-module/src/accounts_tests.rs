@@ -5556,6 +5556,10 @@ mod acct_nh {
             "scheduled_id",
             |r| r.scheduled_id,
         );
+        // A departure from the game publishes a leave.
+        let _ = fx
+            .table_keyed::<crate::schema::MoveEvent, u32>("move_event", "zone_id", |r| r.zone_id)
+            .writable();
         // `player_handle`: the owner key draws `discriminator` from the table's
         // sequence (the host models one u64 sequence per table; the u32 column
         // goes through the cast closures), and the `discriminator` index is

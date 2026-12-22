@@ -2032,7 +2032,7 @@ fn a_procedures_verdict_holds_every_classified_table_its_body_reaches_lpw23_9() 
 /// - `ranking::move_profile`: `profile`; `refresh_leaderboard_top`: `leaderboard_top`.
 /// - `schema::rekey_formation`: `player_formation`.
 /// - `movement::move_position`: `character`, `move_intent`, `player`; `save_last_position`:
-///   `last_position`.
+///   `last_position`; `publish_leave`: `move_event`.
 /// - `movement::rekey_encounter_budget`: `encounter_budget`.
 /// - `onboarding::rekey_handle`: `player_handle`.
 /// - `privacy::purge_export_bundles`: `export_bundle`; `ensure_export_bundle_reaper` ->
@@ -2115,6 +2115,7 @@ fn the_real_crates_procedures_and_their_writes_are_pinned_lpw23_9() {
         "player_formation",
         "character",
         "move_intent",
+        "move_event",
         "last_position",
         "encounter_budget",
         "player_handle",

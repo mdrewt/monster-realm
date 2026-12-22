@@ -303,6 +303,8 @@ fn publish_event(ctx: &ReducerContext, event: Option<MoveEvent>) {
     }
 }
 
+pub(crate) fn publish_leave(_ctx: &ReducerContext, _entity_id: u64) {}
+
 /// The columns of `intent` that decide what it publishes (`game_core::move_event`).
 fn ledger_of(intent: &MoveIntent) -> EventLedger {
     EventLedger {

@@ -13,6 +13,7 @@ import {
   RemoteWatcher,
   RenderClock,
   type ReplayFrame,
+  type ReplayInput,
   renderTarget,
   replay,
   WATCHER_VALUES,
@@ -2480,6 +2481,318 @@ describe('RemoteWatcher: leaving, at the edges a mutation run found', () => {
     const placed = drawAt(w, 1310, AT_DOOR);
     expect([placed.phase, placed.x, placed.y]).toEqual(['present', DOOR.x, DOOR.y]);
     expect(drawAt(w, 1320, AT_DOOR).phase).toBe('gone');
+  });
+});
+
+// ============================================================================================
+// The server's leave event: a `Leave` move event of the zone left, dated by its `fromSlotMs`.
+
+/** The leave event of a remote on (2,1), dated `atMs` (accepted 100 ms before unless `o` says). */
+const leaveAt = (atMs: number, o: Partial<WatcherEvent> = {}): WatcherEvent =>
+  ev('Leave', 2, 1, atMs, o);
+
+/** A replayed frame at wall time `ms`: server time equals wall time, Delta 0. */
+const wallFrame = (ms: number): WatcherInput => ({
+  type: 'frame',
+  frame: { wallMs: ms, serverNowMs: ms, deltaMs: 0, walkable: always },
+});
+
+/** Draws `w` at 60 Hz from `fromMs`: on (2,1) on every frame short of `goneAt`, gone from it. */
+function expectOnTileUntil(w: RemoteWatcher, fromMs: number, goneAt: number): void {
+  for (const f of drawFrames(w, fromMs, goneAt - 0.5, AT_DOOR)) {
+    expect([f.d.phase, f.d.x, f.d.y], `at ${f.t}`).toEqual(['present', 2, 1]);
+  }
+  expect(drawAt(w, goneAt, AT_DOOR).phase, `at ${goneAt}`).toBe('gone');
+  expect(drawAt(w, goneAt + 1000, AT_DOOR).phase, `after ${goneAt}`).toBe('gone');
+}
+
+describe('RemoteWatcher: the leave event', () => {
+  it.each([
+    ['accepted before its date', 1300],
+    ['accepted after its date', 1500],
+  ] as const)('a Leave (%s) received mid-step is drawn on receipt and until the render time reaches its fromSlotMs, and gone from the first frame at or after it [wr261204-y13.2]', (_name, acceptedAtMs) => {
+    const w = walkerToDoor();
+    expect(drawAt(w, 1250, AT_DOOR).x).toBeCloseTo(1.25, 9);
+    w.event(leaveAt(1350, { acceptedAtMs }));
+    expect(w.left()).toBe(true);
+    const onReceipt = drawAt(w, 1250, AT_DOOR);
+    expect([onReceipt.phase, onReceipt.y]).toEqual(['present', 1]);
+    expect(onReceipt.x).toBeCloseTo(1.25, 9);
+    for (const f of drawFrames(w, 1260, 1349.5, AT_DOOR)) {
+      expect(f.d.phase, `present at ${f.t}`).toBe('present');
+      expect(f.d.x, `x at ${f.t}`).toBeCloseTo(1 + (f.t - 1200) / 200, 9);
+    }
+    const gone = drawAt(w, 1350, AT_DOOR);
+    expect([gone.phase, gone.moving]).toEqual(['gone', false]);
+    for (const t of [1400, 2000, 5000]) expect(drawAt(w, t, AT_DOOR).phase, `at ${t}`).toBe('gone');
+  });
+
+  it.each<[string, (w: RemoteWatcher) => void, number]>([
+    [
+      'dated earlier',
+      (w) => {
+        w.leave(1500);
+        drawAt(w, 1260, AT_DOOR);
+        w.event(leaveAt(1400));
+      },
+      1400,
+    ],
+    [
+      'dated later',
+      (w) => {
+        w.leave(1300);
+        drawAt(w, 1260, AT_DOOR);
+        w.event(leaveAt(1600));
+      },
+      1600,
+    ],
+  ])('a delete-only departure, a frame, then a Leave %s: gone at the Leave`s date [wr261204-y13.2]', (_name, inputs, goneAt) => {
+    const w = standingOffDoor();
+    inputs(w);
+    expectOnTileUntil(w, 1270, goneAt);
+  });
+
+  it.each<[string, (w: RemoteWatcher) => void, number]>([
+    [
+      'an other-zone row dated 1500, then a Leave dated 1400',
+      (w) => {
+        w.row(otherZoneRow(1500));
+        w.event(leaveAt(1400));
+      },
+      1400,
+    ],
+    [
+      'an other-zone row dated 1300, a frame, then a Leave dated 1600',
+      (w) => {
+        w.row(otherZoneRow(1300));
+        drawAt(w, 1260, AT_DOOR);
+        w.event(leaveAt(1600));
+      },
+      1600,
+    ],
+    [
+      'a Leave dated 1400, then an other-zone row dated 1500',
+      (w) => {
+        w.event(leaveAt(1400));
+        w.row(otherZoneRow(1500));
+      },
+      1400,
+    ],
+    [
+      'a Leave dated 1600, then an other-zone row dated 1300',
+      (w) => {
+        w.event(leaveAt(1600));
+        w.row(otherZoneRow(1300));
+      },
+      1600,
+    ],
+  ])('a row of another zone and a Leave (%s): gone at the Leave`s date [wr261204-y13.2]', (_name, inputs, goneAt) => {
+    const w = standingOffDoor();
+    inputs(w);
+    expectOnTileUntil(w, 1270, goneAt);
+  });
+
+  it.each<[string, (w: RemoteWatcher) => void]>([
+    [
+      'the door row first',
+      (w) => {
+        w.row(warpRow());
+        w.event(leaveAt(1500));
+      },
+    ],
+    [
+      'the Leave first',
+      (w) => {
+        w.event(leaveAt(1500));
+        w.row(warpRow());
+      },
+    ],
+  ])('a door row and a Leave before the next frame (%s): no door step is drawn and the remote is gone at the Leave`s date [wr261204-y13.2]', (_name, inputs) => {
+    const control = walkerToDoor();
+    drawAt(control, 1300, AT_DOOR);
+    control.row(warpRow());
+    drawAt(control, 1310, AT_DOOR);
+    const stepping = drawAt(control, 1500, AT_DOOR);
+    expect(stepping.x, 'control: the door step is drawn').toBeCloseTo(2.5, 9);
+
+    const w = walkerToDoor();
+    expect(drawAt(w, 1300, AT_DOOR).x).toBeCloseTo(1.5, 9);
+    inputs(w);
+    for (const f of drawFrames(w, 1310, 1499.5, AT_DOOR)) {
+      expect(f.d.phase, `present at ${f.t}`).toBe('present');
+      expect(f.d.x, `short of the warp tile at ${f.t}`).toBeLessThanOrEqual(2 + EPS);
+      expect(
+        f.d.why.knownMoves.some((m) => m.toX === DOOR.x),
+        `no step onto the warp tile at ${f.t}`,
+      ).toBe(false);
+    }
+    expect(drawAt(w, 1500, AT_DOOR).phase).toBe('gone');
+  });
+
+  it.each([
+    ['dated earlier', 1300],
+    ['dated later', 1600],
+  ] as const)('a leave(atMs) %s that arrives after a Leave does not change the Leave`s date [wr261204-y13.2]', (_name, atMs) => {
+    const w = standingOffDoor();
+    w.event(leaveAt(1400));
+    drawAt(w, 1260, AT_DOOR);
+    w.leave(atMs);
+    expectOnTileUntil(w, 1270, 1400);
+  });
+
+  const EVENT: ReplayInput = evIn(leaveAt(1500));
+  const DELETE: ReplayInput = { type: 'leave', atMs: 1300 };
+  const OTHER_ROW: ReplayInput = rowIn(otherZoneRow(1700));
+  it.each<[string, readonly ReplayInput[]]>([
+    ['the Leave, the delete, the row', [EVENT, DELETE, OTHER_ROW]],
+    ['the Leave, the row, the delete', [EVENT, OTHER_ROW, DELETE]],
+    ['the delete, the Leave, the row', [DELETE, EVENT, OTHER_ROW]],
+    ['the delete, the row, the Leave', [DELETE, OTHER_ROW, EVENT]],
+    ['the row, the Leave, the delete', [OTHER_ROW, EVENT, DELETE]],
+    ['the row, the delete, the Leave', [OTHER_ROW, DELETE, EVENT]],
+  ])('replayed with %s between two frames: drawn on its tile until the Leave`s date, gone from it [wr261204-y13.2]', (_name, departure) => {
+    const out = replay({ ...OPTS, bufferMs: 0 }, [
+      rowIn(row(2, 1, { held: false })),
+      wallFrame(1000),
+      wallFrame(1100),
+      ...departure,
+      ...[1200, 1300, 1400, 1450, 1500, 1600, 1800].map(wallFrame),
+    ]);
+    expect(out.map((d) => d.phase)).toEqual([
+      'present',
+      'present',
+      'present',
+      'present',
+      'present',
+      'present',
+      'gone',
+      'gone',
+      'gone',
+    ]);
+    for (const d of out) expect([d.x, d.y], `at ${d.why.renderTimeMs}`).toEqual([2, 1]);
+  });
+
+  it('with no Leave (a lost event, an older server), leave(atMs) alone dates the departure: drawn until its date, gone from it [wr261204-y13.2]', () => {
+    const w = standingOffDoor();
+    w.leave(1450);
+    expectOnTileUntil(w, 1260, 1450);
+  });
+
+  it('a Leave before the first row is ignored: left() stays false and the remote is drawn after its first row [wr261204-y13.2]', () => {
+    const w = new RemoteWatcher(OPTS);
+    w.event(leaveAt(100));
+    expect(w.left()).toBe(false);
+    w.row(row(4, 1, { held: false, slotMs: 0, writtenAtMs: 0 }));
+    expect(w.left()).toBe(false);
+    const d = drawAt(w, 200);
+    expect([d.phase, d.x, d.y]).toEqual(['present', 4, 1]);
+    expect(drawAt(w, 5000).phase).toBe('present');
+  });
+
+  it('a Leave from a tile far from the known one places nothing, adds no move and keeps held: drawn as leave(atMs) of the same date draws it [wr261204-y13.2]', () => {
+    const seen = (d: WatcherDraw): unknown[] => [
+      d.phase,
+      d.x,
+      d.y,
+      d.facing,
+      d.moving,
+      d.why.branch,
+      d.why.knownMoves,
+      d.why.impliedTile,
+      d.why.held,
+      d.why.heldSetBy,
+    ];
+    const control = walkerToDoor(true);
+    const w = walkerToDoor(true);
+    drawAt(control, 1300, AT_DOOR);
+    drawAt(w, 1300, AT_DOOR);
+    control.leave(1500);
+    w.event(leaveAt(1500, { fromX: 9, fromY: 9 }));
+    for (const t of [1310, 1350, 1400, 1450, 1499.5]) {
+      const d = drawAt(w, t, AT_DOOR);
+      expect(seen(d), `at ${t}`).toEqual(seen(drawAt(control, t, AT_DOOR)));
+      expect([d.phase, d.y, d.why.held, d.why.heldSetBy], `at ${t}`).toEqual([
+        'present',
+        1,
+        true,
+        'row',
+      ]);
+      expect(d.x, `x at ${t}`).toBeCloseTo(Math.min(2, 1 + (t - 1200) / 200), 9);
+    }
+    expect(drawAt(w, 1500, AT_DOOR).phase).toBe('gone');
+  });
+
+  it('a Leave whose dir is not a compass direction still dates the departure [wr261204-y13.2]', () => {
+    const w = standingOffDoor();
+    w.event(leaveAt(1400, { dir: 'toString' as WasmDirection }));
+    expect(w.left()).toBe(true);
+    expectOnTileUntil(w, 1260, 1400);
+  });
+
+  it('a held walk in progress when a Leave arrives is drawn on along its known moves until the date, and no implied step starts [wr261204-y13.2]', () => {
+    const control = walkerToDoor(true);
+    drawAt(control, 1300);
+    expect(drawAt(control, 1500).x, 'control: the implied step is drawn').toBeCloseTo(2.5, 9);
+
+    const w = walkerToDoor(true);
+    expect(drawAt(w, 1300).x).toBeCloseTo(1.5, 9);
+    w.event(leaveAt(1700));
+    for (const f of drawFrames(w, 1310, 1699.5)) {
+      expect([f.d.phase, f.d.y], `at ${f.t}`).toEqual(['present', 1]);
+      expect(f.d.x, `x at ${f.t}`).toBeCloseTo(Math.min(2, 1 + (f.t - 1200) / 200), 9);
+      expect(f.d.why.impliedTile, `no implied tile at ${f.t}`).toBeNull();
+    }
+    expect(drawAt(w, 1700).phase).toBe('gone');
+  });
+
+  it('a Leave dated far in the future after a delete-only departure keeps the remote no longer than LEAVE_WAIT_MAX_STEPS steps past the first frame that saw the departure [wr261204-y13.2]', () => {
+    const w = walkerToDoor();
+    drawAt(w, 1450, AT_DOOR);
+    w.leave(2000);
+    const deadline = 1500 + LEAVE_WAIT_MAX_STEPS * STEP_MS;
+    const first = drawAt(w, 1500, AT_DOOR);
+    expect([first.phase, first.x, first.y]).toEqual(['present', 2, 1]);
+    w.event(leaveAt(1_000_000));
+    for (const t of [1600, 2000, deadline - 1]) {
+      const d = drawAt(w, t, AT_DOOR);
+      expect([d.phase, d.x, d.y], `at ${t}`).toEqual(['present', 2, 1]);
+    }
+    expect(drawAt(w, deadline, AT_DOOR).phase).toBe('gone');
+  });
+
+  it('a remote already gone stays gone when a Leave dated later arrives [wr261204-y13.2]', () => {
+    const w = standingOffDoor();
+    w.leave(1300);
+    expect(drawAt(w, 1300, AT_DOOR).phase).toBe('gone');
+    w.event(leaveAt(2000));
+    expect(w.left()).toBe(true);
+    for (const f of drawFrames(w, 1310, 2500, AT_DOOR))
+      expect(f.d.phase, `gone at ${f.t}`).toBe('gone');
+  });
+
+  it('control: a departure whose date passed with no frame since is not yet gone, and a Leave dated later re-dates it [wr261204-y13.2]', () => {
+    const w = standingOffDoor();
+    w.leave(1300);
+    w.event(leaveAt(2000));
+    expectOnTileUntil(w, 1300, 2000);
+  });
+
+  it('a remote that receives a Leave while entering is gone on its next frame and never drawn [wr261204-y13.2]', () => {
+    const w = arriving();
+    expect(drawAt(w, 1100).phase).toBe('entering');
+    w.event(ev('Leave', 5, 1, 5000));
+    for (const t of [1110, ARRIVES, 1300, 3000]) {
+      const d = drawAt(w, t);
+      expect([d.phase, d.moving], `at ${t}`).toEqual(['gone', false]);
+    }
+  });
+
+  it('a Leave is the newest event of why.stamps [wr261204-y13.2]', () => {
+    const w = standingOffDoor();
+    w.event(ev('Turn', 2, 1, 1260, { dir: 'North', acceptedAtMs: 1255 }));
+    w.event(leaveAt(1500, { acceptedAtMs: 1450 }));
+    const d = drawAt(w, 1300, AT_DOOR);
+    expect([d.why.stamps.eventFromSlotMs, d.why.stamps.eventAcceptedAtMs]).toEqual([1500, 1450]);
   });
 });
 
