@@ -95,11 +95,14 @@ export const INTERP_JITTER_COEFF = 2.0;
 /** Flat buffer added to every adaptive delay, in ms (before the clamps).
  *  WHAT: delay = base + INTERP_FLAT_BUFFER_MS + JITTER_COEFF × jitterMs. The legacy two-snapshot
  *  path (`interpDelayMs`, a character with no snapshot ring) does not add it.
- *  The watcher's render time (`renderTarget`, render/remoteTimeline.ts) subtracts the same buffer.
+ *  The watcher's render time (`renderTarget`, render/remoteTimeline.ts) subtracts the same buffer
+ *  (`WATCHER_VALUES.bufferMs`).
  *  WHY 20: set by the operator to give a remote's rows more time to arrive before they are drawn
  *  (an inference: with the `held` gate, 3 of 788 stops on the uneven links were still drawn past
- *  their tile, docs/remote-timeline.md, "A release is sent"); its effect is unmeasured. The reason
- *  is recorded in docs/DECISIONS.md, "Remote interpolation". */
+ *  their tile, docs/remote-timeline.md, "A release is sent"). Its effect on the adaptive delay is
+ *  unmeasured; the watcher's draw at other buffers is replayed from two recorded nights
+ *  (docs/remote-timeline.md, "The replay and the candidate values"). The reason is recorded in
+ *  docs/DECISIONS.md, "Remote interpolation". */
 export const INTERP_FLAT_BUFFER_MS = 20;
 
 /** Minimum adaptive delay in STEP_MS multiples.

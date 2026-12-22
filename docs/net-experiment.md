@@ -602,6 +602,7 @@ just net-experiment night --run-dir <dir>        # resume it
 just net-experiment record --run-dir <dir>       # write a night's record again
 just net-experiment dry-run                      # every row, a few walks a cell, two lanes
 just net-experiment --honest-check               # the honest walker against the build's browser
+just net-replay <dir>[:<arm>] --set bufferMs=100 # a night's walks drawn again at other values
 ```
 
 `--lanes N` takes a lane count without the calibration, `--retry-failed` runs failed and
@@ -814,6 +815,64 @@ A night compared with itself (`record --run-dir <dir>:<arm> --against <dir>:<arm
 a change of the measures alone does. For the A/B night's W2 walks, 10,750 with frames, every
 measure of every cell is the recorded one but the door walk's `excess_stand` and
 `compressed_share` ("The door walk", `docs/remote-timeline.md`).
+
+### Replaying a night
+
+`just net-replay <run-dir>[:<arm>]` draws a night's recorded walks again, offline, through the
+checkout's own watcher (`scripts/net-experiment/replay.mjs`; the client's store and resolver are
+loaded into node by `replay-client.mjs`), and scores each walk from the frames it draws with the
+record's own measures (`rescoreRow`). It starts nothing and needs only the run directory: a
+night of 3,400 replayed walks takes about a minute and a quarter.
+
+```sh
+just net-replay ~/mr-experiments/<run-id>                    # how nearly the night is reproduced
+just net-replay <dir>:W2 --set bufferMs=100                  # one candidate
+just net-replay <dir> --try bufferMs=80 --try bufferMs=100,compress=0.95 --out replay.json
+```
+
+`--set name=value` pairs together are one candidate and each `--try a=b,c=d` is one more; the
+names are the watcher's values, `bufferMs` and `compress` (`WATCHER_VALUES`,
+`client/src/render/remoteTimeline.ts`). `--night name=value` states the values the night ran
+where they are not 20 ms and 0.9, `--cells <regex>` keeps the cells whose id matches,
+`--model-only` skips the placing, and `--out <file>` writes everything printed as JSON. A night
+of several arms is named with its arm.
+
+**What it reads, and what it rebuilds.** A run directory holds B's `character` changes
+(`ws/<cell>.jsonl`) and, for each walk, A's key times, A's and B's frames and the seq and kind of
+the move events B received. It holds neither those events' other columns nor a row's facing, so
+the replay rebuilds both from what the server does with an input: a press is sent at once and
+from rest its slot is its accept; a held step is sent when A's prediction starts it; a release
+is published as a stop that carries the seq of the last accepted input; an event's tile is counted
+back from the walk's last stop along the tiles A predicted. It rebuilds the rows `press`, `turn`,
+`switch` and `x2.3` and reports every other walk as not replayed, by reason: a `tap` row's event
+list can be cut (the frames line keeps the newest eight and the server's event budget skips
+moves), and the stall, door, encounter and crowd rows need a stalled uplink, a zone change or a
+second walker rebuilt.
+
+**Placing.** When an event reached B is not recorded either. Each rebuilt event gets a window
+the link allows (on a constant link a frame either side of the accept plus the measured downlink
+delay; on a drawn link the link's delay range after the accept, between the rows B received
+before and after it) and a model time in it, and is then placed at the frame in its window, in
+seq order, where the watcher at the night's values draws nearest to B's recorded frames. A
+replay at the night's values is therefore fitted to the night, and a replay at other values
+reuses those arrival times. The output gives every figure both ways (`fidelity`, placed, and
+`fidelity_model`, each event at its model time), how far the placing moved events on each link,
+and the walks drawn a quarter tile or more from B's frames. Each frame is drawn with the `Delta`
+and the clock offset B recorded at it, and each walk starts a clock of its own.
+
+**What it prints.** For each cell, the recorded and the replayed mean of `excess_stand`,
+`recoils_3px`, the share of walks with an overshoot, `compressed_share` and `first_px_ms`, held
+to these tolerances: 0.01 a walk, 1 per 100 counted events, one percentage point twice, and one
+frame interval. Then, by pool of links and frame rate, the same five figures as recorded, as
+replayed at the night's values, and at each candidate, and the candidates ranked against the
+night's values by ruling M11: a candidate with a walk-back figure (`recoils_3px`, the overshoot
+share) or `excess_stand` above the night's in any pool and rate is refused; of the rest, more
+such figures below the night's by more than the replay's own error there (replayed less
+recorded) ranks first, then the compressed share, then the first pixel. The figures of both
+recorded nights are in `docs/remote-timeline.md`, "The replay and the candidate values".
+
+The fidelity test (`replay.test.mjs`) runs on `replay-excerpt.fixture.json`: 27 walks of the A/B
+night's W2, the first three of nine cells named by a rule before any was replayed.
 
 ### The model figures
 

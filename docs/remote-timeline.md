@@ -4169,6 +4169,144 @@ The checks not met:
   zone left.
 - The watcher's values are the A/B night's. No candidate value was run.
 
+## The replay and the candidate values
+
+`just net-replay` (`docs/net-experiment.md`, "Replaying a night") draws a night's recorded walks
+again through the watcher, at the values the night ran and at candidates. It rebuilds four of
+the plan's row kinds, `press`, `turn`, `switch` and `x2.3`: 3,444 of the confirmation night's
+10,966 rows and 3,435 of the A/B night's W2 rows. The figures below are of those walks only.
+
+### How nearly a night is reproduced
+
+At the values the nights ran (a 20 ms buffer, `compress` 0.9), by pool of links and frame rate,
+recorded / replayed:
+
+`20261221T172813-adf269f2` (the confirmation night):
+
+| pool, rate | walks | recoils_3px | overshoot share | excess_stand | compressed share | first px ms |
+|---|---|---|---|---|---|---|
+| even 60 Hz | 924 | 0.00 / 0.00 | 0.000 / 0.000 | 0.000 / 0.000 | 0.017 / 0.019 | 248.6 / 248.0 |
+| even 30 Hz | 940 | 0.00 / 0.00 | 0.000 / 0.001 | 0.000 / 0.000 | 0.010 / 0.012 | 274.8 / 274.2 |
+| uneven 60 Hz | 540 | 0.00 / 0.56 | 0.000 / 0.011 | 0.046 / 0.046 | 0.031 / 0.032 | 246.8 / 246.4 |
+| uneven 30 Hz | 540 | 0.00 / 0.37 | 0.000 / 0.011 | 0.106 / 0.107 | 0.099 / 0.111 | 255.4 / 254.7 |
+| c250 60 Hz | 250 | 18.40 / 19.40 | 0.412 / 0.412 | 0.000 / 0.000 | 0.011 / 0.011 | 556.4 / 556.0 |
+| c250 30 Hz | 250 | 16.20 / 15.80 | 0.260 / 0.252 | 0.000 / 0.000 | 0.107 / 0.128 | 581.1 / 580.1 |
+
+`20261220T032515-c3986e99`, arm W2 (the A/B night):
+
+| pool, rate | walks | recoils_3px | overshoot share | excess_stand | compressed share | first px ms |
+|---|---|---|---|---|---|---|
+| even 60 Hz | 915 | 0.00 / 0.00 | 0.000 / 0.000 | 0.000 / 0.000 | 0.018 / 0.019 | 248.9 / 248.5 |
+| even 30 Hz | 940 | 0.00 / 0.00 | 0.000 / 0.000 | 0.000 / 0.000 | 0.013 / 0.011 | 275.9 / 275.7 |
+| uneven 60 Hz | 540 | 0.00 / 0.19 | 0.000 / 0.006 | 0.048 / 0.050 | 0.032 / 0.033 | 246.8 / 246.4 |
+| uneven 30 Hz | 540 | 0.00 / 0.19 | 0.002 / 0.007 | 0.083 / 0.089 | 0.096 / 0.107 | 254.2 / 253.7 |
+| c250 60 Hz | 250 | 16.80 / 18.40 | 0.428 / 0.412 | 0.000 / 0.000 | 0.015 / 0.019 | 557.2 / 556.8 |
+| c250 30 Hz | 250 | 14.80 / 15.20 | 0.252 / 0.252 | 0.000 / 0.000 | 0.104 / 0.131 | 582.4 / 581.8 |
+
+By cell (a row kind on a link at a frame rate, 38 of them), every one of the five measures is
+inside its tolerance (0.01 a walk, 1 per 100 events, one percentage point twice, one frame
+interval) in 28 cells of the confirmation night and 31 of the A/B night's W2; with each rebuilt
+event at its model time instead of placed, in 23 and 26. No cell misses on `excess_stand` or the
+first pixel once placed. The cells outside miss on the compressed share (6 and 6 cells), the
+overshoot share (6 and 2) and `recoils_3px` (4 and 3): the `press` and `turn` cells of the c250
+link, where a stop's recoil turns on a frame, and `switch` and `turn` cells of the drawn links at
+30 Hz. 83 and 86 walks are drawn a quarter tile or more from B's frames at some frame. The placing
+moves no event of a constant link by more than a frame; on the drawn links it moves 243 of 3,949
+and 229 of 3,943 events by more than a frame (95th percentile 40 ms, most 124 ms), each inside
+what the link could deliver. Of the committed excerpt's nine cells of three walks, seven are
+inside every tolerance; `turn` on c250 at 30 Hz misses on the compressed share and `turn` on
+u40-120 at 30 Hz on that and on `excess_stand`, by one walk of three.
+
+### The candidates
+
+The candidates were fixed before any was scored: a buffer of 0, 40, 60, 80, 100, 120 and 160 ms
+(a step is 200 ms) with `compress` 0.9, and `compress` 0.8, 0.85, 0.95 and 1 with the 20 ms
+buffer. Each is ranked against the replay at the night's values by ruling M11 (walk-backs and
+excess stand-stills, then compressed moves, then the remote's start); a candidate above the
+night's values on `recoils_3px`, the overshoot share or `excess_stand` in any pool and rate is
+refused, by any amount; "better" and "worse" count the figures of each of the three tiers that
+differ by more than the replay's own error in that pool and rate.
+
+The confirmation night:
+
+| values | c250 recoils 60 / 30 Hz | c250 overshoot share 60 / 30 | uneven recoils 60 / 30 | uneven excess_stand 60 / 30 | even compressed share 60 / 30 | first px, mean change ms | ranking |
+|---|---|---|---|---|---|---|---|
+| night (20, 0.9) | 19.4 / 15.8 | 0.412 / 0.252 | 0.56 / 0.37 | 0.046 / 0.107 | 0.019 / 0.012 | 0 | rank 7 |
+| bufferMs=0 | 27.4 / 20.6 | 0.412 / 0.288 | 0.56 / 0.46 | 0.069 / 0.180 | 0.015 / 0.007 | -20.3 | refused: nine figures, among them recoils_3px c250 60 Hz 19.4 → 27.4 |
+| bufferMs=40 | 9.0 / 7.4 | 0.328 / 0.184 | 0.56 / 0.28 | 0.048 / 0.076 | 0.015 / 0.019 | +19.5 | refused: excess_stand uneven 60 Hz 0.046 → 0.048 |
+| bufferMs=60 | 7.4 / 4.6 | 0.220 / 0.100 | 0.28 / 0.28 | 0.050 / 0.078 | 0.018 / 0.027 | +38.4 | refused: excess_stand uneven 60 Hz 0.046 → 0.050 |
+| bufferMs=80 | 7.4 / 3.6 | 0.204 / 0.088 | 0.28 / 0.09 | 0.044 / 0.087 | 0.020 / 0.036 | +58.0 | rank 4 (better 6/1/0, worse 0/2/6) |
+| bufferMs=100 | 7.2 / 2.2 | 0.192 / 0.064 | 0.19 / 0.00 | 0.039 / 0.056 | 0.014 / 0.032 | +78.7 | rank 2 (better 6/3/0, worse 0/2/6) |
+| bufferMs=120 | 7.2 / 1.8 | 0.188 / 0.040 | 0.00 / 0.00 | 0.031 / 0.056 | 0.020 / 0.037 | +99.9 | rank 3 (better 6/3/0, worse 0/3/6) |
+| bufferMs=160 | 7.2 / 1.2 | 0.188 / 0.024 | 0.00 / 0.00 | 0.015 / 0.041 | 0.018 / 0.042 | +138.4 | rank 5 (better 6/1/0, worse 0/3/6) |
+| compress=0.8 | 19.4 / 15.4 | 0.412 / 0.252 | 0.56 / 0.56 | 0.065 / 0.163 | 0.019 / 0.035 | 0 | refused: six figures, among them excess_stand uneven 30 Hz 0.107 → 0.163 |
+| compress=0.85 | 19.4 / 15.8 | 0.412 / 0.252 | 0.56 / 0.56 | 0.046 / 0.100 | 0.019 / 0.011 | 0 | refused: recoils_3px even 30 Hz 0.000 → 0.106 and uneven 30 Hz 0.370 → 0.556 |
+| compress=0.95 | 19.4 / 12.2 | 0.412 / 0.252 | 0.28 / 0.19 | 0.041 / 0.100 | 0.000 / 0.011 | 0 | rank 6 (better 3/3/0, worse 0/0/0) |
+| compress=1 | 18.0 / 12.2 | 0.408 / 0.220 | 0.00 / 0.00 | 0.039 / 0.080 | 0.000 / 0.003 | +0.1 | rank 1 (better 6/6/0, worse 0/0/0) |
+
+The A/B night's W2:
+
+| values | c250 recoils 60 / 30 Hz | c250 overshoot share 60 / 30 | uneven recoils 60 / 30 | uneven excess_stand 60 / 30 | even compressed share 60 / 30 | first px, mean change ms | ranking |
+|---|---|---|---|---|---|---|---|
+| night (20, 0.9) | 18.4 / 15.2 | 0.412 / 0.252 | 0.19 / 0.19 | 0.050 / 0.089 | 0.019 / 0.011 | 0 | rank 6 |
+| bufferMs=0 | 27.2 / 19.8 | 0.412 / 0.280 | 0.19 / 0.28 | 0.054 / 0.148 | 0.015 / 0.006 | -20.1 | refused: ten figures, among them recoils_3px c250 60 Hz 18.4 → 27.2 |
+| bufferMs=40 | 7.6 / 6.8 | 0.316 / 0.176 | 0.19 / 0.19 | 0.063 / 0.061 | 0.018 / 0.016 | +19.0 | refused: excess_stand uneven 60 Hz 0.050 → 0.063 |
+| bufferMs=60 | 7.2 / 4.2 | 0.212 / 0.100 | 0.00 / 0.19 | 0.054 / 0.089 | 0.017 / 0.024 | +37.9 | refused: excess_stand uneven 60 Hz 0.050 → 0.054 |
+| bufferMs=80 | 7.2 / 3.0 | 0.204 / 0.064 | 0.00 / 0.09 | 0.048 / 0.083 | 0.019 / 0.031 | +58.1 | rank 5 (better 4/2/0, worse 0/3/6) |
+| bufferMs=100 | 6.8 / 1.8 | 0.180 / 0.060 | 0.00 / 0.09 | 0.046 / 0.054 | 0.017 / 0.035 | +79.2 | rank 2 (better 6/4/0, worse 0/1/6) |
+| bufferMs=120 | 6.8 / 1.4 | 0.176 / 0.028 | 0.00 / 0.00 | 0.031 / 0.043 | 0.022 / 0.034 | +99.9 | rank 3 (better 6/3/0, worse 0/2/6) |
+| bufferMs=160 | 6.8 / 1.0 | 0.176 / 0.020 | 0.00 / 0.00 | 0.026 / 0.044 | 0.016 / 0.041 | +137.9 | rank 1 (better 7/3/0, worse 0/2/6) |
+| compress=0.8 | 18.4 / 14.6 | 0.412 / 0.256 | 0.28 / 0.37 | 0.080 / 0.135 | 0.019 / 0.034 | 0 | refused: ten figures, among them excess_stand uneven 30 Hz 0.089 → 0.135 |
+| compress=0.85 | 18.4 / 15.2 | 0.412 / 0.252 | 0.28 / 0.37 | 0.050 / 0.087 | 0.019 / 0.011 | 0 | refused: four figures, among them recoils_3px uneven 30 Hz 0.185 → 0.370 |
+| compress=0.95 | 18.0 / 12.2 | 0.412 / 0.252 | 0.09 / 0.09 | 0.052 / 0.087 | 0.000 / 0.011 | 0 | refused: excess_stand uneven 60 Hz 0.050 → 0.052 |
+| compress=1 | 16.8 / 12.2 | 0.412 / 0.220 | 0.00 / 0.00 | 0.041 / 0.065 | 0.000 / 0.004 | +0.1 | rank 4 (better 5/6/0, worse 0/0/0) |
+
+### What the scores say
+
+- **A smaller buffer and a smaller `compress` are refused on both nights**, each on several
+  figures: with no buffer the c250 link's recoils rise by about four tenths.
+- **A buffer of 40 or 60 ms is refused on both nights** on one figure, the uneven links'
+  `excess_stand` at 60 Hz (by 0.002 to 0.013 a walk), while cutting the c250 link's recoils by
+  more than half. The refusal takes any rise, the replay's own error there included.
+- **A buffer of 80 to 160 ms is refused on neither night.** 100 ms is the first of them on the
+  confirmation night, whose ranking decides, and the second on the A/B night, after 160 ms. At
+  100 ms the c250 link's recoils go from 19.4 to 7.2 per 100 events at 60 Hz and from 15.8 to
+  2.2 at 30 Hz, its overshoot share from 0.412 to 0.192 and from 0.252 to 0.064, and the uneven
+  links' `excess_stand` at 30 Hz from 0.107 to 0.056. It costs the remote's start 79 ms on every
+  link, the local one included (the buffer's 80 ms), and the even links gain nothing for it:
+  they have no walk-back and no excess stand-still at 20 ms, and their compressed share at 30 Hz
+  goes from 0.012 to 0.032.
+- **No `compress` candidate is taken from these scores.** `compress` is two things: the share
+  of its duration a late move is drawn over, and the bounds of the render clock's rate (it runs
+  at `compress` to 1/`compress` of wall time toward its target). At 1 the clock has no rate left
+  to close a gap with and closes one only by the jump taken when the target is more than a step
+  ahead; a replay starts a clock at each walk's first frame, so it does not show what such a
+  gap grows to over minutes. And the compressed-move count is of straight moves drawn in at
+  most 0.9 of a step, so at 0.95 and 1 it counts none whatever is drawn: that tier's figure is
+  no gain there.
+
+The client draws with the values the nights ran, 20 ms and 0.9 (`WATCHER_VALUES`). The buffer the
+replay ranks first, 100 ms, is a later remote start on every link for fewer walk-backs on the
+slow and uneven ones, which is the operator's ruling to make; a build with another buffer is
+measured by a night against `20261221T172813-adf269f2` before it merges
+(`docs/DECISIONS.md`, "The watcher").
+
+### What the replay does not show
+
+- **The rows it does not rebuild**: `tap`, the stall rows, the door walk, the door and
+  encounter rows and the crowd, 7,522 of the confirmation night's 10,966 rows with its
+  warm-ups. A buffer's effect on a stall's walk-back or on a zone change is not scored.
+- **The events as B received them.** The run directory does not record a move event's tile,
+  direction, slot or arrival, nor a row's facing; they are rebuilt, and each arrival is fitted
+  to B's recorded frames at the night's values. Without that fit five fewer cells of each night
+  are inside tolerance.
+- **A candidate's own clock.** Every frame is drawn with the `Delta` and the offset B recorded,
+  and each walk starts a clock of its own.
+- **The other values**: the continuation's conditions (`CONTINUE_TILES`, and whether a remote
+  whose `Delta` is high continues), `DELTA_PERCENTILE` and the timing of a zone change are not
+  replayed at candidates. The rows that exercise the first and the last are not rebuilt, and
+  the clock's percentile changes the recorded `Delta` itself.
+
 ## How to repeat
 
 "The overnight run" is repeated with the runner of its commit, `ca510a9d` (its `stage1`

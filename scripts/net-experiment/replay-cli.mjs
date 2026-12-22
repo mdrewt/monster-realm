@@ -14,7 +14,6 @@ import { nightRows, rescoreRow } from './against.mjs';
 import {
   fidelity,
   frameIntervalMs,
-  NIGHT_VALUES,
   notReplayed,
   parseSets,
   poolScores,

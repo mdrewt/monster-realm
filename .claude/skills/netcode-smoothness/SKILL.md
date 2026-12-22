@@ -42,7 +42,10 @@ description: Working on client prediction, reconciliation, movement, or renderin
    more away. By default `render/remoteTimeline.ts` (the watcher) draws remotes from dated
    moves instead, and a remote's zone change is drawn on its timeline: never place or drop
    a remote on receipt of a zone change (the store keeps a departed character's feed for
-   this). `docs/DECISIONS.md`, "The watcher".
+   this). Its values are `WATCHER_VALUES` (a 20 ms flat buffer, `compress` 0.9): change one
+   only on `just net-replay`'s ranking of the candidate on a recorded night (walk-backs and
+   excess stand-stills first; worse in any pool is refused) and a night on the build after
+   it. `docs/DECISIONS.md`, "The watcher".
 4. **Divergence blowups ← unbounded prediction.** The predictor refuses enqueues past
    `MOVE_QUEUE_CAP` and backs off at 16 unacknowledged ops. A long frame gap reports
    `snapped`, and a correction of more than one tile snaps instead of gliding
