@@ -2091,7 +2091,8 @@ snapshot holds the own player row it sends one `release_move`, unless a press ha
   tiles and reduced-motion arms still draw by the row's zone on receipt.
   A build with the flag `off` draws remotes with the arm `VITE_MR_REMOTE_PLAYBACK` picks above. The rules:
   `docs/remote-timeline.md`, "The watcher". Its rows on the rig's links, and the ones over their
-  bounds: "The overnight run" and "The A/B night: three renderers on the rig's rows".
+  bounds: "The overnight run", "The A/B night: three renderers on the rig's rows" and "The
+  confirmation night".
 - `map.ts` parses the tile map once from the wasm `zone_map()` value; `camera.ts`
   follows the player and centres maps smaller than the viewport; `viewport.ts` picks
   an integer device scale aimed at `TARGET_VISIBLE_TILES` (11) on the shorter axis, never more

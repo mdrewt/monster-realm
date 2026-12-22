@@ -1044,7 +1044,18 @@ the offset of "Remote interpolation: adaptive delay; hold, except a bounded cont
 every update's write stamp bounds it, and it holds the best of `OFFSET_HOLD_WINDOW_MS` (60 s) at
 the midpoint with the best of 17 s. Replayed over that night's message logs it is within a frame
 in every frame of every walk (`docs/remote-timeline.md`, "The clock's offset: every update's
-stamp, and the 60 s best"). The rig differs from the design's
+stamp, and the 60 s best"). The confirmation night (`docs/remote-timeline.md`, "The confirmation
+night": run `20261221T172813-adf269f2`, the build with the zone change on the timeline and that
+offset, paired walk for walk with the A/B night's watcher at head) held each bound set for it.
+The clock is within a frame in every frame of 9,170 walks, where 58 of the A/B night's were
+beyond it. No comparison of excess stand-stills and recoils is worse (the smallest Holm-adjusted
+p is 0.6324). No walk of the door rows ends off the door tile on the watcher's screen, where 567
+of 672 did. The door walk's stand on its arrival tile is under 50 ms more than the walker's own
+in 200 of 200 walks on each even link and rate, where none was. The first pixel's paired
+interval has a lower end of at most 0.2 ms against a bound of 5 ms with the door rows left out,
+as the operator ruled it is read (decision issue
+<https://github.com/mdrewt/monster-realm/issues/1061>): the door walk's own first pixel is 183.6
+to 239.5 ms later, because the walker is first drawn when its door step ends. The rig differs from the design's
 modelled figures on stand-stills and recoils by at most 1.32 times. Event stamps are no clock samples because their lateness
 beside the tick rows' is unmeasured, and one late event would move every remote.
 
@@ -1073,7 +1084,7 @@ motion asserted in a browser test; deleting the adaptive delay before harness sl
 reruns its rows on the watcher's build.
 
 The module's rules: `docs/remote-timeline.md` "The watcher"; its rows on a link: "The overnight
-run" and "The A/B night: three renderers on the rig's rows"; what is not measured: "Not measured"; the wiring: `ARCHITECTURE.md`
+run", "The A/B night: three renderers on the rig's rows" and "The confirmation night"; what is not measured: "Not measured"; the wiring: `ARCHITECTURE.md`
 "Rendering".
 
 ## The overnight experiment's only record is a run directory outside the repository

@@ -106,9 +106,9 @@ const LEAD_MS = 4 * STEP_MS;
 const TAIL_MS = 3 * STEP_MS;
 /**
  * B's changes the replay of its clock is offered before each read. The clock keeps its offset
- * window (15 s) and its last 64 lateness samples, which a walk's several updates a second fill
- * well inside 60 s; its raw lateness falls toward each new sample by a sixth, so what is older
- * than that is spent. The replay check of each walk confirms it.
+ * windows (the longer is 60 s) and its last 64 lateness samples, which a walk's several updates
+ * a second fill well inside 60 s; its raw lateness falls toward each new sample by a sixth, so
+ * what is older than that is spent. The replay check of each walk confirms it.
  */
 const REPLAY_HISTORY_MS = 60_000;
 const STALL_MS = { held1: 1000, rel1: 1000, turn1: 1000, held25: 2500, lostrel: 3000 };
