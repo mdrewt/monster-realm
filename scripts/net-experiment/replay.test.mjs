@@ -32,9 +32,14 @@ import { loadZoneMap } from './zone-map.mjs';
 
 /**
  * The measures the replay at the night's values does not reproduce inside tolerance, by cell
- * label. Every cell reproduces every measure.
+ * label, in MEASURES order; a cell not listed reproduces every measure. These cells' three walks
+ * are drawn within 0.2 tile of B's frames, and a three-walk cell flips a measure on one walk
+ * (excess_stand: one walk of three) or on a few compressed moves of 48.
  */
-const OUTSIDE = {};
+const OUTSIDE = {
+  'turn u40-120 30 Hz': ['excess_stand', 'compressed_share'],
+  'turn c250 30 Hz': ['compressed_share'],
+};
 
 const FIXTURE = JSON.parse(
   readFileSync(new URL('./replay-excerpt.fixture.json', import.meta.url), 'utf8'),
@@ -163,6 +168,15 @@ for (const label of CELLS) {
     assert.equal(entry.ok, outside.length === 0);
   });
 }
+
+test('the OUTSIDE table lists 2 of the 9 cells and 3 measures in all, each a known cell and measure [wr261204-y12.1]', () => {
+  const labels = Object.keys(OUTSIDE);
+  assert.equal(labels.length, 2);
+  for (const label of labels) assert.ok(CELLS.includes(label), label);
+  const listed = Object.values(OUTSIDE).flat();
+  assert.equal(listed.length, 3);
+  for (const n of listed) assert.ok(MEASURES.includes(n), n);
+});
 
 for (const label of CELLS.filter((l) => CONSTANT_LINKS.includes(l.split(' ')[1]))) {
   test(`every walk of ${label} is rebuilt within a quarter tile of B's recorded frames [wr261204-y12.1]`, () => {
@@ -397,7 +411,9 @@ test('on the u40-120 link the first keydown`s event is windowed inside the keydo
   for (const [i, w] of WALKS.entries()) {
     if (w.row.link !== 'u40-120' || !['press', 'turn'].includes(w.row.row_key)) continue;
     const key = w.line.fired[0].t;
-    const e = REBUILT[i].feed.events[0];
+    // The first event the first keydown caused: its first Move (a set-up Turn may come before it).
+    const e = REBUILT[i].feed.events.find((x) => x.event.kind === 'Move');
+    assert.ok(e !== undefined, `walk ${i} has a Move`);
     seen += 1;
     assert.ok(e.lo <= e.model && e.model <= e.hi, `walk ${i}`);
     assert.ok(e.lo >= key + 2 * 40 - 1e-9, `walk ${i}: lo ${e.lo - key} ms after the key`);
@@ -407,6 +423,41 @@ test('on the u40-120 link the first keydown`s event is windowed inside the keydo
     );
   }
   assert.equal(seen, 6);
+});
+
+test('walkFeed rebuilds walk 2 of press u40-120 60 Hz with the set-up Turn East from West on (2,7) accepted before the keydown [wr261204-y12.1]', () => {
+  const w = WALKS[5];
+  assert.equal(labelOf(w.row), 'press u40-120 60 Hz');
+  assert.equal(w.line.walk.startFacing, 'East');
+  const feed = walkFeed(inputsOf(w));
+  assert.deepEqual(feed.problems, []);
+  assert.equal(feed.events.length, 3);
+  const key = w.line.fired[0].t;
+  const [turnE] = feed.events;
+  const [turn, move, stop] = feed.events.map((e) => e.event);
+  assert.deepEqual([turn.kind, move.kind, stop.kind], ['Turn', 'Move', 'StopReleased']);
+  assert.deepEqual([turn.seq, move.seq, stop.seq], [52n, 53n, 56n]);
+  assert.deepEqual([turn.dir, turn.prevDir, turn.fromX, turn.fromY], ['East', 'West', 2, 7]);
+  assert.ok(turnE.model < key, `the Turn's model time ${turnE.model - key} ms from the keydown`);
+  assert.ok(
+    Number(turn.acceptedAtMs) < key,
+    `the Turn accepted ${Number(turn.acceptedAtMs) - key} ms from the keydown`,
+  );
+  const onNext = walkChanges(w.ws_before, w.ws).find(
+    (c) => c.id === feed.walker && c.recv >= key && c.x === 3 && c.y === 7,
+  );
+  assert.ok(onNext !== undefined, 'a row of the walker on (3,7) after the keydown');
+  assert.deepEqual(
+    [move.dir, move.prevDir, move.fromX, move.fromY, move.fromSlotMs],
+    ['East', 'East', 2, 7, BigInt(Math.round(onNext.slot))],
+  );
+});
+
+test('walk 2 of press u40-120 60 Hz is rebuilt within a quarter tile of B`s recorded frames [wr261204-y12.1]', () => {
+  const { errTiles, problems } = REBUILT[5];
+  assert.deepEqual(problems, []);
+  assert.equal(typeof errTiles, 'number');
+  assert.ok(errTiles >= 0 && errTiles < 0.25, `${errTiles} tiles`);
 });
 
 // ---------- walkFeed: the walks it does not rebuild ----------
@@ -662,6 +713,20 @@ test('fidelity: a measure with no value on either side is null and ok [wr261204-
     }),
   );
   assert.equal(entry.ok, true);
+});
+
+test('fidelity: a measure with a value on one side only is not ok and has no diff [wr261204-y12.1]', () => {
+  const blank = editRow({ c_first_px: false });
+  const drawn = editRow({ first_px_ms: 200 });
+  const one = oneCell([blank], [drawn]);
+  assert.equal(one.measures.first_px_ms.recorded, null);
+  assert.ok(near(one.measures.first_px_ms.replayed, 200));
+  assert.equal(one.measures.first_px_ms.diff, null);
+  assert.equal(one.measures.first_px_ms.ok, false);
+  assert.equal(one.ok, false);
+  const other = oneCell([drawn], [blank]);
+  assert.equal(other.measures.first_px_ms.diff, null);
+  assert.equal(other.measures.first_px_ms.ok, false);
 });
 
 test('fidelity: one entry per cell, sorted by row key and link [wr261204-y12.1]', () => {
