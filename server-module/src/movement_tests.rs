@@ -15200,6 +15200,386 @@ mod nh {
                 assert_eq!(kinds(&ev), none());
             }
 
+            // --- y13.1: a departure other than by a warp publishes a leave ------------------
+
+            /// The time of the departure under test: equal to no seeded field.
+            const LEAVE_AT: i64 = T0 + 4_321;
+
+            /// Player `a()` (entity 1) published in `zone` on (2, 1) facing West, acked 4, its slot
+            /// stamped 5 s before T0; its intent row (seq 4) holds the whiteout's request for
+            /// zone 0 (8, 3).
+            fn whited_out(w: &World<'_>, zone: u32) {
+                w.join(
+                    a(),
+                    1,
+                    Character {
+                        zone_id: zone,
+                        tile_x: 2,
+                        tile_y: 1,
+                        facing: Direction::West,
+                        acked_seq: 4,
+                        move_started_at_ms: T0 - 5_000,
+                        ..character(1, vec![], ActionState::Idle)
+                    },
+                );
+                w.set_intent(MoveIntent {
+                    pending_relocation: wo_request(),
+                    ..intent(1, vec![], 4)
+                });
+            }
+
+            /// The tick of zone 1 at `LEAVE_AT` relocates the whited-out walker into zone 0 and
+            /// publishes exactly one `Leave`: zone 1 (the zone left), the row's tile, facing and
+            /// ack, both times the tick's; no further presence write.
+            fn relocation_publishes_one_leave(mode: MoveApply) {
+                let _mode = pin_move_apply(mode);
+                let fx = fixture();
+                let w = world(&fx);
+                let ev = event_table(&fx);
+                whited_out(&w, 1);
+                tick(&fx, 1, LEAVE_AT);
+                assert_eq!(
+                    wo_stands(&w, 1).0,
+                    0,
+                    "PRECONDITION: {mode:?}: the tick relocated the character into zone 0"
+                );
+                assert_eq!(tick_writes(&fx), (1, 1), "{mode:?}: one write each");
+                let want: Vec<EventCols> = vec![(
+                    1,
+                    1,
+                    4,
+                    MoveEventKind::Leave,
+                    Direction::West,
+                    2,
+                    1,
+                    LEAVE_AT,
+                    Direction::West,
+                    LEAVE_AT,
+                )];
+                assert_eq!(all_cols(&ev), want, "{mode:?}");
+            }
+
+            /// y13.1 "a whiteout's return to the healer": a relocation into another zone publishes
+            /// one leave in the zone left, dated the tick's time.
+            #[test]
+            fn a_relocation_into_another_zone_publishes_one_leave_in_the_zone_left_wr261204_y13_1()
+            {
+                relocation_publishes_one_leave(MoveApply::Accept);
+            }
+
+            /// y13.1: the same leave under `MoveApply::Tick` (a leave is not an input change).
+            #[test]
+            fn under_tick_a_relocation_into_another_zone_publishes_one_leave_wr261204_y13_1() {
+                relocation_publishes_one_leave(MoveApply::Tick);
+            }
+
+            /// y13.1: the leave is read from the public row, never the private walk state, which
+            /// differs from it in zone, tile, facing and seq.
+            #[test]
+            fn a_relocations_leave_carries_the_rows_columns_not_the_private_walk_wr261204_y13_1() {
+                let _mode = pin_move_apply(MoveApply::Accept);
+                let fx = fixture();
+                let w = world(&fx);
+                let ev = event_table(&fx);
+                whited_out(&w, 1);
+                w.set_intent(MoveIntent {
+                    pos: Some(TilePos { x: 5, y: 6 }),
+                    zone_id: 2,
+                    facing: Direction::North,
+                    pending_relocation: wo_request(),
+                    ..intent(1, vec![], 9)
+                });
+                tick(&fx, 1, LEAVE_AT);
+                let want: Vec<EventCols> = vec![(
+                    1,
+                    1,
+                    4,
+                    MoveEventKind::Leave,
+                    Direction::West,
+                    2,
+                    1,
+                    LEAVE_AT,
+                    Direction::West,
+                    LEAVE_AT,
+                )];
+                assert_eq!(all_cols(&ev), want);
+            }
+
+            /// y13.1: a relocation inside the row's zone leaves no zone and publishes no event.
+            #[test]
+            fn a_relocation_inside_the_rows_zone_publishes_no_event_wr261204_y13_1() {
+                let _mode = pin_move_apply(MoveApply::Accept);
+                let fx = fixture();
+                let w = world(&fx);
+                let ev = event_table(&fx);
+                whited_out(&w, 0);
+                tick(&fx, 0, LEAVE_AT);
+                let c = w.character(1);
+                assert_eq!(
+                    (c.zone_id, c.tile_x, c.tile_y),
+                    (0, 8, 3),
+                    "PRECONDITION: the tick took the relocation"
+                );
+                assert_eq!(kinds(&ev), none());
+            }
+
+            /// y13.1 "a leave is not budgeted": a relocation's leave spends no event token; the
+            /// ledger is closed as any relocation closes it and the bucket is left as it was.
+            #[test]
+            fn a_relocations_leave_spends_no_event_token_wr261204_y13_1() {
+                let _mode = pin_move_apply(MoveApply::Accept);
+                let fx = fixture();
+                let w = world(&fx);
+                let ev = event_table(&fx);
+                whited_out(&w, 1);
+                w.set_intent(MoveIntent {
+                    run_open: true,
+                    stepped_since_press: true,
+                    event_debt: 2_500,
+                    event_debt_at_ms: T0 - 300,
+                    pending_relocation: wo_request(),
+                    ..intent(1, vec![], 4)
+                });
+                tick(&fx, 1, LEAVE_AT);
+                assert_eq!(
+                    kinds(&ev),
+                    vec![MoveEventKind::Leave],
+                    "PRECONDITION: the relocation published its leave"
+                );
+                assert_eq!(ledger_cols(&row(&w)), (false, false, 2_500, T0 - 300));
+            }
+
+            /// y13.1 "none for a door's zone change": a warp taken by the step that reaches it
+            /// publishes its `Move` and `StopWarp` and no `Leave`.
+            #[test]
+            fn a_warp_taken_at_accept_publishes_no_leave_wr261204_y13_1() {
+                let _mode = pin_move_apply(MoveApply::Accept);
+                let (zone, warp, start, dir) = sr10_warp();
+                let fx = fixture();
+                let w = world(&fx);
+                let ev = event_table(&fx);
+                walker(&w, zone, start, dir, idle());
+                assert_eq!(step(&fx, MoveInput::Step(dir), 1, T0), Ok(()));
+                assert_ne!(zone, warp.to_zone, "PRECONDITION: the warp leaves its zone");
+                assert_eq!(
+                    w.character(1).zone_id,
+                    warp.to_zone,
+                    "PRECONDITION: the step arrived"
+                );
+                assert_eq!(
+                    kinds(&ev),
+                    vec![MoveEventKind::Move, MoveEventKind::StopWarp]
+                );
+            }
+
+            /// y13.1 "none for a door's zone change": a deferred warp taken by the tick publishes
+            /// its `Move` and `StopWarp` and no `Leave`.
+            #[test]
+            fn a_deferred_warp_taken_by_the_tick_publishes_no_leave_wr261204_y13_1() {
+                let _mode = pin_move_apply(MoveApply::Accept);
+                let fx = fixture();
+                let w = world(&fx);
+                let ev = event_table(&fx);
+                let (zone, warp, _) = deferred_warp(&fx, &w);
+                tick(&fx, zone, T0 + 250);
+                assert_ne!(zone, warp.to_zone, "PRECONDITION: the warp leaves its zone");
+                assert_eq!(
+                    w.character(1).zone_id,
+                    warp.to_zone,
+                    "PRECONDITION: the tick took the warp"
+                );
+                assert_eq!(
+                    kinds(&ev),
+                    vec![MoveEventKind::Move, MoveEventKind::StopWarp]
+                );
+            }
+
+            /// y13.1 "none for a door's zone change": under `MoveApply::Tick` a queued step the
+            /// tick takes onto a warp publishes no event, a `Leave` included.
+            #[test]
+            fn under_tick_a_warp_taken_by_the_tick_publishes_no_event_wr261204_y13_1() {
+                let _mode = pin_move_apply(MoveApply::Tick);
+                let (zone, warp, start, dir) = sr10_warp();
+                let fx = fixture();
+                let w = world(&fx);
+                let ev = event_table(&fx);
+                walker(&w, zone, start, dir, idle());
+                assert_eq!(step(&fx, MoveInput::Step(dir), 1, T0), Ok(()));
+                tick(&fx, zone, T0 + 100);
+                assert_ne!(zone, warp.to_zone, "PRECONDITION: the warp leaves its zone");
+                let c = w.character(1);
+                assert_eq!(
+                    (c.zone_id, c.tile_x, c.tile_y),
+                    (warp.to_zone, warp.to_tile.x, warp.to_tile.y),
+                    "PRECONDITION: the tick took the warp"
+                );
+                assert_eq!(kinds(&ev), none());
+            }
+
+            /// y13.1: `publish_leave` for a character row inserts exactly that row's leave, dated
+            /// the call's time, and writes no presence row; a bystander publishes nothing.
+            #[test]
+            fn publish_leave_for_a_character_row_inserts_its_one_leave_wr261204_y13_1() {
+                let fx = fixture();
+                let w = world(&fx);
+                let ev = event_table(&fx);
+                w.bystander(0);
+                whited_out(&w, 1);
+                fx.reset_writes();
+                fx.run_as_at(w_module(), at(LEAVE_AT), |ctx| {
+                    crate::movement::publish_leave(ctx, 1)
+                });
+                let want: Vec<EventCols> = vec![(
+                    1,
+                    1,
+                    4,
+                    MoveEventKind::Leave,
+                    Direction::West,
+                    2,
+                    1,
+                    LEAVE_AT,
+                    Direction::West,
+                    LEAVE_AT,
+                )];
+                assert_eq!(all_cols(&ev), want);
+                assert_eq!(
+                    tick_writes(&fx),
+                    (0, 0),
+                    "a leave writes no character or move_intent row"
+                );
+            }
+
+            /// y13.1: `publish_leave` for an entity with no `character` row writes nothing, though
+            /// another character is in the game.
+            #[test]
+            fn publish_leave_without_a_character_row_writes_nothing_wr261204_y13_1() {
+                let fx = fixture();
+                let w = world(&fx);
+                let ev = event_table(&fx);
+                w.bystander(0);
+                fx.run_as_at(w_module(), at(LEAVE_AT), |ctx| {
+                    crate::movement::publish_leave(ctx, 1)
+                });
+                assert_eq!(kinds(&ev), none());
+            }
+
+            /// y13.1 "a reconnect into another zone" by an account move: `move_position` with a
+            /// source in the game publishes one leave for the source's character, in its zone,
+            /// from its row, dated the move's time.
+            #[test]
+            fn an_account_move_of_a_source_in_the_game_publishes_one_leave_wr261204_y13_1() {
+                let fx = fixture();
+                let (w, _saved) = lpw42_world(&fx);
+                let ev = event_table(&fx);
+                lpw42_live(&w, a());
+                fx.run_as_at(b(), at(LEAVE_AT), |ctx| {
+                    crate::movement::move_position(ctx, a(), b())
+                });
+                assert!(
+                    w.chars.rows().iter().all(|c| c.entity_id != LPW42_ENTITY),
+                    "PRECONDITION: the source's character is deleted"
+                );
+                let want: Vec<EventCols> = vec![(
+                    LPW42_ENTITY,
+                    1,
+                    6,
+                    MoveEventKind::Leave,
+                    Direction::West,
+                    5,
+                    7,
+                    LEAVE_AT,
+                    Direction::West,
+                    LEAVE_AT,
+                )];
+                assert_eq!(all_cols(&ev), want);
+            }
+
+            /// y13.1: `move_position` with a source not in the game leaves no zone and publishes
+            /// nothing, though another character is in the game.
+            #[test]
+            fn an_account_move_of_a_source_not_in_the_game_publishes_nothing_wr261204_y13_1() {
+                let fx = fixture();
+                let (w, _saved) = lpw42_world(&fx);
+                let ev = event_table(&fx);
+                w.bystander(1);
+                fx.run_as_at(b(), at(LEAVE_AT), |ctx| {
+                    crate::movement::move_position(ctx, a(), b())
+                });
+                assert_eq!(kinds(&ev), none());
+            }
+
+            /// y13.1: `join_game` leaves no zone and publishes no event.
+            #[test]
+            fn join_game_publishes_no_event_wr261204_y13_1() {
+                let _mode = pin_move_apply(MoveApply::Accept);
+                let fx = fixture();
+                let (w, _saved) = sr11_world(&fx);
+                let ev = event_table(&fx);
+                assert_eq!(sr11_join(&fx, a()), Ok(()));
+                assert!(
+                    w.players.rows().iter().any(|p| p.identity == a()),
+                    "PRECONDITION: the join put a() in the game"
+                );
+                assert_eq!(kinds(&ev), none());
+            }
+
+            /// y13.1: a load placement into another zone publishes one leave for the zone left,
+            /// from the row, dated the call's time.
+            #[cfg(feature = "load_test_zones")]
+            #[test]
+            fn a_load_placement_into_another_zone_publishes_one_leave_wr261204_y13_1() {
+                let _mode = pin_move_apply(MoveApply::Accept);
+                let (p, d) = plain_run(1);
+                let fx = fixture();
+                let w = world(&fx);
+                let ev = event_table(&fx);
+                walker(&w, 0, p, d, idle());
+                assert_eq!(
+                    fx.run_as_at(a(), at(LEAVE_AT), |ctx| {
+                        crate::movement::dev_place_character(ctx, 1, 10_042, TilePos { x: 1, y: 1 })
+                    }),
+                    Ok(())
+                );
+                let want: Vec<EventCols> = vec![(
+                    1,
+                    0,
+                    0,
+                    MoveEventKind::Leave,
+                    d,
+                    p.x,
+                    p.y,
+                    LEAVE_AT,
+                    d,
+                    LEAVE_AT,
+                )];
+                assert_eq!(all_cols(&ev), want);
+            }
+
+            /// y13.1: a load placement inside the character's zone publishes no event.
+            #[cfg(feature = "load_test_zones")]
+            #[test]
+            fn a_load_placement_inside_the_zone_publishes_no_event_wr261204_y13_1() {
+                let _mode = pin_move_apply(MoveApply::Accept);
+                let (p, d) = plain_run(1);
+                let fx = fixture();
+                let w = world(&fx);
+                let ev = event_table(&fx);
+                walker(&w, 0, p, d, idle());
+                assert_eq!(
+                    fx.run_as_at(a(), at(LEAVE_AT), |ctx| {
+                        crate::movement::dev_place_character(ctx, 1, 0, p.step(d))
+                    }),
+                    Ok(())
+                );
+                let c = w.character(1);
+                assert_eq!(
+                    (c.zone_id, c.tile_x, c.tile_y),
+                    (0, p.step(d).x, p.step(d).y),
+                    "PRECONDITION: the placement moved the character"
+                );
+                assert_eq!(kinds(&ev), none());
+            }
+
             // --- y.6: exempt events are bounded by the moves -------------------------------
 
             /// One operation of the property's walker.

@@ -1011,7 +1011,8 @@
       "StopReleased",
       "StopLock",
       "StopWarp",
-      "StopEncounter"
+      "StopEncounter",
+      "Leave"
     ]
   },
   "EncounterHint": {

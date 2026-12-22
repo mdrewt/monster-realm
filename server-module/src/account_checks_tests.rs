@@ -2296,6 +2296,10 @@ mod character_move {
         });
         let _ = fx.table::<TradeSession>("trade_session", "opener", |r| r.opener);
         let _ = fx.table::<TradeSession>("trade_session", "partner", |r| r.partner);
+        // A departure from the game publishes a leave.
+        let _ = fx
+            .table_keyed::<crate::schema::MoveEvent, u32>("move_event", "zone_id", |r| r.zone_id)
+            .writable();
         let handle = fx
             .table::<PlayerHandle>("player_handle", "owner_identity", |r| r.owner_identity)
             .writable()

@@ -12,6 +12,10 @@ import { type Dir, safeTile, walkPath } from './controls';
 //     the watcher's store dropped the row.
 //  3. Arriving, watcher already in zone 1: the walker is first drawn on the arrival tile and walks
 //     on from there, standing in the doorway no longer than its own screen shows it standing.
+//  4. Signing out, watcher beside it: the walker's page closes; the watcher draws it on its tile
+//     on every frame until it is gone and never draws it again. The flow only: which date the
+//     watcher drops it at is proved on an injected clock (`remoteTimeline.test.ts`), and no hook
+//     shows this test the leave event the server publishes with the delete.
 // Everything is read from `window.__game()` once per animation frame; every duration is a
 // difference of one page's own `requestAnimationFrame` timestamps.
 //
@@ -631,6 +635,73 @@ test.describe('remote door — the watcher draws a walk through a warp', () => {
         bStand,
         `the watcher draws the arrived walker standing on the arrival tile for ${bStand.toFixed(1)} ms, under 200 ms`,
       ).toBeLessThan(200);
+    } finally {
+      await browser.close();
+    }
+  });
+
+  test('a remote that signs out is drawn on its tile on every frame until it is gone, and is not held or drawn again [wr261204-y13.2]', async () => {
+    test.setTimeout(120_000);
+    const browser = await chromium.launch();
+    try {
+      const { walker, watcher } = await twoPlayers(browser);
+      await skipUnlessWatcher(watcher);
+      const pageErrors: string[] = [];
+      watcher.on('pageerror', (err) => pageErrors.push(err.message));
+      const w0 = await doorSnap(walker);
+      const walkerId = w0.ownEntityId;
+      if (walkerId === null) throw new Error('the walker has no character row');
+      expect(w0.ownAuthTile, 'precondition: the walker spawns on (1,1)').toEqual(SPAWN);
+      await drawnAtRest(watcher, walkerId, SPAWN);
+
+      await recordEnd(watcher, walkerId);
+      // The sign-out: the walker's socket closes, and the server deletes its character.
+      await walker.context().close();
+      await watcher
+        .waitForFunction(
+          (entityId: string) => {
+            const g = (window as unknown as DoorWindow).__game();
+            return (
+              !g.characters.some((c) => c.entityId === entityId) &&
+              !g.rendered.some((e) => e.entityId === entityId)
+            );
+          },
+          walkerId,
+          { timeout: 15_000, polling: 'raf' },
+        )
+        .catch(async (err: unknown) => {
+          throw new Error(
+            `the walker signed out and the watcher still holds or draws it; it sees ` +
+              `${await seen(watcher, walkerId)}: ${(err as Error).message}`,
+          );
+        });
+      // Long enough for a remote that came back to show: the watcher's longest wait is 4 steps.
+      await rafWait(watcher, 1_500);
+      const frames = await stopEnd(watcher);
+
+      expect(pageErrors, 'the watcher page threw while it took the sign-out').toEqual([]);
+      const drawn = frames.filter((f) => f.drawn !== null);
+      expect(drawn.length, 'ANTI-VACUITY: the recorder saw the walker drawn').toBeGreaterThan(0);
+      for (const f of drawn) {
+        expect(
+          Math.abs((f.drawn as Tile).x - SPAWN.x) + Math.abs((f.drawn as Tile).y - SPAWN.y),
+          `the walker never moved, so every frame that draws it draws it on (1,1); frame at ${f.t}`,
+        ).toBeLessThanOrEqual(ON_TILE_EPS);
+      }
+      const gone = frames.findIndex((f) => f.row === null && f.drawn === null);
+      expect(gone, 'a frame has neither the row nor the walker drawn').toBeGreaterThanOrEqual(0);
+      expect(
+        frames.slice(gone).filter((f) => f.row !== null || f.drawn !== null),
+        'once gone the walker is not held and not drawn again',
+      ).toEqual([]);
+      expect(
+        frames.slice(0, gone).filter((f) => f.drawn === null),
+        'the walker is drawn on every frame until it is gone',
+      ).toEqual([]);
+      test.info().annotations.push({
+        type: 'frames-drawn-after-the-delete',
+        description: String(frames.filter((f) => f.row === null && f.drawn !== null).length),
+      });
     } finally {
       await browser.close();
     }

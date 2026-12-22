@@ -5608,6 +5608,103 @@ describe('watcher mode: a remote whose zone changes', () => {
     );
     expect(b.renderTimeMs - a.renderTimeMs, 'wall speed').toBeCloseTo(10, 9);
   });
+
+  /** The server's leave event of the drawn zone from (5,5), dated `atMs` on the server timeline. */
+  const leaveEvent = (atMs: number, o: Partial<StoreMoveEvent> = {}): StoreMoveEvent => ({
+    entityId: ID,
+    zoneId: ZONE,
+    seq: 9n,
+    kind: 'Leave',
+    dir: 'East',
+    fromX: 5,
+    fromY: 5,
+    fromSlotMs: BigInt(atMs),
+    prevDir: 'East',
+    acceptedAtMs: BigInt(atMs),
+    ...o,
+  });
+  /** A remote standing on (5,5); its row leaves the drawn zone at REMOVED_AT, so the frame at
+   *  REMOVED_AT is the first to miss it, and its leave is dated LEFT_AT, before that frame. */
+  const STANDING: Arrival = { at: 1000, row: zrow(5, 5, 0, 100) };
+  const REMOVED_AT = 1500;
+  const LEFT_AT = 1450;
+  const REMOVE_IT: Arrival = { at: REMOVED_AT, remove: ID };
+  const LEAVE: Arrival = { at: REMOVED_AT, event: leaveEvent(LEFT_AT) };
+  /** The remote's row in another zone the client holds, taking effect after REMOVED_AT. */
+  const AWAY_ROW = zrow(7, 7, 1000, 1600, { zoneId: AWAY });
+
+  /** Drawn once on (5,5) on every frame before `goneFrom`, and not drawn from it on. */
+  function expectDrawnUntil(
+    seen: readonly { now: number; mine: Drawn[] }[],
+    goneFrom: number,
+  ): void {
+    for (const s of seen) {
+      if (s.now < goneFrom) {
+        expect(s.mine, `drawn at ${s.now}`).toHaveLength(1);
+        expect([s.mine[0]!.x, s.mine[0]!.y], `on its tile at ${s.now}`).toEqual([5, 5]);
+      } else expect(s.mine, `not drawn at ${s.now}`).toHaveLength(0);
+    }
+  }
+
+  it.each<[string, readonly Arrival[]]>([
+    ['the Leave before the delete', [LEAVE, REMOVE_IT]],
+    ['the Leave after the delete', [REMOVE_IT, LEAVE]],
+  ])('a remote deleted with its Leave (%s) is drawn on the frame that first misses its row and until the render time reaches the Leave`s date, not after [wr261204-y13.2]', (_name, burst) => {
+    const goneFrom = firstFrameAt(LEFT_AT);
+    expect(goneFrom, 'drawn on the frame that first misses its row').toBeGreaterThan(REMOVED_AT);
+    expect(goneFrom, 'gone before the delete-only date').toBeLessThan(firstFrameAt(REMOVED_AT));
+    const h = harness([STANDING, ...burst]);
+    expectDrawnUntil(h.run(1000, 2400), goneFrom);
+  });
+
+  it('the same delete with no Leave (a lost event, an older server) is drawn until the render time reaches the server time of the frame that first missed it [wr261204-y13.2]', () => {
+    const h = harness([STANDING, REMOVE_IT]);
+    expectDrawnUntil(h.run(1000, 2400), firstFrameAt(REMOVED_AT));
+  });
+
+  it('a Leave of another zone than the drawn one is not fed: the deleted remote is dated as with no Leave [wr261204-y13.2]', () => {
+    const h = harness([
+      STANDING,
+      { at: REMOVED_AT, event: leaveEvent(LEFT_AT, { zoneId: AWAY }) },
+      REMOVE_IT,
+    ]);
+    expectDrawnUntil(h.run(1000, 2400), firstFrameAt(REMOVED_AT));
+  });
+
+  it.each<[string, readonly Arrival[]]>([
+    ['the Leave before the row', [LEAVE, { at: REMOVED_AT, row: AWAY_ROW }]],
+    ['the Leave after the row', [{ at: REMOVED_AT, row: AWAY_ROW }, LEAVE]],
+  ])('a remote whose row moves to another zone the client holds, with its Leave (%s), is drawn until the Leave`s date, not the row`s arrival [wr261204-y13.2]', (_name, burst) => {
+    expect(arrival(AWAY_ROW), 'the row alone dates it later').toBeGreaterThan(REMOVED_AT);
+    const h = harness([STANDING, ...burst]);
+    expectDrawnUntil(h.run(1000, 2400), firstFrameAt(LEFT_AT));
+    expect(h.store.character(ID)?.row.zoneId, 'its row stays in the store').toBe(AWAY);
+  });
+
+  it('a deleted remote whose kept feed lost the items its watcher read is dated as with no Leave, though its Leave is the newest item of that feed [wr261204-y13.2]', () => {
+    const burst: Arrival[] = [];
+    for (let i = 0; i < FEED_KEPT + 8; i += 1)
+      burst.push({
+        at: REMOVED_AT,
+        event: {
+          ...stopWarp(),
+          kind: 'Move',
+          seq: BigInt(100 + i),
+          fromX: 9,
+          fromY: 9,
+          fromSlotMs: BigInt(1400 + i),
+        },
+      });
+    const h = harness([STANDING, REMOVE_IT, ...burst, LEAVE]);
+    expectDrawnUntil(h.run(1000, 2400), firstFrameAt(REMOVED_AT));
+    const kept = h.store.feed(ID);
+    expect(
+      kept.some((item) => item.kind === 'row'),
+      'the feed lost the row the watcher read',
+    ).toBe(false);
+    const newest = kept[kept.length - 1];
+    expect(newest?.kind === 'event' ? newest.event.kind : undefined).toBe('Leave');
+  });
 });
 
 describe('watcher mode: the watcher values a resolver is built with', () => {

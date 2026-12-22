@@ -1164,6 +1164,10 @@ mod moved_source_disconnect {
             .writable();
         let _ = fx.table_keyed::<Player, u64>("player", "entity_id", |r| r.entity_id);
         let _ = fx.table_keyed::<Character, u32>("character", "zone_id", |r| r.zone_id);
+        // A departure from the game publishes a leave.
+        let _ = fx
+            .table_keyed::<crate::schema::MoveEvent, u32>("move_event", "zone_id", |r| r.zone_id)
+            .writable();
         T {
             sessions: fx
                 .table::<PlayerSession>("player_session", "identity", |r| r.identity)
@@ -1386,6 +1390,7 @@ mod moved_source_disconnect {
             "character",
             "move_intent",
             "monster",
+            "move_event",
         ] {
             assert_eq!(
                 fx.writes_to(table),
@@ -1451,12 +1456,12 @@ mod walk_rejoin {
     use crate::movement::MovementTickSchedule;
     use crate::native_host_tests::{fixture, Fixture, Handle};
     use crate::schema::{
-        Character, EffectKind, LastPosition, MoveIntent, PendingEffect, Player, PlayerConversation,
-        PlayerDialogueStateRow, PlayerHandle, PlayerSession, Relocation,
+        Character, EffectKind, LastPosition, MoveEvent, MoveIntent, PendingEffect, Player,
+        PlayerConversation, PlayerDialogueStateRow, PlayerHandle, PlayerSession, Relocation,
     };
     use game_core::{
-        ActionState, Direction, EncounterKind, MoveApply, MoveInput, MoveKind, TilePos,
-        EFFECT_LEAD_MS, HELD_TTL_MS, STEP_MS,
+        ActionState, Direction, EncounterKind, MoveApply, MoveEventKind, MoveInput, MoveKind,
+        TilePos, EFFECT_LEAD_MS, HELD_TTL_MS, STEP_MS,
     };
     use spacetimedb::sats::bsatn::to_vec;
     use spacetimedb::{ConnectionId, Identity, Timestamp};
@@ -1983,5 +1988,204 @@ mod walk_rejoin {
             Some((ZONE, shown, Direction::South, 0)),
             "the published tile and facing, ready at 0"
         );
+    }
+
+    // --- y13.1: a departure other than by a warp publishes a leave ----------------------
+
+    /// The time of the departure under test: equal to no seeded field, and before the rejoin.
+    const LEFT_AT: i64 = T0 - 777;
+
+    /// `(entity_id, zone_id, seq, kind, dir, from_x, from_y, from_slot_ms, prev_dir,
+    /// accepted_at_ms)` of a `move_event` row.
+    type EventCols = (
+        u64,
+        u32,
+        u64,
+        MoveEventKind,
+        Direction,
+        i32,
+        i32,
+        i64,
+        Direction,
+        i64,
+    );
+
+    /// Every published `move_event` row's columns, in insertion order.
+    fn events(fx: &Fixture) -> Vec<EventCols> {
+        fx.table_keyed::<MoveEvent, u32>("move_event", "zone_id", |r| r.zone_id)
+            .rows()
+            .iter()
+            .map(|e| {
+                (
+                    e.entity_id,
+                    e.zone_id,
+                    e.seq,
+                    e.kind,
+                    e.dir,
+                    e.from_x,
+                    e.from_y,
+                    e.from_slot_ms,
+                    e.prev_dir,
+                    e.accepted_at_ms,
+                )
+            })
+            .collect()
+    }
+
+    /// The `character` row of [`in_game_ahead`]: on `shown` of `ZONE`, facing South, acked 2,
+    /// its slot stamped 9 s before T0.
+    fn shown_row(shown: TilePos) -> Character {
+        Character {
+            acked_seq: 2,
+            move_started_at_ms: T0 - 9_000,
+            ..published(ZONE, shown)
+        }
+    }
+
+    /// `me()` in the game with its private walk ahead of its row in every column a leave could
+    /// copy: the walk stands on `step` of zone 0 facing East at seq 3; the row is
+    /// [`shown_row`]. Returns `shown`.
+    fn in_game_ahead(t: &T<'_>) -> TilePos {
+        let (step, _) = step_start();
+        let shown = plain_besides(ZONE, &[step]);
+        in_game(t, shown_row(shown), walked(0, step));
+        shown
+    }
+
+    /// The one leave of [`shown_row`] at `now`: zone `ZONE`, the row's tile, facing and ack.
+    fn leave_of_shown(shown: TilePos, now: i64) -> Vec<EventCols> {
+        vec![(
+            ENTITY,
+            ZONE,
+            2,
+            MoveEventKind::Leave,
+            Direction::South,
+            shown.x,
+            shown.y,
+            now,
+            Direction::South,
+            now,
+        )]
+    }
+
+    fn disconnect_at(fx: &Fixture, conn: u128, now: i64) {
+        fx.run_as_conn_at(me(), conn, None, at(now), crate::on_disconnect);
+    }
+
+    /// y13.1 "a sign-out": a last-out disconnect publishes exactly one leave in the
+    /// character's zone, read from its row (not the private walk), dated the disconnect's time.
+    #[test]
+    fn a_last_out_disconnect_publishes_one_leave_from_the_row_wr261204_y13_1() {
+        let _mode = crate::movement::pin_move_apply(MoveApply::Accept);
+        let fx = fixture();
+        let t = tables(&fx);
+        let shown = in_game_ahead(&t);
+
+        disconnect_at(&fx, CONN_ME, LEFT_AT);
+
+        assert!(
+            t.chars.rows().is_empty(),
+            "PRECONDITION: the character row is deleted"
+        );
+        assert_eq!(events(&fx), leave_of_shown(shown, LEFT_AT));
+    }
+
+    /// y13.1: a disconnect while another session of the identity is live leaves no zone: no
+    /// event, and the character row stays.
+    #[test]
+    fn a_disconnect_with_another_session_live_publishes_no_leave_wr261204_y13_1() {
+        let _mode = crate::movement::pin_move_apply(MoveApply::Accept);
+        let fx = fixture();
+        let t = tables(&fx);
+        in_game_ahead(&t);
+        t.sessions.seed(&PlayerSession {
+            connection_id: ConnectionId::from_u128(CONN_SECOND),
+            identity: me(),
+        });
+
+        disconnect_at(&fx, CONN_ME, LEFT_AT);
+
+        assert_eq!(events(&fx), Vec::<EventCols>::new());
+        assert_eq!(t.chars.rows().len(), 1, "the character row is still there");
+    }
+
+    /// y13.1 "a reconnect into another zone": a character in zone 1 with a relocation into
+    /// zone 0 pending disconnects last-out (one leave, in zone 1) and joins again in zone 0,
+    /// which publishes nothing: one event in total.
+    #[test]
+    fn a_reconnect_into_another_zone_publishes_one_leave_in_the_zone_left_wr261204_y13_1() {
+        let _mode = crate::movement::pin_move_apply(MoveApply::Accept);
+        let (step, _) = step_start();
+        let shown = plain_besides(ZONE, &[step]);
+        let fx = fixture();
+        let t = tables(&fx);
+        let walk = MoveIntent {
+            pending_relocation: Some(Relocation {
+                zone_id: 0,
+                tile_x: 8,
+                tile_y: 3,
+            }),
+            ..walked(ZONE, step)
+        };
+        in_game(&t, shown_row(shown), walk);
+
+        disconnect_at(&fx, CONN_ME, LEFT_AT);
+        rejoin(&fx);
+
+        let (ch, _) = joined(&t);
+        assert_eq!(
+            (stands(&ch).0, stands(&ch).1),
+            (0, TilePos { x: 8, y: 3 }),
+            "PRECONDITION: the rejoin is in zone 0"
+        );
+        assert_eq!(events(&fx), leave_of_shown(shown, LEFT_AT));
+    }
+
+    /// y13.1: the erase cascade's `erase_character_rows` publishes one leave for a player in the
+    /// game; the socket's later last-out disconnect publishes none more.
+    #[test]
+    fn erasing_the_character_rows_publishes_one_leave_and_the_later_disconnect_none_wr261204_y13_1()
+    {
+        let _mode = crate::movement::pin_move_apply(MoveApply::Accept);
+        let fx = fixture();
+        let t = tables(&fx);
+        let shown = in_game_ahead(&t);
+
+        fx.run_as_at(me(), at(LEFT_AT), |ctx| {
+            crate::erase_character_rows(ctx, me())
+        });
+        assert_eq!(events(&fx), leave_of_shown(shown, LEFT_AT));
+        assert_eq!(
+            (t.chars.rows().len(), t.players.rows().len()),
+            (0, 1),
+            "PRECONDITION: the character row is erased and the player row survives"
+        );
+
+        disconnect_at(&fx, CONN_ME, LEFT_AT + 1);
+        assert!(
+            t.players.rows().is_empty(),
+            "PRECONDITION: the disconnect ran last-out"
+        );
+        assert_eq!(events(&fx), leave_of_shown(shown, LEFT_AT));
+    }
+
+    /// y13.1: a last-out disconnect of an identity with no `player` row publishes nothing.
+    #[test]
+    fn a_last_out_disconnect_with_no_player_row_publishes_nothing_wr261204_y13_1() {
+        let _mode = crate::movement::pin_move_apply(MoveApply::Accept);
+        let fx = fixture();
+        let t = tables(&fx);
+        t.sessions.seed(&PlayerSession {
+            connection_id: ConnectionId::from_u128(CONN_ME),
+            identity: me(),
+        });
+
+        disconnect_at(&fx, CONN_ME, LEFT_AT);
+
+        assert!(
+            t.sessions.rows().is_empty(),
+            "PRECONDITION: the disconnect ran"
+        );
+        assert_eq!(events(&fx), Vec::<EventCols>::new());
     }
 }

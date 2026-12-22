@@ -466,10 +466,25 @@ and `dev_place_character` clear both flags and leave the debt (`movement::close_
 input admitted under a battle lock holds nothing (`spend_or_hold`), so its move is published
 like any other and no stop follows it. The `move_intent` row is deleted when its player leaves
 and made again at `join_game`, so a player that rejoins starts with no debt. `publish_event` is
-the one insert, called by `write_intent` and, for the step of a warp taken at once, beside
-`arrive`, so an event and the intent write it belongs to are one transaction. Under `Tick` no
-input reaches `input_event`, `stepped_since_press` is never set, and no row is published. What the events
+the one insert, called by `write_intent`, for the step of a warp taken at once beside
+`arrive`, and for a leave (next paragraph), so an event and the write it belongs to are one
+transaction. Under `Tick` no
+input reaches `input_event`, `stepped_since_press` is never set, and no change of input is published. What the events
 cost a subscriber: `docs/remote-timeline.md`, "Move events: measured, in use".
+
+A `Leave` row is the one kind that is no change of input: a character left its zone other than
+through a door. `movement::leave_event` builds it from the `character` row alone (`zone_id` the
+zone left; `seq`, `from`, `dir` and `prev_dir` the row's `acked_seq`, tile and facing, so `seq`
+can be below an earlier event's) and the transaction's time (`from_slot_ms` and
+`accepted_at_ms`). The tick's relocation arm publishes it when the relocation changes the zone
+(a whiteout's return; one inside the zone publishes none), `movement::publish_leave` before each
+delete of a player's `character` row (`on_disconnect`, `erase_character_rows`,
+`movement::move_position`; a character with no row publishes none, so one departure is one
+row), and the load build's `dev_place_character` when the placement changes the zone. It is
+published under either `MOVE_APPLY`, spends no event token and leaves the ledger as it is. A
+warp publishes none (its step and `StopWarp` date it), `join_game` none, and an NPC's character
+removed by a content sync none. The watcher's use of it: `docs/DECISIONS.md`, "The watcher:
+remotes drawn from dated moves, on by default".
 
 A battle's finish (`tactics::finish`, whatever the kind or outcome of the battle and the way it
 closed) calls `raising::white_out_if_fainted` for each of the anchor's two identities. One whose
@@ -1228,8 +1243,13 @@ body is the whole security boundary.
   facing and the seq are what the character's row publishes a tick later. Two things are in no
   other public row: `accepted_at_ms`, the millisecond the server accepted each change of
   input, and the kind of a stop, where `StopEncounter` says a wild battle began on that tile
-  and `StopLock` a battle with another player. Both were kept on monster-realm#983. The build
-  runs `MOVE_APPLY = Accept`, so these rows are published; under `Tick` none is.
+  and `StopLock` a battle with another player. Both were kept on monster-realm#983. A `Leave`
+  row carries the row's own tile, facing and acked seq, and the millisecond the character was
+  taken out of the zone other than by a door. No other public row holds that millisecond when
+  the character's row was removed; a relocated character's row in the other zone carries it as
+  its write stamp. The row does not say which of a sign-out, an erased or moved account or a
+  relocation that was. The build
+  runs `MOVE_APPLY = Accept`, so these rows are published; under `Tick` only a `Leave` is.
 - **Data lifecycle.** `schema::DATA_LIFECYCLE_MANIFEST` gives every table a deletion
   policy (Erase, Anonymize, ViaJoin, NotOwned), a written basis, and an `exportable`
   flag. A test in `accounts_tests.rs` compares it with the generated module
@@ -2085,16 +2105,19 @@ snapshot holds the own player row it sends one `release_move`, unless a press ha
   carries the door step's slot, so the remote is first drawn on the arrival tile when the door
   step ends. The watcher starts on the oldest row of the stay that had not taken effect when
   the frame before was drawn. A view's first frame and the frame after the watcher's own zone
-  change hide nobody. Leaving: a row of another zone dates the departure at its `arrivalMs`;
-  a remote gone from the store is dated at the server-time estimate of the first frame that
-  misses it (a delete carries no server stamp). The departed remote's known moves are drawn on
-  and no implied step starts; a row written while its slot is open, one step along its facing
-  from the known tile onto a warp tile, makes that door step known. It is gone once the render
-  time reaches the date, and, when its known moves end on a warp tile, only after a frame has
-  drawn it at rest there, and at the latest `LEAVE_WAIT_MAX_STEPS` (4) steps of render time
-  after the leave. Rows after a leave are ignored by that watcher; a row back in the drawn zone
-  starts a new entering watcher while the departing one is drawn until gone, one entity per
-  remote per frame. A change of the drawn zone drops every watcher. The adaptive-delay,
+  change hide nobody. Leaving: a `Leave` event dates the departure at its `fromSlotMs`, the
+  server time the character was taken out of the zone other than by a door, whichever of it
+  and the row change arrives first. A door publishes none: the row of the other zone dates the
+  departure at its `arrivalMs`. With no leave event read, a remote gone from the store is
+  dated at the server-time estimate of the first frame that misses it (a delete carries no
+  server stamp). The departed remote's known moves are drawn on and no implied step starts; a
+  row written while its slot is open, one step along its facing from the known tile onto a
+  warp tile, makes that door step known. It is gone once the render time reaches the date,
+  and, when its known moves end on a warp tile, only after a frame has drawn it at rest there,
+  and at the latest `LEAVE_WAIT_MAX_STEPS` (4) steps of render time after the first frame that
+  saw the departure. Rows after a leave are ignored by that watcher; a row back in the drawn
+  zone starts a new entering watcher while the departing one is drawn until gone, one entity
+  per remote per frame. A change of the drawn zone drops every watcher. The adaptive-delay,
   tiles and reduced-motion arms still draw by the row's zone on receipt.
   A build with the flag `off` draws remotes with the arm `VITE_MR_REMOTE_PLAYBACK` picks above. The rules:
   `docs/remote-timeline.md`, "The watcher". Its rows on the rig's links, and the ones over their

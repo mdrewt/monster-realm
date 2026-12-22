@@ -7345,4 +7345,36 @@ describe('AuthoritativeStore: the feed of a character that left the store', () =
     s.addMoveEvent(leaveEvent(999n, 1n), 300);
     expect(s.feed(999n)).toEqual([]);
   });
+
+  it('a Leave for a held character is kept in moveEvents and is the newest item of its feed [wr261204-y13.2]', () => {
+    const s = new AuthoritativeStore();
+    const r1 = char(1n, 2, 0);
+    s.upsertCharacter(r1, 100);
+    s.addMoveEvent(leaveEvent(1n, 1n, 'Move'), 110);
+    s.addMoveEvent(leaveEvent(1n, 2n, 'Leave'), 120);
+    const move = { ...leaveEvent(1n, 1n, 'Move'), arrivalMs: 110 };
+    const leave = { ...leaveEvent(1n, 2n, 'Leave'), arrivalMs: 120 };
+    expect(s.moveEvents(1n)).toEqual([move, leave]);
+    expect(s.feed(1n)).toEqual([
+      { n: 1, kind: 'row', row: r1 },
+      { n: 2, kind: 'event', event: move },
+      { n: 3, kind: 'event', event: leave },
+    ]);
+  });
+
+  it('a Leave after the removal joins the departed feed numbered on with moveEvents empty, and a Leave for an id never held is dropped [wr261204-y13.2]', () => {
+    const s = new AuthoritativeStore();
+    const r1 = char(1n, 2, 0);
+    s.upsertCharacter(r1, 100);
+    s.removeCharacter(1n);
+    s.addMoveEvent(leaveEvent(1n, 2n, 'Leave'), 105);
+    expect(s.feed(1n)).toEqual([
+      { n: 1, kind: 'row', row: r1 },
+      { n: 2, kind: 'event', event: { ...leaveEvent(1n, 2n, 'Leave'), arrivalMs: 105 } },
+    ]);
+    expect(s.moveEvents(1n)).toEqual([]);
+    s.addMoveEvent(leaveEvent(5n, 1n, 'Leave'), 106);
+    expect(s.feed(5n)).toEqual([]);
+    expect(s.moveEvents(5n)).toEqual([]);
+  });
 });

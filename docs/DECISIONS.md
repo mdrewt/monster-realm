@@ -397,8 +397,12 @@ a held run also ends the press's claim to a stop, unless the change is itself a 
 that lapses publishes no stop; the tick's `held = false` is its end. The rule is `game_core::input_event` and
 `stop_event`; its state is private columns of `move_intent`. `dir` and `prev_dir` are
 `Direction`, the type of `character.facing`. The client subscribes each wanted zone's events
-beside its rows and keeps the newest eight a character; nothing drawn reads them. Under `Tick`
-no event is published. The table is in protocol 13; a client built at 11 or 12 is still served.
+beside its rows and keeps the newest eight a character; the watcher draws from them ("The
+watcher: remotes drawn from dated moves, on by default"). Under `Tick` no change of input is
+published. In either mode the table also carries a `Leave` row for a character that leaves its
+zone other than by a door (the same "The watcher" entry). The table is in the wire contract from protocol 13 and
+`Leave` from protocol 15, which is also the oldest protocol served: a client built before it
+cannot decode the variant.
 
 **Why.** A public row written per input is delivered to every subscriber of the table, so the
 deliveries grow with the square of the players walking. With the input queue private, a walking character
@@ -1000,15 +1004,21 @@ a zone the watchers were already drawing is first drawn at `arrivalMs` of its ro
 the row's write stamp and the end of the slot it carries, at most 2 steps after the write
 (`ARRIVAL_WAIT_MAX_STEPS`). A warp's arriving row carries the door step's slot, so the remote is
 first drawn on the arrival tile when its door step ends and its known moves are walked from
-there. A remote that leaves is dated at `arrivalMs` of a row of another zone (the client holds
-both zones), or at the server-time estimate of the first frame that misses it when its row is
-gone from the store (the client holds only the zone left: a whiteout's return, a reconnect
-elsewhere or a sign-out, seen with no row of the zone entered), never on receipt of the delete
-and not earlier than the change by more than the clock reads behind; its known moves are drawn
-on, no
-implied step starts, and it is gone once the render time reaches the date, after a frame has
-drawn it at rest when its moves end on a warp tile, and at the latest 4 steps of render time
-after the leave (`LEAVE_WAIT_MAX_STEPS`). The store keeps the feed of a character it no longer
+there. A remote that leaves other than by a door (a whiteout's return to the healer, a sign-out,
+a reconnect into another zone, an erased or moved account) is dated by the server's leave event:
+the module publishes a `Leave` row of `move_event` to the zone left, in the transaction that
+takes the character out of it, carrying that transaction's time, and the watcher stops drawing
+the remote at the render time of that date, never on receipt. The event's date replaces any
+other the watcher holds for the departure, whichever arrived first. A door publishes no leave
+event: a remote that leaves by one is dated at `arrivalMs` of a row of another zone (the client
+holds both zones), or at the server-time estimate of the first frame that misses it when its row
+is gone from the store (the client holds only the zone left). That second dating is also the
+fallback for a departure other than by a door whose delete arrives with no leave event (a lost
+event, a recorded night of an older server): never on receipt of the delete and not earlier than
+the change by more than the clock reads behind. In every case the remote's known moves are drawn
+on, no implied step starts, and it is gone once the render time reaches the date, after a frame
+has drawn it at rest when its moves end on a warp tile, and at the latest 4 steps of render time
+after the first frame that saw the departure (`LEAVE_WAIT_MAX_STEPS`). The store keeps the feed of a character it no longer
 holds, the newest 64 departures (`DEPARTED_FEEDS_KEPT`), and a move event for such a character
 joins that feed, because the events of the transaction that removed it can arrive after the
 removal. A change of the drawn zone drops every watcher. The adaptive-delay, tiles and
@@ -1055,6 +1065,19 @@ vanishes more than a tile before the door and appears at the doorway early and w
 ranks walk-backs and pauses first (`docs/remote-timeline.md`, "A door crossing on a watcher's
 screen").
 
+The leave event exists because a delete carries no server stamp (SDK 2.16.1 delivers another
+client's transaction with no timestamp), so without it a departure that is no warp can only be
+dated by the watcher's own clock at the frame that misses the row. The operator chose the event
+(decision issue <https://github.com/mdrewt/monster-realm/issues/1056>: "Publish a leave event
+from the server when a character leaves a zone other than by a door"). It is a `MoveEventKind`
+variant and not a table of its own, so it rides the zone's existing event subscription and
+reaches the watcher in the feed, in order with the character's rows and moves. Its tile, facing
+and seq are read from the `character` row, never from the private walk state, so it names
+nothing the zone's subscribers were not already sent; the time of the departure is the one new
+fact. It is published under either `MOVE_APPLY`, since it is no change of input, and it spends
+no event token: a character publishes one each time it is taken out of a zone, and each of
+those costs its player a join, a lost battle or an account.
+
 The confirmation night (`docs/remote-timeline.md`, "The confirmation night": run
 `20261221T172813-adf269f2`, the build with the zone change on the timeline and the clock's offset
 above, paired walk for walk with the A/B night's watcher at head) held each bound set for it.
@@ -1074,12 +1097,12 @@ is not met in six cells at 60 Hz, one of which the A/B night's watcher met; the 
 uneven links at 60 Hz draws 2.79 points more of its moves compressed; and after a delay switch
 the clock is back within a frame at 17.1 s at the latest, where the A/B night's was by 16.1 s.
 
-**Consequences.** A departure that reaches the client only as a delete and is not a warp (a
-whiteout's return, a reconnect elsewhere, a sign-out seen from the zone left) has no server date;
-dating it exactly needs a server-published leave event, a schema and wire change that is not
-made: no server leave event is published (decision issue
-<https://github.com/mdrewt/monster-realm/issues/1056>, its default, which the operator may
-overrule). More than 32 later events, or more than 64 later departures, before the next frame lose a
+**Consequences.** The leave event appended a variant to a type a public table carries, which
+breaks the wire-contract entries that hold the type, 13 and 14: the protocol and the oldest served protocol are 15. A
+leave event that does not reach the watcher leaves the delete-only date: one whose `zone_id` is
+not the drawn zone is not read, and a watcher restarted because its feed lost the items it had
+read does not read the event either. An NPC's character removed by a content sync publishes no
+leave event. More than 32 later events, or more than 64 later departures, before the next frame lose a
 departed remote's walk to the door: it is then dropped at the server time. The three constants (2
 steps, 4 steps, 64 feeds) are bounds against a wrong stamp or an unbounded store, not tuned
 values.
@@ -3799,8 +3822,8 @@ accepted input no earlier than `EFFECT_LEAD_MS` before the slot starts; an input
 A player who disconnects or is relocated (a whiteout) before then has the step uncounted.
 
 A budget is spent while the player cannot battle and stays at 0 until they can: the encounter is
-owed, not lost. The countdown is rekeyed with the account on a claim and erased with it. The
-protocol and the oldest served protocol are 14: `character` gained a column.
+owed, not lost. The countdown is rekeyed with the account on a claim and erased with it.
+`character` gained the hint's column in protocol 14.
 
 **Why.** A client that knows the budget and the grace can tell, from inputs it has sent and the
 server has not yet answered, which one starts a battle, and stop drawing its own walk there

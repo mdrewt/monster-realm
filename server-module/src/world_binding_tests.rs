@@ -8466,6 +8466,12 @@ mod character_owner {
                     "scheduled_id",
                     |r| r.scheduled_id,
                 );
+                // A departure from the game publishes a leave.
+                let _ = fx
+                    .table_keyed::<crate::schema::MoveEvent, u32>("move_event", "zone_id", |r| {
+                        r.zone_id
+                    })
+                    .writable();
                 S {
                     player: fx
                         .table::<Player>("player", "identity", |r| r.identity)
