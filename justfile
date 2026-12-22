@@ -193,7 +193,7 @@ desktop-tauri-lint: desktop-build
     cd desktop/tauri/src-tauri && cargo fmt --check
     cd desktop/tauri/src-tauri && cargo clippy --all-targets -- -D warnings
 
-# The Tauri app's unit tests and configuration pins. `args` go to nextest.
+# The Tauri app's unit tests. `args` go to nextest.
 desktop-tauri-test *args: desktop-build
     cd desktop/tauri/src-tauri && cargo nextest run {{args}}
 
