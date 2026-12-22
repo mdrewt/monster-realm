@@ -87,9 +87,9 @@ export const INTERP_DELAY_STEPS = 1.0;
 
 /** Multiplier applied to the jitter estimate to derive extra delay.
  *  WHAT: delay = base + INTERP_FLAT_BUFFER_MS + JITTER_COEFF × jitterMs.
- *  WHY 2.0: a 1-tick burst (jitter ≈ STEP_MS = 200 ms) → +400 ms extra → 620 ms
+ *  WHY 2.0: a 1-tick burst (jitter ≈ STEP_MS = 200 ms) → +400 ms extra → 680 ms
  *  total, which is above MAX_DELAY_STEPS×STEP_MS so the MAX clamp applies (500 ms).
- *  At moderate jitter (50 ms) → +100 ms → 320 ms — enough to bracket pre-burst. */
+ *  At moderate jitter (50 ms) → +100 ms → 380 ms — enough to bracket pre-burst. */
 export const INTERP_JITTER_COEFF = 2.0;
 
 /** Flat buffer added to every adaptive delay, in ms (before the clamps).
@@ -97,13 +97,15 @@ export const INTERP_JITTER_COEFF = 2.0;
  *  path (`interpDelayMs`, a character with no snapshot ring) does not add it.
  *  The watcher's render time (`renderTarget`, render/remoteTimeline.ts) subtracts the same buffer
  *  (`WATCHER_VALUES.bufferMs`).
- *  WHY 20: set by the operator to give a remote's rows more time to arrive before they are drawn
- *  (an inference: with the `held` gate, 3 of 788 stops on the uneven links were still drawn past
- *  their tile, docs/remote-timeline.md, "A release is sent"). Its effect on the adaptive delay is
- *  unmeasured; the watcher's draw at other buffers is replayed from two recorded nights
- *  (docs/remote-timeline.md, "The replay and the candidate values"). The reason is recorded in
- *  docs/DECISIONS.md, "Remote interpolation". */
-export const INTERP_FLAT_BUFFER_MS = 20;
+ *  WHY 80: the operator's ruling on the replay's candidate buffers (decision issue
+ *  https://github.com/mdrewt/monster-realm/issues/1068; docs/remote-timeline.md, "The replay and
+ *  the candidate values"). Replayed on two recorded nights, the watcher at 80 ms draws fewer
+ *  walk-backs on the slow and uneven links than at 20 ms (the 250 ms link's recoils 7.4 against
+ *  19.4 per 100 events at 60 Hz) and starts a remote about 58 ms later on every link; 100 ms, the
+ *  replay's first-ranked, starts it about 79 ms later and was not taken for that. The adaptive
+ *  delay reads the same buffer, and its effect there is unmeasured. The decision is recorded in
+ *  docs/DECISIONS.md, "The watcher" (Its values) and "Remote interpolation". */
+export const INTERP_FLAT_BUFFER_MS = 80;
 
 /** Minimum adaptive delay in STEP_MS multiples.
  *  WHAT: lower clamp on adaptiveInterpDelayMs output.
