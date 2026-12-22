@@ -1,0 +1,112 @@
+// The shell bridge as the client reads it: only the host's own `__MR_SHELL_HOST__`, read once,
+// and only its own `openExternal` and `saveFile` functions; anything else on it is left out.
+import { describe, expect, it } from 'vitest';
+import { readShellHost, SHELL_HOST_GLOBAL } from './shellHost';
+
+const openExternal = (url: string): string => url;
+const saveFile = (): string => 'saved';
+
+function hostWith(value: unknown): object {
+  const host = {};
+  Object.defineProperty(host, SHELL_HOST_GLOBAL, { value, enumerable: true, configurable: true });
+  return host;
+}
+
+describe('readShellHost', () => {
+  // The preload and the page meet at this exact global name.
+  it('[lpw-11.3] names the global __MR_SHELL_HOST__', () => {
+    expect(SHELL_HOST_GLOBAL).toBe('__MR_SHELL_HOST__');
+  });
+
+  it('[lpw-11.3] answers both verbs as the same functions, in a new object', () => {
+    const value = { openExternal, saveFile };
+    const read = readShellHost(hostWith(value));
+    expect(read).not.toBe(value);
+    expect(Reflect.ownKeys(read).sort()).toEqual(['openExternal', 'saveFile']);
+    expect(read.openExternal).toBe(openExternal);
+    expect(read.saveFile).toBe(saveFile);
+  });
+
+  it.each([
+    { label: 'openExternal', value: { openExternal }, keys: ['openExternal'] },
+    { label: 'saveFile', value: { saveFile }, keys: ['saveFile'] },
+  ])('[lpw-11.3] answers only $label when the bridge holds only that verb', ({ value, keys }) => {
+    expect(Reflect.ownKeys(readShellHost(hostWith(value)))).toEqual(keys);
+  });
+
+  it('[lpw-11.3] answers {} when the host has no such property', () => {
+    expect(Reflect.ownKeys(readShellHost({}))).toEqual([]);
+    expect(Reflect.ownKeys(readShellHost(Object.create(null) as object))).toEqual([]);
+  });
+
+  it('[lpw-11.3] ignores an inherited bridge: only an own property is read', () => {
+    const host = Object.create(hostWith({ openExternal, saveFile })) as object;
+    expect(Reflect.ownKeys(readShellHost(host))).toEqual([]);
+  });
+
+  it.each([
+    { label: 'null', value: null },
+    { label: 'undefined', value: undefined },
+    { label: 'a string', value: 'openExternal' },
+    { label: 'a number', value: 1 },
+    { label: 'true', value: true },
+  ])('[lpw-11.3] answers {} when the bridge is $label', ({ value }) => {
+    expect(Reflect.ownKeys(readShellHost(hostWith(value)))).toEqual([]);
+  });
+
+  it('[lpw-11.3] leaves out a verb that is not a function', () => {
+    const value = { openExternal: 'https://store.example/', saveFile: { name: 'x.json' } };
+    expect(Reflect.ownKeys(readShellHost(hostWith(value)))).toEqual([]);
+  });
+
+  it('[lpw-11.3] leaves out every member but the two verbs', () => {
+    const value = { openExternal, saveFile, ipcRenderer: () => 1, require: () => 2, send: () => 3 };
+    expect(Reflect.ownKeys(readShellHost(hostWith(value))).sort()).toEqual([
+      'openExternal',
+      'saveFile',
+    ]);
+  });
+
+  it('[lpw-11.3] leaves out a symbol-keyed member', () => {
+    const value = { saveFile, [Symbol('openExternal')]: openExternal };
+    expect(Reflect.ownKeys(readShellHost(hostWith(value)))).toEqual(['saveFile']);
+  });
+
+  it('[lpw-11.3] leaves out verbs the bridge only inherits', () => {
+    const value = Object.create({ openExternal, saveFile }) as object;
+    expect(Reflect.ownKeys(readShellHost(hostWith(value)))).toEqual([]);
+  });
+
+  it('[lpw-11.3] reads a non-enumerable own bridge exactly once', () => {
+    let reads = 0;
+    const host = {};
+    Object.defineProperty(host, SHELL_HOST_GLOBAL, {
+      enumerable: false,
+      get: () => {
+        reads += 1;
+        return { openExternal, saveFile };
+      },
+    });
+    const read = readShellHost(host);
+    expect(reads).toBe(1);
+    expect(read.openExternal).toBe(openExternal);
+    expect(read.saveFile).toBe(saveFile);
+  });
+
+  it('[lpw-11.3] lets an own accessor`s error propagate unchanged', () => {
+    const boom = new Error('accessor refused (test)');
+    const host = {};
+    Object.defineProperty(host, SHELL_HOST_GLOBAL, {
+      get: () => {
+        throw boom;
+      },
+    });
+    let caught: unknown;
+    try {
+      readShellHost(host);
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBe(boom);
+  });
+});

@@ -1,0 +1,190 @@
+//! The shared vector files (../vectors), run against the native crate. The electron package
+//! runs the same files against the wasm build (desktop/electron/src/core.test.ts).
+
+use serde_json::Value;
+use shell_core::{
+    content_security_policy, content_type, external_allowed, launcher_policy, permissions_policy,
+    private_document, saved_file_refusal, served_file, world_origin,
+};
+
+/// Runs every case of a vector file and fails once, listing every failing case by name.
+fn check_all(text: &str, run: impl Fn(&Value) -> Result<(), String>) {
+    let parsed: Value = serde_json::from_str(text).expect("the vector file is JSON");
+    let cases = parsed.as_array().expect("the vector file is an array");
+    assert!(!cases.is_empty(), "the vector file holds no case");
+    let failures: Vec<String> = cases
+        .iter()
+        .filter_map(|case| {
+            run(case)
+                .err()
+                .map(|why| format!("{}: {why}", case["name"]))
+        })
+        .collect();
+    assert!(
+        failures.is_empty(),
+        "{} of {} case(s) failed:\n{}",
+        failures.len(),
+        cases.len(),
+        failures.join("\n")
+    );
+}
+
+fn text<'a>(case: &'a Value, key: &str) -> Result<&'a str, String> {
+    case[key]
+        .as_str()
+        .ok_or_else(|| format!("the case has no text field {key}"))
+}
+
+/// `expect` as an optional string: JSON null or a string, anything else is a malformed case.
+fn optional_text(case: &Value) -> Result<Option<&str>, String> {
+    match &case["expect"] {
+        Value::Null => Ok(None),
+        Value::String(s) => Ok(Some(s.as_str())),
+        other => Err(format!("malformed expect {other}")),
+    }
+}
+
+fn compare<T: PartialEq + std::fmt::Debug>(expected: T, got: T) -> Result<(), String> {
+    if expected == got {
+        Ok(())
+    } else {
+        Err(format!("expected {expected:?}, got {got:?}"))
+    }
+}
+
+/// The app scheme answers only listed, typed, non-config files, byte for byte.
+#[test]
+fn lpw_11_4_served_file_vectors() {
+    check_all(include_str!("../vectors/served_file.json"), |case| {
+        let files = case["files"]
+            .as_array()
+            .ok_or("the case has no files")?
+            .iter()
+            .map(|f| f.as_str().ok_or("a file name is not text"))
+            .collect::<Result<Vec<&str>, _>>()?;
+        let expected = match &case["expect"] {
+            Value::Null => None,
+            other => Some(
+                other
+                    .as_u64()
+                    .and_then(|i| usize::try_from(i).ok())
+                    .ok_or_else(|| format!("malformed expect {other}"))?,
+            ),
+        };
+        compare(expected, served_file(text(case, "path")?, &files))
+    });
+}
+
+/// Content types come from the exact lower-case extension, and nothing else is served.
+#[test]
+fn lpw_11_4_content_type_vectors() {
+    check_all(include_str!("../vectors/content_type.json"), |case| {
+        compare(optional_text(case)?, content_type(text(case, "file")?))
+    });
+}
+
+/// A world's origin is canonical or refused with the exact reason.
+#[test]
+fn lpw_11_3_world_origin_vectors() {
+    check_all(include_str!("../vectors/world_origin.json"), |case| {
+        let expect = &case["expect"];
+        let expected: Result<&str, &str> =
+            match (expect["origin"].as_str(), expect["refused"].as_str()) {
+                (Some(origin), None) => Ok(origin),
+                (None, Some(reason)) => Err(reason),
+                _ => return Err(format!("malformed expect {expect}")),
+            };
+        let answer = world_origin(text(case, "uri")?);
+        let got = answer.as_ref().map(|o| o.as_str()).map_err(|r| r.reason());
+        compare(expected, got)
+    });
+}
+
+/// The game page's policy names only its world in connect-src; the launcher's connects nowhere.
+#[test]
+fn lpw_11_3_policy_vectors() {
+    check_all(include_str!("../vectors/policy.json"), |case| {
+        let expected = text(case, "expect")?;
+        let got = if case["launcher"] == Value::Bool(true) {
+            launcher_policy().to_owned()
+        } else {
+            let origin = world_origin(text(case, "uri")?)
+                .map_err(|r| format!("the uri was refused: {}", r.reason()))?;
+            content_security_policy(&origin)
+        };
+        compare(expected, got.as_str())
+    });
+}
+
+/// The document handed to the page is always private and always the desktop's.
+#[test]
+fn lpw_11_5_private_document_vectors() {
+    check_all(include_str!("../vectors/private_document.json"), |case| {
+        compare(
+            text(case, "expect")?,
+            private_document(text(case, "uri")?, text(case, "db")?).as_str(),
+        )
+    });
+}
+
+/// Only the store page may be opened outside the shell.
+#[test]
+fn lpw_11_3_external_vectors() {
+    check_all(include_str!("../vectors/external.json"), |case| {
+        let expected = case["expect"].as_bool().ok_or("malformed expect")?;
+        compare(expected, external_allowed(text(case, "url")?))
+    });
+}
+
+/// A save is refused unless its name, type and size are all allowed, with the first failing reason.
+#[test]
+fn lpw_11_3_saved_file_vectors() {
+    check_all(include_str!("../vectors/saved_file.json"), |case| {
+        let byte_len = case["byte_len"].as_u64().ok_or("malformed byte_len")?;
+        let got = saved_file_refusal(text(case, "file_name")?, text(case, "mime_type")?, byte_len)
+            .map(|r| r.reason());
+        compare(optional_text(case)?, got)
+    });
+}
+
+/// The permissions policy turns every named device feature off and leaves pads, fullscreen and autoplay alone.
+#[test]
+fn lpw_11_2_permissions_policy_denies_device_features() {
+    let policy = permissions_policy();
+    let mut features = Vec::new();
+    for entry in policy.split(", ") {
+        let feature = entry
+            .strip_suffix("=()")
+            .unwrap_or_else(|| panic!("entry {entry:?} of {policy:?} is not <feature>=()"));
+        assert!(
+            !feature.is_empty() && feature.bytes().all(|b| b.is_ascii_lowercase() || b == b'-'),
+            "entry {entry:?} of {policy:?} has no plain feature name"
+        );
+        features.push(feature);
+    }
+    for denied in [
+        "camera",
+        "microphone",
+        "geolocation",
+        "display-capture",
+        "usb",
+        "serial",
+        "hid",
+        "bluetooth",
+        "midi",
+        "payment",
+        "clipboard-read",
+        "screen-wake-lock",
+    ] {
+        assert!(
+            features.contains(&denied),
+            "{denied} is missing from {policy:?}"
+        );
+    }
+    for spared in ["gamepad", "fullscreen", "autoplay"] {
+        assert!(
+            !features.contains(&spared),
+            "{spared} must stay allowed: {policy:?}"
+        );
+    }
+}

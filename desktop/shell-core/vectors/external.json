@@ -1,0 +1,21 @@
+[
+  { "name": "the store page", "url": "https://store.steampowered.com/", "expect": true },
+  { "name": "without the trailing slash", "url": "https://store.steampowered.com", "expect": false },
+  { "name": "with a path", "url": "https://store.steampowered.com/app/1", "expect": false },
+  { "name": "with a query", "url": "https://store.steampowered.com/?x=1", "expect": false },
+  { "name": "with a fragment", "url": "https://store.steampowered.com/#x", "expect": false },
+  { "name": "with a doubled slash", "url": "https://store.steampowered.com//", "expect": false },
+  { "name": "with an explicit port", "url": "https://store.steampowered.com:443/", "expect": false },
+  { "name": "with userinfo", "url": "https://user@store.steampowered.com/", "expect": false },
+  { "name": "over http", "url": "http://store.steampowered.com/", "expect": false },
+  { "name": "upper-cased", "url": "HTTPS://STORE.STEAMPOWERED.COM/", "expect": false },
+  { "name": "one upper-case letter", "url": "https://Store.steampowered.com/", "expect": false },
+  { "name": "a leading space", "url": " https://store.steampowered.com/", "expect": false },
+  { "name": "a trailing space", "url": "https://store.steampowered.com/ ", "expect": false },
+  { "name": "a trailing newline", "url": "https://store.steampowered.com/\n", "expect": false },
+  { "name": "a look-alike host", "url": "https://store.steampowered.com.evil.example/", "expect": false },
+  { "name": "the store page inside another site's query", "url": "https://evil.example/?https://store.steampowered.com/", "expect": false },
+  { "name": "javascript", "url": "javascript:alert(1)", "expect": false },
+  { "name": "a file", "url": "file:///etc/passwd", "expect": false },
+  { "name": "empty", "url": "", "expect": false }
+]
