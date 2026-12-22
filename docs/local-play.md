@@ -367,8 +367,8 @@ arrow's `keyup`. An overlay opened through the API was not measured this way.
 with `SendInput`, and a held key was one key-down with no repeats. Either probe started from the
 Steam library (both were started outside Steam, beside a `steam_appid.txt`); a packaged build;
 Steam Input; an overlay notification; what `--in-process-gpu` costs Electron in frame time or when
-the GPU code crashes; the overlay over a window whose page draws through Vulkan (below); fullscreen; a second display or a scaling other than 100%; a GPU from another
-vendor; a WebView2 hosting mode other than the windowed one `wry` uses; and macOS, Linux and the
+the GPU code crashes; the overlay over a window whose page draws through Vulkan (below);
+fullscreen; a second display or a scaling other than 100%; a GPU from another vendor; a WebView2 hosting mode other than the windowed one `wry` uses; and macOS, Linux and the
 Steam Deck for either shell (Tauri renders in WebKit there). Most rows are one start: e01's
 configuration ran five more times (e04 to e07, e11), and e02, e06, e07 and t23 were each repeated
 once (e12, e13, e14, t28).
