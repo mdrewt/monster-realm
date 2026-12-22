@@ -1856,8 +1856,7 @@ What it draws, at one render time for every remote:
 
 - **The render time** is the server-time estimate less `Delta` less the flat buffer of 80 ms
   (`renderTarget`, `INTERP_FLAT_BUFFER_MS`; movement design ruling M10, the value by decision
-  issue <https://github.com/mdrewt/monster-realm/issues/1068>). The measurements of this
-  section were taken with the buffer their own text states. It never decreases. It
+  issue <https://github.com/mdrewt/monster-realm/issues/1068>). It never decreases. It
   runs at 0.9 of wall time while ahead of that target and at 1/0.9 while behind, never crossing
   it; a target more than a step ahead is taken at once. While a compressed move is on screen the
   upper rate is wall speed, so the two speed-ups never stack.

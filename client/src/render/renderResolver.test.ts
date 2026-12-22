@@ -4919,7 +4919,7 @@ describe('watcher mode: remotes drawn by their watchers from the store feed', ()
     1, 2, 3,
   ])('a remote removed and re-added between two frames, %i tile(s) on along its line, reads on in its kept feed: walked from where it was drawn, not placed [wr261204-y9.3]', (k) => {
     // REST with its first row written before the render time of its first frame.
-    const h = harness([{ at: 1020, row: wrow(0, 0, 700, 900, false) }, REST[1]!]);
+    const h = harness([{ at: 1020, row: wrow(0, 0, 640, 840, false) }, REST[1]!]);
     const before = h.run(1020, 1600);
     const rest = before[before.length - 1]!;
     expect([rest.e.x, rest.e.y]).toEqual([1, 0]);
@@ -5054,6 +5054,7 @@ describe('watcher mode: the stop bound of a remote`s rows', () => {
     return { store, frame, run };
   }
 
+  // Runs from 1080 start at render time 960 (now - 40 - 80), before the first row's write (1000).
   const maxX = (seen: readonly Seen[]): number => Math.max(...seen.map((s) => s.e.x));
   const onFire = (row: StoreCharacter): Bound =>
     row.tileX === FIRE.x && row.tileY === FIRE.y ? { x: FIRE.x, y: FIRE.y } : undefined;
