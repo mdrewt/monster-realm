@@ -3,7 +3,14 @@
 // night 20261220T032515-c3986e99, three of each of nine cells), and the CLI over a run directory.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { after, test } from 'node:test';
@@ -476,8 +483,11 @@ test('walkFeed reports a problem for 8 events, the store`s cap, though each is o
     { seq: '119', kind: 'StopReleased' },
   ];
   const feed = walkFeed(withEvents(WALKS[9], events));
-  assert.ok(feed.problems.length > 0);
   for (const p of feed.problems) assert.equal(typeof p, 'string');
+  assert.ok(
+    feed.problems.some((p) => p.includes('8 move events')),
+    JSON.stringify(feed.problems),
+  );
   assert.ok(rebuildWalk({ ...withEvents(WALKS[9], events), client, zone }).problems.length > 0);
 });
 
@@ -494,7 +504,19 @@ test('walkFeed reports a problem for an event kind other than Move, Turn and Sto
       { seq: '38', kind: 'StopReleased' },
     ]),
   );
-  assert.ok(feed.problems.length > 0);
+  assert.ok(
+    feed.problems.some((p) => p.includes('Bump')),
+    JSON.stringify(feed.problems),
+  );
+});
+
+test('walkFeed reports `no key fired` and no events for a walk with no key fired, and rebuildWalk returns that problem [wr261204-y12.1]', () => {
+  const input = { ...inputsOf(WALKS[0]), line: { ...WALKS[0].line, fired: [] } };
+  const feed = walkFeed(input);
+  assert.deepEqual(feed.problems, ['no key fired']);
+  assert.deepEqual(feed.events, []);
+  const built = rebuildWalk({ ...input, client, zone, nightValues: NIGHT });
+  assert.deepEqual(built.problems, ['no key fired']);
 });
 
 test('walkFeed reports a problem for an event whose seq puts it off the path [wr261204-y12.1]', () => {
@@ -570,6 +592,10 @@ test('replayWalk is deterministic and its row is the row re-scored from its fram
       `walk ${i}`,
     );
   }
+});
+
+test('replayWalk draws the walker at every recorded B frame of every excerpt walk at the night`s values [wr261204-y12.1]', () => {
+  for (const [i, r] of REPLAYED.entries()) assert.equal(r.undrawn, 0, `walk ${i}`);
 });
 
 // ---------- fidelity ----------
@@ -1095,6 +1121,39 @@ test('the CLI refuses a night of two arms when no arm is named, and replays the 
   assert.equal(named.status, 0, named.stderr);
 });
 
+test('the CLI exits 1 naming the arm when the run holds no such arm [wr261204-y12.1]', () => {
+  const dir = writeRun(WALKS.slice(0, 3));
+  const r = runCli([`${dir}:W9`]);
+  assert.equal(r.status, 1);
+  assert.ok(r.stderr.includes('W9'), r.stderr);
+});
+
+test('the CLI exits 1 with a reason when --cells matches no walk [wr261204-y12.1]', () => {
+  const dir = writeRun(WALKS.slice(0, 3));
+  const r = runCli([`${dir}:W2`, '--cells', 'zzz-no-such-cell']);
+  assert.equal(r.status, 1);
+  assert.ok(r.stderr.trim().length > 0);
+});
+
+test('the CLI exits 1 naming rows.jsonl and the line of a line that is not JSON [wr261204-y12.1]', () => {
+  const dir = writeRun(WALKS.slice(0, 3));
+  appendFileSync(join(dir, 'rows.jsonl'), '{not json\n');
+  const r = runCli([`${dir}:W2`]);
+  assert.equal(r.status, 1);
+  assert.ok(r.stderr.includes('rows.jsonl'), r.stderr);
+  assert.ok(r.stderr.includes('line 4'), r.stderr);
+});
+
+test('with --model-only the CLI`s fidelity is its model fidelity [wr261204-y12.1]', () => {
+  const dir = writeRun(WALKS.filter((w) => w.row.link === 'u40-120'));
+  const out = join(dir, 'replay.json');
+  const r = runCli([`${dir}:W2`, '--model-only', '--out', out]);
+  assert.equal(r.status, 0, r.stderr);
+  const json = JSON.parse(readFileSync(out, 'utf8'));
+  assert.ok(json.fidelity.length > 0);
+  assert.deepEqual(json.fidelity, json.fidelity_model);
+});
+
 // ---------- poolScores ----------
 
 test('poolScores scores each pool and rate with rows: the five measures, sorted by pool then rate descending [wr261204-y12.2]', () => {
@@ -1334,5 +1393,88 @@ test('rankCandidates counts no difference inside noise, nor a figure null on eit
     assert.deepEqual(byName(ranking)[name].better, [0, 0, 0], name);
     assert.deepEqual(byName(ranking)[name].worse, [0, 0, 0], name);
     assert.equal(byName(ranking)[name].refused, null, name);
+  }
+});
+
+test('rankCandidates ranks by tier 2 before tier 3 when tier 1 ties [wr261204-y12.2]', () => {
+  const ranking = rank(
+    [
+      'jerky',
+      scoresOf(
+        { compressed_share: 0.4, first_px_ms: 240 },
+        { compressed_share: 0.4, first_px_ms: 240 },
+      ),
+    ],
+    [
+      'smooth',
+      scoresOf(
+        { compressed_share: 0.2, first_px_ms: 260 },
+        { compressed_share: 0.2, first_px_ms: 260 },
+      ),
+    ],
+  );
+  assert.deepEqual(
+    ranking.map((e) => [e.name, e.rank]),
+    [
+      ['smooth', 1],
+      ['night', 2],
+      ['jerky', 3],
+    ],
+  );
+  const { smooth, jerky } = byName(ranking);
+  assert.deepEqual(
+    [smooth.better, smooth.worse],
+    [
+      [0, 2, 0],
+      [0, 0, 2],
+    ],
+  );
+  assert.deepEqual(
+    [jerky.better, jerky.worse],
+    [
+      [0, 0, 2],
+      [0, 2, 0],
+    ],
+  );
+});
+
+test('rankCandidates refuses a candidate with no score for a pool and rate the night has, once per tier-1 measure [wr261204-y12.2]', () => {
+  const ranking = rankCandidates(
+    NIGHT_SCORES,
+    [{ name: 'part', scores: [{ pool: 'even', rate_hz: 60, n: 50, ...ALL_BETTER }] }],
+    NOISE,
+  );
+  const { part } = byName(ranking);
+  assert.equal(part.rank, null);
+  const night = NIGHT_SCORES.find((s) => s.pool === 'uneven' && s.rate_hz === 60);
+  assert.deepEqual(
+    part.refused,
+    ['recoils_3px', 'overshoot_share', 'excess_stand'].map((measure) => ({
+      pool: 'uneven',
+      rate_hz: 60,
+      measure,
+      night: night[measure],
+      candidate: null,
+    })),
+  );
+});
+
+test('rankCandidates refuses a tier-1 figure that is null or NaN where the night has a number [wr261204-y12.2]', () => {
+  for (const measure of ['recoils_3px', 'overshoot_share', 'excess_stand']) {
+    for (const value of [null, Number.NaN]) {
+      const { cand } = byName(rank(['cand', scoresOf({ ...ALL_BETTER, [measure]: value })]));
+      const what = `${measure} ${value}`;
+      assert.equal(cand.rank, null, what);
+      assert.ok(Array.isArray(cand.refused) && cand.refused.length === 1, what);
+      const [entry] = cand.refused;
+      const { candidate, ...rest } = entry;
+      assert.deepEqual(
+        rest,
+        { pool: 'even', rate_hz: 60, measure, night: figures()[measure] },
+        what,
+      );
+      if (value === null) assert.equal(candidate, null, what);
+      else assert.ok(Number.isNaN(candidate), what);
+    }
   }
 });
