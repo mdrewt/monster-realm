@@ -4172,9 +4172,10 @@ The checks not met:
   measurement that separates the arrival dating from everything else in the door walk.
 - y9.10's "every cell" is read on the pages' own frames in 90 of the 94 cell groups, and on a
   replay at the socket's arrival time in the crowd's four.
-- The rig walks no remote out of a zone other than by a door. A departure that is no warp and
-  reaches the client only as a delete (a whiteout's return, a reconnect elsewhere, a sign-out)
-  is covered by unit tests and by no row of this night ("Not measured");
+- The rig walks no remote out of a zone other than by a door. A departure that is no warp (a
+  whiteout's return, a reconnect elsewhere, a sign-out) is covered by unit tests and by no row
+  of this night ("Not measured"). This night's build sent it to the client only as a delete; a
+  build of protocol 15 dates it by the server's leave event ("A zone change").
   `client/e2e/remote-door.spec.ts` covers a door crossing seen by a watcher that holds only the
   zone left.
 - The watcher's values are the A/B night's. No candidate value was run on a night; candidates
