@@ -2036,7 +2036,7 @@ snapshot holds the own player row it sends one `release_move`, unless a press ha
   then slid. The file also has the slew that walks a drawn position to its target one axis at a
   time, a reduced-motion path, and the per-character adaptive delay: from the store's jitter
   estimate, which ignores intervals longer than `JITTER_IDLE_GAP_STEPS` (3,
-  `shared/interpConfig.ts`) steps: one step plus `INTERP_FLAT_BUFFER_MS` (20 ms) plus twice the
+  `shared/interpConfig.ts`) steps: one step plus `INTERP_FLAT_BUFFER_MS` (80 ms) plus twice the
   estimate, clamped between `INTERP_MIN_DELAY_STEPS` (0.5) and `INTERP_MAX_DELAY_STEPS` (2.5)
   steps (`render/config.ts`).
 - `net/serverClock.ts` is the one server clock of a connection. `connection.ts` offers it every
@@ -2086,7 +2086,9 @@ snapshot holds the own player row it sends one `release_move`, unless a press ha
   `INTERP_FLAT_BUFFER_MS`, never decreasing, at 0.9 to 1/0.9 of wall time); `replay` runs a
   recorded list of rows, events and frames through both. A move starts at its slot or as soon
   after as the frame and the move before allow, a late one over `COMPRESS` (0.9) of its
-  duration. The buffer and that share are `WATCHER_VALUES`; a clock, a watcher and the resolver
+  duration. The buffer and that share are `WATCHER_VALUES`: 80 ms, the operator's ruling on the
+  replay's candidate buffers (decision issue 1068: `docs/DECISIONS.md`, "The watcher", Its
+  values), and 0.9. A clock, a watcher and the resolver
   (`WatcherSource.values`) take others when built, and the game builds none with others: it is how
   `just net-replay` draws a recorded night at candidate values (`docs/net-experiment.md`,
   "Replaying a night"). One implied step (`CONTINUE_TILES`) is drawn past the last known step

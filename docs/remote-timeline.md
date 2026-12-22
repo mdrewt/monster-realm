@@ -558,7 +558,7 @@ walk's first row reaches B 116 to 117 ms after the keydown, and B draws it 44 to
 arrives at the mean (the press from rest has medians of 19 and 25 ms, "From rest"). B's delay
 for the walker is 228 to 230 ms when the key goes down, not one step: the delay is one step plus
 twice B's jitter estimate (`adaptiveInterpDelayMs`; since these runs it also adds a flat buffer,
-`INTERP_FLAT_BUFFER_MS`, 20 ms), and the estimate holds what the walk before
+`INTERP_FLAT_BUFFER_MS`, 80 ms), and the estimate holds what the walk before
 left in it, because the store does not update it across a gap of more than three steps
 (`JITTER_IDLE_GAP_STEPS`) and no row comes while the walker stands. With 250 ms each way the
 delay is 407 to 408 ms at the keydown and the first pixel comes 821 to 834 ms after it.
@@ -1854,8 +1854,10 @@ the slot it begins on (`from`, `from_slot_ms`) and the character's facing before
 
 What it draws, at one render time for every remote:
 
-- **The render time** is the server-time estimate less `Delta` less the flat buffer of 20 ms
-  (`renderTarget`, `INTERP_FLAT_BUFFER_MS`; movement design ruling M10). It never decreases. It
+- **The render time** is the server-time estimate less `Delta` less the flat buffer of 80 ms
+  (`renderTarget`, `INTERP_FLAT_BUFFER_MS`; movement design ruling M10, the value by decision
+  issue <https://github.com/mdrewt/monster-realm/issues/1068>). The measurements of this
+  section were taken with the buffer their own text states. It never decreases. It
   runs at 0.9 of wall time while ahead of that target and at 1/0.9 while behind, never crossing
   it; a target more than a step ahead is taken at once. While a compressed move is on screen the
   upper rate is wall speed, so the two speed-ups never stack.
@@ -3786,7 +3788,7 @@ start on the page's wall clock, so the true offset is 0.
 **What this records.** One night of the one-build runner (`docs/net-experiment.md`) on commit
 `adf269f2`: the watcher with a remote's zone change on its timeline ("A zone change") and the
 clock's offset rule of the section above, and no value of the watcher changed
-(`INTERP_FLAT_BUFFER_MS` is 20 ms). Its walks are the A/B night's walks, and each measure is
+(the flat buffer on that commit is 20 ms). Its walks are the A/B night's walks, and each measure is
 paired with that night's arm W2 (`20261220T032515-c3986e99`: the watcher on, before both
 changes). The bounds are harness spec `M-weekly-review-2026-12-04`'s y9.10 (the clock), y9.8 (the
 comparison), y9.1 and y9.2 (the door), which harness slice `wr261204-y11` is held to (y11.1,
@@ -4297,11 +4299,15 @@ The A/B night's W2:
   most 0.9 of a step, so at 0.95 and 1 it counts only the moves a frame's sampling shortens,
   whatever is drawn: that tier's figure is no gain there.
 
-The client draws with the values the nights ran, 20 ms and 0.9 (`WATCHER_VALUES`). The buffer the
-replay ranks first, 100 ms, is a later remote start on every link for fewer walk-backs on the
-slow and uneven ones, which is the operator's ruling to make; a build with another buffer is
-measured by a night against `20261221T172813-adf269f2` before it merges
-(`docs/DECISIONS.md`, "The watcher").
+The client draws with an 80 ms buffer and `compress` 0.9 (`WATCHER_VALUES`). The buffer is the
+operator's ruling on these scores (decision issue
+<https://github.com/mdrewt/monster-realm/issues/1068>, answering "80 ms: +58 ms start; a smaller
+gain on the uneven links"), not the 100 ms the replay ranks first. Against 100 ms on the
+confirmation night's replay, 80 ms starts a remote 21 ms sooner on every link (58.0 against 78.7
+ms after the 20 ms start), draws the c250 link's recoils at 7.4 and 3.6 per 100 events at 60 and
+30 Hz where 100 ms draws 7.2 and 2.2, and the uneven links' `excess_stand` at 0.044 and 0.087 a
+walk where 100 ms draws 0.039 and 0.056. A build with another buffer is measured by a night
+against `20261221T172813-adf269f2` before it merges (`docs/DECISIONS.md`, "The watcher").
 
 ### What the replay does not show
 

@@ -102,9 +102,9 @@ export const INTERP_JITTER_COEFF = 2.0;
  *  the candidate values"). Replayed on two recorded nights, the watcher at 80 ms draws fewer
  *  walk-backs on the slow and uneven links than at 20 ms (the 250 ms link's recoils 7.4 against
  *  19.4 per 100 events at 60 Hz) and starts a remote about 58 ms later on every link; 100 ms, the
- *  replay's first-ranked, starts it about 79 ms later and was not taken for that. The adaptive
- *  delay reads the same buffer, and its effect there is unmeasured. The decision is recorded in
- *  docs/DECISIONS.md, "The watcher" (Its values) and "Remote interpolation". */
+ *  replay's first-ranked, starts it about 79 ms later. The adaptive delay reads the same buffer,
+ *  and its effect there is unmeasured. The decision is recorded in docs/DECISIONS.md, "The
+ *  watcher" (Its values) and "Remote interpolation". */
 export const INTERP_FLAT_BUFFER_MS = 80;
 
 /** Minimum adaptive delay in STEP_MS multiples.
