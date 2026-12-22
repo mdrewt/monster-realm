@@ -1833,9 +1833,11 @@ holds it only when the shell document carries `host: 'desktop'` and the kind is 
 `private`, so a relaunch of the desktop shell resumes the same player. Every other case, a
 page in a browser for every kind included, keeps it in per-tab `sessionStorage`, so an
 identity survives a reload but not closing the tab, and a second tab is a separate
-identity; for a `local` or `private` target kept per tab, `connect()` first removes that
-one target's token key from `localStorage` (`forgetDeviceToken(globalThis, uri, db)`, once
-before its first build). `createAuthTokenGate` takes the choice and uses exactly one area, never
+identity; for a `local` or `private` target kept per tab, `connect()` first removes every
+token key, under `mr.authToken.v1|`, from `localStorage`, whatever target it names, and no other
+key (`forgetDeviceTokens(globalThis)`, once before its first build; it lists the keys through
+`storageKeys` and never reads a value). The desktop shell sweeps nothing, so another world's
+token stays on the device. `createAuthTokenGate` takes the choice and uses exactly one area, never
 the other. `ConnectionOptions.targetKind` is required and `desktop` defaults to a browser;
 `connect()` builds its one gate from the two, and `main.ts` passes `TARGET_KIND` and
 `DESKTOP_SHELL`. `net/authToken.test.ts`, `net/connection.runtime.test.ts`,
@@ -1866,12 +1868,14 @@ tests hold both of the kind's gates: `client/src/observability/config.test.ts` (
 through the real connection, every OIDC request).
 
 `net/authToken.ts`, `net/claimCode.ts` and `net/oidc.ts` take the browser host as a parameter and
-reach its storage areas and its random bytes through `net/hostAccess.ts`, four functions that
-hold no state: one named method of one storage area, bound to it; random bytes from the host's
+reach its storage areas and its random bytes through `net/hostAccess.ts`, five functions that
+hold no state: one named method of one storage area, bound to it; the keys one storage area
+holds, listed without reading a value; random bytes from the host's
 `crypto`, or none (no other source is tried); a lowercase hex encoder; and a target's storage
 key, `<prefix>|<uri>|<db>` with the URI and the database percent-encoded. Each of the three
-modules keeps its own key prefix, its own `try` around every storage call, and its own answer
-when the host fails: an anonymous connect, no claim code, a transient sign-in error.
+modules keeps its own key prefix, its own `try` around every storage call (the key listing
+excepted: `storageKeys` answers no list when any read throws), and its own answer when the host
+fails: an anonymous connect, no claim code, a transient sign-in error.
 
 A server that admits only players who own the game refuses `join_game` with
 `ownership required`. `connect` sends no `join_game` from an anonymous connection once

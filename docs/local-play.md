@@ -8,7 +8,9 @@ budgets work on local play holds. It was read and measured on 2026-11-14 against
 in-module signature check of section 3 was measured on 2026-11-21 with the module at commit
 `5ceb483e`, and the access measurements of section 3 the same day with the module at commit
 `d6d80547`; the browser measurements of section 3 were made on 2026-11-22; the Steam overlay of
-section 2 was measured on 2026-12-21 with the client and the module at commit `4d78c5b9`. The decisions drawn
+section 2 was measured on 2026-12-21 with the client and the module at commit `4d78c5b9`, and the
+graphics backend and the content security policy of section 2 the same day with that client
+bundle. The decisions drawn
 from it are in [`DECISIONS.md`](DECISIONS.md): "The desktop shell
 is Electron", "Local-play budgets", "The attestation is signed with Ed25519 and checked by
 `ed25519-dalek` compiled into the module", the four access decisions: "A world that is not
@@ -105,7 +107,9 @@ This section quotes the licence files, records the licensor's clarification the 
 ## 2. Desktop shell
 
 Chosen shell: Electron. The decision and what it rules out are in `DECISIONS.md`; this section is
-the evidence.
+the evidence. An Electron app and a Tauri app are both to be built and compared like for like
+(operator, monster-realm#1063); their layout, shared core and render surfaces are planned in
+`docs/refactors/desktop-shells.md`.
 
 A judge scored three candidates from one evidence dossier, 1 (poor) to 5 (excellent) per criterion.
 The weights (in brackets) were fixed before scoring: the engine the client renders in and the Steam
@@ -363,11 +367,93 @@ arrow's `keyup`. An overlay opened through the API was not measured this way.
 with `SendInput`, and a held key was one key-down with no repeats. Either probe started from the
 Steam library (both were started outside Steam, beside a `steam_appid.txt`); a packaged build;
 Steam Input; an overlay notification; what `--in-process-gpu` costs Electron in frame time or when
-the GPU code crashes; fullscreen; a second display or a scaling other than 100%; a GPU from another
-vendor; a WebView2 hosting mode other than the windowed one `wry` uses; and macOS, Linux and the
+the GPU code crashes; the overlay over a window whose page draws through Vulkan (below);
+fullscreen; a second display or a scaling other than 100%; a GPU from another vendor; a WebView2 hosting mode other than the windowed one `wry` uses; and macOS, Linux and the
 Steam Deck for either shell (Tauri renders in WebKit there). Most rows are one start: e01's
 configuration ran five more times (e04 to e07, e11), and e02, e06, e07 and t23 were each repeated
 once (e12, e13, e14, t28).
+
+### Which graphics backend the Electron window's page draws through
+
+Measured on 2026-12-21 on the same Windows host with the Electron probe's shell (Electron 45.8.2,
+Chromium 156.0.8078.159) and the same client bundle, in a window that is never shown, with Steam
+closed and no input sent. Each row is one start; the method is in section 7
+("Backend and policy probes"). In every start the page's canvas of 1280 by 720 held a live WebGL 2
+context, and the compositor ran on ANGLE as well (Skia's backend reads `GaneshGL`, and
+Chromium's own Vulkan compositor reads "Not supported").
+
+| Start | Chromium switches | ANGLE backend | WebGL 2 renderer the page reads | GPU in the main process | GPU compositing | WebGPU adapter | GPU rasterization |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| b0 | None | Direct3D 11 | `ANGLE (NVIDIA, NVIDIA GeForce RTX 5080 (0x00002C02) Direct3D11 vs_5_0 ps_5_0, D3D11)` | No | Enabled | Yes | Enabled |
+| b1 | `--in-process-gpu --disable-direct-composition` (the two the overlay needs) | Direct3D 11 | as b0 | Yes | Enabled | Yes | Enabled |
+| b2 | b1's and `--use-angle=vulkan` | Vulkan | `ANGLE (NVIDIA, Vulkan 1.4.351 (NVIDIA NVIDIA GeForce RTX 5080 (0x00002C02)), NVIDIA)` | Yes | Enabled | None | Unavailable |
+| b3 | b2's and `--enable-features=Vulkan` | Vulkan | as b2 | Yes | Enabled | None | Unavailable |
+| b4 | b1's and `--enable-features=Vulkan` | Direct3D 11 | as b0 | Yes | Enabled | Yes | Enabled |
+| b5 | `--use-angle=vulkan` alone | Vulkan | as b2 | No | Disabled: software, with WebGL read back | None | Unavailable |
+| b6 | b1's and `--use-angle=gl` | OpenGL | `ANGLE (NVIDIA Corporation, NVIDIA GeForce RTX 5080/PCIe/SSE2, OpenGL 4.5.0)` | Yes | Enabled | None | Unavailable |
+
+What the rows show:
+
+- **The page can draw through Vulkan.** `--use-angle=vulkan` moves both the page's WebGL 2 context
+  and the compositor to ANGLE's Vulkan backend (b2). The `Vulkan` feature changes nothing by
+  itself (b4) or beside the switch (b3).
+- **Not with the switch alone.** With `--use-angle=vulkan` and neither of the other two, the GPU
+  process is separate and sandboxed, and Chromium composites in software, reading WebGL back
+  (b5). That start differs from b2 in three things at once (where the GPU runs, its sandbox, and
+  direct composition), so the rows do not say which of them Vulkan compositing needs. The two
+  switches the overlay needs already give the combination that works.
+- **What it costs, as reported.** No WebGPU adapter (the client asks for none) and GPU
+  rasterization unavailable, on Vulkan and on OpenGL alike (b2, b3, b6).
+- **The window surface on Vulkan.** The host's Vulkan loader (instance version 1.4.341) lists two
+  GPUs. For a window surface the NVIDIA GeForce RTX 5080 (driver 617.14) reports the alpha modes
+  opaque and pre-multiplied; the integrated AMD Radeon (driver 25.10.36) reports opaque only. The
+  loader lists Steam's overlay layer (`VK_LAYER_VALVE_steam_overlay`) for both.
+
+Not measured: anything shown on screen (the window is hidden, so no frame was presented to the
+desktop); the Steam overlay over a window drawing through Vulkan (Steam was closed, and the host
+was in use, so no key was sent); frame time under any backend; which GPU ANGLE takes on a machine
+whose display is on the integrated one; WebView2 with the same switch; Linux and macOS.
+
+### What a content security policy must allow for the unchanged client
+
+Measured on 2026-12-21 in headless Chromium 159.0.8154.6 with the same client bundle, served from
+loopback HTTP with the policy as a response header, the shell document set by a script that runs
+before the page's, `/shell-config.js` answered 404 as a shell answers it, and no server at the
+world's address, so "connects" means the client opened its WebSocket to that address. Each row is
+one load, read six seconds after it (thirty for p4). The strict policy is `default-src 'none';
+script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'
+ws://127.0.0.1:3961; worker-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors
+'none'; object-src 'none'`.
+
+| Load | Policy | Refused | Canvas | Connects |
+| --- | --- | --- | --- | --- |
+| p1 | None | Nothing | Yes | Yes |
+| p2 | The strict policy | Compiling the wasm module, which stops the page; the 13 `style` attributes of `index.html` | No | No |
+| p3 | p2 with `'wasm-unsafe-eval'` in `script-src` | PixiJS refuses to start without `unsafe-eval`; the 13 `style` attributes | No | No |
+| p4 | p2 with `'unsafe-eval'` in `script-src` and `style-src-attr 'unsafe-inline'` | PixiJS's texture worker, made from a `blob:` address; two `data:` images PixiJS loads to test for AVIF and WebP | Yes | No, after 30 seconds |
+| p5 | p4 with `worker-src blob:` | The two `data:` images | Yes | Yes |
+| p6 | p5 without the world's address in `connect-src` | The WebSocket, by `connect-src`; the client shows a connection error | Yes | No |
+| p7 | p5 without `style-src-attr` | The 13 `style` attributes | Yes | Yes |
+| p8 | p3 with `worker-src blob:`, `style-src-attr 'unsafe-inline'` and `blob:` and `data:` images, on a scratch build that imports `pixi.js/unsafe-eval` | Evaluating a string as code when the connection is built | Yes | No |
+
+What the rows show:
+
+- **`'unsafe-eval'` cannot be left out.** PixiJS has a module for pages that forbid it, and with
+  that module the renderer starts (p8). The SpacetimeDB SDK the repository pins (2.16.1) writes
+  its row serializers and deserializers as text and compiles them with `Function(...)`, and the
+  connection fails without it.
+- **A refused `blob:` worker stalls the boot.** The canvas is created and nothing after it happens
+  (p4).
+- **The least policy the client runs under** is p5: the strict policy with `'unsafe-eval'`,
+  `style-src-attr 'unsafe-inline'` and `worker-src blob:`. Its `connect-src` holds the page's own
+  origin, which the wasm module is fetched from, and the world's server.
+- **`connect-src` decides which server the page reaches** (p6).
+
+Not measured: whether the world draws and plays under p5 (no server was joined); how the page
+looks without its `style` attributes (p7); a download through a `blob:` address; a target of kind
+`official` or `test`, whose telemetry exporter needs its endpoint in `connect-src`; a `wss:`
+address; a page served on an app's own scheme, where the origin `'self'` stands for is not an HTTP
+one; any engine but Chromium.
 
 ## 3. Sign-in
 
@@ -2086,6 +2172,27 @@ ends in the same ten seconds). No row uses those processes. The script on the ho
 process as a child only when it started no earlier than its parent, and a check beside it
 (`tools\tree-selfcheck.ps1`) found no older process listed under any of the 392 processes then
 running.
+
+**Backend and policy probes (section 2).** _The backend._ A second main script beside the Electron
+probe's (`electron\backend.js`, started by `tools\backend.ps1`) serves the same bundle from the
+`mr` scheme in a window created with `show: false` and the flags of the overlay probe, appends the
+row's switches before the app is ready, and nine seconds after the page loads writes one line: the
+ANGLE display type, renderer and Skia backend from `app.getGPUInfo('complete')`,
+`app.getGPUFeatureStatus()`, the `UNMASKED_RENDERER_WEBGL` string of a new WebGL 2 context in the
+page, whether `navigator.gpu.requestAdapter()` gives an adapter, and the size and context of each
+canvas. It initialises no Steam, sends no input and quits by itself. The surface capabilities are
+`vulkaninfo`'s (the copy the GPU driver installs), which makes a hidden window of 256 by 256 to
+ask each GPU. `tools\vulkan-overlay.ps1` holds the two starts that would measure the overlay on
+Vulkan; it was not run.
+
+_The policy._ A Node script serves the bundle directory over loopback HTTP, adds the row's policy
+to every response, and answers `/shell-config.js` with 404. Playwright 1.65.1 opens the page in
+headless Chromium with an initialization script that defines `__MR_SHELL_CONFIG__` as a frozen,
+non-writable own property (kind `private`, host `desktop`, the world `ws://127.0.0.1:3961`) and
+collects `securitypolicyviolation` events; the script reports those, console errors, the WebSockets
+the page opened and the canvases present. p8's bundle is a `vite build` of the client with one
+line added to `client/src/main.ts`, `import 'pixi.js/unsafe-eval'`, in a copy outside the
+repository. The script and the copy are in a scratch directory and not in this repository.
 
 **What was not measured.** A battle, a trade or any load but walking; more than eight players; a
 session longer than an hour, so growth of the world's own tables with play and anything a later

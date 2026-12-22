@@ -21,7 +21,12 @@ import {
   RECONNECT_ATTEMPT_TIMEOUT_MS,
   RECONNECT_BASE_DELAY_MS,
 } from '../prediction/reconnectPolicy';
-import { createAuthTokenGate, wasEverAuthenticated, writeAuthKind } from './authToken';
+import {
+  authKindStorageKey,
+  createAuthTokenGate,
+  wasEverAuthenticated,
+  writeAuthKind,
+} from './authToken';
 import { claimCode } from './claimCode';
 import { type ConnectionOptions, connect } from './connection';
 import type { RenewalOutcome, SignInMode } from './credentialDecision';
@@ -7924,22 +7929,68 @@ describe('connect(): the world account gate', { sequential: true }, () => {
   // --- the reconnect token --------------------------------------------------------------------
 
   for (const kind of ['local', 'private'] as const) {
-    it(`in a browser toward a ${kind} target, connect() removes this target's mr.authToken.v1 entry from localStorage, hands the first build no token, and keeps the build's token in sessionStorage only [lpw-24.6]`, async () => {
-      const otherKey = tokenKey('ws://elsewhere.invalid', DB);
+    it(`in a browser toward a ${kind} target, connect() removes every mr.authToken.v1| entry from localStorage (this target's, another uri's, another db's) and no other entry, hands the first build no token, and keeps the build's token in sessionStorage only [rb-169 C2.1]`, async () => {
+      const otherUriKey = tokenKey('ws://elsewhere.invalid', DB);
+      const otherDbKey = tokenKey(URI, 'another-db');
+      const kindKey = authKindStorageKey(URI, DB);
       localStorage.setItem(TOKEN_KEY, 'device-tok');
-      localStorage.setItem(otherKey, 'other-tok');
+      localStorage.setItem(otherUriKey, 'other-uri-tok');
+      localStorage.setItem(otherDbKey, 'other-db-tok');
+      localStorage.setItem(kindKey, 'account');
+      localStorage.setItem('unrelated', 'other-app');
       connect(kindOpts(kind));
       await settle();
-      expect(localStorage.getItem(TOKEN_KEY), 'the earlier build`s token is gone').toBeNull();
       expect(handedTokens(), 'the first build carries no token').toEqual([undefined]);
+      expect(entriesOf(localStorage), 'every token entry is gone before the first build').toEqual({
+        [kindKey]: 'account',
+        unrelated: 'other-app',
+      });
       const b0 = H.builds[0];
       b0.onConnect?.(conn0(b0), ID, 'anon-tok');
       expect(sessionStorage.getItem(TOKEN_KEY)).toBe('anon-tok');
-      expect(entriesOf(localStorage), 'only another target`s entry is left').toEqual({
-        [otherKey]: 'other-tok',
+      expect(entriesOf(localStorage), 'the build`s token is not written to the device').toEqual({
+        [kindKey]: 'account',
+        unrelated: 'other-app',
+      });
+    });
+
+    it(`in the desktop shell toward a ${kind} target, another world's device token stays in localStorage with its value after connect() and the first build [rb-169 C2.1]`, async () => {
+      const otherUriKey = tokenKey('ws://elsewhere.invalid', DB);
+      const otherDbKey = tokenKey(URI, 'another-db');
+      localStorage.setItem(otherUriKey, 'other-uri-tok');
+      localStorage.setItem(otherDbKey, 'other-db-tok');
+      connect(kindOpts(kind, { desktop: true }));
+      await settle();
+      expect(handedTokens(), 'precondition: one build, with no token of its own').toEqual([
+        undefined,
+      ]);
+      const b0 = H.builds[0];
+      b0.onConnect?.(conn0(b0), ID, 'anon-tok');
+      expect(entriesOf(localStorage)).toEqual({
+        [otherUriKey]: 'other-uri-tok',
+        [otherDbKey]: 'other-db-tok',
+        [TOKEN_KEY]: 'anon-tok',
       });
     });
   }
+
+  it('in a browser toward a local target, connect() builds and joins anonymously when reading localStorage throws [rb-169 C2.1]', async () => {
+    const blocked = throwOnLocalStorageAccess();
+    try {
+      const opts = kindOpts('local');
+      expect(() => connect(opts)).not.toThrow();
+      await settle();
+      expect(handedTokens(), 'one anonymous build').toEqual([undefined]);
+      const b0 = H.builds[0];
+      b0.onConnect?.(conn0(b0), ID, 'anon-tok');
+      b0.onApplied?.();
+      expect(b0.joinGame).toHaveBeenCalledWith({ name: '' });
+      expect(blocked.attempts.n, 'liveness: the sweep tried localStorage').toBeGreaterThan(0);
+    } finally {
+      blocked.restore();
+    }
+    expect(sessionStorage.getItem(TOKEN_KEY)).toBe('anon-tok');
+  });
 
   it('in the desktop shell toward a local target, the localStorage token reaches the build and stays, and the known identity joins with no ticket request [lpw-24.7]', async () => {
     localStorage.setItem(TOKEN_KEY, 'device-tok');

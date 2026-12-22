@@ -2758,8 +2758,9 @@ every kind. The desktop shell keeps a `local` or `private` world's token on the 
 `localStorage`), and every other kind's per tab. The shell is known by the shell document's
 top-level `host: 'desktop'`, which the desktop shell writes and a browser page's document leaves
 out. The client uses exactly one area, never the other: a blocked area means an anonymous connect,
-not a fall back. A `local` or `private` target kept per tab first removes that one target's token
-key from `localStorage` (a token a page left there earlier) and nothing else. The key is derived
+not a fall back. A `local` or `private` target kept per tab first removes every token key from
+`localStorage` (tokens a page left there earlier, for any target) and no other key; the desktop
+shell removes none. The key is derived
 from the target's `(uri, db)` in both areas, and the rule that withholds the token after two
 rejections since the last successful connect is the same in both (the token is withheld, never
 deleted). Only an anonymous build's token is saved; the account-kind marker, the guest-claim code
