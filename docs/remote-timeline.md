@@ -1905,22 +1905,33 @@ watcher: remotes drawn from dated moves, on by default", has the reason).
   and its known moves are walked from there. The watcher starts on the oldest row of the stay
   that had not taken effect when the frame before was drawn. A view's first frame, and the frame
   after the watcher's own zone change, hide nobody.
-- **Leaving.** A row of another zone (the client holds both zones) dates the departure at its
-  `arrivalMs`; a remote gone from the store (the client holds only the zone left) is dated at
-  the server-time estimate of the first frame that misses it, never on receipt of the delete
-  and not earlier than the change by more than the clock reads behind (a frame, y9.10's
-  bound), since a delete carries no server stamp and the server publishes no leave event
-  (decision issue
-  <https://github.com/mdrewt/monster-realm/issues/1056>, its default taken while it is open).
-  The store keeps the feed of a character gone from it (the newest 64 departures), and a move
-  event for it joins that feed. The departed remote's known moves are
-  drawn on and no implied step starts; a row written while its slot is open, one step along its
-  facing from the known tile onto a warp tile, makes that door step known. It is gone once the
-  render time reaches the date, when its known moves end on a warp tile only after a frame has
-  drawn it at rest there, and at the latest 4 steps of render time after the leave. Rows after
-  a leave are ignored by that watcher; a row back in the drawn zone (a door bounce) starts a new
-  entering watcher while the departing one is drawn until gone, one entity per remote per
-  frame.
+- **Leaving other than by a door.** The server publishes a leave event: a `Leave` row of
+  `move_event`, to the zone left, in the transaction that takes the character out of it (the
+  tick that applies a whiteout's return into another zone; a sign-out, which is also the first
+  half of a reconnect into another zone; an erased or moved account). Its `from_slot_ms` and
+  `accepted_at_ms` are that transaction's time, and its tile, facing and seq are the `character`
+  row's. The watcher dates the departure at the event's `from_slot_ms` and stops drawing the
+  remote at the render time of that date, never on receipt. The event's date replaces the date
+  of a row of another zone or of a missed row, whichever the watcher was given first; neither of
+  those replaces the event's.
+- **Leaving by a door.** No leave event is published. A row of another zone (the client holds
+  both zones) dates the departure at its `arrivalMs`; a remote gone from the store (the client
+  holds only the zone left) is dated at the server-time estimate of the first frame that misses
+  it, never on receipt of the delete and not earlier than the change by more than the clock
+  reads behind (a frame, y9.10's bound). A row written while its slot is open, one step along
+  its facing from the known tile onto a warp tile, makes that door step known.
+- **The fallback.** A departure other than by a door whose delete arrives with no leave event
+  (a lost event, a recorded night of an older server) is dated as a door's delete is: at the
+  server-time estimate of the first frame that misses the row.
+- **Either way.** The store keeps the feed of a character gone from it (the newest 64
+  departures), and a move event for it, a leave event included, joins that feed. The departed
+  remote's known moves are drawn on and no implied step starts. It is gone once the render time
+  reaches the date, when its known moves end on a warp tile only after a frame has drawn it at
+  rest there, and at the latest 4 steps of render time after the first frame that saw the
+  departure. A remote no frame has drawn when it departs is not drawn. Rows after a departure
+  are ignored by that watcher; a row back in the drawn zone (a door bounce, a walk back in)
+  starts a new entering watcher while the departing one is drawn until gone, one entity per
+  remote per frame.
 - A change of the drawn zone drops every watcher. The adaptive-delay, tiles and reduced-motion
   arms still draw by the row's zone on receipt.
 
@@ -1963,12 +1974,11 @@ never drawn backward in these streams and passes every tile in order.
   the 32 the store keeps: 32 or more arrived between two frames, or the character's departed
   feed was dropped (more than 64 later departures). Events that arrived after that row are not
   drawn.
-- A departure that reaches the client only as a delete and is not a warp (a whiteout's return, a
-  reconnect elsewhere, a sign-out seen from the zone left) has no server date: it is dated at
-  the server-time estimate of the first frame that misses the remote. Dating it exactly needs a
-  server-published leave event, a schema and wire change that is not made. More than 32 later
-  events, or more than 64 later departures, before the next frame lose a departed remote's walk
-  to the door: it is then dropped at the server time.
+- A leave event the watcher is not given leaves the fallback date: a watcher that starts over
+  because its feed lost the items it had read (below) does not read the event, and neither does
+  one whose departed feed was dropped. An NPC's character removed by a content sync publishes
+  no leave event. More than 32 later events, or more than 64 later departures, before the next
+  frame lose a departed remote's walk to the door: it is then dropped at the server time.
 - With no clock sample yet a remote is drawn on its newest tile, and its watcher starts on the
   first frame with a clock reading, on the newest row: moves before that frame are not replayed.
 
@@ -4505,8 +4515,9 @@ bundled against the slice's `client/src/module_bindings`.
   stamps beside the tick rows'. The staircase stand. The overnight runner runs none of them
   (`docs/net-experiment.md`, "The rows").
 - **A remote that leaves a zone other than by a door, on the rig.** A whiteout's return, a
-  reconnect elsewhere and a sign-out reach a watcher of the zone left only as a delete. The rule
-  that dates them ("A zone change") is covered by unit tests; no rig row walks one.
+  reconnect elsewhere and a sign-out are dated by the server's leave event ("A zone change").
+  The rule and its fallback are covered by unit tests; no rig row walks one, and the experiment's
+  message-log decoder (`scripts/net-experiment/wslog.mjs`) does not read a `Leave` row.
 - **The watcher through a 180° turn on the rig's protocol.** The walk with a turn has one 90°
   turn. The pilot's `reversal` walks have a 180° turn, 82 walks a variant over six links.
 - **The time B schedules a step for.** The client has no such value on its default playback; the

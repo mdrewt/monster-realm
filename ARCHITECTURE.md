@@ -466,10 +466,25 @@ and `dev_place_character` clear both flags and leave the debt (`movement::close_
 input admitted under a battle lock holds nothing (`spend_or_hold`), so its move is published
 like any other and no stop follows it. The `move_intent` row is deleted when its player leaves
 and made again at `join_game`, so a player that rejoins starts with no debt. `publish_event` is
-the one insert, called by `write_intent` and, for the step of a warp taken at once, beside
-`arrive`, so an event and the intent write it belongs to are one transaction. Under `Tick` no
-input reaches `input_event`, `stepped_since_press` is never set, and no row is published. What the events
+the one insert, called by `write_intent`, for the step of a warp taken at once beside
+`arrive`, and for a leave (next paragraph), so an event and the write it belongs to are one
+transaction. Under `Tick` no
+input reaches `input_event`, `stepped_since_press` is never set, and no change of input is published. What the events
 cost a subscriber: `docs/remote-timeline.md`, "Move events: measured, in use".
+
+A `Leave` row is the one kind that is no change of input: a character left its zone other than
+through a door. `movement::leave_event` builds it from the `character` row alone (`zone_id` the
+zone left; `seq`, `from`, `dir` and `prev_dir` the row's `acked_seq`, tile and facing, so `seq`
+can be below an earlier event's) and the transaction's time (`from_slot_ms` and
+`accepted_at_ms`). The tick's relocation arm publishes it when the relocation changes the zone
+(a whiteout's return; one inside the zone publishes none), `movement::publish_leave` before each
+delete of a player's `character` row (`on_disconnect`, `erase_character_rows`,
+`movement::move_position`; a character with no row publishes none, so one departure is one
+row), and the load build's `dev_place_character` when the placement changes the zone. It is
+published under either `MOVE_APPLY`, spends no event token and leaves the ledger as it is. A
+warp publishes none (its step and `StopWarp` date it), `join_game` none, and an NPC's character
+removed by a content sync none. The watcher's use of it: `docs/DECISIONS.md`, "The watcher:
+remotes drawn from dated moves, on by default".
 
 A battle's finish (`tactics::finish`, whatever the kind or outcome of the battle and the way it
 closed) calls `raising::white_out_if_fainted` for each of the anchor's two identities. One whose
@@ -1228,8 +1243,11 @@ body is the whole security boundary.
   facing and the seq are what the character's row publishes a tick later. Two things are in no
   other public row: `accepted_at_ms`, the millisecond the server accepted each change of
   input, and the kind of a stop, where `StopEncounter` says a wild battle began on that tile
-  and `StopLock` a battle with another player. Both were kept on monster-realm#983. The build
-  runs `MOVE_APPLY = Accept`, so these rows are published; under `Tick` none is.
+  and `StopLock` a battle with another player. Both were kept on monster-realm#983. A `Leave`
+  row carries the row's own tile, facing and acked seq, and one thing no other public row
+  holds: the millisecond the character was taken out of the zone other than by a door. It does
+  not say which of a sign-out, an erased or moved account or a relocation that was. The build
+  runs `MOVE_APPLY = Accept`, so these rows are published; under `Tick` only a `Leave` is.
 - **Data lifecycle.** `schema::DATA_LIFECYCLE_MANIFEST` gives every table a deletion
   policy (Erase, Anonymize, ViaJoin, NotOwned), a written basis, and an `exportable`
   flag. A test in `accounts_tests.rs` compares it with the generated module
