@@ -86,22 +86,32 @@ function serve(scheme: string, dir: string, site: () => SchemeSite): void {
   });
 }
 
+/** A failed load leaves its window blank; the window's own `closed` handler decides what follows. */
+function load(win: BrowserWindow, scheme: string): void {
+  win.loadURL(`${scheme}://${APP_HOST}/`).catch((error: unknown) => {
+    console.error(`the ${scheme} page did not load: ${String(error)}`);
+  });
+}
+
+/** Show the launcher: the one already open, or a new one. */
 function openLauncher(): void {
+  if (launcherWindow !== undefined) {
+    launcherWindow.focus();
+    return;
+  }
   const win = createWindow(LAUNCHER, launcherWindowOptions(join(__dirname, 'launcherPreload.cjs')));
   launcherWindow = win;
   win.on('closed', () => {
     if (launcherWindow === win) launcherWindow = undefined;
-    // The player closed the launcher: with no world open, that ends the app.
-    if (gameWindow === undefined) app.quit();
   });
-  void win.loadURL(`${LAUNCHER}://${APP_HOST}/`);
+  load(win, LAUNCHER);
 }
 
 function openGame(opened: World): void {
-  world = opened;
   const preload = join(__dirname, 'gamePreload.cjs');
   const win = createWindow(GAME, gameWindowOptions(preload, opened.documentJson));
   gameWindow = win;
+  world = opened;
   win.on('closed', () => {
     if (gameWindow === win) {
       gameWindow = undefined;
@@ -111,12 +121,12 @@ function openGame(opened: World): void {
   });
   // A page whose process died cannot be played or closed from inside: close its window.
   win.webContents.on('render-process-gone', () => win.destroy());
-  // The launcher's process costs nothing during play: it goes once the game page has loaded,
-  // after the launcher page has kept the address it opened.
+  // Play needs no launcher: it goes once the game page has loaded, after the launcher page has
+  // kept the address it opened.
   const closeLauncher = (): void => launcherWindow?.close();
   win.webContents.once('did-finish-load', closeLauncher);
   win.webContents.once('did-fail-load', closeLauncher);
-  void win.loadURL(`${GAME}://${APP_HOST}/`);
+  load(win, GAME);
 }
 
 function main(): void {
@@ -140,7 +150,8 @@ function main(): void {
   app.on('before-quit', () => {
     quitting = true;
   });
-  // The windows' own `closed` handlers decide when the app ends.
+  // A closed game window opens the launcher from its `closed` handler, which runs before this:
+  // no window left here means the player closed the launcher with no world open.
   app.on('window-all-closed', () => {
     if (launcherWindow === undefined && gameWindow === undefined) app.quit();
   });
@@ -151,7 +162,9 @@ function main(): void {
   });
 
   const openExternal = openExternalHandler({
-    open: (url) => void shell.openExternal(url),
+    open: (url) => {
+      shell.openExternal(url).catch(() => undefined);
+    },
     now: () => Date.now(),
   });
   const saveFile = saveFileHandler({
@@ -178,19 +191,31 @@ function main(): void {
     openWorld(senderIs(event, launcherWindow, LAUNCHER), value),
   );
 
-  void app.whenReady().then(() => {
-    Menu.setApplicationMenu(null);
-    const launcherFiles = listBundleFiles(LAUNCHER_DIR);
-    const clientFiles = listBundleFiles(CLIENT_DIR);
-    serve(LAUNCHER, LAUNCHER_DIR, () => ({
-      scheme: LAUNCHER,
-      files: launcherFiles,
-      policy: launcher_policy(),
-    }));
-    serve(GAME, CLIENT_DIR, () => ({ scheme: GAME, files: clientFiles, policy: world?.policy }));
-    hardenSession(session.defaultSession);
-    openLauncher();
-  });
+  app
+    .whenReady()
+    .then(() => {
+      Menu.setApplicationMenu(null);
+      // Node loads its fetch classes at their first use, and that load can fail when it is a
+      // scheme request arriving during start-up (the page then fails with ERR_UNEXPECTED). Used
+      // here, the load is done before any request.
+      new Response(null);
+      const launcherFiles = listBundleFiles(LAUNCHER_DIR);
+      const clientFiles = listBundleFiles(CLIENT_DIR);
+      serve(LAUNCHER, LAUNCHER_DIR, () => ({
+        scheme: LAUNCHER,
+        files: launcherFiles,
+        policy: launcher_policy(),
+      }));
+      serve(GAME, CLIENT_DIR, () => ({ scheme: GAME, files: clientFiles, policy: world?.policy }));
+      hardenSession(session.defaultSession);
+      openLauncher();
+    })
+    .catch((error: unknown) => {
+      // A start that cannot serve its bundles ends, with its reason, and frees the instance lock.
+      console.error(error);
+      dialog.showErrorBox('Monster Realm could not start', String(error));
+      app.exit(1);
+    });
 }
 
 // One instance per user-data directory: a second start would share the first one's storage.

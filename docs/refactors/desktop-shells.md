@@ -244,7 +244,7 @@ each function is an `ipcRenderer.invoke` to a handler in the main process that c
 `shell-core` and then acts. Tauri: an initialization script defines the bridge global as a frozen,
 non-writable own property whose functions call Tauri's `invoke`; each command calls the same check
 and then acts. Whether those calls go through while `connect-src` holds only `'self'` and the
-world's origin is not measured: Tauri's `invoke` makes a request to an `ipc:` scheme of its own
+world's two origins is not measured: Tauri's `invoke` makes a request to an `ipc:` scheme of its own
 and is reported to fall back to `postMessage` when that is refused (Tauri's `ipc-protocol.js`, not
 confirmed for 2.13). If the fallback does not serve, the policy under Tauri names Tauri's IPC
 origin as well, and the record says so.
@@ -459,7 +459,7 @@ Findings for the work that follows; each is recorded with the plan's notes for t
 Each line names who measures it, where a build depends on the answer.
 
 - The Steam overlay over an Electron window that draws through Vulkan: the two starts of section 6
-  were not run when the Electron app was built (the Windows host was not driven), so the app
+  have not been run (they need the Windows host), so the app
   passes no backend switch and draws through Direct3D 11 there; the comparison runs them. Frame
   time, CPU and memory under either backend, in either shell (the comparison).
 - Anything on Linux or macOS with a GPU: the backend, the overlay, a package. (The Electron app

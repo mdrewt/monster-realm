@@ -9,7 +9,6 @@ import {
   external_allowed,
   private_document,
   saved_file_refusal,
-  world_origin,
 } from './core';
 import { isOwnUrl } from './origin';
 
@@ -112,7 +111,6 @@ export function openWorldHandler(deps: {
     const { uri, db } = resolved.entry;
     let policy: string;
     try {
-      world_origin(uri);
       policy = content_security_policy(uri);
     } catch (error) {
       return { ok: false, reason: error instanceof Error ? error.message : 'refused' };

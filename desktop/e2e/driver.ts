@@ -26,6 +26,9 @@ export interface ShellApp {
   count(kind: WindowKind): Promise<number>;
   /** Directories a download could land in. */
   readonly downloadDirs: readonly string[];
+  /** Every address the app has handed the system browser since it started, in order. The driver
+   *  takes each hand-off in the browser's place, so a run opens none. */
+  externalOpens(): Promise<string[]>;
   /** Resolves when the app's process has exited by itself within `timeoutMs`; rejects otherwise. */
   exited(timeoutMs: number): Promise<void>;
   /** Quit the app; nothing when it already exited. */

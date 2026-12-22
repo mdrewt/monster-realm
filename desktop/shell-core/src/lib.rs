@@ -2,7 +2,7 @@
 //! with what type, the response headers, the shell document for a typed address, and the checks
 //! behind the shell bridge's functions.
 //!
-//! Pure functions: no I/O, no clock, no global state. The Tauri shell links this crate; Electron's
+//! Pure functions: no I/O, no clock, no global state. A Tauri shell links this crate; Electron's
 //! main process runs it as wasm (`desktop/shell-core-wasm`). `vectors/` states each function's
 //! expected answers; both builds are tested against those files.
 #![forbid(unsafe_code)]

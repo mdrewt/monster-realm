@@ -54,7 +54,12 @@ function shellApp(app: ElectronApplication, downloadDirs: readonly string[]): Sh
           return shellWindow(page);
         }
         const left = deadline - Date.now();
-        if (left <= 0) throw new Error(`no ${kind} window within ${timeoutMs} ms`);
+        if (left <= 0) {
+          const open = app.windows().map((p) => (p.isClosed() ? 'closed' : p.url()));
+          throw new Error(
+            `no ${kind} window within ${timeoutMs} ms; open pages: ${JSON.stringify(open)}`,
+          );
+        }
         // A window is known by its address, which it has only once it navigated.
         await Promise.race([
           app.waitForEvent('window', { timeout: left }).catch(() => undefined),
@@ -63,6 +68,8 @@ function shellApp(app: ElectronApplication, downloadDirs: readonly string[]): Sh
       }
     },
     count: async (kind) => pages(kind).length,
+    externalOpens: () =>
+      app.evaluate(() => (globalThis as { __mrE2eOpened?: string[] }).__mrE2eOpened ?? []),
     exited: (timeoutMs) =>
       Promise.race([
         gone,
@@ -87,6 +94,14 @@ export function electronDriver(): ShellDriver {
       // machine's real one is never read.
       const downloads = mkdtempSync(join(tmpdir(), 'mr-desktop-downloads-'));
       await app.evaluate(({ app: electron }, dir) => electron.setPath('downloads', dir), downloads);
+      // The system browser's place: the app's own check has passed by the time this is called.
+      await app.evaluate(({ shell }) => {
+        const opened: string[] = [];
+        (globalThis as { __mrE2eOpened?: string[] }).__mrE2eOpened = opened;
+        shell.openExternal = async (url) => {
+          opened.push(url);
+        };
+      });
       return shellApp(app, [downloads]);
     },
   };

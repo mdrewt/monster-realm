@@ -16,7 +16,8 @@ const NEVER_SERVED = 'shell-config.js';
  */
 export function listBundleFiles(dir: string): string[] {
   const names = readdirSync(dir, { recursive: true, withFileTypes: true })
-    .filter((entry) => !entry.isDirectory())
+    // Plain files only: a link is not followed out of the bundle.
+    .filter((entry) => entry.isFile())
     .map((entry) => {
       const parent = entry.parentPath.slice(dir.length).replaceAll('\\', '/');
       return `${parent}/${entry.name}`.replace(/^\/+/, '');

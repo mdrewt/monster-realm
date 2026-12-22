@@ -2666,7 +2666,7 @@ The judge's scores, the measurements and their conditions: `docs/local-play.md` 
 **Decision.** Every rule a desktop shell enforces in its own process is a pure function of
 `desktop/shell-core`: which request a scheme answers and with what type, the response headers, the
 world's origin for the policy, the shell document for a typed address, and the checks behind the
-bridge's `openExternal` and `saveFile`. The Tauri app links the crate. Electron's main process loads
+bridge's `openExternal` and `saveFile`. A Tauri shell links the crate. Electron's main process loads
 its wasm build (`desktop/shell-core-wasm`, `wasm-pack --target nodejs`). `desktop/shell-core/vectors/`
 states each function's expected answers, and both builds are tested against those files. Whether an
 address is acceptable at all stays the client's `resolveConnectionConfig`, which the launcher page and
@@ -2700,7 +2700,7 @@ Nothing else is in that directive, and the launcher page's policy allows neither
 `docs/local-play.md` section 2). The same SDK exchanges a kept reconnect token at
 `/v1/identity/websocket-token` over HTTP before it opens the socket, and Chromium does not let a
 `ws:` source stand for `http:`: under a policy naming the WebSocket origin alone, a relaunch never
-reconnected (measured by the desktop e2e). The page's own origin is there because the prediction
+reconnected (measured, `docs/local-play.md` section 2). The page's own origin is there because the prediction
 wasm module is fetched from it.
 
 **Rules out.** Dropping `'unsafe-eval'` while the client uses this SDK; a scheme-only or wildcard

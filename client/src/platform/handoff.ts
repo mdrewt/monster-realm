@@ -38,7 +38,8 @@ export function openExternal(url: string): void {
 /**
  * Save `file`. Under a shell bridge that holds the verb, the shell writes it where the player
  * picks, and `onBlocked` runs once the bridge has answered anything but `'saved'` or
- * `'cancelled'`, or has failed: after this function returned.
+ * `'cancelled'`, or has failed: after this function returned, so a throw from `onBlocked` reaches
+ * no caller and is dropped.
  *
  * Otherwise through a blob URL on a hidden download anchor. When the host blocks a step, that
  * throw does not escape: `onBlocked` runs in its place. The anchor and the URL are released
@@ -48,9 +49,15 @@ export function saveFile(file: SavedFile, onBlocked: () => void): void {
   const bridged = readShellHost(globalThis).saveFile;
   if (bridged !== undefined) {
     const { name, mimeType, text } = file;
-    new Promise((resolve) => resolve(bridged({ name, mimeType, text }))).then((result) => {
-      if (result !== 'saved' && result !== 'cancelled') onBlocked();
-    }, onBlocked);
+    new Promise((resolve) => resolve(bridged({ name, mimeType, text })))
+      .then(
+        (result) => result === 'saved' || result === 'cancelled',
+        () => false,
+      )
+      .then((done) => {
+        if (!done) onBlocked();
+      })
+      .catch(() => undefined);
     return;
   }
   // Both declared before the `try` so the `finally` releases exactly what was created.

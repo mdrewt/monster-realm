@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from '@playwright/test';
 import { ownerSql, sqlRows } from '../../client/e2e/stdb';
+import { OWNERSHIP_STORE_URL } from '../../client/src/ui/claimModel';
 import { worldEntryFromText, worldEntryFromValue } from '../launcher/src/worldEntry';
 import { type ShellApp, type ShellWindow, shellDriver } from './driver';
 
@@ -430,6 +431,45 @@ test("[lpw-11.3] the game page is served under the world's policy and sees only 
   await expectNoPlayerLeft(before, 'policy');
 });
 
+test("[lpw-11.3] the game page's bridge hands the allow-listed store address to the system browser", async () => {
+  test.setTimeout(60_000);
+  const store = JSON.stringify(OWNERSHIP_STORE_URL);
+  const before = playerIdentities('open external: players before');
+  const dir = freshUserDataDir();
+  try {
+    await withApp(dir, async (app) => {
+      const game = await openWorld(app, 'open external');
+      await joinedIdentity(before, 'open external');
+      expect(await app.externalOpens(), 'open external: nothing handed off yet').toEqual([]);
+
+      expect(
+        await game.evaluate<unknown>(`__MR_SHELL_HOST__.openExternal(${store})`),
+        'open external: the store address is accepted',
+      ).toBe(true);
+      await expect
+        .poll(() => app.externalOpens(), {
+          message: 'open external: the store address reaches the system browser',
+          timeout: 5_000,
+        })
+        .toEqual([OWNERSHIP_STORE_URL]);
+
+      expect(
+        await game.evaluate<unknown>(`__MR_SHELL_HOST__.openExternal('https://example.com/')`),
+        'open external: an address off the allow-list is refused',
+      ).toBe(false);
+      await holdFor(HOLD_MS, async (read) => {
+        expect(
+          await app.externalOpens(),
+          `open external: read ${read + 1}, only the store address was handed off`,
+        ).toEqual([OWNERSHIP_STORE_URL]);
+      });
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  await expectNoPlayerLeft(before, 'open external');
+});
+
 test('[lpw-11.3] the launcher page sees only openWorld, which refuses an address with a kind', async () => {
   test.setTimeout(60_000);
   const { uri, db } = world();
@@ -589,6 +629,35 @@ test.describe('pasted addresses', () => {
       }
     });
   }
+});
+
+test('[lpw-11.5] two openWorld calls in one turn open one world and refuse the second', async () => {
+  test.setTimeout(60_000);
+  const { uri, db } = world();
+  const before = playerIdentities('double open: players before');
+  const dir = freshUserDataDir();
+  try {
+    await withApp(dir, async (app) => {
+      const launcher = await launcherReady(app, 'double open');
+      const value = JSON.stringify({ uri, db });
+      // One evaluate: the app may close the launcher once the game page loads.
+      const answers = await launcher.evaluate<unknown[]>(
+        `Promise.all([__MR_LAUNCHER__.openWorld(${value}), __MR_LAUNCHER__.openWorld(${value})])`,
+      );
+      expect(answers, 'double open: the first opens, the second is refused').toEqual([
+        { ok: true },
+        { ok: false, reason: 'a world is already open' },
+      ]);
+      await app.window('game');
+      await joinedIdentity(before, 'double open');
+      await holdFor(HOLD_MS, async (read) => {
+        expect(await app.count('game'), `double open: read ${read + 1}, one game window`).toBe(1);
+      });
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  await expectNoPlayerLeft(before, 'double open');
 });
 
 test('[lpw-11.6] the arrow keys move the focus through the form, wrapping back with ArrowUp', async () => {

@@ -154,8 +154,8 @@ browser adapter as its default.
   browser code. Both shells implement the same bridge, so one bundle runs in a tab, in Electron
   and in Tauri. Its name is `__MR_SHELL_HOST__`, read by `readShellHost` beside the ports.
 - **The bridge reader is `platform/shellHost.ts`.** A page global the client honours is behaviour
-  a caller can observe, so it was built as a feature with the first shell that supplies a function
-  (the Electron app, for `openExternal` and `saveFile`), not by this refactor; the Steam sign-in
+  a caller can observe, so it is a feature of the first shell that supplies a function (the
+  Electron app, for `openExternal` and `saveFile`), not a part of this refactor; the Steam sign-in
   adds the credential. `readShellHost` returns the verbs the bridge holds as own functions, and
   `handoff.ts` calls one where it is held and its browser code where it is not, so a browser tab
   behaves as before. Under a bridge `saveFile`'s `onBlocked` runs after the shell has answered.

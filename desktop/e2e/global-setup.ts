@@ -73,12 +73,15 @@ export default async function globalSetup(): Promise<() => void> {
     ],
     { stdio: ['ignore', log, log] },
   );
+  // A host that could not start at all (no binary) fails the setup at once.
+  const unstarted = new Promise<never>((_resolve, reject) => host.once('error', reject));
+  unstarted.catch(() => undefined);
   const stop = (): void => {
     host.kill();
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   };
   try {
-    await answers(`${server}/`, 60_000);
+    await Promise.race([answers(`${server}/`, 60_000), unstarted]);
     // Published as the identity this host issued, kept in a CLI config of its own.
     const home = execFileSync('node', [join(REPO, 'scripts', 'local-host-login.mjs'), server], {
       encoding: 'utf8',
