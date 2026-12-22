@@ -1987,9 +1987,9 @@ describe('shell/devHooks: snapshot().why under the remote watcher', () => {
     vi.stubEnv('VITE_MR_REMOTE_WATCHER', 'on');
     const m = await fresh();
     await sampleClock(m);
-    // The (4,4) row lands at 1_330, when the render clock reads 1_330 - Delta 20 - the flat
-    // buffer 80 = 1_230: 30 ms after its slot began.
-    walkAndStop(m, 1_500, 1_330);
+    // The (4,4) row lands at 1_320, on a world frame whose render clock reads 1_320 - Delta 20 -
+    // the flat buffer 80 = 1_220: 20 ms after its slot began.
+    walkAndStop(m, 1_500, 1_320);
     const moves = whyOf(m, BIG_A).watcher!.knownMoves;
     expect(moves.length).toBeGreaterThan(0);
     for (const move of moves) {
@@ -2022,7 +2022,7 @@ describe('shell/devHooks: snapshot().why under the remote watcher', () => {
     // The row arrived after its slot began: the step started late, at the render time of the
     // row's first frame, over 0.9 of 200 ms.
     expect(step!.startMs).toBeGreaterThan(1_200);
-    expect(step!.startMs).toBeCloseTo(1_230, 6);
+    expect(step!.startMs).toBeCloseTo(1_220, 6);
     expect(step!.compressed).toBe(true);
     expect(step!.durationMs).toBeCloseTo(0.9 * 200, 6);
   });

@@ -4466,6 +4466,11 @@ describe('watcher mode: remotes drawn by their watchers from the store feed', ()
   ];
   /** The same walk released on (3,0): the stop dated at the end of the last slot. */
   const STOP: Arrival = { at: 1900, event: stop(3, 0, 1800, 1880) };
+  /** `arrivals` reaching the client 60 ms later, a row 80 ms after its write: the render time of
+   *  its first frame (serverNow - Delta 40 - the flat buffer 80) is 10 ms past its step's slot,
+   *  so each step of the walk starts late and is drawn over 0.9 of a step. */
+  const late = (arrivals: readonly Arrival[]): Arrival[] =>
+    arrivals.map((a) => ({ ...a, at: a.at + 60 }));
 
   const clockAt = (now: number): ResolveInput['timeline'] => ({ serverNowMs: now, deltaMs: DELTA });
 
@@ -4527,21 +4532,21 @@ describe('watcher mode: remotes drawn by their watchers from the store feed', ()
   });
 
   it('a held straight walk is drawn by the watcher: its branch, Delta, target and a delay of serverNow minus render time', () => {
-    const h = harness(WALK);
-    h.run(1020, 1290);
-    const { e, w } = h.frame(1300);
+    const h = harness(late(WALK));
+    h.run(1080, 1350);
+    const { e, w } = h.frame(1360);
     expect(w.watcher, 'a watcher account').toBeDefined();
     const wt = w.watcher!;
     expect(WATCHER_BRANCHES).toContain(w.branch);
     expect(w.branch).toBe(wt.branch);
     expect(w.branch, 'mid-step on the first known step').toBe('known');
     expect(wt.deltaMs).toBe(40);
-    // serverNow 1300 - Delta 40 - the flat buffer 20.
+    // serverNow 1360 - Delta 40 - the flat buffer 80.
     expect(wt.targetMs).toBe(1240);
     expect(wt.renderTimeMs).toBe(1240);
-    expect(w.delayMs).toBe(1300 - wt.renderTimeMs);
-    expect(w.delayMs).toBe(60);
-    // The step slotted at 1200 starts late at render time 1210 (its row's first frame, 1270)
+    expect(w.delayMs).toBe(1360 - wt.renderTimeMs);
+    expect(w.delayMs).toBe(120);
+    // The step slotted at 1200 starts late at render time 1210 (its row's first frame, 1330)
     // and is drawn over 0.9 of 200 ms: 30 ms in at render time 1240.
     expect(e.x).toBeCloseTo(30 / (0.9 * 200), 9);
     expect(e.y).toBe(0);
@@ -4599,19 +4604,19 @@ describe('watcher mode: remotes drawn by their watchers from the store feed', ()
   });
 
   it('a stop event fed through the store ends the implied step on the stop tile, and its frame`s cause is event', () => {
-    const h = harness([...WALK, STOP]);
-    const before = h.run(1020, 1890);
+    const h = harness(late([...WALK, STOP]));
+    const before = h.run(1080, 1950);
     const last = before[before.length - 1]!;
     expect(last.w.branch, 'the implied step past (3,0) is drawn').toBe('implied');
     expect(last.e.x).toBeGreaterThan(3 + 0.1);
-    const atStop = h.frame(1900);
+    const atStop = h.frame(1960);
     expect(atStop.w.lastCause.cause).toBe('event');
-    expect(atStop.w.lastCause.at).toBe(1900);
+    expect(atStop.w.lastCause.at).toBe(1960);
     expect(atStop.w.watcher?.heldSetBy).toBe('StopReleased');
     expect(atStop.w.watcher?.held).toBe(false);
     expect(atStop.w.watcher?.stamps.eventFromSlotMs).toBe(1800);
     expect(atStop.w.watcher?.stamps.eventAcceptedAtMs).toBe(1880);
-    for (const s of h.run(2000, 2300)) {
+    for (const s of h.run(2060, 2360)) {
       expect(s.e.x, 'back on the stop tile').toBeCloseTo(3, 9);
       expect(s.e.y).toBe(0);
       expect(s.w.watcher?.impliedTile ?? null).toBeNull();
@@ -4631,8 +4636,8 @@ describe('watcher mode: remotes drawn by their watchers from the store feed', ()
 
   it('isWarp reaches the watcher: no implied step off a warp tile, and one is drawn without it', () => {
     const onWarp = (x: number, y: number): boolean => x === 3 && y === 0;
-    const warped = harness(WALK).run(1020, 2100, { isWarp: onWarp });
-    const plain = harness(WALK).run(1020, 2100);
+    const warped = harness(WALK).run(1020, 2160, { isWarp: onWarp });
+    const plain = harness(WALK).run(1020, 2160);
     const lastWarped = warped[warped.length - 1]!;
     const lastPlain = plain[plain.length - 1]!;
     expect(lastWarped.e.x, 'stands on the warp tile').toBeCloseTo(3, 9);
@@ -4731,20 +4736,20 @@ describe('watcher mode: remotes drawn by their watchers from the store feed', ()
   });
 
   it('an NPC-like remote (held false, one step per row) is walked step by step with no implied step', () => {
-    const NPC_WALK: readonly Arrival[] = WALK.map((a) => ({
+    const NPC_WALK: readonly Arrival[] = late(WALK).map((a) => ({
       at: a.at,
       row: { ...a.row!, held: false },
     }));
     const h = harness(NPC_WALK);
-    for (let now = 1020; now <= 2200; now += 10) {
+    for (let now = 1080; now <= 2260; now += 10) {
       const s = h.frame(now);
       const newest = h.store.character(ID)!.row.tileX;
       expect(s.e.x, `never past the newest row at ${now}`).toBeLessThanOrEqual(newest + EPS);
       expect(s.w.watcher?.impliedTile ?? null, `no implied tile at ${now}`).toBeNull();
-      if (now === 1300) expect(s.e.x, 'walked, not jumped').toBeCloseTo(30 / (0.9 * 200), 9);
-      if (now === 1460) expect(s.e.x, 'stands between the rows').toBe(1);
+      if (now === 1360) expect(s.e.x, 'walked, not jumped').toBeCloseTo(30 / (0.9 * 200), 9);
+      if (now === 1520) expect(s.e.x, 'stands between the rows').toBe(1);
     }
-    expect(h.frame(2210).e.x).toBe(3);
+    expect(h.frame(2270).e.x).toBe(3);
   });
 
   it('without a feed, a frame with a clock reading is drawn by the existing playback: no watcher account, one of the six branches', () => {
@@ -4770,14 +4775,14 @@ describe('watcher mode: remotes drawn by their watchers from the store feed', ()
     expect(w.lastCause.at).toBe(1410);
   });
 
-  it('after reset() the next clock frame`s render time is its own target: the render clock was dropped [wr261204-y2.18]', () => {
+  it('after reset() the next clock frame`s render time is its own target: the render clock was dropped [wr261204-y2.18] [wr261204-y14.1]', () => {
     const h = harness(WALK);
     h.run(1020, 1500);
     h.resolver.reset();
     const { w } = h.frame(1510, { timeline: { serverNowMs: 500, deltaMs: DELTA } });
-    // serverNow 500 - Delta 40 - the flat buffer 20.
-    expect(w.watcher?.targetMs).toBe(440);
-    expect(w.watcher?.renderTimeMs).toBe(440);
+    // serverNow 500 - Delta 40 - the flat buffer 80.
+    expect(w.watcher?.targetMs).toBe(380);
+    expect(w.watcher?.renderTimeMs).toBe(380);
   });
 
   /** A resolver in watcher mode whose feed records every entity id it is asked for. */
@@ -4834,8 +4839,8 @@ describe('watcher mode: remotes drawn by their watchers from the store feed', ()
     const readsBefore = r.reads.length;
     r.at(1060, zone1);
     expect(r.reads.slice(readsBefore)).not.toContain(ID);
-    r.store.upsertCharacter(wrow(1, 0, 0, 1000), 1065);
-    const back = r.at(1070, zone1).find((d) => d.entityId === ID)!;
+    r.store.upsertCharacter(wrow(1, 0, 0, 1000), 1125);
+    const back = r.at(1130, zone1).find((d) => d.entityId === ID)!;
     const w = whyRemote(back)!;
     expect(w.branch).toBe('place');
     expect(w.lastCause.cause).toBe('first-frame');
@@ -4845,7 +4850,7 @@ describe('watcher mode: remotes drawn by their watchers from the store feed', ()
   it.each<[string, boolean]>([
     ['first', true],
     ['second', false],
-  ])('with the walker listed %s, the shared render time runs at wall speed while any watcher is compressing and at 1/0.9 once none is [wr261204-y2.18]', (_order, walkerFirst) => {
+  ])('with the walker listed %s, the shared render time runs at wall speed while any watcher is compressing and at 1/0.9 once none is [wr261204-y2.18] [wr261204-y14.1]', (_order, walkerFirst) => {
     const WALKER = ID;
     const STILL = 22n;
     const WALL_MS = 16;
@@ -4862,19 +4867,19 @@ describe('watcher mode: remotes drawn by their watchers from the store feed', ()
       const out = resolver.resolve(
         makeInput({
           characters: [...store.characters()],
-          now: 1000 + WALL_MS * k,
+          now: 1060 + WALL_MS * k,
           walkable: OPEN,
-          timeline: { serverNowMs: 1000 + SERVER_MS * k, deltaMs: DELTA },
+          timeline: { serverNowMs: 1060 + SERVER_MS * k, deltaMs: DELTA },
         }),
       );
       const of = (id: bigint) => whyRemote(out.find((d) => d.entityId === id)!)!.watcher!;
       return { still: of(STILL), walker: of(WALKER) };
     };
     const rt = [frame(0).still.renderTimeMs];
-    // serverNow 1000 - Delta 40 - the flat buffer 20.
+    // serverNow 1060 - Delta 40 - the flat buffer 80.
     expect(rt[0]).toBe(940);
     // A late step: slot 900, first scheduled on frame 1, drawn over 0.9 × 200 ms.
-    store.upsertCharacter(wrow(1, 0, 900, 960, false, 'East', WALKER), 1001);
+    store.upsertCharacter(wrow(1, 0, 900, 960, false, 'East', WALKER), 1061);
     const first = frame(1);
     rt.push(first.still.renderTimeMs);
     expect(first.walker.renderTimeMs).toBe(first.still.renderTimeMs);
@@ -4904,7 +4909,7 @@ describe('watcher mode: remotes drawn by their watchers from the store feed', ()
     expect(fast).toBeGreaterThanOrEqual(5);
   });
 
-  /** Two rows not held, resting on (1,0) from render time 1390. */
+  /** Two rows not held, resting on (1,0) from render time 1400. */
   const REST: readonly Arrival[] = [
     { at: 1020, row: wrow(0, 0, 900, 1000, false) },
     { at: 1270, row: wrow(1, 0, 1200, 1250, false) },
@@ -5055,14 +5060,14 @@ describe('watcher mode: the stop bound of a remote`s rows', () => {
 
   // A bound on the remote's known tile keeps it there; the same feed without one walks past.
   it('draws no implied step off the bound tile, and one without a bound [wr261204-m.4]', () => {
-    const bounded = rig(HELD_WALK, vi.fn(onFire)).run(1020, 2300);
+    const bounded = rig(HELD_WALK, vi.fn(onFire)).run(1080, 2360);
     expect(maxX(bounded)).toBe(3);
-    for (const s of bounded.filter((b) => b.now >= 1900)) {
+    for (const s of bounded.filter((b) => b.now >= 1960)) {
       expect(s.w.watcher?.impliedTile, `no implied tile at ${s.now}`).toBeNull();
       expect(s.e.x, `on the fire tile at ${s.now}`).toBe(3);
     }
 
-    const plain = rig(HELD_WALK).run(1020, 2300);
+    const plain = rig(HELD_WALK).run(1080, 2360);
     expect(maxX(plain), 'the control draws past the fire tile').toBeGreaterThan(3 + 0.5);
     expect(plain[plain.length - 1]?.w.watcher?.impliedTile).toEqual({ x: 4, y: 0 });
   });
@@ -5071,8 +5076,11 @@ describe('watcher mode: the stop bound of a remote`s rows', () => {
   it('draws the implied step onto a bound one tile ahead and none past it [wr261204-m.4]', () => {
     const ahead = (row: StoreCharacter): Bound =>
       row.tileX === FIRE.x - 1 || row.tileX === FIRE.x ? { x: FIRE.x, y: FIRE.y } : undefined;
-    const seen = rig(HELD_WALK, vi.fn(ahead)).run(1020, 2300);
-    const before = seen.filter((s) => s.now < 1670);
+    // Each row arriving 80 ms after its write: the step to (2,0) is known late and ends at render
+    // time 1590 (frame 1710), before the (3,0) row arrives at 1730.
+    const lateWalk = HELD_WALK.map((a) => ({ ...a, at: a.at + 60 }));
+    const seen = rig(lateWalk, vi.fn(ahead)).run(1080, 2360);
+    const before = seen.filter((s) => s.now < 1730);
     expect(
       before.some((s) => s.w.watcher?.impliedTile?.x === 3 && s.w.watcher?.impliedTile?.y === 0),
       'the implied step onto the bound tile is drawn before its row',
@@ -5096,15 +5104,15 @@ describe('watcher mode: the stop bound of a remote`s rows', () => {
 
   // The newest row's answer replaces the earlier one: an undefined answer frees the implied step.
   it('keeps the answer of the newest row only [wr261204-m.4]', () => {
-    const LATER = 1900;
+    const LATER = 1960;
     const arrivals = [...HELD_WALK, { at: LATER + 20, row: brow(3, 1600, LATER) }];
     const bound = vi.fn(
       (row: StoreCharacter): Bound => (row.writtenAtMs === BigInt(LATER) ? undefined : onFire(row)),
     );
     const r = rig(arrivals, bound);
-    const held = r.run(1020, LATER + 10);
+    const held = r.run(1080, LATER + 10);
     expect(maxX(held), 'held on the fire tile while its row is the newest').toBe(3);
-    const freed = r.run(LATER + 20, 2400);
+    const freed = r.run(LATER + 20, 2460);
     expect(bound).toHaveBeenCalledTimes(5);
     expect(bound).toHaveBeenLastCalledWith(arrivals[4]?.row);
     expect(maxX(freed), 'the implied step from the later row is drawn').toBeGreaterThan(3 + 0.5);
@@ -5175,7 +5183,7 @@ describe('watcher mode: a remote whose zone changes', () => {
   }
 
   /** Placed on (0,0) by an old row, then steps to (1,0) and (2,0) slotted 1000 and 1200, each
-   *  drawn from its row's first frame (1010–1190, 1210–1390). */
+   *  known before its slot and drawn over it (1000–1200, 1200–1400). */
   const TO_DOOR: readonly Arrival[] = [
     { at: 1000, row: zrow(0, 0, 0, 100) },
     { at: 1070, row: zrow(1, 0, 1000, 1050) },
@@ -5612,12 +5620,12 @@ describe('watcher mode: a remote whose zone changes', () => {
     // The warp row reaches the store late, at render time 1440: the door step it tells of starts
     // on that frame, after its slot 1400, and is drawn compressed.
     const BACK = zrow(4, 0, 1380, 1495, { facing: 'West' });
-    const h = harness([...TO_DOOR, { ...WARP_ROW, at: 1500 }, { at: 1500, row: BACK }]);
-    h.run(1000, 1490);
-    const door = whyRemote(h.one(1500))?.watcher?.knownMoves.find((m) => m.toX === 3);
+    const h = harness([...TO_DOOR, { ...WARP_ROW, at: 1560 }, { at: 1560, row: BACK }]);
+    h.run(1000, 1550);
+    const door = whyRemote(h.one(1560))?.watcher?.knownMoves.find((m) => m.toX === 3);
     expect([door?.compressed, door?.startMs], 'a compressed door step').toEqual([
       true,
-      renderAt(1500),
+      renderAt(1560),
     ]);
     const AHEAD = 100;
     const aheadAt = (now: number) => {
@@ -5625,8 +5633,8 @@ describe('watcher mode: a remote whose zone changes', () => {
       expect(mine, `drawn once at ${now}`).toHaveLength(1);
       return whyRemote(mine[0]!)!.watcher!;
     };
-    const a = aheadAt(1510);
-    const b = aheadAt(1520);
+    const a = aheadAt(1570);
+    const b = aheadAt(1580);
     expect(b.targetMs, 'the target is ahead of the render time').toBeGreaterThan(
       b.renderTimeMs + 50,
     );
@@ -5756,7 +5764,7 @@ describe('watcher mode: the watcher values a resolver is built with', () => {
   });
 
   /** A held East walk whose rows arrive 20 ms into their slots: every step is known before its
-   *  slot at a buffer of 20 ms or 60 ms, so none starts late. */
+   *  slot at a buffer of 80 ms or 120 ms, so none starts late. */
   const ON_TIME: readonly Arrival[] = [
     { at: 820, row: walkRow(0, 800, 810) },
     ...[1, 2, 3, 4, 5, 6].map((i) => {
@@ -5764,11 +5772,11 @@ describe('watcher mode: the watcher values a resolver is built with', () => {
       return { at: slot + 20, row: walkRow(i, slot, slot + 10) };
     }),
   ];
-  /** A held East walk whose second row arrives 70 ms into its slot: at the 20 ms buffer the step
+  /** A held East walk whose second row arrives 130 ms into its slot: at the 80 ms buffer the step
    *  slotted at 1200 starts late, at render time 1210. */
   const LATE: readonly Arrival[] = [
     { at: 1020, row: walkRow(0, 900, 1000) },
-    { at: 1270, row: walkRow(1, 1200, 1250) },
+    { at: 1330, row: walkRow(1, 1200, 1250) },
   ];
 
   /** The remote drawn every 10 ms from `from` to `to` on a steady clock: server time is wall
@@ -5806,9 +5814,9 @@ describe('watcher mode: the watcher values a resolver is built with', () => {
     return out;
   }
 
-  it('a resolver with bufferMs 60 draws a remote as one without values draws it 40 ms of wall time earlier [wr261204-y12.1]', () => {
+  it('a resolver with bufferMs 120 draws a remote as one without values draws it 40 ms of wall time earlier [wr261204-y12.1] [wr261204-y14.1]', () => {
     const plain = drawRun(ON_TIME, undefined, 820, 2200);
-    const later = drawRun(ON_TIME, { bufferMs: 60 }, 820, 2200);
+    const later = drawRun(ON_TIME, { bufferMs: 120 }, 820, 2200);
     const xs = new Set<number>();
     for (let now = 1100; now <= 2100; now += 10) {
       const a = plain.get(now);
@@ -5826,9 +5834,9 @@ describe('watcher mode: the watcher values a resolver is built with', () => {
     expect(xs.size, 'the comparison covers a walk').toBeGreaterThan(20);
   });
 
-  it('a resolver with bufferMs 60 draws a walking remote 40 ms of render time behind one without values at the same frame [wr261204-y12.1]', () => {
-    const plain = drawRun(ON_TIME, undefined, 820, 1300).get(1300);
-    const later = drawRun(ON_TIME, { bufferMs: 60 }, 820, 1300).get(1300);
+  it('a resolver with bufferMs 120 draws a walking remote 40 ms of render time behind one without values at the same frame [wr261204-y12.1] [wr261204-y14.1]', () => {
+    const plain = drawRun(ON_TIME, undefined, 820, 1360).get(1360);
+    const later = drawRun(ON_TIME, { bufferMs: 120 }, 820, 1360).get(1360);
     // Render time 1240 is 40 ms into the step slotted at 1200; render time 1200 is its start.
     expect(whyRemote(plain!)?.watcher?.renderTimeMs).toBe(1240);
     expect(whyRemote(later!)?.watcher?.renderTimeMs).toBe(1200);
@@ -5836,9 +5844,9 @@ describe('watcher mode: the watcher values a resolver is built with', () => {
     expect(later!.x).toBeCloseTo(1, 9);
   });
 
-  it('a resolver with compress 1 draws a late step over a full 200 ms step, one without values over 180 ms [wr261204-y12.1]', () => {
+  it('a resolver with compress 1 draws a late step over a full 200 ms step, one without values over 180 ms [wr261204-y12.1] [wr261204-y14.1]', () => {
     const stepOf = (values: Partial<WatcherValues> | undefined) => {
-      const e = drawRun(LATE, values, 1020, 1300).get(1300);
+      const e = drawRun(LATE, values, 1020, 1360).get(1360);
       const step = whyRemote(e!)?.watcher?.knownMoves.find(
         (m) => m.kind === 'step' && m.fromX === 0 && m.toX === 1,
       );
