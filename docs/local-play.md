@@ -379,7 +379,7 @@ Measured on 2026-12-21 on the same Windows host with the Electron probe's shell 
 Chromium 156.0.8078.159) and the same client bundle, in a window that is never shown, with Steam
 closed and no input sent. Each row is one start; the method is in section 7
 ("Backend and policy probes"). In every start the page's canvas of 1280 by 720 held a live WebGL 2
-context, and the compositor drew through ANGLE as well (Skia's backend reads `GaneshGL`, and
+context, and the compositor ran on ANGLE as well (Skia's backend reads `GaneshGL`, and
 Chromium's own Vulkan compositor reads "Not supported").
 
 | Start | Chromium switches | ANGLE backend | WebGL 2 renderer the page reads | GPU in the main process | GPU compositing | WebGPU adapter | GPU rasterization |
@@ -397,9 +397,11 @@ What the rows show:
 - **The page can draw through Vulkan.** `--use-angle=vulkan` moves both the page's WebGL 2 context
   and the compositor to ANGLE's Vulkan backend (b2). The `Vulkan` feature changes nothing by
   itself (b4) or beside the switch (b3).
-- **Only with the GPU in the main process.** With the switch alone the GPU process is separate and
-  Chromium composites in software, reading WebGL back (b5). The two switches the overlay needs
-  already put the GPU in the main process.
+- **Not with the switch alone.** With `--use-angle=vulkan` and neither of the other two, the GPU
+  process is separate and sandboxed, and Chromium composites in software, reading WebGL back
+  (b5). That start differs from b2 in three things at once (where the GPU runs, its sandbox, and
+  direct composition), so the rows do not say which of them Vulkan compositing needs. The two
+  switches the overlay needs already give the combination that works.
 - **What it costs, as reported.** No WebGPU adapter (the client asks for none) and GPU
   rasterization unavailable, on Vulkan and on OpenGL alike (b2, b3, b6).
 - **The window surface on Vulkan.** The host's Vulkan loader (instance version 1.4.341) lists two
@@ -450,7 +452,8 @@ What the rows show:
 Not measured: whether the world draws and plays under p5 (no server was joined); how the page
 looks without its `style` attributes (p7); a download through a `blob:` address; a target of kind
 `official` or `test`, whose telemetry exporter needs its endpoint in `connect-src`; a `wss:`
-address; any engine but Chromium.
+address; a page served on an app's own scheme, where the origin `'self'` stands for is not an HTTP
+one; any engine but Chromium.
 
 ## 3. Sign-in
 
@@ -2177,9 +2180,10 @@ row's switches before the app is ready, and nine seconds after the page loads wr
 ANGLE display type, renderer and Skia backend from `app.getGPUInfo('complete')`,
 `app.getGPUFeatureStatus()`, the `UNMASKED_RENDERER_WEBGL` string of a new WebGL 2 context in the
 page, whether `navigator.gpu.requestAdapter()` gives an adapter, and the size and context of each
-canvas. It initialises no Steam, sends no input and quits by itself. The surface capabilities are `vulkaninfo`'s (the copy the GPU driver
-installs), which makes a hidden window of 256 by 256 to ask each GPU. `tools\vulkan-overlay.ps1`
-holds the two starts that would measure the overlay on Vulkan; it was not run.
+canvas. It initialises no Steam, sends no input and quits by itself. The surface capabilities are
+`vulkaninfo`'s (the copy the GPU driver installs), which makes a hidden window of 256 by 256 to
+ask each GPU. `tools\vulkan-overlay.ps1` holds the two starts that would measure the overlay on
+Vulkan; it was not run.
 
 _The policy._ A Node script serves the bundle directory over loopback HTTP, adds the row's policy
 to every response, and answers `/shell-config.js` with 404. Playwright 1.65.1 opens the page in
