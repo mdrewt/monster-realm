@@ -328,6 +328,12 @@ fn leave_event(ch: &Character, now: i64) -> MoveEvent {
     }
 }
 
+/// The leave `ch` publishes when it is put in zone `to_zone` by no door (`leave_event`): one when
+/// that is another zone than its row's, none when it stays in its zone.
+fn relocation_leave(ch: &Character, to_zone: u32, now: i64) -> Option<MoveEvent> {
+    (to_zone != ch.zone_id).then(|| leave_event(ch, now))
+}
+
 /// Publish the leave of character `entity_id` to the zone its row is in (`leave_event`), dated
 /// this transaction's time. Called before each delete of a player's `character` row
 /// (`on_disconnect`, `erase_character_rows`, `move_position`); a character with no row
@@ -1647,7 +1653,7 @@ pub fn movement_tick(ctx: &ReducerContext, sched: MovementTickSchedule) -> Resul
                 y: to.tile_y,
             };
             // A relocation into another zone takes the character out of this one by no door.
-            let leave = (to.zone_id != row.zone_id).then(|| leave_event(&row, now.0));
+            let leave = relocation_leave(&row, to.zone_id, now.0);
             arrive(ctx, row, intent, to.zone_id, tile, leave);
             continue;
         }
@@ -1935,9 +1941,9 @@ fn conversation_is_live(
 /// `zone_id` as the tick's warp arm does. It arrives Idle, keeps its facing, and is stamped with
 /// the call's time. Its queued moves are cleared, with the seq kept, and published on the same row
 /// write, and a placement into another zone sends the zone left the character's leave
-/// (`leave_event`). The zone's tick is armed as a join arms it. The zone it left disarms on its own next tick
-/// once empty. Refuses with the reason, writing nothing, when the character or its intent row is
-/// missing.
+/// (`relocation_leave`). The zone's tick is armed as a join arms it. The zone it left disarms on
+/// its own next tick once empty. Refuses with the reason, writing nothing, when the character or
+/// its intent row is missing.
 ///
 /// Gated after the file's last production item, so no line of the default build moves for it.
 #[cfg(feature = "load_test_zones")]
@@ -1953,9 +1959,7 @@ pub(crate) fn dev_place_character(
     let Some(mut intent) = ctx.db.move_intent().entity_id().find(entity_id) else {
         return Err("caller has no move intent row");
     };
-    if row.zone_id != zone_id {
-        publish_event(ctx, Some(leave_event(&row, now_ms(ctx))));
-    }
+    publish_event(ctx, relocation_leave(&row, zone_id, now_ms(ctx)));
     row.zone_id = zone_id;
     row.tile_x = pos.x;
     row.tile_y = pos.y;
