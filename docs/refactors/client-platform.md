@@ -314,7 +314,7 @@ built, the symbols it holds. None is superseded and none is dropped.
 All twelve keep their relative order. The callers in 2.1's three cycles reach `dispatch` and
 `applyStack` through the command port (2.2), and the issuer `account.ts` builds the sign-in offer
 from is in `shell/config.ts`. `account.ts`'s export download and `bugReport.ts`'s bug bundle
-(`saveFile`) and `menu.ts`'s store row (`openExternal`) call the hand-off port,
+(both through `saveFile`) and `menu.ts`'s store row (`openExternal`) call the hand-off port,
 `platform/handoff.ts`.
 
 ## 3. Duplication and structure across `client/src/`

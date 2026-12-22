@@ -58,9 +58,9 @@ export function downloadBugBundle(): void {
     console.log('[bug-bundle]', json || bundle);
     reportError('download-blocked', i18nT('chrome.status.bugBundleBlocked'));
   };
-  // One `try` over both steps, so that neither a serialize fault (the serializer is bigint-total;
-  // this is defense in depth) nor a throw from `saveFile`'s release of the anchor and the URL
-  // escapes into the keydown handler: each runs the fallback.
+  // One `try` over both steps: a serialize fault (the serializer is bigint-total; this is defense
+  // in depth) and a throw from `saveFile`'s release of the anchor and the URL each run the
+  // fallback instead of escaping to the caller, unless the fallback has already started.
   try {
     json = serializeBugBundle(bundle);
     saveFile(

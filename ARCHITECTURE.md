@@ -1374,8 +1374,8 @@ operating system: `openExternal(url)` opens an address in a new browsing context
 back to the page (the sign-in gate's store row), and `saveFile(file, onBlocked)` saves a file the
 client made, through a blob URL on a hidden download anchor (the personal-data export and the bug
 bundle), runs `onBlocked` when the host blocks a step, and releases the anchor and the URL whatever
-happened. It imports no client module and registers nothing. `shell/config.ts` holds the values
-fixed for the session,
+happened. It imports no client module and registers nothing.
+`shell/config.ts` holds the values fixed for the session,
 set at import: the connection target (`URI`, `DB`, `TARGET_KIND`, resolved from the shell
 document on the page global; a production build throws at import when the document is missing
 or refused), the dev-log level and its send and fate
@@ -1620,11 +1620,11 @@ nothing to the document and resolves no string.
 `shell/bugReport.ts` owns the bug bundle download (`downloadBugBundle`). It assembles the bundle
 from the build stamp, the identity, the zone, the event and error rings and a projection of the
 store that carries ids and counts and no name, and saves it through `saveFile` of
-`platform/handoff.ts`, with no network. When the bundle cannot be serialized or the save is blocked
-it logs the bundle to the console and reports the blocked download. `shell/commands.ts` calls it
-from `dispatch`'s `reportProblem` arm, and
-`shell/input.ts` from the F9 accelerator. Its module scope declares the download and the store
-projection; it registers nothing and writes nothing to the document.
+`platform/handoff.ts`, with no network. When the bundle cannot be serialized or a step of the save
+throws it logs the bundle to the console and reports the blocked download. `shell/commands.ts`
+calls it from `dispatch`'s `reportProblem` arm, and `shell/input.ts` from the F9 accelerator. Its
+module scope declares the download and the store projection; it registers nothing and writes
+nothing to the document.
 
 `shell/commands.ts` runs one command. `dispatch` is the one exhaustive switch over `Command` that
 the router's commands and every view callback reach; an arm that calls a reducer itself goes through
