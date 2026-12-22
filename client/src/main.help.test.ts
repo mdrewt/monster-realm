@@ -735,7 +735,7 @@ describe('main.ts How to Play: Report a problem (runtime, uif-14b)', { sequentia
     // blanks `events` / `errors` (a hand-rolled buildBugBundle, or an arm that passes empty rings),
     // or a different `store` projection. SEED: the connect event comes from the boot's onReady; an
     // error record is put in the error ring by making the FIRST createObjectURL throw:
-    // downloadBugBundle's catch calls reportError('download-blocked', t('chrome.status.bugBundleBlocked')),
+    // downloadBugBundle's fallback calls reportError('download-blocked', t('chrome.status.bugBundleBlocked')),
     // and reportError does pushError('reducer', text), so the record's message is the RESOLVED
     // catalog text, not the thrown Error's. Containment is asserted, not array equality: the row's
     // own save may append records of its own.

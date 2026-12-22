@@ -1,11 +1,12 @@
 // shell/bugReport — the F9 bug bundle: `downloadBugBundle` assembles the bundle from the build
 // stamp, the identity, the zone, the two rings and a projection of the store, and saves it as a
-// file through a blob download, with no network. `shell/commands.ts` calls it from
-// `dispatch`'s `reportProblem` arm, and `shell/input.ts` from the F9 accelerator. Module scope
+// file through `saveFile` of `platform/handoff.ts`, with no network. `shell/commands.ts` calls it
+// from `dispatch`'s `reportProblem` arm, and `shell/input.ts` from the F9 accelerator. Module scope
 // declares the download and the store projection only: at import it registers no listener, writes
 // nothing to the document and resolves no catalog string.
 
 import { BUILD_INFO } from '../net/buildInfo';
+import { saveFile } from '../platform/handoff';
 import {
   bugBundleFilename,
   buildBugBundle,
@@ -48,23 +49,31 @@ export function downloadBugBundle(): void {
     errors: errorRing.snapshot(),
     store: projectKeyStore(),
   });
-  // serialize INSIDE the try so a (bigint-total, but defense-in-depth) serialize
-  // fault also routes to the console fallback rather than escaping the keydown handler.
   let json = '';
-  try {
-    json = serializeBugBundle(bundle);
-    const blob = new Blob([json], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = bugBundleFilename(BUILD_INFO.sha, capturedAtMs);
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
-  } catch {
-    // CSP/sandbox/serialize fallback: never silently no-op. Log whatever we have.
+  // True once the fallback has started, whether or not it finished.
+  let fellBack = false;
+  // Never a silent no-op: when the bundle cannot be saved, log whatever there is of it.
+  const fallback = (): void => {
+    fellBack = true;
     console.log('[bug-bundle]', json || bundle);
     reportError('download-blocked', i18nT('chrome.status.bugBundleBlocked'));
+  };
+  // One `try` over both steps: a serialize fault (the serializer is bigint-total; this is defense
+  // in depth) and a throw from `saveFile`'s release of the anchor and the URL each run the
+  // fallback instead of escaping to the caller, unless the fallback has already started.
+  try {
+    json = serializeBugBundle(bundle);
+    saveFile(
+      {
+        name: bugBundleFilename(BUILD_INFO.sha, capturedAtMs),
+        mimeType: 'application/json',
+        text: json,
+      },
+      fallback,
+    );
+  } catch (error) {
+    // A throw that reaches here after the fallback started is passed on: the fallback runs once.
+    if (fellBack) throw error;
+    fallback();
   }
 }
