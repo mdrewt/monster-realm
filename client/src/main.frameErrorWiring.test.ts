@@ -65,7 +65,7 @@
  *     this harness must own.
  *  5. Whole filtered arrays are compared with `toEqual`. NEVER `some()` / `includes()`: a
  *     membership check cannot see a duplicate, and B1b is entirely about duplicates.
- *  6. The overlay is asserted BEFORE F9 is pressed. `downloadBugBundle`'s catch calls
+ *  6. The overlay is asserted BEFORE F9 is pressed. `downloadBugBundle`'s fallback calls
  *     `reportError` -> `pushError('reducer', …)`, which adds a SECOND overlay row; the captured
  *     `.errors` array is clean (it is snapshotted first) but the DOM is not.
  *

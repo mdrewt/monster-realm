@@ -5,8 +5,9 @@
 // map, the build stamp and the resolver are the instances the module reads. Fakes enter only
 // through `adoptIdentity`, the store's own upserts, the rings' own pushes and the map's test zone
 // setter; spies and property stubs sit on globals (`URL.createObjectURL` / `revokeObjectURL`, the
-// anchor's `click` / `dispatchEvent`, `Blob`, `Date.now`, `console.log` / `console.error`), each
-// restored after the test. The inertness test also spies on the fresh store's `onBatchApplied` and
+// anchor's `click` / `dispatchEvent` / `remove`, `document.createElement`, the body's
+// `appendChild`, `Blob`, `Date.now`, `console.log` / `console.error`), each restored after the
+// test. The inertness test also spies on the fresh store's `onBatchApplied` and
 // wraps `addEventListener` on `window` and `document`, undoing the wrappers afterwards.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
@@ -273,6 +274,83 @@ function refuseBlobs(): void {
   });
 }
 
+/** Replace `target[key]` with `value` for the rest of the test. */
+function stubProperty(target: object, key: string, value: unknown): void {
+  const own = Object.getOwnPropertyDescriptor(target, key);
+  Object.defineProperty(target, key, { configurable: true, writable: true, value });
+  restorers.push(() => {
+    if (own !== undefined) Object.defineProperty(target, key, own);
+    else Reflect.deleteProperty(target, key);
+  });
+}
+
+/** A step of the download, past the object URL, that a test makes throw. */
+type DownloadStep = 'createAnchor' | 'append' | 'click' | 'remove' | 'revoke';
+
+/** Make `step` throw for the download's own anchor or URL for the rest of the test. Call it after
+ *  `watchDownloads`: the click and the revoke are still recorded there before the throw. Returns
+ *  the steps that threw, oldest first. */
+function refuseStep(step: DownloadStep): readonly string[] {
+  const thrown: string[] = [];
+  const refuse = (): never => {
+    thrown.push(step);
+    throw new Error(`${step} refused (test)`);
+  };
+  switch (step) {
+    case 'createAnchor': {
+      const realCreate = document.createElement.bind(document);
+      const create = (tag: string, options?: ElementCreationOptions): HTMLElement => {
+        if (tag.toLowerCase() === 'a') refuse();
+        return realCreate(tag, options);
+      };
+      stubProperty(document, 'createElement', create);
+      break;
+    }
+    case 'append': {
+      const realAppend = document.body.appendChild.bind(document.body);
+      const append = (node: Node): Node => {
+        if (node instanceof HTMLElement && node.tagName === 'A') refuse();
+        return realAppend(node);
+      };
+      stubProperty(document.body, 'appendChild', append);
+      break;
+    }
+    case 'click': {
+      const prevClick = HTMLAnchorElement.prototype.click;
+      const prevDispatch = HTMLAnchorElement.prototype.dispatchEvent;
+      const click = function (this: HTMLAnchorElement): void {
+        prevClick.call(this);
+        refuse();
+      };
+      const dispatch = function (this: HTMLAnchorElement, event: Event): boolean {
+        const handled = prevDispatch.call(this, event);
+        if (event.type === 'click') refuse();
+        return handled;
+      };
+      stubProperty(HTMLAnchorElement.prototype, 'click', click);
+      stubProperty(HTMLAnchorElement.prototype, 'dispatchEvent', dispatch);
+      break;
+    }
+    case 'remove': {
+      const remove = (): void => {
+        refuse();
+      };
+      stubProperty(HTMLAnchorElement.prototype, 'remove', remove);
+      break;
+    }
+    case 'revoke': {
+      const prevRevoke = URL.revokeObjectURL;
+      const revoke = (url: string): void => {
+        prevRevoke(url);
+        refuse();
+      };
+      stubProperty(URL, 'revokeObjectURL', revoke);
+      break;
+    }
+  }
+  return thrown;
+}
+
 const textOf = async (blob: Blob): Promise<string> => blob.text();
 const bundleOf = async (blob: Blob): Promise<Record<string, unknown>> =>
   JSON.parse(await textOf(blob)) as Record<string, unknown>;
@@ -280,6 +358,24 @@ const bundleOf = async (blob: Blob): Promise<Record<string, unknown>> =>
 /** The console.log calls tagged '[bug-bundle]'. */
 const bundleLogs = (): unknown[][] =>
   vi.mocked(console.log).mock.calls.filter((c) => c[0] === '[bug-bundle]');
+
+/** The fallback ran exactly once on `saved`, the text the save was handed (the serialized bundle
+ *  of this call): one console.log, the `[bug-bundle]` line carrying that text, and one blocked
+ *  report, one error-ring row and one console.error. */
+function expectFallbackOnce(m: Loaded, saved: string): void {
+  const parsed = JSON.parse(saved) as Record<string, unknown>;
+  expect(parsed.schema).toBe('mr-bug-bundle/1');
+  expect(parsed.capturedAtMs).toBe(NOW);
+  const logs = bundleLogs();
+  expect(logs).toHaveLength(1);
+  expect(logs[0]?.[1]).toBe(saved);
+  expect(console.log, 'one log line, the bundle').toHaveBeenCalledTimes(1);
+  expect(m.feedback.errorRing.snapshot()).toEqual([
+    expect.objectContaining({ source: 'reducer', message: BLOCKED_EN }),
+  ]);
+  expect(console.error).toHaveBeenCalledWith('[status]', BLOCKED_EN);
+  expect(console.error, 'one error line, the report').toHaveBeenCalledTimes(1);
+}
 
 /** The store projection for ME, as seeded by `seedStore(m, ME)` with the map on zone 1. */
 const SEEDED_STORE: KeyStoreSnapshot = {
@@ -339,6 +435,7 @@ describe('shell/bugReport: the F9 bug bundle, reached through the module', () =>
     await import('../net/buildInfo');
     await import('../ui/bugBundle');
     await import('../ui/i18n/resolver');
+    await import('../platform/handoff');
     await macrotask();
     const onBatch = vi.spyOn(session.store, 'onBatchApplied');
     const savedHead = document.head.innerHTML;
@@ -696,5 +793,139 @@ describe('shell/bugReport: the F9 bug bundle, reached through the module', () =>
     expect(m.feedback.errorRing.snapshot()).toEqual([
       expect.objectContaining({ source: 'reducer', message: BLOCKED_EN }),
     ]);
+  });
+
+  // --- 6. a step that throws past the object URL ----------------------------------------------
+
+  it('ST46.2 when the click on the anchor throws, the anchor leaves the body, its object URL is revoked once and the fallback runs once', async () => {
+    // Proves F3's release on a blocked click: no stray anchor, no pinned URL, the bundle logged.
+    const m = await fresh();
+    m.session.adoptIdentity(ME);
+    const watch = watchDownloads();
+    const thrown = refuseStep('click');
+    stubClock();
+    expect(() => m.br.downloadBugBundle()).not.toThrow();
+    expect(thrown, 'control: the click was reached and threw').toEqual(['click']);
+    expect(watch.clicks).toHaveLength(1);
+    expect(watch.urls).toHaveLength(1);
+    expectFallbackOnce(m, await textOf(watch.blobs[0] as Blob));
+    expect(document.body.childNodes).toHaveLength(0);
+    expect(watch.revoked).toEqual([watch.urls[0]]);
+  });
+
+  it('ST46.2 when appending the anchor to the body throws, no anchor is in the body, the object URL is revoked once and the fallback runs once', async () => {
+    // Proves F3's release on a refused append: the made URL is not left pinned.
+    const m = await fresh();
+    m.session.adoptIdentity(ME);
+    const watch = watchDownloads();
+    const thrown = refuseStep('append');
+    stubClock();
+    expect(() => m.br.downloadBugBundle()).not.toThrow();
+    expect(thrown, 'control: the append was reached and threw').toEqual(['append']);
+    expect(watch.clicks).toEqual([]);
+    expect(watch.urls).toHaveLength(1);
+    expectFallbackOnce(m, await textOf(watch.blobs[0] as Blob));
+    expect(document.body.childNodes).toHaveLength(0);
+    expect(watch.revoked).toEqual([watch.urls[0]]);
+  });
+
+  it('ST46.2 when the anchor cannot be created, the body stays empty, the object URL is revoked once and the fallback runs once', async () => {
+    // Proves F3's release when no anchor exists yet: the made URL is still revoked.
+    const m = await fresh();
+    m.session.adoptIdentity(ME);
+    const watch = watchDownloads();
+    const thrown = refuseStep('createAnchor');
+    stubClock();
+    expect(() => m.br.downloadBugBundle()).not.toThrow();
+    expect(thrown, 'control: the anchor creation was reached and threw').toEqual(['createAnchor']);
+    expect(watch.clicks).toEqual([]);
+    expect(watch.urls).toHaveLength(1);
+    expectFallbackOnce(m, await textOf(watch.blobs[0] as Blob));
+    expect(document.body.childNodes).toHaveLength(0);
+    expect(watch.revoked).toEqual([watch.urls[0]]);
+  });
+
+  it('ST46 when revoking the object URL throws after a good click, the call does not throw, no anchor is left and the fallback runs once', async () => {
+    // Proves a throwing release is still answered by the fallback, not passed to the caller.
+    const m = await fresh();
+    m.session.adoptIdentity(ME);
+    const watch = watchDownloads();
+    const thrown = refuseStep('revoke');
+    stubClock();
+    expect(() => m.br.downloadBugBundle()).not.toThrow();
+    expect(thrown, 'control: the revoke was reached and threw').toEqual(['revoke']);
+    expect(watch.clicks).toHaveLength(1);
+    expect(document.body.childNodes).toHaveLength(0);
+    expectFallbackOnce(m, await textOf(watch.blobs[0] as Blob));
+  });
+
+  it('ST46 when removing the anchor throws after a good click, the call does not throw and the fallback runs once', async () => {
+    // Proves a throwing anchor removal is answered by the fallback, not passed to the caller.
+    const m = await fresh();
+    m.session.adoptIdentity(ME);
+    const watch = watchDownloads();
+    const thrown = refuseStep('remove');
+    stubClock();
+    expect(() => m.br.downloadBugBundle()).not.toThrow();
+    expect(thrown, 'control: the removal was reached and threw').toEqual(['remove']);
+    expect(watch.clicks).toHaveLength(1);
+    expectFallbackOnce(m, await textOf(watch.blobs[0] as Blob));
+  });
+
+  it('ST46 when logging the blocked bundle throws, that error escapes after one console.log call', async () => {
+    // Proves the fallback is attempted once: its own throw is passed on, not retried or reported.
+    const m = await fresh();
+    m.session.adoptIdentity(ME);
+    const watch = watchDownloads(true);
+    stubClock();
+    const boom = new Error('console refused (test)');
+    vi.mocked(console.log).mockImplementation((...args: unknown[]): void => {
+      if (args[0] === '[bug-bundle]') throw boom;
+    });
+    let caught: unknown;
+    try {
+      m.br.downloadBugBundle();
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBe(boom);
+    expect(watch.order, 'control: the object URL was refused').toEqual(['create']);
+    expect(console.log).toHaveBeenCalledTimes(1);
+    const logs = bundleLogs();
+    expect(logs).toHaveLength(1);
+    expect(typeof logs[0]?.[1]).toBe('string');
+    expect(m.feedback.errorRing.snapshot()).toEqual([]);
+  });
+
+  it('ST46 when the bundle cannot be serialized and logging it throws, that error escapes after one console.log call', async () => {
+    // Proves the serialize fallback is attempted once: its own throw is passed on, not retried.
+    const m = await fresh();
+    m.session.adoptIdentity(ME);
+    const hostile = {
+      kind: 'disconnect',
+      toJSON: (): never => {
+        throw new Error('unserializable');
+      },
+    } as unknown as PlaytestEventPayload;
+    m.feedback.eventRing.push(hostile);
+    const watch = watchDownloads();
+    stubClock();
+    const boom = new Error('console refused (test)');
+    vi.mocked(console.log).mockImplementation((...args: unknown[]): void => {
+      if (args[0] === '[bug-bundle]') throw boom;
+    });
+    let caught: unknown;
+    try {
+      m.br.downloadBugBundle();
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBe(boom);
+    expect(watch.order, 'control: nothing was saved').toEqual([]);
+    expect(console.log).toHaveBeenCalledTimes(1);
+    const logs = bundleLogs();
+    expect(logs).toHaveLength(1);
+    expect(typeof logs[0]?.[1]).toBe('object');
+    expect(m.feedback.errorRing.snapshot()).toEqual([]);
   });
 });
