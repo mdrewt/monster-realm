@@ -107,8 +107,8 @@ This section quotes the licence files, records the licensor's clarification the 
 ## 2. Desktop shell
 
 Chosen shell: Electron. The decision and what it rules out are in `DECISIONS.md`; this section is
-the evidence. An Electron app and a Tauri app are both to be built and compared like for like
-(operator, monster-realm#1063); their layout, shared core and render surfaces are planned in
+the evidence. An Electron app and a Tauri app are both built, to be compared like for like
+(operator, monster-realm#1063); their layout, shared core and render surfaces are in
 `docs/refactors/desktop-shells.md`.
 
 A judge scored three candidates from one evidence dossier, 1 (poor) to 5 (excellent) per criterion.
@@ -481,6 +481,48 @@ was absent, and the app then runs without it); the two overlay starts on Vulkan
 app passes no `--use-angle` switch and draws through Direct3D 11 on Windows; a packaged app; a
 `wss:` world; what a page can send through WebRTC, which `connect-src` does not govern (the app
 sets Chromium's `disable_non_proxied_udp` handling policy and nothing more).
+
+### The Tauri app on its own schemes
+
+Measured on 2026-12-22 with the app of `desktop/tauri` (Tauri 2.13.1, `wry` 0.58.2) on Linux
+(WSL2) with WebKitGTK 2.52.6 under a virtual display (`xvfb-run`), driven through `tauri-driver`
+2.2.0 and `WebKitWebDriver`, against a loopback `spacetimedb-standalone` 2.16.1 with the
+`open_join` module. Rows marked "spec" are asserted by the desktop end-to-end spec
+(`desktop/e2e/shell.spec.ts`) on every run; the others were read once from a page of the app.
+
+| What | Result |
+| --- | --- |
+| When an initialization script runs | Before any page script: `document.readyState` is `loading` and the document holds no `script` element. The unchanged client boots from the document the script defines (spec) |
+| The shell document the script defines | An own data property of the page global, not writable and not configurable, its value frozen at every depth (spec) |
+| `'self'` in a policy, for a page at `mr://localhost` or `mr-shell://localhost` | Matches the page's own scheme and host. `location.origin` is `mr://localhost` and the context is a secure one |
+| `worker-src blob:` and `style-src-attr 'unsafe-inline'` in WebKit | Honoured: under the game policy the client draws one 1280 by 720 canvas at 61 frames a second and joins the world; the server holds its player row (spec) |
+| A bridge call (`invoke`) under `connect-src 'self'` and the world's two origins | Answered. On Linux `invoke` posts a message to the webview's script message handler; it is not a request, so `connect-src` names no origin of Tauri's. A `fetch` to an origin outside `connect-src` is refused, and one to the world's `http:` origin is answered |
+| A capability file that names a window and no remote address | Enough for a page on a scheme the app registered: the granted command runs |
+| A command the window was not granted: the other window's command, `plugin:event\|listen`, `plugin:event\|emit`, `plugin:window\|close`, `plugin:webview\|internal_toggle_devtools`, `plugin:app\|version`, `plugin:path\|resolve_directory`, a name no command has | Each rejected with "not allowed by ACL" (spec). `window.__TAURI__` is undefined; `window.__TAURI_INTERNALS__` exists in every page, which is why the access check and not the absence of a global is what refuses |
+| A permission request, with Tauri's `on_permission_request` answering deny and WebKitGTK's own request signal denied | `Notification.requestPermission()` answers `denied`; geolocation fails with code 1, permission denied (spec, for the first) |
+| WebRTC and capture, with WebKitGTK's `enable-webrtc` and `enable-media-stream` settings off | `RTCPeerConnection`, `RTCDataChannel` and `navigator.mediaDevices` are undefined in the page, so a call to `getUserMedia` fails (spec) and no peer connection can be made |
+| `window.open`, a navigation to `https:`, to `data:` or to the app's other scheme, a click on a `download` link to a `blob:` address | Refused: `null`, the page stays where it was, and no file is written to the data directory or the download directory (spec, but for the app's other scheme) |
+| What the scheme handler answers | `/` and `/index.html` (with or without a query) 200 with the policy, `nosniff`, the permissions policy and the content type; `/shell-config.js`, a missing name, `/..%2findex.html`, `/%2e%2e%2findex.html`, a `%5c` path and a `%00` path 404 (spec); a fetch of `//index.html` fails as another host |
+| `localStorage` under both schemes, over one data directory | Persists across two launches: the launcher offers the address again and the server sees the same identity (spec). The client needs no other storage on Linux |
+| An address `world_origin` accepts and the client's resolver refuses (a database name it does not take) | The launcher's `openWorld` answers `ok`, a game window opens, the client refuses the document at boot and draws nothing, and the server holds no player row (spec) |
+| `window.close()` from a page | `wry` destroys the web view and leaves its window, so the app closes the window when the view is destroyed. With that, Escape and the Close button of the launcher end the app, and closing the game window brings the launcher back (spec) |
+| A second start on a data directory a running app holds | Exits with status 0 within 40 ms and the first keeps running: the app holds a lock on `instance.lock` in that directory |
+| WebKitGTK on a virtual display | Draws in software. The page's WebGL renderer string is masked by WebKit (`Apple GPU`), so the page cannot name the backend |
+| `tauri-driver` | Lists both windows of the app as window handles; ending the session ends the app. WebKitGTK's automation mode is switched on by the `TAURI_WEBVIEW_AUTOMATION` environment variable in any build of the app, a release build included |
+| The packages `tauri build` writes on Linux | A `.deb` of 4.2 MB and an `.rpm` of 4.2 MB, each holding the 14.6 MB binary (both page bundles are compiled into it), a desktop entry and three icons. The `.deb` depends on `libwebkit2gtk-4.1-0` and `libgtk-3-0`. Both also hold Tauri's GStreamer plugin for its asset protocol, which Tauri puts on the plugin path only in an app built with that protocol; this app is not |
+
+Not measured: the app on Windows (WebView2) or macOS (WKWebView), which were type-checked
+(`cargo check` for `x86_64-pc-windows-msvc` and `aarch64-apple-darwin`) and not run, so each row
+above is open there: the order of an initialization script, the answer to a permission request
+with no handler of the system's own, `'self'` for a page WebView2 serves at `http://mr.localhost`,
+whether `invoke` needs an origin in `connect-src` where it is a request, whether `localStorage`
+persists, and what `window.close()` does (`wry` handles it on Linux only, so on macOS the
+launcher's Escape and Close button may leave the window open). Also not measured: the save dialog,
+which no run has driven (the spec stops at the refusals before it); a packaged app that was
+installed and started; a GPU on Linux; a `wss:` world; `getUserMedia` on a machine with a capture
+device and the two settings on. Not built: the Steamworks binding, the Direct3D 11 overlay surface
+with the relayed Shift+Tab, and the Vulkan measurement they depend on, which need the operator's
+Windows host (monster-realm#1076); the app draws through each system webview's default backend.
 
 ## 3. Sign-in
 

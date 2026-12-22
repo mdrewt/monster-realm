@@ -15,12 +15,12 @@ description = "Monster Realm's desktop app: the web client in the system's webvi
 name = "monster_realm_desktop"
 
 [build-dependencies]
-tauri-build = "=2.8.1"
+tauri-build = { version = "=2.8.1", features = [] }
 # The bundle-name check: a file the schemes could never serve stops the build.
 shell-core = { path = "../../shell-core" }
 
 [dependencies]
-tauri = "=2.13.1"
+tauri = { version = "=2.13.1", features = [] }
 # Every rule the app enforces in its own process.
 shell-core = { path = "../../shell-core" }
 serde = { version = "1", features = ["derive"] }
