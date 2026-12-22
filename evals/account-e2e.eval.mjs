@@ -95,6 +95,8 @@ const WORKSPACE_MEMBERS = [
   'server-module',
   'sim-harness',
   'evals/release-overflow-teeth',
+  'desktop/shell-core',
+  'desktop/shell-core-wasm',
 ];
 const WORKSPACE_ROOT_FILES = ['Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml'];
 // Directories outside the members that the root Cargo.toml names: its [patch.crates-io]
