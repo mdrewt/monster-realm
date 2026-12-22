@@ -400,7 +400,7 @@ that lapses publishes no stop; the tick's `held = false` is its end. The rule is
 beside its rows and keeps the newest eight a character; the watcher draws from them ("The
 watcher: remotes drawn from dated moves, on by default"). Under `Tick` no change of input is
 published. In either mode the table also carries a `Leave` row for a character that leaves its
-zone other than by a door (same entry). The table is in the wire contract from protocol 13 and
+zone other than by a door (the same "The watcher" entry). The table is in the wire contract from protocol 13 and
 `Leave` from protocol 15, which is also the oldest protocol served: a client built before it
 cannot decode the variant.
 
@@ -1098,7 +1098,7 @@ uneven links at 60 Hz draws 2.79 points more of its moves compressed; and after 
 the clock is back within a frame at 17.1 s at the latest, where the A/B night's was by 16.1 s.
 
 **Consequences.** The leave event appended a variant to a type a public table carries, which
-breaks every earlier wire-contract entry: the protocol and the oldest served protocol are 15. A
+breaks the wire-contract entries that hold the type, 13 and 14: the protocol and the oldest served protocol are 15. A
 leave event that does not reach the watcher leaves the delete-only date: one whose `zone_id` is
 not the drawn zone is not read, and a watcher restarted because its feed lost the items it had
 read does not read the event either. An NPC's character removed by a content sync publishes no

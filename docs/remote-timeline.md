@@ -4516,8 +4516,10 @@ bundled against the slice's `client/src/module_bindings`.
   (`docs/net-experiment.md`, "The rows").
 - **A remote that leaves a zone other than by a door, on the rig.** A whiteout's return, a
   reconnect elsewhere and a sign-out are dated by the server's leave event ("A zone change").
-  The rule and its fallback are covered by unit tests; no rig row walks one, and the experiment's
-  message-log decoder (`scripts/net-experiment/wslog.mjs`) does not read a `Leave` row.
+  The rule and its fallback are covered by unit tests; no rig row walks one. The experiment's
+  message-log decoder (`scripts/net-experiment/wslog.mjs`) refuses a `Leave` row: a message
+  that carries one does not decode, so the log loses that message's other changes, the
+  character's delete among them, and counts one decode error.
 - **The watcher through a 180° turn on the rig's protocol.** The walk with a turn has one 90°
   turn. The pilot's `reversal` walks have a 180° turn, 82 walks a variant over six links.
 - **The time B schedules a step for.** The client has no such value on its default playback; the

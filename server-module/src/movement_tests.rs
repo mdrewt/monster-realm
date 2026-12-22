@@ -15394,6 +15394,28 @@ mod nh {
                 );
             }
 
+            /// y13.1 "none for a door's zone change": under `MoveApply::Tick` a queued step the
+            /// tick takes onto a warp publishes no event, a `Leave` included.
+            #[test]
+            fn under_tick_a_warp_taken_by_the_tick_publishes_no_event_wr261204_y13_1() {
+                let _mode = pin_move_apply(MoveApply::Tick);
+                let (zone, warp, start, dir) = sr10_warp();
+                let fx = fixture();
+                let w = world(&fx);
+                let ev = event_table(&fx);
+                walker(&w, zone, start, dir, idle());
+                assert_eq!(step(&fx, MoveInput::Step(dir), 1, T0), Ok(()));
+                tick(&fx, zone, T0 + 100);
+                assert_ne!(zone, warp.to_zone, "PRECONDITION: the warp leaves its zone");
+                let c = w.character(1);
+                assert_eq!(
+                    (c.zone_id, c.tile_x, c.tile_y),
+                    (warp.to_zone, warp.to_tile.x, warp.to_tile.y),
+                    "PRECONDITION: the tick took the warp"
+                );
+                assert_eq!(kinds(&ev), none());
+            }
+
             /// y13.1: `publish_leave` for a character row inserts exactly that row's leave, dated
             /// the call's time, and writes no presence row; a bystander publishes nothing.
             #[test]

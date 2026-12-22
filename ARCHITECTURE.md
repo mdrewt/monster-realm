@@ -1244,9 +1244,11 @@ body is the whole security boundary.
   other public row: `accepted_at_ms`, the millisecond the server accepted each change of
   input, and the kind of a stop, where `StopEncounter` says a wild battle began on that tile
   and `StopLock` a battle with another player. Both were kept on monster-realm#983. A `Leave`
-  row carries the row's own tile, facing and acked seq, and one thing no other public row
-  holds: the millisecond the character was taken out of the zone other than by a door. It does
-  not say which of a sign-out, an erased or moved account or a relocation that was. The build
+  row carries the row's own tile, facing and acked seq, and the millisecond the character was
+  taken out of the zone other than by a door. No other public row holds that millisecond when
+  the character's row was removed; a relocated character's row in the other zone carries it as
+  its write stamp. The row does not say which of a sign-out, an erased or moved account or a
+  relocation that was. The build
   runs `MOVE_APPLY = Accept`, so these rows are published; under `Tick` only a `Leave` is.
 - **Data lifecycle.** `schema::DATA_LIFECYCLE_MANIFEST` gives every table a deletion
   policy (Erase, Anonymize, ViaJoin, NotOwned), a written basis, and an `exportable`
@@ -2103,16 +2105,19 @@ snapshot holds the own player row it sends one `release_move`, unless a press ha
   carries the door step's slot, so the remote is first drawn on the arrival tile when the door
   step ends. The watcher starts on the oldest row of the stay that had not taken effect when
   the frame before was drawn. A view's first frame and the frame after the watcher's own zone
-  change hide nobody. Leaving: a row of another zone dates the departure at its `arrivalMs`;
-  a remote gone from the store is dated at the server-time estimate of the first frame that
-  misses it (a delete carries no server stamp). The departed remote's known moves are drawn on
-  and no implied step starts; a row written while its slot is open, one step along its facing
-  from the known tile onto a warp tile, makes that door step known. It is gone once the render
-  time reaches the date, and, when its known moves end on a warp tile, only after a frame has
-  drawn it at rest there, and at the latest `LEAVE_WAIT_MAX_STEPS` (4) steps of render time
-  after the leave. Rows after a leave are ignored by that watcher; a row back in the drawn zone
-  starts a new entering watcher while the departing one is drawn until gone, one entity per
-  remote per frame. A change of the drawn zone drops every watcher. The adaptive-delay,
+  change hide nobody. Leaving: a `Leave` event dates the departure at its `fromSlotMs`, the
+  server time the character was taken out of the zone other than by a door, whichever of it
+  and the row change arrives first. A door publishes none: the row of the other zone dates the
+  departure at its `arrivalMs`. With no leave event read, a remote gone from the store is
+  dated at the server-time estimate of the first frame that misses it (a delete carries no
+  server stamp). The departed remote's known moves are drawn on and no implied step starts; a
+  row written while its slot is open, one step along its facing from the known tile onto a
+  warp tile, makes that door step known. It is gone once the render time reaches the date,
+  and, when its known moves end on a warp tile, only after a frame has drawn it at rest there,
+  and at the latest `LEAVE_WAIT_MAX_STEPS` (4) steps of render time after the first frame that
+  saw the departure. Rows after a leave are ignored by that watcher; a row back in the drawn
+  zone starts a new entering watcher while the departing one is drawn until gone, one entity
+  per remote per frame. A change of the drawn zone drops every watcher. The adaptive-delay,
   tiles and reduced-motion arms still draw by the row's zone on receipt.
   A build with the flag `off` draws remotes with the arm `VITE_MR_REMOTE_PLAYBACK` picks above. The rules:
   `docs/remote-timeline.md`, "The watcher". Its rows on the rig's links, and the ones over their
