@@ -58,8 +58,7 @@ owns it.
 | `client/src/net/connection.ts` | `connect` | `globalThis` handed as the host at ten call sites (`createAuthTokenGate`, `createOidcClient`, `writeAuthKind`, `wasEverAuthenticated` twice, `claimCode.hasUnconsumed` twice, `.read`, `.mint`, `.clear`) | credential storage |
 | `client/src/net/connection.ts` | `connect` (`beginOidcRedirect`) | `globalThis` read for `location.assign` | sign-in navigation |
 | `client/src/shell/account.ts` | `applyClaim`, `openProfile` | `globalThis` handed to `claimCode.clear`, `.hasSeenFirstRunNudge`, `.markFirstRunNudgeSeen` | credential storage |
-| `client/src/platform/handoff.ts` | `openExternal`, `saveFile` | `window.` (`window.open`, for the Steam store entry `applyMenuStep` passes); `createObjectURL`, `Blob`, a hidden `<a download>`, `revokeObjectURL` (for the personal-data export `downloadExportBundle` passes) | hand-off |
-| `client/src/shell/bugReport.ts` | `downloadBugBundle` | `createObjectURL`, `Blob`, a hidden `<a download>`, `revokeObjectURL` | hand-off |
+| `client/src/platform/handoff.ts` | `openExternal`, `saveFile` | `window.` (`window.open`, for the Steam store entry `applyMenuStep` passes); `createObjectURL`, `Blob`, a hidden `<a download>`, `revokeObjectURL` (for the personal-data export `downloadExportBundle` passes and the bug bundle `downloadBugBundle` passes) | hand-off |
 | `client/src/render/resizeWiring.ts` | `installResizeHandler` | `innerWidth`, `innerHeight`, `devicePixelRatio`, the `resize` event and the root style of the injected `ResizeWindow` | window size |
 | `client/src/render/world.ts` | `WorldRenderer` (`init`) | `window.` (`innerWidth`, `innerHeight`, `devicePixelRatio`) | window size |
 | `client/src/main.ts` | `main` | `window.` handed to `installResizeHandler`; `innerWidth`, `innerHeight` for the request prompt | window size |
@@ -159,8 +158,7 @@ browser adapter as its default.
   a function builds it (the Electron shell slice for `openExternal` and `saveFile`, the Steam
   sign-in slice for the credential).
   Until then `handoff.ts` holds one implementation per verb and the browser build behaves as it
-  does today. The bug bundle joins `saveFile` through finding F3; until that lands it saves
-  through the blob download in every host.
+  does today. The personal-data export and the bug bundle both save through `saveFile`.
 - **Rules for any shell's bridge.** A bridge function validates in the shell's own process and
   trusts nothing the page sends: `openExternal` takes only an address on the shell's allow-list;
   `saveFile` writes only where the player picks in a dialog. `saveFile` is given the personal-data
@@ -308,15 +306,16 @@ built, the symbols it holds. None is superseded and none is dropped.
 | 12 | `shell/screens.ts` | kept; takes the trade editor symbols | none: built |
 | 13 | `shell/menu.ts` | kept; takes the sign-in gate and a world's gate; its host carries the boot locale and whether the client has a world access | none: built |
 | 14 | `shell/interact.ts` | kept; `evolutionNoticeOk` is a mount of `shell/views.ts` | none: built |
-| 15 | `shell/bugReport.ts` | kept | none: built |
+| 15 | `shell/bugReport.ts` | kept; its bug bundle save calls `saveFile` | none: built |
 | 16 | `shell/commands.ts` | kept | none: built |
 | 17 | `shell/input.ts` | kept; takes the pad poll | none: built |
 | 18 | `shell/devHooks.ts` | kept; takes `MrSessionOffer`, `mrSessionOffer` | none: built |
 
 All twelve keep their relative order. The callers in 2.1's three cycles reach `dispatch` and
 `applyStack` through the command port (2.2), and the issuer `account.ts` builds the sign-in offer
-from is in `shell/config.ts`. `account.ts`'s export download (`saveFile`) and `menu.ts`'s store
-row (`openExternal`) call the hand-off port, `platform/handoff.ts`.
+from is in `shell/config.ts`. `account.ts`'s export download and `bugReport.ts`'s bug bundle
+(`saveFile`) and `menu.ts`'s store row (`openExternal`) call the hand-off port,
+`platform/handoff.ts`.
 
 ## 3. Duplication and structure across `client/src/`
 
@@ -341,7 +340,7 @@ finding below was checked against the code again before it was written down.
 | D5 | the insert, update and delete registration of a table, written once and called by twelve tables | `net/connection.ts` (`wireRows`, local to `wireTables`) | built: `wireRows` registers the three in that order |
 | D6 | the battle panels' element helper, root and title, and countdown line, each written once | `tactics/panelParts.ts` (`el`, `battleRoot`, `CountdownLine`), imported by `tactics/clock.ts`, `tactics/hud.ts`, `tactics/deployPanel.ts`, `tactics/results.ts`, `tactics/tacticsBattle.ts` | built: `tactics/panelParts.ts`; each panel names its own class, and the tag and parent of its countdown line |
 | D7 | store-to-view-model mappers kept apart from the wasm port | `tactics/storeMap.ts` (`shellKind`, `activeUnitOf`, `statusTagOf`, `intentKind`, `overlaySets`, `unitRowOf`), beside the wasm port `tactics/wasm.ts` whose types they read | built: `tactics/storeMap.ts` |
-| D8 | the Blob, object URL and hidden anchor of a download, twice | `platform/handoff.ts` (`saveFile`, which the export calls), `shell/bugReport.ts` (`downloadBugBundle`) | `saveFile` in `platform/handoff.ts` holds the export's steps; the bug bundle differs in its cleanup on a failure and joins through finding F3 |
+| D8 | the Blob, object URL and hidden anchor of a download, written once and called by the two downloads | `platform/handoff.ts` (`saveFile`), called by `shell/account.ts` (`downloadExportBundle`) and `shell/bugReport.ts` (`downloadBugBundle`) | built: `saveFile` in `platform/handoff.ts`; each caller passes its own `onBlocked` (the export logs a fixed line, the bug bundle logs its bundle) |
 | D9 | `globalThis` handed as the host at ten call sites | `net/connection.ts` (`connect`) | not worth moving: one local alias saves ten identical words and changes no dependency; `connect` takes a host option when a shell supplies a credential |
 | D10 | "if the view is open, refresh it" batch listeners with the same inner `try` | `shell/screens.ts` (quest log, heal, shop, leaderboard, challenges) | not worth moving: their guards and log tags differ, and a helper saves under thirty lines |
 | D11 | SDK row and store row types mirror each other | `net/rowConvert.ts`, `net/store.ts`, `ui/exportAssembly.ts` | not worth moving: they are the two sides of the conversion boundary and differ at identity, enums and essence |
@@ -377,12 +376,12 @@ Every extraction this plan listed is made: no row is left.
 
 ## 5. Findings for follow-up
 
-Defects and stale statements met while measuring. None is fixed by an extraction; each has a
-tracked row.
+Defects and stale statements met while measuring. None is fixed by an extraction of section 4;
+each has a tracked row, and a row that is fixed says so.
 
 | # | Finding | Where | Follow-up |
 |---|---|---|---|
 | F1 | Comments name a check, a file or a line that is not there: `main.ts` as the owner of the OIDC navigation and of reducer-rejection routing, which `net/connection.ts` and `shell/session.ts` hold; a source-scan gate on `WorldRenderer.init`; `battleModel.ts` as an importer of `hpPercent`; `ui/frame.ts` as unwired | `client/src/net/oidc.ts`, `client/src/net/connection.ts`, `client/src/render/world.ts`, `client/src/ui/boxModel.ts`, `client/src/ui/frame.ts` | `R-st-21-NOTEA408CD` |
 | F2 | Three exports have no production caller, only tests: `SIGN_IN_REASONS`, `characterFieldsFromWasm`, `EMPTY_OVERLAYS` | `client/src/net/oidc.ts`, `client/src/convert/convert.ts`, `client/src/tactics/boardModel.ts` | `R-st-21-NOTECB143D` |
-| F3 | The bug bundle's download removes its anchor and revokes its object URL inside the `try`, so a throw after the URL is made leaves both behind; the export does this in a `finally`. The fix is for it to call `saveFile` | `client/src/shell/bugReport.ts` (`downloadBugBundle`) | `R-st-21-NOTED582FF` |
+| F3 | Fixed: the bug bundle saves through `saveFile`, which removes the anchor and revokes the object URL in a `finally`, so a throw after the URL is made leaves neither behind | `client/src/shell/bugReport.ts` (`downloadBugBundle`), `client/src/platform/handoff.ts` (`saveFile`) | `R-st-21-NOTED582FF`, closed by `st-46` |
 | F4 | The challenges listener builds its view model on every batch before it checks whether the panel shows | `client/src/main.ts` (the PvP batch listener) | `R-st-21-NOTEAD375C` |
