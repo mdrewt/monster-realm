@@ -76,6 +76,16 @@ function processesWith(argument: string): number[] {
   return pids;
 }
 
+/** A request the WebDriver server refused, with the protocol's error code (`no such window`). */
+class WebDriverError extends Error {
+  constructor(
+    message: string,
+    readonly code: string,
+  ) {
+    super(message);
+  }
+}
+
 /** One WebDriver session: requests run one at a time, because the window a request speaks to is
  *  the session's state. */
 class Session {
@@ -99,7 +109,11 @@ class Session {
     });
     const answer = (await response.json().catch(() => ({}))) as { value?: unknown };
     if (!response.ok) {
-      throw new Error(`${method} ${path}: ${response.status} ${JSON.stringify(answer.value)}`);
+      const code = (answer.value as { error?: unknown } | undefined)?.error;
+      throw new WebDriverError(
+        `${method} ${path}: ${response.status} ${JSON.stringify(answer.value)}`,
+        typeof code === 'string' ? code : '',
+      );
     }
     return answer.value as T;
   }
@@ -122,8 +136,10 @@ class Session {
         try {
           await this.request('POST', `/session/${this.id}/window`, { handle });
           open.push({ handle, url: await this.request<string>('GET', `/session/${this.id}/url`) });
-        } catch {
-          // The window closed between the listing and the read.
+        } catch (error) {
+          // A window that closed between the listing and the read is not open; any other
+          // failure is the caller's to see.
+          if (!(error instanceof WebDriverError) || error.code !== 'no such window') throw error;
         }
       }
       return open;

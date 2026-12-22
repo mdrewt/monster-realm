@@ -1737,7 +1737,6 @@ dependencies = [
  "proptest",
  "rfd",
  "serde",
- "serde_json",
  "shell-core",
  "tauri",
  "tauri-build",

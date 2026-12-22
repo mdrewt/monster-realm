@@ -5,7 +5,7 @@
 
 use std::{
     borrow::Cow,
-    fs::{self, File},
+    fs::{self, File, OpenOptions, TryLockError},
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -327,26 +327,49 @@ async fn save_file(
         }
         let _ = picked.send(dialog.save_file());
     });
-    let path = match asked.ok().and_then(|()| pick.recv().ok()) {
-        None => return Ok("failed"),
-        Some(None) => return Ok("cancelled"),
-        Some(Some(path)) => path,
-    };
-    Ok(match fs::write(path, file.text.as_bytes()) {
-        Ok(()) => "saved",
+    if asked.is_err() {
+        return Ok("failed");
+    }
+    let text = file.text;
+    // The wait for the player and the write block a thread: not one of the async workers.
+    let saved = tauri::async_runtime::spawn_blocking(move || match pick.recv() {
         Err(_) => "failed",
-    })
+        Ok(None) => "cancelled",
+        Ok(Some(path)) => match fs::write(path, text.as_bytes()) {
+            Ok(()) => "saved",
+            Err(_) => "failed",
+        },
+    });
+    Ok(saved.await.unwrap_or("failed"))
 }
 
-/// The data directory, and the lock that makes this the one instance on it. `None`: another
-/// instance holds it, or it cannot be made.
-fn claim_data_dir(app: &AppHandle) -> Option<(PathBuf, File)> {
-    let dir =
-        user_data_dir(std::env::args_os()).or_else(|| app.path().app_local_data_dir().ok())?;
-    fs::create_dir_all(&dir).ok()?;
-    let instance = File::create(dir.join("instance.lock")).ok()?;
-    instance.try_lock().ok()?;
-    Some((dir, instance))
+/// Why the app has no data directory of its own.
+enum Unclaimed {
+    /// Another instance holds the directory's lock.
+    Held,
+    /// The directory or its lock file cannot be made or opened.
+    Unusable(String),
+}
+
+/// The data directory, and the lock that makes this the one instance on it.
+fn claim_data_dir(app: &AppHandle) -> Result<(PathBuf, File), Unclaimed> {
+    let unusable = |error: &dyn std::fmt::Display| Unclaimed::Unusable(error.to_string());
+    let dir = match user_data_dir(std::env::args_os()) {
+        Some(dir) => dir,
+        None => app.path().app_local_data_dir().map_err(|e| unusable(&e))?,
+    };
+    fs::create_dir_all(&dir).map_err(|e| unusable(&e))?;
+    let instance = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join("instance.lock"))
+        .map_err(|e| unusable(&e))?;
+    match instance.try_lock() {
+        Ok(()) => Ok((dir, instance)),
+        Err(TryLockError::WouldBlock) => Err(Unclaimed::Held),
+        Err(TryLockError::Error(error)) => Err(unusable(&error)),
+    }
 }
 
 fn main() {
@@ -379,9 +402,14 @@ fn main() {
             save_file
         ])
         .setup(|app| {
-            // A second start would share the first one's storage: it ends here.
-            let Some((data_dir, instance)) = claim_data_dir(app.handle()) else {
-                std::process::exit(0);
+            let (data_dir, instance) = match claim_data_dir(app.handle()) {
+                Ok(claimed) => claimed,
+                // A second start would share the first one's storage: it ends here.
+                Err(Unclaimed::Held) => std::process::exit(0),
+                Err(Unclaimed::Unusable(error)) => {
+                    eprintln!("the data directory cannot be used: {error}");
+                    std::process::exit(1);
+                }
             };
             app.manage(Shell {
                 data_dir,
@@ -427,16 +455,15 @@ fn main() {
                 app.exit(1);
             }
         }
-        // No window is left: that ends the app unless the launcher is on its way.
-        RunEvent::ExitRequested {
-            code: None, api, ..
-        } => {
-            if app.state::<Shell>().handing_over.load(Ordering::SeqCst) {
+        // No window is left: that ends the app unless the launcher is on its way. An exit the
+        // app asked for by code is never held back.
+        RunEvent::ExitRequested { code, api, .. } => {
+            let shell = app.state::<Shell>();
+            if code.is_none() && shell.handing_over.load(Ordering::SeqCst) {
                 api.prevent_exit();
+            } else {
+                shell.quitting.store(true, Ordering::SeqCst);
             }
-        }
-        RunEvent::ExitRequested { code: Some(_), .. } => {
-            app.state::<Shell>().quitting.store(true, Ordering::SeqCst);
         }
         _ => {}
     });

@@ -1,5 +1,7 @@
-//! The shared vector files (../vectors), run against the native crate. The electron package
-//! runs the same files against the wasm build (desktop/electron/src/core.test.ts).
+//! The shared vector files (../vectors), run against the native crate. The electron package runs
+//! the files of the functions the wasm build exports against that build
+//! (desktop/electron/src/core.test.ts); answer_request, bundle_file, document_script and
+//! external_open are run here only.
 
 use serde_json::Value;
 use shell_core::{
@@ -166,25 +168,36 @@ fn lpw_11_2_permissions_policy_denies_device_features() {
         );
         features.push(feature);
     }
-    for denied in [
-        "camera",
-        "microphone",
-        "geolocation",
-        "display-capture",
-        "usb",
-        "serial",
-        "hid",
-        "bluetooth",
-        "midi",
-        "payment",
-        "clipboard-read",
-        "screen-wake-lock",
-    ] {
-        assert!(
-            features.contains(&denied),
-            "{denied} is missing from {policy:?}"
-        );
-    }
+    assert_eq!(
+        features,
+        vec![
+            "accelerometer",
+            "ambient-light-sensor",
+            "bluetooth",
+            "browsing-topics",
+            "camera",
+            "clipboard-read",
+            "display-capture",
+            "encrypted-media",
+            "geolocation",
+            "gyroscope",
+            "hid",
+            "idle-detection",
+            "local-fonts",
+            "magnetometer",
+            "microphone",
+            "midi",
+            "payment",
+            "publickey-credentials-get",
+            "screen-wake-lock",
+            "serial",
+            "sync-xhr",
+            "usb",
+            "window-management",
+            "xr-spatial-tracking",
+        ],
+        "the features {policy:?} denies"
+    );
     for spared in ["gamepad", "fullscreen", "autoplay"] {
         assert!(
             !features.contains(&spared),

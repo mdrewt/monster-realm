@@ -167,6 +167,17 @@ jobs:
       # The packages the running app loads; the lock file fixes their versions.
       - name: SCA (npm audit, runtime dependencies)
         run: cd desktop && npm audit --omit=dev --audit-level=high
+      # What both apps serve. Uploaded before either end-to-end run, for the `tauri-package` job:
+      # the other systems' runners have no pinned wasm-pack to build the client with.
+      - run: just desktop-build
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: desktop-bundles
+          path: |
+            client/dist
+            desktop/launcher/dist
+          if-no-files-found: error
+          retention-days: 1
       # The window under test is sandboxed, and Chromium's sandbox needs unprivileged user
       # namespaces, which this image's AppArmor profile restricts. Allowing them keeps the spec on
       # the window a player gets; `--no-sandbox` would test another one.
@@ -180,26 +191,19 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev webkit2gtk-driver xvfb
       - name: tauri-driver
-        run: command -v tauri-driver || cargo install tauri-driver --version 2.2.0 --locked
+        run: cargo install tauri-driver --version 2.2.0 --locked
       - run: just desktop-tauri-lint
       - run: just desktop-tauri-test
       - run: just desktop-e2e tauri
-      # What the Tauri app's build embeds, for the `tauri-package` job: the other systems' runners
-      # have no pinned wasm-pack to build the client with.
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: desktop-bundles
-          path: |
-            client/dist
-            desktop/launcher/dist
-          if-no-files-found: error
-          retention-days: 1
 
   # The Tauri app's installable package on each system it ships for: a .deb and an .rpm, an NSIS
   # installer, a .dmg. Each run installs (Linux, Windows) or mounts (macOS) what it built and
   # looks for the app's binary there. The packages are unsigned.
   tauri-package:
     needs: desktop
+    # The bundles are uploaded before the end-to-end runs, so a failure there does not stop the
+    # packages from being built.
+    if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
       matrix:

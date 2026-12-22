@@ -4,7 +4,8 @@
 //!
 //! Pure functions: no I/O, no clock, no global state. A Tauri shell links this crate; Electron's
 //! main process runs it as wasm (`desktop/shell-core-wasm`). `vectors/` states each function's
-//! expected answers; both builds are tested against those files.
+//! expected answers. The native build is tested against every file; the wasm build against those
+//! of the functions it exports.
 #![forbid(unsafe_code)]
 
 use serde::Serialize;
