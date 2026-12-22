@@ -25,10 +25,12 @@
 // - Entering. A watcher built `entering` draws nothing before the render time its first row takes
 //   effect (`arrivalMs`): a remote that arrives through a warp is first drawn when its door step
 //   ends, on the arrival tile, and its known moves are walked from there.
-// - Leaving. A row of another zone than the watcher's first row's, or `leave`, dates the remote's
-//   departure. Its known moves are drawn on, no implied step starts, and it is gone once the
-//   render time reaches the date: after a frame has drawn it at rest on the warp tile when its
-//   known moves end on one, and LEAVE_WAIT_MAX_STEPS steps after the leave at the latest.
+// - Leaving. A `Leave` event dates the remote's departure at its `fromSlotMs`, the server's time
+//   of a departure other than through a door. Without one, a row of another zone than the
+//   watcher's first row's, or `leave`, dates it; the event's date replaces either. Its known moves
+//   are drawn on, no implied step starts, and it is gone once the render time reaches the date:
+//   after a frame has drawn it at rest on the warp tile when its known moves end on one, and
+//   LEAVE_WAIT_MAX_STEPS steps after the first frame that saw the departure at the latest.
 //
 // `RenderClock` is the render time: the server's present less Delta and a flat buffer, never
 // decreasing, moved toward that target at `compress` to 1/`compress` of wall time.
@@ -160,7 +162,7 @@ export interface WatcherRow {
   readonly writtenAtMs: number;
 }
 
-/** A `move_event` row: one change in a character's input. */
+/** A `move_event` row: one change in a character's input, or its leaving the zone (`Leave`). */
 export interface WatcherEvent {
   readonly kind: MoveEventKind;
   /** The facing after the change. */
@@ -169,7 +171,8 @@ export interface WatcherEvent {
   readonly prevDir: WasmDirection;
   readonly fromX: number;
   readonly fromY: number;
-  /** When the change begins; for a stop, the end of the last slot. */
+  /** When the change begins; for a stop, the end of the last slot; for a leave, the server's
+   *  time of the departure. */
   readonly fromSlotMs: number;
   readonly acceptedAtMs: number;
 }
@@ -322,8 +325,9 @@ export class RemoteWatcher {
   #shown = false;
   /** The last frame drew the remote at rest, every move finished. */
   #rested = false;
-  /** The departure: its date, the row of another zone that told of it, and the render time of
-   *  the first frame after it (which looks for the row's door step). */
+  /** The departure: its date, the row of another zone that told of it (none once a `Leave`
+   *  event dates it), and the render time of the first frame after it (which looks for the
+   *  row's door step). */
   #leave:
     | { readonly atMs: number; readonly by: WatcherRow | undefined; firstT: number | undefined }
     | undefined;
@@ -344,7 +348,8 @@ export class RemoteWatcher {
   }
 
   /** One `character` row, in arrival order. A row of another zone than the first row's is the
-   *  remote's departure, dated `arrivalMs`; every row after a departure is ignored. */
+   *  remote's departure, dated `arrivalMs` unless a `Leave` event has dated it; every row after
+   *  a departure is ignored. */
   row(row: WatcherRow): void {
     const before = this.#row;
     if (before === undefined) {
@@ -383,21 +388,30 @@ export class RemoteWatcher {
     if (turnsAfter) this.#push('turn', row.facing, row.slotMs);
   }
 
-  /** The remote's row is gone from the store: a departure dated `atMs` on the server timeline.
-   *  Ignored before the first row and after a departure. */
+  /** The remote's row is gone from the store and no `Leave` event told of it: a departure dated
+   *  `atMs` on the server timeline. Ignored before the first row and after a departure. */
   leave(atMs: number): void {
     if (this.#row === undefined) return;
     this.#leave ??= { atMs, by: undefined, firstT: undefined };
   }
 
-  /** Whether the remote has departed (`leave`, or a row of another zone). */
+  /** Whether the remote has departed (a `Leave` event, `leave`, or a row of another zone). */
   left(): boolean {
     return this.#leave !== undefined;
   }
 
-  /** One move event, in arrival order. Ignored before the first row. */
+  /** One move event, in arrival order. Ignored before the first row. A `Leave` is the remote's
+   *  departure other than through a door, dated its `fromSlotMs`: that date replaces one a row of
+   *  another zone or `leave` gave, whichever arrived first, and the event moves nothing. */
   event(event: WatcherEvent): void {
     if (this.#row === undefined) return;
+    if (event.kind === 'Leave') {
+      this.#eventFromSlotMs = event.fromSlotMs;
+      this.#eventAcceptedAtMs = event.acceptedAtMs;
+      if (!this.#gone)
+        this.#leave = { atMs: event.fromSlotMs, by: undefined, firstT: this.#leave?.firstT };
+      return;
+    }
     // A direction this page does not know (events are not checked against the four) moves nothing.
     if (!Object.hasOwn(FACING_STEP, event.dir)) return;
     this.#eventFromSlotMs = event.fromSlotMs;

@@ -908,6 +908,7 @@ export const MoveEventKind = __t.enum("MoveEventKind", {
   StopLock: __t.unit(),
   StopWarp: __t.unit(),
   StopEncounter: __t.unit(),
+  Leave: __t.unit(),
 });
 export type MoveEventKind = __Infer<typeof MoveEventKind>;
 

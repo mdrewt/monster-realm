@@ -231,9 +231,17 @@ pub struct MoveIntent {
 /// or by the tick that takes a warp that waited. It is a move that is not a steady one, a turn,
 /// a jump, the first bump against a wall, or a stop (`game_core::move_event`). An EVENT table:
 /// a row is delivered to the subscribers of its zone with the transaction that inserts it and
-/// is never stored, so no client cache and no later subscriber holds one. Written only for a
-/// character whose inputs are applied at accept; under `game_core::MOVE_APPLY = Tick` nothing
-/// is inserted.
+/// is never stored, so no client cache and no later subscriber holds one. A change of input is
+/// written only for a character whose inputs are applied at accept; under
+/// `game_core::MOVE_APPLY = Tick` none is inserted.
+///
+/// A `Leave` row is the other thing published here, under either mode: a character left its
+/// zone other than through a door (a relocation into another zone, or its row deleted: a
+/// sign-out, an erased or moved account), in the transaction that took it out
+/// (`movement::leave_event`). Its `zone_id` is the zone left; `seq`, `from_x`, `from_y`, `dir`
+/// and `prev_dir` are the `character` row's `acked_seq`, tile and facing as that transaction
+/// found them, so `seq` can be lower than an earlier event's; `from_slot_ms` and
+/// `accepted_at_ms` are both that transaction's time. A warp publishes none.
 ///
 /// `zone_id` is the zone the change happens in; clients subscribe it per zone, as they do
 /// `character`. `seq` is the character's accepted input seq at the event, the value its

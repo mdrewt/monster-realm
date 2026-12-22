@@ -68,7 +68,8 @@ export interface StoreCharacter {
 export type MoveEventKind = SdkMoveEventKind['tag'];
 
 /** A `move_event` row, normalized at the SDK boundary: one change in a character's input, as the
- *  server published it when it accepted the input. */
+ *  server published it when it accepted the input, or (`Leave`) the character's leaving the zone
+ *  other than through a door, as the transaction that took it out published it. */
 export interface StoreMoveEvent {
   readonly entityId: bigint;
   readonly zoneId: number;
@@ -81,11 +82,12 @@ export interface StoreMoveEvent {
   readonly fromX: number;
   readonly fromY: number;
   /** When the change begins on the server timeline (ms since the Unix epoch): the changed move's
-   *  slot start; for a stop, the end of the last slot. */
+   *  slot start; for a stop, the end of the last slot; for a leave, the server's time of it. */
   readonly fromSlotMs: bigint;
   /** The facing before the change. */
   readonly prevDir: WasmDirection;
-  /** When the server accepted the input (ms since the Unix epoch). */
+  /** When the server accepted the input, or took the character out of the zone (ms since the
+   *  Unix epoch). */
   readonly acceptedAtMs: bigint;
 }
 

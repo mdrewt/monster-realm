@@ -14,6 +14,9 @@
 //! and the tick publishes each character's private state. A change in the
 //! character's input, and a stop, are published in that call as a `move_event` row
 //! (`game_core::input_event` and `stop_event` decide; `publish_event` inserts).
+//! In either mode a character that leaves its zone other than through a door (a relocation
+//! into another zone, its rows deleted) has a `Leave` row published to that zone in the
+//! transaction that takes it out (`leave_event`, `publish_leave`); a warp publishes none.
 //! The module's tests pin the mode they exercise (`pin_move_apply`).
 //! Wild encounters are a countdown per player, the private `encounter_budget` row
 //! (`game_core::countdown_step`): each step onto a tile of an encounter kind takes its cost
@@ -214,15 +217,15 @@ pub(crate) fn stamped(ctx: &ReducerContext, row: Character) -> Character {
 /// (`published_hint`); one `move_intent` write carries the emptied queue, no held
 /// direction, no pending effect, no open run and the walk state standing on the
 /// tile (`stand_walk`), its latest slot continued by no step; the zone arrived in is
-/// armed. `stop` is the stop a warp publishes for the zone left (`end_hold`); a
-/// relocation passes none.
+/// armed. `event` is what the zone left is sent: the stop a warp publishes (`end_hold`), or the
+/// leave of a relocation into another zone (`leave_event`).
 fn arrive(
     ctx: &ReducerContext,
     mut row: Character,
     mut intent: MoveIntent,
     zone_id: u32,
     tile: TilePos,
-    stop: Option<MoveEvent>,
+    event: Option<MoveEvent>,
 ) {
     row.zone_id = zone_id;
     row.tile_x = tile.x;
@@ -245,7 +248,7 @@ fn arrive(
     let table = zone_encounter_table(ctx, zone_id, now_ms(ctx));
     row.encounter_hint = published_hint(ctx, &intent, zone_id, || table.as_ref());
     ctx.db.character().entity_id().update(stamped(ctx, row));
-    write_intent(ctx, intent, stop);
+    write_intent(ctx, intent, event);
     arm_zone_tick(ctx, zone_id);
 }
 
@@ -289,8 +292,9 @@ fn seed_walk(intent: &mut MoveIntent, ch: &Character) {
 }
 
 /// Write a `move_intent` row the accept path, a stop or an arrival changed, publishing `event`
-/// with it, and return the stored row. Every `move_event` row but a warp step's own is inserted
-/// here, in the transaction that writes the row it reports on.
+/// with it, and return the stored row. Every `move_event` row is inserted here, in the
+/// transaction that writes the row it reports on, but a warp step's own and the leave of a
+/// character whose rows are deleted (`publish_leave`).
 fn write_intent(ctx: &ReducerContext, intent: MoveIntent, event: Option<MoveEvent>) -> MoveIntent {
     publish_event(ctx, event);
     ctx.db.move_intent().entity_id().update(intent)
@@ -303,7 +307,37 @@ fn publish_event(ctx: &ReducerContext, event: Option<MoveEvent>) {
     }
 }
 
-pub(crate) fn publish_leave(_ctx: &ReducerContext, _entity_id: u64) {}
+/// The leave event of the character of `ch` at `now`: what its zone's subscribers are sent when
+/// it leaves the zone other than through a door. Every column is one the `character` row
+/// publishes, or `now`: the zone, the tile, the facing and the acked seq are the row's, never
+/// the private walk state's, which can be ahead of the row. `from_slot_ms` and
+/// `accepted_at_ms` are both `now`, the time of the transaction that takes the character out
+/// of the zone.
+fn leave_event(ch: &Character, now: i64) -> MoveEvent {
+    MoveEvent {
+        entity_id: ch.entity_id,
+        zone_id: ch.zone_id,
+        seq: ch.acked_seq,
+        kind: MoveEventKind::Leave,
+        dir: ch.facing,
+        from_x: ch.tile_x,
+        from_y: ch.tile_y,
+        from_slot_ms: now,
+        prev_dir: ch.facing,
+        accepted_at_ms: now,
+    }
+}
+
+/// Publish the leave of character `entity_id` to the zone its row is in (`leave_event`), dated
+/// this transaction's time. Called before each delete of a player's `character` row
+/// (`on_disconnect`, `erase_character_rows`, `move_position`); a character with no row
+/// publishes nothing, so a second call for one departure adds none. A leave is no change of
+/// input: it spends no event token and is published under either `game_core::MOVE_APPLY`.
+pub(crate) fn publish_leave(ctx: &ReducerContext, entity_id: u64) {
+    if let Some(ch) = ctx.db.character().entity_id().find(entity_id) {
+        publish_event(ctx, Some(leave_event(&ch, now_ms(ctx))));
+    }
+}
 
 /// The columns of `intent` that decide what it publishes (`game_core::move_event`).
 fn ledger_of(intent: &MoveIntent) -> EventLedger {
@@ -405,8 +439,9 @@ pub(crate) fn rekey_last_position(ctx: &ReducerContext, from: Identity, to: Iden
 /// position and no presence. Called only from `accounts::move_character`.
 ///
 /// A `from` that is in the game has its character's position saved as `to`'s
-/// (`save_last_position`: the zone and tile of a pending relocation when one is pending), and
-/// its `character`, `move_intent` and `player` rows deleted, the `player` row last. Its later
+/// (`save_last_position`: the zone and tile of a pending relocation when one is pending), its
+/// leave published to the zone the character was in (`publish_leave`), and its `character`,
+/// `move_intent` and `player` rows deleted, the `player` row last. Its later
 /// `on_disconnect` finds no `player` row and writes nothing of the character. The presence rows
 /// are not re-keyed: `to` joins a new character, whose input sequence starts over. A `from` that
 /// is not in the game has its saved position re-keyed.
@@ -417,6 +452,7 @@ pub(crate) fn move_position(ctx: &ReducerContext, from: Identity, to: Identity) 
     };
     save_last_position(ctx, to, p.entity_id);
     erase_last_position(ctx, from);
+    publish_leave(ctx, p.entity_id);
     ctx.db.character().entity_id().delete(p.entity_id);
     ctx.db.move_intent().entity_id().delete(p.entity_id);
     ctx.db.player().identity().delete(from);
@@ -1610,7 +1646,9 @@ pub fn movement_tick(ctx: &ReducerContext, sched: MovementTickSchedule) -> Resul
                 x: to.tile_x,
                 y: to.tile_y,
             };
-            arrive(ctx, row, intent, to.zone_id, tile, None);
+            // A relocation into another zone takes the character out of this one by no door.
+            let leave = (to.zone_id != row.zone_id).then(|| leave_event(&row, now.0));
+            arrive(ctx, row, intent, to.zone_id, tile, leave);
             continue;
         }
         if !queues(&intent) {
@@ -1896,7 +1934,8 @@ fn conversation_is_live(
 /// LOAD TEST (`load_dev::dev_place_in_load_zone`): put character `entity_id` on `pos` of
 /// `zone_id` as the tick's warp arm does. It arrives Idle, keeps its facing, and is stamped with
 /// the call's time. Its queued moves are cleared, with the seq kept, and published on the same row
-/// write. The zone's tick is armed as a join arms it. The zone it left disarms on its own next tick
+/// write, and a placement into another zone sends the zone left the character's leave
+/// (`leave_event`). The zone's tick is armed as a join arms it. The zone it left disarms on its own next tick
 /// once empty. Refuses with the reason, writing nothing, when the character or its intent row is
 /// missing.
 ///
@@ -1914,6 +1953,9 @@ pub(crate) fn dev_place_character(
     let Some(mut intent) = ctx.db.move_intent().entity_id().find(entity_id) else {
         return Err("caller has no move intent row");
     };
+    if row.zone_id != zone_id {
+        publish_event(ctx, Some(leave_event(&row, now_ms(ctx))));
+    }
     row.zone_id = zone_id;
     row.tile_x = pos.x;
     row.tile_y = pos.y;

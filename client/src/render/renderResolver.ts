@@ -575,7 +575,8 @@ export class RenderResolver {
    *  item its watcher read (FEED_KEPT or more arrived since). A row of the drawn zone that
    *  arrives after the watcher has left starts a new watcher, entering on that row, and the one
    *  that left is kept as `departing`. A remote with no row in the drawn zone whose watcher has
-   *  not left by its feed has left at this frame's server time. */
+   *  not left by its feed (a `Leave` event of the drawn zone, or a row of another zone) has left
+   *  at this frame's server time: the dating of a delete that came with no leave event. */
   #feedWatcher(
     id: bigint,
     c: StoredCharacter | undefined,

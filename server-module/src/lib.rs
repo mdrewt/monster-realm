@@ -282,9 +282,10 @@ pub(crate) fn resolve_all_live_interactions(ctx: &ReducerContext, identity: Iden
 /// write (the spec's character-before-player order pin). Usually a no-op:
 /// presence rows are deleted on disconnect, so only a connected-at-fire
 /// session has one. Never touches the `player` row itself (it survives as
-/// the anchor).
+/// the anchor). The character's zone is sent its leave first (`movement::publish_leave`).
 pub(crate) fn erase_character_rows(ctx: &ReducerContext, owner: Identity) {
     if let Some(p) = ctx.db.player().identity().find(owner) {
+        movement::publish_leave(ctx, p.entity_id);
         ctx.db.character().entity_id().delete(p.entity_id);
         ctx.db.move_intent().entity_id().delete(p.entity_id);
     }
@@ -360,7 +361,8 @@ pub(crate) fn erase_player_row(ctx: &ReducerContext, owner: Identity) {
 /// The character's position is saved as it is deleted, after the force-resolves:
 /// none of them moves a character, and a whiteout one of them causes leaves a
 /// relocation request the save honours (`movement::save_last_position`), so a
-/// returning account resumes where it belongs.
+/// returning account resumes where it belongs. The zone the character is deleted from is
+/// sent its leave in the same transaction (`movement::publish_leave`).
 /// A lone ephemeral connection is still last-out, so a CLI `join_game` still
 /// leaves no presence row.
 #[spacetimedb::reducer(client_disconnected)]
@@ -384,6 +386,7 @@ pub fn on_disconnect(ctx: &ReducerContext) {
         // Where the character stands now, or the tile a pending relocation asks
         // for, is where the next `join_game` puts it.
         movement::save_last_position(ctx, me, p.entity_id);
+        movement::publish_leave(ctx, p.entity_id);
         ctx.db.character().entity_id().delete(p.entity_id);
         ctx.db.move_intent().entity_id().delete(p.entity_id);
         ctx.db.player().identity().delete(me);

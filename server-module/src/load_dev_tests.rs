@@ -20,7 +20,7 @@ mod nh {
     use crate::guards::REJECT_DELETION_GATED;
     use crate::movement::{enqueue_move, movement_tick, MovementTickSchedule};
     use crate::native_host_tests::{fixture, Fixture, Handle, DEFAULT_DATABASE_IDENTITY};
-    use crate::schema::{Account, Battle, Character, MoveIntent, Player};
+    use crate::schema::{Account, Battle, Character, MoveEvent, MoveIntent, Player};
     use game_core::{ActionState, Affinity, BattleOutcome, Direction, MoveInput, STEP_MS};
     use spacetimedb::sats::bsatn::to_vec;
     use spacetimedb::{Identity, ScheduleAt, Timestamp};
@@ -286,11 +286,15 @@ mod nh {
 
     /// Every table the placement and the movement tick read or write: `player` (by identity and
     /// by entity), `character` (by entity and by zone), `move_intent`, both battle-role indexes,
-    /// the zone schedule and `account` (the deletion gate).
+    /// the zone schedule, `account` (the deletion gate) and `move_event`.
     fn world(fx: &Fixture) -> World<'_> {
         let _ = fx.table_keyed::<Player, u64>("player", "entity_id", |r| r.entity_id);
         let _ = fx.table_keyed::<Character, u32>("character", "zone_id", |r| r.zone_id);
         let _ = fx.table::<Battle>("battle", "opponent_identity", |r| r.opponent_identity);
+        // A placement into another zone publishes a leave.
+        let _ = fx
+            .table_keyed::<MoveEvent, u32>("move_event", "zone_id", |r| r.zone_id)
+            .writable();
         World {
             players: fx
                 .table::<Player>("player", "identity", |r| r.identity)

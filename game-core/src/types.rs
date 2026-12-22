@@ -93,7 +93,8 @@ pub enum MoveInput {
 }
 
 /// What one `move_event` row reports about a character's walk: a change of input the
-/// server accepted, or a stop (`move_event::input_event`, `move_event::stop_event`).
+/// server accepted, a stop (`move_event::input_event`, `move_event::stop_event`), or the
+/// character's leaving its zone other than through a door (the server module publishes it).
 ///
 /// Variants are TAIL-APPENDED only: the `SpacetimeType` derive encodes them
 /// positionally in `move_event.kind` (the spacetime-type-snapshot eval pins the order).
