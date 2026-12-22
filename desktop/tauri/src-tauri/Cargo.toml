@@ -27,9 +27,10 @@ tauri = { version = "=2.13.1", features = ["custom-protocol"] }
 # Every rule the app enforces in its own process.
 shell-core = { path = "../../shell-core" }
 serde = { version = "1", features = ["derive"] }
-# The system browser, for the bridge's `openExternal`.
+# The system browser, for the bridge's `openExternal`, and the save dialog, for its `saveFile`.
+# Plain crates called from the app's own commands, not Tauri's opener and dialog plugins: a plugin
+# brings commands of its own that a capability could grant to a page.
 open = "=5.4.5"
-# The save dialog, for the bridge's `saveFile`.
 rfd = { version = "=0.18.0", default-features = false, features = ["gtk3"] }
 
 # What Tauri's builder does not reach on WebKitGTK: the view's settings and signals.

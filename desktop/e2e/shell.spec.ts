@@ -345,12 +345,16 @@ test('[lpw-11.2] the game page cannot open windows, leave its origin, get permis
           dirs.filter((d) => filesUnder(d).includes(ownName)),
           `${at}, no downloaded file`,
         ).toEqual([]);
-        expect(
-          app.downloadDirs.map((d) => filesUnder(d).sort()),
-          `${at}, nothing new in the download directories`,
-        ).toEqual(downloadsBefore);
         expect(await game.evaluate<string>('location.origin')).toBe(shellDriver().origins.game);
       });
+      // Compared at the end, not on each read: a shell's webview may hold the bytes in a scratch
+      // file of its own for a moment while it cancels the download.
+      await expect
+        .poll(() => app.downloadDirs.map((d) => filesUnder(d).sort()), {
+          message: 'refusals: the download directories end up as they were before the click',
+          timeout: 5_000,
+        })
+        .toEqual(downloadsBefore);
       await expectStaysHome(game, marker, 'refusals: after the own-origin download click');
     });
   } finally {
