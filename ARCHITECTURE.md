@@ -1342,8 +1342,8 @@ one that moved neither protocol number: it touches no wire-contract entry (`docs
 
 `client/src/main.ts` wires everything; the logic lives in small modules, mostly pure
 with thin shells. Code leaves it into owner modules under `client/src/shell/`: the module map and
-the owner of each binding are in `docs/refactors/client-shell.md`, and the extractions still to
-make are listed in order in `docs/refactors/client-platform.md`. That plan also covers what the
+the owner of each binding are in `docs/refactors/client-shell.md`, and the ordered list of
+extractions in `docs/refactors/client-platform.md` has every one made. That plan also covers what the
 client takes from its host, so that one bundle runs in a browser tab and in a desktop shell: each
 such capability has one owner, listed there by call site. Most are web APIs every host provides,
 reached through a narrow type the real global satisfies (the storage hosts, the pad read, the key

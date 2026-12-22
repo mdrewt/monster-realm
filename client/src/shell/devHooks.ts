@@ -10,7 +10,7 @@ import { describeScope, INITIAL_SCOPE } from '../net/worldScope';
 import { REMOTE_WATCHER } from '../render/config';
 import type { PostStackToggles } from '../render/postStack';
 import { whyRemote } from '../render/renderResolver';
-import { activeUnitOf } from '../tactics/wasm';
+import { activeUnitOf } from '../tactics/storeMap';
 import { ownSessions } from '../ui/tradeSessionModel';
 import { deployPanel, resultsPanel, serverClock, tacticsBattle } from './battleFrame';
 import { QUEUE_CAP, REMOTE_PLAYBACK, STEP_MS } from './config';

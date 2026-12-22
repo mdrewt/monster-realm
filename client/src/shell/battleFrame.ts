@@ -23,6 +23,7 @@ import { ownPerspective, type StoreMonsterPub, type StoreTacticalBattle } from '
 import { clockVM } from '../tactics/clock';
 import { DeployPanel, type DeployVM, deployVM } from '../tactics/deployPanel';
 import { type ResultsInput, ResultsPanel, type ResultsVM, resultsVM } from '../tactics/results';
+import { activeUnitOf, shellKind, statusTagOf } from '../tactics/storeMap';
 import { stillThere } from '../tactics/strings';
 import {
   TacticsBattle,
@@ -30,13 +31,10 @@ import {
   type TacticsBattleVM,
 } from '../tactics/tacticsBattle';
 import {
-  activeUnitOf,
   bindTacticsRules,
   type RuleBattleKind,
   type RuleSide,
   type RulesBoard,
-  shellKind,
-  statusTagOf,
   type TacticsClientRules,
   type TacticsTuning,
 } from '../tactics/wasm';

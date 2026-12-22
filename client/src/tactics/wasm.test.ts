@@ -7,7 +7,7 @@
 //
 // SOURCE OF TRUTH: specs/monster-realm-v2/M-battle-tactics.spec.md BT11.7 + BT10.4 and the bt-11
 // plan (memory/projects/monster-realm-bt-11-plan.md) §4 as amended by REV 2 A1–A17 and REV 3
-// A18–A21 (the amendments win). The exported names and shapes of wasm.ts and of the
+// A18–A21 (the amendments win). The exported names and shapes of wasm.ts and storeMap.ts and of the
 // `// --- Tactics rules (bt-11) ---` region of client-wasm/src/lib.rs are the contract: every call
 // below goes through them.
 //
@@ -45,14 +45,19 @@ import type { StoreTurnState } from '../net/store';
 import { type TacticalUnit as BoardUnitVM, buildBoard } from './boardModel';
 import {
   activeUnitOf,
+  intentKind,
+  overlaySets,
+  shellKind,
+  statusTagOf,
+  unitRowOf,
+} from './storeMap';
+import {
   type BattleMapDef,
   bindTacticsRules,
   type Cell,
   type Entry,
-  intentKind,
   type OverlayQuery,
   type OverlaysOut,
-  overlaySets,
   type QueuedActionRule,
   type RuleResult,
   type RuleSide,
@@ -64,14 +69,11 @@ import {
   type RuleTerrain,
   type RuleUnitState,
   type SkillTactics,
-  shellKind,
-  statusTagOf,
   type TacticsClientRules,
   type TacticsRules,
   type TacticsWasmExports,
   type TurnBudget,
   type UnitRow,
-  unitRowOf,
 } from './wasm';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '../../..');
