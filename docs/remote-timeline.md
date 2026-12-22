@@ -91,7 +91,20 @@ input.
   that section names, and the operator ruled it on (movement design ruling M11): the watcher draws
   remotes by default. Every arm draws a remote's door crossing early, and every arm's clock is more
   than a frame behind in some walks on the uneven links, which the operator accepted until it is
-  fixed.
+  fixed (the next two bullets).
+- The clock's offset takes every update's write stamp and holds the best of 60 s ("The clock's
+  offset: every update's stamp, and the 60 s best"). Replayed over the A/B night's message logs it
+  is within a frame in every frame of every walk of every arm.
+- The confirmation night ("The confirmation night") ran every rig row on the build with a remote's
+  zone change on the watcher's timeline and that offset, paired walk for walk with the A/B night's
+  watcher at head. The clock is within a frame in every frame held to its bound, where 58 walks of
+  the A/B night's were beyond it. No comparison of excess stand-stills and recoils is worse. No
+  walk of the door rows with a last frame ends off the door tile on the watcher's screen, and the
+  door walk's arrival stand is under 50 ms in every walk on the even links. The door walk's first
+  pixel is 183.6 to 239.5 ms later a pool of links, which the operator's ruling attributes to the
+  arrival being drawn when its door step ends; with the door rows left out, as that ruling reads
+  the bound, the first pixel is within it. The compressed-move bound is not met in six cells at
+  60 Hz.
 - `DELTA_PERCENTILE` is kept at 95 by that night's pilot: P75 and P90 lower the 95th-percentile
   first pixel by 10 ms or more on four and on two of the six jittery links, and the rule asks for
   all six.
@@ -902,7 +915,9 @@ walkers was not found.
 (`client/src/net/serverClock.ts`). Each write of a `character` row stamps `written_at_ms` with the
 writing transaction's time. The client samples the stamps of the row updates of the zone it draws,
 one per stamp, into an offset (the largest stamp − arrival over 15 s) and `Delta` (the p95 of the
-lateness of the last 64 samples, floored at one frame and capped at `STEP_MS`). The battle
+lateness of the last 64 samples, floored at one frame and capped at `STEP_MS`). That is the
+offset this section's runs measured; the offset the client builds is in "The clock's offset: every
+update's stamp, and the 60 s best". The battle
 countdowns read the estimate. Remote playback reads it only on the client flag's `clock` value
 (`VITE_MR_REMOTE_PLAYBACK=clock`), which places a remote's rows on the server timeline at their
 stamps and reads that timeline at `serverNow − Delta − STEP_MS`. The flag's default, `adaptive`,
@@ -1826,7 +1841,8 @@ every remote by default: a build draws remotes with the adaptive delay instead o
 `VITE_MR_REMOTE_WATCHER=off` (`client/src/render/config.ts`). It is on by the operator's ruling M11
 (the movement design, 2026-12-20 and 2026-12-21), made on the A/B night's figures after its
 verdict did not favour it, and weighted by "Keep in mind that while optimizing all the metrics is important, the walkbacks, pauses, and locasl response times are slightly more noticable to players than the remote player's response times, and are more likely to be disruptive to a player's experience with the game. The highest priority is the overall player experience." No number in this section is a measurement on a
-link; those are in "The overnight run" and "The A/B night: three renderers on the rig's rows", with the rows that are over their bounds there.
+link; those are in "The overnight run", "The A/B night: three renderers on the rig's rows" and
+"The confirmation night", with the rows that are over their bounds there.
 The decision is in `docs/DECISIONS.md`, "The watcher: remotes drawn from dated moves, on by
 default"; the rows the rig has not run are in "Not measured".
 
@@ -1865,7 +1881,8 @@ What it draws, at one render time for every remote:
   held walk placed on its newest tile goes on with its implied step from that frame.
 - **Reduced motion** draws the newest row's tile and nothing else.
 
-The clock is sampled from row write stamps only. An event's `accepted_at_ms` is never a sample:
+The clock is sampled from row write stamps only ("The clock's offset: every update's stamp, and
+the 60 s best"). An event's `accepted_at_ms` is never a sample:
 the lateness of event stamps beside the tick rows' has not been measured, and until it is, one
 late event could move every remote's render time.
 
@@ -1890,9 +1907,13 @@ watcher: remotes drawn from dated moves, on by default", has the reason).
   after the watcher's own zone change, hide nobody.
 - **Leaving.** A row of another zone (the client holds both zones) dates the departure at its
   `arrivalMs`; a remote gone from the store (the client holds only the zone left) is dated at
-  the server-time estimate of the first frame that misses it, since a delete carries no server
-  stamp. The store keeps the feed of a character it no longer holds (the newest 64
-  departures), and a move event for it joins that feed. The departed remote's known moves are
+  the server-time estimate of the first frame that misses it, never on receipt of the delete
+  and not earlier than the change by more than the clock reads behind (a frame, y9.10's
+  bound), since a delete carries no server stamp and the server publishes no leave event
+  (decision issue
+  <https://github.com/mdrewt/monster-realm/issues/1056>, its default taken while it is open).
+  The store keeps the feed of a character gone from it (the newest 64 departures), and a move
+  event for it joins that feed. The departed remote's known moves are
   drawn on and no implied step starts; a row written while its slot is open, one step along its
   facing from the known tile onto a warp tile, makes that door step known. It is gone once the
   render time reaches the date, when its known moves end on a warp tile only after a frame has
@@ -3071,7 +3092,7 @@ doorway stand exceeded the walker's own by 216.7 ms (3 runs: 266.7-283.3 ms agai
 50.0-66.6 ms). With the zone change on the timeline, the last drawn frame is on the warp tile
 for a watcher that holds both zones and for one that holds only the zone left, and the doorway
 stand exceeds the walker's own by -0.1 to 0.1 ms (3 runs: 66.6-66.7 ms against 66.6-66.7 ms).
-The rig's door rows on the other links are not measured yet.
+The rig's door rows and door walk on every link are in "The confirmation night".
 
 ### A press from rest (y2.8)
 
@@ -3561,8 +3582,9 @@ that never left it):
   O's clock also misses from 20 s after the switch on 20 to 140 ms at 60 Hz.
   `client/src/net/serverClock.ts` is the same in every arm, so W2's figures in the tables above
   already include it. The operator accepted the miss with the watcher switched on: "Switch it on
-  first, then fix the clock" (harness spec `wr261204-y8`, amended 2026-12-21); harness slice
-  `wr261204-y9` is to hold the clock within a frame on its confirmation night (y9.10).
+  first, then fix the clock" (harness spec `wr261204-y8`, amended 2026-12-21). The clock's
+  offset rule of "The clock's offset: every update's stamp, and the 60 s best" is the fix, and
+  "The confirmation night" has the same count on its build: no walk beyond a frame.
 
 ### W2's rows over their bounds
 
@@ -3593,6 +3615,559 @@ The baseline the deletion's rerun (harness slice `wr261204-z`, z.4) is held to (
 
 Not run: the jittery walker's delay on one direction or in another zone, the lateness of event
 stamps and the staircase (y2.17); "Not measured" lists them.
+
+## The clock's offset: every update's stamp, and the 60 s best
+
+`client/src/net/serverClock.ts` builds its offset from two windows of stamp − arrival, and takes
+the write stamp of every `character` update it is offered, whatever its zone (harness slice
+`wr261204-y11`, y11.1). The rule:
+
+- **A sample** is an update of a row that stays in the drawn zone with a stamp newer than the last
+  one sampled (y2.6: `from_slot_ms`, `move_started_at_ms` and an event's `accepted_at_ms` are
+  never read); an older or equal stamp of such a row changes nothing. The sample count, the last sampled stamp, the lateness ring
+  `Delta` is read from and the reset run are the samples' alone.
+- **An offset observation** is an update that is no sample because of its zone: a row of a zone
+  that is held and not drawn (a prefetched or lingering one), a zone-changing update, the drawn
+  zone's row while another zone is drawn. Its stamp − arrival enters the offset's windows and nothing else. A stamp is the
+  writing transaction's time, so a stamp − arrival is never above the true offset less the link's
+  smallest one-way delay, in any zone. A subscription insert is neither.
+- **The offset.** `m` is the largest stamp − arrival of the last `OFFSET_WINDOW_MS` (17 s) and `M`
+  the largest of the last `OFFSET_HOLD_WINDOW_MS` (60 s). With `g = M − m`, the offset is
+  `m + min(g, max(0, 2 × OFFSET_HOLD_GAP_MS − g)) / 2`, `OFFSET_HOLD_GAP_MS` being 32 ms: the
+  midpoint of the two up to a gap of 32 ms, then less, down to `m` at 64 ms.
+- **`Delta`** is the percentile of the samples' lateness against that offset. An observation that
+  raises the offset raises `Delta` to that percentile at once and never lowers it, so the render
+  time (`now − Delta` less a step and the buffer) does not run ahead of the rows between samples.
+
+Why two windows. A gap `g` between the 60 s best and the 17 s best has two causes the clock
+cannot tell apart from the stamps: the link's smallest delay rose by up to `g` (a delay switch),
+or no row of the last 17 s arrived within `g` of it. The midpoint is half the gap from either, at
+most 16 ms at a gap of 32 ms, when the other window's own best is at the link's floor; what
+either window is itself short of the floor adds to it. Between 32 and 64 ms the lift shrinks from
+16 ms to nothing, so a delay that rose by that much is read at most 16 ms ahead, and a recent
+window that far short of the floor is read `(3g − 64) / 2` behind the 60 s best: 17.5 ms at a gap
+of 33 ms, 40 ms at 48 ms. A rise of 64 ms or more is followed as
+soon as the 17 s window has dropped the rows from before it, 17.0 to 17.1 s after the switch in
+the replay below, inside y9.10's 20 s.
+
+Why y2.6's "only the drawn zone" cannot stand for the offset. It stands for the samples. For the
+offset it left the door walk's watcher, which stands beside the door in the zone the walk ends
+in, with the few updates of its own zone: 32 of the 46 walks the pages recorded more than a frame
+behind on 20 to 140 ms at 60 Hz in night `20261220T032515-c3986e99` are door walks, while that
+watcher was delivered the walker's rows of the other zone all along.
+
+### The night's logs replayed
+
+Not a rig run: B's message log of night `20261220T032515-c3986e99` (every `character` change B's
+socket was delivered, with its arrival time) offered to `ServerClock` in arrival order, one clock
+a cell, read at each of B's frames of the counted walks once the clock holds 64 samples. "The
+15 s rule" is the clock of that night (`fa12231c`): the largest stamp − arrival of the drawn
+zone's samples over 15 s. The error is the offset less the true offset plus the link's fixed
+one-way delay, as in "`Delta` and the clock (y2.15, y2.20)". The replay's arrival time is the
+socket's; the page takes it when the row is applied, 0.3 to 1.1 ms later at the median and 1.4 to
+4.9 ms at the 95th percentile (the 15 s rule's replayed offset less the page's recorded one,
+per frame), so the replay of the 15 s rule finds 88 walks beyond a frame over the three arms
+where the pages recorded 164. Every row but the crowd and the tap-turn followed by a tap (x2.3),
+84 cells an arm; "all arms" sums W2, W1 and O, whose clocks are one file. x2.3's six cells an arm,
+replayed apart, have no walk beyond a frame under either rule: 622 walks and 61,015 frames over
+the three arms, the least error −2.6 ms under this rule and −4.6 ms under the 15 s rule.
+
+| Added delay each way | Rate | W2: walks | W2: frames | Recorded by the pages: W2 walks beyond a frame | Replay, the 15 s rule: least | W2 walks beyond | all arms | Replay, this rule: least | most | Bound | W2 walks beyond | all arms | `Delta`: largest, the 15 s rule | this rule |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| none | 60 Hz | 1251 | 387,651 | 0 | −4.7 ms | 0 | 0 | −2.2 ms | 2.4 ms | ±16.7 ms | 0 | 0 | 16.7 ms | 16.7 ms |
+| none | 30 Hz | 1251 | 197,212 | 0 | −4.3 ms | 0 | 0 | −2.3 ms | 3.0 ms | ±33.3 ms | 0 | 0 | 33.3 ms | 33.3 ms |
+| 100 ms | 60 Hz | 752 | 172,246 | 0 | −4.5 ms | 0 | 0 | −2.3 ms | 2.5 ms | ±16.7 ms | 0 | 0 | 16.7 ms | 16.7 ms |
+| 100 ms | 30 Hz | 754 | 88,993 | 0 | −4.7 ms | 0 | 0 | −2.6 ms | 2.3 ms | ±33.3 ms | 0 | 0 | 33.3 ms | 33.3 ms |
+| 150 ms | 60 Hz | 752 | 177,059 | 0 | −4.6 ms | 0 | 0 | −2.5 ms | 2.3 ms | ±16.7 ms | 0 | 0 | 16.7 ms | 16.7 ms |
+| 150 ms | 30 Hz | 752 | 91,093 | 0 | −5.0 ms | 0 | 0 | −3.0 ms | 2.4 ms | ±33.3 ms | 0 | 0 | 33.3 ms | 33.3 ms |
+| 250 ms | 60 Hz | 552 | 144,996 | 0 | −4.5 ms | 0 | 0 | −2.4 ms | 2.2 ms | ±16.7 ms | 0 | 0 | 16.7 ms | 16.7 ms |
+| 250 ms | 30 Hz | 552 | 74,519 | 0 | −5.5 ms | 0 | 0 | −2.4 ms | 2.3 ms | ±33.3 ms | 0 | 0 | 33.3 ms | 33.3 ms |
+| 40 to 120 ms | 60 Hz | 554 | 122,383 | 11 | −19.9 ms | 5 | 7 | −9.9 ms | 0.8 ms | ±16.7 ms | 0 | 0 | 81.3 ms | 83.3 ms |
+| 40 to 120 ms | 30 Hz | 553 | 61,924 | 0 | −21.5 ms | 0 | 0 | −9.8 ms | 1.0 ms | ±33.3 ms | 0 | 0 | 81.9 ms | 83.1 ms |
+| 20 to 140 ms | 60 Hz | 554 | 122,771 | 46 | −30.7 ms | 26 | 80 | −13.2 ms | 0.8 ms | ±16.7 ms | 0 | 0 | 121.7 ms | 122.6 ms |
+| 20 to 140 ms | 30 Hz | 554 | 62,274 | 1 | −35.6 ms | 0 | 1 | −13.4 ms | 1.3 ms | ±33.3 ms | 0 | 0 | 120.4 ms | 121.9 ms |
+
+After a switch (the delay on from the first counted walk; "within a frame from" is the time
+after the switch from which every later frame is within the bound):
+
+| Added delay each way | Rate | Arm | Frames from 20 s | Within a frame from | Least from 20 s | Most from 20 s | Bound | The 15 s rule: least | `Delta`: largest from 35 s, the 15 s rule | this rule |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 100 ms | 60 Hz | W2 | 6,163 | 17.1 s | −1.5 ms | −0.8 ms | ±16.7 ms | −2.0 ms | 16.7 ms | 16.7 ms |
+| 100 ms | 60 Hz | W1 | 6,184 | 17.1 s | −1.5 ms | −0.7 ms | ±16.7 ms | −2.1 ms | 16.7 ms | 16.7 ms |
+| 100 ms | 60 Hz | O | 6,236 | 17.1 s | −1.3 ms | −0.6 ms | ±16.7 ms | −2.0 ms | 16.7 ms | 16.7 ms |
+| 100 ms | 30 Hz | W2 | 3,103 | 17.0 s | −1.6 ms | −0.6 ms | ±33.3 ms | −1.6 ms | 33.3 ms | 33.3 ms |
+| 100 ms | 30 Hz | W1 | 3,087 | 17.1 s | −1.6 ms | −0.8 ms | ±33.3 ms | −1.8 ms | 33.3 ms | 33.3 ms |
+| 100 ms | 30 Hz | O | 3,124 | 17.0 s | −1.2 ms | −0.6 ms | ±33.3 ms | −1.5 ms | 33.3 ms | 33.3 ms |
+| 150 ms | 60 Hz | W2 | 6,309 | 17.1 s | −1.3 ms | −0.5 ms | ±16.7 ms | −1.6 ms | 16.7 ms | 16.7 ms |
+| 150 ms | 60 Hz | W1 | 6,300 | 17.1 s | −1.7 ms | −0.7 ms | ±16.7 ms | −1.9 ms | 16.7 ms | 16.7 ms |
+| 150 ms | 60 Hz | O | 6,367 | 17.1 s | −2.6 ms | −0.6 ms | ±16.7 ms | −2.6 ms | 16.7 ms | 16.7 ms |
+| 150 ms | 30 Hz | W2 | 3,177 | 17.1 s | −1.1 ms | −0.6 ms | ±33.3 ms | −1.4 ms | 33.3 ms | 33.3 ms |
+| 150 ms | 30 Hz | W1 | 3,168 | 17.1 s | −1.5 ms | −0.5 ms | ±33.3 ms | −1.5 ms | 33.3 ms | 33.3 ms |
+| 150 ms | 30 Hz | O | 3,218 | 17.1 s | −1.4 ms | 0.3 ms | ±33.3 ms | −1.4 ms | 33.3 ms | 33.3 ms |
+| 40 to 120 ms | 60 Hz | W2 | 6,116 | 17.1 s | −5.9 ms | 8.3 ms | ±16.7 ms | −9.2 ms | 78.8 ms | 88.1 ms |
+| 40 to 120 ms | 60 Hz | W1 | 6,146 | 17.0 s | −5.5 ms | 8.8 ms | ±16.7 ms | −8.5 ms | 78.3 ms | 88.9 ms |
+| 40 to 120 ms | 60 Hz | O | 6,280 | 17.1 s | −7.4 ms | 8.5 ms | ±16.7 ms | −12.1 ms | 79.1 ms | 88.8 ms |
+| 40 to 120 ms | 30 Hz | W2 | 3,087 | 17.0 s | −5.0 ms | 8.9 ms | ±33.3 ms | −7.7 ms | 77.9 ms | 83.7 ms |
+| 40 to 120 ms | 30 Hz | W1 | 3,088 | 17.0 s | −5.4 ms | 9.0 ms | ±33.3 ms | −8.2 ms | 78.0 ms | 84.2 ms |
+| 40 to 120 ms | 30 Hz | O | 3,150 | 17.1 s | −5.2 ms | 10.2 ms | ±33.3 ms | −8.7 ms | 77.0 ms | 84.7 ms |
+| 20 to 140 ms | 60 Hz | W2 | 6,150 | 17.1 s | −5.1 ms | 8.7 ms | ±16.7 ms | −8.0 ms | 115.6 ms | 125.9 ms |
+| 20 to 140 ms | 60 Hz | W1 | 6,167 | 17.1 s | −8.2 ms | 8.4 ms | ±16.7 ms | −12.4 ms | 116.6 ms | 125.4 ms |
+| 20 to 140 ms | 60 Hz | O | 6,326 | 17.1 s | −5.2 ms | 8.0 ms | ±16.7 ms | −16.0 ms | 116.8 ms | 126.7 ms |
+| 20 to 140 ms | 30 Hz | W2 | 3,097 | 0.0 s | −4.8 ms | 7.8 ms | ±33.3 ms | −10.2 ms | 115.4 ms | 124.8 ms |
+| 20 to 140 ms | 30 Hz | W1 | 3,101 | 0.0 s | −4.8 ms | 7.4 ms | ±33.3 ms | −10.5 ms | 115.0 ms | 123.7 ms |
+| 20 to 140 ms | 30 Hz | O | 3,174 | 0.0 s | −4.8 ms | 7.7 ms | ±33.3 ms | −12.3 ms | 115.3 ms | 121.0 ms |
+
+- No walk of the table's rows is beyond a frame under this rule, in any arm: 26,913 walks,
+  5,284,781 frames read. The
+  least error is −13.4 ms (20 to 140 ms, 30 Hz) and −13.2 ms at 60 Hz, 3.5 ms inside the 60 Hz
+  bound; the page's later arrival time is not in that figure.
+- After a switch onto an uneven link the offset reads ahead, by up to 10.2 ms, for up to 60 s:
+  the 60 s best is from before the switch and within 64 ms of the 17 s best. `Delta` rises with
+  it, to 126.7 ms at most on 20 to 140 ms and 88.9 ms on 40 to 120 ms from 35 s after the switch
+  (y2.15's bounds are 130 and 90 ms); the render time, which subtracts one from the other, is
+  not moved by it.
+- Each part alone, and each value moved, on the uneven links and the switch cells of the three
+  arms (walks beyond a frame at 60 Hz; the least error at 60 Hz; the switch cells' latest return):
+
+| The rule | Walks beyond a frame, uneven links at 60 Hz | Least | Switch cells: walks beyond from 20 s | Latest return |
+|---|---|---|---|---|
+| The 15 s rule | 87 | −30.7 ms | 0 | not read |
+| Observations, no hold (`OFFSET_HOLD_GAP_MS` 0) | 9 | −23.0 ms | 0 | 17.1 s |
+| The hold, no observations | 2 | −17.4 ms | 0 | 17.1 s |
+| This rule (17 s, 60 s, 32 ms) | 0 | −13.2 ms | 0 | 17.1 s |
+| `OFFSET_WINDOW_MS` 15 s | 0 | −15.3 ms | 0 | 15.3 s |
+| `OFFSET_WINDOW_MS` 19 s | 0 | −13.1 ms | 0 | 19.3 s |
+| `OFFSET_HOLD_WINDOW_MS` 45 s | 1 | −16.8 ms | 0 | 17.1 s |
+| `OFFSET_HOLD_WINDOW_MS` 90 s | 0 | −13.2 ms | 0 | 17.1 s |
+| `OFFSET_HOLD_GAP_MS` 24 ms | 0 | −13.2 ms | 0 | 17.1 s |
+| `OFFSET_HOLD_GAP_MS` 40 ms | 0 | −13.2 ms | 1 (most 17.7 ms) | 26.9 s |
+
+`client/src/net/serverClock.fixture.json` is an excerpt of those logs, the unit tests' input
+(`client/src/net/serverClock.test.ts`): six walks the pages recorded beyond a frame (two door
+walks, a walk with a turn, an encounter and a press on 20 to 140 ms and a door walk on 40 to
+120 ms, all at 60 Hz, each with the 95 s of changes before it or more, back to 70 samples) and
+the three switch cells on 20 to 140 ms, 40 to 120 ms and 100 ms at 60 Hz, whole. A change is
+`[arrival, update or insert, the zone before, the zone, written_at_ms]`, in ms from the stream's
+start on the page's wall clock, so the true offset is 0.
+
+### Limits on record
+
+- The values (17 s, 60 s, 32 ms) were chosen on the night they are scored on above. "The
+  confirmation night" is a night they were not chosen on, at the pages' own arrival times. The
+  table's last six rows are what moving each one costs.
+- The bound needs rows. A model of Poisson arrivals on a 20 to 140 ms link (40 seeds, not a run)
+  has no read beyond a 60 Hz frame at two updates a second or more over the zones the client
+  holds, 1 % of reads beyond it at one a second (12 % under the 15 s rule) and 12 % at one every
+  two seconds (30 %).
+- A recent window more than 32 ms short of the 60 s best is beyond a 60 Hz frame behind it
+  (17.5 ms at 33 ms), and one 64 ms short or more reads `m`, as the 15 s rule did. No window of
+  the night's logs is that short.
+- The offset moves when a row is offered, not between rows. When the 17 s best leaves its window
+  the offset falls; when the 60 s best leaves its own it moves by up to 16 ms, down where the gap
+  was 32 ms or less. After a fall `Delta` falls by a sixth of the gap per sample, so the render
+  target steps back by the fall and the render time, which never decreases, waits for it.
+- At a frame shorter than 16 ms (120 Hz) the midpoint's error can exceed a frame; the rig runs
+  60 and 30 Hz.
+- `scripts/net-experiment/cell.mjs` replays the clock over the 60 s of changes before each walk,
+  which covers the 60 s window for every read of the walk.
+
+## The confirmation night
+
+**What this records.** One night of the one-build runner (`docs/net-experiment.md`) on commit
+`adf269f2`: the watcher with a remote's zone change on its timeline ("A zone change") and the
+clock's offset rule of the section above, and no value of the watcher changed
+(`INTERP_FLAT_BUFFER_MS` is 20 ms). Its walks are the A/B night's walks, and each measure is
+paired with that night's arm W2 (`20261220T032515-c3986e99`: the watcher on, before both
+changes). The bounds are harness spec `M-weekly-review-2026-12-04`'s y9.10 (the clock), y9.8 (the
+comparison), y9.1 and y9.2 (the door), which harness slice `wr261204-y11` is held to (y11.1,
+y11.2); each is quoted above its table.
+
+**Verdicts.**
+
+- **The clock is within a frame in every frame held to y9.10's bound:** no walk of 9,170
+  (1,744,334 frames) is beyond it in the 90 cell groups whose frames lines hold B's
+  frames, the uneven links at 60 Hz, the door walks and the switch cells from 20 s included. The
+  same count on the A/B night's W2 gives 58 walks beyond it,
+  43 of them door walks. The least error is −15.1 ms against
+  ±16.7 ms. The crowd's four cell groups hold no frame of B's; their clock, replayed from B's
+  message log, is within −0.6 to 0.9 ms of the true offset.
+- **No comparison of y9.8's family is worse than W2.** The smallest Holm-adjusted p of the twelve
+  is 0.6324; worse is below 0.05.
+- **The first pixel is within y9.8's bound with the door rows left out,** as the operator ruled
+  the bound is read: the largest lower end is 0.2 ms against 5 ms. With every
+  row in, the lower ends are 44.1 to 81.8 ms: the door walk's first pixel is
+  183.6 to 239.5 ms later than W2's a pool, which the operator's ruling attributes to y9.2's
+  arrival dating.
+- **y9.1's rig bound holds:** B's last frame of the walker is off the door tile in no walk of the
+  `door:*` rows (672 walks with a last frame; W2 567 of 672).
+- **y9.2's rig bound holds:** the arrival stand is under 50 ms in 200 of 200 door walks on each
+  even link and rate (W2: none of 200).
+- **Costs on record.**
+  - B6 is not met in six cells at 60 Hz ("The rows against their bounds"): the press on the
+    100 ms and 150 ms links (on 150 ms over W2's), the switch on 150 ms, which W2 met, and the
+    door walk on the three even links (on 100 ms over W2's).
+  - The door walk on the uneven links at 60 Hz draws 2.79 points more of its moves compressed
+    than W2's (one-sided p 0.0019), a measure outside y9.8's family ("Against the A/B night's
+    W2").
+  - Recoils with 250 ms each way are 1.08 and 0.99 per 100 stops over W2's at the point
+    estimate, with intervals that include zero.
+  - After a switch the clock is back within a frame at 17.0 to 17.1 s, where W2's was by
+    16.1 s. Onto an uneven link the offset then reads ahead and `Delta` rises with it, to within
+    0.05 ms of y2.15's bound in one cell ("The clock").
+  - The clock's least error is 1.6 ms inside the 60 Hz bound.
+
+### The night
+
+Measured from 2026-12-21 17:28 to 2026-12-22 00:25 UTC (6 h 57 min) at commit `adf269f2`, run
+directory `20261221T172813-adf269f2` (kept outside the repository).
+
+- **The plan.** The runner's own: 94 cell groups, 250 cells (a row, a link and a frame rate). The
+  night was started with no `--against`; the runner's plan gives each walk the seed, link traces
+  and key phases the A/B night's has, and the comparison refuses a pair that is not the same walk
+  in both nights (`docs/net-experiment.md`, "Against an earlier night"). The record with the
+  comparison was written after the night, by the commit the night ran on:
+  `just net-experiment record --run-dir <this night> --against <the A/B night>:W2`; its
+  resampling is seeded by the run's id.
+- **Walks counted.** 10,524 walk records: 9,484 walks outside the crowd and
+  1,040 records of the crowd's undelayed walkers. W2 has 10,515 by the
+  same count ("The A/B night: three renderers on the rig's rows", "Walks counted").
+- **Lanes.** 4, by `--lanes` (`lanesSource`: `operator (--lanes)`), the A/B night's count, on
+  CPUs 20 to 31, three a lane.
+- **Cells, walks and rows.** No cell failed or was run again (every row is of attempt 1), no walk was
+  aborted and no page reloaded; no measure of any walk is flagged and no cell is missing. Every
+  row that has a `Delta` in B replayed it from B's message log within the runner's tolerance
+  (`delta_replay_ok`, 9,554 of 10,966 rows, warm-ups included); the crowd's rows and the bursts'
+  have none. 16 walks of the tap-turn followed by a tap (x2.3) at 60 Hz went off plan and are not
+  counted (7 on the local link, 3 on 100 ms, 6 on 150 ms). 3 counted walks had a long frame in B.
+
+### The clock
+
+y9.10's bound: "hold the clock within one frame of the true offset less the link's fixed one-way
+delay (y2.20's bound) in every frame of every counted walk of every cell after 64 samples, the
+uneven links at 60 Hz and the door walks included, and from 20 s after a delay switch".
+
+As computed:
+
+- **The frames.** B's frames of every counted walk of every row but the crowd: 90 of the 94
+  cell groups. A crowd's frames lines hold no frame of B's, so on its four cell groups y9.10 is
+  read from a replay ("The crowd" below).
+- **The error** of a frame is the clock column B's page recorded in it (the clock's offset less
+  `Date.now() − performance.now()`, read in that frame) plus the link's fixed one-way delay (0,
+  100, 150 and 250 ms, and 40 and 20 ms on the uneven links), as in "`Delta` and the clock
+  (y2.15, y2.20)". The bound is one frame interval, 16.7 ms at 60 Hz and 33.3 ms at 30 Hz.
+- **"After 64 samples."** The page does not record its clock's sample count. B's message log of
+  the cell (`ws/<cell>.jsonl`) is offered to `ServerClock` in arrival order, the changes that had
+  arrived by each frame, and a frame is held to the bound once that clock holds 64 samples.
+  11,235 frames come before it.
+- **"From 20 s after a delay switch."** A switch cell's delay goes on at its first counted walk;
+  that instant is the walk's first keydown less its row's `since_switch_ms`. 6,428
+  frames after the 64th sample are within 20 s of it.
+- **Walks.** Of 9,484 counted walks, 9,170 have a frame held to the bound.
+  The other 314: the 192 burst walks of the door and encounter rows, which have no
+  frame of B's; 101 walks all of whose frames come before the 64th sample (86 of x2.3, 10 presses
+  and 5 of the `door:*` rows); and the 21 walks of the switch cells that end within 20 s of the
+  switch.
+
+Cells whose delay is on before the join. `Delta` is beside y2.15's bound: "hold `Delta` at or
+under one frame plus 5 ms on the local, 100 ms and 150 ms links, 90 ms on the 40–120 ms link and
+130 ms on the 20–140 ms link, AND after a delay switch (`wr261204-p.9`'s arm) SHALL bring it back
+within them by 35 s after the switch".
+
+| Added delay each way | Rate | Walks | Frames | Clock: least | most | Bound | Frames beyond it | Walks beyond it | The door walk's 200 walks: least to most | The A/B night's W2: walks beyond it | y9.10 | `Delta`: largest | y2.15's bound | y2.15 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| none | 60 Hz | 1,282 | 389,629 | −3.2 ms | 3.4 ms | ±16.7 ms | 0 | 0 of 1,282 | −1.0 ms to 3.1 ms | 0 of 1,278 | met | 19.3 ms | ≤ 21.7 ms | met |
+| none | 30 Hz | 1,284 | 198,378 | −2.9 ms | 3.8 ms | ±33.3 ms | 0 | 0 of 1,284 | −1.3 ms to 3.8 ms | 0 of 1,284 | met | 33.9 ms | ≤ 38.3 ms | met |
+| 100 ms | 60 Hz | 785 | 175,190 | −3.4 ms | 2.8 ms | ±16.7 ms | 0 | 0 of 785 | −1.6 ms to 2.8 ms | 0 of 781 | met | 17.1 ms | ≤ 21.7 ms | met |
+| 100 ms | 30 Hz | 792 | 90,907 | −3.6 ms | 3.0 ms | ±33.3 ms | 0 | 0 of 792 | −1.5 ms to 3.0 ms | 0 of 791 | met | 33.7 ms | ≤ 38.3 ms | met |
+| 150 ms | 60 Hz | 783 | 179,405 | −3.4 ms | 3.1 ms | ±16.7 ms | 0 | 0 of 783 | −1.9 ms to 3.1 ms | 0 of 784 | met | 17.1 ms | ≤ 21.7 ms | met |
+| 150 ms | 30 Hz | 785 | 92,636 | −3.1 ms | 2.7 ms | ±33.3 ms | 0 | 0 of 785 | −1.4 ms to 2.5 ms | 0 of 786 | met | 33.7 ms | ≤ 38.3 ms | met |
+| 250 ms | 60 Hz | 552 | 143,568 | −3.1 ms | 3.2 ms | ±16.7 ms | 0 | 0 of 552 | −1.4 ms to 3.2 ms | 0 of 552 | met | 17.2 ms | reported | — |
+| 250 ms | 30 Hz | 552 | 73,731 | −2.7 ms | 3.6 ms | ±33.3 ms | 0 | 0 of 552 | −1.7 ms to 3.6 ms | 0 of 552 | met | 33.5 ms | reported | — |
+| 40 to 120 ms | 60 Hz | 554 | 120,469 | −9.2 ms | 1.0 ms | ±16.7 ms | 0 | 0 of 554 | −6.4 ms to 1.0 ms | 11 of 554, 10 door walks | met | 85.9 ms | ≤ 90.0 ms | met |
+| 40 to 120 ms | 30 Hz | 554 | 60,979 | −10.3 ms | 0.7 ms | ±33.3 ms | 0 | 0 of 554 | −7.3 ms to 0.7 ms | 0 of 553 | met | 85.2 ms | ≤ 90.0 ms | met |
+| 20 to 140 ms | 60 Hz | 554 | 120,938 | −15.1 ms | 1.3 ms | ±16.7 ms | 0 | 0 of 554 | −12.3 ms to 1.3 ms | 46 of 554, 32 door walks | met | 122.4 ms | ≤ 130.0 ms | met |
+| 20 to 140 ms | 30 Hz | 554 | 61,306 | −12.6 ms | 0.8 ms | ±33.3 ms | 0 | 0 of 554 | −7.1 ms to 0.8 ms | 1 of 554, 1 door walk | met | 123.2 ms | ≤ 130.0 ms | met |
+
+After the switch ("within a frame from" is the time after the switch from which every later frame
+is within the bound; `Delta` is read from 35 s after it, as y2.15 reads it):
+
+| Added delay each way | Rate | Clock within a frame from | Walks from 20 s | Frames from 20 s | Least from 20 s | Most from 20 s | Bound | Walks beyond it | y9.10 | `Delta`: largest from 35 s | y2.15's bound | y2.15 | The A/B night's W2: clock within a frame from | `Delta`: largest from 35 s |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 100 ms | 60 Hz | 17.1 s | 18 | 6,180 | −5.0 ms | 1.1 ms | ±16.7 ms | 0 of 18 | met | 16.90 ms | ≤ 21.67 ms | met | 15.1 s | 17.00 ms |
+| 100 ms | 30 Hz | 17.1 s | 17 | 3,092 | −3.2 ms | 1.5 ms | ±33.3 ms | 0 of 17 | met | 33.60 ms | ≤ 38.33 ms | met | 15.2 s | 33.50 ms |
+| 150 ms | 60 Hz | 17.1 s | 18 | 6,311 | −5.0 ms | 2.8 ms | ±16.7 ms | 0 of 18 | met | 16.90 ms | ≤ 21.67 ms | met | 15.7 s | 17.10 ms |
+| 150 ms | 30 Hz | 17.1 s | 18 | 3,169 | −3.5 ms | 1.1 ms | ±33.3 ms | 0 of 18 | met | 33.50 ms | ≤ 38.33 ms | met | 16.1 s | 33.50 ms |
+| 40 to 120 ms | 60 Hz | 17.0 s | 17 | 6,125 | −12.6 ms | 8.4 ms | ±16.7 ms | 0 of 17 | met | 85.10 ms | ≤ 90.00 ms | met | 15.1 s | 79.30 ms |
+| 40 to 120 ms | 30 Hz | 17.1 s | 17 | 3,096 | −8.4 ms | 8.4 ms | ±33.3 ms | 0 of 17 | met | 89.95 ms | ≤ 90.00 ms | met | 15.0 s | 77.50 ms |
+| 20 to 140 ms | 60 Hz | 17.1 s | 17 | 6,128 | −7.0 ms | 9.8 ms | ±16.7 ms | 0 of 17 | met | 128.30 ms | ≤ 130.00 ms | met | 14.9 s | 117.80 ms |
+| 20 to 140 ms | 30 Hz | 0.0 s | 17 | 3,097 | −6.1 ms | 9.7 ms | ±33.3 ms | 0 of 17 | met | 123.82 ms | ≤ 130.00 ms | met | 0.0 s | 115.80 ms |
+
+- No walk has a frame beyond the bound, in any of the 90 cell groups. The least error is −15.1 ms (a walk
+  with a turn on 20 to 140 ms at 60 Hz), 1.6 ms inside the bound; the replay of
+  the A/B night's logs gave −13.2 ms on that link and rate at the socket's arrival time ("The
+  night's logs replayed"), and this figure is at the page's.
+- The same count on the A/B night's W2 gives the walks "`Delta` and the clock (y2.15, y2.20)"
+  records beyond the bound: 11 and 46 on the uneven links at 60 Hz and 1 on 20 to 140 ms at
+  30 Hz, 10, 32 and 1 of them door walks.
+- After a switch the clock is within a frame from 17.0 to 17.1 s, when the 17 s window has
+  dropped the rows from before it; on 20 to 140 ms at 30 Hz it never leaves the bound. W2 by
+  this count: 14.9 to 16.1 s ("`Delta` and the clock (y2.15, y2.20)" reads 14.8 s in the one
+  cell this count reads 14.9 s).
+- After a switch onto an uneven link the offset reads ahead of the true offset less the fixed
+  delay, by up to 9.8 ms from 20 s: the 60 s best is from before the switch ("The
+  night's logs replayed" has up to 10.2 ms). `Delta` rises with it: from 35 s after the switch
+  its largest is 89.95 ms on 40 to 120 ms at 30 Hz against y2.15's 90 ms, and
+  128.30 ms on 20 to 140 ms at 60 Hz against 130 ms (W2: 77.50 and 117.80 ms). That
+  margin is the offset reading ahead after a switch, not a remote drawn later: the render time
+  is the server-time estimate less `Delta`, so what the offset is ahead by, `Delta` gives back.
+- **The crowd.** B's message log of each of its four cell groups is offered to `ServerClock` at
+  the socket's arrival time, and the offset is read at every arrival from the first counted walk
+  on. The arrival and the stamp are both on the wall clock and B's link is the local one, so the
+  error is the offset itself. No read is beyond a frame. This is the replay's figure, not the
+  page's: the page takes a row 0.3 to 1.1 ms later at the median ("The night's logs replayed").
+
+| Row | Rate | Walks | Reads | Clock: least | most | Bound | Reads beyond it |
+|---|---|---|---|---|---|---|---|
+| crowd of 1 | 60 Hz | 20 | 3,037 | −0.2 ms | 0.9 ms | ±16.7 ms | 0 |
+| crowd of 1 | 30 Hz | 20 | 3,022 | −0.5 ms | 0.1 ms | ±33.3 ms | 0 |
+| crowd of 3 | 60 Hz | 20 | 3,068 | −0.1 ms | 0.6 ms | ±16.7 ms | 0 |
+| crowd of 3 | 30 Hz | 20 | 3,071 | −0.6 ms | −0.3 ms | ±33.3 ms | 0 |
+
+### Against the A/B night's W2
+
+y9.8's bound: "be worse in no comparison of the family `excess_stand` and `recoils_3px` × the
+even, uneven and c250 pools × 60 and 30 Hz (worse: Holm-adjusted one-sided p below 0.05, as
+z1.10's (c)); have each pool's and rate's paired first-pixel interval's lower end at most (the
+chosen `INTERP_FLAT_BUFFER_MS` − 20) + 5 ms; and hold y9.1's and y9.2's rig bounds". The buffer is
+20 ms, so the first-pixel bound is 5 ms. y11.2 reads the first-pixel bound with "the `door-walk`
+row and every `door:*` row left out (operator ruling, monster-realm#1061, 2026-12-21: their
+first-pixel change is recorded apart and attributed to y9.2's arrival dating, never read as a
+regression nor a kill-criterion revert; the rows keep their raw values)".
+
+The family, from the record (`against.comparisons`: this night less W2 over the pairs with a value
+in both nights, 10,000 resamples of whole walks within each cell; `excess_stand` is extra
+stand-stills a walk and `recoils_3px` is per 100 stops):
+
+| Measure | Added delay each way | Rate | Pairs | This night less W2 | 95 % interval | One-sided p | Holm-adjusted p | Worse (below 0.05) |
+|---|---|---|---|---|---|---|---|---|
+| `excess_stand` | none, 100 ms, 150 ms | 60 Hz | 3,322 | 0.0006 a walk | 0.0000 to 0.0015 a walk | 0.1297 | 1.0000 | no |
+| `excess_stand` | none, 100 ms, 150 ms | 30 Hz | 3,322 | 0.0006 a walk | 0.0000 to 0.0015 a walk | 0.1196 | 1.0000 | no |
+| `excess_stand` | 40 to 120 ms, 20 to 140 ms | 60 Hz | 1,148 | 0.0017 a walk | −0.0078 to 0.0113 a walk | 0.3953 | 1.0000 | no |
+| `excess_stand` | 40 to 120 ms, 20 to 140 ms | 30 Hz | 1,148 | 0.0061 a walk | −0.0078 to 0.0209 a walk | 0.2225 | 1.0000 | no |
+| `excess_stand` | 250 ms | 60 Hz | 554 | 0.0000 a walk | 0.0000 to 0.0000 a walk | 1.0000 | 1.0000 | no |
+| `excess_stand` | 250 ms | 30 Hz | 554 | 0.0000 a walk | 0.0000 to 0.0000 a walk | 1.0000 | 1.0000 | no |
+| `recoils_3px` | none, 100 ms, 150 ms | 60 Hz | 3,445 | 0.00 per 100 | 0.00 to 0.00 per 100 | 1.0000 | 1.0000 | no |
+| `recoils_3px` | none, 100 ms, 150 ms | 30 Hz | 3,472 | 0.00 per 100 | 0.00 to 0.00 per 100 | 1.0000 | 1.0000 | no |
+| `recoils_3px` | 40 to 120 ms, 20 to 140 ms | 60 Hz | 1,148 | 0.00 per 100 | 0.00 to 0.00 per 100 | 1.0000 | 1.0000 | no |
+| `recoils_3px` | 40 to 120 ms, 20 to 140 ms | 30 Hz | 1,148 | 0.26 per 100 | 0.00 to 0.61 per 100 | 0.0527 | 0.6324 | no |
+| `recoils_3px` | 250 ms | 60 Hz | 554 | 1.08 per 100 | −0.45 to 2.62 per 100 | 0.0903 | 0.9933 | no |
+| `recoils_3px` | 250 ms | 30 Hz | 554 | 0.99 per 100 | −0.45 to 2.53 per 100 | 0.1060 | 1.0000 | no |
+
+- No comparison is worse. The smallest Holm-adjusted p is 0.6324 (`recoils_3px` on
+  the uneven links at 30 Hz, 0.0527 before the adjustment).
+
+The first pixel. "Door rows left out" is the same comparison (`compareNights`, the run's seed)
+over the scheduled cells without the door walk's and the `door:*` rows'; "every row" is the
+record's own:
+
+| Added delay each way | Rate | Door rows left out: pairs | this night less W2 | 95 % interval | Its lower end | Bound | y9.8 | Every row: pairs | this night less W2 | 95 % interval |
+|---|---|---|---|---|---|---|---|---|---|---|
+| none, 100 ms, 150 ms | 60 Hz | 2,157 | −1.5 ms | −1.8 ms to −1.2 ms | −1.8 ms | ≤ 5 ms | met | 2,925 | 44.3 ms | 44.1 ms to 44.6 ms |
+| none, 100 ms, 150 ms | 30 Hz | 2,184 | −1.2 ms | −1.7 ms to −0.7 ms | −1.7 ms | ≤ 5 ms | met | 2,952 | 47.3 ms | 46.8 ms to 47.7 ms |
+| 40 to 120 ms, 20 to 140 ms | 60 Hz | 636 | −0.1 ms | −0.7 ms to 0.4 ms | −0.7 ms | ≤ 5 ms | met | 1,148 | 83.4 ms | 81.8 ms to 84.9 ms |
+| 40 to 120 ms, 20 to 140 ms | 30 Hz | 636 | 1.0 ms | 0.2 ms to 1.9 ms | 0.2 ms | ≤ 5 ms | met | 1,148 | 83.1 ms | 81.5 ms to 84.7 ms |
+| 250 ms | 60 Hz | 298 | −1.0 ms | −1.7 ms to −0.3 ms | −1.7 ms | ≤ 5 ms | met | 554 | 65.6 ms | 65.2 ms to 66.1 ms |
+| 250 ms | 30 Hz | 298 | −1.0 ms | −2.4 ms to 0.3 ms | −2.4 ms | ≤ 5 ms | met | 554 | 71.4 ms | 70.6 ms to 72.2 ms |
+
+The door rows apart, and the door walk a cell (a cell's mean first pixel in each night, and B's
+stand on the arrival tile less A's own):
+
+| Added delay each way | Rate | The door walk: pairs | this night less W2 | 95 % interval | The `door:*` rows: pairs | this night less W2 | 95 % interval |
+|---|---|---|---|---|---|---|---|
+| none, 100 ms, 150 ms | 60 Hz | 600 | 221.8 ms | 221.2 ms to 222.4 ms | 168 | −1.1 ms | −2.0 ms to −0.2 ms |
+| none, 100 ms, 150 ms | 30 Hz | 600 | 237.9 ms | 236.6 ms to 239.2 ms | 168 | −3.5 ms | −5.7 ms to −1.1 ms |
+| 40 to 120 ms, 20 to 140 ms | 60 Hz | 400 | 239.5 ms | 235.2 ms to 243.8 ms | 112 | −0.2 ms | −1.4 ms to 1.1 ms |
+| 40 to 120 ms, 20 to 140 ms | 30 Hz | 400 | 236.9 ms | 232.6 ms to 241.0 ms | 112 | 0.3 ms | −1.9 ms to 2.6 ms |
+| 250 ms | 60 Hz | 200 | 183.6 ms | 183.2 ms to 184.0 ms | 56 | −1.4 ms | −3.0 ms to 0.2 ms |
+| 250 ms | 30 Hz | 200 | 199.9 ms | 199.7 ms to 200.1 ms | 56 | −2.1 ms | −4.3 ms to 0.2 ms |
+
+| Added delay each way | Rate | Pairs | First pixel, mean: W2 | this night | This night less W2, paired | Arrival stand less A's, median: W2 | this night |
+|---|---|---|---|---|---|---|---|
+| none | 60 Hz | 200 | 1225.0 ms | 1445.3 ms | 220.3 ms | 216.9 ms | 0.3 ms |
+| none | 30 Hz | 200 | 1232.7 ms | 1469.1 ms | 236.4 ms | 233.6 ms | −0.1 ms |
+| 100 ms | 60 Hz | 200 | 1424.1 ms | 1646.8 ms | 222.7 ms | 217.0 ms | 0.2 ms |
+| 100 ms | 30 Hz | 200 | 1434.0 ms | 1671.5 ms | 237.5 ms | 233.6 ms | 0.1 ms |
+| 150 ms | 60 Hz | 200 | 1524.4 ms | 1746.9 ms | 222.5 ms | 217.2 ms | 0.1 ms |
+| 150 ms | 30 Hz | 200 | 1531.9 ms | 1771.7 ms | 239.8 ms | 233.6 ms | −0.4 ms |
+| 250 ms | 60 Hz | 200 | 1957.4 ms | 2141.0 ms | 183.6 ms | 217.0 ms | 33.7 ms |
+| 250 ms | 30 Hz | 200 | 2000.2 ms | 2200.1 ms | 199.9 ms | 233.6 ms | 33.5 ms |
+| 40 to 120 ms | 60 Hz | 200 | 1391.9 ms | 1634.6 ms | 242.7 ms | 249.6 ms | 0.3 ms |
+| 40 to 120 ms | 30 Hz | 200 | 1409.6 ms | 1643.9 ms | 234.3 ms | 233.4 ms | 0.2 ms |
+| 20 to 140 ms | 60 Hz | 200 | 1442.4 ms | 1678.6 ms | 236.2 ms | 250.6 ms | 16.6 ms |
+| 20 to 140 ms | 30 Hz | 200 | 1456.1 ms | 1695.5 ms | 239.5 ms | 233.5 ms | 0.3 ms |
+
+- With the door rows left out every lower end is within the bound, the largest
+  0.2 ms (the uneven links at 30 Hz, where the interval is above zero by that
+  much).
+- The door walk's first pixel is 183.6 to 239.5 ms later than W2's a pool, and the `door:*`
+  rows' is level with or earlier than W2's. W2 placed the walker on the arrival tile on receipt
+  and drew it standing there 217 to 251 ms longer than the walker's own screen did; this build
+  draws it there when its door step ends (y9.2), and on the even links that stand is level with
+  the walker's own ("The door"). The operator's ruling attributes the door walk's change to that
+  dating; no measurement here separates it from the rest of the door walk.
+
+The compressed share, which is not in y9.8's family (points are percentage points of a walk's
+straight moves):
+
+| Added delay each way | Rate | Every row: pairs | this night less W2 | 95 % interval | one-sided p | Door rows left out: pairs | this night less W2 | 95 % interval | one-sided p | The door walk: pairs | this night less W2 | 95 % interval | one-sided p |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| none, 100 ms, 150 ms | 60 Hz | 2,014 | 0.07 points | −0.31 to 0.45 points | 0.3512 | 1,390 | −0.05 points | −0.25 to 0.13 points | 0.7101 | 600 | 0.42 points | −0.81 to 1.64 points | 0.2514 |
+| none, 100 ms, 150 ms | 30 Hz | 2,014 | −0.29 points | −0.55 to −0.02 points | 0.9845 | 1,390 | −0.19 points | −0.38 to −0.01 points | 0.9800 | 600 | −0.56 points | −1.31 to 0.19 points | 0.9325 |
+| 40 to 120 ms, 20 to 140 ms | 60 Hz | 956 | 1.17 points | 0.33 to 2.05 points | 0.0032 | 540 | −0.02 points | −0.65 to 0.59 points | 0.5230 | 400 | 2.79 points | 0.92 to 4.75 points | 0.0019 |
+| 40 to 120 ms, 20 to 140 ms | 30 Hz | 956 | 0.15 points | −1.03 to 1.35 points | 0.4015 | 540 | 0.26 points | −0.85 to 1.39 points | 0.3220 | 400 | −0.17 points | −2.54 to 2.21 points | 0.5573 |
+| 250 ms | 60 Hz | 458 | 0.09 points | −0.91 to 1.02 points | 0.4301 | 250 | −0.37 points | −1.27 to 0.15 points | 0.7589 | 200 | 0.67 points | −1.33 to 2.58 points | 0.2655 |
+| 250 ms | 30 Hz | 458 | −0.15 points | −1.63 to 1.39 points | 0.5799 | 250 | 0.35 points | −0.84 to 1.67 points | 0.3036 | 200 | −0.67 points | −3.75 to 2.42 points | 0.6775 |
+
+- On the uneven links at 60 Hz the share is 1.17 points higher than W2's over every row. With
+  the door rows left out the difference is −0.02 points, and the door walk's own is 2.79 points
+  over its 400 pairs (one-sided p 0.0019). The other pools and rates have intervals over every
+  row that include zero or lie below it.
+
+The record's other measures:
+
+| Measure | Added delay each way | Rate | Pairs | This night less W2 | 95 % interval | One-sided p |
+|---|---|---|---|---|---|---|
+| `off_tile` | none, 100 ms, 150 ms | 60 Hz | 2,925 | −0.049 | −0.049 to −0.049 | 1.0000 |
+| `off_tile` | none, 100 ms, 150 ms | 30 Hz | 2,952 | −0.049 | −0.049 to −0.049 | 1.0000 |
+| `off_tile` | 40 to 120 ms, 20 to 140 ms | 60 Hz | 1,148 | −0.081 | −0.084 to −0.078 | 1.0000 |
+| `off_tile` | 40 to 120 ms, 20 to 140 ms | 30 Hz | 1,148 | −0.080 | −0.083 to −0.077 | 1.0000 |
+| `off_tile` | 250 ms | 60 Hz | 554 | −0.087 | −0.087 to −0.087 | 1.0000 |
+| `off_tile` | 250 ms | 30 Hz | 554 | −0.083 | −0.087 to −0.078 | 1.0000 |
+| `lead_outside` | none, 100 ms, 150 ms | 60 Hz | 960 | 0.000 | 0.000 to 0.000 | 1.0000 |
+| `lead_outside` | none, 100 ms, 150 ms | 30 Hz | 960 | 0.000 | 0.000 to 0.000 | 1.0000 |
+| `lead_outside` | 40 to 120 ms, 20 to 140 ms | 60 Hz | 640 | 0.000 | 0.000 to 0.000 | 1.0000 |
+| `lead_outside` | 40 to 120 ms, 20 to 140 ms | 30 Hz | 640 | 0.000 | 0.000 to 0.000 | 1.0000 |
+| `lead_outside` | 250 ms | 60 Hz | 320 | 0.000 | 0.000 to 0.000 | 1.0000 |
+| `lead_outside` | 250 ms | 30 Hz | 320 | 0.000 | 0.000 to 0.000 | 1.0000 |
+| `withdraw_px` | none, 100 ms, 150 ms | 60 Hz | 500 | 0.000 | 0.000 to 0.000 | 1.0000 |
+| `withdraw_px` | none, 100 ms, 150 ms | 30 Hz | 500 | 0.000 | 0.000 to 0.000 | 1.0000 |
+| `withdraw_start_ms` | none, 100 ms, 150 ms | 60 Hz | 200 | −1.095 | −7.101 to 4.709 | 0.6430 |
+| `withdraw_start_ms` | none, 100 ms, 150 ms | 30 Hz | 200 | 3.840 | −3.662 to 11.388 | 0.1544 |
+
+- `off_tile` is lower by the `door:*` rows ("The door"). Of the record's 1,158 cell
+  measures (`per_cell_paired`), 390 have a pair that differs or a walk in one
+  night only. x2.3 at 60 Hz has walks counted in one night only (11 in this night,
+  2 in W2): a tap-turn that goes off plan is not counted.
+
+### The door
+
+y9.1's rig bound: "the rig's door rows, 8 walks a kind, the door walk aside: B's last frame of the
+walker off the door tile in no walk, on each link and frame rate". `off_tile` on a `door:*` row is
+1 when B's last frame of the walker is 1 px or more off the door tile
+(`docs/net-experiment.md`, "The door, encounter and tap rows"). Seven kinds a cell have a last
+frame, 56 walks; the burst kind's 8 walks have no frame of B's. W2's column is its rows as that
+night recorded them.
+
+| Added delay each way | Rate | Walks of the `door:*` rows with a last frame | Off the door tile | y9.1's bound | y9.1 | The A/B night's W2: off the door tile | The door walk: off its end tile |
+|---|---|---|---|---|---|---|---|
+| none | 60 Hz | 56 of 64 | 0 | no walk | met | 48 of 56 | 0 of 200 |
+| none | 30 Hz | 56 of 64 | 0 | no walk | met | 48 of 56 | 0 of 200 |
+| 100 ms | 60 Hz | 56 of 64 | 0 | no walk | met | 48 of 56 | 0 of 200 |
+| 100 ms | 30 Hz | 56 of 64 | 0 | no walk | met | 48 of 56 | 0 of 200 |
+| 150 ms | 60 Hz | 56 of 64 | 0 | no walk | met | 48 of 56 | 0 of 200 |
+| 150 ms | 30 Hz | 56 of 64 | 0 | no walk | met | 48 of 56 | 0 of 200 |
+| 250 ms | 60 Hz | 56 of 64 | 0 | no walk | met | 48 of 56 | 0 of 200 |
+| 250 ms | 30 Hz | 56 of 64 | 0 | no walk | met | 46 of 56 | 0 of 200 |
+| 40 to 120 ms | 60 Hz | 56 of 64 | 0 | no walk | met | 47 of 56 | 0 of 200 |
+| 40 to 120 ms | 30 Hz | 56 of 64 | 0 | no walk | met | 47 of 56 | 0 of 200 |
+| 20 to 140 ms | 60 Hz | 56 of 64 | 0 | no walk | met | 46 of 56 | 0 of 200 |
+| 20 to 140 ms | 30 Hz | 56 of 64 | 0 | no walk | met | 45 of 56 | 0 of 200 |
+
+- No walk of the `door:*` rows ends off the door tile in B: 0 of 672, on every link and
+  rate. W2 has 567 of 672: it dropped the walker on receipt of the zone
+  change ("A door crossing on a watcher's screen").
+
+y9.2's rig bound: "the rig's door walk: `arrival_stand_ms`, y9.5, under 50 ms in at least 97 walks
+in 100 on each even link and frame rate, recorded on the others". `arrival_stand_ms` is B's stand
+on the tile the walker enters B's zone on, less A's own stand there; W2's is its walks measured
+again from their frames.
+
+| Added delay each way | Rate | Walks | Under 50 ms | Share | y9.2's bound | y9.2 | Median | The A/B night's W2: under 50 ms | median |
+|---|---|---|---|---|---|---|---|---|---|
+| none | 60 Hz | 200 | 200 of 200 | 100.0 % | ≥ 97 in 100 | met | 0.3 ms | 0 of 200 | 216.9 ms |
+| none | 30 Hz | 200 | 200 of 200 | 100.0 % | ≥ 97 in 100 | met | −0.1 ms | 0 of 200 | 233.6 ms |
+| 100 ms | 60 Hz | 200 | 200 of 200 | 100.0 % | ≥ 97 in 100 | met | 0.2 ms | 0 of 200 | 217.0 ms |
+| 100 ms | 30 Hz | 200 | 200 of 200 | 100.0 % | ≥ 97 in 100 | met | 0.1 ms | 0 of 200 | 233.6 ms |
+| 150 ms | 60 Hz | 200 | 200 of 200 | 100.0 % | ≥ 97 in 100 | met | 0.1 ms | 0 of 200 | 217.2 ms |
+| 150 ms | 30 Hz | 200 | 200 of 200 | 100.0 % | ≥ 97 in 100 | met | −0.4 ms | 0 of 200 | 233.6 ms |
+| 250 ms | 60 Hz | 200 | 146 of 200 | 73.0 % | recorded | — | 33.7 ms | 0 of 200 | 217.0 ms |
+| 250 ms | 30 Hz | 200 | 143 of 200 | 71.5 % | recorded | — | 33.5 ms | 0 of 200 | 233.6 ms |
+| 40 to 120 ms | 60 Hz | 200 | 191 of 200 | 95.5 % | recorded | — | 0.3 ms | 0 of 200 | 249.6 ms |
+| 40 to 120 ms | 30 Hz | 200 | 190 of 200 | 95.0 % | recorded | — | 0.2 ms | 0 of 200 | 233.4 ms |
+| 20 to 140 ms | 60 Hz | 200 | 159 of 200 | 79.5 % | recorded | — | 16.6 ms | 0 of 200 | 250.6 ms |
+| 20 to 140 ms | 30 Hz | 200 | 164 of 200 | 82.0 % | recorded | — | 0.3 ms | 0 of 200 | 233.5 ms |
+
+- On each even link and rate every door walk is under 50 ms, with a median within 0.4 ms of A's
+  own stand.
+- On the other links, recorded: 190 and 191 of 200 on 40 to 120 ms, 159 and 164 on 20 to 140 ms,
+  and 146 and 143 with 250 ms each way, where the median is 33.5 to 33.7 ms.
+
+### The rows against their bounds
+
+B1 to B8 (`docs/net-experiment.md`, "The bound checks"), each cell's figure as the record lists
+it, beside W2's measured again from its frames:
+
+| Check | Measure | Cells | Met | Not met | With no value | Values, least to largest | The A/B night's W2 |
+|---|---|---|---|---|---|---|---|
+| B1 | `excess_stand` | 22 | 22 | 0 | 0 | 0.00 % to 0.00 % | 22 met, 0 not, 0 with no value |
+| B2 | `excess_stand` | 2 | 2 | 0 | 0 | 0.00 to 0.00 | 2 met, 0 not, 0 with no value |
+| B3 | `withdraw_px` | 2 | 2 | 0 | 0 | 0.00 to 0.00 | 2 met, 0 not, 0 with no value |
+| B4 | `withdraw_px` | 4 | 4 | 0 | 0 | 32.0 px to 32.0 px | 4 met, 0 not, 0 with no value |
+| B5 | `withdraw_start_ms` | 4 | 4 | 0 | 0 | 2184.6 ms to 2199.2 ms | 4 met, 0 not, 0 with no value |
+| B6 | `compressed_share` | 34 | 22 | 6 | 6 | 0.00 % to 6.00 % | 22 met, 6 not, 6 with no value |
+| B7 | `excess_stand` | 4 | 4 | 0 | 0 | 0.00 % to 0.00 % | 4 met, 0 not, 0 with no value |
+| B8 | `recoils_3px` | 4 | 4 | 0 | 0 | 0.00 to 0.00 | 4 met, 0 not, 0 with no value |
+
+The checks not met:
+
+| Check | Row | Added delay each way | Rate | Walks | This night | Bound | The A/B night's W2 | W2 met it |
+|---|---|---|---|---|---|---|---|---|
+| B6 | press | 100 ms | 60 Hz | 50 | 4.00 % | ≤ 2.00 % | 5.00 % | no |
+| B6 | press | 150 ms | 60 Hz | 50 | 6.00 % | ≤ 2.00 % | 5.00 % | no |
+| B6 | switch | 150 ms | 60 Hz | 20 | 2.17 % | ≤ 2.00 % | 1.25 % | yes |
+| B6 | door-walk | none | 60 Hz | 200 | 2.42 % | ≤ 2.00 % | 3.58 % | no |
+| B6 | door-walk | 100 ms | 60 Hz | 200 | 5.75 % | ≤ 2.00 % | 2.75 % | no |
+| B6 | door-walk | 150 ms | 60 Hz | 200 | 3.33 % | ≤ 2.00 % | 3.92 % | no |
+
+- **B6 on the press at 60 Hz** is met on the local link (2 %; W2 4 %) and not met on the 100 ms
+  and 150 ms links (4 and 6 %; W2 5 and 5 %). The operator ruled the watcher on with it not met
+  (`docs/DECISIONS.md`, "The watcher").
+- **B6 on the door walk at 60 Hz** is not met on the three even links, as in W2; on 100 ms the
+  share is 5.75 % where W2's is 2.75 %, and on the local and 150 ms links it is below W2's.
+- **B6 on the switch at 60 Hz** is not met on 150 ms (2.17 % of 20 walks' moves; W2 1.25 %).
+- x2.3's six cells have no value in either night: a tap-turn followed by a tap draws no straight
+  move.
+
+### Limits on record
+
+- One night on one machine, a day after the night it is paired with. The two nights' walks are
+  the same walks, but they did not run interleaved, as the A/B night's arms did.
+- No command of the runner computes the clock's check, or leaves the door rows out of a
+  comparison. Both are computed from the run directory by a script kept with the harness slice's
+  gate files (`night-check.mjs`), which calls this repository's `ServerClock`, `countedRows`,
+  `rescoreRows` and `compareNights` by the rules given above.
+- The 64-sample count is replayed at the socket's arrival time. The page takes a row up to a
+  frame later, so a cell's first frame held to the bound can be one frame early.
+- The door walk's first pixel is left out of y9.8's bound by the operator's ruling, not by a
+  measurement that separates the arrival dating from everything else in the door walk.
+- y9.10's "every cell" is read on the pages' own frames in 90 of the 94 cell groups, and on a
+  replay at the socket's arrival time in the crowd's four.
+- The rig walks no remote out of a zone other than by a door. A departure that is no warp and
+  reaches the client only as a delete (a whiteout's return, a reconnect elsewhere, a sign-out)
+  is covered by unit tests and by no row of this night ("Not measured");
+  `client/e2e/remote-door.spec.ts` covers a door crossing seen by a watcher that holds only the
+  zone left.
+- The watcher's values are the A/B night's. No candidate value was run.
 
 ## How to repeat
 
@@ -3790,6 +4365,9 @@ bundled against the slice's `client/src/module_bindings`.
   uplink only, on its downlink only, and with that walker in another zone. The lateness of event
   stamps beside the tick rows'. The staircase stand. The overnight runner runs none of them
   (`docs/net-experiment.md`, "The rows").
+- **A remote that leaves a zone other than by a door, on the rig.** A whiteout's return, a
+  reconnect elsewhere and a sign-out reach a watcher of the zone left only as a delete. The rule
+  that dates them ("A zone change") is covered by unit tests; no rig row walks one.
 - **The watcher through a 180° turn on the rig's protocol.** The walk with a turn has one 90°
   turn. The pilot's `reversal` walks have a 180° turn, 82 walks a variant over six links.
 - **The time B schedules a step for.** The client has no such value on its default playback; the
