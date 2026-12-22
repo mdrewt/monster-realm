@@ -197,39 +197,39 @@ function build(
 // ============================================================================================
 
 describe('renderTarget and RenderClock: the render time', () => {
-  it('targets serverNow − Delta − 20 ms by default [wr261204-y2.21]', () => {
-    expect(renderTarget(5000, 40)).toBe(5000 - 40 - 20);
+  it('targets serverNow − Delta − 80 ms by default [wr261204-y2.21] [wr261204-y14.1]', () => {
+    expect(renderTarget(5000, 40)).toBe(4880);
     expect(renderTarget(5000, 40)).toBe(renderTarget(5000, 40, INTERP_FLAT_BUFFER_MS));
   });
 
-  it('the default target is 20 ms behind the bufferMs 0 target, for renderTarget and a RenderClock first frame [wr261204-y7.1]', () => {
-    expect(renderTarget(5000, 40)).toBe(renderTarget(5000, 40, 0) - 20);
+  it('the default target is 80 ms behind the bufferMs 0 target, for renderTarget and a RenderClock first frame [wr261204-y7.1]', () => {
+    expect(renderTarget(5000, 40)).toBe(renderTarget(5000, 40, 0) - 80);
     const frame = { wallMs: 0, serverNowMs: 5000, deltaMs: 40 };
     const byDefault = new RenderClock({ stepMs: STEP_MS }).advance(frame, true);
     const noBuffer = new RenderClock({ stepMs: STEP_MS, bufferMs: 0 }).advance(frame, true);
-    expect(byDefault.targetMs).toBe(noBuffer.targetMs - 20);
-    expect(byDefault.renderTimeMs).toBe(noBuffer.renderTimeMs - 20);
+    expect(byDefault.targetMs).toBe(noBuffer.targetMs - 80);
+    expect(byDefault.renderTimeMs).toBe(noBuffer.renderTimeMs - 80);
   });
 
-  it('a 10 ms buffer targets exactly 10 ms behind a 0 ms buffer, and the default target is s − d − 20 [wr261204-y2.21]', () => {
+  it('a 10 ms buffer targets exactly 10 ms behind a 0 ms buffer, and the default target is s − d − 80 [wr261204-y2.21]', () => {
     fc.assert(
       fc.property(
         fc.integer({ min: -1_000_000, max: 1_000_000 }),
         fc.integer({ min: 0, max: 200 }),
         (s, d) => {
           expect(renderTarget(s, d, 10)).toBe(renderTarget(s, d, 0) - 10);
-          expect(renderTarget(s, d)).toBe(s - d - 20);
+          expect(renderTarget(s, d)).toBe(s - d - 80);
         },
       ),
     );
   });
 
-  it('a RenderClock without bufferMs starts at serverNow − Delta − 20, with bufferMs 0 at serverNow − Delta [wr261204-y2.21]', () => {
+  it('a RenderClock without bufferMs starts at serverNow − Delta − 80, with bufferMs 0 at serverNow − Delta [wr261204-y2.21] [wr261204-y14.1]', () => {
     const frame = { wallMs: 0, serverNowMs: 5000, deltaMs: 40 };
     const byDefault = new RenderClock({ stepMs: STEP_MS }).advance(frame, true);
-    expect(byDefault).toEqual({ renderTimeMs: 4940, targetMs: 4940 });
+    expect(byDefault).toEqual({ renderTimeMs: 4880, targetMs: 4880 });
     const noBuffer = new RenderClock({ stepMs: STEP_MS, bufferMs: 0 }).advance(frame, true);
-    expect(noBuffer.targetMs).toBe(byDefault.targetMs + 20);
+    expect(noBuffer.targetMs).toBe(byDefault.targetMs + 80);
     expect(noBuffer.renderTimeMs).toBe(4960);
   });
 
@@ -240,8 +240,8 @@ describe('renderTarget and RenderClock: the render time', () => {
     ];
     const [byDefault] = replay(OPTS, inputs);
     const [noBuffer] = replay({ ...OPTS, bufferMs: 0 }, inputs);
-    expect(byDefault?.targetMs).toBe(4940);
-    expect(byDefault?.why.renderTimeMs).toBe(4940);
+    expect(byDefault?.targetMs).toBe(4880);
+    expect(byDefault?.why.renderTimeMs).toBe(4880);
     expect(noBuffer?.targetMs).toBe(4960);
     expect(noBuffer?.why.renderTimeMs).toBe(4960);
   });
@@ -249,18 +249,18 @@ describe('renderTarget and RenderClock: the render time', () => {
   it('takes a forward target step over 200 ms at once and a step of exactly 200 ms at 1/0.9 [wr261204-y2.18]', () => {
     const jump = new RenderClock({ stepMs: STEP_MS });
     expect(jump.advance({ wallMs: 0, serverNowMs: 10_000, deltaMs: 50 }, true).renderTimeMs).toBe(
-      9930,
+      9870,
     );
-    // target 10231 is 201 ms past 9930 + 100.
+    // target 10171 is 201 ms past 9870 + 100.
     expect(jump.advance({ wallMs: 100, serverNowMs: 10_301, deltaMs: 50 }, true).renderTimeMs).toBe(
-      10_231,
+      10_171,
     );
 
     const edge = new RenderClock({ stepMs: STEP_MS });
     edge.advance({ wallMs: 0, serverNowMs: 10_000, deltaMs: 50 }, true);
     const r = edge.advance({ wallMs: 100, serverNowMs: 10_300, deltaMs: 50 }, true);
-    expect(r.targetMs).toBe(10_230);
-    expect(r.renderTimeMs).toBeCloseTo(9930 + 100 / 0.9, 9);
+    expect(r.targetMs).toBe(10_170);
+    expect(r.renderTimeMs).toBeCloseTo(9870 + 100 / 0.9, 9);
   });
 
   it('catches up at 1/0.9 of wall time while behind and stops exactly on the target [wr261204-y2.18]', () => {
@@ -282,22 +282,22 @@ describe('renderTarget and RenderClock: the render time', () => {
     const clock = new RenderClock({ stepMs: STEP_MS });
     clock.advance({ wallMs: 0, serverNowMs: 10_000, deltaMs: 50 }, true);
     const r = clock.advance({ wallMs: 100, serverNowMs: 10_100, deltaMs: 150 }, true);
-    expect(r.targetMs).toBe(9930);
-    expect(r.renderTimeMs).toBeCloseTo(9930 + 0.9 * 100, 9);
+    expect(r.targetMs).toBe(9870);
+    expect(r.renderTimeMs).toBeCloseTo(9870 + 0.9 * 100, 9);
   });
 
   it('holds wall speed while behind when fast is false [wr261204-y2.18]', () => {
     const clock = new RenderClock({ stepMs: STEP_MS });
     clock.advance({ wallMs: 0, serverNowMs: 10_000, deltaMs: 50 }, true);
     const r = clock.advance({ wallMs: 100, serverNowMs: 10_250, deltaMs: 50 }, false);
-    expect(r.renderTimeMs).toBe(9930 + 100);
+    expect(r.renderTimeMs).toBe(9870 + 100);
   });
 
   it('never decreases when the wall clock steps back [wr261204-y2.18]', () => {
     const clock = new RenderClock({ stepMs: STEP_MS });
     clock.advance({ wallMs: 0, serverNowMs: 10_000, deltaMs: 50 }, true);
     expect(clock.advance({ wallMs: -50, serverNowMs: 9950, deltaMs: 50 }, true).renderTimeMs).toBe(
-      9930,
+      9870,
     );
   });
 
@@ -329,7 +329,7 @@ describe('renderTarget and RenderClock: the render time', () => {
             );
             const t = prev.renderTimeMs;
             const target = next.targetMs;
-            expect(target).toBeCloseTo(wall + offset - delta - 20, 6);
+            expect(target).toBeCloseTo(wall + offset - delta - 80, 6);
             expect(next.renderTimeMs).toBeGreaterThanOrEqual(t);
             if (target - (t + dw) > 200) {
               expect(next.renderTimeMs).toBe(target);
@@ -2823,17 +2823,17 @@ const LATE_STEP_INPUTS: readonly WatcherInput[] = [
 ];
 
 describe('the watcher values: the flat buffer and the compression', () => {
-  it('WATCHER_VALUES is frozen at a 20 ms buffer and compression 0.9 [wr261204-y12.1]', () => {
-    expect(WATCHER_VALUES).toEqual({ bufferMs: 20, compress: 0.9 });
+  it('WATCHER_VALUES is frozen at an 80 ms buffer and compression 0.9 [wr261204-y12.1] [wr261204-y14.1]', () => {
+    expect(WATCHER_VALUES).toEqual({ bufferMs: 80, compress: 0.9 });
     expect(Object.isFrozen(WATCHER_VALUES)).toBe(true);
   });
 
-  it('watcherValues applies its overrides to WATCHER_VALUES [wr261204-y12.1]', () => {
-    expect(watcherValues()).toEqual({ bufferMs: 20, compress: 0.9 });
+  it('watcherValues applies its overrides to WATCHER_VALUES [wr261204-y12.1] [wr261204-y14.1]', () => {
+    expect(watcherValues()).toEqual({ bufferMs: 80, compress: 0.9 });
     expect(watcherValues({ bufferMs: 40 })).toEqual({ bufferMs: 40, compress: 0.9 });
-    expect(watcherValues({ compress: 1 })).toEqual({ bufferMs: 20, compress: 1 });
+    expect(watcherValues({ compress: 1 })).toEqual({ bufferMs: 80, compress: 1 });
     expect(watcherValues({ bufferMs: 0, compress: 0.5 })).toEqual({ bufferMs: 0, compress: 0.5 });
-    expect(WATCHER_VALUES).toEqual({ bufferMs: 20, compress: 0.9 });
+    expect(WATCHER_VALUES).toEqual({ bufferMs: 80, compress: 0.9 });
   });
 
   it('watcherValues refuses a buffer that is negative or not finite and a compression outside (0, 1] with a RangeError [wr261204-y12.1]', () => {
@@ -2855,14 +2855,14 @@ describe('the watcher values: the flat buffer and the compression', () => {
     const ahead = new RenderClock({ stepMs: STEP_MS, compress: 0.8 });
     ahead.advance({ wallMs: 0, serverNowMs: 10_000, deltaMs: 50 }, true);
     const a = ahead.advance({ wallMs: 100, serverNowMs: 10_100, deltaMs: 150 }, true);
-    expect(a.targetMs).toBe(9930);
-    expect(a.renderTimeMs).toBeCloseTo(9930 + 0.8 * 100, 9);
+    expect(a.targetMs).toBe(9870);
+    expect(a.renderTimeMs).toBeCloseTo(9870 + 0.8 * 100, 9);
 
     const behind = new RenderClock({ stepMs: STEP_MS, compress: 0.8 });
     behind.advance({ wallMs: 0, serverNowMs: 10_000, deltaMs: 50 }, true);
     const b = behind.advance({ wallMs: 100, serverNowMs: 10_300, deltaMs: 50 }, true);
-    expect(b.targetMs).toBe(10_230);
-    expect(b.renderTimeMs).toBeCloseTo(9930 + 100 / 0.8, 9);
+    expect(b.targetMs).toBe(10_170);
+    expect(b.renderTimeMs).toBeCloseTo(9870 + 100 / 0.8, 9);
   });
 
   it('a RenderClock with compress 1 runs at wall time ahead and behind, and fast false holds wall speed at 0.8 [wr261204-y12.1]', () => {
@@ -2870,19 +2870,19 @@ describe('the watcher values: the flat buffer and the compression', () => {
     ahead.advance({ wallMs: 0, serverNowMs: 10_000, deltaMs: 50 }, true);
     expect(
       ahead.advance({ wallMs: 100, serverNowMs: 10_100, deltaMs: 150 }, true).renderTimeMs,
-    ).toBeCloseTo(9930 + 100, 9);
+    ).toBeCloseTo(9870 + 100, 9);
 
     const behind = new RenderClock({ stepMs: STEP_MS, compress: 1 });
     behind.advance({ wallMs: 0, serverNowMs: 10_000, deltaMs: 50 }, true);
     expect(
       behind.advance({ wallMs: 100, serverNowMs: 10_300, deltaMs: 50 }, true).renderTimeMs,
-    ).toBeCloseTo(9930 + 100, 9);
+    ).toBeCloseTo(9870 + 100, 9);
 
     const held = new RenderClock({ stepMs: STEP_MS, compress: 0.8 });
     held.advance({ wallMs: 0, serverNowMs: 10_000, deltaMs: 50 }, true);
     expect(
       held.advance({ wallMs: 100, serverNowMs: 10_300, deltaMs: 50 }, false).renderTimeMs,
-    ).toBeCloseTo(9930 + 100, 9);
+    ).toBeCloseTo(9870 + 100, 9);
   });
 
   it('a RemoteWatcher with compress 0.8 draws a late step over 160 ms [wr261204-y12.1]', () => {
@@ -2924,8 +2924,8 @@ describe('the watcher values: the flat buffer and the compression', () => {
       },
     ];
     const slow = replay({ ...OPTS, compress: 0.8 }, inputs);
-    expect(last(slow).why.renderTimeMs).toBeCloseTo(9930 + 0.8 * 100, 9);
-    expect(last(replay(OPTS, inputs)).why.renderTimeMs).toBeCloseTo(9930 + 0.9 * 100, 9);
+    expect(last(slow).why.renderTimeMs).toBeCloseTo(9870 + 0.8 * 100, 9);
+    expect(last(replay(OPTS, inputs)).why.renderTimeMs).toBeCloseTo(9870 + 0.9 * 100, 9);
   });
 
   it('replay hands compress to its watcher: a late step over 200 ms at 1, 160 ms at 0.8, 180 ms without [wr261204-y12.1]', () => {

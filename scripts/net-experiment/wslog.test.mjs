@@ -1070,6 +1070,7 @@ const MOVE_KINDS = [
   'StopLock',
   'StopWarp',
   'StopEncounter',
+  'Leave',
 ];
 const DIRECTION_NAMES = ['North', 'South', 'East', 'West'];
 
@@ -1100,7 +1101,7 @@ test('decodeMoveEvent reads every field of a move_event row the SDK wrote [wr261
   });
 });
 
-test('decodeMoveEvent names the eight kinds in MoveEventKind order [wr261204-z1c.1]', () => {
+test('decodeMoveEvent names the nine kinds in MoveEventKind order [wr261204-z1c.1] [wr261204-y14]', () => {
   for (const [i, name] of MOVE_KINDS.entries()) {
     const row = moveRow({ kind: { tag: name } });
     assert.equal(row[KIND_AT], i, `the SDK's tag for ${name}`);
@@ -1121,13 +1122,54 @@ test('decodeMoveEvent names the four directions in Direction order for dir and p
   }
 });
 
-test('decodeMoveEvent reads a kind tag of 7 and throws on a kind tag of 8 [wr261204-z1c.1]', () => {
-  const row = moveRow({ kind: { tag: 'StopEncounter' } });
-  assert.equal(row[KIND_AT], 7);
-  assert.equal(wslog.decodeMoveEvent(row).kind, 'StopEncounter');
+test('decodeMoveEvent reads a kind tag of 8 and throws on a kind tag of 9 naming the tag [wr261204-z1c.1] [wr261204-y14]', () => {
+  const row = moveRow({ kind: { tag: 'Leave' } });
+  assert.equal(row[KIND_AT], 8);
+  assert.equal(wslog.decodeMoveEvent(row).kind, 'Leave');
   const bad = Uint8Array.from(row);
-  bad[KIND_AT] = 8;
-  assert.throws(() => wslog.decodeMoveEvent(bad));
+  bad[KIND_AT] = 9;
+  assert.throws(() => wslog.decodeMoveEvent(bad), { message: 'a move event kind tag of 9' });
+});
+
+test('decodeMoveEvent reads every column of a Leave row like any kind [wr261204-y14]', () => {
+  const over = {
+    entityId: 9007199254740993n,
+    zoneId: 4000000000,
+    seq: 4294967301n,
+    kind: { tag: 'Leave' },
+    dir: { tag: 'South' },
+    fromX: -7,
+    fromY: 2147483647,
+    fromSlotMs: 1765000000777n,
+    prevDir: { tag: 'East' },
+    acceptedAtMs: 1765000000801n,
+  };
+  assert.deepEqual(wslog.decodeMoveEvent(moveRow(over)), {
+    entity_id: '9007199254740993',
+    zone_id: 4000000000,
+    seq: '4294967301',
+    kind: 'Leave',
+    dir: 'South',
+    from_x: -7,
+    from_y: 2147483647,
+    from_slot_ms: 1765000000777,
+    prev_dir: 'East',
+    accepted_at_ms: 1765000000801,
+  });
+});
+
+test('moveEvents gives a Leave of another entity between a Move and a StopReleased in order [wr261204-y14]', () => {
+  const move = { seq: 41n, kind: { tag: 'Move' } };
+  const leave = { entityId: 8n, seq: 3n, kind: { tag: 'Leave' }, fromX: 9, fromY: 1 };
+  const stop = { seq: 42n, kind: { tag: 'StopReleased' }, fromX: 5 };
+  const msgs = decodeServerFrame(
+    sdkFrame(txMessage([eventRows('move_event', [moveRow(move), moveRow(leave), moveRow(stop)])])),
+  );
+  assert.deepEqual(wslog.moveEvents(msgs, 640), [
+    { ...decodedMove(move), recv_ms: 640 },
+    { ...decodedMove(leave), recv_ms: 640 },
+    { ...decodedMove(stop), recv_ms: 640 },
+  ]);
 });
 
 test('decodeMoveEvent reads a direction tag of 3 and throws on 4 in dir or prev_dir [wr261204-z1c.1]', () => {

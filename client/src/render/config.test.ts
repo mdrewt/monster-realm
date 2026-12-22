@@ -1,4 +1,4 @@
-// render/config — the remote watcher flag. Each test imports the module fresh (after
+// render/config — the remote watcher flag and the flat buffer. Each test imports the module fresh (after
 // resetModules) so a module-scope constant is the one its own import computed.
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -93,5 +93,13 @@ describe('remote watcher flag', () => {
     vi.stubEnv('VITE_MR_REMOTE_WATCHER', 'off');
     const { REMOTE_WATCHER } = await loadConfig();
     expect(REMOTE_WATCHER).toBe('off');
+  });
+});
+
+describe('the flat buffer', () => {
+  it('INTERP_FLAT_BUFFER_MS is 80 [wr261204-y14.1]', async () => {
+    // The one buffer both renderers read: the watcher's default and the adaptive delay's.
+    const { INTERP_FLAT_BUFFER_MS } = await loadConfig();
+    expect(INTERP_FLAT_BUFFER_MS).toBe(80);
   });
 });
