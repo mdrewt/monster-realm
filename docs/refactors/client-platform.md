@@ -99,7 +99,7 @@ about a shell comes from its documentation unless it says "unverified"; none was
 |---|---|---|---|---|
 | shell document | `readShellDocument` in `client/src/net/shellDocument.ts`, called once by `client/src/shell/config.ts` | the classic script `/shell-config.js` sets the page global | the preload sets it with `contextBridge.exposeInMainWorld` (measured, `docs/local-play.md` section 2) | an initialization script sets it before the document is parsed (documented; set by one in the overlay probe, its order against the page's scripts not checked: `docs/local-play.md` section 2) |
 | build configuration | the build, no port: `import.meta.env` and the two build globals are fixed when the bundle is built, and one bundle serves every host | the build's values | the same bundle, so the same values | the same bundle, so the same values |
-| device storage | `StorageLike` in `client/src/input/bindingStore.ts`, resolved by `browserStorage` | `window.localStorage` | same web API; the shell registers its page scheme as standard so Web Storage is enabled | same web API; persistence across launches under `tauri://localhost` is unverified |
+| device storage | `StorageLike` in `client/src/input/bindingStore.ts`, resolved by `browserStorage` | `window.localStorage` | same web API; the shell registers its page scheme as standard so Web Storage is enabled | same web API; persistence across launches under the app's scheme is unverified |
 | credential storage | `TokenStorageHost` (`client/src/net/authToken.ts`), `ClaimCodeHost` (`client/src/net/claimCode.ts`) | `sessionStorage` and `localStorage` of `globalThis`, by target kind | same web API | same web API |
 | sign-in navigation | `OidcHost` in `client/src/net/oidc.ts`; the credential port of 1.4 replaces it under a shell | `location.assign` to the issuer, the return leg read from `location` and cleaned with `history.replaceState` | nothing: the shell refuses navigation off its origin and hands a credential instead (1.4) | nothing: the same |
 | hand-off | `client/src/platform/handoff.ts`: `openExternal`, `saveFile` | `window.open(url, '_blank', 'noopener')`; a blob URL on a hidden `<a download>` | the bridge's `openExternal` (the system browser or the Steam overlay's store page) and `saveFile` (a save dialog, then a write); where the shell supplies neither, `window.open` and the blob download run and its own handlers decide (`setWindowOpenHandler`, `will-download`) | the bridge's `openExternal` (the opener plugin or the overlay) and `saveFile` (a save dialog, then a write); a blob download is reported to fail under WKWebView, so `saveFile` is required there |
@@ -114,7 +114,7 @@ about a shell comes from its documentation unless it says "unverified"; none was
 | error capture | `main.ts` registers the DOM events; no port | `error`, `unhandledrejection` on `window` | same web API | same web API |
 | frame clock | `main.ts` (`main`); no port | `requestAnimationFrame` | same web API | same web API |
 | debug hooks | `main.ts`, no port: the four hooks are assigned only in a development build | properties of `window` | same web API | same web API |
-| network and page policy | the SDK, the exporter, Pixi and the wasm loader, which open their own connections; no port | the page's origin and the configured addresses, with no content security policy | the app protocol serves the bundle, its art and the wasm module; the shell's content security policy must name the world's server in `connect-src` and allow wasm compilation, the `style` attributes of `index.html` and, while a download uses one, `blob:` addresses (unverified against a strict policy) | the same, through Tauri's protocol and its content security policy |
+| network and page policy | the SDK, the exporter, Pixi and the wasm loader, which open their own connections; no port | the page's origin and the configured addresses, with no content security policy | the app protocol serves the bundle, its art and the wasm module; the shell's content security policy names the world's server in `connect-src` and allows `'unsafe-eval'` (the SDK's serializers, Pixi and wasm compilation), the `style` attributes of `index.html` and `blob:` workers (measured in Chromium, `docs/local-play.md` section 2) | the same bundle and the same policy, sent by a scheme handler of the shell's own: Tauri's built-in asset protocol is not used, and its configured policy covers that protocol only (`docs/refactors/desktop-shells.md` section 4); unmeasured in a webview that is not Chromium |
 | rendering | `WorldRenderer` in `client/src/render/world.ts`, through Pixi; no port | the browser's WebGL or WebGPU | Chromium's; of the switch combinations tried on Windows, the Steam overlay worked only with both `--in-process-gpu` and `--disable-direct-composition`, which `electronEnableSteamOverlay()` sets (`docs/local-play.md` section 2) | the webview's: a WebKit build drew the client with WebGL2 and no `navigator.gpu` (`docs/local-play.md` section 2) |
 
 ### 1.4 Ports with no call site today
@@ -225,8 +225,9 @@ this per verb, for example a bridge for the file save and its own handler for li
 - How a Tauri initialization script reaches `invoke` without turning on `withGlobalTauri`, which
   exposes the whole Tauri API to the page.
 - Whether a pad under Steam Input reaches a webview's Gamepad API.
-- Whether the page loads under a strict content security policy: wasm compilation, the `style`
-  attributes of `index.html` and `blob:` addresses each need an allowance.
+- Whether the page loads under a content security policy in a webview that is not Chromium, and
+  whether a `blob:` download passes one. (What the page needs from a policy in Chromium is
+  measured: `docs/local-play.md` section 2.)
 
 The shell slices measure these; none changes an extraction below.
 
