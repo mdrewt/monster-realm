@@ -1,4 +1,4 @@
-// net/hostAccess.test.ts — the four stateless host helpers, and the storage keys the three
+// net/hostAccess.test.ts — the five stateless host helpers, and the storage keys the three
 // callers (authToken, claimCode, oidc) derive through them.
 //
 // PURE NODE UNIT TEST: every host is a plain object, class instance or Proxy built here. No DOM,

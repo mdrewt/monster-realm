@@ -1588,8 +1588,9 @@ describe('forgetDeviceTokens: removes every reconnect token an earlier build lef
       getItem: () => 'tok-OLD',
       removeItem: () => {},
     };
-    for (const [k, v] of Object.entries(overrides)) {
-      Object.defineProperty(area, k, Object.getOwnPropertyDescriptor(overrides, k) ?? { value: v });
+    // Copy descriptors, not values, so a throwing getter is not invoked while building the fixture.
+    for (const k of Object.keys(overrides)) {
+      Object.defineProperty(area, k, Object.getOwnPropertyDescriptor(overrides, k)!);
     }
     return { localStorage: area };
   };

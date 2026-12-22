@@ -1,4 +1,4 @@
-// net/hostAccess.ts — four stateless helpers for reaching an injected browser host.
+// net/hostAccess.ts — five stateless helpers for reaching an injected browser host.
 //
 // authToken.ts, claimCode.ts and oidc.ts each take the host as a parameter (never an ambient
 // global) and each fails in its own direction: an anonymous connect, no claim code, a transient
@@ -29,6 +29,37 @@ export function storageMethod(
     return typeof fn === 'function'
       ? (fn as (...args: string[]) => unknown).bind(storage)
       : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Every key the host's storage `area` holds, read through the area's `length` and `key(i)` alone,
+ * so a caller can list the area without being handed a way to read a value. A `key(i)` answer
+ * that is not a string is skipped. `undefined` when the host or the area is missing or the wrong
+ * shape, `length` is not a non-negative whole number, or any read throws: then no partial list.
+ */
+export function storageKeys(
+  host: object | undefined,
+  area: 'sessionStorage' | 'localStorage',
+): string[] | undefined {
+  try {
+    const storage = (host as Partial<Record<typeof area, unknown>> | undefined)?.[area] as
+      | Record<string, unknown>
+      | undefined
+      | null;
+    if (typeof storage !== 'object' || storage === null) return undefined;
+    const key = storage.key;
+    if (typeof key !== 'function') return undefined;
+    const length = storage.length;
+    if (typeof length !== 'number' || !Number.isInteger(length) || length < 0) return undefined;
+    const keys: string[] = [];
+    for (let i = 0; i < length; i += 1) {
+      const k: unknown = (key as (i: number) => unknown).call(storage, i);
+      if (typeof k === 'string') keys.push(k);
+    }
+    return keys;
   } catch {
     return undefined;
   }
