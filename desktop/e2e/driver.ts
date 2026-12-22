@@ -1,0 +1,45 @@
+// The interface the desktop end-to-end spec is written against. One driver per shell implements
+// it; the spec reads nothing a driver does not give here, so no driver's extra reach leaks into
+// a check.
+
+import { electronDriver } from './electronDriver';
+
+/** A window by the page it holds: the launcher (`mr-shell://app/…`) or the game (`mr://app/…`). */
+export type WindowKind = 'launcher' | 'game';
+
+export interface ShellWindow {
+  /** Evaluate a JavaScript expression (it may be a promise) in the page and answer its value
+   *  through JSON (`undefined` becomes `null`). Rejects when the expression throws or the window
+   *  is gone. */
+  evaluate<T>(expression: string): Promise<T>;
+  /** Press one key in the window, by its `KeyboardEvent.key` name. */
+  press(key: string): Promise<void>;
+  /** Type text into the focused element. */
+  type(text: string): Promise<void>;
+}
+
+export interface ShellApp {
+  /** The open window of `kind`, waiting up to `timeoutMs` (default 30000) for it to exist and
+   *  finish loading. */
+  window(kind: WindowKind, timeoutMs?: number): Promise<ShellWindow>;
+  /** How many windows of `kind` are open now. */
+  count(kind: WindowKind): Promise<number>;
+  /** Directories a download could land in. */
+  readonly downloadDirs: readonly string[];
+  /** Resolves when the app's process has exited by itself within `timeoutMs`; rejects otherwise. */
+  exited(timeoutMs: number): Promise<void>;
+  /** Quit the app; nothing when it already exited. */
+  close(): Promise<void>;
+}
+
+export interface ShellDriver {
+  /** Start the app over `userDataDir`. */
+  start(userDataDir: string): Promise<ShellApp>;
+}
+
+/** The driver of the shell under test, named by `MR_SHELL` (default `electron`). */
+export function shellDriver(): ShellDriver {
+  const shell = process.env.MR_SHELL ?? 'electron';
+  if (shell === 'electron') return electronDriver();
+  throw new Error(`no desktop e2e driver for the shell ${JSON.stringify(shell)}`);
+}

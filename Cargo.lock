@@ -1189,6 +1189,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "shell-core"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "shell-core-wasm"
+version = "0.1.0"
+dependencies = [
+ "shell-core",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "shlex"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -3,7 +3,15 @@
 # the structural half of feature-isolation (the feature-isolation eval is the proof).
 [workspace]
 resolver = "2"
-members = ["game-core", "client-wasm", "server-module", "sim-harness", "evals/release-overflow-teeth"]
+members = [
+    "game-core",
+    "client-wasm",
+    "server-module",
+    "sim-harness",
+    "evals/release-overflow-teeth",
+    "desktop/shell-core",
+    "desktop/shell-core-wasm",
+]
 
 [workspace.package]
 version = "0.1.0"

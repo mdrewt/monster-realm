@@ -1,0 +1,90 @@
+// The windows' options and the refusals every window and the session carry. The Electron objects
+// are taken structurally, so these run against fakes.
+
+import { isOwnUrl } from './origin';
+
+/** The process argument that carries the shell document to the game window's preload. */
+export const SHELL_DOC_ARG = '--mr-shell-doc=';
+
+type WindowOptions = { webPreferences: Record<string, unknown> } & Record<string, unknown>;
+
+function windowOptions(preload: string, title: string, extra: Record<string, unknown>): WindowOptions {
+  return {
+    width: 1280,
+    height: 720,
+    useContentSize: true,
+    title,
+    backgroundColor: '#000000',
+    webPreferences: {
+      preload,
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false,
+      webSecurity: true,
+      webviewTag: false,
+      devTools: false,
+      ...extra,
+    },
+  };
+}
+
+/** The game window: hardened, with the world's document handed to its preload as one argument
+ *  (percent-encoded, so no character of an address is read as a switch or splits the argument). */
+export function gameWindowOptions(preload: string, documentJson: string): WindowOptions {
+  return windowOptions(preload, 'Monster Realm', {
+    additionalArguments: [SHELL_DOC_ARG + encodeURIComponent(documentJson)],
+  });
+}
+
+/** The launcher window: hardened the same way; it is handed no document. */
+export function launcherWindowOptions(preload: string): WindowOptions {
+  return windowOptions(preload, 'Monster Realm', {});
+}
+
+export interface HardenableContents {
+  // biome-ignore lint/suspicious/noExplicitAny: Electron's listeners differ per event.
+  on(event: string, listener: (...args: any[]) => void): unknown;
+  setWindowOpenHandler(handler: (details: unknown) => { action: 'deny' }): void;
+  setWebRTCIPHandlingPolicy(policy: string): void;
+}
+
+interface Preventable {
+  preventDefault(): void;
+}
+
+/**
+ * Refuse, for one window's contents on `scheme`: a navigation or redirect of any frame to an
+ * address that is not the window's own, every new window, every attached webview, and a page's
+ * attempt to keep its window from closing. WebRTC is kept from sending UDP around a proxy.
+ */
+export function hardenContents(contents: HardenableContents, scheme: string): void {
+  const stayHome = (event: Preventable & { readonly url?: string }, url?: string): void => {
+    if (!isOwnUrl(event.url ?? url ?? '', scheme)) event.preventDefault();
+  };
+  contents.on('will-navigate', stayHome);
+  contents.on('will-redirect', stayHome);
+  contents.on('will-frame-navigate', stayHome);
+  contents.on('will-attach-webview', (event: Preventable) => event.preventDefault());
+  // Preventing this event is what lets the window close over a page's `beforeunload`.
+  contents.on('will-prevent-unload', (event: Preventable) => event.preventDefault());
+  contents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  contents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp');
+}
+
+export interface HardenableSession {
+  setPermissionRequestHandler(
+    handler: (contents: unknown, permission: string, callback: (granted: boolean) => void) => void,
+  ): void;
+  setPermissionCheckHandler(handler: (...args: unknown[]) => boolean): void;
+  setDevicePermissionHandler(handler: (...args: unknown[]) => boolean): void;
+  on(event: 'will-download', listener: (event: Preventable) => void): unknown;
+}
+
+/** Refuse every permission request and check, every device, and every download: a file the
+ *  client makes is saved through the bridge's `saveFile` alone. */
+export function hardenSession(session: HardenableSession): void {
+  session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+  session.setPermissionCheckHandler(() => false);
+  session.setDevicePermissionHandler(() => false);
+  session.on('will-download', (event) => event.preventDefault());
+}
