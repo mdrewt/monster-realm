@@ -11,7 +11,7 @@ import * as fc from 'fast-check';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AUTH_KIND_KEY_PREFIX, authKindStorageKey, createAuthTokenGate } from './authToken';
 import { CLAIM_CODE_KEY_PREFIX, claimCode, claimCodeStorageKey } from './claimCode';
-import { drawRandomBytes, storageMethod, targetKey, toLowerHex } from './hostAccess';
+import { drawRandomBytes, storageKeys, storageMethod, targetKey, toLowerHex } from './hostAccess';
 import { createOidcClient, OIDC_FLOW_KEY_PREFIX, oidcFlowStorageKey } from './oidc';
 
 // ---------------------------------------------------------------------------
@@ -339,6 +339,169 @@ describe('storageMethod: a missing or wrong-shaped host, area or method answers 
       'localStorage.setItem',
       'crypto.getRandomValues',
     ]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// storageKeys
+// ---------------------------------------------------------------------------
+
+/** A storage listing its keys through `length` and `key(i)`; every member depends on `this`
+ *  being the instance and records its use, so an unbound `key` call throws. */
+class KeyedStorage {
+  readonly #keys: readonly unknown[];
+  readonly #calls: string[] = [];
+
+  constructor(keys: readonly unknown[]) {
+    this.#keys = keys;
+  }
+
+  get calls(): readonly string[] {
+    return this.#calls;
+  }
+
+  get length(): number {
+    return this.#keys.length;
+  }
+
+  key(i: number): unknown {
+    this.#calls.push(`key(${i})`);
+    return this.#keys[i] ?? null;
+  }
+
+  getItem(key: string): string | null {
+    this.#calls.push(`getItem(${key})`);
+    return 'value';
+  }
+
+  setItem(key: string): void {
+    this.#calls.push(`setItem(${key})`);
+  }
+
+  removeItem(key: string): void {
+    this.#calls.push(`removeItem(${key})`);
+  }
+}
+
+const LISTED_KEYS = ['mr.authToken.v1|a|b', 'mr.authKind.v1|a|b', 'unrelated'] as const;
+
+function sorted(keys: readonly string[] | undefined): string[] | undefined {
+  return keys === undefined ? undefined : [...keys].sort();
+}
+
+describe('storageKeys: every key of the host storage area, listed through length and key(i)', () => {
+  for (const asked of AREAS) {
+    const other = asked === 'sessionStorage' ? 'localStorage' : 'sessionStorage';
+    it(`lists every key of a well-formed ${asked}, reading ${asked} once and never ${other} [rb-169 C2.1]`, () => {
+      const reads = { sessionStorage: 0, localStorage: 0 };
+      const areas = {
+        sessionStorage: new KeyedStorage(['session-only']),
+        localStorage: new KeyedStorage(['local-only']),
+      };
+      areas[asked] = new KeyedStorage(LISTED_KEYS);
+      const host = {
+        get sessionStorage(): unknown {
+          reads.sessionStorage += 1;
+          return areas.sessionStorage;
+        },
+        get localStorage(): unknown {
+          reads.localStorage += 1;
+          return areas.localStorage;
+        },
+      };
+      expect(sorted(storageKeys(host, asked))).toEqual([...LISTED_KEYS].sort());
+      expect(reads[asked]).toBe(1);
+      expect(reads[other]).toBe(0);
+    });
+  }
+
+  it('never calls getItem, setItem or removeItem on the area [rb-169 C2.1]', () => {
+    const area = new KeyedStorage(LISTED_KEYS);
+    expect(sorted(storageKeys({ localStorage: area }, 'localStorage'))).toEqual(
+      [...LISTED_KEYS].sort(),
+    );
+    expect(area.calls.filter((c) => !c.startsWith('key('))).toEqual([]);
+    expect(area.calls.length, 'calibration: key(i) was called once per key').toBe(
+      LISTED_KEYS.length,
+    );
+  });
+
+  it('an empty area lists no keys, not undefined [rb-169 C2.1]', () => {
+    expect(storageKeys({ localStorage: new KeyedStorage([]) }, 'localStorage')).toEqual([]);
+  });
+
+  it('skips a key(i) answer that is not a string [rb-169 C2.1]', () => {
+    const area = new KeyedStorage(['first', null, 7, undefined, { k: 1 }, 'last']);
+    expect(sorted(storageKeys({ localStorage: area }, 'localStorage'))).toEqual(['first', 'last']);
+  });
+
+  it('answers a fresh array each call: changing one answer leaves the next unchanged [rb-169 C2.1]', () => {
+    const host = { localStorage: new KeyedStorage(LISTED_KEYS) };
+    const first = storageKeys(host, 'localStorage');
+    first?.splice(0);
+    expect(sorted(storageKeys(host, 'localStorage'))).toEqual([...LISTED_KEYS].sort());
+  });
+});
+
+describe('storageKeys: a missing, wrong-shaped or throwing host or area answers undefined', () => {
+  it('positive control: a plain object area with length and key lists its keys [rb-169 C2.1]', () => {
+    const keys = ['a', 'b'];
+    const area = { length: 2, key: (i: number) => keys[i] ?? null };
+    expect(sorted(storageKeys({ localStorage: area }, 'localStorage'))).toEqual(['a', 'b']);
+  });
+
+  const undefinedCases: ReadonlyArray<{
+    readonly what: string;
+    readonly host: object | undefined;
+  }> = [
+    { what: 'an undefined host', host: undefined },
+    { what: 'an empty host', host: {} },
+    { what: 'a null area', host: { localStorage: null } },
+    { what: 'a string area', host: { localStorage: 'storage' } },
+    {
+      what: 'an area getter that throws',
+      host: {
+        get localStorage(): unknown {
+          return blocked();
+        },
+      },
+    },
+    { what: 'an area without key', host: { localStorage: { length: 1 } } },
+    { what: 'a key that is not a function', host: { localStorage: { length: 1, key: 'k' } } },
+    {
+      what: 'a length getter that throws',
+      host: {
+        localStorage: {
+          get length(): number {
+            return blocked();
+          },
+          key: () => 'k',
+        },
+      },
+    },
+    {
+      what: 'a length that is not a number',
+      host: { localStorage: { length: '1', key: () => 'k' } },
+    },
+    { what: 'a negative length', host: { localStorage: { length: -1, key: () => 'k' } } },
+    { what: 'a fractional length', host: { localStorage: { length: 1.5, key: () => 'k' } } },
+    { what: 'a NaN length', host: { localStorage: { length: Number.NaN, key: () => 'k' } } },
+    { what: 'a key(i) that throws', host: { localStorage: { length: 2, key: () => blocked() } } },
+    { what: 'a Proxy area whose get trap throws', host: { localStorage: throwingProxy() } },
+  ];
+  for (const { what, host } of undefinedCases) {
+    it(`${what} answers undefined without throwing [rb-169 C2.1]`, () => {
+      let answer: unknown = 'unset';
+      expect(() => {
+        answer = storageKeys(host, 'localStorage');
+      }).not.toThrow();
+      expect(answer).toBeUndefined();
+    });
+  }
+
+  it('a key(i) that throws only on the last index still answers undefined, not a partial list [rb-169 C2.1]', () => {
+    const area = { length: 3, key: (i: number) => (i === 2 ? blocked() : `k${i}`) };
+    expect(storageKeys({ localStorage: area }, 'localStorage')).toBeUndefined();
   });
 });
 

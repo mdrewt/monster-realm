@@ -20,7 +20,7 @@ import { describe, expect, it } from 'vitest';
 import {
   AUTH_REJECT_SUPPRESS_THRESHOLD,
   createAuthTokenGate,
-  forgetDeviceToken,
+  forgetDeviceTokens,
   isStoredCredentialRejected,
   type TokenPersistence,
   type TokenStorageHost,
@@ -1437,17 +1437,28 @@ describe('tokenPersistenceFor: the storage area for the reconnect token, by targ
   });
 });
 
-/** A recording storage area that also offers `removeItem`. */
+/** A recording storage area that also offers `removeItem`, and lists its keys through `length`
+ *  and `key(i)` in insertion order. */
 class FakeRemovableStorage {
   private readonly store = new Map<string, string>();
   readonly removed: string[] = [];
   writes = 0;
+  reads = 0;
 
   constructor(entries: ReadonlyArray<readonly [string, string]> = []) {
     for (const [k, v] of entries) this.store.set(k, v);
   }
 
+  get length(): number {
+    return this.store.size;
+  }
+
+  key(i: number): string | null {
+    return [...this.store.keys()][i] ?? null;
+  }
+
   getItem(key: string): string | null {
+    this.reads += 1;
     return this.store.get(key) ?? null;
   }
 
@@ -1466,36 +1477,55 @@ class FakeRemovableStorage {
   }
 }
 
-describe('forgetDeviceToken: removes a token an earlier build left on the device', () => {
-  /** Another target's token key: same uri, another db. */
-  const OTHER_DB_KEY = `mr.authToken.v1|${encodeURIComponent(DEVICE_URI)}|${encodeURIComponent('other-db')}`;
-  /** Another target's token key: another uri, same db. */
-  const OTHER_URI_KEY = `mr.authToken.v1|${encodeURIComponent('ws://127.0.0.1:3001')}|${encodeURIComponent(DEVICE_DB)}`;
+/** A removable storage whose first `removeItem` call throws (and records the key it refused);
+ *  later calls remove as usual. */
+class FirstRemoveThrowsStorage extends FakeRemovableStorage {
+  refused: string[] = [];
 
-  it('removes exactly this target`s mr.authToken.v1 key from localStorage and nothing else [lpw-24.6]', () => {
+  override removeItem(key: string): void {
+    if (this.refused.length === 0) {
+      this.refused.push(key);
+      throw new Error('SecurityError');
+    }
+    super.removeItem(key);
+  }
+}
+
+describe('forgetDeviceTokens: removes every reconnect token an earlier build left on the device', () => {
+  /** Another target's token key: same uri, another db. */
+  const OTHER_DB_KEY = tokenKeyFor(DEVICE_URI, 'other-db');
+  /** Another target's token key: another uri, same db. */
+  const OTHER_URI_KEY = tokenKeyFor('ws://127.0.0.1:3001', DEVICE_DB);
+  /** Keys that share text with the token prefix but do not begin with `mr.authToken.v1|`. */
+  const DECOYS: ReadonlyArray<readonly [string, string]> = [
+    ['mr.authToken.v1', 'bare-prefix'],
+    ['mr.authToken.v1x|a|b', 'longer-prefix'],
+    ['xmr.authToken.v1|a|b', 'prefix-inside'],
+    ['mr.claimCode.v1|x', 'claim'],
+    ['unrelated', 'other-app'],
+  ];
+
+  it('removes from localStorage every mr.authToken.v1| key and no other key, reading no token and never touching sessionStorage [rb-169 C2.1]', () => {
     const markerKey = authKindStorageKey(DEVICE_URI, DEVICE_DB);
     const local = new FakeRemovableStorage([
       [DEVICE_KEY, 'tok-OLD'],
-      [OTHER_DB_KEY, 'tok-OTHER-DB'],
-      [OTHER_URI_KEY, 'tok-OTHER-URI'],
       [markerKey, 'account'],
+      [OTHER_DB_KEY, 'tok-OTHER-DB'],
+      ...DECOYS,
+      [OTHER_URI_KEY, 'tok-OTHER-URI'],
     ]);
     const session = new FakeRemovableStorage([
       [DEVICE_KEY, 'tok-TAB'],
       [markerKey, 'account'],
     ]);
     const { host, reads } = hostWithAreas(session, local);
-    forgetDeviceToken(host, DEVICE_URI, DEVICE_DB);
-    expect(local.removed).toEqual(['mr.authToken.v1|ws%3A%2F%2F127.0.0.1%3A3000%2Fa%7Cb|d%7Cb']);
-    expect(local.contents()).toEqual(
-      new Map([
-        [OTHER_DB_KEY, 'tok-OTHER-DB'],
-        [OTHER_URI_KEY, 'tok-OTHER-URI'],
-        [markerKey, 'account'],
-      ]),
-    );
+    expect(forgetDeviceTokens(host)).toBeUndefined();
+    expect([...local.removed].sort()).toEqual([DEVICE_KEY, OTHER_DB_KEY, OTHER_URI_KEY].sort());
+    expect(local.contents()).toEqual(new Map([[markerKey, 'account'], ...DECOYS]));
+    expect(local.reads, 'zero getItem calls on localStorage').toBe(0);
     expect(local.writes).toBe(0);
     expect(reads.session, 'zero reads of the sessionStorage property').toBe(0);
+    expect(session.reads).toBe(0);
     expect(session.removed).toEqual([]);
     expect(session.writes).toBe(0);
     expect(session.contents()).toEqual(
@@ -1506,39 +1536,112 @@ describe('forgetDeviceToken: removes a token an earlier build left on the device
     );
   });
 
-  it('leaves a device gate for the same target with no token to supply [lpw-24.6]', () => {
-    const local = new FakeRemovableStorage([[DEVICE_KEY, 'tok-OLD']]);
-    const host: TokenStorageHost = { localStorage: local };
-    expect(createAuthTokenGate(DEVICE_URI, DEVICE_DB, host, 'device').tokenForNextAttempt()).toBe(
-      'tok-OLD',
-    );
-    forgetDeviceToken(host, DEVICE_URI, DEVICE_DB);
-    expect(
-      createAuthTokenGate(DEVICE_URI, DEVICE_DB, host, 'device').tokenForNextAttempt(),
-    ).toBeUndefined();
+  it('removes nothing from a localStorage holding no mr.authToken.v1| key [rb-169 C2.1]', () => {
+    const local = new FakeRemovableStorage(DECOYS);
+    forgetDeviceTokens({ localStorage: local });
+    expect(local.removed).toEqual([]);
+    expect(local.contents()).toEqual(new Map(DECOYS));
   });
+
+  it('sweeps localStorage even when reading sessionStorage throws, and never tries it [rb-169 C2.1]', () => {
+    const local = new FakeRemovableStorage([[OTHER_URI_KEY, 'tok-OTHER-URI']]);
+    const { host, attempts } = hostThrowingOn('sessionStorage', local);
+    forgetDeviceTokens(host);
+    expect(local.removed).toEqual([OTHER_URI_KEY]);
+    expect(attempts.n).toBe(0);
+  });
+
+  it('leaves a device gate for any target with no token to supply [rb-169 C2.1]', () => {
+    const local = new FakeRemovableStorage([
+      [DEVICE_KEY, 'tok-OLD'],
+      [OTHER_URI_KEY, 'tok-OTHER-URI'],
+    ]);
+    const host: TokenStorageHost = { localStorage: local };
+    const gateFor = (uri: string, db: string) => createAuthTokenGate(uri, db, host, 'device');
+    expect(gateFor(DEVICE_URI, DEVICE_DB).tokenForNextAttempt()).toBe('tok-OLD');
+    expect(gateFor('ws://127.0.0.1:3001', DEVICE_DB).tokenForNextAttempt()).toBe('tok-OTHER-URI');
+    forgetDeviceTokens(host);
+    expect(gateFor(DEVICE_URI, DEVICE_DB).tokenForNextAttempt()).toBeUndefined();
+    expect(gateFor('ws://127.0.0.1:3001', DEVICE_DB).tokenForNextAttempt()).toBeUndefined();
+  });
+
+  it('when removeItem throws for one key, still removes the other matching keys [rb-169 C2.1]', () => {
+    const local = new FirstRemoveThrowsStorage([
+      [DEVICE_KEY, 'tok-OLD'],
+      ['unrelated', 'other-app'],
+      [OTHER_URI_KEY, 'tok-OTHER-URI'],
+    ]);
+    expect(forgetDeviceTokens({ localStorage: local })).toBeUndefined();
+    expect(local.refused).toHaveLength(1);
+    const [refused] = local.refused;
+    expect([DEVICE_KEY, OTHER_URI_KEY]).toContain(refused);
+    const other = refused === DEVICE_KEY ? OTHER_URI_KEY : DEVICE_KEY;
+    expect(local.removed).toEqual([other]);
+    expect([...local.contents().keys()].sort()).toEqual([refused, 'unrelated'].sort());
+  });
+
+  /** A localStorage that lists one token key, with `overrides` replacing members. */
+  const listingOne = (overrides: Record<string, unknown>) => {
+    const area: Record<string, unknown> = {
+      length: 1,
+      key: (i: number) => (i === 0 ? DEVICE_KEY : null),
+      getItem: () => 'tok-OLD',
+      removeItem: () => {},
+    };
+    for (const [k, v] of Object.entries(overrides)) {
+      Object.defineProperty(area, k, Object.getOwnPropertyDescriptor(overrides, k) ?? { value: v });
+    }
+    return { localStorage: area };
+  };
 
   const BROKEN_HOSTS: ReadonlyArray<readonly [string, () => unknown]> = [
     ['an absent host', () => undefined],
     ['a host with no storage', () => ({})],
     ['a localStorage getter that throws', () => hostThrowingOn('localStorage', undefined).host],
     ['a null localStorage', () => ({ localStorage: null })],
-    ['a localStorage with no removeItem', () => ({ localStorage: { getItem: () => 'tok-OLD' } })],
-    ['a removeItem that is not a function', () => ({ localStorage: { removeItem: 'nope' } })],
+    ['a localStorage with no removeItem', () => listingOne({ removeItem: undefined })],
+    ['a removeItem that is not a function', () => listingOne({ removeItem: 'nope' })],
     [
       'a removeItem that throws',
-      () => ({
-        localStorage: {
+      () =>
+        listingOne({
           removeItem: () => {
             throw new Error('SecurityError');
           },
-        },
+        }),
+    ],
+    ['a localStorage with no key method', () => listingOne({ key: undefined })],
+    [
+      'a key method that throws',
+      () =>
+        listingOne({
+          key: () => {
+            throw new Error('SecurityError');
+          },
+        }),
+    ],
+    [
+      'a length getter that throws',
+      () =>
+        listingOne({
+          get length(): number {
+            throw new Error('SecurityError');
+          },
+        }),
+    ],
+    [
+      'a removeItem that throws on the first key',
+      () => ({
+        localStorage: new FirstRemoveThrowsStorage([
+          [DEVICE_KEY, 'tok-OLD'],
+          [OTHER_URI_KEY, 'tok-OTHER-URI'],
+        ]),
       }),
     ],
   ];
-  it.each(BROKEN_HOSTS)('returns quietly over %s [lpw-24.6]', (_label, makeHost) => {
+  it.each(BROKEN_HOSTS)('returns quietly over %s [rb-169 C2.1]', (_label, makeHost) => {
     const host = makeHost() as TokenStorageHost | undefined;
-    expect(forgetDeviceToken(host, DEVICE_URI, DEVICE_DB)).toBeUndefined();
+    expect(forgetDeviceTokens(host)).toBeUndefined();
   });
 });
 
