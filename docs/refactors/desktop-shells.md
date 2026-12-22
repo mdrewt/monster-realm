@@ -4,8 +4,8 @@ The operator asked for both an Electron app and a Tauri app that host the unchan
 built so that two apps are little more work than one, and for a like-for-like comparison of them
 afterwards (monster-realm#1063, 2026-12-21). This file is the plan they are built to: where the two
 apps and the code they share live, what each shell keeps for itself, how each is driven end to end,
-and which graphics backend and Steam-overlay surface each uses on Windows, Linux and macOS. No
-desktop code exists yet: there is no `desktop/` directory.
+and which graphics backend and Steam-overlay surface each uses on Windows, Linux and macOS. The
+shared core, the launcher and the Electron app are built (`desktop/`); the Tauri app is not.
 
 It stands on the overlay record and the two measurements of `docs/local-play.md` section 2, on the
 host seam and the shell bridge of `docs/refactors/client-platform.md`, and on two decisions in
@@ -87,20 +87,26 @@ so the functions are available before the app is ready.
   of section 4 is the only source of the document. Everything else is `None`, which the shell
   answers with 404. A `..` segment, a percent-encoded one, a backslash, a doubled slash and an
   absolute path are refused because none of them is a name in the list; no path is ever joined to
-  a directory from the request's text. A bundle file whose name is not plain ASCII without spaces
-  could never be requested under "no decoding", so the app's build fails on one (Vite's hashed
-  names are plain).
+  a directory from the request's text. A name `content_type` has no type for is refused too. A
+  bundle file whose name is not plain ASCII without spaces could never be requested under "no
+  decoding", so the app's start fails on one, and on a file with no type (Vite's hashed names are
+  plain).
 - **`content_type(name) -> Option<&str>`.** The type for a served name, from a fixed table of the
   extensions a bundle holds (`html`, `js`, `css`, `wasm`, `png`, `json`, the font types). A name
   outside the table is not served. Every response also carries `X-Content-Type-Options: nosniff`
-  and a `Permissions-Policy` that grants no feature.
-- **`world_origin(uri) -> Result<String, Refusal>`.** The scheme is `ws` or `wss` in any letter
-  case; the host a name or IPv4 address of `[A-Za-z0-9.-]`; the port, when the `:` is there, one to
-  five digits. The answer is
+  and `permissions_policy()`: each powerful feature the client does not use, allowed for no
+  origin. The header has no form that denies everything, and the client reads gamepads, so
+  `gamepad` is not in the list.
+- **`world_origin(uri) -> Result<WorldOrigin, Refusal>`.** The scheme is `ws` or `wss` in any
+  letter case; the host a name of labels in `[A-Za-z0-9-]` that start and end with a letter or
+  digit, or an IPv4 address as four decimal parts; the port, when the `:` is there, a number from
+  1 to 65535 with no leading zero. The answer is
   `scheme://host[:port]` written again from those parts with the scheme and host in lower case and
   the port as typed. The client's resolver accepts more than this: a host holding `;`, `,`, `'` or
   `*`, which the URL parser allows, a name in another script, an empty port, an IPv6 address in
-  brackets. This function refuses those. The origin is written into a policy, where such
+  brackets, and the numeric spellings a URL parser reads as an IPv4 address (`0x7f.1`, `127.1`,
+  `2130706433`), which the client would dial under another text than the policy holds. This
+  function refuses those. Only it makes a `WorldOrigin`, so a policy never holds unchecked text. The origin is written into a policy, where such
   characters end a directive or widen a source, and where a host source has no form for a
   bracketed address (read: the grammar of CSP Level 3; not tried in a webview), so a world at one
   could only be allowed by scheme, which allows every server. A refused origin never becomes a
@@ -110,18 +116,20 @@ so the functions are available before the app is ready.
   for the launcher page. The game page's policy is the least the unchanged client was measured to
   run under (`docs/local-play.md` section 2, load p5):
   `default-src 'none'; script-src 'self' 'unsafe-eval'; style-src 'self'; style-src-attr
-  'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self' <origin>; worker-src blob:;
-  base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'`. `connect-src`
-  names the page's own origin, which the wasm module is fetched from, and the world's server, and
-  nothing else. The launcher page runs no wasm and opens no connection:
+  'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self' <origin> <http origin>;
+  worker-src blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src
+  'none'`. `connect-src` names the page's own origin, which the wasm module is fetched from, and
+  the world's server under both of its schemes, and nothing else: `<http origin>` is the same host
+  and port over `http:` (`https:` for `wss:`), where the SDK exchanges a kept reconnect token
+  before it opens the socket (measured by the Electron app's end-to-end run: without it a relaunch
+  never reconnected). The launcher page runs no wasm and opens no connection:
   `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self';
   connect-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src
-  'none'`. The game page's policy was measured over loopback HTTP in Chromium only. The launcher's
-  is not measured: it is the strict policy under which the client stops (load p2), and the
-  launcher page is written to pass it, with no wasm, no `style` attribute and no worker. If a
-  shell's webview does not match `'self'` to its custom-scheme origin, the functions take the
-  page's origin and write it in `'self'`'s place; the first end-to-end start of each shell
-  decides.
+  'none'`. Under Electron both policies are measured on the app's schemes, where `'self'` matches
+  the custom-scheme origin (`docs/local-play.md` section 2); the launcher page is written to pass
+  its policy, with no wasm, no `style` attribute and no worker. If the Tauri webview does not
+  match `'self'` to its custom-scheme origin, the functions take the page's origin and write it in
+  `'self'`'s place; that shell's first end-to-end start decides.
 - **`private_document(uri, db) -> String`.** The JSON of
   `{"connection":{"uri":…,"db":…,"kind":"private"},"host":"desktop"}`. It takes two strings, so no
   input reaches `kind` and no other field exists to carry one. Later kinds (`local` for a world the
@@ -136,10 +144,12 @@ so the functions are available before the app is ready.
   the crate's allow-list. The list holds the one address the client opens today, the Steam store's
   (`OWNERSHIP_STORE_URL` in `client/src/ui/claimModel.ts`); a test in `desktop/` fails when the
   client's constant is not a member.
-- **`saved_file_refusal(name, mime_type, byte_len) -> Option<Refusal>`.** The name is one path
-  component with no separator and no control character, the type is the one the client writes
-  (`application/json`), and the size is under a cap fixed with its vectors. The shell then shows a
-  save dialog with the name as its suggestion and writes only to the path the player picks.
+- **`saved_file_refusal(name, mime_type, byte_len) -> Option<Refusal>`.** The name is at most 100
+  bytes of `[A-Za-z0-9._-]` that start with a letter or digit and end in `.json`, with a stem that
+  is not a Windows device name, so a page cannot have the dialog suggest a name the system would
+  run; the type is the one the client writes (`application/json`); and the size is at most 32 MiB.
+  The shell then shows a save dialog with the name as its suggestion and writes only to the path
+  the player picks.
 
 `desktop/shell-core/vectors/` holds the inputs and expected answers of every function as JSON:
 request paths against a file list (the `..`, encoded, backslash and absolute cases live here,
@@ -448,20 +458,20 @@ Findings for the work that follows; each is recorded with the plan's notes for t
 
 Each line names who measures it, where a build depends on the answer.
 
-- The Steam overlay over an Electron window that draws through Vulkan (the Electron app's slice,
-  section 6); frame time, CPU and memory under either backend, in either shell (the comparison).
-- Anything on Linux or macOS: a start, the backend, the overlay, a package.
+- The Steam overlay over an Electron window that draws through Vulkan: the two starts of section 6
+  were not run when the Electron app was built (the Windows host was not driven), so the app
+  passes no backend switch and draws through Direct3D 11 there; the comparison runs them. Frame
+  time, CPU and memory under either backend, in either shell (the comparison).
+- Anything on Linux or macOS with a GPU: the backend, the overlay, a package. (The Electron app
+  starts and plays on Linux under a virtual display, drawing in software.)
 - WebView2 with the Vulkan arguments, and the overlay surface beside them (the Tauri app's slice,
   section 6); a transparent Vulkan window surface on any GPU; a WebView2 hosting mode other than
   the windowed one.
-- The launcher page under its policy, and a policy naming a world at an IPv6 address.
-- The policy under an app scheme, in any shell: the game page's was measured over loopback HTTP in
-  Chromium. Each app's first end-to-end start decides whether `'self'` matches its origin
-  (section 3.1). Under WebKit, also whether `worker-src` and `style-src-attr` are honoured as
+- A policy naming a world at an IPv6 address.
+- The policy under the Tauri app's scheme: under Electron both pages run under their policies on
+  `mr://app` and `mr-shell://app` (`docs/local-play.md` section 2). The Tauri app's first
+  end-to-end start decides whether `'self'` matches its origin (section 3.1). Under WebKit, also whether `worker-src` and `style-src-attr` are honoured as
   Chromium honours them: a refused texture worker stalls the boot.
-- Whether the client's page draws its world under the policy: the measurement loaded the bundle
-  with no server to join, and saw the canvas created and the connection attempted. The Electron
-  app's end-to-end run joins a world under it.
 - Under Tauri (the Tauri app's slice, before it builds on any of them): the order of the
   initialization script against the page's scripts; a permission request with no handler; the
   bridge's calls under the policy, and whether the capability needs the window's origin named as

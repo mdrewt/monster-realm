@@ -48,7 +48,10 @@ let creating: string | undefined;
 
 /** A hardened window on `scheme`: its contents are refused every foreign navigation from the
  *  moment they exist. */
-function createWindow(scheme: string, options: ReturnType<typeof gameWindowOptions>): BrowserWindow {
+function createWindow(
+  scheme: string,
+  options: ReturnType<typeof gameWindowOptions>,
+): BrowserWindow {
   creating = scheme;
   try {
     return new BrowserWindow(options);
@@ -167,7 +170,9 @@ function main(): void {
     open: openGame,
   });
   const fromGame = (event: IpcMainInvokeEvent): boolean => senderIs(event, gameWindow, GAME);
-  ipcMain.handle(OPEN_EXTERNAL_CHANNEL, (event, url: unknown) => openExternal(fromGame(event), url));
+  ipcMain.handle(OPEN_EXTERNAL_CHANNEL, (event, url: unknown) =>
+    openExternal(fromGame(event), url),
+  );
   ipcMain.handle(SAVE_FILE_CHANNEL, (event, file: unknown) => saveFile(fromGame(event), file));
   ipcMain.handle(OPEN_WORLD_CHANNEL, (event, value: unknown) =>
     openWorld(senderIs(event, launcherWindow, LAUNCHER), value),

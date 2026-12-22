@@ -20,7 +20,9 @@ import { isOwnUrl } from './origin';
  */
 export function senderIs(
   event: { readonly sender: unknown; readonly senderFrame: { readonly url: string } | null },
-  win: { isDestroyed(): boolean; readonly webContents: { readonly mainFrame: unknown } } | undefined,
+  win:
+    | { isDestroyed(): boolean; readonly webContents: { readonly mainFrame: unknown } }
+    | undefined,
   scheme: string,
 ): boolean {
   return (

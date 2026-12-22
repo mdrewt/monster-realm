@@ -144,7 +144,18 @@ fn uri_text() -> impl Strategy<Value = String> {
     ]
 }
 
-/// The game policy, with the world's origin where the template says ORIGIN.
+/// The world's HTTP origin: the same host and port, ws -> http, wss -> https.
+fn http_origin_of(origin: &str) -> String {
+    if let Some(rest) = origin.strip_prefix("wss://") {
+        format!("https://{rest}")
+    } else if let Some(rest) = origin.strip_prefix("ws://") {
+        format!("http://{rest}")
+    } else {
+        panic!("not a world origin: {origin:?}")
+    }
+}
+
+/// The game policy, with the world's origin and its HTTP origin where the template says ORIGIN.
 const GAME_POLICY_TEMPLATE: &str = "default-src 'none'; script-src 'self' 'unsafe-eval'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self' ORIGIN; worker-src blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'";
 
 fn control_char() -> impl Strategy<Value = char> {
@@ -201,7 +212,7 @@ proptest! {
     #[test]
     fn lpw_11_4_served_file_refuses_escaping_paths((files, path) in site_and_escaping_path()) {
         let names: Vec<&str> = files.iter().map(String::as_str).collect();
-        prop_assert_eq!(served_file(&path, &names), None, "path {path:?}");
+        prop_assert_eq!(served_file(&path, &names), None, "path {:?}", path);
     }
 
     /// shell-config.js is never served, wherever it is listed.
@@ -211,7 +222,7 @@ proptest! {
         prop_assert_eq!(served_file("/shell-config.js", &names), None);
     }
 
-    /// Every accepted origin is canonical, accepted again unchanged, and is the policy's only connect-src.
+    /// Every accepted origin is canonical, accepted again unchanged, and with its HTTP origin is the policy's only connect-src.
     #[test]
     fn lpw_11_3_world_origin_is_canonical_and_alone_in_connect_src(uri in uri_text()) {
         if let Ok(origin) = world_origin(&uri) {
@@ -220,11 +231,12 @@ proptest! {
             let again = world_origin(text).map(|o| o.as_str().to_owned()).map_err(|r| r.reason());
             prop_assert_eq!(again, Ok(text.to_owned()));
             let policy = content_security_policy(&origin);
-            let expected_connect = format!("connect-src 'self' {text}");
+            let http_origin = http_origin_of(text);
+            let expected_connect = format!("connect-src 'self' {text} {http_origin}");
             let connect: Vec<&str> = policy.split("; ").filter(|d| d.starts_with("connect-src")).collect();
             prop_assert_eq!(connect, vec![expected_connect.as_str()]);
             prop_assert_eq!(policy.matches(';').count(), GAME_POLICY_TEMPLATE.matches(';').count());
-            prop_assert_eq!(policy, GAME_POLICY_TEMPLATE.replace("ORIGIN", text));
+            prop_assert_eq!(policy, GAME_POLICY_TEMPLATE.replace("ORIGIN", &format!("{text} {http_origin}")));
         }
     }
 

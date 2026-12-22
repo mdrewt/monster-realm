@@ -13,8 +13,8 @@ env:
   # builds keep full debuginfo.
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
 jobs:
-  # The five jobs below run every recipe of the justfile `ci:` recipe between them, one recipe
-  # per step, grouped by toolchain. Each job has its own checkout, and each Rust job its own
+  # Five of the jobs below (`rust`, `eval`, `client`, `account-service`, `observability`) run every
+  # recipe of the justfile `ci:` recipe between them, one recipe per step, grouped by toolchain. Each job has its own checkout, and each Rust job its own
   # rust-cache prefix, so the two writers of client-wasm/pkg (`just eval`: nodejs target,
   # `just wasm`: bundler target) never share a directory. Jobs that need the pkg build it
   # themselves: a client test requires it to be newer than the checked-out sources.
@@ -128,6 +128,40 @@ jobs:
       # The packages the running service loads; the lock file fixes their versions.
       - name: SCA (npm audit, runtime dependencies)
         run: cd account-service && npm audit --omit=dev --audit-level=high
+
+  # The desktop shell (desktop/, its own lock file). `just lint` and `just test` in the `rust` job
+  # cover its sources and its rules crate; this job runs its unit tests against the wasm build of
+  # that crate, then the end-to-end spec through the Electron driver, against a loopback
+  # SpacetimeDB the spec's setup starts and stops.
+  desktop:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6 # v6
+      - uses: dtolnay/rust-toolchain@stable # stable
+        with: { targets: wasm32-unknown-unknown }
+      - uses: Swatinem/rust-cache@v2 # v2
+        with: { prefix-key: v1-desktop }
+      - uses: actions/setup-node@v7 # v7
+        with:
+          node-version: '24.22.3'
+          cache: npm
+          cache-dependency-path: |
+            client/package-lock.json
+            desktop/package-lock.json
+      - uses: ./.github/actions/tools
+        with: { wasm: true }
+      # The desktop tests import client modules, and the apps serve the client's production build.
+      - run: just setup
+      - run: just desktop-test
+      # The packages the running app loads; the lock file fixes their versions.
+      - name: SCA (npm audit, runtime dependencies)
+        run: cd desktop && npm audit --omit=dev --audit-level=high
+      # The window under test is sandboxed, and Chromium's sandbox needs unprivileged user
+      # namespaces, which this image's AppArmor profile restricts. Allowing them keeps the spec on
+      # the window a player gets; `--no-sandbox` would test another one.
+      - name: Allow unprivileged user namespaces (Chromium's sandbox)
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: just desktop-e2e electron
 
   observability:
     runs-on: ubuntu-latest

@@ -39,6 +39,11 @@ function worldOrigin(uri: string): string {
   return match[0].toLowerCase();
 }
 
+/** The world's HTTP origin: the same host and port, ws -> http, wss -> https. */
+function worldHttpOrigin(uri: string): string {
+  return worldOrigin(uri).replace(/^ws/, 'http');
+}
+
 /** An identity as lowercase hex without a `0x`. */
 function bareHex(identity: string): string {
   const lower = identity.trim().toLowerCase();
@@ -339,7 +344,7 @@ test("[lpw-11.3] the game page is served under the world's policy and sees only 
         .split(';')
         .map((d) => d.trim())
         .filter((d) => d.startsWith('connect-src'));
-      expect(connect).toEqual([`connect-src 'self' ${worldOrigin(uri)}`]);
+      expect(connect).toEqual([`connect-src 'self' ${worldOrigin(uri)} ${worldHttpOrigin(uri)}`]);
       expect(headers.nosniff).toBe('nosniff');
       expect((headers.pp ?? '').split(',').map((p) => p.trim())).toContain('camera=()');
 
@@ -377,8 +382,10 @@ test("[lpw-11.3] the game page is served under the world's policy and sees only 
 
       const offWorld = await game.evaluate<string>(`(async () => {
         globalThis.__mrE2eViolations = [];
+        globalThis.__mrE2eBlocked = [];
         document.addEventListener('securitypolicyviolation', (e) => {
           globalThis.__mrE2eViolations.push(e.effectiveDirective);
+          globalThis.__mrE2eBlocked.push({ directive: e.effectiveDirective, uri: e.blockedURI });
         });
         try {
           await fetch('http://127.0.0.1:1/');
@@ -394,6 +401,28 @@ test("[lpw-11.3] the game page is served under the world's policy and sees only 
           timeout: 5_000,
         })
         .toContain('connect-src');
+
+      // The SDK's token request goes to the world's HTTP origin: connect-src must admit it.
+      const httpOrigin = worldHttpOrigin(uri);
+      await game.evaluate<string>(`(async () => {
+        try {
+          await fetch(${JSON.stringify(`${httpOrigin}/v1/ping`)}, { signal: AbortSignal.timeout(5000) });
+          return 'resolved';
+        } catch {
+          return 'rejected';
+        }
+      })()`);
+      await holdFor(HOLD_MS, async (read) => {
+        const blocked = await game.evaluate<{ directive: string; uri: string }[]>(
+          'globalThis.__mrE2eBlocked',
+        );
+        expect(
+          blocked.filter(
+            (b) => b.directive === 'connect-src' && b.uri.toLowerCase().startsWith(httpOrigin),
+          ),
+          `policy: read ${read + 1}, the world's HTTP origin was blocked by connect-src`,
+        ).toEqual([]);
+      });
     });
   } finally {
     rmSync(dir, { recursive: true, force: true });

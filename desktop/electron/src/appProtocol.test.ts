@@ -110,7 +110,7 @@ describe('answerRequest headers', () => {
       .split(';')
       .map((d) => d.trim())
       .filter((d) => d.startsWith('connect-src'));
-    expect(connect).toEqual(["connect-src 'self' ws://127.0.0.1:3000"]);
+    expect(connect).toEqual(["connect-src 'self' ws://127.0.0.1:3000 http://127.0.0.1:3000"]);
   });
 
   it('[lpw-11.3] a site with no policy answers 404 under the launcher policy', () => {

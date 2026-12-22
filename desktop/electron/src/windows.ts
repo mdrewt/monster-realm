@@ -8,7 +8,11 @@ export const SHELL_DOC_ARG = '--mr-shell-doc=';
 
 type WindowOptions = { webPreferences: Record<string, unknown> } & Record<string, unknown>;
 
-function windowOptions(preload: string, title: string, extra: Record<string, unknown>): WindowOptions {
+function windowOptions(
+  preload: string,
+  title: string,
+  extra: Record<string, unknown>,
+): WindowOptions {
   return {
     width: 1280,
     height: 720,

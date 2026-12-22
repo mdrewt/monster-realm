@@ -2635,7 +2635,8 @@ access).
 sandboxed, context-isolated window exposes the shell document as a read-only `__MR_SHELL_CONFIG__` before
 the page's first script runs. The shell starts the bundled server as a child of Electron's main process
 and stops it when the app quits. Steamworks calls stay in the main process, which calls `steamworks.js`'s
-`electronEnableSteamOverlay()` before the app is ready. No desktop shell is built yet.
+`electronEnableSteamOverlay()` before the app is ready. The Electron app is `desktop/electron`; it does not
+start a server yet.
 
 **Why.** The shell must not fork the client, and the engine it renders in decides whether the e2e suite's
 coverage carries over. Electron ships Chromium, the only engine family the suite runs; Tauri renders in
@@ -2659,6 +2660,55 @@ does not rule Tauri out. A like-for-like comparison of the two shells that also 
 reverse this entry; the shell is Electron until one does.
 
 The judge's scores, the measurements and their conditions: `docs/local-play.md` section 2.
+
+## A desktop shell's rules are one Rust crate; Electron's main process runs it as wasm
+
+**Decision.** Every rule a desktop shell enforces in its own process is a pure function of
+`desktop/shell-core`: which request a scheme answers and with what type, the response headers, the
+world's origin for the policy, the shell document for a typed address, and the checks behind the
+bridge's `openExternal` and `saveFile`. The Tauri app links the crate. Electron's main process loads
+its wasm build (`desktop/shell-core-wasm`, `wasm-pack --target nodejs`). `desktop/shell-core/vectors/`
+states each function's expected answers, and both builds are tested against those files. Whether an
+address is acceptable at all stays the client's `resolveConnectionConfig`, which the launcher page and
+Electron's main process import.
+
+**Why.** Two shells are built and compared (the operator, monster-realm#1063), and one of them has no
+JavaScript in its own process. A rule written in TypeScript for Electron and again in Rust for Tauri
+is two rules: the path a scheme serves, the text that goes into a policy and the name a save may
+carry are each a place where the second copy drifts and the drift is a hole. A crate both shells run
+leaves each shell its windows, its bridge adapter, its process wiring and its Steamworks binding, and
+nothing that decides. A judge scored this layout first of four from one dossier
+(`docs/refactors/desktop-shells.md`, section 7).
+
+**Rules out.** A check written in a shell's own language beside the crate's; a rule in a page (the
+launcher or the game) that the shell's process then trusts; a policy built from text that did not
+come through `world_origin`; copying the resolver into Rust. A shell's own part may refuse more (a
+request for another host on its scheme, a call from a frame that is not its window's) and decides
+nothing the crate decides. If the comparison keeps Electron and the crate is ported to TypeScript, the
+vectors are the port's oracle. A packaged Electron app that cannot load wasm in its main process
+would reverse this entry; no packaged start exists yet.
+
+## The game page's policy allows `'unsafe-eval'`, and names the world's server over `ws` and `http`
+
+**Decision.** A desktop shell serves the game page with `script-src 'self' 'unsafe-eval'`. Its
+`connect-src` holds the page's own origin and the world's server under both schemes the client
+reaches it by: the WebSocket origin, and the same host and port over `http:` (`https:` for `wss:`).
+Nothing else is in that directive, and the launcher page's policy allows neither.
+
+**Why.** The pinned SpacetimeDB SDK writes its row serializers as text and compiles them with
+`Function(...)`: without `'unsafe-eval'` the connection fails, whatever the renderer does (measured,
+`docs/local-play.md` section 2). The same SDK exchanges a kept reconnect token at
+`/v1/identity/websocket-token` over HTTP before it opens the socket, and Chromium does not let a
+`ws:` source stand for `http:`: under a policy naming the WebSocket origin alone, a relaunch never
+reconnected (measured by the desktop e2e). The page's own origin is there because the prediction
+wasm module is fetched from it.
+
+**Rules out.** Dropping `'unsafe-eval'` while the client uses this SDK; a scheme-only or wildcard
+source in `connect-src`; reading the policy as the guard against injected script. What keeps foreign
+script out of the game origin is that none loads (`script-src 'self'`, no inline script) and the
+client's text discipline; the policy does not stop evaluation of text a script already running there
+builds. An SDK that compiles nothing at run time removes the first allowance; one that sends the
+token on the socket removes the second source.
 
 ## The client reaches its host through ports cut where a second host needs one; a shell supplies them through one page global
 
