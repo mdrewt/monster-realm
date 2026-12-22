@@ -4167,7 +4167,8 @@ The checks not met:
   is covered by unit tests and by no row of this night ("Not measured");
   `client/e2e/remote-door.spec.ts` covers a door crossing seen by a watcher that holds only the
   zone left.
-- The watcher's values are the A/B night's. No candidate value was run.
+- The watcher's values are the A/B night's. No candidate value was run on a night; candidates
+  are scored offline ("The replay and the candidate values").
 
 ## The replay and the candidate values
 
@@ -4264,7 +4265,7 @@ The A/B night's W2:
 ### What the scores say
 
 - **A smaller buffer and a smaller `compress` are refused on both nights**, each on several
-  figures: with no buffer the c250 link's recoils rise by about four tenths.
+  figures: with no buffer the c250 link's recoils rise by three to five tenths.
 - **A buffer of 40 or 60 ms is refused on both nights** on one figure, the uneven links'
   `excess_stand` at 60 Hz (by 0.002 to 0.013 a walk), while cutting the c250 link's recoils by
   more than half. The refusal takes any rise, the replay's own error there included.
@@ -4282,8 +4283,8 @@ The A/B night's W2:
   to close a gap with and closes one only by the jump taken when the target is more than a step
   ahead; a replay starts a clock at each walk's first frame, so it does not show what such a
   gap grows to over minutes. And the compressed-move count is of straight moves drawn in at
-  most 0.9 of a step, so at 0.95 and 1 it counts none whatever is drawn: that tier's figure is
-  no gain there.
+  most 0.9 of a step, so at 0.95 and 1 it counts only the moves a frame's sampling shortens,
+  whatever is drawn: that tier's figure is no gain there.
 
 The client draws with the values the nights ran, 20 ms and 0.9 (`WATCHER_VALUES`). The buffer the
 replay ranks first, 100 ms, is a later remote start on every link for fewer walk-backs on the

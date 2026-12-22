@@ -62,8 +62,14 @@ function parseArgs(argv) {
 const jsonl = (file) =>
   readFileSync(file, 'utf8')
     .split('\n')
-    .filter((l) => l !== '')
-    .map((l) => JSON.parse(l));
+    .flatMap((l, i) => {
+      if (l === '') return [];
+      try {
+        return [JSON.parse(l)];
+      } catch (e) {
+        throw new Error(`${file} line ${i + 1}: ${e.message}`);
+      }
+    });
 
 const isWalk = (row) => (l) =>
   l.walk_k === row.walk_k && l.attempt === row.attempt && l.warmup === row.warmup;
@@ -94,7 +100,12 @@ async function main() {
   if (arm === null && arms.length > 1) {
     throw new Error(`${dir} holds the arms ${arms.join(', ')}: name one, as <run-dir>:<arm>`);
   }
-  if (arm === null) [arm = null] = arms;
+  if (arm === null) arm = arms[0] ?? null;
+  else if (!arms.includes(arm)) {
+    throw new Error(
+      `${dir} holds no arm ${arm} (its arms: ${arms.map((a) => a ?? 'none').join(', ')})`,
+    );
+  }
   const rows = nightRows(all, arm).filter((r) => args.cells === null || args.cells.test(r.cell));
 
   const client = await loadClient();
@@ -153,21 +164,24 @@ async function main() {
     }
   }
 
+  if (walks.replayed === 0) {
+    throw new Error(`${dir}: no walk replayed (${rows.length} rows of the night matched)`);
+  }
   const night = poolScores(placedRows);
   const truth = poolScores(recorded);
+  const recordedAt = (s) => truth.find((t) => t.pool === s.pool && t.rate_hz === s.rate_hz);
   // What a figure must differ by to count: how far the replay at the night's values is from the
   // recorded figure of the same pool and rate.
-  const noise = night.map((s, i) => ({
-    pool: s.pool,
-    rate_hz: s.rate_hz,
-    n: s.n,
-    ...Object.fromEntries(
-      FIGURES.map((f) => [
-        f,
-        s[f] === null || truth[i][f] === null ? null : Math.abs(s[f] - truth[i][f]),
-      ]),
-    ),
-  }));
+  const noise = night.map((s) => {
+    const t = recordedAt(s);
+    const gap = (f) => (s[f] === null || t[f] === null ? null : Math.abs(s[f] - t[f]));
+    return {
+      pool: s.pool,
+      rate_hz: s.rate_hz,
+      n: s.n,
+      ...Object.fromEntries(FIGURES.map((f) => [f, gap(f)])),
+    };
+  });
   const scored = tried.map((c) => ({ name: c.name, values: c.values, scores: poolScores(c.rows) }));
   const result = {
     run_id: basename(dir),
@@ -222,7 +236,7 @@ function print(r, placed) {
       `fidelity, events ${placed ? 'placed' : 'at their model time'} (recorded>replayed, ! outside tolerance)`,
       r.fidelity,
     ],
-    ['fidelity, events at their model time', r.fidelity_model],
+    ...(placed ? [['fidelity, events at their model time', r.fidelity_model]] : []),
   ]) {
     out(`${title}: ${cells.filter((e) => e.ok).length} of ${cells.length} cells inside`);
     for (const e of cells) out(cellRow(e));
@@ -237,8 +251,13 @@ function print(r, placed) {
     `  ${name.padEnd(26)} ${s.pool.padEnd(6)} ${s.rate_hz} Hz n ${String(s.n).padStart(4)}  ` +
     FIGURES.map((f) => `${f} ${fmt(s[f], f === 'first_px_ms' ? 1 : 3)}`).join('  ');
   out('scores by pool and rate (recorded, the replay at the night values, each candidate):');
-  for (const [i, s] of r.night.entries()) {
-    out(scoreRow('recorded', r.recorded[i]));
+  for (const s of r.night) {
+    out(
+      scoreRow(
+        'recorded',
+        r.recorded.find((t) => t.pool === s.pool && t.rate_hz === s.rate_hz),
+      ),
+    );
     out(scoreRow('night', s));
     for (const c of r.candidates) {
       const own = c.scores.find((o) => o.pool === s.pool && o.rate_hz === s.rate_hz);

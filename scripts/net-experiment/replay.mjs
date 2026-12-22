@@ -89,7 +89,8 @@ export function frameIntervalMs(rateHz) {
   return (1000 / 60) * (60 / rateHz);
 }
 
-/** A link's one-way delay range in ms. */
+/** A link's one-way delay range in ms (the links of links.mjs, which loads the browser's link
+ *  code and is not imported here). */
 export function linkRange(link) {
   const range = LINK_RANGES[link];
   if (range === undefined) throw new Error(`no link ${link}`);
@@ -198,12 +199,16 @@ export function walkFeed({ line, changes, link, frameMs }) {
   const [lo, hi] = linkRange(link);
   const drawn = lo !== hi;
   const path = line.tiles;
+  if (line.fired.length === 0) {
+    return { walker: undefined, rows: [], events: [], problems: ['no key fired'] };
+  }
   const key0 = line.fired[0].t;
   const counts = new Map();
   for (const c of changes) if (c.recv >= key0) counts.set(c.id, (counts.get(c.id) ?? 0) + 1);
   const walker = [...counts].sort((a, b) => b[1] - a[1])[0]?.[0];
   const mine = changes.filter((c) => c.id === walker);
   const problems = listProblems(line);
+  if (walker === undefined) problems.push('no change of a character from the first key on');
 
   // The rows: each one's place on the path, the slot of each step and of each turn, the facing.
   let facing = line.walk.startFacing;
@@ -316,7 +321,7 @@ export function walkFeed({ line, changes, link, frameMs }) {
       event: {
         entityId: BigInt(walker),
         zoneId: mine[0].zone,
-        seq: BigInt(listed[events.length].text),
+        seq: BigInt(listed[next].text),
         kind,
         dir,
         prevDir,
@@ -354,6 +359,7 @@ export function walkFeed({ line, changes, link, frameMs }) {
     const slot = before.reduce((m, c) => Math.max(m, c.slot), Number.NEGATIVE_INFINITY);
     const accept = Number.isFinite(slot) ? slot : key0 - TURN_MS;
     push('Turn', cur, from ?? cur, path[0], accept, accept, accept, accept);
+    for (const r of rows) if (r.t < events[0].model) r.facing = from ?? cur;
   }
 
   for (const [fi, f] of line.fired.entries()) {
@@ -444,6 +450,7 @@ function draw({ line, feed, values, client, zone }) {
     ...line.framesB.map((f) => ({ t: f[0], order: 2, frame: f })),
   ].sort((a, b) => a.t - b.t || a.order - b.order);
   const frames = [];
+  let undrawn = 0;
   for (const item of items) {
     if (item.row !== undefined) {
       const c = item.row.change;
@@ -484,6 +491,9 @@ function draw({ line, feed, values, client, zone }) {
       });
       const entity = entities.find((e) => String(e.entityId) === feed.walker);
       const why = entity === undefined ? undefined : client.whyRemote(entity);
+      // B records a frame only when it draws the walker: a frame the replay does not draw it at
+      // keeps B's position and is counted.
+      if (entity === undefined) undrawn += 1;
       frames.push([
         t,
         entity?.x ?? x,
@@ -495,7 +505,7 @@ function draw({ line, feed, values, client, zone }) {
       ]);
     }
   }
-  return frames;
+  return { frames, undrawn };
 }
 
 /** The squared distance, and the largest on either axis, between drawn frames and B's recorded. */
@@ -531,8 +541,10 @@ export function rebuildWalk({
     return { feed, problems: feed.problems, placed: [], errTiles: null };
   const events = feed.events.map((e) => ({ ...e }));
   const placedFeed = { ...feed, events };
-  const drawn = () =>
-    distance(line, draw({ line, feed: placedFeed, values: nightValues, client, zone }));
+  const drawn = () => {
+    const { frames, undrawn } = draw({ line, feed: placedFeed, values: nightValues, client, zone });
+    return { ...distance(line, frames), undrawn };
+  };
   let best = drawn();
   if (place) {
     for (let pass = 0; pass < 2; pass += 1) {
@@ -557,7 +569,8 @@ export function rebuildWalk({
   }
   return {
     feed: placedFeed,
-    problems: [],
+    problems:
+      best.undrawn === 0 ? [] : [`the walker is not drawn at ${best.undrawn} of B's frames`],
     placed: events.map((e, k) => ({
       seq: line.events[k].seq,
       kind: e.event.kind,
@@ -568,10 +581,11 @@ export function rebuildWalk({
   };
 }
 
-/** One walk drawn from `feed` at `values`: B's frames, and `row` re-scored from them. */
+/** One walk drawn from `feed` at `values`: B's frames, `row` re-scored from them, and how many of
+ *  the frames the walker was not drawn at (they keep B's recorded position). */
 export function replayWalk({ row, line, feed, values, client, zone }) {
-  const frames = draw({ line, feed, values, client, zone });
-  return { row: rescoreRow(row, { ...line, framesB: frames }), frames };
+  const { frames, undrawn } = draw({ line, feed, values, client, zone });
+  return { row: rescoreRow(row, { ...line, framesB: frames }), frames, undrawn };
 }
 
 /** The five measures of a set of rows: the record's per-walk measures and the overshoot share. */
@@ -651,8 +665,8 @@ export function poolScores(rows) {
 
 /**
  * Candidates ranked against the night's values by ruling M11. A candidate with any tier-1 figure
- * above the night's is refused and ranks after the rest; `noise` is what a figure must differ by to
- * count as better or worse.
+ * above the night's, or with none where the night has one, is refused and ranks after the rest;
+ * `noise` is what a figure must differ by to count as better or worse.
  */
 export function rankCandidates(night, candidates, noise) {
   const at = (scores, s) => scores.find((o) => o.pool === s.pool && o.rate_hz === s.rate_hz);
@@ -667,8 +681,9 @@ export function rankCandidates(night, candidates, noise) {
           for (const measure of measures) {
             const base = s[measure];
             const value = own?.[measure] ?? null;
-            if (base === null || base === undefined || value === null) continue;
-            if (tier === 0 && value > base + ROUNDING) {
+            if (base === null || base === undefined) continue;
+            const known = Number.isFinite(value);
+            if (tier === 0 && (!known || value > base + ROUNDING)) {
               refused.push({
                 pool: s.pool,
                 rate_hz: s.rate_hz,
@@ -677,6 +692,7 @@ export function rankCandidates(night, candidates, noise) {
                 candidate: value,
               });
             }
+            if (!known) continue;
             const margin = at(noise, s)?.[measure] ?? 0;
             if (value < base - margin - ROUNDING) better[tier] += 1;
             else if (value > base + margin + ROUNDING) worse[tier] += 1;

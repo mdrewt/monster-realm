@@ -60,12 +60,13 @@ export const WATCHER_VALUES: WatcherValues = Object.freeze({
 /** `WATCHER_VALUES` with `over` applied. A buffer below 0 or not finite, or a `compress` outside
  *  (0, 1], is a RangeError. */
 export function watcherValues(over: Partial<WatcherValues> = {}): WatcherValues {
-  const values = { ...WATCHER_VALUES, ...over };
-  if (!Number.isFinite(values.bufferMs) || values.bufferMs < 0)
-    throw new RangeError(`bufferMs ${values.bufferMs}: a finite number of ms, 0 or more`);
-  if (!(values.compress > 0 && values.compress <= 1))
-    throw new RangeError(`compress ${values.compress}: above 0, at most 1`);
-  return values;
+  const bufferMs = over.bufferMs ?? WATCHER_VALUES.bufferMs;
+  const compress = over.compress ?? WATCHER_VALUES.compress;
+  if (!Number.isFinite(bufferMs) || bufferMs < 0)
+    throw new RangeError(`bufferMs ${bufferMs}: a finite number of ms, 0 or more`);
+  if (!Number.isFinite(compress) || compress <= 0 || compress > 1)
+    throw new RangeError(`compress ${compress}: a number above 0, at most 1`);
+  return { bufferMs, compress };
 }
 /** Implied tiles drawn past the newest known move. The watcher draws exactly one implied step:
  *  its schedule, its confirmation and its withdrawal are written for one tile. */

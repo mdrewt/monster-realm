@@ -1087,8 +1087,8 @@ values.
 **Its values.** The watcher draws with a 20 ms flat buffer and `compress` 0.9 (`WATCHER_VALUES`:
 the share of its duration a late move is drawn over, and the bounds of the render clock's rate).
 A candidate value is scored by replaying a recorded night through the watcher (`just net-replay`)
-and ranked by ruling M11; one worse than the night's values on walk-backs or excess stand-stills
-in any pool of links is refused. On both recorded nights a buffer of 80 to 160 ms is not refused
+and ranked by ruling M11; one above the night's values on walk-backs or excess stand-stills in any
+pool of links, by any amount, is refused. On both recorded nights a buffer of 80 to 160 ms is not refused
 and 40 and 60 ms are; 100 ms is the first of them on the confirmation night: the c250
 link's recoils fall to about a third or less and its overshoot share to half or less, for a
 remote that starts about 79 ms later on every link. The values stay as the nights ran them: the later start is the operator's to rule on, and a

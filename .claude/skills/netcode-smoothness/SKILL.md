@@ -44,7 +44,7 @@ description: Working on client prediction, reconciliation, movement, or renderin
    a remote on receipt of a zone change (the store keeps a departed character's feed for
    this). Its values are `WATCHER_VALUES` (a 20 ms flat buffer, `compress` 0.9): change one
    only on `just net-replay`'s ranking of the candidate on a recorded night (walk-backs and
-   excess stand-stills first; worse in any pool is refused) and a night on the build after
+   excess stand-stills first; above the night's in any pool, by any amount, is refused) and a night on the build after
    it. `docs/DECISIONS.md`, "The watcher".
 4. **Divergence blowups ← unbounded prediction.** The predictor refuses enqueues past
    `MOVE_QUEUE_CAP` and backs off at 16 unacknowledged ops. A long frame gap reports
