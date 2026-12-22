@@ -149,16 +149,17 @@ browser adapter as its default.
   before the client module runs, by the hook that sets the shell document (an Electron preload,
   a Tauri initialization script), and holds only functions, one per port verb the shell
   overrides. It is an own property of the page global that the page cannot write or
-  reconfigure, as the shell document is. The client reads it once, the way `readShellDocument`
-  reads the shell document; a verb the bridge does not hold runs the browser code. Both shells
-  implement the same bridge, so one bundle runs in a tab, in Electron and in Tauri. Proposed name:
-  `__MR_SHELL_HOST__`, read by `readShellHost` beside the ports.
-- **The bridge reader is not part of this refactor.** A page global the client honours is new
-  behaviour a caller can observe, so it is a feature: the first slice that has a shell to supply
-  a function builds it (the Electron shell slice for `openExternal` and `saveFile`, the Steam
-  sign-in slice for the credential).
-  Until then `handoff.ts` holds one implementation per verb and the browser build behaves as it
-  does today. The personal-data export and the bug bundle both save through `saveFile`.
+  reconfigure, as the shell document is. The client reads it at each call, the property once, the
+  way `readShellDocument` reads the shell document; a verb the bridge does not hold runs the
+  browser code. Both shells implement the same bridge, so one bundle runs in a tab, in Electron
+  and in Tauri. Its name is `__MR_SHELL_HOST__`, read by `readShellHost` beside the ports.
+- **The bridge reader is `platform/shellHost.ts`.** A page global the client honours is behaviour
+  a caller can observe, so it is a feature of the first shell that supplies a function (the
+  Electron app, for `openExternal` and `saveFile`), not a part of this refactor; the Steam sign-in
+  adds the credential. `readShellHost` returns the verbs the bridge holds as own functions, and
+  `handoff.ts` calls one where it is held and its browser code where it is not, so a browser tab
+  behaves as before. Under a bridge `saveFile`'s `onBlocked` runs after the shell has answered.
+  The personal-data export and the bug bundle both save through `saveFile`.
 - **Rules for any shell's bridge.** A bridge function validates in the shell's own process and
   trusts nothing the page sends: `openExternal` takes only an address on the shell's allow-list;
   `saveFile` writes only where the player picks in a dialog. `saveFile` is given the personal-data
@@ -218,8 +219,9 @@ this per verb, for example a bridge for the file save and its own handler for li
   is minimised, hidden or loses the focus. (On Windows the Steam overlay opening fires none of them
   in Electron; in Tauri's WebView2, measured only with the overlay surface the probe adds, it fires
   `blur` alone, with `focus` when it closes: `docs/local-play.md` section 2.)
-- Whether a blob download and `window.open` behave in Electron and in each Tauri webview when the
-  shell handles them; whether Web Storage persists across launches under Tauri's origin.
+- Whether a blob download and `window.open` behave in each Tauri webview when the shell handles
+  them; whether Web Storage persists across launches under Tauri's origin. (In Electron both are
+  refused and Web Storage persists: `docs/local-play.md` section 2.)
 - How a Tauri initialization script reaches `invoke` without turning on `withGlobalTauri`, which
   exposes the whole Tauri API to the page.
 - Whether a pad under Steam Input reaches a webview's Gamepad API.

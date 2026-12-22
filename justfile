@@ -144,6 +144,67 @@ account-typecheck: account-install
 account-test: account-install
     cd account-service && npm test
 
+# ---- desktop shell (desktop/, its own lock file; docs/refactors/desktop-shells.md) ----
+# `just lint` lints the package with the rest of the tree, and `just test` runs the tests of the
+# rules crate (desktop/shell-core) with the workspace's.
+
+# Install the package's dependencies when they are absent or older than its lock file, without
+# running any dependency's install script, then fetch the Electron binary the lock file names when
+# it is absent (the one install script the app needs, run by name). A node_modules that is a
+# symlink is left alone.
+desktop-install:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cd desktop
+    if [ -L node_modules ]; then exit 0; fi
+    if [ ! -f node_modules/.package-lock.json ] || [ package-lock.json -nt node_modules/.package-lock.json ]; then
+        npm ci --ignore-scripts
+    fi
+    if [ ! -f node_modules/electron/path.txt ]; then
+        node node_modules/electron/install.js
+    fi
+
+# The wasm build of the shells' rules, for Node: Electron's main process and the desktop tests
+# load it from desktop/shell-core-wasm/pkg (gitignored).
+desktop-wasm:
+    wasm-pack build desktop/shell-core-wasm --target nodejs
+
+# Typecheck everything TypeScript under desktop/, then run its unit tests, which run the rules
+# crate's vectors against the wasm build. `args` go to vitest. The tests import client modules, so
+# client/node_modules must be installed (`just setup`).
+desktop-test *args: desktop-install desktop-wasm
+    cd desktop && npm run typecheck
+    cd desktop && npx vitest run {{args}}
+
+# Build what a desktop app serves and runs: the client's production bundle (with no shell
+# document: the shell supplies it), the launcher page, and the Electron app's main process and
+# preloads.
+desktop-build: wasm desktop-install desktop-wasm
+    cd client && npm run build
+    cd desktop && npm run build
+
+# The desktop end-to-end spec through one shell's driver (`electron`), against a loopback
+# SpacetimeDB the spec's setup starts on a free port with its own data directory and stops again;
+# it needs the `spacetime` CLI and nothing running. `args` go to Playwright. On Linux with no
+# display it runs under `xvfb-run`. The window under test is sandboxed: where the kernel refuses
+# unprivileged user namespaces (Ubuntu 24.04's AppArmor default) Electron exits at start, and
+# `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0` allows them.
+desktop-e2e shell *args: desktop-build
+    #!/usr/bin/env bash
+    set -euo pipefail
+    shell={{quote(shell)}}
+    case "$shell" in
+        electron) ;;
+        *) echo "desktop-e2e: no driver for the shell '$shell': give electron" >&2; exit 64 ;;
+    esac
+    cd desktop
+    run=(npx playwright test {{args}})
+    if [ "$(uname -s)" = Linux ] && [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; then
+        command -v xvfb-run >/dev/null 2>&1 || { echo "desktop-e2e: no display and no xvfb-run on PATH" >&2; exit 1; }
+        run=(xvfb-run -a "${run[@]}")
+    fi
+    MR_SHELL="$shell" "${run[@]}"
+
 # Upstream config validators in the digest-pinned images; --require-docker makes a missing
 # docker a failure instead of a skip.
 observability-validate:

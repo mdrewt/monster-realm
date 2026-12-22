@@ -1,0 +1,280 @@
+//! Properties of the shell's rules over generated input.
+
+use proptest::prelude::*;
+use serde::Deserialize;
+use shell_core::{
+    content_security_policy, content_type, private_document, saved_file_refusal, served_file,
+    world_origin, SAVED_FILE_MAX_BYTES,
+};
+
+/// The private document, read strictly: an unknown or doubled key fails to parse.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Document {
+    connection: Connection,
+    host: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Connection {
+    uri: String,
+    db: String,
+    kind: String,
+}
+
+/// Text that tries to break out of a JSON string or a script element.
+const HOSTILE_PIECES: &[&str] = &[
+    "\"",
+    "\\",
+    "</script>",
+    "\u{2028}",
+    "\u{2029}",
+    "\0",
+    "\",\"kind\":\"official",
+    "\"},\"host\":\"web",
+    "\n",
+    "{",
+    "}",
+    "é",
+    "\u{1F600}",
+];
+
+fn document_text() -> BoxedStrategy<String> {
+    prop_oneof![
+        any::<String>(),
+        prop::collection::vec(
+            prop_oneof![
+                prop::sample::select(HOSTILE_PIECES).prop_map(|p| p.to_owned()),
+                any::<String>(),
+            ],
+            0..6,
+        )
+        .prop_map(|parts| parts.concat()),
+    ]
+    .boxed()
+}
+
+/// Plain bundle names, some without a content type, always with index.html and shell-config.js.
+fn plain_files() -> impl Strategy<Value = Vec<String>> {
+    prop::collection::vec(
+        r"[a-z0-9]{1,8}(/[a-z0-9]{1,8}){0,2}\.(html|js|css|json|wasm|png|woff2|woff|ttf|map|svg)",
+        0..6,
+    )
+    .prop_map(|mut files| {
+        files.push("index.html".to_owned());
+        files.push("shell-config.js".to_owned());
+        files
+    })
+    .prop_shuffle()
+}
+
+/// Paths that are listed names, near misses of them, or anything at all.
+fn site_and_path() -> impl Strategy<Value = (Vec<String>, String)> {
+    plain_files().prop_flat_map(|files| {
+        let path = prop_oneof![
+            Just("/".to_owned()),
+            prop::sample::select(files.clone()).prop_map(|f| format!("/{f}")),
+            prop::sample::select(files.clone()).prop_map(|f| format!("/{}", f.to_uppercase())),
+            prop::sample::select(files.clone()).prop_map(|f| format!("/{f}/")),
+            any::<String>(),
+            r"[/.%a-z0-9\\]{0,16}",
+        ];
+        (Just(files), path)
+    })
+}
+
+/// Tokens that climb, decode or double a separator.
+const ESCAPE_TOKENS: &[&str] = &[
+    "..", "/../", "%2e%2e", "%2E%2E", "..%2f", "%2f", "%2F", "%5c", "%2e", "%61", "\\", "//", "%00",
+];
+
+/// A listed name with an escape token spliced in somewhere.
+fn site_and_escaping_path() -> impl Strategy<Value = (Vec<String>, String)> {
+    plain_files().prop_flat_map(|files| {
+        let path = (
+            prop::sample::select(files.clone()),
+            prop::sample::select(ESCAPE_TOKENS),
+            any::<prop::sample::Index>(),
+        )
+            .prop_map(|(name, token, at)| {
+                let cut = at.index(name.len() + 1);
+                format!("/{}{token}{}", &name[..cut], &name[cut..])
+            });
+        (Just(files), path)
+    })
+}
+
+fn is_canonical_origin(origin: &str) -> bool {
+    let Some(rest) = origin
+        .strip_prefix("wss://")
+        .or_else(|| origin.strip_prefix("ws://"))
+    else {
+        return false;
+    };
+    let (host, port) = match rest.split_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (rest, None),
+    };
+    let host = host.as_bytes();
+    let host_ok = match (host.first(), host.last()) {
+        (Some(first), Some(last)) => {
+            host.iter()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'.' || *b == b'-')
+                && (first.is_ascii_lowercase() || first.is_ascii_digit())
+                && (last.is_ascii_lowercase() || last.is_ascii_digit())
+        }
+        _ => false,
+    };
+    let port_ok = match port {
+        None => true,
+        Some(port) => {
+            let port = port.as_bytes();
+            (1..=5).contains(&port.len()) && port.iter().all(u8::is_ascii_digit) && port[0] != b'0'
+        }
+    };
+    host_ok && port_ok
+}
+
+fn uri_text() -> impl Strategy<Value = String> {
+    prop_oneof![
+        any::<String>(),
+        r"(ws|wss|WS|Wss|http|wsx)://[a-zA-Z0-9.:@%/\[\] -]{0,20}",
+        r"[wW][sS][sS]?://[a-zA-Z0-9]{1,5}(\.[a-zA-Z0-9-]{1,5}){0,4}(:[0-9]{1,6})?(/.{0,5})?",
+    ]
+}
+
+/// The world's HTTP origin: the same host and port, ws -> http, wss -> https.
+fn http_origin_of(origin: &str) -> String {
+    if let Some(rest) = origin.strip_prefix("wss://") {
+        format!("https://{rest}")
+    } else if let Some(rest) = origin.strip_prefix("ws://") {
+        format!("http://{rest}")
+    } else {
+        panic!("not a world origin: {origin:?}")
+    }
+}
+
+/// The game policy, with the world's origin and its HTTP origin where the template says ORIGIN.
+const GAME_POLICY_TEMPLATE: &str = "default-src 'none'; script-src 'self' 'unsafe-eval'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self' ORIGIN; worker-src blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'";
+
+fn control_char() -> impl Strategy<Value = char> {
+    prop_oneof![0u32..0x20, Just(0x7fu32), 0x80u32..0xa0]
+        .prop_map(|code| char::from_u32(code).expect("a control code point"))
+}
+
+/// Endings that look like .json but are not exactly it.
+const NOT_JSON_ENDINGS: &[&str] = &[
+    ".JSON",
+    ".Json",
+    ".json ",
+    ".json.",
+    ".json.exe",
+    ".json\n",
+    ".json/",
+    ".jso",
+    ".txt",
+    "",
+];
+
+proptest! {
+    /// For any uri and db the document parses to exactly connection{uri,db,kind:"private"} and host "desktop".
+    #[test]
+    fn lpw_11_5_private_document_is_private_for_any_text(uri in document_text(), db in document_text()) {
+        let text = private_document(&uri, &db);
+        let doc: Document = serde_json::from_str(&text)
+            .map_err(|e| TestCaseError::fail(format!("{text:?} is not the document: {e}")))?;
+        prop_assert_eq!(doc.connection.kind.as_str(), "private");
+        prop_assert_eq!(doc.host.as_str(), "desktop");
+        prop_assert_eq!(&doc.connection.uri, &uri);
+        prop_assert_eq!(&doc.connection.db, &db);
+        prop_assert!(text.starts_with("{\"connection\":{\"uri\":"), "key order: {text:?}");
+        prop_assert!(text.ends_with(",\"kind\":\"private\"},\"host\":\"desktop\"}"), "key order: {text:?}");
+    }
+
+    /// An answer is always the entry the path names (or index.html for "/"), typed, and never shell-config.js.
+    #[test]
+    fn lpw_11_4_served_file_answers_only_the_named_entry((files, path) in site_and_path()) {
+        let names: Vec<&str> = files.iter().map(String::as_str).collect();
+        if let Some(index) = served_file(&path, &names) {
+            prop_assert!(index < names.len(), "index {index} out of {names:?}");
+            let entry = names[index];
+            prop_assert_ne!(entry, "shell-config.js");
+            prop_assert!(content_type(entry).is_some(), "untyped entry {entry:?}");
+            prop_assert!(
+                path == format!("/{entry}") || (path == "/" && entry == "index.html"),
+                "path {path:?} answered entry {entry:?}"
+            );
+        }
+    }
+
+    /// No path holding .., %, \ or // is served when the bundle holds only plain names.
+    #[test]
+    fn lpw_11_4_served_file_refuses_escaping_paths((files, path) in site_and_escaping_path()) {
+        let names: Vec<&str> = files.iter().map(String::as_str).collect();
+        prop_assert_eq!(served_file(&path, &names), None, "path {:?}", path);
+    }
+
+    /// shell-config.js is never served, wherever it is listed.
+    #[test]
+    fn lpw_11_4_served_file_never_serves_shell_config(files in plain_files()) {
+        let names: Vec<&str> = files.iter().map(String::as_str).collect();
+        prop_assert_eq!(served_file("/shell-config.js", &names), None);
+    }
+
+    /// Every accepted origin is canonical, accepted again unchanged, and with its HTTP origin is the policy's only connect-src.
+    #[test]
+    fn lpw_11_3_world_origin_is_canonical_and_alone_in_connect_src(uri in uri_text()) {
+        if let Ok(origin) = world_origin(&uri) {
+            let text = origin.as_str();
+            prop_assert!(is_canonical_origin(text), "{uri:?} answered {text:?}");
+            let again = world_origin(text).map(|o| o.as_str().to_owned()).map_err(|r| r.reason());
+            prop_assert_eq!(again, Ok(text.to_owned()));
+            let policy = content_security_policy(&origin);
+            let http_origin = http_origin_of(text);
+            let expected_connect = format!("connect-src 'self' {text} {http_origin}");
+            let connect: Vec<&str> = policy.split("; ").filter(|d| d.starts_with("connect-src")).collect();
+            prop_assert_eq!(connect, vec![expected_connect.as_str()]);
+            prop_assert_eq!(policy.matches(';').count(), GAME_POLICY_TEMPLATE.matches(';').count());
+            prop_assert_eq!(policy, GAME_POLICY_TEMPLATE.replace("ORIGIN", &format!("{text} {http_origin}")));
+        }
+    }
+
+    /// A name holding a slash or a backslash is refused.
+    #[test]
+    fn lpw_11_3_saved_file_refuses_a_separator(
+        before in r"[A-Za-z0-9][A-Za-z0-9._-]{0,10}",
+        separator in prop::sample::select(vec!['/', '\\']),
+        after in r"[A-Za-z0-9._-]{0,10}",
+        byte_len in 0..=SAVED_FILE_MAX_BYTES,
+    ) {
+        let name = format!("{before}{separator}{after}.json");
+        prop_assert!(saved_file_refusal(&name, "application/json", byte_len).is_some(), "{name:?} was accepted");
+    }
+
+    /// A name holding a control character is refused.
+    #[test]
+    fn lpw_11_3_saved_file_refuses_a_control_character(
+        before in r"[A-Za-z0-9][A-Za-z0-9._-]{0,10}",
+        control in control_char(),
+        after in r"[A-Za-z0-9._-]{0,10}",
+        byte_len in 0..=SAVED_FILE_MAX_BYTES,
+    ) {
+        let name = format!("{before}{control}{after}.json");
+        prop_assert!(saved_file_refusal(&name, "application/json", byte_len).is_some(), "{name:?} was accepted");
+    }
+
+    /// A name that does not end in exactly .json is refused.
+    #[test]
+    fn lpw_11_3_saved_file_refuses_a_name_not_ending_in_json(
+        name in prop_oneof![
+            any::<String>(),
+            (r"[A-Za-z0-9][A-Za-z0-9._-]{0,10}", prop::sample::select(NOT_JSON_ENDINGS))
+                .prop_map(|(base, ending)| format!("{base}{ending}")),
+        ],
+        byte_len in 0..=SAVED_FILE_MAX_BYTES,
+    ) {
+        prop_assume!(!name.ends_with(".json"));
+        prop_assert!(saved_file_refusal(&name, "application/json", byte_len).is_some(), "{name:?} was accepted");
+    }
+}

@@ -1,0 +1,793 @@
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { expect, test } from '@playwright/test';
+import { ownerSql, sqlRows } from '../../client/e2e/stdb';
+import { OWNERSHIP_STORE_URL } from '../../client/src/ui/claimModel';
+import { worldEntryFromText, worldEntryFromValue } from '../launcher/src/worldEntry';
+import { type ShellApp, type ShellWindow, shellDriver } from './driver';
+
+// shell.spec.ts: the desktop shell from outside, through ShellDriver alone. The game page is the
+// production client (no dev hook), so who the page joined as is read from the server's `player`
+// table, never from the page.
+//
+// SHARED-WORLD HYGIENE: one loopback world for the whole file, tests run serially. Each test
+// reads the `player` identities on entry, makes its own user-data dir, closes its app in a
+// finally, then waits until no identity outside the entry set is left. No fixed sleep: every wait
+// polls a predicate with a bound.
+
+test.describe.configure({ mode: 'serial' });
+
+/** How long a closed app's connection may take to end on the server. */
+const SESSION_END_MS = 15_000;
+/** How long a refused action is watched for a late effect. */
+const HOLD_MS = 3_000;
+/** How long a join may take to show on the server. */
+const JOIN_MS = 30_000;
+
+function world(): { uri: string; db: string } {
+  const uri = process.env.MR_DESKTOP_URI?.trim() ?? '';
+  const db = process.env.MR_DESKTOP_DB?.trim() ?? '';
+  if (uri === '' || db === '') throw new Error('MR_DESKTOP_URI and MR_DESKTOP_DB must be set');
+  return { uri, db };
+}
+
+/** The world's origin as the policy names it: scheme and authority lower-cased, no path. */
+function worldOrigin(uri: string): string {
+  const match = /^wss?:\/\/[^/]+/i.exec(uri);
+  if (match === null) throw new Error(`MR_DESKTOP_URI is not a ws(s) address: ${uri}`);
+  return match[0].toLowerCase();
+}
+
+/** The world's HTTP origin: the same host and port, ws -> http, wss -> https. */
+function worldHttpOrigin(uri: string): string {
+  return worldOrigin(uri).replace(/^ws/, 'http');
+}
+
+/** An identity as lowercase hex without a `0x`. */
+function bareHex(identity: string): string {
+  const lower = identity.trim().toLowerCase();
+  return lower.startsWith('0x') ? lower.slice(2) : lower;
+}
+
+/** The `player` table's identities, lowercase hex without a `0x`. */
+function playerIdentities(label: string): string[] {
+  return sqlRows(ownerSql('SELECT * FROM player', label), label).map((row) =>
+    bareHex(row.identity ?? ''),
+  );
+}
+
+/** Identities in the `player` table that were not in `before`. */
+function newPlayers(before: readonly string[], label: string): string[] {
+  return playerIdentities(label).filter((id) => !before.includes(id));
+}
+
+function rowsFor(identity: string, label: string): number {
+  return playerIdentities(label).filter((id) => id === identity).length;
+}
+
+function freshUserDataDir(): string {
+  return mkdtempSync(join(tmpdir(), 'mr-desktop-e2e-'));
+}
+
+/** Let pending I/O run between two reads of a hold. */
+function yieldTurn(): Promise<void> {
+  return new Promise<void>((resolve) => {
+    setImmediate(resolve);
+  });
+}
+
+/** Run `check` repeatedly (at least three reads) until `ms` has passed: the state holds, not
+ *  merely holds once. */
+async function holdFor(ms: number, check: (read: number) => Promise<void>): Promise<void> {
+  const until = Date.now() + ms;
+  let reads = 0;
+  while (reads < 3 || Date.now() < until) {
+    await check(reads);
+    reads += 1;
+    await yieldTurn();
+  }
+}
+
+/** Wait until no identity outside `before` is left in the `player` table. */
+async function expectNoPlayerLeft(before: readonly string[], label: string): Promise<void> {
+  await expect
+    .poll(() => newPlayers(before, `${label}: players after close`), {
+      message: `${label}: the closed app leaves no player behind`,
+      timeout: SESSION_END_MS,
+    })
+    .toEqual([]);
+}
+
+/** Start the shell on `dir`, run `body`, and always quit the app. */
+async function withApp(dir: string, body: (app: ShellApp) => Promise<void>): Promise<void> {
+  const app = await shellDriver().start(dir);
+  try {
+    await body(app);
+  } finally {
+    await app.close();
+  }
+}
+
+/** What the focused element of the launcher is: its data-field, data-action, `stored`, or null. */
+const FOCUSED = `(() => {
+  const el = document.activeElement;
+  if (!(el instanceof HTMLElement)) return null;
+  if (el.dataset.field !== undefined) return el.dataset.field;
+  if (el.dataset.action !== undefined) return el.dataset.action;
+  if (el.hasAttribute('data-stored')) return 'stored';
+  return el.tagName.toLowerCase();
+})()`;
+
+function focused(win: ShellWindow): Promise<string | null> {
+  return win.evaluate<string | null>(FOCUSED);
+}
+
+async function expectFocus(win: ShellWindow, wanted: string, label: string): Promise<void> {
+  await expect
+    .poll(() => focused(win), { message: `${label}: the focus is on ${wanted}`, timeout: 5_000 })
+    .toBe(wanted);
+}
+
+function statusText(win: ShellWindow): Promise<string> {
+  return win.evaluate<string>(
+    `(() => { const s = document.querySelector('[data-status]'); return s === null ? '' : (s.textContent ?? ''); })()`,
+  );
+}
+
+/** Wait for the launcher with the focus on its uri field. */
+async function launcherReady(app: ShellApp, label: string): Promise<ShellWindow> {
+  const launcher = await app.window('launcher');
+  await expectFocus(launcher, 'uri', `${label}: launcher open`);
+  return launcher;
+}
+
+/** Type an address into the form (uri, ArrowDown, db) and press Enter. */
+async function submitAddress(launcher: ShellWindow, uri: string, db: string): Promise<void> {
+  await launcher.type(uri);
+  await launcher.press('ArrowDown');
+  await launcher.type(db);
+  await launcher.press('Enter');
+}
+
+/** Open the suite's world from a fresh launcher and return the game window. */
+async function openWorld(app: ShellApp, label: string): Promise<ShellWindow> {
+  const { uri, db } = world();
+  const launcher = await launcherReady(app, label);
+  await submitAddress(launcher, uri, db);
+  return app.window('game');
+}
+
+/** Wait until exactly one identity outside `before` is in the `player` table and return it. */
+async function joinedIdentity(before: readonly string[], label: string): Promise<string> {
+  await expect
+    .poll(() => newPlayers(before, `${label}: join`).length, {
+      message: `${label}: exactly one new player row appears`,
+      timeout: JOIN_MS,
+    })
+    .toBe(1);
+  const [identity] = newPlayers(before, `${label}: joined`);
+  if (identity === undefined) throw new Error(`${label}: the new player row is gone`);
+  return identity;
+}
+
+/** Over HOLD_MS no game window opens. */
+async function expectNoGameWindow(app: ShellApp, label: string): Promise<void> {
+  await holdFor(HOLD_MS, async (read) => {
+    expect(await app.count('game'), `${label}: read ${read + 1}, no game window`).toBe(0);
+  });
+}
+
+/** Mark the page's document, so a hold can tell the same document from a reloaded one. */
+async function markDocument(win: ShellWindow): Promise<string> {
+  const marker = randomUUID();
+  await win.evaluate(
+    `(() => { globalThis.__mrE2eMarker = ${JSON.stringify(marker)}; return true; })()`,
+  );
+  return marker;
+}
+
+/** Over HOLD_MS the page is the same marked document at mr://app. */
+async function expectStaysHome(win: ShellWindow, marker: string, label: string): Promise<void> {
+  await holdFor(HOLD_MS, async (read) => {
+    const at = await win.evaluate<{ origin: string; marker: unknown }>(
+      `({ origin: location.origin, marker: globalThis.__mrE2eMarker ?? null })`,
+    );
+    expect(at, `${label}: read ${read + 1}, the page has not moved`).toEqual({
+      origin: 'mr://app',
+      marker,
+    });
+  });
+}
+
+/** Every file name under `dir`, recursively; nothing when `dir` does not exist. */
+function filesUnder(dir: string): string[] {
+  if (!existsSync(dir)) return [];
+  const names: string[] = [];
+  const walk = (at: string): void => {
+    for (const entry of readdirSync(at, { withFileTypes: true })) {
+      if (entry.isDirectory()) walk(join(at, entry.name));
+      else names.push(entry.name);
+    }
+  };
+  try {
+    walk(dir);
+  } catch {
+    // A directory that vanishes or cannot be read mid-walk holds nothing this check can see.
+  }
+  return names;
+}
+
+test('[lpw-11.1] the game page holds the world document as a fixed global and joins the world', async () => {
+  test.setTimeout(60_000);
+  const { uri, db } = world();
+  const before = playerIdentities('config: players before');
+  const dir = freshUserDataDir();
+  try {
+    await withApp(dir, async (app) => {
+      const game = await openWorld(app, 'config');
+      expect(await game.evaluate<string>('location.origin')).toBe('mr://app');
+      const expected = { connection: { uri, db, kind: 'private' }, host: 'desktop' };
+      const descriptor = await game.evaluate<unknown>(`(() => {
+        const d = Object.getOwnPropertyDescriptor(globalThis, '__MR_SHELL_CONFIG__');
+        if (d === undefined) return null;
+        return { isData: 'value' in d, writable: d.writable, configurable: d.configurable, value: d.value };
+      })()`);
+      expect(descriptor).toEqual({
+        isData: true,
+        writable: false,
+        configurable: false,
+        value: expected,
+      });
+      const afterWrite = await game.evaluate<unknown>(`(() => {
+        try { globalThis.__MR_SHELL_CONFIG__ = { connection: { uri: 'ws://evil.example/', db: 'x' } }; } catch {}
+        return globalThis.__MR_SHELL_CONFIG__;
+      })()`);
+      expect(afterWrite).toEqual(expected);
+      await joinedIdentity(before, 'config');
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  await expectNoPlayerLeft(before, 'config');
+});
+
+test('[lpw-11.2] the game page cannot open windows, leave its origin, get permissions, host a webview or download', async () => {
+  test.setTimeout(60_000);
+  const before = playerIdentities('refusals: players before');
+  const dir = freshUserDataDir();
+  try {
+    await withApp(dir, async (app) => {
+      const game = await openWorld(app, 'refusals');
+      const marker = await markDocument(game);
+
+      expect(await game.evaluate<boolean>(`window.open('https://example.com/') === null`)).toBe(
+        true,
+      );
+
+      for (const target of ['https://example.com/', 'data:text/html,x']) {
+        await game.evaluate(
+          `(() => { location.href = ${JSON.stringify(target)}; return true; })()`,
+        );
+        await expectStaysHome(game, marker, `refusals: navigate to ${target}`);
+      }
+
+      expect(await game.evaluate<string>('Notification.requestPermission()')).toBe('denied');
+
+      const media = await game.evaluate<string>(`(async () => {
+        try {
+          const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          for (const track of stream.getTracks()) track.stop();
+          return 'granted';
+        } catch {
+          return 'rejected';
+        }
+      })()`);
+      expect(media).toBe('rejected');
+
+      const webview = await game.evaluate<string>(`(() => {
+        const el = document.createElement('webview');
+        el.setAttribute('src', 'https://example.com/');
+        document.body.appendChild(el);
+        const kind = typeof el.loadURL;
+        el.remove();
+        return kind;
+      })()`);
+      expect(webview).not.toBe('function');
+
+      const name = `mr-e2e-download-${randomUUID()}.txt`;
+      await game.evaluate(`(() => {
+        const url = URL.createObjectURL(new Blob(['mr e2e'], { type: 'text/plain' }));
+        const a = document.createElement('a');
+        a.download = ${JSON.stringify(name)};
+        a.href = url;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        return true;
+      })()`);
+      const dirs = [...app.downloadDirs, dir];
+      await holdFor(HOLD_MS, async (read) => {
+        const landed = dirs.filter((d) => filesUnder(d).includes(name));
+        expect(landed, `refusals: read ${read + 1}, no downloaded file`).toEqual([]);
+        expect(await game.evaluate<string>('location.origin')).toBe('mr://app');
+      });
+      await expectStaysHome(game, marker, 'refusals: after the download click');
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  await expectNoPlayerLeft(before, 'refusals');
+});
+
+test("[lpw-11.3] the game page is served under the world's policy and sees only the shell bridge", async () => {
+  test.setTimeout(60_000);
+  const { uri } = world();
+  const before = playerIdentities('policy: players before');
+  const dir = freshUserDataDir();
+  try {
+    await withApp(dir, async (app) => {
+      const game = await openWorld(app, 'policy');
+
+      const headers = await game.evaluate<{
+        csp: string | null;
+        nosniff: string | null;
+        pp: string | null;
+      }>(
+        `fetch('/index.html').then((r) => ({
+          csp: r.headers.get('content-security-policy'),
+          nosniff: r.headers.get('x-content-type-options'),
+          pp: r.headers.get('permissions-policy'),
+        }))`,
+      );
+      const connect = (headers.csp ?? '')
+        .split(';')
+        .map((d) => d.trim())
+        .filter((d) => d.startsWith('connect-src'));
+      expect(connect).toEqual([`connect-src 'self' ${worldOrigin(uri)} ${worldHttpOrigin(uri)}`]);
+      expect(headers.nosniff).toBe('nosniff');
+      expect((headers.pp ?? '').split(',').map((p) => p.trim())).toContain('camera=()');
+
+      const host = await game.evaluate<unknown>(`(() => {
+        const h = globalThis.__MR_SHELL_HOST__;
+        const d = Object.getOwnPropertyDescriptor(globalThis, '__MR_SHELL_HOST__');
+        return {
+          keys: Object.keys(h).sort(),
+          types: [typeof h.openExternal, typeof h.saveFile],
+          writable: d === undefined ? 'absent' : d.writable === true,
+        };
+      })()`);
+      expect(host).toEqual({
+        keys: ['openExternal', 'saveFile'],
+        types: ['function', 'function'],
+        writable: false,
+      });
+
+      expect(
+        await game.evaluate<string[]>(
+          '[typeof require, typeof process, typeof globalThis.ipcRenderer, typeof globalThis.__MR_LAUNCHER__]',
+        ),
+      ).toEqual(['undefined', 'undefined', 'undefined', 'undefined']);
+
+      expect(
+        await game.evaluate<unknown>(`__MR_SHELL_HOST__.openExternal('https://example.com/')`),
+      ).toBe(false);
+      for (const name of ['../x.json', 'x.bat']) {
+        const file = JSON.stringify({ name, mimeType: 'application/json', text: '{}' });
+        expect(
+          await game.evaluate<unknown>(`__MR_SHELL_HOST__.saveFile(${file})`),
+          `policy: saving ${name}`,
+        ).toBe('refused');
+      }
+
+      const offWorld = await game.evaluate<string>(`(async () => {
+        globalThis.__mrE2eViolations = [];
+        globalThis.__mrE2eBlocked = [];
+        document.addEventListener('securitypolicyviolation', (e) => {
+          globalThis.__mrE2eViolations.push(e.effectiveDirective);
+          globalThis.__mrE2eBlocked.push({ directive: e.effectiveDirective, uri: e.blockedURI });
+        });
+        try {
+          await fetch('http://127.0.0.1:1/');
+          return 'resolved';
+        } catch {
+          return 'rejected';
+        }
+      })()`);
+      expect(offWorld).toBe('rejected');
+      await expect
+        .poll(() => game.evaluate<string[]>('globalThis.__mrE2eViolations'), {
+          message: 'policy: the off-world fetch was blocked by connect-src',
+          timeout: 5_000,
+        })
+        .toContain('connect-src');
+
+      // The SDK's token request goes to the world's HTTP origin: connect-src must admit it.
+      const httpOrigin = worldHttpOrigin(uri);
+      await game.evaluate<string>(`(async () => {
+        try {
+          await fetch(${JSON.stringify(`${httpOrigin}/v1/ping`)}, { signal: AbortSignal.timeout(5000) });
+          return 'resolved';
+        } catch {
+          return 'rejected';
+        }
+      })()`);
+      await holdFor(HOLD_MS, async (read) => {
+        const blocked = await game.evaluate<{ directive: string; uri: string }[]>(
+          'globalThis.__mrE2eBlocked',
+        );
+        expect(
+          blocked.filter(
+            (b) => b.directive === 'connect-src' && b.uri.toLowerCase().startsWith(httpOrigin),
+          ),
+          `policy: read ${read + 1}, the world's HTTP origin was blocked by connect-src`,
+        ).toEqual([]);
+      });
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  await expectNoPlayerLeft(before, 'policy');
+});
+
+test("[lpw-11.3] the game page's bridge hands the allow-listed store address to the system browser", async () => {
+  test.setTimeout(60_000);
+  const store = JSON.stringify(OWNERSHIP_STORE_URL);
+  const before = playerIdentities('open external: players before');
+  const dir = freshUserDataDir();
+  try {
+    await withApp(dir, async (app) => {
+      const game = await openWorld(app, 'open external');
+      await joinedIdentity(before, 'open external');
+      expect(await app.externalOpens(), 'open external: nothing handed off yet').toEqual([]);
+
+      expect(
+        await game.evaluate<unknown>(`__MR_SHELL_HOST__.openExternal(${store})`),
+        'open external: the store address is accepted',
+      ).toBe(true);
+      await expect
+        .poll(() => app.externalOpens(), {
+          message: 'open external: the store address reaches the system browser',
+          timeout: 5_000,
+        })
+        .toEqual([OWNERSHIP_STORE_URL]);
+
+      expect(
+        await game.evaluate<unknown>(`__MR_SHELL_HOST__.openExternal('https://example.com/')`),
+        'open external: an address off the allow-list is refused',
+      ).toBe(false);
+      await holdFor(HOLD_MS, async (read) => {
+        expect(
+          await app.externalOpens(),
+          `open external: read ${read + 1}, only the store address was handed off`,
+        ).toEqual([OWNERSHIP_STORE_URL]);
+      });
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  await expectNoPlayerLeft(before, 'open external');
+});
+
+test('[lpw-11.3] the launcher page sees only openWorld, which refuses an address with a kind', async () => {
+  test.setTimeout(60_000);
+  const { uri, db } = world();
+  const dir = freshUserDataDir();
+  try {
+    await withApp(dir, async (app) => {
+      const launcher = await launcherReady(app, 'launcher bridge');
+      expect(
+        await launcher.evaluate<string[]>(
+          '[typeof __MR_SHELL_HOST__, typeof __MR_SHELL_CONFIG__, typeof require, typeof process]',
+        ),
+      ).toEqual(['undefined', 'undefined', 'undefined', 'undefined']);
+      expect(await launcher.evaluate<string[]>('Object.keys(__MR_LAUNCHER__)')).toEqual([
+        'openWorld',
+      ]);
+      const value = JSON.stringify({ uri, db, kind: 'official' });
+      const answer = await launcher.evaluate<{ ok: unknown; reason?: unknown }>(
+        `__MR_LAUNCHER__.openWorld(${value})`,
+      );
+      expect(answer.ok).toBe(false);
+      expect(typeof answer.reason).toBe('string');
+      await expectNoGameWindow(app, 'launcher bridge');
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('[lpw-11.4] the app scheme answers 404 off the bundle and for the shell document', async () => {
+  test.setTimeout(60_000);
+  const before = playerIdentities('paths: players before');
+  const dir = freshUserDataDir();
+  const paths = {
+    '/shell-config.js': 404,
+    '/no-such-file.js': 404,
+    '/..%2findex.html': 404,
+    '/%2e%2e%2findex.html': 404,
+    '/assets%5c..%5cindex.html': 404,
+    '/index.html%00': 404,
+    '/index.html': 200,
+    '/': 200,
+  };
+  try {
+    await withApp(dir, async (app) => {
+      const game = await openWorld(app, 'paths');
+      const statuses = await game.evaluate<Record<string, number>>(`(async () => {
+        const out = {};
+        for (const path of ${JSON.stringify(Object.keys(paths))}) {
+          out[path] = await fetch(path).then((r) => r.status, () => -1);
+        }
+        return out;
+      })()`);
+      expect(statuses).toEqual(paths);
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  await expectNoPlayerLeft(before, 'paths');
+});
+
+/** Submit `uri` and `db` in a fresh launcher; expect `reason` in the status and no game window. */
+async function expectFormRefusal(
+  uri: string,
+  db: string,
+  reason: (shown: string) => void,
+  label: string,
+) {
+  const dir = freshUserDataDir();
+  try {
+    await withApp(dir, async (app) => {
+      const launcher = await launcherReady(app, label);
+      await submitAddress(launcher, uri, db);
+      await expect
+        .poll(() => statusText(launcher), { message: `${label}: a reason shows`, timeout: 10_000 })
+        .not.toBe('');
+      reason(await statusText(launcher));
+      await expectNoGameWindow(app, label);
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** The reason worldEntryFromValue gives for `{ uri, db }`. */
+function formReason(uri: string, db: string): string {
+  const result = worldEntryFromValue({ uri, db });
+  if (result.ok) throw new Error(`expected { uri: ${uri}, db: ${db} } to be refused`);
+  return result.reason;
+}
+
+test('[lpw-11.5] the form shows the reason for an http address and opens nothing', async () => {
+  test.setTimeout(60_000);
+  const { db } = world();
+  const uri = 'http://127.0.0.1:3000/';
+  await expectFormRefusal(
+    uri,
+    db,
+    (shown) => {
+      expect(shown).toBe(formReason(uri, db));
+    },
+    'http address',
+  );
+});
+
+test('[lpw-11.5] the form shows the reason for a database name with a space and opens nothing', async () => {
+  test.setTimeout(60_000);
+  const { uri } = world();
+  const db = 'bad name';
+  await expectFormRefusal(
+    uri,
+    db,
+    (shown) => {
+      expect(shown).toBe(formReason(uri, db));
+    },
+    'bad db',
+  );
+});
+
+test("[lpw-11.5] the form shows the shell's IPv6 refusal and opens nothing", async () => {
+  test.setTimeout(60_000);
+  const { db } = world();
+  await expectFormRefusal(
+    'ws://[::1]:3000/',
+    db,
+    (shown) => {
+      expect(shown).toContain('IPv6');
+    },
+    'ipv6 address',
+  );
+});
+
+test.describe('pasted addresses', () => {
+  for (const extra of ['kind', 'telemetry'] as const) {
+    test(`[lpw-11.5] a pasted address carrying ${extra} shows its reason and opens nothing`, async () => {
+      test.setTimeout(60_000);
+      const { uri, db } = world();
+      const text = JSON.stringify({ uri, db, [extra]: extra === 'kind' ? 'official' : true });
+      const expected = worldEntryFromText(text);
+      if (expected.ok) throw new Error(`expected the pasted ${extra} address to be refused`);
+      const dir = freshUserDataDir();
+      try {
+        await withApp(dir, async (app) => {
+          const launcher = await launcherReady(app, `pasted ${extra}`);
+          await launcher.type(text);
+          await launcher.press('Enter');
+          await expect
+            .poll(() => statusText(launcher), {
+              message: `pasted ${extra}: the reason shows`,
+              timeout: 10_000,
+            })
+            .toBe(expected.reason);
+          expect(expected.reason).toContain(extra);
+          await expectNoGameWindow(app, `pasted ${extra}`);
+        });
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  }
+});
+
+test('[lpw-11.5] two openWorld calls in one turn open one world and refuse the second', async () => {
+  test.setTimeout(60_000);
+  const { uri, db } = world();
+  const before = playerIdentities('double open: players before');
+  const dir = freshUserDataDir();
+  try {
+    await withApp(dir, async (app) => {
+      const launcher = await launcherReady(app, 'double open');
+      const value = JSON.stringify({ uri, db });
+      // One evaluate: the app may close the launcher once the game page loads.
+      const answers = await launcher.evaluate<unknown[]>(
+        `Promise.all([__MR_LAUNCHER__.openWorld(${value}), __MR_LAUNCHER__.openWorld(${value})])`,
+      );
+      expect(answers, 'double open: the first opens, the second is refused').toEqual([
+        { ok: true },
+        { ok: false, reason: 'a world is already open' },
+      ]);
+      await app.window('game');
+      await joinedIdentity(before, 'double open');
+      await holdFor(HOLD_MS, async (read) => {
+        expect(await app.count('game'), `double open: read ${read + 1}, one game window`).toBe(1);
+      });
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  await expectNoPlayerLeft(before, 'double open');
+});
+
+test('[lpw-11.6] the arrow keys move the focus through the form, wrapping back with ArrowUp', async () => {
+  test.setTimeout(60_000);
+  const dir = freshUserDataDir();
+  try {
+    await withApp(dir, async (app) => {
+      const launcher = await launcherReady(app, 'keys');
+      for (const next of ['db', 'join', 'close']) {
+        await launcher.press('ArrowDown');
+        await expectFocus(launcher, next, `keys: ArrowDown to ${next}`);
+      }
+      await launcher.press('ArrowUp');
+      await expectFocus(launcher, 'join', 'keys: ArrowUp back to join');
+      await launcher.press('ArrowUp');
+      await expectFocus(launcher, 'db', 'keys: ArrowUp back to db');
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('[lpw-11.6] Enter in the filled form opens the game window and closes the launcher', async () => {
+  test.setTimeout(60_000);
+  const before = playerIdentities('enter: players before');
+  const dir = freshUserDataDir();
+  try {
+    await withApp(dir, async (app) => {
+      await openWorld(app, 'enter');
+      expect(await app.count('game')).toBe(1);
+      await expect
+        .poll(() => app.count('launcher'), {
+          message: 'enter: the launcher closes',
+          timeout: 10_000,
+        })
+        .toBe(0);
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  await expectNoPlayerLeft(before, 'enter');
+});
+
+test('[lpw-11.6] Escape closes the launcher and the app exits', async () => {
+  test.setTimeout(60_000);
+  const dir = freshUserDataDir();
+  try {
+    await withApp(dir, async (app) => {
+      const launcher = await launcherReady(app, 'escape');
+      await launcher.press('Escape');
+      await app.exited(10_000);
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('[lpw-11.7] a relaunch over the same user-data dir resumes the same player from the stored address', async () => {
+  test.setTimeout(120_000);
+  const { uri } = world();
+  const before = playerIdentities('restart: players before');
+  const dir = freshUserDataDir();
+  try {
+    let first = '';
+    await withApp(dir, async (app) => {
+      await openWorld(app, 'restart: launch 1');
+      first = await joinedIdentity(before, 'restart: launch 1');
+    });
+    await expect
+      .poll(() => rowsFor(first, 'restart: launch 1 closed'), {
+        message: 'restart: the server ended launch 1 session (its player row is gone)',
+        timeout: SESSION_END_MS,
+      })
+      .toBe(0);
+
+    await withApp(dir, async (app) => {
+      const launcher = await launcherReady(app, 'restart: launch 2');
+      await expect
+        .poll(
+          () =>
+            launcher.evaluate<string[]>(
+              `Array.from(document.querySelectorAll('button[data-stored]'), (b) => b.textContent ?? '')`,
+            ),
+          { message: 'restart: the launcher lists the stored address', timeout: 10_000 },
+        )
+        .toEqual([expect.stringContaining(uri)]);
+      for (const next of ['db', 'join', 'close', 'stored']) {
+        await launcher.press('ArrowDown');
+        await expectFocus(launcher, next, `restart: ArrowDown to ${next}`);
+      }
+      await launcher.press('Enter');
+      await app.window('game');
+      await expect
+        .poll(() => newPlayers(before, 'restart: launch 2'), {
+          message: 'restart: launch 2 joins as the launch 1 identity and no other',
+          timeout: JOIN_MS,
+        })
+        .toEqual([first]);
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  await expectNoPlayerLeft(before, 'restart');
+});
+
+test('[lpw-11.7] a launch over a different fresh user-data dir joins as a different player', async () => {
+  test.setTimeout(120_000);
+  const before = playerIdentities('fresh dir: players before');
+  const dirA = freshUserDataDir();
+  const dirB = freshUserDataDir();
+  try {
+    let first = '';
+    await withApp(dirA, async (app) => {
+      await openWorld(app, 'fresh dir: A');
+      first = await joinedIdentity(before, 'fresh dir: A');
+    });
+    await expect
+      .poll(() => rowsFor(first, 'fresh dir: A closed'), {
+        message: 'fresh dir: the server ended launch A session',
+        timeout: SESSION_END_MS,
+      })
+      .toBe(0);
+    await withApp(dirB, async (app) => {
+      await openWorld(app, 'fresh dir: B');
+      const second = await joinedIdentity(before, 'fresh dir: B');
+      expect(second, 'fresh dir: B is a different identity').not.toBe(first);
+    });
+  } finally {
+    rmSync(dirA, { recursive: true, force: true });
+    rmSync(dirB, { recursive: true, force: true });
+  }
+  await expectNoPlayerLeft(before, 'fresh dir');
+});

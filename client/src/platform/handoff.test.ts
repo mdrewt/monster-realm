@@ -420,3 +420,214 @@ describe('importing the hand-off module', () => {
     expect(onDocument).not.toHaveBeenCalled();
   });
 });
+
+describe('the hand-off port inside the desktop shell', () => {
+  const BRIDGE_GLOBAL = '__MR_SHELL_HOST__';
+  const STORE_URL = 'https://store.example/monster-realm';
+
+  function installBridge(value: unknown): void {
+    Object.defineProperty(globalThis, BRIDGE_GLOBAL, { value, configurable: true });
+  }
+
+  /** Rejections nobody handled, as Node reports them before the next macrotask. */
+  function watchUnhandled(): { readonly seen: unknown[]; stop(): void } {
+    const seen: unknown[] = [];
+    const listener = (reason: unknown): void => {
+      seen.push(reason);
+    };
+    process.on('unhandledRejection', listener);
+    return {
+      seen,
+      stop: () => {
+        process.off('unhandledRejection', listener);
+      },
+    };
+  }
+
+  /** One macrotask turn: every microtask, and Node's unhandled-rejection pass, has run. */
+  function nextTurn(): Promise<void> {
+    return new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
+  }
+
+  afterEach(() => {
+    delete (globalThis as Record<string, unknown>)[BRIDGE_GLOBAL];
+  });
+
+  it('[lpw-11.3] openExternal calls the bridge once with the url and never window.open', () => {
+    const open = vi.spyOn(window, 'open').mockImplementation(() => null);
+    const bridgeOpen = vi.fn((_url: string) => Promise.resolve(true));
+    installBridge({ openExternal: bridgeOpen });
+    expect(openExternal(STORE_URL)).toBeUndefined();
+    expect(bridgeOpen.mock.calls).toEqual([[STORE_URL]]);
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it('[lpw-11.3] openExternal handles a rejection from the bridge', async () => {
+    vi.spyOn(window, 'open').mockImplementation(() => null);
+    const boom = new Error('bridge refused (test)');
+    installBridge({ openExternal: () => Promise.reject(boom) });
+    const watch = watchUnhandled();
+    try {
+      expect(() => {
+        openExternal(STORE_URL);
+      }).not.toThrow();
+      await nextTurn();
+      expect(watch.seen).not.toContain(boom);
+    } finally {
+      watch.stop();
+    }
+  });
+
+  it('[lpw-11.3] openExternal lets no synchronous throw from the bridge escape', () => {
+    const open = vi.spyOn(window, 'open').mockImplementation(() => null);
+    installBridge({
+      openExternal: () => {
+        throw new Error('bridge threw (test)');
+      },
+    });
+    expect(() => {
+      openExternal(STORE_URL);
+    }).not.toThrow();
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { label: 'a bridge without openExternal', value: { saveFile: () => 'saved' } },
+    { label: 'a bridge whose openExternal is not a function', value: { openExternal: 'x' } },
+    { label: 'a bridge that is not an object', value: 'openExternal' },
+  ])('[lpw-11.3] openExternal falls back to window.open with $label', ({ value }) => {
+    const open = vi.spyOn(window, 'open').mockImplementation(() => null);
+    installBridge(value);
+    openExternal(STORE_URL);
+    expect(open.mock.calls).toEqual([[STORE_URL, '_blank', 'noopener']]);
+  });
+
+  it('[lpw-11.3] openExternal reads the bridge at each call', () => {
+    const open = vi.spyOn(window, 'open').mockImplementation(() => null);
+    openExternal(STORE_URL);
+    const bridgeOpen = vi.fn((_url: string) => true);
+    installBridge({ openExternal: bridgeOpen });
+    openExternal(STORE_URL);
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(bridgeOpen).toHaveBeenCalledTimes(1);
+  });
+
+  it('[lpw-11.3] saveFile hands the bridge the file and makes no Blob, URL or anchor', async () => {
+    const log = installHost();
+    const bridgeSave = vi.fn((_file: SavedFile) => Promise.resolve('saved'));
+    installBridge({ saveFile: bridgeSave });
+    const onBlocked = vi.fn();
+    expect(saveFile(EXPORT_FILE, onBlocked)).toBeUndefined();
+    await nextTurn();
+    expect(bridgeSave).toHaveBeenCalledTimes(1);
+    const sent = bridgeSave.mock.calls[0]![0];
+    expect({ name: sent.name, mimeType: sent.mimeType, text: sent.text }).toEqual({
+      name: EXPORT_FILE.name,
+      mimeType: EXPORT_FILE.mimeType,
+      text: EXPORT_FILE.text,
+    });
+    expect(log.events).toEqual([]);
+    expect(anchorsInBody()).toBe(0);
+  });
+
+  it.each([
+    'saved',
+    'cancelled',
+  ])('[lpw-11.3] saveFile does not call onBlocked when the bridge answers %s', async (answer) => {
+    installHost();
+    installBridge({ saveFile: () => Promise.resolve(answer) });
+    const onBlocked = vi.fn();
+    saveFile(EXPORT_FILE, onBlocked);
+    await nextTurn();
+    expect(onBlocked).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { label: 'refused', answer: 'refused' },
+    { label: 'failed', answer: 'failed' },
+    { label: 'undefined', answer: undefined },
+  ])('[lpw-11.3] saveFile calls onBlocked once when the bridge answers $label', async ({
+    answer,
+  }) => {
+    installHost();
+    installBridge({ saveFile: () => Promise.resolve(answer) });
+    const onBlocked = vi.fn();
+    saveFile(EXPORT_FILE, onBlocked);
+    await nextTurn();
+    expect(onBlocked.mock.calls).toEqual([[]]);
+  });
+
+  it('[lpw-11.3] saveFile calls onBlocked only after the bridge answers', async () => {
+    installHost();
+    let answer: (result: string) => void = () => undefined;
+    installBridge({
+      saveFile: () =>
+        new Promise<string>((resolve) => {
+          answer = resolve;
+        }),
+    });
+    const onBlocked = vi.fn();
+    saveFile(EXPORT_FILE, onBlocked);
+    await nextTurn();
+    expect(onBlocked).not.toHaveBeenCalled();
+    answer('refused');
+    await nextTurn();
+    expect(onBlocked).toHaveBeenCalledTimes(1);
+  });
+
+  it('[lpw-11.3] saveFile calls onBlocked once, with nothing unhandled, when the bridge rejects', async () => {
+    installHost();
+    const boom = new Error('bridge gone (test)');
+    installBridge({ saveFile: () => Promise.reject(boom) });
+    const onBlocked = vi.fn();
+    const watch = watchUnhandled();
+    try {
+      expect(() => {
+        saveFile(EXPORT_FILE, onBlocked);
+      }).not.toThrow();
+      await nextTurn();
+      expect(onBlocked).toHaveBeenCalledTimes(1);
+      expect(watch.seen).not.toContain(boom);
+    } finally {
+      watch.stop();
+    }
+  });
+
+  it('[lpw-11.3] saveFile calls onBlocked once and does not throw when the bridge throws', async () => {
+    const log = installHost();
+    installBridge({
+      saveFile: () => {
+        throw new Error('bridge threw (test)');
+      },
+    });
+    const onBlocked = vi.fn();
+    let returned: unknown = 'not returned';
+    expect(() => {
+      returned = saveFile(EXPORT_FILE, onBlocked);
+    }).not.toThrow();
+    expect(returned).toBeUndefined();
+    await nextTurn();
+    expect(onBlocked).toHaveBeenCalledTimes(1);
+    expect(log.events).toEqual([]);
+  });
+
+  it.each([
+    { label: 'a bridge without saveFile', value: { openExternal: () => true } },
+    { label: 'a bridge whose saveFile is not a function', value: { saveFile: true } },
+  ])('[lpw-11.3] saveFile falls back to the download anchor with $label', ({ value }) => {
+    const log = installHost();
+    installBridge(value);
+    const onBlocked = recordingBlocked(log);
+    saveFile(EXPORT_FILE, onBlocked);
+    expect(log.events).toEqual([
+      'createObjectURL',
+      'appendChild:A',
+      'click',
+      'remove',
+      'revokeObjectURL',
+    ]);
+    expect(onBlocked).not.toHaveBeenCalled();
+  });
+});

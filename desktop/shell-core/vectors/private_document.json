@@ -1,0 +1,8 @@
+[
+  { "name": "a loopback world", "uri": "ws://127.0.0.1:3000/", "db": "mr-desktop-e2e", "expect": "{\"connection\":{\"uri\":\"ws://127.0.0.1:3000/\",\"db\":\"mr-desktop-e2e\",\"kind\":\"private\"},\"host\":\"desktop\"}" },
+  { "name": "empty strings", "uri": "", "db": "", "expect": "{\"connection\":{\"uri\":\"\",\"db\":\"\",\"kind\":\"private\"},\"host\":\"desktop\"}" },
+  { "name": "a quote in the uri", "uri": "ws://h/\"x", "db": "d", "expect": "{\"connection\":{\"uri\":\"ws://h/\\\"x\",\"db\":\"d\",\"kind\":\"private\"},\"host\":\"desktop\"}" },
+  { "name": "a backslash in the db", "uri": "ws://h/", "db": "a\\b", "expect": "{\"connection\":{\"uri\":\"ws://h/\",\"db\":\"a\\\\b\",\"kind\":\"private\"},\"host\":\"desktop\"}" },
+  { "name": "a uri that tries to close its string and add a kind", "uri": "\",\"kind\":\"official", "db": "d", "expect": "{\"connection\":{\"uri\":\"\\\",\\\"kind\\\":\\\"official\",\"db\":\"d\",\"kind\":\"private\"},\"host\":\"desktop\"}" },
+  { "name": "a NUL in the db", "uri": "ws://h/", "db": "a\u0000b", "expect": "{\"connection\":{\"uri\":\"ws://h/\",\"db\":\"a\\u0000b\",\"kind\":\"private\"},\"host\":\"desktop\"}" }
+]

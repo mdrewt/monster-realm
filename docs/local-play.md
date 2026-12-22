@@ -455,6 +455,33 @@ looks without its `style` attributes (p7); a download through a `blob:` address;
 address; a page served on an app's own scheme, where the origin `'self'` stands for is not an HTTP
 one; any engine but Chromium.
 
+### The Electron app on its own schemes
+
+Measured on 2026-12-22 with the app of `desktop/electron` (Electron 45.8.2), on Linux (WSL2) under
+a virtual display (`xvfb-run`), where the page draws in software, by the desktop end-to-end spec
+(`desktop/e2e/shell.spec.ts`) against a loopback `spacetimedb-standalone` 2.16.1 with the
+`open_join` module. The window is sandboxed and context-isolated and starts with
+`--in-process-gpu --disable-direct-composition --ozone-platform=x11`.
+
+| What | Result |
+| --- | --- |
+| `'self'` in a policy, for a page at `mr://app` or `mr-shell://app` | Matches the page's own scheme and host: the client's scripts, style sheet, images and wasm module load, and the launcher page runs under its strict policy |
+| The unchanged production client under the game policy on `mr://app` | Joins the world: the server holds its player row |
+| A kept reconnect token under `connect-src 'self' ws://127.0.0.1:<port>` | The SDK first requests `http://127.0.0.1:<port>/v1/identity/websocket-token`; Chromium refuses it by `connect-src` and the client never reconnects. With the server's `http:` origin beside the `ws:` one in `connect-src` it reconnects as the same identity |
+| `localStorage` under both schemes, over one user-data directory | Persists across two launches: the launcher offers the address again and the server sees the same identity |
+| The shell document set by `contextBridge.exposeInMainWorld` | An own data property, not writable and not configurable, its value frozen |
+| What the scheme handler receives | `/%2e%2e/x` arrives as `/x` (Chromium resolves it first); `/..%2fx` and a `%5c` arrive undecoded and are answered 404; `//host/x` is another host on the scheme |
+| `window.open`, a navigation to `https:` or `data:`, `Notification.requestPermission()`, a `blob:` download | Refused: `null`, the page stays where it was, `denied`, and no file is written |
+| `window.close()` from the launcher page | Closes the window, and the app exits |
+| A policy holding `webrtc 'block'` | Did not stop `RTCPeerConnection` setting a local description (scratch app); the policy does not hold it |
+
+Not measured: the app on Windows or macOS; a GPU on Linux; the Steam overlay over the app (Steam
+was absent, and the app then runs without it); the two overlay starts on Vulkan
+(`tools\vulkan-overlay.ps1`), which were not run because the Windows host was not driven, so the
+app passes no `--use-angle` switch and draws through Direct3D 11 on Windows; a packaged app; a
+`wss:` world; what a page can send through WebRTC, which `connect-src` does not govern (the app
+sets Chromium's `disable_non_proxied_udp` handling policy and nothing more).
+
 ## 3. Sign-in
 
 The proposed design: a world's server is its own issuer; the account issuer attests "this account

@@ -1,0 +1,13 @@
+[package]
+name = "shell-core-wasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+# cdylib: the wasm artifact wasm-pack builds for Node. rlib: the workspace's native checks.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+shell-core = { path = "../shell-core" }
+wasm-bindgen = { workspace = true }

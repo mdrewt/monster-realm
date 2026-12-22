@@ -36,11 +36,13 @@ netcode deterministically without a browser.
 | `evals/` | Node checks run by `just eval` (`evals/run.mjs`), with baselines in `evals/baselines/`. |
 | `scripts/` | Commit-message and secret checks, playtest verifiers, the smoke-republish script. |
 | `ops/` | Deployment recipes: `observability/` (self-hosted monitoring stack) and `auth/` (the OIDC issuer). |
+| `desktop/` | The desktop shells, which host the unchanged client bundle: `shell-core` (the rules a shell enforces in its own process, a Rust crate with its vectors), `shell-core-wasm` (that crate for Node), `launcher/` (the address form and the world entry), `electron/` (the Electron app), `e2e/` (one spec against a driver per shell). Its own npm package and lock file. See `docs/refactors/desktop-shells.md`. |
 | `vendor/` | The crates.io packages of `spacetimedb` and `spacetimedb-bindings-sys` at the pinned version, patched in `#[cfg]` attributes (`native-host.patch`) and wired by the root `[patch.crates-io]`; not workspace members. `PRISTINE.sha256` records the published files. See `vendor/README.md`. |
 
-The Cargo workspace (`Cargo.toml`) has five members: `game-core`, `client-wasm`,
-`server-module`, `sim-harness`, and `evals/release-overflow-teeth` (a fixture crate
-used by the determinism eval). The Rust toolchain is pinned in `rust-toolchain.toml`.
+The Cargo workspace (`Cargo.toml`) has seven members: `game-core`, `client-wasm`,
+`server-module`, `sim-harness`, `evals/release-overflow-teeth` (a fixture crate
+used by the determinism eval), and the desktop shells' `desktop/shell-core` and
+`desktop/shell-core-wasm`, which depend on none of the others. The Rust toolchain is pinned in `rust-toolchain.toml`.
 `server-module`, `client-wasm` and `sim-harness` take `game-core` as a path dependency;
 only `server-module` turns on its `spacetimedb` feature.
 
