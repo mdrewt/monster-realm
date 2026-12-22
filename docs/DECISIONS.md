@@ -1044,18 +1044,7 @@ the offset of "Remote interpolation: adaptive delay; hold, except a bounded cont
 every update's write stamp bounds it, and it holds the best of `OFFSET_HOLD_WINDOW_MS` (60 s) at
 the midpoint with the best of 17 s. Replayed over that night's message logs it is within a frame
 in every frame of every walk (`docs/remote-timeline.md`, "The clock's offset: every update's
-stamp, and the 60 s best"). The confirmation night (`docs/remote-timeline.md`, "The confirmation
-night": run `20261221T172813-adf269f2`, the build with the zone change on the timeline and that
-offset, paired walk for walk with the A/B night's watcher at head) held each bound set for it.
-The clock is within a frame in every frame of 9,170 walks, where 58 of the A/B night's were
-beyond it. No comparison of excess stand-stills and recoils is worse (the smallest Holm-adjusted
-p is 0.6324). No walk of the door rows ends off the door tile on the watcher's screen, where 567
-of 672 did. The door walk's stand on its arrival tile is under 50 ms more than the walker's own
-in 200 of 200 walks on each even link and rate, where none was. The first pixel's paired
-interval has a lower end of at most 0.2 ms against a bound of 5 ms with the door rows left out,
-as the operator ruled it is read (decision issue
-<https://github.com/mdrewt/monster-realm/issues/1061>): the door walk's own first pixel is 183.6
-to 239.5 ms later, because the walker is first drawn when its door step ends. The rig differs from the design's
+stamp, and the 60 s best"). The rig differs from the design's
 modelled figures on stand-stills and recoils by at most 1.32 times. Event stamps are no clock samples because their lateness
 beside the tick rows' is unmeasured, and one late event would move every remote.
 
@@ -1065,6 +1054,25 @@ it ends, while the watcher draws about a step behind. A remote placed or dropped
 vanishes more than a tile before the door and appears at the doorway early and waits; ruling M11
 ranks walk-backs and pauses first (`docs/remote-timeline.md`, "A door crossing on a watcher's
 screen").
+
+The confirmation night (`docs/remote-timeline.md`, "The confirmation night": run
+`20261221T172813-adf269f2`, the build with the zone change on the timeline and the clock's offset
+above, paired walk for walk with the A/B night's watcher at head) held each bound set for it.
+The clock is within a frame in every frame of 9,170 walks read from the watcher's own frames,
+where 58 of the A/B night's were beyond it; the crowd's cells record no frame of the watcher's,
+and their clock is within a frame by a replay of their message logs. No comparison of excess
+stand-stills and recoils is worse (the smallest Holm-adjusted p is 0.6324). None of the 672
+door-row walks with a last frame ends off the door tile on the watcher's screen, where 567 did.
+The door walk's stand on its arrival tile exceeds the walker's own by less than 50 ms in 200 of
+200 walks on each even link and rate, where it did in none. The first pixel's paired interval
+has a lower end of at most 0.2 ms against a bound of 5 ms with the door rows left out, as the
+operator ruled it is read (decision issue
+<https://github.com/mdrewt/monster-realm/issues/1061>): the door walk's own first pixel is 183.6
+to 239.5 ms later a pool of links, which that ruling attributes to the walker being first drawn
+when its door step ends. The night's costs are on record there: the compressed-move bound (B6)
+is not met in six cells at 60 Hz, one of which the A/B night's watcher met; the door walk on the
+uneven links at 60 Hz draws 2.79 points more of its moves compressed; and after a delay switch
+the clock is back within a frame at 17.1 s at the latest, where the A/B night's was by 16.1 s.
 
 **Consequences.** A departure that reaches the client only as a delete and is not a warp (a
 whiteout's return, a reconnect elsewhere, a sign-out seen from the zone left) has no server date;
