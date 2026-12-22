@@ -55,7 +55,9 @@ import {
   RenderClock,
   type WatcherDraw,
   type WatcherRow,
+  type WatcherValues,
   type WatcherWhy,
+  watcherValues,
 } from './remoteTimeline';
 import { SlideClock, type SlideTile } from './slideClock';
 import type { RenderEntity } from './world';
@@ -116,6 +118,8 @@ export interface WatcherSource {
   /** The tile a remote's continued step never leaves, from the encounter hint of `row`;
    *  undefined for none. Asked once for each row a watcher is given. */
   readonly stopBound?: (row: StoreCharacter) => StopBound | undefined;
+  /** The watcher's values to draw with, where they are not `WATCHER_VALUES`. */
+  readonly values?: Partial<WatcherValues>;
 }
 
 /** A tile on a remote's path that its watcher draws no continued step from. */
@@ -326,6 +330,8 @@ export class RenderResolver {
   #clockT: number | undefined;
   /** Set when remotes are drawn by their watchers on a frame with a clock reading. */
   readonly #source: WatcherSource | undefined;
+  /** The values the watchers and their clock draw by. */
+  readonly #values: WatcherValues;
   /** The watcher of each remote the last frame held one for: the remotes it drew, and those still
    *  entering. Rebuilt every such frame, less the ones that frame found gone, and empty after any
    *  other: a remote with no watcher starts a new one. */
@@ -342,6 +348,7 @@ export class RenderResolver {
   constructor(stepMs: number, watcher?: WatcherSource) {
     this.#stepMs = stepMs;
     this.#source = watcher;
+    this.#values = watcherValues(watcher?.values);
   }
 
   resolve(input: ResolveInput): RenderEntity[] {
@@ -394,7 +401,7 @@ export class RenderResolver {
       let fast = true;
       for (const w of watched.values())
         if (w.watcher.compressing() || w.departing?.watcher.compressing() === true) fast = false;
-      this.#renderClock ??= new RenderClock({ stepMs: this.#stepMs });
+      this.#renderClock ??= new RenderClock({ stepMs: this.#stepMs, ...this.#values });
       const frame = { wallMs: now, serverNowMs: timeline.serverNowMs, deltaMs: timeline.deltaMs };
       watching = { ...this.#renderClock.advance(frame, fast), timeline, watched };
       this.#renderT = watching.renderTimeMs;
@@ -577,7 +584,7 @@ export class RenderResolver {
     feed: WatcherFeed,
   ): Watched {
     const { source, zoneId } = feed;
-    const opts = { stepMs: this.#stepMs, turnMs: source.turnMs };
+    const opts = { stepMs: this.#stepMs, turnMs: source.turnMs, compress: this.#values.compress };
     const items = source.feed(id);
     const newestN = items[items.length - 1]?.n;
     const oldest = items[0];

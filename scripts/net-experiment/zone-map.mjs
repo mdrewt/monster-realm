@@ -34,7 +34,8 @@ export const RIG = Object.freeze({
   watcher: Object.freeze({ x: 2, y: 5 }),
   anchor: Object.freeze({ x: 10, y: 7 }),
 });
-const WALKABLE_GLYPHS = '.~=:w';
+/** The map glyphs a character can stand on. */
+export const WALKABLE_GLYPHS = '.~=:w';
 const OPEN_GLYPHS = '.=';
 
 const withoutComments = (ron) => ron.replace(/\/\/[^\n]*/g, '');

@@ -811,6 +811,12 @@ playtest-wipe:
 net-experiment *args:
     node scripts/net-experiment/run.mjs {{args}}
 
+# A night's recorded walks replayed offline through this checkout's watcher (docs/net-experiment.md,
+# "Replaying a night"): <run-dir>[:<arm>] [--set name=value ...] [--try a=b,c=d ...]
+# [--night name=value ...] [--cells <regex>] [--model-only] [--out <file>].
+net-replay *args:
+    node scripts/net-experiment/replay-cli.mjs {{args}}
+
 # Aggregate playtest_event into the GDD §4 H1/H2 proxy report.
 playtest-report:
     #!/usr/bin/env bash
