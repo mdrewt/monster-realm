@@ -294,7 +294,7 @@ reads instead of fixed text.
 | | Electron | Tauri |
 |---|---|---|
 | Driver | Playwright's Electron support (`_electron.launch`), over the DevTools protocol | `tauri-driver`, a WebDriver server, spoken to with W3C WebDriver requests |
-| Needs | the Electron binary of `desktop/package.json` | `tauri-driver` and `WebKitWebDriver` (the `webkit2gtk-driver` package) on Linux; on Windows `msedgedriver` matching the WebView2 runtime, which no run has used |
+| Needs | the Electron binary of `desktop/package.json` | `tauri-driver` and `WebKitWebDriver` (the `webkitgtk-webdriver` package on Ubuntu 26.04, `webkit2gtk-driver` before it) on Linux; on Windows `msedgedriver` matching the WebView2 runtime, which no run has used |
 | Runs on | Linux under a virtual display in CI; Windows on the operator's host | Linux only, under a virtual display in CI and locally; Windows not driven |
 | macOS | not run: no macOS runner is used by the gate | not run: `tauri-driver` has no macOS support, because WKWebView has no WebDriver server (read, Tauri's WebDriver guide) |
 

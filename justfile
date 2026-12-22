@@ -219,7 +219,7 @@ desktop-tauri-package: desktop-build
 # unprivileged user namespaces (Ubuntu 24.04's AppArmor default) Electron exits at start, and
 # `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0` allows them. The Tauri driver
 # runs on Linux and needs `tauri-driver` (`cargo install tauri-driver --locked`) and
-# `WebKitWebDriver` (Debian and Ubuntu: webkit2gtk-driver) on PATH.
+# `WebKitWebDriver` (Ubuntu 26.04: webkitgtk-webdriver; earlier releases: webkit2gtk-driver) on PATH.
 desktop-e2e shell *args: desktop-build
     #!/usr/bin/env bash
     set -euo pipefail

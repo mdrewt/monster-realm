@@ -185,11 +185,15 @@ jobs:
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: just desktop-e2e electron
       # The Tauri app links the system's WebKitGTK, and its end-to-end run drives that web view
-      # through WebKitWebDriver (webkit2gtk-driver) behind tauri-driver.
+      # through WebKitWebDriver behind tauri-driver. Ubuntu 26.04 packages that driver as
+      # webkitgtk-webdriver, earlier releases as webkit2gtk-driver.
       - name: WebKitGTK and its WebDriver
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev webkit2gtk-driver xvfb
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev xvfb
+          sudo apt-get install -y --no-install-recommends webkitgtk-webdriver \
+            || sudo apt-get install -y --no-install-recommends webkit2gtk-driver
+          command -v WebKitWebDriver
       - name: tauri-driver
         run: cargo install tauri-driver --version 2.2.0 --locked
       - run: just desktop-tauri-lint
