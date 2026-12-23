@@ -168,7 +168,7 @@ jobs:
       - name: SCA (npm audit, runtime dependencies)
         run: cd desktop && npm audit --omit=dev --audit-level=high
       # What both apps serve. Uploaded before either end-to-end run, for the `tauri-package` job:
-      # the other systems' runners have no pinned wasm-pack to build the client with.
+      # its runners have no pinned wasm-pack to build the client with.
       - run: just desktop-build
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

@@ -4016,4 +4016,4 @@ alike.
 and failed, and does not cover a job cancelled in the queue (acke/neo4j-cli run 45623405217 has it
 set on two macOS jobs that were cancelled this way, and concluded `failure`). A macOS leg on pull
 requests only, which still fails a pull request's run while no runner is free. A macOS build in a
-workflow of its own, until a new ruling brings macOS back.
+workflow of its own: the ruling takes macOS out of CI as a whole, not out of the `CI` run alone.
