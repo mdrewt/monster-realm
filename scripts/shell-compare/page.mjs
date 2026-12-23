@@ -58,3 +58,14 @@ export const PAGE_FACTS = `(() => {
     shellHost: globalThis.__MR_SHELL_CONFIG__?.host ?? null,
   };
 })()`;
+
+/** The origin of each page under each shell and system (`docs/refactors/desktop-shells.md`). */
+export function pageOrigins(shell, platform) {
+  if (shell === 'electron') return { launcher: 'mr-shell://app', game: 'mr://app' };
+  if (shell === 'tauri') {
+    return platform === 'windows'
+      ? { launcher: 'http://mr-shell.localhost', game: 'http://mr.localhost' }
+      : { launcher: 'mr-shell://localhost', game: 'mr://localhost' };
+  }
+  throw new Error(`no shell ${JSON.stringify(shell)}: electron or tauri`);
+}

@@ -3,7 +3,7 @@
 // files as one stream compressed by zstd at level 19. The compressed stream stands in for a
 // download: both apps' trees go through one compressor, whatever each app's own installer uses.
 //
-//   node sizes.mjs <label>=<file or directory>...   (one JSON line per path)
+//   node sizes.mjs [--bytes-only] <label>=<file or directory>...   (one JSON line per path)
 
 import { createReadStream, lstatSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -41,22 +41,26 @@ export async function compressedBytes(files, level = 19) {
   return total;
 }
 
-/** `{ label, path, files, bytes, compressedBytes }` for one path. */
-export async function measurePath(label, path) {
+/** `{ label, path, files, bytes, compressedBytes }` for one path; `compress: false` leaves the
+ *  last out (`null`), for a tree that is no part of a download. */
+export async function measurePath(label, path, { compress = true } = {}) {
   const files = filesUnder(path);
   return {
     label,
     path,
     files: files.length,
     bytes: files.reduce((sum, entry) => sum + entry.bytes, 0),
-    compressedBytes: await compressedBytes(files),
+    compressedBytes: compress ? await compressedBytes(files) : null,
   };
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
-  for (const argument of process.argv.slice(2)) {
+  const args = process.argv.slice(2);
+  const compress = !args.includes('--bytes-only');
+  for (const argument of args.filter((arg) => arg !== '--bytes-only')) {
     const at = argument.indexOf('=');
     if (at < 1) throw new Error(`not label=path: ${argument}`);
-    console.log(JSON.stringify(await measurePath(argument.slice(0, at), argument.slice(at + 1))));
+    const measured = await measurePath(argument.slice(0, at), argument.slice(at + 1), { compress });
+    console.log(JSON.stringify(measured));
   }
 }

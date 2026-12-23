@@ -629,6 +629,38 @@ links no Steam binding. Each row is one start of the last build. Of the earlier 
 section 7, the third ran the starts of f01 to f08 too, the second those of f01 to f07, and the
 first those of f01, f02, f03, f05 and f06.
 
+### The Electron and Tauri apps compared like for like
+
+Both apps are built (`desktop/electron`, `desktop/tauri`) from one client bundle and one rules
+crate. This part compares them for a player whose machine may be less powerful than the one they
+were built on (operator, monster-realm#1063: CPU, memory, framerate and file size; Vulkan where
+feasible; playable on Linux, macOS and Windows). The measuring kit is `scripts/shell-compare`; its
+method, the machine and every run are in section 7 ("The two apps compared").
+
+**How the choice is scored.** A judge scores three alternatives from this part's figures, 1 (poor)
+to 5 (excellent) per criterion: Electron on every system (what the decision log holds), Tauri on
+every system, and Tauri on Windows with Electron on Linux and macOS. The criteria, their weights
+(in brackets) and the tie-break were fixed before the comparison's runs were made:
+
+1. Frame time under the low-end profile: median, 95th percentile and frames longer than 33.3 ms (3).
+2. CPU under the low-end profile (3).
+3. Memory under the low-end profile (3).
+4. Download and installed size (3).
+5. Start to first frame under the low-end profile (2).
+6. The same four measures with no cap (1).
+7. What works under Steam: the client's flows, the overlay (it opens, takes input and closes, and
+   what the page is told), and the auth ticket and Steam Input in each app's binding (3).
+8. Visuals: the same frames under each app (1).
+9. The graphics backend: Vulkan where it is feasible, Direct3D otherwise (1).
+10. Playable on Linux and macOS: what was measured there, the engine each system gives the page,
+    and what the test suites run (3).
+11. What the choice costs the work still to build and keep: the bundled server's child process,
+    the sign-in hand-off, the Steamworks work, and a second app kept alive (2).
+
+The weights sum to 25, so the most an alternative can score is 125. A tie goes to the higher sum
+over criteria 1 to 5, the less powerful machine's, and then to the smaller download. Something
+this part records as not measured is scored as unknown, against the alternative that depends on it.
+
 ## 3. Sign-in
 
 The proposed design: a world's server is its own issuer; the account issuer attests "this account

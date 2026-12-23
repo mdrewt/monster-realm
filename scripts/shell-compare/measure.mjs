@@ -15,6 +15,7 @@ import {
   LAUNCHER_FOCUS,
   LAUNCHER_STATUS,
   PAGE_FACTS,
+  pageOrigins,
   READ_FRAMES,
   RESET_FRAMES,
   START_FRAMES,
@@ -23,17 +24,6 @@ import { profileNamed } from './profiles.mjs';
 import { cpuPercent, frameSummary, median } from './stats.mjs';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
-/** The origin of each page under each shell and system (`docs/refactors/desktop-shells.md`). */
-export function pageOrigins(shell, platform) {
-  if (shell === 'electron') return { launcher: 'mr-shell://app', game: 'mr://app' };
-  if (shell === 'tauri') {
-    return platform === 'windows'
-      ? { launcher: 'http://mr-shell.localhost', game: 'http://mr.localhost' }
-      : { launcher: 'mr-shell://localhost', game: 'mr://localhost' };
-  }
-  throw new Error(`no shell ${JSON.stringify(shell)}: electron or tauri`);
-}
 
 async function until(read, timeoutMs, what) {
   const deadline = Date.now() + timeoutMs;
@@ -200,6 +190,14 @@ try {
     'the server holds the player',
   );
   row.joinToPlayerRowMs = Date.now() - joinAt;
+  // Which player the server holds: the last eight hex digits of its identity, enough to see
+  // that a later start on the same profile directory is the same player.
+  const online = (await sqlRows(options.server, options.database, 'SELECT * FROM player')).filter(
+    (player) => player[3] === true,
+  );
+  row.playersOnline = online.length;
+  row.identity = String(online[0]?.[0]?.[0] ?? '').slice(-8);
+  const ownEntity = online[0]?.[1];
   row.startToFirstFrameMs = row.startToLauncherPaintMs + row.joinToGamePaintMs;
 
   // The window in front, where a player has it, then time for the world to settle.
@@ -238,6 +236,12 @@ try {
   };
   row.charactersBefore = charactersBefore;
   row.charactersAtStart = await whereIs();
+  const shot = (name) => join(options.shots, `${options.label}-${name}.png`);
+  if (options.shots !== undefined) {
+    mkdirSync(options.shots, { recursive: true });
+    writeFileSync(shot('still'), await game.screenshot());
+  }
+  const deskAtWindowStart = platform.desk === undefined ? undefined : await platform.desk();
 
   // The measured window: the walk, with the tree's CPU time and memory read at both ends and
   // its memory every ten seconds between.
@@ -248,9 +252,13 @@ try {
   const threadBefore = await game.threadSeconds();
   const first = await platform.sample();
   const memory = [first];
-  // Each character's tiles as the server held them at the memory readings: a walk shows as more
-  // than one tile for the player's own character.
-  const tiles = new Set();
+  // The player's own tile as the server held it at the window's ends and at each memory reading:
+  // a walk shows as more than one.
+  const ownTile = async () => {
+    const at = (await whereIs()).find((character) => character.entity === ownEntity);
+    return at === undefined ? 'gone' : `${at.x},${at.y}`;
+  };
+  const tiles = new Set([await ownTile()]);
   const windowEnd = first.atMs + 1000 * seconds;
   let nextMemoryAt = first.atMs + 10_000;
   let step = 0;
@@ -261,7 +269,7 @@ try {
     if (key !== undefined) await game.keyUp(key);
     if (Date.now() >= nextMemoryAt && Date.now() < windowEnd - 2000) {
       memory.push(await platform.sample());
-      for (const at of await whereIs()) tiles.add(`${at.entity}:${at.x},${at.y}`);
+      tiles.add(await ownTile());
       nextMemoryAt += 10_000;
     }
   }
@@ -286,15 +294,34 @@ try {
     row.pageScriptPercent = cpuPercent(1000 * (threadAfter.script - threadBefore.script), wallMs);
   }
   row.charactersAtEnd = await whereIs();
+  tiles.add(await ownTile());
   row.tilesSeen = [...tiles].sort();
   row.playerOnlineAtEnd = (
     await sqlRows(options.server, options.database, 'SELECT * FROM player')
   ).some((player) => player[3] === true);
 
-  if (options.shots !== undefined) {
-    mkdirSync(options.shots, { recursive: true });
-    writeFileSync(join(options.shots, `${options.label}-page.png`), await game.screenshot());
+  if (deskAtWindowStart !== undefined) {
+    // A person back at the desk moved the cursor or brought another window forward: the row
+    // says so, and the comparison leaves it out.
+    const deskAtWindowEnd = await platform.desk();
+    row.disturbed =
+      deskAtWindowEnd.cursor !== deskAtWindowStart.cursor ||
+      deskAtWindowEnd.foreground !== deskAtWindowStart.foreground;
   }
+  if (options.shots !== undefined) writeFileSync(shot('walked'), await game.screenshot());
+
+  // The client's own flows a key reaches: the menu opens on Escape and closes on Escape.
+  const menuShown = `(() => { const m = document.getElementById('menu-overlay'); return m !== null && getComputedStyle(m).display !== 'none'; })()`;
+  const press = async (key) => {
+    await game.keyDown(key);
+    await game.keyUp(key);
+    await sleep(400);
+  };
+  row.menuShownBefore = await game.evaluate(menuShown);
+  await press('Escape');
+  row.menuOpensOnEscape = await game.evaluate(menuShown);
+  await press('Escape');
+  row.menuClosesOnEscape = !(await game.evaluate(menuShown));
 
   // The Steam overlay, as a player opens it: Shift+Tab, a capture of the screen, Shift+Tab.
   if (options.overlay) {
@@ -305,7 +332,6 @@ try {
     ) {
       throw new Error('--overlay needs Windows, a game window and --shots');
     }
-    const shot = (name) => join(options.shots, `${options.label}-${name}.png`);
     const rect = (await platform.windows())
       .find((w) => w.handle === row.gameWindowHandle)
       .rect.split(',')

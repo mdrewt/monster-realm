@@ -18,13 +18,15 @@ const MEASURE = fileURLToPath(new URL('./measure.mjs', import.meta.url));
 /**
  * The starts of a plan, in order: one first start per shell on a fresh profile directory (the
  * address typed), then `runs` rounds over every cell with the address taken from the launcher's
- * list. `extraCells` are `{ shell, name, browserArgs }`: a shell under other browser arguments.
+ * list. `extraCells` are `{ shell, name, profile, browserArgs }`: a shell under other browser
+ * arguments, under the one profile it names or under each.
  */
 export function planStarts({ shells, profiles, runs, extraCells = [] }) {
   const cells = [];
   for (const profile of profiles) {
     for (const shell of shells) cells.push({ shell, profile, variant: 'default', browserArgs: [] });
     for (const extra of extraCells) {
+      if (extra.profile !== undefined && extra.profile !== profile) continue;
       cells.push({
         shell: extra.shell,
         profile,
@@ -55,11 +57,21 @@ export function planStarts({ shells, profiles, runs, extraCells = [] }) {
   return starts;
 }
 
-/** `shell:name=arg arg` as an extra cell. */
+/** A row the comparison counts: the start finished and nobody used the desk during it. */
+export const usable = (row) => row.error === undefined && row.disturbed !== true;
+
+/** `shell:name=arg arg` or `shell:name@profile=arg arg` as an extra cell. */
 export function parseCell(text) {
-  const match = /^(electron|tauri):([a-z0-9-]+)=(.+)$/.exec(text);
-  if (match === null) throw new Error(`not a cell: ${JSON.stringify(text)} (shell:name=arguments)`);
-  return { shell: match[1], name: match[2], browserArgs: match[3].split(' ').filter(Boolean) };
+  const match = /^(electron|tauri):([a-z0-9-]+)(?:@([a-z0-9-]+))?=(.+)$/.exec(text);
+  if (match === null)
+    throw new Error(`not a cell: ${JSON.stringify(text)} (shell:name[@profile]=arguments)`);
+  return {
+    shell: match[1],
+    name: match[2],
+    // `@profile` keeps the cell to that profile; without it the cell runs under each.
+    profile: match[3],
+    browserArgs: match[4].split(' ').filter(Boolean),
+  };
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
@@ -97,7 +109,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
       : [];
   for (const start of starts) {
     // A plan stopped part-way picks up where it stopped.
-    if (done().some((row) => row.label === start.label && row.error === undefined)) continue;
+    if (done().some((row) => row.label === start.label && usable(row))) continue;
     const args = [
       MEASURE,
       '--shell',
@@ -133,8 +145,9 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
       const result = spawnSync(process.execPath, args, { stdio: 'inherit' });
       const rows = done();
       const row = rows.length > before ? rows[rows.length - 1] : undefined;
-      if (result.status === 0) break;
-      if (row?.error?.startsWith('the desk is in use') && Date.now() < giveUpAt) {
+      if (result.status === 0 && row?.disturbed !== true) break;
+      const deskTaken = row?.disturbed === true || row?.error?.startsWith('the desk is in use');
+      if (deskTaken && Date.now() < giveUpAt) {
         await new Promise((resolve) => setTimeout(resolve, 30_000));
         continue;
       }

@@ -3,7 +3,10 @@
 // repository packages this app, and a size or a start is only like the Tauri package's when it
 // is taken from this tree. Run after `just desktop-build`, on the system the package is for.
 //
-//   node package-electron.mjs <output directory>
+//   node package-electron.mjs <output directory> [repository root]
+//
+// The root defaults to the repository this file is in; a copy of the built outputs elsewhere (a
+// directory on another system's own disk) is named instead.
 //
 // The tree holds the built main process and preloads, the launcher page, the client's
 // production bundle, the wasm build of the shells' rules, the Steamworks binding with the
@@ -76,7 +79,9 @@ export function packageElectron(out, repo = REPO, platform = process.platform) {
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
-  const out = process.argv[2];
-  if (out === undefined) throw new Error('usage: node package-electron.mjs <output directory>');
-  console.log(packageElectron(out));
+  const [out, repo = REPO] = process.argv.slice(2);
+  if (out === undefined) {
+    throw new Error('usage: node package-electron.mjs <output directory> [repository root]');
+  }
+  console.log(packageElectron(out, repo));
 }
