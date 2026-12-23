@@ -107,14 +107,20 @@ input.
   60 Hz.
 - The watcher draws remotes with an 80 ms flat buffer, the operator's ruling on the replay's
   candidate buffers, and a night on that build ("The 80 ms buffer") is paired walk for walk with
-  the confirmation night, which drew with 20 ms. No comparison of excess stand-stills and recoils
-  is worse, and with 250 ms each way recoils are 10.38 and 12.18 per 100 stops lower at 60 and
-  30 Hz. A remote's first pixel is 58.1 to 60.5 ms later a pool of links, its paired interval's
-  lower end at most 59.7 ms against a bound of 65 ms. The door bounds and the clock's hold as in
-  the confirmation night. On the even links at 30 Hz 1.65 points more of a walk's straight moves
-  are drawn compressed, and the compressed-move bound is not met in eight cells, four of them at
-  30 Hz.
-- `DELTA_PERCENTILE` is kept at 95 by that night's pilot: P75 and P90 lower the 95th-percentile
+  the confirmation night, whose build drew with 20 ms (the builds also differ by the server's
+  leave event; the comparison is of the builds). No comparison of excess stand-stills and
+  recoils is worse, and with 250 ms each way recoils are 10.38 and 12.18 per 100 stops lower at
+  60 and 30 Hz. A remote's first pixel is 58.1 to 60.5 ms later a pool of links and rate, its
+  paired interval's lower end at most 59.7 ms against a bound of 65 ms. The door bounds and the
+  clock's bound hold, as in the confirmation night. Outside those comparisons, a walk with a
+  turn has a stand over 450 ms in 27 and 37 of 200 walks with 250 ms each way at 60 and 30 Hz,
+  where the confirmation night has 0 and 13, and in 11 and 18 on the link of 20 to 140 ms, where
+  it has 1 and 1 and where the watcher then places the walker. On the even links at 30 Hz the
+  watcher places the walker in 71 of 360 walks of the door and encounter rows, where the
+  confirmation night has none, and 1.65 points more of a walk's straight moves are drawn
+  compressed. The compressed-move bound is not met in eight cells, five of which the
+  confirmation night met.
+- `DELTA_PERCENTILE` is kept at 95 by the pilot of "The overnight run": P75 and P90 lower the 95th-percentile
   first pixel by 10 ms or more on four and on two of the six jittery links, and the rule asks for
   all six.
 
@@ -4315,10 +4321,10 @@ gain on the uneven links"), not the 100 ms the replay ranks first. Against 100 m
 confirmation night's replay, 80 ms starts a remote 21 ms sooner on every link (58.0 against 78.7
 ms after the 20 ms start), draws the c250 link's recoils at 7.4 and 3.6 per 100 events at 60 and
 30 Hz where 100 ms draws 7.2 and 2.2, and the uneven links' `excess_stand` at 0.044 and 0.087 a
-walk where 100 ms draws 0.039 and 0.056. The build with 80 ms is measured by a night against
+walk where 100 ms draws 0.039 and 0.056. The build with 80 ms has a night of its own against
 `20261221T172813-adf269f2` ("The 80 ms buffer", with these scores beside what that night
-recorded); a build with another buffer is measured by a night before it merges
-(`docs/DECISIONS.md`, "The watcher").
+recorded); a build with another buffer is measured by a night against
+`20261222T203802-f58cec62` before it merges (`docs/DECISIONS.md`, "The watcher").
 
 ### What the replay does not show
 
@@ -4356,36 +4362,59 @@ replay's scores".
   is 0.2922); worse is below 0.05. With 250 ms each way `recoils_3px` is
   10.38 and 12.18 per 100 stops lower at 60 and 30 Hz, both intervals below zero.
 - **The first pixel is within y14.2's bound:** the largest lower end is
-  59.7 ms against 65 ms over every row, and 58.8 ms with
-  the door rows left out, as the operator ruled y9.8's bound is read. A remote's first pixel is
-  58.1 to 60.5 ms later than the confirmation night's a pool of links and frame rate.
+  59.7 ms against 65 ms over every row, the reading y14.2 is held to, and
+  58.8 ms with the door rows left out, the reading decision issue 1061 gave
+  y11.2's bound. A remote's first pixel is 58.1 to 60.5 ms later than the
+  confirmation night's a pool of links and frame rate.
 - **y9.1's rig bound holds:** B's last frame of the walker is off the door tile in no walk of the
   `door:*` rows (672 walks with a last frame), as in the confirmation night.
 - **y9.2's rig bound holds:** the arrival stand is under 50 ms in 200 of 200 door walks on each
   even link and rate, as in the confirmation night.
-- **y9.10's bound holds:** no walk of 9,169 (1,746,300 frames) has a frame
-  beyond one frame interval in the 90 cell groups whose frames lines hold B's frames, the uneven
-  links at 60 Hz, the door walks and the switch cells from 20 s included. The crowd's four cell
-  groups hold no frame of B's; their clock, replayed from B's message log, is within
-  −0.8 to 1.3 ms of the true offset.
-- **The night is close to the replay's scores for 80 ms** on the four row kinds the replay
-  rebuilds: with 250 ms each way the recorded recoils are 7.0 and 4.8 per 100 events at 60 and
-  30 Hz where the replay scored 7.4 and 3.6, and the recorded first pixel is
-  +57.7 ms at the mean of the six pools and rates where the replay scored
-  +58.0 ms ("Beside the replay's scores").
+- **y9.10's bound holds:** no walk of 9,169 has a frame held to the bound beyond it
+  (1,746,300 frames, after the 64th sample and from 20 s after a switch) in the 90 cell
+  groups whose frames lines hold B's frames, the uneven links at 60 Hz and the door walks
+  included. The crowd's four cell groups hold no frame of B's; their clock, replayed from B's
+  message log, is within −0.8 to 1.3 ms of the true offset.
+- **y14.2 is met, and its kill criterion** ("a worse comparison on the night returns the buffer
+  to 20 ms") **is not reached:** no comparison of the family is worse. The costs below are
+  measures outside that family.
+- **Beside the replay's scores for 80 ms**, on the four row kinds the replay rebuilds: with
+  250 ms each way the recorded recoils are 7.0 and 4.8 per 100 events at 60 and 30 Hz where
+  the replay scored 7.4 and 3.6, and the recorded first pixel is +57.7 ms at the
+  mean of the six pools and rates where the replay scored +58.0 ms. Of the
+  replay's figures for walk-backs and excess stand-stills, one was recorded rising: the uneven
+  links' `excess_stand` at 60 Hz, 0.046 to 0.048 a walk, which the
+  replay scored falling, 0.046 to 0.044 ("Beside the
+  replay's scores").
 - **Costs on record.**
-  - A remote starts 58.1 to 60.5 ms later on every pool of links, the local link
-    included.
+  - A remote's first pixel is 58.1 to 60.5 ms later a pool of links and rate; on the
+    local link the press's is 56.3 and 60.9 ms later at 60 and 30 Hz.
+  - **A walk with a turn stands longer at its longest stand on the 250 ms link and on 20 to
+    140 ms**, a measure outside y14.2's family ("Outside the family"). With 250 ms each way the
+    longest stand is over 450 ms in 27 and 37 of 200 walks at 60 and 30 Hz, where the
+    confirmation night has 0 and 13. On 20 to 140 ms it is in 11 and 18, where
+    that night has 1 and 1, and B places the walker in every one of those walks.
+    Replayed at 20 and at 80 ms, each night's own walks give the rise to the buffer.
+  - **B places the walker more often**, also outside the family: in 16 and 27 of 200 walks
+    with a turn on 20 to 140 ms at 60 and 30 Hz, where the confirmation night has
+    1 and 1; and on the even links at 30 Hz in 71 of
+    360 walks of the `door:*` and `encounter:*` rows, where that night has
+    none. No replay rebuilds those rows, so nothing here gives that rise to
+    the buffer.
+  - On the uneven links at 60 Hz `excess_stand` is 0.0035 a walk more at the point
+    estimate (one-sided p 0.2922, an interval that includes zero; not worse).
   - On the even links at 30 Hz 1.65 points more of a walk's straight moves are drawn
     compressed than in the confirmation night (one-sided p 0.0000), a measure outside
-    y14.2's family; the replay scored that rise on its rows (0.012 to 0.036 of the moves).
-  - B6 is not met in 8 cells, where the confirmation night missed
-    6 ("The rows against their bounds"): the press at 60 Hz on the local link,
-    which that night met, and on 150 ms; the press at 30 Hz on the three even links and the door
-    walk at 30 Hz on 100 ms, all four of which that night met; and the door walk at 60 Hz on the
-    local and 150 ms links.
-  - After a switch onto 40 to 120 ms at 60 Hz, `Delta`'s largest from 35 s is
-    89.16 ms against y2.15's 90 ms.
+    the family; on the replay's rows the share goes from 0.010 to
+    0.028 of the moves, where the replay scored 0.012 to
+    0.036. With 250 ms each way at 60 Hz it is 0.98 points more over
+    every row and 1.80 with the door rows left out (one-sided p
+    0.1186 and 0.0427, intervals that include zero).
+  - B6 is not met in 8 cells, 5 of which the confirmation night met ("The
+    rows against their bounds"): the press at 60 Hz on the local link, the press at 30 Hz on the
+    three even links and the door walk at 30 Hz on 100 ms. The other 3 are missed
+    in both nights (the press at 60 Hz on 150 ms, the door walk at 60 Hz on the local and 150 ms
+    links), and that night missed 6, all at 60 Hz.
 
 ### The night
 
@@ -4546,6 +4575,136 @@ The record's other measures:
   only (7 in this night, 8 in the confirmation night): a tap-turn that
   goes off plan is not counted.
 
+### Outside the family
+
+y14.2's family counts a walk's excess stand-stills and its recoils. Three measures in the two
+nights' rows that the family does not read differ between the nights: the longest stand of a
+walk (`standstill_max_ms`, the longest stand in B's window), the walks in which B places the
+walker (`places`, B's changes to the `place` branch: the watcher puts a remote that is two
+tiles or more behind the tile its slots have reached on that tile, instead of walking it there)
+and the last release to B at rest (`release_to_rest_ms`). No bound of y14.2 reads them. They
+are paired here by cell and walk (10,516 pairs), the confirmation night's rows scored
+again from its frames; an interval is a percentile bootstrap of a cell's walks (10,000
+resamples, seeded). The 450 ms line and the choice of these three measures were made after
+the figures were seen.
+
+The walk with a turn and the switch. The last four columns replay each night's own walks
+through the watcher at 20 and at 80 ms (as `just net-replay` draws them) and count the walks
+with a stand over 450 ms:
+
+| Row | Added delay each way | Rate | Pairs | Longest stand, mean: the confirmation night | this night | paired difference | 95 % interval | Walks with a stand over 450 ms: the confirmation night | this night | Walks with a placed step: the confirmation night | this night | Replayed, walks with a stand over 450 ms: the confirmation night's walks at 20 ms | at 80 ms | this night's walks at 80 ms | at 20 ms |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| walk with a turn | none | 60 Hz | 200 | 164.4 ms | 162.5 ms | −1.9 ms | −3.5 ms to −0.3 ms | 0 | 0 | 0 | 0 | 0 of 200 | 0 | 0 of 200 | 0 |
+| walk with a turn | none | 30 Hz | 200 | 163.3 ms | 180.7 ms | 17.3 ms | 14.7 ms to 20.0 ms | 0 | 0 | 0 | 0 | 0 of 200 | 0 | 0 of 200 | 0 |
+| walk with a turn | 100 ms | 60 Hz | 200 | 161.9 ms | 162.9 ms | 1.0 ms | −0.5 ms to 2.5 ms | 0 | 0 | 0 | 0 | 0 of 200 | 0 | 0 of 200 | 0 |
+| walk with a turn | 100 ms | 30 Hz | 200 | 176.7 ms | 169.2 ms | −7.5 ms | −9.8 ms to −5.2 ms | 0 | 0 | 0 | 0 | 0 of 200 | 0 | 0 of 200 | 0 |
+| walk with a turn | 150 ms | 60 Hz | 200 | 163.4 ms | 163.0 ms | −0.4 ms | −2.1 ms to 1.3 ms | 0 | 0 | 0 | 0 | 0 of 200 | 0 | 0 of 200 | 0 |
+| walk with a turn | 150 ms | 30 Hz | 200 | 178.3 ms | 163.5 ms | −14.8 ms | −17.7 ms to −12.1 ms | 0 | 0 | 0 | 0 | 0 of 200 | 0 | 0 of 200 | 0 |
+| walk with a turn | 250 ms | 60 Hz | 200 | 343.4 ms | 388.2 ms | 44.8 ms | 39.0 ms to 50.4 ms | 0 | 27 | 0 | 0 | 0 of 200 | 25 | 26 of 200 | 1 |
+| walk with a turn | 250 ms | 30 Hz | 200 | 375.5 ms | 396.0 ms | 20.5 ms | 14.0 ms to 26.9 ms | 13 | 37 | 0 | 0 | 12 of 200 | 48 | 38 of 200 | 15 |
+| walk with a turn | 40 to 120 ms | 60 Hz | 200 | 169.6 ms | 166.6 ms | −3.0 ms | −6.3 ms to 1.9 ms | 0 | 1 | 0 | 2 | 0 of 200 | 0 | 1 of 200 | 0 |
+| walk with a turn | 40 to 120 ms | 30 Hz | 200 | 172.7 ms | 173.0 ms | 0.3 ms | −5.0 ms to 7.0 ms | 0 | 2 | 0 | 3 | 0 of 200 | 1 | 2 of 200 | 0 |
+| walk with a turn | 20 to 140 ms | 60 Hz | 200 | 166.6 ms | 185.5 ms | 18.9 ms | 7.2 ms to 32.2 ms | 1 | 11 | 1 | 16 | 1 of 200 | 11 | 11 of 200 | 0 |
+| walk with a turn | 20 to 140 ms | 30 Hz | 200 | 172.7 ms | 200.0 ms | 27.4 ms | 12.3 ms to 44.4 ms | 1 | 18 | 1 | 27 | 1 of 200 | 11 | 18 of 200 | 2 |
+| switch | 100 ms | 60 Hz | 20 | 161.9 ms | 161.5 ms | −0.3 ms | −5.3 ms to 4.7 ms | 0 | 0 | 0 | 0 | 0 of 20 | 0 | 0 of 20 | 0 |
+| switch | 100 ms | 30 Hz | 20 | 160.0 ms | 168.3 ms | 8.3 ms | −1.7 ms to 18.3 ms | 0 | 0 | 0 | 0 | 0 of 20 | 0 | 0 of 20 | 0 |
+| switch | 150 ms | 60 Hz | 20 | 159.1 ms | 160.1 ms | 1.0 ms | −5.0 ms to 6.8 ms | 0 | 0 | 0 | 0 | 0 of 20 | 0 | 0 of 20 | 0 |
+| switch | 150 ms | 30 Hz | 20 | 175.0 ms | 168.4 ms | −6.7 ms | −15.1 ms to 1.7 ms | 0 | 0 | 0 | 0 | 0 of 20 | 0 | 0 of 20 | 0 |
+| switch | 40 to 120 ms | 60 Hz | 20 | 169.2 ms | 169.3 ms | 0.1 ms | −4.0 ms to 4.3 ms | 0 | 0 | 0 | 0 | 0 of 20 | 0 | 0 of 20 | 0 |
+| switch | 40 to 120 ms | 30 Hz | 20 | 176.7 ms | 180.0 ms | 3.3 ms | −8.4 ms to 13.3 ms | 0 | 0 | 0 | 0 | 0 of 20 | 0 | 0 of 20 | 0 |
+| switch | 20 to 140 ms | 60 Hz | 20 | 165.8 ms | 221.6 ms | 55.7 ms | −3.5 ms to 119.8 ms | 0 | 3 | 0 | 4 | 0 of 20 | 0 | 3 of 20 | 0 |
+| switch | 20 to 140 ms | 30 Hz | 20 | 160.0 ms | 183.3 ms | 23.3 ms | −8.3 ms to 69.9 ms | 0 | 1 | 0 | 1 | 0 of 20 | 3 | 1 of 20 | 0 |
+
+- **With 250 ms each way** a walk with a turn has a stand over 450 ms in 27 and 37 of 200
+  walks at 60 and 30 Hz, where the confirmation night has 0 and 13; the mean longest
+  stand is 44.8 and 20.5 ms longer, both intervals above zero. B places the walker in none.
+- **On 20 to 140 ms** it has one in 11 and 18 of 200 walks, where the confirmation night has
+  1 and 1, and the mean longest stand is 18.9 and 27.4 ms longer, both intervals above
+  zero. B places the walker in each of those 29 walks, and in 16 and 27
+  walks in all, where that night has 1 and 1. 27 of the
+  29 have no excess stand-still of 50 ms or more, so `excess_stand` does not
+  count them; every one of the 29 has a stand the row's columns give to data
+  arriving late (`stands50_late`).
+- **The switch on 20 to 140 ms** has a stand over 450 ms in 3 and 1 of 20 walks at 60 and
+  30 Hz and a placed step in 4 and 1, where the confirmation night has none of either;
+  the intervals of the mean include zero.
+- **The replay gives the longer stands to the buffer.** The confirmation night's walks, drawn
+  again at 80 ms, have a stand over 450 ms in 95 walks on those four cells of
+  the walk with a turn (250 ms and 20 to 140 ms, 60 and 30 Hz), where at 20 ms they have
+  14; this night's walks, drawn again at 20 ms, have 18, where
+  at 80 ms they have 93 (the nights recorded 15 and
+  93). On the other links the walk with a turn has no stand over 450 ms in
+  either night, but for 1 and 2 walks on 40 to 120 ms at 60 and 30 Hz in this night, and
+  its mean longest stand is within 20 ms of the confirmation night's in every cell.
+- The replay does not give the placed steps to anything: on 20 to 140 ms it draws a placed
+  step, at each night's own value, in more walks than the night recorded
+  (21 and 25 of the confirmation night's walks at 60 and 30 Hz where that night
+  recorded 1 and 1, and 30 and 41 of this night's where it recorded
+  16 and 27).
+
+Placed steps on the door and encounter rows, the kinds of a row pooled:
+
+| Rows | Added delay each way | Rate | Pairs | Walks with a placed step: the confirmation night | this night |
+|---|---|---|---|---|---|
+| the `door:*` rows | none | 60 Hz | 64 | 0 | 0 |
+| the `door:*` rows | none | 30 Hz | 64 | 0 | 8 |
+| the `door:*` rows | 100 ms | 60 Hz | 64 | 0 | 0 |
+| the `door:*` rows | 100 ms | 30 Hz | 64 | 0 | 9 |
+| the `door:*` rows | 150 ms | 60 Hz | 64 | 0 | 0 |
+| the `door:*` rows | 150 ms | 30 Hz | 64 | 0 | 19 |
+| the `door:*` rows | 250 ms | 60 Hz | 64 | 0 | 0 |
+| the `door:*` rows | 250 ms | 30 Hz | 64 | 0 | 0 |
+| the `door:*` rows | 40 to 120 ms | 60 Hz | 64 | 2 | 5 |
+| the `door:*` rows | 40 to 120 ms | 30 Hz | 64 | 4 | 2 |
+| the `door:*` rows | 20 to 140 ms | 60 Hz | 64 | 2 | 5 |
+| the `door:*` rows | 20 to 140 ms | 30 Hz | 64 | 5 | 6 |
+| the `encounter:*` rows | none | 60 Hz | 56 | 2 | 3 |
+| the `encounter:*` rows | none | 30 Hz | 56 | 0 | 14 |
+| the `encounter:*` rows | 100 ms | 60 Hz | 56 | 0 | 0 |
+| the `encounter:*` rows | 100 ms | 30 Hz | 56 | 0 | 14 |
+| the `encounter:*` rows | 150 ms | 60 Hz | 56 | 0 | 0 |
+| the `encounter:*` rows | 150 ms | 30 Hz | 56 | 0 | 7 |
+| the `encounter:*` rows | 250 ms | 60 Hz | 56 | 0 | 0 |
+| the `encounter:*` rows | 250 ms | 30 Hz | 56 | 0 | 0 |
+| the `encounter:*` rows | 40 to 120 ms | 60 Hz | 56 | 1 | 6 |
+| the `encounter:*` rows | 40 to 120 ms | 30 Hz | 56 | 1 | 5 |
+| the `encounter:*` rows | 20 to 140 ms | 60 Hz | 56 | 5 | 8 |
+| the `encounter:*` rows | 20 to 140 ms | 30 Hz | 56 | 2 | 7 |
+
+- **On the even links at 30 Hz** B places the walker in 71 of
+  360 walks of the `door:*` and `encounter:*` rows, where the confirmation night has
+  none. At 60 Hz B places it there in 3 walks, and in
+  2 in the confirmation night; with 250 ms each way neither night has
+  one. On the uneven links B places it in 44 of 480 walks, and in
+  22 in the confirmation night.
+- The replay rebuilds neither row, and the two builds differ by more than the buffer ("Limits
+  on record"): these counts are the two nights', not the buffer's by any replay.
+- The other rows: the stall rows place the walker in 600 of 1,000 walks and
+  the door walk in every walk, in both nights alike (598 of the stall rows' in
+  the confirmation night); the press, the tap, x2.3 and the crowd place it in none. No walk
+  slews in either night.
+
+The last release to B at rest, on the press and the walk with a turn:
+
+| Added delay each way | Rate | The press: pairs | release to B at rest, this night less the confirmation night's | 95 % interval | The walk with a turn: pairs | this night less the confirmation night's | 95 % interval |
+|---|---|---|---|---|---|---|---|
+| none | 60 Hz | 50 | 63.6 ms | 61.6 ms to 65.4 ms | 200 | 65.7 ms | 63.9 ms to 67.5 ms |
+| none | 30 Hz | 50 | 61.2 ms | 57.7 ms to 64.3 ms | 200 | 82.2 ms | 78.2 ms to 86.4 ms |
+| 100 ms | 60 Hz | 50 | 66.6 ms | 64.4 ms to 68.8 ms | 200 | 64.5 ms | 61.0 ms to 67.2 ms |
+| 100 ms | 30 Hz | 50 | 58.5 ms | 54.6 ms to 62.6 ms | 200 | 51.3 ms | 46.9 ms to 56.1 ms |
+| 150 ms | 60 Hz | 50 | 63.8 ms | 61.1 ms to 66.3 ms | 200 | 67.4 ms | 62.2 ms to 72.7 ms |
+| 150 ms | 30 Hz | 50 | 54.7 ms | 50.8 ms to 58.9 ms | 200 | 50.0 ms | 45.0 ms to 55.4 ms |
+| 250 ms | 60 Hz | 50 | −2.0 ms | −7.6 ms to 3.5 ms | 200 | 15.2 ms | 6.5 ms to 23.7 ms |
+| 250 ms | 30 Hz | 50 | −5.2 ms | −16.3 ms to 6.3 ms | 200 | 12.4 ms | 2.1 ms to 22.8 ms |
+| 40 to 120 ms | 60 Hz | 50 | 69.3 ms | 65.8 ms to 72.8 ms | 200 | 57.6 ms | 52.3 ms to 61.5 ms |
+| 40 to 120 ms | 30 Hz | 50 | 61.4 ms | 55.8 ms to 66.9 ms | 200 | 63.7 ms | 56.8 ms to 70.2 ms |
+| 20 to 140 ms | 60 Hz | 50 | 65.5 ms | 60.7 ms to 71.1 ms | 200 | 51.5 ms | 41.2 ms to 59.9 ms |
+| 20 to 140 ms | 30 Hz | 50 | 62.1 ms | 56.8 ms to 67.4 ms | 200 | 39.1 ms | 25.7 ms to 51.1 ms |
+
+- B comes to rest 39.1 to 82.2 ms later after the last release on every link but the 250 ms one,
+  where the press's interval includes zero and the walk with a turn's is 15.2 and 12.4 ms
+  later.
+
 ### Beside the replay's scores
 
 `just net-replay` scored an 80 ms buffer on the confirmation night's recorded walks before any
@@ -4567,13 +4726,20 @@ of events and of straight moves, and `excess_stand` is a walk.
 | c250 30 Hz | 250 / 250 | 15.80 → 3.60 | 16.20 → 4.80 | 0.252 → 0.088 | 0.260 → 0.104 | 0.000 → 0.000 | 0.000 → 0.000 | 0.128 → 0.114 | 0.107 → 0.089 | +57.7 | +57.2 |
 
 - **The 250 ms link.** Recorded recoils go from 18.4 and 16.2 to 7.0 and 4.8 per 100 events
-  at 60 and 30 Hz, where the replay scored 19.4 and 15.8 going to 7.4 and 3.6; the
-  recorded overshoot share goes from 0.412 and 0.260 to 0.204 and 0.104, where the replay scored
-  0.412 and 0.252 going to 0.204 and 0.088.
+  at 60 and 30 Hz, where the replay scored 19.4 and 15.8 going to 7.4 and 3.6: at
+  30 Hz the night's figure is 1.2 over the replay's score. The recorded overshoot
+  share goes from
+  0.412 and 0.260 to 0.204 and 0.104, where the replay scored 0.412 and 0.252 going to
+  0.204 and 0.088. The recorded compressed share at 60 Hz goes from 0.011 to
+  0.029, where the replay scored 0.011 going to
+  0.028.
 - **The uneven links.** Recorded `excess_stand` goes from 0.046 and 0.106 to
   0.048 and 0.074 a walk at 60 and 30 Hz, where the replay scored 0.046 and 0.107 going
-  to 0.044 and 0.087. Neither night recorded a recoil there on these rows; the replay draws
-  some at both values (its own error, "How nearly a night is reproduced").
+  to 0.044 and 0.087: at 60 Hz the night recorded a rise of 0.002 a walk where the replay
+  scored a fall of 0.002, and the candidates' rule refuses a candidate on a rise of that size
+  in a replay ("The candidates", the 40 ms row). Neither night recorded a recoil there on these
+  rows; the replay draws some at both values (its own error, "How nearly a night is
+  reproduced").
 - **The even links.** The recorded compressed share at 30 Hz goes from 0.010 to
   0.028, where the replay scored 0.012 going to
   0.036; at 60 Hz neither moves it by 0.002.
@@ -4690,8 +4856,10 @@ is within the bound; `Delta` is read from 35 s after it, as y2.15 reads it):
   ±33.3 ms).
 - After a switch the clock is within a frame from 17.0 to 17.1 s; on 20 to 140 ms at 30 Hz it
   never leaves the bound. From 35 s after a switch `Delta`'s largest is 89.16 ms
-  on 40 to 120 ms at 60 Hz against y2.15's 90 ms and 128.25 ms on 20 to 140 ms at
-  60 Hz against 130 ms; every cell is within y2.15's bound.
+  on 40 to 120 ms at 60 Hz against y2.15's 90 ms (the confirmation night
+  85.10 ms there, and 89.95 ms at 30 Hz, where this night has
+  88.20 ms) and 128.25 ms on 20 to 140 ms at 60 Hz against 130 ms;
+  every cell is within y2.15's bound. `Delta` does not hold the flat buffer.
 - **The crowd.** B's message log of each of its four cell groups is offered to `ServerClock` at
   the socket's arrival time, and the offset is read at every arrival from the first counted walk
   on; B's link is the local one, so the error is the offset itself. No read is beyond a frame.
@@ -4739,9 +4907,13 @@ The checks not met:
   watcher").
 - **B6 at 30 Hz** is not met on the press on the three even links (6, 6 and 7 % against 4 %;
   the confirmation night 1, 0 and 1 %) and on the door walk on 100 ms (5.00 %; the confirmation
-  night 0.92 %). The confirmation night met each of the four.
+  night 0.92 %). The confirmation night met each of the four, and the ruling above names the
+  press at 60 Hz only.
 - **B6 on the door walk at 60 Hz** is not met on the local and 150 ms links, as in the
-  confirmation night, and is met on 100 ms and on the switch on 150 ms, which that night missed.
+  confirmation night, and is met on 100 ms, which that night missed. The switch on 150 ms at
+  60 Hz, which that night missed, is met.
+- Of the 8 cells not met, 5 are cells the confirmation night met; of the
+  6 that night missed, 3 are met.
 - x2.3's six cells have no value in either night: a tap-turn followed by a tap draws no straight
   move.
 
@@ -4761,11 +4933,16 @@ The checks not met:
   (`scripts/net-experiment/model.mjs`), so this night's first pixel stands further over the
   model than the confirmation night's by the differences above. No bound or comparison here
   reads that column.
-- No command of the runner computes the clock's check, or leaves the door rows out of a
-  comparison. Both are computed from the run directory by a script kept with the harness slice's
-  gate files (`night-check.mjs`), which calls this repository's `ServerClock`, `countedRows`,
-  `rescoreRows` and `compareNights`; its comparison over every row is the record's own, figure
-  for figure.
+- No command of the runner computes the clock's check, leaves the door rows out of a
+  comparison, or pairs a measure outside the record's. They are computed from the run
+  directories by scripts kept with the harness slice's gate files (`night-check.mjs`,
+  `outside.mjs`, `attribute.mjs`), which call this repository's `ServerClock`, `countedRows`,
+  `rescoreRows`, `compareNights`, `rebuildWalk` and `replayWalk`; the comparison over every row
+  is the record's own, figure for figure.
+- "Outside the family" was looked for after the family's verdict, in the measures a review of
+  the night named; its 450 ms line is not a bound of any criterion, and a count over a line
+  chosen after the fact is not a test. The door and encounter rows' placed steps have no
+  replay.
 - The 64-sample count is replayed at the socket's arrival time. The page takes a row up to a
   frame later, so a cell's first frame held to the bound can be one frame early. y9.10's "every
   cell" is read on the pages' own frames in 90 of the 94 cell groups, and on a replay at the
@@ -4974,9 +5151,8 @@ bundled against the slice's `client/src/module_bindings`.
 - **A remote that leaves a zone other than by a door, on the rig.** A whiteout's return, a
   reconnect elsewhere and a sign-out are dated by the server's leave event ("A zone change").
   The rule and its fallback are covered by unit tests; no rig row walks one. The experiment's
-  message-log decoder (`scripts/net-experiment/wslog.mjs`) refuses a `Leave` row: a message
-  that carries one does not decode, so the log loses that message's other changes, the
-  character's delete among them, and counts one decode error.
+  message-log decoder (`scripts/net-experiment/wslog.mjs`) reads a `Leave` row, and the replay
+  does not rebuild a walk whose own events hold one (`scripts/net-experiment/replay.mjs`).
 - **The watcher through a 180° turn on the rig's protocol.** The walk with a turn has one 90°
   turn. The pilot's `reversal` walks have a 180° turn, 82 walks a variant over six links.
 - **The time B schedules a step for.** The client has no such value on its default playback; the
