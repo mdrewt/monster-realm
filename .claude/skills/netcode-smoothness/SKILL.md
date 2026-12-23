@@ -43,7 +43,10 @@ description: Working on client prediction, reconciliation, movement, or renderin
    moves instead, and a remote's zone change is drawn on its timeline: never place or drop
    a remote on receipt of a zone change (the store keeps a departed character's feed for
    this). Its values are `WATCHER_VALUES` (an 80 ms flat buffer, the operator's ruling in
-   decision issue 1068, and `compress` 0.9): change one
+   decision issue 1068, and `compress` 0.9). The night on the 80 ms build recorded the 250 ms
+   link's recoils at 7.0 and 4.8 per 100 events at 60 and 30 Hz where the replay scored 7.4
+   and 3.6, and a remote's start 57.7 ms later where it scored 58.0
+   (`docs/remote-timeline.md`, "The 80 ms buffer"). Change one
    only on `just net-replay`'s ranking of the candidate on a recorded night (walk-backs and
    excess stand-stills first; above the night's in any pool, by any amount, is refused) and a night on the build after
    it. `docs/DECISIONS.md`, "The watcher".

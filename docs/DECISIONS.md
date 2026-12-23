@@ -1120,9 +1120,23 @@ answering "80 ms: +58 ms start; a smaller gain on the uneven links"): on the con
 replay the c250 link's recoils are 7.4 per 100 events at 60 Hz and 3.6 at 30 Hz where 20 ms drew
 19.4 and 15.8, its overshoot share 0.204 and 0.088 where 20 ms drew 0.412 and 0.252, the uneven
 links' excess stand-stills 0.044 and 0.087 a walk where 20 ms drew 0.046 and 0.107, and a remote
-starts 58 ms later on every link. A
-build with another buffer is measured by a night against `20261221T172813-adf269f2` before it
-merges. No `compress` candidate is taken from a replay: at 1 the render clock has no rate left to
+starts 58 ms later on every link. A night on the build with 80 ms
+(`docs/remote-timeline.md`, "The 80 ms buffer": run `20261222T203802-f58cec62`, paired walk for
+walk with the confirmation night) held each bound set for it. No comparison of excess
+stand-stills and recoils is worse (every Holm-adjusted p is 1.0000), and with 250 ms each way
+recoils are 10.38 and 12.18 per 100 stops lower at 60 and 30 Hz. The first pixel's paired
+interval has a lower end of at most 59.7 ms against a bound of 65 ms (58.8 ms with the door rows
+left out). None of the 672 door-row walks with a last frame ends off the door tile, the door
+walk's arrival stand is under 50 ms in 200 of 200 walks on each even link and rate, and the clock
+is within a frame in every frame of 9,169 walks read from the watcher's own frames. On the rows
+the replay rebuilds, the night recorded the c250 link's recoils at 7.0 and 4.8 per 100 events
+and its overshoot share at 0.204 and 0.104, the uneven links' excess stand-stills at 0.048 and
+0.074 a walk, and a remote's start 57.7 ms later at the mean of the pools and rates. Its costs
+are on record there: a remote's first pixel is 58.1 to 60.5 ms later on every pool of links; on
+the even links at 30 Hz 1.65 points more of a walk's straight moves are drawn compressed; and
+the compressed-move bound (B6) is not met in eight cells, four of them at 30 Hz, where the
+confirmation night missed six, all at 60 Hz. A build with another buffer is measured by a night
+before it merges. No `compress` candidate is taken from a replay: at 1 the render clock has no rate left to
 close a gap to its target with, and a replay starts a clock at each walk
 (`docs/remote-timeline.md`, "The replay and the candidate values").
 
