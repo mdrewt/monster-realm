@@ -1037,7 +1037,8 @@ test('[lpw-45.2] the game page reaches no Tauri command, event or plugin but the
         'game invoke: every call is refused by the access check',
       ).toEqual(allRejected(calls));
 
-      // open_overlay is the game page's one granted command: with Steam absent it answers false.
+      // open_overlay is granted to the game page, so the access check passes; with Steam absent
+      // it answers false.
       expect(
         await game.evaluate<unknown>(`(async () => {
           const invoke = (cmd) => Promise.race([
@@ -1134,6 +1135,9 @@ function shiftTab(win: ShellWindow, prevent: boolean) {
   })()`);
 }
 
+// Runs where Steam is absent, so it fails only if the relay is injected without Steam (an
+// unconditional injection). It does not show that the relay opens the overlay when Steam is
+// there: no test in this spec reaches that, as neither driver's keys reach Steam.
 test('[lpw-45.1] with Steam absent, Shift+Tab in the game page keeps its default', async () => {
   test.setTimeout(60_000);
   const before = playerIdentities('shift tab: players before');

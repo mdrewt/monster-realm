@@ -367,7 +367,7 @@ arrow's `keyup`. An overlay opened through the API was not measured this way.
 with `SendInput`, and a held key was one key-down with no repeats. Either probe started from the
 Steam library (both were started outside Steam, beside a `steam_appid.txt`); a packaged build;
 Steam Input; an overlay notification; what `--in-process-gpu` costs Electron in frame time or when
-the GPU code crashes; the overlay over a window whose page draws through Vulkan (below);
+the GPU code crashes; the overlay over an Electron window whose page draws through Vulkan (below);
 fullscreen; a second display or a scaling other than 100%; a GPU from another vendor; a WebView2 hosting mode other than the windowed one `wry` uses; and macOS, Linux and the
 Steam Deck for either shell (Tauri renders in WebKit there). Most rows are one start: e01's
 configuration ran five more times (e04 to e07, e11), and e02, e06, e07 and t23 were each repeated
@@ -410,9 +410,10 @@ What the rows show:
   loader lists Steam's overlay layer (`VK_LAYER_VALVE_steam_overlay`) for both.
 
 Not measured: anything shown on screen (the window is hidden, so no frame was presented to the
-desktop); the Steam overlay over a window drawing through Vulkan (Steam was closed, and the host
-was in use, so no key was sent); frame time under any backend; which GPU ANGLE takes on a machine
-whose display is on the integrated one; WebView2 with the same switch; Linux and macOS.
+desktop); the Steam overlay over an Electron window drawing through Vulkan (Steam was closed, and
+the host was in use, so no key was sent); frame time under any backend; which GPU ANGLE takes on a
+machine whose display is on the integrated one; Linux and macOS. WebView2 with the same switches
+is measured in "The Tauri app on Windows" below.
 
 ### What a content security policy must allow for the unchanged client
 
@@ -511,18 +512,121 @@ Measured on 2026-12-22 with the app of `desktop/tauri` (Tauri 2.13.1, `wry` 0.58
 | `tauri-driver` | Lists both windows of the app as window handles; ending the session ends the app. WebKitGTK's automation mode is switched on by the `TAURI_WEBVIEW_AUTOMATION` environment variable in any build of the app, a release build included |
 | The packages `tauri build` writes on Linux | A `.deb` of 4.2 MB and an `.rpm` of 4.2 MB, each holding the 14.6 MB binary (both page bundles are compiled into it), a desktop entry and three icons. The `.deb` depends on `libwebkit2gtk-4.1-0` and `libgtk-3-0`. Both also hold Tauri's GStreamer plugin for its asset protocol, which Tauri puts on the plugin path only in an app built with that protocol; this app is not |
 
-Not measured: the app on Windows (WebView2) or macOS (WKWebView), which were type-checked
-(`cargo check` for `x86_64-pc-windows-msvc` and `aarch64-apple-darwin`) and not run, so each row
-above is open there: the order of an initialization script, the answer to a permission request
-with no handler of the system's own, `'self'` for a page WebView2 serves at `http://mr.localhost`,
-whether `invoke` needs an origin in `connect-src` where it is a request, whether `localStorage`
-persists, and what `window.close()` does (`wry` handles it on Linux only, so on macOS the
-launcher's Escape and Close button may leave the window open). Also not measured: the save dialog,
-which no run has driven (the spec stops at the refusals before it); a packaged app that was
-started (the `tauri-package` job installs or mounts each package and starts none); a GPU on Linux; a `wss:` world; `getUserMedia` on a machine with a capture
-device and the two settings on. Not built: the Steamworks binding, the Direct3D 11 overlay surface
-with the relayed Shift+Tab, and the Vulkan measurement they depend on, which need the operator's
-Windows host (monster-realm#1076); the app draws through each system webview's default backend.
+Not measured: the app on macOS (WKWebView), which the `tauri-package` job builds and no run has
+started, so each row above is open there: the order of an initialization script, the answer to a
+permission request with no handler of the system's own, whether `invoke` needs an origin in
+`connect-src` where it is a request, whether `localStorage` persists, and what `window.close()`
+does (`wry` handles it on Linux only, so on macOS the launcher's Escape and Close button may leave
+the window open). The app on Windows is the next part. Also not measured: the save dialog, which
+no run has driven (the spec stops at the refusals before it); a packaged app started on Linux or
+macOS (the `tauri-package` job installs or mounts each package and starts the Windows one alone);
+a GPU on Linux; a `wss:` world; `getUserMedia` on a machine with a capture device and the two
+settings on. On Linux and macOS the app links no Steam binding: Steam counts as absent, the game
+window has no overlay surface, and the page draws through the system webview's default backend.
+
+### The Tauri app on Windows: WebView2, the Steam overlay and Vulkan
+
+Measured on 2026-12-23 on the Windows host of section 7 with the app of `desktop/tauri`, built
+there from the sources at commit `86603824` (`cargo build --release --locked`; Tauri 2.13.1, `wry`
+0.58.2, rustc 1.99.0) and run on WebView2 runtime 159.0.4402.78. The app was started outside Steam
+on a data directory of its own and joined the overlay probes' loopback `spacetimedb-standalone`
+2.16.1 through the launcher's address form. Steam ran signed in, under app id 480, in every start
+but f08. The script, the builds and the starts are in section 7 ("The Tauri app on the Windows
+host"); "opened" and "closed" read as in the overlay record above, and every key and click was
+synthesized. Everything here is one machine and one GPU.
+
+**The app under WebView2.** Read in one start (f07) through WebView2's debugging port, which the
+script opens with the variable WebView2 reads; the app sets none.
+
+| What | Result |
+| --- | --- |
+| The game page's origin | `http://mr.localhost`, a secure context |
+| `'self'` in the game policy | Matches that origin: the unchanged client loads its scripts, style sheet, images and wasm module under the policy, joins the world (the server holds its player row) and draws one canvas of 1280 by 720 at 147 frames a second |
+| The shell document | An own data property of the page global, not writable and not configurable, its value frozen (kind `private`, host `desktop`), and the client booted from it. When the initialization script ran against the page's scripts was not read directly |
+| The bridge | Holds `openExternal` and `saveFile` and nothing else, frozen and not writable. `window.__TAURI__` is undefined |
+| A bridge call (`invoke`) under `connect-src 'self'` and the world's two origins | Answered: `openExternal` with an address off the list answers `false`, and `open_overlay` answers a boolean. The policy names no origin of Tauri's |
+| A command the game window was not granted: `open_world`, `plugin:event\|listen`, `plugin:app\|version`, a name no command has | Each rejected with "not allowed by ACL" |
+| `Notification.requestPermission()`; `window.open`; a `fetch` to an origin outside `connect-src` | `denied`; `null`; rejected |
+| What the scheme handler answers | `/shell-config.js`, a missing name and `/..%2findex.html` 404; a served file carries the world's policy |
+| `localStorage` over one data directory | Persists: in ten launches (f01 to f10) the launcher offered the stored address and the server saw one identity. The client needs no other storage on Windows |
+| WebRTC | `RTCPeerConnection` is a function and `navigator.mediaDevices` an object: the app switches WebRTC off in WebKitGTK alone, so under WebView2 a page can make a peer connection, which `connect-src` does not govern |
+| The graphics backend with no argument | ANGLE over Direct3D 11 on the NVIDIA GPU (`ANGLE (NVIDIA, NVIDIA GeForce RTX 5080 (0x00002C02) Direct3D11 vs_5_0 ps_5_0, D3D11)`) in a sandboxed GPU process, with GPU compositing and GPU rasterization enabled |
+
+**The overlay.** The app initialises Steam before it makes a window, keeps a surface over the game
+window and asks Steam for the overlay when the game page reports Shift+Tab (`open_overlay`). In
+every start under Steam, Steam started one overlay interface process for the app's process; the
+surface was a window of class `MonsterRealmOverlaySurface` that the game window owns, on exactly
+the game window's client area, with the extended style `0x08080020` (layered, transparent to
+input, never activated) while the overlay was closed and `0x00080000` while it was open; the
+window in front was the surface while the overlay was open and the game window after it closed;
+and the app exited by itself when its windows were asked to close. Each row is one start.
+
+| Start | What it did | Opened | Closed | Result |
+| --- | --- | --- | --- | --- |
+| f01 | The address typed into the launcher; Shift+Tab in the game page, and Shift+Tab again | 52.95 | 0.38 (Shift+Tab) | The overlay draws, opens and closes |
+| f02 | The stored address; closed by a click on "Back to Game"; Shift+Tab once more | 53.29 | 0.28 (click) | Takes the click, and opens again (53.29) |
+| f03 | The game window moved and resized to a client area of 1020 by 580, minimised and restored, then closed and the world opened again from the launcher | 53.35; 47.86 after the move; 47.98 after the restore; 53.42 over the second game window | 0.38; 0.25; 0.37 over the second | The surface has the client area's rectangle after the move and after the restore, is not visible while the window is minimised, and goes with the game window; the second game window has a surface of its own |
+| f04 | The game window closed while the overlay was open, and the world opened again | 53.31 | Not closed | Steam reports no close. Over the second game window the overlay is still drawn (0.40 from the capture of the open overlay) and that window's surface holds the keyboard; Shift+Tab closes it (53.40 from that capture), and it then opens (53.35) and closes (0.34) as in f01 |
+| f05 | With the overlay closed again, a close request (`WM_CLOSE`) posted to the surface | 53.33 | 0.36 (Shift+Tab) | The game window closes and the launcher returns |
+| f06 | Alt+F4 sent while the overlay was open | 53.46 | Not closed | The game window stays open; which program took the keys was not established |
+| f07 | The page calls `open_overlay` itself (through the debugging port): with another program's window in front, with the game window in front, and while the overlay is open | 53.34 at the second call | 0.13 (Shift+Tab) | `false`, the other window stays in front and the surface still lets input through; `true`, and the overlay opens; `false` |
+| f09 | The game window minimised while the overlay was open, then restored | 53.36 | 0.36 (Shift+Tab, after the restore) | While it is minimised another program's window is in front and the surface lets input through. Restored, the overlay is still drawn (53.36) and the surface holds the keyboard again |
+| f10 | With the overlay open, the game window itself brought to the front, past the surface; Shift+Tab; Shift+Tab | 53.45 | 0.38 (the second Shift+Tab) | The game window is in front and the surface no longer is. The first Shift+Tab reaches the page, whose report gives the surface the keyboard with the overlay still drawn (53.47); the second closes it |
+| f08 | Steam closed | 0.17 | | The app starts and joins the world with no surface and no overlay interface process, and Shift+Tab opens nothing. `steam_api64.dll` is loaded and Steam's client library is not |
+
+Under Steam the app's process holds `steam_api64.dll`, Steam's client library and its overlay
+module (`gameoverlayrenderer64.dll`); the WebView2 browser process and one utility process hold
+the overlay module too, and the WebView2 GPU process, which presents the page, does not.
+
+What the rows show:
+
+- **The route of the overlay record works in the app.** Relayed Shift+Tab opens the overlay on the
+  surface, Shift+Tab or a click closes it, and the page has the keyboard again (f01, f02).
+- **The surface follows its window** through a move, a resize, a minimise and a restore, and each
+  game window has its own (f03).
+- **A page cannot take the keyboard from another program.** With another window in front
+  `open_overlay` is ignored (f07), and a minimised game window is given nothing back (f09).
+- **Steam keeps its overlay open when the window under it closes** and reports nothing, so the app
+  keeps Steam's last report and the next game window's surface takes the keyboard (f04). A build
+  that treated the closed window as a closed overlay left the overlay drawn over the next game
+  window with no way to reach it (section 7).
+- **The surface's own close and the game's are one.** A close sent to the surface closes the game
+  window (f05). Alt+F4 with the overlay open closes nothing (f06).
+
+**Vulkan.** The condition of `docs/refactors/desktop-shells.md` section 6 is a Vulkan renderer,
+GPU compositing on and the two surface starts as they are with no argument. Measured at the first
+build of section 7 with the three arguments in the variable WebView2 reads.
+
+| Start | WebView2 arguments | ANGLE backend | WebGL 2 renderer the page reads | GPU in the browser process | GPU compositing | GPU rasterization | Frames a second |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| w0 | None | Direct3D 11 | `ANGLE (NVIDIA, NVIDIA GeForce RTX 5080 (0x00002C02) Direct3D11 vs_5_0 ps_5_0, D3D11)` | No | Enabled | Enabled | 147 |
+| w2 | `--use-angle=vulkan --in-process-gpu --disable-direct-composition` | Vulkan | `ANGLE (NVIDIA, Vulkan 1.4.351 (NVIDIA NVIDIA GeForce RTX 5080 (0x00002C02)), NVIDIA)` | Yes | Disabled: software, with WebGL read back | Unavailable | 145 |
+
+Under the same arguments the surface route still works: relayed Shift+Tab opens the overlay and
+Shift+Tab closes it (v21: 53.05, 0.38), and it takes a click and opens again (v22: 53.26, 0.37,
+53.25). Steam then starts a second overlay interface process, for the WebView2 browser process,
+which loads `vulkan-1.dll` and Steam's Vulkan overlay layer. The page reads a Vulkan renderer, but
+WebView2 composites in software, so the condition fails and the app passes no argument: the page
+draws through Direct3D 11. The same three switches left GPU compositing enabled in Electron (b2
+above); what differs in WebView2 was not established.
+
+**The package.** `cargo build` and `tauri build` put `steam_api64.dll` (file version 10.51.08.25,
+the copy in the `steamworks-sys` 0.13.0 package the lock file names) beside the executable, which
+imports it. The `tauri-package` job on `windows-latest` installs the NSIS installer
+silently, finds the library beside the installed executable, starts the installed app on a data
+directory of its own and requires it to be running, with that directory claimed, 15 seconds
+later. That runner has no Steam, so the installed app runs as in f08.
+
+**Not measured.** A physical keyboard, mouse or controller; fullscreen; a second display or a
+scaling other than 100%; a GPU from another vendor; a Steam overlay shortcut other than Shift+Tab
+(the page reports Shift+Tab alone); an overlay Steam opens by itself; the app started from the
+Steam library, and the installed package under Steam; Steam exiting while its overlay is open
+(the app keeps Steam's last report, so if Steam reports no close a surface holds the keyboard
+over each later game window until the app is started again); what the second swap chain costs in
+frame time, CPU or memory; `window.close()` under WebView2; the save dialog; `getUserMedia`, and
+what a page can send through WebRTC; the overlay under Tauri on Linux or macOS, where the app
+links no Steam binding. Each row is one start of the last build; the earlier builds of section 7
+ran f01 to f08's starts too.
 
 ## 3. Sign-in
 
@@ -2253,6 +2357,52 @@ canvas. It initialises no Steam, sends no input and quits by itself. The surface
 `vulkaninfo`'s (the copy the GPU driver installs), which makes a hidden window of 256 by 256 to
 ask each GPU. `tools\vulkan-overlay.ps1` holds the two starts that would measure the overlay on
 Vulkan; it was not run.
+
+**The Tauri app on the Windows host (section 2).** Measured on 2026-12-23 on the Windows host of
+the overlay probes (the same Windows build, GPU, driver and display; Steam client package
+1797451042, `GameOverlayRenderer64.dll` 11.34.72.15), driven from WSL2 through `powershell.exe`.
+`C:\dev\mr-lpw45` on that host holds a copy of `desktop/shell-core`, `desktop/tauri/src-tauri` and
+the two page bundles (`vite build` of `client/` and of `desktop/launcher/`, made in WSL2), the
+script that makes one start (`tools\run-app.ps1`), the script that reads the page
+(`tools\cdp.mjs`), and each start's result, captures and log. None of it is in this repository,
+and the captures, which show the signed-in account's overlay, stay on that machine. The Steam
+client was started with `steam.exe -silent`, signed in from its saved login, and was shut down
+with `steam.exe -shutdown` before a start without it, which left it closed, as it was found.
+
+_The server._ `spacetimedb-standalone` 2.16.1 in WSL2 on `127.0.0.1:3961`, the module built from
+the same sources with `--features open_join`. After the game window opens the script asks the
+server for its player rows over the HTTP API; each start of the last build has exactly one.
+
+_One start._ The script waits until the cursor and the window in front have not changed for three
+seconds, starts the built executable with `--user-data-dir=<directory>`, and waits for the
+launcher window. It clicks the address field and types the address and the database name, or
+takes the stored address with the up arrow, and presses Enter. Twelve seconds after the game
+window appears it lists the app's processes with the Steam and Direct3D modules each holds,
+Steam's overlay interface processes (`gameoverlayui64.exe -pid <pid>`), and the app's windows with
+class, rectangle, extended style and owner. The overlay is then asked for and closed as in the
+overlay probes (a click in the middle of the window, a capture, Shift+Tab as four `SendInput`
+events, a capture 4 seconds later, Shift+Tab or a click on "Back to Game", a capture 2 seconds
+later), with the same difference between captures. A start's own step (a move, a close, a
+minimise) follows. At the end the script posts a close request to each of the app's windows,
+notes whether the process ends by itself, and puts the cursor back.
+
+_The reads through the debugging port._ The script sets `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`
+to `--remote-debugging-port=9333`, and for w2, v21 and v22 to the three Vulkan switches as well.
+A Node 24.22.3 script speaks the DevTools protocol to that port: `SystemInfo.getInfo` for the
+GPU, its feature status and the browser's command line, and `Runtime.evaluate` in the game page
+for the rest, the calls to `open_overlay` in f07 included. w0 and w2 are the files
+`b0-default-read` and `b2-vulkan-read` on the host.
+
+_The builds._ Four builds were measured, 34 starts in all. The first (commit `4d0b1f1c`) ran five
+overlay starts, w0, w2, v21 and v22; the Vulkan starts were not repeated, because the arguments
+reach WebView2, whose code no later build changes. The second (`6cba46f0`) has the surface take
+the keyboard only while it presents frames under a game window in front; its seven starts found
+that closing the game window under an open overlay left the overlay drawn over the next game
+window, whose surface let input through, so that Shift+Tab did nothing there (opened 0.03). The
+third (`8d345ce0`) keeps Steam's last report across game windows and ran eight starts. The fourth
+(`86603824`) decides the keyboard's holder one thread at a time, takes it from the game window
+alone and gives it back only from the surface; its ten starts are section 2's table, and f09 and
+f10 ran on it alone.
 
 _The policy._ A Node script serves the bundle directory over loopback HTTP, adds the row's policy
 to every response, and answers `/shell-config.js` with 404. Playwright 1.65.1 opens the page in

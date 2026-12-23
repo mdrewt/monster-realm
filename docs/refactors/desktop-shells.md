@@ -6,7 +6,7 @@ afterwards (monster-realm#1063, 2026-12-21). This file is the plan they are buil
 apps and the code they share live, what each shell keeps for itself, how each is driven end to end,
 and which graphics backend and Steam-overlay surface each uses on Windows, Linux and macOS. The
 shared core, the launcher, the Electron app and the Tauri app are built (`desktop/`); the Tauri app
-has no Steamworks binding and no overlay surface yet (section 6).
+holds its Steamworks binding and overlay surface on Windows alone (section 6).
 
 It stands on the overlay record and the two measurements of `docs/local-play.md` section 2, on the
 host seam and the shell bridge of `docs/refactors/client-platform.md`, and on two decisions in
@@ -31,8 +31,8 @@ desktop/
   electron/          the Electron app: main process, two preloads, window and protocol wiring,
                      its Steamworks binding
   tauri/             the Tauri app: src-tauri (a Cargo workspace of its own), its initialization
-                     scripts and capability files; its Steamworks binding and overlay surface
-                     are planned (section 6)
+                     scripts and capability files, and on Windows its Steamworks binding and
+                     overlay surface (section 6)
   e2e/               one end-to-end spec, the driver interface it is written against, and a
                      driver per shell
   package.json       one npm package for everything TypeScript under desktop/, with one lockfile
@@ -69,9 +69,9 @@ text and the client's constant differ.
 Each shell keeps four things: its **windows** (creating them, the refusals of section 4), its
 **bridge adapter** (how a page function reaches the shell's process), its **process wiring** (the
 scheme handlers, the user-data directory, quitting), and its **Steamworks binding** (`steamworks.js`
-in Electron's main process; in Tauri's Rust process the `steamworks` crate, with the overlay
-surface Tauri needs, both planned and not in the Tauri app yet, section 4). Nothing in that list decides whether an address, a path, a link or a save is
-acceptable.
+in Electron's main process; in Tauri's Rust process, on Windows, the `steamworks` crate with the
+overlay surface Tauri needs, section 6). Nothing in that list decides whether an address, a path,
+a link or a save is acceptable.
 
 ## 3. The shared core
 
@@ -132,9 +132,10 @@ so the functions are available before the app is ready.
   'none'`. Under Electron, and under Tauri on Linux, both policies are measured on the app's
   schemes, where `'self'` matches the custom-scheme origin (`docs/local-play.md` section 2, "The
   Tauri app on its own schemes"); the launcher page is written to pass its policy, with no wasm, no
-  `style` attribute and no worker. Not measured on Windows and macOS: if the Tauri webview of one
-  does not match `'self'` to its custom-scheme origin, the functions take the page's origin and
-  write it in `'self'`'s place.
+  `style` attribute and no worker. Under Tauri on Windows the game policy is measured too:
+  `'self'` matches `http://mr.localhost` (`docs/local-play.md` section 2, "The Tauri app on
+  Windows"). Not measured on macOS: if WKWebView does not match `'self'` to its custom-scheme
+  origin, the functions take the page's origin and write it in `'self'`'s place.
 - **`private_document(uri, db) -> String`.** The JSON of
   `{"connection":{"uri":…,"db":…,"kind":"private"},"host":"desktop"}`. It takes two strings, so no
   input reaches `kind` and no other field exists to carry one. Later kinds (`local` for a world the
@@ -242,17 +243,17 @@ How each shell meets what the Electron app's spec asks for, by the same names:
 
 | Requirement | Electron | Tauri |
 |---|---|---|
-| The document is an own, non-writable property of the page global before the client's module script runs | the game preload calls `contextBridge.exposeInMainWorld` (the hook is measured, `docs/local-play.md` section 2) with the document the main process gave the window in `additionalArguments`; that route from the main process to the preload is asserted by the end-to-end spec | `initialization_script` runs `document_script`'s text (measured on Linux: it runs before any page script, and the end-to-end spec asserts that the client boots from the document it defines; the overlay probe set the global this way; read for Windows and macOS, `tauri` 2.13 docs: before any page script on every navigation of the main frame) |
+| The document is an own, non-writable property of the page global before the client's module script runs | the game preload calls `contextBridge.exposeInMainWorld` (the hook is measured, `docs/local-play.md` section 2) with the document the main process gave the window in `additionalArguments`; that route from the main process to the preload is asserted by the end-to-end spec | `initialization_script` runs `document_script`'s text (measured on Linux: it runs before any page script, and the end-to-end spec asserts that the client boots from the document it defines; on Windows the document is the same non-writable, frozen property and the client boots from it, the order not read directly; read for Windows and macOS, `tauri` 2.13 docs: before any page script on every navigation of the main frame) |
 | A hardened page | `contextIsolation: true`, `sandbox: true`, `nodeIntegration: false`, `webSecurity: true`, `webviewTag: false` | the page has no Node; `withGlobalTauri` is off; the app's commands are listed in `AppManifest::commands` so that none is callable without a grant (a command not listed there is callable from every window: read, Tauri's capabilities guide); the game window's capability file grants the bridge's commands and no core or plugin permission, and no plugin is linked |
 | Navigation or redirect off the app's scheme is refused | `will-navigate` and `will-redirect` cancelled unless the target is the window's own origin | `on_navigation` returns `false` unless the target is the window's own origin |
 | `window.open` is refused | `setWindowOpenHandler` denies | `on_new_window` denies (measured on Linux: `window.open` returns nothing) |
 | A webview cannot be attached | `webviewTag: false`, and `will-attach-webview` cancelled | the system webviews have no such element; frames are refused by the policy's `default-src 'none'` |
-| Every permission request is refused | `setPermissionRequestHandler` and `setPermissionCheckHandler` answer no | `on_permission_request` answers deny (Tauri's builder exposes it); on Linux the app also denies WebKitGTK's own permission-request signal and switches `enable-webrtc` and `enable-media-stream` off. Measured on Linux (`docs/local-play.md` section 2); not measured on Windows and macOS, in particular the answer with no handler of the system's own |
+| Every permission request is refused | `setPermissionRequestHandler` and `setPermissionCheckHandler` answer no | `on_permission_request` answers deny (Tauri's builder exposes it); on Linux the app also denies WebKitGTK's own permission-request signal and switches `enable-webrtc` and `enable-media-stream` off. Measured on Linux (`docs/local-play.md` section 2). On Windows `Notification.requestPermission()` answers `denied` and nothing else was asked; WebRTC is not switched off there (`RTCPeerConnection` exists in the page). Not measured on macOS, in particular the answer with no handler of the system's own |
 | The policy is sent with every response | the headers on each `protocol.handle` response | the headers on each scheme response (Tauri's configured policy applies to its built-in asset protocol only: read, `crates/tauri/src/protocol/tauri.rs`) |
 | A path outside the bundle, and `/shell-config.js`, answer 404 | `served_file` | `served_file`; Tauri's built-in asset protocol is not used, because it answers an unknown path with `index.html` (read, `crates/tauri/src/manager/mod.rs`) |
-| No channel to the page but the bridge's functions | the game preload exposes the bridge and nothing else; handlers check the sender's origin | the capability file above; the page can reach Tauri's `invoke`, and every command but the granted ones is refused by the access check ("not allowed by ACL"). On Linux a capability with no remote entry is enough for a page on the app's custom scheme (measured, `docs/local-play.md` section 2); not measured on Windows and macOS, where, if the page does not count as local, the capability names exactly the window's origin as its one remote address |
+| No channel to the page but the bridge's functions | the game preload exposes the bridge and nothing else; handlers check the sender's origin | the capability file above; the page can reach Tauri's `invoke`, and every command but the granted ones is refused by the access check ("not allowed by ACL"). On Linux a capability with no remote entry is enough for a page on the app's custom scheme (measured, `docs/local-play.md` section 2), and on Windows for a page at `http://mr.localhost` (measured, the same section); not measured on macOS, where, if the page does not count as local, the capability names exactly the window's origin as its one remote address |
 | A download is refused | `will-download` cancelled (every save goes through `saveFile`, section 8) | `on_download` returns `false` |
-| The same player after a restart | the user-data directory is kept; both schemes are registered standard and secure, as the overlay probe's was, with the Fetch API and streaming; the restart case asserts that `localStorage` persists | the webview's data directory is kept (the app's local data directory, or the one `--user-data-dir=<path>` names; one instance per directory, a lock on `instance.lock`); `localStorage` persists under both schemes on Linux (the restart case); not measured on Windows and macOS (section 9 says what follows if it does not) |
+| The same player after a restart | the user-data directory is kept; both schemes are registered standard and secure, as the overlay probe's was, with the Fetch API and streaming; the restart case asserts that `localStorage` persists | the webview's data directory is kept (the app's local data directory, or the one `--user-data-dir=<path>` names; one instance per directory, a lock on `instance.lock`); `localStorage` persists under both schemes on Linux (the restart case) and on Windows (ten launches on one directory, one identity at the server); not measured on macOS (section 9 says what follows if it does not) |
 
 **The bridge adapter.** Electron: the game preload exposes the bridge global with `contextBridge`;
 each function is an `ipcRenderer.invoke` to a handler in the main process that calls the check in
@@ -260,11 +261,12 @@ each function is an `ipcRenderer.invoke` to a handler in the main process that c
 non-writable own property whose functions call Tauri's `invoke`; each command calls the same check
 and then acts. On Linux the calls go through while `connect-src` holds only `'self'` and the
 world's two origins: `invoke` is a script message there, not a request (measured,
-`docs/local-play.md` section 2, "The Tauri app on its own schemes"). Not measured on Windows and
-macOS, where `invoke` makes a request to an `ipc:` scheme of its own and is reported to fall back
-to `postMessage` when that is refused (Tauri's `ipc-protocol.js`, not confirmed for 2.13). If the
-fallback does not serve there, the policy under Tauri names Tauri's IPC origin as well, and the
-record says so.
+`docs/local-play.md` section 2, "The Tauri app on its own schemes"). On Windows they are answered
+under the same policy, which names no origin of Tauri's (measured, the same section, "The Tauri
+app on Windows"). Not measured on macOS, where `invoke` makes a request to an `ipc:` scheme of its
+own and is reported to fall back to `postMessage` when that is refused (Tauri's
+`ipc-protocol.js`, not confirmed for 2.13). If the fallback does not serve there, the policy under
+Tauri names Tauri's IPC origin as well, and the record says so.
 
 **Process wiring.** Each shell registers the two schemes, serves them through `served_file` and
 `content_type`, keeps one user-data directory (each driver points it at a directory of its own, by
@@ -274,12 +276,12 @@ never in the page or the client bundle.
 
 **The Steamworks binding.** Electron initialises Steam before it creates a window and runs
 without it when Steam is not there (the end-to-end runs have no Steam), and calls
-`electronEnableSteamOverlay()`, which sets the two switches its window needs. The plan for Tauri
-is the same start, keeping the overlay surface of section 6 and opening the overlay itself when
-the page reports Shift+Tab. The Tauri app does not hold it yet: it never initialises Steam and
-draws through each system webview's default backend (monster-realm#1076, awaiting the operator,
-who has the Windows host it needs). Steam Input, the overlay-opened signal and achievements belong
-to the Steamworks work that follows.
+`electronEnableSteamOverlay()`, which sets the two switches its window needs. The Tauri app makes
+the same start on Windows (the `steamworks` crate, under the app id of `steam_appid.txt`, which
+the build reads), keeps the overlay surface of section 6 over the game window and opens the
+overlay itself when the page reports Shift+Tab. On Linux and macOS it links no Steam binding, so
+Steam counts as absent there. Steam Input, the overlay-opened signal and achievements belong to
+the Steamworks work that follows.
 
 ## 5. The end-to-end driver per shell
 
@@ -316,7 +318,7 @@ end-to-end runs do. The restart case launches twice over one user-data directory
 player's row from that server, so "the same player" is the server's answer, not the page's. A check
 that needs one driver's extra reach (Playwright can evaluate in Electron's main process) is not
 written; the two checks that exist for one shell only, the ungranted `invoke` calls from each
-window, run through `evaluate` like the rest (22 tests, 20 of them under both shells). Neither driver's keys reach Steam, so the overlay and Tauri's relayed
+window, run through `evaluate` like the rest (23 tests, 21 of them under both shells). Neither driver's keys reach Steam, so the overlay and Tauri's relayed
 Shift+Tab are measured on the operator's host as the overlay probes were, not by this spec.
 
 `just desktop-test` builds the wasm core and runs `vitest` for `desktop/`; the crate's own tests
@@ -339,13 +341,13 @@ section's backend record.
 | Electron, Windows | **Vulkan**, through ANGLE (`--use-angle=vulkan` beside the two overlay switches), on the condition below; else Direct3D 11 through ANGLE | the window's own swap chain, in the main process | The shell can use Vulkan: with the three switches the page's WebGL 2 context and the compositor run on ANGLE's Vulkan backend in the main process (b2), and Steam's Vulkan overlay layer is installed for the GPU. Not measured: the overlay on that swap chain (Steam was closed and the host in use), and frame time against Direct3D 11. Seen in b2: no WebGPU adapter, and GPU rasterization reported unavailable, which would put the rasterizing of the page's HTML on the CPU (not measured) |
 | Electron, Linux | **Vulkan**, through ANGLE on X11 (`--use-angle=vulkan` with the features `Vulkan`, `DefaultANGLEVulkan` and `VulkanFromANGLE`), on the condition below; else Chromium's default backend for Linux. Either way `--ozone-platform=x11 --in-process-gpu` | the window's own swap chain, in the main process | Chromium carries the backend on Linux (read: the feature names are in Chromium's `ui/gl/gl_switches.cc`; the set of three is the Arch wiki's Chromium page, written for Chromium 126). Steam's Linux overlay hooks Vulkan on X11 surfaces and GLX, not EGL and not Wayland surfaces (read: steam-for-linux issue 8020), so the window is an X11 one, and the GPU runs in the main process as the Windows overlay needed. Nothing is measured on Linux, the two switches included, and a CI run on a virtual display draws in software, which shows nothing about this. In the Steam Deck's game mode the overlay is a window of Steam's own that gamescope composites over the game (read: gamescope's `steamcompmgr.cpp`), so it does not depend on this |
 | Electron, macOS | **Metal**, through ANGLE, with `--in-process-gpu` | the window's Metal layer, in the main process | macOS has no Vulkan driver; a Vulkan layer over Metal would put a translation between ANGLE and the API it already targets. Valve's overlay documentation lists Metal among the APIs it supports (read: Steamworks' overlay page). Not measured: the backend Electron takes there, the switch, the overlay |
-| Tauri, Windows | **Vulkan**, through ANGLE in WebView2 (the three switches of b2 as browser arguments), on the condition below; else Direct3D 11 through ANGLE, WebView2's default | a transparent **Direct3D 11** swap chain on a window the Tauri process owns | The page: WebView2 is Chromium and takes browser arguments, but b2 is a start of Electron, and no start of WebView2 with `--use-angle=vulkan` was made. Under WebView2 `--in-process-gpu` also puts Steam's overlay module in the browser process (t02), where an overlay opened through the API read no input (t04 to t08), and the surface route was measured with no argument at all (t21, t22). So the arguments are taken only if the surface route still works with them. The surface: it must be transparent, and of the host's two GPUs the NVIDIA one reports a pre-multiplied alpha mode for a Vulkan window surface while the integrated AMD one reports opaque only. One surface for every GPU is chosen, and Direct3D 11 is the only one measured to work (t21, t22, on the NVIDIA GPU). It carries an empty frame, so it does not decide what the page draws through. Not measured: a WebView2 hosting mode other than the windowed one `wry` uses, in which the app would own the swap chain the page is drawn into and need no second window |
+| Tauri, Windows | **Direct3D 11**, through ANGLE, WebView2's default: the app passes no browser argument | a transparent **Direct3D 11** swap chain on a window the Tauri process owns, over the game window's client area | Measured in the app (`docs/local-play.md` section 2, "The Tauri app on Windows"). The page: with the three switches of b2 as browser arguments the page reads a Vulkan renderer, but WebView2 composites in software with WebGL read back, so the condition below fails and no argument is passed. The surface: it must be transparent, and of the host's two GPUs the NVIDIA one reports a pre-multiplied alpha mode for a Vulkan window surface while the integrated AMD one reports opaque only. One surface for every GPU is chosen, and Direct3D 11 is the only one measured to work (on the NVIDIA GPU). It carries an empty frame, so it does not decide what the page draws through. Not measured: a WebView2 hosting mode other than the windowed one `wry` uses, in which the app would own the swap chain the page is drawn into and need no second window |
 | Tauri, Linux | WebKitGTK's own renderer, in WebKit's processes (OpenGL through EGL as far as this plan read; not confirmed, and no switch for another is known to it) | on an X11 window the Tauri process owns (the app runs with `GDK_BACKEND=x11`): a transparent **Vulkan** surface if every GPU measured reports a transparent alpha mode, else an OpenGL one through GLX | The page is presented outside the Tauri process as on Windows, so the shell needs a surface of its own, on X11 because that is what Steam's Linux overlay hooks and because the Wayland protocol gives a client no way to position one top-level window over another. The one-surface rule of the Windows row applies. Nothing is measured: the alpha modes, whether a transparent window over the WebKitGTK widget shows the page, whether the overlay draws on it. No surface is built for Linux until a machine with a Linux Steam client can measure one. The Steam Deck's game mode does not depend on it (above) |
 | Tauri, macOS | WKWebView's own renderer, in WebKit's processes (Metal; not confirmed) | a transparent **Metal** layer on a view the Tauri process owns | No Vulkan driver on macOS, and the page's renderer is WebKit's. Not measured, and not built until a Mac with Steam can measure it |
 
-The two Tauri rows are the plan, not the app: the Tauri app has no overlay surface and no
-Steamworks binding, draws through each system webview's default backend and never initialises
-Steam. They wait on the operator's Windows host (monster-realm#1076).
+The Tauri app builds its Windows row. Its Linux and macOS rows are the plan, not the app: there
+it links no Steam binding, has no overlay surface and draws through the system webview's default
+backend.
 
 **How the Vulkan-first cells are settled.** In each app the page's backend is one switch set, so
 nothing is built twice.
@@ -355,12 +357,13 @@ nothing is built twice.
   overlay opens with Shift+Tab, takes a click and closes, the app ships the switch; if it does
   not, or the host cannot be driven, the app ships Direct3D 11 and the row is recorded with what
   was seen.
-- *Tauri, Windows.* The Tauri app's slice starts its window with `--use-angle=vulkan
-  --in-process-gpu --disable-direct-composition` as browser arguments, reads the page's WebGL
-  renderer and whether GPU compositing is on, and repeats the two surface starts of the overlay
-  record (relayed Shift+Tab opens and closes it; it takes a click). A Vulkan renderer, compositing
-  on and both starts as they were without arguments: the app ships the arguments. Anything else:
-  Direct3D 11 and no argument.
+- *Tauri, Windows.* Settled: Direct3D 11, and no argument. The condition was a start with
+  `--use-angle=vulkan --in-process-gpu --disable-direct-composition` as browser arguments that
+  reads a Vulkan renderer with GPU compositing on, and the two surface starts of the overlay
+  record (relayed Shift+Tab opens and closes it; it takes a click) as they are without arguments.
+  The renderer is Vulkan and both surface starts work, but WebView2 composites in software with
+  GPU rasterization unavailable, and Steam attaches a second overlay interface to the WebView2
+  browser process (`docs/local-play.md` section 2, "The Tauri app on Windows").
 - *The comparison* measures each app under both backends on Windows (frame time, CPU, and the
   rasterization of the page's HTML) and states which one its decision keeps. A backend that costs
   a player's weaker machine frame time is the reason the operator's preference yields.
@@ -370,14 +373,20 @@ nothing is built twice.
   ask the operator for a probe on one. Until that start exists the Electron app passes
   `--ozone-platform=x11 --in-process-gpu` on Linux and no backend switch.
 
-**What the Tauri app is to add for the overlay on Windows** (not built: the game window's
-capability grants `open_external` and `save_file`, and no `open_overlay`). The surface of `docs/local-play.md`
-section 2, made to follow its window when it moves or resizes. The game window's initialization
-script listens for Shift+Tab and calls one more command, `open_overlay`, which takes no argument
-and is not a member of the shell bridge the client reads. The shell ignores it when Steam is
-absent or the overlay is already open, and honours at most one call a second, so a page that
-calls it in a loop cannot hold the keyboard. On Steam's overlay-activated callback the shell gives
-the surface the keyboard and takes it back when the overlay closes.
+**The Tauri app's overlay on Windows.** The surface of `docs/local-play.md` section 2 covers the
+game window's client area and follows the window when it moves, resizes, is minimised or is
+restored; each game window has its own. When the app initialised Steam, the game window's
+initialization script listens for Shift+Tab and calls one more command, `open_overlay`, which
+takes no argument, is granted to the game window alone and is not a member of the shell bridge
+the client reads. The crate's `overlay_open_allowed` ignores the call when Steam is absent or the
+overlay is already open, and passes at most one call a second, so a page that calls it in a loop
+cannot hold the keyboard. The app refuses more of its own: it passes nothing on while the surface
+presents no frame or the game window is not the window in front. On Steam's overlay-activated
+callback the surface takes the keyboard from the game window, and from no other program, and
+gives it back when the overlay closes. Steam keeps its overlay open when the game window under it
+closes, so the app keeps Steam's last report and the next game window's surface takes the
+keyboard. A call that is ignored while the overlay is open has the surface take the keyboard
+again, which is how a player who came back to the game window past the overlay reaches it.
 
 ## 7. Layouts judged
 
@@ -491,24 +500,31 @@ Each line names who measures it, where a build depends on the answer.
   time, CPU and memory under either backend, in either shell (the comparison).
 - Anything on Linux or macOS with a GPU: the backend, the overlay, a package. (The Electron app
   and the Tauri app start and play on Linux under a virtual display, drawing in software.)
-- WebView2 with the Vulkan arguments, and the overlay surface beside them (not built,
-  monster-realm#1076; section 6); a transparent Vulkan window surface on any GPU; a WebView2 hosting mode other than
-  the windowed one.
+- Why WebView2 composites in software under the Vulkan arguments where Electron does not; a
+  transparent Vulkan window surface on any GPU; a WebView2 hosting mode other than the windowed
+  one.
+- Of the Tauri app's overlay on Windows: what `docs/local-play.md` section 2 lists ("The Tauri app
+  on Windows"), among it a physical keyboard, fullscreen, a second display, a Steam shortcut other
+  than Shift+Tab, Steam exiting while its overlay is open, and the installed package under Steam.
 - A policy naming a world at an IPv6 address.
-- The policy under the Tauri app's schemes on Windows and macOS: under Electron and under Tauri on
-  Linux both pages run under their policies (`docs/local-play.md` section 2, "The Tauri app on its
-  own schemes"), with `'self'` matching the origin and `worker-src` and `style-src-attr` honoured.
-  Whether WebView2 matches `'self'` for a page at `http://mr.localhost`, and whether WKWebView
-  honours `worker-src` and `style-src-attr` as WebKitGTK does (a refused texture worker stalls the
-  boot), are open (section 3.1).
-- Under Tauri on Windows and macOS (Linux is measured): the order of the initialization script
+- The policy under the Tauri app's schemes on macOS: under Electron and under Tauri on Linux both
+  pages run under their policies (`docs/local-play.md` section 2, "The Tauri app on its own
+  schemes"), with `'self'` matching the origin and `worker-src` and `style-src-attr` honoured, and
+  under Tauri on Windows the game page does (the launcher page's policy was not read there).
+  Whether WKWebView honours `worker-src` and `style-src-attr` as WebKitGTK does (a refused texture
+  worker stalls the boot) is open (section 3.1).
+- Under Tauri on macOS (Linux and Windows are measured): the order of the initialization script
   against the page's scripts; a permission request with no handler of the system's own; the
   bridge's calls under the policy where `invoke` is a request, and whether the capability needs the
   window's origin named as remote; whether the client draws; `localStorage` across launches; what
   `window.close()` does (`wry` handles it on Linux only). If `localStorage` does not persist under
-  a webview, the device-kept token has nowhere to live there: the client's token store
+  WKWebView, the device-kept token has nowhere to live there: the client's token store
   (`TokenStorageHost` in `client/src/net/authToken.ts`) then needs a port a shell can supply,
   which is a client interface change made before the Tauri app can resume a player on that system.
+- Under Tauri on Windows: the order of the initialization script read directly (the client boots
+  from the document it defines); what `window.close()` does; a permission request other than a
+  notification's; what a page can send through WebRTC, which the app switches off in WebKitGTK
+  alone.
 - The Tauri app's save dialog, which no run has driven (the spec stops at the refusals before it).
 - wasm in a packaged Electron app's main process: no slice packages the Electron app before the
   comparison, which is where the judge's first reversal would otherwise be met.
