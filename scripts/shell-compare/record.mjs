@@ -194,7 +194,8 @@ export function summaryTable(rows, purpose = 'run', measures = MEASURES) {
   ];
   for (const [label, read, digits] of measures) {
     const values = columns.map((c) => c.rows.map(read));
-    if (values.every((list) => list.some((value) => value === undefined || value === null)))
+    // A measure no column gives a single value of is left out.
+    if (values.every((list) => list.every((value) => value === undefined || value === null)))
       continue;
     lines.push(
       line([
@@ -298,10 +299,9 @@ export function flowTable(rows) {
     ]),
     line(Array(8).fill('---')),
   ];
-  for (const shell of [...new Set(rows.map((row) => row.shell))]) {
-    const mine = rows.filter(
-      (row) => row.shell === shell && usable(row) && ['run', 'first'].includes(purposeOf(row)),
-    );
+  const counted = rows.filter((row) => usable(row) && ['run', 'first'].includes(purposeOf(row)));
+  for (const shell of [...new Set(counted.map((row) => row.shell))]) {
+    const mine = counted.filter((row) => row.shell === shell);
     lines.push(
       line([
         SHELL_NAMES[shell],

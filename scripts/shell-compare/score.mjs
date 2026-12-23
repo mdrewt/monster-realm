@@ -72,8 +72,8 @@ function download(sizes, shell) {
 }
 
 /**
- * The measured criteria, each `{ id, label, weight, figures, scores }` with `figures` and
- * `scores` by shell. Criteria 1, 2, 3 and 5 are a figure under the low-end profile, 4 is the
+ * The measured criteria, each `{ id, label, weight, figures, scores }` with `figures` (as
+ * printed) and `scores` by shell, and for 1 to 5 the `values` behind the figures. Criteria 1, 2, 3 and 5 are a figure under the low-end profile, 4 is the
  * download, and 6 is the mean of the four figures' scores under no cap, to the nearest whole
  * number (a half goes up).
  */
@@ -86,6 +86,7 @@ export function measuredScores(rows, sizes) {
       id,
       label,
       weight,
+      values,
       figures: Object.fromEntries(
         shells.map((shell) => [
           shell,
@@ -148,12 +149,17 @@ export function totals(measured, judged) {
       ...alternative,
       total: points.reduce((sum, [, value]) => sum + value, 0),
       firstFive: points.filter(([id]) => id <= 5).reduce((sum, [, value]) => sum + value, 0),
-      download: Number(measured.find((c) => c.id === 4).figures[alternative.shell]),
+      // In MiB as measured, not as printed; a design with no size sorts after every other.
+      download: measured.find((c) => c.id === 4).values[alternative.shell] ?? Infinity,
     };
   });
   const highest = 5 * [...measured, ...judged].reduce((sum, c) => sum + c.weight, 0);
   const order = [...result].sort(
-    (a, b) => b.total - a.total || b.firstFive - a.firstFive || a.download - b.download,
+    (a, b) =>
+      b.total - a.total ||
+      b.firstFive - a.firstFive ||
+      // Two designs with no size are equal here, and keep their listed order.
+      (a.download === b.download ? 0 : a.download - b.download),
   );
   return { totals: result, highest, chosen: order[0] };
 }
