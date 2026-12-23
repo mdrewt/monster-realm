@@ -3993,3 +3993,27 @@ a database's data to recover from that refusal; re-minting on an unclear answer 
 the CLI's `login --server-issued-login <server>` (CLI 2.16.1), which mints from the host itself
 with no token on argv, because its `--help` does not list it, and an option the CLI does not
 document is not an interface to build on.
+
+## The macOS Tauri package is built on pull requests only; a push to master starts no macOS job
+
+**Decision.** The `tauri-package` job of `ci.yml` builds the Linux and Windows packages on every
+run and the macOS package on a pull request only: its matrix carries `macos-latest` when the event
+is `pull_request`, so a push to master starts no job on a macOS runner. The pull request's
+`tauri-package (macos-latest)` job is where CI builds the macOS package, and nowhere else. The
+operator ruled the macOS job non-blocking on master
+([claude-harness#423](https://github.com/mdrewt/claude-harness/issues/423)).
+
+**Why.** A GitHub-hosted macOS runner is not always to be had. When none takes a job, GitHub
+cancels it after about 15 minutes in the queue with no step run, and the run concludes `failure`
+(run 51268428597 on master: the macOS job cancelled this way on both attempts, every other job
+green). On master that is a red `CI` run with no code cause, which reads as a broken master until
+someone re-runs it. On a pull request the same cancel fails that pull request's run alone, and
+re-running the job once a runner is free clears it; until then the pull request stays red.
+
+**Rules out.** Job-level `continue-on-error` on the macOS leg: it lets a run pass when a job
+started and failed, and does not cover a job cancelled in the queue (acke/neo4j-cli run
+45623405217 has it set on two macOS jobs that were cancelled this way, and concluded `failure`).
+Adding `macos-latest` to the matrix of a push, for the reason above. Building the macOS package on
+master as well needs a workflow of its own, whose conclusion the `CI` run does not share; none
+exists, and it is a route that would also keep a pull request's `CI` run green while no macOS
+runner is free.
