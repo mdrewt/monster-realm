@@ -1,0 +1,129 @@
+// The Windows platform of scripts/shell-compare: win/helper.ps1 behind promises. The helper
+// keeps the app's process tree in a job object, so the caps of a profile, the CPU time and the
+// peak memory are the kernel's, and ending a run ends exactly that tree.
+
+import { spawn } from 'node:child_process';
+import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
+
+const HELPER = fileURLToPath(new URL('./win/helper.ps1', import.meta.url));
+
+/** Quote one argument for a Windows command line. */
+export function quoteArg(arg) {
+  if (arg !== '' && !/[\s"]/.test(arg)) return arg;
+  return `"${arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1')}"`;
+}
+
+/**
+ * The job caps of a profile on a machine with `logicalProcessors`: an affinity mask over the
+ * profile's processors, a hard CPU rate in hundredths of a percent of the whole machine, and a
+ * commit limit. 0 means no cap.
+ */
+export function jobCaps(profile, logicalProcessors) {
+  const processors = profile.processors ?? [];
+  let affinity = 0n;
+  for (const index of processors) {
+    if (index >= logicalProcessors) {
+      throw new Error(`the profile names processor ${index}; the machine has ${logicalProcessors}`);
+    }
+    affinity |= 1n << BigInt(index);
+  }
+  const share = profile.cpuShareOfProcessors;
+  const cpuRate =
+    share === undefined ? 0 : Math.round((10_000 * share * processors.length) / logicalProcessors);
+  return { affinity: affinity.toString(), cpuRate, memoryBytes: profile.memoryBytes ?? 0 };
+}
+
+/** Start the helper and answer the platform once it is ready. */
+export async function windowsPlatform() {
+  const child = spawn(
+    'powershell.exe',
+    ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', HELPER],
+    { stdio: ['pipe', 'pipe', 'inherit'] },
+  );
+  const lines = createInterface({ input: child.stdout });
+  const pending = new Map();
+  let nextId = 1;
+  let ready;
+  const whenReady = new Promise((resolve, reject) => {
+    ready = resolve;
+    child.once('error', reject);
+    child.once('exit', (code) => reject(new Error(`the helper exited with ${code}`)));
+  });
+  lines.on('line', (line) => {
+    let message;
+    try {
+      message = JSON.parse(line);
+    } catch {
+      return;
+    }
+    if (message.ready) return ready();
+    const waiting = pending.get(message.id);
+    if (waiting === undefined) return;
+    pending.delete(message.id);
+    if (message.ok) waiting.resolve(message.value);
+    else waiting.reject(new Error(`helper ${waiting.cmd}: ${message.error}`));
+  });
+  const call = (cmd, args = {}) =>
+    new Promise((resolve, reject) => {
+      const id = nextId++;
+      pending.set(id, { resolve, reject, cmd });
+      child.stdin.write(`${JSON.stringify({ id, cmd, ...args })}\n`);
+    });
+  await whenReady;
+  const machine = await call('machine');
+
+  return {
+    name: 'windows',
+    machine,
+    steam: () => call('steam'),
+    desk: () => call('desk'),
+    moveCursor: (x, y) => call('cursor', { x, y }),
+    /** Start `argv` in a new job with the profile's caps; `{ pid, startedAtMs }`. */
+    start: ({ argv, cwd, env = {}, profile }) =>
+      call('start', {
+        commandLine: argv.map(quoteArg).join(' '),
+        cwd,
+        env,
+        ...jobCaps(profile, machine.logicalProcessors),
+      }),
+    /** CPU time and peak memory of the tree from the job, and each live process's memory. */
+    sample: async () => {
+      const raw = await call('sample');
+      return {
+        atMs: raw.atMs,
+        cpuMs: raw.cpuMs,
+        // The most the tree has had committed at once, by the job's own count.
+        peakBytes: raw.peakJobMemoryBytes,
+        // Private working set: the physical memory no other program shares, which is what Task
+        // Manager shows as a process's memory.
+        memoryBytes: raw.privateWorkingSet,
+        workingSetBytes: raw.workingSet,
+        commitBytes: raw.privateBytes,
+        processes: (raw.processes ?? []).map((row) => ({
+          pid: row.pid,
+          name: row.name,
+          role: row.role,
+          memoryBytes: row.privateWorkingSet,
+          workingSetBytes: row.workingSet,
+          commitBytes: row.privateBytes,
+        })),
+      };
+    },
+    windows: async () => (await call('windows')).windows ?? [],
+    modules: async () => (await call('modules')).processes ?? [],
+    focus: async (handle) => (await call('focus', { handle })).inFront,
+    shiftTab: async () => (await call('shiftTab')).accepted,
+    click: (x, y) => call('click', { x, y }),
+    capture: (handle, file) => call('capture', { handle, file }),
+    difference: async (a, b) => (await call('diff', { a, b })).difference,
+    closeWindow: (handle) => call('close', { handle }),
+    /** End every process still in the job. */
+    end: () => call('end'),
+    /** Stop the helper itself. */
+    dispose: async () => {
+      child.stdin.end();
+      await new Promise((resolve) => child.once('exit', resolve));
+    },
+  };
+}
