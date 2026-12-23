@@ -4006,13 +4006,14 @@ job non-blocking on master
 **Why.** A GitHub-hosted macOS runner is not always to be had. When none takes a job, GitHub
 cancels it after about 15 minutes in the queue with no step run, and the run concludes `failure`
 (run 51268428597 on master: the macOS job cancelled this way on both attempts, every other job
-green). On master that is a red run with no code cause, and a red master holds every merge. On a
-pull request the same cancel fails that pull request's run alone, and re-running the job once a
-runner is free clears it; until then the pull request stays red.
+green). On master that is a red `CI` run with no code cause, which reads as a broken master until
+someone re-runs it. On a pull request the same cancel fails that pull request's run alone, and
+re-running the job once a runner is free clears it; until then the pull request stays red.
 
 **Rules out.** Job-level `continue-on-error` on the macOS leg: it lets a run pass when a job
 started and failed, and does not cover a job cancelled in the queue (acke/neo4j-cli run
 45623405217 has it set on two macOS jobs that were cancelled this way, and concluded `failure`).
-Adding `macos-latest` to the matrix of a push. Building the macOS package on master as well needs
-a workflow of its own, whose conclusion the `CI` run does not share; none exists, and it is the
-one route that would also keep a pull request's `CI` run green while no macOS runner is free.
+Adding `macos-latest` to the matrix of a push, for the reason above. Building the macOS package on
+master as well needs a workflow of its own, whose conclusion the `CI` run does not share; none
+exists, and it is a route that would also keep a pull request's `CI` run green while no macOS
+runner is free.
