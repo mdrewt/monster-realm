@@ -2698,7 +2698,8 @@ The judge's scores, the measurements and their conditions: `docs/local-play.md` 
 world's origin for the policy, the shell document for a typed address, and the checks behind the
 bridge's `openExternal` and `saveFile`. A Tauri shell links the crate. Electron's main process loads
 its wasm build (`desktop/shell-core-wasm`, `wasm-pack --target nodejs`). `desktop/shell-core/vectors/`
-states each function's expected answers, and both builds are tested against those files. Whether an
+states each function's expected answers; the native build is tested against every file, the wasm build
+against those of the functions it exports. Whether an
 address is acceptable at all stays the client's `resolveConnectionConfig`, which the launcher page and
 Electron's main process import.
 

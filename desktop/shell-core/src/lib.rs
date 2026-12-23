@@ -1,10 +1,11 @@
 //! Every rule a desktop shell enforces in its own process: which request a scheme answers and
-//! with what type, the response headers, the shell document for a typed address, and the checks
-//! behind the shell bridge's functions.
+//! with what type, the response headers, the shell document for a typed address and the script
+//! that defines it, and the checks behind the shell bridge's functions.
 //!
 //! Pure functions: no I/O, no clock, no global state. A Tauri shell links this crate; Electron's
 //! main process runs it as wasm (`desktop/shell-core-wasm`). `vectors/` states each function's
-//! expected answers; both builds are tested against those files.
+//! expected answers. The native build is tested against every file; the wasm build against those
+//! of the functions it exports.
 #![forbid(unsafe_code)]
 
 use serde::Serialize;
@@ -36,6 +37,9 @@ const SAVED_NAME: Refusal =
     Refusal("the file name must be letters, digits, dots, hyphens and underscores ending in .json");
 const SAVED_TYPE: Refusal = Refusal("the file type must be application/json");
 const SAVED_SIZE: Refusal = Refusal("the file is larger than 32 MiB");
+const BUNDLE_NAME: Refusal =
+    Refusal("the bundle file's name holds a character a request cannot match");
+const BUNDLE_TYPE: Refusal = Refusal("the bundle file has no content type");
 
 /// The name a scheme answers `/` with.
 const INDEX: &str = "index.html";
@@ -79,6 +83,86 @@ pub fn content_type(name: &str) -> Option<&'static str> {
         "ttf" => Some("font/ttf"),
         _ => None,
     }
+}
+
+/// Why a bundle file named `name` stops a shell's build or start, or `None`. A request matches a
+/// name byte for byte and undecoded, so a name must be one or more of `[A-Za-z0-9._/-]`; and a
+/// file `content_type` has no type for could never be served. `shell-config.js` is the one name
+/// a bundle may hold that no scheme serves.
+pub fn bundle_file_refusal(name: &str) -> Option<Refusal> {
+    let plain = !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'/' | b'-'));
+    if !plain {
+        return Some(BUNDLE_NAME);
+    }
+    if name != SHELL_CONFIG_SCRIPT && content_type(name).is_none() {
+        return Some(BUNDLE_TYPE);
+    }
+    None
+}
+
+/// One scheme's bundle: the scheme and the one host it serves, the names it may serve, and the
+/// policy its responses carry. A site with no policy answers nothing (the game scheme while no
+/// world is open).
+#[derive(Debug, Clone, Copy)]
+pub struct Site<'a> {
+    pub scheme: &'a str,
+    pub host: &'a str,
+    pub files: &'a [&'a str],
+    pub policy: Option<&'a str>,
+}
+
+/// What a scheme answers a request with: the status, the index in the site's file list of the
+/// file to send (never text from the request), and the response headers in order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Answer {
+    pub status: u16,
+    pub file: Option<usize>,
+    pub headers: Vec<(&'static str, String)>,
+}
+
+/// The answer to `method url` on `site`. 404 unless the method is `GET`, the site has a policy,
+/// the address is on the site's scheme at its host exactly (no port, no userinfo, no other letter
+/// case), and `served_file` names a file for the path: the address after the host, up to its
+/// query or fragment, undecoded. Every answer carries the policy (the launcher's when the site
+/// has none), `X-Content-Type-Options: nosniff` and the `Permissions-Policy`; a 200 also its
+/// `Content-Type`.
+pub fn answer_request(method: &str, url: &str, site: &Site<'_>) -> Answer {
+    let mut answer = Answer {
+        status: 404,
+        file: None,
+        headers: vec![
+            (
+                "Content-Security-Policy",
+                site.policy
+                    .map_or_else(|| launcher_policy().to_owned(), str::to_owned),
+            ),
+            ("X-Content-Type-Options", "nosniff".to_owned()),
+            ("Permissions-Policy", permissions_policy().to_owned()),
+        ],
+    };
+    if method != "GET" || site.policy.is_none() {
+        return answer;
+    }
+    let after_host = url
+        .strip_prefix(site.scheme)
+        .and_then(|rest| rest.strip_prefix("://"))
+        .and_then(|rest| rest.strip_prefix(site.host))
+        .filter(|rest| rest.starts_with('/'));
+    let Some(after_host) = after_host else {
+        return answer;
+    };
+    let path = after_host.split(['?', '#']).next().unwrap_or_default();
+    let served = served_file(path, site.files)
+        .and_then(|index| Some((index, content_type(site.files.get(index)?)?)));
+    if let Some((index, kind)) = served {
+        answer.status = 200;
+        answer.file = Some(index);
+        answer.headers.push(("Content-Type", kind.to_owned()));
+    }
+    answer
 }
 
 /// A world server's origin, `scheme://host[:port]`, as `world_origin` wrote it. Only that
@@ -245,12 +329,63 @@ pub fn private_document(uri: &str, db: &str) -> String {
     serde_json::to_string(&document).unwrap_or_default()
 }
 
+/// The text of the script that defines the shell document for a shell that injects script (a
+/// Tauri initialization script): `json` parsed and deeply frozen, as an own, non-writable,
+/// non-configurable property of the page global. The document travels as a JSON string literal
+/// handed to `JSON.parse`, with `<`, U+2028 and U+2029 written as escapes, so no character of an
+/// address is ever script text.
+pub fn document_script(json: &str) -> String {
+    // Serializing a string cannot fail.
+    let literal = serde_json::to_string(json)
+        .unwrap_or_default()
+        .replace('<', "\\u003c")
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029");
+    format!(
+        "(()=>{{const f=(o)=>{{for(const v of Object.values(o))if(v&&typeof v===\"object\")f(v);\
+         return Object.freeze(o)}};Object.defineProperty(globalThis,\"__MR_SHELL_CONFIG__\",\
+         {{value:f(JSON.parse({literal})),writable:false,configurable:false,enumerable:true}})}})();"
+    )
+}
+
 /// The addresses the bridge's `openExternal` hands to the system browser.
 const EXTERNAL_ALLOW_LIST: [&str; 1] = ["https://store.steampowered.com/"];
 
 /// Whether `url` is, character for character, a member of the allow-list.
 pub fn external_allowed(url: &str) -> bool {
     EXTERNAL_ALLOW_LIST.contains(&url)
+}
+
+/// How long after one address was handed to the system browser the next is refused, in
+/// milliseconds, so a page cannot fill the player's browser with tabs.
+pub const OPEN_EXTERNAL_GAP_MS: u64 = 1000;
+
+/// Whether the bridge's `openExternal` hands `url` to the system browser: it is on the
+/// allow-list, and none was handed over in the last `OPEN_EXTERNAL_GAP_MS` (`since_last_ms`: the
+/// time since the last one; `None`: none yet).
+pub fn external_open_allowed(url: &str, since_last_ms: Option<u64>) -> bool {
+    external_allowed(url) && since_last_ms.is_none_or(|since| since >= OPEN_EXTERNAL_GAP_MS)
+}
+
+/// How long after the overlay was asked for the next request is ignored, in milliseconds, so a
+/// page that reports Shift+Tab in a loop cannot hold the keyboard.
+pub const OPEN_OVERLAY_GAP_MS: u64 = 1000;
+
+/// Whether a relayed Shift+Tab asks Steam for its overlay: Steam is there (`steam`), the overlay
+/// is not open (`overlay_open`), and none was asked for in the last `OPEN_OVERLAY_GAP_MS`
+/// (`since_last_ms`: the time since the last request that was passed on; `None`: none yet).
+pub fn overlay_open_allowed(steam: bool, overlay_open: bool, since_last_ms: Option<u64>) -> bool {
+    steam && !overlay_open && since_last_ms.is_none_or(|since| since >= OPEN_OVERLAY_GAP_MS)
+}
+
+/// The Steam app id in `text` (the content of `steam_appid.txt`): after `str::trim`, 1 to 10
+/// ASCII digits whose value is at least 1 and at most `u32::MAX`. Anything else is `None`.
+pub fn steam_app_id(text: &str) -> Option<u32> {
+    let digits = text.trim();
+    if digits.is_empty() || digits.len() > 10 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok().filter(|id| *id != 0)
 }
 
 /// The stems Windows reserves for devices, whatever follows the first `.`.

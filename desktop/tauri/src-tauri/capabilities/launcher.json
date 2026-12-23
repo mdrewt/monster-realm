@@ -1,0 +1,6 @@
+{
+  "identifier": "launcher",
+  "description": "The launcher window: open a world, and nothing of Tauri's own.",
+  "windows": ["launcher"],
+  "permissions": ["allow-open-world"]
+}

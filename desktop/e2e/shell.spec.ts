@@ -8,9 +8,10 @@ import { OWNERSHIP_STORE_URL } from '../../client/src/ui/claimModel';
 import { worldEntryFromText, worldEntryFromValue } from '../launcher/src/worldEntry';
 import { type ShellApp, type ShellWindow, shellDriver } from './driver';
 
-// shell.spec.ts: the desktop shell from outside, through ShellDriver alone. The game page is the
-// production client (no dev hook), so who the page joined as is read from the server's `player`
-// table, never from the page.
+// shell.spec.ts: the desktop shell from outside, through ShellDriver alone, run once per shell
+// (Electron or Tauri, the driver chosen by `shellDriver()`). Each window's origin is the driver's,
+// never a literal. The game page is the production client (no dev hook), so who the page joined
+// as is read from the server's `player` table, never from the page.
 //
 // SHARED-WORLD HYGIENE: one loopback world for the whole file, tests run serially. Each test
 // reads the `player` identities on entry, makes its own user-data dir, closes its app in a
@@ -188,14 +189,14 @@ async function markDocument(win: ShellWindow): Promise<string> {
   return marker;
 }
 
-/** Over HOLD_MS the page is the same marked document at mr://app. */
+/** Over HOLD_MS the page is the same marked document at the shell's game origin. */
 async function expectStaysHome(win: ShellWindow, marker: string, label: string): Promise<void> {
   await holdFor(HOLD_MS, async (read) => {
     const at = await win.evaluate<{ origin: string; marker: unknown }>(
       `({ origin: location.origin, marker: globalThis.__mrE2eMarker ?? null })`,
     );
     expect(at, `${label}: read ${read + 1}, the page has not moved`).toEqual({
-      origin: 'mr://app',
+      origin: shellDriver().origins.game,
       marker,
     });
   });
@@ -227,7 +228,7 @@ test('[lpw-11.1] the game page holds the world document as a fixed global and jo
   try {
     await withApp(dir, async (app) => {
       const game = await openWorld(app, 'config');
-      expect(await game.evaluate<string>('location.origin')).toBe('mr://app');
+      expect(await game.evaluate<string>('location.origin')).toBe(shellDriver().origins.game);
       const expected = { connection: { uri, db, kind: 'private' }, host: 'desktop' };
       const descriptor = await game.evaluate<unknown>(`(() => {
         const d = Object.getOwnPropertyDescriptor(globalThis, '__MR_SHELL_CONFIG__');
@@ -275,6 +276,16 @@ test('[lpw-11.2] the game page cannot open windows, leave its origin, get permis
 
       expect(await game.evaluate<string>('Notification.requestPermission()')).toBe('denied');
 
+      // Tauri only: the app switches WebKitGTK's WebRTC and media-stream settings off.
+      if (shellDriver().shell === 'tauri') {
+        expect(
+          await game.evaluate<string[]>(
+            '[typeof RTCPeerConnection, typeof navigator.mediaDevices]',
+          ),
+          'refusals: no WebRTC and no media devices',
+        ).toEqual(['undefined', 'undefined']);
+      }
+
       const media = await game.evaluate<string>(`(async () => {
         try {
           const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -311,9 +322,40 @@ test('[lpw-11.2] the game page cannot open windows, leave its origin, get permis
       await holdFor(HOLD_MS, async (read) => {
         const landed = dirs.filter((d) => filesUnder(d).includes(name));
         expect(landed, `refusals: read ${read + 1}, no downloaded file`).toEqual([]);
-        expect(await game.evaluate<string>('location.origin')).toBe('mr://app');
+        expect(await game.evaluate<string>('location.origin')).toBe(shellDriver().origins.game);
       });
       await expectStaysHome(game, marker, 'refusals: after the download click');
+
+      // A download of the page's own file: a navigation the shell allows, so only the download
+      // refusal stands in its way.
+      const ownName = `mr-e2e-download-${randomUUID()}.html`;
+      const downloadsBefore = app.downloadDirs.map((d) => filesUnder(d).sort());
+      await game.evaluate(`(() => {
+        const a = document.createElement('a');
+        a.download = ${JSON.stringify(ownName)};
+        a.href = location.origin + '/index.html';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        return true;
+      })()`);
+      await holdFor(HOLD_MS, async (read) => {
+        const at = `refusals: read ${read + 1} after the own-origin download click`;
+        expect(
+          dirs.filter((d) => filesUnder(d).includes(ownName)),
+          `${at}, no downloaded file`,
+        ).toEqual([]);
+        expect(await game.evaluate<string>('location.origin')).toBe(shellDriver().origins.game);
+      });
+      // Compared at the end, not on each read: a shell's webview may hold the bytes in a scratch
+      // file of its own for a moment while it cancels the download.
+      await expect
+        .poll(() => app.downloadDirs.map((d) => filesUnder(d).sort()), {
+          message: 'refusals: the download directories end up as they were before the click',
+          timeout: 5_000,
+        })
+        .toEqual(downloadsBefore);
+      await expectStaysHome(game, marker, 'refusals: after the own-origin download click');
     });
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -468,6 +510,41 @@ test("[lpw-11.3] the game page's bridge hands the allow-listed store address to 
     rmSync(dir, { recursive: true, force: true });
   }
   await expectNoPlayerLeft(before, 'open external');
+});
+
+test('[lpw-11.3] two openExternal calls of the store address in one turn hand one to the system browser', async () => {
+  test.setTimeout(60_000);
+  const store = JSON.stringify(OWNERSHIP_STORE_URL);
+  const before = playerIdentities('open external gap: players before');
+  const dir = freshUserDataDir();
+  try {
+    await withApp(dir, async (app) => {
+      const game = await openWorld(app, 'open external gap');
+      expect(await app.externalOpens(), 'open external gap: nothing handed off yet').toEqual([]);
+
+      expect(
+        await game.evaluate<unknown[]>(
+          `Promise.all([__MR_SHELL_HOST__.openExternal(${store}), __MR_SHELL_HOST__.openExternal(${store})])`,
+        ),
+        'open external gap: the first is handed over, the second falls inside the gap',
+      ).toEqual([true, false]);
+      await expect
+        .poll(() => app.externalOpens(), {
+          message: 'open external gap: the store address reaches the system browser',
+          timeout: 5_000,
+        })
+        .toEqual([OWNERSHIP_STORE_URL]);
+      await holdFor(HOLD_MS, async (read) => {
+        expect(
+          await app.externalOpens(),
+          `open external gap: read ${read + 1}, one hand-off only`,
+        ).toEqual([OWNERSHIP_STORE_URL]);
+      });
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  await expectNoPlayerLeft(before, 'open external gap');
 });
 
 test('[lpw-11.3] the launcher page sees only openWorld, which refuses an address with a kind', async () => {
@@ -701,6 +778,55 @@ test('[lpw-11.6] Enter in the filled form opens the game window and closes the l
   await expectNoPlayerLeft(before, 'enter');
 });
 
+test('[lpw-11.6] closing the game window brings the launcher back, the app keeps running and the player leaves', async () => {
+  test.setTimeout(90_000);
+  const before = playerIdentities('hand-over: players before');
+  const dir = freshUserDataDir();
+  try {
+    await withApp(dir, async (app) => {
+      const game = await openWorld(app, 'hand-over');
+      await joinedIdentity(before, 'hand-over');
+      await expect
+        .poll(() => app.count('launcher'), {
+          message: 'hand-over: the launcher closes',
+          timeout: 10_000,
+        })
+        .toBe(0);
+
+      // The call may reject because its own window goes away mid-call: the counts decide.
+      await game.evaluate('window.close()').catch(() => undefined);
+      await expect
+        .poll(() => app.count('game'), {
+          message: 'hand-over: the game window closes',
+          timeout: 10_000,
+        })
+        .toBe(0);
+      await expect
+        .poll(() => app.count('launcher'), {
+          message: 'hand-over: the launcher comes back',
+          timeout: 10_000,
+        })
+        .toBe(1);
+
+      const launcher = await app.window('launcher');
+      expect(
+        await launcher.evaluate<string[]>('Object.keys(__MR_LAUNCHER__)'),
+        "hand-over: the new launcher's bridge answers",
+      ).toEqual(['openWorld']);
+      await holdFor(HOLD_MS, async (read) => {
+        const at = `hand-over: read ${read + 1}`;
+        expect(await app.count('launcher'), `${at}, one launcher`).toBe(1);
+        expect(await app.count('game'), `${at}, no game window`).toBe(0);
+      });
+      // While the app still runs: the game window's close ended the session.
+      await expectNoPlayerLeft(before, 'hand-over: game window closed');
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  await expectNoPlayerLeft(before, 'hand-over');
+});
+
 test('[lpw-11.6] Escape closes the launcher and the app exits', async () => {
   test.setTimeout(60_000);
   const dir = freshUserDataDir();
@@ -790,4 +916,248 @@ test('[lpw-11.7] a launch over a different fresh user-data dir joins as a differ
     rmSync(dirB, { recursive: true, force: true });
   }
   await expectNoPlayerLeft(before, 'fresh dir');
+});
+
+test('[lpw-45.1] an address the resolver refuses, sent past the form, opens no world or one that joins nothing', async () => {
+  test.setTimeout(60_000);
+  const { uri } = world();
+  const db = 'bad name';
+  const shell = shellDriver().shell;
+  const before = playerIdentities('past the form: players before');
+  const dir = freshUserDataDir();
+  try {
+    await withApp(dir, async (app) => {
+      const launcher = await launcherReady(app, 'past the form');
+      const value = JSON.stringify({ uri, db });
+      const answer = await launcher.evaluate<unknown>(`__MR_LAUNCHER__.openWorld(${value})`);
+      if (shell === 'electron') {
+        // The main process runs the resolver: its reason, and no window.
+        expect(answer).toEqual({ ok: false, reason: formReason(uri, db) });
+        await expectNoGameWindow(app, 'past the form');
+      } else if (shell === 'tauri') {
+        // Only the client runs the resolver: a window whose client refuses the document at boot.
+        expect(answer).toEqual({ ok: true });
+        const game = await app.window('game');
+        expect(await game.evaluate<unknown>('globalThis.__MR_SHELL_CONFIG__')).toEqual({
+          connection: { uri, db, kind: 'private' },
+          host: 'desktop',
+        });
+        // The database is not on the server, so the client's refusal is read from the page.
+        await holdFor(HOLD_MS, async (read) => {
+          expect(
+            await game.evaluate<number>(`document.querySelectorAll('canvas').length`),
+            `past the form: read ${read + 1}, the client did not boot`,
+          ).toBe(0);
+        });
+      } else {
+        throw new Error(`past the form: no expected outcome for the shell ${String(shell)}`);
+      }
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  await expectNoPlayerLeft(before, 'past the form');
+});
+
+/** How long one call from the page may take to settle before it counts as `pending`. */
+const SETTLE_MS = 5_000;
+
+/** Call each command through Tauri's `invoke` in the page, all at once. Each answers `resolved`,
+ *  `rejected: <the rejection as text>`, `pending` (not settled within SETTLE_MS) or `threw` (no
+ *  promise came back); the whole answer is `no invoke` when the page has no
+ *  `__TAURI_INTERNALS__.invoke`. */
+function invokeOutcomes(win: ShellWindow, calls: Readonly<Record<string, unknown>>) {
+  return win.evaluate<unknown>(`(async () => {
+    const calls = ${JSON.stringify(calls)};
+    const internals = globalThis.__TAURI_INTERNALS__;
+    if (internals === undefined || typeof internals.invoke !== 'function') return 'no invoke';
+    const settle = (call) => Promise.race([
+      call.then(() => 'resolved', (error) => 'rejected: ' + String(error)),
+      new Promise((done) => { setTimeout(() => done('pending'), ${SETTLE_MS}); }),
+    ]);
+    const names = Object.keys(calls);
+    const outcomes = await Promise.all(names.map((cmd) => {
+      let call;
+      try { call = Promise.resolve(internals.invoke(cmd, calls[cmd])); } catch { return 'threw'; }
+      return settle(call);
+    }));
+    return Object.fromEntries(names.map((cmd, i) => [cmd, outcomes[i]]));
+  })()`);
+}
+
+/** Every command of `calls` mapped to a rejection by Tauri's access check: `Command <name> not
+ *  allowed by ACL` (a debug build adds the command's permissions after `not allowed.`). */
+function allRejected(calls: Readonly<Record<string, unknown>>): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.keys(calls).map((cmd) => [cmd, expect.stringMatching(/^rejected: [\s\S]*not allowed/)]),
+  );
+}
+
+/** Calls through `invoke` that no page may make: plugins, core and an unknown command. */
+const UNGRANTED_ANYWHERE: Readonly<Record<string, unknown>> = {
+  'plugin:event|listen': { event: 'x', target: { kind: 'Any' }, handler: 1 },
+  'plugin:window|close': {},
+  'plugin:app|version': {},
+  no_such_command: {},
+};
+
+test('[lpw-45.2] the game page reaches no Tauri command, event or plugin but the bridge', async () => {
+  test.skip(shellDriver().shell !== 'tauri', 'Tauri only: Electron exposes no invoke to the page');
+  test.setTimeout(60_000);
+  const { uri, db } = world();
+  const before = playerIdentities('game invoke: players before');
+  const dir = freshUserDataDir();
+  const calls = {
+    ...UNGRANTED_ANYWHERE,
+    open_world: { entry: { uri, db } },
+    'plugin:event|emit': { event: 'x', payload: 1 },
+    'plugin:window|create': { options: { label: 'x' } },
+    'plugin:webview|internal_toggle_devtools': {},
+    'plugin:webview|create_webview_window': {
+      options: { label: 'x', url: 'https://example.com/' },
+    },
+    'plugin:path|resolve_directory': { directory: 1 },
+    'plugin:resources|close': { rid: 1 },
+  };
+  try {
+    await withApp(dir, async (app) => {
+      const game = await openWorld(app, 'game invoke');
+      await joinedIdentity(before, 'game invoke');
+      await expect
+        .poll(() => app.count('launcher'), {
+          message: 'game invoke: the launcher closes',
+          timeout: 10_000,
+        })
+        .toBe(0);
+      const marker = await markDocument(game);
+
+      expect(await game.evaluate<string>('typeof window.__TAURI__')).toBe('undefined');
+      expect(
+        await invokeOutcomes(game, calls),
+        'game invoke: every call is refused by the access check',
+      ).toEqual(allRejected(calls));
+
+      // open_overlay is granted to the game page, so the access check passes; with Steam absent
+      // it answers false.
+      expect(
+        await game.evaluate<unknown>(`(async () => {
+          const invoke = (cmd) => Promise.race([
+            Promise.resolve()
+              .then(() => globalThis.__TAURI_INTERNALS__.invoke(cmd))
+              .then((value) => value, (error) => 'rejected: ' + String(error)),
+            new Promise((done) => { setTimeout(() => done('pending'), ${SETTLE_MS}); }),
+          ]);
+          const once = await invoke('open_overlay');
+          const thrice = await Promise.all([
+            invoke('open_overlay'),
+            invoke('open_overlay'),
+            invoke('open_overlay'),
+          ]);
+          return { once, thrice };
+        })()`),
+        'game invoke: open_overlay passes the access check and answers false without Steam',
+      ).toEqual({ once: false, thrice: [false, false, false] });
+
+      await holdFor(HOLD_MS, async (read) => {
+        expect(await app.count('game'), `game invoke: read ${read + 1}, one game window`).toBe(1);
+        expect(await app.count('launcher'), `game invoke: read ${read + 1}, no launcher`).toBe(0);
+      });
+      await expectStaysHome(game, marker, 'game invoke: after the calls');
+      expect(
+        await game.evaluate<unknown>(`__MR_SHELL_HOST__.openExternal('https://example.com/')`),
+        'game invoke: the bridge still answers',
+      ).toBe(false);
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  await expectNoPlayerLeft(before, 'game invoke');
+});
+
+test('[lpw-45.2] the launcher page reaches no Tauri command, event or plugin but openWorld', async () => {
+  test.skip(shellDriver().shell !== 'tauri', 'Tauri only: Electron exposes no invoke to the page');
+  test.setTimeout(60_000);
+  const { uri, db } = world();
+  const dir = freshUserDataDir();
+  const calls = {
+    ...UNGRANTED_ANYWHERE,
+    open_external: { url: OWNERSHIP_STORE_URL },
+    save_file: { file: { name: 'x.json', mimeType: 'application/json', text: '{}' } },
+    open_overlay: {},
+  };
+  try {
+    await withApp(dir, async (app) => {
+      const launcher = await launcherReady(app, 'launcher invoke');
+
+      expect(await launcher.evaluate<string>('typeof window.__TAURI__')).toBe('undefined');
+      expect(
+        await invokeOutcomes(launcher, calls),
+        'launcher invoke: every call is refused by the access check',
+      ).toEqual(allRejected(calls));
+
+      await holdFor(HOLD_MS, async (read) => {
+        const at = `launcher invoke: read ${read + 1}`;
+        expect(await app.externalOpens(), `${at}, nothing handed off`).toEqual([]);
+        expect(await app.count('launcher'), `${at}, one launcher`).toBe(1);
+        expect(await app.count('game'), `${at}, no game window`).toBe(0);
+      });
+      const value = JSON.stringify({ uri, db, kind: 'official' });
+      const answer = await launcher.evaluate<{ ok: unknown; reason?: unknown }>(
+        `__MR_LAUNCHER__.openWorld(${value})`,
+      );
+      expect(answer.ok, 'launcher invoke: openWorld still answers').toBe(false);
+      expect(typeof answer.reason).toBe('string');
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/** Dispatch a Shift+Tab keydown on the page's body, with a bubble listener on `window` counting it
+ *  and, when `prevent`, a capture listener of the page's own calling `preventDefault()` first.
+ *  Answers how many Shift+Tab presses the listener saw and what `dispatchEvent` returned. */
+function shiftTab(win: ShellWindow, prevent: boolean) {
+  return win.evaluate<{ received: number; notPrevented: boolean }>(`(() => {
+    let received = 0;
+    const count = (e) => { if (e.key === 'Tab' && e.shiftKey) received += 1; };
+    const block = (e) => { e.preventDefault(); };
+    window.addEventListener('keydown', count);
+    if (${JSON.stringify(prevent)}) window.addEventListener('keydown', block, true);
+    try {
+      const notPrevented = document.body.dispatchEvent(new KeyboardEvent('keydown', {
+        key: 'Tab', code: 'Tab', shiftKey: true, bubbles: true, cancelable: true,
+      }));
+      return { received, notPrevented };
+    } finally {
+      window.removeEventListener('keydown', count);
+      window.removeEventListener('keydown', block, true);
+    }
+  })()`);
+}
+
+// Runs where Steam is absent, so it fails only if the relay is injected without Steam (an
+// unconditional injection). It does not show that the relay opens the overlay when Steam is
+// there: no test in this spec reaches that, as neither driver's keys reach Steam.
+test('[lpw-45.1] with Steam absent, Shift+Tab in the game page keeps its default', async () => {
+  test.setTimeout(60_000);
+  const before = playerIdentities('shift tab: players before');
+  const dir = freshUserDataDir();
+  try {
+    await withApp(dir, async (app) => {
+      const game = await openWorld(app, 'shift tab');
+      await joinedIdentity(before, 'shift tab');
+      expect(
+        await shiftTab(game, false),
+        'shift tab: the press reaches the page and nothing prevents its default',
+      ).toEqual({ received: 1, notPrevented: true });
+      // Positive control: a listener that does prevent the default shows as false.
+      expect(
+        await shiftTab(game, true),
+        "shift tab: the page's own preventDefault shows in dispatchEvent",
+      ).toEqual({ received: 1, notPrevented: false });
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  await expectNoPlayerLeft(before, 'shift tab');
 });

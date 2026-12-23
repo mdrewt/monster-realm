@@ -1,0 +1,7 @@
+{
+  "bundle": {
+    "resources": {
+      "gen/steam/steam_api64.dll": "steam_api64.dll"
+    }
+  }
+}

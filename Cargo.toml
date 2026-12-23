@@ -12,6 +12,9 @@ members = [
     "desktop/shell-core",
     "desktop/shell-core-wasm",
 ]
+# The Tauri desktop app is a workspace of its own: it links the system webview's libraries,
+# which this workspace's gate must not need (docs/refactors/desktop-shells.md).
+exclude = ["desktop/tauri/src-tauri"]
 
 [workspace.package]
 version = "0.1.0"

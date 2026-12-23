@@ -178,24 +178,61 @@ desktop-test *args: desktop-install desktop-wasm
 
 # Build what a desktop app serves and runs: the client's production bundle (with no shell
 # document: the shell supplies it), the launcher page, and the Electron app's main process and
-# preloads.
+# preloads. The Tauri app's build embeds the first two.
 desktop-build: wasm desktop-install desktop-wasm
     cd client && npm run build
     cd desktop && npm run build
 
-# The desktop end-to-end spec through one shell's driver (`electron`), against a loopback
-# SpacetimeDB the spec's setup starts on a free port with its own data directory and stops again;
-# it needs the `spacetime` CLI and nothing running. `args` go to Playwright. On Linux with no
-# display it runs under `xvfb-run`. The window under test is sandboxed: where the kernel refuses
+# The Tauri app (desktop/tauri/src-tauri, a Cargo workspace of its own with its own lock file).
+# It links the system webview: on Linux that is WebKitGTK 4.1 (Debian and Ubuntu:
+# libwebkit2gtk-4.1-dev), which `just ci` does not need and these recipes do. Its build embeds the
+# client's production bundle and the launcher page, so each recipe builds those first.
+
+# Format check and clippy for the Tauri app's crate.
+desktop-tauri-lint: desktop-build
+    cd desktop/tauri/src-tauri && cargo fmt --check
+    cd desktop/tauri/src-tauri && cargo clippy --all-targets -- -D warnings
+
+# The Tauri app's unit tests. `args` go to nextest.
+desktop-tauri-test *args: desktop-build
+    cd desktop/tauri/src-tauri && cargo nextest run {{args}}
+
+# The installable packages of the Tauri app for the system this runs on (Linux: .deb and .rpm;
+# Windows: an NSIS installer, which puts Steam's library beside the executable; macOS: a .dmg),
+# each named on a `PACKAGED` line. It fails when the build leaves none.
+desktop-tauri-package: desktop-build
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cd desktop/tauri
+    npx tauri build
+    found=0
+    while IFS= read -r package; do
+        echo "PACKAGED $package"
+        found=1
+    done < <(find src-tauri/target/release/bundle -type f \( -name '*.deb' -o -name '*.rpm' -o -name '*.exe' -o -name '*.dmg' \) | sort)
+    [ "$found" = 1 ] || { echo "desktop-tauri-package: the build left no package" >&2; exit 1; }
+
+# The desktop end-to-end spec through one shell's driver (`electron` or `tauri`), against a
+# loopback SpacetimeDB the spec's setup starts on a free port with its own data directory and stops
+# again; it needs the `spacetime` CLI and nothing running. `args` go to Playwright. On Linux with
+# no display it runs under `xvfb-run`. Electron's window is sandboxed: where the kernel refuses
 # unprivileged user namespaces (Ubuntu 24.04's AppArmor default) Electron exits at start, and
-# `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0` allows them.
+# `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0` allows them. The Tauri driver
+# runs on Linux and needs `tauri-driver` (`cargo install tauri-driver --locked`) and
+# `WebKitWebDriver` (Ubuntu 26.04: webkitgtk-webdriver; earlier releases: webkit2gtk-driver) on PATH.
 desktop-e2e shell *args: desktop-build
     #!/usr/bin/env bash
     set -euo pipefail
     shell={{quote(shell)}}
     case "$shell" in
         electron) ;;
-        *) echo "desktop-e2e: no driver for the shell '$shell': give electron" >&2; exit 64 ;;
+        tauri)
+            for tool in tauri-driver WebKitWebDriver; do
+                command -v "$tool" >/dev/null 2>&1 || { echo "desktop-e2e: no $tool on PATH" >&2; exit 1; }
+            done
+            (cd desktop/tauri/src-tauri && cargo build --release)
+            ;;
+        *) echo "desktop-e2e: no driver for the shell '$shell': give electron or tauri" >&2; exit 64 ;;
     esac
     cd desktop
     run=(npx playwright test {{args}})

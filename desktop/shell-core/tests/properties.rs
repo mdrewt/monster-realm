@@ -2,10 +2,12 @@
 
 use proptest::prelude::*;
 use serde::Deserialize;
+use shell_core::{answer_request, document_script, Site, GAME_SCHEME};
 use shell_core::{
     content_security_policy, content_type, private_document, saved_file_refusal, served_file,
     world_origin, SAVED_FILE_MAX_BYTES,
 };
+use shell_core::{overlay_open_allowed, steam_app_id, OPEN_OVERLAY_GAP_MS};
 
 /// The private document, read strictly: an unknown or doubled key fails to parse.
 #[derive(Debug, Deserialize)]
@@ -276,5 +278,181 @@ proptest! {
     ) {
         prop_assume!(!name.ends_with(".json"));
         prop_assert!(saved_file_refusal(&name, "application/json", byte_len).is_some(), "{name:?} was accepted");
+    }
+}
+
+/// What every document script starts with, up to the JSON string literal.
+const SCRIPT_PREFIX: &str = "(()=>{const f=(o)=>{for(const v of Object.values(o))if(v&&typeof v===\"object\")f(v);return Object.freeze(o)};Object.defineProperty(globalThis,\"__MR_SHELL_CONFIG__\",{value:f(JSON.parse(";
+/// What every document script ends with, after the JSON string literal.
+const SCRIPT_SUFFIX: &str = ")),writable:false,configurable:false,enumerable:true})})();";
+
+/// The JSON string literal between the script's fixed prefix and suffix, or None.
+fn script_literal(script: &str) -> Option<&str> {
+    script
+        .strip_prefix(SCRIPT_PREFIX)?
+        .strip_suffix(SCRIPT_SUFFIX)
+}
+
+/// The text a document script hands to JSON.parse, read back from its literal.
+fn script_json(script: &str) -> Result<String, TestCaseError> {
+    let literal = script_literal(script).ok_or_else(|| {
+        TestCaseError::fail(format!(
+            "{script:?} is not the prefix, a literal and the suffix"
+        ))
+    })?;
+    serde_json::from_str::<String>(literal)
+        .map_err(|e| TestCaseError::fail(format!("{literal:?} is not a JSON string: {e}")))
+}
+
+/// The game scheme's answer to a GET of `path` at Tauri's host.
+fn status_and_file(path: &str, names: &[&str], policy: Option<&str>) -> (u16, Option<usize>) {
+    let site = Site {
+        scheme: GAME_SCHEME,
+        host: "localhost",
+        files: names,
+        policy,
+    };
+    let answer = answer_request("GET", &format!("{GAME_SCHEME}://localhost{path}"), &site);
+    (answer.status, answer.file)
+}
+
+proptest! {
+    /// For any text the script is the fixed wrapper around a literal that parses back to the text.
+    #[test]
+    fn lpw_45_1_document_script_reads_back_for_any_text(s in document_text()) {
+        let script = document_script(&s);
+        prop_assert!(script.starts_with(SCRIPT_PREFIX), "{s:?} gave {script:?}");
+        prop_assert!(script.ends_with(SCRIPT_SUFFIX), "{s:?} gave {script:?}");
+        let back = script_json(&script)?;
+        prop_assert_eq!(&back, &s);
+    }
+
+    /// For any text the script holds no <, no line or paragraph separator and no control character.
+    #[test]
+    fn lpw_45_1_document_script_cannot_end_its_element(s in document_text()) {
+        let script = document_script(&s);
+        prop_assert!(!script.contains('<'), "{s:?} gave {script:?}");
+        prop_assert!(!script.contains('\u{2028}'), "{s:?} gave {script:?}");
+        prop_assert!(!script.contains('\u{2029}'), "{s:?} gave {script:?}");
+        prop_assert!(!script.chars().any(|c| c < ' '), "{s:?} gave {script:?}");
+    }
+
+    /// The script of a private document defines exactly that private document, whatever the uri and db.
+    #[test]
+    fn lpw_45_1_document_script_of_a_private_document_is_private(uri in document_text(), db in document_text()) {
+        let script = document_script(&private_document(&uri, &db));
+        let json = script_json(&script)?;
+        let doc: Document = serde_json::from_str(&json)
+            .map_err(|e| TestCaseError::fail(format!("{json:?} is not the document: {e}")))?;
+        prop_assert_eq!(doc.connection.kind.as_str(), "private");
+        prop_assert_eq!(doc.host.as_str(), "desktop");
+        prop_assert_eq!(&doc.connection.uri, &uri);
+        prop_assert_eq!(&doc.connection.db, &db);
+    }
+
+    /// A GET at the app's host answers 200 with exactly the file served_file names, else 404 with none.
+    #[test]
+    fn lpw_45_1_answer_request_serves_what_served_file_names((files, path) in site_and_path()) {
+        prop_assume!(!path.contains(['?', '#']));
+        let names: Vec<&str> = files.iter().map(String::as_str).collect();
+        let expected = served_file(&path, &names);
+        let (status, file) = status_and_file(&path, &names, Some("p"));
+        prop_assert_eq!(status, if expected.is_some() { 200 } else { 404 }, "path {:?}", path);
+        prop_assert_eq!(file, expected, "path {:?}", path);
+    }
+
+    /// No escaping path is answered at the app's host.
+    #[test]
+    fn lpw_45_1_answer_request_refuses_escaping_paths((files, path) in site_and_escaping_path()) {
+        let names: Vec<&str> = files.iter().map(String::as_str).collect();
+        let (status, file) = status_and_file(&path, &names, Some("p"));
+        prop_assert_eq!(status, 404, "path {:?}", path);
+        prop_assert_eq!(file, None, "path {:?}", path);
+    }
+
+    /// A site with no policy answers 404 to every path, listed or not.
+    #[test]
+    fn lpw_45_1_answer_request_without_a_policy_answers_nothing((files, path) in site_and_path()) {
+        let names: Vec<&str> = files.iter().map(String::as_str).collect();
+        let (status, file) = status_and_file(&path, &names, None);
+        prop_assert_eq!(status, 404, "path {:?}", path);
+        prop_assert_eq!(file, None, "path {:?}", path);
+    }
+}
+
+/// Times since the last overlay request: none, around the gap, or anything.
+fn since_last() -> impl Strategy<Value = Option<u64>> {
+    prop_oneof![
+        Just(None),
+        (0u64..2 * OPEN_OVERLAY_GAP_MS).prop_map(Some),
+        any::<u64>().prop_map(Some),
+    ]
+}
+
+/// Characters `str::trim` removes, ASCII and not.
+const TRIMMED: &[char] = &[' ', '\t', '\n', '\r', '\u{a0}', '\u{2003}', '\u{3000}'];
+
+fn trimmed_run() -> impl Strategy<Value = String> {
+    prop::collection::vec(prop::sample::select(TRIMMED), 0..4)
+        .prop_map(|cs| cs.into_iter().collect())
+}
+
+proptest! {
+    /// Without Steam no request is passed on, whatever the overlay and the time.
+    #[test]
+    fn lpw_45_1_overlay_open_never_without_steam(overlay_open in any::<bool>(), since in since_last()) {
+        prop_assert!(!overlay_open_allowed(false, overlay_open, since), "open {} since {:?}", overlay_open, since);
+    }
+
+    /// While the overlay is open no request is passed on, whatever Steam and the time.
+    #[test]
+    fn lpw_45_1_overlay_open_never_while_open(steam in any::<bool>(), since in since_last()) {
+        prop_assert!(!overlay_open_allowed(steam, true, since), "steam {} since {:?}", steam, since);
+    }
+
+    /// With Steam and the overlay closed a request is passed on exactly when none came within the gap.
+    #[test]
+    fn lpw_45_1_overlay_open_with_steam_follows_the_gap(since in since_last()) {
+        prop_assert_eq!(
+            overlay_open_allowed(true, false, since),
+            since.is_none_or(|ms| ms >= OPEN_OVERLAY_GAP_MS),
+            "since {:?}", since
+        );
+    }
+
+    /// Any id from 1 to u32::MAX, in decimal with trimmed whitespace around it, reads back.
+    #[test]
+    fn lpw_45_1_steam_app_id_reads_any_id(id in 1u32..=u32::MAX, before in trimmed_run(), after in trimmed_run()) {
+        let text = format!("{before}{id}{after}");
+        prop_assert_eq!(steam_app_id(&text), Some(id), "text {:?}", text);
+    }
+
+    /// A character that is neither an ASCII digit nor whitespace makes any text no id.
+    #[test]
+    fn lpw_45_1_steam_app_id_refuses_a_foreign_character(
+        before in prop_oneof![any::<String>(), "[0-9]{0,6}"],
+        bad in any::<char>().prop_filter("neither a digit nor whitespace", |c| !c.is_ascii_digit() && !c.is_whitespace()),
+        after in prop_oneof![any::<String>(), "[0-9]{0,6}"],
+    ) {
+        let text = format!("{before}{bad}{after}");
+        prop_assert_eq!(steam_app_id(&text), None, "text {:?}", text);
+    }
+
+    /// More than ten digits is never an id, even when the value would fit.
+    #[test]
+    fn lpw_45_1_steam_app_id_refuses_more_than_ten_digits(digits in "[0-9]{11,30}") {
+        prop_assert_eq!(steam_app_id(&digits), None, "text {:?}", digits);
+    }
+
+    /// For any text it answers without panicking, and an id is always the trimmed 1 to 10 digits' value.
+    #[test]
+    fn lpw_45_1_steam_app_id_answers_any_text(text in prop_oneof![any::<String>(), r"\s{0,2}[0-9]{0,12}\s{0,2}"]) {
+        if let Some(id) = steam_app_id(&text) {
+            let digits = text.trim();
+            prop_assert!(id >= 1, "text {:?} gave {}", text, id);
+            prop_assert!((1..=10).contains(&digits.len()), "text {:?} gave {}", text, id);
+            prop_assert!(digits.bytes().all(|b| b.is_ascii_digit()), "text {:?} gave {}", text, id);
+            prop_assert_eq!(digits.parse::<u64>().ok(), Some(u64::from(id)), "text {:?}", text);
+        }
     }
 }

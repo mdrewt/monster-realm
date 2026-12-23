@@ -55,6 +55,9 @@ jobs:
         with: { tool: cargo-audit@0.22.2 }
       - name: SCA (cargo audit)
         run: cargo audit --file Cargo.lock
+      # The Tauri app is a Cargo workspace of its own, so its lock file is audited by itself.
+      - name: SCA (cargo audit, the Tauri app)
+        run: cargo audit --no-fetch --file desktop/tauri/src-tauri/Cargo.lock
       # cargo audit skips path packages, so the crates vendored under vendor/ are audited under
       # their crates.io name and locked version, against the database the step above fetched.
       - name: SCA (vendored crates)
@@ -130,18 +133,25 @@ jobs:
       - name: SCA (npm audit, runtime dependencies)
         run: cd account-service && npm audit --omit=dev --audit-level=high
 
-  # The desktop shell (desktop/, its own lock file). `just lint` and `just test` in the `rust` job
-  # cover its sources and its rules crate; this job runs its unit tests against the wasm build of
-  # that crate, then the end-to-end spec through the Electron driver, against a loopback
-  # SpacetimeDB the spec's setup starts and stops.
+  # The desktop shells (desktop/, its own lock file). `just lint` and `just test` in the `rust` job
+  # cover its TypeScript sources and its rules crate; this job runs its unit tests against the wasm
+  # build of that crate, lints and tests the Tauri app's crate (a Cargo workspace of its own, which
+  # the root recipes do not reach), then runs the end-to-end spec through each app's driver,
+  # against a loopback SpacetimeDB the spec's setup starts and stops.
   desktop:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6 # v6
       - uses: dtolnay/rust-toolchain@stable # stable
-        with: { targets: wasm32-unknown-unknown }
+        with: { targets: wasm32-unknown-unknown, components: 'clippy, rustfmt' }
       - uses: Swatinem/rust-cache@v2 # v2
-        with: { prefix-key: v1-desktop }
+        with:
+          prefix-key: v1-desktop
+          workspaces: |
+            . -> target
+            desktop/tauri/src-tauri -> target
+      - uses: taiki-e/install-action@f7e5d7c961414b23f5b25b2da9294395d08513ad # v2.87.26
+        with: { tool: cargo-nextest@0.9.148 }
       - uses: actions/setup-node@v7 # v7
         with:
           node-version: '24.22.3'
@@ -157,12 +167,121 @@ jobs:
       # The packages the running app loads; the lock file fixes their versions.
       - name: SCA (npm audit, runtime dependencies)
         run: cd desktop && npm audit --omit=dev --audit-level=high
+      # What both apps serve. Uploaded before either end-to-end run, for the `tauri-package` job:
+      # the other systems' runners have no pinned wasm-pack to build the client with.
+      - run: just desktop-build
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: desktop-bundles
+          path: |
+            client/dist
+            desktop/launcher/dist
+          if-no-files-found: error
+          retention-days: 1
       # The window under test is sandboxed, and Chromium's sandbox needs unprivileged user
       # namespaces, which this image's AppArmor profile restricts. Allowing them keeps the spec on
       # the window a player gets; `--no-sandbox` would test another one.
       - name: Allow unprivileged user namespaces (Chromium's sandbox)
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: just desktop-e2e electron
+      # The Tauri app links the system's WebKitGTK, and its end-to-end run drives that web view
+      # through WebKitWebDriver behind tauri-driver. Ubuntu 26.04 packages that driver as
+      # webkitgtk-webdriver, earlier releases as webkit2gtk-driver.
+      - name: WebKitGTK and its WebDriver
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev xvfb
+          sudo apt-get install -y --no-install-recommends webkitgtk-webdriver \
+            || sudo apt-get install -y --no-install-recommends webkit2gtk-driver
+          command -v WebKitWebDriver
+      - name: tauri-driver
+        run: cargo install tauri-driver --version 2.2.0 --locked
+      - run: just desktop-tauri-lint
+      - run: just desktop-tauri-test
+      - run: just desktop-e2e tauri
+
+  # The Tauri app's installable package on each system it ships for: a .deb and an .rpm, an NSIS
+  # installer, a .dmg. Each run installs (Linux, Windows) or mounts (macOS) what it built and
+  # looks for the app's binary there. On Windows it also looks for Steam's library beside the
+  # binary, which does not start without it, and starts the installed app once: the runner has no
+  # Steam client, so that is a start without Steam. The packages are unsigned.
+  tauri-package:
+    needs: desktop
+    # The bundles are uploaded before the end-to-end runs, so a failure there does not stop the
+    # packages from being built.
+    if: ${{ !cancelled() }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run: { shell: bash }
+    steps:
+      - uses: actions/checkout@v6 # v6
+      - uses: dtolnay/rust-toolchain@stable # stable
+      - uses: Swatinem/rust-cache@v2 # v2
+        with:
+          prefix-key: v1-tauri-package
+          workspaces: desktop/tauri/src-tauri -> target
+      - uses: actions/setup-node@v7 # v7
+        with:
+          node-version: '24.22.3'
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with: { name: desktop-bundles }
+      - name: WebKitGTK
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev
+      # The Tauri CLI is a prebuilt binary in an optional dependency: no install script runs.
+      - run: cd desktop && npm ci --ignore-scripts
+      - run: cd desktop/tauri && npx tauri build
+      - name: Install the .deb
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y ./desktop/tauri/src-tauri/target/release/bundle/deb/*.deb
+          test -x /usr/bin/monster-realm-desktop
+          ls desktop/tauri/src-tauri/target/release/bundle/rpm/*.rpm
+      - name: Install with the NSIS installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $installer = Get-ChildItem desktop/tauri/src-tauri/target/release/bundle/nsis/*.exe | Select-Object -First 1
+          Start-Process -FilePath $installer.FullName -ArgumentList '/S' -Wait
+          $installed = Get-ChildItem -Path $env:LOCALAPPDATA, $env:ProgramFiles -Filter monster-realm-desktop.exe -Recurse -Depth 2 -ErrorAction SilentlyContinue
+          if (-not $installed) { throw 'the installer left no monster-realm-desktop.exe' }
+          $app = $installed | Select-Object -First 1
+          $app.FullName
+          if (-not (Test-Path (Join-Path $app.DirectoryName 'steam_api64.dll'))) { throw "no steam_api64.dll beside $($app.FullName)" }
+          $data = Join-Path $env:RUNNER_TEMP 'mr-tauri-start'
+          $started = Start-Process -FilePath $app.FullName -ArgumentList "`"--user-data-dir=$data`"" -PassThru
+          try {
+            Start-Sleep -Seconds 15
+            if ($started.HasExited) { throw 'the installed app exited by itself' }
+            # The app claims its data directory after Steam's library loaded and Steam was looked for.
+            if (-not (Test-Path (Join-Path $data 'instance.lock'))) { throw 'the installed app did not reach its setup' }
+          } finally {
+            if (-not $started.HasExited) { Stop-Process -Id $started.Id -Force -ErrorAction SilentlyContinue }
+          }
+      - name: Mount the .dmg
+        if: runner.os == 'macOS'
+        run: |
+          hdiutil attach -nobrowse -mountpoint "$RUNNER_TEMP/mr-dmg" desktop/tauri/src-tauri/target/release/bundle/dmg/*.dmg
+          test -x "$RUNNER_TEMP/mr-dmg/Monster Realm.app/Contents/MacOS/monster-realm-desktop"
+          hdiutil detach "$RUNNER_TEMP/mr-dmg"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: tauri-package-${{ runner.os }}
+          path: |
+            desktop/tauri/src-tauri/target/release/bundle/deb/*.deb
+            desktop/tauri/src-tauri/target/release/bundle/rpm/*.rpm
+            desktop/tauri/src-tauri/target/release/bundle/nsis/*.exe
+            desktop/tauri/src-tauri/target/release/bundle/dmg/*.dmg
+          if-no-files-found: error
+          retention-days: 14
 
   observability:
     runs-on: ubuntu-latest
