@@ -257,12 +257,15 @@ jobs:
           $app.FullName
           if (-not (Test-Path (Join-Path $app.DirectoryName 'steam_api64.dll'))) { throw "no steam_api64.dll beside $($app.FullName)" }
           $data = Join-Path $env:RUNNER_TEMP 'mr-tauri-start'
-          $started = Start-Process -FilePath $app.FullName -ArgumentList "--user-data-dir=$data" -PassThru
-          Start-Sleep -Seconds 15
-          if ($started.HasExited) { throw "the installed app exited with code $($started.ExitCode)" }
-          # The app claims its data directory after Steam's library loaded and Steam was looked for.
-          if (-not (Test-Path (Join-Path $data 'instance.lock'))) { throw 'the installed app did not reach its setup' }
-          Stop-Process -Id $started.Id -Force
+          $started = Start-Process -FilePath $app.FullName -ArgumentList "`"--user-data-dir=$data`"" -PassThru
+          try {
+            Start-Sleep -Seconds 15
+            if ($started.HasExited) { throw 'the installed app exited by itself' }
+            # The app claims its data directory after Steam's library loaded and Steam was looked for.
+            if (-not (Test-Path (Join-Path $data 'instance.lock'))) { throw 'the installed app did not reach its setup' }
+          } finally {
+            if (-not $started.HasExited) { Stop-Process -Id $started.Id -Force }
+          }
       - name: Mount the .dmg
         if: runner.os == 'macOS'
         run: |

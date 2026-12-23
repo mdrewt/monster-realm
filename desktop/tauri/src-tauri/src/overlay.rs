@@ -5,10 +5,11 @@
 //! with a Direct3D 11 swap chain it presents every vertical sync, and Steam draws its overlay
 //! there (measured, docs/local-play.md section 2). The surface lets every click and key through
 //! to the page until Steam reports the overlay open, holds the keyboard while it is open, and
-//! gives it back to the game window when it closes. It asks Steam for the overlay, and takes the
-//! keyboard, only while it presents frames over a game window that is in front. Steam keeps its
-//! overlay open when the game window under it closes, so the next game window's surface takes
-//! the keyboard as soon as it presents, and the player closes the overlay there.
+//! gives it back to the game window when it closes. It asks Steam for the overlay only while it
+//! presents frames over a game window that is in front, and it takes the keyboard from the game
+//! window alone, never from another program. Steam keeps its overlay open when the game window
+//! under it closes, so the next game window's surface takes the keyboard as soon as it presents,
+//! and the player closes the overlay there.
 
 use std::{
     ffi::c_void,
@@ -76,11 +77,19 @@ const WM_OVERLAY: u32 = WM_APP + 1;
 /// other's.
 static HOLDER: AtomicIsize = AtomicIsize::new(0);
 
+/// Held while a surface decides `HOLDER` and posts `WM_OVERLAY`. Steam's callback thread and a
+/// presenting thread each change their own fact and then decide; one at a time, the last of
+/// them to decide has read both facts as they ended.
+static DECIDING: Mutex<()> = Mutex::new(());
+
 /// The two extended styles that let clicks and keys through the surface to the page.
 const THROUGH: isize = (WS_EX_TRANSPARENT.0 | WS_EX_NOACTIVATE.0) as isize;
 
 /// How long the presenting thread rests when it has nothing to present.
 const REST: Duration = Duration::from_millis(16);
+
+/// How long it waits before it makes Direct3D again after Direct3D failed.
+const RETRY: Duration = Duration::from_secs(1);
 
 /// Steam under `app_id`, or `None` when its client is not running: the app then runs without
 /// it. Called before the app starts a thread: the binding sets environment variables.
@@ -91,8 +100,8 @@ pub fn connect(app_id: u32) -> Option<Client> {
 /// The Steam client the app initialised, and the surface over the open game window.
 pub struct Steam {
     client: Client,
-    /// What Steam last reported of its overlay: open or closed.
-    open: Arc<AtomicBool>,
+    /// Holds what Steam last reported of its overlay: open or closed.
+    gate: Arc<OverlayGate>,
     surface: Arc<Mutex<Option<Arc<Surface>>>>,
     /// Dropping it would remove the overlay callback.
     _overlay: CallbackHandle,
@@ -101,13 +110,11 @@ pub struct Steam {
 impl Steam {
     /// Start running Steam's callbacks, and follow its overlay opening and closing.
     pub fn new(client: Client, gate: Arc<OverlayGate>) -> Self {
-        let open = Arc::new(AtomicBool::new(false));
         let surface: Arc<Mutex<Option<Arc<Surface>>>> = Arc::default();
         let overlay = {
-            let open = Arc::clone(&open);
+            let gate = Arc::clone(&gate);
             let surface = Arc::clone(&surface);
             client.register_callback(move |event: GameOverlayActivated| {
-                open.store(event.active, Ordering::SeqCst);
                 gate.set_open(event.active);
                 if let Some(surface) = lock(&surface).as_ref() {
                     surface.hand_over();
@@ -121,7 +128,7 @@ impl Steam {
         });
         Self {
             client,
-            open,
+            gate,
             surface,
             _overlay: overlay,
         }
@@ -141,14 +148,26 @@ impl Steam {
         self.client.friends().activate_game_overlay("friends");
     }
 
+    /// The page reported Shift+Tab while Steam's overlay is open, so the page holds the keyboard
+    /// that the surface should hold (the player came back to the game window past the overlay):
+    /// the surface decides again.
+    pub fn attend(&self) {
+        if let Some(surface) = lock(&self.surface).as_ref() {
+            surface.hand_over();
+        }
+    }
+
     /// Put a surface over the game window `owner` (its handle). Called on the thread that owns
     /// the window. Without a surface the game runs and the overlay has nowhere to draw.
     pub fn cover(&self, owner: isize) {
-        match Surface::create(owner, Arc::clone(&self.open)) {
+        match Surface::create(owner, Arc::clone(&self.gate)) {
             Ok(surface) => {
-                if let Some(earlier) = lock(&self.surface).replace(surface) {
+                let earlier = lock(&self.surface).replace(Arc::clone(&surface));
+                if let Some(earlier) = earlier {
                     earlier.closed.store(true, Ordering::SeqCst);
                 }
+                // Steam's callback reached no surface, or the earlier one, until now.
+                surface.hand_over();
             }
             Err(error) => eprintln!("the overlay surface was not made: {error}"),
         }
@@ -187,8 +206,8 @@ struct Surface {
     closed: AtomicBool,
     /// The last frame was presented.
     presenting: AtomicBool,
-    /// What Steam last reported of its overlay, shared with `Steam`.
-    open: Arc<AtomicBool>,
+    /// Holds what Steam last reported of its overlay.
+    gate: Arc<OverlayGate>,
 }
 
 fn handle(raw: isize) -> HWND {
@@ -221,7 +240,7 @@ fn client_area(owner: HWND) -> (i32, i32, i32, i32) {
 impl Surface {
     /// A transparent window over `owner`'s client area that `owner` owns, so that it stays above
     /// it, hides with it and is destroyed with it, and a thread that presents to it.
-    fn create(owner: isize, open: Arc<AtomicBool>) -> Result<Arc<Self>> {
+    fn create(owner: isize, gate: Arc<OverlayGate>) -> Result<Arc<Self>> {
         let parent = handle(owner);
         let (left, top, width, height) = client_area(parent);
         // SAFETY: Win32 calls on the thread that owns `parent`, a live window. The class's
@@ -271,7 +290,7 @@ impl Surface {
             size: AtomicU64::new(pack(width, height)),
             closed: AtomicBool::new(false),
             presenting: AtomicBool::new(false),
-            open,
+            gate,
         });
         let presented = Arc::clone(&surface);
         thread::spawn(move || presented.present());
@@ -307,7 +326,8 @@ impl Surface {
     /// surface is to hold the keyboard exactly while the overlay is open over frames it presents.
     /// Tell the window's thread.
     fn hand_over(&self) {
-        let holds = self.open.load(Ordering::SeqCst)
+        let _deciding = lock(&DECIDING);
+        let holds = self.gate.is_open()
             && self.presenting.load(Ordering::SeqCst)
             && !self.closed.load(Ordering::SeqCst);
         if holds {
@@ -326,38 +346,48 @@ impl Surface {
     /// Direct3D is made and used on this thread alone.
     fn present(&self) {
         let mut renderer: Option<Renderer> = None;
+        let mut failing = false;
         while !self.closed.load(Ordering::SeqCst) {
-            let presented = self.frame(&mut renderer);
+            let frame = self.frame(&mut renderer);
+            let presented = matches!(frame, Ok(true));
             if self.presenting.swap(presented, Ordering::SeqCst) != presented {
                 self.hand_over();
             }
-            // No frame (a minimised window, a lost device): no vertical sync was waited for, so
-            // rest instead of spinning.
-            if !presented {
-                thread::sleep(REST);
+            match frame {
+                Ok(true) => failing = false,
+                // A minimised window: no vertical sync was waited for, so rest instead of
+                // spinning.
+                Ok(false) => thread::sleep(REST),
+                Err(error) => {
+                    if !failing {
+                        eprintln!("the overlay surface presents nothing: {error}");
+                        failing = true;
+                    }
+                    thread::sleep(RETRY);
+                }
             }
         }
         self.presenting.store(false, Ordering::SeqCst);
         self.hand_over();
     }
 
-    /// One frame at the wanted size; `false` when none was presented. A renderer that cannot be
-    /// made or resized is dropped and made again at the next frame.
-    fn frame(&self, renderer: &mut Option<Renderer>) -> bool {
+    /// One frame at the wanted size; `Ok(false)` when there is no area to present to. After an
+    /// error (no device, a lost device) the renderer is dropped, to be made again.
+    fn frame(&self, renderer: &mut Option<Renderer>) -> Result<bool> {
         let size = self.size.load(Ordering::SeqCst);
         // A minimised window has no area to present to.
         if size >> 32 == 0 || size & 0xffff_ffff == 0 {
-            return false;
+            return Ok(false);
         }
-        let sized = match renderer.as_mut() {
-            Some(held) => held.resize(size),
-            None => Renderer::new(handle(self.window), size).map(|made| *renderer = Some(made)),
+        let held = match renderer {
+            Some(held) => held,
+            None => renderer.insert(Renderer::new(handle(self.window), size)?),
         };
-        if sized.is_err() {
+        let presented = held.resize(size).and_then(|()| held.frame());
+        if presented.is_err() {
             *renderer = None;
-            return false;
         }
-        renderer.as_ref().is_some_and(Renderer::frame)
+        presented
     }
 }
 
@@ -375,13 +405,24 @@ unsafe extern "system" fn procedure(
             let style = GetWindowLongPtrW(window, GWL_EXSTYLE);
             let holding = style & THROUGH == 0;
             let holds = HOLDER.load(Ordering::SeqCst) == window.0 as isize;
-            if holds && !holding {
-                SetWindowLongPtrW(window, GWL_EXSTYLE, style & !THROUGH);
-                let _ = SetForegroundWindow(window);
-                let _ = SetFocus(Some(window));
-            } else if !holds && holding {
+            let owner = GetWindow(window, GW_OWNER).ok();
+            let front = GetForegroundWindow();
+            if holds {
+                if !holding {
+                    SetWindowLongPtrW(window, GWL_EXSTYLE, style & !THROUGH);
+                }
+                // The keyboard is taken from the game window alone. With another program in
+                // front the surface only stops letting clicks through, and a click on the
+                // overlay then gives it the keyboard.
+                if owner == Some(front) {
+                    let _ = SetForegroundWindow(window);
+                    let _ = SetFocus(Some(window));
+                }
+            } else if holding {
                 SetWindowLongPtrW(window, GWL_EXSTYLE, style | THROUGH);
-                if let Ok(owner) = GetWindow(window, GW_OWNER) {
+                // Given back only by the surface that has it: the player may have left for
+                // another program.
+                if let (true, Some(owner)) = (front == window, owner) {
                     let _ = SetForegroundWindow(owner);
                 }
             }
@@ -458,16 +499,16 @@ impl Renderer {
             size,
         };
         // DXGI is not to watch the window's messages: no Alt+Enter to full screen on a
-        // surface that holds the keyboard while the overlay is open.
+        // surface that holds the keyboard while the overlay is open. The surface serves
+        // without it.
         // SAFETY: calls on the swap chain just made and the factory that made it.
         unsafe {
-            renderer
-                .swap_chain
-                .GetParent::<IDXGIFactory>()?
-                .MakeWindowAssociation(
+            if let Ok(factory) = renderer.swap_chain.GetParent::<IDXGIFactory>() {
+                let _ = factory.MakeWindowAssociation(
                     window,
                     DXGI_MWA_NO_ALT_ENTER | DXGI_MWA_NO_WINDOW_CHANGES,
-                )?;
+                );
+            }
         }
         renderer.target = Some(renderer.view()?);
         Ok(renderer)
@@ -508,11 +549,11 @@ impl Renderer {
         Ok(())
     }
 
-    /// Clear the buffer to transparent and present it at the next vertical sync. `false` when no
-    /// frame was presented.
-    fn frame(&self) -> bool {
+    /// Clear the buffer to transparent and present it at the next vertical sync. `Ok(false)`
+    /// when Direct3D reports the frame was not shown.
+    fn frame(&self) -> Result<bool> {
         let Some(target) = &self.target else {
-            return false;
+            return Ok(false);
         };
         // SAFETY: calls on this thread's own device context and swap chain.
         unsafe {
@@ -520,7 +561,9 @@ impl Renderer {
                 .OMSetRenderTargets(Some(&[Some(target.clone())]), None);
             self.context
                 .ClearRenderTargetView(target, &[0.0, 0.0, 0.0, 0.0]);
-            self.swap_chain.Present(1, DXGI_PRESENT(0)) == S_OK
+            let presented = self.swap_chain.Present(1, DXGI_PRESENT(0));
+            presented.ok()?;
+            Ok(presented == S_OK)
         }
     }
 }

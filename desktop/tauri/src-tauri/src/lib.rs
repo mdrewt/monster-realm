@@ -135,11 +135,15 @@ impl OverlayGate {
         self.open.store(open, Ordering::SeqCst);
     }
 
+    /// What Steam last reported: whether its overlay is open.
+    pub fn is_open(&self) -> bool {
+        self.open.load(Ordering::SeqCst)
+    }
+
     /// Whether a request is passed on to Steam now, by `overlay_open_allowed`. An answer of
     /// `true` starts the gap; a refused request neither starts nor lengthens one.
     pub fn ask(&self) -> bool {
-        let open = self.open.load(Ordering::SeqCst);
-        overlay_open_allowed(self.steam, open, self.asked.since_ms())
+        overlay_open_allowed(self.steam, self.is_open(), self.asked.since_ms())
             && self.asked.start(OPEN_OVERLAY_GAP_MS)
     }
 }

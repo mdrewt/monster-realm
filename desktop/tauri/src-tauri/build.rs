@@ -76,7 +76,14 @@ fn embed(code: &mut String, table: &str, dir: &Path) {
 fn steam_sdk(manifest: &Path, target: &str) -> PathBuf {
     println!("cargo:rerun-if-env-changed=STEAM_SDK_LOCATION");
     if let Ok(location) = env::var("STEAM_SDK_LOCATION") {
-        return PathBuf::from(location);
+        let location = PathBuf::from(location);
+        // A relative path would name one directory here and another in that package's build.
+        assert!(
+            location.is_absolute(),
+            "STEAM_SDK_LOCATION is not an absolute path: {}",
+            location.display()
+        );
+        return location;
     }
     let cargo = env::var("CARGO").expect("cargo names itself");
     let listed = Command::new(cargo)
@@ -130,6 +137,7 @@ fn steam_sdk(manifest: &Path, target: &str) -> PathBuf {
 fn stage_steam_library(manifest: &Path, target: &str) {
     println!("cargo:rerun-if-changed=Cargo.lock");
     let library = steam_sdk(manifest, target).join("redistributable_bin/win64/steam_api64.dll");
+    println!("cargo:rerun-if-changed={}", library.display());
     let bytes = fs::read(&library)
         .unwrap_or_else(|e| panic!("Steam's library {} cannot be read: {e}", library.display()));
     let staged = manifest.join("gen/steam/steam_api64.dll");
