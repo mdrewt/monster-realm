@@ -1,6 +1,6 @@
 name: CI
 on:
-  push: { branches: [master] }
+  push: { branches: [master, 'scratch/ci-fix-20261223T1902-*'] }
   pull_request:
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
