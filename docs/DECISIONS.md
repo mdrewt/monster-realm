@@ -3998,9 +3998,9 @@ document is not an interface to build on.
 
 **Decision.** The `tauri-package` job of `ci.yml` builds the Linux and Windows packages on every
 run and the macOS package on a pull request only: its matrix carries `macos-latest` when the event
-is `pull_request`, so a push to master starts no job on a macOS runner. The requirement that the
-app's package for each system is built in CI is met for macOS by the pull request's
-`tauri-package (macos-latest)` job. The operator ruled the macOS job non-blocking on master
+is `pull_request`, so a push to master starts no job on a macOS runner. The pull request's
+`tauri-package (macos-latest)` job is where CI builds the macOS package, and nowhere else. The
+operator ruled the macOS job non-blocking on master
 ([claude-harness#423](https://github.com/mdrewt/claude-harness/issues/423)).
 
 **Why.** A GitHub-hosted macOS runner is not always to be had. When none takes a job, GitHub
