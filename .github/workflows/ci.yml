@@ -213,7 +213,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # The macOS leg runs on pull requests only; every other event (a push to master) builds
+        # the Linux and Windows packages. A hosted macOS runner is not always to be had: GitHub
+        # cancels a job no runner took, and that fails the run, with `continue-on-error` too
+        # (docs/DECISIONS.md, "The macOS Tauri package is built on pull requests only").
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest","windows-latest","macos-latest"]' || '["ubuntu-latest","windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     defaults:
       run: { shell: bash }
