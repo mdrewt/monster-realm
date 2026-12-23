@@ -130,6 +130,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
       server: { type: 'string', default: 'ws://127.0.0.1:3961' },
       database: { type: 'string', default: 'mr-shell-compare' },
       'desk-wait-minutes': { type: 'string', default: '30' },
+      'desk-idle-seconds': { type: 'string', default: '90' },
     },
   });
   if (options.out === undefined) throw new Error('--out is required');
@@ -158,6 +159,9 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
           })
       : [];
   let failedInARow = 0;
+  // How long the desk must be still before a start: long before the first and after any start a
+  // person at the desk stopped, short while one start follows another untouched.
+  let deskIdleSeconds = options['desk-idle-seconds'];
   for (const start of starts) {
     // A plan stopped part-way picks up where it stopped.
     if (done().some((row) => row.label === start.label && usable(row))) continue;
@@ -167,10 +171,9 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
       start.shell,
       '--exe',
       apps[start.shell],
-      ...(start.shell === 'electron'
-        ? options['electron-arg'].flatMap((arg) => ['--arg', arg])
-        : []),
-      ...start.browserArgs.flatMap((arg) => ['--browser-arg', arg]),
+      ...(start.shell === 'electron' ? options['electron-arg'].map((arg) => `--arg=${arg}`) : []),
+      // As one word each: an argument that begins with a dash is not taken as a value otherwise.
+      ...start.browserArgs.map((arg) => `--browser-arg=${arg}`),
       '--profile',
       start.profile,
       '--variant',
@@ -196,16 +199,22 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
     const giveUpAt = Date.now() + 60_000 * Number(options['desk-wait-minutes']);
     for (;;) {
       const before = done().length;
-      const result = spawnSync(process.execPath, args, {
-        stdio: 'inherit',
-        timeout: START_TIMEOUT_MS,
-      });
+      const result = spawnSync(
+        process.execPath,
+        [...args, '--desk-idle-seconds', deskIdleSeconds],
+        {
+          stdio: 'inherit',
+          timeout: START_TIMEOUT_MS,
+        },
+      );
       const rows = done();
       const row = rows.length > before ? rows[rows.length - 1] : undefined;
       if (result.status === 0 && row !== undefined && usable(row)) {
         failedInARow = 0;
+        deskIdleSeconds = '5';
         break;
       }
+      deskIdleSeconds = options['desk-idle-seconds'];
       const deskTaken = row?.disturbed === true || row?.error?.startsWith('the desk is in use');
       if (deskTaken && Date.now() < giveUpAt) {
         await new Promise((resolve) => setTimeout(resolve, 30_000));

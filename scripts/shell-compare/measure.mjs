@@ -35,6 +35,24 @@ async function until(read, timeoutMs, what) {
   }
 }
 
+/** A window of the app a player sees: visible, with a client area. */
+const shown = (window) => {
+  const [, , width, height] = window.client.split(',').map(Number);
+  return window.visible && width > 0 && height > 0;
+};
+
+/** The window the game is drawn in: the largest one shown that is not the overlay's surface.
+ *  The two apps title and class theirs differently, so neither is asked. */
+function gameWindowOf(windows) {
+  const area = (window) => {
+    const [, , width, height] = window.client.split(',').map(Number);
+    return width * height;
+  };
+  return windows
+    .filter((window) => shown(window) && !/Overlay/.test(window.class))
+    .sort((a, b) => area(b) - area(a))[0];
+}
+
 /** Rows of a public table of the world's database, over the server's HTTP API. */
 async function sqlRows(server, database, query) {
   const response = await fetch(`${server.replace(/^ws/, 'http')}/v1/database/${database}/sql`, {
@@ -62,6 +80,7 @@ const { values: options } = parseArgs({
     'step-ms': { type: 'string', default: '600' },
     overlay: { type: 'boolean', default: false },
     'stored-address': { type: 'boolean', default: false },
+    'desk-idle-seconds': { type: 'string', default: '5' },
     label: { type: 'string' },
     variant: { type: 'string', default: 'default' },
     purpose: { type: 'string', default: 'run' },
@@ -98,16 +117,18 @@ const row = {
 let driver;
 
 /** While a person uses the desk a start would take their keyboard, and their work would be in
- *  its figures: the cursor and the window in front must stay as they are for five seconds. */
+ *  its figures: the cursor and the window in front must stay as they are, read once a second,
+ *  for `--desk-idle-seconds`. */
 async function requireFreeDesk() {
-  if (platform.desk === undefined) return undefined;
+  if (platform.desk === undefined) return;
   const before = await platform.desk();
-  await sleep(5000);
-  const after = await platform.desk();
-  if (before.cursor !== after.cursor || before.foreground !== after.foreground) {
-    throw new Error('the desk is in use: the cursor or the window in front changed');
+  for (let second = 0; second < Number(options['desk-idle-seconds']); second++) {
+    await sleep(1000);
+    const now = await platform.desk();
+    if (before.cursor !== now.cursor || before.foreground !== now.foreground) {
+      throw new Error('the desk is in use: the cursor or the window in front changed');
+    }
   }
-  return before;
 }
 
 try {
@@ -205,6 +226,8 @@ try {
     'the game page painted',
   );
   row.joinToGamePaintMs = gamePaintAt - joinAt;
+  // Again in the page that painted: the first call may have reached the document it replaced.
+  await game.evaluate(START_FRAMES);
   await until(
     async () => (await onlinePlayers()).length > 0,
     30_000,
@@ -221,11 +244,8 @@ try {
 
   // The window in front, where a player has it, then time for the world to settle.
   if (platform.windows !== undefined) {
-    const visible = (await platform.windows()).filter(
-      (window) => window.visible && window.title === 'Monster Realm',
-    );
     row.windows = (await platform.windows()).map(({ handle: _handle, pid: _pid, ...rest }) => rest);
-    const gameWindow = visible.find((window) => !/Overlay/.test(window.class));
+    const gameWindow = gameWindowOf(await platform.windows());
     if (gameWindow !== undefined) {
       row.windowInFront = await platform.focus(gameWindow.handle);
       row.gameWindowHandle = gameWindow.handle;
@@ -307,6 +327,9 @@ try {
   row.frames = frameSummary(intervals);
   row.cpuPercentOfOneProcessor = cpuPercent(last.cpuMs - first.cpuMs, wallMs);
   row.cpuMsPerFrame = (last.cpuMs - first.cpuMs) / row.frames.frames;
+  if (last.accountedCpuMs !== undefined) {
+    row.cpuPercentByJobAccounting = cpuPercent(last.accountedCpuMs - first.accountedCpuMs, wallMs);
+  }
   row.memoryUnread = memory.reduce((sum, sample) => sum + (sample.memoryUnread ?? 0), 0);
   row.visibleAtWindowEnd = (await game.evaluate('document.visibilityState')) === 'visible';
   row.cpuMsStartToWindowEnd = last.cpuMs;
@@ -398,9 +421,7 @@ try {
     // within ten seconds.
     if (platform.closeWindow !== undefined) {
       for (let attempt = 0; attempt < 3; attempt++) {
-        const open = (await platform.windows()).filter(
-          (window) => window.visible && window.title === 'Monster Realm',
-        );
+        const open = (await platform.windows()).filter(shown);
         if (open.length === 0) break;
         for (const window of open) await platform.closeWindow(window.handle);
         await sleep(1500);

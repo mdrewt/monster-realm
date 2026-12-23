@@ -1,0 +1,6 @@
+{"label":"electron app","files":253,"bytes":292779803,"compressedBytes":99302531}
+{"label":"tauri app","files":6,"bytes":14848718,"compressedBytes":3227269}
+{"label":"tauri .deb package","files":1,"bytes":4224696,"compressedBytes":4185182}
+{"label":"tauri .rpm package","files":1,"bytes":4230581,"compressedBytes":4185448}
+{"label":"WebKitGTK on this system (libwebkit2gtk-4.1)","files":1,"bytes":94901008,"compressedBytes":null}
+{"label":"JavaScriptCore on this system (libjavascriptcoregtk-4.1)","files":1,"bytes":32082224,"compressedBytes":null}

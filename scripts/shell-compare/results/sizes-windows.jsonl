@@ -1,0 +1,4 @@
+{"label":"electron app","files":255,"bytes":380145650,"compressedBytes":124849063}
+{"label":"tauri app","files":2,"bytes":11930776,"compressedBytes":3028854}
+{"label":"tauri installer (NSIS)","files":1,"bytes":2914880,"compressedBytes":2893531}
+{"label":"WebView2 runtime on this machine (159.0.4402.78)","files":921,"bytes":1198507466,"compressedBytes":null}

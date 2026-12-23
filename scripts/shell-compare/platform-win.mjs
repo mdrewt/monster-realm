@@ -88,6 +88,9 @@ export async function windowsPlatform() {
     });
   await whenReady;
   const machine = await call('machine');
+  // The cycles each process of the tree had run for when last read. A process that has ended
+  // keeps its last reading, so the tree's total never falls.
+  const cycles = new Map();
 
   return {
     name: 'windows',
@@ -119,9 +122,18 @@ export async function windowsPlatform() {
     /** CPU time and peak memory of the tree from the job, and each live process's memory. */
     sample: async () => {
       const raw = await call('sample');
+      for (const row of raw.processes ?? []) {
+        if (row.cycles != null) cycles.set(row.pid, BigInt(row.cycles));
+      }
+      let total = 0n;
+      for (const count of cycles.values()) total += count;
       return {
         atMs: raw.atMs,
-        cpuMs: raw.cpuMs,
+        // CPU time from the cycles the tree's threads ran for, which the kernel charges at each
+        // context switch.
+        cpuMs: Number((total * 1_000_000n) / BigInt(machine.cyclesPerSecond)) / 1000,
+        // The job's own CPU time, charged a clock tick at a time: kept beside it.
+        accountedCpuMs: raw.cpuMs,
         // The most the tree has had committed at once, by the job's own count.
         peakBytes: raw.peakJobMemoryBytes,
         // Private working set: the physical memory no other program shares, which is what Task
@@ -153,7 +165,10 @@ export async function windowsPlatform() {
     difference: async (a, b) => (await call('diff', { a, b })).difference,
     closeWindow: (handle) => call('close', { handle }),
     /** End every process still in the job. */
-    end: () => call('end'),
+    end: async () => {
+      cycles.clear();
+      return call('end');
+    },
     /** Stop the helper itself. */
     dispose: async () => {
       child.stdin.end();

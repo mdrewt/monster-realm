@@ -34,8 +34,12 @@ export const START_FRAMES = `(() => {
   return true;
 })()`;
 
-/** Forget the intervals recorded so far: the measured window starts here. */
-export const RESET_FRAMES = `(() => { globalThis.__mrShellCompare.intervals.length = 0; return true; })()`;
+/**
+ * Forget the intervals recorded so far: the measured window starts here. A page that replaced
+ * the one the recorder was started in (a window that goes from the launcher to the game) has no
+ * recorder yet, so this starts one first.
+ */
+export const RESET_FRAMES = `(() => { ${START_FRAMES}; globalThis.__mrShellCompare.intervals.length = 0; return true; })()`;
 
 /** The intervals recorded since the last reset, in milliseconds. */
 export const READ_FRAMES = `globalThis.__mrShellCompare.intervals`;

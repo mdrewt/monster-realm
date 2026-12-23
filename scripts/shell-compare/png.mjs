@@ -1,6 +1,10 @@
-// Read the pixels of a PNG as a browser's screenshot writes it (8 bits a channel, RGB or RGBA,
-// not interlaced), and tell two pictures apart by one number.
+// Read the pixels of a PNG as a browser's screenshot or a screen capture writes it (8 bits a
+// channel, RGB or RGBA, not interlaced), and tell two pictures apart by one number.
+//
+//   node png.mjs <a.png> <b.png>     each picture's size and how far apart they are
 
+import { readFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
 import { inflateSync } from 'node:zlib';
 
 const SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -75,4 +79,15 @@ export function pictureDifference(a, b) {
   }
   const count = a.width * a.height;
   return { meanPerChannel: sum / (3 * count), changedShare: changed / count };
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+  const [a, b] = process.argv.slice(2).map((file) => decodePng(readFileSync(file)));
+  console.log(
+    JSON.stringify({
+      a: `${a.width}x${a.height}`,
+      b: `${b.width}x${b.height}`,
+      difference: pictureDifference(a, b),
+    }),
+  );
 }

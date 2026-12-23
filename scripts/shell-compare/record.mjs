@@ -61,6 +61,7 @@ const KEPT = [
   'windowSeconds',
   'frames',
   'cpuPercentOfOneProcessor',
+  'cpuPercentByJobAccounting',
   'cpuMsPerFrame',
   'pageThreadPercent',
   'pageScriptPercent',

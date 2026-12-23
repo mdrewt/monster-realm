@@ -77,6 +77,8 @@ public static class MrJob {
   [DllImport("kernel32.dll")] static extern void GetSystemTimePreciseAsFileTime(out long fileTime);
   [DllImport("psapi.dll", SetLastError = true)]
   static extern bool GetProcessMemoryInfo(IntPtr process, out MEMORY_COUNTERS_EX2 counters, uint cb);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern bool QueryProcessCycleTime(IntPtr process, out ulong cycles);
 
   static IntPtr job = IntPtr.Zero;
 
@@ -150,14 +152,19 @@ public static class MrJob {
       e.PeakJobMemoryUsed.ToUInt64() + "|" + a.ActiveProcesses + "|" + a.TotalProcesses;
   }
 
-  // One process's memory: "privateBytes|workingSet|privateWorkingSet", or "" when it is gone.
+  // One process's memory and the processor cycles its threads have run for:
+  // "privateBytes|workingSet|privateWorkingSet|cycles", or "" when it is gone. The cycle count is
+  // charged at every context switch, where the job's CPU times are charged a whole clock tick at
+  // a time to whichever thread the tick finds running, which misreads work done in short bursts
+  // in step with the display.
   public static string Memory(int pid) {
     IntPtr h = OpenProcess(0x1000, false, pid);
     if (h == IntPtr.Zero) return "";
     try {
       MEMORY_COUNTERS_EX2 c; uint cb = (uint)Marshal.SizeOf(typeof(MEMORY_COUNTERS_EX2));
-      if (!GetProcessMemoryInfo(h, out c, cb)) return "";
-      return c.PrivateUsage.ToUInt64() + "|" + c.WorkingSetSize.ToUInt64() + "|" + c.PrivateWorkingSetSize.ToUInt64();
+      ulong cycles;
+      if (!GetProcessMemoryInfo(h, out c, cb) || !QueryProcessCycleTime(h, out cycles)) return "";
+      return c.PrivateUsage.ToUInt64() + "|" + c.WorkingSetSize.ToUInt64() + "|" + c.PrivateWorkingSetSize.ToUInt64() + "|" + cycles;
     } finally { CloseHandle(h); }
   }
 
@@ -303,9 +310,11 @@ function Get-JobProcesses {
     $role = if ($row.CommandLine -match '--type=([a-z\-]+)') { $Matches[1] } else { 'main' }
     [pscustomobject]@{
       pid = [int]$row.ProcessId; name = "$($row.Name)"; role = $role
-      privateBytes = if ($memory.Count -eq 3) { [int64]$memory[0] } else { $null }
-      workingSet = if ($memory.Count -eq 3) { [int64]$memory[1] } else { $null }
-      privateWorkingSet = if ($memory.Count -eq 3) { [int64]$memory[2] } else { $null }
+      privateBytes = if ($memory.Count -eq 4) { [int64]$memory[0] } else { $null }
+      workingSet = if ($memory.Count -eq 4) { [int64]$memory[1] } else { $null }
+      privateWorkingSet = if ($memory.Count -eq 4) { [int64]$memory[2] } else { $null }
+      # As text: a cycle count passes what a JSON number holds exactly.
+      cycles = if ($memory.Count -eq 4) { "$($memory[3])" } else { $null }
     }
   }
 }
@@ -357,6 +366,8 @@ function Get-Machine {
   $os = Get-CimInstance Win32_OperatingSystem
   [pscustomobject]@{
     cpu = "$($cpu.Name)".Trim(); logicalProcessors = [int]$cpu.NumberOfLogicalProcessors
+    # The rate the cycle counter runs at, whatever speed a core is at: cycles over this is time.
+    cyclesPerSecond = 1000000 * [int64](Get-ItemProperty 'HKLM:\HARDWARE\DESCRIPTION\System\CentralProcessor\0').'~MHz'
     memoryBytes = [int64](Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory
     os = "$($os.Caption) build $($os.BuildNumber)"
     gpus = @(Get-CimInstance Win32_VideoController | ForEach-Object { "$($_.Name) (driver $($_.DriverVersion))" })
