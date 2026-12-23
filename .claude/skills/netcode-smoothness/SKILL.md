@@ -51,7 +51,7 @@ description: Working on client prediction, reconciliation, movement, or renderin
    80 ms buffer"). Change one
    only on `just net-replay`'s ranking of the candidate on a recorded night (walk-backs and
    excess stand-stills first; above the night's in any pool, by any amount, is refused) and a night on the build after
-   it. `docs/DECISIONS.md`, "The watcher".
+   it, paired with the 80 ms night (`docs/DECISIONS.md`, "The watcher", names the run).
 4. **Divergence blowups ← unbounded prediction.** The predictor refuses enqueues past
    `MOVE_QUEUE_CAP` and backs off at 16 unacknowledged ops. A long frame gap reports
    `snapped`, and a correction of more than one tile snaps instead of gliding

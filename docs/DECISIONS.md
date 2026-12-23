@@ -1113,9 +1113,8 @@ the share of its duration a late move is drawn over, and the bounds of the rende
 A candidate value is scored by replaying a recorded night through the watcher (`just net-replay`)
 and ranked by ruling M11; one above the night's values on walk-backs or excess stand-stills in any
 pool of links, by any amount, is refused. Both nights the replay scored ran a 20 ms buffer.
-Replayed, a
-buffer of 80 to 160 ms is refused on neither and 40 and 60 ms on both; 100 ms is the first of them
-on the confirmation night, for a remote that starts about 79 ms later on every link. The operator
+Replayed, a buffer of 80 to 160 ms is refused on neither and 40 and 60 ms on both; 100 ms is the
+first of them on the confirmation night, for a remote that starts about 79 ms later on every link. The operator
 ruled 80 ms (decision issue <https://github.com/mdrewt/monster-realm/issues/1068>,
 answering "80 ms: +58 ms start; a smaller gain on the uneven links"): on the confirmation night's
 replay the c250 link's recoils are 7.4 per 100 events at 60 Hz and 3.6 at 30 Hz where 20 ms drew
@@ -1123,24 +1122,26 @@ replay the c250 link's recoils are 7.4 per 100 events at 60 Hz and 3.6 at 30 Hz 
 links' excess stand-stills 0.044 and 0.087 a walk where 20 ms drew 0.046 and 0.107, and a remote
 starts 58 ms later on every link. A night on the build with 80 ms
 (`docs/remote-timeline.md`, "The 80 ms buffer": run `20261222T203802-f58cec62`, paired walk for
-walk with the confirmation night, whose build also lacks the server's leave event) held each
-bound set for it. No comparison of excess stand-stills and recoils is worse (every
+walk with the confirmation night, whose build also lacks the server's leave event and the other
+changes merged between the two) held each bound set for it. No comparison of excess stand-stills and recoils is worse (every
 Holm-adjusted p is 1.0000), and with 250 ms each way recoils are 10.38 and 12.18 per 100 stops
 lower at 60 and 30 Hz. The first pixel's paired interval has a lower end of at most 59.7 ms
-against a bound of 65 ms (58.8 ms with the door rows left out). None of the 672 door-row walks
-with a last frame ends off the door tile, the door walk's arrival stand is under 50 ms in 200 of
-200 walks on each even link and rate, and the clock is within a frame in every frame held to its
-bound in 9,169 walks read from the watcher's own frames; the crowd's cells are within a frame by
-a replay of their message logs. On the rows the replay rebuilds, the night recorded the c250
+against a bound of 65 ms (58.8 ms with the door rows left out). The door bounds (y9.1, y9.2) and
+the clock's bound (y9.10) hold. On the rows the replay rebuilds, the night recorded the c250
 link's recoils at 7.0 and 4.8 per 100 events (the confirmation night 18.4 and 16.2) and its
 overshoot share at 0.204 and 0.104 (0.412 and 0.260), the uneven links' excess stand-stills at
 0.048 and 0.074 a walk (0.046 and 0.106), and a remote's start 57.7 ms later at the mean of the
-pools and rates. Its costs are on record there. A remote's first pixel is 58.1 to 60.5 ms later
-on every pool of links. Outside the comparisons the night is judged on, a walk with a turn has
-a stand over 450 ms in 27 and 37 of 200 walks with 250 ms each way at 60 and 30 Hz, where the
-confirmation night has 0 and 13, and in 11 and 18 on the link of 20 to 140 ms, where it has 1
-and 1 and where the watcher then places the walker; each night's walks replayed at the other
-buffer give that rise to the buffer. On the even links at 30 Hz the watcher places the walker in
+pools and rates. Its costs, on record there: a remote's first pixel is 58.1 to 60.5 ms later
+on every pool of links. Outside the comparisons the night is judged on, with 250 ms each way,
+a walk with a turn's longest stand is 44.8 and 20.5 ms longer at the mean and is over 450 ms (a
+line drawn after the figures were seen) in 27 and 37 of 200 walks at 60 and 30 Hz, where the
+confirmation night has 0 and 13; on the link of 20 to 140 ms it is over 450 ms in 11 and 18
+(the confirmation night 1 and 1), each of them a walk in which the watcher also places the
+walker. No comparison the night is judged on reads how long a stand lasts, so the fewer
+walk-backs and the longer stand at a turn, the two kinds ruling M11 ranks first, are not weighed
+against each other by it. Each night's walks replayed at the other buffer have the longer
+stands at 80 ms, on 20 to 140 ms less firmly (the replay draws more placed steps there than
+either night recorded). On the even links at 30 Hz the watcher places the walker in
 71 of 360 walks of the door and encounter rows, where the confirmation night has none, and 1.65
 points more of a walk's straight moves are drawn compressed. The compressed-move bound (B6) is
 not met in eight cells, five of which the confirmation night met. A build with another buffer

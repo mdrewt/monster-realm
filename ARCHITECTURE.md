@@ -2090,9 +2090,9 @@ snapshot holds the own player row it sends one `release_move`, unless a press ha
   replay's candidate buffers (decision issue 1068: `docs/DECISIONS.md`, "The watcher", Its
   values), and 0.9. A night on the build with 80 ms recorded, on the rows the replay rebuilds,
   the 250 ms link's recoils at 7.0 and 4.8 per 100 events at 60 and 30 Hz where the replay
-  scored 7.4 and 3.6, and a remote's start 57.7 ms later where it scored 58.0; what it recorded
-  outside the comparisons it is judged on is with them (`docs/remote-timeline.md`, "The 80 ms
-  buffer"). A clock, a watcher and the resolver
+  scored 7.4 and 3.6, and a remote's start 57.7 ms later where it scored 58.0; the longer stand
+  at a turn and the placed steps it recorded outside the comparisons it is judged on are in the
+  same record (`docs/remote-timeline.md`, "The 80 ms buffer"). A clock, a watcher and the resolver
   (`WatcherSource.values`) take others when built, and the game builds none with others: it is how
   `just net-replay` draws a recorded night at candidate values (`docs/net-experiment.md`,
   "Replaying a night"). One implied step (`CONTINUE_TILES`) is drawn past the last known step
