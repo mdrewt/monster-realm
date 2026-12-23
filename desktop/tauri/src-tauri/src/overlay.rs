@@ -148,9 +148,10 @@ impl Steam {
         self.client.friends().activate_game_overlay("friends");
     }
 
-    /// The page reported Shift+Tab while Steam's overlay is open, so the page holds the keyboard
-    /// that the surface should hold (the player came back to the game window past the overlay):
-    /// the surface decides again.
+    /// A request was ignored: the surface decides again who holds the keyboard. It changes
+    /// hands in one case: Steam's overlay is open and the page reported Shift+Tab, so the page
+    /// holds the keyboard that the surface should hold (the player came back to the game window
+    /// past the overlay).
     pub fn attend(&self) {
         if let Some(surface) = lock(&self.surface).as_ref() {
             surface.hand_over();
@@ -355,8 +356,8 @@ impl Surface {
             }
             match frame {
                 Ok(true) => failing = false,
-                // A minimised window: no vertical sync was waited for, so rest instead of
-                // spinning.
+                // A minimised or occluded window: no vertical sync was waited for, so rest
+                // instead of spinning.
                 Ok(false) => thread::sleep(REST),
                 Err(error) => {
                     if !failing {
@@ -371,8 +372,9 @@ impl Surface {
         self.hand_over();
     }
 
-    /// One frame at the wanted size; `Ok(false)` when there is no area to present to. After an
-    /// error (no device, a lost device) the renderer is dropped, to be made again.
+    /// One frame at the wanted size; `Ok(false)` when none was shown: a minimised window has no
+    /// area to present to, and Direct3D reports an occluded one. After an error (no device, a
+    /// lost device) the renderer is dropped, to be made again.
     fn frame(&self, renderer: &mut Option<Renderer>) -> Result<bool> {
         let size = self.size.load(Ordering::SeqCst);
         // A minimised window has no area to present to.
