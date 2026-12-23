@@ -202,7 +202,9 @@ jobs:
 
   # The Tauri app's installable package on each system it ships for: a .deb and an .rpm, an NSIS
   # installer, a .dmg. Each run installs (Linux, Windows) or mounts (macOS) what it built and
-  # looks for the app's binary there. The packages are unsigned.
+  # looks for the app's binary there. On Windows it also looks for Steam's library beside the
+  # binary, which does not start without it, and starts the installed app once: the runner has no
+  # Steam client, so that is a start without Steam. The packages are unsigned.
   tauri-package:
     needs: desktop
     # The bundles are uploaded before the end-to-end runs, so a failure there does not stop the
@@ -251,7 +253,14 @@ jobs:
           Start-Process -FilePath $installer.FullName -ArgumentList '/S' -Wait
           $installed = Get-ChildItem -Path $env:LOCALAPPDATA, $env:ProgramFiles -Filter monster-realm-desktop.exe -Recurse -Depth 2 -ErrorAction SilentlyContinue
           if (-not $installed) { throw 'the installer left no monster-realm-desktop.exe' }
-          $installed | ForEach-Object { $_.FullName }
+          $app = $installed | Select-Object -First 1
+          $app.FullName
+          if (-not (Test-Path (Join-Path $app.DirectoryName 'steam_api64.dll'))) { throw "no steam_api64.dll beside $($app.FullName)" }
+          $data = Join-Path $env:RUNNER_TEMP 'mr-tauri-start'
+          $started = Start-Process -FilePath $app.FullName -ArgumentList "--user-data-dir=$data" -PassThru
+          Start-Sleep -Seconds 15
+          if ($started.HasExited) { throw "the installed app exited with code $($started.ExitCode)" }
+          Stop-Process -Id $started.Id -Force
       - name: Mount the .dmg
         if: runner.os == 'macOS'
         run: |

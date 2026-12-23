@@ -198,8 +198,8 @@ desktop-tauri-test *args: desktop-build
     cd desktop/tauri/src-tauri && cargo nextest run {{args}}
 
 # The installable packages of the Tauri app for the system this runs on (Linux: .deb and .rpm;
-# Windows: an NSIS installer; macOS: a .dmg), each named on a `PACKAGED` line. It fails when the
-# build leaves none.
+# Windows: an NSIS installer, which puts Steam's library beside the executable; macOS: a .dmg),
+# each named on a `PACKAGED` line. It fails when the build leaves none.
 desktop-tauri-package: desktop-build
     #!/usr/bin/env bash
     set -euo pipefail
