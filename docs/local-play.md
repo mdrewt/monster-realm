@@ -541,14 +541,14 @@ script opens with the variable WebView2 reads; the app sets none.
 | What | Result |
 | --- | --- |
 | The game page's origin | `http://mr.localhost`, a secure context |
-| `'self'` in the game policy | Matches that origin: the unchanged client loads its scripts, style sheet, images and wasm module under the policy, joins the world (the server holds its player row) and draws one canvas of 1280 by 720 at 147 frames a second |
+| `'self'` in the game policy | Matches that origin: the unchanged client loads its scripts, style sheet, images and wasm module under the policy, joins the world (the server holds its player row) and draws one canvas of 1280 by 720 at 147 animation frames a second |
 | The shell document | An own data property of the page global, not writable and not configurable, its value frozen (kind `private`, host `desktop`), and the client booted from it. When the initialization script ran against the page's scripts was not read directly |
 | The bridge | Holds `openExternal` and `saveFile` and nothing else, frozen and not writable. `window.__TAURI__` is undefined |
 | A bridge call (`invoke`) under `connect-src 'self'` and the world's two origins | Answered: `openExternal` with an address off the list answers `false`, and `open_overlay` answers a boolean. The policy names no origin of Tauri's |
 | A command the game window was not granted: `open_world`, `plugin:event\|listen`, `plugin:app\|version`, a name no command has | Each rejected with "not allowed by ACL" |
 | `Notification.requestPermission()`; `window.open`; a `fetch` to an origin outside `connect-src` | `denied`; `null`; rejected |
 | What the scheme handler answers | `/shell-config.js`, a missing name and `/..%2findex.html` 404; a served file carries the world's policy |
-| `localStorage` over one data directory | Persists: in ten launches (f01 to f10) the launcher offered the stored address and the server saw one identity. The client needs no other storage on Windows |
+| `localStorage` over one data directory | Persists: in ten launches on one data directory (f01 to f10) the server saw one identity, and in the nine after the first the launcher offered the stored address. The client needs no other storage on Windows |
 | WebRTC | `RTCPeerConnection` is a function and `navigator.mediaDevices` an object: the app switches WebRTC off in WebKitGTK alone, so under WebView2 a page can make a peer connection, which `connect-src` does not govern |
 | The graphics backend with no argument | ANGLE over Direct3D 11 on the NVIDIA GPU (`ANGLE (NVIDIA, NVIDIA GeForce RTX 5080 (0x00002C02) Direct3D11 vs_5_0 ps_5_0, D3D11)`) in a sandboxed GPU process, with GPU compositing and GPU rasterization enabled |
 
@@ -568,7 +568,7 @@ and the app exited by itself when its windows were asked to close. Each row is o
 | f03 | The game window moved and resized to a client area of 1020 by 580, minimised and restored, then closed and the world opened again from the launcher | 53.35; 47.86 after the move; 47.98 after the restore; 53.42 over the second game window | 0.38; 0.25; 0.37 over the second | The surface has the client area's rectangle after the move and after the restore, is not visible while the window is minimised, and goes with the game window; the second game window has a surface of its own |
 | f04 | The game window closed while the overlay was open, and the world opened again | 53.31 | Not closed | Steam reports no close. Over the second game window the overlay is still drawn (0.40 from the capture of the open overlay) and that window's surface holds the keyboard; Shift+Tab closes it (53.40 from that capture), and it then opens (53.35) and closes (0.34) as in f01 |
 | f05 | With the overlay closed again, a close request (`WM_CLOSE`) posted to the surface | 53.33 | 0.36 (Shift+Tab) | The game window closes and the launcher returns |
-| f06 | Alt+F4 sent while the overlay was open | 53.46 | Not closed | The game window stays open; which program took the keys was not established |
+| f06 | Alt+F4 sent while the overlay was open | 53.46 | Not read | The game window stays open. The overlay was not read after the keys, and which program took them was not established |
 | f07 | The page calls `open_overlay` itself (through the debugging port): with another program's window in front, with the game window in front, and while the overlay is open | 53.34 at the second call | 0.13 (Shift+Tab) | `false`, the other window stays in front and the surface still lets input through; `true`, and the overlay opens; `false` |
 | f09 | The game window minimised while the overlay was open, then restored | 53.36 | 0.36 (Shift+Tab, after the restore) | While it is minimised another program's window is in front and the surface lets input through. Restored, the overlay is still drawn (53.36) and the surface holds the keyboard again |
 | f10 | With the overlay open, the game window itself brought to the front, past the surface; Shift+Tab; Shift+Tab | 53.45 | 0.38 (the second Shift+Tab) | The game window is in front, not the surface. The first Shift+Tab reaches the page, whose report gives the surface the keyboard with the overlay still drawn (53.47); the second closes it |
@@ -591,13 +591,13 @@ What the rows show:
   that treated the closed window as a closed overlay left the overlay drawn over the next game
   window with no way to reach it (section 7).
 - **The surface's own close and the game's are one.** A close sent to the surface closes the game
-  window (f05). Alt+F4 with the overlay open closes nothing (f06).
+  window (f05). Alt+F4 with the overlay open does not close the game window (f06).
 
 **Vulkan.** The condition of `docs/refactors/desktop-shells.md` section 6 is a Vulkan renderer,
 GPU compositing on and the two surface starts as they are with no argument. Measured at the first
 build of section 7 with the three arguments in the variable WebView2 reads.
 
-| Start | WebView2 arguments | ANGLE backend | WebGL 2 renderer the page reads | GPU in the browser process | GPU compositing | GPU rasterization | Frames a second |
+| Start | WebView2 arguments | ANGLE backend | WebGL 2 renderer the page reads | GPU in the browser process | GPU compositing | GPU rasterization | Animation frames a second |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | w0 | None | Direct3D 11 | `ANGLE (NVIDIA, NVIDIA GeForce RTX 5080 (0x00002C02) Direct3D11 vs_5_0 ps_5_0, D3D11)` | No | Enabled | Enabled | 147 |
 | w2 | `--use-angle=vulkan --in-process-gpu --disable-direct-composition` | Vulkan | `ANGLE (NVIDIA, Vulkan 1.4.351 (NVIDIA NVIDIA GeForce RTX 5080 (0x00002C02)), NVIDIA)` | Yes | Disabled: software, with WebGL read back | Unavailable | 145 |
@@ -625,8 +625,9 @@ Steam library, and the installed package under Steam; Steam exiting while its ov
 over each later game window until the app is started again); what the second swap chain costs in
 frame time, CPU or memory; `window.close()` under WebView2; the save dialog; `getUserMedia`, and
 what a page can send through WebRTC; the overlay under Tauri on Linux or macOS, where the app
-links no Steam binding. Each row is one start of the last build; the earlier builds of section 7
-ran f01 to f08's starts too.
+links no Steam binding. Each row is one start of the last build. Of the earlier builds of
+section 7, the third ran the starts of f01 to f08 too, the second those of f01 to f07, and the
+first those of f01, f02, f03, f05 and f06.
 
 ## 3. Sign-in
 
