@@ -1629,14 +1629,14 @@ describe('shell/devHooks: snapshot().why', () => {
     expect(w.row.facing).toBe('North');
   });
 
-  it('[wr261204-v.4] the first frame of a remote reports place at a 220 ms delay (200 + the flat buffer), from null', async () => {
+  it('[wr261204-v.4] the first frame of a remote reports place at a 280 ms delay (200 + the flat buffer), from null [wr261204-y14.1]', async () => {
     const m = await fresh();
     m.session.store.upsertCharacter(whyRow(BIG_A, 3, 4), 1_000);
     m.movement.stepWorldFrame(1_000);
     const w = whyOf(m, BIG_A);
     expect(frameOf(w)).toEqual(await frameAccount(m, BIG_A));
     expect(w.branch).toBe('place');
-    expect(w.delayMs).toBe(220);
+    expect(w.delayMs).toBe(280);
     expect(w.lastCause).toStrictEqual({ at: 1_000, from: null, to: 'place', cause: 'first-frame' });
   });
 
@@ -1656,12 +1656,12 @@ describe('shell/devHooks: snapshot().why', () => {
     m.session.store.upsertCharacter(whyRow(BIG_A, 3, 4), 1_000);
     m.movement.stepWorldFrame(1_000);
     m.session.store.upsertCharacter(whyRow(BIG_A, 4, 4), 1_200);
-    // The render clock 1_300 - 220 lies between the two arrivals.
+    // The render clock 1_300 - 280 lies between the two arrivals.
     m.movement.stepWorldFrame(1_300);
     const w = whyOf(m, BIG_A);
     expect(frameOf(w)).toEqual(await frameAccount(m, BIG_A));
     expect(w.branch).toBe('interpolate');
-    expect(w.delayMs).toBe(220);
+    expect(w.delayMs).toBe(280);
     expect(w.lastCause).toEqual({ at: 1_300, from: 'place', to: 'interpolate', cause: 'row' });
   });
 
@@ -1887,8 +1887,9 @@ describe('shell/devHooks: snapshot().why under the remote watcher', () => {
   }
 
   /** BIG_A walks East from (3,4) to (4,4) with its key held, then releases on (4,4): rows and the
-   *  stop delivered at their arrival times, a world frame every 20 ms from 1_020 to `until`. */
-  function walkAndStop(m: Loaded, until: number): void {
+   *  stop delivered at their arrival times (the (4,4) row at `stepRowAt`), a world frame every
+   *  20 ms from 1_020 to `until`. */
+  function walkAndStop(m: Loaded, until: number, stepRowAt = 1_270): void {
     const arrivals: { at: number; apply: () => void }[] = [
       {
         at: 1_020,
@@ -1905,7 +1906,7 @@ describe('shell/devHooks: snapshot().why under the remote watcher', () => {
           ),
       },
       {
-        at: 1_270,
+        at: stepRowAt,
         apply: () =>
           m.session.store.upsertCharacter(
             whyRow(BIG_A, 4, 4, {
@@ -1915,7 +1916,7 @@ describe('shell/devHooks: snapshot().why under the remote watcher', () => {
               writtenAtMs: 1_250n,
               held: true,
             }),
-            1_270,
+            stepRowAt,
           ),
       },
       {
@@ -1975,8 +1976,8 @@ describe('shell/devHooks: snapshot().why under the remote watcher', () => {
     expect(wt.deltaMs, 'the frame`s Delta, as clock() reads it').toBe(
       m.hooks.snapshot().clock().deltaMs,
     );
-    // Server time is local time: the target is the frame clock less Delta less the flat buffer of 20 ms.
-    expect(wt.targetMs).toBeCloseTo(1_500 - wt.deltaMs - 20, 6);
+    // Server time is local time: the target is the frame clock less Delta less the flat buffer of 80 ms.
+    expect(wt.targetMs).toBeCloseTo(1_500 - wt.deltaMs - 80, 6);
     expect(typeof wt.renderTimeMs).toBe('number');
     expect(w.delayMs).toBeCloseTo(1_500 - wt.renderTimeMs, 6);
     expect(wt.impliedTile === null || typeof wt.impliedTile.x === 'number').toBe(true);
@@ -1986,7 +1987,9 @@ describe('shell/devHooks: snapshot().why under the remote watcher', () => {
     vi.stubEnv('VITE_MR_REMOTE_WATCHER', 'on');
     const m = await fresh();
     await sampleClock(m);
-    walkAndStop(m, 1_500);
+    // The (4,4) row lands at 1_320, on a world frame whose render clock reads 1_320 - Delta 20 -
+    // the flat buffer 80 = 1_220: 20 ms after its slot began.
+    walkAndStop(m, 1_500, 1_320);
     const moves = whyOf(m, BIG_A).watcher!.knownMoves;
     expect(moves.length).toBeGreaterThan(0);
     for (const move of moves) {
@@ -2016,8 +2019,10 @@ describe('shell/devHooks: snapshot().why under the remote watcher', () => {
       slotMs: 1_200,
       implied: false,
     });
-    // The row arrived after its slot began: the step started late, over 0.9 of 200 ms.
+    // The row arrived after its slot began: the step started late, at the render time of the
+    // row's first frame, over 0.9 of 200 ms.
     expect(step!.startMs).toBeGreaterThan(1_200);
+    expect(step!.startMs).toBeCloseTo(1_220, 6);
     expect(step!.compressed).toBe(true);
     expect(step!.durationMs).toBeCloseTo(0.9 * 200, 6);
   });

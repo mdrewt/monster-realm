@@ -327,7 +327,8 @@ export function effectActedAt({ family, frames, entityId, zoneId }) {
  * The stop of a walk's warp or battle: its own `StopWarp` or `StopEncounter` when published;
  * otherwise, when the effect acted at `actedAtMs` after A's release had ended the walk (the
  * server publishes no second stop), A's last `StopReleased` by then, as the effect's stop at
- * that time (`released_first`). Null when there is neither.
+ * that time (`released_first`). Null when there is neither. A `Leave` (the walker left its zone
+ * other than through a door) is never the stop, wherever it stands in the list.
  */
 export function effectEvent({ family, events, entityId, actedAtMs }) {
   const own = effectAt({ events, entityId, kind: STOP_OF[family] });

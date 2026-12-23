@@ -30,6 +30,7 @@ const MOVE_EVENT_KINDS = [
   'StopLock',
   'StopWarp',
   'StopEncounter',
+  'Leave',
 ];
 const REDUCER_OUTCOMES = { Ok: 'ok', OkEmpty: 'ok', Err: 'err', InternalError: 'internal' };
 const CLIENT_KINDS = [

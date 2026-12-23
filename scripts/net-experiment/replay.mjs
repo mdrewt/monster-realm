@@ -12,6 +12,11 @@
 // - a release is sent at once and published as a stop carrying the seq of the last accepted input;
 // - an event's tile is counted back from the walk's last stop along the tiles A predicted.
 //
+// A walk's list holds the walker's events alone. Another character that leaves the zone during
+// the walk is in B's changes as its own rows and delete, which the walker's feed does not read,
+// so the walk replays as it would without it. A list that holds a `Leave` is of a walker that
+// left the zone itself, and is not rebuilt.
+//
 // When an event reached B is not recorded either. `walkFeed` gives each event a window the link
 // allows and a model time inside it; `rebuildWalk` then places each event at the frame in its
 // window where the watcher, at the values the night ran, draws nearest to what B recorded. The
@@ -25,7 +30,8 @@ import { WALKABLE_GLYPHS } from './zone-map.mjs';
 
 /** The row keys the replay rebuilds. Every other row is reported as not replayed. */
 export const REPLAY_ROWS = Object.freeze(['press', 'turn', 'switch', 'x2.3']);
-/** The watcher's values both recorded nights ran. */
+/** The watcher's values the nights `20261220T032515-c3986e99` and `20261221T172813-adf269f2` ran;
+ *  a night on another buffer states its own (`--night` on the command line). */
 export const NIGHT_VALUES = Object.freeze({ bufferMs: 20, compress: 0.9 });
 /** How near a replay at the night's values comes to a cell's recorded mean to count as
  *  reproducing it; `first_px_ms` is held to one frame interval (`frameIntervalMs`). */

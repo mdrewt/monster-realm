@@ -893,13 +893,14 @@ the numbers in `docs/spacetimedb-2.16.md`, "Confirmed reads are off on every cli
 
 **Decision.** Other characters render at `now − delay` between buffered snapshots. The delay
 adapts per character from a jitter estimate that ignores intervals longer than three steps
-(idleness): one step, plus a flat 20 ms buffer, plus twice the estimate, bounded between 0.5 and
-2.5 steps. The operator set the buffer for both renderers (movement design ruling M10) "to give
-the watcher a little more time to receive data about the other player's movement before it would
-have to start rendering them": with the `held` gate below, 3 of 788 stops on the uneven links were
-still drawn past their tile, by up to 0.4 tile (`docs/remote-timeline.md`, "A release is sent"),
-and more lead should let more of those final rows arrive in time. That is an inference, not yet
-measured; the three-arm night (harness spec `wr261204-z1`) measures it. The server-clock playback
+(idleness): one step, plus a flat 80 ms buffer, plus twice the estimate, bounded between 0.5 and
+2.5 steps. The buffer is one value for both renderers (movement design ruling M10: the operator
+set it "to give the watcher a little more time to receive data about the other player's movement
+before it would have to start rendering them"). Its 80 ms is the operator's ruling on the
+watcher's replayed candidates (decision issue
+<https://github.com/mdrewt/monster-realm/issues/1068>; "The watcher", Its values). What it
+does to this delay is not measured: the delay is 280 ms with no jitter and reaches its upper bound
+at an estimate of 110 ms. The server-clock playback
 that replaces this delay keeps the buffer. Its lateness percentile, `DELTA_PERCENTILE`, is 95,
 kept by the pilot of the overnight experiment (2026-12-14, run `20261214T002101-ca510a9d`; harness
 spec `wr261204-y3`): against P95, P75 lowers the 95th-percentile first pixel by 10 ms or more on
@@ -990,7 +991,7 @@ measurements: `docs/remote-timeline.md` "One server clock on write stamps".
 character from the server's dated moves: the slot start in each `character` row
 (`move_started_at_ms`), the row's `held`, and the `move_event` rows, taken in arrival order from
 the store's per-character feed. Every remote is read at one render time, the server-time
-estimate less `Delta` less the flat 20 ms buffer; it never decreases and moves toward that
+estimate less `Delta` less the flat 80 ms buffer; it never decreases and moves toward that
 target at 0.9 to 1/0.9 of wall time. A known move starts at the latest of its slot, the end of
 the move before it and the frame that first sees it, and a late one is drawn over 0.9 of its
 duration. While the row is `held` and the last known move is a step in the faced direction, one
@@ -1107,16 +1108,45 @@ departed remote's walk to the door: it is then dropped at the server time. The t
 steps, 4 steps, 64 feeds) are bounds against a wrong stamp or an unbounded store, not tuned
 values.
 
-**Its values.** The watcher draws with a 20 ms flat buffer and `compress` 0.9 (`WATCHER_VALUES`:
+**Its values.** The watcher draws with an 80 ms flat buffer and `compress` 0.9 (`WATCHER_VALUES`:
 the share of its duration a late move is drawn over, and the bounds of the render clock's rate).
 A candidate value is scored by replaying a recorded night through the watcher (`just net-replay`)
 and ranked by ruling M11; one above the night's values on walk-backs or excess stand-stills in any
-pool of links, by any amount, is refused. On both recorded nights a buffer of 80 to 160 ms is not refused
-and 40 and 60 ms are; 100 ms is the first of them on the confirmation night: the c250
-link's recoils fall to about a third or less and its overshoot share to half or less, for a
-remote that starts about 79 ms later on every link. The values stay as the nights ran them: the later start is the operator's to rule on, and a
-build with another buffer is measured by a night against `20261221T172813-adf269f2` before it
-merges. No `compress` candidate is taken from a replay: at 1 the render clock has no rate left to
+pool of links, by any amount, is refused. Both nights the replay scored ran a 20 ms buffer.
+Replayed, a buffer of 80 to 160 ms is refused on neither and 40 and 60 ms on both; 100 ms is the
+first of them on the confirmation night, for a remote that starts about 79 ms later on every link. The operator
+ruled 80 ms (decision issue <https://github.com/mdrewt/monster-realm/issues/1068>,
+answering "80 ms: +58 ms start; a smaller gain on the uneven links"): on the confirmation night's
+replay the c250 link's recoils are 7.4 per 100 events at 60 Hz and 3.6 at 30 Hz where 20 ms drew
+19.4 and 15.8, its overshoot share 0.204 and 0.088 where 20 ms drew 0.412 and 0.252, the uneven
+links' excess stand-stills 0.044 and 0.087 a walk where 20 ms drew 0.046 and 0.107, and a remote
+starts 58 ms later on every link. A night on the build with 80 ms
+(`docs/remote-timeline.md`, "The 80 ms buffer": run `20261222T203802-f58cec62`, paired walk for
+walk with the confirmation night, whose build also lacks the server's leave event and the other
+changes merged between the two) held each bound set for it. No comparison of excess stand-stills and recoils is worse (every
+Holm-adjusted p is 1.0000), and with 250 ms each way recoils are 10.38 and 12.18 per 100 stops
+lower at 60 and 30 Hz. The first pixel's paired interval has a lower end of at most 59.7 ms
+against a bound of 65 ms (58.8 ms with the door rows left out). The door bounds (y9.1, y9.2) and
+the clock's bound (y9.10) hold. On the rows the replay rebuilds, the night recorded the c250
+link's recoils at 7.0 and 4.8 per 100 events (the confirmation night 18.4 and 16.2) and its
+overshoot share at 0.204 and 0.104 (0.412 and 0.260), the uneven links' excess stand-stills at
+0.048 and 0.074 a walk (0.046 and 0.106), and a remote's start 57.7 ms later at the mean of the
+pools and rates. Its costs, on record there: a remote's first pixel is 58.1 to 60.5 ms later
+on every pool of links. Outside the comparisons the night is judged on, with 250 ms each way,
+a walk with a turn's longest stand is 44.8 and 20.5 ms longer at the mean and is over 450 ms (a
+line drawn after the figures were seen) in 27 and 37 of 200 walks at 60 and 30 Hz, where the
+confirmation night has 0 and 13; on the link of 20 to 140 ms it is over 450 ms in 11 and 18
+(the confirmation night 1 and 1), each of them a walk in which the watcher also places the
+walker. No comparison the night is judged on reads how long a stand lasts, so the fewer
+walk-backs and the longer stand at a turn, the two kinds ruling M11 ranks first, are not weighed
+against each other by it. Each night's walks replayed at the other buffer have the longer
+stands at 80 ms, on 20 to 140 ms less firmly (the replay draws more placed steps there than
+either night recorded). On the even links at 30 Hz the watcher places the walker in
+71 of 360 walks of the door and encounter rows, where the confirmation night has none, and 1.65
+points more of a walk's straight moves are drawn compressed. The compressed-move bound (B6) is
+not met in eight cells, five of which the confirmation night met. A build with another buffer
+is measured by a night against `20261222T203802-f58cec62` before it merges. No `compress`
+candidate is taken from a replay: at 1 the render clock has no rate left to
 close a gap to its target with, and a replay starts a clock at each walk
 (`docs/remote-timeline.md`, "The replay and the candidate values").
 

@@ -1524,7 +1524,7 @@ describe('shell/movement', () => {
     });
 
     // kills: the interpolation gap recorded as Delta + STEP_MS under the watcher
-    it("records the frame's Delta + the flat buffer of 20 ms as the interpolation gap on a completed window", async () => {
+    it("records the frame's Delta + the flat buffer of 80 ms as the interpolation gap on a completed window [wr261204-y14.1]", async () => {
       const { m, bf } = await loadWatcher();
       const t = fakeTelemetry();
       m.mv.adoptTelemetry(t.telemetry);
@@ -1532,7 +1532,7 @@ describe('shell/movement', () => {
       sampleClock(bf, 0);
       m.session.store.upsertCharacter(remote({ writtenAtMs: BigInt(T0 - 1_000) }), T0 - 1_000);
       for (let i = 0; i < 26; i += 1) m.mv.stepWorldFrame(T0 + 40 * i);
-      expect(t.args('recordInterpGap')).toStrictEqual([40 + 20]); // Delta 40 + INTERP_FLAT_BUFFER_MS 20
+      expect(t.args('recordInterpGap')).toStrictEqual([120]); // Delta 40 + INTERP_FLAT_BUFFER_MS 80
     });
 
     // Zone 0, row 9: floor to x = 17, tall grass from x = 18 to 23. A lead level of 5 is inside

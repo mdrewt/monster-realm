@@ -1723,3 +1723,171 @@ test("burstColumns of a door burst: the walker's warp on the door, step 3, no en
   assert.deepEqual(got.refusals, {});
   assert.equal(got.encounter_kind, null);
 });
+
+// ---------- a Leave is never a walk's stop ----------
+
+/** A character's Leave of the zone on (x, y), dated later than the walk's own events. */
+const leaveOf = (entity_id, x, y, over = {}) =>
+  effectEvent(entity_id, 'Leave', x, y, {
+    seq: '47',
+    from_slot_ms: 2900,
+    accepted_at_ms: 2900,
+    ...over,
+  });
+const withoutLeaves = (events) => events.filter((e) => e.kind !== 'Leave');
+
+test("effectAt finds the walker's stop of the kind and never its Leave, before or after the stop [wr261204-y14]", () => {
+  for (const kind of ['StopWarp', 'StopEncounter']) {
+    const stop = effectEvent(OWN, kind, 1, 5);
+    const at = (events) => effectAt({ events, entityId: OWN, kind });
+    assert.equal(at([leaveOf('120', 1, 6), stop, leaveOf(OWN, 1, 5)]), stop, kind);
+    const earlierLeave = leaveOf(OWN, 1, 8, { seq: '30', accepted_at_ms: 1000 });
+    assert.equal(at([earlierLeave, stop]), stop, kind);
+  }
+});
+
+test('effectAt is null for a walker whose only event of note is a Leave [wr261204-y14]', () => {
+  for (const kind of ['StopWarp', 'StopEncounter']) {
+    const events = [leaveOf('120', 1, 6), leaveOf(OWN, 1, 5, { accepted_at_ms: 2250 })];
+    assert.equal(effectAt({ events, entityId: OWN, kind }), null, kind);
+    // Positive control: the same list with the walker's stop finds it.
+    const stop = effectEvent(OWN, kind, 1, 5);
+    assert.equal(effectAt({ events: [...events, stop], entityId: OWN, kind }), stop, kind);
+  }
+});
+
+test("effectEvent is the walker's own stop with the walker's Leave as its newest event [wr261204-y14]", () => {
+  const warp = effectEvent(OWN, 'StopWarp', 1, 5);
+  const doorEvents = [releaseOf(OWN, 1, 5), leaveOf('120', 1, 6), warp, leaveOf(OWN, 1, 5)];
+  assert.equal(pickEvent(doorEvents), warp);
+  assert.equal(pickEvent(doorEvents, { actedAtMs: null }), warp);
+  const battle = effectEvent(OWN, 'StopEncounter', 4, 9);
+  const encounterEvents = [releaseOf(OWN, 4, 9), battle, leaveOf('120', 5, 9), leaveOf(OWN, 4, 9)];
+  assert.equal(pickEvent(encounterEvents, { family: 'encounter' }), battle);
+  assert.equal(pickEvent(encounterEvents, { family: 'encounter', actedAtMs: null }), battle);
+});
+
+test("effectEvent without the stop takes the walker's release, not a Leave after it in the list [wr261204-y14]", () => {
+  const release = releaseOf(OWN, 1, 5, { seq: '44', from_slot_ms: 2400 });
+  const want = (family, actedAtMs) => ({
+    ...release,
+    kind: family === 'door' ? 'StopWarp' : 'StopEncounter',
+    accepted_at_ms: actedAtMs,
+    released_first: true,
+  });
+  // A Leave of the walker at or before the time the effect acted, and one after it.
+  for (const leaveAt of [2250, 2300, 2900]) {
+    const events = [
+      leaveOf('120', 1, 6, { accepted_at_ms: 2100 }),
+      release,
+      leaveOf(OWN, 1, 7, { accepted_at_ms: leaveAt, from_slot_ms: leaveAt }),
+    ];
+    assert.deepEqual(pickEvent(events), want('door', 2300), `door, Leave at ${leaveAt}`);
+    assert.deepEqual(
+      pickEvent(events, { family: 'encounter', actedAtMs: 2950 }),
+      want('encounter', 2950),
+      `encounter, Leave at ${leaveAt}`,
+    );
+  }
+});
+
+test("effectEvent without the stop takes the walker's release, not a Leave before it in the list [wr261204-y14]", () => {
+  const release = releaseOf(OWN, 1, 5, { seq: '44', from_slot_ms: 2400 });
+  const events = [leaveOf(OWN, 1, 8, { seq: '30', accepted_at_ms: 1000 }), release];
+  assert.deepEqual(pickEvent(events), {
+    ...release,
+    kind: 'StopWarp',
+    accepted_at_ms: 2300,
+    released_first: true,
+  });
+});
+
+test('effectEvent with only a Leave of the walker, no stop and no release, is null [wr261204-y14]', () => {
+  const events = [leaveOf('120', 1, 6), leaveOf(OWN, 1, 5, { accepted_at_ms: 2250 })];
+  for (const family of ['door', 'encounter']) {
+    assert.equal(pickEvent(events, { family }), null, family);
+    assert.equal(pickEvent(events, { family, actedAtMs: null }), null, family);
+  }
+  // Positive control: a release of the walker before the Leave is taken.
+  assert.equal(pickEvent([releaseOf(OWN, 1, 5), ...events]).released_first, true);
+});
+
+test('effectLead refuses a Leave, naming its kind [wr261204-y14]', () => {
+  assert.throws(() => effectLead(leaveOf(OWN, 1, 5)), /Leave/);
+});
+
+test('effectColumns of a door walk give the same columns with Leaves in the list as without [wr261204-y14]', () => {
+  const own = effectEvent(OWN, 'StopWarp', 1, 5);
+  const withStop = [...bystanders(1, 9), leaveOf('120', 1, 7), own, leaveOf(OWN, 1, 4)];
+  const got = doorColumns(withStop);
+  assert.deepEqual(got, doorColumns(withoutLeaves(withStop)));
+  assert.equal(got.event, own);
+  assert.equal(got.fire_idx, 6);
+  const noStop = [...bystanders(1, 5), leaveOf(OWN, 1, 5, { accepted_at_ms: 2250 })];
+  for (const over of [{}, { actedAtMs: 2350 }]) {
+    const none = doorColumns(noStop, over);
+    assert.deepEqual(none, doorColumns(withoutLeaves(noStop), over));
+    assert.equal(none.event, null);
+  }
+  const released = [
+    doorRelease(),
+    leaveOf('120', 1, 7),
+    leaveOf(OWN, 1, 5, { accepted_at_ms: 2250 }),
+  ];
+  const fromRelease = doorColumns(released, { actedAtMs: 2350 });
+  assert.deepEqual(fromRelease, doorColumns(withoutLeaves(released), { actedAtMs: 2350 }));
+  assert.equal(fromRelease.event.released_first, true);
+  assert.equal(fromRelease.effect_lead_ms, -150);
+});
+
+test('effectColumns of an encounter walk whose walker left after its battle give the columns without the Leave [wr261204-y14]', () => {
+  const own = effectEvent(OWN, 'StopEncounter', 9, 6, { from_slot_ms: 2600, accepted_at_ms: 2380 });
+  const withStop = [...bystanders(9, 7), leaveOf('120', 10, 7), own, leaveOf(OWN, 9, 6)];
+  const got = encounterTurnColumns(withStop);
+  assert.deepEqual(got, encounterTurnColumns(withoutLeaves(withStop)));
+  assert.equal(got.event, own);
+  assert.equal(got.encounter_kind, 'turn');
+  const release = releaseOf(OWN, 9, 6, { from_slot_ms: 2600, accepted_at_ms: 2300 });
+  const released = [release, leaveOf(OWN, 9, 6, { accepted_at_ms: 2400, from_slot_ms: 2400 })];
+  const fromRelease = encounterTurnColumns(released, { actedAtMs: 2420 });
+  assert.deepEqual(fromRelease, encounterTurnColumns([release], { actedAtMs: 2420 }));
+  assert.equal(fromRelease.effect_lead_ms, -20);
+  const onlyLeave = [leaveOf(OWN, 9, 6, { accepted_at_ms: 2400 })];
+  for (const over of [{}, { actedAtMs: 2420 }]) {
+    const none = encounterTurnColumns(onlyLeave, over);
+    assert.deepEqual(none, encounterTurnColumns([], over));
+    assert.equal(none.encounter_kind, 'none');
+  }
+});
+
+test('burstColumns give the same columns with Leaves in the list as without [wr261204-y14]', () => {
+  const withBattle = [
+    leaveOf(OWN, 5, 9),
+    walkerBattle(4, 9),
+    leaveOf(WALKER, 4, 9, { accepted_at_ms: 900 }),
+  ];
+  const got = encounterBurst(withBattle);
+  assert.deepEqual(got, encounterBurst(withoutLeaves(withBattle)));
+  assert.equal(got.fire_idx, 2);
+  assert.equal(got.encounter_kind, 'burst');
+  const onlyLeave = [leaveOf(WALKER, 4, 9, { accepted_at_ms: 700 })];
+  const none = encounterBurst(onlyLeave);
+  assert.deepEqual(none, encounterBurst([]));
+  assert.equal(none.encounter_kind, 'none');
+  const door = (events) =>
+    effectsModule.burstColumns({
+      family: 'door',
+      walk: walkOf('door', 'burst', { i: 1 }),
+      entityId: WALKER,
+      events,
+      sends: BURST_SENDS,
+      refusals: {},
+    });
+  const doorEvents = [
+    leaveOf(WALKER, 1, 7, { seq: '30', accepted_at_ms: 500 }),
+    effectEvent(WALKER, 'StopWarp', 1, 5, { from_slot_ms: 900, accepted_at_ms: 800 }),
+    leaveOf(WALKER, 1, 5),
+  ];
+  assert.deepEqual(door(doorEvents), door(withoutLeaves(doorEvents)));
+  assert.equal(door(doorEvents).fire_idx, 3);
+});

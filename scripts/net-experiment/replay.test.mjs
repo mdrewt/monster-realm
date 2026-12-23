@@ -529,6 +529,112 @@ test('walkFeed reports a problem for an event whose seq puts it off the path [wr
   assert.ok(feed.problems.length > 0);
 });
 
+// ---------- walkFeed: another character leaves the zone during the walk ----------
+
+const OTHER_ID = '77';
+
+/**
+ * A walk's inputs with another character's insert, update and delete in its changes, each right
+ * after one of the walker's changes from the first key on: the first, a middle one and the last.
+ */
+function withOtherLeaving(w) {
+  const input = inputsOf(w);
+  const key0 = w.line.fired[0].t;
+  const fromKey = input.changes.flatMap((c, i) => (c.recv >= key0 ? [i] : []));
+  const anchors = [fromKey[0], fromKey[Math.floor(fromKey.length / 2)], fromKey.at(-1)];
+  const kinds = ['insert', 'update', 'delete'];
+  const changes = [...input.changes];
+  for (let k = anchors.length - 1; k >= 0; k -= 1) {
+    const at = input.changes[anchors[k]];
+    changes.splice(anchors[k] + 1, 0, {
+      ...at,
+      kind: kinds[k],
+      id: OTHER_ID,
+      x: 10 + k,
+      y: 3,
+      action: 'Idle',
+      held: false,
+    });
+  }
+  return { ...input, changes };
+}
+
+test('the inputs with another character leaving hold its three changes, ending in a delete, fewer than the walker`s [wr261204-y14]', () => {
+  for (const i of [0, 9]) {
+    const { changes } = withOtherLeaving(WALKS[i]);
+    const other = changes.filter((c) => c.id === OTHER_ID);
+    assert.deepEqual(
+      other.map((c) => c.kind),
+      ['insert', 'update', 'delete'],
+      `walk ${i}`,
+    );
+    const key0 = WALKS[i].line.fired[0].t;
+    for (const c of other) assert.ok(c.recv >= key0, `walk ${i}`);
+    const walkerFromKey = changes.filter((c) => c.id === '4' && c.recv >= key0).length;
+    assert.ok(walkerFromKey > other.length, `walk ${i}`);
+  }
+});
+
+test('walkFeed of walk 0 of press c100 60 Hz is the same feed when another character leaves the zone during it [wr261204-y14]', () => {
+  const w = WALKS[0];
+  const feed = walkFeed(withOtherLeaving(w));
+  assert.deepEqual(feed, walkFeed(inputsOf(w)));
+  assert.equal(feed.walker, '4');
+  assert.deepEqual(feed.problems, []);
+  assert.ok(feed.rows.every((r) => r.change.id === '4'));
+});
+
+test('walkFeed of walk 0 of turn c100 30 Hz is the same feed when another character leaves the zone during it [wr261204-y14]', () => {
+  const w = WALKS[9];
+  assert.equal(labelOf(w.row), 'turn c100 30 Hz');
+  const feed = walkFeed(withOtherLeaving(w));
+  assert.deepEqual(feed, walkFeed(inputsOf(w)));
+  assert.equal(feed.walker, '4');
+  assert.deepEqual(feed.problems, []);
+  assert.ok(feed.rows.every((r) => r.change.id === '4'));
+});
+
+test('rebuildWalk and replayWalk of walk 0 of press c100 60 Hz draw the same frames when another character leaves the zone [wr261204-y14]', () => {
+  const w = WALKS[0];
+  const built = rebuildWalk({ ...withOtherLeaving(w), client, zone, nightValues: NIGHT });
+  assert.deepEqual(built, REBUILT[0]);
+  assert.deepEqual(built.problems, []);
+  const replayed = replayWalk({
+    row: w.row,
+    line: w.line,
+    feed: built.feed,
+    values: NIGHT,
+    client,
+    zone,
+  });
+  assert.deepEqual(replayed, REPLAYED[0]);
+  assert.equal(replayed.undrawn, 0);
+});
+
+// ---------- walkFeed: a walk whose own events hold a Leave ----------
+
+test('walkFeed does not rebuild a walk whose own events list a Leave after its stop [wr261204-y14]', () => {
+  const w = WALKS[0];
+  assert.deepEqual(walkFeed(inputsOf(w)).problems, []);
+  const stop = w.line.events.at(-1);
+  assert.ok(stop.kind.startsWith('Stop'));
+  const input = withEvents(w, [...w.line.events, { seq: stop.seq, kind: 'Leave' }]);
+  const feed = walkFeed(input);
+  assert.ok(feed.problems.includes('a Leave event'), JSON.stringify(feed.problems));
+  const built = rebuildWalk({ ...input, client, zone, nightValues: NIGHT });
+  assert.ok(built.problems.includes('a Leave event'), JSON.stringify(built.problems));
+  assert.deepEqual(built.placed, []);
+});
+
+test('walkFeed does not rebuild a walk whose own events list a Leave in place of its stop [wr261204-y14]', () => {
+  const w = WALKS[0];
+  const stop = w.line.events.at(-1);
+  const input = withEvents(w, [...w.line.events.slice(0, -1), { seq: stop.seq, kind: 'Leave' }]);
+  const feed = walkFeed(input);
+  assert.ok(feed.problems.includes('a Leave event'), JSON.stringify(feed.problems));
+  assert.deepEqual(feed.events, []);
+});
+
 // ---------- the values change the draw ----------
 
 test('at bufferMs 40 the press c100 60 Hz walks first draw a pixel 20 ms later than at the night`s values, within a frame [wr261204-y12.1]', () => {
@@ -930,7 +1036,7 @@ test('zoneGrid gives the client`s walkableIn and warpIn zone 1`s walls, floors a
   }
 });
 
-test('loadClient gives the checkout`s client modules with the watcher values 20 and 0.9 [wr261204-y12.1]', () => {
+test('loadClient gives the checkout`s client modules with the watcher values 80 and 0.9 [wr261204-y12.1] [wr261204-y14.1]', () => {
   for (const name of [
     'AuthoritativeStore',
     'RenderResolver',
@@ -940,7 +1046,7 @@ test('loadClient gives the checkout`s client modules with the watcher values 20 
   ]) {
     assert.equal(typeof client[name], 'function', name);
   }
-  assert.deepEqual({ ...client.WATCHER_VALUES }, { bufferMs: 20, compress: 0.9 });
+  assert.deepEqual({ ...client.WATCHER_VALUES }, { bufferMs: 80, compress: 0.9 });
 });
 
 // ---------- the CLI ----------
