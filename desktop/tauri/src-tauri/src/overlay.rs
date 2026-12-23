@@ -6,12 +6,14 @@
 //! there (measured, docs/local-play.md section 2). The surface lets every click and key through
 //! to the page until Steam reports the overlay open, holds the keyboard while it is open, and
 //! gives it back to the game window when it closes. It asks Steam for the overlay, and takes the
-//! keyboard, only while it presents frames over a game window that is in front.
+//! keyboard, only while it presents frames over a game window that is in front. Steam keeps its
+//! overlay open when the game window under it closes, so the next game window's surface takes
+//! the keyboard as soon as it presents, and the player closes the overlay there.
 
 use std::{
     ffi::c_void,
     sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering},
         Arc, Mutex, PoisonError,
     },
     thread,
@@ -64,14 +66,15 @@ use windows::{
 /// The surface's window class.
 const CLASS: PCWSTR = w!("MonsterRealmOverlaySurface");
 
-/// Posted to the surface when `HOLDS_KEYBOARD` changed, so that the keyboard changes hands on
-/// the thread that owns the window. The message carries nothing: whoever posts it, the surface
-/// does what `HOLDS_KEYBOARD` says.
+/// Posted to a surface when `HOLDER` changed, so that the keyboard changes hands on the thread
+/// that owns the window. The message carries nothing: whoever posts it, the surface does what
+/// `HOLDER` says.
 const WM_OVERLAY: u32 = WM_APP + 1;
 
-/// Whether the surface is to hold the keyboard: Steam reported its overlay open over a surface
-/// that presents frames. One game window is open at a time, so one flag serves.
-static HOLDS_KEYBOARD: AtomicBool = AtomicBool::new(false);
+/// The handle of the surface that is to hold the keyboard, or zero: Steam reported its overlay
+/// open and that surface presents frames. A surface writes its own handle here and clears no
+/// other's.
+static HOLDER: AtomicIsize = AtomicIsize::new(0);
 
 /// The two extended styles that let clicks and keys through the surface to the page.
 const THROUGH: isize = (WS_EX_TRANSPARENT.0 | WS_EX_NOACTIVATE.0) as isize;
@@ -88,7 +91,8 @@ pub fn connect(app_id: u32) -> Option<Client> {
 /// The Steam client the app initialised, and the surface over the open game window.
 pub struct Steam {
     client: Client,
-    gate: Arc<OverlayGate>,
+    /// What Steam last reported of its overlay: open or closed.
+    open: Arc<AtomicBool>,
     surface: Arc<Mutex<Option<Arc<Surface>>>>,
     /// Dropping it would remove the overlay callback.
     _overlay: CallbackHandle,
@@ -97,14 +101,16 @@ pub struct Steam {
 impl Steam {
     /// Start running Steam's callbacks, and follow its overlay opening and closing.
     pub fn new(client: Client, gate: Arc<OverlayGate>) -> Self {
+        let open = Arc::new(AtomicBool::new(false));
         let surface: Arc<Mutex<Option<Arc<Surface>>>> = Arc::default();
         let overlay = {
-            let gate = Arc::clone(&gate);
+            let open = Arc::clone(&open);
             let surface = Arc::clone(&surface);
             client.register_callback(move |event: GameOverlayActivated| {
+                open.store(event.active, Ordering::SeqCst);
                 gate.set_open(event.active);
                 if let Some(surface) = lock(&surface).as_ref() {
-                    surface.hand_over(event.active);
+                    surface.hand_over();
                 }
             })
         };
@@ -115,7 +121,7 @@ impl Steam {
         });
         Self {
             client,
-            gate,
+            open,
             surface,
             _overlay: overlay,
         }
@@ -138,7 +144,7 @@ impl Steam {
     /// Put a surface over the game window `owner` (its handle). Called on the thread that owns
     /// the window. Without a surface the game runs and the overlay has nowhere to draw.
     pub fn cover(&self, owner: isize) {
-        match Surface::create(owner) {
+        match Surface::create(owner, Arc::clone(&self.open)) {
             Ok(surface) => {
                 if let Some(earlier) = lock(&self.surface).replace(surface) {
                     earlier.closed.store(true, Ordering::SeqCst);
@@ -155,14 +161,13 @@ impl Steam {
         }
     }
 
-    /// The game window closed. Windows destroys the surface's window with its owner; the
-    /// presenting thread ends, and an overlay that was open counts as closed.
+    /// The game window closed. Windows destroys the surface's window with its owner, and the
+    /// presenting thread ends. An overlay that was open stays open to Steam, which reports no
+    /// close, so what Steam last reported is kept for the next game window.
     pub fn uncover(&self) {
         if let Some(surface) = lock(&self.surface).take() {
             surface.closed.store(true, Ordering::SeqCst);
         }
-        HOLDS_KEYBOARD.store(false, Ordering::SeqCst);
-        self.gate.set_open(false);
     }
 }
 
@@ -182,6 +187,8 @@ struct Surface {
     closed: AtomicBool,
     /// The last frame was presented.
     presenting: AtomicBool,
+    /// What Steam last reported of its overlay, shared with `Steam`.
+    open: Arc<AtomicBool>,
 }
 
 fn handle(raw: isize) -> HWND {
@@ -214,7 +221,7 @@ fn client_area(owner: HWND) -> (i32, i32, i32, i32) {
 impl Surface {
     /// A transparent window over `owner`'s client area that `owner` owns, so that it stays above
     /// it, hides with it and is destroyed with it, and a thread that presents to it.
-    fn create(owner: isize) -> Result<Arc<Self>> {
+    fn create(owner: isize, open: Arc<AtomicBool>) -> Result<Arc<Self>> {
         let parent = handle(owner);
         let (left, top, width, height) = client_area(parent);
         // SAFETY: Win32 calls on the thread that owns `parent`, a live window. The class's
@@ -264,6 +271,7 @@ impl Surface {
             size: AtomicU64::new(pack(width, height)),
             closed: AtomicBool::new(false),
             presenting: AtomicBool::new(false),
+            open,
         });
         let presented = Arc::clone(&surface);
         thread::spawn(move || presented.present());
@@ -295,11 +303,19 @@ impl Surface {
         self.presenting.load(Ordering::SeqCst) && front == handle(self.owner)
     }
 
-    /// Steam's overlay opened or closed: tell the window's thread. An overlay over a surface
-    /// that presents nothing is not given the keyboard.
-    fn hand_over(&self, open: bool) {
-        let holds = open && self.presenting.load(Ordering::SeqCst);
-        HOLDS_KEYBOARD.store(holds, Ordering::SeqCst);
+    /// Steam's overlay opened or closed, or this surface started or stopped presenting: the
+    /// surface is to hold the keyboard exactly while the overlay is open over frames it presents.
+    /// Tell the window's thread.
+    fn hand_over(&self) {
+        let holds = self.open.load(Ordering::SeqCst)
+            && self.presenting.load(Ordering::SeqCst)
+            && !self.closed.load(Ordering::SeqCst);
+        if holds {
+            HOLDER.store(self.window, Ordering::SeqCst);
+        } else {
+            // Only this surface's own claim is cleared.
+            let _ = HOLDER.compare_exchange(self.window, 0, Ordering::SeqCst, Ordering::SeqCst);
+        }
         // SAFETY: posting a message to a window handle; it fails for a window that is gone.
         unsafe {
             let _ = PostMessageW(Some(handle(self.window)), WM_OVERLAY, WPARAM(0), LPARAM(0));
@@ -312,7 +328,9 @@ impl Surface {
         let mut renderer: Option<Renderer> = None;
         while !self.closed.load(Ordering::SeqCst) {
             let presented = self.frame(&mut renderer);
-            self.presenting.store(presented, Ordering::SeqCst);
+            if self.presenting.swap(presented, Ordering::SeqCst) != presented {
+                self.hand_over();
+            }
             // No frame (a minimised window, a lost device): no vertical sync was waited for, so
             // rest instead of spinning.
             if !presented {
@@ -320,6 +338,7 @@ impl Surface {
             }
         }
         self.presenting.store(false, Ordering::SeqCst);
+        self.hand_over();
     }
 
     /// One frame at the wanted size; `false` when none was presented. A renderer that cannot be
@@ -355,7 +374,7 @@ unsafe extern "system" fn procedure(
         WM_OVERLAY => {
             let style = GetWindowLongPtrW(window, GWL_EXSTYLE);
             let holding = style & THROUGH == 0;
-            let holds = HOLDS_KEYBOARD.load(Ordering::SeqCst);
+            let holds = HOLDER.load(Ordering::SeqCst) == window.0 as isize;
             if holds && !holding {
                 SetWindowLongPtrW(window, GWL_EXSTYLE, style & !THROUGH);
                 let _ = SetForegroundWindow(window);
