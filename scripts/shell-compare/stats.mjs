@@ -27,7 +27,8 @@ export function median(values) {
 export function percentile(values, percent) {
   if (!(percent > 0 && percent <= 100)) throw new Error(`no percentile ${percent}`);
   const order = sorted(values);
-  return order[Math.ceil((percent / 100) * order.length) - 1];
+  // The product first: `percent / 100` is not exact, and a whole-number rank must stay whole.
+  return order[Math.ceil((percent * order.length) / 100) - 1];
 }
 
 /** One run's frame intervals (milliseconds between successive animation frames) reduced. */

@@ -4,7 +4,8 @@
 # It owns what Node cannot reach: a job object around the app's whole process tree (the caps of a
 # profile and the kernel's own accounting of CPU time and peak memory), per-process memory, the
 # app's windows, synthesized input and screen captures. Every stop goes through the job, so no
-# process outside the tree the helper started is ever touched.
+# process outside the tree the helper started is ever touched, and a key or a click is sent only
+# while the window in front is the app's.
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File helper.ps1
 #
@@ -96,7 +97,7 @@ public static class MrJob {
   }
 
   // Start `commandLine` suspended, put it in a new job with the given caps (0 = no cap), and let
-  // it run. Every process it starts stays in the job. Returns "pid|startedAtMs".
+  // it run. Every process it starts stays in the job. Returns "pid|startedAtMs|" and `Caps()`.
   //   affinity: a bit per logical processor the tree may run on.
   //   cpuRate: a hard cap in hundredths of a percent of the whole machine's CPU time.
   //   memoryBytes: the most memory the tree may commit, all processes together.
@@ -104,7 +105,8 @@ public static class MrJob {
     if (job != IntPtr.Zero) throw new InvalidOperationException("a job is already open");
     job = CreateJobObjectW(IntPtr.Zero, null);
     if (job == IntPtr.Zero) Fail("CreateJobObject");
-    var ext = new EXTENDED_LIMIT();
+    // 0x2000: the tree ends with the job's last handle, so a helper that dies leaves no app behind.
+    var ext = new EXTENDED_LIMIT(); ext.Basic.LimitFlags = 0x2000;
     if (affinity != 0) { ext.Basic.LimitFlags |= 0x10; ext.Basic.Affinity = (UIntPtr)affinity; }
     if (memoryBytes != 0) { ext.Basic.LimitFlags |= 0x200; ext.JobMemoryLimit = (UIntPtr)memoryBytes; }
     Set(9, ext);
@@ -115,7 +117,16 @@ public static class MrJob {
     if (!CreateProcessW(null, new StringBuilder(commandLine), IntPtr.Zero, IntPtr.Zero, false, 0x4, IntPtr.Zero, cwd, ref si, out pi)) Fail("CreateProcess");
     if (!AssignProcessToJobObject(job, pi.hProcess)) Fail("AssignProcessToJobObject");
     ResumeThread(pi.hThread); CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
-    return pi.dwProcessId + "|" + startedAt.ToString("F3", System.Globalization.CultureInfo.InvariantCulture);
+    return pi.dwProcessId + "|" + startedAt.ToString("F3", System.Globalization.CultureInfo.InvariantCulture) + "|" + Caps();
+  }
+
+  // The caps the job holds now, read back from the kernel: "affinity|cpuRate|memoryBytes", each 0
+  // where the job has no such cap.
+  public static string Caps() {
+    var e = Query<EXTENDED_LIMIT>(9); var r = Query<CPU_RATE>(15);
+    return ((e.Basic.LimitFlags & 0x10) != 0 ? e.Basic.Affinity.ToUInt64() : 0UL) + "|" +
+      ((r.ControlFlags & 0x1) != 0 ? r.CpuRate : 0u) + "|" +
+      ((e.Basic.LimitFlags & 0x200) != 0 ? e.JobMemoryLimit.ToUInt64() : 0UL);
   }
 
   // The ids of the processes in the job now.
@@ -212,14 +223,20 @@ public static class MrDesk {
   }
   public static void MoveCursor(int x, int y) { SetCursorPos(x, y); }
 
+  // The process whose window is in front. Synthesized keys and clicks go to that window whoever
+  // owns it, so the helper sends them only while it is one of the app's.
+  public static int FrontPid() { uint pid; GetWindowThreadProcessId(GetForegroundWindow(), out pid); return (int)pid; }
+
   static INPUT Key(ushort vk, bool up) {
     INPUT i = new INPUT(); i.type = 1; i.u.ki.wVk = vk; i.u.ki.wScan = (ushort)MapVirtualKey(vk, 0); i.u.ki.dwFlags = up ? 2u : 0u; return i;
   }
   static uint Send(params INPUT[] inputs) { return SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(INPUT))); }
 
   // Bring the window forward. A background process may take the foreground only after it has
-  // produced input, so an Alt tap goes first. Returns whether the window is in front.
+  // produced input, so an Alt tap goes first unless the window is in front already. Returns
+  // whether the window is in front.
   public static bool Focus(IntPtr h) {
+    if (GetForegroundWindow() == h) return true;
     ShowWindow(h, 9); Send(Key(0x12, false), Key(0x12, true)); SetForegroundWindow(h);
     System.Threading.Thread.Sleep(300);
     return GetForegroundWindow() == h;
@@ -245,12 +262,18 @@ public static class MrDesk {
 
   public static void Close(IntPtr h) { PostMessage(h, 0x0010, IntPtr.Zero, IntPtr.Zero); }
 
-  // The window's rectangle as the desktop shows it, saved as a PNG scaled to `outWidth` wide.
+  // What the desktop shows where the window is, saved as a PNG: the whole window scaled to
+  // `outWidth` wide, or with `outWidth` 0 the client area alone, pixel for pixel.
   public static void Capture(IntPtr h, string file, int outWidth) {
     RECT r; GetWindowRect(h, out r);
-    int w = r.Right - r.Left, ht = r.Bottom - r.Top;
+    int left = r.Left, top = r.Top, w = r.Right - r.Left, ht = r.Bottom - r.Top;
+    if (outWidth == 0) {
+      RECT cr; GetClientRect(h, out cr); POINT o = new POINT(); ClientToScreen(h, ref o);
+      left = o.X; top = o.Y; w = cr.Right - cr.Left; ht = cr.Bottom - cr.Top;
+    }
     using (Bitmap full = new Bitmap(w, ht, PixelFormat.Format24bppRgb)) {
-      using (Graphics g = Graphics.FromImage(full)) g.CopyFromScreen(r.Left, r.Top, 0, 0, new Size(w, ht));
+      using (Graphics g = Graphics.FromImage(full)) g.CopyFromScreen(left, top, 0, 0, new Size(w, ht));
+      if (outWidth == 0) { full.Save(file, ImageFormat.Png); return; }
       using (Bitmap small = new Bitmap(full, new Size(outWidth, (int)((long)ht * outWidth / w)))) small.Save(file, ImageFormat.Png);
     }
   }
@@ -293,12 +316,17 @@ function Get-Sample {
   [pscustomobject]@{
     atMs = [double]$account[0]; cpuMs = [double]$account[1]; peakJobMemoryBytes = [int64]$account[2]
     activeProcesses = [int]$account[3]; totalProcesses = [int]$account[4]
+    # Processes of the job whose memory could not be read: with any, the sums below are short.
+    memoryUnread = @($processes | Where-Object { $null -eq $_.privateWorkingSet }).Count
     privateBytes = [int64](($processes | Measure-Object privateBytes -Sum).Sum)
     workingSet = [int64](($processes | Measure-Object workingSet -Sum).Sum)
     privateWorkingSet = [int64](($processes | Measure-Object privateWorkingSet -Sum).Sum)
     processes = $processes
   }
 }
+
+# Whether the window in front is one of the app's: the only time a key or a click is sent.
+function Test-AppInFront { @([MrJob]::Pids()) -contains [MrDesk]::FrontPid() }
 
 function Get-Windows {
   @([MrDesk]::Windows([MrJob]::Pids()) | ForEach-Object {
@@ -348,15 +376,15 @@ function Invoke-Command1($c) {
         if ($pair.Name) { [Environment]::SetEnvironmentVariable($pair.Name, $(if ("$($pair.Value)" -eq '') { $null } else { "$($pair.Value)" }), 'Process') }
       }
       $started = [MrJob]::Start("$($c.commandLine)", "$($c.cwd)", [uint64]$c.affinity, [uint32]$c.cpuRate, [uint64]$c.memoryBytes) -split '\|'
-      return [pscustomobject]@{ pid = [int]$started[0]; startedAtMs = [double]$started[1] }
+      return [pscustomobject]@{ pid = [int]$started[0]; startedAtMs = [double]$started[1]; affinity = "$($started[2])"; cpuRate = [int]$started[3]; memoryBytes = [int64]$started[4] }
     }
     'sample' { return Get-Sample }
     'windows' { return [pscustomobject]@{ windows = @(Get-Windows) } }
     'modules' { return [pscustomobject]@{ processes = @(Get-Modules) } }
     'focus' { return [pscustomobject]@{ inFront = [MrDesk]::Focus([IntPtr][int64]$c.handle) } }
-    'shiftTab' { return [pscustomobject]@{ accepted = [MrDesk]::ShiftTab() } }
-    'click' { return [pscustomobject]@{ accepted = [MrDesk]::Click([int]$c.x, [int]$c.y) } }
-    'capture' { [MrDesk]::Capture([IntPtr][int64]$c.handle, "$($c.file)", 960); return @{} }
+    'shiftTab' { if (-not (Test-AppInFront)) { return [pscustomobject]@{ accepted = 0 } }; return [pscustomobject]@{ accepted = [MrDesk]::ShiftTab() } }
+    'click' { if (-not (Test-AppInFront)) { return [pscustomobject]@{ accepted = 0 } }; return [pscustomobject]@{ accepted = [MrDesk]::Click([int]$c.x, [int]$c.y) } }
+    'capture' { [MrDesk]::Capture([IntPtr][int64]$c.handle, "$($c.file)", $(if ($c.client) { 0 } else { 960 })); return @{} }
     'diff' { return [pscustomobject]@{ difference = [math]::Round([MrDesk]::Diff("$($c.a)", "$($c.b)"), 2) } }
     'close' { [MrDesk]::Close([IntPtr][int64]$c.handle); return @{} }
     'end' { [MrJob]::End(); return @{} }

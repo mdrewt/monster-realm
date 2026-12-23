@@ -32,6 +32,46 @@ export function scopeProperties(profile) {
   return properties;
 }
 
+/** `0-3,8` as the processors it names. */
+const processorList = (text) =>
+  text
+    .trim()
+    .split(',')
+    .filter(Boolean)
+    .flatMap((part) => {
+      const [from, to = from] = part.split('-').map(Number);
+      return Array.from({ length: to - from + 1 }, (_unused, index) => from + index);
+    });
+
+/**
+ * Whether a tree holds exactly a profile's caps. `read(name)` gives a file of its cgroup (`null`
+ * for one that is absent); `allowed` is each live process's own list of the processors it may
+ * run on. The processors hold when the cgroup's cpuset names them or, where the cpuset
+ * controller is not delegated to the scope, when every process's own list does.
+ */
+export function capsHeld(profile, read, allowed) {
+  const processors = profile.processors ?? [];
+  if (processors.length > 0) {
+    const same = (text) => processorList(text).join() === processors.join();
+    const effective = read('cpuset.cpus.effective');
+    const byCpuset = effective !== null && same(effective);
+    if (!byCpuset && !(allowed.length > 0 && allowed.every(same))) return false;
+  }
+  const [quota, period] = (read('cpu.max') ?? 'max 100000').trim().split(' ');
+  if (profile.cpuShareOfProcessors === undefined) {
+    if (quota !== 'max') return false;
+  } else if (
+    Math.round((100 * Number(quota)) / Number(period)) !==
+    Math.round(100 * profile.cpuShareOfProcessors * processors.length)
+  ) {
+    return false;
+  }
+  const memory = (read('memory.max') ?? 'max').trim();
+  return profile.memoryBytes === undefined
+    ? memory === 'max'
+    : Number(memory) === profile.memoryBytes;
+}
+
 function field(text, name) {
   const match = new RegExp(`^${name}:?\\s+(\\d+)`, 'm').exec(text);
   return match === null ? 0 : Number(match[1]);
@@ -49,10 +89,12 @@ export async function linuxPlatform() {
     ],
   };
   let unit;
+  let current;
   let cgroup;
   const scratch = mkdtempSync(join(tmpdir(), 'mr-shell-compare-'));
 
   const wrapped = (argv, profile) => {
+    current = profile;
     unit = `mr-shell-compare-${process.pid}-${Date.now()}.scope`;
     return [
       'systemd-run',
@@ -62,6 +104,11 @@ export async function linuxPlatform() {
       `--unit=${unit}`,
       ...scopeProperties(profile).flatMap((property) => ['-p', property]),
       '--',
+      // The processors are set on the app's first process too, which every later one inherits:
+      // the scope's own cpuset holds only where that controller is delegated to it.
+      ...((profile.processors ?? []).length > 0
+        ? ['taskset', '-c', profile.processors.join(',')]
+        : []),
       ...argv,
     ];
   };
@@ -88,7 +135,8 @@ export async function linuxPlatform() {
   return {
     name: 'linux',
     machine,
-    /** Start `argv` in a new scope with the profile's caps; `{ pid, startedAtMs }`. */
+    /** Start `argv` in a new scope with the profile's caps; `{ pid, startedAtMs }`. Each sample
+     *  says whether the scope holds those caps (`capsApplied`). */
     start: async ({ argv, cwd, env = {}, profile }) => {
       const command = wrapped(argv, profile);
       const startedAtMs = Date.now();
@@ -135,10 +183,15 @@ export async function linuxPlatform() {
       const atMs = Date.now();
       const cpuMs = field(read('cpu.stat'), 'usage_usec') / 1000;
       const processes = [];
+      const allowed = [];
       for (const pid of read('cgroup.procs').split('\n').filter(Boolean)) {
         try {
           const rollup = readFileSync(`/proc/${pid}/smaps_rollup`, 'utf8');
           const args = readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0');
+          allowed.push(
+            /^Cpus_allowed_list:\s*(\S+)/m.exec(readFileSync(`/proc/${pid}/status`, 'utf8'))?.[1] ??
+              '',
+          );
           processes.push({
             pid: Number(pid),
             name: args[0].split('/').pop(),
@@ -160,6 +213,11 @@ export async function linuxPlatform() {
         memoryBytes: sum('memoryBytes'),
         workingSetBytes: sum('workingSetBytes'),
         commitBytes: null,
+        capsApplied: capsHeld(
+          current,
+          (name) => (existsSync(join(cgroup, name)) ? read(name) : null),
+          allowed,
+        ),
         // Absent where the cpuset controller is not delegated to the scope: the cap is then not applied.
         effectiveProcessors: existsSync(join(cgroup, 'cpuset.cpus.effective'))
           ? read('cpuset.cpus.effective').trim()

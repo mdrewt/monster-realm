@@ -1,27 +1,41 @@
 // The run plan of the comparison: every cell (a shell under a profile, with the browser
 // arguments of a backend where one is measured) started `--runs` times, the cells taken in turn
-// so that whatever drifts on the machine drifts under each alike. Each start is its own
-// `measure.mjs` process with its own row in `<out>/rows.jsonl`. A start refused because the desk
-// is in use leaves a row holding that error and is tried again later.
+// so that whatever drifts on the machine drifts under each alike; before them a warm-up start of
+// each shell (not counted) and `--first-runs` first starts of each shell under each profile, each
+// on an empty profile directory. Each start is its own `measure.mjs` process with its own row in
+// `<out>/rows.jsonl`. A start refused because the desk is in use leaves a row holding that error
+// and is tried again later.
 //
 //   node matrix.mjs --out <dir> --electron <app> [--electron-arg <dir>] --tauri <app> \
-//     [--runs 5] [--profiles unconstrained,low-end] [--cell electron:vulkan=--use-angle=vulkan]
+//     [--runs 5] [--first-runs 3] [--profiles unconstrained,low-end] \
+//     [--cell electron:vulkan=--use-angle=vulkan]
 
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
+import { usable } from './record.mjs';
 
 const MEASURE = fileURLToPath(new URL('./measure.mjs', import.meta.url));
+// The longest a start may take before it is stopped: its walk, its waits and its flows.
+const START_TIMEOUT_MS = 6 * 60_000;
 
 /**
- * The starts of a plan, in order: one first start per shell on a fresh profile directory (the
- * address typed), then `runs` rounds over every cell with the address taken from the launcher's
- * list. `extraCells` are `{ shell, name, profile, browserArgs }`: a shell under other browser
- * arguments, under the one profile it names or under each.
+ * The starts of a plan, in order. Each is `{ label, shell, profile, variant, browserArgs,
+ * purpose, dataDir, storedAddress, short }`:
+ *
+ * - a `warmup` of each shell under each of its argument sets: it leaves the address in that
+ *   set's profile directory (`dataDir`, one per shell and argument set, so no set starts on
+ *   another's caches) and takes the server's first join, which no counted start then pays;
+ * - `firstRuns` `first` starts of each shell under each profile, each on a directory of its own
+ *   with the address typed, the shells taking turns to go first;
+ * - `runs` rounds of `run` starts over every cell, the address taken from the launcher's list.
+ *
+ * `extraCells` are `{ shell, name, profile, browserArgs }`: a shell under other browser
+ * arguments, under the one profile it names or under each. `short` starts walk for ten seconds.
  */
-export function planStarts({ shells, profiles, runs, extraCells = [] }) {
+export function planStarts({ shells, profiles, runs, firstRuns = 1, extraCells = [] }) {
   const cells = [];
   for (const profile of profiles) {
     for (const shell of shells) cells.push({ shell, profile, variant: 'default', browserArgs: [] });
@@ -35,30 +49,57 @@ export function planStarts({ shells, profiles, runs, extraCells = [] }) {
       });
     }
   }
-  const starts = shells.map((shell) => ({
-    label: `${shell}-first`,
-    shell,
-    profile: 'unconstrained',
-    variant: 'default',
-    browserArgs: [],
-    first: true,
-  }));
+  const starts = [];
+  const warmed = new Set();
+  for (const cell of cells) {
+    const dataDir = `${cell.shell}-${cell.variant}`;
+    if (warmed.has(dataDir)) continue;
+    warmed.add(dataDir);
+    starts.push({
+      ...cell,
+      label: `${dataDir}-warmup`,
+      profile: 'unconstrained',
+      purpose: 'warmup',
+      dataDir,
+      storedAddress: false,
+      short: true,
+    });
+  }
+  for (let run = 1; run <= firstRuns; run++) {
+    for (const profile of profiles) {
+      for (let turn = 0; turn < shells.length; turn++) {
+        const shell = shells[(turn + run - 1) % shells.length];
+        const label = `${shell}-first-${profile}-${run}`;
+        starts.push({
+          label,
+          shell,
+          profile,
+          variant: 'default',
+          browserArgs: [],
+          purpose: 'first',
+          dataDir: label,
+          storedAddress: false,
+          short: true,
+        });
+      }
+    }
+  }
   for (let run = 1; run <= runs; run++) {
     // Each round turns the order by one, so no cell is always first after a pause.
     const turned = cells.map((_cell, index) => cells[(index + run - 1) % cells.length]);
     for (const cell of turned) {
       starts.push({
-        label: `${cell.shell}-${cell.variant}-${cell.profile}-${run}`,
         ...cell,
-        first: false,
+        label: `${cell.shell}-${cell.variant}-${cell.profile}-${run}`,
+        purpose: 'run',
+        dataDir: `${cell.shell}-${cell.variant}`,
+        storedAddress: true,
+        short: false,
       });
     }
   }
   return starts;
 }
-
-/** A row the comparison counts: the start finished and nobody used the desk during it. */
-export const usable = (row) => row.error === undefined && row.disturbed !== true;
 
 /** `shell:name=arg arg` or `shell:name@profile=arg arg` as an extra cell. */
 export function parseCell(text) {
@@ -82,6 +123,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
       'electron-arg': { type: 'string', multiple: true, default: [] },
       tauri: { type: 'string' },
       runs: { type: 'string', default: '5' },
+      'first-runs': { type: 'string', default: '3' },
       profiles: { type: 'string', default: 'unconstrained,low-end' },
       cell: { type: 'string', multiple: true, default: [] },
       seconds: { type: 'string', default: '60' },
@@ -97,16 +139,25 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
     shells,
     profiles: options.profiles.split(','),
     runs: Number(options.runs),
+    firstRuns: Number(options['first-runs']),
     extraCells: options.cell.map(parseCell),
   });
   const rowsFile = join(options.out, 'rows.jsonl');
+  // The rows written so far. A start stopped mid-write leaves a torn last line, which is no row.
   const done = () =>
     existsSync(rowsFile)
       ? readFileSync(rowsFile, 'utf8')
           .split('\n')
           .filter(Boolean)
-          .map((line) => JSON.parse(line))
+          .flatMap((line) => {
+            try {
+              return [JSON.parse(line)];
+            } catch {
+              return [];
+            }
+          })
       : [];
+  let failedInARow = 0;
   for (const start of starts) {
     // A plan stopped part-way picks up where it stopped.
     if (done().some((row) => row.label === start.label && usable(row))) continue;
@@ -122,12 +173,15 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
       ...start.browserArgs.flatMap((arg) => ['--browser-arg', arg]),
       '--profile',
       start.profile,
+      '--variant',
+      start.variant,
+      '--purpose',
+      start.purpose,
       '--data-dir',
-      // One profile directory per shell, so every later start finds the stored address.
-      join(options.out, 'profiles', start.shell),
-      ...(start.first ? [] : ['--stored-address']),
+      join(options.out, 'profiles', start.dataDir),
+      ...(start.storedAddress ? ['--stored-address'] : []),
       '--seconds',
-      options.seconds,
+      start.short ? '10' : options.seconds,
       '--server',
       options.server,
       '--database',
@@ -142,19 +196,29 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
     const giveUpAt = Date.now() + 60_000 * Number(options['desk-wait-minutes']);
     for (;;) {
       const before = done().length;
-      const result = spawnSync(process.execPath, args, { stdio: 'inherit' });
+      const result = spawnSync(process.execPath, args, {
+        stdio: 'inherit',
+        timeout: START_TIMEOUT_MS,
+      });
       const rows = done();
       const row = rows.length > before ? rows[rows.length - 1] : undefined;
-      if (result.status === 0 && row?.disturbed !== true) break;
+      if (result.status === 0 && row !== undefined && usable(row)) {
+        failedInARow = 0;
+        break;
+      }
       const deskTaken = row?.disturbed === true || row?.error?.startsWith('the desk is in use');
       if (deskTaken && Date.now() < giveUpAt) {
         await new Promise((resolve) => setTimeout(resolve, 30_000));
         continue;
       }
-      console.error(`${start.label}: ${row?.error ?? `measure.mjs exited with ${result.status}`}`);
+      console.error(
+        `${start.label}: ${row?.error ?? (row === undefined ? `measure.mjs exited with ${result.status}` : 'the row is not one the comparison counts')}`,
+      );
       process.exitCode = 1;
+      failedInARow++;
       break;
     }
-    if (process.exitCode === 1) break;
+    // One start failing leaves the others to run; three in a row is the machine, not a start.
+    if (failedInARow >= 3) break;
   }
 }

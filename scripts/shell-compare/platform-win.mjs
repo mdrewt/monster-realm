@@ -7,6 +7,7 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
 const HELPER = fileURLToPath(new URL('./win/helper.ps1', import.meta.url));
+const CALL_TIMEOUT_MS = 60_000;
 
 /** Quote one argument for a Windows command line. */
 export function quoteArg(arg) {
@@ -67,7 +68,22 @@ export async function windowsPlatform() {
   const call = (cmd, args = {}) =>
     new Promise((resolve, reject) => {
       const id = nextId++;
-      pending.set(id, { resolve, reject, cmd });
+      // A helper that never answers must not hold a start open with the app running.
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        reject(new Error(`helper ${cmd}: no answer within ${CALL_TIMEOUT_MS} ms`));
+      }, CALL_TIMEOUT_MS);
+      pending.set(id, {
+        resolve: (value) => {
+          clearTimeout(timer);
+          resolve(value);
+        },
+        reject: (error) => {
+          clearTimeout(timer);
+          reject(error);
+        },
+        cmd,
+      });
       child.stdin.write(`${JSON.stringify({ id, cmd, ...args })}\n`);
     });
   await whenReady;
@@ -79,14 +95,27 @@ export async function windowsPlatform() {
     steam: () => call('steam'),
     desk: () => call('desk'),
     moveCursor: (x, y) => call('cursor', { x, y }),
-    /** Start `argv` in a new job with the profile's caps; `{ pid, startedAtMs }`. */
-    start: ({ argv, cwd, env = {}, profile }) =>
-      call('start', {
+    /**
+     * Start `argv` in a new job with the profile's caps; `{ pid, startedAtMs, capsApplied }`,
+     * `capsApplied` saying whether the job, read back, holds exactly the caps asked for.
+     */
+    start: async ({ argv, cwd, env = {}, profile }) => {
+      const caps = jobCaps(profile, machine.logicalProcessors);
+      const started = await call('start', {
         commandLine: argv.map(quoteArg).join(' '),
         cwd,
         env,
-        ...jobCaps(profile, machine.logicalProcessors),
-      }),
+        ...caps,
+      });
+      return {
+        pid: started.pid,
+        startedAtMs: started.startedAtMs,
+        capsApplied:
+          started.affinity === caps.affinity &&
+          started.cpuRate === caps.cpuRate &&
+          started.memoryBytes === caps.memoryBytes,
+      };
+    },
     /** CPU time and peak memory of the tree from the job, and each live process's memory. */
     sample: async () => {
       const raw = await call('sample');
@@ -100,6 +129,7 @@ export async function windowsPlatform() {
         memoryBytes: raw.privateWorkingSet,
         workingSetBytes: raw.workingSet,
         commitBytes: raw.privateBytes,
+        memoryUnread: raw.memoryUnread,
         processes: (raw.processes ?? []).map((row) => ({
           pid: row.pid,
           name: row.name,
@@ -113,9 +143,13 @@ export async function windowsPlatform() {
     windows: async () => (await call('windows')).windows ?? [],
     modules: async () => (await call('modules')).processes ?? [],
     focus: async (handle) => (await call('focus', { handle })).inFront,
+    /** Shift+Tab to the window in front; how many of its four events were sent (0 when the
+     *  window in front is not the app's). */
     shiftTab: async () => (await call('shiftTab')).accepted,
-    click: (x, y) => call('click', { x, y }),
-    capture: (handle, file) => call('capture', { handle, file }),
+    /** A click at a screen point; how many of its two events were sent (0 as above). */
+    click: async (x, y) => (await call('click', { x, y })).accepted,
+    /** The window as the desktop shows it; `client` keeps its client area alone, unscaled. */
+    capture: (handle, file, { client = false } = {}) => call('capture', { handle, file, client }),
     difference: async (a, b) => (await call('diff', { a, b })).difference,
     closeWindow: (handle) => call('close', { handle }),
     /** End every process still in the job. */

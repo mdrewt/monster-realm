@@ -3,6 +3,7 @@
 // Electron and in WebView2 alike, so one driver reads both Windows apps the same way.
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const SEND_TIMEOUT_MS = 30_000;
 
 /** One protocol connection: `send` answers with the method's result or rejects with its error. */
 export class CdpSession {
@@ -40,7 +41,22 @@ export class CdpSession {
   send(method, params = {}) {
     return new Promise((resolve, reject) => {
       const id = this.#nextId++;
-      this.#pending.set(id, { resolve, reject, method });
+      // A page that hangs never answers: the wait ends, and the start is recorded as failed.
+      const timer = setTimeout(() => {
+        this.#pending.delete(id);
+        reject(new Error(`${method}: no answer within ${SEND_TIMEOUT_MS} ms`));
+      }, SEND_TIMEOUT_MS);
+      this.#pending.set(id, {
+        resolve: (value) => {
+          clearTimeout(timer);
+          resolve(value);
+        },
+        reject: (error) => {
+          clearTimeout(timer);
+          reject(error);
+        },
+        method,
+      });
       this.#socket.send(JSON.stringify({ id, method, params }));
     });
   }

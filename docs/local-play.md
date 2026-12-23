@@ -637,29 +637,69 @@ were built on (operator, monster-realm#1063: CPU, memory, framerate and file siz
 feasible; playable on Linux, macOS and Windows). The measuring kit is `scripts/shell-compare`; its
 method, the machine and every run are in section 7 ("The two apps compared").
 
-**How the choice is scored.** A judge scores three alternatives from this part's figures, 1 (poor)
-to 5 (excellent) per criterion: Electron on every system (what the decision log holds), Tauri on
-every system, and Tauri on Windows with Electron on Linux and macOS. The criteria, their weights
-(in brackets) and the tie-break were fixed before the comparison's runs were made:
+**How the choice is scored.** Three designs are scored, each criterion 1 (poor) to 5 (excellent):
+Electron on every system (what the decision log held when the runs were made), Tauri on every
+system, and Tauri on Windows with Electron on Linux and macOS. The criteria, their weights (in
+brackets), the rule that turns a figure into a score and the tie-break were fixed before any
+counted run was made; the sizes and one uncounted start of the Tauri app on Windows had been read
+by then. A fourth design, Tauri carrying a fixed version of the WebView2 runtime in its own files,
+is not scored: it pays Electron's download for a browser of its own and keeps every other cost of
+the Tauri app.
 
-1. Frame time under the low-end profile: median, 95th percentile and frames longer than 33.3 ms (3).
-2. CPU under the low-end profile (3).
-3. Memory under the low-end profile (3).
-4. Download and installed size (3).
-5. Start to first frame under the low-end profile (2).
-6. The same four measures with no cap (1).
-7. What works under Steam: the client's flows, the overlay (it opens, takes input and closes, and
-   what the page is told), and the auth ticket and Steam Input in each app's binding (3).
-8. Visuals: the same frames under each app (1).
-9. The graphics backend: Vulkan where it is feasible, Direct3D otherwise (1).
-10. Playable on Linux and macOS: what was measured there, the engine each system gives the page,
-    and what the test suites run (3).
-11. What the choice costs the work still to build and keep: the bundled server's child process,
-    the sign-in hand-off, the Steamworks work, and a second app kept alive (2).
+Criteria 1 to 6 are a figure's. `scripts/shell-compare/score.mjs` scores them from the Windows
+rows and sizes with no reading in between: Windows is the one system measured on a GPU, and the
+Linux rows are stated and not scored. Each figure is the median over an app's counted runs with
+its default arguments. The app with the lower figure scores 5, and the other by how far above it
+stands: 5 within a tenth, 4 within half as much again, 3 within twice, 2 within four times, 1
+beyond that or with no figure.
 
-The weights sum to 25, so the most an alternative can score is 125. A tie goes to the higher sum
-over criteria 1 to 5, the less powerful machine's, and then to the smaller download. Something
-this part records as not measured is scored as unknown, against the alternative that depends on it.
+1. Frame time under the low-end profile: the 95th percentile (3).
+2. CPU under the low-end profile: the whole process tree, as a percentage of one processor (3).
+   Two apps that both sit at the cap tie here, and their frame times carry the difference.
+3. Memory under the low-end profile: the process tree's private working set (3).
+4. Download: the app's files as one zstd-19 stream (3). The installed size, and the engine a
+   system supplies, are stated beside it and weigh under criterion 12.
+5. Start to first frame under the low-end profile, on a start after the first (2).
+6. The four figures of 1, 2, 3 and 5 with no cap: the mean of their four scores, to the nearest
+   whole number (1).
+
+Criteria 7 to 12 are a reading's. A judge scores them from this part, given without the choice,
+by these anchors; a score between two anchors is the judge's to give with its reason.
+
+7. What works under Steam on Windows (3). 5: every counted start joined, walked and opened and
+   closed the menu; the overlay opened over the game, took input, closed and left the game
+   drawing; and the app's binding gave a session ticket and a Web API ticket and started Steam
+   Input. 3: one of those holds only through something the app must keep that the other app
+   does not need (a surface of its own, a switch that turns a drawing path off). 1: the overlay,
+   or a ticket, does not work.
+8. Visuals (1). 5: the same canvas size and pixel ratio, and screen captures of the still scene
+   that show the same picture (where the two captures are one size, a mean difference of at most
+   3 of 255 a colour channel; read by eye otherwise, and said so). 3: a difference a player would
+   notice that leaves the game whole (blur, scaling, colour). 1: drawing missing or wrong.
+9. The graphics backend on Windows (1). 5: the page draws through Vulkan as the app ships, with
+   everything in 7 holding. 4: through Vulkan under a switch, measured, with everything in 7
+   holding. 3: through Direct3D on the GPU, Vulkan not reached or breaking something in 7. 1:
+   drawn in software.
+10. Playable on Linux and macOS (3). From 5, one point is lost for each of these that holds, down
+    to 1: the design's macOS app was never built or started; its app has no Steam binding on Linux
+    or macOS; the engine it gives the page on Linux was never measured drawing on a GPU; its
+    suite does not run on one of the three systems.
+11. What the choice costs the work still to build and keep (2). 5: no slice of the spec changes.
+    4: slices change in wording alone (paths, names). 3: one to three slices change what they
+    build, within their size. 2: more than three do, or one must be specified again. 1: work of
+    unknown feasibility is added. One point less, down to 1, for a design that keeps two apps
+    built, tested and packaged.
+12. The engine the page runs on (2). 5: one engine, shipped in the game's own files, the same
+    version on every system and the one the suites ran. 3: on one system or more the system's
+    own engine, which the system updates under the game, with the suites run on that engine. 2:
+    engines of two families (Chromium and WebKit) across the systems. 1: an engine the suites
+    never ran on.
+
+The split design takes the Tauri app's scores for criteria 1 to 9, which are Windows', and its
+own for 10 to 12. The weights sum to 27, so the most a design can score is 135. A tie goes to the
+higher sum over criteria 1 to 5, the less powerful machine's, and then to the smaller download.
+Where the evidence for a judged criterion is not measured for a design, the design scores the
+lowest anchor that evidence does not exclude.
 
 ## 3. Sign-in
 

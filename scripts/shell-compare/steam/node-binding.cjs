@@ -34,6 +34,8 @@ async function main() {
     client.input.init();
     return true;
   });
+  // Steam lists controllers some frames after Steam Input starts: both probes read two seconds on.
+  await new Promise((resolve) => setTimeout(resolve, 2000));
   result.controllers = await attempt(async () => client.input.getControllers().length);
   console.log(JSON.stringify(result));
 }

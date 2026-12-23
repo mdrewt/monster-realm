@@ -63,6 +63,8 @@ const { values: options } = parseArgs({
     overlay: { type: 'boolean', default: false },
     'stored-address': { type: 'boolean', default: false },
     label: { type: 'string' },
+    variant: { type: 'string', default: 'default' },
+    purpose: { type: 'string', default: 'run' },
     out: { type: 'string' },
     shots: { type: 'string' },
   },
@@ -85,6 +87,10 @@ const row = {
   shell: options.shell,
   platform: platform.name,
   profile: profile.name,
+  // The name of the browser-argument set, and what the start is for: `run` (a counted run),
+  // `first` (a first start on an empty profile directory), `warmup` or `probe`.
+  variant: options.variant,
+  purpose: options.purpose,
   browserArgs: options['browser-arg'],
   storedAddress: options['stored-address'],
   machine: platform.machine,
@@ -105,8 +111,11 @@ async function requireFreeDesk() {
 }
 
 try {
-  const desk = await requireFreeDesk();
-  if (platform.steam !== undefined) row.steam = await platform.steam();
+  await requireFreeDesk();
+  if (platform.steam !== undefined) {
+    row.steam = await platform.steam();
+    row.steamSignedIn = row.steam.signedIn === true;
+  }
   mkdirSync(options['data-dir'], { recursive: true });
 
   // The debugging port is a measurement's: Electron takes it as a switch, WebView2 from the
@@ -116,6 +125,20 @@ try {
   const charactersBefore = (
     await sqlRows(options.server, options.database, 'SELECT * FROM character')
   ).length;
+  // The player this start reads on the server must be its own: nobody is online before it.
+  const onlinePlayers = async () =>
+    (await sqlRows(options.server, options.database, 'SELECT * FROM player')).filter(
+      (player) => player[3] === true,
+    );
+  if ((await onlinePlayers()).length > 0) throw new Error('a player is online before the start');
+  if (!webkit) {
+    // An app left from an earlier start would answer on the port in place of this one.
+    const taken = await fetch(`http://127.0.0.1:${port}/json/version`).then(
+      () => true,
+      () => false,
+    );
+    if (taken) throw new Error(`the debugging port ${port} already answers`);
+  }
   let started;
   if (webkit) {
     const { webDriver } = await import('./webdriver.mjs');
@@ -140,6 +163,7 @@ try {
     driver = cdpDriver(port, origins);
   }
   row.startedAtMs = started.startedAtMs;
+  if (started.capsApplied !== undefined) row.capsApplied = started.capsApplied;
 
   // The launcher: when it first painted, then the address, typed as a player would or taken
   // from the list the launcher keeps.
@@ -182,19 +206,14 @@ try {
   );
   row.joinToGamePaintMs = gamePaintAt - joinAt;
   await until(
-    async () =>
-      (await sqlRows(options.server, options.database, 'SELECT * FROM player')).some(
-        (player) => player[3] === true,
-      ),
+    async () => (await onlinePlayers()).length > 0,
     30_000,
     'the server holds the player',
   );
   row.joinToPlayerRowMs = Date.now() - joinAt;
   // Which player the server holds: the last eight hex digits of its identity, enough to see
   // that a later start on the same profile directory is the same player.
-  const online = (await sqlRows(options.server, options.database, 'SELECT * FROM player')).filter(
-    (player) => player[3] === true,
-  );
+  const online = await onlinePlayers();
   row.playersOnline = online.length;
   row.identity = String(online[0]?.[0]?.[0] ?? '').slice(-8);
   const ownEntity = online[0]?.[1];
@@ -240,6 +259,11 @@ try {
   if (options.shots !== undefined) {
     mkdirSync(options.shots, { recursive: true });
     writeFileSync(shot('still'), await game.screenshot());
+    // What the screen shows of the game where the window is, pixel for pixel: the picture the
+    // visual check compares between the apps.
+    if (row.windowInFront === true) {
+      await platform.capture(row.gameWindowHandle, shot('screen'), { client: true });
+    }
   }
   const deskAtWindowStart = platform.desk === undefined ? undefined : await platform.desk();
 
@@ -251,6 +275,7 @@ try {
   await game.evaluate(RESET_FRAMES);
   const threadBefore = await game.threadSeconds();
   const first = await platform.sample();
+  if (first.capsApplied !== undefined) row.capsApplied = first.capsApplied;
   const memory = [first];
   // The player's own tile as the server held it at the window's ends and at each memory reading:
   // a walk shows as more than one.
@@ -281,6 +306,9 @@ try {
   row.windowSeconds = wallMs / 1000;
   row.frames = frameSummary(intervals);
   row.cpuPercentOfOneProcessor = cpuPercent(last.cpuMs - first.cpuMs, wallMs);
+  row.cpuMsPerFrame = (last.cpuMs - first.cpuMs) / row.frames.frames;
+  row.memoryUnread = memory.reduce((sum, sample) => sum + (sample.memoryUnread ?? 0), 0);
+  row.visibleAtWindowEnd = (await game.evaluate('document.visibilityState')) === 'visible';
   row.cpuMsStartToWindowEnd = last.cpuMs;
   row.memoryBytes = median(memory.map((sample) => sample.memoryBytes));
   row.workingSetBytes = median(memory.map((sample) => sample.workingSetBytes));
@@ -310,69 +338,88 @@ try {
   }
   if (options.shots !== undefined) writeFileSync(shot('walked'), await game.screenshot());
 
-  // The client's own flows a key reaches: the menu opens on Escape and closes on Escape.
-  const menuShown = `(() => { const m = document.getElementById('menu-overlay'); return m !== null && getComputedStyle(m).display !== 'none'; })()`;
-  const press = async (key) => {
-    await game.keyDown(key);
-    await game.keyUp(key);
-    await sleep(400);
-  };
-  row.menuShownBefore = await game.evaluate(menuShown);
-  await press('Escape');
-  row.menuOpensOnEscape = await game.evaluate(menuShown);
-  await press('Escape');
-  row.menuClosesOnEscape = !(await game.evaluate(menuShown));
+  // What follows reads the app's flows. A failure in it is the flow's, written beside the
+  // figures above, which stand.
+  try {
+    // The client's own flows a key reaches: the menu opens on Escape and closes on Escape.
+    const menuShown = `(() => { const m = document.getElementById('menu-overlay'); return m !== null && getComputedStyle(m).display !== 'none'; })()`;
+    const press = async (key) => {
+      await game.keyDown(key);
+      await game.keyUp(key);
+      await sleep(400);
+    };
+    row.menuShownBefore = await game.evaluate(menuShown);
+    await press('Escape');
+    row.menuOpensOnEscape = await game.evaluate(menuShown);
+    await press('Escape');
+    row.menuClosesOnEscape = !(await game.evaluate(menuShown));
 
-  // The Steam overlay, as a player opens it: Shift+Tab, a capture of the screen, Shift+Tab.
-  if (options.overlay) {
-    if (
-      platform.shiftTab === undefined ||
-      row.gameWindowHandle === undefined ||
-      options.shots === undefined
-    ) {
-      throw new Error('--overlay needs Windows, a game window and --shots');
+    // The Steam overlay, as a player opens it: Shift+Tab, a capture of the screen, Shift+Tab.
+    // The helper sends a key or a click only while the window in front is the app's.
+    if (options.overlay) {
+      if (
+        platform.shiftTab === undefined ||
+        row.gameWindowHandle === undefined ||
+        options.shots === undefined
+      ) {
+        throw new Error('--overlay needs Windows, a game window and --shots');
+      }
+      const rect = (await platform.windows())
+        .find((w) => w.handle === row.gameWindowHandle)
+        .rect.split(',')
+        .map(Number);
+      const cursorBefore = (await platform.desk()).cursor;
+      const clickAt = [rect[0] + Math.round(rect[2] / 2), rect[1] + Math.round(rect[3] / 2)];
+      row.windowInFront = await platform.focus(row.gameWindowHandle);
+      row.overlayClickAccepted = row.windowInFront ? await platform.click(...clickAt) : 0;
+      if (row.overlayClickAccepted !== 2) throw new Error('the game window is not in front');
+      await sleep(600);
+      await platform.capture(row.gameWindowHandle, shot('a'));
+      await game.evaluate(RESET_FRAMES);
+      row.overlayKeysAccepted = await platform.shiftTab();
+      await sleep(4000);
+      await platform.capture(row.gameWindowHandle, shot('b'));
+      row.overlayFramesWhileOpen = (await game.evaluate(READ_FRAMES)).length;
+      row.overlayOpened = await platform.difference(shot('a'), shot('b'));
+      row.overlayForegroundClass = (await platform.desk()).foregroundClass;
+      row.overlayCloseKeysAccepted = await platform.shiftTab();
+      await sleep(2000);
+      await platform.capture(row.gameWindowHandle, shot('c'));
+      row.overlayClosed = await platform.difference(shot('a'), shot('c'));
+      row.steamAfter = await platform.steam();
+      // The cursor goes back where it was only if it still is where the click left it: a person
+      // who has moved it since keeps it.
+      if ((await platform.desk()).cursor === clickAt.join(',')) {
+        await platform.moveCursor(...cursorBefore.split(',').map(Number));
+      }
     }
-    const rect = (await platform.windows())
-      .find((w) => w.handle === row.gameWindowHandle)
-      .rect.split(',')
-      .map(Number);
-    row.windowInFront = await platform.focus(row.gameWindowHandle);
-    await platform.click(rect[0] + Math.round(rect[2] / 2), rect[1] + Math.round(rect[3] / 2));
-    await sleep(600);
-    await platform.capture(row.gameWindowHandle, shot('a'));
-    await game.evaluate(RESET_FRAMES);
-    row.overlayKeysAccepted = await platform.shiftTab();
-    await sleep(4000);
-    await platform.capture(row.gameWindowHandle, shot('b'));
-    row.overlayFramesWhileOpen = (await game.evaluate(READ_FRAMES)).length;
-    row.overlayOpened = await platform.difference(shot('a'), shot('b'));
-    row.overlayForegroundClass = (await platform.desk()).foregroundClass;
-    await platform.shiftTab();
-    await sleep(2000);
-    await platform.capture(row.gameWindowHandle, shot('c'));
-    row.overlayClosed = await platform.difference(shot('a'), shot('c'));
-    row.steamAfter = await platform.steam();
+
+    // Ask each window to close as its title bar would, and see whether the app ends by itself
+    // within ten seconds.
+    if (platform.closeWindow !== undefined) {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const open = (await platform.windows()).filter(
+          (window) => window.visible && window.title === 'Monster Realm',
+        );
+        if (open.length === 0) break;
+        for (const window of open) await platform.closeWindow(window.handle);
+        await sleep(1500);
+      }
+      row.exitedByItself = false;
+      for (const deadline = Date.now() + 10_000; Date.now() < deadline; await sleep(250)) {
+        if ((await platform.sample()).processes.length === 0) {
+          row.exitedByItself = true;
+          break;
+        }
+      }
+    }
+  } catch (error) {
+    row.flowError = String(error?.message ?? error);
   }
   delete row.gameWindowHandle;
-
-  // Ask each window to close as its title bar would, and see whether the app ends by itself.
-  if (platform.closeWindow !== undefined) {
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const open = (await platform.windows()).filter(
-        (window) => window.visible && window.title === 'Monster Realm',
-      );
-      if (open.length === 0) break;
-      for (const window of open) await platform.closeWindow(window.handle);
-      await sleep(1500);
-    }
-    row.exitedByItself = (await platform.sample()).processes.length === 0;
-    if (desk !== undefined) {
-      const [x, y] = desk.cursor.split(',').map(Number);
-      await platform.moveCursor(x, y);
-    }
-  }
 } catch (error) {
   row.error = String(error?.message ?? error);
+  delete row.gameWindowHandle;
 } finally {
   await driver?.close().catch(() => undefined);
   await platform.end().catch(() => undefined);
