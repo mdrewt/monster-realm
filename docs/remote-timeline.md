@@ -4410,8 +4410,9 @@ replay's scores".
     360 walks of the `door:*` and `encounter:*` rows, where that night has
     none; and on the uneven links in 44 of
     480 walks of those rows, where it has 22. The replay
-    draws more placed steps on the walk with a turn than either night recorded and rebuilds
-    neither the door nor the encounter rows, so nothing here gives either rise to the buffer.
+    draws more placed steps on the walk with a turn than either night recorded (and more at
+    80 ms than at 20 ms on both nights' walks) and rebuilds neither the door nor the encounter
+    rows, so nothing here gives either rise to the buffer.
   - A remote's first pixel is 58.1 to 60.5 ms later a pool of links and rate; on the
     local link the press's is 56.3 and 60.9 ms later at 60 and 30 Hz.
   - After the last release B comes to rest 39.1 to 82.2 ms later on the press and the walk with
@@ -4667,11 +4668,14 @@ with a stand over 450 ms:
   differs from the confirmation night's by under 20 ms in every cell; the intervals clear of
   zero are the local link's (1.9 ms shorter at 60 Hz and 17.3 ms longer at 30 Hz) and those of
   100 and 150 ms at 30 Hz (7.5 ms and 14.8 ms shorter).
-- The replay attributes none of the placed steps: on 20 to 140 ms it draws a placed
-  step, at each night's own value, in more walks than the night recorded
-  (21 and 25 of the confirmation night's walks at 60 and 30 Hz where that night
-  recorded 1 and 1, and 30 and 41 of this night's where it recorded
-  16 and 27).
+- **The replay does not reproduce the placed steps.** On 20 to 140 ms it draws a placed step,
+  at each night's own value, in more walks than the night recorded (21 and 25 of
+  the confirmation night's walks at 60 and 30 Hz where that night recorded
+  1 and 1, and 30 and 41 of this night's where it recorded
+  16 and 27). At the other value it draws one in 31 and 38 of the
+  confirmation night's walks and in 17 and 21 of this night's: more at
+  80 ms than at 20 ms on both nights' walks, in a count the replay does not hold to either
+  night's record, so it attributes none of the recorded placed steps.
 
 Placed steps on the door and encounter rows, the kinds of a row pooled:
 
