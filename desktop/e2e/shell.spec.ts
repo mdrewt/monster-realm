@@ -1037,6 +1037,26 @@ test('[lpw-45.2] the game page reaches no Tauri command, event or plugin but the
         'game invoke: every call is refused by the access check',
       ).toEqual(allRejected(calls));
 
+      // open_overlay is the game page's one granted command: with Steam absent it answers false.
+      expect(
+        await game.evaluate<unknown>(`(async () => {
+          const invoke = (cmd) => Promise.race([
+            Promise.resolve()
+              .then(() => globalThis.__TAURI_INTERNALS__.invoke(cmd))
+              .then((value) => value, (error) => 'rejected: ' + String(error)),
+            new Promise((done) => { setTimeout(() => done('pending'), ${SETTLE_MS}); }),
+          ]);
+          const once = await invoke('open_overlay');
+          const thrice = await Promise.all([
+            invoke('open_overlay'),
+            invoke('open_overlay'),
+            invoke('open_overlay'),
+          ]);
+          return { once, thrice };
+        })()`),
+        'game invoke: open_overlay passes the access check and answers false without Steam',
+      ).toEqual({ once: false, thrice: [false, false, false] });
+
       await holdFor(HOLD_MS, async (read) => {
         expect(await app.count('game'), `game invoke: read ${read + 1}, one game window`).toBe(1);
         expect(await app.count('launcher'), `game invoke: read ${read + 1}, no launcher`).toBe(0);
@@ -1062,6 +1082,7 @@ test('[lpw-45.2] the launcher page reaches no Tauri command, event or plugin but
     ...UNGRANTED_ANYWHERE,
     open_external: { url: OWNERSHIP_STORE_URL },
     save_file: { file: { name: 'x.json', mimeType: 'application/json', text: '{}' } },
+    open_overlay: {},
   };
   try {
     await withApp(dir, async (app) => {
@@ -1089,4 +1110,50 @@ test('[lpw-45.2] the launcher page reaches no Tauri command, event or plugin but
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+/** Dispatch a Shift+Tab keydown on the page's body, with a bubble listener on `window` counting it
+ *  and, when `prevent`, a capture listener of the page's own calling `preventDefault()` first.
+ *  Answers how many Shift+Tab presses the listener saw and what `dispatchEvent` returned. */
+function shiftTab(win: ShellWindow, prevent: boolean) {
+  return win.evaluate<{ received: number; notPrevented: boolean }>(`(() => {
+    let received = 0;
+    const count = (e) => { if (e.key === 'Tab' && e.shiftKey) received += 1; };
+    const block = (e) => { e.preventDefault(); };
+    window.addEventListener('keydown', count);
+    if (${JSON.stringify(prevent)}) window.addEventListener('keydown', block, true);
+    try {
+      const notPrevented = document.body.dispatchEvent(new KeyboardEvent('keydown', {
+        key: 'Tab', code: 'Tab', shiftKey: true, bubbles: true, cancelable: true,
+      }));
+      return { received, notPrevented };
+    } finally {
+      window.removeEventListener('keydown', count);
+      window.removeEventListener('keydown', block, true);
+    }
+  })()`);
+}
+
+test('[lpw-45.1] with Steam absent, Shift+Tab in the game page keeps its default', async () => {
+  test.setTimeout(60_000);
+  const before = playerIdentities('shift tab: players before');
+  const dir = freshUserDataDir();
+  try {
+    await withApp(dir, async (app) => {
+      const game = await openWorld(app, 'shift tab');
+      await joinedIdentity(before, 'shift tab');
+      expect(
+        await shiftTab(game, false),
+        'shift tab: the press reaches the page and nothing prevents its default',
+      ).toEqual({ received: 1, notPrevented: true });
+      // Positive control: a listener that does prevent the default shows as false.
+      expect(
+        await shiftTab(game, true),
+        "shift tab: the page's own preventDefault shows in dispatchEvent",
+      ).toEqual({ received: 1, notPrevented: false });
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  await expectNoPlayerLeft(before, 'shift tab');
 });

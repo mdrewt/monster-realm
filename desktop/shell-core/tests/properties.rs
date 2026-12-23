@@ -7,6 +7,7 @@ use shell_core::{
     content_security_policy, content_type, private_document, saved_file_refusal, served_file,
     world_origin, SAVED_FILE_MAX_BYTES,
 };
+use shell_core::{overlay_open_allowed, steam_app_id, OPEN_OVERLAY_GAP_MS};
 
 /// The private document, read strictly: an unknown or doubled key fails to parse.
 #[derive(Debug, Deserialize)]
@@ -376,5 +377,82 @@ proptest! {
         let (status, file) = status_and_file(&path, &names, None);
         prop_assert_eq!(status, 404, "path {:?}", path);
         prop_assert_eq!(file, None, "path {:?}", path);
+    }
+}
+
+/// Times since the last overlay request: none, around the gap, or anything.
+fn since_last() -> impl Strategy<Value = Option<u64>> {
+    prop_oneof![
+        Just(None),
+        (0u64..2 * OPEN_OVERLAY_GAP_MS).prop_map(Some),
+        any::<u64>().prop_map(Some),
+    ]
+}
+
+/// Characters `str::trim` removes, ASCII and not.
+const TRIMMED: &[char] = &[' ', '\t', '\n', '\r', '\u{a0}', '\u{2003}', '\u{3000}'];
+
+fn trimmed_run() -> impl Strategy<Value = String> {
+    prop::collection::vec(prop::sample::select(TRIMMED), 0..4)
+        .prop_map(|cs| cs.into_iter().collect())
+}
+
+proptest! {
+    /// Without Steam no request is passed on, whatever the overlay and the time.
+    #[test]
+    fn lpw_45_1_overlay_open_never_without_steam(overlay_open in any::<bool>(), since in since_last()) {
+        prop_assert!(!overlay_open_allowed(false, overlay_open, since), "open {} since {:?}", overlay_open, since);
+    }
+
+    /// While the overlay is open no request is passed on, whatever Steam and the time.
+    #[test]
+    fn lpw_45_1_overlay_open_never_while_open(steam in any::<bool>(), since in since_last()) {
+        prop_assert!(!overlay_open_allowed(steam, true, since), "steam {} since {:?}", steam, since);
+    }
+
+    /// With Steam and the overlay closed a request is passed on exactly when none came within the gap.
+    #[test]
+    fn lpw_45_1_overlay_open_with_steam_follows_the_gap(since in since_last()) {
+        prop_assert_eq!(
+            overlay_open_allowed(true, false, since),
+            since.is_none_or(|ms| ms >= OPEN_OVERLAY_GAP_MS),
+            "since {:?}", since
+        );
+    }
+
+    /// Any id from 1 to u32::MAX, in decimal with trimmed whitespace around it, reads back.
+    #[test]
+    fn lpw_45_1_steam_app_id_reads_any_id(id in 1u32..=u32::MAX, before in trimmed_run(), after in trimmed_run()) {
+        let text = format!("{before}{id}{after}");
+        prop_assert_eq!(steam_app_id(&text), Some(id), "text {:?}", text);
+    }
+
+    /// A character that is neither an ASCII digit nor whitespace makes any text no id.
+    #[test]
+    fn lpw_45_1_steam_app_id_refuses_a_foreign_character(
+        before in prop_oneof![any::<String>(), "[0-9]{0,6}"],
+        bad in any::<char>().prop_filter("neither a digit nor whitespace", |c| !c.is_ascii_digit() && !c.is_whitespace()),
+        after in prop_oneof![any::<String>(), "[0-9]{0,6}"],
+    ) {
+        let text = format!("{before}{bad}{after}");
+        prop_assert_eq!(steam_app_id(&text), None, "text {:?}", text);
+    }
+
+    /// More than ten digits is never an id, even when the value would fit.
+    #[test]
+    fn lpw_45_1_steam_app_id_refuses_more_than_ten_digits(digits in "[0-9]{11,30}") {
+        prop_assert_eq!(steam_app_id(&digits), None, "text {:?}", digits);
+    }
+
+    /// For any text it answers without panicking, and an id is always the trimmed 1 to 10 digits' value.
+    #[test]
+    fn lpw_45_1_steam_app_id_answers_any_text(text in prop_oneof![any::<String>(), r"\s{0,2}[0-9]{0,12}\s{0,2}"]) {
+        if let Some(id) = steam_app_id(&text) {
+            let digits = text.trim();
+            prop_assert!(id >= 1, "text {:?} gave {}", text, id);
+            prop_assert!((1..=10).contains(&digits.len()), "text {:?} gave {}", text, id);
+            prop_assert!(digits.bytes().all(|b| b.is_ascii_digit()), "text {:?} gave {}", text, id);
+            prop_assert_eq!(digits.parse::<u64>().ok(), Some(u64::from(id)), "text {:?}", text);
+        }
     }
 }

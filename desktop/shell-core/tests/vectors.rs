@@ -1,7 +1,7 @@
 //! The shared vector files (../vectors), run against the native crate. The electron package runs
 //! the files of the functions the wasm build exports against that build
-//! (desktop/electron/src/core.test.ts); answer_request, bundle_file, document_script and
-//! external_open are run here only.
+//! (desktop/electron/src/core.test.ts); answer_request, bundle_file, document_script,
+//! external_open, overlay_open and steam_app_id are run here only.
 
 use serde_json::Value;
 use shell_core::{
@@ -12,6 +12,7 @@ use shell_core::{
     content_security_policy, content_type, external_allowed, launcher_policy, permissions_policy,
     private_document, saved_file_refusal, served_file, world_origin,
 };
+use shell_core::{overlay_open_allowed, steam_app_id, OPEN_OVERLAY_GAP_MS};
 
 /// Runs every case of a vector file and fails once, listing every failing case by name.
 fn check_all(text: &str, run: impl Fn(&Value) -> Result<(), String>) {
@@ -308,4 +309,57 @@ fn lpw_45_1_bundle_file_vectors() {
             bundle_file_refusal(text(case, "file")?).map(|r| r.reason()),
         )
     });
+}
+
+fn flag(case: &Value, key: &str) -> Result<bool, String> {
+    case[key]
+        .as_bool()
+        .ok_or_else(|| format!("the case has no boolean field {key}"))
+}
+
+/// A relayed Shift+Tab reaches Steam only with Steam there, the overlay closed and no request in the last second.
+#[test]
+fn lpw_45_1_overlay_open_vectors() {
+    check_all(include_str!("../vectors/overlay_open.json"), |case| {
+        let since_last_ms = match &case["since_last_ms"] {
+            Value::Null => None,
+            other => Some(
+                other
+                    .as_u64()
+                    .ok_or_else(|| format!("malformed since_last_ms {other}"))?,
+            ),
+        };
+        let expected = case["expect"].as_bool().ok_or("malformed expect")?;
+        compare(
+            expected,
+            overlay_open_allowed(
+                flag(case, "steam")?,
+                flag(case, "overlay_open")?,
+                since_last_ms,
+            ),
+        )
+    });
+}
+
+/// The app id is the trimmed text when it is 1 to 10 ASCII digits worth 1 to u32::MAX, else none.
+#[test]
+fn lpw_45_1_steam_app_id_vectors() {
+    check_all(include_str!("../vectors/steam_app_id.json"), |case| {
+        let expected = match &case["expect"] {
+            Value::Null => None,
+            other => Some(
+                other
+                    .as_u64()
+                    .and_then(|n| u32::try_from(n).ok())
+                    .ok_or_else(|| format!("malformed expect {other}"))?,
+            ),
+        };
+        compare(expected, steam_app_id(text(case, "text")?))
+    });
+}
+
+/// The gap between two overlay requests passed on to Steam is one second.
+#[test]
+fn lpw_45_1_open_overlay_gap_is_one_second() {
+    assert_eq!(OPEN_OVERLAY_GAP_MS, 1000);
 }

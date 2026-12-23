@@ -1,13 +1,18 @@
 //! The Tauri app's own rules: which address is a window's own page, the world a typed address
-//! opens, and the profile directory a start names.
+//! opens, the profile directory a start names, and when a relayed Shift+Tab is passed on to Steam.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
+use std::sync::{Arc, Barrier};
+use std::thread;
+use std::time::Duration;
 
+use monster_realm_desktop::OverlayGate;
 use monster_realm_desktop::{
     is_own_url, page_url, user_data_dir, world_for, APP_HOST, GAME_LABEL, LAUNCHER_LABEL,
 };
 use proptest::prelude::*;
+use shell_core::OPEN_OVERLAY_GAP_MS;
 use shell_core::{
     content_security_policy, document_script, private_document, world_origin, GAME_SCHEME,
     LAUNCHER_SCHEME,
@@ -342,4 +347,112 @@ fn lpw_45_1_user_data_dir_ignores_an_argument_that_is_not_utf8() {
         some_dir("/a")
     );
     assert_eq!(user_data_dir(vec![bad]), None);
+}
+
+/// How long the gap test waits between two polls.
+const POLL: Duration = Duration::from_millis(50);
+/// At most this many polls (five seconds of sleeping) before the gap counts as never ending.
+const MAX_POLLS: u32 = 100;
+
+/// Without Steam no request is passed on, however often it is asked or whatever the overlay does.
+#[test]
+fn lpw_45_1_overlay_gate_without_steam_passes_nothing() {
+    let gate = OverlayGate::new(false);
+    assert!(!gate.ask(), "first ask");
+    assert!(!gate.ask(), "second ask");
+    gate.set_open(false);
+    assert!(!gate.ask(), "ask after the overlay closed");
+}
+
+/// With Steam the first request is passed on and an immediate second falls inside the gap.
+#[test]
+fn lpw_45_1_overlay_gate_passes_the_first_and_refuses_an_immediate_second() {
+    let gate = OverlayGate::new(true);
+    assert!(gate.ask(), "first ask");
+    assert!(!gate.ask(), "immediate second ask");
+}
+
+/// While Steam's overlay is open no request is passed on; once it closes one is.
+#[test]
+fn lpw_45_1_overlay_gate_refuses_while_the_overlay_is_open() {
+    let gate = OverlayGate::new(true);
+    gate.set_open(true);
+    assert!(!gate.ask(), "ask while open");
+    assert!(!gate.ask(), "second ask while open");
+    gate.set_open(false);
+    assert!(gate.ask(), "ask after the overlay closed");
+}
+
+/// A request refused because the overlay is open starts no gap.
+#[test]
+fn lpw_45_1_overlay_gate_refusal_while_open_starts_no_gap() {
+    let gate = OverlayGate::new(true);
+    gate.set_open(true);
+    assert!(!gate.ask(), "ask while open");
+    gate.set_open(false);
+    assert!(gate.ask(), "ask at once after the overlay closed");
+}
+
+/// Half the gap after a passed request the gate still refuses (a sleep is never shorter than asked).
+#[test]
+fn lpw_45_1_overlay_gate_still_refuses_half_a_gap_later() {
+    let gate = OverlayGate::new(true);
+    assert!(gate.ask(), "first ask");
+    thread::sleep(Duration::from_millis(OPEN_OVERLAY_GAP_MS / 2));
+    assert!(!gate.ask(), "ask half a gap later");
+}
+
+/// The gap ends: polled requests are refused at first and one is passed on again later.
+#[test]
+fn lpw_45_1_overlay_gate_passes_again_after_the_gap() {
+    let gate = OverlayGate::new(true);
+    assert!(gate.ask(), "first ask");
+    assert!(!gate.ask(), "the poll right after falls inside the gap");
+    let mut reopened = false;
+    for _ in 0..MAX_POLLS {
+        thread::sleep(POLL);
+        if gate.ask() {
+            reopened = true;
+            break;
+        }
+    }
+    assert!(
+        reopened,
+        "no request was passed on within {MAX_POLLS} polls of {POLL:?}"
+    );
+}
+
+/// Requests from many threads at once pass exactly one on.
+#[test]
+fn lpw_45_1_overlay_gate_passes_one_of_simultaneous_asks() {
+    const THREADS: usize = 8;
+    let gate = Arc::new(OverlayGate::new(true));
+    let start = Arc::new(Barrier::new(THREADS));
+    let askers: Vec<_> = (0..THREADS)
+        .map(|_| {
+            let gate = Arc::clone(&gate);
+            let start = Arc::clone(&start);
+            thread::spawn(move || {
+                start.wait();
+                gate.ask()
+            })
+        })
+        .collect();
+    let passed = askers
+        .into_iter()
+        .map(|asker| asker.join().expect("an asking thread panicked"))
+        .filter(|passed| *passed)
+        .count();
+    assert_eq!(
+        passed, 1,
+        "requests passed on of {THREADS} simultaneous asks"
+    );
+}
+
+fn assert_send_sync<T: Send + Sync>() {}
+
+/// The gate can be shared with Steam's callback thread.
+#[test]
+fn lpw_45_1_overlay_gate_is_send_and_sync() {
+    assert_send_sync::<OverlayGate>();
 }
