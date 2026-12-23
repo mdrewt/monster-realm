@@ -168,7 +168,7 @@ jobs:
       - name: SCA (npm audit, runtime dependencies)
         run: cd desktop && npm audit --omit=dev --audit-level=high
       # What both apps serve. Uploaded before either end-to-end run, for the `tauri-package` job:
-      # the other systems' runners have no pinned wasm-pack to build the client with.
+      # its runners have no pinned wasm-pack to build the client with.
       - run: just desktop-build
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -200,11 +200,12 @@ jobs:
       - run: just desktop-tauri-test
       - run: just desktop-e2e tauri
 
-  # The Tauri app's installable package on each system it ships for: a .deb and an .rpm, an NSIS
-  # installer, a .dmg. Each run installs (Linux, Windows) or mounts (macOS) what it built and
-  # looks for the app's binary there. On Windows it also looks for Steam's library beside the
-  # binary, which does not start without it, and starts the installed app once: the runner has no
-  # Steam client, so that is a start without Steam. The packages are unsigned.
+  # The Tauri app's installable package on Linux and Windows: a .deb and an .rpm, an NSIS
+  # installer. Each run installs what it built and looks for the app's binary there. On Windows it
+  # also looks for Steam's library beside the binary, which does not start without it, and starts
+  # the installed app once: the runner has no Steam client, so that is a start without Steam. The
+  # packages are unsigned. No job builds the macOS package: CI starts no job on a macOS runner
+  # (docs/DECISIONS.md, "The macOS Tauri package is not built in CI").
   tauri-package:
     needs: desktop
     # The bundles are uploaded before the end-to-end runs, so a failure there does not stop the
@@ -213,11 +214,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The macOS leg runs on pull requests only; every other event (a push to master) builds
-        # the Linux and Windows packages. A hosted macOS runner is not always to be had: GitHub
-        # cancels a job no runner took, and that fails the run, with `continue-on-error` too
-        # (docs/DECISIONS.md, "The macOS Tauri package is built on pull requests only").
-        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest","windows-latest","macos-latest"]' || '["ubuntu-latest","windows-latest"]') }}
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     defaults:
       run: { shell: bash }
@@ -270,12 +267,6 @@ jobs:
           } finally {
             if (-not $started.HasExited) { Stop-Process -Id $started.Id -Force -ErrorAction SilentlyContinue }
           }
-      - name: Mount the .dmg
-        if: runner.os == 'macOS'
-        run: |
-          hdiutil attach -nobrowse -mountpoint "$RUNNER_TEMP/mr-dmg" desktop/tauri/src-tauri/target/release/bundle/dmg/*.dmg
-          test -x "$RUNNER_TEMP/mr-dmg/Monster Realm.app/Contents/MacOS/monster-realm-desktop"
-          hdiutil detach "$RUNNER_TEMP/mr-dmg"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: tauri-package-${{ runner.os }}
@@ -283,7 +274,6 @@ jobs:
             desktop/tauri/src-tauri/target/release/bundle/deb/*.deb
             desktop/tauri/src-tauri/target/release/bundle/rpm/*.rpm
             desktop/tauri/src-tauri/target/release/bundle/nsis/*.exe
-            desktop/tauri/src-tauri/target/release/bundle/dmg/*.dmg
           if-no-files-found: error
           retention-days: 14
 
