@@ -3994,26 +3994,26 @@ the CLI's `login --server-issued-login <server>` (CLI 2.16.1), which mints from 
 with no token on argv, because its `--help` does not list it, and an option the CLI does not
 document is not an interface to build on.
 
-## The macOS Tauri package is built on pull requests only; a push to master starts no macOS job
+## The macOS Tauri package is not built in CI
 
-**Decision.** The `tauri-package` job of `ci.yml` builds the Linux and Windows packages on every
-run and the macOS package on a pull request only: its matrix carries `macos-latest` when the event
-is `pull_request`, so a push to master starts no job on a macOS runner. The pull request's
-`tauri-package (macos-latest)` job is where CI builds the macOS package, and nowhere else. The
-operator ruled the macOS job non-blocking on master
-([claude-harness#423](https://github.com/mdrewt/claude-harness/issues/423)).
+**Decision.** No CI job runs on a macOS runner, on a pull request or on a push to master. The
+`tauri-package` job of `ci.yml` builds, installs and uploads the Linux and Windows packages only;
+its matrix is `ubuntu-latest` and `windows-latest` for every event. lpw-45.3 is met for macOS
+through its own clause: the macOS package is recorded as not built in CI, for the reason below.
+The operator ruled this
+([claude-harness#425](https://github.com/mdrewt/claude-harness/issues/425), superseding
+[#423](https://github.com/mdrewt/claude-harness/issues/423)), and macOS returns to CI only by a new
+operator ruling.
 
-**Why.** A GitHub-hosted macOS runner is not always to be had. When none takes a job, GitHub
-cancels it after about 15 minutes in the queue with no step run, and the run concludes `failure`
-(run 51268428597 on master: the macOS job cancelled this way on both attempts, every other job
-green). On master that is a red `CI` run with no code cause, which reads as a broken master until
-someone re-runs it. On a pull request the same cancel fails that pull request's run alone, and
-re-running the job once a runner is free clears it; until then the pull request stays red.
+**Why.** Hosted macOS runner capacity is unreliable. When no GitHub-hosted runner takes a job,
+GitHub cancels it after about 15 minutes in the queue with no step run, and the run concludes
+`failure`. That happened on both attempts of master run 51268428597 and on both attempts of pull
+request #1079's run 51421410337; every other job in those runs was green. A run that fails for
+want of a runner reads as a code fault until someone re-runs it, on master and on a pull request
+alike.
 
-**Rules out.** Job-level `continue-on-error` on the macOS leg: it lets a run pass when a job
-started and failed, and does not cover a job cancelled in the queue (acke/neo4j-cli run
-45623405217 has it set on two macOS jobs that were cancelled this way, and concluded `failure`).
-Adding `macos-latest` to the matrix of a push, for the reason above. Building the macOS package on
-master as well needs a workflow of its own, whose conclusion the `CI` run does not share; none
-exists, and it is a route that would also keep a pull request's `CI` run green while no macOS
-runner is free.
+**Rules out.** Job-level `continue-on-error` on a macOS leg: it lets a run pass when a job started
+and failed, and does not cover a job cancelled in the queue (acke/neo4j-cli run 45623405217 has it
+set on two macOS jobs that were cancelled this way, and concluded `failure`). A macOS leg on pull
+requests only, which still fails a pull request's run while no runner is free. A macOS build in a
+workflow of its own, until a new ruling brings macOS back.
