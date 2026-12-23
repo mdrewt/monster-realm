@@ -1,6 +1,6 @@
 {
   "identifier": "game",
-  "description": "The game window: the shell bridge's two commands, and nothing of Tauri's own.",
+  "description": "The game window: the shell bridge's two commands and the relayed Shift+Tab, and nothing of Tauri's own.",
   "windows": ["game"],
-  "permissions": ["allow-open-external", "allow-save-file"]
+  "permissions": ["allow-open-external", "allow-save-file", "allow-open-overlay"]
 }

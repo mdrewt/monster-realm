@@ -367,6 +367,27 @@ pub fn external_open_allowed(url: &str, since_last_ms: Option<u64>) -> bool {
     external_allowed(url) && since_last_ms.is_none_or(|since| since >= OPEN_EXTERNAL_GAP_MS)
 }
 
+/// How long after the overlay was asked for the next request is ignored, in milliseconds, so a
+/// page that reports Shift+Tab in a loop cannot hold the keyboard.
+pub const OPEN_OVERLAY_GAP_MS: u64 = 1000;
+
+/// Whether a relayed Shift+Tab asks Steam for its overlay: Steam is there (`steam`), the overlay
+/// is not open (`overlay_open`), and none was asked for in the last `OPEN_OVERLAY_GAP_MS`
+/// (`since_last_ms`: the time since the last request that was passed on; `None`: none yet).
+pub fn overlay_open_allowed(steam: bool, overlay_open: bool, since_last_ms: Option<u64>) -> bool {
+    steam && !overlay_open && since_last_ms.is_none_or(|since| since >= OPEN_OVERLAY_GAP_MS)
+}
+
+/// The Steam app id in `text` (the content of `steam_appid.txt`): after `str::trim`, 1 to 10
+/// ASCII digits whose value is at least 1 and at most `u32::MAX`. Anything else is `None`.
+pub fn steam_app_id(text: &str) -> Option<u32> {
+    let digits = text.trim();
+    if digits.is_empty() || digits.len() > 10 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok().filter(|id| *id != 0)
+}
+
 /// The stems Windows reserves for devices, whatever follows the first `.`.
 const DEVICE_STEMS: [&str; 22] = [
     "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",

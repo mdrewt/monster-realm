@@ -3,9 +3,21 @@
 //! a scheme answers, the policy, the document, the bridge's checks) is `shell_core`'s; this crate
 //! calls it and adds none. Pure functions; `main.rs` is the wiring around them.
 
-use std::{ffi::OsString, path::PathBuf};
+use std::{
+    ffi::OsString,
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    thread,
+    time::Duration,
+};
 
-use shell_core::{content_security_policy, document_script, private_document, world_origin};
+use shell_core::{
+    content_security_policy, document_script, overlay_open_allowed, private_document, world_origin,
+    OPEN_OVERLAY_GAP_MS,
+};
 use tauri::Url;
 
 mod commands;
@@ -67,4 +79,62 @@ pub fn user_data_dir<I: IntoIterator<Item = OsString>>(args: I) -> Option<PathBu
             (!path.is_empty()).then(|| PathBuf::from(path))
         })
         .last()
+}
+
+/// A time gap kept without a clock: a thread that sleeps the gap ends it, so the gap is never
+/// shorter than asked and may be a little longer.
+#[derive(Debug, Default)]
+pub struct Gap(Arc<AtomicBool>);
+
+impl Gap {
+    /// The time since the gap started, as a rule is asked it: zero while it runs, `None` after.
+    pub fn since_ms(&self) -> Option<u64> {
+        self.0.load(Ordering::SeqCst).then_some(0)
+    }
+
+    /// Start a gap of `ms` milliseconds. `false`, and nothing changes, while one is running.
+    pub fn start(&self, ms: u64) -> bool {
+        if self.0.swap(true, Ordering::SeqCst) {
+            return false;
+        }
+        let running = Arc::clone(&self.0);
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(ms));
+            running.store(false, Ordering::SeqCst);
+        });
+        true
+    }
+}
+
+/// When a relayed Shift+Tab is passed on to Steam. It holds no Steam handle, so every system
+/// builds it; where the app has no Steam binding it is made with `steam` false.
+#[derive(Debug)]
+pub struct OverlayGate {
+    steam: bool,
+    open: AtomicBool,
+    asked: Gap,
+}
+
+impl OverlayGate {
+    /// `steam`: whether the app initialised Steam.
+    pub fn new(steam: bool) -> Self {
+        Self {
+            steam,
+            open: AtomicBool::new(false),
+            asked: Gap::default(),
+        }
+    }
+
+    /// Steam reported its overlay opened (`true`) or closed (`false`).
+    pub fn set_open(&self, open: bool) {
+        self.open.store(open, Ordering::SeqCst);
+    }
+
+    /// Whether a request is passed on to Steam now, by `overlay_open_allowed`. An answer of
+    /// `true` starts the gap; a refused request neither starts nor lengthens one.
+    pub fn ask(&self) -> bool {
+        let open = self.open.load(Ordering::SeqCst);
+        overlay_open_allowed(self.steam, open, self.asked.since_ms())
+            && self.asked.start(OPEN_OVERLAY_GAP_MS)
+    }
 }

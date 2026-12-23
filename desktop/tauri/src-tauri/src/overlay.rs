@@ -1,0 +1,458 @@
+//! Windows only: the Steamworks binding, and the surface Steam's overlay draws on.
+//!
+//! The page is presented by the webview's own process, which Steam's overlay does not draw in.
+//! The app therefore keeps a transparent window of its own over the game window's client area,
+//! with a Direct3D 11 swap chain it presents every vertical sync, and Steam draws its overlay
+//! there (measured, docs/local-play.md section 2). The surface lets every click and key through
+//! to the page until Steam reports the overlay open, holds the keyboard while it is open, and
+//! gives it back to the game window when it closes.
+
+use std::{
+    ffi::c_void,
+    sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc, Mutex, PoisonError,
+    },
+    thread,
+    time::Duration,
+};
+
+use monster_realm_desktop::OverlayGate;
+use steamworks::{CallbackHandle, Client, GameOverlayActivated};
+use windows::{
+    core::{w, Error, Result, BOOL, PCWSTR},
+    Win32::{
+        Foundation::{
+            COLORREF, E_FAIL, HINSTANCE, HMODULE, HWND, LPARAM, LRESULT, POINT, RECT, S_OK, WPARAM,
+        },
+        Graphics::{
+            Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL},
+            Direct3D11::{
+                D3D11CreateDeviceAndSwapChain, ID3D11Device, ID3D11DeviceContext,
+                ID3D11RenderTargetView, ID3D11Texture2D, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                D3D11_SDK_VERSION,
+            },
+            Dwm::DwmExtendFrameIntoClientArea,
+            Dxgi::{
+                Common::{
+                    DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_UNKNOWN, DXGI_MODE_DESC,
+                    DXGI_SAMPLE_DESC,
+                },
+                IDXGISwapChain, DXGI_PRESENT, DXGI_SWAP_CHAIN_DESC, DXGI_SWAP_CHAIN_FLAG,
+                DXGI_SWAP_EFFECT_DISCARD, DXGI_USAGE_RENDER_TARGET_OUTPUT,
+            },
+            Gdi::ClientToScreen,
+        },
+        System::LibraryLoader::GetModuleHandleW,
+        UI::{
+            Controls::MARGINS,
+            Input::KeyboardAndMouse::SetFocus,
+            WindowsAndMessaging::{
+                CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindow,
+                GetWindowLongPtrW, PostMessageW, RegisterClassW, SetForegroundWindow,
+                SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, GW_OWNER,
+                LWA_ALPHA, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER, WM_APP, WM_CLOSE,
+                WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT, WS_POPUP,
+                WS_VISIBLE,
+            },
+        },
+    },
+};
+
+/// The surface's window class.
+const CLASS: PCWSTR = w!("MonsterRealmOverlaySurface");
+
+/// Posted to the surface when Steam reports its overlay opened (`wparam` 1) or closed (0), so
+/// that the keyboard changes hands on the thread that owns the window.
+const WM_OVERLAY: u32 = WM_APP + 1;
+
+/// The two extended styles that let clicks and keys through the surface to the page.
+const THROUGH: isize = (WS_EX_TRANSPARENT.0 | WS_EX_NOACTIVATE.0) as isize;
+
+/// How long the presenting thread rests when it has nothing to present.
+const REST: Duration = Duration::from_millis(16);
+
+/// Steam under `app_id`, or `None` when its client is not running: the app then runs without
+/// it. Called before the app starts a thread: the binding sets environment variables.
+pub fn connect(app_id: u32) -> Option<Client> {
+    Client::init_app(app_id).ok()
+}
+
+/// The Steam client the app initialised, and the surface over the open game window.
+pub struct Steam {
+    client: Client,
+    gate: Arc<OverlayGate>,
+    surface: Arc<Mutex<Option<Arc<Surface>>>>,
+    /// Dropping it would remove the overlay callback.
+    _overlay: CallbackHandle,
+}
+
+impl Steam {
+    /// Start running Steam's callbacks, and follow its overlay opening and closing.
+    pub fn new(client: Client, gate: Arc<OverlayGate>) -> Self {
+        let surface: Arc<Mutex<Option<Arc<Surface>>>> = Arc::default();
+        let overlay = {
+            let gate = Arc::clone(&gate);
+            let surface = Arc::clone(&surface);
+            client.register_callback(move |event: GameOverlayActivated| {
+                gate.set_open(event.active);
+                if let Some(surface) = lock(&surface).as_ref() {
+                    surface.hand_over(event.active);
+                }
+            })
+        };
+        let pump = client.clone();
+        thread::spawn(move || loop {
+            pump.run_callbacks();
+            thread::sleep(REST);
+        });
+        Self {
+            client,
+            gate,
+            surface,
+            _overlay: overlay,
+        }
+    }
+
+    /// Ask Steam to open its overlay.
+    pub fn open(&self) {
+        self.client.friends().activate_game_overlay("friends");
+    }
+
+    /// Put a surface over the game window `owner` (its handle). Called on the thread that owns
+    /// the window. Without a surface the game runs and the overlay has nowhere to draw.
+    pub fn cover(&self, owner: isize) {
+        match Surface::create(owner) {
+            Ok(surface) => *lock(&self.surface) = Some(surface),
+            Err(error) => eprintln!("the overlay surface was not made: {error}"),
+        }
+    }
+
+    /// The game window moved or changed size: the surface goes with it.
+    pub fn follow(&self) {
+        if let Some(surface) = lock(&self.surface).as_ref() {
+            surface.follow();
+        }
+    }
+
+    /// The game window closed. Windows destroys the surface's window with its owner; the
+    /// presenting thread ends, and an overlay that was open counts as closed.
+    pub fn uncover(&self) {
+        if let Some(surface) = lock(&self.surface).take() {
+            surface.closed.store(true, Ordering::SeqCst);
+        }
+        self.gate.set_open(false);
+    }
+}
+
+/// The value behind `mutex`, also after a thread panicked while holding it.
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// What the window's thread, the presenting thread and Steam's callback thread share of one
+/// surface. Window handles are kept as integers: a handle is a name, valid on every thread.
+struct Surface {
+    window: isize,
+    owner: isize,
+    /// The size the swap chain is to have, as `pack` writes it.
+    size: AtomicU64,
+    /// The game window closed.
+    closed: AtomicBool,
+}
+
+fn handle(raw: isize) -> HWND {
+    HWND(raw as *mut c_void)
+}
+
+fn pack(width: i32, height: i32) -> u64 {
+    let side = |length: i32| u64::from(u32::try_from(length).unwrap_or(0));
+    side(width) << 32 | side(height)
+}
+
+/// Where `owner`'s client area is on the screen: left, top, width, height.
+fn client_area(owner: HWND) -> (i32, i32, i32, i32) {
+    let mut rect = RECT::default();
+    let mut origin = POINT::default();
+    // SAFETY: both calls write only to the two locals, and fail without writing for a window
+    // that is gone.
+    unsafe {
+        let _ = GetClientRect(owner, &mut rect);
+        let _ = ClientToScreen(owner, &mut origin);
+    }
+    (
+        origin.x,
+        origin.y,
+        rect.right - rect.left,
+        rect.bottom - rect.top,
+    )
+}
+
+impl Surface {
+    /// A transparent window over `owner`'s client area that `owner` owns, so that it stays above
+    /// it, hides with it and is destroyed with it, and a thread that presents to it.
+    fn create(owner: isize) -> Result<Arc<Self>> {
+        let parent = handle(owner);
+        let (left, top, width, height) = client_area(parent);
+        // SAFETY: Win32 calls on the thread that owns `parent`, a live window. The class's
+        // procedure is `procedure` below, and every pointer argument outlives its call.
+        let window = unsafe {
+            let instance = HINSTANCE(GetModuleHandleW(None)?.0);
+            let class = WNDCLASSW {
+                lpfnWndProc: Some(procedure),
+                hInstance: instance,
+                lpszClassName: CLASS,
+                ..Default::default()
+            };
+            // Zero when an earlier game window registered the class.
+            RegisterClassW(&class);
+            let window = CreateWindowExW(
+                WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE,
+                CLASS,
+                w!("Monster Realm"),
+                WS_POPUP | WS_VISIBLE,
+                left,
+                top,
+                width,
+                height,
+                Some(parent),
+                None,
+                Some(instance),
+                None,
+            )?;
+            let everywhere = MARGINS {
+                cxLeftWidth: -1,
+                cxRightWidth: -1,
+                cyTopHeight: -1,
+                cyBottomHeight: -1,
+            };
+            let glass = SetLayeredWindowAttributes(window, COLORREF(0), 255, LWA_ALPHA)
+                .and_then(|()| DwmExtendFrameIntoClientArea(window, &everywhere));
+            if let Err(error) = glass {
+                // A surface that is not transparent would hide the page.
+                let _ = DestroyWindow(window);
+                return Err(error);
+            }
+            window
+        };
+        let surface = Arc::new(Self {
+            window: window.0 as isize,
+            owner,
+            size: AtomicU64::new(pack(width, height)),
+            closed: AtomicBool::new(false),
+        });
+        let presented = Arc::clone(&surface);
+        thread::spawn(move || presented.present());
+        Ok(surface)
+    }
+
+    /// Move and size the surface to the owner's client area.
+    fn follow(&self) {
+        let (left, top, width, height) = client_area(handle(self.owner));
+        self.size.store(pack(width, height), Ordering::SeqCst);
+        // SAFETY: a call on a window handle; it fails for a window that is gone.
+        unsafe {
+            let _ = SetWindowPos(
+                handle(self.window),
+                None,
+                left,
+                top,
+                width,
+                height,
+                SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER,
+            );
+        }
+    }
+
+    /// Steam's overlay opened or closed: tell the window's thread.
+    fn hand_over(&self, open: bool) {
+        // SAFETY: posting a message to a window handle; it fails for a window that is gone.
+        unsafe {
+            let _ = PostMessageW(
+                Some(handle(self.window)),
+                WM_OVERLAY,
+                WPARAM(usize::from(open)),
+                LPARAM(0),
+            );
+        }
+    }
+
+    /// Present an empty, transparent frame every vertical sync until the game window closes.
+    /// Direct3D is made and used on this thread alone.
+    fn present(&self) {
+        let mut renderer: Option<Renderer> = None;
+        while !self.closed.load(Ordering::SeqCst) {
+            let size = self.size.load(Ordering::SeqCst);
+            // A minimised window has no area to present to.
+            if size >> 32 == 0 || size & 0xffff_ffff == 0 {
+                thread::sleep(REST);
+                continue;
+            }
+            let ready = match renderer.as_mut() {
+                Some(renderer) => renderer.resize(size),
+                None => Renderer::new(handle(self.window), size).map(|made| {
+                    renderer = Some(made);
+                }),
+            };
+            if let Err(error) = ready {
+                eprintln!("the overlay surface stopped: {error}");
+                return;
+            }
+            // Anything but a presented frame (the window is covered, the device is lost): no
+            // vertical sync was waited for, so rest instead of spinning.
+            if !renderer.as_ref().is_some_and(Renderer::frame) {
+                thread::sleep(REST);
+            }
+        }
+    }
+}
+
+/// The surface's window procedure: the keyboard hand-over, and a close meant for the game.
+///
+/// SAFETY: Windows calls it on the thread that created the window with that window's handle.
+unsafe extern "system" fn procedure(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match message {
+        WM_OVERLAY => {
+            let style = GetWindowLongPtrW(window, GWL_EXSTYLE);
+            if wparam.0 == 0 {
+                SetWindowLongPtrW(window, GWL_EXSTYLE, style | THROUGH);
+                if let Ok(owner) = GetWindow(window, GW_OWNER) {
+                    let _ = SetForegroundWindow(owner);
+                }
+            } else {
+                SetWindowLongPtrW(window, GWL_EXSTYLE, style & !THROUGH);
+                let _ = SetForegroundWindow(window);
+                let _ = SetFocus(Some(window));
+            }
+            LRESULT(0)
+        }
+        // Alt+F4 while the surface holds the keyboard is meant for the game window.
+        WM_CLOSE => {
+            if let Ok(owner) = GetWindow(window, GW_OWNER) {
+                let _ = PostMessageW(Some(owner), WM_CLOSE, WPARAM(0), LPARAM(0));
+            }
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(window, message, wparam, lparam),
+    }
+}
+
+/// The swap chain on the surface's window and the view of its one buffer.
+struct Renderer {
+    swap_chain: IDXGISwapChain,
+    device: ID3D11Device,
+    context: ID3D11DeviceContext,
+    /// `None` only while the buffer is being resized.
+    target: Option<ID3D11RenderTargetView>,
+    /// The buffer's size, as `pack` writes it.
+    size: u64,
+}
+
+impl Renderer {
+    fn new(window: HWND, size: u64) -> Result<Self> {
+        let description = DXGI_SWAP_CHAIN_DESC {
+            BufferDesc: DXGI_MODE_DESC {
+                Width: (size >> 32) as u32,
+                Height: size as u32,
+                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                ..Default::default()
+            },
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+            BufferCount: 1,
+            OutputWindow: window,
+            Windowed: BOOL(1),
+            SwapEffect: DXGI_SWAP_EFFECT_DISCARD,
+            Flags: 0,
+        };
+        let mut swap_chain: Option<IDXGISwapChain> = None;
+        let mut device: Option<ID3D11Device> = None;
+        let mut context: Option<ID3D11DeviceContext> = None;
+        let mut level = D3D_FEATURE_LEVEL::default();
+        // SAFETY: every pointer is to a local that outlives the call.
+        unsafe {
+            D3D11CreateDeviceAndSwapChain(
+                None,
+                D3D_DRIVER_TYPE_HARDWARE,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                None,
+                D3D11_SDK_VERSION,
+                Some(&description),
+                Some(&mut swap_chain),
+                Some(&mut device),
+                Some(&mut level),
+                Some(&mut context),
+            )?;
+        }
+        let missing = || Error::from(E_FAIL);
+        let mut renderer = Self {
+            swap_chain: swap_chain.ok_or_else(missing)?,
+            device: device.ok_or_else(missing)?,
+            context: context.ok_or_else(missing)?,
+            target: None,
+            size,
+        };
+        renderer.target = Some(renderer.view()?);
+        Ok(renderer)
+    }
+
+    /// A view of the swap chain's buffer.
+    fn view(&self) -> Result<ID3D11RenderTargetView> {
+        let mut view: Option<ID3D11RenderTargetView> = None;
+        // SAFETY: the buffer and the view pointer are live for the call.
+        unsafe {
+            let buffer: ID3D11Texture2D = self.swap_chain.GetBuffer(0)?;
+            self.device
+                .CreateRenderTargetView(&buffer, None, Some(&mut view))?;
+        }
+        view.ok_or_else(|| Error::from(E_FAIL))
+    }
+
+    /// Make the buffer `size`, when it is not.
+    fn resize(&mut self, size: u64) -> Result<()> {
+        if size == self.size {
+            return Ok(());
+        }
+        // The buffer cannot change while a view of it is held or bound.
+        self.target = None;
+        // SAFETY: calls on this thread's own device context and swap chain.
+        unsafe {
+            self.context.OMSetRenderTargets(None, None);
+            self.swap_chain.ResizeBuffers(
+                1,
+                (size >> 32) as u32,
+                size as u32,
+                DXGI_FORMAT_UNKNOWN,
+                DXGI_SWAP_CHAIN_FLAG(0),
+            )?;
+        }
+        self.target = Some(self.view()?);
+        self.size = size;
+        Ok(())
+    }
+
+    /// Clear the buffer to transparent and present it at the next vertical sync. `false` when no
+    /// frame was presented.
+    fn frame(&self) -> bool {
+        let Some(target) = &self.target else {
+            return false;
+        };
+        // SAFETY: calls on this thread's own device context and swap chain.
+        unsafe {
+            self.context
+                .OMSetRenderTargets(Some(&[Some(target.clone())]), None);
+            self.context
+                .ClearRenderTargetView(target, &[0.0, 0.0, 0.0, 0.0]);
+            self.swap_chain.Present(1, DXGI_PRESENT(0)) == S_OK
+        }
+    }
+}

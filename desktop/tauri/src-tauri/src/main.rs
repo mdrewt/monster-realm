@@ -11,12 +11,11 @@ use std::{
         atomic::{AtomicBool, Ordering},
         mpsc, Arc, Mutex, MutexGuard, PoisonError,
     },
-    thread,
-    time::Duration,
 };
 
 use monster_realm_desktop::{
-    is_own_url, page_url, user_data_dir, world_for, World, GAME_LABEL, LAUNCHER_LABEL,
+    is_own_url, page_url, user_data_dir, world_for, Gap, OverlayGate, World, GAME_LABEL,
+    LAUNCHER_LABEL,
 };
 use serde::{Deserialize, Serialize};
 use shell_core::{
@@ -30,8 +29,92 @@ use tauri::{
     WindowEvent,
 };
 
+#[cfg(windows)]
+mod overlay;
+
 // GAME_NAMES, GAME_BYTES, LAUNCHER_NAMES, LAUNCHER_BYTES: the two bundles, embedded by build.rs.
 include!(concat!(env!("OUT_DIR"), "/bundles.rs"));
+
+/// Steam's overlay over the game window. The app links a Steam binding on Windows only; on
+/// every other system Steam counts as absent and the game window has no surface.
+struct Overlay {
+    gate: Arc<OverlayGate>,
+    #[cfg(windows)]
+    steam: Option<overlay::Steam>,
+}
+
+impl Overlay {
+    /// Initialise Steam under the app id of `steam_appid.txt`, read when the app is built. The
+    /// app runs without Steam when its client is not running. Called before any thread starts.
+    fn start() -> Self {
+        #[cfg(windows)]
+        {
+            let client = shell_core::steam_app_id(include_str!("../steam_appid.txt"))
+                .and_then(overlay::connect);
+            let gate = Arc::new(OverlayGate::new(client.is_some()));
+            let steam = client.map(|client| overlay::Steam::new(client, Arc::clone(&gate)));
+            Self { gate, steam }
+        }
+        #[cfg(not(windows))]
+        Self {
+            gate: Arc::new(OverlayGate::new(false)),
+        }
+    }
+
+    /// The script that reports Shift+Tab, for a game window of an app that initialised Steam.
+    fn relay(&self) -> Option<&'static str> {
+        #[cfg(windows)]
+        if self.steam.is_some() {
+            return Some(include_str!("../scripts/overlay.js"));
+        }
+        None
+    }
+
+    /// Pass a relayed Shift+Tab on to Steam when the gate lets it; `false`: ignored.
+    fn open(&self) -> bool {
+        if !self.gate.ask() {
+            return false;
+        }
+        #[cfg(windows)]
+        if let Some(steam) = &self.steam {
+            steam.open();
+        }
+        true
+    }
+
+    /// Put the overlay's surface over the game window that was just built.
+    fn cover(&self, app: &AppHandle, game: &WebviewWindow) {
+        #[cfg(windows)]
+        if let (Some(_), Ok(window)) = (&self.steam, game.hwnd()) {
+            let owner = window.0 as isize;
+            let handle = app.clone();
+            // The surface is a window of the thread that owns the game window.
+            let _ = app.run_on_main_thread(move || {
+                if let Some(steam) = &handle.state::<Shell>().overlay.steam {
+                    steam.cover(owner);
+                }
+            });
+        }
+        #[cfg(not(windows))]
+        let _ = (app, game);
+    }
+
+    /// The game window moved or changed size.
+    fn follow(&self) {
+        #[cfg(windows)]
+        if let Some(steam) = &self.steam {
+            steam.follow();
+        }
+    }
+
+    /// The game window closed.
+    fn uncover(&self) {
+        #[cfg(windows)]
+        if let Some(steam) = &self.steam {
+            steam.uncover();
+        }
+    }
+}
 
 /// What the process keeps between calls.
 struct Shell {
@@ -39,9 +122,11 @@ struct Shell {
     data_dir: PathBuf,
     /// The open world's policy, fixed for its window's life; `None` while no world is open.
     policy: Mutex<Option<String>>,
-    /// Set while the bridge handed an address to the system browser within the last
-    /// `OPEN_EXTERNAL_GAP_MS`. The process reads no clock: a thread that sleeps the gap clears it.
-    opened_external: Arc<AtomicBool>,
+    /// Runs while the bridge handed an address to the system browser within the last
+    /// `OPEN_EXTERNAL_GAP_MS`.
+    opened_external: Gap,
+    /// Steam and its overlay.
+    overlay: Overlay,
     /// A save dialog is open.
     saving: AtomicBool,
     /// The game window closed and the launcher is being opened in its place.
@@ -177,12 +262,14 @@ fn open_launcher(app: &AppHandle) -> tauri::Result<()> {
 /// Open the game window on `world`'s document.
 fn open_game(app: &AppHandle, world: &World) -> tauri::Result<()> {
     let closer = app.clone();
+    let overlay = &app.state::<Shell>().overlay;
+    let mut script = format!("{}\n{}", world.script, include_str!("../scripts/game.js"));
+    if let Some(relay) = overlay.relay() {
+        script.push('\n');
+        script.push_str(relay);
+    }
     let game = window(app, GAME_LABEL, GAME_SCHEME)?
-        .initialization_script(format!(
-            "{}\n{}",
-            world.script,
-            include_str!("../scripts/game.js")
-        ))
+        .initialization_script(script)
         // Play needs no launcher: it goes once the game page has loaded, after the launcher
         // page has kept the address it opened.
         .on_page_load(move |_, payload| {
@@ -194,6 +281,7 @@ fn open_game(app: &AppHandle, world: &World) -> tauri::Result<()> {
         })
         .build()?;
     harden_platform(&game);
+    overlay.cover(app, &game);
     Ok(())
 }
 
@@ -264,18 +352,19 @@ fn open_external(shell: State<'_, Shell>, webview: Webview, url: String) -> bool
     }
     let recent = &shell.opened_external;
     // Inside the gap the rule is asked about a hand-over zero milliseconds ago; past it, none.
-    let since = recent.load(Ordering::SeqCst).then_some(0);
-    if !external_open_allowed(&url, since) || recent.swap(true, Ordering::SeqCst) {
+    if !external_open_allowed(&url, recent.since_ms()) || !recent.start(OPEN_EXTERNAL_GAP_MS) {
         return false;
     }
-    let recent = Arc::clone(recent);
-    thread::spawn(move || {
-        thread::sleep(Duration::from_millis(OPEN_EXTERNAL_GAP_MS));
-        recent.store(false, Ordering::SeqCst);
-    });
     // The browser's own failure is not the page's to learn.
     let _ = open::that_detached(&url);
     true
+}
+
+/// `open_overlay`: the game page reported Shift+Tab. Steam is asked for its overlay when
+/// `overlay_open_allowed` says so; `false`: ignored. Not a member of the bridge the client reads.
+#[tauri::command]
+fn open_overlay(shell: State<'_, Shell>, webview: Webview) -> bool {
+    from_window(&webview, GAME_LABEL, GAME_SCHEME) && shell.overlay.open()
 }
 
 /// A file the page asks to save. A member this does not name is ignored.
@@ -373,6 +462,8 @@ fn claim_data_dir(app: &AppHandle) -> Result<(PathBuf, File), Unclaimed> {
 }
 
 fn main() {
+    // Steam before any window: its overlay is drawn in the process that initialised it.
+    let overlay = Overlay::start();
     let app = tauri::Builder::default()
         .register_uri_scheme_protocol(LAUNCHER_SCHEME, |_, request| {
             respond(
@@ -399,9 +490,10 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             open_world,
             open_external,
-            save_file
+            save_file,
+            open_overlay
         ])
-        .setup(|app| {
+        .setup(move |app| {
             let (data_dir, instance) = match claim_data_dir(app.handle()) {
                 Ok(claimed) => claimed,
                 // A second start would share the first one's storage: it ends here.
@@ -414,7 +506,8 @@ fn main() {
             app.manage(Shell {
                 data_dir,
                 policy: Mutex::new(None),
-                opened_external: Arc::new(AtomicBool::new(false)),
+                opened_external: Gap::default(),
+                overlay,
                 saving: AtomicBool::new(false),
                 handing_over: AtomicBool::new(false),
                 quitting: AtomicBool::new(false),
@@ -435,6 +528,7 @@ fn main() {
         } if label == GAME_LABEL => {
             let shell = app.state::<Shell>();
             *lock(&shell.policy) = None;
+            shell.overlay.uncover();
             if shell.quitting.load(Ordering::SeqCst) {
                 return;
             }
@@ -455,6 +549,12 @@ fn main() {
                 app.exit(1);
             }
         }
+        RunEvent::WindowEvent {
+            label,
+            event:
+                WindowEvent::Moved(_) | WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. },
+            ..
+        } if label == GAME_LABEL => app.state::<Shell>().overlay.follow(),
         // No window is left: that ends the app unless the launcher is on its way. An exit the
         // app asked for by code is never held back.
         RunEvent::ExitRequested { code, api, .. } => {
