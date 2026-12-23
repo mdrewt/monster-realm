@@ -70,16 +70,20 @@ impl Overlay {
         None
     }
 
-    /// Pass a relayed Shift+Tab on to Steam when the gate lets it; `false`: ignored.
+    /// Pass a relayed Shift+Tab on to Steam when the gate lets it; `false`: ignored. On top of
+    /// the gate's rule the app passes nothing on while the overlay has nowhere to draw or the
+    /// game window is not the one in front, and such a request starts no gap.
     fn open(&self) -> bool {
-        if !self.gate.ask() {
-            return false;
-        }
         #[cfg(windows)]
-        if let Some(steam) = &self.steam {
+        let ready = self.steam.as_ref().is_some_and(overlay::Steam::ready);
+        #[cfg(not(windows))]
+        let ready = true;
+        let passed = ready && self.gate.ask();
+        #[cfg(windows)]
+        if let (true, Some(steam)) = (passed, &self.steam) {
             steam.open();
         }
-        true
+        passed
     }
 
     /// Put the overlay's surface over the game window that was just built.

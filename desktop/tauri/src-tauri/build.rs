@@ -70,12 +70,14 @@ fn embed(code: &mut String, table: &str, dir: &Path) {
     writeln!(code, "];").unwrap();
 }
 
-/// Windows: put Steam's library at `gen/steam/steam_api64.dll`, which `tauri.windows.conf.json`
-/// names as a resource: Tauri's build step copies it beside the executable, which does not start
-/// without it, and the installer carries it there. It comes out of the `steamworks-sys` package
-/// the lock file names, found through `cargo metadata`.
-fn stage_steam_library(manifest: &Path, target: &str) {
-    println!("cargo:rerun-if-changed=Cargo.lock");
+/// Where Steam's SDK is: the directory `STEAM_SDK_LOCATION` names, which is also where the
+/// `steamworks-sys` package then takes the library it links from, else that package's own copy.
+/// The package is the one the lock file names, from a registry, found through `cargo metadata`.
+fn steam_sdk(manifest: &Path, target: &str) -> PathBuf {
+    println!("cargo:rerun-if-env-changed=STEAM_SDK_LOCATION");
+    if let Ok(location) = env::var("STEAM_SDK_LOCATION") {
+        return PathBuf::from(location);
+    }
     let cargo = env::var("CARGO").expect("cargo names itself");
     let listed = Command::new(cargo)
         .args(["metadata", "--format-version", "1", "--locked"])
@@ -90,19 +92,44 @@ fn stage_steam_library(manifest: &Path, target: &str) {
     );
     let metadata: serde_json::Value =
         serde_json::from_slice(&listed.stdout).expect("cargo metadata writes JSON");
-    let package = metadata["packages"]
+    let packages: Vec<&serde_json::Value> = metadata["packages"]
         .as_array()
-        .and_then(|packages| {
+        .map(|packages| {
             packages
                 .iter()
-                .find(|package| package["name"] == "steamworks-sys")
+                .filter(|package| package["name"] == "steamworks-sys")
+                .collect()
         })
-        .and_then(|package| package["manifest_path"].as_str())
-        .expect("the lock file names steamworks-sys");
-    let library = Path::new(package)
+        .unwrap_or_default();
+    let [package] = packages.as_slice() else {
+        panic!(
+            "the lock file names {} steamworks-sys packages, not one",
+            packages.len()
+        );
+    };
+    let from_registry = package["source"]
+        .as_str()
+        .is_some_and(|source| source.starts_with("registry+"));
+    assert!(
+        from_registry,
+        "steamworks-sys does not come from a registry: {}",
+        package["source"]
+    );
+    let manifest_path = package["manifest_path"]
+        .as_str()
+        .expect("a package has a manifest");
+    Path::new(manifest_path)
         .parent()
         .expect("a manifest is in a directory")
-        .join("lib/steam/redistributable_bin/win64/steam_api64.dll");
+        .join("lib/steam")
+}
+
+/// Windows: put Steam's library at `gen/steam/steam_api64.dll`, which `tauri.windows.conf.json`
+/// names as a resource: Tauri's build step copies it beside the executable, which does not start
+/// without it, and the installer carries it there.
+fn stage_steam_library(manifest: &Path, target: &str) {
+    println!("cargo:rerun-if-changed=Cargo.lock");
+    let library = steam_sdk(manifest, target).join("redistributable_bin/win64/steam_api64.dll");
     let bytes = fs::read(&library)
         .unwrap_or_else(|e| panic!("Steam's library {} cannot be read: {e}", library.display()));
     let staged = manifest.join("gen/steam/steam_api64.dll");
@@ -116,6 +143,13 @@ fn stage_steam_library(manifest: &Path, target: &str) {
 
 fn main() {
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("cargo sets the crate dir"));
+    // A file that names no app id would build an app that never finds Steam.
+    println!("cargo:rerun-if-changed=steam_appid.txt");
+    let app_id = fs::read_to_string(manifest.join("steam_appid.txt")).unwrap_or_default();
+    assert!(
+        shell_core::steam_app_id(&app_id).is_some(),
+        "steam_appid.txt holds no Steam app id: {app_id:?}"
+    );
     let target = env::var("TARGET").expect("cargo sets the target");
     if target.contains("windows") {
         stage_steam_library(&manifest, &target);

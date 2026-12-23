@@ -260,6 +260,8 @@ jobs:
           $started = Start-Process -FilePath $app.FullName -ArgumentList "--user-data-dir=$data" -PassThru
           Start-Sleep -Seconds 15
           if ($started.HasExited) { throw "the installed app exited with code $($started.ExitCode)" }
+          # The app claims its data directory after Steam's library loaded and Steam was looked for.
+          if (-not (Test-Path (Join-Path $data 'instance.lock'))) { throw 'the installed app did not reach its setup' }
           Stop-Process -Id $started.Id -Force
       - name: Mount the .dmg
         if: runner.os == 'macOS'

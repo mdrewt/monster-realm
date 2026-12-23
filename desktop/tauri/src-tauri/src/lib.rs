@@ -1,7 +1,8 @@
 //! The Tauri app's own decisions that are not rules: which address is a window's own page, what
 //! a world's window is opened with, and where the app keeps its data. Every rule (which request
 //! a scheme answers, the policy, the document, the bridge's checks) is `shell_core`'s; this crate
-//! calls it and adds none. Pure functions; `main.rs` is the wiring around them.
+//! calls it and adds none. Beside its pure functions it holds the two pieces of state the rules
+//! are asked about (`Gap`, `OverlayGate`); `main.rs` is the wiring around them.
 
 use std::{
     ffi::OsString,
@@ -92,17 +93,21 @@ impl Gap {
         self.0.load(Ordering::SeqCst).then_some(0)
     }
 
-    /// Start a gap of `ms` milliseconds. `false`, and nothing changes, while one is running.
+    /// Start a gap of `ms` milliseconds. `false`, and nothing changes, while one is running or
+    /// when the thread that would end it cannot be started.
     pub fn start(&self, ms: u64) -> bool {
         if self.0.swap(true, Ordering::SeqCst) {
             return false;
         }
         let running = Arc::clone(&self.0);
-        thread::spawn(move || {
+        let sleeper = thread::Builder::new().spawn(move || {
             thread::sleep(Duration::from_millis(ms));
             running.store(false, Ordering::SeqCst);
         });
-        true
+        if sleeper.is_err() {
+            self.0.store(false, Ordering::SeqCst);
+        }
+        sleeper.is_ok()
     }
 }
 
