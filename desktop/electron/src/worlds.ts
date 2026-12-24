@@ -271,7 +271,8 @@ export async function createWorldDirectory(
   }
   if (port === undefined) throw new WorldRefusal('no free port was found for the world');
 
-  for (const root of [paths.worlds, paths.backups]) mkdirSync(root, { recursive: true, mode: 0o700 });
+  for (const root of [paths.worlds, paths.backups])
+    mkdirSync(root, { recursive: true, mode: 0o700 });
   try {
     mkdirSync(dir, { mode: 0o700 });
   } catch (error) {
@@ -758,7 +759,8 @@ export async function removeWorld(paths: WorldPaths, id: string, files: WorldFil
   const dir = join(paths.worlds, id);
   let real: boolean;
   try {
-    real = lstatSync(dir).isDirectory() && realpathSync(dir) === join(realpathSync(paths.worlds), id);
+    real =
+      lstatSync(dir).isDirectory() && realpathSync(dir) === join(realpathSync(paths.worlds), id);
   } catch {
     real = false;
   }

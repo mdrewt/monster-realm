@@ -12,10 +12,21 @@ h1 {
   font-size: 1.25rem;
   margin: 0 0 1rem;
 }
-#launcher {
+h2 {
+  font-size: 1rem;
+  margin: 1.5rem 0 0.75rem;
+}
+#launcher,
+#worlds {
   display: grid;
   gap: 0.75rem;
   max-width: 34rem;
+}
+#worlds:empty {
+  display: none;
+}
+#worlds h2 {
+  margin: 0;
 }
 label {
   display: grid;
@@ -39,12 +50,19 @@ button:focus-visible {
   outline: 2px solid #8fb4ff;
   outline-offset: 2px;
 }
-[data-status] {
+[data-status],
+[data-world-status] {
   min-height: 1.5rem;
   margin: 0;
   color: #ffb4a8;
 }
-[data-stored-list] {
+[data-stored-list],
+[data-world-list] {
   display: grid;
+  gap: 0.5rem;
+}
+[data-world-row] {
+  display: grid;
+  grid-template-columns: 1fr auto;
   gap: 0.5rem;
 }

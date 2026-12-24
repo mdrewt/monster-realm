@@ -2,10 +2,70 @@
 // sandboxed preload can require nothing but `electron`, so each is one file. The wasm build of
 // shell-core and steamworks.js stay outside the bundle: the first reads its `.wasm` beside
 // itself, the second loads a native module.
+//
+// The module a world is created with is an input of this build, named by its hash:
+// `--module=<wasm> --module-sha256=<hex> --module-profile=<world|test>` copies that file to
+// dist/module/module.wasm and records its hash and profile in dist/module/module.json, after
+// checking that the file has that hash and says it is that profile. With no `--module` the app
+// embeds none, and a module an earlier build left is removed: nothing stands in for a module
+// that was not named.
+import { createHash } from 'node:crypto';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
 import { build } from 'esbuild';
 
 const here = (path) => fileURLToPath(new URL(path, import.meta.url));
+
+const refuse = (why) => {
+  console.error(`desktop build: ${why}`);
+  process.exit(1);
+};
+
+const { values: named } = parseArgs({
+  options: {
+    module: { type: 'string' },
+    'module-sha256': { type: 'string' },
+    'module-profile': { type: 'string' },
+  },
+});
+const moduleDir = here('./dist/module');
+rmSync(moduleDir, { recursive: true, force: true });
+if (named.module === undefined) {
+  if (named['module-sha256'] !== undefined || named['module-profile'] !== undefined) {
+    refuse('a module hash or profile was given with no --module');
+  }
+  console.log('desktop build: no module embedded; this app can create and open no world');
+} else {
+  const sha256 = named['module-sha256'];
+  const profile = named['module-profile'];
+  if (sha256 === undefined || !/^[0-9a-f]{64}$/.test(sha256)) {
+    refuse('--module needs --module-sha256=<64 lowercase hex>');
+  }
+  if (profile !== 'world' && profile !== 'test') {
+    refuse('--module needs --module-profile=world or --module-profile=test');
+  }
+  let bytes;
+  let sections;
+  try {
+    bytes = readFileSync(named.module);
+    sections = WebAssembly.Module.customSections(new WebAssembly.Module(bytes), 'mr_build_profile');
+  } catch (error) {
+    refuse(`${named.module} cannot be read as a WebAssembly module: ${error.message}`);
+  }
+  const actual = createHash('sha256').update(bytes).digest('hex');
+  if (actual !== sha256) refuse(`${named.module} has the SHA-256 ${actual}, not ${sha256}`);
+  const said = sections.length === 1 ? Buffer.from(sections[0]).toString('utf8').split('\n') : [];
+  if (said[0] !== `profile=${profile}`) {
+    refuse(
+      `${named.module} says ${JSON.stringify(said[0] ?? 'nothing')} of its profile, not profile=${profile}`,
+    );
+  }
+  mkdirSync(moduleDir, { recursive: true });
+  writeFileSync(`${moduleDir}/module.wasm`, bytes);
+  writeFileSync(`${moduleDir}/module.json`, `${JSON.stringify({ sha256, profile })}\n`);
+  console.log(`desktop build: embedded the ${profile} module ${sha256}`);
+}
 
 const shared = {
   outdir: here('./dist'),
