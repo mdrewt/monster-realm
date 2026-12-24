@@ -1185,9 +1185,9 @@ What the two size figures do not show:
   runs Linux games in, has 663 packages and none of WebKitGTK or JavaScriptCore; it lists GTK 3
   (read: source 6; Steam's older runtimes were not read). The Tauri app's `.deb` depends on
   `libwebkit2gtk-4.1-0` (above). So a Tauri Linux build started in that container would not find
-  its engine unless the game carried it (inferred; no start was made there). On this system the two libraries are 121 MiB (measured),
-  against a Tauri app of 14.2 MiB and an Electron app of 279.2 MiB; what a carried WebKitGTK and
-  its own dependencies add is unmeasured.
+  its engine unless the game carried it (inferred; no start was made there). On this system the
+  two libraries are 121 MiB (measured), against a Tauri app of 14.2 MiB and an Electron app of
+  279.2 MiB; what a carried WebKitGTK and its own dependencies add is unmeasured.
 
 #### How the memory figures were counted
 
@@ -1353,9 +1353,9 @@ so each shell has to put that code, or a surface of its own, in the process Stea
   20). Tauri's own issue on the overlay is closed as not planned (read: source 14).
 - _Composition hosting_: WebView2 can draw into a visual the host composes, in place of a window
   of its own. `wry` uses the windowed controller, and a maintainer wrote in 2024 that it could not
-  use the composition one while it supported Windows 7 (read: source 15). Whether a host that composes the page on its own swap chain would carry
-  the overlay without the second window is unmeasured, and would mean a change to `wry` or a
-  webview layer of the project's own.
+  use the composition one while it supported Windows 7 (read: source 15). Whether a host that
+  composes the page on its own swap chain would carry the overlay without the second window is
+  unmeasured, and would mean a change to `wry` or a webview layer of the project's own.
 - _Its cost_: a second swap chain cleared and presented at every refresh
   (`overlay.rs:348-366`, `:566`), and a keyboard hand-over the app must get right, which took four
   builds (section 7). What the surface costs apart from the app is unmeasured.
