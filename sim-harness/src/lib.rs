@@ -7,13 +7,14 @@
 //! RNG (the determinism contract; enforced by clippy).
 //!
 //! The convergence driver ([`deliver`] + [`apply_stream`]) feeds that lossy,
-//! reordering `Link` into the authoritative [`world::ServerWorld`] to prove the
-//! headline netcode property **given the monotonic-`seq` ordering
-//! contract**: when each client's intents are applied in `seq` order
-//! ([`ApplyOrder::SeqCanonical`] — provably the same authoritative result the
-//! online reducer produces once intents reach it ordered, since strictly
-//! increasing seqs are all accepted), the final state is delivery-order-INVARIANT
-//! across every underlying network reorder — clients converge, no desync.
+//! reordering `Link` into the harness model [`world::ServerWorld`] to prove an
+//! ordering property **given the monotonic-`seq` ordering contract**: when each
+//! client's intents are applied in `seq` order ([`ApplyOrder::SeqCanonical`];
+//! strictly increasing seqs are all accepted), the model's final state is
+//! delivery-order-INVARIANT across every underlying network reorder. Of the
+//! server's own intake only the seq guard is modelled: the server dates each
+//! accepted input into a slot (`game_core::apply_move_dated`), which this model
+//! does not do.
 //!
 //! The proof-of-teeth is the counterfactual [`ApplyOrder::Arrival`]: applying the
 //! raw network-arrival order (ignoring the seq contract) makes the server reject
@@ -127,10 +128,10 @@ impl Link {
 }
 
 // ===========================================================================
-// Convergence driver — feeds the lossy/reordering `Link` into the
-// authoritative `ServerWorld`, proving the headline netcode property:
-// under latency/jitter/loss/reorder the authoritative final state is
-// *delivery-order-invariant* (convergence — no desync). The naive arrival-order
+// Convergence driver — feeds the lossy/reordering `Link` into the harness
+// model `ServerWorld`, proving its ordering property: under
+// latency/jitter/loss/reorder the model's final state is
+// *delivery-order-invariant* (convergence). The naive arrival-order
 // apply is order-DEPENDENT under reorder; that is the known-bad fixture the
 // convergence assertion must reject (proof-of-teeth).
 //
@@ -169,8 +170,7 @@ pub struct ClientIntent {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ApplyOrder {
     /// Apply each client's intents in `seq` order (the monotonic-`seq` ordering
-    /// contract). This is the *production* authoritative result: feeding
-    /// the online seq-reject reducer a seq-ordered stream accepts every intent
+    /// contract). A seq guard fed a seq-ordered stream accepts every intent
     /// (each seq strictly exceeds the last), so a pre-sort is equivalent. Its final
     /// state is delivery-order-invariant (convergence).
     SeqCanonical,
@@ -218,8 +218,8 @@ pub fn deliver(intents: &[ClientIntent], link: &Link, seed: u64) -> Vec<ClientIn
 /// reordered higher `seq` makes the server reject the later-arriving lower `seq`
 /// as stale (order-dependent — the known-bad fixture).
 ///
-/// Each intent is enqueued (a stale/full `Err` is dropped: reject, never clamp,
-/// as the authoritative reducer does) then the zone is ticked once to
+/// Each intent is enqueued (a stale/full `Err` of the model is dropped: reject,
+/// never clamp) then the zone is ticked once to
 /// drain it — the model's **flow-controlled steady state** (a sender bounded to
 /// [`world::QUEUE_CAP`] never
 /// floods the queue). The cap's "queue full" *anti-flood* path is deliberately out

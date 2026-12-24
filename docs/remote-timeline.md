@@ -7,8 +7,14 @@ that screen draws through a turn, a stop, a stalled uplink and a zone of fifteen
 two gates for changing it: a public intent event, and confirmed reads. The probes, the bots,
 the per-input event table of "A per-zone filtered subscription delivers" and the `Accept` build
 of "Move events: measured, in use" are scratch builds ("How to repeat"). The module's own
-`move_event` table ships, and the build runs `Accept`, so it publishes a row for each change of
-input.
+`move_event` table ships, and the module publishes a row for each change of input.
+
+The build now has one server rule, one sender and one renderer: the module applies each input when
+it accepts it, the client sends a held walk's steps at the end of the own slide, and every remote
+is drawn by its watcher on the server clock ("The watcher"). The `Tick` mode, the ack-paced
+sender, the adaptive delay, the `clock` playback and the flags `VITE_MR_MOVE_SENDER`,
+`VITE_MR_REMOTE_PLAYBACK` and `VITE_MR_REMOTE_WATCHER` are deleted. A section that names them
+records a build as it stood on the section's date, and its figures are true of that build.
 
 - From rest on a local link, B's screen first moves the walker 132 to 141 ms after A's keydown
   on average (60 and 30 Hz) and 272 ms at worst. With 100 ms added each way it is 333 to 336 ms
@@ -186,9 +192,9 @@ machine clock: every time below is
   walk ran 21 tiles, and the seven walks after it ran between x = 22 and x = 2, open ground at
   both ends.
 
-What the rig does not log: the time B's interpolation schedules a step for. The client has no
-such value today (a step is drawn from the row buffer through an adaptive delay,
-`client/src/render/interpolation.ts`); the frame B first moves is logged in its place.
+What the rig does not log: the time B's interpolation schedules a step for. The client had no
+such value in the builds measured here (a step was drawn from the row buffer through an adaptive
+delay, since deleted); the frame B first moves is logged in its place.
 
 Other work shared the machine during these runs: its load average was 8 to 10 on 32 CPUs. B had
 a frame longer than one and a half times its nominal length in 1 of the 400 presses and in none
@@ -339,8 +345,7 @@ Where the time goes, medians after A's keydown:
 A's own avatar moves within two frames of the key. The server stamps the step at its next tick,
 up to 200 ms after the input arrives, which is most of the spread from rest. B draws the row 17
 to 28 ms after it arrives on an even link and 108 to 120 ms after it on the uneven one (medians):
-B's delay is adaptive and grows with the jitter it measures (`adaptiveInterpDelayMs`,
-`client/src/render/interpolation.ts`).
+B's delay was adaptive and grew with the jitter it measured (`adaptiveInterpDelayMs`, deleted).
 
 ## A held 20-tile walk: the gap
 
@@ -422,8 +427,8 @@ On the uneven link the server's own steps are uneven: 49 of 360 stamp-to-stamp i
 input waiting gives; the rig does not log the server's queue. The walker
 covers 4.2 to 4.4 tiles a second on its own screen and on B's alike ("Tiles a second" below).
 B's earliest step starts are 9 and 10 ms before the stamp of the row that carries the tile: B
-draws a walker on a straight walk up to half a tile past its newest tile while no row has come
-(`continueWalk`, `client/src/render/interpolation.ts`).
+drew a walker on a straight walk up to half a tile past its newest tile while no row had come
+(`continueWalk`, deleted).
 
 ## Stand-stills, overshoots and settle-backs
 
@@ -576,7 +581,7 @@ with 100 ms each way, 467 against 430 ms with 150 ms. The rows are no later. On 
 walk's first row reaches B 116 to 117 ms after the keydown, and B draws it 44 to 50 ms after it
 arrives at the mean (the press from rest has medians of 19 and 25 ms, "From rest"). B's delay
 for the walker is 228 to 230 ms when the key goes down, not one step: the delay is one step plus
-twice B's jitter estimate (`adaptiveInterpDelayMs`; since these runs it also adds a flat buffer,
+twice B's jitter estimate (`adaptiveInterpDelayMs`, deleted; since these runs it also added a flat buffer,
 `INTERP_FLAT_BUFFER_MS`, 80 ms), and the estimate holds what the walk before
 left in it, because the store does not update it across a gap of more than three steps
 (`JITTER_IDLE_GAP_STEPS`) and no row comes while the walker stands. With 250 ms each way the
@@ -708,7 +713,7 @@ B's delay in use has a median of 222 to 224 ms over a walk on the links up to 15
 ms with 250 ms each way and 310 to 364 ms on the uneven links, and its largest value in any walk
 is 500 ms, the cap (`INTERP_MAX_DELAY_STEPS`). On the links up to 150 ms the slew sets B's drawn
 position in 73 to 79% of a walk's frames: the drawn position is behind the interpolated one and
-walks toward it at one tile a step (`slewToward`, `client/src/render/interpolation.ts`).
+walks toward it at one tile a step (`slewToward`, deleted).
 
 Other work shared the machine while the twelve cells ran side by side: its load average was 7 to
 38 on 32 CPUs. The last column counts the walks that have a long frame, 0 to 9 of a cell's 200
@@ -937,10 +942,11 @@ one per stamp, into an offset (the largest stamp − arrival over 15 s) and `Del
 lateness of the last 64 samples, floored at one frame and capped at `STEP_MS`). That is the
 offset this section's runs measured; the offset the client builds is in "The clock's offset: every
 update's stamp, and the 60 s best". The battle
-countdowns read the estimate. Remote playback reads it only on the client flag's `clock` value
-(`VITE_MR_REMOTE_PLAYBACK=clock`), which places a remote's rows on the server timeline at their
-stamps and reads that timeline at `serverNow − Delta − STEP_MS`. The flag's default, `adaptive`,
-is `master`'s per-character adaptive delay.
+countdowns read the estimate. In this slice remote playback read it only on the client flag's
+`clock` value (`VITE_MR_REMOTE_PLAYBACK=clock`), which placed a remote's rows on the server
+timeline at their stamps and read that timeline at `serverNow − Delta − STEP_MS`. The flag's
+default, `adaptive`, was `master`'s per-character adaptive delay. The flag and both playbacks are
+deleted: every remote is drawn by its watcher on this clock ("The watcher").
 
 **Verdict: parked on `wr261204-p.3` and `.9`.** With the delay on before the pages join, the
 estimate is within one frame of the true offset less the link's fixed one-way delay in every frame
@@ -1054,13 +1060,16 @@ the bound five times in its 200 walks (to −16.8 to −20.1 ms, 26 to 575 frame
 
 ### What the default playback draws
 
-The flag's default plays remotes back on `master`'s renderer.
-`client/src/render/remoteReplay.fixture.json` holds 1,500 frames of watcher B from run 1 of the
-after-join 20 to 140 ms cell at 60 Hz (walks 10 to 15). It holds walker A's 86 row updates with
+This section records the renderer the flag's default played remotes back on, and its golden
+fixture. Both are deleted; `client/src/render/remoteTimeline.fixture.json`, a walk of the
+confirmation night replayed through the watcher ("The watcher"), is the golden now. The flag's
+default played remotes back on `master`'s renderer.
+`client/src/render/remoteReplay.fixture.json` held 1,500 frames of watcher B from run 1 of the
+after-join 20 to 140 ms cell at 60 Hz (walks 10 to 15). It held walker A's 86 row updates with
 their arrival times, B's frame times, and the snapshot that `master`'s store and renderer drew from
 them at `66d6e2ed`, generated before any change of this slice. `client/src/render/renderResolver.test.ts`
-replays the trace through this build at the flag's default and requires every frame to match
-exactly. On the `clock` value, 100 frames or more differ. The rig rows, beside `wr261204-v`'s same
+replayed the trace through this build at the flag's default and required every frame to match
+exactly. On the `clock` value, 100 frames or more differed. The rig rows, beside `wr261204-v`'s same
 cells:
 
 | Added delay each way | Rate | Build | Walks | First pixel: mean | p95 | Stand-stills of 50 ms or more, per walk | Overshoots, per walk |
@@ -1274,11 +1283,11 @@ last key up.
 
 ## Applied at accept: measured, in use
 
-The module holds two ways to apply a movement input. The build runs `MOVE_APPLY = Accept`: the
-reducer call that accepts an input applies it and dates it into a slot
+The module applies a movement input in the reducer call that accepts it and dates it into a slot
 (`game_core::next_slot`, or `next_held_slot` for a held step), and the tick publishes the result
-(`ARCHITECTURE.md`, "Movement").
-Under `MOVE_APPLY = Tick` the tick applies one queued input per character. This section is the
+(`ARCHITECTURE.md`, "Movement"). This is the only mode. At the date of this section the module
+held a second one, `MOVE_APPLY = Tick`, in which the tick applied one queued input per character;
+it is deleted with `MOVE_APPLY`. This section is the
 two modes compared with a client that sends one step at a time: the extended probe's walk with a
 turn, with the base build (`14f936cb`)
 and a build of the same module with `Accept` side by side on one rig, same seeds, same load, 125
@@ -1343,11 +1352,12 @@ acknowledgement; that client and its run are the next section.
 
 ## The cadence sender: measured, in use
 
-The client's default sender (`VITE_MR_MOVE_SENDER` unset or `cadence`; `ARCHITECTURE.md`,
-"Client"): a press sends its `Face`, and a held key sends one `Step` on the frame the own
-predicted slide ends, with at most two `Step` calls and three inputs whose reducer promise has
-not settled. It is made for `MOVE_APPLY = Accept`, and the build runs both; `ack` selects the
-ack-paced sender. This section is the run that decided it: the walk with a turn, with the
+The client's one sender (`ARCHITECTURE.md`, "Prediction and reconciliation"): a press sends its
+`Face`, and a held key sends one `Step` on the frame the own predicted slide ends, with at most
+two `Step` calls and three inputs whose reducer promise has not settled. It is made for a server
+that applies an input when it accepts it. At the date of this section the client also held the
+ack-paced sender, selected by `VITE_MR_MOVE_SENDER=ack`, and the module the `Tick` mode; both are
+deleted. This section is the run that decided it: the walk with a turn, with the
 base (`d2573ed1`: `Tick`, the ack-paced sender) and a build with both switches turned
 (`Accept`, the cadence sender) as pairs of processes on one rig, same seeds, same load, 125
 walks a cell, 2026-12-11 (decision issue monster-realm#977). "Both" below is that second build.
@@ -1704,13 +1714,12 @@ which everyone walks, the same numbers give the other answer.
 The module holds a public event table, `move_event`, and publishes one row for each change in a
 character's input when it accepts the input: the first move after rest, a move in another
 direction, a turn, the first bump of a run, a jump and a stop. A steady step and a steady bump
-publish nothing (`ARCHITECTURE.md`, "Movement"; `game-core/src/move_event.rs`). Rows are
-published only where an input is applied when it is accepted (`MOVE_APPLY = Accept`). The build
-runs `Accept`, so it publishes them; the client subscribes each wanted zone's events beside its
-rows and keeps the newest eight a character; the watcher draws from them ("The watcher"), in every
-build that does not set `VITE_MR_REMOTE_WATCHER=off`. This section is the
-run on a scratch build of the slice's module with `MOVE_APPLY` set to `Accept` ("How to
-repeat"), 2026-12-11, the module at commit `ae744f0b`. The rule changed after it in two cases
+publish nothing (`ARCHITECTURE.md`, "Movement"; `game-core/src/move_event.rs`). The client
+subscribes each wanted zone's events beside its
+rows and keeps the newest eight a character; the watcher draws from them ("The watcher"). This
+section is the run on a scratch build of the slice's module with `MOVE_APPLY` set to `Accept`
+("How to repeat"; the module of that date published them only where an input was applied when it
+was accepted), 2026-12-11, the module at commit `ae744f0b`. The rule changed after it in two cases
 none of these runs reaches (a hold that has lapsed publishes no stop; the debt's time never
 moves back), so the walk and the 48 tap-walkers were run once more at commit `ff37aea0`
 ("Bytes per subscriber", "A change on more steps").
@@ -1856,14 +1865,14 @@ even link, and leaves the reversing walkers over the budget. It is not built.
 ## The watcher
 
 `client/src/render/remoteTimeline.ts` draws a remote character from its dated moves, and it draws
-every remote by default: a build draws remotes with the adaptive delay instead only when it sets
-`VITE_MR_REMOTE_WATCHER=off` (`client/src/render/config.ts`). It is on by the operator's ruling M11
+every remote, an NPC included: it is the one renderer of remotes. It became the default by the
+operator's ruling M11
 (the movement design, 2026-12-20 and 2026-12-21), made on the A/B night's figures after its
 verdict did not favour it, and weighted by "Keep in mind that while optimizing all the metrics is important, the walkbacks, pauses, and locasl response times are slightly more noticable to players than the remote player's response times, and are more likely to be disruptive to a player's experience with the game. The highest priority is the overall player experience." No number in this section is a measurement on a
 link; those are in "The overnight run", "The A/B night: three renderers on the rig's rows",
 "The confirmation night" and "The 80 ms buffer", with the rows that are over their bounds there.
-The decision is in `docs/DECISIONS.md`, "The watcher: remotes drawn from dated moves, on by
-default"; the rows the rig has not run are in "Not measured".
+The decision is in `docs/DECISIONS.md`, "The watcher: remotes drawn from dated moves"; the rows
+the rig has not run are in "Not measured".
 
 What it reads. The server dates every accepted input; the slot start of a character's newest move
 is the row's `move_started_at_ms`. A `move_event` row carries a change of input with the tile and
@@ -1899,7 +1908,8 @@ What it draws, at one render time for every remote:
   the drawn position or not ahead of the known tile along `prev_dir`, and when its slots say it has reached a tile two
   or more from where it is drawn. The moves a placing skips are not drawn and not reported; a
   held walk placed on its newest tile goes on with its implied step from that frame.
-- **Reduced motion** draws the newest row's tile and nothing else.
+- **Reduced motion**, and a frame with no reading of the server clock (the clock has no write
+  sample yet), draw the newest row's tile, facing as the row faces, and nothing else.
 
 The clock is sampled from row write stamps only ("The clock's offset: every update's stamp, and
 the 60 s best"). An event's `accepted_at_ms` is never a sample:
@@ -1908,7 +1918,8 @@ late event could move every remote's render time.
 
 `__game().why(id).watcher` reports the moves with their slots, scheduled starts and drawn
 durations, the implied tile, `held` and what set it, the newest stamps, `Delta`, the target and
-the render time; `__game().clock().watcher` reports the flag. `replay` in the module runs one
+the render time; `__game().clock().watcher` is the fixed value `'on'` (the overnight runner
+records it with each cell). `replay` in the module runs one
 remote's rows, events and frames through a fresh clock and watcher: it draws what the resolver
 draws for that remote while no other remote on screen is compressing and its watcher is not
 restarted.
@@ -1916,7 +1927,7 @@ restarted.
 ### A zone change
 
 A remote's zone change is drawn on this timeline, not on receipt (`docs/DECISIONS.md`, "The
-watcher: remotes drawn from dated moves, on by default", has the reason).
+watcher: remotes drawn from dated moves", has the reason).
 
 - **Entering.** A remote that appears in a zone the watchers were already drawing gets a watcher
   that draws nothing before `arrivalMs` of its row: the later of the row's write stamp and the
@@ -1952,8 +1963,8 @@ watcher: remotes drawn from dated moves, on by default", has the reason).
   are ignored by that watcher; a row back in the drawn zone (a door bounce, a walk back in)
   starts a new entering watcher while the departing one is drawn until gone, one entity per
   remote per frame.
-- A change of the drawn zone drops every watcher. The adaptive-delay, tiles and reduced-motion
-  arms still draw by the row's zone on receipt.
+- A change of the drawn zone drops every watcher. A frame with no clock reading and a
+  reduced-motion frame draw by the row's zone on receipt.
 
 ### A held walk whose rows arrive in bursts, on an injected clock
 
@@ -2007,10 +2018,10 @@ never drawn backward in these streams and passes every tile in order.
 The own `character` row publishes the countdown to the next wild battle (`encounter_hint`). The
 client folds the inputs it has sent past its newest own row over it (`game_core::predicted_stop`
 through client-wasm) and sends no moving input past the input a battle starts on (`docs/DECISIONS.md`,
-"Held keys: commit threshold and warp continuity"). Both senders do it. The watcher takes a stop
+"Held keys: commit threshold and warp continuity"). At the date of this section the client had
+two senders, and both did it; the one sender now does. The watcher takes a stop
 bound from the same countdown (`game_core::taming::rules::stop_bound`) and starts no continued
-step from that tile; it is in use wherever the watcher draws remotes (every build that does not set
-`VITE_MR_REMOTE_WATCHER=off`).
+step from that tile; it is in use for every remote.
 
 None of this section is a rig run. The rig's encounter rows are in "The A/B night: three renderers on the rig's rows".
 
@@ -4986,9 +4997,10 @@ The checks not met:
   frame later, so a cell's first frame held to the bound can be one frame early. y9.10's "every
   cell" is read on the pages' own frames in 90 of the 94 cell groups, and on a replay at the
   socket's arrival time in the crowd's four.
-- The adaptive delay, which draws a remote on a frame with no clock reading or with the watcher
-  off, takes the same buffer (`INTERP_FLAT_BUFFER_MS`). The night has no row with the watcher
-  off, and what 80 ms does to that delay is not measured.
+- On the build of that night the adaptive delay, which drew a remote on a frame with no clock
+  reading or with the watcher off, took the same buffer (`INTERP_FLAT_BUFFER_MS`). The night has
+  no row with the watcher off, and what 80 ms did to that delay is not measured; the delay is
+  deleted.
 - The rig walks no remote out of a zone other than by a door ("Not measured").
 
 ## How to repeat
@@ -4996,7 +5008,11 @@ The checks not met:
 "The overnight run" is repeated with the runner of its commit, `ca510a9d` (its `stage1`
 command; `docs/net-experiment.md`, "The first night"). Everything else ran from scratch worktrees of the
 commit: neither the probe, the module change nor the bot is in the repository, and this section
-is what there is to rebuild them from.
+is what there is to rebuild them from. The switches it sets (`MOVE_APPLY`, `VITE_MR_MOVE_SENDER`,
+`VITE_MR_REMOTE_WATCHER`) and the reducers it names (`set_move`, `clear_queue`) exist only at the
+commits of the sections it repeats. On the current tree the module applies an input when it
+accepts it and the client's one sender is the cadence sender, so a repeat there sets none of
+them.
 
 ### Server
 
@@ -5194,9 +5210,8 @@ bundled against the slice's `client/src/module_bindings`.
   does not rebuild a walk whose own events hold one (`scripts/net-experiment/replay.mjs`).
 - **The watcher through a 180° turn on the rig's protocol.** The walk with a turn has one 90°
   turn. The pilot's `reversal` walks have a 180° turn, 82 walks a variant over six links.
-- **The time B schedules a step for.** The client has no such value on its default playback; the
-  frame B first moves stands in for it. On the `clock` playback a step starts at its row's write
-  stamp, which `__game().why(id)` lists.
+- **The time B schedules a step for.** The rig logs the frame B first moves, not the start its
+  watcher scheduled; `__game().why(id).watcher` lists the scheduled starts.
 - **How much sooner the intent event reaches a watcher than the `character` row.** The gate is
   that it is delivered and what it costs. No client draws from it.
 - **A watcher's view of either third-input build** of `docs/send-pipeline-depth.md`. Those runs
