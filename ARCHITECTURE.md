@@ -332,11 +332,11 @@ a strictly increasing `seq`. The server's state for it lives in the private `mov
 one row per player character keyed by `character.entity_id`: `last_input_seq`, `lock_allowance`
 and `pending_relocation` (both below), the walk state and the event ledger (below).
 `guards::authorize_move` rejects a seq at or below `last_input_seq`, and the reducer then applies
-the input and writes the walk state and the new seq in one `move_intent` update. An accepted input reads the caller's `player` row for its entity id. It
-may also publish a `move_event` (below); a warp, or walk state seeded from the row, reads the
-`character` row, and a warp taken at once also writes it. What bounds a sender is that seq guard,
-the `"too early"` refusal (below), the event ledger's tokens (below) and, during a battle, the
-lock allowance.
+the input and writes the walk state and the new seq in one `move_intent` update. An accepted
+input reads the caller's `player` row for its entity id. It may also publish a `move_event`
+(below); a warp, or walk state seeded from the row, reads the `character` row, and a warp taken
+at once also writes it. What bounds a sender is that seq guard, the `"too early"` refusal
+(below), the event ledger's tokens (below) and, during a battle, the lock allowance.
 
 The same write records the held direction: a `Face(d)` or `Step(d)` accepted outside a battle
 sets `move_intent.held` to `d` and `held_until_ms` to its time plus `game_core::HELD_TTL_MS`
@@ -517,8 +517,8 @@ from inside the game carries in its `character` row.
 `join_game` creates the `move_intent` row with the character; the last disconnect and
 the account-deletion cascade delete it with the character. A character with no intent
 row is an NPC. Should a player character ever lack one, the row is created from its
-published queue and `character.acked_seq` (`movement::seed_intent`) by its first move
-call, by the tick or by `request_relocation`.
+`character.acked_seq` (`movement::seed_intent`) by its first move call, by the tick or by
+`request_relocation`.
 
 ### Battles, trades and the rest
 
@@ -709,8 +709,8 @@ call, by the tick or by `request_relocation`.
   16×16 floor with ids 10000–10099 (`game-core/src/load_test_zones.rs`), to the zone,
   zone-map and tactics-zone registries. Any caller may call the reducer, but only for
   itself: it moves the caller's character to a load zone's spawn tile as the tick's warp arm
-  moves a character. The character arrives Idle, its queued moves are cleared and published
-  with the seq kept, and the zone's tick is armed. It refuses an id outside the band, a
+  moves a character. The character arrives Idle, its private walk state reset and published
+  with the accepted seq, and the zone's tick is armed. It refuses an id outside the band, a
   caller with no character or move intent row, and a caller in an ongoing battle. The load
   driver (`mr_load_driver --zones`) calls it once per bot after the join, to spread its bots
   over the zones. The browser client is not supported in a load zone: its wasm has no

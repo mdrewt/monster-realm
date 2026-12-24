@@ -400,7 +400,9 @@ watcher: remotes drawn from dated moves"). The table also carries a `Leave` row
 for a character that leaves its zone other than by a door (the same "The watcher" entry). The
 table is in the wire contract from protocol 13 and `Leave` from protocol 15; the protocol and the
 oldest protocol served are 16 (`game_core::PROTOCOL_VERSION`, `MIN_CLIENT_PROTOCOL`): a client
-built before 15 cannot decode the variant.
+built before 15 cannot decode the variant, and one built before 16 reads a `character` row by a
+column order the module does not write (it expects `move_queue`) and may call `set_move` or
+`clear_queue`, which the module does not have.
 
 **Why.** A public row written per input is delivered to every subscriber of the table, so the
 deliveries grow with the square of the players walking. With the input private, a walking character

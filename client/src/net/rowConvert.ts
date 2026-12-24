@@ -1,7 +1,7 @@
 // net/rowConvert.ts — map the generated SpacetimeDB row types to the store's
 // normalized shapes: `bigint` ids kept and tagged-union enums ({tag}) flattened to
-// the bare strings the store/wasm use. This is the ONLY place SDK Character/Player rows are read,
-// so the store stays SDK-agnostic and synchronously testable.
+// the bare strings the store/wasm use. This is the ONLY place SDK Character/Player
+// rows are read, so the store stays SDK-agnostic and synchronously testable.
 import type { WasmAction, WasmDirection } from '../convert/convert';
 import type {
   ActionTarget,

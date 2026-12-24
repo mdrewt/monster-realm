@@ -63,6 +63,7 @@ export interface SdkCharacterFields {
 // --- MoveInput ------------------------------------------------------------------
 // One case per variant and no fallback: a variant these functions do not name is a
 // type error here, never a value quietly marshaled as another variant.
+/** Inverse of {@link moveInputToSdk} (for round-trip proofs): no row carries a move input. */
 export function moveInputToWasm(m: SdkMoveInput): WasmMoveInput {
   switch (m.tag) {
     case 'Step':

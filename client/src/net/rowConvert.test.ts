@@ -2496,7 +2496,8 @@ describe('rowConvert ts-4.4: no trade_offer converter and no TradeStatus boundar
 //     StatKind       — itemRowToStore reads row.trainStat?.tag (a write-direction
 //                      enum; the store field trainStat is string|null, not StatKind)
 //                      INCLUDED only as a boundary read — verify actual read sites
-//     MoveInput      — moveInputToWasm in convert.ts (not rowConvert.ts boundary)
+//     MoveInput      — no row carries it; it is written only, as `enqueue_move`'s argument
+//                      (moveInputToSdk in convert.ts)
 //     MoveClassRow   — battle_unit.movement is not stored (YAGNI, plan §3.1)
 //     (StatusEffect left this list in bt-12: battleMonsterToStore still reads it as a bare
 //      string, but the tactical unit path reads it exhaustively through unitRowOf.)
