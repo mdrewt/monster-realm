@@ -115,7 +115,7 @@ export function measuredScores(rows, sizes) {
     lowEnd(1, 'frame', 3),
     lowEnd(2, 'cpu', 3),
     lowEnd(3, 'memory', 3),
-    scored(4, 'Download: the app as one zstd-19 stream (MiB)', 3, megabytes, 1),
+    scored(4, 'Download: the app as one zstd level 19 stream (MiB)', 3, megabytes, 1),
     lowEnd(5, 'start', 2),
     {
       id: 6,

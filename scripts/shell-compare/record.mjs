@@ -358,7 +358,7 @@ export function attemptsTable(rows) {
 /** The sizes `sizes.mjs` wrote, a row per measured path. */
 export function sizeTable(rows) {
   const lines = [
-    line(['What', 'Files', 'Bytes', 'MiB', 'As one zstd-19 stream (bytes)', 'MiB']),
+    line(['What', 'Files', 'Bytes', 'MiB', 'As one zstd level 19 stream (bytes)', 'MiB']),
     line(Array(6).fill('---')),
   ];
   for (const row of rows) {

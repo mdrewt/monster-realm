@@ -659,7 +659,7 @@ beyond that or with no figure.
 2. CPU under the low-end profile: the whole process tree, as a percentage of one processor (3).
    Two apps that both sit at the cap tie here, and their frame times carry the difference.
 3. Memory under the low-end profile: the process tree's private working set (3).
-4. Download: the app's files as one zstd-19 stream (3). The installed size, and the engine a
+4. Download: the app's files as one zstd level 19 stream (3). The installed size, and the engine a
    system supplies, are stated beside it and weigh under criterion 12.
 5. Start to first frame under the low-end profile, on a start after the first (2).
 6. The four figures of 1, 2, 3 and 5 with no cap: the mean of their four scores, to the nearest
@@ -766,10 +766,10 @@ The first start on an empty profile directory, each a median of two:
 Under the cap a first start of the Tauri app takes 1.4 seconds to its first frame, twice
 Electron's 0.7.
 
-**Sizes.** Each app's files, and the same files as one zstd-19 stream, a like-for-like stand-in
+**Sizes.** Each app's files, and the same files as one zstd level 19 stream, a like-for-like stand-in
 for a download. Windows:
 
-| What | Files | Bytes | MiB | As one zstd-19 stream (bytes) | MiB |
+| What | Files | Bytes | MiB | As one zstd level 19 stream (bytes) | MiB |
 | --- | --- | --- | --- | --- | --- |
 | electron app | 255 | 380145650 | 362.5 | 124849063 | 119.1 |
 | tauri app | 2 | 11930776 | 11.4 | 3028854 | 2.9 |
@@ -778,7 +778,7 @@ for a download. Windows:
 
 Linux:
 
-| What | Files | Bytes | MiB | As one zstd-19 stream (bytes) | MiB |
+| What | Files | Bytes | MiB | As one zstd level 19 stream (bytes) | MiB |
 | --- | --- | --- | --- | --- | --- |
 | electron app | 253 | 292779803 | 279.2 | 99302531 | 94.7 |
 | tauri app | 6 | 14848718 | 14.2 | 3227269 | 3.1 |
@@ -970,7 +970,7 @@ would decide whether it passes its Vulkan switches there: the app passes none.
 | 1. Low-end: frame time, 95th percentile (ms) | 3 | 7.00 | 7.00 | 5 | 5 | 5 |
 | 2. Low-end: CPU of the process tree (% of one processor) | 3 | 22.1 | 25.2 | 5 | 4 | 4 |
 | 3. Low-end: memory of the process tree (MiB) | 3 | 130 | 151 | 5 | 4 | 4 |
-| 4. Download: the app as one zstd-19 stream (MiB) | 3 | 119.1 | 2.9 | 1 | 5 | 5 |
+| 4. Download: the app as one zstd level 19 stream (MiB) | 3 | 119.1 | 2.9 | 1 | 5 | 5 |
 | 5. Low-end: start to first frame (ms) | 2 | 598 | 1092 | 5 | 3 | 3 |
 | 6. No cap: the four figures of 1, 2, 3 and 5, their scores averaged | 1 | 7.00 / 21.7 / 143 / 426 | 7.00 / 26.2 / 155 / 583 | 5 | 5 | 5 |
 | 7. What works under Steam on Windows | 3 | read | read | 3 | 3 | 3 |
