@@ -5,11 +5,15 @@ import { once } from 'node:events';
 import {
   copyFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
+  symlinkSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import * as http from 'node:http';
@@ -39,6 +43,7 @@ import {
   windowsIdentity,
   worldUri,
 } from './host';
+import type { Endpoint } from './hostGate';
 
 const WORLD: World = { db: 'my-world', port: 40999 };
 const ORIGIN = 'mr://app';
@@ -1060,5 +1065,269 @@ describe.skipIf(!LINUX)('nodeHostDeps on this system', () => {
     const { port } = server.address() as net.AddressInfo;
     await stop(server);
     await expect(nodeHostDeps().get({ address: '127.0.0.1', port }, PING)).rejects.toThrow();
+  });
+});
+
+describe.skipIf(!LINUX)('nodeHostDeps on this system, what it lets through', () => {
+  /** The largest answer body `get` reads. */
+  const LARGEST_BODY = 65_536;
+
+  async function serve(answer: (response: http.ServerResponse) => void): Promise<Endpoint> {
+    const server = http.createServer((_request, response) => answer(response));
+    await listen(server, 0, '127.0.0.1');
+    cleanups.push(async () => {
+      const stopped = stop(server);
+      server.closeAllConnections();
+      await stopped;
+    });
+    return { address: '127.0.0.1', port: (server.address() as net.AddressInfo).port };
+  }
+
+  it('[lpw-12.1] tells no control character the child wrote, but line breaks and tabs', async () => {
+    const [ESC, BEL, DEL, CSI] = [0x1b, 0x07, 0x7f, 0x9b].map((code) => String.fromCharCode(code));
+    const words = 'boom\tok\nline2';
+    const written = `${ESC}]0;TITLE${BEL}${ESC}[2J${CSI}m${DEL}${words}`;
+    const child = nodeHostDeps().spawn(process.execPath, [
+      '-e',
+      `process.stderr.write(${JSON.stringify(written)}); process.exit(3)`,
+    ]);
+    const text = await child.exited;
+    expect(text).toContain(words);
+    expect(text).toContain('3');
+    const controls = Array.from(text, (character) => character.charCodeAt(0)).filter(
+      (code) => (code < 0x20 && code !== 0x09 && code !== 0x0a) || (code >= 0x7f && code <= 0x9f),
+    );
+    expect(controls).toEqual([]);
+  });
+
+  it('[lpw-12.6] freeEndpoint() draws an address anew, and never 127.0.0.1', async () => {
+    const deps = nodeHostDeps();
+    const draws = await Promise.all(Array.from({ length: 20 }, () => deps.freeEndpoint()));
+    const addresses = new Set(draws.map(({ address }) => address));
+    expect(addresses).not.toContain('127.0.0.1');
+    expect(addresses.size).toBeGreaterThan(1);
+  });
+
+  it('[lpw-12.1] get() rejects when a listener never answers', async () => {
+    const endpoint = await serve(() => undefined);
+    await expect(nodeHostDeps().get(endpoint, PING)).rejects.toThrow();
+  }, 10_000);
+
+  it('[lpw-12.1] get() rejects an answer over the limit', async () => {
+    const endpoint = await serve((response) => {
+      response.end('x'.repeat(LARGEST_BODY + 1));
+    });
+    await expect(nodeHostDeps().get(endpoint, PING)).rejects.toThrow();
+  });
+
+  it('[lpw-12.1] get() answers a body of exactly the limit whole', async () => {
+    const endpoint = await serve((response) => {
+      response.end('x'.repeat(LARGEST_BODY));
+    });
+    const { status, body } = await nodeHostDeps().get(endpoint, PING);
+    expect(status).toBe(200);
+    expect(body === 'x'.repeat(LARGEST_BODY)).toBe(true);
+  });
+});
+
+// --- hosts, files and gates that do not behave ------------------------------------------------
+
+describe('hostConfig, other spellings', () => {
+  it.each([
+    '["module-http"]',
+    "['module-http']",
+  ])('[lpw-12.1] takes %s for the module HTTP table', (header) => {
+    expect(hostConfig(`${header}\nenabled = false\n`)).toBe(`${header}\nenabled = true\n`);
+  });
+
+  it.each(['"enabled"', "'enabled'"])('[lpw-12.1] replaces a line that sets %s', (name) => {
+    expect(hostConfig(`[module-http]\n${name} = false\n`)).toBe(FRESH_CONFIG);
+  });
+
+  it.each([
+    'module-http.enabled = false',
+    '  module-http.enabled = false',
+    '"module-http".enabled = false',
+    'module-http = { enabled = false }',
+    "  'module-http' = { enabled = false }",
+  ])('[lpw-12.1] refuses a file that holds %j', (line) => {
+    expect(() => hostConfig(`${line}\n[logs]\nlevel = "error"\n`)).toThrow(Error);
+  });
+
+  it('[lpw-12.1] takes a commented module-http line for a comment', () => {
+    const text = '# module-http = x\n';
+    expect(hostConfig(text)).toBe(`${text}\n${FRESH_CONFIG}`);
+  });
+
+  it('[lpw-12.1] ends the module HTTP table at an array of tables', () => {
+    expect(hostConfig('[module-http]\nenabled = false\n[[x]]\nenabled = false\n')).toBe(
+      '[module-http]\nenabled = true\n[[x]]\nenabled = false\n',
+    );
+  });
+});
+
+/** Put `text` in the world's config.toml before the open, and answer its path. */
+function writeConfig(r: Rig, text: string): string {
+  const path = join(r.dir, 'data', 'config.toml');
+  mkdirSync(join(r.dir, 'data'));
+  writeFileSync(path, text);
+  return path;
+}
+
+describe('openWorld, the files it writes', () => {
+  it('[lpw-12.1] refuses a configuration it cannot turn on, and leaves it as it was', async () => {
+    const r = rig();
+    const text = 'module-http.enabled = false\n';
+    const path = writeConfig(r, text);
+    const opening = open(r);
+    expect(await refusalMessage(opening)).toContain('module-http');
+    await opening.ended;
+    expect(readFileSync(path, 'utf8')).toBe(text);
+    expect(r.calls('spawn')).toEqual([]);
+    expect(r.calls('gate.close')).toHaveLength(1);
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    '[lpw-12.1] does not touch a configuration that is already right',
+    async () => {
+      const r = rig();
+      const path = writeConfig(r, `[logs]\nlevel = "error"\n\n${FRESH_CONFIG}`);
+      // A time long past, so a rewrite in place shows as well as a replaced file.
+      utimesSync(path, 1_000, 1_000);
+      const before = statSync(path);
+      await open(r).opened;
+      const after = statSync(path);
+      expect(after.ino).toBe(before.ino);
+      expect(after.mtimeMs).toBe(before.mtimeMs);
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    '[lpw-12.1] replaces a linked configuration and leaves the file it named',
+    async () => {
+      const r = rig();
+      const text = '[logs]\nlevel = "error"\n';
+      const victim = join(temporaryDirectory(), 'victim');
+      writeFileSync(victim, text);
+      const path = join(r.dir, 'data', 'config.toml');
+      mkdirSync(join(r.dir, 'data'));
+      symlinkSync(victim, path);
+      await open(r).opened;
+      expect(readFileSync(victim, 'utf8')).toBe(text);
+      expect(lstatSync(path).isSymbolicLink()).toBe(false);
+      expect(readFileSync(path, 'utf8')).toBe(hostConfig(text));
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    '[lpw-12.5] writes the record past a link at its scratch name',
+    async () => {
+      const r = rig();
+      const victim = join(temporaryDirectory(), 'victim');
+      writeFileSync(victim, 'untouched');
+      symlinkSync(victim, join(r.dir, 'host.json.tmp'));
+      await open(r).opened;
+      expect(readFileSync(victim, 'utf8')).toBe('untouched');
+      expect(parseHostRecord(r.record() ?? '')).toEqual({ pid: CHILD_PID, ...CHILD });
+    },
+  );
+});
+
+describe('openWorld, a host or a gate that misbehaves', () => {
+  it.each([
+    { label: 'empty', text: '' },
+    { label: 'only whitespace', text: ' \n' },
+  ])('[lpw-12.1] refuses a key file that is $label though the answer matches', async ({ text }) => {
+    const r = rig();
+    r.script.onSpawn = () => {
+      writeFileSync(join(r.dir, 'keys', 'id_ecdsa.pub'), text);
+    };
+    r.script.publicKey = async () => OK;
+    const opening = open(r);
+    await refusalMessage(opening);
+    await expectStopped(r, opening);
+  });
+
+  it('[lpw-12.5] keeps the record of a host that outlives both signals', async () => {
+    const r = rig();
+    const opening = open(r);
+    await opening.opened;
+    r.script.onChildSignal = () => undefined;
+    const before = r.sleeps.length;
+    await opening.close();
+    expect(r.calls('child.kill')).toEqual([
+      ['child.kill', 'SIGTERM'],
+      ['child.kill', 'SIGKILL'],
+    ]);
+    // 100 looks for each signal, with or without a wait after the last.
+    expect(r.sleeps.length - before).toBeGreaterThanOrEqual(198);
+    expect(r.calls('gate.close')).toHaveLength(1);
+    expect(parseHostRecord(r.record() ?? '')).toEqual({ pid: CHILD_PID, ...CHILD });
+  });
+
+  it('[lpw-12.5] writes no record for a host that exits while it is identified', async () => {
+    const r = rig();
+    const exitText = 'exit code 1: gone early';
+    let atClose: string | undefined = 'the gate was not closed';
+    const deps: HostDeps = {
+      ...r.deps,
+      identify: async (pid) => {
+        r.child.exit(exitText);
+        await r.deps.sleep(0);
+        return r.deps.identify(pid);
+      },
+      startGate: async (options) => {
+        const gate = await r.deps.startGate(options);
+        return {
+          close: () => {
+            atClose = r.record();
+            return gate.close();
+          },
+        };
+      },
+    };
+    const opening = open({ ...r, deps });
+    expect(await refusalMessage(opening)).toContain(exitText);
+    await opening.ended;
+    expect(r.calls('identify')).toEqual([['identify', CHILD_PID]]);
+    // Read before the cleanup, which would remove a record that was written.
+    expect(atClose).toBeUndefined();
+    expect(r.record()).toBeUndefined();
+  });
+
+  it('[lpw-12.5] close() ends the wait for a recorded host that does not go', async () => {
+    const r = rigWithRecordedHost();
+    let closing: Promise<void> | undefined;
+    r.script.onSleep = () => {
+      closing ??= opening.close();
+    };
+    const opening = open(r);
+    await refusalMessage(opening);
+    await closing;
+    await opening.ended;
+    expect(r.calls('kill')).toEqual([['kill', RECORDED_PID, 'SIGTERM']]);
+    expect(r.calls('identify').length).toBeLessThan(10);
+    expect(r.calls('spawn')).toEqual([]);
+    expect(r.calls('gate.close')).toHaveLength(1);
+    expect(r.record()).toBe(RECORD_TEXT);
+  });
+
+  it('[lpw-12.5] stops the host though the gate fails to close', async () => {
+    const r = rig();
+    const deps: HostDeps = {
+      ...r.deps,
+      startGate: async () => ({
+        close: async () => {
+          throw new Error('the gate did not close (test)');
+        },
+      }),
+    };
+    const opening = open({ ...r, deps });
+    await opening.opened;
+    await opening.close();
+    await opening.ended;
+    expect(r.calls('child.kill')).toEqual([['child.kill', 'SIGTERM']]);
+    expect(r.child.hasExited()).toBe(true);
+    expect(r.record()).toBeUndefined();
   });
 });

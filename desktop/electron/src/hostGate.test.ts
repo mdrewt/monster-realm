@@ -1390,3 +1390,202 @@ describe('startGate, listening and closing', () => {
     expect((await ask(gate.port, 'GET', '/v1/ping')).status).toBe(200);
   });
 });
+
+describe('startGate, a client that does not wait its turn', () => {
+  const pageWire = (port: number, method: string, target: string, ...more: Header[]): string =>
+    wire(method, target, [['Host', `127.0.0.1:${port}`], ['Origin', APP_ORIGIN], ...more]);
+
+  /** Write `text` in one piece, wait until the connection is gone, and give the host back once a
+   *  whole later ping has passed: what the connection sent the host has arrived by then. */
+  async function dropped(text: (port: number) => string): Promise<Upstream> {
+    // The host holds its answers until then, so no answer is what closes the connection.
+    let gone = false;
+    const host = await standInHost({
+      onRequest: (request, response) => {
+        if (gone) answerRequest(request, response);
+      },
+    });
+    const gate = await openGate(host.endpoint);
+    const client = await connect(gate.port);
+    client.socket.write(text(gate.port));
+    await soon(() => {
+      expect(client.closed()).toBe(true);
+    });
+    gone = true;
+    expect((await ask(gate.port, 'GET', '/v1/ping')).status).toBe(200);
+    return host;
+  }
+
+  it('[lpw-12.2] drops a connection that sends a token exchange behind a ping', async () => {
+    const host = await dropped(
+      (port) =>
+        pageWire(port, 'GET', '/v1/ping') +
+        pageWire(port, 'POST', EXCHANGE_PATH, ['Authorization', `Bearer ${GOOD}`]),
+    );
+    expect(host.requests.map(({ url }) => url)).not.toContain(EXCHANGE_PATH);
+    // The later ping, and at most the first request of the dropped connection.
+    expect(host.requests.length).toBeLessThanOrEqual(2);
+  });
+
+  it('[lpw-12.2] drops a connection that sends an upgrade behind a ping', async () => {
+    const host = await dropped((port) => pageWire(port, 'GET', '/v1/ping') + upgradeText(port));
+    expect(host.upgrades).toEqual([]);
+  });
+
+  it('[lpw-12.2] sends the host nothing of a good request behind a refused one', async () => {
+    const host = await dropped(
+      (port) => pageWire(port, 'POST', '/v1/identity') + pageWire(port, 'GET', '/v1/ping'),
+    );
+    // The later ping alone.
+    expect(host.requests).toHaveLength(1);
+  });
+
+  it('[lpw-12.2] refuses an upgrade the host accepts when bytes came before the 101', async () => {
+    let accept: () => void = () => undefined;
+    let released = false;
+    const host = await standInHost({
+      onUpgrade: (request, socket) => {
+        socket.on('close', () => {
+          released = true;
+        });
+        accept = () => {
+          socket.write(switching(request));
+        };
+      },
+    });
+    const gate = await openGate(host.endpoint);
+    const client = await connect(gate.port);
+    client.socket.write(upgradeText(gate.port));
+    await soon(() => {
+      expect(host.upgrades).toHaveLength(1);
+    });
+    client.socket.write('x');
+    // A whole request through the same gate: it has read the byte above by the time this answers.
+    expect((await ask(gate.port, 'GET', '/v1/ping')).status).toBe(200);
+    accept();
+    await soon(() => {
+      expect(client.closed()).toBe(true);
+      expect(released).toBe(true);
+    });
+    expect(client.text()).toMatch(/^HTTP\/1\.1 400 /);
+    expect(host.received().toString()).toBe('');
+  });
+
+  it('[lpw-12.2] closes a refused upgrade whose client never ends its side', async () => {
+    const host = await standInHost();
+    const gate = await openGate(host.endpoint);
+    const socket = net.connect({ host: '127.0.0.1', port: gate.port, allowHalfOpen: true });
+    cleanups.push(() => {
+      socket.destroy();
+    });
+    let text = '';
+    let closed = false;
+    socket.on('data', (chunk: Buffer) => {
+      text += chunk.toString('latin1');
+    });
+    socket.on('error', () => undefined);
+    socket.on('close', () => {
+      closed = true;
+    });
+    socket.write(upgradeText(gate.port, '', 'https://evil.test'));
+    await soon(() => {
+      expect(text).toMatch(/^HTTP\/1\.1 403 [\s\S]*\r\n\r\n/);
+    });
+    socket.pause();
+    // A half-open client learns that the other end is gone only when a write fails.
+    await soon(() => {
+      socket.write('x');
+      expect(closed).toBe(true);
+    });
+    expect(host.upgrades).toEqual([]);
+  });
+});
+
+describe('startGate, the limits on what the host answers', () => {
+  /** The largest answer body the gate carries. */
+  const LARGEST_BODY = 65_536;
+  /** How long the host may take to answer. */
+  const ANSWER_LIMIT_MS = 10_000;
+
+  const gateBeforeBody = async (length: number): Promise<OpenGate> => {
+    const host = await standInHost({
+      onRequest: (_request, response) => {
+        response.writeHead(203).end('x'.repeat(length));
+      },
+    });
+    return openGate(host.endpoint);
+  };
+
+  it('[lpw-12.2] answers 502 and none of a body over the limit', async () => {
+    const gate = await gateBeforeBody(LARGEST_BODY + 1);
+    const reply = await ask(gate.port, 'GET', '/v1/ping');
+    expect(reply.status).toBe(502);
+    expect(reply.body.includes('x')).toBe(false);
+  });
+
+  it('[lpw-12.2] carries a body of exactly the limit whole', async () => {
+    const gate = await gateBeforeBody(LARGEST_BODY);
+    const reply = await ask(gate.port, 'GET', '/v1/ping');
+    expect(reply.status).toBe(203);
+    expect(reply.body === 'x'.repeat(LARGEST_BODY)).toBe(true);
+  });
+
+  /** Only timeouts are faked, so sockets stay real. `soon` advances a fake clock: do not use it. */
+  function fakeTimeouts(): void {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    cleanups.push(() => {
+      vi.useRealTimers();
+    });
+  }
+
+  it('[lpw-12.2] answers 502 when the host leaves a request unanswered for 10 s', async () => {
+    let arrive: () => void = () => undefined;
+    const arrived = new Promise<void>((resolve) => {
+      arrive = resolve;
+    });
+    let requests = 0;
+    const host = await standInHost({
+      onRequest: (request, response) => {
+        requests += 1;
+        if (requests === 1) arrive();
+        else answerRequest(request, response);
+      },
+    });
+    const gate = await openGate(host.endpoint);
+    fakeTimeouts();
+    let answered = false;
+    const reply = ask(gate.port, 'GET', '/v1/ping').finally(() => {
+      answered = true;
+    });
+    await arrived;
+    vi.advanceTimersByTime(ANSWER_LIMIT_MS - 1);
+    // A whole other request: an early 502 has arrived by the time this answers.
+    expect((await ask(gate.port, 'GET', '/v1/ping')).status).toBe(200);
+    expect(answered).toBe(false);
+    vi.advanceTimersByTime(1);
+    expect((await reply).status).toBe(502);
+  });
+
+  it('[lpw-12.2] answers 502 when the host leaves an upgrade unanswered for 10 s', async () => {
+    let arrive: () => void = () => undefined;
+    const arrived = new Promise<void>((resolve) => {
+      arrive = resolve;
+    });
+    const host = await standInHost({ onUpgrade: () => arrive() });
+    const gate = await openGate(host.endpoint);
+    const client = await connect(gate.port);
+    const closed = new Promise<void>((resolve) => {
+      client.socket.once('close', () => resolve());
+    });
+    fakeTimeouts();
+    client.socket.write(upgradeText(gate.port));
+    await arrived;
+    vi.advanceTimersByTime(ANSWER_LIMIT_MS - 1);
+    // A whole other request: an early 502 has arrived by the time this answers.
+    expect((await ask(gate.port, 'GET', '/v1/ping')).status).toBe(200);
+    expect(client.text()).toBe('');
+    vi.advanceTimersByTime(1);
+    await closed;
+    expect(client.text()).toMatch(/^HTTP\/1\.1 502 /);
+  });
+});

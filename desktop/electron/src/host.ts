@@ -108,17 +108,33 @@ export function hostArguments(dir: string, host: Endpoint): string[] {
 }
 
 const MODULE_HTTP = '[module-http]\nenabled = true\n';
-const MODULE_HTTP_HEADER = /^\s*\[\s*module-http\s*\]\s*(?:#.*)?\r?$/;
+/** A TOML key as a line may spell it: bare or quoted. */
+const key = (name: string): string => `(?:${name}|"${name}"|'${name}')`;
+const MODULE_HTTP_HEADER = new RegExp(`^\\s*\\[\\s*${key('module-http')}\\s*\\]\\s*(?:#.*)?\\r?$`);
+/** `module-http` set as a dotted key or an inline table, which is no `[module-http]` table. */
+const MODULE_HTTP_KEY = new RegExp(`^\\s*${key('module-http')}\\s*[.=]`);
 const TABLE_HEADER = /^\s*\[\[?[^\]]*\]\]?\s*(?:#.*)?\r?$/;
-const ENABLED = /^\s*enabled\s*=/;
+const ENABLED = new RegExp(`^\\s*${key('enabled')}\\s*=`);
 
 /** `config.toml` with module HTTP on. With no file yet, the `[module-http]` table alone.
  *  Otherwise `existing` with exactly one uncommented `enabled` line in that table, reading
  *  `enabled = true` (a file without the table gets it appended); every other line stays as it is
- *  and where it is, so the host's own settings, its log settings among them, are kept. */
+ *  and where it is, so the host's own settings, its log settings among them, are kept.
+ *
+ *  The file is read a line at a time, not parsed: a file that sets `module-http` as a dotted key
+ *  or an inline table is refused (throws) and left for its author, and a value spread over lines
+ *  that look like a table header or an `enabled` key is edited as if they were one. The host
+ *  refuses a file the edit made wrong, so the world then does not open. */
 export function hostConfig(existing: string | undefined): string {
   if (existing === undefined) return MODULE_HTTP;
   const lines = existing.split('\n');
+  const firstTable = lines.findIndex((line) => TABLE_HEADER.test(line));
+  const topLevel = firstTable < 0 ? lines : lines.slice(0, firstTable);
+  if (topLevel.some((line) => MODULE_HTTP_KEY.test(line))) {
+    throw new Error(
+      "the host's config.toml sets module-http outside a [module-http] table; write it as that table",
+    );
+  }
   const header = lines.findIndex((line) => MODULE_HTTP_HEADER.test(line));
   if (header < 0) return `${existing}\n${MODULE_HTTP}`;
   const next = lines.findIndex((line, i) => i > header && TABLE_HEADER.test(line));
@@ -178,7 +194,8 @@ function printed(command: string, args: readonly string[]): Promise<string | und
     execFile(
       command,
       [...args],
-      { timeout: QUERY_MS, windowsHide: true, env: { ...process.env, LC_ALL: 'C' } },
+      // One spelling of a start time whatever the system's language and time zone.
+      { timeout: QUERY_MS, windowsHide: true, env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' } },
       (error, stdout) => resolve(error === null ? stdout : undefined),
     );
   });
@@ -209,7 +226,7 @@ export async function identifyProcess(pid: number): Promise<ProcessIdentity | un
   if (!Number.isInteger(pid) || pid < 1) return undefined;
   if (process.platform === 'linux') return linuxIdentity(pid);
   if (process.platform === 'win32') {
-    const query = `$p = Get-CimInstance Win32_Process -Filter "ProcessId = ${pid}"; if ($p) { $p.ExecutablePath; $p.CreationDate.Ticks }`;
+    const query = `$p = Get-CimInstance Win32_Process -Filter "ProcessId = ${pid}"; if ($p) { $p.ExecutablePath; $p.CreationDate.ToUniversalTime().Ticks }`;
     const stdout = await printed('powershell.exe', [
       '-NoProfile',
       '-NonInteractive',
@@ -256,9 +273,9 @@ export class WorldRefusal extends Error {}
 export interface OpeningWorld {
   /** Resolves with the world once its page may open; rejects with a `WorldRefusal`. */
   readonly opened: Promise<World>;
-  /** Resolves once nothing of this open is left running: after `close()`, after a refusal's
-   *  cleanup, or when the host exited by itself after the world opened (the gate is closed
-   *  before this resolves). Never rejects. */
+  /** Resolves once this open is over: after `close()`, after a refusal's cleanup, or when the
+   *  host exited by itself after the world opened. The gate is closed by then, and the host has
+   *  exited unless it outlived both signals (its record is then kept). Never rejects. */
   readonly ended: Promise<void>;
   /** Stop the gate and the host this call started and remove its record; during the opening it
    *  ends the opening (`opened` rejects with a `WorldRefusal`). Safe to call more than once;
@@ -278,6 +295,15 @@ const sameProcess = (a: ProcessIdentity | undefined, b: ProcessIdentity): boolea
 
 const messageOf = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
+
+/** Write `path` whole or not at all (a half-written record names no process), and in place of a
+ *  link at `path` or at the scratch name, never through one. */
+function writeWhole(path: string, text: string): void {
+  const scratch = `${path}.tmp`;
+  rmSync(scratch, { force: true });
+  writeFileSync(scratch, text, { flag: 'wx' });
+  renameSync(scratch, path);
+}
 
 const textOf = (path: string): string | undefined => {
   try {
@@ -318,7 +344,7 @@ export function openWorld(
 
   const stop = (): Promise<void> => {
     stopping ??= (async () => {
-      await gate?.close();
+      await gate?.close().catch(() => undefined);
       if (child === undefined) return;
       if (exit === undefined) {
         child.kill('SIGTERM');
@@ -408,7 +434,9 @@ export function openWorld(
     step();
     const configPath = join(dir, 'data', 'config.toml');
     mkdirSync(join(dir, 'data'), { recursive: true });
-    writeFileSync(configPath, hostConfig(textOf(configPath)));
+    const config = textOf(configPath);
+    const wanted = hostConfig(config);
+    if (wanted !== config) writeWhole(configPath, wanted);
     const started = deps.spawn(binary, hostArguments(dir, host));
     child = started;
     void started.exited.then((text) => {
@@ -420,9 +448,7 @@ export function openWorld(
       const identity = await deps.identify(started.pid);
       if (identity !== undefined && exit === undefined) {
         const record: HostRecord = { pid: started.pid, ...identity };
-        // Written whole or not at all: a half-written record names no process.
-        writeFileSync(`${recordPath}.tmp`, JSON.stringify(record));
-        renameSync(`${recordPath}.tmp`, recordPath);
+        writeWhole(recordPath, JSON.stringify(record));
       }
     }
 
@@ -437,7 +463,8 @@ export function openWorld(
     stillRunning();
     if (!answered) throw new WorldRefusal('the host did not answer in time');
 
-    // Whoever answers at the host's address must hold this world's key and be the child, alive.
+    // Whoever answers at the host's address must answer with this world's public key, and the
+    // child must be alive: another program on that address is not given the page.
     step();
     const key = textOf(join(dir, 'keys', 'id_ecdsa.pub'))?.trim();
     const told = await deps.get(host, '/v1/identity/public-key').catch(() => undefined);
@@ -486,24 +513,38 @@ export function openWorld(
 
 /** How much of what the host wrote to stderr the player is told. */
 const STDERR_TAIL_CHARS = 2_000;
+/** Control characters but the line break and the tab: the host's words go to a terminal. */
+const CONTROL = /[^\P{Cc}\n\t]/gu;
 
 function spawnHost(binary: string, args: readonly string[]): HostChild {
   // stderr goes to a file, not a pipe: a host must not be bound to the life of the shell that
   // reads it (a shell that died leaves a host the next start stops by its record).
   const logDir = mkdtempSync(join(tmpdir(), 'mr-host-'));
   const logPath = join(logDir, 'stderr');
-  const log = openSync(logPath, 'w');
+  const forget = (): void => {
+    try {
+      rmSync(logDir, { recursive: true, force: true });
+    } catch {
+      // A file another program holds open stays in the system's temporary directory.
+    }
+  };
   let child: ChildProcess;
   try {
-    child = spawn(binary, [...args], { stdio: ['ignore', 'ignore', log], windowsHide: true });
-  } finally {
-    closeSync(log);
+    const log = openSync(logPath, 'w');
+    try {
+      child = spawn(binary, [...args], { stdio: ['ignore', 'ignore', log], windowsHide: true });
+    } finally {
+      closeSync(log);
+    }
+  } catch (error) {
+    forget();
+    throw error;
   }
   const exited = new Promise<string>((resolve) => {
     const tell = (how: string): void => {
-      const said = (textOf(logPath) ?? '').trim().slice(-STDERR_TAIL_CHARS);
-      rmSync(logDir, { recursive: true, force: true });
+      const said = (textOf(logPath) ?? '').replace(CONTROL, '').trim().slice(-STDERR_TAIL_CHARS);
       resolve(said === '' ? how : `${how}: ${said}`);
+      forget();
     };
     child.on('error', (error) => {
       // Only a child that never started ends here; a signal that could not be sent ends nothing.
@@ -545,14 +586,18 @@ const GET_MAX_BYTES = 65_536;
 
 function get(endpoint: Endpoint, path: string): Promise<{ status: number; body: string }> {
   return new Promise((resolve, reject) => {
+    const fail = (why: string): void => {
+      reject(new Error(why));
+      request.destroy();
+    };
     const request = http.get(
-      { host: endpoint.address, port: endpoint.port, path, agent: false, timeout: GET_MS },
+      { host: endpoint.address, port: endpoint.port, path, agent: false },
       (response) => {
         const chunks: Buffer[] = [];
         let size = 0;
         response.on('data', (chunk: Buffer) => {
           size += chunk.length;
-          if (size > GET_MAX_BYTES) request.destroy(new Error('the answer is too long'));
+          if (size > GET_MAX_BYTES) fail('the answer is too long');
           else chunks.push(chunk);
         });
         response.on('error', reject);
@@ -561,7 +606,9 @@ function get(endpoint: Endpoint, path: string): Promise<{ status: number; body: 
         });
       },
     );
-    request.on('timeout', () => request.destroy(new Error('no answer in time')));
+    // A limit on the whole answer, so one that trickles in ends too.
+    const late = setTimeout(() => fail('no answer in time'), GET_MS);
+    request.on('close', () => clearTimeout(late));
     request.on('error', reject);
   });
 }

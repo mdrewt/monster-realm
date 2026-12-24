@@ -17,8 +17,8 @@ export const HOST_ISSUER = 'localhost';
 const HOST_ANSWER_MS = 10_000;
 /** The largest answer body the gate carries back from a plain request. */
 const ANSWER_MAX_BYTES = 65_536;
-/** How long a refused upgrade's socket may stay open after the refusal was written. */
-const REFUSAL_LINGER_MS = 1_000;
+/** How long a socket the gate has ended may stay open for its peer to read what was written. */
+const LINGER_MS = 1_000;
 
 /** A database name the gate writes into a route. */
 export const DB_NAME = /^[A-Za-z0-9_-]{1,64}$/;
@@ -90,7 +90,8 @@ export function tokenRefusal(token: string): string | undefined {
     return 'a token segment is not a JSON object';
   }
   if (payloadText.includes('\\')) return 'the token payload holds an escape';
-  if (payloadText.split(ISS_KEY).length !== 2) return 'the token payload names an issuer twice';
+  if (payloadText.split(ISS_KEY).length !== 2)
+    return 'the token payload does not name its issuer exactly once';
   if (!Object.hasOwn(claims, 'iss') || claims.iss !== HOST_ISSUER) {
     return 'the token names another issuer';
   }
@@ -314,7 +315,7 @@ export interface Gate {
   close(): Promise<void>;
 }
 
-const seen = (request: http.IncomingMessage, upgrade: boolean, head: number): GateRequest => ({
+const asked = (request: http.IncomingMessage, upgrade: boolean, head: number): GateRequest => ({
   method: request.method ?? '',
   target: request.url ?? '',
   upgrade,
@@ -322,16 +323,23 @@ const seen = (request: http.IncomingMessage, upgrade: boolean, head: number): Ga
   rawHeaders: request.rawHeaders,
 });
 
+/** End `socket` after `last` and what is already queued for it; a peer that does not read it in
+ *  time is cut off. */
+function endSoon(socket: Duplex, last?: string): void {
+  socket.end(last);
+  const linger = setTimeout(() => socket.destroy(), LINGER_MS);
+  socket.once('close', () => clearTimeout(linger));
+}
+
 /** Answer an upgrade the gate does not carry with a bare status, then close its socket. */
 function refuseUpgrade(socket: Duplex, status: number): void {
   // Reading what the client still sends lets the close arrive as an end, not a reset that could
   // cost the client the status line.
   socket.resume();
-  socket.end(
+  endSoon(
+    socket,
     `HTTP/1.1 ${status} ${http.STATUS_CODES[status] ?? ''}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`,
   );
-  const linger = setTimeout(() => socket.destroy(), REFUSAL_LINGER_MS);
-  socket.once('close', () => clearTimeout(linger));
 }
 
 /** Listen on `127.0.0.1:<port>` and forward to `host`. Rejects with an error whose `code` is
@@ -369,8 +377,21 @@ export function startGate(options: GateOptions): Promise<Gate> {
   const server = http.createServer();
   server.on('connection', hold);
 
+  // One request a connection. Every answer closes its connection, so a second request on one is
+  // not the SDK's: the connection is dropped, and nothing queues up behind an unanswered request.
+  const served = new WeakSet<Duplex>();
+  const first = (socket: Duplex): boolean => {
+    if (served.has(socket)) {
+      socket.destroy();
+      return false;
+    }
+    served.add(socket);
+    return true;
+  };
+
   server.on('request', (request, response) => {
-    const answer = gateAnswer(seen(request, false, 0), world);
+    if (!first(request.socket)) return;
+    const answer = gateAnswer(asked(request, false, 0), world);
     if (answer.kind === 'preflight') {
       response.writeHead(204, { ...answer.headers, Connection: 'close' }).end();
       return;
@@ -398,8 +419,10 @@ export function startGate(options: GateOptions): Promise<Gate> {
       let size = 0;
       hostResponse.on('data', (chunk: Buffer) => {
         size += chunk.length;
-        if (size > ANSWER_MAX_BYTES) upstream.destroy();
-        else chunks.push(chunk);
+        if (size > ANSWER_MAX_BYTES) {
+          reply(502, answer.responseHeaders);
+          upstream.destroy();
+        } else chunks.push(chunk);
       });
       hostResponse.on('end', () => {
         // Of the host's headers only the content type is carried: its `Access-Control-Allow-Origin: *`
@@ -424,7 +447,8 @@ export function startGate(options: GateOptions): Promise<Gate> {
 
   server.on('upgrade', (request, socket, head) => {
     socket.on('error', () => undefined);
-    const answer = gateAnswer(seen(request, true, head.length), world);
+    if (!first(socket)) return;
+    const answer = gateAnswer(asked(request, true, head.length), world);
     if (answer.kind !== 'forward') {
       refuseUpgrade(socket, answer.kind === 'refuse' ? answer.status : 404);
       return;
@@ -475,7 +499,11 @@ export function startGate(options: GateOptions): Promise<Gate> {
       if (hostHead.length > 0) socket.write(hostHead);
       hostSocket.pipe(socket);
       socket.pipe(hostSocket);
-      hostSocket.once('close', () => socket.destroy());
+      // A host that closed in order has its last bytes delivered; one that failed is cut off.
+      hostSocket.once('close', (failed: boolean) => {
+        if (failed) socket.destroy();
+        else endSoon(socket);
+      });
       socket.once('close', () => hostSocket.destroy());
     });
     socket.once('close', () => {

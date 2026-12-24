@@ -779,3 +779,36 @@ test('[lpw-12.6] a world whose port is taken is refused with the reason and star
     expect(worldHosts(), 'the world now has its host').toEqual([recordedPid()]);
   });
 });
+
+test("a host that dies under its page takes the page's window and the gate with it", async () => {
+  test.setTimeout(150_000);
+  await withWorldOpen(async (running) => {
+    const page = await gameWindow(running);
+    await page.waitForLoadState('load');
+    expect((await ask(gate(), 'GET', '/v1/ping')).status, 'the gate answers before').toBe(200);
+    const showing = (prefix: string): boolean =>
+      running.app.windows().some((p) => !p.isClosed() && p.url().startsWith(prefix));
+
+    process.kill(recordedPid(), 'SIGKILL');
+    await expect
+      .poll(() => showing(`${APP_ORIGIN}/`), { message: 'the game window goes', timeout: GONE_MS })
+      .toBe(false);
+    await expect
+      .poll(() => showing('mr-shell://app/'), {
+        message: 'the launcher window appears',
+        timeout: GONE_MS,
+      })
+      .toBe(true);
+    await expect
+      .poll(() => existsSync(recordPath()), { message: 'the record goes', timeout: GONE_MS })
+      .toBe(false);
+    const ping = (): Promise<string> =>
+      ask(gate(), 'GET', '/v1/ping').then(
+        (answer) => `HTTP ${answer.status}`,
+        (error: NodeJS.ErrnoException) => error.code ?? error.message,
+      );
+    await expect
+      .poll(ping, { message: 'nothing listens at the gate', timeout: GONE_MS })
+      .toBe('ECONNREFUSED');
+  });
+});

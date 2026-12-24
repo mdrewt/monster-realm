@@ -43,6 +43,8 @@ const HOST_BINARY = join(
 );
 /** The switch naming the directory of a world to host and open at the start. */
 const WORLD_SWITCH = 'mr-world';
+/** How long a world may take to open before the opening is ended and the player told. */
+const OPEN_LIMIT_MS = 60_000;
 /** How long a quit waits for the hosted world's host to stop. A host that outlives it keeps its
  *  record, and the next start stops it. */
 const QUIT_STOP_MS = 12_000;
@@ -146,17 +148,17 @@ function openGame(opened: World): BrowserWindow {
   return win;
 }
 
-/** Tell the player why a world did not open, over the launcher. The line on stderr is the same
- *  words for whoever started the app from a terminal. */
-function tellRefusal(message: string): void {
-  console.error(`this world could not be opened: ${message}`);
+/** Tell the player `what` happened to a world and `why`, over the launcher. The line on stderr is
+ *  the same words for whoever started the app from a terminal. */
+function tellPlayer(what: string, why: string): void {
+  console.error(`${what}: ${why}`);
   openLauncher();
   if (launcherWindow === undefined) return;
   dialog
     .showMessageBox(launcherWindow, {
       type: 'error',
-      message: 'This world could not be opened',
-      detail: message,
+      message: what.charAt(0).toUpperCase() + what.slice(1),
+      detail: why,
     })
     .catch(() => undefined);
 }
@@ -167,13 +169,22 @@ function openHosted(dir: string): void {
   const opening = openWorld(dir, HOST_BINARY, `${GAME}://${APP_HOST}`, nodeHostDeps());
   hosted = opening;
   let win: BrowserWindow | undefined;
+  // An opening that never finishes would leave the app running with no window.
+  let late = false;
+  const limit = setTimeout(() => {
+    late = true;
+    void opening.close();
+  }, OPEN_LIMIT_MS);
   void opening.ended.then(() => {
     if (hosted === opening) hosted = undefined;
-    // A page whose host is gone has nothing to reach.
-    if (win !== undefined && !win.isDestroyed()) win.close();
+    if (win === undefined || win.isDestroyed()) return;
+    // The host stopped under its open page, which now has nothing to reach.
+    win.close();
+    if (!quitting) tellPlayer('this world has closed', 'its host stopped; open the world again');
   });
   opening.opened
     .then((opened) => {
+      clearTimeout(limit);
       const documentJson = localDocument(opened);
       // The page refuses a document its own rules do not take; refused here, the player is told
       // why instead of meeting a page that cannot connect.
@@ -182,9 +193,16 @@ function openHosted(dir: string): void {
       win.on('closed', () => void opening.close());
     })
     .catch((error: unknown) => {
+      clearTimeout(limit);
       void opening.close();
       // A quit during the opening ends it; nobody is waiting to be told.
-      if (!quitting) tellRefusal(error instanceof Error ? error.message : String(error));
+      if (quitting) return;
+      const why = late
+        ? `its host did not start within ${OPEN_LIMIT_MS / 1000} seconds`
+        : error instanceof Error
+          ? error.message
+          : String(error);
+      tellPlayer('this world could not be opened', why);
     });
 }
 
