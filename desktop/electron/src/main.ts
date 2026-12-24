@@ -1,10 +1,11 @@
-// The Electron app's main process: the windows, the two scheme handlers, the IPC handlers and
-// the Steamworks binding. It decides nothing about an address, a path, a link or a save: those
-// are `shell-core`'s rules (./core) and the launcher's world entry.
+// The Electron app's main process: the windows, the two scheme handlers, the IPC handlers, the
+// Steamworks binding and the world this shell hosts itself. It decides nothing about an address,
+// a path, a link or a save: those are `shell-core`'s rules (./core) and the launcher's world
+// entry. What reaches a bundled host is the host gate's to decide (./hostGate).
 
 import { readFileSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import {
   app,
   BrowserWindow,
@@ -16,11 +17,13 @@ import {
   session,
   shell,
 } from 'electron';
+import { resolveConnectionConfig } from '../../../client/src/net/connectionConfig';
 import { answerRequest, type SchemeSite } from './appProtocol';
 import { openExternalHandler, openWorldHandler, saveFileHandler, senderIs } from './bridgeHandlers';
 import { listBundleFiles } from './bundleFiles';
 import { OPEN_EXTERNAL_CHANNEL, OPEN_WORLD_CHANNEL, SAVE_FILE_CHANNEL } from './channels';
-import { game_scheme, launcher_policy, launcher_scheme } from './core';
+import { content_security_policy, game_scheme, launcher_policy, launcher_scheme } from './core';
+import { localDocument, nodeHostDeps, type OpeningWorld, openWorld, worldUri } from './host';
 import { APP_HOST } from './origin';
 import { initSteam, type SteamBinding } from './steam';
 import { chromiumSwitches } from './switches';
@@ -32,6 +35,19 @@ const LAUNCHER = launcher_scheme();
 // The bundles sit at fixed places beside the built app; no environment variable names one.
 const LAUNCHER_DIR = join(__dirname, '..', '..', 'launcher', 'dist');
 const CLIENT_DIR = join(__dirname, '..', '..', '..', 'client', 'dist');
+/** The bundled host, at its fixed place beside the built app. */
+const HOST_BINARY = join(
+  __dirname,
+  'host',
+  process.platform === 'win32' ? 'spacetimedb-standalone.exe' : 'spacetimedb-standalone',
+);
+/** The switch naming the directory of a world to host and open at the start. */
+const WORLD_SWITCH = 'mr-world';
+/** How long a world may take to open before the opening is ended and the player told. */
+const OPEN_LIMIT_MS = 60_000;
+/** How long a quit waits for the hosted world's host to stop. A host that outlives it keeps its
+ *  record, and the next start stops it. */
+const QUIT_STOP_MS = 12_000;
 
 /** The open world: its document and its policy, fixed for its window's life. */
 interface World {
@@ -42,6 +58,8 @@ interface World {
 let world: World | undefined;
 let launcherWindow: BrowserWindow | undefined;
 let gameWindow: BrowserWindow | undefined;
+/** The world this shell hosts, from the start of its opening until its host has stopped. */
+let hosted: OpeningWorld | undefined;
 let quitting = false;
 /** The scheme of the window being constructed, for the hardening its contents get at creation. */
 let creating: string | undefined;
@@ -107,7 +125,7 @@ function openLauncher(): void {
   load(win, LAUNCHER);
 }
 
-function openGame(opened: World): void {
+function openGame(opened: World): BrowserWindow {
   const preload = join(__dirname, 'gamePreload.cjs');
   const win = createWindow(GAME, gameWindowOptions(preload, opened.documentJson));
   gameWindow = win;
@@ -127,6 +145,66 @@ function openGame(opened: World): void {
   win.webContents.once('did-finish-load', closeLauncher);
   win.webContents.once('did-fail-load', closeLauncher);
   load(win, GAME);
+  return win;
+}
+
+/** Tell the player `what` happened to a world and `why`, over the launcher. The line on stderr is
+ *  the same words for whoever started the app from a terminal. */
+function tellPlayer(what: string, why: string): void {
+  console.error(`${what}: ${why}`);
+  openLauncher();
+  if (launcherWindow === undefined) return;
+  dialog
+    .showMessageBox(launcherWindow, {
+      type: 'error',
+      message: what.charAt(0).toUpperCase() + what.slice(1),
+      detail: why,
+    })
+    .catch(() => undefined);
+}
+
+/** Host the world in `dir` and open its page once its host answers through the gate. The host
+ *  lives as long as the page's window: closing either one ends the other. */
+function openHosted(dir: string): void {
+  const opening = openWorld(dir, HOST_BINARY, `${GAME}://${APP_HOST}`, nodeHostDeps());
+  hosted = opening;
+  let win: BrowserWindow | undefined;
+  // An opening that never finishes would leave the app running with no window.
+  let late = false;
+  const limit = setTimeout(() => {
+    late = true;
+    void opening.close();
+  }, OPEN_LIMIT_MS);
+  void opening.ended.then(() => {
+    if (hosted === opening) hosted = undefined;
+    if (win === undefined || win.isDestroyed()) return;
+    // The host stopped under its open page, which now has nothing to reach. Destroyed, not
+    // closed: a page still loading must not go on to close the launcher that says why.
+    win.destroy();
+    if (!quitting) tellPlayer('this world has closed', 'its host stopped; open the world again');
+  });
+  opening.opened
+    .then((opened) => {
+      clearTimeout(limit);
+      const documentJson = localDocument(opened);
+      // The page refuses a document its own rules do not take; refused here, the player is told
+      // why instead of meeting a page that cannot connect.
+      resolveConnectionConfig(JSON.parse(documentJson), false);
+      win = openGame({ documentJson, policy: content_security_policy(worldUri(opened)) });
+      win.on('closed', () => void opening.close());
+    })
+    .catch((error: unknown) => {
+      clearTimeout(limit);
+      void opening.close();
+      // A quit during the opening ends it; nobody is waiting to be told.
+      if (quitting) return;
+      const why = late
+        ? `it did not open within ${OPEN_LIMIT_MS / 1000} seconds`
+        : error instanceof Error
+          ? error.message
+          : String(error);
+      tellPlayer('this world could not be opened', why);
+    });
 }
 
 function main(): void {
@@ -147,8 +225,21 @@ function main(): void {
     { scheme: LAUNCHER, privileges },
   ]);
 
-  app.on('before-quit', () => {
+  let stoppingHost = false;
+  app.on('before-quit', (event) => {
     quitting = true;
+    if (hosted === undefined) return;
+    // The host stops before the app goes: the quit is held, and asked again once it has.
+    event.preventDefault();
+    if (stoppingHost) return;
+    stoppingHost = true;
+    const limit = new Promise<void>((done) => {
+      setTimeout(done, QUIT_STOP_MS);
+    });
+    void Promise.race([hosted.close(), limit]).then(() => {
+      hosted = undefined;
+      app.quit();
+    });
   });
   // A closed game window has opened the launcher from its own `closed` handler by now, so no
   // window left means the player closed the launcher with no world open.
@@ -178,8 +269,8 @@ function main(): void {
     },
     write: (path, text) => writeFile(path, text, 'utf8'),
   });
-  const openWorld = openWorldHandler({
-    busy: () => world !== undefined || gameWindow !== undefined,
+  const openPrivateWorld = openWorldHandler({
+    busy: () => world !== undefined || gameWindow !== undefined || hosted !== undefined,
     open: openGame,
   });
   const fromGame = (event: IpcMainInvokeEvent): boolean => senderIs(event, gameWindow, GAME);
@@ -188,7 +279,7 @@ function main(): void {
   );
   ipcMain.handle(SAVE_FILE_CHANNEL, (event, file: unknown) => saveFile(fromGame(event), file));
   ipcMain.handle(OPEN_WORLD_CHANNEL, (event, value: unknown) =>
-    openWorld(senderIs(event, launcherWindow, LAUNCHER), value),
+    openPrivateWorld(senderIs(event, launcherWindow, LAUNCHER), value),
   );
 
   app
@@ -208,7 +299,12 @@ function main(): void {
       }));
       serve(GAME, CLIENT_DIR, () => ({ scheme: GAME, files: clientFiles, policy: world?.policy }));
       hardenSession(session.defaultSession);
-      openLauncher();
+      // No page has text to spell-check, and a session that has a language to check asks a
+      // server of Google's for its dictionary at every start: a name lookup off the machine.
+      session.defaultSession.setSpellCheckerLanguages([]);
+      const worldDir = app.commandLine.getSwitchValue(WORLD_SWITCH);
+      if (worldDir === '') openLauncher();
+      else openHosted(resolve(worldDir));
     })
     .catch((error: unknown) => {
       // A start that cannot serve its bundles ends, with its reason, and frees the instance lock.
