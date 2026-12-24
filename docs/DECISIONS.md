@@ -2683,8 +2683,8 @@ under the cap and Tauri further ahead on the download. Two judged criteria decid
 costs the work still to build and the engine the page runs on: the small download is paid with engines
 no suite here has run on, no Steam binding outside Windows, and the bundled server's child process, the
 worlds and the sign-in hand-off built again in Rust. Of 135 points, Electron on every system scores 104,
-Tauri on every system scores 89, Tauri on Windows, Electron on Linux and macOS scores 92; read as
-hard on Electron as the rule allows, 98, 91 and 96. On Linux with no GPU the two engines took different
+Tauri on every system scores 89, Tauri on Windows, Electron on Linux and macOS scores 92. Read as
+hard on Electron as the rule allows, the totals are 98, 91 and 96. On Linux with no GPU the two engines took different
 paths: Chromium refused WebGL and the Electron app drew the client's 2D canvas at 60 frames a second for
 14% of a processor; WebKitGTK drew WebGL in software and the Tauri app took two and a half processors to
 hold 60 and fell to 47 under the cap. The Steam overlay opens and closes over both apps on Windows, over
