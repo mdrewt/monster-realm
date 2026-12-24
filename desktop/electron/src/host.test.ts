@@ -38,6 +38,7 @@ import {
   type ProcessIdentity,
   parseHostRecord,
   parseWorld,
+  procExiting,
   procStartTime,
   type World,
   WorldRefusal,
@@ -290,6 +291,85 @@ describe('procStartTime', () => {
     { label: 'a text that ends at field 21', text: stat('host', 21) },
   ])('[lpw-12.5] answers undefined for $label', ({ text }) => {
     expect(procStartTime(text)).toBeUndefined();
+  });
+});
+
+describe('procExiting', () => {
+  interface StatFields {
+    readonly name?: string;
+    readonly state: string;
+    readonly flags: number | string;
+    readonly threads: number | string;
+  }
+  // A line of 52 fields: the ones given, and 0 in the others.
+  const stat = ({ name = 'host', state, flags, threads }: StatFields): string => {
+    const fields = Array.from({ length: 50 }, () => '0');
+    fields[3 - 3] = state;
+    fields[9 - 3] = String(flags);
+    fields[20 - 3] = String(threads);
+    return `4242 (${name}) ${fields.join(' ')}\n`;
+  };
+  const upToField = (last: number, text: string): string =>
+    text.split(' ').slice(0, last).join(' ');
+
+  const running = { state: 'S', flags: 4_194_560, threads: 76 };
+  const exiting = { state: 'R', flags: 4_194_564, threads: 76 };
+  const zombie = { state: 'Z', flags: 4_227_340, threads: 46 };
+
+  it.each([
+    { label: 'a running host', fields: running, expected: false },
+    { label: 'a host whose main thread runs its exit', fields: exiting, expected: true },
+    { label: 'a zombie with 46 threads', fields: zombie, expected: true },
+    { label: 'a zombie with 2 threads', fields: { ...zombie, threads: 2 }, expected: true },
+    { label: 'a zombie with 1 thread', fields: { ...zombie, threads: 1 }, expected: false },
+    {
+      label: 'a kernel thread',
+      fields: { state: 'I', flags: 69_238_880, threads: 1 },
+      expected: false,
+    },
+  ])('answers $expected for $label', ({ fields, expected }) => {
+    expect(procExiting(stat(fields))).toBe(expected);
+  });
+
+  it.each(['my host', 'a) Z 1 2 3', ')'])('reads the fields after the command name %j', (name) => {
+    expect(procExiting(stat({ name, ...running }))).toBe(false);
+    expect(procExiting(stat({ name, ...exiting }))).toBe(true);
+    expect(procExiting(stat({ name, ...zombie }))).toBe(true);
+  });
+
+  it.each([
+    { label: 'an empty text', text: '' },
+    { label: 'a text with no command name', text: stat(zombie).replace('4242 (host) ', '') },
+    { label: 'a text that ends at the command name', text: '4242 (host)' },
+    { label: 'a text that ends before the flags', text: upToField(8, stat(exiting)) },
+    { label: 'a zombie that ends before the threads', text: upToField(19, stat(zombie)) },
+    { label: 'flags that are not a number', text: stat({ ...exiting, flags: '4x' }) },
+    { label: 'threads that are not a number', text: stat({ ...zombie, threads: '46x' }) },
+  ])('answers false for $label', ({ text }) => {
+    expect(procExiting(text)).toBe(false);
+  });
+
+  const anyFlags = fc.nat({ max: 0xffff_ffff });
+  const anyThreads = fc.integer({ min: 1, max: 100_000 });
+
+  it('goes by the exiting flag while the main thread is not a zombie', () => {
+    const state = fc.constantFrom('R', 'S', 'D', 'I', 'T', 't', 'P');
+    fc.assert(
+      fc.property(state, anyFlags, anyThreads, (letter, flags, threads) => {
+        const text = stat({ state: letter, flags, threads });
+        expect(procExiting(text)).toBe((flags & 0x4) !== 0);
+      }),
+    );
+  });
+
+  it('goes by the thread count once the main thread is a zombie', () => {
+    const count = fc.oneof(fc.constantFrom(1, 2), anyThreads);
+    fc.assert(
+      fc.property(fc.constantFrom('Z', 'X'), anyFlags, count, (letter, flags, threads) => {
+        const text = stat({ state: letter, flags, threads });
+        expect(procExiting(text)).toBe(threads > 1);
+      }),
+    );
   });
 });
 

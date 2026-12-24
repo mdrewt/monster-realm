@@ -155,14 +155,37 @@ export function hostConfig(existing: string | undefined): string {
  *  the last `)` (the command name in field 2 may hold spaces and parentheses); `undefined` when
  *  the text has no such field. */
 export function procStartTime(stat: string): string | undefined {
-  const name = stat.lastIndexOf(')');
-  if (name < 0) return undefined;
-  // The text after the name starts at field 3.
-  const field = stat
-    .slice(name + 1)
-    .trim()
-    .split(/\s+/)[22 - 3];
+  const field = procFields(stat)[22 - 3];
   return field !== undefined && /^\d+$/.test(field) ? field : undefined;
+}
+
+/** The fields of a `/proc/<pid>/stat` text from field 3 on; none when the text has no name. */
+function procFields(stat: string): string[] {
+  const name = stat.lastIndexOf(')');
+  return name < 0
+    ? []
+    : stat
+        .slice(name + 1)
+        .trim()
+        .split(/\s+/);
+}
+
+/** `PF_EXITING` among a task's flags. */
+const EXITING_FLAG = 0x4;
+
+/** Whether the process of this `/proc/<pid>/stat` text has begun to exit and may still hold its
+ *  files, a lock on its data directory among them: its main thread is exiting (field 9, the
+ *  flags) and is not yet a zombie, or is a zombie (field 3) while other threads have not finished
+ *  (field 20). The kernel takes the executable link from such a process before its files. */
+export function procExiting(stat: string): boolean {
+  const fields = procFields(stat);
+  const whole = (field: string | undefined): number | undefined =>
+    field !== undefined && /^\d+$/.test(field) ? Number(field) : undefined;
+  const flags = whole(fields[9 - 3]);
+  const threads = whole(fields[20 - 3]);
+  if (flags === undefined || threads === undefined) return false;
+  const state = fields[3 - 3];
+  return state === 'Z' || state === 'X' ? threads > 1 : (flags & EXITING_FLAG) !== 0;
 }
 
 /** The identity in the two lines the Windows query prints (the executable's path, then its
@@ -202,21 +225,31 @@ function printed(command: string, args: readonly string[]): Promise<string | und
   });
 }
 
+/** How long a process that is exiting is waited for before it is called gone, in polls. */
+const EXITING_POLLS = 200;
+const EXITING_POLL_MS = 10;
+
 async function linuxIdentity(pid: number): Promise<ProcessIdentity | undefined> {
-  try {
-    const [exe, stat, boot] = await Promise.all([
-      readlink(`/proc/${pid}/exe`),
-      readFile(`/proc/${pid}/stat`, 'utf8'),
-      readFile('/proc/sys/kernel/random/boot_id', 'utf8'),
-    ]);
-    const started = procStartTime(stat);
-    if (started === undefined) return undefined;
-    // The kernel marks the link of a binary whose file was replaced, as an update does.
-    const executable = exe.endsWith(' (deleted)') ? exe.slice(0, -' (deleted)'.length) : exe;
-    // Start times count from the boot, so the boot is part of the time.
-    return { executable, startedAt: `${boot.trim()}:${started}` };
-  } catch {
-    return undefined;
+  for (let poll = 0; ; poll++) {
+    try {
+      const [exe, stat, boot] = await Promise.all([
+        readlink(`/proc/${pid}/exe`),
+        readFile(`/proc/${pid}/stat`, 'utf8'),
+        readFile('/proc/sys/kernel/random/boot_id', 'utf8'),
+      ]);
+      const started = procStartTime(stat);
+      if (started === undefined) return undefined;
+      // The kernel marks the link of a binary whose file was replaced, as an update does.
+      const executable = exe.endsWith(' (deleted)') ? exe.slice(0, -' (deleted)'.length) : exe;
+      // Start times count from the boot, so the boot is part of the time.
+      return { executable, startedAt: `${boot.trim()}:${started}` };
+    } catch {
+      // No link: no such process, or one that is exiting. An exiting one is gone only once it
+      // has let go of its files, or a host started in its place would find the lock held.
+      const stat = await readFile(`/proc/${pid}/stat`, 'utf8').catch(() => undefined);
+      if (stat === undefined || !procExiting(stat) || poll >= EXITING_POLLS) return undefined;
+      await new Promise((resolve) => setTimeout(resolve, EXITING_POLL_MS));
+    }
   }
 }
 

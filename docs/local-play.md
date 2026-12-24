@@ -3104,10 +3104,12 @@ peak above.
 - _The idle windows were taken twice._ The first three ran while the three walking apps and the app
   of the section 5 capture ran, the apps on sixteen threads and each drawing in software, at a
   one-minute load average of 16.49 (median). They read 1.54 (1.52 to 1.55) % of one thread, over the
-  1.4 % budget of section 6. That figure carries the machine's load, not the host's work: the
-  capture's host, the same binary on a copy of the same world with one idle player, used 1.72 % of a thread
-  averaged over its first 32 minutes, while those apps ran, and 0.90 % over 90 seconds once they had
-  stopped. The row above is the second three; both sets are in section 7.
+  1.4 % budget of section 6. The likely cause is the machine's load, not the host's work (inferred):
+  the capture's host, the same binary on a copy of the same world with one idle player, used 1.72 %
+  of a thread averaged over its first 32 minutes, while those apps ran, and 0.90 % over 90 seconds
+  once they had stopped. The first of those two averages also takes in that host's own start and
+  about a minute after the load had ended. The row above is the second three; both sets are in
+  section 7.
 - _One walking player_: an arrow key held in the app's window, swapped for the opposite one when the
   character stops moving. These windows ran beside the first three idle ones, so their CPU figure
   carries the same load as those (a 30-second window of the same walk on the machine while it was
@@ -3126,16 +3128,20 @@ peak above.
 
 Against the single-player budgets of section 6, each measured figure the median of three runs:
 
-| Budget                                          | Measured | Budget | Unit            | Within |
-| ----------------------------------------------- | -------- | ------ | --------------- | ------ |
-| Memory, peak since the server started           | 148.7    | 330    | MiB             | yes    |
-| Idle CPU, the player standing still             | 1.02     | 1.4    | % of one thread | yes    |
-| Start-up to playable, opening an existing world | 573      | 800    | ms              | yes    |
-| Disk growth, the player walking without pause   | 10.83    | 12     | MiB per hour    | yes    |
+| Budget                                          | Measured | Budget | Unit            | Within                                         |
+| ----------------------------------------------- | -------- | ------ | --------------- | ---------------------------------------------- |
+| Memory, peak since the server started           | 148.7    | 330    | MiB             | yes, with no world created                     |
+| Idle CPU, the player standing still             | 1.02     | 1.4    | % of one thread | yes, the second set; the first read 1.54, over |
+| Start-up to playable, opening an existing world | 573      | 800    | ms              | yes                                            |
+| Disk growth, the player walking without pause   | 10.83    | 12     | MiB per hour    | yes                                            |
 
 - _Memory_ is the higher of the two conditions' medians. The budget's peak includes creating the
   world; this one does not, because the app creates none. A host that publishes under the app is to
   be held to the same 330 MiB when the app can create a world.
+- _Idle CPU_ is the second set of idle windows. The first set read 1.54 %, over the budget, and
+  was taken again because it had not followed section 7's method (seven apps at once, on sixteen
+  threads, not six); the choice to take it again was made after that figure was seen. Both sets'
+  rows are in section 7.
 - _Start-up_ is the returning player's path, from the table below.
 
 Start-up under the app, from the host process starting to the client's first frame with its own
@@ -3233,12 +3239,12 @@ seconds.
 
 **What the default spell-check languages send.** With the session's languages left at their default,
 the same capture recorded 28 lookups of `redirector.gvt1.com` in the first 30 seconds after the app
-started. The sockets were Electron's main process's and its network service's; the host alone, on the same
-world, sent nothing in 45 seconds. Chromium fetches a dictionary from that name for each language a
-session spell-checks in. The app's session checks in none (`setSpellCheckerLanguages([])` in
-`desktop/electron/src/main.ts`), as in the run above; `--disable-component-update`,
-`--disable-background-networking` and switching the spell checker off without clearing its languages
-each left the lookups in place.
+started. The sockets were Electron's main process's and its network service's (read from `ss -uanp`
+at the time; that output was not kept); the host alone, on the same world, sent nothing in 45
+seconds. Chromium fetches a dictionary from that name for each language a session spell-checks in.
+The app's session checks in none (`setSpellCheckerLanguages([])` in `desktop/electron/src/main.ts`),
+as in the run above; `--disable-component-update`, `--disable-background-networking` and switching
+the spell checker off without clearing its languages each left the lookups in place.
 
 Not covered: the app on Windows and macOS, where Chromium's start differs (macOS spell-checks
 through the system); the app with Chromium's sandbox on, as it runs in play; a packaged app and one
@@ -3395,6 +3401,12 @@ app of the section 5 capture, not pinned, and no build or test; beside the secon
 desktop unit tests and the type check, about ten seconds, and nothing else. The first set's idle
 windows are over the idle budget and the second's are the ones section 4 reports, for the reason
 given there.
+
+Each app of the two sets also timed its own start, a new player's, taken while the other apps of
+its set were starting: 572, 614 and 671 ms for the first set's idle apps and 709, 810 and 843 ms for
+its walking apps, started after them; 564, 591 and 640 ms in the second set. These are not the
+start-up rows, which were taken one app at a time on the quiet machine, and two of them are
+over 800 ms.
 
 The two readings of the capture's host that section 4 quotes (1.72 % and 0.90 %) are user and
 system time from `/proc/<pid>/stat`, read a minute after the first set's apps had closed and again
