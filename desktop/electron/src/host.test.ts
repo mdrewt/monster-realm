@@ -1,0 +1,1064 @@
+// The bundled host: the files of a world directory, how a process is identified, and the order in
+// which a world is opened, refused and closed.
+import { type ChildProcess, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import * as http from 'node:http';
+import * as net from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import fc from 'fast-check';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { resolveConnectionConfig } from '../../../client/src/net/connectionConfig';
+import {
+  type HostChild,
+  type HostDeps,
+  hostArguments,
+  hostConfig,
+  identifyProcess,
+  localDocument,
+  macIdentity,
+  nodeHostDeps,
+  type OpeningWorld,
+  openWorld,
+  type ProcessIdentity,
+  parseHostRecord,
+  parseWorld,
+  procStartTime,
+  type World,
+  WorldRefusal,
+  windowsIdentity,
+  worldUri,
+} from './host';
+
+const WORLD: World = { db: 'my-world', port: 40999 };
+const ORIGIN = 'mr://app';
+const BINARY = '/opt/game/spacetimedb-standalone';
+const HOST_AT = { address: '127.44.5.6', port: 40123 };
+const GATE_AT = { address: '127.0.0.1', port: WORLD.port };
+const PING = '/v1/ping';
+const PUBLIC_KEY = '/v1/identity/public-key';
+const PEM = '-----BEGIN PUBLIC KEY-----\nMFkwEwYH\n-----END PUBLIC KEY-----';
+const FRESH_CONFIG = '[module-http]\nenabled = true\n';
+
+const cleanups: (() => void | Promise<void>)[] = [];
+
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+});
+
+function temporaryDirectory(): string {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'mr-host-')));
+  cleanups.push(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+  return dir;
+}
+
+const soon = (check: () => void): Promise<void> =>
+  vi.waitFor(check, { timeout: 3_000, interval: 5 });
+
+// --- the world file ---------------------------------------------------------------------------
+
+describe('parseWorld', () => {
+  it.each([
+    { db: 'my-world', port: 40999 },
+    { db: 'A_z-9', port: 1024 },
+    { db: 'w', port: 65_535 },
+    { db: 'a'.repeat(64), port: 40999 },
+  ])('[lpw-12.1] reads the world %j', (world) => {
+    expect(parseWorld(JSON.stringify(world))).toEqual(world);
+  });
+
+  it.each([
+    { label: 'an extra key', text: '{"db":"w","port":40999,"host":"x"}' },
+    { label: 'no db', text: '{"port":40999}' },
+    { label: 'no port', text: '{"db":"w"}' },
+    { label: 'a numeric db', text: '{"db":7,"port":40999}' },
+    { label: 'a string port', text: '{"db":"w","port":"40999"}' },
+    { label: 'an empty db', text: '{"db":"","port":40999}' },
+    { label: 'a db with a space', text: '{"db":"my world","port":40999}' },
+    { label: 'a db with a slash', text: '{"db":"../w","port":40999}' },
+    { label: 'a db of 65 characters', text: `{"db":"${'a'.repeat(65)}","port":40999}` },
+    { label: 'port 1023', text: '{"db":"w","port":1023}' },
+    { label: 'port 65536', text: '{"db":"w","port":65536}' },
+    { label: 'a fractional port', text: '{"db":"w","port":40999.5}' },
+    { label: 'an array', text: '[]' },
+    { label: 'null', text: 'null' },
+    { label: 'a string', text: '"w"' },
+    { label: 'text that is not JSON', text: '{"db":"w","port":40999' },
+    { label: 'an empty file', text: '' },
+  ])('[lpw-12.1] refuses $label', ({ text }) => {
+    expect(() => parseWorld(text)).toThrow(/./);
+  });
+});
+
+describe('the address and document of a hosted world', () => {
+  it('[lpw-12.1] the page dials the port of the gate', () => {
+    expect(worldUri(WORLD)).toBe('ws://127.0.0.1:40999');
+  });
+
+  it('[lpw-12.1] the document names the local world in the desktop shell', () => {
+    expect(localDocument(WORLD)).toBe(
+      '{"connection":{"uri":"ws://127.0.0.1:40999","db":"my-world","kind":"local"},' +
+        '"host":"desktop"}',
+    );
+  });
+
+  it('[lpw-12.1] the client of a production build accepts the document', () => {
+    expect(resolveConnectionConfig(JSON.parse(localDocument(WORLD)), false)).toMatchObject({
+      uri: worldUri(WORLD),
+      db: WORLD.db,
+      kind: 'local',
+      desktop: true,
+    });
+  });
+});
+
+describe('hostArguments', () => {
+  it("[lpw-12.1] keeps the host's files in the world directory and names its address", () => {
+    expect(hostArguments('/worlds/one', HOST_AT)).toEqual([
+      'start',
+      '--data-dir',
+      join('/worlds/one', 'data'),
+      '--jwt-key-dir',
+      join('/worlds/one', 'keys'),
+      '--listen-addr',
+      '127.44.5.6:40123',
+      '--non-interactive',
+    ]);
+  });
+});
+
+// --- config.toml ------------------------------------------------------------------------------
+
+interface ConfigParts {
+  readonly headers: number;
+  /** The uncommented `enabled` lines of the module HTTP table. */
+  readonly enabled: readonly string[];
+  /** Every other line, in order. */
+  readonly rest: readonly string[];
+}
+
+function configParts(text: string): ConfigParts {
+  const enabled: string[] = [];
+  const rest: string[] = [];
+  let headers = 0;
+  let inside = false;
+  for (const line of text.split('\n')) {
+    if (line.startsWith('[')) {
+      inside = line === '[module-http]';
+      if (inside) headers += 1;
+    }
+    if (inside && /^enabled\s*=/.test(line)) enabled.push(line);
+    else rest.push(line);
+  }
+  return { headers, enabled, rest };
+}
+
+const toText = (lines: readonly string[]): string => lines.map((line) => `${line}\n`).join('');
+
+describe('hostConfig', () => {
+  it('[lpw-12.1] writes the module HTTP table when there is no file', () => {
+    expect(hostConfig(undefined)).toBe(FRESH_CONFIG);
+  });
+
+  it('[lpw-12.1] turns module HTTP on in the default file and keeps its other lines', () => {
+    const existing = toText([
+      '# The host configuration.',
+      '[module-http]',
+      '# Whether modules may send HTTP requests.',
+      '# enabled = true',
+      '',
+      '[logs]',
+      'level = "error"',
+    ]);
+    const parts = configParts(hostConfig(existing));
+    expect(parts.enabled).toEqual(['enabled = true']);
+    expect(parts.headers).toBe(1);
+    expect(parts.rest).toEqual(existing.split('\n'));
+  });
+
+  it('[lpw-12.1] replaces enabled = false in the module HTTP table only', () => {
+    expect(
+      hostConfig(
+        '[logs]\nenabled = false\n\n[module-http]\nenabled = false\n[x]\nenabled = false\n',
+      ),
+    ).toBe('[logs]\nenabled = false\n\n[module-http]\nenabled = true\n[x]\nenabled = false\n');
+  });
+
+  it('[lpw-12.1] leaves a file that already has it on unchanged', () => {
+    const text = '[logs]\nlevel = "error"\n[module-http]\nenabled = true\n[x]\na = 1\n';
+    expect(hostConfig(text)).toBe(text);
+  });
+
+  it('[lpw-12.1] appends the table to a file without one', () => {
+    const text = '# [module-http]\n[logs]\nenabled = false\n';
+    expect(hostConfig(text)).toBe(`${text}\n${FRESH_CONFIG}`);
+  });
+
+  it('[lpw-12.1] gives one table with one enabled line, and nothing more a second time', () => {
+    const plain = fc.constantFrom('', '# enabled = true', '# note', 'level = "info"', 'a = 1');
+    const other = fc.oneof(plain, fc.constantFrom('[logs]', 'enabled = false', '# [module-http]'));
+    const inTable = fc.oneof(plain, fc.constantFrom('enabled = false', 'enabled = true'));
+    const tail = fc.oneof(
+      fc.constant<string[]>([]),
+      fc.array(other, { maxLength: 4 }).map((lines) => ['[after]', ...lines]),
+    );
+    const table = fc.option(fc.array(inTable, { maxLength: 5 }), { nil: undefined });
+    fc.assert(
+      fc.property(fc.array(other, { maxLength: 5 }), table, tail, (before, inside, after) => {
+        const middle = inside === undefined ? [] : ['[module-http]', ...inside];
+        const existing = toText([...before, ...middle, ...after]);
+        const result = hostConfig(existing);
+        const parts = configParts(result);
+        expect(parts.headers).toBe(1);
+        expect(parts.enabled).toEqual(['enabled = true']);
+        if (inside === undefined) expect(result).toBe(`${existing}\n${FRESH_CONFIG}`);
+        else expect(parts.rest).toEqual(configParts(existing).rest);
+        expect(hostConfig(result)).toBe(result);
+      }),
+    );
+  });
+});
+
+// --- the record and process identities --------------------------------------------------------
+
+describe('parseHostRecord', () => {
+  const record = { pid: 4242, executable: '/opt/game/host', startedAt: 'boot:99' };
+
+  it('[lpw-12.5] reads a record', () => {
+    expect(parseHostRecord(JSON.stringify(record))).toEqual(record);
+  });
+
+  it.each([
+    { label: 'pid 0', value: { ...record, pid: 0 } },
+    { label: 'a negative pid', value: { ...record, pid: -1 } },
+    { label: 'a fractional pid', value: { ...record, pid: 1.5 } },
+    { label: 'a string pid', value: { ...record, pid: '4242' } },
+    { label: 'no pid', value: { executable: 'a', startedAt: 'b' } },
+    { label: 'an empty executable', value: { ...record, executable: '' } },
+    { label: 'a numeric executable', value: { ...record, executable: 1 } },
+    { label: 'no executable', value: { pid: 1, startedAt: 'b' } },
+    { label: 'an empty start time', value: { ...record, startedAt: '' } },
+    { label: 'a numeric start time', value: { ...record, startedAt: 99 } },
+    { label: 'no start time', value: { pid: 1, executable: 'a' } },
+    { label: 'an extra key', value: { ...record, extra: 1 } },
+    { label: 'an array', value: [record] },
+    { label: 'null', value: null },
+  ])('[lpw-12.5] refuses $label', ({ value }) => {
+    expect(parseHostRecord(JSON.stringify(value))).toBeUndefined();
+  });
+
+  it.each(['', '{', 'pid'])('[lpw-12.5] refuses the text %j', (text) => {
+    expect(parseHostRecord(text)).toBeUndefined();
+  });
+});
+
+describe('procStartTime', () => {
+  // Field n (4 and up) of the text holds 1000 + n.
+  const stat = (name: string, last: number): string =>
+    `4242 (${name}) S ${Array.from({ length: last - 3 }, (_, i) => 1004 + i).join(' ')}\n`;
+
+  it.each([
+    'host',
+    'my host',
+    'a) S 1 2 (b',
+    ')',
+  ])('[lpw-12.5] reads field 22 of a process named %j', (name) => {
+    expect(procStartTime(stat(name, 52))).toBe('1022');
+  });
+
+  it.each([
+    { label: 'an empty text', text: '' },
+    { label: 'a text with no command name', text: '4242' },
+    { label: 'a text that ends at field 21', text: stat('host', 21) },
+  ])('[lpw-12.5] answers undefined for $label', ({ text }) => {
+    expect(procStartTime(text)).toBeUndefined();
+  });
+});
+
+describe('windowsIdentity', () => {
+  it('[lpw-12.5] reads the path and the creation time', () => {
+    expect(windowsIdentity('C:\\My Games\\host.exe\r\n639022320500000000\r\n')).toEqual({
+      executable: 'C:\\My Games\\host.exe',
+      startedAt: '639022320500000000',
+    });
+  });
+
+  it.each([
+    '',
+    '\r\n',
+    'C:\\host.exe\r\n',
+    '\r\n639022320500000000\r\n',
+    'C:\\host.exe\r\n1\r\n2\r\n',
+  ])('[lpw-12.5] answers undefined for %j', (stdout) => {
+    expect(windowsIdentity(stdout)).toBeUndefined();
+  });
+});
+
+describe('macIdentity', () => {
+  it('[lpw-12.5] reads the start time and an executable path with spaces', () => {
+    expect(macIdentity('Thu Dec 24 13:00:50 2026 /Applications/My Game.app/host\n')).toEqual({
+      executable: '/Applications/My Game.app/host',
+      startedAt: 'Thu Dec 24 13:00:50 2026',
+    });
+  });
+
+  it.each([
+    '',
+    '\n',
+    'Thu Dec 24 13:00:50 2026\n',
+    'Thu Dec 24\n',
+  ])('[lpw-12.5] answers undefined for %j', (stdout) => {
+    expect(macIdentity(stdout)).toBeUndefined();
+  });
+});
+
+const LINUX = process.platform === 'linux';
+
+describe.skipIf(!LINUX)('identifyProcess on this system', () => {
+  async function running(binary: string, args: readonly string[]): Promise<ChildProcess> {
+    const child = spawn(binary, args, { stdio: 'ignore' });
+    cleanups.push(() => {
+      child.kill('SIGKILL');
+    });
+    await once(child, 'spawn');
+    return child;
+  }
+
+  const pidOf = (child: ChildProcess): number => {
+    if (child.pid === undefined) throw new Error('the child has no pid');
+    return child.pid;
+  };
+
+  const IDLE = ['-e', 'setInterval(() => {}, 1000)'];
+
+  it('[lpw-12.5] names the executable and start time of a running process', async () => {
+    const pid = pidOf(await running(process.execPath, IDLE));
+    const identity = await identifyProcess(pid);
+    expect(identity).toEqual({
+      executable: realpathSync(process.execPath),
+      startedAt: expect.stringMatching(/^[^:]+:[0-9]+$/),
+    });
+    expect(await identifyProcess(pid)).toEqual(identity);
+  });
+
+  it('[lpw-12.5] answers undefined once the process has ended', async () => {
+    const child = await running(process.execPath, IDLE);
+    const pid = pidOf(child);
+    expect(await identifyProcess(pid)).toBeDefined();
+    const exited = once(child, 'exit');
+    child.kill('SIGKILL');
+    await exited;
+    expect(await identifyProcess(pid)).toBeUndefined();
+  });
+
+  it('[lpw-12.5] answers undefined for a pid no process has', async () => {
+    expect(await identifyProcess(2 ** 22 + 12_345)).toBeUndefined();
+  });
+
+  it('[lpw-12.5] names the same executable after its file was removed', async () => {
+    const binary = join(temporaryDirectory(), 'sleep');
+    copyFileSync('/bin/sleep', binary);
+    const pid = pidOf(await running(binary, ['30']));
+    const before = await identifyProcess(pid);
+    expect(before?.executable).toBe(binary);
+    rmSync(binary);
+    expect(await identifyProcess(pid)).toEqual(before);
+  });
+});
+
+// --- openWorld over fake dependencies ---------------------------------------------------------
+
+interface Answer {
+  readonly status: number;
+  readonly body: string;
+}
+
+const OK: Answer = { status: 200, body: '' };
+const KEY_ANSWER: Answer = { status: 200, body: PEM };
+const refuseConnection = async (): Promise<Answer> => {
+  throw new Error('connect ECONNREFUSED (test)');
+};
+
+const RECORDED_PID = 4242;
+const CHILD_PID = 777;
+const RECORDED: ProcessIdentity = { executable: BINARY, startedAt: 'boot:100' };
+const CHILD: ProcessIdentity = { executable: BINARY, startedAt: 'boot:900' };
+const RECORD_TEXT = JSON.stringify({ pid: RECORDED_PID, ...RECORDED });
+
+interface FakeChild extends HostChild {
+  exit(text: string): void;
+  hasExited(): boolean;
+}
+
+/** What the fake dependencies answer; a test replaces the parts it is about. */
+interface Script {
+  childPid: number | undefined;
+  /** The processes `identify` can name. */
+  readonly processes: Map<number, ProcessIdentity>;
+  /** Whether the spawned host writes its public key file. */
+  writesKey: boolean;
+  startGate: () => Promise<void>;
+  /** The host's answer to the nth ping, counted from 1. */
+  hostPing: (n: number) => Promise<Answer>;
+  publicKey: () => Promise<Answer>;
+  gatePing: () => Promise<Answer>;
+  onSpawn: () => void;
+  onChildSignal: (signal: string) => void;
+  onKill: (pid: number, signal: string) => void;
+  onSleep: () => void;
+}
+
+interface Rig {
+  readonly dir: string;
+  readonly deps: HostDeps;
+  readonly script: Script;
+  readonly child: FakeChild;
+  /** Every dependency call in order, `sleep` left out. */
+  readonly log: readonly (readonly unknown[])[];
+  readonly sleeps: readonly number[];
+  calls(name: string): (readonly unknown[])[];
+  /** The text of `host.json`, or `undefined` when there is none. */
+  record(): string | undefined;
+}
+
+function rig(worldText: string | undefined = JSON.stringify(WORLD)): Rig {
+  const dir = temporaryDirectory();
+  if (worldText !== undefined) writeFileSync(join(dir, 'world.json'), worldText);
+  const log: (readonly unknown[])[] = [];
+  const sleeps: number[] = [];
+  let pings = 0;
+  let exited = false;
+  let settle: (text: string) => void = () => undefined;
+  const exit = (text: string): void => {
+    exited = true;
+    settle(text);
+  };
+  const script: Script = {
+    childPid: CHILD_PID,
+    processes: new Map([[CHILD_PID, CHILD]]),
+    writesKey: true,
+    startGate: async () => undefined,
+    hostPing: async () => OK,
+    publicKey: async () => KEY_ANSWER,
+    gatePing: async () => OK,
+    onSpawn: () => undefined,
+    onChildSignal: (signal) => exit(`stopped by ${signal}`),
+    onKill: () => undefined,
+    onSleep: () => undefined,
+  };
+  const child: FakeChild = {
+    get pid() {
+      return script.childPid;
+    },
+    exited: new Promise<string>((resolve) => {
+      settle = resolve;
+    }),
+    kill: (signal) => {
+      log.push(['child.kill', signal]);
+      script.onChildSignal(signal);
+    },
+    exit,
+    hasExited: () => exited,
+  };
+  const deps: HostDeps = {
+    spawn: (binary, args) => {
+      log.push(['spawn', binary, args]);
+      if (script.writesKey) {
+        mkdirSync(join(dir, 'keys'), { recursive: true });
+        writeFileSync(join(dir, 'keys', 'id_ecdsa.pub'), `${PEM}\n`);
+      }
+      script.onSpawn();
+      return child;
+    },
+    identify: async (pid) => {
+      log.push(['identify', pid]);
+      return script.processes.get(pid);
+    },
+    kill: (pid, signal) => {
+      log.push(['kill', pid, signal]);
+      script.onKill(pid, signal);
+    },
+    freeEndpoint: async () => {
+      log.push(['freeEndpoint']);
+      return HOST_AT;
+    },
+    startGate: async (options) => {
+      log.push(['startGate', options]);
+      await script.startGate();
+      return {
+        close: async () => {
+          log.push(['gate.close']);
+        },
+      };
+    },
+    get: async (endpoint, path) => {
+      log.push(['get', endpoint, path]);
+      if (endpoint.address === GATE_AT.address) return script.gatePing();
+      if (path === PUBLIC_KEY) return script.publicKey();
+      pings += 1;
+      return script.hostPing(pings);
+    },
+    sleep: async (ms) => {
+      sleeps.push(ms);
+      script.onSleep();
+      await new Promise((resolve) => {
+        setImmediate(resolve);
+      });
+    },
+  };
+  const recordPath = join(dir, 'host.json');
+  return {
+    dir,
+    deps,
+    script,
+    child,
+    log,
+    sleeps,
+    calls: (name) => log.filter(([called]) => called === name),
+    record: () => (existsSync(recordPath) ? readFileSync(recordPath, 'utf8') : undefined),
+  };
+}
+
+/** A rig whose directory holds the record of an earlier host that is still running. */
+function rigWithRecordedHost(): Rig {
+  const r = rig();
+  writeFileSync(join(r.dir, 'host.json'), RECORD_TEXT);
+  r.script.processes.set(RECORDED_PID, RECORDED);
+  return r;
+}
+
+function open(r: Rig): OpeningWorld {
+  const opening = openWorld(r.dir, BINARY, ORIGIN, r.deps);
+  opening.opened.catch(() => undefined);
+  return opening;
+}
+
+/** What the player is told; fails unless `opened` rejected with a `WorldRefusal`. */
+async function refusalMessage(opening: OpeningWorld): Promise<string> {
+  const outcome: unknown = await opening.opened.then(
+    () => 'the world opened',
+    (error: unknown) => error,
+  );
+  if (!(outcome instanceof WorldRefusal)) {
+    throw new Error(`expected a WorldRefusal, got ${String(outcome)}`);
+  }
+  expect(outcome.message.trim()).not.toBe('');
+  return outcome.message;
+}
+
+/** Once `ended` resolves: the gate closed once, the child told to stop and gone, no record. */
+async function expectStopped(r: Rig, opening: OpeningWorld): Promise<void> {
+  await opening.ended;
+  expect(r.calls('gate.close')).toHaveLength(1);
+  expect(r.calls('child.kill')[0]).toEqual(['child.kill', 'SIGTERM']);
+  expect(r.child.hasExited()).toBe(true);
+  expect(r.record()).toBeUndefined();
+}
+
+describe('openWorld, opening', () => {
+  it('[lpw-12.1] opens only after the ping through the gate answered', async () => {
+    const r = rig();
+    let answerGate: (answer: Answer) => void = () => undefined;
+    const held = new Promise<Answer>((resolve) => {
+      answerGate = resolve;
+    });
+    r.script.gatePing = () => held;
+    r.script.hostPing = async (n) => {
+      if (n === 1) throw new Error('connect ECONNREFUSED (test)');
+      return n === 2 ? { status: 503, body: '' } : OK;
+    };
+    const opening = open(r);
+    let opened = false;
+    opening.opened.then(
+      () => {
+        opened = true;
+      },
+      () => undefined,
+    );
+    await soon(() => {
+      expect(r.log.at(-1)).toEqual(['get', GATE_AT, PING]);
+    });
+    for (let i = 0; i < 5; i++) await r.deps.sleep(0);
+    expect(opened).toBe(false);
+    answerGate(OK);
+    expect(await opening.opened).toEqual(WORLD);
+    expect(r.log.filter(([name]) => name !== 'identify')).toEqual([
+      ['freeEndpoint'],
+      ['startGate', { port: WORLD.port, origin: ORIGIN, db: WORLD.db, host: HOST_AT }],
+      ['spawn', BINARY, hostArguments(r.dir, HOST_AT)],
+      ['get', HOST_AT, PING],
+      ['get', HOST_AT, PING],
+      ['get', HOST_AT, PING],
+      ['get', HOST_AT, PUBLIC_KEY],
+      ['get', GATE_AT, PING],
+    ]);
+  });
+
+  it('[lpw-12.1] writes the host configuration before it starts the host', async () => {
+    const r = rig();
+    const path = join(r.dir, 'data', 'config.toml');
+    let atSpawn: string | undefined;
+    r.script.onSpawn = () => {
+      atSpawn = readFileSync(path, 'utf8');
+    };
+    await open(r).opened;
+    expect(atSpawn).toBe(FRESH_CONFIG);
+  });
+
+  it('[lpw-12.1] keeps the settings of an existing configuration', async () => {
+    const r = rig();
+    const path = join(r.dir, 'data', 'config.toml');
+    const existing = '[logs]\nlevel = "error"\n';
+    mkdirSync(join(r.dir, 'data'));
+    writeFileSync(path, existing);
+    await open(r).opened;
+    expect(readFileSync(path, 'utf8')).toBe(hostConfig(existing));
+  });
+
+  it('[lpw-12.1] refuses with the exit text when the child exits while starting', async () => {
+    const r = rig();
+    r.script.hostPing = async (n) => {
+      if (n === 3) r.child.exit('exit code 1: no such data directory');
+      return refuseConnection();
+    };
+    const opening = open(r);
+    expect(await refusalMessage(opening)).toContain('exit code 1: no such data directory');
+    await opening.ended;
+    expect(r.calls('gate.close')).toHaveLength(1);
+    expect(r.record()).toBeUndefined();
+  });
+
+  it.each([
+    { label: 'another key', publicKey: async () => ({ status: 200, body: 'another key' }) },
+    { label: 'the key with a 404', publicKey: async () => ({ status: 404, body: PEM }) },
+    { label: 'nothing', publicKey: refuseConnection },
+  ])('[lpw-12.1] refuses when the key route answers $label', async ({ publicKey }) => {
+    const r = rig();
+    r.script.publicKey = publicKey;
+    const opening = open(r);
+    await refusalMessage(opening);
+    await expectStopped(r, opening);
+    expect(r.calls('get')).not.toContainEqual(['get', GATE_AT, PING]);
+  });
+
+  it('[lpw-12.1] refuses when the world holds no key file to compare', async () => {
+    const r = rig();
+    r.script.writesKey = false;
+    const opening = open(r);
+    await refusalMessage(opening);
+    await expectStopped(r, opening);
+  });
+
+  it('[lpw-12.1] refuses when the child has exited though the key answered', async () => {
+    const r = rig();
+    r.script.publicKey = async () => {
+      r.child.exit('exit code 1');
+      return KEY_ANSWER;
+    };
+    const opening = open(r);
+    await refusalMessage(opening);
+    await opening.ended;
+    expect(r.calls('gate.close')).toHaveLength(1);
+    expect(r.record()).toBeUndefined();
+  });
+
+  it.each([
+    { label: 'answers 404', gatePing: async () => ({ status: 404, body: '' }) },
+    { label: 'rejects', gatePing: refuseConnection },
+  ])('[lpw-12.1] refuses when the ping through the gate $label', async ({ gatePing }) => {
+    const r = rig();
+    r.script.gatePing = gatePing;
+    const opening = open(r);
+    await refusalMessage(opening);
+    await expectStopped(r, opening);
+  });
+
+  it('[lpw-12.1] gives up on a host that never answers after 1500 polls', async () => {
+    const r = rig();
+    r.script.hostPing = refuseConnection;
+    const opening = open(r);
+    await refusalMessage(opening);
+    await expectStopped(r, opening);
+    expect(r.calls('get')).toHaveLength(1500);
+  });
+
+  it.each([
+    { label: 'missing', text: undefined },
+    { label: 'not JSON', text: '{' },
+    { label: 'without a port', text: '{"db":"my-world"}' },
+  ])('[lpw-12.1] refuses a world whose file is $label and calls nothing', async ({ text }) => {
+    const r = rig(text ?? '');
+    if (text === undefined) rmSync(join(r.dir, 'world.json'));
+    const opening = open(r);
+    await refusalMessage(opening);
+    await opening.ended;
+    expect(r.log).toEqual([]);
+  });
+
+  it('[lpw-12.1] refuses when the gate cannot start and starts no host', async () => {
+    const r = rig();
+    r.script.startGate = async () => {
+      throw new Error('listen EACCES (test)');
+    };
+    const opening = open(r);
+    await refusalMessage(opening);
+    await opening.ended;
+    expect(r.calls('spawn')).toEqual([]);
+  });
+
+  it('[lpw-12.1] refuses when the binary cannot be started', async () => {
+    const r = rig();
+    r.script.childPid = undefined;
+    r.script.hostPing = refuseConnection;
+    r.script.onSpawn = () => {
+      r.child.exit('spawn ENOENT');
+    };
+    const opening = open(r);
+    expect(await refusalMessage(opening)).toContain('spawn ENOENT');
+    await opening.ended;
+    expect(r.calls('gate.close')).toHaveLength(1);
+    expect(r.calls('identify')).toEqual([]);
+    expect(r.record()).toBeUndefined();
+  });
+});
+
+describe('openWorld, closing', () => {
+  it('[lpw-12.5] close() stops the gate and the host and removes the record', async () => {
+    const r = rig();
+    const opening = open(r);
+    await opening.opened;
+    expect(r.record()).toBeDefined();
+    expect(r.calls('child.kill')).toEqual([]);
+    expect(r.calls('gate.close')).toEqual([]);
+    await opening.close();
+    await expectStopped(r, opening);
+    expect(r.calls('child.kill')).toHaveLength(1);
+  });
+
+  it('[lpw-12.5] keeps the record and stays open-ended until the host has exited', async () => {
+    const r = rig();
+    const opening = open(r);
+    await opening.opened;
+    let ended = false;
+    opening.ended.then(() => {
+      ended = true;
+    });
+    let polls = 0;
+    let atExit: { readonly recorded: boolean; readonly ended: boolean } | undefined;
+    r.script.onChildSignal = () => undefined;
+    r.script.onSleep = () => {
+      polls += 1;
+      if (polls !== 5) return;
+      atExit = { recorded: r.record() !== undefined, ended };
+      r.child.exit('stopped');
+    };
+    await opening.close();
+    expect(atExit).toEqual({ recorded: true, ended: false });
+    await expectStopped(r, opening);
+  });
+
+  it('[lpw-12.5] a second close() stops nothing again', async () => {
+    const r = rig();
+    const opening = open(r);
+    await opening.opened;
+    await Promise.all([opening.close(), opening.close()]);
+    await opening.close();
+    await opening.ended;
+    expect(r.calls('child.kill')).toEqual([['child.kill', 'SIGTERM']]);
+    expect(r.calls('gate.close')).toHaveLength(1);
+  });
+
+  it('[lpw-12.5] close() kills a host that ignores SIGTERM', async () => {
+    const r = rig();
+    const opening = open(r);
+    await opening.opened;
+    r.script.onChildSignal = (signal) => {
+      if (signal === 'SIGKILL') r.child.exit('killed');
+    };
+    const before = r.sleeps.length;
+    await opening.close();
+    await expectStopped(r, opening);
+    expect(r.calls('child.kill')).toEqual([
+      ['child.kill', 'SIGTERM'],
+      ['child.kill', 'SIGKILL'],
+    ]);
+    expect(r.sleeps.length - before).toBeGreaterThanOrEqual(99);
+  });
+
+  it('[lpw-12.5] close() while the host is starting ends the opening', async () => {
+    const r = rig();
+    let closing: Promise<void> | undefined;
+    r.script.hostPing = async (n) => {
+      if (n === 3) closing = opening.close();
+      return refuseConnection();
+    };
+    const opening = open(r);
+    await refusalMessage(opening);
+    await closing;
+    await expectStopped(r, opening);
+    expect(r.calls('get').length).toBeLessThan(10);
+  });
+
+  it('[lpw-12.5] close() while the host is being spawned still stops it', async () => {
+    const r = rig();
+    r.script.onSpawn = () => {
+      opening.close();
+    };
+    const opening = open(r);
+    await refusalMessage(opening);
+    await expectStopped(r, opening);
+  });
+
+  it('[lpw-12.5] close() while the gate is starting closes it and starts no host', async () => {
+    const r = rig();
+    let startGate: () => void = () => undefined;
+    r.script.startGate = () =>
+      new Promise((resolve) => {
+        startGate = () => resolve();
+      });
+    const opening = open(r);
+    await soon(() => {
+      expect(r.calls('startGate')).toHaveLength(1);
+    });
+    const closing = opening.close();
+    startGate();
+    await refusalMessage(opening);
+    await closing;
+    await opening.ended;
+    expect(r.calls('gate.close')).toHaveLength(1);
+    expect(r.calls('spawn')).toEqual([]);
+  });
+
+  it('[lpw-12.5] a host that exits by itself closes the gate and removes the record', async () => {
+    const r = rig();
+    const opening = open(r);
+    await opening.opened;
+    expect(r.record()).toBeDefined();
+    r.child.exit('exit code 101');
+    await opening.ended;
+    expect(r.calls('gate.close')).toHaveLength(1);
+    expect(r.record()).toBeUndefined();
+    await opening.close();
+    expect(r.calls('gate.close')).toHaveLength(1);
+  });
+});
+
+describe('openWorld, the recorded host', () => {
+  it('[lpw-12.5] stops a recorded host that still runs before it starts its own', async () => {
+    const r = rigWithRecordedHost();
+    let polls = 0;
+    r.script.onSleep = () => {
+      polls += 1;
+      if (polls === 3) r.script.processes.delete(RECORDED_PID);
+    };
+    let runningAtSpawn = true;
+    r.script.onSpawn = () => {
+      runningAtSpawn = r.script.processes.has(RECORDED_PID);
+    };
+    expect(await open(r).opened).toEqual(WORLD);
+    expect(r.calls('kill')).toEqual([['kill', RECORDED_PID, 'SIGTERM']]);
+    expect(runningAtSpawn).toBe(false);
+    expect(parseHostRecord(r.record() ?? '')).toEqual({ pid: CHILD_PID, ...CHILD });
+  });
+
+  it('[lpw-12.5] counts a recorded pid that another process took over as stopped', async () => {
+    const r = rigWithRecordedHost();
+    r.script.onKill = () => {
+      r.script.processes.set(RECORDED_PID, { ...RECORDED, startedAt: 'boot:800' });
+    };
+    expect(await open(r).opened).toEqual(WORLD);
+    expect(r.calls('kill')).toEqual([['kill', RECORDED_PID, 'SIGTERM']]);
+  });
+
+  it('[lpw-12.5] kills a recorded host that survives SIGTERM', async () => {
+    const r = rigWithRecordedHost();
+    r.script.onKill = (pid, signal) => {
+      if (signal === 'SIGKILL') r.script.processes.delete(pid);
+    };
+    expect(await open(r).opened).toEqual(WORLD);
+    expect(r.calls('kill')).toEqual([
+      ['kill', RECORDED_PID, 'SIGTERM'],
+      ['kill', RECORDED_PID, 'SIGKILL'],
+    ]);
+  });
+
+  it('[lpw-12.5] refuses, keeping the record, when a recorded host cannot be stopped', async () => {
+    const r = rigWithRecordedHost();
+    const opening = open(r);
+    await refusalMessage(opening);
+    await opening.ended;
+    expect(r.calls('kill')).toEqual([
+      ['kill', RECORDED_PID, 'SIGTERM'],
+      ['kill', RECORDED_PID, 'SIGKILL'],
+    ]);
+    expect(r.calls('spawn')).toEqual([]);
+    expect(r.calls('gate.close')).toHaveLength(1);
+    expect(r.record()).toBe(RECORD_TEXT);
+  });
+
+  it.each([
+    {
+      label: 'whose pid runs another executable',
+      text: RECORD_TEXT,
+      process: { ...RECORDED, executable: '/usr/bin/editor' },
+    },
+    {
+      label: 'whose pid started at another time',
+      text: RECORD_TEXT,
+      process: { ...RECORDED, startedAt: 'boot:101' },
+    },
+    {
+      label: 'whose pid no process has, or this system cannot name',
+      text: RECORD_TEXT,
+      process: undefined,
+    },
+    {
+      label: 'that is not a record, though its pid runs',
+      text: JSON.stringify({ pid: String(RECORDED_PID), ...RECORDED }),
+      process: RECORDED,
+    },
+    { label: 'that is not JSON', text: '{"pid":4242', process: RECORDED },
+  ])('[lpw-12.5] stops no process for a record $label', async ({ text, process: running }) => {
+    const r = rig();
+    writeFileSync(join(r.dir, 'host.json'), text);
+    if (running !== undefined) r.script.processes.set(RECORDED_PID, running);
+    let atSpawn: string | undefined = 'not spawned';
+    r.script.onSpawn = () => {
+      atSpawn = r.record();
+    };
+    expect(await open(r).opened).toEqual(WORLD);
+    expect(r.calls('kill')).toEqual([]);
+    expect(atSpawn).toBeUndefined();
+  });
+
+  it('[lpw-12.5] records the host it started', async () => {
+    const r = rig();
+    await open(r).opened;
+    expect(parseHostRecord(r.record() ?? '')).toEqual({ pid: CHILD_PID, ...CHILD });
+  });
+
+  it('[lpw-12.5] writes no record for a host this system cannot identify', async () => {
+    const r = rig();
+    r.script.processes.clear();
+    expect(await open(r).opened).toEqual(WORLD);
+    expect(r.record()).toBeUndefined();
+  });
+});
+
+describe('openWorld, a taken port', () => {
+  it("[lpw-12.6] names the world's port when it is taken and starts nothing", async () => {
+    const r = rigWithRecordedHost();
+    r.script.startGate = async () => {
+      throw Object.assign(new Error('taken'), { code: 'EADDRINUSE' });
+    };
+    const opening = open(r);
+    expect(await refusalMessage(opening)).toContain(String(WORLD.port));
+    await opening.ended;
+    expect(r.log.map(([name]) => name)).toEqual(['freeEndpoint', 'startGate']);
+    expect(r.record()).toBe(RECORD_TEXT);
+    expect(existsSync(join(r.dir, 'data'))).toBe(false);
+  });
+
+  it("[lpw-12.6] says why when the host's own port is taken, and leaves nothing", async () => {
+    const r = rig();
+    const text = 'exit code 1: Error: Port 40123 is already in use';
+    r.script.hostPing = refuseConnection;
+    r.script.onSpawn = () => {
+      r.child.exit(text);
+    };
+    const opening = open(r);
+    expect(await refusalMessage(opening)).toContain(text);
+    await opening.ended;
+    expect(r.calls('gate.close')).toHaveLength(1);
+    expect(r.record()).toBeUndefined();
+  });
+});
+
+// --- the real dependencies --------------------------------------------------------------------
+
+const listen = (server: net.Server, port: number, address: string): Promise<void> =>
+  new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, address, () => {
+      server.off('error', reject);
+      resolve();
+    });
+  });
+
+const stop = (server: net.Server): Promise<void> =>
+  new Promise((resolve) => {
+    server.close(() => resolve());
+  });
+
+describe.skipIf(!LINUX)('nodeHostDeps on this system', () => {
+  it('[lpw-12.1] a missing binary gives a child with no pid that has ended', async () => {
+    const child = nodeHostDeps().spawn(join(temporaryDirectory(), 'missing'), []);
+    expect(child.pid).toBeUndefined();
+    expect(await child.exited).not.toBe('');
+  });
+
+  it('[lpw-12.1] an exit is told with its code and what the child wrote to stderr', async () => {
+    const child = nodeHostDeps().spawn(process.execPath, [
+      '-e',
+      'process.stderr.write("boom"); process.exit(3)',
+    ]);
+    expect(child.pid).toEqual(expect.any(Number));
+    const text = await child.exited;
+    expect(text).toContain('3');
+    expect(text).toContain('boom');
+  });
+
+  it('[lpw-12.5] kill() ends the child, and the exit is told with its signal', async () => {
+    const child = nodeHostDeps().spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)']);
+    cleanups.push(() => {
+      child.kill('SIGKILL');
+    });
+    child.kill('SIGTERM');
+    expect(await child.exited).toContain('SIGTERM');
+  });
+
+  it('[lpw-12.6] freeEndpoint() names a loopback address and port that can be bound', async () => {
+    const { address, port } = await nodeHostDeps().freeEndpoint();
+    expect(address).toMatch(/^127\./);
+    const server = net.createServer();
+    await listen(server, port, address);
+    await stop(server);
+  });
+
+  it('[lpw-12.1] get() answers the status and body', async () => {
+    const server = http.createServer((request, response) => {
+      response.writeHead(418).end(`asked ${request.url}`);
+    });
+    await listen(server, 0, '127.0.0.1');
+    cleanups.push(async () => {
+      const stopped = stop(server);
+      server.closeAllConnections();
+      await stopped;
+    });
+    const { port } = server.address() as net.AddressInfo;
+    expect(await nodeHostDeps().get({ address: '127.0.0.1', port }, PING)).toEqual({
+      status: 418,
+      body: `asked ${PING}`,
+    });
+  });
+
+  it('[lpw-12.1] get() rejects when nothing listens', async () => {
+    const server = net.createServer();
+    await listen(server, 0, '127.0.0.1');
+    const { port } = server.address() as net.AddressInfo;
+    await stop(server);
+    await expect(nodeHostDeps().get({ address: '127.0.0.1', port }, PING)).rejects.toThrow();
+  });
+});
