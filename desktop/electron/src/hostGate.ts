@@ -331,6 +331,10 @@ function endSoon(socket: Duplex, last?: string): void {
   socket.once('close', () => clearTimeout(linger));
 }
 
+/** The host's status as the gate passes it on: one no answer can carry is a 502. */
+const carried = (status: number | undefined): number =>
+  status !== undefined && status >= 200 && status <= 599 ? status : 502;
+
 /** Answer an upgrade the gate does not carry with a bare status, then close its socket. */
 function refuseUpgrade(socket: Duplex, status: number): void {
   // Reading what the client still sends lets the close arrive as an end, not a reset that could
@@ -428,11 +432,15 @@ export function startGate(options: GateOptions): Promise<Gate> {
         // Of the host's headers only the content type is carried: its `Access-Control-Allow-Origin: *`
         // would let any page read the answer.
         const type = hostResponse.headers['content-type'];
-        reply(
-          hostResponse.statusCode ?? 502,
-          { ...(type === undefined ? {} : { 'Content-Type': type }), ...answer.responseHeaders },
-          Buffer.concat(chunks),
-        );
+        const status = carried(hostResponse.statusCode);
+        if (status !== hostResponse.statusCode) reply(502, answer.responseHeaders);
+        else {
+          reply(
+            status,
+            { ...(type === undefined ? {} : { 'Content-Type': type }), ...answer.responseHeaders },
+            Buffer.concat(chunks),
+          );
+        }
       });
       hostResponse.on('error', () => undefined);
       hostResponse.on('close', () => reply(502, answer.responseHeaders));
@@ -471,7 +479,7 @@ export function startGate(options: GateOptions): Promise<Gate> {
     };
     const late = setTimeout(() => fail(502), HOST_ANSWER_MS);
     upstream.on('error', () => fail(502));
-    upstream.on('response', (hostResponse) => fail(hostResponse.statusCode ?? 502));
+    upstream.on('response', (hostResponse) => fail(carried(hostResponse.statusCode)));
     upstream.on('upgrade', (hostResponse, hostSocket, hostHead) => {
       hold(hostSocket);
       hostSocket.on('error', () => undefined);

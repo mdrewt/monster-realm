@@ -2666,8 +2666,7 @@ sandboxed, context-isolated window exposes the shell document as a read-only `__
 the page's first script runs. The shell starts the bundled server as a child of Electron's main process
 and stops it when the app quits. Steamworks calls stay in the main process, which calls `steamworks.js`'s
 `electronEnableSteamOverlay()` before the app is ready. On Windows the page draws through Direct3D 11:
-the app passes no `--use-angle` switch. The Electron app is `desktop/electron`; it does not start a
-server yet.
+the app passes no `--use-angle` switch. The Electron app is `desktop/electron`.
 
 **Why.** The shell must not fork the client, the engine it renders in decides whether the suites'
 coverage carries over, and the player it is chosen for may have a less powerful machine than the one
@@ -2714,10 +2713,12 @@ The rule, the scores, the measurements and their conditions: `docs/local-play.md
 
 ## A desktop shell's rules are one Rust crate; Electron's main process runs it as wasm
 
-**Decision.** Every rule a desktop shell enforces in its own process is a pure function of
-`desktop/shell-core`: which request a scheme answers and with what type, the response headers, the
-world's origin for the policy, the shell document for a typed address, and the checks behind the
-bridge's `openExternal` and `saveFile`. A Tauri shell links the crate. Electron's main process loads
+**Decision.** Every rule a desktop shell enforces on its windows, its schemes and its bridge is a
+pure function of `desktop/shell-core`: which request a scheme answers and with what type, the response
+headers, the world's origin for the policy, the shell document for a typed address, and the checks
+behind the bridge's `openExternal` and `saveFile`. What reaches a server the shell hosts is not among
+them: those rules are the host gate's ("The host gate is the only door to a bundled host"). A Tauri
+shell links the crate. Electron's main process loads
 its wasm build (`desktop/shell-core-wasm`, `wasm-pack --target nodejs`). `desktop/shell-core/vectors/`
 states each function's expected answers; the native build is tested against every file, the wasm build
 against those of the functions it exports. Whether an
@@ -2729,16 +2730,61 @@ JavaScript in its own process. A rule written in TypeScript for Electron and aga
 is two rules: the path a scheme serves, the text that goes into a policy and the name a save may
 carry are each a place where the second copy drifts and the drift is a hole. A crate both shells run
 leaves each shell its windows, its bridge adapter, its process wiring and its Steamworks binding, and
-nothing that decides. A judge scored this layout first of four from one dossier
+nothing that decides what a page may load, reach or ask of the shell. A judge scored this layout first of four from one dossier
 (`docs/refactors/desktop-shells.md`, section 7).
 
-**Rules out.** A check written in a shell's own language beside the crate's; a rule in a page (the
+**Rules out.** A check written in a shell's own language beside the crate's, for anything the crate
+decides; a rule in a page (the
 launcher or the game) that the shell's process then trusts; a policy built from text that did not
 come through `world_origin`; copying the resolver into Rust. A shell's own part may refuse more (a
 request for another host on its scheme, a call from a frame that is not its window's) and decides
 nothing the crate decides. If the crate is ported to TypeScript, the vectors are the port's oracle. A packaged Electron app that cannot load wasm in its main process
 would reverse this entry. Packaged as a plain tree it loads it, on Windows and on Linux
 (`docs/local-play.md` section 2); no start of an app packed into an archive exists yet.
+
+## The host gate is the only door to a bundled host; its rules are TypeScript in the shell that runs it
+
+**Decision.** A world the desktop shell hosts runs in a `spacetimedb-standalone` child process that
+keeps its data and its keys in the world's directory and listens on a loopback address and port
+drawn anew at every open and written nowhere. The page dials the world's own fixed loopback port,
+where the shell's host gate listens. The gate forwards four requests and refuses every other: a ping,
+the pinned SDK's token exchange (`POST /v1/identity/websocket-token`; the gate answers that request's
+preflight itself) and the WebSocket upgrade of the world's `subscribe` route. Each must carry the
+gate's own `Host`, the game page's `Origin` (a ping with neither an `Origin` nor a `Sec-Fetch-Site`
+is the shell's own), no body, and no token but one that names the issuer `localhost` under every
+reading of its text. The gate sends the host a request it wrote itself from the parts it checked, on
+a connection of its own, one request to a client connection; an upgrade is joined to the host only
+after the host's own 101. The shell opens the page only after the child answered with the world's
+public key and a ping came back through the gate. It stops the child when the page's window closes
+or the app quits; at a start it stops a host an earlier run left behind only when the process
+holding the recorded pid has the recorded executable and start time. The gate's rules are TypeScript
+in Electron's main process, not functions of `desktop/shell-core`.
+
+**Why.** The host answers every origin and keeps no list of issuers: handed a token that names any
+`http` or `https` issuer it fetches that issuer's keys, and its HTTP API mints identities, publishes
+modules and runs SQL for whoever reaches it (`docs/local-play.md` section 5). Any page open in the
+player's browser can send requests to a loopback port. The pinned SDK puts a kept token in two
+places, the `Authorization` header of the token exchange and the `token` parameter of the upgrade,
+and a returning player does not reconnect without the exchange, so both are the WebSocket route and
+both are checked. A token is read as the strictest reader would read it (one spelling of each
+segment, no escape, one `iss`), because the gate and the host are two parsers and a token they read
+differently is a token the gate lets through. The gate takes the world's port before anything else
+is touched, so a second shell on one world stops there and leaves the first one's host and record
+alone. A pid alone names whatever process the system gave it to next; the executable and the start
+time together name one process. The rules are TypeScript because the gate is a listener and the code
+that runs one is Node's: the crate ("A desktop shell's rules are one Rust crate") exists so that two
+shells do not each write a rule, Electron is the shell (monster-realm#1085), the Tauri app hosts no
+world, and a pure function called through wasm for every request would have one caller.
+
+**Rules out.** Handing a page the host's own address; forwarding by copying the client's request or
+any header of it; a route added to the gate without a check of everything the route carries; a
+looser reading of a token than the one above; opening the page before the ping through the gate;
+signalling a recorded pid on the pid alone. Not defended: a program running as the player, and a
+page that finds the host's address and port, reach the host without the gate (the address is one of
+sixteen million and the port one the system chose; whether that is enough is open,
+monster-realm#1090). The gate does not verify a token's signature: the host does. A second shell that
+hosts worlds reverses the TypeScript part: the gate's rules then move into the crate, with the
+gate's tests as the oracle.
 
 ## The game page's policy allows `'unsafe-eval'`, and names the world's server over `ws` and `http`
 

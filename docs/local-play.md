@@ -976,7 +976,8 @@ a crowd of players or any load but one player walking beside two standing charac
 longer than 60 seconds, so memory growth. The apps installed from their installers or started
 from the Steam library. Power draw and battery life. The Steam Deck, Linux with a GPU, and Linux
 under Steam. macOS. Windows 10, and a Windows without the WebView2 runtime. Each app's package
-signed. The bundled server beside either app, which neither starts yet. The Electron app packed
+signed. The bundled server beside either app: the Electron app's is measured in section 4, and
+the Tauri app starts none. The Electron app packed
 into an archive. A click inside the open overlay (the earlier parts sent one, to the Tauri app
 and to the Electron probe's shell). A Linux start of the Electron app on a GPU, which is what
 would decide whether it passes its Vulkan switches there: the app passes none.

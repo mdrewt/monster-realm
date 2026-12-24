@@ -812,3 +812,16 @@ test("a host that dies under its page takes the page's window and the gate with 
       .toBe('ECONNREFUSED');
   });
 });
+
+// Chromium looks up a server off the machine for the dictionary of each language a session
+// spell-checks in, and a packet capture (docs/local-play.md, section 5) cannot run here.
+test("the shell's session spell-checks in no language, so it fetches no dictionary", async () => {
+  test.setTimeout(90_000);
+  await withWorldOpen(async (running) => {
+    await gameWindow(running);
+    const languages = await running.app.evaluate(({ session }) =>
+      session.defaultSession.getSpellCheckerLanguages(),
+    );
+    expect(languages, 'the languages the session spell-checks in').toEqual([]);
+  });
+});

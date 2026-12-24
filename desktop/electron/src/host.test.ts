@@ -3,6 +3,7 @@
 import { type ChildProcess, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import {
+  chmodSync,
   copyFileSync,
   existsSync,
   lstatSync,
@@ -1159,6 +1160,14 @@ describe('hostConfig, other spellings', () => {
     expect(hostConfig(text)).toBe(`${text}\n${FRESH_CONFIG}`);
   });
 
+  it.each([
+    'module-http.a = 1',
+    'module-http = { enabled = false }',
+  ])('takes %j inside another table for a key of that table', (line) => {
+    const text = `[x]\n${line}\n`;
+    expect(hostConfig(text)).toBe(`${text}\n${FRESH_CONFIG}`);
+  });
+
   it('[lpw-12.1] ends the module HTTP table at an array of tables', () => {
     expect(hostConfig('[module-http]\nenabled = false\n[[x]]\nenabled = false\n')).toBe(
       '[module-http]\nenabled = true\n[[x]]\nenabled = false\n',
@@ -1330,4 +1339,94 @@ describe('openWorld, a host or a gate that misbehaves', () => {
     expect(r.child.hasExited()).toBe(true);
     expect(r.record()).toBeUndefined();
   });
+});
+
+describe('a listener that does not answer the request as asked', () => {
+  const SWITCHING =
+    'HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n';
+
+  /** A loopback listener that does `answer` to a connection once a request arrives on it. */
+  async function rawListener(answer: (socket: net.Socket) => void): Promise<Endpoint> {
+    const sockets = new Set<net.Socket>();
+    const server = net.createServer((socket) => {
+      sockets.add(socket);
+      socket.on('error', () => undefined);
+      socket.once('data', () => answer(socket));
+    });
+    await listen(server, 0, '127.0.0.1');
+    cleanups.push(async () => {
+      const stopped = stop(server);
+      for (const socket of sockets) socket.destroy();
+      await stopped;
+    });
+    return { address: '127.0.0.1', port: (server.address() as net.AddressInfo).port };
+  }
+
+  const switchProtocols = (socket: net.Socket): void => {
+    socket.write(SWITCHING);
+  };
+
+  // The time limit is part of the test: get() gives up after 2 s at the latest.
+  it.each([
+    { label: 'switches protocols', answer: switchProtocols },
+    {
+      label: 'closes the connection',
+      answer: (socket: net.Socket): void => {
+        socket.end();
+      },
+    },
+  ])('get() rejects when the listener $label', async ({ answer }) => {
+    const endpoint = await rawListener(answer);
+    await expect(nodeHostDeps().get(endpoint, PING)).rejects.toThrow();
+  }, 3_000);
+
+  it('openWorld() refuses and stops the host when a ping is answered with a 101', async () => {
+    const endpoint = await rawListener(switchProtocols);
+    const r = rig();
+    // One ping over a real socket; the others fail at once, so the polls end quickly.
+    r.script.hostPing = (n) => (n === 1 ? nodeHostDeps().get(endpoint, PING) : refuseConnection());
+    const opening = open(r);
+    await refusalMessage(opening);
+    await expectStopped(r, opening);
+  });
+});
+
+describe('openWorld, a configuration it cannot read', () => {
+  // The superuser reads a file whatever its mode, and Windows has no such mode.
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'refuses, and leaves the file as it was',
+    async () => {
+      const r = rig();
+      const text = '[logs]\nlevel = "error"\n';
+      const path = writeConfig(r, text);
+      chmodSync(path, 0o000);
+      try {
+        const opening = open(r);
+        expect(await refusalMessage(opening)).toMatch(/config\.toml cannot be read/);
+        await opening.ended;
+        expect(statSync(path).mode & 0o777).toBe(0);
+      } finally {
+        chmodSync(path, 0o600);
+      }
+      expect(readFileSync(path, 'utf8')).toBe(text);
+      expect(existsSync(`${path}.tmp`)).toBe(false);
+      expect(r.calls('spawn')).toEqual([]);
+      expect(r.calls('gate.close')).toHaveLength(1);
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'puts a file in place of a link that names nothing',
+    async () => {
+      const r = rig();
+      const missing = join(temporaryDirectory(), 'missing');
+      const path = join(r.dir, 'data', 'config.toml');
+      mkdirSync(join(r.dir, 'data'));
+      symlinkSync(missing, path);
+      await open(r).opened;
+      expect(lstatSync(path).isSymbolicLink()).toBe(false);
+      expect(readFileSync(path, 'utf8')).toBe(FRESH_CONFIG);
+      expect(existsSync(missing)).toBe(false);
+    },
+  );
 });

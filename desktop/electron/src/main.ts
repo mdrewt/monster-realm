@@ -298,6 +298,9 @@ function main(): void {
       }));
       serve(GAME, CLIENT_DIR, () => ({ scheme: GAME, files: clientFiles, policy: world?.policy }));
       hardenSession(session.defaultSession);
+      // No page has text to spell-check, and a session that has a language to check asks a
+      // server of Google's for its dictionary at every start: a name lookup off the machine.
+      session.defaultSession.setSpellCheckerLanguages([]);
       const worldDir = app.commandLine.getSwitchValue(WORLD_SWITCH);
       if (worldDir === '') openLauncher();
       else openHosted(resolve(worldDir));

@@ -1589,3 +1589,165 @@ describe('startGate, the limits on what the host answers', () => {
     expect(client.text()).toMatch(/^HTTP\/1\.1 502 /);
   });
 });
+
+describe('startGate, a status the host should not send', () => {
+  /** A host that answers its nth connection with the nth text, whatever is asked. */
+  async function rawHost(...answers: string[]): Promise<Endpoint> {
+    const sockets = new Set<net.Socket>();
+    const server = net.createServer((socket) => {
+      sockets.add(socket);
+      socket.on('error', () => undefined);
+      socket.once('data', () => {
+        socket.end(answers.shift() ?? '');
+      });
+    });
+    await listen(server);
+    cleanups.push(async () => {
+      const stopped = stop(server);
+      for (const socket of sockets) socket.destroy();
+      await stopped;
+    });
+    return { address: '127.0.0.1', port: portOf(server) };
+  }
+
+  const statusText = (status: string, body: string): string =>
+    `HTTP/1.1 ${status} Odd\r\nContent-Length: ${body.length}\r\n\r\n${body}`;
+
+  it.each(['099', '600'])('answers a ping with 502 when the host says %s', async (status) => {
+    const gate = await openGate(await rawHost(statusText(status, 'odd'), statusText('200', 'ok')));
+    expect(await ask(gate.port, 'GET', '/v1/ping')).toMatchObject({ status: 502, body: '' });
+    expect(await ask(gate.port, 'GET', '/v1/ping')).toMatchObject({ status: 200, body: 'ok' });
+  });
+
+  it.each([
+    '099',
+    '600',
+  ])('lets the page read the 502 when the host answers its token with %s', async (status) => {
+    const gate = await openGate(await rawHost(statusText(status, 'odd'), statusText('200', 'ok')));
+    const authorized = { Authorization: `Bearer ${GOOD}` };
+    const reply = await ask(gate.port, 'POST', EXCHANGE_PATH, authorized);
+    expect(reply).toMatchObject({ status: 502, body: '' });
+    expect(valuesOf(reply.headers, 'access-control-allow-origin')).toEqual([APP_ORIGIN]);
+    expect(valuesOf(reply.headers, 'vary')).toEqual(['Origin']);
+    const next = await ask(gate.port, 'POST', EXCHANGE_PATH, authorized);
+    expect(next).toMatchObject({ status: 200, body: 'ok' });
+  });
+
+  it('passes on 599, the last status it carries', async () => {
+    const gate = await openGate(await rawHost(statusText('599', 'odd')));
+    expect(await ask(gate.port, 'GET', '/v1/ping')).toMatchObject({ status: 599, body: 'odd' });
+  });
+});
+
+describe('startGate, how a joined upgrade ends', () => {
+  interface HalfOpenClient {
+    readonly socket: net.Socket;
+    ended(): boolean;
+    closed(): boolean;
+  }
+
+  /** A client whose upgrade was joined and that never ends its own side. It learns that the
+   *  gate's socket is gone only when a write fails. */
+  async function joinedHalfOpen(port: number): Promise<HalfOpenClient> {
+    const socket = net.connect({ host: '127.0.0.1', port, allowHalfOpen: true });
+    cleanups.push(() => {
+      socket.destroy();
+    });
+    let text = '';
+    let ended = false;
+    let closed = false;
+    socket.on('data', (chunk: Buffer) => {
+      text += chunk.toString('latin1');
+    });
+    socket.on('error', () => undefined);
+    socket.on('end', () => {
+      ended = true;
+    });
+    socket.on('close', () => {
+      closed = true;
+    });
+    socket.write(upgradeText(port));
+    await soon(() => {
+      expect(text).toMatch(/^HTTP\/1\.1 101 [\s\S]*\r\n\r\n/);
+    });
+    return { socket, ended: () => ended, closed: () => closed };
+  }
+
+  it('delivers all the host wrote before it ended to a client that reads late', async () => {
+    // More than the system buffers for a client that does not read.
+    const payload = Buffer.alloc(
+      8 * 1024 * 1024,
+      Buffer.from(Array.from({ length: 251 }, (_, i) => i)),
+    );
+    let finish: () => void = () => undefined;
+    const host = await standInHost({
+      onUpgrade: (request, socket) => {
+        socket.write(switching(request));
+        finish = () => {
+          socket.end(payload);
+        };
+      },
+    });
+    const gate = await openGate(host.endpoint);
+    const client = await upgraded(gate.port);
+    let ended = false;
+    client.socket.once('end', () => {
+      ended = true;
+    });
+    client.socket.pause();
+    finish();
+    // A whole other request: the gate has begun to carry the bytes by the time this answers.
+    expect((await ask(gate.port, 'GET', '/v1/ping')).status).toBe(200);
+    expect(ended).toBe(false);
+    client.socket.resume();
+    await soon(() => {
+      expect(ended).toBe(true);
+    });
+    const body = client.body();
+    expect(body.length).toBe(payload.length);
+    expect(body.equals(payload)).toBe(true);
+  });
+
+  it('closes a client that never ends its side after the host ended', async () => {
+    let finish: () => void = () => undefined;
+    const host = await standInHost({
+      onUpgrade: (request, socket) => {
+        socket.write(switching(request));
+        finish = () => {
+          socket.end();
+        };
+      },
+    });
+    const gate = await openGate(host.endpoint);
+    const client = await joinedHalfOpen(gate.port);
+    finish();
+    await soon(() => {
+      expect(client.ended()).toBe(true);
+    });
+    await soon(() => {
+      client.socket.write('x');
+      expect(client.closed()).toBe(true);
+    });
+  });
+
+  it('closes the client at once when the host resets its connection', async () => {
+    const host = await standInHost();
+    const gate = await openGate(host.endpoint);
+    const client = await joinedHalfOpen(gate.port);
+    // The clock stands still, so nothing that waits for a timeout can close the client.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    cleanups.push(() => {
+      vi.useRealTimers();
+    });
+    expect(host.open.size).toBe(1);
+    for (const socket of host.open) socket.resetAndDestroy();
+    // A client that stays open fails by the test's own time limit; the cleanup then ends the loop.
+    while (!client.closed()) {
+      client.socket.write('x');
+      await new Promise((resolve) => {
+        setImmediate(resolve);
+      });
+    }
+    expect(client.closed()).toBe(true);
+  });
+});

@@ -8,6 +8,7 @@ import { type ChildProcess, execFile, spawn } from 'node:child_process';
 import { randomInt } from 'node:crypto';
 import {
   closeSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   openSync,
@@ -123,8 +124,8 @@ const ENABLED = new RegExp(`^\\s*${key('enabled')}\\s*=`);
  *
  *  The file is read a line at a time, not parsed: a file that sets `module-http` as a dotted key
  *  or an inline table is refused (throws) and left for its author, and a value spread over lines
- *  that look like a table header or an `enabled` key is edited as if they were one. The host
- *  refuses a file the edit made wrong, so the world then does not open. */
+ *  that look like a table header or an `enabled` key is edited as if they were one: such a file
+ *  is its author's to keep right. */
 export function hostConfig(existing: string | undefined): string {
   if (existing === undefined) return MODULE_HTTP;
   const lines = existing.split('\n');
@@ -435,6 +436,10 @@ export function openWorld(
     const configPath = join(dir, 'data', 'config.toml');
     mkdirSync(join(dir, 'data'), { recursive: true });
     const config = textOf(configPath);
+    if (config === undefined && existsSync(configPath)) {
+      // Replacing it would lose settings its author can no longer be asked about.
+      throw new WorldRefusal("the host's config.toml cannot be read");
+    }
     const wanted = hostConfig(config);
     if (wanted !== config) writeWhole(configPath, wanted);
     const started = deps.spawn(binary, hostArguments(dir, host));
@@ -606,9 +611,13 @@ function get(endpoint: Endpoint, path: string): Promise<{ status: number; body: 
         });
       },
     );
-    // A limit on the whole answer, so one that trickles in ends too.
+    // A limit on the whole answer, so one that trickles in ends too. A connection that closes
+    // with no answer (a 101 ends that way, with no error) ends the wait at once.
     const late = setTimeout(() => fail('no answer in time'), GET_MS);
-    request.on('close', () => clearTimeout(late));
+    request.on('close', () => {
+      clearTimeout(late);
+      fail('the connection closed with no answer');
+    });
     request.on('error', reject);
   });
 }
