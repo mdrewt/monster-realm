@@ -30,7 +30,6 @@ import {
   wasmPkgStubMock,
   worldRendererMock,
 } from '../test-util/mainBootHarness';
-import type { WasmMoveInput } from './convert/convert';
 import type { ConnectionOptions } from './net/connection';
 import type { StoreCharacter, StoreMonsterPub, StorePlayer } from './net/store';
 import { t } from './ui/i18n/resolver';
@@ -185,7 +184,6 @@ function seedOwnCharacter(): void {
       facing: 'East',
       action: 'Idle',
       moveStartedAtMs: 0n,
-      moveQueue: [] as WasmMoveInput[],
       ackedSeq: 0n,
       writtenAtMs: 0n,
       held: false,

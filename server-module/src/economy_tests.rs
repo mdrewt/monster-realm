@@ -648,7 +648,6 @@ fn ec_character(entity_id: u64, zone_id: u32, x: i32, y: i32) -> Character {
         action: game_core::ActionState::Idle,
         move_started_at_ms: 0,
         sprite_id: 0,
-        move_queue: vec![],
         acked_seq: 0,
         written_at_ms: 0,
         held: false,
@@ -2204,7 +2203,6 @@ const EC_AWAY: (i32, i32) = (EC_COUNTER.0, EC_COUNTER.1 + 3);
 fn ec_walk(tile: (i32, i32), slot_start_ms: i64) -> crate::schema::MoveIntent {
     crate::schema::MoveIntent {
         entity_id: ec_entity(ec_me()),
-        queue: vec![],
         last_input_seq: 4,
         lock_allowance: 0,
         pending_relocation: None,

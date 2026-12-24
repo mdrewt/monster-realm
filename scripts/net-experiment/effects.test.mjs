@@ -1264,9 +1264,9 @@ test("effectColumns reads the first Face against the walk's own start facing [wr
 
 // ---------- when A's warp or battle acted, from A's own messages ----------
 
-/** A `character` row's bytes in the module's column order: no queued moves, no encounter hint. */
+/** A `character` row's bytes in the module's column order, with no encounter hint. */
 function characterBytes({ entity, zone, written }) {
-  const bytes = new Uint8Array(56);
+  const bytes = new Uint8Array(52);
   const v = new DataView(bytes.buffer);
   v.setBigUint64(0, BigInt(entity), true);
   v.setUint32(8, zone, true);
@@ -1276,11 +1276,10 @@ function characterBytes({ entity, zone, written }) {
   v.setUint8(21, 0); // action Idle
   v.setBigInt64(22, BigInt(written - 50), true); // move_started_at_ms
   v.setUint32(30, 1, true); // sprite_id
-  v.setUint32(34, 0, true); // an empty move_queue
-  v.setBigUint64(38, 7n, true); // acked_seq
-  v.setBigInt64(46, BigInt(written), true); // written_at_ms
-  v.setUint8(54, 0); // held false
-  v.setUint8(55, 1); // encounter_hint None
+  v.setBigUint64(34, 7n, true); // acked_seq
+  v.setBigInt64(42, BigInt(written), true); // written_at_ms
+  v.setUint8(50, 0); // held false
+  v.setUint8(51, 1); // encounter_hint None
   return bytes;
 }
 const ownAt = (zone, written) => characterBytes({ entity: OWN, zone, written });

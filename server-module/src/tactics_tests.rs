@@ -676,7 +676,6 @@ impl World<'_> {
             action: ActionState::Idle,
             move_started_at_ms: 0,
             sprite_id: 0,
-            move_queue: Vec::new(),
             acked_seq: 0,
             written_at_ms: 0,
             held: false,
@@ -684,7 +683,6 @@ impl World<'_> {
         });
         self.intents.seed(&crate::schema::MoveIntent {
             entity_id,
-            queue: Vec::new(),
             last_input_seq: 0,
             lock_allowance: 0,
             pending_relocation: None,
@@ -9310,7 +9308,7 @@ fn a_practice_player_queues_cancels_and_plays_a_side_b_unit_as_side_b() {
 // and the movement-path `nh_movement_tick_opens_a_tactical_wild_battle_only_on_a_triggered_grass_step_bt16_1`.
 
 // ===========================================================================
-// A battle start keeps the queued moves and sets the lock allowance
+// A battle start keeps the walk state and sets the lock allowance
 // ===========================================================================
 //
 // When a wild, PvP or Practice tactical battle starts, each battler's private `move_intent` row
@@ -9346,20 +9344,14 @@ fn npd_intent_ahead(
         slot_dur_ms: game_core::STEP_MS,
         prev_kind: Some(game_core::MoveKind::Step(Direction::South)),
         prev_slot_start_ms,
-        ..npd_intent_allowing(entity_id, Vec::new(), seq, lock_allowance)
+        ..npd_intent_allowing(entity_id, seq, lock_allowance)
     }
 }
 
 /// A private move intent with no walk state, carrying `lock_allowance`.
-fn npd_intent_allowing(
-    entity_id: u64,
-    queue: Vec<MoveInput>,
-    seq: u64,
-    lock_allowance: u8,
-) -> crate::schema::MoveIntent {
+fn npd_intent_allowing(entity_id: u64, seq: u64, lock_allowance: u8) -> crate::schema::MoveIntent {
     crate::schema::MoveIntent {
         entity_id,
-        queue,
         last_input_seq: seq,
         lock_allowance,
         pending_relocation: None,
@@ -9423,7 +9415,6 @@ fn npd_join_ahead(
         action: ActionState::Idle,
         move_started_at_ms: 0,
         sprite_id: 0,
-        move_queue: Vec::new(),
         acked_seq: seq,
         written_at_ms: 0,
         held: false,
@@ -9842,7 +9833,7 @@ fn a_refused_pvp_start_leaves_both_intents_and_the_world_as_they_were_np_d_3() {
 // When a battle finishes and a participant's party (every monster with a party slot) has no
 // conscious monster, the finish heals that party in full and sets `pending_relocation` on the
 // player's `move_intent` row; the zone's next `movement_tick` puts the character Idle on the
-// destination tile (shipped: zone 0 tile (8, 3)) with an empty queue and clears the request.
+// destination tile (shipped: zone 0 tile (8, 3)) and clears the request.
 // Oracles are whole rows (BSATN-compared through `enc`) and the snapshot's changed-table list.
 
 /// The shipped whiteout destination: zone 0 tile (8, 3).
@@ -9916,8 +9907,8 @@ fn wo_hp(w: &World<'_>, id: u64) -> (u16, u16) {
     (w.monster(id).current_hp, w.monster_pub(id).current_hp)
 }
 
-/// Asserts the tick relocated `before`'s character: zone 0 tile (8, 3), Idle, an empty published
-/// queue and `acked_seq == seq`, facing and every other column as `before` had them
+/// Asserts the tick relocated `before`'s character: zone 0 tile (8, 3), Idle,
+/// `acked_seq == seq`, facing and every other column as `before` had them
 /// (`move_started_at_ms` is not compared); its intent row stands Idle on that tile with
 /// `last_input_seq: seq`, `lock_allowance: 0`, and no request, hold or pending effect.
 fn wo_assert_relocated(w: &World<'_>, label: &str, before: Character, seq: u64) {
@@ -9929,19 +9920,16 @@ fn wo_assert_relocated(w: &World<'_>, label: &str, before: Character, seq: u64) 
             after.tile_x,
             after.tile_y,
             after.action,
-            after.move_queue.clone(),
             after.acked_seq
         ),
-        (0, 8, 3, ActionState::Idle, Vec::new(), seq),
-        "{label}: the character stands Idle on zone 0 tile (8, 3) with an empty published queue \
-         and acked_seq {seq}"
+        (0, 8, 3, ActionState::Idle, seq),
+        "{label}: the character stands Idle on zone 0 tile (8, 3) with acked_seq {seq}"
     );
     let want = Character {
         zone_id: 0,
         tile_x: 8,
         tile_y: 3,
         action: ActionState::Idle,
-        move_queue: Vec::new(),
         acked_seq: seq,
         move_started_at_ms: after.move_started_at_ms,
         written_at_ms: after.written_at_ms,
@@ -10493,7 +10481,6 @@ fn a_whiteout_gives_a_character_without_an_intent_row_one_that_carries_the_reque
         enc(&rows[0]),
         enc(&crate::schema::MoveIntent {
             entity_id: 1,
-            queue: Vec::new(),
             last_input_seq: 7,
             lock_allowance: 0,
             pending_relocation: Some(WO_DESTINATION),

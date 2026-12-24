@@ -1531,4 +1531,48 @@ describe('the committed wire contract', () => {
     expect(names).toContain('set_move');
     expect(names).toContain('clear_queue');
   });
+
+  const characterColumns = (entry: WireEntry | null | undefined): readonly string[] =>
+    entry?.serverToClient.tables.character?.columns ?? [];
+
+  /** Every table column whose type names `MoveInput`, as `table.column: type`. */
+  const moveInputColumns = (entry: WireEntry | null | undefined): readonly string[] =>
+    Object.entries(entry?.serverToClient.tables ?? {}).flatMap(([name, { columns }]) =>
+      columns.filter((c) => /: .*\bMoveInput\b/.test(c)).map((c) => `${name}.${c}`),
+    );
+
+  // The committed `character` table goes from the sprite straight to the ack.
+  it('the committed entry for PROTOCOL_VERSION holds no move_queue column on character [wr261204-z.1]', () => {
+    expect(live.protocolVersion, ranMessage).toBeGreaterThan(0);
+    const columns = characterColumns(committedEntry(live.protocolVersion));
+    expect(columns.filter((c) => c.startsWith('move_queue'))).toEqual([]);
+    const at = columns.indexOf('sprite_id: u32');
+    expect(columns.slice(at, at + 2)).toEqual(['sprite_id: u32', 'acked_seq: u64']);
+  });
+
+  // The generated `character` table goes from the sprite straight to the ack.
+  it('the entry read from the generated bindings holds no move_queue column on character [wr261204-z.1]', () => {
+    expect(live.current, ranMessage).not.toBeNull();
+    const columns = characterColumns(live.current);
+    expect(columns.filter((c) => c.startsWith('move_queue'))).toEqual([]);
+    const at = columns.indexOf('sprite_id: u32');
+    expect(columns.slice(at, at + 2)).toEqual(['sprite_id: u32', 'acked_seq: u64']);
+  });
+
+  // No committed table publishes move inputs; entry 15, which does, shows the search finds one.
+  it('no table of the committed entry for PROTOCOL_VERSION holds a MoveInput column [wr261204-z.1]', () => {
+    expect(live.protocolVersion, ranMessage).toBeGreaterThan(0);
+    expect(moveInputColumns(committedEntry(15))).toEqual([
+      'character.move_queue: Array<MoveInput>',
+    ]);
+    const entry = committedEntry(live.protocolVersion);
+    expect(entry, `wireContract.json holds no entry ${live.protocolVersion}`).toBeDefined();
+    expect(moveInputColumns(entry)).toEqual([]);
+  });
+
+  // No generated table publishes move inputs.
+  it('no table of the generated bindings holds a MoveInput column [wr261204-z.1]', () => {
+    expect(live.current, ranMessage).not.toBeNull();
+    expect(moveInputColumns(live.current)).toEqual([]);
+  });
 });

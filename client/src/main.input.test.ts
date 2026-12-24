@@ -40,7 +40,6 @@ import {
   stubRaf,
   telemetryMock,
 } from '../test-util/mainBootHarness';
-import type { WasmMoveInput } from './convert/convert';
 import type { Connection, ConnectionOptions } from './net/connection';
 import type {
   StoreBattle,
@@ -423,7 +422,6 @@ function server(t: number, s: { x: number; y: number; ack: number; facing?: Dir 
       facing: s.facing ?? 'East',
       action: 'Idle',
       moveStartedAtMs: 0n,
-      moveQueue: [] as WasmMoveInput[],
       ackedSeq: BigInt(s.ack),
       writtenAtMs: 0n,
       held: false,
@@ -1410,7 +1408,6 @@ function seedWorld(t: number): void {
       facing: 'South',
       action: 'Idle',
       moveStartedAtMs: 0n,
-      moveQueue: [] as WasmMoveInput[],
       ackedSeq: 0n,
       writtenAtMs: 0n,
       held: false,
@@ -2526,7 +2523,6 @@ describe('main.ts reconcile gaps (runtime, ctl-3 round 2)', { sequential: true }
         facing: 'South',
         action: 'Idle',
         moveStartedAtMs: 0n,
-        moveQueue: [] as WasmMoveInput[],
         ackedSeq: 0n,
         writtenAtMs: 0n,
         held: false,
@@ -3286,7 +3282,6 @@ function placeNpc(
       facing: 'South',
       action: 'Idle',
       moveStartedAtMs: 0n,
-      moveQueue: [] as WasmMoveInput[],
       ackedSeq: 0n,
       writtenAtMs: 0n,
       held: false,
@@ -3334,7 +3329,6 @@ function placePlayer(
       facing: 'West',
       action: 'Idle',
       moveStartedAtMs: 0n,
-      moveQueue: [] as WasmMoveInput[],
       ackedSeq: 0n,
       writtenAtMs: 0n,
       held: false,
@@ -3433,7 +3427,6 @@ describe('main.ts world A / Y act on the wasm candidates; T retired (runtime, ct
         facing: 'West',
         action: 'Idle',
         moveStartedAtMs: 0n,
-        moveQueue: [] as WasmMoveInput[],
         ackedSeq: 0n,
         writtenAtMs: 0n,
         held: false,
@@ -3504,7 +3497,6 @@ describe('main.ts world A / Y act on the wasm candidates; T retired (runtime, ct
         facing: 'South',
         action: 'Idle',
         moveStartedAtMs: 0n,
-        moveQueue: [] as WasmMoveInput[],
         ackedSeq: 0n,
         writtenAtMs: 0n,
         held: false,

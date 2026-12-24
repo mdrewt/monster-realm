@@ -2492,7 +2492,6 @@ mod nh {
                 action: ActionState::Idle,
                 move_started_at_ms: 0,
                 sprite_id: 0,
-                move_queue: vec![],
                 acked_seq: 0,
                 written_at_ms: 0,
                 held: false,
@@ -3346,7 +3345,6 @@ mod nh {
                 action: ActionState::Idle,
                 move_started_at_ms: 0,
                 sprite_id: 0,
-                move_queue: vec![],
                 acked_seq: 0,
                 written_at_ms: 0,
                 held: false,
@@ -3417,7 +3415,6 @@ mod nh {
             action: ActionState::Walking,
             move_started_at_ms: 0,
             sprite_id: 0,
-            move_queue: vec![],
             acked_seq: 0,
             written_at_ms: 0,
             held: false,
@@ -4595,7 +4592,6 @@ mod nh {
     fn heal_walk(tile: (i32, i32), slot_start_ms: i64) -> crate::schema::MoveIntent {
         crate::schema::MoveIntent {
             entity_id: 1,
-            queue: vec![],
             last_input_seq: 4,
             lock_allowance: 0,
             pending_relocation: None,

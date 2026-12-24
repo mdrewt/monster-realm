@@ -43,11 +43,10 @@ export function snapshot() {
     ownEntityId: store.ownEntityId(identity)?.toString() ?? null,
     ownPredictedTile: pred ? { x: pred.pos.x, y: pred.pos.y } : null,
     ownAuthTile: own ? { x: own.row.tileX, y: own.row.tileY } : null,
-    // The own row's sync columns as last applied: its zone, the published queue and the ack.
+    // The own row's sync columns as last applied: its zone and the ack.
     ownSync: own
       ? {
           zoneId: own.row.zoneId,
-          moveQueue: own.row.moveQueue,
           ackedSeq: own.row.ackedSeq.toString(),
         }
       : null,

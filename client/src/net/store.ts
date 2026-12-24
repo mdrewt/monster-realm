@@ -11,7 +11,7 @@
 // snapshot rather than mid-update (the rubberband race) — the live SDK exposes only
 // per-row callbacks, so the adapter coalesces them within a microtask and calls
 // `flushBatch` once per transaction burst.
-import type { WasmAction, WasmDirection, WasmMoveInput } from '../convert/convert';
+import type { WasmAction, WasmDirection } from '../convert/convert';
 import type { EventPayload, MoveEventKind as SdkMoveEventKind } from '../module_bindings/types';
 import type { QueuedActionRule, RuleSide, UnitRow } from '../tactics/wasm';
 // Type-only, therefore erased: no runtime import edge, no cycle. `AffinityName` is
@@ -42,7 +42,6 @@ export interface StoreCharacter {
   readonly facing: WasmDirection;
   readonly action: WasmAction;
   readonly moveStartedAtMs: bigint;
-  readonly moveQueue: readonly WasmMoveInput[];
   /** The owner's reconciliation ack: the highest input seq the server has accepted for this
    *  character. Only the owner reads it. */
   readonly ackedSeq: bigint;

@@ -18,7 +18,6 @@ import {
   wasmPkgWalkingMock,
   worldRendererMock,
 } from '../../test-util/mainBootHarness';
-import type { WasmMoveInput } from '../convert/convert';
 import { CONTROLS_STORAGE_KEY } from '../input/bindingStore';
 import { accelForCode, type Bindings, DEFAULT_BINDINGS } from '../input/bindings';
 import { VBUTTONS, type VButton } from '../input/buttons';
@@ -183,7 +182,6 @@ function server(t: number): void {
       facing: 'East',
       action: 'Idle',
       moveStartedAtMs: 0n,
-      moveQueue: [] as WasmMoveInput[],
       ackedSeq: BigInt(H.sends.length),
       writtenAtMs: 0n,
       held: false,

@@ -54,8 +54,8 @@ use crate::schema::{
 use game_core::tactics::events::EndHow;
 use game_core::tactics::tuning::BattleKind;
 use game_core::{
-    ActionState, BattleOutcome, Direction, MonsterCard, MoveInput, NatureKind, TradeItem,
-    TradeStatus, TrustTier, EXPORT_CHUNK_ROWS,
+    ActionState, BattleOutcome, Direction, MonsterCard, NatureKind, TradeItem, TradeStatus,
+    TrustTier, EXPORT_CHUNK_ROWS,
 };
 use spacetimedb::{Identity, ReducerContext, ScheduleAt, Table};
 use std::time::Duration;
@@ -406,46 +406,6 @@ fn json_action_state_into(out: &mut String, v: &ActionState) {
         ActionState::Jumping => stringify!(Jumping),
     };
     json_str_into(out, name);
-}
-
-// Payload enums encode as a tagged object: a kind field, then the payload
-// fields. A payload-less variant is the tag alone — no null payload key.
-fn json_move_input_into(out: &mut String, v: &MoveInput) {
-    out.push('{');
-    let mut first = true;
-    match v {
-        MoveInput::Step(direction) => {
-            json_field_into(out, &mut first, stringify!(kind));
-            json_str_into(out, stringify!(Step));
-            json_field_into(out, &mut first, stringify!(direction));
-            json_direction_into(out, direction);
-        }
-        MoveInput::Jump => {
-            json_field_into(out, &mut first, stringify!(kind));
-            json_str_into(out, stringify!(Jump));
-        }
-        MoveInput::Face(direction) => {
-            json_field_into(out, &mut first, stringify!(kind));
-            json_str_into(out, stringify!(Face));
-            json_field_into(out, &mut first, stringify!(direction));
-            json_direction_into(out, direction);
-        }
-    }
-    out.push('}');
-}
-
-fn json_move_queue_into(out: &mut String, items: &[MoveInput]) {
-    out.push('[');
-    let mut first = true;
-    for v in items {
-        if first {
-            first = false;
-        } else {
-            out.push(',');
-        }
-        json_move_input_into(out, v);
-    }
-    out.push(']');
 }
 
 fn json_trade_item_into(out: &mut String, v: &TradeItem) {
@@ -1086,7 +1046,6 @@ fn json_character(row: &Character) -> String {
         action,
         move_started_at_ms,
         sprite_id,
-        move_queue,
         acked_seq,
         written_at_ms,
         held,
@@ -1113,8 +1072,6 @@ fn json_character(row: &Character) -> String {
     json_i64_into(&mut out, *move_started_at_ms);
     json_field_into(&mut out, &mut first, stringify!(sprite_id));
     json_u32_into(&mut out, *sprite_id);
-    json_field_into(&mut out, &mut first, stringify!(move_queue));
-    json_move_queue_into(&mut out, move_queue);
     json_field_into(&mut out, &mut first, stringify!(acked_seq));
     json_u64_into(&mut out, *acked_seq);
     json_field_into(&mut out, &mut first, stringify!(written_at_ms));

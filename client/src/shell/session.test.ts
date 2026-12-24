@@ -20,7 +20,6 @@ import {
   wasmPkgWalkingMock,
   worldRendererMock,
 } from '../../test-util/mainBootHarness';
-import type { WasmMoveInput } from '../convert/convert';
 import type { Connection, ConnectionOptions } from '../net/connection';
 import type { StoreBattle, StoreBattleMonster, StoreProfile } from '../net/store';
 import type { OutcomeLine } from '../ui/boxView';
@@ -356,7 +355,6 @@ function server(t: number): void {
       facing: 'East',
       action: 'Idle',
       moveStartedAtMs: 0n,
-      moveQueue: [] as WasmMoveInput[],
       ackedSeq: BigInt(H.sends.length),
       writtenAtMs: 0n,
       held: false,

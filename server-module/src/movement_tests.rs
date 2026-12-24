@@ -535,7 +535,7 @@ mod nh {
         }
     }
 
-    fn character(entity_id: u64, queue: Vec<MoveInput>, action: ActionState) -> Character {
+    fn character(entity_id: u64, action: ActionState) -> Character {
         Character {
             entity_id,
             zone_id: 0,
@@ -545,7 +545,6 @@ mod nh {
             action,
             move_started_at_ms: 0,
             sprite_id: 0,
-            move_queue: queue,
             acked_seq: 0,
             written_at_ms: 0,
             held: false,
@@ -553,10 +552,9 @@ mod nh {
         }
     }
 
-    fn intent(entity_id: u64, queue: Vec<MoveInput>, last_input_seq: u64) -> MoveIntent {
+    fn intent(entity_id: u64, last_input_seq: u64) -> MoveIntent {
         MoveIntent {
             entity_id,
-            queue,
             last_input_seq,
             lock_allowance: 0,
             pending_relocation: None,
@@ -579,15 +577,10 @@ mod nh {
     }
 
     /// [`intent`] holding `lock_allowance`.
-    fn intent_allowing(
-        entity_id: u64,
-        queue: Vec<MoveInput>,
-        last_input_seq: u64,
-        lock_allowance: u8,
-    ) -> MoveIntent {
+    fn intent_allowing(entity_id: u64, last_input_seq: u64, lock_allowance: u8) -> MoveIntent {
         MoveIntent {
             lock_allowance,
-            ..intent(entity_id, queue, last_input_seq)
+            ..intent(entity_id, last_input_seq)
         }
     }
 
@@ -616,7 +609,7 @@ mod nh {
                 due_ms: T0 - game_core::EFFECT_LEAD_MS,
                 slot_ms: T0,
             }),
-            ..intent(entity_id, vec![], seq)
+            ..intent(entity_id, seq)
         }
     }
 
@@ -714,7 +707,7 @@ mod nh {
 
     impl World<'_> {
         /// A joined player whose intent row is already published: the private
-        /// queue and seq equal the character row's `move_queue` and `acked_seq`.
+        /// seq equals the character row's `acked_seq`.
         fn join(&self, who: Identity, entity_id: u64, ch: Character) {
             self.players.seed(&Player {
                 identity: who,
@@ -724,11 +717,10 @@ mod nh {
                 discriminator: 0,
                 lead_level: 0,
             });
-            self.intents
-                .seed(&intent(entity_id, ch.move_queue.clone(), ch.acked_seq));
+            self.intents.seed(&intent(entity_id, ch.acked_seq));
             self.chars.seed(&ch);
         }
-        /// A joined player standing idle in `zone_id` with nothing queued: the
+        /// A joined player standing idle in `zone_id`: the
         /// zone ticks only while a player's character is in it, and this one
         /// never moves, talks or rolls an encounter.
         fn bystander(&self, zone_id: u32) {
@@ -737,7 +729,7 @@ mod nh {
                 BYSTANDER,
                 Character {
                     zone_id,
-                    ..character(BYSTANDER, vec![], ActionState::Idle)
+                    ..character(BYSTANDER, ActionState::Idle)
                 },
             );
         }
@@ -752,25 +744,24 @@ mod nh {
             v.sort_unstable();
             v
         }
-        /// Replace the private intent row, leaving the published pair as it was.
+        /// Replace the private intent row, leaving the published seq as it was.
         fn set_intent(&self, row: MoveIntent) {
             self.intents.remove(row.entity_id);
             self.intents.seed(&row);
         }
-        /// The private `(queue, last_input_seq)` of `entity_id`.
-        fn intent(&self, entity_id: u64) -> (Vec<MoveInput>, u64) {
+        /// The private `last_input_seq` of `entity_id`.
+        fn intent(&self, entity_id: u64) -> u64 {
             let row = self
                 .intents
                 .rows()
                 .into_iter()
                 .find(|i| i.entity_id == entity_id)
                 .expect("move_intent row");
-            (row.queue, row.last_input_seq)
+            row.last_input_seq
         }
-        /// The published `(move_queue, acked_seq)` on the character row.
-        fn published(&self, entity_id: u64) -> (Vec<MoveInput>, u64) {
-            let row = self.character(entity_id);
-            (row.move_queue, row.acked_seq)
+        /// The published `acked_seq` on the character row.
+        fn published(&self, entity_id: u64) -> u64 {
+            self.character(entity_id).acked_seq
         }
         fn seed_monster(&self, m: &Monster) {
             self.pubs.seed(&pub_from_monster(m, 1));
@@ -799,19 +790,19 @@ mod nh {
                 to_vec(&self.intents.rows()).unwrap(),
             ]
         }
-        /// The private `(queue, last_input_seq, lock_allowance)` of `entity_id`.
-        fn intent_full(&self, entity_id: u64) -> (Vec<MoveInput>, u64, u8) {
+        /// The private `(last_input_seq, lock_allowance)` of `entity_id`.
+        fn intent_full(&self, entity_id: u64) -> (u64, u8) {
             let row = self
                 .intents
                 .rows()
                 .into_iter()
                 .find(|i| i.entity_id == entity_id)
                 .expect("move_intent row");
-            (row.queue, row.last_input_seq, row.lock_allowance)
+            (row.last_input_seq, row.lock_allowance)
         }
         /// The stored `lock_allowance` of `entity_id`.
         fn allowance(&self, entity_id: u64) -> u8 {
-            self.intent_full(entity_id).2
+            self.intent_full(entity_id).1
         }
         /// Every table of the world but `move_intent`, as encoded rows.
         fn other_tables(&self) -> Vec<Vec<u8>> {
@@ -846,8 +837,8 @@ mod nh {
     }
 
     /// The intake battle lock refuses `enqueue_move` in every battle role before any write,
-    /// ahead of the seq guard; once the battle is decided an input is applied with the queue
-    /// left empty, and the acked seq replayed is stale.
+    /// ahead of the seq guard; once the battle is decided an input is applied, and the
+    /// acked seq replayed is stale.
     #[test]
     fn nh_intake_refuses_movement_during_an_ongoing_battle_in_either_role_wr261204_x3() {
         let east = MoveInput::Face(Direction::East);
@@ -855,7 +846,7 @@ mod nh {
         for (label, player, opponent) in battle_roles() {
             let fx = fixture();
             let w = world(&fx);
-            w.join(a(), 1, character(1, vec![], ActionState::Idle));
+            w.join(a(), 1, character(1, ActionState::Idle));
             w.battles
                 .seed(&battle(1, player, opponent, BattleOutcome::Ongoing));
             let before = w.snapshot();
@@ -879,7 +870,7 @@ mod nh {
                 Ok(()),
                 "{label}: a decided battle does not lock intake"
             );
-            assert_eq!(w.intent(1), (vec![], 4), "{label}: applied, nothing queued");
+            assert_eq!(w.intent(1), 4, "{label}: applied");
             assert_eq!(wo_intent_row(&w, 1).facing, Direction::East, "{label}");
 
             assert_eq!(
@@ -889,7 +880,7 @@ mod nh {
             );
             assert_eq!(
                 (w.intent(1), wo_intent_row(&w, 1).facing),
-                ((vec![], 4), Direction::East),
+                (4, Direction::East),
                 "{label}: nothing applied, the guard not advanced"
             );
             assert_eq!(
@@ -899,7 +890,7 @@ mod nh {
             );
             assert_eq!(
                 (w.intent(1), wo_intent_row(&w, 1).facing),
-                ((vec![], 5), Direction::North),
+                (5, Direction::North),
                 "{label}"
             );
         }
@@ -940,10 +931,10 @@ mod nh {
                 1,
                 Character {
                     acked_seq: 3,
-                    ..character(1, vec![], ActionState::Idle)
+                    ..character(1, ActionState::Idle)
                 },
             );
-            w.set_intent(intent_allowing(1, vec![], 3, allowance));
+            w.set_intent(intent_allowing(1, 3, allowance));
             w.battles.seed(&battle(
                 1,
                 a(),
@@ -995,24 +986,19 @@ mod nh {
                 (0, final_x, 1),
                 "{label}: the tile the admitted inputs aim at"
             );
-            assert_eq!(
-                w.intent_full(1).0,
-                Vec::<MoveInput>::new(),
-                "{label}: nothing queued"
-            );
         }
     }
 
     /// With inputs applied at accept, an `enqueue_move` admitted under the allowance writes the
-    /// one `move_intent` row (the turn applied, nothing queued, the allowance spent) and mints no
+    /// one `move_intent` row (the turn applied, the allowance spent) and mints no
     /// Quality-Time tick; with the battle decided the same call ticks.
     #[test]
     fn nh_an_input_admitted_in_battle_writes_only_its_intent_row_wr261204_x3() {
         let fx = fixture();
         let w = world(&fx);
-        w.join(a(), 1, character(1, vec![], ActionState::Idle));
+        w.join(a(), 1, character(1, ActionState::Idle));
         w.seed_monster(&monster(11, a(), 0));
-        w.set_intent(intent_allowing(1, vec![], 0, 1));
+        w.set_intent(intent_allowing(1, 0, 1));
         w.battles.seed(&battle(
             1,
             a(),
@@ -1030,7 +1016,7 @@ mod nh {
             Ok(()),
             "admitted under the allowance"
         );
-        assert_eq!(w.intent_full(1), (vec![], 1, 0));
+        assert_eq!(w.intent_full(1), (1, 0));
         assert_eq!(wo_intent_row(&w, 1).facing, Direction::East, "applied");
         assert!(
             w.all_but_intent(1) == rest,
@@ -1101,9 +1087,9 @@ mod nh {
             )
             .writable()
             .unique();
-        w.join(a(), 1, character(1, vec![], ActionState::Idle));
+        w.join(a(), 1, character(1, ActionState::Idle));
         w.seed_monster(&monster(11, a(), 0));
-        w.set_intent(intent_allowing(1, vec![], 0, 1));
+        w.set_intent(intent_allowing(1, 0, 1));
         w.battles.seed(&battle(
             1,
             a(),
@@ -1121,7 +1107,7 @@ mod nh {
             Ok(()),
             "admitted under the allowance"
         );
-        assert_eq!(w.intent_full(1), (vec![], 1, 0));
+        assert_eq!(w.intent_full(1), (1, 0));
         assert!(
             w.all_but_intent(1) == rest,
             "monster, monster_pub and every other table unchanged"
@@ -1181,8 +1167,8 @@ mod nh {
     fn nh_a_stale_seq_in_battle_answers_stale_seq_and_spends_nothing_wr261204_x3() {
         let fx = fixture();
         let w = world(&fx);
-        w.join(a(), 1, character(1, vec![], ActionState::Idle));
-        w.set_intent(intent_allowing(1, vec![], 5, 1));
+        w.join(a(), 1, character(1, ActionState::Idle));
+        w.set_intent(intent_allowing(1, 5, 1));
         w.battles.seed(&battle(1, a(), b(), BattleOutcome::Ongoing));
         let before = w.whole();
         fx.reset_writes();
@@ -1208,7 +1194,7 @@ mod nh {
             Ok(()),
             "the next fresh seq is admitted"
         );
-        assert_eq!(w.intent_full(1), (vec![], 6, 0));
+        assert_eq!(w.intent_full(1), (6, 0));
         assert_eq!(wo_intent_row(&w, 1).facing, Direction::East, "applied");
     }
 
@@ -1220,7 +1206,7 @@ mod nh {
         for (label, player, opponent) in battle_roles() {
             let fx = fixture();
             let w = world(&fx);
-            w.join(a(), 1, character(1, vec![], ActionState::Idle));
+            w.join(a(), 1, character(1, ActionState::Idle));
             assert_eq!(
                 w.intents.remove(1),
                 1,
@@ -1239,7 +1225,7 @@ mod nh {
             assert!(w.intents.rows().is_empty(), "{label}: no row seeded");
             assert_eq!(fx.writes_to("move_intent"), 0, "{label}");
 
-            w.intents.seed(&intent_allowing(1, vec![], 0, 1));
+            w.intents.seed(&intent_allowing(1, 0, 1));
             assert_eq!(
                 fx.run_as_at(a(), at(T0), |ctx| enqueue_move(
                     ctx,
@@ -1249,7 +1235,7 @@ mod nh {
                 Ok(()),
                 "{label}: control: the row with allowance 1 admits the call"
             );
-            assert_eq!(w.intent_full(1), (vec![], 1, 0), "{label}: control");
+            assert_eq!(w.intent_full(1), (1, 0), "{label}: control");
             assert_eq!(
                 wo_intent_row(&w, 1).facing,
                 Direction::East,
@@ -1283,8 +1269,8 @@ mod nh {
         for (label, outcome, allowance) in arms {
             let fx = fixture();
             let w = world(&fx);
-            w.join(a(), 1, character(1, vec![], ActionState::Idle));
-            w.set_intent(intent_allowing(1, vec![], 0, allowance));
+            w.join(a(), 1, character(1, ActionState::Idle));
+            w.set_intent(intent_allowing(1, 0, allowance));
             if let Some(outcome) = outcome {
                 w.battles
                     .seed(&battle(1, a(), crate::WILD_IDENTITY, outcome));
@@ -1306,7 +1292,7 @@ mod nh {
                 Ok(()),
                 "{label}: call 3"
             );
-            assert_eq!(w.intent_full(1), (vec![], 3, allowance), "{label}: call 3");
+            assert_eq!(w.intent_full(1), (3, allowance), "{label}: call 3");
             assert_eq!(
                 wo_intent_row(&w, 1).facing,
                 Direction::West,
@@ -1316,8 +1302,8 @@ mod nh {
 
         let fx = fixture();
         let w = world(&fx);
-        w.join(a(), 1, character(1, vec![], ActionState::Idle));
-        w.set_intent(intent_allowing(1, vec![], 0, 2));
+        w.join(a(), 1, character(1, ActionState::Idle));
+        w.set_intent(intent_allowing(1, 0, 2));
         w.battles.seed(&battle(
             1,
             a(),
@@ -1350,7 +1336,7 @@ mod nh {
         );
         assert_eq!(
             w.intent_full(1),
-            (vec![], 3, 1),
+            (3, 1),
             "control: decided, the rest is left alone"
         );
     }
@@ -1367,7 +1353,7 @@ mod nh {
         for (label, as_initiator) in [("initiator", true), ("counterparty", false)] {
             let fx = fixture();
             let w = world(&fx);
-            w.join(a(), 1, character(1, vec![], ActionState::Idle));
+            w.join(a(), 1, character(1, ActionState::Idle));
             w.seed_monster(&monster(11, a(), 0));
             w.seed_monster(&monster(12, a(), 1));
             let mut t = if as_initiator {
@@ -1416,7 +1402,7 @@ mod nh {
     fn publish_ack_reports_and_applies_only_a_real_change() {
         let base = || Character {
             acked_seq: 4,
-            ..character(1, vec![], ActionState::Walking)
+            ..character(1, ActionState::Walking)
         };
         let bytes = |c: &Character| to_vec(c).unwrap();
 
@@ -1440,7 +1426,7 @@ mod nh {
 
     /// `seed_intent` builds the row for a character that has none from the
     /// character alone: its key and `last_input_seq == character.acked_seq`, for
-    /// seqs 0, 1, 7 and `u64::MAX`. A seeded row holds an empty queue, no lock
+    /// seqs 0, 1, 7 and `u64::MAX`. A seeded row holds no lock
     /// allowance and no private walk state.
     ///
     /// kills: a constant or a zero seq / a seq off by one / the wrong entity id /
@@ -1451,18 +1437,17 @@ mod nh {
             for acked_seq in [0, 1, 7, u64::MAX] {
                 let ch = Character {
                     acked_seq,
-                    ..character(entity_id, vec![], ActionState::Idle)
+                    ..character(entity_id, ActionState::Idle)
                 };
                 let got = seed_intent(&ch);
                 assert_eq!(
                     (
                         got.entity_id,
-                        got.queue,
                         got.last_input_seq,
                         got.lock_allowance,
                         got.pos
                     ),
-                    (entity_id, vec![], acked_seq, 0, None),
+                    (entity_id, acked_seq, 0, None),
                     "entity {entity_id}, acked_seq {acked_seq}"
                 );
                 assert_eq!(
@@ -1489,13 +1474,13 @@ mod nh {
         fn step(&self) -> MoveInput {
             MoveInput::Step(self.dir)
         }
-        /// A character standing on the start tile, publishing `(queue, acked_seq)`.
-        fn character(&self, queue: Vec<MoveInput>, acked_seq: u64) -> Character {
+        /// A character standing on the start tile, publishing `acked_seq`.
+        fn character(&self, acked_seq: u64) -> Character {
             Character {
                 tile_x: self.start.x,
                 tile_y: self.start.y,
                 acked_seq,
-                ..character(1, queue, ActionState::Idle)
+                ..character(1, ActionState::Idle)
             }
         }
         fn tick(fx: &Fixture, now: i64) {
@@ -1538,7 +1523,7 @@ mod nh {
         let fx = fixture();
         let w = world(&fx);
         w.bystander(0);
-        w.chars.seed(&character(2, vec![], ActionState::Idle));
+        w.chars.seed(&character(2, ActionState::Idle));
         Walk::tick(&fx, T0 + 100);
         assert_eq!(tick_writes(&fx), (0, 0));
         let only_the_bystander =
@@ -1554,7 +1539,7 @@ mod nh {
             "an idle NPC costs no player lookup: {asked:?}"
         );
 
-        w.chars.seed(&character(3, vec![], ActionState::Walking));
+        w.chars.seed(&character(3, ActionState::Walking));
         Walk::tick(&fx, T0 + 200);
         assert_eq!(
             tick_writes(&fx),
@@ -1594,7 +1579,7 @@ mod nh {
             });
             w.chars.seed(&Character {
                 acked_seq: acked,
-                ..character(1, vec![], ActionState::Idle)
+                ..character(1, ActionState::Idle)
             });
             assert_eq!(
                 fx.run_as_at(a(), at(T0), |ctx| enqueue_move(ctx, MoveInput::Jump, acked)),
@@ -1610,11 +1595,7 @@ mod nh {
                 Ok(()),
                 "acked {acked}: the next seq is accepted"
             );
-            assert_eq!(
-                w.intent(1),
-                (vec![], acked + 1),
-                "acked {acked}: the seq is taken, nothing queued"
-            );
+            assert_eq!(w.intent(1), acked + 1, "acked {acked}: the seq is taken");
             let row = wo_intent_row(&w, 1);
             assert_eq!(
                 (row.pos, row.zone_id, row.facing),
@@ -1756,7 +1737,7 @@ mod nh {
             zone_id: 0,
             tile_x: start.x,
             tile_y: start.y,
-            ..character(1, vec![], ActionState::Idle)
+            ..character(1, ActionState::Idle)
         });
         w.intents.seed(&owing_step(1, 0, start, dir, 0));
         for m in &party {
@@ -2126,9 +2107,9 @@ mod nh {
                 tile_y: g.y,
                 facing,
                 acked_seq: 2,
-                ..character(1, vec![], ActionState::Idle)
+                ..character(1, ActionState::Idle)
             });
-            w.intents.seed(&intent(1, vec![], 2));
+            w.intents.seed(&intent(1, 2));
             w.seed_monster(&bt16_lead());
             bt16_arm(&fx, &w, a(), 0);
             let armed = tt::row_set(&bt16_budgets(&fx).rows());
@@ -2219,7 +2200,7 @@ mod nh {
                     tile_x: warp.from.x,
                     tile_y: warp.from.y,
                     facing: dir,
-                    ..character(1, vec![], ActionState::Idle)
+                    ..character(1, ActionState::Idle)
                 },
             );
             assert_eq!(
@@ -2255,7 +2236,7 @@ mod nh {
                     zone_id: zone,
                     tile_x: start.x,
                     tile_y: start.y,
-                    ..character(1, vec![], ActionState::Idle)
+                    ..character(1, ActionState::Idle)
                 },
             );
             assert_eq!(
@@ -2287,7 +2268,7 @@ mod nh {
             zone0_plain(game_core::TilePos { x: 2, y: 1 }),
             "PRECONDITION: the east neighbour of spawn is plain floor"
         );
-        w.join(a(), 1, character(1, vec![], ActionState::Idle));
+        w.join(a(), 1, character(1, ActionState::Idle));
         let face = MoveInput::Face(Direction::East);
         assert_eq!(
             fx.run_as_at(a(), at(T0), |ctx| enqueue_move(ctx, face, 1)),
@@ -2309,9 +2290,8 @@ mod nh {
         );
         let r = wo_intent_row(&w, 1);
         assert_eq!(
-            (r.queue, r.last_input_seq, r.pos, r.facing, r.action),
+            (r.last_input_seq, r.pos, r.facing, r.action),
             (
-                vec![],
                 2,
                 Some(game_core::TilePos { x: 2, y: 1 }),
                 Direction::East,
@@ -2327,19 +2307,19 @@ mod nh {
             (2, 1, Direction::East, ActionState::Walking),
             "the tick publishes the step"
         );
-        assert_eq!(w.published(1), (vec![], 2));
+        assert_eq!(w.published(1), 2);
     }
 
     /// `enqueue_move(Face)` is refused in
     /// every battle role and writes nothing. Control: once the battle is decided the same
-    /// `enqueue_move(Face)` is applied as a turn, nothing queued.
+    /// `enqueue_move(Face)` is applied as a turn.
     #[test]
     fn nh_intake_refuses_a_face_during_an_ongoing_battle_in_either_role_wr261204_x3() {
         let face = MoveInput::Face(Direction::East);
         for (label, player, opponent) in battle_roles() {
             let fx = fixture();
             let w = world(&fx);
-            w.join(a(), 1, character(1, vec![], ActionState::Idle));
+            w.join(a(), 1, character(1, ActionState::Idle));
             w.battles
                 .seed(&battle(1, player, opponent, BattleOutcome::Ongoing));
             let before = w.snapshot();
@@ -2360,13 +2340,8 @@ mod nh {
             );
             let r = wo_intent_row(&w, 1);
             assert_eq!(
-                (r.queue, r.last_input_seq, r.pos, r.facing),
-                (
-                    vec![],
-                    3,
-                    Some(game_core::TilePos { x: 1, y: 1 }),
-                    Direction::East
-                ),
+                (r.last_input_seq, r.pos, r.facing),
+                (3, Some(game_core::TilePos { x: 1, y: 1 }), Direction::East),
                 "{label}: turned in place at accept"
             );
         }
@@ -2399,7 +2374,7 @@ mod nh {
             1,
             Character {
                 facing: Direction::East,
-                ..character(1, vec![], ActionState::Idle)
+                ..character(1, ActionState::Idle)
             },
         );
         let spawn = Some(game_core::TilePos { x: 1, y: 1 });
@@ -2427,9 +2402,8 @@ mod nh {
         );
         let r = wo_intent_row(&w, 1);
         assert_eq!(
-            (r.queue, r.last_input_seq, r.pos, r.facing, r.prev_kind),
+            (r.last_input_seq, r.pos, r.facing, r.prev_kind),
             (
-                vec![],
                 2,
                 spawn,
                 Direction::East,
@@ -2620,11 +2594,11 @@ mod nh {
             tile_x: start.x,
             tile_y: start.y,
             acked_seq: seq,
-            ..character(entity_id, vec![], ActionState::Idle)
+            ..character(entity_id, ActionState::Idle)
         });
         w.intents.seed(&match step {
             Some(dir) => owing_step(entity_id, 0, start, dir, seq),
-            None => intent(entity_id, vec![], seq),
+            None => intent(entity_id, seq),
         });
     }
 
@@ -2669,7 +2643,7 @@ mod nh {
             zone_id: 0,
             tile_x: start.x,
             tile_y: start.y,
-            ..character(1, vec![], ActionState::Idle)
+            ..character(1, ActionState::Idle)
         });
         assert_eq!(w.intents.remove(1), 1, "and so is its intent row");
         w.intents.seed(&owing_step(1, 0, start, dir, 0));
@@ -3179,7 +3153,7 @@ mod nh {
                     zone_id: 0,
                     tile_x: from.x,
                     tile_y: from.y,
-                    ..character(entity_id, vec![], ActionState::Idle)
+                    ..character(entity_id, ActionState::Idle)
                 });
                 w.intents.seed(&owing_step(entity_id, 0, from, dir, 0));
             }
@@ -3388,7 +3362,7 @@ mod nh {
                 zone_id: 1,
                 tile_x: start.x,
                 tile_y: start.y,
-                ..character(1, vec![], ActionState::Idle)
+                ..character(1, ActionState::Idle)
             });
             w.intents.seed(&owing_step(1, 1, start, dir, 0));
             let sched = MovementTickSchedule {
@@ -3580,9 +3554,9 @@ mod nh {
                 zone_id: 1,
                 tile_x: start.x,
                 tile_y: start.y,
-                ..character(1, vec![], ActionState::Idle)
+                ..character(1, ActionState::Idle)
             });
-            w.intents.seed(&intent(1, vec![], 0));
+            w.intents.seed(&intent(1, 0));
             assert_eq!(
                 fx.run_as_at(a(), at(T0), |ctx| enqueue_move(
                     ctx,
@@ -3669,9 +3643,9 @@ mod nh {
             zone_id: 1,
             tile_x: start.x,
             tile_y: start.y,
-            ..character(1, vec![], ActionState::Idle)
+            ..character(1, ActionState::Idle)
         });
-        w.intents.seed(&intent(1, vec![], 0));
+        w.intents.seed(&intent(1, 0));
         assert_eq!(
             fx.run_as_at(a(), at(T0), |ctx| enqueue_move(
                 ctx,
@@ -4020,7 +3994,7 @@ mod nh {
             zone_id: zone,
             tile_x: home.x,
             tile_y: home.y,
-            ..character(NPC, vec![], ActionState::Idle)
+            ..character(NPC, ActionState::Idle)
         };
         let decide =
             |tick: u64| game_core::npc_decide(home, home, RADIUS, start().facing, NPC, tick, &map);
@@ -4141,7 +4115,7 @@ mod nh {
             zone_id: QF5_ZONE,
             tile_x: p.x,
             tile_y: p.y,
-            ..character(entity_id, vec![], ActionState::Idle)
+            ..character(entity_id, ActionState::Idle)
         }
     }
 
@@ -4276,7 +4250,7 @@ mod nh {
     /// that is simply ABSENT from a fixture's owner list has no `player` row at all.
     #[derive(Clone, Copy)]
     enum Qf5Owner {
-        /// A joined player (`player` + `character` rows, empty move queue) standing
+        /// A joined player (`player` + `character` rows) standing
         /// in `zone_id` on the tile.
         Joined(u32, game_core::TilePos),
         /// A `player` row whose `entity_id` has NO `character` row.
@@ -4313,7 +4287,7 @@ mod nh {
     /// conversation rows (owner byte, npc entity id, seeded in the given order) and
     /// the owners' world state (owner byte, standing); runs ONE tick at `now` and
     /// returns each NPC's (tile_x, tile_y, facing) afterwards, in input order.
-    /// Owner characters have an empty queue, so they never move or roll encounters.
+    /// Owners send no input, so their characters never move or roll encounters.
     /// A bystander who owns no conversation keeps the zone occupied in every arm.
     fn qf5_one_tick(
         npcs: &[(u64, game_core::TilePos)],
@@ -4338,7 +4312,7 @@ mod nh {
                         zone_id,
                         tile_x: at_tile.x,
                         tile_y: at_tile.y,
-                        ..character(entity_id, vec![], ActionState::Idle)
+                        ..character(entity_id, ActionState::Idle)
                     },
                 ),
                 Qf5Owner::PlayerWithoutCharacter => q.w.players.seed(&Player {
@@ -5430,8 +5404,8 @@ mod nh {
         let p = w.players.rows().into_iter().find(|p| p.identity == a());
         assert_eq!(
             w.intent(p.expect("joined").entity_id),
-            (vec![], 0),
-            "the resumed character has its empty intent row"
+            0,
+            "the resumed character has its intent row, at seq 0"
         );
     }
 
@@ -5492,7 +5466,7 @@ mod nh {
                 zone_id: warp.to_zone,
                 tile_x: warp.to_tile.x,
                 tile_y: warp.to_tile.y,
-                ..character(700, vec![], ActionState::Idle)
+                ..character(700, ActionState::Idle)
             },
         );
         let map = crate::content_cache::cached_zone_tile_map(warp.to_zone).expect("map");
@@ -5552,7 +5526,7 @@ mod nh {
                 tile_x: start.x,
                 tile_y: start.y,
                 facing: opposite(dir),
-                ..character(1, vec![], ActionState::Idle)
+                ..character(1, ActionState::Idle)
             },
         );
         w.ticks.seed(&sr10_row(7, zone));
@@ -5654,7 +5628,7 @@ mod nh {
                     zone_id: zone,
                     tile_x: start.x,
                     tile_y: start.y,
-                    ..character(1, vec![], ActionState::Idle)
+                    ..character(1, ActionState::Idle)
                 },
             );
             let home = game_core::TilePos { x: 2, y: 2 };
@@ -5757,7 +5731,6 @@ mod nh {
             action: ActionState::Idle,
             move_started_at_ms: ch.move_started_at_ms,
             sprite_id: ch.sprite_id,
-            move_queue: ch.move_queue.clone(),
             acked_seq: ch.acked_seq,
             written_at_ms: now,
             held: false,
@@ -5870,7 +5843,7 @@ mod nh {
             let fx = fixture();
             let q = qf5_world(&fx);
             let w = &q.w;
-            w.join(a(), 1, character(1, vec![], ActionState::Idle));
+            w.join(a(), 1, character(1, ActionState::Idle));
             match arm {
                 "in battle" => w.battles.seed(&battle(1, a(), b(), BattleOutcome::Ongoing)),
                 "no intent row" => assert_eq!(w.intents.remove(1), 1),
@@ -5912,7 +5885,7 @@ mod nh {
             1,
             Character {
                 zone_id: 1,
-                ..character(1, vec![], ActionState::Idle)
+                ..character(1, ActionState::Idle)
             },
         );
         w.ticks.seed(&sr10_row(1, 0));
@@ -6758,7 +6731,7 @@ mod nh {
             let accounts = fx
                 .table::<WorldAccount>("world_account", "identity", |r| r.identity)
                 .unique();
-            w.join(a(), ENTITY, character(ENTITY, vec![], ActionState::Idle));
+            w.join(a(), ENTITY, character(ENTITY, ActionState::Idle));
             w.bystander(0);
             accounts.seed(&account(a(), "k1.joined-player", entitled));
             accounts.seed(&account(bystander(), "k1.bystander", true));
@@ -6811,14 +6784,10 @@ mod nh {
                 character_before,
                 "{label}: its character as it was"
             );
-            assert_eq!(
-                j.w.intent(ENTITY),
-                (vec![], 0),
-                "{label}: its intent's seq as it was"
-            );
+            assert_eq!(j.w.intent(ENTITY), 0, "{label}: its intent's seq as it was");
             assert_eq!(
                 j.w.published(ENTITY),
-                (vec![], 0),
+                0,
                 "{label}: its published ack as it was"
             );
             assert_eq!(snapshot(&j), before, "{label}: every table as it was");
@@ -6828,11 +6797,11 @@ mod nh {
         }
 
         /// `act`, called by the same player with a row that says entitled, answers `Ok` and
-        /// leaves its intent at `want`; the character row is not written.
+        /// leaves its intent's seq at `want`; the character row is not written.
         fn assert_moves(
             label: &str,
             act: impl FnOnce(&ReducerContext) -> Result<(), String>,
-            want: (Vec<MoveInput>, u64),
+            want: u64,
         ) {
             let fx = fixture();
             let j = joined_world(&fx, true);
@@ -6864,7 +6833,7 @@ mod nh {
             assert_moves(
                 "enqueue_move",
                 |ctx| enqueue_move(ctx, MoveInput::Jump, 1),
-                (vec![], 1),
+                1,
             );
         }
     }
@@ -6997,7 +6966,7 @@ mod nh {
     const LPW42_ENTITY: u64 = 42;
 
     /// `who` in the game: its character stands in zone 1 on (5, 7) facing West, which is
-    /// none of the spawn's zone, tile or facing, with a step queued and a seq of 6.
+    /// none of the spawn's zone, tile or facing, at seq 6.
     fn lpw42_live(w: &World<'_>, who: Identity) {
         w.join(
             who,
@@ -7008,11 +6977,7 @@ mod nh {
                 tile_y: 7,
                 facing: Direction::West,
                 acked_seq: 6,
-                ..character(
-                    LPW42_ENTITY,
-                    vec![MoveInput::Step(Direction::North)],
-                    ActionState::Idle,
-                )
+                ..character(LPW42_ENTITY, ActionState::Idle)
             },
         );
     }
@@ -7390,7 +7355,7 @@ mod nh {
     }
 
     /// A standing character whose intent row holds a pending relocation is put on the
-    /// request's tile by its zone's next tick: Idle, facing kept, both queues empty, the
+    /// request's tile by its zone's next tick: Idle, facing kept, the
     /// accepted seq published, the allowance 0 and the request cleared, in one `character`
     /// write and one `move_intent` write. A bystander of the zone is left byte-equal, and a
     /// later tick writes nothing.
@@ -7412,12 +7377,12 @@ mod nh {
                 tile_y: 1,
                 facing: Direction::East,
                 acked_seq: 9,
-                ..character(1, vec![], ActionState::Walking)
+                ..character(1, ActionState::Walking)
             },
         );
         w.set_intent(MoveIntent {
             pending_relocation: wo_request(),
-            ..intent(1, vec![], 9)
+            ..intent(1, 9)
         });
         let bystander_before = wo_rows_of(&w, BYSTANDER);
         let rest_before = wo_rest(&w);
@@ -7433,11 +7398,11 @@ mod nh {
             (0, 8, 3, Direction::East, ActionState::Idle),
             "the character stands Idle on zone 0 (8, 3), still facing East"
         );
-        assert_eq!(w.published(1), (vec![], 9), "the published pair is ([], 9)");
+        assert_eq!(w.published(1), 9, "the published seq is 9");
         assert_eq!(
             w.intent_full(1),
-            (vec![], 9, 0),
-            "the intent row is ([], 9) with allowance 0"
+            (9, 0),
+            "the intent row is at seq 9 with allowance 0"
         );
         assert_eq!(
             wo_intent_row(&w, 1).pending_relocation,
@@ -7493,12 +7458,12 @@ mod nh {
                     tile_x: start.x,
                     tile_y: start.y,
                     acked_seq: 4,
-                    ..character(1, vec![], ActionState::Idle)
+                    ..character(1, ActionState::Idle)
                 },
             );
             w.set_intent(MoveIntent {
                 pending_relocation: wo_request(),
-                ..intent(1, vec![], 4)
+                ..intent(1, 4)
             });
 
             sr10_tick(&fx, 1, 7, T0 + 100);
@@ -7512,12 +7477,8 @@ mod nh {
                 (0, 8, 3, Direction::South, ActionState::Idle),
                 "zone 0 armed before: {armed_before}: the character is in zone 0 on (8, 3)"
             );
-            assert_eq!(w.published(1), (vec![], 4), "armed before: {armed_before}");
-            assert_eq!(
-                w.intent_full(1),
-                (vec![], 4, 0),
-                "armed before: {armed_before}"
-            );
+            assert_eq!(w.published(1), 4, "armed before: {armed_before}");
+            assert_eq!(w.intent_full(1), (4, 0), "armed before: {armed_before}");
             assert_eq!(
                 wo_intent_row(&w, 1).pending_relocation,
                 None,
@@ -7562,12 +7523,12 @@ mod nh {
                 tile_x: 2,
                 tile_y: 1,
                 acked_seq: 3,
-                ..character(1, vec![], ActionState::Idle)
+                ..character(1, ActionState::Idle)
             },
         );
         w.set_intent(MoveIntent {
             pending_relocation: wo_request(),
-            ..intent(1, vec![], 3)
+            ..intent(1, 3)
         });
         Walk::tick(&fx, T0 + 100);
         let c = w.character(1);
@@ -7591,7 +7552,7 @@ mod nh {
             (0, 7, 3, Direction::West, ActionState::Walking),
             "the step west is taken from (8, 3)"
         );
-        assert_eq!(w.published(1), (vec![], 4), "the step's seq is published");
+        assert_eq!(w.published(1), 4, "the step's seq is published");
     }
 
     /// `save_last_position` saves a pending relocation's zone and tile with the character's
@@ -7615,12 +7576,12 @@ mod nh {
                 tile_x: 3,
                 tile_y: 4,
                 facing: Direction::West,
-                ..character(1, vec![], ActionState::Idle)
+                ..character(1, ActionState::Idle)
             },
         );
         w.set_intent(MoveIntent {
             pending_relocation: wo_request(),
-            ..intent(1, vec![], 0)
+            ..intent(1, 0)
         });
         w.join(
             b(),
@@ -7629,7 +7590,7 @@ mod nh {
                 tile_x: 2,
                 tile_y: 1,
                 facing: Direction::North,
-                ..character(2, vec![], ActionState::Idle)
+                ..character(2, ActionState::Idle)
             },
         );
         w.chars.seed(&Character {
@@ -7637,7 +7598,7 @@ mod nh {
             tile_x: 6,
             tile_y: 2,
             facing: Direction::East,
-            ..character(3, vec![], ActionState::Idle)
+            ..character(3, ActionState::Idle)
         });
         for (who, entity_id) in [(a(), 1u64), (b(), 2), (c, 3)] {
             fx.run_as_at(who, at(T0), |ctx| {
@@ -7690,12 +7651,12 @@ mod nh {
                 tile_x: 2,
                 tile_y: 1,
                 facing: Direction::North,
-                ..character(1, vec![], ActionState::Idle)
+                ..character(1, ActionState::Idle)
             },
         );
         w.set_intent(MoveIntent {
             pending_relocation: wo_request(),
-            ..intent(1, vec![], 0)
+            ..intent(1, 0)
         });
         fx.run_as_at(a(), at(T0), |ctx| {
             crate::movement::save_last_position(ctx, a(), 1);
@@ -7727,7 +7688,7 @@ mod nh {
         lpw42_live(&w, a());
         let requested = MoveIntent {
             pending_relocation: wo_request(),
-            ..intent(LPW42_ENTITY, vec![MoveInput::Step(Direction::North)], 6)
+            ..intent(LPW42_ENTITY, 6)
         };
         let requested_bytes = to_vec(&requested).unwrap();
         w.set_intent(requested);
@@ -7816,7 +7777,7 @@ mod nh {
             BYSTANDER,
             p1_seeded(Character {
                 zone_id,
-                ..character(BYSTANDER, vec![], ActionState::Idle)
+                ..character(BYSTANDER, ActionState::Idle)
             }),
         );
     }
@@ -7836,10 +7797,10 @@ mod nh {
                 1,
                 p1_seeded(Character {
                     acked_seq: 4,
-                    ..character(1, vec![], action)
+                    ..character(1, action)
                 }),
             );
-            w.set_intent(intent(1, vec![], intent_seq));
+            w.set_intent(intent(1, intent_seq));
             p1_tick(&fx, 0, P1_T);
             assert_eq!(tick_writes(&fx), (1, 0), "PRECONDITION {label}: one write");
             let ch = w.character(1);
@@ -7857,8 +7818,7 @@ mod nh {
         let fx = fixture();
         let w = world(&fx);
         p1_bystander(&w, 0);
-        w.chars
-            .seed(&p1_seeded(character(3, vec![], ActionState::Walking)));
+        w.chars.seed(&p1_seeded(character(3, ActionState::Walking)));
         p1_tick(&fx, 0, P1_T);
         let ch = w.character(3);
         assert_eq!(ch.action, ActionState::Idle, "PRECONDITION: normalised");
@@ -7943,12 +7903,12 @@ mod nh {
                 tile_x: 2,
                 tile_y: 1,
                 acked_seq: 9,
-                ..character(1, vec![], ActionState::Walking)
+                ..character(1, ActionState::Walking)
             }),
         );
         w.set_intent(MoveIntent {
             pending_relocation: wo_request(),
-            ..intent(1, vec![], 9)
+            ..intent(1, 9)
         });
         p1_tick(&fx, 0, P1_T);
         let ch = w.character(1);
@@ -8008,7 +7968,7 @@ mod nh {
         let fx = fixture();
         let w = world(&fx);
         let walk = Walk::new();
-        w.join(a(), 1, p1_seeded(walk.character(vec![], 0)));
+        w.join(a(), 1, p1_seeded(walk.character(0)));
         p1_bystander(&w, 0);
         assert_eq!(
             fx.run_as_at(a(), at(P1_T - 50), |ctx| enqueue_move(ctx, walk.step(), 3)),
@@ -8039,10 +7999,10 @@ mod nh {
             1,
             p1_seeded(Character {
                 acked_seq: 4,
-                ..character(1, vec![], ActionState::Walking)
+                ..character(1, ActionState::Walking)
             }),
         );
-        w.set_intent(intent(1, vec![], 4));
+        w.set_intent(intent(1, 4));
         p1_tick(&fx, 0, P1_T);
         assert_eq!(tick_writes(&fx), (1, 0), "PRECONDITION: the settle writes");
         assert_eq!(w.character(1).written_at_ms, P1_T, "the settle stamps");
@@ -8118,7 +8078,7 @@ mod nh {
         let fx = fixture();
         let w = world(&fx);
         assert_spawn_wall_north_floor_east();
-        w.join(a(), 1, character(1, vec![], ActionState::Idle));
+        w.join(a(), 1, character(1, ActionState::Idle));
         let east = MoveInput::Face(Direction::East);
         let north = MoveInput::Step(Direction::North);
 
@@ -8153,7 +8113,7 @@ mod nh {
             (1, 0, 0),
             "the replaced hold rides the one move_intent write that applies the Step"
         );
-        assert_eq!(w.intent(1), (vec![], 2), "applied: nothing queued");
+        assert_eq!(w.intent(1), 2, "applied");
     }
 
     /// An applied `Jump` leaves the held
@@ -8168,7 +8128,7 @@ mod nh {
         }
         let fx = fixture();
         let w = world(&fx);
-        w.join(a(), 1, character(1, vec![], ActionState::Idle));
+        w.join(a(), 1, character(1, ActionState::Idle));
         assert_eq!(
             fx.run_as_at(a(), at(T0), |ctx| enqueue_move(
                 ctx,
@@ -8195,8 +8155,8 @@ mod nh {
         );
         let r = wo_intent_row(&w, 1);
         assert_eq!(
-            (r.queue, r.last_input_seq, r.prev_kind),
-            (vec![], 2, Some(game_core::MoveKind::Jump)),
+            (r.last_input_seq, r.prev_kind),
+            (2, Some(game_core::MoveKind::Jump)),
             "the Jump was applied"
         );
     }
@@ -8207,7 +8167,7 @@ mod nh {
     fn nh_a_refused_move_call_leaves_the_held_direction_as_it_was_wr261204_w1() {
         let fx = fixture();
         let w = world(&fx);
-        w.join(a(), 1, character(1, vec![], ActionState::Idle));
+        w.join(a(), 1, character(1, ActionState::Idle));
         let north = MoveInput::Step(Direction::North);
         assert_eq!(
             fx.run_as_at(a(), at(T0), |ctx| enqueue_move(
@@ -8265,7 +8225,7 @@ mod nh {
     fn nh_release_move_clears_the_held_direction_in_one_intent_write_wr261204_w1() {
         let fx = fixture();
         let w = world(&fx);
-        w.join(a(), 1, character(1, vec![], ActionState::Idle));
+        w.join(a(), 1, character(1, ActionState::Idle));
         assert_eq!(
             fx.run_as_at(a(), at(T0), |ctx| enqueue_move(
                 ctx,
@@ -8288,18 +8248,16 @@ mod nh {
         assert_eq!(after.held, None, "release_move clears the held direction");
         assert_eq!(
             (
-                after.queue,
                 after.last_input_seq,
                 after.lock_allowance,
                 after.pending_relocation
             ),
             (
-                before.queue,
                 before.last_input_seq,
                 before.lock_allowance,
                 before.pending_relocation
             ),
-            "the queue, the seq, the allowance and the relocation are kept"
+            "the seq, the allowance and the relocation are kept"
         );
         assert_eq!(
             w_writes(&fx),
@@ -8316,7 +8274,7 @@ mod nh {
         let fx = fixture();
         let w = world(&fx);
         let walk = Walk::new();
-        w.join(a(), 1, walk.character(vec![], 0));
+        w.join(a(), 1, walk.character(0));
         assert_eq!(
             fx.run_as_at(a(), at(T0), |ctx| enqueue_move(ctx, walk.step(), 1)),
             Ok(())
@@ -8357,8 +8315,8 @@ mod nh {
         for (label, player, opponent) in battle_roles() {
             let fx = fixture();
             let w = world(&fx);
-            w.join(a(), 1, character(1, vec![], ActionState::Idle));
-            w.set_intent(intent_allowing(1, vec![], 0, 2));
+            w.join(a(), 1, character(1, ActionState::Idle));
+            w.set_intent(intent_allowing(1, 0, 2));
             w.battles
                 .seed(&battle(1, player, opponent, BattleOutcome::Ongoing));
             assert_eq!(
@@ -8417,8 +8375,8 @@ mod nh {
     fn nh_a_battle_starts_allowance_grant_clears_the_battlers_held_direction_wr261204_x3() {
         let fx = fixture();
         let w = world(&fx);
-        w.join(a(), 1, character(1, vec![], ActionState::Idle));
-        w.join(b(), 2, character(2, vec![], ActionState::Idle));
+        w.join(a(), 1, character(1, ActionState::Idle));
+        w.join(b(), 2, character(2, ActionState::Idle));
         assert_eq!(
             fx.run_as_at(a(), at(T0), |ctx| enqueue_move(
                 ctx,
@@ -8452,8 +8410,8 @@ mod nh {
         let row = wo_intent_row(&w, 1);
         assert_eq!(row.held, None, "the battle start clears A's held direction");
         assert_eq!(
-            (row.queue, row.last_input_seq, row.lock_allowance),
-            (vec![], 1, game_core::lock_allowance(0)),
+            (row.last_input_seq, row.lock_allowance),
+            (1, game_core::lock_allowance(0)),
             "A's seq is kept and the allowance granted"
         );
         assert_eq!(
@@ -8512,7 +8470,7 @@ mod nh {
                 tile_x: 2,
                 tile_y: 1,
                 held: true,
-                ..character(1, vec![], ActionState::Idle)
+                ..character(1, ActionState::Idle)
             },
         );
         assert_eq!(
@@ -8558,7 +8516,7 @@ mod nh {
     fn nh_a_thousand_releases_with_nothing_held_write_no_row_wr261204_w2() {
         let fx = fixture();
         let w = world(&fx);
-        w.join(a(), 1, character(1, vec![], ActionState::Idle));
+        w.join(a(), 1, character(1, ActionState::Idle));
         let before = w.whole();
         fx.reset_writes();
         for i in 0..1_000i64 {
@@ -8610,7 +8568,7 @@ mod nh {
     fn nh_release_move_without_a_player_or_intent_row_is_ok_and_writes_nothing_wr261204_w2() {
         let fx = fixture();
         let w = world(&fx);
-        w.join(a(), 1, character(1, vec![], ActionState::Idle));
+        w.join(a(), 1, character(1, ActionState::Idle));
         assert_eq!(
             fx.run_as_at(a(), at(T0), |ctx| enqueue_move(
                 ctx,
@@ -8638,7 +8596,7 @@ mod nh {
             "no player row: no row changed, A's hold included"
         );
 
-        w.join(b(), 2, character(2, vec![], ActionState::Idle));
+        w.join(b(), 2, character(2, ActionState::Idle));
         assert_eq!(w.intents.remove(2), 1, "PRECONDITION: B has no intent row");
         let before = w.whole();
         fx.reset_writes();
@@ -8667,7 +8625,7 @@ mod nh {
         let fx = fixture();
         let w = world(&fx);
         let walk = Walk::new();
-        w.join(a(), 1, walk.character(vec![], 0));
+        w.join(a(), 1, walk.character(0));
         assert_eq!(
             fx.run_as_at(a(), at(T0), |ctx| enqueue_move(ctx, walk.step(), 1)),
             Ok(())
@@ -8763,11 +8721,11 @@ mod nh {
         let fx = fixture();
         let w = world(&fx);
         let walk = Walk::new();
-        w.join(a(), 1, walk.character(vec![], 0));
+        w.join(a(), 1, walk.character(0));
         w.chars.seed(&Character {
             tile_x: 8,
             tile_y: 3,
-            ..character(2, vec![], ActionState::Walking)
+            ..character(2, ActionState::Walking)
         });
         let back = MoveInput::Step(opposite(walk.dir));
         for (seq, input) in [(1u64, walk.step()), (2, back)] {
@@ -8801,7 +8759,7 @@ mod nh {
     fn same_direction_press_refreshes_the_deadline_wr261204_w_redteam() {
         let fx = fixture();
         let w = world(&fx);
-        w.join(a(), 1, character(1, vec![], ActionState::Idle));
+        w.join(a(), 1, character(1, ActionState::Idle));
         let east = MoveInput::Step(Direction::East);
         assert_eq!(
             fx.run_as_at(a(), at(T0), |ctx| enqueue_move(ctx, east, 1)),
@@ -8831,14 +8789,14 @@ mod nh {
     fn release_keeps_allowance_and_seq_wr261204_w_redteam() {
         let fx = fixture();
         let w = world(&fx);
-        w.join(a(), 1, character(1, vec![], ActionState::Idle));
+        w.join(a(), 1, character(1, ActionState::Idle));
         w.intents.remove(1);
         w.intents.seed(&MoveIntent {
             last_input_seq: 5,
             lock_allowance: 2,
             held: Some(Direction::East),
             held_until_ms: T0 + 2_000,
-            ..intent(1, vec![], 0)
+            ..intent(1, 0)
         });
         assert_eq!(w_release(&fx, a(), T0 + 10), Ok(()));
         let r = wo_intent_row(&w, 1);
@@ -8850,7 +8808,7 @@ mod nh {
         let fx = fixture();
         let w = world(&fx);
         let walk = Walk::new();
-        w.join(a(), 1, walk.character(vec![], 0));
+        w.join(a(), 1, walk.character(0));
         assert_eq!(
             fx.run_as_at(a(), at(T0), |ctx| enqueue_move(ctx, walk.step(), 1)),
             Ok(())
@@ -8891,7 +8849,7 @@ mod nh {
         let fx = fixture();
         let w = world(&fx);
         let walk = Walk::new();
-        w.join(a(), 1, walk.character(vec![], 0));
+        w.join(a(), 1, walk.character(0));
         let mut writes = 0u32;
         let n = 100i64;
         for i in 0..n {
@@ -8926,13 +8884,8 @@ mod nh {
         for (label, player, opponent) in battle_roles() {
             let fx = fixture();
             let w = world(&fx);
-            w.join(a(), 1, character(1, vec![], ActionState::Idle));
-            w.set_intent(intent_allowing(
-                1,
-                vec![MoveInput::Face(Direction::East)],
-                4,
-                2,
-            ));
+            w.join(a(), 1, character(1, ActionState::Idle));
+            w.set_intent(intent_allowing(1, 4, 2));
             w.battles
                 .seed(&battle(1, player, opponent, BattleOutcome::Ongoing));
             let before = w.whole();
@@ -8978,9 +8931,8 @@ mod nh {
             i64,
         );
 
-        /// `(queue, last_input_seq, lock_allowance, pending_relocation, held, held_until_ms)`.
+        /// `(last_input_seq, lock_allowance, pending_relocation, held, held_until_ms)`.
         type IntakeCols = (
-            Vec<MoveInput>,
             u64,
             u8,
             Option<crate::schema::Relocation>,
@@ -8988,20 +8940,9 @@ mod nh {
             i64,
         );
 
-        /// `(zone, x, y, facing, action, move_started_at_ms, move_queue, acked_seq,
+        /// `(zone, x, y, facing, action, move_started_at_ms, acked_seq,
         /// written_at_ms, held)` of a `character` row.
-        type PubCols = (
-            u32,
-            i32,
-            i32,
-            Direction,
-            ActionState,
-            i64,
-            Vec<MoveInput>,
-            u64,
-            i64,
-            bool,
-        );
+        type PubCols = (u32, i32, i32, Direction, ActionState, i64, u64, i64, bool);
 
         fn walk_of(r: &MoveIntent) -> WalkCols {
             (
@@ -9020,7 +8961,6 @@ mod nh {
 
         fn intake_of(r: &MoveIntent) -> IntakeCols {
             (
-                r.queue.clone(),
                 r.last_input_seq,
                 r.lock_allowance,
                 r.pending_relocation,
@@ -9037,7 +8977,6 @@ mod nh {
                 c.facing,
                 c.action,
                 c.move_started_at_ms,
-                c.move_queue.clone(),
                 c.acked_seq,
                 c.written_at_ms,
                 c.held,
@@ -9096,7 +9035,7 @@ mod nh {
         }
 
         /// Entity 1's intent row with its private walk state seeded on `tile` of `zone`,
-        /// facing `facing`, Idle, its last slot `slot`; nothing queued, seq 0.
+        /// facing `facing`, Idle, its last slot `slot`; seq 0.
         fn seeded(zone: u32, tile: TilePos, facing: Direction, slot: LastSlot) -> MoveIntent {
             let (start, dur, kind) = slot;
             MoveIntent {
@@ -9111,7 +9050,7 @@ mod nh {
                 run_open: false,
                 event_debt: 0,
                 event_debt_at_ms: 0,
-                ..intent(1, vec![], 0)
+                ..intent(1, 0)
             }
         }
 
@@ -9126,7 +9065,7 @@ mod nh {
                     tile_x: tile.x,
                     tile_y: tile.y,
                     facing,
-                    ..character(1, vec![], ActionState::Idle)
+                    ..character(1, ActionState::Idle)
                 },
             );
             w.set_intent(seeded(zone, tile, facing, slot));
@@ -9147,7 +9086,7 @@ mod nh {
                 zone_id: 0,
                 tile_x: tile.x,
                 tile_y: tile.y,
-                ..character(1, vec![], ActionState::Idle)
+                ..character(1, ActionState::Idle)
             });
             w.intents.seed(&seeded(0, tile, Direction::South, slot));
             w.seed_monster(&bt16_lead());
@@ -9189,7 +9128,7 @@ mod nh {
         // --- the accepted input, applied in the call --------------------------------
 
         /// A step is applied to the private row in the call: the next tile, Walking, a slot
-        /// dated at the accept, the seq, the hold; the queue stays empty.
+        /// dated at the accept, the seq, the hold.
         #[test]
         fn an_accepted_step_is_applied_to_the_private_row_in_the_call_wr261204_x3() {
             let (p, d) = plain_run(1);
@@ -9214,7 +9153,7 @@ mod nh {
             );
             assert_eq!(
                 intake_of(&r),
-                (vec![], 1, 0, None, Some(d), T0 + game_core::HELD_TTL_MS)
+                (1, 0, None, Some(d), T0 + game_core::HELD_TTL_MS)
             );
         }
 
@@ -9244,7 +9183,7 @@ mod nh {
             );
             assert_eq!(
                 intake_of(&r),
-                (vec![], 1, 0, None, Some(t), T0 + game_core::HELD_TTL_MS)
+                (1, 0, None, Some(t), T0 + game_core::HELD_TTL_MS)
             );
         }
 
@@ -9273,7 +9212,7 @@ mod nh {
             );
             assert_eq!(
                 intake_of(&r),
-                (vec![], 1, 0, None, Some(d), T0 + game_core::HELD_TTL_MS)
+                (1, 0, None, Some(d), T0 + game_core::HELD_TTL_MS)
             );
         }
 
@@ -9300,7 +9239,7 @@ mod nh {
                     IDLE_SINCE
                 )
             );
-            assert_eq!(intake_of(&r), (vec![], 1, 0, None, None, 0));
+            assert_eq!(intake_of(&r), (1, 0, None, None, 0));
         }
 
         /// The tick after a continued step publishes it with `move_started_at_ms` = its slot
@@ -9326,7 +9265,6 @@ mod nh {
                     d,
                     ActionState::Walking,
                     T0 + 200,
-                    vec![],
                     2,
                     T0 + 300,
                     true
@@ -9370,7 +9308,6 @@ mod nh {
                     d,
                     ActionState::Walking,
                     T0 + 200,
-                    vec![],
                     2,
                     T0 + 100,
                     true
@@ -9834,7 +9771,6 @@ mod nh {
                     dir,
                     ActionState::Idle,
                     T0,
-                    vec![],
                     1,
                     T0,
                     false
@@ -10295,7 +10231,6 @@ mod nh {
                     dir,
                     ActionState::Walking,
                     T0 + 400,
-                    vec![],
                     1,
                     T0 + 200,
                     true
@@ -10511,7 +10446,7 @@ mod nh {
         /// A held step in the warp step's direction, accepted from the walker of
         /// [`arrived_by_warp_at_t0`] as seq 2 `late` ms after the warp step's slot ends: its
         /// slot starts at the accept, and it is applied as any accepted step is (one tile on in
-        /// the destination, Walking, facing the direction, the hold renewed, nothing queued). A
+        /// the destination, Walking, facing the direction, the hold renewed). A
         /// tick of the destination 70 ms later publishes it dated at the accept.
         fn held_step_after_a_warp_is_dated_at_its_accept(late: i64) {
             let fx = fixture();
@@ -10548,14 +10483,7 @@ mod nh {
             );
             assert_eq!(
                 intake_of(&r),
-                (
-                    vec![],
-                    2,
-                    0,
-                    None,
-                    Some(dir),
-                    accept + game_core::HELD_TTL_MS
-                )
+                (2, 0, None, Some(dir), accept + game_core::HELD_TTL_MS)
             );
             tick(&fx, warp.to_zone, accept + 70);
             assert_eq!(
@@ -10567,7 +10495,6 @@ mod nh {
                     dir,
                     ActionState::Walking,
                     accept,
-                    vec![],
                     2,
                     accept + 70,
                     true
@@ -10653,7 +10580,6 @@ mod nh {
             assert_eq!(
                 intake_of(&r),
                 (
-                    vec![],
                     1,
                     0,
                     None,
@@ -10740,7 +10666,7 @@ mod nh {
                     zone_id: QF5_ZONE,
                     tile_x: public.x,
                     tile_y: public.y,
-                    ..character(eid, vec![], ActionState::Idle)
+                    ..character(eid, ActionState::Idle)
                 },
             );
             q.w.set_intent(MoveIntent {
@@ -10755,7 +10681,7 @@ mod nh {
                 run_open: false,
                 event_debt: 0,
                 event_debt_at_ms: 0,
-                ..intent(eid, vec![], 0)
+                ..intent(eid, 0)
             });
             q.conv.seed(&qf5_conversation(CONV_OWNER, CONV_NPC));
             q.w.bystander(QF5_ZONE);
@@ -12137,12 +12063,12 @@ mod nh {
                         facing: Direction::West,
                         acked_seq: 4,
                         move_started_at_ms: T0 - 5_000,
-                        ..character(1, vec![], ActionState::Idle)
+                        ..character(1, ActionState::Idle)
                     },
                 );
                 w.set_intent(MoveIntent {
                     pending_relocation: wo_request(),
-                    ..intent(1, vec![], 4)
+                    ..intent(1, 4)
                 });
             }
 
@@ -12197,7 +12123,7 @@ mod nh {
                     zone_id: 2,
                     facing: Direction::North,
                     pending_relocation: wo_request(),
-                    ..intent(1, vec![], 9)
+                    ..intent(1, 9)
                 });
                 tick(&fx, 1, LEAVE_AT);
                 let want: Vec<EventCols> = vec![(
@@ -12246,7 +12172,7 @@ mod nh {
                     event_debt: 2_500,
                     event_debt_at_ms: T0 - 300,
                     pending_relocation: wo_request(),
-                    ..intent(1, vec![], 4)
+                    ..intent(1, 4)
                 });
                 tick(&fx, 1, LEAVE_AT);
                 assert_eq!(
@@ -12727,49 +12653,6 @@ mod nh {
                 assert_eq!(bound_holds(&done), Ok(()));
             }
         }
-
-        // --- a row holding queued inputs: nothing drains or appends them --------------
-
-        /// The zone tick moves no character from inputs its `move_intent` row still holds:
-        /// the published tile and the private walk tile both stay where the walker stands.
-        #[test]
-        fn tick_drains_no_queued_input_wr261204_z1() {
-            let (p, d) = plain_run(1);
-            let fx = fixture();
-            let w = world(&fx);
-            walker(&w, 0, p, d, idle());
-            w.set_intent(MoveIntent {
-                queue: vec![MoveInput::Step(d)],
-                ..seeded(0, p, d, idle())
-            });
-            tick(&fx, 0, T0);
-            let c = w.character(1);
-            assert_eq!(
-                (c.zone_id, c.tile_x, c.tile_y),
-                (0, p.x, p.y),
-                "published tile"
-            );
-            assert_eq!(row(&w).pos, Some(p), "private walk tile");
-        }
-
-        /// `enqueue_move` on a row holding two queued inputs applies the step at accept: `Ok`,
-        /// the private walk tile one step on, and the row's queue exactly what it held.
-        #[test]
-        fn enqueue_move_applies_at_accept_whatever_the_queue_holds_wr261204_z1() {
-            let (p, d) = plain_run(1);
-            let held = vec![MoveInput::Face(d), MoveInput::Face(d)];
-            let fx = fixture();
-            let w = world(&fx);
-            walker(&w, 0, p, d, idle());
-            w.set_intent(MoveIntent {
-                queue: held.clone(),
-                ..seeded(0, p, d, idle())
-            });
-            assert_eq!(step(&fx, MoveInput::Step(d), 1, T0), Ok(()));
-            let r = row(&w);
-            assert_eq!(r.pos, Some(p.step(d)), "applied at accept");
-            assert_eq!(r.queue, held, "nothing appended");
-        }
     }
 
     // -----------------------------------------------------------------------
@@ -12880,7 +12763,7 @@ mod nh {
                 slot_dur_ms: 0,
                 prev_kind: None,
                 prev_slot_start_ms: RESTED,
-                ..intent(entity_id, vec![], 0)
+                ..intent(entity_id, 0)
             }
         }
 
@@ -12902,7 +12785,7 @@ mod nh {
                 tile_y: tile.y,
                 facing,
                 move_started_at_ms: RESTED,
-                ..character(WALKER, vec![], ActionState::Idle)
+                ..character(WALKER, ActionState::Idle)
             });
             cd.w.intents
                 .seed(&rested_intent(WALKER, zone, tile, facing));
@@ -14013,7 +13896,7 @@ mod nh {
                 tile_x: idle_tile.x,
                 tile_y: idle_tile.y,
                 move_started_at_ms: RESTED,
-                ..character(2, vec![], ActionState::Idle)
+                ..character(2, ActionState::Idle)
             });
             cd.w.intents
                 .seed(&rested_intent(2, 0, idle_tile, Direction::South));
@@ -14128,7 +14011,7 @@ mod nh {
             cd.w.characters.seed(&Character {
                 tile_x: 2,
                 tile_y: 1,
-                ..character(51, vec![], ActionState::Walking)
+                ..character(51, ActionState::Walking)
             });
             for now in [T0, T0 + 200] {
                 bt16_tick(&fx, now);
@@ -14168,7 +14051,6 @@ mod nh {
                     c.facing,
                     c.action,
                     c.move_started_at_ms,
-                    c.move_queue.clone(),
                     c.acked_seq,
                     c.held,
                 )

@@ -220,7 +220,7 @@ use crate::schema::{
 };
 use game_core::{
     ActionState, Affinity, BattleMonster, BattleOutcome, BattleSide, BattleState, Direction,
-    MonsterCard, MoveInput, NatureKind, StatBlock, TradeItem, TradeStatus, TrustTier,
+    MonsterCard, NatureKind, StatBlock, TradeItem, TradeStatus, TrustTier,
 };
 use proptest::prelude::*;
 use spacetimedb::Identity;
@@ -1653,7 +1653,7 @@ fn m22s4_serializer_per_table_shape() {
          requester on side A."
     );
 
-    // --- character (join-only; the nested move queue) -----------------------
+    // --- character (join-only) ----------------------------------------------
     let character = Character {
         entity_id: 15,
         zone_id: 1,
@@ -1663,7 +1663,6 @@ fn m22s4_serializer_per_table_shape() {
         action: ActionState::Jumping,
         move_started_at_ms: 47,
         sprite_id: 0,
-        move_queue: vec![MoveInput::Step(Direction::North), MoveInput::Jump],
         acked_seq: 77,
         written_at_ms: 1_700_000_123_457,
         held: true,
@@ -1681,24 +1680,12 @@ fn m22s4_serializer_per_table_shape() {
             ("action", m22s4_qtxt("Jumping")),
             ("move_started_at_ms", m22s4_quoted_num(47)),
             ("sprite_id", m22s4_bare(0)),
-            (
-                "move_queue",
-                m22s4_arr(&[
-                    m22s4_obj(&[
-                        ("kind", m22s4_qtxt("Step")),
-                        ("direction", m22s4_qtxt("North")),
-                    ]),
-                    m22s4_obj(&[("kind", m22s4_qtxt("Jump"))]),
-                ]),
-            ),
             ("acked_seq", m22s4_quoted_num(77)),
             ("written_at_ms", m22s4_quoted_num(1_700_000_123_457)),
             ("held", m22s4_bool(true)),
         ]),
         "m22s4 [X1/character]: tile_x and tile_y are i32 and render BARE and SIGNED; facing and \
-         action are the LAST variants of their enums; the move queue is an array of tagged \
-         objects where the payload-free variant carries the tag ALONE (a null direction there \
-         would invent a field the type does not have)."
+         action are the LAST variants of their enums."
     );
 
     // --- non-vacuity of the expectation builder itself ----------------------
@@ -1735,15 +1722,10 @@ fn m22s4_serializer_per_table_shape() {
     }
 }
 
-/// A character whose published queue holds a `Face` of every direction,
-/// beside a `Step` and a `Jump`, exports each `Face` as the tagged two-field
-/// object `{"kind":"Face","direction":"<Dir>"}` — the shape `Step` has — with
-/// the `Step` and `Jump` encodings beside them.
-///
-/// kills: the Face arm emitting kind `Step` / a missing or mis-cased direction
-/// / a fixed direction.
+/// The exported `character` object holds no `move_queue` key, and `sprite_id` is
+/// directly followed by `acked_seq`.
 #[test]
-fn data_export_encodes_a_queued_face_as_a_tagged_face_with_its_direction_np_c1_6() {
+fn data_export_character_object_holds_no_move_queue_key_wr261204_z1() {
     let character = Character {
         entity_id: 15,
         zone_id: 1,
@@ -1752,53 +1734,25 @@ fn data_export_encodes_a_queued_face_as_a_tagged_face_with_its_direction_np_c1_6
         facing: Direction::North,
         action: ActionState::Idle,
         move_started_at_ms: 47,
-        sprite_id: 0,
-        move_queue: vec![
-            MoveInput::Face(Direction::North),
-            MoveInput::Face(Direction::South),
-            MoveInput::Step(Direction::East),
-            MoveInput::Face(Direction::East),
-            MoveInput::Jump,
-            MoveInput::Face(Direction::West),
-        ],
+        sprite_id: 6,
         acked_seq: 9,
         written_at_ms: 4_242,
         held: false,
         encounter_hint: None,
     };
-    let tagged = |kind: &str, dir: &str| {
-        m22s4_obj(&[("kind", m22s4_qtxt(kind)), ("direction", m22s4_qtxt(dir))])
-    };
     let out = super::json_character(&character);
-    assert_eq!(
-        out,
-        m22s4_obj(&[
-            ("entity_id", m22s4_quoted_num(15)),
-            ("zone_id", m22s4_bare(1)),
-            ("tile_x", m22s4_bare(3)),
-            ("tile_y", m22s4_bare(2)),
-            ("facing", m22s4_qtxt("North")),
-            ("action", m22s4_qtxt("Idle")),
-            ("move_started_at_ms", m22s4_quoted_num(47)),
-            ("sprite_id", m22s4_bare(0)),
-            (
-                "move_queue",
-                m22s4_arr(&[
-                    tagged("Face", "North"),
-                    tagged("Face", "South"),
-                    tagged("Step", "East"),
-                    tagged("Face", "East"),
-                    m22s4_obj(&[("kind", m22s4_qtxt("Jump"))]),
-                    tagged("Face", "West"),
-                ]),
-            ),
-            ("acked_seq", m22s4_quoted_num(9)),
-            ("written_at_ms", m22s4_quoted_num(4_242)),
-            ("held", m22s4_bool(false)),
-        ]),
-        "each queued Face exports as kind Face with its own direction"
+    assert!(
+        !out.contains(&m22s4_qtxt("move_queue")),
+        "the character object holds a move_queue key: {out}"
     );
-    assert!(m22s4_json_is_wellformed(&out), "well-formed JSON: {out:?}");
+    let pair = m22s4_obj(&[
+        ("sprite_id", m22s4_bare(6)),
+        ("acked_seq", m22s4_quoted_num(9)),
+    ]);
+    assert!(
+        out.contains(pair.trim_matches(['{', '}'])),
+        "sprite_id is directly followed by acked_seq: {out}"
+    );
 }
 
 /// PRV1-11 / X1 (the zero-state half): an owner who holds NOTHING still gets a
@@ -1917,7 +1871,6 @@ fn m22s4_serializer_empty_owner() {
         action: ActionState::Idle,
         move_started_at_ms: 0,
         sprite_id: 0,
-        move_queue: vec![],
         acked_seq: 0,
         written_at_ms: 0,
         held: false,
@@ -1935,12 +1888,11 @@ fn m22s4_serializer_empty_owner() {
             ("action", m22s4_qtxt("Idle")),
             ("move_started_at_ms", m22s4_quoted_num(0)),
             ("sprite_id", m22s4_bare(0)),
-            ("move_queue", m22s4_arr(&[])),
             ("acked_seq", m22s4_quoted_num(0)),
             ("written_at_ms", m22s4_quoted_num(0)),
             ("held", m22s4_bool(false)),
         ]),
-        "m22s4 [X1/zero-state]: an empty move queue renders an empty array."
+        "m22s4 [X1/zero-state]: an all-zero character row still renders every exported key."
     );
 
     let account = Account {

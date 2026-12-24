@@ -42,7 +42,6 @@ import {
   wasmPkgWalkingMock,
   worldRendererMock,
 } from '../test-util/mainBootHarness';
-import type { WasmMoveInput } from './convert/convert';
 import { DEFAULT_BINDINGS } from './input/bindings';
 import type { Connection, ConnectionOptions } from './net/connection';
 import type {
@@ -245,7 +244,6 @@ function server(t: number): void {
       facing: 'East',
       action: 'Idle',
       moveStartedAtMs: 0n,
-      moveQueue: [] as WasmMoveInput[],
       ackedSeq: BigInt(H.sends.length),
       writtenAtMs: 0n,
       held: false,
@@ -276,7 +274,6 @@ function seedWorld(t: number): void {
       facing: 'South',
       action: 'Idle',
       moveStartedAtMs: 0n,
-      moveQueue: [] as WasmMoveInput[],
       ackedSeq: 0n,
       writtenAtMs: 0n,
       held: false,

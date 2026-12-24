@@ -93,7 +93,6 @@ function charRow(entityId: bigint, zoneId: number, tileX: number, tileY: number)
     facing: 'South',
     action: 'Idle',
     moveStartedAtMs: 0n,
-    moveQueue: [],
     ackedSeq: 0n,
     writtenAtMs: 0n,
     held: false,

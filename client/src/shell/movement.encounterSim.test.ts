@@ -460,7 +460,6 @@ function toStore(r: PublishedRow): StoreCharacter {
     facing: r.facing,
     action: r.action,
     moveStartedAtMs: BigInt(r.startedAt),
-    moveQueue: [],
     ackedSeq: BigInt(r.acked),
     writtenAtMs: BigInt(r.writtenAt),
     held: r.held,

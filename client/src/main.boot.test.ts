@@ -245,7 +245,6 @@ function server(
       facing: s.facing ?? 'East',
       action: 'Idle',
       moveStartedAtMs: 0n,
-      moveQueue: [],
       ackedSeq: BigInt(s.ack),
       writtenAtMs: 0n,
       held: false,

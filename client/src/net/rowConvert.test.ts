@@ -52,7 +52,7 @@ import {
 } from './rowConvert';
 
 describe('rowConvert: character row -> store', () => {
-  it('keeps bigint ids, flattens tagged enums, converts the move_queue', () => {
+  it('keeps bigint ids, flattens tagged enums, carries the ack', () => {
     const store = characterRowToStore({
       entityId: 42n,
       zoneId: 0,
@@ -61,7 +61,6 @@ describe('rowConvert: character row -> store', () => {
       facing: { tag: 'East' },
       action: { tag: 'Walking' },
       moveStartedAtMs: 1234n,
-      moveQueue: [{ tag: 'Step', value: { tag: 'North' } }, { tag: 'Jump' }],
       ackedSeq: 9n,
       writtenAtMs: 0n,
       held: false,
@@ -71,7 +70,6 @@ describe('rowConvert: character row -> store', () => {
     expect(store.facing).toBe('East'); // {tag:'East'} -> 'East'
     expect(store.action).toBe('Walking');
     expect(store.moveStartedAtMs).toBe(1234n); // i64 stays bigint
-    expect(store.moveQueue).toEqual([{ Step: 'North' }, 'Jump']); // SDK -> wasm shape
     expect(store.ackedSeq).toBe(9n); // the reconciliation ack reaches the store
     expect(typeof store.ackedSeq).toBe('bigint');
   });
@@ -85,7 +83,6 @@ describe('rowConvert: character row -> store', () => {
       facing: { tag: 'East' },
       action: { tag: 'Walking' },
       moveStartedAtMs: 1_700_000_000_250n,
-      moveQueue: [],
       ackedSeq: 9n,
       writtenAtMs: 1_700_000_000_123n,
       held: false,
@@ -104,7 +101,6 @@ describe('rowConvert: the encounter hint of a character row', () => {
     facing: { tag: 'East' as const },
     action: { tag: 'Idle' as const },
     moveStartedAtMs: 1_700_000_000_250n,
-    moveQueue: [],
     ackedSeq: 9n,
     writtenAtMs: 1_700_000_000_123n,
     held: true,
@@ -117,7 +113,6 @@ describe('rowConvert: the encounter hint of a character row', () => {
     facing: 'East',
     action: 'Idle',
     moveStartedAtMs: 1_700_000_000_250n,
-    moveQueue: [],
     ackedSeq: 9n,
     writtenAtMs: 1_700_000_000_123n,
     held: true,

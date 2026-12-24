@@ -330,12 +330,9 @@ past `MAX_ITEM_STACK` or `MAX_BALANCE` is refused before anything moves (`check_
 Movement is dated by the server, per zone. A client sends an input (`enqueue_move`) tagged with
 a strictly increasing `seq`. The server's state for it lives in the private `move_intent` table,
 one row per player character keyed by `character.entity_id`: `last_input_seq`, `lock_allowance`
-and `pending_relocation` (both below), the walk state and the event ledger (below). The columns
-`move_intent.queue` and `character.move_queue` are still in the schema, unused: inserted empty and
-never read (their removal waits on decision issue monster-realm#1086, which needs a declared
-schema consolidation). `guards::authorize_move` rejects a seq at or below `last_input_seq`, and
-the reducer then applies the input and writes the walk state and the new seq in one
-`move_intent` update. An accepted input reads the caller's `player` row for its entity id. It
+and `pending_relocation` (both below), the walk state and the event ledger (below).
+`guards::authorize_move` rejects a seq at or below `last_input_seq`, and the reducer then applies
+the input and writes the walk state and the new seq in one `move_intent` update. An accepted input reads the caller's `player` row for its entity id. It
 may also publish a `move_event` (below); a warp, or walk state seeded from the row, reads the
 `character` row, and a warp taken at once also writes it. What bounds a sender is that seq guard,
 the `"too early"` refusal (below), the event ledger's tokens (below) and, during a battle, the

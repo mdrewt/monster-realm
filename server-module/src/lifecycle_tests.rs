@@ -325,7 +325,6 @@ fn rb73_exec_on_disconnect_skips_while_another_session_is_live() {
         action: ActionState::Idle,
         move_started_at_ms: 0,
         sprite_id: 0,
-        move_queue: Vec::new(),
         acked_seq: 0,
         written_at_ms: 0,
         held: false,
@@ -333,7 +332,6 @@ fn rb73_exec_on_disconnect_skips_while_another_session_is_live() {
     });
     intent_t.seed(&MoveIntent {
         entity_id: ENTITY_ID,
-        queue: vec![game_core::MoveInput::Jump],
         last_input_seq: 3,
         lock_allowance: 0,
         pending_relocation: None,
@@ -401,10 +399,9 @@ fn rb73_exec_on_disconnect_skips_while_another_session_is_live() {
             .move_intent()
             .entity_id()
             .find(ENTITY_ID)
-            .is_some_and(|i| i.queue == [game_core::MoveInput::Jump] && i.last_input_seq == 3),
+            .is_some_and(|i| i.last_input_seq == 3),
         "[rb73/skip/post-intent] on_disconnect deleted or rewrote the move_intent row while \
-         another live connection exists: the surviving session would lose its queued input \
-         and its seq guard"
+         another live connection exists: the surviving session would lose its seq guard"
     );
     assert_eq!(
         ctx.db.player_session().identity().filter(me).count(),
@@ -1228,7 +1225,6 @@ mod moved_source_disconnect {
             action: ActionState::Idle,
             move_started_at_ms: 0,
             sprite_id: 0,
-            move_queue: Vec::new(),
             acked_seq: 5,
             written_at_ms: 0,
             held: false,
@@ -1236,7 +1232,6 @@ mod moved_source_disconnect {
         });
         t.intents.seed(&MoveIntent {
             entity_id,
-            queue: Vec::new(),
             last_input_seq: 5,
             lock_allowance: 0,
             pending_relocation: None,
@@ -1638,7 +1633,6 @@ mod walk_rejoin {
             action: ActionState::Idle,
             move_started_at_ms: 0,
             sprite_id: 0,
-            move_queue: Vec::new(),
             acked_seq: 0,
             written_at_ms: 0,
             held: false,
@@ -1652,7 +1646,6 @@ mod walk_rejoin {
     fn walked(zone_id: u32, tile: TilePos) -> MoveIntent {
         MoveIntent {
             entity_id: ENTITY,
-            queue: Vec::new(),
             last_input_seq: 3,
             lock_allowance: 0,
             pending_relocation: None,

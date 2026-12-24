@@ -66,7 +66,6 @@ function char(entityId: bigint, tileX: number, tileY: number): StoreCharacter {
     facing: 'East',
     action: 'Idle',
     moveStartedAtMs: 0n,
-    moveQueue: [],
     ackedSeq: 0n,
     writtenAtMs: 0n,
     held: false,
@@ -134,7 +133,6 @@ describe('AuthoritativeStore: every character row replaces the entry', () => {
     const turned = rowAt(4, 4, {
       facing: 'North',
       action: 'Idle',
-      moveQueue: [{ Step: 'West' }],
       ackedSeq: 9n,
     });
     s.upsertCharacter(turned, 1400);

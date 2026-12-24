@@ -353,10 +353,7 @@ The zone's `movement_tick` is the only writer of the published ack on the `chara
 copies the private seq there in the update that carries the position, writes the row only when
 something changed, and publishes whenever the private seq differs from the published one, so the
 owner learns of every accepted input within one tick. There is no view and no extra subscription;
-the owner reads the ack from its own `character` row. The columns `character.move_queue` and
-`move_intent.queue` are still in the schema: unused, inserted empty and never read. Their removal
-waits on decision issue <https://github.com/mdrewt/monster-realm/issues/1086> (it needs a declared
-schema consolidation).
+the owner reads the ack from its own `character` row.
 
 There is one way to apply an input (`server-module/src/movement.rs`, `apply_at_accept`). The reducer
 that accepts an input applies it to private walk state on

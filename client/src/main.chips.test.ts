@@ -29,7 +29,6 @@ import {
   wasmPkgWalkingMock,
   worldRendererMock,
 } from '../test-util/mainBootHarness';
-import type { WasmMoveInput } from './convert/convert';
 import type { Connection, ConnectionOptions } from './net/connection';
 import { CATALOG_FR } from './ui/i18n/catalog.fr';
 
@@ -174,7 +173,6 @@ function server(t: number, s: { x: number; y: number; ack: number }): void {
       facing: 'East',
       action: 'Idle',
       moveStartedAtMs: 0n,
-      moveQueue: [] as WasmMoveInput[],
       ackedSeq: BigInt(s.ack),
       writtenAtMs: 0n,
       held: false,

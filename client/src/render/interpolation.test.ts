@@ -36,7 +36,6 @@ describe('m23-s7 interpolateReducedMotion (A11Y-27)', () => {
       facing: 'West',
       action: 'Idle',
       moveStartedAtMs: 1234n,
-      moveQueue: [],
       ackedSeq: 0n,
       writtenAtMs: 0n,
       held: false,

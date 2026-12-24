@@ -1832,7 +1832,6 @@ const wsChar = (entityId: bigint, zoneId: number, tileX = 2, tileY = 2) => ({
   facing: { tag: 'Down' },
   action: { tag: 'Idle' },
   moveStartedAtMs: 0n,
-  moveQueue: [],
   ackedSeq: 0n,
 });
 /** Run build `buildIdx`'s handler for one row event, as the SDK would. */
@@ -8157,7 +8156,6 @@ const crChar = (tileX: number, writtenAtMs: bigint, zoneId = 0) => ({
   facing: { tag: 'East' },
   action: { tag: 'Walking' },
   moveStartedAtMs: writtenAtMs + 300n,
-  moveQueue: [],
   ackedSeq: 0n,
   writtenAtMs,
 });

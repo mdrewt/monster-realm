@@ -10612,7 +10612,6 @@
             "action: ActionState",
             "move_started_at_ms: i64",
             "sprite_id: u32",
-            "move_queue: Array<MoveInput>",
             "acked_seq: u64",
             "written_at_ms: i64",
             "held: bool",
@@ -11363,13 +11362,6 @@
             "Leave: ()"
           ]
         },
-        "MoveInput": {
-          "variants": [
-            "Step: Direction",
-            "Jump: ()",
-            "Face: Direction"
-          ]
-        },
         "MovedEvent": {
           "fields": [
             "unit: u32",
@@ -11773,6 +11765,13 @@
         }
       },
       "types": {
+        "MoveInput": {
+          "variants": [
+            "Step: Direction",
+            "Jump: ()",
+            "Face: Direction"
+          ]
+        },
         "WorldAccessRule": {
           "variants": [
             "Open: ()",

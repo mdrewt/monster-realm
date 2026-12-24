@@ -1386,7 +1386,6 @@ const at = (entityId: bigint, tileX: number, tileY: number, zoneId = 0): StoreCh
   facing: 'South',
   action: 'Idle',
   moveStartedAtMs: 0n,
-  moveQueue: [],
   ackedSeq: 0n,
   writtenAtMs: 0n,
   held: false,

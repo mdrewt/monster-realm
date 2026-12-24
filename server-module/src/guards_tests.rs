@@ -2316,7 +2316,6 @@ fn enqueue_move_without_a_party_reads_no_trade_offer_index_wr261204_x3() {
     );
     intents.seed(&crate::schema::MoveIntent {
         entity_id: 7,
-        queue: vec![],
         last_input_seq: 0,
         lock_allowance: 0,
         pending_relocation: None,
@@ -2353,7 +2352,6 @@ fn enqueue_move_without_a_party_reads_no_trade_offer_index_wr261204_x3() {
         action: game_core::ActionState::Idle,
         move_started_at_ms: 0,
         sprite_id: 0,
-        move_queue: vec![],
         acked_seq: 0,
         written_at_ms: 0,
         held: false,
@@ -2374,21 +2372,21 @@ fn enqueue_move_without_a_party_reads_no_trade_offer_index_wr261204_x3() {
     let applied: Vec<_> = intents
         .rows()
         .into_iter()
-        .map(|i| (i.entity_id, i.queue, i.last_input_seq, i.facing))
+        .map(|i| (i.entity_id, i.last_input_seq, i.facing))
         .collect();
     assert_eq!(
         applied,
-        vec![(7, vec![], 1, Direction::East)],
+        vec![(7, 1, Direction::East)],
         "fixture: the move is applied on the caller's one move_intent row"
     );
     let published: Vec<_> = characters
         .rows()
         .into_iter()
-        .map(|c| (c.move_queue, c.acked_seq, c.facing))
+        .map(|c| (c.acked_seq, c.facing))
         .collect();
     assert_eq!(
         published,
-        vec![(vec![], 0, Direction::South)],
+        vec![(0, Direction::South)],
         "the accepted move does not touch the caller's character row"
     );
 
@@ -3225,7 +3223,6 @@ fn ts6b2_character(entity_id: u64, zone_id: u32, x: i32, y: i32) -> crate::schem
         action: game_core::ActionState::Idle,
         move_started_at_ms: 0,
         sprite_id: 0,
-        move_queue: vec![],
         acked_seq: 0,
         written_at_ms: 0,
         held: false,

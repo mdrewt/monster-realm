@@ -171,7 +171,6 @@ function character(
     facing: 'East',
     action: 'Idle',
     moveStartedAtMs: 0n,
-    moveQueue: [],
     ackedSeq: 0n,
     writtenAtMs: 0n,
     held,

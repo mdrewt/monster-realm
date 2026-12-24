@@ -29,7 +29,6 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { datedMoveWasmFakes, mountIndexHtmlShell } from '../../../test-util/mainBootHarness';
-import type { WasmMoveInput } from '../../convert/convert';
 import type { Connection, ConnectionOptions } from '../../net/connection';
 import type { StoreItemRow } from '../../net/store';
 
@@ -228,7 +227,6 @@ function server(at: number): void {
       facing: 'East',
       action: 'Idle',
       moveStartedAtMs: 0n,
-      moveQueue: [] as WasmMoveInput[],
       ackedSeq: 0n,
       writtenAtMs: 0n,
       held: false,

@@ -48,7 +48,6 @@ import {
   wasmPkgWalkingMock,
   worldRendererMock,
 } from '../test-util/mainBootHarness';
-import type { WasmMoveInput } from './convert/convert';
 import { parseBindings, parsePadBindings } from './input/bindingStore';
 import { type Bindings, DEFAULT_BINDINGS } from './input/bindings';
 import { ACCELS, type Accel, VBUTTONS, type VButton } from './input/buttons';
@@ -253,7 +252,6 @@ function server(t: number): void {
       facing: 'East',
       action: 'Idle',
       moveStartedAtMs: 0n,
-      moveQueue: [] as WasmMoveInput[],
       ackedSeq: BigInt(H.sends.length),
       writtenAtMs: 0n,
       held: false,
@@ -915,7 +913,6 @@ function seedNpc(t: number): void {
       facing: 'West',
       action: 'Idle',
       moveStartedAtMs: 0n,
-      moveQueue: [] as WasmMoveInput[],
       ackedSeq: 0n,
       writtenAtMs: 0n,
       held: false,

@@ -475,14 +475,14 @@ fn sr10_plan_schedule_reconcile_leaves_an_armed_empty_zone_to_its_tick() {
 //   - actions carry COMPLETE replacement Npc/Character row values;
 //   - Update preserves entity_id (NEVER delete+reinsert: auto_inc would
 //     orphan player_conversation.npc_entity_id + break client identity);
-//   - zone SAME -> tile/facing/action/queue/move_started_at_ms preserved
+//   - zone SAME -> tile/facing/action/move_started_at_ms preserved
 //     verbatim; zone CHANGED -> respawn at def spawn, facing South, Idle,
-//     cleared queue, move_started_at_ms 0; character sprite_id = def always;
+//     move_started_at_ms 0; character sprite_id = def always;
 //   - half-orphan (Npc, None) -> Repair = delete orphan npc row + fresh
 //     insert; never a bare Insert (unique npc_id panic),
 //     never silently skipped;
 //   - identical existing<->defs -> EMPTY plan (idempotence). Live wander
-//     state (tile/facing/queue/timestamps) is NOT a diff: sync_content runs
+//     state (tile/facing/timestamps) is NOT a diff: sync_content runs
 //     on every content-version bump and NPCs wander constantly, so diffing
 //     live state would churn every sync.
 //
@@ -490,7 +490,7 @@ fn sr10_plan_schedule_reconcile_leaves_an_armed_empty_zone_to_its_tick() {
 
 use crate::content::{plan_npc_sync, NpcSyncAction, NpcSyncPlan};
 use crate::schema::{Character, Npc};
-use game_core::{ActionState, Direction, MoveInput, NpcDef};
+use game_core::{ActionState, Direction, NpcDef};
 
 /// Def fixture: spawn == home, radius 3, tree "tree_<npc_id>", sprite 7.
 fn m13_5c_npc_def(id: u32, npc_id: &str, zone_id: u32, spawn: (i32, i32)) -> NpcDef {
@@ -510,7 +510,7 @@ fn m13_5c_npc_def(id: u32, npc_id: &str, zone_id: u32, spawn: (i32, i32)) -> Npc
 }
 
 /// The (Npc, Character) pair the production seed derives from a def —
-/// mirrors content.rs seeding: spawn tile, facing South, Idle, empty queue,
+/// mirrors content.rs seeding: spawn tile, facing South, Idle,
 /// move_started_at_ms 0, sprite from def. (Npc/Character have no Clone;
 /// fixtures are constructed fresh.)
 fn m13_5c_pair_from_def(def: &NpcDef, entity_id: u64) -> (Npc, Character) {
@@ -534,7 +534,6 @@ fn m13_5c_pair_from_def(def: &NpcDef, entity_id: u64) -> (Npc, Character) {
             action: ActionState::Idle,
             move_started_at_ms: 0,
             sprite_id: def.sprite_id,
-            move_queue: vec![],
             acked_seq: 0,
             written_at_ms: 0,
             held: false,
@@ -640,7 +639,7 @@ fn m13_5c_apply_npc_plan(
 /// home/dialogue/sprite persist forever) and the dropped def "bravo" yields
 /// NO Remove (ghost NPC): the exact 3-action plan asserted here catches
 /// both. Also KILLS delete+reinsert-as-upsert: the Update must carry alpha's
-/// ORIGINAL entity_id (1) and preserve its live tile (20,21)/facing/queue —
+/// ORIGINAL entity_id (1) and preserve its live tile (20,21)/facing —
 /// a reinsert mints a new entity_id and lands back on the spawn tile.
 #[test]
 fn m13_5c_plan_npc_sync_twice_with_changed_ron_upserts_and_removes() {
@@ -673,7 +672,6 @@ fn m13_5c_plan_npc_sync_twice_with_changed_ron_upserts_and_removes() {
             assert_eq!(character.facing, Direction::South);
             assert_eq!(character.action, ActionState::Idle);
             assert_eq!(character.move_started_at_ms, 0);
-            assert!(character.move_queue.is_empty());
             assert_eq!(character.sprite_id, 7);
         }
         other => panic!(
@@ -699,7 +697,6 @@ fn m13_5c_plan_npc_sync_twice_with_changed_ron_upserts_and_removes() {
         ch.facing = Direction::East;
         ch.action = ActionState::Walking;
         ch.move_started_at_ms = 555;
-        ch.move_queue = vec![MoveInput::Step(Direction::North), MoveInput::Jump];
     }
 
     // Changed RON: alpha mutated (dialogue+home+radius+sprite, SAME zone),
@@ -741,7 +738,6 @@ fn m13_5c_plan_npc_sync_twice_with_changed_ron_upserts_and_removes() {
             assert_eq!(character.facing, Direction::East);
             assert_eq!(character.action, ActionState::Walking);
             assert_eq!(character.move_started_at_ms, 555);
-            assert!(character.move_queue.is_empty(), "the unused column");
             // ... except sprite_id, which always takes the def.
             assert_eq!(character.sprite_id, 9, "sprite_id = NEW def value");
         }
@@ -792,8 +788,7 @@ fn m13_5c_plan_npc_sync_twice_with_changed_ron_upserts_and_removes() {
 ///
 /// KILLS: a preserve-everything Update on zone change — the character would
 /// keep tile (20,21) from the OLD zone's map (out-of-map/stranded in the new
-/// zone) plus a stale in-flight queue/action that replays movement intents
-/// against the wrong collision map.
+/// zone) plus a stale in-flight action.
 #[test]
 fn m13_5c_plan_npc_sync_zone_change_respawns_at_def_spawn() {
     let def_old = m13_5c_npc_def(1, "alpha", 1, (10, 11));
@@ -803,7 +798,6 @@ fn m13_5c_plan_npc_sync_zone_change_respawns_at_def_spawn() {
     ch.facing = Direction::East;
     ch.action = ActionState::Walking;
     ch.move_started_at_ms = 555;
-    ch.move_queue = vec![MoveInput::Jump];
     let existing = vec![(npc, Some(ch))];
 
     let mut def_new = m13_5c_npc_def(1, "alpha", 2, (40, 41));
@@ -828,10 +822,6 @@ fn m13_5c_plan_npc_sync_zone_change_respawns_at_def_spawn() {
             assert_eq!(character.facing, Direction::South);
             assert_eq!(character.action, ActionState::Idle);
             assert_eq!(character.move_started_at_ms, 0);
-            assert!(
-                character.move_queue.is_empty(),
-                "stale movement intents must not replay in the new zone"
-            );
         }
         other => panic!("expected Update, got {}", m13_5c_action_kind(other)),
     }
@@ -857,7 +847,6 @@ fn m13_5c_plan_npc_sync_same_zone_preserves_live_tile() {
     ch.facing = Direction::East;
     ch.action = ActionState::Walking;
     ch.move_started_at_ms = 555;
-    ch.move_queue = vec![MoveInput::Jump];
     let existing = vec![(npc, Some(ch))];
 
     let mut def_new = m13_5c_npc_def(1, "alpha", 1, (10, 11));
@@ -886,7 +875,6 @@ fn m13_5c_plan_npc_sync_same_zone_preserves_live_tile() {
             assert_eq!(character.facing, Direction::East);
             assert_eq!(character.action, ActionState::Walking);
             assert_eq!(character.move_started_at_ms, 555);
-            assert!(character.move_queue.is_empty(), "the unused column");
             assert_eq!(character.sprite_id, 7, "sprite unchanged in this def");
         }
         other => panic!("expected Update, got {}", m13_5c_action_kind(other)),
@@ -897,7 +885,7 @@ fn m13_5c_plan_npc_sync_same_zone_preserves_live_tile() {
 /// when the character has wandered off spawn (live state is not a diff).
 ///
 /// KILLS: a churn planner that diffs live character state (tile/facing/
-/// queue/timestamps) or does delete-all+reinsert-all — either would emit a
+/// timestamps) or does delete-all+reinsert-all — either would emit a
 /// non-empty plan on EVERY content-version bump, minting entity_ids and/or
 /// rewriting rows for NPCs whose defs never changed.
 #[test]
@@ -911,7 +899,6 @@ fn m13_5c_plan_npc_sync_identical_state_yields_empty_plan() {
     ch_a.facing = Direction::West;
     ch_a.action = ActionState::Walking;
     ch_a.move_started_at_ms = 999;
-    ch_a.move_queue = vec![MoveInput::Jump];
     let (npc_b, ch_b) = m13_5c_pair_from_def(&def_b, 2);
     let existing = vec![(npc_a, Some(ch_a)), (npc_b, Some(ch_b))];
 
@@ -998,7 +985,7 @@ fn m13_5c_plan_npc_sync_half_orphan_repairs_not_bare_insert() {
 /// NOTE on depth: this 512-grid checks the SET-MEMBERSHIP
 /// invariant (exactly the def npc_id set survives) and entity_id agreement
 /// (pair ids match post-fold). It does NOT re-verify original-value
-/// preservation (tile/facing/queue, zone-change reset, Repair fresh-spawn) —
+/// preservation (tile/facing, zone-change reset, Repair fresh-spawn) —
 /// those depth checks are owned by the pointwise tests above
 /// (m13_5c_plan_npc_sync_same_zone_preserves_live_tile,
 ///  m13_5c_plan_npc_sync_zone_change_respawns_at_def_spawn,
@@ -1422,7 +1409,6 @@ fn uxd2_pair_from_def(def: &NpcDef, entity_id: u64) -> (Npc, Character) {
             action: ActionState::Idle,
             move_started_at_ms: 0,
             sprite_id: def.sprite_id,
-            move_queue: vec![],
             acked_seq: 0,
             written_at_ms: 0,
             held: false,
@@ -2976,7 +2962,6 @@ mod nh_sync {
             action: game_core::ActionState::Idle,
             move_started_at_ms: 0,
             sprite_id: 0,
-            move_queue: vec![],
             acked_seq: 0,
             written_at_ms: 0,
             held: false,
@@ -3552,7 +3537,6 @@ mod nh_sync {
             action: game_core::ActionState::Idle,
             move_started_at_ms: 0,
             sprite_id: 0,
-            move_queue: vec![],
             acked_seq: 0,
             written_at_ms: 0,
             held: false,

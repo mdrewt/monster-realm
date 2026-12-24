@@ -346,7 +346,6 @@ async function fresh(opts: { readonly worldAccess?: boolean } = {}): Promise<Loa
       facing: 'South',
       action: 'Idle',
       moveStartedAtMs: 0n,
-      moveQueue: [],
       ackedSeq: 0n,
       writtenAtMs: 0n,
       held: false,

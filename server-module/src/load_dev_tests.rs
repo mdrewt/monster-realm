@@ -67,7 +67,6 @@ mod nh {
             action: ActionState::Walking,
             move_started_at_ms: 123,
             sprite_id: 7,
-            move_queue: Vec::new(),
             acked_seq: 5,
             written_at_ms: 0,
             held: false,
@@ -79,7 +78,6 @@ mod nh {
     fn a_intent() -> MoveIntent {
         MoveIntent {
             entity_id: A_ENTITY,
-            queue: Vec::new(),
             last_input_seq: 9,
             lock_allowance: 0,
             pending_relocation: None,
@@ -112,7 +110,6 @@ mod nh {
             action: ActionState::Jumping,
             move_started_at_ms: 456,
             sprite_id: 3,
-            move_queue: Vec::new(),
             acked_seq: 2,
             written_at_ms: 0,
             held: false,
@@ -124,7 +121,6 @@ mod nh {
     fn b_intent() -> MoveIntent {
         MoveIntent {
             entity_id: B_ENTITY,
-            queue: Vec::new(),
             last_input_seq: 4,
             lock_allowance: 0,
             pending_relocation: None,
@@ -219,18 +215,7 @@ mod nh {
     }
 
     /// Every column of a character row, comparable with a readable diff.
-    type Cols = (
-        u64,
-        u32,
-        i32,
-        i32,
-        Direction,
-        ActionState,
-        i64,
-        u32,
-        Vec<MoveInput>,
-        u64,
-    );
+    type Cols = (u64, u32, i32, i32, Direction, ActionState, i64, u32, u64);
 
     fn cols(c: &Character) -> Cols {
         (
@@ -242,13 +227,12 @@ mod nh {
             c.action,
             c.move_started_at_ms,
             c.sprite_id,
-            c.move_queue.clone(),
             c.acked_seq,
         )
     }
 
     /// `before` placed in `zone_id` at `now`: the spawn tile (1, 1), Idle, the facing and sprite
-    /// kept, nothing published as queued, `acked_seq` = the intent's `seq`.
+    /// kept, `acked_seq` = the intent's `seq`.
     fn placed(before: &Character, zone_id: u32, now: i64, seq: u64) -> Cols {
         (
             before.entity_id,
@@ -259,7 +243,6 @@ mod nh {
             ActionState::Idle,
             now,
             before.sprite_id,
-            vec![],
             seq,
         )
     }
@@ -326,15 +309,15 @@ mod nh {
                 .find(|c| c.entity_id == entity_id)
                 .expect("character row")
         }
-        /// `(entity_id, queue, last_input_seq)` of the private intent row.
-        fn intent(&self, entity_id: u64) -> (u64, Vec<MoveInput>, u64) {
+        /// `(entity_id, last_input_seq)` of the private intent row.
+        fn intent(&self, entity_id: u64) -> (u64, u64) {
             let row = self
                 .intents
                 .rows()
                 .into_iter()
                 .find(|i| i.entity_id == entity_id)
                 .expect("move_intent row");
-            (row.entity_id, row.queue, row.last_input_seq)
+            (row.entity_id, row.last_input_seq)
         }
         /// The armed zones as `(zone_id, schedule row id)`, ascending.
         fn armed(&self) -> Vec<(u32, u64)> {
@@ -520,11 +503,7 @@ mod nh {
             placed(&b_character(), 10_042, T1, 4),
             "B's character: on the spawn of 10042, Idle, re-stamped, its seq published"
         );
-        assert_eq!(
-            w.intent(B_ENTITY),
-            (B_ENTITY, vec![], 4),
-            "B's seq guard is kept"
-        );
+        assert_eq!(w.intent(B_ENTITY), (B_ENTITY, 4), "B's seq guard is kept");
         assert_eq!(w.rows_of(A_ENTITY), a_before, "A's rows are untouched");
         assert!(
             to_vec(&w.players.rows()).expect("encodes") == players_before,
@@ -653,7 +632,7 @@ mod nh {
             "the step North is applied on 10000's map"
         );
         assert_eq!(ch.acked_seq, 10, "the accepted seq is published");
-        assert_eq!(w.intent(A_ENTITY), (A_ENTITY, vec![], 10));
+        assert_eq!(w.intent(A_ENTITY), (A_ENTITY, 10));
     }
 
     // =======================================================================

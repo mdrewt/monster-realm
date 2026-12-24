@@ -472,7 +472,6 @@ fn spawn_character_from_def(def: &game_core::NpcDef, entity_id: u64) -> Characte
         action: ActionState::Idle,
         move_started_at_ms: 0,
         sprite_id: def.sprite_id,
-        move_queue: Vec::new(),
         acked_seq: 0,
         written_at_ms: 0,
         held: false,
@@ -554,7 +553,6 @@ pub(crate) fn plan_npc_sync(
                         action: ch.action,
                         move_started_at_ms: ch.move_started_at_ms,
                         sprite_id: def.sprite_id, // sprite ALWAYS takes the def
-                        move_queue: Vec::new(),
                         acked_seq: ch.acked_seq,
                         written_at_ms: 0,
                         held: false,

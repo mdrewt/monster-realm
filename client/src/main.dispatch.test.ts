@@ -65,7 +65,6 @@ import {
   wasmPkgIdentityMoveMock,
   worldRendererMock,
 } from '../test-util/mainBootHarness';
-import type { WasmMoveInput } from './convert/convert';
 import type { Connection, ConnectionOptions } from './net/connection';
 import type {
   StoreBattle,
@@ -543,7 +542,6 @@ function server(t: number): void {
       facing: 'East',
       action: 'Idle',
       moveStartedAtMs: 0n,
-      moveQueue: [] as WasmMoveInput[],
       ackedSeq: 0n,
       writtenAtMs: 0n,
       held: false,
@@ -2221,7 +2219,6 @@ function seedNpcs(t: number): void {
         facing: 'South',
         action: 'Idle',
         moveStartedAtMs: 0n,
-        moveQueue: [] as WasmMoveInput[],
         ackedSeq: 0n,
         writtenAtMs: 0n,
         held: false,
@@ -2896,7 +2893,6 @@ function placeNpc(
       facing: 'South',
       action: 'Idle',
       moveStartedAtMs: 0n,
-      moveQueue: [] as WasmMoveInput[],
       ackedSeq: 0n,
       writtenAtMs: 0n,
       held: false,
@@ -8417,7 +8413,6 @@ function tsFacePartner(t: number): void {
       facing: 'West',
       action: 'Idle',
       moveStartedAtMs: 0n,
-      moveQueue: [] as WasmMoveInput[],
       ackedSeq: 0n,
       writtenAtMs: 0n,
       held: false,
@@ -8655,7 +8650,6 @@ describe('main.ts trade sessions through the booted shell (runtime, ts-3)', {
         facing: 'West',
         action: 'Idle',
         moveStartedAtMs: 0n,
-        moveQueue: [] as WasmMoveInput[],
         ackedSeq: 0n,
         writtenAtMs: 0n,
         held: false,
@@ -9947,7 +9941,6 @@ describe('ts-6b-7: the server-time estimate and the results drain', { sequential
     facing: 'East' as const,
     action: 'Idle' as const,
     moveStartedAtMs: writtenAtMs + 400n,
-    moveQueue: [] as WasmMoveInput[],
     ackedSeq: 0n,
     writtenAtMs,
     held: false,

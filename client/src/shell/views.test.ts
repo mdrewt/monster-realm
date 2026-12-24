@@ -12,7 +12,6 @@ import {
   wasmPkgWalkingMock,
   worldRendererMock,
 } from '../../test-util/mainBootHarness';
-import type { WasmMoveInput } from '../convert/convert';
 import type { ConnectionOptions } from '../net/connection';
 import type { ViewHandles } from './views';
 
@@ -328,7 +327,6 @@ function batch(): void {
       facing: 'East',
       action: 'Idle',
       moveStartedAtMs: 0n,
-      moveQueue: [] as WasmMoveInput[],
       ackedSeq: BigInt(H.sends.length),
       writtenAtMs: 0n,
       held: false,

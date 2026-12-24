@@ -550,7 +550,6 @@ pub(crate) fn join_with_kit(
             action: ActionState::Idle,
             move_started_at_ms: free_at_ms,
             sprite_id: SPRITE_PLAYER,
-            move_queue: Vec::new(),
             acked_seq: 0,
             written_at_ms: 0,
             held: false,
@@ -627,7 +626,6 @@ pub(crate) fn join_with_kit(
 pub(crate) fn seed_intent(ch: &Character) -> MoveIntent {
     MoveIntent {
         entity_id: ch.entity_id,
-        queue: Vec::new(),
         last_input_seq: ch.acked_seq,
         lock_allowance: 0,
         pending_relocation: None,

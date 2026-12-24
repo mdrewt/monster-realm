@@ -14,7 +14,7 @@
 
 use crate::tactics::{battle_gc_sched, tactical_advance_sched, tactical_deadline_sched};
 use game_core::{
-    ActionState, Affinity, BattleState, Direction, MoveEventKind, MoveInput, MoveKind, NatureKind,
+    ActionState, Affinity, BattleState, Direction, MoveEventKind, MoveKind, NatureKind,
     NpcInteraction, StatKind, StatusKind, TilePos, TrustTier,
 };
 use spacetimedb::{ConnectionId, Identity, ReducerContext, Table};
@@ -27,8 +27,7 @@ use spacetimedb::{ConnectionId, Identity, ReducerContext, Table};
 /// private `move_intent` row in the same update that carries the position, so the
 /// two cannot be torn. Its writers are `movement_tick` and an arrival
 /// (`movement::arrive`: a warp, a relocation) and the load build's placement.
-/// Remote clients ignore it. `move_queue` is unused: no reducer writes an input to
-/// it and none reads it, and every row this module inserts holds it empty.
+/// Remote clients ignore it.
 ///
 /// `move_started_at_ms` is, for a player's character, the start of the slot of
 /// its latest move (`game_core::next_slot` or `next_held_slot`), which may lie a
@@ -47,8 +46,6 @@ pub struct Character {
     pub action: ActionState,
     pub move_started_at_ms: i64,
     pub sprite_id: u32,
-    /// Unused: inserted empty, never read.
-    pub move_queue: Vec<MoveInput>,
     #[default(0u64)]
     pub acked_seq: u64,
     /// The time (ms since the Unix epoch, the writing transaction's timestamp) of the row's
@@ -147,8 +144,7 @@ pub struct PlayerHandle {
 /// walk state. PRIVATE, so an
 /// accepted input changes no row any client subscribes to; `movement_tick`
 /// publishes it onto the `character` row. Keyed by `character.entity_id`; NPCs
-/// have no row. `queue` is unused: no reducer writes an input to it and none reads
-/// it, and every row this module inserts holds it empty.
+/// have no row.
 ///
 /// The walk state is where the character is once every accepted input is
 /// applied (`movement::apply_at_accept`): `pos`, `zone_id`, `facing`, `action`,
@@ -189,8 +185,6 @@ pub struct PlayerHandle {
 pub struct MoveIntent {
     #[primary_key]
     pub entity_id: u64,
-    /// Unused: inserted empty, never read.
-    pub queue: Vec<MoveInput>,
     pub last_input_seq: u64,
     #[default(0u8)]
     pub lock_allowance: u8,

@@ -216,13 +216,27 @@ test('decodeCharacter pins the row fields as literals [wr261204-z1b.3]', () => {
   assert.equal(r.written_at_ms, 1765000000150);
   assert.equal(r.acked_seq, 41);
   assert.equal(r.facing, 'East');
-  assert.deepEqual(r.move_queue, [
-    { tag: 'Step', dir: 'East' },
-    { tag: 'Jump' },
-    { tag: 'Face', dir: 'North' },
-  ]);
+  assert.equal('move_queue' in r, false);
   assert.deepEqual(r.encounter_hint, { left: 3, grace: 1 });
   assert.equal(decodeCharacter(rowR0()).encounter_hint, null);
+});
+
+// A decoded row holds the module's character columns, in the order they are declared.
+test('decodeCharacter returns exactly the character columns in order [wr261204-z.1]', () => {
+  assert.deepEqual(Object.keys(decodeCharacter(rowR1())), [
+    'entity_id',
+    'zone_id',
+    'tile_x',
+    'tile_y',
+    'facing',
+    'action',
+    'move_started_at_ms',
+    'sprite_id',
+    'acked_seq',
+    'written_at_ms',
+    'held',
+    'encounter_hint',
+  ]);
 });
 
 test('decodeCharacter throws on bytes left over after the row [wr261204-z1b.3]', () => {

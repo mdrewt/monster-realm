@@ -1079,7 +1079,6 @@ impl S2World<'_> {
             action: ActionState::Idle,
             move_started_at_ms: 0,
             sprite_id: 0,
-            move_queue: vec![],
             acked_seq: 0,
             written_at_ms: 0,
             held: false,
@@ -5030,7 +5029,6 @@ fn s2_walk(who: Identity, tile: (u32, i32, i32), slot_start_ms: i64) -> crate::s
     let (zone_id, x, y) = tile;
     crate::schema::MoveIntent {
         entity_id: entity_of(who),
-        queue: Vec::new(),
         last_input_seq: 4,
         lock_allowance: 0,
         pending_relocation: None,

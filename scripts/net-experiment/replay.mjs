@@ -471,7 +471,6 @@ function draw({ line, feed, values, client, zone }) {
             facing: item.row.facing,
             action: c.action,
             moveStartedAtMs: BigInt(c.slot),
-            moveQueue: [],
             ackedSeq: 0n,
             writtenAtMs: BigInt(c.written),
             held: c.held,

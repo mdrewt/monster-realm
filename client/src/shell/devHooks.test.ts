@@ -238,7 +238,6 @@ function character(entityId: bigint, tileX: number, tileY: number): StoreCharact
     facing: 'South',
     action: 'Idle',
     moveStartedAtMs: 0n,
-    moveQueue: [{ Step: 'East' }],
     ackedSeq: BIG_A,
     writtenAtMs: 0n,
     held: false,
@@ -605,7 +604,6 @@ describe('shell/devHooks: snapshot()', () => {
     expect(snap.ownAuthTile).toEqual({ x: 3, y: 4 });
     expect(snap.ownSync).toEqual({
       zoneId: 0,
-      moveQueue: [{ Step: 'East' }],
       ackedSeq: '9007199254740995',
     });
   });
@@ -853,7 +851,7 @@ describe('shell/devHooks: snapshot()', () => {
     // The own rows seed the predictor, which a sent step needs.
     m.session.adoptIdentity(ME);
     m.session.store.upsertPlayer(player(ME, OWN_EID, 'Me'));
-    m.session.store.upsertCharacter(whyRow(OWN_EID, 1, 1, { moveQueue: [], ackedSeq: 0n }), 1_000);
+    m.session.store.upsertCharacter(whyRow(OWN_EID, 1, 1, { ackedSeq: 0n }), 1_000);
     m.movement.reconcileFromStore();
     expect(m.hooks.snapshot().moveSendCount).toBe(0);
     m.hooks.snapshot().step('North');
@@ -868,7 +866,7 @@ describe('shell/devHooks: snapshot()', () => {
     // The own rows seed the predictor, which a sent step needs.
     m.session.adoptIdentity(ME);
     m.session.store.upsertPlayer(player(ME, OWN_EID, 'Me'));
-    m.session.store.upsertCharacter(whyRow(OWN_EID, 1, 1, { moveQueue: [], ackedSeq: 0n }), 1_000);
+    m.session.store.upsertCharacter(whyRow(OWN_EID, 1, 1, { ackedSeq: 0n }), 1_000);
     m.movement.reconcileFromStore();
     m.hooks.snapshot().step('North');
     await macrotask();
@@ -1769,7 +1767,7 @@ describe('shell/devHooks: snapshot().why', () => {
     const m = await fresh();
     m.session.adoptIdentity(ME);
     m.session.store.upsertPlayer(player(ME, OWN_EID, 'Me'));
-    m.session.store.upsertCharacter(whyRow(OWN_EID, 1, 1, { moveQueue: [], ackedSeq: 0n }), 1_000);
+    m.session.store.upsertCharacter(whyRow(OWN_EID, 1, 1, { ackedSeq: 0n }), 1_000);
     m.session.store.upsertCharacter(whyRow(BIG_A, 6, 6), 1_000);
     m.movement.reconcileFromStore();
     m.movement.stepWorldFrame(1_000);
@@ -2065,7 +2063,7 @@ describe('shell/devHooks: snapshot().why under the remote watcher', () => {
     const m = await fresh();
     m.session.adoptIdentity(ME);
     m.session.store.upsertPlayer(player(ME, OWN_EID, 'Me'));
-    m.session.store.upsertCharacter(whyRow(OWN_EID, 1, 1, { moveQueue: [], ackedSeq: 0n }), 1_000);
+    m.session.store.upsertCharacter(whyRow(OWN_EID, 1, 1, { ackedSeq: 0n }), 1_000);
     m.session.store.upsertCharacter(whyRow(BIG_A, 6, 6), 1_000);
     m.movement.reconcileFromStore();
     m.movement.stepWorldFrame(1_000);
