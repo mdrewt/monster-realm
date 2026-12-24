@@ -1,0 +1,507 @@
+// The host gate: the one listener a page reaches when this shell hosts a world. It listens on the
+// world's loopback port, lets through the pinned SDK's connection requests and a ping, and sends
+// the bundled host a request it wrote itself from the parts it checked. The host answers any
+// Origin and looks up the keys of whatever issuer a token names, so nothing reaches it unchecked.
+//
+// These rules are TypeScript because the gate runs only where Node does: docs/DECISIONS.md "The
+// host gate is the only door to a bundled host".
+import * as http from 'node:http';
+import type { Duplex } from 'node:stream';
+
+/** The largest token the gate reads, in bytes. */
+export const TOKEN_MAX_BYTES = 4096;
+/** The issuer a bundled host's own tokens name. */
+export const HOST_ISSUER = 'localhost';
+
+/** How long the gate waits for the host's answer before it answers 502 itself. */
+const HOST_ANSWER_MS = 10_000;
+/** The largest answer body the gate carries back from a plain request. */
+const ANSWER_MAX_BYTES = 65_536;
+/** How long a refused upgrade's socket may stay open after the refusal was written. */
+const REFUSAL_LINGER_MS = 1_000;
+
+/** A database name the gate writes into a route. */
+export const DB_NAME = /^[A-Za-z0-9_-]{1,64}$/;
+const TOKEN_SEGMENT = /^[A-Za-z0-9_-]+$/;
+const ISS_KEY = '"iss"';
+const TOKEN_TARGET = '/v1/identity/websocket-token';
+const WS_KEY = /^[A-Za-z0-9+/]{22}==$/;
+const WS_PROTOCOLS = /^[A-Za-z0-9.]+(?:, ?[A-Za-z0-9.]+)*$/;
+const WS_PROTOCOLS_MAX_CHARS = 128;
+const BOOLEAN = /^(?:true|false)$/;
+const HEX_ID = /^[0-9a-f]{1,32}$/;
+/** The values the gate lets through for each subscribe parameter but `token`. */
+const QUERY_VALUES: ReadonlyMap<string, RegExp> = new Map([
+  ['compression', /^(?:None|Gzip|Brotli)$/],
+  ['light', BOOLEAN],
+  ['confirmed', BOOLEAN],
+  ['connection_id', HEX_ID],
+  ['session_id', HEX_ID],
+]);
+
+const strictUtf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
+/** The text of a token segment, or `undefined` unless it is canonical base64url of UTF-8. */
+function segmentText(segment: string): string | undefined {
+  const bytes = Buffer.from(segment, 'base64url');
+  if (bytes.toString('base64url') !== segment) return undefined;
+  try {
+    return strictUtf8.decode(bytes);
+  } catch {
+    return undefined;
+  }
+}
+
+/** The JSON object `text` holds, or `undefined`. */
+function jsonObject(text: string): Record<string, unknown> | undefined {
+  try {
+    const value: unknown = JSON.parse(text);
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
+    return value as Record<string, unknown>;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Why the gate refuses `token` (a non-empty reason), or `undefined` when it lets it through.
+ *
+ *  The gate reads the issuer the way the strictest reader would: one spelling of each segment, no
+ *  escape that could spell `iss` another way, and no second `iss` for a parser that keeps the
+ *  first where this one keeps the last. The signature is the host's to verify. */
+export function tokenRefusal(token: string): string | undefined {
+  if (Buffer.byteLength(token) > TOKEN_MAX_BYTES) return 'the token is too long';
+  const segments = token.split('.');
+  const [header, payload] = segments;
+  if (
+    segments.length !== 3 ||
+    header === undefined ||
+    payload === undefined ||
+    !segments.every((segment) => TOKEN_SEGMENT.test(segment))
+  ) {
+    return 'the token is not three base64url segments';
+  }
+  const headerText = segmentText(header);
+  const payloadText = segmentText(payload);
+  if (headerText === undefined || payloadText === undefined) {
+    return 'a token segment is not canonical base64url of UTF-8 text';
+  }
+  const claims = jsonObject(payloadText);
+  if (jsonObject(headerText) === undefined || claims === undefined) {
+    return 'a token segment is not a JSON object';
+  }
+  if (payloadText.includes('\\')) return 'the token payload holds an escape';
+  if (payloadText.split(ISS_KEY).length !== 2) return 'the token payload names an issuer twice';
+  if (!Object.hasOwn(claims, 'iss') || claims.iss !== HOST_ISSUER) {
+    return 'the token names another issuer';
+  }
+  return undefined;
+}
+
+/** Where a host listens: a loopback address and a port. */
+export interface Endpoint {
+  readonly address: string;
+  readonly port: number;
+}
+
+export interface GateWorld {
+  /** The world's fixed loopback port: the gate's own. */
+  readonly port: number;
+  /** The game page's origin under this shell. */
+  readonly origin: string;
+  readonly db: string;
+}
+
+export interface GateRequest {
+  readonly method: string;
+  /** The request target as sent (path and query), undecoded. */
+  readonly target: string;
+  /** Whether it arrived as an HTTP upgrade. */
+  readonly upgrade: boolean;
+  /** How many bytes arrived past the request's head (an upgrade's `head`); 0 otherwise. */
+  readonly head: number;
+  /** Node's `rawHeaders`: name, value, name, value. */
+  readonly rawHeaders: readonly string[];
+}
+
+type Headers = Readonly<Record<string, string>>;
+
+export type GateAnswer =
+  | {
+      readonly kind: 'refuse';
+      readonly status: 400 | 401 | 403 | 404;
+      readonly reason: string;
+      /** Headers of the refusal: empty except on the token route once Host and Origin passed. */
+      readonly headers: Headers;
+    }
+  | { readonly kind: 'preflight'; readonly headers: Headers }
+  | {
+      readonly kind: 'forward';
+      readonly method: 'GET' | 'POST';
+      /** Written again from the parts the gate checked. */
+      readonly target: string;
+      /** Every header of the request the gate sends the host: nothing else is sent. */
+      readonly headers: Headers;
+      /** Headers the gate adds to the host's answer. */
+      readonly responseHeaders: Headers;
+    };
+
+type Refusal = Extract<GateAnswer, { kind: 'refuse' }>;
+
+const refuse = (status: Refusal['status'], reason: string, headers: Headers = {}): Refusal => ({
+  kind: 'refuse',
+  status,
+  reason,
+  headers,
+});
+
+type Route =
+  | { readonly name: 'ping' | 'preflight' | 'token' }
+  | { readonly name: 'subscribe'; readonly path: string; readonly query: string | undefined };
+
+/** The route a request names: method, target and upgrade together, nothing decoded. */
+function routeOf({ method, target, upgrade }: GateRequest, db: string): Route | undefined {
+  if (!upgrade) {
+    if (method === 'GET' && target === '/v1/ping') return { name: 'ping' };
+    if (method === 'OPTIONS' && target === TOKEN_TARGET) return { name: 'preflight' };
+    if (method === 'POST' && target === TOKEN_TARGET) return { name: 'token' };
+    return undefined;
+  }
+  const path = `/v1/database/${db}/subscribe`;
+  if (method !== 'GET') return undefined;
+  if (target === path) return { name: 'subscribe', path, query: undefined };
+  if (target.startsWith(`${path}?`)) {
+    return { name: 'subscribe', path, query: target.slice(path.length + 1) };
+  }
+  return undefined;
+}
+
+/** The subscribe query written again from its checked pairs, or why it is refused. */
+function checkedQuery(query: string): string | Refusal {
+  const seen = new Set<string>();
+  for (const pair of query.split('&')) {
+    const equals = pair.indexOf('=');
+    if (equals < 0) return refuse(400, 'a query parameter has no value');
+    const name = pair.slice(0, equals);
+    const value = pair.slice(equals + 1);
+    const allowed = QUERY_VALUES.get(name);
+    if (name !== 'token' && allowed === undefined) {
+      return refuse(400, 'a query parameter is not one the SDK sends');
+    }
+    if (seen.has(name)) return refuse(400, 'a query parameter is given twice');
+    seen.add(name);
+    if (allowed === undefined) {
+      const reason = tokenRefusal(value);
+      if (reason !== undefined) return refuse(401, reason);
+    } else if (!allowed.test(value)) {
+      return refuse(400, `the ${name} parameter has a value the SDK does not send`);
+    }
+  }
+  return query;
+}
+
+/** What the gate does with `request` for `world`. Pure. */
+export function gateAnswer(request: GateRequest, world: GateWorld): GateAnswer {
+  const route = routeOf(request, world.db);
+  if (route === undefined) return refuse(404, 'not a request the gate forwards');
+
+  const valuesOf = (name: string): string[] =>
+    request.rawHeaders.filter(
+      (_, i) => i % 2 === 1 && request.rawHeaders[i - 1]?.toLowerCase() === name,
+    );
+  const only = (name: string): string | undefined => {
+    const values = valuesOf(name);
+    return values.length === 1 ? values[0] : undefined;
+  };
+
+  if (only('host') !== `127.0.0.1:${world.port}`) return refuse(403, 'the Host is not the gate');
+  // The shell's own ping is not a page's request: it carries neither header a browser adds.
+  const ownPing =
+    route.name === 'ping' &&
+    valuesOf('origin').length === 0 &&
+    valuesOf('sec-fetch-site').length === 0;
+  if (!ownPing && only('origin') !== world.origin) {
+    return refuse(403, 'the Origin is not the game page');
+  }
+
+  // From here a refusal on the token route carries the CORS header, so the page reads its status.
+  const cors: Headers = { 'Access-Control-Allow-Origin': world.origin, Vary: 'Origin' };
+  const late: Headers = route.name === 'token' || route.name === 'preflight' ? cors : {};
+
+  const lengths = valuesOf('content-length');
+  if (
+    valuesOf('transfer-encoding').length > 0 ||
+    lengths.length > 1 ||
+    lengths.some((length) => length !== '0') ||
+    request.head > 0
+  ) {
+    return refuse(400, 'the request carries a body', late);
+  }
+
+  const authorizations = valuesOf('authorization');
+  if (route.name === 'token') {
+    const [authorization] = authorizations;
+    if (authorizations.length !== 1 || authorization?.startsWith('Bearer ') !== true) {
+      return refuse(401, 'the token exchange needs one Bearer token', late);
+    }
+    const token = authorization.slice('Bearer '.length);
+    const reason = tokenRefusal(token);
+    if (reason !== undefined) return refuse(401, reason, late);
+    return {
+      kind: 'forward',
+      method: 'POST',
+      target: TOKEN_TARGET,
+      headers: { Authorization: `Bearer ${token}`, 'Content-Length': '0' },
+      responseHeaders: cors,
+    };
+  }
+  if (authorizations.length > 0) {
+    return refuse(401, 'an Authorization header on a request that takes none', late);
+  }
+
+  if (route.name === 'ping') {
+    return { kind: 'forward', method: 'GET', target: '/v1/ping', headers: {}, responseHeaders: {} };
+  }
+  if (route.name !== 'subscribe') {
+    return {
+      kind: 'preflight',
+      headers: {
+        ...cors,
+        'Access-Control-Allow-Methods': 'POST',
+        'Access-Control-Allow-Headers': 'authorization',
+        'Access-Control-Max-Age': '600',
+      },
+    };
+  }
+
+  const query = route.query === undefined ? undefined : checkedQuery(route.query);
+  if (typeof query === 'object') return query;
+
+  const key = only('sec-websocket-key');
+  const protocols = valuesOf('sec-websocket-protocol');
+  const [protocol] = protocols;
+  if (
+    only('upgrade')?.toLowerCase() !== 'websocket' ||
+    only('sec-websocket-version') !== '13' ||
+    key === undefined ||
+    !WS_KEY.test(key) ||
+    protocols.length > 1 ||
+    (protocol !== undefined &&
+      (!WS_PROTOCOLS.test(protocol) || protocol.length > WS_PROTOCOLS_MAX_CHARS))
+  ) {
+    return refuse(400, 'not the WebSocket upgrade the SDK sends');
+  }
+  return {
+    kind: 'forward',
+    method: 'GET',
+    target: query === undefined ? route.path : `${route.path}?${query}`,
+    headers: {
+      Connection: 'Upgrade',
+      Upgrade: 'websocket',
+      'Sec-WebSocket-Version': '13',
+      'Sec-WebSocket-Key': key,
+      ...(protocol === undefined ? {} : { 'Sec-WebSocket-Protocol': protocol }),
+    },
+    responseHeaders: {},
+  };
+}
+
+export interface GateOptions extends GateWorld {
+  readonly host: Endpoint;
+}
+
+export interface Gate {
+  /** Stop listening and destroy every socket the gate holds, upgraded ones included. */
+  close(): Promise<void>;
+}
+
+const seen = (request: http.IncomingMessage, upgrade: boolean, head: number): GateRequest => ({
+  method: request.method ?? '',
+  target: request.url ?? '',
+  upgrade,
+  head,
+  rawHeaders: request.rawHeaders,
+});
+
+/** Answer an upgrade the gate does not carry with a bare status, then close its socket. */
+function refuseUpgrade(socket: Duplex, status: number): void {
+  // Reading what the client still sends lets the close arrive as an end, not a reset that could
+  // cost the client the status line.
+  socket.resume();
+  socket.end(
+    `HTTP/1.1 ${status} ${http.STATUS_CODES[status] ?? ''}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`,
+  );
+  const linger = setTimeout(() => socket.destroy(), REFUSAL_LINGER_MS);
+  socket.once('close', () => clearTimeout(linger));
+}
+
+/** Listen on `127.0.0.1:<port>` and forward to `host`. Rejects with an error whose `code` is
+ *  `'EADDRINUSE'` when the port is taken; rejects with an `Error` for a `db` outside
+ *  `^[A-Za-z0-9_-]{1,64}$`, an origin that is empty or not printable ASCII, or a port outside 1
+ *  to 65535. */
+export function startGate(options: GateOptions): Promise<Gate> {
+  const { host, port, origin, db } = options;
+  const world: GateWorld = { port, origin, db };
+  if (!DB_NAME.test(db)) return Promise.reject(new Error(`not a database name: ${db}`));
+  if (!/^[\x21-\x7e]+$/.test(origin)) return Promise.reject(new Error('not an origin'));
+  if (!Number.isInteger(port) || port < 1 || port > 65_535) {
+    return Promise.reject(new Error(`not a port: ${port}`));
+  }
+
+  // Every socket and pending request of the gate, so `close()` can end them all.
+  const held = new Set<{ destroy(): unknown }>();
+  const hold = <T extends Duplex | http.ClientRequest>(item: T): T => {
+    held.add(item);
+    item.once('close', () => held.delete(item));
+    return item;
+  };
+  const ask = (answer: Extract<GateAnswer, { kind: 'forward' }>): http.ClientRequest =>
+    hold(
+      http.request({
+        host: host.address,
+        port: host.port,
+        method: answer.method,
+        path: answer.target,
+        headers: answer.headers,
+        agent: false,
+      }),
+    );
+
+  const server = http.createServer();
+  server.on('connection', hold);
+
+  server.on('request', (request, response) => {
+    const answer = gateAnswer(seen(request, false, 0), world);
+    if (answer.kind === 'preflight') {
+      response.writeHead(204, { ...answer.headers, Connection: 'close' }).end();
+      return;
+    }
+    let answered = false;
+    const reply = (status: number, headers: Headers, body: Buffer = Buffer.alloc(0)): void => {
+      if (answered) return;
+      answered = true;
+      response
+        .writeHead(status, { ...headers, Connection: 'close', 'Content-Length': body.length })
+        .end(body);
+    };
+    if (answer.kind === 'refuse') {
+      reply(answer.status, answer.headers);
+      return;
+    }
+    const upstream = ask(answer);
+    const late = setTimeout(() => {
+      reply(502, answer.responseHeaders);
+      upstream.destroy();
+    }, HOST_ANSWER_MS);
+    upstream.on('error', () => reply(502, answer.responseHeaders));
+    upstream.on('response', (hostResponse) => {
+      const chunks: Buffer[] = [];
+      let size = 0;
+      hostResponse.on('data', (chunk: Buffer) => {
+        size += chunk.length;
+        if (size > ANSWER_MAX_BYTES) upstream.destroy();
+        else chunks.push(chunk);
+      });
+      hostResponse.on('end', () => {
+        // Of the host's headers only the content type is carried: its `Access-Control-Allow-Origin: *`
+        // would let any page read the answer.
+        const type = hostResponse.headers['content-type'];
+        reply(
+          hostResponse.statusCode ?? 502,
+          { ...(type === undefined ? {} : { 'Content-Type': type }), ...answer.responseHeaders },
+          Buffer.concat(chunks),
+        );
+      });
+      hostResponse.on('error', () => undefined);
+      hostResponse.on('close', () => reply(502, answer.responseHeaders));
+    });
+    response.on('close', () => {
+      answered = true;
+      clearTimeout(late);
+      upstream.destroy();
+    });
+    upstream.end();
+  });
+
+  server.on('upgrade', (request, socket, head) => {
+    socket.on('error', () => undefined);
+    const answer = gateAnswer(seen(request, true, head.length), world);
+    if (answer.kind !== 'forward') {
+      refuseUpgrade(socket, answer.kind === 'refuse' ? answer.status : 404);
+      return;
+    }
+    // A WebSocket client sends nothing until it has the 101. Bytes that arrive earlier are read
+    // and dropped, and the upgrade is then refused: they never reach the host.
+    let early = false;
+    const drop = (): void => {
+      early = true;
+    };
+    socket.on('data', drop);
+
+    const upstream = ask(answer);
+    let settled = false;
+    const fail = (status: number): void => {
+      if (settled) return;
+      settled = true;
+      upstream.destroy();
+      refuseUpgrade(socket, status);
+    };
+    const late = setTimeout(() => fail(502), HOST_ANSWER_MS);
+    upstream.on('error', () => fail(502));
+    upstream.on('response', (hostResponse) => fail(hostResponse.statusCode ?? 502));
+    upstream.on('upgrade', (hostResponse, hostSocket, hostHead) => {
+      hold(hostSocket);
+      hostSocket.on('error', () => undefined);
+      const accept = hostResponse.headers['sec-websocket-accept'];
+      const protocol = hostResponse.headers['sec-websocket-protocol'];
+      if (settled || early || accept === undefined) {
+        hostSocket.destroy();
+        fail(early ? 400 : 502);
+        return;
+      }
+      settled = true;
+      clearTimeout(late);
+      socket.off('data', drop);
+      socket.write(
+        [
+          'HTTP/1.1 101 Switching Protocols',
+          'Upgrade: websocket',
+          'Connection: Upgrade',
+          `Sec-WebSocket-Accept: ${accept}`,
+          ...(protocol === undefined ? [] : [`Sec-WebSocket-Protocol: ${protocol}`]),
+          '',
+          '',
+        ].join('\r\n'),
+      );
+      if (hostHead.length > 0) socket.write(hostHead);
+      hostSocket.pipe(socket);
+      socket.pipe(hostSocket);
+      hostSocket.once('close', () => socket.destroy());
+      socket.once('close', () => hostSocket.destroy());
+    });
+    socket.once('close', () => {
+      settled = true;
+      clearTimeout(late);
+      upstream.destroy();
+    });
+    upstream.end();
+  });
+
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, '127.0.0.1', () => {
+      server.off('error', reject);
+      // A failed accept must not end the shell while it holds a running host.
+      server.on('error', () => undefined);
+      let closing: Promise<void> | undefined;
+      resolve({
+        close: () => {
+          closing ??= new Promise<void>((closed) => {
+            server.close(() => closed());
+            for (const item of held) item.destroy();
+          });
+          return closing;
+        },
+      });
+    });
+  });
+}
