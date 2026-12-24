@@ -193,6 +193,9 @@ desktop-build module="": wasm desktop-install desktop-wasm
     set -euo pipefail
     module={{quote(module)}}
     target="${CARGO_TARGET_DIR:-target}"
+    # Gone before anything is built: a build that fails part way leaves no app that still carries
+    # the module of the build before it.
+    rm -rf -- desktop/electron/dist/module
     embed=()
     case "$module" in
         "") ;;

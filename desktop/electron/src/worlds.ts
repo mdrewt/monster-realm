@@ -22,7 +22,7 @@ import {
   realpathSync,
   renameSync,
   rmSync,
-  writeSync,
+  writeFileSync,
 } from 'node:fs';
 import { copyFile, lstat, mkdir, open, readdir, rename, rm } from 'node:fs/promises';
 import * as net from 'node:net';
@@ -228,7 +228,7 @@ function writeWholeSync(path: string, text: string): void {
   rmSync(scratch, { force: true });
   const fd = openSync(scratch, 'wx', 0o600);
   try {
-    writeSync(fd, text);
+    writeFileSync(fd, text);
     fsyncSync(fd);
   } finally {
     closeSync(fd);
@@ -353,7 +353,7 @@ export function writeOwnerToken(dir: string, token: string, deps: TokenDeps): vo
       if (deps.platform !== 'win32' && (fstatSync(fd).mode & 0o077) !== 0) {
         throw new Error('open to others');
       }
-      writeSync(fd, token);
+      writeFileSync(fd, token);
       fsyncSync(fd);
     } finally {
       closeSync(fd);
@@ -592,6 +592,13 @@ export function worldSteps(paths: WorldPaths, id: string, deps: PrepareDeps): Op
   const partial = `${backup}.partial`;
   let session: OwnerSession | undefined;
   let aborted = false;
+  // Read once for the whole open: the step with the host must publish the module the step before
+  // it prepared for, whatever has become of the files beside the app since.
+  let read: EmbeddedModule | undefined;
+  const embeddedOnce = (): EmbeddedModule => {
+    read ??= deps.module();
+    return read;
+  };
 
   const restore = async (state: WorldState): Promise<void> => {
     if (!isDirectory(backup)) {
@@ -635,7 +642,7 @@ export function worldSteps(paths: WorldPaths, id: string, deps: PrepareDeps): Op
     beforeHost: async () => {
       const state = stateOf(dir);
       hostWorldOf(dir);
-      const embedded = deps.module();
+      const embedded = embeddedOnce();
       if (state.upgrading !== undefined) {
         await restore(state);
         if (state.module !== embedded.sha256) {
@@ -657,7 +664,7 @@ export function worldSteps(paths: WorldPaths, id: string, deps: PrepareDeps): Op
     },
     withHost: async (host) => {
       const state = stateOf(dir);
-      const embedded = deps.module();
+      const embedded = embeddedOnce();
       if (state.module === embedded.sha256) return;
       const creating = state.module === null;
       const { db } = hostWorldOf(dir);
@@ -757,9 +764,11 @@ export async function admitPlayer(
 }
 
 /** Remove the world `id`: the copies of its data first, its directory last, so a removal cut
- *  short leaves a world the list still shows. Rejects with a `WorldRefusal`, removing nothing,
- *  unless `id` is a world id and `<worlds>/<id>` is a real directory directly under the worlds'
- *  root; a link at any of the three paths is removed, never followed. */
+ *  short leaves a world the list still shows. The whole copy is renamed to the unfinished copy's
+ *  name before any of it is removed, so a directory under the whole copy's name is always whole:
+ *  a restore never reads one a removal was cut short in. Rejects with a `WorldRefusal`, removing
+ *  nothing, unless `id` is a world id and `<worlds>/<id>` is a real directory directly under the
+ *  worlds' root; a link at any of the three paths is removed, never followed. */
 export async function removeWorld(paths: WorldPaths, id: string, files: WorldFiles): Promise<void> {
   if (typeof id !== 'string' || !WORLD_ID.test(id)) throw new WorldRefusal('no such world');
   const dir = join(paths.worlds, id);
@@ -771,7 +780,12 @@ export async function removeWorld(paths: WorldPaths, id: string, files: WorldFil
     real = false;
   }
   if (!real) throw new WorldRefusal('no such world');
-  await files.removeTree(join(paths.backups, `${id}.partial`));
-  await files.removeTree(join(paths.backups, id));
+  const backup = join(paths.backups, id);
+  const going = `${backup}.partial`;
+  await files.removeTree(going);
+  if (present(backup)) {
+    await files.rename(backup, going);
+    await files.removeTree(going);
+  }
   await files.removeTree(dir);
 }

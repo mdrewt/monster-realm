@@ -26,8 +26,11 @@ const NAME_MAX_CHARS = 40;
  * the status line says what is happening and every other action is ignored, Escape too (closing
  * the launcher ends the app, and would cut short what the shell is doing). The list is read again
  * after every call, and the focus stays on the world it was on, or on its neighbour.
+ *
+ * `busy()` of what it returns says whether a call to the shell is pending, for whatever else on
+ * the page can close the launcher.
  */
-export function mountWorldList(root: HTMLElement, deps: WorldListDeps): void {
+export function mountWorldList(root: HTMLElement, deps: WorldListDeps): { busy(): boolean } {
   const doc = root.ownerDocument;
   const heading = doc.createElement('h2');
   heading.textContent = 'Your worlds';
@@ -210,4 +213,5 @@ export function mountWorldList(root: HTMLElement, deps: WorldListDeps): void {
 
   root.replaceChildren(heading, list, nameField, create, status);
   void refresh();
+  return { busy: () => pending };
 }
