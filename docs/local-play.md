@@ -1088,6 +1088,7 @@ measurement, on either system. Each figure and finding carries one of four marks
 | A better way to carry the overlay | None found for either shell. Each ships the one route that worked in the starts made | Measured on Windows; other routes read or unmeasured |
 | The GPU under WSL | The Linux runs were made on a virtual display inside WSL and drew in software; why Mesa gave no GPU there is not established. The parts WSL needs to offer its GPU are present on this system, untried, and a run on WSL's own display may reach the GPU through a translation layer; it would still not be a Linux GPU driver's figure | The rows measured; the cause inferred; the mend unmeasured |
 | Room to improve, and native Rust | The page's main thread is under a fifth of each tree's CPU time and its script about a tenth, and its rules already are Rust. Moving the rules out of the page saves under one point of a processor at most. The Tauri app has more to gain in start-up and CPU; the Electron app in size, where no trim changes its score while the app's own files are what is counted | Read from the code; sizes inferred; gains unmeasured |
+| What an optimization pass could gain | For Tauri: start-up under a cap and perhaps some CPU, at most 5 of the rule's 135 points by the changes named, and nothing in memory. For Electron: a somewhat smaller download and installed size, and no score. A lower frame rate in the client would cut CPU under either shell and is a decision of its own | Inferred; every size unmeasured |
 | What else should weigh | Who updates the engine; Steam Linux Runtime 3 has no WebKitGTK; no shipped Tauri game on Steam was found; the bundled server narrows both the size and the memory gap | Read; two items inferred |
 
 #### Download and installed size as criteria
@@ -1290,12 +1291,12 @@ unmeasured.
   different systems are not directly comparable. On Tauri's tracker one reply says of those figures
   that they need a good handful of salt, a user reports Tauri on WebView2 at about Electron's
   memory, and another that such a comparison sets WebKit against Chromium (read: source 14; all
-  three are users' reports). - This Electron app runs three processes because the overlay needs the
-  GPU in the main process; without the switch Electron has a GPU process of its own (b0 above).
-  WebView2's GPU process holds 30 MiB (the table), which is about what a separate one would add to
-  Electron (inferred). - The app is small: one window and a main process of 223 lines
-  (`desktop/electron/src/main.ts`). What a larger Electron app holds says little about this one
-  (inferred).
+  three are users' reports).
+- This Electron app runs three processes because the overlay needs the GPU in the main process;
+  without the switch Electron has a GPU process of its own (b0 above). WebView2's GPU process holds
+  30 MiB (the table), which is about what a separate one would add to Electron (inferred).
+- The app is small: one window and a main process of 223 lines (`desktop/electron/src/main.ts`).
+  What a larger Electron app holds says little about this one (inferred).
 
 **Limits.** One machine, 60-second starts, one scene with three characters. No growth over a long
 session was measured. On Linux the figure is proportional set size, each shared page divided among
