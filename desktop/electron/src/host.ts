@@ -347,17 +347,134 @@ const textOf = (path: string): string | undefined => {
   }
 };
 
+/** What a caller does to a world while `openWorld` holds it. A step that rejects ends the opening
+ *  as a refusal with the step's own message. */
+export interface OpenSteps {
+  /** With the world's port held and no recorded earlier host of the world running; before the
+   *  world's `data/` is made or its host starts. */
+  beforeHost?(): Promise<void>;
+  /** Once the host has answered with this world's key; before the ping through the gate and
+   *  before `opened` resolves. `host` is where the host listens. */
+  withHost?(host: Endpoint): Promise<void>;
+  /** Called by `close()` while a step runs, to end what the step waits on. */
+  abort?(): void;
+}
+
+const HOST_NAME = /(?:^|[\\/])spacetimedb-standalone(?:\.exe)?$/i;
+
+/** The pid in `<dir>/data/spacetime.pid` when the process holding it is a `spacetimedb-standalone`
+ *  (by its executable's file name); else `undefined`. The host writes that file itself, so it
+ *  names a host no shell recorded. */
+export async function unrecordedHost(
+  dir: string,
+  deps: Pick<HostDeps, 'identify'>,
+): Promise<number | undefined> {
+  const text = textOf(join(dir, 'data', 'spacetime.pid'))?.trim();
+  if (text === undefined || !/^[1-9]\d{0,9}$/.test(text)) return undefined;
+  const pid = Number(text);
+  const identity = await deps.identify(pid);
+  return identity !== undefined && HOST_NAME.test(identity.executable) ? pid : undefined;
+}
+
+const unrecordedRefusal = (pid: number): WorldRefusal =>
+  new WorldRefusal(
+    `a host of this world (process ${pid}) is running and this app did not start it; end that process and try again`,
+  );
+
+const portRefusal = (port: number, error: unknown): WorldRefusal =>
+  (error as NodeJS.ErrnoException).code === 'EADDRINUSE'
+    ? new WorldRefusal(
+        `port ${port} is in use by another program, or this world is already open; close that program and open the world again`,
+      )
+    : new WorldRefusal(`port ${port} could not be opened: ${messageOf(error)}`);
+
+/** Stop the host an earlier shell left running in `dir` and remove its record; a process that is
+ *  not that host is left alone. `step` runs between two looks and may throw to end the wait. */
+async function stopRecordedHost(dir: string, deps: HostDeps, step: () => void): Promise<void> {
+  const recordPath = join(dir, 'host.json');
+  const text = textOf(recordPath);
+  if (text === undefined) return;
+  const record = parseHostRecord(text);
+  if (record !== undefined && sameProcess(await deps.identify(record.pid), record)) {
+    const gone = async (): Promise<boolean> => {
+      for (let poll = 0; poll < STOP_POLLS; poll++) {
+        step();
+        if (!sameProcess(await deps.identify(record.pid), record)) return true;
+        await deps.sleep(STOP_POLL_MS);
+      }
+      return false;
+    };
+    deps.kill(record.pid, 'SIGTERM');
+    if (!(await gone())) {
+      deps.kill(record.pid, 'SIGKILL');
+      if (!(await gone())) {
+        throw new WorldRefusal(
+          `an earlier host of this world (process ${record.pid}) is still running and could not be stopped`,
+        );
+      }
+    }
+  }
+  rmSync(recordPath, { force: true });
+}
+
+/** Take the closed world in `dir` for a change no host may run beside (its removal): hold its
+ *  port, stop the host an earlier shell recorded, then refuse beside a host nothing recorded.
+ *  Rejects with a `WorldRefusal`, the port released, when the port is held (the world is open),
+ *  the recorded host cannot be stopped or an unrecorded one runs. A directory with no readable
+ *  `world.json` has no port to hold: the other two checks still run. Resolves with the release,
+ *  which may be called more than once. */
+export async function takeWorld(
+  dir: string,
+  origin: string,
+  deps: HostDeps,
+): Promise<() => Promise<void>> {
+  let world: World | undefined;
+  try {
+    world = parseWorld(textOf(join(dir, 'world.json')) ?? '');
+  } catch {
+    // No port is known for it, so none can be held.
+  }
+  let gate: Gate | undefined;
+  if (world !== undefined) {
+    try {
+      // A gate towards an address nothing listens on: it holds the port and carries nothing.
+      const nowhere = await deps.freeEndpoint();
+      gate = await deps.startGate({ port: world.port, origin, db: world.db, host: nowhere });
+    } catch (error) {
+      throw portRefusal(world.port, error);
+    }
+  }
+  let released: Promise<void> | undefined;
+  const release = (): Promise<void> => {
+    released ??= (async () => {
+      await gate?.close().catch(() => undefined);
+    })();
+    return released;
+  };
+  try {
+    await stopRecordedHost(dir, deps, () => undefined);
+    const stray = await unrecordedHost(dir, deps);
+    if (stray !== undefined) throw unrecordedRefusal(stray);
+  } catch (error) {
+    await release();
+    throw error instanceof WorldRefusal ? error : new WorldRefusal(messageOf(error));
+  }
+  return release;
+}
+
 /** Open the world in `dir` with the host at `binary`, for a page at `origin`. Returns at once.
  *
  *  The order is the safety of it: the gate takes the world's port before anything else is
  *  touched, so a second shell on the same world stops here and leaves the first one's host and
  *  record alone; a host an earlier shell left running is stopped only when the process holding
- *  the recorded pid has the recorded executable and start time. */
+ *  the recorded pid has the recorded executable and start time. With `steps`, a host nothing
+ *  recorded refuses the opening before the first step, and the steps run inside that order. */
 export function openWorld(
   dir: string,
   binary: string,
   origin: string,
   deps: HostDeps,
+  steps?: OpenSteps,
 ): OpeningWorld {
   const recordPath = join(dir, 'host.json');
   let gate: Gate | undefined;
@@ -411,31 +528,15 @@ export function openWorld(
     if (closeAsked) throw new WorldRefusal('the world was closed while it was opening');
   };
 
-  /** Stop the host an earlier shell left running; a process that is not that host is left alone. */
-  const stopRecorded = async (): Promise<void> => {
-    const text = textOf(recordPath);
-    if (text === undefined) return;
-    const record = parseHostRecord(text);
-    if (record !== undefined && sameProcess(await deps.identify(record.pid), record)) {
-      const gone = async (): Promise<boolean> => {
-        for (let poll = 0; poll < STOP_POLLS; poll++) {
-          step();
-          if (!sameProcess(await deps.identify(record.pid), record)) return true;
-          await deps.sleep(STOP_POLL_MS);
-        }
-        return false;
-      };
-      deps.kill(record.pid, 'SIGTERM');
-      if (!(await gone())) {
-        deps.kill(record.pid, 'SIGKILL');
-        if (!(await gone())) {
-          throw new WorldRefusal(
-            `an earlier host of this world (process ${record.pid}) is still running and could not be stopped`,
-          );
-        }
-      }
+  /** Whether a caller's step is running, so a `close()` can end what it waits on. */
+  let stepping = false;
+  const inStep = async (work: Promise<void> | undefined): Promise<void> => {
+    stepping = true;
+    try {
+      await work;
+    } finally {
+      stepping = false;
     }
-    rmSync(recordPath, { force: true });
   };
 
   const run = async (): Promise<World> => {
@@ -454,16 +555,19 @@ export function openWorld(
     try {
       gate = await deps.startGate({ port: world.port, origin, db: world.db, host });
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'EADDRINUSE') {
-        throw new WorldRefusal(
-          `port ${world.port} is in use by another program, or this world is already open; close that program and open the world again`,
-        );
-      }
-      throw new WorldRefusal(`port ${world.port} could not be opened: ${messageOf(error)}`);
+      throw portRefusal(world.port, error);
     }
 
     step();
-    await stopRecorded();
+    await stopRecordedHost(dir, deps, step);
+
+    if (steps !== undefined) {
+      step();
+      const stray = await unrecordedHost(dir, deps);
+      if (stray !== undefined) throw unrecordedRefusal(stray);
+      step();
+      await inStep(steps.beforeHost?.());
+    }
 
     step();
     const configPath = join(dir, 'data', 'config.toml');
@@ -511,6 +615,12 @@ export function openWorld(
     }
     stillRunning();
 
+    if (steps?.withHost !== undefined) {
+      step();
+      await inStep(steps.withHost(host));
+      stillRunning();
+    }
+
     step();
     const through = await deps
       .get({ address: '127.0.0.1', port: world.port }, '/v1/ping')
@@ -543,6 +653,7 @@ export function openWorld(
     ended,
     close: () => {
       closeAsked = true;
+      if (stepping) steps?.abort?.();
       if (!opening) end();
       return ended;
     },
