@@ -297,8 +297,8 @@ try {
   const first = await platform.sample();
   if (first.capsApplied !== undefined) row.capsApplied = first.capsApplied;
   const memory = [first];
-  // The player's own tile as the server held it at the window's ends and at each memory reading:
-  // a walk shows as more than one.
+  // The player's own tile as the server held it at the window's ends and after each step: a
+  // walk shows as more than one.
   const ownTile = async () => {
     const at = (await whereIs()).find((character) => character.entity === ownEntity);
     return at === undefined ? 'gone' : `${at.x},${at.y}`;
@@ -312,9 +312,9 @@ try {
     if (key !== undefined) await game.keyDown(key);
     await sleep(Math.max(0, Math.min(stepMs, windowEnd - Date.now())));
     if (key !== undefined) await game.keyUp(key);
+    tiles.add(await ownTile());
     if (Date.now() >= nextMemoryAt && Date.now() < windowEnd - 2000) {
       memory.push(await platform.sample());
-      tiles.add(await ownTile());
       nextMemoryAt += 10_000;
     }
   }

@@ -55,6 +55,9 @@ export const PAGE_FACTS = `(() => {
     renderer: info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : null,
     canvases: document.querySelectorAll('canvas').length,
     canvasSize: canvas ? canvas.width + 'x' + canvas.height : null,
+    // What the game's own canvas draws through: a canvas gives back the context it already has
+    // and no context of another kind.
+    gameCanvasContext: !canvas ? null : canvas.getContext('webgl2') ? 'webgl2' : canvas.getContext('webgl') ? 'webgl' : canvas.getContext('2d') ? '2d' : null,
     devicePixelRatio,
     visibility: document.visibilityState,
     focused: document.hasFocus(),
