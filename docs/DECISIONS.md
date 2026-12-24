@@ -2821,13 +2821,13 @@ puts the copy back before any host starts and tells the player this build cannot
 The copy stays after a finished upgrade and is replaced only by a newer whole copy. The copy never
 holds the owner token, and no step asks the host to delete data.
 
-**Why.** The host keeps the module inside the data directory, so the copy of `data/` is the old
-data and the old module together and putting it back needs no old build. The shell can die at any
-step, and a host cannot say afterwards whether a publish it was cut off from changed the data; a
-mark written before the publish and cleared with the new hash, in one atomic write, is a record
-that cannot disagree with itself. A restore that copies from a kept backup can itself be cut short
-and run again. A player who meets a refused upgrade on a newer build still has the world on the
-older one.
+**Why.** The host keeps the module inside the data directory, so a copy of `data/` holds the data
+and the module that data was published with, and putting it back needs no other build of the app.
+The shell can die at any step, and a host cannot say afterwards whether a publish it was cut off
+from changed the data; a mark written before the publish and cleared with the new hash, in one
+atomic write, is a record that cannot disagree with itself. A restore that copies from a kept
+backup can itself be cut short and run again. A player who meets a refused upgrade on a newer build
+still has the world on the build they had.
 
 **Rules out.** Deciding whether to restore from anything but `state.json` (a leftover directory, the
 host's answer, the module hash the host reports); moving the copy into place instead of copying it
