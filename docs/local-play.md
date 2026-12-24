@@ -1050,8 +1050,8 @@ How far the order holds:
   bytes. Had it been a seventh figure with the download's weight, the result would turn on what
   is counted. The app's own files (11.4 MiB against 362.5): 107, 104 and 107 of 150, a tie the
   rule gives to the split design. The files with the engine the app needs (1,154 MiB with the
-  WebView2 runtime, which Windows 11 already carries): 119, 95 and 98. The part below crosses
-  both with the other readings and with lower weights.
+  WebView2 runtime, which Windows 11 already carries): 119, 95 and 98. The part below sets both
+  beside the other readings, and the first at lower weights too.
 
 The choice therefore rests on the two readings, and it is one the operator can overrule on those
 grounds without any figure here changing.
@@ -1070,7 +1070,7 @@ log's entry stands until the operator rules.
 It is analysis, made on 2026-12-24 from the recorded rows
 (`scripts/shell-compare/results/`), the code as it stands, and public sources (listed at the end of
 this part, numbered, as read on that day). Nothing was started for it: no app, build, test or
-measurement, on either system. Each statement carries one of four marks:
+measurement, on either system. Each figure and finding carries one of four marks:
 
 - _measured_: a figure of the recorded runs or of an earlier part of this section. Every Windows
   figure is of the operator's Windows host (section 7, "The two apps compared"), one machine; every
@@ -1082,26 +1082,31 @@ measurement, on either system. Each statement carries one of four marks:
 
 | Question | Answer in short | Standing |
 | --- | --- | --- |
-| Download and installed size as criteria | The download already is one, at the highest weight. Installed size as a seventh figure changes the result only when it counts the app's own files alone, and then by its weight and by the reading taken of the judged criteria: Electron stays first in 7 of those 15 cases and the split design (Tauri on Windows alone) is first in 8. Tauri on every system is first in none | Measured sizes; the rule for counting them postdates the figures |
-| Was Electron's smaller memory measured properly | Yes: one counter over every process of each app. The Tauri app's seven processes held 21 MiB more private memory than Electron's three under the cap (12 with none), and more on the three other counters kept. Memory the two engines share with other programs is in neither figure | Measured; the shared part unmeasured |
+| Download and installed size as criteria | The download already is one, at the highest weight. Installed size as a seventh figure leaves Electron first when the engine is counted with the files. Counting the app's own files, the result turns on the weight and on the reading taken of the judged criteria: of the 15 cells (three weights by five readings) Electron is first in 7 and the split design (Tauri on Windows alone) in 8. Counting a server binary in both, at weight 3, Electron is first under 2 readings and the split design under 3. Tauri on every system is first in none | Measured sizes; the server binary's row inferred; the rule for counting them postdates the figures |
+| Was Electron's smaller memory measured properly | Yes: one counter over every process of each app. The Tauri app's seven processes held 22 MiB more private memory than Electron's three under the cap (11 with none), and more on the three other counters kept. Memory the two engines share with other programs is in neither figure | Measured; the shared part unmeasured |
 | Were the other figures | Taken the same way for both. Frame time separates nothing on this machine; CPU and start-up favour Electron | Measured, one machine |
 | A better way to carry the overlay | None found for either shell. Each ships the one route that worked in the starts made | Measured on Windows; other routes read or unmeasured |
-| The GPU under WSL | The Linux runs were made on a virtual display, which has no path to a GPU. A run on WSL's own display may reach the GPU through a translation layer; it would still not be a Linux GPU driver's figure | Inferred from the recorded rows and method; the mend unmeasured |
-| Room to improve, and native Rust | The page's own code is about a fifth of the CPU time, and its rules already are Rust. Moving code out of the page saves about one point of a processor at most. The Tauri app has more to gain in start-up and CPU; the Electron app in size, where no trim changes its score | Read from the code; gains unmeasured |
-| What else should weigh | Who updates the engine; Steam's Linux runtime carries no WebKitGTK; no shipped Tauri game on Steam was found; the bundled server narrows both the size and the memory gap | Read |
+| The GPU under WSL | The Linux runs were made on a virtual display inside WSL and drew in software; why Mesa gave no GPU there is not established. The parts WSL needs to offer its GPU are on this system, and a run on WSL's own display may reach the GPU through a translation layer; it would still not be a Linux GPU driver's figure | The rows measured; the cause inferred; the mend unmeasured |
+| Room to improve, and native Rust | The page's main thread is under a fifth of each tree's CPU time and its script about a tenth, and its rules already are Rust. Moving code out of the page saves under one point of a processor at most. The Tauri app has more to gain in start-up and CPU; the Electron app in size, where no trim changes its score while the app's own files are what is counted | Read from the code; gains unmeasured |
+| What else should weigh | Who updates the engine; Steam Linux Runtime 3 has no WebKitGTK; no shipped Tauri game on Steam was found; the bundled server narrows both the size and the memory gap | Read; two items inferred |
 
 #### Download and installed size as criteria
 
 The download is already a criterion: criterion 4, at weight 3, the highest the rule gives. Electron
 scores 1 and Tauri 5 there (119.1 MiB against 2.9), 12 points apart, the most one criterion of that
 weight can put between two apps (measured). It is why the figures alone favour Tauri by two points.
-Installed size is in no criterion of the comparison; the scoring from documentation at the head of
-this section counted "Installer and memory size" once, at weight 1.
+Installed size has no criterion of its own. Criterion 4 states it beside the download, to weigh
+under criterion 12, and criterion 12, a judged one, scores whose engine the page runs on and not its
+bytes (above). The scoring from documentation at the head of this section counted "Installer and
+memory size" once, at weight 1.
 
-What follows adds installed size as a seventh figure, scored by the rule's own ratio
-(`ratioScore`, `scripts/shell-compare/score.mjs:42`) and kept outside the tie-break's sum over
-criteria 1 to 5. Counted inside that sum, every cell below names the same design. Three things it
-could count (measured sizes, `results/sizes-windows.jsonl`; the last row adds a planned file):
+What follows adds installed size as a seventh figure, scored by the rule's own ratio (`ratioScore`,
+`scripts/shell-compare/score.mjs:42`) and kept outside the tie-break's sum over criteria 1 to 5.
+Counted inside that sum, every cell below names the same design. The two size figures are one fact
+counted twice, that Electron carries its own browser: both ratios are above 30 to 1 and both score 1
+and 5. With installed size at weight 3, size would hold 6 of the rule's 30 points of weight, where
+the download holds 3 of 27. Three things installed size could count (measured sizes,
+`results/sizes-windows.jsonl`; the last row adds a planned file):
 
 | What installed size counts | Electron (MiB) | Tauri (MiB) | Electron over Tauri | Electron scores | Tauri scores |
 | --- | --- | --- | --- | --- | --- |
@@ -1112,14 +1117,15 @@ could count (measured sizes, `results/sizes-windows.jsonl`; the last row adds a 
 - _The app's own files_: what installing the game adds to a disk that already holds the engine,
   as every Windows 11 disk does (read: source 10).
 - _With the engine_: the WebView2 runtime as it stood on the measuring machine, 1,143.0 MiB in 921
-  files (measured). The runtime is shared by every WebView2 program on the machine, and its files
-  are hard links to Microsoft Edge's when the two are one version (read: source 10). Whether they
-  were on that disk was not read, so the figure may count bytes the disk holds once.
+  files (measured). The runtime is shared by every WebView2 program on the machine, and on
+  eligible systems its files are hard links to Microsoft Edge's when the two are one version (read:
+  source 10). Whether they were on that disk was not read, so the figure may count bytes the disk
+  holds once.
 - _With a server binary_: both apps are to carry the game's server so that a player can host a
-  world, and neither does yet. 127 MiB is the figure this section's first scoring gives for the
-  server binary, a Linux binary's (section 7); a Windows binary's was not measured. The row is
-  _inferred_, and it has no download counterpart, because the binary's compressed size is
-  unmeasured.
+  world, and neither does yet. 127 MiB is the figure the scoring at the head of this section gives
+  for the server binary, whichever shell carries it; it does not say which system's binary that is,
+  and no Windows binary was measured. The row is _inferred_, and it has no download counterpart,
+  because the binary's compressed size is unmeasured.
 
 The totals, each cell Electron on every system, Tauri on every system, the split design, and in
 brackets the design the rule names. The columns are the readings of the judged criteria that "How
@@ -1146,26 +1152,30 @@ scores; the choice among the rows is no figure's to make):
   design is first under each of the three harder readings of the judged criteria. At weight 1
   Electron stays first unless both harder readings are taken together. With criterion 6 at 4 for
   Tauri, Electron is first at every weight.
-- **With the server binary in both: Electron stays first as scored** (110, 104, 107). The same
-  127 MiB in each app brings the ratio from 31.86 to 3.54 and Electron's score from 1 to 2.
+- **With the server binary in both: it depends on the reading** (the row is inferred). Electron
+  stays first as scored (110, 104, 107) and with criterion 6 at 4 for Tauri, and the split design is
+  first under each of the three harder readings. The same 127 MiB in each app brings the ratio from
+  31.86 to 3.54 and Electron's score from 1 to 2.
 - **Tauri on every system is first in no cell.** It stands 3 or 5 points behind the split design
   throughout, by criterion 10 and, in two readings, criteria 11 and 12.
 
-The comparison's own rule predates its counted runs. This one does not: every row above was
-written with the figures in view, so the grid shows what each choice gives and makes none. A judge
-with no part in the measuring (a separate model session, 2026-12-24) was given the sizes and the
-public facts of this part, with no total and no design named as favoured, and scored six ways of
-counting on a rubric written before it was asked (fidelity to the player's disk, 3; resting on
+The comparison's own rule predates its counted runs. This one does not: every row above was written
+with the figures in view, so the grid shows what each choice gives and makes none. As one outside
+reading, a separate model session with no part in the measuring (2026-12-24) scored six ways of
+counting on a rubric written before it was asked: fidelity to the player's disk, 3; resting on
 measured figures, 2; proportion beside the rule's other weights, 2; meaning the same on every
-system, 1; of 40). It placed the app's own files at weight 2 first (31). The same files at weight
-3, at weight 1, and folded into criterion 4 as the mean of the two size scores tied at 29, and the
-rubric's tie-break orders them as listed. The server binary's row scored 25 and the engine's row
-last, 18: it charges the game for a runtime Windows carries and other programs share. Folding
-installed size into criterion 4 changes no total, because both size scores are 1 and 5. The judge's
-order rests on its reading of proportion, which no figure decides, and it names what would change
-it: players' free disk measured and found short would put weight 3 first, and a Tauri build that
-must carry its own engine on Linux (below) would call for a rule that counts the engine where the
-app must carry it.
+system, 1; of 40, a tie going to the higher score on the first of those, then on the second. It was
+given the sizes, the public facts of this part and the operator's comment, which expects size to
+move the verdict "slightly towards Tauri", and its scores for proportion lean on that word; it was
+given no total. Its scores are a model's judgement, kept in no file of the repository, and they
+decide nothing. It placed the app's own files at weight 2 first (31). The same files at weight 3, at
+weight 1, and folded into criterion 4 as the mean of the two size scores stood level at 29 and on
+both tie-breaks. The server binary's row scored 25 and the engine's row last, 18: it charges the
+game for a runtime Windows carries and other programs share. Folding installed size into criterion 4
+changes no total, because both size scores are 1 and 5. The session's order rests on its reading of
+proportion, which no figure decides, and it names what would change it: players' free disk measured
+and found short would put weight 3 first, and a Tauri build that must carry its own engine on Linux
+(below) would call for a rule that counts the engine where the app must carry it.
 
 What the two size figures do not show:
 
@@ -1182,7 +1192,7 @@ What the two size figures do not show:
   source 10). WebView2 is not among the redistributables Steam installs for a game, though a Steam
   install script can run an installer at first launch (read: source 4). None of this was tried.
 - _Linux under Steam._ The package list of Steam Linux Runtime 3 ("sniper"), a container Steam
-  runs Linux games in, has 663 packages and none of WebKitGTK or JavaScriptCore; it lists GTK 3
+  runs Linux games in, has 662 packages and none of WebKitGTK or JavaScriptCore; it lists GTK 3
   (read: source 6; Steam's older runtimes were not read). The Tauri app's `.deb` depends on
   `libwebkit2gtk-4.1-0` (above). So a Tauri Linux build started in that container would not find
   its engine unless the game carried it (inferred; no start was made there). On this system the
@@ -1192,9 +1202,9 @@ What the two size figures do not show:
 #### How the memory figures were counted
 
 **The counter.** On Windows the kit starts the app suspended inside a job object and lets it run
-(`scripts/shell-compare/win/helper.ps1:105-121`); the job's limit flags (`helper.ps1:110-113`) let
-no process leave it, so every process the app starts is in it (read). A reading lists the job's
-processes and takes each one's `PrivateWorkingSetSize` from `GetProcessMemoryInfo`
+(`scripts/shell-compare/win/helper.ps1:106-123`); the job's limit flags (`helper.ps1:110-113`) grant
+no leave to break away, so every process the app starts stays in it (read). A reading lists the
+job's processes and takes each one's `PrivateWorkingSetSize` from `GetProcessMemoryInfo`
 (`helper.ps1:160-167`, `:304-317`) and sums them (`helper.ps1:332`). A start's figure is the median
 of seven readings ten seconds apart (`measure.mjs:299-336`), and a cell is the median of five
 starts. The same code reads both apps. Private working set is the memory a process holds in physical
@@ -1228,24 +1238,30 @@ scored figure, which is the median of seven readings of the whole tree:
   utility process.
 - **Tauri's figure counts seven**: the app's own Rust process and the six processes WebView2
   starts for it, a browser process, a GPU process, one renderer, two utility processes and a crash
-  handler. All six are children of the app, inside the job, in every counted start.
+  handler. All six are inside the job in every counted start.
 - **WebView2's shared runtime.** What WebView2 shares between programs is its files on disk. Its
   processes belong to one browser process tied to one user data folder (read: source 9), and the
   app gives its windows a folder of its own (`desktop/tauri/src-tauri/src/main.rs:247`), so the
   group is this app's alone and is the six counted.
-- **Counted alike: yes.** One counter, one rule for which processes belong, every process read in
-  every row (`memoryUnread` is 0 in all 37 Windows rows), and in both apps the launcher's window is
-  closed once the game page has loaded (`desktop/electron/src/main.ts:126-127`, `main.rs:283-285`),
-  so each last reading holds one renderer.
+- **Counted alike: yes.** One counter and one rule for which processes belong. No listed process
+  went unread (`memoryUnread` is 0 in each of the 37 rows of `results/windows.jsonl`); a process
+  that ended between a listing and its reading would be missed, and every counted start's last
+  reading holds the same three and seven. In both apps the launcher's window is closed once the game
+  page has loaded (`desktop/electron/src/main.ts:126-127`, `main.rs:283-285`), so each last reading
+  holds one renderer.
 
-Under the cap, the three Tauri processes that do what Electron's one process does (the app, the
-browser, the GPU) hold about 93 MiB against Electron's 69; the renderers are within a few MiB of
-each other under the cap, and Electron's is the larger under both profiles; Tauri's second utility
-process and its crash handler add about 5 MiB. So the difference is the price of more processes,
-each with its own overhead, not of the page (inferred from the table). The Tauri app's own process,
-32 MiB, also holds Steam's client library and the Direct3D device of its overlay surface
-(`desktop/tauri/src-tauri/src/overlay.rs:124-128`, `:481`); how much of the 32 MiB they are is
-unmeasured.
+Under both profiles the three Tauri processes that do what Electron's one process does (the app, the
+browser, the GPU) hold 93 to 94 MiB against Electron's 69 to 71, and Tauri's second utility process
+and its crash handler add about 5 MiB. Electron's renderer is the larger under both: by 18 MiB with
+no cap (62.3 against 44.1) and by 3 under the cap (44.8 against 41.6), where one capped start read
+59.1. So what Tauri holds more is the price of more processes, each with its own overhead, and not
+of the page, which costs Electron more (inferred from the table). With no cap the two nearly cancel:
+the scored figures are 143 and 155 MiB, within a tenth of each other, which the rule would score 5
+for both. Criterion 3 reads the capped figures, 130 against 151, and it is there that Electron
+scores 5 and Tauri 4 (measured). Why Electron's renderer holds less under the cap is unmeasured. The
+Tauri app's own process, 32 MiB, also holds Steam's client library and the Direct3D device of its
+overlay surface (`desktop/tauri/src-tauri/src/overlay.rs:124-128`, `:481`); how much of the 32 MiB
+they are is unmeasured.
 
 **What neither figure counts.**
 
@@ -1266,17 +1282,18 @@ unmeasured.
 **Why Electron is not the larger here**, where the usual criticism says it should be:
 
 - On Windows both are Chromium. The Electron page ran on Chrome 156 and the Tauri page on Edge
-  WebView2 159 (measured), which is Chromium in more processes. Tauri's own benchmark reads one
-  process's peak memory with `time -v` on continuous-integration runners and says results from
-  different systems are not comparable. On Tauri's tracker a maintainer says of those figures that
-  they need a good handful of salt, a user reports Tauri on WebView2 at about Electron's memory, and
-  another that such a comparison sets WebKit against Chromium (read: source 14; the last two are
-  users' reports).
+  WebView2 159 (measured), which is Chromium in more processes. Tauri's own benchmark reads peak
+  memory with `time -v` on GitHub's hosted runners, a tool that reports the largest process's peak
+  and not a tree's sum (inferred from the tool), and it warns of its timings that results from
+  different systems are not comparable. On Tauri's tracker one reply says of those figures that they
+  need a good handful of salt, a user reports Tauri on WebView2 at about Electron's memory, and
+  another that such a comparison sets WebKit against Chromium (read: source 14; all three are users'
+  reports).
 - This Electron app runs three processes because the overlay needs the GPU in the main process;
   without the switch Electron has a GPU process of its own (b0 above). WebView2's GPU process
   holds 30 MiB (the table), which is about what a separate one would add to Electron (inferred).
-- The app is small: a 2.6 MB bundle, one window, a main process of a few hundred lines. What a
-  larger Electron app holds says little about this one (inferred).
+- The app is small: one window and a main process of 223 lines (`desktop/electron/src/main.ts`).
+  What a larger Electron app holds says little about this one (inferred).
 
 **Limits.** One machine, 60-second starts, one scene with three characters. No growth over a long
 session was measured. On Linux the figure is proportional set size, each shared page divided among
@@ -1286,7 +1303,7 @@ processes 38 and a utility process 30; the Tauri app's process holds about 100, 
 process 325 and its network process 24 (measured: `results/linux.jsonl`, last readings). WebKit's
 web process is where the software drawing of WebGL happens, so those say nothing of a Linux machine
 with a GPU. And once either app starts the bundled server, the server holds 156 to 192 MiB at the
-end of a window (section 4, measured on Linux, resident memory): a 21 MiB difference between the
+end of a window (section 4, measured on Linux, resident memory): a 22 MiB difference between the
 shells is then a small part of what the game holds (inferred: two systems and two counters).
 
 #### Whether the other figures were taken properly
@@ -1308,6 +1325,11 @@ shells is then a small part of what the game holds (inferred: two systems and tw
   processors with one processor's time, is what stretches the Tauri app's second window (inferred).
 - _The profile_ withholds this machine's processors and memory and does not slow them (above). The
   order of the two apps on a slower processor is unmeasured.
+- _Size_ is the bytes of every plain file under each app's directory, and those files read in name
+  order as one zstd level 19 stream (`scripts/shell-compare/sizes.mjs:14`, `:24`), the same for both
+  apps (measured). The Electron tree is Electron's whole distribution with nothing trimmed
+  (`package-electron.mjs:52-54`), so its two figures are those of an app no one has slimmed; "What
+  an optimization pass could gain" sizes the trim. Neither figure is what Steam delivers (above).
 
 The figures are sound for what they are: one machine, both apps read by one kit. They support
 "Electron is a little lighter and starts sooner on this machine under the cap". They do not support
@@ -1315,10 +1337,13 @@ a statement about a weaker machine.
 
 #### The Steam overlay under each shell
 
-Steam's overlay hooks the graphics device of the process that initialised Steam, which must happen
-before that device is made; it supports Direct3D 7 to 12, OpenGL, Metal and Vulkan and is not
-active in a game drawn in software (read: source 1). A web page is drawn by a browser's GPU code,
-so each shell has to put that code, or a surface of its own, in the process Steam is in.
+Steam's overlay hooks into a game started from Steam, and Steam must be initialised before the game
+makes its Direct3D or OpenGL device; it supports Direct3D 7 to 12, OpenGL, Metal and Vulkan and is
+not active in a game drawn in software (read: source 1). A web page is drawn by a browser's GPU
+code. In the starts above the overlay opened, took input and closed only where that code, or a
+surface of the app's own, was in the process that had initialised Steam and owns the window
+(measured: e01 against e02, e09 and e12; f01 to f10 against t01 to t16). With the code in another
+process that held Steam's module it worked in part (e16 to e18).
 
 **Electron.**
 
@@ -1332,11 +1357,11 @@ so each shell has to put that code, or a surface of its own, in the process Stea
   (measured).
 - _`--disable-gpu-sandbox` in place of `--in-process-gpu`_: partial. The overlay opens through the
   API and not on Shift+Tab, and a click does not close it (measured, e16 to e18).
-- _Offscreen rendering_: Electron can hand each frame of a page to the main process as a shared GPU
-  texture, which a native module could present on a swap chain of its own. The option is marked
-  experimental (read: source 17). No project using it for the Steam overlay was found, and it adds
-  a native module, the forwarding of every key and click to the page, and a copy of each frame
-  (unmeasured).
+- _Offscreen rendering_: Electron can deliver each frame of a page as a shared GPU texture, for
+  which it says a native module is needed and which it marks experimental (read: source 17). Such a
+  module could present the texture on a swap chain of its own (inferred). No project using it for
+  the Steam overlay was found, and it adds the native module, the forwarding of every key and click
+  to the page, and a hand-over of each frame (unmeasured).
 - _The binding's invalidation_: the call also redraws, 60 times a second, each window that is not
   painting (above). The two switches without the call gave the same overlay (e10), as did the call
   with the redraw off (e03), one start each of the probe's shell. The app could pass `true`.
@@ -1360,12 +1385,13 @@ so each shell has to put that code, or a surface of its own, in the process Stea
   (`overlay.rs:348-366`, `:566`), and a keyboard hand-over the app must get right, which took four
   builds (section 7). What the surface costs apart from the app is unmeasured.
 
-**Either shell, off Windows.** Unmeasured. On Linux, Valve's documentation has a game preload the
-overlay's library (read: source 1). Reports on the Electron binding's tracker have the overlay
-failing on Linux and macOS, or drawing while clicks pass to the app under it (read: source 19;
-users' reports). Nothing was found on the overlay over WebKitGTK. In the Steam Deck's Gaming Mode
-the compositor draws Steam's own windows over the game, so Steam's menus there may not depend on
-the injected overlay at all (inferred from the compositor's source, source 7; unmeasured).
+**Either shell, off Windows.** Unmeasured. On Linux, Valve's documentation gives preloading the
+overlay's library as the way to get the overlay in a game started outside Steam (read: source 1).
+Reports on the Electron binding's tracker have the overlay failing on Linux and macOS, or drawing
+while clicks pass to the app under it (read: source 19; users' reports). Nothing was found on the
+overlay over WebKitGTK. In the Steam Deck's Gaming Mode the compositor's source treats Steam's own
+windows apart and stacks overlay windows above the game's (read: source 7, of which a part was
+read), so Steam's menus there may not depend on the injected overlay at all (inferred; unmeasured).
 
 **What needs the overlay.** A purchase made in the game opens its approval dialog in the overlay,
 and a purchase made on the web does without it (read: source 3). The other features were not found
@@ -1384,29 +1410,36 @@ disabled_software`; the game's canvas is a 2D one. The Tauri rows read a WebGL 2
 renderer WebKit masks, at 2.5 processors for 60 frames a second (measured:
 `results/linux.jsonl`).
 
-**The cause.** The kit's Linux starts ran on a virtual X display (`xvfb-run`; section 7, and
-`scripts/shell-compare/README.md:74`). Xvfb emulates a framebuffer in memory for machines with no
-display hardware (read: source 22). It has no path to a GPU, so OpenGL on it is Mesa's software
-rasterizer, which is the device the Electron row names (inferred from those three facts; that the
-Tauri app's WebGL ran on the same rasterizer follows from its CPU figure and is not shown by its
-row, whose renderer is masked). The Windows app ran on the real desktop, where Chromium reaches the
-RTX 5080 through Direct3D 11. The difference is the display the measurement used. It is not
-something either app does.
+**The cause.** The kit's Linux starts ran on a virtual X display (`xvfb-run`; section 7). Xvfb
+emulates a framebuffer in memory for machines with no display hardware (read: source 22). The
+Windows app ran on the real desktop, where Chromium reaches the RTX 5080 through Direct3D 11
+(measured). So the two systems' runs differ in the display they were made on, and on the virtual one
+Mesa gave its software rasterizer, the device the Electron row names (measured). Why it gave no
+other is inferred and not established: under WSL the GPU is reached through Mesa's `d3d12` driver
+and `/dev/dxg`, not through an X server's own driver, and no row records whether that driver was
+tried on the virtual display and refused, or was not tried. That the Tauri app's WebGL ran on the
+same rasterizer follows from its CPU figure and is not shown by its row, whose renderer is masked.
+Nothing recorded points at either app. The one thing of an app's own that is untested is the
+Electron app's Linux switches on a display that has a GPU (below).
 
 **What WSL offers.** WSL2 passes the host's GPU to Linux through a paravirtual device, `/dev/dxg`.
 Mesa's `d3d12` driver gives OpenGL on top of it, and WSL's own display server (WSLg) shows the
 windows (read: source 21). On WSLg's display a program's OpenGL renderer reads `D3D12 (<the
 adapter's name>)`. On a machine with two adapters Mesa takes the integrated one unless
-`MESA_D3D12_DEFAULT_ADAPTER_NAME` names the other (read: source 21); this machine has two.
+`MESA_D3D12_DEFAULT_ADAPTER_NAME` names the other (read: source 21); this machine has two. The parts
+are on this system: `/dev/dxg`, WSL's Direct3D 12 libraries under `/usr/lib/wsl/lib`, and Mesa
+25.2.8, whose library holds the `d3d12` driver (read from the file system on 2026-12-24; nothing was
+started).
 
 **Whether it can be mended.** In part, and nothing of it was tried:
 
 - A start on WSLg's display with `MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA` would offer both apps
   OpenGL on the RTX 5080 (inferred).
-- Whether each engine then takes it is unmeasured. Users report Chromium falling back to the
-  software rasterizer there (read: source 21; users' reports). The Electron app starts with
-  `--ozone-platform=x11` and `--in-process-gpu` on Linux (`switches.ts:12-13`), a combination with
-  no report found for or against. Nothing was found on WebKitGTK's WebGL under WSLg.
+- Whether each engine then takes it is unmeasured. Users report Mesa falling back to its software
+  rasterizer on WSLg, and Chrome failing there unless its GPU acceleration is off (read: source 21;
+  users' reports). The Electron app starts with `--ozone-platform=x11` and `--in-process-gpu` on
+  Linux (`switches.ts:12-13`), a combination with no report found for or against. Nothing was found
+  on WebKitGTK's WebGL under WSLg.
 - Vulkan is a separate driver (`dzn`) that the system's Mesa may not carry (read: source 21;
   users' reports).
 - What it would measure is OpenGL translated to Direct3D 12 across the virtual machine's boundary,
@@ -1417,10 +1450,13 @@ adapter's name>)`. On a machine with two adapters Mesa takes the integrated one 
 
 #### Room to improve, read from the code
 
-**Where the time goes** (measured, under the cap, at 144 frames a second). Electron's tree takes
-22.1% of a processor, of which the game page's main thread is 4.1% and its script 2.3%. Tauri's
-takes 25.2%, 4.2% and 2.2%. About four fifths of each app's CPU time is the browser engine
-compositing and presenting 144 frames a second, in processes neither app's code runs in.
+**Where the time goes** (under the cap, at 144 frames a second). Electron's tree takes 22.1% of a
+processor, of which the game page's main thread is 4.1% and its script 2.3%. Tauri's takes 25.2%,
+4.2% and 2.2% (measured). So the page's main thread is under a fifth of each tree's CPU time and its
+script about a tenth. The rest is in the tree's other threads and processes. The kit kept their sum
+alone, so how it splits between the engine's compositing and presenting and each app's own code is
+unmeasured; that most of it is the engine drawing 144 frames a second is inferred from how little
+each app's own code does, next.
 
 **What each shell's own code does while the game runs** (read).
 
@@ -1436,9 +1472,10 @@ compositing and presenting 144 frames a second, in processes neither app's code 
 - The game's rules are Rust already, compiled to WebAssembly and called inside the page. The page
   also holds PixiJS, which issues the WebGL calls, and the server connection.
 - Native Rust under Tauri runs in the app's process, not the page's. A call from the page is a
-  message serialized as JSON and answered through a promise (read: source 16), so it cannot be made
-  and answered inside a frame. A maintainer says the call has a delay the system webviews do not
-  let Tauri remove (read: source 16).
+  message, JSON unless the app sends raw bytes, answered through a promise (read: source 16). So the
+  answer never arrives within the call; whether it arrives within a frame, 6.9 ms here, is
+  unmeasured. A Tauri maintainer writes that the call carries a delay which, with the system's
+  webviews, they believe cannot be improved much further (read: source 16).
 - The most there is to gain is the page's script time, 2.2% of a processor. A 2019 study measured
   WebAssembly running 45% to 55% slower than native code (read: source 23), which is native code
   taking about a third less time. So moving every rule out of the page would save under one point
@@ -1447,13 +1484,13 @@ compositing and presenting 144 frames a second, in processes neither app's code 
   renderer in place of the client's, not a port: the decision log's ground for a shell is that it
   hosts the unchanged client. `wry` has an example of a native surface with a webview as a child
   window, and that example refuses Wayland (read: source 15).
-- Electron has the same boundary. A native module loads in the main process or a utility process,
-  never in a sandboxed renderer (read: source 17). Neither shell lets native code into the page's
-  frame.
+- Electron has the same boundary. It lists native modules in the renderer as incompatible with its
+  sandbox, and shows them loaded in the main process (read: source 17). Neither shell lets native
+  code into the page's frame.
 
-So native Rust is not where either app's headroom is.
+So native Rust is not where either app's headroom is (inferred from the five points above).
 
-**Which app has more room.**
+**Which app has more room** (inferred from the code read above).
 
 - _In what runs_: Tauri. It has work of its own every frame that could stop, and a second window
   whose making is on the path to the first frame. Electron has neither.
@@ -1470,21 +1507,21 @@ Every size below is an estimate with its ground stated; none is a measurement.
 
 | Change | Where | Direction | Rough size | Ground |
 | --- | --- | --- | --- | --- |
-| Present the overlay surface only while the overlay is open or Steam asks for a frame | `overlay.rs:348-366`, `:566` | CPU and GPU work down | At most the app's own share of the 3.1 points by which its tree exceeds Electron's; that share is unmeasured | Read: Steam has a call for apps that draw on demand, `BOverlayNeedsPresent` (source 2). The `steamworks` crate 0.13.1 wraps `IsOverlayEnabled` (`utils.rs:146`) and not that call; `steamworks-sys` exports it. Whether Steam keeps its overlay attached to a surface that stops presenting is unmeasured |
+| Present the overlay surface only while the overlay is open or Steam asks for a frame | `overlay.rs:348-366`, `:566` | CPU and GPU work down | The surface thread's own CPU, which is unmeasured; the two trees are 3.0 points apart | Read: Steam has a call for apps that draw on demand, `BOverlayNeedsPresent` (source 2). The `steamworks` crate 0.13.1 wraps `IsOverlayEnabled` (its `src/utils.rs:146`) and not that call; `steamworks-sys` exports it. Whether Steam keeps its overlay attached to a surface that stops presenting is unmeasured |
 | Have the game's window made before Enter, or show the game in the launcher's window | `main.rs:270-292` | Start to first frame down under a CPU cap | Up to about 300 ms of the 1,092: the 314 ms by which its game page paints later than Electron's under the cap. With no cap that gap is 31 ms | Measured gap, inferred cause. Microsoft names process start as WebView2's cold-start cost (source 11). Each world's policy is fixed for its window's life, which a reused window must keep |
 | Size settings in the release profile | `desktop/tauri/src-tauri/Cargo.toml:65-66` sets `overflow-checks` alone | Files and download down | A few MiB of 11.4 at most; no score moves, both sizes score 5 | Read: Tauri's size guide lists `codegen-units = 1`, `lto`, `opt-level = "s"`, `panic = "abort"`, `strip` (source 16). `panic = "abort"` ends the app where a thread's panic is survived today |
-| Fewer WebView2 processes | None | None | None | Read: the process model is Chromium's, and Microsoft tells production apps not to pass browser flags (sources 9, 12) |
-| WebKitGTK's drawing path on Linux | The app sets none | Unknown | Unknown | Read: Tauri's own guide says WebGL can land on a slow path there while the rest of the app looks fine (source 16). Unmeasured without a GPU |
+| Fewer WebView2 processes | None | None | None | Read: the process model is Microsoft Edge's, and Microsoft tells production apps not to pass browser flags (sources 9, 12) |
+| WebKitGTK's drawing path on Linux | The app sets none | Unknown | Unknown | Read: Tauri's own guide says a WebGL 2 context is made there even when a software rasterizer or a slow presentation path backs it, and that WebKitGTK masks the renderer's name (source 16). Unmeasured without a GPU |
 
 **The Electron app.**
 
 | Change | Where | Direction | Rough size | Ground |
 | --- | --- | --- | --- | --- |
-| Trim the distribution: locale files for languages the game lacks, the licence text, the software Vulkan files | `package-electron.mjs:52-54` copies all of `electron/dist` and removes the sample app alone | Installed size and download down | Tens of MiB of 362.5; unmeasured | One public report of an older build puts the locale files at 33 MB and the licence file at 8.6 MB of 241 MB, a sixth of that build (read: source 25; a user's report). No published floor was found. Each removal has a behaviour to check |
-| Pack the app's files into an archive | `package-electron.mjs:13-14` | Start down a little, size unchanged | Small; start is 426 ms with no cap already | Read: Electron says an archive speeds reading files on Windows and does not compress them (source 17). The main process reads its wasm file and loads its native module from disk, which an archive must leave outside |
+| Trim the distribution: locale files for languages the game lacks, the software Vulkan files | `package-electron.mjs:52-54` copies all of `electron/dist` and removes the sample app alone | Installed size and download down | Tens of MiB of 362.5; unmeasured | One public report puts the locale files at 33 MB of a 241 MB build, about a seventh (read: source 25; a user's report, its Electron version not given). The licence file, 8.6 MB there, is not counted as removable: it holds the notices of the bundled components. No published floor was found. Each removal has a behaviour to check |
+| Pack the app's files into an archive | `package-electron.mjs:13-14` | Start down a little | Small; start is 426 ms with no cap already. No saving in size is stated | Read: Electron says an archive improves the reading of files and eases long paths on Windows (source 17). The main process reads its wasm file and loads its native module from disk, which an archive must leave outside |
 | Clear the application menu before the app is ready | `main.ts:197` clears it after | Start down | Small; Electron gives no figure | Read: Electron's performance guide (source 17) |
-| Pass `true` to the binding's overlay call | `steam.ts:25` | CPU down while a page is not painting | Likely nothing during play | Measured in the probe (e03, e10: one start each); the gain unmeasured |
-| A separate GPU process | None | None | None | Measured: the overlay needs the GPU in the main process (e02, e09, e12) |
+| Pass `true` to the binding's overlay call | `steam.ts:25`, and the interface at `steam.ts:7` | CPU down while a page is not painting | Likely nothing during play | Measured in the probe (e03, e10: one start each); the gain unmeasured |
+| A separate GPU process | None | None | None | Measured: the overlay needs the GPU in the main process (e02, e09, e12; e16 to e18 in part) |
 
 **Both apps, in the client.** The client draws once for every animation frame
 (`client/src/main.ts:1263`, `client/src/render/world.ts:43-45`), so on a 144 Hz display it draws
@@ -1496,11 +1533,16 @@ display the same cost a frame would read about 9% of a processor for Electron an
 if the cost of a frame does not change with the rate (inferred, unmeasured). This is a change to
 what a player sees, the same under either shell, and a decision of its own.
 
-**What a pass could move in the score.** The most a Tauri pass can earn under the rule is a 5 on
-CPU, memory and start (criteria 2, 3 and 5): 10 points. That is the rule's ceiling for Tauri and
-not what a pass is expected to reach: memory has no change named above that would close its 21
-MiB. Scores are relative, so a Tauri figure better than Electron's would lower Electron's score
-too, which the table leaves out.
+**What a pass could move in the score.** Tauri scores 4 on CPU, 4 on memory and 3 on start (criteria
+2, 3 and 5, at weights 3, 3 and 2), so the most a Tauri pass can earn under the rule is a 5 on each:
+10 points. A 5 is a figure within a tenth of Electron's: CPU at or below 24.4% of a processor, 0.8
+points less than measured; memory at or below 142.5 MiB, 8.6 less; start at or below 657 ms, 434
+less, and a 4 on start is 897 ms, 195 less (the rule's arithmetic on measured figures). That ceiling
+is not what a pass is expected to reach. No change named above takes memory down. The start-up
+change, at up to about 300 ms, would reach a 4 and not a 5: 2 points. Stopping the surface's
+presents earns the 3 points of CPU if it saves 0.8 points of a processor, which is unmeasured. So
+the changes named are worth 2 to 5 of the 10 points (inferred). Scores are relative, so a Tauri
+figure better than Electron's would lower Electron's score too, which the table leaves out.
 
 | The Tauri app | Judged criteria | Installed size not a criterion | The app's own files, weight 2 | The app's own files, weight 3 |
 | --- | --- | --- | --- | --- |
@@ -1508,6 +1550,10 @@ too, which the table leaves out.
 | As measured | Both harder readings together | 98, 91, 96 (E) | 100, 101, 106 (S) | 101, 106, 111 (S) |
 | Within a tenth of Electron on CPU, memory and start (criteria 2, 3 and 5 at 5) | As scored | 104, 99, 102 (E) | 106, 109, 112 (S) | 107, 114, 117 (S) |
 | Within a tenth of Electron on CPU, memory and start (criteria 2, 3 and 5 at 5) | Both harder readings together | 98, 101, 106 (S) | 100, 111, 116 (S) | 101, 116, 121 (S) |
+
+With both harder readings taken together, a Tauri app at that ceiling puts the split design first
+with installed size not counted at all (98, 101, 106); as scored, Electron stays first without it
+(104, 99, 102).
 
 No trim of the Electron app moves a size score while the app's own files are what is counted
 (Tauri's figures are measured; the thresholds are the rule's arithmetic):
@@ -1520,12 +1566,15 @@ No trim of the Electron app moves a size score while the app's own files are wha
 
 A download of 11.55 MiB or an installed size of 45.51 MiB is out of reach of an app that carries
 Chromium. With a server binary in both, Electron scores 2 as it stands and would score 3 with the
-two together at 276.75 MiB, which is the app's own files at 149.75 MiB.
+two together at 276.75 MiB, which is the app's own files at 149.75 MiB: 213 MiB less than they are,
+where the trim above is sized in tens (inferred).
 
-**In sum.** A Tauri pass has the larger effect on what was measured: start-up under a cap, and
-some CPU. It cannot reach Electron's figures on memory. An Electron pass makes the download and the
-installed size somewhat smaller and changes nothing the rule scores. Neither pass touches what
-decided the comparison, the two readings.
+**In sum** (inferred). A Tauri pass has the larger effect on what was measured: start-up under a
+cap, and perhaps some CPU, 2 to 5 points of the rule's 135. Nothing named brings its memory to
+Electron's. An Electron pass makes the download and the installed size somewhat smaller and changes
+nothing the rule scores. Neither pass changes the two readings of the judged criteria, on which the
+comparison's choice rests; a Tauri pass at its ceiling would change the order under the harder of
+them.
 
 #### What else should weigh
 
@@ -1538,25 +1587,27 @@ recorded: this part scores none again.
   and the game ships nothing (source 10). The same fact is a risk: the engine changes under a
   build no one has tested on it, and Microsoft's advice is to test against its preview channels
   (source 10). The comparison scored the second half; the first half is in no criterion.
-- **Steam's Linux runtime has no WebKitGTK** (criteria 10 and 11; above). A Tauri build for Linux
+- **Steam Linux Runtime 3 has no WebKitGTK** (criteria 10 and 11; above). A Tauri build for Linux
   under Steam, and for the Steam Deck, would carry its engine or run outside the container
-  (inferred). Valve tests a game's Linux build for the Deck first and its Windows build under
-  Proton otherwise (source 5), and the reports found of WebView2 under Proton are of failures
-  (users' reports). The split design keeps Electron on Linux and avoids both.
-- **No shipped precedent** (criterion 11). No game on Steam built with Tauri was found in the
-  search made, which does not show there is none. The Electron binding's tracker holds reports from
-  games shipped with it (source 19; users' reports). The surface the Tauri app keeps for the
-  overlay is the route a community plugin takes too (source 20), so it is not this project's alone.
+  (inferred). Valve tests a game's Linux build for the Deck first and its Windows build under Proton
+  otherwise (source 5); whether WebView2 runs under Proton was not read. The split design keeps
+  Electron on Linux and avoids both.
+- **No shipped precedent** (criterion 11). No game on Steam built with Tauri was found in the search
+  made, which does not show there is none. The Electron binding's tracker holds reports from
+  developers using it with the overlay, on Windows and off it (source 19; users' reports). The
+  surface the Tauri app keeps for the overlay is the route a community plugin takes too (source 20),
+  so it is not this project's alone.
 - **WebKit's game features** (criterion 10). The Gamepad API did not work in WebKitGTK or in
   WKWebView by two bug reports, both closed as fixed in 2024 (source 24), so on Linux and macOS a
   controller in the page depends on the system's WebKit version. Tauri's guide warns of slow WebGL
   paths on Linux (source 16). Neither was measured.
-- **The GPU's code and the sandbox.** Electron as shipped runs the GPU's code in its unsandboxed
-  main process; the Tauri app's page is drawn by a sandboxed GPU process (measured above). It is
-  in no criterion.
+- **The GPU's code and the sandbox.** Electron as shipped runs the GPU's code in its main process
+  (read: source 18), which is not sandboxed and holds Node. The Tauri app's page is drawn in a GPU
+  process apart from the app's own (measured: the table of processes); whether that process is
+  sandboxed was not read. It is in no criterion.
 - **The bundled server narrows both gaps** (inferred). With 127 MiB of server in each app the
   installed sizes stand at 3.5 to 1, not 32 to 1, and with the server's memory beside either shell
-  a 21 MiB difference is a small part of the whole.
+  a 22 MiB difference is a small part of the whole.
 - **What the rule cannot see.** A ratio rule scores 119 MiB against 2.9 the same as 12 against 2.9.
   What a download of 119 MiB or a disk use of 363 MiB costs a player, in time or in space, is not
   in the comparison, and neither is any player's connection or disk (unmeasured).
@@ -1574,6 +1625,7 @@ None of these was made; each is the operator's to authorize.
 | The trimmed Electron tree's size | `sizes.mjs` over a tree with the removable files gone, then a start of each kind to see nothing broke | A packaging change and a Windows pass |
 | What the overlay surface costs, and whether it can present on demand | The Tauri app with the surface presenting only while the overlay is open: CPU, and the overlay's opening and toasts | A change to the Tauri app and a Windows pass under Steam |
 | The Tauri app's start with its game window made ahead | Start to first frame under the cap | A change to the Tauri app and a Windows pass |
+| Which renderer Mesa gives under WSL | `glxinfo -B` on the virtual display and on WSLg's display, with the NVIDIA adapter named and not | Two commands in WSL; no app is started |
 | A GPU under WSL | Both Linux apps on WSLg's display with the NVIDIA adapter named, read as the Linux rows are | A pass in WSL that shows windows on the host's desktop |
 | Linux with a GPU; the Steam Deck | The kit's Linux pass there, and the overlay over each app | A machine lent for it |
 | A Tauri Linux build inside Steam's runtime | Whether it starts, and the size of a build that carries WebKitGTK | A build and a start in the container |
