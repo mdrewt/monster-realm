@@ -2829,7 +2829,7 @@ job's times), and four busy threads under the `low-end` caps read 106% and 95%, 
 After each start the caps are read back from the job and compared with those asked for. The page
 is read through the DevTools port: Electron takes `--remote-debugging-port` as a switch, WebView2
 from `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`, which adds to the arguments `wry` passes and
-replaces none (read in the browser's own command line). No other argument was added to either app
+replaces none (read in the browser's own command line). Neither app gets any other argument
 except in the cell named Vulkan.
 
 _Linux._ Ubuntu 24.04.4 under WSL2 on the same machine (kernel 6.18.33.2), WebKitGTK 2.52.6 for
