@@ -2652,6 +2652,9 @@ the same comparison on a machine where frame time, CPU or memory separates the a
 slower processor, an integrated GPU, the Steam Deck), with the Tauri app's suite passing on each engine
 it would ship on and a Steam binding where Steam runs.
 
+Confirmed by the operator after lpw-47's follow-up analysis (#1085, 2026-12-24): Electron stays the
+primary shell for now, to be revisited if the Tauri app's issues find solutions.
+
 The rule, the scores, the measurements and their conditions: `docs/local-play.md` section 2.
 
 ## A desktop shell's rules are one Rust crate; Electron's main process runs it as wasm
