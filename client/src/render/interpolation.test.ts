@@ -1161,3 +1161,17 @@ describe('np-a continuation primitives', () => {
     }
   });
 });
+
+describe('the removed ring renderer', () => {
+  // The module exports none of the snapshot ring's playback functions.
+  it.each([
+    'adaptiveInterpDelayMs',
+    'interpolateHistory',
+    'walkOf',
+    'continueWalk',
+    'slewToward',
+  ])('render/interpolation exports no %s [wr261204-z.3]', (name) => {
+    expect(Object.keys(interpolationModule)).toContain('interpolateReducedMotion');
+    expect(Object.keys(interpolationModule)).not.toContain(name);
+  });
+});

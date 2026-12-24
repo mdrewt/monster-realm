@@ -103,3 +103,15 @@ describe('the flat buffer', () => {
     expect(INTERP_FLAT_BUFFER_MS).toBe(80);
   });
 });
+
+describe('the removed watcher flag', () => {
+  // The module exports no watcher flag or its resolver.
+  it.each([
+    'REMOTE_WATCHER',
+    'resolveRemoteWatcher',
+  ])('render/config exports no %s [wr261204-z.3]', async (name) => {
+    const c = await loadConfig();
+    expect(Object.keys(c)).toContain('TILE_PX');
+    expect(Object.keys(c)).not.toContain(name);
+  });
+});

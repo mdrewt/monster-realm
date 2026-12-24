@@ -1498,6 +1498,24 @@ describe('shell/movement', () => {
       });
     });
 
+    // The removed variables select nothing: a remote is still drawn through its watcher.
+    it('with VITE_MR_REMOTE_WATCHER=off and VITE_MR_REMOTE_PLAYBACK=adaptive, the world frame draws a remote through the watcher on a clock reading [wr261204-z.3]', async () => {
+      vi.stubEnv('VITE_MR_REMOTE_PLAYBACK', 'adaptive');
+      vi.stubEnv('VITE_MR_REMOTE_WATCHER', 'off');
+      const m = await load('ack');
+      const bf = await import('./battleFrame');
+      const rr = await import('../render/renderResolver');
+      sampleClock(bf, 0);
+      heldWalk(m, 0, { x: 5, y: 5 }, { x: 6, y: 5 }, 'East', T0 + 400);
+      const drawn = entity(m.mv.lastRendered, REMOTE);
+      expect(drawn, 'the remote is drawn').toBeDefined();
+      const why = rr.whyRemote(drawn!);
+      expect(why?.watcher, 'a watcher account').toBeDefined();
+      expect(WATCHER_BRANCHES).toContain(why?.branch);
+      expect(why?.watcher?.stamps.rowSlotMs).toBe(T0 + 200);
+      expect(why?.watcher?.stamps.rowWrittenAtMs).toBe(T0 + 250);
+    });
+
     // kills: isWarp not passed to resolve, or read from another zone's map
     it('a remote that stepped onto a warp tile with its key held is not continued off it', async () => {
       const { m, bf, rr } = await loadWatcher();
@@ -2576,6 +2594,41 @@ describe('shell/movement', () => {
     }
 
     const inputs = (link: FakeLink): SdkMoveInput[] => link.calls.map((c) => c.input);
+
+    describe('with the removed sender, playback and watcher variables set', () => {
+      async function loadFlagged(): Promise<Loaded> {
+        vi.stubEnv('VITE_MR_REMOTE_PLAYBACK', 'adaptive');
+        vi.stubEnv('VITE_MR_REMOTE_WATCHER', 'off');
+        return load('ack');
+      }
+
+      // The variables select nothing: the shell's predictor is the dated one.
+      it('the shell builds the dated predictor whatever VITE_MR_MOVE_SENDER says [wr261204-z.3]', async () => {
+        const m = await loadFlagged();
+        expect(import.meta.env.VITE_MR_MOVE_SENDER, 'fixture: the sender variable').toBe('ack');
+        const { DatedPredictor: Dated } = await import('../prediction/predictor');
+        expect(m.mv.predictor).toBeInstanceOf(Dated);
+      });
+
+      // A held key sends its Face at the press and one Step at the slot end, dated on the own chain.
+      it('a held key sends its Face, then one Step at the slot end dated on the own chain [wr261204-z.3]', async () => {
+        const m = await loadFlagged();
+        const run = floorRun(zoneOf(m, 0), 3);
+        const link = seed(m, run.from, run.dir);
+        const s = { base: T0, period: P16 };
+        frameOf(m, s, 0);
+        pressAt(m, run.dir, T0 + 3);
+        const walk = await walkFrames(m, link, s, 1, 20, true, () => publishAcceptedRow(m, link));
+        expect(firstFrameAtOrAfter(s, T0 + 203), 'fixture: the slot end').toBe(13);
+        expect(walk.sentAt).toEqual([13]);
+        expect(inputs(link)).toEqual([
+          moveInputToSdk({ Face: run.dir }),
+          moveInputToSdk({ Step: run.dir }),
+        ]);
+        expect(walk.tiles.get(13)).toEqual(ahead(run.from, run.dir, 2));
+        expect((m.mv.predictor as DatedPredictor).chainEndMs).toBe(T0 + 403);
+      });
+    });
 
     describe('held steps at the slide end', () => {
       it('a held key at 60 Hz sends its Face at the press and one Step on the first frame at or after each 200 ms slot end, the predicted tile advancing on that frame [wr261204-x2.1]', async () => {

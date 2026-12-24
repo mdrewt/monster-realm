@@ -4692,6 +4692,31 @@ describe('watcher mode: remotes drawn by their watchers from the store feed', ()
     expect(next.w.branch).toBe('place');
   });
 
+  // With no clock reading a remote stands on its newest row's tile, facing as the row faces,
+  // on every such frame: no slide toward a row that moved.
+  it('frames with no server-clock reading draw a remote exactly on its newest row`s tile and facing, before and after the row moves [wr261204-z.3]', () => {
+    const h = harness([
+      { at: 1020, row: wrow(0, 0, 900, 1000, false, 'South') },
+      { at: 1270, row: wrow(1, 0, 1200, 1250, false, 'North') },
+    ]);
+    const first = h.frame(1100, { timeline: null });
+    expect([first.e.x, first.e.y, first.e.facing]).toEqual([0, 0, 'South']);
+    for (const now of [1270, 1280, 1290]) {
+      const { e } = h.frame(now, { timeline: null });
+      expect([e.x, e.y, e.facing], `frame ${now}`).toEqual([1, 0, 'North']);
+    }
+  });
+
+  // A resolver built with its watcher dependencies draws a remote through its watcher on a clock reading.
+  it('a resolver built with its dependencies draws a remote through its watcher on a clock reading [wr261204-z.3]', () => {
+    const h = harness(WALK);
+    h.run(1020, 1350);
+    const { w } = h.frame(1360);
+    expect(w.watcher, 'a watcher account').toBeDefined();
+    expect(WATCHER_BRANCHES).toContain(w.branch);
+    expect(w.branch).toBe(w.watcher?.branch);
+  });
+
   it('reduced motion draws the row`s tile with branch reduced-motion, and the next clock frame places the remote there', () => {
     const h = harness(WALK.slice(0, 2));
     h.run(1020, 1390);
@@ -5862,5 +5887,139 @@ describe('watcher mode: the watcher values a resolver is built with', () => {
     expect(plain.step.startMs).toBe(1210);
     expect(plain.step.durationMs).toBeCloseTo(0.9 * 200, 9);
     expect(plain.e.x).toBeCloseTo(30 / (0.9 * 200), 9);
+  });
+});
+
+/** The recorded watcher case `remoteTimeline.test.ts` replays, as far as this suite reads it. */
+interface RecordedTimelineCase {
+  readonly opts: {
+    readonly stepMs: number;
+    readonly turnMs: number;
+    readonly bufferMs: number;
+    readonly compress: number;
+  };
+  readonly map: { readonly width: number; readonly height: number; readonly walkable: string };
+  readonly warps: readonly (readonly [number, number])[];
+  readonly inputs: readonly (
+    | { readonly type: 'row'; readonly row: WatcherRow }
+    | { readonly type: 'event'; readonly event: WatcherEvent }
+    | {
+        readonly type: 'frame';
+        readonly frame: {
+          readonly wallMs: number;
+          readonly serverNowMs: number;
+          readonly deltaMs: number;
+          readonly stopBound?: { readonly x: number; readonly y: number };
+          readonly reduceMotion?: boolean;
+        };
+      }
+  )[];
+  readonly draws: readonly {
+    readonly x: number;
+    readonly y: number;
+    readonly facing: string;
+    readonly phase: string;
+  }[];
+}
+
+describe('the recorded watcher case through a store and a resolver', () => {
+  const ID = 31n;
+
+  // Fed through AuthoritativeStore and RenderResolver, the recorded inputs draw the one remote
+  // where the recording drew it on every frame.
+  it('a store and a resolver draw the recorded remote at every recorded draw [wr261204-z.5]', () => {
+    const rc = JSON.parse(
+      readFileSync(new URL('./remoteTimeline.fixture.json', import.meta.url), 'utf8'),
+    ) as RecordedTimelineCase;
+    const { width, height, walkable } = rc.map;
+    const open = (x: number, y: number): boolean =>
+      x >= 0 && y >= 0 && x < width && y < height && walkable[y * width + x] === '1';
+    const warp = (x: number, y: number): boolean =>
+      rc.warps.some(([wx, wy]) => wx === x && wy === y);
+    // Each row arrives at the wall time of the first frame after it; its stop bound is that
+    // frame's.
+    const nextFrame = (from: number) => {
+      for (let j = from; j < rc.inputs.length; j += 1) {
+        const input = rc.inputs[j]!;
+        if (input.type === 'frame') return input.frame;
+      }
+      return undefined;
+    };
+    const rowKey = (r: StoreCharacter): string =>
+      `${r.zoneId}:${r.tileX}:${r.tileY}:${r.moveStartedAtMs}:${r.writtenAtMs}`;
+    const bounds = new Map<string, { readonly x: number; readonly y: number }>();
+    const store = new AuthoritativeStore(rc.opts.stepMs);
+    const resolver = new RenderResolver(rc.opts.stepMs, {
+      turnMs: rc.opts.turnMs,
+      feed: (id) => store.feed(id),
+      stopBound: (row) => bounds.get(rowKey(row)),
+      values: { bufferMs: rc.opts.bufferMs, compress: rc.opts.compress },
+    });
+    let zoneId = 0;
+    let lastWall = 0;
+    let frameIndex = 0;
+    for (const [i, input] of rc.inputs.entries()) {
+      if (input.type === 'row') {
+        const at = nextFrame(i)?.wallMs ?? lastWall;
+        zoneId = input.row.zoneId;
+        const row: StoreCharacter = {
+          entityId: ID,
+          zoneId: input.row.zoneId,
+          tileX: input.row.tileX,
+          tileY: input.row.tileY,
+          facing: input.row.facing,
+          action: 'Walking',
+          moveStartedAtMs: BigInt(input.row.slotMs),
+          moveQueue: [],
+          ackedSeq: 0n,
+          writtenAtMs: BigInt(input.row.writtenAtMs),
+          held: input.row.held,
+        };
+        const bound = nextFrame(i)?.stopBound;
+        if (bound !== undefined) bounds.set(rowKey(row), bound);
+        store.upsertCharacter(row, at);
+      } else if (input.type === 'event') {
+        const ev = input.event;
+        const event: StoreMoveEvent = {
+          entityId: ID,
+          zoneId,
+          seq: 0n,
+          kind: ev.kind,
+          dir: ev.dir,
+          fromX: ev.fromX,
+          fromY: ev.fromY,
+          fromSlotMs: BigInt(ev.fromSlotMs),
+          prevDir: ev.prevDir,
+          acceptedAtMs: BigInt(ev.acceptedAtMs),
+        };
+        store.addMoveEvent(event, nextFrame(i)?.wallMs ?? lastWall);
+      } else {
+        const f = input.frame;
+        lastWall = f.wallMs;
+        const drawn = resolver.resolve(
+          makeInput({
+            characters: [...store.characters()],
+            now: f.wallMs,
+            walkable: open,
+            isWarp: warp,
+            timeline: { serverNowMs: f.serverNowMs, deltaMs: f.deltaMs },
+            ...(f.reduceMotion === undefined ? {} : { reduceMotion: f.reduceMotion }),
+          }),
+        );
+        const e = drawn.find((d) => d.entityId === ID);
+        const want = rc.draws[frameIndex];
+        expect(want, `a recorded draw for frame ${frameIndex}`).toBeDefined();
+        if (want?.phase === 'present') {
+          expect(
+            e === undefined ? undefined : { x: e.x, y: e.y, facing: e.facing },
+            `frame ${frameIndex}`,
+          ).toEqual({ x: want.x, y: want.y, facing: want.facing });
+        } else {
+          expect(e, `frame ${frameIndex}: not drawn`).toBeUndefined();
+        }
+        frameIndex += 1;
+      }
+    }
+    expect(frameIndex).toBe(rc.draws.length);
   });
 });

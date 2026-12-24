@@ -690,6 +690,39 @@ describe('shell/devHooks: snapshot()', () => {
     ]);
   });
 
+  // A character entry carries no interpolation ring.
+  it('maps every character with no history [wr261204-z.3]', async () => {
+    const m = await fresh();
+    m.session.store.upsertCharacter(character(OWN_EID, 3, 4), 1_000);
+    m.session.store.upsertCharacter(character(OWN_EID, 4, 4), 2_000);
+    m.session.store.upsertCharacter(character(8n, 1, 1), 1_000);
+    const chars = m.hooks.snapshot().characters;
+    expect(chars.map((c) => [c.entityId, c.tileX, c.tileY])).toEqual([
+      ['9007199254740993', 4, 4],
+      ['8', 1, 1],
+    ]);
+    for (const c of chars) expect(Object.keys(c)).not.toContain('history');
+  });
+
+  // clock() names no playback, and its watcher is on whatever the removed variables say.
+  it('clock() has no playback key and its watcher is on with VITE_MR_REMOTE_WATCHER=off [wr261204-z.3]', async () => {
+    vi.stubEnv('VITE_MR_REMOTE_WATCHER', 'off');
+    vi.stubEnv('VITE_MR_REMOTE_PLAYBACK', 'clock');
+    const m = await fresh();
+    const c = m.hooks.snapshot().clock();
+    expect(Object.keys(c)).not.toContain('playback');
+    expect(c.watcher).toBe('on');
+    expect(c.samples).toBe(0);
+  });
+
+  // The snapshot has no queue cap.
+  it('the snapshot has no queueCap [wr261204-z.3]', async () => {
+    const m = await fresh();
+    const snap = m.hooks.snapshot();
+    expect(snap.stepMs).toBe(m.config.STEP_MS);
+    expect(Object.keys(snap)).not.toContain('queueCap');
+  });
+
   it('reports the presence, monster, battle and inventory counts of the store', async () => {
     const m = await fresh();
     const s = m.session.store;

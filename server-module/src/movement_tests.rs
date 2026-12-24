@@ -15849,6 +15849,49 @@ mod nh {
                 assert_eq!(bound_holds(&done), Ok(()));
             }
         }
+
+        // --- a row holding queued inputs: nothing drains or appends them --------------
+
+        /// The zone tick moves no character from inputs its `move_intent` row still holds:
+        /// the published tile and the private walk tile both stay where the walker stands.
+        #[test]
+        fn tick_drains_no_queued_input_wr261204_z1() {
+            let (p, d) = plain_run(1);
+            let fx = fixture();
+            let w = world(&fx);
+            walker(&w, 0, p, d, idle());
+            w.set_intent(MoveIntent {
+                queue: vec![MoveInput::Step(d)],
+                ..seeded(0, p, d, idle())
+            });
+            tick(&fx, 0, T0);
+            let c = w.character(1);
+            assert_eq!(
+                (c.zone_id, c.tile_x, c.tile_y),
+                (0, p.x, p.y),
+                "published tile"
+            );
+            assert_eq!(row(&w).pos, Some(p), "private walk tile");
+        }
+
+        /// `enqueue_move` on a row holding two queued inputs applies the step at accept: `Ok`,
+        /// the private walk tile one step on, and the row's queue exactly what it held.
+        #[test]
+        fn enqueue_move_applies_at_accept_whatever_the_queue_holds_wr261204_z1() {
+            let (p, d) = plain_run(1);
+            let held = vec![MoveInput::Face(d), MoveInput::Face(d)];
+            let fx = fixture();
+            let w = world(&fx);
+            walker(&w, 0, p, d, idle());
+            w.set_intent(MoveIntent {
+                queue: held.clone(),
+                ..seeded(0, p, d, idle())
+            });
+            assert_eq!(step(&fx, MoveInput::Step(d), 1, T0), Ok(()));
+            let r = row(&w);
+            assert_eq!(r.pos, Some(p.step(d)), "applied at accept");
+            assert_eq!(r.queue, held, "nothing appended");
+        }
     }
 
     // -----------------------------------------------------------------------

@@ -22,6 +22,7 @@ import type {
   WasmSlot,
 } from '../convert/convert';
 import { HeldDirections, reissueDir } from './heldKeys';
+import * as predictorModule from './predictor';
 import {
   type ApplyMove,
   type ApplyMoveDated,
@@ -3669,5 +3670,13 @@ describe('Predictor: the unacknowledged inputs', () => {
     if (a === undefined || b === undefined || c === undefined) throw new Error('declined');
     expect(p.dropRejected(b.seq, b.epoch)).toBe(true);
     expect(p.unackedInputs(0)).toEqual([{ Step: 'East' }, { Step: 'West' }]);
+  });
+});
+
+describe('the removed ack-paced sender', () => {
+  // The module exports the dated predictor and no ack-paced Predictor.
+  it('prediction/predictor exports DatedPredictor and no Predictor [wr261204-z.3]', () => {
+    expect(typeof predictorModule.DatedPredictor).toBe('function');
+    expect(Object.keys(predictorModule)).not.toContain('Predictor');
   });
 });

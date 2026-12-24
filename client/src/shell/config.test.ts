@@ -503,3 +503,18 @@ describe('shell config sign-in constants', () => {
     }).toEqual(want);
   });
 });
+
+describe('the removed movement flags', () => {
+  // The module exports no sender or playback flag, resolver or queue cap.
+  it.each([
+    'MOVE_SENDER',
+    'resolveMoveSender',
+    'REMOTE_PLAYBACK',
+    'resolveRemotePlayback',
+    'QUEUE_CAP',
+  ])('shell/config exports no %s [wr261204-z.3]', async (name) => {
+    const c = await loadConfig();
+    expect(Object.keys(c)).toContain('STEP_MS');
+    expect(Object.keys(c)).not.toContain(name);
+  });
+});

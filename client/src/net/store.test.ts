@@ -832,6 +832,26 @@ describe('AuthoritativeStore: own-character identification (identity -> player -
   });
 });
 
+describe('AuthoritativeStore: a character entry keeps no snapshot ring', () => {
+  // After several moves, neither the own nor a remote entry carries a ring or a jitter average.
+  it('characters() and ownCharacter() hand out entries with no snapshots and no jitterEwma [wr261204-z.3]', () => {
+    const s = new AuthoritativeStore();
+    s.upsertPlayer(player('abc', 42n));
+    for (const [i, x] of [3, 4, 5, 6].entries()) {
+      s.upsertCharacter(char(42n, x, 4), 1000 + i * 200);
+      s.upsertCharacter(char(7n, x, 9), 1010 + i * 170);
+    }
+    const own = s.ownCharacter('abc');
+    expect(own?.row.tileX).toBe(6);
+    const entries = [...s.characters()];
+    expect(entries.map((e) => e.row.tileX)).toEqual([6, 6]);
+    for (const entry of [own, ...entries]) {
+      expect(entry !== undefined && 'snapshots' in entry, 'snapshots').toBe(false);
+      expect(entry !== undefined && 'jitterEwma' in entry, 'jitterEwma').toBe(false);
+    }
+  });
+});
+
 describe('AuthoritativeStore: the lead level of an entity', () => {
   // Each entity reads the lead level of its own player row, not a bystander's.
   it('reads the lead level of the player whose entity it is [wr261204-m.4]', () => {

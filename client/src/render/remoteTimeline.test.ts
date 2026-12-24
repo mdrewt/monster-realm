@@ -1,6 +1,7 @@
 // render/remoteTimeline.test.ts — the watcher: rows and move events in arrival order, drawn at a
 // render time read from an injected clock. Pure and node-only: every wall time, server time and
 // Delta is an argument; nothing reads a real clock.
+import { readFileSync } from 'node:fs';
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import type { WasmDirection } from '../convert/convert';
@@ -2938,5 +2939,92 @@ describe('the watcher values: the flat buffer and the compression', () => {
     expect(durationAt(1)).toBeCloseTo(200, 9);
     expect(durationAt(0.8)).toBeCloseTo(160, 9);
     expect(durationAt()).toBeCloseTo(180, 9);
+  });
+});
+
+/** A frame input as the recorded case stores it: its functions left out. */
+type RecordedFrame = Omit<ReplayFrame, 'walkable' | 'isWarp'>;
+type RecordedInput =
+  | { readonly type: 'row'; readonly row: WatcherRow }
+  | { readonly type: 'event'; readonly event: WatcherEvent }
+  | { readonly type: 'frame'; readonly frame: RecordedFrame };
+interface RecordedDraw {
+  readonly x: number;
+  readonly y: number;
+  readonly why: { readonly branch: string };
+}
+interface RecordedCase {
+  readonly source: string;
+  readonly generatedBy: string;
+  readonly opts: {
+    readonly stepMs: number;
+    readonly turnMs: number;
+    readonly bufferMs: number;
+    readonly compress: number;
+  };
+  readonly map: { readonly width: number; readonly height: number; readonly walkable: string };
+  readonly warps: readonly (readonly [number, number])[];
+  readonly inputs: readonly RecordedInput[];
+  readonly draws: readonly RecordedDraw[];
+}
+
+describe('replay: a case recorded on an earlier build', () => {
+  let cached: RecordedCase | undefined;
+  /** The committed case; a missing or unparsable file throws, so the tests fail, never skip. */
+  const recorded = (): RecordedCase => {
+    cached ??= JSON.parse(
+      readFileSync(new URL('./remoteTimeline.fixture.json', import.meta.url), 'utf8'),
+    ) as RecordedCase;
+    return cached;
+  };
+
+  /** The recorded inputs, each frame given the case's map and warp tiles. */
+  const inputsOf = (rc: RecordedCase): WatcherInput[] => {
+    const { width, height, walkable } = rc.map;
+    const open = (x: number, y: number): boolean =>
+      x >= 0 && y >= 0 && x < width && y < height && walkable[y * width + x] === '1';
+    const warp = (x: number, y: number): boolean =>
+      rc.warps.some(([wx, wy]) => wx === x && wy === y);
+    return rc.inputs.map(
+      (input): WatcherInput =>
+        input.type === 'frame'
+          ? { type: 'frame', frame: { ...input.frame, walkable: open, isWarp: warp } }
+          : input,
+    );
+  };
+
+  // This build's replay draws every recorded frame exactly as the recording build drew it.
+  it('replays every recorded frame to the recorded draw [wr261204-z.5]', () => {
+    const rc = recorded();
+    const got = JSON.parse(JSON.stringify(replay(rc.opts, inputsOf(rc)))) as unknown[];
+    expect(got).toHaveLength(rc.draws.length);
+    for (const [i, want] of rc.draws.entries()) {
+      expect(got[i], `frame ${i}`).toStrictEqual(want);
+    }
+  });
+
+  // The recorded case is a walk: enough frames, rows and events, motion across tiles.
+  it('the recorded case is not vacuous [wr261204-z.5]', () => {
+    const rc = recorded();
+    const frames = rc.inputs.filter((i) => i.type === 'frame');
+    expect(frames.length).toBeGreaterThanOrEqual(200);
+    expect(rc.draws).toHaveLength(frames.length);
+    expect(
+      rc.inputs.some((i) => i.type === 'row'),
+      'a row input',
+    ).toBe(true);
+    expect(
+      rc.inputs.some((i) => i.type === 'event'),
+      'an event input',
+    ).toBe(true);
+    const tiles = new Set(rc.draws.map((d) => `${Math.round(d.x)},${Math.round(d.y)}`));
+    expect(tiles.size).toBeGreaterThanOrEqual(4);
+    expect(
+      rc.draws.some((d) => !Number.isInteger(d.x) || !Number.isInteger(d.y)),
+      'a draw between tiles',
+    ).toBe(true);
+    const branches = new Set(rc.draws.map((d) => d.why.branch));
+    expect(branches).toContain('known');
+    expect(branches).toContain('stand');
   });
 });
