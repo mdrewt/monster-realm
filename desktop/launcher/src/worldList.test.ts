@@ -90,8 +90,8 @@ function mount(options: MountOptions = {}) {
   const worlds: WorldsBridge = { list, open, create, remove };
   const root = document.createElement('div');
   document.body.appendChild(root);
-  mountWorldList(root, { worlds, close, formatTime });
-  return { root, listing, list, open, create, remove, close };
+  const mounted = mountWorldList(root, { worlds, close, formatTime });
+  return { root, mounted, listing, list, open, create, remove, close };
 }
 
 /** Mounted, with the first list on the page. */
@@ -627,5 +627,56 @@ describe('world list: the focus after the list is read again', () => {
     await settle();
     expect(shownIds(page.root)).toEqual([FERN.id, MOSS.id, BROKEN.id]);
     expectFocusOn(target(page.root));
+  });
+});
+
+describe('world list: closing while a call is in progress', () => {
+  const ACTIONS = ['open', 'create', 'remove'] as const;
+  const RESULTS: readonly { result: string; answer: () => Promise<OpenWorldResult> }[] = [
+    { result: 'succeeds', answer: () => Promise.resolve({ ok: true }) },
+    { result: 'is refused', answer: () => Promise.resolve({ ok: false, reason: 'no (test)' }) },
+    { result: 'rejects', answer: () => Promise.reject(new Error('ipc gone (test)')) },
+  ];
+
+  it.each(
+    ACTIONS.flatMap((what) => RESULTS.map((row) => ({ what, ...row }))),
+  )('[lpw-13.3] is busy from the call to $what until it $result', async ({ what, answer }) => {
+    const gate = held<void>();
+    const page = await shown(answering(what, () => gate.promise.then(answer)));
+    expect(page.mounted.busy()).toBe(false);
+    ask(page, what);
+    expect(page.mounted.busy()).toBe(true);
+    await settle();
+    expect(page.mounted.busy()).toBe(true);
+    gate.resolve();
+    await settle();
+    expect(page.mounted.busy()).toBe(false);
+  });
+
+  it.each(
+    ACTIONS,
+  )('[lpw-13.3] Escape closes only once the call to %s has settled', async (what) => {
+    const call = held<OpenWorldResult>();
+    const page = await shown(answering(what, () => call.promise));
+    ask(page, what);
+    await settle();
+    const controls = [
+      worldButton(page.root, FERN.id),
+      nameField(page.root),
+      createButton(page.root),
+    ];
+    for (const control of controls) {
+      control.focus();
+      expect(document.activeElement).toBe(control);
+      press('Escape');
+      expect(page.close).not.toHaveBeenCalled();
+    }
+
+    call.resolve({ ok: false, reason: 'not now (test)' });
+    await settle();
+    expect(page.close).not.toHaveBeenCalled();
+    worldButton(page.root, FERN.id).focus();
+    press('Escape');
+    expect(page.close).toHaveBeenCalledTimes(1);
   });
 });

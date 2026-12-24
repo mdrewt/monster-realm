@@ -1865,21 +1865,159 @@ describe('removeWorld', () => {
   });
 
   it.each([
-    '',
-    '.partial',
-  ])('[lpw-13.6] a backup (id%s) that cannot be removed leaves the world listed', async (suffix) => {
+    { label: 'partial backup cannot be removed', stuckAt: 'removeTree 1' },
+    { label: 'backup cannot be renamed', stuckAt: 'rename 1' },
+    { label: 'renamed backup cannot be removed', stuckAt: 'removeTree 2' },
+  ])('[lpw-13.6] a world whose $label stays listed and unchanged', async ({ stuckAt }) => {
     const world = worldWithBackups();
+    const partial = `${world.backup}.partial`;
     const before = tree(world.dir);
     const real = nodeWorldFiles();
+    const asked: string[] = [];
+    let removals = 0;
+    let renames = 0;
+    const step = (name: string): void => {
+      asked.push(name);
+      if (name === stuckAt) throw new Error('the directory is in use');
+    };
     const stuck: WorldFiles = {
       ...real,
       removeTree: async (path) => {
-        if (path === `${world.backup}${suffix}`) throw new Error('the directory is in use');
+        if (path === partial) step(`removeTree ${++removals}`);
         await real.removeTree(path);
+      },
+      rename: async (from, to) => {
+        if (from === world.backup && to === partial) step(`rename ${++renames}`);
+        await real.rename(from, to);
       },
     };
     expect(await failureOf(removeWorld(world.paths, world.id, stuck))).toBeInstanceOf(Error);
+    expect(asked.at(-1)).toBe(stuckAt);
     expect(tree(world.dir)).toEqual(before);
     expect(listWorlds(world.paths).map(({ id }) => id)).toEqual([ID]);
+  });
+
+  it('[lpw-13.6] never removes the backup under its own name, and leaves nothing of it', async () => {
+    const world = worldWithBackups();
+    const { files, ops } = notedFiles();
+    await removeWorld(world.paths, world.id, files);
+    expect(ops).toContain(`rename ${world.backup} ${world.backup}.partial`);
+    expect(ops).not.toContain(`removeTree ${world.backup}`);
+    expect(readdirSync(world.paths.backups)).toEqual([]);
+  });
+
+  it('[lpw-13.6] a world whose own removal was cut short cannot be opened, only removed again', async () => {
+    const world = makeWorld();
+    const real = nodeWorldFiles();
+    let torn = 0;
+    const cutShort: WorldFiles = {
+      ...real,
+      removeTree: async (path) => {
+        if (path !== world.dir) return real.removeTree(path);
+        rmSync(join(world.data, 'program-bytes'));
+        torn += 1;
+        throw new Error('the shell died');
+      },
+    };
+    expect(await failureOf(removeWorld(world.paths, world.id, cutShort))).toBeInstanceOf(Error);
+    expect(torn).toBe(1);
+    expect(listWorlds(world.paths).map(({ id, readable }) => [id, readable])).toEqual([
+      [ID, false],
+    ]);
+    const host = fakeHost(world);
+    // The embedded module is the one on record, so only the unreadable state stops the open.
+    await refusalOf(beforeHost(world, prepareDeps(OLD, host)));
+    expect(host.opened).toEqual([]);
+    await removeWorld(world.paths, world.id, real);
+    expect(readdirSync(world.paths.worlds)).toEqual([]);
+  });
+
+  it('[lpw-13.5] a removal cut short in the backup never has the rest of it restored', async () => {
+    const { world } = await refusedUpgrade();
+    const before = tree(world.dir);
+    const real = nodeWorldFiles();
+    let torn = 0;
+    const cutShort: WorldFiles = {
+      ...real,
+      // Whichever name the copy has when its removal starts, one child goes and then the shell dies.
+      removeTree: async (path) => {
+        if (dirname(path) !== world.paths.backups || !existsSync(path)) {
+          return real.removeTree(path);
+        }
+        rmSync(join(path, readdirSync(path).sort()[0]), { recursive: true });
+        torn += 1;
+        throw new Error('the shell died');
+      },
+    };
+    expect(await failureOf(removeWorld(world.paths, world.id, cutShort))).toBeInstanceOf(Error);
+    expect(torn).toBe(1);
+    const message = await refusalOf(beforeHost(world, prepareDeps(NEW, fakeHost(world))));
+    expect(message.startsWith(CANNOT_OPEN)).toBe(true);
+    expect(message).toContain('backup copy is missing');
+    expect(tree(world.dir)).toEqual(before);
+  });
+});
+
+// --- one open: one module, and an end while the session is opening ----------------------------
+
+describe('the steps of one open', () => {
+  it('[lpw-13.4] use the module read before the host started, and a later open the new one', async () => {
+    const world = makeWorld();
+    const host = fakeHost(world);
+    let embedded = OLD;
+    const deps: PrepareDeps = { ...prepareDeps(OLD, host), module: () => embedded };
+    const stateText = (): string => readFileSync(join(world.dir, 'state.json'), 'utf8');
+    const before = stateText();
+    const steps = worldSteps(world.paths, world.id, deps);
+    await steps.beforeHost?.();
+    startHost(world);
+    embedded = NEW;
+    await steps.withHost?.(HOST_AT);
+    expect(host.opened).toEqual([]);
+    expect(stateText()).toBe(before);
+    expect(readdirSync(world.paths.backups)).toEqual([]);
+
+    const data = tree(world.data);
+    await open(world, deps);
+    expect(tree(world.backup)).toEqual(data);
+    expect(host.calls.map(({ name }) => name)).toEqual(['upgradeDatabase', 'syncContent']);
+    expect(stateOf(world).module).toBe(NEW.sha256);
+  });
+
+  /** Abort an open of `world` to `NEW` while its session is opening, then let the session open. */
+  async function abortWhileOpening(world: Fixture): Promise<void> {
+    const host = fakeHost(world);
+    let finishOpening: () => void = () => undefined;
+    const opening = new Promise<void>((resolve) => {
+      finishOpening = resolve;
+    });
+    const session: PrepareDeps['session'] = async (at, pem) => {
+      const opened = await host.session(at, pem);
+      await opening;
+      return opened;
+    };
+    const state = readFileSync(join(world.dir, 'state.json'), 'utf8');
+    const steps = worldSteps(world.paths, world.id, prepareDeps(NEW, { session }));
+    await steps.beforeHost?.();
+    startHost(world);
+    const refused = refusalOf(Promise.resolve(steps.withHost?.(HOST_AT)));
+    await vi.waitFor(() => expect(host.opened).toHaveLength(1), { timeout: 3_000, interval: 5 });
+    steps.abort?.();
+    finishOpening();
+    await refused;
+    expect(host.closed()).toBeGreaterThanOrEqual(1);
+    expect(host.calls).toEqual([]);
+    expect(readFileSync(join(world.dir, 'state.json'), 'utf8')).toBe(state);
+  }
+
+  it('[lpw-13.1] abort while the session is opening ends a creation with nothing sent or kept', async () => {
+    const world = makeWorld({ module: null });
+    rmSync(join(world.dir, 'owner-token'));
+    await abortWhileOpening(world);
+    expect(existsSync(join(world.dir, 'owner-token'))).toBe(false);
+  });
+
+  it('[lpw-13.4] abort while the session is opening ends an upgrade with nothing sent or marked', async () => {
+    await abortWhileOpening(makeWorld());
   });
 });

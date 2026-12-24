@@ -787,5 +787,8 @@ export async function removeWorld(paths: WorldPaths, id: string, files: WorldFil
     await files.rename(backup, going);
     await files.removeTree(going);
   }
+  // First, so a removal cut short inside the directory leaves a world the list shows as one it
+  // cannot read, which opens for nobody and can be removed again.
+  await files.removeTree(join(dir, 'state.json'));
   await files.removeTree(dir);
 }
