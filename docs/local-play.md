@@ -109,7 +109,9 @@ This section quotes the licence files, records the licensor's clarification the 
 Chosen shell: Electron. The decision and what it rules out are in `DECISIONS.md`; this section is
 the evidence. An Electron app and a Tauri app are both built, and the last part of this section
 compares them like for like (operator, monster-realm#1063) and keeps Electron; their layout,
-shared core and render surfaces are in `docs/refactors/desktop-shells.md`.
+shared core and render surfaces are in `docs/refactors/desktop-shells.md`. The scoring that
+follows is from documentation and probes, with neither app built: between Electron and Tauri the
+comparison's own score stands in its place, and this one still rules out the launcher.
 
 A judge scored three candidates from one evidence dossier, 1 (poor) to 5 (excellent) per criterion.
 The weights (in brackets) were fixed before scoring: the engine the client renders in and the Steam
@@ -640,8 +642,8 @@ feasible; playable on Linux, macOS and Windows). The measuring kit is `scripts/s
 method, the machine and every run are in section 7 ("The two apps compared").
 
 **How the choice is scored.** Three designs are scored, each criterion 1 (poor) to 5 (excellent):
-Electron on every system (what the decision log held when the runs were made), Tauri on every
-system, and Tauri on Windows with Electron on Linux and macOS. The criteria, their weights (in
+Electron on every system (E, the decision log's choice), Tauri on every system (T), and the split
+design (S), Tauri on Windows with Electron on Linux and macOS. The criteria, their weights (in
 brackets), the rule that turns a figure into a score and the tie-break were fixed before any
 counted run was made; the sizes and one uncounted start of the Tauri app on Windows had been read
 by then. A fourth design, Tauri carrying a fixed version of the WebView2 runtime in its own files,
@@ -663,7 +665,7 @@ beyond that or with no figure.
    system supplies, are stated beside it and weigh under criterion 12.
 5. Start to first frame under the low-end profile, on a start after the first (2).
 6. The four figures of 1, 2, 3 and 5 with no cap: the mean of their four scores, to the nearest
-   whole number (1).
+   whole number, a half going up (1).
 
 Criteria 7 to 12 are a reading's. A judge scores them from this part, given without the choice,
 by these anchors; a score between two anchors is the judge's to give with its reason.
@@ -711,7 +713,8 @@ under one of two profiles: `unconstrained`, and `low-end`, which gives the app's
 four logical processors, as much CPU time as one of them kept busy, and 1 GiB of memory. On
 Windows each app made five counted runs and two first starts under each profile with Steam signed
 in; on Linux three and two. A cell of a table below is the median of its counted runs with the
-lowest and highest in brackets. The profile withholds this machine's processors, time and memory
+lowest and highest in brackets; "start to first frame" is each start's own sum of the two delays
+above it, so a cell there is not the sum of the two cells above it. The profile withholds this machine's processors, time and memory
 from the app; it does not make them slower and does not touch the GPU, so `low-end` here is this
 machine with less of itself, not a slower machine, and no machine of another make was measured.
 
@@ -741,14 +744,17 @@ machine with less of itself, not a slower machine, and no machine of another mak
   (each uses about a quarter of the processor's time it allows), so on this machine frame time
   does not tell the apps apart.
 - _CPU._ The Tauri app's tree spends more CPU time for the same frames: 1.82 ms a frame against
-  1.51 with no cap (a fifth more), 1.75 against 1.54 under the cap (a seventh more). The game page's own main thread
-  costs the same under both (3.5% to 4.2% of a processor), so the difference is in the processes
-  around the page.
+  1.51 with no cap (a fifth more), 1.75 against 1.54 under the cap (a seventh more). The game
+  page's own main thread costs nearly the same under both (3.5% of a processor against 4.0% with
+  no cap, 4.1% against 4.2% under it), so most of the difference is in the processes around the
+  page.
 - _Memory._ Electron runs three processes (the main process with the GPU in it, a renderer and a
   utility) and holds 130 to 143 MiB of private working set; Tauri runs seven (the app, and
   WebView2's browser, GPU, renderer, two utilities and a crash handler) and holds 151 to 155 MiB.
   Committed memory and the tree's peak differ the same way (317 to 332 MiB against 356 to 361;
-  342 to 346 against 382). Neither app came near the 1 GiB cap.
+  342 to 346 against 382). Neither app came near the 1 GiB cap, as neither came near the CPU
+  cap: on this machine `low-end` changed what the apps had, four processors in place of 32, and
+  stopped neither from taking what it wanted.
 - _Start to first frame._ With no cap Electron shows the game 426 ms after its process starts
   and Tauri 583 ms, the time at the form left out. Under the cap Electron takes 598 ms and Tauri
   1,092 ms: the Tauri app's join to its game page takes 426 ms there against 112, and the server
@@ -766,7 +772,7 @@ The first start on an empty profile directory, each a median of two:
 Under the cap a first start of the Tauri app takes 1.4 seconds to its first frame, twice
 Electron's 0.7.
 
-**Sizes.** Each app's files, and the same files as one zstd level 19 stream, a like-for-like stand-in
+**Sizes.** The same under either profile. Each app's files, and the same files as one zstd level 19 stream, a like-for-like stand-in
 for a download. Windows:
 
 | What | Files | Bytes | MiB | As one zstd level 19 stream (bytes) | MiB |
@@ -819,9 +825,11 @@ The overlay was opened with Shift+Tab and closed with Shift+Tab in one start of 
 each profile, after a click in the game window (every key and click synthesized, sent only while
 the window in front was the app's). "Opened" and "closed" are the mean difference per colour
 channel (0 to 255) between a capture of the window before the first Shift+Tab and one four
-seconds after it, and one two seconds after the second.
+seconds after it, and one two seconds after the second. The frames are those the page drew from
+the first Shift+Tab until the capture had been taken, a little over four seconds. Each row is one
+start (`results/windows-overlay.jsonl`).
 
-| Start | Opened | Animation frames in the four seconds it was open | Window in front while open | Closed |
+| Start | Opened | Animation frames while it was open | Window in front while open | Closed |
 | --- | --- | --- | --- | --- |
 | Electron, unconstrained | 58.76 | 612 | The game window | 0.12 |
 | Tauri, unconstrained | 52.65 | 611 | The app's overlay surface | 0.13 |
@@ -830,20 +838,22 @@ seconds after it, and one two seconds after the second.
 | Electron through Vulkan, low-end | 0.02 | 24 | The game window | 0.02 |
 
 Over both apps as they ship the overlay opens, the page goes on drawing at the display's rate
-under it, and it closes, under both profiles. What a second window and swap chain cost the Tauri
+under it, and it closes, in the one start made under each profile. What a second window and swap chain cost the Tauri
 app is inside its figures above and was not measured apart.
 
 _Vulkan._ Electron with `--use-angle=vulkan` beside its two switches draws the page through
 Vulkan with GPU compositing on (the last column of the first table, and of the table above): the
 same frame time and CPU, 220 MiB of memory against 130, GPU rasterization unavailable, and 790 ms
-to the first frame against 598. Steam's overlay does not work there: Shift+Tab changes nothing on
-screen and the page draws 24 frames in the four seconds after it, where it draws 611 through
-Direct3D. A start that followed a Vulkan start, of either app, painted its launcher about a
+to the first frame against 598. Steam's overlay does not work there, in the one start that
+opened it (under the cap; none was made with no cap): Shift+Tab changes nothing on screen and the
+page draws 24 frames while it is open, where it draws 611 through Direct3D. A start that followed a Vulkan start, of either app, painted its launcher about a
 second late, so the Vulkan cell's rows come from a pass of their own (section 7). The Tauri app through
 Vulkan was measured in the part above: WebView2 then composites in software. So neither app can
 ship Vulkan on Windows today, and both draw through Direct3D 11.
 
-**What works under each app (Windows).** Over every counted run and first start:
+**What works under each app (Windows).** Over every counted run and first start, both profiles
+together; every start under each profile passed each check, so a profile's own count is its
+starts in the last table of this part:
 
 | Shell | Joined, the server holding one player | The walk moved the character | Menu opens on Escape | Menu closes on Escape | Still connected after the walk | Identities over its starts | Exited by itself when its windows closed |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -863,7 +873,8 @@ Steamworks binding was asked, outside the app, for what neither app asks yet (`s
 | `steamworks.js` (Electron) | 234 bytes | 234 bytes | Started | 0 |
 | `steamworks` crate (Tauri) | 234 bytes | 234 bytes | Started | 0 |
 
-No controller was connected. The starts each cell made and how many the tables count:
+No controller was connected. The two programs print these lengths and counts and no row of them
+is kept. The starts each cell made and how many the tables count:
 
 | Cell | Starts made | Counted | Failed | Set aside |
 | --- | --- | --- | --- | --- |
@@ -887,7 +898,9 @@ by a mean of 0.24 of 255 a colour channel with no cap (0.56% of pixels differ at
 under the cap (0.68%). Two first starts of Electron give the same capture exactly; two of Tauri
 differ by 0.23, as much as the apps differ from each other. The page's own pixels, read through
 the driver, differ between the apps by 0.24 and 0.29. On Linux the page's pixels differ between
-the apps by 0.77 (1.1% of pixels), with the two engines drawing in different ways (below).
+the apps by 0.77 with no cap (1.1% of pixels) and 0.79 under the cap (1.2%), with the two engines
+drawing in different ways (below). Each comparison is a line of `results/visuals.jsonl`; the
+pictures are kept on the measuring machines.
 
 **Linux.** WSL2 on the same machine, on a virtual display, where no GPU reaches either app. The
 figures say what each engine does with no GPU and nothing of either app on a Linux machine that
@@ -930,7 +943,10 @@ a 2D canvas (the page's own report, in the rows), and the Electron app draws 60 
 for 14% of a processor under either profile. WebKitGTK gives the page WebGL 2 on Mesa's software
 rasterizer (WebKit masks the renderer's name as "Apple GPU"), and the Tauri app takes two and a
 half processors to hold 60 frames a second with no cap; under the cap it reads the cap, draws 47
-frames a second, and a frame in five takes longer than 33.3 ms (95th percentile 51 ms). It holds
+frames a second, and a frame in five takes longer than 33.3 ms (95th percentile 51 ms). The
+backend table's "not read" cells follow from the two paths: the Electron page has no WebGL
+context to name a renderer, the WebDriver the Tauri app is read through gives no GPU feature
+status, and the Steam columns are Windows'. It holds
 447 to 449 MiB against Electron's 340 to 347 (proportional set size), and shows its first frame
 1.4 seconds after starting against 0.4 to 0.5. A Linux player whose GPU the engine does not use
 gets these figures; with a GPU both engines would draw WebGL on it, which was not measured.
@@ -943,8 +959,10 @@ below the sum of the processes' proportional sets.
 | Electron | 10 of 10 | 10 of 10 | 10 of 10 | 10 of 10 | 10 of 10 | 5 | not read |
 | Tauri | 10 of 10 | 10 of 10 | 10 of 10 | 10 of 10 | 10 of 10 | 5 | not read |
 
-Neither app has a Steam client to talk to on this system; the Electron app's binding is in its
-tree for Linux and the Tauri app links none there.
+Every start under each profile passed each check. "Exited by itself" is not read on Linux: the
+kit closes a window as its title bar would on Windows alone, and ends the scope here. Neither app
+has a Steam client to talk to on this system; the Electron app's binding is in its tree for
+Linux and the Tauri app links none there.
 
 **macOS.** Neither app's macOS package was built or started, and nothing here is a macOS figure:
 no job builds a macOS package (operator, claude-harness#425) and no Mac was at hand. What a
@@ -983,8 +1001,9 @@ would decide whether it passes its Vulkan switches there: the app passes none.
 
 What decided each judged criterion, and what the judge named as open:
 
-- _7, under Steam._ Everything in the top anchor holds for both apps, and each holds the overlay
-  only through something the other does not need: Electron through
+- _7, under Steam._ What was measured of the top anchor holds for both apps (the input the open
+  overlay took in these starts is the Shift+Tab that closed it; no click was sent inside it), and
+  each holds the overlay only through something the other does not need: Electron through
   `--disable-direct-composition`, which turns a drawing path off, Tauri through a surface of its
   own and a Shift+Tab its page relays. Both score 3, so the criterion separates nothing.
 - _8, visuals._ The same canvas, and captures 0.24 and 0.30 apart against the anchor's 3.
@@ -1005,13 +1024,35 @@ What decided each judged criterion, and what the judge named as open:
 
 Of 135 points, Electron on every system scores 104, Tauri on every system scores 89, Tauri on Windows, Electron on Linux and macOS scores 92. The shell stays Electron.
 
-The figures alone favour Tauri by two points, 65 against 63 of 75: its download is a fortieth of
-Electron's, which outweighs a seventh more CPU, a sixth more memory and a first frame that takes
-nearly twice as long under the cap. The readings turn it. The small download is paid for with
-engines no suite here has run on, no Steam binding off Windows, and the later slices built again
-in Rust. What the judge left open does not change the order: at its worst for Electron and best
-for the others (criterion 11 at 3 for Electron and 2 for Tauri, criterion 12 at 3 for the split
-design) the totals are 102, 91 and 96.
+What decides it is not a figure of the player's machine. The figures alone favour Tauri by two
+points, 65 against 63 of 75: under the cap Electron leads on what runs (criteria 1, 2, 3 and 5:
+55 points against 45, the Tauri app taking a seventh more CPU, a sixth more memory and nearly
+twice as long to its first frame), and Tauri's download, a fortieth of Electron's, is worth 12 points more. The
+readings turn it, and 14 of their 17 points between Electron and Tauri are criteria 11 and 12:
+the small download is paid for with engines no suite here has run on, no Steam binding off
+Windows, and the later slices built again in Rust. Those are the project's costs and a player's
+risk of an engine nobody tested, not a measurement of a slower machine, and the entry in the
+decision log says so.
+
+How far the order holds:
+
+- What the judge left open: at its worst for Electron and best for the others (criterion 11 at 3
+  for Electron and 2 for Tauri, criterion 12 at 3 for the split design) the totals are 102, 91
+  and 96.
+- The rule's own reading of what is not measured: Electron's overlay on Linux and macOS is as
+  unmeasured as Tauri's, and counted as work of unknown feasibility (criterion 11 at 1 for
+  Electron too) the totals are 98, 89 and 92; with the judge's open points as well, 98, 91 and
+  96. Electron stays first, by two points.
+- Criterion 6: Tauri's four scores average 4.5, which goes up to 5; at 4 the totals are 104, 88
+  and 91.
+- Installed size is in no criterion; criterion 12 scores whose engine the page runs on, not its
+  bytes. Had it been a seventh figure with the download's weight, the result would turn on what
+  is counted. The app's own files (11.4 MiB against 362.5): 107, 104 and 107 of 150, a tie the
+  rule gives to the split design. The files with the engine the app needs (1,154 MiB with the
+  WebView2 runtime, which Windows 11 already carries): 119, 95 and 98.
+
+The choice therefore rests on the two readings, and it is one the operator can overrule on those
+grounds without any figure here changing.
 
 ## 3. Sign-in
 
@@ -2811,7 +2852,8 @@ library.
 _Windows._ The Windows host of the overlay probes (the same Windows build, GPU, driver and
 display; 32 logical processors), Node 24.22.3, WebView2 runtime 159.0.4402.78, Steam client
 package 1797911173 with `GameOverlayRenderer64.dll` 11.36.18.21, driven from WSL2. A copy of the
-kit, the built apps and every start's row and pictures are in `C:\dev\mr-lpw46` on that host. The
+kit, the built apps and every start's row and pictures are in a scratch directory on that host's
+own disk. The
 Steam client was started with `steam.exe -silent`, signed in from its saved login under app id
 480 for every start, and shut down afterwards, as it was found. `win/helper.ps1` starts the app
 suspended inside a job object, sets the profile's caps on the job, and lets it run; every process
@@ -2825,12 +2867,12 @@ Tauri app's counted runs under `low-end` the job's times read 2% to 61% of a pro
 cycles read 24.6% to 25.5%, the low end below the page's own main thread. For a thread kept busy
 the two agree (98.6% by cycles, 99.5% by the
 job's times), and four busy threads under the `low-end` caps read 106% and 95%, against a cap of
-100%.
+100% (one reading each of a program that only spins, of which no row is kept).
 After each start the caps are read back from the job and compared with those asked for. The page
 is read through the DevTools port: Electron takes `--remote-debugging-port` as a switch, WebView2
 from `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`, which adds to the arguments `wry` passes and
-replaces none (read in the browser's own command line). Neither app gets any other argument
-except in the cell named Vulkan.
+replaces none (read in the browser's own command line). Each app also gets `--user-data-dir`,
+a profile directory of the plan's, and no other argument except in the cell named Vulkan.
 
 _Linux._ Ubuntu 24.04.4 under WSL2 on the same machine (kernel 6.18.33.2), WebKitGTK 2.52.6 for
 the Tauri app, both apps on one virtual X display (`xvfb-run`, 1920 by 1080, `GDK_BACKEND=x11`).
@@ -2868,7 +2910,8 @@ GPU and storage are this machine's in every figure. A tree that wants more CPU t
 reads as the cap (100% of one processor) and shows the rest as frame time.
 
 _One start._ `measure.mjs` waits until the cursor and the window in front have not changed (5
-seconds, or 60 before a plan's first start and after one a person interrupted), requires that no
+seconds; the plan asks for longer, 90 unless told otherwise, before its first start and after
+any start it does not count), requires that no
 player is online and that the DevTools port is unanswered, starts the app in its job or scope,
 and reads: the launcher page's first contentful paint against the moment the process was created;
 the address typed into the launcher's form (first starts and warm-ups) or taken from the
@@ -2880,35 +2923,46 @@ is 60 seconds (10 for a first start) in which the script holds `ArrowRight` and 
 turn for 600 ms each through the page's driver, on the row of plain ground a new character
 starts on. Over the window: every interval between successive `requestAnimationFrame` callbacks
 of the game page; the tree's CPU time at both ends; the tree's memory at both ends and every ten
-seconds between (the median of the seven readings is the figure); the player's own tile on the
-server after each step. After the window: Escape twice (the menu opens, the menu closes), then
+seconds between (the figure is the median of the readings, seven in a 60-second window and two
+in a first start's); the player's own tile on the server after each step. After the window: Escape twice (the menu opens, the menu closes), then
 each window is asked to close as its title bar would and the tree is watched for ten seconds.
 Every key of the walk and the menu goes through the page's driver, not the keyboard.
 
 _What a table counts._ A start counts when it finished, the cursor and the window in front were
 the same at both ends of the window, the caps read back were the profile's, the game window was in
 front and the page visible at both ends, the server held exactly the one player, and every
-process's memory was read. `record.mjs` prints every table of this part and of the per-run tables
-below from the rows in `scripts/shell-compare/results/`, each cell the median of its counted runs
-with the lowest and highest in brackets, percentiles by nearest rank; `record.mjs check` fails
-when a table here differs from what the rows give. The plan (`matrix.mjs`) starts each app once
+process's memory was read. `record.mjs` prints, from the rows in
+`scripts/shell-compare/results/`, section 2's tables of figures, first starts, sizes, backends,
+checks passed and starts made, and the per-run tables below, each cell the median of its counted
+runs with the lowest and highest in brackets, percentiles by nearest rank; `score.mjs` prints the
+score table. `record.mjs check` and `score.mjs check` fail when one of those tables does not
+stand whole in the document, or the totals' sentence is missing from it or from the decision
+log; they are run by hand and read no prose. The overlay table is written from
+`windows-overlay.jsonl`, the visual differences from `visuals.jsonl`, and the bindings' table
+from the two programs' output. The plan (`matrix.mjs`) starts each app once
 as a warm-up that no table counts, then two first starts of each app under each profile, each on
 an empty profile directory, then five rounds over the cells in turn (three on Linux), the order
 turned by one each round.
 
-_The passes on Windows._ The plan ran three times. The first read CPU from the job's times and is
-not kept. The second had the Vulkan cell in the rotation, and every start that followed a Vulkan
-start, of either app, painted its launcher 1.3 to 1.5 seconds after its process started where
-the same cells otherwise took 0.3 to 0.5 (six of six); the rotation put Electron's uncapped cell
-there in four rounds of five. Of that pass only the Vulkan cell's own rows are kept, read with
-the tile taken at the ten-second marks alone. The third, without the Vulkan cell, gives every
-other Windows row. The overlay starts and the two binding programs ran after it.
+_The passes on Windows._ The Windows rows are two passes of the plan. One had the Vulkan cell in
+the rotation, and every start that followed a Vulkan start, of either app, painted its launcher
+1.3 to 1.5 seconds after its process started where the same uncapped cells otherwise took 0.3 to
+0.5 (six of six); the rotation put Electron's uncapped cell there in four rounds of five. The
+whole pass is `results/windows-vulkan-pass.jsonl`; the tables count only its Vulkan cell's own
+rows, which `windows.jsonl` holds, read with the tile taken at the ten-second marks alone. The other pass, without the Vulkan
+cell, gives every other Windows row. The overlay starts and the two binding programs ran after
+it.
 
 _Sizes._ `sizes.mjs`: the bytes of every file of a tree, and the bytes of the same files written
-as one stream through `zstd -19`, the same compressor over both apps as a stand-in for a
+as one zstd stream at level 19 (Node's `zlib`), the same compressor over both apps as a stand-in for a
 download. The Electron tree is everything the app needs. The Tauri tree is the executable and,
 on Windows, `steam_api64.dll`; on Linux the files its `.deb` installs. The engine the system
 supplies is measured where it stands on the measuring machine and is in no download figure.
+
+_The judged scores._ Criteria 7 to 12 were scored on 2026-12-23 by a judge with no part in the
+measuring (a separate model session), from section 2's comparison as far as "Not measured", with
+no score and no choice in it. `results/judged.json` holds its scores, and the reasons are the
+score's own bullets in section 2.
 
 _Per-run figures, Windows._
 

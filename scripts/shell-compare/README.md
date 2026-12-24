@@ -41,17 +41,22 @@ because a user scope's cpuset holds only where that controller is delegated.
 
 ## Running it
 
-Build first: `just desktop-build`, then the Tauri app (`cargo build --release` in
-`desktop/tauri/src-tauri`) and the Electron tree (`node package-electron.mjs <dir>`). A world to
+Build first: `just desktop-build`, then the Tauri app (`tauri build` in `desktop/tauri`, which
+also makes the packages the sizes read) and the Electron tree
+(`node package-electron.mjs <dir>`). A world to
 join: a `spacetimedb-standalone` with the module published under `open_join`, by default at
 `ws://127.0.0.1:3961` with the database `mr-shell-compare`.
 
 ```sh
-node matrix.mjs --out <dir> --electron <electron app> --tauri <tauri app> --runs 5
+node matrix.mjs --out <dir> --electron <electron app> --tauri <tauri app> --runs 5 --first-runs 2
 node record.mjs print <dir>/rows.jsonl
 ```
 
-`matrix.mjs` first starts each shell once as a warm-up that no table counts (it stores the
+The recorded runs are that on Windows and `--runs 3 --first-runs 2` on Linux; the Vulkan cell
+was `--cell electron:vulkan@low-end=--use-angle=vulkan`, in a pass of its own.
+
+`matrix.mjs` first starts each shell, under each set of browser arguments, once as a warm-up
+that no table counts (it stores the
 address and takes the server's first join), then `--first-runs` first starts of each shell under
 each profile, each on an empty profile directory with a ten-second walk, then every cell (a
 shell under a profile) `--runs` times, the cells in turn.
@@ -83,10 +88,16 @@ Steam Input under app id 480; they print lengths and counts only.
 ## Files
 
 `stats.mjs` holds the arithmetic (median, nearest-rank percentile, the spread over runs) and
-`record.mjs` turns rows into the tables of the document; `record.mjs check <document> <rows>…`
-fails when a table it generates does not stand whole in the document, or when a rows file lacks
-a counted run of either shell under either profile. `score.mjs` scores the choice by the rule the
-document states: the criteria a figure decides from the rows and sizes, the rest from
-`results/judged.json`; `score.mjs check` fails when the document's score table or the decision
-in `docs/DECISIONS.md` differs from what the rows give. `results/` holds the rows of the recorded
-runs, without paths, process ids or command lines.
+`record.mjs` turns rows into the document's tables of figures, first starts, sizes, backends,
+checks passed, starts made and single runs; `record.mjs check <document> <rows>…` fails when a
+table it generates does not stand whole in the document, or when a rows file lacks a counted run
+of either shell under either profile. `score.mjs` scores the choice by the rule the document
+states: the criteria a figure decides from the rows and sizes, the rest from
+`results/judged.json`; `score.mjs check` fails when the score table is not whole in the document
+or the sentence of the totals is missing from it or from `docs/DECISIONS.md`. Neither check
+reads prose or the tables written by hand (the overlay's, the bindings'), and no recipe runs
+them or the tests beside them: `node --test scripts/shell-compare/*.test.mjs`. `results/` holds
+the rows of the recorded runs, without paths, process ids or command lines: `windows.jsonl` and
+`linux.jsonl` (the tables' rows), `windows-vulkan-pass.jsonl` (the whole pass the Vulkan cell
+ran in), `windows-overlay.jsonl` (the overlay starts), `visuals.jsonl` (picture differences from
+`png.mjs`), the two sizes files and the judge's scores.

@@ -172,8 +172,7 @@ and refusals (among them every kind of address the resolver accepts and this cra
 origins against policy text, links against the allow-list, saved-file arguments. `cargo nextest`
 runs every file against the crate, and `vitest` runs the files of the functions the wasm build
 exports against that build, which is also the test of Electron's binding (`answer_request.json`,
-`bundle_file.json`, `document_script.json` and `external_open.json` run against the crate only). If the comparison keeps Electron and the crate is then ported to
-TypeScript, the vectors are the port's oracle.
+`bundle_file.json`, `document_script.json` and `external_open.json` run against the crate only). If the crate is ported to TypeScript, the vectors are the port's oracle.
 
 ### 3.2 `desktop/launcher`: the world entry and the shell's page
 
@@ -354,9 +353,11 @@ nothing is built twice.
 
 - *Electron, Windows.* Settled: Direct3D 11, and no backend switch. The condition was a start
   with `--use-angle=vulkan` beside the two overlay switches in which the overlay opens with
-  Shift+Tab and closes. The comparison ran it with the app: Shift+Tab changed nothing on screen
-  and the page drew 24 frames in the four seconds after it (`docs/local-play.md` section 2, "The
-  Electron and Tauri apps compared like for like").
+  Shift+Tab and closes. The comparison ran it with the app, in one start under its low-end
+  profile: Shift+Tab changed nothing on screen and the page drew 24 frames in the four seconds
+  after it; the page otherwise drew with the same frame time and CPU as through Direct3D 11,
+  more memory, and GPU rasterization unavailable (`docs/local-play.md` section 2, "The Electron
+  and Tauri apps compared like for like").
 - *Tauri, Windows.* Settled: Direct3D 11, and no argument. The condition was a start with
   `--use-angle=vulkan --in-process-gpu --disable-direct-composition` as browser arguments that
   reads a Vulkan renderer with GPU compositing on, and the two surface starts of the overlay
@@ -364,11 +365,6 @@ nothing is built twice.
   The renderer is Vulkan and both surface starts work, but WebView2 composites in software with
   GPU rasterization unavailable, and Steam attaches a second overlay interface to the WebView2
   browser process (`docs/local-play.md` section 2, "The Tauri app on Windows").
-- *The comparison* measured Electron through Vulkan on Windows under its low-end profile: the same
-  frame time and CPU as through Direct3D 11, more memory, GPU rasterization unavailable, and a
-  Steam overlay that draws nothing (`docs/local-play.md` section 2, "The Electron and Tauri apps
-  compared like for like"). Its decision keeps Direct3D 11 in both apps: the overlay not working
-  is the reason the operator's preference yields.
 - *Electron, Linux.* The condition is a start on a Linux machine with a GPU that reads a Vulkan
   renderer with GPU compositing on, and, with a Linux Steam client, the overlay opening and
   closing on it. The comparison reached no Linux machine with a GPU and records the start as not
@@ -421,8 +417,7 @@ C has the shell's process trust a page for the document's kind and the policy's 
 core twice, and its Tauri half either checks nothing or copies the resolver. The judge then scored
 B with four additions at 131, and they are in this plan: the document step, the origin and the
 allow-list check live in the crate too; the vectors are the crate's fixtures and also run against
-the wasm build, which makes them the oracle for a port to TypeScript should the comparison keep
-Electron; one end-to-end spec runs through a driver per shell; the launcher and the game run in
+the wasm build, which makes them the oracle for a port to TypeScript; one end-to-end spec runs through a driver per shell; the launcher and the game run in
 separately labelled windows with every command in `AppManifest::commands`.
 
 The judge named three things that would reverse B over A, each scored against B before its
